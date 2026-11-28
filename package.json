@@ -25,11 +25,11 @@
 		"backfill:learn-search": "node scripts/backfill-learn-search-index.mjs",
 		"backfill:learn-search-index": "node scripts/backfill-learn-search-index.mjs --index-only",
 		"caption:3ftwiki-alt": "node scripts/caption-3ftwiki-alt-text.mjs",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:ci": "svelte-check --tsconfig ./tsconfig.json",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"check:ci": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
-		"lint": "prettier --check --cache --cache-strategy content --cache-location .cache/prettier . && eslint --cache --cache-strategy content --cache-location .cache/eslint .",
+		"lint": "prettier --check --cache --cache-strategy content --cache-location .cache/prettier . && eslint --cache --cache-strategy content --cache-location .cache/eslint --max-warnings=0 .",
 		"audit": "npm audit"
 	},
 	"devDependencies": {
