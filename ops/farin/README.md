@@ -31,7 +31,7 @@ docker compose -f ops/farin/compose.yaml ps
 docker compose -f ops/farin/compose.yaml logs --tail=100 web
 ```
 
-The Caddy route is in `Caddyfile.fragment`. Add that block to the existing `/root/wazi2/ops/Caddyfile` and reload Caddy after confirming the `3fp-web` container is healthy. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
+The Caddy route is in `Caddyfile.fragment`. It omits `import security_headers` so SvelteKit (`src/hooks.server.js`) owns route-specific security headers (`referrer-policy`, `x-frame-options`, `content-security-policy`, `strict-transport-security`, and `permissions-policy`) without proxy header duplication. Add or update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` (leaving other hosts and global snippets unchanged) and reload Caddy after confirming the `3fp-web` container is healthy. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
 
 Farin's host Caddyfile trusts Cloudflare's published IPv4 and IPv6 proxy ranges, with strict `X-Forwarded-For` parsing, so proxied requests retain the visitor IP. Refresh those static ranges if Cloudflare changes its published list. The `3fp.org` and `www.3fp.org` Caddy site uses `tls { dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN} }`. Set `CLOUDFLARE_3FP_API_TOKEN` in `/root/wazi2/ops/.env` using a token scoped only to the `3fp.org` zone with `Zone:Zone:Read` and `Zone:DNS:Edit`; the existing Farin token remains separate for its other zones. Caddy renews the certificate automatically using DNS-01 while Cloudflare proxying stays enabled. Cloudflare's SSL/TLS mode for this zone is set to **Full (strict)**, which validates Caddy's origin certificate.
 
@@ -45,4 +45,18 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin (`45.142.194.24`) accepts a dedicated SSH key restricted in `/var/lib/3fp-deploy/.ssh/authorized_keys` and `/etc/sudoers.d/3fp-deploy` to zero-argument runs of `/usr/local/sbin/deploy-3fp-release`. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+`/usr/local/sbin/deploy-3fp-release` acts as a minimal root gatekeeper: it validates the ref and commit SHA on `stdin`, acquires `/run/lock/3fp-farin-release-deploy.lock`, fetches `origin`, verifies `$target_commit` matches the CI-checked SHA and fast-forwards from `/var/lib/3fp-farin-release-deploy/last-successful-commit`, checks out a clean `/opt/3fp-farin-release`, and delegates post-checkout work via `exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"` with the `flock` descriptor open. Subsequent `main` updates to `--post-checkout` (Compose build/up, health probes, rollback, and duplicate `permissions-policy` header checks) take effect on that same deploy without manual host copies. If `https://3fp.org/api/health` returns duplicate `permissions-policy` headers, `--post-checkout` exits `1` with a Caddy remediation message without rolling back `3fp-web`.
+
+Bootstrap `3fp-deploy` and install the gatekeeper on a new host as `root` (empty `stdin` without `--refresh-script` exits `2` with an error on `stderr`):
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh < deploy-public-key.pub
+```
+
+When cutting over or updating the gatekeeper itself on `45.142.194.24`, first update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` to match `ops/farin/Caddyfile.fragment` (removing `import security_headers`) and reload Caddy **before** running `--refresh-script`, so the next `--post-checkout` probe against `https://3fp.org/api/health` sees zero duplicate security headers. Then refresh `/usr/local/sbin/deploy-3fp-release` while keeping `/var/lib/3fp-deploy/.ssh/authorized_keys` unchanged:
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
+```

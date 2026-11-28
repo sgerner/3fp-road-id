@@ -1,0 +1,457 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd -- "$script_dir/../.." && pwd)"
+
+fail() {
+	printf 'FAIL: %s\n' "$*" >&2
+	exit 1
+}
+
+assert_eq() {
+	local actual="$1"
+	local expected="$2"
+	local label="$3"
+	if [[ "$actual" != "$expected" ]]; then
+		fail "$label: expected '$expected', got '$actual'"
+	fi
+}
+
+assert_contains() {
+	local haystack="$1"
+	local needle="$2"
+	local label="$3"
+	if [[ "$haystack" != *"$needle"* ]]; then
+		fail "$label: expected output to contain '$needle', got '$haystack'"
+	fi
+}
+
+run_static_checks() {
+	bash -n "$repo_root/ops/farin/install-deployer.sh"
+	bash -n "$repo_root/ops/farin/deploy-release.sh"
+	bash -n "$repo_root/ops/farin/test-deployer.sh"
+
+	if grep -Fq 'import security_headers' "$repo_root/ops/farin/Caddyfile.fragment"; then
+		fail 'ops/farin/Caddyfile.fragment must omit import security_headers'
+	fi
+	grep -Fq '3fp.org, www.3fp.org {' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing site header'
+	grep -Fq 'import access_log' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing import access_log'
+	grep -Fq 'reverse_proxy 3fp-web:3000' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing reverse_proxy 3fp-web:3000'
+
+	if [[ "$EUID" -ne 0 ]]; then
+		local non_root_err=''
+		local non_root_rc=0
+		non_root_err="$(bash "$repo_root/ops/farin/install-deployer.sh" 2>&1 >/dev/null)" || non_root_rc=$?
+		assert_eq "$non_root_rc" '1' 'non-root install-deployer.sh exit code'
+		assert_eq "$non_root_err" 'Run this installer as root.' 'non-root install-deployer.sh stderr'
+	fi
+}
+
+run_namespace_suite() {
+	local scratch="$1"
+	mount --make-rprivate /
+
+	mkdir -p "$scratch/host-etc" "$scratch/etc" "$scratch/bin" "$scratch/state"
+	mount --bind /etc "$scratch/host-etc"
+	local entry base
+	for entry in "$scratch/host-etc"/*; do
+		[[ -e "$entry" || -L "$entry" ]] || continue
+		base="$(basename "$entry")"
+		case "$base" in
+			passwd | group | sudo.conf | sudoers | sudoers.d | 3fp | gitconfig)
+				continue
+				;;
+			*)
+				ln -s "$entry" "$scratch/etc/$base"
+				;;
+		esac
+	done
+
+	grep -v '^3fp-deploy:' "$scratch/host-etc/passwd" > "$scratch/etc/passwd"
+	grep -v '^3fp-deploy:' "$scratch/host-etc/group" > "$scratch/etc/group"
+	chmod 0644 "$scratch/etc/passwd" "$scratch/etc/group"
+
+	cat > "$scratch/etc/sudoers" <<'EOF'
+Defaults env_reset
+root ALL=(ALL:ALL) ALL
+#includedir /etc/sudoers.d
+EOF
+	chmod 0440 "$scratch/etc/sudoers"
+	mkdir -p "$scratch/etc/sudoers.d" "$scratch/etc/3fp"
+	chmod 0755 "$scratch/etc/sudoers.d"
+	chmod 0700 "$scratch/etc/3fp"
+	printf 'PUBLIC_URL_BASE=https://3fp.org\n' > "$scratch/etc/3fp/build.env"
+	printf 'NODE_ENV=production\n' > "$scratch/etc/3fp/production.env"
+	chmod 0600 "$scratch/etc/3fp/build.env" "$scratch/etc/3fp/production.env"
+
+	mount --bind "$scratch/etc" /etc
+	mount -t tmpfs tmpfs /opt
+	mount -t tmpfs tmpfs /var/lib
+	mount -t tmpfs tmpfs /run/lock
+	mount -t tmpfs tmpfs /usr/local/sbin
+
+	cat > "$scratch/bin/useradd" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+mkdir -p /var/lib/3fp-deploy
+chmod 0755 /var/lib/3fp-deploy
+if ! grep -q '^3fp-deploy:' /etc/passwd; then
+	printf '3fp-deploy:x:0:0:Farin deployer:/var/lib/3fp-deploy:/bin/bash\n' >> /etc/passwd
+fi
+if ! grep -q '^3fp-deploy:' /etc/group; then
+	printf '3fp-deploy:x:0:\n' >> /etc/group
+fi
+EOF
+
+	cat > "$scratch/bin/visudo" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+printf '%s\n' "\$*" >> '$scratch/state/visudo.log'
+exec /usr/sbin/visudo "\$@"
+EOF
+
+	cat > "$scratch/bin/docker" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+printf '%s\n' "\$*" >> "\$state_dir/docker.log"
+
+case "\${1:-}" in
+	inspect)
+		format="\${3:-}"
+		target="\${4:-}"
+		if [[ "\$target" != '3fp-web' || ! -f "\$state_dir/current-image" ]]; then
+			exit 1
+		fi
+		if [[ "\$format" == '{{.Image}}' ]]; then
+			cat "\$state_dir/current-image"
+		else
+			cat "\$state_dir/container-health"
+		fi
+		;;
+	compose)
+		shift
+		while [[ \$# -gt 0 ]]; do
+			case "\$1" in
+				--project-name | --project-directory | -f)
+					shift 2
+					;;
+				build)
+					build_count=\$(( \$(cat "\$state_dir/build-count" 2>/dev/null || echo 0) + 1 ))
+					printf '%s\n' "\$build_count" > "\$state_dir/build-count"
+					printf 'sha256:image-%s\n' "\$build_count" > "\$state_dir/tagged-image"
+					exit 0
+					;;
+				up)
+					if flock -n /run/lock/3fp-farin-release-deploy.lock true 2>/dev/null; then
+						printf 'unlocked\n' > "\$state_dir/lock-status"
+					else
+						printf 'locked\n' > "\$state_dir/lock-status"
+					fi
+					cp "\$state_dir/tagged-image" "\$state_dir/current-image"
+					printf 'healthy\n' > "\$state_dir/container-health"
+					exit 0
+					;;
+				*)
+					shift
+					;;
+			esac
+		done
+		;;
+	image)
+		if [[ "\${2:-}" == 'tag' ]]; then
+			printf '%s\n' "\$3" > "\$state_dir/tagged-image"
+			printf '%s\n' "\$3" >> "\$state_dir/rollback-tags.log"
+			exit 0
+		fi
+		;;
+	exec)
+		exit 0
+		;;
+esac
+EOF
+
+	cat > "$scratch/bin/curl" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+dump_file=''
+out_file=''
+while [[ \$# -gt 0 ]]; do
+	case "\$1" in
+		--dump-header | -D)
+			dump_file="\$2"
+			shift 2
+			;;
+		--output | -o)
+			out_file="\$2"
+			shift 2
+			;;
+		--max-time)
+			shift 2
+			;;
+		http*://*)
+			shift
+			;;
+		*)
+			shift
+			;;
+	esac
+done
+
+mode="\$(cat "\$state_dir/curl-mode" 2>/dev/null || echo 'single-header')"
+case "\$mode" in
+	single-header)
+		if [[ -n "\$dump_file" ]]; then
+			cat > "\$dump_file" <<'HEADERS'
+HTTP/2 200
+content-type: application/json; charset=utf-8
+cache-control: no-store
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+permissions-policy: camera=(), geolocation=(), microphone=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()
+x-dns-prefetch-control: off
+x-permitted-cross-domain-policies: none
+x-frame-options: SAMEORIGIN
+content-security-policy: frame-ancestors 'self'
+strict-transport-security: max-age=31536000
+
+HEADERS
+		fi
+		[[ -z "\$out_file" ]] || printf '{"ok":true}\n' > "\$out_file"
+		exit 0
+		;;
+	duplicate-permissions-policy)
+		if [[ -n "\$dump_file" ]]; then
+			cat > "\$dump_file" <<'HEADERS'
+HTTP/2 200
+content-type: application/json; charset=utf-8
+permissions-policy: accelerometer=(), camera=(self), geolocation=(self), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()
+permissions-policy: camera=(), geolocation=(), microphone=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()
+
+HEADERS
+		fi
+		[[ -z "\$out_file" ]] || printf '{"ok":true}\n' > "\$out_file"
+		exit 0
+		;;
+	http-500)
+		printf 'curl: (22) The requested URL returned error: 500\n' >&2
+		exit 22
+		;;
+	*)
+		exit 1
+		;;
+esac
+EOF
+
+	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl"
+	export PATH="$scratch/bin:$PATH"
+
+	# 1. Empty stdin without --refresh-script exits 2 with clear stderr message.
+	local empty_err='' empty_rc=0
+	empty_err="$("$repo_root/ops/farin/install-deployer.sh" < /dev/null 2>&1 >/dev/null)" || empty_rc=$?
+	assert_eq "$empty_rc" '2' 'empty stdin exit code (default sibling script)'
+	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 public key on stdin.' 'empty stdin stderr (default sibling script)'
+
+	empty_rc=0
+	empty_err="$("$repo_root/ops/farin/install-deployer.sh" "$repo_root/ops/farin/deploy-release.sh" < /dev/null 2>&1 >/dev/null)" || empty_rc=$?
+	assert_eq "$empty_rc" '2' 'empty stdin exit code (explicit script)'
+	assert_eq "$empty_err" 'Expected one OpenSSH ed25519 public key on stdin.' 'empty stdin stderr (explicit script)'
+
+	# 2. --refresh-script before initial bootstrap fails cleanly.
+	local unbootstrapped_rc=0 unbootstrapped_err=''
+	unbootstrapped_err="$("$repo_root/ops/farin/install-deployer.sh" --refresh-script < /dev/null 2>&1 >/dev/null)" || unbootstrapped_rc=$?
+	assert_eq "$unbootstrapped_rc" '1' '--refresh-script before bootstrap exit code'
+	assert_contains "$unbootstrapped_err" 'not bootstrapped' '--refresh-script before bootstrap stderr'
+
+	# 3. Initial bootstrap installs /usr/local/sbin/deploy-3fp-release, authorized_keys, and sudoers.
+	local test_pubkey='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+7K9xZ7p9J3p8vY2L1mN4qR6sT8uV0wX2yZ4aB6cD farin-ci-test'
+	printf '%s\n' "$test_pubkey" | "$repo_root/ops/farin/install-deployer.sh" >/dev/null
+
+	cmp -s "$repo_root/ops/farin/deploy-release.sh" /usr/local/sbin/deploy-3fp-release ||
+		fail 'bootstrap did not copy deploy-release.sh to /usr/local/sbin/deploy-3fp-release'
+	assert_eq \
+		"$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)" \
+		"restrict,command=\"/usr/bin/sudo -n /usr/local/sbin/deploy-3fp-release\" $test_pubkey" \
+		'authorized_keys content after bootstrap'
+	assert_eq \
+		"$(cat /etc/sudoers.d/3fp-deploy)" \
+		'3fp-deploy ALL=(root) NOPASSWD: /usr/local/sbin/deploy-3fp-release' \
+		'sudoers content after bootstrap'
+	assert_contains "$(cat "$scratch/state/visudo.log")" '-cf /etc/sudoers.d/3fp-deploy' 'visudo check on bootstrap'
+
+	# 4. --refresh-script updates /usr/local/sbin/deploy-3fp-release, runs visudo -cf, and preserves authorized_keys.
+	local auth_keys_stat_before auth_keys_before
+	auth_keys_before="$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)"
+	auth_keys_stat_before="$(stat -c '%i:%Y:%s:%a' /var/lib/3fp-deploy/.ssh/authorized_keys)"
+	printf '#!/usr/bin/env bash\nexit 99\n' > /usr/local/sbin/deploy-3fp-release
+	: > "$scratch/state/visudo.log"
+
+	"$repo_root/ops/farin/install-deployer.sh" --refresh-script < /dev/null >/dev/null
+	cmp -s "$repo_root/ops/farin/deploy-release.sh" /usr/local/sbin/deploy-3fp-release ||
+		fail '--refresh-script did not update /usr/local/sbin/deploy-3fp-release'
+	assert_contains "$(cat "$scratch/state/visudo.log")" '-cf /etc/sudoers.d/3fp-deploy' 'visudo check on --refresh-script'
+	assert_eq "$(cat /var/lib/3fp-deploy/.ssh/authorized_keys)" "$auth_keys_before" 'authorized_keys content preserved'
+	assert_eq \
+		"$(stat -c '%i:%Y:%s:%a' /var/lib/3fp-deploy/.ssh/authorized_keys)" \
+		"$auth_keys_stat_before" \
+		'authorized_keys inode/mtime/mode preserved'
+
+	# 5. Prepare local origin bare repository mapped via /etc/gitconfig insteadOf.
+	git init --bare --quiet --initial-branch=main "$scratch/origin.git"
+	git config --file /etc/gitconfig protocol.file.allow always
+	git config --file /etc/gitconfig "url.file://$scratch/origin.git.insteadOf" 'https://github.com/sgerner/3fp-road-id.git'
+
+	mkdir -p "$scratch/work/ops/farin"
+	git -C "$scratch/work" init --quiet --initial-branch=main
+	git -C "$scratch/work" config user.name 'Farin Test'
+	git -C "$scratch/work" config user.email 'farin-test@example.com'
+	cp "$repo_root/ops/farin/compose.yaml" "$scratch/work/ops/farin/compose.yaml"
+	cp "$repo_root/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/deploy-release.sh"
+	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" add ops/farin/compose.yaml ops/farin/deploy-release.sh
+	git -C "$scratch/work" commit --quiet -m 'v1 release'
+	local v1_sha
+	v1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	assert_eq \
+		"$(git -C "$scratch/work" ls-files -s ops/farin/deploy-release.sh | awk '{print $1}')" \
+		'100644' \
+		'deploy-release.sh git mode in test repo'
+
+	# Gatekeeper rejects --post-checkout arguments directly on /usr/local/sbin/deploy-3fp-release.
+	local direct_arg_rc=0
+	/usr/local/sbin/deploy-3fp-release --post-checkout refs/heads/main "$v1_sha" >/dev/null 2>&1 || direct_arg_rc=$?
+	assert_eq "$direct_arg_rc" '2' 'gatekeeper rejects direct --post-checkout arguments'
+
+	# Gatekeeper rejects mismatched commit SHA before executing checked-out files.
+	local mismatch_rc=0 mismatch_err=''
+	local wrong_sha='0000000000000000000000000000000000000000'
+	mismatch_err="$(printf 'refs/heads/main\n%s\n' "$wrong_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mismatch_rc=$?
+	assert_eq "$mismatch_rc" '1' 'mismatched SHA exit code'
+	assert_eq "$mismatch_err" 'Fetched ref does not match the commit that passed CI.' 'mismatched SHA stderr'
+
+	# 6. Deploy v1 through the gatekeeper.
+	printf 'single-header\n' > "$scratch/state/curl-mode"
+	local v1_out
+	v1_out="$(printf 'refs/heads/main\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	assert_eq "$v1_out" "Deployed refs/heads/main at $v1_sha." 'v1 deploy stdout'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v1_sha" 'v1 last-successful-commit'
+
+	# 7. Commit v2 editing ops/farin/deploy-release.sh (mode 100644) and verify v2 --post-checkout executes under flock.
+	python3 - "$scratch/work/ops/farin/deploy-release.sh" "$scratch/state/v2-marker" <<'PY'
+import pathlib, sys
+script_path = pathlib.Path(sys.argv[1])
+marker_path = sys.argv[2]
+content = script_path.read_text()
+needle = 'run_post_checkout() {\n'
+assert needle in content
+injection = (
+    needle
+    + f'\tif flock -n /run/lock/3fp-farin-release-deploy.lock true 2>/dev/null; then\n'
+    + f'\t\tprintf "unlocked\\n" > "{marker_path}"\n'
+    + f'\telse\n'
+    + f'\t\tprintf "v2-locked:%s\\n" "$2" > "{marker_path}"\n'
+    + f'\tfi\n'
+)
+script_path.write_text(content.replace(needle, injection, 1))
+PY
+	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh"
+	git -C "$scratch/work" add ops/farin/deploy-release.sh
+	git -C "$scratch/work" commit --quiet -m 'v2 post-checkout update'
+	local v2_sha
+	v2_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	local v2_out
+	v2_out="$(printf 'refs/heads/main\n%s\n' "$v2_sha" | /usr/local/sbin/deploy-3fp-release)"
+	assert_eq "$v2_out" "Deployed refs/heads/main at $v2_sha." 'v2 deploy stdout'
+	assert_eq "$(cat "$scratch/state/v2-marker")" "v2-locked:$v2_sha" 'v2 --post-checkout ran under active flock'
+	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'docker compose up observed active flock'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v2_sha" 'v2 last-successful-commit'
+
+	# Verify gatekeeper rejects non-fast-forward history rewrite.
+	git -C "$scratch/work" checkout --quiet -b divergent "$v1_sha"
+	printf '# divergent\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'divergent commit'
+	local divergent_sha
+	divergent_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet --force "$scratch/origin.git" divergent:main
+	local non_ff_rc=0 non_ff_err=''
+	non_ff_err="$(printf 'refs/heads/main\n%s\n' "$divergent_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || non_ff_rc=$?
+	assert_eq "$non_ff_rc" '1' 'non-fast-forward exit code'
+	assert_eq "$non_ff_err" 'New deployment is not a fast-forward from the last successful version.' 'non-fast-forward stderr'
+	git -C "$scratch/work" checkout --quiet main
+	git -C "$scratch/work" push --quiet --force "$scratch/origin.git" main
+
+	# 8. Duplicate permissions-policy headers fail --post-checkout with Caddy remediation WITHOUT rolling back 3fp-web.
+	printf '# v3\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'v3 release'
+	local v3_sha
+	v3_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/rollback-tags.log"
+	printf 'duplicate-permissions-policy\n' > "$scratch/state/curl-mode"
+	local dup_rc=0 dup_err=''
+	dup_err="$(printf 'refs/heads/main\n%s\n' "$v3_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || dup_rc=$?
+	assert_eq "$dup_rc" '1' 'duplicate permissions-policy exit code'
+	assert_contains "$dup_err" 'Duplicate permissions-policy headers' 'duplicate permissions-policy remediation message'
+	assert_contains "$dup_err" '/root/wazi2/ops/Caddyfile' 'duplicate permissions-policy Caddyfile path'
+	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
+		fail 'duplicate permissions-policy must not roll back 3fp-web image'
+	fi
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v2_sha" 'last-successful-commit not advanced on duplicate headers'
+
+	# After reloading Caddy (single permissions-policy header), re-running v3 succeeds.
+	printf 'single-header\n' > "$scratch/state/curl-mode"
+	local v3_out
+	v3_out="$(printf 'refs/heads/main\n%s\n' "$v3_sha" | /usr/local/sbin/deploy-3fp-release)"
+	assert_eq "$v3_out" "Deployed refs/heads/main at $v3_sha." 'v3 deploy stdout after Caddy reload'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'v3 last-successful-commit'
+
+	# 9. Genuine https://3fp.org/api/health failure still triggers image rollback.
+	local v3_image
+	v3_image="$(cat "$scratch/state/current-image")"
+	printf '# v4\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'v4 release'
+	local v4_sha
+	v4_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	printf 'http-500\n' > "$scratch/state/curl-mode"
+	local fail_rc=0 fail_err=''
+	fail_err="$(printf 'refs/heads/main\n%s\n' "$v4_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || fail_rc=$?
+	assert_eq "$fail_rc" '1' 'HTTP 500 health check exit code'
+	assert_contains "$fail_err" 'Deployment health check failed; restoring the previous image.' 'HTTP 500 rollback message'
+	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'rollback restored v3 image'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" '3fp-web running restored v3 image'
+}
+
+if [[ "${1:-}" == '--inside-namespace' ]]; then
+	run_namespace_suite "$2"
+	exit 0
+fi
+
+run_static_checks
+
+scratch_dir="$(mktemp -d)"
+trap 'rm -rf "$scratch_dir"' EXIT
+
+if [[ "$EUID" -eq 0 ]]; then
+	unshare --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
+elif unshare --user --map-root-user --mount --propagation private true 2>/dev/null; then
+	unshare --user --map-root-user --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
+elif sudo -n true 2>/dev/null; then
+	chmod 0755 "$scratch_dir"
+	sudo -n unshare --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
+else
+	fail 'Cannot create an isolated mount namespace (need unprivileged userns or passwordless sudo).'
+fi
+
+printf 'Farin deployer syntax and isolated namespace tests passed.\n'
