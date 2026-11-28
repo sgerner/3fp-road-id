@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
@@ -50,8 +51,12 @@ function classTokens(classAttr = '') {
 
 /** @type {import('vite').ViteDevServer | null} */
 let vite = null;
+/** @type {string | null} */
+let viteCacheDir = null;
 
 before(async () => {
+	viteCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-detail-test-'));
+
 	/** @type {Record<string, string>} */
 	const virtualModules = {
 		'$app/state': `
@@ -72,9 +77,13 @@ before(async () => {
 
 	vite = await createViteServer({
 		root: ROOT_DIR,
+		cacheDir: viteCacheDir,
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
+		optimizeDeps: {
+			noDiscovery: true
+		},
 		resolve: {
 			alias: {
 				'#lib': resolve(ROOT_DIR, 'src/lib')
@@ -97,7 +106,7 @@ before(async () => {
 			},
 			svelte({ preprocess: vitePreprocess() })
 		],
-		server: { middlewareMode: true, hmr: false }
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 });
 
@@ -105,6 +114,10 @@ after(async () => {
 	if (vite) {
 		await vite.close();
 		vite = null;
+	}
+	if (viteCacheDir) {
+		rmSync(viteCacheDir, { recursive: true, force: true });
+		viteCacheDir = null;
 	}
 });
 
