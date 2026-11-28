@@ -364,3 +364,44 @@ test('category updateOrder rejects reorder requests while a search filter is act
 	assert.equal(blockedPartial.status, 400);
 	assert.match(blockedPartial.data.error, /partial article order/);
 });
+
+test('recomputed Learn metadata clears false OR/CO state tags across all 73 wiki docs and classifies event-marketing-guide, ghost-bikes, and sarahs-law accurately', () => {
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const docs = walkWikiFiles(docsRoot).map((file) => parseRawWikiFile(file, docsRoot));
+	const byRel = new Map();
+
+	for (const doc of docs) {
+		const aid = generateLearnReadingAid({
+			title: doc.title,
+			summary: doc.summary || '',
+			markdown: doc.bodyMarkdown
+		});
+		const signals = inferLearnArticleSearchSignals({
+			title: doc.title,
+			summary: doc.summary || aid.readerSummary,
+			bodyMarkdown: doc.bodyMarkdown,
+			categoryName: doc.categoryName,
+			subcategoryName: doc.subcategoryName
+		});
+		byRel.set(doc.rel, signals);
+		assert.notEqual(
+			signals.geo_state,
+			'OR',
+			`Expected ${doc.rel} not to receive false OR geo_state`
+		);
+		assert.notEqual(
+			signals.geo_state,
+			'CO',
+			`Expected ${doc.rel} not to receive false CO geo_state`
+		);
+	}
+
+	assert.equal(byRel.get('community/marketing-guide.md')?.content_type, 'guide');
+	assert.equal(byRel.get('community/ghost-bikes.md')?.content_type, 'safety');
+	assert.equal(byRel.get('policies/sarahs-law.md')?.content_type, 'policy');
+
+	const reportEntry = buildSafetyReportCatalogEntry();
+	assert.equal(reportEntry.record.geo_state, null);
+	assert.equal(reportEntry.card.geo_state, null);
+	assert.equal(reportEntry.record.geo_scope, 'global');
+});

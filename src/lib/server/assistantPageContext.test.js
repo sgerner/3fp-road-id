@@ -1,0 +1,673 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+	capCurrentPageContextText,
+	MAX_CURRENT_PAGE_CONTEXT_CHARS,
+	normalizeSafeAssistantPathname,
+	resolveAssistantPageContext
+} from './assistantPageContext.js';
+import {
+	buildAssistantSystemPrompt,
+	inferDeterministicPlan,
+	persistLearnedAssistantContext,
+	runAssistantTurn,
+	searchGroupsSql,
+	searchRidesSql,
+	searchVolunteerEventsSql
+} from './assistantCore.js';
+import { SAFETY_REPORT_FALLBACK_ID, shouldSkipArticleFeedbackInsert } from './learnCatalog.js';
+
+/**
+ * @param {Record<string, any[]>} fixtures
+ */
+function createTableSupabase(fixtures = {}) {
+	/** @type {Array<{ table: string, selectCols: string }>} */
+	const selectLog = [];
+	/** @type {Record<string, any[]>} */
+	const writes = { profileUpdates: [], profileUpserts: [], feedbackInserts: [] };
+
+	return {
+		selectLog,
+		writes,
+		from(table) {
+			const rows = fixtures[table] || [];
+			/** @type {Array<(row: any) => boolean>} */
+			const filters = [];
+			let maxRows = rows.length || 50;
+
+			const builder = {
+				select(cols = '*') {
+					selectLog.push({ table, selectCols: String(cols) });
+					return builder;
+				},
+				eq(col, val) {
+					filters.push((row) => row?.[col] === val);
+					return builder;
+				},
+				neq(col, val) {
+					filters.push((row) => row?.[col] !== val);
+					return builder;
+				},
+				in(col, vals) {
+					const allowed = new Set((vals || []).map((v) => String(v)));
+					filters.push((row) => allowed.has(String(row?.[col] ?? '')));
+					return builder;
+				},
+				gte(col, val) {
+					filters.push((row) => String(row?.[col] ?? '') >= String(val));
+					return builder;
+				},
+				or(clauseString) {
+					const parts = String(clauseString || '')
+						.split(',')
+						.map((c) => c.trim())
+						.filter(Boolean);
+					filters.push((row) =>
+						parts.some((part) => {
+							const ilike = part.match(/^([a-z0-9_]+)\.ilike\.(.+)$/i);
+							if (ilike) {
+								const needle = ilike[2].replace(/^%+|%+$/g, '').toLowerCase();
+								return String(row?.[ilike[1]] ?? '')
+									.toLowerCase()
+									.includes(needle);
+							}
+							const inMatch = part.match(/^([a-z0-9_]+)\.in\.\(([^)]*)\)$/i);
+							if (inMatch) {
+								const allowed = inMatch[2].split(',').map((s) => s.trim());
+								return allowed.includes(String(row?.[inMatch[1]] ?? ''));
+							}
+							return false;
+						})
+					);
+					return builder;
+				},
+				order() {
+					return builder;
+				},
+				limit(n) {
+					maxRows = Number(n) || maxRows;
+					return builder;
+				},
+				maybeSingle() {
+					const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+					return Promise.resolve({ data: matched[0] ?? null, error: null });
+				},
+				single() {
+					const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+					return Promise.resolve(
+						matched[0]
+							? { data: matched[0], error: null }
+							: { data: null, error: { message: 'Not found' } }
+					);
+				},
+				insert(payload) {
+					if (table === 'learn_article_feedback_events') {
+						writes.feedbackInserts.push(payload);
+					}
+					return Promise.resolve({ data: payload, error: null });
+				},
+				update(payload) {
+					return {
+						eq() {
+							return {
+								eq() {
+									if (table === 'profiles') writes.profileUpdates.push(payload);
+									return Promise.resolve({ data: payload, error: null });
+								}
+							};
+						}
+					};
+				},
+				upsert(payload) {
+					if (table === 'profiles') writes.profileUpserts.push(payload);
+					return Promise.resolve({ data: payload, error: null });
+				},
+				then(resolve, reject) {
+					try {
+						const matched = rows.filter((r) => filters.every((fn) => fn(r))).slice(0, maxRows);
+						return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
+					} catch (err) {
+						return Promise.reject(err).then(resolve, reject);
+					}
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+test('normalizeSafeAssistantPathname validates with isSafeInternalPath and rejects unsafe or traversal paths', () => {
+	assert.equal(
+		normalizeSafeAssistantPathname('/groups/tempe-bicycle-action-group?tab=about#rides'),
+		'/groups/tempe-bicycle-action-group'
+	);
+	assert.equal(
+		normalizeSafeAssistantPathname('/learn/safer-cycling-better-messages/'),
+		'/learn/safer-cycling-better-messages'
+	);
+	assert.equal(normalizeSafeAssistantPathname('//evil.example/groups/tbag'), '');
+	assert.equal(normalizeSafeAssistantPathname('https://evil.example/groups/tbag'), '');
+	assert.equal(normalizeSafeAssistantPathname('/groups/../admin'), '');
+	assert.equal(normalizeSafeAssistantPathname('/groups/%2e%2e/admin'), '');
+	assert.equal(normalizeSafeAssistantPathname('/groups\\tempe'), '');
+	assert.equal(normalizeSafeAssistantPathname('javascript:alert(1)'), '');
+});
+
+test('discover turns ground /groups/[slug], /ride/[slug], /volunteer/[slug], /learn/[slug], and /learn/safer-cycling-better-messages while blocking drafts and capping context <= 2400 chars', async () => {
+	const longDescription = 'Advocating for safer streets and bike lanes across Tempe. '.repeat(120);
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'g-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				tagline: 'Safer biking and community rides in Tempe, AZ.',
+				description: longDescription,
+				city: 'Tempe',
+				state_region: 'AZ',
+				service_area_description: 'Tempe and East Valley',
+				activity_frequency: 'Monthly social rides and advocacy meetings',
+				typical_activity_day_time: 'Second Tuesday at 6:30 PM',
+				how_to_join_instructions: 'Show up to any monthly ride or join online.',
+				website_url: 'https://biketempe.org',
+				is_published: true
+			},
+			{
+				id: 'g-draft',
+				slug: 'secret-unpublished-club',
+				name: 'Secret Draft Club',
+				tagline: 'Unpublished internal draft',
+				city: 'Phoenix',
+				state_region: 'AZ',
+				is_published: false
+			}
+		],
+		activity_events: [
+			{
+				id: 'r-loop',
+				slug: 'tempe-town-lake-social-roll',
+				title: 'Tempe Town Lake Social Roll',
+				summary: 'Casual 12-mile no-drop evening loop.',
+				description: 'Bring front and rear lights.',
+				starts_at: '2026-12-05T01:30:00.000Z',
+				next_occurrence_start: '2026-12-05T01:30:00.000Z',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				host_group_id: 'g-tbag',
+				activity_type: 'ride',
+				status: 'published',
+				contact_email: 'private-ride-host@example.org',
+				contact_phone: '555-0199'
+			},
+			{
+				id: 'r-draft',
+				slug: 'draft-secret-ride',
+				title: 'Draft Secret Ride',
+				summary: 'Private draft ride',
+				activity_type: 'ride',
+				status: 'draft'
+			}
+		],
+		ride_details: [
+			{
+				activity_event_id: 'r-loop',
+				estimated_distance_miles: 12,
+				estimated_duration_minutes: 75,
+				is_no_drop: true,
+				pace_notes: '10-12 mph conversational pace',
+				surface_types: ['paved']
+			}
+		],
+		volunteer_events: [
+			{
+				id: 'v-valet',
+				slug: 'tempe-arts-bike-valet',
+				title: 'Tempe Arts Bike Valet',
+				summary: 'Park bikes safely for festival visitors.',
+				description: 'Two-hour shifts checking in bicycles.',
+				event_start: '2026-12-10T17:00:00.000Z',
+				timezone: 'America/Phoenix',
+				location_name: 'Mill Avenue & 5th St',
+				location_address: 'Tempe, AZ',
+				max_volunteers: 18,
+				host_group_id: 'g-tbag',
+				status: 'published',
+				contact_email: 'private-valet-organizer@example.org'
+			},
+			{
+				id: 'v-draft',
+				slug: 'unpublished-volunteer-shift',
+				title: 'Unpublished Shift',
+				status: 'draft'
+			}
+		],
+		volunteer_opportunities: [
+			{
+				id: 'opp-1',
+				event_id: 'v-valet',
+				title: 'Check-In Greeter',
+				description: 'Tag incoming bikes and hand claim tickets to riders.'
+			}
+		],
+		learn_articles: [
+			{
+				id: 'art-crash',
+				slug: 'crash-response',
+				title: 'Crash Response',
+				summary: 'Immediate steps to stay safe after a bike crash.',
+				reader_summary: 'Move out of traffic, check injuries, and document details.',
+				key_takeaways: ['Call 911 if injured', 'Record driver plate and insurance'],
+				category_name: 'Education',
+				content_type: 'safety',
+				body_markdown: '## 1. Stay Safe\nMove out of active lanes.',
+				is_published: true,
+				created_by_user_id: 'author-1'
+			},
+			{
+				id: 'art-draft',
+				slug: 'private-draft-guide',
+				title: 'Private Unpublished Draft Guide',
+				summary: 'Confidential draft notes',
+				body_markdown: 'Top secret draft content.',
+				is_published: false,
+				created_by_user_id: 'author-1'
+			}
+		]
+	});
+
+	// 1. Bounded <= 2,400 chars check on /groups/tempe-bicycle-action-group
+	const groupCtx = await resolveAssistantPageContext({
+		pathname: '/groups/tempe-bicycle-action-group',
+		supabase,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.ok(groupCtx);
+	assert.ok(
+		groupCtx.text.length <= MAX_CURRENT_PAGE_CONTEXT_CHARS,
+		`Expected <= 2400 chars, got ${groupCtx.text.length}`
+	);
+	assert.equal(capCurrentPageContextText('X'.repeat(5000)).length <= 2400, true);
+
+	// Model turn receives <current_page_context> and never persists page location to user profile
+	/** @type {string} */
+	let capturedPrompt = '';
+	const user = { id: 'viewer-user-1' };
+	const groupTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/groups/tempe-bicycle-action-group',
+		user,
+		messages: [{ role: 'user', content: 'When does this group usually meet and how do I join?' }],
+		now: new Date('2026-12-01T00:00:00.000Z'),
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ contents }) {
+					capturedPrompt = JSON.stringify(contents);
+					return {
+						text: JSON.stringify({
+							reply:
+								'**Tempe Bicycle Action Group** meets on the **Second Tuesday at 6:30 PM** for monthly rides and advocacy meetings. Show up to any ride or visit `/groups/tempe-bicycle-action-group` to join.',
+							follow_up_question: 'Want to see upcoming Tempe rides?',
+							// Simulate model attempting to echo page location into learned_context
+							learned_context: {
+								location: 'Tempe, AZ',
+								interests: ['advocacy'],
+								recommendation_focus: ['groups']
+							}
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		}
+	});
+	assert.match(capturedPrompt, /<current_page_context>/);
+	assert.match(capturedPrompt, /Tempe Bicycle Action Group/);
+	assert.match(capturedPrompt, /Second Tuesday at 6:30 PM/);
+	assert.equal(groupTurn.learnedContext?.location ?? null, null);
+	assert.equal(groupTurn.chatGroundedLocation, null);
+
+	await persistLearnedAssistantContext({
+		supabase,
+		user,
+		profile: { id: 'prof-1', user_id: user.id, metadata: {} },
+		recommendationContext: { location: '', interests: [], recommendation_focus: [] },
+		assistantMemory: { learned_location: '', learned_interests: [], recent_topics: [] },
+		learnedContext: groupTurn.learnedContext,
+		chatStatedLocation: groupTurn.chatGroundedLocation,
+		latestUserMessage: 'When does this group usually meet and how do I join?',
+		navigationTarget: groupTurn.navigationTarget,
+		historyContext: groupTurn.historyContext
+	});
+	assert.equal(supabase.writes.profileUpdates[0]?.metadata?.recommendation_context?.location, null);
+
+	// 2. Deterministic fallback turns ground /ride/[slug] and /volunteer/[slug] without private contact leaks
+	const rideFallback = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/tempe-town-lake-social-roll',
+		messages: [{ role: 'user', content: 'Tell me about this ride.' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.match(rideFallback.reply, /Casual 12-mile no-drop evening loop|Tempe Beach Park/);
+	assert.doesNotMatch(rideFallback.reply, /private-ride-host@example\.org|555-0199/);
+	assert.equal(rideFallback.navigationTarget?.url, '/ride/tempe-town-lake-social-roll');
+
+	const volunteerFallback = await runAssistantTurn({
+		supabase,
+		pathname: '/volunteer/tempe-arts-bike-valet',
+		messages: [{ role: 'user', content: 'What is this volunteer event?' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.match(volunteerFallback.reply, /Park bikes safely|Mill Avenue/);
+	assert.doesNotMatch(volunteerFallback.reply, /private-valet-organizer@example\.org/);
+
+	// 3. /learn/[slug] and /learn/safer-cycling-better-messages on Discover tab
+	const reportDiscover = await runAssistantTurn({
+		supabase,
+		pathname: '/learn/safer-cycling-better-messages',
+		messages: [{ role: 'user', content: 'What is this report about?' }],
+		aiModelOverride: null
+	});
+	assert.equal(reportDiscover.context.pageGrounded, true);
+	assert.equal(reportDiscover.navigationTarget?.url, '/learn/safer-cycling-better-messages');
+
+	const learnDiscover = await runAssistantTurn({
+		supabase,
+		pathname: '/learn/crash-response',
+		messages: [{ role: 'user', content: 'Summarize this guide.' }],
+		aiModelOverride: null
+	});
+	assert.equal(learnDiscover.context.pageGrounded, true);
+	assert.match(learnDiscover.reply, /Immediate steps to stay safe|Call 911/);
+
+	// 4. Unpublished drafts are NEVER exposed via pathname grounding
+	for (const draftPath of [
+		'/groups/secret-unpublished-club',
+		'/ride/draft-secret-ride',
+		'/volunteer/unpublished-volunteer-shift',
+		'/learn/private-draft-guide'
+	]) {
+		const unauthCtx = await resolveAssistantPageContext({
+			pathname: draftPath,
+			supabase,
+			user: { id: 'random-visitor' }
+		});
+		assert.equal(unauthCtx, null, `Expected null context for unpublished ${draftPath}`);
+	}
+	// Author of a Learn draft IS authorized by canAccessLearnAiArticle
+	const authorDraftCtx = await resolveAssistantPageContext({
+		pathname: '/learn/private-draft-guide',
+		supabase,
+		user: { id: 'author-1' }
+	});
+	assert.ok(authorDraftCtx);
+});
+
+test('/roadid/[code] grounds claimed status and Crash Response checklist while never reading or sending PII to AI models', async () => {
+	const serviceSupabase = createTableSupabase({
+		qr_codes: [{ code: 'AB23CD45', profile_id: 'rider-owner-uuid' }],
+		road_id_profiles: [
+			{
+				user_id: 'rider-owner-uuid',
+				full_name: 'Jane Secret Rider',
+				phone: '602-555-0144',
+				blood_type: 'O-',
+				allergies: 'Penicillin',
+				medication: 'Albuterol'
+			}
+		],
+		emergency_contacts: [
+			{
+				id: 1,
+				profile_id: 'rider-owner-uuid',
+				contact_name: 'Sam Secret Contact',
+				contact_phone: '602-555-0188',
+				contact_relationship: 'Spouse'
+			}
+		]
+	});
+
+	const publicSupabase = createTableSupabase({
+		learn_articles: [],
+		learn_article_chunks: []
+	});
+
+	/** @type {string} */
+	let capturedModelInput = '';
+	const turn = await runAssistantTurn({
+		supabase: publicSupabase,
+		serviceSupabase,
+		pathname: '/roadid/AB23CD45',
+		messages: [
+			{ role: 'user', content: 'Is this bracelet claimed and what should I do at a crash?' }
+		],
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ contents }) {
+					capturedModelInput = JSON.stringify(contents);
+					return {
+						text: JSON.stringify({
+							reply:
+								'This bracelet is **claimed**. Read emergency details directly on the page card, call **911** if anyone is hurt, move out of traffic, exchange driver info, and document the scene.',
+							follow_up_question: null,
+							learned_context: null
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		}
+	});
+
+	// Verify only qr_codes(code,profile_id) was queried—never road_id_profiles or emergency_contacts
+	assert.deepEqual(serviceSupabase.selectLog, [
+		{ table: 'qr_codes', selectCols: 'code,profile_id' }
+	]);
+	assert.match(capturedModelInput, /Claimed bracelet/);
+	assert.match(capturedModelInput, /Check for Injuries/);
+	for (const pii of [
+		'Jane Secret Rider',
+		'602-555-0144',
+		'Penicillin',
+		'Albuterol',
+		'Sam Secret Contact',
+		'602-555-0188',
+		'O-'
+	]) {
+		assert.equal(
+			capturedModelInput.includes(pii),
+			false,
+			`Expected PII "${pii}" never to appear in AI prompt`
+		);
+		assert.equal(turn.reply.includes(pii), false, `Expected PII "${pii}" never to appear in reply`);
+	}
+});
+
+test('statewide backfills distinguish exact city, service-area, and statewide labels ("Active in Wisconsin.", "Upcoming ride in Arizona.")', async () => {
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'wi-madison',
+				slug: 'madison-bikes',
+				name: 'Madison Bikes',
+				city: 'Madison',
+				state_region: 'WI',
+				service_area_description: 'Greater Dane County',
+				is_published: true
+			},
+			{
+				id: 'wi-dane-service',
+				slug: 'dane-trail-stewards',
+				name: 'Dane Trail Stewards',
+				city: 'Middleton',
+				state_region: 'WI',
+				service_area_description: 'Middleton and Madison metro',
+				is_published: true
+			},
+			{
+				id: 'wi-green-bay',
+				slug: 'bay-shore-bicycle-club',
+				name: 'Bay Shore Bicycle Club',
+				city: 'Green Bay',
+				state_region: 'WI',
+				service_area_description: 'Brown County',
+				is_published: true
+			},
+			{
+				id: 'az-phx-club',
+				slug: 'phoenix-spokes-people',
+				name: 'Phoenix Spokes People',
+				city: 'Phoenix',
+				state_region: 'AZ',
+				service_area_description: 'Central Phoenix',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'az-flg-ride',
+				slug: 'flagstaff-pine-loop',
+				title: 'Flagstaff Pine Loop',
+				start_location_name: 'Wheeler Park',
+				start_location_address: 'Flagstaff, AZ',
+				next_occurrence_start: '2026-12-10T16:00:00.000Z',
+				activity_type: 'ride',
+				status: 'published',
+				host_group_id: null
+			},
+			{
+				id: 'az-phx-ride',
+				slug: 'downtown-phoenix-cruise',
+				title: 'Downtown Phoenix Cruise',
+				start_location_name: 'Civic Space Park',
+				start_location_address: '424 N Central Ave, Phoenix, AZ',
+				next_occurrence_start: '2026-12-11T02:00:00.000Z',
+				activity_type: 'ride',
+				status: 'published',
+				host_group_id: 'az-phx-club'
+			}
+		],
+		volunteer_events: [
+			{
+				id: 'wi-mke-vol',
+				slug: 'milwaukee-trail-cleanup',
+				title: 'Milwaukee Trail Cleanup',
+				location_name: 'Hank Aaron State Trail',
+				location_address: 'Milwaukee, WI',
+				event_start: '2026-12-12T15:00:00.000Z',
+				status: 'published',
+				host_group_id: 'wi-green-bay'
+			}
+		]
+	});
+
+	const groups = await searchGroupsSql(supabase, {
+		city: 'Madison',
+		state: 'WI',
+		limit: 6
+	});
+	const bySlug = new Map(groups.map((g) => [g.url, g]));
+	assert.equal(bySlug.get('/groups/madison-bikes')?.reason, 'Based in Madison, WI.');
+	assert.equal(bySlug.get('/groups/dane-trail-stewards')?.reason, 'Active near Madison, WI.');
+	assert.equal(bySlug.get('/groups/bay-shore-bicycle-club')?.reason, 'Active in Wisconsin.');
+
+	const rides = await searchRidesSql(supabase, {
+		city: 'Flagstaff',
+		state: 'AZ',
+		limit: 6,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	const rideByUrl = new Map(rides.map((r) => [r.url, r]));
+	assert.equal(rideByUrl.get('/ride/flagstaff-pine-loop')?.reason, 'Starts in Flagstaff, AZ.');
+	assert.equal(rideByUrl.get('/ride/downtown-phoenix-cruise')?.reason, 'Upcoming ride in Arizona.');
+
+	const volunteers = await searchVolunteerEventsSql(supabase, {
+		city: 'Madison',
+		state: 'WI',
+		limit: 6,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.equal(volunteers[0]?.reason, 'Volunteer event in Wisconsin.');
+});
+
+test('Round 2 timeout after Round 1 search_guides preserves navigationTarget.url === "/learn", close-pass routes to learn, and SAFETY_REPORT_FALLBACK_ID skips feedback inserts', async () => {
+	// 1. Close-pass questions route to learn + search_guides in inferDeterministicPlan
+	const closePassPlan = inferDeterministicPlan([
+		{ role: 'user', content: 'What should I do when drivers close-pass me?' }
+	]);
+	assert.equal(closePassPlan.routeKey, 'learn');
+	assert.deepEqual(closePassPlan.searchTools, ['search_guides']);
+
+	// 2. Round 1 calls search_guides, Round 2 exceeds turnTimeoutMs (simulating 5,200ms budget expiry)
+	// Use a prompt whose deterministic fallback plan would otherwise be get_involved so we prove
+	// ensureNavigationTargetFromSearch wins over plan.routeKey!
+	const supabase = createTableSupabase({
+		learn_articles: [
+			{
+				id: 'art-1',
+				slug: 'crash-response',
+				title: 'Crash Response',
+				summary: 'Steps after a bike crash.',
+				category_name: 'Education',
+				content_type: 'safety',
+				is_published: true
+			}
+		],
+		learn_article_chunks: []
+	});
+
+	let modelCallCount = 0;
+	const timedOutTurn = await runAssistantTurn({
+		supabase,
+		// Deliberately phrase user message so inferDeterministicPlan would return routeKey: 'get_involved'
+		messages: [{ role: 'user', content: 'How can I help make streets calmer?' }],
+		turnTimeoutMs: 120,
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ config }) {
+					modelCallCount += 1;
+					if (modelCallCount === 1) {
+						return {
+							text: '',
+							toolCalls: [
+								{
+									id: 'call_1',
+									callId: 'call_1',
+									name: 'search_guides',
+									args: { query: 'safer cycling passing messages', limit: 4 }
+								}
+							]
+						};
+					}
+					// Round 2 stalls past the turn deadline
+					return await new Promise((_, reject) => {
+						const timer = setTimeout(() => reject(new Error('Round 2 exceeded 5200ms')), 2000);
+						config?.signal?.addEventListener('abort', () => {
+							clearTimeout(timer);
+							reject(new Error('Aborted on timeout'));
+						});
+					});
+				}
+			}
+		}
+	});
+
+	assert.equal(modelCallCount, 2);
+	assert.equal(timedOutTurn.navigationTarget?.url, '/learn');
+	const reportRec = timedOutTurn.recommendations.find(
+		(rec) => rec.url === '/learn/safer-cycling-better-messages'
+	);
+	if (reportRec) {
+		assert.equal(reportRec.articleId, null);
+	}
+
+	// 3. SAFETY_REPORT_FALLBACK_ID is excluded from learn_article_feedback_events inserts
+	assert.equal(shouldSkipArticleFeedbackInsert(SAFETY_REPORT_FALLBACK_ID), true);
+	assert.equal(shouldSkipArticleFeedbackInsert(''), true);
+	assert.equal(shouldSkipArticleFeedbackInsert('11111111-1111-4111-8111-111111111111'), false);
+});

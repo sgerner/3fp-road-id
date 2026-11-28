@@ -9,6 +9,11 @@ import {
 	parseLearnEmbedding,
 	tokenizeLearnText
 } from '#lib/server/learnDiscovery.js';
+import {
+	normalizeForMatch,
+	parseLearnSearchConcepts,
+	textContainsTerm
+} from '#lib/server/learnSearch.js';
 import { getUsStateName, normalizeUsStateCode } from '#lib/geo/usStates.js';
 
 const PLACEHOLDER_LEARN_SLUG_PATTERN =
@@ -118,14 +123,28 @@ export function inferArticleIntent(message) {
 	const text = safeTrim(message).toLowerCase();
 	if (!text) return 'general';
 	if (
-		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|passing\s+distance|close\s+pass|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run)\b/.test(
+		/\b(polic(?:y|ies)|ordinances?|city\s+council|resolutions?|legislations?|bills?|sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|ballot\s+measures?)\b/.test(
+			text
+		)
+	) {
+		return 'policy';
+	}
+	if (
+		/\b(checklists?|templates?|toolkits?|spreadsheets?|trackers?|worksheets?|victim\s+resources?)\b/.test(
+			text
+		) &&
+		!/\bcrash\s+checklist\b/.test(text)
+	) {
+		return 'toolkit';
+	}
+	if (
+		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|passing\s+distance|close[- ]pass(?:es|ing)?|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run|ghost\s+bikes?)\b/.test(
 			text
 		)
 	) {
 		return 'safety';
 	}
-	if (/\b(policy|ordinance|council|resolution|legislation|advocacy)\b/.test(text)) return 'policy';
-	if (/\b(checklist|template|tool|spreadsheet|tracker)\b/.test(text)) return 'toolkit';
+	if (/\b(advocacy|council)\b/.test(text)) return 'policy';
 	if (/\b(story|example|case study|interview|spotlight)\b/.test(text)) return 'story';
 	if (/\b(upcoming|event|calendar|this week|next week|today)\b/.test(text)) return 'event';
 	if (/\b(how to|guide|help me|what should i do|steps)\b/.test(text)) return 'guide';
@@ -135,32 +154,153 @@ export function inferArticleIntent(message) {
 export function mapIntentToContentTypes(intent) {
 	switch (intent) {
 		case 'safety':
-			// Allow toolkit and policy guides to compete on relevance during safety queries
-			// instead of dropping them upfront.
 			return new Set(['safety', 'guide', 'toolkit', 'policy', 'reference']);
 		case 'policy':
-			return new Set(['policy', 'reference', 'guide']);
+			return new Set(['policy', 'safety', 'toolkit', 'guide', 'reference']);
 		case 'toolkit':
-			return new Set(['toolkit', 'guide', 'reference']);
+			return new Set(['toolkit', 'safety', 'guide', 'policy', 'reference']);
 		case 'story':
-			return new Set(['story', 'reference']);
+			return new Set(['story', 'guide', 'reference']);
 		case 'event':
-			return new Set(['event', 'reference']);
+			return new Set(['event', 'guide', 'reference']);
 		case 'guide':
-			return new Set(['guide', 'toolkit', 'safety', 'reference']);
+			return new Set(['guide', 'toolkit', 'safety', 'policy', 'reference']);
 		default:
 			return null;
 	}
 }
 
+/**
+ * Compute a soft intent alignment boost instead of hard-dropping non-matching content_type rows.
+ *
+ * @param {string} intent
+ * @param {string} contentType
+ * @returns {number}
+ */
+function computeSoftIntentBoost(intent, contentType) {
+	if (!intent || intent === 'general') return 0.04;
+	const normalizedType = safeTrim(contentType).toLowerCase() || 'reference';
+	if (normalizedType === intent) return 0.14;
+	const preferred = mapIntentToContentTypes(intent);
+	if (preferred && preferred.has(normalizedType)) return 0.06;
+	return 0.01;
+}
+
 function scoreLexicalMatch(tokens, haystack) {
 	if (!tokens.length || !haystack) return 0;
-	const text = haystack.toLowerCase();
+	const normalized = normalizeForMatch(haystack);
+	if (!normalized) return 0;
 	let hits = 0;
 	for (const token of tokens) {
-		if (text.includes(token)) hits += 1;
+		if (textContainsTerm(normalized, token)) hits += 1;
 	}
 	return hits / Math.max(tokens.length, 1);
+}
+
+/**
+ * Score concept groups against a normalized text field on word boundaries.
+ *
+ * @param {Array<{ terms: string[], isCore: boolean }>} conceptGroups
+ * @param {string} normalizedField
+ * @returns {{ ratio: number, coreRatio: number, phraseHits: number }}
+ */
+function scoreConceptGroupsInField(conceptGroups, normalizedField) {
+	if (!conceptGroups.length || !normalizedField) {
+		return { ratio: 0, coreRatio: 0, phraseHits: 0 };
+	}
+	let matched = 0;
+	let coreTotal = 0;
+	let coreMatched = 0;
+	let phraseHits = 0;
+
+	for (const group of conceptGroups) {
+		if (group.isCore) coreTotal += 1;
+		let groupHit = false;
+		for (const term of group.terms) {
+			if (textContainsTerm(normalizedField, term)) {
+				groupHit = true;
+				if (term.includes(' ')) phraseHits += 1;
+			}
+		}
+		if (groupHit) {
+			matched += 1;
+			if (group.isCore) coreMatched += 1;
+		}
+	}
+
+	return {
+		ratio: matched / conceptGroups.length,
+		coreRatio: coreTotal > 0 ? coreMatched / coreTotal : matched / conceptGroups.length,
+		phraseHits
+	};
+}
+
+/**
+ * Hierarchically score title > takeaways/summary > metadata/tags, returning
+ * both normalized [0, 1.35] lexical relevance and whether title is a strong hit.
+ *
+ * @param {{
+ *   article: any,
+ *   queryTokens: string[],
+ *   parsedConcepts: ReturnType<typeof parseLearnSearchConcepts>
+ * }} options
+ */
+function scoreStructuredArticleMatch({ article, queryTokens, parsedConcepts }) {
+	const titleNorm = normalizeForMatch(
+		`${article.title || ''} ${String(article.slug || '').replace(/-/g, ' ')}`
+	);
+	const takeawayNorm = normalizeForMatch(
+		[article.summary, article.reader_summary, ...(article.key_takeaways || [])]
+			.filter(Boolean)
+			.join(' ')
+	);
+	const metaNorm = normalizeForMatch(
+		[
+			article.category_name,
+			article.subcategory_name,
+			...(article.tags || []),
+			...(article.audience || [])
+		]
+			.filter(Boolean)
+			.join(' ')
+	);
+
+	const conceptGroups = parsedConcepts.conceptGroups || [];
+	const titleConcept = scoreConceptGroupsInField(conceptGroups, titleNorm);
+	const takeawayConcept = scoreConceptGroupsInField(conceptGroups, takeawayNorm);
+	const metaConcept = scoreConceptGroupsInField(conceptGroups, metaNorm);
+
+	const titleTokenRatio = scoreLexicalMatch(queryTokens, titleNorm);
+	const takeawayTokenRatio = scoreLexicalMatch(queryTokens, takeawayNorm);
+	const metaTokenRatio = scoreLexicalMatch(queryTokens, metaNorm);
+
+	const titleScore = Math.max(titleConcept.coreRatio, titleTokenRatio);
+	const takeawayScore = Math.max(takeawayConcept.ratio, takeawayTokenRatio);
+	const metaScore = Math.max(metaConcept.ratio, metaTokenRatio);
+
+	const exactNormalizedPhraseInTitle =
+		parsedConcepts.normalized.length >= 4 && textContainsTerm(titleNorm, parsedConcepts.normalized);
+	const hasStrongTitleMatch =
+		exactNormalizedPhraseInTitle ||
+		titleConcept.phraseHits > 0 ||
+		(conceptGroups.length > 0 && titleConcept.coreRatio >= 0.75) ||
+		(queryTokens.length > 0 && titleTokenRatio >= 0.65);
+
+	const weighted =
+		titleScore * 0.56 +
+		takeawayScore * 0.31 +
+		metaScore * 0.13 +
+		(exactNormalizedPhraseInTitle ? 0.32 : 0) +
+		Math.min(0.24, titleConcept.phraseHits * 0.14) +
+		Math.min(0.12, takeawayConcept.phraseHits * 0.06) +
+		(hasStrongTitleMatch ? 0.18 : 0);
+
+	return {
+		lexical: clamp(weighted, 0, 1.45),
+		titleScore,
+		takeawayScore,
+		hasStrongTitleMatch
+	};
 }
 
 function computeFreshnessScore(updatedAt, isEvergreen) {
@@ -232,10 +372,13 @@ function diversifyCandidates(candidates, limit, diversityWeight = 0.06) {
 		for (let i = 0; i < pool.length; i += 1) {
 			const candidate = pool[i];
 			let penalty = 0;
-			const contentTypeUses = usedContentTypes.get(candidate.article.content_type) || 0;
-			penalty += contentTypeUses * diversityWeight * 0.8;
-			for (const tag of candidate.article.tags.slice(0, 4)) {
-				penalty += (usedTags.get(tag) || 0) * diversityWeight * 0.35;
+			// Exempt strong title/concept hits from diversity penalties so core guides aren't demoted.
+			if (!candidate.hasStrongTitleMatch) {
+				const contentTypeUses = usedContentTypes.get(candidate.article.content_type) || 0;
+				penalty += contentTypeUses * diversityWeight * 0.8;
+				for (const tag of candidate.article.tags.slice(0, 4)) {
+					penalty += (usedTags.get(tag) || 0) * diversityWeight * 0.35;
+				}
 			}
 			const score = candidate.score - penalty;
 			if (score > bestScore) {
@@ -282,9 +425,13 @@ export async function buildHybridArticleCandidates({
 }) {
 	const normalizedWeights = normalizeWeights(userWeights || DEFAULT_ARTICLE_WEIGHTS);
 	const intent = inferArticleIntent(queryText);
-	const intentContentTypes = mapIntentToContentTypes(intent);
-	const queryTokens = tokenizeLearnText(queryText);
-	const queryEmbedding = buildDeterministicEmbedding(queryText || 'learn article');
+	const parsedConcepts = parseLearnSearchConcepts(String(queryText || ''));
+	const queryTokens = parsedConcepts.tokens.length
+		? parsedConcepts.tokens
+		: tokenizeLearnText(queryText);
+	const queryEmbedding = buildDeterministicEmbedding(
+		queryTokens.join(' ') || String(queryText || 'learn article')
+	);
 	const rawLocation = locationHint || profileContext?.location || '';
 	const expandedLocationParts = [rawLocation];
 	for (const part of String(rawLocation).split(/[,\s]+/)) {
@@ -330,15 +477,19 @@ export async function buildHybridArticleCandidates({
 		...(historyTerms || [])
 	];
 
-	/** @type {Array<{ article: any, score: number, features: Record<string, number>, best_chunk_id?: any, best_chunk_heading?: string | null, best_chunk_text?: string }>} */
+	/** @type {Array<{ article: any, score: number, hasStrongTitleMatch?: boolean, features: Record<string, number>, best_chunk_id?: any, best_chunk_heading?: string | null, best_chunk_text?: string }>} */
 	const prelim = [];
 	for (const article of articles) {
-		if (intentContentTypes && !intentContentTypes.has(article.content_type)) continue;
 		const articleId = String(article.id);
 		if (feedbackSignals.hiddenArticleIds.has(articleId)) continue;
 
 		const text = buildArticleText(article);
-		const lexical = scoreLexicalMatch(queryTokens, text);
+		const structured = scoreStructuredArticleMatch({
+			article,
+			queryTokens,
+			parsedConcepts
+		});
+		const lexical = structured.lexical;
 		const semantic = clamp((cosineSimilarity(queryEmbedding, article.embedding) + 1) / 2, 0, 1);
 		const freshness = computeFreshnessScore(article.updated_at, article.is_evergreen);
 		const personalization =
@@ -353,12 +504,12 @@ export async function buildHybridArticleCandidates({
 			(article.geo_scope === 'global' ? 0.12 : 0.0);
 
 		const metadataBoost =
-			(article.content_type === intent ? 0.12 : 0) +
+			computeSoftIntentBoost(intent, article.content_type) +
 			(article.metadata_confidence >= 0.7 ? 0.05 : 0) +
 			(article.audience?.length ? 0.03 : 0);
 
 		const score =
-			normalizedWeights.lexical_weight * lexical +
+			normalizedWeights.lexical_weight * lexical * 1.45 +
 			normalizedWeights.semantic_weight * semantic +
 			normalizedWeights.freshness_weight * freshness +
 			normalizedWeights.personalization_weight * personalization +
@@ -368,12 +519,21 @@ export async function buildHybridArticleCandidates({
 		prelim.push({
 			article,
 			score,
-			features: { lexical, semantic, freshness, personalization, location }
+			hasStrongTitleMatch: structured.hasStrongTitleMatch,
+			features: {
+				lexical,
+				title_lexical: structured.titleScore,
+				takeaway_lexical: structured.takeawayScore,
+				semantic,
+				freshness,
+				personalization,
+				location
+			}
 		});
 	}
 
 	prelim.sort((a, b) => b.score - a.score);
-	const topForChunking = prelim.slice(0, Math.max(limit * 3, 48));
+	const topForChunking = prelim.slice(0, Math.max(limit * 3, 60));
 	const articleIdsForChunks = topForChunking.map((entry) => entry.article.id);
 	if (articleIdsForChunks.length) {
 		const { data: chunkRows, error: chunkError } = await supabase
@@ -395,18 +555,38 @@ export async function buildHybridArticleCandidates({
 				chunkMap.get(key).push(row);
 			}
 
+			const conceptGroups = parsedConcepts.conceptGroups || [];
 			for (const entry of topForChunking) {
 				const chunks = chunkMap.get(String(entry.article.id)) || [];
 				let bestChunkSemantic = 0;
 				let bestChunkLexical = 0;
+				let bestHeadingLexical = 0;
 				let bestChunkCombined = 0;
 				let bestChunk = null;
 				for (const chunk of chunks) {
 					const semantic = clamp((cosineSimilarity(queryEmbedding, chunk.embedding) + 1) / 2, 0, 1);
 					if (semantic > bestChunkSemantic) bestChunkSemantic = semantic;
-					const lexical = scoreLexicalMatch(queryTokens, `${chunk.heading} ${chunk.chunk_text}`);
+					const headingNorm = normalizeForMatch(chunk.heading || '');
+					const bodyNorm = normalizeForMatch(chunk.chunk_text || '');
+					const headingConcept = scoreConceptGroupsInField(conceptGroups, headingNorm);
+					const bodyConcept = scoreConceptGroupsInField(conceptGroups, bodyNorm);
+					const headingLex = Math.max(
+						headingConcept.ratio,
+						scoreLexicalMatch(queryTokens, headingNorm)
+					);
+					const bodyLex = Math.max(bodyConcept.ratio, scoreLexicalMatch(queryTokens, bodyNorm));
+					// Weight section heading matches above body text
+					const lexical = clamp(
+						headingLex * 0.62 +
+							bodyLex * 0.38 +
+							Math.min(0.16, headingConcept.phraseHits * 0.1) +
+							Math.min(0.1, bodyConcept.phraseHits * 0.05),
+						0,
+						1.2
+					);
+					if (headingLex > bestHeadingLexical) bestHeadingLexical = headingLex;
 					if (lexical > bestChunkLexical) bestChunkLexical = lexical;
-					const combined = semantic * 0.45 + lexical * 0.55;
+					const combined = semantic * 0.35 + lexical * 0.65;
 					if (combined >= bestChunkCombined) {
 						bestChunkCombined = combined;
 						bestChunk = chunk;
@@ -415,14 +595,18 @@ export async function buildHybridArticleCandidates({
 
 				entry.features.chunk_semantic = bestChunkSemantic;
 				entry.features.chunk_lexical = bestChunkLexical;
+				entry.features.heading_lexical = bestHeadingLexical;
+				if (bestHeadingLexical >= 0.85) {
+					entry.hasStrongTitleMatch = true;
+				}
 				entry.best_chunk_id = bestChunk?.id || null;
 				entry.best_chunk_heading = bestChunk?.heading || null;
 				entry.best_chunk_text = bestChunk?.chunk_text
 					? stripMarkdown(bestChunk.chunk_text).slice(0, 360)
 					: '';
 				entry.score +=
-					normalizedWeights.semantic_weight * bestChunkSemantic * 0.22 +
-					normalizedWeights.lexical_weight * bestChunkLexical * 0.24;
+					normalizedWeights.semantic_weight * bestChunkSemantic * 0.2 +
+					normalizedWeights.lexical_weight * (bestHeadingLexical * 0.22 + bestChunkLexical * 0.18);
 			}
 		}
 	}

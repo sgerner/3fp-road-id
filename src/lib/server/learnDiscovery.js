@@ -1,25 +1,205 @@
-const STOP_WORDS = new Set([
+import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
+
+export const STOP_WORDS = new Set([
 	'a',
+	'about',
+	'above',
+	'across',
+	'after',
+	'again',
+	'against',
+	'all',
+	'also',
+	'am',
 	'an',
 	'and',
+	'another',
+	'any',
+	'anyone',
+	'anything',
 	'are',
+	'around',
 	'as',
 	'at',
 	'be',
+	'because',
+	'been',
+	'before',
+	'being',
+	'between',
+	'both',
+	'but',
 	'by',
+	'can',
+	'cannot',
+	'could',
+	'did',
+	'do',
+	'does',
+	'doing',
+	'done',
+	'down',
+	'during',
+	'each',
+	'either',
+	'else',
+	'even',
+	'ever',
+	'every',
+	'find',
 	'for',
 	'from',
+	'get',
+	'getting',
+	'give',
+	'go',
+	'going',
+	'got',
+	'had',
+	'has',
+	'have',
+	'having',
+	'he',
+	'help',
+	'her',
+	'here',
+	'hers',
+	'him',
+	'his',
+	'how',
+	'i',
+	'if',
 	'in',
+	'into',
 	'is',
 	'it',
+	'its',
+	'just',
+	'keep',
+	'know',
+	'let',
+	'like',
+	'look',
+	'looking',
+	'made',
+	'make',
+	'making',
+	'many',
+	'may',
+	'me',
+	'might',
+	'mine',
+	'more',
+	'most',
+	'much',
+	'must',
+	'my',
+	'near',
+	'nearby',
+	'need',
+	'no',
+	'nor',
+	'not',
+	'now',
 	'of',
+	'off',
 	'on',
+	'once',
+	'only',
 	'or',
+	'other',
+	'our',
+	'ours',
+	'out',
+	'over',
+	'own',
+	'please',
+	'put',
+	'same',
+	'say',
+	'see',
+	'she',
+	'should',
+	'show',
+	'since',
+	'so',
+	'some',
+	'someone',
+	'something',
+	'still',
+	'such',
+	'take',
+	'tell',
+	'than',
 	'that',
 	'the',
+	'their',
+	'theirs',
+	'them',
+	'then',
+	'there',
+	'these',
+	'they',
+	'thing',
+	'things',
+	'this',
+	'those',
+	'through',
 	'to',
-	'with'
+	'too',
+	'under',
+	'until',
+	'up',
+	'us',
+	'use',
+	'using',
+	'very',
+	'want',
+	'was',
+	'way',
+	'we',
+	'well',
+	'were',
+	'what',
+	'when',
+	'where',
+	'whether',
+	'which',
+	'while',
+	'who',
+	'whom',
+	'whose',
+	'why',
+	'will',
+	'with',
+	'within',
+	'without',
+	'would',
+	'you',
+	'your',
+	'yours'
 ]);
+
+const VALID_US_STATE_CODES = new Set(US_STATE_OPTIONS.map((option) => option.code));
+const NON_CITY_PLACEHOLDERS = new Set([
+	'city',
+	'your city',
+	'anytown',
+	'town',
+	'state',
+	'example',
+	'sample'
+]);
+const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
+	.sort((a, b) => b.name.length - a.name.length)
+	.map((option) => ({
+		code: option.code,
+		name: option.name,
+		pattern:
+			option.code === 'WA'
+				? /\bWashington\b(?!\s*,?\s*D\.?C\.?)/i
+				: new RegExp(`\\b${option.name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b`, 'i')
+	}));
 
 export const LEARN_EMBEDDING_DIM = 64;
 
@@ -134,17 +314,44 @@ export function classifyContentType({
 	categoryName = '',
 	subcategoryName = ''
 }) {
+	const titleText = safeTrim(title).toLowerCase();
 	const headerText = `${title} ${summary} ${categoryName} ${subcategoryName}`.toLowerCase();
 	const haystack = `${headerText} ${bodyMarkdown}`.toLowerCase();
 
-	const hasExplicitSafetyHeader =
+	const isExplicitSafetyOrTragedyTitle =
 		/\b(crash|emergenc(?:y|ies)|cyclists?\s+safety|rider\s+safety|bike\s+safety|road\s+safety|street\s+safety|safer\s+cycling|road\s+share|ride\s+safety|safety\s+and\s+logistics|first\s+aid|traged(?:y|ies)|emotional\s+support|family\s+outreach|victim\s+resources?|ghost\s+bikes?|memorial\s*(?:&|and)?\s*vigil)\b/.test(
+			titleText
+		);
+
+	if (
+		!isExplicitSafetyOrTragedyTitle &&
+		/\b(polic(?:y|ies)|ordinances?|resolutions?|legislations?|bills?|laws?|sarah'?s\s+law|complete\s+streets|ballot\s+measures?|candidate\s+(?:forum|interview|questionnaire))\b/.test(
+			titleText
+		) &&
+		!/\bconflict\s+resolution\b/.test(titleText)
+	) {
+		return 'policy';
+	}
+
+	const hasExplicitSafetyHeader =
+		isExplicitSafetyOrTragedyTitle ||
+		/\b(crash\s+response|emergenc(?:y|ies)|cyclists?\s+safety|rider\s+safety|bike\s+safety|road\s+safety|street\s+safety|safer\s+cycling|road\s+share|ride\s+safety|safety\s+and\s+logistics|first\s+aid|traged(?:y|ies)|emotional\s+support|family\s+outreach|victim\s+resources?|ghost\s+bikes?|memorial\s*(?:&|and)?\s*vigil)\b/.test(
 			headerText
 		);
 	if (hasExplicitSafetyHeader) return 'safety';
 
+	if (
+		/\b(checklists?|templates?|worksheets?|trackers?|spreadsheets?|toolkits?)\b/.test(titleText)
+	) {
+		return 'toolkit';
+	}
+	if (/\b(how\s+to|guides?|playbooks?|manuals?|tips\s+for)\b/.test(titleText)) {
+		return 'guide';
+	}
+
 	const hasPolicyOrElectionHeader =
-		/\b(policy|policies|ordinance|resolution|council|legislation|election|elections|candidate|ballot|voter|nonpart[ir]isan|advocacy\s+letter|op-ed|complete\s+streets|sarah'?s\s+law|elected\s+official|questionnaire)\b/.test(
+		!/\bconflict\s+resolution\b/.test(headerText) &&
+		/\b(polic(?:y|ies)|ordinances?|resolutions?|legislations?|elections?|candidates?|ballots?|voters?|nonpart[ir]isan|advocacy\s+letters?|op-eds?|complete\s+streets|sarah'?s\s+law|elected\s+officials?|questionnaires?)\b/.test(
 			headerText
 		);
 
@@ -157,16 +364,40 @@ export function classifyContentType({
 		return 'safety';
 	}
 
+	if (hasPolicyOrElectionHeader) {
+		return 'policy';
+	}
+
 	if (
-		hasPolicyOrElectionHeader ||
-		/\b(policy|ordinance|resolution|council|legislation)\b/.test(haystack)
+		/\b(checklists?|templates?|worksheets?|trackers?|spreadsheets?|toolkits?)\b/.test(headerText)
+	) {
+		return 'toolkit';
+	}
+	if (/\b(stor(?:y|ies)|case\s+stud(?:y|ies)|spotlights?)\b/.test(headerText)) {
+		return 'story';
+	}
+	if (
+		/\b(how\s+to|guides?|playbooks?|manuals?|orientations?|leadership|facilitation|insurances?|conflict\s+resolution|tools\s+to\s+organize)\b/.test(
+			headerText
+		)
+	) {
+		return 'guide';
+	}
+	if (/\b(events?|calendars?|upcoming|meetups?|critical\s+mass)\b/.test(headerText)) {
+		return 'event';
+	}
+	if (/\b(crash|safety|hazard|helmet|waiver|alert)\b/.test(headerText)) {
+		return 'safety';
+	}
+
+	if (/\b(checklist|template|worksheet|tracker|spreadsheet)\b/.test(haystack)) return 'toolkit';
+	if (/\b(story|case study|spotlight|interview)\b/.test(haystack)) return 'story';
+	if (/\b(how to|guide|playbook|manual|steps?)\b/.test(haystack)) return 'guide';
+	if (
+		/\b(ordinances?|legislations?|city\s+council\s+resolutions?|sarah'?s\s+law)\b/.test(haystack)
 	) {
 		return 'policy';
 	}
-	if (/\b(checklist|template|worksheet|tracker|spreadsheet)\b/.test(haystack)) return 'toolkit';
-	if (/\b(crash|safety|hazard|helmet|waiver)\b/.test(headerText)) return 'safety';
-	if (/\b(story|case study|spotlight|interview)\b/.test(haystack)) return 'story';
-	if (/\b(how to|guide|playbook|manual|steps?)\b/.test(haystack)) return 'guide';
 	if (/\b(event|calendar|upcoming|meetup)\b/.test(haystack)) return 'event';
 	if (/\b(crash|safety|response|alert|waiver)\b/.test(haystack)) return 'safety';
 	return 'reference';
@@ -184,26 +415,48 @@ function extractAudience(text) {
 	return Array.from(new Set(audience));
 }
 
-function extractLocation(text) {
+export function extractLocation(text) {
 	const source = safeTrim(text);
 	if (!source) return { geo_scope: 'global', geo_city: null, geo_state: null };
 
-	const cityStateMatch = source.match(/\b([A-Z][a-z]+(?:\s[A-Z][a-z]+)*)\s*,\s*([A-Z]{2})\b/);
-	if (cityStateMatch) {
+	for (const cityStateMatch of source.matchAll(
+		/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Z]{2})(?!\s+\d)\b/g
+	)) {
+		const candidateCity = cityStateMatch[1].trim();
+		const candidateState = cityStateMatch[2];
+		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
+		if (NON_CITY_PLACEHOLDERS.has(candidateCity.toLowerCase())) continue;
 		return {
 			geo_scope: 'city',
-			geo_city: cityStateMatch[1],
-			geo_state: cityStateMatch[2]
+			geo_city: candidateCity,
+			geo_state: candidateState
 		};
 	}
 
-	const stateCodeMatch = source.match(/\b(AZ|CA|CO|NM|NV|TX|UT|WA|OR|NY|FL|IL)\b/i);
-	if (stateCodeMatch) {
+	for (const commaStateMatch of source.matchAll(/,\s*([A-Z]{2})(?!\s+\d)\b/g)) {
+		const candidateState = commaStateMatch[1];
+		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
+		// Avoid statistical abbreviations like "odds ratio, OR," or "confidence interval, CI"
+		const prefix = source.slice(
+			Math.max(0, (commaStateMatch.index ?? 0) - 24),
+			commaStateMatch.index ?? 0
+		);
+		if (/\b(?:odds\s+ratio|relative\s+risk)\s*$/i.test(prefix)) continue;
 		return {
 			geo_scope: 'state',
 			geo_city: null,
-			geo_state: stateCodeMatch[1].toUpperCase()
+			geo_state: candidateState
 		};
+	}
+
+	for (const stateEntry of ORDERED_US_STATE_NAMES) {
+		if (stateEntry.pattern.test(source)) {
+			return {
+				geo_scope: 'state',
+				geo_city: null,
+				geo_state: stateEntry.code
+			};
+		}
 	}
 
 	if (/\b(local|neighborhood|community|tempe|phoenix|mesa|tucson|scottsdale)\b/i.test(source)) {

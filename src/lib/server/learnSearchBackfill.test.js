@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLearnArticleBackfillUpdate } from './learnSearchBackfill.js';
+import {
+	buildLearnArticleBackfillUpdate,
+	runLearnSearchIndexBackfill
+} from './learnSearchBackfill.js';
 
 const signals = {
 	tags: ['new'],
@@ -41,4 +44,202 @@ test('full backfill keeps curated summaries and rewrites inferred metadata', () 
 	assert.equal(update.content_type, 'guide');
 	assert.equal(update.article_embedding, '[0.1,0.2]');
 	assert.equal(update.updated_by_user_id, 'user-1');
+});
+
+test('runLearnSearchIndexBackfill without --index-only clears false OR/CO geo_state tags and fixes sarahs-law, ghost-bikes, and event-marketing-guide', async () => {
+	const seededRows = [
+		{
+			id: 'art-1',
+			slug: 'sarahs-law',
+			title: "Sarah's Law",
+			summary:
+				'Model state safe-passing law requiring motorists to give cyclists at least 3 feet or change lanes.',
+			reader_summary: 'Curated Sarah summary',
+			key_takeaways: ['Require 3 feet or full lane change'],
+			body_markdown:
+				"# Sarah's Law\n\nNamed after a rider killed in a close-pass crash, this bill strengthens safe passing rules or penalties.",
+			category_name: 'Advocacy & Policy',
+			subcategory_name: 'Legislation',
+			import_source_path: null,
+			created_by_user_id: 'author-1',
+			updated_by_user_id: 'author-1'
+		},
+		{
+			id: 'art-2',
+			slug: 'ghost-bikes',
+			title: 'Ghost Bikes',
+			summary:
+				'Roadside memorials honoring cyclists killed in crashes and calling for safer streets.',
+			reader_summary: null,
+			key_takeaways: [],
+			body_markdown:
+				'# Ghost Bikes\n\nCommunities install white bicycles at crash sites or intersections co-organized with families.',
+			category_name: 'Safety & Support',
+			subcategory_name: 'Memorials',
+			import_source_path: null,
+			created_by_user_id: 'author-1',
+			updated_by_user_id: null
+		},
+		{
+			id: 'art-3',
+			slug: 'event-marketing-guide',
+			title: 'Event Marketing Guide',
+			summary:
+				'Step-by-step guide to promoting community rides, safety clinics, or advocacy events.',
+			reader_summary: null,
+			key_takeaways: [],
+			body_markdown:
+				'# Event Marketing Guide\n\nUse an email template or flyer checklist to promote your ride.',
+			category_name: 'Organizing',
+			subcategory_name: 'Events',
+			import_source_path: null,
+			created_by_user_id: 'author-1',
+			updated_by_user_id: null
+		},
+		{
+			id: 'art-4',
+			slug: 'portland-bike-bus',
+			title: 'Portland Bike Bus',
+			summary: 'Neighborhood school ride in Portland, OR.',
+			reader_summary: null,
+			key_takeaways: [],
+			body_markdown: '# Portland Bike Bus\n\nFamilies ride together to school in Portland, OR.',
+			category_name: 'Community',
+			subcategory_name: 'Youth',
+			import_source_path: null,
+			created_by_user_id: 'author-1',
+			updated_by_user_id: null
+		}
+	];
+
+	/** @type {Map<string, any>} */
+	const articleUpdates = new Map();
+	/** @type {any[]} */
+	const safetyReportUpdates = [];
+	let syncedChunkArticles = 0;
+
+	const supabase = {
+		from(table) {
+			if (table === 'learn_articles') {
+				return {
+					select(columns) {
+						if (columns.includes('body_markdown')) {
+							return {
+								order() {
+									return {
+										async range(from) {
+											return {
+												data: from === 0 ? seededRows : [],
+												error: null
+											};
+										}
+									};
+								}
+							};
+						}
+						return {
+							eq(col, val) {
+								return {
+									async maybeSingle() {
+										if (col === 'slug' && val === 'safer-cycling-better-messages') {
+											return {
+												data: {
+													id: 'report-db-id',
+													created_by_user_id: 'author-1'
+												},
+												error: null
+											};
+										}
+										return { data: null, error: null };
+									}
+								};
+							},
+							not() {
+								return {
+									limit() {
+										return {
+											async maybeSingle() {
+												return { data: { created_by_user_id: 'author-1' }, error: null };
+											}
+										};
+									}
+								};
+							}
+						};
+					},
+					update(payload) {
+						return {
+							async eq(col, val) {
+								if (val === 'report-db-id' || val === 'safer-cycling-better-messages') {
+									safetyReportUpdates.push(payload);
+								} else if (col === 'id') {
+									articleUpdates.set(val, payload);
+								}
+								return { error: null };
+							}
+						};
+					}
+				};
+			}
+			if (table === 'learn_article_chunks') {
+				return {
+					delete() {
+						return {
+							async eq() {
+								return { error: null };
+							}
+						};
+					},
+					async insert() {
+						syncedChunkArticles += 1;
+						return { error: null };
+					}
+				};
+			}
+			if (table === 'learn_categories' || table === 'learn_subcategories') {
+				return {
+					upsert() {
+						return Promise.resolve({ error: null });
+					}
+				};
+			}
+			throw new Error(`Unexpected table ${table}`);
+		}
+	};
+
+	const silentLogger = { log() {}, warn() {} };
+	const result = await runLearnSearchIndexBackfill({
+		supabase,
+		indexOnly: false,
+		pageSize: 10,
+		logger: silentLogger
+	});
+
+	assert.equal(result.processed, 4);
+	assert.ok(result.reportSync?.articleId === 'report-db-id');
+	assert.ok(syncedChunkArticles >= 5);
+
+	const sarahsLaw = articleUpdates.get('art-1');
+	assert.equal(sarahsLaw.content_type, 'policy');
+	assert.equal(sarahsLaw.geo_state, null);
+	assert.equal(sarahsLaw.reader_summary, 'Curated Sarah summary');
+	assert.deepEqual(sarahsLaw.key_takeaways, ['Require 3 feet or full lane change']);
+
+	const ghostBikes = articleUpdates.get('art-2');
+	assert.equal(ghostBikes.content_type, 'safety');
+	assert.equal(ghostBikes.geo_state, null);
+
+	const eventMarketing = articleUpdates.get('art-3');
+	assert.equal(eventMarketing.content_type, 'guide');
+	assert.equal(eventMarketing.geo_state, null);
+
+	const portland = articleUpdates.get('art-4');
+	assert.equal(portland.geo_state, 'OR');
+	assert.equal(portland.geo_city, 'Portland');
+	assert.equal(portland.geo_scope, 'city');
+
+	assert.equal(safetyReportUpdates.length, 1);
+	assert.equal(safetyReportUpdates[0].geo_state, null);
+	assert.equal(safetyReportUpdates[0].geo_scope, 'global');
+	assert.equal(safetyReportUpdates[0].content_type, 'safety');
 });

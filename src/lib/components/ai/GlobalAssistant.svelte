@@ -387,8 +387,14 @@
 		}
 	}
 
+	const SYNTHETIC_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
+
 	function isArticleRecommendation(rec) {
-		return rec?.type === 'article' && Boolean(rec?.articleId);
+		return (
+			rec?.type === 'article' &&
+			Boolean(rec?.articleId) &&
+			String(rec.articleId).trim() !== SYNTHETIC_REPORT_FALLBACK_ID
+		);
 	}
 
 	function estimateDwellSeconds(messageId) {

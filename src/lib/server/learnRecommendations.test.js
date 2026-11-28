@@ -355,3 +355,68 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 		url: '/learn/safer-cycling-better-messages'
 	});
 });
+
+test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries and returns sarahs-law and victim-resource-template without hard content_type exclusions', async () => {
+	const { searchGuidesSql } = await import('#lib/server/assistantCore.js');
+	const { slugifyLearn, buildSafetyReportCatalogEntry } =
+		await import('#lib/server/learnCatalog.js');
+
+	function walkDocs(dir) {
+		/** @type {string[]} */
+		const out = [];
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) out.push(...walkDocs(full));
+			else if (entry.name.endsWith('.md')) out.push(full);
+		}
+		return out.sort();
+	}
+
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const allFixtures = walkDocs(docsRoot).map((fullPath) => {
+		const relPath = path.relative(docsRoot, fullPath).replace(/\\/g, '/');
+		const loaded = loadWikiFixture(relPath);
+		loaded.article.slug = slugifyLearn(loaded.article.title) || loaded.article.slug;
+		return loaded;
+	});
+	const supabase = createHybridMockSupabase(allFixtures);
+
+	// 1. "What should I do after a bike crash?" ranks Crash Response (/learn/crash-response) in top 2
+	const crashRes = await searchGuidesSql(supabase, {
+		query: 'What should I do after a bike crash?',
+		limit: 4
+	});
+	const topTwoCrashUrls = crashRes.recommendations.slice(0, 2).map((r) => r.url);
+	assert.ok(
+		topTwoCrashUrls.includes('/learn/crash-response'),
+		`Expected /learn/crash-response in top 2, got: ${crashRes.recommendations.map((r) => r.url).join(', ')}`
+	);
+
+	// 2. Policy query returns /learn/sarahs-law and Safer Cycling without hard content_type drops
+	const policyRes = await searchGuidesSql(supabase, {
+		query: "safe passing policy legislation like Sarah's Law",
+		limit: 4
+	});
+	const policyUrls = policyRes.recommendations.map((r) => r.url);
+	assert.ok(
+		policyUrls.includes('/learn/sarahs-law'),
+		`Expected /learn/sarahs-law in top results, got: ${policyUrls.join(', ')}`
+	);
+
+	// 3. Toolkit query returns /learn/victim-resource-template even though its content_type is 'safety'
+	const toolkitRes = await searchGuidesSql(supabase, {
+		query: 'victim resource template after a crash',
+		limit: 4
+	});
+	const toolkitUrls = toolkitRes.recommendations.map((r) => r.url);
+	assert.ok(
+		toolkitUrls.includes('/learn/victim-resource-template'),
+		`Expected /learn/victim-resource-template in top results, got: ${toolkitUrls.join(', ')}`
+	);
+
+	// 4. Safer Cycling, Better Messages clears geo_state: 'OR'
+	const reportEntry = buildSafetyReportCatalogEntry();
+	assert.equal(reportEntry.card.geo_state, null);
+	assert.equal(reportEntry.record.geo_state, null);
+	assert.equal(reportEntry.card.geo_scope, 'global');
+});
