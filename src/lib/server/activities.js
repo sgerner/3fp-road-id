@@ -4,6 +4,7 @@ import {
 } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones';
+import { projectLoadedRideRecord } from '#lib/server/rideReadProjection';
 
 const MAX_OCCURRENCE_MONTHS = 18;
 const ACTIVITY_SELECT = `
@@ -11,7 +12,7 @@ const ACTIVITY_SELECT = `
 	activity_type,
 	host_user_id,
 	host_group_id,
-	group:groups(id,slug,name),
+	group:groups(id,slug,name,city,state_region,country),
 	created_by_user_id,
 	created_at,
 	updated_at,
@@ -822,15 +823,20 @@ async function loadRideRecord(
 		rsvpsByOccurrenceId.get(key)?.push(buildRsvpSummary(rsvp));
 	}
 
-	return {
+	const projectedRecord = projectLoadedRideRecord({
 		activity,
+		rideDetails,
+		occurrenceRows,
+		rsvpsByOccurrenceId,
+		formatOccurrenceTitle,
+		includeTemplates
+	});
+
+	return {
+		activity: projectedRecord.activity,
 		canManageRsvps,
-		rideDetails: rideDetails ?? null,
-		occurrences: occurrenceRows.map((occurrence) => ({
-			...occurrence,
-			title: formatOccurrenceTitle(activity, occurrence),
-			rsvps: rsvpsByOccurrenceId.get(String(occurrence.id)) ?? []
-		})),
+		rideDetails: projectedRecord.rideDetails,
+		occurrences: projectedRecord.occurrences,
 		recurrenceRule: recurrenceRule ?? null,
 		exclusions: asArray(exclusions),
 		difficultyLevels: asArray(difficultyLinks)

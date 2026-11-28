@@ -4,8 +4,10 @@ import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import {
 	containsWholeWord,
 	distanceMiles,
+	extractRideRegionText,
 	fetchNearbyGroups,
 	fetchNearbyRides,
+	inferRideCountry,
 	loadHomepageDiscoveryData,
 	matchNearbyGroupsInMemory,
 	matchNearbyRidesInMemory
@@ -651,4 +653,281 @@ test('loadHomepageDiscoveryData degrades to featuredGroups instead of 0 local gr
 	assert.equal(degraded.area, '');
 	assert.deepEqual(degraded.featuredGroups, featured);
 	assert.equal(degraded.groupsHref, '/groups?country=US&state_region=IA');
+});
+
+test('inferRideCountry and extractRideRegionText block Bali ID, Delhi IN, and Tour de Plantersville Delaware false positives', () => {
+	assert.equal(
+		inferRideCountry({
+			title: 'Ubud Sunrise Climb',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Ubud, Bali, ID',
+			timezone: 'Asia/Makassar'
+		}),
+		'ID'
+	);
+	assert.equal(
+		inferRideCountry({
+			title: 'Ubud Sunrise Climb',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Ubud, Bali, ID',
+			timezone: 'UTC'
+		}),
+		'ID'
+	);
+	assert.equal(
+		inferRideCountry({
+			title: 'India Gate Sunday Peloton',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Connaught Place, New Delhi, IN',
+			timezone: 'UTC'
+		}),
+		'IN'
+	);
+	assert.equal(
+		inferRideCountry({
+			title: 'Boise River Greenbelt Roll',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Camel Back Park, Boise, ID, US',
+			timezone: 'America/Boise'
+		}),
+		'US'
+	);
+
+	const plantersvilleRide = {
+		id: 'ride-plantersville',
+		title: 'Tour de Plantersville',
+		slug: 'tour-de-plantersville',
+		timezone: 'America/Chicago',
+		start_location_name: 'Tour de Plantersville',
+		start_location_address: 'Plantersville, TX',
+		next_occurrence_start: '2026-12-05T14:00:00Z'
+	};
+	assert.equal(inferRideCountry(plantersvilleRide), 'US');
+	assert.equal(extractRideRegionText(plantersvilleRide), 'TX');
+
+	const wilmingtonMatches = matchNearbyRidesInMemory(
+		[
+			plantersvilleRide,
+			{
+				id: 'ride-bali',
+				title: 'Bali Coastal Ride',
+				slug: 'bali-coastal-ride',
+				timezone: 'Asia/Makassar',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Canggu, Bali, ID',
+				next_occurrence_start: '2026-12-05T00:00:00Z'
+			},
+			{
+				id: 'ride-wilmington',
+				title: 'Brandywine Valley Loop',
+				slug: 'brandywine-valley-loop',
+				timezone: 'America/New_York',
+				start_location_name: 'Meetup event',
+				start_location_address: 'Rockford Park, Wilmington, DE, US',
+				next_occurrence_start: '2026-12-05T13:00:00Z'
+			}
+		],
+		{
+			city: 'Wilmington',
+			region: 'DE',
+			stateRegion: 'DE',
+			country: 'US',
+			latitude: null,
+			longitude: null,
+			hasCoordinates: false,
+			hasLocalScope: true
+		},
+		{ limit: 5 }
+	);
+	assert.deepEqual(
+		wilmingtonMatches.map((ride) => ride.id),
+		['ride-wilmington']
+	);
+});
+
+test('fetchNearbyRides over-fetches match_nearby_rides, drops ID/IN RPC collisions, and recovers via fetchNearbyRidesFallback', async () => {
+	const rpcCalls = [];
+	let fallbackQueried = false;
+
+	const collisionRows = [
+		{
+			id: 'bali-1',
+			title: 'Bali Morning Spin',
+			slug: 'bali-morning-spin',
+			timezone: 'Asia/Makassar',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Ubud, Bali, ID',
+			start_latitude: null,
+			start_longitude: null,
+			next_occurrence_start: '2026-12-01T00:00:00Z',
+			next_occurrence_end: '2026-12-01T02:00:00Z',
+			distance_miles: null,
+			match_score: 20
+		},
+		{
+			id: 'bali-2',
+			title: 'Denpasar Social Ride',
+			slug: 'denpasar-social-ride',
+			timezone: 'UTC',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Denpasar, Bali, ID',
+			start_latitude: null,
+			start_longitude: null,
+			next_occurrence_start: '2026-12-02T00:00:00Z',
+			next_occurrence_end: '2026-12-02T02:00:00Z',
+			distance_miles: null,
+			match_score: 20
+		}
+	];
+
+	const localBoiseFallbackRow = {
+		id: 'boise-local-1',
+		title: 'Boise Foothills No Drop Climb',
+		slug: 'boise-foothills-climb',
+		description: 'Friendly social ride, strictly no drop.',
+		timezone: 'America/Boise',
+		status: 'published',
+		start_location_name: 'Meetup event',
+		start_location_address: 'Camel Back Park, 1200 Heron St, Boise, ID, US',
+		start_latitude: 0,
+		start_longitude: 0,
+		next_occurrence_start: '2026-12-03T16:00:00Z',
+		next_occurrence_end: '2026-12-03T18:00:00Z',
+		ride_details: [{ image_urls: [] }],
+		group: null
+	};
+
+	const supabase = {
+		rpc: async (fnName, params) => {
+			rpcCalls.push({ fnName, params });
+			return { data: collisionRows, error: null };
+		},
+		from: (table) =>
+			createQueryChain(() => {
+				if (table === 'activity_events') {
+					fallbackQueried = true;
+					return { data: [localBoiseFallbackRow], error: null };
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const boiseRegionVisitor = {
+		city: 'Boise',
+		region: 'ID',
+		stateRegion: 'ID',
+		country: 'US',
+		latitude: null,
+		longitude: null,
+		hasCoordinates: false,
+		hasLocalScope: true
+	};
+
+	const res = await fetchNearbyRides(supabase, boiseRegionVisitor, {
+		limit: 2,
+		nowIso: '2026-11-28T00:00:00Z'
+	});
+
+	assert.equal(rpcCalls.length, 1);
+	assert.ok(rpcCalls[0].params.p_limit >= 50);
+	assert.equal(fallbackQueried, true);
+	assert.deepEqual(
+		res.data.map((ride) => ride.id),
+		['boise-local-1']
+	);
+	assert.equal(res.data[0].startLocationName, 'Camel Back Park');
+	assert.equal(res.data[0].startLatitude, null);
+	assert.equal(res.data[0].isNoDrop, true);
+});
+
+test('loadHomepageDiscoveryData filters featuredRides to US timezones, verified country, and non-tour rides on country-only loads', async () => {
+	const featuredCandidateRows = [
+		{
+			id: 'overseas-bali',
+			title: 'Bali Volcano Loop',
+			slug: 'bali-volcano-loop',
+			timezone: 'Asia/Makassar',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Kintamani, Bali, ID',
+			start_latitude: -8.24,
+			start_longitude: 115.37,
+			next_occurrence_start: '2026-12-01T00:00:00Z',
+			next_occurrence_end: '2026-12-01T04:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		},
+		{
+			id: 'commercial-tour',
+			title: '6-Day California Coast Cycling Vacation',
+			slug: 'ca-coast-tour',
+			description: 'Boutique hotels, luggage transfers, and double occupancy included.',
+			timezone: 'America/Los_Angeles',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Santa Barbara, CA, US',
+			start_latitude: 34.4208,
+			start_longitude: -119.6982,
+			next_occurrence_start: '2026-12-02T16:00:00Z',
+			next_occurrence_end: '2026-12-08T23:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		},
+		{
+			id: 'clean-us-featured',
+			title: 'Papago Sunrise Social',
+			slug: 'papago-sunrise-social',
+			description: 'Friendly morning spin, no drop pace.',
+			timezone: 'America/Phoenix',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Papago Park, 625 N Galvin Pkwy, Phoenix, AZ, US',
+			start_latitude: 0,
+			start_longitude: 0,
+			next_occurrence_start: '2026-12-03T14:00:00Z',
+			next_occurrence_end: '2026-12-03T16:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		}
+	];
+
+	const supabase = {
+		rpc: async () => ({ data: [], error: null }),
+		from: (table) =>
+			createQueryChain(() => {
+				if (table === 'activity_events') {
+					return { data: featuredCandidateRows, error: null };
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const countryOnlyVisitor = {
+		city: '',
+		region: '',
+		stateRegion: '',
+		country: 'US',
+		label: '',
+		latitude: null,
+		longitude: null,
+		source: null,
+		hasCoordinates: false,
+		hasLocalScope: false
+	};
+
+	const homepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: countryOnlyVisitor,
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-11-28T00:00:00Z'
+	});
+
+	assert.equal(homepage.rideSource, 'featured');
+	assert.deepEqual(
+		homepage.localRides.map((ride) => ride.id),
+		['clean-us-featured']
+	);
+	assert.equal(homepage.localRides[0].startLocationName, 'Papago Park');
+	assert.equal(homepage.localRides[0].startLatitude, null);
+	assert.equal(homepage.localRides[0].isNoDrop, true);
 });

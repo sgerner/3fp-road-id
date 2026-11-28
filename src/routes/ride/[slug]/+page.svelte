@@ -122,11 +122,22 @@
 			endDate: selectedOccurrence?.ends_at || activity?.ends_at || undefined,
 			eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
 			location:
-				activity?.start_location_name || activity?.start_location_address
+				selectedOccurrence?.start_location_name ||
+				activity?.start_location_name ||
+				selectedOccurrence?.start_location_address ||
+				activity?.start_location_address
 					? {
 							'@type': 'Place',
-							name: activity?.start_location_name || undefined,
-							address: activity?.start_location_address || undefined
+							name:
+								selectedOccurrence?.start_location_name ||
+								activity?.start_location_name ||
+								selectedOccurrence?.start_location_address ||
+								activity?.start_location_address ||
+								undefined,
+							address:
+								selectedOccurrence?.start_location_address ||
+								activity?.start_location_address ||
+								undefined
 						}
 					: undefined
 		};

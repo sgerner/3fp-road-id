@@ -361,3 +361,99 @@ test('queryPublishedUpcomingRides enforces safety ceiling while reporting exact 
 	assert.equal(result.meta.safetyCeiling, 120);
 	assert.equal(result.meta.truncated, true);
 });
+
+test('queryPublishedUpcomingRides filters to US timezones and non-tour rides by default, sanitizes projections, and honors scope=global', async () => {
+	const activities = [
+		makeActivityRow(0, {
+			id: '00000000-0000-4000-8000-000000000101',
+			title: 'Tour de Plantersville',
+			slug: 'tour-de-plantersville',
+			description: 'Community charity ride in Texas, friendly no drop pace.',
+			timezone: 'America/Chicago',
+			start_location_name: 'Tour de Plantersville',
+			start_location_address: 'Plantersville, TX',
+			start_latitude: 0,
+			start_longitude: 0,
+			ride_details: [{ is_no_drop: false, pace_notes: '15 mph', image_urls: [] }],
+			group: null
+		}),
+		makeActivityRow(1, {
+			id: '00000000-0000-4000-8000-000000000102',
+			title: 'Meetup Sunrise Spin',
+			slug: 'meetup-sunrise-spin',
+			description: 'Morning loop',
+			timezone: 'Pacific/Honolulu',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Kapiolani Park, 3840 Paki Ave, Honolulu, HI, US',
+			start_latitude: 21.269,
+			start_longitude: -157.819,
+			group: null
+		}),
+		makeActivityRow(2, {
+			id: '00000000-0000-4000-8000-000000000103',
+			title: 'Toronto Lakeshore Peloton',
+			slug: 'toronto-lakeshore',
+			timezone: 'America/Toronto',
+			start_location_name: 'High Park',
+			start_location_address: 'Toronto, ON, Canada',
+			start_latitude: 43.6465,
+			start_longitude: -79.4637,
+			group: null
+		}),
+		makeActivityRow(3, {
+			id: '00000000-0000-4000-8000-000000000104',
+			title: 'Mallorca Coastal Climb',
+			slug: 'mallorca-climb',
+			timezone: 'America/New_York',
+			start_location_name: 'Mallorca Coastal Climb',
+			start_location_address: 'Palma, Mallorca, Spain',
+			start_latitude: 39.5696,
+			start_longitude: 2.6502,
+			group: null
+		}),
+		makeActivityRow(4, {
+			id: '00000000-0000-4000-8000-000000000105',
+			title: '7-Day Napa Boutique Cycling Tour',
+			slug: 'napa-tour',
+			description: 'Includes boutique hotels, luggage transfers, and double occupancy.',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Napa, CA',
+			start_latitude: 38.2975,
+			start_longitude: -122.2869,
+			group: null
+		})
+	];
+
+	const supabase = createRidesSupabaseMock({ activities });
+	const usResult = await queryPublishedUpcomingRides(supabase, new URLSearchParams(), {
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+
+	assert.equal(supabase.recorded.activityCalls[0].ors.length, 1);
+	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.ilike\.America\/%/);
+	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Honolulu/);
+
+	assert.deepEqual(
+		usResult.data.map((row) => row.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin']
+	);
+	assert.equal(usResult.count, 2);
+	assert.equal(usResult.data[0].startLocationName, 'Plantersville, TX');
+	assert.equal(usResult.data[0].startLatitude, null);
+	assert.equal(usResult.data[0].startLongitude, null);
+	assert.equal(usResult.data[0].isNoDrop, true);
+	assert.equal(usResult.data[1].startLocationName, 'Kapiolani Park');
+
+	const globalSupabase = createRidesSupabaseMock({ activities });
+	const globalResult = await queryPublishedUpcomingRides(
+		globalSupabase,
+		new URLSearchParams('scope=global'),
+		{ nowIso: '2026-11-21T00:00:00.000Z' }
+	);
+	assert.equal(globalSupabase.recorded.activityCalls[0].ors.length, 0);
+	assert.deepEqual(
+		globalResult.data.map((row) => row.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore', 'mallorca-climb']
+	);
+});

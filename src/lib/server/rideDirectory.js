@@ -1,3 +1,11 @@
+import { inferRideCountry } from './proximity.js';
+import {
+	US_TIMEZONE_POSTGREST_OR,
+	isCommercialRideTour,
+	isUsRideTimezone,
+	projectRideReadFields
+} from './rideReadProjection.js';
+
 export const RIDES_CHUNK_SIZE = 500;
 export const RIDES_SAFETY_CEILING = 2000;
 export const RECURRENCE_LOOKUP_BATCH_SIZE = 150;
@@ -56,6 +64,9 @@ export function parseRideListParams(searchParamsInput) {
 		hostParam === 'unclaimed' ||
 		hostParam === 'needed';
 
+	const rawScope = safeTrim(sp.get('scope')).toLowerCase();
+	const scope = rawScope === 'global' ? 'global' : 'us';
+
 	const rawLimit = safeTrim(sp.get('limit'));
 	let limit = RIDES_SAFETY_CEILING;
 	if (rawLimit) {
@@ -70,14 +81,13 @@ export function parseRideListParams(searchParamsInput) {
 		difficulty,
 		hostGroupId,
 		needsHost,
+		scope,
 		limit
 	};
 }
 
 export function normalizeRideListRow(activity, recurringActivityIds) {
-	const rideDetails = Array.isArray(activity.ride_details)
-		? (activity.ride_details[0] ?? null)
-		: (activity.ride_details ?? null);
+	const projected = projectRideReadFields(activity);
 
 	return {
 		id: activity.id,
@@ -88,16 +98,17 @@ export function normalizeRideListRow(activity, recurringActivityIds) {
 		timezone: activity.timezone,
 		hostUserId: activity.host_user_id,
 		hostGroupId: activity.host_group_id,
-		startLocationName: activity.start_location_name,
+		startLocationName: projected.startLocationName,
 		startLocationAddress: activity.start_location_address,
-		startLatitude: activity.start_latitude,
-		startLongitude: activity.start_longitude,
+		startLatitude: projected.startLatitude,
+		startLongitude: projected.startLongitude,
 		nextOccurrenceStart: activity.next_occurrence_start,
 		nextOccurrenceEnd: activity.next_occurrence_end,
 		recurrenceEnabled: recurringActivityIds.has(activity.id),
 		group: activity.group ?? null,
-		rideDetails,
-		imageUrls: rideDetails?.image_urls ?? [],
+		rideDetails: projected.rideDetails,
+		isNoDrop: projected.isNoDrop,
+		imageUrls: projected.rideDetails?.image_urls ?? [],
 		difficultyLevels: (activity.difficulty_links ?? [])
 			.map((entry) => entry?.level)
 			.filter(Boolean),
@@ -125,7 +136,7 @@ function buildSelectColumns({ filterByDifficulty = false } = {}) {
 		next_occurrence_start,
 		next_occurrence_end,
 		ride_details(*),
-		group:groups(id,slug,name,city,state_region),
+		group:groups(id,slug,name,city,state_region,country),
 		difficulty_links:activity_x_ride_difficulty_levels(level:ride_difficulty_levels(*)),
 		discipline_links:activity_x_riding_disciplines(discipline:riding_disciplines(*))${
 			filterByDifficulty
@@ -293,6 +304,8 @@ export async function queryPublishedUpcomingRides(
 		filterByDifficulty: Boolean(difficultyLevelIds?.length)
 	});
 
+	const restrictToUsScope = params.scope !== 'global';
+
 	function buildChunkQuery(from, to, includeCount) {
 		let query = supabase
 			.from('activity_events')
@@ -310,7 +323,11 @@ export async function queryPublishedUpcomingRides(
 		if (difficultyLevelIds?.length) {
 			query = query.in('difficulty_filter.difficulty_level_id', difficultyLevelIds);
 		}
-		if (searchOrFilter) {
+		if (restrictToUsScope && searchOrFilter) {
+			query = query.or(`and(or(${US_TIMEZONE_POSTGREST_OR}),or(${searchOrFilter}))`);
+		} else if (restrictToUsScope) {
+			query = query.or(US_TIMEZONE_POSTGREST_OR);
+		} else if (searchOrFilter) {
 			query = query.or(searchOrFilter);
 		}
 
@@ -324,10 +341,15 @@ export async function queryPublishedUpcomingRides(
 	const seenIds = new Set();
 	let from = 0;
 	let exactTotal = null;
+	let droppedInChunks = 0;
+	let exhaustedSource = false;
 
 	while (activities.length < effectiveCeiling) {
 		const remaining = effectiveCeiling - activities.length;
-		const windowSize = Math.min(safeChunkSize, remaining);
+		const windowSize = Math.min(
+			safeChunkSize,
+			Math.max(remaining, droppedInChunks ? safeChunkSize : remaining)
+		);
 		const includeCount = exactTotal === null;
 		const { data, error, count } = await buildChunkQuery(from, from + windowSize - 1, includeCount);
 		if (error) throw error;
@@ -335,17 +357,45 @@ export async function queryPublishedUpcomingRides(
 			exactTotal = count;
 		}
 		const batch = Array.isArray(data) ? data : [];
-		if (!batch.length) break;
+		if (!batch.length) {
+			exhaustedSource = true;
+			break;
+		}
 
 		for (const row of batch) {
 			if (!row?.id || seenIds.has(row.id)) continue;
 			seenIds.add(row.id);
-			activities.push(row);
+
+			if (isCommercialRideTour(row)) {
+				droppedInChunks += 1;
+				continue;
+			}
+			if (restrictToUsScope) {
+				if (!isUsRideTimezone(row.timezone)) {
+					droppedInChunks += 1;
+					continue;
+				}
+				const rideCountry = inferRideCountry(row);
+				if (rideCountry && rideCountry !== 'US') {
+					droppedInChunks += 1;
+					continue;
+				}
+			}
+
+			if (activities.length < effectiveCeiling) {
+				activities.push(row);
+			}
 		}
 
 		from += batch.length;
-		if (Number.isFinite(exactTotal) && from >= exactTotal) break;
-		if (batch.length < windowSize) break;
+		if (Number.isFinite(exactTotal) && from >= exactTotal) {
+			exhaustedSource = true;
+			break;
+		}
+		if (batch.length < windowSize) {
+			exhaustedSource = true;
+			break;
+		}
 	}
 
 	const activityIds = activities.map((activity) => activity.id).filter(Boolean);
@@ -369,7 +419,11 @@ export async function queryPublishedUpcomingRides(
 	}
 
 	const rows = activities.map((activity) => normalizeRideListRow(activity, recurringActivityIds));
-	const total = Number.isFinite(exactTotal) ? exactTotal : rows.length;
+	const total = exhaustedSource
+		? rows.length
+		: Number.isFinite(exactTotal)
+			? Math.max(rows.length, exactTotal - droppedInChunks)
+			: rows.length;
 
 	return {
 		data: rows,

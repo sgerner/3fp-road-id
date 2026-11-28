@@ -1,0 +1,691 @@
+import {
+	AU_STATES,
+	CA_PROVINCES,
+	US_STATES,
+	normalizeCountryCode,
+	normalizeRegionCode
+} from './visitorLocation.js';
+
+export const US_TIMEZONE_POSTGREST_OR =
+	'timezone.ilike.America/%,timezone.eq.Pacific/Honolulu,timezone.ilike.US/%';
+
+export const NO_DROP_TEXT_RE = /\bno[\s-]+drop\b/i;
+
+export const US_IANA_TIMEZONES = new Set([
+	'America/Adak',
+	'America/Anchorage',
+	'America/Atka',
+	'America/Boise',
+	'America/Chicago',
+	'America/Denver',
+	'America/Detroit',
+	'America/Fort_Wayne',
+	'America/Indiana/Indianapolis',
+	'America/Indiana/Knox',
+	'America/Indiana/Marengo',
+	'America/Indiana/Petersburg',
+	'America/Indiana/Tell_City',
+	'America/Indiana/Vevay',
+	'America/Indiana/Vincennes',
+	'America/Indiana/Winamac',
+	'America/Indianapolis',
+	'America/Juneau',
+	'America/Kentucky/Louisville',
+	'America/Kentucky/Monticello',
+	'America/Knox_IN',
+	'America/Los_Angeles',
+	'America/Louisville',
+	'America/Menominee',
+	'America/Metlakatla',
+	'America/New_York',
+	'America/Nome',
+	'America/North_Dakota/Beulah',
+	'America/North_Dakota/Center',
+	'America/North_Dakota/New_Salem',
+	'America/Phoenix',
+	'America/Puerto_Rico',
+	'America/Shiprock',
+	'America/Sitka',
+	'America/St_Thomas',
+	'America/Yakutat',
+	'Pacific/Guam',
+	'Pacific/Honolulu',
+	'Pacific/Pago_Pago',
+	'Pacific/Saipan',
+	'US/Alaska',
+	'US/Aleutian',
+	'US/Arizona',
+	'US/Central',
+	'US/East-Indiana',
+	'US/Eastern',
+	'US/Hawaii',
+	'US/Indiana-Starke',
+	'US/Michigan',
+	'US/Mountain',
+	'US/Pacific',
+	'US/Samoa'
+]);
+
+const CA_IANA_TIMEZONES = new Set([
+	'America/Atikokan',
+	'America/Blanc-Sablon',
+	'America/Cambridge_Bay',
+	'America/Coral_Harbour',
+	'America/Creston',
+	'America/Dawson',
+	'America/Dawson_Creek',
+	'America/Edmonton',
+	'America/Fort_Nelson',
+	'America/Glace_Bay',
+	'America/Goose_Bay',
+	'America/Halifax',
+	'America/Inuvik',
+	'America/Iqaluit',
+	'America/Moncton',
+	'America/Montreal',
+	'America/Nipigon',
+	'America/Pangnirtung',
+	'America/Rainy_River',
+	'America/Rankin_Inlet',
+	'America/Regina',
+	'America/Resolute',
+	'America/St_Johns',
+	'America/Swift_Current',
+	'America/Thunder_Bay',
+	'America/Toronto',
+	'America/Vancouver',
+	'America/Whitehorse',
+	'America/Winnipeg',
+	'America/Yellowknife'
+]);
+
+const MX_IANA_TIMEZONES = new Set([
+	'America/Bahia_Banderas',
+	'America/Cancun',
+	'America/Chihuahua',
+	'America/Ciudad_Juarez',
+	'America/Ensenada',
+	'America/Hermosillo',
+	'America/Matamoros',
+	'America/Mazatlan',
+	'America/Merida',
+	'America/Mexico_City',
+	'America/Monterrey',
+	'America/Ojinaga',
+	'America/Santa_Isabel',
+	'America/Tijuana'
+]);
+
+const TIMEZONE_TO_COUNTRY = new Map([
+	['Asia/Jakarta', 'ID'],
+	['Asia/Jayapura', 'ID'],
+	['Asia/Makassar', 'ID'],
+	['Asia/Pontianak', 'ID'],
+	['Asia/Ujung_Pandang', 'ID'],
+	['Asia/Calcutta', 'IN'],
+	['Asia/Kolkata', 'IN'],
+	['Asia/Tokyo', 'JP'],
+	['Asia/Singapore', 'SG'],
+	['Asia/Manila', 'PH'],
+	['Asia/Bangkok', 'TH'],
+	['Asia/Seoul', 'KR'],
+	['Asia/Hong_Kong', 'HK'],
+	['Asia/Taipei', 'TW'],
+	['Asia/Shanghai', 'CN'],
+	['Asia/Chongqing', 'CN'],
+	['Asia/Dubai', 'AE'],
+	['Asia/Jerusalem', 'IL'],
+	['Asia/Tel_Aviv', 'IL'],
+	['Asia/Kuala_Lumpur', 'MY'],
+	['Asia/Kuching', 'MY'],
+	['Asia/Ho_Chi_Minh', 'VN'],
+	['Asia/Saigon', 'VN'],
+	['Europe/London', 'GB'],
+	['Europe/Belfast', 'GB'],
+	['Europe/Dublin', 'IE'],
+	['Europe/Paris', 'FR'],
+	['Europe/Berlin', 'DE'],
+	['Europe/Busingen', 'DE'],
+	['Europe/Madrid', 'ES'],
+	['Atlantic/Canary', 'ES'],
+	['Europe/Rome', 'IT'],
+	['Europe/Lisbon', 'PT'],
+	['Atlantic/Madeira', 'PT'],
+	['Europe/Amsterdam', 'NL'],
+	['Europe/Brussels', 'BE'],
+	['Europe/Zurich', 'CH'],
+	['Europe/Vienna', 'AT'],
+	['Europe/Warsaw', 'PL'],
+	['Europe/Prague', 'CZ'],
+	['Europe/Stockholm', 'SE'],
+	['Europe/Oslo', 'NO'],
+	['Europe/Copenhagen', 'DK'],
+	['Europe/Helsinki', 'FI'],
+	['Europe/Athens', 'GR'],
+	['Europe/Budapest', 'HU'],
+	['Europe/Bucharest', 'RO'],
+	['Europe/Istanbul', 'TR'],
+	['Pacific/Auckland', 'NZ'],
+	['Pacific/Chatham', 'NZ'],
+	['Africa/Johannesburg', 'ZA'],
+	['America/Bogota', 'CO'],
+	['America/Sao_Paulo', 'BR'],
+	['America/Fortaleza', 'BR'],
+	['America/Recife', 'BR'],
+	['America/Bahia', 'BR'],
+	['America/Belem', 'BR'],
+	['America/Manaus', 'BR'],
+	['America/Cuiaba', 'BR'],
+	['America/Campo_Grande', 'BR'],
+	['America/Porto_Velho', 'BR'],
+	['America/Buenos_Aires', 'AR'],
+	['America/Santiago', 'CL'],
+	['America/Lima', 'PE'],
+	['America/Costa_Rica', 'CR'],
+	['America/Panama', 'PA']
+]);
+
+const LEGACY_TITLE_PREFIX_RE =
+	/^[A-Z]{2,6}\s*(?:-\s*)?\((?=[^)]*(?:weekly|monthly|daily|bi[- ]?monthly|bimonthly|every other))[^)]*\)\s*:?\s*/i;
+const TITLE_FORMATTING_PREFIX_RE = /^(?:[A-Z]{2,6}\s*:\s*\((?:[^)]*)\)\s*|[A-Z]{2,6}\s*-\s*)/i;
+
+const PLACEHOLDER_LOCATION_NAMES = new Set([
+	'meetup event',
+	'meetup group',
+	'weeklyrides listing',
+	'reference link',
+	'event link',
+	'event website',
+	'website',
+	'register',
+	'register here',
+	'more info',
+	'more information',
+	'learn more',
+	'click here',
+	'details',
+	'rsvp'
+]);
+
+const STREET_NUMBER_PREFIX_RE = /^\d+[a-z]?(?:-\d+[a-z]?)?\s+[A-Za-z0-9]/i;
+
+const COMMERCIAL_TOUR_COPY_RE =
+	/\b(?:double\s+occupancy|single\s+supplement|luggage\s+transfers?|van[- ]supported\s+tours?|support\s+van\s+and\s+hotels?|boutique\s+hotels?|hotel\s+accommodations?|guided\s+(?:bike|bicycle|cycling)\s+tours?|self[- ]guided\s+(?:bike|bicycle|cycling)\s+tours?|(?:bike|bicycle|cycling)\s+(?:vacations?|holidays?|tour\s+packages?|tour\s+company|tour\s+operator)|all[- ]inclusive\s+(?:bike|bicycle|cycling)|per\s+person\s+(?:based\s+on|sharing))\b/i;
+
+const MULTI_DAY_TOUR_SPAN_RE =
+	/\b(?:[2-9]|\d{2,})\s*[-–]?\s*(?:day|night)s?\b[\s\S]{0,60}\b(?:bike|bicycle|cycling|biking)?\s*(?:tours?|trips?|vacations?|holidays?|expeditions?)\b|\b(?:bike|bicycle|cycling|biking)\s+(?:tours?|trips?|vacations?|holidays?|expeditions?)\b[\s\S]{0,40}\b(?:[2-9]|\d{2,})\s*[-–]?\s*(?:day|night)s?\b/i;
+
+const COMMERCIAL_TOUR_GROUP_RE =
+	/Meetup group:\s*[^\n]*\b(?:bike\s+tours?|cycling\s+tours?|bicycle\s+tours?|active\s+vacations?|cycling\s+holidays?|cycling\s+vacations?|adventure\s+tours?)\b/i;
+
+const WEEKLYRIDES_TOURING_CATEGORY_RE = /(?:^|\n)\s*Category:\s*Touring\s*(?:$|\n)/i;
+
+const MULTI_DAY_TOUR_THRESHOLD_MS = 36 * 60 * 60 * 1000;
+
+function safeTrim(value) {
+	if (value === null || value === undefined) return '';
+	return String(value).trim();
+}
+
+function compactWhitespace(value) {
+	return safeTrim(value).replace(/\s+/g, ' ').trim();
+}
+
+function stripPostalSuffix(value) {
+	return compactWhitespace(value)
+		.replace(/\s+\d{5}(?:-\d{4})?$/, '')
+		.replace(/\s+[A-Za-z]\d[A-Za-z]\s*\d[A-Za-z]\d$/, '')
+		.trim();
+}
+
+export function normalizeComparableRideTitle(value) {
+	const cleaned = compactWhitespace(value)
+		.replace(LEGACY_TITLE_PREFIX_RE, '')
+		.replace(TITLE_FORMATTING_PREFIX_RE, '')
+		.replace(/\s{2,}/g, ' ')
+		.replace(/[:-]+$/g, '')
+		.trim();
+	return cleaned.toLowerCase();
+}
+
+export function isUsRideTimezone(timezone) {
+	const tz = safeTrim(timezone);
+	if (!tz) return false;
+	return US_IANA_TIMEZONES.has(tz);
+}
+
+export function inferCountryFromTimezone(timezone) {
+	const tz = safeTrim(timezone);
+	if (!tz || tz === 'UTC' || tz === 'Etc/UTC' || tz === 'GMT' || tz === 'Etc/GMT') {
+		return '';
+	}
+	if (US_IANA_TIMEZONES.has(tz)) return 'US';
+	if (CA_IANA_TIMEZONES.has(tz) || tz.startsWith('Canada/')) return 'CA';
+	if (MX_IANA_TIMEZONES.has(tz) || tz.startsWith('Mexico/')) return 'MX';
+	if (TIMEZONE_TO_COUNTRY.has(tz)) return TIMEZONE_TO_COUNTRY.get(tz) || '';
+	if (tz.startsWith('Australia/')) return 'AU';
+	if (tz.startsWith('America/Argentina/')) return 'AR';
+	if (
+		tz.startsWith('Europe/') ||
+		tz.startsWith('Asia/') ||
+		tz.startsWith('Africa/') ||
+		tz.startsWith('Indian/')
+	) {
+		return 'ZZ';
+	}
+	if (tz.startsWith('America/') || tz.startsWith('Pacific/')) {
+		return 'ZZ';
+	}
+	return '';
+}
+
+export function sanitizeCoordinatePair(rawLatitude, rawLongitude) {
+	if (
+		rawLatitude === null ||
+		rawLatitude === undefined ||
+		typeof rawLatitude === 'boolean' ||
+		rawLongitude === null ||
+		rawLongitude === undefined ||
+		typeof rawLongitude === 'boolean'
+	) {
+		return { latitude: null, longitude: null };
+	}
+	const latStr = typeof rawLatitude === 'string' ? rawLatitude.trim() : rawLatitude;
+	const lngStr = typeof rawLongitude === 'string' ? rawLongitude.trim() : rawLongitude;
+	if (latStr === '' || lngStr === '') {
+		return { latitude: null, longitude: null };
+	}
+	const latitude = Number(latStr);
+	const longitude = Number(lngStr);
+	if (
+		!Number.isFinite(latitude) ||
+		!Number.isFinite(longitude) ||
+		(latitude === 0 && longitude === 0) ||
+		latitude < -90 ||
+		latitude > 90 ||
+		longitude < -180 ||
+		longitude > 180
+	) {
+		return { latitude: null, longitude: null };
+	}
+	return { latitude, longitude };
+}
+
+export function isCorruptedLocationName(rawLocationName, rawTitle = '') {
+	const name = compactWhitespace(rawLocationName);
+	if (!name) return true;
+	const lower = name.toLowerCase();
+	if (PLACEHOLDER_LOCATION_NAMES.has(lower)) return true;
+	if (/^(?:https?:\/\/|www\.)\S+$/i.test(name)) return true;
+
+	const title = compactWhitespace(rawTitle);
+	if (title) {
+		if (lower === title.toLowerCase()) return true;
+		const normalizedName = normalizeComparableRideTitle(name);
+		const normalizedTitle = normalizeComparableRideTitle(title);
+		if (normalizedName && normalizedTitle && normalizedName === normalizedTitle) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isKnownRegionToken(value) {
+	const cleaned = stripPostalSuffix(value);
+	if (!cleaned) return false;
+	const usCode = normalizeRegionCode('US', cleaned);
+	if (US_STATES[usCode]) return true;
+	const caCode = normalizeRegionCode('CA', cleaned);
+	if (CA_PROVINCES[caCode]) return true;
+	const auCode = normalizeRegionCode('AU', cleaned);
+	if (AU_STATES[auCode]) return true;
+	return /^[A-Z]{2,3}$/.test(cleaned);
+}
+
+function isTrailingCountrySegment(lastRaw, prevRaw) {
+	const last = stripPostalSuffix(lastRaw);
+	if (!last) return false;
+	const upper = last.toUpperCase();
+
+	if (upper === 'CA') {
+		if (!prevRaw) return false;
+		const caCode = normalizeRegionCode('CA', stripPostalSuffix(prevRaw));
+		return Boolean(CA_PROVINCES[caCode]);
+	}
+
+	if (
+		['UNITED STATES', 'UNITED STATES OF AMERICA', 'USA', 'U.S.A.', 'U.S.', 'US'].includes(upper)
+	) {
+		return true;
+	}
+
+	const normalizedCountry = normalizeCountryCode(last);
+	if (!normalizedCountry) return false;
+	if (last.length > 2) return true;
+
+	// Two-letter tail: if it does not collide with a US state code (e.g. GB, ES, FR, AU, NZ, MX), it is a country.
+	const usCode = normalizeRegionCode('US', last);
+	if (!US_STATES[usCode]) return true;
+
+	return false;
+}
+
+/**
+ * @param {any} rawAddress
+ * @param {any} [fallbackGroup]
+ */
+export function deriveVenueNameFromAddress(rawAddress, fallbackGroup = null) {
+	const address = compactWhitespace(rawAddress);
+	if (address) {
+		const rawSegments = address
+			.split(',')
+			.map((segment) => compactWhitespace(segment))
+			.filter(Boolean);
+
+		// Drop standalone numeric postal-code segments (e.g. Nominatim "... , Arizona, 85281, United States")
+		const segments = rawSegments.filter(
+			(part, idx) => idx === 0 || !/^\d{4,6}(?:-\d{4})?$/.test(part)
+		);
+
+		if (segments.length === 1) {
+			return stripPostalSuffix(segments[0]) || segments[0];
+		}
+
+		const working = segments.slice();
+		const last = working[working.length - 1];
+		const prev = working.length >= 2 ? working[working.length - 2] : '';
+		if (working.length >= 2 && isTrailingCountrySegment(last, prev)) {
+			working.pop();
+		}
+
+		// Re-filter trailing standalone postal code if it preceded the country segment
+		while (working.length >= 2 && /^\d{4,6}(?:-\d{4})?$/.test(working[working.length - 1])) {
+			working.pop();
+		}
+
+		if (working.length === 1) {
+			return stripPostalSuffix(working[0]) || working[0];
+		}
+
+		if (working.length === 2) {
+			const first = working[0];
+			const second = stripPostalSuffix(working[1]) || working[1];
+			if (isKnownRegionToken(second) || STREET_NUMBER_PREFIX_RE.test(first)) {
+				return [first, second].filter(Boolean).join(', ');
+			}
+			return first;
+		}
+
+		if (working.length >= 3) {
+			const lead = working[0];
+			if (!STREET_NUMBER_PREFIX_RE.test(lead) && !isCorruptedLocationName(lead)) {
+				return lead;
+			}
+			const stateSeg = stripPostalSuffix(working[working.length - 1]);
+			let cityIdx = working.length - 2;
+			while (cityIdx > 0 && /\bcounty$/i.test(working[cityIdx])) {
+				cityIdx -= 1;
+			}
+			const citySeg = stripPostalSuffix(working[cityIdx]);
+			if (citySeg && stateSeg && !STREET_NUMBER_PREFIX_RE.test(citySeg)) {
+				return `${citySeg}, ${stateSeg}`;
+			}
+			return lead;
+		}
+	}
+
+	const groupCity = compactWhitespace(fallbackGroup?.city ?? fallbackGroup?.group_city);
+	const groupRegion = compactWhitespace(
+		fallbackGroup?.state_region ?? fallbackGroup?.group_state_region
+	);
+	if (groupCity || groupRegion) {
+		return [groupCity, groupRegion].filter(Boolean).join(', ');
+	}
+
+	return '';
+}
+
+/**
+ * @param {{ startLocationName?: any, startLocationAddress?: any, title?: any, group?: any }} [options]
+ */
+export function sanitizeRideLocationName({
+	startLocationName,
+	startLocationAddress,
+	title,
+	group = null
+} = {}) {
+	const rawName = compactWhitespace(startLocationName);
+	if (!isCorruptedLocationName(rawName, title)) {
+		return rawName;
+	}
+	return deriveVenueNameFromAddress(startLocationAddress, group);
+}
+
+/**
+ * @param {{ existingIsNoDrop?: any, title?: any, summary?: any, description?: any, paceNotes?: any, accessibilityNotes?: any }} [options]
+ */
+export function inferNoDropFlag({
+	existingIsNoDrop = false,
+	title = '',
+	summary = '',
+	description = '',
+	paceNotes = '',
+	accessibilityNotes = ''
+} = {}) {
+	if (existingIsNoDrop === true) return true;
+	const combined = [title, summary, description, paceNotes, accessibilityNotes]
+		.map((part) => safeTrim(part))
+		.filter(Boolean)
+		.join('\n');
+	if (!combined) return false;
+	return NO_DROP_TEXT_RE.test(combined);
+}
+
+function parseTimestampMs(value) {
+	if (!value) return null;
+	if (value instanceof Date) {
+		const ms = value.getTime();
+		return Number.isFinite(ms) ? ms : null;
+	}
+	const raw = safeTrim(value);
+	if (!raw) return null;
+	const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+	if (dateOnlyMatch) {
+		return Date.UTC(
+			Number(dateOnlyMatch[1]),
+			Number(dateOnlyMatch[2]) - 1,
+			Number(dateOnlyMatch[3])
+		);
+	}
+	const parsed = Date.parse(raw);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function isCommercialRideTour(ride) {
+	if (!ride || typeof ride !== 'object') return false;
+
+	const startMs = parseTimestampMs(
+		ride.nextOccurrenceStart ?? ride.next_occurrence_start ?? ride.starts_at ?? ride.startDate
+	);
+	const endMs = parseTimestampMs(
+		ride.nextOccurrenceEnd ?? ride.next_occurrence_end ?? ride.ends_at ?? ride.endDate
+	);
+	if (startMs !== null && endMs !== null && endMs - startMs >= MULTI_DAY_TOUR_THRESHOLD_MS) {
+		return true;
+	}
+
+	const category = safeTrim(ride.category).toLowerCase();
+	if (category === 'touring') return true;
+
+	const rideDetails = Array.isArray(ride.ride_details)
+		? ride.ride_details[0]
+		: (ride.rideDetails ?? ride.ride_details ?? null);
+
+	const combinedText = [
+		ride.title,
+		ride.summary,
+		ride.description,
+		rideDetails?.pace_notes,
+		ride.group?.name ?? ride.group_name
+	]
+		.map((part) => safeTrim(part))
+		.filter(Boolean)
+		.join('\n');
+
+	if (!combinedText) return false;
+
+	if (WEEKLYRIDES_TOURING_CATEGORY_RE.test(combinedText)) return true;
+	if (COMMERCIAL_TOUR_COPY_RE.test(combinedText)) return true;
+	if (COMMERCIAL_TOUR_GROUP_RE.test(combinedText)) return true;
+	if (MULTI_DAY_TOUR_SPAN_RE.test(combinedText)) return true;
+
+	return false;
+}
+
+/**
+ * @param {Record<string, any>} [input]
+ */
+export function projectRideReadFields(input = {}) {
+	const rawRideDetails = Array.isArray(input.ride_details)
+		? (input.ride_details[0] ?? null)
+		: (input.rideDetails ?? input.ride_details ?? null);
+
+	const rawGroup = Array.isArray(input.group) ? (input.group[0] ?? null) : (input.group ?? null);
+	const groupFallback = rawGroup || {
+		city: input.group_city,
+		state_region: input.group_state_region
+	};
+
+	const title = input.title ?? '';
+	const summary = input.summary ?? '';
+	const description = input.description ?? '';
+	const startLocationAddress = input.startLocationAddress ?? input.start_location_address ?? null;
+	const rawStartLocationName = input.startLocationName ?? input.start_location_name ?? '';
+
+	const startLocationName = sanitizeRideLocationName({
+		startLocationName: rawStartLocationName,
+		startLocationAddress,
+		title,
+		group: groupFallback
+	});
+
+	const coords = sanitizeCoordinatePair(
+		input.startLatitude ?? input.start_latitude,
+		input.startLongitude ?? input.start_longitude
+	);
+
+	const isNoDrop = inferNoDropFlag({
+		existingIsNoDrop: Boolean(rawRideDetails?.is_no_drop ?? input.is_no_drop ?? input.isNoDrop),
+		title,
+		summary,
+		description,
+		paceNotes: rawRideDetails?.pace_notes ?? '',
+		accessibilityNotes: rawRideDetails?.accessibility_notes ?? ''
+	});
+
+	const rideDetails = rawRideDetails
+		? {
+				...rawRideDetails,
+				is_no_drop: isNoDrop
+			}
+		: {
+				is_no_drop: isNoDrop,
+				image_urls: Array.isArray(input.image_urls)
+					? input.image_urls
+					: Array.isArray(input.imageUrls)
+						? input.imageUrls
+						: []
+			};
+
+	return {
+		startLocationName,
+		start_location_name: startLocationName,
+		startLatitude: coords.latitude,
+		startLongitude: coords.longitude,
+		start_latitude: coords.latitude,
+		start_longitude: coords.longitude,
+		isNoDrop,
+		is_no_drop: isNoDrop,
+		rideDetails
+	};
+}
+
+/**
+ * @param {any} options
+ * @returns {{ activity: any, rideDetails: any, occurrences: any[] }}
+ */
+export function projectLoadedRideRecord({
+	activity,
+	rideDetails = null,
+	occurrenceRows = [],
+	rsvpsByOccurrenceId = new Map(),
+	formatOccurrenceTitle = (act, occ) => safeTrim(occ?.title_override || act?.title),
+	includeTemplates = false
+}) {
+	const shouldProjectReadFields = !includeTemplates;
+	const projected = shouldProjectReadFields
+		? projectRideReadFields({
+				...activity,
+				rideDetails
+			})
+		: null;
+
+	const resolvedActivity = projected
+		? {
+				...activity,
+				start_location_name: projected.start_location_name,
+				start_latitude: projected.start_latitude,
+				start_longitude: projected.start_longitude
+			}
+		: activity;
+
+	const resolvedRideDetails = projected ? projected.rideDetails : (rideDetails ?? null);
+
+	const resolvedOccurrences = (Array.isArray(occurrenceRows) ? occurrenceRows : []).map(
+		(occurrence) => {
+			if (!shouldProjectReadFields) {
+				return {
+					...occurrence,
+					title: formatOccurrenceTitle(resolvedActivity, occurrence),
+					rsvps: rsvpsByOccurrenceId.get(String(occurrence.id)) ?? []
+				};
+			}
+			const hasOwnLocationName = safeTrim(occurrence.start_location_name) !== '';
+			const occLocationName = hasOwnLocationName
+				? sanitizeRideLocationName({
+						startLocationName: occurrence.start_location_name,
+						startLocationAddress:
+							occurrence.start_location_address || resolvedActivity.start_location_address,
+						title: formatOccurrenceTitle(resolvedActivity, occurrence),
+						group: resolvedActivity.group
+					})
+				: occurrence.start_location_name;
+			const hasOwnCoords =
+				occurrence.start_latitude !== null &&
+				occurrence.start_latitude !== undefined &&
+				occurrence.start_longitude !== null &&
+				occurrence.start_longitude !== undefined;
+			const occCoords = hasOwnCoords
+				? sanitizeCoordinatePair(occurrence.start_latitude, occurrence.start_longitude)
+				: {
+						latitude: occurrence.start_latitude ?? null,
+						longitude: occurrence.start_longitude ?? null
+					};
+
+			return {
+				...occurrence,
+				start_location_name: occLocationName,
+				start_latitude: occCoords.latitude,
+				start_longitude: occCoords.longitude,
+				title: formatOccurrenceTitle(resolvedActivity, occurrence),
+				rsvps: rsvpsByOccurrenceId.get(String(occurrence.id)) ?? []
+			};
+		}
+	);
+
+	return {
+		activity: resolvedActivity,
+		rideDetails: resolvedRideDetails,
+		occurrences: resolvedOccurrences
+	};
+}

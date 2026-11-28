@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { fetchExistingRideEventsBySourceId, importRideSeedData } from './ride-imports.js';
+import { importMeetupRoadCyclingTopic, mapGroupEventToSeedEvent } from './meetup-topic-imports.js';
+import {
+	extractLocationName,
+	fetchExistingRideEventsBySourceId,
+	importRideSeedData
+} from './ride-imports.js';
+import { parseWeeklyRidesRssFeed } from './weeklyrides-imports.js';
 
 function createSourceLookupSupabase(rows) {
 	const queries = [];
@@ -359,4 +365,289 @@ test('importRideSeedData updates missing existing coordinates when requested', a
 	assert.deepEqual(result.coordinatesUpdated, [
 		{ sourceEventId: 'source-1', activityId: 'activity-1', title: 'Sample Ride' }
 	]);
+});
+
+test('mapGroupEventToSeedEvent and importMeetupRoadCyclingTopic filter non-US/tour Meetup events, null (0, 0), and extract real venue names', async () => {
+	const usGroup = {
+		id: 'g-boise',
+		name: 'Boise Road Riders',
+		urlname: 'boise-road-riders',
+		city: 'Boise',
+		state: 'ID',
+		country: 'us',
+		timezone: 'America/Boise'
+	};
+
+	const validZeroCoordEvent = mapGroupEventToSeedEvent(usGroup, {
+		id: 'ev-1',
+		title: 'Foothills Morning Climb',
+		eventUrl: 'https://www.meetup.com/boise-road-riders/events/1/',
+		description: 'Friendly no drop group ride.',
+		dateTime: '2026-08-15T08:00:00-06:00',
+		endTime: '2026-08-15T10:30:00-06:00',
+		isOnline: false,
+		venue: {
+			name: 'Camel Back Park',
+			address: '1200 Heron St',
+			city: 'Boise',
+			state: 'ID',
+			country: 'us',
+			lat: 0,
+			lon: 0
+		}
+	});
+	assert.ok(validZeroCoordEvent);
+	assert.equal(validZeroCoordEvent.startLocationName, 'Camel Back Park');
+	assert.equal(validZeroCoordEvent.startLatitude, null);
+	assert.equal(validZeroCoordEvent.startLongitude, null);
+	assert.equal(validZeroCoordEvent.geocodeCountryCodes, 'us');
+
+	assert.equal(
+		mapGroupEventToSeedEvent(
+			{ ...usGroup, country: 'id', timezone: 'Asia/Makassar' },
+			{
+				id: 'ev-bali',
+				title: 'Bali Sunrise Ride',
+				eventUrl: 'https://www.meetup.com/bali-riders/events/2/',
+				dateTime: '2026-08-15T06:00:00+08:00',
+				venue: { name: 'Ubud Square', city: 'Bali', country: 'id', lat: -8.5069, lon: 115.2625 }
+			}
+		),
+		null
+	);
+
+	assert.equal(
+		mapGroupEventToSeedEvent(usGroup, {
+			id: 'ev-online',
+			title: 'Zwift Virtual Social',
+			eventUrl: 'https://www.meetup.com/boise-road-riders/events/3/',
+			dateTime: '2026-08-15T18:00:00-06:00',
+			isOnline: true
+		}),
+		null
+	);
+
+	assert.equal(
+		mapGroupEventToSeedEvent(usGroup, {
+			id: 'ev-tour',
+			title: '6-Day Sun Valley Boutique Cycling Tour',
+			eventUrl: 'https://www.meetup.com/boise-road-riders/events/4/',
+			description: 'Includes boutique hotels, luggage transfers, and double occupancy.',
+			dateTime: '2026-08-15T08:00:00-06:00',
+			endTime: '2026-08-21T17:00:00-06:00',
+			venue: { name: 'Boise Depot', city: 'Boise', state: 'ID', country: 'us' }
+		}),
+		null
+	);
+
+	const graphqlOperations = [];
+	const fetchHttp = async (_url, options) => {
+		const body = JSON.parse(String(options.body));
+		graphqlOperations.push({
+			operationName: body.operationName,
+			variables: body.variables
+		});
+		if (body.operationName === 'getAllTopicGroupsByUrlkey') {
+			return new Response(
+				JSON.stringify({
+					data: {
+						topicByUrlkey: {
+							id: 't1',
+							name: 'Road Cycling',
+							groups: {
+								edges: [
+									{
+										node: {
+											id: 'g-id',
+											name: 'Bali Cycling Club',
+											city: 'Denpasar',
+											state: '',
+											country: 'id',
+											urlname: 'bali-cycling-club'
+										}
+									},
+									{
+										node: {
+											id: 'g-us',
+											name: 'Tempe Road Club',
+											city: 'Tempe',
+											state: 'AZ',
+											country: 'US',
+											urlname: 'tempe-road-club'
+										}
+									}
+								],
+								pageInfo: { endCursor: null, hasNextPage: false }
+							}
+						}
+					}
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		return new Response(
+			JSON.stringify({
+				data: {
+					groupByUrlname: {
+						id: 'g-us',
+						name: 'Tempe Road Club',
+						urlname: 'tempe-road-club',
+						city: 'Tempe',
+						state: 'AZ',
+						country: 'US',
+						timezone: 'America/Phoenix',
+						events: {
+							totalCount: 1,
+							pageInfo: { endCursor: null, hasNextPage: false },
+							edges: [
+								{
+									node: {
+										id: 'e-100',
+										title: 'Tuesday Loops',
+										eventUrl: 'https://www.meetup.com/tempe-road-club/events/100/',
+										description: 'Friendly no drop group ride.',
+										dateTime: '2026-10-06T18:00:00-07:00',
+										endTime: '2026-10-06T20:00:00-07:00',
+										isOnline: false,
+										venue: {
+											name: 'Tempe Beach Park',
+											address: '80 W Rio Salado Pkwy',
+											city: 'Tempe',
+											state: 'AZ',
+											country: 'US',
+											lat: 33.4295,
+											lon: -111.943
+										}
+									}
+								}
+							]
+						}
+					}
+				}
+			}),
+			{ status: 200, headers: { 'content-type': 'application/json' } }
+		);
+	};
+
+	/** @type {any} */
+	const meetupDryRun = await importMeetupRoadCyclingTopic(
+		{},
+		{
+			dryRun: true,
+			onlyNew: false,
+			skipGeocoding: true,
+			skipImageUpload: true,
+			horizonDays: 0,
+			fetchHttp
+		}
+	);
+
+	assert.equal(meetupDryRun.groupCount, 1);
+	assert.deepEqual(
+		graphqlOperations
+			.filter((op) => op.operationName === 'getGroupUpcomingEvents')
+			.map((op) => op.variables.urlname),
+		['tempe-road-club']
+	);
+	assert.equal(meetupDryRun.mapped.length, 1);
+	assert.equal(meetupDryRun.mapped[0].activity.start_location_name, 'Tempe Beach Park');
+	assert.equal(meetupDryRun.mapped[0].ride.is_no_drop, true);
+});
+
+test('parseWeeklyRidesRssFeed drops Touring and overseas listings and populates clean venue names when external links wrap images', () => {
+	const xml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <lastBuildDate>Sat, 10 Oct 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Tour de Plantersville</title>
+      <link>https://www.weeklyrides.com/index.php/rides-events/tour-de-plantersville</link>
+      <guid>https://www.weeklyrides.com/index.php/rides-events/tour-de-plantersville</guid>
+      <pubDate>Sat, 10 Oct 2026 13:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <p><a href="https://tourdeplantersville.example.org"><img src="/images/banner.jpg" alt="" /></a></p>
+        <p><strong>OCT</strong><br /><strong>24</strong></p>
+        <p><strong>Location:</strong> Plantersville, TX</p>
+        <p><strong>Category:</strong> Events</p>
+      ]]></description>
+    </item>
+    <item>
+      <title>Pyrenees Climbing Week</title>
+      <link>https://www.weeklyrides.com/index.php/rides-events/pyrenees-week</link>
+      <guid>https://www.weeklyrides.com/index.php/rides-events/pyrenees-week</guid>
+      <pubDate>Sat, 10 Oct 2026 13:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <p><strong>OCT</strong><br /><strong>24</strong></p>
+        <p><strong>Location:</strong> Girona, Spain</p>
+        <p><strong>Category:</strong> Road Cycling</p>
+      ]]></description>
+    </item>
+    <item>
+      <title>Blue Ridge Cross-State Trek</title>
+      <link>https://www.weeklyrides.com/index.php/rides-events/blue-ridge-trek</link>
+      <guid>https://www.weeklyrides.com/index.php/rides-events/blue-ridge-trek</guid>
+      <pubDate>Sat, 10 Oct 2026 13:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <p><strong>OCT</strong><br /><strong>24</strong></p>
+        <p><strong>Location:</strong> Asheville, NC</p>
+        <p><strong>Category:</strong> Touring</p>
+      ]]></description>
+    </item>
+  </channel>
+</rss>`;
+
+	const parsed = parseWeeklyRidesRssFeed(xml);
+	assert.equal(parsed.events.length, 1);
+	assert.equal(parsed.events[0].title, 'Tour de Plantersville');
+	assert.equal(parsed.events[0].startLocationName, 'Plantersville, TX');
+	assert.equal(parsed.events[0].links[0].text, 'Plantersville, TX');
+	assert.equal(extractLocationName(parsed.events[0]), 'Plantersville, TX');
+});
+
+test('extractLocationName and importRideSeedData reject Meetup placeholders, null (0, 0), and skip non-US/tour seeds', async () => {
+	assert.equal(
+		extractLocationName({
+			title: 'Saturday Roll',
+			location: 'Papago Park, Phoenix, AZ',
+			links: [{ url: 'https://meetup.com/e/1', text: 'Meetup event' }]
+		}),
+		'Papago Park'
+	);
+
+	/** @type {any} */
+	const dryRun = await importRideSeedData(
+		{},
+		{
+			events: [
+				sourceEvent({
+					id: 'clean-us',
+					title: 'Tempe Social Spin',
+					description: 'Beginner friendly no drop ride.',
+					location: '80 W Rio Salado Pkwy, Tempe, AZ, US',
+					links: [{ url: 'https://meetup.com/e/2', text: 'Meetup event' }],
+					startLatitude: 0,
+					startLongitude: 0
+				}),
+				sourceEvent({
+					id: 'non-us-tz',
+					title: 'Madrid Loop',
+					location: 'Madrid, Spain',
+					timezone: 'Europe/Madrid'
+				})
+			]
+		},
+		{
+			dryRun: true,
+			requireGeocoding: false,
+			skipGeocoding: true
+		}
+	);
+
+	assert.equal(dryRun.mapped.length, 1);
+	assert.equal(dryRun.mapped[0].activity.start_location_name, 'Tempe, AZ');
+	assert.equal(dryRun.mapped[0].activity.start_latitude, null);
+	assert.equal(dryRun.mapped[0].activity.start_longitude, null);
+	assert.equal(dryRun.mapped[0].ride.is_no_drop, true);
+	assert.equal(dryRun.skippedInvalid.length, 1);
+	assert.equal(dryRun.skippedInvalid[0].sourceEventId, 'non-us-tz');
 });

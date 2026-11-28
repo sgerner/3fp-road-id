@@ -36,7 +36,10 @@ test('parseCoordinate and isValidLatLng reject empty, null, boolean, and out-of-
 
 	assert.equal(isValidLatLng('', ''), false);
 	assert.equal(isValidLatLng(null, null), false);
-	assert.equal(isValidLatLng(0, 0), true);
+	assert.equal(isValidLatLng(0, 0), false);
+	assert.equal(isValidLatLng('0', '0'), false);
+	assert.equal(isValidLatLng(0, -78.4678), true);
+	assert.equal(isValidLatLng(51.4779, 0), true);
 	assert.equal(isValidLatLng(33.4255, -111.94), true);
 	assert.equal(isValidLatLng(91, -111.94), false);
 	assert.equal(isValidLatLng(33.4255, -181), false);
