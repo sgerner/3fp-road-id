@@ -8,6 +8,10 @@ import {
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
+import {
+	compareIsoTimestamps,
+	resolveEarliestFutureOccurrence
+} from '#lib/server/rideDirectory.js';
 
 export const MAX_MESSAGE_COUNT = 24;
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -885,8 +889,17 @@ function normalizeGroupRow(row) {
 	};
 }
 
-function normalizeRideRow(row) {
+/**
+ * @param {any} row
+ * @param {string | null} [nowIso]
+ */
+function normalizeRideRow(row, nowIso = null) {
 	const joinedGroup = Array.isArray(row?.group) ? row.group[0] : row?.group;
+	const embeddedOccurrences = row?.upcoming_occurrences ?? row?.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliest = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+		: null;
 	return {
 		id: row?.id ?? null,
 		slug: row?.slug ?? null,
@@ -895,7 +908,12 @@ function normalizeRideRow(row) {
 		description: row?.description ?? '',
 		start_location_name: row?.start_location_name ?? '',
 		start_location_address: row?.start_location_address ?? '',
-		next_occurrence_start: row?.next_occurrence_start ?? null,
+		next_occurrence_start: hasEmbeddedOccurrences
+			? (earliest?.starts_at ?? null)
+			: (row?.next_occurrence_start ?? null),
+		next_occurrence_end: hasEmbeddedOccurrences
+			? (earliest?.ends_at ?? null)
+			: (row?.next_occurrence_end ?? null),
 		host_group_id: row?.host_group_id ?? null,
 		joinedGroup: joinedGroup ? normalizeGroupRow(joinedGroup) : null
 	};
@@ -1180,13 +1198,16 @@ export async function searchRidesSql(
 		let q = supabase
 			.from('activity_events')
 			.select(
-				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id'
+				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)'
 			);
 		if (typeof q.eq === 'function') {
-			q = q.eq('activity_type', 'ride').eq('status', 'published');
+			q = q
+				.eq('activity_type', 'ride')
+				.eq('status', 'published')
+				.eq('upcoming_occurrences.status', 'scheduled');
 		}
 		if (typeof q.gte === 'function') {
-			q = q.gte('next_occurrence_start', nowIso);
+			q = q.gte('upcoming_occurrences.starts_at', nowIso);
 		}
 
 		if (applyLocationOr && (resolvedCity || resolvedState)) {
@@ -1231,10 +1252,10 @@ export async function searchRidesSql(
 		}
 
 		if (typeof q.order === 'function') {
-			q = q.order('next_occurrence_start', { ascending: true });
+			q = q.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true });
 		}
 		if (typeof q.limit === 'function') {
-			q = q.limit(80);
+			q = q.limit(1, { referencedTable: 'upcoming_occurrences' }).limit(80);
 		}
 		return safeSelect(q, 'search_rides');
 	};
@@ -1244,7 +1265,9 @@ export async function searchRidesSql(
 		applyKeywords: !resolvedCity && !resolvedState && specificTerms.length > 0
 	});
 
-	const rides = rawRides.map(normalizeRideRow).filter((row) => row.id && row.slug);
+	const rides = rawRides
+		.map((row) => normalizeRideRow(row, nowIso))
+		.filter((row) => row.id && row.slug && row.next_occurrence_start);
 	const unresolvedGroupIds = uniqStrings(
 		rides.map((row) => row.host_group_id).filter((id) => id && !groupMap.has(String(id))),
 		80
@@ -1354,7 +1377,7 @@ export async function searchRidesSql(
 
 	scored.sort((a, b) => {
 		if (b.score !== a.score) return b.score - a.score;
-		return String(a.startAt).localeCompare(String(b.startAt));
+		return compareIsoTimestamps(a.startAt, b.startAt);
 	});
 	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
 }
