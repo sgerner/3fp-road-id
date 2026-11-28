@@ -84,12 +84,18 @@ function createMigrationFixture(t) {
 	return { root, originDir, workDir };
 }
 
-test('repository main baseline passes check-supabase-migrations in under one second', () => {
+test('repository baseline passes check-supabase-migrations in under one second', () => {
 	assert.equal(MIGRATION_FILENAME_PATTERN.test('20261126000000_valid_name_1.sql'), true);
 	assert.equal(MIGRATION_FILENAME_PATTERN.test('20261126000000_InvalidCaps.sql'), false);
 
+	// CI `tests` checks out `refs/remotes/pull/<n>/merge` (or a release tag) shallowly without
+	// fetching `origin/main` or `main`; fall back to `HEAD` there while using the default base ref
+	// whenever present.
+	const defaultBase = resolveBaseRef({ cwd: REPO_ROOT, env: process.env });
+	const baseRef = defaultBase.ok ? defaultBase.ref : 'HEAD';
+
 	const start = performance.now();
-	const result = checkSupabaseMigrations({ cwd: REPO_ROOT, env: {} });
+	const result = checkSupabaseMigrations({ cwd: REPO_ROOT, baseRef, env: process.env });
 	const elapsedMs = performance.now() - start;
 
 	assert.equal(result.ok, true, result.errors.join('\n'));
@@ -378,7 +384,7 @@ test('handles shallow PR checkouts (--depth=1) via CLI subprocess with GITHUB_BA
 		validPrSha
 	);
 
-	// Before fetching origin/main, must fail closed
+	// Before fetching origin/main, must fail closed without --base-ref
 	const missingBaseRun = spawnSync(process.execPath, [SCRIPT_PATH], {
 		cwd: shallowValidDir,
 		encoding: 'utf8',
@@ -386,6 +392,14 @@ test('handles shallow PR checkouts (--depth=1) via CLI subprocess with GITHUB_BA
 	});
 	assert.equal(missingBaseRun.status, 1);
 	assert.match(missingBaseRun.stderr, /could not resolve a base ref/);
+
+	// Explicit baseRef HEAD validates filename/prefix/blob invariants on detached shallow checkouts
+	const detachedHeadResult = checkSupabaseMigrations({
+		cwd: shallowValidDir,
+		baseRef: 'HEAD',
+		env: { GITHUB_BASE_REF: 'main' }
+	});
+	assert.equal(detachedHeadResult.ok, true, detachedHeadResult.errors.join('\n'));
 
 	// Shallow fetch origin/main exactly as .github/workflows/ci.yml does
 	git(shallowValidDir, [
