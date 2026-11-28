@@ -45,4 +45,10 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script (`/usr/local/sbin/deploy-3fp-release`); the script fetches only `main` or the release tag, pins the previous image as `3fp-road-id:farin-rollback`, builds the Node image, and waits for the container health check and `/api/health`. If cutover fails or is interrupted (for example, by an SSH disconnect or CI timeout), it restores the previous checkout (`last-successful-commit`) and previous image, rechecks container health and `/api/health` (or removes the unverified `3fp-web` container when no previous image exists), and exits non-zero. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+`ops/farin/install-deployer.sh` copies `ops/farin/deploy-release.sh` to `/usr/local/sbin/deploy-3fp-release` (`root:root`, mode `0755`) and restricts SSH `authorized_keys` and `sudoers` to that fixed binary path. After changing `ops/farin/deploy-release.sh` in the repository, reinstall the updated host script on Farin as `root`:
+
+```sh
+install -o root -g root -m 0755 /opt/3fp-farin-release/ops/farin/deploy-release.sh /usr/local/sbin/deploy-3fp-release
+```

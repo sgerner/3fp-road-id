@@ -1,0 +1,748 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'ops/farin/deploy-release.sh');
+const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
+
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ */
+function git(cwd, args) {
+	return execFileSync('git', args, {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: 'Test Author',
+			GIT_AUTHOR_EMAIL: 'test@example.com',
+			GIT_COMMITTER_NAME: 'Test Author',
+			GIT_COMMITTER_EMAIL: 'test@example.com'
+		}
+	}).trim();
+}
+
+/**
+ * Creates an isolated sandbox with a remote git repo, fake docker + curl binaries,
+ * env files, state dir, and lock file for testing ops/farin/deploy-release.sh.
+ *
+ * @param {{
+ *   initialDeployed?: boolean;
+ *   recordInitialStateFile?: boolean;
+ *   dockerBehavior?: Record<string, unknown>;
+ *   curlBehavior?: Record<string, unknown>;
+ * }} [options]
+ */
+function createDeployHarness(options = {}) {
+	const {
+		initialDeployed = true,
+		recordInitialStateFile = true,
+		dockerBehavior = {},
+		curlBehavior = {}
+	} = options;
+
+	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
+	const originWorkDir = path.join(rootDir, 'origin-work');
+	const originBareDir = path.join(rootDir, 'origin.git');
+	const repoPath = path.join(rootDir, 'release-checkout');
+	const stateDir = path.join(rootDir, 'state');
+	const lockFile = path.join(rootDir, 'deploy.lock');
+	const etcDir = path.join(rootDir, 'etc-3fp');
+	const binDir = path.join(rootDir, 'bin');
+	const mockStateFile = path.join(rootDir, 'mock-state.json');
+
+	fs.mkdirSync(path.join(originWorkDir, 'ops/farin'), { recursive: true });
+	fs.mkdirSync(stateDir, { recursive: true });
+	fs.mkdirSync(etcDir, { recursive: true });
+	fs.mkdirSync(binDir, { recursive: true });
+
+	const buildEnvFile = path.join(etcDir, 'build.env');
+	const productionEnvFile = path.join(etcDir, 'production.env');
+	fs.writeFileSync(buildEnvFile, 'PUBLIC_URL_BASE=https://3fp.org\n');
+	fs.writeFileSync(productionEnvFile, 'NODE_ENV=production\n');
+
+	git(originWorkDir, ['init', '--initial-branch=main']);
+	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), VALID_COMPOSE_YAML);
+	fs.writeFileSync(path.join(originWorkDir, 'VERSION'), 'v1\n');
+	git(originWorkDir, ['add', '.']);
+	git(originWorkDir, ['commit', '-m', 'Initial healthy release']);
+	const initialCommit = git(originWorkDir, ['rev-parse', 'HEAD']);
+
+	git(rootDir, ['clone', '--bare', '--quiet', originWorkDir, originBareDir]);
+
+	if (initialDeployed) {
+		git(rootDir, ['clone', '--quiet', originBareDir, repoPath]);
+		git(repoPath, ['checkout', '--detach', '--force', initialCommit]);
+		if (recordInitialStateFile) {
+			fs.writeFileSync(path.join(stateDir, 'last-successful-commit'), `${initialCommit}\n`);
+		}
+	}
+
+	const initialImageId = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+	const builtImageId = 'sha256:2222222222222222222222222222222222222222222222222222222222222222';
+
+	const initialMockState = {
+		calls: [],
+		tags: initialDeployed ? { '3fp-road-id:farin': initialImageId } : {},
+		availableImages: initialDeployed ? [initialImageId] : [],
+		container: initialDeployed
+			? {
+					exists: true,
+					image: initialImageId,
+					health: 'healthy'
+				}
+			: {
+					exists: false,
+					image: '',
+					health: ''
+				},
+		builtImageId,
+		upCount: 0,
+		inspectHealthCount: 0,
+		execHealthCount: 0,
+		curlCount: 0,
+		dockerBehavior: {
+			failBuild: false,
+			pauseDuringBuildMs: 0,
+			failFirstUp: false,
+			targetHealthSequence: ['healthy'],
+			rollbackHealthSequence: ['healthy'],
+			failTargetExecHealth: false,
+			failRollbackExecHealth: false,
+			pruneUnpinnedOnUp: true,
+			...dockerBehavior
+		},
+		curlBehavior: {
+			failTargetCurl: false,
+			failRollbackCurl: false,
+			...curlBehavior
+		}
+	};
+	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
+
+	const fakeDockerSource = `#!/usr/bin/env node
+import fs from 'node:fs';
+
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const markerFile = process.env.FARIN_TEST_MARKER_FILE || '';
+const args = process.argv.slice(2);
+
+function loadState() {
+	return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+}
+
+function saveState(state) {
+	const tmp = statePath + '.' + process.pid + '.tmp';
+	fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+	fs.renameSync(tmp, statePath);
+}
+
+function writeMarker(line) {
+	if (markerFile) {
+		fs.appendFileSync(markerFile, line + '\\n');
+	}
+}
+
+const state = loadState();
+state.calls.push({ bin: 'docker', args });
+
+if (args[0] === 'inspect') {
+	const formatIndex = args.indexOf('--format');
+	const format = formatIndex >= 0 ? args[formatIndex + 1] : '';
+	saveState(state);
+	if (!state.container.exists) {
+		process.exit(1);
+	}
+	if (format === '{{.Image}}') {
+		fs.writeSync(1, state.container.image + '\\n');
+		process.exit(0);
+	}
+	state.inspectHealthCount += 1;
+	const isRollbackContainer = state.container.image !== state.builtImageId && state.upCount > 1;
+	const seq = isRollbackContainer
+		? state.dockerBehavior.rollbackHealthSequence
+		: state.dockerBehavior.targetHealthSequence;
+	const idx = Math.min(state.inspectHealthCount - 1, seq.length - 1);
+	const status = seq[Math.max(0, idx)] || state.container.health || 'healthy';
+	state.container.health = status;
+	saveState(state);
+	writeMarker('inspect-health:' + state.inspectHealthCount + ':' + status);
+	fs.writeSync(1, status + '\\n');
+	process.exit(0);
+}
+
+if (args[0] === 'image' && args[1] === 'tag') {
+	const [, , source, target] = args;
+	const resolved = state.tags[source] || (state.availableImages.includes(source) ? source : '');
+	if (!resolved) {
+		saveState(state);
+		fs.writeSync(2, 'No such image: ' + source + '\\n');
+		process.exit(1);
+	}
+	state.tags[target] = resolved;
+	if (!state.availableImages.includes(resolved)) {
+		state.availableImages.push(resolved);
+	}
+	saveState(state);
+	process.exit(0);
+}
+
+if (args[0] === 'image' && args[1] === 'rm') {
+	const target = args[2];
+	delete state.tags[target];
+	saveState(state);
+	process.exit(0);
+}
+
+if (args[0] === 'rm' && args[1] === '-f' && args[2] === '3fp-web') {
+	state.container = { exists: false, image: '', health: '' };
+	saveState(state);
+	process.exit(0);
+}
+
+if (args[0] === 'exec' && args[1] === '3fp-web') {
+	state.execHealthCount += 1;
+	const isRollbackContainer = state.container.image !== state.builtImageId && state.upCount > 1;
+	const shouldFail = isRollbackContainer
+		? state.dockerBehavior.failRollbackExecHealth
+		: state.dockerBehavior.failTargetExecHealth;
+	saveState(state);
+	process.exit(shouldFail ? 1 : 0);
+}
+
+if (args[0] === 'compose') {
+	const fileFlagIndex = args.indexOf('-f');
+	const composeFilePath = fileFlagIndex >= 0 ? args[fileFlagIndex + 1] : '';
+	const composeContent = composeFilePath && fs.existsSync(composeFilePath)
+		? fs.readFileSync(composeFilePath, 'utf8')
+		: '';
+	const subcommandIndex = args.findIndex((arg, index) =>
+		index > 0 && (arg === 'build' || arg === 'up')
+	);
+	const subcommand = subcommandIndex >= 0 ? args[subcommandIndex] : '';
+
+	if (subcommand === 'build') {
+		saveState(state);
+		writeMarker('build-started');
+		if (state.dockerBehavior.pauseDuringBuildMs > 0) {
+			await new Promise((resolve) => setTimeout(resolve, state.dockerBehavior.pauseDuringBuildMs));
+		}
+		const refreshed = loadState();
+		if (refreshed.dockerBehavior.failBuild || composeContent.includes('INVALID_BUILD_COMPOSE')) {
+			fs.writeSync(2, 'compose build failed\\n');
+			process.exit(1);
+		}
+		refreshed.tags['3fp-road-id:farin'] = refreshed.builtImageId;
+		if (!refreshed.availableImages.includes(refreshed.builtImageId)) {
+			refreshed.availableImages.push(refreshed.builtImageId);
+		}
+		saveState(refreshed);
+		fs.writeSync(1, 'Built 3fp-road-id:farin\\n');
+		process.exit(0);
+	}
+
+	if (subcommand === 'up') {
+		state.upCount += 1;
+		state.inspectHealthCount = 0;
+		// Write to both stdout and stderr so unredirected broken pipes fail with EPIPE like real docker compose.
+		fs.writeSync(1, 'compose up stdout\\n');
+		fs.writeSync(2, 'compose up stderr\\n');
+		if (
+			composeContent.includes('BROKEN_COMPOSE') ||
+			!composeContent.includes('services:') ||
+			(state.upCount === 1 && state.dockerBehavior.failFirstUp)
+		) {
+			saveState(state);
+			fs.writeSync(2, 'compose up failed\\n');
+			process.exit(1);
+		}
+		const targetImage = state.tags['3fp-road-id:farin'];
+		if (!targetImage) {
+			saveState(state);
+			fs.writeSync(2, 'missing 3fp-road-id:farin tag\\n');
+			process.exit(1);
+		}
+		state.container = {
+			exists: true,
+			image: targetImage,
+			health: 'starting'
+		};
+		if (state.dockerBehavior.pruneUnpinnedOnUp) {
+			const pinned = new Set(Object.values(state.tags));
+			pinned.add(state.container.image);
+			state.availableImages = state.availableImages.filter((id) => pinned.has(id));
+		}
+		saveState(state);
+		writeMarker('up-completed:' + state.upCount);
+		process.exit(0);
+	}
+}
+
+saveState(state);
+fs.writeSync(2, 'Unhandled fake docker invocation: ' + args.join(' ') + '\\n');
+process.exit(1);
+`;
+
+	const fakeCurlSource = `#!/usr/bin/env node
+import fs from 'node:fs';
+
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const args = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+state.calls.push({ bin: 'curl', args });
+state.curlCount += 1;
+const isRollbackContainer = state.container.image !== state.builtImageId && state.upCount > 1;
+const shouldFail = isRollbackContainer
+	? state.curlBehavior.failRollbackCurl
+	: state.curlBehavior.failTargetCurl;
+const tmp = statePath + '.' + process.pid + '.tmp';
+fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+fs.renameSync(tmp, statePath);
+if (shouldFail) {
+	fs.writeSync(2, 'curl: (22) The requested URL returned error: 503\\n');
+	process.exit(22);
+}
+process.exit(0);
+`;
+
+	const dockerBin = path.join(binDir, 'docker');
+	const curlBin = path.join(binDir, 'curl');
+	fs.writeFileSync(dockerBin, fakeDockerSource, { mode: 0o755 });
+	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
+
+	/**
+	 * Commits an update to origin and pushes it to the bare origin repository.
+	 *
+	 * @param {{ composeYaml?: string; version?: string }} changes
+	 */
+	function pushOriginCommit(changes = {}) {
+		if (changes.composeYaml !== undefined) {
+			fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), changes.composeYaml);
+		}
+		if (changes.version !== undefined) {
+			fs.writeFileSync(path.join(originWorkDir, 'VERSION'), `${changes.version}\n`);
+		}
+		git(originWorkDir, ['add', '-A']);
+		git(originWorkDir, ['commit', '-m', `Update ${changes.version ?? 'next'}`]);
+		const sha = git(originWorkDir, ['rev-parse', 'HEAD']);
+		git(originWorkDir, ['push', '--quiet', originBareDir, 'HEAD:refs/heads/main']);
+		return sha;
+	}
+
+	/**
+	 * @param {Record<string, string>} [extraEnv]
+	 */
+	function buildEnv(extraEnv = {}) {
+		return {
+			...process.env,
+			PATH: `${binDir}:${process.env.PATH ?? ''}`,
+			FARIN_DEPLOY_REPO_URL: originBareDir,
+			FARIN_DEPLOY_REPO_PATH: repoPath,
+			FARIN_DEPLOY_STATE_DIR: stateDir,
+			FARIN_DEPLOY_LOCK_FILE: lockFile,
+			FARIN_DEPLOY_BUILD_ENV_FILE: buildEnvFile,
+			FARIN_DEPLOY_PRODUCTION_ENV_FILE: productionEnvFile,
+			FARIN_DEPLOY_PUBLIC_HEALTH_URL: 'https://3fp.org/api/health',
+			FARIN_DEPLOY_HEALTH_ATTEMPTS: '3',
+			FARIN_DEPLOY_HEALTH_POLL_SECONDS: '0.05',
+			FARIN_TEST_MOCK_STATE: mockStateFile,
+			...extraEnv
+		};
+	}
+
+	/**
+	 * @param {{ ref?: string; sha: string; extraEnv?: Record<string, string> }} params
+	 */
+	function runDeploy({ ref = 'refs/heads/main', sha, extraEnv = {} }) {
+		return new Promise((resolve, reject) => {
+			const child = spawn('bash', [DEPLOY_SCRIPT], {
+				cwd: rootDir,
+				env: buildEnv(extraEnv),
+				stdio: ['pipe', 'pipe', 'pipe']
+			});
+			let stdout = '';
+			let stderr = '';
+			child.stdout.on('data', (chunk) => {
+				stdout += chunk.toString();
+			});
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk.toString();
+			});
+			child.once('error', reject);
+			child.stdin.end(`${ref}\n${sha}\n`);
+			child.once('close', (code, signal) => {
+				resolve({ code, signal, stdout, stderr });
+			});
+		});
+	}
+
+	function readMockState() {
+		return JSON.parse(fs.readFileSync(mockStateFile, 'utf8'));
+	}
+
+	function readCheckoutHead() {
+		return git(repoPath, ['rev-parse', 'HEAD']);
+	}
+
+	function readStoredCommit() {
+		const file = path.join(stateDir, 'last-successful-commit');
+		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : null;
+	}
+
+	function cleanup() {
+		fs.rmSync(rootDir, { recursive: true, force: true });
+	}
+
+	return {
+		rootDir,
+		repoPath,
+		stateDir,
+		initialCommit,
+		initialImageId,
+		builtImageId,
+		pushOriginCommit,
+		buildEnv,
+		runDeploy,
+		readMockState,
+		readCheckoutHead,
+		readStoredCommit,
+		cleanup
+	};
+}
+
+/**
+ * Waits for a marker string to appear in a file.
+ *
+ * @param {string} filePath
+ * @param {string} substring
+ * @param {number} [timeoutMs]
+ */
+async function waitForMarker(filePath, substring, timeoutMs = 5000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (fs.existsSync(filePath)) {
+			const content = fs.readFileSync(filePath, 'utf8');
+			if (content.includes(substring)) {
+				return content;
+			}
+		}
+		await new Promise((resolve) => setTimeout(resolve, 15));
+	}
+	throw new Error(`Timed out waiting for marker "${substring}" in ${filePath}`);
+}
+
+test('deploy-release.sh passes bash -n syntax validation and guards overrides behind EUID != 0', () => {
+	execFileSync('bash', ['-n', DEPLOY_SCRIPT], { stdio: 'pipe' });
+	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+	assert.match(scriptSource, /if \[\[ "\$EUID" -ne 0 \]\]; then/);
+	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:farin-rollback'/);
+	assert.match(scriptSource, /trap 'on_exit' EXIT/);
+	assert.match(scriptSource, /trap 'on_signal HUP 129' HUP/);
+	assert.match(scriptSource, /trap 'on_signal INT 130' INT/);
+	assert.match(scriptSource, /trap 'on_signal TERM 143' TERM/);
+});
+
+test('successful fast-forward deploy pins and cleans up 3fp-road-id:farin-rollback and records commit', async () => {
+	const harness = createDeployHarness();
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2' });
+		const result = await harness.runDeploy({ sha: targetCommit });
+
+		assert.equal(result.code, 0, `unexpected stderr: ${result.stderr}`);
+		assert.match(result.stdout, new RegExp(`Deployed refs/heads/main at ${targetCommit}\\.`));
+		assert.equal(harness.readCheckoutHead(), targetCommit);
+		assert.equal(harness.readStoredCommit(), targetCommit);
+
+		const state = harness.readMockState();
+		assert.equal(state.container.exists, true);
+		assert.equal(state.container.image, harness.builtImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.ok(
+			state.calls.some(
+				(call) =>
+					call.bin === 'docker' &&
+					call.args[0] === 'image' &&
+					call.args[1] === 'tag' &&
+					call.args[2] === harness.initialImageId &&
+					call.args[3] === '3fp-road-id:farin-rollback'
+			)
+		);
+		assert.ok(
+			state.calls.some(
+				(call) =>
+					call.bin === 'docker' &&
+					call.args[0] === 'image' &&
+					call.args[1] === 'rm' &&
+					call.args[2] === '3fp-road-id:farin-rollback'
+			)
+		);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('broken target compose.yaml during cutover restores previous checkout and pinned image and verifies health', async () => {
+	const harness = createDeployHarness();
+	try {
+		// Create untracked debris opportunity + broken compose.yaml in target commit so rollback compose up would fail unless checkout is restored first.
+		const brokenCommit = harness.pushOriginCommit({
+			version: 'v2-broken-compose',
+			composeYaml: `${VALID_COMPOSE_YAML}\n# BROKEN_COMPOSE\n`
+		});
+
+		const result = await harness.runDeploy({ sha: brokenCommit });
+
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /Container cutover failed; restoring previous release\./);
+		assert.match(
+			result.stderr,
+			new RegExp(`Restored deployment checkout to ${harness.initialCommit}\\.`)
+		);
+		assert.match(
+			result.stderr,
+			/Rollback succeeded; restored container passed health verification\./
+		);
+
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(
+			fs.readFileSync(path.join(harness.repoPath, 'ops/farin/compose.yaml'), 'utf8'),
+			VALID_COMPOSE_YAML
+		);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const state = harness.readMockState();
+		assert.equal(state.upCount, 2);
+		assert.equal(state.container.exists, true);
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal(state.execHealthCount, 1);
+		assert.equal(state.curlCount, 1);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('failed post-rollback recovery probes log failure clearly and still exit non-zero', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			failTargetExecHealth: true
+		},
+		curlBehavior: {
+			failRollbackCurl: true
+		}
+	});
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-bad-health' });
+		const result = await harness.runDeploy({ sha: targetCommit });
+
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /Deployment health check failed; restoring previous release\./);
+		assert.match(
+			result.stderr,
+			/Rollback health verification failed; manual intervention is required\./
+		);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const state = harness.readMockState();
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal(state.execHealthCount, 2);
+		assert.equal(state.curlCount, 1);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('failed initial deploy removes unverified 3fp-web container and exits 1', async () => {
+	const harness = createDeployHarness({
+		initialDeployed: false,
+		dockerBehavior: {
+			targetHealthSequence: ['unhealthy']
+		}
+	});
+	try {
+		const result = await harness.runDeploy({ sha: harness.initialCommit });
+
+		assert.equal(result.code, 1);
+		assert.match(
+			result.stderr,
+			/No previous image is available; removing unverified 3fp-web container\./
+		);
+		assert.equal(harness.readStoredCommit(), null);
+
+		const state = harness.readMockState();
+		assert.equal(state.container.exists, false);
+		assert.ok(
+			state.calls.some(
+				(call) =>
+					call.bin === 'docker' &&
+					call.args[0] === 'rm' &&
+					call.args[1] === '-f' &&
+					call.args[2] === '3fp-web'
+			)
+		);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('manual bootstrap without last-successful-commit skips git checkout while restoring previous image', async () => {
+	const harness = createDeployHarness({
+		initialDeployed: true,
+		recordInitialStateFile: false,
+		curlBehavior: {
+			failTargetCurl: true,
+			failRollbackCurl: false
+		}
+	});
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-bootstrap-fail' });
+		const result = await harness.runDeploy({ sha: targetCommit });
+
+		assert.equal(result.code, 1);
+		assert.doesNotMatch(result.stderr, /Restored deployment checkout to/);
+		assert.match(
+			result.stderr,
+			/Rollback succeeded; restored container passed health verification\./
+		);
+		assert.equal(harness.readStoredCommit(), null);
+
+		const state = harness.readMockState();
+		assert.equal(state.container.exists, true);
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+for (const signalName of /** @type {const} */ (['SIGTERM', 'SIGHUP'])) {
+	test(`${signalName} with closed stdout/stderr pipes during health polling restores previous checkout and image without EPIPE`, async () => {
+		const harness = createDeployHarness({
+			dockerBehavior: {
+				targetHealthSequence: ['starting', 'starting', 'starting', 'starting', 'starting'],
+				rollbackHealthSequence: ['healthy']
+			}
+		});
+		try {
+			const targetCommit = harness.pushOriginCommit({ version: `v2-${signalName}` });
+			const markerFile = path.join(harness.rootDir, 'markers.log');
+			const child = spawn('bash', [DEPLOY_SCRIPT], {
+				cwd: harness.rootDir,
+				env: harness.buildEnv({
+					FARIN_DEPLOY_HEALTH_ATTEMPTS: '20',
+					FARIN_DEPLOY_HEALTH_POLL_SECONDS: '2',
+					FARIN_TEST_MARKER_FILE: markerFile
+				}),
+				stdio: ['pipe', 'pipe', 'pipe']
+			});
+			child.stdin.end(`refs/heads/main\n${targetCommit}\n`);
+
+			await waitForMarker(markerFile, 'inspect-health:1:starting');
+			// Simulate dropped SSH session: close read ends of stdout and stderr before delivering SIGHUP/SIGTERM.
+			child.stdout.destroy();
+			child.stderr.destroy();
+			child.kill(signalName);
+
+			const exitResult = await new Promise((resolve, reject) => {
+				child.once('error', reject);
+				child.once('exit', (code, signal) => resolve({ code, signal }));
+			});
+
+			assert.equal(exitResult.signal, null);
+			assert.equal(exitResult.code, signalName === 'SIGHUP' ? 129 : 143);
+			assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+			assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+			const state = harness.readMockState();
+			assert.equal(state.upCount, 2);
+			assert.equal(state.container.exists, true);
+			assert.equal(state.container.image, harness.initialImageId);
+			assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+			assert.equal(state.execHealthCount, 1);
+			assert.equal(state.curlCount, 1);
+		} finally {
+			harness.cleanup();
+		}
+	});
+}
+
+test('pre-cutover build failure reverts only git checkout and leaves running container untouched', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			failBuild: true
+		}
+	});
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-build-failure' });
+		const result = await harness.runDeploy({ sha: targetCommit });
+
+		assert.notEqual(result.code, 0);
+		assert.match(result.stderr, /Deployment exited before cutover; reverting checkout\./);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const state = harness.readMockState();
+		assert.equal(state.upCount, 0);
+		assert.equal(state.container.exists, true);
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('pre-cutover SIGHUP during image build reverts only git checkout and removes rollback tag', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			pauseDuringBuildMs: 5000
+		}
+	});
+	try {
+		const targetCommit = harness.pushOriginCommit({ version: 'v2-build-interrupted' });
+		const markerFile = path.join(harness.rootDir, 'build-markers.log');
+		const child = spawn('bash', [DEPLOY_SCRIPT], {
+			cwd: harness.rootDir,
+			detached: true,
+			env: harness.buildEnv({
+				FARIN_TEST_MARKER_FILE: markerFile
+			}),
+			stdio: ['pipe', 'pipe', 'pipe']
+		});
+		child.stdin.end(`refs/heads/main\n${targetCommit}\n`);
+
+		await waitForMarker(markerFile, 'build-started');
+		child.stdout.destroy();
+		child.stderr.destroy();
+		if (child.pid) {
+			process.kill(-child.pid, 'SIGHUP');
+		}
+
+		const exitResult = await new Promise((resolve, reject) => {
+			child.once('error', reject);
+			child.once('exit', (code, signal) => resolve({ code, signal }));
+		});
+
+		assert.equal(exitResult.signal, null);
+		assert.equal(exitResult.code, 129);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+
+		const state = harness.readMockState();
+		assert.equal(state.upCount, 0);
+		assert.equal(state.container.exists, true);
+		assert.equal(state.container.image, harness.initialImageId);
+		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+	} finally {
+		harness.cleanup();
+	}
+});

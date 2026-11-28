@@ -1,13 +1,245 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly repository_url='https://github.com/sgerner/3fp-road-id.git'
-readonly repository_path='/opt/3fp-farin-release'
+repository_url='https://github.com/sgerner/3fp-road-id.git'
+repository_path='/opt/3fp-farin-release'
+state_directory='/var/lib/3fp-farin-release-deploy'
+lock_file='/run/lock/3fp-farin-release-deploy.lock'
+build_env_file='/etc/3fp/build.env'
+production_env_file='/etc/3fp/production.env'
+public_health_url='https://3fp.org/api/health'
+health_max_attempts=90
+health_poll_seconds=2
+if [[ "$EUID" -ne 0 ]]; then
+	repository_url="${FARIN_DEPLOY_REPO_URL:-$repository_url}"
+	repository_path="${FARIN_DEPLOY_REPO_PATH:-$repository_path}"
+	state_directory="${FARIN_DEPLOY_STATE_DIR:-$state_directory}"
+	lock_file="${FARIN_DEPLOY_LOCK_FILE:-$lock_file}"
+	build_env_file="${FARIN_DEPLOY_BUILD_ENV_FILE:-$build_env_file}"
+	production_env_file="${FARIN_DEPLOY_PRODUCTION_ENV_FILE:-$production_env_file}"
+	public_health_url="${FARIN_DEPLOY_PUBLIC_HEALTH_URL:-$public_health_url}"
+	health_max_attempts="${FARIN_DEPLOY_HEALTH_ATTEMPTS:-$health_max_attempts}"
+	health_poll_seconds="${FARIN_DEPLOY_HEALTH_POLL_SECONDS:-$health_poll_seconds}"
+fi
+readonly repository_url
+readonly repository_path
 readonly compose_directory="$repository_path/ops/farin"
 readonly compose_file="$compose_directory/compose.yaml"
-readonly state_directory='/var/lib/3fp-farin-release-deploy'
+readonly state_directory
 readonly state_file="$state_directory/last-successful-commit"
+readonly lock_file
+readonly build_env_file
+readonly production_env_file
+readonly public_health_url
+readonly health_max_attempts
+readonly health_poll_seconds
 readonly image_name='3fp-road-id:farin'
+readonly rollback_image_name='3fp-road-id:farin-rollback'
+
+if [[ ! "$health_max_attempts" =~ ^[1-9][0-9]*$ ]] || [[ ! "$health_poll_seconds" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+	printf 'Invalid deployment health poll configuration.\n' >&2
+	exit 2
+fi
+
+previous_commit=''
+previous_image=''
+checkout_modified=false
+rollback_tag_pinned=false
+cutover_started=false
+deploy_succeeded=false
+rollback_in_progress=false
+health_sleep_pid=''
+compose=(
+	docker compose
+	--project-name farin
+	--project-directory "$compose_directory"
+	-f "$compose_file"
+)
+
+stop_health_sleep() {
+	if [[ -n "$health_sleep_pid" ]]; then
+		kill "$health_sleep_pid" 2>/dev/null || true
+		wait "$health_sleep_pid" 2>/dev/null || true
+		health_sleep_pid=''
+	fi
+}
+
+cleanup_rollback_tag() {
+	if [[ "$rollback_tag_pinned" == 'true' ]]; then
+		docker image rm "$rollback_image_name" >/dev/null 2>&1 || true
+		rollback_tag_pinned=false
+	fi
+}
+
+restore_previous_checkout() {
+	if [[ -z "$previous_commit" ]]; then
+		return 0
+	fi
+	if ! git -C "$repository_path" checkout --quiet --detach --force "$previous_commit" >/dev/null; then
+		printf 'Failed to restore deployment checkout to %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	if ! git -C "$repository_path" clean -fdx >/dev/null; then
+		printf 'Failed to clean deployment checkout at %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	return 0
+}
+
+verify_health() {
+	local healthy=false
+	local health=''
+	local attempt
+	for ((attempt = 1; attempt <= health_max_attempts; attempt++)); do
+		health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 3fp-web 2>/dev/null || true)"
+		if [[ "$health" == 'healthy' ]]; then
+			healthy=true
+			break
+		fi
+		if [[ "$health" == 'unhealthy' || "$health" == 'exited' || "$health" == 'dead' ]]; then
+			break
+		fi
+		if ((attempt < health_max_attempts)); then
+			sleep "$health_poll_seconds" </dev/null >/dev/null 2>&1 9>&- &
+			health_sleep_pid=$!
+			wait "$health_sleep_pid" || true
+			health_sleep_pid=''
+		fi
+	done
+	if [[ "$healthy" != 'true' ]]; then
+		return 1
+	fi
+
+	if ! docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
+		return 1
+	fi
+	if ! curl --fail --silent --show-error --max-time 20 --output /dev/null "$public_health_url"; then
+		return 1
+	fi
+	return 0
+}
+
+rollback() {
+	local reason="${1:-Deployment health check failed}"
+	local exit_code="${2:-1}"
+	if ((exit_code == 0)); then
+		exit_code=1
+	fi
+	rollback_in_progress=true
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	exec </dev/null
+	if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf '%s; restoring previous release.\n' "$reason" >&3); then
+		exec 2>/dev/null
+	fi
+	if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+		exec >/dev/null
+	fi
+
+	local checkout_restored=true
+	if [[ -n "$previous_commit" ]]; then
+		if restore_previous_checkout; then
+			printf 'Restored deployment checkout to %s.\n' "$previous_commit" >&2
+		else
+			checkout_restored=false
+		fi
+	fi
+
+	if [[ -z "$previous_image" ]]; then
+		printf 'No previous image is available; removing unverified 3fp-web container.\n' >&2
+		docker rm -f 3fp-web >/dev/null 2>&1 || true
+		cleanup_rollback_tag
+		exit 1
+	fi
+
+	local restore_source="$previous_image"
+	if [[ "$rollback_tag_pinned" == 'true' ]]; then
+		restore_source="$rollback_image_name"
+	fi
+	printf 'Restoring previous image %s.\n' "$previous_image" >&2
+	if ! docker image tag "$restore_source" "$image_name"; then
+		printf 'Rollback failed: could not retag previous image %s.\n' "$previous_image" >&2
+		cleanup_rollback_tag
+		exit "$exit_code"
+	fi
+	if ! "${compose[@]}" up -d --no-deps web; then
+		printf 'Rollback failed: docker compose could not recreate 3fp-web.\n' >&2
+		cleanup_rollback_tag
+		exit "$exit_code"
+	fi
+	cleanup_rollback_tag
+
+	if verify_health; then
+		if [[ "$checkout_restored" == 'true' ]]; then
+			printf 'Rollback succeeded; restored container passed health verification.\n' >&2
+		else
+			printf 'Restored container passed health verification, but checkout restore failed.\n' >&2
+		fi
+	else
+		printf 'Rollback health verification failed; manual intervention is required.\n' >&2
+	fi
+	exit "$exit_code"
+}
+
+on_exit() {
+	local exit_code=$?
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	if [[ "$deploy_succeeded" == 'true' ]]; then
+		cleanup_rollback_tag
+		exit "$exit_code"
+	fi
+	if [[ "$cutover_started" == 'true' && "$rollback_in_progress" != 'true' ]]; then
+		rollback 'Deployment aborted unexpectedly during cutover' "${exit_code:-1}"
+	fi
+	if [[ "$checkout_modified" == 'true' ]]; then
+		exec </dev/null
+		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment exited before cutover; reverting checkout.\n' >&3); then
+			exec 2>/dev/null
+		fi
+		restore_previous_checkout || true
+	fi
+	cleanup_rollback_tag
+	exit "$exit_code"
+}
+
+on_signal() {
+	local signal_name="$1"
+	local exit_code="$2"
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	if [[ "$deploy_succeeded" == 'true' ]]; then
+		cleanup_rollback_tag
+		exit 0
+	fi
+	if [[ "$cutover_started" == 'true' ]]; then
+		rollback "Deployment interrupted by SIG${signal_name}" "$exit_code"
+	fi
+	if [[ "$checkout_modified" == 'true' ]]; then
+		exec </dev/null
+		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment interrupted by SIG%s before cutover; reverting checkout.\n' "$signal_name" >&3); then
+			exec 2>/dev/null
+		fi
+		restore_previous_checkout || true
+	fi
+	cleanup_rollback_tag
+	exit "$exit_code"
+}
+
+trap 'on_exit' EXIT
+trap ':' PIPE
+trap 'on_signal HUP 129' HUP
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 deploy_ref=''
 expected_commit=''
@@ -27,7 +259,7 @@ if [[ ! "$expected_commit" =~ ^[a-f0-9]{40}$ ]]; then
 	exit 2
 fi
 
-exec 9>/run/lock/3fp-farin-release-deploy.lock
+exec 9>"$lock_file"
 if ! flock -n 9; then
 	printf 'A Farin 3fp deployment is already running.\n' >&2
 	exit 1
@@ -48,7 +280,6 @@ if [[ "$target_commit" != "$expected_commit" ]]; then
 	printf 'Fetched ref does not match the commit that passed CI.\n' >&2
 	exit 1
 fi
-previous_commit=''
 if [[ -f "$state_file" ]]; then
 	previous_commit="$(cat "$state_file")"
 	if [[ ! "$previous_commit" =~ ^[a-f0-9]{40}$ ]]; then
@@ -66,61 +297,43 @@ if [[ "$previous_commit" == "$target_commit" ]]; then
 	exit 0
 fi
 
+checkout_modified=true
 git -C "$repository_path" checkout --detach --force "$target_commit" >/dev/null
 git -C "$repository_path" clean -fdx >/dev/null
 if [[ -n "$(git -C "$repository_path" status --porcelain --untracked-files=all)" ]]; then
 	printf 'Deployment checkout is not clean after checkout.\n' >&2
 	exit 1
 fi
-if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
+if [[ ! -f "$compose_file" || ! -r "$build_env_file" || ! -r "$production_env_file" ]]; then
 	printf 'Farin deployment files or environment files are missing.\n' >&2
 	exit 1
 fi
 
-compose=(
-	docker compose
-	--project-name farin
-	--project-directory "$compose_directory"
-	-f "$compose_file"
-)
 previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
-
-rollback() {
-	if [[ -n "$previous_image" ]]; then
-		printf 'Deployment health check failed; restoring the previous image.\n' >&2
-		docker image tag "$previous_image" "$image_name"
-		"${compose[@]}" up -d --no-deps web
-	fi
-	exit 1
-}
+if [[ -n "$previous_image" ]]; then
+	docker image tag "$previous_image" "$rollback_image_name"
+	rollback_tag_pinned=true
+fi
 
 "${compose[@]}" build web
+cutover_started=true
 if ! "${compose[@]}" up -d --no-deps web; then
-	rollback
+	rollback 'Container cutover failed' 1
 fi
 
-healthy=false
-for _ in {1..90}; do
-	health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 3fp-web 2>/dev/null || true)"
-	if [[ "$health" == 'healthy' ]]; then
-		healthy=true
-		break
-	fi
-	if [[ "$health" == 'unhealthy' || "$health" == 'exited' ]]; then break; fi
-	sleep 2
-done
-[[ "$healthy" == 'true' ]] || rollback
-
-if ! docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
-	rollback
-fi
-if ! curl --fail --silent --show-error --max-time 20 --output /dev/null https://3fp.org/api/health; then
-	rollback
+if ! verify_health; then
+	rollback 'Deployment health check failed' 1
 fi
 
-install -d -o root -g root -m 0755 "$state_directory"
+if [[ "$EUID" -eq 0 ]]; then
+	install -d -o root -g root -m 0755 "$state_directory"
+else
+	install -d -m 0755 "$state_directory"
+fi
 state_tmp="$state_file.$$"
 printf '%s\n' "$target_commit" > "$state_tmp"
 chmod 0644 "$state_tmp"
 mv -f "$state_tmp" "$state_file"
+deploy_succeeded=true
+cleanup_rollback_tag
 printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
