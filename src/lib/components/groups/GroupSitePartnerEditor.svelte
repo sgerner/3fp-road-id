@@ -2,6 +2,7 @@
 	import IconImage from '@lucide/svelte/icons/image';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconTrash from '@lucide/svelte/icons/trash';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -72,10 +73,15 @@
 				>
 				<div class="label">
 					<span>Or upload a logo</span>
-					<label
-						class="btn preset-tonal-surface w-fit cursor-pointer"
-						for={`sponsor-file-${sponsor._editorId}`}>Choose file</label
+					<FileUploadTrigger
+						externalInputId={`sponsor-file-${sponsor._editorId}`}
+						ariaLabel={sponsor.name?.trim()
+							? `Choose file for partner ${index + 1} (${sponsor.name.trim()}) logo`
+							: `Choose file for partner ${index + 1} logo`}
+						class="btn preset-tonal-surface w-fit"
 					>
+						Choose file
+					</FileUploadTrigger>
 					<span class="truncate text-xs opacity-60"
 						>{fileNames[sponsor._editorId] || 'No file selected'}</span
 					>

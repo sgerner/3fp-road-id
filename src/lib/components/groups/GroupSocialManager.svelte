@@ -29,6 +29,7 @@
 	import IconMoreVertical from '@lucide/svelte/icons/ellipsis-vertical';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import {
 		IMAGE_STYLE_PRESETS,
 		buildArtworkStyleOptions,
@@ -101,8 +102,6 @@
 	let composerPreviewExpanded = $state(false);
 	/** @type {any} */
 	let mobilePreviewOpen = $state(false);
-	/** @type {any} */
-	let mediaDropActive = $state(false);
 	/** @type {any} */
 	let composerReadOnly = $state(false);
 	/** @type {any} */
@@ -625,7 +624,6 @@
 		composerReadOnly = false;
 		composerPreviewExpanded = false;
 		mobilePreviewOpen = false;
-		mediaDropActive = false;
 		aiPromptInput = '';
 		aiConversation = [];
 		queuedMediaFiles = [];
@@ -1136,50 +1134,6 @@
 		if (aiSelectedImageUrl === targetUrl) {
 			aiSelectedImageUrl = nextAiGeneratedImages[0]?.url || nextComposerMedia[0]?.url || '';
 		}
-	}
-
-	/**
-	 * @param {any} event
-	 */
-	async function queueMediaFiles(event) {
-		if (composerReadOnly) return;
-		const input = event.currentTarget;
-		const files = Array.from(input?.files || []);
-		if (input && 'value' in input) {
-			input.value = '';
-		}
-		await uploadSelectedMediaFiles(files, { silentIfEmpty: true });
-	}
-
-	/**
-	 * @param {any} event
-	 */
-	function handleMediaDragOver(event) {
-		if (composerReadOnly) return;
-		event.preventDefault();
-		mediaDropActive = true;
-	}
-
-	/**
-	 * @param {any} event
-	 */
-	function handleMediaDragLeave(event) {
-		if (composerReadOnly) return;
-		event.preventDefault();
-		const related = event.relatedTarget;
-		if (related && event.currentTarget?.contains?.(related)) return;
-		mediaDropActive = false;
-	}
-
-	/**
-	 * @param {any} event
-	 */
-	async function handleMediaDrop(event) {
-		if (composerReadOnly) return;
-		event.preventDefault();
-		mediaDropActive = false;
-		const files = Array.from(event.dataTransfer?.files || []);
-		await uploadSelectedMediaFiles(files, { silentIfEmpty: true });
 	}
 
 	function resetAiConversation() {
@@ -3190,28 +3144,22 @@
 											</button>
 										{/if}
 									</div>
-									<label
+									<FileUploadTrigger
+										variant="dropzone"
+										inputId="composer-media-input"
+										multiple
+										accept="image/jpeg,image/png,image/webp,image/gif"
+										disabled={composerReadOnly}
+										resetOnSelect={true}
 										class="media-drop-zone"
-										class:media-drop-zone--active={mediaDropActive}
-										for="composer-media-input"
-										ondragover={handleMediaDragOver}
-										ondragenter={handleMediaDragOver}
-										ondragleave={handleMediaDragLeave}
-										ondrop={handleMediaDrop}
+										dragActiveClass="media-drop-zone--active"
+										onSelectFiles={(files) =>
+											uploadSelectedMediaFiles(files, { silentIfEmpty: true })}
 									>
-										<IconUpload class="h-5 w-5 opacity-50" />
+										<IconUpload class="h-5 w-5 opacity-50" aria-hidden="true" />
 										<span class="text-sm font-medium">Drop images here or <u>browse</u></span>
 										<span class="text-xs opacity-60">PNG, JPG, WebP</span>
-										<input
-											id="composer-media-input"
-											type="file"
-											multiple
-											accept="image/jpeg,image/png,image/webp,image/gif"
-											class="sr-only"
-											onchange={queueMediaFiles}
-											disabled={composerReadOnly}
-										/>
-									</label>
+									</FileUploadTrigger>
 									{#if uploadingMedia}
 										<div class="media-queued-row">
 											<span class="inline-flex items-center gap-2 text-xs opacity-70">
@@ -3504,21 +3452,17 @@
 				</div>
 				<div class="card border-surface-300-700 bg-surface-50-950 border p-4">
 					<div class="flex flex-wrap items-end gap-3">
-						<label
-							class="btn btn-sm preset-filled-primary-500 cursor-pointer justify-center"
-							for="library-upload-input"
-						>
-							{libraryUploading ? 'Uploading…' : 'Upload Images'}
-						</label>
-						<input
-							id="library-upload-input"
-							type="file"
+						<FileUploadTrigger
+							inputId="library-upload-input"
 							multiple
 							accept="image/jpeg,image/png,image/webp,image/gif"
-							class="sr-only"
-							onchange={uploadLibraryFiles}
 							disabled={libraryUploading}
-						/>
+							resetOnSelect={true}
+							class="btn btn-sm preset-filled-primary-500 justify-center"
+							onchange={uploadLibraryFiles}
+						>
+							{libraryUploading ? 'Uploading…' : 'Upload Images'}
+						</FileUploadTrigger>
 						{#if libraryUploadFiles.length > 0}
 							<div class="text-surface-600-400 text-xs">
 								{libraryUploadFiles.length} selected
@@ -4618,14 +4562,14 @@
 	}
 
 	/* ─── Media drop zone ─── */
-	.media-drop-zone {
+	.composer-form :global(.media-drop-zone) {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
 		gap: 0.375rem;
+		width: 100%;
 		padding: 1.25rem;
-		border-radius: 0.75rem;
 		border: 2px dashed color-mix(in oklab, var(--color-surface-600) 55%, transparent);
 		background: color-mix(in oklab, var(--color-surface-800) 30%, transparent);
 		color: var(--color-surface-300);
@@ -4635,12 +4579,8 @@
 			background 0.2s;
 	}
 
-	.media-drop-zone:hover {
-		border-color: color-mix(in oklab, var(--color-secondary-500) 50%, transparent);
-		background: color-mix(in oklab, var(--color-secondary-500) 6%, transparent);
-	}
-
-	.media-drop-zone--active {
+	.composer-form :global(.media-drop-zone:hover),
+	.composer-form :global(.media-drop-zone--active) {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 50%, transparent);
 		background: color-mix(in oklab, var(--color-secondary-500) 6%, transparent);
 	}
