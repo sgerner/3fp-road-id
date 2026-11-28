@@ -338,7 +338,7 @@ test('domainOrderStatus helpers validate registrar contacts, parse return params
 	assert.equal(validResult.value.email, 'maya@desertspokes.org');
 
 	const returnUrl =
-		'https://3fp.org/groups/desert-spokes/manage/presence?view=address&domain_payment=return&payment_intent=pi_123&payment_intent_client_secret=pi_123_secret_abc&redirect_status=succeeded';
+		'https://3fp.org/groups/desert-spokes/manage/presence?view=address&domain_payment=return&payment_intent=pi_123&payment_intent_client_secret=test&redirect_status=succeeded';
 	const parsed = parseDomainReturnParams(returnUrl);
 	assert.equal(parsed.hasDomainReturn, true);
 	assert.equal(parsed.domainPayment, 'return');
