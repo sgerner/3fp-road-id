@@ -86,6 +86,13 @@ export function buildEventUpdatePayload(patch) {
 	if ('waitlistEnabled' in patch) payload.waitlist_enabled = ensureBoolean(patch.waitlistEnabled);
 	if ('eventStart' in patch) payload.event_start = toIso(patch.eventStart);
 	if ('eventEnd' in patch) payload.event_end = toIso(patch.eventEnd);
+	if ('eventStart' in patch && payload.event_start && ('eventEnd' in patch || !payload.event_end)) {
+		const startsAtMs = Date.parse(payload.event_start);
+		const endsAtMs = payload.event_end ? Date.parse(payload.event_end) : Number.NaN;
+		if (Number.isFinite(startsAtMs) && (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs)) {
+			payload.event_end = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
+		}
+	}
 	if ('timezone' in patch) payload.timezone = stringOrNull(patch.timezone);
 	if ('locationName' in patch) payload.location_name = stringOrNull(patch.locationName);
 	if ('locationAddress' in patch) payload.location_address = stringOrNull(patch.locationAddress);
@@ -219,10 +226,21 @@ export function mapEmailRecordToFormDetails(record) {
 		aiError: ''
 	};
 }
+function normalizeEmailTypeValue(value) {
+	const cleaned = stringOrNull(value);
+	if (!cleaned) return 'reminder';
+	const normalized = cleaned.toLowerCase().replace(/-/g, '_');
+	if (normalized === 'thankyou' || normalized === 'thank_you') return 'thank_you';
+	if (normalized === 'followup' || normalized === 'follow_up') return 'follow_up';
+	if (normalized === 'reminder' || normalized === 'custom' || normalized === 'immediate') {
+		return normalized;
+	}
+	return 'reminder';
+}
 export function buildEmailPayload(patch, eventId) {
 	const payload = {};
 	if (eventId !== undefined) payload.event_id = eventId;
-	if ('emailType' in patch) payload.email_type = stringOrNull(patch.emailType) ?? 'reminder';
+	if ('emailType' in patch) payload.email_type = normalizeEmailTypeValue(patch.emailType);
 	if ('sendOffsetMinutes' in patch)
 		payload.send_offset_minutes = Number(patch.sendOffsetMinutes ?? 0) || 0;
 	if ('subject' in patch) payload.subject = stringOrNull(patch.subject) ?? '';

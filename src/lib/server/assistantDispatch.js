@@ -2,7 +2,9 @@ import { json } from '@sveltejs/kit';
 import {
 	normalizeReportTopicLabel,
 	rideDraftFingerprint,
-	summarizeRideDraft
+	summarizeRideDraft,
+	summarizeVolunteerDraft,
+	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
 import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
 
@@ -15,6 +17,7 @@ export const MODE_MAX_BYTES = Object.freeze({
 	'learn-write': 48 * 1024,
 	'safety-report': 16 * 1024,
 	'ride-write': 128 * 1024,
+	'volunteer-write': 128 * 1024,
 	'group-site-write': 128 * 1024
 });
 
@@ -101,6 +104,9 @@ export function resolveAssistantDispatch(payload = {}) {
 	if (rawMode === 'ride-write') {
 		return { mode: 'ride-write', pathname };
 	}
+	if (rawMode === 'volunteer-write') {
+		return { mode: 'volunteer-write', pathname };
+	}
 	if (rawMode === 'group-site-write') {
 		return {
 			mode: 'group-site-write',
@@ -135,6 +141,12 @@ export function resolveAssistantDispatch(payload = {}) {
 		}
 		if (/^\/ride\/new\/?$/i.test(pathname) || /^\/ride\/[^/]+\/manage\/?$/i.test(pathname)) {
 			return { mode: 'ride-write', pathname };
+		}
+		if (
+			/^\/volunteer\/new\/?$/i.test(pathname) ||
+			/^\/volunteer\/[^/]+\/edit\/?$/i.test(pathname)
+		) {
+			return { mode: 'volunteer-write', pathname };
 		}
 		const groupSlug = explicitGroupSlug || inferGroupSiteSlug(pathname);
 		if (groupSlug && /^\/groups\/[^/]+\/manage\/(?:site|presence)\/?$/i.test(pathname)) {
@@ -570,6 +582,85 @@ export async function dispatchContextualAssistantRequest({
 							kind: 'ride-draft',
 							draft: data.draft,
 							summary: summarizeRideDraft(ridePayload, data.draft),
+							baseFingerprint
+						}
+					: null,
+				recommendations: [],
+				navigationTarget: null
+			},
+			{ status: 200, headers: copySafeHeaders(response) }
+		);
+	}
+
+	if (target.mode === 'volunteer-write') {
+		if (!messages.length) {
+			return json({ error: 'messages array required' }, { status: 400 });
+		}
+		const editorContext =
+			payload?.editorContext && typeof payload.editorContext === 'object'
+				? payload.editorContext
+				: {};
+		const contextSnapshot =
+			editorContext.context && typeof editorContext.context === 'object'
+				? editorContext.context
+				: editorContext;
+		const baseFingerprint =
+			typeof editorContext.fingerprint === 'string' && editorContext.fingerprint
+				? editorContext.fingerprint
+				: volunteerDraftFingerprint(contextSnapshot);
+
+		const subEvent = createDelegatedEvent(event, '/api/ai/volunteer-event-writer', {
+			messages,
+			context: contextSnapshot,
+			event_type_options: Array.isArray(editorContext.eventTypeOptions)
+				? editorContext.eventTypeOptions
+				: Array.isArray(contextSnapshot.event_type_options)
+					? contextSnapshot.event_type_options
+					: [],
+			opportunity_type_options: Array.isArray(editorContext.opportunityTypeOptions)
+				? editorContext.opportunityTypeOptions
+				: Array.isArray(contextSnapshot.opportunity_type_options)
+					? contextSnapshot.opportunity_type_options
+					: [],
+			email_merge_tags: Array.isArray(editorContext.emailMergeTags)
+				? editorContext.emailMergeTags
+				: Array.isArray(contextSnapshot.email_merge_tags)
+					? contextSnapshot.email_merge_tags
+					: [],
+			goal:
+				typeof editorContext.goal === 'string' && editorContext.goal
+					? editorContext.goal
+					: 'Help the host configure a volunteer event with metadata, opportunities, shifts, custom questions, and communications'
+		});
+		const response = await handlers.volunteerEventWriter(subEvent);
+		const data = await response.json().catch(() => ({}));
+		if (!response.ok) {
+			return json(
+				{
+					error: data.error || 'Unable to generate an event draft right now.',
+					mode: 'volunteer-write'
+				},
+				{ status: response.status, headers: copySafeHeaders(response) }
+			);
+		}
+		const followUpQuestions = Array.isArray(data.follow_up_questions)
+			? data.follow_up_questions.filter((q) => typeof q === 'string' && q.trim())
+			: [];
+		return json(
+			{
+				mode: 'volunteer-write',
+				reply: String(
+					data.reply || 'Review the proposed volunteer event updates below and apply when ready.'
+				).trim(),
+				followUpQuestions,
+				followUpQuestion: followUpQuestions.length
+					? followUpQuestions.map((q) => `• ${q}`).join('\n')
+					: null,
+				proposal: data.draft
+					? {
+							kind: 'volunteer-draft',
+							draft: data.draft,
+							summary: summarizeVolunteerDraft(contextSnapshot, data.draft),
 							baseFingerprint
 						}
 					: null,

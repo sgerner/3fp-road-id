@@ -129,7 +129,10 @@
 	const maxInputLength = $derived(activeModeMeta?.maxLength || 500);
 	const starterPrompts = $derived(activeModeMeta?.starterPrompts || []);
 	const isAuthoringMode = $derived(
-		activeMode === 'learn-write' || activeMode === 'ride-write' || activeMode === 'group-site-write'
+		activeMode === 'learn-write' ||
+			activeMode === 'ride-write' ||
+			activeMode === 'volunteer-write' ||
+			activeMode === 'group-site-write'
 	);
 
 	const storageKey = $derived(userId ? `3fp-assistant-chat-${userId}` : '3fp-assistant-chat-guest');
@@ -693,7 +696,11 @@
 		error = '';
 		statusBanner = null;
 
-		if (proposal.kind === 'learn-draft' || proposal.kind === 'ride-draft') {
+		if (
+			proposal.kind === 'learn-draft' ||
+			proposal.kind === 'ride-draft' ||
+			proposal.kind === 'volunteer-draft'
+		) {
 			const result = await pageConfig.applyDraft?.(proposal);
 			if (!result?.ok) {
 				proposalStates = {
@@ -862,7 +869,7 @@
 			};
 		}
 
-		if (mode === 'ride-write') {
+		if (mode === 'ride-write' || mode === 'volunteer-write') {
 			const editorContext = pageConfig?.getContext?.() ?? {};
 			return {
 				...base,
@@ -1511,13 +1518,15 @@
 												<li>{takeaway}</li>
 											{/each}
 										</ul>
-									{:else if entry.proposal.kind === 'ride-draft' || entry.proposal.kind === 'group-site-draft'}
+									{:else if entry.proposal.kind === 'ride-draft' || entry.proposal.kind === 'volunteer-draft' || entry.proposal.kind === 'group-site-draft'}
 										<p
 											class="text-primary-500 m-0 text-[10px] font-bold tracking-[0.2em] uppercase"
 										>
 											{entry.proposal.kind === 'ride-draft'
 												? 'Proposed ride updates'
-												: 'Proposed website updates'}
+												: entry.proposal.kind === 'volunteer-draft'
+													? 'Proposed volunteer event updates'
+													: 'Proposed website updates'}
 										</p>
 										{#if entry.proposal.summary?.length}
 											<ul class="text-surface-50 m-0 list-none space-y-1.5 p-0 text-xs">
@@ -1541,7 +1550,9 @@
 												<span class="text-primary-500 text-xs font-bold">
 													{entry.proposal.kind === 'ride-draft'
 														? 'Applied to ride form'
-														: 'Applied to website draft'}
+														: entry.proposal.kind === 'volunteer-draft'
+															? 'Applied to event form'
+															: 'Applied to website draft'}
 												</span>
 												<button
 													type="button"
@@ -1563,16 +1574,18 @@
 												>
 													{entry.proposal.kind === 'ride-draft'
 														? 'Apply to ride form'
-														: 'Apply to website'}
+														: entry.proposal.kind === 'volunteer-draft'
+															? 'Apply to event form'
+															: 'Apply to website'}
 												</button>
 												<button
 													type="button"
 													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition"
 													onclick={() => dismissProposal(entry.id)}
 												>
-													{entry.proposal.kind === 'ride-draft'
-														? 'Keep current form'
-														: 'Keep current site'}
+													{entry.proposal.kind === 'group-site-draft'
+														? 'Keep current site'
+														: 'Keep current form'}
 												</button>
 											</div>
 										{/if}

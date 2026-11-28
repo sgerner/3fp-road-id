@@ -1,6 +1,11 @@
 import { browser } from '$app/env';
 import { supabase } from '#lib/supabaseClient';
 import { syncServerSession } from '#lib/security/session';
+import {
+	createPersistedSnapshot,
+	findDeletedPublishedEntities,
+	reconcileVolunteerEventGraph
+} from '#lib/volunteer/reconcile';
 
 const VOLUNTEER_TABLES = {
 	events: 'volunteer_events',
@@ -270,6 +275,33 @@ export const updateVolunteerEventEmail = (id, body, options) =>
 	volunteerEventEmailsApi.update(id, body, options);
 export const deleteVolunteerEventEmail = (id, options) =>
 	volunteerEventEmailsApi.remove(id, options);
+
+/**
+ * Reconciles an existing volunteer event and all child records in place by ID.
+ *
+ * @param {Omit<Parameters<typeof reconcileVolunteerEventGraph>[0], 'api'>} params
+ */
+export const saveVolunteerEventGraph = (params) =>
+	reconcileVolunteerEventGraph({
+		...params,
+		api: {
+			updateEvent: updateVolunteerEvent,
+			createOpportunity: createVolunteerOpportunity,
+			updateOpportunity: updateVolunteerOpportunity,
+			deleteOpportunity: deleteVolunteerOpportunity,
+			createShift: createVolunteerShift,
+			updateShift: updateVolunteerShift,
+			deleteShift: deleteVolunteerShift,
+			createQuestion: createVolunteerCustomQuestion,
+			updateQuestion: updateVolunteerCustomQuestion,
+			deleteQuestion: deleteVolunteerCustomQuestion,
+			createEmail: createVolunteerEventEmail,
+			updateEmail: updateVolunteerEventEmail,
+			deleteEmail: deleteVolunteerEventEmail
+		}
+	});
+
+export { createPersistedSnapshot, findDeletedPublishedEntities, reconcileVolunteerEventGraph };
 
 export const volunteerApi = {
 	tables: VOLUNTEER_TABLES,

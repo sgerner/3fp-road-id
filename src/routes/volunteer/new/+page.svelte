@@ -1,17 +1,9 @@
 <script>
-	import { onMount, tick } from 'svelte';
+	import { onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { goto, beforeNavigate } from '$app/navigation';
-	import { Avatar, Progress } from '@skeletonlabs/skeleton-svelte';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
-	import IconSend from '@lucide/svelte/icons/send';
-	import IconCheck from '@lucide/svelte/icons/check';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
-	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
-	import IconLoader from '@lucide/svelte/icons/loader-circle';
-	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
-	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
-	import { renderMarkdown } from '#lib/markdown';
 	import {
 		createVolunteerEvent,
 		createVolunteerOpportunity,
@@ -41,28 +33,29 @@
 		emailTypeOptions,
 		fieldTypeOptions
 	} from '#lib/components/volunteer/form-options';
+	import {
+		createDraftEmailTemplate,
+		createDraftOpportunity,
+		createDraftQuestion,
+		createDraftShift,
+		mergeVolunteerAiDraft,
+		sanitizeVolunteerEventTypeSlug,
+		sanitizeVolunteerOpportunityType
+	} from '#lib/components/volunteer/ai-draft';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS, getHostGroupStatus } from '#lib/groups/hostGroupDirectory';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import {
+		verifyAppliedFingerprint,
+		verifyBaseFingerprint,
+		volunteerDraftFingerprint
+	} from '#lib/ai/assistantHelpers.js';
 
 	const { data } = $props();
 
 	const optionFieldTypes = new Set(['select', 'multiselect', 'checkbox']);
 	const emailMergeTags = VOLUNTEER_MERGE_TAGS.map((tag) => tag.token);
-
-	function getInitials(value) {
-		return (value || '')
-			.trim()
-			.split(/\s+/)
-			.slice(0, 2)
-			.map((part) => part[0]?.toUpperCase() ?? '')
-			.join('');
-	}
-
-	function normalizeArray(value) {
-		if (Array.isArray(value)) return value;
-		if (value === null || value === undefined) return [];
-		return [value];
-	}
+	const assistantContext = getAssistantContext();
 
 	function chunk(values, size) {
 		if (!Array.isArray(values) || !values.length || size <= 0) return [];
@@ -71,51 +64,6 @@
 			result.push(values.slice(i, i + size));
 		}
 		return result;
-	}
-
-	function readValue(source, keys = []) {
-		if (!source) return undefined;
-		for (const key of keys) {
-			if (key in source && source[key] !== undefined) {
-				return source[key];
-			}
-		}
-		return undefined;
-	}
-
-	function safeParseEmbeddedJson(text) {
-		if (typeof text !== 'string') return null;
-		const first = text.indexOf('{');
-		const last = text.lastIndexOf('}');
-		if (first === -1 || last === -1 || last <= first) return null;
-		const candidate = text.slice(first, last + 1).trim();
-		try {
-			return JSON.parse(candidate);
-		} catch {
-			const cleaned = candidate.replace(/^```json\n?|```$/g, '');
-			try {
-				return JSON.parse(cleaned);
-			} catch {
-				return null;
-			}
-		}
-	}
-
-	function normalizeAiResponse(payload) {
-		if (!payload || typeof payload !== 'object') return payload;
-
-		const nested = safeParseEmbeddedJson(payload.reply);
-		if (!nested || typeof nested !== 'object') return payload;
-
-		if (
-			typeof nested.reply === 'string' ||
-			Object.prototype.hasOwnProperty.call(nested, 'follow_up_questions') ||
-			Object.prototype.hasOwnProperty.call(nested, 'draft')
-		) {
-			return nested;
-		}
-
-		return payload;
 	}
 
 	function getPageData() {
@@ -136,35 +84,11 @@
 	const currentUser = $derived(data?.currentUser ?? null);
 
 	function sanitizeEventTypeSlug(value) {
-		if (!eventTypeOptions.length) return value || '';
-		if (value && eventTypeOptions.some((option) => option.value === value)) {
-			return value;
-		}
-		if (value) {
-			const normalized = slugify(value);
-			const directMatch = eventTypeOptions.find((option) => option.value === normalized);
-			if (directMatch) return directMatch.value;
-			const labelMatch = eventTypeOptions.find((option) => slugify(option.label) === normalized);
-			if (labelMatch) return labelMatch.value;
-		}
-		return eventTypeOptions[0]?.value ?? value ?? '';
+		return sanitizeVolunteerEventTypeSlug(value, eventTypeOptions);
 	}
 
 	function sanitizeOpportunityType(value) {
-		if (!opportunityTypeOptions.length) return value || 'other';
-		if (value && opportunityTypeOptions.some((option) => option.value === value)) {
-			return value;
-		}
-		if (value) {
-			const normalized = slugify(value);
-			const directMatch = opportunityTypeOptions.find((option) => option.value === normalized);
-			if (directMatch) return directMatch.value;
-			const labelMatch = opportunityTypeOptions.find(
-				(option) => slugify(option.label) === normalized
-			);
-			if (labelMatch) return labelMatch.value;
-		}
-		return 'other';
+		return sanitizeVolunteerOpportunityType(value, opportunityTypeOptions);
 	}
 
 	let timezoneOptions = $state(FALLBACK_TIMEZONES);
@@ -201,8 +125,8 @@
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
 	let slugUpdateToken = 0;
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let slugDebounce;
-	let slugCheckInFlight = $state(false);
 	let cloneSearchOpen = $state(false);
 	let cloneSearchQuery = $state('');
 	let cloneSearchResults = $state([]);
@@ -211,6 +135,201 @@
 	let cloneApplyError = $state('');
 	let cloneSuccess = $state('');
 	let cloneApplying = $state(false);
+	let cloneSearchToken = 0;
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let cloneSearchDebounce;
+
+	/** @type {any[]} */
+	let opportunities = $state([]);
+	/** @type {any[]} */
+	let customQuestions = $state([]);
+	/** @type {any[]} */
+	let eventEmails = $state([
+		createDraftEmailTemplate({
+			id: 'initial-default-reminder',
+			emailType: 'reminder',
+			sendOffsetMinutes: 2160,
+			subject: 'Reminder: {{event_title}} starts soon',
+			body: "We're excited to see you at {{event_title}}!\n\n{{event_details_block}}\n\n{{shift_details_block}}\n\n{{volunteer_portal_block}}"
+		})
+	]);
+
+	let capacityOpen = $state(false);
+	let rolesOpen = $state(false);
+	let questionsOpen = $state(false);
+	let remindersOpen = $state(false);
+	let isDirty = $state(false);
+
+	/** @type {HTMLButtonElement | null} */
+	let volunteerMuseBtnEl = $state(null);
+	/** @type {{ eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[], isDirty: boolean } | null} */
+	let aiAppliedSnapshot = $state(null);
+	let aiAppliedFingerprint = $state('');
+	let aiUndoConflictMessage = $state('');
+
+	let saveError = $state('');
+	let saveSuccess = $state('');
+	let saving = $state(false);
+	let saveIntent = $state('publish');
+
+	function currentDraftFingerprint() {
+		return volunteerDraftFingerprint({
+			eventDetails,
+			opportunities,
+			customQuestions,
+			eventEmails
+		});
+	}
+
+	const buildContextSnapshot = () =>
+		buildVolunteerCommunicationsContextSnapshot({
+			eventDetails,
+			opportunities,
+			customQuestions,
+			eventEmails,
+			eventTypeOptions,
+			opportunityTypeOptions,
+			mergeTags: VOLUNTEER_MERGE_TAGS
+		});
+
+	async function applyVolunteerAiProposal(proposal) {
+		if (!proposal?.draft) {
+			return { ok: false, error: 'No volunteer event draft to apply.' };
+		}
+		const currentFp = currentDraftFingerprint();
+		const check = verifyBaseFingerprint(
+			currentFp,
+			proposal.baseFingerprint,
+			'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.'
+		);
+		if (!check.ok) return check;
+
+		if (slugDebounce) {
+			clearTimeout(slugDebounce);
+			slugDebounce = undefined;
+		}
+		slugUpdateToken += 1;
+
+		const previous = {
+			eventDetails: JSON.parse(JSON.stringify(eventDetails)),
+			opportunities: JSON.parse(JSON.stringify(opportunities)),
+			customQuestions: JSON.parse(JSON.stringify(customQuestions)),
+			eventEmails: JSON.parse(JSON.stringify(eventEmails)),
+			isDirty
+		};
+
+		const merged = mergeVolunteerAiDraft({
+			draft: proposal.draft,
+			mode: 'create',
+			eventDetails,
+			opportunities,
+			customQuestions,
+			eventEmails,
+			eventTypeOptions,
+			opportunityTypeOptions
+		});
+
+		if (merged.eventPatch) {
+			let resolvedSlug = eventDetails.slug;
+			if (merged.slugSource) {
+				const rawSlugBase = slugify(
+					merged.slugSource.preferred || merged.slugSource.fallback || ''
+				);
+				resolvedSlug = rawSlugBase ? await ensureUniqueEventSlug(rawSlugBase) : '';
+			}
+			mergeEventDetails({ ...merged.eventPatch, slug: resolvedSlug }, { slugSource: null });
+		}
+
+		opportunities = merged.opportunities;
+		customQuestions = merged.customQuestions;
+		eventEmails = merged.eventEmails;
+		if (merged.openSections.capacityOpen) capacityOpen = true;
+		if (merged.openSections.rolesOpen) rolesOpen = true;
+		if (merged.openSections.questionsOpen) questionsOpen = true;
+		if (merged.openSections.remindersOpen) remindersOpen = true;
+		isDirty = true;
+
+		aiAppliedSnapshot = previous;
+		aiAppliedFingerprint = currentDraftFingerprint();
+		aiUndoConflictMessage = '';
+		return { ok: true };
+	}
+
+	function undoVolunteerAiProposal() {
+		if (!aiAppliedSnapshot) {
+			return { ok: false, error: 'No applied Volunteer Muse draft to undo.' };
+		}
+		const currentFp = currentDraftFingerprint();
+		const check = verifyAppliedFingerprint(
+			currentFp,
+			aiAppliedFingerprint,
+			'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.'
+		);
+		if (!check.ok) {
+			aiUndoConflictMessage = check.error;
+			return check;
+		}
+		if (slugDebounce) {
+			clearTimeout(slugDebounce);
+			slugDebounce = undefined;
+		}
+		slugUpdateToken += 1;
+		eventDetails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventDetails));
+		opportunities = JSON.parse(JSON.stringify(aiAppliedSnapshot.opportunities));
+		customQuestions = JSON.parse(JSON.stringify(aiAppliedSnapshot.customQuestions));
+		eventEmails = JSON.parse(JSON.stringify(aiAppliedSnapshot.eventEmails));
+		isDirty = aiAppliedSnapshot.isDirty;
+		lastEventDefaults = {
+			timezone: eventDetails.timezone,
+			locationName: eventDetails.locationName,
+			locationAddress: eventDetails.locationAddress
+		};
+		aiAppliedSnapshot = null;
+		aiAppliedFingerprint = '';
+		aiUndoConflictMessage = '';
+		return { ok: true };
+	}
+
+	function openVolunteerMuse(prompt = '', triggerEl = volunteerMuseBtnEl) {
+		assistantContext.open({
+			mode: 'page',
+			prompt,
+			submit: Boolean(prompt),
+			triggerEl
+		});
+	}
+
+	$effect(() => {
+		if (!currentUser?.id) return;
+		return assistantContext.register(() => ({
+			mode: 'volunteer-write',
+			getContext: () => ({
+				context: buildContextSnapshot(),
+				fingerprint: currentDraftFingerprint(),
+				eventTypeOptions,
+				opportunityTypeOptions,
+				emailMergeTags
+			}),
+			applyDraft: applyVolunteerAiProposal,
+			undoDraft: undoVolunteerAiProposal,
+			canUndoDraft: Boolean(aiAppliedSnapshot) && !aiUndoConflictMessage,
+			undoConflictMessage: aiUndoConflictMessage
+		}));
+	});
+
+	beforeNavigate(({ cancel }) => {
+		if (isDirty && !window.confirm('You have unsaved changes. Are you sure you want to leave?')) {
+			cancel();
+		}
+	});
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		window.onbeforeunload = isDirty ? () => true : null;
+		return () => {
+			window.onbeforeunload = null;
+		};
+	});
 
 	function mergeEventDetails(patch, options = {}) {
 		const normalizedPatch = { ...patch };
@@ -227,7 +346,9 @@
 		const prevEventDetails = eventDetails;
 		const next = { ...eventDetails, ...normalizedPatch };
 		eventDetails = next;
-		isDirty = true;
+		if (options.markDirty !== false) {
+			isDirty = true;
+		}
 		lastEventDefaults = {
 			timezone: next.timezone,
 			locationName: next.locationName,
@@ -302,39 +423,11 @@
 	}
 
 	function createOpportunity(partial = {}) {
-		const defaultType = opportunityTypeOptions[0]?.value ?? 'coordination';
-		const base = {
-			id: crypto.randomUUID(),
-			title: '',
-			description: '',
-			opportunityType: sanitizeOpportunityType(defaultType),
-			requiresApproval: false,
-			autoConfirmAttendance: true,
-			minVolunteers: 0,
-			maxVolunteers: '',
-			waitlistLimit: '',
-			locationName: eventDetails.locationName || '',
-			locationNotes: eventDetails.locationAddress || '',
-			tags: [],
-			shifts: [createShift()]
-		};
-		const result = { ...base, ...partial };
-		result.opportunityType = sanitizeOpportunityType(result.opportunityType);
-		return result;
+		return createDraftOpportunity(eventDetails, opportunityTypeOptions, partial);
 	}
 
 	function createShift(partial = {}) {
-		return {
-			id: crypto.randomUUID(),
-			startsAt: eventDetails.eventStart || '',
-			endsAt: eventDetails.eventEnd || '',
-			timezone: eventDetails.timezone || '',
-			capacity: '',
-			locationName: eventDetails.locationName || '',
-			locationAddress: eventDetails.locationAddress || '',
-			notes: '',
-			...partial
-		};
+		return createDraftShift(eventDetails, partial);
 	}
 
 	function propagateShiftDefaults(prevDefaults = {}) {
@@ -473,7 +566,6 @@
 	function scheduleSlugRefresh(preferredSource, fallbackSource = '') {
 		const baseSource = preferredSource || fallbackSource || '';
 		if (!baseSource.trim()) {
-			slugCheckInFlight = false;
 			assignSlug('');
 			return;
 		}
@@ -485,7 +577,6 @@
 				return;
 			}
 			const token = ++slugUpdateToken;
-			slugCheckInFlight = true;
 			try {
 				const unique = await ensureUniqueEventSlug(base);
 				if (slugUpdateToken === token) {
@@ -493,10 +584,6 @@
 				}
 			} catch (error) {
 				console.error('Failed to generate unique slug', error);
-			} finally {
-				if (slugUpdateToken === token) {
-					slugCheckInFlight = false;
-				}
 			}
 		}, 180);
 	}
@@ -518,12 +605,21 @@
 		cloneSearchError = '';
 		cloneSuccess = '';
 		cloneApplyError = '';
+		if (!term) {
+			cloneSearchToken += 1;
+			cloneSearchLoading = false;
+			cloneSearchResults = [];
+			return;
+		}
 		if (term.length < 2) {
+			cloneSearchToken += 1;
+			cloneSearchLoading = false;
 			cloneSearchError = 'Type at least two characters to search events.';
 			cloneSearchResults = [];
 			return;
 		}
 
+		const requestToken = ++cloneSearchToken;
 		cloneSearchLoading = true;
 		try {
 			const response = await listVolunteerEvents({
@@ -534,18 +630,43 @@
 					limit: 15
 				}
 			});
+			if (requestToken !== cloneSearchToken) return;
 			const rows = ensureArray(response?.data ?? response);
 			cloneSearchResults = rows;
 			if (!rows.length) {
 				cloneSearchError = 'No matching events found.';
 			}
 		} catch (error) {
+			if (requestToken !== cloneSearchToken) return;
 			console.error('Unable to search volunteer events to clone', error);
 			cloneSearchError = error?.message || 'Unable to search events right now.';
 			cloneSearchResults = [];
 		} finally {
-			cloneSearchLoading = false;
+			if (requestToken === cloneSearchToken) {
+				cloneSearchLoading = false;
+			}
 		}
+	}
+
+	function handleCloneSearchInput(event) {
+		const nextQuery = event.currentTarget.value;
+		cloneSearchQuery = nextQuery;
+		if (cloneSearchDebounce) {
+			clearTimeout(cloneSearchDebounce);
+			cloneSearchDebounce = undefined;
+		}
+		const trimmed = nextQuery.trim();
+		if (!trimmed) {
+			cloneSearchToken += 1;
+			cloneSearchLoading = false;
+			cloneSearchError = '';
+			cloneSearchResults = [];
+			return;
+		}
+		cloneSearchDebounce = setTimeout(() => {
+			cloneSearchDebounce = undefined;
+			void searchCloneEvents(nextQuery);
+		}, 220);
 	}
 
 	async function fetchCloneBundle(identifier) {
@@ -623,19 +744,24 @@
 			shiftsByOpportunity.set(shiftId, list);
 		}
 
-		const opportunities = opportunityRows.map((opportunity) => ({
+		const loadedOpportunities = opportunityRows.map((opportunity) => ({
 			...opportunity,
 			shifts: shiftsByOpportunity.get(opportunity.id) ?? []
 		}));
 
-		const customQuestions = ensureArray(questionResponse?.data ?? questionResponse);
-		const eventEmails = ensureArray(emailResponse?.data ?? emailResponse);
+		const loadedQuestions = ensureArray(questionResponse?.data ?? questionResponse);
+		const loadedEmails = ensureArray(emailResponse?.data ?? emailResponse);
 
-		return { event: eventRecord, opportunities, customQuestions, eventEmails };
+		return {
+			event: eventRecord,
+			opportunities: loadedOpportunities,
+			customQuestions: loadedQuestions,
+			eventEmails: loadedEmails
+		};
 	}
 
-	function mapClonedOpportunities(opportunities) {
-		return ensureArray(opportunities).map((opportunity) => {
+	function mapClonedOpportunities(items) {
+		return ensureArray(items).map((opportunity) => {
 			const mapped = mapOpportunityRecordToFormDetails(
 				opportunity,
 				ensureArray(opportunity?.shifts ?? [])
@@ -645,7 +771,12 @@
 				...shift,
 				id: crypto.randomUUID()
 			}));
-			return { ...mapped, id, shifts: remappedShifts };
+			return {
+				...mapped,
+				opportunityType: sanitizeOpportunityType(mapped.opportunityType),
+				id,
+				shifts: remappedShifts
+			};
 		});
 	}
 
@@ -693,7 +824,7 @@
 				idMap.set(String(originalId), newId);
 			}
 		}
-		opportunities = clonedOpportunities.length ? clonedOpportunities : opportunities;
+		opportunities = clonedOpportunities;
 
 		customQuestions = ensureArray(bundle.customQuestions ?? []).map((question, index) => {
 			const mapped = mapQuestionRecordToFormDetails(question);
@@ -716,7 +847,6 @@
 		eventEmails = mappedEmails;
 
 		isDirty = true;
-		draftAppliedAt = new Date().toISOString();
 		capacityOpen = Boolean(
 			detailPatch.maxVolunteers || detailPatch.requireSignupApproval || !detailPatch.waitlistEnabled
 		);
@@ -743,135 +873,6 @@
 		}
 	}
 
-	function createQuestion(partial = {}) {
-		return {
-			id: crypto.randomUUID(),
-			fieldKey: '',
-			label: '',
-			helpText: '',
-			fieldType: 'text',
-			isRequired: false,
-			optionsRaw: '',
-			optionDraft: '',
-			opportunityId: '',
-			...partial
-		};
-	}
-
-	function createEmailTemplate(partial = {}) {
-		const type = partial.emailType ?? 'reminder';
-		const defaultOffset = partial.sendOffsetMinutes ?? (type === 'thankyou' ? -720 : 2160);
-		return {
-			id: crypto.randomUUID(),
-			subject: '',
-			body: '',
-			requireConfirmation: false,
-			surveyUrl: '',
-			lastSentAt: partial.lastSentAt ?? null,
-			aiPrompt: '',
-			aiError: '',
-			aiLoading: false,
-			aiComposerOpen: false,
-			...partial,
-			emailType: partial.emailType ?? type,
-			sendOffsetMinutes: partial.sendOffsetMinutes ?? defaultOffset
-		};
-	}
-
-	/** @type {any[]} */
-	let opportunities = $state([
-		createOpportunity({ title: 'Lead Volunteer', opportunityType: 'coordination' })
-	]);
-	/** @type {any[]} */
-	let customQuestions = $state([]);
-	/** @type {any[]} */
-	let eventEmails = $state([
-		createEmailTemplate({
-			emailType: 'reminder',
-			sendOffsetMinutes: 2160,
-			subject: 'Reminder: {{event_title}} starts soon',
-			body: "We're excited to see you at {{event_title}}!\n\n{{event_details_block}}\n\n{{shift_details_block}}\n\n{{volunteer_portal_block}}"
-		})
-	]);
-
-	let chatMessages = $state([
-		createChatMessage({
-			role: 'assistant',
-			content:
-				"Hey there! I'm Volunteer Muse, your co-host in the cloud. Tell me what kind of volunteer-powered event you're planning and I'll help sketch the details."
-		})
-	]);
-	let chatPrompt = $state('');
-	/** @type {HTMLElement | null} */
-	let chatContainer = $state(null);
-	let aiLoading = $state(false);
-	let aiError = $state('');
-	/** @type {any[]} */
-	let followUpQuestions = $state([]);
-	/** @type {string | null} */
-	let draftAppliedAt = $state(null);
-	let capacityOpen = $state(false);
-	let rolesOpen = $state(false);
-	let questionsOpen = $state(false);
-	let remindersOpen = $state(false);
-	let isMuseOpen = $state(false);
-	let isDirty = $state(false);
-
-	function handleManualInteraction() {
-		if (isMuseOpen) {
-			isMuseOpen = false;
-		}
-	}
-
-	beforeNavigate(({ cancel }) => {
-		if (isDirty && !window.confirm('You have unsaved changes. Are you sure you want to leave?')) {
-			cancel();
-		}
-	});
-
-	$effect(() => {
-		if (typeof window !== 'undefined') {
-			window.onbeforeunload = isDirty ? () => true : null;
-		}
-	});
-
-	const EVENT_TEMPLATES = {
-		advocacy:
-			'I want to organize an advocacy event. Help me customize it by asking about the title, time and date, and number of shifts.',
-		class:
-			'I want to organize a class. Help me customize it by asking about the title, time and date, and number of shifts.',
-		festival:
-			'I want to organize a festival. Help me customize it by asking about the title, time and date, and number of shifts.',
-		fundraiser:
-			'I want to organize a fundraiser. Help me customize it by asking about the title, time and date, and number of shifts.',
-		meeting:
-			'I want to organize a meeting. Help me customize it by asking about the title, time and date, and number of shifts.',
-		outreach:
-			'I want to organize an outreach event. Help me customize it by asking about the title, time and date, and number of shifts.',
-		race: 'I want to organize a race. Help me customize it by asking about the title, time and date, and number of shifts.',
-		repair:
-			'I want to organize a repair event. Help me customize it by asking about the title, time and date, and number of shifts.',
-		ride: 'I want to organize a ride. Help me customize it by asking about the title, time and date, and number of shifts.',
-		rodeo:
-			'I want to organize a rodeo. Help me customize it by asking about the title, time and date, and number of shifts.',
-		training:
-			'I want to organize a training event. Help me customize it by asking about the title, time and date, and number of shifts.',
-		valet:
-			'I want to organize a valet event. Help me customize it by asking about the title, time and date, and number of shifts.'
-	};
-
-	function applyTemplate(key) {
-		const template = EVENT_TEMPLATES[key];
-		if (!template) return;
-		chatPrompt = template;
-		sendPrompt();
-	}
-
-	let saveError = $state('');
-	let saveSuccess = $state('');
-	let saving = $state(false);
-	let saveIntent = $state('publish');
-
 	onMount(() => {
 		try {
 			if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
@@ -886,13 +887,13 @@
 				if (!timezoneOptions.includes(eventDetails.timezone)) {
 					const fallbackTimezone =
 						userZone && timezoneOptions.includes(userZone) ? userZone : timezoneOptions[0];
-					updateEventDetails({ timezone: fallbackTimezone });
+					updateEventDetails({ timezone: fallbackTimezone }, { markDirty: false });
 				} else if (
 					userZone &&
 					timezoneOptions.includes(userZone) &&
 					eventDetails.timezone === initialTimezone
 				) {
-					updateEventDetails({ timezone: userZone });
+					updateEventDetails({ timezone: userZone }, { markDirty: false });
 				}
 			}
 		} catch {
@@ -908,61 +909,21 @@
 		}
 
 		if (initialHostGroupId && initialHostGroupId !== eventDetails.hostGroupId) {
-			updateEventDetails({ hostGroupId: initialHostGroupId });
+			updateEventDetails({ hostGroupId: initialHostGroupId }, { markDirty: false });
 		}
 
 		const searchParams = new URLSearchParams(window.location.search);
 		const cloneId = searchParams.get('clone');
 		if (cloneId) {
 			cloneSearchOpen = true;
-			loadClone(cloneId);
+			void loadClone(cloneId);
 		}
-	});
 
-	function createChatMessage({ role = 'assistant', content }) {
-		return {
-			id: crypto.randomUUID(),
-			role,
-			content: content ?? '',
-			timestamp: new Date().toISOString(),
-			name: role === 'assistant' ? 'Volunteer Muse' : 'You',
-			host: role !== 'assistant',
-			avatarSeed: role === 'assistant' ? 50 : 22,
-			color: role === 'assistant' ? 'preset-tonal-secondary' : 'preset-tonal-primary'
+		return () => {
+			if (slugDebounce) clearTimeout(slugDebounce);
+			if (cloneSearchDebounce) clearTimeout(cloneSearchDebounce);
 		};
-	}
-
-	function formatTimestamp(timestamp) {
-		try {
-			return new Intl.DateTimeFormat(undefined, {
-				hour: 'numeric',
-				minute: 'numeric'
-			}).format(new Date(timestamp));
-		} catch {
-			return '';
-		}
-	}
-
-	function renderChatContent(text) {
-		return renderMarkdown(text);
-	}
-
-	function buildConversationPayload(messages) {
-		return messages
-			.filter((entry) => entry?.content)
-			.map((entry) => ({
-				role: entry.role === 'assistant' ? 'assistant' : 'user',
-				content: entry.content
-			}));
-	}
-
-	/** @param {ScrollBehavior} [behavior] */
-	async function scrollChatBottom(behavior = 'smooth') {
-		await tick();
-		if (chatContainer) {
-			chatContainer.scrollTo({ top: chatContainer.scrollHeight, behavior });
-		}
-	}
+	});
 
 	function slugify(text) {
 		return (text || '')
@@ -1026,259 +987,6 @@
 		throw new Error('Could not find an available event slug. Please try saving again.');
 	}
 
-	const buildContextSnapshot = () =>
-		buildVolunteerCommunicationsContextSnapshot({
-			eventDetails,
-			opportunities,
-			customQuestions,
-			eventEmails,
-			eventTypeOptions,
-			opportunityTypeOptions,
-			mergeTags: VOLUNTEER_MERGE_TAGS
-		});
-
-	async function sendPrompt() {
-		aiError = '';
-		const text = chatPrompt.trim();
-		if (!text) return;
-
-		const userMessage = createChatMessage({ role: 'user', content: text });
-		chatMessages = [...chatMessages, userMessage];
-		chatPrompt = '';
-		await scrollChatBottom();
-
-		aiLoading = true;
-		try {
-			const res = await fetch('/api/ai/volunteer-event-writer', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					messages: buildConversationPayload([...chatMessages]),
-					context: buildContextSnapshot(),
-					event_type_options: eventTypeOptions,
-					opportunity_type_options: opportunityTypeOptions,
-					email_merge_tags: emailMergeTags,
-					goal: 'Help the host configure a volunteer event with metadata, opportunities, shifts, and communications'
-				})
-			});
-
-			if (!res.ok) {
-				const info = await res.json().catch(() => ({}));
-				throw new Error(info.error || res.statusText || 'AI request failed');
-			}
-
-			const payload = normalizeAiResponse(await res.json());
-			followUpQuestions = Array.isArray(payload.follow_up_questions)
-				? payload.follow_up_questions.filter(Boolean)
-				: [];
-
-			if (payload.reply) {
-				chatMessages = [
-					...chatMessages,
-					createChatMessage({ role: 'assistant', content: payload.reply })
-				];
-			}
-
-			if (payload.draft) {
-				applyDraft(payload.draft);
-			}
-		} catch (error) {
-			aiError = error?.message || 'Unable to reach Volunteer Muse right now.';
-		} finally {
-			aiLoading = false;
-			await scrollChatBottom();
-		}
-	}
-
-	function handleChatSubmit(event) {
-		event?.preventDefault();
-		sendPrompt();
-	}
-
-	function applyDraft(draft) {
-		if (!draft) return;
-
-		if (draft.metadata) {
-			const meta = draft.metadata;
-			const metaEventType =
-				readValue(meta, ['event_type_slug', 'eventTypeSlug', 'event_type']) ??
-				eventDetails.eventTypeSlug;
-			const metaEventStart = readValue(meta, ['event_start', 'eventStart']);
-			const metaEventEnd = readValue(meta, ['event_end', 'eventEnd']);
-			const metaMaxVolunteers = readValue(meta, ['max_volunteers', 'maxVolunteers']);
-			const metaSignupApproval = readValue(meta, [
-				'require_signup_approval',
-				'requireSignupApproval'
-			]);
-			const metaWaitlistEnabled = readValue(meta, ['waitlist_enabled', 'waitlistEnabled']);
-			const metaLatitude = readValue(meta, ['latitude', 'lat']);
-			const metaLongitude = readValue(meta, ['longitude', 'lng', 'long']);
-			const metaContactEmail = readValue(meta, ['contact_email', 'contactEmail']);
-			const metaContactPhone = readValue(meta, ['contact_phone', 'contactPhone']);
-			const metaLocationName = readValue(meta, [
-				'location_name',
-				'locationName',
-				'location_address',
-				'locationAddress'
-			]);
-			const metaLocationNotes = readValue(meta, ['location_notes', 'locationNotes']);
-			const rawLocationAddress = readValue(meta, ['location_address', 'locationAddress']);
-			const locationNameChanged =
-				metaLocationName != null && metaLocationName !== eventDetails.locationName;
-
-			const eventPatch = {
-				title: meta.title ?? eventDetails.title,
-				summary: meta.summary ?? eventDetails.summary,
-				description: meta.description ?? eventDetails.description,
-				eventTypeSlug: sanitizeEventTypeSlug(metaEventType),
-				eventStart: metaEventStart ? toLocalDatetime(metaEventStart) : eventDetails.eventStart,
-				eventEnd: metaEventEnd ? toLocalDatetime(metaEventEnd) : eventDetails.eventEnd,
-				timezone: readValue(meta, ['timezone', 'time_zone', 'timeZone']) || eventDetails.timezone,
-				locationName: metaLocationName ?? eventDetails.locationName,
-				locationAddress:
-					metaLocationNotes != null
-						? metaLocationNotes
-						: rawLocationAddress &&
-							  rawLocationAddress !== (metaLocationName ?? eventDetails.locationName)
-							? rawLocationAddress
-							: eventDetails.locationAddress,
-				latitude:
-					metaLatitude != null ? metaLatitude : locationNameChanged ? '' : eventDetails.latitude,
-				longitude:
-					metaLongitude != null ? metaLongitude : locationNameChanged ? '' : eventDetails.longitude,
-				status: meta.status ?? eventDetails.status,
-				contactEmail: metaContactEmail ?? eventDetails.contactEmail,
-				contactPhone: metaContactPhone ?? eventDetails.contactPhone,
-				maxVolunteers:
-					metaMaxVolunteers != null ? `${metaMaxVolunteers}` : eventDetails.maxVolunteers,
-				requireSignupApproval: metaSignupApproval ?? eventDetails.requireSignupApproval,
-				waitlistEnabled: metaWaitlistEnabled ?? eventDetails.waitlistEnabled,
-				hostGroupId: eventDetails.hostGroupId
-			};
-
-			mergeEventDetails(eventPatch, {
-				slugSource: {
-					preferred: meta.slug,
-					fallback: meta.title ?? eventPatch.title
-				}
-			});
-			if (
-				metaMaxVolunteers != null ||
-				metaSignupApproval != null ||
-				metaWaitlistEnabled === false
-			) {
-				capacityOpen = true;
-			}
-		}
-
-		if (Array.isArray(draft.opportunities) && draft.opportunities.length) {
-			rolesOpen = true;
-			opportunities = draft.opportunities.map((opp) => {
-				const opportunityTypeValue = sanitizeOpportunityType(
-					readValue(opp, ['opportunity_type', 'opportunityType']) ?? 'other'
-				);
-				const opportunityLocationNotes = readValue(opp, ['location_notes', 'locationNotes']);
-				const next = createOpportunity({
-					title: opp.title ?? '',
-					description: opp.description ?? '',
-					opportunityType: opportunityTypeValue,
-					requiresApproval: opp.requires_approval ?? opp.requiresApproval ?? false,
-					autoConfirmAttendance: opp.auto_confirm_attendance ?? opp.autoConfirmAttendance ?? true,
-					minVolunteers: numberOrNull(readValue(opp, ['min_volunteers', 'minVolunteers'])) ?? 0,
-					maxVolunteers: (() => {
-						const candidate = readValue(opp, ['max_volunteers', 'maxVolunteers']);
-						return candidate != null ? `${candidate}` : '';
-					})(),
-					waitlistLimit: (() => {
-						const candidate = readValue(opp, ['waitlist_limit', 'waitlistLimit']);
-						return candidate != null ? `${candidate}` : '';
-					})(),
-					locationName: opp.location_name ?? opp.locationName ?? eventDetails.locationName ?? '',
-					...(opportunityLocationNotes != null ? { locationNotes: opportunityLocationNotes } : {}),
-					tags: Array.isArray(opp.tags) ? opp.tags.filter(Boolean) : []
-				});
-
-				const defaultTimezone = eventDetails.timezone;
-				const defaultLocationName = eventDetails.locationName;
-				const defaultLocationAddress = eventDetails.locationAddress;
-
-				next.shifts =
-					Array.isArray(opp.shifts) && opp.shifts.length
-						? opp.shifts.map((shift) => {
-								const startsAt = readValue(shift, ['starts_at', 'startsAt']);
-								const endsAt = readValue(shift, ['ends_at', 'endsAt']);
-								const capacity = readValue(shift, ['capacity']);
-								return createShift({
-									startsAt: startsAt ? toLocalDatetime(startsAt) : '',
-									endsAt: endsAt ? toLocalDatetime(endsAt) : '',
-									timezone: shift.timezone || defaultTimezone || '',
-									capacity: capacity != null ? `${capacity}` : '',
-									locationName:
-										shift.location_name ?? shift.locationName ?? defaultLocationName ?? '',
-									locationAddress:
-										shift.location_address ?? shift.locationAddress ?? defaultLocationAddress ?? '',
-									notes: shift.notes ?? ''
-								});
-							})
-						: [createShift()];
-				return next;
-			});
-		}
-
-		if (Array.isArray(draft.custom_questions)) {
-			if (draft.custom_questions.length) {
-				questionsOpen = true;
-			}
-			customQuestions = draft.custom_questions.map((q, idx) =>
-				createQuestion({
-					fieldKey: q.field_key || slugify(q.label || q.question || `question-${idx + 1}`),
-					label: q.label ?? q.question ?? '',
-					helpText: q.help_text ?? q.helpText ?? '',
-					fieldType: q.field_type ?? q.fieldType ?? q.questionType ?? 'text',
-					isRequired: q.is_required ?? q.isRequired ?? false,
-					opportunityId: q.opportunity_id ?? q.opportunityId ?? '',
-					optionsRaw: Array.isArray(q.options)
-						? q.options.join('\n')
-						: Array.isArray(q.choices)
-							? q.choices.join('\n')
-							: ''
-				})
-			);
-		}
-
-		if (Array.isArray(draft.emails)) {
-			if (draft.emails.length) {
-				remindersOpen = true;
-			}
-			eventEmails = draft.emails.map((email) =>
-				createEmailTemplate({
-					emailType: readValue(email, ['email_type', 'emailType']) ?? 'reminder',
-					sendOffsetMinutes: readValue(email, ['send_offset_minutes', 'sendOffsetMinutes']) ?? 720,
-					subject: email.subject ?? '',
-					body: email.body ?? '',
-					requireConfirmation: email.require_confirmation ?? email.requireConfirmation ?? false,
-					surveyUrl: email.survey_url ?? email.surveyUrl ?? ''
-				})
-			);
-		}
-
-		draftAppliedAt = new Date().toISOString();
-	}
-
-	function toLocalDatetime(value) {
-		if (!value) return '';
-		try {
-			const date = new Date(value);
-			if (Number.isNaN(date.getTime())) return value;
-			const pad = (num, size = 2) => `${num}`.padStart(size, '0');
-			return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-				date.getHours()
-			)}:${pad(date.getMinutes())}`;
-		} catch {
-			return value;
-		}
-	}
-
 	function updateOpportunity(id, patch) {
 		opportunities = opportunities.map((op) => (op.id === id ? { ...op, ...patch } : op));
 		isDirty = true;
@@ -1299,7 +1007,7 @@
 		opportunities = opportunities.map((op) => {
 			if (op.id !== opportunityId) return op;
 			const shifts = op.shifts.filter((shift) => shift.id !== shiftId);
-			return { ...op, shifts: shifts.length ? shifts : [createShift()] };
+			return { ...op, shifts };
 		});
 		isDirty = true;
 	}
@@ -1326,7 +1034,7 @@
 		opportunities = [
 			...opportunities,
 			createOpportunity({
-				opportunityType: 'other',
+				opportunityType: opportunityTypeOptions[0]?.value ?? 'coordination',
 				shifts: [
 					createShift({
 						timezone: eventDetails.timezone,
@@ -1340,7 +1048,6 @@
 	}
 
 	function removeOpportunity(id) {
-		if (opportunities.length === 1) return;
 		opportunities = opportunities.filter((op) => op.id !== id);
 		customQuestions = customQuestions.map((q) =>
 			String(q.opportunityId) === String(id) ? { ...q, opportunityId: '' } : q
@@ -1349,7 +1056,7 @@
 	}
 
 	function addQuestion() {
-		customQuestions = [...customQuestions, createQuestion()];
+		customQuestions = [...customQuestions, createDraftQuestion()];
 		isDirty = true;
 	}
 
@@ -1376,7 +1083,7 @@
 	}
 
 	function addEmailTemplate() {
-		eventEmails = [...eventEmails, createEmailTemplate()];
+		eventEmails = [...eventEmails, createDraftEmailTemplate()];
 		isDirty = true;
 	}
 
@@ -1405,10 +1112,25 @@
 
 		try {
 			if (!currentUser?.id) throw new Error('You must be logged in to create an event.');
-			if (!eventDetails.title) throw new Error('Event title is required');
-			if (!eventDetails.eventStart) throw new Error('Event start is required');
+			if (!eventDetails.title?.trim()) throw new Error('Event title is required.');
+			if (!eventDetails.eventStart) throw new Error('Event start is required.');
 
-			updateEventDetails({ status: normalizedStatus });
+			for (let idx = 0; idx < opportunities.length; idx += 1) {
+				if (!opportunities[idx]?.title?.trim()) {
+					throw new Error(
+						`Role ${idx + 1} needs a title before saving (or remove the unused role).`
+					);
+				}
+			}
+			for (let idx = 0; idx < customQuestions.length; idx += 1) {
+				if (!customQuestions[idx]?.label?.trim()) {
+					throw new Error(
+						`Question ${idx + 1} needs a label before saving (or remove the unused question).`
+					);
+				}
+			}
+
+			updateEventDetails({ status: normalizedStatus }, { markDirty: false });
 
 			const eventStartIso = toIso(eventDetails.eventStart);
 			if (!eventStartIso) throw new Error('Event start is invalid.');
@@ -1420,7 +1142,7 @@
 			}
 
 			const eventPayload = {
-				title: eventDetails.title,
+				title: eventDetails.title.trim(),
 				slug: eventDetails.slug || slugify(eventDetails.title),
 				summary: eventDetails.summary || null,
 				description: eventDetails.description || null,
@@ -1453,10 +1175,10 @@
 
 			const opportunityResults = [];
 			for (const opportunity of opportunities) {
-				if (!opportunity.title) continue;
+				if (!opportunity.title?.trim()) continue;
 				const opportunityPayload = {
 					event_id: eventId,
-					title: opportunity.title,
+					title: opportunity.title.trim(),
 					description: opportunity.description || null,
 					opportunity_type: opportunity.opportunityType || 'other',
 					requires_approval: !!opportunity.requiresApproval,
@@ -1474,7 +1196,10 @@
 					opportunityResults.push({ local: opportunity, remote: createdOpp });
 					for (const shift of opportunity.shifts ?? []) {
 						if (!shift.startsAt && !shift.endsAt) continue;
-						const normalizedShiftWindow = normalizeShiftWindow(shift.startsAt, shift.endsAt);
+						const normalizedShiftWindow = normalizeShiftWindow(
+							shift.startsAt || shift.endsAt,
+							shift.endsAt || shift.startsAt
+						);
 						if (!normalizedShiftWindow) continue;
 						const shiftPayload = {
 							opportunity_id: createdOpp.id,
@@ -1496,20 +1221,31 @@
 				opportunityResults.map(({ local, remote }) => [String(local.id), remote.id])
 			);
 
+			const usedQuestionKeys = new Set();
 			for (const [index, question] of customQuestions.entries()) {
-				if (!question.label) continue;
+				if (!question.label?.trim()) continue;
 				const optionsArray = (question.optionsRaw || '')
-					.split(/\n|,/)
+					.split(/\r?\n|,/)
 					.map((item) => item.trim())
 					.filter(Boolean);
 				const resolvedOpportunityId = question.opportunityId
 					? (createdOpportunityIds.get(String(question.opportunityId)) ?? null)
 					: null;
+				const baseKey = ensureFieldKey(
+					question.fieldKey || question.label,
+					`question-${index + 1}`
+				);
+				let uniqueKey = baseKey;
+				let keySuffix = 2;
+				while (usedQuestionKeys.has(uniqueKey)) {
+					uniqueKey = `${baseKey}-${keySuffix++}`;
+				}
+				usedQuestionKeys.add(uniqueKey);
 				const payload = {
 					event_id: eventId,
 					opportunity_id: resolvedOpportunityId,
-					field_key: ensureFieldKey(question.fieldKey, `question-${index + 1}`),
-					label: question.label,
+					field_key: uniqueKey,
+					label: question.label.trim(),
 					help_text: question.helpText || null,
 					field_type: question.fieldType || 'text',
 					is_required: !!question.isRequired,
@@ -1520,10 +1256,12 @@
 			}
 
 			for (const email of eventEmails) {
-				if (!email.subject && !email.body) continue;
+				if (!email.subject?.trim() && !email.body?.trim()) continue;
+				const normalizedType =
+					email.emailType === 'thankyou' ? 'thank_you' : email.emailType || 'reminder';
 				const payload = {
 					event_id: eventId,
-					email_type: email.emailType || 'reminder',
+					email_type: normalizedType,
 					send_offset_minutes: Number(email.sendOffsetMinutes) || 0,
 					subject: email.subject || '',
 					body: email.body || '',
@@ -1560,16 +1298,22 @@
 						: 'Volunteer event published and ready for volunteers.'
 					: sponsorshipQueued
 						? 'Draft saved under personal hosting and sponsorship request sent.'
-						: 'Draft saved. You can publish when you are ready.';
-			if (normalizedStatus === 'published' && createdEvent.slug) {
-				isDirty = false;
+						: 'Draft saved. Moving to the event editor…';
+
+			isDirty = false;
+			if (createdEvent.slug) {
+				if (normalizedStatus === 'draft') {
+					await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}/edit`, {
+						replaceState: true
+					});
+					return;
+				}
 				await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}`);
 				return;
 			}
-			isDirty = false;
 		} catch (error) {
 			if (previousStatus !== normalizedStatus) {
-				updateEventDetails({ status: previousStatus });
+				updateEventDetails({ status: previousStatus }, { markDirty: false });
 			}
 			saveError = error?.message || 'Unable to save event right now.';
 		} finally {
@@ -1604,30 +1348,38 @@
 {#if currentUser?.id}
 	<div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 pt-4 pb-24">
 		<!-- ── Page Header ── -->
-		<header class="card preset-outlined-primary-500 bg-surface-50-950/80 p-6 shadow-lg">
+		<header class="card preset-outlined-primary-500 bg-surface-50-950 rounded-none border p-6">
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-				<div class="flex items-center gap-3">
-					<div class="bg-primary-500/15 text-primary-300 rounded-xl p-2.5">
-						<IconSparkles class="h-5 w-5" />
-					</div>
-					<div>
-						<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">
-							Volunteer Event <span class="builder-accent">Builder</span>
-						</h1>
-						<p class="text-surface-400 mt-0.5 text-sm">
-							Plan from idea to launch — AI assisted or fully manual.
-						</p>
-					</div>
+				<div class="space-y-1">
+					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+						Volunteer Event Builder
+					</p>
+					<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">
+						Create volunteer event
+					</h1>
+					<p class="text-surface-600-400 text-sm">
+						Plan manually, clone a past setup, or co-draft with Volunteer Muse in the assistant
+						panel.
+					</p>
 				</div>
 				<div class="flex shrink-0 flex-wrap items-center gap-2">
 					{#if cloneSuccess}
-						<p transition:slide class="text-success-400 text-xs">{cloneSuccess}</p>
+						<p transition:slide class="text-success-600-400 text-xs font-medium">{cloneSuccess}</p>
 					{/if}
 					{#if cloneApplyError}
-						<p transition:slide class="text-error-400 text-xs">{cloneApplyError}</p>
+						<p transition:slide class="text-error-600-400 text-xs font-medium">{cloneApplyError}</p>
 					{/if}
 					<button
-						class="btn btn-sm preset-outlined-secondary-500 min-h-11 gap-2"
+						bind:this={volunteerMuseBtnEl}
+						type="button"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2 rounded-none"
+						onclick={() => openVolunteerMuse()}
+					>
+						<IconSparkles class="h-4 w-4" />
+						<span>Volunteer Muse</span>
+					</button>
+					<button
+						class="btn btn-sm preset-outlined-secondary-500 min-h-11 gap-2 rounded-none"
 						type="button"
 						onclick={() => (cloneSearchOpen = !cloneSearchOpen)}
 					>
@@ -1639,27 +1391,30 @@
 
 		<!-- ── Clone Search Panel ── -->
 		{#if cloneSearchOpen}
-			<section class="card preset-outlined-surface-500 bg-surface-50-950/70 p-5" transition:slide>
+			<section
+				class="card preset-outlined-surface-500 bg-surface-50-950 rounded-none border p-5"
+				transition:slide
+			>
 				<div class="mb-4 flex items-center gap-2">
 					<h2 class="!text-left text-base font-semibold">Clone an existing event</h2>
-					<span class="chip preset-tonal-surface text-xs">Copy your setup</span>
+					<span class="chip preset-tonal-surface rounded-none text-xs">Copy your setup</span>
 				</div>
 				<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
 					<label class="flex-1 space-y-1">
-						<span class="text-surface-400 text-xs font-semibold tracking-wider uppercase"
+						<span class="text-surface-600-400 text-xs font-semibold tracking-wider uppercase"
 							>Search events</span
 						>
 						<input
 							type="search"
-							class="input preset-tonal-surface w-full rounded-lg px-4 py-2"
+							class="input preset-tonal-surface min-h-11 w-full rounded-none px-4 py-2"
 							placeholder="Start typing a title or summary…"
-							bind:value={cloneSearchQuery}
-							onkeydown={() => searchCloneEvents()}
+							value={cloneSearchQuery}
+							oninput={handleCloneSearchInput}
 						/>
 					</label>
 					<button
 						type="button"
-						class="btn btn-sm preset-filled-secondary-500 shrink-0"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 shrink-0 rounded-none"
 						onclick={() => searchCloneEvents()}
 						disabled={cloneSearchLoading}
 					>
@@ -1668,23 +1423,23 @@
 				</div>
 
 				{#if cloneSearchError}
-					<p class="text-warning-400 mt-3 text-sm" transition:slide>{cloneSearchError}</p>
+					<p class="text-warning-600-400 mt-3 text-sm" transition:slide>{cloneSearchError}</p>
 				{/if}
 
 				{#if cloneSearchResults.length}
 					<ul class="mt-3 space-y-2" transition:slide>
 						{#each cloneSearchResults as result (result.id)}
 							<li
-								class="card preset-outlined-secondary-500 flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between"
+								class="card preset-outlined-secondary-500 flex flex-col gap-3 rounded-none p-3 sm:flex-row sm:items-center sm:justify-between"
 								transition:slide
 							>
 								<div class="min-w-0 space-y-0.5">
-									<p class="text-secondary-200 truncate font-semibold">
+									<p class="text-secondary-800-200 truncate font-semibold">
 										{result.title || 'Untitled event'}
 									</p>
-									<div class="text-surface-400 text-xs">{formatCloneEventDate(result)}</div>
+									<div class="text-surface-600-400 text-xs">{formatCloneEventDate(result)}</div>
 									{#if result.location_name || result.locationName}
-										<div class="text-surface-500 text-xs">
+										<div class="text-surface-600-400 text-xs">
 											{result.location_name || result.locationName}
 										</div>
 									{/if}
@@ -1692,14 +1447,14 @@
 								<div class="flex flex-wrap gap-2">
 									{#if result.slug}
 										<a
-											class="btn btn-sm preset-outlined-secondary-500"
+											class="btn btn-sm preset-outlined-secondary-500 rounded-none"
 											href={`/volunteer/${result.slug}`}
 											target="_blank">View</a
 										>
 									{/if}
 									<button
 										type="button"
-										class="btn btn-sm preset-filled-secondary-500"
+										class="btn btn-sm preset-filled-secondary-500 rounded-none"
 										onclick={() => loadClone(result.slug || result.id)}
 										disabled={cloneApplying}
 									>
@@ -1710,213 +1465,10 @@
 						{/each}
 					</ul>
 				{:else if !cloneSearchLoading && !cloneSearchError}
-					<p class="text-surface-500 mt-3 text-sm">Search to find an event to copy.</p>
+					<p class="text-surface-600-400 mt-3 text-sm">Search to find an event to copy.</p>
 				{/if}
 			</section>
 		{/if}
-
-		<!-- ── Volunteer Muse AI Panel ── -->
-		<section
-			class={`card ai-panel border p-6 ${aiLoading ? 'is-loading' : ''} border-secondary-500/25 bg-surface-50-950/70`}
-			aria-busy={aiLoading}
-		>
-			<!-- Collapsible header -->
-			<div class="flex items-center justify-between">
-				<div class="flex items-center gap-3">
-					<div class="bg-secondary-500/15 text-secondary-300 rounded-full p-2">
-						<IconSparkles class="h-5 w-5" />
-					</div>
-					<div>
-						<h2 class="!text-left text-base font-semibold sm:text-lg">
-							Volunteer Muse
-							<span class="text-secondary-400 text-sm font-normal">— AI teammate</span>
-						</h2>
-						<p class="text-surface-400 text-xs">
-							Start with a template or describe your event in plain language.
-						</p>
-					</div>
-				</div>
-				<button
-					type="button"
-					class="btn-icon preset-tonal-secondary flex size-11 shrink-0 items-center justify-center"
-					aria-label="Volunteer Muse"
-					aria-expanded={isMuseOpen}
-					onclick={() => (isMuseOpen = !isMuseOpen)}
-				>
-					{#if isMuseOpen}
-						<IconChevronUp class="h-4 w-4" />
-					{:else}
-						<IconChevronDown class="h-4 w-4" />
-					{/if}
-				</button>
-			</div>
-
-			{#if isMuseOpen}
-				<div class="mt-5" transition:slide>
-					<!-- Quick-start template chips -->
-					{#if !chatMessages.length || (chatMessages.length === 1 && chatMessages[0].role === 'assistant')}
-						<div class="mb-4">
-							<p class="text-surface-400 mb-2 text-xs font-semibold tracking-wider uppercase">
-								Quick-start templates
-							</p>
-							<div class="flex flex-wrap gap-1.5">
-								{#each Object.keys(EVENT_TEMPLATES) as key}
-									<button
-										type="button"
-										class="chip preset-tonal-secondary hover:preset-filled-secondary-500 capitalize transition-all"
-										onclick={() => applyTemplate(key)}
-										disabled={aiLoading}
-									>
-										{key}
-									</button>
-								{/each}
-							</div>
-						</div>
-					{/if}
-
-					{#if aiLoading}
-						<div
-							class="bg-secondary-500/8 border-secondary-500/25 mt-2 mb-4 flex items-center gap-3 rounded-xl border p-3"
-							role="status"
-							aria-live="polite"
-						>
-							<IconLoader class="text-secondary-400 h-4 w-4 shrink-0 animate-spin" />
-							<span class="text-secondary-300 text-sm">Volunteer Muse is drafting your event…</span>
-							<div class="ml-auto">
-								<Progress value={null} class="w-24" />
-							</div>
-						</div>
-					{/if}
-
-					<!-- Chat messages -->
-					<section bind:this={chatContainer} class="max-h-[320px] space-y-3 overflow-y-auto pr-1">
-						{#each chatMessages as bubble (bubble.id)}
-							{#if bubble.host}
-								<div class="grid grid-cols-[1fr_auto] items-start gap-2">
-									<div class={`card rounded-tr-none p-3.5 text-sm ${bubble.color}`}>
-										<header class="mb-1.5 flex items-center justify-between gap-3">
-											<p class="text-xs font-semibold opacity-80">{bubble.name}</p>
-											<small class="text-xs opacity-50">{formatTimestamp(bubble.timestamp)}</small>
-										</header>
-										<div class="space-y-1.5 leading-relaxed">
-											{@html renderChatContent(bubble.content)}
-										</div>
-									</div>
-									<Avatar class="size-10">
-										<Avatar.Image
-											src={`https://i.pravatar.cc/96?img=${bubble.avatarSeed}`}
-											alt={bubble.name}
-										/>
-										<Avatar.Fallback>{getInitials(bubble.name)}</Avatar.Fallback>
-									</Avatar>
-								</div>
-							{:else}
-								<div class="grid grid-cols-[auto_1fr] items-start gap-2">
-									<Avatar class="size-10">
-										<Avatar.Image
-											src={`https://i.pravatar.cc/96?img=${bubble.avatarSeed}`}
-											alt={bubble.name}
-										/>
-										<Avatar.Fallback>{getInitials(bubble.name)}</Avatar.Fallback>
-									</Avatar>
-									<div class={`card rounded-tl-none p-3.5 text-sm ${bubble.color}`}>
-										<header class="mb-1.5 flex items-center justify-between gap-3">
-											<p class="text-xs font-semibold opacity-80">{bubble.name}</p>
-											<small class="text-xs opacity-50">{formatTimestamp(bubble.timestamp)}</small>
-										</header>
-										<div class="space-y-1.5 leading-relaxed">
-											{@html renderChatContent(bubble.content)}
-										</div>
-									</div>
-								</div>
-							{/if}
-						{/each}
-						{#if aiLoading}
-							<div class="text-surface-500 flex items-center gap-2 py-1 text-sm">
-								<IconLoader class="h-3.5 w-3.5 animate-spin" />
-								<p>Volunteer Muse is thinking…</p>
-							</div>
-						{/if}
-					</section>
-
-					{#if followUpQuestions.length}
-						<div class="bg-warning-500/8 border-warning-500/25 mt-3 rounded-xl border p-3 text-sm">
-							<p class="text-warning-300 font-semibold">Still needs:</p>
-							<ul class="text-warning-200 mt-1.5 list-disc space-y-1 pl-4">
-								{#each followUpQuestions as question}
-									<li>{question}</li>
-								{/each}
-							</ul>
-						</div>
-					{/if}
-
-					{#if aiError}
-						<p
-							class="border-error-500/25 bg-error-500/8 text-error-300 mt-3 rounded-xl border p-3 text-sm"
-						>
-							{aiError}
-						</p>
-					{/if}
-
-					<!-- Chat input form -->
-					<form
-						onsubmit={handleChatSubmit}
-						class="border-surface-500/15 mt-4 flex flex-col gap-3 border-t pt-4"
-					>
-						<label class="text-surface-400 text-xs font-medium" for="chat-prompt"
-							>What kind of event are you planning?</label
-						>
-						<textarea
-							id="chat-prompt"
-							class="textarea preset-tonal-surface min-h-20 resize-none rounded-xl px-4 py-2"
-							bind:value={chatPrompt}
-							placeholder="We need 20 volunteers for a pop-up repair station with tune-up and greeting shifts…"
-						></textarea>
-						<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-							<p class="text-surface-500 text-xs leading-relaxed">
-								Mention date, time, location, expected turnout, and roles.
-							</p>
-							<button
-								type="submit"
-								class="btn btn-sm preset-filled-secondary-500 shrink-0 gap-2"
-								disabled={aiLoading}
-							>
-								<IconSend class="h-3.5 w-3.5" />
-								<span>{aiLoading ? 'Sending…' : 'Send to Muse'}</span>
-							</button>
-						</div>
-					</form>
-				</div>
-			{/if}
-
-			{#if draftAppliedAt}
-				<div
-					class="bg-secondary-500/8 border-secondary-500/25 mt-4 flex flex-col gap-2 rounded-xl border p-3"
-				>
-					<div class="text-secondary-300 flex items-center gap-2">
-						<IconCheck class="h-4 w-4 shrink-0" />
-						<p class="text-sm font-semibold">Muse suggestions applied to the builder</p>
-					</div>
-					<div class="flex items-center justify-between gap-3">
-						<small class="text-secondary-400 text-xs"
-							>Updated {formatTimestamp(draftAppliedAt)}</small
-						>
-						<button
-							type="button"
-							class="btn btn-sm preset-filled-secondary-500 gap-1.5"
-							onclick={() => {
-								isMuseOpen = false;
-								const el = document.getElementById('manual-builder');
-								el?.scrollIntoView({ behavior: 'smooth' });
-							}}
-						>
-							Review &amp; Publish
-							<IconArrowRight class="h-3.5 w-3.5" />
-						</button>
-					</div>
-				</div>
-			{/if}
-		</section>
 
 		<!-- ── Progressive Event Form ── -->
 		<VolunteerEventForm
@@ -1940,11 +1492,12 @@
 			{saveIntent}
 			{saveError}
 			{saveSuccess}
+			persistedStatus="draft"
+			{isDirty}
 			bind:capacityOpen
 			bind:rolesOpen
 			bind:questionsOpen
 			bind:remindersOpen
-			onFocusIn={handleManualInteraction}
 			onEventDetailsChange={updateEventDetails}
 			onHostGroupChange={handleHostGroupChange}
 			onSponsorshipChange={handleSponsorshipChange}
@@ -2001,13 +1554,3 @@
 		</section>
 	</div>
 {/if}
-
-<style>
-	/* ── Builder gradient accent ── */
-	.builder-accent {
-		background: linear-gradient(120deg, var(--color-primary-300), var(--color-secondary-300));
-		-webkit-background-clip: text;
-		-webkit-text-fill-color: transparent;
-		background-clip: text;
-	}
-</style>

@@ -74,14 +74,20 @@
 			{@render navItems(sections[0]?.items ?? [], 'max-w-[10rem] truncate sm:max-w-[14rem]')}
 		</div>
 
-		{#if sections[1]?.items?.length}
-			<div class="flex flex-wrap items-center gap-2">
-				{#if sections[1].label}
-					<span class="text-surface-300 text-[0.65rem] font-bold tracking-[0.22em] uppercase">
-						{sections[1].label}
-					</span>
-				{/if}
-				{@render navItems(sections[1].items, 'max-w-[8rem] truncate sm:max-w-[12rem]')}
+		{#if sections.slice(1).some((section) => section?.items?.length)}
+			<div class="flex flex-wrap items-center gap-4">
+				{#each sections
+					.slice(1)
+					.filter((section) => section?.items?.length) as section, idx (section.label || idx)}
+					<div class="flex flex-wrap items-center gap-2">
+						{#if section.label}
+							<span class="text-surface-300 text-[0.65rem] font-bold tracking-[0.22em] uppercase">
+								{section.label}
+							</span>
+						{/if}
+						{@render navItems(section.items ?? [], 'max-w-[8rem] truncate sm:max-w-[12rem]')}
+					</div>
+				{/each}
 			</div>
 		{/if}
 	</nav>

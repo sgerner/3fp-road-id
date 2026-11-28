@@ -36,11 +36,12 @@
 	 *   saveIntent?: string,
 	 *   saveError?: string,
 	 *   saveSuccess?: string,
+	 *   persistedStatus?: string,
+	 *   isDirty?: boolean,
 	 *   capacityOpen?: boolean,
 	 *   rolesOpen?: boolean,
 	 *   questionsOpen?: boolean,
 	 *   remindersOpen?: boolean,
-	 *   onFocusIn?: ((event: any) => any) | undefined,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
 	 *   onHostGroupChange?: (groupId: string) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
@@ -59,7 +60,9 @@
 	 *   onRemoveEmail?: (id: any) => any,
 	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
 	 *   onSubmit?: () => any,
-	 *   onSaveDraft?: () => any
+	 *   onSaveDraft?: () => any,
+	 *   onSaveChanges?: () => any,
+	 *   onUnpublish?: () => any
 	 * }}
 	 */
 	let {
@@ -87,11 +90,12 @@
 		saveIntent = 'publish',
 		saveError = '',
 		saveSuccess = '',
+		persistedStatus = 'draft',
+		isDirty = false,
 		capacityOpen = $bindable(false),
 		rolesOpen = $bindable(false),
 		questionsOpen = $bindable(false),
 		remindersOpen = $bindable(false),
-		onFocusIn = undefined,
 		onEventDetailsChange = () => {},
 		onHostGroupChange = () => {},
 		onSponsorshipChange = () => {},
@@ -110,10 +114,19 @@
 		onRemoveEmail = () => {},
 		onUpdateEmail = () => {},
 		onSubmit = () => {},
-		onSaveDraft = () => {}
+		onSaveDraft = () => {},
+		onSaveChanges = () => {},
+		onUnpublish = () => {}
 	} = $props();
 
 	const isEditMode = $derived(mode === 'edit');
+	const normalizedPersistedStatus = $derived(
+		String(persistedStatus || eventDetails?.status || 'draft')
+			.trim()
+			.toLowerCase()
+	);
+	const isDraftLifecycle = $derived(!isEditMode || normalizedPersistedStatus === 'draft');
+	const isPublishedLifecycle = $derived(isEditMode && normalizedPersistedStatus === 'published');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
 	);
@@ -154,11 +167,11 @@
 	});
 </script>
 
-<div {id} class="space-y-6" onfocusin={onFocusIn}>
+<div {id} class="space-y-6">
 	<!-- ── 1. Required & Core Event Details (Upfront) ── -->
 	<section
 		id="section-event-details"
-		class="card border-surface-300-700 bg-surface-50-950/70 space-y-6 rounded-xl border p-5 shadow-sm sm:p-6"
+		class="card border-surface-300-700 bg-surface-50-950 space-y-6 rounded-none border p-5 sm:p-6"
 	>
 		<div class="space-y-1">
 			<h2 class="!text-left text-xl font-semibold">Event details</h2>
@@ -408,12 +421,12 @@
 	<!-- ── Persistent Action Bar ── -->
 	<div
 		id="volunteer-form-action-bar"
-		class="card border-primary-500/40 bg-surface-50-950/95 sticky bottom-3 z-20 space-y-3 rounded-xl border p-4 shadow-xl backdrop-blur"
+		class="card border-primary-500 bg-surface-50-950 sticky bottom-3 z-20 space-y-3 rounded-none border-2 p-4 md:mr-32 2xl:mr-0"
 	>
 		{#if saveError}
 			<p
 				role="alert"
-				class="border-error-500/40 bg-error-500/10 text-error-800-200 rounded-lg border p-3 text-sm"
+				class="border-error-500 bg-error-500 text-surface-950 rounded-none border p-3 text-sm font-medium"
 			>
 				{saveError}
 			</p>
@@ -421,7 +434,7 @@
 		{#if saveSuccess}
 			<p
 				role="status"
-				class="border-success-500/40 bg-success-500/10 text-success-800-200 rounded-lg border p-3 text-sm"
+				class="border-success-500 bg-success-500 text-surface-950 rounded-none border p-3 text-sm font-medium"
 			>
 				{saveSuccess}
 			</p>
@@ -432,17 +445,35 @@
 				{#if isEditMode}
 					<p class="text-surface-800-200 flex items-center gap-2 font-medium">
 						{#if saving}
-							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 animate-spin" />
-							<span>Saving changes…</span>
+							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>
+								{#if saveIntent === 'draft'}
+									Saving draft…
+								{:else if saveIntent === 'unpublish'}
+									Unpublishing event…
+								{:else if saveIntent === 'publish' && normalizedPersistedStatus !== 'published'}
+									Publishing event…
+								{:else}
+									Saving changes…
+								{/if}
+							</span>
+						{:else if isDirty}
+							<span>Unsaved changes — save explicitly when ready</span>
 						{:else}
 							<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
-							<span>Changes save automatically</span>
+							<span>All changes saved</span>
 						{/if}
 					</p>
 					<p class="text-surface-600-400 text-xs">
 						Current status: <strong class="text-surface-800-200 capitalize"
-							>{eventDetails.status}</strong
+							>{normalizedPersistedStatus}</strong
 						>
+						{#if isPublishedLifecycle && eventDetails?.status && eventDetails.status !== normalizedPersistedStatus}
+							<span>
+								· Pending status change to
+								<strong class="text-surface-800-200 capitalize">{eventDetails.status}</strong>
+							</span>
+						{/if}
 					</p>
 				{:else if isFormValid}
 					<p class="text-surface-800-200 font-medium">Ready to publish</p>
@@ -458,41 +489,91 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2 sm:justify-end">
-				{#if isEditMode && eventDetails?.slug}
-					<a
-						href={`/volunteer/${encodeURIComponent(eventDetails.slug)}`}
+				{#if isDraftLifecycle}
+					<button
+						type="button"
 						class="btn preset-outlined-surface-500 flex min-h-11 items-center gap-2"
+						onclick={onSaveDraft}
+						disabled={saving || !isFormValid}
 					>
-						<span>View event</span>
-					</a>
+						{#if saving && saveIntent === 'draft'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Saving draft…</span>
+						{:else}
+							<IconSave class="h-4 w-4" />
+							<span>Save draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+						onclick={onSubmit}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span>Publish event</span>
+						{/if}
+					</button>
+				{:else if isPublishedLifecycle}
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500 flex min-h-11 items-center gap-2"
+						onclick={onUnpublish}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'unpublish'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Unpublishing…</span>
+						{:else}
+							<span>Unpublish to draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+						onclick={onSaveChanges}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'save'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="h-4 w-4" />
+							<span>Save changes</span>
+						{/if}
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500 flex min-h-11 items-center gap-2"
+						onclick={onSubmit}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span>Publish event</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+						onclick={onSaveChanges}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'save'}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="h-4 w-4" />
+							<span>Save changes</span>
+						{/if}
+					</button>
 				{/if}
-				<button
-					type="button"
-					class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-					onclick={onSaveDraft}
-					disabled={saving || (!isEditMode && !isFormValid)}
-				>
-					{#if saving && saveIntent === 'draft'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Saving draft…</span>
-					{:else}
-						<IconSave class="h-4 w-4" />
-						<span>Save draft</span>
-					{/if}
-				</button>
-				<button
-					type="button"
-					class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-					onclick={onSubmit}
-					disabled={saving || !isFormValid}
-				>
-					{#if saving && saveIntent === 'publish'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Publishing…</span>
-					{:else}
-						<span>Publish volunteer event</span>
-					{/if}
-				</button>
 			</div>
 		</div>
 	</div>

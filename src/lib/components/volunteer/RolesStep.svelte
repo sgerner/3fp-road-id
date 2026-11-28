@@ -41,7 +41,7 @@
 				<div class="w-full flex-grow">
 					<input
 						id={`title-${opportunity.id}`}
-						class="input text-primary-600-400 border-primary-500 bg-primary-500/10 min-h-11 w-full rounded-md border-b text-2xl font-bold sm:text-3xl"
+						class="input text-primary-600-400 border-primary-500 bg-primary-500/10 min-h-11 w-full rounded-none border-b text-2xl font-bold sm:text-3xl"
 						aria-label={`Role ${idx + 1} title`}
 						value={opportunity.title}
 						oninput={(e) => onUpdateOpportunity(opportunity.id, { title: e.currentTarget.value })}
@@ -51,9 +51,9 @@
 				<div class="mt-2 flex w-full shrink-0 items-center justify-between gap-3 md:mt-0 md:w-auto">
 					<select
 						id={`type-${opportunity.id}`}
-						class="select preset-tonal-surface min-h-11 w-full rounded-lg px-4 py-2 text-sm md:w-auto md:min-w-[240px]"
+						class="select preset-tonal-surface min-h-11 w-full rounded-none px-4 py-2 text-sm md:w-auto md:min-w-[240px]"
 						value={opportunity.opportunityType}
-						aria-label="Role type"
+						aria-label={`Role ${idx + 1} type`}
 						onchange={(e) =>
 							onUpdateOpportunity(opportunity.id, { opportunityType: e.currentTarget.value })}
 					>
@@ -63,9 +63,10 @@
 					</select>
 					<button
 						type="button"
-						class="btn-icon preset-tonal-error flex size-11 shrink-0 items-center justify-center"
-						aria-label="Remove role"
-						disabled={opportunities.length === 1}
+						class="btn-icon preset-tonal-error flex size-11 shrink-0 items-center justify-center rounded-none"
+						aria-label={opportunity.title?.trim()
+							? `Remove role ${opportunity.title.trim()}`
+							: `Remove role ${idx + 1}`}
 						onclick={() => onRemoveOpportunity(opportunity.id)}
 					>
 						<IconTrash class="h-4 w-4" />
