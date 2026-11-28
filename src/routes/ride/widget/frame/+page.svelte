@@ -1529,7 +1529,7 @@
 		background: var(--widget-surface);
 		border: 2px solid var(--widget-line);
 		border-radius: 0;
-		overflow: hidden;
+		overflow: clip;
 	}
 	.map-wrap :global(.map-canvas) {
 		height: clamp(320px, 55vh, 560px);

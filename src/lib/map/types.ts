@@ -35,6 +35,26 @@ export interface LeafletPointerEvent {
 	latlng?: LeafletLatLng;
 }
 
+export interface LeafletPoint {
+	x: number;
+	y: number;
+}
+
+export interface LeafletHandler {
+	enable: () => void;
+	disable: () => void;
+	enabled: () => boolean;
+}
+
+export interface LeafletMapOptions {
+	scrollWheelZoom?: boolean;
+	dragging?: boolean;
+	touchZoom?: boolean;
+	zoomAnimation?: boolean;
+	fadeAnimation?: boolean;
+	markerZoomAnimation?: boolean;
+}
+
 export interface LeafletMapInstance {
 	setView: (
 		coords: [number, number],
@@ -42,6 +62,10 @@ export interface LeafletMapInstance {
 		options?: { animate?: boolean }
 	) => LeafletMapInstance;
 	panTo: (coords: [number, number], options?: { animate?: boolean }) => LeafletMapInstance;
+	panBy: (
+		offset: [number, number],
+		options?: { animate?: boolean; duration?: number }
+	) => LeafletMapInstance;
 	fitBounds: (
 		bounds: LeafletBounds,
 		options?: { maxZoom?: number; padding?: [number, number]; animate?: boolean }
@@ -49,8 +73,12 @@ export interface LeafletMapInstance {
 	addLayer: (layer: LeafletLayerInstance) => LeafletMapInstance;
 	getCenter: () => LeafletLatLng;
 	getZoom: () => number;
+	getSize: () => LeafletPoint;
+	latLngToContainerPoint: (coords: [number, number] | LeafletLatLng) => LeafletPoint;
 	getContainer: () => HTMLElement | undefined;
-	invalidateSize: () => void;
+	invalidateSize: (options?: boolean | { animate?: boolean; pan?: boolean }) => void;
+	dragging?: LeafletHandler;
+	touchZoom?: LeafletHandler;
 	on: (event: string, handler: (ev: LeafletPointerEvent) => void) => LeafletMapInstance;
 	remove: () => void;
 }
@@ -60,7 +88,7 @@ export interface ClusterNode {
 }
 
 export interface LeafletModule {
-	map: (el: HTMLElement, options?: { scrollWheelZoom?: boolean }) => LeafletMapInstance;
+	map: (el: HTMLElement, options?: LeafletMapOptions) => LeafletMapInstance;
 	tileLayer: (
 		url: string,
 		options?: { maxZoom?: number; attribution?: string }

@@ -167,3 +167,66 @@ test('shared map components comply with Lane Lines square borders and accessible
 		'presence/+page.svelte must not hide the longitude input'
 	);
 });
+
+test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 24px attribution links, and 16px picker inputs are enforced', () => {
+	const shellSource = fs.readFileSync(
+		path.join(REPO_ROOT, 'src/lib/components/map/AccessibleMapShell.svelte'),
+		'utf8'
+	);
+	assert.match(shellSource, /cooperativeGestures\s*=\s*true/);
+	assert.match(shellSource, /leaflet-cooperative-touch/);
+	assert.match(shellSource, /Pan map/);
+	assert.match(shellSource, /aria-pressed=\{singleFingerPan\}/);
+	assert.match(shellSource, /Use two fingers to move the map/);
+	assert.match(shellSource, /prefers-reduced-motion:\s*reduce/);
+
+	const explorerSource = fs.readFileSync(
+		path.join(REPO_ROOT, 'src/lib/components/map/DirectoryMapExplorer.svelte'),
+		'utf8'
+	);
+	assert.match(explorerSource, /\[44,\s*44\]/);
+	assert.match(explorerSource, /\[22,\s*22\]/);
+	assert.match(explorerSource, /sticky bottom-0/);
+	assert.match(explorerSource, /widget-map-inspector-anchored/);
+	assert.match(explorerSource, /cooperativeGestures=\{false\}/);
+	assert.match(explorerSource, /panBy\s*\(/);
+	assert.match(explorerSource, /prefers-reduced-motion:\s*reduce/);
+
+	const leafletCss = fs.readFileSync(path.join(REPO_ROOT, 'src/lib/map/leaflet.css'), 'utf8');
+	assert.match(
+		leafletCss,
+		/\.accessible-map-shell\s*\{[\s\S]*?isolation:\s*isolate;\s*z-index:\s*0/
+	);
+	assert.match(leafletCss, /@media\s*\(pointer:\s*coarse\)/);
+	assert.match(leafletCss, /\.accessible-map-shell\s+\.leaflet-bar[\s\S]*?gap:\s*4px/);
+	assert.match(
+		leafletCss,
+		/min-width:\s*44px;\s*min-height:\s*44px;\s*width:\s*44px;\s*height:\s*44px/
+	);
+	assert.match(
+		leafletCss,
+		/\.accessible-map-shell\s+\.leaflet-control-attribution\s+a\s*\{[\s\S]*?min-width:\s*24px;\s*min-height:\s*24px/
+	);
+	assert.match(
+		leafletCss,
+		/\.accessible-map-shell\s+\.leaflet-container\.leaflet-cooperative-touch\s*\{[\s\S]*?touch-action:\s*pan-x\s+pan-y/
+	);
+
+	const widgetFrameSource = fs.readFileSync(
+		path.join(REPO_ROOT, 'src/routes/ride/widget/frame/+page.svelte'),
+		'utf8'
+	);
+	assert.match(widgetFrameSource, /\.map-wrap\s*\{[^}]*overflow:\s*clip;/s);
+	assert.doesNotMatch(widgetFrameSource, /\.map-wrap\s*\{[^}]*overflow:\s*hidden;/s);
+
+	const pickerSource = fs.readFileSync(
+		path.join(REPO_ROOT, 'src/lib/components/map/CoordinatePinPicker.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(
+		pickerSource,
+		/<input[\s\S]*?\btext-sm\b/,
+		'CoordinatePinPicker inputs must not use sub-16px text-sm'
+	);
+	assert.match(pickerSource, /bind:singleFingerPan/);
+});

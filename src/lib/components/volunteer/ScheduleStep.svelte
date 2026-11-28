@@ -17,7 +17,7 @@
 	}
 </script>
 
-<div class="grid gap-4 md:grid-cols-2">
+<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
 	{#if showDateTimeFields}
 		<div class="flex flex-col gap-1.5">
 			<label class="text-surface-800-200 text-sm font-medium" for="event-start">Start *</label>
@@ -77,7 +77,7 @@
 			placeholder="Look for the bike repair tent near the main entrance. Parking is limited — roll or carpool if you can."
 		></textarea>
 	</div>
-	<div class="flex flex-col gap-2 md:col-span-2">
+	<div class="flex min-w-0 flex-col gap-2 md:col-span-2">
 		<CoordinatePinPicker
 			regionLabel="Volunteer event meeting point map"
 			latitude={eventDetails.latitude}
