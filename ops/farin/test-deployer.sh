@@ -54,8 +54,10 @@ run_static_checks() {
 run_namespace_suite() {
 	local scratch="$1"
 	mount --make-rprivate /
+	mount -t tmpfs -o mode=0755 tmpfs "$scratch"
 
 	mkdir -p "$scratch/host-etc" "$scratch/etc" "$scratch/bin" "$scratch/state"
+	chmod 0755 "$scratch/etc"
 	mount --bind /etc "$scratch/host-etc"
 	local entry base
 	for entry in "$scratch/host-etc"/*; do
@@ -441,17 +443,37 @@ fi
 run_static_checks
 
 scratch_dir="$(mktemp -d)"
-trap 'rm -rf "$scratch_dir"' EXIT
+used_sudo=false
+cleanup_scratch() {
+	if [[ -z "${scratch_dir:-}" || ! -e "$scratch_dir" ]]; then
+		return 0
+	fi
+	if ! rm -rf "$scratch_dir" 2>/dev/null && [[ "$used_sudo" == 'true' ]]; then
+		sudo -n rm -rf "$scratch_dir"
+	fi
+}
+trap cleanup_scratch EXIT
 
-if [[ "$EUID" -eq 0 ]]; then
+namespace_mode="${FARIN_TEST_NAMESPACE_MODE:-auto}"
+case "$namespace_mode" in
+	auto | user | sudo | root) ;;
+	*)
+		fail "Unsupported FARIN_TEST_NAMESPACE_MODE: $namespace_mode"
+		;;
+esac
+
+if [[ "$EUID" -eq 0 && ( "$namespace_mode" == 'auto' || "$namespace_mode" == 'root' ) ]]; then
 	unshare --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
-elif unshare --user --map-root-user --mount --propagation private true 2>/dev/null; then
+elif [[ "$namespace_mode" == 'auto' || "$namespace_mode" == 'user' ]] &&
+	unshare --user --map-root-user --mount --propagation private true 2>/dev/null; then
 	unshare --user --map-root-user --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
-elif sudo -n true 2>/dev/null; then
+elif [[ "$namespace_mode" == 'auto' || "$namespace_mode" == 'sudo' ]] &&
+	sudo -n true 2>/dev/null; then
+	used_sudo=true
 	chmod 0755 "$scratch_dir"
 	sudo -n unshare --mount --propagation private /usr/bin/bash "$0" --inside-namespace "$scratch_dir"
 else
-	fail 'Cannot create an isolated mount namespace (need unprivileged userns or passwordless sudo).'
+	fail "Cannot create an isolated mount namespace for mode '$namespace_mode' (need unprivileged userns or passwordless sudo)."
 fi
 
 printf 'Farin deployer syntax and isolated namespace tests passed.\n'
