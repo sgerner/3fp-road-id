@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite } from 'vite';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -506,11 +506,21 @@ function buildFixtures() {
 	};
 }
 
+/** @type {Record<string, { pathname: string, entry: string, useLearnLayout: boolean, data: Record<string, unknown> }>} */
 const ROUTE_FIXTURES = buildFixtures();
 const ALL_FOURTEEN_ROUTES = Object.keys(ROUTE_FIXTURES);
 
+/**
+ * @param {{ skip: (msg?: string) => void }} t
+ */
 async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
 	try {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
@@ -529,10 +539,17 @@ async function launchChromiumOrSkip(t) {
 	}
 }
 
-/** @type {any} */
+/** @type {{ origin: string, close: () => Promise<void> } | null} */
 let sharedHarness = null;
 
 before(async () => {
+	const routeImports = ALL_FOURTEEN_ROUTES.map(
+		(routeKey, idx) => `import Route_${idx} from '${ROUTE_FIXTURES[routeKey].entry}';`
+	).join('\n');
+	const routeMapEntries = ALL_FOURTEEN_ROUTES.map(
+		(routeKey, idx) => `${JSON.stringify(routeKey)}: Route_${idx}`
+	).join(',\n');
+
 	/** @type {Record<string, string>} */
 	const virtualModules = {
 		'$app/state': `
@@ -548,12 +565,12 @@ before(async () => {
 		`,
 		'$app/env': `
 			export const browser = typeof window !== 'undefined';
-			export const dev = true;
+			export const dev = false;
 			export const building = false;
 		`,
 		'$app/environment': `
 			export const browser = typeof window !== 'undefined';
-			export const dev = true;
+			export const dev = false;
 			export const building = false;
 		`,
 		'$app/env/public': `
@@ -587,108 +604,101 @@ before(async () => {
 			export function enhance() {
 				return { destroy() {} };
 			}
+		`,
+		'virtual:reflow-harness-entry': `
+			import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
+			import '/src/app.css';
+			import RootLayout from '/src/routes/+layout.svelte';
+			import LearnLayout from '/src/routes/learn/+layout.svelte';
+			${routeImports}
+
+			const ROUTE_COMPONENTS = {
+				${routeMapEntries}
+			};
+
+			let activeInstance = null;
+
+			globalThis.__renderRoute = async ({ routeKey, pathname, useLearnLayout, data, fontScale }) => {
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				document.documentElement.style.fontSize = fontScale || '100%';
+				window.scrollTo(0, 0);
+				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				globalThis.__PAGE_DATA = data;
+				window.history.replaceState(null, '', pathname);
+
+				const RouteComponent = ROUTE_COMPONENTS[routeKey];
+				if (!RouteComponent) {
+					throw new Error('Unknown route fixture: ' + routeKey);
+				}
+
+				const pageSnippet = createRawSnippet(() => ({
+					render: () => '<div data-route-leaf></div>',
+					setup(target) {
+						const leaf = mount(RouteComponent, {
+							target,
+							props: { data, form: null }
+						});
+						return () => {
+							unmount(leaf);
+						};
+					}
+				}));
+
+				const rootChildren = useLearnLayout
+					? createRawSnippet(() => ({
+							render: () => '<div data-learn-slot></div>',
+							setup(target) {
+								const learn = mount(LearnLayout, {
+									target,
+									props: { children: pageSnippet }
+								});
+								return () => {
+									unmount(learn);
+								};
+							}
+						}))
+					: pageSnippet;
+
+				flushSync(() => {
+					activeInstance = mount(RootLayout, {
+						target: appTarget,
+						props: {
+							data: {
+								user: data?.currentUser ?? null,
+								userProfile: null,
+								ownedGroups: [],
+								claimedCodes: data?.claimedCodes ?? [],
+								isMicrosite: false,
+								turnstileEnabled: false
+							},
+							children: rootChildren
+						}
+					});
+				});
+
+				await tick();
+				await new Promise((resolveFrame) =>
+					requestAnimationFrame(() => requestAnimationFrame(resolveFrame))
+				);
+			};
+
+			window.__TEST_READY = true;
 		`
 	};
 
-	const routeVirtualIds = new Map();
-	ALL_FOURTEEN_ROUTES.forEach((routeKey, idx) => {
-		const cfg = ROUTE_FIXTURES[routeKey];
-		const virtualId = `virtual:route-harness-${idx}`;
-		routeVirtualIds.set(routeKey, virtualId);
-		virtualModules[virtualId] = cfg.useLearnLayout
-			? `
-				import { createRawSnippet, mount } from 'svelte';
-				import '/src/app.css';
-				import RootLayout from '/src/routes/+layout.svelte';
-				import LearnLayout from '/src/routes/learn/+layout.svelte';
-				import RoutePage from '${cfg.entry}';
-
-				const pageSnippet = createRawSnippet(() => ({
-					render: () => '<div data-route-leaf></div>',
-					setup(target) {
-						const instance = mount(RoutePage, {
-							target,
-							props: { data: window.__PAGE_DATA, form: null }
-						});
-						return () => {};
-					}
-				}));
-
-				const learnSnippet = createRawSnippet(() => ({
-					render: () => '<div data-learn-slot></div>',
-					setup(target) {
-						mount(LearnLayout, {
-							target,
-							props: { children: pageSnippet }
-						});
-						return () => {};
-					}
-				}));
-
-				mount(RootLayout, {
-					target: document.getElementById('app'),
-					props: {
-						data: {
-							user: window.__PAGE_DATA?.currentUser ?? null,
-							userProfile: null,
-							ownedGroups: [],
-							claimedCodes: window.__PAGE_DATA?.claimedCodes ?? [],
-							isMicrosite: false,
-							turnstileEnabled: false
-						},
-						children: learnSnippet
-					}
-				});
-				window.__TEST_READY = true;
-			`
-			: `
-				import { createRawSnippet, mount } from 'svelte';
-				import '/src/app.css';
-				import RootLayout from '/src/routes/+layout.svelte';
-				import RoutePage from '${cfg.entry}';
-
-				const pageSnippet = createRawSnippet(() => ({
-					render: () => '<div data-route-leaf></div>',
-					setup(target) {
-						mount(RoutePage, {
-							target,
-							props: { data: window.__PAGE_DATA, form: null }
-						});
-						return () => {};
-					}
-				}));
-
-				mount(RootLayout, {
-					target: document.getElementById('app'),
-					props: {
-						data: {
-							user: window.__PAGE_DATA?.currentUser ?? null,
-							userProfile: null,
-							ownedGroups: [],
-							claimedCodes: window.__PAGE_DATA?.claimedCodes ?? [],
-							isMicrosite: false,
-							turnstileEnabled: false
-						},
-						children: pageSnippet
-					}
-				});
-				window.__TEST_READY = true;
-			`;
-	});
-
-	const vite = await createViteServer({
+	const buildResult = await buildVite({
 		root: ROOT_DIR,
 		configFile: false,
-		appType: 'custom',
 		logLevel: 'error',
 		resolve: {
 			alias: {
 				'#lib': resolve(ROOT_DIR, 'src/lib')
 			}
-		},
-		optimizeDeps: {
-			noDiscovery: true,
-			include: []
 		},
 		plugins: [
 			{
@@ -708,57 +718,83 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false }
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:reflow-harness-entry',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'harness.js',
+					assetFileNames: 'harness.[ext]'
+				}
+			}
+		}
 	});
 
-	const server = http.createServer(async (req, res) => {
-		try {
-			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (url.pathname === '/3fp-64.webp' || url.pathname === '/3fp.png') {
-				res.statusCode = 200;
-				res.setHeader('content-type', 'image/svg+xml');
-				res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
-				return;
-			}
-			if (url.pathname === '/__test/route') {
-				const routeKey = url.searchParams.get('route') || '/';
-				const fontScale = url.searchParams.get('fontScale') || '100%';
-				const cfg = ROUTE_FIXTURES[routeKey];
-				if (!cfg) {
-					res.statusCode = 404;
-					res.end(`Unknown route fixture: ${routeKey}`);
-					return;
-				}
-				const serializedData = JSON.stringify(cfg.data).replace(/</g, '\\u003c');
-				const routeHref = `http://127.0.0.1${cfg.pathname}`;
-				const virtualEntry = routeVirtualIds.get(routeKey);
-				const rawHtml = `<!doctype html>
-<html lang="en" class="dark" data-theme="3fp" style="font-size: ${fontScale};">
+	const outputs = Array.isArray(buildResult)
+		? buildResult[0].output
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+	if (!harnessJs || !harnessCss) {
+		throw new Error('Expected in-memory harness.js and harness.css build outputs');
+	}
+
+	const appHtml = `<!doctype html>
+<html lang="en" class="dark" data-theme="3fp" style="font-size: 100%;">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__harness.css" />
 </head>
 <body style="margin:0">
 	<div id="app"></div>
-	<script>
-		window.__ROUTE_HREF = ${JSON.stringify(routeHref)};
-		window.__PAGE_DATA = ${serializedData};
-	</script>
-	<script type="module" src="/@id/__x00__${virtualEntry}"></script>
+	<script type="module" src="/__harness.js"></script>
 </body>
 </html>`;
-				const html = await vite.transformIndexHtml(cfg.pathname, rawHtml);
-				res.statusCode = 200;
-				res.setHeader('content-type', 'text/html; charset=utf-8');
-				res.end(html);
-				return;
-			}
-			vite.middlewares(req, res);
-		} catch (err) {
-			res.statusCode = 500;
-			res.end(String(err?.stack || err));
+
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url || '/', 'http://127.0.0.1');
+		if (url.pathname === '/__harness.js') {
+			res.statusCode = 200;
+			res.setHeader('content-type', 'application/javascript; charset=utf-8');
+			res.end(harnessJs);
+			return;
 		}
+		if (url.pathname === '/__harness.css') {
+			res.statusCode = 200;
+			res.setHeader('content-type', 'text/css; charset=utf-8');
+			res.end(harnessCss);
+			return;
+		}
+		if (
+			url.pathname === '/3fp-64.webp' ||
+			url.pathname === '/3fp.png' ||
+			url.pathname === '/logo.png' ||
+			url.pathname === '/images/default-ride.webp'
+		) {
+			res.statusCode = 200;
+			res.setHeader('content-type', 'image/svg+xml');
+			res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+			return;
+		}
+		res.statusCode = 200;
+		res.setHeader('content-type', 'text/html; charset=utf-8');
+		res.end(appHtml);
 	});
 
 	await new Promise((resolveListen) =>
@@ -771,8 +807,7 @@ before(async () => {
 	sharedHarness = {
 		origin: `http://127.0.0.1:${address.port}`,
 		async close() {
-			await new Promise((resolveClose) => server.close(resolveClose));
-			await vite.close();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 		}
 	};
 });
@@ -939,26 +974,79 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 	assert.equal(learnLayout.includes('@container'), false);
 });
 
+/**
+ * Creates a Playwright page isolated from external network traffic and loads the
+ * pre-bundled harness once so routes can be mounted in-place without dev-server storms.
+ *
+ * @param {import('playwright').BrowserContext} context
+ */
+async function createIsolatedPage(context) {
+	if (!sharedHarness) {
+		throw new Error('Expected sharedHarness to be initialized');
+	}
+	await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+	const page = await context.newPage();
+	/** @type {string[]} */
+	const pageErrors = [];
+
+	page.on('pageerror', (err) => {
+		pageErrors.push(String(err?.stack || err));
+	});
+
+	await page.goto(`${sharedHarness.origin}/__test/app`, { waitUntil: 'load' });
+	await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30_000 });
+	assert.deepEqual(
+		pageErrors,
+		[],
+		`Unexpected browser errors loading harness:\n${pageErrors.join('\n')}`
+	);
+
+	/**
+	 * @param {string} routeKey
+	 * @param {string} fontScale
+	 */
+	const renderRoute = async (routeKey, fontScale) => {
+		const cfg = ROUTE_FIXTURES[routeKey];
+		if (!cfg) {
+			throw new Error(`Unknown route fixture: ${routeKey}`);
+		}
+		pageErrors.length = 0;
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__renderRoute');
+				if (typeof fn !== 'function') {
+					throw new Error('Missing globalThis.__renderRoute');
+				}
+				await fn(payload);
+			},
+			{
+				routeKey,
+				pathname: cfg.pathname,
+				useLearnLayout: cfg.useLearnLayout,
+				data: cfg.data,
+				fontScale
+			}
+		);
+		assert.deepEqual(
+			pageErrors,
+			[],
+			`Unexpected browser errors rendering ${routeKey} (${fontScale}):\n${pageErrors.join('\n')}`
+		);
+	};
+
+	return { page, renderRoute };
+}
+
 test('all 14 audited routes pass 320x256 CSS pixel reflow with scrollWidth === clientWidth and zero clipped elements', async (t) => {
 	const browser = await launchChromiumOrSkip(t);
 	if (!browser) return;
 
 	try {
 		const context = await browser.newContext({ viewport: { width: 320, height: 256 } });
-		const page = await context.newPage();
-		/** @type {Error | null} */
-		let latestPageError = null;
-		page.on('pageerror', (err) => {
-			latestPageError = err;
-			console.error('Page error during 320x256 audit:', err);
-		});
+		const { page, renderRoute } = await createIsolatedPage(context);
 
 		for (const routeKey of ALL_FOURTEEN_ROUTES) {
-			latestPageError = null;
-			const url = `${sharedHarness.origin}/__test/route?route=${encodeURIComponent(routeKey)}&fontScale=100%25`;
-			await page.goto(url, { waitUntil: 'networkidle' });
-			if (latestPageError) throw latestPageError;
-			await page.waitForFunction(() => window.__TEST_READY === true, { timeout: 10000 });
+			await renderRoute(routeKey, '100%');
 
 			if (routeKey === '/roadid') {
 				await page.evaluate(() => {
@@ -991,12 +1079,10 @@ test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elem
 
 	try {
 		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-		const page = await context.newPage();
+		const { page, renderRoute } = await createIsolatedPage(context);
 
 		for (const routeKey of ALL_FOURTEEN_ROUTES) {
-			const url = `${sharedHarness.origin}/__test/route?route=${encodeURIComponent(routeKey)}&fontScale=200%25`;
-			await page.goto(url, { waitUntil: 'networkidle' });
-			await page.waitForFunction(() => window.__TEST_READY === true, { timeout: 10000 });
+			await renderRoute(routeKey, '200%');
 
 			if (routeKey === '/roadid') {
 				await page.evaluate(() => {
@@ -1194,13 +1280,10 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 
 	try {
 		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-		const page = await context.newPage();
+		const { page, renderRoute } = await createIsolatedPage(context);
 
 		// 1. /privacy clauses keep 3-column grid at 100% desktop
-		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Fprivacy&fontScale=100%25`, {
-			waitUntil: 'networkidle'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true);
+		await renderRoute('/privacy', '100%');
 		const privacyCols = await page.evaluate(() => {
 			const row = document.querySelector('#main-content section h2')?.parentElement;
 			const cols = row ? window.getComputedStyle(row).gridTemplateColumns : '';
@@ -1209,10 +1292,7 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 		assert.equal(privacyCols, 3, 'Expected 3-column LegalClauseRow on desktop 100%');
 
 		// 2. /learn cards keep 3-column grid at 100% desktop
-		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Flearn&fontScale=100%25`, {
-			waitUntil: 'networkidle'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true);
+		await renderRoute('/learn', '100%');
 		const learnCols = await page.evaluate(() => {
 			const cardGrid = document.querySelector(
 				'section[aria-labelledby="library-heading"] a'
@@ -1223,10 +1303,7 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 		assert.equal(learnCols, 3, 'Expected 3-column Learn library grid on desktop 100%');
 
 		// 3. /get-involved opportunities keep 2-column grid at 100% desktop
-		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Fget-involved&fontScale=100%25`, {
-			waitUntil: 'networkidle'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true);
+		await renderRoute('/get-involved', '100%');
 		const oppCols = await page.evaluate(() => {
 			const oppList = document.querySelector(
 				'section[aria-labelledby="opportunities-heading"] article'
@@ -1237,10 +1314,7 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 		assert.equal(oppCols, 2, 'Expected 2-column opportunities grid on desktop 100%');
 
 		// 4. / action triptych keeps 3-column grid at 100% desktop
-		await page.goto(`${sharedHarness.origin}/__test/route?route=%2F&fontScale=100%25`, {
-			waitUntil: 'networkidle'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true);
+		await renderRoute('/', '100%');
 		const triptychCols = await page.evaluate(() => {
 			const grid = document.querySelector('nav[aria-label="Get involved"] > div');
 			const cols = grid ? window.getComputedStyle(grid).gridTemplateColumns : '';
