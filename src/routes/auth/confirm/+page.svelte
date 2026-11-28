@@ -4,6 +4,7 @@
 	import { supabase } from '#lib/supabaseClient';
 	import { replaceClientLocation } from '#lib/client/navigation';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { syncServerSession } from '#lib/security/session';
 	import {
@@ -241,6 +242,8 @@
 		});
 	}
 </script>
+
+<PageTitle title="Auth Confirmation" />
 
 <div
 	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-x-clip"

@@ -13,6 +13,7 @@
 	import { page } from '$app/state';
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -79,6 +80,13 @@
 		data.buckets.reduce((sum, bucket) => sum + (bucket.asset_count || 0), 0)
 	);
 </script>
+
+<PageTitle
+	title="Shared Assets"
+	context={data.group?.name || ''}
+	separator=" · "
+	suffix=" | 3 Feet Please"
+/>
 
 <div class="mx-auto max-w-6xl space-y-6 px-3 py-4 md:px-4 lg:px-6 lg:py-6">
 	<!-- Hero Section -->

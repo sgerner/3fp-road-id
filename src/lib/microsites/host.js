@@ -110,6 +110,56 @@ export function shouldSkipMicrositeRouting(pathname) {
 	return /\.[a-z0-9]+$/i.test(pathname);
 }
 
+export function isDedicatedMicrositeHostname(hostname) {
+	const normalized = normalizeHostname(hostname);
+	if (!normalized) return false;
+	if (extractMicrositeSlugFromHostname(normalized)) return true;
+	return !isCoreHostname(normalized);
+}
+
+/**
+ * @param {{
+ *   pathname?: string,
+ *   hostname?: string,
+ *   siteSlug?: string,
+ *   group?: Record<string, any> | null,
+ *   fallbackBasePath?: string
+ * }} [options]
+ * @returns {string}
+ */
+export function resolveMicrositeBasePath({
+	pathname = '/',
+	hostname = '',
+	siteSlug = '',
+	group = null,
+	fallbackBasePath = ''
+} = {}) {
+	if (isDedicatedMicrositeHostname(hostname)) {
+		return '';
+	}
+
+	const rawPath = cleanText(pathname) || '/';
+	const normalizedPath = rawPath.replace(/\/+$/g, '') || '/';
+	const micrositeSlug = normalizeMicrositeSlug(group?.microsite_slug || group?.slug);
+	const candidates = [siteSlug, group?.slug, micrositeSlug]
+		.map((candidate) => cleanText(candidate).replace(/^\/+|\/+$/g, ''))
+		.filter(Boolean);
+
+	for (const candidate of candidates) {
+		const encodedPrefix = `/${encodeURIComponent(candidate)}`;
+		if (normalizedPath === encodedPrefix || normalizedPath.startsWith(`${encodedPrefix}/`)) {
+			return encodedPrefix;
+		}
+		const rawPrefix = `/${candidate}`;
+		if (normalizedPath === rawPrefix || normalizedPath.startsWith(`${rawPrefix}/`)) {
+			return rawPrefix;
+		}
+	}
+
+	const cleanFallback = cleanText(fallbackBasePath).replace(/\/+$/g, '');
+	return cleanFallback === '/' ? '' : cleanFallback;
+}
+
 export function resolveRootLayoutWrapperMode({
 	isMicrosite = false,
 	pathname = '',

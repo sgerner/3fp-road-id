@@ -20,6 +20,7 @@
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		normalizeMembershipManageViewParam,
 		resolveInitialMembershipManageView
@@ -786,6 +787,12 @@
 		<p id="{id}-error" class="price-error">{TIER_PRICE_ERROR}</p>
 	{/if}
 {/snippet}
+
+<PageTitle
+	title={activeView === 'program' ? 'Program and Tiers · Membership Studio' : 'Membership Studio'}
+	context={groupInfo?.name || data?.group?.name || 'Group'}
+	separator=" | "
+/>
 
 <div class="membership-manage">
 	<!-- View Switcher Header -->

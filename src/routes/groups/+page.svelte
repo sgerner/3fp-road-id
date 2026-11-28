@@ -2,6 +2,7 @@
 	let { data } = $props();
 	import { goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -316,6 +317,11 @@
 		);
 	}
 </script>
+
+<PageTitle
+	title="Groups"
+	description="Discover clubs, teams, and advocacy organizations that match where and how you ride."
+/>
 
 <div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
 	{#if authRequired}

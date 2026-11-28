@@ -23,7 +23,7 @@ import {
 	deriveMicrositeCapabilities,
 	resolveMicrositeActionHref
 } from '#lib/microsites/capabilities';
-import { normalizeMicrositeSlug } from '#lib/microsites/host';
+import { normalizeMicrositeSlug, resolveMicrositeBasePath } from '#lib/microsites/host';
 import { buildMicrositeThemeStyle, normalizePalette } from '#lib/microsites/theme';
 import { THREE_FEET_PLEASE_COLORS } from '#lib/microsites/threeFeetPlease';
 import {
@@ -1067,12 +1067,15 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), storedConfig);
 	const micrositeSlug = normalizeMicrositeSlug(group.microsite_slug || group.slug);
 	const previewPath = `/${encodeURIComponent(micrositeSlug)}`;
-	const pathname = cleanText(publicPathname || url?.pathname);
-	const basePath =
-		pathname === `/${micrositeSlug}` || pathname.startsWith(`/${micrositeSlug}/`)
-			? previewPath
-			: '';
-	const siteUrl = `${new URL(url).origin}${basePath}`;
+	const parsedUrl = url instanceof URL ? url : new URL(String(url || 'https://3fp.org'));
+	const pathname = cleanText(publicPathname || parsedUrl.pathname);
+	const basePath = resolveMicrositeBasePath({
+		pathname,
+		hostname: parsedUrl.hostname,
+		siteSlug,
+		group
+	});
+	const siteUrl = `${parsedUrl.origin}${basePath}`;
 	const routePath = basePath ? pathname.slice(basePath.length) || '/' : pathname || '/';
 	const routeSegment = routePath.split('/').filter(Boolean)[0]?.toLowerCase() || '';
 	const currentPage = routeSegment

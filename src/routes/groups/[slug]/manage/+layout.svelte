@@ -1,6 +1,7 @@
 <script>
 	import { page } from '$app/state';
 	import { normalizeMicrositeSlug } from '#lib/microsites/host';
+	import { resolveGroupManageSectionTitle } from '#lib/seo';
 	import IconGlobe from '@lucide/svelte/icons/earth';
 	import IconRss from '@lucide/svelte/icons/rss';
 	import IconLayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
@@ -88,6 +89,7 @@
 	]);
 
 	const pathname = $derived(page.url.pathname);
+	const studioFallbackTitle = $derived(resolveGroupManageSectionTitle(pathname, groupName));
 
 	function isActive(tab) {
 		if (tab.id === 'overview') {
@@ -105,6 +107,7 @@
 </script>
 
 <svelte:head>
+	<title>{pathname ? studioFallbackTitle : studioFallbackTitle}</title>
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 

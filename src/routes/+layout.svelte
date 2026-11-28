@@ -15,6 +15,7 @@
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
+	import { resolveAppShellFallbackTitle } from '#lib/seo';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
 	// Nav icons
 	import IconMenu from '@lucide/svelte/icons/menu';
@@ -717,6 +718,7 @@
 			hasError: page.error !== null && page.error !== undefined
 		})
 	);
+	const rootFallbackTitle = $derived(resolveAppShellFallbackTitle(page.url.pathname));
 	const assistantContext = setAssistantContext();
 
 	$effect(() => {
@@ -725,7 +727,7 @@
 </script>
 
 <svelte:head>
-	<title>3 Feet Please</title>
+	<title>{page.url.pathname ? rootFallbackTitle : rootFallbackTitle}</title>
 </svelte:head>
 
 <div

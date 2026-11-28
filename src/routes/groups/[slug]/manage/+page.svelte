@@ -12,6 +12,7 @@
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconWalletCards from '@lucide/svelte/icons/wallet-cards';
 	import GroupSponsorshipQueue from '#lib/components/groups/GroupSponsorshipQueue.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -135,6 +136,8 @@
 		surface: 'badge preset-tonal-surface'
 	};
 </script>
+
+<PageTitle title="Overview" context={data.group?.name || 'Group'} separator=" | " />
 
 <div class="manage-overview space-y-6 pb-6">
 	<GroupSponsorshipQueue

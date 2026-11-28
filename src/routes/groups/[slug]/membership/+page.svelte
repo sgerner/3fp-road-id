@@ -27,6 +27,7 @@
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		buildMembershipReturnPath,
 		consumeMembershipContactHandoff,
@@ -994,6 +995,13 @@
 		return icons[index % icons.length];
 	}
 </script>
+
+<PageTitle
+	title="Membership"
+	context={group?.name || ''}
+	separator=" · "
+	suffix=" | 3 Feet Please"
+/>
 
 <div class="membership-page">
 	<!-- Hero -->

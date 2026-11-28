@@ -6,6 +6,7 @@
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import GroupNewsEditorForm from '#lib/components/groups/GroupNewsEditorForm.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	const { data, form } = $props();
 	const values = $derived(form?.values ?? data.initialValues ?? {});
@@ -65,6 +66,8 @@
 		return false;
 	}
 </script>
+
+<PageTitle title="Updates Studio" context={data.group?.name || 'Group'} separator=" | " />
 
 <div class="news-manage">
 	<!-- Banners -->

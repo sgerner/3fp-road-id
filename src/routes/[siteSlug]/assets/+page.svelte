@@ -5,6 +5,7 @@
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { fade } from 'svelte/transition';
 
@@ -72,6 +73,12 @@
 	const filteredFiles = $derived(filterAssets(normalized.files, searchQuery));
 	const totalCount = $derived(normalized.links.length + normalized.files.length);
 </script>
+
+<PageTitle
+	title="Resources"
+	context={site?.siteConfig?.site_title || group?.name || 'Cycling Group'}
+	separator=" — "
+/>
 
 <div class="microsite-page mx-auto max-w-7xl {pageStyleClass} pb-14">
 	<section class="mx-auto w-full max-w-5xl px-4 pt-6 md:px-6" in:fade={{ duration: 220 }}>

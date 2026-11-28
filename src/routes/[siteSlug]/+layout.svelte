@@ -19,6 +19,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { scrollReveal } from '#lib/microsites/scrollReveal';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
+	import { resolveMicrositeBasePath } from '#lib/microsites/host';
 
 	/** @type {Record<string, any>} */
 	let { data, children } = $props();
@@ -60,7 +61,15 @@
 	/** @type {any} */
 	const taxonomy = $derived(site?.taxonomy || { audiences: [], disciplines: [], skills: [] });
 	/** @type {any} */
-	const basePath = $derived(site?.basePath || '');
+	const basePath = $derived(
+		resolveMicrositeBasePath({
+			pathname: page.url.pathname,
+			hostname: page.url.hostname,
+			siteSlug: page.params?.siteSlug || '',
+			group,
+			fallbackBasePath: site?.basePath || ''
+		})
+	);
 	/** @type {any} */
 	const homeHref = $derived(basePath || '/');
 	/** @type {any} */
