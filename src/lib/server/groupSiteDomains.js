@@ -1,4 +1,5 @@
 import * as env from '$app/env/private';
+import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { autoProvisionEmailSenderForRegisteredDomain } from '#lib/server/groupEmailDomains';
 import { getStripeClient, resolvePublicBaseUrl } from '#lib/server/stripe';
@@ -15,6 +16,17 @@ import {
 	verifyMicrositeProjectDomain
 } from '#lib/server/vercelDomains';
 
+const MODIFIABLE_PAYMENT_INTENT_STATUSES = new Set([
+	'requires_payment_method',
+	'requires_confirmation',
+	'requires_action'
+]);
+const NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES = new Set([
+	'succeeded',
+	'processing',
+	'requires_capture'
+]);
+
 function cleanText(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
@@ -22,6 +34,27 @@ function cleanText(value) {
 
 function cleanLower(value) {
 	return cleanText(value).toLowerCase();
+}
+
+/**
+ * @param {number} [years]
+ * @param {Date | string} [fromDate]
+ */
+function addUtcYearsIso(years = 1, fromDate = new Date()) {
+	const base = fromDate instanceof Date ? new Date(fromDate.getTime()) : new Date(fromDate);
+	const next = Number.isNaN(base.getTime()) ? new Date() : base;
+	const safeYears = Math.max(
+		1,
+		Math.min(10, Number.isFinite(Number(years)) ? Math.round(Number(years)) : 1)
+	);
+	next.setUTCFullYear(next.getUTCFullYear() + safeYears);
+	return next.toISOString();
+}
+
+function isStripeResourceMissingError(error) {
+	const code = cleanLower(error?.code || error?.raw?.code);
+	const statusCode = Number(error?.statusCode || error?.status || 0);
+	return code === 'resource_missing' || statusCode === 404;
 }
 
 function resolveDomainStatus({ source, verified, config }) {
@@ -240,14 +273,31 @@ export async function listGroupSiteDomainOrders(serviceSupabase, groupId, limit 
 	return Array.isArray(data) ? data : [];
 }
 
-export async function attachExistingDomainToGroup({ serviceSupabase, group, userId, domain }) {
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: any,
+ *   userId?: string | null,
+ *   domain: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function attachExistingDomainToGroup({
+	serviceSupabase,
+	group,
+	userId,
+	domain,
+	deps = {}
+}) {
 	const normalizedDomain = normalizeDomain(domain);
 	if (!normalizedDomain) throw new Error('Domain is required.');
-	const addedProjectDomain = await addDomainToMicrositeProject(normalizedDomain);
-	const projectDomain = await getMicrositeProjectDomain(normalizedDomain).catch(
-		() => addedProjectDomain
-	);
-	const config = await getDomainConfigForProject(normalizedDomain).catch(() => null);
+	const addDomainFn = deps.addDomainToMicrositeProject || addDomainToMicrositeProject;
+	const getProjectDomainFn = deps.getMicrositeProjectDomain || getMicrositeProjectDomain;
+	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
+
+	const addedProjectDomain = await addDomainFn(normalizedDomain);
+	const projectDomain = await getProjectDomainFn(normalizedDomain).catch(() => addedProjectDomain);
+	const config = await getDomainConfigFn(normalizedDomain).catch(() => null);
 	const status = resolveDomainStatus({
 		source: 'existing',
 		verified: projectDomain.verified === true,
@@ -264,6 +314,9 @@ export async function attachExistingDomainToGroup({ serviceSupabase, group, user
 		vercel_verified: status === 'active',
 		verification: projectDomain.verification || [],
 		dns_config: config || {},
+		auto_renew: false,
+		renewal_enabled: false,
+		renewal_status: 'paused',
 		created_by_user_id: userId || null,
 		updated_at: new Date().toISOString()
 	};
@@ -521,70 +574,169 @@ export async function createDomainCheckoutForGroup({
 	};
 }
 
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: any,
+ *   userId?: string | null,
+ *   payload: any,
+ *   url: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 export async function createDomainPaymentIntentForGroup({
 	serviceSupabase,
 	group,
 	userId,
 	payload,
-	url
+	url,
+	deps = {}
 }) {
 	const domain = normalizeDomain(payload?.domain);
 	if (!domain) return { ok: false, status: 400, error: 'Domain is required.' };
 	const contactInformation = normalizeContactInformation(payload?.contactInformation || {});
-	validateContactInformation(contactInformation);
+	try {
+		validateContactInformation(contactInformation);
+	} catch (validationError) {
+		return {
+			ok: false,
+			status: 400,
+			error: validationError?.message || 'Invalid registrar contact information.'
+		};
+	}
 
-	const quote = await getDomainPriceQuote(domain, 1);
+	const getQuoteFn = deps.getDomainPriceQuote || getDomainPriceQuote;
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const resolveBaseUrlFn = deps.resolvePublicBaseUrl || resolvePublicBaseUrl;
+
+	const quote = await getQuoteFn(domain, 1);
 	const fees = computeDomainFees({
 		basePurchasePriceCents: quote.purchasePriceCents,
 		baseRenewalPriceCents: quote.renewalPriceCents
 	});
 	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
-	const stripe = getStripeClient();
+	const stripe = getStripeFn();
 	const returnPath = resolveDomainPaymentReturnPath(group.slug, payload?.returnPath);
-	const returnUrl = `${resolvePublicBaseUrl(url)}${returnPath}`;
+	const returnUrl = `${resolveBaseUrlFn(url)}${returnPath}`;
+	const stripeOptions = { stripeAccount: stripeConnectedAccountId };
 
-	const customer = await stripe.customers.create(
-		{
-			email: contactInformation.email || undefined,
-			name: [contactInformation.firstName, contactInformation.lastName].filter(Boolean).join(' '),
-			phone: contactInformation.phone || undefined,
-			address: {
-				line1: contactInformation.address1 || undefined,
-				line2: contactInformation.address2 || undefined,
-				city: contactInformation.city || undefined,
-				state: contactInformation.state || undefined,
-				postal_code: contactInformation.zip || undefined,
-				country: contactInformation.country || undefined
-			},
-			metadata: {
-				context: 'group_site_domain_order',
-				group_id: group.id,
-				group_slug: group.slug,
-				domain
-			}
+	const metadata = {
+		context: 'group_site_domain_order',
+		group_id: group.id,
+		group_slug: group.slug,
+		domain
+	};
+	const customerParams = {
+		email: contactInformation.email || undefined,
+		name: [contactInformation.firstName, contactInformation.lastName].filter(Boolean).join(' '),
+		phone: contactInformation.phone || undefined,
+		address: {
+			line1: contactInformation.address1 || undefined,
+			line2: contactInformation.address2 || undefined,
+			city: contactInformation.city || undefined,
+			state: contactInformation.state || undefined,
+			postal_code: contactInformation.zip || undefined,
+			country: contactInformation.country || undefined
 		},
-		{ stripeAccount: stripeConnectedAccountId }
-	);
+		metadata
+	};
 
-	const paymentIntent = await stripe.paymentIntents.create(
-		{
-			amount: fees.purchase.totalCents,
-			currency: 'usd',
-			customer: customer.id,
-			receipt_email: contactInformation.email || undefined,
-			automatic_payment_methods: {
-				enabled: true
-			},
-			setup_future_usage: 'off_session',
-			metadata: {
-				context: 'group_site_domain_order',
-				group_id: group.id,
-				group_slug: group.slug,
-				domain
+	const { data: existingOrder, error: existingOrderError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('*')
+		.eq('group_id', group.id)
+		.eq('requested_domain', domain)
+		.eq('status', 'checkout_pending')
+		.order('created_at', { ascending: false })
+		.limit(1)
+		.maybeSingle();
+	if (existingOrderError) {
+		return {
+			ok: false,
+			status: 500,
+			error: existingOrderError.message || 'Unable to inspect pending domain orders.'
+		};
+	}
+
+	const sameConnectedAccount =
+		existingOrder &&
+		(!cleanText(existingOrder.stripe_connected_account_id) ||
+			cleanText(existingOrder.stripe_connected_account_id) === stripeConnectedAccountId);
+
+	/** @type {any} */
+	let existingIntent = null;
+	if (sameConnectedAccount && cleanText(existingOrder.stripe_payment_intent_id)) {
+		try {
+			existingIntent = await stripe.paymentIntents.retrieve(
+				cleanText(existingOrder.stripe_payment_intent_id),
+				{},
+				stripeOptions
+			);
+		} catch (retrieveError) {
+			if (!isStripeResourceMissingError(retrieveError)) throw retrieveError;
+			existingIntent = null;
+		}
+		const existingIntentStatus = cleanLower(existingIntent?.status);
+		if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(existingIntentStatus)) {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'Payment for this domain is already processing. Refresh to check registration status.'
+			};
+		}
+	}
+
+	/** @type {any} */
+	let customer = null;
+	if (sameConnectedAccount && cleanText(existingOrder.stripe_customer_id)) {
+		try {
+			const updatedCustomer = await stripe.customers.update(
+				cleanText(existingOrder.stripe_customer_id),
+				customerParams,
+				stripeOptions
+			);
+			if (updatedCustomer && updatedCustomer.deleted !== true) {
+				customer = updatedCustomer;
 			}
-		},
-		{ stripeAccount: stripeConnectedAccountId }
-	);
+		} catch (customerUpdateError) {
+			if (!isStripeResourceMissingError(customerUpdateError)) throw customerUpdateError;
+		}
+	}
+	if (!customer) {
+		customer = await stripe.customers.create(customerParams, stripeOptions);
+	}
+
+	/** @type {any} */
+	let paymentIntent = null;
+	if (existingIntent && MODIFIABLE_PAYMENT_INTENT_STATUSES.has(cleanLower(existingIntent.status))) {
+		paymentIntent = await stripe.paymentIntents.update(
+			existingIntent.id,
+			{
+				amount: fees.purchase.totalCents,
+				customer: customer.id,
+				receipt_email: contactInformation.email || undefined,
+				setup_future_usage: 'off_session',
+				metadata
+			},
+			stripeOptions
+		);
+	} else {
+		paymentIntent = await stripe.paymentIntents.create(
+			{
+				amount: fees.purchase.totalCents,
+				currency: 'usd',
+				customer: customer.id,
+				receipt_email: contactInformation.email || undefined,
+				automatic_payment_methods: {
+					enabled: true
+				},
+				setup_future_usage: 'off_session',
+				metadata
+			},
+			stripeOptions
+		);
+	}
 
 	if (!paymentIntent?.id || !paymentIntent?.client_secret) {
 		return { ok: false, status: 502, error: 'Stripe did not return a payment intent.' };
@@ -609,9 +761,43 @@ export async function createDomainPaymentIntentForGroup({
 		stripe_payment_intent_id: paymentIntent.id,
 		stripe_customer_id: customer.id,
 		receipt_email: contactInformation.email || null,
-		created_by_user_id: userId || null,
+		created_by_user_id: userId || existingOrder?.created_by_user_id || null,
 		updated_at: new Date().toISOString()
 	};
+
+	if (existingOrder?.id) {
+		const { data: updatedOrder, error: updateError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.update(rowPayload)
+			.eq('id', existingOrder.id)
+			.eq('status', 'checkout_pending')
+			.select('*')
+			.maybeSingle();
+		if (updateError) {
+			return {
+				ok: false,
+				status: 400,
+				error: updateError.message || 'Unable to update domain order.'
+			};
+		}
+		if (!updatedOrder) {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'Payment for this domain is already processing. Refresh to check registration status.'
+			};
+		}
+		return {
+			ok: true,
+			reused: true,
+			clientSecret: paymentIntent.client_secret,
+			paymentIntentId: paymentIntent.id,
+			connectedAccountId: stripeConnectedAccountId,
+			returnUrl,
+			order: updatedOrder
+		};
+	}
 
 	const { data: order, error: orderError } = await serviceSupabase
 		.from('group_site_domain_orders')
@@ -628,6 +814,7 @@ export async function createDomainPaymentIntentForGroup({
 
 	return {
 		ok: true,
+		reused: false,
 		clientSecret: paymentIntent.client_secret,
 		paymentIntentId: paymentIntent.id,
 		connectedAccountId: stripeConnectedAccountId,
@@ -636,6 +823,19 @@ export async function createDomainPaymentIntentForGroup({
 	};
 }
 
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   order: any,
+ *   fetchImpl?: any,
+ *   stripeConnectedAccountId?: string | null,
+ *   stripeCustomerId?: string | null,
+ *   paymentIntentId?: string | null,
+ *   paymentMethodId?: string | null,
+ *   checkoutSessionId?: string | null,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 async function fulfillDomainOrderAfterPayment({
 	serviceSupabase,
 	order,
@@ -644,12 +844,11 @@ async function fulfillDomainOrderAfterPayment({
 	stripeCustomerId,
 	paymentIntentId,
 	paymentMethodId,
-	checkoutSessionId
+	checkoutSessionId,
+	deps = {}
 }) {
-	const contactInformation = order.contact_information || {};
-	const domain = normalizeDomain(order.requested_domain);
-
-	await serviceSupabase
+	const nowIso = new Date().toISOString();
+	const { data: claimedOrder, error: claimError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.update({
 			status: 'registering',
@@ -657,32 +856,73 @@ async function fulfillDomainOrderAfterPayment({
 			stripe_payment_intent_id: paymentIntentId || order.stripe_payment_intent_id || null,
 			stripe_customer_id: stripeCustomerId || order.stripe_customer_id || null,
 			stripe_payment_method_id: paymentMethodId || null,
-			paid_at: new Date().toISOString(),
-			updated_at: new Date().toISOString()
+			paid_at: nowIso,
+			updated_at: nowIso
 		})
-		.eq('id', order.id);
+		.eq('id', order.id)
+		.eq('status', 'checkout_pending')
+		.select('*')
+		.maybeSingle();
+	if (claimError) throw claimError;
+
+	const activeOrder = claimedOrder || order;
+	const contactInformation = activeOrder.contact_information || {};
+	const domain = normalizeDomain(activeOrder.requested_domain);
+
+	if (!claimedOrder) {
+		const { data: latestOrder } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('id', order.id)
+			.maybeSingle();
+		const resolvedOrder = latestOrder || order;
+		const resolvedStatus = cleanLower(resolvedOrder?.status);
+		return {
+			ok: resolvedStatus !== 'failed',
+			matched: true,
+			reason: resolvedStatus === 'registering' ? 'already_registering' : 'already_terminal',
+			domain,
+			order: resolvedOrder,
+			...(resolvedStatus === 'failed' && cleanText(resolvedOrder?.last_error)
+				? { error: cleanText(resolvedOrder.last_error) }
+				: {})
+		};
+	}
+
+	const buyDomainFn = deps.buyDomainWithVercel || buyDomainWithVercel;
+	const addDomainFn = deps.addDomainToMicrositeProject || addDomainToMicrositeProject;
+	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
+	const autoProvisionSenderFn =
+		deps.autoProvisionEmailSenderForRegisteredDomain || autoProvisionEmailSenderForRegisteredDomain;
+	const sendEmailFn = deps.sendEmail || sendEmail;
 
 	try {
-		const registration = await buyDomainWithVercel({
+		const years = Math.max(1, Number(claimedOrder.years || 1) || 1);
+		const registration = await buyDomainFn({
 			domain,
-			years: order.years || 1,
+			years,
 			autoRenew: true,
-			expectedPriceCents: order.base_price_cents,
+			expectedPriceCents: claimedOrder.base_price_cents,
 			contactInformation
 		});
-		const projectDomain = await addDomainToMicrositeProject(domain);
-		const config = await getDomainConfigForProject(domain).catch(() => null);
+		const projectDomain = await addDomainFn(domain);
+		const config = await getDomainConfigFn(domain).catch(() => null);
 		const status = resolveDomainStatus({
 			source: 'registered',
 			verified: projectDomain.verified === true,
 			config
 		});
 
-		const { data: domainRow } = await serviceSupabase
+		const fulfilledAtDate = new Date();
+		const fulfilledAtIso = fulfilledAtDate.toISOString();
+		const renewsAtIso = addUtcYearsIso(years, fulfilledAtDate);
+		const renewalFees = claimedOrder.price_snapshot?.fees?.renewal || null;
+
+		const { data: domainRow, error: domainUpsertError } = await serviceSupabase
 			.from('group_site_domains')
 			.upsert(
 				{
-					group_id: order.group_id,
+					group_id: claimedOrder.group_id,
 					domain,
 					source: 'registered',
 					status,
@@ -694,36 +934,45 @@ async function fulfillDomainOrderAfterPayment({
 					auto_renew: true,
 					renewal_enabled: true,
 					renewal_status: 'active',
-					base_renewal_price_cents: order.base_price_cents || null,
-					renewal_markup_cents: order.markup_cents || null,
-					renewal_stripe_fee_cents: order.stripe_fee_cents || null,
-					next_renewal_charge_cents: order.total_cents || null,
+					base_renewal_price_cents: renewalFees?.baseCents ?? claimedOrder.base_price_cents ?? null,
+					renewal_markup_cents: renewalFees?.markupCents ?? claimedOrder.markup_cents ?? null,
+					renewal_stripe_fee_cents:
+						renewalFees?.stripeFeeCents ?? claimedOrder.stripe_fee_cents ?? null,
+					next_renewal_charge_cents: renewalFees?.totalCents ?? claimedOrder.total_cents ?? null,
+					renews_at: renewsAtIso,
 					stripe_connected_account_id: stripeConnectedAccountId || null,
 					stripe_customer_id: stripeCustomerId || null,
 					stripe_payment_method_id: paymentMethodId || null,
-					created_by_user_id: order.created_by_user_id || null,
-					updated_at: new Date().toISOString()
+					last_payment_failed_at: null,
+					last_error: null,
+					created_by_user_id: claimedOrder.created_by_user_id || null,
+					updated_at: fulfilledAtIso
 				},
 				{ onConflict: 'domain' }
 			)
 			.select('*')
 			.single();
+		if (domainUpsertError) throw domainUpsertError;
 
-		await serviceSupabase
+		const { data: registeredOrder, error: orderUpdateError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'registered',
 				domain_id: domainRow?.id || null,
 				vercel_order_id: registration.orderId || null,
-				fulfilled_at: new Date().toISOString(),
-				updated_at: new Date().toISOString()
+				last_error: null,
+				fulfilled_at: fulfilledAtIso,
+				updated_at: fulfilledAtIso
 			})
-			.eq('id', order.id);
+			.eq('id', claimedOrder.id)
+			.select('*')
+			.single();
+		if (orderUpdateError) throw orderUpdateError;
 
 		await serviceSupabase.from('group_site_domain_events').insert({
-			group_id: order.group_id,
+			group_id: claimedOrder.group_id,
 			domain_id: domainRow?.id || null,
-			order_id: order.id,
+			order_id: claimedOrder.id,
 			provider: 'system',
 			event_type: 'domain_order_registered',
 			payload: {
@@ -734,11 +983,11 @@ async function fulfillDomainOrderAfterPayment({
 			}
 		});
 
-		const senderProvisionResult = await autoProvisionEmailSenderForRegisteredDomain({
+		const senderProvisionResult = await autoProvisionSenderFn({
 			serviceSupabase,
-			groupId: order.group_id,
+			groupId: claimedOrder.group_id,
 			domain,
-			createdByUserId: order.created_by_user_id || null
+			createdByUserId: claimedOrder.created_by_user_id || null
 		}).catch((error) => ({
 			ok: false,
 			error: error?.message || 'Unable to auto-provision sender domain.'
@@ -746,9 +995,9 @@ async function fulfillDomainOrderAfterPayment({
 
 		if (senderProvisionResult?.ok !== true) {
 			await serviceSupabase.from('group_site_domain_events').insert({
-				group_id: order.group_id,
+				group_id: claimedOrder.group_id,
 				domain_id: domainRow?.id || null,
-				order_id: order.id,
+				order_id: claimedOrder.id,
 				provider: 'system',
 				event_type: 'domain_order_email_sender_provision_failed',
 				processing_status: 'failed',
@@ -759,34 +1008,45 @@ async function fulfillDomainOrderAfterPayment({
 			});
 		}
 
-		if (cleanText(order.receipt_email)) {
+		if (cleanText(claimedOrder.receipt_email)) {
 			await sendDomainReceiptEmail({
-				to: order.receipt_email,
+				to: claimedOrder.receipt_email,
 				domain,
-				totalCents: order.total_cents,
-				fetch: fetchImpl
+				totalCents: claimedOrder.total_cents,
+				fetch: fetchImpl,
+				sendEmailFn
 			}).catch((error) => {
 				console.error('Failed to send domain receipt email', error);
 			});
 		}
 
-		return { ok: true, matched: true, reason: 'registered', domain };
+		return {
+			ok: true,
+			matched: true,
+			reason: 'registered',
+			domain,
+			order: registeredOrder,
+			domainRow
+		};
 	} catch (error) {
-		await serviceSupabase
+		const failureMessage = error?.message || 'Failed to register domain after payment.';
+		const { data: failedOrder } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
-				last_error: error?.message || 'Failed to register domain after payment.',
+				last_error: failureMessage,
 				updated_at: new Date().toISOString()
 			})
-			.eq('id', order.id);
+			.eq('id', claimedOrder.id)
+			.select('*')
+			.maybeSingle();
 		await serviceSupabase.from('group_site_domain_events').insert({
-			group_id: order.group_id,
-			order_id: order.id,
+			group_id: claimedOrder.group_id,
+			order_id: claimedOrder.id,
 			provider: 'system',
 			event_type: 'domain_order_failed',
 			processing_status: 'failed',
-			error_message: error?.message || 'Domain order registration failed',
+			error_message: failureMessage,
 			payload: {
 				checkoutSessionId: checkoutSessionId || null,
 				paymentIntentId: paymentIntentId || null,
@@ -797,15 +1057,32 @@ async function fulfillDomainOrderAfterPayment({
 			ok: false,
 			matched: true,
 			reason: 'registration_failed',
-			error: error?.message || 'Domain registration failed.'
+			error: failureMessage,
+			domain,
+			order: failedOrder || {
+				...claimedOrder,
+				status: 'failed',
+				last_error: failureMessage
+			}
 		};
 	}
 }
 
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId?: string | null,
+ *   sessionId: any,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 export async function finalizeDomainOrderByCheckoutSessionId({
 	serviceSupabase,
+	groupId = null,
 	sessionId,
-	fetch: fetchImpl
+	fetch: fetchImpl,
+	deps = {}
 }) {
 	const checkoutSessionId = cleanText(sessionId);
 	if (!checkoutSessionId) return { ok: false, matched: false, reason: 'missing_session_id' };
@@ -816,11 +1093,35 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		.eq('stripe_checkout_session_id', checkoutSessionId)
 		.maybeSingle();
 	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
-	if (['registered', 'failed', 'refunded', 'cancelled'].includes(cleanLower(order.status))) {
-		return { ok: true, matched: true, reason: 'already_terminal' };
+	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'This domain order belongs to a different group.'
+		};
+	}
+	const orderStatus = cleanLower(order.status);
+	const domain = normalizeDomain(order.requested_domain);
+	if (orderStatus === 'registering') {
+		return { ok: true, matched: true, reason: 'already_registering', domain, order };
+	}
+	if (['registered', 'failed', 'refunded', 'cancelled'].includes(orderStatus)) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_terminal',
+			domain,
+			order,
+			...(orderStatus === 'failed' && cleanText(order.last_error)
+				? { error: cleanText(order.last_error) }
+				: {})
+		};
 	}
 
-	const stripe = getStripeClient();
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const stripe = getStripeFn();
 	const fallbackConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase).catch(
 		() => ''
 	);
@@ -837,15 +1138,26 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 
 	const paymentStatus = cleanLower(session?.payment_status);
 	if (paymentStatus !== 'paid') {
-		await serviceSupabase
+		const lastError = `Checkout session is not paid (status: ${paymentStatus || 'unknown'}).`;
+		const { data: failedOrder } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
-				last_error: `Checkout session is not paid (status: ${paymentStatus || 'unknown'}).`,
+				last_error: lastError,
 				updated_at: new Date().toISOString()
 			})
-			.eq('id', order.id);
-		return { ok: true, matched: true, reason: 'session_not_paid' };
+			.eq('id', order.id)
+			.eq('status', 'checkout_pending')
+			.select('*')
+			.maybeSingle();
+		return {
+			ok: true,
+			matched: true,
+			reason: 'session_not_paid',
+			domain,
+			order: failedOrder || order,
+			error: lastError
+		};
 	}
 
 	const paymentIntentId =
@@ -869,14 +1181,26 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		stripeCustomerId: cleanText(session.customer) || null,
 		paymentIntentId: paymentIntentId || null,
 		paymentMethodId,
-		checkoutSessionId
+		checkoutSessionId,
+		deps
 	});
 }
 
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId?: string | null,
+ *   paymentIntentId: any,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 export async function finalizeDomainOrderByPaymentIntentId({
 	serviceSupabase,
+	groupId = null,
 	paymentIntentId,
-	fetch: fetchImpl
+	fetch: fetchImpl,
+	deps = {}
 }) {
 	const normalizedPaymentIntentId = cleanText(paymentIntentId);
 	if (!normalizedPaymentIntentId) {
@@ -889,11 +1213,36 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
 		.maybeSingle();
 	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
-	if (['registered', 'failed', 'refunded', 'cancelled'].includes(cleanLower(order.status))) {
-		return { ok: true, matched: true, reason: 'already_terminal' };
+	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'This domain order belongs to a different group.'
+		};
 	}
 
-	const stripe = getStripeClient();
+	const orderStatus = cleanLower(order.status);
+	const domain = normalizeDomain(order.requested_domain);
+	if (orderStatus === 'registering') {
+		return { ok: true, matched: true, reason: 'already_registering', domain, order };
+	}
+	if (['registered', 'failed', 'refunded', 'cancelled'].includes(orderStatus)) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_terminal',
+			domain,
+			order,
+			...(orderStatus === 'failed' && cleanText(order.last_error)
+				? { error: cleanText(order.last_error) }
+				: {})
+		};
+	}
+
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const stripe = getStripeFn();
 	const fallbackConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase).catch(
 		() => ''
 	);
@@ -907,18 +1256,54 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		{},
 		stripeOptions
 	);
+	const metadataGroupId = cleanText(paymentIntent?.metadata?.group_id);
+	if (metadataGroupId && metadataGroupId !== cleanText(order.group_id)) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Payment intent metadata does not match the domain order group.'
+		};
+	}
+
 	const intentStatus = cleanLower(paymentIntent?.status);
+	if (intentStatus === 'processing') {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'intent_processing',
+			paymentStatus: intentStatus,
+			domain,
+			order
+		};
+	}
 
 	if (intentStatus !== 'succeeded') {
-		await serviceSupabase
+		const stripeFailureMessage = cleanText(paymentIntent?.last_payment_error?.message);
+		const lastError =
+			stripeFailureMessage ||
+			`Payment intent is not succeeded (status: ${intentStatus || 'unknown'}).`;
+		const { data: failedOrder } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
-				last_error: `Payment intent is not succeeded (status: ${intentStatus || 'unknown'}).`,
+				last_error: lastError,
 				updated_at: new Date().toISOString()
 			})
-			.eq('id', order.id);
-		return { ok: true, matched: true, reason: 'intent_not_succeeded' };
+			.eq('id', order.id)
+			.eq('status', 'checkout_pending')
+			.select('*')
+			.maybeSingle();
+		return {
+			ok: true,
+			matched: true,
+			reason: 'intent_not_succeeded',
+			paymentStatus: intentStatus,
+			domain,
+			order: failedOrder || order,
+			error: lastError
+		};
 	}
 
 	const paymentMethodId =
@@ -938,11 +1323,80 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		stripeCustomerId,
 		paymentIntentId: normalizedPaymentIntentId,
 		paymentMethodId,
-		checkoutSessionId: null
+		checkoutSessionId: null,
+		deps
 	});
 }
 
-async function sendDomainReceiptEmail({ to, domain, totalCents, fetch: fetchImpl }) {
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: any,
+ *   searchParams: string | URL | URLSearchParams | null | undefined,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function reconcileDomainPaymentReturn({
+	serviceSupabase,
+	group,
+	searchParams,
+	fetch: fetchImpl,
+	deps = {}
+}) {
+	const returnParams = parseDomainReturnParams(searchParams);
+	if (!returnParams.hasDomainReturn) return null;
+
+	/** @type {any} */
+	let finalizeResult = null;
+	let reconciled = false;
+
+	if (serviceSupabase && group?.id) {
+		try {
+			if (returnParams.paymentIntentId) {
+				finalizeResult = await finalizeDomainOrderByPaymentIntentId({
+					serviceSupabase,
+					groupId: group.id,
+					paymentIntentId: returnParams.paymentIntentId,
+					fetch: fetchImpl,
+					deps
+				});
+				reconciled = true;
+			} else if (returnParams.domainCheckout === 'success' && returnParams.sessionId) {
+				finalizeResult = await finalizeDomainOrderByCheckoutSessionId({
+					serviceSupabase,
+					groupId: group.id,
+					sessionId: returnParams.sessionId,
+					fetch: fetchImpl,
+					deps
+				});
+				reconciled = true;
+			}
+		} catch (error) {
+			finalizeResult = {
+				ok: false,
+				matched: false,
+				reason: 'reconcile_error',
+				error: error?.message || 'Unable to verify domain payment status.'
+			};
+		}
+	}
+
+	return {
+		openPurchase: true,
+		reconciled,
+		returnParams,
+		finalizeResult
+	};
+}
+
+async function sendDomainReceiptEmail({
+	to,
+	domain,
+	totalCents,
+	fetch: fetchImpl,
+	sendEmailFn = sendEmail
+}) {
 	const amount = new Intl.NumberFormat('en-US', {
 		style: 'currency',
 		currency: 'USD'
@@ -964,7 +1418,7 @@ async function sendDomainReceiptEmail({ to, domain, totalCents, fetch: fetchImpl
 		`<p>We are provisioning the domain and SSL certificate now.</p>`
 	].join('');
 
-	return sendEmail(
+	return sendEmailFn(
 		{
 			to,
 			subject,
@@ -976,9 +1430,42 @@ async function sendDomainReceiptEmail({ to, domain, totalCents, fetch: fetchImpl
 	);
 }
 
-export async function setDomainAutoRenewForGroup({ serviceSupabase, groupId, domain, autoRenew }) {
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId: string,
+ *   domain: any,
+ *   autoRenew: boolean,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function setDomainAutoRenewForGroup({
+	serviceSupabase,
+	groupId,
+	domain,
+	autoRenew,
+	deps = {}
+}) {
 	const normalizedDomain = normalizeDomain(domain);
-	await updateVercelDomainAutoRenew({ domain: normalizedDomain, autoRenew });
+	if (!normalizedDomain) throw new Error('Domain is required.');
+
+	const { data: existingDomain, error: existingError } = await serviceSupabase
+		.from('group_site_domains')
+		.select('id,group_id,domain,source')
+		.eq('group_id', groupId)
+		.eq('domain', normalizedDomain)
+		.maybeSingle();
+	if (existingError) throw existingError;
+	if (!existingDomain?.id) {
+		throw new Error('Domain is not attached to this group.');
+	}
+	if (cleanLower(existingDomain.source) !== 'registered') {
+		throw new Error('Automatic renewal is only available for domains purchased here.');
+	}
+
+	const updateAutoRenewFn = deps.updateVercelDomainAutoRenew || updateVercelDomainAutoRenew;
+	await updateAutoRenewFn({ domain: normalizedDomain, autoRenew: autoRenew === true });
+
 	const { data, error } = await serviceSupabase
 		.from('group_site_domains')
 		.update({
@@ -987,20 +1474,33 @@ export async function setDomainAutoRenewForGroup({ serviceSupabase, groupId, dom
 			renewal_status: autoRenew === true ? 'active' : 'paused',
 			updated_at: new Date().toISOString()
 		})
+		.eq('id', existingDomain.id)
 		.eq('group_id', groupId)
-		.eq('domain', normalizedDomain)
 		.select('*')
 		.single();
 	if (error) throw error;
 	return data;
 }
 
+/**
+ * @param {{
+ *   serviceSupabase?: any,
+ *   domainRow: any,
+ *   groupSlug: string,
+ *   url: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 export async function createDomainBillingPortalSession({
 	serviceSupabase,
 	domainRow,
 	groupSlug,
-	url
+	url,
+	deps = {}
 }) {
+	if (cleanLower(domainRow?.source) !== 'registered') {
+		throw new Error('Billing portal is only available for domains purchased here.');
+	}
 	const customerId = cleanText(domainRow?.stripe_customer_id);
 	if (!customerId) {
 		throw new Error('No Stripe customer found for this domain yet.');
@@ -1013,8 +1513,10 @@ export async function createDomainBillingPortalSession({
 	if (!stripeConnectedAccountId) {
 		throw new Error('No Stripe connected account is configured for this domain.');
 	}
-	const stripe = getStripeClient();
-	const returnUrl = `${resolvePublicBaseUrl(url)}/groups/${groupSlug}/manage/presence?view=address`;
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const resolveBaseUrlFn = deps.resolvePublicBaseUrl || resolvePublicBaseUrl;
+	const stripe = getStripeFn();
+	const returnUrl = `${resolveBaseUrlFn(url)}/groups/${groupSlug}/manage/presence?view=address`;
 	const session = await stripe.billingPortal.sessions.create(
 		{
 			customer: customerId,

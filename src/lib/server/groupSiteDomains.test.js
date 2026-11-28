@@ -1,0 +1,1125 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
+
+const authMockModuleUrl =
+	'data:text/javascript,' +
+	encodeURIComponent(`
+let currentAuth = { ok: false, status: 401, error: 'Authentication required.' };
+export function __setMockGroupSiteAuth(next) {
+	currentAuth = next;
+}
+export async function requireGroupSiteManager() {
+	return typeof currentAuth === 'function' ? await currentAuth() : currentAuth;
+}
+`);
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (
+			specifier === '$app/env/private' ||
+			specifier === '$app/env/public' ||
+			specifier === '$env/dynamic/private' ||
+			specifier === '$env/dynamic/public'
+		) {
+			return {
+				shortCircuit: true,
+				url:
+					'data:text/javascript,' +
+					encodeURIComponent(
+						'export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test_123"; export const PUBLIC_TURNSTILE_SITE_KEY = ""; export const env = {};'
+					)
+			};
+		}
+		if (specifier === '$app/navigation') {
+			return {
+				shortCircuit: true,
+				url:
+					'data:text/javascript,' +
+					encodeURIComponent(
+						'export const goto = async () => {}; export const refreshAll = async () => {};'
+					)
+			};
+		}
+		if (specifier === '#lib/server/groupSiteAuth') {
+			return {
+				shortCircuit: true,
+				url: authMockModuleUrl
+			};
+		}
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			const basePath = path.resolve('src/lib', specifier.slice(5));
+			const candidates = [`${basePath}.js`, `${basePath}.ts`, `${basePath}.svelte`];
+			const targetPath =
+				candidates.find((candidate) => fs.existsSync(candidate)) || `${basePath}.js`;
+			return nextResolve(pathToFileURL(targetPath).href, context);
+		}
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url.endsWith('.svelte')) {
+			const filename = fileURLToPath(url);
+			const source = fs.readFileSync(filename, 'utf8');
+			const compiled = compile(source, { generate: 'server', filename });
+			return { format: 'module', shortCircuit: true, source: compiled.js.code };
+		}
+		return nextLoad(url, context);
+	}
+});
+
+const { __setMockGroupSiteAuth } = await import(authMockModuleUrl);
+const {
+	deriveDomainReturnBanner,
+	describeDomainOrder,
+	filterVisibleDomainOrders,
+	parseDomainReturnParams,
+	stripDomainReturnQueryParams,
+	validateDomainContactInformation
+} = await import('#lib/groups/domainOrderStatus.js');
+const { buildPresenceRedirectFromSite } = await import('#lib/groups/presenceStudio.js');
+const {
+	attachExistingDomainToGroup,
+	createDomainBillingPortalSession,
+	createDomainPaymentIntentForGroup,
+	finalizeDomainOrderByPaymentIntentId,
+	reconcileDomainPaymentReturn,
+	setDomainAutoRenewForGroup
+} = await import('./groupSiteDomains.js');
+const { POST: postFinalizePaymentIntent } =
+	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
+const { PATCH: patchDomainRenewal } =
+	await import('../../routes/api/groups/[slug]/domains/[domain]/renewal/+server.js');
+const { POST: postBillingPortal } =
+	await import('../../routes/api/groups/[slug]/domains/[domain]/billing-portal/+server.js');
+const { default: DomainPurchasePanel } =
+	await import('#lib/components/groups/DomainPurchasePanel.svelte');
+const { default: GroupSiteDomainManager } =
+	await import('#lib/components/groups/GroupSiteDomainManager.svelte');
+
+const validContact = {
+	firstName: 'Maya',
+	lastName: 'Reyes',
+	email: 'maya@desertspokes.org',
+	phone: '+1 (480) 555-0199',
+	address1: '412 Mill Ave',
+	address2: 'Suite 4',
+	city: 'Tempe',
+	state: 'AZ',
+	zip: '85281',
+	country: 'us',
+	companyName: 'Desert Spokes Collective'
+};
+
+/**
+ * In-memory Supabase stub supporting select/insert/update/upsert/delete with atomic filters.
+ * @param {Record<string, any[]>} [initialTables]
+ * @returns {any}
+ */
+function createDomainSupabaseStub(initialTables = {}) {
+	/** @type {Record<string, any[]>} */
+	const tables = {
+		donation_accounts: [
+			{
+				id: 'main',
+				stripe_account_id: 'acct_connected_main',
+				charges_enabled: true
+			}
+		],
+		group_site_domains: [],
+		group_site_domain_orders: [],
+		group_site_domain_events: [],
+		...Object.fromEntries(
+			Object.entries(initialTables).map(([name, rows]) => [
+				name,
+				Array.isArray(rows) ? rows.map((row) => ({ ...row })) : []
+			])
+		)
+	};
+	let autoId = 1;
+
+	return {
+		tables,
+		from(tableName) {
+			if (!tables[tableName]) tables[tableName] = [];
+			/** @type {Array<{ type: string, column: string, value: any }>} */
+			const filters = [];
+			/** @type {{ column: string, ascending: boolean } | null} */
+			let orderSpec = null;
+			/** @type {number | null} */
+			let limitCount = null;
+			/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
+			let mode = 'select';
+			/** @type {any} */
+			let mutationPayload = null;
+			/** @type {string} */
+			let upsertConflictKey = 'id';
+			/** @type {any[] | null} */
+			let executedRows = null;
+
+			const matchesFilters = (/** @type {Record<string, any>} */ row) =>
+				filters.every((filter) => {
+					if (filter.type === 'eq') return row?.[filter.column] === filter.value;
+					if (filter.type === 'in') return filter.value.includes(row?.[filter.column]);
+					if (filter.type === 'lte') {
+						return String(row?.[filter.column] || '') <= String(filter.value || '');
+					}
+					return true;
+				});
+
+			const runOperation = () => {
+				if (executedRows !== null) return executedRows;
+				const list = tables[tableName];
+
+				if (mode === 'insert') {
+					const items = Array.isArray(mutationPayload) ? mutationPayload : [mutationPayload];
+					const inserted = items.map((item) => {
+						const row = {
+							id: item?.id || `${tableName}-${autoId++}`,
+							created_at: item?.created_at || new Date().toISOString(),
+							...item
+						};
+						list.push(row);
+						return { ...row };
+					});
+					executedRows = inserted;
+					return executedRows;
+				}
+
+				if (mode === 'upsert') {
+					const items = Array.isArray(mutationPayload) ? mutationPayload : [mutationPayload];
+					const upserted = items.map((item) => {
+						const existingIndex = list.findIndex(
+							(candidate) =>
+								item?.[upsertConflictKey] !== undefined &&
+								candidate?.[upsertConflictKey] === item?.[upsertConflictKey]
+						);
+						if (existingIndex >= 0) {
+							const updated = { ...list[existingIndex], ...item };
+							list[existingIndex] = updated;
+							return { ...updated };
+						}
+						const created = {
+							id: item?.id || `${tableName}-${autoId++}`,
+							created_at: item?.created_at || new Date().toISOString(),
+							...item
+						};
+						list.push(created);
+						return { ...created };
+					});
+					executedRows = upserted;
+					return executedRows;
+				}
+
+				if (mode === 'update') {
+					/** @type {any[]} */
+					const updatedRows = [];
+					for (let index = 0; index < list.length; index += 1) {
+						if (matchesFilters(list[index])) {
+							list[index] = { ...list[index], ...mutationPayload };
+							updatedRows.push({ ...list[index] });
+						}
+					}
+					executedRows = updatedRows;
+					return executedRows;
+				}
+
+				if (mode === 'delete') {
+					/** @type {any[]} */
+					const deletedRows = [];
+					for (let index = list.length - 1; index >= 0; index -= 1) {
+						if (matchesFilters(list[index])) {
+							const [removed] = list.splice(index, 1);
+							deletedRows.push(removed);
+						}
+					}
+					executedRows = deletedRows;
+					return executedRows;
+				}
+
+				let rows = list.filter(matchesFilters).map((row) => ({ ...row }));
+				if (orderSpec) {
+					const { column, ascending } = orderSpec;
+					rows.sort((a, b) => {
+						const left = String(a?.[column] ?? '');
+						const right = String(b?.[column] ?? '');
+						return ascending ? left.localeCompare(right) : right.localeCompare(left);
+					});
+				}
+				if (limitCount !== null) {
+					rows = rows.slice(0, limitCount);
+				}
+				executedRows = rows;
+				return executedRows;
+			};
+
+			const builder = {
+				select() {
+					return builder;
+				},
+				insert(payload) {
+					mode = 'insert';
+					mutationPayload = payload;
+					return builder;
+				},
+				update(payload) {
+					mode = 'update';
+					mutationPayload = payload;
+					return builder;
+				},
+				upsert(payload, options = {}) {
+					mode = 'upsert';
+					mutationPayload = payload;
+					upsertConflictKey = options.onConflict || 'id';
+					return builder;
+				},
+				delete() {
+					mode = 'delete';
+					return builder;
+				},
+				eq(column, value) {
+					filters.push({ type: 'eq', column, value });
+					return builder;
+				},
+				in(column, value) {
+					filters.push({ type: 'in', column, value });
+					return builder;
+				},
+				lte(column, value) {
+					filters.push({ type: 'lte', column, value });
+					return builder;
+				},
+				order(column, options = {}) {
+					orderSpec = { column, ascending: options.ascending !== false };
+					return builder;
+				},
+				limit(count) {
+					limitCount = count;
+					return builder;
+				},
+				maybeSingle() {
+					const rows = runOperation();
+					return Promise.resolve({ data: rows[0] ?? null, error: null });
+				},
+				single() {
+					const rows = runOperation();
+					if (!rows[0]) {
+						return Promise.resolve({ data: null, error: new Error('Row not found.') });
+					}
+					return Promise.resolve({ data: rows[0], error: null });
+				},
+				then(onFulfilled, onRejected) {
+					const rows = runOperation();
+					return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+test('domainOrderStatus helpers validate registrar contacts, parse return params, and filter visible orders', () => {
+	const invalidMissing = validateDomainContactInformation({ ...validContact, firstName: '' });
+	assert.equal(invalidMissing.ok, false);
+	if (!invalidMissing.ok) {
+		assert.match(invalidMissing.error, /First name is required/);
+	}
+
+	const invalidPhone = validateDomainContactInformation({ ...validContact, phone: '123' });
+	assert.equal(invalidPhone.ok, false);
+
+	const validResult = validateDomainContactInformation(validContact);
+	assert.equal(validResult.ok, true);
+	assert.equal(validResult.value.country, 'US');
+	assert.equal(validResult.value.email, 'maya@desertspokes.org');
+
+	const returnUrl =
+		'https://3fp.org/groups/desert-spokes/manage/presence?view=address&domain_payment=return&payment_intent=pi_123&payment_intent_client_secret=pi_123_secret_abc&redirect_status=succeeded';
+	const parsed = parseDomainReturnParams(returnUrl);
+	assert.equal(parsed.hasDomainReturn, true);
+	assert.equal(parsed.domainPayment, 'return');
+	assert.equal(parsed.paymentIntentId, 'pi_123');
+	assert.equal(parsed.redirectStatus, 'succeeded');
+
+	const strippedUrl = stripDomainReturnQueryParams(returnUrl);
+	assert.equal(
+		`${strippedUrl.pathname}${strippedUrl.search}`,
+		'/groups/desert-spokes/manage/presence?view=address'
+	);
+	assert.equal(
+		buildPresenceRedirectFromSite(
+			'desert-spokes',
+			'?domain_payment=return&payment_intent=pi_123&redirect_status=succeeded'
+		),
+		'/groups/desert-spokes/manage/presence?domain_payment=return&payment_intent=pi_123&redirect_status=succeeded&view=address'
+	);
+
+	const orders = [
+		{ id: 'ord-pending', requested_domain: 'pending.bike', status: 'checkout_pending' },
+		{ id: 'ord-registering', requested_domain: 'rolling.bike', status: 'registering' },
+		{
+			id: 'ord-failed',
+			requested_domain: 'taken.bike',
+			status: 'failed',
+			last_error: 'Registrar rejected postal code.'
+		},
+		{ id: 'ord-registered', requested_domain: 'desertspokes.bike', status: 'registered' }
+	];
+	const visible = filterVisibleDomainOrders(orders);
+	assert.deepEqual(
+		visible.map((entry) => entry.id),
+		['ord-registering', 'ord-failed', 'ord-registered']
+	);
+	const failedDesc = describeDomainOrder(orders[2]);
+	assert.equal(failedDesc.tone, 'error');
+	assert.equal(failedDesc.lastError, 'Registrar rejected postal code.');
+
+	const banner = deriveDomainReturnBanner({
+		finalizeResult: {
+			ok: false,
+			matched: true,
+			reason: 'registration_failed',
+			domain: 'taken.bike',
+			error: 'Registrar rejected postal code.',
+			order: orders[2]
+		},
+		returnParams: parsed,
+		orders
+	});
+	assert.deepEqual(banner, {
+		tone: 'error',
+		message: 'Registrar rejected postal code.'
+	});
+});
+
+test('createDomainPaymentIntentForGroup reuses modifiable checkout_pending orders and blocks in-flight collisions', async () => {
+	const supabase = createDomainSupabaseStub();
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+	/** @type {Record<string, any>} */
+	const stripeIntents = {};
+	/** @type {Record<string, any>} */
+	const stripeCustomers = {};
+	let createdCustomerCount = 0;
+	let updatedCustomerCount = 0;
+	let createdIntentCount = 0;
+	let updatedIntentCount = 0;
+
+	const stripeStub = {
+		customers: {
+			async create(params) {
+				createdCustomerCount += 1;
+				const customer = { id: `cus_${createdCustomerCount}`, ...params };
+				stripeCustomers[customer.id] = customer;
+				return customer;
+			},
+			async update(id, params) {
+				updatedCustomerCount += 1;
+				stripeCustomers[id] = { ...stripeCustomers[id], ...params };
+				return stripeCustomers[id];
+			}
+		},
+		paymentIntents: {
+			async retrieve(id) {
+				return stripeIntents[id];
+			},
+			async create(params) {
+				createdIntentCount += 1;
+				const intent = {
+					id: `pi_${createdIntentCount}`,
+					client_secret: `pi_${createdIntentCount}_secret`,
+					status: 'requires_payment_method',
+					...params
+				};
+				stripeIntents[intent.id] = intent;
+				return intent;
+			},
+			async update(id, params) {
+				updatedIntentCount += 1;
+				stripeIntents[id] = { ...stripeIntents[id], ...params };
+				return stripeIntents[id];
+			}
+		}
+	};
+
+	const deps = {
+		getDomainPriceQuote: async () => ({
+			years: 1,
+			purchasePriceCents: 1400,
+			renewalPriceCents: 1400
+		}),
+		getStripeClient: () => stripeStub,
+		resolvePublicBaseUrl: () => 'https://3fp.org'
+	};
+
+	// 1. Initial Continue to payment creates one checkout_pending order.
+	const first = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact,
+			returnPath: '/groups/desert-spokes/manage/presence?view=address&domain_payment=return'
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(first.ok, true);
+	if (!first.ok) return;
+	assert.equal(first.reused, false);
+	assert.equal(first.paymentIntentId, 'pi_1');
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+
+	// 2. Editing contact details reuses and updates the existing checkout_pending order in place.
+	const second = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: {
+				...validContact,
+				email: 'billing@desertspokes.org',
+				address1: '900 E University Dr'
+			}
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(second.ok, true);
+	if (!second.ok) return;
+	assert.equal(second.reused, true);
+	assert.equal(second.paymentIntentId, 'pi_1');
+	assert.equal(createdCustomerCount, 1);
+	assert.equal(updatedCustomerCount, 1);
+	assert.equal(createdIntentCount, 1);
+	assert.equal(updatedIntentCount, 1);
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].contact_information.email,
+		'billing@desertspokes.org'
+	);
+
+	// 3. Canceled PaymentIntent creates a fresh PaymentIntent on the same checkout_pending order.
+	stripeIntents.pi_1.status = 'canceled';
+	const third = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(third.ok, true);
+	if (!third.ok) return;
+	assert.equal(third.reused, true);
+	assert.equal(third.paymentIntentId, 'pi_2');
+	assert.equal(createdIntentCount, 2);
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+
+	// 4. In-flight or succeeded PaymentIntent returns 409 without overwriting the order.
+	stripeIntents.pi_2.status = 'succeeded';
+	const collision = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(collision.ok, false);
+	assert.equal(collision.status, 409);
+	assert.equal(createdIntentCount, 2);
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+});
+
+test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically once, populates renews_at, and enforces group ownership', async () => {
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'order-1',
+				group_id: 'group-1',
+				requested_domain: 'desertspokes.bike',
+				status: 'checkout_pending',
+				years: 1,
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				price_snapshot: {
+					fees: {
+						renewal: {
+							baseCents: 1400,
+							markupCents: 100,
+							stripeFeeCents: 76,
+							totalCents: 1576
+						}
+					}
+				},
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_success_1',
+				stripe_customer_id: 'cus_1',
+				receipt_email: 'maya@desertspokes.org',
+				created_by_user_id: 'user-1'
+			}
+		]
+	});
+
+	let buyCalls = 0;
+	let sentReceipts = 0;
+	const deps = {
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'succeeded',
+						customer: 'cus_1',
+						payment_method: 'pm_card_visa',
+						metadata: {
+							context: 'group_site_domain_order',
+							group_id: 'group-1',
+							domain: 'desertspokes.bike'
+						}
+					};
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain, years }) => {
+			buyCalls += 1;
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			return { orderId: `vercel-ord-${domain}-${years}` };
+		},
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: false,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => {
+			sentReceipts += 1;
+			return { ok: true };
+		}
+	};
+
+	// Mismatched group is rejected with 403 forbidden_group before touching Stripe or claiming.
+	const forbidden = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'other-group',
+		paymentIntentId: 'pi_success_1',
+		deps
+	});
+	assert.equal(forbidden.ok, false);
+	assert.equal(forbidden.reason, 'forbidden_group');
+	assert.equal(buyCalls, 0);
+
+	// Concurrent inline finalize + webhook finalize only purchase the domain once.
+	const [inlineResult, webhookResult] = await Promise.all([
+		finalizeDomainOrderByPaymentIntentId({
+			serviceSupabase: supabase,
+			groupId: 'group-1',
+			paymentIntentId: 'pi_success_1',
+			deps
+		}),
+		finalizeDomainOrderByPaymentIntentId({
+			serviceSupabase: supabase,
+			paymentIntentId: 'pi_success_1',
+			deps
+		})
+	]);
+
+	assert.equal(buyCalls, 1);
+	assert.equal(sentReceipts, 1);
+	assert.equal(inlineResult.ok, true);
+	assert.equal(webhookResult.ok, true);
+	const reasons = [inlineResult.reason, webhookResult.reason].sort();
+	assert.deepEqual(reasons, ['already_registering', 'registered']);
+
+	const savedDomain = supabase.tables.group_site_domains[0];
+	assert.ok(savedDomain);
+	assert.equal(savedDomain.domain, 'desertspokes.bike');
+	assert.equal(savedDomain.source, 'registered');
+	assert.equal(savedDomain.status, 'provisioning');
+	assert.equal(savedDomain.auto_renew, true);
+	assert.equal(savedDomain.renewal_enabled, true);
+	assert.equal(savedDomain.renewal_status, 'active');
+	assert.equal(savedDomain.stripe_payment_method_id, 'pm_card_visa');
+	assert.ok(savedDomain.renews_at, 'expected renews_at to be populated on fulfillment');
+
+	const renewsAtMs = new Date(savedDomain.renews_at).getTime();
+	const approxOneYearAheadMs = Date.now() + 360 * 24 * 60 * 60 * 1000;
+	assert.ok(renewsAtMs > approxOneYearAheadMs, 'expected renews_at roughly one year ahead');
+
+	// Verify /api/cron/domain-renewals query shape matches fulfilled domains when due.
+	const dueWindowIso = new Date(renewsAtMs + 24 * 60 * 60 * 1000).toISOString();
+	const { data: dueDomains } = await supabase
+		.from('group_site_domains')
+		.select('*')
+		.eq('source', 'registered')
+		.eq('renewal_enabled', true)
+		.eq('auto_renew', true)
+		.lte('renews_at', dueWindowIso);
+	assert.equal(dueDomains.length, 1);
+	assert.equal(dueDomains[0].domain, 'desertspokes.bike');
+});
+
+test('POST /api/groups/[slug]/domains/finalize-payment-intent enforces manager auth and group ownership and surfaces failed orders', async () => {
+	// Unauthorized manager check returns 403.
+	__setMockGroupSiteAuth({ ok: false, status: 403, error: 'Forbidden' });
+	const unauthRes = await postFinalizePaymentIntent(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes' },
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/finalize-payment-intent',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ payment_intent_id: 'pi_other' })
+				}
+			)
+		})
+	);
+	assert.equal(unauthRes.status, 403);
+
+	// Authorized manager attempting to finalize another group's order gets 403.
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'order-foreign',
+				group_id: 'different-group-id',
+				requested_domain: 'othergroup.bike',
+				status: 'checkout_pending',
+				stripe_payment_intent_id: 'pi_foreign'
+			}
+		]
+	});
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-1',
+		group: { id: 'group-1', slug: 'desert-spokes' },
+		serviceSupabase: supabase
+	});
+
+	const foreignRes = await postFinalizePaymentIntent(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes' },
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/finalize-payment-intent',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ payment_intent_id: 'pi_foreign' })
+				}
+			)
+		})
+	);
+	assert.equal(foreignRes.status, 403);
+
+	// Registrar failure records status='failed' and last_error.
+	const failureSupabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'order-fail',
+				group_id: 'group-1',
+				requested_domain: 'unavailable.bike',
+				status: 'checkout_pending',
+				years: 1,
+				base_price_cents: 1400,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_reg_fail'
+			}
+		]
+	});
+	const failedResult = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: failureSupabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_reg_fail',
+		deps: {
+			getStripeClient: () => ({
+				paymentIntents: {
+					async retrieve(id) {
+						return {
+							id,
+							status: 'succeeded',
+							customer: 'cus_1',
+							payment_method: 'pm_card_visa',
+							metadata: { group_id: 'group-1' }
+						};
+					}
+				}
+			}),
+			buyDomainWithVercel: async () => {
+				throw new Error('Domain was just registered by another buyer.');
+			}
+		}
+	});
+	assert.equal(failedResult.ok, false);
+	assert.equal(failedResult.reason, 'registration_failed');
+	assert.equal(failureSupabase.tables.group_site_domain_orders[0].status, 'failed');
+	assert.equal(
+		failureSupabase.tables.group_site_domain_orders[0].last_error,
+		'Domain was just registered by another buyer.'
+	);
+
+	// Reconcile redirect return scopes to group.id and opens purchase details.
+	const reconciled = await reconcileDomainPaymentReturn({
+		serviceSupabase: failureSupabase,
+		group: { id: 'group-1', slug: 'desert-spokes' },
+		searchParams:
+			'?view=address&domain_payment=return&payment_intent=pi_reg_fail&redirect_status=succeeded'
+	});
+	assert.ok(reconciled);
+	assert.equal(reconciled.openPurchase, true);
+	assert.equal(reconciled.reconciled, true);
+	assert.equal(reconciled.finalizeResult.order.status, 'failed');
+});
+
+test('external domains store auto_renew=false and block renewal toggles and billing portal while registered domains succeed', async () => {
+	const supabase = createDomainSupabaseStub();
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+	const attached = await attachExistingDomainToGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		domain: 'rides.desertspokes.org',
+		deps: {
+			addDomainToMicrositeProject: async (domain) => ({
+				name: domain,
+				projectId: 'prj_1',
+				verified: false,
+				verification: [{ type: 'TXT', domain: '_vercel.desertspokes.org', value: 'vc-123' }],
+				dnsRecords: []
+			}),
+			getMicrositeProjectDomain: async (domain) => ({
+				name: domain,
+				projectId: 'prj_1',
+				verified: false,
+				verification: [{ type: 'TXT', domain: '_vercel.desertspokes.org', value: 'vc-123' }]
+			}),
+			getDomainConfigForProject: async () => ({ misconfigured: true })
+		}
+	});
+
+	assert.equal(attached.domain.source, 'existing');
+	assert.equal(attached.domain.auto_renew, false);
+	assert.equal(attached.domain.renewal_enabled, false);
+	assert.equal(attached.domain.renewal_status, 'paused');
+
+	let vercelAutoRenewCalls = 0;
+	await assert.rejects(
+		() =>
+			setDomainAutoRenewForGroup({
+				serviceSupabase: supabase,
+				groupId: group.id,
+				domain: 'rides.desertspokes.org',
+				autoRenew: true,
+				deps: {
+					updateVercelDomainAutoRenew: async () => {
+						vercelAutoRenewCalls += 1;
+					}
+				}
+			}),
+		/Automatic renewal is only available for domains purchased here/
+	);
+	assert.equal(vercelAutoRenewCalls, 0);
+
+	// PATCH /api/groups/[slug]/domains/[domain]/renewal returns HTTP 400 on external domains.
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-1',
+		group,
+		serviceSupabase: supabase
+	});
+	const renewalPatchRes = await patchDomainRenewal(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes', domain: 'rides.desertspokes.org' },
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/rides.desertspokes.org/renewal',
+				{
+					method: 'PATCH',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ autoRenew: true })
+				}
+			)
+		})
+	);
+	assert.equal(renewalPatchRes.status, 400);
+
+	// POST /api/groups/[slug]/domains/[domain]/billing-portal returns HTTP 400 on external domains.
+	const externalPortalRes = await postBillingPortal(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes', domain: 'rides.desertspokes.org' },
+			url: new URL(
+				'https://3fp.org/api/groups/desert-spokes/domains/rides.desertspokes.org/billing-portal'
+			)
+		})
+	);
+	assert.equal(externalPortalRes.status, 400);
+
+	// Registered domain allows renewal updates and creates a Billing Portal session returning to Presence Studio.
+	supabase.tables.group_site_domains.push({
+		id: 'dom-reg-1',
+		group_id: group.id,
+		domain: 'desertspokes.bike',
+		source: 'registered',
+		status: 'active',
+		auto_renew: true,
+		renewal_enabled: true,
+		renewal_status: 'active',
+		stripe_connected_account_id: 'acct_connected_main',
+		stripe_customer_id: 'cus_reg_1'
+	});
+
+	const updatedRegistered = await setDomainAutoRenewForGroup({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		domain: 'desertspokes.bike',
+		autoRenew: false,
+		deps: {
+			updateVercelDomainAutoRenew: async () => {
+				vercelAutoRenewCalls += 1;
+			}
+		}
+	});
+	assert.equal(vercelAutoRenewCalls, 1);
+	assert.equal(updatedRegistered.auto_renew, false);
+	assert.equal(updatedRegistered.renewal_enabled, false);
+	assert.equal(updatedRegistered.renewal_status, 'paused');
+
+	let capturedPortalParams = null;
+	let capturedPortalOptions = null;
+	const portalUrl = await createDomainBillingPortalSession({
+		serviceSupabase: supabase,
+		domainRow: supabase.tables.group_site_domains[1],
+		groupSlug: 'desert-spokes',
+		url: new URL(
+			'https://3fp.org/api/groups/desert-spokes/domains/desertspokes.bike/billing-portal'
+		),
+		deps: {
+			resolvePublicBaseUrl: () => 'https://3fp.org',
+			getStripeClient: () => ({
+				billingPortal: {
+					sessions: {
+						async create(params, options) {
+							capturedPortalParams = params;
+							capturedPortalOptions = options;
+							return { url: 'https://billing.stripe.com/p/session/test_123' };
+						}
+					}
+				}
+			})
+		}
+	});
+	assert.equal(portalUrl, 'https://billing.stripe.com/p/session/test_123');
+	assert.deepEqual(capturedPortalParams, {
+		customer: 'cus_reg_1',
+		return_url: 'https://3fp.org/groups/desert-spokes/manage/presence?view=address'
+	});
+	assert.deepEqual(capturedPortalOptions, { stripeAccount: 'acct_connected_main' });
+});
+
+test('DomainPurchasePanel renders paired Lane Lines eyebrow labels across search and 10 contact inputs and separates Step 01 from Step 02', () => {
+	const sampleQuote = {
+		domain: 'desertspokes.bike',
+		years: 1,
+		pricing: {
+			purchase: { baseCents: 1400, markupCents: 100, stripeFeeCents: 76, totalCents: 1576 },
+			renewal: { baseCents: 1400, markupCents: 100, stripeFeeCents: 76, totalCents: 1576 }
+		}
+	};
+
+	const step1 = render(DomainPurchasePanel, {
+		props: {
+			groupSlug: 'desert-spokes',
+			defaultContact: validContact,
+			initialSelectedQuote: sampleQuote,
+			initialCheckoutStep: 'contact'
+		}
+	});
+
+	assert.doesNotMatch(step1.body, /preset-tonal-/);
+	assert.match(step1.body, /Continue to payment/);
+	assert.doesNotMatch(step1.body, /Edit contact/);
+
+	// Extract all <label for="..."> elements and verify every one has a matching input id and eyebrow classes.
+	const labels = [...step1.body.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)].map(
+		([, attrs, rawText]) => ({
+			forId: attrs.match(/\bfor="([^"]+)"/)?.[1] ?? '',
+			className: attrs.match(/\bclass="([^"]+)"/)?.[1] ?? '',
+			text: rawText.replace(/<!--[\s\S]*?-->/g, '').trim()
+		})
+	);
+
+	assert.equal(labels.length, 11, 'expected 1 search label + 10 registrar contact labels');
+	assert.deepEqual(
+		labels.map((item) => item.text),
+		[
+			'Domain name',
+			'First name',
+			'Last name',
+			'Email address',
+			'Phone number',
+			'Address line 1',
+			'Address line 2 (optional)',
+			'City',
+			'State / Province',
+			'Postal code',
+			'Country code'
+		]
+	);
+	for (const label of labels) {
+		assert.ok(label.forId, `expected for attribute on label "${label.text}"`);
+		assert.match(
+			label.className,
+			/text-surface-300 text-xs font-bold tracking-\[0\.18em\] uppercase/
+		);
+		const escapedId = label.forId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		assert.match(
+			step1.body,
+			new RegExp(`<input\\b[^>]*\\bid="${escapedId}"`),
+			`expected matching <input id="${label.forId}"> for "${label.text}"`
+		);
+	}
+
+	const step2 = render(DomainPurchasePanel, {
+		props: {
+			groupSlug: 'desert-spokes',
+			defaultContact: validContact,
+			initialSelectedQuote: sampleQuote,
+			initialCheckoutStep: 'payment'
+		}
+	});
+	assert.doesNotMatch(step2.body, /preset-tonal-/);
+	assert.match(step2.body, /Edit contact/);
+	assert.match(step2.body, /Maya Reyes/);
+	assert.match(
+		step2.body,
+		/<button\b[^>]*type="button"[^>]*disabled[^>]*>[\s\S]*?Pay \$15\.76[\s\S]*?<\/button>/
+	);
+});
+
+test('GroupSiteDomainManager gates registered vs external controls, hides Verify when active, auto-opens on return, and renders order statuses', () => {
+	const { body } = render(GroupSiteDomainManager, {
+		props: {
+			group: {
+				id: 'group-1',
+				slug: 'desert-spokes',
+				name: 'Desert Spokes',
+				public_contact_email: 'hello@desertspokes.org'
+			},
+			slug: 'desert-spokes',
+			currentSlug: 'desert-spokes',
+			liveUrl: 'desert-spokes.3fp.bike',
+			initialDomains: [
+				{
+					id: 'dom-prov',
+					domain: 'provisioning.bike',
+					source: 'registered',
+					status: 'provisioning',
+					auto_renew: true,
+					renewal_enabled: true,
+					renews_at: '2027-11-28T00:00:00.000Z',
+					next_renewal_charge_cents: 1576,
+					stripe_customer_id: 'cus_123'
+				},
+				{
+					id: 'dom-live',
+					domain: 'live.bike',
+					source: 'registered',
+					status: 'active',
+					auto_renew: true,
+					renewal_enabled: true,
+					stripe_customer_id: 'cus_123'
+				},
+				{
+					id: 'dom-ext',
+					domain: 'external.org',
+					source: 'existing',
+					status: 'pending_dns',
+					auto_renew: false,
+					renewal_enabled: false
+				}
+			],
+			initialOrders: [
+				{
+					id: 'ord-reg',
+					requested_domain: 'registering.bike',
+					status: 'registering',
+					total_cents: 1576
+				},
+				{
+					id: 'ord-fail',
+					requested_domain: 'broken.bike',
+					status: 'failed',
+					total_cents: 1576,
+					last_error: 'Registrar rejected contact phone format.'
+				}
+			],
+			domainReturn: {
+				openPurchase: true,
+				reconciled: true,
+				returnParams: {
+					hasDomainReturn: true,
+					domainPayment: 'return',
+					paymentIntentId: 'pi_123',
+					redirectStatus: 'succeeded'
+				},
+				finalizeResult: {
+					ok: true,
+					matched: true,
+					reason: 'already_registering',
+					domain: 'registering.bike',
+					order: {
+						id: 'ord-reg',
+						requested_domain: 'registering.bike',
+						status: 'registering'
+					}
+				}
+			}
+		}
+	});
+
+	assert.doesNotMatch(body, /preset-tonal-/);
+	assert.match(body, /<details\b[^>]*open/);
+	assert.match(body, /registering\.bike/);
+	assert.match(body, /broken\.bike/);
+	assert.match(body, /Registrar rejected contact phone format\./);
+
+	// Provisioning registered domain shows Provisioning badge, Verify, Disable auto-renew, and Update card.
+	assert.match(body, /Provisioning/);
+	assert.match(body, /Live/);
+	assert.match(body, /DNS needed/);
+
+	// Count action buttons across the 3 domain rows:
+	// - Verify appears on provisioning.bike + external.org (2 times), NOT on active live.bike.
+	const verifyButtons = [...body.matchAll(/>\s*Verify\s*<\/button>/g)];
+	assert.equal(verifyButtons.length, 2, 'expected Verify hidden on active domain');
+
+	// - Pause renewal appears ONLY on the 2 registered domains, NOT on external.org.
+	const autoRenewButtons = [...body.matchAll(/Pause renewal/g)];
+	assert.equal(autoRenewButtons.length, 2, 'expected renewal toggle only on registered domains');
+
+	// - Update card appears ONLY on the 2 registered domains, NOT on external.org.
+	const updateCardButtons = [...body.matchAll(/Update card/g)];
+	assert.equal(updateCardButtons.length, 2, 'expected Update card only on registered domains');
+});
