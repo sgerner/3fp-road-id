@@ -1,5 +1,6 @@
 <script>
 	import { page } from '$app/state';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
 	import IconPlus from '@lucide/svelte/icons/plus';
@@ -33,7 +34,7 @@
 {#if isResearchReport}
 	{@render children()}
 {:else}
-	<div class="text-surface-50 -m-4 flex min-h-[calc(100dvh-73px)] flex-col overflow-clip">
+	<FullBleedShell fullHeight class="text-surface-50">
 		<nav
 			aria-label="Learn secondary navigation"
 			class="bg-surface-950 border-surface-800 flex flex-wrap items-center justify-between gap-3 border-b-2 px-6 py-3 sm:px-10 lg:px-14"
@@ -125,5 +126,5 @@
 		{:else}
 			{@render children()}
 		{/if}
-	</div>
+	</FullBleedShell>
 {/if}

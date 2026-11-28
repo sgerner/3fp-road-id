@@ -168,8 +168,8 @@
 	</nav>
 
 	<!-- Hero Section -->
-	<section class="news-hero relative overflow-hidden" in:fade={{ duration: 240 }}>
-		<div class="news-hero-cover">
+	<section class="news-hero relative min-w-0" in:fade={{ duration: 240 }}>
+		<div class="news-hero-cover overflow-hidden">
 			{#if data.group.cover_photo_url}
 				<img
 					src={data.group.cover_photo_url}
@@ -186,21 +186,23 @@
 		<div
 			class="relative z-10 flex min-h-[190px] flex-col justify-between p-4 md:min-h-[220px] md:p-6"
 		>
-			<div class="flex items-start justify-between gap-3">
+			<div class="flex flex-wrap items-start justify-between gap-3">
 				<div class="news-hero-pill">
-					<IconNewspaper class="h-4 w-4 text-white" />
+					<IconNewspaper class="h-4 w-4 shrink-0 text-white" />
 					<span>Updates archive</span>
 				</div>
 				<a
 					class="btn btn-sm preset-tonal-surface/70 inline-flex items-center gap-2"
 					href={`/groups/${data.group.slug}`}
 				>
-					<IconChevronLeft class="h-4 w-4" />
+					<IconChevronLeft class="h-4 w-4 shrink-0" />
 					Back to group
 				</a>
 			</div>
-			<div>
-				<h1 class="text-2xl font-black text-white md:text-3xl">{data.group.name}</h1>
+			<div class="min-w-0">
+				<h1 class="min-w-0 text-2xl font-black wrap-anywhere text-white md:text-3xl">
+					{data.group.name}
+				</h1>
 				<p class="mt-2 max-w-2xl text-sm leading-6 text-white/80">
 					Announcements, route changes, event recaps, volunteer asks, and other updates from the
 					group, newest first.
@@ -214,7 +216,7 @@
 		<div class="mt-5 space-y-4">
 			{#each data.posts as post, i}
 				<article
-					class="news-card group relative overflow-hidden border p-5 transition-all duration-200"
+					class="news-card group relative min-w-0 border p-5 transition-all duration-200"
 					style="--stagger: {i}"
 					in:fade={{ duration: 200, delay: i * 50 }}
 				>
@@ -225,24 +227,24 @@
 								<span>{formatDate(post.published_at || post.created_at)}</span>
 								{#if post.body}
 									<span class="flex items-center gap-1">
-										<IconClock3 class="h-3 w-3" />
+										<IconClock3 class="h-3 w-3 shrink-0" />
 										{estimateReadTime(post.body)} min read
 									</span>
 								{/if}
 							</div>
 
 							<!-- Title -->
-							<h2 class="mt-2 text-xl leading-snug font-bold">
+							<h2 class="mt-2 min-w-0 text-xl leading-snug font-bold">
 								<button
 									type="button"
-									class="hover:text-primary-400 inline-flex cursor-pointer items-center gap-2 text-left transition-colors"
+									class="hover:text-primary-400 inline-flex max-w-full min-w-0 cursor-pointer items-start gap-2 text-left transition-colors"
 									onclick={() => togglePost(post)}
 								>
-									{post.title}
+									<span class="min-w-0 wrap-anywhere">{post.title}</span>
 									{#if isOpen(post.slug)}
-										<IconChevronUp class="h-4 w-4 opacity-70" />
+										<IconChevronUp class="mt-1 h-4 w-4 shrink-0 opacity-70" />
 									{:else}
-										<IconChevronDown class="h-4 w-4 opacity-70" />
+										<IconChevronDown class="mt-1 h-4 w-4 shrink-0 opacity-70" />
 									{/if}
 								</button>
 							</h2>
@@ -386,5 +388,11 @@
 		-webkit-line-clamp: 2;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
+	}
+
+	.news-prose :global(a),
+	.news-prose :global(p),
+	.news-prose :global(li) {
+		overflow-wrap: anywhere;
 	}
 </style>

@@ -1,0 +1,1255 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+const SVG_COVER =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600"><rect width="1200" height="600" fill="#18181b"/><rect x="80" y="80" width="320" height="440" fill="#ffd600"/></svg>'
+	);
+
+const SVG_LOGO =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#ffd600"/><circle cx="64" cy="64" r="36" fill="#09090b"/></svg>'
+	);
+
+function buildFixtures() {
+	const sampleGroup = {
+		id: 'group-tbag',
+		slug: 'tempe-bicycle-action-group',
+		name: 'Tempe Bicycle Action Group',
+		tagline: 'Advocating for safe, connected everyday bicycling across Tempe and the East Valley.',
+		description:
+			'Tempe Bicycle Action Group organizes community rides, street safety audits, bike valet service, and local advocacy campaigns across Tempe, Arizona.',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'United States',
+		zip_code: '85281',
+		cover_photo_url: SVG_COVER,
+		logo_url: SVG_LOGO,
+		typical_activity_day_time: 'Second Tuesdays at 6:30 PM & Saturday Social Rides at 8:00 AM',
+		activity_frequency: 'Weekly community rides and monthly advocacy meetings',
+		specific_meeting_point_address:
+			'Tempe Beach Park Amphitheater, 80 W Rio Salado Pkwy, Tempe, AZ',
+		how_to_join_instructions:
+			'Roll up to any social ride or RSVP at https://biketempe.example.org/calendar/upcoming-community-rides-and-advocacy-nights.',
+		preferred_contact_method_instructions:
+			'Email hello@biketempe.example.org or message on Instagram.',
+		membership_info:
+			'Open to all riders; annual sustaining memberships support bike valet & lights.',
+		service_area_description: 'Tempe, Guadalupe, South Scottsdale, and West Mesa.',
+		website_url: 'https://biketempe.example.org',
+		public_contact_email: 'hello@biketempe.example.org',
+		public_phone_number: '480-555-0148',
+		instagram_url: 'https://instagram.com/biketempe'
+	};
+
+	const learnArticles = Array.from({ length: 6 }, (_, idx) => ({
+		id: `article-${idx + 1}`,
+		slug: idx === 0 ? 'ghost-bikes' : `safe-passing-guide-${idx + 1}`,
+		title:
+			idx === 0
+				? 'Ghost Bikes & Roadside Memorial Stewardship'
+				: idx === 1
+					? 'Organizing Neighborhood Safe Passing Audits & Daylighting Walks'
+					: `Community Cycling Field Guide Volume ${idx + 1}: Intersections & Protected Lanes`,
+		summary:
+			'Practical guidance for local organizers, riders, and families coordinating safe streets campaigns and community memorials.',
+		category_name: idx % 2 === 0 ? 'Advocacy & Policy' : 'Group Riding & Safety',
+		category_slug: idx % 2 === 0 ? 'advocacy-policy' : 'group-riding-safety',
+		cover_image_url: idx % 2 === 0 ? SVG_COVER : '',
+		updated_at: '2026-03-15T12:00:00Z'
+	}));
+
+	return {
+		'/': {
+			pathname: '/',
+			entry: '/src/routes/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				siteOrigin: 'https://3fp.org',
+				groupsHref: '/groups',
+				featuredGroups: [
+					sampleGroup,
+					{
+						...sampleGroup,
+						id: 'group-boise',
+						slug: 'boise-bicycle-project',
+						name: 'Boise Bicycle Project',
+						city: 'Boise',
+						state_region: 'ID'
+					},
+					{
+						...sampleGroup,
+						id: 'group-austin',
+						slug: 'social-cycling-austin',
+						name: 'Social Cycling Austin',
+						city: 'Austin',
+						state_region: 'TX'
+					}
+				],
+				localRides: [
+					{
+						id: 'ride-1',
+						slug: 'tempe-tuesday-twilight-roll',
+						title: 'Tempe Tuesday Twilight Community Roll',
+						startLocationCity: 'Tempe',
+						startLocationState: 'AZ',
+						nextOccurrenceStart: '2026-05-12T18:30:00Z',
+						imageUrls: [SVG_COVER]
+					}
+				]
+			}
+		},
+		'/get-involved': {
+			pathname: '/get-involved',
+			entry: '/src/routes/get-involved/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				turnstileEnabled: false,
+				prefill: { fullName: '', email: '', phone: '' },
+				opportunities: [
+					{
+						id: 'opp-1',
+						title: 'Community Partnerships & Chapter Outreach',
+						description:
+							'Connect local cycling clubs, bike kitchens, and advocacy coalitions with 3 Feet Please resources.\n- Introduce safe-passing jerseys and educational kits\n- Coordinate regional chapter onboarding calls'
+					},
+					{
+						id: 'opp-2',
+						title: 'Learn Library Editorial & Safety Research',
+						description:
+							'Help write, fact-check, and illustrate practical guides for everyday riders and organizers.\n- Draft clear street-safety checklists\n- Review state-by-state safe passing statutes'
+					},
+					{
+						id: 'opp-3',
+						title: 'Event Support & Roadside Visibility Crew',
+						description:
+							'Pitch in at open-streets festivals, group rides, and commuter light distributions.\n- Staff community tents and distribute In Case bracelets\n- Support ride marshals and route signage'
+					},
+					{
+						id: 'opp-4',
+						title: 'Design, Engineering & Accessibility',
+						description:
+							'Improve open tools for ride calendars, volunteer coordination, and emergency responder lookups.\n- Test mobile and assistive-technology workflows\n- Build durable civic cycling tools'
+					}
+				]
+			}
+		},
+		'/auth/confirm': {
+			pathname: '/auth/confirm',
+			entry: '/src/routes/auth/confirm/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				turnstileEnabled: false
+			}
+		},
+		'/privacy': {
+			pathname: '/privacy',
+			entry: '/src/routes/privacy/+page.svelte',
+			useLearnLayout: false,
+			data: {}
+		},
+		'/terms': {
+			pathname: '/terms',
+			entry: '/src/routes/terms/+page.svelte',
+			useLearnLayout: false,
+			data: {}
+		},
+		'/data-deletion': {
+			pathname: '/data-deletion',
+			entry: '/src/routes/data-deletion/+page.svelte',
+			useLearnLayout: false,
+			data: {}
+		},
+		'/roadid': {
+			pathname: '/roadid',
+			entry: '/src/routes/roadid/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				currentUser: { id: 'user-1', email: 'rider@3fp.org' },
+				claimedCodes: ['3FEETPLS', 'TEMPE2026'],
+				safetySummary: {
+					fullName: 'Alex Rivera-Montgomery',
+					bloodType: 'O+',
+					emergencyContactsCount: 2,
+					hasAllergies: true,
+					hasMedication: true
+				}
+			}
+		},
+		'/roadid/3feetpls': {
+			pathname: '/roadid/3feetpls',
+			entry: '/src/routes/roadid/[code]/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				code: '3FEETPLS',
+				notFound: false,
+				turnstileEnabled: false,
+				qrData: {
+					profile: {
+						claimed: true,
+						is_owner: false,
+						full_name: 'Alex Rivera-Montgomery',
+						phone: '480-555-0199',
+						blood_type: 'O+',
+						allergies: 'Penicillin, Bee stings',
+						medication: 'Albuterol inhaler (as needed)',
+						emergency_contacts: [
+							{
+								id: 'ec-1',
+								contact_name: 'Jordan Rivera-Montgomery',
+								contact_relationship: 'Spouse / Primary Contact',
+								contact_phone: '480-555-0123'
+							},
+							{
+								id: 'ec-2',
+								contact_name: 'Samira Patel',
+								contact_relationship: 'Ride Partner',
+								contact_phone: '602-555-0177'
+							}
+						]
+					}
+				}
+			}
+		},
+		'/learn': {
+			pathname: '/learn',
+			entry: '/src/routes/learn/+page.svelte',
+			useLearnLayout: true,
+			data: {
+				currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+				articles: learnArticles
+			}
+		},
+		'/learn/ghost-bikes': {
+			pathname: '/learn/ghost-bikes',
+			entry: '/src/routes/learn/[slug]/+page.svelte',
+			useLearnLayout: true,
+			data: {
+				currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+				canEdit: true,
+				siteOrigin: 'https://3fp.org',
+				article: {
+					id: 'article-1',
+					slug: 'ghost-bikes',
+					title: 'Ghost Bikes & Roadside Memorial Stewardship',
+					summary:
+						'How cycling communities honor fallen riders, coordinate with families, and advocate for lasting corridor safety improvements.',
+					category_name: 'Advocacy & Policy',
+					category_slug: 'advocacy-policy',
+					cover_image_url: SVG_COVER,
+					coverImageAlt: 'Abstract lemon and asphalt geometric memorial illustration',
+					last_revision_number: 4,
+					updated_at: '2026-03-15T12:00:00Z',
+					estimatedReadMinutes: 6,
+					authorProfile: { full_name: 'Tempe Street Safety Collective' },
+					keyTakeaways: [
+						'Always center the wishes and timeline of the rider’s family before installing or relocating a memorial.',
+						'Pair memorial maintenance with documented corridor safety requests and city council follow-through.'
+					],
+					headings: [
+						{ id: 'family-first-coordination', text: 'Family-First Coordination', depth: 2 },
+						{
+							id: 'installation-and-stewardship',
+							text: 'Installation & Ongoing Stewardship',
+							depth: 2
+						},
+						{
+							id: 'corridor-safety-advocacy',
+							text: 'Connecting Memorials to Corridor Safety',
+							depth: 3
+						}
+					],
+					bodyHtml: `
+						<h2 id="family-first-coordination">Family-First Coordination</h2>
+						<p>Every roadside memorial starts with listening. Reach out through trusted liaisons and share resources at <a href="https://3fp.org/learn/ghost-bikes/stewardship-checklist">https://3fp.org/learn/ghost-bikes/stewardship-checklist</a>.</p>
+						<h2 id="installation-and-stewardship">Installation &amp; Ongoing Stewardship</h2>
+						<p>Choose durable white powder-coat or exterior enamel finishes, secure the bicycle clear of pedestrian curb ramps, and schedule seasonal maintenance checks.</p>
+						<h3 id="corridor-safety-advocacy">Connecting Memorials to Corridor Safety</h3>
+						<ul>
+							<li>Document sightlines, posted speeds, and crossing distances.</li>
+							<li>Coordinate public comment for protected bike lanes and leading pedestrian intervals.</li>
+						</ul>
+					`,
+					assets: [
+						{
+							id: 'asset-pdf-1',
+							file_name: 'memorial-stewardship-and-family-liaison-checklist.pdf',
+							mime_type: 'application/pdf',
+							public_url: 'https://3fp.org/files/stewardship-checklist.pdf',
+							usage_kind: 'attachment'
+						}
+					],
+					comments: [
+						{
+							id: 'comment-1',
+							created_at: '2026-03-16T10:00:00Z',
+							authorProfile: { full_name: 'Elena Morales' },
+							bodyHtml:
+								'<p>Thank you for documenting curb-ramp clearance and family liaison best practices.</p>'
+						}
+					],
+					revisions: [
+						{
+							id: 'rev-4',
+							revision_number: 4,
+							created_at: '2026-03-15T12:00:00Z',
+							authorProfile: { full_name: 'Tempe Street Safety Collective' }
+						}
+					]
+				},
+				relatedArticles: learnArticles.slice(1, 5)
+			}
+		},
+		'/volunteer/groups': {
+			pathname: '/volunteer/groups',
+			entry: '/src/routes/volunteer/groups/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				groups: [
+					{
+						...sampleGroup,
+						events: [
+							{
+								id: 'vol-1',
+								slug: 'tempe-bike-valet-spring-arts',
+								title: 'Tempe Spring Arts Bike Valet & Light Distribution',
+								event_start: '2026-05-16T15:00:00Z',
+								event_end: '2026-05-16T21:00:00Z',
+								timezone: 'America/Phoenix',
+								can_manage: false
+							},
+							{
+								id: 'vol-2',
+								slug: 'rural-road-corridor-count',
+								title: 'Protected Bike Lane Count & Rider Survey Shift',
+								event_start: '2026-05-20T14:00:00Z',
+								event_end: '2026-05-20T17:00:00Z',
+								timezone: 'America/Phoenix',
+								can_manage: true
+							}
+						]
+					}
+				]
+			}
+		},
+		'/groups/tempe-bicycle-action-group': {
+			pathname: '/groups/tempe-bicycle-action-group',
+			entry: '/src/routes/groups/[slug]/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				siteOrigin: 'https://3fp.org',
+				group: sampleGroup,
+				can_edit: false,
+				is_claimed: true,
+				has_owner: true,
+				owners_count: 2,
+				turnstileEnabled: false,
+				donations_enabled: true,
+				selected: {
+					group_types: ['Advocacy Organization', 'Social Ride Club'],
+					audience_focuses: ['Everyday Commuters', 'Families & Beginners'],
+					riding_disciplines: ['Urban & Commuter', 'Road & Social'],
+					skill_levels: ['All Paces Welcome', 'No-Drop']
+				},
+				rides: [
+					{
+						slug: 'tempe-tuesday-twilight-roll',
+						title: 'Tempe Tuesday Twilight Community Roll',
+						summary: 'Casual 10-mile neighborhood loop ending with patio social time.',
+						nextOccurrenceStart: '2026-05-12T18:30:00Z',
+						startLocationName: 'Tempe Beach Park Amphitheater'
+					}
+				],
+				volunteer_events: [
+					{
+						slug: 'tempe-bike-valet-spring-arts',
+						title: 'Tempe Spring Arts Bike Valet & Light Distribution',
+						summary: 'Help park bikes securely and hand out free rechargeable commuter lights.',
+						event_start: '2026-05-16T15:00:00Z',
+						event_end: '2026-05-16T21:00:00Z',
+						timezone: 'America/Phoenix',
+						location_name: 'Mill Avenue & 5th Street'
+					}
+				],
+				news_posts: [
+					{
+						slug: 'rio-salado-bridge-lighting-update',
+						title: 'Rio Salado Multi-Use Path Lighting & Wayfinding Upgrade Schedule',
+						preview_text: 'City crews begin installing low-glare LED path lighting next Monday.',
+						published_at: '2026-03-10T12:00:00Z'
+					},
+					{
+						slug: 'spring-bike-count-volunteers',
+						title: 'Volunteer Signups Open for Annual East Valley Corridor Bike Count',
+						preview_text:
+							'Two-hour morning and evening intersection shifts available across Tempe.',
+						published_at: '2026-03-04T12:00:00Z'
+					},
+					{
+						slug: 'new-safe-passing-yard-signs',
+						title: 'Free 3 Feet Please Safe-Passing Yard Signs Available at Saturday Rides',
+						preview_text: 'Pick up weatherproof corridor signs for your neighborhood.',
+						published_at: '2026-02-24T12:00:00Z'
+					}
+				],
+				asset_buckets: [
+					{
+						slug: 'files',
+						label: 'Documents',
+						asset_count: 1,
+						assets: [
+							{
+								id: 'doc-1',
+								title: '2026 Tempe Bike Network Priority Corridors Map (PDF)',
+								file_name: 'tempe-bike-network-priority-corridors-2026.pdf',
+								href: 'https://biketempe.example.org/files/corridors-2026.pdf'
+							}
+						]
+					}
+				]
+			}
+		},
+		'/groups/tempe-bicycle-action-group/news': {
+			pathname: '/groups/tempe-bicycle-action-group/news?open=rio-salado-bridge-lighting-update',
+			entry: '/src/routes/groups/[slug]/news/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				group: sampleGroup,
+				selectedSlug: 'rio-salado-bridge-lighting-update',
+				posts: [
+					{
+						id: 'post-1',
+						slug: 'rio-salado-bridge-lighting-update',
+						title: 'Rio Salado Multi-Use Path Lighting & Wayfinding Upgrade Schedule',
+						preview_text:
+							'City crews begin installing low-glare LED path lighting and detour signage next Monday.',
+						body: 'Full detour maps and night-riding recommendations are posted for commuters.',
+						bodyHtml:
+							'<p>Full detour maps and night-riding recommendations are posted at <a href="https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map">https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map</a>.</p>',
+						published_at: '2026-03-10T12:00:00Z'
+					},
+					{
+						id: 'post-2',
+						slug: 'spring-bike-count-volunteers',
+						title: 'Volunteer Signups Open for Annual East Valley Corridor Bike Count',
+						preview_text:
+							'Two-hour morning and evening intersection shifts available across Tempe.',
+						body: 'Sign up for a neighborhood count station.',
+						bodyHtml: '<p>Sign up for a neighborhood count station.</p>',
+						published_at: '2026-03-04T12:00:00Z'
+					}
+				]
+			}
+		},
+		'/groups/tempe-bicycle-action-group/assets': {
+			pathname: '/groups/tempe-bicycle-action-group/assets?bucket=files',
+			entry: '/src/routes/groups/[slug]/assets/+page.svelte',
+			useLearnLayout: false,
+			data: {
+				group: sampleGroup,
+				can_edit: true,
+				activeBucketSlug: 'files',
+				buckets: [
+					{
+						slug: 'files',
+						label: 'Documents & Waivers',
+						asset_count: 2,
+						assets: [
+							{
+								id: 'file-1',
+								title: '2026 Tempe Protected Bike Network Priority Corridors Report',
+								description:
+									'Community audit of intersection daylighting, curb protection, and school bikeway connections.',
+								file_name: 'tempe-protected-bike-network-priority-corridors-2026.pdf',
+								sizeLabel: '2.4 MB',
+								createdLabel: 'Mar 12, 2026',
+								href: 'https://biketempe.example.org/files/corridors-2026.pdf'
+							},
+							{
+								id: 'file-2',
+								title: 'Group Ride Marshal Pocket Checklist & Incident Protocol',
+								description:
+									'Printable quick-reference sheet for Tuesday and Saturday ride leaders.',
+								file_name: 'group-ride-marshal-pocket-checklist-v3.pdf',
+								sizeLabel: '480 KB',
+								createdLabel: 'Feb 19, 2026',
+								href: 'https://biketempe.example.org/files/marshal-checklist.pdf'
+							}
+						]
+					},
+					{
+						slug: 'links',
+						label: 'Useful Links',
+						asset_count: 1,
+						link_assets: []
+					},
+					{
+						slug: 'photos',
+						label: 'Photos',
+						asset_count: 2,
+						image_assets: []
+					}
+				]
+			}
+		}
+	};
+}
+
+const ROUTE_FIXTURES = buildFixtures();
+const ALL_FOURTEEN_ROUTES = Object.keys(ROUTE_FIXTURES);
+
+async function launchChromiumOrSkip(t) {
+	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
+			return null;
+		}
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+/** @type {any} */
+let sharedHarness = null;
+
+before(async () => {
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.__ROUTE_HREF || globalThis.location?.href || 'http://127.0.0.1/');
+				},
+				get data() {
+					return globalThis.__PAGE_DATA || {};
+				},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+			export async function preloadData() {}
+			export async function preloadCode() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`
+	};
+
+	const routeVirtualIds = new Map();
+	ALL_FOURTEEN_ROUTES.forEach((routeKey, idx) => {
+		const cfg = ROUTE_FIXTURES[routeKey];
+		const virtualId = `virtual:route-harness-${idx}`;
+		routeVirtualIds.set(routeKey, virtualId);
+		virtualModules[virtualId] = cfg.useLearnLayout
+			? `
+				import { createRawSnippet, mount } from 'svelte';
+				import '/src/app.css';
+				import RootLayout from '/src/routes/+layout.svelte';
+				import LearnLayout from '/src/routes/learn/+layout.svelte';
+				import RoutePage from '${cfg.entry}';
+
+				const pageSnippet = createRawSnippet(() => ({
+					render: () => '<div data-route-leaf></div>',
+					setup(target) {
+						const instance = mount(RoutePage, {
+							target,
+							props: { data: window.__PAGE_DATA, form: null }
+						});
+						return () => {};
+					}
+				}));
+
+				const learnSnippet = createRawSnippet(() => ({
+					render: () => '<div data-learn-slot></div>',
+					setup(target) {
+						mount(LearnLayout, {
+							target,
+							props: { children: pageSnippet }
+						});
+						return () => {};
+					}
+				}));
+
+				mount(RootLayout, {
+					target: document.getElementById('app'),
+					props: {
+						data: {
+							user: window.__PAGE_DATA?.currentUser ?? null,
+							userProfile: null,
+							ownedGroups: [],
+							claimedCodes: window.__PAGE_DATA?.claimedCodes ?? [],
+							isMicrosite: false,
+							turnstileEnabled: false
+						},
+						children: learnSnippet
+					}
+				});
+				window.__TEST_READY = true;
+			`
+			: `
+				import { createRawSnippet, mount } from 'svelte';
+				import '/src/app.css';
+				import RootLayout from '/src/routes/+layout.svelte';
+				import RoutePage from '${cfg.entry}';
+
+				const pageSnippet = createRawSnippet(() => ({
+					render: () => '<div data-route-leaf></div>',
+					setup(target) {
+						mount(RoutePage, {
+							target,
+							props: { data: window.__PAGE_DATA, form: null }
+						});
+						return () => {};
+					}
+				}));
+
+				mount(RootLayout, {
+					target: document.getElementById('app'),
+					props: {
+						data: {
+							user: window.__PAGE_DATA?.currentUser ?? null,
+							userProfile: null,
+							ownedGroups: [],
+							claimedCodes: window.__PAGE_DATA?.claimedCodes ?? [],
+							isMicrosite: false,
+							turnstileEnabled: false
+						},
+						children: pageSnippet
+					}
+				});
+				window.__TEST_READY = true;
+			`;
+	});
+
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			noDiscovery: true,
+			include: []
+		},
+		plugins: [
+			{
+				name: 'reflow-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: false }
+	});
+
+	const server = http.createServer(async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/3fp-64.webp' || url.pathname === '/3fp.png') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'image/svg+xml');
+				res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+				return;
+			}
+			if (url.pathname === '/__test/route') {
+				const routeKey = url.searchParams.get('route') || '/';
+				const fontScale = url.searchParams.get('fontScale') || '100%';
+				const cfg = ROUTE_FIXTURES[routeKey];
+				if (!cfg) {
+					res.statusCode = 404;
+					res.end(`Unknown route fixture: ${routeKey}`);
+					return;
+				}
+				const serializedData = JSON.stringify(cfg.data).replace(/</g, '\\u003c');
+				const routeHref = `http://127.0.0.1${cfg.pathname}`;
+				const virtualEntry = routeVirtualIds.get(routeKey);
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark" data-theme="3fp" style="font-size: ${fontScale};">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>
+		window.__ROUTE_HREF = ${JSON.stringify(routeHref)};
+		window.__PAGE_DATA = ${serializedData};
+	</script>
+	<script type="module" src="/@id/__x00__${virtualEntry}"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(cfg.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(err?.stack || err));
+		}
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+	sharedHarness = {
+		origin: `http://127.0.0.1:${address.port}`,
+		async close() {
+			await new Promise((resolveClose) => server.close(resolveClose));
+			await vite.close();
+		}
+	};
+});
+
+after(async () => {
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+/**
+ * Audits a rendered page in Playwright for horizontal document overflow,
+ * clipped interactive/content elements, and collapsed 0px grid tracks.
+ *
+ * @param {import('playwright').Page} page
+ */
+async function auditPageLayout(page) {
+	return page.evaluate(() => {
+		const docEl = document.documentElement;
+		const viewportWidth = docEl.clientWidth;
+		const documentScrollWidth = docEl.scrollWidth;
+		const main = document.getElementById('main-content') || document.body;
+
+		/** @type {Array<{ tag: string, text: string, reason: string, left: number, right: number, scrollWidth: number, clientWidth: number }>} */
+		const clippedElements = [];
+		/** @type {Array<{ tag: string, classes: string, gridTemplateColumns: string }>} */
+		const zeroPxGridColumns = [];
+
+		const allElements = Array.from(main.querySelectorAll('*'));
+		for (const el of allElements) {
+			if (!(el instanceof HTMLElement)) continue;
+			if (el.closest('[aria-hidden="true"], .sr-only')) continue;
+
+			const style = window.getComputedStyle(el);
+			if (style.display === 'none' || style.visibility === 'hidden') continue;
+
+			const rect = el.getBoundingClientRect();
+			if (rect.width === 0 && rect.height === 0) continue;
+
+			// Check for 0px CSS grid columns
+			if (style.display === 'grid' || style.display === 'inline-grid') {
+				const cols = style.gridTemplateColumns;
+				if (cols && cols !== 'none') {
+					const tracks = cols.match(/\d+(?:\.\d+)?px/g) || [];
+					if (tracks.some((track) => Number.parseFloat(track) === 0)) {
+						zeroPxGridColumns.push({
+							tag: el.tagName.toLowerCase(),
+							classes: el.className,
+							gridTemplateColumns: cols
+						});
+					}
+				}
+			}
+
+			// Check key content/interactive elements for viewport overflow or horizontal clipping
+			const tag = el.tagName.toLowerCase();
+			const isContentTarget =
+				tag === 'h1' ||
+				tag === 'h2' ||
+				tag === 'h3' ||
+				tag === 'h4' ||
+				tag === 'p' ||
+				tag === 'li' ||
+				tag === 'label' ||
+				tag === 'a' ||
+				tag === 'button' ||
+				tag === 'summary' ||
+				tag === 'input' ||
+				tag === 'select' ||
+				tag === 'textarea';
+
+			if (!isContentTarget) continue;
+
+			// Skip offscreen honeypot inputs (aria-hidden is already filtered above, guard style left < -1000)
+			if (tag === 'input' && rect.left < -1000) continue;
+
+			// Skip elements inside an intentional horizontal scroll container (e.g. tab strip or code block)
+			const scrollParent = el.parentElement?.closest('nav, pre');
+			if (scrollParent) {
+				const parentStyle = window.getComputedStyle(scrollParent);
+				if (parentStyle.overflowX === 'auto' || parentStyle.overflowX === 'scroll') {
+					continue;
+				}
+			}
+
+			if (rect.left < -1.5 || rect.right > viewportWidth + 1.5) {
+				clippedElements.push({
+					tag,
+					text: (el.textContent || '').trim().slice(0, 60),
+					reason: `bounds [${Math.round(rect.left)}, ${Math.round(rect.right)}] outside [0, ${viewportWidth}]`,
+					left: Math.round(rect.left),
+					right: Math.round(rect.right),
+					scrollWidth: el.scrollWidth,
+					clientWidth: el.clientWidth
+				});
+				continue;
+			}
+
+			// Check if an element clips its own overflowing content without intentional ellipsis or scrolling
+			const clipsHorizontally = style.overflowX === 'hidden' || style.overflowX === 'clip';
+			const allowsEllipsis = style.textOverflow === 'ellipsis' || style.webkitLineClamp !== 'none';
+			if (clipsHorizontally && !allowsEllipsis && el.clientWidth > 0) {
+				if (el.scrollWidth > el.clientWidth + 2) {
+					clippedElements.push({
+						tag,
+						text: (el.textContent || '').trim().slice(0, 60),
+						reason: `scrollWidth (${el.scrollWidth}) > clientWidth (${el.clientWidth})`,
+						left: Math.round(rect.left),
+						right: Math.round(rect.right),
+						scrollWidth: el.scrollWidth,
+						clientWidth: el.clientWidth
+					});
+				}
+			}
+		}
+
+		return {
+			viewportWidth,
+			documentScrollWidth,
+			clippedElements,
+			zeroPxGridColumns
+		};
+	});
+}
+
+test('shared shells remove global overflow-x-clip, centralize FullBleedShell & LegalClauseRow, and preserve sticky/fixed positioning', () => {
+	const rootLayout = readFileSync(resolve(ROOT_DIR, 'src/routes/+layout.svelte'), 'utf8');
+	assert.equal(rootLayout.includes('overflow-x-clip'), false);
+	assert.equal(/id="main-content"[^>]*@container/.test(rootLayout), false);
+
+	const fullBleedShell = readFileSync(
+		resolve(ROOT_DIR, 'src/lib/components/layout/FullBleedShell.svelte'),
+		'utf8'
+	);
+	assert.match(fullBleedShell, /-m-4\s+flex\s+min-w-0\s+flex-col/);
+	assert.equal(/overflow-(?:hidden|clip|x-clip)/.test(fullBleedShell), false);
+	assert.equal(fullBleedShell.includes('@container'), false);
+
+	const legalClauseRow = readFileSync(
+		resolve(ROOT_DIR, 'src/lib/components/legal/LegalClauseRow.svelte'),
+		'utf8'
+	);
+	assert.match(
+		legalClauseRow,
+		/@\[50rem\]:grid-cols-\[4\.5rem_minmax\(0,18rem\)_minmax\(0,1fr\)\]/
+	);
+
+	for (const legalRoute of [
+		'src/routes/privacy/+page.svelte',
+		'src/routes/terms/+page.svelte',
+		'src/routes/data-deletion/+page.svelte'
+	]) {
+		const src = readFileSync(resolve(ROOT_DIR, legalRoute), 'utf8');
+		assert.match(
+			src,
+			/import LegalClauseRow from '#lib\/components\/legal\/LegalClauseRow\.svelte'/
+		);
+		assert.equal(src.includes('lg:grid-cols-[4.5rem_minmax(0,18rem)_1fr]'), false);
+	}
+
+	const learnLayout = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+layout.svelte'), 'utf8');
+	assert.match(learnLayout, /<FullBleedShell/);
+	assert.equal(learnLayout.includes('@container'), false);
+});
+
+test('all 14 audited routes pass 320x256 CSS pixel reflow with scrollWidth === clientWidth and zero clipped elements', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 320, height: 256 } });
+		const page = await context.newPage();
+		/** @type {Error | null} */
+		let latestPageError = null;
+		page.on('pageerror', (err) => {
+			latestPageError = err;
+			console.error('Page error during 320x256 audit:', err);
+		});
+
+		for (const routeKey of ALL_FOURTEEN_ROUTES) {
+			latestPageError = null;
+			const url = `${sharedHarness.origin}/__test/route?route=${encodeURIComponent(routeKey)}&fontScale=100%25`;
+			await page.goto(url, { waitUntil: 'networkidle' });
+			if (latestPageError) throw latestPageError;
+			await page.waitForFunction(() => window.__TEST_READY === true, { timeout: 10000 });
+
+			if (routeKey === '/roadid') {
+				await page.evaluate(() => {
+					document.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
+				});
+			}
+
+			const report = await auditPageLayout(page);
+			assert.equal(
+				report.documentScrollWidth,
+				report.viewportWidth,
+				`Expected scrollWidth (${report.documentScrollWidth}) === clientWidth (${report.viewportWidth}) at 320x256 on ${routeKey}; clipped=${JSON.stringify(report.clippedElements)}`
+			);
+			assert.deepEqual(
+				report.clippedElements,
+				[],
+				`Expected zero clipped elements at 320x256 on ${routeKey}`
+			);
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elements, zero 0px grid columns, and targeted reflow checks', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		const page = await context.newPage();
+
+		for (const routeKey of ALL_FOURTEEN_ROUTES) {
+			const url = `${sharedHarness.origin}/__test/route?route=${encodeURIComponent(routeKey)}&fontScale=200%25`;
+			await page.goto(url, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => window.__TEST_READY === true, { timeout: 10000 });
+
+			if (routeKey === '/roadid') {
+				await page.evaluate(() => {
+					document.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
+				});
+			}
+
+			const report = await auditPageLayout(page);
+			assert.ok(
+				report.documentScrollWidth <= report.viewportWidth,
+				`Expected no document horizontal overflow at 1280x800 @ 200% on ${routeKey}: scrollWidth=${report.documentScrollWidth}, clientWidth=${report.viewportWidth}`
+			);
+			assert.deepEqual(
+				report.clippedElements,
+				[],
+				`Expected zero clipped elements at 1280x800 @ 200% on ${routeKey}`
+			);
+			assert.deepEqual(
+				report.zeroPxGridColumns,
+				[],
+				`Expected zero 0px grid columns at 1280x800 @ 200% on ${routeKey}`
+			);
+
+			// Route-specific acceptance assertions
+			if (routeKey === '/') {
+				const homeBounds = await page.evaluate(() => {
+					const missionHeading = document.getElementById('mission-heading');
+					const donateLinks = Array.from(document.querySelectorAll('a[href="/donate"]'));
+					const supportCta = donateLinks.find((a) =>
+						(a.textContent || '').includes('Support the mission')
+					);
+					const fuelCta = donateLinks.find((a) =>
+						(a.textContent || '').includes('Fuel the mission')
+					);
+					return {
+						viewportWidth: document.documentElement.clientWidth,
+						mission: missionHeading?.getBoundingClientRect().toJSON() ?? null,
+						support: supportCta?.getBoundingClientRect().toJSON() ?? null,
+						fuel: fuelCta?.getBoundingClientRect().toJSON() ?? null
+					};
+				});
+				assert.ok(homeBounds.mission, 'Expected #mission-heading on /');
+				assert.ok(homeBounds.support, 'Expected "Support the mission" CTA on /');
+				assert.ok(homeBounds.fuel, 'Expected "Fuel the mission" CTA on /');
+				for (const [label, box] of [
+					['#mission-heading', homeBounds.mission],
+					['Support the mission', homeBounds.support],
+					['Fuel the mission', homeBounds.fuel]
+				]) {
+					assert.ok(
+						box.left >= 0 && box.right <= homeBounds.viewportWidth,
+						`Expected ${label} inside [0, ${homeBounds.viewportWidth}] at 200% text size, got [${box.left}, ${box.right}]`
+					);
+				}
+			}
+
+			if (routeKey === '/privacy' || routeKey === '/terms' || routeKey === '/data-deletion') {
+				const legalCheck = await page.evaluate(() => {
+					const viewportWidth = document.documentElement.clientWidth;
+					const mailLinks = Array.from(
+						document.querySelectorAll('a[href="mailto:hi@3fp.org"]')
+					).map((el) => el.getBoundingClientRect().toJSON());
+					const deletionLinks = Array.from(
+						document.querySelectorAll('a[href="/data-deletion"]')
+					).map((el) => el.getBoundingClientRect().toJSON());
+					const firstClauseHeading = document.querySelector('#main-content section h2');
+					const clauseGrid = firstClauseHeading?.parentElement;
+					const gridCols = clauseGrid
+						? window.getComputedStyle(clauseGrid).gridTemplateColumns
+						: '';
+					return {
+						viewportWidth,
+						mailLinks,
+						deletionLinks,
+						trackCount: (gridCols.match(/\d+(?:\.\d+)?px/g) || []).length
+					};
+				});
+				assert.equal(
+					legalCheck.trackCount,
+					1,
+					`Expected LegalClauseRow to stack to 1 column at 1280x800 @ 200% on ${routeKey}`
+				);
+				assert.ok(legalCheck.mailLinks.length > 0, `Expected hi@3fp.org link on ${routeKey}`);
+				for (const box of [...legalCheck.mailLinks, ...legalCheck.deletionLinks]) {
+					assert.ok(
+						box.left >= 0 && box.right <= legalCheck.viewportWidth,
+						`Expected policy link inside viewport on ${routeKey}, got [${box.left}, ${box.right}]`
+					);
+				}
+			}
+
+			if (routeKey === '/roadid') {
+				const crashCheck = await page.evaluate(() => {
+					const heading = Array.from(document.querySelectorAll('h2')).find((h) =>
+						(h.textContent || '').includes('Crash Response')
+					);
+					const crashRoot = heading?.parentElement?.parentElement;
+					const crashList = crashRoot?.querySelector('ul');
+					const row = crashList?.parentElement;
+					if (!crashList || !row) return null;
+					return {
+						ulWidth: crashList.getBoundingClientRect().width,
+						rowWidth: row.getBoundingClientRect().width
+					};
+				});
+				assert.ok(crashCheck, 'Expected CrashResponse checklist on /roadid');
+				assert.ok(
+					Math.abs(crashCheck.ulWidth - crashCheck.rowWidth) <= 4,
+					`Expected CrashResponse checklist ul (${crashCheck.ulWidth}px) to span full row width (${crashCheck.rowWidth}px) below 42rem`
+				);
+			}
+
+			if (routeKey === '/roadid/3feetpls') {
+				await page.getByRole('tab', { name: /Crash Response/i }).click();
+				const tabReport = await auditPageLayout(page);
+				assert.deepEqual(tabReport.clippedElements, []);
+				assert.deepEqual(tabReport.zeroPxGridColumns, []);
+				const crashTabCheck = await page.evaluate(() => {
+					const heading = Array.from(document.querySelectorAll('h2')).find((h) =>
+						(h.textContent || '').includes('Crash Response')
+					);
+					const crashRoot = heading?.parentElement?.parentElement;
+					const crashList = crashRoot?.querySelector('ul');
+					const row = crashList?.parentElement;
+					if (!crashList || !row) return null;
+					return {
+						ulWidth: crashList.getBoundingClientRect().width,
+						rowWidth: row.getBoundingClientRect().width
+					};
+				});
+				assert.ok(crashTabCheck, 'Expected CrashResponse checklist on /roadid/3feetpls Crash tab');
+				assert.ok(
+					Math.abs(crashTabCheck.ulWidth - crashTabCheck.rowWidth) <= 4,
+					`Expected CrashResponse checklist ul (${crashTabCheck.ulWidth}px) to span full row width (${crashTabCheck.rowWidth}px) on /roadid/3feetpls`
+				);
+			}
+
+			if (routeKey === '/learn') {
+				const stickyCheck = await page.evaluate(() => {
+					const lib = document.getElementById('library');
+					if (!lib) return null;
+					const position = window.getComputedStyle(lib).position;
+					let ancestor = lib.parentElement;
+					let hasContainerAncestor = false;
+					while (ancestor) {
+						if (window.getComputedStyle(ancestor).containerType !== 'normal') {
+							hasContainerAncestor = true;
+							break;
+						}
+						ancestor = ancestor.parentElement;
+					}
+					return { position, hasContainerAncestor };
+				});
+				assert.deepEqual(stickyCheck, { position: 'sticky', hasContainerAncestor: false });
+			}
+
+			if (routeKey === '/learn/ghost-bikes') {
+				const positioningCheck = await page.evaluate(() => {
+					const progress = document.querySelector('.progress-bar-track');
+					const toc = document.querySelector('.toc-panel');
+					if (!progress || !toc) return null;
+					const hasContainer = (/** @type {Element} */ node) => {
+						let cur = node.parentElement;
+						while (cur) {
+							if (window.getComputedStyle(cur).containerType !== 'normal') return true;
+							cur = cur.parentElement;
+						}
+						return false;
+					};
+					return {
+						progressPosition: window.getComputedStyle(progress).position,
+						progressContained: hasContainer(progress),
+						tocPosition: window.getComputedStyle(toc).position,
+						tocContained: hasContainer(toc)
+					};
+				});
+				assert.deepEqual(positioningCheck, {
+					progressPosition: 'fixed',
+					progressContained: false,
+					tocPosition: 'sticky',
+					tocContained: false
+				});
+			}
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layouts', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		const page = await context.newPage();
+
+		// 1. /privacy clauses keep 3-column grid at 100% desktop
+		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Fprivacy&fontScale=100%25`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true);
+		const privacyCols = await page.evaluate(() => {
+			const row = document.querySelector('#main-content section h2')?.parentElement;
+			const cols = row ? window.getComputedStyle(row).gridTemplateColumns : '';
+			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
+		});
+		assert.equal(privacyCols, 3, 'Expected 3-column LegalClauseRow on desktop 100%');
+
+		// 2. /learn cards keep 3-column grid at 100% desktop
+		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Flearn&fontScale=100%25`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true);
+		const learnCols = await page.evaluate(() => {
+			const cardGrid = document.querySelector(
+				'section[aria-labelledby="library-heading"] a'
+			)?.parentElement;
+			const cols = cardGrid ? window.getComputedStyle(cardGrid).gridTemplateColumns : '';
+			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
+		});
+		assert.equal(learnCols, 3, 'Expected 3-column Learn library grid on desktop 100%');
+
+		// 3. /get-involved opportunities keep 2-column grid at 100% desktop
+		await page.goto(`${sharedHarness.origin}/__test/route?route=%2Fget-involved&fontScale=100%25`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true);
+		const oppCols = await page.evaluate(() => {
+			const oppList = document.querySelector(
+				'section[aria-labelledby="opportunities-heading"] article'
+			)?.parentElement;
+			const cols = oppList ? window.getComputedStyle(oppList).gridTemplateColumns : '';
+			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
+		});
+		assert.equal(oppCols, 2, 'Expected 2-column opportunities grid on desktop 100%');
+
+		// 4. / action triptych keeps 3-column grid at 100% desktop
+		await page.goto(`${sharedHarness.origin}/__test/route?route=%2F&fontScale=100%25`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true);
+		const triptychCols = await page.evaluate(() => {
+			const grid = document.querySelector('nav[aria-label="Get involved"] > div');
+			const cols = grid ? window.getComputedStyle(grid).gridTemplateColumns : '';
+			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
+		});
+		assert.equal(triptychCols, 3, 'Expected 3-column Get involved triptych on desktop 100%');
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
