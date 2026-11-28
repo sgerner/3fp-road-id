@@ -25,7 +25,6 @@
 		CTA_ICON_MAP,
 		CONTACT_ICON_MAP
 	} from '#lib/groups/contactLinks';
-	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { fade, slide } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
@@ -42,6 +41,7 @@
 
 	// UI state
 	let showSticky = $state(false);
+	let prefersReducedMotion = $state(false);
 	/** @type {HTMLElement | null} */
 	let heroSentinel = $state(null);
 	let failedImageUrls = $state({});
@@ -76,13 +76,28 @@
 	const logoImage = $derived(rawLogoImage && !failedImageUrls[rawLogoImage] ? rawLogoImage : '');
 
 	// Sticky subheader observer
-	onMount(() => {
-		if (!heroSentinel) return;
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+		prefersReducedMotion = mediaQuery.matches;
+		const updateMotionPreference = (event) => {
+			prefersReducedMotion = event.matches;
+		};
+		mediaQuery.addEventListener?.('change', updateMotionPreference);
+		return () => mediaQuery.removeEventListener?.('change', updateMotionPreference);
+	});
+
+	$effect(() => {
+		const sentinel = heroSentinel;
+		if (!sentinel) {
+			showSticky = false;
+			return;
+		}
 		const obs = new IntersectionObserver((entries) => {
 			const e = entries[0];
-			showSticky = !e.isIntersecting;
+			if (e) showSticky = !e.isIntersecting;
 		});
-		obs.observe(heroSentinel);
+		obs.observe(sentinel);
 		return () => obs.disconnect();
 	});
 
@@ -585,7 +600,7 @@
 </svelte:head>
 
 {#if group}
-	<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+	<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip">
 		<!-- HERO -->
 		<section
 			bind:this={heroSentinel}
@@ -920,31 +935,31 @@
 		<!-- Sticky subheader (appears after hero scrolls out) -->
 		{#if showSticky}
 			<div
-				class="bg-primary-500 text-surface-950 border-surface-950 sticky top-0 z-40 border-b-[3px]"
-				in:slide={{ duration: 180, axis: 'y' }}
+				class="bg-primary-500 text-surface-950 border-surface-950 sticky top-[var(--app-header-height)] z-40 border-b-[3px]"
+				in:slide={{ duration: prefersReducedMotion ? 0 : 180, axis: 'y' }}
 			>
 				<div class="flex items-center justify-between gap-3 px-6 py-3 sm:px-10 lg:px-14">
-					<div class="flex min-w-0 items-center gap-3">
+					<div class="flex min-w-0 flex-1 items-center gap-3">
 						{#if logoImage}
 							<img
 								src={logoImage}
 								alt="{groupName} logo"
-								class="bg-surface-50 h-8 w-8 object-contain p-0.5"
+								class="bg-surface-50 h-8 w-8 shrink-0 object-contain p-0.5"
 								use:watchImageError={() => markImageFailed(logoImage)}
 							/>
 						{/if}
 						<div class="min-w-0">
 							<div class="truncate text-sm font-black uppercase">{groupName}</div>
 							<div class="truncate text-xs font-bold uppercase opacity-75">
-								{#if data.group?.city}{data.group.city},{/if}{data.group?.state_region} · {data
-									.group?.country}
+								{#if data.group?.city}{data.group.city},
+								{/if}{data.group?.state_region} · {data.group?.country}
 							</div>
 						</div>
 					</div>
-					{#if data.is_owner && data.group?.slug}
+					{#if (data.can_edit || data.is_owner) && data.group?.slug}
 						<a
 							href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase hover:no-underline"
+							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center px-4 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline"
 						>
 							Manage Group
 						</a>
@@ -955,13 +970,13 @@
 							rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
 								? undefined
 								: 'noopener noreferrer'}
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 flex items-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase hover:no-underline"
+							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 max-w-[11rem] shrink-0 items-center justify-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase hover:no-underline sm:max-w-none"
 						>
 							{#if primaryCta.key !== 'custom'}
 								{@const IconComp3 = ctaIcons[primaryCta.key] || IconLink}
-								<IconComp3 class="h-3.5 w-3.5" />
+								<IconComp3 class="h-3.5 w-3.5 shrink-0" />
 							{/if}
-							<span>{primaryCta.label}</span>
+							<span class="truncate">{primaryCta.label}</span>
 						</a>
 					{/if}
 				</div>
