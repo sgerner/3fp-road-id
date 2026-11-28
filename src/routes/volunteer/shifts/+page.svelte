@@ -188,7 +188,7 @@
 			</div>
 			<a
 				href="/volunteer"
-				class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center gap-3 self-start px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline lg:self-end"
+				class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center gap-3 self-start px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline lg:self-end"
 			>
 				<span>Find opportunities</span>
 				<ArrowRight class="size-5 transition group-hover:translate-x-1" />
@@ -243,7 +243,7 @@
 				</p>
 				<button
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex w-fit items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-fit min-w-11 items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition"
 					onclick={(event) => {
 						event.stopPropagation();
 						window.dispatchEvent(new Event('open-login'));
@@ -281,7 +281,7 @@
 						<div>
 							<a
 								href="/volunteer"
-								class="group bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+								class="group bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								Browse volunteer opportunities
 								<ArrowRight class="size-4 transition group-hover:translate-x-1" />
@@ -302,7 +302,7 @@
 									<div class="flex min-w-0 flex-1 flex-col gap-2">
 										{#if entry.event.slug}
 											<a
-												class="text-surface-50 hover:text-primary-500 text-2xl leading-tight font-black uppercase italic hover:no-underline sm:text-3xl"
+												class="text-surface-50 hover:text-primary-500 inline-flex min-h-11 items-center py-1 text-2xl leading-tight font-black wrap-anywhere uppercase italic hover:no-underline sm:text-3xl"
 												href={`/volunteer/${entry.event.slug}`}
 											>
 												{entry.event.title}
@@ -387,13 +387,13 @@
 
 												<!-- Right: action buttons -->
 												<div class="flex shrink-0 flex-col items-start gap-2 md:items-end">
-													<div class="flex flex-wrap gap-2">
+													<div class="flex flex-wrap gap-3">
 														{#if record.canUncancel}
 															<form method="POST" action="?/uncancel">
 																<input type="hidden" name="assignment_id" value={record.id} />
 																<button
 																	type="submit"
-																	class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition"
+																	class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
 																>
 																	Re-activate
 																</button>
@@ -404,10 +404,10 @@
 																	<input type="hidden" name="assignment_id" value={record.id} />
 																	<button
 																		type="submit"
-																		class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
+																		class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
 																		disabled={!record.canConfirm}
 																	>
-																		<Check class="size-3.5" />
+																		<Check class="size-4 shrink-0" />
 																		Confirm
 																	</button>
 																</form>
@@ -417,7 +417,7 @@
 																	<input type="hidden" name="assignment_id" value={record.id} />
 																	<button
 																		type="submit"
-																		class="border-tertiary-500 text-tertiary-400 hover:bg-tertiary-500 hover:text-surface-950 border-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
+																		class="border-tertiary-500 text-tertiary-400 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition disabled:opacity-40"
 																		disabled={!record.canCancel}
 																	>
 																		Cancel
@@ -431,10 +431,10 @@
 
 											<!-- Reschedule panel -->
 											{#if !record.assignment.cancelled_at}
-												<div class="border-surface-800 mt-4 border-t pt-3">
+												<div class="border-surface-800 mt-4 border-t pt-1">
 													<button
 														type="button"
-														class="text-surface-300 hover:text-primary-500 flex w-full items-center justify-between gap-2 text-xs font-black tracking-[0.16em] uppercase transition"
+														class="text-surface-300 hover:text-primary-500 flex min-h-11 w-full items-center justify-between gap-2 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition"
 														aria-expanded={isRescheduleOpen(record.id)}
 														onclick={() => toggleReschedule(record.id)}
 													>
@@ -457,7 +457,7 @@
 																class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end"
 															>
 																<input type="hidden" name="assignment_id" value={record.id} />
-																<div class="flex flex-1 flex-col gap-1.5">
+																<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 																	<label
 																		class="text-primary-500 text-xs font-bold tracking-[0.2em] uppercase"
 																		for={`reschedule-${record.id}`}
@@ -466,7 +466,7 @@
 																	</label>
 																	<select
 																		id={`reschedule-${record.id}`}
-																		class="border-surface-50 bg-surface-900 text-surface-50 border-2 px-3 py-2.5 text-sm font-medium"
+																		class="border-surface-50 bg-surface-900 text-surface-50 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2.5 text-base font-medium"
 																		name="new_shift_id"
 																		required
 																	>
@@ -480,7 +480,7 @@
 																</div>
 																<button
 																	type="submit"
-																	class="bg-primary-500 text-surface-950 hover:bg-surface-50 shrink-0 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
+																	class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
 																>
 																	Update shift
 																</button>

@@ -448,7 +448,142 @@
 	}
 
 	const selectedOpportunities = $derived(getSelectedOpportunities());
+	const selectedShiftCount = $derived(
+		opportunities.reduce((total, opportunity) => {
+			const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			return total + getSelectedShiftEntries(opportunity, form).length;
+		}, 0)
+	);
 	let bulkSubmit = $state({ loading: false, success: '', error: '' });
+	/** @type {HTMLElement | null} */
+	let signInSectionEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let signInButtonEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let completeSignupSectionEl = $state(null);
+	/** @type {HTMLHeadingElement | null} */
+	let completeSignupHeadingEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let completeSignupSubmitEl = $state(null);
+	let showStickyVolunteerBar = $state(false);
+
+	function prefersReducedMotionEnabled() {
+		return (
+			typeof window !== 'undefined' &&
+			Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+		);
+	}
+
+	/**
+	 * @param {Element} node
+	 * @param {import('svelte/transition').SlideParams} [params]
+	 */
+	function motionSafeSlide(node, params) {
+		return slide(node, prefersReducedMotionEnabled() ? { ...params, duration: 0 } : params);
+	}
+
+	function scrollToCompleteSignup() {
+		if (typeof document === 'undefined' || typeof window === 'undefined') return;
+		const target = completeSignupHeadingEl ?? document.getElementById('complete-signup-heading');
+		if (!target) return;
+		const reducedMotion = prefersReducedMotionEnabled();
+		const computeTop = () => {
+			const rawHeader = getComputedStyle(document.documentElement).getPropertyValue(
+				'--app-header-height'
+			);
+			const headerPx = Number.parseFloat(rawHeader);
+			const offset = (Number.isFinite(headerPx) ? headerPx : 73) + 36;
+			return Math.max(0, window.scrollY + target.getBoundingClientRect().top - offset);
+		};
+		window.scrollTo({
+			top: computeTop(),
+			behavior: reducedMotion ? 'auto' : 'smooth'
+		});
+		target.focus?.({ preventScroll: true });
+	}
+
+	$effect(() => {
+		if (
+			typeof window === 'undefined' ||
+			draftRestricted ||
+			authRequired ||
+			eventFinished ||
+			bulkSubmit.success
+		) {
+			showStickyVolunteerBar = false;
+			return;
+		}
+
+		const activeSectionEl = user ? completeSignupSectionEl : signInSectionEl;
+		if (!activeSectionEl) {
+			showStickyVolunteerBar = false;
+			return;
+		}
+
+		const headerOffset = () => {
+			const raw = getComputedStyle(document.documentElement).getPropertyValue(
+				'--app-header-height'
+			);
+			const parsed = Number.parseFloat(raw);
+			return Number.isFinite(parsed) ? parsed : 73;
+		};
+
+		const updateStickyBar = () => {
+			if (eventFinished || bulkSubmit.success) {
+				showStickyVolunteerBar = false;
+				return;
+			}
+			const topLimit = headerOffset();
+			const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 667;
+
+			if (!user) {
+				const target = signInButtonEl ?? signInSectionEl;
+				if (!target) {
+					showStickyVolunteerBar = false;
+					return;
+				}
+				const rect = target.getBoundingClientRect();
+				showStickyVolunteerBar = rect.bottom <= topLimit + 4 || rect.top >= viewportHeight - 4;
+				return;
+			}
+
+			if (!completeSignupSectionEl) {
+				showStickyVolunteerBar = false;
+				return;
+			}
+
+			const sectionRect = completeSignupSectionEl.getBoundingClientRect();
+			if (sectionRect.bottom <= topLimit + 48 || sectionRect.top >= viewportHeight) {
+				showStickyVolunteerBar = true;
+				return;
+			}
+
+			const headingRect = completeSignupHeadingEl?.getBoundingClientRect() ?? sectionRect;
+			const submitRect = completeSignupSubmitEl?.getBoundingClientRect() ?? null;
+			const submitInView = Boolean(
+				submitRect && submitRect.top < viewportHeight - 16 && submitRect.bottom > topLimit
+			);
+			const headingReachedReadingZone = headingRect.top <= viewportHeight * 0.55;
+			showStickyVolunteerBar = !headingReachedReadingZone && !submitInView;
+		};
+
+		updateStickyBar();
+		const observer = new IntersectionObserver(updateStickyBar, {
+			rootMargin: '-73px 0px 0px 0px',
+			threshold: [0, 0.1, 0.5, 1]
+		});
+		observer.observe(activeSectionEl);
+		if (user && completeSignupHeadingEl) observer.observe(completeSignupHeadingEl);
+		if (user && completeSignupSubmitEl) observer.observe(completeSignupSubmitEl);
+		if (!user && signInButtonEl) observer.observe(signInButtonEl);
+		window.addEventListener('scroll', updateStickyBar, { passive: true });
+		window.addEventListener('resize', updateStickyBar, { passive: true });
+		return () => {
+			observer.disconnect();
+			window.removeEventListener('scroll', updateStickyBar);
+			window.removeEventListener('resize', updateStickyBar);
+		};
+	});
 
 	const defaultQuestionSubject = event.title
 		? `Question about ${event.title}`
@@ -1488,7 +1623,13 @@
 	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
 </svelte:head>
 
-<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+<div
+	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
+		showStickyVolunteerBar && !eventFinished && !bulkSubmit.success
+			? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-0'
+			: ''
+	}`}
+>
 	{#if draftRestricted}
 		<section class="bg-tertiary-500 text-surface-950 px-6 py-16 sm:px-10 lg:px-14 lg:py-24">
 			<div class="flex max-w-3xl flex-col gap-5">
@@ -1524,7 +1665,7 @@
 				</p>
 				<button
 					type="button"
-					class="bg-surface-950 text-primary-500 self-start px-7 py-4 font-black uppercase"
+					class="bg-surface-950 text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center self-start px-7 py-4 font-black uppercase"
 					onclick={() => window.dispatchEvent(new CustomEvent('open-login'))}>Sign in</button
 				>
 			</div>
@@ -1533,20 +1674,20 @@
 		<!-- BREADCRUMB BAR -->
 		<nav
 			aria-label="Breadcrumb"
-			class="bg-surface-950 text-surface-300 border-surface-800 flex flex-wrap items-center gap-2 border-b px-6 py-3 text-xs font-bold tracking-[0.18em] uppercase sm:px-10 lg:px-14"
+			class="bg-surface-950 text-surface-300 border-surface-800 flex flex-wrap items-center gap-2 border-b px-6 py-1.5 text-xs font-bold tracking-[0.18em] uppercase sm:px-10 lg:px-14"
 		>
 			<a
-				class="text-primary-500 hover:text-surface-50 transition hover:no-underline"
+				class="text-primary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center py-2 transition hover:no-underline"
 				href="/volunteer"
 			>
 				Volunteer
 			</a>
 			<span aria-hidden="true">/</span>
-			<span class="text-surface-50">{seoTitle}</span>
+			<span class="text-surface-50 min-w-0 wrap-anywhere">{seoTitle}</span>
 			{#if hostGroup?.slug}
 				<span aria-hidden="true">·</span>
 				<a
-					class="text-surface-300 hover:text-primary-500 transition hover:no-underline"
+					class="text-surface-300 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center py-2 wrap-anywhere transition hover:no-underline"
 					href={`/volunteer/groups/${hostGroup.slug}`}
 				>
 					{hostGroup.name}
@@ -1567,7 +1708,7 @@
 						<div>We'll return you to the page you requested.</div>
 						<button
 							type="button"
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 mt-3 min-h-11 px-4 text-xs font-black tracking-wide uppercase transition"
+							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 mt-3 inline-flex min-h-11 min-w-11 items-center justify-center px-4 text-xs font-black tracking-wide uppercase transition"
 							onclick={() => window.dispatchEvent(new Event('open-login'))}
 						>
 							Sign in
@@ -1635,20 +1776,20 @@
 						{#if canManage}
 							<a
 								href={`/volunteer/${event.slug}/manage`}
-								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								<span>Manage</span>
 							</a>
 							<a
 								href={`/volunteer/${event.slug}/edit`}
-								class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+								class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								<span>Edit</span>
 							</a>
 						{:else if hostGroup?.slug}
 							<a
 								href={`/groups/${hostGroup.slug}`}
-								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 							>
 								<IconBuilding class="h-4 w-4" />
 								<span>View host profile</span>
@@ -1728,29 +1869,29 @@
 						{#if contactEmail}
 							<a
 								href={`mailto:${contactEmail}`}
-								class="text-surface-950 inline-flex items-center gap-1.5 text-xs font-bold underline underline-offset-4"
+								class="text-surface-950 inline-flex min-h-11 max-w-full min-w-11 items-center gap-2 py-2 text-xs font-bold break-all underline underline-offset-4"
 							>
-								<IconMail class="h-3.5 w-3.5" />
+								<IconMail class="h-4 w-4 shrink-0" />
 								{contactEmail}
 							</a>
 						{/if}
 						{#if contactPhone}
 							<a
 								href={`tel:${contactPhone}`}
-								class="text-surface-950 inline-flex items-center gap-1.5 text-xs font-bold underline underline-offset-4"
+								class="text-surface-950 inline-flex min-h-11 min-w-11 items-center gap-2 py-2 text-xs font-bold underline underline-offset-4"
 							>
-								<IconPhone class="h-3.5 w-3.5" />
+								<IconPhone class="h-4 w-4 shrink-0" />
 								{contactPhone}
 							</a>
 						{/if}
 						{#if hostSocialLinks.length || hostWebsite}
-							<div class="flex flex-wrap gap-3 pt-1">
+							<div class="flex flex-wrap gap-2 pt-1">
 								{#if hostWebsite}
 									<a
 										href={hostWebsite}
 										target="_blank"
 										rel="noopener noreferrer"
-										class="text-surface-950 text-xs font-black tracking-wide uppercase underline underline-offset-4"
+										class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 									>
 										Website
 									</a>
@@ -1760,7 +1901,7 @@
 										href={link.url}
 										target="_blank"
 										rel="noopener noreferrer"
-										class="text-surface-950 text-xs font-black tracking-wide uppercase underline underline-offset-4"
+										class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 									>
 										{humanizeSlug(link.key)}
 									</a>
@@ -1822,7 +1963,9 @@
 						Overview
 					</h2>
 				</div>
-				<div class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed">
+				<div
+					class="prose prose-invert mt-6 max-w-3xl space-y-4 text-base leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+				>
 					{#if showFullOverview || eventDescriptionPlain.length <= TRUNCATE_LIMIT}
 						{@html eventDescriptionHtml}
 					{:else}
@@ -1831,7 +1974,7 @@
 				</div>
 				{#if eventDescriptionPlain.length > TRUNCATE_LIMIT}
 					<button
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:text-surface-950 hover:border-primary-500 mt-6 border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
+						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:text-surface-950 hover:border-primary-500 mt-6 inline-flex min-h-11 min-w-11 items-center justify-center border-2 px-5 py-2.5 text-xs font-black tracking-wide uppercase transition"
 						type="button"
 						aria-expanded={showFullOverview}
 						onclick={() => (showFullOverview = !showFullOverview)}
@@ -1845,6 +1988,7 @@
 		<!-- LOGIN / VOLUNTEER CTA -->
 		{#if !user && !eventFinished}
 			<section
+				bind:this={signInSectionEl}
 				class="bg-secondary-500 text-surface-50 border-surface-950 border-b-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 				aria-labelledby="ready-volunteer-heading"
 			>
@@ -1862,8 +2006,9 @@
 						Sign in to pick shifts and share the details organizers need.
 					</p>
 					<button
+						bind:this={signInButtonEl}
 						type="button"
-						class="bg-primary-500 text-surface-950 self-start px-7 py-4 font-black uppercase"
+						class="bg-primary-500 text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center self-start px-7 py-4 font-black uppercase"
 						onclick={() => window.dispatchEvent(new CustomEvent('open-login'))}>Sign in</button
 					>
 				</div>
@@ -1874,7 +2019,7 @@
 		{#if bulkSubmit.success}
 			<section
 				class="bg-primary-500 text-surface-950 px-6 py-16 sm:px-10 lg:px-14 lg:py-20"
-				transition:slide
+				transition:motionSafeSlide
 			>
 				<div class="flex max-w-2xl flex-col gap-5">
 					<span class="bg-surface-950 text-primary-500 flex h-14 w-14 items-center justify-center">
@@ -1891,7 +2036,7 @@
 					<div>
 						<a
 							href="/volunteer/shifts"
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 						>
 							View my shifts
 						</a>
@@ -1978,9 +2123,12 @@
 						<!-- Instruction banner -->
 						{#if !user}
 							<div
-								class="border-primary-500 text-primary-500 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.18em] uppercase"
+								class="border-primary-500 text-primary-500 border-l-4 pl-4 text-xs font-black tracking-[0.18em] uppercase"
 							>
-								<a class="underline underline-offset-4" href="#ready-volunteer-heading">
+								<a
+									class="inline-flex min-h-11 min-w-11 items-center py-2 underline underline-offset-4"
+									href="#ready-volunteer-heading"
+								>
 									Sign in above to choose shifts and share your details.
 								</a>
 							</div>
@@ -2035,7 +2183,9 @@
 
 									{#if opportunity.descriptionHtml}
 										<div class="lg:pl-20">
-											<div class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed">
+											<div
+												class="prose prose-invert max-w-3xl space-y-3 text-sm leading-relaxed [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+											>
 												{#if expandedOpportunityDescriptions.has(opportunity.id) || opportunity.descriptionPlain.length <= TRUNCATE_LIMIT}
 													{@html opportunity.descriptionHtml}
 												{:else}
@@ -2044,7 +2194,7 @@
 											</div>
 											{#if opportunity.descriptionPlain.length > TRUNCATE_LIMIT}
 												<button
-													class="text-primary-500 hover:text-surface-50 mt-3 text-xs font-black tracking-[0.16em] uppercase transition"
+													class="text-primary-500 hover:text-surface-50 mt-2 inline-flex min-h-11 min-w-11 items-center py-2 text-xs font-black tracking-[0.16em] uppercase transition"
 													type="button"
 													aria-expanded={expandedOpportunityDescriptions.has(opportunity.id)}
 													onclick={() => toggleOpportunityDescription(opportunity.id)}
@@ -2079,7 +2229,7 @@
 													<li class="flex flex-col gap-2">
 														<button
 															type="button"
-															class={`group relative w-full border-[3px] p-4 text-left transition ${
+															class={`group relative min-h-11 w-full border-[3px] p-4 text-left transition ${
 																isSelected
 																	? 'border-primary-500 bg-primary-500 text-surface-950'
 																	: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
@@ -2151,15 +2301,13 @@
 																>{/if}
 														</button>
 														{#if calendarLinks.googleUrl || calendarLinks.icsUrl}
-															<div
-																class="flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold uppercase"
-															>
+															<div class="flex flex-wrap gap-2 text-xs font-bold uppercase">
 																{#if calendarLinks.googleUrl}
 																	<a
 																		href={calendarLinks.googleUrl}
 																		target="_blank"
 																		rel="noopener noreferrer"
-																		class="text-primary-500 hover:text-surface-50 underline underline-offset-4"
+																		class="border-surface-500 text-primary-500 hover:border-primary-500 hover:bg-surface-900 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 																		onclick={(eventObj) => eventObj.stopPropagation()}
 																	>
 																		Add to Google Calendar
@@ -2168,7 +2316,7 @@
 																{#if calendarLinks.icsUrl}
 																	<a
 																		href={calendarLinks.icsUrl}
-																		class="text-primary-500 hover:text-surface-50 underline underline-offset-4"
+																		class="border-surface-500 text-primary-500 hover:border-primary-500 hover:bg-surface-900 hover:text-surface-50 inline-flex min-h-11 min-w-11 items-center border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 																		onclick={(eventObj) => eventObj.stopPropagation()}
 																	>
 																		Download .ics
@@ -2185,7 +2333,7 @@
 									{#if !selectedOpportunities.length && user && !eventFinished}
 										<div
 											class="border-tertiary-500 text-tertiary-400 flex items-center gap-2 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.16em] uppercase lg:ml-20"
-											transition:slide
+											transition:motionSafeSlide
 										>
 											<IconArrowUp class="h-4 w-4 shrink-0" />
 											<p class="m-0">
@@ -2204,8 +2352,9 @@
 		<!-- COMPLETE SIGNUP (authenticated) -->
 		{#if user && !bulkSubmit.success && !eventFinished}
 			<section
+				bind:this={completeSignupSectionEl}
 				class="bg-secondary-500 text-surface-50 border-surface-950 border-t-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
-				transition:slide
+				transition:motionSafeSlide
 				aria-labelledby="complete-signup-heading"
 			>
 				<div class="flex flex-col gap-8">
@@ -2216,7 +2365,9 @@
 							</p>
 							<h2
 								id="complete-signup-heading"
-								class="text-surface-50! m-0 mt-1 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+								bind:this={completeSignupHeadingEl}
+								tabindex="-1"
+								class="text-surface-50! m-0 mt-1 scroll-mt-24 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic focus:outline-none sm:text-5xl"
 							>
 								Complete your volunteer signup
 							</h2>
@@ -2229,7 +2380,7 @@
 					{#if selectedOpportunities.length}
 						<div
 							class="border-surface-950 flex flex-col gap-6 border-t-[3px] pt-6"
-							transition:slide
+							transition:motionSafeSlide
 						>
 							<h3 class="text-primary-500! m-0 text-sm font-black tracking-[0.22em] uppercase">
 								Selected shifts
@@ -2238,7 +2389,7 @@
 								{@const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id]}
 								{@const selectedShifts = getSelectedShiftEntries(opportunity, form)}
 								{@const opportunityQuestions = getQuestionsForOpportunity(opportunity.id)}
-								<article class="flex flex-col gap-4" transition:slide>
+								<article class="flex flex-col gap-4" transition:motionSafeSlide>
 									<VolunteerSelectedShifts
 										{selectedShifts}
 										{opportunity}
@@ -2293,7 +2444,7 @@
 							phoneError={volunteerPhoneError}
 						/>
 						{#if selectedOpportunities.length > 0}
-							<div class="border-surface-950 border-t-2 pt-5" transition:slide>
+							<div class="border-surface-950 border-t-2 pt-5" transition:motionSafeSlide>
 								<SmsInlineSection
 									categories={VOLUNTEER_SIGNUP_SMS_CATEGORIES}
 									preferences={smsPreferences}
@@ -2338,15 +2489,16 @@
 							We'll send confirmations to the contact details above once you submit.
 						</p>
 						<button
+							bind:this={completeSignupSubmitEl}
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex w-full items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-40 {bulkSubmit.loading
-								? 'animate-pulse'
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-full items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-40 {bulkSubmit.loading
+								? 'motion-safe:animate-pulse'
 								: ''}"
 							disabled={bulkSubmit.loading || selectedOpportunities.length === 0}
 							onclick={handleBulkSignupSubmission}
 						>
 							{#if bulkSubmit.loading}
-								<IconLoader class="h-5 w-5 animate-spin" />
+								<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 								Processing…
 							{:else}
 								Sign me up!
@@ -2376,20 +2528,20 @@
 			>
 				<button
 					type="button"
-					class="text-surface-50 hover:text-primary-500 flex w-full items-center justify-between py-2 text-left transition"
+					class="text-surface-50 hover:text-primary-500 flex min-h-11 w-full items-center justify-between py-2 text-left transition"
 					aria-expanded={showQuestion}
 					onclick={() => (showQuestion = !showQuestion)}
 				>
 					<span class="text-2xl font-black uppercase italic sm:text-3xl">Have a question?</span>
 					<IconChevronDown
-						class="text-primary-500 h-6 w-6 transition-transform duration-300 {showQuestion
+						class="text-primary-500 h-6 w-6 motion-safe:transition-transform motion-safe:duration-300 {showQuestion
 							? 'rotate-180'
 							: ''}"
 					/>
 				</button>
 
 				{#if showQuestion}
-					<div class="border-surface-800 mt-4 border-t pt-6" transition:slide>
+					<div class="border-surface-800 mt-4 border-t pt-6" transition:motionSafeSlide>
 						<p class="text-surface-300 m-0 max-w-2xl text-sm">
 							Send the event organizer a message. We'll share your email address so they can reply
 							directly.
@@ -2397,7 +2549,7 @@
 						{#if questionStatus.success}
 							<div
 								class="bg-primary-500 text-surface-950 mt-4 px-5 py-4 text-sm font-black uppercase"
-								transition:slide
+								transition:motionSafeSlide
 							>
 								{questionStatus.success}
 							</div>
@@ -2405,14 +2557,14 @@
 							<form
 								class="mt-6 flex max-w-3xl flex-col gap-5"
 								onsubmit={handleQuestionSubmit}
-								transition:slide
+								transition:motionSafeSlide
 							>
 								<div class="grid gap-4 md:grid-cols-2">
 									<label class="flex flex-col gap-1.5 text-xs font-bold tracking-[0.2em] uppercase">
 										<span class="text-primary-500">Your email</span>
 										<input
 											type="email"
-											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 border-2 px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 											autocomplete="email"
 											required
 											value={questionForm.replyTo}
@@ -2428,7 +2580,7 @@
 										<span class="text-primary-500">Subject</span>
 										<input
 											type="text"
-											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 border-2 px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+											class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 											required
 											minlength="3"
 											value={questionForm.subject}
@@ -2444,7 +2596,7 @@
 								<label class="flex flex-col gap-1.5 text-xs font-bold tracking-[0.2em] uppercase">
 									<span class="text-primary-500">Message</span>
 									<textarea
-										class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 border-2 px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+										class="border-surface-50 bg-surface-900 text-surface-50 focus-visible:outline-primary-500 border-2 px-4 py-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 										required
 										rows="4"
 										bind:value={questionForm.message}></textarea>
@@ -2464,11 +2616,11 @@
 								<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 									<button
 										type="submit"
-										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition"
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition"
 										disabled={questionStatus.loading}
 									>
 										{#if questionStatus.loading}
-											<IconLoader class="h-4 w-4 animate-spin" />
+											<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
 										{/if}
 										<span>Send question</span>
 									</button>
@@ -2495,6 +2647,57 @@
 					need to get in touch.
 				</p>
 			</section>
+		{/if}
+
+		{#if showStickyVolunteerBar && !eventFinished && !bulkSubmit.success}
+			<div
+				role="region"
+				aria-label={user ? 'Selected shift signup actions' : 'Volunteer sign-in actions'}
+				data-testid="sticky-volunteer-signup-bar"
+				class="bg-surface-950 text-surface-50 border-primary-500 fixed inset-x-0 bottom-0 z-30 border-t-[3px] pb-[env(safe-area-inset-bottom)] md:hidden"
+			>
+				<div class="flex items-center justify-between gap-3 px-4 py-2.5">
+					{#if user}
+						<div class="min-w-0 flex-1" aria-live="polite">
+							<p class="text-primary-500 m-0 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+								{selectedShiftCount > 0 ? 'Ready to submit' : 'Pick shifts'}
+							</p>
+							<p class="text-surface-50 m-0 truncate text-xs font-black tracking-wide uppercase">
+								{selectedShiftCount === 1
+									? '1 shift selected'
+									: `${selectedShiftCount} shifts selected`}
+							</p>
+						</div>
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+							onclick={scrollToCompleteSignup}
+						>
+							<span>{selectedShiftCount > 0 ? 'Complete signup' : 'Review signup'}</span>
+							<IconArrowDown class="h-4 w-4 shrink-0" />
+						</button>
+					{:else}
+						<div class="min-w-0 flex-1">
+							<p class="text-primary-500 m-0 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+								Volunteer signup
+							</p>
+							<p class="text-surface-50 m-0 truncate text-xs font-black tracking-wide uppercase">
+								Sign in to claim a role
+							</p>
+						</div>
+						<button
+							type="button"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+							onclick={(eventObj) => {
+								eventObj.stopPropagation();
+								window.dispatchEvent(new CustomEvent('open-login'));
+							}}
+						>
+							Sign in
+						</button>
+					{/if}
+				</div>
+			</div>
 		{/if}
 	{/if}
 </div>
