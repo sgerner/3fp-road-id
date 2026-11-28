@@ -151,6 +151,11 @@
 		}
 	];
 
+	/**
+	 * @param {string | null} [hash]
+	 * @param {string | null} [search]
+	 * @param {string | null} [fallbackClaimedCode]
+	 */
 	function resolveProfileTab(hash = '', search = '', fallbackClaimedCode = null) {
 		const normalizedHash = String(hash || '')
 			.replace(/^#/, '')
