@@ -1080,15 +1080,24 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	:global(.microsite-shell .microsite-scroll-reveal) {
 		opacity: 0;
 		transform: translate3d(0, 1rem, 0);
-		transition:
-			opacity 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms),
-			transform 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms);
+		transition: none;
 		will-change: opacity, transform;
 	}
 
 	:global(.microsite-shell .microsite-scroll-reveal.is-visible) {
 		opacity: 1;
 		transform: none;
+		transition:
+			opacity 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms),
+			transform 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms);
+		will-change: auto;
+	}
+
+	:global(.microsite-shell .microsite-scroll-reveal.is-instant),
+	:global(.microsite-shell .microsite-scroll-reveal:focus-within) {
+		opacity: 1;
+		transform: none;
+		transition: none;
 		will-change: auto;
 	}
 
