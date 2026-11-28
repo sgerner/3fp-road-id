@@ -804,6 +804,10 @@
 							<div class="chapter-interactive">
 								<EncounterLab
 									instanceId={section.id}
+									contextLabel={section.title
+										.replace(/^\d+\.\s*/, '')
+										.split(':')[0]
+										.trim()}
 									initialMode={section.id === 'chapter-5' ? 'door' : 'passing'}
 									onAsk={askReport}
 								/>

@@ -1,5 +1,6 @@
 <script>
 	import { tick } from 'svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -620,11 +621,14 @@
 						>
 							<span class="flex items-center gap-2">
 								<IconListTree class="h-4 w-4" />
-								<span>On this page</span>
+								<span id="learn-mobile-toc-title">On this page</span>
 							</span>
 							<IconChevronDown class="toc-accordion-chevron h-4 w-4" />
 						</summary>
-						<nav class="border-surface-800 flex flex-col border-t-2 p-3">
+						<nav
+							aria-labelledby="learn-mobile-toc-title"
+							class="border-surface-800 flex flex-col border-t-2 p-3"
+						>
 							{#each tocHeadingsMobile as heading}
 								<a
 									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold transition hover:no-underline {heading.depth >
@@ -687,13 +691,13 @@
 
 			<!-- ═══ DESKTOP TOC SIDEBAR (xl+) ════════════════════════════════════ -->
 			{#if tocHeadingsDesktop.length}
-				<aside class="hidden xl:block">
+				<LandmarkAside class="hidden xl:block" ariaLabelledby="learn-toc-heading">
 					<div class="toc-panel">
-						<div class="toc-sidebar-label">
+						<div id="learn-toc-heading" class="toc-sidebar-label">
 							<IconListTree class="h-3.5 w-3.5" />
 							On this page
 						</div>
-						<nav class="toc-sidebar-nav">
+						<nav class="toc-sidebar-nav" aria-label="Table of contents">
 							{#each tocHeadingsDesktop as heading}
 								<a
 									class={`toc-sidebar-link ${heading.depth === 2 ? 'toc-sidebar-link-h2' : ''} ${heading.depth === 3 ? 'toc-sidebar-link-h3' : ''} ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
@@ -704,7 +708,7 @@
 							{/each}
 						</nav>
 					</div>
-				</aside>
+				</LandmarkAside>
 			{/if}
 		</div>
 	</div>
