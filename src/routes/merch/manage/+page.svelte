@@ -1,25 +1,90 @@
 <script>
 	import { enhance } from '$app/forms';
-	import { tick } from 'svelte';
-	import { fade, fly, scale } from 'svelte/transition';
-	import { Tabs } from '@skeletonlabs/skeleton-svelte';
-	import IconSettings from '@lucide/svelte/icons/settings';
-	import IconPackage from '@lucide/svelte/icons/package';
-	import IconTruck from '@lucide/svelte/icons/truck';
-	import IconReceiptText from '@lucide/svelte/icons/receipt-text';
-	import IconCircleCheck from '@lucide/svelte/icons/circle-check';
-	import IconCircleAlert from '@lucide/svelte/icons/circle-alert';
-	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import IconStore from '@lucide/svelte/icons/store';
+	import { untrack } from 'svelte';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
-	import IconSearch from '@lucide/svelte/icons/search';
-	import IconPencil from '@lucide/svelte/icons/pencil';
-	import IconX from '@lucide/svelte/icons/x';
-	import IconTag from '@lucide/svelte/icons/tag';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
+	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import IconPackage from '@lucide/svelte/icons/package';
+	import IconPencil from '@lucide/svelte/icons/pencil';
+	import IconPlus from '@lucide/svelte/icons/plus';
+	import IconReceiptText from '@lucide/svelte/icons/receipt-text';
+	import IconSearch from '@lucide/svelte/icons/search';
+	import IconSettings from '@lucide/svelte/icons/settings';
+	import IconShieldAlert from '@lucide/svelte/icons/shield-alert';
+	import IconStore from '@lucide/svelte/icons/store';
+	import IconTag from '@lucide/svelte/icons/tag';
+	import IconTrash2 from '@lucide/svelte/icons/trash';
+	import IconTruck from '@lucide/svelte/icons/truck';
+	import IconX from '@lucide/svelte/icons/x';
+	import AdminHero from '#lib/components/admin/AdminHero.svelte';
+	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
+
+	/** @param {any} value */
+	function cleanText(value) {
+		return String(value || '').trim();
+	}
+
+	/** @param {any} value */
+	function normalizeKey(value) {
+		return cleanText(value).toLowerCase();
+	}
+
+	/** @param {any} value */
+	function toTitleCase(value) {
+		return cleanText(value)
+			.replace(/[_-]+/g, ' ')
+			.replace(/\b\w/g, (char) => char.toUpperCase());
+	}
+
+	/** @param {any} source */
+	function buildQueryNavKey(source) {
+		return [
+			cleanText(source?.tab),
+			cleanText(source?.section),
+			cleanText(source?.status),
+			cleanText(source?.printfulStatus)
+		].join('|');
+	}
+
+	/**
+	 * @param {any[]} methods
+	 * @param {string} field
+	 * @param {string} fallback
+	 */
+	function createMethodFieldMap(methods, field, fallback) {
+		/** @type {Record<string, string>} */
+		const map = {};
+		for (const method of methods ?? []) {
+			if (method?.id) {
+				map[method.id] = cleanText(method[field]) || fallback;
+			}
+		}
+		return map;
+	}
+
+	let variantDraftSeq = 1;
+	function createBlankVariantRow() {
+		variantDraftSeq += 1;
+		return {
+			id: `draft-variant-${variantDraftSeq}`,
+			name: '',
+			size: '',
+			color: '',
+			sku: '',
+			price_dollars: ''
+		};
+	}
+
+	let lastAppliedNavKey = $state(untrack(() => buildQueryNavKey(data)));
+	let manageTab = $state(untrack(() => cleanText(data?.tab) || 'orders'));
+	let settingsPrintfulOpen = $state(untrack(() => data?.section === 'printful'));
+	let settingsTaxOpen = $state(untrack(() => data?.section === 'tax'));
+	let settingsFulfillmentOpen = $state(untrack(() => data?.section === 'fulfillment'));
+	let orderStatusFilter = $state(untrack(() => cleanText(data?.status) || 'paid'));
+
 	let printfulActionState = $state('');
 	let productQuery = $state('');
 	let productSourceFilter = $state('all');
@@ -27,16 +92,58 @@
 	let productTypeFilter = $state('all');
 	let productModalId = $state('');
 	let productModalOpen = $state(false);
-	/** @type {any} */
-	let productModalTrigger = null;
-	/** @type {any} */
-	let productModalCloseButton = $state(null);
-	let manageTab = $state('orders');
-	let settingsPrintfulOpen = $state(false);
-	let settingsTaxOpen = $state(false);
-	let settingsFulfillmentOpen = $state(false);
-	let orderStatusFilter = $state('paid');
+	/** @type {HTMLDialogElement | null} */
+	let productDialogEl = $state(null);
 
+	/** @type {any[]} */
+	let newProductVariants = $state([
+		{
+			id: 'draft-variant-1',
+			name: '',
+			size: '',
+			color: '',
+			sku: '',
+			price_dollars: ''
+		}
+	]);
+
+	/** @type {Record<string, string>} */
+	let methodTypeById = $state(
+		untrack(() => createMethodFieldMap(data?.fulfillmentMethods ?? [], 'method_type', 'pickup'))
+	);
+	/** @type {Record<string, string>} */
+	let rateRuleModeById = $state(
+		untrack(() => createMethodFieldMap(data?.fulfillmentMethods ?? [], 'rate_rule_mode', 'flat'))
+	);
+	let createMethodType = $state('pickup');
+	let createRateRuleMode = $state('flat');
+	/** @type {Record<string, boolean>} */
+	let refundOpenByOrderId = $state({});
+
+	$effect(() => {
+		const nextKey = buildQueryNavKey(data);
+		if (nextKey === lastAppliedNavKey) return;
+		lastAppliedNavKey = nextKey;
+		manageTab = cleanText(data?.tab) || 'orders';
+		if (data?.section === 'printful') settingsPrintfulOpen = true;
+		if (data?.section === 'tax') settingsTaxOpen = true;
+		if (data?.section === 'fulfillment') settingsFulfillmentOpen = true;
+		orderStatusFilter = cleanText(data?.status) || 'paid';
+	});
+
+	$effect(() => {
+		for (const method of data.fulfillmentMethods ?? []) {
+			if (!method?.id) continue;
+			if (methodTypeById[method.id] === undefined) {
+				methodTypeById[method.id] = cleanText(method.method_type) || 'pickup';
+			}
+			if (rateRuleModeById[method.id] === undefined) {
+				rateRuleModeById[method.id] = cleanText(method.rate_rule_mode) || 'flat';
+			}
+		}
+	});
+
+	/** @type {Record<string, string>} */
 	const updateMessages = {
 		tax: 'Tax settings saved.',
 		printful: 'Printful store settings saved.',
@@ -48,12 +155,60 @@
 		refund: 'Refund submitted.'
 	};
 
+	/** @type {Record<string, { marker: string, activeField: string }>} */
+	const ORDER_STATUS_STYLES = {
+		all: {
+			marker: 'bg-primary-500',
+			activeField: 'border-primary-500 bg-primary-500 text-surface-950'
+		},
+		paid: {
+			marker: 'bg-success-500',
+			activeField: 'border-success-500 bg-success-500 text-surface-950'
+		},
+		processing: {
+			marker: 'bg-warning-500',
+			activeField: 'border-warning-500 bg-warning-500 text-surface-950'
+		},
+		pending: {
+			marker: 'bg-warning-500',
+			activeField: 'border-warning-500 bg-warning-500 text-surface-950'
+		},
+		fulfilled: {
+			marker: 'bg-success-500',
+			activeField: 'border-success-500 bg-success-500 text-surface-950'
+		},
+		refunded: {
+			marker: 'bg-tertiary-500',
+			activeField: 'border-tertiary-500 bg-tertiary-500 text-surface-950'
+		},
+		canceled: {
+			marker: 'bg-surface-400',
+			activeField: 'border-surface-400 bg-surface-400 text-surface-950'
+		},
+		failed: {
+			marker: 'bg-error-500',
+			activeField: 'border-error-500 bg-error-500 text-surface-950'
+		}
+	};
+
+	/** @param {string} status */
+	function getOrderStatusStyle(status) {
+		return (
+			ORDER_STATUS_STYLES[status] ?? {
+				marker: 'bg-secondary-500',
+				activeField: 'border-secondary-500 bg-secondary-500 text-surface-50'
+			}
+		);
+	}
+
+	/** @param {any} cents */
 	function formatCurrency(cents) {
 		return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
 			Number(cents || 0) / 100
 		);
 	}
 
+	/** @param {any} value */
 	function formatDate(value) {
 		const date = new Date(value);
 		if (Number.isNaN(date.getTime())) return '';
@@ -62,10 +217,12 @@
 		);
 	}
 
+	/** @param {any} bps */
 	function flatRatePercentFromBps(bps) {
 		return Number(bps || 0) / 100;
 	}
 
+	/** @param {any} rule */
 	function metricValueLabel(rule) {
 		if (!rule) return '';
 		if (rule.metric_type === 'subtotal') {
@@ -74,37 +231,165 @@
 		return `${rule.min_value}${rule.max_value === null ? '+' : ` - ${rule.max_value}`} items`;
 	}
 
+	/** @param {any} orderId */
 	function getOrderItems(orderId) {
 		return data?.orderItemsByOrderId?.get?.(orderId) || [];
 	}
 
+	/** @param {any} order */
+	function canMarkOrderFulfilled(order) {
+		if (!order) return false;
+		const status = normalizeKey(order.status);
+		const paymentStatus = normalizeKey(order.payment_status);
+		const fulfillmentStatus = normalizeKey(order.fulfillment_status);
+		return (
+			paymentStatus === 'paid' &&
+			fulfillmentStatus !== 'fulfilled' &&
+			(status === 'paid' || status === 'processing')
+		);
+	}
+
+	/** @param {any} order */
+	function canRefundOrder(order) {
+		if (!order) return false;
+		return (
+			normalizeKey(order.payment_status) === 'paid' &&
+			Boolean(
+				cleanText(order.stripe_payment_intent_id) && cleanText(order.stripe_connected_account_id)
+			)
+		);
+	}
+
+	/** @param {string} orderId */
+	function toggleOrderRefund(orderId) {
+		refundOpenByOrderId = {
+			...refundOpenByOrderId,
+			[orderId]: !refundOpenByOrderId[orderId]
+		};
+	}
+
+	/** @param {any} row */
+	function hasAnyVariantDraftField(row) {
+		return Boolean(
+			cleanText(row?.name) ||
+			cleanText(row?.size) ||
+			cleanText(row?.color) ||
+			cleanText(row?.sku) ||
+			cleanText(row?.price_dollars)
+		);
+	}
+
+	/** @param {any} row */
+	function isVariantRowRequired(row) {
+		return newProductVariants.length > 1 || hasAnyVariantDraftField(row);
+	}
+
+	function addVariantDraftRow() {
+		newProductVariants = [...newProductVariants, createBlankVariantRow()];
+	}
+
+	/** @param {string} rowId */
+	function removeVariantDraftRow(rowId) {
+		newProductVariants = newProductVariants.filter((row) => row.id !== rowId);
+	}
+
+	function enhancePreserveState() {
+		return async (/** @type {any} */ { update }) => {
+			await update({ reset: false, navigate: false });
+		};
+	}
+
+	function enhanceResetOnSuccess() {
+		return async (/** @type {any} */ { update }) => {
+			await update({ navigate: false });
+		};
+	}
+
+	/** @param {string} methodId */
+	function enhanceFulfillmentSave(methodId) {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ reset: false, navigate: false });
+			if (result?.type === 'success') {
+				const refreshed = (data.fulfillmentMethods ?? []).find((item) => item.id === methodId);
+				if (refreshed) {
+					methodTypeById[methodId] = cleanText(refreshed.method_type) || 'pickup';
+					rateRuleModeById[methodId] = cleanText(refreshed.rate_rule_mode) || 'flat';
+				}
+			}
+		};
+	}
+
+	/** @param {string} methodId */
+	function enhanceFulfillmentDelete(methodId) {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ reset: false, navigate: false });
+			if (result?.type === 'success') {
+				const nextTypes = { ...methodTypeById };
+				const nextModes = { ...rateRuleModeById };
+				delete nextTypes[methodId];
+				delete nextModes[methodId];
+				methodTypeById = nextTypes;
+				rateRuleModeById = nextModes;
+			}
+		};
+	}
+
+	function enhanceCreateFulfillment() {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ navigate: false });
+			if (result?.type === 'success') {
+				createMethodType = 'pickup';
+				createRateRuleMode = 'flat';
+			}
+		};
+	}
+
+	function enhanceCreateProduct() {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ navigate: false });
+			if (result?.type === 'success') {
+				newProductVariants = [createBlankVariantRow()];
+			}
+		};
+	}
+
+	/** @param {string} productId */
+	function enhanceDeleteProduct(productId) {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ reset: false, navigate: false });
+			if (result?.type === 'success' && productModalId === productId) {
+				closeProductModal();
+			}
+		};
+	}
+
+	/** @param {string} orderId */
+	function enhanceRefundOrder(orderId) {
+		return async (/** @type {any} */ { result, update }) => {
+			await update({ navigate: false });
+			if (result?.type === 'success') {
+				const next = { ...refundOpenByOrderId };
+				delete next[orderId];
+				refundOpenByOrderId = next;
+			}
+		};
+	}
+
+	/** @param {any} input */
 	function enhancePrintfulSettings({ submitter }) {
 		const formAction = submitter?.getAttribute('formaction') || '';
 		printfulActionState = formAction.includes('syncPrintfulCatalog') ? 'sync' : 'save';
 
-		return async ({ update }) => {
+		return async (/** @type {any} */ { update }) => {
 			try {
-				await update();
+				await update({ reset: false, navigate: false });
 			} finally {
 				printfulActionState = '';
 			}
 		};
 	}
 
-	function cleanText(value) {
-		return String(value || '').trim();
-	}
-
-	function normalizeKey(value) {
-		return cleanText(value).toLowerCase();
-	}
-
-	function toTitleCase(value) {
-		return cleanText(value)
-			.replace(/[_-]+/g, ' ')
-			.replace(/\b\w/g, (char) => char.toUpperCase());
-	}
-
+	/** @param {any} product */
 	function getProductItemType(product) {
 		return (
 			cleanText(product?.metadata?.printful_product?.type) ||
@@ -113,6 +398,7 @@
 		);
 	}
 
+	/** @param {any} product */
 	function productPreviewImage(product) {
 		return (
 			cleanText(product?.featured_image_url) ||
@@ -121,46 +407,36 @@
 		);
 	}
 
-	async function openProductModal(productId, trigger) {
+	/** @param {string} productId */
+	function openProductModal(productId) {
 		productModalId = cleanText(productId);
-		productModalTrigger = trigger;
 		productModalOpen = true;
-		await tick();
-		productModalCloseButton?.focus();
 	}
 
 	function closeProductModal() {
-		const trigger = productModalTrigger;
-		productModalTrigger = null;
 		productModalOpen = false;
 		productModalId = '';
-		void tick().then(() => trigger?.focus());
 	}
 
-	function handleProductModalKeydown(event) {
-		if (event.key === 'Escape') closeProductModal();
-		if (event.key !== 'Tab') return;
-
-		const focusable = Array.from(
-			event.currentTarget.querySelectorAll(
-				'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-			)
-		).filter((element) => element.getClientRects().length > 0);
-		if (!focusable.length) {
-			event.preventDefault();
-			return;
-		}
-
-		const first = focusable[0];
-		const last = focusable[focusable.length - 1];
-		if (event.shiftKey && document.activeElement === first) {
-			event.preventDefault();
-			last.focus();
-		} else if (!event.shiftKey && document.activeElement === last) {
-			event.preventDefault();
-			first.focus();
-		}
+	function handleProductDialogClose() {
+		productModalOpen = false;
+		productModalId = '';
 	}
+
+	const selectedProduct = $derived(
+		(data.products ?? []).find((product) => product.id === productModalId) || null
+	);
+
+	// Keep the native <dialog> synchronized with productModalOpen using showModal()
+	// so Escape, focus trap, inert background, and focus restore work natively.
+	$effect(() => {
+		if (!productDialogEl) return;
+		if (productModalOpen && selectedProduct) {
+			if (!productDialogEl.open) productDialogEl.showModal();
+		} else if (productDialogEl.open) {
+			productDialogEl.close();
+		}
+	});
 
 	const productTypeOptions = $derived(
 		Array.from(new Set((data.products ?? []).map((product) => getProductItemType(product))))
@@ -185,10 +461,6 @@
 		})
 	);
 
-	const selectedProduct = $derived(
-		(data.products ?? []).find((product) => product.id === productModalId) || null
-	);
-
 	const orderStatusOptions = $derived.by(() => {
 		const knownStatuses = [
 			'pending',
@@ -206,11 +478,38 @@
 		return ['all', ...Array.from(seenStatuses)];
 	});
 
+	const orderCountsByStatus = $derived.by(() => {
+		const orders = data.orders ?? [];
+		/** @type {Record<string, number>} */
+		const counts = { all: orders.length };
+		for (const status of orderStatusOptions) {
+			if (status !== 'all') counts[status] = 0;
+		}
+		for (const order of orders) {
+			const key = normalizeKey(order?.status);
+			if (!key) continue;
+			counts[key] = (counts[key] || 0) + 1;
+		}
+		return counts;
+	});
+
 	const filteredOrders = $derived(
 		(data.orders ?? []).filter((order) => {
 			if (orderStatusFilter === 'all') return true;
 			return normalizeKey(order?.status) === orderStatusFilter;
 		})
+	);
+
+	const activePrintfulStatus = $derived(
+		cleanText(form?.printfulStatus) || (!form ? cleanText(data.printfulStatus) : '')
+	);
+	const hasPageNotice = $derived(
+		Boolean(
+			form?.error ||
+			form?.success ||
+			(!form && data.updated && updateMessages[data.updated]) ||
+			activePrintfulStatus
+		)
 	);
 </script>
 
@@ -219,855 +518,1256 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<div class="manage-page mx-auto w-full max-w-7xl space-y-6 pb-12" in:fade={{ duration: 180 }}>
-	<section class="manage-hero relative overflow-hidden p-6 md:p-8">
-		<div class="relative z-10 flex flex-wrap items-start justify-between gap-4">
-			<div>
-				<h1 class="mt-2 text-3xl leading-tight font-black md:text-4xl">Manage Merch Store</h1>
-				<p class="mt-2 max-w-2xl text-sm opacity-80">
-					Create products, configure fulfillment, control tax collection, and process refunds.
-				</p>
+<div
+	class="manage-page bg-surface-950 text-surface-50 -mx-4 -mt-6 -mb-4 flex min-h-[calc(100dvh-var(--app-header-height))] flex-col pb-16"
+>
+	<AdminHero eyebrow="Merch Stand" title="Manage Merch Store">
+		Create products with inline variants, configure fulfillment, control tax collection, and process
+		orders without leaving your active workspace.
+		{#snippet actions()}
+			<div class="flex flex-wrap items-stretch gap-2">
+				<div class="bg-surface-900 border-surface-700 border-2 px-4 py-2 text-left">
+					<div class="text-surface-300 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
+						Products
+					</div>
+					<div class="text-xl leading-tight font-black italic tabular-nums">
+						{data.products?.length ?? 0}
+					</div>
+				</div>
+				<div class="bg-surface-900 border-surface-700 border-2 px-4 py-2 text-left">
+					<div class="text-surface-300 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
+						Fulfillment
+					</div>
+					<div class="text-xl leading-tight font-black italic tabular-nums">
+						{data.fulfillmentMethods?.length ?? 0}
+					</div>
+				</div>
+				<div class="bg-surface-900 border-surface-700 border-2 px-4 py-2 text-left">
+					<div class="text-surface-300 text-[0.65rem] font-bold tracking-[0.2em] uppercase">
+						Orders
+					</div>
+					<div class="text-xl leading-tight font-black italic tabular-nums">
+						{data.orders?.length ?? 0}
+					</div>
+				</div>
+				<a href="/merch" class="btn preset-outlined-surface-500">
+					<IconArrowLeft class="h-4 w-4" /> Storefront
+				</a>
 			</div>
-			<div class="grid min-w-[15rem] gap-2 text-sm sm:grid-cols-3 sm:text-right">
-				<div class="hero-pill px-3 py-2">
-					<div class="opacity-75">Products</div>
-					<div class="text-xl font-bold">{data.products?.length ?? 0}</div>
-				</div>
-				<div class="hero-pill px-3 py-2">
-					<div class="opacity-75">Fulfillment</div>
-					<div class="text-xl font-bold">{data.fulfillmentMethods?.length ?? 0}</div>
-				</div>
-				<div class="hero-pill px-3 py-2">
-					<div class="opacity-75">Orders</div>
-					<div class="text-xl font-bold">{data.orders?.length ?? 0}</div>
-				</div>
-			</div>
-		</div>
-	</section>
+		{/snippet}
+	</AdminHero>
 
-	{#if data.updated && updateMessages[data.updated]}
-		<div
-			class="rounded-xl border border-green-500/35 bg-green-500/10 px-4 py-3 text-sm"
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="flex items-center gap-2">
-				<IconCircleCheck class="h-4 w-4" />
-				{updateMessages[data.updated]}
-			</div>
-		</div>
-	{/if}
-	{#if form?.error}
-		<div
-			class="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-sm"
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="flex items-center gap-2">
-				<IconCircleAlert class="h-4 w-4" />
-				{form.error}
-			</div>
-		</div>
-	{/if}
-	{#if data.printfulStatus === 'connected'}
-		<div
-			class="rounded-xl border border-green-500/35 bg-green-500/10 px-4 py-3 text-sm"
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="flex items-center gap-2">
-				<IconCircleCheck class="h-4 w-4" />
-				Printful connected successfully.
-			</div>
-		</div>
-	{:else if data.printfulStatus === 'disconnected'}
-		<div
-			class="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm"
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="flex items-center gap-2">
-				<IconCircleAlert class="h-4 w-4" />
-				Printful disconnected.
-			</div>
-		</div>
-	{:else if data.printfulStatus === 'error'}
-		<div
-			class="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-sm"
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="flex items-center gap-2">
-				<IconCircleAlert class="h-4 w-4" />
-				Printful connection failed{data.printfulReason ? `: ${data.printfulReason}` : '.'}
-			</div>
+	{#if hasPageNotice}
+		<div class="border-surface-800 flex flex-col gap-3 border-b-2 px-6 py-5 sm:px-10 lg:px-14">
+			{#if form?.error}
+				<AdminNotice tone="error" title="Action Failed">{form.error}</AdminNotice>
+			{/if}
+
+			{#if form?.success && form?.printfulStatus !== 'disconnected'}
+				<AdminNotice
+					tone={form?.coercedToDraft ? 'warning' : 'success'}
+					title={form?.coercedToDraft ? 'Saved as Draft' : 'Saved'}
+				>
+					{form.message || updateMessages[form.updated] || 'Changes saved.'}
+				</AdminNotice>
+			{:else if !form && data.updated && updateMessages[data.updated]}
+				<AdminNotice tone="success" title="Saved">
+					{updateMessages[data.updated]}
+				</AdminNotice>
+			{/if}
+
+			{#if activePrintfulStatus === 'connected'}
+				<AdminNotice tone="success" title="Printful Connected">
+					Printful connected successfully. Choose a store below to sync your catalog.
+				</AdminNotice>
+			{:else if activePrintfulStatus === 'disconnected'}
+				<AdminNotice tone="warning" title="Printful Disconnected">
+					Printful disconnected from this store.
+				</AdminNotice>
+			{:else if activePrintfulStatus === 'error'}
+				<AdminNotice tone="error" title="Printful Connection Failed">
+					Printful connection failed{data.printfulReason ? `: ${data.printfulReason}` : '.'}
+				</AdminNotice>
+			{/if}
 		</div>
 	{/if}
 
-	<Tabs
-		value={manageTab}
-		onValueChange={(details) => (manageTab = details.value)}
-		class="space-y-4"
+	<!-- TAB BAR -->
+	<div
+		class="bg-surface-900 border-surface-800 flex flex-wrap border-b-2 px-6 sm:px-10 lg:px-14"
+		role="group"
+		aria-label="Merch management sections"
 	>
-		<div class="manage-tabs-rail">
-			<Tabs.List class="manage-tabs-list">
-				<Tabs.Trigger class="manage-tab-trigger" value="orders">Orders</Tabs.Trigger>
-				<Tabs.Trigger class="manage-tab-trigger" value="catalog">Catalog</Tabs.Trigger>
-				<Tabs.Trigger class="manage-tab-trigger" value="settings">Settings</Tabs.Trigger>
-				<Tabs.Indicator class="hidden" />
-			</Tabs.List>
-		</div>
+		{#each [{ key: 'orders', label: 'Orders', count: data.orders?.length ?? 0, icon: IconReceiptText }, { key: 'catalog', label: 'Catalog', count: data.products?.length ?? 0, icon: IconPackage }, { key: 'settings', label: 'Settings', count: data.fulfillmentMethods?.length ?? 0, icon: IconSettings }] as tabItem (tabItem.key)}
+			{@const isTabActive = manageTab === tabItem.key}
+			<button
+				type="button"
+				aria-pressed={isTabActive}
+				onclick={() => (manageTab = tabItem.key)}
+				class="-mb-0.5 flex cursor-pointer items-center gap-2.5 border-b-4 px-5 py-4 text-xs font-black tracking-[0.18em] uppercase transition sm:text-sm {isTabActive
+					? 'border-primary-500 text-primary-500'
+					: 'text-surface-300 hover:text-surface-50 border-transparent'}"
+			>
+				<tabItem.icon class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span>{tabItem.label}</span>
+				<span
+					class="px-1.5 py-0.5 text-[0.7rem] font-black italic tabular-nums {isTabActive
+						? 'bg-primary-500 text-surface-950'
+						: 'bg-surface-800 text-surface-300'}"
+				>
+					{tabItem.count}
+				</span>
+			</button>
+		{/each}
+	</div>
 
-		<Tabs.Content value="settings">
-			<div in:fly={{ y: 12, duration: 170 }} out:fade={{ duration: 110 }}>
-				<div class="space-y-4">
-					<div class="settings-accordion rounded-2xl">
-						<button
-							type="button"
-							class="settings-accordion-trigger"
-							aria-expanded={settingsPrintfulOpen}
-							onclick={() => (settingsPrintfulOpen = !settingsPrintfulOpen)}
+	<div class="flex flex-1 flex-col px-6 py-8 sm:px-10 lg:px-14">
+		{#if manageTab === 'settings'}
+			<!-- ================= SETTINGS ================= -->
+			<div class="flex flex-col gap-6">
+				<!-- PRINTFUL ACCORDION -->
+				<section
+					class="bg-surface-900 border-surface-800 border-t-secondary-500 border-2 border-t-4"
+					aria-labelledby="settings-printful-heading"
+				>
+					<button
+						type="button"
+						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
+						aria-expanded={settingsPrintfulOpen}
+						onclick={() => (settingsPrintfulOpen = !settingsPrintfulOpen)}
+					>
+						<span
+							id="settings-printful-heading"
+							class="flex items-center gap-2.5 text-sm font-black tracking-[0.16em] uppercase"
 						>
-							<span class="flex items-center gap-2">
-								<IconStore class="h-4 w-4" />
-								Printful
-							</span>
-							<IconChevronDown
-								class={`h-4 w-4 transition-transform ${settingsPrintfulOpen ? 'rotate-180' : ''}`}
-							/>
-						</button>
-						{#if settingsPrintfulOpen}
-							<div in:fly={{ y: 8, duration: 160 }} out:fade={{ duration: 100 }}>
-								<section class="panel mt-2 rounded-2xl p-5">
-									<div class="mb-3 flex items-center gap-2">
-										<IconStore class="h-4 w-4" />
-										<h2 class="text-lg font-semibold">Printful</h2>
+							<IconStore class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>01 Printful</span>
+						</span>
+						<IconChevronDown
+							class="h-4 w-4 shrink-0 transition-transform {settingsPrintfulOpen
+								? 'rotate-180'
+								: ''}"
+							aria-hidden="true"
+						/>
+					</button>
+
+					{#if settingsPrintfulOpen}
+						<div class="border-surface-800 flex flex-col gap-5 border-t-2 p-5 sm:p-6">
+							<p class="text-surface-300 m-0 max-w-3xl text-sm">
+								Authorize Printful with OAuth, choose the connected Printful store to mirror into
+								3FP, and keep imported products synced from Printful as the source of truth.
+							</p>
+
+							<div
+								class="bg-surface-950 border-surface-800 flex flex-wrap items-start justify-between gap-4 border-2 p-4"
+							>
+								<div class="min-w-[16rem] flex-1 text-sm">
+									<div class="flex items-center gap-2 font-black uppercase">
+										<span
+											class="h-2.5 w-2.5 shrink-0 {data.printfulAccount?.connected_at
+												? 'bg-success-500'
+												: 'bg-surface-400'}"
+											aria-hidden="true"
+										></span>
+										<span>
+											{data.printfulAccount?.connected_at
+												? 'Printful Connected'
+												: 'Printful Not Connected'}
+										</span>
 									</div>
-									<p class="text-sm opacity-75">
-										Authorize Printful with OAuth, choose the connected Printful store to mirror
-										into 3FP, and keep imported products synced from Printful as the source of
-										truth.
-									</p>
-									<hr class="my-4" />
-									<div class="flex flex-wrap items-start justify-between gap-4">
-										<div class="min-w-[16rem] flex-1 text-sm">
-											<div class="font-semibold">
-												{data.printfulAccount?.connected_at
-													? 'Printful connected'
-													: 'Printful not connected'}
-											</div>
-											{#if data.printfulAccount?.connected_at}
-												<div class="mt-0.5 opacity-70">
-													Connected {formatDate(data.printfulAccount.connected_at)}
-												</div>
-											{/if}
-											{#if data.printfulAccount?.last_refreshed_at}
-												<div class="mt-0.5 opacity-70">
-													Last token refresh {formatDate(data.printfulAccount.last_refreshed_at)}
-												</div>
-											{/if}
-											{#if data.printfulAccount?.last_error}
-												<div class="text-error-800 dark:text-error-200 mt-2">
-													{data.printfulAccount.last_error}
-												</div>
-											{/if}
-											{#if data.store?.printful_last_synced_at}
-												<div class="mt-0.5 opacity-70">
-													Last catalog sync {formatDate(data.store.printful_last_synced_at)}
-												</div>
-											{/if}
-											{#if data.store?.printful_last_sync_error}
-												<div class="text-error-800 dark:text-error-200 mt-2">
-													{data.store.printful_last_sync_error}
-												</div>
-											{/if}
+									{#if data.printfulAccount?.connected_at}
+										<div class="text-surface-300 mt-1 text-xs">
+											Connected {formatDate(data.printfulAccount.connected_at)}
 										</div>
-										<div class="flex flex-wrap gap-2">
-											<a
-												class="btn btn-sm preset-filled-primary-500"
-												href="/api/merch/partners/printful/start?recipient=main"
-											>
-												{data.printfulAccount?.connected_at
-													? 'Reconnect Printful'
-													: 'Connect Printful'}
-											</a>
-											{#if data.printfulAccount?.connected_at}
-												<form method="POST" action="?/disconnectPrintful">
-													<button class="btn preset-outlined-error-500 btn-sm" type="submit"
-														>Disconnect</button
-													>
-												</form>
-											{/if}
+									{/if}
+									{#if data.printfulAccount?.last_refreshed_at}
+										<div class="text-surface-300 mt-0.5 text-xs">
+											Last token refresh {formatDate(data.printfulAccount.last_refreshed_at)}
 										</div>
-									</div>
+									{/if}
+									{#if data.printfulAccount?.last_error}
+										<div class="text-error-500 mt-2 text-xs font-bold">
+											{data.printfulAccount.last_error}
+										</div>
+									{/if}
+									{#if data.store?.printful_last_synced_at}
+										<div class="text-surface-300 mt-0.5 text-xs">
+											Last catalog sync {formatDate(data.store.printful_last_synced_at)}
+										</div>
+									{/if}
+									{#if data.store?.printful_last_sync_error}
+										<div class="text-error-500 mt-2 text-xs font-bold">
+											{data.store.printful_last_sync_error}
+										</div>
+									{/if}
+								</div>
+
+								<div class="flex flex-wrap gap-2">
+									<a
+										class="btn btn-sm preset-filled-primary-500"
+										href="/api/merch/partners/printful/start?recipient=main"
+									>
+										{data.printfulAccount?.connected_at ? 'Reconnect Printful' : 'Connect Printful'}
+									</a>
 									{#if data.printfulAccount?.connected_at}
 										<form
 											method="POST"
-											action="?/savePrintfulSettings"
-											use:enhance={enhancePrintfulSettings}
-											class="mt-4 grid gap-3 md:grid-cols-2"
-											in:fade={{ duration: 150 }}
-											out:fade={{ duration: 100 }}
+											action="?/disconnectPrintful"
+											use:enhance={enhancePreserveState}
 										>
-											<div class="md:col-span-2">
-												<label class="label" for="printful_store_id">Connected Printful Store</label
-												>
-												<select
-													id="printful_store_id"
-													name="printful_store_id"
-													class="select w-full"
-													required
-												>
-													<option value="" disabled selected={!data.store?.printful_store_id}
-														>Choose a Printful store</option
-													>
-													{#each data.printfulStores ?? [] as storeChoice (storeChoice.id)}
-														<option
-															value={storeChoice.id}
-															selected={Number(data.store?.printful_store_id || 0) ===
-																Number(storeChoice.id)}
-														>
-															{storeChoice.name}
-														</option>
-													{/each}
-												</select>
-											</div>
-											<div class="flex items-center gap-2 text-sm md:col-span-2">
-												<input
-													id="printful_sync_enabled"
-													type="checkbox"
-													name="printful_sync_enabled"
-													value="1"
-													checked={data.store?.printful_sync_enabled === true}
-												/>
-												<label for="printful_sync_enabled">
-													Keep imported products synced automatically from Printful
-												</label>
-											</div>
-											<div class="flex flex-wrap gap-2 md:col-span-2">
-												<button
-													class="btn preset-filled-primary-500"
-													type="submit"
-													disabled={printfulActionState !== ''}
-												>
-													{#if printfulActionState === 'save'}
-														<IconLoaderCircle class="mr-2 inline h-4 w-4 animate-spin" />
-														Saving...
-													{:else}
-														Save Printful Store
-													{/if}
-												</button>
-												<button
-													class="btn preset-outlined-primary-500"
-													type="submit"
-													formaction="?/syncPrintfulCatalog"
-													disabled={printfulActionState !== ''}
-												>
-													{#if printfulActionState === 'sync'}
-														<IconLoaderCircle class="mr-2 inline h-4 w-4 animate-spin" />
-														Importing / Syncing...
-													{:else}
-														Import / Sync Catalog
-													{/if}
-												</button>
-											</div>
-											{#if printfulActionState === 'sync'}
-												<div
-													class="manage-subcard px-3 py-2 text-sm opacity-80 md:col-span-2"
-													in:fade={{ duration: 120 }}
-													out:fade={{ duration: 90 }}
-												>
-													<div class="flex items-center gap-2">
-														<IconLoaderCircle class="h-4 w-4 animate-spin" />
-														Syncing products from Printful. This can take a moment.
-													</div>
-												</div>
-											{/if}
+											<button class="btn btn-sm preset-outlined-error-500" type="submit">
+												Disconnect
+											</button>
 										</form>
 									{/if}
-								</section>
+								</div>
 							</div>
-						{/if}
-					</div>
 
-					<div class="settings-accordion rounded-2xl">
-						<button
-							type="button"
-							class="settings-accordion-trigger"
-							aria-expanded={settingsTaxOpen}
-							onclick={() => (settingsTaxOpen = !settingsTaxOpen)}
-						>
-							<span class="flex items-center gap-2">
-								<IconSettings class="h-4 w-4" />
-								Sales Tax Settings
-							</span>
-							<IconChevronDown
-								class={`h-4 w-4 transition-transform ${settingsTaxOpen ? 'rotate-180' : ''}`}
-							/>
-						</button>
-						{#if settingsTaxOpen}
-							<div in:fly={{ y: 8, duration: 160 }} out:fade={{ duration: 100 }}>
-								<section class="panel mt-2 rounded-2xl p-5">
-									<div class="mb-3 flex items-center gap-2">
-										<IconSettings class="h-4 w-4" />
-										<h2 class="text-lg font-semibold">Sales Tax Settings</h2>
+							{#if data.printfulAccount?.connected_at}
+								<form
+									method="POST"
+									action="?/savePrintfulSettings"
+									use:enhance={enhancePrintfulSettings}
+									class="grid gap-4 md:grid-cols-2"
+								>
+									<div class="flex flex-col gap-2 md:col-span-2">
+										<label
+											class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											for="printful_store_id"
+										>
+											Connected Printful Store
+										</label>
+										<select
+											id="printful_store_id"
+											name="printful_store_id"
+											class="select w-full"
+											required
+										>
+											<option value="" disabled selected={!data.store?.printful_store_id}>
+												Choose a Printful store
+											</option>
+											{#if data.store?.printful_store_id && !(data.printfulStores ?? []).some((s) => Number(s.id) === Number(data.store.printful_store_id))}
+												<option value={data.store.printful_store_id} selected>
+													Printful Store #{data.store.printful_store_id}
+												</option>
+											{/if}
+											{#each data.printfulStores ?? [] as storeChoice (storeChoice.id)}
+												<option
+													value={storeChoice.id}
+													selected={Number(data.store?.printful_store_id || 0) ===
+														Number(storeChoice.id)}
+												>
+													{storeChoice.name}
+												</option>
+											{/each}
+										</select>
 									</div>
-									<form method="POST" action="?/saveTax" class="space-y-3">
-										<input type="hidden" name="store_id" value={data.store.id} />
-										<div>
-											<label class="label" for="tax_mode">Mode</label>
-											<select id="tax_mode" name="mode" class="select w-full">
-												<option value="none" selected={data.taxSettings?.mode !== 'flat_rate'}
-													>Do Not Collect</option
-												>
-												<option value="flat_rate" selected={data.taxSettings?.mode === 'flat_rate'}
-													>Collect Flat Rate</option
-												>
-											</select>
+
+									<label
+										class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none md:col-span-2"
+									>
+										<input
+											id="printful_sync_enabled"
+											type="checkbox"
+											class="checkbox"
+											name="printful_sync_enabled"
+											value="1"
+											checked={data.store?.printful_sync_enabled === true}
+										/>
+										<span>Keep imported products synced automatically from Printful</span>
+									</label>
+
+									<div class="flex flex-wrap gap-2 md:col-span-2">
+										<button
+											class="btn preset-filled-primary-500"
+											type="submit"
+											disabled={printfulActionState !== ''}
+										>
+											{#if printfulActionState === 'save'}
+												<IconLoaderCircle class="mr-2 inline h-4 w-4 motion-safe:animate-spin" />
+												Saving...
+											{:else}
+												Save Printful Store
+											{/if}
+										</button>
+										<button
+											class="btn preset-outlined-surface-500"
+											type="submit"
+											formaction="?/syncPrintfulCatalog"
+											disabled={printfulActionState !== ''}
+										>
+											{#if printfulActionState === 'sync'}
+												<IconLoaderCircle class="mr-2 inline h-4 w-4 motion-safe:animate-spin" />
+												Importing / Syncing...
+											{:else}
+												Import / Sync Catalog
+											{/if}
+										</button>
+									</div>
+
+									{#if printfulActionState === 'sync'}
+										<div
+											class="bg-surface-950 border-surface-700 border-2 px-4 py-3 text-sm md:col-span-2"
+										>
+											<div class="flex items-center gap-2">
+												<IconLoaderCircle
+													class="text-primary-500 h-4 w-4 motion-safe:animate-spin"
+												/>
+												<span>Syncing products from Printful. This can take a moment.</span>
+											</div>
 										</div>
-										<div>
-											<label class="label" for="flat_rate_percent">Flat Rate Percent</label>
-											<input
-												id="flat_rate_percent"
-												name="flat_rate_percent"
-												type="number"
-												step="0.01"
-												min="0"
-												max="25"
-												class="input w-full"
-												value={flatRatePercentFromBps(data.taxSettings?.flat_rate_bps)}
-											/>
-										</div>
-										<div>
-											<label class="label" for="tax_notes">Notes</label>
-											<textarea id="tax_notes" name="notes" class="textarea w-full" rows="3"
-												>{data.taxSettings?.notes || ''}</textarea
+									{/if}
+								</form>
+							{/if}
+						</div>
+					{/if}
+				</section>
+
+				<!-- SALES TAX ACCORDION -->
+				<section
+					class="bg-surface-900 border-surface-800 border-t-primary-500 border-2 border-t-4"
+					aria-labelledby="settings-tax-heading"
+				>
+					<button
+						type="button"
+						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
+						aria-expanded={settingsTaxOpen}
+						onclick={() => (settingsTaxOpen = !settingsTaxOpen)}
+					>
+						<span
+							id="settings-tax-heading"
+							class="flex items-center gap-2.5 text-sm font-black tracking-[0.16em] uppercase"
+						>
+							<IconSettings class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>02 Sales Tax Settings</span>
+						</span>
+						<IconChevronDown
+							class="h-4 w-4 shrink-0 transition-transform {settingsTaxOpen ? 'rotate-180' : ''}"
+							aria-hidden="true"
+						/>
+					</button>
+
+					{#if settingsTaxOpen}
+						<div class="border-surface-800 border-t-2 p-5 sm:p-6">
+							<form
+								method="POST"
+								action="?/saveTax"
+								use:enhance={enhancePreserveState}
+								class="flex flex-col gap-4"
+							>
+								<input type="hidden" name="store_id" value={data.store.id} />
+								<div class="grid gap-4 md:grid-cols-2">
+									<div class="flex flex-col gap-2">
+										<label
+											class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											for="tax_mode"
+										>
+											Mode
+										</label>
+										<select id="tax_mode" name="mode" class="select w-full">
+											<option value="none" selected={data.taxSettings?.mode !== 'flat_rate'}>
+												Do Not Collect
+											</option>
+											<option value="flat_rate" selected={data.taxSettings?.mode === 'flat_rate'}>
+												Collect Flat Rate
+											</option>
+										</select>
+									</div>
+
+									<div class="flex flex-col gap-2">
+										<label
+											class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											for="flat_rate_percent"
+										>
+											Flat Rate Percent
+										</label>
+										<input
+											id="flat_rate_percent"
+											name="flat_rate_percent"
+											type="number"
+											step="0.01"
+											min="0"
+											max="25"
+											class="input w-full"
+											value={flatRatePercentFromBps(data.taxSettings?.flat_rate_bps)}
+										/>
+									</div>
+
+									<div class="flex flex-col gap-2 md:col-span-2">
+										<label
+											class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+											for="tax_notes"
+										>
+											Notes
+										</label>
+										<textarea id="tax_notes" name="notes" class="textarea w-full" rows="3"
+											>{data.taxSettings?.notes || ''}</textarea
+										>
+									</div>
+								</div>
+
+								<div>
+									<button class="btn preset-filled-primary-500" type="submit">
+										Save Tax Settings
+									</button>
+								</div>
+							</form>
+						</div>
+					{/if}
+				</section>
+
+				<!-- FULFILLMENT METHODS ACCORDION -->
+				<section
+					class="bg-surface-900 border-surface-800 border-t-tertiary-500 border-2 border-t-4"
+					aria-labelledby="settings-fulfillment-heading"
+				>
+					<button
+						type="button"
+						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
+						aria-expanded={settingsFulfillmentOpen}
+						onclick={() => (settingsFulfillmentOpen = !settingsFulfillmentOpen)}
+					>
+						<span
+							id="settings-fulfillment-heading"
+							class="flex items-center gap-2.5 text-sm font-black tracking-[0.16em] uppercase"
+						>
+							<IconTruck class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>03 Fulfillment Methods</span>
+						</span>
+						<IconChevronDown
+							class="h-4 w-4 shrink-0 transition-transform {settingsFulfillmentOpen
+								? 'rotate-180'
+								: ''}"
+							aria-hidden="true"
+						/>
+					</button>
+
+					{#if settingsFulfillmentOpen}
+						<div class="border-surface-800 flex flex-col gap-6 border-t-2 p-5 sm:p-6">
+							<p class="text-surface-300 m-0 max-w-3xl text-sm">
+								For shipping methods, define United States flat rates or vary shipping fees by item
+								count or cart subtotal.
+							</p>
+
+							{#if (data.fulfillmentMethods?.length ?? 0) === 0}
+								<p class="text-surface-300 m-0 text-sm">No fulfillment methods configured yet.</p>
+							{:else}
+								<div class="flex flex-col gap-4">
+									{#each data.fulfillmentMethods as method (method.id)}
+										{@const boundMethodType =
+											methodTypeById[method.id] ?? method.method_type ?? 'pickup'}
+										{@const boundRateMode =
+											rateRuleModeById[method.id] ?? method.rate_rule_mode ?? 'flat'}
+										{@const savedRateMode = cleanText(method.rate_rule_mode) || 'flat'}
+										{@const savedMethodType = cleanText(method.method_type) || 'pickup'}
+										{@const modeNeedsSave =
+											boundMethodType !== savedMethodType || boundRateMode !== savedRateMode}
+										<div class="bg-surface-950 border-surface-800 flex flex-col gap-4 border-2 p-4">
+											<div
+												class="border-surface-800 flex flex-wrap items-center justify-between gap-2 border-b pb-3"
 											>
-										</div>
-										<button class="btn preset-filled-primary-500" type="submit"
-											>Save Tax Settings</button
-										>
-									</form>
-								</section>
-							</div>
-						{/if}
-					</div>
+												<div class="flex items-center gap-2.5">
+													<span
+														class="h-2.5 w-2.5 shrink-0 {method.is_active
+															? 'bg-success-500'
+															: 'bg-surface-400'}"
+														aria-hidden="true"
+													></span>
+													<h3 class="m-0 text-base">{method.name}</h3>
+													<span
+														class="px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase {method.is_active
+															? 'bg-success-500 text-surface-950'
+															: 'bg-surface-800 text-surface-300'}"
+													>
+														{method.is_active ? 'Active' : 'Disabled'}
+													</span>
+												</div>
 
-					<div class="settings-accordion rounded-2xl">
-						<button
-							type="button"
-							class="settings-accordion-trigger"
-							aria-expanded={settingsFulfillmentOpen}
-							onclick={() => (settingsFulfillmentOpen = !settingsFulfillmentOpen)}
-						>
-							<span class="flex items-center gap-2">
-								<IconTruck class="h-4 w-4" />
-								Fulfillment Methods
-							</span>
-							<IconChevronDown
-								class={`h-4 w-4 transition-transform ${settingsFulfillmentOpen ? 'rotate-180' : ''}`}
-							/>
-						</button>
-						{#if settingsFulfillmentOpen}
-							<div in:fly={{ y: 8, duration: 160 }} out:fade={{ duration: 100 }}>
-								<section class="panel mt-2 rounded-2xl p-5">
-									<div class="mb-3 flex items-center gap-2">
-										<IconTruck class="h-4 w-4" />
-										<h2 class="text-lg font-semibold">Fulfillment Methods</h2>
-									</div>
-									<p class="text-sm opacity-75">
-										For shipping methods, define United States flat rates and optionally vary them
-										by item count or cart value.
-									</p>
-
-									{#if (data.fulfillmentMethods?.length ?? 0) === 0}
-										<p
-											class="text-sm opacity-70"
-											in:fade={{ duration: 140 }}
-											out:fade={{ duration: 90 }}
-										>
-											No fulfillment methods configured yet.
-										</p>
-									{:else}
-										<div class="space-y-2">
-											{#each data.fulfillmentMethods as method (method.id)}
-												<div
-													class="manage-subcard p-3"
-													in:fade={{ duration: 150 }}
-													out:fade={{ duration: 90 }}
-												>
+												<!-- Standalone quick actions outside saveFulfillment so is_active never collides -->
+												<div class="flex flex-wrap items-center gap-2">
 													<form
 														method="POST"
-														action="?/saveFulfillment"
-														class="grid gap-3 md:grid-cols-2"
+														action="?/toggleFulfillment"
+														use:enhance={enhancePreserveState}
 													>
 														<input type="hidden" name="method_id" value={method.id} />
-														<div>
-															<label class="label" for={`method-name-${method.id}`}>Name</label>
+														<input
+															type="hidden"
+															name="is_active"
+															value={method.is_active ? '0' : '1'}
+														/>
+														<button class="btn btn-sm preset-outlined-surface-500" type="submit">
+															{method.is_active ? 'Disable' : 'Enable'}
+														</button>
+													</form>
+
+													<form
+														method="POST"
+														action="?/deleteFulfillment"
+														use:enhance={() => enhanceFulfillmentDelete(method.id)}
+													>
+														<input type="hidden" name="method_id" value={method.id} />
+														<button class="btn btn-sm preset-filled-error-500" type="submit">
+															Delete
+														</button>
+													</form>
+												</div>
+											</div>
+
+											<form
+												method="POST"
+												action="?/saveFulfillment"
+												use:enhance={() => enhanceFulfillmentSave(method.id)}
+												class="grid gap-4 md:grid-cols-2"
+											>
+												<input type="hidden" name="method_id" value={method.id} />
+												<div class="flex flex-col gap-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-name-${method.id}`}
+													>
+														Name
+													</label>
+													<input
+														id={`method-name-${method.id}`}
+														name="name"
+														class="input w-full"
+														value={method.name}
+														required
+													/>
+												</div>
+
+												<div class="flex flex-col gap-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-type-${method.id}`}
+													>
+														Type
+													</label>
+													<select
+														id={`method-type-${method.id}`}
+														name="method_type"
+														class="select w-full"
+														bind:value={methodTypeById[method.id]}
+													>
+														<option value="pickup">Pickup</option>
+														<option value="delivery">Delivery</option>
+														<option value="shipping">Shipping</option>
+													</select>
+												</div>
+
+												<div class="flex flex-col gap-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-fee-${method.id}`}
+													>
+														Base Fee (USD)
+													</label>
+													<input
+														id={`method-fee-${method.id}`}
+														name="base_fee_dollars"
+														type="number"
+														min="0"
+														step="0.01"
+														class="input w-full"
+														value={Number(method.base_fee_cents || 0) / 100}
+													/>
+												</div>
+
+												<div class="flex flex-col gap-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-speed-${method.id}`}
+													>
+														Shipping Speed Label
+													</label>
+													<input
+														id={`method-speed-${method.id}`}
+														name="shipping_speed_label"
+														class="input w-full"
+														value={method.shipping_speed_label || ''}
+														placeholder="Standard (3-5 business days)"
+													/>
+												</div>
+
+												<div class="flex flex-col gap-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-rule-mode-${method.id}`}
+													>
+														Shipping Rule Mode
+													</label>
+													<select
+														id={`method-rule-mode-${method.id}`}
+														name="rate_rule_mode"
+														class="select w-full"
+														bind:value={rateRuleModeById[method.id]}
+													>
+														<option value="flat">Flat Rate</option>
+														<option value="quantity">By Item Count</option>
+														<option value="subtotal">By Cart Value</option>
+													</select>
+												</div>
+
+												<div class="grid grid-cols-2 items-end gap-3 pb-1">
+													<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+														<input
+															type="checkbox"
+															class="checkbox"
+															name="requires_address"
+															value="1"
+															checked={method.requires_address === true}
+														/>
+														<span>Requires address</span>
+													</label>
+													<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+														<input
+															type="checkbox"
+															class="checkbox"
+															name="is_active"
+															value="1"
+															checked={method.is_active === true}
+														/>
+														<span>Active</span>
+													</label>
+												</div>
+
+												<div class="flex flex-col gap-2 md:col-span-2">
+													<label
+														class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+														for={`method-desc-${method.id}`}
+													>
+														Description
+													</label>
+													<textarea
+														id={`method-desc-${method.id}`}
+														name="description"
+														class="textarea w-full"
+														rows="2">{method.description || ''}</textarea
+													>
+												</div>
+
+												<div class="md:col-span-2">
+													<button class="btn btn-sm preset-filled-primary-500" type="submit">
+														Save Method
+													</button>
+												</div>
+											</form>
+
+											{#if boundMethodType === 'shipping' && boundRateMode !== 'flat'}
+												<div
+													class="bg-surface-900 border-surface-800 border-t-secondary-500 flex flex-col gap-3 border-2 border-t-4 p-4"
+												>
+													<div class="flex flex-wrap items-center justify-between gap-2">
+														<h4 class="m-0 text-xs font-black tracking-[0.18em] uppercase">
+															Shipping Rules ({boundRateMode === 'subtotal'
+																? 'By Cart Value'
+																: 'By Item Count'})
+														</h4>
+													</div>
+
+													{#if (method.shipping_rules?.length ?? 0) > 0}
+														<div class="flex flex-col gap-2">
+															{#each method.shipping_rules as rule (rule.id)}
+																<div
+																	class="bg-surface-950 border-surface-800 flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-sm"
+																>
+																	<div>
+																		<div class="font-bold">{metricValueLabel(rule)}</div>
+																		<div class="text-surface-300 text-xs">
+																			{rule.metric_type === 'subtotal' ? 'Cart value' : 'Quantity'} ·
+																			{formatCurrency(rule.rate_cents)}
+																		</div>
+																	</div>
+																	<form
+																		method="POST"
+																		action="?/deleteShippingRule"
+																		use:enhance={enhancePreserveState}
+																	>
+																		<input type="hidden" name="rule_id" value={rule.id} />
+																		<button
+																			class="btn btn-sm preset-filled-error-500"
+																			type="submit"
+																		>
+																			Delete
+																		</button>
+																	</form>
+																</div>
+															{/each}
+														</div>
+													{:else}
+														<p class="text-surface-300 m-0 text-xs">
+															No shipping rules yet. Base fee will be used until a rule matches.
+														</p>
+													{/if}
+
+													{#if modeNeedsSave}
+														<p class="text-primary-500 m-0 text-xs font-bold">
+															Click Save Method above to persist the new rule mode before adding
+															shipping rules.
+														</p>
+													{/if}
+
+													<form
+														method="POST"
+														action="?/saveShippingRule"
+														use:enhance={enhanceResetOnSuccess}
+														class="grid gap-3 md:grid-cols-4"
+													>
+														<input type="hidden" name="fulfillment_method_id" value={method.id} />
+														<input type="hidden" name="metric_type" value={boundRateMode} />
+														<div class="flex flex-col gap-1.5">
+															<label
+																class="text-surface-300 text-xs font-bold tracking-[0.16em] uppercase"
+																for={`rule-min-${method.id}`}
+															>
+																{boundRateMode === 'subtotal'
+																	? 'Min Order Value (USD)'
+																	: 'Min Items'}
+															</label>
 															<input
-																id={`method-name-${method.id}`}
-																name="name"
+																id={`rule-min-${method.id}`}
+																name="min_value"
 																class="input w-full"
-																value={method.name}
+																type="number"
+																min="0"
+																step={boundRateMode === 'subtotal' ? '0.01' : '1'}
 																required
 															/>
 														</div>
-														<div>
-															<label class="label" for={`method-type-${method.id}`}>Type</label>
-															<select
-																id={`method-type-${method.id}`}
-																name="method_type"
-																class="select w-full"
+
+														<div class="flex flex-col gap-1.5">
+															<label
+																class="text-surface-300 text-xs font-bold tracking-[0.16em] uppercase"
+																for={`rule-max-${method.id}`}
 															>
-																<option value="pickup" selected={method.method_type === 'pickup'}
-																	>Pickup</option
-																>
-																<option
-																	value="delivery"
-																	selected={method.method_type === 'delivery'}>Delivery</option
-																>
-																<option
-																	value="shipping"
-																	selected={method.method_type === 'shipping'}>Shipping</option
-																>
-															</select>
-														</div>
-														<div>
-															<label class="label" for={`method-fee-${method.id}`}
-																>Base Fee (USD)</label
-															>
+																{boundRateMode === 'subtotal'
+																	? 'Max Order Value (USD)'
+																	: 'Max Items'}
+															</label>
 															<input
-																id={`method-fee-${method.id}`}
-																name="base_fee_dollars"
+																id={`rule-max-${method.id}`}
+																name="max_value"
+																class="input w-full"
+																type="number"
+																min="0"
+																step={boundRateMode === 'subtotal' ? '0.01' : '1'}
+																placeholder="Blank = no max"
+															/>
+														</div>
+
+														<div class="flex flex-col gap-1.5">
+															<label
+																class="text-surface-300 text-xs font-bold tracking-[0.16em] uppercase"
+																for={`rule-rate-${method.id}`}
+															>
+																Rate (USD)
+															</label>
+															<input
+																id={`rule-rate-${method.id}`}
+																name="rate_dollars"
+																class="input w-full"
 																type="number"
 																min="0"
 																step="0.01"
-																class="input w-full"
-																value={Number(method.base_fee_cents || 0) / 100}
+																required
 															/>
 														</div>
-														<div>
-															<label class="label" for={`method-speed-${method.id}`}
-																>Shipping Speed Label</label
+
+														<div class="flex flex-col gap-1.5">
+															<label
+																class="text-surface-300 text-xs font-bold tracking-[0.16em] uppercase"
+																for={`rule-order-${method.id}`}
 															>
+																Sort Order
+															</label>
 															<input
-																id={`method-speed-${method.id}`}
-																name="shipping_speed_label"
+																id={`rule-order-${method.id}`}
+																name="sort_order"
 																class="input w-full"
-																value={method.shipping_speed_label || ''}
-																placeholder="Standard (3-5 business days)"
+																type="number"
+																min="0"
+																step="1"
+																value="0"
 															/>
 														</div>
-														<div>
-															<label class="label" for={`method-rule-mode-${method.id}`}
-																>Shipping Rule Mode</label
-															>
-															<select
-																id={`method-rule-mode-${method.id}`}
-																name="rate_rule_mode"
-																class="select w-full"
-															>
-																<option value="flat" selected={method.rate_rule_mode === 'flat'}
-																	>Flat Rate</option
-																>
-																<option
-																	value="quantity"
-																	selected={method.rate_rule_mode === 'quantity'}
-																	>By Item Count</option
-																>
-																<option
-																	value="subtotal"
-																	selected={method.rate_rule_mode === 'subtotal'}
-																	>By Cart Value</option
-																>
-															</select>
-														</div>
-														<div class="grid grid-cols-2 gap-2">
-															<label class="flex items-center gap-2 text-sm">
-																<input
-																	type="checkbox"
-																	name="requires_address"
-																	value="1"
-																	checked={method.requires_address === true}
-																/>
-																Requires address
-															</label>
-															<label class="flex items-center gap-2 text-sm">
-																<input
-																	type="checkbox"
-																	name="is_active"
-																	value="1"
-																	checked={method.is_active === true}
-																/>
-																Active
-															</label>
-														</div>
-														<div class="md:col-span-2">
-															<label class="label" for={`method-desc-${method.id}`}
-																>Description</label
-															>
-															<textarea
-																id={`method-desc-${method.id}`}
-																name="description"
-																class="textarea w-full"
-																rows="2">{method.description || ''}</textarea
-															>
-														</div>
-														<div class="flex flex-wrap gap-2 md:col-span-2">
-															<button class="btn btn-sm preset-outlined-primary-500" type="submit"
-																>Save Method</button
-															>
+
+														<div class="md:col-span-4">
 															<button
-																class="btn btn-sm preset-outlined-primary-500"
+																class="btn btn-sm preset-filled-primary-500"
 																type="submit"
-																formaction="?/toggleFulfillment"
-																name="is_active"
-																value={method.is_active ? '0' : '1'}
+																disabled={modeNeedsSave}
 															>
-																{method.is_active ? 'Disable' : 'Enable'}
-															</button>
-															<button
-																class="btn btn-sm preset-filled-error-500"
-																type="submit"
-																formaction="?/deleteFulfillment"
-															>
-																Delete
+																Add Shipping Rule
 															</button>
 														</div>
 													</form>
-
-													{#if method.method_type === 'shipping'}
-														<div
-															class="manage-subcard mt-4 p-3"
-															in:fade={{ duration: 140 }}
-															out:fade={{ duration: 90 }}
-														>
-															<div class="text-sm font-semibold">Shipping Rules</div>
-															{#if (method.shipping_rules?.length ?? 0) > 0}
-																<div class="mt-2 space-y-2">
-																	{#each method.shipping_rules as rule (rule.id)}
-																		<div
-																			class="manage-subcard flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
-																		>
-																			<div>
-																				<div class="font-semibold">{metricValueLabel(rule)}</div>
-																				<div class="text-xs opacity-65">
-																					{rule.metric_type === 'subtotal'
-																						? 'Cart value'
-																						: 'Quantity'} · {formatCurrency(rule.rate_cents)}
-																				</div>
-																			</div>
-																			<form method="POST" action="?/deleteShippingRule">
-																				<input type="hidden" name="rule_id" value={rule.id} />
-																				<button
-																					class="btn btn-sm preset-filled-error-500"
-																					type="submit">Delete</button
-																				>
-																			</form>
-																		</div>
-																	{/each}
-																</div>
-															{:else}
-																<p class="mt-2 text-xs opacity-70">
-																	No shipping rules yet. Base fee will be used.
-																</p>
-															{/if}
-															<form
-																method="POST"
-																action="?/saveShippingRule"
-																class="mt-3 grid gap-2 md:grid-cols-4"
-															>
-																<input
-																	type="hidden"
-																	name="fulfillment_method_id"
-																	value={method.id}
-																/>
-																<input
-																	type="hidden"
-																	name="metric_type"
-																	value={method.rate_rule_mode || 'quantity'}
-																/>
-																<div>
-																	<label class="label" for={`rule-min-${method.id}`}>
-																		{method.rate_rule_mode === 'subtotal'
-																			? 'Min Order Value (USD)'
-																			: 'Min Items'}
-																	</label>
-																	<input
-																		id={`rule-min-${method.id}`}
-																		name="min_value"
-																		class="input w-full"
-																		type="number"
-																		min="0"
-																		step={method.rate_rule_mode === 'subtotal' ? '0.01' : '1'}
-																		required
-																	/>
-																</div>
-																<div>
-																	<label class="label" for={`rule-max-${method.id}`}>
-																		{method.rate_rule_mode === 'subtotal'
-																			? 'Max Order Value (USD)'
-																			: 'Max Items'}
-																	</label>
-																	<input
-																		id={`rule-max-${method.id}`}
-																		name="max_value"
-																		class="input w-full"
-																		type="number"
-																		min="0"
-																		step={method.rate_rule_mode === 'subtotal' ? '0.01' : '1'}
-																		placeholder="Leave blank for no max"
-																	/>
-																</div>
-																<div>
-																	<label class="label" for={`rule-rate-${method.id}`}
-																		>Rate (USD)</label
-																	>
-																	<input
-																		id={`rule-rate-${method.id}`}
-																		name="rate_dollars"
-																		class="input w-full"
-																		type="number"
-																		min="0"
-																		step="0.01"
-																		required
-																	/>
-																</div>
-																<div>
-																	<label class="label" for={`rule-order-${method.id}`}
-																		>Sort Order</label
-																	>
-																	<input
-																		id={`rule-order-${method.id}`}
-																		name="sort_order"
-																		class="input w-full"
-																		type="number"
-																		min="0"
-																		step="1"
-																		value="0"
-																	/>
-																</div>
-																<div class="md:col-span-4">
-																	<button class="btn btn-sm preset-filled-primary-500" type="submit"
-																		>Add Shipping Rule</button
-																	>
-																</div>
-															</form>
-														</div>
-													{/if}
 												</div>
-											{/each}
+											{/if}
 										</div>
-									{/if}
-
-									<form
-										method="POST"
-										action="?/createFulfillment"
-										class="manage-subcard mt-4 grid gap-3 p-3 md:grid-cols-2"
-									>
-										<input type="hidden" name="store_id" value={data.store.id} />
-										<div>
-											<label class="label" for="fulfillment_name">Name</label>
-											<input id="fulfillment_name" name="name" class="input w-full" required />
-										</div>
-										<div>
-											<label class="label" for="fulfillment_type">Type</label>
-											<select id="fulfillment_type" name="method_type" class="select w-full">
-												<option value="pickup">Pickup</option>
-												<option value="delivery">Delivery</option>
-												<option value="shipping">Shipping</option>
-											</select>
-										</div>
-										<div>
-											<label class="label" for="fulfillment_fee">Base Fee (USD)</label>
-											<input
-												id="fulfillment_fee"
-												name="base_fee_dollars"
-												type="number"
-												min="0"
-												step="0.01"
-												class="input w-full"
-												value="0"
-											/>
-										</div>
-										<div class="flex items-end">
-											<label class="flex items-center gap-2 text-sm">
-												<input type="checkbox" name="requires_address" value="1" />
-												Requires shipping address
-											</label>
-										</div>
-										<div>
-											<label class="label" for="fulfillment_speed">Shipping Speed Label</label>
-											<input
-												id="fulfillment_speed"
-												name="shipping_speed_label"
-												class="input w-full"
-												placeholder="Standard (3-5 business days)"
-											/>
-										</div>
-										<div>
-											<label class="label" for="fulfillment_rule_mode">Shipping Rule Mode</label>
-											<select
-												id="fulfillment_rule_mode"
-												name="rate_rule_mode"
-												class="select w-full"
-											>
-												<option value="flat">Flat Rate</option>
-												<option value="quantity">By Item Count</option>
-												<option value="subtotal">By Cart Value</option>
-											</select>
-										</div>
-										<div class="md:col-span-2">
-											<label class="label" for="fulfillment_desc">Description</label>
-											<textarea
-												id="fulfillment_desc"
-												name="description"
-												class="textarea w-full"
-												rows="2"></textarea>
-										</div>
-										<div class="md:col-span-2">
-											<button class="btn preset-filled-primary-500" type="submit"
-												>Add Fulfillment Method</button
-											>
-										</div>
-									</form>
-								</section>
-							</div>
-						{/if}
-					</div>
-				</div>
-			</div>
-		</Tabs.Content>
-
-		<Tabs.Content value="catalog">
-			{#if manageTab === 'catalog'}
-				<div in:fly={{ y: 12, duration: 170 }} out:fade={{ duration: 110 }}>
-					<section class="panel rounded-2xl p-5">
-						<div class="mb-3 flex items-center gap-2">
-							<IconPackage class="h-4 w-4" />
-							<h2 class="text-lg font-semibold">Products & Variants</h2>
-						</div>
-
-						<form
-							method="POST"
-							action="?/saveProduct"
-							enctype="multipart/form-data"
-							class="manage-subcard p-4"
-						>
-							<input type="hidden" name="store_id" value={data.store.id} />
-							<div class="grid gap-3 md:grid-cols-2">
-								<div>
-									<label class="label" for="new_product_name">New Product Name</label>
-									<input id="new_product_name" name="name" class="input w-full" required />
+									{/each}
 								</div>
-								<div>
-									<label class="label" for="new_product_image">Product Image</label>
+							{/if}
+
+							<!-- CREATE NEW FULFILLMENT METHOD -->
+							<form
+								method="POST"
+								action="?/createFulfillment"
+								use:enhance={enhanceCreateFulfillment}
+								class="bg-surface-950 border-surface-800 border-t-primary-500 grid gap-4 border-2 border-t-4 p-5 md:grid-cols-2"
+							>
+								<input type="hidden" name="store_id" value={data.store.id} />
+								<div class="md:col-span-2">
+									<h3 class="m-0 text-base">Add Fulfillment Method</h3>
+								</div>
+
+								<div class="flex flex-col gap-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_name"
+									>
+										Name
+									</label>
+									<input id="fulfillment_name" name="name" class="input w-full" required />
+								</div>
+
+								<div class="flex flex-col gap-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_type"
+									>
+										Type
+									</label>
+									<select
+										id="fulfillment_type"
+										name="method_type"
+										class="select w-full"
+										bind:value={createMethodType}
+									>
+										<option value="pickup">Pickup</option>
+										<option value="delivery">Delivery</option>
+										<option value="shipping">Shipping</option>
+									</select>
+								</div>
+
+								<div class="flex flex-col gap-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_fee"
+									>
+										Base Fee (USD)
+									</label>
 									<input
-										id="new_product_image"
-										name="image_file"
-										type="file"
-										accept="image/jpeg,image/png,image/webp,image/gif"
+										id="fulfillment_fee"
+										name="base_fee_dollars"
+										type="number"
+										min="0"
+										step="0.01"
 										class="input w-full"
+										value="0"
 									/>
 								</div>
-								<div>
-									<label class="label" for="new_product_partner">Default Partner</label>
-									<select id="new_product_partner" name="default_partner" class="select w-full">
-										<option value="manual">Manual / Internal</option>
-										<option value="printful">Printful</option>
+
+								<div class="flex items-end pb-1">
+									<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+										<input type="checkbox" class="checkbox" name="requires_address" value="1" />
+										<span>Requires shipping address</span>
+									</label>
+								</div>
+
+								<div class="flex flex-col gap-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_speed"
+									>
+										Shipping Speed Label
+									</label>
+									<input
+										id="fulfillment_speed"
+										name="shipping_speed_label"
+										class="input w-full"
+										placeholder="Standard (3-5 business days)"
+									/>
+								</div>
+
+								<div class="flex flex-col gap-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_rule_mode"
+									>
+										Shipping Rule Mode
+									</label>
+									<select
+										id="fulfillment_rule_mode"
+										name="rate_rule_mode"
+										class="select w-full"
+										bind:value={createRateRuleMode}
+									>
+										<option value="flat">Flat Rate</option>
+										<option value="quantity">By Item Count</option>
+										<option value="subtotal">By Cart Value</option>
 									</select>
 								</div>
-								<div>
-									<label class="label" for="new_product_status">Status</label>
-									<select id="new_product_status" name="status" class="select w-full">
-										<option value="active">Active</option>
-										<option value="draft">Draft</option>
-										<option value="archived">Archived</option>
-									</select>
-								</div>
-								<div class="md:col-span-2">
-									<label class="label" for="new_product_desc">Description</label>
+
+								<div class="flex flex-col gap-2 md:col-span-2">
+									<label
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+										for="fulfillment_desc"
+									>
+										Description
+									</label>
 									<textarea
-										id="new_product_desc"
+										id="fulfillment_desc"
 										name="description"
 										class="textarea w-full"
 										rows="2"></textarea>
 								</div>
+
 								<div class="md:col-span-2">
-									<button class="btn preset-filled-primary-500" type="submit">Create Product</button
-									>
+									<button class="btn preset-filled-primary-500" type="submit">
+										Add Fulfillment Method
+									</button>
 								</div>
-							</div>
-						</form>
+							</form>
+						</div>
+					{/if}
+				</section>
+			</div>
+		{:else if manageTab === 'catalog'}
+			<!-- ================= CATALOG ================= -->
+			<div class="flex flex-col gap-8">
+				<!-- CREATE PRODUCT WITH INLINE VARIANTS -->
+				<section
+					class="bg-surface-900 border-surface-800 border-t-primary-500 border-2 border-t-4 p-5 sm:p-6"
+					aria-labelledby="create-product-heading"
+				>
+					<div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+						<div class="flex items-center gap-2.5">
+							<IconPackage class="text-primary-500 h-5 w-5 shrink-0" aria-hidden="true" />
+							<h2 id="create-product-heading" class="m-0 text-2xl">01 Create Product</h2>
+						</div>
+						<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.16em] uppercase">
+							Zero-variant products save as draft automatically
+						</p>
+					</div>
 
-						{#if (data.products?.length ?? 0) === 0}
-							<p
-								class="mt-4 text-sm opacity-75"
-								in:fade={{ duration: 150 }}
-								out:fade={{ duration: 100 }}
-							>
-								No products created yet.
-							</p>
-						{:else}
-							<div class="manage-subcard mt-4 p-3">
-								<div class="grid gap-3 md:grid-cols-4">
-									<label class="md:col-span-2">
-										<span class="label">Search by Name</span>
-										<div class="relative">
-											<IconSearch
-												class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 opacity-60"
-											/>
-											<input
-												class="input w-full pl-9"
-												placeholder="Search products..."
-												bind:value={productQuery}
-											/>
-										</div>
-									</label>
-									<label>
-										<span class="label">Source</span>
-										<select class="select w-full" bind:value={productSourceFilter}>
-											<option value="all">All sources</option>
-											<option value="local">Local</option>
-											<option value="printful">Printful</option>
-										</select>
-									</label>
-									<label>
-										<span class="label">Status</span>
-										<select class="select w-full" bind:value={productStatusFilter}>
-											<option value="all">All statuses</option>
-											<option value="active">Active</option>
-											<option value="draft">Draft</option>
-											<option value="archived">Archived</option>
-										</select>
-									</label>
-									<label class="md:col-span-2">
-										<span class="label">Item Type</span>
-										<select class="select w-full" bind:value={productTypeFilter}>
-											<option value="all">All item types</option>
-											{#each productTypeOptions as option (option)}
-												<option value={option}>{option}</option>
-											{/each}
-										</select>
-									</label>
-									<div class="flex items-end justify-end text-xs opacity-70 md:col-span-2">
-										{filteredProducts.length} of {data.products.length} products
-									</div>
-								</div>
-							</div>
+					<form
+						method="POST"
+						action="?/saveProduct"
+						enctype="multipart/form-data"
+						use:enhance={enhanceCreateProduct}
+						class="flex flex-col gap-6"
+					>
+						<input type="hidden" name="store_id" value={data.store.id} />
 
-							{#if filteredProducts.length === 0}
-								<p
-									class="mt-4 text-sm opacity-75"
-									in:fade={{ duration: 140 }}
-									out:fade={{ duration: 90 }}
+						<div class="grid gap-4 md:grid-cols-2">
+							<div class="flex flex-col gap-2">
+								<label
+									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									for="new_product_name"
 								>
-									No products match the current filters.
+									New Product Name
+								</label>
+								<input id="new_product_name" name="name" class="input w-full" required />
+							</div>
+
+							<div class="flex flex-col gap-2">
+								<label
+									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									for="new_product_image"
+								>
+									Product Image
+								</label>
+								<input
+									id="new_product_image"
+									name="image_file"
+									type="file"
+									accept="image/jpeg,image/png,image/webp,image/gif"
+									class="input w-full"
+								/>
+							</div>
+
+							<div class="flex flex-col gap-2">
+								<label
+									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									for="new_product_partner"
+								>
+									Default Partner
+								</label>
+								<select id="new_product_partner" name="default_partner" class="select w-full">
+									<option value="manual">Manual / Internal</option>
+									<option value="printful">Printful</option>
+								</select>
+							</div>
+
+							<div class="flex flex-col gap-2">
+								<label
+									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									for="new_product_status"
+								>
+									Status
+								</label>
+								<select id="new_product_status" name="status" class="select w-full">
+									<option value="active">Active</option>
+									<option value="draft">Draft</option>
+									<option value="archived">Archived</option>
+								</select>
+							</div>
+
+							<div class="flex flex-col gap-2 md:col-span-2">
+								<label
+									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									for="new_product_desc"
+								>
+									Description
+								</label>
+								<textarea id="new_product_desc" name="description" class="textarea w-full" rows="2"
+								></textarea>
+							</div>
+						</div>
+
+						<!-- INLINE REPEATABLE VARIANT ROWS -->
+						<div class="bg-surface-950 border-surface-800 flex flex-col gap-4 border-2 p-4">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div>
+									<h3 class="m-0 text-sm font-black tracking-[0.16em] uppercase">
+										Inline Variants ({newProductVariants.length})
+									</h3>
+									<p class="text-surface-300 m-0 mt-1 text-xs">
+										Add sizes, colors, SKUs, and prices now to publish in a single submission.
+									</p>
+								</div>
+								<button
+									type="button"
+									class="btn btn-sm preset-outlined-surface-500"
+									onclick={addVariantDraftRow}
+								>
+									<IconPlus class="h-4 w-4" /> Add Variant Row
+								</button>
+							</div>
+
+							{#if newProductVariants.length === 0}
+								<p class="text-surface-300 m-0 text-xs">
+									No variant rows added. This product will be saved as Draft until a priced variant
+									is added.
 								</p>
 							{:else}
-								<div class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-									{#each filteredProducts as product (product.id)}
-										<article
-											class="product-card overflow-hidden rounded-2xl"
-											in:scale={{ duration: 160, start: 0.96 }}
-											out:fade={{ duration: 100 }}
+								<div class="flex flex-col gap-3">
+									{#each newProductVariants as variantRow, rowIndex (variantRow.id)}
+										{@const rowRequired = isVariantRowRequired(variantRow)}
+										<div
+											class="bg-surface-900 border-surface-800 grid items-end gap-3 border p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto]"
 										>
-											<div class="product-card-media">
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`create-variant-name-${variantRow.id}`}
+												>
+													Variant Name {rowIndex + 1}
+												</label>
+												<input
+													id={`create-variant-name-${variantRow.id}`}
+													name="variant_name"
+													class="input w-full"
+													placeholder="e.g. Small / Lemon"
+													bind:value={variantRow.name}
+													required={rowRequired}
+												/>
+											</div>
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`create-variant-size-${variantRow.id}`}
+												>
+													Size
+												</label>
+												<input
+													id={`create-variant-size-${variantRow.id}`}
+													name="variant_size"
+													class="input w-full"
+													placeholder="S, M, L..."
+													bind:value={variantRow.size}
+												/>
+											</div>
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`create-variant-color-${variantRow.id}`}
+												>
+													Color
+												</label>
+												<input
+													id={`create-variant-color-${variantRow.id}`}
+													name="variant_color"
+													class="input w-full"
+													placeholder="Hi-Vis"
+													bind:value={variantRow.color}
+												/>
+											</div>
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`create-variant-sku-${variantRow.id}`}
+												>
+													SKU
+												</label>
+												<input
+													id={`create-variant-sku-${variantRow.id}`}
+													name="variant_sku"
+													class="input w-full"
+													placeholder="3FP-TEE-S"
+													bind:value={variantRow.sku}
+												/>
+											</div>
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`create-variant-price-${variantRow.id}`}
+												>
+													Price (USD)
+												</label>
+												<input
+													id={`create-variant-price-${variantRow.id}`}
+													name="variant_price_dollars"
+													type="number"
+													min="0.5"
+													step="0.01"
+													class="input w-full"
+													placeholder="28.00"
+													bind:value={variantRow.price_dollars}
+													required={rowRequired}
+												/>
+											</div>
+
+											<button
+												type="button"
+												class="btn btn-sm preset-outlined-error-500"
+												aria-label={`Remove variant row ${rowIndex + 1}`}
+												onclick={() => removeVariantDraftRow(variantRow.id)}
+											>
+												<IconTrash2 class="h-3.5 w-3.5" /> Remove
+											</button>
+										</div>
+									{/each}
+								</div>
+							{/if}
+						</div>
+
+						<div>
+							<button class="btn preset-filled-primary-500 px-7 py-4" type="submit">
+								Create Product
+							</button>
+						</div>
+					</form>
+				</section>
+
+				<!-- EXISTING CATALOG LISTING -->
+				<section class="flex flex-col gap-5" aria-labelledby="catalog-products-heading">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<h2 id="catalog-products-heading" class="m-0 text-2xl">
+							02 Catalog ({data.products?.length ?? 0})
+						</h2>
+					</div>
+
+					{#if (data.products?.length ?? 0) === 0}
+						<p class="text-surface-300 m-0 text-sm">No products created yet.</p>
+					{:else}
+						<div class="bg-surface-900 border-surface-800 border-2 p-4">
+							<div class="grid gap-4 md:grid-cols-4">
+								<label class="flex flex-col gap-1.5 md:col-span-2">
+									<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+										Search by Name
+									</span>
+									<div class="relative">
+										<IconSearch
+											class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+										/>
+										<input
+											class="input w-full pl-9"
+											placeholder="Search products..."
+											bind:value={productQuery}
+										/>
+									</div>
+								</label>
+
+								<label class="flex flex-col gap-1.5">
+									<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+										Source
+									</span>
+									<select class="select w-full" bind:value={productSourceFilter}>
+										<option value="all">All sources</option>
+										<option value="local">Local</option>
+										<option value="printful">Printful</option>
+									</select>
+								</label>
+
+								<label class="flex flex-col gap-1.5">
+									<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+										Status
+									</span>
+									<select class="select w-full" bind:value={productStatusFilter}>
+										<option value="all">All statuses</option>
+										<option value="active">Active</option>
+										<option value="draft">Draft</option>
+										<option value="archived">Archived</option>
+									</select>
+								</label>
+
+								<label class="flex flex-col gap-1.5 md:col-span-2">
+									<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+										Item Type
+									</span>
+									<select class="select w-full" bind:value={productTypeFilter}>
+										<option value="all">All item types</option>
+										{#each productTypeOptions as option (option)}
+											<option value={option}>{option}</option>
+										{/each}
+									</select>
+								</label>
+
+								<div
+									class="text-surface-300 flex items-end justify-end text-xs font-bold tracking-[0.14em] uppercase md:col-span-2"
+								>
+									Showing {filteredProducts.length} of {data.products.length} products
+								</div>
+							</div>
+						</div>
+
+						{#if filteredProducts.length === 0}
+							<p class="text-surface-300 m-0 text-sm">No products match the current filters.</p>
+						{:else}
+							<div class="border-surface-800 overflow-hidden border-t-2 border-r-2">
+								<div class="-ml-0.5 grid sm:grid-cols-2 xl:grid-cols-3">
+									{#each filteredProducts as product, index (product.id)}
+										{@const statusKey = cleanText(product.status || 'active').toLowerCase()}
+										<article
+											class="bg-surface-950 border-surface-800 flex flex-col justify-between border-b-2 border-l-2"
+										>
+											<div
+												class="border-surface-800 flex items-center justify-between gap-2 border-b px-4 py-2.5"
+											>
+												<span
+													class="text-tertiary-500 text-lg leading-none font-black italic tabular-nums"
+												>
+													{String(index + 1).padStart(2, '0')}
+												</span>
+												<span
+													class="px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase {statusKey ===
+													'active'
+														? 'bg-success-500 text-surface-950'
+														: statusKey === 'draft'
+															? 'bg-warning-500 text-surface-950'
+															: 'bg-surface-700 text-surface-50'}"
+												>
+													{statusKey}
+												</span>
+											</div>
+
+											<div class="bg-surface-900 border-surface-800 aspect-square border-b">
 												{#if productPreviewImage(product)}
 													<img
 														src={productPreviewImage(product)}
@@ -1075,36 +1775,46 @@
 														class="h-full w-full object-cover"
 													/>
 												{:else}
-													<div class="grid h-full w-full place-items-center opacity-70">
-														<IconPackage class="h-6 w-6" />
+													<div class="text-surface-300 grid h-full w-full place-items-center">
+														<IconPackage class="h-8 w-8" />
 													</div>
 												{/if}
 											</div>
-											<div class="p-3">
-												<h3 class="truncate text-sm font-semibold">{product.name}</h3>
-												<div class="mt-2 flex flex-wrap gap-1 text-[11px]">
-													<span class="chip preset-tonal-surface">
-														{product.source_of_truth === 'printful' ? 'Printful' : 'Local'}
-													</span>
-													<span class="chip preset-tonal-surface"
-														>{getProductItemType(product)}</span
-													>
-													<span class="chip preset-tonal-surface"
-														>{product.variants?.length ?? 0} variants</span
-													>
-													<span class="chip preset-tonal-surface">{product.status || 'active'}</span
-													>
+
+											<div class="flex flex-1 flex-col justify-between gap-4 p-4">
+												<div>
+													<h3 class="m-0 truncate text-base">{product.name}</h3>
+													<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem] font-bold">
+														<span class="bg-surface-800 text-surface-50 px-2 py-0.5 uppercase">
+															{product.source_of_truth === 'printful' ? 'Printful' : 'Local'}
+														</span>
+														<span class="bg-surface-800 text-surface-300 px-2 py-0.5 uppercase">
+															{getProductItemType(product)}
+														</span>
+														<span
+															class="px-2 py-0.5 uppercase {(product.variants?.length ?? 0) > 0
+																? 'bg-primary-500 text-surface-950 font-black'
+																: 'bg-warning-500 text-surface-950 font-black'}"
+														>
+															{product.variants?.length ?? 0} variants
+														</span>
+													</div>
 												</div>
-												<div class="mt-3 flex items-center justify-between gap-2">
+
+												<div class="flex items-center justify-between gap-2">
 													<button
 														type="button"
-														class="btn btn-sm preset-outlined-primary-500"
-														onclick={(event) => openProductModal(product.id, event.currentTarget)}
+														class="btn btn-sm preset-outlined-surface-500"
+														onclick={() => openProductModal(product.id)}
 													>
-														<IconPencil class="mr-1 h-3.5 w-3.5" />
-														Edit
+														<IconPencil class="h-3.5 w-3.5" />
+														Edit {product.name}
 													</button>
-													<form method="POST" action="?/deleteProduct">
+													<form
+														method="POST"
+														action="?/deleteProduct"
+														use:enhance={() => enhanceDeleteProduct(product.id)}
+													>
 														<input type="hidden" name="product_id" value={product.id} />
 														<button class="btn btn-sm preset-filled-error-500" type="submit">
 															Delete
@@ -1115,746 +1825,767 @@
 										</article>
 									{/each}
 								</div>
-							{/if}
+							</div>
 						{/if}
-					</section>
+					{/if}
+				</section>
+			</div>
+		{:else}
+			<!-- ================= ORDERS ================= -->
+			<section class="flex flex-col gap-6" aria-labelledby="recent-orders-heading">
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="flex items-center gap-2.5">
+						<IconReceiptText class="text-primary-500 h-5 w-5 shrink-0" aria-hidden="true" />
+						<h2 id="recent-orders-heading" class="m-0 text-2xl">Recent Orders</h2>
+					</div>
+				</div>
 
-					{#if productModalOpen && selectedProduct}
-						<div
-							class="manage-modal-backdrop"
-							in:fade={{ duration: 140 }}
-							out:fade={{ duration: 110 }}
-						>
-							<div
-								class="manage-modal-panel"
-								role="dialog"
-								aria-modal="true"
-								aria-labelledby={`product-editor-title-${selectedProduct.id}`}
-								tabindex="-1"
-								onkeydown={handleProductModalKeydown}
-								in:scale={{ duration: 170, start: 0.97 }}
-								out:fade={{ duration: 100 }}
+				{#if (data.orders?.length ?? 0) === 0}
+					<p class="text-surface-300 m-0 text-sm">No orders yet.</p>
+				{:else}
+					<!-- SQUARE STATUS FILTER BAND WITH MARKERS & COUNTS -->
+					<div class="flex flex-wrap items-center gap-2" role="group" aria-label="Order status">
+						{#each orderStatusOptions as status (status)}
+							{@const isActive = orderStatusFilter === status}
+							{@const statusStyle = getOrderStatusStyle(status)}
+							{@const statusCount = orderCountsByStatus[status] ?? 0}
+							<button
+								type="button"
+								aria-pressed={isActive}
+								onclick={() => (orderStatusFilter = status)}
+								class="inline-flex cursor-pointer items-center gap-2.5 border-2 px-3.5 py-2 text-xs font-black tracking-[0.16em] uppercase transition {isActive
+									? statusStyle.activeField
+									: 'bg-surface-900 text-surface-50 border-surface-700 hover:border-surface-500 hover:bg-surface-800'}"
 							>
-								<div class="flex items-center justify-between gap-3">
-									<div>
-										<div class="text-xs tracking-[0.2em] uppercase opacity-65">Product Editor</div>
-										<h2
-											id={`product-editor-title-${selectedProduct.id}`}
-											class="text-lg font-semibold"
-										>
-											{selectedProduct.name}
-										</h2>
-									</div>
-									<button
-										type="button"
-										class="btn btn-sm preset-tonal-surface"
-										aria-label="Close product editor"
-										bind:this={productModalCloseButton}
-										onclick={closeProductModal}
-									>
-										<IconX class="h-4 w-4" />
-									</button>
-								</div>
+								<span
+									class="{isActive ? 'bg-surface-950' : statusStyle.marker} h-2.5 w-2.5 shrink-0"
+									aria-hidden="true"
+								></span>
+								<span>{status === 'all' ? 'All' : toTitleCase(status)}</span>
+								<span class="font-black italic tabular-nums">{statusCount}</span>
+							</button>
+						{/each}
+					</div>
 
-								<div class="mt-3 space-y-4">
-									<form
-										method="POST"
-										action="?/saveProduct"
-										enctype="multipart/form-data"
-										class="grid gap-3 md:grid-cols-2"
-									>
-										<input type="hidden" name="store_id" value={data.store.id} />
-										<input type="hidden" name="product_id" value={selectedProduct.id} />
+					{#if filteredOrders.length === 0}
+						<div class="bg-surface-900 border-surface-800 border-2 px-4 py-4 text-sm">
+							No orders with status &quot;{toTitleCase(orderStatusFilter)}&quot;.
+						</div>
+					{:else}
+						<div class="flex flex-col gap-4">
+							{#each filteredOrders as order (order.id)}
+								{@const eligibleToFulfill = canMarkOrderFulfilled(order)}
+								{@const eligibleToRefund = canRefundOrder(order)}
+								{@const isRefundExpanded = Boolean(refundOpenByOrderId[order.id])}
+								<article
+									class="bg-surface-900 border-surface-800 border-t-secondary-500 flex flex-col gap-4 border-2 border-t-4 p-5"
+								>
+									<div class="flex flex-wrap items-start justify-between gap-3">
 										<div>
-											<label class="label" for={`modal-product-name-${selectedProduct.id}`}
-												>Name</label
-											>
-											<input
-												id={`modal-product-name-${selectedProduct.id}`}
-												name="name"
-												class="input w-full"
-												value={selectedProduct.name}
-												required
-											/>
-										</div>
-										<div>
-											<label class="label" for={`modal-product-image-${selectedProduct.id}`}
-												>Replace Image</label
-											>
-											<input
-												id={`modal-product-image-${selectedProduct.id}`}
-												name="image_file"
-												type="file"
-												accept="image/jpeg,image/png,image/webp,image/gif"
-												class="input w-full"
-											/>
-										</div>
-										<div>
-											<label class="label" for={`modal-product-status-${selectedProduct.id}`}
-												>Status</label
-											>
-											<select
-												id={`modal-product-status-${selectedProduct.id}`}
-												name="status"
-												class="select w-full"
-											>
-												<option value="active" selected={selectedProduct.status === 'active'}
-													>Active</option
-												>
-												<option value="draft" selected={selectedProduct.status === 'draft'}
-													>Draft</option
-												>
-												<option value="archived" selected={selectedProduct.status === 'archived'}
-													>Archived</option
-												>
-											</select>
-										</div>
-										<div>
-											<label class="label" for={`modal-product-partner-${selectedProduct.id}`}
-												>Default Partner</label
-											>
-											<select
-												id={`modal-product-partner-${selectedProduct.id}`}
-												name="default_partner"
-												class="select w-full"
-											>
-												<option
-													value="manual"
-													selected={selectedProduct.default_partner !== 'printful'}
-												>
-													Manual / Internal
-												</option>
-												<option
-													value="printful"
-													selected={selectedProduct.default_partner === 'printful'}
-												>
-													Printful
-												</option>
-											</select>
-										</div>
-										<div class="md:col-span-2">
-											<div class="mb-2 flex flex-wrap items-center gap-2 text-xs">
-												<span class="chip preset-tonal-surface">
-													Source: {selectedProduct.source_of_truth === 'printful'
-														? 'Printful'
-														: 'Local'}
+											<h3 class="m-0 text-lg">{order.order_number}</h3>
+											<p class="text-surface-300 m-0 mt-1 text-xs">
+												{formatDate(order.created_at)} · {order.customer_email}
+											</p>
+											<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem] font-black uppercase">
+												<span class="bg-surface-800 text-surface-50 px-2 py-0.5">
+													Status: {order.status}
 												</span>
-												<span class="chip preset-tonal-surface">
-													<IconTag class="mr-1 inline h-3 w-3" />
-													{getProductItemType(selectedProduct)}
+												<span
+													class="px-2 py-0.5 {order.payment_status === 'paid'
+														? 'bg-success-500 text-surface-950'
+														: order.payment_status === 'refunded'
+															? 'bg-tertiary-500 text-surface-950'
+															: 'bg-surface-800 text-surface-300'}"
+												>
+													Payment: {order.payment_status}
 												</span>
-												{#if selectedProduct.external_product_id}
-													<span class="chip preset-tonal-primary">
-														Printful Product {selectedProduct.external_product_id}
-													</span>
-												{/if}
+												<span
+													class="px-2 py-0.5 {order.fulfillment_status === 'fulfilled'
+														? 'bg-primary-500 text-surface-950'
+														: 'bg-surface-800 text-surface-300'}"
+												>
+													Fulfillment: {order.fulfillment_status}
+												</span>
 											</div>
-											<label class="label" for={`modal-product-desc-${selectedProduct.id}`}
-												>Description</label
-											>
-											<textarea
-												id={`modal-product-desc-${selectedProduct.id}`}
-												name="description"
-												class="textarea w-full"
-												rows="3">{selectedProduct.description || ''}</textarea
-											>
 										</div>
-										<div class="md:col-span-2">
-											{#if productPreviewImage(selectedProduct)}
-												<div
-													class="manage-subcard mb-2 flex flex-wrap items-center gap-3 p-2 text-xs"
-												>
-													<img
-														src={productPreviewImage(selectedProduct)}
-														alt={selectedProduct.name}
-														class="h-12 w-12 rounded object-cover"
-													/>
-													<a
-														href={productPreviewImage(selectedProduct)}
-														target="_blank"
-														rel="noopener noreferrer"
-														class="opacity-80 hover:opacity-100"
-													>
-														Current image
-													</a>
-													<label class="ml-auto flex items-center gap-1.5">
-														<input type="checkbox" name="clear_image" value="1" />
-														Clear image
-													</label>
-												</div>
+
+										<div class="text-right">
+											<div class="text-xl font-black italic tabular-nums">
+												{formatCurrency(order.total_cents)}
+											</div>
+											{#if order.paid_at}
+												<p class="text-surface-300 m-0 mt-1 text-xs">
+													Paid {formatDate(order.paid_at)}
+												</p>
 											{/if}
-											<div class="flex flex-wrap gap-2">
-												<button class="btn btn-sm preset-outlined-primary-500" type="submit"
-													>Save Product</button
-												>
-												<button
-													class="btn btn-sm preset-filled-error-500"
-													type="submit"
-													formaction="?/deleteProduct"
-													formnovalidate
-												>
-													Delete Product
-												</button>
-											</div>
 										</div>
-									</form>
+									</div>
 
-									<div class="manage-subcard p-3">
-										<h4 class="text-sm font-semibold uppercase opacity-80">Variants</h4>
-										{#if (selectedProduct.variants?.length ?? 0) === 0}
-											<p class="mt-2 text-xs opacity-75">No variants yet.</p>
-										{:else}
-											<div class="mt-2 space-y-2">
-												{#each selectedProduct.variants as variant (variant.id)}
-													<div class="manage-subcard p-3">
-														<form
-															method="POST"
-															action="?/saveVariant"
-															class="grid gap-2 md:grid-cols-4"
+									<ul
+										class="border-surface-800 m-0 flex list-none flex-col gap-1 border-t pt-3 pl-0 text-xs"
+									>
+										{#each getOrderItems(order.id) as item (item.id)}
+											<li class="text-surface-300">
+												<span class="text-surface-50 font-bold">{item.quantity} ×</span>
+												{item.product_name} — {item.variant_name}
+											</li>
+										{/each}
+									</ul>
+
+									{#if eligibleToFulfill}
+										<div class="flex flex-wrap items-center gap-2">
+											<form
+												method="POST"
+												action="?/markFulfilled"
+												use:enhance={enhancePreserveState}
+											>
+												<input type="hidden" name="order_id" value={order.id} />
+												<button class="btn btn-sm preset-filled-primary-500" type="submit">
+													Mark Fulfilled
+												</button>
+											</form>
+										</div>
+									{/if}
+
+									{#if eligibleToRefund}
+										<!-- Expandable red-topped danger callout for paid Stripe orders only -->
+										<div
+											class="bg-surface-950 border-surface-800 border-t-error-500 border-2 border-t-4"
+										>
+											<button
+												type="button"
+												aria-expanded={isRefundExpanded}
+												onclick={() => toggleOrderRefund(order.id)}
+												class="hover:bg-surface-900 flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-xs font-black tracking-[0.16em] uppercase"
+											>
+												<span class="flex items-center gap-2">
+													<IconShieldAlert
+														class="text-error-500 h-4 w-4 shrink-0"
+														aria-hidden="true"
+													/>
+													<span>Danger Zone · Issue Stripe Refund</span>
+												</span>
+												<IconChevronDown
+													class="h-4 w-4 shrink-0 transition-transform {isRefundExpanded
+														? 'rotate-180'
+														: ''}"
+													aria-hidden="true"
+												/>
+											</button>
+
+											{#if isRefundExpanded}
+												<form
+													method="POST"
+													action="?/refundOrder"
+													use:enhance={() => enhanceRefundOrder(order.id)}
+													class="border-surface-800 flex flex-wrap items-end gap-3 border-t p-4"
+												>
+													<input type="hidden" name="order_id" value={order.id} />
+
+													<label class="flex flex-col gap-1.5">
+														<span
+															class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
 														>
-															<input type="hidden" name="product_id" value={selectedProduct.id} />
-															<input type="hidden" name="variant_id" value={variant.id} />
-															<div class="md:col-span-2">
-																<label class="label" for={`modal-variant-name-${variant.id}`}
-																	>Name</label
-																>
-																<input
-																	id={`modal-variant-name-${variant.id}`}
-																	class="input w-full"
-																	name="name"
-																	value={variant.name}
-																	required
-																/>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-price-${variant.id}`}
-																	>Price (USD)</label
-																>
-																<input
-																	id={`modal-variant-price-${variant.id}`}
-																	class="input w-full"
-																	name="price_dollars"
-																	type="number"
-																	min="0.5"
-																	step="0.01"
-																	value={Number(variant.price_cents || 0) / 100}
-																	required
-																/>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-sku-${variant.id}`}
-																	>SKU</label
-																>
-																<input
-																	id={`modal-variant-sku-${variant.id}`}
-																	class="input w-full"
-																	name="sku"
-																	value={variant.sku || ''}
-																/>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-size-${variant.id}`}
-																	>Size</label
-																>
-																<input
-																	id={`modal-variant-size-${variant.id}`}
-																	class="input w-full"
-																	name="size"
-																	value={variant.option_values?.size || ''}
-																/>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-color-${variant.id}`}
-																	>Color</label
-																>
-																<input
-																	id={`modal-variant-color-${variant.id}`}
-																	class="input w-full"
-																	name="color"
-																	value={variant.option_values?.color || ''}
-																/>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-provider-${variant.id}`}
-																	>Provider</label
-																>
-																<select
-																	id={`modal-variant-provider-${variant.id}`}
-																	name="partner_provider"
-																	class="select w-full"
-																>
-																	<option
-																		value="manual"
-																		selected={variant.partner_provider !== 'printful'}
-																	>
-																		Manual
-																	</option>
-																	<option
-																		value="printful"
-																		selected={variant.partner_provider === 'printful'}
-																	>
-																		Printful
-																	</option>
-																</select>
-															</div>
-															<div>
-																<label class="label" for={`modal-variant-ref-${variant.id}`}
-																	>Printful Item Ref</label
-																>
-																<input
-																	id={`modal-variant-ref-${variant.id}`}
-																	class="input w-full"
-																	name="partner_variant_ref"
-																	value={variant.partner_variant_ref || ''}
-																/>
-															</div>
-															<div class="flex flex-wrap items-center gap-2 md:col-span-4">
-																<select class="select w-auto" name="is_active">
-																	<option value="1" selected={variant.is_active === true}
-																		>Active</option
-																	>
-																	<option value="0" selected={variant.is_active !== true}
-																		>Inactive</option
-																	>
-																</select>
-																<button class="btn btn-sm preset-outlined-primary-500" type="submit"
-																	>Save Variant</button
-																>
-															</div>
-														</form>
-														<form method="POST" action="?/deleteVariant" class="mt-2 inline-block">
-															<input type="hidden" name="variant_id" value={variant.id} />
-															<button class="btn btn-sm preset-filled-error-500" type="submit"
-																>Delete Variant</button
-															>
-														</form>
-													</div>
-												{/each}
-											</div>
-										{/if}
+															Amount (USD)
+														</span>
+														<input
+															name="amount_dollars"
+															type="number"
+															step="0.01"
+															min="0.5"
+															max={Number(order.total_cents || 0) / 100}
+															placeholder="Full amount"
+															class="input w-36"
+														/>
+													</label>
 
+													<label class="flex flex-col gap-1.5">
+														<span
+															class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+														>
+															Reason
+														</span>
+														<select class="select w-52" name="reason">
+															<option value="">Reason (optional)</option>
+															<option value="requested_by_customer">Requested by customer</option>
+															<option value="duplicate">Duplicate</option>
+															<option value="fraudulent">Fraudulent</option>
+														</select>
+													</label>
+
+													<button class="btn btn-sm preset-filled-error-500" type="submit">
+														Refund
+													</button>
+												</form>
+											{/if}
+										</div>
+									{/if}
+								</article>
+							{/each}
+						</div>
+					{/if}
+				{/if}
+			</section>
+		{/if}
+	</div>
+
+	<!-- NATIVE PRODUCT EDITOR DIALOG (always mounted outside hidden tabs; opened via showModal()) -->
+	<dialog
+		bind:this={productDialogEl}
+		aria-labelledby={selectedProduct ? `product-editor-title-${selectedProduct.id}` : undefined}
+		onclose={handleProductDialogClose}
+		class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(72rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
+	>
+		{#if productModalOpen && selectedProduct}
+			<div class="flex min-h-0 flex-1 flex-col">
+				<div
+					class="border-surface-800 flex shrink-0 items-center justify-between gap-3 border-b-2 px-5 py-4"
+				>
+					<div>
+						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+							Product Editor
+						</div>
+						<h2 id={`product-editor-title-${selectedProduct.id}`} class="m-0 mt-1 text-2xl">
+							{selectedProduct.name}
+						</h2>
+					</div>
+					<button
+						type="button"
+						class="btn btn-sm preset-outlined-surface-500"
+						aria-label="Close product editor"
+						onclick={closeProductModal}
+					>
+						<IconX class="h-4 w-4" /> Close
+					</button>
+				</div>
+
+				<div class="flex flex-col gap-6 overflow-y-auto p-5 sm:p-6">
+					{#if form?.error}
+						<AdminNotice tone="error" title="Action Failed">{form.error}</AdminNotice>
+					{:else if form?.success && (form?.updated === 'products' || form?.updated === 'variants')}
+						<AdminNotice
+							tone={form?.coercedToDraft ? 'warning' : 'success'}
+							title={form?.coercedToDraft ? 'Saved as Draft' : 'Saved'}
+						>
+							{form.message || updateMessages[form.updated] || 'Changes saved.'}
+						</AdminNotice>
+					{/if}
+
+					<form
+						method="POST"
+						action="?/saveProduct"
+						enctype="multipart/form-data"
+						use:enhance={enhancePreserveState}
+						class="grid gap-4 md:grid-cols-2"
+					>
+						<input type="hidden" name="store_id" value={data.store.id} />
+						<input type="hidden" name="product_id" value={selectedProduct.id} />
+
+						<div class="flex flex-col gap-2">
+							<label
+								class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+								for={`modal-product-name-${selectedProduct.id}`}
+							>
+								Name
+							</label>
+							<input
+								id={`modal-product-name-${selectedProduct.id}`}
+								name="name"
+								class="input w-full"
+								value={selectedProduct.name}
+								required
+							/>
+						</div>
+
+						<div class="flex flex-col gap-2">
+							<label
+								class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+								for={`modal-product-image-${selectedProduct.id}`}
+							>
+								Replace Image
+							</label>
+							<input
+								id={`modal-product-image-${selectedProduct.id}`}
+								name="image_file"
+								type="file"
+								accept="image/jpeg,image/png,image/webp,image/gif"
+								class="input w-full"
+							/>
+						</div>
+
+						<div class="flex flex-col gap-2">
+							<label
+								class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+								for={`modal-product-status-${selectedProduct.id}`}
+							>
+								Status
+							</label>
+							<select
+								id={`modal-product-status-${selectedProduct.id}`}
+								name="status"
+								class="select w-full"
+							>
+								<option value="active" selected={selectedProduct.status === 'active'}>
+									Active
+								</option>
+								<option value="draft" selected={selectedProduct.status === 'draft'}>Draft</option>
+								<option value="archived" selected={selectedProduct.status === 'archived'}>
+									Archived
+								</option>
+							</select>
+						</div>
+
+						<div class="flex flex-col gap-2">
+							<label
+								class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+								for={`modal-product-partner-${selectedProduct.id}`}
+							>
+								Default Partner
+							</label>
+							<select
+								id={`modal-product-partner-${selectedProduct.id}`}
+								name="default_partner"
+								class="select w-full"
+							>
+								<option value="manual" selected={selectedProduct.default_partner !== 'printful'}>
+									Manual / Internal
+								</option>
+								<option value="printful" selected={selectedProduct.default_partner === 'printful'}>
+									Printful
+								</option>
+							</select>
+						</div>
+
+						<div class="flex flex-col gap-2 md:col-span-2">
+							<div class="flex flex-wrap items-center gap-2 text-xs font-bold uppercase">
+								<span class="bg-surface-800 text-surface-50 px-2 py-0.5">
+									Source: {selectedProduct.source_of_truth === 'printful' ? 'Printful' : 'Local'}
+								</span>
+								<span
+									class="bg-surface-800 text-surface-300 inline-flex items-center gap-1 px-2 py-0.5"
+								>
+									<IconTag class="h-3 w-3" />
+									{getProductItemType(selectedProduct)}
+								</span>
+								{#if selectedProduct.external_product_id}
+									<span class="bg-primary-500 text-surface-950 px-2 py-0.5 font-black">
+										Printful Product {selectedProduct.external_product_id}
+									</span>
+								{/if}
+							</div>
+
+							<label
+								class="text-surface-300 mt-1 text-xs font-bold tracking-[0.18em] uppercase"
+								for={`modal-product-desc-${selectedProduct.id}`}
+							>
+								Description
+							</label>
+							<textarea
+								id={`modal-product-desc-${selectedProduct.id}`}
+								name="description"
+								class="textarea w-full"
+								rows="3">{selectedProduct.description || ''}</textarea
+							>
+						</div>
+
+						<div class="flex flex-col gap-3 md:col-span-2">
+							{#if productPreviewImage(selectedProduct)}
+								<div
+									class="bg-surface-900 border-surface-800 flex flex-wrap items-center gap-3 border p-3 text-xs"
+								>
+									<img
+										src={productPreviewImage(selectedProduct)}
+										alt={selectedProduct.name}
+										class="h-12 w-12 object-cover"
+									/>
+									<a
+										href={productPreviewImage(selectedProduct)}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="text-primary-500 font-bold uppercase"
+									>
+										Current image
+									</a>
+									<label class="ml-auto flex cursor-pointer items-center gap-2 font-bold">
+										<input type="checkbox" class="checkbox" name="clear_image" value="1" />
+										<span>Clear image</span>
+									</label>
+								</div>
+							{/if}
+
+							<div>
+								<button class="btn preset-filled-primary-500" type="submit">Save Product</button>
+							</div>
+						</div>
+					</form>
+
+					<!-- VARIANTS MANAGEMENT -->
+					<div
+						class="bg-surface-900 border-surface-800 border-t-secondary-500 flex flex-col gap-4 border-2 border-t-4 p-4"
+					>
+						<h3 class="m-0 text-base">Variants ({selectedProduct.variants?.length ?? 0})</h3>
+
+						{#if (selectedProduct.variants?.length ?? 0) === 0}
+							<p class="text-surface-300 m-0 text-xs">No variants yet.</p>
+						{:else}
+							<div class="flex flex-col gap-3">
+								{#each selectedProduct.variants as variant (variant.id)}
+									<div class="bg-surface-950 border-surface-800 flex flex-col gap-3 border p-3">
 										<form
 											method="POST"
 											action="?/saveVariant"
-											class="border-surface-500/25 mt-3 grid gap-2 border-t pt-3 md:grid-cols-4"
+											use:enhance={enhancePreserveState}
+											class="grid gap-3 md:grid-cols-4"
 										>
 											<input type="hidden" name="product_id" value={selectedProduct.id} />
-											<div class="md:col-span-2">
-												<label class="label" for={`modal-new-variant-name-${selectedProduct.id}`}
-													>New Variant Name</label
+											<input type="hidden" name="variant_id" value={variant.id} />
+
+											<div class="flex flex-col gap-1.5 md:col-span-2">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-name-${variant.id}`}
 												>
+													Name
+												</label>
 												<input
-													id={`modal-new-variant-name-${selectedProduct.id}`}
+													id={`modal-variant-name-${variant.id}`}
 													class="input w-full"
 													name="name"
+													value={variant.name}
 													required
 												/>
 											</div>
-											<div>
-												<label class="label" for={`modal-new-variant-price-${selectedProduct.id}`}
-													>Price (USD)</label
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-price-${variant.id}`}
 												>
+													Price (USD)
+												</label>
 												<input
-													id={`modal-new-variant-price-${selectedProduct.id}`}
+													id={`modal-variant-price-${variant.id}`}
 													class="input w-full"
 													name="price_dollars"
 													type="number"
 													min="0.5"
 													step="0.01"
+													value={Number(variant.price_cents || 0) / 100}
 													required
 												/>
 											</div>
-											<div>
-												<label class="label" for={`modal-new-variant-sku-${selectedProduct.id}`}
-													>SKU</label
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-sku-${variant.id}`}
 												>
+													SKU
+												</label>
 												<input
-													id={`modal-new-variant-sku-${selectedProduct.id}`}
+													id={`modal-variant-sku-${variant.id}`}
 													class="input w-full"
 													name="sku"
+													value={variant.sku || ''}
 												/>
 											</div>
-											<div>
-												<label class="label" for={`modal-new-variant-size-${selectedProduct.id}`}
-													>Size</label
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-size-${variant.id}`}
 												>
+													Size
+												</label>
 												<input
-													id={`modal-new-variant-size-${selectedProduct.id}`}
+													id={`modal-variant-size-${variant.id}`}
 													class="input w-full"
 													name="size"
+													value={variant.option_values?.size || ''}
 												/>
 											</div>
-											<div>
-												<label class="label" for={`modal-new-variant-color-${selectedProduct.id}`}
-													>Color</label
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-color-${variant.id}`}
 												>
+													Color
+												</label>
 												<input
-													id={`modal-new-variant-color-${selectedProduct.id}`}
+													id={`modal-variant-color-${variant.id}`}
 													class="input w-full"
 													name="color"
+													value={variant.option_values?.color || ''}
 												/>
 											</div>
-											<div>
+
+											<div class="flex flex-col gap-1.5">
 												<label
-													class="label"
-													for={`modal-new-variant-provider-${selectedProduct.id}`}>Provider</label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-provider-${variant.id}`}
 												>
+													Provider
+												</label>
 												<select
-													id={`modal-new-variant-provider-${selectedProduct.id}`}
+													id={`modal-variant-provider-${variant.id}`}
 													name="partner_provider"
 													class="select w-full"
 												>
-													<option value="manual">Manual</option>
-													<option value="printful">Printful</option>
+													<option value="manual" selected={variant.partner_provider !== 'printful'}>
+														Manual
+													</option>
+													<option
+														value="printful"
+														selected={variant.partner_provider === 'printful'}
+													>
+														Printful
+													</option>
 												</select>
 											</div>
-											<div>
-												<label class="label" for={`modal-new-variant-ref-${selectedProduct.id}`}
-													>Printful Item Ref</label
+
+											<div class="flex flex-col gap-1.5">
+												<label
+													class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+													for={`modal-variant-ref-${variant.id}`}
 												>
+													Printful Item Ref
+												</label>
 												<input
-													id={`modal-new-variant-ref-${selectedProduct.id}`}
+													id={`modal-variant-ref-${variant.id}`}
 													class="input w-full"
 													name="partner_variant_ref"
+													value={variant.partner_variant_ref || ''}
 												/>
-												<p class="mt-1 text-xs opacity-60">
-													For Printful v2, enter `productId:variantId` or JSON with optional
-													placements.
-												</p>
 											</div>
-											<div class="md:col-span-4">
-												<button class="btn btn-sm preset-filled-primary-500" type="submit"
-													>Add Variant</button
-												>
+
+											<div class="flex flex-wrap items-center gap-2 md:col-span-4">
+												<select class="select w-auto" name="is_active" aria-label="Variant status">
+													<option value="1" selected={variant.is_active === true}>Active</option>
+													<option value="0" selected={variant.is_active !== true}>Inactive</option>
+												</select>
+												<button class="btn btn-sm preset-outlined-surface-500" type="submit">
+													Save Variant
+												</button>
 											</div>
 										</form>
-									</div>
-								</div>
-							</div>
-						</div>
-					{/if}
-				</div>
-			{/if}
-		</Tabs.Content>
 
-		<Tabs.Content value="orders">
-			{#if manageTab === 'orders'}
-				<div in:fly={{ y: 12, duration: 170 }} out:fade={{ duration: 110 }}>
-					<section class="panel rounded-2xl p-5">
-						<div class="mb-3 flex items-center gap-2">
-							<IconReceiptText class="h-4 w-4" />
-							<h2 class="text-lg font-semibold">Recent Orders</h2>
-						</div>
-
-						{#if (data.orders?.length ?? 0) === 0}
-							<p class="text-sm opacity-70" in:fade={{ duration: 140 }} out:fade={{ duration: 90 }}>
-								No orders yet.
-							</p>
-						{:else}
-							<div class="space-y-3">
-								<div class="flex flex-wrap items-center gap-2">
-									{#each orderStatusOptions as status (status)}
-										<button
-											type="button"
-											class="order-status-btn px-3 py-1 text-xs font-semibold transition-colors"
-											aria-pressed={orderStatusFilter === status}
-											onclick={() => (orderStatusFilter = status)}
-										>
-											{status === 'all' ? 'All' : toTitleCase(status)}
-										</button>
-									{/each}
-								</div>
-								{#if filteredOrders.length === 0}
-									<p
-										class="manage-subcard px-3 py-2 text-sm opacity-80"
-										in:fade={{ duration: 140 }}
-										out:fade={{ duration: 90 }}
-									>
-										No orders with status "{toTitleCase(orderStatusFilter)}".
-									</p>
-								{/if}
-								{#each filteredOrders as order (order.id)}
-									<article
-										class="manage-subcard p-3"
-										in:fade={{ duration: 150 }}
-										out:fade={{ duration: 90 }}
-									>
-										<div class="flex flex-wrap items-start justify-between gap-3">
-											<div>
-												<h3 class="font-semibold">{order.order_number}</h3>
-												<p class="text-xs opacity-70">
-													{formatDate(order.created_at)} · {order.customer_email}
-												</p>
-												<p class="mt-1 text-xs opacity-70">
-													{order.status} · {order.payment_status} · {order.fulfillment_status}
-												</p>
-											</div>
-											<div class="text-right">
-												<div class="font-bold">{formatCurrency(order.total_cents)}</div>
-												{#if order.paid_at}
-													<p class="text-xs opacity-70">Paid {formatDate(order.paid_at)}</p>
-												{/if}
-											</div>
-										</div>
-										<ul class="mt-2 space-y-1 text-xs opacity-80">
-											{#each getOrderItems(order.id) as item (item.id)}
-												<li>{item.quantity} × {item.product_name} — {item.variant_name}</li>
-											{/each}
-										</ul>
-										<div class="mt-3 flex flex-wrap gap-2">
-											<form method="POST" action="?/markFulfilled" class="flex items-center gap-2">
-												<input type="hidden" name="order_id" value={order.id} />
-												<button class="btn btn-sm preset-outlined-primary-500" type="submit"
-													>Mark Fulfilled</button
-												>
-											</form>
+										<div>
 											<form
 												method="POST"
-												action="?/refundOrder"
-												class="border-surface-500/25 flex flex-wrap items-center gap-2 border px-2 py-1.5"
+												action="?/deleteVariant"
+												use:enhance={enhancePreserveState}
 											>
-												<input type="hidden" name="order_id" value={order.id} />
-												<input
-													name="amount_dollars"
-													type="number"
-													step="0.01"
-													min="0.5"
-													max={Number(order.total_cents || 0) / 100}
-													placeholder="Amount"
-													class="input h-8 w-24"
-												/>
-												<select class="select h-8 w-44" name="reason">
-													<option value="">Reason (optional)</option>
-													<option value="requested_by_customer">Requested by customer</option>
-													<option value="duplicate">Duplicate</option>
-													<option value="fraudulent">Fraudulent</option>
-												</select>
-												<button class="btn btn-sm preset-filled-warning-500" type="submit"
-													>Refund</button
-												>
+												<input type="hidden" name="variant_id" value={variant.id} />
+												<button class="btn btn-sm preset-filled-error-500" type="submit">
+													Delete Variant
+												</button>
 											</form>
 										</div>
-									</article>
+									</div>
 								{/each}
 							</div>
 						{/if}
-					</section>
+
+						<form
+							method="POST"
+							action="?/saveVariant"
+							use:enhance={enhanceResetOnSuccess}
+							class="border-surface-800 grid gap-3 border-t-2 pt-4 md:grid-cols-4"
+						>
+							<input type="hidden" name="product_id" value={selectedProduct.id} />
+
+							<div class="flex flex-col gap-1.5 md:col-span-2">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-name-${selectedProduct.id}`}
+								>
+									New Variant Name
+								</label>
+								<input
+									id={`modal-new-variant-name-${selectedProduct.id}`}
+									class="input w-full"
+									name="name"
+									required
+								/>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-price-${selectedProduct.id}`}
+								>
+									Price (USD)
+								</label>
+								<input
+									id={`modal-new-variant-price-${selectedProduct.id}`}
+									class="input w-full"
+									name="price_dollars"
+									type="number"
+									min="0.5"
+									step="0.01"
+									required
+								/>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-sku-${selectedProduct.id}`}
+								>
+									SKU
+								</label>
+								<input
+									id={`modal-new-variant-sku-${selectedProduct.id}`}
+									class="input w-full"
+									name="sku"
+								/>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-size-${selectedProduct.id}`}
+								>
+									Size
+								</label>
+								<input
+									id={`modal-new-variant-size-${selectedProduct.id}`}
+									class="input w-full"
+									name="size"
+								/>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-color-${selectedProduct.id}`}
+								>
+									Color
+								</label>
+								<input
+									id={`modal-new-variant-color-${selectedProduct.id}`}
+									class="input w-full"
+									name="color"
+								/>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-provider-${selectedProduct.id}`}
+								>
+									Provider
+								</label>
+								<select
+									id={`modal-new-variant-provider-${selectedProduct.id}`}
+									name="partner_provider"
+									class="select w-full"
+								>
+									<option value="manual">Manual</option>
+									<option value="printful">Printful</option>
+								</select>
+							</div>
+
+							<div class="flex flex-col gap-1.5">
+								<label
+									class="text-surface-300 text-[0.7rem] font-bold tracking-[0.16em] uppercase"
+									for={`modal-new-variant-ref-${selectedProduct.id}`}
+								>
+									Printful Item Ref
+								</label>
+								<input
+									id={`modal-new-variant-ref-${selectedProduct.id}`}
+									class="input w-full"
+									name="partner_variant_ref"
+								/>
+								<p class="text-surface-300 m-0 text-[0.7rem]">
+									For Printful v2, enter productId:variantId or JSON with optional placements.
+								</p>
+							</div>
+
+							<div class="md:col-span-4">
+								<button class="btn btn-sm preset-filled-primary-500" type="submit">
+									Add Variant
+								</button>
+							</div>
+						</form>
+					</div>
+
+					<!-- PRODUCT DANGER ZONE -->
+					<div
+						class="bg-surface-900 border-surface-800 border-t-error-500 flex flex-wrap items-center justify-between gap-3 border-2 border-t-4 p-4"
+					>
+						<div>
+							<h3 class="m-0 text-sm">Danger Zone</h3>
+							<p class="text-surface-300 m-0 mt-1 text-xs">
+								Permanently remove this product and its variants from the catalog.
+							</p>
+						</div>
+						<form
+							method="POST"
+							action="?/deleteProduct"
+							use:enhance={() => enhanceDeleteProduct(selectedProduct.id)}
+						>
+							<input type="hidden" name="product_id" value={selectedProduct.id} />
+							<button class="btn btn-sm preset-filled-error-500" type="submit">
+								Delete Product
+							</button>
+						</form>
+					</div>
 				</div>
-			{/if}
-		</Tabs.Content>
-	</Tabs>
+			</div>
+		{/if}
+	</dialog>
 </div>
 
 <style>
+	/* Lane Lines fixed asphalt ground rules matching src/routes/admin/+layout.svelte */
 	.manage-page {
 		--color-error-contrast-500: var(--color-surface-950);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
 	}
-	.manage-page :global(.btn[class*='preset-outlined-primary']) {
+
+	.manage-page :global(:is(h1, h2, h3, h4, h5, h6)) {
+		color: var(--color-surface-50);
+	}
+
+	.manage-page :global(:is(.input, .select, .textarea)) {
+		background-color: var(--color-surface-950);
 		border-width: 2px;
-		border-color: light-dark(var(--color-secondary-700), var(--color-primary-500));
-		color: light-dark(var(--color-secondary-700), var(--color-surface-50));
+		border-color: var(--color-surface-500);
+		color: var(--color-surface-50);
 	}
+
+	.manage-page :global(:is(.input, .select, .textarea):focus) {
+		border-color: var(--color-primary-500);
+	}
+
+	.manage-page :global(:is(.input, .textarea)::placeholder) {
+		color: var(--color-surface-400);
+	}
+
+	.manage-page :global(.checkbox) {
+		background-color: var(--color-surface-950);
+		border: 2px solid var(--color-surface-400);
+	}
+
+	.manage-page :global(.checkbox:checked) {
+		background-color: var(--color-secondary-500);
+		border-color: var(--color-secondary-500);
+	}
+
+	.manage-page :global(.btn[class*='preset-outlined']) {
+		border-width: 2px;
+		color: var(--color-surface-50);
+	}
+
+	.manage-page :global(.btn[class*='preset-outlined-surface']:hover) {
+		border-color: var(--color-primary-500);
+		color: var(--color-primary-500);
+	}
+
 	.manage-page :global(.btn[class*='preset-outlined-error']) {
-		border-width: 2px;
-		border-color: light-dark(var(--color-error-800), var(--color-error-400));
-		color: light-dark(var(--color-error-800), var(--color-error-200));
-	}
-	.manage-hero {
-		position: relative;
-		background: color-mix(
-			in oklab,
-			var(--color-primary-500) 12%,
-			light-dark(var(--color-surface-50), var(--color-surface-950)) 88%
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-500), var(--color-primary-500)) 28%,
-				transparent
-			);
-	}
-	.manage-hero::before {
-		position: absolute;
-		inset: 0 0 0 auto;
-		width: min(22rem, 38%);
-		background: repeating-linear-gradient(
-			90deg,
-			transparent 0 1.25rem,
-			color-mix(in oklab, var(--color-primary-500) 45%, transparent) 1.25rem calc(1.25rem + 2px)
-		);
-		mask-image: linear-gradient(90deg, transparent, #000 28%);
-		content: '';
-		pointer-events: none;
-	}
-	.hero-pill {
-		background: light-dark(var(--color-surface-50), var(--color-surface-950));
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 26%, transparent);
-	}
-	.settings-accordion {
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 26%, transparent);
-		background: light-dark(var(--color-surface-50), var(--color-surface-950));
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-	}
-	.settings-accordion-trigger {
-		width: 100%;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 0.9rem 1rem;
-		font-weight: 700;
-		color: inherit;
-	}
-	.settings-accordion-trigger:hover {
-		background: light-dark(var(--color-surface-100), var(--color-surface-800));
-	}
-	.manage-tabs-rail {
-		display: flex;
-		align-items: center;
-	}
-	.manage-tabs-rail :global([role='tablist']) {
-		display: flex;
-		gap: 0.35rem;
-		padding: 0.35rem;
-		background: light-dark(var(--color-surface-100), var(--color-surface-950));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 28%, transparent);
-		width: fit-content;
-		max-width: 100%;
-		overflow-x: auto;
-	}
-	.manage-tabs-rail :global([role='tab']) {
-		border: 1px solid transparent;
-		padding: 0.45rem 0.9rem;
-		font-size: 0.92rem;
-		font-weight: 700;
-		line-height: 1;
-		color: light-dark(var(--color-surface-800), var(--color-surface-100));
-		transition:
-			background-color 140ms ease,
-			border-color 140ms ease,
-			color 140ms ease,
-			box-shadow 140ms ease;
-	}
-	.manage-tabs-rail :global([role='tab']:hover) {
-		background: light-dark(var(--color-surface-200), var(--color-surface-800));
-		border-color: color-mix(in oklab, var(--color-surface-500) 28%, transparent);
-	}
-	.manage-tabs-rail :global([role='tab'][data-state='active']),
-	.manage-tabs-rail :global([role='tab'][aria-selected='true']) {
-		background: color-mix(
-			in oklab,
-			var(--color-primary-500) 24%,
-			light-dark(var(--color-surface-50), var(--color-surface-900)) 76%
-		);
-		border-color: light-dark(
-			var(--color-secondary-700),
-			color-mix(in oklab, var(--color-primary-500) 42%, transparent)
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		box-shadow: 0 8px 20px -14px color-mix(in oklab, var(--color-primary-500) 75%, transparent);
-	}
-	.manage-tabs-rail :global([role='tab']:focus-visible) {
-		outline: 2px solid light-dark(var(--color-secondary-700), var(--color-primary-500));
-		outline-offset: 1px;
-	}
-	.panel {
-		background: linear-gradient(
-			140deg,
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 94%,
-				var(--color-primary-500) 6%
-			),
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 92%,
-				var(--color-secondary-500) 8%
-			)
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 26%, transparent);
-	}
-	.manage-subcard {
-		background: light-dark(var(--color-surface-100), var(--color-surface-950));
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 26%, transparent);
-	}
-	.order-status-btn {
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 32%, transparent);
-		background: light-dark(var(--color-surface-100), var(--color-surface-950));
-		color: light-dark(var(--color-surface-900), var(--color-surface-100));
-	}
-	.order-status-btn:hover {
-		background: light-dark(var(--color-surface-200), var(--color-surface-800));
-	}
-	.order-status-btn[aria-pressed='true'] {
-		border-color: light-dark(var(--color-secondary-700), var(--color-primary-500));
-		background: color-mix(
-			in oklab,
-			var(--color-primary-500) 24%,
-			light-dark(var(--color-surface-50), var(--color-surface-900)) 76%
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-	}
-	.product-card {
-		background: linear-gradient(
-			150deg,
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 94%,
-				var(--color-primary-500) 6%
-			),
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 92%,
-				var(--color-tertiary-500) 8%
-			)
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 26%, transparent);
-		transition:
-			transform 160ms ease,
-			box-shadow 160ms ease;
-	}
-	.product-card:hover {
-		transform: translateY(-2px);
-		box-shadow: 0 16px 28px -20px color-mix(in oklab, var(--color-primary-500) 55%, transparent);
-	}
-	.product-card-media {
-		aspect-ratio: 1 / 1;
-		background: light-dark(var(--color-surface-100), var(--color-surface-950));
-		border-bottom: 1px solid color-mix(in oklab, var(--color-surface-500) 22%, transparent);
-	}
-	.manage-modal-backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 70;
-		display: grid;
-		place-items: center;
-		padding: 1rem;
-		background: rgba(8, 9, 12, 0.82);
-	}
-	.manage-modal-panel {
-		width: min(100%, 76rem);
-		max-height: 94vh;
-		overflow: auto;
-		padding: 1rem;
-		background: linear-gradient(
-			140deg,
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 95%,
-				var(--color-primary-500) 5%
-			),
-			color-mix(
-				in oklab,
-				light-dark(var(--color-surface-50), var(--color-surface-900)) 92%,
-				var(--color-secondary-500) 8%
-			)
-		);
-		color: light-dark(var(--color-surface-950), var(--color-surface-50));
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 28%, transparent);
+		border-color: var(--color-error-400);
+		color: var(--color-error-200);
 	}
 </style>

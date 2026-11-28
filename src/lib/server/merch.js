@@ -117,7 +117,9 @@ function summarizeOptionValues(optionValues) {
 		.join(' · ');
 }
 
-async function getServiceSupabase() {
+/** @param {any} [supabaseOverride] */
+async function getServiceSupabase(supabaseOverride = null) {
+	if (supabaseOverride) return supabaseOverride;
 	const supabase = createServiceSupabaseClient();
 	if (!supabase) {
 		throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
@@ -125,8 +127,12 @@ async function getServiceSupabase() {
 	return supabase;
 }
 
-export async function getMerchStoreBySlug(slug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
+/**
+ * @param {string} [slug]
+ * @param {{ supabase?: any }} [options]
+ */
+export async function getMerchStoreBySlug(slug = MAIN_STORE_SLUG, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
 	const storeSlug = cleanText(slug || MAIN_STORE_SLUG, 64) || MAIN_STORE_SLUG;
 	const { data: store, error } = await supabase
 		.from('merch_stores')
@@ -1134,20 +1140,29 @@ async function getStoreFulfillmentMethods(supabase, storeId, includeInactive = f
 	}));
 }
 
-export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreBySlug(storeSlug);
+/**
+ * @param {string} [storeSlug]
+ * @param {{ supabase?: any }} [options]
+ */
+export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
+	const store = await getMerchStoreBySlug(storeSlug, { supabase });
 	const [products, taxSettings, fulfillmentMethods, stripeAccount] = await Promise.all([
 		getMerchProductsWithVariants(supabase, store.id, false),
 		getStoreTaxSettings(supabase, store.id),
 		getStoreFulfillmentMethods(supabase, store.id, false),
 		getStoreStripeAccount(supabase, store)
 	]);
+	const sellableProducts = products.filter(
+		(product) =>
+			Array.isArray(product.variants) &&
+			product.variants.some((variant) => Number(variant?.price_cents || 0) > 0)
+	);
 	return {
 		store,
 		taxSettings,
 		fulfillmentMethods,
-		products,
+		products: sellableProducts,
 		canCheckout: Boolean(stripeAccount?.stripe_account_id && stripeAccount?.charges_enabled),
 		stripeAccount
 	};
@@ -2716,6 +2731,96 @@ function slugifyName(name) {
 		.slice(0, 80);
 }
 
+/**
+ * @param {any} rawVariants
+ * @param {{ defaultPartner?: string }} [options]
+ */
+export function normalizeMerchVariantDrafts(rawVariants, options = {}) {
+	if (!Array.isArray(rawVariants) || rawVariants.length === 0) return [];
+	const resolvedPartner = options?.defaultPartner === 'printful' ? 'printful' : 'manual';
+
+	const normalizedRows = rawVariants.map((row) => {
+		const rawCents = row?.priceCents ?? row?.price_cents;
+		const hasExplicitCents = rawCents !== undefined && rawCents !== null && rawCents !== '';
+		return {
+			name: cleanText(row?.name, 120),
+			size: cleanText(row?.size ?? row?.option_values?.size ?? row?.optionValues?.size, 40),
+			color: cleanText(row?.color ?? row?.option_values?.color ?? row?.optionValues?.color, 40),
+			sku: cleanText(row?.sku, 100),
+			priceRaw: cleanText(row?.priceDollars ?? row?.price_dollars, 40),
+			hasExplicitCents,
+			explicitCents: hasExplicitCents ? Number(rawCents) : Number.NaN,
+			partnerProvider:
+				row?.partnerProvider === 'printful' || row?.partner_provider === 'printful'
+					? 'printful'
+					: resolvedPartner,
+			partnerVariantRef: cleanText(row?.partnerVariantRef ?? row?.partner_variant_ref, 2000),
+			isActive: row?.isActive === false || row?.is_active === false ? false : true
+		};
+	});
+
+	const isRowBlank = (row) =>
+		!row.name &&
+		!row.size &&
+		!row.color &&
+		!row.sku &&
+		!row.priceRaw &&
+		!row.hasExplicitCents &&
+		!row.partnerVariantRef;
+
+	if (normalizedRows.length === 1 && isRowBlank(normalizedRows[0])) {
+		return [];
+	}
+
+	/** @type {any[]} */
+	const validated = [];
+	for (let index = 0; index < normalizedRows.length; index += 1) {
+		const row = normalizedRows[index];
+		if (!row.name) {
+			throw new Error('Variant name is required.');
+		}
+		const priceCents = row.priceRaw
+			? Math.round(Number(row.priceRaw) * 100)
+			: row.hasExplicitCents
+				? Math.round(row.explicitCents)
+				: Number.NaN;
+		if (!Number.isFinite(priceCents) || priceCents <= 0) {
+			throw new Error('Variant price must be positive.');
+		}
+		/** @type {Record<string, string>} */
+		const optionValues = {};
+		if (row.size) optionValues.size = row.size;
+		if (row.color) optionValues.color = row.color;
+
+		validated.push({
+			name: row.name,
+			sku: row.sku || null,
+			option_values: optionValues,
+			partner_provider: row.partnerProvider,
+			partner_variant_ref: row.partnerVariantRef || null,
+			price_cents: priceCents,
+			is_active: row.isActive,
+			sort_order: index
+		});
+	}
+	return validated;
+}
+
+/**
+ * @param {{
+ * 	storeId: any,
+ * 	productId?: any,
+ * 	name: any,
+ * 	description?: any,
+ * 	imageUrl?: any,
+ * 	clearImage?: boolean,
+ * 	status?: any,
+ * 	defaultPartner?: any,
+ * 	userId?: any,
+ * 	variants?: any[],
+ * 	supabase?: any
+ * }} params
+ */
 export async function upsertMerchProduct({
 	storeId,
 	productId,
@@ -2725,20 +2830,50 @@ export async function upsertMerchProduct({
 	clearImage = false,
 	status,
 	defaultPartner,
-	userId
+	userId,
+	variants,
+	supabase: supabaseOverride
 }) {
-	const supabase = await getServiceSupabase();
 	const cleanName = cleanText(name, 120);
 	if (!cleanName) throw new Error('Product name is required.');
+	const resolvedPartner = defaultPartner === 'printful' ? 'printful' : 'manual';
+	const validatedVariants = normalizeMerchVariantDrafts(variants, {
+		defaultPartner: resolvedPartner
+	});
+
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const requestedStatus = ['active', 'draft', 'archived'].includes(status) ? status : 'active';
+	const nowIso = new Date().toISOString();
+
+	let hasActiveVariants = validatedVariants.length > 0;
+	if (productId && requestedStatus === 'active' && !hasActiveVariants) {
+		const { data: existingVariants, error: existingVariantsError } = await supabase
+			.from('merch_product_variants')
+			.select('id')
+			.eq('product_id', productId)
+			.eq('is_active', true)
+			.limit(1);
+		if (existingVariantsError) throw new Error(existingVariantsError.message);
+		hasActiveVariants = (existingVariants?.length ?? 0) > 0;
+	}
+
+	const coercedToDraft = requestedStatus === 'active' && !hasActiveVariants;
+	const effectiveStatus = coercedToDraft ? 'draft' : requestedStatus;
+	const initialInsertStatus =
+		!productId && effectiveStatus === 'active' && validatedVariants.length > 0
+			? 'draft'
+			: effectiveStatus;
+
+	/** @type {Record<string, any>} */
 	const payload = {
 		store_id: storeId,
 		name: cleanName,
 		slug: slugifyName(cleanName),
 		description: cleanText(description, 3000) || null,
-		status: ['active', 'draft', 'archived'].includes(status) ? status : 'active',
-		default_partner: defaultPartner === 'printful' ? 'printful' : 'manual',
+		status: productId ? effectiveStatus : initialInsertStatus,
+		default_partner: resolvedPartner,
 		created_by_user_id: userId || null,
-		updated_at: new Date().toISOString()
+		updated_at: nowIso
 	};
 	if (clearImage) {
 		payload.image_url = null;
@@ -2746,6 +2881,7 @@ export async function upsertMerchProduct({
 		payload.image_url = cleanText(imageUrl, 1000) || null;
 	}
 
+	/** @type {any} */
 	let product = null;
 	if (productId) {
 		const { data, error } = await supabase
@@ -2766,7 +2902,42 @@ export async function upsertMerchProduct({
 		product = data ?? null;
 	}
 	if (!product?.id) throw new Error('Failed to save product.');
-	return product;
+
+	if (validatedVariants.length > 0) {
+		const variantRows = validatedVariants.map((variant) => ({
+			...variant,
+			product_id: product.id,
+			updated_at: nowIso
+		}));
+		try {
+			const { error: variantsError } = await supabase
+				.from('merch_product_variants')
+				.insert(variantRows);
+			if (variantsError) throw new Error(variantsError.message);
+
+			if (!productId && effectiveStatus === 'active' && product.status !== 'active') {
+				const { data: activatedProduct, error: activateError } = await supabase
+					.from('merch_products')
+					.update({ status: 'active', updated_at: new Date().toISOString() })
+					.eq('id', product.id)
+					.select('*')
+					.single();
+				if (activateError) throw new Error(activateError.message);
+				if (activatedProduct) product = activatedProduct;
+			}
+		} catch (variantPersistError) {
+			if (!productId) {
+				try {
+					await supabase.from('merch_products').delete().eq('id', product.id);
+				} catch {
+					// Ignore best-effort cleanup failure while surfacing original error.
+				}
+			}
+			throw variantPersistError;
+		}
+	}
+
+	return { ...product, coercedToDraft };
 }
 
 export async function uploadMerchProductImage({ storeId, productId, file }) {
@@ -2951,6 +3122,18 @@ export async function updateMerchFulfillmentMethod({
 	if (error) throw new Error(error.message);
 }
 
+/**
+ * @param {{
+ * 	fulfillmentMethodId: any,
+ * 	ruleId?: any,
+ * 	metricType: any,
+ * 	minValue: any,
+ * 	maxValue?: any,
+ * 	rateDollars: any,
+ * 	sortOrder?: any,
+ * 	supabase?: any
+ * }} params
+ */
 export async function upsertMerchShippingRule({
 	fulfillmentMethodId,
 	ruleId,
@@ -2958,12 +3141,30 @@ export async function upsertMerchShippingRule({
 	minValue,
 	maxValue,
 	rateDollars,
-	sortOrder
+	sortOrder,
+	supabase: supabaseOverride
 }) {
-	const supabase = await getServiceSupabase();
 	const methodId = cleanText(fulfillmentMethodId, 64);
 	if (!methodId) throw new Error('Fulfillment method id is required.');
-	const metric = metricType === 'subtotal' ? 'subtotal' : 'quantity';
+	const normalizedMetric = cleanText(metricType, 20).toLowerCase();
+	if (normalizedMetric !== 'quantity' && normalizedMetric !== 'subtotal') {
+		throw new Error('Shipping rules require quantity or subtotal mode.');
+	}
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const { data: method, error: methodError } = await supabase
+		.from('merch_fulfillment_methods')
+		.select('id, method_type, rate_rule_mode')
+		.eq('id', methodId)
+		.maybeSingle();
+	if (methodError) throw new Error(methodError.message);
+	if (!method) throw new Error('Fulfillment method not found.');
+	const methodMode = cleanText(method.rate_rule_mode, 20).toLowerCase() || 'flat';
+	if (method.method_type !== 'shipping' || methodMode === 'flat') {
+		throw new Error(
+			'Shipping rules cannot be saved when a fulfillment method uses flat rate mode.'
+		);
+	}
+	const metric = normalizedMetric;
 	const min = Math.max(0, Math.round(Number(minValue || 0) * (metric === 'subtotal' ? 100 : 1)));
 	const max = cleanText(maxValue, 40)
 		? Math.max(min, Math.round(Number(maxValue) * (metric === 'subtotal' ? 100 : 1)))
@@ -3014,10 +3215,49 @@ export async function toggleMerchFulfillmentMethod(methodId, isActive) {
 	if (error) throw new Error(error.message);
 }
 
-export async function markMerchOrderFulfilled(orderId) {
-	const supabase = await getServiceSupabase();
+export function canMarkMerchOrderFulfilled(order) {
+	if (!order || typeof order !== 'object') return false;
+	const status = cleanText(order.status, 40).toLowerCase();
+	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
+	const fulfillmentStatus = cleanText(order.fulfillment_status, 40).toLowerCase();
+	return (
+		paymentStatus === 'paid' &&
+		fulfillmentStatus !== 'fulfilled' &&
+		(status === 'paid' || status === 'processing')
+	);
+}
+
+export function canRefundMerchOrder(order) {
+	if (!order || typeof order !== 'object') return false;
+	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
+	return (
+		paymentStatus === 'paid' &&
+		Boolean(
+			cleanText(order.stripe_payment_intent_id) && cleanText(order.stripe_connected_account_id)
+		)
+	);
+}
+
+/**
+ * @param {any} orderId
+ * @param {{ supabase?: any }} [options]
+ */
+export async function markMerchOrderFulfilled(orderId, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
 	const id = cleanText(orderId, 64);
 	if (!id) throw new Error('Order id is required.');
+	const { data: order, error: fetchError } = await supabase
+		.from('merch_orders')
+		.select('id, status, payment_status, fulfillment_status')
+		.eq('id', id)
+		.maybeSingle();
+	if (fetchError) throw new Error(fetchError.message);
+	if (!order) throw new Error('Order not found.');
+	if (!canMarkMerchOrderFulfilled(order)) {
+		throw new Error(
+			'Only paid, unfulfilled orders in paid or processing status can be marked fulfilled.'
+		);
+	}
 	const { error } = await supabase
 		.from('merch_orders')
 		.update({
@@ -3029,14 +3269,27 @@ export async function markMerchOrderFulfilled(orderId) {
 	if (error) throw new Error(error.message);
 }
 
+/**
+ * @param {{
+ * 	orderId: any,
+ * 	amountDollars?: any,
+ * 	reason?: any,
+ * 	createdByUserId?: any,
+ * 	fetchImpl?: any,
+ * 	supabase?: any,
+ * 	stripeClient?: any
+ * }} params
+ */
 export async function refundMerchOrder({
 	orderId,
 	amountDollars,
 	reason,
 	createdByUserId,
-	fetchImpl
+	fetchImpl,
+	supabase: supabaseOverride,
+	stripeClient: stripeOverride
 }) {
-	const supabase = await getServiceSupabase();
+	const supabase = await getServiceSupabase(supabaseOverride);
 	const id = cleanText(orderId, 64);
 	if (!id) throw new Error('Order id is required.');
 	const { data: order, error } = await supabase
@@ -3049,7 +3302,7 @@ export async function refundMerchOrder({
 	if (!order.stripe_payment_intent_id || !order.stripe_connected_account_id) {
 		throw new Error('Order is missing Stripe payment details.');
 	}
-	if (order.payment_status !== 'paid') throw new Error('Only paid orders can be refunded.');
+	if (!canRefundMerchOrder(order)) throw new Error('Only paid orders can be refunded.');
 
 	const refundAmountCents = amountDollars
 		? Math.max(1, Math.round(Number(amountDollars) * 100))
@@ -3058,7 +3311,7 @@ export async function refundMerchOrder({
 		throw new Error('Refund amount is invalid.');
 	}
 
-	const stripe = getStripeClient();
+	const stripe = stripeOverride || getStripeClient();
 	const refund = await stripe.refunds.create(
 		{
 			payment_intent: order.stripe_payment_intent_id,
@@ -3098,7 +3351,7 @@ export async function refundMerchOrder({
 		.reduce((sum, row) => sum + toCents(row.amount_cents, 0), 0);
 	const fullyRefunded = refundedTotal >= order.total_cents;
 
-	await supabase
+	const { error: orderUpdateError } = await supabase
 		.from('merch_orders')
 		.update({
 			status: fullyRefunded ? 'refunded' : order.status,
@@ -3106,6 +3359,7 @@ export async function refundMerchOrder({
 			updated_at: new Date().toISOString()
 		})
 		.eq('id', order.id);
+	if (orderUpdateError) throw new Error(orderUpdateError.message);
 
 	const orderEmail = normalizeEmail(order.customer_email);
 	if (orderEmail && fetchImpl) {
