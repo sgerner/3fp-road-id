@@ -45,4 +45,12 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow queues `deploy-farin` in `farin-production-deploy` (`cancel-in-progress: false`) to deploy `main` after `verify`, `build`, and `tests` pass and to deploy published stable releases after the same checks pass. Farin accepts a dedicated SSH key restricted to `/usr/local/sbin/deploy-3fp-release` (installed from `ops/farin/deploy-release.sh`), which waits a bounded timeout on `/run/lock/3fp-farin-release-deploy.lock` so consecutive SSH sessions do not collide during lock teardown.
+
+For `refs/heads/main`, the deployer fetches `main`, verifies that the CI-checked commit is an ancestor of `FETCH_HEAD`, skips with status `0` when `/var/lib/3fp-farin-release-deploy/last-successful-commit` already contains that commit, verifies fast-forward progression from `last-successful-commit`, and checks out the exact verified commit instead of the floating branch tip, allowing pull requests to merge back to back without manual spacing. For `refs/tags/*`, the deployer requires an exact match between the CI-checked commit and the dereferenced tag commit plus fast-forward progression from `last-successful-commit`. After building and starting `3fp-web`, it waits for the container TCP health check, retries both local `http://127.0.0.1:3000/api/health` and public `https://3fp.org/api/health` across brief container and Caddy cutover windows, and restores the previous image via `rollback` if health verification fails across all attempts. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+Repository commits do not automatically update `/usr/local/sbin/deploy-3fp-release` on Farin. After modifying `ops/farin/deploy-release.sh`, reinstall the host script as `root` on Farin using `ops/farin/install-deployer.sh`:
+
+```sh
+sudo ops/farin/install-deployer.sh ops/farin/deploy-release.sh < deploy-public-key.pub
+```
