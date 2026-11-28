@@ -84,6 +84,7 @@
 	let evidenceOutcome = $state('All');
 	let motionReady = $state(false);
 	let isPrinting = $state(false);
+	let modeBarHeight = $state(59);
 	/** @type {HTMLDivElement | undefined} */
 	let modeBarEl;
 	/** @type {any} */
@@ -325,6 +326,15 @@
 		return { mode: 'read', targetId: id };
 	}
 
+	function scrollActiveTabIntoView(modeId = activeMode) {
+		const tab = tabButtons[modeId];
+		if (!modeBarEl || !tab) return;
+		if (modeBarEl.scrollWidth > modeBarEl.clientWidth) {
+			const targetLeft = tab.offsetLeft - (modeBarEl.clientWidth - tab.offsetWidth) / 2;
+			modeBarEl.scrollTo({ left: Math.max(0, targetLeft), behavior: 'instant' });
+		}
+	}
+
 	async function reveal(rawId, { scroll = true, updateUrl = false } = {}) {
 		const resolved = resolveTarget(rawId);
 		if (!resolved) return;
@@ -345,6 +355,7 @@
 		}
 
 		await tick();
+		scrollActiveTabIntoView(activeMode);
 
 		const target = document.getElementById(resolved.targetId);
 		if (!target) return;
@@ -377,12 +388,14 @@
 		if (!modeId) return;
 		searchOpen = false;
 		const barRect = modeBarEl?.getBoundingClientRect();
-		const wasScrolledPastHeader = barRect ? barRect.top <= 78 : false;
+		const stickyTop = modeBarEl ? parseFloat(getComputedStyle(modeBarEl).top) || 0 : 73;
+		const wasScrolledPastHeader = barRect ? barRect.top <= stickyTop + 5 : false;
 		activeMode = modeId;
 		syncUrl(modeId, '');
 		await tick();
+		scrollActiveTabIntoView(modeId);
 		if (focusTab) {
-			tabButtons[modeId]?.focus();
+			tabButtons[modeId]?.focus({ preventScroll: wasScrolledPastHeader });
 		}
 		if (wasScrolledPastHeader) {
 			document.getElementById(`panel-${modeId}`)?.scrollIntoView({
@@ -422,6 +435,8 @@
 		if (modeFromQuery && modeFromQuery !== activeMode) {
 			activeMode = modeFromQuery;
 		}
+		await tick();
+		scrollActiveTabIntoView(activeMode);
 	}
 
 	function handleContainerClick(event) {
@@ -541,7 +556,11 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="report-page" onclick={handleContainerClick}>
+<div
+	class="report-page"
+	style:--mode-bar-height={`${modeBarHeight}px`}
+	onclick={handleContainerClick}
+>
 	<a class="skip-report" href={`#panel-${activeMode}`}>Skip to active workspace</a>
 
 	<header class="report-header" class:motion-ready={motionReady}>
@@ -662,7 +681,13 @@
 		</div>
 	</header>
 
-	<div class="mode-bar" bind:this={modeBarEl} role="tablist" aria-label="Safety report views">
+	<div
+		class="mode-bar"
+		bind:this={modeBarEl}
+		bind:offsetHeight={modeBarHeight}
+		role="tablist"
+		aria-label="Safety report views"
+	>
 		{#each modeTabs as tab, index (tab.id)}
 			<button
 				type="button"
@@ -930,6 +955,8 @@
 		--cream: var(--report-soft);
 		--muted: light-dark(var(--color-surface-700), var(--color-surface-200));
 		--line: light-dark(var(--color-secondary-200), var(--color-surface-700));
+		--report-sticky-offset: calc(var(--app-header-height, 73px) + var(--mode-bar-height, 59px));
+		--report-scroll-margin: calc(var(--report-sticky-offset) + 12px);
 		margin: -1rem;
 		background: var(--report-paper);
 		color: var(--ink);
@@ -1012,8 +1039,8 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 1rem;
-		padding: 0.95rem clamp(1.25rem, 4vw, 4rem);
+		gap: 0.5rem 1rem;
+		padding: 0.45rem clamp(1.25rem, 4vw, 4rem);
 		border-bottom: 1px solid var(--line);
 		font-size: 0.82rem;
 		font-weight: 700;
@@ -1021,19 +1048,25 @@
 	}
 
 	.back-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		color: var(--purple);
 	}
 
 	.download-links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 1.5rem;
+		gap: 0.25rem 1.5rem;
 	}
 
 	.download-links a {
 		color: var(--ink);
 		display: inline-flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 0.55rem;
 	}
 
@@ -1135,6 +1168,10 @@
 	}
 
 	.text-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		color: var(--ink);
 		font-size: 0.82rem;
 		font-weight: 800;
@@ -1171,24 +1208,32 @@
 	}
 
 	.search-line input {
+		box-sizing: border-box;
 		background: transparent;
 		border: 0;
 		outline: 0;
 		box-shadow: none;
 		flex: 1;
 		min-width: 0;
+		min-height: 44px;
 		padding: 0.65rem 0;
 		color: var(--ink);
-		font-size: 0.95rem;
+		font-size: 1rem;
 	}
 
 	.search-line button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
 		border: 1px solid var(--line);
 		background: var(--report-soft);
 		color: var(--ink);
 		font-size: 0.75rem;
 		font-weight: 700;
-		padding: 0.35rem 0.65rem;
+		padding: 0.5rem 0.75rem;
 		cursor: pointer;
 	}
 
@@ -1207,10 +1252,14 @@
 	}
 
 	.search-chips button {
-		padding: 0.35rem 0.65rem;
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.75rem;
 		border: 1px solid var(--report-border);
 		color: var(--purple);
-		font-size: 0.72rem;
+		font-size: 0.78rem;
 		font-weight: 700;
 		background: var(--report-soft);
 		cursor: pointer;
@@ -1234,7 +1283,7 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 1rem;
-		padding: 0.65rem 0;
+		padding: 0.35rem 0;
 		border-bottom: 1px solid var(--line);
 	}
 
@@ -1245,14 +1294,18 @@
 	}
 
 	.search-results-bar button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 0;
 		background: none;
 		color: var(--purple);
-		font-size: 0.74rem;
+		font-size: 0.78rem;
 		font-weight: 700;
 		text-decoration: underline;
 		cursor: pointer;
-		padding: 0.2rem 0;
+		padding: 0.4rem 0.35rem;
 	}
 
 	.search-hit {
@@ -1262,6 +1315,8 @@
 		gap: 0.85rem;
 		text-align: left;
 		width: 100%;
+		min-height: 44px;
+		box-sizing: border-box;
 		border: 0;
 		border-bottom: 1px solid var(--line);
 		padding: 0.85rem 0.35rem;
@@ -1336,6 +1391,9 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.6rem;
+		min-width: 0;
+		min-height: 44px;
+		box-sizing: border-box;
 		padding: 0.9rem 1rem;
 		border: 0;
 		border-right: 1px solid var(--ink);
@@ -1371,7 +1429,7 @@
 	}
 
 	.mode-panel {
-		scroll-margin-top: 132px;
+		scroll-margin-top: var(--report-sticky-offset, 132px);
 	}
 
 	.mode-panel[hidden] {
@@ -1380,7 +1438,7 @@
 
 	.section-pad {
 		padding: clamp(2.25rem, 5vw, 4.5rem) clamp(1.25rem, 4vw, 4rem);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.planner-section {
@@ -1507,6 +1565,8 @@
 	.primary-link {
 		display: inline-flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 1.25rem;
 		background: light-dark(var(--color-primary-100), var(--color-primary-500));
 		color: var(--color-secondary-950);
@@ -1523,12 +1583,17 @@
 	}
 
 	.secondary-mode-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		border: 0;
 		background: none;
-		padding: 0;
+		padding: 0.5rem 0;
 		color: var(--purple);
 		font-size: 0.82rem;
 		font-weight: 800;
+		text-align: left;
 		text-decoration: underline;
 		text-underline-offset: 3px;
 		cursor: pointer;
@@ -1562,12 +1627,12 @@
 		position: static;
 		background: var(--report-soft);
 		display: flex;
-		gap: 1.25rem;
+		gap: 0.5rem 1.25rem;
 		align-items: center;
 		flex-wrap: wrap;
 		border-top: 2px solid var(--ink);
 		border-bottom: 1px solid var(--line);
-		padding: 0.95rem 1.1rem;
+		padding: 0.65rem 1.1rem;
 		margin-bottom: 0.5rem;
 	}
 
@@ -1581,21 +1646,27 @@
 	}
 
 	.chapter-jump select {
+		box-sizing: border-box;
+		min-height: 44px;
 		color: var(--ink);
 		background: var(--report-paper);
 		border: 1px solid var(--report-border);
 		border-radius: 0;
-		padding: 0.45rem 2rem 0.45rem 0.7rem;
+		padding: 0.55rem 2rem 0.55rem 0.7rem;
 		max-width: 24rem;
-		font-size: 0.8rem;
+		font-size: 1rem;
 	}
 
 	.reading-toolbar button {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		background: none;
 		color: var(--purple);
 		border: 0;
-		padding: 0;
-		font-size: 0.78rem;
+		padding: 0.5rem 0.25rem;
+		font-size: 0.82rem;
 		font-weight: 800;
 		cursor: pointer;
 	}
@@ -1607,7 +1678,12 @@
 	}
 
 	.reading-toolbar a {
-		font-size: 0.78rem;
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		padding: 0.5rem 0.25rem;
+		font-size: 0.82rem;
 		margin-left: auto;
 		color: var(--purple);
 		font-weight: 800;
@@ -1615,12 +1691,14 @@
 
 	.report-reading > details {
 		border-bottom: 1px solid var(--line);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.report-reading > details > summary {
 		display: flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 1rem;
 		padding: 1.35rem 0;
 		cursor: pointer;
@@ -1659,10 +1737,10 @@
 	.chapter-links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.6rem 1.2rem;
+		gap: 0.15rem 1.2rem;
 		margin: 0 0 1.6rem 3.5rem;
 		max-width: 70ch;
-		padding: 0.95rem 1.1rem;
+		padding: 0.8rem 1.1rem;
 		background: var(--report-soft);
 		border-left: 4px solid var(--purple);
 		border-radius: 0;
@@ -1677,6 +1755,11 @@
 	}
 
 	.chapter-links a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		padding: 0.35rem 0;
 		font-size: 0.88rem;
 		text-decoration: underline;
 		text-underline-offset: 3px;
@@ -1740,7 +1823,7 @@
 
 	.chapter-copy :global(figure) {
 		margin: 2rem 0;
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.chapter-copy :global(img) {
@@ -1785,7 +1868,7 @@
 	}
 
 	.chapter-copy :global([id]) {
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.chapter-interactive {
@@ -1858,6 +1941,10 @@
 	}
 
 	.report-footer > a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		margin-left: auto;
 		color: var(--purple);
 		font-size: 0.82rem;
@@ -1875,25 +1962,22 @@
 		.download-bar {
 			align-items: flex-start;
 			flex-direction: column;
-			gap: 0.65rem;
+			gap: 0.1rem;
 		}
 
 		.download-links {
-			gap: 1rem;
+			gap: 0.1rem 1rem;
 			font-size: 0.76rem;
-		}
-
-		.mode-bar {
-			display: flex;
-			overflow-x: auto;
-			scrollbar-width: thin;
 		}
 
 		.mode-tab {
-			flex: 1 0 auto;
-			white-space: nowrap;
-			padding: 0.8rem 0.85rem;
-			font-size: 0.76rem;
+			flex-direction: column;
+			gap: 0.2rem;
+			padding: 0.55rem 0.35rem;
+			font-size: 0.75rem;
+			line-height: 1.2;
+			white-space: normal;
+			overflow-wrap: break-word;
 		}
 
 		.quick-takeaways,

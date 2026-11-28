@@ -399,6 +399,8 @@
 		outline-offset: 3px;
 	}
 	.mode-list button {
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 2px solid var(--color-surface-500);
 		background: var(--color-secondary-800);
 		color: var(--color-surface-50);
@@ -519,6 +521,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		box-sizing: border-box;
+		min-height: 44px;
 		gap: 0.5rem;
 		background: var(--panel-chip);
 		color: var(--panel-ink);
@@ -582,8 +586,12 @@
 		margin-left: 0.5rem;
 	}
 	.ask {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		margin-top: auto;
-		padding: 1rem 0 0;
+		padding: 0.65rem 0;
 		background: none;
 		border: 0;
 		color: var(--panel-purple);
