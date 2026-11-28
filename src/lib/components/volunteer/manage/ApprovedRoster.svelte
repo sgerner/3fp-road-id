@@ -393,7 +393,7 @@
 					class="bg-surface-800 text-surface-50 border-surface-500 inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-black tabular-nums"
 				>
 					<IconUsers class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					{totalApprovedVolunteersCount || volunteers.length}
+					{totalApprovedVolunteersCount}
 				</span>
 			</div>
 			<p class="text-surface-300 m-0 mt-1 text-sm">

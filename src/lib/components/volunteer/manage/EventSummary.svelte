@@ -12,6 +12,7 @@
 		waitlisted?: number;
 		declined?: number;
 		approved?: number;
+		checkedIn?: number;
 		attending?: number;
 		hours?: number;
 	};
@@ -95,6 +96,15 @@
 			<span class="font-bold">{counts.approved ?? 0}</span>
 			<span>Approved</span>
 		</div>
+		{#if (counts.checkedIn ?? counts.attending ?? 0) > 0}
+			<div
+				class="bg-primary-500 text-surface-950 flex items-center gap-1.5 rounded-none! px-3 py-1 text-sm font-bold"
+			>
+				<IconCheckCircle class="h-3.5 w-3.5" aria-hidden="true" />
+				<span class="font-bold">{counts.checkedIn ?? counts.attending ?? 0}</span>
+				<span>Checked In</span>
+			</div>
+		{/if}
 		{#if (counts.pending ?? 0) > 0}
 			<div
 				class="bg-warning-500 text-surface-950 flex items-center gap-1.5 rounded-none! px-3 py-1 text-sm font-bold"

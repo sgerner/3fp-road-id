@@ -22,6 +22,7 @@
 		VOLUNTEER_MERGE_TAGS,
 		getMergeTagExample
 	} from '#lib/volunteer/merge-tags';
+	import { computeTargetVolunteerCount } from '#lib/volunteer/manage-utils.js';
 	import { slide } from 'svelte/transition';
 
 	/** @type {any[]} */
@@ -75,14 +76,7 @@
 	export let hostNotificationDisabled = false;
 
 	let targetStatuses = ['approved'];
-	$: targetVolunteerCount = targetStatuses.reduce((total, status) => {
-		if (status === 'approved') return total + (volunteerCounts.approved || 0);
-		if (status === 'pending') return total + (volunteerCounts.pending || 0);
-		if (status === 'waitlisted') return total + (volunteerCounts.waitlisted || 0);
-		if (status === 'declined') return total + (volunteerCounts.declined || 0);
-		if (status === 'checked_in') return total + (volunteerCounts.checkedIn || 0);
-		return total;
-	}, 0);
+	$: targetVolunteerCount = computeTargetVolunteerCount(volunteerCounts, targetStatuses);
 
 	function formatEmailType(type) {
 		if (type === 'thankyou' || type === 'thank_you') {
@@ -306,6 +300,7 @@
 	function isScheduledEmail(email) {
 		if (!email) return false;
 		if (email.emailType === 'immediate') return false;
+		if (email.isActive === false || email.is_active === false) return false;
 		return !email.lastSentAt;
 	}
 
@@ -450,6 +445,17 @@
 		}
 	}
 
+	function clearImmediateEmailDraft() {
+		const clearedEmail = { subject: '', body: '', requireConfirmation: false };
+		immediateValuesInitialised = false;
+		lastImmediateSubject = clearedEmail.subject;
+		lastImmediateBody = clearedEmail.body;
+		immediateEmail = clearedEmail;
+		immediateAiPrompt = '';
+		immediateAiOpen = false;
+		immediateAiError = '';
+	}
+
 	async function handleSendImmediateEmail() {
 		immediateEmailError = '';
 		immediateEmailSuccess = '';
@@ -469,17 +475,31 @@
 		try {
 			const result = await onSendImmediateEmail({ ...immediateEmail, targetStatuses });
 			const sentCount = result?.sentCount ?? targetVolunteerCount;
+			clearImmediateEmailDraft();
 			immediateEmailSuccess = `Email sent to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`;
-			const clearedEmail = { subject: '', body: '', requireConfirmation: false };
-			immediateValuesInitialised = false;
-			lastImmediateSubject = clearedEmail.subject;
-			lastImmediateBody = clearedEmail.body;
-			immediateEmail = clearedEmail;
+			if (result?.historyWarning) {
+				immediateEmailError = result.historyWarning;
+			}
 		} catch (error) {
-			immediateEmailError = error?.message || 'Unable to send the volunteer email right now.';
+			const errObj = /** @type {any} */ (error);
+			if (toDeliveredCount(errObj) > 0) {
+				const delivered = toDeliveredCount(errObj);
+				clearImmediateEmailDraft();
+				immediateEmailSuccess = `Email sent to ${delivered} volunteer${delivered === 1 ? '' : 's'}.`;
+			}
+			immediateEmailError = errObj?.message || 'Unable to send the volunteer email right now.';
 		} finally {
 			immediateEmailSending = false;
 		}
+	}
+
+	/**
+	 * @param {any} err
+	 * @returns {number}
+	 */
+	function toDeliveredCount(err) {
+		const numeric = Number(err?.sentCount ?? 0);
+		return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
 	}
 
 	function resetImmediateFeedback() {
@@ -769,17 +789,17 @@
 						Target Statuses
 					</span>
 					<div class="flex flex-wrap gap-2">
-						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500/15 text-warning-600 border-warning-500/30' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-500/15 text-surface-600 border-surface-500/30' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500/15 text-error-600 border-error-500/30' }] as status (status.value)}
+						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500 text-surface-950 border-success-500' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-primary-500 text-surface-950 border-primary-500' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500 text-surface-950 border-warning-500' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-300 text-surface-950 border-surface-300' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500 text-surface-950 border-error-500' }] as status (status.value)}
 							<label
-								class="flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors select-none
+								class="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition-colors select-none
 								{targetStatuses.includes(status.value)
 									? status.activeColor
-									: 'border-surface-300-700 bg-surface-50-950/60 text-surface-400 hover:text-surface-200 hover:border-surface-500'}"
+									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
 							>
 								<input
 									type="checkbox"
 									value={status.value}
-									class="hidden"
+									class="sr-only"
 									checked={targetStatuses.includes(status.value)}
 									on:change={(e) => {
 										if (e.currentTarget.checked) {
@@ -789,7 +809,7 @@
 										}
 									}}
 								/>
-								{status.label} ({status.count})
+								<span>{status.label} ({status.count})</span>
 							</label>
 						{/each}
 					</div>
@@ -957,7 +977,7 @@
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 flex items-center gap-2"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
 						on:click={handleSendImmediateEmail}
 						disabled={immediateEmailSending || !targetVolunteerCount}
 					>
@@ -1332,7 +1352,8 @@
 								type="button"
 								class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
 								on:click={() => handleSendScheduledNow(email)}
-								disabled={feedback.sending || !volunteerCounts.approved}
+								disabled={feedback.sending ||
+									(!volunteerCounts.approved && !volunteerCounts.checkedIn)}
 							>
 								{#if feedback.sending}
 									<IconLoader class="h-4 w-4 animate-spin" />
@@ -1342,7 +1363,7 @@
 									<span>{timingMode === 'now' ? 'Send email now' : 'Send immediately'}</span>
 								{/if}
 							</button>
-							{#if !volunteerCounts.approved}
+							{#if !volunteerCounts.approved && !volunteerCounts.checkedIn}
 								<p class="text-warning-700-300 text-xs">No approved volunteers are ready yet.</p>
 							{/if}
 							{#if timingMode !== 'now'}
