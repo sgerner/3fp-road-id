@@ -12,7 +12,8 @@
 		placeholder = 'Write something useful.',
 		label = 'Article',
 		ariaLabel = '',
-		onReady = null
+		onReady = null,
+		onChange = null
 	} = $props();
 
 	const instanceId = $props.id();
@@ -37,6 +38,7 @@
 	let editor = null;
 	/** @type {any} */
 	let detachAccessibility = null;
+	let hydrated = $state(false);
 	let ready = $state(false);
 
 	$effect(() => {
@@ -57,9 +59,11 @@
 
 	function syncHiddenFields() {
 		if (!editor || !textareaEl || !modeEl) return;
-		textareaEl.value = editor.getMarkdown();
+		const markdown = editor.getMarkdown();
+		textareaEl.value = markdown;
 		currentMode = editor.isMarkdownMode() ? 'markdown' : 'wysiwyg';
 		modeEl.value = currentMode;
+		onChange?.(markdown);
 	}
 
 	function changeMode(nextMode) {
@@ -114,6 +118,7 @@
 
 	onMount(() => {
 		let destroyed = false;
+		hydrated = true;
 		void (async () => {
 			const mod = await import('@toast-ui/editor');
 			if (destroyed) return;
@@ -161,43 +166,61 @@
 </script>
 
 <div class="learn-editor-shell space-y-3">
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		{#if hasVisibleLabel}
-			<p id={labelId} class="label">{label}</p>
-		{/if}
-		<div
-			class="border-surface-500/20 bg-surface-900/60 inline-flex rounded-full border p-1"
-			role="group"
-			aria-label="Editor format"
-		>
-			<button
-				type="button"
-				aria-pressed={currentMode !== 'markdown'}
-				class="btn btn-sm {currentMode !== 'markdown'
-					? 'preset-filled-primary-500'
-					: 'preset-tonal-surface'}"
-				onclick={() => changeMode('wysiwyg')}
+	{#if hydrated}
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			{#if hasVisibleLabel}
+				<p id={labelId} class="label">{label}</p>
+			{/if}
+			<div
+				class="border-surface-500/20 bg-surface-900/60 inline-flex rounded-full border p-1"
+				role="group"
+				aria-label="Editor format"
 			>
-				Rich text
-			</button>
-			<button
-				type="button"
-				aria-pressed={currentMode === 'markdown'}
-				class="btn btn-sm {currentMode === 'markdown'
-					? 'preset-filled-primary-500'
-					: 'preset-tonal-surface'}"
-				onclick={() => changeMode('markdown')}
-			>
-				Markdown
-			</button>
+				<button
+					type="button"
+					aria-pressed={currentMode !== 'markdown'}
+					class="btn btn-sm {currentMode !== 'markdown'
+						? 'preset-filled-primary-500'
+						: 'preset-tonal-surface'}"
+					onclick={() => changeMode('wysiwyg')}
+				>
+					Rich text
+				</button>
+				<button
+					type="button"
+					aria-pressed={currentMode === 'markdown'}
+					class="btn btn-sm {currentMode === 'markdown'
+						? 'preset-filled-primary-500'
+						: 'preset-tonal-surface'}"
+					onclick={() => changeMode('markdown')}
+				>
+					Markdown
+				</button>
+			</div>
 		</div>
-	</div>
+	{:else if hasVisibleLabel}
+		<label for={`${instanceId}-fallback`} id={labelId} class="label block">{label}</label>
+	{/if}
 
-	<div class="learn-editor border-surface-500/20 overflow-hidden rounded-xl border">
+	<div
+		class="learn-editor border-surface-500/20 overflow-hidden rounded-xl border"
+		hidden={!hydrated}
+	>
 		<div bind:this={editorEl}></div>
 	</div>
 
-	<textarea bind:this={textareaEl} {name} hidden readonly></textarea>
+	<textarea
+		id={`${instanceId}-fallback`}
+		bind:this={textareaEl}
+		{name}
+		rows="10"
+		class="textarea w-full"
+		{placeholder}
+		aria-label={hasVisibleLabel ? undefined : resolvedAriaLabel}
+		aria-labelledby={hasVisibleLabel ? labelId : undefined}
+		hidden={hydrated}
+		readonly={hydrated}>{value}</textarea
+	>
 	<input bind:this={modeEl} name={modeName} type="hidden" value={mode} />
 </div>
 

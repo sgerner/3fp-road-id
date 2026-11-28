@@ -1,12 +1,13 @@
 <script>
-	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
-	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
+	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
-	import IconNewspaper from '@lucide/svelte/icons/newspaper';
+	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
-	import { fade } from 'svelte/transition';
-	import { goto } from '$app/navigation';
+	import IconNewspaper from '@lucide/svelte/icons/newspaper';
+	import IconSearch from '@lucide/svelte/icons/search';
 	import { page } from '$app/state';
+	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
@@ -16,12 +17,57 @@
 	} from '#lib/seo';
 
 	const { data } = $props();
-	let openSlug = $state('');
 
-	$effect(() => {
-		if (openSlug) return;
-		openSlug = data.initialOpenSlug || '';
+	const openSlug = $derived(data.initialOpenSlug || '');
+	const posts = $derived(data.posts || []);
+	const openPost = $derived(data.openPost || null);
+	const totalCount = $derived(Number(data.totalCount ?? posts.length));
+	const pageSize = $derived(Number(data.pageSize || 24));
+	const currentPage = $derived(Math.max(1, Number(data.page || 1)));
+	const totalPages = $derived(Math.max(1, Math.ceil(totalCount / pageSize)));
+	const basePath = $derived(`/groups/${encodeURIComponent(data.group.slug)}/news`);
+
+	const visiblePosts = $derived.by(() => {
+		const items = [...posts];
+		if (openPost && !items.some((post) => post.slug === openPost.slug)) {
+			items.unshift(openPost);
+		}
+		return items;
 	});
+
+	const rangeStart = $derived(totalCount > 0 ? (currentPage - 1) * pageSize + 1 : 0);
+	const rangeEnd = $derived(
+		totalCount > 0 ? Math.min(totalCount, (currentPage - 1) * pageSize + posts.length) : 0
+	);
+
+	/**
+	 * @param {number} pageNum
+	 * @param {number} maxPages
+	 * @returns {Array<number | 'ellipsis'>}
+	 */
+	function buildPageItems(pageNum, maxPages) {
+		if (maxPages <= 7) {
+			return Array.from({ length: maxPages }, (_, idx) => idx + 1);
+		}
+		/** @type {Array<number | 'ellipsis'>} */
+		const items = [1];
+		const windowStart = Math.max(2, pageNum - 1);
+		const windowEnd = Math.min(maxPages - 1, pageNum + 1);
+
+		if (windowStart > 2) {
+			items.push('ellipsis');
+		}
+		for (let p = windowStart; p <= windowEnd; p += 1) {
+			items.push(p);
+		}
+		if (windowEnd < maxPages - 1) {
+			items.push('ellipsis');
+		}
+		items.push(maxPages);
+		return items;
+	}
+
+	const paginationItems = $derived(buildPageItems(currentPage, totalPages));
 
 	function formatDate(value) {
 		if (!value) return 'Recently';
@@ -34,41 +80,44 @@
 		}).format(date);
 	}
 
-	function estimateReadTime(body) {
-		if (!body) return 1;
-		const words = body.split(/\s+/).length;
-		return Math.max(1, Math.ceil(words / 200));
+	function archiveHref(pageNumber) {
+		const params = new URLSearchParams();
+		if (data.search) params.set('q', data.search);
+		if (pageNumber > 1) params.set('page', String(pageNumber));
+		const query = params.toString();
+		return query ? `${basePath}?${query}` : basePath;
 	}
 
-	function isOpen(slug) {
-		return openSlug === slug;
+	function postToggleHref(slug) {
+		const nextOpen = openSlug === slug ? '' : slug;
+		const params = new URLSearchParams();
+		if (data.search) params.set('q', data.search);
+		if (currentPage > 1) params.set('page', String(currentPage));
+		if (nextOpen) params.set('open', nextOpen);
+		const query = params.toString();
+		return query ? `${basePath}?${query}` : basePath;
 	}
 
-	async function togglePost(post) {
-		const nextOpen = openSlug === post.slug ? '' : post.slug;
-		openSlug = nextOpen;
-		const url = new URL(window.location.href);
-		if (nextOpen) {
-			url.searchParams.set('open', nextOpen);
-		} else {
-			url.searchParams.delete('open');
-		}
-		await goto(`${url.pathname}${url.search}${url.hash}`, {
-			replaceState: true,
-			reset: false
-		});
-	}
-
-	const seoTitle = $derived.by(() => cleanSeoText(`${data.group.name} Updates`));
+	const seoTitle = $derived.by(() =>
+		cleanSeoText(
+			openPost?.title
+				? `${openPost.title} — ${data.group.name} Updates`
+				: `${data.group.name} Updates`
+		)
+	);
 	const seoDescription = $derived.by(() =>
 		limitSeoText(
-			`${data.group.name} updates, route changes, event recaps, volunteer asks, and announcements.`,
+			openPost?.preview_text ||
+				`${data.group.name} updates, route changes, event recaps, volunteer asks, and announcements.`,
 			165
 		)
 	);
-	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['open']));
+	const seoCanonical = $derived(
+		buildCanonicalUrl(page.url, currentPage > 1 ? ['open', 'q'] : ['open', 'q', 'page'])
+	);
 	const seoImage = $derived.by(() => {
-		const image = data.group.cover_photo_url || data.group.logo_url || '';
+		const image =
+			openPost?.cover_image_url || data.group.cover_photo_url || data.group.logo_url || '';
 		if (!image) return '';
 		try {
 			return new URL(image, page.url.origin).toString();
@@ -76,8 +125,10 @@
 			return image;
 		}
 	});
-	const hasOpenQuery = $derived(
-		Boolean(openSlug || data.initialOpenSlug || page.url.searchParams.get('open'))
+	const hasFilteredOrOpenQuery = $derived(
+		Boolean(
+			openSlug || data.search || page.url.searchParams.get('open') || page.url.searchParams.get('q')
+		)
 	);
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
@@ -112,10 +163,10 @@
 			url: seoCanonical,
 			mainEntity: {
 				'@type': 'ItemList',
-				numberOfItems: data.posts.length,
-				itemListElement: data.posts.map((post, index) => ({
+				numberOfItems: totalCount,
+				itemListElement: posts.map((post, index) => ({
 					'@type': 'ListItem',
-					position: index + 1,
+					position: (currentPage - 1) * pageSize + index + 1,
 					name: post.title,
 					url: buildAbsoluteUrl(
 						page.url.origin,
@@ -133,7 +184,7 @@
 	<meta name="description" content={seoDescription} />
 	<meta
 		name="robots"
-		content={hasOpenQuery
+		content={hasFilteredOrOpenQuery
 			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
 			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
 	/>
@@ -158,233 +209,377 @@
 	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
 </svelte:head>
 
-<div class="mx-auto w-full max-w-4xl pb-10">
-	<nav class="mb-4 flex flex-wrap items-center gap-2 text-sm opacity-75">
-		<a class="hover:opacity-100" href="/groups">Groups</a>
-		<span aria-hidden="true">/</span>
-		<a class="hover:opacity-100" href={`/groups/${data.group.slug}`}>{data.group.name}</a>
-		<span aria-hidden="true">/</span>
-		<span class="text-surface-600-400">Updates</span>
+<div class="mx-auto w-full max-w-5xl pb-12">
+	<nav
+		aria-label="Breadcrumb"
+		class="mb-4 flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.14em] uppercase"
+	>
+		<a class="text-surface-300 hover:text-primary-500" href="/groups">Groups</a>
+		<span class="text-surface-500" aria-hidden="true">/</span>
+		<a class="text-surface-300 hover:text-primary-500" href={`/groups/${data.group.slug}`}
+			>{data.group.name}</a
+		>
+		<span class="text-surface-500" aria-hidden="true">/</span>
+		<span class="text-primary-500">Updates</span>
 	</nav>
 
 	<!-- Hero Section -->
-	<section class="news-hero relative overflow-hidden" in:fade={{ duration: 240 }}>
-		<div class="news-hero-cover">
-			{#if data.group.cover_photo_url}
-				<img
-					src={data.group.cover_photo_url}
-					alt={`${data.group.name} cover`}
-					class="news-hero-image"
-					loading="lazy"
-				/>
-			{:else}
-				<div class="news-hero-fallback"></div>
-			{/if}
-			<div class="news-hero-scrim"></div>
-		</div>
-
-		<div
-			class="relative z-10 flex min-h-[190px] flex-col justify-between p-4 md:min-h-[220px] md:p-6"
-		>
-			<div class="flex items-start justify-between gap-3">
-				<div class="news-hero-pill">
-					<IconNewspaper class="h-4 w-4 text-white" />
-					<span>Updates archive</span>
-				</div>
+	<section class="news-hero" aria-labelledby="group-news-heading">
+		<div class="news-hero-main">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<p
+					class="text-primary-500 m-0 inline-flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+				>
+					<IconNewspaper class="h-4 w-4" aria-hidden="true" />
+					<span>Updates Archive</span>
+				</p>
 				<a
-					class="btn btn-sm preset-tonal-surface/70 inline-flex items-center gap-2"
+					class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase"
 					href={`/groups/${data.group.slug}`}
 				>
 					<IconChevronLeft class="h-4 w-4" />
 					Back to group
 				</a>
 			</div>
-			<div>
-				<h1 class="text-2xl font-black text-white md:text-3xl">{data.group.name}</h1>
-				<p class="mt-2 max-w-2xl text-sm leading-6 text-white/80">
-					Announcements, route changes, event recaps, volunteer asks, and other updates from the
-					group, newest first.
-				</p>
+
+			<h1
+				id="group-news-heading"
+				class="text-surface-50! m-0 mt-3 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+			>
+				{data.group.name}
+			</h1>
+			<p class="text-surface-300 m-0 mt-3 max-w-2xl text-sm leading-relaxed sm:text-base">
+				Announcements, route changes, event recaps, volunteer asks, and public updates, newest
+				first.
+			</p>
+		</div>
+
+		{#if data.group.cover_photo_url}
+			<div class="news-hero-media">
+				<div class="bg-tertiary-500 w-2 shrink-0" aria-hidden="true"></div>
+				<img
+					src={data.group.cover_photo_url}
+					alt={`${data.group.name} cover`}
+					class="h-48 w-full object-cover md:h-full"
+					loading="lazy"
+				/>
 			</div>
+		{/if}
+	</section>
+
+	<!-- Search & Count Toolbar -->
+	<section
+		aria-label="Search updates archive"
+		class="border-surface-800 bg-surface-900 flex flex-col gap-4 border-2 border-t-0 px-5 py-4 sm:px-6"
+	>
+		<form class="flex flex-col gap-2 sm:flex-row" method="GET" action={basePath}>
+			<label class="min-w-0 flex-1" for="group-news-search-input">
+				<span class="sr-only">Search updates</span>
+				<input
+					id="group-news-search-input"
+					type="search"
+					name="q"
+					value={data.search || ''}
+					placeholder="Search updates by keyword…"
+					autocomplete="off"
+					class="input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full border-2"
+				/>
+			</label>
+			<div class="flex items-center gap-2">
+				<button
+					type="submit"
+					class="btn preset-filled-primary-500 inline-flex items-center gap-2 px-5 py-2.5 text-xs font-black uppercase"
+				>
+					<IconSearch class="h-4 w-4" aria-hidden="true" />
+					<span>Search</span>
+				</button>
+				{#if data.search}
+					<a
+						href={basePath}
+						class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2 px-4 py-2.5 text-xs font-black uppercase"
+					>
+						Clear
+					</a>
+				{/if}
+			</div>
+		</form>
+
+		<div class="flex flex-wrap items-center justify-between gap-2 text-xs" aria-live="polite">
+			<p class="text-surface-200 m-0 font-bold tracking-[0.12em] uppercase">
+				{#if data.search}
+					{totalCount} {totalCount === 1 ? 'update' : 'updates'} matching “{data.search}”
+				{:else}
+					{totalCount} archived {totalCount === 1 ? 'update' : 'updates'}
+				{/if}
+			</p>
+			{#if totalCount > 0}
+				<p class="text-surface-300 m-0 tabular-nums">
+					Showing {rangeStart}–{rangeEnd} of {totalCount}
+					{#if totalPages > 1}
+						· Page {currentPage} of {totalPages}
+					{/if}
+				</p>
+			{/if}
 		</div>
 	</section>
 
 	<!-- Posts List -->
-	{#if data.posts.length}
-		<div class="mt-5 space-y-4">
-			{#each data.posts as post, i}
-				<article
-					class="news-card group relative overflow-hidden border p-5 transition-all duration-200"
-					style="--stagger: {i}"
-					in:fade={{ duration: 200, delay: i * 50 }}
-				>
+	{#if visiblePosts.length}
+		<div class="mt-6 flex flex-col gap-4">
+			{#each visiblePosts as post, i (post.id || post.slug)}
+				{@const isExpanded = openSlug === post.slug}
+				{@const detail = isExpanded && openPost?.slug === post.slug ? openPost : null}
+				{@const toggleHref = postToggleHref(post.slug)}
+
+				<article class="news-card {isExpanded ? 'expanded' : ''}">
 					<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
 						<div class="min-w-0 flex-1">
-							<!-- Meta -->
-							<div class="flex flex-wrap items-center gap-3 text-xs opacity-60">
+							<div
+								class="text-surface-300 flex flex-wrap items-center gap-3 text-xs font-bold tracking-[0.14em] uppercase"
+							>
+								<span class="text-tertiary-500 font-black italic tabular-nums">
+									{String((currentPage - 1) * pageSize + i + 1).padStart(2, '0')}
+								</span>
 								<span>{formatDate(post.published_at || post.created_at)}</span>
-								{#if post.body}
-									<span class="flex items-center gap-1">
-										<IconClock3 class="h-3 w-3" />
-										{estimateReadTime(post.body)} min read
+								{#if post.source_url}
+									<span
+										class="bg-secondary-500 text-surface-50 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.12em] uppercase"
+									>
+										Imported archive
+									</span>
+								{/if}
+								{#if detail?.estimatedReadMinutes}
+									<span class="inline-flex items-center gap-1">
+										<IconClock3 class="h-3.5 w-3.5" aria-hidden="true" />
+										{detail.estimatedReadMinutes} min read
 									</span>
 								{/if}
 							</div>
 
-							<!-- Title -->
-							<h2 class="mt-2 text-xl leading-snug font-bold">
-								<button
-									type="button"
-									class="hover:text-primary-400 inline-flex cursor-pointer items-center gap-2 text-left transition-colors"
-									onclick={() => togglePost(post)}
+							<h2
+								class="text-surface-50! m-0 mt-2 text-xl leading-snug font-black uppercase sm:text-2xl"
+							>
+								<a
+									class="hover:text-primary-500 inline-flex items-center gap-2 text-inherit! no-underline"
+									href={toggleHref}
+									data-sveltekit-noscroll
+									data-sveltekit-replacestate
+									aria-expanded={isExpanded}
+									aria-controls={detail ? `news-post-body-${post.id}` : undefined}
 								>
-									{post.title}
-									{#if isOpen(post.slug)}
-										<IconChevronUp class="h-4 w-4 opacity-70" />
-									{:else}
-										<IconChevronDown class="h-4 w-4 opacity-70" />
-									{/if}
-								</button>
+									<span>{post.title}</span>
+								</a>
 							</h2>
 
-							<!-- Preview -->
 							{#if post.preview_text}
-								<p class="mt-2 line-clamp-2 text-sm leading-relaxed opacity-75">
-									{post.preview_text}
-								</p>
+								<AutoLinkText
+									text={post.preview_text}
+									plainText
+									className="text-surface-300 mt-2 block line-clamp-2 text-sm leading-relaxed"
+								/>
 							{/if}
 						</div>
 
-						<!-- CTA -->
 						<div class="shrink-0 sm:pt-1">
-							<button
-								type="button"
-								class="btn btn-sm preset-tonal-surface group-hover:preset-filled-primary-500 flex items-center gap-1.5 transition-all"
-								onclick={() => togglePost(post)}
+							<a
+								href={toggleHref}
+								data-sveltekit-noscroll
+								data-sveltekit-replacestate
+								aria-expanded={isExpanded}
+								aria-label={isExpanded ? `Close ${post.title}` : `Read ${post.title}`}
+								class="btn {isExpanded
+									? 'border-surface-500 bg-surface-950 text-surface-50 border-2'
+									: 'preset-filled-primary-500'} inline-flex items-center gap-1.5 px-4 py-2 text-xs font-black uppercase"
 							>
-								{#if isOpen(post.slug)}
-									Close
+								{#if isExpanded}
+									<span>Close</span>
+									<IconChevronUp class="h-4 w-4" aria-hidden="true" />
 								{:else}
-									Open
+									<span>Read</span>
+									<IconArrowRight class="h-4 w-4" aria-hidden="true" />
 								{/if}
-							</button>
+							</a>
 						</div>
 					</div>
 
-					{#if isOpen(post.slug)}
-						<div class="border-surface-500/15 mt-4 border-t pt-4" in:fade={{ duration: 180 }}>
+					{#if detail}
+						<div id={`news-post-body-${post.id}`} class="border-surface-800 mt-5 border-t-2 pt-5">
+							{#if detail.cover_image_url}
+								<img
+									src={detail.cover_image_url}
+									alt={detail.title}
+									loading="lazy"
+									class="border-surface-800 mb-5 max-h-96 w-full border-2 object-cover"
+								/>
+							{/if}
+
+							{#if detail.source_name || detail.source_published_at || safeNavigationUrl(detail.source_url)}
+								<div
+									class="text-surface-300 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+								>
+									{#if detail.source_name}
+										<span>{detail.source_name}</span>
+									{/if}
+									{#if detail.source_published_at}
+										<span>Originally published {formatDate(detail.source_published_at)}</span>
+									{/if}
+									{#if safeNavigationUrl(detail.source_url)}
+										<a
+											href={safeNavigationUrl(detail.source_url)}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="text-primary-500 font-bold underline underline-offset-2"
+										>
+											View source
+										</a>
+									{/if}
+								</div>
+							{/if}
+
 							<div class="prose prose-invert news-prose max-w-none">
-								{@html post.bodyHtml}
+								{@html detail.bodyHtml}
 							</div>
 						</div>
 					{/if}
 				</article>
 			{/each}
 		</div>
+
+		{#if totalPages > 1}
+			<nav
+				class="border-surface-800 bg-surface-900 mt-8 flex flex-wrap items-center justify-between gap-3 border-2 p-4"
+				aria-label="Updates archive pages"
+			>
+				<div>
+					{#if currentPage > 1}
+						<a
+							href={archiveHref(currentPage - 1)}
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2 px-4 py-2 text-xs font-black uppercase"
+						>
+							Previous
+						</a>
+					{/if}
+				</div>
+
+				<div class="flex flex-wrap items-center justify-center gap-1.5">
+					{#each paginationItems as item, idx (item === 'ellipsis' ? `ellipsis-${idx}` : item)}
+						{#if item === 'ellipsis'}
+							<span class="text-surface-400 px-2 text-xs font-black" aria-hidden="true">…</span>
+						{:else}
+							<a
+								href={archiveHref(item)}
+								aria-current={item === currentPage ? 'page' : undefined}
+								aria-label={`Page ${item}`}
+								class="inline-flex min-h-9 min-w-9 items-center justify-center border-2 px-3 py-1.5 text-xs font-black tabular-nums no-underline {item ===
+								currentPage
+									? 'border-primary-500 bg-primary-500 text-surface-950'
+									: 'border-surface-600 bg-surface-950 text-surface-50 hover:border-primary-500'}"
+							>
+								{item}
+							</a>
+						{/if}
+					{/each}
+				</div>
+
+				<div>
+					{#if currentPage < totalPages}
+						<a
+							href={archiveHref(currentPage + 1)}
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2 px-4 py-2 text-xs font-black uppercase"
+						>
+							Older updates
+						</a>
+					{/if}
+				</div>
+			</nav>
+		{/if}
 	{:else}
-		<!-- Empty State -->
 		<section
-			class="border-surface-500/20 bg-surface-950/40 mt-5 border border-dashed p-10 text-center"
-			in:fade={{ duration: 200 }}
+			class="border-surface-800 bg-surface-900 border-t-secondary-500 mt-6 border-2 border-t-4 p-10 text-center"
 		>
 			<div
-				class="bg-surface-800/50 mx-auto flex h-16 w-16 items-center justify-center rounded-full"
+				class="bg-surface-950 border-surface-700 text-primary-500 mx-auto flex h-14 w-14 items-center justify-center border-2"
+				aria-hidden="true"
 			>
-				<IconNewspaper class="h-8 w-8 opacity-50" />
+				<IconNewspaper class="h-7 w-7" />
 			</div>
-			<h2 class="mt-4 text-xl font-bold">No updates yet</h2>
-			<p class="mt-2 text-sm opacity-70">Check back soon for updates from {data.group.name}.</p>
+			{#if data.search}
+				<h2 class="text-surface-50! m-0 mt-4 text-xl font-black uppercase">No matching updates</h2>
+				<p class="text-surface-300 m-0 mt-2 text-sm">
+					No published updates matched “{data.search}”.
+				</p>
+				<div class="mt-5">
+					<a
+						href={basePath}
+						class="btn preset-filled-primary-500 inline-flex items-center px-5 py-2.5 text-xs font-black uppercase"
+					>
+						Clear search
+					</a>
+				</div>
+			{:else}
+				<h2 class="text-surface-50! m-0 mt-4 text-xl font-black uppercase">No updates yet</h2>
+				<p class="text-surface-300 m-0 mt-2 text-sm">
+					Check back soon for updates from {data.group.name}.
+				</p>
+			{/if}
 		</section>
 	{/if}
 </div>
 
 <style>
 	.news-hero {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		background: var(--color-surface-950);
-		border: 1px solid rgb(251 191 36 / 0.18);
+		border: 2px solid var(--color-surface-800);
+		border-left: 4px solid var(--color-primary-500);
 	}
 
-	.news-hero-cover {
-		position: absolute;
-		inset: 0;
+	@media (min-width: 768px) {
+		.news-hero:has(.news-hero-media) {
+			grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+		}
 	}
 
-	.news-hero-image {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
+	.news-hero-main {
+		padding: 1.5rem;
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
 	}
 
-	.news-hero-fallback {
-		position: absolute;
-		inset: 0;
-		background: linear-gradient(
-			130deg,
-			color-mix(in oklab, var(--color-primary-700) 70%, transparent),
-			color-mix(in oklab, var(--color-secondary-600) 60%, transparent)
-		);
+	@media (min-width: 640px) {
+		.news-hero-main {
+			padding: 2rem;
+		}
 	}
 
-	.news-hero-scrim {
-		position: absolute;
-		inset: 0;
-		background: linear-gradient(
-			to top,
-			rgb(10 10 15 / 0.84),
-			rgb(10 10 15 / 0.52) 45%,
-			rgb(10 10 15 / 0.35) 70%,
-			rgb(10 10 15 / 0.2)
-		);
+	.news-hero-media {
+		display: flex;
+		min-height: 12rem;
+		border-top: 2px solid var(--color-surface-800);
 	}
 
-	.news-hero-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
-		border: 1px solid rgb(255 255 255 / 0.2);
-		background: rgb(7 12 26 / 0.55);
-
-		padding: 0.3rem 0.65rem;
-		font-size: 0.7rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: rgb(255 255 255 / 0.9);
+	@media (min-width: 768px) {
+		.news-hero-media {
+			border-top: 0;
+			border-left: 2px solid var(--color-surface-800);
+		}
 	}
 
-	/* News Cards */
 	.news-card {
-		background: color-mix(in oklab, var(--color-surface-900) 95%, var(--color-surface-800) 5%);
-		border-color: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-
-		animation: card-in 380ms ease both;
-		animation-delay: calc(var(--stagger, 0) * 60ms);
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-800);
+		padding: 1.25rem;
 	}
 
 	.news-card:hover {
-		border-color: color-mix(in oklab, var(--color-primary-500) 30%, transparent);
-
-		transform: translateY(-2px);
+		border-color: var(--color-surface-600);
 	}
 
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: translateY(12px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
-	.line-clamp-2 {
-		display: -webkit-box;
-		line-clamp: 2;
-		-webkit-line-clamp: 2;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
+	.news-card.expanded {
+		background: var(--color-surface-950);
+		border-color: var(--color-surface-700);
+		border-top: 4px solid var(--color-primary-500);
 	}
 </style>

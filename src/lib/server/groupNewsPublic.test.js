@@ -4,9 +4,12 @@ import {
 	PUBLIC_GROUP_NEWS_GROUP_COLUMNS,
 	PUBLIC_GROUP_NEWS_POST_COLUMNS,
 	PUBLIC_GROUP_NEWS_PROFILE_COLUMNS,
+	PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
 	getGroupNewsProfilesMap,
 	getPublicGroupBySlug,
-	listPublicGroupNewsPosts
+	getPublicGroupNewsPostBySlug,
+	listPublicGroupNewsPosts,
+	listPublicGroupNewsSummaries
 } from './groupNewsPublic.js';
 
 /** @param {Record<string, any>} [handlers] */
@@ -43,6 +46,14 @@ function createSupabaseStub(handlers = {}) {
 			},
 			limit(value) {
 				record.operations.push({ method: 'limit', value });
+				return this;
+			},
+			range(from, to) {
+				record.operations.push({ method: 'range', from, to });
+				return this;
+			},
+			or(filters) {
+				record.operations.push({ method: 'or', filters });
 				return this;
 			},
 			maybeSingle() {
@@ -244,4 +255,180 @@ test('getGroupNewsProfilesMap projects only public profile display columns', asy
 		full_name: 'Alex Rider',
 		avatar_url: 'https://example.org/avatar.jpg'
 	});
+});
+
+test('listPublicGroupNewsSummaries enforces published group, non-private filter, pagination, search, and summary projection without body_markdown', async () => {
+	const unpublishedClient = createSupabaseStub({
+		groups: () => ({ data: null, error: null }),
+		group_news_posts: () => {
+			assert.fail('group_news_posts should not be queried for unpublished groups');
+		}
+	});
+	const emptyArchive = await listPublicGroupNewsSummaries(unpublishedClient, 'group_draft', {
+		page: 2,
+		pageSize: 24,
+		search: 'bike count'
+	});
+	assert.deepEqual(emptyArchive, {
+		posts: [],
+		totalCount: 0,
+		page: 2,
+		pageSize: 24,
+		search: 'bike count'
+	});
+
+	const supabase = createSupabaseStub({
+		groups: () => ({
+			data: { id: 'group_tbag', is_published: true },
+			error: null
+		}),
+		group_news_posts: () => ({
+			data: [
+				{
+					id: 'post_1',
+					group_id: 'group_tbag',
+					created_by_user_id: 'user_1',
+					updated_by_user_id: 'user_1',
+					title: 'Tempe Bike Count 2026',
+					slug: 'tempe-bike-count-2026',
+					summary: 'Volunteers counted riders at 24 intersections.',
+					body_markdown: 'Should not project into summary payloads',
+					published_at: '2026-10-01T18:00:00Z',
+					created_at: '2026-10-01T17:00:00Z',
+					updated_at: '2026-10-01T18:00:00Z',
+					is_private: false
+				},
+				{
+					id: 'post_private',
+					group_id: 'group_tbag',
+					title: 'Private Board Notes',
+					slug: 'private-board-notes',
+					summary: 'Secret',
+					published_at: '2026-10-02T18:00:00Z',
+					is_private: true
+				}
+			],
+			count: 645,
+			error: null
+		})
+	});
+
+	const archive = await listPublicGroupNewsSummaries(supabase, 'group_tbag', {
+		page: 2,
+		pageSize: 24,
+		search: 'bike count!'
+	});
+
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('*'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('body_markdown'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('is_private'), false);
+	assert.equal(supabase.queries.length, 2);
+	assert.deepEqual(supabase.queries[1].operations, [
+		{
+			method: 'select',
+			columns: PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
+			options: { count: 'exact' }
+		},
+		{ method: 'eq', column: 'group_id', value: 'group_tbag' },
+		{ method: 'not', column: 'published_at', operator: 'is', value: null },
+		{ method: 'eq', column: 'is_private', value: false },
+		{
+			method: 'order',
+			column: 'published_at',
+			options: { ascending: false, nullsFirst: false }
+		},
+		{
+			method: 'order',
+			column: 'created_at',
+			options: { ascending: false }
+		},
+		{ method: 'range', from: 24, to: 47 },
+		{
+			method: 'or',
+			filters: 'title.ilike.%bike count%,summary.ilike.%bike count%,slug.ilike.%bike count%'
+		}
+	]);
+	assert.equal(archive.totalCount, 645);
+	assert.equal(archive.page, 2);
+	assert.equal(archive.pageSize, 24);
+	assert.equal(archive.search, 'bike count');
+	assert.equal(archive.posts.length, 1);
+	assert.equal(archive.posts[0].slug, 'tempe-bike-count-2026');
+	assert.equal(archive.posts[0].preview_text, 'Volunteers counted riders at 24 intersections.');
+	assert.equal('body_markdown' in archive.posts[0], false);
+	assert.equal('is_private' in archive.posts[0], false);
+});
+
+test('getPublicGroupNewsPostBySlug enforces published group and non-private checks on single-post reads', async () => {
+	const unpublishedClient = createSupabaseStub({
+		groups: () => ({ data: null, error: null }),
+		group_news_posts: () => {
+			assert.fail('group_news_posts should not be queried for unpublished groups');
+		}
+	});
+	assert.equal(
+		await getPublicGroupNewsPostBySlug(unpublishedClient, 'group_draft', 'any-slug'),
+		null
+	);
+
+	const privatePostClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_private',
+				group_id: 'group_tbag',
+				title: 'Private Update',
+				slug: 'private-update',
+				body_markdown: 'Members only',
+				published_at: '2026-10-05T18:00:00Z',
+				is_private: true
+			},
+			error: null
+		})
+	});
+	assert.equal(
+		await getPublicGroupNewsPostBySlug(privatePostClient, 'group_tbag', 'private-update'),
+		null
+	);
+
+	const publicPostClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_older',
+				group_id: 'group_tbag',
+				created_by_user_id: 'user_1',
+				updated_by_user_id: 'user_1',
+				title: '2019 Ride Recap',
+				slug: '2019-ride-recap',
+				summary: null,
+				body_markdown: 'Full **archived** body from an older page.',
+				published_at: '2019-04-12T18:00:00Z',
+				created_at: '2019-04-12T17:00:00Z',
+				updated_at: '2019-04-12T18:00:00Z',
+				is_private: false,
+				internal_flag: true
+			},
+			error: null
+		})
+	});
+	const post = await getPublicGroupNewsPostBySlug(
+		publicPostClient,
+		'group_tbag',
+		' 2019-ride-recap '
+	);
+	assert.ok(post);
+	assert.deepEqual(publicPostClient.queries[1].operations, [
+		{ method: 'select', columns: PUBLIC_GROUP_NEWS_POST_COLUMNS },
+		{ method: 'eq', column: 'group_id', value: 'group_tbag' },
+		{ method: 'eq', column: 'slug', value: '2019-ride-recap' },
+		{ method: 'not', column: 'published_at', operator: 'is', value: null },
+		{ method: 'eq', column: 'is_private', value: false },
+		{ method: 'maybeSingle' }
+	]);
+	assert.equal(post.slug, '2019-ride-recap');
+	assert.equal(post.is_published, true);
+	assert.equal(post.preview_text, 'Full archived body from an older page.');
+	assert.equal('is_private' in post, false);
+	assert.equal('internal_flag' in post, false);
 });
