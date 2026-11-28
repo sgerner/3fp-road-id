@@ -145,6 +145,26 @@
 		})
 	);
 
+	const hasActiveUserFilters = $derived(
+		Boolean(
+			search.trim() ||
+			selectedDifficulty !== 'all' ||
+			locationFilter.trim() ||
+			datePreset !== 'anytime' ||
+			customStartDate ||
+			customEndDate
+		)
+	);
+
+	function clearUserFilters() {
+		search = '';
+		selectedDifficulty = 'all';
+		locationFilter = '';
+		datePreset = 'anytime';
+		customStartDate = '';
+		customEndDate = '';
+	}
+
 	const totalPages = $derived(Math.max(1, Math.ceil(filteredRides.length / PAGE_SIZE)));
 	const pagedRides = $derived(
 		filteredRides.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE)
@@ -492,6 +512,15 @@
 	{/if}
 
 	<!-- ── Body ── -->
+	{#if data?.geocodeUnmatched}
+		<div class="geocode-notice" role="status">
+			<IconMapPin class="h-4 w-4 shrink-0" />
+			<span>
+				We couldn’t match “{data.geocodeQuery}” to a map location. Check the postal code, city, or
+				state to filter rides by distance.
+			</span>
+		</div>
+	{/if}
 	<section class="widget-body">
 		{#if view === 'list'}
 			{#if pagedRides.length}
@@ -531,9 +560,6 @@
 										<IconMapPin class="h-3.5 w-3.5" />
 										<span>{ride.startLocationName || 'Location coming soon'}</span>
 									</div>
-									{#if tzBadge}
-										<div class="chip tz-chip">{tzBadge}</div>
-									{/if}
 									{#if ride.group?.name}
 										<div class="chip">{ride.group.name}</div>
 									{/if}
@@ -563,22 +589,14 @@
 						</button>
 					</nav>
 				{/if}
-			{:else}
+			{:else if !data?.geocodeUnmatched || hasActiveUserFilters}
 				<div class="app-empty-state">
 					<div class="empty-icon">
 						<IconBike class="h-8 w-8" />
 					</div>
 					<p>No rides match the current filters.</p>
-					{#if showFilters && (search || selectedDifficulty !== 'all' || locationFilter)}
-						<button
-							class="empty-clear"
-							onclick={() => {
-								search = '';
-								selectedDifficulty = 'all';
-								locationFilter = '';
-								datePreset = 'anytime';
-							}}
-						>
+					{#if showFilters && hasActiveUserFilters}
+						<button type="button" class="empty-clear" onclick={clearUserFilters}>
 							Clear filters
 						</button>
 					{/if}
@@ -819,7 +837,7 @@
 		--widget-surface-alt: #162438;
 		--widget-surface-glass: rgba(15, 29, 48, 0.8);
 		--widget-text: #e0e8f5;
-		--widget-text-muted: #8ca0bc;
+		--widget-text-muted: #96aac6;
 		--widget-line: #1e344f;
 		--widget-accent: #22d3ee;
 		--widget-accent-2: #a78bfa;
@@ -1073,6 +1091,19 @@
 	/* ════════════════════════════════════════════
 	   RIDE LIST & CARDS
 	════════════════════════════════════════════ */
+	.geocode-notice {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.5rem;
+		padding: 0.65rem 0.8rem;
+		border-radius: var(--widget-radius-sm);
+		background: var(--widget-surface);
+		border: 1px solid color-mix(in oklab, var(--widget-accent) 45%, var(--widget-line));
+		border-left: 3px solid var(--widget-accent);
+		color: var(--widget-text);
+		font-size: 0.82rem;
+		line-height: 1.45;
+	}
 	.widget-body {
 		flex: 1;
 	}

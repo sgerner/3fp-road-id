@@ -6,6 +6,11 @@ const MAX_ORGANIZATION_SLUG_LENGTH = 120;
 const MAX_EXCLUDED_RIDES = 50;
 const MAX_EXCLUDED_SLUG_LENGTH = 120;
 
+export const DEFAULT_RIDE_WIDGET_RADIUS_MILES = 25;
+export const DEFAULT_RIDE_WIDGET_HEIGHT = 880;
+export const MIN_RIDE_WIDGET_HEIGHT = 400;
+export const MAX_RIDE_WIDGET_HEIGHT = 2400;
+
 export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
 	organizationSlug: '',
 	location: '',
@@ -18,6 +23,7 @@ export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
 	defaultTab: 'list',
 	theme: 'auto',
 	density: 'comfortable',
+	iframeHeight: DEFAULT_RIDE_WIDGET_HEIGHT,
 	showUserFilters: true,
 	showAddButton: true,
 	prefixCity: false,
@@ -76,8 +82,24 @@ function normalizeLatLng(value, min, max) {
 	return numeric;
 }
 
+function normalizeIframeHeight(value) {
+	const numeric = toFiniteNumber(value);
+	if (numeric === null || numeric <= 0) return DEFAULT_RIDE_WIDGET_HEIGHT;
+	return clamp(Math.round(numeric), MIN_RIDE_WIDGET_HEIGHT, MAX_RIDE_WIDGET_HEIGHT);
+}
+
 export function normalizeRideWidgetConfig(input = {}) {
+	const near = safeTrim(input.near);
+	const latitude = normalizeLatLng(input.latitude, -90, 90);
+	const longitude = normalizeLatLng(input.longitude, -180, 180);
+	const hasCoordinates = latitude !== null && longitude !== null;
 	const radius = toFiniteNumber(input.radiusMiles);
+	const radiusMiles =
+		radius === null || radius <= 0
+			? near || hasCoordinates
+				? DEFAULT_RIDE_WIDGET_RADIUS_MILES
+				: null
+			: clamp(Math.round(radius * 10) / 10, 1, 500);
 	const locationFallback = [safeTrim(input.city), safeTrim(input.state)].filter(Boolean).join(' ');
 
 	return {
@@ -85,14 +107,14 @@ export function normalizeRideWidgetConfig(input = {}) {
 		location: safeTrim(input.location || locationFallback),
 		city: safeTrim(input.city),
 		state: safeTrim(input.state, 80),
-		near: safeTrim(input.near),
-		radiusMiles:
-			radius === null || radius <= 0 ? null : clamp(Math.round(radius * 10) / 10, 1, 500),
-		latitude: normalizeLatLng(input.latitude, -90, 90),
-		longitude: normalizeLatLng(input.longitude, -180, 180),
+		near,
+		radiusMiles,
+		latitude: hasCoordinates ? latitude : null,
+		longitude: hasCoordinates ? longitude : null,
 		defaultTab: normalizeChoice(safeTrim(input.defaultTab).toLowerCase(), VIEW_OPTIONS, 'list'),
 		theme: normalizeChoice(safeTrim(input.theme).toLowerCase(), THEME_OPTIONS, 'auto'),
 		density: normalizeChoice(safeTrim(input.density).toLowerCase(), DENSITY_OPTIONS, 'comfortable'),
+		iframeHeight: normalizeIframeHeight(input.iframeHeight),
 		showUserFilters: normalizeBoolean(
 			input.showUserFilters,
 			DEFAULT_RIDE_WIDGET_CONFIG.showUserFilters
@@ -124,6 +146,8 @@ export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = 
 	if (has('tab')) parsed.defaultTab = read('tab');
 	if (has('theme')) parsed.theme = read('theme');
 	if (has('density')) parsed.density = read('density');
+	if (has('height')) parsed.iframeHeight = read('height');
+	else if (has('h')) parsed.iframeHeight = read('h');
 	if (has('filters')) parsed.showUserFilters = read('filters');
 	if (has('add')) parsed.showAddButton = read('add');
 	if (has('prefixCity')) parsed.prefixCity = read('prefixCity');
@@ -162,6 +186,7 @@ export function buildRideWidgetSearchParams(config, { includeDefaults = false } 
 	setIfNeeded('tab', normalized.defaultTab, DEFAULT_RIDE_WIDGET_CONFIG.defaultTab);
 	setIfNeeded('theme', normalized.theme, DEFAULT_RIDE_WIDGET_CONFIG.theme);
 	setIfNeeded('density', normalized.density, DEFAULT_RIDE_WIDGET_CONFIG.density);
+	setIfNeeded('height', normalized.iframeHeight, DEFAULT_RIDE_WIDGET_CONFIG.iframeHeight);
 	setIfNeeded(
 		'filters',
 		normalized.showUserFilters ? 1 : 0,
@@ -272,14 +297,20 @@ function matchesExcludeList(ride, excludeRideSlugs) {
 	return !excludeRideSlugs.includes(normalizeText(ride?.slug));
 }
 
-function matchesRadius(ride, radiusMiles, center) {
+/**
+ * @param {any} ride
+ * @param {number | null} radiusMiles
+ * @param {{ latitude: number, longitude: number } | null} center
+ * @param {{ hasRadiusTarget?: boolean }} [options]
+ */
+function matchesRadius(ride, radiusMiles, center, { hasRadiusTarget = true } = {}) {
 	if (!radiusMiles) return true;
-	if (!center) return true;
+	if (!center) return !hasRadiusTarget;
 	const distance = calculateDistanceMiles(
 		center.latitude,
 		center.longitude,
-		ride?.startLatitude,
-		ride?.startLongitude
+		ride?.startLatitude ?? ride?.group?.latitude,
+		ride?.startLongitude ?? ride?.group?.longitude
 	);
 	if (distance === null) return false;
 	return distance <= radiusMiles;
@@ -312,8 +343,25 @@ function matchesLocation(ride, locationQuery) {
 	return tokens.every((token) => haystack.includes(token));
 }
 
+/**
+ * @param {any[]} rides
+ * @param {Record<string, any>} config
+ * @param {{ center?: { latitude: number, longitude: number, label?: string } | null }} [options]
+ */
 export function filterRidesForWidget(rides, config, { center = null } = {}) {
 	const normalized = normalizeRideWidgetConfig(config);
+	const effectiveCenter =
+		center ??
+		(normalized.latitude !== null && normalized.longitude !== null
+			? { latitude: normalized.latitude, longitude: normalized.longitude }
+			: null);
+	const hasRadiusTarget = Boolean(
+		effectiveCenter || normalized.near || normalized.location || normalized.city || normalized.state
+	);
+	const locationActsAsRadiusFallback = Boolean(
+		normalized.radiusMiles && !normalized.near && normalized.location
+	);
+
 	return (rides ?? []).filter((ride) => {
 		const matchesLegacyCityState =
 			!normalized.location &&
@@ -322,9 +370,40 @@ export function filterRidesForWidget(rides, config, { center = null } = {}) {
 
 		return (
 			matchesOrganization(ride, normalized.organizationSlug) &&
-			(matchesLocation(ride, normalized.location) || matchesLegacyCityState) &&
+			(locationActsAsRadiusFallback ||
+				matchesLocation(ride, normalized.location) ||
+				matchesLegacyCityState) &&
 			matchesExcludeList(ride, normalized.excludeRideSlugs) &&
-			matchesRadius(ride, normalized.radiusMiles, center)
+			matchesRadius(ride, normalized.radiusMiles, effectiveCenter, { hasRadiusTarget })
 		);
 	});
+}
+
+/**
+ * Aggregate active host organizations from published upcoming rides (`rideCount >= 1`).
+ * @param {any[]} [rides]
+ * @returns {{ slug: string, name: string, city: string, state: string, rideCount: number }[]}
+ */
+export function aggregateUpcomingRideOrganizations(rides = []) {
+	/** @type {Map<string, { slug: string, name: string, city: string, state: string, rideCount: number }>} */
+	const bySlug = new Map();
+	for (const ride of Array.isArray(rides) ? rides : []) {
+		const rawGroup = Array.isArray(ride?.group) ? ride.group[0] : ride?.group;
+		const slug = safeTrim(rawGroup?.slug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase();
+		const name = safeTrim(rawGroup?.name);
+		if (!slug || !name) continue;
+		const existing = bySlug.get(slug);
+		if (existing) {
+			existing.rideCount += 1;
+		} else {
+			bySlug.set(slug, {
+				slug,
+				name,
+				city: safeTrim(rawGroup?.city),
+				state: safeTrim(rawGroup?.state_region || rawGroup?.state, 80),
+				rideCount: 1
+			});
+		}
+	}
+	return Array.from(bySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
 }

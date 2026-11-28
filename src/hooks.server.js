@@ -4,6 +4,7 @@ import {
 	normalizeHostname
 } from '#lib/microsites/host';
 import { lookupCustomDomainMicrositeSlug } from '#lib/server/micrositeRouting';
+import { applySecurityAndFramingHeaders } from '#lib/server/rideWidgetServer';
 import { resolveVisitorLocation, shouldSkipVisitorLocation } from '#lib/server/visitorLocation';
 
 const redirectCodes = new Set([
@@ -103,27 +104,9 @@ export const handle = async ({ event, resolve }) => {
 	if (routeId === '/api/auth/session') {
 		response.headers.set('cache-control', 'private, no-store');
 	}
-	const securityHeaders = {
-		'x-content-type-options': 'nosniff',
-		'referrer-policy': 'strict-origin-when-cross-origin',
-		'permissions-policy':
-			'camera=(), geolocation=(), microphone=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()',
-		'x-dns-prefetch-control': 'off',
-		'x-permitted-cross-domain-policies': 'none'
-	};
-	for (const [name, value] of Object.entries(securityHeaders)) {
-		if (!response.headers.has(name)) response.headers.set(name, value);
-	}
-	if (!pathname.startsWith('/ride/widget/frame')) {
-		if (!response.headers.has('x-frame-options')) {
-			response.headers.set('x-frame-options', 'SAMEORIGIN');
-		}
-		response.headers.append('content-security-policy', "frame-ancestors 'self'");
-	}
-
-	if (event.url.protocol === 'https:') {
-		response.headers.set('strict-transport-security', 'max-age=31536000');
-	}
+	applySecurityAndFramingHeaders(response.headers, pathname, {
+		protocol: event.url.protocol
+	});
 
 	return response;
 };

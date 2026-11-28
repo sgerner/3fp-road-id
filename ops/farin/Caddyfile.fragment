@@ -1,8 +1,24 @@
 3fp.org, www.3fp.org {
-	import security_headers
 	import access_log
 	tls {
 		dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN}
 	}
-	reverse_proxy 3fp-web:3000
+
+	@widget_frame path /ride/widget/frame /ride/widget/frame/*
+	handle @widget_frame {
+		header {
+			Strict-Transport-Security "max-age=31536000"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			-X-Frame-Options
+			-Server
+			defer
+		}
+		reverse_proxy 3fp-web:3000
+	}
+
+	handle {
+		import security_headers
+		reverse_proxy 3fp-web:3000
+	}
 }
