@@ -1,5 +1,6 @@
 <script>
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import IconShoppingBag from '@lucide/svelte/icons/shopping-bag';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -12,7 +13,8 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconHeart from '@lucide/svelte/icons/heart';
-	import { merchCart } from '#lib/merch/cart';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { formatMerchCartStatus, merchCart } from '#lib/merch/cart';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
@@ -45,6 +47,17 @@
 	let mobileCartOpen = $state(false);
 	/** @type {any} */
 	let mobileCartDialog = $state(null);
+	let pageCartStatus = $state({ message: '', seq: 0 });
+	let modalCartStatus = $state({ message: '', seq: 0 });
+
+	function announceCartStatus(message) {
+		if (!message) return;
+		if (mobileCartOpen) {
+			modalCartStatus = { message, seq: modalCartStatus.seq + 1 };
+		} else {
+			pageCartStatus = { message, seq: pageCartStatus.seq + 1 };
+		}
+	}
 
 	onMount(() => {
 		merchCart.load();
@@ -156,6 +169,15 @@
 			priceCents: variant.price_cents,
 			quantity: qty
 		});
+		announceCartStatus(
+			formatMerchCartStatus({
+				action: 'add',
+				productName: product.name,
+				variantName: variant.name,
+				quantity: qty,
+				items: get(merchCart)
+			})
+		);
 		addedProductId = product.id;
 		cartBounce = true;
 		setTimeout(() => {
@@ -167,24 +189,51 @@
 	}
 
 	function setCartLineQuantity(variantId, nextQuantity) {
+		const currentLine = (get(merchCart) ?? []).find((line) => line.variantId === variantId);
 		merchCart.setQuantity(variantId, nextQuantity);
+		if (!currentLine) return;
+		const items = get(merchCart);
+		const updatedLine = items.find((line) => line.variantId === variantId);
+		announceCartStatus(
+			formatMerchCartStatus({
+				action: 'quantity',
+				productName: currentLine.productName,
+				variantName: currentLine.variantName,
+				quantity: updatedLine?.quantity ?? nextQuantity,
+				items
+			})
+		);
 	}
 
 	function removeCartLine(variantId) {
+		const currentLine = (get(merchCart) ?? []).find((line) => line.variantId === variantId);
 		merchCart.remove(variantId);
+		if (!currentLine) return;
+		announceCartStatus(
+			formatMerchCartStatus({
+				action: 'remove',
+				productName: currentLine.productName,
+				variantName: currentLine.variantName,
+				items: get(merchCart)
+			})
+		);
 	}
 
-	function incrementQty(productId) {
+	function incrementQty(productId, productName = 'item') {
 		const current = selectedQuantity(productId);
 		if (current < 20) {
-			quantityByProduct = { ...quantityByProduct, [productId]: current + 1 };
+			const next = current + 1;
+			quantityByProduct = { ...quantityByProduct, [productId]: next };
+			announceCartStatus(`Selected quantity ${next} for ${productName}.`);
 		}
 	}
 
-	function decrementQty(productId) {
+	function decrementQty(productId, productName = 'item') {
 		const current = selectedQuantity(productId);
 		if (current > 1) {
-			quantityByProduct = { ...quantityByProduct, [productId]: current - 1 };
+			const next = current - 1;
+			quantityByProduct = { ...quantityByProduct, [productId]: next };
+			announceCartStatus(`Selected quantity ${next} for ${productName}.`);
 		}
 	}
 
@@ -402,6 +451,11 @@
 		<div
 			class="border-surface-800 flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:border-r-2 lg:px-12 lg:py-12"
 		>
+			<LiveStatusRegion
+				id="merch-cart-live-status"
+				message={pageCartStatus.message}
+				announceKey={pageCartStatus.seq}
+			/>
 			<div class="flex flex-wrap items-end justify-between gap-4">
 				<div class="flex flex-col gap-2">
 					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
@@ -584,7 +638,7 @@
 											<button
 												type="button"
 												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 w-10 cursor-pointer items-center justify-center transition pointer-coarse:w-11"
-												onclick={() => decrementQty(product.id)}
+												onclick={() => decrementQty(product.id, product.name)}
 												aria-label="Decrease quantity"
 											>
 												<IconMinus class="h-3.5 w-3.5" />
@@ -595,7 +649,7 @@
 											<button
 												type="button"
 												class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex h-12 w-10 cursor-pointer items-center justify-center transition pointer-coarse:w-11"
-												onclick={() => incrementQty(product.id)}
+												onclick={() => incrementQty(product.id, product.name)}
 												aria-label="Increase quantity"
 											>
 												<IconPlus class="h-3.5 w-3.5" />
@@ -868,6 +922,11 @@
 	onclose={() => (mobileCartOpen = false)}
 >
 	<div class="flex max-h-[80vh] flex-col">
+		<LiveStatusRegion
+			id="merch-mobile-cart-live-status"
+			message={modalCartStatus.message}
+			announceKey={modalCartStatus.seq}
+		/>
 		<div class="border-surface-950 flex items-center justify-between border-b-2 px-5 py-4">
 			<div class="flex items-center gap-2">
 				<IconShoppingBag class="text-primary-500 h-4 w-4" />

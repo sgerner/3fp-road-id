@@ -2,6 +2,7 @@
 	let { data } = $props();
 	import { goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -120,7 +121,7 @@
 			for (const id of riding_discipline_ids) p.append('riding_discipline_ids', String(id));
 			const qs = p.toString();
 			const target = url.pathname + (qs ? `?${qs}` : '');
-			goto(target, /** @type {any} */ ({ replaceState: true, keepFocus: true, noScroll: true }));
+			goto(target, { replaceState: true, reset: false });
 		} catch {}
 	}
 
@@ -209,6 +210,14 @@
 	const showSortControls = $derived(
 		Boolean(data.proximityActive || appPage.url.searchParams.get('sort') === 'name')
 	);
+	const totalGroupsCount = $derived(data.totalGroups ?? 0);
+	const groupsFilterKey = $derived(appPage.url.search);
+	const groupsStatusMessage = $derived.by(() => {
+		if (data.error) return data.error;
+		const countLabel = `${totalGroupsCount} ${totalGroupsCount === 1 ? 'group' : 'groups'}`;
+		if (totalGroupsCount === 0) return `${countLabel}. No groups match that filter yet.`;
+		return countLabel;
+	});
 
 	function filterChipClass(active) {
 		const base =
@@ -736,6 +745,11 @@
 					{data.totalGroups ?? 0}
 					{data.totalGroups === 1 ? 'group' : 'groups'}
 				</p>
+				<LiveStatusRegion
+					message={groupsStatusMessage}
+					announceKey={groupsFilterKey}
+					busy={Boolean(navigating?.to)}
+				/>
 			</div>
 
 			<div class="flex items-center gap-2">

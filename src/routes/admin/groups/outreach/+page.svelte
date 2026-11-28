@@ -8,7 +8,6 @@
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconSearch from '@lucide/svelte/icons/search';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
@@ -21,6 +20,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 
 	/** @type {Record<string, any>} */
@@ -31,8 +31,6 @@
 
 	/** @type {any} */
 	let selectedGroupId = $state(null);
-	/** @type {any} */
-	let copiedGroupId = $state(null);
 	/** @type {any} */
 	let messageByGroup = $state({});
 	/** @type {any} */
@@ -140,7 +138,11 @@
 	async function copyText(value) {
 		const text = String(value || '').trim();
 		if (!text) return;
-		await navigator.clipboard.writeText(text);
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			// Ignore clipboard failures when opening external social profiles
+		}
 	}
 
 	async function openProfileAndCopy(url, message, event) {
@@ -188,13 +190,6 @@
 
 	function hasSocials(group) {
 		return Object.values(group.social_links || {}).some(Boolean);
-	}
-
-	async function copyClaimLink(group, event) {
-		event?.stopPropagation?.();
-		await navigator.clipboard.writeText(group.claim_url);
-		copiedGroupId = group.id;
-		setTimeout(() => copiedGroupId === group.id && (copiedGroupId = null), 1400);
 	}
 
 	function openImageModal(group, target) {
@@ -636,28 +631,35 @@
 						Open {platform.replace(/_/g, ' ')}
 					</button>
 				{/each}
-				<button
-					type="button"
+				<CopyStatusButton
 					class="btn btn-sm preset-filled-secondary-500"
-					onclick={() => copyText(getMessage(group))}
+					value={getMessage(group)}
 					disabled={generating}
-				>
-					<IconCopy class="h-3.5 w-3.5" /> Copy
-				</button>
+					label="Copy"
+					copiedLabel="Copied!"
+					iconClass="h-3.5 w-3.5"
+					ariaLabel={`Copy outreach message for ${group.name}`}
+					successMessage={`Outreach message copied for ${group.name}.`}
+					errorMessage="Unable to copy outreach message."
+				/>
 			</div>
 		{/if}
 	</section>
 
 	<!-- Actions -->
 	<div class="bg-surface-900 border-surface-800 flex flex-wrap gap-2 border-y-2 px-6 py-4">
-		<button
-			type="button"
+		<CopyStatusButton
 			class="btn btn-sm preset-outlined-surface-500"
-			onclick={(event) => copyClaimLink(group, event)}
-		>
-			<IconLink class="h-3.5 w-3.5" />
-			{copiedGroupId === group.id ? 'Copied!' : 'Claim URL'}
-		</button>
+			value={group.claim_url}
+			label="Claim URL"
+			copiedLabel="Copied!"
+			icon={IconLink}
+			iconClass="h-3.5 w-3.5"
+			stopPropagation
+			ariaLabel={`Copy Claim URL for ${group.name}`}
+			successMessage={`Claim URL copied for ${group.name}.`}
+			errorMessage="Unable to copy claim URL."
+		/>
 		<form
 			method="POST"
 			action="?/enrich"
