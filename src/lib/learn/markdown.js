@@ -6,6 +6,64 @@ marked.setOptions({
 	breaks: false
 });
 
+const ALLOWED_CALLOUT_KINDS = ['info', 'warning', 'success', 'danger'];
+const ALLOWED_CALLOUT_SET = new Set(ALLOWED_CALLOUT_KINDS);
+
+function safeTrim(value) {
+	if (value === null || value === undefined) return '';
+	return String(value).trim();
+}
+
+function slugifyHeading(value) {
+	return safeTrim(value)
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[^\w\s-]/g, '')
+		.replace(/[\s_-]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+}
+
+/**
+ * @param {string} rawHref
+ * @returns {string}
+ */
+function normalizeLearnHref(rawHref) {
+	const href = safeTrim(rawHref);
+	if (!href) return href;
+
+	if (
+		/^https?:\/\/learn\.3feetplease\.org\/(?:e(?:\/|[?#]|$)|(?:[a-z]{2}\/)?new-page(?:\/|[?#]|$))/i.test(
+			href
+		)
+	) {
+		return '/learn/new';
+	}
+
+	const numberedMdMatch = href.match(/^(?:\.\/)?\d+-([a-z0-9][a-z0-9-_]*)\.md([?#].*)?$/i);
+	if (numberedMdMatch) {
+		const slug = slugifyHeading(numberedMdMatch[1]);
+		const suffix = numberedMdMatch[2] || '';
+		if (slug) return `/learn/${slug}${suffix}`;
+	}
+
+	const plainMdMatch = href.match(/^(?:\.\/)?([a-z0-9][a-z0-9-_]*)\.md([?#].*)?$/i);
+	if (plainMdMatch) {
+		const slug = slugifyHeading(plainMdMatch[1]);
+		const suffix = plainMdMatch[2] || '';
+		if (slug) return `/learn/${slug}${suffix}`;
+	}
+
+	if (
+		!/^[a-z][a-z0-9+.-]*:/i.test(href) &&
+		!/^[/#.?]/.test(href) &&
+		/^[^\s/:@]+@[^\s/:@]+\.[^\s/:@]+(?:\?.*)?$/.test(href)
+	) {
+		return `mailto:${href}`;
+	}
+
+	return href;
+}
+
 const sanitizeOptions = {
 	allowedTags: [
 		'h1',
@@ -36,29 +94,38 @@ const sanitizeOptions = {
 	],
 	allowedAttributes: {
 		a: ['href', 'name', 'target', 'rel'],
+		blockquote: [
+			{
+				name: 'data-callout',
+				values: ALLOWED_CALLOUT_KINDS
+			}
+		],
 		img: ['src', 'alt', 'title'],
 		table: ['data-stackable'],
 		td: ['data-label']
 	},
 	allowedSchemes: ['http', 'https', 'mailto'],
 	transformTags: {
-		a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer' }, true)
+		a: (tagName, attribs) => {
+			/** @type {Record<string, string>} */
+			const nextAttribs = {
+				...attribs,
+				rel: 'noopener noreferrer'
+			};
+			if (typeof nextAttribs.href === 'string') {
+				nextAttribs.href = normalizeLearnHref(nextAttribs.href);
+			}
+			return { tagName, attribs: nextAttribs };
+		},
+		blockquote: (tagName, attribs) => {
+			const callout = safeTrim(attribs['data-callout']).toLowerCase();
+			if (ALLOWED_CALLOUT_SET.has(callout)) {
+				return { tagName, attribs: { 'data-callout': callout } };
+			}
+			return { tagName, attribs: {} };
+		}
 	}
 };
-
-function safeTrim(value) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim();
-}
-
-function slugifyHeading(value) {
-	return safeTrim(value)
-		.toLowerCase()
-		.normalize('NFKD')
-		.replace(/[^\w\s-]/g, '')
-		.replace(/[\s_-]+/g, '-')
-		.replace(/^-+|-+$/g, '');
-}
 
 function stripMarkdown(text) {
 	return safeTrim(text)
@@ -293,6 +360,88 @@ function stampStackableTables(html) {
 	});
 }
 
+const WIKI_CALLOUT_DIRECTIVE_GLOBAL = /\{\s*\.is-(info|warning|success|danger)\s*\}/gi;
+const WIKI_DIRECTIVE_TOKEN_GLOBAL =
+	/\{\s*\.(?:is-(?:info|warning|success|danger)|links-list)(?:\s+\.(?:is-(?:info|warning|success|danger)|links-list))*\s*\}/gi;
+
+/**
+ * Strips Wiki.js callout/list directives outside <pre>/<code> blocks, stamps
+ * blockquote[data-callout], and normalizes legacy anchor hrefs before sanitization.
+ * @param {string} html
+ * @returns {string}
+ */
+function normalizeWikiDirectivesAndLinks(html) {
+	/** @type {string[]} */
+	const maskedBlocks = [];
+	const masked = String(html || '').replace(
+		/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi,
+		(block) => {
+			const token = `__LEARN_MASKED_CODE_${maskedBlocks.length}__`;
+			maskedBlocks.push(block);
+			return token;
+		}
+	);
+
+	// Stamp blockquote[data-callout] from trailing <p>{.is-*}</p> right after </blockquote>
+	let updated = masked.replace(
+		/<blockquote\b([^>]*)>([\s\S]*?)<\/blockquote>\s*<p>\s*\{\s*\.is-(info|warning|success|danger)\s*\}\s*<\/p>/gi,
+		(_match, attrs, inner, kind) => {
+			const normalizedKind = String(kind).toLowerCase();
+			const cleanAttrs = String(attrs || '').replace(
+				/\s*data-callout=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+				''
+			);
+			return `<blockquote${cleanAttrs} data-callout="${normalizedKind}">${inner}</blockquote>`;
+		}
+	);
+
+	// Stamp blockquote[data-callout] from {.is-*} directives inside <blockquote>...</blockquote>
+	let prev;
+	do {
+		prev = updated;
+		updated = updated.replace(
+			/<blockquote\b([^>]*)>((?:(?!<blockquote\b)[\s\S])*?)<\/blockquote>/gi,
+			(fullMatch, attrs, inner) => {
+				const matches = Array.from(inner.matchAll(WIKI_CALLOUT_DIRECTIVE_GLOBAL));
+				if (!matches.length) return fullMatch;
+				const kind = String(matches[matches.length - 1][1] || '').toLowerCase();
+				if (!ALLOWED_CALLOUT_SET.has(kind)) return fullMatch;
+				const cleanedInner = inner
+					.replace(WIKI_DIRECTIVE_TOKEN_GLOBAL, '')
+					.replace(/(?:<br\s*\/?>|\s)+(?=<\/p>)/gi, '')
+					.replace(/<p>\s*<\/p>/gi, '')
+					.trim();
+				const cleanAttrs = String(attrs || '').replace(
+					/\s*data-callout=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+					''
+				);
+				return `<blockquote${cleanAttrs} data-callout="${kind}">\n${cleanedInner}\n</blockquote>`;
+			}
+		);
+	} while (updated !== prev);
+
+	// Strip any remaining {.is-*} or {.links-list} tokens in non-code HTML
+	updated = updated
+		.replace(WIKI_DIRECTIVE_TOKEN_GLOBAL, '')
+		.replace(/(?:<br\s*\/?>|[ \t]*\n[ \t]*)+(?=<\/(?:p|li)>)/gi, '')
+		.replace(/<p>\s*<\/p>/gi, '');
+
+	// Normalize anchor hrefs before sanitize-html runs scheme checks
+	updated = updated.replace(
+		/(<a\b[^>]*?\bhref=)(["'])([\s\S]*?)\2/gi,
+		(_match, prefix, quote, rawHref) => {
+			const decoded = rawHref.replace(/&amp;/g, '&');
+			const normalizedHref = normalizeLearnHref(decoded);
+			return `${prefix}${quote}${escapeHtmlAttribute(normalizedHref)}${quote}`;
+		}
+	);
+
+	return updated.replace(
+		/__LEARN_MASKED_CODE_(\d+)__/g,
+		(_, idx) => maskedBlocks[Number(idx)] ?? ''
+	);
+}
+
 /**
  * @param {string} markdown
  * @param {{ headings?: Array<{ id: string, [key: string]: any }> | null }} [options]
@@ -308,6 +457,8 @@ export async function renderLearnMarkdown(markdown, { headings = null } = {}) {
 		return `<h${level} id="${heading.id}">${inner}</h${level}>`;
 	});
 
+	const directiveNormalizedHtml = normalizeWikiDirectivesAndLinks(htmlWithIds);
+
 	const headingAttributes = {
 		h1: ['id'],
 		h2: ['id'],
@@ -317,10 +468,11 @@ export async function renderLearnMarkdown(markdown, { headings = null } = {}) {
 		h6: ['id']
 	};
 
-	const normalizedHtml = sanitizeHtml(htmlWithIds, {
+	const normalizedHtml = sanitizeHtml(directiveNormalizedHtml, {
 		...sanitizeOptions,
 		allowedAttributes: {
 			a: sanitizeOptions.allowedAttributes.a,
+			blockquote: sanitizeOptions.allowedAttributes.blockquote,
 			img: sanitizeOptions.allowedAttributes.img,
 			...headingAttributes
 		}

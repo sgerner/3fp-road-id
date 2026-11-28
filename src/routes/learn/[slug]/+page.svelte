@@ -306,7 +306,15 @@
 	// Keep the TOC focused on the main sections across screen sizes.
 	const tocHeadingsDesktop = $derived((data.article.headings ?? []).filter((h) => h.depth <= 2));
 	const tocHeadingsMobile = $derived(tocHeadingsDesktop);
-	const attachedMediaAssets = $derived(filterLearnAttachmentAssets(data.article.assets));
+	const attachedMediaAssets = $derived(
+		filterLearnAttachmentAssets(data.article.assets).filter(
+			(asset) =>
+				typeof asset?.public_url === 'string' &&
+				asset.public_url.trim().length > 0 &&
+				typeof asset?.file_name === 'string' &&
+				asset.file_name.trim().length > 0
+		)
+	);
 	const seoTitle = $derived.by(() => cleanSeoText(data.article.title || 'Learn'));
 	const seoDescription = $derived.by(() =>
 		limitSeoText(
@@ -1039,6 +1047,46 @@
 	.learn-prose :global(ol),
 	.learn-prose :global(blockquote) {
 		max-width: min(100%, 72ch);
+	}
+
+	.learn-prose :global(blockquote[data-callout]) {
+		--callout-accent: var(--color-primary-500);
+		margin: 1.5rem 0;
+		padding: 1rem 1.25rem;
+		border: 2px solid var(--color-surface-800);
+		border-left: 6px solid var(--callout-accent);
+		background: var(--color-surface-900);
+		color: var(--color-surface-50);
+		font-style: normal;
+	}
+
+	.learn-prose :global(blockquote[data-callout] > :first-child) {
+		margin-top: 0;
+	}
+
+	.learn-prose :global(blockquote[data-callout] > :last-child) {
+		margin-bottom: 0;
+	}
+
+	.learn-prose :global(blockquote[data-callout] p::before),
+	.learn-prose :global(blockquote[data-callout] p::after) {
+		content: none;
+	}
+
+	.learn-prose :global(blockquote[data-callout='info']) {
+		--callout-accent: var(--color-primary-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='success']) {
+		--callout-accent: var(--color-success-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='warning']) {
+		--callout-accent: var(--color-warning-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='danger']) {
+		--callout-accent: var(--color-error-500);
 	}
 
 	.learn-prose :global(li) {
