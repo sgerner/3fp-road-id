@@ -8,7 +8,7 @@
 	import IconEyeOff from '@lucide/svelte/icons/eye-off';
 	import { DEFAULT_DONATION_AMOUNT, resolveDonationPrefillAmount } from '#lib/donations/constants';
 	import { loadStripe } from '@stripe/stripe-js';
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
@@ -69,6 +69,26 @@
 	let paymentElement = null;
 	let preparedSignature = '';
 	let lastPrefill = initialPrefill;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let emailPrepareTimer = null;
+	let activeRecipientKey = untrack(
+		() => `${data?.recipient?.type ?? 'main'}:${data?.recipient?.group?.slug ?? ''}`
+	);
+
+	function clearEmailPrepareTimer() {
+		if (emailPrepareTimer !== null) {
+			clearTimeout(emailPrepareTimer);
+			emailPrepareTimer = null;
+		}
+	}
+
+	function hasValidDonorEmail(value = donorEmail) {
+		return /^\S+@\S+\.\S+$/.test(String(value || '').trim());
+	}
+
+	function hasCompleteTypedEmail(value = donorEmail) {
+		return /^\S+@\S+\.\S{2,}$/.test(String(value || '').trim());
+	}
 
 	$effect(() => {
 		const nextAmount = resolveDonationPrefillAmount(prefill?.amount ?? DEFAULT_DONATION_AMOUNT);
@@ -92,6 +112,14 @@
 		};
 	});
 
+	$effect(() => {
+		const nextRecipientKey = `${recipientType}:${groupSlug}`;
+		if (nextRecipientKey !== activeRecipientKey) {
+			activeRecipientKey = nextRecipientKey;
+			teardownPaymentElement();
+		}
+	});
+
 	function formatAmount(value) {
 		const n = Number(value || 0);
 		return Number.isFinite(n) ? n.toFixed(2) : '0.00';
@@ -108,7 +136,7 @@
 	function validateDonationForm() {
 		const amountError = validateAmountOnly();
 		if (amountError) return amountError;
-		if (!String(donorEmail || '').trim()) {
+		if (!hasValidDonorEmail(donorEmail)) {
 			return 'A valid donor email is required so we can send your confirmation.';
 		}
 		return '';
@@ -129,6 +157,7 @@
 	}
 
 	function teardownPaymentElement() {
+		clearEmailPrepareTimer();
 		if (paymentElement) {
 			paymentElement.destroy();
 			paymentElement = null;
@@ -139,6 +168,44 @@
 		paymentIntentId = '';
 		paymentIntentClientSecret = '';
 		paymentReturnUrl = '';
+		preparedSignature = '';
+	}
+
+	function canAutoPreparePayment() {
+		return (
+			donationEnabled &&
+			Boolean(paymentElementHost) &&
+			!paymentFormReady &&
+			!preparingPayment &&
+			!submitting &&
+			!paymentIntentId &&
+			!validateAmountOnly()
+		);
+	}
+
+	function handleDonorEmailInput(event) {
+		clearEmailPrepareTimer();
+		const currentEmail = event?.currentTarget?.value ?? donorEmail;
+		if (!canAutoPreparePayment() || !hasCompleteTypedEmail(currentEmail)) {
+			return;
+		}
+		emailPrepareTimer = setTimeout(() => {
+			emailPrepareTimer = null;
+			if (canAutoPreparePayment() && hasCompleteTypedEmail(donorEmail)) {
+				void preparePaymentElement({ quiet: true });
+			}
+		}, 450);
+	}
+
+	function handleDonorEmailCommit(event) {
+		clearEmailPrepareTimer();
+		const currentEmail = event?.currentTarget?.value ?? donorEmail;
+		if (currentEmail !== donorEmail) {
+			donorEmail = currentEmail;
+		}
+		if (canAutoPreparePayment() && hasValidDonorEmail(currentEmail)) {
+			void preparePaymentElement({ quiet: true });
+		}
 	}
 
 	async function preparePaymentElement(options = {}) {
@@ -262,6 +329,8 @@
 
 	async function startCheckout(event) {
 		event?.preventDefault?.();
+		if (submitting || preparingPayment) return;
+		clearEmailPrepareTimer();
 		error = '';
 		success = '';
 
@@ -272,9 +341,13 @@
 		}
 
 		if (!paymentFormReady) {
-			await preparePaymentElement({ quiet: true });
-		}
-		if (!paymentFormReady) {
+			const prepared = await preparePaymentElement({ quiet: true });
+			if (!prepared || !paymentFormReady) {
+				return;
+			}
+			success =
+				'Secure payment form loaded below. Enter your payment details and submit again to complete your donation.';
+			paymentElement?.focus?.();
 			return;
 		}
 
@@ -335,13 +408,8 @@
 	}
 
 	onDestroy(() => {
+		clearEmailPrepareTimer();
 		teardownPaymentElement();
-	});
-
-	onMount(() => {
-		if (donationEnabled) {
-			void preparePaymentElement({ quiet: true });
-		}
 	});
 </script>
 
@@ -713,6 +781,9 @@
 									maxlength="160"
 									placeholder="you@example.com"
 									bind:value={donorEmail}
+									oninput={handleDonorEmailInput}
+									onchange={handleDonorEmailCommit}
+									onblur={handleDonorEmailCommit}
 									required
 								/>
 							</div>
@@ -767,7 +838,11 @@
 							<div bind:this={paymentElementHost}></div>
 							{#if !paymentFormReady}
 								<p class="text-surface-300 m-0 text-sm">
-									The card form loads automatically as the page initializes.
+									{#if preparingPayment}
+										Loading secure payment form…
+									{:else}
+										Enter your email above or submit below to load the secure card form.
+									{/if}
 								</p>
 							{/if}
 						</div>
@@ -812,7 +887,11 @@
 						</button>
 						{#if !paymentFormReady}
 							<p class="text-surface-300 m-0 text-xs">
-								Loading Stripe's secure card form directly into this page.
+								{#if preparingPayment}
+									Loading Stripe's secure card form directly into this page…
+								{:else}
+									Stripe's secure card form loads once you enter your email or continue.
+								{/if}
 							</p>
 						{/if}
 					</div>

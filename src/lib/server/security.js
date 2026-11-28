@@ -16,10 +16,181 @@ function cleanText(value) {
 	return value === null || value === undefined ? '' : String(value).trim();
 }
 
-function requestAddress(event) {
+/**
+ * Normalize an IPv4 or IPv6 address (including IPv4-mapped IPv6 forms) into a
+ * canonical string for rate-limit buckets and geolocation checks.
+ *
+ * @param {any} value
+ * @returns {string}
+ */
+export function normalizeIpAddress(value) {
+	let candidate = cleanText(value);
+	if (!candidate) return '';
+
+	if (candidate.startsWith('[')) {
+		const bracketMatch = candidate.match(/^\[([^\]]+)\](?::\d+)?$/);
+		if (!bracketMatch) return '';
+		candidate = bracketMatch[1];
+	} else {
+		const ipv4PortMatch = candidate.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+		if (ipv4PortMatch) {
+			candidate = ipv4PortMatch[1];
+		}
+	}
+
+	const zoneIndex = candidate.indexOf('%');
+	if (zoneIndex !== -1) {
+		candidate = candidate.slice(0, zoneIndex);
+	}
+
+	const family = isIP(candidate);
+	if (family === 4) {
+		return candidate;
+	}
+	if (family !== 6) {
+		return '';
+	}
+
+	const lower = candidate.toLowerCase();
+	const dottedMapped = lower.match(/(?:^|:)ffff:(\d+\.\d+\.\d+\.\d+)$/);
+	if (dottedMapped && isIP(dottedMapped[1]) === 4) {
+		const prefix = lower.slice(0, lower.lastIndexOf('ffff:')).split(':').filter(Boolean);
+		if (prefix.length <= 5 && prefix.every((part) => /^0+$/.test(part))) {
+			return dottedMapped[1];
+		}
+	}
+
+	let canonical = lower;
 	try {
-		const address = event?.getClientAddress?.();
-		if (address) return cleanText(address).slice(0, 128);
+		canonical = new URL(`http://[${lower}]/`).hostname.slice(1, -1).toLowerCase();
+	} catch {
+		canonical = lower;
+	}
+
+	const hexMapped = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+	if (hexMapped) {
+		const high = Number.parseInt(hexMapped[1], 16);
+		const low = Number.parseInt(hexMapped[2], 16);
+		return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+	}
+
+	return canonical;
+}
+
+function parseXffDepth(value) {
+	const parsed = Number.parseInt(cleanText(value), 10);
+	return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+function readEventHeader(event, name) {
+	const fromRequest = event?.request?.headers?.get?.(name);
+	if (fromRequest !== null && fromRequest !== undefined && cleanText(fromRequest)) {
+		return cleanText(fromRequest);
+	}
+	const rawHeaders = event?.platform?.req?.headers;
+	if (!rawHeaders || typeof rawHeaders !== 'object') return '';
+	const rawValue = rawHeaders[name.toLowerCase()];
+	if (Array.isArray(rawValue)) {
+		return cleanText(rawValue.join(', '));
+	}
+	return cleanText(rawValue);
+}
+
+function extractForwardedIp(headerValue, depth) {
+	const raw = cleanText(headerValue);
+	if (!raw) return '';
+	const parts = raw
+		.split(',')
+		.map((part) => cleanText(part))
+		.filter(Boolean);
+	if (!parts.length) return '';
+	const startIndex = parts.length >= depth ? parts.length - depth : parts.length - 1;
+	for (let index = startIndex; index < parts.length; index += 1) {
+		const normalized = normalizeIpAddress(parts[index]);
+		if (normalized) return normalized;
+	}
+	return '';
+}
+
+function readSocketAddress(event) {
+	const req = event?.platform?.req;
+	if (!req || typeof req !== 'object') return '';
+	return normalizeIpAddress(
+		req.socket?.remoteAddress ||
+			req.connection?.remoteAddress ||
+			req.connection?.socket?.remoteAddress ||
+			req.info?.remoteAddress
+	);
+}
+
+/**
+ * Resolve and normalize a client IP address. Proxy headers (`cf-connecting-ip`,
+ * `x-real-ip`, `x-forwarded-for`) are only read when the direct socket peer is
+ * a verified private IP address.
+ *
+ * @param {any} event
+ * @param {{ xffDepth?: number | string }} [options]
+ * @returns {string}
+ */
+export function resolveClientAddress(event, options = {}) {
+	const configuredDepth = options?.xffDepth ?? process.env.XFF_DEPTH;
+	const xffDepth = parseXffDepth(configuredDepth);
+	const hasNodeReq = Boolean(event?.platform?.req && typeof event.platform.req === 'object');
+	const socketIp = hasNodeReq ? readSocketAddress(event) : '';
+
+	if (socketIp && !isPrivateIp(socketIp)) {
+		return socketIp;
+	}
+
+	if (socketIp) {
+		try {
+			const adapterAddress = cleanText(event?.getClientAddress?.());
+			const normalizedAdapterIp = adapterAddress.includes(',')
+				? extractForwardedIp(adapterAddress, xffDepth)
+				: normalizeIpAddress(adapterAddress);
+			if (normalizedAdapterIp && normalizedAdapterIp !== socketIp) {
+				return normalizedAdapterIp;
+			}
+		} catch {
+			// Fall through to proxy-header and socket peer resolution when XFF_DEPTH
+			// exceeds the hop count (e.g. single-hop requests to Caddy or loopback).
+		}
+
+		const rawXff = readEventHeader(event, 'x-forwarded-for');
+		const xffParts = rawXff
+			? rawXff
+					.split(',')
+					.map((part) => cleanText(part))
+					.filter(Boolean)
+			: [];
+
+		if (xffDepth >= 2 && xffParts.length > 0) {
+			const xffResolved = extractForwardedIp(rawXff, xffDepth);
+			if (xffResolved) return xffResolved;
+		}
+
+		const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
+		if (realIp) return realIp;
+
+		if (xffParts.length !== 1) {
+			const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
+			if (cfConnectingIp) return cfConnectingIp;
+		}
+
+		const forwardedIp = extractForwardedIp(rawXff, xffDepth);
+		if (forwardedIp) return forwardedIp;
+
+		return socketIp;
+	}
+
+	try {
+		const address = cleanText(event?.getClientAddress?.());
+		if (address) {
+			const normalized = address.includes(',')
+				? extractForwardedIp(address, xffDepth)
+				: normalizeIpAddress(address);
+			if (normalized) return normalized;
+		}
 	} catch {
 		// Fall through to a shared bucket when the adapter cannot expose the
 		// socket address. Forwarded headers are client-controlled on deployments
@@ -55,7 +226,7 @@ export function enforceRateLimit(
 	{ name = 'request', limit = 30, windowMs = 60_000, key = '' } = {}
 ) {
 	const now = Date.now();
-	const identifier = `${name}:${key || requestAddress(event)}`;
+	const identifier = `${name}:${key || resolveClientAddress(event)}`;
 	const current = rateLimitBuckets.get(identifier);
 	const bucket =
 		current && current.resetAt > now
@@ -387,25 +558,13 @@ function isPrivateIpv4(address) {
 	);
 }
 
-function isPrivateIp(address) {
-	const normalized = cleanText(address).toLowerCase();
+export function isPrivateIp(address) {
+	const normalized = normalizeIpAddress(address);
 	if (!normalized) return true;
 	if (isIP(normalized) === 4) {
 		return isPrivateIpv4(normalized);
 	}
 	if (isIP(normalized) === 6) {
-		const mapped = normalized.match(/(?:^|:)ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
-		if (mapped) return isPrivateIpv4(mapped);
-		const mappedHex = normalized.match(/^(.*)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-		if (mappedHex) {
-			const prefix = mappedHex[1].split(':').filter(Boolean);
-			if (prefix.length <= 5 && prefix.every((part) => /^0+$/.test(part))) {
-				const high = Number.parseInt(mappedHex[2], 16);
-				const low = Number.parseInt(mappedHex[3], 16);
-				const mappedIpv4 = `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
-				return isPrivateIpv4(mappedIpv4);
-			}
-		}
 		const [firstGroup = '', secondGroup = ''] = normalized.split(':');
 		const first = Number.parseInt(firstGroup, 16);
 		const second = Number.parseInt(secondGroup || '0', 16);

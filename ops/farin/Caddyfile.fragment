@@ -4,5 +4,7 @@
 	tls {
 		dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN}
 	}
-	reverse_proxy 3fp-web:3000
+	reverse_proxy 3fp-web:3000 {
+		header_up X-Real-IP {client_ip}
+	}
 }
