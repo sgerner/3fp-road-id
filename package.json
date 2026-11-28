@@ -29,7 +29,8 @@
 		"check:ci": "svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
-		"lint": "prettier --check --cache --cache-strategy content --cache-location .cache/prettier . && eslint --cache --cache-strategy content --cache-location .cache/eslint .",
+		"check:migrations": "node scripts/check-supabase-migrations.mjs",
+		"lint": "node scripts/check-supabase-migrations.mjs && prettier --check --cache --cache-strategy content --cache-location .cache/prettier . && eslint --cache --cache-strategy content --cache-location .cache/eslint .",
 		"audit": "npm audit"
 	},
 	"devDependencies": {
