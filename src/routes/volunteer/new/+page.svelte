@@ -43,6 +43,7 @@
 	} from '#lib/components/volunteer/form-options';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS, getHostGroupStatus } from '#lib/groups/hostGroupDirectory';
+	import { stashSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
 
 	const { data } = $props();
 
@@ -126,6 +127,19 @@
 	let ownerGroupIds = $state(pageData.ownerGroupIds ?? []);
 	const eventTypes = pageData.eventTypes ?? [];
 
+	$effect(() => {
+		if (Array.isArray(data?.hostGroups) && data.hostGroups.length > 0 && hostGroups.length === 0) {
+			hostGroups = data.hostGroups;
+		}
+		if (
+			Array.isArray(data?.ownerGroupIds) &&
+			data.ownerGroupIds.length > 0 &&
+			ownerGroupIds.length === 0
+		) {
+			ownerGroupIds = data.ownerGroupIds;
+		}
+	});
+
 	const eventTypeOptions = eventTypes.map((item) => ({
 		value: item.slug,
 		label: item.event_type,
@@ -200,6 +214,9 @@
 
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
+	let sponsorshipWarning = $state('');
+	let sponsorshipRetrying = $state(false);
+	let createdEventIdForRetry = $state('');
 	let slugUpdateToken = 0;
 	let slugDebounce;
 	let slugCheckInFlight = $state(false);
@@ -269,16 +286,49 @@
 	}
 
 	function handleHostGroupChange(nextGroupId) {
+		if (nextGroupId) {
+			sponsorshipWarning = '';
+		}
 		updateEventDetails({ hostGroupId: nextGroupId || '' });
 	}
 
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
+		if (!sponsorshipGroupId) {
+			sponsorshipWarning = '';
+		}
 		if (sponsorshipGroupId && eventDetails.hostGroupId) {
 			updateEventDetails({ hostGroupId: '' });
 		}
 		isDirty = true;
+	}
+
+	async function retrySponsorshipRequest() {
+		if (!createdEventIdForRetry || !sponsorshipGroupId || sponsorshipRetrying) return;
+		sponsorshipRetrying = true;
+		try {
+			const response = await fetch('/api/event-sponsorship-requests', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					eventType: 'volunteer',
+					eventId: createdEventIdForRetry,
+					groupId: sponsorshipGroupId,
+					message: sponsorshipMessage
+				})
+			});
+			const result = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				throw new Error(result?.error || 'Unable to send sponsorship request right now.');
+			}
+			sponsorshipWarning = '';
+			saveSuccess = 'Sponsorship request sent.';
+		} catch (error) {
+			sponsorshipWarning = error?.message || 'Unable to send sponsorship request right now.';
+		} finally {
+			sponsorshipRetrying = false;
+		}
 	}
 
 	function handleGroupClaimed(claimedGroup) {
@@ -1400,6 +1450,7 @@
 		saving = true;
 		saveError = '';
 		saveSuccess = '';
+		sponsorshipWarning = '';
 		const normalizedStatus = targetStatus === 'published' ? 'published' : 'draft';
 		const previousStatus = eventDetails.status;
 
@@ -1534,23 +1585,45 @@
 			}
 
 			let sponsorshipQueued = false;
+			let sponsorshipFailedWarning = '';
 			if (sponsorshipGroupId) {
-				const sponsorshipRes = await fetch('/api/event-sponsorship-requests', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						eventType: 'volunteer',
-						eventId,
-						groupId: sponsorshipGroupId,
-						message: sponsorshipMessage
-					})
-				});
-				const sponsorshipJson = await sponsorshipRes.json().catch(() => ({}));
-				if (!sponsorshipRes.ok) {
-					console.warn('Volunteer event saved, but sponsorship request failed:', sponsorshipJson);
-				} else {
-					sponsorshipQueued = true;
+				try {
+					const sponsorshipRes = await fetch('/api/event-sponsorship-requests', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							eventType: 'volunteer',
+							eventId,
+							groupId: sponsorshipGroupId,
+							message: sponsorshipMessage
+						})
+					});
+					const sponsorshipJson = await sponsorshipRes.json().catch(() => ({}));
+					if (!sponsorshipRes.ok) {
+						sponsorshipFailedWarning =
+							sponsorshipJson?.error || 'Unable to send sponsorship request right now.';
+					} else {
+						sponsorshipQueued = true;
+					}
+				} catch (sponsorshipError) {
+					sponsorshipFailedWarning =
+						sponsorshipError?.message || 'Unable to send sponsorship request right now.';
 				}
+			}
+
+			if (sponsorshipFailedWarning) {
+				createdEventIdForRetry = String(eventId);
+				sponsorshipWarning = sponsorshipFailedWarning;
+				isDirty = false;
+				if (createdEvent.slug) {
+					stashSponsorshipRecoveryHandoff('volunteer', createdEvent.slug, {
+						groupId: sponsorshipGroupId,
+						message: sponsorshipMessage,
+						warning: sponsorshipFailedWarning
+					});
+					await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}/edit`);
+				}
+				return;
 			}
 
 			saveSuccess =
@@ -1932,6 +2005,8 @@
 			{hostGroups}
 			{sponsorshipGroupId}
 			{sponsorshipMessage}
+			{sponsorshipWarning}
+			{sponsorshipRetrying}
 			currentEventTypeDescription={currentEventType()?.description ?? ''}
 			{opportunities}
 			{customQuestions}
@@ -1948,6 +2023,7 @@
 			onEventDetailsChange={updateEventDetails}
 			onHostGroupChange={handleHostGroupChange}
 			onSponsorshipChange={handleSponsorshipChange}
+			onRetrySponsorship={retrySponsorshipRequest}
 			onGroupClaimed={handleGroupClaimed}
 			onAddOpportunity={addOpportunity}
 			onRemoveOpportunity={removeOpportunity}

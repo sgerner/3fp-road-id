@@ -9,7 +9,17 @@
 		BIKE_SUITABILITY_OPTIONS,
 		WEEKDAY_OPTIONS
 	} from '#lib/rides/constants';
-	import { buildOccurrenceDraft, toLocalDateTimeValue } from '#lib/rides/editorHelpers';
+	import {
+		applyRideHostingMode,
+		buildOccurrenceDraft,
+		buildRideSavePayload,
+		resolveInitialRideHostedMode,
+		toLocalDateTimeValue
+	} from '#lib/rides/editorHelpers';
+	import {
+		consumeSponsorshipRecoveryHandoff,
+		stashSponsorshipRecoveryHandoff
+	} from '#lib/groups/sponsorshipHandoff';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconMail from '@lucide/svelte/icons/mail';
@@ -154,52 +164,11 @@
 	}
 
 	function buildPayload() {
-		const isRequestingSponsorship = Boolean(sponsorshipGroupId);
-		return {
-			title: form.title,
-			slug: form.slug,
-			summary: form.summary,
-			description: form.description,
-			status: form.status,
-			timezone: form.timezone,
-			isHost: isRequestingSponsorship ? true : form.isHost,
-			startsAt: form.startsAt,
-			endsAt: form.endsAt,
-			startLocationName: form.startLocationName,
-			startLocationAddress: form.startLocationAddress,
-			startLatitude: form.startLatitude,
-			startLongitude: form.startLongitude,
-			endLocationName: form.endLocationName,
-			endLocationAddress: form.endLocationAddress,
-			endLatitude: form.endLatitude,
-			endLongitude: form.endLongitude,
-			contactEmail: form.contactEmail,
-			contactPhone: form.contactPhone,
-			hostGroupId: isRequestingSponsorship ? null : form.hostGroupId || null,
-			sponsorshipGroupId: sponsorshipGroupId || null,
-			sponsorshipMessage: sponsorshipGroupId ? sponsorshipMessage : '',
-			imageUrls: form.imageUrls,
-			participantVisibility: form.participantVisibility,
-			estimatedDistanceMiles: form.estimatedDistanceMiles,
-			estimatedDurationMinutes: form.estimatedDurationMinutes,
-			elevationGainFeet: form.elevationGainFeet,
-			paceNotes: form.paceNotes,
-			isNoDrop: form.isNoDrop,
-			surfaceTypes: form.surfaceTypes,
-			bikeSuitability: form.bikeSuitability,
-			accessibilityNotes: form.accessibilityNotes,
-			waiverRequired: form.waiverRequired,
-			difficultyLevelIds: form.difficultyLevelIds,
-			ridingDisciplineIds: form.ridingDisciplineIds,
-			recurrenceEnabled: form.recurrenceEnabled,
-			recurrenceFrequency: form.recurrenceFrequency,
-			recurrenceInterval: form.recurrenceInterval,
-			recurrenceWeekdays: form.recurrenceWeekdays,
-			recurrenceMonthPositions: form.recurrenceMonthPositions,
-			recurrenceUntilOn: form.recurrenceUntilOn || null,
-			exclusions: form.exclusions,
-			emailTemplates: form.emailTemplates
-		};
+		return buildRideSavePayload(form, {
+			sponsorshipGroupId,
+			sponsorshipMessage,
+			cancelPendingSponsorship
+		});
 	}
 
 	function mergeDraft(draft) {
@@ -484,6 +453,45 @@
 			if (!response.ok) throw new Error(result?.error || 'Unable to save ride.');
 
 			const slug = result?.data?.activity?.slug;
+			if (result?.data?.activity?.id) {
+				createdRideId = String(result.data.activity.id);
+			}
+			cancelPendingSponsorship = false;
+
+			const failedSponsorship = Boolean(
+				result?.sponsorshipWarning || (payload.sponsorshipGroupId && !result?.sponsorshipRequest)
+			);
+			if (failedSponsorship) {
+				const warningText =
+					result?.sponsorshipWarning ||
+					'Ride saved under personal hosting, but the sponsorship request could not be sent.';
+				if (!manageMode && slug) {
+					stashSponsorshipRecoveryHandoff('ride', slug, {
+						groupId: sponsorshipGroupId,
+						message: sponsorshipMessage,
+						warning: warningText
+					});
+					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
+						replace: true
+					});
+					return;
+				}
+				if (manageMode && slug && slug !== rideSlug) {
+					stashSponsorshipRecoveryHandoff('ride', slug, {
+						groupId: sponsorshipGroupId,
+						message: sponsorshipMessage,
+						warning: warningText
+					});
+					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
+						replace: true
+					});
+					return;
+				}
+				sponsorshipWarning = warningText;
+				return;
+			}
+
+			sponsorshipWarning = '';
 			if (result?.sponsorshipRequest) {
 				activeSponsorshipRequest = result.sponsorshipRequest;
 				sponsorshipGroupId = '';
@@ -497,7 +505,7 @@
 					? 'Ride updated.'
 					: 'Ride created.';
 			if (slug) {
-				await navigateAfterMutation(`/ride/${slug}`, {
+				await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
 					replace: manageMode
 				});
 			}
@@ -505,6 +513,41 @@
 			saveError = error.message || 'Unable to save ride.';
 		} finally {
 			saving = false;
+		}
+	}
+
+	async function retrySponsorshipRequest() {
+		if (!effectiveRideId || !sponsorshipGroupId || sponsorshipRetrying) return;
+		sponsorshipRetrying = true;
+		saveError = '';
+		saveSuccess = '';
+		try {
+			const response = await fetch('/api/event-sponsorship-requests', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					eventType: 'ride',
+					eventId: effectiveRideId,
+					groupId: sponsorshipGroupId,
+					message: sponsorshipMessage
+				})
+			});
+			const result = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				sponsorshipWarning = result?.error || 'Unable to send sponsorship request right now.';
+				return;
+			}
+			activeSponsorshipRequest = result?.data ?? null;
+			sponsorshipGroupId = '';
+			sponsorshipMessage = '';
+			sponsorshipWarning = '';
+			saveSuccess =
+				'Sponsorship request sent. Your ride remains under personal hosting until approved.';
+		} catch (error) {
+			sponsorshipWarning =
+				error instanceof Error ? error.message : 'Unable to send sponsorship request right now.';
+		} finally {
+			sponsorshipRetrying = false;
 		}
 	}
 
@@ -827,7 +870,13 @@
 
 	const rideId = $derived(initialRide?.activity?.id ?? null);
 	const rideSlug = $derived(initialRide?.activity?.slug ?? null);
+	let createdRideId = $state('');
+	const effectiveRideId = $derived(rideId || createdRideId || null);
 	let form = $state(cloneDefaultForm());
+	let isHostedMode = $state(true);
+	let cancelPendingSponsorship = $state(false);
+	let sponsorshipWarning = $state('');
+	let sponsorshipRetrying = $state(false);
 	let slugTouched = $state(false);
 	let saving = $state(false);
 	let saveError = $state('');
@@ -864,6 +913,7 @@
 	let localHostGroups = $state([]);
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
+	/** @type {Record<string, any> | null} */
 	let activeSponsorshipRequest = $state(null);
 	let activeManageTab = $state('details');
 	let deleteError = $state('');
@@ -907,7 +957,31 @@
 
 	$effect(() => {
 		if (initializedFromProps) return;
-		form = initializeForm(initialRide);
+		const nextForm = initializeForm(initialRide);
+		let nextHostedMode = resolveInitialRideHostedMode(initialRide, initialSponsorshipRequest);
+		let nextSponsorshipGroupId = '';
+		let nextSponsorshipMessage = '';
+		let nextSponsorshipWarning = '';
+
+		const currentSlug = initialRide?.activity?.slug || '';
+		if (manageMode && currentSlug) {
+			const handoff = consumeSponsorshipRecoveryHandoff('ride', currentSlug);
+			if (handoff) {
+				nextSponsorshipGroupId = handoff.groupId;
+				nextSponsorshipMessage = handoff.message;
+				nextSponsorshipWarning = handoff.warning;
+				nextHostedMode = true;
+				nextForm.isHost = true;
+				nextForm.hostGroupId = '';
+			}
+		}
+
+		form = nextForm;
+		isHostedMode = nextHostedMode;
+		cancelPendingSponsorship = false;
+		sponsorshipGroupId = nextSponsorshipGroupId;
+		sponsorshipMessage = nextSponsorshipMessage;
+		sponsorshipWarning = nextSponsorshipWarning;
 		slugTouched = Boolean(initialRide?.activity?.slug);
 		hostEntries = initialRide?.hosts ?? [];
 		const nextOccurrence =
@@ -977,15 +1051,47 @@
 		void syncTimezoneFromCoordinates(form.startLatitude, form.startLongitude);
 	});
 
+	function setHostingMode(hosted) {
+		const next = applyRideHostingMode(
+			{
+				form,
+				sponsorshipGroupId,
+				sponsorshipMessage,
+				activeSponsorshipRequest,
+				manageMode
+			},
+			hosted
+		);
+		isHostedMode = next.isHostedMode;
+		form = next.form;
+		sponsorshipGroupId = next.sponsorshipGroupId;
+		sponsorshipMessage = next.sponsorshipMessage;
+		cancelPendingSponsorship = next.cancelPendingSponsorship;
+		if (!hosted) {
+			sponsorshipWarning = '';
+			if (activeSponsorshipRequest?.status === 'pending') {
+				activeSponsorshipRequest = null;
+			}
+		}
+	}
+
 	function handleHostGroupChange(nextGroupId) {
 		form = { ...form, hostGroupId: nextGroupId || '' };
+		if (nextGroupId) {
+			sponsorshipWarning = '';
+			cancelPendingSponsorship = false;
+		}
 	}
 
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
 		if (sponsorshipGroupId) {
+			isHostedMode = true;
+			cancelPendingSponsorship = false;
 			form = { ...form, hostGroupId: '', isHost: true };
+		} else {
+			sponsorshipWarning = '';
 		}
 	}
 
@@ -1032,6 +1138,34 @@
 				</button>
 			</div>
 		</div>
+		{#if sponsorshipWarning}
+			<div
+				class="bg-warning-500 text-surface-950 relative z-10 mx-6 mb-4 flex flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+				role="alert"
+			>
+				<div class="min-w-0 space-y-1">
+					<p class="m-0 font-black uppercase">
+						Ride saved under personal hosting — sponsorship request not sent
+					</p>
+					<p class="m-0 text-xs font-medium">{sponsorshipWarning}</p>
+				</div>
+				{#if effectiveRideId && sponsorshipGroupId}
+					<button
+						type="button"
+						class="bg-surface-950 text-primary-500 hover:bg-surface-800 inline-flex min-h-11 shrink-0 items-center justify-center gap-2 px-4 py-2 text-xs font-black uppercase transition-colors disabled:opacity-60"
+						disabled={sponsorshipRetrying}
+						onclick={retrySponsorshipRequest}
+					>
+						{#if sponsorshipRetrying}
+							<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+							<span>Retrying…</span>
+						{:else}
+							<span>Retry sponsorship request</span>
+						{/if}
+					</button>
+				{/if}
+			</div>
+		{/if}
 		{#if saveError}
 			<div
 				class="border-error-500 bg-error-500 text-surface-950 relative z-10 mx-6 mb-4 border p-3 text-sm"
@@ -1143,40 +1277,76 @@
 									{/each}
 								</select>
 							</label>
-							<div class="card preset-tonal-secondary min-w-0 p-4 md:col-span-2">
-								<div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+							<div class="border-surface-800 min-w-0 space-y-4 border-y py-4 md:col-span-2">
+								<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 									<div class="min-w-0 space-y-1">
-										<div class="font-medium">Hosting</div>
-										<p class="text-sm opacity-75">
-											Turn this off if you are posting the ride on behalf of someone else. Unhosted
-											rides can be claimed later.
+										<div class="text-surface-100 text-sm font-bold">Hosting</div>
+										<p class="text-surface-300 m-0 text-xs">
+											{#if isHostedMode}
+												Host under your name, attach a managed organization, or request sponsorship.
+											{:else}
+												Posted without a host so riders or clubs can claim this community ride
+												later.
+											{/if}
 										</p>
 									</div>
-									<label class="flex min-h-11 items-center gap-3">
-										<input type="checkbox" class="checkbox" bind:checked={form.isHost} />
-										<span class="font-medium">I am one of the ride hosts</span>
-									</label>
+									<div
+										class="border-surface-500 inline-grid shrink-0 grid-cols-2 border-2"
+										role="group"
+										aria-label="Hosting mode"
+									>
+										<button
+											type="button"
+											aria-pressed={isHostedMode}
+											class={`min-h-11 px-3.5 py-2 text-xs font-black uppercase transition-colors ${
+												isHostedMode
+													? 'bg-primary-500 text-surface-950'
+													: 'bg-surface-950 text-surface-200 hover:text-surface-50'
+											}`}
+											onclick={() => setHostingMode(true)}
+										>
+											Hosted ride
+										</button>
+										<button
+											type="button"
+											aria-pressed={!isHostedMode}
+											class={`border-surface-500 min-h-11 border-l-2 px-3.5 py-2 text-xs font-black uppercase transition-colors ${
+												!isHostedMode
+													? 'bg-primary-500 text-surface-950'
+													: 'bg-surface-950 text-surface-200 hover:text-surface-50'
+											}`}
+											onclick={() => setHostingMode(false)}
+										>
+											Unhosted ride
+										</button>
+									</div>
 								</div>
-							</div>
-							<div class="min-w-0 md:col-span-2">
-								<HostOrganizationSelector
-									hostGroups={localHostGroups}
-									hostGroupId={form.hostGroupId || ''}
-									initialHostGroupId={initialRideHostGroupId}
-									{sponsorshipGroupId}
-									{sponsorshipMessage}
-									{activeSponsorshipRequest}
-									eventType="ride"
-									eventId={rideId || ''}
-									label="Organization (optional)"
-									helperText="Leave blank for an independent organizer."
-									inputId="ride-host-organization"
-									onHostGroupChange={handleHostGroupChange}
-									onSponsorshipChange={handleSponsorshipChange}
-									onActiveSponsorshipRequestChange={(nextReq) =>
-										(activeSponsorshipRequest = nextReq)}
-									onGroupClaimed={handleGroupClaimed}
-								/>
+
+								{#if isHostedMode}
+									<HostOrganizationSelector
+										hostGroups={localHostGroups}
+										hostGroupId={form.hostGroupId || ''}
+										initialHostGroupId={initialRideHostGroupId}
+										{sponsorshipGroupId}
+										{sponsorshipMessage}
+										{activeSponsorshipRequest}
+										immediateSponsorshipMode={manageMode}
+										eventType="ride"
+										eventId={effectiveRideId || ''}
+										label="Organization (optional)"
+										helperText="Leave blank for an independent organizer."
+										inputId="ride-host-organization"
+										onHostGroupChange={handleHostGroupChange}
+										onSponsorshipChange={handleSponsorshipChange}
+										onActiveSponsorshipRequestChange={(nextReq) => {
+											activeSponsorshipRequest = nextReq;
+											if (nextReq) {
+												sponsorshipWarning = '';
+											}
+										}}
+										onGroupClaimed={handleGroupClaimed}
+									/>
+								{/if}
 							</div>
 							<label class="block min-w-0">
 								<span class="label mb-1">Participant list</span>

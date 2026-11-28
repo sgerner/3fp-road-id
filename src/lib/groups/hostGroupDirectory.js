@@ -38,6 +38,7 @@ export function getHostGroupBadgeMeta(status) {
 			status: HOST_GROUP_STATUS.MANAGED,
 			label: 'Managed',
 			actionHint: 'Attaches directly',
+			markerClass: 'bg-success-500',
 			badgeClass: 'bg-success-500 text-surface-950'
 		};
 	}
@@ -46,6 +47,7 @@ export function getHostGroupBadgeMeta(status) {
 			status: HOST_GROUP_STATUS.UNCLAIMED,
 			label: 'Unclaimed',
 			actionHint: 'Claim to host',
+			markerClass: 'bg-warning-500',
 			badgeClass: 'bg-warning-500 text-surface-950'
 		};
 	}
@@ -53,6 +55,7 @@ export function getHostGroupBadgeMeta(status) {
 		status: HOST_GROUP_STATUS.EXTERNAL,
 		label: 'Requires approval',
 		actionHint: 'Request sponsorship',
+		markerClass: 'bg-secondary-500',
 		badgeClass: 'bg-secondary-500 text-surface-50'
 	};
 }

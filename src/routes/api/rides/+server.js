@@ -226,6 +226,7 @@ export async function POST(event) {
 	await refreshActivityNextOccurrence(writeSupabase, activity.id);
 
 	let sponsorshipRequest = null;
+	let sponsorshipWarning = '';
 	if (sponsorshipGroupId) {
 		const sponsorshipResult = await createOrUpdateEventSponsorshipRequest({
 			supabase,
@@ -241,6 +242,8 @@ export async function POST(event) {
 			sponsorshipRequest = sponsorshipResult.data;
 		} else {
 			console.warn('Ride created, but sponsorship request returned error:', sponsorshipResult);
+			sponsorshipWarning =
+				sponsorshipResult.error || 'Unable to send sponsorship request right now.';
 		}
 	}
 
@@ -248,5 +251,12 @@ export async function POST(event) {
 		includeTemplates: true,
 		includePrivateRsvps: true
 	});
-	return json({ data: ride, sponsorshipRequest }, { status: 201 });
+	return json(
+		{
+			data: ride,
+			sponsorshipRequest,
+			...(sponsorshipWarning ? { sponsorshipWarning } : {})
+		},
+		{ status: 201 }
+	);
 }

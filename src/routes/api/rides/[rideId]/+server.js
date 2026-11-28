@@ -249,22 +249,27 @@ export async function PUT(event) {
 
 	let sponsorshipRequest = null;
 	let sponsorshipWarning = '';
-	if (sponsorshipGroupId && serviceSupabase) {
-		const sponsorshipResult = await createOrUpdateEventSponsorshipRequest({
-			supabase,
-			serviceSupabase,
-			user,
-			eventType: 'ride',
-			eventId: rideId,
-			groupId: sponsorshipGroupId,
-			message: sponsorshipMessage,
-			fetchImpl: event.fetch
-		});
-		if (sponsorshipResult.ok) {
-			sponsorshipRequest = sponsorshipResult.data;
+	if (sponsorshipGroupId) {
+		if (!serviceSupabase) {
+			sponsorshipWarning = 'Sponsorship requests are temporarily unavailable.';
 		} else {
-			console.warn('Ride updated, but sponsorship request returned error:', sponsorshipResult);
-			sponsorshipWarning = sponsorshipResult.error || '';
+			const sponsorshipResult = await createOrUpdateEventSponsorshipRequest({
+				supabase,
+				serviceSupabase,
+				user,
+				eventType: 'ride',
+				eventId: rideId,
+				groupId: sponsorshipGroupId,
+				message: sponsorshipMessage,
+				fetchImpl: event.fetch
+			});
+			if (sponsorshipResult.ok) {
+				sponsorshipRequest = sponsorshipResult.data;
+			} else {
+				console.warn('Ride updated, but sponsorship request returned error:', sponsorshipResult);
+				sponsorshipWarning =
+					sponsorshipResult.error || 'Unable to send sponsorship request right now.';
+			}
 		}
 	} else if ((payload.activity.host_group_id || cancelPendingSponsorship) && serviceSupabase) {
 		await cancelPendingSponsorshipRequestsForEvent({

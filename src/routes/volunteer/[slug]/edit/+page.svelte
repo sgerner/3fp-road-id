@@ -3,6 +3,7 @@
 	import IconClipboardList from '@lucide/svelte/icons/clipboard-list';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
+	import { consumeSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
 	import { toaster } from '../../../toaster-svelte';
 
 	import {
@@ -154,6 +155,8 @@
 		eventRecordInitial.host_group_id ?? eventRecordInitial.hostGroupId ?? '';
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
+	let sponsorshipWarning = $state('');
+	let sponsorshipRetrying = $state(false);
 	let activeSponsorshipRequest = $state(pageData.activeSponsorshipRequest ?? null);
 	let eventSaving = $state(false);
 	let baseTimezones = $state(FALLBACK_TIMEZONES);
@@ -171,6 +174,16 @@
 		} catch {
 			// keep fallback timezones
 		}
+
+		const targetSlug = eventRecordInitial.slug || eventDetails.slug;
+		if (targetSlug && !activeSponsorshipRequest) {
+			const handoff = consumeSponsorshipRecoveryHandoff('volunteer', targetSlug);
+			if (handoff) {
+				sponsorshipGroupId = handoff.groupId;
+				sponsorshipMessage = handoff.message;
+				sponsorshipWarning = handoff.warning;
+			}
+		}
 	});
 
 	function currentEventTypeDescription() {
@@ -180,6 +193,9 @@
 
 	async function handleHostGroupChange(nextGroupId) {
 		const normalizedId = nextGroupId || '';
+		if (normalizedId) {
+			sponsorshipWarning = '';
+		}
 		if (String(eventDetails.hostGroupId || '') !== String(normalizedId)) {
 			updateEventDetails({ hostGroupId: normalizedId });
 		}
@@ -196,6 +212,41 @@
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
+		if (!sponsorshipGroupId) {
+			sponsorshipWarning = '';
+		}
+	}
+
+	async function retrySponsorshipRequest() {
+		if (!eventId || !sponsorshipGroupId || sponsorshipRetrying) return;
+		sponsorshipRetrying = true;
+		try {
+			const response = await fetch('/api/event-sponsorship-requests', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					eventType: 'volunteer',
+					eventId,
+					groupId: sponsorshipGroupId,
+					message: sponsorshipMessage
+				})
+			});
+			const result = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				throw new Error(result?.error || 'Unable to send sponsorship request right now.');
+			}
+			activeSponsorshipRequest = result?.data ?? null;
+			sponsorshipGroupId = '';
+			sponsorshipMessage = '';
+			sponsorshipWarning = '';
+			notifySuccess('Sponsorship request sent.');
+		} catch (err) {
+			const message = err?.message || 'Unable to send sponsorship request right now.';
+			sponsorshipWarning = message;
+			notifyError(message);
+		} finally {
+			sponsorshipRetrying = false;
+		}
 	}
 
 	function handleGroupClaimed(claimedGroup) {
@@ -737,6 +788,8 @@
 		{initialHostGroupId}
 		{sponsorshipGroupId}
 		{sponsorshipMessage}
+		{sponsorshipWarning}
+		{sponsorshipRetrying}
 		{activeSponsorshipRequest}
 		immediateSponsorshipMode={true}
 		{eventId}
@@ -749,7 +802,13 @@
 		onEventDetailsChange={updateEventDetails}
 		onHostGroupChange={handleHostGroupChange}
 		onSponsorshipChange={handleSponsorshipChange}
-		onActiveSponsorshipRequestChange={(nextReq) => (activeSponsorshipRequest = nextReq)}
+		onActiveSponsorshipRequestChange={(nextReq) => {
+			activeSponsorshipRequest = nextReq;
+			if (nextReq) {
+				sponsorshipWarning = '';
+			}
+		}}
+		onRetrySponsorship={retrySponsorshipRequest}
 		onGroupClaimed={handleGroupClaimed}
 		onAddOpportunity={rolesAddOpportunityWrapper}
 		onRemoveOpportunity={rolesRemoveOpportunityWrapper}
