@@ -3,7 +3,11 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { reconcileRiderSafetyData } from '#lib/server/roadIdProfile';
 import { enforceRateLimit } from '#lib/server/security';
 import { resolveVerifiedSession } from '#lib/server/session';
-import { formatPublicResponderProfile, ROAD_ID_CODE_PATTERN } from '#lib/server/roadId';
+import {
+	formatPublicResponderProfile,
+	isDigitalRoadIdCode,
+	ROAD_ID_CODE_PATTERN
+} from '#lib/server/roadId';
 
 export async function GET(event) {
 	const limited = enforceRateLimit(event, {
@@ -60,6 +64,9 @@ export async function GET(event) {
 	const isOwner = Boolean(user?.id && ownerUserId && user.id === ownerUserId);
 
 	if (!ownerUserId) {
+		if (isDigitalRoadIdCode(data.code)) {
+			return json({ error: 'Profile not found.' }, { status: 404 });
+		}
 		return json({
 			code: data.code,
 			profile: null

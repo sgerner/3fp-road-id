@@ -22,7 +22,9 @@
 	import {
 		ALLERGY_OPTIONS,
 		BLOOD_TYPE_OPTIONS,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 		MEDICATION_OPTIONS,
+		isDigitalRoadIdCode,
 		normalizeMedicationItem,
 		splitCommaItems
 	} from '#lib/utils/roadId';
@@ -111,6 +113,7 @@
 	let claimedNoticeCode = $state(pageData.claimedCode ?? null);
 	let claimCodeInput = $state('');
 	let claimingCode = $state(false);
+	let issuingDigitalCode = $state(false);
 	let claimError = $state('');
 	let claimSuccess = $state('');
 	let confirmUnlinkCode = $state('');
@@ -128,6 +131,9 @@
 	let qrCopiesPerCode = $state(2);
 
 	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
+	const activeDigitalCodeCount = $derived.by(
+		() => linkedCodes.filter((item) => isDigitalRoadIdCode(item?.code)).length
+	);
 
 	const hasSavedEmergencyContact = $derived.by(() =>
 		emergencyContacts.some(
@@ -846,8 +852,51 @@
 		}
 	}
 
+	async function handleIssueDigitalCode() {
+		if (!currentUser?.id || issuingDigitalCode) return;
+
+		issuingDigitalCode = true;
+		claimError = '';
+		claimSuccess = '';
+		try {
+			const res = await fetch('/api/v1/road-id-profile/codes', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'issue' })
+			});
+			const payload = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				throw new Error(payload?.error || 'Unable to generate digital QR code.');
+			}
+
+			if (Array.isArray(payload?.codes)) {
+				linkedCodes = payload.codes;
+			} else if (payload?.code) {
+				linkedCodes = [...linkedCodes, { code: payload.code, created_at: null }];
+			}
+			if (payload?.profile) {
+				if (!emergencyFullName.trim() && payload.profile.full_name) {
+					emergencyFullName = payload.profile.full_name;
+				}
+				if (!emergencyPhone.trim() && payload.profile.phone) {
+					emergencyPhone = formatPhoneNumber(payload.profile.phone);
+				}
+			}
+			if (payload?.code) {
+				qrScope = payload.code;
+			}
+			claimSuccess = `Digital QR code ${payload?.code || ''} ready to print.`;
+			dispatchProfileUpdated();
+		} catch (err) {
+			claimError = err?.message || 'Unable to generate digital QR code.';
+		} finally {
+			issuingDigitalCode = false;
+		}
+	}
+
 	async function handleUnlinkBracelet(code) {
 		if (!code || unlinkingCode) return;
+		const isDigital = isDigitalRoadIdCode(code);
 		unlinkingCode = code;
 		claimError = '';
 		claimSuccess = '';
@@ -857,7 +906,10 @@
 			});
 			const payload = await res.json().catch(() => ({}));
 			if (!res.ok) {
-				throw new Error(payload?.error || 'Unable to unlink bracelet code.');
+				throw new Error(
+					payload?.error ||
+						(isDigital ? 'Unable to delete digital QR code.' : 'Unable to unlink bracelet code.')
+				);
 			}
 			linkedCodes = Array.isArray(payload?.codes)
 				? payload.codes
@@ -869,10 +921,15 @@
 				claimedNoticeCode = null;
 			}
 			confirmUnlinkCode = '';
-			claimSuccess = `Bracelet ${code} unlinked.`;
+			claimSuccess =
+				payload?.deleted || isDigital
+					? `Digital QR code ${code} permanently deleted.`
+					: `Bracelet ${code} unlinked.`;
 			dispatchProfileUpdated();
 		} catch (err) {
-			claimError = err?.message || 'Unable to unlink bracelet code.';
+			claimError =
+				err?.message ||
+				(isDigital ? 'Unable to delete digital QR code.' : 'Unable to unlink bracelet code.');
 		} finally {
 			unlinkingCode = '';
 		}
@@ -1986,11 +2043,14 @@
 					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
 						<div class="flex flex-col gap-1">
 							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Wristbands &amp; Spare Tags
+								Wristbands &amp; Digital Stickers
 							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Linked Bracelets</h3>
+							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
+								Linked Bracelets &amp; QR Codes
+							</h3>
 							<p class="text-surface-300 m-0 text-sm leading-relaxed">
-								Link multiple In Case bracelets to share this Emergency ID, or unlink retired bands.
+								Link In Case wristbands, generate printable digital QR sticker codes for helmets and
+								frames, or unlink retired codes.
 							</p>
 						</div>
 
@@ -2014,6 +2074,30 @@
 							</button>
 						</form>
 
+						<div
+							class="bg-surface-900 border-surface-700 flex flex-wrap items-center justify-between gap-3 border p-4"
+						>
+							<div class="min-w-[12rem] flex-1">
+								<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
+									No wristband needed · Printable Stickers
+								</p>
+								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
+									Mint a scannable <code class="text-surface-50 font-mono">qr-</code> code for
+									helmets, bike frames, or wallet cards ({activeDigitalCodeCount}/{MAX_DIGITAL_ROAD_ID_CODES_PER_USER}
+									active).
+								</p>
+							</div>
+							<button
+								type="button"
+								class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition"
+								onclick={handleIssueDigitalCode}
+								disabled={issuingDigitalCode}
+							>
+								<IconQrCode class="h-4 w-4 shrink-0" />
+								{issuingDigitalCode ? 'Generating…' : 'Generate Digital QR Code'}
+							</button>
+						</div>
+
 						{#if claimError}
 							<p
 								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
@@ -2036,13 +2120,19 @@
 								class="border-surface-50 divide-surface-800 m-0 list-none divide-y border-t-2 p-0"
 							>
 								{#each linkedCodes as item (item.code)}
+									{@const digitalCode = isDigitalRoadIdCode(item.code)}
 									<li class="flex flex-col gap-3 py-4">
 										<div class="flex flex-wrap items-center justify-between gap-3">
-											<div class="flex min-w-0 items-center gap-3">
+											<div class="flex min-w-0 flex-wrap items-center gap-2.5">
 												<span
 													class="bg-primary-500 text-surface-950 px-3 py-1 font-mono text-sm font-black"
 												>
 													{item.code}
+												</span>
+												<span
+													class="border-surface-600 text-surface-200 border px-2 py-0.5 text-[0.68rem] font-bold tracking-[0.16em] uppercase"
+												>
+													{digitalCode ? 'Digital Sticker' : 'Wristband'}
 												</span>
 												<span class="text-surface-300 font-mono text-xs break-all">
 													/roadid/{item.code}
@@ -2076,7 +2166,9 @@
 													<button
 														type="button"
 														class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
-														aria-label={`Unlink bracelet ${item.code}`}
+														aria-label={digitalCode
+															? `Unlink digital QR code ${item.code}`
+															: `Unlink bracelet ${item.code}`}
 														onclick={() => (confirmUnlinkCode = item.code)}
 													>
 														Unlink
@@ -2084,16 +2176,23 @@
 												{/if}
 											</div>
 										</div>
+										{#if confirmUnlinkCode === item.code && digitalCode}
+											<p class="text-tertiary-400 m-0 text-xs font-semibold">
+												Unlinking permanently deletes <code class="font-mono">{item.code}</code> so discarded
+												stickers show not-found instead of a claim form.
+											</p>
+										{/if}
 									</li>
 								{/each}
 							</ul>
 						{:else}
 							<div class="bg-surface-900 border-t-primary-500 border-t-4 p-5">
-								<p class="m-0 text-sm font-bold uppercase">No bracelets linked yet</p>
+								<p class="m-0 text-sm font-bold uppercase">
+									No bracelets or digital QR codes linked yet
+								</p>
 								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-									You do not need a bracelet to save medical notes or emergency contacts here. Scan
-									an unclaimed wristband or enter its code above anytime to bind it to your
-									Emergency ID.
+									Your medical notes and emergency contacts stay private until you claim an In Case
+									wristband or generate a digital QR code above.
 								</p>
 							</div>
 						{/if}
@@ -2150,7 +2249,7 @@
 										bind:value={qrScope}
 									>
 										{#if linkedCodes.length > 1}
-											<option value="all">All linked bracelets ({linkedCodes.length})</option>
+											<option value="all">All linked codes ({linkedCodes.length})</option>
 										{/if}
 										{#each linkedCodes as item (item.code)}
 											<option value={item.code}>Code: {item.code}</option>
@@ -2217,14 +2316,34 @@
 								</div>
 							</div>
 						{:else}
-							<div class="bg-surface-900 border-t-secondary-500 border-t-4 p-5">
-								<p class="m-0 text-sm font-bold uppercase">
-									Claim a bracelet code to unlock QR label printing
-								</p>
-								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-									Once at least one bracelet code is linked above, you can download vector SVG
-									stickers or print multi-label backup sheets right here.
-								</p>
+							<div class="bg-surface-900 border-t-secondary-500 flex flex-col gap-4 border-t-4 p-5">
+								<div>
+									<p class="m-0 text-sm font-bold uppercase">
+										Generate a digital QR code or claim a bracelet to print stickers
+									</p>
+									<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
+										No physical wristband required—mint a scannable
+										<code class="text-surface-50 font-mono">qr-</code> code in one click to unlock vector
+										SVG downloads and printable multi-label sheets.
+									</p>
+								</div>
+								{#if claimError}
+									<p
+										class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
+										role="alert"
+									>
+										{claimError}
+									</p>
+								{/if}
+								<button
+									type="button"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									onclick={handleIssueDigitalCode}
+									disabled={issuingDigitalCode}
+								>
+									<IconQrCode class="h-4 w-4 shrink-0" />
+									{issuingDigitalCode ? 'Generating…' : 'Generate Digital QR Code'}
+								</button>
 							</div>
 						{/if}
 					</div>

@@ -17,6 +17,14 @@ export async function DELETE(event) {
 		return json({ error: 'Authentication required.' }, { status: 401 });
 	}
 
+	const userLimited = enforceRateLimit(event, {
+		name: 'road-id-unlink-user',
+		limit: 30,
+		windowMs: 60 * 60 * 1000,
+		key: user.id
+	});
+	if (userLimited) return userLimited;
+
 	const serviceSupabase = createServiceSupabaseClient();
 	const result = await unlinkRoadIdCodeForUser({
 		serviceSupabase,
@@ -30,6 +38,7 @@ export async function DELETE(event) {
 
 	return json({
 		ok: true,
+		deleted: Boolean(result.deleted),
 		unlinkedCode: result.unlinkedCode,
 		codes: result.codes
 	});

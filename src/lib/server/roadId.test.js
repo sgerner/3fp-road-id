@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import {
+	DIGITAL_ROAD_ID_PREFIX,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
+	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
 	formatPublicResponderProfile,
+	generateDigitalRoadIdCode,
+	isDigitalRoadIdCode,
+	issueDigitalRoadIdCodeForUser,
 	normalizeRoadIdCodeInput,
 	pickRoadIdProfileFields,
 	resolveConfirmRedirectDestination,
@@ -278,6 +284,325 @@ test('unlinkRoadIdCodeForUser unlinks owned codes and returns 404 for unowned co
 	assert.equal(notOwned.status, 404);
 });
 
+/**
+ * Stateful in-memory Supabase stub enforcing FK order (`road_id_profiles` must
+ * exist before `qr_codes.profile_id` can reference `user_id`) and primary-key
+ * uniqueness on `qr_codes.code`.
+ *
+ * @param {{
+ *   profiles?: Record<string, any>[],
+ *   road_id_profiles?: Record<string, any>[],
+ *   qr_codes?: Record<string, any>[],
+ *   failNextInsertWithDuplicate?: boolean
+ * }} [initial]
+ */
+function createStatefulRoadIdDb(initial = {}) {
+	/** @type {string[]} */
+	const events = [];
+	/** @type {Record<string, Record<string, any>[]>} */
+	const tables = {
+		profiles: structuredClone(initial.profiles ?? []),
+		road_id_profiles: structuredClone(initial.road_id_profiles ?? []),
+		emergency_contacts: [],
+		qr_codes: structuredClone(initial.qr_codes ?? [])
+	};
+	let failNextDuplicate = Boolean(initial.failNextInsertWithDuplicate);
+	let clock = 1;
+
+	/**
+	 * @param {Record<string, any>} row
+	 * @param {{ col: string, val: any }[]} filters
+	 */
+	const matches = (row, filters) => filters.every((f) => row[f.col] === f.val);
+
+	return {
+		tables,
+		events,
+		rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+			events.push(`rpc:${fn}`);
+			if (fn === 'unlink_road_id_code') {
+				const row = tables.qr_codes.find(
+					(q) => q.code === args.target_code && q.profile_id === args.owner_user_id
+				);
+				if (!row) return Promise.resolve({ data: false, error: null });
+				row.profile_id = null;
+				return Promise.resolve({ data: true, error: null });
+			}
+			return Promise.resolve({ data: null, error: { message: `Unexpected RPC ${fn}` } });
+		},
+		from(/** @type {string} */ table) {
+			/** @type {{ action: string, payload: any, filters: { col: string, val: any }[], singleMode: 'none' | 'single' | 'maybe' }} */
+			const ctx = {
+				action: 'select',
+				payload: null,
+				filters: [],
+				singleMode: 'none'
+			};
+
+			const run = async () => {
+				events.push(`${table}:${ctx.action}`);
+				const rows = tables[table];
+				if (!rows) return { data: null, error: { message: `Unknown table ${table}` } };
+
+				if (ctx.action === 'insert') {
+					const item = { ...ctx.payload };
+					if (table === 'qr_codes') {
+						if (failNextDuplicate) {
+							failNextDuplicate = false;
+							return {
+								data: null,
+								error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+							};
+						}
+						if (
+							item.profile_id &&
+							!tables.road_id_profiles.some((rp) => rp.user_id === item.profile_id)
+						) {
+							return {
+								data: null,
+								error: {
+									code: '23503',
+									message: 'insert or update on table "qr_codes" violates foreign key constraint'
+								}
+							};
+						}
+						if (rows.some((r) => r.code === item.code)) {
+							return {
+								data: null,
+								error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+							};
+						}
+						item.created_at =
+							item.created_at ?? `2026-11-28T00:00:${String(clock++).padStart(2, '0')}Z`;
+					}
+					rows.push(item);
+					return {
+						data: ctx.singleMode === 'none' ? [{ ...item }] : { ...item },
+						error: null
+					};
+				}
+
+				if (ctx.action === 'upsert') {
+					const idx = rows.findIndex((r) => r.user_id === ctx.payload.user_id);
+					const saved = idx >= 0 ? { ...rows[idx], ...ctx.payload } : { ...ctx.payload };
+					if (idx >= 0) rows[idx] = saved;
+					else rows.push(saved);
+					return {
+						data: ctx.singleMode === 'none' ? [{ ...saved }] : { ...saved },
+						error: null
+					};
+				}
+
+				if (ctx.action === 'delete') {
+					/** @type {Record<string, any>[]} */
+					const deleted = [];
+					/** @type {Record<string, any>[]} */
+					const kept = [];
+					for (const row of rows) {
+						if (matches(row, ctx.filters)) deleted.push({ ...row });
+						else kept.push(row);
+					}
+					tables[table] = kept;
+					return { data: deleted, error: null };
+				}
+
+				const found = rows.filter((r) => matches(r, ctx.filters)).map((r) => ({ ...r }));
+				if (ctx.singleMode === 'single') {
+					return found.length === 1
+						? { data: found[0], error: null }
+						: { data: null, error: { code: 'PGRST116', message: 'Row not found' } };
+				}
+				if (ctx.singleMode === 'maybe') {
+					return { data: found[0] ?? null, error: null };
+				}
+				return { data: found, error: null };
+			};
+
+			const builder = {
+				select() {
+					return builder;
+				},
+				insert(/** @type {any} */ payload) {
+					ctx.action = 'insert';
+					ctx.payload = payload;
+					return builder;
+				},
+				upsert(/** @type {any} */ payload) {
+					ctx.action = 'upsert';
+					ctx.payload = payload;
+					return builder;
+				},
+				delete() {
+					ctx.action = 'delete';
+					return builder;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					ctx.filters.push({ col, val });
+					return builder;
+				},
+				order() {
+					return builder;
+				},
+				single() {
+					ctx.singleMode = 'single';
+					return run();
+				},
+				maybeSingle() {
+					ctx.singleMode = 'maybe';
+					return run();
+				},
+				then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+					return run().then(resolve, reject);
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+test('generateDigitalRoadIdCode creates compact qr- codes that encode as Version 3 QR symbols', () => {
+	for (let i = 0; i < 25; i += 1) {
+		const code = generateDigitalRoadIdCode();
+		assert.ok(code.startsWith(DIGITAL_ROAD_ID_PREFIX));
+		assert.equal(code.length, 11);
+		assert.equal(ROAD_ID_CODE_PATTERN.test(code), true);
+		assert.equal(isDigitalRoadIdCode(code), true);
+		assert.equal(isDigitalRoadIdCode(`https://3fp.org/roadid/${code}`), true);
+
+		const targetUrl = `https://3fp.org/roadid/${encodeURIComponent(code)}`;
+		assert.ok(
+			Buffer.byteLength(targetUrl, 'utf8') <= 42,
+			`Expected ${targetUrl} to fit within 42-byte Version 3 Level M capacity`
+		);
+		const matrix = encodeQrMatrix(targetUrl);
+		// QR Version 3 has 17 + 4 * 3 = 29 modules per side
+		assert.equal(matrix.size, 29);
+	}
+
+	assert.equal(isDigitalRoadIdCode('3feetpls'), false);
+	assert.equal(isDigitalRoadIdCode('BAND0001'), false);
+	assert.equal(isDigitalRoadIdCode('qr-'), false);
+});
+
+test('issueDigitalRoadIdCodeForUser initializes road_id_profiles before qr_codes, retries collisions, and enforces 409 cap', async () => {
+	const db = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-zero',
+				full_name: 'Elena Vance',
+				phone: '+14805550177'
+			}
+		],
+		qr_codes: [
+			// Physical wristbands do not count against the per-rider digital sticker cap
+			{ code: 'BAND0001', profile_id: 'rider-zero', created_at: '2026-11-20T00:00:00Z' }
+		],
+		failNextInsertWithDuplicate: true
+	});
+
+	const first = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-zero'
+	});
+	assert.equal(first.ok, true);
+	assert.equal(first.status, 201);
+	assert.ok(first.code && isDigitalRoadIdCode(first.code));
+	assert.equal(first.profile?.full_name, 'Elena Vance');
+	assert.equal(first.profile?.phone, '+14805550177');
+	assert.equal(first.codes?.length, 2);
+
+	// Verify FK order: road_id_profiles upsert happened before qr_codes insert
+	const upsertIdx = db.events.indexOf('road_id_profiles:upsert');
+	const insertIdx = db.events.indexOf('qr_codes:insert');
+	assert.ok(upsertIdx >= 0 && insertIdx > upsertIdx);
+
+	// Mint remaining digital codes up to MAX_DIGITAL_ROAD_ID_CODES_PER_USER
+	for (let count = 2; count <= MAX_DIGITAL_ROAD_ID_CODES_PER_USER; count += 1) {
+		const next = await issueDigitalRoadIdCodeForUser({
+			serviceSupabase: db,
+			userId: 'rider-zero'
+		});
+		assert.equal(next.ok, true);
+	}
+
+	// Next issuance exceeds the per-rider digital limit and returns HTTP 409
+	const overCap = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-zero'
+	});
+	assert.equal(overCap.ok, false);
+	assert.equal(overCap.status, 409);
+	assert.match(overCap.error || '', /active digital QR codes/i);
+});
+
+test('unlinkRoadIdCodeForUser permanently deletes qr- rows while resetting physical wristbands via RPC', async () => {
+	const db = createStatefulRoadIdDb({
+		road_id_profiles: [
+			{
+				user_id: 'rider-1',
+				full_name: 'Sam Patel',
+				phone: '+14805550122',
+				blood_type: 'A+',
+				allergies: 'Penicillin',
+				medication: ''
+			}
+		],
+		qr_codes: [
+			{ code: 'qr-abc2345678', profile_id: 'rider-1', created_at: '2026-11-28T00:00:01Z' },
+			{ code: 'BAND0099', profile_id: 'rider-1', created_at: '2026-11-28T00:00:02Z' }
+		]
+	});
+
+	// Non-owner cannot delete rider-1's digital QR code
+	const wrongOwner = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-2',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(wrongOwner.ok, false);
+	assert.equal(wrongOwner.status, 404);
+	assert.equal(
+		db.tables.qr_codes.some((row) => row.code === 'qr-abc2345678'),
+		true
+	);
+
+	// Owner unlinking qr- code permanently deletes the public.qr_codes row
+	const deletedDigital = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-1',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(deletedDigital.ok, true);
+	assert.equal(deletedDigital.deleted, true);
+	assert.equal(
+		db.tables.qr_codes.some((row) => row.code === 'qr-abc2345678'),
+		false
+	);
+	assert.equal(db.events.includes('rpc:unlink_road_id_code'), false);
+
+	// Discarded qr- code cannot be claimed after deletion
+	const claimDeleted = await claimRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-2',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(claimDeleted.ok, false);
+	assert.equal(claimDeleted.status, 404);
+
+	// Unlinking a physical wristband preserves RPC reset (row kept with profile_id = null)
+	const unlinkedBand = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-1',
+		rawCode: 'BAND0099'
+	});
+	assert.equal(unlinkedBand.ok, true);
+	assert.equal(unlinkedBand.deleted, false);
+	assert.equal(db.events.includes('rpc:unlink_road_id_code'), true);
+	const resetRow = db.tables.qr_codes.find((row) => row.code === 'BAND0099');
+	assert.ok(resetRow);
+	assert.equal(resetRow.profile_id, null);
+});
+
 test('local vector QR generator builds valid finder/timing patterns and standalone SVG sheets without external URLs', () => {
 	const matrix = encodeQrMatrix('https://3fp.org/roadid/3feetpls');
 	assert.ok(matrix.size >= 25);
@@ -420,6 +745,16 @@ test('Road ID routes share email/profile helpers and bind #blood_type in unified
 		profilePage,
 		/<select[\s\S]*?id="blood_type"[\s\S]*?bind:value=\{emergencyBloodType\}/
 	);
+	assert.match(profilePage, /Generate Digital QR Code/);
+	assert.match(profilePage, /body:\s*JSON\.stringify\(\{\s*action:\s*'issue'\s*\}\)/);
+
+	const codesEndpoint = readSource('../../routes/api/v1/road-id-profile/codes/+server.js');
+	assert.match(codesEndpoint, /name:\s*'road-id-issue'/);
+	assert.match(codesEndpoint, /name:\s*'road-id-issue-user'/);
+	assert.match(codesEndpoint, /issueDigitalRoadIdCodeForUser/);
+
+	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
+	assert.match(roadIdLanding, /Claim a bracelet or generate a digital QR code/i);
 });
 
 test('Road ID checklists pair adaptive foreground and surface tokens across color modes', () => {

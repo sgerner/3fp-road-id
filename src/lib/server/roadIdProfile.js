@@ -1,4 +1,5 @@
 import { normalizeE164PhoneNumber, normalizePhoneNumber } from '../utils/phone.js';
+import { isDigitalRoadIdCode } from '../utils/roadId.js';
 
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 export const ALLOWED_BLOOD_TYPES = new Set(['', ...BLOOD_TYPE_OPTIONS]);
@@ -754,6 +755,9 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		return { ok: false, status: 500, reason: 'lookup_error', error: 'Unable to verify bracelet.' };
 	}
 	if (!qrLookup.data) {
+		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
+	}
+	if (isDigitalRoadIdCode(code) && qrLookup.data.profile_id !== userId) {
 		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
 	}
 	if (qrLookup.data.profile_id && qrLookup.data.profile_id !== userId) {

@@ -1,10 +1,33 @@
+import { randomBytes } from 'node:crypto';
 import {
+	DIGITAL_ROAD_ID_PREFIX,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 	ROAD_ID_CODE_PATTERN,
+	isDigitalRoadIdCode,
 	normalizeRoadIdCodeInput,
 	resolveConfirmRedirectDestination
 } from '#lib/utils/roadId.js';
 
-export { ROAD_ID_CODE_PATTERN, normalizeRoadIdCodeInput, resolveConfirmRedirectDestination };
+export {
+	DIGITAL_ROAD_ID_PREFIX,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
+	ROAD_ID_CODE_PATTERN,
+	isDigitalRoadIdCode,
+	normalizeRoadIdCodeInput,
+	resolveConfirmRedirectDestination
+};
+
+const DIGITAL_ROAD_ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
+const DIGITAL_ROAD_ID_RANDOM_LENGTH = 8;
+
+export function generateDigitalRoadIdCode() {
+	const bytes = randomBytes(DIGITAL_ROAD_ID_RANDOM_LENGTH);
+	let suffix = '';
+	for (let i = 0; i < DIGITAL_ROAD_ID_RANDOM_LENGTH; i += 1) {
+		suffix += DIGITAL_ROAD_ID_ALPHABET[bytes[i] & 31];
+	}
+	return `${DIGITAL_ROAD_ID_PREFIX}${suffix}`;
+}
 
 const ROAD_ID_PROFILE_FIELDS = {
 	full_name: 200,
@@ -163,6 +186,131 @@ export async function ensureRoadIdProfileExists({
 	return { ok: true, profile: inserted };
 }
 
+/**
+ * Mints a random `qr-` digital sticker code for an authenticated rider via
+ * `serviceSupabase`, initializing `road_id_profiles` first and enforcing a
+ * per-rider active digital code cap.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   userId: string | null | undefined,
+ *   seedFullName?: string | null,
+ *   seedPhone?: string | null,
+ *   maxDigitalCodes?: number
+ * }} options
+ */
+export async function issueDigitalRoadIdCodeForUser({
+	serviceSupabase,
+	userId,
+	seedFullName = null,
+	seedPhone = null,
+	maxDigitalCodes = MAX_DIGITAL_ROAD_ID_CODES_PER_USER
+}) {
+	if (!userId) {
+		return { ok: false, status: 401, error: 'Authentication required.' };
+	}
+	if (!serviceSupabase) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Digital QR code issuance is temporarily unavailable.'
+		};
+	}
+
+	const cap = Math.max(
+		1,
+		Math.trunc(Number(maxDigitalCodes) || MAX_DIGITAL_ROAD_ID_CODES_PER_USER)
+	);
+
+	const { data: existingRows, error: existingErr } = await serviceSupabase
+		.from('qr_codes')
+		.select('code')
+		.eq('profile_id', userId);
+
+	if (existingErr) {
+		console.error('Unable to inspect existing Road ID QR codes:', existingErr);
+		return { ok: false, status: 500, error: 'Unable to check linked QR codes.' };
+	}
+
+	const activeDigitalCount = Array.isArray(existingRows)
+		? existingRows.filter((row) => isDigitalRoadIdCode(row?.code)).length
+		: 0;
+	if (activeDigitalCount >= cap) {
+		return {
+			ok: false,
+			status: 409,
+			error: `You can have up to ${cap} active digital QR codes. Unlink an unused qr- sticker code before generating another.`
+		};
+	}
+
+	const ensured = await ensureRoadIdProfileExists({
+		client: serviceSupabase,
+		userId,
+		fallbackFullName: seedFullName || '',
+		fallbackPhone: seedPhone || ''
+	});
+	if (!ensured.ok) {
+		return {
+			ok: false,
+			status: 500,
+			error: ensured.error || 'Unable to initialize emergency profile.'
+		};
+	}
+
+	let issuedCode = '';
+	/** @type {any} */
+	let insertError = null;
+	for (let attempt = 0; attempt < 5; attempt += 1) {
+		const candidate = generateDigitalRoadIdCode();
+		const { data: insertedRow, error } = await serviceSupabase
+			.from('qr_codes')
+			.insert({
+				code: candidate,
+				profile_id: userId
+			})
+			.select('code,profile_id,created_at')
+			.single();
+
+		if (!error && insertedRow?.code) {
+			issuedCode = insertedRow.code;
+			insertError = null;
+			break;
+		}
+
+		insertError = error;
+		const errCode = String(error?.code || '');
+		const errMsg = String(error?.message || '');
+		if (errCode !== '23505' && !/duplicate key|unique/i.test(errMsg)) {
+			break;
+		}
+	}
+
+	if (!issuedCode) {
+		console.error('Digital Road ID QR issuance failed:', insertError);
+		return { ok: false, status: 500, error: 'Unable to generate digital QR code.' };
+	}
+
+	const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
+	const digitalCodes = bundle.linkedCodes.filter((row) => isDigitalRoadIdCode(row.code));
+	if (digitalCodes.length > cap && digitalCodes.slice(cap).some((row) => row.code === issuedCode)) {
+		await serviceSupabase.from('qr_codes').delete().eq('code', issuedCode).eq('profile_id', userId);
+		return {
+			ok: false,
+			status: 409,
+			error: `You can have up to ${cap} active digital QR codes. Unlink an unused qr- sticker code before generating another.`
+		};
+	}
+
+	return {
+		ok: true,
+		status: 201,
+		claimStatus: 'issued',
+		code: issuedCode,
+		profile: bundle.roadIdProfile,
+		codes: bundle.linkedCodes
+	};
+}
+
 export async function claimRoadIdCodeForUser({
 	serviceSupabase,
 	userId,
@@ -184,6 +332,40 @@ export async function claimRoadIdCodeForUser({
 	}
 	if (!serviceSupabase) {
 		return { ok: false, status: 503, error: 'Bracelet claiming is temporarily unavailable.' };
+	}
+
+	if (isDigitalRoadIdCode(code)) {
+		const { data: existingQr, error: qrErr } = await serviceSupabase
+			.from('qr_codes')
+			.select('code,profile_id')
+			.eq('code', code)
+			.maybeSingle();
+		if (qrErr) {
+			return { ok: false, status: 500, error: 'Unable to verify bracelet code.' };
+		}
+		if (existingQr?.profile_id === userId) {
+			if (!allowAlreadyOwned) {
+				return {
+					ok: false,
+					status: 409,
+					error: 'This digital QR code is already linked to your Emergency ID.'
+				};
+			}
+			const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
+			return {
+				ok: true,
+				status: 200,
+				claimStatus: 'already_owned',
+				code: existingQr.code,
+				profile: bundle.roadIdProfile,
+				codes: bundle.linkedCodes
+			};
+		}
+		return {
+			ok: false,
+			status: 404,
+			error: `Bracelet code "${code}" was not found. Check the code printed on your band.`
+		};
 	}
 
 	const { data: rpcData, error: rpcError } = await serviceSupabase.rpc('claim_road_id_code', {
@@ -252,6 +434,37 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 		return { ok: false, status: 503, error: 'Bracelet management is temporarily unavailable.' };
 	}
 
+	if (isDigitalRoadIdCode(code)) {
+		const { data: deletedRows, error: deleteError } = await serviceSupabase
+			.from('qr_codes')
+			.delete()
+			.eq('code', code)
+			.eq('profile_id', userId)
+			.select('code');
+
+		if (deleteError) {
+			console.error('Digital Road ID delete failed:', deleteError);
+			return { ok: false, status: 400, error: 'Unable to delete digital QR code.' };
+		}
+		const deletedCount = Array.isArray(deletedRows)
+			? deletedRows.length
+			: deletedRows?.code
+				? 1
+				: 0;
+		if (deletedCount === 0) {
+			return { ok: false, status: 404, error: 'Linked QR code not found.' };
+		}
+
+		const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
+		return {
+			ok: true,
+			status: 200,
+			deleted: true,
+			unlinkedCode: code,
+			codes: bundle.linkedCodes
+		};
+	}
+
 	const { data: unlinked, error: rpcError } = await serviceSupabase.rpc('unlink_road_id_code', {
 		target_code: code,
 		owner_user_id: userId
@@ -269,6 +482,7 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 	return {
 		ok: true,
 		status: 200,
+		deleted: false,
 		unlinkedCode: code,
 		codes: bundle.linkedCodes
 	};
