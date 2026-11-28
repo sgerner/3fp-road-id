@@ -340,9 +340,16 @@
 					<button
 						type="button"
 						class="image-button"
-						aria-label={`Preview ${set.title} (${set.pageCount === 1 ? '1 page' : `page ${pageIdx + 1} of ${set.pageCount}`})`}
 						onclick={(event) => openImage(index, pageIdx, event)}
 					>
+						<span class="set-badge"
+							>{set.pageCount === 1 ? '1 page' : `${set.pageCount}-page set`}</span
+						>
+						<span class="sr-only"
+							>, preview {set.title}{set.pageCount > 1
+								? ` (page ${pageIdx + 1} of ${set.pageCount})`
+								: ''}:
+						</span>
 						<img
 							src={currentPage.src}
 							alt={currentPage.alt}
@@ -351,22 +358,19 @@
 							width="600"
 							height="450"
 						/>
-						<span class="set-badge"
-							>{set.pageCount === 1 ? '1 page' : `${set.pageCount}-page set`}</span
-						>
 					</button>
 					{#if set.pageCount > 1}
 						<div class="page-stepper" aria-label={`Pages in ${set.title}`}>
 							<button
 								type="button"
 								aria-label={`Previous page of ${set.title}`}
-								onclick={() => stepCardPage(set, -1)}>‹</button
+								onclick={() => stepCardPage(set, -1)}><span aria-hidden="true">‹</span></button
 							>
 							<span>Page {pageIdx + 1} of {set.pageCount}</span>
 							<button
 								type="button"
 								aria-label={`Next page of ${set.title}`}
-								onclick={() => stepCardPage(set, 1)}>›</button
+								onclick={() => stepCardPage(set, 1)}><span aria-hidden="true">›</span></button
 							>
 						</div>
 					{/if}
@@ -400,26 +404,28 @@
 				</details>
 
 				<div class="card-actions">
-					{#if set.pdfUrl}<a
-							href={set.pdfUrl}
-							download
-							aria-label={`Download PDF set: ${set.title}`}>PDF set ↓</a
+					{#if set.pdfUrl}<a href={set.pdfUrl} download
+							>PDF set<span aria-hidden="true"> ↓</span><span class="sr-only"
+								>, download {set.title}</span
+							></a
 						>{/if}
-					{#if currentPage.pngUrl}<a
-							href={currentPage.pngUrl}
-							download
-							aria-label={`Download PNG page ${currentPage.page}: ${set.title}`}>PNG ↓</a
+					{#if currentPage.pngUrl}<a href={currentPage.pngUrl} download
+							>PNG<span aria-hidden="true"> ↓</span><span class="sr-only"
+								>, download page {currentPage.page} of {set.title}</span
+							></a
 						>{/if}
-					{#if set.editableUrl}<a
-							href={set.editableUrl}
-							download
-							aria-label={`Download PowerPoint: ${set.title}`}>PPTX ↓</a
+					{#if set.editableUrl}<a href={set.editableUrl} download
+							>PPTX<span aria-hidden="true"> ↓</span><span class="sr-only"
+								>, download PowerPoint for {set.title}</span
+							></a
 						>{/if}
 					{#if set.canvaTemplateUrl}<a
 							href={set.canvaTemplateUrl}
 							target="_blank"
 							rel="noopener noreferrer"
-							aria-label={`Make your own Canva copy: ${set.title}`}>Make a Canva copy ↗</a
+							>Make a Canva copy<span aria-hidden="true"> ↗</span><span class="sr-only"
+								>, {set.title}</span
+							></a
 						>{/if}
 				</div>
 			</article>
@@ -444,7 +450,9 @@
 				Set {activeIndex + 1} / {results.length} · {displayType(activeSet.kind)} · Page {activePage.page}
 				of {activeSet.pageCount}
 			</p>
-			<button type="button" class="close" onclick={closeImage} aria-label="Close preview">×</button>
+			<button type="button" class="close" onclick={closeImage} aria-label="Close preview"
+				><span aria-hidden="true">×</span></button
+			>
 		</div>
 		<h2 id="gallery-dialog-title">{activeSet.title}</h2>
 		{#if activeSet.pageCount > 1}
@@ -467,19 +475,22 @@
 		<p class="caption">{activePage.alt}</p>
 		<div class="actions">
 			{#if activeSet.pdfUrl}<a class="download-primary" href={activeSet.pdfUrl} download
-					>Download PDF set ↓ <small>{bytes(activeSet.pdfBytes)}</small></a
+					>Download PDF set<span aria-hidden="true"> ↓</span>
+					<small>{bytes(activeSet.pdfBytes)}</small></a
 				>{/if}
 			{#if activePage.pngUrl}<a href={activePage.pngUrl} download
-					>Download PNG (page {activePage.page}) ↓ <small>{bytes(activePage.pngBytes)}</small></a
+					>Download PNG (page {activePage.page})<span aria-hidden="true"> ↓</span>
+					<small>{bytes(activePage.pngBytes)}</small></a
 				>{/if}
 			{#if activeSet.canvaTemplateUrl}<a
 					class="template-link"
 					href={activeSet.canvaTemplateUrl}
 					target="_blank"
-					rel="noopener noreferrer">Make your own Canva copy ↗</a
+					rel="noopener noreferrer">Make your own Canva copy<span aria-hidden="true"> ↗</span></a
 				>{/if}
 			{#if activeSet.editableUrl}<a href={activeSet.editableUrl} download
-					>Download editable PowerPoint ↓ <small>{bytes(activeSet.editableBytes)}</small></a
+					>Download editable PowerPoint<span aria-hidden="true"> ↓</span>
+					<small>{bytes(activeSet.editableBytes)}</small></a
 				>{/if}
 			{#if onAsk}<button
 					type="button"
@@ -488,7 +499,7 @@
 						closeImage();
 						await tick();
 						onAsk(question);
-					}}>Ask about this template →</button
+					}}>Ask about this template<span aria-hidden="true"> →</span></button
 				>{/if}
 		</div>
 		<p class="download-note">
@@ -498,9 +509,12 @@
 			copy-safe template; check final layout, local rules, and QR links after editing.
 		</p>
 		<div class="navigation">
-			<button type="button" onclick={() => moveSet(-1)}>← Previous set</button><span
-				>Use Left / Right arrow keys to step pages</span
-			><button type="button" onclick={() => moveSet(1)}>Next set →</button>
+			<button type="button" onclick={() => moveSet(-1)}
+				><span aria-hidden="true">← </span>Previous set</button
+			><span>Use Left / Right arrow keys to step pages</span><button
+				type="button"
+				onclick={() => moveSet(1)}>Next set<span aria-hidden="true"> →</span></button
+			>
 		</div>
 	{/if}
 </dialog>
@@ -673,6 +687,7 @@
 		position: absolute;
 		top: 0;
 		left: 0;
+		z-index: 1;
 		background: var(--color-secondary-950);
 		color: var(--color-primary-500);
 		padding: 0.28rem 0.55rem;

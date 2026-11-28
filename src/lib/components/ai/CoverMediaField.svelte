@@ -265,7 +265,6 @@
 			class:cover-media-dropzone--drag={dragActive}
 			role="button"
 			tabindex={disabled || uploading ? -1 : 0}
-			aria-label={`${uploadButtonLabel} — drag and drop or press Enter`}
 			onclick={() => !disabled && !uploading && fileInputEl?.click()}
 			onkeydown={(event) => {
 				if ((event.key === 'Enter' || event.key === ' ') && !disabled && !uploading) {
@@ -278,11 +277,12 @@
 			ondragleave={handleDragLeave}
 			ondrop={handleDrop}
 		>
-			<IconImage class="h-7 w-7 opacity-45" />
+			<IconImage class="h-7 w-7 opacity-45" aria-hidden="true" />
 			<p class="text-sm font-medium">Drop a cover image here or browse a local file</p>
 			{#if helperNote}
 				<p class="text-xs opacity-60">{helperNote}</p>
 			{/if}
+			<span class="sr-only">, {label} ({uploadButtonLabel})</span>
 		</div>
 	{/if}
 </div>
@@ -343,6 +343,7 @@
 	}
 
 	.cover-media-dropzone {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: center;

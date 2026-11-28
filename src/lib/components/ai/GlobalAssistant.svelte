@@ -11,6 +11,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
+		getAssistantTriggerSuffix,
 		matchSafetyReportTemplates,
 		normalizeReportTopicLabel
 	} from '#lib/ai/assistantHelpers.js';
@@ -1784,17 +1785,19 @@
 		type="button"
 		class="group border-primary-500 bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-none border-2 px-3 py-2 font-black tracking-[0.16em] uppercase transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
-		aria-label={isOpen
-			? 'Close 3FP assistant'
-			: `Open 3FP assistant (${activeModeMeta?.tabLabel || 'AI'})`}
+		aria-label={isOpen ? 'Close 3FP assistant' : undefined}
 	>
 		{#if isOpen}
-			<IconX class="h-4 w-4" />
+			<IconX class="h-4 w-4" aria-hidden="true" />
 		{:else}
-			<IconSparkles class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0" />
+			<IconSparkles
+				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
+				aria-hidden="true"
+			/>
 			<span class="text-xs font-black tracking-[0.16em] uppercase">
 				{activeModeMeta?.buttonBadge || 'AI'}
 			</span>
+			<span class="sr-only">{getAssistantTriggerSuffix(activeModeMeta)}</span>
 		{/if}
 	</button>
 </div>

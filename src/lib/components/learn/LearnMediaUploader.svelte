@@ -493,8 +493,7 @@
 					<div class="border-surface-500/20 bg-surface-950 overflow-hidden border">
 						<button
 							type="button"
-							aria-label={`Open preview for ${item.fileName}`}
-							class="asset-preview bg-surface-900 flex h-48 w-full items-center justify-center overflow-hidden"
+							class="asset-preview bg-surface-900 relative flex h-48 w-full items-center justify-center overflow-hidden"
 							onclick={() => {
 								previewAssetId = item.assetKey;
 							}}
@@ -507,13 +506,18 @@
 									aria-hidden="true"
 									loading="lazy"
 								/>
+								<span class="sr-only">Open preview for {item.fileName}</span>
 							{:else}
 								{@const PreviewIcon = getPreviewIcon(item)}
-								<div class="flex flex-col items-center gap-3 px-6 text-center" aria-hidden="true">
-									<PreviewIcon class="h-12 w-12 opacity-70" />
+								<div class="flex flex-col items-center gap-3 px-6 text-center">
+									<PreviewIcon class="h-12 w-12 opacity-70" aria-hidden="true" />
 									<div class="space-y-1">
 										<p class="text-sm font-semibold">{item.mimeType || 'Document'}</p>
-										<p class="text-xs opacity-60">Click to preview details and actions</p>
+										<p class="text-xs opacity-60">
+											Click to preview details and actions<span class="sr-only"
+												>, {item.fileName}</span
+											>
+										</p>
 									</div>
 								</div>
 							{/if}
@@ -605,15 +609,23 @@
 											type="button"
 											class="btn btn-sm preset-tonal-surface gap-1.5 text-xs"
 											disabled={item.draftingAlt || item.isDecorative}
-											aria-label={`Draft alt text with AI for ${item.fileName}`}
 											onclick={() => draftAssetAlt(item)}
 										>
 											{#if item.draftingAlt}
-												<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-												Drafting…
+												<IconLoader
+													class="h-3.5 w-3.5 motion-safe:animate-spin"
+													aria-hidden="true"
+												/>
+												<span
+													>Drafting…<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{:else}
-												<IconSparkles class="h-3.5 w-3.5" />
-												Draft with AI
+												<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+												<span
+													>Draft with AI<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{/if}
 										</button>
 									</div>
@@ -624,41 +636,38 @@
 								<button
 									class="btn btn-sm preset-filled-primary-500 gap-2"
 									type="button"
-									aria-label={`Insert ${item.fileName} into article`}
 									onclick={() => insertSnippet(item)}
 								>
 									{#if insertedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" />
-										Inserted
+										<IconCheck class="h-4 w-4" aria-hidden="true" />
+										<span>Inserted<span class="sr-only">, {item.fileName} into article</span></span>
 									{:else}
-										<IconFileImage class="h-4 w-4" />
-										Insert
+										<IconFileImage class="h-4 w-4" aria-hidden="true" />
+										<span>Insert<span class="sr-only">, {item.fileName} into article</span></span>
 									{/if}
 								</button>
 								<button
 									class="btn btn-sm preset-tonal-surface gap-2"
 									type="button"
-									aria-label={`Copy markdown for ${item.fileName}`}
 									onclick={() => copySnippet(item)}
 								>
 									{#if copiedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" />
-										Copied
+										<IconCheck class="h-4 w-4" aria-hidden="true" />
+										<span>Copied<span class="sr-only">, markdown for {item.fileName}</span></span>
 									{:else}
-										<IconCopy class="h-4 w-4" />
-										Copy
+										<IconCopy class="h-4 w-4" aria-hidden="true" />
+										<span>Copy<span class="sr-only">, markdown for {item.fileName}</span></span>
 									{/if}
 								</button>
 								<button
 									class="btn btn-sm preset-tonal-surface gap-2"
 									type="button"
-									aria-label={`Preview ${item.fileName}`}
 									onclick={() => {
 										previewAssetId = item.assetKey;
 									}}
 								>
-									<IconEye class="h-4 w-4" />
-									Preview
+									<IconEye class="h-4 w-4" aria-hidden="true" />
+									<span>Preview<span class="sr-only">, {item.fileName}</span></span>
 								</button>
 							</div>
 						</div>
@@ -822,15 +831,20 @@
 								type="button"
 								class="btn btn-sm preset-tonal-surface gap-1.5 text-xs"
 								disabled={previewAsset.draftingAlt || previewAsset.isDecorative}
-								aria-label={`Draft alt text with AI for ${previewAsset.fileName}`}
 								onclick={() => draftAssetAlt(previewAsset)}
 							>
 								{#if previewAsset.draftingAlt}
-									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-									Drafting…
+									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+									<span
+										>Drafting…<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{:else}
-									<IconSparkles class="h-3.5 w-3.5" />
-									Draft with AI
+									<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+									<span
+										>Draft with AI<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{/if}
 							</button>
 						</div>

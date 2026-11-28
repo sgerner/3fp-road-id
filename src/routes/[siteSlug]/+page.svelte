@@ -1532,8 +1532,10 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 										event.preventDefault();
 										openLightbox(imageIndex, galleryImagesForBlock(block));
 									}}
-									aria-label="View {image.title}"
 								>
+									<div class="gallery-overlay">
+										<span class="gallery-view">View photo<span class="sr-only">, </span></span>
+									</div>
 									<img
 										src={LAZY_IMAGE_PLACEHOLDER}
 										data-src={optimizedImageUrl(image.href, { width: 960, quality: 70 })}
@@ -1548,9 +1550,6 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 											alt={image.title}
 										/>
 									</noscript>
-									<div class="gallery-overlay">
-										<span class="gallery-view">View photo</span>
-									</div>
 								</a>
 							{/each}
 						</div>
@@ -2836,6 +2835,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	.gallery-overlay {
 		position: absolute;
 		inset: 0;
+		z-index: 1;
 		background: linear-gradient(to top, rgba(0, 0, 0, 0.6), transparent);
 		display: flex;
 		align-items: flex-end;

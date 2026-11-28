@@ -1,6 +1,7 @@
 <script>
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { getAssistantTriggerSuffix } from '#lib/ai/assistantHelpers.js';
 
 	let { userId = null, pathname = '/' } = $props();
 	const assistantContext = getAssistantContext();
@@ -11,6 +12,7 @@
 	let triggerBtnEl = $state(null);
 
 	const buttonBadge = $derived(assistantContext.activeModeMeta?.buttonBadge || 'AI');
+	const triggerSuffix = $derived(getAssistantTriggerSuffix(assistantContext.activeModeMeta));
 
 	async function ensureAssistantLoaded() {
 		if (assistantComponent || loading) return;
@@ -48,10 +50,13 @@
 			class="group border-primary-500 bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-none border-2 px-3 py-2 font-black tracking-[0.16em] uppercase shadow-none transition-colors disabled:opacity-60 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 			onclick={handleTriggerClick}
 			disabled={loading}
-			aria-label={`Open 3FP assistant (${assistantContext.activeModeMeta?.tabLabel || 'AI'})`}
 		>
-			<IconSparkles class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0" />
+			<IconSparkles
+				class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0"
+				aria-hidden="true"
+			/>
 			<span class="text-xs font-black tracking-[0.16em] uppercase">{buttonBadge}</span>
+			<span class="sr-only">{triggerSuffix}</span>
 		</button>
 	</div>
 {/if}

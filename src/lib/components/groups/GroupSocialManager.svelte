@@ -2335,8 +2335,10 @@
 												<button
 													type="button"
 													class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
-													aria-label={`Schedule a post on ${day.date.toLocaleDateString()}`}
-													onclick={() => handleCalendarSlotClick(day.date, 9)}>Add</button
+													onclick={() => handleCalendarSlotClick(day.date, 9)}
+													>Add<span class="sr-only"
+														>, schedule a post on {day.date.toLocaleDateString()}</span
+													></button
 												>
 											</div>
 										</div>
@@ -2390,8 +2392,10 @@
 													<button
 														type="button"
 														class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-1 text-[10px] font-semibold"
-														aria-label={`Schedule a post on ${day.date.toLocaleDateString()}`}
-														onclick={() => handleCalendarSlotClick(day.date, 9)}>+</button
+														onclick={() => handleCalendarSlotClick(day.date, 9)}
+														><span aria-hidden="true">+</span><span class="sr-only"
+															>Schedule a post on {day.date.toLocaleDateString()}</span
+														></button
 													>
 												</div>
 												<div class="mt-1 space-y-1 overflow-y-auto">
@@ -2448,8 +2452,10 @@
 												<button
 													type="button"
 													class="text-secondary-700-300 hover:bg-secondary-500/10 inline-flex min-h-[44px] items-center rounded px-2.5 py-1 text-xs font-semibold"
-													aria-label={`Schedule a post on ${day.date.toLocaleDateString()}`}
-													onclick={() => handleCalendarSlotClick(day.date, 9)}>Add</button
+													onclick={() => handleCalendarSlotClick(day.date, 9)}
+													>Add<span class="sr-only"
+														>, schedule a post on {day.date.toLocaleDateString()}</span
+													></button
 												>
 											</div>
 										</div>
@@ -2512,9 +2518,10 @@
 																<button
 																	type="button"
 																	class="text-secondary-700-300 text-[10px] font-semibold"
-																	aria-label={`Schedule a post at ${formatHourLabel(row.hour)} on ${slot.day.date.toLocaleDateString()}`}
 																	onclick={() => handleCalendarSlotClick(slot.day.date, row.hour)}
-																	>Add</button
+																	>Add<span class="sr-only"
+																		>, schedule a post at {formatHourLabel(row.hour)} on {slot.day.date.toLocaleDateString()}</span
+																	></button
 																>
 															</div>
 															{#if slot.posts.length === 0}
@@ -2561,9 +2568,10 @@
 												<button
 													type="button"
 													class="text-secondary-700-300 hover:bg-secondary-500/10 rounded px-2 py-1 text-xs font-semibold"
-													aria-label={`Schedule a post at ${formatHourLabel(slot.hour)} on ${calendarReference.toLocaleDateString()}`}
 													onclick={() => handleCalendarSlotClick(calendarReference, slot.hour)}
-													>Add</button
+													>Add<span class="sr-only"
+														>, schedule a post at {formatHourLabel(slot.hour)} on {calendarReference.toLocaleDateString()}</span
+													></button
 												>
 											</div>
 											<div class="min-w-0 flex-1">
