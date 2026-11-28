@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -30,11 +31,6 @@ const LANE_LINES_FILES = [
 	'src/routes/volunteer/new/+page.svelte',
 	'src/routes/volunteer/[slug]/edit/+page.svelte'
 ];
-
-const TRANSPARENT_PNG_BUFFER = Buffer.from(
-	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-	'base64'
-);
 
 const CLUB_NAME_PREFIXES = [
 	'Southern Tier Bicycle Club & Finger Lakes Endurance Cycling Coalition',
@@ -180,7 +176,12 @@ function buildVolunteerEditFixture({ missingConfirmationToken = false } = {}) {
 }
 
 async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND, MAP i.pravatar.cc ~NOTFOUND'
+	];
 	try {
 		return await chromium.launch({
 			headless: true,
@@ -286,43 +287,7 @@ before(async () => {
 		`
 	};
 
-	const vite = await createViteServer({
-		root: ROOT_DIR,
-		configFile: false,
-		appType: 'custom',
-		logLevel: 'error',
-		resolve: {
-			alias: {
-				'#lib': resolve(ROOT_DIR, 'src/lib')
-			}
-		},
-		optimizeDeps: {
-			entries: [
-				'src/routes/volunteer/new/+page.svelte',
-				'src/routes/volunteer/[slug]/edit/+page.svelte'
-			]
-		},
-		plugins: [
-			{
-				name: 'volunteer-test-virtual-entries',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (id.startsWith('\0')) {
-						const key = id.slice(1);
-						if (key in virtualModules) return virtualModules[key];
-					}
-					return null;
-				}
-			},
-			svelte({ preprocess: vitePreprocess() }),
-			tailwindcss()
-		],
-		server: { middlewareMode: true, hmr: false }
-	});
-
+	const viteCacheDir = mkdtempSync(join(tmpdir(), 'vite-volunteer-mobile-test-'));
 	const fixtures = new Map();
 	let nextFixtureId = 1;
 	const registerFixture = (payload) => {
@@ -331,8 +296,16 @@ before(async () => {
 		return id;
 	};
 
+	/** @type {import('vite').ViteDevServer | null} */
+	let vite = null;
+
 	const server = http.createServer(async (req, res) => {
 		try {
+			if (!vite) {
+				res.statusCode = 503;
+				res.end('Vite server initializing');
+				return;
+			}
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname.startsWith('/api/')) {
 				res.statusCode = 200;
@@ -435,13 +408,55 @@ before(async () => {
 		throw new Error('Expected TCP server address');
 	}
 
+	vite = await createViteServer({
+		root: ROOT_DIR,
+		configFile: false,
+		appType: 'custom',
+		cacheDir: viteCacheDir,
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/routes/volunteer/new/+page.svelte',
+				'src/routes/volunteer/[slug]/edit/+page.svelte',
+				'src/lib/components/groups/HostOrganizationSelector.svelte',
+				'src/lib/components/map/CoordinatePinPicker.svelte'
+			],
+			include: ['leaflet', 'leaflet.markercluster', 'marked', 'sanitize-html']
+		},
+		plugins: [
+			{
+				name: 'volunteer-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server }, watch: null }
+	});
+
 	sharedHarness = {
 		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
 		async close() {
+			await vite?.close();
 			await new Promise((resolveClose) => server.close(resolveClose));
-			await vite.close();
+			rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};
 });
@@ -585,23 +600,6 @@ test('SSR rendering /volunteer/[slug]/edit with missing confirmation token sched
 	}
 });
 
-async function attachTileStubs(context) {
-	await context.route('**/*.tile.openstreetmap.org/**', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'image/png',
-			body: TRANSPARENT_PNG_BUFFER
-		})
-	);
-	await context.route('**/i.pravatar.cc/**', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'image/png',
-			body: TRANSPARENT_PNG_BUFFER
-		})
-	);
-}
-
 test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/44px inputs pass on /volunteer/new and /volunteer/[slug]/edit', async (t) => {
 	const browser = await launchChromiumOrSkip(t);
 	if (!browser) return;
@@ -612,21 +610,63 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 	}
 
 	try {
+		const navigateReady = async (context, currentPage, url) => {
+			let page = currentPage;
+			let lastError = null;
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				if (!page || page.isClosed()) {
+					page = await context.newPage();
+				}
+				let sawOutdatedOptimizeDep = false;
+				const onResponse = (res) => {
+					if (res.status() === 504) {
+						sawOutdatedOptimizeDep = true;
+					}
+				};
+				page.on('response', onResponse);
+				try {
+					for (let navAttempt = 0; navAttempt < 3; navAttempt += 1) {
+						sawOutdatedOptimizeDep = false;
+						await page.goto(url, { waitUntil: 'networkidle' });
+						if (sawOutdatedOptimizeDep) {
+							await sharedHarness.vite.waitForRequestsIdle?.();
+							continue;
+						}
+						await page.waitForFunction(() => window.__TEST_READY === true, null, {
+							timeout: 15_000
+						});
+						page.off('response', onResponse);
+						return page;
+					}
+					await page.waitForFunction(() => window.__TEST_READY === true, null, {
+						timeout: 15_000
+					});
+					page.off('response', onResponse);
+					return page;
+				} catch (err) {
+					lastError = err;
+					page.off('response', onResponse);
+					await page.close().catch(() => {});
+					page = null;
+				}
+			}
+			throw lastError;
+		};
+
 		const mobileContext = await browser.newContext({
 			viewport: { width: 375, height: 667 },
 			hasTouch: true,
-			isMobile: true,
-			deviceScaleFactor: 2
+			isMobile: true
 		});
-		await attachTileStubs(mobileContext);
 
 		// ── 1. /volunteer/new at 375x667 ──
-		const newPage = await mobileContext.newPage();
 		const newFixtureId = sharedHarness.registerFixture(buildVolunteerNewFixture());
-		await newPage.goto(`${sharedHarness.origin}/__test/volunteer-new?id=${newFixtureId}`, {
-			waitUntil: 'networkidle'
-		});
-		await newPage.waitForFunction(() => window.__TEST_READY === true);
+		let mobilePage = await navigateReady(
+			mobileContext,
+			null,
+			`${sharedHarness.origin}/__test/volunteer-new?id=${newFixtureId}`
+		);
+		const newPage = mobilePage;
 
 		// Expand optional sections & role advanced settings so every input is rendered and visible
 		await newPage.evaluate(() => {
@@ -823,14 +863,15 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 		);
 
 		// ── 2. /volunteer/[slug]/edit at 375x667 ──
-		const editPage = await mobileContext.newPage();
 		const editFixtureId = sharedHarness.registerFixture(
 			buildVolunteerEditFixture({ missingConfirmationToken: true })
 		);
-		await editPage.goto(`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`, {
-			waitUntil: 'networkidle'
-		});
-		await editPage.waitForFunction(() => window.__TEST_READY === true);
+		mobilePage = await navigateReady(
+			mobileContext,
+			mobilePage,
+			`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`
+		);
+		const editPage = mobilePage;
 
 		await editPage.evaluate(() => {
 			document.querySelectorAll('details').forEach((details) => {
@@ -938,11 +979,12 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 		);
 
 		// ── 3. Shared RideEditor & Presence map consumer check at 375x667 ──
-		const sharedPage = await mobileContext.newPage();
-		await sharedPage.goto(`${sharedHarness.origin}/__test/shared-controls?id=${newFixtureId}`, {
-			waitUntil: 'networkidle'
-		});
-		await sharedPage.waitForFunction(() => window.__TEST_READY === true);
+		mobilePage = await navigateReady(
+			mobileContext,
+			mobilePage,
+			`${sharedHarness.origin}/__test/shared-controls?id=${newFixtureId}`
+		);
+		const sharedPage = mobilePage;
 		await sharedPage.locator('#ride-host-group').click();
 		await sharedPage.locator('#ride-host-group-listbox').waitFor({ state: 'visible' });
 
@@ -983,12 +1025,11 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 		const desktopContext = await browser.newContext({
 			viewport: { width: 1280, height: 800 }
 		});
-		await attachTileStubs(desktopContext);
-		const desktopPage = await desktopContext.newPage();
-		await desktopPage.goto(`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`, {
-			waitUntil: 'networkidle'
-		});
-		await desktopPage.waitForFunction(() => window.__TEST_READY === true);
+		const desktopPage = await navigateReady(
+			desktopContext,
+			null,
+			`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`
+		);
 		await desktopPage.locator('#volunteer-host-organization').click();
 		await desktopPage.locator('#volunteer-host-organization-listbox').waitFor({ state: 'visible' });
 
