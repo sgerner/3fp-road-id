@@ -22,6 +22,7 @@
 		VOLUNTEER_MERGE_TAGS,
 		getMergeTagExample
 	} from '#lib/volunteer/merge-tags';
+	import { computeTargetVolunteerCount } from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 
 	/** @type {any[]} */
@@ -75,14 +76,7 @@
 	export let hostNotificationDisabled = false;
 
 	let targetStatuses = ['approved'];
-	$: targetVolunteerCount = targetStatuses.reduce((total, status) => {
-		if (status === 'approved') return total + (volunteerCounts.approved || 0);
-		if (status === 'pending') return total + (volunteerCounts.pending || 0);
-		if (status === 'waitlisted') return total + (volunteerCounts.waitlisted || 0);
-		if (status === 'declined') return total + (volunteerCounts.declined || 0);
-		if (status === 'checked_in') return total + (volunteerCounts.checkedIn || 0);
-		return total;
-	}, 0);
+	$: targetVolunteerCount = computeTargetVolunteerCount(targetStatuses, volunteerCounts);
 
 	function formatEmailType(type) {
 		if (type === 'thankyou' || type === 'thank_you') {
@@ -187,6 +181,7 @@
 	let immediateEmailSending = false;
 	let immediateEmailError = '';
 	let immediateEmailSuccess = '';
+	let immediateEmailWarning = '';
 	let immediateAiOpen = false;
 	let immediateAiPrompt = '';
 	let immediateAiLoading = false;
@@ -306,6 +301,7 @@
 	function isScheduledEmail(email) {
 		if (!email) return false;
 		if (email.emailType === 'immediate') return false;
+		if (email.isActive === false) return false;
 		return !email.lastSentAt;
 	}
 
@@ -352,14 +348,14 @@
 		if (!id || !sendNowFeedback[id]) return;
 		sendNowFeedback = {
 			...sendNowFeedback,
-			[id]: { sending: false, error: '', success: '' }
+			[id]: { sending: false, error: '', success: '', warning: '' }
 		};
 	}
 
 	async function handleSendScheduledNow(email) {
 		const key = email?.id ?? '';
 		if (!key) return;
-		setSendNowFeedback(key, { sending: true, error: '', success: '' });
+		setSendNowFeedback(key, { sending: true, error: '', success: '', warning: '' });
 
 		try {
 			if (!volunteerCounts.approved && !volunteerCounts.checkedIn) {
@@ -383,15 +379,22 @@
 				subject: email.subject,
 				body: bodyToSend,
 				requireConfirmation: email.requireConfirmation,
-				emailId: email.id
+				emailId: email.id,
+				targetStatuses: ['approved', 'checked_in']
 			});
 			const sentCount =
-				result?.sentCount ?? (volunteerCounts.approved || 0) + (volunteerCounts.checkedIn || 0);
+				result?.sentCount ??
+				Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0);
 			if (result?.lastSentAt) {
 				onUpdateEmail(email.id, { lastSentAt: result.lastSentAt });
 			}
 			setSendNowFeedback(key, {
-				success: `Email sent to ${sentCount} approved volunteer${sentCount === 1 ? '' : 's'}.`
+				success: `Email sent to ${sentCount} approved volunteer${sentCount === 1 ? '' : 's'}.`,
+				warning:
+					result?.warning ||
+					(result?.historyRecorded === false
+						? 'The email was delivered, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.'
+						: '')
 			});
 		} catch (error) {
 			setSendNowFeedback(key, {
@@ -450,9 +453,18 @@
 		}
 	}
 
+	function clearImmediateDraft() {
+		const clearedEmail = { subject: '', body: '', requireConfirmation: false };
+		immediateValuesInitialised = false;
+		lastImmediateSubject = clearedEmail.subject;
+		lastImmediateBody = clearedEmail.body;
+		immediateEmail = clearedEmail;
+	}
+
 	async function handleSendImmediateEmail() {
 		immediateEmailError = '';
 		immediateEmailSuccess = '';
+		immediateEmailWarning = '';
 		if (!immediateEmail.subject?.trim()) {
 			immediateEmailError = 'Subject is required before sending.';
 			return;
@@ -469,14 +481,23 @@
 		try {
 			const result = await onSendImmediateEmail({ ...immediateEmail, targetStatuses });
 			const sentCount = result?.sentCount ?? targetVolunteerCount;
+			clearImmediateDraft();
 			immediateEmailSuccess = `Email sent to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`;
-			const clearedEmail = { subject: '', body: '', requireConfirmation: false };
-			immediateValuesInitialised = false;
-			lastImmediateSubject = clearedEmail.subject;
-			lastImmediateBody = clearedEmail.body;
-			immediateEmail = clearedEmail;
+			if (result?.warning || result?.historyRecorded === false) {
+				immediateEmailWarning =
+					result?.warning ||
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
+			}
 		} catch (error) {
-			immediateEmailError = error?.message || 'Unable to send the volunteer email right now.';
+			const message = error?.message || 'Unable to send the volunteer email right now.';
+			if (error?.emailDelivered === true || /email was sent/i.test(message)) {
+				clearImmediateDraft();
+				immediateEmailSuccess = 'Email sent to recipients.';
+				immediateEmailWarning =
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
+			} else {
+				immediateEmailError = message;
+			}
 		} finally {
 			immediateEmailSending = false;
 		}
@@ -485,6 +506,7 @@
 	function resetImmediateFeedback() {
 		immediateEmailError = '';
 		immediateEmailSuccess = '';
+		immediateEmailWarning = '';
 	}
 
 	function insertBodyTag(emailId, token, immediate = false) {
@@ -547,6 +569,7 @@
 		showImmediateEmailOption &&
 		!immediateEmailSending &&
 		!immediateEmailSuccess &&
+		!immediateEmailWarning &&
 		Boolean((immediateEmail.subject ?? '').trim() || (immediateEmail.body ?? '').trim());
 	$: warnBeforeUnload = immediateDraftDirty;
 
@@ -953,6 +976,15 @@
 				{#if immediateEmailSuccess}
 					<p class="text-success-700-300 text-xs">{immediateEmailSuccess}</p>
 				{/if}
+				{#if immediateEmailWarning}
+					<div
+						role="status"
+						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 rounded-md border p-3 text-xs"
+					>
+						<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
+						<p>{immediateEmailWarning}</p>
+					</div>
+				{/if}
 
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<button
@@ -1016,7 +1048,8 @@
 				{@const feedback = sendNowFeedback[email.id] ?? {
 					sending: false,
 					error: '',
-					success: ''
+					success: '',
+					warning: ''
 				}}
 				{@const emailSent = !!email.lastSentAt}
 				<div
@@ -1332,7 +1365,8 @@
 								type="button"
 								class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
 								on:click={() => handleSendScheduledNow(email)}
-								disabled={feedback.sending || !volunteerCounts.approved}
+								disabled={feedback.sending ||
+									(!volunteerCounts.approved && !volunteerCounts.checkedIn)}
 							>
 								{#if feedback.sending}
 									<IconLoader class="h-4 w-4 animate-spin" />
@@ -1342,7 +1376,7 @@
 									<span>{timingMode === 'now' ? 'Send email now' : 'Send immediately'}</span>
 								{/if}
 							</button>
-							{#if !volunteerCounts.approved}
+							{#if !volunteerCounts.approved && !volunteerCounts.checkedIn}
 								<p class="text-warning-700-300 text-xs">No approved volunteers are ready yet.</p>
 							{/if}
 							{#if timingMode !== 'now'}
@@ -1355,6 +1389,15 @@
 							{/if}
 							{#if feedback.success}
 								<p class="text-success-700-300 text-xs">{feedback.success}</p>
+							{/if}
+							{#if feedback.warning}
+								<div
+									role="status"
+									class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 rounded-md border p-3 text-xs"
+								>
+									<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
+									<p>{feedback.warning}</p>
+								</div>
 							{/if}
 						</div>
 					{/if}

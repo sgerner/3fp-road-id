@@ -181,6 +181,7 @@
 		{ value: 'approved', label: 'Approved', tone: 'success' },
 		{ value: 'pending', label: 'Pending', tone: 'warning' },
 		{ value: 'waitlisted', label: 'Waitlisted', tone: 'surface' },
+		{ value: 'no_show', label: 'No Show', tone: 'error' },
 		{ value: 'declined', label: 'Declined', tone: 'error' },
 		{ value: 'cancelled', label: 'Cancelled', tone: 'error' }
 	];

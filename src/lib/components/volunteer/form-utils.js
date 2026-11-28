@@ -202,9 +202,12 @@ export function buildQuestionPayload(patch, eventId) {
 	return payload;
 }
 export function mapEmailRecordToFormDetails(record) {
+	const rawType = nullableString(record.email_type ?? record.emailType) || 'reminder';
+	const normalizedType = rawType === 'immediate' ? 'custom' : rawType;
 	return {
 		id: record.id ?? '',
-		emailType: nullableString(record.email_type ?? record.emailType) || 'reminder',
+		emailType: normalizedType,
+		isActive: record.is_active !== false && record.isActive !== false,
 		sendOffsetMinutes: Number(record.send_offset_minutes ?? record.sendOffsetMinutes ?? 0) || 0,
 		subject: nullableString(record.subject),
 		body: nullableString(record.body),
@@ -222,7 +225,12 @@ export function mapEmailRecordToFormDetails(record) {
 export function buildEmailPayload(patch, eventId) {
 	const payload = {};
 	if (eventId !== undefined) payload.event_id = eventId;
-	if ('emailType' in patch) payload.email_type = stringOrNull(patch.emailType) ?? 'reminder';
+	if ('emailType' in patch) {
+		const rawType = stringOrNull(patch.emailType) ?? 'reminder';
+		payload.email_type =
+			rawType === 'thankyou' ? 'thank_you' : rawType === 'immediate' ? 'custom' : rawType;
+	}
+	if ('isActive' in patch) payload.is_active = ensureBoolean(patch.isActive);
 	if ('sendOffsetMinutes' in patch)
 		payload.send_offset_minutes = Number(patch.sendOffsetMinutes ?? 0) || 0;
 	if ('subject' in patch) payload.subject = stringOrNull(patch.subject) ?? '';
