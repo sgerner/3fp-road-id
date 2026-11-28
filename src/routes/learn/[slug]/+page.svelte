@@ -1,5 +1,5 @@
 <script>
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -11,6 +11,7 @@
 	import IconListTree from '@lucide/svelte/icons/list-tree';
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
 	import { filterLearnAttachmentAssets } from '#lib/learn/altText';
+	import { selectTopLevelLearnHeadings } from '#lib/learn/readingAid';
 	import { page } from '$app/state';
 	import {
 		buildAbsoluteUrl,
@@ -22,9 +23,18 @@
 
 	const { data, form } = $props();
 	let showVersionHistory = $state(false);
-	const authRequired = $derived(
-		!data.currentUser?.id && page.url.searchParams.get('auth') === 'required'
-	);
+	let tocExpanded = $state(false);
+	let tocAnnouncement = $state('');
+	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	$effect(() => {
+		const slug = data?.article?.slug ?? '';
+		if (slug !== lastArticleSlug) {
+			lastArticleSlug = slug;
+			tocExpanded = false;
+			tocAnnouncement = '';
+		}
+	});
 
 	// ── Reading progress bar ─────────────────────────────────────────────
 	let scrollProgress = $state(0);
@@ -50,9 +60,9 @@
 
 	function setupScrollSpy() {
 		if (observer) observer.disconnect();
-		const headingEls = Array.from(
-			document.querySelectorAll('.learn-article-body h1, .learn-article-body h2')
-		);
+		const targetDepth = outline.topDepth ?? 2;
+		const selector = `.learn-article-body h${targetDepth}`;
+		const headingEls = Array.from(document.querySelectorAll(selector));
 		if (!headingEls.length) return;
 
 		const visible = new Set();
@@ -303,9 +313,19 @@
 		};
 	});
 
-	// Keep the TOC focused on the main sections across screen sizes.
-	const tocHeadingsDesktop = $derived((data.article.headings ?? []).filter((h) => h.depth <= 2));
-	const tocHeadingsMobile = $derived(tocHeadingsDesktop);
+	// Keep the TOC focused on top-level sections and cap initial links to 10.
+	const outline = $derived(
+		selectTopLevelLearnHeadings(data.article.headings ?? [], { initialLimit: 10 })
+	);
+	const visibleTocHeadings = $derived(tocExpanded ? outline.allHeadings : outline.initialHeadings);
+
+	function toggleTocExpanded() {
+		tocExpanded = !tocExpanded;
+		tocAnnouncement = tocExpanded
+			? `Showing all ${outline.allHeadings.length} sections.`
+			: `Showing first ${outline.initialHeadings.length} of ${outline.allHeadings.length} sections.`;
+	}
+
 	const attachedMediaAssets = $derived(filterLearnAttachmentAssets(data.article.assets));
 	const seoTitle = $derived.by(() => cleanSeoText(data.article.title || 'Learn'));
 	const seoDescription = $derived.by(() =>
@@ -431,28 +451,6 @@
 </div>
 
 <div class="flex flex-col">
-	{#if authRequired}
-		<section
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-5 sm:px-10"
-			aria-labelledby="learn-edit-auth-heading"
-		>
-			<div class="flex flex-col gap-1">
-				<h2 id="learn-edit-auth-heading" class="m-0 text-xl font-black uppercase">
-					Sign in to edit this guide
-				</h2>
-				<p class="m-0 text-sm font-medium">
-					After signing in, return here and choose Edit guide to continue.
-				</p>
-			</div>
-			<button
-				type="button"
-				class="bg-surface-950 text-primary-500 hover:bg-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black uppercase transition"
-				onclick={() => window.dispatchEvent(new Event('open-login'))}
-			>
-				Log in / Register
-			</button>
-		</section>
-	{/if}
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
 	<header
 		class="bg-primary-500 text-surface-950 {data.article.cover_image_url
@@ -463,32 +461,12 @@
 			class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
 		>
 			<div class="flex flex-wrap items-center gap-2">
-				<a
-					href="/learn"
-					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 border-2 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline"
-				>
-					Learn
-				</a>
-				<span class="text-xs font-black" aria-hidden="true">/</span>
-				<a
-					href={`/learn/category/${data.article.category_slug}`}
-					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline"
-				>
-					{data.article.category_name}
-				</a>
 				<span
-					class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
+					class="bg-surface-950 text-primary-500 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
 				>
 					<IconHistory class="h-3.5 w-3.5" />
-					v{data.article.last_revision_number}
+					v{data.viewingRevision?.revisionNumber ?? data.article.last_revision_number}
 				</span>
-				{#if data.viewingRevision}
-					<span
-						class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
-					>
-						Viewing revision {data.viewingRevision.revisionNumber}
-					</span>
-				{/if}
 			</div>
 
 			<div class="flex flex-col gap-5">
@@ -556,24 +534,6 @@
 		{/if}
 	</header>
 
-	<!-- ── VIEWING REVISION BANNER ────────────────────────────────── -->
-	{#if data.viewingRevision}
-		<div
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-4 text-sm font-bold sm:px-10 lg:px-14"
-		>
-			<span>
-				This page is showing revision {data.viewingRevision.revisionNumber} from
-				{formatDate(data.viewingRevision.createdAt, true)}.
-			</span>
-			<a
-				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
-				href={`/learn/${data.article.slug}`}
-			>
-				Return to the latest version
-			</a>
-		</div>
-	{/if}
-
 	<!-- ── KEY TAKEAWAYS BAND ─────────────────────────────────────── -->
 	{#if data.article.keyTakeaways?.length}
 		<section
@@ -613,7 +573,7 @@
 				{/if}
 
 				<!-- ── MOBILE-ONLY TOC ACCORDION ──────────────────────────────── -->
-				{#if tocHeadingsMobile.length}
+				{#if outline.allHeadings.length}
 					<details class="border-surface-800 bg-surface-950 border-2 xl:hidden">
 						<summary
 							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
@@ -624,13 +584,14 @@
 							</span>
 							<IconChevronDown class="toc-accordion-chevron h-4 w-4" />
 						</summary>
-						<nav class="border-surface-800 flex flex-col border-t-2 p-3">
-							{#each tocHeadingsMobile as heading}
+						<nav
+							aria-label="On this page"
+							id="learn-toc-mobile-list"
+							class="border-surface-800 flex flex-col border-t-2 p-3"
+						>
+							{#each visibleTocHeadings as heading (heading.id)}
 								<a
-									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold transition hover:no-underline {heading.depth >
-									1
-										? 'pl-6 text-xs'
-										: ''}"
+									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold transition hover:no-underline"
 									href={`#${heading.id}`}
 									onclick={() => {
 										const el = document.querySelector('details.xl\\:hidden');
@@ -640,12 +601,29 @@
 									{heading.text}
 								</a>
 							{/each}
+							{#if outline.hasOverflow}
+								<button
+									type="button"
+									aria-expanded={tocExpanded}
+									aria-controls="learn-toc-mobile-list"
+									class="border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-2 border-t-2 px-3 py-2.5 text-left text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11"
+									onclick={toggleTocExpanded}
+								>
+									{tocExpanded
+										? 'Show fewer sections'
+										: `Show all ${outline.allHeadings.length} sections`}
+								</button>
+							{/if}
 						</nav>
 					</details>
 				{/if}
 
 				<!-- ── ARTICLE BODY ────────────────────────────────────────────── -->
-				<div class="learn-article-body border-surface-800 border-t-2 pt-8">
+				<div
+					class="learn-article-body {!data.viewingRevision
+						? 'border-surface-800 border-t-2 pt-8'
+						: ''}"
+				>
 					{#key data.article.bodyHtml}
 						<div class="prose prose-invert learn-prose max-w-none" bind:this={proseEl}>
 							{@html data.article.bodyHtml}
@@ -686,23 +664,37 @@
 			</div>
 
 			<!-- ═══ DESKTOP TOC SIDEBAR (xl+) ════════════════════════════════════ -->
-			{#if tocHeadingsDesktop.length}
+			{#if outline.allHeadings.length}
 				<aside class="hidden xl:block">
 					<div class="toc-panel">
 						<div class="toc-sidebar-label">
 							<IconListTree class="h-3.5 w-3.5" />
 							On this page
 						</div>
-						<nav class="toc-sidebar-nav">
-							{#each tocHeadingsDesktop as heading}
+						<nav aria-label="On this page" id="learn-toc-desktop-list" class="toc-sidebar-nav">
+							{#each visibleTocHeadings as heading (heading.id)}
 								<a
-									class={`toc-sidebar-link ${heading.depth === 2 ? 'toc-sidebar-link-h2' : ''} ${heading.depth === 3 ? 'toc-sidebar-link-h3' : ''} ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
+									class={`toc-sidebar-link ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
 									href={`#${heading.id}`}
 								>
 									{heading.text}
 								</a>
 							{/each}
 						</nav>
+						{#if outline.hasOverflow}
+							<button
+								type="button"
+								aria-expanded={tocExpanded}
+								aria-controls="learn-toc-desktop-list"
+								class="border-surface-800 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-3 w-full border-t-2 pt-3 pb-1 text-left text-xs font-black tracking-[0.16em] uppercase transition"
+								onclick={toggleTocExpanded}
+							>
+								{tocExpanded
+									? 'Show fewer sections'
+									: `Show all ${outline.allHeadings.length} sections`}
+							</button>
+						{/if}
+						<span class="sr-only" role="status" aria-live="polite">{tocAnnouncement}</span>
 					</div>
 				</aside>
 			{/if}

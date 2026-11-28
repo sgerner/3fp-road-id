@@ -11,13 +11,10 @@
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
-	import IconPlus from '@lucide/svelte/icons/plus';
+	import IconLayersThree from '@lucide/svelte/icons/layers';
 	import IconSearch from '@lucide/svelte/icons/search';
 
 	const { data } = $props();
-	const authRequired = $derived(
-		!data.currentUser?.id && page.url.searchParams.get('auth') === 'required'
-	);
 
 	const pageSize = 12;
 	const articles = $derived(data?.articles ?? []);
@@ -279,29 +276,9 @@
 </svelte:head>
 
 <div class="flex flex-col">
-	{#if authRequired}
-		<section
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-5 sm:px-10"
-			aria-labelledby="learn-auth-heading"
-		>
-			<div class="flex flex-col gap-1">
-				<h2 id="learn-auth-heading" class="m-0 text-xl font-black uppercase">
-					Sign in to contribute a guide
-				</h2>
-				<p class="m-0 text-sm font-medium">After signing in, choose “Write a guide” to continue.</p>
-			</div>
-			<button
-				type="button"
-				class="bg-surface-950 text-primary-500 hover:bg-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black uppercase transition"
-				onclick={() => window.dispatchEvent(new Event('open-login'))}
-			>
-				Log in / Register
-			</button>
-		</section>
-	{/if}
 	<!-- HERO -->
 	<header
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]"
+		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]"
 	>
 		<div
 			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
@@ -329,68 +306,59 @@
 			<div
 				class="border-surface-800 flex flex-wrap items-center justify-between gap-4 border-t pt-5"
 			>
-				<div class="flex flex-wrap gap-3">
-					<a
-						href="#library"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-						>Browse {articles.length} guides <IconArrowRight class="h-4 w-4" /></a
-					>
-					<a
-						href="/learn/new"
-						class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-						><IconPlus class="h-4 w-4" /> Write a guide</a
-					>
-				</div>
+				<a
+					href="#library"
+					class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+					>Browse {articles.length} guides <IconArrowRight class="h-4 w-4" /></a
+				>
 			</div>
 		</div>
 
 		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 border-t-tertiary-500 relative flex flex-col justify-between gap-5 border-t-4 px-6 py-7 sm:px-10 lg:border-l-2 lg:px-10 lg:py-8"
+			class="bg-surface-900 text-surface-50 border-surface-800 border-t-tertiary-500 relative flex flex-col justify-between gap-6 border-t-4 px-6 py-7 sm:px-10 lg:border-l-2 lg:px-10 lg:py-8"
 		>
-			<div class="flex items-baseline justify-between gap-4">
-				<span class="text-tertiary-500 text-xs font-black tracking-[0.22em] uppercase">
-					Field index · Browse by topic
-				</span>
-				<span
-					class="text-primary-500 text-3xl leading-none font-black tracking-tighter italic tabular-nums sm:text-4xl"
-				>
-					{String(articles.length).padStart(2, '0')}
-				</span>
-			</div>
-
-			<div class="border-surface-800 flex flex-col border-t-2">
-				{#each categoryPairs as [catName, catSlug], idx (catSlug)}
-					<a
-						href={`/learn/category/${catSlug}`}
-						class="group border-surface-800 hover:bg-surface-950 flex items-center justify-between gap-3 border-b py-2.5 pr-2 transition hover:px-2 hover:no-underline pointer-coarse:min-h-11"
+			<div class="border-surface-800 grid grid-cols-2 border-2">
+				<div class="border-surface-800 flex flex-col justify-between gap-3 p-4">
+					<span
+						class="text-tertiary-500 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase"
 					>
-						<span class="flex min-w-0 items-center gap-3">
-							<span class="text-tertiary-500 text-xs font-black italic tabular-nums">
-								{String(idx + 1).padStart(2, '0')}
-							</span>
-							<span class="group-hover:text-primary-500 truncate text-sm font-black uppercase">
-								{catName}
-							</span>
-						</span>
-						<IconArrowUpRight
-							class="text-primary-500 h-4 w-4 shrink-0 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-						/>
-					</a>
-				{/each}
+						<IconBookOpen class="h-4 w-4" />
+						Guides
+					</span>
+					<span
+						class="text-primary-500 text-4xl leading-none font-black tracking-tighter italic tabular-nums sm:text-5xl"
+					>
+						{String(articles.length).padStart(2, '0')}
+					</span>
+				</div>
+				<div class="border-surface-800 flex flex-col justify-between gap-3 border-l-2 p-4">
+					<span
+						class="text-tertiary-500 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase"
+					>
+						<IconLayersThree class="h-4 w-4" />
+						Topics
+					</span>
+					<span
+						class="text-surface-50 text-4xl leading-none font-black tracking-tighter italic tabular-nums sm:text-5xl"
+					>
+						{String(categoryPairs.length).padStart(2, '0')}
+					</span>
+				</div>
 			</div>
+			<p class="text-surface-300 m-0 text-sm leading-relaxed">
+				Filter guides in place or open a dedicated topic collection from the toolbar below.
+			</p>
 		</div>
 	</header>
 
-	<!-- SEARCH & FILTER BAND -->
+	<!-- COMBINED SEARCH & TOPIC TOOLBAR -->
 	<div
 		id="library"
-		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 scroll-mt-[var(--app-header-height)] border-b-2 px-4 py-2 sm:px-10 lg:px-12"
+		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 scroll-mt-[var(--app-header-height)] border-b-2 px-4 py-3 sm:px-10 lg:px-12"
 	>
-		<div class="flex flex-col gap-4">
-			<div
-				class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_14rem_auto]"
-			>
-				<label class="relative col-span-2 block min-w-0 sm:col-span-1">
+		<div class="flex flex-col gap-3">
+			<div class="flex items-center gap-2">
+				<label class="relative block min-w-0 flex-1">
 					<span
 						class="text-surface-400 pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
 					>
@@ -405,25 +373,65 @@
 						placeholder="Search the field guide…"
 					/>
 				</label>
-				<select
-					value={category}
-					onchange={(event) => handleCategoryChange(event.currentTarget.value)}
-					class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 h-11 min-w-0 border-2 px-3.5 text-xs font-black tracking-wide uppercase focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-					aria-label="Filter by category"
-				>
-					<option value="all">All topics</option>
-					{#each categories as option}<option value={option}>{option}</option>{/each}
-				</select>
 				{#if search || category !== 'all'}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 h-11 px-4 text-xs font-black tracking-wide uppercase"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 h-11 shrink-0 px-4 text-xs font-black tracking-wide uppercase transition"
 						onclick={clearLearnFilters}
 					>
 						Reset
 					</button>
 				{/if}
 			</div>
+
+			<div
+				class="flex flex-wrap items-center gap-1.5"
+				role="group"
+				aria-label="Topic filters and category pages"
+			>
+				<button
+					type="button"
+					aria-pressed={category === 'all'}
+					class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {category ===
+					'all'
+						? 'bg-primary-500 border-primary-500 text-surface-950'
+						: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
+					onclick={() => handleCategoryChange('all')}
+				>
+					All topics
+				</button>
+
+				{#each categoryPairs as [catName, catSlug] (catSlug)}
+					{@const isSelected = category.toLowerCase() === catName.toLowerCase()}
+					<div
+						class="inline-flex items-stretch border-2 {isSelected
+							? 'border-primary-500'
+							: 'border-surface-700'}"
+					>
+						<button
+							type="button"
+							aria-pressed={isSelected}
+							class="min-h-9 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {isSelected
+								? 'bg-primary-500 text-surface-950'
+								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+							onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
+						>
+							{catName}
+						</button>
+						<a
+							href={`/learn/category/${catSlug}`}
+							aria-label={`Open ${catName} category page`}
+							title={`Open ${catName} category page`}
+							class="inline-flex min-h-9 items-center justify-center border-l-2 px-2.5 transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
+								? 'bg-tertiary-500 border-surface-950 text-surface-950 hover:bg-secondary-500 hover:text-surface-50'
+								: 'bg-surface-950 border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950'}"
+						>
+							<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						</a>
+					</div>
+				{/each}
+			</div>
+
 			{#if searchError}
 				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold" role="alert">
 					{searchError}
@@ -561,7 +569,7 @@
 			{#if visibleCount < filteredArticles.length}
 				<button
 					type="button"
-					class="btn preset-tonal-primary mt-4 min-h-11"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mt-6 min-h-11 px-6 py-3 text-xs font-black tracking-[0.18em] uppercase transition"
 					onclick={showMoreArticles}>Show more articles</button
 				>
 			{/if}

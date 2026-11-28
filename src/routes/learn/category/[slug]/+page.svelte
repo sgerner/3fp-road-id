@@ -4,13 +4,12 @@
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
-	import { buildLearnCardExcerpt } from '#lib/learn/readingAid';
+	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
 	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
-	import IconFolderOpen from '@lucide/svelte/icons/folder-open';
 	import IconLayersThree from '@lucide/svelte/icons/layers';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -64,17 +63,31 @@
 		clearPendingSearch();
 	});
 
-	// Mutable local copies used for deterministic ordering
-	/** @type {any[]} */
-	let subcategories = $state([]);
+	// SSR-derived category data with optional client-side reorder overrides
+	/** @type {any[] | null} */
+	let localSubcategories = $state(null);
+	/** @type {any[] | null} */
+	let localArticles = $state(null);
 	/** @type {any} */
-	let articles = $state([]);
+	let lastServerData = untrack(() => data);
 	let reorderAnnouncement = $state('');
 
 	$effect(() => {
-		subcategories = [...data.subcategories];
-		articles = [...data.articles];
+		if (data !== lastServerData) {
+			lastServerData = data;
+			localSubcategories = null;
+			localArticles = null;
+			activeSubcategory = 'all';
+		}
 	});
+
+	/** @type {any[]} */
+	const subcategories = $derived(localSubcategories ?? data?.subcategories ?? []);
+	/** @type {any[]} */
+	const articles = $derived(localArticles ?? data?.articles ?? []);
+	const knownSubcategorySlugs = $derived(
+		new Set(subcategories.map((sub) => String(sub?.slug || '').trim()).filter(Boolean))
+	);
 
 	const hasSearchFilter = $derived(Boolean(searchQuery.trim()));
 	const reorderableArticles = $derived(articles.filter((a) => a.id !== FALLBACK_REPORT_ID));
@@ -223,22 +236,13 @@
 		return `${count} ${count === 1 ? 'result' : 'results'} in ${data.category.name}${activeQuery ? ` for “${activeQuery}”` : ''}`;
 	});
 
-	/** @type {any} */
-	const groups = $derived.by(() => {
-		/** @type {any} */
-		const items = [];
-		const uncategorized = filteredArticles.filter((a) => !a.subcategory_slug);
-		if (uncategorized.length > 0 || data.canEdit) {
-			items.push({ id: 'uncategorized', subcategory: null, articles: uncategorized });
-		}
-		for (const sub of subcategories) {
-			const subArticles = filteredArticles.filter((a) => a.subcategory_slug === sub.slug);
-			items.push({ id: sub.slug, subcategory: sub, articles: subArticles });
-		}
-		return items;
-	});
+	/** @type {any[]} */
+	const groups = $derived(
+		groupCategoryLearnArticles(filteredArticles, subcategories, { canEdit: Boolean(data.canEdit) })
+	);
+	const hasFallbackGroup = $derived(groups.some((g) => g.isFallback && g.articles.length > 0));
 
-	/** @type {any} */
+	/** @type {any[]} */
 	const visibleGroups = $derived(
 		activeSubcategory === 'all'
 			? groups.filter((g) => g.articles.length > 0 || (data.canEdit && g.subcategory))
@@ -248,9 +252,9 @@
 				)
 	);
 
-	/** @type {any} */
+	/** @type {number} */
 	const totalArticles = $derived(articles.length);
-	/** @type {any} */
+	/** @type {number} */
 	const totalSubcategories = $derived(subcategories.length);
 
 	/**
@@ -269,6 +273,21 @@
 		{ value: '', label: 'General' },
 		...subcategories.map((sub) => ({ value: sub.slug, label: sub.name }))
 	]);
+
+	/**
+	 * @param {any} article
+	 */
+	function getArticleSectionOptions(article) {
+		const slug = String(article?.subcategory_slug || '').trim();
+		if (!slug || knownSubcategorySlugs.has(slug)) return sectionOptions;
+		return [
+			...sectionOptions,
+			{
+				value: slug,
+				label: `Other (${article?.subcategory_name || slug})`
+			}
+		];
+	}
 
 	/** @param {Element | null} node */
 	function isControlDisabled(node) {
@@ -319,7 +338,7 @@
 			...sub,
 			sort_order: idx
 		}));
-		subcategories = nextOrder;
+		localSubcategories = nextOrder;
 		const movedIndex = nextOrder.findIndex((sub) => sub.slug === slug);
 		const movedSub = nextOrder[movedIndex];
 		if (movedSub) {
@@ -344,7 +363,7 @@
 			targetIndex
 		});
 		if (!result.movedArticle) return;
-		articles = [...fallbackArticles, ...result.articles];
+		localArticles = [...fallbackArticles, ...result.articles];
 		reorderAnnouncement = `Moved ${result.movedArticle.title} to position ${result.position} of ${result.sectionCount}.`;
 		const articlesPayloadEl = document.getElementById('reorder-articles-payload');
 		if (articlesPayloadEl instanceof HTMLInputElement) {
@@ -363,7 +382,7 @@
 			targetSubcategorySlug: subcategorySlug
 		});
 		if (!result.movedArticle) return;
-		articles = [...fallbackArticles, ...result.articles];
+		localArticles = [...fallbackArticles, ...result.articles];
 		const sectionLabel = result.sectionSlug
 			? subcategories.find((sub) => sub.slug === result.sectionSlug)?.name || result.sectionSlug
 			: 'General';
@@ -525,7 +544,7 @@
 					itemLabel={article.title}
 					{index}
 					count={sectionCount}
-					groups={sectionOptions}
+					groups={getArticleSectionOptions(article)}
 					groupValue={article.subcategory_slug ?? ''}
 					groupLabel="Section"
 					focusKey={`article-${article.id}`}
@@ -547,22 +566,10 @@
 		<div
 			class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
 		>
-			<div class="flex flex-wrap items-center gap-2">
-				<a
-					href="/learn"
-					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline"
-				>
-					<IconBookOpen class="h-3.5 w-3.5" />
-					Learn Library
-				</a>
-				<span class="text-xs font-black" aria-hidden="true">/</span>
-				<span
-					class="bg-surface-950 text-primary-500 inline-flex items-center gap-2 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
-				>
-					<IconFolderOpen class="h-3.5 w-3.5" />
-					{data.category.name}
-				</span>
-			</div>
+			<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.22em] uppercase">
+				<span class="bg-surface-950 h-2.5 w-2.5" aria-hidden="true"></span>
+				<span>Topic collection</span>
+			</p>
 
 			<div class="flex flex-col gap-5">
 				<h1
@@ -581,15 +588,8 @@
 				{/if}
 			</div>
 
-			<div class="flex flex-wrap gap-3">
-				<a
-					class="group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-					href="/learn/new"
-				>
-					<IconPlus class="h-4 w-4" />
-					Create article
-				</a>
-				{#if data.canEdit}
+			{#if data.canEdit}
+				<div class="flex flex-wrap gap-3">
 					<button
 						type="button"
 						disabled={hasSearchFilter}
@@ -608,8 +608,8 @@
 								? 'Done reordering'
 								: 'Reorder content'}
 					</button>
-				{/if}
-			</div>
+				</div>
+			{/if}
 		</div>
 
 		<div
@@ -723,7 +723,7 @@
 				</details>
 			{/if}
 
-			{#if subcategories.length > 0}
+			{#if subcategories.length > 0 || hasFallbackGroup}
 				<div class="flex flex-wrap items-center gap-2">
 					<button
 						type="button"
@@ -736,7 +736,7 @@
 					>
 						All
 					</button>
-					{#if groups.some((g) => !g.subcategory && g.articles.length > 0)}
+					{#if groups.some((g) => g.id === 'uncategorized' && g.articles.length > 0)}
 						<button
 							type="button"
 							aria-pressed={activeSubcategory === 'uncategorized'}
@@ -762,6 +762,19 @@
 							{sub.name}
 						</button>
 					{/each}
+					{#if hasFallbackGroup}
+						<button
+							type="button"
+							aria-pressed={activeSubcategory === 'other-guides'}
+							class="min-h-9 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition {activeSubcategory ===
+							'other-guides'
+								? 'bg-primary-500 text-surface-950'
+								: 'bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
+							onclick={() => (activeSubcategory = 'other-guides')}
+						>
+							Other guides
+						</button>
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -893,6 +906,33 @@
 					{/each}
 				</div>
 			{/if}
+
+			{@const unmatchedReorderArticles = reorderableArticles.filter(
+				(a) => a.subcategory_slug && !knownSubcategorySlugs.has(String(a.subcategory_slug).trim())
+			)}
+			{#if unmatchedReorderArticles.length > 0}
+				<section class="flex flex-col gap-6" aria-labelledby="reorder-section-other-guides">
+					<div class="border-surface-50 flex items-center gap-4 border-b-2 pb-4">
+						<span class="bg-tertiary-500 h-4 w-4 shrink-0" aria-hidden="true"></span>
+						<div>
+							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+								Additional guides
+							</p>
+							<h2
+								id="reorder-section-other-guides"
+								class="text-surface-50! m-0 text-3xl font-black uppercase italic sm:text-4xl"
+							>
+								Other guides
+							</h2>
+						</div>
+					</div>
+					<div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+						{#each unmatchedReorderArticles as article, idx (article.id)}
+							{@render articleCard(article, idx, unmatchedReorderArticles.length)}
+						{/each}
+					</div>
+				</section>
+			{/if}
 		{:else}
 			<!-- ── Normal / filtered view ── -->
 			{#each visibleGroups as group, groupIndex (group.id)}
@@ -906,25 +946,14 @@
 								{String(groupIndex + 1).padStart(2, '0')}
 							</span>
 							<div>
-								{#if group.subcategory}
-									<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-										Subcategory
-									</p>
-									<h2
-										class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-									>
-										{group.subcategory.name}
-									</h2>
-								{:else}
-									<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-										Category
-									</p>
-									<h2
-										class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-									>
-										General
-									</h2>
-								{/if}
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									{group.eyebrow || (group.subcategory ? 'Subcategory' : 'Category')}
+								</p>
+								<h2
+									class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+								>
+									{group.label || group.subcategory?.name || 'General'}
+								</h2>
 							</div>
 						</div>
 						<span class="text-tertiary-500 text-sm font-black uppercase italic tabular-nums">
@@ -955,10 +984,11 @@
 				</span>
 				<h3 class="text-surface-50! m-0 text-3xl font-black uppercase italic">No articles found</h3>
 				<p class="text-surface-300 m-0 max-w-md text-base leading-relaxed">
-					Try clearing your search, or create the first guide for this category.
+					Try clearing your search, or use Create article in the navigation bar above to publish the
+					first guide for this category.
 				</p>
-				<div class="flex flex-wrap gap-3 pt-2">
-					{#if searchQuery}
+				{#if searchQuery}
+					<div class="flex flex-wrap gap-3 pt-2">
 						<button
 							type="button"
 							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-2 px-6 py-3 text-sm font-black uppercase transition"
@@ -966,15 +996,8 @@
 						>
 							Clear search
 						</button>
-					{/if}
-					<a
-						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex items-center gap-2 px-6 py-3 text-sm font-black uppercase transition hover:no-underline"
-						href="/learn/new"
-					>
-						<IconPlus class="h-4 w-4" />
-						Create article
-					</a>
-				</div>
+					</div>
+				{/if}
 			</div>
 		{/if}
 	</div>
