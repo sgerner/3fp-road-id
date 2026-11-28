@@ -17,12 +17,13 @@
 	import { escapeHtml } from '#lib/markdown';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
 	import { formatRideSchedule, getTimezoneBadge, getViewerTimezone } from '#lib/calendar/monthGrid';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data } = $props();
@@ -73,8 +74,8 @@
 	);
 	const claimLabel = $derived(ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride');
 	const selectedCalendarLinks = $derived(selectedOccurrenceCalendarLinks());
-	const seoTitle = $derived.by(() => cleanSeoText(activity?.title || 'Ride'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(activity?.title || 'Ride'));
+	const seoDescription = $derived(
 		limitSeoText(
 			activity?.summary ||
 				activity?.description ||
@@ -83,15 +84,7 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url));
-	const seoImage = $derived.by(() => {
-		const image = leadRideImage || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(resolveSeoImageUrl(leadRideImage, page.url.origin));
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
@@ -130,7 +123,7 @@
 						}
 					: undefined
 		};
-		return toJsonLd([breadcrumbs, rideEvent]);
+		return [breadcrumbs, rideEvent];
 	});
 	const urlPattern = /(?:https?:\/\/|www\.)[^\s<]+/gi;
 	const maxLinkLabelLength = 88;
@@ -405,33 +398,14 @@
 	const hasMapCoords = $derived(isValidLatLng(mapLatitude, mapLongitude));
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="event" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="event"
+	structuredData={seoStructuredData}
+/>
 
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
