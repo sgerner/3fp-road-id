@@ -45,4 +45,22 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow runs on pull requests and pushes to `main`, and `deploy-farin` deploys only pushes to `refs/heads/main` (passing `github.sha` directly) after `verify`, `build`, and `tests` pass. Publishing a GitHub Release or tag does not trigger CI or deploy to Farin. Farin accepts a dedicated SSH key restricted to the root-owned `/usr/local/sbin/deploy-3fp-release` script (`ops/farin/deploy-release.sh`); the script accepts only `refs/heads/main` (rejecting `refs/tags/*` and any other ref with exit code `2`), fetches `refs/heads/main` without tags (`--no-tags`), verifies `FETCH_HEAD^{commit}` matches the commit SHA that passed CI, enforces fast-forward ancestry from `/var/lib/3fp-farin-release-deploy/last-successful-commit`, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+To roll back a bad production change, open a revert pull request against `main` and squash-merge it after CI passes so the rollback deploys as a fast-forward commit on `main`.
+
+`/usr/local/sbin/deploy-3fp-release` is installed outside `/opt/3fp-farin-release` and is not updated automatically by normal app deploys. After changing `ops/farin/deploy-release.sh`, refresh the root-owned host copy on Farin via `ops/farin/install-deployer.sh` (or `install` when the SSH key and sudoers rule are unchanged):
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh /opt/3fp-farin-release/ops/farin/deploy-release.sh < deploy-public-key.pub
+# Or, when only refreshing the script in place:
+sudo install -o root -g root -m 0755 /opt/3fp-farin-release/ops/farin/deploy-release.sh /usr/local/sbin/deploy-3fp-release
+```
+
+Verify workflow and deployment script changes locally with:
+
+```sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh
+node --test src/lib/server/farinDeploy.test.js
+npm test
+```
