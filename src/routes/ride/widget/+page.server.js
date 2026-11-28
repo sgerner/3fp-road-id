@@ -1,6 +1,11 @@
-import { getActivityClient } from '#lib/server/activities';
+import { getActivityClient } from '#lib/server/activities.js';
 
-function uniqOrganizations(rows = []) {
+const GROUPS_PAGE_SIZE = 1000;
+
+/**
+ * @param {any[]} [rows]
+ */
+export function _uniqOrganizations(rows = []) {
 	const seen = new Set();
 	return rows
 		.map((row) => ({
@@ -17,25 +22,59 @@ function uniqOrganizations(rows = []) {
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Loads all public club rows using 1,000-row chunked pagination matching /groups.
+ * @param {any} supabase
+ * @param {{ pageSize?: number }} [options]
+ */
+export async function _fetchAllWidgetOrganizations(supabase, { pageSize = GROUPS_PAGE_SIZE } = {}) {
+	if (!supabase) return { data: [], error: null };
+	let from = 0;
+	/** @type {number | null} */
+	let total = null;
+	/** @type {any[]} */
+	const rows = [];
+
+	while (true) {
+		const includeCount = total === null;
+		const { data, error, count } = await supabase
+			.from('groups')
+			.select('id,slug,name,city,state_region', includeCount ? { count: 'exact' } : undefined)
+			.order('name', { ascending: true })
+			.order('id', { ascending: true })
+			.range(from, from + pageSize - 1);
+
+		if (error) return { data: [], error };
+		if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
+			total = count;
+		}
+		const chunk = Array.isArray(data) ? data : [];
+		rows.push(...chunk);
+		if (chunk.length < pageSize) break;
+		from += pageSize;
+		if (total !== null && rows.length >= total) break;
+	}
+
+	return { data: rows, error: null };
+}
+
 export const load = async ({ cookies, fetch, url }) => {
 	const { supabase } = await getActivityClient(cookies);
+	/** @type {Array<{ slug: string, name: string, city: string, state: string }>} */
 	let organizations = [];
 
-	const { data: groupRows, error: groupError } = await supabase
-		.from('groups')
-		.select('slug,name,city,state_region')
-		.order('name', { ascending: true })
-		.limit(400);
-
+	const { data: groupRows, error: groupError } = await _fetchAllWidgetOrganizations(supabase);
 	if (!groupError) {
-		organizations = uniqOrganizations(groupRows);
+		organizations = _uniqOrganizations(groupRows);
 	}
 
 	if (!organizations.length) {
 		const ridesResponse = await fetch('/api/rides');
 		const ridesPayload = await ridesResponse.json().catch(() => ({ data: [] }));
-		const fromRides = (ridesPayload?.data ?? []).map((ride) => ride?.group).filter(Boolean);
-		organizations = uniqOrganizations(fromRides);
+		const fromRides = (ridesPayload?.data ?? [])
+			.map((/** @type {any} */ ride) => ride?.group)
+			.filter(Boolean);
+		organizations = _uniqOrganizations(fromRides);
 	}
 
 	return {

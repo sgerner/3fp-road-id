@@ -24,6 +24,7 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
+	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
 	import IconX from '@lucide/svelte/icons/x';
 	import { onMount, tick } from 'svelte';
 	import { slide, fade } from 'svelte/transition';
@@ -84,6 +85,21 @@
 	const config = $derived(data?.config ?? {});
 	const rides = $derived((data?.rides ?? []).filter(Boolean));
 	const showFilters = $derived(Boolean(config.showUserFilters));
+	const frameNotice = $derived.by(() => {
+		if (data?.notice) return data.notice;
+		if (config?.radiusMiles && !data?.center) {
+			const radiusTarget = String(config.near || config.location || '').trim();
+			return {
+				kind: 'unresolved_radius',
+				title: 'Radius location could not be resolved',
+				message: radiusTarget
+					? `Unable to find coordinates for "${radiusTarget}" to filter rides within ${config.radiusMiles} miles. Update the radius center in the Ride Widget Builder.`
+					: `A ${config.radiusMiles}-mile radius filter requires a city, postal code, or address center. Configure a radius center in the Ride Widget Builder.`,
+				builderHref: '/ride/widget'
+			};
+		}
+		return null;
+	});
 	const resolvedTheme = $derived.by(() => {
 		if (config.theme === 'light' || config.theme === 'dark') return config.theme;
 		if (browser && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
@@ -492,6 +508,26 @@
 	{/if}
 
 	<!-- ── Body ── -->
+	{#if frameNotice}
+		<div class="widget-notice" role="status">
+			<div class="widget-notice-icon" aria-hidden="true">
+				<IconAlertTriangle class="h-4 w-4" />
+			</div>
+			<div class="widget-notice-copy">
+				<strong>{frameNotice.title}</strong>
+				<p>{frameNotice.message}</p>
+			</div>
+			<a
+				href={frameNotice.builderHref || '/ride/widget'}
+				target="_blank"
+				rel="noopener noreferrer"
+				class="widget-notice-cta"
+			>
+				Open builder
+			</a>
+		</div>
+	{/if}
+
 	<section class="widget-body">
 		{#if view === 'list'}
 			{#if pagedRides.length}
@@ -1068,6 +1104,74 @@
 	}
 	.search-clear:hover {
 		color: var(--widget-text);
+	}
+
+	/* ════════════════════════════════════════════
+	   RECOVERY NOTICE
+	════════════════════════════════════════════ */
+	.widget-notice {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.75rem 0.9rem;
+		background: color-mix(in oklab, #f59e0b 12%, var(--widget-surface));
+		border: 1px solid color-mix(in oklab, #f59e0b 45%, var(--widget-line));
+		border-radius: var(--widget-radius);
+		box-shadow: var(--widget-shadow);
+	}
+	.widget-notice-icon {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 2rem;
+		height: 2rem;
+		border-radius: 999px;
+		background: rgba(245, 158, 11, 0.16);
+		color: #d97706;
+		flex-shrink: 0;
+	}
+	.theme-dark .widget-notice-icon {
+		color: #fbbf24;
+	}
+	.widget-notice-copy {
+		flex: 1 1 16rem;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.18rem;
+	}
+	.widget-notice-copy strong {
+		font-size: 0.84rem;
+		font-weight: 700;
+		color: var(--widget-text);
+	}
+	.widget-notice-copy p {
+		margin: 0;
+		font-size: 0.78rem;
+		line-height: 1.4;
+		color: var(--widget-text-muted);
+	}
+	.widget-notice-cta {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.25rem;
+		padding: 0.35rem 0.85rem;
+		border-radius: 999px;
+		background: var(--widget-accent);
+		color: #ffffff;
+		font-size: 0.78rem;
+		font-weight: 600;
+		text-decoration: none;
+		white-space: nowrap;
+		transition: opacity 140ms ease;
+	}
+	.theme-dark .widget-notice-cta {
+		color: #07101e;
+	}
+	.widget-notice-cta:hover {
+		opacity: 0.9;
 	}
 
 	/* ════════════════════════════════════════════

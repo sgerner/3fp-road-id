@@ -114,7 +114,10 @@ export const handle = async ({ event, resolve }) => {
 	for (const [name, value] of Object.entries(securityHeaders)) {
 		if (!response.headers.has(name)) response.headers.set(name, value);
 	}
-	if (!pathname.startsWith('/ride/widget/frame')) {
+	if (pathname.startsWith('/ride/widget/frame')) {
+		response.headers.delete('x-frame-options');
+		response.headers.set('content-security-policy', 'frame-ancestors *');
+	} else {
 		if (!response.headers.has('x-frame-options')) {
 			response.headers.set('x-frame-options', 'SAMEORIGIN');
 		}

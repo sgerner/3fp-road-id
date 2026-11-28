@@ -1,14 +1,10 @@
 import { json } from '@sveltejs/kit';
-import { getActivityClient, getActivityServiceClient } from '#lib/server/activities';
-import { normalizeRideWidgetConfig } from '#lib/rides/widgetConfig';
-import { enforceRateLimit, readJsonBody } from '#lib/server/security';
+import { enforceRateLimit } from '#lib/server/security.js';
 
-function invalid(message, status = 400) {
-	return json({ error: message }, { status });
-}
+const DEPRECATION_MESSAGE =
+	'Database-saved widget IDs (?wid=) have been retired. Configure a stateless ?c= embed URL at /ride/widget instead.';
 
 export async function POST(event) {
-	const { request, cookies } = event;
 	const limited = enforceRateLimit(event, {
 		name: 'ride-widget-create',
 		limit: 20,
@@ -16,38 +12,12 @@ export async function POST(event) {
 	});
 	if (limited) return limited;
 
-	const parsedBody = await readJsonBody(request, { maxBytes: 16 * 1024 });
-	if (!parsedBody.ok) {
-		return invalid(parsedBody.error, parsedBody.status);
-	}
-	const payload = parsedBody.value;
-	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-		return invalid('Invalid request body.');
-	}
-
-	const serviceSupabase = getActivityServiceClient();
-	if (!serviceSupabase) {
-		return invalid('Widget config saving is not available right now.', 503);
-	}
-
-	const { user } = await getActivityClient(cookies);
-	const config = normalizeRideWidgetConfig(payload?.config ?? payload);
-	const nowIso = new Date().toISOString();
-
-	const { data, error } = await serviceSupabase
-		.from('ride_widget_configs')
-		.insert({
-			config,
-			created_by_user_id: user?.id ?? null,
-			updated_at: nowIso
-		})
-		.select('id, config, created_at')
-		.single();
-
-	if (error) {
-		console.error('Unable to save ride widget config', error);
-		return invalid('Unable to save widget configuration right now.', 500);
-	}
-
-	return json({ data });
+	return json(
+		{
+			error: DEPRECATION_MESSAGE,
+			code: 'WIDGET_STORAGE_GONE',
+			builderPath: '/ride/widget'
+		},
+		{ status: 410 }
+	);
 }

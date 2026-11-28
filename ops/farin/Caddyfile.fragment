@@ -1,4 +1,10 @@
 3fp.org, www.3fp.org {
+	@widget_frame path /ride/widget/frame*
+	header @widget_frame {
+		defer
+		-X-Frame-Options
+		Content-Security-Policy "frame-ancestors *"
+	}
 	import security_headers
 	import access_log
 	tls {

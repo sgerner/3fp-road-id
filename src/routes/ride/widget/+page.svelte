@@ -1,15 +1,20 @@
 <script>
+	import { browser } from '$app/env';
 	import { page } from '$app/state';
+	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
+	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
+	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCheck from '@lucide/svelte/icons/check';
+	import IconCode from '@lucide/svelte/icons/code-xml';
 	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconInfo from '@lucide/svelte/icons/info';
+	import IconLayout from '@lucide/svelte/icons/layout-template';
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconRefreshCcw from '@lucide/svelte/icons/refresh-ccw';
-	import IconLayout from '@lucide/svelte/icons/layout-template';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import IconCode from '@lucide/svelte/icons/code-xml';
-	import IconBike from '@lucide/svelte/icons/bike';
+	import IconX from '@lucide/svelte/icons/x';
+	import { untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import {
 		buildRideWidgetSearchParams,
@@ -22,11 +27,42 @@
 		parseRideWidgetConfigFromSearchParams(page.url.searchParams)
 	);
 
+	/**
+	 * @param {string} slug
+	 * @param {Array<{ slug: string, name: string, city?: string, state?: string }>} organizations
+	 */
+	function resolveOrganizationDisplayName(slug, organizations) {
+		const normalizedSlug = (slug || '').trim().toLowerCase();
+		if (!normalizedSlug) return '';
+		const match = (organizations ?? []).find(
+			(org) => (org?.slug || '').trim().toLowerCase() === normalizedSlug
+		);
+		return match?.name || slug;
+	}
+
+	const initialCenterQuery = (initialConfig.near || initialConfig.location || '').trim();
+	/** @type {Map<string, { latitude: number, longitude: number, label: string }>} */
+	const geocodeCache = new Map();
+	if (initialCenterQuery && initialConfig.latitude !== null && initialConfig.longitude !== null) {
+		geocodeCache.set(initialCenterQuery.toLowerCase(), {
+			latitude: initialConfig.latitude,
+			longitude: initialConfig.longitude,
+			label: initialCenterQuery
+		});
+	}
+
 	let organizationSlug = $state(initialConfig.organizationSlug);
+	let organizationQuery = $state(
+		resolveOrganizationDisplayName(
+			initialConfig.organizationSlug,
+			untrack(() => data?.organizations ?? [])
+		)
+	);
 	let location = $state(
 		initialConfig.location || [initialConfig.city, initialConfig.state].filter(Boolean).join(' ')
 	);
 	let near = $state(initialConfig.near);
+	/** @type {number | string} */
 	let radiusMiles = $state(initialConfig.radiusMiles ?? '');
 	let defaultTab = $state(initialConfig.defaultTab);
 	let theme = $state(initialConfig.theme);
@@ -35,16 +71,103 @@
 	let showAddButton = $state(initialConfig.showAddButton);
 	let prefixCity = $state(initialConfig.prefixCity);
 	let difficultyColors = $state(initialConfig.difficultyColors);
+	let excludeRideSlugs = $state(initialConfig.excludeRideSlugs);
 	let iframeHeight = $state(880);
+
+	/**
+	 * @type {{ query: string, latitude: number, longitude: number, label: string } | null}
+	 */
+	let resolvedGeocode = $state(
+		initialCenterQuery && initialConfig.latitude !== null && initialConfig.longitude !== null
+			? {
+					query: initialCenterQuery.toLowerCase(),
+					latitude: initialConfig.latitude,
+					longitude: initialConfig.longitude,
+					label: initialCenterQuery
+				}
+			: null
+	);
+	let geocoding = $state(false);
+	let geocodeError = $state('');
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let geocodeTimer = null;
+	/** @type {AbortController | null} */
+	let geocodeAbort = null;
 
 	let showDirections = $state(false);
 	let copyUrlState = $state(false);
+	let copyBuilderState = $state(false);
 	let copyCodeState = $state(false);
-	let saveError = $state('');
-	let saveSuccess = $state('');
-	let saving = $state(false);
-	let savedWidgetId = $state('');
-	let lastSavedSignature = $state('');
+
+	const organizations = $derived(Array.isArray(data?.organizations) ? data.organizations : []);
+	const selectedOrganization = $derived(
+		organizations.find(
+			(org) =>
+				(org?.slug || '').trim().toLowerCase() === (organizationSlug || '').trim().toLowerCase()
+		) ?? null
+	);
+
+	const filteredOrganizations = $derived.by(() => {
+		const q = organizationQuery.trim().toLowerCase();
+		if (!q) return organizations;
+
+		const tokens = q.split(/\s+/).filter(Boolean);
+		/** @type {Array<{ org: any, rank: number }>} */
+		const matches = [];
+
+		for (const org of organizations) {
+			const name = String(org?.name || '');
+			const lowerName = name.toLowerCase();
+			const slug = String(org?.slug || '').toLowerCase();
+			const city = String(org?.city || '').toLowerCase();
+			const state = String(org?.state || '').toLowerCase();
+			const haystack = `${lowerName} ${city} ${state} ${slug}`;
+
+			if (!tokens.every((token) => haystack.includes(token))) continue;
+
+			let rank = 4;
+			if (lowerName === q || slug === q) {
+				rank = 0;
+			} else if (lowerName.startsWith(q)) {
+				rank = 1;
+			} else if (lowerName.split(/[^a-z0-9]+/).some((word) => word.startsWith(q))) {
+				rank = 2;
+			} else if (lowerName.includes(q)) {
+				rank = 3;
+			}
+			matches.push({ org, rank });
+		}
+
+		matches.sort((a, b) => a.rank - b.rank || a.org.name.localeCompare(b.org.name));
+		return matches.map((entry) => entry.org);
+	});
+
+	const normalizedRadiusMiles = $derived(normalizeRideWidgetConfig({ radiusMiles }).radiusMiles);
+	const activeRadiusQuery = $derived.by(() => {
+		const nearTrimmed = near.trim();
+		if (nearTrimmed) return nearTrimmed;
+		if (normalizedRadiusMiles) return location.trim();
+		return '';
+	});
+	const activeCoordinates = $derived.by(() => {
+		if (!normalizedRadiusMiles || !activeRadiusQuery) {
+			return { latitude: null, longitude: null };
+		}
+		if (resolvedGeocode && resolvedGeocode.query === activeRadiusQuery.toLowerCase()) {
+			return {
+				latitude: resolvedGeocode.latitude,
+				longitude: resolvedGeocode.longitude
+			};
+		}
+		return { latitude: null, longitude: null };
+	});
+
+	const radiusMissingCenterWarning = $derived(
+		Boolean(normalizedRadiusMiles) && !activeRadiusQuery
+			? 'Enter a radius center (city, postal code, or address) or location filter to apply a distance radius.'
+			: ''
+	);
+	const activeGeocodeWarning = $derived(radiusMissingCenterWarning || geocodeError);
 
 	const normalizedConfig = $derived(
 		normalizeRideWidgetConfig({
@@ -52,39 +175,209 @@
 			location,
 			near,
 			radiusMiles,
+			latitude: activeCoordinates.latitude,
+			longitude: activeCoordinates.longitude,
 			defaultTab,
 			theme,
 			density,
 			showUserFilters,
 			showAddButton,
 			prefixCity,
-			difficultyColors
+			difficultyColors,
+			excludeRideSlugs
 		})
 	);
-	const configSignature = $derived(JSON.stringify(normalizedConfig));
-	const hasMatchingSavedConfig = $derived(
-		Boolean(savedWidgetId) && configSignature === lastSavedSignature
+	const compactQueryString = $derived(
+		buildRideWidgetSearchParams(normalizedConfig, { compact: true }).toString()
 	);
-	const queryString = $derived(buildRideWidgetSearchParams(normalizedConfig).toString());
 	const previewPath = $derived.by(() =>
-		queryString ? `/ride/widget/frame?${queryString}` : '/ride/widget/frame'
+		compactQueryString ? `/ride/widget/frame?${compactQueryString}` : '/ride/widget/frame'
 	);
-	const fullPreviewUrl = $derived.by(() => `${data.origin}${previewPath}`);
-	const shortPreviewUrl = $derived.by(() =>
-		hasMatchingSavedConfig ? `${data.origin}/ride/widget/frame?wid=${savedWidgetId}` : ''
+	const shareUrl = $derived.by(() => `${data.origin}${previewPath}`);
+	const builderShareUrl = $derived.by(() =>
+		compactQueryString
+			? `${data.origin}/ride/widget?${compactQueryString}`
+			: `${data.origin}/ride/widget`
 	);
-	const shareUrl = $derived(hasMatchingSavedConfig ? shortPreviewUrl : fullPreviewUrl);
 	const embedCode = $derived.by(
 		() =>
 			`<iframe\n  src="${shareUrl}"\n  title="3FP Ride Listings"\n  loading="lazy"\n  width="100%"\n  height="${iframeHeight}"\n  style="border:0; width:100%; max-width:100%;"\n></iframe>`
 	);
 
+	/**
+	 * @param {string} rawQuery
+	 */
+	async function lookupCoordinates(rawQuery) {
+		const trimmed = rawQuery.trim();
+		const cacheKey = trimmed.toLowerCase();
+		if (!trimmed) {
+			geocoding = false;
+			geocodeError = '';
+			return;
+		}
+
+		const cached = geocodeCache.get(cacheKey);
+		if (cached) {
+			resolvedGeocode = { query: cacheKey, ...cached };
+			geocoding = false;
+			geocodeError = '';
+			return;
+		}
+
+		geocodeAbort?.abort();
+		const controller = new AbortController();
+		geocodeAbort = controller;
+		geocoding = true;
+		geocodeError = '';
+
+		try {
+			const response = await fetch(`/api/geocode?q=${encodeURIComponent(trimmed)}`, {
+				signal: controller.signal
+			});
+			const payload = await response.json().catch(() => null);
+			if (controller.signal.aborted) return;
+
+			if (!response.ok) {
+				resolvedGeocode = null;
+				geocodeError =
+					payload?.error ||
+					`Unable to resolve coordinates for "${trimmed}" right now. Try a more specific city, postal code, or country.`;
+				return;
+			}
+
+			const first = Array.isArray(payload?.data) ? payload.data[0] : null;
+			const lat = Number(first?.latitude);
+			const lng = Number(first?.longitude);
+			if (!first || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+				resolvedGeocode = null;
+				geocodeError = `Could not find coordinates for "${trimmed}". Enter a valid city, postal code, or country so radius filtering can run.`;
+				return;
+			}
+
+			const roundedLat = Math.round(lat * 1e6) / 1e6;
+			const roundedLng = Math.round(lng * 1e6) / 1e6;
+			const entry = {
+				latitude: roundedLat,
+				longitude: roundedLng,
+				label: String(first.label || trimmed)
+			};
+			geocodeCache.set(cacheKey, entry);
+			resolvedGeocode = { query: cacheKey, ...entry };
+			geocodeError = '';
+		} catch (error) {
+			if (error?.name === 'AbortError') return;
+			resolvedGeocode = null;
+			geocodeError = `Unable to look up coordinates for "${trimmed}". Check the location and try again.`;
+		} finally {
+			if (geocodeAbort === controller) {
+				geocoding = false;
+			}
+		}
+	}
+
+	function flushGeocodeLookup() {
+		if (!browser) return;
+		if (geocodeTimer) {
+			clearTimeout(geocodeTimer);
+			geocodeTimer = null;
+		}
+		if (!activeRadiusQuery) return;
+		if (resolvedGeocode?.query === activeRadiusQuery.toLowerCase()) return;
+		void lookupCoordinates(activeRadiusQuery);
+	}
+
+	$effect(() => {
+		const queryToResolve = activeRadiusQuery;
+		if (!browser) return;
+
+		if (geocodeTimer) {
+			clearTimeout(geocodeTimer);
+			geocodeTimer = null;
+		}
+
+		if (!queryToResolve) {
+			geocodeAbort?.abort();
+			geocoding = false;
+			geocodeError = '';
+			return;
+		}
+
+		const cacheKey = queryToResolve.toLowerCase();
+		const cached = geocodeCache.get(cacheKey);
+		if (cached) {
+			resolvedGeocode = { query: cacheKey, ...cached };
+			geocoding = false;
+			geocodeError = '';
+			return;
+		}
+
+		geocodeError = '';
+		geocodeTimer = setTimeout(() => {
+			geocodeTimer = null;
+			void lookupCoordinates(queryToResolve);
+		}, 250);
+
+		return () => {
+			if (geocodeTimer) {
+				clearTimeout(geocodeTimer);
+				geocodeTimer = null;
+			}
+		};
+	});
+
+	/**
+	 * @param {string} value
+	 */
+	function handleOrganizationQueryChange(value) {
+		organizationQuery = value;
+		const trimmed = value.trim().toLowerCase();
+		if (!trimmed) {
+			organizationSlug = '';
+			return;
+		}
+		if (
+			selectedOrganization &&
+			trimmed !== selectedOrganization.name.trim().toLowerCase() &&
+			trimmed !== selectedOrganization.slug.trim().toLowerCase()
+		) {
+			organizationSlug = '';
+		}
+	}
+
+	/**
+	 * @param {{ slug: string, name: string }} org
+	 */
+	function handleOrganizationSelect(org) {
+		organizationSlug = org?.slug || '';
+		organizationQuery = org?.name || '';
+	}
+
+	function clearOrganization() {
+		organizationSlug = '';
+		organizationQuery = '';
+	}
+
+	/**
+	 * @param {any} org
+	 */
+	function formatOrganizationMeta(org) {
+		return [org?.city, org?.state].filter(Boolean).join(', ');
+	}
+
+	/**
+	 * @param {string} value
+	 * @param {'url' | 'builder' | 'code'} key
+	 */
 	async function copyText(value, key) {
 		try {
 			await navigator.clipboard.writeText(value);
 			if (key === 'url') {
 				copyUrlState = true;
 				setTimeout(() => (copyUrlState = false), 1200);
+			}
+			if (key === 'builder') {
+				copyBuilderState = true;
+				setTimeout(() => (copyBuilderState = false), 1200);
 			}
 			if (key === 'code') {
 				copyCodeState = true;
@@ -97,7 +390,13 @@
 
 	function resetAll() {
 		const defaults = normalizeRideWidgetConfig({});
+		geocodeAbort?.abort();
+		if (geocodeTimer) {
+			clearTimeout(geocodeTimer);
+			geocodeTimer = null;
+		}
 		organizationSlug = defaults.organizationSlug;
+		organizationQuery = '';
 		location = defaults.location;
 		near = defaults.near;
 		radiusMiles = defaults.radiusMiles ?? '';
@@ -108,30 +407,10 @@
 		showAddButton = defaults.showAddButton;
 		prefixCity = defaults.prefixCity;
 		difficultyColors = defaults.difficultyColors;
-		saveError = '';
-		saveSuccess = '';
-	}
-
-	async function saveAsShortWidget() {
-		saveError = '';
-		saveSuccess = '';
-		saving = true;
-		try {
-			const response = await fetch('/api/ride-widgets', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ config: normalizedConfig })
-			});
-			const payload = await response.json().catch(() => null);
-			if (!response.ok) throw new Error(payload?.error || 'Unable to save widget config.');
-			savedWidgetId = payload?.data?.id ?? '';
-			lastSavedSignature = configSignature;
-			saveSuccess = 'Saved. You can now share the short widget URL.';
-		} catch (error) {
-			saveError = error.message || 'Unable to save widget config.';
-		} finally {
-			saving = false;
-		}
+		excludeRideSlugs = defaults.excludeRideSlugs;
+		resolvedGeocode = null;
+		geocoding = false;
+		geocodeError = '';
 	}
 </script>
 
@@ -170,8 +449,8 @@
 						Ride Widget Builder
 					</h1>
 					<p class="mt-2 max-w-xl text-base leading-relaxed opacity-70">
-						Configure filters and styles, then copy the iFrame code to embed a live ride directory
-						on any site.
+						Configure filters and styles, then copy the stateless iFrame code to embed a live ride
+						directory on any site.
 					</p>
 				</div>
 			</div>
@@ -182,7 +461,7 @@
 					Open preview
 					<IconExternalLink class="h-4 w-4" />
 				</a>
-				<button class="btn preset-tonal-surface gap-2" onclick={resetAll}>
+				<button class="btn preset-tonal-surface gap-2" type="button" onclick={resetAll}>
 					<IconRefreshCcw class="h-4 w-4" />
 					Reset
 				</button>
@@ -199,28 +478,56 @@
 				Geography & Filtering
 			</div>
 			<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-				<label class="flex flex-col gap-1.5">
+				<div class="flex flex-col gap-1.5">
 					<span class="label">Organization</span>
-					<select class="select" bind:value={organizationSlug}>
-						<option value="">All organizations</option>
-						{#each data.organizations as org}
-							<option value={org.slug}>{org.name}</option>
-						{/each}
-					</select>
-				</label>
+					<div class="flex items-center gap-1.5">
+						<div class="min-w-0 flex-1">
+							<SearchableSelect
+								id="widget-organization-listbox"
+								ariaLabel="Organization"
+								placeholder="All organizations (search clubs)"
+								emptyMessage="No matching clubs."
+								maxItems={25}
+								items={filteredOrganizations}
+								query={organizationQuery}
+								itemLabel={(org) => org?.name || ''}
+								itemMeta={formatOrganizationMeta}
+								onQueryChange={handleOrganizationQueryChange}
+								onSelect={handleOrganizationSelect}
+							/>
+						</div>
+						{#if organizationSlug || organizationQuery}
+							<button
+								type="button"
+								class="btn-icon preset-tonal-surface min-h-11 min-w-11 shrink-0"
+								aria-label="Clear organization"
+								title="Clear organization"
+								onclick={clearOrganization}
+							>
+								<IconX class="h-4 w-4" />
+							</button>
+						{/if}
+					</div>
+				</div>
 
 				<label class="flex flex-col gap-1.5">
 					<span class="label">Location Filter</span>
 					<input
 						class="input"
 						bind:value={location}
-						placeholder="City, state, zip, or combination"
+						onchange={flushGeocodeLookup}
+						placeholder="City, state, postal code, or country"
 					/>
 				</label>
 
 				<label class="flex flex-col gap-1.5">
-					<span class="label">Radius center (zip/address)</span>
-					<input class="input" bind:value={near} placeholder="85004 or Tempe, AZ" />
+					<span class="label">Radius center (postal/city/address)</span>
+					<input
+						class="input"
+						bind:value={near}
+						onchange={flushGeocodeLookup}
+						placeholder="85004, Tempe, AZ, or Toronto, Canada"
+					/>
 				</label>
 
 				<label class="flex flex-col gap-1.5">
@@ -228,6 +535,7 @@
 					<input
 						class="input"
 						bind:value={radiusMiles}
+						onchange={flushGeocodeLookup}
 						type="number"
 						min="1"
 						max="500"
@@ -235,6 +543,24 @@
 					/>
 				</label>
 			</div>
+
+			{#if geocoding && normalizedRadiusMiles}
+				<p class="text-xs opacity-70" role="status">
+					Resolving coordinates for "{activeRadiusQuery}"…
+				</p>
+			{:else if activeGeocodeWarning}
+				<div
+					class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm"
+					role="alert"
+				>
+					<IconAlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
+					<span>{activeGeocodeWarning}</span>
+				</div>
+			{:else if normalizedRadiusMiles && resolvedGeocode && activeCoordinates.latitude !== null}
+				<p class="text-xs opacity-70" role="status">
+					Resolved radius center: {resolvedGeocode.label} ({activeCoordinates.latitude}, {activeCoordinates.longitude})
+				</p>
+			{/if}
 		</div>
 
 		<div class="border-surface-500/15 border-t"></div>
@@ -360,12 +686,13 @@
 		<div class="card preset-tonal-surface flex flex-col gap-5 p-5">
 			<!-- Share URL -->
 			<div class="share-block">
-				<p class="share-block-label">Share URL</p>
+				<p class="share-block-label">Compact Embed URL</p>
 				<div class="code-display">
 					{shareUrl}
 				</div>
 				<div class="mt-2.5 flex flex-wrap gap-2">
 					<button
+						type="button"
 						class="btn btn-sm preset-filled-primary-500 gap-1.5"
 						onclick={() => copyText(shareUrl, 'url')}
 					>
@@ -378,25 +705,23 @@
 						{/if}
 					</button>
 					<button
+						type="button"
 						class="btn btn-sm preset-tonal-secondary gap-1.5"
-						onclick={saveAsShortWidget}
-						disabled={saving}
+						onclick={() => copyText(builderShareUrl, 'builder')}
 					>
-						<IconLink class="h-4 w-4" />
-						{saving ? 'Saving…' : 'Save short URL'}
+						{#if copyBuilderState}
+							<IconCheck class="h-4 w-4" />
+							Copied!
+						{:else}
+							<IconLink class="h-4 w-4" />
+							Copy builder link
+						{/if}
 					</button>
 				</div>
-				{#if saveError}
-					<p class="text-error-500 mt-2 text-sm">{saveError}</p>
-				{/if}
-				{#if saveSuccess}
-					<p class="text-success-500 mt-2 text-sm">{saveSuccess}</p>
-				{/if}
-				{#if fullPreviewUrl.length > 280}
-					<p class="mt-2 text-xs opacity-55">
-						💡 This URL is long. Use "Save short URL" to generate a compact <code>wid</code> parameter.
-					</p>
-				{/if}
+				<p class="mt-2 text-xs opacity-60">
+					Stateless compact URL — settings are encoded directly in the <code>?c=</code> parameter with
+					no database dependency.
+				</p>
 			</div>
 
 			<div class="border-surface-500/15 border-t"></div>
@@ -406,6 +731,7 @@
 				<p class="share-block-label">iFrame embed code</p>
 				<pre class="code-display"><code>{embedCode}</code></pre>
 				<button
+					type="button"
 					class="btn btn-sm preset-filled-secondary-500 mt-2.5 gap-1.5"
 					onclick={() => copyText(embedCode, 'code')}
 				>
@@ -424,6 +750,7 @@
 			<!-- Directions -->
 			<div>
 				<button
+					type="button"
 					class="btn btn-sm preset-outlined-surface-950-50 gap-1.5"
 					onclick={() => (showDirections = !showDirections)}
 				>
@@ -438,12 +765,14 @@
 						<p class="font-semibold">Embedding in 3 easy steps:</p>
 						<ol class="list-decimal space-y-1.5 pl-5 opacity-80">
 							<li>Copy the iFrame code above.</li>
-							<li>Paste it into your site page where the ride directory should appear.</li>
+							<li>
+								Paste it into your external website page where the ride directory should appear.
+							</li>
 							<li>Adjust the <code>height</code> value if needed, then publish.</li>
 						</ol>
 						<p class="mt-2 text-xs opacity-60">
-							The widget includes List, Calendar, and Map views. The "Add event" button links to
-							<code>/ride/new</code>.
+							The widget includes List, Calendar, and Map views. Use "Copy builder link" if you want
+							to reopen these exact settings in the builder later.
 						</p>
 					</div>
 				{/if}
