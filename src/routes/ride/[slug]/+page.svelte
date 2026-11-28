@@ -53,6 +53,8 @@
 	let viewerTimezone = $state('UTC');
 
 	const canManage = $derived(Boolean(data?.canManage));
+	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
+	const sponsorshipPreviewRequest = $derived(data?.sponsorshipPreviewRequest ?? null);
 	const currentUser = $derived(data?.currentUser ?? null);
 	const upcomingOccurrences = $derived(
 		occurrences.filter((occurrence) => isUpcomingOccurrence(occurrence))
@@ -69,7 +71,10 @@
 	);
 	const visibleOccurrences = $derived(upcomingOccurrences.slice(0, 5));
 	const canClaim = $derived(
-		Boolean(currentUser?.id) && !activity?.host_user_id && !activity?.host_group_id
+		!isSponsorshipPreview &&
+			Boolean(currentUser?.id) &&
+			!activity?.host_user_id &&
+			!activity?.host_group_id
 	);
 	const claimLabel = $derived(ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride');
 	const selectedCalendarLinks = $derived(selectedOccurrenceCalendarLinks());
@@ -308,7 +313,13 @@
 	}
 
 	function selectedOccurrenceCalendarLinks() {
-		if (!isUpcomingOccurrence(selectedOccurrence)) return { googleUrl: '', icsUrl: '' };
+		if (
+			isSponsorshipPreview ||
+			activity?.status === 'draft' ||
+			!isUpcomingOccurrence(selectedOccurrence)
+		) {
+			return { googleUrl: '', icsUrl: '' };
+		}
 		const origin = page?.url?.origin || '';
 		const slug = activity?.slug || '';
 		const rideUrl = origin && slug ? `${origin}/ride/${encodeURIComponent(slug)}` : '';
@@ -410,7 +421,9 @@
 	<meta name="description" content={seoDescription} />
 	<meta
 		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
+		content={isSponsorshipPreview || activity?.status === 'draft'
+			? 'noindex,nofollow'
+			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
 	/>
 	<link rel="canonical" href={seoCanonical} />
 
@@ -435,9 +448,41 @@
 
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
-		selectedOccurrence ? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0' : ''
+		selectedOccurrence && !isSponsorshipPreview
+			? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0'
+			: ''
 	}`}
 >
+	{#if isSponsorshipPreview}
+		<section
+			role="status"
+			aria-label="Draft sponsorship preview"
+			class="bg-warning-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
+		>
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="space-y-1">
+					<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
+						<span class="bg-surface-950 text-warning-400 px-2 py-0.5">Draft</span>
+						<span>Read-only sponsorship preview</span>
+					</p>
+					<p class="m-0 text-sm font-semibold">
+						Reviewing unpublished ride details requested for {sponsorshipPreviewRequest?.groupName ||
+							'your organization'}. Public RSVPs and editing controls are disabled until published
+						or approved.
+					</p>
+				</div>
+				{#if sponsorshipPreviewRequest?.groupSlug}
+					<a
+						href={`/groups/${encodeURIComponent(sponsorshipPreviewRequest.groupSlug)}/manage#sponsorship-requests`}
+						class="bg-surface-950 text-warning-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+					>
+						Back to sponsorship queue
+					</a>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
 	<!-- HERO -->
 	<section
 		class="bg-primary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
@@ -517,7 +562,7 @@
 
 			<div class="flex flex-col gap-6">
 				<div bind:this={heroRsvpEl} class="flex flex-wrap items-center gap-3">
-					{#if selectedOccurrence && currentUser}
+					{#if !isSponsorshipPreview && selectedOccurrence && currentUser}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition"
@@ -533,7 +578,7 @@
 								RSVP
 							{/if}
 						</button>
-					{:else if selectedOccurrence}
+					{:else if !isSponsorshipPreview && selectedOccurrence}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
@@ -583,7 +628,9 @@
 						</a>
 					{/if}
 
-					<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="ride" />
+					{#if !isSponsorshipPreview && activity?.status !== 'draft'}
+						<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="ride" />
+					{/if}
 				</div>
 
 				{#if rsvpError}
@@ -668,14 +715,14 @@
 		</div>
 	</section>
 
-	{#if currentUser}
+	{#if currentUser && !isSponsorshipPreview}
 		{#key currentUser.id}
 			<SmsPreferencesSheet />
 		{/key}
 	{/if}
 
 	<!-- UNCLAIMED CALLOUT -->
-	{#if !activity?.host_user_id && !activity?.host_group_id}
+	{#if !isSponsorshipPreview && !activity?.host_user_id && !activity?.host_group_id}
 		<section
 			class="bg-tertiary-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-8 sm:px-10 lg:px-14"
 			aria-labelledby="unclaimed-heading"
@@ -1174,7 +1221,7 @@
 		</section>
 	{/if}
 
-	{#if selectedOccurrence && showStickyRsvpBar}
+	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar}
 		{@const stickyOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
 		<div
 			role="region"
