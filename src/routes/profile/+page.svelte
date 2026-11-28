@@ -1,4 +1,7 @@
 <script>
+	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
+	import { flushSync, onDestroy, onMount, tick } from 'svelte';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
 	import IconContact from '@lucide/svelte/icons/contact';
@@ -116,9 +119,6 @@
 	let confirmUnlinkCode = $state('');
 	let unlinkingCode = $state('');
 
-	let savingEmergency = $state(false);
-	let emergencySaveError = $state('');
-	let emergencySaveSuccess = $state('');
 	let contactError = $state('');
 	let contactSuccess = $state('');
 	let addingContact = $state(false);
@@ -126,6 +126,142 @@
 
 	let qrScope = $state('all');
 	let qrCopiesPerCode = $state(2);
+
+	const PROFILE_TABS = [
+		{
+			id: 'profile',
+			tabId: 'tab-profile',
+			panelId: 'panel-profile',
+			hash: '',
+			label: 'Profile'
+		},
+		{
+			id: 'sms',
+			tabId: 'tab-sms',
+			panelId: 'panel-sms',
+			hash: '#sms',
+			label: 'SMS'
+		},
+		{
+			id: 'road-id',
+			tabId: 'tab-road-id',
+			panelId: 'panel-road-id',
+			hash: '#road-id',
+			label: 'Emergency ID'
+		}
+	];
+
+	function resolveProfileTab(hash = '', search = '', fallbackClaimedCode = null) {
+		const normalizedHash = String(hash || '')
+			.replace(/^#/, '')
+			.trim()
+			.toLowerCase();
+		if (
+			normalizedHash === 'road-id' ||
+			normalizedHash === 'safety' ||
+			normalizedHash === 'road-id-heading'
+		) {
+			return 'road-id';
+		}
+		if (normalizedHash === 'sms' || normalizedHash === 'sms-heading') {
+			return 'sms';
+		}
+		if (
+			normalizedHash === 'profile' ||
+			normalizedHash === 'essentials' ||
+			normalizedHash === 'essentials-heading'
+		) {
+			return 'profile';
+		}
+		const params = new URLSearchParams(String(search || ''));
+		if (params.has('claimed') || Boolean(fallbackClaimedCode)) {
+			return 'road-id';
+		}
+		return 'profile';
+	}
+
+	let activeTab = $state(
+		resolveProfileTab(page.url?.hash ?? '', page.url?.search ?? '', pageData.claimedCode ?? null)
+	);
+	/** @type {Record<string, HTMLButtonElement | null>} */
+	let tabButtonEls = $state({
+		profile: null,
+		sms: null,
+		'road-id': null
+	});
+
+	async function selectTab(tabId, { focusTab = false, scrollToId = '' } = {}) {
+		const matched = PROFILE_TABS.find((tab) => tab.id === tabId) ?? PROFILE_TABS[0];
+		activeTab = matched.id;
+		if (typeof window !== 'undefined') {
+			const nextUrl = new URL(window.location.href);
+			if (matched.id !== 'road-id' && nextUrl.searchParams.has('claimed')) {
+				nextUrl.searchParams.delete('claimed');
+			}
+			nextUrl.hash = scrollToId ? `#${scrollToId}` : matched.hash;
+			const relativeUrl = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+			window.history.replaceState(window.history.state, '', relativeUrl);
+		}
+		await tick();
+		if (focusTab) {
+			tabButtonEls[matched.id]?.focus();
+		}
+		if (scrollToId && typeof document !== 'undefined') {
+			document.getElementById(scrollToId)?.scrollIntoView({ behavior: 'smooth' });
+		}
+	}
+
+	function handleTabKeydown(event, index) {
+		const count = PROFILE_TABS.length;
+		let nextIndex = -1;
+		if (event.key === 'ArrowRight') nextIndex = (index + 1) % count;
+		else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + count) % count;
+		else if (event.key === 'Home') nextIndex = 0;
+		else if (event.key === 'End') nextIndex = count - 1;
+		if (nextIndex >= 0) {
+			event.preventDefault();
+			selectTab(PROFILE_TABS[nextIndex].id, { focusTab: true });
+		}
+	}
+
+	function syncTabFromLocation({ scroll = false } = {}) {
+		if (typeof window === 'undefined') return;
+		const rawHash = window.location.hash ? window.location.hash.slice(1).trim() : '';
+		const nextTab = resolveProfileTab(
+			window.location.hash,
+			window.location.search,
+			rawHash ? null : claimedNoticeCode
+		);
+		flushSync(() => {
+			activeTab = nextTab;
+		});
+		if (scroll && rawHash && typeof document !== 'undefined') {
+			let targetId = rawHash;
+			try {
+				targetId = decodeURIComponent(rawHash);
+			} catch {
+				// Ignore malformed URI fragments.
+			}
+			const targetEl = document.getElementById(targetId);
+			if (targetEl) {
+				requestAnimationFrame(() => {
+					targetEl.scrollIntoView({ behavior: 'smooth' });
+				});
+			}
+		}
+	}
+
+	function handleHashChange() {
+		syncTabFromLocation({ scroll: true });
+	}
+
+	onMount(() => {
+		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
+	});
+
+	afterNavigate(() => {
+		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
+	});
 
 	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
 
@@ -386,12 +522,14 @@
 		}
 	}
 
-	async function saveProfile() {
+	async function saveProfile(event) {
+		event?.preventDefault?.();
 		if (!currentUser?.id || saving) return;
 
 		saving = true;
 		saveError = '';
 		saveSuccess = '';
+		contactError = '';
 
 		try {
 			const contactsPayload = emergencyContacts.map((contact) => ({
@@ -449,8 +587,17 @@
 				emergencyPhone = formatPhoneNumber(
 					payload.roadIdProfile.phone || savedProfile?.phone || ''
 				);
-			} else if (!emergencyNameOverridden && savedProfile?.full_name) {
-				emergencyFullName = savedProfile.full_name;
+				emergencyNameOverridden = Boolean(String(payload.roadIdProfile.full_name ?? '').trim());
+				emergencyPhoneOverridden = Boolean(String(payload.roadIdProfile.phone ?? '').trim());
+			} else {
+				if (!emergencyNameOverridden && savedProfile?.full_name) {
+					emergencyFullName = savedProfile.full_name;
+				}
+				if (!emergencyPhoneOverridden) {
+					emergencyPhone = formatPhoneNumber(savedProfile?.phone ?? '');
+				}
+				emergencyNameOverridden = Boolean(String(emergencyFullName || '').trim());
+				emergencyPhoneOverridden = Boolean(String(emergencyPhone || '').trim());
 			}
 			if (payload?.safetyProfile) {
 				emergencyBloodType = payload.safetyProfile.blood_type ?? '';
@@ -525,142 +672,6 @@
 			saveError = error?.message || 'Unable to save profile.';
 		} finally {
 			saving = false;
-		}
-	}
-
-	async function saveEmergencyProfile(event) {
-		event?.preventDefault?.();
-		if (!currentUser?.id || savingEmergency) return;
-
-		savingEmergency = true;
-		emergencySaveError = '';
-		emergencySaveSuccess = '';
-		contactError = '';
-
-		try {
-			const normalizedMedication = splitCommaItems(
-				emergencyMedication,
-				normalizeMedicationItem
-			).join(', ');
-			const normalizedAllergies = splitCommaItems(emergencyAllergies).join(', ');
-
-			const res = await fetch('/api/v1/road-id-profile', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					full_name: emergencyFullName.trim(),
-					phone: emergencyPhone.trim(),
-					blood_type: emergencyBloodType.trim(),
-					allergies: normalizedAllergies,
-					medication: normalizedMedication
-				})
-			});
-			const payload = await res.json().catch(() => ({}));
-			if (!res.ok) {
-				throw new Error(payload?.error || 'Unable to save Emergency ID.');
-			}
-
-			const saved = payload?.profile ?? null;
-			if (saved) {
-				emergencyFullName = saved.full_name ?? emergencyFullName;
-				emergencyPhone = formatPhoneNumber(saved.phone ?? emergencyPhone);
-				emergencyBloodType = saved.blood_type ?? emergencyBloodType;
-				emergencyAllergies = saved.allergies ?? normalizedAllergies;
-				emergencyMedication = saved.medication ?? normalizedMedication;
-				emergencyNameOverridden = Boolean(String(emergencyFullName || '').trim());
-				emergencyPhoneOverridden = Boolean(String(emergencyPhone || '').trim());
-			}
-
-			// Persist any inline edits to emergency contacts (supporting seeded contacts without id too).
-			const updatedContacts = [];
-			for (const contact of emergencyContacts) {
-				const cName = String(contact.contact_name ?? '').trim();
-				const cPhone = String(contact.contact_phone ?? '').trim();
-				const cRel = String(contact.contact_relationship ?? '').trim();
-				if (!cName && !cPhone && !cRel) continue;
-				if (!cName || !cPhone) {
-					throw new Error('Each emergency contact requires both a name and phone number.');
-				}
-				if (contact?.id) {
-					const cRes = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
-						method: 'PUT',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							contact_name: cName,
-							contact_phone: cPhone,
-							contact_relationship: cRel
-						})
-					});
-					const cData = await cRes.json().catch(() => ({}));
-					if (!cRes.ok) {
-						throw new Error(cData?.error || 'Unable to update emergency contact.');
-					}
-					updatedContacts.push({
-						id: contact.id,
-						contact_name: cName,
-						contact_phone: formatPhoneNumber(cData?.contact_phone ?? cPhone),
-						contact_relationship: cRel
-					});
-				} else {
-					const createRes = await fetch('/api/v1/emergency-contacts', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							profile_id: currentUser.id,
-							contact_name: cName,
-							contact_phone: cPhone,
-							contact_relationship: cRel
-						})
-					});
-					const createData = await createRes.json().catch(() => ({}));
-					if (!createRes.ok) {
-						throw new Error(createData?.error || 'Unable to create emergency contact.');
-					}
-					if (createData?.contact) {
-						updatedContacts.push({
-							id: createData.contact.id,
-							contact_name: createData.contact.contact_name ?? cName,
-							contact_phone: formatPhoneNumber(createData.contact.contact_phone ?? cPhone),
-							contact_relationship: createData.contact.contact_relationship ?? cRel
-						});
-					}
-				}
-			}
-
-			// If the rider also filled in the new contact fields, save that contact too.
-			if (newContact.contact_name.trim() && newContact.contact_phone.trim()) {
-				const addRes = await fetch('/api/v1/emergency-contacts', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						profile_id: currentUser.id,
-						contact_name: newContact.contact_name.trim(),
-						contact_phone: newContact.contact_phone.trim(),
-						contact_relationship: newContact.contact_relationship.trim()
-					})
-				});
-				const addPayload = await addRes.json().catch(() => ({}));
-				if (!addRes.ok) {
-					throw new Error(addPayload?.error || 'Unable to create emergency contact.');
-				}
-				if (addPayload?.contact) {
-					updatedContacts.push({
-						id: addPayload.contact.id,
-						contact_name: addPayload.contact.contact_name ?? '',
-						contact_phone: formatPhoneNumber(addPayload.contact.contact_phone ?? ''),
-						contact_relationship: addPayload.contact.contact_relationship ?? ''
-					});
-					newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-				}
-			}
-
-			emergencyContacts = updatedContacts;
-			await syncPrimaryContactToRiderProfile(updatedContacts);
-			emergencySaveSuccess = 'Emergency ID saved.';
-		} catch (err) {
-			emergencySaveError = err?.message || 'Unable to save Emergency ID.';
-		} finally {
-			savingEmergency = false;
 		}
 	}
 
@@ -893,18 +904,51 @@
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 
+	/** @type {(() => void) | null} */
+	let removeQrPrintListeners = null;
+
+	function clearQrPrintMode() {
+		if (typeof document !== 'undefined') {
+			document.body.classList.remove('printing-roadid-qr');
+		}
+		if (removeQrPrintListeners) {
+			const teardown = removeQrPrintListeners;
+			removeQrPrintListeners = null;
+			teardown();
+		}
+	}
+
 	function printQrSheet() {
 		if (!printableSheetSvg || typeof window === 'undefined') return;
+		clearQrPrintMode();
 		document.body.classList.add('printing-roadid-qr');
-		const cleanup = () => {
-			document.body.classList.remove('printing-roadid-qr');
-			window.removeEventListener('afterprint', cleanup);
+
+		const printMedia = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+		const handleAfterPrint = () => {
+			clearQrPrintMode();
 		};
-		window.addEventListener('afterprint', cleanup);
+		const handlePrintMediaChange = (event) => {
+			if (!event.matches) {
+				clearQrPrintMode();
+			}
+		};
+
+		window.addEventListener('afterprint', handleAfterPrint);
+		printMedia?.addEventListener?.('change', handlePrintMediaChange);
+		removeQrPrintListeners = () => {
+			window.removeEventListener('afterprint', handleAfterPrint);
+			printMedia?.removeEventListener?.('change', handlePrintMediaChange);
+		};
+
 		window.print();
-		setTimeout(cleanup, 1500);
 	}
+
+	onDestroy(() => {
+		clearQrPrintMode();
+	});
 </script>
+
+<svelte:window onhashchange={handleHashChange} onpopstate={handleHashChange} />
 
 <svelte:head>
 	<title>Profile &amp; Emergency ID · 3 Feet Please</title>
@@ -958,6 +1002,10 @@
 				<div class="flex flex-wrap items-center gap-3">
 					<a
 						href="#road-id"
+						onclick={(event) => {
+							event.preventDefault();
+							selectTab('road-id', { scrollToId: 'road-id' });
+						}}
 						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
 					>
 						<IconContact class="h-4 w-4 shrink-0" />
@@ -1012,10 +1060,14 @@
 							disabled={saving}
 						>
 							<IconSave class="h-4 w-4" />
-							{saving ? 'Saving…' : 'Save profile'}
+							{saving ? 'Saving…' : 'Save changes'}
 						</button>
 						<a
 							href="#road-id"
+							onclick={(event) => {
+								event.preventDefault();
+								selectTab('road-id', { scrollToId: 'road-id' });
+							}}
 							class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center gap-2 border-2 px-4 py-2.5 text-sm font-black tracking-wide uppercase transition"
 						>
 							<IconContact class="h-4 w-4" />
@@ -1059,11 +1111,13 @@
 					class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-2 self-start px-5 py-2.5 text-sm font-black tracking-wide uppercase transition"
 					onclick={(event) => {
 						event.stopPropagation();
+						const hash = typeof window !== 'undefined' ? window.location.hash : '';
 						const returnTo =
-							typeof window !== 'undefined' &&
-							(window.location.hash === '#road-id' || window.location.hash === '#safety')
+							hash === '#road-id' || hash === '#safety'
 								? '/profile#road-id'
-								: '/profile';
+								: hash === '#sms' || hash === '#sms-heading'
+									? '/profile#sms'
+									: '/profile';
 						window.dispatchEvent(
 							new CustomEvent('open-login', {
 								detail: {
@@ -1081,435 +1135,491 @@
 	</section>
 
 	{#if currentUser}
-		<!-- ESSENTIALS + INTERESTS/FOCUS -->
-		<section
-			class="bg-surface-950 grid lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]"
-			aria-labelledby="essentials-heading"
+		<!-- WORKSPACE TABS -->
+		<div
+			class="bg-surface-900 border-surface-800 grid scroll-mt-24 grid-cols-3 border-b-2"
+			role="tablist"
+			aria-label="Profile sections"
 		>
-			<div
-				class="lg:border-surface-800 flex min-w-0 flex-col gap-8 px-6 py-12 sm:px-10 lg:border-r lg:px-14 lg:py-16"
+			{#each PROFILE_TABS as tab, idx (tab.id)}
+				{@const selected = activeTab === tab.id}
+				<button
+					type="button"
+					role="tab"
+					id={tab.tabId}
+					bind:this={tabButtonEls[tab.id]}
+					aria-selected={selected}
+					aria-controls={tab.panelId}
+					tabindex={selected ? 0 : -1}
+					class={`border-surface-800 flex min-h-12 scroll-mt-24 items-center justify-center border-r px-3 py-3 text-center text-xs font-black tracking-[0.12em] uppercase transition last:border-r-0 sm:px-6 sm:text-sm sm:tracking-[0.18em] ${
+						selected
+							? 'bg-primary-500 text-surface-950 border-b-tertiary-500 border-b-4'
+							: 'text-surface-200 hover:bg-surface-800 hover:text-primary-500 border-b-4 border-b-transparent'
+					}`}
+					onclick={() => selectTab(tab.id)}
+					onkeydown={(event) => handleTabKeydown(event, idx)}
+				>
+					<span>{tab.label}</span>
+				</button>
+			{/each}
+		</div>
+
+		<!-- TAB 1: PROFILE (ESSENTIALS + INTERESTS/FOCUS) -->
+		<div
+			id="panel-profile"
+			role="tabpanel"
+			aria-labelledby="tab-profile"
+			hidden={activeTab !== 'profile'}
+		>
+			<section
+				id="profile"
+				class="bg-surface-950 grid scroll-mt-24 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]"
+				aria-labelledby="essentials-heading"
 			>
-				<div class="flex items-start gap-4">
-					<span
-						class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-5xl"
-						aria-hidden="true"
-					>
-						01
-					</span>
-					<div class="flex min-w-0 flex-col gap-1">
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							Essentials
-						</p>
-						<h2
-							id="essentials-heading"
-							class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-						>
-							Identity and location
-						</h2>
-					</div>
-				</div>
-
-				<div class="border-surface-800 flex flex-wrap items-center gap-5 border-t pt-6">
-					<div
-						class="bg-secondary-500 text-surface-50 border-primary-500 flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden border-[3px] text-xl font-black"
-					>
-						{#if avatarUrl}
-							<img src={avatarUrl} alt="Profile" class="h-full w-full object-cover" />
-						{:else}
-							<span>{avatarFallback}</span>
-						{/if}
-					</div>
-					<div class="flex flex-wrap gap-3">
-						<input
-							bind:this={fileInputEl}
-							type="file"
-							accept="image/jpeg,image/png,image/webp,image/gif"
-							class="hidden"
-							onchange={handleAvatarInput}
-						/>
-						<button
-							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
-							onclick={() => fileInputEl?.click()}
-							disabled={uploadingAvatar}
-						>
-							<IconCamera class="h-4 w-4" />
-							{uploadingAvatar ? 'Uploading…' : 'Upload photo'}
-						</button>
-						{#if avatarUrl}
-							<button
-								type="button"
-								class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
-								onclick={() => {
-									avatarUrl = '';
-									avatarError = '';
-								}}
-							>
-								Remove photo
-							</button>
-						{/if}
-					</div>
-				</div>
-				{#if avatarError}
-					<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold" role="alert">
-						{avatarError}
-					</p>
-				{/if}
-
-				<div class="flex flex-col gap-6">
-					<label class="flex flex-col gap-2">
-						<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Display name
-						</span>
-						<input
-							id="profile-full-name"
-							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-							autocomplete="name"
-							bind:value={fullName}
-							oninput={() => {
-								if (!emergencyNameOverridden) {
-									emergencyFullName = fullName;
-								}
-							}}
-							maxlength="120"
-							placeholder="How should we show your name?"
-						/>
-					</label>
-
-					<label class="flex flex-col gap-2">
-						<span
-							class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-[0.22em] uppercase"
-						>
-							<IconPhone class="h-3.5 w-3.5" />
-							Phone number (optional)
-						</span>
-						<input
-							id="profile-phone"
-							type="tel"
-							autocomplete="tel"
-							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-							bind:value={phone}
-							oninput={() => {
-								if (!emergencyPhoneOverridden) {
-									emergencyPhone = phone;
-								}
-							}}
-							maxlength="24"
-							placeholder="(480) 555-0123"
-						/>
-						<p class="text-surface-300 m-0 text-xs leading-relaxed">
-							Shared with volunteer shift signups and your Emergency ID card. Entering a phone here
-							never opts you into SMS text alerts.
-						</p>
-					</label>
-
-					<label class="flex flex-col gap-2">
-						<span
-							class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-[0.22em] uppercase"
-						>
-							<IconMapPin class="h-3.5 w-3.5" />
-							General location
-						</span>
-						<input
-							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-							bind:value={location}
-							maxlength="120"
-							placeholder="City, State (example: Phoenix, AZ)"
-						/>
-						<p class="text-surface-300 m-0 text-xs leading-relaxed">
-							Use a city or neighborhood—we’ll resolve it to a map point for nearby suggestions. No
-							street address needed.
-						</p>
-						{#if locationConfirmation}
-							<p class="text-primary-500 m-0 text-xs font-bold uppercase">
-								Saved area: {locationConfirmation}
-							</p>
-						{/if}
-					</label>
-
-					<label class="flex flex-col gap-2">
-						<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Short bio (optional)
-						</span>
-						<textarea
-							class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-32 border-2"
-							bind:value={bio}
-							maxlength="600"
-							placeholder="A sentence or two about your riding style or what you care about."
-						></textarea>
-					</label>
-				</div>
-			</div>
-
-			<div class="divide-surface-800 flex min-w-0 flex-col divide-y-2">
-				<!-- Interests -->
-				<div class="flex min-w-0 flex-col gap-6 px-6 py-12 sm:px-10 lg:px-12 lg:py-14">
+				<div
+					class="lg:border-surface-800 flex min-w-0 flex-col gap-8 px-6 py-12 sm:px-10 lg:border-r lg:px-14 lg:py-16"
+				>
 					<div class="flex items-start gap-4">
 						<span
 							class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-5xl"
 							aria-hidden="true"
 						>
-							02
+							01
 						</span>
 						<div class="flex min-w-0 flex-col gap-1">
 							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Interests
+								Essentials
 							</p>
 							<h2
-								class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+								id="essentials-heading"
+								class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
 							>
-								What are you into?
+								Identity and location
 							</h2>
 						</div>
 					</div>
-					<p class="text-surface-300 m-0 text-sm leading-relaxed">
-						Pick the things that best describe what you like to do. Keep it lightweight.
-					</p>
 
-					<div class="flex flex-wrap gap-2">
-						{#each interestSuggestions as suggestion (suggestion)}
-							{@const active = interests.some(
-								(item) => item.toLowerCase() === suggestion.toLowerCase()
-							)}
+					<div class="border-surface-800 flex flex-wrap items-center gap-5 border-t pt-6">
+						<div
+							class="bg-secondary-500 text-surface-50 border-primary-500 flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden border-[3px] text-xl font-black"
+						>
+							{#if avatarUrl}
+								<img src={avatarUrl} alt="Profile" class="h-full w-full object-cover" />
+							{:else}
+								<span>{avatarFallback}</span>
+							{/if}
+						</div>
+						<div class="flex flex-wrap gap-3">
+							<input
+								bind:this={fileInputEl}
+								type="file"
+								accept="image/jpeg,image/png,image/webp,image/gif"
+								class="hidden"
+								onchange={handleAvatarInput}
+							/>
 							<button
 								type="button"
-								aria-pressed={active}
-								class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
-									active
-										? 'bg-primary-500 text-surface-950 border-primary-500'
-										: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
-								}`}
-								onclick={() => toggleInterest(suggestion)}
+								class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
+								onclick={() => fileInputEl?.click()}
+								disabled={uploadingAvatar}
 							>
-								{suggestion}
+								<IconCamera class="h-4 w-4" />
+								{uploadingAvatar ? 'Uploading…' : 'Upload photo'}
 							</button>
-						{/each}
-					</div>
-
-					{#if interests.length}
-						<div class="flex flex-wrap gap-2">
-							{#each interests as interest (interest)}
-								<span
-									class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
+							{#if avatarUrl}
+								<button
+									type="button"
+									class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
+									onclick={() => {
+										avatarUrl = '';
+										avatarError = '';
+									}}
 								>
-									<span>{interest}</span>
-									<button
-										type="button"
-										class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
-										onclick={() => removeInterest(interest)}
-										aria-label={`Remove ${interest}`}
-									>
-										<IconX class="h-4 w-4" />
-									</button>
-								</span>
-							{/each}
+									Remove photo
+								</button>
+							{/if}
 						</div>
+					</div>
+					{#if avatarError}
+						<p
+							class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold"
+							role="alert"
+						>
+							{avatarError}
+						</p>
 					{/if}
 
-					<div class="flex flex-wrap gap-2 sm:flex-nowrap">
-						<input
-							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
-							bind:value={customInterest}
-							placeholder="Add interest"
-							maxlength="40"
-							aria-label="Custom interest"
-							onkeydown={(event) => {
-								if (event.key === 'Enter') {
-									event.preventDefault();
-									addCustomInterest();
-								}
-							}}
-						/>
-						<button
-							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 px-5 py-2.5 text-sm font-black uppercase transition"
-							onclick={addCustomInterest}
-						>
-							<IconPlus class="h-4 w-4" />
-							Add
-						</button>
+					<div class="flex flex-col gap-6">
+						<label class="flex flex-col gap-2">
+							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Display name
+							</span>
+							<input
+								id="profile-full-name"
+								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+								autocomplete="name"
+								bind:value={fullName}
+								oninput={() => {
+									if (!emergencyNameOverridden) {
+										emergencyFullName = fullName;
+									}
+								}}
+								maxlength="120"
+								placeholder="How should we show your name?"
+							/>
+						</label>
+
+						<label class="flex flex-col gap-2">
+							<span
+								class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconPhone class="h-3.5 w-3.5" />
+								Phone number (optional)
+							</span>
+							<input
+								id="profile-phone"
+								type="tel"
+								autocomplete="tel"
+								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+								bind:value={phone}
+								oninput={() => {
+									if (!emergencyPhoneOverridden) {
+										emergencyPhone = phone;
+									}
+								}}
+								maxlength="24"
+								placeholder="(480) 555-0123"
+							/>
+							<p class="text-surface-300 m-0 text-xs leading-relaxed">
+								Shared with volunteer shift signups and your Emergency ID card. Entering a phone
+								here never opts you into SMS text alerts.
+							</p>
+						</label>
+
+						<label class="flex flex-col gap-2">
+							<span
+								class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-[0.22em] uppercase"
+							>
+								<IconMapPin class="h-3.5 w-3.5" />
+								General location
+							</span>
+							<input
+								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+								bind:value={location}
+								maxlength="120"
+								placeholder="City, State (example: Phoenix, AZ)"
+							/>
+							<p class="text-surface-300 m-0 text-xs leading-relaxed">
+								Use a city or neighborhood—we’ll resolve it to a map point for nearby suggestions.
+								No street address needed.
+							</p>
+							{#if locationConfirmation}
+								<p class="text-primary-500 m-0 text-xs font-bold uppercase">
+									Saved area: {locationConfirmation}
+								</p>
+							{/if}
+						</label>
+
+						<label class="flex flex-col gap-2">
+							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Short bio (optional)
+							</span>
+							<textarea
+								class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-32 border-2"
+								bind:value={bio}
+								maxlength="600"
+								placeholder="A sentence or two about your riding style or what you care about."
+							></textarea>
+						</label>
 					</div>
 				</div>
 
-				<!-- Recommendation focus -->
-				<div class="flex min-w-0 flex-col gap-6 px-6 py-12 sm:px-10 lg:px-12 lg:py-14">
-					<div class="flex items-start gap-4">
-						<span
-							class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-5xl"
-							aria-hidden="true"
-						>
-							03
-						</span>
-						<div class="flex min-w-0 flex-col gap-1">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Recommendation focus
-							</p>
-							<h2
-								class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+				<div class="divide-surface-800 flex min-w-0 flex-col divide-y-2">
+					<!-- Interests -->
+					<div class="flex min-w-0 flex-col gap-6 px-6 py-12 sm:px-10 lg:px-12 lg:py-14">
+						<div class="flex items-start gap-4">
+							<span
+								class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-5xl"
+								aria-hidden="true"
 							>
-								What should we prioritize?
-							</h2>
+								02
+							</span>
+							<div class="flex min-w-0 flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Interests
+								</p>
+								<h2
+									class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+								>
+									What are you into?
+								</h2>
+							</div>
 						</div>
-					</div>
-					<div class="border-surface-50 flex flex-col border-t-2">
-						{#each recommendationOptions as option (option.value)}
-							{@const FocusIcon = focusIcon(option.value)}
-							{@const selected = recommendationFocus.includes(option.value)}
+						<p class="text-surface-300 m-0 text-sm leading-relaxed">
+							Pick the things that best describe what you like to do. Keep it lightweight.
+						</p>
+
+						<div class="flex flex-wrap gap-2">
+							{#each interestSuggestions as suggestion (suggestion)}
+								{@const active = interests.some(
+									(item) => item.toLowerCase() === suggestion.toLowerCase()
+								)}
+								<button
+									type="button"
+									aria-pressed={active}
+									class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
+										active
+											? 'bg-primary-500 text-surface-950 border-primary-500'
+											: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
+									}`}
+									onclick={() => toggleInterest(suggestion)}
+								>
+									{suggestion}
+								</button>
+							{/each}
+						</div>
+
+						{#if interests.length}
+							<div class="flex flex-wrap gap-2">
+								{#each interests as interest (interest)}
+									<span
+										class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
+									>
+										<span>{interest}</span>
+										<button
+											type="button"
+											class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
+											onclick={() => removeInterest(interest)}
+											aria-label={`Remove ${interest}`}
+										>
+											<IconX class="h-4 w-4" />
+										</button>
+									</span>
+								{/each}
+							</div>
+						{/if}
+
+						<div class="flex flex-wrap gap-2 sm:flex-nowrap">
+							<input
+								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
+								bind:value={customInterest}
+								placeholder="Add interest"
+								maxlength="40"
+								aria-label="Custom interest"
+								onkeydown={(event) => {
+									if (event.key === 'Enter') {
+										event.preventDefault();
+										addCustomInterest();
+									}
+								}}
+							/>
 							<button
 								type="button"
-								aria-pressed={selected}
-								class={`border-surface-800 flex min-h-11 w-full items-start gap-4 border-b px-4 py-4 text-left transition ${
-									selected
-										? 'bg-primary-500 text-surface-950'
-										: 'text-surface-50 hover:bg-surface-900'
-								}`}
-								onclick={() => toggleRecommendationFocus(option.value)}
+								class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 px-5 py-2.5 text-sm font-black uppercase transition"
+								onclick={addCustomInterest}
 							>
-								<FocusIcon class="mt-0.5 h-6 w-6 shrink-0" />
-								<div class="min-w-0 flex-1">
-									<div class="text-base font-black uppercase">{option.label}</div>
-									<div class={`text-xs ${selected ? 'opacity-90' : 'text-surface-300'}`}>
-										{option.description}
-									</div>
-								</div>
-								<span class="text-xs font-black tracking-widest uppercase">
-									{selected ? 'Active' : 'Select'}
-								</span>
+								<IconPlus class="h-4 w-4" />
+								Add
 							</button>
-						{/each}
+						</div>
+					</div>
+
+					<!-- Recommendation focus -->
+					<div class="flex min-w-0 flex-col gap-6 px-6 py-12 sm:px-10 lg:px-12 lg:py-14">
+						<div class="flex items-start gap-4">
+							<span
+								class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-5xl"
+								aria-hidden="true"
+							>
+								03
+							</span>
+							<div class="flex min-w-0 flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Recommendation focus
+								</p>
+								<h2
+									class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+								>
+									What should we prioritize?
+								</h2>
+							</div>
+						</div>
+						<div class="border-surface-50 flex flex-col border-t-2">
+							{#each recommendationOptions as option (option.value)}
+								{@const FocusIcon = focusIcon(option.value)}
+								{@const selected = recommendationFocus.includes(option.value)}
+								<button
+									type="button"
+									aria-pressed={selected}
+									class={`border-surface-800 flex min-h-11 w-full items-start gap-4 border-b px-4 py-4 text-left transition ${
+										selected
+											? 'bg-primary-500 text-surface-950'
+											: 'text-surface-50 hover:bg-surface-900'
+									}`}
+									onclick={() => toggleRecommendationFocus(option.value)}
+								>
+									<FocusIcon class="mt-0.5 h-6 w-6 shrink-0" />
+									<div class="min-w-0 flex-1">
+										<div class="text-base font-black uppercase">{option.label}</div>
+										<div class={`text-xs ${selected ? 'opacity-90' : 'text-surface-300'}`}>
+											{option.description}
+										</div>
+									</div>
+									<span class="text-xs font-black tracking-widest uppercase">
+										{selected ? 'Active' : 'Select'}
+									</span>
+								</button>
+							{/each}
+						</div>
 					</div>
 				</div>
-			</div>
-		</section>
+			</section>
+		</div>
 
-		<!-- 04 · SMS UPDATES -->
-		<section
-			class="bg-secondary-500 text-surface-50 border-surface-950 flex flex-col gap-8 border-t-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
-			aria-labelledby="sms-heading"
-		>
-			<div class="flex max-w-3xl flex-col gap-3">
-				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-					04 · Optional notifications
-				</p>
-				<h2
-					id="sms-heading"
-					class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-				>
-					SMS updates
-				</h2>
-				<p class="m-0 text-base leading-relaxed opacity-90">
-					Choose the kinds of 3 Feet Please messages you want to receive. Frequency varies with your
-					upcoming RSVPs, shifts, and conversations; messages are not marketing.
-				</p>
-			</div>
-
-			<div class="flex max-w-md flex-col gap-2">
-				<label class="flex flex-col gap-2" for="sms-mobile-phone">
-					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-						SMS mobile number
-					</span>
-					<input
-						id="sms-mobile-phone"
-						class="input bg-surface-950 border-surface-50 text-surface-50 min-h-11 border-2"
-						bind:value={smsPhone}
-						type="tel"
-						autocomplete="tel"
-						maxlength="20"
-						placeholder="(480) 555-0123"
-					/>
-				</label>
-				<span class="text-xs opacity-80">
-					Separate from your emergency profile phone. US numbers are saved in E.164 format for
-					delivery.
-				</span>
-				{#if phone && !smsPhone}
-					<button
-						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center self-start border-2 px-4 py-2 text-xs font-black tracking-wider uppercase transition"
-						onclick={() => {
-							smsPhone = phone;
-						}}
-					>
-						Use profile phone number
-					</button>
-				{/if}
-			</div>
-
-			<div class="grid gap-4 md:grid-cols-2">
-				<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
-					<input
-						type="checkbox"
-						role="switch"
-						aria-checked={smsRideReminders}
-						bind:checked={smsRideReminders}
-					/>
-					<span>
-						<strong class="font-black uppercase">Ride reminders</strong>
-						<small class="text-surface-300">Upcoming rides you RSVP for.</small>
-					</span>
-				</label>
-				<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
-					<input
-						type="checkbox"
-						role="switch"
-						aria-checked={smsVolunteerReminders}
-						bind:checked={smsVolunteerReminders}
-					/>
-					<span>
-						<strong class="font-black uppercase">Volunteer shift reminders</strong>
-						<small class="text-surface-300">Upcoming shifts you are assigned to.</small>
-					</span>
-				</label>
-				<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
-					<input
-						type="checkbox"
-						role="switch"
-						aria-checked={smsAdminMessages}
-						bind:checked={smsAdminMessages}
-					/>
-					<span>
-						<strong class="font-black uppercase">Ride and volunteer admin messages</strong>
-						<small class="text-surface-300">Replies and updates from event admins.</small>
-					</span>
-				</label>
-				<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
-					<input
-						type="checkbox"
-						role="switch"
-						aria-checked={smsBikeValetMessages}
-						bind:checked={smsBikeValetMessages}
-					/>
-					<span>
-						<strong class="font-black uppercase">Bike valet coordination</strong>
-						<small class="text-surface-300"
-							>Claim, pickup, and service details when available.</small
-						>
-					</span>
-				</label>
-			</div>
-			<p class="m-0 text-xs opacity-85">Category switches are saved with your profile below.</p>
-
-			<label
-				class="bg-primary-500 text-surface-950 border-surface-950 flex min-h-11 items-start gap-4 border-[3px] p-5"
+		<!-- TAB 2: 04 · SMS UPDATES -->
+		<div id="panel-sms" role="tabpanel" aria-labelledby="tab-sms" hidden={activeTab !== 'sms'}>
+			<section
+				id="sms"
+				class="bg-secondary-500 text-surface-50 border-surface-950 flex scroll-mt-24 flex-col gap-8 border-t-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+				aria-labelledby="sms-heading"
 			>
-				<input class="mt-1 h-5 w-5 shrink-0" type="checkbox" bind:checked={smsConsent} />
-				<span class="text-sm leading-relaxed font-medium">
-					{pageData.smsConsentText ??
-						'By checking this box, I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'}
-				</span>
-			</label>
-			<p class="m-0 text-xs leading-relaxed opacity-85">
-				SMS is optional. We send plain text only, do not support multimedia, and limit message
-				volume to control cost and abuse. You can change these choices here or reply STOP at any
-				time. See the <a class="text-primary-500 font-bold underline" href="/terms">Terms</a> and
-				<a class="text-primary-500 font-bold underline" href="/privacy">Privacy Policy</a>.
-			</p>
-		</section>
+				<div class="flex max-w-3xl flex-col gap-3">
+					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+						04 · Optional notifications
+					</p>
+					<h2
+						id="sms-heading"
+						class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+					>
+						SMS updates
+					</h2>
+					<p class="m-0 text-base leading-relaxed opacity-90">
+						Choose the kinds of 3 Feet Please messages you want to receive. Frequency varies with
+						your upcoming RSVPs, shifts, and conversations; messages are not marketing.
+					</p>
+				</div>
+
+				<div class="flex max-w-md flex-col gap-2">
+					<label class="flex flex-col gap-2" for="sms-mobile-phone">
+						<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+							SMS mobile number
+						</span>
+						<input
+							id="sms-mobile-phone"
+							class="input bg-surface-950 border-surface-50 text-surface-50 min-h-11 border-2"
+							bind:value={smsPhone}
+							type="tel"
+							autocomplete="tel"
+							maxlength="20"
+							placeholder="(480) 555-0123"
+						/>
+					</label>
+					<span class="text-xs opacity-80">
+						Separate from your emergency profile phone. US numbers are saved in E.164 format for
+						delivery.
+					</span>
+					{#if phone && !smsPhone}
+						<button
+							type="button"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center self-start border-2 px-4 py-2 text-xs font-black tracking-wider uppercase transition"
+							onclick={() => {
+								smsPhone = phone;
+							}}
+						>
+							Use profile phone number
+						</button>
+					{/if}
+				</div>
+
+				<div class="grid gap-4 md:grid-cols-2">
+					<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+						<input
+							type="checkbox"
+							role="switch"
+							aria-checked={smsRideReminders}
+							bind:checked={smsRideReminders}
+						/>
+						<span>
+							<strong class="font-black uppercase">Ride reminders</strong>
+							<small class="text-surface-300">Upcoming rides you RSVP for.</small>
+						</span>
+					</label>
+					<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+						<input
+							type="checkbox"
+							role="switch"
+							aria-checked={smsVolunteerReminders}
+							bind:checked={smsVolunteerReminders}
+						/>
+						<span>
+							<strong class="font-black uppercase">Volunteer shift reminders</strong>
+							<small class="text-surface-300">Upcoming shifts you are assigned to.</small>
+						</span>
+					</label>
+					<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+						<input
+							type="checkbox"
+							role="switch"
+							aria-checked={smsAdminMessages}
+							bind:checked={smsAdminMessages}
+						/>
+						<span>
+							<strong class="font-black uppercase">Ride and volunteer admin messages</strong>
+							<small class="text-surface-300">Replies and updates from event admins.</small>
+						</span>
+					</label>
+					<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+						<input
+							type="checkbox"
+							role="switch"
+							aria-checked={smsBikeValetMessages}
+							bind:checked={smsBikeValetMessages}
+						/>
+						<span>
+							<strong class="font-black uppercase">Bike valet coordination</strong>
+							<small class="text-surface-300"
+								>Claim, pickup, and service details when available.</small
+							>
+						</span>
+					</label>
+				</div>
+				<p class="m-0 text-xs opacity-85">Category switches are saved with your profile below.</p>
+
+				<label
+					class="bg-primary-500 text-surface-950 border-surface-950 flex min-h-11 items-start gap-4 border-[3px] p-5"
+				>
+					<input
+						class="mt-0.5 h-6 w-6 shrink-0 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:w-11"
+						type="checkbox"
+						bind:checked={smsConsent}
+					/>
+					<span class="text-sm leading-relaxed font-medium">
+						{pageData.smsConsentText ??
+							'By checking this box, I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'}
+					</span>
+				</label>
+				<p class="m-0 text-xs leading-relaxed opacity-85">
+					SMS is optional. We send plain text only, do not support multimedia, and limit message
+					volume to control cost and abuse. You can change these choices here or reply STOP at any
+					time. See the
+					<a
+						class="text-primary-500 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+						href="/terms">Terms</a
+					>
+					and
+					<a
+						class="text-primary-500 hover:text-surface-50 inline-flex min-h-6 min-w-6 items-center px-1 align-middle font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+						href="/privacy">Privacy Policy</a
+					>.
+				</p>
+			</section>
+		</div>
 
 		<!-- GENERAL PROFILE + SMS SAVE BAR -->
 		<section
 			class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-wrap items-center justify-between gap-4 border-t-[3px] px-6 py-8 sm:px-10 lg:px-14"
-			aria-label="Save general profile and SMS settings"
+			aria-label="Save changes"
+			hidden={activeTab === 'road-id'}
 		>
 			<div class="flex flex-wrap items-center gap-4">
 				<button
@@ -1519,7 +1629,7 @@
 					disabled={saving}
 				>
 					<IconSave class="h-5 w-5" />
-					{saving ? 'Saving…' : 'Save profile & SMS'}
+					{saving ? 'Saving…' : 'Save changes'}
 				</button>
 				{#if saveError}
 					<p class="bg-surface-950 text-tertiary-400 m-0 px-4 py-2 text-sm font-bold" role="alert">
@@ -1539,698 +1649,711 @@
 			>
 		</section>
 
-		<!-- 05 · ROAD ID / EMERGENCY ID WORKSPACE -->
-		<div id="safety" class="scroll-mt-24"></div>
-		<section
-			id="road-id"
-			class="bg-surface-950 border-surface-950 scroll-mt-24 border-t-[3px]"
-			aria-labelledby="road-id-heading"
+		<!-- TAB 3: 05 · ROAD ID / EMERGENCY ID WORKSPACE -->
+		<div
+			id="panel-road-id"
+			role="tabpanel"
+			aria-labelledby="tab-road-id"
+			hidden={activeTab !== 'road-id'}
 		>
-			<!-- Section Intro Band -->
-			<div
-				class="border-surface-800 flex flex-wrap items-end justify-between gap-6 border-b-2 px-6 py-12 sm:px-10 lg:px-14"
+			<div id="safety" class="scroll-mt-24"></div>
+			<section
+				id="road-id"
+				class="bg-surface-950 border-surface-950 scroll-mt-24 border-t-[3px]"
+				aria-labelledby="road-id-heading"
 			>
-				<div class="flex max-w-3xl items-start gap-4">
-					<span
-						class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-6xl"
-						aria-hidden="true"
-					>
-						05
-					</span>
-					<div class="flex min-w-0 flex-col gap-2">
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							In Case Bracelet · Safety &amp; Roadside Profile
-						</p>
-						<h2
-							id="road-id-heading"
-							class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+				<!-- Section Intro Band -->
+				<div
+					class="border-surface-800 flex flex-wrap items-end justify-between gap-6 border-b-2 px-6 py-12 sm:px-10 lg:px-14"
+				>
+					<div class="flex max-w-3xl items-start gap-4">
+						<span
+							class="text-tertiary-500 text-4xl leading-none font-black italic tabular-nums sm:text-6xl"
+							aria-hidden="true"
 						>
-							Emergency ID
-						</h2>
-						<p class="text-surface-300 m-0 text-base leading-relaxed">
-							Save medical details, emergency contacts, and linked bracelets in one place. Your
-							primary contact prefills volunteer signups automatically, and linked bracelets display
-							this responder summary on scan.
-						</p>
-					</div>
-				</div>
-
-				<div class="flex flex-wrap items-center gap-3">
-					<button
-						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-						onclick={syncDefaultsFromRiderProfile}
-					>
-						Copy name &amp; phone from profile
-					</button>
-					<a
-						href="/roadid"
-						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
-					>
-						<IconContact class="h-4 w-4 shrink-0" />
-						Road ID &amp; responder tools
-					</a>
-				</div>
-			</div>
-
-			{#if claimedNoticeCode}
-				<div class="border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-14">
-					<div
-						class="bg-primary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 p-5"
-						role="status"
-					>
-						<div class="min-w-0 flex-1">
-							<p class="m-0 text-xs font-black tracking-[0.2em] uppercase">Bracelet Linked</p>
-							<p class="m-0 mt-1 text-sm font-bold">
-								Code <strong>{claimedNoticeCode}</strong> is linked to your Emergency ID. Review your
-								medical details and emergency contacts below.
+							05
+						</span>
+						<div class="flex min-w-0 flex-col gap-2">
+							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+								In Case Bracelet · Safety &amp; Roadside Profile
+							</p>
+							<h2
+								id="road-id-heading"
+								class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+							>
+								Emergency ID
+							</h2>
+							<p class="text-surface-300 m-0 text-base leading-relaxed">
+								Save medical details, emergency contacts, and linked bracelets in one place. Your
+								primary contact prefills volunteer signups automatically, and linked bracelets
+								display this responder summary on scan.
 							</p>
 						</div>
-						<a
-							href={`/roadid/${encodeURIComponent(claimedNoticeCode)}`}
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
+					</div>
+
+					<div class="flex flex-wrap items-center gap-3">
+						<button
+							type="button"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+							onclick={syncDefaultsFromRiderProfile}
 						>
-							Preview bracelet
-							<IconExternalLink class="h-3.5 w-3.5" />
+							Copy name &amp; phone from profile
+						</button>
+						<a
+							href="/roadid"
+							class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
+						>
+							<IconContact class="h-4 w-4 shrink-0" />
+							Road ID &amp; responder tools
 						</a>
 					</div>
 				</div>
-			{/if}
 
-			<div class="grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-				<!-- LEFT COLUMN: Medical Details + Emergency Contacts -->
-				<div
-					class="lg:border-surface-800 divide-surface-800 flex min-w-0 flex-col divide-y-2 lg:border-r-2"
-				>
-					<!-- Medical Details Form -->
-					<form
-						class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
-						onsubmit={saveEmergencyProfile}
+				{#if claimedNoticeCode}
+					<div class="border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-14">
+						<div
+							class="bg-primary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 p-5"
+							role="status"
+						>
+							<div class="min-w-0 flex-1">
+								<p class="m-0 text-xs font-black tracking-[0.2em] uppercase">Bracelet Linked</p>
+								<p class="m-0 mt-1 text-sm font-bold">
+									Code <strong>{claimedNoticeCode}</strong> is linked to your Emergency ID. Review your
+									medical details and emergency contacts below.
+								</p>
+							</div>
+							<a
+								href={`/roadid/${encodeURIComponent(claimedNoticeCode)}`}
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
+							>
+								Preview bracelet
+								<IconExternalLink class="h-3.5 w-3.5" />
+							</a>
+						</div>
+					</div>
+				{/if}
+
+				<div class="grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+					<!-- LEFT COLUMN: Medical Details + Emergency Contacts -->
+					<div
+						class="lg:border-surface-800 divide-surface-800 flex min-w-0 flex-col divide-y-2 lg:border-r-2"
 					>
-						<div class="flex flex-col gap-1">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Rider Medical Details
-							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
-								Emergency Information
-							</h3>
-						</div>
-
-						<div class="grid gap-5 sm:grid-cols-2">
-							<label class="flex min-w-0 flex-col gap-2">
-								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-									Emergency Name
-								</span>
-								<input
-									type="text"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyFullName}
-									oninput={() => (emergencyNameOverridden = true)}
-									maxlength="200"
-									placeholder="Full legal name for responders"
-								/>
-								<span class="text-surface-300 text-xs">
-									Seeded from your profile; override if responders need your full legal name.
-								</span>
-							</label>
-
-							<label class="flex min-w-0 flex-col gap-2">
-								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-									Rider Phone (Emergency Card)
-								</span>
-								<input
-									type="tel"
-									autocomplete="tel"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyPhone}
-									oninput={() => (emergencyPhoneOverridden = true)}
-									maxlength="64"
-									placeholder="(480) 555-0123"
-								/>
-								<span class="text-surface-300 text-xs">
-									Shown on your responder card; independent of SMS opt-in.
-								</span>
-							</label>
-						</div>
-
-						<label class="flex max-w-xs flex-col gap-2" for="blood_type">
-							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-								Blood Type
-							</span>
-							<select
-								id="blood_type"
-								class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-								bind:value={emergencyBloodType}
-							>
-								<option value="">Not listed</option>
-								{#each BLOOD_TYPE_OPTIONS as bt (bt)}
-									<option value={bt}>{bt}</option>
-								{/each}
-							</select>
-						</label>
-
-						<div class="flex flex-col gap-2.5">
-							<p
-								id="emergency-allergies-label"
-								class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
-							>
-								Allergies
-							</p>
-							<div
-								class="flex flex-wrap gap-2"
-								role="group"
-								aria-labelledby="emergency-allergies-label"
-							>
-								{#each ALLERGY_OPTIONS as allergy (allergy)}
-									{@const active = isAllergySelected(allergy)}
-									<button
-										type="button"
-										aria-pressed={active}
-										class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
-											active
-												? 'bg-primary-500 text-surface-950 border-primary-500'
-												: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
-										}`}
-										onclick={() => toggleAllergyChip(allergy)}
-									>
-										{allergy}
-									</button>
-								{/each}
+						<!-- Medical Details Form -->
+						<form
+							class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
+							onsubmit={saveProfile}
+						>
+							<div class="flex flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Rider Medical Details
+								</p>
+								<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
+									Emergency Information
+								</h3>
 							</div>
-							<label class="flex flex-col gap-1.5">
-								<span class="text-surface-300 text-xs font-medium">
-									All allergies (comma-separated)
-								</span>
-								<input
-									type="text"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyAllergies}
-									maxlength="2000"
-									placeholder="Penicillin, Bee stings, Latex"
-								/>
-							</label>
-						</div>
 
-						<div class="flex flex-col gap-2.5">
-							<p
-								id="emergency-medication-label"
-								class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
-							>
-								Medications
-							</p>
-							<div
-								class="flex flex-wrap gap-2"
-								role="group"
-								aria-labelledby="emergency-medication-label"
-							>
-								{#each MEDICATION_OPTIONS as med (med)}
-									{@const active = isMedicationSelected(med)}
-									<button
-										type="button"
-										aria-pressed={active}
-										class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
-											active
-												? 'bg-primary-500 text-surface-950 border-primary-500'
-												: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
-										}`}
-										onclick={() => toggleMedicationChip(med)}
-									>
-										{med}
-									</button>
-								{/each}
+							<div class="grid gap-5 sm:grid-cols-2">
+								<label class="flex min-w-0 flex-col gap-2">
+									<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+										Emergency Name
+									</span>
+									<input
+										type="text"
+										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+										bind:value={emergencyFullName}
+										oninput={() => (emergencyNameOverridden = true)}
+										maxlength="200"
+										placeholder="Full legal name for responders"
+									/>
+									<span class="text-surface-300 text-xs">
+										Seeded from your profile; override if responders need your full legal name.
+									</span>
+								</label>
+
+								<label class="flex min-w-0 flex-col gap-2">
+									<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+										Rider Phone (Emergency Card)
+									</span>
+									<input
+										type="tel"
+										autocomplete="tel"
+										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+										bind:value={emergencyPhone}
+										oninput={() => (emergencyPhoneOverridden = true)}
+										maxlength="64"
+										placeholder="(480) 555-0123"
+									/>
+									<span class="text-surface-300 text-xs">
+										Shown on your responder card; independent of SMS opt-in.
+									</span>
+								</label>
 							</div>
-							<label class="flex flex-col gap-1.5">
-								<span class="text-surface-300 text-xs font-medium">
-									All medications (comma-separated)
-								</span>
-								<textarea
-									rows="3"
-									class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 border-2"
-									bind:value={emergencyMedication}
-									maxlength="2000"
-									placeholder="Albuterol inhaler, Eliquis 5mg"></textarea>
-							</label>
-						</div>
 
-						<div class="flex flex-wrap items-center gap-4 pt-2">
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2.5 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition"
-								disabled={savingEmergency}
-							>
-								<IconSave class="h-4 w-4" />
-								{savingEmergency ? 'Saving Emergency ID…' : 'Save Emergency ID'}
-							</button>
-							{#if emergencySaveError}
+							<label class="flex max-w-xs flex-col gap-2" for="blood_type">
+								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+									Blood Type
+								</span>
+								<select
+									id="blood_type"
+									class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+									bind:value={emergencyBloodType}
+								>
+									<option value="">Not listed</option>
+									{#each BLOOD_TYPE_OPTIONS as bt (bt)}
+										<option value={bt}>{bt}</option>
+									{/each}
+								</select>
+							</label>
+
+							<div class="flex flex-col gap-2.5">
+								<p
+									id="emergency-allergies-label"
+									class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+								>
+									Allergies
+								</p>
+								<div
+									class="flex flex-wrap gap-2"
+									role="group"
+									aria-labelledby="emergency-allergies-label"
+								>
+									{#each ALLERGY_OPTIONS as allergy (allergy)}
+										{@const active = isAllergySelected(allergy)}
+										<button
+											type="button"
+											aria-pressed={active}
+											class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
+												active
+													? 'bg-primary-500 text-surface-950 border-primary-500'
+													: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
+											}`}
+											onclick={() => toggleAllergyChip(allergy)}
+										>
+											{allergy}
+										</button>
+									{/each}
+								</div>
+								<label class="flex flex-col gap-1.5">
+									<span class="text-surface-300 text-xs font-medium">
+										All allergies (comma-separated)
+									</span>
+									<input
+										type="text"
+										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+										bind:value={emergencyAllergies}
+										maxlength="2000"
+										placeholder="Penicillin, Bee stings, Latex"
+									/>
+								</label>
+							</div>
+
+							<div class="flex flex-col gap-2.5">
+								<p
+									id="emergency-medication-label"
+									class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+								>
+									Medications
+								</p>
+								<div
+									class="flex flex-wrap gap-2"
+									role="group"
+									aria-labelledby="emergency-medication-label"
+								>
+									{#each MEDICATION_OPTIONS as med (med)}
+										{@const active = isMedicationSelected(med)}
+										<button
+											type="button"
+											aria-pressed={active}
+											class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
+												active
+													? 'bg-primary-500 text-surface-950 border-primary-500'
+													: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
+											}`}
+											onclick={() => toggleMedicationChip(med)}
+										>
+											{med}
+										</button>
+									{/each}
+								</div>
+								<label class="flex flex-col gap-1.5">
+									<span class="text-surface-300 text-xs font-medium">
+										All medications (comma-separated)
+									</span>
+									<textarea
+										rows="3"
+										class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 border-2"
+										bind:value={emergencyMedication}
+										maxlength="2000"
+										placeholder="Albuterol inhaler, Eliquis 5mg"></textarea>
+								</label>
+							</div>
+
+							<div class="flex flex-wrap items-center gap-4 pt-2">
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2.5 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition"
+									disabled={saving}
+								>
+									<IconSave class="h-4 w-4" />
+									{saving ? 'Saving…' : 'Save changes'}
+								</button>
+								{#if saveError}
+									<p
+										class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold"
+										role="alert"
+									>
+										{saveError}
+									</p>
+								{/if}
+								{#if saveSuccess}
+									<p
+										class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
+										role="status"
+									>
+										{saveSuccess}
+									</p>
+								{/if}
+							</div>
+						</form>
+
+						<!-- Emergency Contacts Section -->
+						<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12">
+							<div class="flex flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Who First Responders Should Call
+								</p>
+								<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
+									Emergency Contacts
+								</h3>
+								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
+									Contact #1 prefills your emergency contact on volunteer shift signups. Emergency
+									contact phone numbers are never subscribed to SMS notifications.
+								</p>
+							</div>
+
+							{#if contactError}
 								<p
 									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
 									role="alert"
 								>
-									{emergencySaveError}
+									{contactError}
 								</p>
 							{/if}
-							{#if emergencySaveSuccess}
+							{#if contactSuccess}
 								<p
 									class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
 									role="status"
 								>
-									{emergencySaveSuccess}
+									{contactSuccess}
 								</p>
 							{/if}
+
+							{#if emergencyContacts.length}
+								<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
+									{#each emergencyContacts as contact, idx (contact.id ?? idx)}
+										{@const busyKey = contact.id ?? `idx-${idx}`}
+										<div class="flex min-w-0 flex-col gap-4 py-5">
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<span
+													class={`px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase ${
+														idx === 0
+															? 'bg-primary-500 text-surface-950'
+															: 'bg-surface-900 text-surface-300 border-surface-700 border'
+													}`}
+												>
+													{idx === 0
+														? 'Primary Contact · Volunteer & Road ID'
+														: `Contact #${idx + 1}`}
+												</span>
+											</div>
+											<div class="grid gap-3 sm:grid-cols-3">
+												<label class="flex min-w-0 flex-col gap-1.5">
+													<span
+														class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
+													>
+														Name
+													</span>
+													<input
+														type="text"
+														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+														bind:value={contact.contact_name}
+														maxlength="200"
+													/>
+												</label>
+												<label class="flex min-w-0 flex-col gap-1.5">
+													<span
+														class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
+													>
+														Relationship
+													</span>
+													<input
+														type="text"
+														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+														bind:value={contact.contact_relationship}
+														maxlength="120"
+													/>
+												</label>
+												<label class="flex min-w-0 flex-col gap-1.5">
+													<span
+														class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
+													>
+														Phone
+													</span>
+													<input
+														type="tel"
+														autocomplete="off"
+														class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+														bind:value={contact.contact_phone}
+														maxlength="64"
+													/>
+												</label>
+											</div>
+											<div class="flex flex-wrap items-center gap-3">
+												<button
+													type="button"
+													class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
+													onclick={() => handleSaveExistingContact(contact, idx)}
+													disabled={busyContactId === busyKey}
+												>
+													<IconSave class="h-3.5 w-3.5" />
+													Save Contact
+												</button>
+												<button
+													type="button"
+													class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
+													aria-label={`Remove emergency contact ${contact.contact_name || 'contact'}`}
+													onclick={() => handleDeleteContact(contact, idx)}
+													disabled={busyContactId === busyKey}
+												>
+													<IconTrash2 class="h-3.5 w-3.5" />
+													Remove
+												</button>
+											</div>
+										</div>
+									{/each}
+								</div>
+							{:else}
+								<p class="text-surface-300 m-0 text-sm">
+									No emergency contacts added yet. Add at least one person first responders can
+									call.
+								</p>
+							{/if}
+
+							<form
+								class="bg-surface-900 border-t-secondary-500 flex min-w-0 flex-col gap-4 border-t-4 p-5 sm:p-6"
+								onsubmit={handleAddContact}
+							>
+								<h4 class="text-surface-50! m-0 text-base font-black uppercase">
+									Add Emergency Contact
+								</h4>
+								<div class="grid gap-3 sm:grid-cols-3">
+									<label class="flex min-w-0 flex-col gap-1.5">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Name
+										</span>
+										<input
+											type="text"
+											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={newContact.contact_name}
+											maxlength="200"
+											placeholder="Alex Rivera"
+											required
+										/>
+									</label>
+									<label class="flex min-w-0 flex-col gap-1.5">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Relationship
+										</span>
+										<input
+											type="text"
+											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={newContact.contact_relationship}
+											maxlength="120"
+											placeholder="Partner / Parent"
+										/>
+									</label>
+									<label class="flex min-w-0 flex-col gap-1.5">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Phone
+										</span>
+										<input
+											type="tel"
+											autocomplete="off"
+											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={newContact.contact_phone}
+											maxlength="64"
+											placeholder="(480) 555-0199"
+											required
+										/>
+									</label>
+								</div>
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-6 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									disabled={addingContact}
+								>
+									<IconPlus class="h-4 w-4" />
+									{addingContact ? 'Adding…' : 'Add Contact'}
+								</button>
+							</form>
 						</div>
-					</form>
-
-					<!-- Emergency Contacts Section -->
-					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12">
-						<div class="flex flex-col gap-1">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Who First Responders Should Call
-							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Emergency Contacts</h3>
-							<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-								Contact #1 prefills your emergency contact on volunteer shift signups. Emergency
-								contact phone numbers are never subscribed to SMS notifications.
-							</p>
-						</div>
-
-						{#if contactError}
-							<p
-								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
-								role="alert"
-							>
-								{contactError}
-							</p>
-						{/if}
-						{#if contactSuccess}
-							<p
-								class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
-								role="status"
-							>
-								{contactSuccess}
-							</p>
-						{/if}
-
-						{#if emergencyContacts.length}
-							<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
-								{#each emergencyContacts as contact, idx (contact.id ?? idx)}
-									{@const busyKey = contact.id ?? `idx-${idx}`}
-									<div class="flex min-w-0 flex-col gap-4 py-5">
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<span
-												class={`px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase ${
-													idx === 0
-														? 'bg-primary-500 text-surface-950'
-														: 'bg-surface-900 text-surface-300 border-surface-700 border'
-												}`}
-											>
-												{idx === 0
-													? 'Primary Contact · Volunteer & Road ID'
-													: `Contact #${idx + 1}`}
-											</span>
-										</div>
-										<div class="grid gap-3 sm:grid-cols-3">
-											<label class="flex min-w-0 flex-col gap-1.5">
-												<span
-													class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Name
-												</span>
-												<input
-													type="text"
-													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-													bind:value={contact.contact_name}
-													maxlength="200"
-												/>
-											</label>
-											<label class="flex min-w-0 flex-col gap-1.5">
-												<span
-													class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Relationship
-												</span>
-												<input
-													type="text"
-													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-													bind:value={contact.contact_relationship}
-													maxlength="120"
-												/>
-											</label>
-											<label class="flex min-w-0 flex-col gap-1.5">
-												<span
-													class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
-												>
-													Phone
-												</span>
-												<input
-													type="tel"
-													autocomplete="off"
-													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-													bind:value={contact.contact_phone}
-													maxlength="64"
-												/>
-											</label>
-										</div>
-										<div class="flex flex-wrap items-center gap-3">
-											<button
-												type="button"
-												class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
-												onclick={() => handleSaveExistingContact(contact, idx)}
-												disabled={busyContactId === busyKey}
-											>
-												<IconSave class="h-3.5 w-3.5" />
-												Save Contact
-											</button>
-											<button
-												type="button"
-												class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
-												aria-label={`Remove emergency contact ${contact.contact_name || 'contact'}`}
-												onclick={() => handleDeleteContact(contact, idx)}
-												disabled={busyContactId === busyKey}
-											>
-												<IconTrash2 class="h-3.5 w-3.5" />
-												Remove
-											</button>
-										</div>
-									</div>
-								{/each}
-							</div>
-						{:else}
-							<p class="text-surface-300 m-0 text-sm">
-								No emergency contacts added yet. Add at least one person first responders can call.
-							</p>
-						{/if}
-
-						<form
-							class="bg-surface-900 border-t-secondary-500 flex min-w-0 flex-col gap-4 border-t-4 p-5 sm:p-6"
-							onsubmit={handleAddContact}
-						>
-							<h4 class="text-surface-50! m-0 text-base font-black uppercase">
-								Add Emergency Contact
-							</h4>
-							<div class="grid gap-3 sm:grid-cols-3">
-								<label class="flex min-w-0 flex-col gap-1.5">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
-										Name
-									</span>
-									<input
-										type="text"
-										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-										bind:value={newContact.contact_name}
-										maxlength="200"
-										placeholder="Alex Rivera"
-										required
-									/>
-								</label>
-								<label class="flex min-w-0 flex-col gap-1.5">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
-										Relationship
-									</span>
-									<input
-										type="text"
-										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-										bind:value={newContact.contact_relationship}
-										maxlength="120"
-										placeholder="Partner / Parent"
-									/>
-								</label>
-								<label class="flex min-w-0 flex-col gap-1.5">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
-										Phone
-									</span>
-									<input
-										type="tel"
-										autocomplete="off"
-										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-										bind:value={newContact.contact_phone}
-										maxlength="64"
-										placeholder="(480) 555-0199"
-										required
-									/>
-								</label>
-							</div>
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-6 py-2.5 text-xs font-black tracking-wider uppercase transition"
-								disabled={addingContact}
-							>
-								<IconPlus class="h-4 w-4" />
-								{addingContact ? 'Adding…' : 'Add Contact'}
-							</button>
-						</form>
 					</div>
-				</div>
 
-				<!-- RIGHT COLUMN: Bracelets + Live Responder Preview + Printable Vector QR Generator -->
-				<div class="divide-surface-800 flex min-w-0 flex-col divide-y-2">
-					<!-- Bracelets & Linked Codes -->
-					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
-						<div class="flex flex-col gap-1">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Wristbands &amp; Spare Tags
-							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Linked Bracelets</h3>
-							<p class="text-surface-300 m-0 text-sm leading-relaxed">
-								Link multiple In Case bracelets to share this Emergency ID, or unlink retired bands.
-							</p>
-						</div>
-
-						<form class="flex flex-wrap gap-2.5" onsubmit={handleClaimBracelet}>
-							<label class="sr-only" for="claim-bracelet-code">Bracelet code</label>
-							<input
-								id="claim-bracelet-code"
-								type="text"
-								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
-								bind:value={claimCodeInput}
-								maxlength="120"
-								placeholder="Enter bracelet code (e.g. ABC12345)"
-							/>
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-								disabled={claimingCode}
-							>
-								<IconLink2 class="h-4 w-4" />
-								{claimingCode ? 'Claiming…' : 'Claim Bracelet'}
-							</button>
-						</form>
-
-						{#if claimError}
-							<p
-								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
-								role="alert"
-							>
-								{claimError}
-							</p>
-						{/if}
-						{#if claimSuccess}
-							<p
-								class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
-								role="status"
-							>
-								{claimSuccess}
-							</p>
-						{/if}
-
-						{#if linkedCodes.length}
-							<ul
-								class="border-surface-50 divide-surface-800 m-0 list-none divide-y border-t-2 p-0"
-							>
-								{#each linkedCodes as item (item.code)}
-									<li class="flex flex-col gap-3 py-4">
-										<div class="flex flex-wrap items-center justify-between gap-3">
-											<div class="flex min-w-0 items-center gap-3">
-												<span
-													class="bg-primary-500 text-surface-950 px-3 py-1 font-mono text-sm font-black"
-												>
-													{item.code}
-												</span>
-												<span class="text-surface-300 font-mono text-xs break-all">
-													/roadid/{item.code}
-												</span>
-											</div>
-											<div class="flex flex-wrap items-center gap-2">
-												<a
-													href={`/roadid/${encodeURIComponent(item.code)}`}
-													class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-black uppercase transition"
-												>
-													<span>Responder View</span>
-													<IconExternalLink class="h-3.5 w-3.5" />
-												</a>
-												{#if confirmUnlinkCode === item.code}
-													<button
-														type="button"
-														class="bg-tertiary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center px-3.5 py-2 text-xs font-black uppercase transition"
-														onclick={() => handleUnlinkBracelet(item.code)}
-														disabled={unlinkingCode === item.code}
-													>
-														{unlinkingCode === item.code ? 'Unlinking…' : 'Confirm Unlink'}
-													</button>
-													<button
-														type="button"
-														class="border-surface-500 text-surface-200 hover:border-surface-50 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
-														onclick={() => (confirmUnlinkCode = '')}
-													>
-														Cancel
-													</button>
-												{:else}
-													<button
-														type="button"
-														class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
-														aria-label={`Unlink bracelet ${item.code}`}
-														onclick={() => (confirmUnlinkCode = item.code)}
-													>
-														Unlink
-													</button>
-												{/if}
-											</div>
-										</div>
-									</li>
-								{/each}
-							</ul>
-						{:else}
-							<div class="bg-surface-900 border-t-primary-500 border-t-4 p-5">
-								<p class="m-0 text-sm font-bold uppercase">No bracelets linked yet</p>
-								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-									You do not need a bracelet to save medical notes or emergency contacts here. Scan
-									an unclaimed wristband or enter its code above anytime to bind it to your
-									Emergency ID.
+					<!-- RIGHT COLUMN: Bracelets + Live Responder Preview + Printable Vector QR Generator -->
+					<div class="divide-surface-800 flex min-w-0 flex-col divide-y-2">
+						<!-- Bracelets & Linked Codes -->
+						<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
+							<div class="flex flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Wristbands &amp; Spare Tags
+								</p>
+								<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Linked Bracelets</h3>
+								<p class="text-surface-300 m-0 text-sm leading-relaxed">
+									Link multiple In Case bracelets to share this Emergency ID, or unlink retired
+									bands.
 								</p>
 							</div>
-						{/if}
-					</div>
 
-					<!-- Live Responder Preview Card -->
-					<div class="flex min-w-0 flex-col gap-5 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
-						<div class="flex flex-col gap-1">
-							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-								Roadside Formatting Check
-							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
-								Live Responder Preview
-							</h3>
-							<p class="text-surface-300 m-0 text-sm leading-relaxed">
-								Updates as you type so you can verify what paramedics and fellow riders see.
-							</p>
+							<form class="flex flex-wrap gap-2.5" onsubmit={handleClaimBracelet}>
+								<label class="sr-only" for="claim-bracelet-code">Bracelet code</label>
+								<input
+									id="claim-bracelet-code"
+									type="text"
+									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
+									bind:value={claimCodeInput}
+									maxlength="120"
+									placeholder="Enter bracelet code (e.g. ABC12345)"
+								/>
+								<button
+									type="submit"
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									disabled={claimingCode}
+								>
+									<IconLink2 class="h-4 w-4" />
+									{claimingCode ? 'Claiming…' : 'Claim Bracelet'}
+								</button>
+							</form>
+
+							{#if claimError}
+								<p
+									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
+									role="alert"
+								>
+									{claimError}
+								</p>
+							{/if}
+							{#if claimSuccess}
+								<p
+									class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
+									role="status"
+								>
+									{claimSuccess}
+								</p>
+							{/if}
+
+							{#if linkedCodes.length}
+								<ul
+									class="border-surface-50 divide-surface-800 m-0 list-none divide-y border-t-2 p-0"
+								>
+									{#each linkedCodes as item (item.code)}
+										<li class="flex flex-col gap-3 py-4">
+											<div class="flex flex-wrap items-center justify-between gap-3">
+												<div class="flex min-w-0 items-center gap-3">
+													<span
+														class="bg-primary-500 text-surface-950 px-3 py-1 font-mono text-sm font-black"
+													>
+														{item.code}
+													</span>
+													<span class="text-surface-300 font-mono text-xs break-all">
+														/roadid/{item.code}
+													</span>
+												</div>
+												<div class="flex flex-wrap items-center gap-2">
+													<a
+														href={`/roadid/${encodeURIComponent(item.code)}`}
+														class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-black uppercase transition"
+													>
+														<span>Responder View</span>
+														<IconExternalLink class="h-3.5 w-3.5" />
+													</a>
+													{#if confirmUnlinkCode === item.code}
+														<button
+															type="button"
+															class="bg-tertiary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center px-3.5 py-2 text-xs font-black uppercase transition"
+															onclick={() => handleUnlinkBracelet(item.code)}
+															disabled={unlinkingCode === item.code}
+														>
+															{unlinkingCode === item.code ? 'Unlinking…' : 'Confirm Unlink'}
+														</button>
+														<button
+															type="button"
+															class="border-surface-500 text-surface-200 hover:border-surface-50 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
+															onclick={() => (confirmUnlinkCode = '')}
+														>
+															Cancel
+														</button>
+													{:else}
+														<button
+															type="button"
+															class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
+															aria-label={`Unlink bracelet ${item.code}`}
+															onclick={() => (confirmUnlinkCode = item.code)}
+														>
+															Unlink
+														</button>
+													{/if}
+												</div>
+											</div>
+										</li>
+									{/each}
+								</ul>
+							{:else}
+								<div class="bg-surface-900 border-t-primary-500 border-t-4 p-5">
+									<p class="m-0 text-sm font-bold uppercase">No bracelets linked yet</p>
+									<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
+										You do not need a bracelet to save medical notes or emergency contacts here.
+										Scan an unclaimed wristband or enter its code above anytime to bind it to your
+										Emergency ID.
+									</p>
+								</div>
+							{/if}
 						</div>
 
-						<RoadIdResponderCard
-							preview={true}
-							code={activePreviewCode}
-							profile={liveEmergencyProfile}
-							contacts={previewContacts}
-						/>
-					</div>
-
-					<!-- Printable Vector QR Sticker & Sheet Generator -->
-					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
-						<div class="flex flex-col gap-1">
-							<p
-								class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-							>
-								<IconQrCode class="h-4 w-4" />
-								<span>Local Vector QR Generator</span>
-							</p>
-							<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
-								Backup QR Labels &amp; Print Sheet
-							</h3>
-							<p class="text-surface-300 m-0 text-sm leading-relaxed">
-								Generate crisp vector QR stickers locally in your browser for helmets, bike frames,
-								or wallet cards.
-							</p>
-						</div>
-
-						{#if linkedCodes.length}
-							<div class="grid gap-4 sm:grid-cols-2">
-								<label class="flex min-w-0 flex-col gap-1.5">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
-										Codes to include
-									</span>
-									<select
-										class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-										bind:value={qrScope}
-									>
-										{#if linkedCodes.length > 1}
-											<option value="all">All linked bracelets ({linkedCodes.length})</option>
-										{/if}
-										{#each linkedCodes as item (item.code)}
-											<option value={item.code}>Code: {item.code}</option>
-										{/each}
-									</select>
-								</label>
-
-								<label class="flex min-w-0 flex-col gap-1.5">
-									<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
-										Stickers per code
-									</span>
-									<select
-										class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-										bind:value={qrCopiesPerCode}
-									>
-										<option value={1}>1 label</option>
-										<option value={2}>2 labels</option>
-										<option value={4}>4 labels</option>
-										<option value={6}>6 labels</option>
-									</select>
-								</label>
+						<!-- Live Responder Preview Card -->
+						<div class="flex min-w-0 flex-col gap-5 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
+							<div class="flex flex-col gap-1">
+								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+									Roadside Formatting Check
+								</p>
+								<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
+									Live Responder Preview
+								</h3>
+								<p class="text-surface-300 m-0 text-sm leading-relaxed">
+									Updates as you type so you can verify what paramedics and fellow riders see.
+								</p>
 							</div>
 
-							<div
-								class="bg-surface-900 border-t-secondary-500 flex flex-wrap items-center gap-6 border-t-4 p-5"
-							>
-								{#if singleQrPreviewSvg}
-									<div class="bg-surface-50 shrink-0 p-2">
-										<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-										{@html singleQrPreviewSvg}
-									</div>
-								{/if}
-								<div class="flex min-w-[12rem] flex-1 flex-col gap-3">
-									<div>
-										<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
-											Scannable Target URL
-										</p>
-										<p class="m-0 mt-1 font-mono text-sm font-bold break-all">
-											{singleQrPreviewUrl}
-										</p>
-									</div>
-									<p class="text-surface-300 m-0 text-xs leading-relaxed">
-										Sheet includes {selectedQrCodes.length * qrCopiesPerCode} high-contrast vector
-										{selectedQrCodes.length * qrCopiesPerCode === 1 ? 'label' : 'labels'}.
-									</p>
-									<div class="flex flex-wrap gap-3 pt-1">
-										<button
-											type="button"
-											class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-											onclick={printQrSheet}
+							<RoadIdResponderCard
+								preview={true}
+								code={activePreviewCode}
+								profile={liveEmergencyProfile}
+								contacts={previewContacts}
+							/>
+						</div>
+
+						<!-- Printable Vector QR Sticker & Sheet Generator -->
+						<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-12 lg:py-12">
+							<div class="flex flex-col gap-1">
+								<p
+									class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+								>
+									<IconQrCode class="h-4 w-4" />
+									<span>Local Vector QR Generator</span>
+								</p>
+								<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">
+									Backup QR Labels &amp; Print Sheet
+								</h3>
+								<p class="text-surface-300 m-0 text-sm leading-relaxed">
+									Generate crisp vector QR stickers locally in your browser for helmets, bike
+									frames, or wallet cards.
+								</p>
+							</div>
+
+							{#if linkedCodes.length}
+								<div class="grid gap-4 sm:grid-cols-2">
+									<label class="flex min-w-0 flex-col gap-1.5">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Codes to include
+										</span>
+										<select
+											class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={qrScope}
 										>
-											<IconPrinter class="h-4 w-4" />
-											Print QR Sheet
-										</button>
-										<button
-											type="button"
-											class="border-surface-50 text-surface-50 hover:bg-secondary-500 hover:border-secondary-500 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-											onclick={downloadQrSheetSvg}
+											{#if linkedCodes.length > 1}
+												<option value="all">All linked bracelets ({linkedCodes.length})</option>
+											{/if}
+											{#each linkedCodes as item (item.code)}
+												<option value={item.code}>Code: {item.code}</option>
+											{/each}
+										</select>
+									</label>
+
+									<label class="flex min-w-0 flex-col gap-1.5">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Stickers per code
+										</span>
+										<select
+											class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={qrCopiesPerCode}
 										>
-											<IconDownload class="h-4 w-4" />
-											Download Vector SVG
-										</button>
+											<option value={1}>1 label</option>
+											<option value={2}>2 labels</option>
+											<option value={4}>4 labels</option>
+											<option value={6}>6 labels</option>
+										</select>
+									</label>
+								</div>
+
+								<div
+									class="bg-surface-900 border-t-secondary-500 flex flex-wrap items-center gap-6 border-t-4 p-5"
+								>
+									{#if singleQrPreviewSvg}
+										<div class="bg-surface-50 shrink-0 p-2">
+											<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+											{@html singleQrPreviewSvg}
+										</div>
+									{/if}
+									<div class="flex min-w-[12rem] flex-1 flex-col gap-3">
+										<div>
+											<p
+												class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase"
+											>
+												Scannable Target URL
+											</p>
+											<p class="m-0 mt-1 font-mono text-sm font-bold break-all">
+												{singleQrPreviewUrl}
+											</p>
+										</div>
+										<p class="text-surface-300 m-0 text-xs leading-relaxed">
+											Sheet includes {selectedQrCodes.length * qrCopiesPerCode} high-contrast vector
+											{selectedQrCodes.length * qrCopiesPerCode === 1 ? 'label' : 'labels'}.
+										</p>
+										<div class="flex flex-wrap gap-3 pt-1">
+											<button
+												type="button"
+												class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+												onclick={printQrSheet}
+											>
+												<IconPrinter class="h-4 w-4" />
+												Print QR Sheet
+											</button>
+											<button
+												type="button"
+												class="border-surface-50 text-surface-50 hover:bg-secondary-500 hover:border-secondary-500 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+												onclick={downloadQrSheetSvg}
+											>
+												<IconDownload class="h-4 w-4" />
+												Download Vector SVG
+											</button>
+										</div>
 									</div>
 								</div>
-							</div>
-						{:else}
-							<div class="bg-surface-900 border-t-secondary-500 border-t-4 p-5">
-								<p class="m-0 text-sm font-bold uppercase">
-									Claim a bracelet code to unlock QR label printing
-								</p>
-								<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-									Once at least one bracelet code is linked above, you can download vector SVG
-									stickers or print multi-label backup sheets right here.
-								</p>
-							</div>
-						{/if}
+							{:else}
+								<div class="bg-surface-900 border-t-secondary-500 border-t-4 p-5">
+									<p class="m-0 text-sm font-bold uppercase">
+										Claim a bracelet code to unlock QR label printing
+									</p>
+									<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
+										Once at least one bracelet code is linked above, you can download vector SVG
+										stickers or print multi-label backup sheets right here.
+									</p>
+								</div>
+							{/if}
+						</div>
 					</div>
 				</div>
-			</div>
-		</section>
+			</section>
+		</div>
 	{:else}
 		<div id="safety" class="scroll-mt-24"></div>
 		<section
@@ -2288,21 +2411,43 @@
 		display: none;
 	}
 
-	:global(body.printing-roadid-qr .app-header),
-	:global(body.printing-roadid-qr .app-rail),
-	:global(body.printing-roadid-qr .roadid-screen-workspace) {
-		display: none !important;
-	}
-
-	:global(body.printing-roadid-qr .roadid-qr-print-only) {
-		display: block !important;
-		background: #ffffff;
-		padding: 0;
-	}
-
 	@media print {
 		:global(body.printing-roadid-qr) {
 			background: #ffffff !important;
+		}
+
+		:global(body.printing-roadid-qr::before),
+		:global(body.printing-roadid-qr::after),
+		:global(body.printing-roadid-qr .app-header),
+		:global(body.printing-roadid-qr .app-rail),
+		:global(body.printing-roadid-qr .roadid-screen-workspace),
+		.roadid-qr-print-only ~ .roadid-screen-workspace {
+			display: none !important;
+		}
+
+		:global(#main-content) {
+			overflow: visible !important;
+		}
+
+		.roadid-qr-print-only,
+		.roadid-qr-print-only :global(*) {
+			visibility: visible !important;
+		}
+
+		.roadid-qr-print-only {
+			display: block !important;
+			position: absolute;
+			top: 0;
+			left: 0;
+			width: 100%;
+			background: #ffffff;
+			padding: 0;
+		}
+
+		.roadid-qr-print-only :global(svg) {
+			display: block;
+			max-width: 100%;
+			height: auto;
 		}
 	}
 
@@ -2331,15 +2476,16 @@
 		-webkit-appearance: none;
 		position: relative;
 		flex: 0 0 auto;
-		width: 3rem;
-		height: 1.65rem;
+		width: 3.25rem;
+		min-height: 1.75rem;
+		height: 1.75rem;
 		margin: 0;
 		border: 2px solid var(--color-surface-50);
 		background: var(--color-surface-800);
 		background-image: linear-gradient(var(--color-surface-50), var(--color-surface-50));
 		background-repeat: no-repeat;
 		background-position: 0.2rem center;
-		background-size: 1rem 1rem;
+		background-size: 1.125rem 1.125rem;
 		cursor: pointer;
 		transition:
 			background-color 150ms ease,
@@ -2351,7 +2497,22 @@
 		border-color: var(--color-primary-500);
 		background-color: var(--color-primary-500);
 		background-image: linear-gradient(var(--color-surface-950), var(--color-surface-950));
-		background-position: 1.55rem center;
+		background-position: 1.675rem center;
+	}
+
+	@media (pointer: coarse) {
+		.sms-option input[role='switch'] {
+			min-width: 3.5rem;
+			width: 3.5rem;
+			min-height: 2.75rem;
+			height: 2.75rem;
+			background-position: 0.3rem center;
+			background-size: 1.25rem 1.25rem;
+		}
+
+		.sms-option input[role='switch']:checked {
+			background-position: 1.7rem center;
+		}
 	}
 
 	.sms-option input[role='switch']:focus-visible {
