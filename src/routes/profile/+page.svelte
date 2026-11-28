@@ -18,6 +18,20 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
 	import { formatPhoneNumber } from '#lib/utils/phone';
+	import {
+		NONE_KNOWN_LABEL,
+		addCustomMedicalItems,
+		computeProfileReadiness,
+		inspectContactDraft,
+		partitionPresetAndCustomItems,
+		removeMedicalItem,
+		serializeProfileWorkspaceDraft,
+		shouldEnableEmergencyIdentityOverride,
+		shouldEnableSeparateSmsPhone,
+		toggleMedicalNoneKnown,
+		toggleMedicalPreset,
+		validateUnifiedProfileForm
+	} from '#lib/utils/profileWorkspace';
 	import { renderPrintableQrSheetSvg, renderQrSvg } from '#lib/utils/qr';
 	import {
 		ALLERGY_OPTIONS,
@@ -48,46 +62,74 @@
 	const defaultAccountName =
 		existingProfile?.full_name ?? currentUser?.user_metadata?.full_name ?? '';
 	const defaultAccountPhone = formatPhoneNumber(existingProfile?.phone ?? '');
+	const initialFullName = defaultAccountName || currentUser?.email || '';
+	const initialSmsPhoneFormatted = formatPhoneNumber(pageData.smsPreferences?.phone ?? '');
+	const initialSmsPhoneOverridden = shouldEnableSeparateSmsPhone({
+		primaryPhone: defaultAccountPhone,
+		smsPhone: initialSmsPhoneFormatted
+	});
+	const initialEmergencyOverridden = shouldEnableEmergencyIdentityOverride({
+		primaryName: initialFullName,
+		primaryPhone: defaultAccountPhone,
+		roadIdName: existingRoadId?.full_name ?? '',
+		roadIdPhone: existingRoadId?.phone ?? ''
+	});
 
-	let fullName = $state(defaultAccountName || currentUser?.email || '');
+	let fullName = $state(initialFullName);
 	let phone = $state(defaultAccountPhone);
 	let avatarUrl = $state(existingProfile?.avatar_url ?? '');
 	let bio = $state(existingProfile?.bio ?? '');
 
 	let hasSmsSubscription = $state(pageData.hasSmsSubscription === true);
-	let smsPhone = $state(pageData.smsPreferences?.phone ?? '');
+	let smsStatus = $state(pageData.smsPreferences?.status ?? 'paused');
+	let smsPhoneOverridden = $state(initialSmsPhoneOverridden);
+	let customSmsPhone = $state(initialSmsPhoneOverridden ? initialSmsPhoneFormatted : '');
 	let smsConsent = $state(pageData.smsPreferences?.status === 'active');
 	let smsRideReminders = $state(pageData.smsPreferences?.ride_reminders === true);
 	let smsVolunteerReminders = $state(pageData.smsPreferences?.volunteer_reminders === true);
 	let smsAdminMessages = $state(pageData.smsPreferences?.admin_messages === true);
 	let smsBikeValetMessages = $state(pageData.smsPreferences?.bike_valet_messages === true);
+	let baselineSmsCategories = $state({
+		ride_reminders: pageData.smsPreferences?.ride_reminders === true,
+		volunteer_reminders: pageData.smsPreferences?.volunteer_reminders === true,
+		admin_messages: pageData.smsPreferences?.admin_messages === true,
+		bike_valet_messages: pageData.smsPreferences?.bike_valet_messages === true
+	});
+
 	let location = $state(existingContext?.location ?? '');
 	let interests = $state([...(existingContext?.interests ?? [])]);
 	let recommendationFocus = $state([...(existingContext?.recommendation_focus ?? [])]);
 	let customInterest = $state('');
+
 	let saving = $state(false);
 	let saveError = $state('');
 	let saveSuccess = $state('');
 	let locationConfirmation = $state(existingContext?.home_location?.label ?? '');
+
 	let uploadingAvatar = $state(false);
+	let removingAvatar = $state(false);
 	let avatarError = $state('');
+	let avatarStatus = $state('');
 	/** @type {any} */
 	let fileInputEl = $state(null);
 
 	// ---------------------------
-	// Emergency ID / Safety & Road ID State (decoupled from SMS opt-ins)
+	// Emergency ID / Safety & Road ID State
 	// ---------------------------
-	let emergencyFullName = $state(
-		String(existingRoadId?.full_name || defaultAccountName || '').trim()
+	let emergencyIdentityOverridden = $state(initialEmergencyOverridden);
+	let overrideEmergencyName = $state(
+		initialEmergencyOverridden ? String(existingRoadId?.full_name || initialFullName).trim() : ''
 	);
-	let emergencyPhone = $state(
-		formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
+	let overrideEmergencyPhone = $state(
+		initialEmergencyOverridden
+			? formatPhoneNumber(existingRoadId?.phone || defaultAccountPhone)
+			: ''
 	);
-	let emergencyNameOverridden = $state(Boolean(String(existingRoadId?.full_name ?? '').trim()));
-	let emergencyPhoneOverridden = $state(Boolean(String(existingRoadId?.phone ?? '').trim()));
 	let emergencyBloodType = $state(existingRoadId?.blood_type ?? '');
 	let emergencyAllergies = $state(existingRoadId?.allergies ?? '');
 	let emergencyMedication = $state(existingRoadId?.medication ?? '');
+	let customAllergyInput = $state('');
+	let customMedicationInput = $state('');
 
 	let emergencyContacts = $state(
 		(pageData.emergencyContacts ?? []).map((contact) => ({
@@ -102,6 +144,7 @@
 		contact_phone: '',
 		contact_relationship: ''
 	});
+	let contactError = $state('');
 
 	let linkedCodes = $state(
 		Array.isArray(pageData.linkedCodes) && pageData.linkedCodes.length
@@ -116,32 +159,77 @@
 	let confirmUnlinkCode = $state('');
 	let unlinkingCode = $state('');
 
-	let savingEmergency = $state(false);
-	let emergencySaveError = $state('');
-	let emergencySaveSuccess = $state('');
-	let contactError = $state('');
-	let contactSuccess = $state('');
-	let addingContact = $state(false);
-	let busyContactId = $state(null);
-
 	let qrScope = $state('all');
 	let qrCopiesPerCode = $state(2);
 
-	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
+	function currentWorkspaceSnapshot() {
+		return serializeProfileWorkspaceDraft({
+			fullName,
+			phone,
+			location,
+			bio,
+			interests,
+			recommendationFocus,
+			smsPhoneOverridden,
+			customSmsPhone,
+			smsConsent,
+			smsRideReminders,
+			smsVolunteerReminders,
+			smsAdminMessages,
+			smsBikeValetMessages,
+			emergencyIdentityOverridden,
+			overrideEmergencyName,
+			overrideEmergencyPhone,
+			emergencyBloodType,
+			emergencyAllergies,
+			emergencyMedication,
+			customInterest,
+			customAllergyInput,
+			customMedicationInput,
+			emergencyContacts,
+			newContact
+		});
+	}
 
-	const hasSavedEmergencyContact = $derived.by(() =>
-		emergencyContacts.some(
-			(contact) =>
-				String(contact.contact_name || '').trim() && String(contact.contact_phone || '').trim()
+	let savedSnapshot = $state(currentWorkspaceSnapshot());
+	const liveSnapshot = $derived(currentWorkspaceSnapshot());
+	const hasUnsavedChanges = $derived(Boolean(currentUser?.id && liveSnapshot !== savedSnapshot));
+
+	const effectiveSmsPhone = $derived(
+		smsPhoneOverridden ? customSmsPhone : formatPhoneNumber(phone)
+	);
+	const effectiveEmergencyFullName = $derived(
+		emergencyIdentityOverridden
+			? String(overrideEmergencyName || '').trim()
+			: String(fullName || '').trim()
+	);
+	const effectiveEmergencyPhone = $derived(
+		emergencyIdentityOverridden
+			? formatPhoneNumber(overrideEmergencyPhone)
+			: formatPhoneNumber(phone)
+	);
+
+	const interestPartition = $derived(
+		partitionPresetAndCustomItems(interests, interestSuggestions, { excludeNoneKnown: false })
+	);
+	const allergyPartition = $derived(
+		partitionPresetAndCustomItems(splitCommaItems(emergencyAllergies), ALLERGY_OPTIONS, {
+			excludeNoneKnown: true
+		})
+	);
+	const medicationPartition = $derived(
+		partitionPresetAndCustomItems(
+			splitCommaItems(emergencyMedication, normalizeMedicationItem),
+			MEDICATION_OPTIONS,
+			{ excludeNoneKnown: true }
 		)
 	);
 
+	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
+
 	const previewContacts = $derived.by(() => {
-		const draftHasContent =
-			String(newContact.contact_name || '').trim() ||
-			String(newContact.contact_phone || '').trim() ||
-			String(newContact.contact_relationship || '').trim();
-		return draftHasContent ? [...emergencyContacts, newContact] : emergencyContacts;
+		const draftCheck = inspectContactDraft(newContact);
+		return draftCheck.hasAnyContent ? [...emergencyContacts, newContact] : emergencyContacts;
 	});
 
 	const activePreviewCode = $derived.by(() => {
@@ -160,8 +248,8 @@
 	});
 
 	const liveEmergencyProfile = $derived({
-		full_name: emergencyFullName,
-		phone: emergencyPhone,
+		full_name: effectiveEmergencyFullName,
+		phone: effectiveEmergencyPhone,
 		blood_type: emergencyBloodType,
 		allergies: emergencyAllergies,
 		medication: emergencyMedication
@@ -189,7 +277,7 @@
 			return renderPrintableQrSheetSvg({
 				codes: selectedQrCodes,
 				origin: publicOrigin,
-				riderName: emergencyFullName,
+				riderName: effectiveEmergencyFullName,
 				copiesPerCode: qrCopiesPerCode
 			});
 		} catch {
@@ -197,24 +285,33 @@
 		}
 	});
 
-	const completionScore = $derived.by(() => {
-		let score = 0;
-		if (avatarUrl) score += 1;
-		if (String(fullName || '').trim()) score += 1;
-		if (String(location || '').trim()) score += 1;
-		if (interests.length > 0) score += 1;
-		if (recommendationFocus.length > 0) score += 1;
-		if (hasSavedEmergencyContact) score += 1;
-		return Math.round((score / 6) * 100);
-	});
+	const readiness = $derived(
+		computeProfileReadiness({
+			avatarUrl,
+			fullName,
+			location,
+			interests,
+			recommendationFocus,
+			allergies: emergencyAllergies,
+			medication: emergencyMedication,
+			bloodType: emergencyBloodType,
+			emergencyContacts,
+			linkedCodes
+		})
+	);
 
-	const profileSummary = $derived.by(() => {
-		if (completionScore >= 80)
-			return 'Great signal quality for suggestions, shifts, and rider safety.';
-		if (completionScore >= 40)
-			return 'Good start. Add emergency contact or riding details to complete your profile.';
-		return 'Add a few basics and an emergency contact for rides, shifts, and Road ID.';
-	});
+	const completionScore = $derived(readiness.score);
+	const profileSummary = $derived(readiness.summary);
+
+	function clearSaveConfirmation() {
+		if (saveSuccess) saveSuccess = '';
+	}
+
+	function handleBeforeUnload(event) {
+		if (!currentUser?.id || !hasUnsavedChanges || saving) return;
+		event.preventDefault();
+		event.returnValue = '';
+	}
 
 	function dispatchProfileUpdated(profilePayload = existingProfile, canManageSms = undefined) {
 		if (typeof window === 'undefined') return;
@@ -239,6 +336,7 @@
 	function toggleInterest(value) {
 		const interest = normalizeInterest(value);
 		if (!interest) return;
+		clearSaveConfirmation();
 		if (interests.some((item) => item.toLowerCase() === interest.toLowerCase())) {
 			interests = interests.filter((item) => item.toLowerCase() !== interest.toLowerCase());
 			return;
@@ -248,13 +346,23 @@
 	}
 
 	function addCustomInterest() {
-		const interest = normalizeInterest(customInterest);
-		if (!interest) return;
-		toggleInterest(interest);
+		const raw = normalizeInterest(customInterest);
+		if (!raw) return;
+		clearSaveConfirmation();
+		const matchingPreset = interestSuggestions.find(
+			(suggestion) => suggestion.toLowerCase() === raw.toLowerCase()
+		);
+		const target = matchingPreset ?? raw;
+		if (!interests.some((item) => item.toLowerCase() === target.toLowerCase())) {
+			if (interests.length < 12) {
+				interests = [...interests, target];
+			}
+		}
 		customInterest = '';
 	}
 
 	function removeInterest(value) {
+		clearSaveConfirmation();
 		interests = interests.filter(
 			(item) => item.toLowerCase() !== String(value || '').toLowerCase()
 		);
@@ -263,6 +371,7 @@
 	function toggleRecommendationFocus(value) {
 		const normalized = String(value || '').toLowerCase();
 		if (!['groups', 'rides', 'volunteer'].includes(normalized)) return;
+		clearSaveConfirmation();
 		if (recommendationFocus.includes(normalized)) {
 			recommendationFocus = recommendationFocus.filter((item) => item !== normalized);
 			return;
@@ -288,83 +397,134 @@
 
 	const avatarFallback = $derived.by(() => toInitials(fullName || currentUser?.email || 'Rider'));
 
-	// Allergy & Medication chip helpers
-	function isAllergySelected(option) {
-		return splitCommaItems(emergencyAllergies).some(
-			(item) => item.toLowerCase() === option.toLowerCase()
-		);
-	}
-
-	function toggleAllergyChip(option) {
-		const current = splitCommaItems(emergencyAllergies);
-		if (current.some((item) => item.toLowerCase() === option.toLowerCase())) {
-			emergencyAllergies = current
-				.filter((item) => item.toLowerCase() !== option.toLowerCase())
-				.join(', ');
-		} else {
-			emergencyAllergies = [...current, option].join(', ');
+	// SMS & Emergency ID override switch handlers
+	function handleToggleSmsSeparatePhone(event) {
+		const checked = Boolean(event?.currentTarget?.checked);
+		clearSaveConfirmation();
+		if (checked && !String(customSmsPhone || '').trim()) {
+			customSmsPhone = formatPhoneNumber(phone);
 		}
+		smsPhoneOverridden = checked;
 	}
 
-	function isMedicationSelected(option) {
-		return splitCommaItems(emergencyMedication, normalizeMedicationItem).some(
-			(item) => item.toLowerCase() === option.toLowerCase()
-		);
-	}
-
-	function toggleMedicationChip(option) {
-		const current = splitCommaItems(emergencyMedication, normalizeMedicationItem);
-		if (current.some((item) => item.toLowerCase() === option.toLowerCase())) {
-			emergencyMedication = current
-				.filter((item) => item.toLowerCase() !== option.toLowerCase())
-				.join(', ');
-		} else {
-			emergencyMedication = [...current, option].join(', ');
-		}
-	}
-
-	function syncDefaultsFromRiderProfile() {
-		if (String(fullName || '').trim()) {
-			emergencyFullName = String(fullName).trim();
-			emergencyNameOverridden = true;
-		}
-		const sourcePhone = String(phone || smsPhone || '').trim();
-		if (sourcePhone) {
-			emergencyPhone = formatPhoneNumber(sourcePhone);
-			emergencyPhoneOverridden = true;
-		}
-	}
-
-	async function syncPrimaryContactToRiderProfile(contactsList = emergencyContacts) {
-		const primary = contactsList[0] ?? null;
-		try {
-			const res = await fetch('/api/profile', {
-				method: 'PATCH',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					emergency_contact_name: primary?.contact_name ?? '',
-					emergency_contact_phone: primary?.contact_phone ?? ''
-				})
-			});
-			if (res.ok) {
-				const payload = await res.json().catch(() => ({}));
-				if (payload?.profile) {
-					dispatchProfileUpdated(payload.profile);
-				}
+	function handleToggleEmergencyIdentityOverride(event) {
+		const checked = Boolean(event?.currentTarget?.checked);
+		clearSaveConfirmation();
+		if (checked) {
+			if (!String(overrideEmergencyName || '').trim()) {
+				overrideEmergencyName = String(fullName || '').trim();
 			}
-		} catch {
-			// Best-effort sync of primary emergency contact to public.profiles
+			if (!String(overrideEmergencyPhone || '').trim()) {
+				overrideEmergencyPhone = formatPhoneNumber(phone);
+			}
 		}
+		emergencyIdentityOverridden = checked;
 	}
 
+	// Allergy & Medication unified chip helpers
+	function handleToggleAllergyPreset(option) {
+		clearSaveConfirmation();
+		emergencyAllergies = toggleMedicalPreset(emergencyAllergies, option);
+	}
+
+	function handleToggleAllergyNoneKnown() {
+		clearSaveConfirmation();
+		emergencyAllergies = toggleMedicalNoneKnown(emergencyAllergies);
+	}
+
+	function handleAddCustomAllergy() {
+		const raw = String(customAllergyInput || '').trim();
+		if (!raw) return;
+		clearSaveConfirmation();
+		emergencyAllergies = addCustomMedicalItems(emergencyAllergies, raw, {
+			presetOptions: ALLERGY_OPTIONS
+		});
+		customAllergyInput = '';
+	}
+
+	function handleRemoveCustomAllergy(item) {
+		clearSaveConfirmation();
+		emergencyAllergies = removeMedicalItem(emergencyAllergies, item);
+	}
+
+	function handleToggleMedicationPreset(option) {
+		clearSaveConfirmation();
+		emergencyMedication = toggleMedicalPreset(emergencyMedication, option, {
+			normalizer: normalizeMedicationItem
+		});
+	}
+
+	function handleToggleMedicationNoneKnown() {
+		clearSaveConfirmation();
+		emergencyMedication = toggleMedicalNoneKnown(emergencyMedication, {
+			normalizer: normalizeMedicationItem
+		});
+	}
+
+	function handleAddCustomMedication() {
+		const raw = String(customMedicationInput || '').trim();
+		if (!raw) return;
+		clearSaveConfirmation();
+		emergencyMedication = addCustomMedicalItems(emergencyMedication, raw, {
+			normalizer: normalizeMedicationItem,
+			presetOptions: MEDICATION_OPTIONS
+		});
+		customMedicationInput = '';
+	}
+
+	function handleRemoveCustomMedication(item) {
+		clearSaveConfirmation();
+		emergencyMedication = removeMedicalItem(emergencyMedication, item, {
+			normalizer: normalizeMedicationItem
+		});
+	}
+
+	// Emergency contact list staging helpers (persisted via sticky primary Save)
+	function handleStageNewContact() {
+		contactError = '';
+		saveError = '';
+		clearSaveConfirmation();
+
+		const draftCheck = inspectContactDraft(newContact);
+		if (!draftCheck.hasAnyContent) {
+			contactError = 'Enter a contact name and phone number to add an emergency contact.';
+			return;
+		}
+		if (!draftCheck.isComplete) {
+			contactError = draftCheck.error;
+			return;
+		}
+		if (emergencyContacts.length >= 10) {
+			contactError = 'You can save up to 10 emergency contacts.';
+			return;
+		}
+
+		emergencyContacts = [
+			...emergencyContacts,
+			{
+				id: null,
+				contact_name: newContact.contact_name.trim(),
+				contact_phone: formatPhoneNumber(newContact.contact_phone.trim()),
+				contact_relationship: newContact.contact_relationship.trim()
+			}
+		];
+		newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
+	}
+
+	function handleRemoveStagedContact(index) {
+		contactError = '';
+		clearSaveConfirmation();
+		emergencyContacts = emergencyContacts.filter((_, idx) => idx !== index);
+	}
+
+	// Immediate photo upload & removal
 	async function handleAvatarInput(event) {
 		const file = event?.currentTarget?.files?.[0];
 		if (!file) return;
 
 		uploadingAvatar = true;
 		avatarError = '';
-		saveError = '';
-		saveSuccess = '';
+		avatarStatus = '';
 
 		try {
 			const formData = new FormData();
@@ -378,6 +538,14 @@
 				throw new Error(payload?.error || 'Unable to upload profile picture.');
 			}
 			avatarUrl = String(payload?.url || '').trim();
+			avatarStatus = 'Profile photo saved.';
+			dispatchProfileUpdated(
+				payload?.profile ?? {
+					...(existingProfile ?? {}),
+					user_id: currentUser?.id ?? null,
+					avatar_url: avatarUrl
+				}
+			);
 		} catch (error) {
 			avatarError = error?.message || 'Unable to upload profile picture.';
 		} finally {
@@ -386,12 +554,83 @@
 		}
 	}
 
+	async function handleRemoveAvatar() {
+		if (!avatarUrl || removingAvatar || uploadingAvatar) return;
+
+		removingAvatar = true;
+		avatarError = '';
+		avatarStatus = '';
+
+		try {
+			const response = await fetch('/api/profile/avatar', {
+				method: 'DELETE'
+			});
+			const payload = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				throw new Error(payload?.error || 'Unable to remove profile picture.');
+			}
+			avatarUrl = '';
+			avatarStatus = 'Profile photo removed.';
+			dispatchProfileUpdated(
+				payload?.profile ?? {
+					...(existingProfile ?? {}),
+					user_id: currentUser?.id ?? null,
+					avatar_url: null
+				}
+			);
+		} catch (error) {
+			avatarError = error?.message || 'Unable to remove profile picture.';
+		} finally {
+			removingAvatar = false;
+		}
+	}
+
 	async function saveProfile() {
 		if (!currentUser?.id || saving) return;
 
-		saving = true;
+		if (String(customInterest || '').trim()) {
+			addCustomInterest();
+		}
+		if (String(customAllergyInput || '').trim()) {
+			handleAddCustomAllergy();
+		}
+		if (String(customMedicationInput || '').trim()) {
+			handleAddCustomMedication();
+		}
+
 		saveError = '';
 		saveSuccess = '';
+		contactError = '';
+
+		const validation = validateUnifiedProfileForm({
+			phone,
+			smsPhoneOverridden,
+			customSmsPhone,
+			hasSmsSubscription,
+			smsConsent,
+			smsCategories: {
+				ride_reminders: smsRideReminders,
+				volunteer_reminders: smsVolunteerReminders,
+				admin_messages: smsAdminMessages,
+				bike_valet_messages: smsBikeValetMessages
+			},
+			baselineSmsCategories,
+			emergencyIdentityOverridden,
+			overrideEmergencyName,
+			overrideEmergencyPhone,
+			emergencyContacts,
+			newContact
+		});
+
+		if (!validation.ok) {
+			saveError = validation.error;
+			if (validation.contactError) {
+				contactError = validation.contactError;
+			}
+			return;
+		}
+
+		saving = true;
 
 		try {
 			const contactsPayload = emergencyContacts.map((contact) => ({
@@ -400,16 +639,13 @@
 				contact_relationship: contact.contact_relationship,
 				contact_phone: contact.contact_phone
 			}));
-			const hasDraftContact =
-				Boolean(newContact.contact_name.trim()) ||
-				Boolean(newContact.contact_phone.trim()) ||
-				Boolean(newContact.contact_relationship.trim());
-			if (hasDraftContact) {
+			const draftCheck = inspectContactDraft(newContact);
+			if (draftCheck.isComplete) {
 				contactsPayload.push({
 					id: null,
-					contact_name: newContact.contact_name,
-					contact_relationship: newContact.contact_relationship,
-					contact_phone: newContact.contact_phone
+					contact_name: newContact.contact_name.trim(),
+					contact_relationship: newContact.contact_relationship.trim(),
+					contact_phone: newContact.contact_phone.trim()
 				});
 			}
 
@@ -425,12 +661,22 @@
 					interests,
 					recommendation_focus: recommendationFocus,
 					safety: {
-						full_name: emergencyNameOverridden ? emergencyFullName : fullName,
-						phone: emergencyPhoneOverridden ? emergencyPhone : phone,
+						full_name: emergencyIdentityOverridden ? overrideEmergencyName : fullName,
+						phone: emergencyIdentityOverridden ? overrideEmergencyPhone : phone,
 						blood_type: emergencyBloodType,
 						allergies: splitCommaItems(emergencyAllergies).join(', '),
 						medication: splitCommaItems(emergencyMedication, normalizeMedicationItem).join(', '),
 						emergency_contacts: contactsPayload
+					},
+					sms: {
+						use_separate_phone: smsPhoneOverridden,
+						phone: smsPhoneOverridden ? customSmsPhone : phone,
+						sms_consent: smsConsent,
+						ride_reminders: smsRideReminders,
+						volunteer_reminders: smsVolunteerReminders,
+						admin_messages: smsAdminMessages,
+						bike_valet_messages: smsBikeValetMessages,
+						source: 'profile'
 					}
 				})
 			});
@@ -444,14 +690,27 @@
 			phone = formatPhoneNumber(savedProfile?.phone ?? '');
 			avatarUrl = savedProfile?.avatar_url ?? avatarUrl;
 			bio = savedProfile?.bio ?? bio;
+
 			if (payload?.roadIdProfile) {
-				emergencyFullName = payload.roadIdProfile.full_name || fullName;
-				emergencyPhone = formatPhoneNumber(
-					payload.roadIdProfile.phone || savedProfile?.phone || ''
-				);
-			} else if (!emergencyNameOverridden && savedProfile?.full_name) {
-				emergencyFullName = savedProfile.full_name;
+				const nextEmergencyOverridden = shouldEnableEmergencyIdentityOverride({
+					primaryName: fullName,
+					primaryPhone: phone,
+					roadIdName: payload.roadIdProfile.full_name ?? '',
+					roadIdPhone: payload.roadIdProfile.phone ?? ''
+				});
+				emergencyIdentityOverridden = nextEmergencyOverridden;
+				overrideEmergencyName = nextEmergencyOverridden
+					? String(payload.roadIdProfile.full_name || fullName).trim()
+					: '';
+				overrideEmergencyPhone = nextEmergencyOverridden
+					? formatPhoneNumber(payload.roadIdProfile.phone || phone)
+					: '';
+			} else {
+				emergencyIdentityOverridden = false;
+				overrideEmergencyName = '';
+				overrideEmergencyPhone = '';
 			}
+
 			if (payload?.safetyProfile) {
 				emergencyBloodType = payload.safetyProfile.blood_type ?? '';
 				emergencyAllergies = payload.safetyProfile.allergies ?? '';
@@ -465,12 +724,11 @@
 					contact_relationship: contact.contact_relationship ?? ''
 				}));
 			}
-			if (hasDraftContact) {
-				newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-			}
+			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
 			if (Array.isArray(payload?.linkedCodes)) {
 				linkedCodes = payload.linkedCodes;
 			}
+
 			location = payload?.context?.location ?? location;
 			locationConfirmation = payload?.context?.home_location?.label ?? location;
 			interests = Array.isArray(payload?.context?.interests)
@@ -480,321 +738,40 @@
 				? payload.context.recommendation_focus
 				: recommendationFocus;
 
-			const shouldSaveSms =
-				hasSmsSubscription ||
-				smsConsent ||
-				smsRideReminders ||
-				smsVolunteerReminders ||
-				smsAdminMessages ||
-				smsBikeValetMessages ||
-				Boolean(String(smsPhone || '').trim());
-
-			if (shouldSaveSms) {
-				const smsResponse = await fetch('/api/sms/preferences', {
-					method: 'PUT',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						phone: smsPhone,
-						preserve_profile_phone: true,
-						sms_consent: smsConsent,
-						ride_reminders: smsRideReminders,
-						volunteer_reminders: smsVolunteerReminders,
-						admin_messages: smsAdminMessages,
-						bike_valet_messages: smsBikeValetMessages
-					})
+			if (payload?.smsPreferences) {
+				const savedSms = payload.smsPreferences;
+				const formattedSavedSmsPhone = formatPhoneNumber(savedSms.phone ?? '');
+				const nextSmsOverridden = shouldEnableSeparateSmsPhone({
+					primaryPhone: phone,
+					smsPhone: formattedSavedSmsPhone
 				});
-				const smsPayload = await smsResponse.json().catch(() => ({}));
-				if (!smsResponse.ok) {
-					throw new Error(smsPayload?.error || 'Unable to save SMS preferences.');
-				}
-				const savedSms = smsPayload?.preferences ?? null;
-				if (savedSms) {
-					smsPhone = savedSms.phone ?? smsPhone;
-					smsConsent = savedSms.status === 'active';
-					smsRideReminders = savedSms.ride_reminders === true;
-					smsVolunteerReminders = savedSms.volunteer_reminders === true;
-					smsAdminMessages = savedSms.admin_messages === true;
-					smsBikeValetMessages = savedSms.bike_valet_messages === true;
-					hasSmsSubscription = Boolean(savedSms.phone);
-				}
+				smsPhoneOverridden = nextSmsOverridden;
+				customSmsPhone = nextSmsOverridden ? formattedSavedSmsPhone : '';
+				smsStatus = savedSms.status ?? 'paused';
+				smsConsent = savedSms.status === 'active';
+				smsRideReminders = savedSms.ride_reminders === true;
+				smsVolunteerReminders = savedSms.volunteer_reminders === true;
+				smsAdminMessages = savedSms.admin_messages === true;
+				smsBikeValetMessages = savedSms.bike_valet_messages === true;
+				baselineSmsCategories = {
+					ride_reminders: smsRideReminders,
+					volunteer_reminders: smsVolunteerReminders,
+					admin_messages: smsAdminMessages,
+					bike_valet_messages: smsBikeValetMessages
+				};
+				hasSmsSubscription =
+					typeof payload.hasSmsSubscription === 'boolean'
+						? payload.hasSmsSubscription
+						: Boolean(savedSms.phone);
 			}
 
-			saveSuccess = 'Profile, Emergency ID, and preferences saved.';
+			savedSnapshot = currentWorkspaceSnapshot();
+			saveSuccess = 'Profile, SMS preferences, and Emergency ID saved.';
 			dispatchProfileUpdated(savedProfile, payload?.canManageSms);
 		} catch (error) {
 			saveError = error?.message || 'Unable to save profile.';
 		} finally {
 			saving = false;
-		}
-	}
-
-	async function saveEmergencyProfile(event) {
-		event?.preventDefault?.();
-		if (!currentUser?.id || savingEmergency) return;
-
-		savingEmergency = true;
-		emergencySaveError = '';
-		emergencySaveSuccess = '';
-		contactError = '';
-
-		try {
-			const normalizedMedication = splitCommaItems(
-				emergencyMedication,
-				normalizeMedicationItem
-			).join(', ');
-			const normalizedAllergies = splitCommaItems(emergencyAllergies).join(', ');
-
-			const res = await fetch('/api/v1/road-id-profile', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					full_name: emergencyFullName.trim(),
-					phone: emergencyPhone.trim(),
-					blood_type: emergencyBloodType.trim(),
-					allergies: normalizedAllergies,
-					medication: normalizedMedication
-				})
-			});
-			const payload = await res.json().catch(() => ({}));
-			if (!res.ok) {
-				throw new Error(payload?.error || 'Unable to save Emergency ID.');
-			}
-
-			const saved = payload?.profile ?? null;
-			if (saved) {
-				emergencyFullName = saved.full_name ?? emergencyFullName;
-				emergencyPhone = formatPhoneNumber(saved.phone ?? emergencyPhone);
-				emergencyBloodType = saved.blood_type ?? emergencyBloodType;
-				emergencyAllergies = saved.allergies ?? normalizedAllergies;
-				emergencyMedication = saved.medication ?? normalizedMedication;
-				emergencyNameOverridden = Boolean(String(emergencyFullName || '').trim());
-				emergencyPhoneOverridden = Boolean(String(emergencyPhone || '').trim());
-			}
-
-			// Persist any inline edits to emergency contacts (supporting seeded contacts without id too).
-			const updatedContacts = [];
-			for (const contact of emergencyContacts) {
-				const cName = String(contact.contact_name ?? '').trim();
-				const cPhone = String(contact.contact_phone ?? '').trim();
-				const cRel = String(contact.contact_relationship ?? '').trim();
-				if (!cName && !cPhone && !cRel) continue;
-				if (!cName || !cPhone) {
-					throw new Error('Each emergency contact requires both a name and phone number.');
-				}
-				if (contact?.id) {
-					const cRes = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
-						method: 'PUT',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							contact_name: cName,
-							contact_phone: cPhone,
-							contact_relationship: cRel
-						})
-					});
-					const cData = await cRes.json().catch(() => ({}));
-					if (!cRes.ok) {
-						throw new Error(cData?.error || 'Unable to update emergency contact.');
-					}
-					updatedContacts.push({
-						id: contact.id,
-						contact_name: cName,
-						contact_phone: formatPhoneNumber(cData?.contact_phone ?? cPhone),
-						contact_relationship: cRel
-					});
-				} else {
-					const createRes = await fetch('/api/v1/emergency-contacts', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							profile_id: currentUser.id,
-							contact_name: cName,
-							contact_phone: cPhone,
-							contact_relationship: cRel
-						})
-					});
-					const createData = await createRes.json().catch(() => ({}));
-					if (!createRes.ok) {
-						throw new Error(createData?.error || 'Unable to create emergency contact.');
-					}
-					if (createData?.contact) {
-						updatedContacts.push({
-							id: createData.contact.id,
-							contact_name: createData.contact.contact_name ?? cName,
-							contact_phone: formatPhoneNumber(createData.contact.contact_phone ?? cPhone),
-							contact_relationship: createData.contact.contact_relationship ?? cRel
-						});
-					}
-				}
-			}
-
-			// If the rider also filled in the new contact fields, save that contact too.
-			if (newContact.contact_name.trim() && newContact.contact_phone.trim()) {
-				const addRes = await fetch('/api/v1/emergency-contacts', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						profile_id: currentUser.id,
-						contact_name: newContact.contact_name.trim(),
-						contact_phone: newContact.contact_phone.trim(),
-						contact_relationship: newContact.contact_relationship.trim()
-					})
-				});
-				const addPayload = await addRes.json().catch(() => ({}));
-				if (!addRes.ok) {
-					throw new Error(addPayload?.error || 'Unable to create emergency contact.');
-				}
-				if (addPayload?.contact) {
-					updatedContacts.push({
-						id: addPayload.contact.id,
-						contact_name: addPayload.contact.contact_name ?? '',
-						contact_phone: formatPhoneNumber(addPayload.contact.contact_phone ?? ''),
-						contact_relationship: addPayload.contact.contact_relationship ?? ''
-					});
-					newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-				}
-			}
-
-			emergencyContacts = updatedContacts;
-			await syncPrimaryContactToRiderProfile(updatedContacts);
-			emergencySaveSuccess = 'Emergency ID saved.';
-		} catch (err) {
-			emergencySaveError = err?.message || 'Unable to save Emergency ID.';
-		} finally {
-			savingEmergency = false;
-		}
-	}
-
-	async function handleAddContact(event) {
-		event?.preventDefault?.();
-		if (!currentUser?.id || addingContact) return;
-
-		const name = newContact.contact_name.trim();
-		const contactPhone = newContact.contact_phone.trim();
-		const relationship = newContact.contact_relationship.trim();
-		if (!name || !contactPhone) {
-			contactError = 'Enter both a contact name and phone number.';
-			return;
-		}
-
-		addingContact = true;
-		contactError = '';
-		contactSuccess = '';
-		try {
-			const res = await fetch('/api/v1/emergency-contacts', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					profile_id: currentUser.id,
-					contact_name: name,
-					contact_phone: contactPhone,
-					contact_relationship: relationship
-				})
-			});
-			const payload = await res.json().catch(() => ({}));
-			if (!res.ok) {
-				throw new Error(payload?.error || 'Unable to add emergency contact.');
-			}
-			if (payload?.contact) {
-				const added = {
-					id: payload.contact.id,
-					contact_name: payload.contact.contact_name ?? name,
-					contact_phone: formatPhoneNumber(payload.contact.contact_phone ?? contactPhone),
-					contact_relationship: payload.contact.contact_relationship ?? relationship
-				};
-				emergencyContacts = [...emergencyContacts, added];
-				await syncPrimaryContactToRiderProfile(emergencyContacts);
-			}
-			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-			contactSuccess = 'Emergency contact added.';
-		} catch (err) {
-			contactError = err?.message || 'Unable to add emergency contact.';
-		} finally {
-			addingContact = false;
-		}
-	}
-
-	async function handleSaveExistingContact(contact, index) {
-		const busyKey = contact?.id ?? `idx-${index}`;
-		if (busyContactId === busyKey) return;
-		const name = String(contact.contact_name ?? '').trim();
-		const contactPhone = String(contact.contact_phone ?? '').trim();
-		const relationship = String(contact.contact_relationship ?? '').trim();
-		if (!name || !contactPhone) {
-			contactError = 'Contact name and phone number are required.';
-			return;
-		}
-
-		busyContactId = busyKey;
-		contactError = '';
-		contactSuccess = '';
-		try {
-			if (contact?.id) {
-				const res = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
-					method: 'PUT',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						contact_name: name,
-						contact_phone: contactPhone,
-						contact_relationship: relationship
-					})
-				});
-				const payload = await res.json().catch(() => ({}));
-				if (!res.ok) {
-					throw new Error(payload?.error || 'Unable to update emergency contact.');
-				}
-				contact.contact_phone = formatPhoneNumber(payload?.contact_phone ?? contactPhone);
-			} else {
-				const res = await fetch('/api/v1/emergency-contacts', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						profile_id: currentUser.id,
-						contact_name: name,
-						contact_phone: contactPhone,
-						contact_relationship: relationship
-					})
-				});
-				const payload = await res.json().catch(() => ({}));
-				if (!res.ok) {
-					throw new Error(payload?.error || 'Unable to save emergency contact.');
-				}
-				if (payload?.contact) {
-					contact.id = payload.contact.id;
-					contact.contact_phone = formatPhoneNumber(payload.contact.contact_phone ?? contactPhone);
-				}
-			}
-			await syncPrimaryContactToRiderProfile(emergencyContacts);
-			contactSuccess = `Saved ${name}.`;
-		} catch (err) {
-			contactError = err?.message || 'Unable to update emergency contact.';
-		} finally {
-			busyContactId = null;
-		}
-	}
-
-	async function handleDeleteContact(contact, index) {
-		const busyKey = contact?.id ?? `idx-${index}`;
-		if (busyContactId === busyKey) return;
-		busyContactId = busyKey;
-		contactError = '';
-		contactSuccess = '';
-		try {
-			if (contact?.id) {
-				const res = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
-					method: 'DELETE'
-				});
-				const payload = await res.json().catch(() => ({}));
-				if (!res.ok) {
-					throw new Error(payload?.error || 'Unable to remove emergency contact.');
-				}
-			}
-			emergencyContacts = emergencyContacts.filter((_, idx) => idx !== index);
-			await syncPrimaryContactToRiderProfile(emergencyContacts);
-			contactSuccess = 'Emergency contact removed.';
-		} catch (err) {
-			contactError = err?.message || 'Unable to remove emergency contact.';
-		} finally {
-			busyContactId = null;
 		}
 	}
 
@@ -822,16 +799,20 @@
 				throw new Error(payload?.error || 'Unable to claim bracelet code.');
 			}
 
+			const wasCleanBeforeClaim = !hasUnsavedChanges;
 			if (Array.isArray(payload?.codes)) {
 				linkedCodes = payload.codes;
 			}
 			if (payload?.profile) {
-				if (!emergencyFullName.trim() && payload.profile.full_name) {
-					emergencyFullName = payload.profile.full_name;
+				if (!String(fullName || '').trim() && payload.profile.full_name) {
+					fullName = payload.profile.full_name;
 				}
-				if (!emergencyPhone.trim() && payload.profile.phone) {
-					emergencyPhone = formatPhoneNumber(payload.profile.phone);
+				if (!String(phone || '').trim() && payload.profile.phone) {
+					phone = formatPhoneNumber(payload.profile.phone);
 				}
+			}
+			if (wasCleanBeforeClaim) {
+				savedSnapshot = currentWorkspaceSnapshot();
 			}
 			if (payload?.code) {
 				qrScope = linkedCodes.length > 1 ? 'all' : payload.code;
@@ -906,6 +887,8 @@
 	}
 </script>
 
+<svelte:window onbeforeunload={handleBeforeUnload} />
+
 <svelte:head>
 	<title>Profile &amp; Emergency ID · 3 Feet Please</title>
 	<meta
@@ -927,7 +910,7 @@
 >
 	<!-- HERO -->
 	<section
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]"
+		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]"
 		aria-labelledby="profile-heading"
 	>
 		<div
@@ -974,17 +957,21 @@
 				<div class="flex flex-col gap-4">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span
-							class="bg-primary-500 text-surface-950 px-2.5 py-1 text-xs font-black tracking-[0.2em] uppercase"
+							class={`px-2.5 py-1 text-xs font-black tracking-[0.2em] uppercase ${
+								completionScore === 100
+									? 'bg-success-500 text-surface-950'
+									: 'bg-primary-500 text-surface-950'
+							}`}
 						>
-							{completionScore}% Complete
+							{completionScore === 100 ? '100% Complete' : `${completionScore}% Ready`}
 						</span>
 						<span
 							class="border-surface-500 text-surface-200 border px-2.5 py-1 text-xs font-bold tracking-[0.16em] uppercase"
 						>
-							{linkedCodes.length}
-							{linkedCodes.length === 1 ? 'Bracelet' : 'Bracelets'}
+							{readiness.completedChecks}/{readiness.totalChecks} Signals Ready
 						</span>
 					</div>
+
 					<div class="flex items-center gap-4">
 						<div
 							class="bg-surface-950 text-primary-500 border-primary-500 flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden border-2 text-base font-black"
@@ -1003,41 +990,32 @@
 						</div>
 					</div>
 				</div>
-				<div class="flex flex-col gap-2.5">
-					<div class="flex flex-wrap gap-3">
-						<button
-							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 flex-1 items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition"
-							onclick={saveProfile}
-							disabled={saving}
-						>
-							<IconSave class="h-4 w-4" />
-							{saving ? 'Saving…' : 'Save profile'}
-						</button>
-						<a
-							href="#road-id"
-							class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center gap-2 border-2 px-4 py-2.5 text-sm font-black tracking-wide uppercase transition"
-						>
-							<IconContact class="h-4 w-4" />
-							Emergency ID
-						</a>
+
+				<div class="border-surface-800 overflow-hidden border-t-2">
+					<div class="-ml-0.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2">
+						{#each readiness.pillars as pillar (pillar.key)}
+							<div
+								class="border-surface-800 flex items-center justify-between gap-2 border-b-2 border-l-2 px-3 py-2.5"
+							>
+								<span class="flex items-center gap-2 text-xs font-black tracking-wider uppercase">
+									<span
+										class={`h-2.5 w-2.5 shrink-0 ${
+											pillar.ready ? 'bg-success-500' : 'bg-warning-500'
+										}`}
+										aria-hidden="true"
+									></span>
+									<span>{pillar.label}</span>
+								</span>
+								<span
+									class={`text-[0.7rem] font-bold tracking-wider uppercase ${
+										pillar.ready ? 'text-primary-500' : 'text-surface-300'
+									}`}
+								>
+									{pillar.status}
+								</span>
+							</div>
+						{/each}
 					</div>
-					{#if saveError}
-						<p
-							class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-xs font-bold"
-							role="alert"
-						>
-							{saveError}
-						</p>
-					{/if}
-					{#if saveSuccess}
-						<p
-							class="bg-primary-500 text-surface-950 m-0 px-3 py-2 text-xs font-black uppercase"
-							role="status"
-						>
-							{saveSuccess}
-						</p>
-					{/if}
 				</div>
 			{:else}
 				<div class="flex flex-col gap-3">
@@ -1056,7 +1034,7 @@
 				</div>
 				<button
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-2 self-start px-5 py-2.5 text-sm font-black tracking-wide uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-2 self-start px-7 py-4 text-sm font-black tracking-wide uppercase transition"
 					onclick={(event) => {
 						event.stopPropagation();
 						const returnTo =
@@ -1109,50 +1087,61 @@
 					</div>
 				</div>
 
-				<div class="border-surface-800 flex flex-wrap items-center gap-5 border-t pt-6">
-					<div
-						class="bg-secondary-500 text-surface-50 border-primary-500 flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden border-[3px] text-xl font-black"
-					>
-						{#if avatarUrl}
-							<img src={avatarUrl} alt="Profile" class="h-full w-full object-cover" />
-						{:else}
-							<span>{avatarFallback}</span>
-						{/if}
-					</div>
-					<div class="flex flex-wrap gap-3">
-						<input
-							bind:this={fileInputEl}
-							type="file"
-							accept="image/jpeg,image/png,image/webp,image/gif"
-							class="hidden"
-							onchange={handleAvatarInput}
-						/>
-						<button
-							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
-							onclick={() => fileInputEl?.click()}
-							disabled={uploadingAvatar}
+				<div class="border-surface-800 flex flex-col gap-3 border-t pt-6">
+					<div class="flex flex-wrap items-center gap-5">
+						<div
+							class="bg-secondary-500 text-surface-50 border-primary-500 flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden border-[3px] text-xl font-black"
 						>
-							<IconCamera class="h-4 w-4" />
-							{uploadingAvatar ? 'Uploading…' : 'Upload photo'}
-						</button>
-						{#if avatarUrl}
+							{#if avatarUrl}
+								<img src={avatarUrl} alt="Profile" class="h-full w-full object-cover" />
+							{:else}
+								<span>{avatarFallback}</span>
+							{/if}
+						</div>
+						<div class="flex flex-wrap gap-3">
+							<input
+								bind:this={fileInputEl}
+								type="file"
+								accept="image/jpeg,image/png,image/webp,image/gif"
+								class="hidden"
+								onchange={handleAvatarInput}
+							/>
 							<button
 								type="button"
-								class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
-								onclick={() => {
-									avatarUrl = '';
-									avatarError = '';
-								}}
+								class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
+								onclick={() => fileInputEl?.click()}
+								disabled={uploadingAvatar || removingAvatar}
 							>
-								Remove photo
+								<IconCamera class="h-4 w-4" />
+								{uploadingAvatar ? 'Uploading…' : avatarUrl ? 'Replace photo' : 'Upload photo'}
 							</button>
-						{/if}
+							{#if avatarUrl}
+								<button
+									type="button"
+									class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
+									onclick={handleRemoveAvatar}
+									disabled={uploadingAvatar || removingAvatar}
+								>
+									{removingAvatar ? 'Removing…' : 'Remove photo'}
+								</button>
+							{/if}
+						</div>
 					</div>
+					<p class="text-surface-300 m-0 text-xs leading-relaxed">
+						Photo uploads and removals save immediately across 3 Feet Please.
+					</p>
 				</div>
 				{#if avatarError}
-					<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-sm font-bold" role="alert">
+					<p class="bg-error-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold" role="alert">
 						{avatarError}
+					</p>
+				{/if}
+				{#if avatarStatus}
+					<p
+						class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
+						role="status"
+					>
+						{avatarStatus}
 					</p>
 				{/if}
 
@@ -1166,14 +1155,14 @@
 							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 							autocomplete="name"
 							bind:value={fullName}
-							oninput={() => {
-								if (!emergencyNameOverridden) {
-									emergencyFullName = fullName;
-								}
-							}}
+							oninput={clearSaveConfirmation}
 							maxlength="120"
 							placeholder="How should we show your name?"
 						/>
+						<span class="text-surface-300 text-xs leading-relaxed">
+							Shared with your community profile and Emergency ID responder card unless overridden
+							below.
+						</span>
 					</label>
 
 					<label class="flex flex-col gap-2">
@@ -1181,7 +1170,7 @@
 							class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-[0.22em] uppercase"
 						>
 							<IconPhone class="h-3.5 w-3.5" />
-							Phone number (optional)
+							Primary phone number (optional)
 						</span>
 						<input
 							id="profile-phone"
@@ -1189,17 +1178,14 @@
 							autocomplete="tel"
 							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 							bind:value={phone}
-							oninput={() => {
-								if (!emergencyPhoneOverridden) {
-									emergencyPhone = phone;
-								}
-							}}
+							oninput={clearSaveConfirmation}
 							maxlength="24"
 							placeholder="(480) 555-0123"
 						/>
 						<p class="text-surface-300 m-0 text-xs leading-relaxed">
-							Shared with volunteer shift signups and your Emergency ID card. Entering a phone here
-							never opts you into SMS text alerts.
+							Shared with volunteer shift signups, SMS updates (when enabled), and your Emergency ID
+							card unless you turn on a separate number below. Entering a phone here never opts you
+							into SMS text alerts on its own.
 						</p>
 					</label>
 
@@ -1213,6 +1199,7 @@
 						<input
 							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 							bind:value={location}
+							oninput={clearSaveConfirmation}
 							maxlength="120"
 							placeholder="City, State (example: Phoenix, AZ)"
 						/>
@@ -1234,6 +1221,7 @@
 						<textarea
 							class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-32 border-2"
 							bind:value={bio}
+							oninput={clearSaveConfirmation}
 							maxlength="600"
 							placeholder="A sentence or two about your riding style or what you care about."
 						></textarea>
@@ -1263,7 +1251,8 @@
 						</div>
 					</div>
 					<p class="text-surface-300 m-0 text-sm leading-relaxed">
-						Pick the things that best describe what you like to do. Keep it lightweight.
+						Pick the things that best describe what you like to do. Add custom tags below if yours
+						isn’t listed.
 					</p>
 
 					<div class="flex flex-wrap gap-2">
@@ -1286,23 +1275,28 @@
 						{/each}
 					</div>
 
-					{#if interests.length}
-						<div class="flex flex-wrap gap-2">
-							{#each interests as interest (interest)}
-								<span
-									class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
-								>
-									<span>{interest}</span>
-									<button
-										type="button"
-										class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
-										onclick={() => removeInterest(interest)}
-										aria-label={`Remove ${interest}`}
+					{#if interestPartition.customItems.length}
+						<div class="flex flex-col gap-2">
+							<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+								Custom interests
+							</span>
+							<div class="flex flex-wrap gap-2">
+								{#each interestPartition.customItems as interest (interest)}
+									<span
+										class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
 									>
-										<IconX class="h-4 w-4" />
-									</button>
-								</span>
-							{/each}
+										<span>{interest}</span>
+										<button
+											type="button"
+											class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
+											onclick={() => removeInterest(interest)}
+											aria-label={`Remove custom interest ${interest}`}
+										>
+											<IconX class="h-4 w-4" />
+										</button>
+									</span>
+								{/each}
+							</div>
 						</div>
 					{/if}
 
@@ -1310,7 +1304,7 @@
 						<input
 							class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 							bind:value={customInterest}
-							placeholder="Add interest"
+							placeholder="Add custom interest"
 							maxlength="40"
 							aria-label="Custom interest"
 							onkeydown={(event) => {
@@ -1322,7 +1316,7 @@
 						/>
 						<button
 							type="button"
-							class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 px-5 py-2.5 text-sm font-black uppercase transition"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-5 py-2.5 text-sm font-black uppercase transition"
 							onclick={addCustomInterest}
 						>
 							<IconPlus class="h-4 w-4" />
@@ -1403,35 +1397,74 @@
 				</p>
 			</div>
 
-			<div class="flex max-w-md flex-col gap-2">
-				<label class="flex flex-col gap-2" for="sms-mobile-phone">
-					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-						SMS mobile number
+			{#if smsStatus === 'blocked'}
+				<div class="bg-surface-950 border-t-error-500 max-w-2xl border-t-4 p-5" role="status">
+					<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
+						SMS cannot be enabled for this number
+					</p>
+					<p class="text-surface-200 m-0 mt-1 text-sm leading-relaxed">
+						Contact <a class="text-primary-500 font-bold underline" href="mailto:hi@3fp.org"
+							>hi@3fp.org</a
+						> for help with this subscription.
+					</p>
+				</div>
+			{:else if smsStatus === 'unsubscribed'}
+				<div class="bg-surface-950 border-t-warning-500 max-w-2xl border-t-4 p-5" role="status">
+					<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
+						SMS opted out via STOP
+					</p>
+					<p class="text-surface-200 m-0 mt-1 text-sm leading-relaxed">
+						Reply START from your mobile phone or re-check consent below and save to resume text
+						alerts.
+					</p>
+				</div>
+			{/if}
+
+			<div class="flex max-w-xl flex-col gap-4">
+				<label class="sms-option bg-surface-950 border-surface-50 text-surface-50 min-h-11">
+					<span>
+						<strong class="font-black uppercase">Use a separate mobile number for SMS</strong>
+						<small class="text-surface-300">
+							{#if smsPhoneOverridden}
+								Using a dedicated SMS mobile number instead of Section 01.
+							{:else if effectiveSmsPhone}
+								Inheriting primary phone from Section 01: {effectiveSmsPhone}
+							{:else}
+								Inheriting primary phone from Section 01 (not entered yet).
+							{/if}
+						</small>
 					</span>
 					<input
-						id="sms-mobile-phone"
-						class="input bg-surface-950 border-surface-50 text-surface-50 min-h-11 border-2"
-						bind:value={smsPhone}
-						type="tel"
-						autocomplete="tel"
-						maxlength="20"
-						placeholder="(480) 555-0123"
+						type="checkbox"
+						role="switch"
+						aria-checked={smsPhoneOverridden}
+						checked={smsPhoneOverridden}
+						onchange={handleToggleSmsSeparatePhone}
 					/>
 				</label>
-				<span class="text-xs opacity-80">
-					Separate from your emergency profile phone. US numbers are saved in E.164 format for
-					delivery.
-				</span>
-				{#if phone && !smsPhone}
-					<button
-						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center self-start border-2 px-4 py-2 text-xs font-black tracking-wider uppercase transition"
-						onclick={() => {
-							smsPhone = phone;
-						}}
-					>
-						Use profile phone number
-					</button>
+
+				{#if smsPhoneOverridden}
+					<div class="flex max-w-md flex-col gap-2">
+						<label class="flex flex-col gap-2" for="sms-mobile-phone">
+							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Separate SMS mobile number
+							</span>
+							<input
+								id="sms-mobile-phone"
+								class="input bg-surface-950 border-surface-50 text-surface-50 min-h-11 border-2"
+								bind:value={customSmsPhone}
+								oninput={clearSaveConfirmation}
+								type="tel"
+								autocomplete="tel"
+								maxlength="20"
+								placeholder="(480) 555-0123"
+							/>
+						</label>
+						<span class="text-xs opacity-85">
+							US numbers are saved in E.164 format for delivery. Turn off the switch above anytime
+							to inherit your primary phone from Section 01.
+						</span>
+					</div>
 				{/if}
 			</div>
 
@@ -1442,6 +1475,7 @@
 						role="switch"
 						aria-checked={smsRideReminders}
 						bind:checked={smsRideReminders}
+						onchange={clearSaveConfirmation}
 					/>
 					<span>
 						<strong class="font-black uppercase">Ride reminders</strong>
@@ -1454,6 +1488,7 @@
 						role="switch"
 						aria-checked={smsVolunteerReminders}
 						bind:checked={smsVolunteerReminders}
+						onchange={clearSaveConfirmation}
 					/>
 					<span>
 						<strong class="font-black uppercase">Volunteer shift reminders</strong>
@@ -1466,6 +1501,7 @@
 						role="switch"
 						aria-checked={smsAdminMessages}
 						bind:checked={smsAdminMessages}
+						onchange={clearSaveConfirmation}
 					/>
 					<span>
 						<strong class="font-black uppercase">Ride and volunteer admin messages</strong>
@@ -1478,6 +1514,7 @@
 						role="switch"
 						aria-checked={smsBikeValetMessages}
 						bind:checked={smsBikeValetMessages}
+						onchange={clearSaveConfirmation}
 					/>
 					<span>
 						<strong class="font-black uppercase">Bike valet coordination</strong>
@@ -1487,12 +1524,16 @@
 					</span>
 				</label>
 			</div>
-			<p class="m-0 text-xs opacity-85">Category switches are saved with your profile below.</p>
 
 			<label
 				class="bg-primary-500 text-surface-950 border-surface-950 flex min-h-11 items-start gap-4 border-[3px] p-5"
 			>
-				<input class="mt-1 h-5 w-5 shrink-0" type="checkbox" bind:checked={smsConsent} />
+				<input
+					class="mt-1 h-5 w-5 shrink-0"
+					type="checkbox"
+					bind:checked={smsConsent}
+					onchange={clearSaveConfirmation}
+				/>
 				<span class="text-sm leading-relaxed font-medium">
 					{pageData.smsConsentText ??
 						'By checking this box, I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'}
@@ -1504,39 +1545,6 @@
 				time. See the <a class="text-primary-500 font-bold underline" href="/terms">Terms</a> and
 				<a class="text-primary-500 font-bold underline" href="/privacy">Privacy Policy</a>.
 			</p>
-		</section>
-
-		<!-- GENERAL PROFILE + SMS SAVE BAR -->
-		<section
-			class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-wrap items-center justify-between gap-4 border-t-[3px] px-6 py-8 sm:px-10 lg:px-14"
-			aria-label="Save general profile and SMS settings"
-		>
-			<div class="flex flex-wrap items-center gap-4">
-				<button
-					type="button"
-					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center gap-3 px-8 py-4 text-base font-black tracking-wide uppercase transition"
-					onclick={saveProfile}
-					disabled={saving}
-				>
-					<IconSave class="h-5 w-5" />
-					{saving ? 'Saving…' : 'Save profile & SMS'}
-				</button>
-				{#if saveError}
-					<p class="bg-surface-950 text-tertiary-400 m-0 px-4 py-2 text-sm font-bold" role="alert">
-						{saveError}
-					</p>
-				{/if}
-				{#if saveSuccess}
-					<p
-						class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-sm font-black uppercase"
-						role="status"
-					>
-						{saveSuccess}
-					</p>
-				{/if}
-			</div>
-			<span class="text-xs font-black tracking-[0.22em] uppercase">Give 3 Feet · Ride Together</span
-			>
 		</section>
 
 		<!-- 05 · ROAD ID / EMERGENCY ID WORKSPACE -->
@@ -1576,13 +1584,6 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-3">
-					<button
-						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
-						onclick={syncDefaultsFromRiderProfile}
-					>
-						Copy name &amp; phone from profile
-					</button>
 					<a
 						href="/roadid"
 						class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition"
@@ -1622,11 +1623,8 @@
 				<div
 					class="lg:border-surface-800 divide-surface-800 flex min-w-0 flex-col divide-y-2 lg:border-r-2"
 				>
-					<!-- Medical Details Form -->
-					<form
-						class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
-						onsubmit={saveEmergencyProfile}
-					>
+					<!-- Medical Details Section -->
+					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12">
 						<div class="flex flex-col gap-1">
 							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 								Rider Medical Details
@@ -1636,41 +1634,70 @@
 							</h3>
 						</div>
 
-						<div class="grid gap-5 sm:grid-cols-2">
-							<label class="flex min-w-0 flex-col gap-2">
-								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-									Emergency Name
+						<!-- Responder Identity Inheritance + Explicit Override Switch -->
+						<div class="flex flex-col gap-4">
+							<label class="sms-option bg-surface-900 border-surface-500 text-surface-50 min-h-11">
+								<span>
+									<strong class="font-black uppercase"
+										>Use different name or phone on Emergency ID</strong
+									>
+									<small class="text-surface-300">
+										{#if emergencyIdentityOverridden}
+											Showing separate responder name and phone inputs below.
+										{:else}
+											Inheriting from Section 01: {effectiveEmergencyFullName || 'No name yet'} · {effectiveEmergencyPhone ||
+												'No phone yet'}
+										{/if}
+									</small>
 								</span>
 								<input
-									type="text"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyFullName}
-									oninput={() => (emergencyNameOverridden = true)}
-									maxlength="200"
-									placeholder="Full legal name for responders"
+									type="checkbox"
+									role="switch"
+									aria-checked={emergencyIdentityOverridden}
+									checked={emergencyIdentityOverridden}
+									onchange={handleToggleEmergencyIdentityOverride}
 								/>
-								<span class="text-surface-300 text-xs">
-									Seeded from your profile; override if responders need your full legal name.
-								</span>
 							</label>
 
-							<label class="flex min-w-0 flex-col gap-2">
-								<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-									Rider Phone (Emergency Card)
-								</span>
-								<input
-									type="tel"
-									autocomplete="tel"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyPhone}
-									oninput={() => (emergencyPhoneOverridden = true)}
-									maxlength="64"
-									placeholder="(480) 555-0123"
-								/>
-								<span class="text-surface-300 text-xs">
-									Shown on your responder card; independent of SMS opt-in.
-								</span>
-							</label>
+							{#if emergencyIdentityOverridden}
+								<div class="grid gap-5 sm:grid-cols-2">
+									<label class="flex min-w-0 flex-col gap-2">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+											Emergency Name
+										</span>
+										<input
+											type="text"
+											autocomplete="off"
+											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={overrideEmergencyName}
+											oninput={clearSaveConfirmation}
+											maxlength="200"
+											placeholder="Full legal name for responders"
+										/>
+										<span class="text-surface-300 text-xs">
+											Turn off the override switch above anytime to inherit your Section 01 name.
+										</span>
+									</label>
+
+									<label class="flex min-w-0 flex-col gap-2">
+										<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+											Rider Phone (Emergency Card)
+										</span>
+										<input
+											type="tel"
+											autocomplete="off"
+											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
+											bind:value={overrideEmergencyPhone}
+											oninput={clearSaveConfirmation}
+											maxlength="64"
+											placeholder="(480) 555-0123"
+										/>
+										<span class="text-surface-300 text-xs">
+											Shown on your responder card; independent of SMS opt-in.
+										</span>
+									</label>
+								</div>
+							{/if}
 						</div>
 
 						<label class="flex max-w-xs flex-col gap-2" for="blood_type">
@@ -1681,6 +1708,7 @@
 								id="blood_type"
 								class="select bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 								bind:value={emergencyBloodType}
+								onchange={clearSaveConfirmation}
 							>
 								<option value="">Not listed</option>
 								{#each BLOOD_TYPE_OPTIONS as bt (bt)}
@@ -1689,7 +1717,8 @@
 							</select>
 						</label>
 
-						<div class="flex flex-col gap-2.5">
+						<!-- Unified Allergies Chip Selector -->
+						<div class="flex flex-col gap-3">
 							<p
 								id="emergency-allergies-label"
 								class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
@@ -1701,8 +1730,22 @@
 								role="group"
 								aria-labelledby="emergency-allergies-label"
 							>
+								<button
+									type="button"
+									aria-pressed={allergyPartition.noneKnownSelected}
+									class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
+										allergyPartition.noneKnownSelected
+											? 'bg-primary-500 text-surface-950 border-primary-500'
+											: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
+									}`}
+									onclick={handleToggleAllergyNoneKnown}
+								>
+									{NONE_KNOWN_LABEL}
+								</button>
 								{#each ALLERGY_OPTIONS as allergy (allergy)}
-									{@const active = isAllergySelected(allergy)}
+									{@const active = allergyPartition.activePresets.some(
+										(item) => item.toLowerCase() === allergy.toLowerCase()
+									)}
 									<button
 										type="button"
 										aria-pressed={active}
@@ -1711,27 +1754,61 @@
 												? 'bg-primary-500 text-surface-950 border-primary-500'
 												: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
 										}`}
-										onclick={() => toggleAllergyChip(allergy)}
+										onclick={() => handleToggleAllergyPreset(allergy)}
 									>
 										{allergy}
 									</button>
 								{/each}
 							</div>
-							<label class="flex flex-col gap-1.5">
-								<span class="text-surface-300 text-xs font-medium">
-									All allergies (comma-separated)
-								</span>
+
+							{#if allergyPartition.customItems.length}
+								<div class="flex flex-wrap gap-2">
+									{#each allergyPartition.customItems as item (item)}
+										<span
+											class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
+										>
+											<span>{item}</span>
+											<button
+												type="button"
+												class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
+												onclick={() => handleRemoveCustomAllergy(item)}
+												aria-label={`Remove custom allergy ${item}`}
+											>
+												<IconX class="h-4 w-4" />
+											</button>
+										</span>
+									{/each}
+								</div>
+							{/if}
+
+							<div class="flex flex-wrap gap-2 sm:flex-nowrap">
 								<input
 									type="text"
-									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
-									bind:value={emergencyAllergies}
-									maxlength="2000"
-									placeholder="Penicillin, Bee stings, Latex"
+									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
+									bind:value={customAllergyInput}
+									maxlength="120"
+									placeholder="Add custom allergy (e.g. Bee stings)"
+									aria-label="Custom allergy"
+									onkeydown={(event) => {
+										if (event.key === 'Enter') {
+											event.preventDefault();
+											handleAddCustomAllergy();
+										}
+									}}
 								/>
-							</label>
+								<button
+									type="button"
+									class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									onclick={handleAddCustomAllergy}
+								>
+									<IconPlus class="h-4 w-4" />
+									Add
+								</button>
+							</div>
 						</div>
 
-						<div class="flex flex-col gap-2.5">
+						<!-- Unified Medications Chip Selector -->
+						<div class="flex flex-col gap-3">
 							<p
 								id="emergency-medication-label"
 								class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
@@ -1743,8 +1820,22 @@
 								role="group"
 								aria-labelledby="emergency-medication-label"
 							>
+								<button
+									type="button"
+									aria-pressed={medicationPartition.noneKnownSelected}
+									class={`inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black tracking-wider uppercase transition ${
+										medicationPartition.noneKnownSelected
+											? 'bg-primary-500 text-surface-950 border-primary-500'
+											: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
+									}`}
+									onclick={handleToggleMedicationNoneKnown}
+								>
+									{NONE_KNOWN_LABEL}
+								</button>
 								{#each MEDICATION_OPTIONS as med (med)}
-									{@const active = isMedicationSelected(med)}
+									{@const active = medicationPartition.activePresets.some(
+										(item) => item.toLowerCase() === med.toLowerCase()
+									)}
 									<button
 										type="button"
 										aria-pressed={active}
@@ -1753,52 +1844,59 @@
 												? 'bg-primary-500 text-surface-950 border-primary-500'
 												: 'bg-surface-900 text-surface-50 border-surface-500 hover:border-primary-500'
 										}`}
-										onclick={() => toggleMedicationChip(med)}
+										onclick={() => handleToggleMedicationPreset(med)}
 									>
 										{med}
 									</button>
 								{/each}
 							</div>
-							<label class="flex flex-col gap-1.5">
-								<span class="text-surface-300 text-xs font-medium">
-									All medications (comma-separated)
-								</span>
-								<textarea
-									rows="3"
-									class="textarea bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 border-2"
-									bind:value={emergencyMedication}
-									maxlength="2000"
-									placeholder="Albuterol inhaler, Eliquis 5mg"></textarea>
-							</label>
-						</div>
 
-						<div class="flex flex-wrap items-center gap-4 pt-2">
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2.5 px-7 py-3.5 text-sm font-black tracking-wide uppercase transition"
-								disabled={savingEmergency}
-							>
-								<IconSave class="h-4 w-4" />
-								{savingEmergency ? 'Saving Emergency ID…' : 'Save Emergency ID'}
-							</button>
-							{#if emergencySaveError}
-								<p
-									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
-									role="alert"
-								>
-									{emergencySaveError}
-								</p>
+							{#if medicationPartition.customItems.length}
+								<div class="flex flex-wrap gap-2">
+									{#each medicationPartition.customItems as item (item)}
+										<span
+											class="bg-secondary-500 text-surface-50 inline-flex min-h-11 items-center gap-1 pr-1 pl-3.5 text-xs font-black uppercase"
+										>
+											<span>{item}</span>
+											<button
+												type="button"
+												class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
+												onclick={() => handleRemoveCustomMedication(item)}
+												aria-label={`Remove custom medication ${item}`}
+											>
+												<IconX class="h-4 w-4" />
+											</button>
+										</span>
+									{/each}
+								</div>
 							{/if}
-							{#if emergencySaveSuccess}
-								<p
-									class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
-									role="status"
+
+							<div class="flex flex-wrap gap-2 sm:flex-nowrap">
+								<input
+									type="text"
+									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
+									bind:value={customMedicationInput}
+									maxlength="120"
+									placeholder="Add custom medication (e.g. Eliquis 5mg)"
+									aria-label="Custom medication"
+									onkeydown={(event) => {
+										if (event.key === 'Enter') {
+											event.preventDefault();
+											handleAddCustomMedication();
+										}
+									}}
+								/>
+								<button
+									type="button"
+									class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									onclick={handleAddCustomMedication}
 								>
-									{emergencySaveSuccess}
-								</p>
-							{/if}
+									<IconPlus class="h-4 w-4" />
+									Add
+								</button>
+							</div>
 						</div>
-					</form>
+					</div>
 
 					<!-- Emergency Contacts Section -->
 					<div class="flex min-w-0 flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14 lg:py-12">
@@ -1815,25 +1913,16 @@
 
 						{#if contactError}
 							<p
-								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
+								class="bg-error-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
 								role="alert"
 							>
 								{contactError}
 							</p>
 						{/if}
-						{#if contactSuccess}
-							<p
-								class="bg-primary-500 text-surface-950 m-0 px-4 py-2 text-xs font-black uppercase"
-								role="status"
-							>
-								{contactSuccess}
-							</p>
-						{/if}
 
 						{#if emergencyContacts.length}
 							<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
-								{#each emergencyContacts as contact, idx (contact.id ?? idx)}
-									{@const busyKey = contact.id ?? `idx-${idx}`}
+								{#each emergencyContacts as contact, idx (contact.id ?? `staged-${idx}`)}
 									<div class="flex min-w-0 flex-col gap-4 py-5">
 										<div class="flex flex-wrap items-center justify-between gap-2">
 											<span
@@ -1847,6 +1936,15 @@
 													? 'Primary Contact · Volunteer & Road ID'
 													: `Contact #${idx + 1}`}
 											</span>
+											<button
+												type="button"
+												class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black uppercase transition"
+												aria-label={`Remove emergency contact ${contact.contact_name || `#${idx + 1}`}`}
+												onclick={() => handleRemoveStagedContact(idx)}
+											>
+												<IconTrash2 class="h-3.5 w-3.5" />
+												Remove
+											</button>
 										</div>
 										<div class="grid gap-3 sm:grid-cols-3">
 											<label class="flex min-w-0 flex-col gap-1.5">
@@ -1859,6 +1957,10 @@
 													type="text"
 													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 													bind:value={contact.contact_name}
+													oninput={() => {
+														contactError = '';
+														clearSaveConfirmation();
+													}}
 													maxlength="200"
 												/>
 											</label>
@@ -1872,6 +1974,10 @@
 													type="text"
 													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 													bind:value={contact.contact_relationship}
+													oninput={() => {
+														contactError = '';
+														clearSaveConfirmation();
+													}}
 													maxlength="120"
 												/>
 											</label>
@@ -1886,30 +1992,13 @@
 													autocomplete="off"
 													class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 													bind:value={contact.contact_phone}
+													oninput={() => {
+														contactError = '';
+														clearSaveConfirmation();
+													}}
 													maxlength="64"
 												/>
 											</label>
-										</div>
-										<div class="flex flex-wrap items-center gap-3">
-											<button
-												type="button"
-												class="bg-surface-900 border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
-												onclick={() => handleSaveExistingContact(contact, idx)}
-												disabled={busyContactId === busyKey}
-											>
-												<IconSave class="h-3.5 w-3.5" />
-												Save Contact
-											</button>
-											<button
-												type="button"
-												class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition"
-												aria-label={`Remove emergency contact ${contact.contact_name || 'contact'}`}
-												onclick={() => handleDeleteContact(contact, idx)}
-												disabled={busyContactId === busyKey}
-											>
-												<IconTrash2 class="h-3.5 w-3.5" />
-												Remove
-											</button>
 										</div>
 									</div>
 								{/each}
@@ -1920,11 +2009,15 @@
 							</p>
 						{/if}
 
-						<form
+						<div
 							class="bg-surface-900 border-t-secondary-500 flex min-w-0 flex-col gap-4 border-t-4 p-5 sm:p-6"
-							onsubmit={handleAddContact}
+							role="group"
+							aria-labelledby="new-emergency-contact-heading"
 						>
-							<h4 class="text-surface-50! m-0 text-base font-black uppercase">
+							<h4
+								id="new-emergency-contact-heading"
+								class="text-surface-50! m-0 text-base font-black uppercase"
+							>
 								Add Emergency Contact
 							</h4>
 							<div class="grid gap-3 sm:grid-cols-3">
@@ -1936,9 +2029,12 @@
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 										bind:value={newContact.contact_name}
+										oninput={() => {
+											contactError = '';
+											clearSaveConfirmation();
+										}}
 										maxlength="200"
 										placeholder="Alex Rivera"
-										required
 									/>
 								</label>
 								<label class="flex min-w-0 flex-col gap-1.5">
@@ -1949,6 +2045,10 @@
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 										bind:value={newContact.contact_relationship}
+										oninput={() => {
+											contactError = '';
+											clearSaveConfirmation();
+										}}
 										maxlength="120"
 										placeholder="Partner / Parent"
 									/>
@@ -1962,21 +2062,29 @@
 										autocomplete="off"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
 										bind:value={newContact.contact_phone}
+										oninput={() => {
+											contactError = '';
+											clearSaveConfirmation();
+										}}
 										maxlength="64"
 										placeholder="(480) 555-0199"
-										required
 									/>
 								</label>
 							</div>
-							<button
-								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-6 py-2.5 text-xs font-black tracking-wider uppercase transition"
-								disabled={addingContact}
-							>
-								<IconPlus class="h-4 w-4" />
-								{addingContact ? 'Adding…' : 'Add Contact'}
-							</button>
-						</form>
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<button
+									type="button"
+									class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									onclick={handleStageNewContact}
+								>
+									<IconPlus class="h-4 w-4" />
+									Add to list
+								</button>
+								<span class="text-surface-300 text-xs">
+									Saved together when you click Save changes below.
+								</span>
+							</div>
+						</div>
 					</div>
 				</div>
 
@@ -2006,7 +2114,7 @@
 							/>
 							<button
 								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 shrink-0 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+								class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
 								disabled={claimingCode}
 							>
 								<IconLink2 class="h-4 w-4" />
@@ -2016,7 +2124,7 @@
 
 						{#if claimError}
 							<p
-								class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
+								class="bg-error-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold uppercase"
 								role="alert"
 							>
 								{claimError}
@@ -2199,7 +2307,7 @@
 									<div class="flex flex-wrap gap-3 pt-1">
 										<button
 											type="button"
-											class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+											class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
 											onclick={printQrSheet}
 										>
 											<IconPrinter class="h-4 w-4" />
@@ -2231,6 +2339,62 @@
 				</div>
 			</div>
 		</section>
+
+		<!-- UNIFIED STICKY PRIMARY SAVE BAR -->
+		<section
+			id="profile-sticky-save-bar"
+			class={`bg-surface-900 text-surface-50 sticky bottom-0 z-30 flex flex-col items-stretch justify-between gap-3 border-t-4 px-6 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4 sm:px-10 md:pr-28 lg:pr-32 lg:pl-14 ${
+				saveError
+					? 'border-t-error-500'
+					: hasUnsavedChanges
+						? 'border-t-warning-500'
+						: 'border-t-primary-500'
+			}`}
+			aria-label="Save profile, SMS preferences, and Emergency ID"
+		>
+			<div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+				{#if saveError}
+					<p
+						class="bg-error-500 text-surface-950 m-0 px-4 py-2.5 text-xs font-black uppercase sm:text-sm"
+						role="alert"
+					>
+						{saveError}
+					</p>
+				{:else if saveSuccess}
+					<p
+						class="bg-primary-500 text-surface-950 m-0 px-4 py-2.5 text-xs font-black uppercase sm:text-sm"
+						role="status"
+					>
+						{saveSuccess}
+					</p>
+				{:else if hasUnsavedChanges}
+					<p
+						class="text-surface-50 m-0 flex items-center gap-2.5 text-xs font-black tracking-[0.18em] uppercase"
+					>
+						<span class="bg-warning-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+						<span>Unsaved edits across profile &amp; Emergency ID</span>
+					</p>
+				{:else}
+					<p
+						class="text-surface-300 m-0 flex items-center gap-2.5 text-xs font-bold tracking-[0.18em] uppercase"
+					>
+						<span class="bg-success-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+						<span>Profile, SMS &amp; Emergency ID in sync</span>
+					</p>
+				{/if}
+			</div>
+
+			<button
+				id="profile-unified-save-button"
+				type="button"
+				class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2.5 px-7 py-4 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+				onclick={saveProfile}
+				disabled={saving}
+			>
+				<IconSave class="h-4 w-4 shrink-0" />
+				{saving ? 'Saving…' : 'Save changes'}
+			</button>
+		</section>
 	{:else}
 		<div id="safety" class="scroll-mt-24"></div>
 		<section
@@ -2258,7 +2422,7 @@
 					</p>
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center self-start px-6 py-3 text-xs font-black tracking-wider uppercase transition"
+						class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center self-start border-2 px-6 py-3 text-xs font-black tracking-wider uppercase transition"
 						onclick={(event) => {
 							event.stopPropagation();
 							window.dispatchEvent(
@@ -2284,6 +2448,10 @@
 </div>
 
 <style>
+	.roadid-screen-workspace {
+		--color-error-contrast-500: var(--color-surface-950);
+	}
+
 	.roadid-qr-print-only {
 		display: none;
 	}
