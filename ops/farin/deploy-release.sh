@@ -8,6 +8,7 @@ readonly compose_file="$compose_directory/compose.yaml"
 readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
 readonly image_name='3fp-road-id:farin'
+readonly rollback_image_name='3fp-road-id:rollback'
 
 deploy_ref=''
 expected_commit=''
@@ -84,17 +85,47 @@ compose=(
 	-f "$compose_file"
 )
 previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
+if [[ -n "$previous_image" ]]; then
+	docker image tag "$previous_image" "$rollback_image_name"
+fi
+built_image=''
+
+prune_docker_artifacts() {
+	docker image prune --force --filter label=org.3fp.service=web || true
+	if ! docker buildx prune --force --max-used-space=4gb; then
+		docker builder prune --force --keep-storage=4gb || true
+	fi
+}
 
 rollback() {
+	local failed_image="$built_image"
+	if [[ -z "$failed_image" ]]; then
+		failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	fi
 	if [[ -n "$previous_image" ]]; then
 		printf 'Deployment health check failed; restoring the previous image.\n' >&2
 		docker image tag "$previous_image" "$image_name"
 		"${compose[@]}" up -d --no-deps web
 	fi
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	fi
+	if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$failed_image" || true
+	fi
+	prune_docker_artifacts
 	exit 1
 }
 
-"${compose[@]}" build web
+if ! "${compose[@]}" build web; then
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	fi
+	prune_docker_artifacts
+	exit 1
+fi
+built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 if ! "${compose[@]}" up -d --no-deps web; then
 	rollback
 fi
@@ -123,4 +154,8 @@ state_tmp="$state_file.$$"
 printf '%s\n' "$target_commit" > "$state_tmp"
 chmod 0644 "$state_tmp"
 mv -f "$state_tmp" "$state_file"
+if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
+	docker image rm "$prior_rollback_image" || true
+fi
+prune_docker_artifacts
 printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
