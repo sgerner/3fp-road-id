@@ -5,7 +5,6 @@ import path, { resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
-	RIDE_RSVP_SMS_CATEGORIES,
 	SMS_INLINE_DEFAULT_CONSENT_TEXT,
 	VOLUNTEER_MANAGE_SMS_CATEGORIES,
 	VOLUNTEER_SIGNUP_SMS_CATEGORIES,
@@ -15,7 +14,6 @@ import {
 	getSelectedNewCategoryKeys,
 	resolveInlineConsentSource,
 	saveInlineSmsPreferences,
-	submitRegistrationThenSms,
 	validateInlineSmsInput
 } from '../sms/inlineEnrollment.js';
 
@@ -474,8 +472,8 @@ test('inline default consent text matches SMS_CONSENT_TEXT verbatim and avoids r
 
 test('hides already active SMS categories and surfaces read-only compliance states', () => {
 	const unsubscribed = getInlineSmsMode(
-		{ ...emptySmsPreferences(), status: 'unsubscribed', ride_reminders: true },
-		RIDE_RSVP_SMS_CATEGORIES
+		{ ...emptySmsPreferences(), status: 'unsubscribed', volunteer_reminders: true },
+		VOLUNTEER_SIGNUP_SMS_CATEGORIES
 	);
 	assert.equal(unsubscribed.mode, 'unsubscribed');
 	assert.deepEqual(unsubscribed.availableCategories, []);
@@ -492,10 +490,10 @@ test('hides already active SMS categories and surfaces read-only compliance stat
 			...emptySmsPreferences(),
 			status: 'active',
 			phone: '+14805550123',
-			ride_reminders: true,
+			volunteer_reminders: true,
 			admin_messages: false
 		},
-		RIDE_RSVP_SMS_CATEGORIES
+		VOLUNTEER_SIGNUP_SMS_CATEGORIES
 	);
 	assert.equal(partialActive.mode, 'editable');
 	assert.deepEqual(
@@ -504,7 +502,7 @@ test('hides already active SMS categories and surfaces read-only compliance stat
 	);
 	assert.deepEqual(
 		partialActive.activeCategories.map((item) => item.key),
-		['ride_reminders']
+		['volunteer_reminders']
 	);
 
 	const allActive = getInlineSmsMode(
@@ -512,10 +510,10 @@ test('hides already active SMS categories and surfaces read-only compliance stat
 			...emptySmsPreferences(),
 			status: 'active',
 			phone: '+14805550123',
-			ride_reminders: true,
+			volunteer_reminders: true,
 			admin_messages: true
 		},
-		RIDE_RSVP_SMS_CATEGORIES
+		VOLUNTEER_SIGNUP_SMS_CATEGORIES
 	);
 	assert.equal(allActive.mode, 'all_active');
 	assert.deepEqual(allActive.availableCategories, []);
@@ -553,7 +551,7 @@ test('requires mobile phone and explicit consent only when new SMS categories ar
 	assert.ok(missingBoth.consentError);
 
 	const missingConsent = validateInlineSmsInput({
-		selectedKeys: ['ride_reminders'],
+		selectedKeys: ['volunteer_reminders'],
 		phone: '(480) 555-0123',
 		consentChecked: false
 	});
@@ -562,7 +560,7 @@ test('requires mobile phone and explicit consent only when new SMS categories ar
 	assert.ok(missingConsent.consentError);
 
 	const valid = validateInlineSmsInput({
-		selectedKeys: ['ride_reminders', 'admin_messages'],
+		selectedKeys: ['volunteer_reminders', 'admin_messages'],
 		phone: '(480) 555-0123',
 		consentChecked: true
 	});
@@ -657,7 +655,21 @@ test('keeps SMS preferences caches isolated by signed-in user', async () => {
 	assert.deepEqual(db.getProfileStats(), { profilePhoneReads: 0, profileWrites: 0 });
 });
 
-test('saves registration first and keeps registration saved with retry message on 400 or 409 SMS errors', async () => {
+test('flags 400 and 409 phone errors and inactive categories with retry messages on volunteer SMS saves', async () => {
+	assert.equal(
+		resolveInlineConsentSource('volunteer-signup', ['volunteer_reminders', 'admin_messages']),
+		'volunteer-signup'
+	);
+	assert.equal(
+		resolveInlineConsentSource('volunteer-signup', ['admin_messages']),
+		'volunteer-signup-admin-messages'
+	);
+	assert.equal(
+		resolveInlineConsentSource('volunteer-management', ['admin_messages']),
+		'volunteer-management'
+	);
+	assert.equal(resolveInlineConsentSource('unknown-context', ['admin_messages']), 'profile');
+
 	const db = createSmsPreferencesDbStub({
 		profiles: [{ user_id: 'user-inline-save', phone: '+16025550100' }],
 		sms_subscriptions: [
@@ -675,65 +687,87 @@ test('saves registration first and keeps registration saved with retry message o
 		getUserId: () => 'user-inline-save'
 	});
 
-	/** @type {string[]} */
-	const steps = [];
+	/** @type {Array<Record<string, any>>} */
+	const capturedPayloads = [];
 	/**
 	 * @param {any} url
 	 * @param {any} [init]
 	 */
 	const trackedFetch = async (url, init) => {
-		steps.push(`sms:${init?.method}:${url}`);
+		assert.equal(url, '/api/sms/preferences');
+		assert.equal(init?.method, 'PUT');
+		capturedPayloads.push(JSON.parse(String(init?.body ?? '{}')));
 		return fetchImpl(url, init);
 	};
 
-	const conflictOutcome = await submitRegistrationThenSms({
-		selectedKeys: ['ride_reminders', 'admin_messages'],
+	const conflictResult = await saveInlineSmsPreferences({
 		phone: '(480) 555-0123',
-		consentChecked: true,
-		source: resolveInlineConsentSource('ride-rsvp', ['ride_reminders', 'admin_messages']),
-		registrationLabel: 'RSVP',
-		fetchImpl: trackedFetch,
-		register: async () => {
-			steps.push('register:rsvp');
-			return { ok: true, id: 'rsvp-1' };
-		}
+		selectedKeys: ['admin_messages'],
+		source: resolveInlineConsentSource('volunteer-signup', ['admin_messages']),
+		registrationLabel: 'shift signup',
+		fetchImpl: trackedFetch
 	});
 
-	assert.deepEqual(steps, ['register:rsvp', 'sms:PUT:/api/sms/preferences']);
-	assert.equal(conflictOutcome.registrationSaved, true);
-	assert.equal(conflictOutcome.smsSaved, false);
-	assert.equal(conflictOutcome.smsRetryNeeded, true);
-	assert.equal(conflictOutcome.smsResult.status, 409);
-	assert.equal(conflictOutcome.smsResult.phoneInvalid, true);
-	assert.match(conflictOutcome.smsResult.retryMessage, /Your RSVP is saved/i);
-	assert.match(conflictOutcome.smsResult.retryMessage, /retry SMS signup/i);
+	assert.equal(capturedPayloads[0]?.source, 'volunteer-signup-admin-messages');
+	assert.equal(capturedPayloads[0]?.preserve_profile_phone, true);
+	assert.equal(capturedPayloads[0]?.sms_consent, true);
+	assert.equal(capturedPayloads[0]?.admin_messages, true);
+	assert.equal(conflictResult.ok, false);
+	assert.equal(conflictResult.status, 409);
+	assert.equal(conflictResult.phoneInvalid, true);
+	assert.match(conflictResult.retryMessage, /Your shift signup is saved/i);
+	assert.match(conflictResult.retryMessage, /retry SMS signup/i);
 
 	const invalidPhoneResult = await saveInlineSmsPreferences({
 		phone: '123',
 		selectedKeys: ['volunteer_reminders'],
 		source: resolveInlineConsentSource('volunteer-signup', ['volunteer_reminders']),
 		registrationLabel: 'shift signup',
-		fetchImpl
+		fetchImpl: trackedFetch
 	});
+	assert.equal(capturedPayloads[1]?.source, 'volunteer-signup');
+	assert.equal(capturedPayloads[1]?.preserve_profile_phone, true);
 	assert.equal(invalidPhoneResult.ok, false);
 	assert.equal(invalidPhoneResult.status, 400);
 	assert.equal(invalidPhoneResult.phoneInvalid, true);
 	assert.match(invalidPhoneResult.retryMessage, /Your shift signup is saved/i);
 
-	/** @type {Array<Record<string, any>>} */
-	const capturedRetryPayloads = [];
+	const inactiveResult = await saveInlineSmsPreferences({
+		phone: '(480) 555-0155',
+		selectedKeys: ['volunteer_reminders'],
+		source: resolveInlineConsentSource('volunteer-signup', ['volunteer_reminders']),
+		registrationLabel: 'shift signup',
+		fetchImpl: async (_url, init) => {
+			const parsed = JSON.parse(String(init?.body ?? '{}'));
+			assert.equal(parsed.preserve_profile_phone, true);
+			return new Response(
+				JSON.stringify({
+					preferences: {
+						phone: '+14805550155',
+						status: 'paused',
+						volunteer_reminders: false
+					},
+					consentText: SMS_INLINE_DEFAULT_CONSENT_TEXT
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		}
+	});
+	assert.equal(inactiveResult.ok, false);
+	assert.equal(inactiveResult.status, 200);
+	assert.equal(inactiveResult.phoneInvalid, false);
+	assert.match(inactiveResult.retryMessage, /Your shift signup is saved/i);
+	assert.match(inactiveResult.retryMessage, /retry SMS signup/i);
+
 	const retrySuccess = await saveInlineSmsPreferences({
 		phone: '(480) 555-0188',
 		selectedKeys: getSelectedNewCategoryKeys(VOLUNTEER_MANAGE_SMS_CATEGORIES, {
 			admin_messages: true
 		}),
 		source: resolveInlineConsentSource('volunteer-management', ['admin_messages']),
-		fetchImpl: async (url, init) => {
-			capturedRetryPayloads.push(JSON.parse(init.body));
-			return fetchImpl(url, init);
-		}
+		fetchImpl: trackedFetch
 	});
-	const capturedRetryPayload = capturedRetryPayloads[0];
+	const capturedRetryPayload = capturedPayloads[2];
 	assert.ok(capturedRetryPayload);
 	assert.equal(capturedRetryPayload.source, 'volunteer-management');
 	assert.equal(capturedRetryPayload.preserve_profile_phone, true);
