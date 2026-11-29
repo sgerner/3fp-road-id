@@ -34,8 +34,12 @@ export function getStripeConnectClientId() {
 	return clientId;
 }
 
+export function resolveStripePublishableKey() {
+	return (PUBLIC_STRIPE_PUBLISHABLE_KEY || '').trim();
+}
+
 export function getStripePublishableKey() {
-	const publishableKey = (PUBLIC_STRIPE_PUBLISHABLE_KEY || '').trim();
+	const publishableKey = resolveStripePublishableKey();
 	if (!publishableKey) {
 		throw new Error('PUBLIC_STRIPE_PUBLISHABLE_KEY is not configured.');
 	}

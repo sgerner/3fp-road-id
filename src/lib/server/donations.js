@@ -452,8 +452,23 @@ export async function createDonationPaymentIntent({
 	const normalizedDonorEmail = normalizeEmail(donorEmail);
 	const normalizedMessage = cleanText(donorMessage, 1000);
 	const wantsAnonymity = requestAnonymity === true;
+	if (!normalizedDonorEmail) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'A valid donor email is required so we can send your confirmation.'
+		};
+	}
 
-	const recipient = await getDonationRecipient({ recipientType, groupSlug });
+	let recipient;
+	try {
+		recipient = await getDonationRecipient({ recipientType, groupSlug });
+	} catch (error) {
+		if (error?.message === 'Group not found.') {
+			return { ok: false, status: 404, error: 'Group not found.' };
+		}
+		throw error;
+	}
 	if (recipient.type === 'group' && !recipient.claimed) {
 		return { ok: false, status: 400, error: 'This group has not been claimed yet.' };
 	}
@@ -558,6 +573,13 @@ export async function updateDonationPaymentIntent({
 	const normalizedDonorEmail = normalizeEmail(donorEmail);
 	const normalizedMessage = cleanText(donorMessage, 1000);
 	const wantsAnonymity = requestAnonymity === true;
+	if (!normalizedDonorEmail) {
+		return {
+			ok: false,
+			status: 400,
+			error: 'A valid donor email is required so we can send your confirmation.'
+		};
+	}
 
 	const supabase = await getServiceSupabase();
 	const { data: donationRow, error: donationError } = await supabase

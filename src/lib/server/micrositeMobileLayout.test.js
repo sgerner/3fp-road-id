@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -12,6 +12,8 @@ import { buildDefaultGroupSiteConfig, mergeGroupSiteConfig } from '../microsites
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+const MICROSITE_VITE_CACHE_DIR = resolve(ROOT_DIR, 'node_modules/.vite-microsite-test');
+const WEBHOOK_SERVER_SOURCE_PATH = resolve(ROOT_DIR, 'scripts/with-webhook-test-server.mjs');
 const MICROSITE_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/+page.svelte');
 const BLOCK_EDITOR_SOURCE_PATH = resolve(
 	ROOT_DIR,
@@ -166,23 +168,15 @@ async function launchChromiumOrSkip(t) {
 			headless: true,
 			args: launchArgs
 		});
-	} catch {
-		const candidates = [
-			'/usr/bin/google-chrome',
-			'/usr/bin/google-chrome-stable',
-			'/usr/bin/chromium',
-			'/usr/bin/chromium-browser'
-		];
-		const executablePath = candidates.find((candidate) => existsSync(candidate));
-		if (!executablePath) {
-			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
-			return null;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error ?? '');
+		if (process.env.CI || !message.includes("Executable doesn't exist")) {
+			throw error;
 		}
-		return chromium.launch({
-			headless: true,
-			executablePath,
-			args: launchArgs
-		});
+		t.skip(
+			'Playwright chromium-headless-shell is not installed; run `npx playwright install chromium --only-shell` before `npm test`'
+		);
+		return null;
 	}
 }
 
@@ -251,6 +245,7 @@ before(async () => {
 
 	const vite = await createViteServer({
 		root: ROOT_DIR,
+		cacheDir: MICROSITE_VITE_CACHE_DIR,
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
@@ -396,6 +391,32 @@ after(async () => {
 test('microsite page removes dead hero CSS selectors and preserves key mobile/wrap contracts', () => {
 	const pageSource = readFileSync(MICROSITE_PAGE_SOURCE_PATH, 'utf8');
 	const editorSource = readFileSync(BLOCK_EDITOR_SOURCE_PATH, 'utf8');
+	const webhookServerSource = readFileSync(WEBHOOK_SERVER_SOURCE_PATH, 'utf8');
+
+	const defaultViteCacheDir = resolve(ROOT_DIR, 'node_modules/.vite');
+	const nodeModulesPrefix = `${resolve(ROOT_DIR, 'node_modules')}${sep}`;
+	const micrositeCacheDir = resolve(sharedHarness.vite.config.cacheDir);
+	const webhookCacheMatch = webhookServerSource.match(
+		/WEBHOOK_VITE_CACHE_DIR\s*=\s*resolve\(\s*import\.meta\.dirname,\s*['"]([^'"]+)['"]\s*\)/
+	);
+	if (!webhookCacheMatch?.[1]) {
+		assert.fail(
+			'Expected scripts/with-webhook-test-server.mjs to resolve WEBHOOK_VITE_CACHE_DIR from import.meta.dirname'
+		);
+	}
+	assert.match(
+		webhookServerSource,
+		/createServer\(\{[\s\S]*?cacheDir:\s*WEBHOOK_VITE_CACHE_DIR/,
+		'Expected scripts/with-webhook-test-server.mjs to pass WEBHOOK_VITE_CACHE_DIR to createServer'
+	);
+	const webhookCacheDir = resolve(dirname(WEBHOOK_SERVER_SOURCE_PATH), webhookCacheMatch[1]);
+
+	assert.equal(micrositeCacheDir, MICROSITE_VITE_CACHE_DIR);
+	assert.notEqual(micrositeCacheDir, defaultViteCacheDir);
+	assert.notEqual(webhookCacheDir, defaultViteCacheDir);
+	assert.notEqual(micrositeCacheDir, webhookCacheDir);
+	assert.equal(micrositeCacheDir.startsWith(nodeModulesPrefix), true);
+	assert.equal(webhookCacheDir.startsWith(nodeModulesPrefix), true);
 
 	for (const removedSelector of ['.hero-section', '.hero-bold', '.hero-orbit', '.hero-immersive']) {
 		assert.equal(
