@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'htmlparser2';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { resolveGroupsLayoutContext } from '#lib/groups/groupContext.js';
 import { loadGroupNewsArchive } from './groupNewsArchive.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -266,10 +267,32 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 		path.join(repoRoot, 'src/routes/groups/+layout.svelte'),
 		'utf8'
 	);
-	assert.match(groupsLayoutSource, /page\.data\?\.group/);
-	assert.match(groupsLayoutSource, /\/groups\/\$\{currentGroupSlug\}\/news/);
-	assert.match(groupsLayoutSource, /\/volunteer\/groups\/\$\{currentGroupSlug\}/);
-	assert.match(groupsLayoutSource, /\/groups\/\$\{currentGroupSlug\}\/manage/);
+	assert.match(groupsLayoutSource, /resolveGroupsLayoutContext\(/);
+	assert.match(groupsLayoutSource, /pageData:\s*page\.data/);
+	assert.match(groupsLayoutSource, /groupContext\.groupNewsHref/);
+	assert.match(groupsLayoutSource, /groupContext\.volunteerGroupHref/);
+	assert.match(groupsLayoutSource, /groupContext\.manageGroupHref/);
+
+	const derivedGroupNavContext = resolveGroupsLayoutContext({
+		layoutData: { groupsNavOwnedGroups: [] },
+		pageData: {
+			group: {
+				id: 'group_tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group'
+			},
+			can_edit: true
+		},
+		pathname: '/groups/tempe-bicycle-action-group/news'
+	});
+	assert.equal(derivedGroupNavContext.groupProfileHref, '/groups/tempe-bicycle-action-group');
+	assert.equal(derivedGroupNavContext.groupNewsHref, '/groups/tempe-bicycle-action-group/news');
+	assert.equal(
+		derivedGroupNavContext.volunteerGroupHref,
+		'/volunteer/groups/tempe-bicycle-action-group'
+	);
+	assert.equal(derivedGroupNavContext.manageGroupHref, '/groups/tempe-bicycle-action-group/manage');
+	assert.equal(derivedGroupNavContext.currentGroupCanEdit, true);
 
 	const groupsLayoutServerSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/groups/+layout.server.js'),

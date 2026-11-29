@@ -6,33 +6,26 @@
 	import IconSquarePen from '@lucide/svelte/icons/square-pen';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import SecondarySectionNav from '#lib/components/ui/SecondarySectionNav.svelte';
+	import { buildGroupManageHref, resolveGroupsLayoutContext } from '#lib/groups/groupContext.js';
 
 	/** @type {Record<string, any>} */
 	let { data, children } = $props();
 
 	/** @type {any} */
 	const pathname = $derived(page.url.pathname);
-	/** @type {any} */
-	const currentGroup = $derived(
-		page.data?.group ?? page.data?.recipient?.group ?? data?.group ?? null
+	const groupContext = $derived(
+		resolveGroupsLayoutContext({
+			layoutData: data,
+			pageData: page.data,
+			pathname
+		})
 	);
 	/** @type {any} */
-	const ownedGroups = $derived((data?.groupsNavOwnedGroups ?? []).filter((group) => group?.slug));
+	const currentGroupSlug = $derived(groupContext.currentGroupSlug);
 	/** @type {any} */
-	const currentGroupSlug = $derived(currentGroup?.slug ?? null);
+	const ownedGroups = $derived(groupContext.ownedGroups);
 	/** @type {any} */
-	const currentGroupCanEdit = $derived(
-		Boolean(
-			currentGroupSlug &&
-			(page.data?.can_edit ||
-				page.data?.is_owner ||
-				page.data?.is_admin ||
-				page.data?.isAdmin ||
-				data?.can_edit ||
-				pathname.startsWith(`/groups/${currentGroupSlug}/manage`) ||
-				ownedGroups.some((group) => group.slug === currentGroupSlug))
-		)
-	);
+	const currentGroupCanEdit = $derived(groupContext.currentGroupCanEdit);
 
 	/** @type {any} */
 	const navSections = $derived.by(() => {
@@ -54,19 +47,19 @@
 		if (currentGroupSlug) {
 			primaryItems.push(
 				{
-					label: currentGroup?.name ?? 'Group Profile',
-					href: `/groups/${currentGroupSlug}`,
+					label: groupContext.currentGroupName,
+					href: groupContext.groupProfileHref,
 					icon: IconUsers
 				},
 				{
 					label: 'Updates',
-					href: `/groups/${currentGroupSlug}/news`,
+					href: groupContext.groupNewsHref,
 					icon: IconNewspaper,
 					match: 'prefix'
 				},
 				{
 					label: 'Volunteer Opportunities',
-					href: `/volunteer/groups/${currentGroupSlug}`,
+					href: groupContext.volunteerGroupHref,
 					icon: IconHandHeart,
 					tone: 'tertiary'
 				}
@@ -75,7 +68,7 @@
 			if (currentGroupCanEdit) {
 				primaryItems.push({
 					label: 'Manage Group',
-					href: `/groups/${currentGroupSlug}/manage`,
+					href: groupContext.manageGroupHref,
 					icon: IconSquarePen,
 					tone: 'secondary',
 					match: 'prefix'
@@ -96,7 +89,7 @@
 			.slice(0, 4)
 			.map((group) => ({
 				label: group.name,
-				href: `/groups/${group.slug}/manage`,
+				href: buildGroupManageHref(group.slug),
 				icon: IconUsers,
 				tone: 'primary'
 			}));
