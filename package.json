@@ -62,7 +62,6 @@
 	},
 	"dependencies": {
 		"@aws-sdk/client-bedrock-runtime": "^3.1147.0",
-		"@aws-sdk/client-ses": "^3.1147.0",
 		"@aws-sdk/client-sesv2": "^3.1147.0",
 		"@google/genai": "^2.27.0",
 		"@lucide/svelte": "^1.52.0",
