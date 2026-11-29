@@ -7,8 +7,6 @@ readonly compose_directory="$repository_path/ops/farin"
 readonly compose_file="$compose_directory/compose.yaml"
 readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
-readonly build_env_file='/etc/3fp/build.env'
-readonly production_env_file='/etc/3fp/production.env'
 readonly public_health_url='https://3fp.org/api/health'
 readonly health_max_attempts=90
 readonly image_name='3fp-road-id:farin'
@@ -347,7 +345,6 @@ IFS= read -r expected_commit || true
 exec </dev/null
 case "$deploy_ref" in
 	refs/heads/main) ;;
-	refs/tags/*) ;;
 	*)
 		printf 'Rejected deployment ref.\n' >&2
 		exit 2
@@ -370,11 +367,11 @@ if [[ ! -d "$repository_path/.git" ]]; then
 		printf 'Deployment checkout path exists and is not empty.\n' >&2
 		exit 1
 	fi
-	git clone --quiet --no-checkout "$repository_url" "$repository_path"
+	git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
 fi
 
 git -C "$repository_path" remote set-url origin "$repository_url"
-git -C "$repository_path" fetch --quiet --force --prune --tags origin "$deploy_ref"
+git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
 target_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
 if [[ "$target_commit" != "$expected_commit" ]]; then
 	printf 'Fetched ref does not match the commit that passed CI.\n' >&2
@@ -405,7 +402,7 @@ if [[ -n "$(git -C "$repository_path" status --porcelain --untracked-files=all)"
 	printf 'Deployment checkout is not clean after checkout.\n' >&2
 	exit 1
 fi
-if [[ ! -f "$compose_file" || ! -r "$build_env_file" || ! -r "$production_env_file" ]]; then
+if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
 	printf 'Farin deployment files or environment files are missing.\n' >&2
 	exit 1
 fi
