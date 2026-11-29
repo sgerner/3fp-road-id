@@ -4,7 +4,7 @@ import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 import { readJsonBody } from '#lib/server/security';
 import { pickEmergencyContactFields } from '#lib/server/emergencyContacts';
 import { ensureRoadIdProfileExists } from '#lib/server/roadId';
-import { normalizeContactPhoneInput } from '#lib/server/roadIdProfile';
+import { normalizeContactPhoneInput, validateDialablePhoneInput } from '#lib/server/roadIdProfile';
 
 export async function POST({ request, cookies }) {
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
@@ -24,9 +24,14 @@ export async function POST({ request, cookies }) {
 	if (!safeFields) {
 		return json({ error: 'No valid contact fields were provided.' }, { status: 400 });
 	}
-	if (typeof safeFields.contact_phone === 'string') {
-		safeFields.contact_phone = normalizeContactPhoneInput(safeFields.contact_phone);
+	const phoneValidation = validateDialablePhoneInput(safeFields.contact_phone, {
+		allowEmpty: false,
+		errorMessage: 'Enter a valid phone number for each emergency contact.'
+	});
+	if (!phoneValidation.ok) {
+		return json({ error: phoneValidation.error }, { status: 400 });
 	}
+	safeFields.contact_phone = normalizeContactPhoneInput(safeFields.contact_phone);
 
 	const requestSupabase = createRequestSupabaseClient(accessToken);
 	const ensured = await ensureRoadIdProfileExists({

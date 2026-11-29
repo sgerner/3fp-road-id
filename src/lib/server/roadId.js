@@ -29,10 +29,21 @@ export function pickRoadIdProfileFields(value) {
 	return Object.keys(result).length ? result : null;
 }
 
+/**
+ * @param {any} value
+ * @returns {string}
+ */
+function maskEmailFullName(value) {
+	if (value === null || value === undefined) return '';
+	const trimmed = String(value).trim();
+	if (!trimmed || trimmed.includes('@')) return '';
+	return trimmed;
+}
+
 export function formatPublicResponderProfile(profile, isOwner = false) {
 	if (!profile || typeof profile !== 'object') return null;
 	return {
-		full_name: profile.full_name ?? '',
+		full_name: maskEmailFullName(profile.full_name),
 		phone: profile.phone ?? '',
 		blood_type: profile.blood_type ?? '',
 		allergies: profile.allergies ?? '',
@@ -128,7 +139,7 @@ export async function ensureRoadIdProfileExists({
 		return { ok: true, profile: existing };
 	}
 
-	let seedName = String(fallbackFullName || '').trim();
+	let seedName = maskEmailFullName(fallbackFullName);
 	let seedPhone = String(fallbackPhone || '').trim();
 	if (!seedName || !seedPhone) {
 		const { data: accountProfile } = await client
@@ -137,7 +148,7 @@ export async function ensureRoadIdProfileExists({
 			.eq('user_id', userId)
 			.maybeSingle();
 		if (!seedName && accountProfile?.full_name) {
-			seedName = String(accountProfile.full_name).trim();
+			seedName = maskEmailFullName(accountProfile.full_name);
 		}
 		if (!seedPhone && accountProfile?.phone) {
 			seedPhone = String(accountProfile.phone).trim();
@@ -163,6 +174,16 @@ export async function ensureRoadIdProfileExists({
 	return { ok: true, profile: inserted };
 }
 
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   userId: string | null | undefined,
+ *   rawCode: any,
+ *   seedFullName?: string | null,
+ *   seedPhone?: string | null,
+ *   allowAlreadyOwned?: boolean
+ * }} options
+ */
 export async function claimRoadIdCodeForUser({
 	serviceSupabase,
 	userId,
@@ -189,7 +210,7 @@ export async function claimRoadIdCodeForUser({
 	const { data: rpcData, error: rpcError } = await serviceSupabase.rpc('claim_road_id_code', {
 		target_code: code,
 		claimant_user_id: userId,
-		seed_full_name: seedFullName || null,
+		seed_full_name: maskEmailFullName(seedFullName) || null,
 		seed_phone: seedPhone || null
 	});
 

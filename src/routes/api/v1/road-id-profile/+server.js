@@ -6,7 +6,7 @@ import { loadUserRoadIdBundle, pickRoadIdProfileFields } from '#lib/server/roadI
 import {
 	ALLOWED_BLOOD_TYPES,
 	formatMedicationList,
-	normalizeContactPhoneInput
+	validateDialablePhoneInput
 } from '#lib/server/roadIdProfile';
 
 export async function GET({ cookies }) {
@@ -56,8 +56,15 @@ export async function PUT({ request, cookies }) {
 	if (Object.prototype.hasOwnProperty.call(safeFields, 'medication')) {
 		safeFields.medication = formatMedicationList(safeFields.medication);
 	}
-	if (Object.prototype.hasOwnProperty.call(safeFields, 'phone') && safeFields.phone) {
-		safeFields.phone = normalizeContactPhoneInput(safeFields.phone);
+	if (Object.prototype.hasOwnProperty.call(safeFields, 'phone')) {
+		const phoneValidation = validateDialablePhoneInput(safeFields.phone, {
+			allowEmpty: true,
+			errorMessage: 'Enter a valid phone number for your Emergency ID card.'
+		});
+		if (!phoneValidation.ok) {
+			return json({ error: phoneValidation.error }, { status: 400 });
+		}
+		safeFields.phone = phoneValidation.value;
 	}
 
 	const requestSupabase = createRequestSupabaseClient(accessToken);

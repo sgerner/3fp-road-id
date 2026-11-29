@@ -1,4 +1,4 @@
-import { normalizeE164PhoneNumber, normalizePhoneNumber } from '../utils/phone.js';
+import { normalizeE164PhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
 
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 export const ALLOWED_BLOOD_TYPES = new Set(['', ...BLOOD_TYPE_OPTIONS]);
@@ -18,6 +18,19 @@ export function isValidRoadIdCode(code) {
 function cleanText(value, maxLength) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim().slice(0, maxLength);
+}
+
+/**
+ * Masks email-valued strings so private addresses never surface as rider display
+ * or responder names.
+ * @param {any} value
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+function sanitizePublicRiderName(value, maxLength = MAX_NAME_LENGTH) {
+	const cleaned = cleanText(value, maxLength);
+	if (!cleaned || cleaned.includes('@')) return '';
+	return cleaned;
 }
 
 export function normalizeMedicationToken(value) {
@@ -41,6 +54,36 @@ export function normalizeContactPhoneInput(value) {
 	const raw = cleanText(value, MAX_PHONE_LENGTH);
 	if (!raw) return '';
 	return normalizeE164PhoneNumber(raw) || raw;
+}
+
+/**
+ * Validates that a phone input contains at least seven dialable digits (unless
+ * `allowEmpty` is enabled and the input is blank) and returns the normalized value.
+ * @param {any} value
+ * @param {{ allowEmpty?: boolean, errorMessage?: string }} [options]
+ * @returns {{ ok: true, value: string } | { ok: false, error: string }}
+ */
+export function validateDialablePhoneInput(
+	value,
+	{ allowEmpty = false, errorMessage = 'Enter a valid phone number.' } = {}
+) {
+	if (value === null || value === undefined) {
+		return allowEmpty ? { ok: true, value: '' } : { ok: false, error: errorMessage };
+	}
+	if (typeof value !== 'string') {
+		return { ok: false, error: errorMessage };
+	}
+	const trimmed = value.trim();
+	if (!trimmed) {
+		return allowEmpty ? { ok: true, value: '' } : { ok: false, error: errorMessage };
+	}
+	if (trimmed.length > MAX_PHONE_LENGTH) {
+		return { ok: false, error: 'Phone number is too long.' };
+	}
+	if (normalizePhoneNumber(trimmed).length < 7) {
+		return { ok: false, error: errorMessage };
+	}
+	return { ok: true, value: normalizeContactPhoneInput(trimmed) };
 }
 
 export function sortEmergencyContacts(contacts) {
@@ -92,8 +135,8 @@ export function reconcileRiderSafetyData({
 	emergencyContacts = [],
 	preferRoadIdIdentity = false
 } = {}) {
-	const profileName = cleanText(profileRow?.full_name, MAX_NAME_LENGTH);
-	const roadName = cleanText(roadIdRow?.full_name, MAX_NAME_LENGTH);
+	const profileName = sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH);
+	const roadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
 	const fullName = preferRoadIdIdentity ? roadName || profileName : profileName || roadName;
 
 	const profilePhone = cleanText(profileRow?.phone, MAX_PHONE_LENGTH);
@@ -444,16 +487,16 @@ export async function saveUnifiedRiderSafety(
 		if (currentContacts === undefined) currentContacts = loaded.emergencyContacts;
 	}
 
-	const cleanedName = cleanText(fullName, MAX_NAME_LENGTH);
+	const cleanedName = sanitizePublicRiderName(fullName, MAX_NAME_LENGTH);
 	const cleanedPhone = cleanText(phone, MAX_PHONE_LENGTH);
 
 	const nextFullName = safety?.hasEmergencyName
-		? cleanText(safety.emergency_full_name, MAX_NAME_LENGTH) || cleanedName
+		? sanitizePublicRiderName(safety.emergency_full_name, MAX_NAME_LENGTH)
 		: allowBlankIdentity
 			? cleanedName
-			: cleanedName || cleanText(currentRoadId?.full_name, MAX_NAME_LENGTH);
+			: cleanedName || sanitizePublicRiderName(currentRoadId?.full_name, MAX_NAME_LENGTH);
 	const nextPhone = safety?.hasEmergencyPhone
-		? cleanText(safety.emergency_phone, MAX_PHONE_LENGTH) || cleanedPhone
+		? cleanText(safety.emergency_phone, MAX_PHONE_LENGTH)
 		: allowBlankIdentity
 			? cleanedPhone
 			: cleanedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH);
@@ -470,6 +513,8 @@ export async function saveUnifiedRiderSafety(
 
 	const shouldWriteRoadId =
 		Boolean(currentRoadId) ||
+		Boolean(safety?.hasEmergencyName) ||
+		Boolean(safety?.hasEmergencyPhone) ||
 		Boolean(safety?.hasMedicalFields) ||
 		Boolean(safety?.hasContactsList) ||
 		Boolean(nextFullName) ||
@@ -663,13 +708,19 @@ export async function syncVolunteerContactToProfile(
 
 	let updatedRoadId = currentRoadId;
 	if (shouldEnsureRoadId) {
+		const preservedRoadName = currentRoadId
+			? sanitizePublicRiderName(currentRoadId.full_name, MAX_NAME_LENGTH)
+			: sanitizePublicRiderName(nextFullName, MAX_NAME_LENGTH);
+		const preservedRoadPhone = currentRoadId
+			? cleanText(currentRoadId.phone, MAX_PHONE_LENGTH)
+			: normalizedPhone;
 		const roadIdRes = await supabase
 			.from('road_id_profiles')
 			.upsert(
 				{
 					user_id: userId,
-					full_name: nextFullName || cleanText(currentRoadId?.full_name, MAX_NAME_LENGTH),
-					phone: normalizedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH),
+					full_name: preservedRoadName,
+					phone: preservedRoadPhone,
 					blood_type: cleanText(currentRoadId?.blood_type, MAX_BLOOD_TYPE_LENGTH),
 					allergies: cleanText(currentRoadId?.allergies, MAX_MEDICAL_TEXT_LENGTH),
 					medication: formatMedicationList(currentRoadId?.medication)

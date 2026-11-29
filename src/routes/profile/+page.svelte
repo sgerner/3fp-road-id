@@ -17,7 +17,7 @@
 	import IconUserCircle2 from '@lucide/svelte/icons/circle-user-round';
 	import IconX from '@lucide/svelte/icons/x';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
-	import { formatPhoneNumber } from '#lib/utils/phone';
+	import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone';
 	import { renderPrintableQrSheetSvg, renderQrSvg } from '#lib/utils/qr';
 	import {
 		ALLERGY_OPTIONS,
@@ -27,29 +27,50 @@
 		splitCommaItems
 	} from '#lib/utils/roadId';
 
+	/**
+	 * @param {any} value
+	 * @param {any} [email]
+	 */
+	function sanitizeAccountDisplayName(value, email = '') {
+		const trimmed = String(value ?? '').trim();
+		if (!trimmed) return '';
+		const normalizedEmail = String(email ?? '')
+			.trim()
+			.toLowerCase();
+		if ((normalizedEmail && trimmed.toLowerCase() === normalizedEmail) || trimmed.includes('@')) {
+			return '';
+		}
+		return trimmed;
+	}
+
 	const { data } = $props();
 	function getPageData() {
 		return data ?? {};
 	}
 	const pageData = getPageData();
+	const initialUser = pageData.currentUser ?? null;
 
-	const currentUser = pageData.currentUser ?? null;
-	const recommendationOptions = (pageData.recommendationOptions ?? []).filter(Boolean);
-	const interestSuggestions = (pageData.interestSuggestions ?? []).filter(Boolean);
+	const currentUser = $derived(data?.currentUser ?? null);
+	const recommendationOptions = $derived((data?.recommendationOptions ?? []).filter(Boolean));
+	const interestSuggestions = $derived((data?.interestSuggestions ?? []).filter(Boolean));
 	const existingProfile = pageData.profile ?? null;
 	const existingRoadId = pageData.roadIdProfile ?? null;
-	const publicOrigin = String(pageData.publicOrigin || 'https://3fp.org').replace(/\/+$/, '');
+	const publicOrigin = $derived(
+		String(data?.publicOrigin || 'https://3fp.org').replace(/\/+$/, '')
+	);
 	const existingContext = pageData.context ?? {
 		location: '',
 		interests: [],
 		recommendation_focus: []
 	};
 
-	const defaultAccountName =
-		existingProfile?.full_name ?? currentUser?.user_metadata?.full_name ?? '';
+	const defaultAccountName = sanitizeAccountDisplayName(
+		existingProfile?.full_name ?? initialUser?.user_metadata?.full_name ?? '',
+		initialUser?.email
+	);
 	const defaultAccountPhone = formatPhoneNumber(existingProfile?.phone ?? '');
 
-	let fullName = $state(defaultAccountName || currentUser?.email || '');
+	let fullName = $state(defaultAccountName);
 	let phone = $state(defaultAccountPhone);
 	let avatarUrl = $state(existingProfile?.avatar_url ?? '');
 	let bio = $state(existingProfile?.bio ?? '');
@@ -77,14 +98,25 @@
 	// ---------------------------
 	// Emergency ID / Safety & Road ID State (decoupled from SMS opt-ins)
 	// ---------------------------
-	let emergencyFullName = $state(
-		String(existingRoadId?.full_name || defaultAccountName || '').trim()
+	const initialEmergencyName = sanitizeAccountDisplayName(
+		existingRoadId?.full_name || defaultAccountName,
+		initialUser?.email
 	);
+	const hasClearedRoadIdName =
+		existingRoadId?.has_explicit_name === true && existingRoadId?.full_name === '';
+	const hasClearedRoadIdPhone =
+		existingRoadId?.has_explicit_phone === true && existingRoadId?.phone === '';
+
+	let emergencyFullName = $state(hasClearedRoadIdName ? '' : initialEmergencyName);
 	let emergencyPhone = $state(
-		formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
+		hasClearedRoadIdPhone
+			? ''
+			: formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
 	);
-	let emergencyNameOverridden = $state(Boolean(String(existingRoadId?.full_name ?? '').trim()));
-	let emergencyPhoneOverridden = $state(Boolean(String(existingRoadId?.phone ?? '').trim()));
+	let emergencyNameOverridden = $state(Boolean(initialEmergencyName) || hasClearedRoadIdName);
+	let emergencyPhoneOverridden = $state(
+		Boolean(String(existingRoadId?.phone ?? '').trim()) || hasClearedRoadIdPhone
+	);
 	let emergencyBloodType = $state(existingRoadId?.blood_type ?? '');
 	let emergencyAllergies = $state(existingRoadId?.allergies ?? '');
 	let emergencyMedication = $state(existingRoadId?.medication ?? '');
@@ -108,7 +140,7 @@
 			? [...pageData.linkedCodes]
 			: (pageData.claimedCodes ?? []).map((code) => ({ code, created_at: null }))
 	);
-	let claimedNoticeCode = $state(pageData.claimedCode ?? null);
+	let claimedNoticeCode = $derived(currentUser ? (data?.claimedCode ?? null) : null);
 	let claimCodeInput = $state('');
 	let claimingCode = $state(false);
 	let claimError = $state('');
@@ -126,6 +158,111 @@
 
 	let qrScope = $state('all');
 	let qrCopiesPerCode = $state(2);
+	let activeSessionUserId = initialUser?.id ?? null;
+
+	$effect(() => {
+		const nextUser = currentUser;
+		const nextUserId = nextUser?.id ?? null;
+		if (nextUserId === activeSessionUserId) return;
+		activeSessionUserId = nextUserId;
+
+		if (!nextUserId) {
+			fullName = '';
+			phone = '';
+			avatarUrl = '';
+			bio = '';
+			hasSmsSubscription = false;
+			smsPhone = '';
+			smsConsent = false;
+			smsRideReminders = false;
+			smsVolunteerReminders = false;
+			smsAdminMessages = false;
+			smsBikeValetMessages = false;
+			location = '';
+			locationConfirmation = '';
+			interests = [];
+			recommendationFocus = [];
+			customInterest = '';
+			emergencyFullName = '';
+			emergencyPhone = '';
+			emergencyNameOverridden = false;
+			emergencyPhoneOverridden = false;
+			emergencyBloodType = '';
+			emergencyAllergies = '';
+			emergencyMedication = '';
+			emergencyContacts = [];
+			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
+			linkedCodes = [];
+			claimedNoticeCode = null;
+			claimCodeInput = '';
+			confirmUnlinkCode = '';
+			saveError = '';
+			saveSuccess = '';
+			emergencySaveError = '';
+			emergencySaveSuccess = '';
+			contactError = '';
+			contactSuccess = '';
+			claimError = '';
+			claimSuccess = '';
+			return;
+		}
+
+		const nextProfile = data?.profile ?? null;
+		const nextRoadId = data?.roadIdProfile ?? null;
+		const nextContext = data?.context ?? {
+			location: '',
+			interests: [],
+			recommendation_focus: []
+		};
+		const nextAccountName = sanitizeAccountDisplayName(
+			nextProfile?.full_name ?? nextUser?.user_metadata?.full_name ?? '',
+			nextUser?.email
+		);
+		const nextAccountPhone = formatPhoneNumber(nextProfile?.phone ?? '');
+		const nextEmergencyName = sanitizeAccountDisplayName(
+			nextRoadId?.full_name || nextAccountName,
+			nextUser?.email
+		);
+		const nextClearedName = nextRoadId?.has_explicit_name === true && nextRoadId?.full_name === '';
+		const nextClearedPhone = nextRoadId?.has_explicit_phone === true && nextRoadId?.phone === '';
+
+		fullName = nextAccountName;
+		phone = nextAccountPhone;
+		avatarUrl = nextProfile?.avatar_url ?? '';
+		bio = nextProfile?.bio ?? '';
+		hasSmsSubscription = data?.hasSmsSubscription === true;
+		smsPhone = data?.smsPreferences?.phone ?? '';
+		smsConsent = data?.smsPreferences?.status === 'active';
+		smsRideReminders = data?.smsPreferences?.ride_reminders === true;
+		smsVolunteerReminders = data?.smsPreferences?.volunteer_reminders === true;
+		smsAdminMessages = data?.smsPreferences?.admin_messages === true;
+		smsBikeValetMessages = data?.smsPreferences?.bike_valet_messages === true;
+		location = nextContext?.location ?? '';
+		locationConfirmation = nextContext?.home_location?.label ?? '';
+		interests = [...(nextContext?.interests ?? [])];
+		recommendationFocus = [...(nextContext?.recommendation_focus ?? [])];
+		emergencyFullName = nextClearedName ? '' : nextEmergencyName;
+		emergencyPhone = nextClearedPhone
+			? ''
+			: formatPhoneNumber(nextRoadId?.phone || nextProfile?.phone || '');
+		emergencyNameOverridden = Boolean(nextEmergencyName) || nextClearedName;
+		emergencyPhoneOverridden = Boolean(String(nextRoadId?.phone ?? '').trim()) || nextClearedPhone;
+		emergencyBloodType = nextRoadId?.blood_type ?? '';
+		emergencyAllergies = nextRoadId?.allergies ?? '';
+		emergencyMedication = nextRoadId?.medication ?? '';
+		emergencyContacts = (data?.emergencyContacts ?? []).map((contact) => ({
+			id: contact.id ?? null,
+			contact_name: contact.contact_name ?? '',
+			contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
+			contact_relationship: contact.contact_relationship ?? ''
+		}));
+		newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
+		linkedCodes =
+			Array.isArray(data?.linkedCodes) && data.linkedCodes.length
+				? [...data.linkedCodes]
+				: (data?.claimedCodes ?? []).map((code) => ({ code, created_at: null }));
+		claimedNoticeCode = data?.claimedCode ?? null;
+	});
 
 	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
 
@@ -440,17 +577,35 @@
 			}
 
 			const savedProfile = payload?.profile ?? null;
-			fullName = savedProfile?.full_name ?? fullName;
+			fullName = sanitizeAccountDisplayName(
+				savedProfile?.full_name ?? fullName,
+				currentUser?.email
+			);
 			phone = formatPhoneNumber(savedProfile?.phone ?? '');
 			avatarUrl = savedProfile?.avatar_url ?? avatarUrl;
 			bio = savedProfile?.bio ?? bio;
 			if (payload?.roadIdProfile) {
-				emergencyFullName = payload.roadIdProfile.full_name || fullName;
-				emergencyPhone = formatPhoneNumber(
-					payload.roadIdProfile.phone || savedProfile?.phone || ''
+				const nextRoadName = sanitizeAccountDisplayName(
+					payload.roadIdProfile.full_name ?? '',
+					currentUser?.email
 				);
+				emergencyFullName = emergencyNameOverridden ? nextRoadName : nextRoadName || fullName;
+				emergencyPhone = formatPhoneNumber(
+					emergencyPhoneOverridden
+						? (payload.roadIdProfile.phone ?? '')
+						: payload.roadIdProfile.phone || savedProfile?.phone || ''
+				);
+				emergencyNameOverridden =
+					emergencyNameOverridden ||
+					Boolean(nextRoadName) ||
+					nextRoadName !== String(fullName || '').trim();
+				emergencyPhoneOverridden =
+					emergencyPhoneOverridden ||
+					Boolean(String(payload.roadIdProfile.phone ?? '').trim()) ||
+					normalizePhoneNumber(payload.roadIdProfile.phone ?? '') !==
+						normalizePhoneNumber(savedProfile?.phone ?? '');
 			} else if (!emergencyNameOverridden && savedProfile?.full_name) {
-				emergencyFullName = savedProfile.full_name;
+				emergencyFullName = sanitizeAccountDisplayName(savedProfile.full_name, currentUser?.email);
 			}
 			if (payload?.safetyProfile) {
 				emergencyBloodType = payload.safetyProfile.blood_type ?? '';
@@ -538,6 +693,26 @@
 		contactError = '';
 
 		try {
+			for (const contact of emergencyContacts) {
+				const cName = String(contact.contact_name ?? '').trim();
+				const cPhone = String(contact.contact_phone ?? '').trim();
+				const cRel = String(contact.contact_relationship ?? '').trim();
+				if (!cName && !cPhone && !cRel) continue;
+				if (!cName || !cPhone) {
+					throw new Error('Each emergency contact requires both a name and phone number.');
+				}
+			}
+
+			const draftName = String(newContact.contact_name ?? '').trim();
+			const draftPhone = String(newContact.contact_phone ?? '').trim();
+			const draftRelationship = String(newContact.contact_relationship ?? '').trim();
+			const hasDraftContact = Boolean(draftName || draftPhone || draftRelationship);
+			if (hasDraftContact && (!draftName || !draftPhone)) {
+				throw new Error(
+					'Enter both a name and phone number for the new emergency contact, or clear the draft fields.'
+				);
+			}
+
 			const normalizedMedication = splitCommaItems(
 				emergencyMedication,
 				normalizeMedicationItem
@@ -562,24 +737,42 @@
 
 			const saved = payload?.profile ?? null;
 			if (saved) {
-				emergencyFullName = saved.full_name ?? emergencyFullName;
-				emergencyPhone = formatPhoneNumber(saved.phone ?? emergencyPhone);
+				const nextSavedName = sanitizeAccountDisplayName(saved.full_name ?? '', currentUser?.email);
+				const nextSavedPhone = formatPhoneNumber(saved.phone ?? '');
+				emergencyFullName = nextSavedName;
+				emergencyPhone = nextSavedPhone;
 				emergencyBloodType = saved.blood_type ?? emergencyBloodType;
 				emergencyAllergies = saved.allergies ?? normalizedAllergies;
 				emergencyMedication = saved.medication ?? normalizedMedication;
-				emergencyNameOverridden = Boolean(String(emergencyFullName || '').trim());
-				emergencyPhoneOverridden = Boolean(String(emergencyPhone || '').trim());
+				emergencyNameOverridden =
+					emergencyNameOverridden ||
+					Boolean(nextSavedName) ||
+					nextSavedName !== String(fullName || '').trim();
+				emergencyPhoneOverridden =
+					emergencyPhoneOverridden ||
+					Boolean(nextSavedPhone) ||
+					normalizePhoneNumber(nextSavedPhone) !== normalizePhoneNumber(phone || '');
 			}
 
-			// Persist any inline edits to emergency contacts (supporting seeded contacts without id too).
+			// Persist any inline edits or deletions to emergency contacts after road_id_profiles exists.
+			let contactsMutated = false;
 			const updatedContacts = [];
 			for (const contact of emergencyContacts) {
 				const cName = String(contact.contact_name ?? '').trim();
 				const cPhone = String(contact.contact_phone ?? '').trim();
 				const cRel = String(contact.contact_relationship ?? '').trim();
-				if (!cName && !cPhone && !cRel) continue;
-				if (!cName || !cPhone) {
-					throw new Error('Each emergency contact requires both a name and phone number.');
+				if (!cName && !cPhone && !cRel) {
+					if (contact?.id) {
+						const deleteRes = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
+							method: 'DELETE'
+						});
+						const deleteData = await deleteRes.json().catch(() => ({}));
+						if (!deleteRes.ok) {
+							throw new Error(deleteData?.error || 'Unable to remove emergency contact.');
+						}
+						contactsMutated = true;
+					}
+					continue;
 				}
 				if (contact?.id) {
 					const cRes = await fetch(`/api/v1/emergency-contacts/${contact.id}`, {
@@ -595,6 +788,7 @@
 					if (!cRes.ok) {
 						throw new Error(cData?.error || 'Unable to update emergency contact.');
 					}
+					contactsMutated = true;
 					updatedContacts.push({
 						id: contact.id,
 						contact_name: cName,
@@ -616,6 +810,7 @@
 					if (!createRes.ok) {
 						throw new Error(createData?.error || 'Unable to create emergency contact.');
 					}
+					contactsMutated = true;
 					if (createData?.contact) {
 						updatedContacts.push({
 							id: createData.contact.id,
@@ -628,21 +823,22 @@
 			}
 
 			// If the rider also filled in the new contact fields, save that contact too.
-			if (newContact.contact_name.trim() && newContact.contact_phone.trim()) {
+			if (hasDraftContact) {
 				const addRes = await fetch('/api/v1/emergency-contacts', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
 						profile_id: currentUser.id,
-						contact_name: newContact.contact_name.trim(),
-						contact_phone: newContact.contact_phone.trim(),
-						contact_relationship: newContact.contact_relationship.trim()
+						contact_name: draftName,
+						contact_phone: draftPhone,
+						contact_relationship: draftRelationship
 					})
 				});
 				const addPayload = await addRes.json().catch(() => ({}));
 				if (!addRes.ok) {
 					throw new Error(addPayload?.error || 'Unable to create emergency contact.');
 				}
+				contactsMutated = true;
 				if (addPayload?.contact) {
 					updatedContacts.push({
 						id: addPayload.contact.id,
@@ -655,7 +851,9 @@
 			}
 
 			emergencyContacts = updatedContacts;
-			await syncPrimaryContactToRiderProfile(updatedContacts);
+			if (contactsMutated) {
+				await syncPrimaryContactToRiderProfile(updatedContacts);
+			}
 			emergencySaveSuccess = 'Emergency ID saved.';
 		} catch (err) {
 			emergencySaveError = err?.message || 'Unable to save Emergency ID.';
@@ -1494,7 +1692,8 @@
 			>
 				<input class="mt-1 h-5 w-5 shrink-0" type="checkbox" bind:checked={smsConsent} />
 				<span class="text-sm leading-relaxed font-medium">
-					{pageData.smsConsentText ??
+					{data?.smsConsentText ??
+						pageData.smsConsentText ??
 						'By checking this box, I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'}
 				</span>
 			</label>

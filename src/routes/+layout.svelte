@@ -8,6 +8,7 @@
 	import { toaster } from './toaster-svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
+	import { refreshPageData } from '#lib/client/navigation';
 	import { syncServerSession } from '#lib/security/session';
 	import {
 		isSafeInternalPath,
@@ -643,13 +644,16 @@
 		const client = await ensureAuthSubscription();
 		await client.auth.signOut();
 		await syncSessionCookie(null);
+		user = null;
 		showLogin = false;
 		showUserMenu = false;
+		showMobileMenu = false;
 		email = '';
 		userProfile = null;
 		claimedCodes = [];
 		ownedGroups = [];
 		profileCanManageSms = false;
+		await refreshPageData();
 	}
 
 	function toggleLogin() {
