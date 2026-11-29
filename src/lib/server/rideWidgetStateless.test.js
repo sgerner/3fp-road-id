@@ -316,10 +316,9 @@ test('hooks.server.js and Caddyfile.fragment allow external framing on /ride/wid
 		path.join(repoRoot, 'ops/farin/Caddyfile.fragment'),
 		'utf8'
 	);
-	assert.match(caddyFragment, /@widget_frame\s+path\s+\/ride\/widget\/frame\*/);
-	assert.match(caddyFragment, /-X-Frame-Options/);
-	assert.match(caddyFragment, /Content-Security-Policy\s+"frame-ancestors \*"/);
-	assert.match(caddyFragment, /import\s+security_headers/);
+	assert.doesNotMatch(caddyFragment, /import\s+security_headers/);
+	assert.doesNotMatch(caddyFragment, /X-Frame-Options/i);
+	assert.match(caddyFragment, /reverse_proxy\s+3fp-web:3000/);
 
 	const farinReadme = fs.readFileSync(path.join(repoRoot, 'ops/farin/README.md'), 'utf8');
 	assert.match(farinReadme, /caddy reload/i);
