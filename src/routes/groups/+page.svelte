@@ -1,9 +1,16 @@
 <script>
 	let { data } = $props();
-	import { goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
+	import {
+		applyGroupsUrlState,
+		countAdvancedGroupFilters,
+		normalizeDirectoryView,
+		parseGroupsUrlState,
+		resolveGroupMapBadge
+	} from '#lib/url/directoryUrlState';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -14,12 +21,17 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconLoader2 from '@lucide/svelte/icons/loader-circle';
+	import IconX from '@lucide/svelte/icons/x';
 	import { fade, slide } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
+	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
 
+	/**
+	 * @param {string} url
+	 */
 	function markImageFailed(url) {
 		if (!url || failedImageUrls[url]) return;
 		failedImageUrls = { ...failedImageUrls, [url]: true };
@@ -28,7 +40,23 @@
 	function getInitialFilters() {
 		return data.filters ?? {};
 	}
+	function getInitialUrlState() {
+		return parseGroupsUrlState(appPage.url.searchParams);
+	}
+	function getInitialShowAdvanced() {
+		const initial = data.filters ?? {};
+		return (
+			countAdvancedGroupFilters({
+				groupTypes: data.group_types || [],
+				group_type_ids: initial.group_type_ids || [],
+				skill_level_ids: initial.skill_level_ids || [],
+				audience_focus_ids: initial.audience_focus_ids || [],
+				riding_discipline_ids: initial.riding_discipline_ids || []
+			}) > 0
+		);
+	}
 	const initialFilters = getInitialFilters();
+	const initialUrlState = getInitialUrlState();
 	const authRequired = $derived(
 		appPage.url.searchParams.get('auth') === 'required' && !data?.user?.id
 	);
@@ -39,95 +67,192 @@
 			: ''
 	);
 	const heroImage = $derived(rawHeroImage && !failedImageUrls[rawHeroImage] ? rawHeroImage : '');
-	const regionCount = $derived(
-		new Set((data.mapPoints || []).map((g) => g.state_region).filter(Boolean)).size || 0
-	);
+	const directoryTotalGroups = $derived(data.directoryTotalGroups ?? data.totalGroups ?? 0);
+	const regionCount = $derived(data.regionCount ?? 0);
 
-	let q = $state(initialFilters.q || '');
-	let country = $state(initialFilters.country || '');
-	let state_region = $state(initialFilters.state_region || '');
+	let q = $state(initialFilters.q ?? initialUrlState.q ?? '');
+	let country = $state(initialFilters.country ?? initialUrlState.country ?? '');
+	let state_region = $state(initialFilters.state_region ?? initialUrlState.state_region ?? '');
 	let sort = $state(initialFilters.sort || 'name');
-	let group_type_ids = $state((initialFilters.group_type_ids || []).slice());
-	let skill_level_ids = $state((initialFilters.skill_level_ids || []).slice());
-	let audience_focus_ids = $state((initialFilters.audience_focus_ids || []).slice());
-	let riding_discipline_ids = $state((initialFilters.riding_discipline_ids || []).slice());
-	let page = $state(initialFilters.page || 1);
+	let view = $state(
+		normalizeDirectoryView(initialFilters.view ?? initialUrlState.view, 'list') === 'map'
+			? 'map'
+			: 'list'
+	);
+	let group_type_ids = $state(
+		(initialFilters.group_type_ids ?? initialUrlState.group_type_ids ?? []).slice()
+	);
+	let skill_level_ids = $state(
+		(initialFilters.skill_level_ids ?? initialUrlState.skill_level_ids ?? []).slice()
+	);
+	let audience_focus_ids = $state(
+		(initialFilters.audience_focus_ids ?? initialUrlState.audience_focus_ids ?? []).slice()
+	);
+	let riding_discipline_ids = $state(
+		(initialFilters.riding_discipline_ids ?? initialUrlState.riding_discipline_ids ?? []).slice()
+	);
+	let page = $state(initialFilters.page || initialUrlState.page || 1);
 	const limit = $derived(data.filters?.limit || 24);
 
-	$effect(() => {
-		const next = data.filters ?? {};
-		q = next.q || '';
-		country = next.country || '';
-		state_region = next.state_region || '';
-		sort = next.sort || 'name';
-		group_type_ids = (next.group_type_ids || []).slice();
-		skill_level_ids = (next.skill_level_ids || []).slice();
-		audience_focus_ids = (next.audience_focus_ids || []).slice();
-		riding_discipline_ids = (next.riding_discipline_ids || []).slice();
-		page = next.page || 1;
-	});
-
 	// Advanced filters collapse state
-	let showAdvanced = $state(false);
-	let showMap = $state(false);
+	let showAdvanced = $state(getInitialShowAdvanced());
+	const showMap = $derived(view === 'map');
 	let showMapLightbox = $state(false);
+	/** @type {HTMLElement | undefined} */
 	let groupCardsEl = $state();
 	let scrollToCardsAfterSearch = $state(false);
 
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let applyTimer;
+	let hasPendingApply = false;
+
+	function cancelPendingApply() {
+		clearTimeout(applyTimer);
+		applyTimer = undefined;
+		hasPendingApply = false;
+	}
+
+	function syncStateFromServer() {
+		const next = data.filters ?? {};
+		const parsed = parseGroupsUrlState(appPage.url.searchParams);
+		q = next.q ?? parsed.q ?? '';
+		country = next.country ?? parsed.country ?? '';
+		state_region = next.state_region ?? parsed.state_region ?? '';
+		sort = next.sort || 'name';
+		view = normalizeDirectoryView(next.view ?? parsed.view, 'list') === 'map' ? 'map' : 'list';
+		group_type_ids = (next.group_type_ids ?? parsed.group_type_ids ?? []).slice();
+		skill_level_ids = (next.skill_level_ids ?? parsed.skill_level_ids ?? []).slice();
+		audience_focus_ids = (next.audience_focus_ids ?? parsed.audience_focus_ids ?? []).slice();
+		riding_discipline_ids = (
+			next.riding_discipline_ids ??
+			parsed.riding_discipline_ids ??
+			[]
+		).slice();
+		page = next.page || parsed.page || 1;
+
+		if (
+			countAdvancedGroupFilters({
+				groupTypes: data.group_types || [],
+				group_type_ids: next.group_type_ids ?? parsed.group_type_ids ?? [],
+				skill_level_ids: next.skill_level_ids ?? parsed.skill_level_ids ?? [],
+				audience_focus_ids: next.audience_focus_ids ?? parsed.audience_focus_ids ?? [],
+				riding_discipline_ids: next.riding_discipline_ids ?? parsed.riding_discipline_ids ?? []
+			}) > 0
+		) {
+			showAdvanced = true;
+		}
+	}
+
+	beforeNavigate((navigation) => {
+		if (navigation.type !== 'goto') {
+			cancelPendingApply();
+		}
+	});
+
+	afterNavigate((navigation) => {
+		if (navigation.type !== 'goto') {
+			cancelPendingApply();
+			syncStateFromServer();
+		}
+	});
+
+	$effect(() => {
+		// Track server filter payload and URL search params
+		void data.filters;
+		void appPage.url.search;
+		if (!hasPendingApply) {
+			syncStateFromServer();
+		}
+		return () => {
+			clearTimeout(applyTimer);
+		};
+	});
+
 	function scheduleApply() {
 		clearTimeout(applyTimer);
-		applyTimer = setTimeout(() => applyFilters(true), 300);
+		hasPendingApply = true;
+		applyTimer = setTimeout(() => {
+			hasPendingApply = false;
+			applyTimer = undefined;
+			applyFilters(true);
+		}, 300);
 	}
+
+	/**
+	 * @param {number} p
+	 */
 	function setPage(p) {
+		cancelPendingApply();
 		page = p;
 		applyFilters(false);
 	}
+
+	/**
+	 * @param {boolean} [resetPage]
+	 * @param {{ sortOverride?: string; viewOverride?: string }} [options]
+	 */
 	function applyFilters(resetPage = true, options = {}) {
 		try {
+			cancelPendingApply();
 			if (resetPage) page = 1;
 
-			const url = new URL(window.location.href);
-			const p = url.searchParams;
-
-			if (page > 1) p.set('page', String(page));
-			else p.delete('page');
-
-			if ((q || '').trim()) p.set('q', q.trim());
-			else p.delete('q');
-			if ((country || '').trim()) p.set('country', country.trim());
-			else p.delete('country');
-			if ((state_region || '').trim()) p.set('state_region', state_region.trim());
-			else p.delete('state_region');
-
+			const nextView = options.viewOverride !== undefined ? options.viewOverride : view;
+			let nextSort = '';
 			if (options.sortOverride !== undefined) {
-				if (options.sortOverride) p.set('sort', options.sortOverride);
-				else p.delete('sort');
+				nextSort = options.sortOverride;
 			} else if ((country || '').trim() || (state_region || '').trim()) {
-				p.delete('sort');
-			} else if (sort === 'name' && p.get('sort') === 'name') {
-				p.set('sort', 'name');
-			} else {
-				p.delete('sort');
+				nextSort = '';
+			} else if (sort === 'name' && appPage.url.searchParams.get('sort') === 'name') {
+				nextSort = 'name';
 			}
 
-			p.delete('skill_level_ids');
-			p.delete('group_type_ids');
-			p.delete('audience_focus_ids');
-			p.delete('riding_discipline_ids');
-			for (const id of group_type_ids) p.append('group_type_ids', String(id));
-			for (const id of skill_level_ids) p.append('skill_level_ids', String(id));
-			for (const id of audience_focus_ids) p.append('audience_focus_ids', String(id));
-			for (const id of riding_discipline_ids) p.append('riding_discipline_ids', String(id));
-			const qs = p.toString();
-			const target = url.pathname + (qs ? `?${qs}` : '');
-			goto(target, { replaceState: true, reset: false });
+			const currentUrl = new URL(window.location.href);
+			const nextUrl = applyGroupsUrlState(currentUrl, {
+				q,
+				country,
+				state_region,
+				group_type_ids,
+				skill_level_ids,
+				audience_focus_ids,
+				riding_discipline_ids,
+				sort: nextSort,
+				view: nextView,
+				page
+			});
+
+			const target = `${nextUrl.pathname}${nextUrl.search}`;
+			void goto(target, { replace: true, reset: false });
 		} catch {}
 	}
 
+	/**
+	 * @param {Event} event
+	 */
 	function handleSearchInput(event) {
 		void event;
 		scheduleApply();
+	}
+
+	function flushSearch() {
+		cancelPendingApply();
+		applyFilters(true);
+	}
+
+	function clearSearch() {
+		cancelPendingApply();
+		q = '';
+		applyFilters(true);
+	}
+
+	function handleCountryChange() {
+		state_region = '';
+		cancelPendingApply();
+		applyFilters(true);
+	}
+
+	function handleRegionSelectChange() {
+		cancelPendingApply();
+		applyFilters(true);
 	}
 
 	function scrollToGroupCards() {
@@ -136,11 +261,26 @@
 	}
 
 	function handleSearchButtonClick() {
+		cancelPendingApply();
 		scrollToCardsAfterSearch = true;
 		applyFilters(true);
 	}
 
+	function toggleMapView() {
+		cancelPendingApply();
+		const nextView = view === 'map' ? 'list' : 'map';
+		if (nextView !== 'map') {
+			showMapLightbox = false;
+		}
+		view = nextView;
+		applyFilters(false, { viewOverride: nextView });
+	}
+
+	/**
+	 * @param {string} nextSort
+	 */
 	function setSortMode(nextSort) {
+		cancelPendingApply();
 		if (nextSort === 'proximity') {
 			country = '';
 			state_region = '';
@@ -153,6 +293,7 @@
 	}
 
 	function clearAll() {
+		cancelPendingApply();
 		const shouldDisableProximity = Boolean(data.proximityActive || country || state_region);
 		q = '';
 		country = '';
@@ -198,13 +339,33 @@
 	}
 
 	const activeFilterCount = $derived(
-		(q ? 1 : 0) +
+		(q.trim() ? 1 : 0) +
 			(country ? 1 : 0) +
-			(state_region ? 1 : 0) +
+			(state_region.trim() ? 1 : 0) +
 			group_type_ids.length +
 			skill_level_ids.length +
 			audience_focus_ids.length +
 			riding_discipline_ids.length
+	);
+	const advancedFilterCount = $derived(
+		countAdvancedGroupFilters({
+			groupTypes: data.group_types || [],
+			group_type_ids,
+			skill_level_ids,
+			audience_focus_ids,
+			riding_discipline_ids
+		})
+	);
+	const hasAppliedFilters = $derived(
+		Boolean(
+			data.filters?.q ||
+			data.filters?.country ||
+			data.filters?.state_region ||
+			data.filters?.group_type_ids?.length ||
+			data.filters?.skill_level_ids?.length ||
+			data.filters?.audience_focus_ids?.length ||
+			data.filters?.riding_discipline_ids?.length
+		)
 	);
 	const hasClearableScope = $derived(activeFilterCount > 0 || Boolean(data.proximityActive));
 	const showSortControls = $derived(
@@ -298,7 +459,7 @@
 				subtitle: [g.city ? `${g.city}, ${g.state_region || ''}`.trim() : g.state_region, g.country]
 					.filter(Boolean)
 					.join(' · '),
-				badge: (data.group_types_map?.[g.id] || [])[0] || '',
+				badge: resolveGroupMapBadge(g, data.group_types || [], data.group_types_map || {}),
 				href: `/groups/${g.slug}`,
 				ctaLabel: 'View group'
 			}))
@@ -312,7 +473,7 @@
 
 	$effect(() => {
 		if (!scrollToCardsAfterSearch) return;
-		if (navigating) return;
+		if (navigating.to !== null) return;
 		scrollToCardsAfterSearch = false;
 		setTimeout(() => scrollToGroupCards(), 10);
 	});
@@ -393,7 +554,7 @@
 						class="border-surface-800 m-0 flex flex-wrap items-center gap-6 border-t pt-4 sm:border-t-0 sm:pt-0"
 						aria-label="Directory statistics"
 					>
-						{#each [{ value: data.totalGroups || 0, label: 'Groups' }, { value: regionCount, label: 'Regions' }, { value: data.group_types?.length || 0, label: 'Types' }] as stat (stat.label)}
+						{#each [{ value: directoryTotalGroups, label: 'Groups' }, { value: regionCount, label: 'Regions' }, { value: data.group_types?.length || 0, label: 'Types' }] as stat (stat.label)}
 							<div class="border-surface-700 border-l-2 pl-3">
 								<dd
 									class="text-primary-500 m-0 text-2xl leading-none font-black italic tabular-nums sm:text-3xl"
@@ -457,20 +618,39 @@
 	>
 		<div class="flex flex-col gap-5">
 			<div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto]">
-				<div class="border-surface-600 focus-within:border-primary-500 flex border-2">
+				<div
+					class="bg-surface-950 border-surface-500 focus-within:border-primary-500 flex min-h-11 border-2"
+				>
 					<input
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 px-4 py-2.5 text-sm font-medium focus:outline-none pointer-coarse:min-h-11"
+						type="text"
+						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-sm font-medium focus:ring-0 focus:outline-none pointer-coarse:min-h-11"
 						aria-label="Search groups"
 						bind:value={q}
 						placeholder="Search by group name, city, or description…"
 						oninput={handleSearchInput}
+						onkeydown={(event) => {
+							if (event.key === 'Enter') {
+								event.preventDefault();
+								flushSearch();
+							}
+						}}
 					/>
+					{#if q}
+						<button
+							type="button"
+							class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center transition"
+							onclick={clearSearch}
+							aria-label="Clear search"
+						>
+							<IconX class="h-4 w-4" />
+						</button>
+					{/if}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 hover:bg-primary-400 flex shrink-0 cursor-pointer items-center justify-center px-4 transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						class="bg-primary-500 text-surface-950 hover:bg-primary-400 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center px-4 transition"
 						onclick={handleSearchButtonClick}
-						aria-label="Search groups"
-						title="Search"
+						aria-label="Run group search"
+						title="Run group search"
 					>
 						<IconSearch class="h-4 w-4" />
 					</button>
@@ -481,7 +661,7 @@
 						class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 border-2 px-3 py-2.5 text-xs font-bold uppercase focus:outline-none pointer-coarse:min-h-11"
 						aria-label="Country"
 						bind:value={country}
-						onchange={scheduleApply}
+						onchange={handleCountryChange}
 					>
 						<option value="">Any Country</option>
 						<option value="US">United States</option>
@@ -501,12 +681,15 @@
 							class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 border-2 px-3 py-2.5 text-xs font-bold uppercase focus:outline-none pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:value={state_region}
-							onchange={scheduleApply}
+							onchange={handleRegionSelectChange}
 						>
 							<option value="">Any Region</option>
 							{#each statesByCountry[country] as st (st)}
 								<option value={st}>{st}</option>
 							{/each}
+							{#if state_region && !statesByCountry[country].includes(state_region)}
+								<option value={state_region}>{state_region}</option>
+							{/if}
 						</select>
 					{:else}
 						<input
@@ -619,14 +802,11 @@
 				>
 					<span>
 						More Filters
-						{#if skill_level_ids.length + audience_focus_ids.length + riding_discipline_ids.length + Math.max(0, group_type_ids.length - 6) > 0}
+						{#if advancedFilterCount > 0}
 							<span
 								class="bg-tertiary-500 text-surface-950 ml-1 inline-flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-black"
 							>
-								{skill_level_ids.length +
-									audience_focus_ids.length +
-									riding_discipline_ids.length +
-									Math.max(0, group_type_ids.length - 6)}
+								{advancedFilterCount}
 							</span>
 						{/if}
 					</span>
@@ -732,34 +912,34 @@
 			</div>
 		{/if}
 
+		<h2 id="listings-heading" class="sr-only">Group listings</h2>
+
 		<!-- Results toolbar -->
 		<div class="mb-6 flex flex-wrap items-center justify-between gap-4">
-			<div class="flex items-baseline gap-4">
-				<h2
-					id="listings-heading"
-					class="text-surface-50! m-0 text-2xl leading-none font-black tracking-[-0.02em] uppercase italic sm:text-3xl"
-				>
-					Group listings
-				</h2>
-				<p class="text-surface-400 m-0 text-xs font-bold tracking-[0.15em] uppercase tabular-nums">
-					{data.totalGroups ?? 0}
-					{data.totalGroups === 1 ? 'group' : 'groups'}
-				</p>
+			<div>
+				{#if hasAppliedFilters}
+					<p
+						class="text-surface-400 m-0 text-xs font-bold tracking-[0.15em] uppercase tabular-nums"
+					>
+						{data.totalGroups ?? 0}
+						{data.totalGroups === 1 ? 'group' : 'groups'}
+					</p>
+				{/if}
 				<LiveStatusRegion
 					message={groupsStatusMessage}
 					announceKey={groupsFilterKey}
-					busy={Boolean(navigating?.to)}
+					busy={navigating.to !== null}
 				/>
 			</div>
 
-			<div class="flex items-center gap-2">
+			<div class="ml-auto flex items-center gap-2">
 				<button
 					type="button"
 					aria-pressed={showMap}
 					class="inline-flex min-h-9 cursor-pointer items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {showMap
 						? 'bg-primary-500 text-surface-950'
 						: 'border-surface-700 text-surface-200 hover:border-primary-500 hover:text-primary-500 border-2'}"
-					onclick={() => (showMap = !showMap)}
+					onclick={toggleMapView}
 				>
 					<IconMapPin class="h-4 w-4" />
 					{showMap ? 'Hide Map' : 'Show Map'}
@@ -975,7 +1155,7 @@
 				<button
 					type="button"
 					class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 cursor-pointer border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
-					disabled={page <= 1 || Boolean(navigating)}
+					disabled={page <= 1 || navigating.to !== null}
 					onclick={() => setPage(page - 1)}
 				>
 					Previous
@@ -983,15 +1163,15 @@
 				<span
 					class="flex items-center justify-center gap-2 px-4 text-sm font-black tracking-[0.2em] uppercase tabular-nums"
 				>
-					{#if navigating}
-						<IconLoader2 class="text-primary-500 h-4 w-4 animate-spin" />
+					{#if navigating.to !== null}
+						<IconLoader2 class="text-primary-500 h-4 w-4 motion-safe:animate-spin" />
 					{/if}
 					Page {page} of {totalPages}
 				</span>
 				<button
 					type="button"
 					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
-					disabled={page >= totalPages || Boolean(navigating)}
+					disabled={page >= totalPages || navigating.to !== null}
 					onclick={() => setPage(page + 1)}
 				>
 					Next

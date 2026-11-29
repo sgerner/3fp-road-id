@@ -31,11 +31,21 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache
-          key: ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore', 'tsconfig.json') }}-${{ github.sha }}
+          key: ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore', 'tsconfig.json') }}-
-      - run: npm run lint
-      - run: npm run check:ci
+            ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-
+      - run: npm run lint:prettier
+      - run: npm run lint:js
+      - name: Lint Svelte and check types in parallel
+        run: |
+          status=0
+          npm run lint:svelte &
+          lint_svelte_pid=$!
+          npm run check:ci &
+          check_ci_pid=$!
+          wait "$lint_svelte_pid" || status=$?
+          wait "$check_ci_pid" || status=$?
+          exit "$status"
       - run: npm run check:farin
   build:
     runs-on: ubuntu-latest

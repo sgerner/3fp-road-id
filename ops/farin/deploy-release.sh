@@ -7,13 +7,342 @@ readonly compose_directory="$repository_path/ops/farin"
 readonly compose_file="$compose_directory/compose.yaml"
 readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
+readonly public_health_url='https://3fp.org/api/health'
+readonly health_max_attempts=90
 readonly image_name='3fp-road-id:farin'
 readonly rollback_image_name='3fp-road-id:rollback'
+
+previous_commit=''
+previous_image=''
+prior_rollback_image=''
+built_image=''
+had_previous_state_file=false
+state_tmp=''
+checkout_modified=false
+rollback_tag_pinned=false
+build_started=false
+cutover_started=false
+deploy_succeeded=false
+rollback_in_progress=false
+health_sleep_pid=''
+compose=(
+	docker compose
+	--project-name farin
+	--project-directory "$compose_directory"
+	-f "$compose_file"
+)
+
+stop_health_sleep() {
+	if [[ -n "$health_sleep_pid" ]]; then
+		kill "$health_sleep_pid" 2>/dev/null || true
+		wait "$health_sleep_pid" 2>/dev/null || true
+		health_sleep_pid=''
+	fi
+}
+
+prune_docker_artifacts() {
+	docker image prune --force --filter label=org.3fp.service=web || true
+	if ! docker buildx prune --force --max-used-space=4gb; then
+		docker builder prune --force --keep-storage=4gb || true
+	fi
+}
+
+restore_prior_rollback_tag() {
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	elif [[ "$rollback_tag_pinned" == 'true' ]]; then
+		docker image rm "$rollback_image_name" >/dev/null 2>&1 || true
+	fi
+	rollback_tag_pinned=false
+}
+
+cleanup_pre_cutover_build() {
+	if [[ "$build_started" != 'true' && "$rollback_tag_pinned" != 'true' ]]; then
+		return 0
+	fi
+	local current_farin_image=''
+	if [[ "$build_started" == 'true' ]]; then
+		current_farin_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	fi
+	if [[ -n "$previous_image" ]]; then
+		docker image tag "$previous_image" "$image_name" >/dev/null 2>&1 || true
+	fi
+	restore_prior_rollback_tag
+	if [[ -n "$current_farin_image" && "$current_farin_image" != "$previous_image" && "$current_farin_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$current_farin_image" || true
+	fi
+	if [[ "$build_started" == 'true' ]]; then
+		prune_docker_artifacts
+	fi
+}
+
+restore_previous_checkout() {
+	if [[ -z "$previous_commit" ]]; then
+		return 0
+	fi
+	if ! git -C "$repository_path" checkout --quiet --detach --force "$previous_commit" >/dev/null; then
+		printf 'Failed to restore deployment checkout to %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	if ! git -C "$repository_path" clean -fdx >/dev/null; then
+		printf 'Failed to clean deployment checkout at %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	return 0
+}
+
+restore_previous_state() {
+	if [[ -n "$state_tmp" ]]; then
+		rm -f "$state_tmp" >/dev/null 2>&1 || true
+		state_tmp=''
+	fi
+	if [[ "$had_previous_state_file" == 'true' ]]; then
+		local current_state=''
+		if [[ -f "$state_file" && ! -L "$state_file" ]]; then
+			current_state="$(cat "$state_file" 2>/dev/null || true)"
+		fi
+		if [[ "$current_state" == "$previous_commit" ]]; then
+			return 0
+		fi
+		if [[ "$EUID" -eq 0 ]]; then
+			install -d -o root -g root -m 0755 "$state_directory" || {
+				printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+				return 1
+			}
+		else
+			install -d -m 0755 "$state_directory" || {
+				printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+				return 1
+			}
+		fi
+		local rollback_state_tmp="$state_file.rollback.$$"
+		if printf '%s\n' "$previous_commit" > "$rollback_state_tmp" &&
+			chmod 0644 "$rollback_state_tmp" &&
+			mv -f "$rollback_state_tmp" "$state_file"; then
+			printf 'Restored deployment state file to %s.\n' "$previous_commit" >&2
+			return 0
+		fi
+		rm -f "$rollback_state_tmp" >/dev/null 2>&1 || true
+		printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	if [[ -e "$state_file" || -L "$state_file" ]]; then
+		if ! rm -f "$state_file" >/dev/null 2>&1; then
+			printf 'Failed to remove uncommitted deployment state file.\n' >&2
+			return 1
+		fi
+		printf 'Removed uncommitted deployment state file.\n' >&2
+	fi
+	return 0
+}
+
+commit_deployment_state() {
+	if [[ "$EUID" -eq 0 ]]; then
+		install -d -o root -g root -m 0755 "$state_directory" || return 1
+	else
+		install -d -m 0755 "$state_directory" || return 1
+	fi
+	state_tmp="$state_file.$$"
+	printf '%s\n' "$target_commit" > "$state_tmp" || return 1
+	chmod 0644 "$state_tmp" || return 1
+	mv -f "$state_tmp" "$state_file" || return 1
+	state_tmp=''
+	deploy_succeeded=true
+	return 0
+}
+
+verify_health() {
+	local healthy=false
+	local health=''
+	local attempt
+	for ((attempt = 1; attempt <= health_max_attempts; attempt++)); do
+		health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 3fp-web 2>/dev/null || true)"
+		if [[ "$health" == 'healthy' ]]; then
+			healthy=true
+			break
+		fi
+		if [[ "$health" == 'unhealthy' || "$health" == 'exited' || "$health" == 'dead' ]]; then
+			break
+		fi
+		if ((attempt < health_max_attempts)); then
+			sleep 2 >/dev/null 2>&1 9>&- &
+			health_sleep_pid=$!
+			wait "$health_sleep_pid" || true
+			health_sleep_pid=''
+		fi
+	done
+	if [[ "$healthy" != 'true' ]]; then
+		return 1
+	fi
+
+	if ! docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
+		return 1
+	fi
+	if ! curl --fail --silent --show-error --max-time 20 --output /dev/null "$public_health_url"; then
+		return 1
+	fi
+	return 0
+}
+
+rollback() {
+	local reason="${1:-Deployment health check failed}"
+	local exit_code="${2:-1}"
+	if ((exit_code == 0)); then
+		exit_code=1
+	fi
+	rollback_in_progress=true
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	exec </dev/null
+	local intro_message="${reason}; restoring the previous image."
+	if [[ -z "$previous_image" ]]; then
+		intro_message="${reason}; no previous image is available, removing unverified 3fp-web container."
+	fi
+	if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf '%s\n' "$intro_message" >&3); then
+		exec 2>/dev/null
+	fi
+	if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+		exec >/dev/null
+	fi
+
+	local failed_image="$built_image"
+	if [[ -z "$failed_image" ]]; then
+		failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	fi
+
+	local state_restored=true
+	if ! restore_previous_state; then
+		state_restored=false
+	fi
+
+	local checkout_restored=true
+	if [[ -n "$previous_commit" ]]; then
+		if restore_previous_checkout; then
+			printf 'Restored deployment checkout to %s.\n' "$previous_commit" >&2
+		else
+			checkout_restored=false
+		fi
+	fi
+
+	if [[ -z "$previous_image" ]]; then
+		docker rm -f 3fp-web >/dev/null 2>&1 || true
+		restore_prior_rollback_tag
+		if [[ -n "$failed_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+			docker image rm "$failed_image" || true
+		fi
+		prune_docker_artifacts
+		exit "$exit_code"
+	fi
+
+	if ! docker image tag "$previous_image" "$image_name" 2>/dev/null; then
+		if [[ "$rollback_tag_pinned" == 'true' ]] && docker image tag "$rollback_image_name" "$image_name"; then
+			:
+		else
+			printf 'Rollback failed: could not retag previous image %s.\n' "$previous_image" >&2
+			exit "$exit_code"
+		fi
+	fi
+	if ! "${compose[@]}" up -d --no-deps web; then
+		printf 'Rollback failed: docker compose could not recreate 3fp-web.\n' >&2
+		restore_prior_rollback_tag
+		if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+			docker image rm "$failed_image" || true
+		fi
+		prune_docker_artifacts
+		exit "$exit_code"
+	fi
+
+	restore_prior_rollback_tag
+	if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$failed_image" || true
+	fi
+	prune_docker_artifacts
+
+	if verify_health; then
+		if [[ "$checkout_restored" == 'true' && "$state_restored" == 'true' ]]; then
+			printf 'Rollback succeeded; restored container passed health verification.\n' >&2
+		elif [[ "$checkout_restored" != 'true' && "$state_restored" != 'true' ]]; then
+			printf 'Restored container passed health verification, but checkout and state restore failed.\n' >&2
+		elif [[ "$checkout_restored" != 'true' ]]; then
+			printf 'Restored container passed health verification, but checkout restore failed.\n' >&2
+		else
+			printf 'Restored container passed health verification, but state restore failed.\n' >&2
+		fi
+	else
+		printf 'Rollback health verification failed; manual intervention is required.\n' >&2
+	fi
+	exit "$exit_code"
+}
+
+on_exit() {
+	local exit_code=$?
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	if [[ "$deploy_succeeded" == 'true' ]]; then
+		exit "$exit_code"
+	fi
+	if [[ "$cutover_started" == 'true' && "$rollback_in_progress" != 'true' ]]; then
+		rollback 'Deployment aborted unexpectedly during cutover' "${exit_code:-1}"
+	fi
+	if [[ "$checkout_modified" == 'true' ]]; then
+		exec </dev/null
+		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment exited before cutover; reverting checkout.\n' >&3); then
+			exec 2>/dev/null
+		fi
+		if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+			exec >/dev/null
+		fi
+		restore_previous_checkout || true
+	fi
+	cleanup_pre_cutover_build
+	exit "$exit_code"
+}
+
+on_signal() {
+	local signal_name="$1"
+	local exit_code="$2"
+	trap - EXIT HUP INT TERM ERR
+	trap '' PIPE HUP INT TERM
+	set +e +o pipefail
+
+	stop_health_sleep
+	if [[ "$deploy_succeeded" == 'true' ]]; then
+		exit 0
+	fi
+	if [[ "$cutover_started" == 'true' ]]; then
+		rollback "Deployment interrupted by SIG${signal_name}" "$exit_code"
+	fi
+	if [[ "$checkout_modified" == 'true' ]]; then
+		exec </dev/null
+		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment interrupted by SIG%s before cutover; reverting checkout.\n' "$signal_name" >&3); then
+			exec 2>/dev/null
+		fi
+		if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+			exec >/dev/null
+		fi
+		restore_previous_checkout || true
+	fi
+	cleanup_pre_cutover_build
+	exit "$exit_code"
+}
+
+trap 'on_exit' EXIT
+trap ':' PIPE
+trap 'on_signal HUP 129' HUP
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 deploy_ref=''
 expected_commit=''
 IFS= read -r deploy_ref || true
 IFS= read -r expected_commit || true
+exec </dev/null
 case "$deploy_ref" in
 	refs/heads/main) ;;
 	*)
@@ -48,13 +377,13 @@ if [[ "$target_commit" != "$expected_commit" ]]; then
 	printf 'Fetched ref does not match the commit that passed CI.\n' >&2
 	exit 1
 fi
-previous_commit=''
 if [[ -f "$state_file" ]]; then
 	previous_commit="$(cat "$state_file")"
 	if [[ ! "$previous_commit" =~ ^[a-f0-9]{40}$ ]]; then
 		printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
 		exit 1
 	fi
+	had_previous_state_file=true
 	if [[ "$previous_commit" != "$target_commit" ]] &&
 		! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$target_commit"; then
 		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
@@ -66,6 +395,7 @@ if [[ "$previous_commit" == "$target_commit" ]]; then
 	exit 0
 fi
 
+checkout_modified=true
 git -C "$repository_path" checkout --detach --force "$target_commit" >/dev/null
 git -C "$repository_path" clean -fdx >/dev/null
 if [[ -n "$(git -C "$repository_path" status --porcelain --untracked-files=all)" ]]; then
@@ -77,84 +407,31 @@ if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/productio
 	exit 1
 fi
 
-compose=(
-	docker compose
-	--project-name farin
-	--project-directory "$compose_directory"
-	-f "$compose_file"
-)
 previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
 prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
 if [[ -n "$previous_image" ]]; then
 	docker image tag "$previous_image" "$rollback_image_name"
+	rollback_tag_pinned=true
 fi
-built_image=''
 
-prune_docker_artifacts() {
-	docker image prune --force --filter label=org.3fp.service=web || true
-	if ! docker buildx prune --force --max-used-space=4gb; then
-		docker builder prune --force --keep-storage=4gb || true
-	fi
-}
-
-rollback() {
-	local failed_image="$built_image"
-	if [[ -z "$failed_image" ]]; then
-		failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
-	fi
-	if [[ -n "$previous_image" ]]; then
-		printf 'Deployment health check failed; restoring the previous image.\n' >&2
-		docker image tag "$previous_image" "$image_name"
-		"${compose[@]}" up -d --no-deps web
-	fi
-	if [[ -n "$prior_rollback_image" ]]; then
-		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
-	fi
-	if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
-		docker image rm "$failed_image" || true
-	fi
-	prune_docker_artifacts
-	exit 1
-}
-
-if ! "${compose[@]}" build web; then
-	if [[ -n "$prior_rollback_image" ]]; then
-		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
-	fi
-	prune_docker_artifacts
-	exit 1
-fi
+build_started=true
+"${compose[@]}" build web
 built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+cutover_started=true
 if ! "${compose[@]}" up -d --no-deps web; then
-	rollback
+	rollback 'Container cutover failed' 1
 fi
 
-healthy=false
-for _ in {1..90}; do
-	health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 3fp-web 2>/dev/null || true)"
-	if [[ "$health" == 'healthy' ]]; then
-		healthy=true
-		break
-	fi
-	if [[ "$health" == 'unhealthy' || "$health" == 'exited' ]]; then break; fi
-	sleep 2
-done
-[[ "$healthy" == 'true' ]] || rollback
-
-if ! docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
-	rollback
-fi
-if ! curl --fail --silent --show-error --max-time 20 --output /dev/null https://3fp.org/api/health; then
-	rollback
+if ! verify_health; then
+	rollback 'Deployment health check failed' 1
 fi
 
-install -d -o root -g root -m 0755 "$state_directory"
-state_tmp="$state_file.$$"
-printf '%s\n' "$target_commit" > "$state_tmp"
-chmod 0644 "$state_tmp"
-mv -f "$state_tmp" "$state_file"
+trap '' PIPE HUP INT TERM
+if ! commit_deployment_state; then
+	rollback 'Failed to record deployed commit state' 1
+fi
 if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
 	docker image rm "$prior_rollback_image" || true
 fi
 prune_docker_artifacts
-printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
+printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit" 2>/dev/null || true

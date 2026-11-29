@@ -335,7 +335,10 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 
 	// Guardrail: /groups filter navigation uses SvelteKit 3 reset: false so active input retains focus (WCAG F103)
 	const groupsSource = readRepoFile('src/routes/groups/+page.svelte');
-	assert.match(groupsSource, /goto\(target,\s*\{\s*replaceState:\s*true,\s*reset:\s*false\s*\}\)/);
+	assert.match(
+		groupsSource,
+		/goto\(target,\s*\{\s*(?:replace|replaceState):\s*true,\s*reset:\s*false\s*\}\)/
+	);
 	assert.doesNotMatch(groupsSource, /keepFocus|noScroll/);
 
 	// Guardrail: microsite host layout wrapper resolution remains intact
