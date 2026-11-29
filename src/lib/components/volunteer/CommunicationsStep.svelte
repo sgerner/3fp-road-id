@@ -113,13 +113,6 @@
 		}
 	}
 
-	function parseOptions(raw) {
-		return (raw || '')
-			.split(/\r?\n/)
-			.map((value) => value.trim())
-			.filter(Boolean);
-	}
-
 	function getEmailTiming(minutes) {
 		const value = Number(minutes);
 		if (!Number.isFinite(value) || value === 0) {
@@ -299,11 +292,6 @@
 		if (!key) return;
 		openSentEmails[key] = !openSentEmails[key];
 		openSentEmails = openSentEmails;
-	}
-
-	function isSentEmailOpen(key) {
-		if (!key) return false;
-		return !!openSentEmails[key];
 	}
 
 	function setActiveEditor(emailId, field, element) {
@@ -504,9 +492,6 @@
 		const key = getMergePreviewKey(scope, token);
 		openMergePreviews[key] = !openMergePreviews[key];
 		openMergePreviews = openMergePreviews;
-	}
-	function isMergePreviewOpen(scope, token) {
-		return !!openMergePreviews[getMergePreviewKey(scope, token)];
 	}
 
 	$: scheduledEmails = Array.isArray(eventEmails)

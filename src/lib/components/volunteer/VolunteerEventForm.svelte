@@ -42,7 +42,7 @@
 	 *   remindersOpen?: boolean,
 	 *   onFocusIn?: ((event: any) => any) | undefined,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
-	 *   onHostGroupChange?: (groupId: string) => any,
+	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
 	 *   onGroupClaimed?: (group: any) => any,
@@ -59,7 +59,8 @@
 	 *   onRemoveEmail?: (id: any) => any,
 	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
 	 *   onSubmit?: () => any,
-	 *   onSaveDraft?: () => any
+	 *   onSaveDraft?: () => any,
+	 *   onSaveChanges?: (() => any) | undefined
 	 * }}
 	 */
 	let {
@@ -110,10 +111,12 @@
 		onRemoveEmail = () => {},
 		onUpdateEmail = () => {},
 		onSubmit = () => {},
-		onSaveDraft = () => {}
+		onSaveDraft = () => {},
+		onSaveChanges = undefined
 	} = $props();
 
 	const isEditMode = $derived(mode === 'edit');
+	const isDraftStatus = $derived(!eventDetails?.status || eventDetails.status === 'draft');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
 	);
@@ -504,35 +507,52 @@
 						<span class="hidden sm:inline">View event</span>
 					</a>
 				{/if}
-				<button
-					type="button"
-					class="btn preset-tonal-surface flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
-					onclick={onSaveDraft}
-					disabled={saving || (!isEditMode && !isFormValid)}
-				>
-					{#if saving && saveIntent === 'draft'}
-						<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
-						<span class="sm:hidden">Saving…</span>
-						<span class="hidden sm:inline">Saving draft…</span>
-					{:else}
-						<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
-						<span>Save draft</span>
-					{/if}
-				</button>
-				<button
-					type="button"
-					class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
-					onclick={onSubmit}
-					disabled={saving || !isFormValid}
-				>
-					{#if saving && saveIntent === 'publish'}
-						<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
-						<span>Publishing…</span>
-					{:else}
-						<span class="sm:hidden">Publish</span>
-						<span class="hidden sm:inline">Publish volunteer event</span>
-					{/if}
-				</button>
+				{#if !isEditMode || isDraftStatus}
+					<button
+						type="button"
+						class="btn preset-tonal-surface flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveDraft}
+						disabled={saving || (!isEditMode && !isFormValid)}
+					>
+						{#if saving && saveIntent === 'draft'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span class="sm:hidden">Saving…</span>
+							<span class="hidden sm:inline">Saving draft…</span>
+						{:else}
+							<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
+							<span>Save draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSubmit}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span class="sm:hidden">Publish</span>
+							<span class="hidden sm:inline">Publish volunteer event</span>
+						{/if}
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveChanges ?? onSaveDraft}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent !== 'draft'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="h-4 w-4 shrink-0" />
+							<span>Save changes</span>
+						{/if}
+					</button>
+				{/if}
 			</div>
 		</div>
 	</div>
