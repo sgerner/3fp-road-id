@@ -1,52 +1,28 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-repository_url='https://github.com/sgerner/3fp-road-id.git'
-repository_path='/opt/3fp-farin-release'
-state_directory='/var/lib/3fp-farin-release-deploy'
-lock_file='/run/lock/3fp-farin-release-deploy.lock'
-build_env_file='/etc/3fp/build.env'
-production_env_file='/etc/3fp/production.env'
-public_health_url='https://3fp.org/api/health'
-health_max_attempts=90
-health_poll_seconds=2
-if [[ "$EUID" -ne 0 ]]; then
-	repository_url="${FARIN_DEPLOY_REPO_URL:-$repository_url}"
-	repository_path="${FARIN_DEPLOY_REPO_PATH:-$repository_path}"
-	state_directory="${FARIN_DEPLOY_STATE_DIR:-$state_directory}"
-	lock_file="${FARIN_DEPLOY_LOCK_FILE:-$lock_file}"
-	build_env_file="${FARIN_DEPLOY_BUILD_ENV_FILE:-$build_env_file}"
-	production_env_file="${FARIN_DEPLOY_PRODUCTION_ENV_FILE:-$production_env_file}"
-	public_health_url="${FARIN_DEPLOY_PUBLIC_HEALTH_URL:-$public_health_url}"
-	health_max_attempts="${FARIN_DEPLOY_HEALTH_ATTEMPTS:-$health_max_attempts}"
-	health_poll_seconds="${FARIN_DEPLOY_HEALTH_POLL_SECONDS:-$health_poll_seconds}"
-fi
-readonly repository_url
-readonly repository_path
+readonly repository_url='https://github.com/sgerner/3fp-road-id.git'
+readonly repository_path='/opt/3fp-farin-release'
 readonly compose_directory="$repository_path/ops/farin"
 readonly compose_file="$compose_directory/compose.yaml"
-readonly state_directory
+readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
-readonly lock_file
-readonly build_env_file
-readonly production_env_file
-readonly public_health_url
-readonly health_max_attempts
-readonly health_poll_seconds
+readonly build_env_file='/etc/3fp/build.env'
+readonly production_env_file='/etc/3fp/production.env'
+readonly public_health_url='https://3fp.org/api/health'
+readonly health_max_attempts=90
 readonly image_name='3fp-road-id:farin'
-readonly rollback_image_name='3fp-road-id:farin-rollback'
-
-if [[ ! "$health_max_attempts" =~ ^[1-9][0-9]*$ ]] || [[ ! "$health_poll_seconds" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-	printf 'Invalid deployment health poll configuration.\n' >&2
-	exit 2
-fi
+readonly rollback_image_name='3fp-road-id:rollback'
 
 previous_commit=''
 previous_image=''
+prior_rollback_image=''
+built_image=''
 had_previous_state_file=false
 state_tmp=''
 checkout_modified=false
 rollback_tag_pinned=false
+build_started=false
 cutover_started=false
 deploy_succeeded=false
 rollback_in_progress=false
@@ -66,10 +42,39 @@ stop_health_sleep() {
 	fi
 }
 
-cleanup_rollback_tag() {
-	if [[ "$rollback_tag_pinned" == 'true' ]]; then
+prune_docker_artifacts() {
+	docker image prune --force --filter label=org.3fp.service=web || true
+	if ! docker buildx prune --force --max-used-space=4gb; then
+		docker builder prune --force --keep-storage=4gb || true
+	fi
+}
+
+restore_prior_rollback_tag() {
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	elif [[ "$rollback_tag_pinned" == 'true' ]]; then
 		docker image rm "$rollback_image_name" >/dev/null 2>&1 || true
-		rollback_tag_pinned=false
+	fi
+	rollback_tag_pinned=false
+}
+
+cleanup_pre_cutover_build() {
+	if [[ "$build_started" != 'true' && "$rollback_tag_pinned" != 'true' ]]; then
+		return 0
+	fi
+	local current_farin_image=''
+	if [[ "$build_started" == 'true' ]]; then
+		current_farin_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	fi
+	if [[ -n "$previous_image" ]]; then
+		docker image tag "$previous_image" "$image_name" >/dev/null 2>&1 || true
+	fi
+	restore_prior_rollback_tag
+	if [[ -n "$current_farin_image" && "$current_farin_image" != "$previous_image" && "$current_farin_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$current_farin_image" || true
+	fi
+	if [[ "$build_started" == 'true' ]]; then
+		prune_docker_artifacts
 	fi
 }
 
@@ -162,7 +167,7 @@ verify_health() {
 			break
 		fi
 		if ((attempt < health_max_attempts)); then
-			sleep "$health_poll_seconds" >/dev/null 2>&1 9>&- &
+			sleep 2 >/dev/null 2>&1 9>&- &
 			health_sleep_pid=$!
 			wait "$health_sleep_pid" || true
 			health_sleep_pid=''
@@ -194,11 +199,20 @@ rollback() {
 
 	stop_health_sleep
 	exec </dev/null
-	if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf '%s; restoring previous release.\n' "$reason" >&3); then
+	local intro_message="${reason}; restoring the previous image."
+	if [[ -z "$previous_image" ]]; then
+		intro_message="${reason}; no previous image is available, removing unverified 3fp-web container."
+	fi
+	if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf '%s\n' "$intro_message" >&3); then
 		exec 2>/dev/null
 	fi
 	if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
 		exec >/dev/null
+	fi
+
+	local failed_image="$built_image"
+	if [[ -z "$failed_image" ]]; then
+		failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 	fi
 
 	local state_restored=true
@@ -216,28 +230,38 @@ rollback() {
 	fi
 
 	if [[ -z "$previous_image" ]]; then
-		printf 'No previous image is available; removing unverified 3fp-web container.\n' >&2
 		docker rm -f 3fp-web >/dev/null 2>&1 || true
-		cleanup_rollback_tag
-		exit 1
+		restore_prior_rollback_tag
+		if [[ -n "$failed_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+			docker image rm "$failed_image" || true
+		fi
+		prune_docker_artifacts
+		exit "$exit_code"
 	fi
 
-	local restore_source="$previous_image"
-	if [[ "$rollback_tag_pinned" == 'true' ]]; then
-		restore_source="$rollback_image_name"
-	fi
-	printf 'Restoring previous image %s.\n' "$previous_image" >&2
-	if ! docker image tag "$restore_source" "$image_name"; then
-		printf 'Rollback failed: could not retag previous image %s.\n' "$previous_image" >&2
-		cleanup_rollback_tag
-		exit "$exit_code"
+	if ! docker image tag "$previous_image" "$image_name" 2>/dev/null; then
+		if [[ "$rollback_tag_pinned" == 'true' ]] && docker image tag "$rollback_image_name" "$image_name"; then
+			:
+		else
+			printf 'Rollback failed: could not retag previous image %s.\n' "$previous_image" >&2
+			exit "$exit_code"
+		fi
 	fi
 	if ! "${compose[@]}" up -d --no-deps web; then
 		printf 'Rollback failed: docker compose could not recreate 3fp-web.\n' >&2
-		cleanup_rollback_tag
+		restore_prior_rollback_tag
+		if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+			docker image rm "$failed_image" || true
+		fi
+		prune_docker_artifacts
 		exit "$exit_code"
 	fi
-	cleanup_rollback_tag
+
+	restore_prior_rollback_tag
+	if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$failed_image" || true
+	fi
+	prune_docker_artifacts
 
 	if verify_health; then
 		if [[ "$checkout_restored" == 'true' && "$state_restored" == 'true' ]]; then
@@ -263,7 +287,6 @@ on_exit() {
 
 	stop_health_sleep
 	if [[ "$deploy_succeeded" == 'true' ]]; then
-		cleanup_rollback_tag
 		exit "$exit_code"
 	fi
 	if [[ "$cutover_started" == 'true' && "$rollback_in_progress" != 'true' ]]; then
@@ -274,9 +297,12 @@ on_exit() {
 		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment exited before cutover; reverting checkout.\n' >&3); then
 			exec 2>/dev/null
 		fi
+		if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+			exec >/dev/null
+		fi
 		restore_previous_checkout || true
 	fi
-	cleanup_rollback_tag
+	cleanup_pre_cutover_build
 	exit "$exit_code"
 }
 
@@ -289,7 +315,6 @@ on_signal() {
 
 	stop_health_sleep
 	if [[ "$deploy_succeeded" == 'true' ]]; then
-		cleanup_rollback_tag
 		exit 0
 	fi
 	if [[ "$cutover_started" == 'true' ]]; then
@@ -300,9 +325,12 @@ on_signal() {
 		if [[ ! -e /dev/fd/2 ]] || ! (exec 3>&2 2>/dev/null; printf 'Deployment interrupted by SIG%s before cutover; reverting checkout.\n' "$signal_name" >&3); then
 			exec 2>/dev/null
 		fi
+		if ! (exec 3>&1; printf '\n' >&3) 2>/dev/null; then
+			exec >/dev/null
+		fi
 		restore_previous_checkout || true
 	fi
-	cleanup_rollback_tag
+	cleanup_pre_cutover_build
 	exit "$exit_code"
 }
 
@@ -331,7 +359,7 @@ if [[ ! "$expected_commit" =~ ^[a-f0-9]{40}$ ]]; then
 	exit 2
 fi
 
-exec 9>"$lock_file"
+exec 9>/run/lock/3fp-farin-release-deploy.lock
 if ! flock -n 9; then
 	printf 'A Farin 3fp deployment is already running.\n' >&2
 	exit 1
@@ -383,12 +411,15 @@ if [[ ! -f "$compose_file" || ! -r "$build_env_file" || ! -r "$production_env_fi
 fi
 
 previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
 if [[ -n "$previous_image" ]]; then
 	docker image tag "$previous_image" "$rollback_image_name"
 	rollback_tag_pinned=true
 fi
 
+build_started=true
 "${compose[@]}" build web
+built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 cutover_started=true
 if ! "${compose[@]}" up -d --no-deps web; then
 	rollback 'Container cutover failed' 1
@@ -402,7 +433,8 @@ trap '' PIPE HUP INT TERM
 if ! commit_deployment_state; then
 	rollback 'Failed to record deployed commit state' 1
 fi
-cleanup_rollback_tag
-if (exec 3>&1; printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit" >&3) 2>/dev/null; then
-	:
+if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
+	docker image rm "$prior_rollback_image" || true
 fi
+prune_docker_artifacts
+printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit" 2>/dev/null || true

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'ops/farin/deploy-release.sh');
+const INSTALL_SCRIPT = path.join(REPO_ROOT, 'ops/farin/install-deployer.sh');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
 const REAL_MV = execFileSync('which', ['mv'], { encoding: 'utf8' }).trim();
 
@@ -31,7 +32,7 @@ function git(cwd, args) {
 }
 
 /**
- * Creates an isolated sandbox with a remote git repo, fake docker + curl binaries,
+ * Creates an isolated sandbox with a remote git repo, fake docker + curl + mv binaries,
  * env files, state dir, and lock file for testing ops/farin/deploy-release.sh.
  *
  * @param {{
@@ -119,7 +120,6 @@ function createDeployHarness(options = {}) {
 			rollbackHealthSequence: ['healthy'],
 			failTargetExecHealth: false,
 			failRollbackExecHealth: false,
-			pruneUnpinnedOnUp: true,
 			...dockerBehavior
 		},
 		curlBehavior: {
@@ -189,6 +189,17 @@ if (args[0] === 'inspect') {
 	process.exit(0);
 }
 
+if (args[0] === 'image' && args[1] === 'inspect') {
+	const target = args.at(-1) || '';
+	const resolved = state.tags[target] || (state.availableImages.includes(target) ? target : '');
+	saveState(state);
+	if (!resolved) {
+		process.exit(1);
+	}
+	fs.writeSync(1, resolved + '\\n');
+	process.exit(0);
+}
+
 if (args[0] === 'image' && args[1] === 'tag') {
 	const [, , source, target] = args;
 	const resolved = state.tags[source] || (state.availableImages.includes(source) ? source : '');
@@ -207,7 +218,39 @@ if (args[0] === 'image' && args[1] === 'tag') {
 
 if (args[0] === 'image' && args[1] === 'rm') {
 	const target = args[2];
-	delete state.tags[target];
+	if (state.tags[target]) {
+		delete state.tags[target];
+		saveState(state);
+		process.exit(0);
+	}
+	const inUse = state.container.exists && state.container.image === target;
+	const matchingTags = Object.entries(state.tags).filter(([, id]) => id === target);
+	if (!state.availableImages.includes(target) || inUse || matchingTags.length > 1) {
+		saveState(state);
+		process.exit(1);
+	}
+	for (const [tagName] of matchingTags) {
+		delete state.tags[tagName];
+	}
+	state.availableImages = state.availableImages.filter((id) => id !== target);
+	saveState(state);
+	process.exit(0);
+}
+
+if (args[0] === 'image' && args[1] === 'prune') {
+	const pinned = new Set(Object.values(state.tags));
+	if (state.container.exists && state.container.image) {
+		pinned.add(state.container.image);
+	}
+	state.availableImages = state.availableImages.filter((id) => pinned.has(id));
+	saveState(state);
+	process.exit(0);
+}
+
+if (
+	(args[0] === 'buildx' && args[1] === 'prune') ||
+	(args[0] === 'builder' && args[1] === 'prune')
+) {
 	saveState(state);
 	process.exit(0);
 }
@@ -285,11 +328,6 @@ if (args[0] === 'compose') {
 			image: targetImage,
 			health: 'starting'
 		};
-		if (state.dockerBehavior.pruneUnpinnedOnUp) {
-			const pinned = new Set(Object.values(state.tags));
-			pinned.add(state.container.image);
-			state.availableImages = state.availableImages.filter((id) => pinned.has(id));
-		}
 		saveState(state);
 		writeMarker('up-completed:' + state.upCount);
 		process.exit(0);
@@ -334,7 +372,7 @@ import path from 'node:path';
 const realMv = ${JSON.stringify(REAL_MV)};
 const statePath = process.env.FARIN_TEST_MOCK_STATE;
 const markerFile = process.env.FARIN_TEST_MARKER_FILE || '';
-const stateDir = process.env.FARIN_DEPLOY_STATE_DIR || '';
+const stateDir = process.env.FARIN_TEST_STATE_DIR || '';
 const expectedStateFile = stateDir ? path.join(stateDir, 'last-successful-commit') : '';
 const args = process.argv.slice(2);
 const dest = args.at(-1) || '';
@@ -385,6 +423,50 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
 	fs.writeFileSync(mvBin, fakeMvSource, { mode: 0o755 });
 
+	const originalScript = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+
+	/**
+	 * Writes a sandboxed copy of deploy-release.sh with isolated temp paths and health poll settings.
+	 *
+	 * @param {{ healthAttempts?: number; healthPollSeconds?: number }} [scriptOptions]
+	 */
+	function createSandboxScript(scriptOptions = {}) {
+		const { healthAttempts = 3, healthPollSeconds = 0.05 } = scriptOptions;
+		/** @type {Array<[string, string]>} */
+		const replacements = [
+			[
+				"readonly repository_url='https://github.com/sgerner/3fp-road-id.git'",
+				`readonly repository_url='${originBareDir}'`
+			],
+			[
+				"readonly repository_path='/opt/3fp-farin-release'",
+				`readonly repository_path='${repoPath}'`
+			],
+			[
+				"readonly state_directory='/var/lib/3fp-farin-release-deploy'",
+				`readonly state_directory='${stateDir}'`
+			],
+			['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
+			['/etc/3fp/build.env', buildEnvFile],
+			['/etc/3fp/production.env', productionEnvFile],
+			['readonly health_max_attempts=90', `readonly health_max_attempts=${healthAttempts}`],
+			['sleep 2', `sleep ${healthPollSeconds}`]
+		];
+		let rewritten = originalScript;
+		for (const [target, replacement] of replacements) {
+			assert.ok(rewritten.includes(target), `Expected deploy-release.sh to contain ${target}`);
+			rewritten = rewritten.replaceAll(target, replacement);
+		}
+		const scriptPath = path.join(
+			rootDir,
+			`deploy-release-${healthAttempts}-${String(healthPollSeconds).replace('.', '_')}.sh`
+		);
+		fs.writeFileSync(scriptPath, rewritten, { mode: 0o755 });
+		return scriptPath;
+	}
+
+	const defaultSandboxScript = createSandboxScript();
+
 	/**
 	 * Commits an update to origin and pushes it to the bare origin repository.
 	 *
@@ -411,15 +493,7 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 		return {
 			...process.env,
 			PATH: `${binDir}:${process.env.PATH ?? ''}`,
-			FARIN_DEPLOY_REPO_URL: originBareDir,
-			FARIN_DEPLOY_REPO_PATH: repoPath,
-			FARIN_DEPLOY_STATE_DIR: stateDir,
-			FARIN_DEPLOY_LOCK_FILE: lockFile,
-			FARIN_DEPLOY_BUILD_ENV_FILE: buildEnvFile,
-			FARIN_DEPLOY_PRODUCTION_ENV_FILE: productionEnvFile,
-			FARIN_DEPLOY_PUBLIC_HEALTH_URL: 'https://3fp.org/api/health',
-			FARIN_DEPLOY_HEALTH_ATTEMPTS: '3',
-			FARIN_DEPLOY_HEALTH_POLL_SECONDS: '0.05',
+			FARIN_TEST_STATE_DIR: stateDir,
 			FARIN_TEST_MOCK_STATE: mockStateFile,
 			...extraEnv
 		};
@@ -430,7 +504,7 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 	 */
 	function runDeploy({ ref = 'refs/heads/main', sha, extraEnv = {} }) {
 		return new Promise((resolve, reject) => {
-			const child = spawn('bash', [DEPLOY_SCRIPT], {
+			const child = spawn('bash', [defaultSandboxScript], {
 				cwd: rootDir,
 				env: buildEnv(extraEnv),
 				stdio: ['pipe', 'pipe', 'pipe']
@@ -481,6 +555,8 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 		rootDir,
 		repoPath,
 		stateDir,
+		defaultSandboxScript,
+		createSandboxScript,
 		initialCommit,
 		initialImageId,
 		builtImageId,
@@ -516,21 +592,20 @@ async function waitForMarker(filePath, substring, timeoutMs = 5000) {
 	throw new Error(`Timed out waiting for marker "${substring}" in ${filePath}`);
 }
 
-test('deploy-release.sh passes bash -n syntax validation and guards overrides behind EUID != 0', () => {
-	execFileSync('bash', ['-n', DEPLOY_SCRIPT], { stdio: 'pipe' });
-	if (spawnSync('shellcheck', ['--version'], { stdio: 'ignore' }).status === 0) {
-		execFileSync('shellcheck', [DEPLOY_SCRIPT], { stdio: 'pipe' });
-	}
+test('deploy-release.sh passes bash -n, shellcheck, and locks immutable production paths and traps', () => {
+	execFileSync('bash', ['-n', DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
+	execFileSync('shellcheck', [DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
 	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
-	assert.match(scriptSource, /if \[\[ "\$EUID" -ne 0 \]\]; then/);
-	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:farin-rollback'/);
+	assert.doesNotMatch(scriptSource, /FARIN_DEPLOY_/);
+	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:rollback'/);
 	assert.match(scriptSource, /trap 'on_exit' EXIT/);
+	assert.match(scriptSource, /trap ':' PIPE/);
 	assert.match(scriptSource, /trap 'on_signal HUP 129' HUP/);
 	assert.match(scriptSource, /trap 'on_signal INT 130' INT/);
 	assert.match(scriptSource, /trap 'on_signal TERM 143' TERM/);
 });
 
-test('successful fast-forward deploy pins and cleans up 3fp-road-id:farin-rollback and records commit', async () => {
+test('successful fast-forward deploy pins 3fp-road-id:rollback before build and records commit', async () => {
 	const harness = createDeployHarness();
 	try {
 		const targetCommit = harness.pushOriginCommit({ version: 'v2' });
@@ -544,7 +619,8 @@ test('successful fast-forward deploy pins and cleans up 3fp-road-id:farin-rollba
 		const state = harness.readMockState();
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.builtImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal(state.tags['3fp-road-id:farin'], harness.builtImageId);
+		assert.equal(state.tags['3fp-road-id:rollback'], harness.initialImageId);
 		assert.ok(
 			state.calls.some(
 				(call) =>
@@ -552,16 +628,7 @@ test('successful fast-forward deploy pins and cleans up 3fp-road-id:farin-rollba
 					call.args[0] === 'image' &&
 					call.args[1] === 'tag' &&
 					call.args[2] === harness.initialImageId &&
-					call.args[3] === '3fp-road-id:farin-rollback'
-			)
-		);
-		assert.ok(
-			state.calls.some(
-				(call) =>
-					call.bin === 'docker' &&
-					call.args[0] === 'image' &&
-					call.args[1] === 'rm' &&
-					call.args[2] === '3fp-road-id:farin-rollback'
+					call.args[3] === '3fp-road-id:rollback'
 			)
 		);
 	} finally {
@@ -572,7 +639,7 @@ test('successful fast-forward deploy pins and cleans up 3fp-road-id:farin-rollba
 test('broken target compose.yaml during cutover restores previous checkout and pinned image and verifies health', async () => {
 	const harness = createDeployHarness();
 	try {
-		// Create untracked debris opportunity + broken compose.yaml in target commit so rollback compose up would fail unless checkout is restored first.
+		// Create broken compose.yaml in target commit so rollback compose up would fail unless checkout is restored first.
 		const brokenCommit = harness.pushOriginCommit({
 			version: 'v2-broken-compose',
 			composeYaml: `${VALID_COMPOSE_YAML}\n# BROKEN_COMPOSE\n`
@@ -581,7 +648,7 @@ test('broken target compose.yaml during cutover restores previous checkout and p
 		const result = await harness.runDeploy({ sha: brokenCommit });
 
 		assert.equal(result.code, 1);
-		assert.match(result.stderr, /Container cutover failed; restoring previous release\./);
+		assert.match(result.stderr, /Container cutover failed; restoring the previous image\./);
 		assert.match(
 			result.stderr,
 			new RegExp(`Restored deployment checkout to ${harness.initialCommit}\\.`)
@@ -603,7 +670,7 @@ test('broken target compose.yaml during cutover restores previous checkout and p
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.initialImageId);
 		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal('3fp-road-id:rollback' in state.tags, false);
 		assert.equal(state.execHealthCount, 1);
 		assert.equal(state.curlCount, 1);
 	} finally {
@@ -625,7 +692,7 @@ test('failed post-rollback recovery probes log failure clearly and still exit no
 		const result = await harness.runDeploy({ sha: targetCommit });
 
 		assert.equal(result.code, 1);
-		assert.match(result.stderr, /Deployment health check failed; restoring previous release\./);
+		assert.match(result.stderr, /Deployment health check failed; restoring the previous image\./);
 		assert.match(
 			result.stderr,
 			/Rollback health verification failed; manual intervention is required\./
@@ -635,7 +702,7 @@ test('failed post-rollback recovery probes log failure clearly and still exit no
 
 		const state = harness.readMockState();
 		assert.equal(state.container.image, harness.initialImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal('3fp-road-id:rollback' in state.tags, false);
 		assert.equal(state.execHealthCount, 2);
 		assert.equal(state.curlCount, 1);
 	} finally {
@@ -656,12 +723,13 @@ test('failed initial deploy removes unverified 3fp-web container and exits 1', a
 		assert.equal(result.code, 1);
 		assert.match(
 			result.stderr,
-			/No previous image is available; removing unverified 3fp-web container\./
+			/no previous image is available, removing unverified 3fp-web container\./
 		);
 		assert.equal(harness.readStoredCommit(), null);
 
 		const state = harness.readMockState();
 		assert.equal(state.container.exists, false);
+		assert.equal(state.availableImages.includes(harness.builtImageId), false);
 		assert.ok(
 			state.calls.some(
 				(call) =>
@@ -700,7 +768,7 @@ test('manual bootstrap without last-successful-commit skips git checkout while r
 		const state = harness.readMockState();
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.initialImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal('3fp-road-id:rollback' in state.tags, false);
 	} finally {
 		harness.cleanup();
 	}
@@ -717,11 +785,13 @@ for (const signalName of /** @type {const} */ (['SIGTERM', 'SIGHUP'])) {
 		try {
 			const targetCommit = harness.pushOriginCommit({ version: `v2-${signalName}` });
 			const markerFile = path.join(harness.rootDir, 'markers.log');
-			const child = spawn('bash', [DEPLOY_SCRIPT], {
+			const slowPollScript = harness.createSandboxScript({
+				healthAttempts: 20,
+				healthPollSeconds: 2
+			});
+			const child = spawn('bash', [slowPollScript], {
 				cwd: harness.rootDir,
 				env: harness.buildEnv({
-					FARIN_DEPLOY_HEALTH_ATTEMPTS: '20',
-					FARIN_DEPLOY_HEALTH_POLL_SECONDS: '2',
 					FARIN_TEST_MARKER_FILE: markerFile
 				}),
 				stdio: ['pipe', 'pipe', 'pipe']
@@ -748,7 +818,7 @@ for (const signalName of /** @type {const} */ (['SIGTERM', 'SIGHUP'])) {
 			assert.equal(state.upCount, 2);
 			assert.equal(state.container.exists, true);
 			assert.equal(state.container.image, harness.initialImageId);
-			assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+			assert.equal('3fp-road-id:rollback' in state.tags, false);
 			assert.equal(state.execHealthCount, 1);
 			assert.equal(state.curlCount, 1);
 		} finally {
@@ -776,13 +846,14 @@ test('pre-cutover build failure reverts only git checkout and leaves running con
 		assert.equal(state.upCount, 0);
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.initialImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal('3fp-road-id:rollback' in state.tags, false);
 	} finally {
 		harness.cleanup();
 	}
 });
 
-test('pre-cutover SIGHUP during image build reverts only git checkout and removes rollback tag', async () => {
+test('pre-cutover SIGHUP during image build reverts only git checkout and removes temporary rollback tag', async () => {
 	const harness = createDeployHarness({
 		dockerBehavior: {
 			pauseDuringBuildMs: 5000
@@ -791,7 +862,7 @@ test('pre-cutover SIGHUP during image build reverts only git checkout and remove
 	try {
 		const targetCommit = harness.pushOriginCommit({ version: 'v2-build-interrupted' });
 		const markerFile = path.join(harness.rootDir, 'build-markers.log');
-		const child = spawn('bash', [DEPLOY_SCRIPT], {
+		const child = spawn('bash', [harness.defaultSandboxScript], {
 			cwd: harness.rootDir,
 			detached: true,
 			env: harness.buildEnv({
@@ -822,7 +893,8 @@ test('pre-cutover SIGHUP during image build reverts only git checkout and remove
 		assert.equal(state.upCount, 0);
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.initialImageId);
-		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+		assert.equal(state.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal('3fp-road-id:rollback' in state.tags, false);
 	} finally {
 		harness.cleanup();
 	}
@@ -839,7 +911,7 @@ for (const signalName of /** @type {const} */ (['SIGHUP', 'SIGTERM', 'SIGINT']))
 		try {
 			const v2Commit = harness.pushOriginCommit({ version: `v2-commit-boundary-${signalName}` });
 			const markerFile = path.join(harness.rootDir, `commit-boundary-${signalName}.log`);
-			const child = spawn('bash', [DEPLOY_SCRIPT], {
+			const child = spawn('bash', [harness.defaultSandboxScript], {
 				cwd: harness.rootDir,
 				env: harness.buildEnv({
 					FARIN_TEST_MARKER_FILE: markerFile
@@ -868,9 +940,10 @@ for (const signalName of /** @type {const} */ (['SIGHUP', 'SIGTERM', 'SIGINT']))
 			assert.equal(afterV2State.upCount, 1);
 			assert.equal(afterV2State.container.exists, true);
 			assert.equal(afterV2State.container.image, harness.builtImageId);
-			assert.equal('3fp-road-id:farin-rollback' in afterV2State.tags, false);
+			assert.equal(afterV2State.tags['3fp-road-id:farin'], harness.builtImageId);
+			assert.equal(afterV2State.tags['3fp-road-id:rollback'], harness.initialImageId);
 
-			// Verify a subsequent failed deploy rolls back to v2 (the committed healthy release).
+			// Verify a subsequent failed deploy rolls back to v2 and restores v1 as 3fp-road-id:rollback.
 			const v3BrokenCommit = harness.pushOriginCommit({ version: `v3-broken-after-${signalName}` });
 			const v3ImageId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
 			harness.updateMockState((state) => {
@@ -893,7 +966,11 @@ for (const signalName of /** @type {const} */ (['SIGHUP', 'SIGTERM', 'SIGINT']))
 			assert.equal(v3Result.code, 1);
 			assert.equal(harness.readCheckoutHead(), v2Commit);
 			assert.equal(harness.readStoredCommit(), v2Commit);
-			assert.equal(harness.readMockState().container.image, harness.builtImageId);
+			const afterV3State = harness.readMockState();
+			assert.equal(afterV3State.container.image, harness.builtImageId);
+			assert.equal(afterV3State.tags['3fp-road-id:farin'], harness.builtImageId);
+			assert.equal(afterV3State.tags['3fp-road-id:rollback'], harness.initialImageId);
+			assert.equal(afterV3State.availableImages.includes(v3ImageId), false);
 		} finally {
 			harness.cleanup();
 		}
@@ -952,7 +1029,7 @@ test('rollback restores previous last-successful-commit and cleans up temp state
 		assert.equal(v2Result.code, 1);
 		assert.match(
 			v2Result.stderr,
-			/Failed to record deployed commit state; restoring previous release\./
+			/Failed to record deployed commit state; restoring the previous image\./
 		);
 		assert.match(
 			v2Result.stderr,
