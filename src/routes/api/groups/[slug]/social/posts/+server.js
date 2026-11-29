@@ -6,7 +6,10 @@ import {
 	listGroupSocialPosts,
 	serializeSocialPost
 } from '#lib/server/social/db';
-import { requireGroupSocialManager } from '#lib/server/social/permissions';
+import {
+	authorizeGroupSocialManager,
+	buildSocialPublishResponse
+} from '#lib/server/social/postRoutes';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
 import { normalizeScheduledPostTime } from '#lib/server/social/scheduler';
 import { normalizePlatforms, normalizePostTarget } from '#lib/server/social/types';
@@ -81,10 +84,9 @@ function validateRequestedPlatforms({
 
 export async function GET({ cookies, params, url }) {
 	try {
-		const auth = await requireGroupSocialManager(cookies, params.slug || '');
-		if (!auth?.ok) {
-			return json({ error: auth?.error || 'Forbidden' }, { status: auth?.status || 403 });
-		}
+		const authResult = await authorizeGroupSocialManager({ cookies, params });
+		if (!authResult.ok) return authResult.response;
+		const { auth } = authResult;
 
 		const status = cleanText(url.searchParams.get('status'), 40) || null;
 		const limit = Number.parseInt(cleanText(url.searchParams.get('limit'), 8), 10) || 80;
@@ -101,10 +103,9 @@ export async function GET({ cookies, params, url }) {
 
 export async function POST({ cookies, params, request }) {
 	try {
-		const auth = await requireGroupSocialManager(cookies, params.slug || '');
-		if (!auth?.ok) {
-			return json({ error: auth?.error || 'Forbidden' }, { status: auth?.status || 403 });
-		}
+		const authResult = await authorizeGroupSocialManager({ cookies, params });
+		if (!authResult.ok) return authResult.response;
+		const { auth } = authResult;
 
 		const body = await request.json().catch(() => ({}));
 		const intent = cleanText(body.intent, 40).toLowerCase() || 'save_draft';
@@ -193,22 +194,7 @@ export async function POST({ cookies, params, request }) {
 			requestedBy: auth.userId
 		});
 
-		if (!publishResult.ok && !publishResult.partial) {
-			return json(
-				{
-					error: 'Publish failed.',
-					data: publishResult.post,
-					results: publishResult.results
-				},
-				{ status: 500 }
-			);
-		}
-
-		return json({
-			data: publishResult.post,
-			results: publishResult.results,
-			partial: publishResult.partial === true
-		});
+		return buildSocialPublishResponse(publishResult, { serializePost: false });
 	} catch (error) {
 		console.error('Unable to create social post', error);
 		return json({ error: error?.message || 'Unable to save social post.' }, { status: 500 });
