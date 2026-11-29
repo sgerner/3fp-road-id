@@ -36,11 +36,48 @@
 	const logoOptions = getLogoOptions();
 	/** @type {any} */
 	const generatedHtml = $derived.by(() => buildSignatureHtml(form));
+	/** @type {HTMLDivElement | null} */
+	let previewViewportEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let previewContentEl = $state(null);
+	let previewScale = $state(1);
+	/** @type {number | null} */
+	let previewScaledHeight = $state(null);
+
+	function measurePreviewScale() {
+		if (!previewViewportEl || !previewContentEl) return;
+		const availableWidth = previewViewportEl.clientWidth;
+		const naturalWidth = Math.max(previewContentEl.offsetWidth, previewContentEl.scrollWidth);
+		const naturalHeight = Math.max(previewContentEl.offsetHeight, previewContentEl.scrollHeight);
+		if (!availableWidth || !naturalWidth) {
+			previewScale = 1;
+			previewScaledHeight = null;
+			return;
+		}
+		const nextScale = naturalWidth > availableWidth ? availableWidth / naturalWidth : 1;
+		previewScale = nextScale;
+		previewScaledHeight = nextScale < 1 ? Math.ceil(naturalHeight * nextScale) : null;
+	}
 
 	$effect(() => {
 		if (seededProfile) return;
 		form = { ...form, ...getProfileDefaults() };
 		seededProfile = true;
+	});
+
+	$effect(() => {
+		void generatedHtml;
+		measurePreviewScale();
+	});
+
+	$effect(() => {
+		if (!previewViewportEl || !previewContentEl || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => {
+			measurePreviewScale();
+		});
+		observer.observe(previewViewportEl);
+		observer.observe(previewContentEl);
+		return () => observer.disconnect();
 	});
 
 	/**
@@ -77,9 +114,9 @@
 	{/snippet}
 </AdminHero>
 
-<div class="grid flex-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+<div class="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
 	<!-- FORM -->
-	<div class="flex flex-col gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-14">
+	<div class="flex min-w-0 flex-col gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-14">
 		<section class="flex flex-col gap-5" aria-labelledby="signature-details-heading">
 			<div class="flex items-center gap-3">
 				<span
@@ -173,7 +210,7 @@
 				<h2 id="signature-accent-heading" class="m-0 text-xl">Accent</h2>
 			</div>
 
-			<div class="flex gap-4">
+			<div class="flex flex-wrap gap-4">
 				{#each accentOptions as option (option.key)}
 					{@const isActive = form.accent === option.key}
 					<button
@@ -193,32 +230,47 @@
 	</div>
 
 	<!-- PREVIEW + HTML -->
-	<div class="bg-surface-900 border-surface-800 border-t-secondary-500 border-t-4 lg:border-l-2">
+	<div
+		class="bg-surface-900 border-surface-800 border-t-secondary-500 min-w-0 border-t-4 lg:border-l-2"
+	>
 		<div
-			class="flex flex-col gap-8 px-6 py-10 sm:px-10 lg:sticky lg:top-6 lg:self-start lg:px-12 lg:py-12"
+			class="flex min-w-0 flex-col gap-8 px-6 py-10 sm:px-10 lg:sticky lg:top-6 lg:self-start lg:px-12 lg:py-12"
 		>
 			<!-- The signature is an email canvas, so it stays on white. -->
-			<section class="bg-surface-50 text-surface-950 relative" aria-label="Signature preview">
+			<section
+				class="bg-surface-50 text-surface-950 relative min-w-0"
+				aria-label="Signature preview"
+			>
 				<p
 					class="bg-primary-500 text-surface-950 absolute top-0 left-0 m-0 px-4 py-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
 					Preview
 				</p>
-				<div class="px-6 pt-16 pb-8 md:px-8">
-					<div class="signature-preview keep-radius inline-block max-w-full overflow-hidden">
-						{@html generatedHtml}
+				<div class="px-4 pt-16 pb-8 sm:px-6 md:px-8">
+					<div
+						bind:this={previewViewportEl}
+						class="w-full overflow-hidden"
+						style:height={previewScaledHeight ? `${previewScaledHeight}px` : undefined}
+					>
+						<div
+							bind:this={previewContentEl}
+							class="signature-preview keep-radius inline-block w-max max-w-[40rem] origin-top-left"
+							style:transform={previewScale < 1 ? `scale(${previewScale})` : undefined}
+						>
+							{@html generatedHtml}
+						</div>
 					</div>
 				</div>
 			</section>
 
-			<section class="relative" aria-label="Signature HTML">
+			<section class="relative min-w-0" aria-label="Signature HTML">
 				<p
 					class="text-primary-500 m-0 mb-3 text-xs font-bold tracking-[0.22em] uppercase"
 					aria-hidden="true"
 				>
 					HTML
 				</p>
-				<div class="relative">
+				<div class="relative min-w-0">
 					<CopyStatusButton
 						class="btn btn-sm preset-filled-primary-500 absolute top-3 right-3 z-10 gap-1.5"
 						value={generatedHtml}
@@ -231,7 +283,7 @@
 						errorMessage="Unable to copy signature HTML."
 					/>
 					<textarea
-						class="textarea min-h-[20rem] pt-14 pr-4 font-mono text-xs leading-5"
+						class="textarea min-h-[20rem] w-full pt-14 pr-4 font-mono text-xs leading-5"
 						aria-label="Signature HTML source"
 						readonly
 						spellcheck="false">{generatedHtml}</textarea

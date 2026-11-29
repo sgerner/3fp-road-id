@@ -1,3 +1,4 @@
+import report from '#lib/content/safetyReport.json';
 import {
 	getLearnClient,
 	getLearnProfilesMap,
@@ -34,6 +35,21 @@ export const load = async ({ cookies, url }) => {
 
 	return {
 		currentUser: user ?? null,
+		featuredReport: {
+			sourceCount: report.sources.length,
+			stepCount: report.quickGuide.steps.length,
+			templateCount: report.meta.campaignTemplateCount,
+			quickPdfUrl: report.meta.quickPdfUrl,
+			posters: [
+				report.campaignGallery.find((i) => i.id === '01-give-people-space-poster-v9-page-01'),
+				report.campaignGallery.find(
+					(i) => i.campaign === '03-a-person-on-a-bike' && i.kind === 'poster'
+				),
+				report.campaignGallery.find(
+					(i) => i.campaign === '05-light-the-ride' && i.kind === 'poster'
+				)
+			].flatMap((poster) => (poster ? [{ id: poster.id, src: poster.src, alt: poster.alt }] : []))
+		},
 		initialQuery,
 		initialCategory: initialCategory || 'all',
 		initialSearchResults: searchResult ? searchResult.articles.map(attachProfiles) : null,
