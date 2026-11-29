@@ -228,6 +228,29 @@ function buildFixtures() {
 			useLearnLayout: true,
 			data: {
 				currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+				featuredReport: {
+					sourceCount: 52,
+					stepCount: 7,
+					templateCount: 26,
+					quickPdfUrl: '/files/safer-cycling-one-page-guide.pdf',
+					posters: [
+						{
+							id: '01-give-people-space-poster-v9-page-01',
+							src: SVG_COVER,
+							alt: 'Give people space campaign poster'
+						},
+						{
+							id: '03-a-person-on-a-bike-poster-v9-page-01',
+							src: SVG_COVER,
+							alt: 'A person on a bike campaign poster'
+						},
+						{
+							id: '05-light-the-ride-poster-v9-page-01',
+							src: SVG_COVER,
+							alt: 'Light the ride campaign poster'
+						}
+					]
+				},
 				articles: learnArticles
 			}
 		},
@@ -426,6 +449,7 @@ function buildFixtures() {
 			useLearnLayout: false,
 			data: {
 				group: sampleGroup,
+				initialOpenSlug: 'rio-salado-bridge-lighting-update',
 				selectedSlug: 'rio-salado-bridge-lighting-update',
 				posts: [
 					{
