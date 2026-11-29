@@ -1037,4 +1037,27 @@ test('draft sponsorship previews authorize target club managers, sanitize privat
 		}),
 		null
 	);
+
+	// Verify merged SeoHead noindex/nofollow and desktop occurrence action guards on preview routes
+	const ridePageSource = readFileSync(
+		resolve(repoRoot, 'src/routes/ride/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		ridePageSource,
+		/<SeoHead[\s\S]*?noindex=\{isSponsorshipPreview \|\| activity\?\.status === 'draft'\}[\s\S]*?nofollow=\{isSponsorshipPreview \|\| activity\?\.status === 'draft'\}/
+	);
+	assert.match(
+		ridePageSource,
+		/\{#if !isSponsorshipPreview && selectedOccurrence\}[\s\S]*?data-testid="desktop-occurrence-actions"/
+	);
+
+	const volunteerPageSource = readFileSync(
+		resolve(repoRoot, 'src/routes/volunteer/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		volunteerPageSource,
+		/<SeoHead[\s\S]*?noindex=\{isSponsorshipPreview \|\| event\.status === 'draft' \|\| draftRestricted \|\| authRequired\}[\s\S]*?nofollow=\{isSponsorshipPreview \|\| event\.status === 'draft'\}/
+	);
 });
