@@ -54,3 +54,13 @@ export function getRelativePathname(pathname, basePath = '/') {
 export function toJsonLd(payload) {
 	return JSON.stringify(payload).replace(/</g, '\\u003c');
 }
+
+export function resolveSeoImageUrl(image, origin) {
+	const value = String(image ?? '').trim();
+	if (!value) return '';
+	try {
+		return new URL(value, origin).toString();
+	} catch {
+		return value;
+	}
+}
