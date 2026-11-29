@@ -92,6 +92,60 @@ run_gatekeeper() {
 	exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"
 }
 
+post_checkout_compose=()
+post_checkout_previous_image=''
+post_checkout_rollback_needed=false
+post_checkout_rollback_reason=''
+post_checkout_health_headers=''
+post_checkout_state_tmp=''
+
+cleanup_post_checkout() {
+	local exit_status=$?
+	trap - EXIT
+	trap '' HUP INT TERM PIPE
+
+	if [[ "$post_checkout_rollback_needed" == 'true' ]]; then
+		post_checkout_rollback_needed=false
+		if [[ "$exit_status" -eq 0 ]]; then
+			exit_status=1
+		fi
+		if [[ -n "$post_checkout_previous_image" ]]; then
+			local reason="${post_checkout_rollback_reason:-Deployment interrupted before health verification completed; restoring the previous image.}"
+			if ! printf '%s\n' "$reason" >&2 2>/dev/null; then
+				exec >/dev/null 2>&1
+			fi
+			if ! docker image tag "$post_checkout_previous_image" "$image_name" ||
+				! "${post_checkout_compose[@]}" up -d --no-deps web; then
+				printf 'Rollback to previous image failed.\n' >&2 2>/dev/null || true
+				exit_status=1
+			fi
+		fi
+	fi
+
+	if [[ -n "$post_checkout_health_headers" ]]; then
+		rm -f -- "$post_checkout_health_headers" 2>/dev/null || true
+	fi
+	if [[ -n "$post_checkout_state_tmp" ]]; then
+		rm -f -- "$post_checkout_state_tmp" 2>/dev/null || true
+	fi
+	exit "$exit_status"
+}
+
+on_post_checkout_signal() {
+	local signal_name="$1"
+	local signal_exit_status="$2"
+	trap '' HUP INT TERM PIPE
+	if [[ -z "$post_checkout_rollback_reason" ]]; then
+		post_checkout_rollback_reason="Deployment interrupted (${signal_name}); restoring the previous image."
+	fi
+	exit "$signal_exit_status"
+}
+
+rollback_post_checkout() {
+	post_checkout_rollback_reason='Deployment health check failed; restoring the previous image.'
+	exit 1
+}
+
 run_post_checkout() {
 	local deploy_ref="$1"
 	local target_commit="$2"
@@ -115,27 +169,28 @@ run_post_checkout() {
 		exit 1
 	fi
 
-	local -a compose=(
+	post_checkout_compose=(
 		docker compose
 		--project-name farin
 		--project-directory "$compose_directory"
 		-f "$compose_file"
 	)
-	local previous_image
-	previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+	post_checkout_previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+	post_checkout_rollback_needed=false
+	post_checkout_rollback_reason=''
+	post_checkout_health_headers=''
+	post_checkout_state_tmp=''
 
-	rollback() {
-		if [[ -n "$previous_image" ]]; then
-			printf 'Deployment health check failed; restoring the previous image.\n' >&2
-			docker image tag "$previous_image" "$image_name"
-			"${compose[@]}" up -d --no-deps web
-		fi
-		exit 1
-	}
+	trap cleanup_post_checkout EXIT
+	trap 'on_post_checkout_signal HUP 129' HUP
+	trap 'on_post_checkout_signal INT 130' INT
+	trap 'on_post_checkout_signal TERM 143' TERM
+	trap 'on_post_checkout_signal PIPE 141' PIPE
 
-	"${compose[@]}" build web
-	if ! "${compose[@]}" up -d --no-deps web; then
-		rollback
+	"${post_checkout_compose[@]}" build web
+	post_checkout_rollback_needed=true
+	if ! "${post_checkout_compose[@]}" up -d --no-deps web; then
+		rollback_post_checkout
 	fi
 
 	local healthy=false
@@ -149,30 +204,33 @@ run_post_checkout() {
 		if [[ "$health" == 'unhealthy' || "$health" == 'exited' ]]; then break; fi
 		sleep 2
 	done
-	[[ "$healthy" == 'true' ]] || rollback
+	[[ "$healthy" == 'true' ]] || rollback_post_checkout
 
 	if ! docker exec 3fp-web node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(10000) }).then((response) => { if (!response.ok) process.exitCode = 1; return response.body?.cancel(); }).catch(() => { process.exitCode = 1; });'; then
-		rollback
+		rollback_post_checkout
 	fi
 
-	health_headers="$(mktemp)"
-	trap 'rm -f "$health_headers"' EXIT
-	if ! curl --fail --silent --show-error --max-time 20 --dump-header "$health_headers" --output /dev/null https://3fp.org/api/health; then
-		rollback
+	post_checkout_health_headers="$(mktemp)"
+	if ! curl --fail --silent --show-error --max-time 20 --dump-header "$post_checkout_health_headers" --output /dev/null https://3fp.org/api/health; then
+		rollback_post_checkout
 	fi
 
 	local permissions_policy_count
-	permissions_policy_count="$(grep -Eic '^permissions-policy[[:space:]]*:' "$health_headers" || true)"
+	permissions_policy_count="$(grep -Eic '^permissions-policy[[:space:]]*:' "$post_checkout_health_headers" || true)"
 	if (( permissions_policy_count > 1 )); then
+		post_checkout_rollback_needed=false
 		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2
 		exit 1
 	fi
 
 	install -d -o root -g root -m 0755 "$state_directory"
-	local state_tmp="$state_file.$$"
-	printf '%s\n' "$target_commit" > "$state_tmp"
-	chmod 0644 "$state_tmp"
-	mv -f "$state_tmp" "$state_file"
+	post_checkout_state_tmp="$state_file.$$"
+	printf '%s\n' "$target_commit" > "$post_checkout_state_tmp"
+	chmod 0644 "$post_checkout_state_tmp"
+	mv -f "$post_checkout_state_tmp" "$state_file"
+	post_checkout_state_tmp=''
+	post_checkout_rollback_needed=false
+	trap - HUP INT TERM PIPE
 	printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
 }
 

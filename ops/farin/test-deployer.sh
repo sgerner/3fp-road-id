@@ -132,6 +132,7 @@ case "\${1:-}" in
 		if [[ "\$format" == '{{.Image}}' ]]; then
 			cat "\$state_dir/current-image"
 		else
+			touch "\$state_dir/health-poll-seen"
 			cat "\$state_dir/container-health"
 		fi
 		;;
@@ -149,13 +150,29 @@ case "\${1:-}" in
 					exit 0
 					;;
 				up)
+					up_mode="\$(cat "\$state_dir/up-mode" 2>/dev/null || echo 'normal')"
+					rm -f "\$state_dir/up-mode"
 					if flock -n /run/lock/3fp-farin-release-deploy.lock true 2>/dev/null; then
 						printf 'unlocked\n' > "\$state_dir/lock-status"
 					else
 						printf 'locked\n' > "\$state_dir/lock-status"
 					fi
 					cp "\$state_dir/tagged-image" "\$state_dir/current-image"
-					printf 'healthy\n' > "\$state_dir/container-health"
+					case "\$up_mode" in
+						block-for-signal)
+							cp "\$state_dir/current-image" "\$state_dir/cutover-image"
+							printf 'starting\n' > "\$state_dir/container-health"
+							touch "\$state_dir/cutover-in-progress"
+							sleep 0.4
+							;;
+						starting)
+							cp "\$state_dir/current-image" "\$state_dir/cutover-image"
+							printf 'starting\n' > "\$state_dir/container-health"
+							;;
+						*)
+							printf 'healthy\n' > "\$state_dir/container-health"
+							;;
+					esac
 					exit 0
 					;;
 				*)
@@ -433,6 +450,107 @@ PY
 	assert_contains "$fail_err" 'Deployment health check failed; restoring the previous image.' 'HTTP 500 rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'rollback restored v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" '3fp-web running restored v3 image'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 on HTTP 500'
+
+	# 10. SIGHUP during docker compose up -d cutover restores previous image and preserves last-successful-commit.
+	printf '# v5\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'v5 release'
+	local v5_sha
+	v5_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/cutover-in-progress" "$scratch/state/cutover-image"
+	printf 'single-header\n' > "$scratch/state/curl-mode"
+	printf 'block-for-signal\n' > "$scratch/state/up-mode"
+	printf 'refs/heads/main\n%s\n' "$v5_sha" > "$scratch/state/deploy-stdin"
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin" > "$scratch/state/deploy-stdout" 2> "$scratch/state/deploy-stderr" &
+	local cutover_pid=$!
+	for _ in {1..250}; do
+		[[ -f "$scratch/state/cutover-in-progress" ]] && break
+		sleep 0.02
+	done
+	[[ -f "$scratch/state/cutover-in-progress" ]] || fail 'cutover signal test did not enter docker compose up'
+	if [[ "$(cat "$scratch/state/cutover-image")" == "$v3_image" ]]; then
+		fail 'cutover signal test did not switch to newly built image before SIGHUP'
+	fi
+	kill -HUP "$cutover_pid"
+	local hup_rc=0
+	wait "$cutover_pid" || hup_rc=$?
+	assert_eq "$hup_rc" '129' 'SIGHUP during cutover exit code'
+	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (HUP); restoring the previous image.' 'SIGHUP rollback message'
+	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGHUP rollback tagged v3 image'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGHUP rollback restored v3 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'SIGHUP rollback ran under active flock'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGHUP'
+	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGHUP rollback'
+
+	# 11. SIGTERM during health polling restores previous image, preserves last-successful-commit, and allows clean retry.
+	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/health-poll-seen" "$scratch/state/cutover-image"
+	printf 'starting\n' > "$scratch/state/up-mode"
+	/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin" > "$scratch/state/deploy-stdout" 2> "$scratch/state/deploy-stderr" &
+	local poll_pid=$!
+	for _ in {1..250}; do
+		[[ -f "$scratch/state/health-poll-seen" ]] && break
+		sleep 0.02
+	done
+	[[ -f "$scratch/state/health-poll-seen" ]] || fail 'health polling signal test did not enter polling loop'
+	if [[ "$(cat "$scratch/state/current-image")" == "$v3_image" ]]; then
+		fail 'health polling signal test did not have new image running before SIGTERM'
+	fi
+	kill -TERM "$poll_pid"
+	local term_rc=0
+	wait "$poll_pid" || term_rc=$?
+	assert_eq "$term_rc" '143' 'SIGTERM during health polling exit code'
+	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (TERM); restoring the previous image.' 'SIGTERM rollback message'
+	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGTERM rollback tagged v3 image'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGTERM rollback restored v3 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'SIGTERM rollback ran under active flock'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGTERM'
+	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGTERM rollback'
+
+	# 12. SIGINT with closed stdout/stderr pipes (severed SSH stream) still completes rollback cleanly.
+	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/health-poll-seen" "$scratch/state/cutover-image"
+	printf 'starting\n' > "$scratch/state/up-mode"
+	local int_rc
+	int_rc="$(
+		python3 - "$scratch/state" "$v3_image" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+
+state_dir = pathlib.Path(sys.argv[1])
+previous_image = sys.argv[2]
+r_fd, w_fd = os.pipe()
+with (state_dir / 'deploy-stdin').open('rb') as stdin_file:
+    proc = subprocess.Popen(
+        ['/usr/local/sbin/deploy-3fp-release'],
+        stdin=stdin_file,
+        stdout=w_fd,
+        stderr=w_fd,
+    )
+os.close(w_fd)
+
+poll_seen = state_dir / 'health-poll-seen'
+for _ in range(250):
+    if poll_seen.exists():
+        break
+    time.sleep(0.02)
+assert poll_seen.exists(), 'SIGINT test did not enter polling loop'
+assert (state_dir / 'current-image').read_text().strip() != previous_image
+os.close(r_fd)
+os.kill(proc.pid, signal.SIGINT)
+print(proc.wait())
+PY
+	)"
+	assert_eq "$int_rc" '130' 'SIGINT broken-pipe exit code'
+	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGINT broken-pipe rollback tagged v3 image'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGINT broken-pipe rollback restored v3 image'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGINT'
+	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGINT rollback'
+
+	# Retrying v5 after interrupted deploys succeeds cleanly.
+	local v5_out
+	v5_out="$(/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin")"
+	assert_eq "$v5_out" "Deployed refs/heads/main at $v5_sha." 'v5 retry deploy stdout'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v5_sha" 'v5 retry last-successful-commit'
 }
 
 if [[ "${1:-}" == '--inside-namespace' ]]; then
