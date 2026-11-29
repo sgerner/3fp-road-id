@@ -45,11 +45,13 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin (`45.142.194.24`) accepts a dedicated SSH key restricted in `/var/lib/3fp-deploy/.ssh/authorized_keys` and `/etc/sudoers.d/3fp-deploy` to zero-argument runs of `/usr/local/sbin/deploy-3fp-release`. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow runs on pull requests and pushes to `main`, and `deploy-farin` deploys only pushes to `refs/heads/main` (passing `github.sha` directly) after `verify`, `build`, and `tests` pass. Publishing a GitHub Release or tag does not trigger CI or deploy to Farin. Farin (`45.142.194.24`) accepts a dedicated SSH key restricted in `/var/lib/3fp-deploy/.ssh/authorized_keys` and `/etc/sudoers.d/3fp-deploy` to zero-argument runs of `/usr/local/sbin/deploy-3fp-release`. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
 
-`/usr/local/sbin/deploy-3fp-release` acts as a minimal root gatekeeper: it validates the ref and commit SHA on `stdin`, acquires `/run/lock/3fp-farin-release-deploy.lock`, fetches `origin`, verifies `$target_commit` matches the CI-checked SHA and fast-forwards from `/var/lib/3fp-farin-release-deploy/last-successful-commit`, checks out a clean `/opt/3fp-farin-release`, and delegates post-checkout work via `exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"` with the `flock` descriptor open. Subsequent `main` updates to `--post-checkout` (Compose build/up, health probes, `EXIT`/`HUP`/`INT`/`TERM` rollback protection across cutover and health verification, image/cache pruning, and duplicate `permissions-policy` header checks) take effect on that same deploy without manual host copies. If `https://3fp.org/api/health` returns duplicate `permissions-policy` headers, `--post-checkout` exits `1` with a Caddy remediation message without rolling back `3fp-web`.
+`/usr/local/sbin/deploy-3fp-release` acts as a minimal root gatekeeper: it accepts only `refs/heads/main` (rejecting `refs/tags/*` and any other ref with exit code `2`), validates the commit SHA on `stdin`, acquires `/run/lock/3fp-farin-release-deploy.lock`, fetches `refs/heads/main` without tags (`--no-tags`), verifies `FETCH_HEAD^{commit}` matches the CI-checked SHA and fast-forwards from `/var/lib/3fp-farin-release-deploy/last-successful-commit`, checks out a clean `/opt/3fp-farin-release`, and delegates post-checkout work via `exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"` with the `flock` descriptor open. Subsequent `main` updates to `--post-checkout` (Compose build/up, health probes, `EXIT`/`HUP`/`INT`/`TERM` rollback protection across cutover and health verification, image/cache pruning, and duplicate `permissions-policy` header checks) take effect on that same deploy without manual host copies. If `https://3fp.org/api/health` returns duplicate `permissions-policy` headers, `--post-checkout` exits `1` with a Caddy remediation message without rolling back `3fp-web`.
 
 Before each build, `--post-checkout` tags the running image as `3fp-road-id:rollback` so Farin retains only the active `3fp-road-id:farin` image and one `3fp-road-id:rollback` image. After health checks pass and `last-successful-commit` is updated, the script removes any retired rollback image, prunes dangling images carrying `org.3fp.service=web` (`docker image prune --force --filter label=org.3fp.service=web`), and caps BuildKit cache at `4gb` (`docker buildx prune --force --max-used-space=4gb`, falling back to `docker builder prune --force --keep-storage=4gb`) without affecting `/root/wazi2` Caddy, `supabase_default`, or other unlabeled host images. On a failed or interrupted deploy, rollback restores `3fp-road-id:farin` and any prior `3fp-road-id:rollback` tag, removes the failed build image, and runs the same non-fatal cleanup before exiting.
+
+To roll back a bad production change, open a revert pull request against `main` and squash-merge it after CI passes so the rollback deploys as a fast-forward commit on `main`.
 
 Bootstrap `3fp-deploy` and install the gatekeeper on a new host as `root` (empty `stdin` without `--refresh-script` exits `2` with an error on `stderr`):
 
@@ -61,4 +63,14 @@ When cutting over or updating the gatekeeper itself on `45.142.194.24`, first up
 
 ```sh
 sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
+```
+
+Verify workflow and deployment script changes locally with:
+
+```sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh
+npm run check:farin
+npm run test:farin
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRetention.test.js
+npm test
 ```

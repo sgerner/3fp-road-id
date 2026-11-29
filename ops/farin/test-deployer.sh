@@ -361,11 +361,19 @@ EOF
 	local v1_sha
 	v1_sha="$(git -C "$scratch/work" rev-parse HEAD)"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+	git -C "$scratch/work" tag v1.0.0 "$v1_sha"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" refs/tags/v1.0.0
 
 	assert_eq \
 		"$(git -C "$scratch/work" ls-files -s ops/farin/deploy-release.sh | awk '{print $1}')" \
 		'100644' \
 		'deploy-release.sh git mode in test repo'
+
+	# Gatekeeper rejects non-main refs (including refs/tags/*) with exit code 2.
+	local tag_ref_rc=0 tag_ref_err=''
+	tag_ref_err="$(printf 'refs/tags/v1.0.0\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || tag_ref_rc=$?
+	assert_eq "$tag_ref_rc" '2' 'gatekeeper rejects tag ref'
+	assert_eq "$tag_ref_err" 'Rejected deployment ref.' 'gatekeeper tag ref stderr'
 
 	# Gatekeeper rejects --post-checkout arguments directly on /usr/local/sbin/deploy-3fp-release.
 	local direct_arg_rc=0
@@ -385,6 +393,7 @@ EOF
 	v1_out="$(printf 'refs/heads/main\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release)"
 	assert_eq "$v1_out" "Deployed refs/heads/main at $v1_sha." 'v1 deploy stdout'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v1_sha" 'v1 last-successful-commit'
+	assert_eq "$(git -C /opt/3fp-farin-release tag --list)" '' 'gatekeeper fetches without tags'
 
 	# 7. Commit v2 editing ops/farin/deploy-release.sh (mode 100644) and verify v2 --post-checkout executes under flock.
 	python3 - "$scratch/work/ops/farin/deploy-release.sh" "$scratch/state/v2-marker" <<'PY'

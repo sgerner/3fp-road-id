@@ -15,7 +15,6 @@ validate_deploy_inputs() {
 	local commit="$2"
 	case "$ref" in
 		refs/heads/main) ;;
-		refs/tags/*) ;;
 		*)
 			printf 'Rejected deployment ref.\n' >&2
 			exit 2
@@ -31,6 +30,14 @@ validate_deploy_inputs() {
 	fi
 }
 
+acquire_deploy_lock() {
+	exec 9>/run/lock/3fp-farin-release-deploy.lock
+	if ! flock -n 9; then
+		printf 'A Farin 3fp deployment is already running.\n' >&2
+		exit 1
+	fi
+}
+
 run_gatekeeper() {
 	local deploy_ref=''
 	local expected_commit=''
@@ -38,22 +45,18 @@ run_gatekeeper() {
 	IFS= read -r expected_commit || true
 	validate_deploy_inputs "$deploy_ref" "$expected_commit"
 
-	exec 9>/run/lock/3fp-farin-release-deploy.lock
-	if ! flock -n 9; then
-		printf 'A Farin 3fp deployment is already running.\n' >&2
-		exit 1
-	fi
+	acquire_deploy_lock
 
 	if [[ ! -d "$repository_path/.git" ]]; then
 		if [[ -e "$repository_path" ]] && [[ -n "$(find "$repository_path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
 			printf 'Deployment checkout path exists and is not empty.\n' >&2
 			exit 1
 		fi
-		git clone --quiet --no-checkout "$repository_url" "$repository_path"
+		git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
 	fi
 
 	git -C "$repository_path" remote set-url origin "$repository_url"
-	git -C "$repository_path" fetch --quiet --force --prune --tags origin "$deploy_ref"
+	git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
 	local target_commit
 	target_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
 	if [[ "$target_commit" != "$expected_commit" ]]; then
@@ -192,11 +195,7 @@ run_post_checkout() {
 	validate_deploy_inputs "$deploy_ref" "$target_commit"
 
 	if ! { true >&9; } 2>/dev/null; then
-		exec 9>/run/lock/3fp-farin-release-deploy.lock
-		if ! flock -n 9; then
-			printf 'A Farin 3fp deployment is already running.\n' >&2
-			exit 1
-		fi
+		acquire_deploy_lock
 	fi
 
 	if [[ ! -d "$repository_path/.git" ]] ||
