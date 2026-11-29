@@ -225,6 +225,11 @@ export function getContextualModeDefaults(mode, options = {}) {
 		}
 		case 'learn-article': {
 			const articleTitle = String(options.articleTitle || '').trim();
+			const pathname = String(options.pathname || '').trim();
+			const isSafePassingLaws =
+				articleTitle === 'State Safe-Passing Laws' ||
+				options.articleSlug === 'safe-passing-laws' ||
+				pathname.startsWith('/learn/safe-passing-laws');
 			return {
 				mode: 'learn-article',
 				tabLabel: 'This article',
@@ -232,16 +237,24 @@ export function getContextualModeDefaults(mode, options = {}) {
 				subtitle: articleTitle
 					? `Grounded in “${articleTitle}”`
 					: 'Grounded in this article (check source details)',
-				placeholder: 'Ask a question about this article…',
+				placeholder: isSafePassingLaws
+					? 'Ask about a state passing distance or statute citation…'
+					: 'Ask a question about this article…',
 				maxLength: 700,
 				welcome: articleTitle
 					? `Ask anything about “${articleTitle}”. Answers stay grounded in this article.`
 					: 'Ask for a simpler explanation, a practical example, or key takeaways from this article.',
-				starterPrompts: [
-					'Explain this article simply',
-					'Give me a practical example',
-					'What should I remember?'
-				]
+				starterPrompts: isSafePassingLaws
+					? [
+							'What is the passing law in Pennsylvania?',
+							'Which states require 4 feet or a lane change?',
+							'Which states have no specific passing distance?'
+						]
+					: [
+							'Explain this article simply',
+							'Give me a practical example',
+							'What should I remember?'
+						]
 			};
 		}
 		case 'safety-report': {

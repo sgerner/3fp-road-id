@@ -12,7 +12,7 @@ import {
 	isProtectedLearnCatalogArticle,
 	isProtectedLearnCatalogSlug,
 	redirectIfProtectedLearnSlug,
-	SAFETY_REPORT_SLUG
+	resolveProtectedLearnCatalogSlug
 } from '#lib/server/learnCatalog.js';
 import { loadLearnEditorOptions, prepareLearnArticleSave } from '#lib/server/learnEditor.js';
 import { syncLearnArticleChunks } from '#lib/server/learnDiscovery.js';
@@ -33,7 +33,8 @@ export const load = async ({ params, url, cookies }) => {
 		throw redirect(303, '/learn');
 	}
 	if (isProtectedLearnCatalogArticle(article)) {
-		throw redirect(303, `/learn/${SAFETY_REPORT_SLUG}`);
+		const targetSlug = resolveProtectedLearnCatalogSlug(article) || article.slug;
+		throw redirect(303, `/learn/${targetSlug}`);
 	}
 
 	const fromRevisionId = url.searchParams.get('fromRevision');
@@ -99,7 +100,7 @@ export const actions = {
 			if (isProtectedLearnCatalogSlug(params.slug)) {
 				return fail(403, {
 					error:
-						'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+						'This resource is managed from its authoritative source and cannot be overwritten in the wiki editor.'
 				});
 			}
 
@@ -111,7 +112,7 @@ export const actions = {
 			if (isProtectedLearnCatalogArticle(article)) {
 				return fail(403, {
 					error:
-						'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
+						'This resource is managed from its authoritative source and cannot be overwritten in the wiki editor.'
 				});
 			}
 

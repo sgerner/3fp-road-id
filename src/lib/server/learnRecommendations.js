@@ -1,7 +1,10 @@
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle
+	resolveProtectedLearnCatalogSlug,
+	SAFE_PASSING_LAWS_SLUG,
+	SAFETY_REPORT_SLUG
 } from '#lib/server/learnCatalog.js';
 import {
 	buildDeterministicEmbedding,
@@ -118,13 +121,14 @@ export function inferArticleIntent(message) {
 	const text = safeTrim(message).toLowerCase();
 	if (!text) return 'general';
 	if (
-		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|passing\s+distance|close\s+pass|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run)\b/.test(
+		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|safe-passing|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*(?:feet|foot|ft)|three\s*(?:feet|foot)|4\s*(?:feet|foot|ft)|four\s*(?:feet|foot)|passing\s+(?:distance|laws?|rules?|buffers?)|state\s+(?:passing|bike|bicycle)\s+laws?|statutes?|close\s+pass|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run)\b/.test(
 			text
 		)
 	) {
 		return 'safety';
 	}
-	if (/\b(policy|ordinance|council|resolution|legislation|advocacy)\b/.test(text)) return 'policy';
+	if (/\b(policy|ordinance|council|resolution|legislation|advocacy|laws?)\b/.test(text))
+		return 'policy';
 	if (/\b(checklist|template|tool|spreadsheet|tracker)\b/.test(text)) return 'toolkit';
 	if (/\b(story|example|case study|interview|spotlight)\b/.test(text)) return 'story';
 	if (/\b(upcoming|event|calendar|this week|next week|today)\b/.test(text)) return 'event';
@@ -139,7 +143,7 @@ export function mapIntentToContentTypes(intent) {
 			// instead of dropping them upfront.
 			return new Set(['safety', 'guide', 'toolkit', 'policy', 'reference']);
 		case 'policy':
-			return new Set(['policy', 'reference', 'guide']);
+			return new Set(['policy', 'safety', 'reference', 'guide']);
 		case 'toolkit':
 			return new Set(['toolkit', 'guide', 'reference']);
 		case 'story':
@@ -316,9 +320,19 @@ export async function buildHybridArticleCandidates({
 
 	const rawRows = [...(articleRowsResponse.data || [])];
 	const reportEntry = buildSafetyReportCatalogEntry();
-	const hasSyncedReport = rawRows.some((row) => isProtectedLearnCatalogArticle(row));
+	const hasSyncedReport = rawRows.some(
+		(row) => resolveProtectedLearnCatalogSlug(row) === SAFETY_REPORT_SLUG
+	);
 	if (!hasSyncedReport) {
 		rawRows.push(reportEntry.card);
+	}
+
+	const lawsEntry = buildSafePassingLawsCatalogEntry();
+	const syncedLawsRow = rawRows.find(
+		(row) => resolveProtectedLearnCatalogSlug(row) === SAFE_PASSING_LAWS_SLUG
+	);
+	if (!syncedLawsRow) {
+		rawRows.push(lawsEntry.card);
 	}
 
 	const articles = rawRows
@@ -350,7 +364,7 @@ export async function buildHybridArticleCandidates({
 					locationTokens,
 					`${article.geo_city} ${article.geo_state} ${article.geo_scope}`
 				) +
-			(article.geo_scope === 'global' ? 0.12 : 0.0);
+			(article.geo_scope === 'global' || article.geo_scope === 'national' ? 0.12 : 0.0);
 
 		const metadataBoost =
 			(article.content_type === intent ? 0.12 : 0) +
@@ -386,6 +400,22 @@ export async function buildHybridArticleCandidates({
 		if (!hasSyncedReport && articleIdsForChunks.includes(reportEntry.card.id)) {
 			mergedChunkRows.push(...reportEntry.chunks);
 		}
+		const targetLawsArticleId = syncedLawsRow?.id || lawsEntry.card.id;
+		if (articleIdsForChunks.includes(targetLawsArticleId)) {
+			const existingLawChunkIndices = new Set(
+				mergedChunkRows
+					.filter((chunk) => String(chunk?.article_id) === String(targetLawsArticleId))
+					.map((chunk) => chunk.chunk_index)
+			);
+			for (const chunk of lawsEntry.chunks) {
+				if (!existingLawChunkIndices.has(chunk.chunk_index)) {
+					mergedChunkRows.push({
+						...chunk,
+						article_id: targetLawsArticleId
+					});
+				}
+			}
+		}
 
 		if (mergedChunkRows.length) {
 			const chunkMap = new Map();
@@ -406,7 +436,15 @@ export async function buildHybridArticleCandidates({
 					if (semantic > bestChunkSemantic) bestChunkSemantic = semantic;
 					const lexical = scoreLexicalMatch(queryTokens, `${chunk.heading} ${chunk.chunk_text}`);
 					if (lexical > bestChunkLexical) bestChunkLexical = lexical;
-					const combined = semantic * 0.45 + lexical * 0.55;
+					const chunkHeadingLower = (chunk.heading || '').toLowerCase();
+					const headingHit =
+						Boolean(chunkHeadingLower) &&
+						chunkHeadingLower !== 'overview' &&
+						queryTokens.some((token) => token.length >= 3 && chunkHeadingLower.includes(token));
+					const headingLocationHit =
+						locationTokens.length > 0 ? scoreLexicalMatch(locationTokens, chunkHeadingLower) : 0;
+					const combined =
+						semantic * 0.35 + lexical * 0.65 + (headingHit ? 0.25 : 0) + headingLocationHit * 0.25;
 					if (combined >= bestChunkCombined) {
 						bestChunkCombined = combined;
 						bestChunk = chunk;
@@ -420,9 +458,27 @@ export async function buildHybridArticleCandidates({
 				entry.best_chunk_text = bestChunk?.chunk_text
 					? stripMarkdown(bestChunk.chunk_text).slice(0, 360)
 					: '';
+				const headingMatchedToken =
+					bestChunk?.heading &&
+					bestChunk.heading.toLowerCase() !== 'overview' &&
+					queryTokens.some(
+						(token) => token.length >= 3 && bestChunk.heading.toLowerCase().includes(token)
+					);
+				const chunkLocationMatch =
+					locationTokens.length > 0 && bestChunk
+						? scoreLexicalMatch(locationTokens, `${bestChunk.heading} ${bestChunk.chunk_text}`)
+						: 0;
+				if (chunkLocationMatch > 0) {
+					entry.features.location = Math.max(
+						entry.features.location || 0,
+						chunkLocationMatch * 0.7
+					);
+				}
 				entry.score +=
 					normalizedWeights.semantic_weight * bestChunkSemantic * 0.22 +
-					normalizedWeights.lexical_weight * bestChunkLexical * 0.24;
+					normalizedWeights.lexical_weight * bestChunkLexical * 0.34 +
+					normalizedWeights.location_weight * chunkLocationMatch * 0.7 +
+					(headingMatchedToken ? (bestChunkLexical >= 0.5 ? 0.24 : 0.14) : 0);
 			}
 		}
 	}

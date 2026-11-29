@@ -1,9 +1,13 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle,
-	SAFETY_REPORT_CATEGORY_SLUG
+	resolveProtectedLearnCatalogSlug,
+	SAFE_PASSING_LAWS_CATEGORY_SLUG,
+	SAFE_PASSING_LAWS_SLUG,
+	SAFETY_REPORT_CATEGORY_SLUG,
+	SAFETY_REPORT_SLUG
 } from '#lib/server/learnCatalog.js';
 import { enforceRateLimit } from '#lib/server/security.js';
 
@@ -52,17 +56,31 @@ const SEARCH_STOP_WORDS = new Set([
 const PHRASE_CONCEPT_EXPANSIONS = [
 	{
 		pattern:
-			/\b(?:3\s*feet|three\s*feet|3\s*ft|3ft|safe\s+passing|passing\s+distance|close\s+pass(?:es|ing)?)\b/i,
+			/\b(?:3\s*feet|3\s*foot|three\s*feet|three\s*foot|3\s*ft|3ft|4\s*feet|4\s*foot|four\s*feet|four\s*foot|4\s*ft|4ft|safe\s+passing|passing\s+distance|close\s+pass(?:es|ing)?)\b/i,
 		phrases: [
 			'3 feet',
 			'three feet',
+			'4 feet',
 			'passing distance',
+			'passing rule',
 			'safe room to pass',
 			'wait behind',
 			'pass safely',
 			'share the road'
 		],
 		tokens: ['passing', 'feet', 'overtaking']
+	},
+	{
+		pattern:
+			/\b(?:state\s+laws?|passing\s+laws?|passing\s+rules?|safe[- ]?passing\s+laws?|bicycle\s+laws?|bike\s+laws?|3\s*(?:-\s*)?(?:foot|feet|ft)\s+laws?|three\s*(?:-\s*)?(?:foot|feet)\s+laws?|4\s*(?:-\s*)?(?:foot|feet|ft)\s+laws?|statute\s+citations?|minimum\s+passing\s+(?:laws?|rules?))\b/i,
+		phrases: [
+			'state safe-passing laws',
+			'passing rule',
+			'statute citation',
+			'minimum passing distance',
+			'3 feet'
+		],
+		tokens: ['laws', 'statute', 'passing', 'state']
 	},
 	{
 		pattern: /\b(?:crash\s+checklist|after\s+a\s+(?:bike\s+)?crash|bike\s+crash)\b/i,
@@ -125,6 +143,10 @@ const PHRASE_CONCEPT_EXPANSIONS = [
 const TOKEN_SYNONYMS = new Map([
 	['911', ['911', 'emergency', 'medical help', 'call police', 'ambulance']],
 	['3ft', ['3 feet', 'three feet', 'passing distance', 'safe room to pass']],
+	['4ft', ['4 feet', 'four feet', 'passing rule', 'passing distance']],
+	['foot', ['foot', 'feet', '3 feet', 'three feet', 'passing distance']],
+	['statute', ['statute', 'statutes', 'citation', 'code', 'laws']],
+	['statutes', ['statute', 'statutes', 'citation', 'code', 'laws']],
 	['crash', ['crash', 'collision', 'accident', 'wreck']],
 	['checklist', ['checklist', 'steps', 'tips', 'protocol', 'gather']],
 	['helmet', ['helmet', 'helmets', 'gear', 'equipment']],
@@ -539,6 +561,15 @@ export function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery })
 		}
 	}
 
+	if (bestChunk && bestChunkScore > 0) {
+		const isSpecificSection =
+			Boolean(bestChunk.heading) && bestChunk.heading.trim().toLowerCase() !== 'overview';
+		score += Math.min(26, bestChunkScore * (isSpecificSection ? 0.65 : 0.35));
+		if (article.slug === SAFE_PASSING_LAWS_SLUG && isSpecificSection && bestChunkScore >= 16) {
+			score += 18;
+		}
+	}
+
 	const cardExcerpt = buildLearnCardExcerpt(article);
 	const snippetSource =
 		bestChunk && bestChunkScore > 0
@@ -842,13 +873,16 @@ export async function searchLearnArticles({
 		}
 	}
 
-	// Ensure the authoritative Safer Cycling, Better Messages report participates in search
-	// even if the database has not yet run the catalog backfill.
-	const hasSyncedReport = Array.from(articleMap.values()).some((row) =>
-		isProtectedLearnCatalogArticle(row)
+	// Ensure authoritative code-backed entries (Safer Cycling report + State Safe-Passing Laws)
+	// participate in search even if the database has not yet run the catalog backfill.
+	const existingArticles = Array.from(articleMap.values());
+	const hasSyncedReport = existingArticles.some(
+		(row) => resolveProtectedLearnCatalogSlug(row) === SAFETY_REPORT_SLUG
 	);
 	const reportMatchesScope =
-		(!categorySlug || categorySlug === 'all' || categorySlug === SAFETY_REPORT_CATEGORY_SLUG) &&
+		(!categorySlug ||
+			categorySlug === 'all' ||
+			categorySlug.toLowerCase() === SAFETY_REPORT_CATEGORY_SLUG) &&
 		(!categoryName ||
 			categoryName === 'all' ||
 			categoryName.toLowerCase() === SAFETY_REPORT_CATEGORY_SLUG);
@@ -858,6 +892,31 @@ export async function searchLearnArticles({
 		addArticle(reportEntry.card);
 		for (const chunk of reportEntry.chunks) {
 			addChunk(chunk);
+		}
+	}
+
+	const syncedLawsArticle = existingArticles.find(
+		(row) => resolveProtectedLearnCatalogSlug(row) === SAFE_PASSING_LAWS_SLUG
+	);
+	const lawsMatchesScope =
+		(!categorySlug ||
+			categorySlug === 'all' ||
+			categorySlug.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG) &&
+		(!categoryName ||
+			categoryName === 'all' ||
+			categoryName.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG);
+
+	if (lawsMatchesScope) {
+		const lawsEntry = buildSafePassingLawsCatalogEntry();
+		const targetLawsId = syncedLawsArticle?.id ? String(syncedLawsArticle.id) : lawsEntry.card.id;
+		if (!syncedLawsArticle) {
+			addArticle(lawsEntry.card);
+		}
+		for (const chunk of lawsEntry.chunks) {
+			addChunk({
+				...chunk,
+				article_id: targetLawsId
+			});
 		}
 	}
 

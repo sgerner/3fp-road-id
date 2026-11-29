@@ -1,0 +1,737 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { json } from '@sveltejs/kit';
+import {
+	computeSafePassingLawCounts,
+	filterSafePassingLaws,
+	findMatchingSafePassingLaws,
+	normalizeLawStatusFilter
+} from '#lib/laws/safePassingLaws.js';
+import { generateLearnReadingAid, isGenericLearnPlaceholder } from '#lib/learn/readingAid.js';
+import { THREE_FEET_LAWS, THREE_FEET_LAWS_LAST_REVIEWED } from '#lib/microsites/laws.js';
+import {
+	ASSISTANT_ROUTES,
+	ASSISTANT_TOOLS,
+	runAssistantTurn,
+	searchGuidesSql
+} from '#lib/server/assistantCore.js';
+import {
+	dispatchContextualAssistantRequest,
+	inferLearnArticleSlug,
+	resolveAssistantDispatch
+} from '#lib/server/assistantDispatch.js';
+import {
+	buildLearnArticleQuestionPrompt,
+	buildLearnNavigationExplanationPrompt,
+	buildLearnQuestionContext,
+	rankLearnNavigationCandidates,
+	resolveLearnAiQuestionTarget
+} from '#lib/server/learnAiCore.js';
+import {
+	applyCategoryOrderUpdate,
+	assertEditableLearnArticle,
+	buildSafePassingLawsCatalogEntry,
+	buildSafetyReportCatalogEntry,
+	ensureUniqueLearnSlug,
+	isProtectedLearnCatalogArticle,
+	isProtectedLearnCatalogSlug,
+	isProtectedLearnFallbackId,
+	mergeProtectedLearnCatalogEntries,
+	mergeSafePassingLawsIntoCatalog,
+	normalizeLearnPayload,
+	redirectIfProtectedLearnSlug,
+	resolveProtectedLearnCatalogFallback,
+	SAFE_PASSING_LAWS_FALLBACK_ID,
+	SAFE_PASSING_LAWS_SLUG,
+	SAFE_PASSING_LAWS_SOURCE_PATH,
+	SAFETY_REPORT_SLUG
+} from '#lib/server/learnCatalog.js';
+import {
+	buildLearnArticleChunks,
+	inferLearnArticleSearchSignals
+} from '#lib/server/learnDiscovery.js';
+import { buildHybridArticleCandidates } from '#lib/server/learnRecommendations.js';
+import {
+	extractMatchedSnippet,
+	handleLearnSearchRequest,
+	searchLearnArticles
+} from '#lib/server/learnSearch.js';
+import { addCommonPublicEntries, buildSitemapXml } from '#lib/server/sitemapCore.js';
+import { load as loadSafePassingLawsPage } from '../../routes/learn/safe-passing-laws/+page.js';
+
+function walkWikiFiles(dir) {
+	const entries = fs.readdirSync(dir, { withFileTypes: true });
+	const out = [];
+	for (const entry of entries) {
+		const fullPath = path.join(dir, entry.name);
+		if (entry.isDirectory()) out.push(...walkWikiFiles(fullPath));
+		else if (entry.name.endsWith('.md') || entry.name.endsWith('.html')) out.push(fullPath);
+	}
+	return out;
+}
+
+function stemEnglish(word) {
+	if (!word || /^\d+$/.test(word)) return word;
+	if (word.length > 5 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+	if (word.length > 5 && word.endsWith('ing')) return word.slice(0, -3);
+	if (word.length > 4 && word.endsWith('es')) return word.slice(0, -2);
+	if (word.length > 3 && word.endsWith('s')) return word.slice(0, -1);
+	return word;
+}
+
+function matchesSimulatedPostgresWebsearch(searchText, webQuery) {
+	if (!webQuery || !searchText) return false;
+	const docNorm = searchText
+		.toLowerCase()
+		.replace(/[^a-z0-9\s-]/g, ' ')
+		.replace(/\s+/g, ' ');
+	const docStems = new Set(
+		docNorm
+			.split(/[\s-]+/)
+			.filter(Boolean)
+			.flatMap((token) => [token, stemEnglish(token)])
+	);
+
+	const orParts = webQuery.split(/\s+OR\s+/i).filter(Boolean);
+	return orParts.some((clause) => {
+		const phrases = [];
+		const remainder = clause.replace(/"([^"]+)"/g, (_, phrase) => {
+			phrases.push(phrase.toLowerCase().trim());
+			return ' ';
+		});
+		const words = remainder
+			.toLowerCase()
+			.replace(/[^a-z0-9\s-]/g, ' ')
+			.split(/\s+/)
+			.filter((w) => w.length >= 2 || /^\d+$/.test(w));
+
+		const phrasesMatch = phrases.every((phrase) => {
+			const cleanPhrase = phrase
+				.replace(/[^a-z0-9\s-]/g, ' ')
+				.replace(/\s+/g, ' ')
+				.trim();
+			if (docNorm.includes(cleanPhrase)) return true;
+			return cleanPhrase
+				.split(/[\s-]+/)
+				.filter(Boolean)
+				.every((token) => docStems.has(token) || docStems.has(stemEnglish(token)));
+		});
+		if (!phrasesMatch) return false;
+
+		return words.every((word) => {
+			if (word.includes('-')) {
+				return word
+					.split('-')
+					.filter(Boolean)
+					.every((part) => docStems.has(part) || docStems.has(stemEnglish(part)));
+			}
+			return docStems.has(word) || docStems.has(stemEnglish(word));
+		});
+	});
+}
+
+function computeZeroMigrationWikiFixture() {
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const parsedDocs = walkWikiFiles(docsRoot).map((filePath) => {
+		const raw = fs.readFileSync(filePath, 'utf8');
+		const rel = path.relative(docsRoot, filePath).replace(/\\/g, '/');
+		const parts = rel.split('/');
+		const categorySlug = parts.length > 1 ? parts[0].toLowerCase() : 'general';
+		const categoryName =
+			categorySlug.charAt(0).toUpperCase() + categorySlug.slice(1).replace(/-/g, ' ');
+
+		/** @type {Record<string, string>} */
+		const meta = {};
+		let content = raw;
+		if (raw.startsWith('---')) {
+			const blocks = raw.split(/^---\s*$/m);
+			if (blocks.length >= 3) {
+				content = blocks.slice(2).join('---\n').trim();
+				for (const line of blocks[1].split(/\r?\n/)) {
+					const idx = line.indexOf(':');
+					if (idx > 0) meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+				}
+			}
+		} else if (raw.includes('<!--')) {
+			const comment = raw.match(/<!--([\s\S]*?)-->/);
+			if (comment) {
+				for (const line of comment[1].split(/\r?\n/)) {
+					const idx = line.indexOf(':');
+					if (idx > 0) meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+				}
+				content = raw
+					.replace(comment[0], '')
+					.replace(/<[^>]+>/g, ' ')
+					.trim();
+			}
+		}
+
+		const title = meta.title || path.basename(filePath, path.extname(filePath));
+		const summary = meta.description || null;
+		const slug = path
+			.basename(filePath, path.extname(filePath))
+			.toLowerCase()
+			.replace(/[^\w\s-]/g, '')
+			.replace(/[\s_-]+/g, '-');
+		const aid = generateLearnReadingAid({ title, summary: summary || '', markdown: content });
+		const signals = inferLearnArticleSearchSignals({
+			title,
+			summary: summary || aid.readerSummary,
+			bodyMarkdown: content,
+			categoryName
+		});
+		const id = `wiki-${rel.replace(/[^a-z0-9]/gi, '-').toLowerCase()}`;
+		const chunks = buildLearnArticleChunks({
+			title,
+			summary: summary || aid.readerSummary,
+			bodyMarkdown: content,
+			categoryName,
+			signals
+		}).map((chunk, idx) => ({
+			...chunk,
+			id: `${id}-chunk-${idx}`,
+			article_id: id,
+			embedding: chunk.embedding_literal,
+			search_text:
+				`${chunk.heading} ${chunk.chunk_text} ${(chunk.tags || []).join(' ')}`.toLowerCase()
+		}));
+
+		return {
+			article: {
+				id,
+				title,
+				slug,
+				summary,
+				reader_summary: aid.readerSummary,
+				key_takeaways: aid.keyTakeaways,
+				body_markdown: content,
+				category_slug: categorySlug,
+				category_name: categoryName,
+				subcategory_slug: null,
+				subcategory_name: null,
+				content_type: signals.content_type,
+				tags: signals.tags,
+				audience: signals.audience,
+				difficulty_level: signals.difficulty_level,
+				ride_type: signals.ride_type,
+				geo_scope: signals.geo_scope,
+				geo_city: signals.geo_city,
+				geo_state: signals.geo_state,
+				is_evergreen: signals.is_evergreen,
+				metadata_confidence: signals.metadata_confidence,
+				article_embedding: signals.embedding_literal,
+				import_source_path: rel,
+				is_published: true,
+				updated_at: '2026-11-20T00:00:00Z',
+				search_text: [
+					title,
+					summary,
+					categoryName,
+					content,
+					aid.readerSummary,
+					...(aid.keyTakeaways || []),
+					...(signals.tags || []),
+					signals.content_type
+				]
+					.filter(Boolean)
+					.join(' ')
+					.toLowerCase()
+			},
+			chunks
+		};
+	});
+
+	// Intentionally include ZERO database rows for `safe-passing-laws` so tests verify zero-migration synthesis!
+	const reportEntry = buildSafetyReportCatalogEntry();
+	const allArticles = [
+		...parsedDocs.map((item) => item.article),
+		{
+			...reportEntry.card,
+			id: 'db-safer-cycling-report-id',
+			search_text: [
+				reportEntry.record.title,
+				reportEntry.record.summary,
+				reportEntry.record.reader_summary,
+				...(reportEntry.record.key_takeaways || []),
+				reportEntry.record.body_markdown
+			]
+				.filter(Boolean)
+				.join(' ')
+				.toLowerCase()
+		}
+	];
+	const allChunks = [
+		...parsedDocs.flatMap((item) => item.chunks),
+		...reportEntry.chunks.map((chunk) => ({
+			...chunk,
+			article_id: 'db-safer-cycling-report-id',
+			embedding: chunk.embedding_literal,
+			search_text:
+				`${chunk.heading} ${chunk.chunk_text} ${(chunk.tags || []).join(' ')}`.toLowerCase()
+		}))
+	];
+
+	return { allArticles, allChunks };
+}
+
+/** @type {ReturnType<typeof computeZeroMigrationWikiFixture> | null} */
+let cachedZeroMigrationFixture = null;
+
+function buildZeroMigrationWikiFixture() {
+	if (!cachedZeroMigrationFixture) {
+		cachedZeroMigrationFixture = computeZeroMigrationWikiFixture();
+	}
+	return cachedZeroMigrationFixture;
+}
+
+function createZeroMigrationWikiMockSupabase() {
+	const { allArticles, allChunks } = buildZeroMigrationWikiFixture();
+
+	function createQueryBuilder(table) {
+		const source =
+			table === 'learn_articles' ? allArticles : table === 'learn_article_chunks' ? allChunks : [];
+		/** @type {Array<(row: any) => boolean>} */
+		const filters = [];
+		let rowLimit = source.length;
+
+		const builder = {
+			select() {
+				return builder;
+			},
+			eq(column, value) {
+				filters.push((row) => row[column] === value);
+				return builder;
+			},
+			neq(column, value) {
+				filters.push((row) => row[column] !== value);
+				return builder;
+			},
+			is(column, value) {
+				filters.push((row) => (row[column] ?? null) === value);
+				return builder;
+			},
+			in(column, values) {
+				const set = new Set(values);
+				filters.push((row) => set.has(row[column]));
+				return builder;
+			},
+			lte(column, value) {
+				filters.push((row) => Number(row[column] ?? 0) <= value);
+				return builder;
+			},
+			gte(column, value) {
+				filters.push((row) => String(row[column] ?? '') >= String(value));
+				return builder;
+			},
+			or() {
+				return builder;
+			},
+			textSearch(_column, webQuery) {
+				filters.push((row) => matchesSimulatedPostgresWebsearch(row.search_text, webQuery));
+				return builder;
+			},
+			order() {
+				return builder;
+			},
+			limit(n) {
+				rowLimit = n;
+				return builder;
+			},
+			maybeSingle() {
+				const matched = source.filter((row) => filters.every((fn) => fn(row)));
+				return Promise.resolve({ data: matched[0] || null, error: null });
+			},
+			then(resolve, reject) {
+				try {
+					const matched = source.filter((row) => filters.every((fn) => fn(row))).slice(0, rowLimit);
+					resolve({ data: matched, error: null });
+				} catch (err) {
+					reject?.(err);
+				}
+			}
+		};
+		return builder;
+	}
+
+	return {
+		from(table) {
+			return createQueryBuilder(table);
+		}
+	};
+}
+
+test('shared safePassingLaws helpers and /learn/safe-passing-laws +page.js load preserve all 51 jurisdictions and URL query filters', () => {
+	const counts = computeSafePassingLawCounts(THREE_FEET_LAWS);
+	assert.deepEqual(counts, {
+		all: 51,
+		rule: 42,
+		noSpecificLaw: 9,
+		'no-specific-law': 9
+	});
+	assert.equal(normalizeLawStatusFilter('specific'), 'rule');
+	assert.equal(normalizeLawStatusFilter('rule'), 'rule');
+	assert.equal(normalizeLawStatusFilter('no-specific-law'), 'no-specific-law');
+	assert.equal(normalizeLawStatusFilter('unknown'), 'all');
+
+	// Generic directory phrases keep all 51 jurisdictions visible
+	assert.equal(filterSafePassingLaws(THREE_FEET_LAWS, { query: 'state laws' }).length, 51);
+	assert.equal(filterSafePassingLaws(THREE_FEET_LAWS, { query: 'safe passing laws' }).length, 51);
+
+	// State names, 2-letter postal codes, statutes, and distances filter accurately
+	const paByName = filterSafePassingLaws(THREE_FEET_LAWS, { query: 'Pennsylvania' });
+	assert.equal(paByName.length, 1);
+	assert.equal(paByName[0].state, 'Pennsylvania');
+
+	const paByCode = filterSafePassingLaws(THREE_FEET_LAWS, { query: 'PA' });
+	assert.equal(paByCode.length, 1);
+	assert.equal(paByCode[0].state, 'Pennsylvania');
+
+	const dcByCode = filterSafePassingLaws(THREE_FEET_LAWS, { query: 'DC' });
+	assert.equal(dcByCode.length, 1);
+	assert.equal(dcByCode[0].state, 'District of Columbia');
+
+	const dcByAlias = filterSafePassingLaws(THREE_FEET_LAWS, { query: 'Washington, D.C.' });
+	assert.equal(dcByAlias.length, 1);
+	assert.equal(dcByAlias[0].state, 'District of Columbia');
+
+	const paByStatute = filterSafePassingLaws(THREE_FEET_LAWS, { query: '75 Pa.C.S. § 3303(a)(3)' });
+	assert.equal(paByStatute.length, 1);
+	assert.equal(paByStatute[0].state, 'Pennsylvania');
+
+	const threeFootStates = filterSafePassingLaws(THREE_FEET_LAWS, { query: '3 foot law' });
+	assert.ok(threeFootStates.length >= 30);
+	assert.ok(threeFootStates.some((law) => law.state === 'Arizona'));
+
+	const generalStates = filterSafePassingLaws(THREE_FEET_LAWS, { status: 'no-specific-law' });
+	assert.equal(generalStates.length, 9);
+
+	// Dedicated route +page.js load reads ?q= and ?status= and disables wiki editing
+	const loaded = loadSafePassingLawsPage({
+		url: new URL('https://3fp.org/learn/safe-passing-laws?q=Pennsylvania&status=rule')
+	});
+	assert.equal(loaded.canEdit, false);
+	assert.equal(loaded.article.slug, SAFE_PASSING_LAWS_SLUG);
+	assert.equal(loaded.article.category_slug, 'education');
+	assert.equal(loaded.article.category_name, 'Education');
+	assert.equal(loaded.initialQuery, 'Pennsylvania');
+	assert.equal(loaded.initialStatus, 'rule');
+	assert.equal(THREE_FEET_LAWS_LAST_REVIEWED, '2022');
+});
+
+test('buildSafePassingLawsCatalogEntry synthesizes 52 chunks and guards safe-passing-laws from wiki edits and category reorders', async () => {
+	const entry = buildSafePassingLawsCatalogEntry();
+	assert.equal(entry.record.slug, SAFE_PASSING_LAWS_SLUG);
+	assert.equal(entry.record.import_source_path, SAFE_PASSING_LAWS_SOURCE_PATH);
+	assert.equal(entry.record.category_slug, 'education');
+	assert.equal(entry.chunks.length, 52, 'Expected 1 Overview chunk + 51 jurisdiction chunks');
+	assert.equal(isGenericLearnPlaceholder(entry.card.card_excerpt), false);
+	assert.equal(isProtectedLearnCatalogSlug(SAFE_PASSING_LAWS_SLUG), true);
+	assert.equal(isProtectedLearnCatalogArticle(entry.card), true);
+	assert.equal(isProtectedLearnFallbackId(SAFE_PASSING_LAWS_FALLBACK_ID), true);
+
+	const fallbackBySlug = resolveProtectedLearnCatalogFallback({ slug: SAFE_PASSING_LAWS_SLUG });
+	assert.ok(fallbackBySlug);
+	assert.equal(fallbackBySlug.card.slug, SAFE_PASSING_LAWS_SLUG);
+
+	// Merges both protected catalog entries into Education and skips unrelated categories
+	const educationMerged = mergeProtectedLearnCatalogEntries([], { categorySlug: 'education' });
+	assert.deepEqual(
+		educationMerged.map((item) => item.slug).sort(),
+		[SAFE_PASSING_LAWS_SLUG, SAFETY_REPORT_SLUG].sort()
+	);
+	assert.equal(mergeSafePassingLawsIntoCatalog([], { categorySlug: 'outreach' }).length, 0);
+
+	// Deduplicates cleanly when synced in DB
+	const deduped = mergeSafePassingLawsIntoCatalog([
+		{
+			id: 'db-uuid-laws',
+			slug: SAFE_PASSING_LAWS_SLUG,
+			title: 'State Safe-Passing Laws',
+			summary: null,
+			category_slug: 'education',
+			category_name: 'Education',
+			import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH
+		}
+	]);
+	assert.equal(deduped.length, 1);
+	assert.equal(deduped[0].id, 'db-uuid-laws');
+	assert.equal(isGenericLearnPlaceholder(deduped[0].card_excerpt), false);
+
+	// Blocks reserved slug in normalizeLearnPayload
+	const formData = new FormData();
+	formData.set('title', 'Custom Laws');
+	formData.set('slug', SAFE_PASSING_LAWS_SLUG);
+	formData.set('bodyMarkdown', 'Attempted overwrite');
+	assert.throws(
+		() => normalizeLearnPayload(formData),
+		/** @param {any} err */ (err) => err?.status === 403
+	);
+
+	// Avoids slug collision when creating a new guide titled "Safe Passing Laws"
+	const countSupabase = {
+		from() {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return Promise.resolve({ count: 0, error: null });
+				}
+			};
+		}
+	};
+	assert.equal(
+		await ensureUniqueLearnSlug(countSupabase, 'Safe Passing Laws'),
+		'safe-passing-laws-2'
+	);
+
+	// Blocks assertEditableLearnArticle and redirects /learn/safe-passing-laws/edit
+	await assert.rejects(
+		assertEditableLearnArticle(countSupabase, {
+			articleId: SAFE_PASSING_LAWS_FALLBACK_ID,
+			existingArticle: {
+				id: SAFE_PASSING_LAWS_FALLBACK_ID,
+				slug: SAFE_PASSING_LAWS_SLUG,
+				import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH
+			}
+		}),
+		/** @param {any} err */ (err) => err?.status === 403
+	);
+	assert.throws(
+		() => redirectIfProtectedLearnSlug(SAFE_PASSING_LAWS_SLUG),
+		/** @param {any} err */ (err) =>
+			err?.status === 303 && err?.location === `/learn/${SAFE_PASSING_LAWS_SLUG}`
+	);
+
+	// Rejects synthetic fallback ID in category order updates
+	const reorderForm = new FormData();
+	reorderForm.set('type', 'article');
+	reorderForm.set('items', JSON.stringify([{ id: SAFE_PASSING_LAWS_FALLBACK_ID, sort_order: 0 }]));
+	/** @type {any} */
+	const reorderResult = await applyCategoryOrderUpdate({
+		supabase: countSupabase,
+		categorySlug: 'education',
+		formData: reorderForm
+	});
+	assert.equal(reorderResult.status, 400);
+});
+
+test('Learn search matches all 51 jurisdiction names, all 51 statute citations, and passing-law queries with zero DB migrations', async () => {
+	const supabase = createZeroMigrationWikiMockSupabase();
+
+	for (const law of THREE_FEET_LAWS) {
+		const byState = await searchLearnArticles({ supabase, query: law.state, limit: 5 });
+		assert.ok(
+			byState.articles.length > 0,
+			`Expected Learn search results for state "${law.state}"`
+		);
+		assert.equal(
+			byState.articles[0].slug,
+			SAFE_PASSING_LAWS_SLUG,
+			`Expected safe-passing-laws ranked #1 for state "${law.state}", got "${byState.articles[0]?.slug}"`
+		);
+		assert.ok(
+			byState.articles[0].matched_snippet.toLowerCase().includes(law.state.toLowerCase()),
+			`Expected matched_snippet for "${law.state}" to mention the state, got: ${byState.articles[0].matched_snippet}`
+		);
+
+		const byStatute = await searchLearnArticles({ supabase, query: law.statute, limit: 5 });
+		assert.ok(
+			byStatute.articles.length > 0,
+			`Expected Learn search results for statute "${law.statute}" (${law.state})`
+		);
+		assert.equal(
+			byStatute.articles[0].slug,
+			SAFE_PASSING_LAWS_SLUG,
+			`Expected safe-passing-laws ranked #1 for statute "${law.statute}" (${law.state}), got "${byStatute.articles[0]?.slug}"`
+		);
+		const combinedMatchContext =
+			`${byStatute.articles[0].matched_heading || ''} ${byStatute.articles[0].matched_snippet || ''}`.toLowerCase();
+		assert.ok(
+			combinedMatchContext.includes(law.state.toLowerCase()),
+			`Expected matched heading/snippet for statute "${law.statute}" to identify ${law.state}, got: ${combinedMatchContext}`
+		);
+	}
+
+	for (const passingQuery of ['state laws', '3 foot law', 'safe passing laws']) {
+		const res = await searchLearnArticles({ supabase, query: passingQuery, limit: 5 });
+		assert.equal(
+			res.articles[0]?.slug,
+			SAFE_PASSING_LAWS_SLUG,
+			`Expected safe-passing-laws ranked #1 for "${passingQuery}"`
+		);
+
+		const eduRes = await searchLearnArticles({
+			supabase,
+			query: passingQuery,
+			categorySlug: 'education',
+			limit: 5
+		});
+		assert.equal(eduRes.articles[0]?.slug, SAFE_PASSING_LAWS_SLUG);
+	}
+
+	// Verify /api/learn/search HTTP handler directly
+	const apiResponse = await handleLearnSearchRequest(
+		{
+			url: new URL('https://3fp.org/api/learn/search?q=state+laws&limit=5'),
+			cookies: { get: () => undefined },
+			getClientAddress: () => '203.0.113.199'
+		},
+		{ getClient: async () => ({ user: null, supabase }) }
+	);
+	assert.equal(apiResponse.status, 200);
+	const apiPayload = await apiResponse.json();
+	assert.equal(apiPayload.articles[0]?.slug, SAFE_PASSING_LAWS_SLUG);
+});
+
+test('AI assistant recommends /learn/safe-passing-laws with accurate state details across discover, learn-library, and learn-article modes', async () => {
+	const supabase = createZeroMigrationWikiMockSupabase();
+
+	// 1. Route registration & reserved slug checks
+	assert.equal(ASSISTANT_ROUTES.safe_passing_laws.url, '/learn/safe-passing-laws');
+	const selectRouteEnum =
+		ASSISTANT_TOOLS[0]?.functionDeclarations?.[0]?.parameters?.properties?.route_key?.enum ?? [];
+	assert.ok(selectRouteEnum.includes('safe_passing_laws'));
+	assert.equal(inferLearnArticleSlug('/learn/safe-passing-laws'), '');
+
+	const autoDispatch = resolveAssistantDispatch({ pathname: '/learn/safe-passing-laws' });
+	assert.equal(autoDispatch.mode, 'learn-article');
+	assert.equal(autoDispatch.articleSlug, SAFE_PASSING_LAWS_SLUG);
+
+	// 2. Discover mode: deterministic turn & SQL guide retrieval cite Pennsylvania's 4-foot rule and link to /learn/safe-passing-laws
+	const discoverTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'What is the bicycle passing law in Pennsylvania?' }],
+		aiModelOverride: null,
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+	assert.equal(discoverTurn.navigationTarget?.url, '/learn/safe-passing-laws');
+	assert.equal(discoverTurn.recommendations[0]?.url, '/learn/safe-passing-laws');
+	assert.equal(discoverTurn.recommendations[0]?.articleId, null);
+	assert.match(discoverTurn.recommendations[0]?.reason || '', /Pennsylvania.*4 feet/i);
+	assert.match(discoverTurn.reply, /Pennsylvania/);
+	assert.match(discoverTurn.reply, /4 feet/);
+	assert.match(discoverTurn.reply, /Pennsylvania Consolidated Statutes Title 75, § 3303/);
+	assert.match(discoverTurn.reply, /\/learn\/safe-passing-laws/);
+
+	const guideSearch = await searchGuidesSql(supabase, {
+		query: 'Arizona 3 foot passing statute',
+		state: 'AZ',
+		limit: 3
+	});
+	assert.equal(guideSearch.recommendations[0]?.url, '/learn/safe-passing-laws');
+	assert.equal(guideSearch.recommendations[0]?.articleId, null);
+	assert.match(guideSearch.recommendations[0]?.reason || '', /Arizona.*3 feet.*28-735/i);
+
+	// 3. Learn-library mode: hybrid candidate retrieval + assistantDispatch strips synthetic fallback ID and surfaces state snippet
+	const libraryCandidates = await buildHybridArticleCandidates({
+		supabase,
+		queryText: 'What is the passing law in Pennsylvania?',
+		limit: 10
+	});
+	const rankedNav = rankLearnNavigationCandidates(libraryCandidates.candidates, [
+		'Pennsylvania bicycle passing law statute',
+		'What is the passing law in Pennsylvania?'
+	]);
+	assert.equal(rankedNav[0]?.article.slug, SAFE_PASSING_LAWS_SLUG);
+	const navSnippet = extractMatchedSnippet({
+		query: 'Pennsylvania bicycle passing law',
+		heading: rankedNav[0].best_chunk_heading || '',
+		text: rankedNav[0].best_chunk_text || '',
+		fallbackExcerpt: rankedNav[0].article.summary || '',
+		maxLength: 240
+	});
+	const explanationPrompt = buildLearnNavigationExplanationPrompt(
+		'What is the passing law in Pennsylvania?',
+		[
+			{
+				...rankedNav[0].article,
+				matched_heading: navSnippet.matched_heading,
+				matched_snippet: navSnippet.matched_snippet
+			}
+		]
+	);
+	assert.match(explanationPrompt, /Pennsylvania \(PA\) — Passing rule: 4 feet/);
+	assert.match(explanationPrompt, /Pennsylvania Consolidated Statutes Title 75, § 3303/);
+
+	const libraryDispatchRes = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event: {
+				url: new URL('https://3fp.org/api/ai/assistant'),
+				request: new Request('https://3fp.org/api/ai/assistant', { method: 'POST' }),
+				params: {}
+			},
+			payload: {
+				mode: 'learn-library',
+				pathname: '/learn',
+				messages: [{ role: 'user', content: 'What is the passing law in Pennsylvania?' }]
+			},
+			byteLength: 200,
+			handlers: {
+				learnAi: async () =>
+					json({
+						answer:
+							'Pennsylvania requires motorists to pass cyclists with at least 4 feet of clearance (75 Pa.C.S. § 3303(a)(3)).',
+						articles: [
+							{
+								id: SAFE_PASSING_LAWS_FALLBACK_ID,
+								slug: SAFE_PASSING_LAWS_SLUG,
+								title: 'State Safe-Passing Laws',
+								category_name: 'Education',
+								summary: rankedNav[0].article.summary,
+								matched_heading: navSnippet.matched_heading,
+								matched_snippet: navSnippet.matched_snippet
+							}
+						]
+					})
+			}
+		})
+	);
+	assert.equal(libraryDispatchRes.status, 200);
+	const libraryData = await libraryDispatchRes.json();
+	assert.equal(libraryData.mode, 'learn-library');
+	assert.equal(libraryData.recommendations[0].url, '/learn/safe-passing-laws');
+	assert.equal(libraryData.recommendations[0].id, 'safe-passing-laws');
+	assert.equal(libraryData.recommendations[0].articleId, null);
+	assert.equal(libraryData.recommendations[0].subtitle, 'Education · Pennsylvania (4 feet)');
+	assert.match(libraryData.recommendations[0].reason, /Pennsylvania \(PA\) — Passing rule: 4 feet/);
+
+	// 4. Learn-article mode: /api/learn/ai fallback grounds state-specific questions when DB has zero rows for safe-passing-laws
+	const fallback = resolveProtectedLearnCatalogFallback({ slug: SAFE_PASSING_LAWS_SLUG });
+	const resolvedTarget = resolveLearnAiQuestionTarget({
+		dbArticle: null,
+		dbChunks: [],
+		catalogFallback: fallback
+	});
+	assert.ok(resolvedTarget.article);
+	assert.equal(resolvedTarget.article.slug, SAFE_PASSING_LAWS_SLUG);
+	assert.equal(resolvedTarget.chunks.length, 52);
+
+	const wyomingContext = buildLearnQuestionContext(
+		resolvedTarget.article,
+		resolvedTarget.chunks,
+		'What is the passing law in Wyoming?'
+	);
+	const articlePrompt = buildLearnArticleQuestionPrompt('What is the passing law in Wyoming?', {
+		...resolvedTarget.article,
+		body_markdown: wyomingContext.text,
+		source_excerpt_truncated: wyomingContext.truncated
+	});
+	assert.match(articlePrompt, /Wyoming/);
+	assert.match(articlePrompt, /Wyoming Statutes 31-5-203/);
+	assert.equal(
+		findMatchingSafePassingLaws('What is the passing law in Wyoming?')[0]?.state,
+		'Wyoming'
+	);
+});
+
+test('public XML sitemap includes both /learn/safe-passing-laws and /3feetplease/laws', () => {
+	const entryMap = new Map();
+	addCommonPublicEntries(entryMap, 'https://3fp.org');
+	const xml = buildSitemapXml(Array.from(entryMap.values()));
+
+	assert.match(xml, /<loc>https:\/\/3fp\.org\/learn\/safe-passing-laws<\/loc>/);
+	assert.match(xml, /<loc>https:\/\/3fp\.org\/3feetplease\/laws<\/loc>/);
+});

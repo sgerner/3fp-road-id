@@ -5,6 +5,9 @@ import {
 	inferArticleIntent,
 	isPlaceholderLearnArticle
 } from '#lib/server/learnRecommendations.js';
+import { isProtectedLearnFallbackId } from '#lib/server/learnCatalog.js';
+import { extractMatchedSnippet } from '#lib/server/learnSearch.js';
+import { findMatchingSafePassingLaws } from '#lib/laws/safePassingLaws.js';
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
@@ -171,6 +174,13 @@ export const ASSISTANT_ROUTES = {
 		label: 'Browse Safety Guides',
 		reason: 'Read cycling safety guides, policy resources, and advocacy toolkits.'
 	},
+	safe_passing_laws: {
+		key: 'safe_passing_laws',
+		url: '/learn/safe-passing-laws',
+		label: 'Check State Safe-Passing Laws',
+		reason:
+			'Look up bicycle safe-passing distances and statute citations across all 50 U.S. states and D.C.'
+	},
 	learn_new: {
 		key: 'learn_new',
 		url: '/learn/new',
@@ -231,6 +241,13 @@ const ROUTE_KEY_ALIASES = {
 	'/learn': 'learn',
 	guides: 'learn',
 	articles: 'learn',
+	'/learn/safe-passing-laws': 'safe_passing_laws',
+	'safe-passing-laws': 'safe_passing_laws',
+	'state-laws': 'safe_passing_laws',
+	state_laws: 'safe_passing_laws',
+	'passing-laws': 'safe_passing_laws',
+	passing_laws: 'safe_passing_laws',
+	'/3feetplease/laws': 'safe_passing_laws',
 	'/learn/new': 'learn_new',
 	'learn-new': 'learn_new',
 	write_guide: 'learn_new',
@@ -296,7 +313,7 @@ export const ASSISTANT_TOOLS = [
 							type: 'string',
 							enum: Object.keys(ASSISTANT_ROUTES),
 							description:
-								'Destination key: roadid, donate, volunteer, volunteer_new, get_involved, learn, learn_new, ride, ride_new, groups, groups_new, merch, or profile.'
+								'Destination key: roadid, donate, volunteer, volunteer_new, get_involved, learn, safe_passing_laws, learn_new, ride, ride_new, groups, groups_new, merch, or profile.'
 						},
 						reason: {
 							type: 'string',
@@ -1591,25 +1608,50 @@ export async function searchGuidesSql(
 		const url = normalizeAssistantHref(article.slug ? `/learn/${article.slug}` : '');
 		if (!url) continue;
 
+		const rawArticleId = article.id ? String(article.id) : '';
+		const persistedArticleId =
+			rawArticleId && !isProtectedLearnFallbackId(rawArticleId) ? rawArticleId : null;
+		const matchedHeading = safeTrim(candidate?.best_chunk_heading);
+		const hasSpecificHeading = matchedHeading && matchedHeading.toLowerCase() !== 'overview';
 		const features = normalizeObject(candidate?.features);
 		let reason = 'Published guide in 3 Feet Please Learn.';
-		if (Number(features.location) >= 0.35 && resolvedHint) {
+		if (
+			hasSpecificHeading &&
+			(Number(features.chunk_lexical) >= 0.25 || article.slug === 'safe-passing-laws')
+		) {
+			const snippet = candidate?.best_chunk_text
+				? extractMatchedSnippet({
+						query: query || resolvedHint,
+						heading: matchedHeading,
+						text: String(candidate.best_chunk_text),
+						fallbackExcerpt: article.summary || '',
+						maxLength: 210
+					})
+				: null;
+			reason = safeTrim(snippet?.matched_snippet) || `Matches the "${matchedHeading}" section.`;
+		} else if (Number(features.location) >= 0.35 && resolvedHint) {
 			reason = `Relevant near ${resolvedHint}.`;
-		} else if (Number(features.chunk_lexical) >= 0.45 && safeTrim(candidate?.best_chunk_heading)) {
-			reason = `Matches the "${safeTrim(candidate.best_chunk_heading)}" section.`;
+		} else if (Number(features.chunk_lexical) >= 0.45 && matchedHeading) {
+			reason = `Matches the "${matchedHeading}" section.`;
 		} else if (safeTrim(article.content_type) && safeTrim(article.content_type) !== 'reference') {
 			reason = `${safeTrim(article.content_type)} resource for your question.`;
 		}
 
+		const categoryLabel = safeTrim(article.category_name);
+		const subtitle =
+			hasSpecificHeading && article.slug === 'safe-passing-laws'
+				? [categoryLabel, matchedHeading].filter(Boolean).join(' · ')
+				: categoryLabel || null;
+
 		recommendations.push({
-			id: article.id ? String(article.id) : null,
+			id: persistedArticleId || (article.slug ? String(article.slug) : null),
 			type: 'article',
 			title: article.title,
-			subtitle: article.category_name || null,
+			subtitle,
 			summary: article.summary || null,
 			url,
 			reason,
-			articleId: article.id ? String(article.id) : null,
+			articleId: persistedArticleId,
 			chunkId: candidate?.best_chunk_id || null,
 			contentType: article.content_type || null
 		});
@@ -1623,12 +1665,40 @@ export async function searchGuidesSql(
 	};
 }
 
+export function isSafePassingLawQuery(rawText = '') {
+	const text = safeTrim(rawText);
+	if (!text) return false;
+	const lower = text.toLowerCase();
+	if (
+		/\b(safe[- ]?passing\s+laws?|passing\s+laws?|passing\s+rules?|passing\s+distance|passing\s+buffer|legal\s+passing|3\s*(?:-\s*)?(?:foot|feet|ft)\s+laws?|three\s*(?:-\s*)?(?:foot|feet)\s+laws?|4\s*(?:-\s*)?(?:foot|feet|ft)\s+laws?|state\s+(?:bike|bicycle|cycling|passing)\s+laws?|state\s+laws?\s+(?:for|on|about)|statute\s+citations?)\b/.test(
+			lower
+		)
+	) {
+		return true;
+	}
+	const hasLawOrPassingSignal =
+		/\b(law|laws|legal|statute|code|feet|foot|ft|pass|passing|overtak\w*|buffer|distance|clearance|rule|rules|require\w*)\b/.test(
+			lower
+		);
+	if (!hasLawOrPassingSignal) return false;
+	if (
+		/\b(find|show|browse|join|upcoming)\s+(?:bike\s+|group\s+|local\s+)?(rides?|groups?|clubs?|volunteer)/i.test(
+			text
+		) &&
+		!/\b(law|laws|statute|passing|feet|foot)\b/.test(lower)
+	) {
+		return false;
+	}
+	return findMatchingSafePassingLaws(text).length > 0;
+}
+
 export function inferDeterministicPlan(messages = []) {
 	const latest = safeTrim(extractLatestUserMessage(messages));
 	const lower = latest.toLowerCase();
 
 	const classifySingleMessage = (msg) => {
-		const text = safeTrim(msg).toLowerCase();
+		const rawMsg = safeTrim(msg);
+		const text = rawMsg.toLowerCase();
 		if (!text) return null;
 
 		if (
@@ -1671,6 +1741,10 @@ export function inferDeterministicPlan(messages = []) {
 			) {
 				return { routeKey: 'volunteer_new', searchTools: [] };
 			}
+		}
+
+		if (isSafePassingLawQuery(rawMsg)) {
+			return { routeKey: 'safe_passing_laws', searchTools: ['search_guides'] };
 		}
 
 		if (
@@ -1854,6 +1928,32 @@ export function buildDeterministicReply({
 		};
 	}
 
+	if (
+		routeUrl === '/learn/safe-passing-laws' ||
+		(recommendations[0]?.url === '/learn/safe-passing-laws' &&
+			isSafePassingLawQuery(latestUserMessage))
+	) {
+		const matchedLaws = findMatchingSafePassingLaws(latestUserMessage || locationHint);
+		if (matchedLaws.length > 0) {
+			const summaries = matchedLaws
+				.slice(0, 2)
+				.map((law) => `**${law.state}** — **${law.distance}** (*${law.statute}*): ${law.summary}`)
+				.join(' ');
+			return {
+				reply: `${summaries} Browse all 50 states and D.C. in [State Safe-Passing Laws](/learn/safe-passing-laws).`,
+				follow_up_question:
+					'Want to check another state statute or read our safe-passing campaign research?',
+				learnedContext: null
+			};
+		}
+		return {
+			reply:
+				'42 jurisdictions define a specific safe-passing rule for motorists overtaking people on bikes, while 9 jurisdictions rely on general safe-passing standards (2022 legislative snapshot). Search by state, distance, or statute citation in [State Safe-Passing Laws](/learn/safe-passing-laws).',
+			follow_up_question: 'Which state or statute citation would you like to look up?',
+			learnedContext: null
+		};
+	}
+
 	if (recommendations.length > 0) {
 		const topLinks = recommendations
 			.slice(0, 3)
@@ -1956,15 +2056,16 @@ Built-in 3 Feet Please routes (ONLY link to real 3fp.org routes and tool results
 - /volunteer (https://3fp.org/volunteer): Browse published volunteer events and shifts (/volunteer/new to host a volunteer event).
 - /get-involved (https://3fp.org/get-involved): Advocacy roles, partnerships, board/volunteer interest form, and posting hub.
 - /learn (https://3fp.org/learn): Cycling safety guides, 3-foot passing resources, and toolkits (/learn/new to write and publish a guide).
+- /learn/safe-passing-laws (https://3fp.org/learn/safe-passing-laws): Interactive 50-state and D.C. bicycle safe-passing laws directory with minimum passing distances, statute citations, and official legislature links.
 - /ride (https://3fp.org/ride): Upcoming published bike rides (/ride/new to post a ride).
 - /groups (https://3fp.org/groups): Cycling clubs, advocacy groups, and local chapters (/groups/new to create a group).
 - /merch (https://3fp.org/merch): Official 3 Feet Please cycling apparel and gear shop.
 - /profile (https://3fp.org/profile): Rider profile and saved preferences.
 
 Tool-calling rules:
-1. Always call select_route when a destination page or creation form matches the user's goal (for example roadid, donate, volunteer, get_involved, learn, learn_new, ride, ride_new, groups, groups_new, merch).
+1. Always call select_route when a destination page or creation form matches the user's goal (for example roadid, donate, volunteer, get_involved, learn, safe_passing_laws, learn_new, ride, ride_new, groups, groups_new, merch).
 2. For direct page or creation requests (Road ID, donating, merch, getting involved, writing a guide, posting a ride/group/volunteer event), call select_route WITHOUT running unnecessary listing searches.
-3. For rides, groups, volunteer shifts, or safety guides, call the matching search tool (search_rides, search_groups, search_volunteer_events, or search_guides) AND select_route.
+3. For rides, groups, volunteer shifts, or safety guides, call the matching search tool (search_rides, search_groups, search_volunteer_events, or search_guides) AND select_route. For state bicycle safe-passing laws, minimum passing distances, or statute citations, call search_guides AND select_route with route_key="safe_passing_laws".
 4. Maintain multi-turn context! If an earlier turn asked for rides/groups/volunteering and the latest turn supplies a city/state (such as "Phoenix, AZ"), search that entity type using city="Phoenix", state="AZ".
 5. When the user says "near me" without naming a city, use active_location_hint (from saved_profile_location or request_geo_ip_location) if available; if none is available, ask for their city and state.
 

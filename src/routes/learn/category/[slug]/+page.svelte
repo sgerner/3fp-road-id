@@ -26,7 +26,23 @@
 		toJsonLd
 	} from '#lib/seo';
 
-	const FALLBACK_REPORT_ID = '00000000-0000-4000-8000-000000003f90';
+	const PROTECTED_FALLBACK_IDS = new Set([
+		'00000000-0000-4000-8000-000000003f90',
+		'00000000-0000-4000-8000-000000003f91'
+	]);
+
+	/** @param {Record<string, any> | null | undefined} article */
+	function isProtectedFallbackArticle(article) {
+		return Boolean(article?.id && PROTECTED_FALLBACK_IDS.has(String(article.id)));
+	}
+
+	/** @param {Record<string, any>} article */
+	function buildCategoryArticleHref(article) {
+		if (article.slug === 'safe-passing-laws' && hasSearchFilter && searchQuery.trim()) {
+			return `/learn/safe-passing-laws?q=${encodeURIComponent(searchQuery.trim())}`;
+		}
+		return `/learn/${article.slug}`;
+	}
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -77,7 +93,7 @@
 	});
 
 	const hasSearchFilter = $derived(Boolean(searchQuery.trim()));
-	const reorderableArticles = $derived(articles.filter((a) => a.id !== FALLBACK_REPORT_ID));
+	const reorderableArticles = $derived(articles.filter((a) => !isProtectedFallbackArticle(a)));
 
 	// Disable manual reordering whenever a search filter is active so filtered views
 	// can never overwrite full category order.
@@ -338,7 +354,7 @@
 
 	function moveArticleInSection(articleId, targetIndex, focusKey = '') {
 		if (hasSearchFilter) return;
-		const fallbackArticles = articles.filter((a) => a.id === FALLBACK_REPORT_ID);
+		const fallbackArticles = articles.filter((a) => isProtectedFallbackArticle(a));
 		const result = reassignAndOrderLearnArticles(reorderableArticles, subcategories, {
 			articleId,
 			targetIndex
@@ -357,7 +373,7 @@
 
 	function assignSubcategory(articleId, subcategorySlug, focusKey = '') {
 		if (hasSearchFilter) return;
-		const fallbackArticles = articles.filter((a) => a.id === FALLBACK_REPORT_ID);
+		const fallbackArticles = articles.filter((a) => isProtectedFallbackArticle(a));
 		const result = reassignAndOrderLearnArticles(reorderableArticles, subcategories, {
 			articleId,
 			targetSubcategorySlug: subcategorySlug
@@ -458,7 +474,7 @@
 		class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-primary-500 hover:text-surface-950 relative flex h-full flex-col justify-between border-2 transition"
 	>
 		<a
-			href={`/learn/${article.slug}`}
+			href={buildCategoryArticleHref(article)}
 			class="focus-visible:outline-primary-500 flex flex-1 flex-col justify-between hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 		>
 			{#if article.cover_image_url}
@@ -519,7 +535,7 @@
 		</a>
 
 		<!-- Reorder controls (Position, Section, Move up / Move down) -->
-		{#if isReordering && article.id !== FALLBACK_REPORT_ID}
+		{#if isReordering && !isProtectedFallbackArticle(article)}
 			<div class="border-surface-800 bg-surface-900 text-surface-50 border-t-2 p-3">
 				<PositionAssignmentBar
 					itemLabel={article.title}

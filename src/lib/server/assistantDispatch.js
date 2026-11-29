@@ -4,7 +4,7 @@ import {
 	rideDraftFingerprint,
 	summarizeRideDraft
 } from '#lib/ai/assistantHelpers.js';
-import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
+import { isProtectedLearnFallbackId, SAFE_PASSING_LAWS_SLUG } from '#lib/server/learnCatalog.js';
 
 export const MAX_ASSISTANT_ENVELOPE_BYTES = 128 * 1024;
 
@@ -51,7 +51,12 @@ export function inferLearnArticleSlug(pathname) {
 	if (!match) return '';
 	const slug = safeDecodeSegment(match[1]).trim();
 	if (!slug) return '';
-	const reserved = new Set(['new', 'category', 'safer-cycling-better-messages']);
+	const reserved = new Set([
+		'new',
+		'category',
+		'safer-cycling-better-messages',
+		SAFE_PASSING_LAWS_SLUG
+	]);
 	if (reserved.has(slug.toLowerCase())) return '';
 	return slug.slice(0, 180);
 }
@@ -81,10 +86,13 @@ export function resolveAssistantDispatch(payload = {}) {
 		if (viewingRevision && !explicitArticleId && !explicitArticleSlug) {
 			return { mode: 'discover', pathname };
 		}
+		const isSafePassingLawsPath = /^\/learn\/safe-passing-laws\/?$/i.test(pathname);
 		return {
 			mode: 'learn-article',
 			pathname,
-			articleSlug: explicitArticleSlug || inferLearnArticleSlug(pathname),
+			articleSlug:
+				explicitArticleSlug ||
+				(isSafePassingLawsPath ? SAFE_PASSING_LAWS_SLUG : inferLearnArticleSlug(pathname)),
 			articleId: explicitArticleId
 		};
 	}
@@ -113,6 +121,14 @@ export function resolveAssistantDispatch(payload = {}) {
 	if (!rawMode || rawMode === 'auto') {
 		if (/^\/learn\/safer-cycling-better-messages\/?$/i.test(pathname)) {
 			return { mode: 'safety-report', pathname };
+		}
+		if (/^\/learn\/safe-passing-laws\/?$/i.test(pathname) && !viewingRevision) {
+			return {
+				mode: 'learn-article',
+				pathname,
+				articleSlug: explicitArticleSlug || SAFE_PASSING_LAWS_SLUG,
+				articleId: explicitArticleId
+			};
 		}
 		if (/^\/learn\/new\/?$/i.test(pathname) || /^\/learn\/[^/]+\/edit\/?$/i.test(pathname)) {
 			return {
@@ -300,7 +316,7 @@ export async function dispatchContextualAssistantRequest({
 					.filter((article) => article?.slug && article?.title)
 					.map((article) => {
 						const rawId = article.id ? String(article.id) : '';
-						const persistedArticleId = rawId && rawId !== SAFETY_REPORT_FALLBACK_ID ? rawId : null;
+						const persistedArticleId = rawId && !isProtectedLearnFallbackId(rawId) ? rawId : null;
 						const categoryLabel = article.category_name
 							? String(article.category_name)
 							: 'Learn field guide';

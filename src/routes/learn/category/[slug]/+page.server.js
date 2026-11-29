@@ -2,7 +2,9 @@ import { error, fail } from '@sveltejs/kit';
 import { enrichLearnArticleCards, getLearnClient, slugifyLearn } from '#lib/server/learn.js';
 import {
 	applyCategoryOrderUpdate,
-	mergeSafetyReportIntoCatalog
+	mergeProtectedLearnCatalogEntries,
+	SAFE_PASSING_LAWS_CATEGORY_NAME,
+	SAFE_PASSING_LAWS_CATEGORY_SLUG
 } from '#lib/server/learnCatalog.js';
 import { sanitizeLearnSearchQuery, searchLearnArticles } from '#lib/server/learnSearch.js';
 
@@ -10,13 +12,22 @@ export const load = async ({ params, cookies, url }) => {
 	const { user, supabase } = await getLearnClient(cookies);
 	const initialQuery = sanitizeLearnSearchQuery(url.searchParams.get('q') ?? '');
 
-	const { data: category, error: categoryError } = await supabase
+	const { data: dbCategory, error: categoryError } = await supabase
 		.from('learn_categories')
 		.select('*')
 		.eq('slug', params.slug)
 		.maybeSingle();
 
 	if (categoryError) throw categoryError;
+	const category =
+		dbCategory ||
+		(params.slug.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG
+			? {
+					slug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
+					name: SAFE_PASSING_LAWS_CATEGORY_NAME,
+					description: 'Cycling safety research, state passing statutes, and road-user education.'
+				}
+			: null);
 	if (!category) {
 		throw error(404, 'Category not found.');
 	}
@@ -52,7 +63,7 @@ export const load = async ({ params, cookies, url }) => {
 	if (artError) throw artError;
 
 	const enriched = await enrichLearnArticleCards(supabase, rawArticles ?? []);
-	const articles = mergeSafetyReportIntoCatalog(enriched, { categorySlug: category.slug });
+	const articles = mergeProtectedLearnCatalogEntries(enriched, { categorySlug: category.slug });
 
 	return {
 		category,

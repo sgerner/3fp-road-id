@@ -10,15 +10,13 @@ import {
 	createRequestSupabaseClient,
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
-
-function escapeXml(value) {
-	return String(value || '')
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
-}
+import {
+	addCommonPublicEntries,
+	addSitemapEntry,
+	buildSitemapXml,
+	toAbsoluteUrl,
+	toSitemapTimestamp
+} from '#lib/server/sitemapCore.js';
 
 function normalizePathname(pathname) {
 	const value = String(pathname || '').trim() || '/';
@@ -31,14 +29,6 @@ function joinPathname(basePath, segment) {
 	const cleanSegment = String(segment || '').replace(/^\/+|\/+$/g, '');
 	if (!cleanSegment) return base;
 	return base === '/' ? `/${cleanSegment}` : `${base}/${cleanSegment}`;
-}
-
-function toAbsoluteUrl(origin, pathname) {
-	try {
-		return new URL(pathname, origin).toString();
-	} catch {
-		return `${origin}${pathname}`;
-	}
 }
 
 function pickDbClient() {
@@ -141,54 +131,6 @@ async function loadPublishedGroupNewsRows() {
 	return Array.isArray(data) ? data : [];
 }
 
-function toSitemapTimestamp(...values) {
-	for (const value of values) {
-		if (!value) continue;
-		const parsed = new Date(value);
-		if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
-	}
-	return null;
-}
-
-function addSitemapEntry(entryMap, loc, lastmod) {
-	if (!loc) return;
-	const normalizedLastmod = toSitemapTimestamp(lastmod);
-	const current = entryMap.get(loc);
-	if (!current) {
-		entryMap.set(loc, { loc, lastmod: normalizedLastmod });
-		return;
-	}
-	if (!normalizedLastmod) return;
-	if (!current.lastmod) {
-		entryMap.set(loc, { loc, lastmod: normalizedLastmod });
-		return;
-	}
-	if (new Date(normalizedLastmod).getTime() > new Date(current.lastmod).getTime()) {
-		entryMap.set(loc, { loc, lastmod: normalizedLastmod });
-	}
-}
-
-function addCommonPublicEntries(entryMap, origin) {
-	for (const pathname of [
-		'/',
-		'/groups',
-		'/ride',
-		'/volunteer',
-		'/learn',
-		'/learn/safer-cycling-better-messages',
-		'/volunteer/groups',
-		'/merch',
-		'/get-involved',
-		'/donate',
-		'/roadid',
-		'/terms',
-		'/privacy',
-		'/data-deletion'
-	]) {
-		addSitemapEntry(entryMap, toAbsoluteUrl(origin, pathname), null);
-	}
-}
-
 function buildMicrositeEntries(site, origin) {
 	const entries = [];
 	const homePath = normalizePathname(site?.basePath || '/');
@@ -235,23 +177,6 @@ function buildMicrositeEntries(site, origin) {
 	}
 
 	return entries;
-}
-
-function buildXmlUrlEntry({ loc, lastmod = null }) {
-	const pieces = [`    <loc>${escapeXml(loc)}</loc>`];
-	if (lastmod) {
-		const parsed = new Date(lastmod);
-		if (!Number.isNaN(parsed.getTime())) {
-			pieces.push(`    <lastmod>${escapeXml(parsed.toISOString())}</lastmod>`);
-		}
-	}
-	return `<url>\n${pieces.join('\n')}\n  </url>`;
-}
-
-function buildSitemapXml(entries) {
-	return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries
-		.map((entry) => buildXmlUrlEntry(entry))
-		.join('\n')}\n</urlset>\n`;
 }
 
 export const GET = async ({ fetch, url }) => {

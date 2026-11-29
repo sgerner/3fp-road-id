@@ -435,11 +435,19 @@
 		<LearnNavigator />
 	</div>
 
-	<div class="bg-surface-950 border-surface-800 border-b px-6 py-4 sm:px-10 lg:px-12">
+	<div
+		class="bg-surface-950 border-surface-800 flex flex-wrap items-center gap-x-6 gap-y-2 border-b px-6 py-4 sm:px-10 lg:px-12"
+	>
 		<a
 			href="/learn/safer-cycling-better-messages"
 			class="text-primary-500 inline-flex min-h-6 items-center py-1 font-bold underline pointer-coarse:min-h-11"
 			>Safer Cycling, Better Messages research report</a
+		>
+		<span class="text-surface-700 hidden sm:inline" aria-hidden="true">/</span>
+		<a
+			href="/learn/safe-passing-laws"
+			class="text-primary-500 inline-flex min-h-6 items-center py-1 font-bold underline pointer-coarse:min-h-11"
+			>State Safe-Passing Laws (50 states &amp; D.C.)</a
 		>
 	</div>
 	<!-- ARTICLES DIRECTORY -->
@@ -480,7 +488,11 @@
 				{#each filteredArticles.slice(0, visibleCount) as article, index (article.id ?? article.slug)}
 					<a
 						class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 flex h-full flex-col justify-between border-r-2 border-b-2 transition hover:no-underline"
-						href={`/learn/${article.slug}`}
+						href={article.slug === 'safe-passing-laws' &&
+						hasActiveSearch &&
+						(activeQuery || search.trim())
+							? `/learn/safe-passing-laws?q=${encodeURIComponent(activeQuery || search.trim())}`
+							: `/learn/${article.slug}`}
 					>
 						{#if article.cover_image_url}
 							<div

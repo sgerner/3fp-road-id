@@ -195,6 +195,15 @@
 				<div>
 					<h4>Make the action possible</h4>
 					<p>{active.support}</p>
+					{#if active.id === 'passing'}
+						<p style="margin-top: 0.65rem;">
+							<a
+								href="/learn/safe-passing-laws"
+								style="font-weight: 700; text-decoration: underline;"
+								>Look up state safe-passing laws &amp; statute citations (50 states + D.C.) →</a
+							>
+						</p>
+					{/if}
 				</div>
 				<div>
 					<h4>Check whether it works as intended</h4>

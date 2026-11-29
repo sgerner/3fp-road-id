@@ -568,18 +568,24 @@
 					Help build streets where every person on a bike is seen, respected, and able to come home
 					safely.
 				</p>
-				<div class="flex flex-col gap-3 pt-2 sm:flex-row">
+				<div class="flex flex-col gap-3 pt-2 sm:flex-row sm:flex-wrap">
 					<a
 						href="/volunteer"
-						class="group bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 font-black tracking-wide uppercase transition hover:no-underline"
+						class="group bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center justify-center gap-2 px-7 py-4 font-black tracking-wide uppercase transition hover:no-underline"
 					>
 						<IconHeartHandshake class="h-5 w-5" /> Volunteer
 					</a>
 					<a
 						href="/donate"
-						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 inline-flex items-center justify-center gap-2 border-[3px] px-7 py-4 font-black tracking-wide uppercase transition hover:no-underline"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 inline-flex min-h-11 items-center justify-center gap-2 border-[3px] px-7 py-4 font-black tracking-wide uppercase transition hover:no-underline"
 					>
 						Support the mission
+					</a>
+					<a
+						href="/learn/safe-passing-laws"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 inline-flex min-h-11 items-center justify-center gap-2 border-[3px] px-7 py-4 font-black tracking-wide uppercase transition hover:no-underline"
+					>
+						Check your state law <IconArrowRight class="h-5 w-5" />
 					</a>
 				</div>
 			</div>
@@ -619,6 +625,12 @@
 				</h2>
 			</div>
 			<div class="flex flex-wrap gap-x-6 gap-y-3">
+				<a
+					href="/learn/safe-passing-laws"
+					class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 font-black uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:py-2"
+				>
+					State passing laws <IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+				</a>
 				<a
 					href="/learn"
 					class="group border-primary-500 text-surface-50 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 font-black uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:py-2"

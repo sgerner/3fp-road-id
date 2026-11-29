@@ -370,8 +370,15 @@ export async function generateLearnWritingDraft({ title = '', content = '', prom
 	return draft;
 }
 
-export async function answerLearnArticleQuestion({ question, article }) {
-	const result = await generateJson(
+/**
+ * @param {object} options
+ * @param {string} options.question
+ * @param {Record<string, any>} options.article
+ * @param {((prompt: string, schema: any, schemaName: string) => Promise<any>) | null} [options.generateJsonImpl]
+ */
+export async function answerLearnArticleQuestion({ question, article, generateJsonImpl = null }) {
+	const runJson = typeof generateJsonImpl === 'function' ? generateJsonImpl : generateJson;
+	const result = await runJson(
 		buildLearnArticleQuestionPrompt(question, article),
 		TEXT_SCHEMA,
 		'learn_article_answer'
@@ -381,10 +388,17 @@ export async function answerLearnArticleQuestion({ question, article }) {
 	return answer;
 }
 
-export async function navigateLearnArticles({ supabase, question }) {
+/**
+ * @param {object} options
+ * @param {any} options.supabase
+ * @param {string} options.question
+ * @param {((prompt: string, schema: any, schemaName: string) => Promise<any>) | null} [options.generateJsonImpl]
+ */
+export async function navigateLearnArticles({ supabase, question, generateJsonImpl = null }) {
 	if (!cleanText(question, 700))
 		return { articles: [], answer: 'Describe what you are looking for.' };
-	const intent = await generateJson(
+	const runJson = typeof generateJsonImpl === 'function' ? generateJsonImpl : generateJson;
+	const intent = await runJson(
 		buildLearnNavigationIntentPrompt(question),
 		NAVIGATION_INTENT_SCHEMA,
 		'learn_navigation_intent'
@@ -434,7 +448,7 @@ export async function navigateLearnArticles({ supabase, question }) {
 			matched_snippet: snippet.matched_snippet
 		};
 	});
-	const explanation = await generateJson(
+	const explanation = await runJson(
 		buildLearnNavigationExplanationPrompt(question, groundedCandidates),
 		TEXT_SCHEMA,
 		'learn_navigation_explanation'

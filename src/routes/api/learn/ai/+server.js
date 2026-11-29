@@ -8,6 +8,7 @@ import {
 	navigateLearnArticles
 } from '#lib/server/learnAi';
 import { getLearnClient } from '#lib/server/learn';
+import { resolveProtectedLearnCatalogFallback } from '#lib/server/learnCatalog';
 import {
 	enforceRateLimit,
 	fetchPublicHttp,
@@ -21,7 +22,8 @@ import {
 	canUseLearnAiAction,
 	cleanLearnAiString,
 	isLearnAdminUser,
-	LEARN_AI_SOURCE_LIMIT
+	LEARN_AI_SOURCE_LIMIT,
+	resolveLearnAiQuestionTarget
 } from '#lib/server/learnAiCore';
 
 const MAX_REQUEST_BYTES = 48 * 1024;
@@ -229,25 +231,30 @@ export async function POST(event) {
 				.from('learn_articles')
 				.select('id,slug,title,summary,body_markdown,is_published,created_by_user_id');
 			query = id ? query.eq('id', id) : query.eq('slug', slug);
-			const { data: article, error: articleError } = await query.maybeSingle();
+			const { data: dbArticle, error: articleError } = await query.maybeSingle();
 			if (articleError) throw articleError;
+			const catalogFallback = resolveProtectedLearnCatalogFallback({ id, slug });
+			const preResolved = resolveLearnAiQuestionTarget({ dbArticle, catalogFallback });
+			const article = preResolved.article;
 			if (!article || !canAccessLearnAiArticle(article, user)) {
 				return fail('Article not found.', 404);
 			}
 			/** @type {any} */
-			let chunks = [];
+			let dbChunks = [];
 			if (
 				typeof (/** @type {any} */ (article).body_markdown) === 'string' &&
-				/** @type {any} */ (article).body_markdown.length > LEARN_AI_SOURCE_LIMIT
+				/** @type {any} */ (article).body_markdown.length > LEARN_AI_SOURCE_LIMIT &&
+				dbArticle?.id
 			) {
 				const chunkResult = await supabase
 					.from('learn_article_chunks')
 					.select('chunk_index,heading,chunk_text')
-					.eq('article_id', /** @type {any} */ (article).id)
+					.eq('article_id', /** @type {any} */ (dbArticle).id)
 					.order('chunk_index', { ascending: true })
 					.limit(500);
-				if (!chunkResult.error) chunks = chunkResult.data || [];
+				if (!chunkResult.error) dbChunks = chunkResult.data || [];
 			}
+			const { chunks } = resolveLearnAiQuestionTarget({ dbArticle, dbChunks, catalogFallback });
 			/** @type {any} */
 			const context = buildLearnQuestionContext(article, chunks, question);
 			/** @type {any} */

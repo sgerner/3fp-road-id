@@ -8,7 +8,9 @@
 	/** @type {HTMLButtonElement | null} */
 	let openBtnEl = $state(null);
 
-	const suggestions = getContextualModeDefaults('learn-article').starterPrompts;
+	const suggestions = $derived(
+		getContextualModeDefaults('learn-article', { articleTitle, articleSlug }).starterPrompts
+	);
 
 	$effect(() => {
 		return assistantContext.register(() => ({

@@ -16,6 +16,7 @@
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+	import SafePassingLawsDirectory from '#lib/components/laws/SafePassingLawsDirectory.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
 	import { CONTACT_ICON_MAP } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
@@ -32,12 +33,7 @@
 		inferTbagSourceMediaPage,
 		tbagSourceMediaKey
 	} from '#lib/microsites/tempeBicycleActionGroup';
-	import {
-		THREE_FEET_LAWS,
-		THREE_FEET_LAWS_LAST_REVIEWED,
-		THREE_FEET_LAWS_SOURCE_FILE,
-		THREE_FEET_LAW_STATUS_LABELS
-	} from '#lib/microsites/laws';
+	import { THREE_FEET_LAWS, THREE_FEET_LAWS_LAST_REVIEWED } from '#lib/microsites/laws';
 	import { slide } from 'svelte/transition';
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -381,38 +377,10 @@
 	const hasVolunteer = $derived(site.volunteerEvents?.length > 0);
 	/** @type {any} */
 	const hasNews = $derived(site.newsPosts?.length > 0);
-	/** @type {any} */
+	/** @type {string} */
 	let lawsQuery = $state('');
-	/** @type {any} */
+	/** @type {'all' | 'rule' | 'no-specific-law'} */
 	let lawsFilter = $state('all');
-	/** @type {any} */
-	const filteredLaws = $derived.by(() => {
-		const query = lawsQuery.trim().toLowerCase();
-		return THREE_FEET_LAWS.filter((law) => {
-			const matchesFilter =
-				lawsFilter === 'all' ||
-				(lawsFilter === 'rule' && law.status !== 'no-specific-law') ||
-				(lawsFilter === 'no-specific-law' && law.status === 'no-specific-law');
-			if (!matchesFilter) return false;
-			if (!query) return true;
-			return [law.state, law.distance, law.statute, law.summary]
-				.join(' ')
-				.toLowerCase()
-				.includes(query);
-		});
-	});
-	/** @type {any} */
-	const lawCounts = $derived.by(() => ({
-		all: THREE_FEET_LAWS.length,
-		rule: THREE_FEET_LAWS.filter((law) => law.status !== 'no-specific-law').length,
-		'no-specific-law': THREE_FEET_LAWS.filter((law) => law.status === 'no-specific-law').length
-	}));
-	/**
-	 * @param {any} status
-	 */
-	function lawStatusLabel(status) {
-		return THREE_FEET_LAW_STATUS_LABELS[status] || 'Reference entry';
-	}
 	/** @type {any} */
 	const actionBlockTypes = [
 		'call_to_action',
@@ -944,120 +912,12 @@ HERO — cinematic cover with integrated CTAs
 						</div>
 					</div>
 
-					<div class="laws-directory-controls">
-						<label class="laws-directory-search">
-							<span class="sr-only">Search state laws</span>
-							<IconSearch class="h-4 w-4" />
-							<input
-								type="search"
-								placeholder="Search a state, statute, or keyword"
-								aria-label="Search a state, statute, or keyword"
-								bind:value={lawsQuery}
-							/>
-							{#if lawsQuery}
-								<button type="button" aria-label="Clear law search" onclick={() => (lawsQuery = '')}
-									>×</button
-								>
-							{/if}
-						</label>
-						<div class="laws-directory-filters" aria-label="Filter state laws">
-							<button
-								type="button"
-								class:active={lawsFilter === 'all'}
-								onclick={() => (lawsFilter = 'all')}
-							>
-								All <span>{lawCounts.all}</span>
-							</button>
-							<button
-								type="button"
-								class:active={lawsFilter === 'rule'}
-								onclick={() => (lawsFilter = 'rule')}
-							>
-								Passing rule <span>{lawCounts.rule}</span>
-							</button>
-							<button
-								type="button"
-								class:active={lawsFilter === 'no-specific-law'}
-								onclick={() => (lawsFilter = 'no-specific-law')}
-							>
-								No specific distance <span>{lawCounts['no-specific-law']}</span>
-							</button>
-						</div>
-					</div>
-
-					<div class="laws-directory-summary" aria-live="polite">
-						<span
-							>{filteredLaws.length}
-							{filteredLaws.length === 1 ? 'jurisdiction' : 'jurisdictions'}</span
-						>
-						<span>Source: {THREE_FEET_LAWS_SOURCE_FILE}</span>
-					</div>
-
-					{#if filteredLaws.length}
-						<div class="laws-directory-list">
-							{#each filteredLaws as law, index (law.state)}
-								<details class="law-entry" open={index === 0}>
-									<summary class="law-entry-summary">
-										<span class="law-entry-state">{law.state}</span>
-										<span class="law-entry-distance">{law.distance}</span>
-										<span class="law-entry-status">{lawStatusLabel(law.status)}</span>
-										<span class="law-entry-chevron" aria-hidden="true">⌄</span>
-									</summary>
-									<div class="law-entry-detail">
-										<p class="law-entry-summary-copy">{law.summary}</p>
-										<div class="law-entry-meta">
-											<div>
-												<span>Statute or search term</span>
-												<strong>{law.statute}</strong>
-											</div>
-											{#if law.passed}
-												<div>
-													<span>Listed as passed</span>
-													<strong>{law.passed}</strong>
-												</div>
-											{/if}
-											{#if law.ranking}
-												<div>
-													<span>Workbook ranking</span>
-													<strong>#{law.ranking}</strong>
-												</div>
-											{/if}
-										</div>
-										<a
-											href={law.sourceUrl}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="law-entry-source"
-										>
-											<span>{law.sourceLabel}</span>
-											<IconExternalLink class="h-4 w-4" />
-										</a>
-									</div>
-								</details>
-							{/each}
-						</div>
-					{:else}
-						<div class="laws-directory-empty">
-							<IconSearch class="h-5 w-5" />
-							<p>No states match “{lawsQuery}”.</p>
-							<button
-								type="button"
-								class="btn preset-tonal-surface"
-								onclick={() => {
-									lawsQuery = '';
-									lawsFilter = 'all';
-								}}
-							>
-								Show all states
-							</button>
-						</div>
-					{/if}
-
-					<p class="laws-directory-disclaimer">
-						Reference compiled from {THREE_FEET_LAWS_SOURCE_FILE}. Traffic laws change and may be
-						interpreted differently by jurisdiction. Confirm the current statute with an official
-						source; this page is educational information, not legal advice.
-					</p>
+					<SafePassingLawsDirectory
+						entries={THREE_FEET_LAWS}
+						bind:query={lawsQuery}
+						bind:statusFilter={lawsFilter}
+						variant="microsite"
+					/>
 				</div>
 			</section>
 			<!-- ═══════════════════════════════════════════════════════════
@@ -3427,269 +3287,26 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		line-height: 1.35;
 	}
 
-	.site-advocacy .laws-directory-controls {
-		display: grid;
-		gap: 1rem;
-		padding: 1rem clamp(1.25rem, 4vw, 2.5rem);
-		border-bottom: 1px solid var(--advocacy-line);
-		background: #f5f8f6;
-	}
-
-	.site-advocacy .laws-directory-search {
-		display: flex;
-		align-items: center;
-		gap: 0.65rem;
-		min-width: 0;
-		padding: 0 0.85rem;
-		border: 1px solid var(--advocacy-line);
-		border-radius: 0.65rem;
-		background: #fbfcf9;
-		color: var(--advocacy-blue);
-	}
-
-	.site-advocacy .laws-directory-search input {
-		min-width: 0;
-		width: 100%;
-		padding: 0.82rem 0;
-		border: 0;
-		outline: 0;
-		background: transparent;
-		color: var(--advocacy-ink);
-		font-size: 0.95rem;
-	}
-
-	.site-advocacy .laws-directory-search input::placeholder {
-		color: #788b98;
-	}
-
-	.site-advocacy .laws-directory-search button {
-		width: 1.8rem;
-		height: 1.8rem;
-		border-radius: 999px;
-		color: var(--advocacy-muted);
-		font-size: 1.4rem;
-		line-height: 1;
-	}
-
-	.site-advocacy .laws-directory-search button:hover {
-		background: #e5ebc1;
-		color: var(--advocacy-ink);
-	}
-
-	.site-advocacy .laws-directory-filters {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.45rem;
-	}
-
-	.site-advocacy .laws-directory-filters button {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
-		padding: 0.48rem 0.7rem;
-		border: 1px solid transparent;
-		border-radius: 999px;
-		color: var(--advocacy-muted);
-		font-size: 0.78rem;
-		font-weight: 700;
-		transition:
-			background 150ms ease,
-			color 150ms ease,
-			border-color 150ms ease;
-	}
-
-	.site-advocacy .laws-directory-filters button span {
-		display: grid;
-		place-items: center;
-		min-width: 1.35rem;
-		height: 1.35rem;
-		padding: 0 0.25rem;
-		border-radius: 999px;
-		background: #e5ece8;
-		font-size: 0.68rem;
-	}
-
-	.site-advocacy .laws-directory-filters button:hover,
-	.site-advocacy .laws-directory-filters button.active {
-		border-color: var(--advocacy-blue);
-		background: var(--advocacy-blue);
-		color: #ffffff;
-	}
-
-	.site-advocacy .laws-directory-filters button.active span {
-		background: rgb(255 255 255 / 0.18);
-	}
-
-	.site-advocacy .laws-directory-summary {
-		display: flex;
-		justify-content: space-between;
-		gap: 1rem;
-		padding: 0.85rem clamp(1.25rem, 4vw, 2.5rem);
-		color: var(--advocacy-muted);
-		font-size: 0.76rem;
-		font-weight: 650;
-	}
-
-	.site-advocacy .laws-directory-list {
-		padding: 0 clamp(1.25rem, 4vw, 2.5rem);
-	}
-
-	.site-advocacy .law-entry {
-		border-top: 1px solid var(--advocacy-line);
-	}
-
-	.site-advocacy .law-entry-summary {
-		display: grid;
-		grid-template-columns: minmax(10rem, 1.1fr) minmax(12rem, 1.4fr) minmax(10rem, auto) auto;
-		align-items: center;
-		gap: 1rem;
-		padding: 1rem 0;
-		cursor: pointer;
-		list-style: none;
-	}
-
-	.site-advocacy .law-entry-summary::-webkit-details-marker {
-		display: none;
-	}
-
-	.site-advocacy .law-entry-state {
-		color: var(--advocacy-ink);
-		font-size: 1rem;
-		font-weight: 800;
-	}
-
-	.site-advocacy .law-entry-distance {
-		color: var(--advocacy-blue);
-		font-size: 0.85rem;
-		font-weight: 700;
-	}
-
-	.site-advocacy .law-entry-status {
-		justify-self: start;
-		padding: 0.32rem 0.55rem;
-		border-radius: 999px;
-		background: #e5ebc1;
-		color: var(--advocacy-ink);
-		font-size: 0.68rem;
-		font-weight: 750;
-		white-space: nowrap;
-	}
-
-	.site-advocacy .law-entry-chevron {
-		color: var(--advocacy-blue);
-		font-size: 1.25rem;
-		transition: transform 150ms ease;
-	}
-
-	.site-advocacy .law-entry[open] .law-entry-chevron {
-		transform: rotate(180deg);
-	}
-
-	.site-advocacy .law-entry-detail {
-		display: grid;
-		gap: 1rem;
-		padding: 0 0 1.25rem;
-	}
-
-	.site-advocacy .law-entry-summary-copy {
-		max-width: 58rem;
-		color: var(--advocacy-muted);
-		font-size: 0.94rem;
-		line-height: 1.65;
-	}
-
-	.site-advocacy .law-entry-meta {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 1rem 2rem;
-		padding: 0.9rem;
-		border-radius: 0.65rem;
-		background: #eef3f0;
-	}
-
-	.site-advocacy .law-entry-meta span,
-	.site-advocacy .law-entry-meta strong {
-		display: block;
-	}
-
-	.site-advocacy .law-entry-meta span {
-		margin-bottom: 0.25rem;
-		color: var(--advocacy-muted);
-		font-size: 0.68rem;
-		font-weight: 700;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-	}
-
-	.site-advocacy .law-entry-meta strong {
-		color: var(--advocacy-ink);
-		font-size: 0.82rem;
-	}
-
-	.site-advocacy .law-entry-source {
-		display: inline-flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.6rem;
-		width: fit-content;
-		max-width: 100%;
-		padding: 0.6rem 0.75rem;
-		border-radius: 0.55rem;
-		background: var(--advocacy-ink);
-		color: #ffffff;
-		font-size: 0.78rem;
-		font-weight: 750;
-		text-decoration: none;
-	}
-
-	.site-advocacy .law-entry-source:hover {
-		background: var(--advocacy-blue);
-	}
-
-	.site-advocacy .laws-directory-empty {
-		display: grid;
-		place-items: center;
-		gap: 0.6rem;
-		padding: 3rem 1rem;
-		color: var(--advocacy-muted);
-		text-align: center;
-	}
-
-	.site-advocacy .laws-directory-disclaimer {
-		margin: 0 clamp(1.25rem, 4vw, 2.5rem) 1.35rem;
-		padding-top: 1rem;
-		border-top: 1px solid var(--advocacy-line);
-		color: var(--advocacy-muted);
-		font-size: 0.73rem;
-		line-height: 1.55;
-	}
-
 	:global([data-color-mode='dark']) .site-advocacy {
 		--advocacy-line: rgb(243 248 246 / 0.14);
 		--advocacy-muted: #b8cdd0;
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy .custom-content-card,
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-card,
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-search {
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-card {
 		background: #102e3e;
 	}
 
-	:global([data-color-mode='dark']) .site-advocacy .custom-content-title,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-state,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-meta strong {
+	:global([data-color-mode='dark']) .site-advocacy .custom-content-title {
 		color: #f4f7f5;
 	}
 
 	:global([data-color-mode='dark']) .site-advocacy .custom-content-label,
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-kicker,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-distance {
+	:global([data-color-mode='dark']) .site-advocacy .laws-directory-kicker {
 		color: var(--advocacy-lime);
 	}
 
-	:global([data-color-mode='dark']) .site-advocacy .custom-content-body,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-summary-copy,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-meta span {
+	:global([data-color-mode='dark']) .site-advocacy .custom-content-body {
 		color: var(--advocacy-muted);
 	}
 
@@ -3715,16 +3332,6 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		background: #102e3e;
 	}
 
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-controls,
-	:global([data-color-mode='dark']) .site-advocacy .law-entry-meta {
-		background: #081c28;
-	}
-
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-summary,
-	:global([data-color-mode='dark']) .site-advocacy .laws-directory-disclaimer {
-		color: var(--advocacy-muted);
-	}
-
 	@media (max-width: 700px) {
 		.site-advocacy .laws-directory-heading {
 			flex-direction: column;
@@ -3734,33 +3341,6 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		.site-advocacy .laws-directory-trust {
 			max-width: none;
 			width: 100%;
-		}
-
-		.site-advocacy .law-entry-summary {
-			grid-template-columns: minmax(0, 1fr) auto;
-			gap: 0.45rem 0.75rem;
-		}
-
-		.site-advocacy .law-entry-distance {
-			grid-column: 1;
-			grid-row: 2;
-		}
-
-		.site-advocacy .law-entry-status {
-			grid-column: 1;
-			grid-row: 3;
-			justify-self: start;
-		}
-
-		.site-advocacy .law-entry-chevron {
-			grid-column: 2;
-			grid-row: 1 / span 3;
-			align-self: center;
-		}
-
-		.site-advocacy .laws-directory-summary {
-			flex-direction: column;
-			gap: 0.25rem;
 		}
 	}
 
