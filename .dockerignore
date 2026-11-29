@@ -1,9 +1,52 @@
 .git
+.github
+.vscode
 .vercel
+.netlify
+.wrangler
 node_modules
 .svelte-kit
 build
+.output
+output
+tmp
+.cache
+.eslintcache
+.prettiercache
+.codex
+.codex-attachments
+.gemini
+.opencode
+.DS_Store
+Thumbs.db
 .env
 .env.*
 !.env.example
 *.log
+
+# Non-build repository directories
+docs
+supabase
+scripts
+ops/*
+!ops/farin/
+ops/farin/*
+!ops/farin/Dockerfile
+
+# Root documentation and repository metadata
+*.md
+AGENTS.md
+README.md
+.dockerignore
+.gitattributes
+.gitignore
+.emdash.json
+.stitch.json
+
+# Linter and formatter configs
+eslint.config.js
+.prettierrc
+.prettierignore
+
+# Test suites
+**/*.test.js
