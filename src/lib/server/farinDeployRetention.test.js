@@ -96,6 +96,8 @@ function createDeployHarness() {
 		['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
 		['/etc/3fp/build.env', path.join(etcDir, 'build.env')],
 		['/etc/3fp/production.env', path.join(etcDir, 'production.env')],
+		['readonly local_health_delay_seconds=2', 'readonly local_health_delay_seconds=0'],
+		['readonly public_health_delay_seconds=5', 'readonly public_health_delay_seconds=0'],
 		['sleep 2', 'sleep "${FARIN_MOCK_POLL_SLEEP:-0}"']
 	];
 	let rewrittenScript = originalScript;

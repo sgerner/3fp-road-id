@@ -341,7 +341,20 @@ fi
 exec "\$real_mv" "\$@"
 EOF
 
-	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl" "$scratch/bin/mv"
+	cat > "$scratch/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+real_sleep='/usr/bin/sleep'
+if [[ ! -x "$real_sleep" ]]; then
+	real_sleep='/bin/sleep'
+fi
+if [[ "${1:-}" == '5' ]]; then
+	exec "$real_sleep" 0.01
+fi
+exec "$real_sleep" "$@"
+EOF
+
+	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl" "$scratch/bin/mv" "$scratch/bin/sleep"
 	export PATH="$scratch/bin:$PATH"
 
 	# 1. Empty stdin without --refresh-script exits 2 with clear stderr message.
@@ -430,12 +443,12 @@ EOF
 	/usr/local/sbin/deploy-3fp-release --post-checkout refs/heads/main "$v1_sha" >/dev/null 2>&1 || direct_arg_rc=$?
 	assert_eq "$direct_arg_rc" '2' 'gatekeeper rejects direct --post-checkout arguments'
 
-	# Gatekeeper rejects mismatched commit SHA before executing checked-out files.
+	# Gatekeeper rejects non-ancestor commit SHA before executing checked-out files.
 	local mismatch_rc=0 mismatch_err=''
 	local wrong_sha='0000000000000000000000000000000000000000'
 	mismatch_err="$(printf 'refs/heads/main\n%s\n' "$wrong_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mismatch_rc=$?
-	assert_eq "$mismatch_rc" '1' 'mismatched SHA exit code'
-	assert_eq "$mismatch_err" 'Fetched ref does not match the commit that passed CI.' 'mismatched SHA stderr'
+	assert_eq "$mismatch_rc" '1' 'non-ancestor SHA exit code'
+	assert_eq "$mismatch_err" "Commit $wrong_sha is not an ancestor of refs/heads/main." 'non-ancestor SHA stderr'
 
 	# 6. Deploy v1 through the gatekeeper.
 	printf 'single-header\n' > "$scratch/state/curl-mode"
@@ -476,6 +489,12 @@ PY
 	assert_eq "$(cat "$scratch/state/v2-marker")" "v2-locked:$v2_sha" 'v2 --post-checkout ran under active flock'
 	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'docker compose up observed active flock'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v2_sha" 'v2 last-successful-commit'
+
+	# Verify gatekeeper skips superseded ancestor commits cleanly with exit 0.
+	local superseded_out=''
+	superseded_out="$(printf 'refs/heads/main\n%s\n' "$v1_sha" | /usr/local/sbin/deploy-3fp-release)"
+	assert_eq "$superseded_out" "Skipping commit $v1_sha; newer commit $v2_sha is already deployed." 'superseded ancestor stdout'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v2_sha" 'last-successful-commit preserved after superseded skip'
 
 	# Verify gatekeeper rejects non-fast-forward history rewrite.
 	git -C "$scratch/work" checkout --quiet -b divergent "$v1_sha"
