@@ -122,12 +122,17 @@
 		return `${contentFp}::${entityIds}`;
 	}
 
-	let savedStateSignature = $state(
+	let savedEventDetails = $state({ ...initialEventDetails });
+	let savedOpportunities = $state(initialOpportunities);
+	let savedCustomQuestions = $state(initialQuestions);
+	let savedEventEmails = $state(initialEmails);
+
+	const savedStateSignature = $derived(
 		computeFullStateSignature(
-			initialEventDetails,
-			initialOpportunities,
-			initialQuestions,
-			initialEmails
+			savedEventDetails,
+			savedOpportunities,
+			savedCustomQuestions,
+			savedEventEmails
 		)
 	);
 	const currentStateSignature = $derived(
@@ -331,51 +336,25 @@
 	 * @param {string} nextGroupId
 	 * @param {{ skipAutosave?: boolean }} [options]
 	 */
-	async function handleHostGroupChange(nextGroupId, options = {}) {
+	function handleHostGroupChange(nextGroupId, options = {}) {
 		const normalizedId = nextGroupId || '';
 		if (options?.skipAutosave) {
-			const wasClean = !isDirty;
-			const nextDetails = { ...eventDetails, hostGroupId: normalizedId };
 			eventRecord = { ...eventRecord, host_group_id: normalizedId || null };
-			eventDetails = nextDetails;
-			if (wasClean) {
-				savedStateSignature = computeFullStateSignature(
-					nextDetails,
-					opportunities,
-					customQuestions,
-					eventEmails
-				);
-			}
+			savedEventDetails = { ...savedEventDetails, hostGroupId: normalizedId };
+			eventDetails = { ...eventDetails, hostGroupId: normalizedId };
 			return;
 		}
 		if (String(eventDetails.hostGroupId || '') !== String(normalizedId)) {
 			updateEventDetails({ hostGroupId: normalizedId });
-		}
-		if (normalizedId && activeSponsorshipRequest?.status === 'pending') {
-			await fetch('/api/event-sponsorship-requests', {
-				method: 'DELETE',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ requestId: activeSponsorshipRequest.id })
-			}).catch(() => {});
-			activeSponsorshipRequest = null;
 		}
 	}
 
 	function handleActiveSponsorshipRequestChange(nextReq) {
 		activeSponsorshipRequest = nextReq;
 		if (nextReq?.status === 'pending') {
-			const wasClean = !isDirty;
-			const nextDetails = { ...eventDetails, hostGroupId: '' };
 			eventRecord = { ...eventRecord, host_group_id: null };
-			eventDetails = nextDetails;
-			if (wasClean) {
-				savedStateSignature = computeFullStateSignature(
-					nextDetails,
-					opportunities,
-					customQuestions,
-					eventEmails
-				);
-			}
+			savedEventDetails = { ...savedEventDetails, hostGroupId: '' };
+			eventDetails = { ...eventDetails, hostGroupId: '' };
 		}
 	}
 
@@ -570,12 +549,19 @@
 			eventEmails = reconciled.eventEmails;
 			persistedSnapshot = reconciled.persistedSnapshot;
 			persistedStatus = normalizedTargetStatus;
-			savedStateSignature = computeFullStateSignature(
-				mergedDetails,
-				reconciled.opportunities,
-				reconciled.customQuestions,
-				reconciled.eventEmails
-			);
+			savedEventDetails = { ...mergedDetails };
+			savedOpportunities = reconciled.opportunities;
+			savedCustomQuestions = reconciled.customQuestions;
+			savedEventEmails = reconciled.eventEmails;
+
+			if (mergedDetails.hostGroupId && activeSponsorshipRequest?.status === 'pending') {
+				await fetch('/api/event-sponsorship-requests', {
+					method: 'DELETE',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ requestId: activeSponsorshipRequest.id })
+				}).catch(() => {});
+				activeSponsorshipRequest = null;
+			}
 
 			let message = 'Event changes saved.';
 			if (intent === 'draft') {
