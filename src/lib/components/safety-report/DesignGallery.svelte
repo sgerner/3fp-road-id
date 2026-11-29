@@ -93,6 +93,18 @@
 			placement: 'Group rides, newcomer sessions, community events',
 			customize: 'Local groups, meeting details, pace, and accessibility'
 		},
+		'12-new-crossing': {
+			audience: 'Riders and drivers using a redesigned junction',
+			action: 'Show how to use a new crossing and where to report a hazard.',
+			placement: 'Near new infrastructure, city and neighborhood channels',
+			customize: 'The crossing layout, local reporting channel, and opening date'
+		},
+		'13-pretest-your-message': {
+			audience: 'Local groups preparing a campaign',
+			action: 'Check a draft with five people before printing it.',
+			placement: 'Planning meetings and volunteer sessions',
+			customize: 'The draft being tested and the audience you ask'
+		},
 		'11-arizona-riding-essentials': {
 			audience: 'New riders and families in Arizona',
 			action: 'Plan a ride with local gear, route, and heat-preparedness guidance.',
