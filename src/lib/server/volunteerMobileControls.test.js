@@ -48,6 +48,10 @@ function findElements(node, predicate, acc = []) {
 test('volunteer event page mounts mobile sticky bar with 44px actions, reduced-motion scroll, bottom spacing, and Lane Lines compliance', () => {
 	const source = readRepoFile('src/routes/volunteer/[slug]/+page.svelte');
 
+	assert.match(
+		source,
+		/<BreadcrumbNav[\s\S]*?min-h-11 min-w-11[\s\S]*?href="\/volunteer"[\s\S]*?<\/BreadcrumbNav>/
+	);
 	assert.match(source, /data-testid="sticky-volunteer-signup-bar"/);
 	assert.match(
 		source,
