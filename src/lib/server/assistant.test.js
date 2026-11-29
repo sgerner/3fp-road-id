@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	ASSISTANT_TOOLS,
+	FOCUS_ALLOWED,
+	normalizeObject,
 	persistLearnedAssistantContext,
 	runAssistantTurn,
+	safeSelect,
 	searchRidesSql,
 	searchVolunteerEventsSql
 } from './assistantCore.js';
@@ -769,4 +772,328 @@ test('inline message formatter renders emphasis, linkifies /roadid and /merch, r
 	assert.match(rendered, /<a href="\/donate" class="assistant-link">\/donate<\/a>\./);
 	assert.ok(!rendered.includes('<script>'));
 	assert.match(rendered, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test('searchRidesSql preserves scoring weights, recency and affinity boosts, joinedGroup fallback, and reason strings', async () => {
+	const now = new Date('2026-11-22T00:00:00Z');
+	const locationSupabase = createMockSupabase(SAMPLE_FIXTURES);
+	const azRides = await searchRidesSql(locationSupabase, {
+		city: 'Phoenix',
+		state: 'AZ',
+		now
+	});
+	const locationEventQuery = locationSupabase.queryLog.find((q) => q.table === 'activity_events');
+	assert.equal(locationEventQuery?.limitCount, 80);
+	assert.deepEqual(
+		azRides.map((r) => ({ id: r.id, reason: r.reason })),
+		[
+			{ id: 'ride-phx-1', reason: 'Starts in Phoenix, AZ.' },
+			{ id: 'ride-tucson-1', reason: 'Upcoming ride near Phoenix, AZ.' }
+		]
+	);
+
+	// Keyword, joinedGroup fallback, hostGroup city/state blob, recency (+4 vs +2 vs +0), affinity (+5), and default reason
+	const keywordSupabase = createMockSupabase({
+		groups: [
+			{
+				id: 'grp-hydrated',
+				slug: 'flagstaff-riders',
+				name: 'High Country Riders',
+				city: 'Flagstaff',
+				state_region: 'Arizona',
+				country: 'US',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'ride-body-far',
+				slug: 'canyon-endurance-loop',
+				title: 'Canyon Endurance Loop',
+				summary: 'Mixed gravel and tarmac adventure.',
+				description: 'Bring spare tubes.',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Trailhead',
+				start_location_address: '100 Pine Rd',
+				next_occurrence_start: '2027-02-01T15:00:00Z', // >45 days (+0 recency), +4 body keyword = 14
+				host_group_id: null
+			},
+			{
+				id: 'ride-title-mid',
+				slug: 'gravel-grinder',
+				title: 'Morning Gravel Grinder',
+				summary: 'Fast pace.',
+				description: '',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Depot',
+				start_location_address: '200 Oak St',
+				next_occurrence_start: '2026-12-15T15:00:00Z', // 23 days (+2 recency), +9 title keyword = 21
+				host_group_id: null
+			},
+			{
+				id: 'ride-joined-affinity-soon',
+				slug: 'flagstaff-dawn-patrol',
+				title: 'Dawn Patrol',
+				summary: 'Climbing route.',
+				description: 'Gravel sectors included.',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Square',
+				start_location_address: '1 Main St',
+				next_occurrence_start: '2026-11-25T15:00:00Z', // 3 days (+4 recency), +4 body ('gravel') +4 joinedGroup city ('tempe') +5 affinity = 27
+				host_group_id: 'grp-hydrated',
+				group: {
+					id: 'grp-joined',
+					slug: 'tempe-dirt-collective',
+					name: 'Dirt Collective',
+					city: 'Tempe',
+					state_region: 'AZ'
+				}
+			}
+		]
+	});
+
+	const kwRides = await searchRidesSql(keywordSupabase, {
+		query: 'gravel tempe',
+		affinityGroupIds: new Set(['grp-hydrated']),
+		now
+	});
+	assert.deepEqual(
+		kwRides.map((r) => ({ id: r.id, subtitle: r.subtitle, reason: r.reason })),
+		[
+			{
+				id: 'ride-joined-affinity-soon',
+				subtitle: 'Square, 1 Main St · Tempe, AZ',
+				reason: 'Matches gravel, tempe.'
+			},
+			{
+				id: 'ride-title-mid',
+				subtitle: 'Depot, 200 Oak St',
+				reason: 'Matches gravel.'
+			},
+			{
+				id: 'ride-body-far',
+				subtitle: 'Trailhead, 100 Pine Rd',
+				reason: 'Matches gravel.'
+			}
+		]
+	);
+
+	const fallbackReasonRides = await searchRidesSql(keywordSupabase, { query: '', now });
+	assert.equal(fallbackReasonRides[0]?.reason, 'Upcoming published group ride.');
+});
+
+test('searchVolunteerEventsSql enforces 3-day floor, limit 60, flat +6 keyword scoring with event_type_slug, and volunteer reasons', async () => {
+	const now = new Date('2026-11-22T00:00:00Z');
+	const supabase = createMockSupabase({
+		groups: SAMPLE_FIXTURES.groups,
+		volunteer_events: [
+			{
+				id: 'vol-expired',
+				slug: 'expired-valet',
+				title: 'Expired Wrench Shift',
+				status: 'published',
+				event_start: '2026-11-18T12:00:00Z', // 4 days ago -> excluded by 3-day floor
+				location_name: 'Civic Space',
+				location_address: 'Phoenix, AZ',
+				host_group_id: 'grp-phx',
+				event_type_slug: 'wrench'
+			},
+			{
+				id: 'vol-recent-lookback',
+				slug: 'recent-phoenix-shift',
+				title: 'Recent Trail Cleanup',
+				summary: 'Ongoing multi-day trail work.',
+				status: 'published',
+				event_start: '2026-11-19T12:00:00Z', // within 3-day floor
+				location_name: 'Papago Park',
+				location_address: 'Phoenix, AZ',
+				host_group_id: 'grp-phx',
+				event_type_slug: 'trail-work'
+			},
+			{
+				id: 'vol-state-only',
+				slug: 'tucson-marshal',
+				title: 'Tucson Course Marshal',
+				summary: 'Help direct riders.',
+				status: 'published',
+				event_start: '2026-11-24T15:00:00Z',
+				location_name: 'Armory Park',
+				location_address: 'Tucson, AZ',
+				host_group_id: 'grp-tucson',
+				event_type_slug: 'course-marshal'
+			},
+			{
+				id: 'vol-slug-affinity',
+				slug: 'shop-night',
+				title: 'Open Shop Night',
+				summary: 'Tune donated bikes.',
+				status: 'published',
+				event_start: '2026-11-26T01:00:00Z',
+				location_name: 'Warehouse',
+				location_address: 'Tempe, AZ',
+				host_group_id: 'grp-tucson',
+				event_type_slug: 'wrench-clinic'
+			}
+		]
+	});
+
+	const locResults = await searchVolunteerEventsSql(supabase, {
+		city: 'Phoenix',
+		state: 'AZ',
+		now
+	});
+	const volQuery = supabase.queryLog.find((q) => q.table === 'volunteer_events');
+	assert.equal(volQuery?.limitCount, 60);
+	assert.deepEqual(
+		locResults.map((v) => ({ id: v.id, reason: v.reason })),
+		[
+			{ id: 'vol-recent-lookback', reason: 'Volunteer event near Phoenix, AZ.' },
+			{ id: 'vol-state-only', reason: 'Volunteer event near Phoenix, AZ.' },
+			{ id: 'vol-slug-affinity', reason: 'Volunteer event near Phoenix, AZ.' }
+		]
+	);
+
+	// Flat +6 keyword scoring (including event_type_slug) + +5 affinity outranks title matches that would win under +9/+4 weights
+	const kwSupabase = createMockSupabase({
+		groups: SAMPLE_FIXTURES.groups,
+		volunteer_events: [
+			{
+				id: 'vol-title-both',
+				slug: 'wrench-clinic-basics',
+				title: 'Wrench Clinic',
+				summary: 'Help sort parts.',
+				status: 'published',
+				event_start: '2026-11-23T12:00:00Z',
+				location_name: 'Annex',
+				location_address: '10 Elm St',
+				host_group_id: 'grp-phx',
+				event_type_slug: 'general'
+			},
+			{
+				id: 'vol-slug-and-affinity',
+				slug: 'community-tuneup',
+				title: 'Community Tuneup',
+				summary: 'Fix brakes at the clinic.',
+				status: 'published',
+				event_start: '2026-11-25T12:00:00Z',
+				location_name: 'Hub',
+				location_address: '20 Oak St',
+				host_group_id: 'grp-madison',
+				event_type_slug: 'wrench'
+			}
+		]
+	});
+
+	const kwResults = await searchVolunteerEventsSql(kwSupabase, {
+		query: 'wrench clinic',
+		affinityGroupIds: new Set(['grp-madison']),
+		now
+	});
+	assert.deepEqual(
+		kwResults.map((v) => ({ id: v.id, reason: v.reason })),
+		[
+			{ id: 'vol-slug-and-affinity', reason: 'Upcoming volunteer shift on 3 Feet Please.' },
+			{ id: 'vol-title-both', reason: 'Upcoming volunteer shift on 3 Feet Please.' }
+		]
+	);
+});
+
+test('executeTool returns rides, groups, and volunteer_events envelopes and assistantCore exports shared helpers', async () => {
+	assert.deepEqual([...FOCUS_ALLOWED], ['groups', 'rides', 'volunteer']);
+	assert.deepEqual(normalizeObject(null), {});
+	assert.deepEqual(normalizeObject(['a']), {});
+	assert.deepEqual(normalizeObject('text'), {});
+	assert.deepEqual(normalizeObject({ a: 1 }), { a: 1 });
+
+	assert.deepEqual(await safeSelect(Promise.resolve({ data: [{ id: 1 }], error: null }), 'ok'), [
+		{ id: 1 }
+	]);
+	assert.deepEqual(
+		await safeSelect(Promise.resolve({ data: null, error: new Error('db fail') }), 'err'),
+		[]
+	);
+	assert.deepEqual(await safeSelect(Promise.reject(new Error('boom')), 'throw'), []);
+
+	const supabase = createMockSupabase(SAMPLE_FIXTURES);
+	/** @type {any[]} */
+	let capturedFunctionResponses = [];
+
+	await runAssistantTurn({
+		supabase,
+		messages: [
+			{ role: 'user', content: 'Show rides, groups, and volunteer shifts in Phoenix, AZ' }
+		],
+		aiModelOverride: {
+			model: { provider: 'google', model: 'gemini-2.5-flash' },
+			client: {
+				async generateContent({ contents, config }) {
+					if (config.tools) {
+						return {
+							text: '',
+							toolCalls: [
+								{
+									id: 't_rides',
+									callId: 't_rides',
+									name: 'search_rides',
+									args: { query: 'social', city: 'Phoenix', state: 'AZ', limit: 2 }
+								},
+								{
+									id: 't_groups',
+									callId: 't_groups',
+									name: 'search_groups',
+									args: { query: 'spokes', city: 'Phoenix', state: 'AZ', limit: 2 }
+								},
+								{
+									id: 't_vol',
+									callId: 't_vol',
+									name: 'search_volunteer_events',
+									args: { query: 'valet', city: 'Phoenix', state: 'AZ', limit: 2 }
+								}
+							]
+						};
+					}
+					capturedFunctionResponses = contents[2].parts
+						.filter((part) => part.functionResponse)
+						.map((part) => part.functionResponse);
+					return {
+						text: JSON.stringify({
+							reply: 'Here are Phoenix listings.',
+							follow_up_question: null,
+							learned_context: null
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		},
+		now: new Date('2026-11-22T00:00:00Z')
+	});
+
+	assert.equal(capturedFunctionResponses.length, 3);
+	const byName = Object.fromEntries(
+		capturedFunctionResponses.map((entry) => [entry.name, entry.response])
+	);
+
+	assert.equal(byName.search_rides.location_used, 'Phoenix, AZ');
+	assert.equal(byName.search_rides.count, 2);
+	assert.deepEqual(Object.keys(byName.search_rides.rides[0]), [
+		'title',
+		'subtitle',
+		'url',
+		'reason'
+	]);
+
+	assert.equal(byName.search_groups.location_used, 'Phoenix, AZ');
+	assert.equal(byName.search_groups.count, 1);
+	assert.equal(byName.search_groups.groups[0].url, '/groups/phoenix-spokes-people');
+
+	assert.equal(byName.search_volunteer_events.location_used, 'Phoenix, AZ');
+	assert.equal(byName.search_volunteer_events.count, 1);
+	assert.equal(
+		byName.search_volunteer_events.volunteer_events[0].url,
+		'/volunteer/phoenix-bike-valet'
+	);
 });

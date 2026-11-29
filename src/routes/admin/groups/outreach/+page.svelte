@@ -295,7 +295,7 @@
 	aria-label="Outreach filters"
 >
 	<form method="GET" class="flex flex-wrap gap-3" transition:fade>
-		<div class="relative flex-[1_1_16rem]">
+		<div class="relative min-w-0 flex-[1_1_16rem]">
 			<IconSearch
 				class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 			/>
@@ -308,7 +308,7 @@
 				class="input pl-9"
 			/>
 		</div>
-		<div class="relative flex-[1_1_11rem]">
+		<div class="relative min-w-0 flex-[1_1_11rem]">
 			<IconFilter
 				class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 			/>
@@ -324,7 +324,7 @@
 				<option value="none">No contacts</option>
 			</select>
 		</div>
-		<div class="relative flex-[1_1_14rem]">
+		<div class="relative min-w-0 flex-[1_1_14rem]">
 			<IconFilter
 				class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 			/>
@@ -340,7 +340,7 @@
 				<option value="80">80%+ complete</option>
 			</select>
 		</div>
-		<div class="flex flex-[1_1_21rem] items-center gap-3">
+		<div class="flex min-w-0 flex-[1_1_21rem] items-center gap-3">
 			<div class="relative min-w-0 flex-1">
 				<IconArrowUpDown
 					class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
@@ -362,28 +362,30 @@
 	</form>
 </section>
 
-<div class="grid flex-1 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+<div class="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
 	<!-- GROUP LIST (one list for every screen size) -->
 	<section
-		class="bg-surface-900 border-surface-800 border-t-secondary-500 border-t-4 lg:border-r-2"
+		class="bg-surface-900 border-surface-800 border-t-secondary-500 min-w-0 border-t-4 lg:border-r-2"
 		aria-label="Groups awaiting outreach"
 	>
-		<ul class="m-0 flex list-none flex-col p-0 lg:max-h-[calc(100dvh-11rem)] lg:overflow-y-auto">
+		<ul
+			class="m-0 flex min-w-0 list-none flex-col p-0 lg:max-h-[calc(100dvh-11rem)] lg:overflow-y-auto"
+		>
 			{#each groups as g (g.id)}
 				{@const sortInfo = getSortValue(g)}
 				{@const contacts = getContactItems(g)}
 				{@const isSelected = selectedGroupId === g.id}
 				{@const muted = isSelected ? '' : 'text-surface-300 group-hover:text-surface-950'}
-				<li class="border-surface-800 border-b">
+				<li class="border-surface-800 min-w-0 border-b">
 					<button
 						type="button"
 						aria-pressed={isSelected}
-						class="group flex w-full cursor-pointer flex-col gap-2 px-5 py-3 text-left transition {isSelected
+						class="group flex w-full min-w-0 cursor-pointer flex-col gap-2 px-5 py-3 text-left transition {isSelected
 							? 'bg-primary-500 text-surface-950'
 							: 'hover:bg-primary-500 hover:text-surface-950'}"
 						onclick={() => selectGroup(g)}
 					>
-						<span class="flex items-center gap-3">
+						<span class="flex w-full min-w-0 items-center gap-3">
 							{#if g.logo_url}
 								<img
 									src={g.logo_url}
@@ -398,8 +400,8 @@
 								</span>
 							{/if}
 							<span class="min-w-0 flex-1">
-								<span class="flex items-center gap-2">
-									<span class="truncate text-sm font-black">{g.name}</span>
+								<span class="flex min-w-0 items-center gap-2">
+									<span class="min-w-0 truncate text-sm font-black">{g.name}</span>
 									{#if g.is_low_priority}
 										<span
 											class="bg-warning-500 text-surface-950 shrink-0 px-1.5 py-0.5 text-[0.65rem] font-black tracking-wide uppercase"
@@ -512,8 +514,8 @@
 			</span>
 		{/if}
 		<div class="min-w-0 flex-1">
-			<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-				<h2 class="m-0 truncate text-2xl leading-tight">{group.name}</h2>
+			<div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+				<h2 class="m-0 max-w-full min-w-0 truncate text-2xl leading-tight">{group.name}</h2>
 				<a
 					href="/groups/{group.slug}"
 					target="_blank"
@@ -761,7 +763,7 @@
 				Edit
 			</button>
 		</div>
-		<dl class="m-0 ml-auto flex items-center gap-6">
+		<dl class="m-0 ml-auto flex flex-wrap items-center gap-6">
 			<div class="border-surface-700 flex flex-col-reverse gap-1 border-l-2 pl-3">
 				<dt class="text-surface-300 text-[0.65rem] font-bold tracking-[0.16em] uppercase">
 					Complete
