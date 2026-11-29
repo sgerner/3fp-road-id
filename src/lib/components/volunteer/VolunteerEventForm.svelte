@@ -44,7 +44,7 @@
 	 *   remindersOpen?: boolean,
 	 *   onFocusIn?: ((event: any) => any) | undefined,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
-	 *   onHostGroupChange?: (groupId: string) => any,
+	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
 	 *   onRetrySponsorship?: (() => any) | undefined,
@@ -62,7 +62,8 @@
 	 *   onRemoveEmail?: (id: any) => any,
 	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
 	 *   onSubmit?: () => any,
-	 *   onSaveDraft?: () => any
+	 *   onSaveDraft?: () => any,
+	 *   onSaveChanges?: (() => any) | undefined
 	 * }}
 	 */
 	let {
@@ -116,10 +117,12 @@
 		onRemoveEmail = () => {},
 		onUpdateEmail = () => {},
 		onSubmit = () => {},
-		onSaveDraft = () => {}
+		onSaveDraft = () => {},
+		onSaveChanges = undefined
 	} = $props();
 
 	const isEditMode = $derived(mode === 'edit');
+	const isDraftStatus = $derived(!eventDetails?.status || eventDetails.status === 'draft');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
 	);
@@ -501,33 +504,50 @@
 						<span>View event</span>
 					</a>
 				{/if}
-				<button
-					type="button"
-					class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-					onclick={onSaveDraft}
-					disabled={saving || (!isEditMode && !isFormValid)}
-				>
-					{#if saving && saveIntent === 'draft'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Saving draft…</span>
-					{:else}
-						<IconSave class="h-4 w-4" />
-						<span>Save draft</span>
-					{/if}
-				</button>
-				<button
-					type="button"
-					class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-					onclick={onSubmit}
-					disabled={saving || !isFormValid}
-				>
-					{#if saving && saveIntent === 'publish'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Publishing…</span>
-					{:else}
-						<span>Publish volunteer event</span>
-					{/if}
-				</button>
+				{#if !isEditMode || isDraftStatus}
+					<button
+						type="button"
+						class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
+						onclick={onSaveDraft}
+						disabled={saving || (!isEditMode && !isFormValid)}
+					>
+						{#if saving && saveIntent === 'draft'}
+							<IconLoader class="h-4 w-4 animate-spin" />
+							<span>Saving draft…</span>
+						{:else}
+							<IconSave class="h-4 w-4" />
+							<span>Save draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+						onclick={onSubmit}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span>Publish volunteer event</span>
+						{/if}
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+						onclick={onSaveChanges ?? onSaveDraft}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent !== 'draft'}
+							<IconLoader class="h-4 w-4 animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="h-4 w-4" />
+							<span>Save changes</span>
+						{/if}
+					</button>
+				{/if}
 			</div>
 		</div>
 	</div>

@@ -13,9 +13,85 @@ import {
 	expandRegionCandidates,
 	normalizeRegionCode
 } from '#lib/server/visitorLocation';
+import { mapGroupPointWithBadge, parseGroupsUrlState } from '#lib/url/directoryUrlState';
 
 const SEARCH_COLUMN_LIST =
 	'id, slug, name, tagline, description, membership_info, service_area_description, city, state_region, country, logo_url, cover_photo_url, latitude, longitude';
+const MAP_BASE_COLUMN_LIST = 'id, slug, name, latitude, longitude, city, state_region, country';
+const MAP_EMBEDDED_TYPES_COLUMN_LIST = `${MAP_BASE_COLUMN_LIST}, group_x_group_types(group_type_id)`;
+const DIRECTORY_STATS_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * @type {{
+ *   expiresAt: number;
+ *   promise: Promise<{ directoryTotalGroups: number; regionCount: number }>;
+ * } | null}
+ */
+let directoryStatsCacheEntry = null;
+
+async function fetchUncachedDirectoryStats() {
+	const pageSize = 1000;
+	let from = 0;
+	/** @type {number | null} */
+	let total = null;
+	/** @type {Set<string>} */
+	const regions = new Set();
+	let rowCount = 0;
+
+	while (true) {
+		const includeCount = total === null;
+		const { data, error, count } = await supabase
+			.from('groups')
+			.select('state_region', includeCount ? { count: 'exact' } : undefined)
+			.order('id')
+			.range(from, from + pageSize - 1);
+
+		if (error) {
+			throw error;
+		}
+
+		if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
+			total = count;
+		}
+
+		const chunk = data || [];
+		rowCount += chunk.length;
+		for (const row of chunk) {
+			const region = typeof row?.state_region === 'string' ? row.state_region.trim() : '';
+			if (region) regions.add(region);
+		}
+
+		if (chunk.length < pageSize) break;
+		from += pageSize;
+		if (total !== null && rowCount >= total) break;
+	}
+
+	return {
+		directoryTotalGroups: total !== null ? total : rowCount,
+		regionCount: regions.size
+	};
+}
+
+function getDirectoryStats() {
+	const now = Date.now();
+	if (directoryStatsCacheEntry && directoryStatsCacheEntry.expiresAt > now) {
+		return directoryStatsCacheEntry.promise;
+	}
+
+	const promise = fetchUncachedDirectoryStats();
+	const entry = {
+		expiresAt: now + DIRECTORY_STATS_CACHE_TTL_MS,
+		promise
+	};
+	directoryStatsCacheEntry = entry;
+
+	return promise.catch(() => {
+		if (directoryStatsCacheEntry === entry) {
+			directoryStatsCacheEntry = null;
+		}
+		return { directoryTotalGroups: 0, regionCount: 0 };
+	});
+}
 
 function buildStateFilterClauses(country, stateRegion) {
 	const trimmed = (stateRegion || '').trim();
@@ -40,8 +116,16 @@ function buildStateFilterClauses(country, stateRegion) {
 }
 
 export const load = async ({ url, fetch, locals, setHeaders }) => {
-	const q = (url.searchParams.get('q') || '').trim();
-	const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+	const parsedUrlState = parseGroupsUrlState(url.searchParams);
+	const {
+		q,
+		page,
+		view,
+		skill_level_ids,
+		audience_focus_ids,
+		riding_discipline_ids,
+		group_type_ids
+	} = parsedUrlState;
 	const limit = Math.max(1, parseInt(url.searchParams.get('limit') || '24', 10) || 24);
 
 	const visitorLocation = locals?.visitorLocation ?? null;
@@ -54,22 +138,6 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		});
 	}
 
-	const skill_level_ids = url.searchParams
-		.getAll('skill_level_ids')
-		.map(Number)
-		.filter((n) => Number.isFinite(n) && n > 0);
-	const audience_focus_ids = url.searchParams
-		.getAll('audience_focus_ids')
-		.map(Number)
-		.filter((n) => Number.isFinite(n) && n > 0);
-	const riding_discipline_ids = url.searchParams
-		.getAll('riding_discipline_ids')
-		.map(Number)
-		.filter((n) => Number.isFinite(n) && n > 0);
-	const group_type_ids = url.searchParams
-		.getAll('group_type_ids')
-		.map(Number)
-		.filter((n) => Number.isFinite(n) && n > 0);
 	const hasActiveFilters = Boolean(
 		q ||
 		country ||
@@ -135,6 +203,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		country,
 		state_region,
 		sort,
+		view,
 		skill_level_ids,
 		group_type_ids,
 		audience_focus_ids,
@@ -143,17 +212,26 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		limit
 	};
 
-	if (filterIds !== null && filterIds.length === 0) {
-		const [levels, types, af, rd] = await Promise.all([
+	function fetchFacets() {
+		return Promise.all([
 			supabase.from('skill_levels').select('id, name').order('name'),
 			supabase.from('group_types').select('id, name').neq('name', 'Bike Shop').order('name'),
 			supabase.from('audience_focuses').select('id, name').order('name'),
 			supabase.from('riding_disciplines').select('id, name').order('name')
 		]);
+	}
+
+	if (filterIds !== null && filterIds.length === 0) {
+		const [[levels, types, af, rd], directoryStats] = await Promise.all([
+			fetchFacets(),
+			getDirectoryStats()
+		]);
 		return {
 			groups: [],
 			mapPoints: [],
 			totalGroups: 0,
+			directoryTotalGroups: directoryStats.directoryTotalGroups,
+			regionCount: directoryStats.regionCount,
 			error: null,
 			filters: commonContext,
 			proximityActive,
@@ -185,15 +263,6 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		}
 		if (filterIds !== null) query = query.in('id', filterIds);
 		return query;
-	}
-
-	function fetchFacets() {
-		return Promise.all([
-			supabase.from('skill_levels').select('id, name').order('name'),
-			supabase.from('group_types').select('id, name').neq('name', 'Bike Shop').order('name'),
-			supabase.from('audience_focuses').select('id, name').order('name'),
-			supabase.from('riding_disciplines').select('id, name').order('name')
-		]);
 	}
 
 	/**
@@ -235,12 +304,19 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 	 * @param {number} to
 	 * @param {boolean} [includeCount]
 	 * @param {import('#lib/server/groupSearch').CoordinateBounds | null} [postalBounds]
+	 * @param {boolean} [includeEmbeddedTypes]
 	 */
-	function buildMapChunkQuery(from, to, includeCount = false, postalBounds = null) {
+	function buildMapChunkQuery(
+		from,
+		to,
+		includeCount = false,
+		postalBounds = null,
+		includeEmbeddedTypes = true
+	) {
 		let query = supabase
 			.from('groups')
 			.select(
-				'id, slug, name, latitude, longitude, city, state_region, country',
+				includeEmbeddedTypes ? MAP_EMBEDDED_TYPES_COLUMN_LIST : MAP_BASE_COLUMN_LIST,
 				includeCount ? { count: 'exact' } : undefined
 			)
 			.not('latitude', 'is', null)
@@ -263,14 +339,26 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		let total = null;
 		/** @type {any} */
 		const points = [];
+		let includeEmbeddedTypes = true;
 		while (true) {
 			const includeCount = total === null;
-			const { data, error, count } = await buildMapChunkQuery(
+			let { data, error, count } = await buildMapChunkQuery(
 				from,
 				from + pageSize - 1,
 				includeCount,
-				postalBounds
+				postalBounds,
+				includeEmbeddedTypes
 			);
+			if (error && includeEmbeddedTypes && from === 0) {
+				includeEmbeddedTypes = false;
+				({ data, error, count } = await buildMapChunkQuery(
+					from,
+					from + pageSize - 1,
+					includeCount,
+					postalBounds,
+					false
+				));
+			}
 			if (error) return { data: [], error, count: 0 };
 			if (includeCount && Number.isFinite(count)) total = count;
 			const chunk = data || [];
@@ -385,10 +473,12 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		return buildListQuery({ postalBounds });
 	}
 
-	let [groupsRes, mapRes, facetResults] = await Promise.all([
+	const emptyMapRes = { data: [], error: null, count: 0 };
+	let [groupsRes, mapRes, facetResults, directoryStats] = await Promise.all([
 		fetchListPage(),
-		fetchAllMapPoints(),
-		fetchFacets()
+		view === 'map' ? fetchAllMapPoints() : Promise.resolve(emptyMapRes),
+		fetchFacets(),
+		getDirectoryStats()
 	]);
 
 	if (
@@ -405,17 +495,31 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		if (postalBounds) {
 			[groupsRes, mapRes] = await Promise.all([
 				fetchListPage({ postalBounds }),
-				fetchAllMapPoints(postalBounds)
+				view === 'map' ? fetchAllMapPoints(postalBounds) : Promise.resolve(emptyMapRes)
 			]);
 		}
 	}
 
 	const [levelsRes, typesAllRes, afRes, rdRes] = facetResults;
+	const allGroupTypes = typesAllRes.data || [];
 
 	const groups = groupsRes.data || [];
 	const totalGroups = groupsRes.count || 0;
-	const mapPoints = mapRes.data || [];
-	const group_types_map = await fetchGroupTypesMap(groups, typesAllRes.data || []);
+	const group_types_map = await fetchGroupTypesMap(groups, allGroupTypes);
+	const mapPoints =
+		view === 'map'
+			? (mapRes.data || []).map((point) =>
+					mapGroupPointWithBadge(point, allGroupTypes, group_types_map)
+				)
+			: [];
+	const directoryTotalGroups =
+		directoryStats.directoryTotalGroups || (!hasActiveFilters ? totalGroups : 0);
+	const fallbackRegionCount = new Set(
+		[...groups, ...mapPoints]
+			.map((group) => (typeof group?.state_region === 'string' ? group.state_region.trim() : ''))
+			.filter(Boolean)
+	).size;
+	const regionCount = directoryStats.regionCount || fallbackRegionCount;
 	const effectiveProximityActive = proximityActive && !proximityFallbackToName;
 	const effectiveSort = effectiveProximityActive ? sort : 'name';
 
@@ -423,6 +527,8 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		groups,
 		mapPoints,
 		totalGroups,
+		directoryTotalGroups,
+		regionCount,
 		error: groupsRes.error?.message || mapRes.error?.message || null,
 		filters: {
 			...commonContext,
@@ -433,7 +539,7 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 		proximitySource: effectiveProximityActive ? proximitySource : null,
 		skill_levels: levelsRes.data || [],
 		group_types_map,
-		group_types: typesAllRes.data || [],
+		group_types: allGroupTypes,
 		audience_focuses: afRes.data || [],
 		riding_disciplines: rdRes.data || []
 	};

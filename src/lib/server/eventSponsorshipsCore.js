@@ -935,6 +935,297 @@ export async function listGroupSponsorshipRequestsCore({
 }
 
 /**
+ * Verify with serviceSupabase that an authenticated user manages group_id on a
+ * pending event_sponsorship_requests row for the target ride or volunteer event.
+ *
+ * @param {{
+ *   supabase?: any,
+ *   serviceSupabase?: any,
+ *   userId?: string | null,
+ *   eventType?: string,
+ *   eventId?: string | null,
+ *   slug?: string | null
+ * }} [options]
+ */
+export async function verifyPendingSponsorshipPreviewCore({
+	supabase = null,
+	serviceSupabase = null,
+	userId = null,
+	eventType = '',
+	eventId = null,
+	slug = null
+} = {}) {
+	const normalizedUserId = safeTrim(userId);
+	const normalizedType = safeTrim(eventType).toLowerCase();
+	const normalizedEventId = safeTrim(eventId);
+	const normalizedSlug = safeTrim(slug);
+
+	if (!serviceSupabase || !normalizedUserId || !VALID_EVENT_TYPES.has(normalizedType)) {
+		return null;
+	}
+	if (!normalizedEventId && !normalizedSlug) {
+		return null;
+	}
+
+	let targetEvent = null;
+	try {
+		if (normalizedType === 'ride') {
+			let query = serviceSupabase
+				.from('activity_events')
+				.select(
+					'id, activity_type, title, slug, status, starts_at, ends_at, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
+				)
+				.eq('activity_type', 'ride');
+			query = normalizedEventId
+				? query.eq('id', normalizedEventId)
+				: query.eq('slug', normalizedSlug);
+			const { data, error } = await query.maybeSingle();
+			if (error || !data) return null;
+			targetEvent = {
+				...data,
+				eventType: 'ride',
+				startsAt: data.starts_at,
+				endsAt: data.ends_at,
+				publicPath: data.slug ? `/ride/${encodeURIComponent(data.slug)}` : '/ride'
+			};
+		} else {
+			let query = serviceSupabase
+				.from('volunteer_events')
+				.select(
+					'id, title, slug, status, event_start, event_end, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
+				);
+			query = normalizedEventId
+				? query.eq('id', normalizedEventId)
+				: query.eq('slug', normalizedSlug);
+			const { data, error } = await query.maybeSingle();
+			if (error || !data) return null;
+			targetEvent = {
+				...data,
+				eventType: 'volunteer',
+				startsAt: data.event_start,
+				endsAt: data.event_end,
+				publicPath: data.slug ? `/volunteer/${encodeURIComponent(data.slug)}` : '/volunteer'
+			};
+		}
+	} catch {
+		return null;
+	}
+
+	const eventColumn = normalizedType === 'ride' ? 'activity_event_id' : 'volunteer_event_id';
+	let pendingRows = null;
+	try {
+		const { data, error } = await serviceSupabase
+			.from('event_sponsorship_requests')
+			.select('*')
+			.eq(eventColumn, targetEvent.id)
+			.eq('status', 'pending')
+			.order('created_at', { ascending: false })
+			.limit(5);
+
+		if (error) {
+			if (!isMissingSponsorshipSchemaError(error)) {
+				console.warn('Unable to verify pending sponsorship preview', error);
+			}
+			return null;
+		}
+		pendingRows = Array.isArray(data) ? data : [];
+	} catch (error) {
+		if (!isMissingSponsorshipSchemaError(error)) {
+			console.warn('Unable to verify pending sponsorship preview', error);
+		}
+		return null;
+	}
+
+	for (const row of pendingRows) {
+		if (!row?.group_id) continue;
+		const canManageGroup = await canUserManageGroupCore(
+			supabase,
+			serviceSupabase,
+			normalizedUserId,
+			row.group_id
+		);
+		if (!canManageGroup) continue;
+
+		const { data: group } = await serviceSupabase
+			.from('groups')
+			.select('id, name, slug, city, state_region')
+			.eq('id', row.group_id)
+			.maybeSingle();
+
+		return {
+			event: targetEvent,
+			group: group ?? null,
+			request: hydrateRequestSummary(row, { group, event: targetEvent })
+		};
+	}
+
+	return null;
+}
+
+/**
+ * Sanitize a ride record for read-only sponsorship preview by an unapproved club manager.
+ *
+ * @param {Record<string, any> | null | undefined} ride
+ */
+export function sanitizeRideSponsorshipPreview(ride) {
+	if (!ride || typeof ride !== 'object') return null;
+	const activity = ride.activity
+		? {
+				...ride.activity,
+				contact_email: null,
+				contact_phone: null
+			}
+		: null;
+	const occurrences = Array.isArray(ride.occurrences)
+		? ride.occurrences.map((occ) => ({
+				...occ,
+				rsvps: []
+			}))
+		: [];
+	const hosts = Array.isArray(ride.hosts)
+		? ride.hosts.map((host) => ({
+				userId: host?.userId ?? null,
+				profile: host?.profile
+					? {
+							userId: host.profile.userId ?? null,
+							fullName: host.profile.fullName ?? null,
+							email: null
+						}
+					: null
+			}))
+		: [];
+	const groupManagers = Array.isArray(ride.groupManagers)
+		? ride.groupManagers.map((manager) => ({
+				userId: manager?.userId ?? null,
+				role: manager?.role ?? null,
+				profile: manager?.profile
+					? {
+							userId: manager.profile.userId ?? null,
+							fullName: manager.profile.fullName ?? null,
+							email: null
+						}
+					: null
+			}))
+		: [];
+	return {
+		...ride,
+		activity,
+		canManageRsvps: false,
+		rideDetails: ride.rideDetails ?? null,
+		occurrences,
+		recurrenceRule: ride.recurrenceRule ?? null,
+		exclusions: Array.isArray(ride.exclusions) ? ride.exclusions : [],
+		difficultyLevels: Array.isArray(ride.difficultyLevels) ? ride.difficultyLevels : [],
+		ridingDisciplines: Array.isArray(ride.ridingDisciplines) ? ride.ridingDisciplines : [],
+		hosts,
+		groupManagers,
+		emailTemplates: []
+	};
+}
+
+/**
+ * Load sanitized read-only volunteer event preview data using serviceSupabase
+ * after verifyPendingSponsorshipPreviewCore has authorized the viewer.
+ *
+ * @param {{
+ *   serviceSupabase?: any,
+ *   eventId?: string | null
+ * }} [options]
+ */
+export async function loadVolunteerSponsorshipPreviewCore({
+	serviceSupabase = null,
+	eventId = null
+} = {}) {
+	const normalizedEventId = safeTrim(eventId);
+	if (!serviceSupabase || !normalizedEventId) return null;
+
+	const { data: rawEvent, error: eventError } = await serviceSupabase
+		.from('volunteer_events')
+		.select('*')
+		.eq('id', normalizedEventId)
+		.maybeSingle();
+	if (eventError || !rawEvent) return null;
+
+	const event = {
+		...rawEvent,
+		host_group_details: null,
+		host_group_id: rawEvent.host_group_id ?? null,
+		contact_email: null,
+		contact_phone: null
+	};
+
+	const [hostGroupRes, eventTypeRes, opportunitiesRes, questionsRes] = await Promise.all([
+		event.host_group_id
+			? serviceSupabase.from('groups').select('*').eq('id', event.host_group_id).maybeSingle()
+			: Promise.resolve({ data: null }),
+		event.event_type_slug
+			? serviceSupabase
+					.from('volunteer_event_types')
+					.select('*')
+					.eq('slug', event.event_type_slug)
+					.maybeSingle()
+			: Promise.resolve({ data: null }),
+		serviceSupabase
+			.from('volunteer_opportunities')
+			.select('*')
+			.eq('event_id', event.id)
+			.order('title', { ascending: true }),
+		serviceSupabase
+			.from('volunteer_custom_questions')
+			.select('*')
+			.eq('event_id', event.id)
+			.order('position', { ascending: true })
+	]);
+
+	const opportunityRows = Array.isArray(opportunitiesRes?.data) ? opportunitiesRes.data : [];
+	const opportunityIds = opportunityRows.map((opp) => opp?.id).filter(Boolean);
+	/** @type {any[]} */
+	let shiftRows = [];
+	if (opportunityIds.length > 0) {
+		const { data: shiftsData } = await serviceSupabase
+			.from('volunteer_opportunity_shifts')
+			.select('*')
+			.in('opportunity_id', opportunityIds)
+			.order('starts_at', { ascending: true });
+		shiftRows = Array.isArray(shiftsData) ? shiftsData : [];
+	}
+
+	const shiftsByOppId = new Map();
+	for (const shift of shiftRows) {
+		const oppId = String(shift?.opportunity_id ?? '');
+		if (!oppId) continue;
+		if (!shiftsByOppId.has(oppId)) shiftsByOppId.set(oppId, []);
+		shiftsByOppId.get(oppId)?.push(shift);
+	}
+
+	const opportunities = opportunityRows.map((opp) => ({
+		...opp,
+		shifts: shiftsByOppId.get(String(opp.id)) ?? []
+	}));
+
+	return {
+		event,
+		hostGroup: hostGroupRes?.data ?? null,
+		eventType: eventTypeRes?.data ?? null,
+		opportunities,
+		customQuestions: Array.isArray(questionsRes?.data) ? questionsRes.data : [],
+		signups: [],
+		signupShifts: [],
+		signupResponses: [],
+		profiles: [],
+		shiftSignupCounts: {},
+		approvalCounts: { confirmed: 0, pending: 0 },
+		userSignups: [],
+		organizerEmail: '',
+		isSponsorshipPreview: true,
+		canManage: false,
+		canManageEvent: false,
+		draftForbidden: false,
+		authRequired: false
+	};
+}
+
+/**
  * @param {{
  *   supabase?: any,
  *   serviceSupabase?: any,

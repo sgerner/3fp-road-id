@@ -154,11 +154,11 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 	);
 	assert.equal(attachedResetButtons.length, 1);
 
-	// 3. Staged sponsorship request: exactly one "Host independently" reset button
+	// 3. Staged sponsorship request (including over an existing attached hostGroupId): renders staged org, Cancel + single Host independently button
 	const stagedRender = render(HostOrganizationSelector, {
 		props: {
 			hostGroups,
-			hostGroupId: '',
+			hostGroupId: 'group-managed',
 			sponsorshipGroupId: 'group-external',
 			sponsorshipMessage: 'Co-host request',
 			activeSponsorshipRequest: null
@@ -169,7 +169,14 @@ test('HostOrganizationSelector renders square markers, a single active status fi
 		stagedDoc,
 		(el) => el.name === 'button' && /host independently/i.test(getTextContent(el))
 	);
+	const stagedCancelButtons = findElements(
+		stagedDoc,
+		(el) => el.name === 'button' && /^\s*cancel\s*$/i.test(getTextContent(el))
+	);
 	assert.equal(stagedResetButtons.length, 1);
+	assert.equal(stagedCancelButtons.length, 1);
+	assert.match(getTextContent(stagedDoc), /Desert Wheelmen/);
+	assert.doesNotMatch(stagedRender.body, /bg-surface-900/);
 
 	// 4. Pending sponsorship request: single "Cancel request" action, zero duplicate "Host independently" buttons
 	const pendingRender = render(HostOrganizationSelector, {

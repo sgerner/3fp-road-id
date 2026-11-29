@@ -456,6 +456,9 @@
 			if (result?.data?.activity?.id) {
 				createdRideId = String(result.data.activity.id);
 			}
+			if (payload.sponsorshipGroupId && form.hostGroupId) {
+				form = { ...form, hostGroupId: '' };
+			}
 			cancelPendingSponsorship = false;
 
 			const failedSponsorship = Boolean(
@@ -538,6 +541,9 @@
 				return;
 			}
 			activeSponsorshipRequest = result?.data ?? null;
+			if (form.hostGroupId) {
+				form = { ...form, hostGroupId: '' };
+			}
 			sponsorshipGroupId = '';
 			sponsorshipMessage = '';
 			sponsorshipWarning = '';
@@ -1089,7 +1095,9 @@
 		if (sponsorshipGroupId) {
 			isHostedMode = true;
 			cancelPendingSponsorship = false;
-			form = { ...form, hostGroupId: '', isHost: true };
+			if (!form.isHost) {
+				form = { ...form, isHost: true };
+			}
 		} else {
 			sponsorshipWarning = '';
 		}
@@ -1342,6 +1350,9 @@
 											activeSponsorshipRequest = nextReq;
 											if (nextReq) {
 												sponsorshipWarning = '';
+											}
+											if (nextReq?.status === 'pending' && form.hostGroupId) {
+												form = { ...form, hostGroupId: '' };
 											}
 										}}
 										onGroupClaimed={handleGroupClaimed}

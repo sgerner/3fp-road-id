@@ -117,15 +117,15 @@
 			: 'No organizations available'
 	);
 
-	const selectedGroup = $derived(attachedGroup || pendingClaimGroup || stagedSponsorshipGroup);
+	const selectedGroup = $derived(pendingClaimGroup || stagedSponsorshipGroup || attachedGroup);
 
 	const activeStatus = $derived(
-		attachedGroup
-			? HOST_GROUP_STATUS.MANAGED
-			: pendingClaimGroup
-				? HOST_GROUP_STATUS.UNCLAIMED
-				: stagedSponsorshipGroup || activeSponsorshipRequest?.status === 'pending'
-					? HOST_GROUP_STATUS.EXTERNAL
+		pendingClaimGroup
+			? HOST_GROUP_STATUS.UNCLAIMED
+			: stagedSponsorshipGroup || activeSponsorshipRequest?.status === 'pending'
+				? HOST_GROUP_STATUS.EXTERNAL
+				: attachedGroup
+					? HOST_GROUP_STATUS.MANAGED
 					: ''
 	);
 
@@ -242,21 +242,27 @@
 			if (sponsorshipGroupId) {
 				onSponsorshipChange({ groupId: '', message: '' });
 			}
-			if (hostGroupId) {
-				onHostGroupChange('');
-			}
 			return;
 		}
 
 		// External claimed organization -> personal hosting + sponsorship request
 		pendingClaimGroupId = '';
-		if (hostGroupId) {
-			onHostGroupChange('');
-		}
 		onSponsorshipChange({
 			groupId: String(group.id),
 			message: sponsorshipMessage
 		});
+	}
+
+	function cancelStaging() {
+		pendingClaimGroupId = '';
+		searchQuery = '';
+		claimError = '';
+		claimSuccessMessage = '';
+		sponsorshipActionError = '';
+		sponsorshipActionSuccess = '';
+		if (sponsorshipGroupId || sponsorshipMessage) {
+			onSponsorshipChange({ groupId: '', message: '' });
+		}
 	}
 
 	function choosePersonalHosting() {
@@ -357,6 +363,9 @@
 
 			onActiveSponsorshipRequestChange(result.data ?? null);
 			onSponsorshipChange({ groupId: '', message: '' });
+			if (hostGroupId) {
+				onHostGroupChange('', { skipAutosave: true });
+			}
 			sponsorshipActionSuccess = `Sponsorship request sent to ${group.name}. This event stays under personal hosting until approved.`;
 		} catch (error) {
 			sponsorshipActionError =
@@ -490,10 +499,9 @@
 						{@const status = getHostGroupStatus(group)}
 						{@const badge = getHostGroupBadgeMeta(status)}
 						{@const location = formatHostGroupLocation(group)}
+						{@const activeSelectionId = pendingClaimGroupId || sponsorshipGroupId || hostGroupId}
 						{@const isSelected =
-							String(hostGroupId) === String(group.id) ||
-							String(pendingClaimGroupId) === String(group.id) ||
-							String(sponsorshipGroupId) === String(group.id)}
+							Boolean(activeSelectionId) && String(activeSelectionId) === String(group.id)}
 						<button
 							id="{inputId}-option-{group.id}"
 							type="button"
@@ -560,20 +568,22 @@
 	{/if}
 
 	{#if selectedGroup}
-		{@const markerClass = isPreservedCoHostAffiliation
-			? 'bg-primary-500'
-			: attachedGroup
-				? 'bg-success-500'
-				: pendingClaimGroup
-					? 'bg-warning-500'
-					: 'bg-secondary-500'}
-		{@const statusText = isPreservedCoHostAffiliation
-			? 'Affiliated'
-			: attachedGroup
-				? 'Managed'
-				: pendingClaimGroup
-					? 'Unclaimed'
-					: 'Requires approval'}
+		{@const isShowingAttached =
+			!pendingClaimGroup && !stagedSponsorshipGroup && Boolean(attachedGroup)}
+		{@const markerClass = isShowingAttached
+			? isPreservedCoHostAffiliation
+				? 'bg-primary-500'
+				: 'bg-success-500'
+			: pendingClaimGroup
+				? 'bg-warning-500'
+				: 'bg-secondary-500'}
+		{@const statusText = isShowingAttached
+			? isPreservedCoHostAffiliation
+				? 'Affiliated'
+				: 'Managed'
+			: pendingClaimGroup
+				? 'Unclaimed'
+				: 'Requires approval'}
 		<div class="border-surface-800 space-y-3 border-t-2 pt-3">
 			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<div class="min-w-0 space-y-1">
@@ -589,15 +599,7 @@
 							>
 						{/if}
 					</div>
-					{#if attachedGroup}
-						<p class="text-surface-300 m-0 text-xs">
-							{#if isPreservedCoHostAffiliation}
-								Approved host organization. Saving your edits preserves this club affiliation.
-							{:else}
-								This event will publish directly under {attachedGroup.name}.
-							{/if}
-						</p>
-					{:else if pendingClaimGroup}
+					{#if pendingClaimGroup}
 						<p class="text-surface-200 m-0 text-xs leading-relaxed">
 							<strong>{pendingClaimGroup.name}</strong> has not been claimed yet. If you help run this
 							organization, claim it now to attach it immediately without losing your form progress —
@@ -609,16 +611,36 @@
 							sponsorship request to <strong>{stagedSponsorshipGroup.name}</strong>&apos;s managers.
 							Their organization stays hidden on public pages until a manager approves.
 						</p>
+					{:else if attachedGroup}
+						<p class="text-surface-300 m-0 text-xs">
+							{#if isPreservedCoHostAffiliation}
+								Approved host organization. Saving your edits preserves this club affiliation.
+							{:else}
+								This event will publish directly under {attachedGroup.name}.
+							{/if}
+						</p>
 					{/if}
 				</div>
-				<button
-					type="button"
-					class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center rounded-none border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
-					disabled={claimInFlight || sponsorshipSendInFlight}
-					onclick={choosePersonalHosting}
-				>
-					Host independently
-				</button>
+				<div class="flex shrink-0 flex-wrap items-center gap-2">
+					<button
+						type="button"
+						class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center rounded-none border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+						disabled={claimInFlight || sponsorshipSendInFlight}
+						onclick={choosePersonalHosting}
+					>
+						Host independently
+					</button>
+					{#if pendingClaimGroup || stagedSponsorshipGroup}
+						<button
+							type="button"
+							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							disabled={claimInFlight || sponsorshipSendInFlight}
+							onclick={cancelStaging}
+						>
+							Cancel
+						</button>
+					{/if}
+				</div>
 			</div>
 
 			{#if pendingClaimGroup}
