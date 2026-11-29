@@ -47,6 +47,8 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 The GitHub Actions CI workflow runs on pull requests and pushes to `main`, and `deploy-farin` deploys only pushes to `refs/heads/main` (passing `github.sha` directly) after `verify`, `build`, and `tests` pass. Publishing a GitHub Release or tag does not trigger CI or deploy to Farin. Farin accepts a dedicated SSH key restricted to the root-owned `/usr/local/sbin/deploy-3fp-release` script (`ops/farin/deploy-release.sh`); the script accepts only `refs/heads/main` (rejecting `refs/tags/*` and any other ref with exit code `2`), fetches `refs/heads/main` without tags (`--no-tags`), verifies `FETCH_HEAD^{commit}` matches the commit SHA that passed CI, enforces fast-forward ancestry from `/var/lib/3fp-farin-release-deploy/last-successful-commit`, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
 
+Before each build, `ops/farin/deploy-release.sh` tags the running image as `3fp-road-id:rollback` so Farin retains only the active `3fp-road-id:farin` image and one `3fp-road-id:rollback` image. After health checks pass and `last-successful-commit` is updated, the script removes any retired rollback image, prunes dangling images carrying `org.3fp.service=web` (`docker image prune --force --filter label=org.3fp.service=web`), and caps BuildKit cache at `4gb` (`docker buildx prune --force --max-used-space=4gb`, falling back to `docker builder prune --force --keep-storage=4gb`) without affecting `/root/wazi2` Caddy, `supabase_default`, or other unlabeled host images. On a failed deploy, `rollback()` restores `3fp-road-id:farin` and any prior `3fp-road-id:rollback` tag, removes the failed build image, and runs the same non-fatal cleanup before exiting.
+
 To roll back a bad production change, open a revert pull request against `main` and squash-merge it after CI passes so the rollback deploys as a fast-forward commit on `main`.
 
 `/usr/local/sbin/deploy-3fp-release` is installed outside `/opt/3fp-farin-release` and is not updated automatically by normal app deploys. After changing `ops/farin/deploy-release.sh`, refresh the root-owned host copy on Farin via `ops/farin/install-deployer.sh` (or `install` when the SSH key and sudoers rule are unchanged):
@@ -61,6 +63,7 @@ Verify workflow and deployment script changes locally with:
 
 ```sh
 bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh
-node --test src/lib/server/farinDeploy.test.js
+npm run check:farin
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRetention.test.js
 npm test
 ```
