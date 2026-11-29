@@ -473,10 +473,10 @@ test('volunteer event signup page enforces pre-flight validation, shift removal 
 	const notifyIdx = bulkBody.indexOf('notifyVolunteerHosts({');
 	assert.ok(notifyIdx > networkLoopIdx);
 
-	// 5. Unauthenticated #ready-volunteer-heading prompt is gated on !eventFinished
+	// 5. Unauthenticated #ready-volunteer-heading prompt is gated on !eventFinished && !isSponsorshipPreview
 	assert.match(
 		volunteerPageSource,
-		/<!-- Instruction banner -->\s*\{#if !eventFinished\}[\s\S]*?href="#ready-volunteer-heading"/
+		/<!-- Instruction banner -->\s*\{#if !eventFinished && !isSponsorshipPreview\}[\s\S]*?href="#ready-volunteer-heading"/
 	);
 
 	// 6. Imports shared plainTextFromHtml with HTML entity decoding
