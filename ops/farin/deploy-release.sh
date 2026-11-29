@@ -43,6 +43,8 @@ fi
 
 previous_commit=''
 previous_image=''
+had_previous_state_file=false
+state_tmp=''
 checkout_modified=false
 rollback_tag_pinned=false
 cutover_started=false
@@ -83,6 +85,66 @@ restore_previous_checkout() {
 		printf 'Failed to clean deployment checkout at %s.\n' "$previous_commit" >&2
 		return 1
 	fi
+	return 0
+}
+
+restore_previous_state() {
+	if [[ -n "$state_tmp" ]]; then
+		rm -f "$state_tmp" >/dev/null 2>&1 || true
+		state_tmp=''
+	fi
+	if [[ "$had_previous_state_file" == 'true' ]]; then
+		local current_state=''
+		if [[ -f "$state_file" && ! -L "$state_file" ]]; then
+			current_state="$(cat "$state_file" 2>/dev/null || true)"
+		fi
+		if [[ "$current_state" == "$previous_commit" ]]; then
+			return 0
+		fi
+		if [[ "$EUID" -eq 0 ]]; then
+			install -d -o root -g root -m 0755 "$state_directory" || {
+				printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+				return 1
+			}
+		else
+			install -d -m 0755 "$state_directory" || {
+				printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+				return 1
+			}
+		fi
+		local rollback_state_tmp="$state_file.rollback.$$"
+		if printf '%s\n' "$previous_commit" > "$rollback_state_tmp" &&
+			chmod 0644 "$rollback_state_tmp" &&
+			mv -f "$rollback_state_tmp" "$state_file"; then
+			printf 'Restored deployment state file to %s.\n' "$previous_commit" >&2
+			return 0
+		fi
+		rm -f "$rollback_state_tmp" >/dev/null 2>&1 || true
+		printf 'Failed to restore deployment state file to %s.\n' "$previous_commit" >&2
+		return 1
+	fi
+	if [[ -e "$state_file" || -L "$state_file" ]]; then
+		if ! rm -f "$state_file" >/dev/null 2>&1; then
+			printf 'Failed to remove uncommitted deployment state file.\n' >&2
+			return 1
+		fi
+		printf 'Removed uncommitted deployment state file.\n' >&2
+	fi
+	return 0
+}
+
+commit_deployment_state() {
+	if [[ "$EUID" -eq 0 ]]; then
+		install -d -o root -g root -m 0755 "$state_directory" || return 1
+	else
+		install -d -m 0755 "$state_directory" || return 1
+	fi
+	state_tmp="$state_file.$$"
+	printf '%s\n' "$target_commit" > "$state_tmp" || return 1
+	chmod 0644 "$state_tmp" || return 1
+	mv -f "$state_tmp" "$state_file" || return 1
+	state_tmp=''
+	deploy_succeeded=true
 	return 0
 }
 
@@ -139,6 +201,11 @@ rollback() {
 		exec >/dev/null
 	fi
 
+	local state_restored=true
+	if ! restore_previous_state; then
+		state_restored=false
+	fi
+
 	local checkout_restored=true
 	if [[ -n "$previous_commit" ]]; then
 		if restore_previous_checkout; then
@@ -173,10 +240,14 @@ rollback() {
 	cleanup_rollback_tag
 
 	if verify_health; then
-		if [[ "$checkout_restored" == 'true' ]]; then
+		if [[ "$checkout_restored" == 'true' && "$state_restored" == 'true' ]]; then
 			printf 'Rollback succeeded; restored container passed health verification.\n' >&2
-		else
+		elif [[ "$checkout_restored" != 'true' && "$state_restored" != 'true' ]]; then
+			printf 'Restored container passed health verification, but checkout and state restore failed.\n' >&2
+		elif [[ "$checkout_restored" != 'true' ]]; then
 			printf 'Restored container passed health verification, but checkout restore failed.\n' >&2
+		else
+			printf 'Restored container passed health verification, but state restore failed.\n' >&2
 		fi
 	else
 		printf 'Rollback health verification failed; manual intervention is required.\n' >&2
@@ -286,6 +357,7 @@ if [[ -f "$state_file" ]]; then
 		printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
 		exit 1
 	fi
+	had_previous_state_file=true
 	if [[ "$previous_commit" != "$target_commit" ]] &&
 		! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$target_commit"; then
 		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
@@ -325,15 +397,11 @@ if ! verify_health; then
 	rollback 'Deployment health check failed' 1
 fi
 
-if [[ "$EUID" -eq 0 ]]; then
-	install -d -o root -g root -m 0755 "$state_directory"
-else
-	install -d -m 0755 "$state_directory"
+trap '' PIPE HUP INT TERM
+if ! commit_deployment_state; then
+	rollback 'Failed to record deployed commit state' 1
 fi
-state_tmp="$state_file.$$"
-printf '%s\n' "$target_commit" > "$state_tmp"
-chmod 0644 "$state_tmp"
-mv -f "$state_tmp" "$state_file"
-deploy_succeeded=true
 cleanup_rollback_tag
-printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
+if (exec 3>&1; printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit" >&3) 2>/dev/null; then
+	:
+fi

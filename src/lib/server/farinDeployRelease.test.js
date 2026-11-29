@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'ops/farin/deploy-release.sh');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
+const REAL_MV = execFileSync('which', ['mv'], { encoding: 'utf8' }).trim();
 
 /**
  * @param {string} cwd
@@ -38,6 +39,7 @@ function git(cwd, args) {
  *   recordInitialStateFile?: boolean;
  *   dockerBehavior?: Record<string, unknown>;
  *   curlBehavior?: Record<string, unknown>;
+ *   mvBehavior?: Record<string, unknown>;
  * }} [options]
  */
 function createDeployHarness(options = {}) {
@@ -45,7 +47,8 @@ function createDeployHarness(options = {}) {
 		initialDeployed = true,
 		recordInitialStateFile = true,
 		dockerBehavior = {},
-		curlBehavior = {}
+		curlBehavior = {},
+		mvBehavior = {}
 	} = options;
 
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
@@ -122,7 +125,15 @@ function createDeployHarness(options = {}) {
 		curlBehavior: {
 			failTargetCurl: false,
 			failRollbackCurl: false,
+			signalParentAfterTargetSuccess: '',
 			...curlBehavior
+		},
+		mvBehavior: {
+			failCommit: false,
+			writeDestAndFailCommit: false,
+			signalAfterCommitRename: '',
+			pauseAfterCommitRenameMs: 0,
+			...mvBehavior
 		}
 	};
 	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
@@ -309,13 +320,70 @@ if (shouldFail) {
 	fs.writeSync(2, 'curl: (22) The requested URL returned error: 503\\n');
 	process.exit(22);
 }
+if (!isRollbackContainer && state.curlBehavior?.signalParentAfterTargetSuccess) {
+	process.kill(process.ppid, state.curlBehavior.signalParentAfterTargetSuccess);
+}
 process.exit(0);
+`;
+
+	const fakeMvSource = `#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const realMv = ${JSON.stringify(REAL_MV)};
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const markerFile = process.env.FARIN_TEST_MARKER_FILE || '';
+const stateDir = process.env.FARIN_DEPLOY_STATE_DIR || '';
+const expectedStateFile = stateDir ? path.join(stateDir, 'last-successful-commit') : '';
+const args = process.argv.slice(2);
+const dest = args.at(-1) || '';
+const source = args.at(-2) || '';
+const isCommitStateRename =
+	Boolean(expectedStateFile) &&
+	dest === expectedStateFile &&
+	!source.includes('.rollback.');
+
+if (statePath && isCommitStateRename && fs.existsSync(statePath)) {
+	const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+	state.calls.push({ bin: 'mv', args });
+	const tmp = statePath + '.' + process.pid + '.tmp';
+	fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+	fs.renameSync(tmp, statePath);
+
+	if (state.mvBehavior?.writeDestAndFailCommit) {
+		const content = fs.readFileSync(source, 'utf8');
+		fs.writeFileSync(dest, content);
+		fs.writeSync(2, 'mv: simulated failure after partial state write\\n');
+		process.exit(1);
+	}
+	if (state.mvBehavior?.failCommit) {
+		fs.writeSync(2, 'mv: simulated rename failure\\n');
+		process.exit(1);
+	}
+
+	execFileSync(realMv, args, { stdio: 'inherit' });
+	if (markerFile) {
+		fs.appendFileSync(markerFile, 'commit-mv-renamed\\n');
+	}
+	if (state.mvBehavior?.pauseAfterCommitRenameMs > 0) {
+		await new Promise((resolve) => setTimeout(resolve, state.mvBehavior.pauseAfterCommitRenameMs));
+	}
+	if (state.mvBehavior?.signalAfterCommitRename) {
+		process.kill(process.ppid, state.mvBehavior.signalAfterCommitRename);
+	}
+	process.exit(0);
+}
+
+execFileSync(realMv, args, { stdio: 'inherit' });
 `;
 
 	const dockerBin = path.join(binDir, 'docker');
 	const curlBin = path.join(binDir, 'curl');
+	const mvBin = path.join(binDir, 'mv');
 	fs.writeFileSync(dockerBin, fakeDockerSource, { mode: 0o755 });
 	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
+	fs.writeFileSync(mvBin, fakeMvSource, { mode: 0o755 });
 
 	/**
 	 * Commits an update to origin and pushes it to the bare origin repository.
@@ -387,6 +455,15 @@ process.exit(0);
 		return JSON.parse(fs.readFileSync(mockStateFile, 'utf8'));
 	}
 
+	/**
+	 * @param {(state: Record<string, any>) => void} mutator
+	 */
+	function updateMockState(mutator) {
+		const state = readMockState();
+		mutator(state);
+		fs.writeFileSync(mockStateFile, JSON.stringify(state, null, 2));
+	}
+
 	function readCheckoutHead() {
 		return git(repoPath, ['rev-parse', 'HEAD']);
 	}
@@ -411,6 +488,7 @@ process.exit(0);
 		buildEnv,
 		runDeploy,
 		readMockState,
+		updateMockState,
 		readCheckoutHead,
 		readStoredCommit,
 		cleanup
@@ -742,6 +820,185 @@ test('pre-cutover SIGHUP during image build reverts only git checkout and remove
 		assert.equal(state.container.exists, true);
 		assert.equal(state.container.image, harness.initialImageId);
 		assert.equal('3fp-road-id:farin-rollback' in state.tags, false);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+for (const signalName of /** @type {const} */ (['SIGHUP', 'SIGTERM', 'SIGINT'])) {
+	test(`${signalName} arriving right after mv updates last-successful-commit does not trigger rollback or skew state`, async () => {
+		const harness = createDeployHarness({
+			mvBehavior: {
+				pauseAfterCommitRenameMs: 120,
+				signalAfterCommitRename: signalName
+			}
+		});
+		try {
+			const v2Commit = harness.pushOriginCommit({ version: `v2-commit-boundary-${signalName}` });
+			const markerFile = path.join(harness.rootDir, `commit-boundary-${signalName}.log`);
+			const child = spawn('bash', [DEPLOY_SCRIPT], {
+				cwd: harness.rootDir,
+				env: harness.buildEnv({
+					FARIN_TEST_MARKER_FILE: markerFile
+				}),
+				stdio: ['pipe', 'pipe', 'pipe']
+			});
+			child.stdin.end(`refs/heads/main\n${v2Commit}\n`);
+
+			await waitForMarker(markerFile, 'commit-mv-renamed');
+			// Simulate SSH pipe closure alongside HUP/TERM/INT right after mv advances last-successful-commit.
+			child.stdout.destroy();
+			child.stderr.destroy();
+			child.kill(signalName);
+
+			const exitResult = await new Promise((resolve, reject) => {
+				child.once('error', reject);
+				child.once('exit', (code, signal) => resolve({ code, signal }));
+			});
+
+			assert.equal(exitResult.signal, null);
+			assert.equal(exitResult.code, 0);
+			assert.equal(harness.readCheckoutHead(), v2Commit);
+			assert.equal(harness.readStoredCommit(), v2Commit);
+
+			const afterV2State = harness.readMockState();
+			assert.equal(afterV2State.upCount, 1);
+			assert.equal(afterV2State.container.exists, true);
+			assert.equal(afterV2State.container.image, harness.builtImageId);
+			assert.equal('3fp-road-id:farin-rollback' in afterV2State.tags, false);
+
+			// Verify a subsequent failed deploy rolls back to v2 (the committed healthy release).
+			const v3BrokenCommit = harness.pushOriginCommit({ version: `v3-broken-after-${signalName}` });
+			const v3ImageId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+			harness.updateMockState((state) => {
+				state.builtImageId = v3ImageId;
+				state.upCount = 0;
+				state.inspectHealthCount = 0;
+				state.execHealthCount = 0;
+				state.curlCount = 0;
+				state.mvBehavior = {
+					failCommit: false,
+					writeDestAndFailCommit: false,
+					signalAfterCommitRename: '',
+					pauseAfterCommitRenameMs: 0
+				};
+				state.curlBehavior.failTargetCurl = true;
+				state.curlBehavior.failRollbackCurl = false;
+			});
+
+			const v3Result = await harness.runDeploy({ sha: v3BrokenCommit });
+			assert.equal(v3Result.code, 1);
+			assert.equal(harness.readCheckoutHead(), v2Commit);
+			assert.equal(harness.readStoredCommit(), v2Commit);
+			assert.equal(harness.readMockState().container.image, harness.builtImageId);
+		} finally {
+			harness.cleanup();
+		}
+	});
+}
+
+test('SIGHUP arriving as verify_health finishes before state commit rolls back cleanly and preserves previous state for later deploys', async () => {
+	const harness = createDeployHarness({
+		curlBehavior: {
+			signalParentAfterTargetSuccess: 'SIGHUP'
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-interrupted-pre-commit' });
+		const v2Result = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(v2Result.code, 129);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+
+		// A later failed deploy must restore v1 (initialCommit), not the rolled-back v2 commit.
+		const v3BrokenCommit = harness.pushOriginCommit({ version: 'v3-broken-after-pre-commit-hup' });
+		harness.updateMockState((state) => {
+			state.builtImageId =
+				'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+			state.upCount = 0;
+			state.inspectHealthCount = 0;
+			state.execHealthCount = 0;
+			state.curlCount = 0;
+			state.curlBehavior.signalParentAfterTargetSuccess = '';
+			state.curlBehavior.failTargetCurl = true;
+			state.curlBehavior.failRollbackCurl = false;
+		});
+
+		const v3Result = await harness.runDeploy({ sha: v3BrokenCommit });
+		assert.equal(v3Result.code, 1);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('rollback restores previous last-successful-commit and cleans up temp state file if state commit fails', async () => {
+	const harness = createDeployHarness({
+		mvBehavior: {
+			writeDestAndFailCommit: true
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-state-commit-fail' });
+		const v2Result = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(v2Result.code, 1);
+		assert.match(
+			v2Result.stderr,
+			/Failed to record deployed commit state; restoring previous release\./
+		);
+		assert.match(
+			v2Result.stderr,
+			new RegExp(`Restored deployment state file to ${harness.initialCommit}\\.`)
+		);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.deepEqual(fs.readdirSync(harness.stateDir), ['last-successful-commit']);
+		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+
+		// A later failed deploy still restores initialCommit rather than v2Commit.
+		const v3BrokenCommit = harness.pushOriginCommit({ version: 'v3-broken-after-state-restore' });
+		harness.updateMockState((state) => {
+			state.builtImageId =
+				'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+			state.upCount = 0;
+			state.inspectHealthCount = 0;
+			state.execHealthCount = 0;
+			state.curlCount = 0;
+			state.mvBehavior.writeDestAndFailCommit = false;
+			state.curlBehavior.failTargetCurl = true;
+			state.curlBehavior.failRollbackCurl = false;
+		});
+
+		const v3Result = await harness.runDeploy({ sha: v3BrokenCommit });
+		assert.equal(v3Result.code, 1);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('rollback on initial deploy removes uncommitted last-successful-commit and temp state file if state commit fails', async () => {
+	const harness = createDeployHarness({
+		initialDeployed: false,
+		mvBehavior: {
+			writeDestAndFailCommit: true
+		}
+	});
+	try {
+		const result = await harness.runDeploy({ sha: harness.initialCommit });
+
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /Removed uncommitted deployment state file\./);
+		assert.equal(harness.readStoredCommit(), null);
+		assert.deepEqual(fs.readdirSync(harness.stateDir), []);
+		assert.equal(harness.readMockState().container.exists, false);
 	} finally {
 		harness.cleanup();
 	}
