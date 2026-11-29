@@ -42,6 +42,7 @@ test(
 
 		const userA = '00000000-0000-0000-0000-0000000000a1';
 		const userB = '00000000-0000-0000-0000-0000000000b2';
+		const userC = '00000000-0000-0000-0000-0000000000c3';
 
 		try {
 			runSync(
@@ -145,14 +146,16 @@ test(
 				revoke all on all sequences in schema public from anon, authenticated, public;
 				grant all on public.road_id_profiles, public.emergency_contacts, public.qr_codes, public.profiles to service_role;
 
-				insert into auth.users (id) values ('${userA}'), ('${userB}');
+				insert into auth.users (id) values ('${userA}'), ('${userB}'), ('${userC}');
 				insert into public.profiles (user_id, full_name, phone) values
 					('${userA}', 'Maya Chen', '+14805550101'),
-					('${userB}', 'Jordan Diaz', '+16025550102');
-				insert into public.qr_codes (code) values ('BAND0001'), ('RACECODE'), ('SPARE002');
+					('${userB}', 'Jordan Diaz', '+16025550102'),
+					('${userC}', 'Elena Vance', '+14805550177');
+				insert into public.qr_codes (code) values ('BAND0001'), ('RACECODE'), ('SPARE002'), ('BAND0003');
 
 				${fs.readFileSync('supabase/migrations/20261121200000_unify_road_id_profile_claims.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261124033000_grant_authenticated_road_id_writes.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261129120000_issue_digital_road_id_code.sql', 'utf8')}
 				`
 			);
 
@@ -349,6 +352,86 @@ test(
 				() => runSync(testDbUrl, `set role anon; select count(*) from public.qr_codes;`),
 				/permission denied/i
 			);
+
+			// 7. Transactional digital QR issuance RPC enforces 16-char base32 format,
+			//    initializes road_id_profiles, ignores physical wristbands for the 5-code cap,
+			//    serializes concurrent transactions, and restricts execution to service_role.
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`set role authenticated; select * from public.issue_digital_road_id_code('qr-23456789abcdefgh', '${userC}');`
+					),
+				/permission denied/i
+			);
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`set role anon; select * from public.issue_digital_road_id_code('qr-23456789abcdefgh', '${userC}');`
+					),
+				/permission denied/i
+			);
+
+			const invalidShortDigital = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.issue_digital_road_id_code('qr-23456789', '${userC}');`
+			);
+			assert.equal(invalidShortDigital, 'invalid');
+
+			// Physical wristband claimed by userC does not consume digital QR capacity
+			const userCBand = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.claim_road_id_code('BAND0003', '${userC}');`
+			);
+			assert.equal(userCBand, 'claimed');
+
+			// Issue 3 digital codes sequentially and verify duplicate candidate returns code_conflict
+			const initialDigitalCodes = [
+				'qr-23456789abcdefgh',
+				'qr-3456789abcdefghj',
+				'qr-456789abcdefghjk'
+			];
+			for (const digitalCode of initialDigitalCodes) {
+				const issued = runSync(
+					testDbUrl,
+					`set role service_role; select status || ':' || code from public.issue_digital_road_id_code('${digitalCode}', '${userC}');`
+				);
+				assert.equal(issued, `issued:${digitalCode}`);
+			}
+
+			const duplicateCandidate = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.issue_digital_road_id_code('qr-23456789abcdefgh', '${userC}');`
+			);
+			assert.equal(duplicateCandidate, 'code_conflict');
+
+			// Race 4 concurrent transactions when 2 digital slots remain (3 of 5 used)
+			const raceCandidates = [
+				'qr-56789abcdefghjkm',
+				'qr-6789abcdefghjkmn',
+				'qr-789abcdefghjkmnp',
+				'qr-89abcdefghjkmnpq'
+			];
+			const concurrentIssueOutputs = await Promise.all(
+				raceCandidates.map((candidate, idx) =>
+					runConcurrentSql(
+						idx < 2
+							? `begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userC}'); select pg_sleep(0.2); commit;`
+							: `select pg_sleep(0.04); begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userC}'); commit;`
+					)
+				)
+			);
+			const concurrentStatuses = concurrentIssueOutputs
+				.map((out) => out.split('\n').filter(Boolean)[0])
+				.sort();
+			assert.deepEqual(concurrentStatuses, ['issued', 'issued', 'limit_reached', 'limit_reached']);
+
+			const totalUserCDigital = runSync(
+				testDbUrl,
+				`select count(*) from public.qr_codes where profile_id = '${userC}' and lower(code) like 'qr-%';`
+			);
+			assert.equal(totalUserCDigital, '5');
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

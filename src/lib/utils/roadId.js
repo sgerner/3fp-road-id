@@ -2,6 +2,10 @@ import { isSafeInternalPath } from '#lib/security/navigation.js';
 
 export const ROAD_ID_CODE_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
 export const DIGITAL_ROAD_ID_PREFIX = 'qr-';
+export const DIGITAL_ROAD_ID_ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
+export const DIGITAL_ROAD_ID_RANDOM_LENGTH = 16;
+export const DIGITAL_ROAD_ID_CODE_PATTERN = /^qr-[23456789abcdefghijkmnpqrstuvwxyz]{16}$/;
+export const QR_V3_M_MAX_BYTES = 42;
 export const MAX_DIGITAL_ROAD_ID_CODES_PER_USER = 5;
 
 export const ALLERGY_OPTIONS = ['Latex', 'Penicillin', 'Sulfa', 'Iodine'];

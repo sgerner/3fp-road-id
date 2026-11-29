@@ -1,0 +1,87 @@
+-- Atomically issue a digital `qr-` Road ID code for an authenticated rider
+-- inside a serialized per-user transaction so concurrent requests cannot
+-- exceed max_digital_codes.
+
+create or replace function public.issue_digital_road_id_code(
+  target_code text,
+  owner_user_id uuid,
+  seed_full_name text default null,
+  seed_phone text default null,
+  max_digital_codes integer default 5
+)
+returns table(status text, code text, profile_id uuid)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_code text := lower(btrim(coalesce(target_code, '')));
+  v_cap integer := greatest(1, coalesce(max_digital_codes, 5));
+  v_active_digital_count integer;
+  v_profile_name text;
+  v_profile_phone text;
+begin
+  if owner_user_id is null
+     or v_code = ''
+     or v_code !~ '^qr-[23456789abcdefghijkmnpqrstuvwxyz]{16}$' then
+    return query select 'invalid'::text, v_code, null::uuid;
+    return;
+  end if;
+
+  -- Serialize concurrent digital QR issuance per rider for the duration of
+  -- the transaction, even before a public.road_id_profiles row exists.
+  perform pg_advisory_xact_lock(
+    hashtext('issue_digital_road_id_code'),
+    hashtext(owner_user_id::text)
+  );
+
+  perform 1
+  from public.road_id_profiles rp
+  where rp.user_id = owner_user_id
+  for update;
+
+  select count(*)::integer
+  into v_active_digital_count
+  from public.qr_codes q
+  where q.profile_id = owner_user_id
+    and lower(q.code) like 'qr-%';
+
+  if v_active_digital_count >= v_cap then
+    return query select 'limit_reached'::text, null::text, owner_user_id;
+    return;
+  end if;
+
+  select
+    nullif(btrim(p.full_name), ''),
+    nullif(btrim(p.phone), '')
+  into v_profile_name, v_profile_phone
+  from public.profiles p
+  where p.user_id = owner_user_id;
+
+  v_profile_name := coalesce(nullif(btrim(seed_full_name), ''), v_profile_name);
+  v_profile_phone := coalesce(nullif(btrim(seed_phone), ''), v_profile_phone);
+
+  insert into public.road_id_profiles (user_id, full_name, phone)
+  values (owner_user_id, v_profile_name, v_profile_phone)
+  on conflict (user_id) do update
+  set
+    full_name = coalesce(nullif(btrim(public.road_id_profiles.full_name), ''), excluded.full_name),
+    phone = coalesce(nullif(btrim(public.road_id_profiles.phone), ''), excluded.phone);
+
+  begin
+    insert into public.qr_codes (code, profile_id)
+    values (v_code, owner_user_id);
+  exception
+    when unique_violation then
+      return query select 'code_conflict'::text, v_code, null::uuid;
+      return;
+  end;
+
+  return query select 'issued'::text, v_code, owner_user_id;
+end;
+$function$;
+
+revoke all on function public.issue_digital_road_id_code(text, uuid, text, text, integer)
+  from public, anon, authenticated;
+grant execute on function public.issue_digital_road_id_code(text, uuid, text, text, integer)
+  to service_role;

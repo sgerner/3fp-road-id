@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import {
+	DIGITAL_ROAD_ID_ALPHABET,
+	DIGITAL_ROAD_ID_CODE_PATTERN,
 	DIGITAL_ROAD_ID_PREFIX,
+	DIGITAL_ROAD_ID_RANDOM_LENGTH,
 	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
+	QR_V3_M_MAX_BYTES,
 	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
 	formatPublicResponderProfile,
@@ -293,7 +297,9 @@ test('unlinkRoadIdCodeForUser unlinks owned codes and returns 404 for unowned co
  *   profiles?: Record<string, any>[],
  *   road_id_profiles?: Record<string, any>[],
  *   qr_codes?: Record<string, any>[],
- *   failNextInsertWithDuplicate?: boolean
+ *   failNextInsertWithDuplicate?: boolean,
+ *   missingIssueRpc?: boolean,
+ *   asyncDelayMs?: number
  * }} [initial]
  */
 function createStatefulRoadIdDb(initial = {}) {
@@ -307,7 +313,40 @@ function createStatefulRoadIdDb(initial = {}) {
 		qr_codes: structuredClone(initial.qr_codes ?? [])
 	};
 	let failNextDuplicate = Boolean(initial.failNextInsertWithDuplicate);
+	const missingIssueRpc = Boolean(initial.missingIssueRpc);
+	const asyncDelayMs = Math.max(0, Number(initial.asyncDelayMs) || 0);
 	let clock = 1;
+	/** @type {Map<string, Promise<void>>} */
+	const rpcUserLocks = new Map();
+
+	const maybeDelay = () =>
+		asyncDelayMs > 0
+			? new Promise((resolve) => setTimeout(resolve, asyncDelayMs))
+			: Promise.resolve();
+
+	/**
+	 * @template T
+	 * @param {string} key
+	 * @param {() => Promise<T>} fn
+	 * @returns {Promise<T>}
+	 */
+	const withRpcLock = async (key, fn) => {
+		const prev = rpcUserLocks.get(key) ?? Promise.resolve();
+		/** @type {() => void} */
+		let release = () => {};
+		const gate = new Promise((resolve) => {
+			release = /** @type {() => void} */ (resolve);
+		});
+		const next = prev.then(() => gate);
+		rpcUserLocks.set(key, next);
+		await prev;
+		try {
+			return await fn();
+		} finally {
+			release();
+			if (rpcUserLocks.get(key) === next) rpcUserLocks.delete(key);
+		}
+	};
 
 	/**
 	 * @param {Record<string, any>} row
@@ -320,6 +359,84 @@ function createStatefulRoadIdDb(initial = {}) {
 		events,
 		rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
 			events.push(`rpc:${fn}`);
+			if (fn === 'issue_digital_road_id_code') {
+				if (missingIssueRpc) {
+					return Promise.resolve({
+						data: null,
+						error: {
+							code: 'PGRST202',
+							message:
+								'Could not find the function public.issue_digital_road_id_code in the schema cache'
+						}
+					});
+				}
+				const ownerId = String(args.owner_user_id || '');
+				const candidate = String(args.target_code || '')
+					.trim()
+					.toLowerCase();
+				const cap = Math.max(1, Number(args.max_digital_codes) || 5);
+				if (!ownerId || !DIGITAL_ROAD_ID_CODE_PATTERN.test(candidate)) {
+					return Promise.resolve({
+						data: [{ status: 'invalid', code: candidate, profile_id: null }],
+						error: null
+					});
+				}
+				return withRpcLock(ownerId, async () => {
+					await maybeDelay();
+					const activeDigital = tables.qr_codes.filter(
+						(q) => q.profile_id === ownerId && isDigitalRoadIdCode(q.code)
+					).length;
+					if (activeDigital >= cap) {
+						return {
+							data: [{ status: 'limit_reached', code: null, profile_id: ownerId }],
+							error: null
+						};
+					}
+					if (failNextDuplicate) {
+						failNextDuplicate = false;
+						return {
+							data: [{ status: 'code_conflict', code: candidate, profile_id: null }],
+							error: null
+						};
+					}
+					if (tables.qr_codes.some((q) => q.code === candidate)) {
+						return {
+							data: [{ status: 'code_conflict', code: candidate, profile_id: null }],
+							error: null
+						};
+					}
+					const account = tables.profiles.find((p) => p.user_id === ownerId);
+					const seededName = String(args.seed_full_name || account?.full_name || '').trim() || null;
+					const seededPhone = String(args.seed_phone || account?.phone || '').trim() || null;
+					const existingIdx = tables.road_id_profiles.findIndex((rp) => rp.user_id === ownerId);
+					if (existingIdx >= 0) {
+						const cur = tables.road_id_profiles[existingIdx];
+						tables.road_id_profiles[existingIdx] = {
+							...cur,
+							full_name: String(cur.full_name || '').trim() ? cur.full_name : seededName,
+							phone: String(cur.phone || '').trim() ? cur.phone : seededPhone
+						};
+					} else {
+						tables.road_id_profiles.push({
+							user_id: ownerId,
+							full_name: seededName,
+							phone: seededPhone,
+							blood_type: '',
+							allergies: '',
+							medication: ''
+						});
+					}
+					tables.qr_codes.push({
+						code: candidate,
+						profile_id: ownerId,
+						created_at: `2026-11-28T00:00:${String(clock++).padStart(2, '0')}Z`
+					});
+					return {
+						data: [{ status: 'issued', code: candidate, profile_id: ownerId }],
+						error: null
+					};
+				});
+			}
 			if (fn === 'unlink_road_id_code') {
 				const row = tables.qr_codes.find(
 					(q) => q.code === args.target_code && q.profile_id === args.owner_user_id
@@ -341,6 +458,7 @@ function createStatefulRoadIdDb(initial = {}) {
 
 			const run = async () => {
 				events.push(`${table}:${ctx.action}`);
+				await maybeDelay();
 				const rows = tables[table];
 				if (!rows) return { data: null, error: { message: `Unknown table ${table}` } };
 
@@ -460,32 +578,55 @@ function createStatefulRoadIdDb(initial = {}) {
 	};
 }
 
-test('generateDigitalRoadIdCode creates compact qr- codes that encode as Version 3 QR symbols', () => {
-	for (let i = 0; i < 25; i += 1) {
+test('generateDigitalRoadIdCode creates 80-bit base32 qr- codes within the 42-byte Version 3 Level M QR budget', () => {
+	assert.equal(DIGITAL_ROAD_ID_ALPHABET.length, 32);
+	assert.equal(new Set(DIGITAL_ROAD_ID_ALPHABET).size, 32);
+	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH, 16);
+	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH * Math.log2(DIGITAL_ROAD_ID_ALPHABET.length), 80);
+	assert.equal(QR_V3_M_MAX_BYTES, 42);
+
+	const generated = new Set();
+	for (let i = 0; i < 100; i += 1) {
 		const code = generateDigitalRoadIdCode();
+		generated.add(code);
 		assert.ok(code.startsWith(DIGITAL_ROAD_ID_PREFIX));
-		assert.equal(code.length, 11);
+		assert.equal(code.length, DIGITAL_ROAD_ID_PREFIX.length + DIGITAL_ROAD_ID_RANDOM_LENGTH);
+		assert.equal(code.length, 19);
+		assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test(code), true);
 		assert.equal(ROAD_ID_CODE_PATTERN.test(code), true);
 		assert.equal(isDigitalRoadIdCode(code), true);
 		assert.equal(isDigitalRoadIdCode(`https://3fp.org/roadid/${code}`), true);
 
 		const targetUrl = `https://3fp.org/roadid/${encodeURIComponent(code)}`;
-		assert.ok(
-			Buffer.byteLength(targetUrl, 'utf8') <= 42,
-			`Expected ${targetUrl} to fit within 42-byte Version 3 Level M capacity`
+		assert.equal(targetUrl, `https://3fp.org/roadid/${code}`);
+		assert.equal(
+			Buffer.byteLength(targetUrl, 'utf8'),
+			QR_V3_M_MAX_BYTES,
+			`Expected ${targetUrl} to use the full 42-byte Version 3 Level M capacity`
 		);
 		const matrix = encodeQrMatrix(targetUrl);
 		// QR Version 3 has 17 + 4 * 3 = 29 modules per side
+		assert.equal(matrix.version, 3);
 		assert.equal(matrix.size, 29);
-	}
 
+		// Confirm 43 bytes steps up to Version 4 (33 modules), proving 16 suffix chars is tight
+		const overBudgetMatrix = encodeQrMatrix(`${targetUrl}a`);
+		assert.equal(overBudgetMatrix.version, 4);
+		assert.equal(overBudgetMatrix.size, 33);
+	}
+	assert.equal(generated.size, 100);
+
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-23456789'), false);
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-0123456789abcdef'), false);
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('QR-23456789abcdefgh'), false);
 	assert.equal(isDigitalRoadIdCode('3feetpls'), false);
 	assert.equal(isDigitalRoadIdCode('BAND0001'), false);
 	assert.equal(isDigitalRoadIdCode('qr-'), false);
 });
 
-test('issueDigitalRoadIdCodeForUser initializes road_id_profiles before qr_codes, retries collisions, and enforces 409 cap', async () => {
-	const db = createStatefulRoadIdDb({
+test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collisions, and enforces 409 cap via RPC and PGRST202 fallback', async () => {
+	// 1. Transactional RPC path
+	const rpcDb = createStatefulRoadIdDb({
 		profiles: [
 			{
 				user_id: 'rider-zero',
@@ -501,38 +642,174 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles before qr_codes
 	});
 
 	const first = await issueDigitalRoadIdCodeForUser({
-		serviceSupabase: db,
+		serviceSupabase: rpcDb,
 		userId: 'rider-zero'
 	});
 	assert.equal(first.ok, true);
 	assert.equal(first.status, 201);
-	assert.ok(first.code && isDigitalRoadIdCode(first.code));
+	assert.ok(first.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(first.code));
 	assert.equal(first.profile?.full_name, 'Elena Vance');
 	assert.equal(first.profile?.phone, '+14805550177');
 	assert.equal(first.codes?.length, 2);
-
-	// Verify FK order: road_id_profiles upsert happened before qr_codes insert
-	const upsertIdx = db.events.indexOf('road_id_profiles:upsert');
-	const insertIdx = db.events.indexOf('qr_codes:insert');
-	assert.ok(upsertIdx >= 0 && insertIdx > upsertIdx);
+	assert.equal(
+		rpcDb.events.filter((e) => e === 'rpc:issue_digital_road_id_code').length,
+		2,
+		'Expected retry after initial code_conflict'
+	);
 
 	// Mint remaining digital codes up to MAX_DIGITAL_ROAD_ID_CODES_PER_USER
 	for (let count = 2; count <= MAX_DIGITAL_ROAD_ID_CODES_PER_USER; count += 1) {
 		const next = await issueDigitalRoadIdCodeForUser({
-			serviceSupabase: db,
+			serviceSupabase: rpcDb,
 			userId: 'rider-zero'
 		});
 		assert.equal(next.ok, true);
 	}
 
-	// Next issuance exceeds the per-rider digital limit and returns HTTP 409
 	const overCap = await issueDigitalRoadIdCodeForUser({
-		serviceSupabase: db,
+		serviceSupabase: rpcDb,
 		userId: 'rider-zero'
 	});
 	assert.equal(overCap.ok, false);
 	assert.equal(overCap.status, 409);
 	assert.match(overCap.error || '', /active digital QR codes/i);
+
+	// 2. Pre-migration PGRST202 fallback path verifies FK upsert order before qr_codes insert
+	const fallbackDb = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-fallback',
+				full_name: 'Nadia Ortiz',
+				phone: '+16025550144'
+			}
+		],
+		failNextInsertWithDuplicate: true,
+		missingIssueRpc: true
+	});
+
+	const fallbackFirst = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: fallbackDb,
+		userId: 'rider-fallback'
+	});
+	assert.equal(fallbackFirst.ok, true);
+	assert.equal(fallbackFirst.status, 201);
+	assert.ok(fallbackFirst.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(fallbackFirst.code));
+	const upsertIdx = fallbackDb.events.indexOf('road_id_profiles:upsert');
+	const insertIdx = fallbackDb.events.indexOf('qr_codes:insert');
+	assert.ok(upsertIdx >= 0 && insertIdx > upsertIdx);
+});
+
+test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent requests without overflow', async () => {
+	// 1. Concurrent requests against transactional RPC (simulating parallel requests across workers)
+	const concurrentRpcDb = createStatefulRoadIdDb({
+		profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
+		road_id_profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
+		qr_codes: [
+			{ code: 'BAND0007', profile_id: 'rider-race-rpc', created_at: '2026-11-28T00:00:01Z' },
+			{
+				code: 'qr-23456789abcdefgh',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:02Z'
+			},
+			{
+				code: 'qr-3456789abcdefghj',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:03Z'
+			},
+			{
+				code: 'qr-456789abcdefghjk',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:04Z'
+			}
+		],
+		asyncDelayMs: 12
+	});
+
+	// Simulate 8 concurrent requests arriving simultaneously when 3 of 5 slots are already used
+	const rpcResults = await Promise.all(
+		Array.from({ length: 8 }, () =>
+			issueDigitalRoadIdCodeForUser({
+				serviceSupabase: {
+					rpc: (/** @type {string} */ fn, /** @type {Record<string, any>} */ args) =>
+						concurrentRpcDb.rpc(fn, args),
+					from: (/** @type {string} */ table) => concurrentRpcDb.from(table)
+				},
+				userId: 'rider-race-rpc'
+			})
+		)
+	);
+
+	const rpcIssued = rpcResults.filter((r) => r.ok);
+	const rpcRejected = rpcResults.filter((r) => !r.ok);
+	assert.equal(rpcIssued.length, 2);
+	assert.equal(rpcRejected.length, 6);
+	for (const rejected of rpcRejected) {
+		assert.equal(rejected.status, 409);
+	}
+	assert.equal(
+		concurrentRpcDb.tables.qr_codes.filter(
+			(row) => row.profile_id === 'rider-race-rpc' && isDigitalRoadIdCode(row.code)
+		).length,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER
+	);
+
+	// 2. Concurrent requests on pre-migration fallback path (missingIssueRpc: true) with async read/insert latency
+	const concurrentFallbackDb = createStatefulRoadIdDb({
+		profiles: [
+			{ user_id: 'rider-race-fallback', full_name: 'Devon Brooks', phone: '+14805550155' }
+		],
+		road_id_profiles: [
+			{ user_id: 'rider-race-fallback', full_name: 'Devon Brooks', phone: '+14805550155' }
+		],
+		qr_codes: [
+			{ code: 'BAND0008', profile_id: 'rider-race-fallback', created_at: '2026-11-28T00:00:01Z' },
+			{
+				code: 'qr-56789abcdefghjkm',
+				profile_id: 'rider-race-fallback',
+				created_at: '2026-11-28T00:00:02Z'
+			},
+			{
+				code: 'qr-6789abcdefghjkmn',
+				profile_id: 'rider-race-fallback',
+				created_at: '2026-11-28T00:00:03Z'
+			},
+			{
+				code: 'qr-789abcdefghjkmnp',
+				profile_id: 'rider-race-fallback',
+				created_at: '2026-11-28T00:00:04Z'
+			}
+		],
+		missingIssueRpc: true,
+		asyncDelayMs: 12
+	});
+
+	const fallbackResults = await Promise.all(
+		Array.from({ length: 8 }, () =>
+			issueDigitalRoadIdCodeForUser({
+				serviceSupabase: concurrentFallbackDb,
+				userId: 'rider-race-fallback'
+			})
+		)
+	);
+
+	const fallbackIssued = fallbackResults.filter((r) => r.ok);
+	const fallbackRejected = fallbackResults.filter((r) => !r.ok);
+	assert.equal(fallbackIssued.length, 2);
+	assert.equal(fallbackRejected.length, 6);
+	for (const rejected of fallbackRejected) {
+		assert.equal(rejected.status, 409);
+	}
+	assert.equal(
+		concurrentFallbackDb.tables.qr_codes.filter(
+			(row) => row.profile_id === 'rider-race-fallback' && isDigitalRoadIdCode(row.code)
+		).length,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER
+	);
+	assert.equal(
+		concurrentFallbackDb.events.includes('qr_codes:delete'),
+		false,
+		'Serialized per-user queue should prevent excess inserts before writing'
+	);
 });
 
 test('unlinkRoadIdCodeForUser permanently deletes qr- rows while resetting physical wristbands via RPC', async () => {
