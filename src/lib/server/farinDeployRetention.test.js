@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,7 @@ const readmePath = path.join(repoRoot, 'ops/farin/README.md');
  *   nextBuildDanglingId?: string;
  *   nextUpFails?: boolean;
  *   nextBuildFails?: boolean;
+ *   failAfterTagInBuild?: boolean;
  *   nextContainerHealth?: string;
  *   nextExecHealthy?: boolean;
  *   nextCurlHealthy?: boolean;
@@ -95,7 +96,7 @@ function createDeployHarness() {
 		['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
 		['/etc/3fp/build.env', path.join(etcDir, 'build.env')],
 		['/etc/3fp/production.env', path.join(etcDir, 'production.env')],
-		['sleep 2', 'sleep 0']
+		['sleep 2', 'sleep "${FARIN_MOCK_POLL_SLEEP:-0}"']
 	];
 	let rewrittenScript = originalScript;
 	for (const [target, replacement] of replacements) {
@@ -147,6 +148,13 @@ if (tool === 'install') {
 }
 
 if (tool === 'curl') {
+	const dumpIdx = args.indexOf('--dump-header');
+	if (dumpIdx >= 0 && args[dumpIdx + 1] && state.nextCurlHealthy !== false) {
+		fs.writeFileSync(
+			args[dumpIdx + 1],
+			'HTTP/2 200\\r\\npermissions-policy: camera=(), geolocation=(), microphone=()\\r\\n\\r\\n'
+		);
+	}
 	state.events.push('curl:' + args[args.length - 1]);
 	save();
 	process.exit(state.nextCurlHealthy === false ? 22 : 0);
@@ -171,6 +179,9 @@ if (args[0] === 'inspect') {
 	if (fmt.includes('{{.Image}}')) {
 		process.stdout.write(container.image + '\\n');
 	} else if (fmt.includes('.State.Health')) {
+		if (process.env.MOCK_HEALTH_POLL_MARKER) {
+			fs.writeFileSync(process.env.MOCK_HEALTH_POLL_MARKER, '1');
+		}
 		process.stdout.write(container.health + '\\n');
 	}
 	save();
@@ -279,6 +290,9 @@ if (args[0] === 'compose') {
 		};
 		state.tags['3fp-road-id:farin'] = state.nextBuildImageId;
 		save();
+		if (state.failAfterTagInBuild) {
+			process.exit(1);
+		}
 		process.exit(0);
 	}
 	if (args.includes('up') && args.includes('web')) {
@@ -360,6 +374,10 @@ process.exit(2);
 	};
 
 	return {
+		tempDir,
+		sandboxedScriptPath,
+		binDir,
+		mockStatePath,
 		addCommit,
 		writeState,
 		readState,
@@ -689,6 +707,122 @@ test('deploy-release.sh guards shared rollback/active image IDs and ignores non-
 			'Active image must not be deleted if failed_image equals previous_image'
 		);
 		assert.ok(stateAfterRollback.images[sharedImage]);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh interruption-safe post-checkout rollback restores farin and rollback tags, deletes unverified images, and prunes labeled artifacts', async () => {
+	const harness = createDeployHarness();
+	try {
+		const commit1 = harness.addCommit('commit 1');
+		const commit2 = harness.addCommit('commit 2');
+		const commit3Interrupted = harness.addCommit('commit 3 interrupted');
+
+		fs.mkdirSync(harness.stateDir, { recursive: true });
+		fs.writeFileSync(path.join(harness.stateDir, 'last-successful-commit'), `${commit2}\n`);
+
+		const rollbackImage = 'sha256:' + '6'.repeat(64);
+		const activeImage = 'sha256:' + '7'.repeat(64);
+		const interruptedBuildImage = 'sha256:' + '8'.repeat(64);
+		const interruptedDanglingStage = 'sha256:' + 'a'.repeat(64);
+
+		// 1. Pre-cutover failure after build tagged 3fp-road-id:farin restores both :farin and :rollback and deletes unverified image.
+		harness.writeState({
+			images: {
+				[rollbackImage]: { labels: { 'org.3fp.service': 'web' } },
+				[activeImage]: { labels: { 'org.3fp.service': 'web' } }
+			},
+			tags: {
+				'3fp-road-id:rollback': rollbackImage,
+				'3fp-road-id:farin': activeImage
+			},
+			containers: {
+				'3fp-web': { image: activeImage, health: 'healthy', execHealthy: true }
+			},
+			nextBuildImageId: interruptedBuildImage,
+			nextBuildDanglingId: interruptedDanglingStage,
+			failAfterTagInBuild: true,
+			commands: [],
+			events: []
+		});
+
+		const preCutoverAbort = harness.runDeploy('refs/heads/main', commit3Interrupted);
+		assert.equal(preCutoverAbort.status, 1);
+		assert.equal(harness.readLastSuccessfulCommit(), commit2);
+		const afterPreCutover = harness.readState();
+		assert.equal(afterPreCutover.containers['3fp-web'].image, activeImage);
+		assert.equal(afterPreCutover.tags['3fp-road-id:farin'], activeImage);
+		assert.equal(afterPreCutover.tags['3fp-road-id:rollback'], rollbackImage);
+		assert.equal(afterPreCutover.images[interruptedBuildImage], undefined);
+		assert.equal(afterPreCutover.images[interruptedDanglingStage], undefined);
+
+		// 2. SIGTERM during post-checkout container health polling restores 3fp-web, :farin, and :rollback, deletes interrupted image, and prunes artifacts.
+		const pollMarker = path.join(harness.tempDir, 'health-poll-seen');
+		harness.writeState({
+			images: {
+				[rollbackImage]: { labels: { 'org.3fp.service': 'web' } },
+				[activeImage]: { labels: { 'org.3fp.service': 'web' } }
+			},
+			tags: {
+				'3fp-road-id:rollback': rollbackImage,
+				'3fp-road-id:farin': activeImage
+			},
+			containers: {
+				'3fp-web': { image: activeImage, health: 'healthy', execHealthy: true }
+			},
+			nextBuildImageId: interruptedBuildImage,
+			nextBuildDanglingId: interruptedDanglingStage,
+			nextContainerHealth: 'starting',
+			commands: [],
+			events: []
+		});
+
+		const child = spawn('bash', [harness.sandboxedScriptPath], {
+			stdio: ['pipe', 'pipe', 'pipe'],
+			env: {
+				...process.env,
+				PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+				MOCK_DOCKER_STATE_FILE: harness.mockStatePath,
+				MOCK_STATE_DIR: harness.stateDir,
+				MOCK_HEALTH_POLL_MARKER: pollMarker,
+				FARIN_MOCK_POLL_SLEEP: '0.05'
+			}
+		});
+		let stderr = '';
+		child.stderr.setEncoding('utf8');
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk;
+		});
+		child.stdin.end(`refs/heads/main\n${commit3Interrupted}\n`);
+
+		const deadline = Date.now() + 5000;
+		while (!fs.existsSync(pollMarker)) {
+			if (Date.now() > deadline) {
+				child.kill('SIGKILL');
+				assert.fail('Timed out waiting for post-checkout health polling to begin');
+			}
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+
+		child.kill('SIGTERM');
+		const exitCode = await new Promise((resolve, reject) => {
+			child.on('error', reject);
+			child.on('close', (code) => resolve(code));
+		});
+
+		assert.equal(exitCode, 143, `Expected SIGTERM rollback exit 143, stderr: ${stderr}`);
+		assert.match(stderr, /Deployment interrupted \(TERM\); restoring the previous image\./);
+		assert.equal(harness.readLastSuccessfulCommit(), commit2);
+
+		const afterSigterm = harness.readState();
+		assert.equal(afterSigterm.containers['3fp-web'].image, activeImage);
+		assert.equal(afterSigterm.tags['3fp-road-id:farin'], activeImage);
+		assert.equal(afterSigterm.tags['3fp-road-id:rollback'], rollbackImage);
+		assert.equal(afterSigterm.images[interruptedBuildImage], undefined);
+		assert.equal(afterSigterm.images[interruptedDanglingStage], undefined);
+		assert.ok(afterSigterm.images[activeImage]);
+		assert.ok(afterSigterm.images[rollbackImage]);
 	} finally {
 		harness.cleanup();
 	}

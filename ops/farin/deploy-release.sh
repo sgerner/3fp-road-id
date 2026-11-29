@@ -148,8 +148,16 @@ cleanup_post_checkout() {
 		if [[ "$exit_status" -eq 0 ]]; then
 			exit_status=1
 		fi
+		local current_tagged_image
+		current_tagged_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+		if [[ -n "$post_checkout_previous_image" && "$current_tagged_image" != "$post_checkout_previous_image" ]]; then
+			docker image tag "$post_checkout_previous_image" "$image_name" || true
+		fi
 		if [[ -n "$post_checkout_prior_rollback_image" ]]; then
 			docker image tag "$post_checkout_prior_rollback_image" "$rollback_image_name" || true
+		fi
+		if [[ -n "$current_tagged_image" && "$current_tagged_image" != "$post_checkout_previous_image" && "$current_tagged_image" != "$post_checkout_prior_rollback_image" ]]; then
+			docker image rm "$current_tagged_image" || true
 		fi
 		prune_docker_artifacts
 	fi

@@ -459,14 +459,16 @@ PY
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'v3 last-successful-commit'
 
 	# 9. Genuine https://3fp.org/api/health failure still triggers image rollback.
-	local v3_image
+	local v3_image v3_prior_rollback
 	v3_image="$(cat "$scratch/state/current-image")"
+	v3_prior_rollback="$(cat "$scratch/state/rollback-pinned-image")"
 	printf '# v4\n' >> "$scratch/work/ops/farin/compose.yaml"
 	git -C "$scratch/work" commit --quiet -am 'v4 release'
 	local v4_sha
 	v4_sha="$(git -C "$scratch/work" rev-parse HEAD)"
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
+	: > "$scratch/state/docker.log"
 	printf 'http-500\n' > "$scratch/state/curl-mode"
 	local fail_rc=0 fail_err=''
 	fail_err="$(printf 'refs/heads/main\n%s\n' "$v4_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || fail_rc=$?
@@ -474,6 +476,10 @@ PY
 	assert_contains "$fail_err" 'Deployment health check failed; restoring the previous image.' 'HTTP 500 rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'rollback restored v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" '3fp-web running restored v3 image'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'HTTP 500 rollback restored prior 3fp-road-id:rollback tag'
+	assert_contains "$(cat "$scratch/state/docker.log")" "image rm sha256:image-$(cat "$scratch/state/build-count")" 'HTTP 500 rollback removed failed image'
+	assert_contains "$(cat "$scratch/state/docker.log")" 'image prune --force --filter label=org.3fp.service=web' 'HTTP 500 rollback pruned labeled dangling images'
+	assert_contains "$(cat "$scratch/state/docker.log")" 'buildx prune --force --max-used-space=4gb' 'HTTP 500 rollback pruned BuildKit cache'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 on HTTP 500'
 
 	# 10. SIGHUP during docker compose up -d cutover restores previous image and preserves last-successful-commit.
@@ -484,6 +490,7 @@ PY
 	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
 
 	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/cutover-in-progress" "$scratch/state/cutover-image"
+	: > "$scratch/state/docker.log"
 	printf 'single-header\n' > "$scratch/state/curl-mode"
 	printf 'block-for-signal\n' > "$scratch/state/up-mode"
 	printf 'refs/heads/main\n%s\n' "$v5_sha" > "$scratch/state/deploy-stdin"
@@ -504,12 +511,16 @@ PY
 	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (HUP); restoring the previous image.' 'SIGHUP rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGHUP rollback tagged v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGHUP rollback restored v3 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'SIGHUP rollback restored prior 3fp-road-id:rollback tag'
+	assert_contains "$(cat "$scratch/state/docker.log")" "image rm $(cat "$scratch/state/cutover-image")" 'SIGHUP rollback removed interrupted image'
+	assert_contains "$(cat "$scratch/state/docker.log")" 'image prune --force --filter label=org.3fp.service=web' 'SIGHUP rollback pruned labeled dangling images'
 	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'SIGHUP rollback ran under active flock'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGHUP'
 	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGHUP rollback'
 
 	# 11. SIGTERM during health polling restores previous image, preserves last-successful-commit, and allows clean retry.
 	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/health-poll-seen" "$scratch/state/cutover-image"
+	: > "$scratch/state/docker.log"
 	printf 'starting\n' > "$scratch/state/up-mode"
 	/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin" > "$scratch/state/deploy-stdout" 2> "$scratch/state/deploy-stderr" &
 	local poll_pid=$!
@@ -528,12 +539,16 @@ PY
 	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (TERM); restoring the previous image.' 'SIGTERM rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGTERM rollback tagged v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGTERM rollback restored v3 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'SIGTERM rollback restored prior 3fp-road-id:rollback tag'
+	assert_contains "$(cat "$scratch/state/docker.log")" "image rm $(cat "$scratch/state/cutover-image")" 'SIGTERM rollback removed interrupted image'
+	assert_contains "$(cat "$scratch/state/docker.log")" 'image prune --force --filter label=org.3fp.service=web' 'SIGTERM rollback pruned labeled dangling images'
 	assert_eq "$(cat "$scratch/state/lock-status")" 'locked' 'SIGTERM rollback ran under active flock'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGTERM'
 	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGTERM rollback'
 
 	# 12. SIGINT with closed stdout/stderr pipes (severed SSH stream) still completes rollback cleanly.
 	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/health-poll-seen" "$scratch/state/cutover-image"
+	: > "$scratch/state/docker.log"
 	printf 'starting\n' > "$scratch/state/up-mode"
 	local int_rc
 	int_rc="$(
@@ -567,6 +582,9 @@ PY
 	assert_eq "$int_rc" '130' 'SIGINT broken-pipe exit code'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGINT broken-pipe rollback tagged v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGINT broken-pipe rollback restored v3 image'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'SIGINT broken-pipe rollback restored prior 3fp-road-id:rollback tag'
+	assert_contains "$(cat "$scratch/state/docker.log")" "image rm $(cat "$scratch/state/cutover-image")" 'SIGINT broken-pipe rollback removed interrupted image'
+	assert_contains "$(cat "$scratch/state/docker.log")" 'image prune --force --filter label=org.3fp.service=web' 'SIGINT broken-pipe rollback pruned labeled dangling images'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v3_sha" 'last-successful-commit stayed at v3 after SIGINT'
 	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after SIGINT rollback'
 
