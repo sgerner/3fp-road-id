@@ -16,25 +16,32 @@
 	import IconZap from '@lucide/svelte/icons/zap';
 	import IconHeart from '@lucide/svelte/icons/heart';
 	import IconStar from '@lucide/svelte/icons/star';
-	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconInfo from '@lucide/svelte/icons/info';
 	import IconClock from '@lucide/svelte/icons/clock';
-	import IconTrendingDown from '@lucide/svelte/icons/trending-down';
-	import IconWallet from '@lucide/svelte/icons/wallet';
 	import IconUser from '@lucide/svelte/icons/user';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import IconFileText from '@lucide/svelte/icons/file-text';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import {
 		buildMembershipReturnPath,
+		canAutoJoinFreeMembershipTier,
+		clearMembershipAutoJoinHandoff,
+		consumeMembershipAutoJoinHandoff,
 		consumeMembershipContactHandoff,
+		hasMembershipAutoJoinParam,
+		isFreeOrOneTimeMembershipTier,
 		parseMembershipHandoffParams,
+		stashMembershipAutoJoinHandoff,
 		stashMembershipContactHandoff
 	} from '#lib/groups/membershipHandoff';
+	import { renderMarkdown } from '#lib/markdown';
 	import { isSafeInternalPath, registerLoginReturnPathBuilder } from '#lib/security/navigation';
 
+	/** @type {{ data: Record<string, any> }} */
 	let { data } = $props();
 	const initialData = (() => data)();
 	const initialProgram = initialData?.program_data?.program || null;
@@ -77,17 +84,30 @@
 	);
 	const currentUserProfile = $derived(data?.current_user_profile || null);
 	const currentUserId = $derived(data?.current_user_id || null);
+	const currentUserEmail = $derived(
+		String(data?.current_user_email || data?.current_user_profile?.email || '')
+			.trim()
+			.toLowerCase()
+	);
+	const policyHtml = $derived.by(() => {
+		const markdown = String(program?.policy_markdown || '').trim();
+		return markdown ? renderMarkdown(markdown) : '';
+	});
 
 	let selectedTierId = $state(
 		initialMatchedTier?.id || initialProgram?.default_tier_id || initialTiers?.[0]?.id || ''
 	);
 	let selectedBillingInterval = $state(initialBillingInterval);
+	/** @type {Record<string, any>} */
 	let answers = $state({});
 	let memberProfile = $state({
 		full_name: initialCurrentUserProfile?.full_name || '',
-		email: initialCurrentUserProfile?.email || '',
+		email: initialCurrentUserProfile?.email || initialData?.current_user_email || '',
 		phone: initialCurrentUserProfile?.phone || ''
 	});
+	/** @type {any} */
+	let autoActivatedMembership = $state(null);
+	let autoJoinAttempted = $state(false);
 	let busy = $state(false);
 	let guestMagicLinkBusy = $state(false);
 	let guestHoneypot = $state('');
@@ -124,23 +144,40 @@
 	const handoffPrefill = $derived.by(() => parseMembershipHandoffParams(page?.url?.searchParams));
 
 	const currentMembership = $derived(
-		myMemberships.find((entry) => ['active', 'past_due', 'paused'].includes(entry.status)) || null
+		autoActivatedMembership ||
+			myMemberships.find((/** @type {any} */ entry) =>
+				['active', 'past_due', 'paused'].includes(entry.status)
+			) ||
+			null
 	);
 	const currentMembershipTier = $derived(
-		currentMembership ? tiers.find((tier) => tier.id === currentMembership.tier_id) || null : null
+		currentMembership
+			? tiers.find((/** @type {any} */ tier) => tier.id === currentMembership.tier_id) || null
+			: null
 	);
 	const pendingTierChange = $derived(
 		currentMembership
-			? myTierChangeRequests.find((entry) => entry.membership_id === currentMembership.id) || null
+			? myTierChangeRequests.find(
+					(/** @type {any} */ entry) => entry.membership_id === currentMembership.id
+				) || null
 			: null
 	);
 	const pendingTierChangeTier = $derived(
 		pendingTierChange
-			? tiers.find((tier) => tier.id === pendingTierChange.requested_tier_id) || null
+			? tiers.find((/** @type {any} */ tier) => tier.id === pendingTierChange.requested_tier_id) ||
+					null
 			: null
 	);
-	const selectedTier = $derived(tiers.find((tier) => tier.id === selectedTierId) || null);
+	const selectedTier = $derived(
+		tiers.find((/** @type {any} */ tier) => tier.id === selectedTierId) || null
+	);
 	const selectedTierAllowsCustom = $derived(Boolean(selectedTier?.allow_custom_amount === true));
+	const selectedTierIsFreeOrOneTime = $derived(
+		Boolean(
+			selectedTier &&
+			(isFreeOrOneTimeMembershipTier(selectedTier) || selectedTier.billing_type === 'one_time')
+		)
+	);
 	const selectedTierMinAmountCents = $derived(Number(selectedTier?.min_amount_cents || 0));
 	const customAmountCents = $derived(
 		(() => {
@@ -224,10 +261,14 @@
 				: selectedTierMonthlyCents
 	);
 
+	/**
+	 * @param {Record<string, any>} prefill
+	 */
 	function applyHandoffState(prefill) {
 		if (!tiers.length) return;
-		const tierMatch = tiers.find((tier) => tier.id === prefill.tier) || null;
-		const activeTier = tierMatch || tiers.find((tier) => tier.id === selectedTierId) || tiers[0];
+		const tierMatch = tiers.find((/** @type {any} */ tier) => tier.id === prefill.tier) || null;
+		const activeTier =
+			tierMatch || tiers.find((/** @type {any} */ tier) => tier.id === selectedTierId) || tiers[0];
 		if (tierMatch) {
 			selectedTierId = tierMatch.id;
 		} else if (!selectedTierId && activeTier?.id) {
@@ -258,22 +299,80 @@
 		}
 	}
 
+	function stripAutoJoinQueryParam() {
+		if (typeof window === 'undefined') return;
+		const nextUrl = new URL(window.location.href);
+		if (!nextUrl.searchParams.has('auto_join')) return;
+		nextUrl.searchParams.delete('auto_join');
+		const cleaned = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+		try {
+			replaceState(cleaned, page.state);
+		} catch {
+			window.history.replaceState({}, '', cleaned);
+		}
+	}
+
 	$effect(() => {
 		const slug = group?.slug || '';
 		const authScope = currentUserId ? `auth:${currentUserId}` : 'guest';
 		const nextKey = slug ? `${slug}:${authScope}` : '';
-		if (!nextKey || restoredStashedContactKey === nextKey) return;
-		restoredStashedContactKey = nextKey;
+		if (!nextKey) return;
+
 		untrack(() => {
-			const stashed = consumeMembershipContactHandoff(slug, {
-				consume: Boolean(currentUserId)
+			let mergedProfile = { ...memberProfile };
+			if (restoredStashedContactKey !== nextKey) {
+				restoredStashedContactKey = nextKey;
+				const stashed = consumeMembershipContactHandoff(slug, {
+					consume: Boolean(currentUserId)
+				});
+				if (stashed) {
+					mergedProfile = {
+						full_name: stashed.full_name || mergedProfile.full_name,
+						email: stashed.email || mergedProfile.email,
+						phone: stashed.phone || mergedProfile.phone
+					};
+					memberProfile = mergedProfile;
+				}
+			}
+
+			if (
+				!currentUserId ||
+				currentMembership ||
+				autoJoinAttempted ||
+				!hasMembershipAutoJoinParam(page?.url?.searchParams)
+			) {
+				return;
+			}
+
+			autoJoinAttempted = true;
+			stripAutoJoinQueryParam();
+
+			const requestedTierId = handoffPrefill.tier || selectedTierId;
+			const targetTier =
+				tiers.find((/** @type {any} */ tier) => tier.id === requestedTierId) ||
+				selectedTier ||
+				tiers[0] ||
+				null;
+			const matchedAutoJoin = consumeMembershipAutoJoinHandoff(slug, {
+				expectedTierId: targetTier?.id || '',
+				expectedEmail: currentUserEmail
 			});
-			if (!stashed) return;
-			memberProfile = {
-				full_name: stashed.full_name || memberProfile.full_name,
-				email: stashed.email || memberProfile.email,
-				phone: stashed.phone || memberProfile.phone
+			if (!matchedAutoJoin || !targetTier || !canAutoJoinFreeMembershipTier(program, targetTier)) {
+				return;
+			}
+
+			const resolvedProfile = {
+				full_name: String(mergedProfile.full_name || currentUserProfile?.full_name || '').trim(),
+				email: String(
+					mergedProfile.email || currentUserProfile?.email || currentUserEmail || ''
+				).trim(),
+				phone: String(mergedProfile.phone || currentUserProfile?.phone || '').trim()
 			};
+			selectedTierId = targetTier.id;
+			memberProfile = resolvedProfile;
+			if (!validateProfilePayload(resolvedProfile)) {
+				void joinNow({ tierIdOverride: targetTier.id, profileOverride: resolvedProfile });
+			}
 		});
 	});
 
@@ -310,7 +409,7 @@
 		});
 	});
 
-	function buildCurrentHandoffReturnPath({ stashContact = false } = {}) {
+	function buildCurrentHandoffReturnPath({ stashContact = false, autoJoin = false } = {}) {
 		const slug = group?.slug || '';
 		if (stashContact && slug) {
 			stashMembershipContactHandoff(slug, {
@@ -318,6 +417,14 @@
 				email: memberProfile.email,
 				phone: memberProfile.phone
 			});
+			if (autoJoin) {
+				stashMembershipAutoJoinHandoff(slug, {
+					tierId: selectedTierId,
+					email: memberProfile.email
+				});
+			} else {
+				clearMembershipAutoJoinHandoff(slug);
+			}
 		}
 		const activeCustomAmount = selectedTierAllowsCustom
 			? String(selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput).trim()
@@ -325,8 +432,9 @@
 		return buildMembershipReturnPath({
 			slug,
 			tierId: selectedTierId,
-			billingInterval: selectedBillingInterval,
-			customAmount: activeCustomAmount
+			billingInterval: isFreeOrOneTimeMembershipTier(selectedTier) ? '' : selectedBillingInterval,
+			customAmount: activeCustomAmount,
+			autoJoin
 		});
 	}
 
@@ -343,6 +451,10 @@
 		statusError = error;
 	}
 
+	/**
+	 * @param {string} path
+	 * @param {Record<string, any>} [options]
+	 */
 	async function api(path, options = {}) {
 		const response = await fetch(path, {
 			headers: {
@@ -358,6 +470,10 @@
 		return payload?.data;
 	}
 
+	/**
+	 * @param {Record<string, any>} field
+	 * @param {any} value
+	 */
 	function normalizeAnswerValue(field, value) {
 		if (field.field_type === 'checkbox') return value === true;
 		if (field.field_type === 'number') {
@@ -372,32 +488,40 @@
 
 	function collectAnswersPayload() {
 		return formFields
-			.filter((field) => field.active !== false)
-			.map((field) => ({
+			.filter((/** @type {any} */ field) => field.active !== false)
+			.map((/** @type {any} */ field) => ({
 				field_id: field.id,
 				value_json: normalizeAnswerValue(field, answers[field.id])
 			}));
 	}
 
-	async function joinNow() {
-		if (!selectedTierId) {
+	/**
+	 * @param {{ tierIdOverride?: string; profileOverride?: { full_name: string; email: string; phone: string } | null }} [options]
+	 */
+	async function joinNow(options = {}) {
+		const effectiveTierId = options?.tierIdOverride || selectedTierId;
+		if (!effectiveTierId) {
 			setFeedback('', 'Select a membership tier first.');
 			return;
 		}
-		const profilePayload = buildProfilePayload();
+		const targetTier =
+			tiers.find((/** @type {any} */ tier) => tier.id === effectiveTierId) || selectedTier;
+		const targetAllowsCustom = Boolean(targetTier?.allow_custom_amount === true);
+		const targetMinCents = Number(targetTier?.min_amount_cents || 0);
+		const profilePayload = options?.profileOverride || buildProfilePayload();
 		const profileError = validateProfilePayload(profilePayload);
 		if (profileError) {
 			setFeedback('', profileError);
 			return;
 		}
 		if (
-			selectedTierAllowsCustom &&
+			targetAllowsCustom &&
 			contributionMode === 'paid' &&
-			Number(customAmountCents || 0) < Math.max(1, selectedTierMinAmountCents)
+			Number(customAmountCents || 0) < Math.max(1, targetMinCents)
 		) {
 			setFeedback(
 				'',
-				`Enter an amount of at least ${formatMembershipPrice(Math.max(1, selectedTierMinAmountCents))}.`
+				`Enter an amount of at least ${formatMembershipPrice(Math.max(1, targetMinCents))}.`
 			);
 			return;
 		}
@@ -412,9 +536,9 @@
 			const result = await api(`/api/groups/${group.slug}/membership/join`, {
 				method: 'POST',
 				body: JSON.stringify({
-					tier_id: selectedTierId,
+					tier_id: effectiveTierId,
 					billing_interval: selectedBillingInterval,
-					custom_amount_cents: selectedTierAllowsCustom ? customAmountCents : null,
+					custom_amount_cents: targetAllowsCustom ? customAmountCents : null,
 					profile: profilePayload
 				})
 			});
@@ -422,11 +546,16 @@
 				await submitInlinePayment();
 				return;
 			}
+			if (result?.membership) {
+				autoActivatedMembership = result.membership;
+			}
 			setFeedback('Membership activated.');
-			setTimeout(() => {
-				window.location.reload();
-			}, 600);
-		} catch (joinError) {
+			if (typeof window !== 'undefined') {
+				setTimeout(() => {
+					window.location.reload();
+				}, 600);
+			}
+		} catch (/** @type {any} */ joinError) {
 			setFeedback('', joinError?.message || 'Unable to join right now.');
 		} finally {
 			busy = false;
@@ -536,7 +665,7 @@
 					defaultCollapsed: false
 				}
 			});
-			paymentElement.on('change', (event) => {
+			paymentElement.on('change', (/** @type {any} */ event) => {
 				paymentFormComplete = Boolean(event?.complete);
 				if (event?.error?.message) {
 					setFeedback('', event.error.message);
@@ -548,7 +677,7 @@
 			paymentFormReady = true;
 			if (!quiet) setFeedback('Secure Stripe payment form is ready.');
 			return true;
-		} catch (paymentError) {
+		} catch (/** @type {any} */ paymentError) {
 			teardownPaymentElement();
 			if (!quiet) setFeedback('', paymentError?.message || 'Unable to prepare payment form.');
 			return false;
@@ -557,6 +686,9 @@
 		}
 	}
 
+	/**
+	 * @param {string | null} paymentIntentIdToFinalize
+	 */
 	async function finalizeInlinePayment(paymentIntentIdToFinalize) {
 		const result = await api(`/api/groups/${group.slug}/membership/finalize-payment-intent`, {
 			method: 'POST',
@@ -637,7 +769,7 @@
 			}
 
 			await finalizeInlinePayment(finalizedIntentId);
-		} catch (checkoutError) {
+		} catch (/** @type {any} */ checkoutError) {
 			setFeedback('', checkoutError?.message || 'Unable to complete payment.');
 		} finally {
 			busy = false;
@@ -672,13 +804,18 @@
 			setTimeout(() => {
 				window.location.reload();
 			}, 700);
-		} catch (applyError) {
+		} catch (/** @type {any} */ applyError) {
 			setFeedback('', applyError?.message || 'Unable to submit application.');
 		} finally {
 			busy = false;
 		}
 	}
 
+	/**
+	 * @param {string} fieldId
+	 * @param {string} optionValue
+	 * @param {boolean} checked
+	 */
 	function toggleMultiOption(fieldId, optionValue, checked) {
 		const current = Array.isArray(answers[fieldId]) ? answers[fieldId] : [];
 		if (checked) {
@@ -690,10 +827,13 @@
 		}
 		answers = {
 			...answers,
-			[fieldId]: current.filter((entry) => entry !== optionValue)
+			[fieldId]: current.filter((/** @type {any} */ entry) => entry !== optionValue)
 		};
 	}
 
+	/**
+	 * @param {any} field
+	 */
 	function readOptions(field) {
 		if (Array.isArray(field?.options_json)) return field.options_json;
 		return [];
@@ -707,6 +847,9 @@
 		};
 	}
 
+	/**
+	 * @param {{ full_name: string; email: string; phone?: string }} profilePayload
+	 */
 	function validateProfilePayload(profilePayload) {
 		if (!profilePayload.full_name) return 'Name is required.';
 		if (!profilePayload.email) return 'Email is required.';
@@ -714,12 +857,19 @@
 		return '';
 	}
 
+	/**
+	 * @param {any} cents
+	 */
 	function formatMembershipPrice(cents) {
 		const value = Number(cents ?? 0);
 		if (!Number.isFinite(value) || value <= 0) return 'Free';
 		return `$${(value / 100).toFixed(2)}`;
 	}
 
+	/**
+	 * @param {any} tier
+	 * @param {string} [interval]
+	 */
 	function getTierPrice(tier, interval = 'month') {
 		if (
 			interval === 'year' &&
@@ -737,6 +887,10 @@
 		return 'Free';
 	}
 
+	/**
+	 * @param {any} monthlyCents
+	 * @param {any} annualCents
+	 */
 	function calculateSavings(monthlyCents, annualCents) {
 		if (!monthlyCents || !annualCents || monthlyCents <= 0 || annualCents <= 0) return 0;
 		const monthlyTotal = monthlyCents * 12;
@@ -744,9 +898,13 @@
 		return savings > 0 ? savings : 0;
 	}
 
+	/**
+	 * @param {any} event
+	 */
 	async function submitGuestMagicLink(event) {
 		event?.preventDefault?.();
 		if (guestMagicLinkBusy || !guestTurnstile) return;
+		/** @type {{ full_name: string; email: string; phone: string } | null} */
 		let profilePayload = null;
 		let returnTo = '';
 		guestTurnstile.clearError();
@@ -778,7 +936,11 @@
 					return false;
 				}
 
-				returnTo = buildCurrentHandoffReturnPath({ stashContact: true });
+				const shouldAutoJoin = canAutoJoinFreeMembershipTier(program, selectedTier);
+				returnTo = buildCurrentHandoffReturnPath({
+					stashContact: true,
+					autoJoin: shouldAutoJoin
+				});
 				if (!isSafeInternalPath(returnTo)) {
 					setFeedback('', 'Unable to prepare return link. Please reload and try again.');
 					return false;
@@ -786,7 +948,8 @@
 				setFeedback();
 				return true;
 			},
-			onSubmit: async (turnstileToken) => {
+			onSubmit: async (/** @type {string} */ turnstileToken) => {
+				if (!profilePayload) return;
 				try {
 					const response = await fetch('/api/v1/auth/login', {
 						method: 'POST',
@@ -806,16 +969,17 @@
 
 					magicLinkSentEmail = profilePayload.email.toLowerCase();
 					guestHoneypot = '';
-					setFeedback(
-						`We sent a magic link to ${magicLinkSentEmail}. Open it to continue with your saved membership details.`
-					);
-				} catch (magicError) {
+					setFeedback();
+				} catch (/** @type {any} */ magicError) {
 					setFeedback('', magicError?.message || 'Unable to send magic link right now.');
 				}
 			}
 		});
 	}
 
+	/**
+	 * @param {string} nextInterval
+	 */
 	function switchBillingInterval(nextInterval) {
 		if (nextInterval === 'year') {
 			if (!customAnnualInput && customMonthlyInput) {
@@ -830,6 +994,9 @@
 		selectedBillingInterval = 'month';
 	}
 
+	/**
+	 * @param {any} tier
+	 */
 	function selectTier(tier) {
 		const isSameTier = selectedTierId === tier.id;
 		selectedTierId = tier.id;
@@ -854,6 +1021,10 @@
 		}
 	}
 
+	/**
+	 * @param {string} interval
+	 * @param {any} event
+	 */
 	function handleCustomAmountTyping(interval, event) {
 		const value = event?.currentTarget?.value ?? '';
 		if (interval === 'year') {
@@ -867,12 +1038,25 @@
 		selectedBillingInterval = 'month';
 	}
 
+	/**
+	 * @param {any} tier
+	 * @param {any} membership
+	 */
 	function getMembershipTierSummary(tier, membership) {
 		if (!tier) return 'Tier unavailable';
-		const interval = membership?.interval_unit || 'month';
+		const interval = membership?.interval_unit || tier?.interval_unit || '';
 		const persistedAmount = Number(membership?.contribution_amount_cents ?? NaN);
 		if (Number.isFinite(persistedAmount) && persistedAmount > 0) {
+			if (!interval || tier.billing_type === 'one_time') {
+				return formatMembershipPrice(persistedAmount);
+			}
 			return `${formatMembershipPrice(persistedAmount)}/${interval === 'year' ? 'year' : 'month'}`;
+		}
+		if (isFreeOrOneTimeMembershipTier(tier)) {
+			return 'Free';
+		}
+		if (tier.billing_type === 'one_time') {
+			return formatMembershipPrice(tier.amount_cents);
 		}
 		if (interval === 'year' && tier.annual_amount_cents) {
 			return `${formatMembershipPrice(tier.annual_amount_cents)}/year`;
@@ -908,7 +1092,7 @@
 			});
 			setFeedback('Tier change requested. It will apply at your next renewal.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (requestError) {
+		} catch (/** @type {any} */ requestError) {
 			setFeedback('', requestError?.message || 'Unable to request a tier change right now.');
 		} finally {
 			memberActionBusy = false;
@@ -932,7 +1116,7 @@
 			});
 			setFeedback('Your membership cancellation has been scheduled.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (cancelError) {
+		} catch (/** @type {any} */ cancelError) {
 			setFeedback('', cancelError?.message || 'Unable to cancel membership right now.');
 		} finally {
 			memberActionBusy = false;
@@ -953,7 +1137,7 @@
 			});
 			setFeedback('Your membership will continue after this billing period.');
 			setTimeout(() => window.location.reload(), 700);
-		} catch (renewError) {
+		} catch (/** @type {any} */ renewError) {
 			setFeedback('', renewError?.message || 'Unable to renew membership right now.');
 		} finally {
 			memberActionBusy = false;
@@ -989,6 +1173,9 @@
 		};
 	});
 
+	/**
+	 * @param {number} index
+	 */
 	function getTierIcon(index) {
 		const icons = [IconHeart, IconStar, IconCrown, IconShield, IconZap];
 		return icons[index % icons.length];
@@ -998,16 +1185,12 @@
 <div class="membership-page">
 	<!-- Hero -->
 	<section class="hero-section" in:fade={{ duration: 300 }}>
-		<div class="hero-orb hero-orb-1" aria-hidden="true"></div>
-		<div class="hero-orb hero-orb-2" aria-hidden="true"></div>
-		<div class="hero-orb hero-orb-3" aria-hidden="true"></div>
-
 		<div class="hero-content">
 			<div class="hero-left">
 				{#if group?.logo_url}
 					<img src={group.logo_url} alt="{group.name} logo" class="hero-logo" />
 				{:else}
-					<div class="hero-logo-placeholder">
+					<div class="hero-logo-placeholder" aria-hidden="true">
 						<IconUsers class="h-8 w-8 text-white/60" />
 					</div>
 				{/if}
@@ -1018,7 +1201,7 @@
 						>
 							Membership
 						</span>
-						<span class="text-surface-400 text-xs"
+						<span class="text-surface-300 text-xs"
 							>{tiers.length} tier{tiers.length === 1 ? '' : 's'}</span
 						>
 					</div>
@@ -1027,7 +1210,7 @@
 					</h1>
 				</div>
 			</div>
-			<a href="/groups/{group?.slug}" class="btn preset-tonal-surface hero-back">
+			<a href="/groups/{group?.slug}" class="btn preset-outlined-surface-500 hero-back">
 				<IconArrowLeft class="h-4 w-4" />
 				Back to group
 			</a>
@@ -1057,7 +1240,7 @@
 			</div>
 			<h2 class="empty-title">Membership Unavailable</h2>
 			<p class="empty-description">No membership program is currently available for this group.</p>
-			<a href="/groups/{group?.slug}" class="btn preset-tonal-surface">Return to Group</a>
+			<a href="/groups/{group?.slug}" class="btn preset-outlined-surface-500">Return to Group</a>
 		</section>
 	{:else if currentMembership}
 		<!-- Active Membership -->
@@ -1128,7 +1311,11 @@
 									<div class="tier-name">{tier.name}</div>
 								</div>
 								<div class="tier-price">
-									{#if tier.monthly_amount_cents}
+									{#if isFreeOrOneTimeMembershipTier(tier)}
+										Free
+									{:else if tier.billing_type === 'one_time'}
+										{formatMembershipPrice(tier.amount_cents)}
+									{:else if tier.monthly_amount_cents}
 										{formatMembershipPrice(tier.monthly_amount_cents)}/month
 									{:else if tier.amount_cents}
 										{formatMembershipPrice(tier.amount_cents)}/month
@@ -1138,7 +1325,7 @@
 										Free
 									{/if}
 								</div>
-								{#if tier.annual_amount_cents}
+								{#if tier.annual_amount_cents && tier.billing_type !== 'one_time'}
 									<div class="tier-annual">
 										{formatMembershipPrice(tier.annual_amount_cents)}/year
 									</div>
@@ -1161,7 +1348,7 @@
 						disabled={memberActionBusy}
 					>
 						{#if memberActionBusy}
-							<IconLoader class="h-5 w-5 animate-spin" />
+							<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 						{:else}
 							<IconRefreshCw class="h-5 w-5" />
 						{/if}
@@ -1178,7 +1365,7 @@
 					</button>
 				{:else}
 					<button
-						class="btn preset-tonal-warning"
+						class="btn preset-outlined-warning-500"
 						onclick={cancelCurrentMembership}
 						disabled={memberActionBusy}
 					>
@@ -1187,6 +1374,30 @@
 				{/if}
 			</div>
 		</section>
+
+		{#if policyHtml}
+			<section
+				class="policy-card"
+				data-testid="membership-policy-section"
+				aria-labelledby="membership-policy-heading"
+			>
+				<div class="card-accent-bar"></div>
+				<div class="section-header">
+					<div class="section-icon-ring small" aria-hidden="true">
+						<IconFileText class="text-surface-950 h-4 w-4" />
+					</div>
+					<div class="section-header-text">
+						<h2 class="section-title" id="membership-policy-heading">Membership Policy</h2>
+						{#if program?.policy_version}
+							<p class="section-subtitle">Version {program.policy_version}</p>
+						{/if}
+					</div>
+				</div>
+				<div class="policy-markdown-body">
+					{@html policyHtml}
+				</div>
+			</section>
+		{/if}
 
 		<!-- Membership History -->
 		{#if myMemberships.length > 0}
@@ -1253,7 +1464,7 @@
 						</div>
 					{:else}
 						<!-- Billing Toggle -->
-						{#if tiers.some((t) => Number(t.annual_amount_cents || 0) > 0 || t.allow_custom_amount === true)}
+						{#if tiers.some((/** @type {any} */ t) => !isFreeOrOneTimeMembershipTier(t) && (Number(t.annual_amount_cents || 0) > 0 || t.allow_custom_amount === true))}
 							<div class="billing-toggle">
 								<button
 									type="button"
@@ -1344,6 +1555,10 @@
 												<span class="tier-period"
 													>/{selectedBillingInterval === 'year' ? 'year' : 'month'}</span
 												>
+											{:else if isFreeOrOneTimeMembershipTier(tier)}
+												<span class="tier-price">Free</span>
+											{:else if tier.billing_type === 'one_time'}
+												<span class="tier-price">{formatMembershipPrice(tier.amount_cents)}</span>
 											{:else}
 												<span class="tier-price"
 													>{selectedBillingInterval === 'year' && annualPrice !== 'Free'
@@ -1351,19 +1566,18 @@
 														: monthlyPrice}</span
 												>
 												<span class="tier-period"
-													>/{selectedBillingInterval === 'year' &&
-													(annualPrice !== 'Free' || tier.allow_custom_amount === true)
+													>/{selectedBillingInterval === 'year' && annualPrice !== 'Free'
 														? 'year'
 														: 'month'}</span
 												>
 											{/if}
 										</div>
-										{#if selectedBillingInterval === 'month' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
+										{#if selectedBillingInterval === 'month' && tier.billing_type !== 'one_time' && annualPrice !== 'Free' && annualPrice !== monthlyPrice}
 											<div class="tier-annual-option">
 												or {annualPrice}/year
 												{#if savings > 0}
 													<span
-														class="chip preset-tonal-success border-success-500 border p-1 text-[0.65rem]"
+														class="border-success-500 bg-surface-950 text-success-300 border px-1.5 py-0.5 text-[0.65rem] font-bold uppercase"
 														>Save {savings}% annually</span
 													>
 												{/if}
@@ -1408,6 +1622,30 @@
 						</div>
 					{/if}
 				</section>
+
+				{#if policyHtml}
+					<section
+						class="policy-card"
+						data-testid="membership-policy-section"
+						aria-labelledby="membership-policy-heading"
+					>
+						<div class="card-accent-bar"></div>
+						<div class="section-header">
+							<div class="section-icon-ring small" aria-hidden="true">
+								<IconFileText class="text-surface-950 h-4 w-4" />
+							</div>
+							<div class="section-header-text">
+								<h2 class="section-title" id="membership-policy-heading">Membership Policy</h2>
+								{#if program?.policy_version}
+									<p class="section-subtitle">Version {program.policy_version}</p>
+								{/if}
+							</div>
+						</div>
+						<div class="policy-markdown-body">
+							{@html policyHtml}
+						</div>
+					</section>
+				{/if}
 			</div>
 
 			<!-- Right: Unified Checkout / Application / Guest Handoff Card -->
@@ -1420,33 +1658,33 @@
 					>
 						<div
 							class="card-accent-bar"
-							class:private={isPrivate && !canCompletePrivatePayment}
+							class:private={Boolean(currentUserId && isPrivate && !canCompletePrivatePayment)}
 						></div>
 
 						<div class="section-header">
 							<div
 								class="section-icon-ring"
-								class:private={isPrivate && !canCompletePrivatePayment}
+								class:private={Boolean(currentUserId && isPrivate && !canCompletePrivatePayment)}
 							>
-								{#if isPrivate && !canCompletePrivatePayment}
+								{#if currentUserId && isPrivate && !canCompletePrivatePayment}
 									<IconLock class="h-5 w-5 text-white" />
 								{:else if !currentUserId}
-									<IconMail class="h-5 w-5 text-white" />
+									<IconMail class="text-surface-950 h-5 w-5" />
 								{:else}
-									<IconUsers class="h-5 w-5 text-white" />
+									<IconUsers class="text-surface-950 h-5 w-5" />
 								{/if}
 							</div>
 							<div class="section-header-text">
 								<h2 class="section-title">
-									{#if isPrivate && !canCompletePrivatePayment}
-										{currentUserId ? 'Membership Application' : 'Apply for Membership'}
+									{#if currentUserId && isPrivate && !canCompletePrivatePayment}
+										Membership Application
 									{:else}
 										Complete Your Membership
 									{/if}
 								</h2>
 								<p class="section-subtitle">
 									{#if !currentUserId}
-										Enter your details and we will email a magic link to continue right here
+										Enter your contact details and we'll email a magic link to finish joining.
 									{:else if isPrivate && !canCompletePrivatePayment}
 										Review your details and submit your request to join this group
 									{:else if requiresPayment}
@@ -1465,21 +1703,27 @@
 									<span class="summary-label">Selected Tier</span>
 									<span class="summary-value">{selectedTier?.name || '—'}</span>
 								</div>
-								<div class="summary-row">
-									<span class="summary-label">Billing Interval</span>
-									<span class="summary-value">
-										{selectedBillingInterval === 'year' ? 'Annual' : 'Monthly'}
-									</span>
-								</div>
+								{#if !selectedTierIsFreeOrOneTime}
+									<div class="summary-row">
+										<span class="summary-label">Billing Interval</span>
+										<span class="summary-value">
+											{selectedBillingInterval === 'year' ? 'Annual' : 'Monthly'}
+										</span>
+									</div>
+								{/if}
 								<div class="summary-row">
 									<span class="summary-label">Amount</span>
-									<span class="summary-value price"
-										>{selectedTierAllowsCustom && currentPrice <= 0
-											? 'Choose amount'
-											: formatMembershipPrice(currentPrice)}/{selectedBillingInterval === 'year'
-											? 'year'
-											: 'month'}</span
-									>
+									<span class="summary-value price">
+										{#if selectedTierIsFreeOrOneTime}
+											{formatMembershipPrice(currentPrice)}
+										{:else if selectedTierAllowsCustom && currentPrice <= 0}
+											Choose amount
+										{:else}
+											{formatMembershipPrice(currentPrice)}/{selectedBillingInterval === 'year'
+												? 'year'
+												: 'month'}
+										{/if}
+									</span>
 								</div>
 							</div>
 
@@ -1517,13 +1761,8 @@
 									<h3>Your Contact Details</h3>
 								</div>
 								<p class="form-hint">
-									{#if currentUserId}
-										Saved for this group's membership only — using an alternate name or phone here
-										will not overwrite an existing global profile.
-									{:else}
-										We'll email a magic link to verify your address and restore your tier, interval,
-										amount, and contact details on this page.
-									{/if}
+									Saved for this group's membership only — using an alternate name or phone here
+									will not overwrite an existing global profile.
 								</p>
 
 								<div class="form-fields">
@@ -1592,9 +1831,10 @@
 											<div>
 												<p class="notice-title">Check your email to finish</p>
 												<p class="notice-text">
-													We sent a magic link to <strong>{magicLinkSentEmail}</strong>. Opening it
-													returns you straight to this checkout card with your selection and contact
-													details prefilled.
+													We sent a magic link to <strong>{magicLinkSentEmail}</strong>.
+													{canAutoJoinFreeMembershipTier(program, selectedTier)
+														? 'Open it in this browser to activate your membership automatically.'
+														: 'Open it in this browser to continue with your saved selection and contact details.'}
 												</p>
 											</div>
 										</div>
@@ -1603,18 +1843,16 @@
 									<button
 										type="submit"
 										data-testid="guest-magic-link-submit"
-										class="btn preset-filled-primary-500 w-full"
+										class="btn preset-filled-primary-500 w-full px-7 py-4"
 										disabled={guestMagicLinkBusy || !selectedTierId || customAmountInvalidForPaid}
 									>
 										{#if guestMagicLinkBusy}
-											<IconLoader class="h-5 w-5 animate-spin" />
+											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 										{:else}
 											<IconMail class="h-5 w-5" />
 										{/if}
 										{#if magicLinkSentEmail}
 											Resend Magic Link
-										{:else if isPrivate}
-											Email Magic Link to Apply
 										{:else if requiresPayment}
 											Email Magic Link to Continue to Checkout
 										{:else}
@@ -1768,12 +2006,12 @@
 
 								<button
 									type="button"
-									class="btn preset-filled-primary-500 w-full"
+									class="btn preset-filled-primary-500 w-full px-7 py-4"
 									onclick={submitApplication}
 									disabled={busy}
 								>
 									{#if busy}
-										<IconLoader class="h-5 w-5 animate-spin" />
+										<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 									{:else}
 										<IconSend class="h-5 w-5" />
 									{/if}
@@ -1808,7 +2046,7 @@
 								{#if canCompletePrivatePayment}
 									<button
 										type="button"
-										class="btn preset-filled-primary-500 w-full"
+										class="btn preset-filled-primary-500 w-full px-7 py-4"
 										onclick={submitInlinePayment}
 										disabled={busy ||
 											preparingPayment ||
@@ -1817,7 +2055,7 @@
 											!paymentFormComplete}
 									>
 										{#if busy}
-											<IconLoader class="h-5 w-5 animate-spin" />
+											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 										{:else}
 											<IconCreditCard class="h-5 w-5" />
 										{/if}
@@ -1826,7 +2064,7 @@
 								{:else if requiresPayment}
 									<button
 										type="button"
-										class="btn preset-filled-primary-500 w-full"
+										class="btn preset-filled-primary-500 w-full px-7 py-4"
 										onclick={submitInlinePayment}
 										disabled={busy ||
 											preparingPayment ||
@@ -1835,7 +2073,7 @@
 											!paymentFormComplete}
 									>
 										{#if busy}
-											<IconLoader class="h-5 w-5 animate-spin" />
+											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 										{:else}
 											<IconCreditCard class="h-5 w-5" />
 										{/if}
@@ -1844,12 +2082,12 @@
 								{:else}
 									<button
 										type="button"
-										class="btn preset-filled-primary-500 w-full"
-										onclick={joinNow}
+										class="btn preset-filled-primary-500 w-full px-7 py-4"
+										onclick={() => joinNow()}
 										disabled={busy}
 									>
 										{#if busy}
-											<IconLoader class="h-5 w-5 animate-spin" />
+											<IconLoader class="h-5 w-5 motion-safe:animate-spin" />
 										{:else}
 											<IconCheckCircle class="h-5 w-5" />
 										{/if}
@@ -1917,12 +2155,18 @@
 <style>
 	/* ── Base ── */
 	.membership-page {
+		--color-error-contrast-500: var(--color-surface-950);
 		max-width: 72rem;
 		margin: 0 auto;
 		padding: 1rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5rem;
+	}
+
+	.membership-page :global(.btn[class*='preset-outlined-']) {
+		border-width: 2px;
+		color: var(--color-surface-50);
 	}
 
 	@media (min-width: 768px) {
@@ -1936,10 +2180,10 @@
 	.hero-section {
 		position: relative;
 		overflow: hidden;
-		border-radius: 1.5rem;
-		background: color-mix(in oklab, var(--color-primary-500) 12%, var(--color-surface-950) 88%);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 20%, transparent);
-		animation: card-in 400ms ease both;
+		border-radius: 0;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-800);
+		border-left: 4px solid var(--color-primary-500);
 	}
 
 	.hero-orb {
@@ -2088,15 +2332,44 @@
 	/* ── Cards ── */
 	.active-membership-card,
 	.tier-selection-card,
+	.policy-card,
 	.join-card,
 	.history-section,
 	.empty-state {
 		position: relative;
 		overflow: hidden;
-
-		background: color-mix(in oklab, var(--color-surface-900) 97%, var(--color-primary-500) 3%);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 15%, transparent);
+		border-radius: 0;
+		background: var(--color-surface-900);
+		border: 1px solid var(--color-surface-800);
 		animation: card-in 400ms ease both;
+	}
+
+	.policy-markdown-body {
+		padding: 1.25rem;
+		font-size: 0.9375rem;
+		line-height: 1.65;
+		color: var(--color-surface-100);
+	}
+
+	.policy-markdown-body :global(p + p),
+	.policy-markdown-body :global(ul),
+	.policy-markdown-body :global(ol),
+	.policy-markdown-body :global(h1),
+	.policy-markdown-body :global(h2),
+	.policy-markdown-body :global(h3) {
+		margin-top: 0.75rem;
+	}
+
+	.policy-markdown-body :global(ul),
+	.policy-markdown-body :global(ol) {
+		padding-left: 1.25rem;
+	}
+
+	.policy-markdown-body :global(a) {
+		color: var(--color-primary-400);
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	.card-accent-bar {
@@ -2270,23 +2543,21 @@
 		flex-direction: column;
 		gap: 0.75rem;
 		padding: 1rem;
-		border-radius: 1rem;
-		border: 2px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		background: color-mix(in oklab, var(--color-surface-950) 70%, transparent);
+		border-radius: 0;
+		border: 2px solid var(--color-surface-800);
+		background: var(--color-surface-950);
 		text-align: left;
 		cursor: pointer;
 		transition: all 200ms ease;
 	}
 
 	.tier-card:hover {
-		border-color: color-mix(in oklab, var(--color-primary-500) 40%, transparent);
-		background: color-mix(in oklab, var(--color-surface-950) 85%, transparent);
+		border-color: var(--color-primary-500);
 	}
 
 	.tier-card.selected {
-		border-color: var(--color-primary-800);
-		background: color-mix(in oklab, var(--color-secondary-500) 8%, var(--color-surface-950));
-		box-shadow: 0 4px 20px -4px color-mix(in oklab, var(--color-secondary-500) 20%, transparent);
+		border-color: var(--color-primary-500);
+		background: var(--color-surface-900);
 	}
 
 	.tier-card.current {
@@ -2438,9 +2709,9 @@
 
 	.summary-box {
 		padding: 1rem;
-		background: color-mix(in oklab, var(--color-primary-500) 8%, var(--color-surface-950));
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 25%, transparent);
-		border-radius: 0.875rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-800);
+		border-radius: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;
@@ -2522,18 +2793,17 @@
 	.form-field input {
 		width: 100%;
 		padding: 0.75rem 1rem;
-		background: color-mix(in oklab, var(--color-surface-950) 80%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		border-radius: 0.75rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		border-radius: 0;
 		font-size: 0.9375rem;
 		color: white;
-		transition: all 200ms ease;
+		transition: border-color 160ms ease;
 	}
 
 	.form-field input:focus {
 		outline: none;
 		border-color: var(--color-primary-500);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary-500) 15%, transparent);
 	}
 
 	.form-field input::placeholder {
@@ -2618,8 +2888,8 @@
 	}
 
 	.checkbox-item input:checked + .checkbox-check {
-		background: var(--color-primary-500);
-		border-color: var(--color-primary-500);
+		background: var(--color-secondary-500);
+		border-color: var(--color-secondary-500);
 	}
 
 	.checkbox-item input:checked + .checkbox-check::after {
@@ -2637,15 +2907,15 @@
 		align-items: flex-start;
 		gap: 0.875rem;
 		padding: 1rem;
-		background: color-mix(in oklab, var(--color-success-500) 8%, var(--color-surface-950));
-		border: 1px solid color-mix(in oklab, var(--color-success-500) 25%, transparent);
-		border-radius: 0.875rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-success-500);
+		border-radius: 0;
 		color: var(--color-success-400);
 	}
 
 	.notice.warning {
-		background: color-mix(in oklab, var(--color-warning-500) 10%, var(--color-surface-950));
-		border-color: color-mix(in oklab, var(--color-warning-500) 35%, transparent);
+		background: var(--color-surface-950);
+		border-color: var(--color-warning-500);
 		color: var(--color-warning-400);
 	}
 
@@ -3006,16 +3276,13 @@
 		.hero-section,
 		.active-membership-card,
 		.tier-selection-card,
+		.policy-card,
 		.join-card,
 		.history-section,
 		.empty-state,
 		.status-banner {
 			animation: none;
 			transform: none;
-		}
-
-		.hero-orb {
-			animation: none;
 		}
 	}
 </style>

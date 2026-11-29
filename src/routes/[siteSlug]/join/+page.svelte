@@ -1,4 +1,5 @@
 <script>
+	import { untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconGlobe from '@lucide/svelte/icons/globe';
@@ -8,6 +9,7 @@
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { CONTACT_ICON_MAP } from '#lib/groups/contactLinks';
+	import { renderMarkdown } from '#lib/markdown';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
 
 	/** @type {Record<string, any>} */
@@ -19,8 +21,24 @@
 	const config = $derived(site.siteConfig);
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	const tiers = $derived(Array.isArray(site.membershipTiers) ? site.membershipTiers : []);
+	const policyHtml = $derived.by(() => {
+		const markdown = String(site?.membershipProgram?.policy_markdown || '').trim();
+		return markdown ? renderMarkdown(markdown) : '';
+	});
 
-	let selectedTierId = $state('');
+	let selectedTierId = $state(
+		untrack(() => {
+			const initialTiers = Array.isArray(data?.site?.membershipTiers)
+				? data.site.membershipTiers
+				: [];
+			if (!initialTiers.length) return '';
+			const defaultTierId = data?.site?.membershipProgram?.default_tier_id || '';
+			if (defaultTierId && initialTiers.some((tier) => tier?.id === defaultTierId)) {
+				return defaultTierId;
+			}
+			return initialTiers[0]?.id || '';
+		})
+	);
 	let selectedInterval = $state('month');
 	let donateAmount = $state(25);
 
@@ -32,10 +50,14 @@
 	let signupMessage = $state('');
 
 	$effect(() => {
-		if (selectedTierId) return;
-		if (!tiers.length) return;
-		const preferred = site?.membershipProgram?.default_tier_id || tiers?.[0]?.id || '';
-		selectedTierId = preferred;
+		if (!tiers.length) {
+			if (selectedTierId) selectedTierId = '';
+			return;
+		}
+		if (selectedTierId && tiers.some((tier) => tier?.id === selectedTierId)) return;
+		const preferred = site?.membershipProgram?.default_tier_id || '';
+		selectedTierId =
+			preferred && tiers.some((tier) => tier?.id === preferred) ? preferred : tiers[0]?.id || '';
 	});
 
 	const emailSignupBlock = $derived.by(() => {
@@ -76,7 +98,9 @@
 		if (capabilities.hasEmailFollow) {
 			return `Get ride notes, volunteer calls, and local updates from ${config?.site_title || group?.name}, or reach the organizers directly below.`;
 		}
-		return `Online membership and email updates aren't managed here yet. Reach ${config?.site_title || group?.name} directly through its verified channels or view its 3 Feet Please directory profile.`;
+		return capabilities.groupProfileHref
+			? `Online membership and email updates aren't managed here yet. Reach ${config?.site_title || group?.name} directly through its verified channels or view its 3 Feet Please directory profile.`
+			: `Online membership and email updates aren't managed here yet. Reach ${config?.site_title || group?.name} directly through its verified channels below.`;
 	});
 
 	const nonWebsiteContactLinks = $derived(
@@ -135,7 +159,11 @@
 	}
 
 	function getTierPrice(tier) {
-		if (tier.allow_custom_amount) return 'Custom';
+		if (tier?.allow_custom_amount) return 'Custom';
+		if (tier?.billing_type === 'one_time') {
+			const oneTimeAmount = Number(tier?.amount_cents ?? 0);
+			return oneTimeAmount > 0 ? formatAmount(oneTimeAmount) : 'Free';
+		}
 		const monthly = Number(tier?.monthly_amount_cents ?? tier?.amount_cents ?? 0);
 		const annual = Number(tier?.annual_amount_cents ?? 0);
 
@@ -326,7 +354,20 @@
 				</div>
 			</div>
 
-			{#if tiers.some((t) => (t.monthly_amount_cents > 0 || t.amount_cents > 0) && t.annual_amount_cents > 0)}
+			{#if policyHtml}
+				<div class="join-policy" data-testid="microsite-membership-policy">
+					<p class="join-policy-title">
+						Membership policy{#if site?.membershipProgram?.policy_version}
+							<span class="join-policy-version">v{site.membershipProgram.policy_version}</span>
+						{/if}
+					</p>
+					<div class="join-policy-body">
+						{@html policyHtml}
+					</div>
+				</div>
+			{/if}
+
+			{#if tiers.some((t) => t.billing_type !== 'one_time' && (t.monthly_amount_cents > 0 || t.amount_cents > 0) && t.annual_amount_cents > 0)}
 				<div class="join-billing-bar" role="group" aria-label="Billing interval">
 					<button
 						type="button"
@@ -472,11 +513,14 @@
 		</div>
 		<p class="join-copy">
 			{#if capabilities.hasFollowOptions}
-				Questions about rides, volunteering, or local partnerships? Reach the group directly or view
-				its full profile on 3 Feet Please.
-			{:else}
+				{capabilities.groupProfileHref
+					? 'Questions about rides, volunteering, or local partnerships? Reach the group directly or view its full profile on 3 Feet Please.'
+					: 'Questions about rides, volunteering, or local partnerships? Reach the organizers directly through the channels below.'}
+			{:else if capabilities.groupProfileHref}
 				This directory microsite hasn't enabled online signups yet. Use the verified links below to
 				connect with {group.name} or claim and manage this group on 3 Feet Please.
+			{:else}
+				Use the verified channels below to connect directly with {config.site_title || group.name}.
 			{/if}
 		</p>
 
@@ -524,20 +568,22 @@
 				</a>
 			{/each}
 
-			<a href={capabilities.groupProfileHref} class="join-link-row">
-				<span class="join-link-icon" aria-hidden="true">
-					<IconUsers class="h-4 w-4" />
-				</span>
-				<span class="join-link-body">
-					<span class="join-link-title">3 Feet Please group profile</span>
-					<span class="join-link-meta">
-						{capabilities.isClaimed
-							? `View ${group.name} rides, updates, and community details on 3fp.org`
-							: `View ${group.name} in the 3fp.org directory or claim this group`}
+			{#if capabilities.groupProfileHref}
+				<a href={capabilities.groupProfileHref} class="join-link-row">
+					<span class="join-link-icon" aria-hidden="true">
+						<IconUsers class="h-4 w-4" />
 					</span>
-				</span>
-				<IconArrowRight class="h-4 w-4 shrink-0" />
-			</a>
+					<span class="join-link-body">
+						<span class="join-link-title">3 Feet Please group profile</span>
+						<span class="join-link-meta">
+							{capabilities.isClaimed
+								? `View ${group.name} rides, updates, and community details on 3fp.org`
+								: `View ${group.name} in the 3fp.org directory or claim this group`}
+						</span>
+					</span>
+					<IconArrowRight class="h-4 w-4 shrink-0" />
+				</a>
+			{/if}
 		</div>
 	</section>
 </div>
@@ -872,6 +918,60 @@
 
 	:global([data-color-mode='dark']) .join-feedback-error {
 		border-left-color: #f87171;
+	}
+
+	.join-policy {
+		margin-top: 1.15rem;
+		padding: 1rem 1.15rem;
+		border: 1px solid var(--join-line-strong);
+		border-left: 4px solid var(--join-accent);
+		border-radius: 0;
+		background: var(--join-surface-alt);
+	}
+
+	.join-policy-title {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.75rem;
+		font-weight: 800;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+		color: var(--join-muted);
+	}
+
+	.join-policy-version {
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		text-transform: none;
+	}
+
+	.join-policy-body {
+		margin-top: 0.6rem;
+		font-size: 0.925rem;
+		line-height: 1.6;
+		color: var(--join-ink);
+	}
+
+	.join-policy-body :global(p + p),
+	.join-policy-body :global(ul),
+	.join-policy-body :global(ol),
+	.join-policy-body :global(h1),
+	.join-policy-body :global(h2),
+	.join-policy-body :global(h3) {
+		margin-top: 0.65rem;
+	}
+
+	.join-policy-body :global(ul),
+	.join-policy-body :global(ol) {
+		padding-left: 1.25rem;
+	}
+
+	.join-policy-body :global(a) {
+		color: var(--join-ink);
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	.join-billing-bar {

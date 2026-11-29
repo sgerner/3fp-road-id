@@ -16,6 +16,8 @@
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconPhone from '@lucide/svelte/icons/phone';
 	import IconFileText from '@lucide/svelte/icons/file-text';
+	import IconArrowUp from '@lucide/svelte/icons/arrow-up';
+	import IconArrowDown from '@lucide/svelte/icons/arrow-down';
 	import { slide } from 'svelte/transition';
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
@@ -24,6 +26,10 @@
 		normalizeMembershipManageViewParam,
 		resolveInitialMembershipManageView
 	} from '#lib/groups/membershipHandoff';
+	import {
+		DEFAULT_MEMBERSHIP_TIER_TEMPLATES,
+		buildMembershipTierTemplateKey
+	} from '#lib/groups/membershipTemplates';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -46,14 +52,75 @@
 	};
 
 	/**
+	 * @param {any} rawTier
+	 * @param {number} [index]
+	 */
+	function normalizeLocalTier(rawTier, index = 0) {
+		const cloned = $state.snapshot(rawTier || {});
+		const allowCustom = cloned.allow_custom_amount === true;
+		return {
+			...cloned,
+			id: cloned.id || `draft-tier-${index + 1}`,
+			name: cloned.name ?? '',
+			description: cloned.description ?? '',
+			monthly_amount_cents:
+				cloned.monthly_amount_cents === undefined ? null : cloned.monthly_amount_cents,
+			annual_amount_cents:
+				cloned.annual_amount_cents === undefined ? null : cloned.annual_amount_cents,
+			allow_custom_amount: allowCustom,
+			min_amount_cents:
+				cloned.min_amount_cents === undefined || cloned.min_amount_cents === null
+					? allowCustom
+						? 0
+						: null
+					: Number(cloned.min_amount_cents),
+			is_active: cloned.is_active !== false,
+			is_default: cloned.is_default === true,
+			sort_order: Number.isFinite(Number(cloned.sort_order)) ? Number(cloned.sort_order) : index
+		};
+	}
+
+	/**
+	 * @param {any} rawField
+	 * @param {number} [index]
+	 */
+	function normalizeLocalFormField(rawField, index = 0) {
+		const cloned = $state.snapshot(rawField || {});
+		const options = Array.isArray(cloned.options_json)
+			? cloned.options_json.map((/** @type {any} */ s) => String(s ?? '').trim()).filter(Boolean)
+			: typeof cloned.options_text === 'string'
+				? cloned.options_text
+						.split(/\r?\n/)
+						.map((/** @type {string} */ s) => s.trim())
+						.filter(Boolean)
+				: [];
+		return {
+			...cloned,
+			id: cloned.id || `draft-field-${index + 1}`,
+			field_type: cloned.field_type || 'text',
+			label: cloned.label ?? '',
+			help_text: cloned.help_text ?? '',
+			required: cloned.required === true,
+			active: cloned.active !== false,
+			sort_order: Number.isFinite(Number(cloned.sort_order))
+				? Number(cloned.sort_order)
+				: index * 10,
+			options_json: options,
+			options_text: options.join('\n')
+		};
+	}
+
+	/**
 	 * @param {any} rawProgram
 	 * @param {any} rawTiers
 	 */
 	function syncInitialProgramAndTiers(rawProgram, rawTiers) {
 		/** @type {any} */
-		const nextProgram = structuredClone(rawProgram || DEFAULT_PROGRAM);
+		const nextProgram = $state.snapshot(rawProgram || DEFAULT_PROGRAM);
 		/** @type {any[]} */
-		const nextTiers = Array.isArray(rawTiers) ? structuredClone(rawTiers) : [];
+		const nextTiers = Array.isArray(rawTiers)
+			? rawTiers.map((tier, idx) => normalizeLocalTier(tier, idx))
+			: [];
 		const activeDefaultId =
 			(nextProgram.default_tier_id &&
 				nextTiers.find((t) => t.id === nextProgram.default_tier_id && t.is_active !== false)?.id) ||
@@ -66,8 +133,119 @@
 		return { nextProgram, nextTiers };
 	}
 
+	/**
+	 * @param {any} value
+	 */
+	function dollarToCents(value) {
+		const raw = String(value ?? '').trim();
+		if (!raw) return null;
+		if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw)) return undefined;
+		const num = Number(raw);
+		const cents = Math.round(num * 100);
+		return Number.isSafeInteger(cents) && cents <= MAX_TIER_PRICE_CENTS ? cents : undefined;
+	}
+
+	/**
+	 * @param {{
+	 *   programState: any;
+	 *   tiersState: any[];
+	 *   deletedTiers: string[];
+	 *   fieldsState: any[];
+	 *   deletedFields: string[];
+	 *   priceDrafts?: Record<string, any>;
+	 * }} input
+	 */
+	function serializeProgramSetupSnapshot({
+		programState,
+		tiersState,
+		deletedTiers,
+		fieldsState,
+		deletedFields,
+		priceDrafts = {}
+	}) {
+		/**
+		 * @param {any} tierId
+		 * @param {string} field
+		 * @param {any} fallback
+		 */
+		const resolveDraftPrice = (tierId, field, fallback) => {
+			const key = `${tierId ?? 'new'}:${field}`;
+			if (!Object.hasOwn(priceDrafts, key)) return fallback ?? null;
+			const parsed = dollarToCents(priceDrafts[key]);
+			if (parsed === undefined) return `__invalid__:${priceDrafts[key]}`;
+			if (field === 'min_amount_cents') return parsed ?? 0;
+			return parsed;
+		};
+
+		return JSON.stringify({
+			program: {
+				enabled: programState?.enabled !== false,
+				access_mode: programState?.access_mode || 'public',
+				cta_label: String(programState?.cta_label ?? '').trim(),
+				contribution_mode: programState?.contribution_mode || 'donation',
+				default_tier_id: programState?.default_tier_id || null,
+				policy_markdown: String(programState?.policy_markdown ?? '')
+			},
+			tiers: (tiersState || []).map((tier, idx) => ({
+				id: tier.id,
+				name: String(tier.name ?? ''),
+				description: String(tier.description ?? ''),
+				monthly_amount_cents: resolveDraftPrice(
+					tier.id,
+					'monthly_amount_cents',
+					tier.monthly_amount_cents
+				),
+				annual_amount_cents: resolveDraftPrice(
+					tier.id,
+					'annual_amount_cents',
+					tier.annual_amount_cents
+				),
+				allow_custom_amount: tier.allow_custom_amount === true,
+				min_amount_cents:
+					tier.allow_custom_amount === true
+						? (resolveDraftPrice(tier.id, 'min_amount_cents', tier.min_amount_cents ?? 0) ?? 0)
+						: null,
+				is_active: tier.is_active !== false,
+				is_default: Boolean(
+					programState?.default_tier_id && programState.default_tier_id === tier.id
+				),
+				sort_order: Number.isFinite(Number(tier.sort_order)) ? Number(tier.sort_order) : idx
+			})),
+			deleted_tier_ids: [...(deletedTiers || [])].sort(),
+			form_fields: (fieldsState || []).map((field, idx) => {
+				const needsOptions = field.field_type === 'select' || field.field_type === 'multiselect';
+				const options = needsOptions
+					? String(field.options_text ?? '')
+							.split(/\r?\n/)
+							.map((/** @type {string} */ s) => s.trim())
+							.filter(Boolean)
+					: [];
+				return {
+					id: field.id,
+					field_type: field.field_type || 'text',
+					label: String(field.label ?? ''),
+					help_text: String(field.help_text ?? ''),
+					required: field.required === true,
+					active: field.active !== false,
+					sort_order: Number.isFinite(Number(field.sort_order))
+						? Number(field.sort_order)
+						: idx * 10,
+					options_json: options
+				};
+			}),
+			deleted_field_ids: [...(deletedFields || [])].sort()
+		});
+	}
+
 	const initialSynced = untrack(() =>
 		syncInitialProgramAndTiers(data?.program_data?.program, data?.program_data?.tiers)
+	);
+	const initialFormFields = untrack(() =>
+		Array.isArray(data?.program_data?.form_fields)
+			? data.program_data.form_fields.map((/** @type {any} */ field, /** @type {number} */ idx) =>
+					normalizeLocalFormField(field, idx)
+				)
+			: []
 	);
 
 	// Notification states
@@ -79,36 +257,53 @@
 	/** @type {any} */
 	let error = $state('');
 
-	// Data
+	// Data & Draft Staging State
 	/** @type {any} */
 	let program = $state(initialSynced.nextProgram);
 	/** @type {any[]} */
 	let tiers = $state(initialSynced.nextTiers);
+	/** @type {string[]} */
+	let deletedTierIds = $state([]);
+	/** @type {any[]} */
+	let formFields = $state(initialFormFields);
+	/** @type {string[]} */
+	let deletedFieldIds = $state([]);
+	let draftEntitySeq = $state(0);
 	/** @type {any} */
 	let stripeConnectionState = $state(
 		untrack(() =>
 			data?.program_data?.stripe_connection
-				? structuredClone(data.program_data.stripe_connection)
+				? $state.snapshot(data.program_data.stripe_connection)
 				: null
 		)
 	);
-	/** @type {any} */
+	/** @type {Record<string, any>} */
 	let tierPriceDrafts = $state({});
-	/** @type {any} */
-	let formFields = $state(
+	let savedSetupSnapshot = $state(
 		untrack(() =>
-			Array.isArray(data?.program_data?.form_fields)
-				? structuredClone(data.program_data.form_fields)
-				: []
+			serializeProgramSetupSnapshot({
+				programState: initialSynced.nextProgram,
+				tiersState: initialSynced.nextTiers,
+				deletedTiers: [],
+				fieldsState: initialFormFields,
+				deletedFields: [],
+				priceDrafts: {}
+			})
 		)
 	);
-	/** @type {any} */
+
+	/** @type {any[]} */
 	let applications = $state(
-		untrack(() => (Array.isArray(data?.applications) ? structuredClone(data.applications) : []))
+		untrack(() => (Array.isArray(data?.applications) ? $state.snapshot(data.applications) : []))
 	);
-	/** @type {any} */
+	/** @type {Record<string, string>} */
+	let applicationReviewNotes = $state({});
+	/** @type {Record<string, boolean>} */
+	let expandedApplicationIds = $state({});
+
+	/** @type {any[]} */
 	let members = $state(
-		untrack(() => (Array.isArray(data?.members) ? structuredClone(data.members) : []))
+		untrack(() => (Array.isArray(data?.members) ? $state.snapshot(data.members) : []))
 	);
 
 	// Split Management View ('members' | 'program')
@@ -184,24 +379,28 @@
 	/** @type {any} */
 	let manualLookupTimer = null;
 
-	// New tier form
+	// New tier form (local staging)
 	/** @type {any} */
 	let newTier = $state({
 		name: '',
 		description: '',
 		monthly_amount_cents: null,
 		annual_amount_cents: null,
+		allow_custom_amount: false,
+		min_amount_cents: 0,
 		is_default: false,
 		is_active: true
 	});
 
-	// New form field
+	// New custom question form (local staging)
 	/** @type {any} */
 	let newField = $state({
 		field_type: 'text',
 		label: '',
 		help_text: '',
 		required: false,
+		active: true,
+		sort_order: initialFormFields.length * 10,
 		options_text: ''
 	});
 
@@ -209,6 +408,16 @@
 	/** @type {any} */
 	const publicMembershipUrl = $derived(`/groups/${slug}/membership`);
 	const activeTiers = $derived(tiers.filter((tier) => tier.is_active !== false));
+	const isProgramDirty = $derived(
+		serializeProgramSetupSnapshot({
+			programState: program,
+			tiersState: tiers,
+			deletedTiers: deletedTierIds,
+			fieldsState: formFields,
+			deletedFields: deletedFieldIds,
+			priceDrafts: tierPriceDrafts
+		}) !== savedSetupSnapshot
+	);
 	/** @type {any} */
 	const pendingApplications = $derived(
 		applications.filter((a) => ['submitted', 'under_review', 'payment_pending'].includes(a.status))
@@ -269,8 +478,14 @@
 		/^\S+@\S+\.\S+$/.test((manualMembership.user_email || '').trim())
 	);
 	const hasValidManualTier = $derived(
-		Boolean(manualMembership.tier_id) &&
+		Boolean(
+			manualMembership.tier_id &&
+			!String(manualMembership.tier_id).startsWith('draft-') &&
 			activeTiers.some((tier) => tier.id === manualMembership.tier_id)
+		)
+	);
+	const persistedActiveTiers = $derived(
+		activeTiers.filter((tier) => !String(tier.id).startsWith('draft-'))
 	);
 	const canSubmitManualMember = $derived(!busy && hasValidManualEmail && hasValidManualTier);
 
@@ -282,7 +497,7 @@
 	function setMessage(nextNotice = '', nextError = '') {
 		notice = nextNotice;
 		error = nextError;
-		if (nextNotice) setTimeout(() => (notice = ''), 4000);
+		if (nextNotice) setTimeout(() => (notice = ''), 4500);
 	}
 
 	/**
@@ -309,14 +524,30 @@
 			bundle.program || bundle,
 			bundle.tiers ?? tiers
 		);
+		const nextFields = Array.isArray(bundle.form_fields)
+			? bundle.form_fields.map((/** @type {any} */ field, /** @type {number} */ idx) =>
+					normalizeLocalFormField(field, idx)
+				)
+			: formFields;
+
 		program = nextProgram;
 		tiers = nextTiers;
-		if (Array.isArray(bundle.form_fields)) {
-			formFields = bundle.form_fields;
-		}
+		formFields = nextFields;
+		deletedTierIds = [];
+		deletedFieldIds = [];
+		tierPriceDrafts = {};
+		newField.sort_order = nextFields.length * 10;
 		if (bundle.stripe_connection) {
 			stripeConnectionState = bundle.stripe_connection;
 		}
+		savedSetupSnapshot = serializeProgramSetupSnapshot({
+			programState: nextProgram,
+			tiersState: nextTiers,
+			deletedTiers: [],
+			fieldsState: nextFields,
+			deletedFields: [],
+			priceDrafts: {}
+		});
 	}
 
 	/**
@@ -324,19 +555,7 @@
 	 */
 	function centsToDollar(cents) {
 		if (cents === null || cents === undefined || cents === '') return '';
-		return (cents / 100).toFixed(2);
-	}
-
-	/**
-	 * @param {any} value
-	 */
-	function dollarToCents(value) {
-		const raw = String(value ?? '').trim();
-		if (!raw) return null;
-		if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw)) return undefined;
-		const num = Number(raw);
-		const cents = Math.round(num * 100);
-		return Number.isSafeInteger(cents) && cents <= MAX_TIER_PRICE_CENTS ? cents : undefined;
+		return (Number(cents) / 100).toFixed(2);
 	}
 
 	/**
@@ -355,7 +574,24 @@
 	 * @param {any} value
 	 */
 	function setTierPriceDraft(id, field, value) {
-		tierPriceDrafts[`${id ?? 'new'}:${field}`] = value;
+		tierPriceDrafts = {
+			...tierPriceDrafts,
+			[`${id ?? 'new'}:${field}`]: value
+		};
+	}
+
+	/**
+	 * @param {any} id
+	 */
+	function clearTierPriceDraftsForId(id) {
+		const prefix = `${id ?? 'new'}:`;
+		const next = { ...tierPriceDrafts };
+		for (const key of Object.keys(next)) {
+			if (key.startsWith(prefix)) {
+				delete next[key];
+			}
+		}
+		tierPriceDrafts = next;
 	}
 
 	/**
@@ -378,8 +614,10 @@
 
 		const cents = dollarToCents(tierPriceDrafts[key]);
 		if (cents === undefined) return false;
-		tier[field] = cents;
-		delete tierPriceDrafts[key];
+		tier[field] = field === 'min_amount_cents' ? (cents ?? 0) : cents;
+		const next = { ...tierPriceDrafts };
+		delete next[key];
+		tierPriceDrafts = next;
 		return true;
 	}
 
@@ -390,7 +628,9 @@
 	function commitTierPriceDrafts(id, tier) {
 		const monthlyValid = commitTierPriceDraft(id, tier, 'monthly_amount_cents');
 		const annualValid = commitTierPriceDraft(id, tier, 'annual_amount_cents');
-		return monthlyValid && annualValid;
+		const minValid =
+			tier.allow_custom_amount === true ? commitTierPriceDraft(id, tier, 'min_amount_cents') : true;
+		return monthlyValid && annualValid && minValid;
 	}
 
 	/**
@@ -405,11 +645,6 @@
 		const payload = await response.json().catch(() => ({}));
 		if (!response.ok) throw new Error(payload?.error || 'Request failed');
 		return payload?.data;
-	}
-
-	async function refreshProgramBundle() {
-		const bundle = await api(`/api/groups/${slug}/membership/program?include_inactive=true`);
-		applyProgramBundle(bundle);
 	}
 
 	async function copyJoinLink() {
@@ -442,7 +677,7 @@
 			setMessage('Member status updated');
 			await refreshMembers();
 			expandedMemberId = null;
-		} catch (e) {
+		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to update member');
 		} finally {
 			busy = false;
@@ -450,19 +685,97 @@
 	}
 
 	/**
-	 * @param {any} appId
+	 * @param {any} app
 	 */
-	async function approveApplication(appId) {
+	function isPendingApplication(app) {
+		return ['submitted', 'under_review', 'payment_pending'].includes(app?.status);
+	}
+
+	/**
+	 * @param {any} app
+	 */
+	function isApplicationExpanded(app) {
+		if (!app?.id) return false;
+		if (Object.hasOwn(expandedApplicationIds, app.id)) {
+			return Boolean(expandedApplicationIds[app.id]);
+		}
+		return isPendingApplication(app);
+	}
+
+	/**
+	 * @param {any} app
+	 */
+	function toggleApplicationExpanded(app) {
+		if (!app?.id) return;
+		expandedApplicationIds = {
+			...expandedApplicationIds,
+			[app.id]: !isApplicationExpanded(app)
+		};
+	}
+
+	/**
+	 * @param {any} app
+	 */
+	function getApplicationReviewNotes(app) {
+		if (!app?.id) return '';
+		if (Object.hasOwn(applicationReviewNotes, app.id)) {
+			return applicationReviewNotes[app.id];
+		}
+		return String(app?.review_notes ?? '');
+	}
+
+	/**
+	 * @param {string} appId
+	 * @param {string} value
+	 */
+	function setApplicationReviewNotes(appId, value) {
+		applicationReviewNotes = {
+			...applicationReviewNotes,
+			[appId]: value
+		};
+	}
+
+	/**
+	 * @param {any} answer
+	 */
+	function resolveApplicationAnswerLabel(answer) {
+		const matchedField = formFields.find((field) => field.id === answer?.field_id);
+		if (matchedField?.label) return matchedField.label;
+		if (answer?.field_label) return answer.field_label;
+		return 'Application question';
+	}
+
+	/**
+	 * @param {any} valueJson
+	 */
+	function formatApplicationAnswerValue(valueJson) {
+		if (valueJson === null || valueJson === undefined || valueJson === '') return '—';
+		if (typeof valueJson === 'boolean') return valueJson ? 'Yes' : 'No';
+		if (Array.isArray(valueJson)) {
+			const cleaned = valueJson.map((entry) => String(entry ?? '').trim()).filter(Boolean);
+			return cleaned.length > 0 ? cleaned.join(', ') : '—';
+		}
+		if (typeof valueJson === 'object') {
+			return JSON.stringify(valueJson);
+		}
+		return String(valueJson);
+	}
+
+	/**
+	 * @param {any} app
+	 */
+	async function approveApplication(app) {
+		const reviewNotes = getApplicationReviewNotes(app).trim() || null;
 		try {
 			busy = true;
-			await api(`/api/groups/${slug}/membership/applications/${appId}/approve`, {
+			await api(`/api/groups/${slug}/membership/applications/${app.id}/approve`, {
 				method: 'POST',
-				body: JSON.stringify({})
+				body: JSON.stringify({ review_notes: reviewNotes })
 			});
 			setMessage('Application approved');
 			applications = await api(`/api/groups/${slug}/membership/applications`);
 			await refreshMembers();
-		} catch (e) {
+		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to approve application');
 		} finally {
 			busy = false;
@@ -470,18 +783,19 @@
 	}
 
 	/**
-	 * @param {any} appId
+	 * @param {any} app
 	 */
-	async function rejectApplication(appId) {
+	async function rejectApplication(app) {
+		const reviewNotes = getApplicationReviewNotes(app).trim() || null;
 		try {
 			busy = true;
-			await api(`/api/groups/${slug}/membership/applications/${appId}/reject`, {
+			await api(`/api/groups/${slug}/membership/applications/${app.id}/reject`, {
 				method: 'POST',
-				body: JSON.stringify({})
+				body: JSON.stringify({ review_notes: reviewNotes })
 			});
 			setMessage('Application rejected');
 			applications = await api(`/api/groups/${slug}/membership/applications`);
-		} catch (e) {
+		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to reject application');
 		} finally {
 			busy = false;
@@ -494,7 +808,7 @@
 			return;
 		}
 		if (!hasValidManualTier) {
-			setMessage('', 'Select a valid membership tier before adding a member.');
+			setMessage('', 'Select a saved membership tier before adding a member.');
 			return;
 		}
 		try {
@@ -507,12 +821,12 @@
 			manualMembership = {
 				user_email: '',
 				full_name: '',
-				tier_id: activeTiers.length === 1 ? activeTiers[0].id : '',
+				tier_id: persistedActiveTiers.length === 1 ? persistedActiveTiers[0].id : '',
 				status: 'active'
 			};
 			manualLookupState = { checking: false, found: null, full_name: '' };
 			await refreshMembers();
-		} catch (e) {
+		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to add member');
 		} finally {
 			busy = false;
@@ -558,6 +872,26 @@
 			}
 		}
 
+		for (const field of formFields) {
+			if (!String(field.label || '').trim()) {
+				setMessage('', 'Every custom question must have a label before saving.');
+				return;
+			}
+			if (field.field_type === 'select' || field.field_type === 'multiselect') {
+				const parsedOptions = String(field.options_text ?? '')
+					.split(/\r?\n/)
+					.map((/** @type {string} */ s) => s.trim())
+					.filter(Boolean);
+				if (!parsedOptions.length) {
+					setMessage(
+						'',
+						`Enter at least one option for "${String(field.label).trim() || 'select question'}".`
+					);
+					return;
+				}
+			}
+		}
+
 		try {
 			busy = true;
 			savingProgram = true;
@@ -570,24 +904,49 @@
 					contribution_mode: program.contribution_mode,
 					default_tier_id: program.default_tier_id || null,
 					policy_markdown: program.policy_markdown ?? '',
+					deleted_tier_ids: deletedTierIds,
 					tiers: tiers.map((tier, index) => ({
 						id: tier.id,
-						name: tier.name,
-						description: tier.description,
+						name: String(tier.name || '').trim(),
+						description: tier.description ?? '',
 						monthly_amount_cents: tier.monthly_amount_cents,
 						annual_amount_cents: tier.annual_amount_cents,
 						currency: tier.currency || 'usd',
 						is_default: Boolean(program.default_tier_id && program.default_tier_id === tier.id),
 						is_active: tier.is_active !== false,
 						allow_custom_amount: tier.allow_custom_amount === true,
-						min_amount_cents: tier.min_amount_cents,
-						sort_order: tier.sort_order ?? index
-					}))
+						min_amount_cents:
+							tier.allow_custom_amount === true ? Number(tier.min_amount_cents ?? 0) : null,
+						sort_order: Number.isFinite(Number(tier.sort_order)) ? Number(tier.sort_order) : index
+					})),
+					deleted_field_ids: deletedFieldIds,
+					form_fields: formFields.map((field, index) => {
+						const needsOptions =
+							field.field_type === 'select' || field.field_type === 'multiselect';
+						const options = needsOptions
+							? String(field.options_text ?? '')
+									.split(/\r?\n/)
+									.map((/** @type {string} */ s) => s.trim())
+									.filter(Boolean)
+							: [];
+						return {
+							id: field.id,
+							field_type: field.field_type || 'text',
+							label: String(field.label || '').trim(),
+							help_text: String(field.help_text || '').trim(),
+							required: field.required === true,
+							active: field.active !== false,
+							sort_order: Number.isFinite(Number(field.sort_order))
+								? Number(field.sort_order)
+								: index * 10,
+							options_json: options
+						};
+					})
 				})
 			});
 			applyProgramBundle(updated);
-			setMessage('Program and tiers saved');
-		} catch (e) {
+			setMessage('Program, tiers, and custom questions saved.');
+		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to save program and tiers');
 		} finally {
 			busy = false;
@@ -595,140 +954,239 @@
 		}
 	}
 
-	async function createTier() {
+	function createTier() {
 		if (!(newTier.name || '').trim()) {
 			setMessage('', 'Tier name is required');
 			return;
 		}
-		if (!commitTierPriceDrafts(null, newTier)) {
+		if (!commitTierPriceDrafts('new', newTier)) {
 			setMessage('', TIER_PRICE_ERROR);
 			return;
 		}
-		try {
-			busy = true;
-			await api(`/api/groups/${slug}/membership/tiers`, {
-				method: 'POST',
-				body: JSON.stringify({
-					...newTier,
-					is_default: newTier.is_default || activeTiers.length === 0
-				})
-			});
-			setMessage('Tier created');
-			newTier = {
-				name: '',
-				description: '',
-				monthly_amount_cents: null,
-				annual_amount_cents: null,
-				is_default: false,
-				is_active: true
-			};
-			await refreshProgramBundle();
-		} catch (e) {
-			setMessage('', e?.message || 'Unable to create tier');
-		} finally {
-			busy = false;
+
+		draftEntitySeq += 1;
+		const draftId = `draft-tier-${draftEntitySeq}`;
+		const shouldMakeDefault = Boolean(newTier.is_default || activeTiers.length === 0);
+		const stagedTier = normalizeLocalTier(
+			{
+				id: draftId,
+				name: newTier.name.trim(),
+				description: newTier.description.trim(),
+				monthly_amount_cents: newTier.monthly_amount_cents,
+				annual_amount_cents: newTier.annual_amount_cents,
+				allow_custom_amount: newTier.allow_custom_amount === true,
+				min_amount_cents:
+					newTier.allow_custom_amount === true ? Number(newTier.min_amount_cents ?? 0) : null,
+				is_default: shouldMakeDefault,
+				is_active: true,
+				sort_order: tiers.length
+			},
+			tiers.length
+		);
+
+		tiers = [...tiers, stagedTier];
+		if (shouldMakeDefault) {
+			selectDefaultTier(draftId);
 		}
+		clearTierPriceDraftsForId('new');
+		newTier = {
+			name: '',
+			description: '',
+			monthly_amount_cents: null,
+			annual_amount_cents: null,
+			allow_custom_amount: false,
+			min_amount_cents: 0,
+			is_default: false,
+			is_active: true
+		};
+		setMessage('Tier staged in draft — click Save Program and Tiers to publish.');
 	}
 
 	/**
 	 * @param {any} tierId
 	 */
-	async function deleteTier(tierId) {
+	function deleteTier(tierId) {
 		if (
-			!confirm(
-				'Delete this tier? Existing memberships will remain but this tier cannot be used for new signups.'
+			typeof window !== 'undefined' &&
+			!window.confirm(
+				'Remove this tier from your setup draft? Changes take effect when you click Save Program and Tiers.'
 			)
-		)
+		) {
 			return;
-		try {
-			busy = true;
-			await api(`/api/groups/${slug}/membership/tiers`, {
-				method: 'DELETE',
-				body: JSON.stringify({ id: tierId })
-			});
-			setMessage('Tier deleted');
-			await refreshProgramBundle();
-		} catch (e) {
-			setMessage('', e?.message || 'Unable to delete tier');
-		} finally {
-			busy = false;
 		}
+
+		const idStr = String(tierId || '');
+		const remaining = tiers.filter((tier) => tier.id !== idStr);
+		tiers = remaining;
+		clearTierPriceDraftsForId(idStr);
+
+		if (program.default_tier_id === idStr) {
+			const fallbackDefault = remaining.find((tier) => tier.is_active !== false)?.id || null;
+			selectDefaultTier(fallbackDefault);
+		}
+		if (idStr && !idStr.startsWith('draft-') && !deletedTierIds.includes(idStr)) {
+			deletedTierIds = [...deletedTierIds, idStr];
+		}
+		setMessage('Tier removal staged — click Save Program and Tiers to publish.');
 	}
 
-	async function createField() {
-		if (!newField.label) {
-			setMessage('', 'Field label is required');
+	function installDefaultTiers() {
+		if (
+			tiers.length > 0 &&
+			typeof window !== 'undefined' &&
+			!window.confirm(
+				'Stage the starter tier catalog in your draft? Matching tiers will be updated and missing tiers will be added until you click Save Program and Tiers.'
+			)
+		) {
 			return;
 		}
-		try {
-			busy = true;
-			const options = (newField.options_text || '')
-				.split(/\n/)
-				.map((s) => s.trim())
-				.filter(Boolean);
-			await api(`/api/groups/${slug}/membership/form-fields`, {
-				method: 'POST',
-				body: JSON.stringify({ ...newField, options_json: options })
-			});
-			setMessage('Field added');
-			newField = {
-				field_type: 'text',
-				label: '',
-				help_text: '',
-				required: false,
-				options_text: ''
-			};
-			await refreshProgramBundle();
-		} catch (e) {
-			setMessage('', e?.message || 'Unable to add field');
-		} finally {
-			busy = false;
+
+		const nextTiers = tiers.map((tier, idx) => normalizeLocalTier(tier, idx));
+		let createdCount = 0;
+		let updatedCount = 0;
+		/** @type {string | null} */
+		let templateDefaultId = null;
+
+		for (const template of DEFAULT_MEMBERSHIP_TIER_TEMPLATES) {
+			const key = buildMembershipTierTemplateKey(template);
+			const existingIndex = nextTiers.findIndex(
+				(tier) => buildMembershipTierTemplateKey(tier) === key
+			);
+			if (existingIndex >= 0) {
+				const existing = nextTiers[existingIndex];
+				clearTierPriceDraftsForId(existing.id);
+				nextTiers[existingIndex] = normalizeLocalTier(
+					{
+						...existing,
+						name: template.name,
+						description: template.description,
+						monthly_amount_cents: template.monthly_amount_cents,
+						annual_amount_cents: template.annual_amount_cents,
+						allow_custom_amount: template.allow_custom_amount,
+						min_amount_cents: template.min_amount_cents,
+						is_active: true,
+						sort_order: template.sort_order
+					},
+					existingIndex
+				);
+				updatedCount += 1;
+				if (template.is_default) {
+					templateDefaultId = existing.id;
+				}
+			} else {
+				draftEntitySeq += 1;
+				const draftId = `draft-tier-${draftEntitySeq}`;
+				nextTiers.push(
+					normalizeLocalTier(
+						{
+							...template,
+							id: draftId
+						},
+						nextTiers.length
+					)
+				);
+				createdCount += 1;
+				if (template.is_default) {
+					templateDefaultId = draftId;
+				}
+			}
 		}
+
+		tiers = nextTiers;
+		if (templateDefaultId) {
+			selectDefaultTier(templateDefaultId);
+		}
+		setMessage(
+			`Starter tiers staged (${createdCount} added, ${updatedCount} updated) — click Save Program and Tiers to publish.`
+		);
+	}
+
+	function createField() {
+		const trimmedLabel = String(newField.label || '').trim();
+		if (!trimmedLabel) {
+			setMessage('', 'Question label is required');
+			return;
+		}
+		const needsOptions = newField.field_type === 'select' || newField.field_type === 'multiselect';
+		const options = needsOptions
+			? String(newField.options_text || '')
+					.split(/\r?\n/)
+					.map((/** @type {string} */ s) => s.trim())
+					.filter(Boolean)
+			: [];
+		if (needsOptions && options.length === 0) {
+			setMessage('', 'Enter at least one option for select or multiselect questions.');
+			return;
+		}
+
+		draftEntitySeq += 1;
+		const draftId = `draft-field-${draftEntitySeq}`;
+		const nextOrder = Number.isFinite(Number(newField.sort_order))
+			? Number(newField.sort_order)
+			: formFields.length * 10;
+
+		const stagedField = normalizeLocalFormField(
+			{
+				id: draftId,
+				field_type: newField.field_type || 'text',
+				label: trimmedLabel,
+				help_text: String(newField.help_text || '').trim(),
+				required: newField.required === true,
+				active: newField.active !== false,
+				sort_order: nextOrder,
+				options_json: options
+			},
+			formFields.length
+		);
+
+		const nextFields = [...formFields, stagedField];
+		formFields = nextFields;
+		newField = {
+			field_type: 'text',
+			label: '',
+			help_text: '',
+			required: false,
+			active: true,
+			sort_order: nextFields.length * 10,
+			options_text: ''
+		};
+		setMessage('Question staged in draft — click Save Program and Tiers to publish.');
 	}
 
 	/**
 	 * @param {any} fieldId
 	 */
-	async function deleteField(fieldId) {
-		if (!confirm('Delete this form field?')) return;
-		try {
-			busy = true;
-			await api(`/api/groups/${slug}/membership/form-fields`, {
-				method: 'DELETE',
-				body: JSON.stringify({ id: fieldId })
-			});
-			setMessage('Field deleted');
-			await refreshProgramBundle();
-		} catch (e) {
-			setMessage('', e?.message || 'Unable to delete field');
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function installDefaultTiers() {
+	function deleteField(fieldId) {
 		if (
-			tiers.length > 0 &&
-			!confirm(
-				'Install the recommended tier catalog? Existing matching tiers will be updated and missing tiers will be created.'
+			typeof window !== 'undefined' &&
+			!window.confirm(
+				'Remove this custom question from your setup draft? Changes take effect when you click Save Program and Tiers.'
 			)
 		) {
 			return;
 		}
-		try {
-			busy = true;
-			const result = await api(`/api/groups/${slug}/membership/tiers/defaults`, {
-				method: 'POST'
-			});
-			setMessage(
-				`Tier catalog ready. Created ${result?.created_count || 0}, updated ${result?.updated_count || 0}.`
-			);
-			await refreshProgramBundle();
-		} catch (e) {
-			setMessage('', e?.message || 'Unable to install default tier catalog.');
-		} finally {
-			busy = false;
+		const idStr = String(fieldId || '');
+		formFields = formFields.filter((field) => field.id !== idStr);
+		if (idStr && !idStr.startsWith('draft-') && !deletedFieldIds.includes(idStr)) {
+			deletedFieldIds = [...deletedFieldIds, idStr];
 		}
+		setMessage('Question removal staged — click Save Program and Tiers to publish.');
+	}
+
+	/**
+	 * @param {number} index
+	 * @param {number} delta
+	 */
+	function moveField(index, delta) {
+		const targetIndex = index + delta;
+		if (targetIndex < 0 || targetIndex >= formFields.length) return;
+		const reordered = [...formFields];
+		const [moved] = reordered.splice(index, 1);
+		reordered.splice(targetIndex, 0, moved);
+		formFields = reordered.map((field, idx) => ({
+			...field,
+			sort_order: idx * 10
+		}));
 	}
 
 	/**
@@ -746,36 +1204,40 @@
 	 */
 	function getInitials(name) {
 		if (!name) return '?';
-		return name
+		return String(name)
 			.split(' ')
+			.filter(Boolean)
 			.map((n) => n[0])
 			.join('')
 			.toUpperCase()
 			.slice(0, 2);
 	}
 
-	// Auto-select tier in manual add when exactly one active tier exists, and clear stale selection
+	// Auto-select tier in manual add when exactly one saved active tier exists, and clear stale selection
 	$effect(() => {
 		if (
 			manualMembership.tier_id &&
-			!activeTiers.some((tier) => tier.id === manualMembership.tier_id)
+			!persistedActiveTiers.some((tier) => tier.id === manualMembership.tier_id)
 		) {
-			manualMembership.tier_id = activeTiers.length === 1 ? activeTiers[0].id : '';
-		} else if (activeTiers.length === 1 && !manualMembership.tier_id) {
-			manualMembership.tier_id = activeTiers[0].id;
+			manualMembership.tier_id =
+				persistedActiveTiers.length === 1 ? persistedActiveTiers[0].id : '';
+		} else if (persistedActiveTiers.length === 1 && !manualMembership.tier_id) {
+			manualMembership.tier_id = persistedActiveTiers[0].id;
 		}
 	});
 </script>
 
 {#snippet tierPriceInput(tier, tierId, cycle, label, id)}
 	{@const field = `${cycle}_amount_cents`}
+	{@const placeholderText =
+		cycle === 'monthly' ? 'Monthly' : cycle === 'annual' ? 'Annual' : 'Minimum (0.00)'}
 	<input
 		{id}
 		type="text"
 		inputmode="decimal"
 		class="tier-input price"
 		aria-label={label}
-		placeholder={cycle === 'monthly' ? 'Monthly' : 'Annual'}
+		placeholder={placeholderText}
 		aria-invalid={isTierPriceInvalid(tierId, field) || undefined}
 		aria-describedby={isTierPriceInvalid(tierId, field) ? `${id}-error` : undefined}
 		value={getTierPriceDraft(tierId, field, tier[field])}
@@ -810,9 +1272,9 @@
 			>
 				<IconUsers class="h-4 w-4" />
 				<span>Members</span>
-				<span class="tab-pill">{members.length}</span>
+				<span class="tab-tag">{members.length}</span>
 				{#if pendingApplications.length > 0}
-					<span class="tab-pill warning">{pendingApplications.length} pending</span>
+					<span class="tab-tag warning">{pendingApplications.length} pending</span>
 				{/if}
 			</button>
 			<button
@@ -828,40 +1290,19 @@
 			>
 				<IconSettings class="h-4 w-4" />
 				<span>Program and Tiers</span>
-				<span class="tab-pill">{activeTiers.length}</span>
+				<span class="tab-tag">{activeTiers.length}</span>
+				{#if isProgramDirty}
+					<span class="tab-tag warning" data-testid="unsaved-setup-tag">Unsaved</span>
+				{/if}
 			</button>
 		</div>
-
-		<ManageActionRow class="view-header-actions">
-			<button type="button" class="btn preset-tonal-surface" onclick={copyJoinLink}>
-				<IconLink class="h-4 w-4" />
-				<span>Copy Join Link</span>
-			</button>
-			{#if activeView === 'program'}
-				<button
-					type="button"
-					class="btn preset-filled-primary-500"
-					disabled={busy || savingProgram}
-					onclick={saveProgramAndTiers}
-					data-testid="save-program-and-tiers-top"
-				>
-					{#if savingProgram}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Saving…</span>
-					{:else}
-						<IconSave class="h-4 w-4" />
-						<span>Save Program and Tiers</span>
-					{/if}
-				</button>
-			{/if}
-		</ManageActionRow>
 	</div>
 
 	<!-- Notifications -->
 	{#if notice}
 		<div class="banner success" role="status">
 			<div class="banner-content">
-				<div class="banner-icon success">
+				<div class="banner-icon success" aria-hidden="true">
 					<IconCheck class="h-4 w-4" />
 				</div>
 				<div>
@@ -873,7 +1314,7 @@
 	{#if error}
 		<div class="banner error" role="alert">
 			<div class="banner-content">
-				<div class="banner-icon error">
+				<div class="banner-icon error" aria-hidden="true">
 					<IconTrash class="h-4 w-4" />
 				</div>
 				<div>
@@ -884,9 +1325,9 @@
 	{/if}
 
 	{#if hasPaidTiers && !stripeReady}
-		<div class="banner stripe-connect-banner preset-tonal-warning" role="alert">
+		<div class="banner warning stripe-connect-banner" role="alert">
 			<div class="banner-content">
-				<div class="banner-icon warning">
+				<div class="banner-icon warning" aria-hidden="true">
 					<IconCreditCard class="h-4 w-4" />
 				</div>
 				<div class="min-w-0 flex-1">
@@ -897,7 +1338,7 @@
 					</p>
 				</div>
 				<a
-					class="btn preset-filled-primary-500 stripe-connect-action"
+					class="btn preset-outlined-warning-500 stripe-connect-action"
 					href="/api/donations/connect/start?recipient=group&group={encodeURIComponent(
 						slug
 					)}&return_to={encodeURIComponent(`/groups/${slug}/manage/membership?view=program`)}"
@@ -937,29 +1378,36 @@
 			</div>
 
 			<!-- Member Roster -->
-			<section class="card">
+			<section class="card" aria-labelledby="member-roster-heading">
 				<div class="card-accent" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Member Roster"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconUsers}
-					tone="primary"
-					iconVariant="tile"
-					padded
-					divider
-				>
-					{#snippet badges()}
-						{#if pendingApplications.length > 0}
-							<span class="badge warning">{pendingApplications.length} pending</span>
-						{/if}
-					{/snippet}
-					{#snippet actions()}
-						<button type="button" class="btn preset-tonal-surface" onclick={copyJoinLink}>
-							<IconLink class="h-4 w-4" />
-							<span>Copy Join Link</span>
-						</button>
-					{/snippet}
-				</ManageCardHeader>
+				<div id="member-roster-heading">
+					<ManageCardHeader
+						title="Member Roster"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconUsers}
+						tone="primary"
+						iconVariant="tile"
+						padded
+						divider
+					>
+						{#snippet badges()}
+							{#if pendingApplications.length > 0}
+								<span class="badge warning">{pendingApplications.length} pending</span>
+							{/if}
+						{/snippet}
+						{#snippet actions()}
+							<button
+								type="button"
+								class="btn preset-outlined-surface-500"
+								data-testid="copy-join-link"
+								onclick={copyJoinLink}
+							>
+								<IconLink class="h-4 w-4" />
+								<span>Copy Join Link</span>
+							</button>
+						{/snippet}
+					</ManageCardHeader>
+				</div>
 
 				<div class="card-body">
 					<div class="filters-row">
@@ -967,12 +1415,18 @@
 							<IconSearch class="search-icon h-4 w-4" />
 							<input
 								type="text"
+								aria-label="Search members"
 								placeholder="Search members..."
 								bind:value={memberFilterQuery}
 								oninput={refreshMembers}
 							/>
 						</div>
-						<select class="select" bind:value={memberFilterStatus} onchange={refreshMembers}>
+						<select
+							class="select"
+							aria-label="Filter members by status"
+							bind:value={memberFilterStatus}
+							onchange={refreshMembers}
+						>
 							<option value="all">All statuses</option>
 							{#each STATUS_OPTIONS as status}
 								<option value={status}>{status}</option>
@@ -982,21 +1436,21 @@
 
 					{#if filteredMembers.length === 0}
 						<div class="empty-state">
-							<div class="empty-icon">
+							<div class="empty-icon" aria-hidden="true">
 								<IconUsers class="h-8 w-8" />
 							</div>
 							<p class="empty-title">No members found</p>
 							<p class="empty-subtitle">
 								{memberFilterQuery || memberFilterStatus !== 'all'
 									? 'Try adjusting your filters'
-									: activeTiers.length === 0
-										? 'Set up your membership tiers first, then invite or add members.'
+									: persistedActiveTiers.length === 0
+										? 'Set up and save your membership tiers first, then invite or add members.'
 										: 'Add members manually below or share your join link'}
 							</p>
-							{#if activeTiers.length === 0}
+							{#if persistedActiveTiers.length === 0}
 								<button
 									type="button"
-									class="btn preset-filled-primary-500 mt-4"
+									class="btn preset-filled-primary-500 mt-4 px-7 py-4"
 									onclick={() => setActiveView('program')}
 								>
 									Open Program and Tiers
@@ -1021,7 +1475,7 @@
 												class="member-avatar"
 											/>
 										{:else}
-											<div class="member-avatar-fallback">
+											<div class="member-avatar-fallback" aria-hidden="true">
 												{getInitials(member.profile?.full_name)}
 											</div>
 										{/if}
@@ -1031,7 +1485,7 @@
 											</div>
 											<div class="member-meta">
 												<span class="tier-badge">{member.tier?.name || 'No tier'}</span>
-												<span class="dot">·</span>
+												<span class="dot" aria-hidden="true">·</span>
 												<span class="source">{member.source}</span>
 											</div>
 										</div>
@@ -1083,7 +1537,7 @@
 																	? 'preset-filled-warning-500'
 																	: status === 'cancelled'
 																		? 'preset-filled-error-500'
-																		: 'preset-filled-surface'}
+																		: 'preset-filled-surface-500'}
 														{@const inactivePreset =
 															status === 'active'
 																? 'preset-outlined-success-500'
@@ -1091,7 +1545,7 @@
 																	? 'preset-outlined-warning-500'
 																	: status === 'cancelled'
 																		? 'preset-outlined-error-500'
-																		: 'preset-outlined-surface'}
+																		: 'preset-outlined-surface-500'}
 														<button
 															type="button"
 															class="btn btn-sm {isActive ? statusPreset : inactivePreset}"
@@ -1114,75 +1568,168 @@
 
 			<!-- Applications Queue -->
 			{#if applications.length > 0}
-				<section class="card">
+				<section class="card" aria-labelledby="membership-applications-heading">
 					<div class="card-accent warning" aria-hidden="true"></div>
-					<ManageCardHeader
-						title="Applications"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconUsers}
-						tone="warning"
-						iconVariant="tile"
-						padded
-						divider
-					>
-						{#snippet badges()}
-							<span class="badge warning">{pendingApplications.length} pending</span>
-						{/snippet}
-					</ManageCardHeader>
+					<div id="membership-applications-heading">
+						<ManageCardHeader
+							title="Applications"
+							titleClass="text-[0.9375rem] font-semibold tracking-tight"
+							icon={IconUsers}
+							tone="warning"
+							iconVariant="tile"
+							padded
+							divider
+						>
+							{#snippet badges()}
+								<span class="badge warning">{pendingApplications.length} pending</span>
+							{/snippet}
+						</ManageCardHeader>
+					</div>
 
 					<div class="card-body">
 						<div class="application-list">
 							{#each applications as app (app.id)}
-								<div class="application-row">
-									<div class="application-info">
-										<div class="application-name">
-											{app.applicant_profile?.full_name ||
-												app.applicant_profile?.email ||
-												'Unknown'}
+								{@const isExpanded = isApplicationExpanded(app)}
+								{@const isPending = isPendingApplication(app)}
+								{@const applicantName =
+									app.applicant_profile?.full_name || app.applicant_profile?.email || 'Applicant'}
+								<div
+									class="application-row"
+									class:expanded={isExpanded}
+									data-testid="membership-application-row"
+								>
+									<button
+										type="button"
+										class="application-row-header"
+										aria-expanded={isExpanded}
+										aria-label={`${isExpanded ? 'Collapse' : 'Expand'} application for ${applicantName}`}
+										onclick={() => toggleApplicationExpanded(app)}
+									>
+										<div class="application-info">
+											<div class="application-name">{applicantName}</div>
+											<div class="application-meta">
+												{#if app.applicant_profile?.email}
+													<span class="application-email">{app.applicant_profile.email}</span>
+													<span class="dot" aria-hidden="true">·</span>
+												{/if}
+												<span class="tier-badge">{app.selected_tier?.name || 'No tier'}</span>
+												{#if app.submitted_at}
+													<span class="dot" aria-hidden="true">·</span>
+													<span>{formatDate(app.submitted_at)}</span>
+												{/if}
+												{#if app.policy_version_accepted !== null && app.policy_version_accepted !== undefined}
+													<span class="dot" aria-hidden="true">·</span>
+													<span class="tier-badge">Policy v{app.policy_version_accepted}</span>
+												{/if}
+											</div>
 										</div>
-										<div class="application-meta">
-											<span class="tier-badge">{app.selected_tier?.name || 'No tier'}</span>
-											<span class="dot">·</span>
-											<span>{formatDate(app.submitted_at)}</span>
-											{#if app.applicant_profile?.phone}
-												<span class="dot">·</span>
-												<span>{app.applicant_profile.phone}</span>
+										<div class="application-status">
+											<span
+												class="status-badge"
+												class:success={app.status === 'approved'}
+												class:warning={isPending}
+												class:error={app.status === 'rejected'}
+											>
+												{app.status}
+											</span>
+										</div>
+										<IconChevronDown class="chevron h-4 w-4 {isExpanded ? 'rotate' : ''}" />
+									</button>
+
+									{#if isExpanded}
+										<div class="application-details" transition:slide={{ duration: 180 }}>
+											<div class="details-grid">
+												<div class="detail-item">
+													<IconMail class="h-4 w-4 shrink-0" />
+													{#if app.applicant_profile?.email}
+														<a href="mailto:{app.applicant_profile.email}">
+															{app.applicant_profile.email}
+														</a>
+													{:else}
+														<span class="detail-label">No email on file</span>
+													{/if}
+												</div>
+												{#if app.applicant_profile?.phone}
+													<div class="detail-item">
+														<IconPhone class="h-4 w-4 shrink-0" />
+														<a href="tel:{app.applicant_profile.phone}">
+															{app.applicant_profile.phone}
+														</a>
+													</div>
+												{/if}
+												<div class="detail-item">
+													<span class="detail-label">Accepted policy:</span>
+													<span>
+														{app.policy_version_accepted !== null &&
+														app.policy_version_accepted !== undefined
+															? `Version ${app.policy_version_accepted}`
+															: 'Not recorded'}
+													</span>
+												</div>
+											</div>
+
+											<div class="application-answers-box">
+												<h4 class="eyebrow-label">Submitted answers</h4>
+												{#if Array.isArray(app.answers) && app.answers.length > 0}
+													<dl class="answers-list">
+														{#each app.answers as answer, answerIdx (answer.id || answer.field_id || answerIdx)}
+															<div class="answer-item">
+																<dt class="answer-question">
+																	{resolveApplicationAnswerLabel(answer)}
+																</dt>
+																<dd class="answer-value">
+																	{formatApplicationAnswerValue(answer.value_json)}
+																</dd>
+															</div>
+														{/each}
+													</dl>
+												{:else}
+													<p class="empty-answer-text">No custom question responses submitted.</p>
+												{/if}
+											</div>
+
+											{#if isPending}
+												<div class="application-review-form">
+													<div class="form-field">
+														<label for="review-notes-{app.id}">Review notes (optional)</label>
+														<textarea
+															id="review-notes-{app.id}"
+															class="review-notes-textarea"
+															rows="2"
+															placeholder="Internal review notes saved with this decision..."
+															value={getApplicationReviewNotes(app)}
+															oninput={(event) =>
+																setApplicationReviewNotes(app.id, event.currentTarget.value)}
+														></textarea>
+													</div>
+													<ManageActionRow>
+														<button
+															type="button"
+															class="btn preset-outlined-success-500"
+															disabled={busy}
+															onclick={() => approveApplication(app)}
+														>
+															<IconCheck class="h-4 w-4" />
+															Approve
+														</button>
+														<button
+															type="button"
+															class="btn preset-outlined-error-500"
+															disabled={busy}
+															onclick={() => rejectApplication(app)}
+														>
+															<IconTrash class="h-4 w-4" />
+															Reject
+														</button>
+													</ManageActionRow>
+												</div>
+											{:else if app.review_notes}
+												<div class="reviewed-notes-box">
+													<span class="eyebrow-label">Review notes</span>
+													<p class="mt-1 text-sm">{app.review_notes}</p>
+												</div>
 											{/if}
 										</div>
-									</div>
-									<div class="application-status">
-										<span
-											class="status-badge"
-											class:success={app.status === 'approved'}
-											class:warning={['submitted', 'under_review', 'payment_pending'].includes(
-												app.status
-											)}
-											class:error={app.status === 'rejected'}
-										>
-											{app.status}
-										</span>
-									</div>
-									{#if ['submitted', 'under_review', 'payment_pending'].includes(app.status)}
-										<ManageActionRow>
-											<button
-												type="button"
-												class="btn preset-tonal-success"
-												disabled={busy}
-												onclick={() => approveApplication(app.id)}
-											>
-												<IconCheck class="h-4 w-4" />
-												Approve
-											</button>
-											<button
-												type="button"
-												class="btn preset-tonal-error"
-												disabled={busy}
-												onclick={() => rejectApplication(app.id)}
-											>
-												<IconTrash class="h-4 w-4" />
-												Reject
-											</button>
-										</ManageActionRow>
 									{/if}
 								</div>
 							{/each}
@@ -1192,34 +1739,43 @@
 			{/if}
 
 			<!-- Add Member (Manual — Members view only) -->
-			<section class="card" data-testid="manual-add-member-section">
+			<section
+				class="card"
+				data-testid="manual-add-member-section"
+				aria-labelledby="manual-add-member-heading"
+			>
 				<div class="card-accent success" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Add Member"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconPlus}
-					tone="success"
-					iconVariant="tile"
-					padded
-					divider
-				/>
+				<div id="manual-add-member-heading">
+					<ManageCardHeader
+						title="Add Member"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconPlus}
+						tone="success"
+						iconVariant="tile"
+						padded
+						divider
+					/>
+				</div>
 
 				<div class="card-body">
 					<p class="card-description">
 						Enter an email and select a membership tier to add a member manually. If no account
 						exists, we'll create one and send an invite.
 					</p>
-					{#if activeTiers.length === 0}
+					{#if persistedActiveTiers.length === 0}
 						<div class="notes-callout mb-4">
 							<div class="notes-callout-body">
-								<p class="font-medium">No active membership tiers yet</p>
+								<p class="font-medium">No saved active membership tiers yet</p>
 								<p class="text-xs opacity-80">
-									Create at least one tier in Program and Tiers before adding members manually.
+									Create and save at least one tier in Program and Tiers before adding members
+									manually.
 								</p>
 							</div>
 							<button
 								type="button"
-								class="btn btn-sm preset-filled-primary-500"
+								class="btn btn-sm {filteredMembers.length > 0
+									? 'preset-filled-primary-500 px-7 py-4'
+									: 'preset-outlined-primary-500'}"
 								onclick={() => setActiveView('program')}
 							>
 								Set up Program and Tiers
@@ -1261,11 +1817,11 @@
 								<label for="manual-tier">Tier *</label>
 								<select id="manual-tier" bind:value={manualMembership.tier_id}>
 									<option value="">Select tier</option>
-									{#each activeTiers as tier (tier.id)}
+									{#each persistedActiveTiers as tier (tier.id)}
 										<option value={tier.id}>{tier.name}</option>
 									{/each}
 								</select>
-								{#if manualMembership.user_email && !hasValidManualTier && activeTiers.length > 0}
+								{#if manualMembership.user_email && !hasValidManualTier && persistedActiveTiers.length > 0}
 									<span class="field-hint warning">Select a tier to enable adding this member</span>
 								{/if}
 							</div>
@@ -1282,7 +1838,9 @@
 								<button
 									id="manual-add-member"
 									type="button"
-									class="btn preset-filled-primary-500"
+									class="btn {persistedActiveTiers.length > 0
+										? 'preset-filled-primary-500 px-7 py-4'
+										: 'preset-outlined-surface-500'}"
 									disabled={!canSubmitManualMember}
 									onclick={addManualMembership}
 								>
@@ -1303,52 +1861,57 @@
 			class="view-panel"
 		>
 			{#if activeTiers.length === 0 && (groupInfo?.membership_info || '').trim()}
-				<section class="card" data-testid="membership-notes-reference">
+				<section
+					class="card"
+					data-testid="membership-notes-reference"
+					aria-labelledby="membership-notes-heading"
+				>
 					<div class="card-accent" aria-hidden="true"></div>
-					<ManageCardHeader
-						title="Saved Membership Notes from Group Profile"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						subtitle="Use your existing notes as a reference when setting up structured tiers below, or import starter tiers to get started quickly."
-						icon={IconFileText}
-						tone="primary"
-						iconVariant="tile"
-						padded
-						divider
-					/>
+					<div id="membership-notes-heading">
+						<ManageCardHeader
+							title="Saved Membership Notes from Group Profile"
+							titleClass="text-[0.9375rem] font-semibold tracking-tight"
+							subtitle="Use your existing notes as a reference when setting up structured tiers below, or stage starter tiers to get started quickly."
+							icon={IconFileText}
+							tone="primary"
+							iconVariant="tile"
+							padded
+							divider
+						/>
+					</div>
 					<div class="card-body">
 						<div class="reference-notes-box">{groupInfo.membership_info}</div>
 					</div>
 				</section>
 			{/if}
 
-			<!-- Program Options (Flat Card) -->
-			<section class="card">
+			<!-- Program Options -->
+			<section class="card" aria-labelledby="program-options-heading">
 				<div class="card-accent" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Program Options"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconSettings}
-					tone="primary"
-					iconVariant="tile"
-					padded
-					divider
-				/>
+				<div id="program-options-heading">
+					<ManageCardHeader
+						title="Program Options"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconSettings}
+						tone="primary"
+						iconVariant="tile"
+						padded
+						divider
+					/>
+				</div>
 				<div class="card-body">
 					<div class="settings-grid">
 						<div class="setting-item">
 							<label class="setting-label" for="setting-enabled">Membership enabled</label>
-							<div class="toggle-wrapper">
+							<label class="checkbox-label">
 								<input
 									id="setting-enabled"
 									type="checkbox"
 									checked={program.enabled !== false}
 									onchange={(e) => (program = { ...program, enabled: e.currentTarget.checked })}
-									class="toggle-input"
 								/>
-								<span class="toggle-track" class:checked={program.enabled !== false}>
-									<span class="toggle-thumb" class:checked={program.enabled !== false}></span>
-								</span>
-							</div>
+								<span>{program.enabled !== false ? 'Enabled' : 'Disabled'}</span>
+							</label>
 						</div>
 						<div class="setting-item">
 							<label class="setting-label" for="setting-access">Access mode</label>
@@ -1378,7 +1941,7 @@
 							>
 								<option value="">No default</option>
 								{#each activeTiers as tier (tier.id)}
-									<option value={tier.id}>{tier.name}</option>
+									<option value={tier.id}>{tier.name || 'Untitled tier'}</option>
 								{/each}
 							</select>
 						</div>
@@ -1396,51 +1959,56 @@
 				</div>
 			</section>
 
-			<!-- Tiers Setup (Flat Card) -->
-			<section class="card">
+			<!-- Tiers Setup -->
+			<section class="card" aria-labelledby="membership-tiers-heading">
 				<div class="card-accent success" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Membership Tiers"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconPlus}
-					tone="success"
-					iconVariant="tile"
-					padded
-					divider
-				>
-					{#snippet badges()}
-						<span class="badge">{activeTiers.length} active</span>
-					{/snippet}
-					{#snippet actions()}
-						<button
-							type="button"
-							class="btn btn-sm preset-tonal-tertiary"
-							disabled={busy}
-							onclick={installDefaultTiers}
-						>
-							Import Starter Tiers
-						</button>
-					{/snippet}
-				</ManageCardHeader>
+				<div id="membership-tiers-heading">
+					<ManageCardHeader
+						title="Membership Tiers"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconPlus}
+						tone="success"
+						iconVariant="tile"
+						padded
+						divider
+					>
+						{#snippet badges()}
+							<span class="badge">{activeTiers.length} active</span>
+							{#if deletedTierIds.length > 0}
+								<span class="badge warning">{deletedTierIds.length} staged removal</span>
+							{/if}
+						{/snippet}
+						{#snippet actions()}
+							<button
+								type="button"
+								class="btn btn-sm preset-outlined-surface-500"
+								disabled={busy}
+								onclick={installDefaultTiers}
+							>
+								Import Starter Tiers
+							</button>
+						{/snippet}
+					</ManageCardHeader>
+				</div>
 
 				<div class="card-body">
 					{#if tiers.length === 0}
 						<div class="quick-start">
 							<div class="quick-start-content">
-								<div class="quick-start-icon">
+								<div class="quick-start-icon" aria-hidden="true">
 									<IconPlus class="h-5 w-5" />
 								</div>
 								<div>
 									<p class="quick-start-title">Create your first membership tier</p>
 									<p class="quick-start-desc">
-										Start with recommended free and supporter tiers in one click, or define a custom
-										tier below.
+										Stage recommended free and supporter tiers in your draft, or define a custom
+										tier below before saving.
 									</p>
 								</div>
 							</div>
 							<button
 								type="button"
-								class="btn preset-filled-primary-500"
+								class="btn preset-outlined-primary-500"
 								disabled={busy}
 								onclick={installDefaultTiers}
 							>
@@ -1450,7 +2018,7 @@
 					{:else}
 						<div class="tier-list">
 							{#each tiers as tier (tier.id)}
-								<div class="tier-row">
+								<div class="tier-row" data-testid="manage-tier-row">
 									<div class="tier-fields">
 										<input
 											class="tier-input"
@@ -1487,9 +2055,31 @@
 											</div>
 										</div>
 									</div>
+
+									{#if tier.allow_custom_amount === true}
+										<div class="tier-min-amount-row">
+											<label class="setting-label" for={`tier-${tier.id}-min-price`}>
+												Minimum custom amount (USD)
+											</label>
+											<div class="price-field max-w-xs">
+												<span class="price-prefix">$</span>
+												{@render tierPriceInput(
+													tier,
+													tier.id,
+													'min',
+													`Minimum custom contribution for ${tier.name || 'tier'}`,
+													`tier-${tier.id}-min-price`
+												)}
+											</div>
+										</div>
+									{/if}
+
 									<ManageActionRow>
 										{#snippet lead()}
 											<div class="flex flex-wrap items-center gap-4">
+												{#if String(tier.id).startsWith('draft-')}
+													<span class="badge warning">Draft</span>
+												{/if}
 												<label class="checkbox-label">
 													<input
 														type="checkbox"
@@ -1518,7 +2108,13 @@
 													<input
 														type="checkbox"
 														checked={tier.allow_custom_amount === true}
-														onchange={(e) => (tier.allow_custom_amount = e.currentTarget.checked)}
+														onchange={(e) => {
+															const checked = e.currentTarget.checked;
+															tier.allow_custom_amount = checked;
+															if (checked && tier.min_amount_cents === null) {
+																tier.min_amount_cents = 0;
+															}
+														}}
 													/>
 													<span>Allow custom amount</span>
 												</label>
@@ -1539,9 +2135,9 @@
 						</div>
 					{/if}
 
-					<!-- New Tier Form -->
+					<!-- New Tier Form (stages into local draft) -->
 					<div class="new-tier-form">
-						<h3 class="form-subtitle">Add New Tier</h3>
+						<h3 class="form-subtitle">Stage New Tier</h3>
 						<div class="tier-fields">
 							<input
 								class="tier-input"
@@ -1560,7 +2156,7 @@
 									<span class="price-prefix">$</span>
 									{@render tierPriceInput(
 										newTier,
-										null,
+										'new',
 										'monthly',
 										'New tier monthly contribution',
 										'new-tier-monthly-price'
@@ -1570,7 +2166,7 @@
 									<span class="price-prefix">$</span>
 									{@render tierPriceInput(
 										newTier,
-										null,
+										'new',
 										'annual',
 										'New tier annual contribution',
 										'new-tier-annual-price'
@@ -1578,16 +2174,39 @@
 								</div>
 							</div>
 						</div>
+						{#if newTier.allow_custom_amount === true}
+							<div class="tier-min-amount-row">
+								<label class="setting-label" for="new-tier-min-price">
+									Minimum custom amount (USD)
+								</label>
+								<div class="price-field max-w-xs">
+									<span class="price-prefix">$</span>
+									{@render tierPriceInput(
+										newTier,
+										'new',
+										'min',
+										'New tier minimum custom contribution',
+										'new-tier-min-price'
+									)}
+								</div>
+							</div>
+						{/if}
 						<ManageActionRow>
 							{#snippet lead()}
-								<label class="checkbox-label">
-									<input type="checkbox" bind:checked={newTier.is_default} />
-									<span>Set as default</span>
-								</label>
+								<div class="flex flex-wrap items-center gap-4">
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newTier.is_default} />
+										<span>Set as default</span>
+									</label>
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newTier.allow_custom_amount} />
+										<span>Allow custom amount</span>
+									</label>
+								</div>
 							{/snippet}
 							<button
 								type="button"
-								class="btn preset-tonal-primary"
+								class="btn preset-outlined-primary-500"
 								disabled={busy || !(newTier.name || '').trim()}
 								onclick={createTier}
 							>
@@ -1599,26 +2218,28 @@
 				</div>
 			</section>
 
-			<!-- Membership Policy (Flat Card) -->
-			<section class="card">
+			<!-- Membership Policy -->
+			<section class="card" aria-labelledby="membership-policy-manage-heading">
 				<div class="card-accent" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Membership Policy"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconFileText}
-					tone="primary"
-					iconVariant="tile"
-					padded
-					divider
-				>
-					{#snippet badges()}
-						<span class="version-badge">Version {program.policy_version || 1}</span>
-					{/snippet}
-				</ManageCardHeader>
+				<div id="membership-policy-manage-heading">
+					<ManageCardHeader
+						title="Membership Policy"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconFileText}
+						tone="primary"
+						iconVariant="tile"
+						padded
+						divider
+					>
+						{#snippet badges()}
+							<span class="version-badge">Version {program.policy_version || 1}</span>
+						{/snippet}
+					</ManageCardHeader>
+				</div>
 				<div class="card-body">
 					<p class="card-description">
-						Shown to prospective members during signup. Editing policy text increments the policy
-						version when you save Program and Tiers.
+						Shown to prospective members on public join pages. Editing policy text increments the
+						policy version when you save Program and Tiers.
 					</p>
 					<textarea
 						class="policy-textarea"
@@ -1629,93 +2250,236 @@
 				</div>
 			</section>
 
-			<!-- Custom Application Questions (Flat Card) -->
-			<section class="card">
+			<!-- Custom Application Questions -->
+			<section class="card" aria-labelledby="custom-questions-heading">
 				<div class="card-accent warning" aria-hidden="true"></div>
-				<ManageCardHeader
-					title="Custom Questions"
-					titleClass="text-[0.9375rem] font-semibold tracking-tight"
-					icon={IconUsers}
-					tone="warning"
-					iconVariant="tile"
-					padded
-					divider
-				/>
+				<div id="custom-questions-heading">
+					<ManageCardHeader
+						title="Custom Questions"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						icon={IconUsers}
+						tone="warning"
+						iconVariant="tile"
+						padded
+						divider
+					>
+						{#snippet badges()}
+							<span class="badge">{formFields.filter((f) => f.active !== false).length} active</span
+							>
+						{/snippet}
+					</ManageCardHeader>
+				</div>
 				<div class="card-body">
 					<p class="card-description">
-						Custom fields asked when access mode is set to Private (review required).
+						Custom fields asked when access mode is set to Private (review required). Edits,
+						reordering, additions, and removals save together with Program and Tiers.
 					</p>
 					{#if formFields.length === 0}
 						<p class="empty-text">No custom questions yet.</p>
 					{:else}
 						<div class="field-list">
-							{#each formFields as field (field.id)}
-								<div class="field-row">
-									<div class="field-info">
-										<span class="field-label">{field.label}</span>
-										<span class="field-type">{field.field_type}</span>
-										{#if field.required}
-											<span class="field-required">Required</span>
+							{#each formFields as field, index (field.id)}
+								<div class="field-editor-card" data-testid="manage-question-row">
+									<div class="field-editor-grid">
+										<div class="setting-item">
+											<label class="setting-label" for={`question-label-${field.id}`}>
+												Question label
+											</label>
+											<input
+												id={`question-label-${field.id}`}
+												class="setting-input"
+												placeholder="Question label"
+												bind:value={field.label}
+											/>
+										</div>
+										<div class="setting-item">
+											<label class="setting-label" for={`question-type-${field.id}`}>
+												Field type
+											</label>
+											<select
+												id={`question-type-${field.id}`}
+												class="setting-select"
+												bind:value={field.field_type}
+											>
+												<option value="text">Text</option>
+												<option value="textarea">Textarea</option>
+												<option value="email">Email</option>
+												<option value="phone">Phone</option>
+												<option value="number">Number</option>
+												<option value="select">Select</option>
+												<option value="multiselect">Multiselect</option>
+												<option value="checkbox">Checkbox</option>
+												<option value="date">Date</option>
+											</select>
+										</div>
+										<div class="setting-item">
+											<label class="setting-label" for={`question-order-${field.id}`}>Order</label>
+											<input
+												id={`question-order-${field.id}`}
+												type="number"
+												step="1"
+												class="setting-input"
+												bind:value={field.sort_order}
+											/>
+										</div>
+										<div class="setting-item full-width">
+											<label class="setting-label" for={`question-help-${field.id}`}>
+												Help text (optional)
+											</label>
+											<input
+												id={`question-help-${field.id}`}
+												class="setting-input"
+												placeholder="Clarifying guidance shown below the prompt"
+												bind:value={field.help_text}
+											/>
+										</div>
+										{#if field.field_type === 'select' || field.field_type === 'multiselect'}
+											<div class="setting-item full-width">
+												<label class="setting-label" for={`question-options-${field.id}`}>
+													Options (one per line)
+												</label>
+												<textarea
+													id={`question-options-${field.id}`}
+													class="setting-input w-full"
+													rows="3"
+													placeholder="Option A&#10;Option B"
+													bind:value={field.options_text}></textarea>
+											</div>
 										{/if}
 									</div>
-									<button
-										type="button"
-										class="btn-text danger"
-										aria-label={`Delete question ${field.label}`}
-										disabled={busy}
-										onclick={() => deleteField(field.id)}
-									>
-										<IconTrash class="h-4 w-4" />
-									</button>
+
+									<ManageActionRow>
+										{#snippet lead()}
+											<div class="flex flex-wrap items-center gap-4">
+												{#if String(field.id).startsWith('draft-')}
+													<span class="badge warning">Draft</span>
+												{/if}
+												<label class="checkbox-label">
+													<input type="checkbox" bind:checked={field.required} />
+													<span>Required</span>
+												</label>
+												<label class="checkbox-label">
+													<input type="checkbox" bind:checked={field.active} />
+													<span>Active</span>
+												</label>
+											</div>
+										{/snippet}
+										<button
+											type="button"
+											class="btn btn-sm preset-outlined-surface-500"
+											aria-label={`Move question ${field.label || index + 1} up`}
+											disabled={index === 0 || busy}
+											onclick={() => moveField(index, -1)}
+										>
+											<IconArrowUp class="h-4 w-4" />
+										</button>
+										<button
+											type="button"
+											class="btn btn-sm preset-outlined-surface-500"
+											aria-label={`Move question ${field.label || index + 1} down`}
+											disabled={index === formFields.length - 1 || busy}
+											onclick={() => moveField(index, 1)}
+										>
+											<IconArrowDown class="h-4 w-4" />
+										</button>
+										<button
+											type="button"
+											class="btn-text danger"
+											aria-label={`Delete question ${field.label || index + 1}`}
+											disabled={busy}
+											onclick={() => deleteField(field.id)}
+										>
+											<IconTrash class="h-4 w-4" />
+										</button>
+									</ManageActionRow>
 								</div>
 							{/each}
 						</div>
 					{/if}
 
 					<div class="new-field-form">
-						<h3 class="form-subtitle">Add Custom Question</h3>
-						<div class="field-row-inputs">
-							<input
-								class="setting-input"
-								aria-label="Application field label"
-								placeholder="Question label"
-								bind:value={newField.label}
-							/>
-							<select
-								class="setting-select"
-								aria-label="Application field type"
-								bind:value={newField.field_type}
-							>
-								<option value="text">Text</option>
-								<option value="textarea">Textarea</option>
-								<option value="email">Email</option>
-								<option value="phone">Phone</option>
-								<option value="number">Number</option>
-								<option value="select">Select</option>
-								<option value="multiselect">Multiselect</option>
-								<option value="checkbox">Checkbox</option>
-								<option value="date">Date</option>
-							</select>
+						<h3 class="form-subtitle">Stage Custom Question</h3>
+						<div class="field-editor-grid mb-3">
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-label">Question label</label>
+								<input
+									id="new-question-label"
+									class="setting-input"
+									aria-label="Application field label"
+									placeholder="Question label"
+									bind:value={newField.label}
+								/>
+							</div>
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-type">Field type</label>
+								<select
+									id="new-question-type"
+									class="setting-select"
+									aria-label="Application field type"
+									bind:value={newField.field_type}
+								>
+									<option value="text">Text</option>
+									<option value="textarea">Textarea</option>
+									<option value="email">Email</option>
+									<option value="phone">Phone</option>
+									<option value="number">Number</option>
+									<option value="select">Select</option>
+									<option value="multiselect">Multiselect</option>
+									<option value="checkbox">Checkbox</option>
+									<option value="date">Date</option>
+								</select>
+							</div>
+							<div class="setting-item">
+								<label class="setting-label" for="new-question-order">Order</label>
+								<input
+									id="new-question-order"
+									type="number"
+									step="1"
+									class="setting-input"
+									bind:value={newField.sort_order}
+								/>
+							</div>
+							<div class="setting-item full-width">
+								<label class="setting-label" for="new-question-help">Help text (optional)</label>
+								<input
+									id="new-question-help"
+									class="setting-input"
+									placeholder="Clarifying guidance shown below the prompt"
+									bind:value={newField.help_text}
+								/>
+							</div>
+							{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
+								<div class="setting-item full-width">
+									<label class="setting-label" for="new-question-options">
+										Options (one per line)
+									</label>
+									<textarea
+										id="new-question-options"
+										class="setting-input w-full"
+										aria-label="Application field options"
+										placeholder="Options (one per line)"
+										bind:value={newField.options_text}
+										rows="3"></textarea>
+								</div>
+							{/if}
 						</div>
-						{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
-							<textarea
-								class="setting-input mb-3 w-full"
-								aria-label="Application field options"
-								placeholder="Options (one per line)"
-								bind:value={newField.options_text}
-								rows="3"></textarea>
-						{/if}
 						<ManageActionRow>
 							{#snippet lead()}
-								<label class="checkbox-label">
-									<input type="checkbox" bind:checked={newField.required} />
-									<span>Required</span>
-								</label>
+								<div class="flex flex-wrap items-center gap-4">
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newField.required} />
+										<span>Required</span>
+									</label>
+									<label class="checkbox-label">
+										<input type="checkbox" bind:checked={newField.active} />
+										<span>Active</span>
+									</label>
+								</div>
 							{/snippet}
 							<button
 								type="button"
-								class="btn preset-tonal-primary"
-								disabled={busy || !newField.label}
+								class="btn preset-outlined-primary-500"
+								disabled={busy || !String(newField.label || '').trim()}
 								onclick={createField}
 							>
 								<IconPlus class="h-4 w-4" />
@@ -1727,9 +2491,9 @@
 			</section>
 
 			<!-- Shared Payment Status Card -->
-			<section class="card">
+			<section class="card" aria-labelledby="payment-status-heading">
 				<div class="card-accent" aria-hidden="true"></div>
-				<div class="card-body">
+				<div class="card-body" id="payment-status-heading">
 					<GroupStripePaymentCard
 						{slug}
 						stripeConnection={stripeConnectionState}
@@ -1739,6 +2503,7 @@
 						returnTo={`/groups/${slug}/manage/membership?view=program`}
 						stripeStatus={data?.stripe_status || ''}
 						stripeReason={data?.stripe_reason || ''}
+						primaryAction={false}
 						onOpenProgramAndTiers={() => setActiveView('program')}
 						onDisconnected={() => {
 							stripeConnectionState = {
@@ -1754,23 +2519,27 @@
 				</div>
 			</section>
 
-			<!-- Unified Save Footer -->
-			<div class="unified-save-bar">
+			<!-- Unified Save Footer (Single Primary Action on Program and Tiers) -->
+			<div class="unified-save-bar" class:dirty={isProgramDirty}>
 				<div class="unified-save-copy">
-					<span class="font-medium">Unified setup save</span>
-					<span class="text-xs opacity-75">
-						Saves program options, policy text, tier edits, and default tier selection together.
+					<span class="font-bold tracking-wide uppercase">
+						{isProgramDirty ? 'Unsaved setup changes' : 'Program and Tiers saved'}
+					</span>
+					<span class="text-surface-300 text-xs">
+						{isProgramDirty
+							? 'Saves program options, policy version, staged tiers, and custom questions atomically.'
+							: 'Edit program rules, policy text, tiers, or custom questions above to enable saving.'}
 					</span>
 				</div>
 				<button
 					type="button"
-					class="btn preset-filled-primary-500"
-					disabled={busy || savingProgram}
+					class="btn preset-filled-primary-500 px-7 py-4"
+					disabled={!isProgramDirty || busy || savingProgram}
 					onclick={saveProgramAndTiers}
 					data-testid="save-program-and-tiers"
 				>
 					{#if savingProgram}
-						<IconLoader class="h-4 w-4 animate-spin" />
+						<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
 						<span>Saving…</span>
 					{:else}
 						<IconSave class="h-4 w-4" />
@@ -1784,13 +2553,14 @@
 
 <style>
 	.membership-manage {
-		--card-bg: color-mix(in oklab, var(--color-surface-900) 98%, var(--color-surface-500) 2%);
-		--card-border: color-mix(in oklab, var(--color-surface-500) 12%, transparent);
-		--hover-bg: color-mix(in oklab, var(--color-surface-800) 80%, transparent);
-		--active-bg: color-mix(in oklab, var(--color-primary-500) 8%, var(--color-surface-900) 92%);
-		--active-border: color-mix(in oklab, var(--color-primary-500) 35%, transparent);
-		--input-bg: color-mix(in oklab, var(--color-surface-950) 70%, transparent);
-		--input-border: color-mix(in oklab, var(--color-surface-500) 30%, transparent);
+		--color-error-contrast-500: var(--color-surface-950);
+		--card-bg: var(--color-surface-900);
+		--card-border: var(--color-surface-800);
+		--hover-bg: var(--color-surface-800);
+		--active-bg: var(--color-surface-950);
+		--active-border: var(--color-primary-500);
+		--input-bg: var(--color-surface-950);
+		--input-border: var(--color-surface-500);
 
 		max-width: 72rem;
 		margin: 0 auto;
@@ -1806,63 +2576,67 @@
 		}
 	}
 
+	.membership-manage :global(.btn[class*='preset-outlined-']) {
+		border-width: 2px;
+		color: var(--color-surface-50);
+	}
+
 	.view-header {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
+		border-bottom: 2px solid var(--card-border);
 	}
 
 	.view-tabs {
 		display: inline-flex;
 		flex-wrap: wrap;
-		gap: 0.375rem;
-		padding: 0.3125rem;
-		border-radius: 0.875rem;
-		background: var(--card-bg);
-		border: 1px solid var(--card-border);
+		gap: 0;
 	}
 
 	.view-tab {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0.5rem 0.875rem;
-		border-radius: 0.625rem;
-		border: 1px solid transparent;
+		min-height: 2.75rem;
+		padding: 0.625rem 1rem;
+		border-radius: 0;
+		border: none;
+		border-bottom: 4px solid transparent;
 		background: transparent;
-		color: inherit;
+		color: var(--color-surface-300);
 		font-size: 0.875rem;
-		font-weight: 600;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 		cursor: pointer;
-		opacity: 0.72;
-		transition: all 160ms ease;
 	}
 
 	.view-tab:hover {
-		opacity: 1;
+		color: var(--color-surface-50);
 		background: var(--hover-bg);
 	}
 
 	.view-tab.active {
-		opacity: 1;
-		background: var(--active-bg);
-		border-color: var(--active-border);
-		color: var(--color-primary-300);
+		color: var(--color-primary-500);
+		border-bottom-color: var(--color-primary-500);
+		background: var(--card-bg);
 	}
 
-	.tab-pill {
-		font-size: 0.75rem;
-		font-weight: 600;
-		padding: 0.0625rem 0.45rem;
-		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-500) 20%, transparent);
+	.tab-tag {
+		font-size: 0.6875rem;
+		font-weight: 700;
+		padding: 0.125rem 0.45rem;
+		border-radius: 0;
+		background: var(--color-surface-800);
+		color: var(--color-surface-200);
 	}
 
-	.tab-pill.warning {
-		background: color-mix(in oklab, var(--color-warning-500) 20%, transparent);
-		color: var(--color-warning-300);
+	.tab-tag.warning {
+		background: var(--color-warning-500);
+		color: var(--color-surface-950);
 	}
 
 	.view-panel {
@@ -1873,19 +2647,22 @@
 
 	/* Banners */
 	.banner {
-		border-radius: 1rem;
+		border-radius: 0;
 		padding: 1rem 1.25rem;
-		animation: slide-in 300ms ease both;
+		background: var(--color-surface-900);
+		border: 2px solid var(--card-border);
 	}
 
 	.banner.success {
-		background: color-mix(in oklab, var(--color-success-500) 8%, var(--color-surface-950) 92%);
-		border: 1px solid color-mix(in oklab, var(--color-success-500) 20%, transparent);
+		border-color: var(--color-success-500);
+	}
+
+	.banner.warning {
+		border-color: var(--color-warning-500);
 	}
 
 	.banner.error {
-		background: color-mix(in oklab, var(--color-error-500) 8%, var(--color-surface-950) 92%);
-		border: 1px solid color-mix(in oklab, var(--color-error-500) 20%, transparent);
+		border-color: var(--color-error-500);
 	}
 
 	.banner-content {
@@ -1920,71 +2697,73 @@
 		justify-content: center;
 		width: 2rem;
 		height: 2rem;
-		border-radius: 9999px;
+		border-radius: 0;
 	}
 
 	.banner-icon.success {
-		background: color-mix(in oklab, var(--color-success-500) 15%, transparent);
-		color: var(--color-success-400);
+		background: var(--color-success-500);
+		color: var(--color-surface-950);
 	}
 
 	.banner-icon.error {
-		background: color-mix(in oklab, var(--color-error-500) 15%, transparent);
-		color: var(--color-error-400);
+		background: var(--color-error-500);
+		color: var(--color-surface-950);
 	}
 
 	.banner-icon.warning {
-		background: color-mix(in oklab, var(--color-warning-500) 15%, transparent);
-		color: var(--color-warning-400);
+		background: var(--color-warning-500);
+		color: var(--color-surface-950);
 	}
 
 	.banner-title {
 		font-size: 0.875rem;
-		font-weight: 600;
+		font-weight: 700;
 		line-height: 1.25;
 	}
 
 	.banner-subtitle {
 		margin-top: 0.125rem;
 		font-size: 0.75rem;
-		opacity: 0.8;
+		color: var(--color-surface-300);
 	}
 
 	/* Stats Grid */
 	.stats-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.75rem;
+		border-top: 2px solid var(--card-border);
+		border-right: 2px solid var(--card-border);
 	}
 
 	@media (min-width: 640px) {
 		.stats-grid {
 			grid-template-columns: repeat(4, minmax(0, 1fr));
-			gap: 1rem;
 		}
 	}
 
 	.stat-card {
 		background: var(--card-bg);
-		border: 1px solid var(--card-border);
-		border-radius: 1rem;
+		border-bottom: 2px solid var(--card-border);
+		border-left: 2px solid var(--card-border);
+		border-radius: 0;
 		padding: 1rem;
-		text-align: center;
+		text-align: left;
 	}
 
 	.stat-label {
-		font-size: 0.75rem;
-		font-weight: 500;
-		opacity: 0.6;
+		font-size: 0.6875rem;
+		font-weight: 700;
+		color: var(--color-surface-300);
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: 0.14em;
 		margin-bottom: 0.25rem;
 	}
 
 	.stat-value {
 		font-size: 1.75rem;
-		font-weight: 700;
+		font-weight: 800;
 		line-height: 1.2;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.stat-value.success {
@@ -2000,8 +2779,8 @@
 		position: relative;
 		background: var(--card-bg);
 		border: 1px solid var(--card-border);
+		border-radius: 0;
 		overflow: hidden;
-		animation: card-in 360ms ease both;
 	}
 
 	.card-accent {
@@ -2009,7 +2788,7 @@
 		top: 0;
 		left: 0;
 		right: 0;
-		height: 3px;
+		height: 4px;
 		background: var(--color-primary-500);
 		pointer-events: none;
 	}
@@ -2028,21 +2807,26 @@
 
 	.card-description {
 		font-size: 0.875rem;
-		opacity: 0.75;
+		color: var(--color-surface-300);
 		margin-bottom: 1rem;
 	}
 
 	.badge {
 		font-size: 0.6875rem;
-		font-weight: 600;
-		padding: 0.25rem 0.5rem;
-		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-500) 18%, transparent);
+		font-weight: 700;
+		padding: 0.2rem 0.5rem;
+		border-radius: 0;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		background: var(--color-surface-950);
+		border: 1px solid var(--color-surface-600);
+		color: var(--color-surface-200);
 	}
 
 	.badge.warning {
-		background: color-mix(in oklab, var(--color-warning-500) 16%, transparent);
-		color: var(--color-warning-400);
+		background: var(--color-warning-500);
+		border-color: var(--color-warning-500);
+		color: var(--color-surface-950);
 	}
 
 	/* Roster Filters & Rows */
@@ -2064,7 +2848,7 @@
 		left: 0.875rem;
 		top: 50%;
 		transform: translateY(-50%);
-		opacity: 0.5;
+		color: var(--color-surface-400);
 		pointer-events: none;
 	}
 
@@ -2072,20 +2856,25 @@
 		width: 100%;
 		padding: 0.625rem 0.875rem 0.625rem 2.5rem;
 		font-size: 0.875rem;
-		border-radius: 0.625rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
-		color: inherit;
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
+	}
+
+	.search-input input:focus {
+		outline: none;
+		border-color: var(--color-primary-500);
 	}
 
 	.filters-row .select {
 		min-width: min(100%, 140px);
 		padding: 0.625rem 2rem 0.625rem 0.875rem;
 		font-size: 0.875rem;
-		border-radius: 0.625rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
-		color: inherit;
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
 		cursor: pointer;
 	}
 
@@ -2098,22 +2887,27 @@
 	.application-list {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		border-top: 2px solid var(--card-border);
 	}
 
-	.member-row {
-		border: 1px solid var(--card-border);
-		border-radius: 0.75rem;
-		background: color-mix(in oklab, var(--color-surface-950) 40%, transparent);
-		overflow: hidden;
+	.member-row,
+	.application-row {
+		border-bottom: 1px solid var(--card-border);
+		border-left: 1px solid var(--card-border);
+		border-right: 1px solid var(--card-border);
+		border-radius: 0;
+		background: var(--color-surface-950);
 	}
 
-	.member-row.expanded {
-		border-color: var(--active-border);
+	.member-row.expanded,
+	.application-row.expanded {
+		border-left: 4px solid var(--color-primary-500);
 	}
 
-	.member-row-header {
+	.member-row-header,
+	.application-row-header {
 		width: 100%;
+		min-height: 3.25rem;
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
@@ -2125,7 +2919,8 @@
 		cursor: pointer;
 	}
 
-	.member-row-header:hover {
+	.member-row-header:hover,
+	.application-row-header:hover {
 		background: var(--hover-bg);
 	}
 
@@ -2133,7 +2928,7 @@
 	.member-avatar-fallback {
 		width: 2.25rem;
 		height: 2.25rem;
-		border-radius: 9999px;
+		border-radius: 0;
 		flex-shrink: 0;
 		object-fit: cover;
 	}
@@ -2143,9 +2938,9 @@
 		align-items: center;
 		justify-content: center;
 		font-size: 0.75rem;
-		font-weight: 700;
-		background: color-mix(in oklab, var(--color-primary-500) 20%, transparent);
-		color: var(--color-primary-300);
+		font-weight: 800;
+		background: var(--color-secondary-500);
+		color: var(--color-surface-50);
 	}
 
 	.member-info,
@@ -2157,7 +2952,7 @@
 	.member-name,
 	.application-name {
 		font-size: 0.9375rem;
-		font-weight: 600;
+		font-weight: 700;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -2170,23 +2965,30 @@
 		flex-wrap: wrap;
 		gap: 0.375rem;
 		font-size: 0.75rem;
-		opacity: 0.7;
+		color: var(--color-surface-300);
 		margin-top: 0.125rem;
+	}
+
+	.application-email {
+		color: var(--color-surface-200);
+		font-weight: 500;
 	}
 
 	.tier-badge {
 		font-size: 0.6875rem;
-		font-weight: 500;
+		font-weight: 700;
 		padding: 0.125rem 0.375rem;
-		background: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.25rem;
+		background: var(--color-surface-900);
+		border: 1px solid var(--color-surface-700);
+		border-radius: 0;
 	}
 
 	.dot {
 		opacity: 0.5;
 	}
 
-	.member-status {
+	.member-status,
+	.application-status {
 		flex-shrink: 0;
 	}
 
@@ -2194,40 +2996,45 @@
 		display: inline-flex;
 		align-items: center;
 		padding: 0.1875rem 0.5rem;
-		border-radius: 9999px;
+		border-radius: 0;
 		font-size: 0.6875rem;
-		font-weight: 600;
-		text-transform: capitalize;
-		background: color-mix(in oklab, var(--color-surface-500) 20%, transparent);
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		background: var(--color-surface-800);
+		color: var(--color-surface-50);
 	}
 
 	.status-badge.success {
-		background: color-mix(in oklab, var(--color-success-500) 16%, transparent);
-		color: var(--color-success-400);
+		background: var(--color-success-500);
+		color: var(--color-surface-950);
 	}
 
 	.status-badge.warning {
-		background: color-mix(in oklab, var(--color-warning-500) 16%, transparent);
-		color: var(--color-warning-400);
+		background: var(--color-warning-500);
+		color: var(--color-surface-950);
 	}
 
 	.status-badge.error {
-		background: color-mix(in oklab, var(--color-error-500) 16%, transparent);
-		color: var(--color-error-400);
+		background: var(--color-error-500);
+		color: var(--color-surface-950);
 	}
 
 	:global(.chevron) {
 		transition: transform 180ms ease;
-		opacity: 0.6;
+		color: var(--color-surface-300);
+		flex-shrink: 0;
 	}
 
 	:global(.chevron.rotate) {
 		transform: rotate(180deg);
 	}
 
-	.member-details {
+	.member-details,
+	.application-details {
 		padding: 0.875rem 1rem 1rem;
 		border-top: 1px solid var(--card-border);
+		background: var(--color-surface-900);
 		display: flex;
 		flex-direction: column;
 		gap: 0.875rem;
@@ -2254,7 +3061,7 @@
 	}
 
 	.detail-label {
-		opacity: 0.65;
+		color: var(--color-surface-300);
 	}
 
 	.status-actions {
@@ -2266,19 +3073,84 @@
 
 	.action-label {
 		font-size: 0.75rem;
-		opacity: 0.7;
+		color: var(--color-surface-300);
 	}
 
-	.application-row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.75rem 1rem;
+	.eyebrow-label {
+		font-size: 0.6875rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
+		color: var(--color-surface-300);
+	}
+
+	.application-answers-box,
+	.reviewed-notes-box {
+		padding: 0.75rem 0.875rem;
+		background: var(--color-surface-950);
 		border: 1px solid var(--card-border);
-		border-radius: 0.75rem;
-		background: color-mix(in oklab, var(--color-surface-950) 40%, transparent);
+		border-radius: 0;
+	}
+
+	.answers-list {
+		margin-top: 0.5rem;
+		display: grid;
+		gap: 0.625rem;
+	}
+
+	.answer-item {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		padding-bottom: 0.5rem;
+		border-bottom: 1px solid var(--card-border);
+	}
+
+	.answer-item:last-child {
+		padding-bottom: 0;
+		border-bottom: none;
+	}
+
+	.answer-question {
+		font-size: 0.75rem;
+		font-weight: 700;
+		color: var(--color-surface-300);
+	}
+
+	.answer-value {
+		font-size: 0.875rem;
+		color: var(--color-surface-50);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.empty-answer-text {
+		margin-top: 0.375rem;
+		font-size: 0.8125rem;
+		color: var(--color-surface-300);
+	}
+
+	.application-review-form {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+
+	.review-notes-textarea {
+		width: 100%;
+		padding: 0.625rem 0.875rem;
+		font-size: 0.875rem;
+		border-radius: 0;
+		background: var(--input-bg);
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
+		resize: vertical;
+		font-family: inherit;
+	}
+
+	.review-notes-textarea:focus {
+		outline: none;
+		border-color: var(--color-primary-500);
 	}
 
 	/* Manual Add Member Form */
@@ -2311,20 +3183,29 @@
 		gap: 0.375rem;
 	}
 
-	.form-field label {
-		font-size: 0.8125rem;
-		font-weight: 500;
-		opacity: 0.85;
+	.form-field label,
+	.setting-label {
+		font-size: 0.75rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
+		color: var(--color-surface-300);
 	}
 
 	.form-field input,
 	.form-field select {
 		padding: 0.625rem 0.875rem;
 		font-size: 0.875rem;
-		border-radius: 0.625rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
-		color: inherit;
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
+	}
+
+	.form-field input:focus,
+	.form-field select:focus {
+		outline: none;
+		border-color: var(--color-primary-500);
 	}
 
 	.submit-field {
@@ -2343,17 +3224,15 @@
 
 	.field-hint {
 		font-size: 0.75rem;
-		opacity: 0.7;
+		color: var(--color-surface-300);
 	}
 
 	.field-hint.success {
 		color: var(--color-success-400);
-		opacity: 1;
 	}
 
 	.field-hint.warning {
 		color: var(--color-warning-400);
-		opacity: 1;
 	}
 
 	.notes-callout {
@@ -2363,9 +3242,9 @@
 		justify-content: space-between;
 		gap: 0.75rem;
 		padding: 0.875rem 1rem;
-		border-radius: 0.75rem;
-		background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		border-radius: 0;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-primary-500);
 	}
 
 	.reference-notes-box {
@@ -2373,9 +3252,9 @@
 		font-size: 0.875rem;
 		line-height: 1.5;
 		padding: 0.875rem 1rem;
-		border-radius: 0.75rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
+		border: 2px solid var(--input-border);
 	}
 
 	/* Program Settings & Tiers */
@@ -2395,21 +3274,15 @@
 		grid-column: 1 / -1;
 	}
 
-	.setting-label {
-		font-size: 0.8125rem;
-		font-weight: 500;
-		opacity: 0.8;
-	}
-
 	.setting-input,
 	.setting-select,
 	.tier-input {
 		padding: 0.625rem 0.875rem;
 		font-size: 0.875rem;
-		border-radius: 0.625rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
-		color: inherit;
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
 	}
 
 	.setting-input:focus,
@@ -2421,83 +3294,28 @@
 
 	.setting-select {
 		cursor: pointer;
-		appearance: none;
-		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-		background-repeat: no-repeat;
-		background-position: right 0.75rem center;
-		background-size: 1rem;
-		padding-right: 2.5rem;
-	}
-
-	/* Toggle Switch */
-	.toggle-wrapper {
-		position: relative;
-		display: inline-flex;
-		align-items: center;
-		cursor: pointer;
-	}
-
-	.toggle-input {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		white-space: nowrap;
-		border-width: 0;
-	}
-
-	.toggle-track {
-		display: block;
-		width: 2.75rem;
-		height: 1.5rem;
-		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-500) 40%, transparent);
-		border: 1px solid var(--input-border);
-		transition: all 200ms ease;
-		position: relative;
-	}
-
-	.toggle-track.checked {
-		background: var(--color-primary-500);
-		border-color: var(--color-primary-500);
-	}
-
-	.toggle-thumb {
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: calc(1.5rem - 6px);
-		height: calc(1.5rem - 6px);
-		border-radius: 9999px;
-		background: white;
-		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-		transition: transform 200ms ease;
-	}
-
-	.toggle-thumb.checked {
-		transform: translateX(1.25rem);
 	}
 
 	.version-badge {
 		display: inline-block;
 		font-size: 0.6875rem;
-		font-weight: 500;
-		padding: 0.25rem 0.5rem;
-		background: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.25rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 0.2rem 0.5rem;
+		background: var(--color-surface-950);
+		border: 1px solid var(--color-surface-600);
+		border-radius: 0;
 	}
 
 	.policy-textarea {
 		width: 100%;
 		padding: 0.75rem;
 		font-size: 0.875rem;
-		border-radius: 0.625rem;
+		border-radius: 0;
 		background: var(--input-bg);
-		border: 1px solid var(--input-border);
-		color: inherit;
+		border: 2px solid var(--input-border);
+		color: var(--color-surface-50);
 		resize: vertical;
 		min-height: 8rem;
 		font-family: inherit;
@@ -2508,31 +3326,48 @@
 		border-color: var(--color-primary-500);
 	}
 
-	.tier-list {
+	.tier-list,
+	.field-list {
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
 		margin-bottom: 1.5rem;
 	}
 
-	.tier-row {
-		background: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
-		border-radius: 0.75rem;
-		padding: 0.75rem;
+	.tier-row,
+	.field-editor-card {
+		background: var(--color-surface-950);
+		border-radius: 0;
+		padding: 0.875rem;
 		border: 1px solid var(--card-border);
 	}
 
 	.tier-fields {
 		display: grid;
-		grid-template-columns: minmax(0, 1.5fr) minmax(0, 2fr) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.8fr) minmax(0, 1.2fr);
 		gap: 0.5rem;
 		margin-bottom: 0.75rem;
 	}
 
+	.field-editor-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(6rem, 0.6fr);
+		gap: 0.75rem;
+		margin-bottom: 0.75rem;
+	}
+
 	@media (max-width: 640px) {
-		.tier-fields {
+		.tier-fields,
+		.field-editor-grid {
 			grid-template-columns: minmax(0, 1fr);
 		}
+	}
+
+	.tier-min-amount-row {
+		display: flex;
+		flex-direction: column;
+		gap: 0.375rem;
+		margin-bottom: 0.75rem;
 	}
 
 	.price-inputs {
@@ -2547,15 +3382,18 @@
 		align-content: start;
 		align-items: center;
 		background: var(--input-bg);
-		border-radius: 0.5rem;
-		border: 1px solid var(--input-border);
-		overflow: hidden;
+		border-radius: 0;
+		border: 2px solid var(--input-border);
+	}
+
+	.price-field:focus-within {
+		border-color: var(--color-primary-500);
 	}
 
 	.price-prefix {
-		padding: 0.5rem 0.5rem;
+		padding: 0.5rem;
 		font-size: 0.875rem;
-		opacity: 0.6;
+		color: var(--color-surface-300);
 		border-right: 1px solid var(--input-border);
 	}
 
@@ -2575,123 +3413,81 @@
 		grid-column: 1 / -1;
 		margin: 0;
 		padding: 0.25rem 0.5rem;
-		color: var(--color-error-500);
+		font-size: 0.75rem;
+		color: var(--color-error-400);
 		overflow-wrap: anywhere;
 	}
 
 	.new-tier-form,
 	.new-field-form {
-		background: color-mix(in oklab, var(--color-surface-950) 30%, transparent);
-		border-radius: 0.75rem;
+		background: var(--color-surface-950);
+		border-radius: 0;
 		padding: 1rem;
-		border: 1px dashed var(--card-border);
+		border: 2px solid var(--card-border);
 	}
 
 	.form-subtitle {
-		font-size: 0.8125rem;
-		font-weight: 600;
+		font-size: 0.75rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
 		margin-bottom: 0.75rem;
-		opacity: 0.85;
+		color: var(--color-surface-200);
 	}
 
 	.checkbox-label {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
+		min-height: 2.25rem;
 		font-size: 0.8125rem;
 		cursor: pointer;
 	}
 
 	.checkbox-label input[type='checkbox'] {
-		width: 1rem;
-		height: 1rem;
-		accent-color: var(--color-primary-500);
+		width: 1.125rem;
+		height: 1.125rem;
+		border-radius: 0;
+		border: 2px solid var(--color-surface-500);
+		background-color: var(--color-surface-950);
+		accent-color: var(--color-secondary-500);
+	}
+
+	.checkbox-label input[type='checkbox']:checked {
+		background-color: var(--color-secondary-500);
+		border-color: var(--color-secondary-500);
 	}
 
 	.btn-text {
-		background: none;
-		border: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 2.5rem;
+		min-height: 2.5rem;
+		background: transparent;
+		border: 1px solid transparent;
 		padding: 0.375rem;
-		border-radius: 0.5rem;
+		border-radius: 0;
 		cursor: pointer;
-		color: inherit;
-		opacity: 0.75;
+		color: var(--color-surface-200);
 	}
 
 	.btn-text.danger:hover {
-		color: var(--color-error-400);
-		background: color-mix(in oklab, var(--color-error-500) 12%, transparent);
-		opacity: 1;
-	}
-
-	.field-list {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1.5rem;
-	}
-
-	.field-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 0.625rem 0.75rem;
-		background: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
-		border-radius: 0.5rem;
-		border: 1px solid var(--card-border);
-	}
-
-	.field-info {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-	}
-
-	.field-label {
-		font-size: 0.875rem;
-		font-weight: 500;
-	}
-
-	.field-type {
-		font-size: 0.6875rem;
-		padding: 0.125rem 0.375rem;
-		background: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.25rem;
-		opacity: 0.8;
-	}
-
-	.field-required {
-		font-size: 0.6875rem;
-		padding: 0.125rem 0.375rem;
-		background: color-mix(in oklab, var(--color-warning-500) 15%, transparent);
-		color: var(--color-warning-400);
-		border-radius: 0.25rem;
-	}
-
-	.field-row-inputs {
-		display: grid;
-		grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-		gap: 0.5rem;
-		margin-bottom: 0.75rem;
-	}
-
-	@media (max-width: 480px) {
-		.field-row-inputs {
-			grid-template-columns: minmax(0, 1fr);
-		}
+		color: var(--color-error-300);
+		border-color: var(--color-error-500);
+		background: var(--color-surface-900);
 	}
 
 	.empty-text {
 		font-size: 0.875rem;
-		opacity: 0.6;
+		color: var(--color-surface-300);
 		padding: 0.5rem 0 1rem;
 	}
 
 	.quick-start {
-		background: color-mix(in oklab, var(--color-primary-500) 8%, var(--color-surface-950) 92%);
-		border: 1px dashed color-mix(in oklab, var(--color-primary-500) 40%, transparent);
-		border-radius: 0.75rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-primary-500);
+		border-radius: 0;
 		padding: 1.25rem;
 		margin-bottom: 1.5rem;
 	}
@@ -2707,9 +3503,9 @@
 		flex-shrink: 0;
 		width: 2.5rem;
 		height: 2.5rem;
-		border-radius: 0.625rem;
-		background: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
-		color: var(--color-primary-400);
+		border-radius: 0;
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -2717,14 +3513,14 @@
 
 	.quick-start-title {
 		font-size: 0.9375rem;
-		font-weight: 600;
+		font-weight: 700;
 		margin-bottom: 0.25rem;
-		color: var(--color-primary-300);
+		color: var(--color-primary-400);
 	}
 
 	.quick-start-desc {
 		font-size: 0.8125rem;
-		opacity: 0.7;
+		color: var(--color-surface-300);
 		line-height: 1.4;
 	}
 
@@ -2735,15 +3531,19 @@
 		justify-content: space-between;
 		gap: 1rem;
 		padding: 1rem 1.25rem;
-		border-radius: 1rem;
+		border-radius: 0;
 		background: var(--card-bg);
-		border: 1px solid var(--active-border);
+		border: 2px solid var(--card-border);
+	}
+
+	.unified-save-bar.dirty {
+		border-color: var(--color-primary-500);
 	}
 
 	.unified-save-copy {
 		display: flex;
 		flex-direction: column;
-		gap: 0.125rem;
+		gap: 0.2rem;
 	}
 
 	.empty-state {
@@ -2761,42 +3561,21 @@
 		justify-content: center;
 		width: 3.5rem;
 		height: 3.5rem;
-		border-radius: 1rem;
-		background: color-mix(in oklab, var(--color-surface-500) 10%, transparent);
-		color: color-mix(in oklab, var(--color-surface-300) 60%, transparent);
+		border-radius: 0;
+		background: var(--color-surface-950);
+		border: 2px solid var(--card-border);
+		color: var(--color-surface-300);
 		margin-bottom: 1rem;
 	}
 
 	.empty-title {
 		font-size: 1rem;
-		font-weight: 600;
+		font-weight: 700;
 		margin-bottom: 0.25rem;
 	}
 
 	.empty-subtitle {
 		font-size: 0.8125rem;
-		opacity: 0.6;
-	}
-
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
-	@keyframes slide-in {
-		from {
-			opacity: 0;
-			transform: translateY(-8px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
+		color: var(--color-surface-300);
 	}
 </style>

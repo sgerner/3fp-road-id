@@ -2,6 +2,7 @@ import { isSafeInternalPath } from '#lib/security/navigation.js';
 
 export const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
 const MEMBERSHIP_CONTACT_STORAGE_PREFIX = '3fp:membership_handoff_contact:';
+const MEMBERSHIP_AUTO_JOIN_STORAGE_PREFIX = '3fp:membership_handoff_auto_join:';
 
 /**
  * @typedef {{
@@ -29,16 +30,46 @@ function sanitizeParamText(value, maxLength = 120) {
 }
 
 /**
+ * Resolves browser storage buckets for short-lived handoffs.
+ * When `storageOverride` is omitted, prefers `localStorage` with `sessionStorage`
+ * fallback so magic links opened in a new browser tab preserve stashed club details.
+ *
  * @param {StorageLike | null | undefined} [storageOverride]
- * @returns {StorageLike | null}
+ * @returns {StorageLike[]}
  */
-function resolveSessionStorage(storageOverride) {
-	if (storageOverride !== undefined) return storageOverride || null;
-	if (typeof window === 'undefined') return null;
+function resolveHandoffStorages(storageOverride) {
+	if (storageOverride !== undefined) {
+		return storageOverride ? [storageOverride] : [];
+	}
+	if (typeof window === 'undefined') return [];
+	/** @type {StorageLike[]} */
+	const list = [];
 	try {
-		return window.sessionStorage || null;
+		if (window.localStorage) list.push(window.localStorage);
 	} catch {
-		return null;
+		// Ignore restricted localStorage access.
+	}
+	try {
+		if (window.sessionStorage && !list.includes(window.sessionStorage)) {
+			list.push(window.sessionStorage);
+		}
+	} catch {
+		// Ignore restricted sessionStorage access.
+	}
+	return list;
+}
+
+/**
+ * @param {StorageLike[]} storages
+ * @param {string} key
+ */
+function removeKeyFromStorages(storages, key) {
+	for (const storage of storages) {
+		try {
+			storage.removeItem(key);
+		} catch {
+			// Ignore storage cleanup errors.
+		}
 	}
 }
 
@@ -49,6 +80,15 @@ function resolveSessionStorage(storageOverride) {
 export function buildMembershipContactStorageKey(slug) {
 	const cleanSlug = sanitizeParamText(slug, 120);
 	return cleanSlug ? `${MEMBERSHIP_CONTACT_STORAGE_PREFIX}${cleanSlug}` : '';
+}
+
+/**
+ * @param {unknown} slug
+ * @returns {string}
+ */
+export function buildMembershipAutoJoinStorageKey(slug) {
+	const cleanSlug = sanitizeParamText(slug, 120);
+	return cleanSlug ? `${MEMBERSHIP_AUTO_JOIN_STORAGE_PREFIX}${cleanSlug}` : '';
 }
 
 /**
@@ -68,36 +108,40 @@ export function buildMembershipContactStorageKey(slug) {
  */
 export function stashMembershipContactHandoff(slug, contact = {}, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
-	const storage = resolveSessionStorage(options.storage);
-	if (!key || !storage) return false;
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return false;
 
 	const full_name = sanitizeParamText(contact?.fullName ?? contact?.full_name ?? '', 120);
 	const email = sanitizeParamText(contact?.email ?? '', 254).toLowerCase();
 	const phone = sanitizeParamText(contact?.phone ?? '', 40);
 
-	try {
-		if (!full_name && !email && !phone) {
-			storage.removeItem(key);
-			return false;
-		}
-		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
-		const ttlMs =
-			Number.isFinite(options.ttlMs) && Number(options.ttlMs) > 0
-				? Number(options.ttlMs)
-				: MEMBERSHIP_CONTACT_HANDOFF_TTL_MS;
-		storage.setItem(
-			key,
-			JSON.stringify({
-				full_name,
-				email,
-				phone,
-				expires_at: now + ttlMs
-			})
-		);
-		return true;
-	} catch {
+	if (!full_name && !email && !phone) {
+		removeKeyFromStorages(storages, key);
 		return false;
 	}
+
+	const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
+	const ttlMs =
+		Number.isFinite(options.ttlMs) && Number(options.ttlMs) > 0
+			? Number(options.ttlMs)
+			: MEMBERSHIP_CONTACT_HANDOFF_TTL_MS;
+	const serialized = JSON.stringify({
+		full_name,
+		email,
+		phone,
+		expires_at: now + ttlMs
+	});
+
+	let wrote = false;
+	for (const storage of storages) {
+		try {
+			storage.setItem(key, serialized);
+			wrote = true;
+		} catch {
+			// Try remaining storage candidates.
+		}
+	}
+	return wrote;
 }
 
 /**
@@ -111,23 +155,31 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
  */
 export function consumeMembershipContactHandoff(slug, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
-	const storage = resolveSessionStorage(options.storage);
-	if (!key || !storage) return null;
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return null;
 
 	try {
-		const raw = storage.getItem(key);
+		let raw = null;
+		for (const storage of storages) {
+			try {
+				raw = storage.getItem(key);
+				if (raw) break;
+			} catch {
+				// Try next storage candidate.
+			}
+		}
 		if (!raw) return null;
 
 		const parsed = JSON.parse(raw);
 		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
 		const expiresAt = Number(parsed?.expires_at || 0);
 		if (!parsed || typeof parsed !== 'object' || !Number.isFinite(expiresAt) || expiresAt <= now) {
-			storage.removeItem(key);
+			removeKeyFromStorages(storages, key);
 			return null;
 		}
 
 		if (options.consume !== false) {
-			storage.removeItem(key);
+			removeKeyFromStorages(storages, key);
 		}
 
 		const full_name = sanitizeParamText(parsed.full_name, 120);
@@ -137,13 +189,204 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
 
 		return { full_name, email, phone };
 	} catch {
-		try {
-			storage.removeItem(key);
-		} catch {
-			// Ignore storage cleanup errors.
-		}
+		removeKeyFromStorages(storages, key);
 		return null;
 	}
+}
+
+/**
+ * Determines whether a program and tier qualify for automatic free public membership activation
+ * after magic-link verification, modeled on `groupSnapshots.js` auto-follow rules.
+ *
+ * @param {Record<string, any> | null | undefined} program
+ * @param {Record<string, any> | null | undefined} tier
+ * @returns {boolean}
+ */
+export function canAutoJoinFreeMembershipTier(program, tier) {
+	if (!program || program.enabled !== true) return false;
+	if (program.access_mode === 'private_request') return false;
+	const normalizedContributionMode =
+		program.contribution_mode === 'required_fee'
+			? 'paid'
+			: String(program.contribution_mode || 'donation')
+					.trim()
+					.toLowerCase();
+	if (normalizedContributionMode === 'paid') return false;
+	if (!tier || tier.is_active === false) return false;
+	if (tier.allow_custom_amount === true) return false;
+
+	const monthlyAmount = Number(tier.monthly_amount_cents ?? tier.amount_cents ?? 0);
+	const annualAmount = Number(tier.annual_amount_cents ?? 0);
+	return monthlyAmount <= 0 && annualAmount <= 0;
+}
+
+/**
+ * Returns true when a tier is a one-time or zero-dollar non-custom tier that should be
+ * labeled `Free` without `/month` or `Monthly` copy.
+ *
+ * @param {Record<string, any> | null | undefined} tier
+ * @returns {boolean}
+ */
+export function isFreeOrOneTimeMembershipTier(tier) {
+	if (!tier || tier.allow_custom_amount === true) return false;
+	if (tier.billing_type === 'one_time') {
+		const amount = Number(tier.monthly_amount_cents ?? tier.amount_cents ?? 0);
+		const annual = Number(tier.annual_amount_cents ?? 0);
+		return amount <= 0 && annual <= 0;
+	}
+	const monthlyAmount = Number(tier.monthly_amount_cents ?? tier.amount_cents ?? 0);
+	const annualAmount = Number(tier.annual_amount_cents ?? 0);
+	return monthlyAmount <= 0 && annualAmount <= 0;
+}
+
+/**
+ * Stashes a short-lived `auto_join` intent record in browser storage (never PII in URLs)
+ * so returning from a magic link in the same browser can verify and complete a free join.
+ *
+ * @param {unknown} slug
+ * @param {{
+ *   tierId?: unknown;
+ *   tier_id?: unknown;
+ *   email?: unknown;
+ * }} [intent]
+ * @param {{
+ *   storage?: StorageLike | null;
+ *   now?: number;
+ *   ttlMs?: number;
+ * }} [options]
+ * @returns {boolean}
+ */
+export function stashMembershipAutoJoinHandoff(slug, intent = {}, options = {}) {
+	const cleanSlug = sanitizeParamText(slug, 120);
+	const key = buildMembershipAutoJoinStorageKey(cleanSlug);
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return false;
+
+	const tier_id = sanitizeParamText(intent?.tierId ?? intent?.tier_id ?? '', 64);
+	const email = sanitizeParamText(intent?.email ?? '', 254).toLowerCase();
+	if (!tier_id) {
+		removeKeyFromStorages(storages, key);
+		return false;
+	}
+
+	const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
+	const ttlMs =
+		Number.isFinite(options.ttlMs) && Number(options.ttlMs) > 0
+			? Number(options.ttlMs)
+			: MEMBERSHIP_CONTACT_HANDOFF_TTL_MS;
+	const serialized = JSON.stringify({
+		auto_join: true,
+		slug: cleanSlug,
+		tier_id,
+		email,
+		expires_at: now + ttlMs
+	});
+
+	let wrote = false;
+	for (const storage of storages) {
+		try {
+			storage.setItem(key, serialized);
+			wrote = true;
+		} catch {
+			// Try remaining storage candidates.
+		}
+	}
+	return wrote;
+}
+
+/**
+ * Consumes and validates a stashed `auto_join` record for `slug`.
+ *
+ * @param {unknown} slug
+ * @param {{
+ *   storage?: StorageLike | null;
+ *   now?: number;
+ *   consume?: boolean;
+ *   clearOnMismatch?: boolean;
+ *   expectedTierId?: unknown;
+ *   expectedEmail?: unknown;
+ * }} [options]
+ * @returns {{ tier_id: string; email: string } | null}
+ */
+export function consumeMembershipAutoJoinHandoff(slug, options = {}) {
+	const cleanSlug = sanitizeParamText(slug, 120);
+	const key = buildMembershipAutoJoinStorageKey(cleanSlug);
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return null;
+
+	try {
+		let raw = null;
+		for (const storage of storages) {
+			try {
+				raw = storage.getItem(key);
+				if (raw) break;
+			} catch {
+				// Try next storage candidate.
+			}
+		}
+		if (!raw) return null;
+
+		const parsed = JSON.parse(raw);
+		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
+		const expiresAt = Number(parsed?.expires_at || 0);
+		if (
+			!parsed ||
+			typeof parsed !== 'object' ||
+			parsed.auto_join !== true ||
+			!Number.isFinite(expiresAt) ||
+			expiresAt <= now
+		) {
+			removeKeyFromStorages(storages, key);
+			return null;
+		}
+
+		const storedSlug = sanitizeParamText(parsed.slug, 120);
+		const tier_id = sanitizeParamText(parsed.tier_id, 64);
+		const email = sanitizeParamText(parsed.email, 254).toLowerCase();
+		if (!tier_id || (storedSlug && storedSlug !== cleanSlug)) {
+			removeKeyFromStorages(storages, key);
+			return null;
+		}
+
+		const expectedTierId = sanitizeParamText(options.expectedTierId ?? '', 64);
+		if (expectedTierId && expectedTierId !== tier_id) {
+			if (options.clearOnMismatch === true) {
+				removeKeyFromStorages(storages, key);
+			}
+			return null;
+		}
+
+		const expectedEmail = sanitizeParamText(options.expectedEmail ?? '', 254).toLowerCase();
+		if (email && (!expectedEmail || expectedEmail !== email)) {
+			if (options.clearOnMismatch === true) {
+				removeKeyFromStorages(storages, key);
+			}
+			return null;
+		}
+
+		if (options.consume !== false) {
+			removeKeyFromStorages(storages, key);
+		}
+
+		return {
+			tier_id,
+			email
+		};
+	} catch {
+		removeKeyFromStorages(storages, key);
+		return null;
+	}
+}
+
+/**
+ * @param {unknown} slug
+ * @param {{ storage?: StorageLike | null }} [options]
+ */
+export function clearMembershipAutoJoinHandoff(slug, options = {}) {
+	const key = buildMembershipAutoJoinStorageKey(slug);
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return;
+	removeKeyFromStorages(storages, key);
 }
 
 /**
@@ -173,7 +416,7 @@ export function normalizeHandoffAmount(value) {
 
 /**
  * Builds the magic-link / sign-in return URL for a club membership page.
- * Intentionally includes ONLY non-PII selection params (`tier`, `interval`, `amount`);
+ * Intentionally includes ONLY non-PII selection params (`tier`, `interval`, `amount`, `auto_join`);
  * contact details (`name`, `email`, `phone`) must never be placed in URL query strings.
  *
  * @param {{
@@ -181,6 +424,7 @@ export function normalizeHandoffAmount(value) {
  *   tierId?: unknown;
  *   billingInterval?: unknown;
  *   customAmount?: unknown;
+ *   autoJoin?: unknown;
  * }} [options]
  * @returns {string}
  */
@@ -188,7 +432,8 @@ export function buildMembershipReturnPath({
 	slug = '',
 	tierId = '',
 	billingInterval = '',
-	customAmount = ''
+	customAmount = '',
+	autoJoin = false
 } = {}) {
 	const cleanSlug = sanitizeParamText(slug, 120);
 	if (!cleanSlug) return '/';
@@ -200,10 +445,12 @@ export function buildMembershipReturnPath({
 	const cleanTier = sanitizeParamText(tierId, 64);
 	const cleanInterval = normalizeHandoffInterval(billingInterval);
 	const cleanAmount = normalizeHandoffAmount(customAmount);
+	const shouldAutoJoin = autoJoin === true || autoJoin === '1' || autoJoin === 1;
 
 	if (cleanTier) params.set('tier', cleanTier);
 	if (cleanInterval) params.set('interval', cleanInterval);
 	if (cleanAmount) params.set('amount', cleanAmount);
+	if (shouldAutoJoin) params.set('auto_join', '1');
 
 	const query = params.toString();
 	const candidate = query ? `${basePath}?${query}` : basePath;
@@ -211,30 +458,44 @@ export function buildMembershipReturnPath({
 }
 
 /**
- * Parses non-PII membership selection query parameters (`tier`, `interval`, `amount`).
- *
  * @param {unknown} input
- * @returns {{ tier: string; interval: '' | 'month' | 'year'; amount: string }}
+ * @returns {{ get: (key: string) => string | null } | null}
  */
-export function parseMembershipHandoffParams(input) {
-	/** @type {{ get: (key: string) => string | null } | null} */
-	let params = null;
+function coerceSearchParamsLike(input) {
 	if (input instanceof URLSearchParams) {
-		params = input;
-	} else if (typeof input === 'string') {
+		return input;
+	}
+	if (typeof input === 'string') {
 		const trimmed = input.trim();
 		const queryIndex = trimmed.indexOf('?');
 		const query = queryIndex >= 0 ? trimmed.slice(queryIndex + 1) : trimmed;
-		params = new URLSearchParams(query);
-	} else if (
-		input &&
-		typeof input === 'object' &&
-		'get' in input &&
-		typeof input.get === 'function'
-	) {
-		params = /** @type {{ get: (key: string) => string | null }} */ (input);
+		return new URLSearchParams(query);
 	}
+	if (input && typeof input === 'object' && 'get' in input && typeof input.get === 'function') {
+		return /** @type {{ get: (key: string) => string | null }} */ (input);
+	}
+	return null;
+}
 
+/**
+ * @param {unknown} input
+ * @returns {boolean}
+ */
+export function hasMembershipAutoJoinParam(input) {
+	const params = coerceSearchParamsLike(input);
+	if (!params) return false;
+	const raw = sanitizeParamText(params.get('auto_join') || '', 8).toLowerCase();
+	return raw === '1' || raw === 'true';
+}
+
+/**
+ * Parses non-PII membership selection query parameters (`tier`, `interval`, `amount`, and optional `auto_join`).
+ *
+ * @param {unknown} input
+ * @returns {{ tier: string; interval: '' | 'month' | 'year'; amount: string; auto_join?: true }}
+ */
+export function parseMembershipHandoffParams(input) {
+	const params = coerceSearchParamsLike(input);
 	if (!params) {
 		return {
 			tier: '',
@@ -243,11 +504,16 @@ export function parseMembershipHandoffParams(input) {
 		};
 	}
 
-	return {
+	/** @type {{ tier: string; interval: '' | 'month' | 'year'; amount: string; auto_join?: true }} */
+	const parsed = {
 		tier: sanitizeParamText(params.get('tier') || '', 64),
 		interval: normalizeHandoffInterval(params.get('interval') || ''),
 		amount: normalizeHandoffAmount(params.get('amount') ?? params.get('custom_amount') ?? '')
 	};
+	if (hasMembershipAutoJoinParam(params)) {
+		parsed.auto_join = true;
+	}
+	return parsed;
 }
 
 /**

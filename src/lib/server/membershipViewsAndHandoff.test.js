@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
 	buildMembershipReturnPath,
+	canAutoJoinFreeMembershipTier,
+	clearMembershipAutoJoinHandoff,
+	consumeMembershipAutoJoinHandoff,
 	consumeMembershipContactHandoff,
+	hasMembershipAutoJoinParam,
+	isFreeOrOneTimeMembershipTier,
 	MEMBERSHIP_CONTACT_HANDOFF_TTL_MS,
 	normalizeMembershipManageViewParam,
 	parseMembershipHandoffParams,
 	resolveInitialMembershipManageView,
+	stashMembershipAutoJoinHandoff,
 	stashMembershipContactHandoff
 } from '../groups/membershipHandoff.js';
+import {
+	DEFAULT_MEMBERSHIP_TIER_TEMPLATES,
+	buildMembershipTierTemplateKey
+} from '../groups/membershipTemplates.js';
+import { renderMarkdown } from '../markdown.js';
 import {
 	isSafeInternalPath,
 	registerLoginReturnPathBuilder,
@@ -42,6 +56,7 @@ import {
  * @param {{
  *   programs?: Array<Record<string, any>>;
  *   tiers?: Array<Record<string, any>>;
+ *   formFields?: Array<Record<string, any>>;
  *   memberships?: Array<Record<string, any>>;
  *   billings?: Array<Record<string, any>>;
  *   profiles?: Array<Record<string, any>>;
@@ -50,6 +65,7 @@ import {
 function createMembershipSupabaseMock({
 	programs = [],
 	tiers = [],
+	formFields = [],
 	memberships = [],
 	billings = [],
 	profiles = []
@@ -58,12 +74,14 @@ function createMembershipSupabaseMock({
 	const tables = {
 		group_membership_programs: programs.map((row) => ({ ...row })),
 		group_membership_tiers: tiers.map((row) => ({ ...row })),
+		group_membership_form_fields: formFields.map((row) => ({ ...row })),
 		group_memberships: memberships.map((row) => ({ ...row })),
 		group_membership_billing: billings.map((row) => ({ ...row })),
 		profiles: profiles.map((row) => ({ ...row }))
 	};
 	/** @type {Array<Record<string, any>>} */
 	const profileUpserts = [];
+	let generatedSeq = 0;
 
 	/**
 	 * @param {Record<string, any>} row
@@ -91,9 +109,31 @@ function createMembershipSupabaseMock({
 			const filters = [];
 			/** @type {Record<string, any> | null} */
 			let pendingUpdate = null;
+			/** @type {Array<Record<string, any>> | null} */
+			let pendingInserts = null;
+			let pendingDelete = false;
 
 			const execute = () => {
+				if (pendingInserts) {
+					const inserted = pendingInserts.map((item) => {
+						generatedSeq += 1;
+						const row = {
+							id: item.id || `${tableName}-gen-${generatedSeq}`,
+							...item
+						};
+						rows.push(row);
+						return { ...row };
+					});
+					return { data: inserted, error: null };
+				}
 				const matched = rows.filter((row) => matchesFilters(row, filters));
+				if (pendingDelete) {
+					for (const target of matched) {
+						const idx = rows.indexOf(target);
+						if (idx >= 0) rows.splice(idx, 1);
+					}
+					return { data: matched.map((row) => ({ ...row })), error: null };
+				}
 				if (pendingUpdate) {
 					for (const row of matched) {
 						Object.assign(row, pendingUpdate);
@@ -109,8 +149,18 @@ function createMembershipSupabaseMock({
 				select() {
 					return builder;
 				},
+				insert(payload) {
+					pendingInserts = Array.isArray(payload)
+						? payload.map((item) => ({ ...item }))
+						: [{ ...payload }];
+					return builder;
+				},
 				update(values) {
 					pendingUpdate = { ...values };
+					return builder;
+				},
+				delete() {
+					pendingDelete = true;
 					return builder;
 				},
 				upsert(payload, options = {}) {
@@ -877,4 +927,481 @@ test('Stripe Connect return_to sanitization blocks traversal and cross-group red
 		),
 		'/groups/metro-velo/manage/membership?view=program&stripe=connected#stripe'
 	);
+});
+
+test('atomic setup save reconciles staged tier creates/deletes, min_amount_cents, draft default tier, and custom questions while rolling back before mutating on invalid input', async () => {
+	const store = createMembershipSupabaseMock({
+		programs: [
+			{
+				id: 'prog-atomic',
+				group_id: 'group-atomic',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				cta_label: 'Follow',
+				policy_markdown: 'Initial policy v1',
+				policy_version: 1,
+				policy_updated_at: null,
+				default_tier_id: 'tier-keep'
+			}
+		],
+		tiers: [
+			{
+				id: 'tier-keep',
+				program_id: 'prog-atomic',
+				name: 'Supporter',
+				description: 'Existing recurring tier',
+				amount_cents: 500,
+				monthly_amount_cents: 500,
+				annual_amount_cents: 5000,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: true,
+				is_active: true,
+				sort_order: 1,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			},
+			{
+				id: 'tier-unused',
+				program_id: 'prog-atomic',
+				name: 'Obsolete Tier',
+				description: 'Never used',
+				amount_cents: 2500,
+				monthly_amount_cents: 2500,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: false,
+				is_active: true,
+				sort_order: 2,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			},
+			{
+				id: 'tier-historical',
+				program_id: 'prog-atomic',
+				name: 'Legacy Cancelled Tier',
+				description: 'Has cancelled membership history',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'one_time',
+				interval_unit: null,
+				interval_count: null,
+				is_default: false,
+				is_active: true,
+				sort_order: 3,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			}
+		],
+		formFields: [
+			{
+				id: 'field-1',
+				program_id: 'prog-atomic',
+				field_type: 'text',
+				label: 'Old Riding Experience',
+				help_text: null,
+				required: false,
+				options_json: [],
+				sort_order: 0,
+				active: true
+			},
+			{
+				id: 'field-delete',
+				program_id: 'prog-atomic',
+				field_type: 'checkbox',
+				label: 'Deprecated Waiver',
+				help_text: null,
+				required: true,
+				options_json: [],
+				sort_order: 10,
+				active: true
+			}
+		],
+		memberships: [
+			{
+				id: 'mem-cancelled',
+				group_id: 'group-atomic',
+				tier_id: 'tier-historical',
+				status: 'cancelled'
+			}
+		]
+	});
+
+	// 1. Invalid input (negative min_amount_cents) fails validation BEFORE any row is mutated.
+	const invalidResult = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-29T10:00:00.000Z',
+		payload: {
+			access_mode: 'private_request',
+			policy_markdown: 'Should not persist on failure',
+			deleted_tier_ids: ['tier-unused'],
+			tiers: [
+				{
+					id: 'draft-tier-bad',
+					name: 'Broken Custom',
+					allow_custom_amount: true,
+					min_amount_cents: -100
+				}
+			],
+			deleted_field_ids: ['field-delete']
+		}
+	});
+	assert.equal(invalidResult.ok, false);
+	assert.equal(invalidResult.status, 400);
+	assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Initial policy v1');
+	assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
+	assert.equal(store.tables.group_membership_tiers.length, 3);
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+
+	// 2. Valid atomic save creates Neighbor (one_time Free default) + custom PWYW with min_amount_cents,
+	//    hard-deletes unused tier, soft-deactivates historical tier, updates & creates questions, and bumps policy_version.
+	const events = {
+		tierCreated: 0,
+		tierUpdated: 0,
+		tierDeleted: 0,
+		fieldCreated: 0,
+		fieldUpdated: 0,
+		fieldDeleted: 0
+	};
+	const neighborTemplate = DEFAULT_MEMBERSHIP_TIER_TEMPLATES.find((t) => t.name === 'Neighbor');
+	assert.ok(neighborTemplate);
+	assert.equal(buildMembershipTierTemplateKey(neighborTemplate), 'neighbor::one_time::::');
+
+	const saveResult = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-29T10:05:00.000Z',
+		payload: {
+			enabled: true,
+			access_mode: 'private_request',
+			contribution_mode: 'donation',
+			cta_label: 'Join Tempe Ride',
+			policy_markdown: '## Club Code\n- Ride predictably\n- Respect 3 feet',
+			default_tier_id: 'draft-tier-neighbor',
+			deleted_tier_ids: ['tier-unused', 'tier-historical'],
+			tiers: [
+				{
+					...neighborTemplate,
+					id: 'draft-tier-neighbor',
+					is_default: true
+				},
+				{
+					id: 'tier-keep',
+					name: 'Supporter',
+					description: 'Updated recurring tier',
+					monthly_amount_cents: 700,
+					annual_amount_cents: 7000,
+					allow_custom_amount: false,
+					is_active: true,
+					sort_order: 1
+				},
+				{
+					id: 'draft-tier-pwyw',
+					name: 'Pay What You Want',
+					description: 'Custom supporter',
+					monthly_amount_cents: 0,
+					annual_amount_cents: 0,
+					allow_custom_amount: true,
+					min_amount_cents: 500,
+					is_active: true,
+					sort_order: 2
+				}
+			],
+			deleted_field_ids: ['field-delete'],
+			form_fields: [
+				{
+					id: 'field-1',
+					field_type: 'select',
+					label: 'Preferred Ride Pace',
+					help_text: 'Pick the group pace you join most often.',
+					required: true,
+					active: true,
+					sort_order: 10,
+					options_json: ['Social (10-12 mph)', 'Tempo (15-17 mph)']
+				},
+				{
+					id: 'draft-field-volunteer',
+					field_type: 'checkbox',
+					label: 'Interested in marshaling rides?',
+					help_text: 'Optional volunteer check',
+					required: false,
+					active: false,
+					sort_order: 0,
+					options_json: []
+				}
+			]
+		},
+		onTierCreated: async () => {
+			events.tierCreated += 1;
+		},
+		onTierUpdated: async () => {
+			events.tierUpdated += 1;
+		},
+		onTierDeleted: async () => {
+			events.tierDeleted += 1;
+		},
+		onFieldCreated: async () => {
+			events.fieldCreated += 1;
+		},
+		onFieldUpdated: async () => {
+			events.fieldUpdated += 1;
+		},
+		onFieldDeleted: async () => {
+			events.fieldDeleted += 1;
+		}
+	});
+
+	assert.equal(saveResult.ok, true);
+	assert.deepEqual(events, {
+		tierCreated: 2,
+		tierUpdated: 1,
+		tierDeleted: 2,
+		fieldCreated: 1,
+		fieldUpdated: 1,
+		fieldDeleted: 1
+	});
+
+	const savedProgram = store.tables.group_membership_programs[0];
+	assert.equal(savedProgram.access_mode, 'private_request');
+	assert.equal(savedProgram.policy_version, 2);
+
+	const createdNeighbor = store.tables.group_membership_tiers.find((t) => t.name === 'Neighbor');
+	const createdPwyw = store.tables.group_membership_tiers.find(
+		(t) => t.name === 'Pay What You Want'
+	);
+	const softDeletedHistorical = store.tables.group_membership_tiers.find(
+		(t) => t.id === 'tier-historical'
+	);
+	assert.ok(createdNeighbor);
+	assert.equal(createdNeighbor.billing_type, 'one_time');
+	assert.equal(createdNeighbor.monthly_amount_cents, null);
+	assert.equal(createdNeighbor.is_default, true);
+	assert.equal(savedProgram.default_tier_id, createdNeighbor.id);
+
+	assert.ok(createdPwyw);
+	assert.equal(createdPwyw.allow_custom_amount, true);
+	assert.equal(createdPwyw.min_amount_cents, 500);
+
+	assert.equal(
+		store.tables.group_membership_tiers.some((t) => t.id === 'tier-unused'),
+		false
+	);
+	assert.ok(softDeletedHistorical);
+	assert.equal(softDeletedHistorical.is_active, false);
+
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+	const updatedField = store.tables.group_membership_form_fields.find((f) => f.id === 'field-1');
+	const createdField = store.tables.group_membership_form_fields.find(
+		(f) => f.label === 'Interested in marshaling rides?'
+	);
+	assert.ok(updatedField);
+	assert.equal(updatedField.field_type, 'select');
+	assert.equal(updatedField.help_text, 'Pick the group pace you join most often.');
+	assert.equal(updatedField.required, true);
+	assert.deepEqual(updatedField.options_json, ['Social (10-12 mph)', 'Tempo (15-17 mph)']);
+	assert.ok(createdField);
+	assert.equal(createdField.active, false);
+	assert.equal(createdField.sort_order, 0);
+});
+
+test('free public tier auto_join handoff keeps PII out of URLs and requires matching group, tier, and verified email', () => {
+	const followerTier = {
+		id: '7acb25f1-ff8a-4ff5-9f1e-fcef0e5ea358',
+		name: 'Follower',
+		billing_type: 'one_time',
+		amount_cents: 0,
+		monthly_amount_cents: null,
+		annual_amount_cents: null,
+		interval_unit: null,
+		allow_custom_amount: false
+	};
+	const recurringPaidTier = {
+		id: 'tier-supporter',
+		name: 'Supporter',
+		billing_type: 'recurring',
+		amount_cents: 500,
+		monthly_amount_cents: 500,
+		annual_amount_cents: 5000,
+		allow_custom_amount: false
+	};
+	const customDonationTier = {
+		id: 'tier-pwyw',
+		name: 'Pay What You Want',
+		billing_type: 'recurring',
+		amount_cents: 0,
+		monthly_amount_cents: 0,
+		annual_amount_cents: 0,
+		allow_custom_amount: true
+	};
+
+	assert.equal(isFreeOrOneTimeMembershipTier(followerTier), true);
+	assert.equal(isFreeOrOneTimeMembershipTier(recurringPaidTier), false);
+	assert.equal(isFreeOrOneTimeMembershipTier(customDonationTier), false);
+
+	const publicProgram = { enabled: true, access_mode: 'public', contribution_mode: 'donation' };
+	assert.equal(canAutoJoinFreeMembershipTier(publicProgram, followerTier), true);
+	assert.equal(canAutoJoinFreeMembershipTier(publicProgram, recurringPaidTier), false);
+	assert.equal(canAutoJoinFreeMembershipTier(publicProgram, customDonationTier), false);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(
+			{ enabled: true, access_mode: 'private_request', contribution_mode: 'donation' },
+			followerTier
+		),
+		false
+	);
+
+	const returnPath = buildMembershipReturnPath(
+		/** @type {any} */ ({
+			slug: 'tempe-bicycle-action-group',
+			tierId: followerTier.id,
+			autoJoin: true,
+			fullName: 'Taylor Rider',
+			email: 'Taylor@Example.org',
+			phone: '480-555-0142'
+		})
+	);
+	assert.equal(
+		returnPath,
+		`/groups/tempe-bicycle-action-group/membership?tier=${followerTier.id}&auto_join=1`
+	);
+	assert.equal(returnPath.includes('Taylor'), false);
+	assert.equal(returnPath.includes('Example.org'), false);
+	assert.equal(returnPath.includes('480-555-0142'), false);
+	assert.equal(hasMembershipAutoJoinParam(returnPath), true);
+	assert.deepEqual(parseMembershipHandoffParams(returnPath), {
+		tier: followerTier.id,
+		interval: '',
+		amount: '',
+		auto_join: true
+	});
+
+	/** @type {Map<string, string>} */
+	const backing = new Map();
+	const mockStorage = {
+		/** @param {string} k */
+		getItem: (k) => backing.get(k) ?? null,
+		/**
+		 * @param {string} k
+		 * @param {string} v
+		 */
+		setItem: (k, v) => {
+			backing.set(k, v);
+		},
+		/** @param {string} k */
+		removeItem: (k) => {
+			backing.delete(k);
+		}
+	};
+
+	const now = 1_700_500_000_000;
+	assert.equal(
+		stashMembershipAutoJoinHandoff(
+			'tempe-bicycle-action-group',
+			{ tierId: followerTier.id, email: 'Taylor@Example.org' },
+			{ storage: mockStorage, now }
+		),
+		true
+	);
+
+	// Mismatched verified email is rejected without consuming the valid handoff
+	assert.equal(
+		consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+			storage: mockStorage,
+			now: now + 2_000,
+			expectedTierId: followerTier.id,
+			expectedEmail: 'someone-else@example.org'
+		}),
+		null
+	);
+
+	// Matching verified email + tier consumes once and clears record
+	assert.deepEqual(
+		consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+			storage: mockStorage,
+			now: now + 3_000,
+			expectedTierId: followerTier.id,
+			expectedEmail: 'taylor@example.org'
+		}),
+		{
+			tier_id: followerTier.id,
+			email: 'taylor@example.org'
+		}
+	);
+	assert.equal(
+		consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+			storage: mockStorage,
+			now: now + 4_000,
+			expectedTierId: followerTier.id,
+			expectedEmail: 'taylor@example.org'
+		}),
+		null
+	);
+
+	stashMembershipAutoJoinHandoff(
+		'tempe-bicycle-action-group',
+		{ tierId: followerTier.id, email: 'taylor@example.org' },
+		{ storage: mockStorage, now }
+	);
+	clearMembershipAutoJoinHandoff('tempe-bicycle-action-group', { storage: mockStorage });
+	assert.equal(backing.size, 0);
+});
+
+test('policy markdown sanitization and membership templates enforce Lane Lines and atomic staging invariants', () => {
+	const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+	const renderedPolicy = renderMarkdown(
+		'## Rider Agreement\n- Obey local laws\n<script>alert(1)</script>\nSee [Safety](https://3fp.org/learn) or [Bad](javascript:alert(1)).'
+	);
+	assert.match(renderedPolicy, /<h2>Rider Agreement<\/h2>/);
+	assert.match(renderedPolicy, /<li>Obey local laws<\/li>/);
+	assert.doesNotMatch(renderedPolicy, /<script>/i);
+	assert.doesNotMatch(renderedPolicy, /javascript:/i);
+	assert.match(renderedPolicy, /href="https:\/\/3fp\.org\/learn"/);
+
+	const manageSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/groups/[slug]/manage/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(manageSource, /preset-tonal-/);
+	assert.equal((manageSource.match(/Copy Join Link/g) || []).length, 1);
+	assert.equal((manageSource.match(/data-testid="save-program-and-tiers/g) || []).length, 1);
+	assert.doesNotMatch(manageSource, /refreshProgramBundle/);
+	assert.match(manageSource, /review_notes:\s*reviewNotes/);
+	assert.match(manageSource, /resolveApplicationAnswerLabel/);
+
+	const publicMembershipSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/groups/[slug]/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(publicMembershipSource, /preset-tonal-/);
+	assert.doesNotMatch(publicMembershipSource, /Apply for Membership/);
+	assert.doesNotMatch(publicMembershipSource, /Email Magic Link to Apply/);
+	assert.match(publicMembershipSource, /\{@html policyHtml\}/);
+	assert.match(publicMembershipSource, /consumeMembershipAutoJoinHandoff/);
+
+	const micrositeJoinSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/[siteSlug]/join/+page.svelte'),
+		'utf8'
+	);
+	assert.match(micrositeJoinSource, /let selectedTierId = \$state\(\s*untrack\(/);
+	assert.match(micrositeJoinSource, /\{@html policyHtml\}/);
+	assert.match(micrositeJoinSource, /\{#if capabilities\.groupProfileHref\}/);
+
+	const stripeCardSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/groups/GroupStripePaymentCard.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(stripeCardSource, /preset-tonal-/);
 });

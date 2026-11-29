@@ -97,6 +97,7 @@ export const load = async ({ params, fetch, cookies }) => {
 		my_tier_change_requests: myTierChangeRequests,
 		current_user_profile: currentUserProfile,
 		current_user_id: user?.id || null,
+		current_user_email: user?.email || null,
 		turnstile_enabled: isTurnstileEnabled()
 	};
 };
