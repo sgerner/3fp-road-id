@@ -8,6 +8,7 @@ readonly compose_file="$compose_directory/compose.yaml"
 readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
 readonly image_name='3fp-road-id:farin'
+readonly rollback_image_name='3fp-road-id:rollback'
 
 validate_deploy_inputs() {
 	local ref="$1"
@@ -84,20 +85,30 @@ run_gatekeeper() {
 		printf 'Deployment checkout is not clean after checkout.\n' >&2
 		exit 1
 	fi
-	if [[ ! -f /opt/3fp-farin-release/ops/farin/deploy-release.sh ]]; then
+	if [[ ! -f "$repository_path/ops/farin/deploy-release.sh" ]]; then
 		printf 'Checked-out deployment script is missing.\n' >&2
 		exit 1
 	fi
 
-	exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"
+	exec /usr/bin/bash "$repository_path/ops/farin/deploy-release.sh" --post-checkout "$deploy_ref" "$target_commit"
 }
 
 post_checkout_compose=()
 post_checkout_previous_image=''
+post_checkout_prior_rollback_image=''
+post_checkout_built_image=''
+post_checkout_build_started=false
 post_checkout_rollback_needed=false
 post_checkout_rollback_reason=''
 post_checkout_health_headers=''
 post_checkout_state_tmp=''
+
+prune_docker_artifacts() {
+	docker image prune --force --filter label=org.3fp.service=web || true
+	if ! docker buildx prune --force --max-used-space=4gb; then
+		docker builder prune --force --keep-storage=4gb || true
+	fi
+}
 
 cleanup_post_checkout() {
 	local exit_status=$?
@@ -106,8 +117,13 @@ cleanup_post_checkout() {
 
 	if [[ "$post_checkout_rollback_needed" == 'true' ]]; then
 		post_checkout_rollback_needed=false
+		post_checkout_build_started=false
 		if [[ "$exit_status" -eq 0 ]]; then
 			exit_status=1
+		fi
+		local failed_image="$post_checkout_built_image"
+		if [[ -z "$failed_image" ]]; then
+			failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 		fi
 		if [[ -n "$post_checkout_previous_image" ]]; then
 			local reason="${post_checkout_rollback_reason:-Deployment interrupted before health verification completed; restoring the previous image.}"
@@ -120,6 +136,22 @@ cleanup_post_checkout() {
 				exit_status=1
 			fi
 		fi
+		if [[ -n "$post_checkout_prior_rollback_image" ]]; then
+			docker image tag "$post_checkout_prior_rollback_image" "$rollback_image_name" || true
+		fi
+		if [[ -n "$failed_image" && "$failed_image" != "$post_checkout_previous_image" && "$failed_image" != "$post_checkout_prior_rollback_image" ]]; then
+			docker image rm "$failed_image" || true
+		fi
+		prune_docker_artifacts
+	elif [[ "$post_checkout_build_started" == 'true' ]]; then
+		post_checkout_build_started=false
+		if [[ "$exit_status" -eq 0 ]]; then
+			exit_status=1
+		fi
+		if [[ -n "$post_checkout_prior_rollback_image" ]]; then
+			docker image tag "$post_checkout_prior_rollback_image" "$rollback_image_name" || true
+		fi
+		prune_docker_artifacts
 	fi
 
 	if [[ -n "$post_checkout_health_headers" ]]; then
@@ -176,6 +208,9 @@ run_post_checkout() {
 		-f "$compose_file"
 	)
 	post_checkout_previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+	post_checkout_prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
+	post_checkout_built_image=''
+	post_checkout_build_started=false
 	post_checkout_rollback_needed=false
 	post_checkout_rollback_reason=''
 	post_checkout_health_headers=''
@@ -187,7 +222,14 @@ run_post_checkout() {
 	trap 'on_post_checkout_signal TERM 143' TERM
 	trap 'on_post_checkout_signal PIPE 141' PIPE
 
-	"${post_checkout_compose[@]}" build web
+	post_checkout_build_started=true
+	if [[ -n "$post_checkout_previous_image" ]]; then
+		docker image tag "$post_checkout_previous_image" "$rollback_image_name"
+	fi
+	if ! "${post_checkout_compose[@]}" build web; then
+		exit 1
+	fi
+	post_checkout_built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 	post_checkout_rollback_needed=true
 	if ! "${post_checkout_compose[@]}" up -d --no-deps web; then
 		rollback_post_checkout
@@ -219,6 +261,7 @@ run_post_checkout() {
 	permissions_policy_count="$(grep -Eic '^permissions-policy[[:space:]]*:' "$post_checkout_health_headers" || true)"
 	if (( permissions_policy_count > 1 )); then
 		post_checkout_rollback_needed=false
+		post_checkout_build_started=false
 		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2
 		exit 1
 	fi
@@ -230,7 +273,12 @@ run_post_checkout() {
 	mv -f "$post_checkout_state_tmp" "$state_file"
 	post_checkout_state_tmp=''
 	post_checkout_rollback_needed=false
+	post_checkout_build_started=false
 	trap - HUP INT TERM PIPE
+	if [[ -n "$post_checkout_prior_rollback_image" && "$post_checkout_prior_rollback_image" != "$post_checkout_previous_image" && "$post_checkout_prior_rollback_image" != "$post_checkout_built_image" ]]; then
+		docker image rm "$post_checkout_prior_rollback_image" || true
+	fi
+	prune_docker_artifacts
 	printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
 }
 

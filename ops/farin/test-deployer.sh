@@ -182,11 +182,35 @@ case "\${1:-}" in
 		done
 		;;
 	image)
-		if [[ "\${2:-}" == 'tag' ]]; then
-			printf '%s\n' "\$3" > "\$state_dir/tagged-image"
-			printf '%s\n' "\$3" >> "\$state_dir/rollback-tags.log"
-			exit 0
-		fi
+		case "\${2:-}" in
+			inspect)
+				target="\${5:-}"
+				if [[ "\$target" == '3fp-road-id:farin' && -f "\$state_dir/tagged-image" ]]; then
+					cat "\$state_dir/tagged-image"
+					exit 0
+				fi
+				if [[ "\$target" == '3fp-road-id:rollback' && -f "\$state_dir/rollback-pinned-image" ]]; then
+					cat "\$state_dir/rollback-pinned-image"
+					exit 0
+				fi
+				exit 1
+				;;
+			tag)
+				if [[ "\${4:-}" == '3fp-road-id:farin' ]]; then
+					printf '%s\n' "\$3" > "\$state_dir/tagged-image"
+					printf '%s\n' "\$3" >> "\$state_dir/rollback-tags.log"
+				elif [[ "\${4:-}" == '3fp-road-id:rollback' ]]; then
+					printf '%s\n' "\$3" > "\$state_dir/rollback-pinned-image"
+				fi
+				exit 0
+				;;
+			rm | prune)
+				exit 0
+				;;
+		esac
+		;;
+	buildx | builder)
+		exit 0
 		;;
 	exec)
 		exit 0
