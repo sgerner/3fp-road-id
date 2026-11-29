@@ -440,7 +440,14 @@ test('deploy-release.sh retries transient local and public /api/health failures 
 		assert.match(recovered.stderr, /Local health check attempt 1\/10 failed; retrying/);
 		assert.match(recovered.stderr, /Public health check attempt 3\/12 failed; retrying/);
 		assert.equal(harness.readStateCommit(), harness.commits.c2);
-		assert.ok(!recovered.commands.some((cmd) => cmd.startsWith('docker image tag')));
+		assert.ok(
+			recovered.commands.includes('docker image tag sha256:previmage123 3fp-road-id:rollback')
+		);
+		assert.ok(
+			!recovered.commands.some(
+				(cmd) => cmd.startsWith('docker image tag ') && cmd.endsWith(' 3fp-road-id:farin')
+			)
+		);
 
 		// Persistent public /api/health failure exhausts retries, restores previous_image, preserves state_file
 		const publicFailed = harness.runDeploy('refs/heads/main', harness.commits.c3, {
