@@ -984,9 +984,6 @@
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
-		if (sponsorshipGroupId) {
-			form = { ...form, hostGroupId: '', isHost: true };
-		}
 	}
 
 	function handleGroupClaimed(claimedGroup) {
