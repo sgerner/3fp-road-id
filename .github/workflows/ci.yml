@@ -48,6 +48,7 @@ jobs:
           wait "$lint_svelte_pid" || status=$?
           wait "$check_ci_pid" || status=$?
           exit "$status"
+      - run: npm run check:farin
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -64,6 +65,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:server-sanitizer
+      - run: npm run test:node-server
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
