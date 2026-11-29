@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+	applyGroupsUrlState,
 	applyLearnUrlState,
 	applyRideUrlState,
 	applyVolunteerUrlState,
 	buildRideApiSearchParams,
+	countAdvancedGroupFilters,
+	countOverflowGroupTypes,
 	formatMonthParam,
 	hasServerRideFilterParams,
+	mapGroupPointWithBadge,
+	parseGroupsUrlState,
 	parseLearnUrlState,
 	parseMonthParam,
 	parseRideUrlState,
-	parseVolunteerUrlState
+	parseVolunteerUrlState,
+	resolveGroupMapBadge
 } from '#lib/url/directoryUrlState.js';
 
 test('parseRideUrlState and applyRideUrlState round-trip state and omit defaults', () => {
@@ -158,4 +164,133 @@ test('parseLearnUrlState and applyLearnUrlState sync q, category, and visibleCou
 		pageSize: 12
 	});
 	assert.equal(cleared.toString(), base);
+});
+
+test('parseGroupsUrlState and applyGroupsUrlState round-trip filters, view=map, sort, and page while preserving auth and returnTo', () => {
+	const base = 'https://3fp.org/groups?auth=required&returnTo=%2Fgroups%2Fnew';
+
+	const filtered = applyGroupsUrlState(base, {
+		q: '  gravel club  ',
+		country: 'us',
+		state_region: 'AZ',
+		group_type_ids: [1, 7, 7],
+		skill_level_ids: [2],
+		audience_focus_ids: [3, 4],
+		riding_discipline_ids: [5],
+		sort: 'name',
+		view: 'map',
+		page: 2
+	});
+
+	assert.equal(
+		filtered.toString(),
+		'https://3fp.org/groups?auth=required&returnTo=%2Fgroups%2Fnew&q=gravel+club&country=US&state_region=AZ&sort=name&group_type_ids=1&group_type_ids=7&skill_level_ids=2&audience_focus_ids=3&audience_focus_ids=4&riding_discipline_ids=5&view=map&page=2'
+	);
+
+	const restored = parseGroupsUrlState(filtered.searchParams);
+	assert.deepEqual(restored, {
+		q: 'gravel club',
+		country: 'US',
+		state_region: 'AZ',
+		group_type_ids: [1, 7],
+		skill_level_ids: [2],
+		audience_focus_ids: [3, 4],
+		riding_discipline_ids: [5],
+		sort: 'name',
+		view: 'map',
+		page: 2
+	});
+
+	const unsupportedView = applyGroupsUrlState(filtered, {
+		q: '',
+		country: '',
+		state_region: '',
+		group_type_ids: [],
+		skill_level_ids: [],
+		audience_focus_ids: [],
+		riding_discipline_ids: [],
+		sort: '',
+		view: 'calendar',
+		page: 1
+	});
+	assert.equal(unsupportedView.toString(), base);
+	assert.equal(parseGroupsUrlState('view=calendar&page=0').view, 'list');
+	assert.equal(parseGroupsUrlState('view=calendar&page=0').page, 1);
+});
+
+test('countOverflowGroupTypes and countAdvancedGroupFilters count selected group_types.slice(6) chips accurately', () => {
+	const groupTypes = [
+		{ id: 1, name: 'Advocacy Organization' },
+		{ id: 2, name: 'Bicycle Co-op' },
+		{ id: 3, name: 'Collegiate Team' },
+		{ id: 4, name: 'Community Ride' },
+		{ id: 5, name: 'Cycling Club' },
+		{ id: 6, name: 'Mountain Bike Chapter' },
+		{ id: 7, name: 'Racing Team' },
+		{ id: 8, name: 'Social Group' }
+	];
+
+	assert.equal(countOverflowGroupTypes(groupTypes, [1, 5]), 0);
+	assert.equal(countOverflowGroupTypes(groupTypes, [7]), 1);
+	assert.equal(countOverflowGroupTypes(groupTypes, [2, 7, 8]), 2);
+
+	assert.equal(
+		countAdvancedGroupFilters({
+			groupTypes,
+			group_type_ids: [1, 3],
+			skill_level_ids: [],
+			audience_focus_ids: [],
+			riding_discipline_ids: []
+		}),
+		0
+	);
+
+	assert.equal(
+		countAdvancedGroupFilters({
+			groupTypes,
+			group_type_ids: [2, 7],
+			skill_level_ids: [1],
+			audience_focus_ids: [4],
+			riding_discipline_ids: [2, 5]
+		}),
+		5
+	);
+});
+
+test('mapGroupPointWithBadge and resolveGroupMapBadge populate badge from embedded group_x_group_types', () => {
+	const groupTypes = [
+		{ id: 1, name: 'Advocacy Organization' },
+		{ id: 5, name: 'Cycling Club' },
+		{ id: 7, name: 'Racing Team' }
+	];
+
+	const embeddedPoint = {
+		id: 'group-101',
+		slug: 'desert-flyers',
+		name: 'Desert Flyers',
+		latitude: 33.4255,
+		longitude: -111.94,
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		group_x_group_types: [{ group_type_id: 99 }, { group_type_id: 5 }, { group_type_id: 7 }]
+	};
+
+	const mapped = mapGroupPointWithBadge(embeddedPoint, groupTypes);
+	assert.equal(mapped.badge, 'Cycling Club');
+	assert.equal('group_x_group_types' in mapped, false);
+	assert.equal(mapped.slug, 'desert-flyers');
+
+	const fallbackPoint = {
+		id: 'group-202',
+		slug: 'canyon-riders',
+		name: 'Canyon Riders',
+		latitude: 35.1983,
+		longitude: -111.6513
+	};
+	assert.equal(
+		resolveGroupMapBadge(fallbackPoint, groupTypes, { 'group-202': ['Advocacy Organization'] }),
+		'Advocacy Organization'
+	);
+	assert.equal(resolveGroupMapBadge(fallbackPoint, groupTypes, {}), '');
 });

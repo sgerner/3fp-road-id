@@ -28,15 +28,19 @@
 
 <AdminHero eyebrow="Rides" title="Ride Import">
 	Paste monthly source JSON to import rides. Legacy titles like
-	<code class="bg-surface-800 text-surface-50 px-1.5 font-mono text-sm">GIL (weekly):</code>
+	<code class="bg-surface-800 text-surface-50 px-1.5 font-mono text-sm whitespace-normal"
+		>GIL (weekly):</code
+	>
 	are skipped, and existing
-	<code class="bg-surface-800 text-surface-50 px-1.5 font-mono text-sm">source_event_id</code>
+	<code class="bg-surface-800 text-surface-50 px-1.5 font-mono text-sm whitespace-normal"
+		>source_event_id</code
+	>
 	values are not re-imported.
 </AdminHero>
 
-<div class="flex flex-col gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-14">
-	<form method="POST" use:enhance={handleEnhance} class="flex max-w-4xl flex-col gap-10">
-		<section class="flex flex-col gap-5" aria-labelledby="import-settings-heading">
+<div class="flex min-w-0 flex-col gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-14">
+	<form method="POST" use:enhance={handleEnhance} class="flex max-w-4xl min-w-0 flex-col gap-10">
+		<section class="flex min-w-0 flex-col gap-5" aria-labelledby="import-settings-heading">
 			<div class="flex items-center gap-3">
 				<span
 					class="text-tertiary-500 text-2xl leading-none font-black italic tabular-nums"
@@ -45,8 +49,8 @@
 				<h2 id="import-settings-heading" class="m-0 text-xl">Settings</h2>
 			</div>
 
-			<div class="grid gap-5 sm:grid-cols-2">
-				<label class="flex flex-col gap-2">
+			<div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+				<label class="flex min-w-0 flex-col gap-2">
 					<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
 						Created By User ID
 					</span>
@@ -58,7 +62,7 @@
 						placeholder="UUID"
 					/>
 				</label>
-				<label class="flex flex-col gap-2">
+				<label class="flex min-w-0 flex-col gap-2">
 					<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
 						Slug Prefix
 					</span>
@@ -144,21 +148,21 @@
 
 	{#if result}
 		<section
-			class="bg-surface-900 border-secondary-500 flex max-w-4xl flex-col gap-8 border-t-4 px-6 py-8 sm:px-8"
+			class="bg-surface-900 border-secondary-500 flex max-w-4xl min-w-0 flex-col gap-8 border-t-4 px-6 py-8 sm:px-8"
 			aria-labelledby="import-result-heading"
 		>
 			<h2 id="import-result-heading" class="m-0 flex items-center gap-3 text-2xl">
-				<IconCheckCircle class="text-success-500 h-6 w-6" aria-hidden="true" />
+				<IconCheckCircle class="text-success-500 h-6 w-6 shrink-0" aria-hidden="true" />
 				Import Complete
 			</h2>
 
 			<dl class="m-0 grid grid-cols-2 gap-6 lg:grid-cols-4">
 				{#each [{ label: 'Inserted', value: result.inserted?.length ?? 0, marker: 'bg-success-500', numeral: 'text-primary-500' }, { label: 'Skipped Legacy', value: result.skipped ?? 0, marker: 'bg-surface-400', numeral: '' }, { label: 'Skipped Existing', value: result.skippedExisting?.length ?? 0, marker: 'bg-warning-500', numeral: '' }, { label: 'Skipped Invalid', value: result.skippedInvalid?.length ?? 0, marker: 'bg-error-500', numeral: '' }] as stat (stat.label)}
-					<div class="border-surface-700 flex flex-col-reverse gap-1 border-l-2 pl-3">
+					<div class="border-surface-700 flex min-w-0 flex-col-reverse gap-1 border-l-2 pl-3">
 						<dt
 							class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.18em] uppercase"
 						>
-							<span class="{stat.marker} h-2.5 w-2.5" aria-hidden="true"></span>
+							<span class="{stat.marker} h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
 							{stat.label}
 						</dt>
 						<dd class="{stat.numeral} m-0 text-3xl leading-none font-black italic tabular-nums">
@@ -169,13 +173,13 @@
 			</dl>
 
 			{#if result.reason}
-				<p class="text-surface-300 m-0 text-sm">{result.reason}</p>
+				<p class="text-surface-300 m-0 text-sm break-words">{result.reason}</p>
 			{/if}
 
 			{#if result.inserted?.length}
-				<div class="border-surface-800 flex flex-col gap-3 border-t-2 pt-6">
+				<div class="border-surface-800 flex min-w-0 flex-col gap-3 border-t-2 pt-6">
 					<h3 class="m-0 text-base">Inserted Items</h3>
-					<div class="overflow-x-auto">
+					<div class="max-w-full min-w-0 overflow-x-auto">
 						<table class="table w-full text-sm">
 							<thead class="text-surface-300 border-surface-700 border-b-2">
 								<tr>
@@ -190,8 +194,8 @@
 								{#each result.inserted as item}
 									<tr class="border-surface-800 border-b">
 										<td class="px-3 py-2">{item.title}</td>
-										<td class="px-3 py-2 font-mono text-xs">{item.slug}</td>
-										<td class="px-3 py-2 font-mono text-xs">{item.sourceEventId}</td>
+										<td class="px-3 py-2 font-mono text-xs break-all">{item.slug}</td>
+										<td class="px-3 py-2 font-mono text-xs break-all">{item.sourceEventId}</td>
 										<td class="px-3 py-2">{item.imageCount}</td>
 										<td class="px-3 py-2">{item.occurrenceCount}</td>
 									</tr>
@@ -203,14 +207,22 @@
 			{/if}
 
 			{#if result.skippedExisting?.length}
-				<div class="border-surface-800 flex flex-col gap-3 border-t-2 pt-6">
+				<div class="border-surface-800 flex min-w-0 flex-col gap-3 border-t-2 pt-6">
 					<h3 class="m-0 text-base">Skipped Existing</h3>
-					<ul class="m-0 flex list-none flex-col p-0 text-sm">
+					<ul class="m-0 flex min-w-0 list-none flex-col p-0 text-sm">
 						{#each result.skippedExisting as item}
-							<li class="border-surface-800 flex flex-wrap items-center gap-2 border-b py-2">
-								<code class="bg-surface-800 px-1.5 font-mono text-xs">{item.sourceEventId}</code>
-								<span>→</span>
-								<code class="bg-surface-800 px-1.5 font-mono text-xs">{item.slug}</code>
+							<li
+								class="border-surface-800 flex min-w-0 flex-wrap items-center gap-2 border-b py-2"
+							>
+								<code
+									class="bg-surface-800 max-w-full px-1.5 py-0.5 font-mono text-xs break-all whitespace-normal"
+									>{item.sourceEventId}</code
+								>
+								<span aria-hidden="true">→</span>
+								<code
+									class="bg-surface-800 max-w-full px-1.5 py-0.5 font-mono text-xs break-all whitespace-normal"
+									>{item.slug}</code
+								>
 							</li>
 						{/each}
 					</ul>
@@ -218,16 +230,21 @@
 			{/if}
 
 			{#if result.skippedInvalid?.length}
-				<div class="border-surface-800 flex flex-col gap-3 border-t-2 pt-6">
+				<div class="border-surface-800 flex min-w-0 flex-col gap-3 border-t-2 pt-6">
 					<h3 class="m-0 text-base">Skipped Invalid</h3>
-					<ul class="m-0 flex list-none flex-col p-0 text-sm">
+					<ul class="m-0 flex min-w-0 list-none flex-col p-0 text-sm">
 						{#each result.skippedInvalid as item}
-							<li class="border-surface-800 flex flex-wrap items-center gap-2 border-b py-2">
-								<code class="bg-surface-800 px-1.5 font-mono text-xs">{item.sourceEventId}</code>
-								<span>→</span>
-								<span>{item.title}</span>
+							<li
+								class="border-surface-800 flex min-w-0 flex-wrap items-center gap-2 border-b py-2"
+							>
+								<code
+									class="bg-surface-800 max-w-full px-1.5 py-0.5 font-mono text-xs break-all whitespace-normal"
+									>{item.sourceEventId}</code
+								>
+								<span aria-hidden="true">→</span>
+								<span class="min-w-0 break-words">{item.title}</span>
 								{#if item.detail}
-									<span class="text-surface-300 text-xs">({item.detail})</span>
+									<span class="text-surface-300 min-w-0 text-xs break-words">({item.detail})</span>
 								{/if}
 							</li>
 						{/each}
