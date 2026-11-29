@@ -17,13 +17,8 @@
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
-	import {
-		buildAbsoluteUrl,
-		buildCanonicalUrl,
-		cleanSeoText,
-		limitSeoText,
-		toJsonLd
-	} from '#lib/seo';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import { buildAbsoluteUrl, buildCanonicalUrl, cleanSeoText, limitSeoText } from '#lib/seo';
 
 	const FALLBACK_REPORT_ID = '00000000-0000-4000-8000-000000003f90';
 
@@ -395,20 +390,16 @@
 		if (articlesFormEl instanceof HTMLFormElement) articlesFormEl.requestSubmit();
 		void restoreControlFocus(focusKey);
 	}
-	const seoTitle = $derived.by(() => cleanSeoText(data.category.name || 'Learn Category'));
-	/** @type {any} */
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(data.category.name || 'Learn Category'));
+	const seoDescription = $derived(
 		limitSeoText(
 			data.category.description ||
 				`Browse ${seoTitle} guides in the 3 Feet Please knowledge library.`,
 			165
 		)
 	);
-	/** @type {any} */
 	const seoCanonical = $derived(buildCanonicalUrl(page.url));
-	/** @type {any} */
 	const seoStructuredData = $derived.by(() => {
-		/** @type {any} */
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
 			'@type': 'BreadcrumbList',
@@ -427,7 +418,6 @@
 				}
 			]
 		};
-		/** @type {any} */
 		const collection = {
 			'@context': 'https://schema.org',
 			'@type': 'CollectionPage',
@@ -445,31 +435,16 @@
 				}))
 			}
 		};
-		return toJsonLd([breadcrumbs, collection]);
+		return [breadcrumbs, collection];
 	});
 </script>
 
-<svelte:head>
-	<title>{seoTitle} · Learn · 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} · Learn · 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-
-	<meta name="twitter:card" content="summary" />
-	<meta name="twitter:title" content={`${seoTitle} · Learn · 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} · Learn · 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	structuredData={seoStructuredData}
+/>
 
 <!-- ── Article card snippet ───────────────────────────────────────────── -->
 {#snippet articleCard(article, index = 0, sectionCount = 1)}
