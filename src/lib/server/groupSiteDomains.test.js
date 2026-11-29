@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import Stripe from 'stripe';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 
@@ -86,6 +87,7 @@ const {
 	attachExistingDomainToGroup,
 	createDomainBillingPortalSession,
 	createDomainPaymentIntentForGroup,
+	finalizeDomainOrderByCheckoutSessionId,
 	finalizeDomainOrderByPaymentIntentId,
 	reconcileDomainPaymentReturn,
 	setDomainAutoRenewForGroup,
@@ -1355,3 +1357,440 @@ test('GroupSiteDomainManager gates registered vs external controls, hides Verify
 	const updateCardButtons = [...body.matchAll(/Update card/g)];
 	assert.equal(updateCardButtons.length, 2, 'expected Update card only on registered domains');
 });
+
+test('createDomainPaymentIntentForGroup cancels requires_action or customer-replaced intents first, isolates Hosted Checkout rows, and cleans up orphaned intents on races', async () => {
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'ord-hosted-session',
+				group_id: 'group-1',
+				requested_domain: 'desertspokes.bike',
+				status: 'checkout_pending',
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_checkout_session_id: 'cs_hosted_1',
+				created_at: '2026-11-29T00:02:00.000Z'
+			},
+			{
+				id: 'ord-3ds-abandoned',
+				group_id: 'group-1',
+				requested_domain: 'desertspokes.bike',
+				status: 'checkout_pending',
+				last_error: 'Previous card challenge timed out.',
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_3ds_1',
+				stripe_customer_id: 'cus_existing_1',
+				created_at: '2026-11-29T00:01:00.000Z'
+			}
+		]
+	});
+
+	/** @type {string[]} */
+	const callLog = [];
+	/** @type {any[]} */
+	const cancelCalls = [];
+	/** @type {Record<string, any>} */
+	const intents = {
+		pi_3ds_1: {
+			id: 'pi_3ds_1',
+			status: 'requires_action',
+			customer: 'cus_existing_1',
+			client_secret: 'intent-ref-old'
+		}
+	};
+	/** @type {Record<string, any>} */
+	const customers = {
+		cus_existing_1: { id: 'cus_existing_1' }
+	};
+	let nextIntentNumber = 2;
+	let nextCustomerNumber = 2;
+	/** @type {((id: string) => Promise<any>) | null} */
+	let customCancelBehavior = null;
+
+	const stripeStub = {
+		customers: {
+			async create(params) {
+				const id = `cus_existing_${nextCustomerNumber++}`;
+				callLog.push(`customers.create:${id}`);
+				customers[id] = { id, ...params };
+				return customers[id];
+			},
+			async update(id, params) {
+				callLog.push(`customers.update:${id}`);
+				if (!customers[id]) {
+					const err = /** @type {any} */ (new Error('No such customer'));
+					err.code = 'resource_missing';
+					throw err;
+				}
+				customers[id] = { ...customers[id], ...params };
+				return customers[id];
+			}
+		},
+		paymentIntents: {
+			async retrieve(id) {
+				callLog.push(`paymentIntents.retrieve:${id}`);
+				return intents[id];
+			},
+			async update() {
+				throw new Error(
+					'paymentIntents.update must not be called on requires_action or changed customer'
+				);
+			},
+			async cancel(id, params, options) {
+				callLog.push(`paymentIntents.cancel:${id}`);
+				cancelCalls.push({ id, params, options });
+				if (customCancelBehavior) {
+					return customCancelBehavior(id);
+				}
+				intents[id] = { ...intents[id], status: 'canceled' };
+				return intents[id];
+			},
+			async create(params) {
+				const id = `pi_fresh_${nextIntentNumber++}`;
+				callLog.push(`paymentIntents.create:${id}`);
+				intents[id] = {
+					id,
+					status: 'requires_payment_method',
+					client_secret: `intent-ref-${id}`,
+					...params
+				};
+				return intents[id];
+			}
+		}
+	};
+
+	const deps = {
+		getDomainPriceQuote: async () => ({
+			years: 1,
+			purchasePriceCents: 1400,
+			renewalPriceCents: 1400
+		}),
+		getStripeClient: () => stripeStub,
+		resolvePublicBaseUrl: () => 'https://3fp.org'
+	};
+
+	// 1. Hosted Checkout row is untouched; abandoned requires_action PI is canceled FIRST (without idempotencyKey)
+	// before creating replacement PI and updating ord-3ds-abandoned in place.
+	const replaced = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(replaced.ok, true);
+	if (!replaced.ok) return;
+	assert.equal(replaced.reused, true);
+	assert.equal(replaced.order.id, 'ord-3ds-abandoned');
+	assert.equal(replaced.order.last_error, null);
+	assert.equal(replaced.paymentIntentId, 'pi_fresh_2');
+	assert.equal(
+		supabase.tables.group_site_domain_orders.find((row) => row.id === 'ord-hosted-session')
+			?.stripe_payment_intent_id,
+		undefined
+	);
+	assert.equal(cancelCalls.length, 1);
+	assert.equal(cancelCalls[0].options?.idempotencyKey, undefined);
+	assert.ok(
+		callLog.indexOf('paymentIntents.cancel:pi_3ds_1') <
+			callLog.indexOf('paymentIntents.create:pi_fresh_2'),
+		'expected Stripe cancellation before replacement PaymentIntent creation'
+	);
+
+	// 2. Deleted Stripe customer on requires_payment_method cancels old customer-bound PI before creating replacement.
+	delete customers.cus_existing_1;
+	const customerReplaced = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(customerReplaced.ok, true);
+	if (!customerReplaced.ok) return;
+	assert.equal(customerReplaced.paymentIntentId, 'pi_fresh_3');
+	assert.equal(intents.pi_fresh_2.status, 'canceled');
+
+	// 3. If requires_action cancel fails because 3DS just succeeded concurrently, live status check returns 409
+	// without clearing DB pointer or creating another PaymentIntent.
+	intents.pi_fresh_3.status = 'requires_action';
+	customCancelBehavior = async (id) => {
+		intents[id].status = 'succeeded';
+		throw new Error('You cannot cancel this PaymentIntent because it has a status of succeeded.');
+	};
+	const createCallsBeforeRace = callLog.filter((entry) =>
+		entry.startsWith('paymentIntents.create:')
+	).length;
+	const raceResult = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(raceResult.ok, false);
+	assert.equal(raceResult.status, 409);
+	assert.equal(
+		callLog.filter((entry) => entry.startsWith('paymentIntents.create:')).length,
+		createCallsBeforeRace
+	);
+	assert.equal(
+		supabase.tables.group_site_domain_orders.find((row) => row.id === 'ord-3ds-abandoned')
+			?.stripe_payment_intent_id,
+		'pi_fresh_3'
+	);
+});
+
+test('finalizeDomainOrderByPaymentIntentId propagates DB errors, marks canceled intents cancelled without clobbering replaced intents, and recovers partial registrar fulfillments without buying twice', async () => {
+	// 1. Transient Supabase error on order lookup throws instead of returning order_not_found.
+	const brokenSupabase = {
+		from() {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				maybeSingle() {
+					return Promise.resolve({
+						data: null,
+						error: new Error('connection terminated unexpectedly')
+					});
+				}
+			};
+		}
+	};
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: brokenSupabase,
+				paymentIntentId: 'pi_db_down'
+			}),
+		/connection terminated unexpectedly/
+	);
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: brokenSupabase,
+				sessionId: 'cs_db_down'
+			}),
+		/connection terminated unexpectedly/
+	);
+
+	// 2. Canceled PaymentIntent transitions checkout_pending -> cancelled (not failed), and
+	// can be reused cleanly on next checkout attempt.
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'ord-cancel-replay',
+				group_id: 'group-1',
+				requested_domain: 'recoverable.bike',
+				status: 'checkout_pending',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_cancel_1',
+				stripe_customer_id: 'cus_rec_1'
+			}
+		]
+	});
+
+	/** @type {any} */
+	let liveIntent = {
+		id: 'pi_cancel_1',
+		status: 'canceled',
+		amount: 1576,
+		amount_received: 0,
+		currency: 'usd',
+		customer: 'cus_rec_1',
+		metadata: {
+			context: 'group_site_domain_order',
+			group_id: 'group-1',
+			domain: 'recoverable.bike'
+		}
+	};
+
+	let buyCalls = 0;
+	let failAddDomainOnce = true;
+
+	const deps = {
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve() {
+					return liveIntent;
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain, years }) => {
+			buyCalls += 1;
+			return { orderId: `vord-${domain}-${years}` };
+		},
+		addDomainToMicrositeProject: async (domain) => {
+			if (failAddDomainOnce) {
+				failAddDomainOnce = false;
+				throw new Error('Vercel project attach 502 Bad Gateway');
+			}
+			return {
+				name: domain,
+				verified: false,
+				verification: []
+			};
+		},
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	};
+
+	const canceledRes = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_cancel_1',
+		deps
+	});
+	assert.equal(canceledRes.ok, true);
+	assert.equal(canceledRes.reason, 'intent_canceled');
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'cancelled');
+	assert.equal(filterVisibleDomainOrders(supabase.tables.group_site_domain_orders).length, 0);
+
+	// 3. Partial capture (amount_received < total_cents) and wrong metadata.context are rejected.
+	supabase.tables.group_site_domain_orders[0].status = 'checkout_pending';
+	liveIntent = {
+		...liveIntent,
+		status: 'succeeded',
+		amount: 1576,
+		amount_received: 900,
+		payment_method: 'pm_card_1'
+	};
+	const partialCapture = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_cancel_1',
+		deps
+	});
+	assert.equal(partialCapture.ok, false);
+	assert.equal(partialCapture.reason, 'intent_amount_mismatch');
+	assert.equal(buyCalls, 0);
+
+	liveIntent = {
+		...liveIntent,
+		amount_received: 1576,
+		metadata: {
+			context: 'group_site_domain_renewal',
+			group_id: 'group-1',
+			domain: 'recoverable.bike'
+		}
+	};
+	const wrongContext = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_cancel_1',
+		deps
+	});
+	assert.equal(wrongContext.ok, false);
+	assert.equal(wrongContext.reason, 'forbidden_group');
+	assert.equal(buyCalls, 0);
+
+	// 4. Partial registrar fulfillment: buyDomainWithVercel succeeds (recording vercel_order_id),
+	// addDomainToMicrositeProject throws 502 -> replay completes attachment WITHOUT calling buyDomainWithVercel again,
+	// and falls back to order.stripe_customer_id when paymentIntent.customer is absent.
+	liveIntent = {
+		...liveIntent,
+		customer: null,
+		metadata: {
+			context: 'group_site_domain_order',
+			group_id: 'group-1',
+			domain: 'recoverable.bike'
+		}
+	};
+	const firstAttempt = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_cancel_1',
+		deps
+	});
+	assert.equal(firstAttempt.ok, false);
+	assert.equal(firstAttempt.reason, 'registration_failed');
+	assert.equal(buyCalls, 1);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'failed');
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].vercel_order_id,
+		'vord-recoverable.bike-1'
+	);
+
+	const replayAttempt = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_cancel_1',
+		deps
+	});
+	assert.equal(replayAttempt.ok, true);
+	assert.equal(replayAttempt.reason, 'registered');
+	assert.equal(
+		buyCalls,
+		1,
+		'expected replay to skip buyDomainWithVercel when vercel_order_id exists'
+	);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registered');
+	assert.equal(supabase.tables.group_site_domains[0].stripe_customer_id, 'cus_rec_1');
+});
+
+/** @type {string} */
+const webhookTargetUrl = /** @type {any} */ (process.env.ACCOUNTING_TEST_WEBHOOK_URL);
+/** @type {string} */
+const webhookSigningKey = /** @type {any} */ (process.env.ACCOUNTING_TEST_WEBHOOK_SECRET);
+
+test(
+	'POST /api/stripe/webhook returns 500 instead of 200 when a group_site_domain_order PaymentIntent webhook hits a database error',
+	{ skip: !webhookTargetUrl && !webhookSigningKey },
+	async () => {
+		assert.ok(webhookTargetUrl?.trim() && webhookSigningKey?.trim());
+		const payload = JSON.stringify({
+			id: 'evt_domain_order_db_failure_probe',
+			object: 'event',
+			type: 'payment_intent.succeeded',
+			livemode: false,
+			data: {
+				object: {
+					id: 'pi_domain_db_failure_probe',
+					object: 'payment_intent',
+					status: 'succeeded',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: 'group-1',
+						domain: 'probe.bike'
+					}
+				}
+			}
+		});
+		const header = Stripe.webhooks.generateTestHeaderString({
+			payload,
+			secret: webhookSigningKey
+		});
+		const response = await fetch(new URL(webhookTargetUrl), {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				'stripe-signature': header
+			},
+			body: payload
+		});
+		assert.equal(
+			response.status,
+			500,
+			'expected domain webhook failure to return 500 so Stripe retries delivery'
+		);
+	}
+);

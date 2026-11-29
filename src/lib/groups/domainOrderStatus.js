@@ -243,7 +243,16 @@ export function deriveDomainReturnBanner({
 	orders = []
 } = {}) {
 	if (finalizeResult && typeof finalizeResult === 'object') {
-		const order = finalizeResult.order || null;
+		const rawOrder = finalizeResult.order || null;
+		const matchingLatestOrder =
+			rawOrder?.id && Array.isArray(orders)
+				? orders.find(
+						(candidate) =>
+							cleanText(candidate?.id) === cleanText(rawOrder.id) &&
+							['registered', 'failed'].includes(cleanLower(candidate?.status))
+					)
+				: null;
+		const order = matchingLatestOrder || rawOrder;
 		const orderStatus = cleanLower(order?.status);
 		const reason = cleanLower(finalizeResult.reason);
 		const domain = cleanText(finalizeResult.domain || order?.requested_domain).toLowerCase();
@@ -255,6 +264,18 @@ export function deriveDomainReturnBanner({
 				message: domain
 					? `${domain} is registered and provisioning now.`
 					: 'Domain is registered and provisioning now.'
+			};
+		}
+		if (orderStatus === 'failed') {
+			return {
+				tone: 'error',
+				message: lastError || 'Domain payment or registration failed.'
+			};
+		}
+		if (reason === 'intent_canceled') {
+			return {
+				tone: 'warning',
+				message: 'Domain checkout was cancelled before payment completed.'
 			};
 		}
 		if (
@@ -270,7 +291,6 @@ export function deriveDomainReturnBanner({
 			};
 		}
 		if (
-			orderStatus === 'failed' ||
 			finalizeResult.ok === false ||
 			reason === 'intent_not_succeeded' ||
 			reason === 'session_not_paid'

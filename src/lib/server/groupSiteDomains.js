@@ -16,7 +16,8 @@ import {
 	verifyMicrositeProjectDomain
 } from '#lib/server/vercelDomains';
 
-const MODIFIABLE_PAYMENT_INTENT_STATUSES = new Set([
+const UPDATABLE_PAYMENT_INTENT_STATUSES = new Set(['requires_payment_method']);
+const OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES = new Set([
 	'requires_payment_method',
 	'requires_confirmation',
 	'requires_action'
@@ -266,21 +267,23 @@ async function getMainStripeConnectedAccount(serviceSupabase) {
 }
 
 export async function listGroupSiteDomains(serviceSupabase, groupId) {
-	const { data } = await serviceSupabase
+	const { data, error } = await serviceSupabase
 		.from('group_site_domains')
 		.select('*')
 		.eq('group_id', groupId)
 		.order('created_at', { ascending: false });
+	if (error) throw error;
 	return Array.isArray(data) ? data : [];
 }
 
 export async function listGroupSiteDomainOrders(serviceSupabase, groupId, limit = 30) {
-	const { data } = await serviceSupabase
+	const { data, error } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.select('*')
 		.eq('group_id', groupId)
 		.order('created_at', { ascending: false })
 		.limit(limit);
+	if (error) throw error;
 	return Array.isArray(data) ? data : [];
 }
 
@@ -727,15 +730,14 @@ export async function createDomainPaymentIntentForGroup({
 		metadata
 	};
 
-	const { data: existingOrder, error: existingOrderError } = await serviceSupabase
+	const { data: candidateOrders, error: existingOrderError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.select('*')
 		.eq('group_id', group.id)
 		.eq('requested_domain', domain)
-		.eq('status', 'checkout_pending')
+		.in('status', ['checkout_pending', 'cancelled'])
 		.order('created_at', { ascending: false })
-		.limit(1)
-		.maybeSingle();
+		.limit(10);
 	if (existingOrderError) {
 		return {
 			ok: false,
@@ -744,6 +746,14 @@ export async function createDomainPaymentIntentForGroup({
 		};
 	}
 
+	const reusableCandidates = (Array.isArray(candidateOrders) ? candidateOrders : []).filter(
+		(row) => !cleanText(row?.stripe_checkout_session_id) && !cleanText(row?.paid_at)
+	);
+	const existingOrder =
+		reusableCandidates.find((row) => cleanLower(row.status) === 'checkout_pending') ||
+		reusableCandidates[0] ||
+		null;
+
 	const sameConnectedAccount =
 		existingOrder &&
 		(!cleanText(existingOrder.stripe_connected_account_id) ||
@@ -751,6 +761,7 @@ export async function createDomainPaymentIntentForGroup({
 
 	/** @type {any} */
 	let existingIntent = null;
+	let existingIntentStatus = '';
 	if (sameConnectedAccount && cleanText(existingOrder.stripe_payment_intent_id)) {
 		try {
 			existingIntent = await stripe.paymentIntents.retrieve(
@@ -762,7 +773,7 @@ export async function createDomainPaymentIntentForGroup({
 			if (!isStripeResourceMissingError(retrieveError)) throw retrieveError;
 			existingIntent = null;
 		}
-		const existingIntentStatus = cleanLower(existingIntent?.status);
+		existingIntentStatus = cleanLower(existingIntent?.status);
 		if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(existingIntentStatus)) {
 			return {
 				ok: false,
@@ -793,21 +804,57 @@ export async function createDomainPaymentIntentForGroup({
 		customer = await stripe.customers.create(customerParams, stripeOptions);
 	}
 
+	const existingIntentCustomerId =
+		typeof existingIntent?.customer === 'string'
+			? cleanText(existingIntent.customer)
+			: cleanText(existingIntent?.customer?.id);
+	const canUpdateExistingIntentInPlace = Boolean(
+		existingIntent &&
+		UPDATABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) &&
+		(!existingIntentCustomerId || existingIntentCustomerId === cleanText(customer.id))
+	);
+
 	/** @type {any} */
 	let paymentIntent = null;
-	if (existingIntent && MODIFIABLE_PAYMENT_INTENT_STATUSES.has(cleanLower(existingIntent.status))) {
+	let reusedExistingIntent = false;
+	if (canUpdateExistingIntentInPlace) {
 		paymentIntent = await stripe.paymentIntents.update(
 			existingIntent.id,
 			{
 				amount: fees.purchase.totalCents,
-				customer: customer.id,
+				...(existingIntentCustomerId ? {} : { customer: customer.id }),
 				receipt_email: contactInformation.email || undefined,
 				setup_future_usage: 'off_session',
 				metadata
 			},
 			stripeOptions
 		);
+		reusedExistingIntent = true;
 	} else {
+		if (existingIntent && OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus)) {
+			if (typeof stripe.paymentIntents.cancel === 'function') {
+				try {
+					await stripe.paymentIntents.cancel(existingIntent.id, {}, stripeOptions);
+				} catch (cancelError) {
+					const refreshedIntent = await stripe.paymentIntents
+						.retrieve(existingIntent.id, {}, stripeOptions)
+						.catch(() => null);
+					const refreshedStatus = cleanLower(refreshedIntent?.status);
+					if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
+						return {
+							ok: false,
+							status: 409,
+							error:
+								'Payment for this domain is already processing. Refresh to check registration status.'
+						};
+					}
+					if (refreshedStatus !== 'canceled' && !isStripeResourceMissingError(cancelError)) {
+						throw cancelError;
+					}
+				}
+			}
+		}
+
 		paymentIntent = await stripe.paymentIntents.create(
 			{
 				amount: fees.purchase.totalCents,
@@ -828,6 +875,16 @@ export async function createDomainPaymentIntentForGroup({
 		return { ok: false, status: 502, error: 'Stripe did not return a payment intent.' };
 	}
 
+	const cancelOrphanedNewIntent = async () => {
+		if (
+			!reusedExistingIntent &&
+			cleanText(paymentIntent?.id) &&
+			typeof stripe.paymentIntents.cancel === 'function'
+		) {
+			await stripe.paymentIntents.cancel(paymentIntent.id, {}, stripeOptions).catch(() => null);
+		}
+	};
+
 	const rowPayload = {
 		group_id: group.id,
 		requested_domain: domain,
@@ -847,6 +904,7 @@ export async function createDomainPaymentIntentForGroup({
 		stripe_payment_intent_id: paymentIntent.id,
 		stripe_customer_id: customer.id,
 		receipt_email: contactInformation.email || null,
+		last_error: null,
 		created_by_user_id: userId || existingOrder?.created_by_user_id || null,
 		updated_at: new Date().toISOString()
 	};
@@ -856,17 +914,19 @@ export async function createDomainPaymentIntentForGroup({
 			.from('group_site_domain_orders')
 			.update(rowPayload)
 			.eq('id', existingOrder.id)
-			.eq('status', 'checkout_pending')
+			.in('status', ['checkout_pending', 'cancelled'])
 			.select('*')
 			.maybeSingle();
 		if (updateError) {
+			await cancelOrphanedNewIntent();
 			return {
 				ok: false,
-				status: 400,
+				status: 500,
 				error: updateError.message || 'Unable to update domain order.'
 			};
 		}
 		if (!updatedOrder) {
+			await cancelOrphanedNewIntent();
 			return {
 				ok: false,
 				status: 409,
@@ -891,9 +951,10 @@ export async function createDomainPaymentIntentForGroup({
 		.select('*')
 		.single();
 	if (orderError) {
+		await cancelOrphanedNewIntent();
 		return {
 			ok: false,
-			status: 400,
+			status: 500,
 			error: orderError.message || 'Unable to create domain order.'
 		};
 	}
@@ -934,19 +995,22 @@ async function fulfillDomainOrderAfterPayment({
 	deps = {}
 }) {
 	const nowIso = new Date().toISOString();
-	const claimableStatuses = cleanText(order.paid_at)
-		? ['checkout_pending']
-		: ['checkout_pending', 'failed'];
+	const hasExistingVercelOrder = Boolean(cleanText(order.vercel_order_id));
+	const claimableStatuses =
+		Boolean(cleanText(order.paid_at)) && !hasExistingVercelOrder
+			? ['checkout_pending']
+			: ['checkout_pending', 'cancelled', 'failed'];
 	const { data: claimedOrder, error: claimError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.update({
 			status: 'registering',
-			stripe_connected_account_id: stripeConnectedAccountId || null,
+			stripe_connected_account_id:
+				stripeConnectedAccountId || order.stripe_connected_account_id || null,
 			stripe_payment_intent_id: paymentIntentId || order.stripe_payment_intent_id || null,
 			stripe_customer_id: stripeCustomerId || order.stripe_customer_id || null,
-			stripe_payment_method_id: paymentMethodId || null,
+			stripe_payment_method_id: paymentMethodId || order.stripe_payment_method_id || null,
 			last_error: null,
-			paid_at: nowIso,
+			paid_at: cleanText(order.paid_at) || nowIso,
 			updated_at: nowIso
 		})
 		.eq('id', order.id)
@@ -960,11 +1024,12 @@ async function fulfillDomainOrderAfterPayment({
 	const domain = normalizeDomain(activeOrder.requested_domain);
 
 	if (!claimedOrder) {
-		const { data: latestOrder } = await serviceSupabase
+		const { data: latestOrder, error: latestOrderError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.select('*')
 			.eq('id', order.id)
 			.maybeSingle();
+		if (latestOrderError) throw latestOrderError;
 		const resolvedOrder = latestOrder || order;
 		const resolvedStatus = cleanLower(resolvedOrder?.status);
 		return {
@@ -986,6 +1051,8 @@ async function fulfillDomainOrderAfterPayment({
 		deps.autoProvisionEmailSenderForRegisteredDomain || autoProvisionEmailSenderForRegisteredDomain;
 	const sendEmailFn = deps.sendEmail || sendEmail;
 
+	let vercelOrderId = cleanText(claimedOrder.vercel_order_id);
+
 	try {
 		const { data: conflictingDomain, error: conflictingDomainError } = await serviceSupabase
 			.from('group_site_domains')
@@ -1001,13 +1068,27 @@ async function fulfillDomainOrderAfterPayment({
 		}
 
 		const years = Math.max(1, Number(claimedOrder.years || 1) || 1);
-		const registration = await buyDomainFn({
-			domain,
-			years,
-			autoRenew: true,
-			expectedPriceCents: claimedOrder.base_price_cents,
-			contactInformation
-		});
+		if (!vercelOrderId) {
+			const registration = await buyDomainFn({
+				domain,
+				years,
+				autoRenew: true,
+				expectedPriceCents: claimedOrder.base_price_cents,
+				contactInformation
+			});
+			vercelOrderId = cleanText(registration?.orderId);
+			if (vercelOrderId) {
+				const { error: recordOrderIdError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						vercel_order_id: vercelOrderId,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id);
+				if (recordOrderIdError) throw recordOrderIdError;
+			}
+		}
+
 		const projectDomain = await addDomainFn(domain);
 		const config = await getDomainConfigFn(domain).catch(() => null);
 		const status = resolveDomainStatus({
@@ -1030,7 +1111,7 @@ async function fulfillDomainOrderAfterPayment({
 					source: 'registered',
 					status,
 					vercel_project_domain: domain,
-					vercel_order_id: registration.orderId || null,
+					vercel_order_id: vercelOrderId || null,
 					vercel_verified: status === 'active',
 					verification: projectDomain.verification || [],
 					dns_config: config || {},
@@ -1043,9 +1124,12 @@ async function fulfillDomainOrderAfterPayment({
 						renewalFees?.stripeFeeCents ?? claimedOrder.stripe_fee_cents ?? null,
 					next_renewal_charge_cents: renewalFees?.totalCents ?? claimedOrder.total_cents ?? null,
 					renews_at: renewsAtIso,
-					stripe_connected_account_id: stripeConnectedAccountId || null,
-					stripe_customer_id: stripeCustomerId || null,
-					stripe_payment_method_id: paymentMethodId || null,
+					stripe_connected_account_id:
+						stripeConnectedAccountId || cleanText(claimedOrder.stripe_connected_account_id) || null,
+					stripe_customer_id:
+						stripeCustomerId || cleanText(claimedOrder.stripe_customer_id) || null,
+					stripe_payment_method_id:
+						paymentMethodId || cleanText(claimedOrder.stripe_payment_method_id) || null,
 					last_payment_failed_at: null,
 					last_error: null,
 					created_by_user_id: claimedOrder.created_by_user_id || null,
@@ -1062,7 +1146,7 @@ async function fulfillDomainOrderAfterPayment({
 			.update({
 				status: 'registered',
 				domain_id: domainRow?.id || null,
-				vercel_order_id: registration.orderId || null,
+				vercel_order_id: vercelOrderId || null,
 				last_error: null,
 				fulfilled_at: fulfilledAtIso,
 				updated_at: fulfilledAtIso
@@ -1082,7 +1166,7 @@ async function fulfillDomainOrderAfterPayment({
 				checkoutSessionId: checkoutSessionId || null,
 				paymentIntentId: paymentIntentId || null,
 				domain,
-				vercelOrderId: registration.orderId || null
+				vercelOrderId: vercelOrderId || null
 			}
 		});
 
@@ -1133,16 +1217,18 @@ async function fulfillDomainOrderAfterPayment({
 		};
 	} catch (error) {
 		const failureMessage = error?.message || 'Failed to register domain after payment.';
-		const { data: failedOrder } = await serviceSupabase
+		const { data: failedOrder, error: failedOrderError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
+				vercel_order_id: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null,
 				last_error: failureMessage,
 				updated_at: new Date().toISOString()
 			})
 			.eq('id', claimedOrder.id)
 			.select('*')
 			.maybeSingle();
+		if (failedOrderError) throw failedOrderError;
 		await serviceSupabase.from('group_site_domain_events').insert({
 			group_id: claimedOrder.group_id,
 			order_id: claimedOrder.id,
@@ -1153,7 +1239,8 @@ async function fulfillDomainOrderAfterPayment({
 			payload: {
 				checkoutSessionId: checkoutSessionId || null,
 				paymentIntentId: paymentIntentId || null,
-				domain
+				domain,
+				vercelOrderId: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null
 			}
 		});
 		return {
@@ -1165,6 +1252,7 @@ async function fulfillDomainOrderAfterPayment({
 			order: failedOrder || {
 				...claimedOrder,
 				status: 'failed',
+				vercel_order_id: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null,
 				last_error: failureMessage
 			}
 		};
@@ -1190,11 +1278,12 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 	const checkoutSessionId = cleanText(sessionId);
 	if (!checkoutSessionId) return { ok: false, matched: false, reason: 'missing_session_id' };
 
-	const { data: order } = await serviceSupabase
+	const { data: order, error: orderError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.select('*')
 		.eq('stripe_checkout_session_id', checkoutSessionId)
 		.maybeSingle();
+	if (orderError) throw orderError;
 	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
 	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
 		return {
@@ -1210,7 +1299,11 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 	if (orderStatus === 'registering') {
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
-	if (['registered', 'failed', 'refunded', 'cancelled'].includes(orderStatus)) {
+	const isUnrecoverableSessionFailure =
+		orderStatus === 'failed' &&
+		Boolean(cleanText(order.paid_at)) &&
+		!cleanText(order.vercel_order_id);
+	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableSessionFailure) {
 		return {
 			ok: true,
 			matched: true,
@@ -1238,6 +1331,16 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		{ expand: ['payment_intent'] },
 		stripeOptions
 	);
+	const sessionContext = cleanLower(session?.metadata?.context);
+	if (sessionContext && sessionContext !== 'group_site_domain_order') {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Checkout session metadata context does not match a domain order.'
+		};
+	}
 	const sessionGroupId = cleanText(session?.metadata?.group_id);
 	if (sessionGroupId && sessionGroupId !== cleanText(order.group_id)) {
 		return {
@@ -1273,46 +1376,82 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 				error: lastError
 			};
 		}
-		const { data: failedOrder } = await serviceSupabase
+		const nextUnpaidStatus = sessionStatus === 'expired' ? 'cancelled' : 'failed';
+		const { data: unpaidOrder, error: unpaidUpdateError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
-				status: 'failed',
-				last_error: lastError,
+				status: nextUnpaidStatus,
+				last_error: nextUnpaidStatus === 'cancelled' ? null : lastError,
 				updated_at: new Date().toISOString()
 			})
 			.eq('id', order.id)
 			.eq('status', 'checkout_pending')
+			.eq('stripe_checkout_session_id', checkoutSessionId)
 			.select('*')
 			.maybeSingle();
+		if (unpaidUpdateError) throw unpaidUpdateError;
 		return {
 			ok: true,
 			matched: true,
 			reason: 'session_not_paid',
 			domain,
-			order: failedOrder || order,
+			order: unpaidOrder || order,
 			error: lastError
 		};
 	}
 
+	const expectedSessionTotalCents = toCents(order.total_cents);
+	const sessionAmountTotal = Number(session?.amount_total);
+	const sessionCurrency = cleanLower(session?.currency);
+	if (
+		(sessionCurrency && sessionCurrency !== cleanLower(order.currency || 'usd')) ||
+		(expectedSessionTotalCents > 0 &&
+			session?.amount_total !== undefined &&
+			session?.amount_total !== null &&
+			Number.isFinite(sessionAmountTotal) &&
+			sessionAmountTotal < expectedSessionTotalCents)
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 400,
+			reason: 'intent_amount_mismatch',
+			domain,
+			order,
+			error: 'Checkout session amount or currency does not match the domain order.'
+		};
+	}
+
+	const expandedPaymentIntent =
+		session?.payment_intent && typeof session.payment_intent === 'object'
+			? session.payment_intent
+			: null;
 	const paymentIntentId =
 		typeof session.payment_intent === 'string'
 			? session.payment_intent
-			: cleanText(session.payment_intent?.id);
-	let paymentMethodId = '';
-	if (paymentIntentId) {
+			: cleanText(expandedPaymentIntent?.id);
+	let paymentMethodId =
+		typeof expandedPaymentIntent?.payment_method === 'string'
+			? expandedPaymentIntent.payment_method
+			: cleanText(expandedPaymentIntent?.payment_method?.id);
+	if (paymentIntentId && !paymentMethodId) {
 		const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
 		paymentMethodId =
 			typeof paymentIntent.payment_method === 'string'
 				? paymentIntent.payment_method
 				: cleanText(paymentIntent.payment_method?.id);
 	}
+	const stripeCustomerId =
+		typeof session.customer === 'string'
+			? cleanText(session.customer)
+			: cleanText(session.customer?.id);
 
 	return fulfillDomainOrderAfterPayment({
 		serviceSupabase,
 		order,
 		fetchImpl,
 		stripeConnectedAccountId,
-		stripeCustomerId: cleanText(session.customer) || null,
+		stripeCustomerId: stripeCustomerId || null,
 		paymentIntentId: paymentIntentId || null,
 		paymentMethodId,
 		checkoutSessionId,
@@ -1341,11 +1480,12 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		return { ok: false, matched: false, reason: 'missing_payment_intent_id' };
 	}
 
-	const { data: order } = await serviceSupabase
+	const { data: order, error: orderError } = await serviceSupabase
 		.from('group_site_domain_orders')
 		.select('*')
 		.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
 		.maybeSingle();
+	if (orderError) throw orderError;
 	if (!order) return { ok: true, matched: false, reason: 'order_not_found' };
 	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
 		return {
@@ -1362,10 +1502,11 @@ export async function finalizeDomainOrderByPaymentIntentId({
 	if (orderStatus === 'registering') {
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
-	if (
-		['registered', 'refunded', 'cancelled'].includes(orderStatus) ||
-		(orderStatus === 'failed' && Boolean(cleanText(order.paid_at)))
-	) {
+	const isUnrecoverableFailure =
+		orderStatus === 'failed' &&
+		Boolean(cleanText(order.paid_at)) &&
+		!cleanText(order.vercel_order_id);
+	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableFailure) {
 		return {
 			ok: true,
 			matched: true,
@@ -1393,6 +1534,16 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		{},
 		stripeOptions
 	);
+	const metadataContext = cleanLower(paymentIntent?.metadata?.context);
+	if (metadataContext && metadataContext !== 'group_site_domain_order') {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Payment intent metadata context does not match a domain order.'
+		};
+	}
 	const metadataGroupId = cleanText(paymentIntent?.metadata?.group_id);
 	if (metadataGroupId && metadataGroupId !== cleanText(order.group_id)) {
 		return {
@@ -1415,7 +1566,7 @@ export async function finalizeDomainOrderByPaymentIntentId({
 	}
 
 	const intentStatus = cleanLower(paymentIntent?.status);
-	if (intentStatus === 'processing') {
+	if (intentStatus === 'processing' || intentStatus === 'requires_capture') {
 		return {
 			ok: true,
 			matched: true,
@@ -1431,30 +1582,65 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		const lastError =
 			stripeFailureMessage ||
 			`Payment intent is not succeeded (status: ${intentStatus || 'unknown'}).`;
-		if (MODIFIABLE_PAYMENT_INTENT_STATUSES.has(intentStatus)) {
-			const { data: pendingOrder } = stripeFailureMessage
-				? await serviceSupabase
-						.from('group_site_domain_orders')
-						.update({
-							last_error: stripeFailureMessage,
-							updated_at: new Date().toISOString()
-						})
-						.eq('id', order.id)
-						.eq('status', 'checkout_pending')
-						.select('*')
-						.maybeSingle()
-				: { data: null };
+		if (OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(intentStatus)) {
+			if (stripeFailureMessage) {
+				const { data: pendingOrder, error: pendingUpdateError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						last_error: stripeFailureMessage,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', order.id)
+					.eq('status', 'checkout_pending')
+					.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
+					.select('*')
+					.maybeSingle();
+				if (pendingUpdateError) throw pendingUpdateError;
+				return {
+					ok: true,
+					matched: true,
+					reason: 'intent_not_succeeded',
+					paymentStatus: intentStatus,
+					domain,
+					order: pendingOrder || order,
+					error: lastError
+				};
+			}
 			return {
 				ok: true,
 				matched: true,
 				reason: 'intent_not_succeeded',
 				paymentStatus: intentStatus,
 				domain,
-				order: pendingOrder || order,
+				order,
 				error: lastError
 			};
 		}
-		const { data: failedOrder } = await serviceSupabase
+		if (intentStatus === 'canceled') {
+			const { data: cancelledOrder, error: cancelUpdateError } = await serviceSupabase
+				.from('group_site_domain_orders')
+				.update({
+					status: 'cancelled',
+					last_error: stripeFailureMessage || null,
+					updated_at: new Date().toISOString()
+				})
+				.eq('id', order.id)
+				.eq('status', 'checkout_pending')
+				.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
+				.select('*')
+				.maybeSingle();
+			if (cancelUpdateError) throw cancelUpdateError;
+			return {
+				ok: true,
+				matched: true,
+				reason: 'intent_canceled',
+				paymentStatus: intentStatus,
+				domain,
+				order: cancelledOrder || order,
+				error: lastError
+			};
+		}
+		const { data: failedOrder, error: failedUpdateError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
@@ -1463,8 +1649,10 @@ export async function finalizeDomainOrderByPaymentIntentId({
 			})
 			.eq('id', order.id)
 			.eq('status', 'checkout_pending')
+			.eq('stripe_payment_intent_id', normalizedPaymentIntentId)
 			.select('*')
 			.maybeSingle();
+		if (failedUpdateError) throw failedUpdateError;
 		return {
 			ok: true,
 			matched: true,
@@ -1478,10 +1666,19 @@ export async function finalizeDomainOrderByPaymentIntentId({
 
 	const expectedTotalCents = toCents(order.total_cents);
 	const intentAmount = Number(paymentIntent?.amount);
+	const hasAmountReceived =
+		paymentIntent?.amount_received !== undefined && paymentIntent?.amount_received !== null;
+	const intentAmountReceived = Number(paymentIntent?.amount_received);
 	const intentCurrency = cleanLower(paymentIntent?.currency);
 	if (
 		(intentCurrency && intentCurrency !== cleanLower(order.currency || 'usd')) ||
-		(expectedTotalCents > 0 && Number.isFinite(intentAmount) && intentAmount < expectedTotalCents)
+		(expectedTotalCents > 0 &&
+			Number.isFinite(intentAmount) &&
+			intentAmount < expectedTotalCents) ||
+		(expectedTotalCents > 0 &&
+			hasAmountReceived &&
+			Number.isFinite(intentAmountReceived) &&
+			intentAmountReceived < expectedTotalCents)
 	) {
 		return {
 			ok: false,

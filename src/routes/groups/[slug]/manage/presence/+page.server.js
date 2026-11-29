@@ -182,8 +182,8 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 			.select('id,slug,name,city,state_region')
 			.order('name', { ascending: true })
 			.limit(500),
-		serviceSupabase ? listGroupSiteDomains(serviceSupabase, group.id) : [],
-		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, group.id, 20) : []
+		serviceSupabase ? listGroupSiteDomains(serviceSupabase, group.id).catch(() => []) : [],
+		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, group.id, 20).catch(() => []) : []
 	]);
 
 	const allOwners = ownersResponse?.data ?? [];

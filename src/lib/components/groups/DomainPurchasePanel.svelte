@@ -319,6 +319,7 @@
 
 		domainCheckoutBusy = true;
 		setStatus(null);
+		let paymentConfirmedWithStripe = false;
 		try {
 			if (typeof domainElements.submit === 'function') {
 				const { error: submitError } = await domainElements.submit();
@@ -342,6 +343,14 @@
 			const finalizedIntentId = asText(paymentIntent?.id) || domainPaymentIntentId;
 			if (!finalizedIntentId) {
 				throw new Error('Stripe did not return a payment reference to finalize.');
+			}
+
+			const confirmedStatus = asText(paymentIntent?.status).toLowerCase();
+			if (
+				!confirmedStatus ||
+				['succeeded', 'processing', 'requires_capture'].includes(confirmedStatus)
+			) {
+				paymentConfirmedWithStripe = true;
 			}
 
 			liveOrder = {
@@ -376,24 +385,49 @@
 			}
 
 			const finalStatus = asText(finalizeResult?.order?.status).toLowerCase();
-			if (finalStatus === 'registered' || finalizeResult?.reason === 'registered') {
+			const finalReason = asText(finalizeResult?.reason).toLowerCase();
+			const finalPaymentStatus = asText(finalizeResult?.paymentStatus).toLowerCase();
+			const isRetryableUnpaid =
+				finalReason === 'intent_not_succeeded' &&
+				['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(
+					finalPaymentStatus
+				);
+
+			if (!isRetryableUnpaid) {
 				teardownDomainPaymentElement();
 				checkoutStep = 'contact';
-				selectedDomainQuote = null;
+				if (
+					['registered', 'registering'].includes(finalStatus) ||
+					['registered', 'already_registering', 'intent_processing'].includes(finalReason)
+				) {
+					selectedDomainQuote = null;
+				}
 			}
 
 			if (typeof onOrderUpdated === 'function') {
 				await onOrderUpdated(finalizeResult);
 			}
 		} catch (error) {
-			if (liveOrder?.status === 'registering') {
-				liveOrder = {
-					...liveOrder,
-					status: 'failed',
-					last_error: error?.message || 'Unable to complete domain registration.'
-				};
+			if (paymentConfirmedWithStripe) {
+				teardownDomainPaymentElement();
+				checkoutStep = 'contact';
+				setStatus(
+					'warning',
+					`Payment confirmed for ${domain}, but registration status could not be verified immediately (${error?.message || 'request failed'}). Refreshing domain status…`
+				);
+				if (typeof onOrderUpdated === 'function') {
+					await Promise.resolve(onOrderUpdated(null)).catch(() => {});
+				}
+			} else {
+				if (liveOrder?.status === 'registering') {
+					liveOrder = {
+						...liveOrder,
+						status: 'failed',
+						last_error: error?.message || 'Unable to complete domain registration.'
+					};
+				}
+				setStatus('error', error?.message || 'Unable to complete domain checkout.');
 			}
-			setStatus('error', error?.message || 'Unable to complete domain checkout.');
 		} finally {
 			domainCheckoutBusy = false;
 		}

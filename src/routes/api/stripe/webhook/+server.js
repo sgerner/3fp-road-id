@@ -18,10 +18,12 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { getStripeClient } from '#lib/server/stripe';
 import { enforceRateLimit, readRawBody } from '#lib/server/security';
 
-async function safelyFinalizeSession(sessionId, fetchImpl) {
+async function safelyFinalizeSession(sessionId, fetchImpl, isDomainContext = false) {
 	let donationResult = null;
 	let merchResult = null;
 	let domainResult = null;
+	/** @type {any} */
+	let domainError = null;
 	try {
 		donationResult = await finalizeDonationBySessionId(sessionId, fetchImpl);
 	} catch (error) {
@@ -40,21 +42,27 @@ async function safelyFinalizeSession(sessionId, fetchImpl) {
 				sessionId,
 				fetch: fetchImpl
 			});
+		} else if (isDomainContext) {
+			domainError = new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
 		}
 	} catch (error) {
+		domainError = error;
 		console.error('Domain order finalize webhook error', error);
 	}
 	return {
 		donationMatched: donationResult?.ok === true,
 		merchMatched: merchResult?.ok === true,
-		domainMatched: domainResult?.matched === true
+		domainMatched: domainResult?.matched === true,
+		domainError
 	};
 }
 
-async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl) {
+async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, isDomainContext = false) {
 	let donationMatched = false;
 	let merchMatched = false;
 	let domainMatched = false;
+	/** @type {any} */
+	let domainError = null;
 	try {
 		const donationResult = await finalizeDonationByPaymentIntentId(paymentIntentId, fetchImpl);
 		donationMatched = donationResult?.ok === true;
@@ -76,11 +84,14 @@ async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl) {
 				fetch: fetchImpl
 			});
 			domainMatched = domainResult?.matched === true;
+		} else if (isDomainContext) {
+			domainError = new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
 		}
 	} catch (error) {
+		domainError = error;
 		console.error('Domain finalize payment intent webhook error', error);
 	}
-	return { donationMatched, merchMatched, domainMatched };
+	return { donationMatched, merchMatched, domainMatched, domainError };
 }
 
 export const POST = async (requestEvent) => {
@@ -154,8 +165,12 @@ export const POST = async (requestEvent) => {
 			event.type === 'checkout.session.expired'
 		) {
 			const sessionId = event?.data?.object?.id;
+			const isDomainSession =
+				String(event?.data?.object?.metadata?.context || '')
+					.trim()
+					.toLowerCase() === 'group_site_domain_order';
 			if (sessionId) {
-				const matchResult = await safelyFinalizeSession(sessionId, fetch);
+				const matchResult = await safelyFinalizeSession(sessionId, fetch, isDomainSession);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
@@ -167,6 +182,14 @@ export const POST = async (requestEvent) => {
 						account: event.account || null,
 						message: error?.message || 'Unknown error'
 					});
+				}
+
+				if (
+					matchResult.domainError &&
+					(isDomainSession ||
+						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
+				) {
+					throw matchResult.domainError;
 				}
 
 				if (
@@ -196,8 +219,16 @@ export const POST = async (requestEvent) => {
 			event.type === 'payment_intent.canceled'
 		) {
 			const paymentIntentId = event?.data?.object?.id;
+			const isDomainIntent =
+				String(event?.data?.object?.metadata?.context || '')
+					.trim()
+					.toLowerCase() === 'group_site_domain_order';
 			if (paymentIntentId) {
-				const matchResult = await safelyFinalizePaymentIntent(paymentIntentId, fetch);
+				const matchResult = await safelyFinalizePaymentIntent(
+					paymentIntentId,
+					fetch,
+					isDomainIntent
+				);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
@@ -209,6 +240,14 @@ export const POST = async (requestEvent) => {
 						account: event.account || null,
 						message: error?.message || 'Unknown error'
 					});
+				}
+
+				if (
+					matchResult.domainError &&
+					(isDomainIntent ||
+						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
+				) {
+					throw matchResult.domainError;
 				}
 
 				if (

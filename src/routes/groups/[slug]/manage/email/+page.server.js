@@ -78,8 +78,12 @@ export const load = async ({ parent, cookies, url, fetch }) => {
 			groupSlug: parentData.group.slug
 		}),
 		loadAudienceSummary(serviceSupabase, parentData.group.id),
-		serviceSupabase ? listGroupSiteDomains(serviceSupabase, parentData.group.id) : [],
-		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, parentData.group.id, 20) : [],
+		serviceSupabase
+			? listGroupSiteDomains(serviceSupabase, parentData.group.id).catch(() => [])
+			: [],
+		serviceSupabase
+			? listGroupSiteDomainOrders(serviceSupabase, parentData.group.id, 20).catch(() => [])
+			: [],
 		listGroupSubscriberWelcomeFailures({
 			cookies,
 			groupSlug: parentData.group.slug
