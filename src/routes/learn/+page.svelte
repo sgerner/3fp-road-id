@@ -15,6 +15,7 @@
 	import IconSearch from '@lucide/svelte/icons/search';
 
 	const { data } = $props();
+	const report = $derived(data.featuredReport);
 	const authRequired = $derived(
 		!data.currentUser?.id && page.url.searchParams.get('auth') === 'required'
 	);
@@ -381,6 +382,80 @@
 		</div>
 	</header>
 
+	<!-- FEATURED RESEARCH -->
+	<section
+		class="bg-primary-500 text-surface-950 border-surface-950 grid items-center gap-8 overflow-hidden border-b-4 px-6 py-10 sm:px-10 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:px-12 lg:py-12"
+		aria-labelledby="featured-report-heading"
+	>
+		<div class="flex flex-col gap-5">
+			<p class="m-0 flex items-center gap-3 text-xs font-black tracking-[0.22em] uppercase">
+				<span class="bg-surface-950 h-2.5 w-2.5" aria-hidden="true"></span>
+				Featured research · Free toolkit
+			</p>
+			<h2
+				id="featured-report-heading"
+				class="text-surface-950! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-6xl"
+			>
+				Safer cycling.<br />Better messages.
+			</h2>
+			<p class="m-0 max-w-xl text-base leading-snug font-semibold sm:text-lg">
+				What actually makes a road-safety message work? We reviewed {report.sourceCount} studies and guidance
+				documents, then turned them into seven decisions, a campaign planner, and free templates your
+				group can customize in Canva.
+			</p>
+			<ul class="m-0 grid max-w-lg list-none grid-cols-3 gap-3 p-0" aria-label="In the toolkit">
+				{#each [[report.sourceCount, 'sources reviewed'], [report.stepCount, 'key decisions'], [report.templateCount, 'free templates']] as [n, label]}
+					<li class="border-surface-950 border-t-4 pt-2">
+						<span class="block text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
+							>{n}</span
+						>
+						<span class="text-xs font-bold uppercase">{label}</span>
+					</li>
+				{/each}
+			</ul>
+			<div class="flex flex-wrap gap-3">
+				<a
+					href="/learn/safer-cycling-better-messages"
+					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+					>Explore the report <IconArrowRight class="h-4 w-4" /></a
+				>
+				<a
+					href="/learn/safer-cycling-better-messages?mode=campaign#campaign-gallery"
+					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+					>Get the templates</a
+				>
+				<a
+					href={report.quickPdfUrl}
+					target="_blank"
+					rel="noopener"
+					class="text-surface-950 inline-flex items-center gap-1 px-2 py-3 text-sm font-bold underline"
+					>One-page guide (PDF) <IconArrowUpRight class="h-4 w-4" /></a
+				>
+			</div>
+		</div>
+		<a
+			href="/learn/safer-cycling-better-messages?mode=campaign#campaign-gallery"
+			class="relative mx-auto block h-72 w-full max-w-md sm:h-96"
+			aria-label="See the campaign templates"
+		>
+			{#each report.posters as poster, i (poster.id)}
+				<img
+					src={poster.src}
+					alt={poster.alt}
+					loading="lazy"
+					decoding="async"
+					class={`border-surface-50 absolute aspect-[8.5/11] w-[46%] border-4 object-cover shadow-2xl transition hover:z-10 hover:rotate-0 ${
+						i === 0
+							? 'top-6 left-0 z-[2] -rotate-6'
+							: i === 1
+								? 'top-0 right-0 z-[1] rotate-6'
+								: 'right-[22%] bottom-0 z-[3] w-[40%] rotate-2'
+					}`}
+				/>
+			{/each}
+		</a>
+	</section>
+
 	<!-- SEARCH & FILTER BAND -->
 	<div
 		id="library"
@@ -435,15 +510,7 @@
 		<LearnNavigator />
 	</div>
 
-	<div
-		class="bg-surface-950 border-surface-800 flex flex-wrap items-center gap-x-6 gap-y-2 border-b px-6 py-4 sm:px-10 lg:px-12"
-	>
-		<a
-			href="/learn/safer-cycling-better-messages"
-			class="text-primary-500 inline-flex min-h-6 items-center py-1 font-bold underline pointer-coarse:min-h-11"
-			>Safer Cycling, Better Messages research report</a
-		>
-		<span class="text-surface-700 hidden sm:inline" aria-hidden="true">/</span>
+	<div class="bg-surface-950 border-surface-800 border-b px-6 py-4 sm:px-10 lg:px-12">
 		<a
 			href="/learn/safe-passing-laws"
 			class="text-primary-500 inline-flex min-h-6 items-center py-1 font-bold underline pointer-coarse:min-h-11"
