@@ -32,6 +32,10 @@ import {
 	TBAG_COLORS
 } from '#lib/microsites/tempeBicycleActionGroup';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
+import {
+	getPublicMembershipProgram,
+	sanitizeAnonymousMembershipSummary
+} from '#lib/server/groupMembershipPublic';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { filterRidesForWidget } from '#lib/rides/widgetConfig';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
@@ -760,6 +764,18 @@ async function loadDonationEnabled(groupId) {
 
 async function loadMembershipSummary(fetchImpl, groupSlug) {
 	try {
+		const serviceSupabase = createServiceSupabaseClient();
+		if (serviceSupabase) {
+			const publicResult = await getPublicMembershipProgram(serviceSupabase, groupSlug);
+			if (!publicResult.ok || !publicResult.data) {
+				return { program: null, tiers: [], formFields: [] };
+			}
+			return sanitizeAnonymousMembershipSummary({
+				program: publicResult.data.program,
+				tiers: publicResult.data.tiers,
+				formFields: publicResult.data.form_fields
+			});
+		}
 		const response = await fetchImpl(
 			`/api/groups/${encodeURIComponent(groupSlug)}/membership/program?include_inactive=false`
 		);
@@ -767,11 +783,11 @@ async function loadMembershipSummary(fetchImpl, groupSlug) {
 		if (!response.ok || !payload?.data) {
 			return { program: null, tiers: [], formFields: [] };
 		}
-		return {
+		return sanitizeAnonymousMembershipSummary({
 			program: payload.data.program ?? null,
 			tiers: Array.isArray(payload.data.tiers) ? payload.data.tiers : [],
 			formFields: Array.isArray(payload.data.form_fields) ? payload.data.form_fields : []
-		};
+		});
 	} catch {
 		return { program: null, tiers: [], formFields: [] };
 	}

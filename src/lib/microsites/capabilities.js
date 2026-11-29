@@ -153,7 +153,10 @@ export function deriveMicrositeCapabilities(site = {}) {
 	const hasMembership = Boolean(
 		s?.membershipProgram?.enabled === true && membershipTiers.length > 0
 	);
-	const membershipCtaLabel = cleanText(s?.membershipProgram?.cta_label) || 'Follow';
+	const defaultMembershipCtaLabel =
+		s?.membershipProgram?.access_mode === 'private_request' ? 'Request Membership' : 'Follow';
+	const membershipCtaLabel =
+		cleanText(s?.membershipProgram?.cta_label) || defaultMembershipCtaLabel;
 
 	const hasDonation = Boolean(s.donationEnabled === true);
 	const hasConfiguredEmailSignup = siteHasBlockType(siteConfig, 'email_signup');

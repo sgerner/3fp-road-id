@@ -19,6 +19,7 @@
 	const config = $derived(site.siteConfig);
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	const tiers = $derived(Array.isArray(site.membershipTiers) ? site.membershipTiers : []);
+	const isPrivateMembership = $derived(site?.membershipProgram?.access_mode === 'private_request');
 
 	let selectedTierId = $state('');
 	let selectedInterval = $state('month');
@@ -322,7 +323,11 @@
 				</div>
 				<div>
 					<p class="join-kicker">Membership</p>
-					<h2 class="join-heading" id="join-membership-heading">Join {config.site_title}</h2>
+					<h2 class="join-heading" id="join-membership-heading">
+						{isPrivateMembership
+							? `Apply to join ${config.site_title}`
+							: `Join ${config.site_title}`}
+					</h2>
 				</div>
 			</div>
 
@@ -391,7 +396,7 @@
 						<input type="hidden" name="interval" value={selectedInterval} />
 					{/if}
 					<button type="submit" class="join-primary-btn">
-						<span>Continue to membership</span>
+						<span>{isPrivateMembership ? 'Request membership' : 'Continue to membership'}</span>
 						<IconArrowRight class="h-4 w-4 shrink-0" />
 					</button>
 					<p class="join-footnote">Completes securely on 3 Feet Please.</p>

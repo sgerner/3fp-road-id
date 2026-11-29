@@ -607,7 +607,7 @@
 					let rt = '/';
 					if (typeof window !== 'undefined') {
 						const currentUrl = new URL(window.location.href);
-						const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname);
+						const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname, { email });
 						const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
 						rt =
 							currentUrl.searchParams.get('auth') === 'required' &&

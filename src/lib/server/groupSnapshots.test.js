@@ -635,15 +635,48 @@ test('warm snapshot is shared across anonymous and signed-in viewers while isola
 	assert.equal(secondAnonData.volunteer_events[1].can_manage, false);
 });
 
-test('private request membership metadata is exposed only in the signed-in viewer overlay', async () => {
+test('private_request membership summary and active tiers are exposed with redacted policy and empty form fields', async () => {
 	clearGroupSnapshotCache();
+	let formFieldsQueries = 0;
 	const { publicHandlers, serviceHandlers } = buildSampleGroupFixtures({
 		slug: 'private-club',
 		groupId: 'group-private',
 		membershipAccessMode: 'private_request'
 	});
+	const trackedServiceHandlers = {
+		...serviceHandlers,
+		group_membership_form_fields: () => {
+			formFieldsQueries += 1;
+			return { data: [], error: null };
+		}
+	};
 	const publicSupabase = createMockSupabase({ role: 'anon', handlers: publicHandlers });
-	const serviceSupabase = createMockSupabase({ role: 'service_role', handlers: serviceHandlers });
+	const serviceSupabase = createMockSupabase({
+		role: 'service_role',
+		handlers: trackedServiceHandlers
+	});
+
+	const anonymous = await loadGroupProfilePageData({
+		params: { slug: 'private-club' },
+		cookies: {},
+		url: new URL('https://3fp.org/groups/private-club'),
+		parent: async () => ({ groupsNavUser: null, isAdmin: false }),
+		setHeaders: () => {},
+		publicSupabase,
+		serviceSupabase,
+		getMembershipProgramImpl: async () => {
+			assert.fail('anonymous viewers must use cached redacted snapshot without viewer RPC');
+		}
+	});
+	assert.equal(anonymous.membership_program?.access_mode, 'private_request');
+	assert.equal(anonymous.membership_program?.policy_markdown, null);
+	assert.equal(anonymous.membership_tiers.length, 1);
+	assert.equal(anonymous.membership_tiers[0].id, 'tier-free-1');
+	assert.equal('stripe_account_id' in anonymous.membership_tiers[0], false);
+	assert.equal('stripe_price_id' in anonymous.membership_tiers[0], false);
+	assert.deepEqual(anonymous.membership_form_fields, []);
+	assert.equal(formFieldsQueries, 0);
+
 	const signedIn = await loadGroupProfilePageData({
 		params: { slug: 'private-club' },
 		cookies: {},
@@ -656,41 +689,14 @@ test('private request membership metadata is exposed only in the signed-in viewe
 		resolveSessionImpl: async () => ({
 			user: { id: 'member-1' },
 			accessToken: 'verified-token'
-		}),
-		getMembershipProgramImpl: async ({ includeInactive }) => {
-			assert.equal(includeInactive, false);
-			return {
-				ok: true,
-				data: {
-					program: {
-						id: 'private-prog',
-						group_id: 'group-private',
-						enabled: true,
-						access_mode: 'private_request',
-						cta_label: 'Request to join',
-						policy_markdown: 'private policy'
-					}
-				}
-			};
-		}
+		})
 	});
 
 	assert.equal(signedIn.membership_program?.access_mode, 'private_request');
 	assert.equal(signedIn.membership_program?.policy_markdown, null);
-
-	const anonymous = await loadGroupProfilePageData({
-		params: { slug: 'private-club' },
-		cookies: {},
-		url: new URL('https://3fp.org/groups/private-club'),
-		parent: async () => ({ groupsNavUser: null, isAdmin: false }),
-		setHeaders: () => {},
-		publicSupabase,
-		serviceSupabase,
-		getMembershipProgramImpl: async () => {
-			assert.fail('anonymous viewers must not load private membership metadata');
-		}
-	});
-	assert.equal(anonymous.membership_program, null);
+	assert.equal(signedIn.membership_tiers.length, 1);
+	assert.deepEqual(signedIn.membership_form_fields, []);
+	assert.equal(formFieldsQueries, 0);
 });
 
 test('missing slug throws HTTP 404 and evicts null entries immediately', async () => {

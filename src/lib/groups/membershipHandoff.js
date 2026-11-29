@@ -1,6 +1,7 @@
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 
 export const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
+export const MEMBERSHIP_HANDOFF_QUERY_PARAM = 'membership_handoff';
 const MEMBERSHIP_CONTACT_STORAGE_PREFIX = '3fp:membership_handoff_contact:';
 
 /**
@@ -29,14 +30,39 @@ function sanitizeParamText(value, maxLength = 120) {
 }
 
 /**
+ * Resolves origin-shared `window.localStorage` by default so header magic-link
+ * logins opened in a new browser tab can still restore stashed club contacts,
+ * falling back to `window.sessionStorage` when `localStorage` is unavailable.
+ *
  * @param {StorageLike | null | undefined} [storageOverride]
  * @returns {StorageLike | null}
  */
-function resolveSessionStorage(storageOverride) {
+function resolveContactStorage(storageOverride) {
 	if (storageOverride !== undefined) return storageOverride || null;
 	if (typeof window === 'undefined') return null;
 	try {
+		if (window.localStorage) return window.localStorage;
+	} catch {
+		// Fall back to sessionStorage when localStorage is blocked.
+	}
+	try {
 		return window.sessionStorage || null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {StorageLike | null | undefined} [storageOverride]
+ * @param {StorageLike | null} [primaryStorage]
+ * @returns {StorageLike | null}
+ */
+function resolveLegacyTabStorage(storageOverride, primaryStorage = null) {
+	if (storageOverride !== undefined) return null;
+	if (typeof window === 'undefined') return null;
+	try {
+		const session = window.sessionStorage || null;
+		return session && session !== primaryStorage ? session : null;
 	} catch {
 		return null;
 	}
@@ -68,7 +94,8 @@ export function buildMembershipContactStorageKey(slug) {
  */
 export function stashMembershipContactHandoff(slug, contact = {}, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
-	const storage = resolveSessionStorage(options.storage);
+	const storage = resolveContactStorage(options.storage);
+	const legacyStorage = resolveLegacyTabStorage(options.storage, storage);
 	if (!key || !storage) return false;
 
 	const full_name = sanitizeParamText(contact?.fullName ?? contact?.full_name ?? '', 120);
@@ -78,6 +105,11 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 	try {
 		if (!full_name && !email && !phone) {
 			storage.removeItem(key);
+			try {
+				legacyStorage?.removeItem(key);
+			} catch {
+				// Ignore legacy cleanup errors.
+			}
 			return false;
 		}
 		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
@@ -94,6 +126,11 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 				expires_at: now + ttlMs
 			})
 		);
+		try {
+			legacyStorage?.removeItem(key);
+		} catch {
+			// Ignore legacy cleanup errors.
+		}
 		return true;
 	} catch {
 		return false;
@@ -106,44 +143,172 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
  *   storage?: StorageLike | null;
  *   now?: number;
  *   consume?: boolean;
+ *   verifiedEmail?: unknown;
  * }} [options]
  * @returns {{ full_name: string; email: string; phone: string } | null}
  */
 export function consumeMembershipContactHandoff(slug, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
-	const storage = resolveSessionStorage(options.storage);
+	const storage = resolveContactStorage(options.storage);
+	const legacyStorage = resolveLegacyTabStorage(options.storage, storage);
 	if (!key || !storage) return null;
 
+	/** @type {StorageLike} */
+	let activeStorage = storage;
 	try {
-		const raw = storage.getItem(key);
+		let raw = storage.getItem(key);
+		if (!raw && legacyStorage) {
+			raw = legacyStorage.getItem(key);
+			if (raw) activeStorage = legacyStorage;
+		}
 		if (!raw) return null;
 
 		const parsed = JSON.parse(raw);
 		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
 		const expiresAt = Number(parsed?.expires_at || 0);
 		if (!parsed || typeof parsed !== 'object' || !Number.isFinite(expiresAt) || expiresAt <= now) {
-			storage.removeItem(key);
+			activeStorage.removeItem(key);
+			if (legacyStorage && activeStorage !== legacyStorage) {
+				try {
+					legacyStorage.removeItem(key);
+				} catch {
+					// Ignore legacy cleanup errors.
+				}
+			}
 			return null;
-		}
-
-		if (options.consume !== false) {
-			storage.removeItem(key);
 		}
 
 		const full_name = sanitizeParamText(parsed.full_name, 120);
 		const email = sanitizeParamText(parsed.email, 254).toLowerCase();
 		const phone = sanitizeParamText(parsed.phone, 40);
+
+		if (options.verifiedEmail !== undefined) {
+			const expectedEmail = sanitizeParamText(options.verifiedEmail, 254).toLowerCase();
+			if (!expectedEmail || !email || email !== expectedEmail) {
+				if (options.consume !== false) {
+					activeStorage.removeItem(key);
+					if (legacyStorage && activeStorage !== legacyStorage) {
+						try {
+							legacyStorage.removeItem(key);
+						} catch {
+							// Ignore legacy cleanup errors.
+						}
+					}
+				}
+				return null;
+			}
+		}
+
+		if (options.consume !== false) {
+			activeStorage.removeItem(key);
+			if (legacyStorage && activeStorage !== legacyStorage) {
+				try {
+					legacyStorage.removeItem(key);
+				} catch {
+					// Ignore legacy cleanup errors.
+				}
+			}
+		}
+
 		if (!full_name && !email && !phone) return null;
 
 		return { full_name, email, phone };
 	} catch {
 		try {
-			storage.removeItem(key);
+			activeStorage.removeItem(key);
 		} catch {
 			// Ignore storage cleanup errors.
 		}
 		return null;
 	}
+}
+
+/**
+ * Extracts the normalized group slug when `returnPath` points at `/groups/[slug]/membership`.
+ *
+ * @param {unknown} returnPath
+ * @returns {string}
+ */
+export function extractMembershipReturnGroupSlug(returnPath) {
+	if (typeof returnPath !== 'string' || !isSafeInternalPath(returnPath)) return '';
+	try {
+		const parsed = new URL(returnPath, 'https://internal.invalid');
+		const match = /^\/groups\/([^/]+)\/membership$/.exec(parsed.pathname);
+		if (!match?.[1]) return '';
+		const decoded = decodeURIComponent(match[1]);
+		if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/')) return '';
+		return sanitizeParamText(decoded, 120);
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Removes any encrypted `membership_handoff` query token from a relative path or URL
+ * while preserving selection parameters (`tier`, `interval`, `amount`) and hash fragments.
+ *
+ * @param {unknown} rawPath
+ * @returns {string}
+ */
+export function stripMembershipHandoffTokenFromPath(rawPath) {
+	if (typeof rawPath !== 'string' || !isSafeInternalPath(rawPath)) return '';
+	try {
+		const parsed = new URL(rawPath, 'https://internal.invalid');
+		parsed.searchParams.delete(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+		const candidate = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+		return isSafeInternalPath(candidate) ? candidate : parsed.pathname;
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Resolves club-scoped contact fields with restored handoff inputs taking
+ * priority ahead of existing club-scoped records and global profile defaults.
+ *
+ * @param {{
+ *   handoffContact?: Record<string, any> | null;
+ *   stashedContact?: Record<string, any> | null;
+ *   scopedContact?: Record<string, any> | null;
+ *   globalProfile?: Record<string, any> | null;
+ *   fallbackEmail?: unknown;
+ * }} [sources]
+ * @returns {{ full_name: string | null; email: string | null; phone: string | null }}
+ */
+export function resolveRestoredMembershipContact({
+	handoffContact = null,
+	stashedContact = null,
+	scopedContact = null,
+	globalProfile = null,
+	fallbackEmail = null
+} = {}) {
+	const fullName =
+		sanitizeParamText(handoffContact?.full_name ?? handoffContact?.fullName, 120) ||
+		sanitizeParamText(stashedContact?.full_name ?? stashedContact?.fullName, 120) ||
+		sanitizeParamText(scopedContact?.contact_full_name ?? scopedContact?.full_name, 120) ||
+		sanitizeParamText(globalProfile?.full_name, 120) ||
+		null;
+
+	const email =
+		sanitizeParamText(handoffContact?.email, 254).toLowerCase() ||
+		sanitizeParamText(stashedContact?.email, 254).toLowerCase() ||
+		sanitizeParamText(scopedContact?.contact_email ?? scopedContact?.email, 254).toLowerCase() ||
+		sanitizeParamText(globalProfile?.email, 254).toLowerCase() ||
+		sanitizeParamText(fallbackEmail, 254).toLowerCase() ||
+		null;
+
+	const phone =
+		sanitizeParamText(handoffContact?.phone, 40) ||
+		sanitizeParamText(stashedContact?.phone, 40) ||
+		sanitizeParamText(scopedContact?.contact_phone ?? scopedContact?.phone, 40) ||
+		sanitizeParamText(globalProfile?.phone, 40) ||
+		null;
+
+	return {
+		full_name: fullName,
+		email,
+		phone
+	};
 }
 
 /**

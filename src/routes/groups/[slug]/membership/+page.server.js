@@ -1,4 +1,10 @@
+import * as privateEnv from '$app/env/private';
 import { error } from '@sveltejs/kit';
+import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
+import {
+	buildMembershipHandoffEnvSource,
+	resolveMembershipViewerContactState
+} from '#lib/server/membershipHandoffCrypto';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 import { isTurnstileEnabled } from '#lib/server/turnstile';
@@ -14,8 +20,9 @@ async function safeJson(fetchPromise, fallback = null) {
 	}
 }
 
-export const load = async ({ params, fetch, cookies }) => {
+export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 	const slug = params.slug;
+	const handoffToken = url.searchParams.get(MEMBERSHIP_HANDOFF_QUERY_PARAM) || '';
 
 	const group = await safeJson(
 		fetch(`/api/v1/groups?slug=eq.${encodeURIComponent(slug)}&single=true`),
@@ -31,10 +38,16 @@ export const load = async ({ params, fetch, cookies }) => {
 	);
 
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
+	if (handoffToken || (accessToken && user?.id)) {
+		setHeaders({ 'cache-control': 'private, no-store' });
+	}
+
 	let myApplications = [];
 	let myMemberships = [];
 	let myTierChangeRequests = [];
 	let currentUserProfile = null;
+	let currentUserEmail = null;
+	let handoffContact = null;
 
 	if (accessToken && user?.id) {
 		const requestSupabase = createRequestSupabaseClient(accessToken);
@@ -62,19 +75,19 @@ export const load = async ({ params, fetch, cookies }) => {
 
 		myApplications = appsRes.data || [];
 		myMemberships = membershipsRes.data || [];
-		const latestScoped =
-			myMemberships.find(
-				(row) => row?.contact_full_name || row?.contact_email || row?.contact_phone
-			) ||
-			myApplications.find(
-				(row) => row?.contact_full_name || row?.contact_email || row?.contact_phone
-			) ||
-			null;
-		currentUserProfile = {
-			full_name: latestScoped?.contact_full_name || profileRes.data?.full_name || null,
-			email: latestScoped?.contact_email || profileRes.data?.email || user.email || null,
-			phone: latestScoped?.contact_phone || profileRes.data?.phone || null
-		};
+
+		const resolvedContacts = resolveMembershipViewerContactState({
+			groupSlug: group.slug || slug,
+			user,
+			memberships: myMemberships,
+			applications: myApplications,
+			globalProfile: profileRes.data || null,
+			handoffToken,
+			env: buildMembershipHandoffEnvSource(privateEnv)
+		});
+		handoffContact = resolvedContacts.handoffContact;
+		currentUserProfile = resolvedContacts.currentUserProfile;
+		currentUserEmail = resolvedContacts.currentUserEmail;
 
 		const membershipIds = myMemberships.map((row) => row?.id).filter(Boolean);
 		if (membershipIds.length) {
@@ -96,6 +109,8 @@ export const load = async ({ params, fetch, cookies }) => {
 		my_memberships: myMemberships,
 		my_tier_change_requests: myTierChangeRequests,
 		current_user_profile: currentUserProfile,
+		current_user_email: currentUserEmail,
+		handoff_contact: handoffContact,
 		current_user_id: user?.id || null,
 		turnstile_enabled: isTurnstileEnabled()
 	};

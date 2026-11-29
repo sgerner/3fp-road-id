@@ -24,14 +24,17 @@
 	import IconUser from '@lucide/svelte/icons/user';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import {
 		buildMembershipReturnPath,
 		consumeMembershipContactHandoff,
+		MEMBERSHIP_HANDOFF_QUERY_PARAM,
 		parseMembershipHandoffParams,
-		stashMembershipContactHandoff
+		stashMembershipContactHandoff,
+		stripMembershipHandoffTokenFromPath
 	} from '#lib/groups/membershipHandoff';
 	import { isSafeInternalPath, registerLoginReturnPathBuilder } from '#lib/security/navigation';
 
@@ -76,6 +79,8 @@
 		Array.isArray(data?.my_tier_change_requests) ? data.my_tier_change_requests : []
 	);
 	const currentUserProfile = $derived(data?.current_user_profile || null);
+	const currentUserEmail = $derived(data?.current_user_email || '');
+	const handoffContact = $derived(data?.handoff_contact || null);
 	const currentUserId = $derived(data?.current_user_id || null);
 
 	let selectedTierId = $state(
@@ -120,6 +125,11 @@
 	let paymentElementHost = $state(null);
 	let lastAppliedHandoffSearch = $state(page?.url?.search || '');
 	let restoredStashedContactKey = $state('');
+	let appliedServerHandoffKey = $state(
+		initialData?.handoff_contact && initialData?.current_user_id
+			? `${initialData?.group?.slug || ''}:${initialData.current_user_id}`
+			: ''
+	);
 
 	const handoffPrefill = $derived.by(() => parseMembershipHandoffParams(page?.url?.searchParams));
 
@@ -260,21 +270,58 @@
 
 	$effect(() => {
 		const slug = group?.slug || '';
+		const serverRestored = handoffContact;
+		if (!slug || !currentUserId || !serverRestored) return;
+		const nextServerKey = `${slug}:${currentUserId}`;
+		if (appliedServerHandoffKey === nextServerKey) return;
+		appliedServerHandoffKey = nextServerKey;
+		untrack(() => {
+			memberProfile = {
+				full_name: serverRestored.full_name || memberProfile.full_name,
+				email: serverRestored.email || memberProfile.email,
+				phone: serverRestored.phone || memberProfile.phone
+			};
+		});
+	});
+
+	$effect(() => {
+		const slug = group?.slug || '';
 		const authScope = currentUserId ? `auth:${currentUserId}` : 'guest';
 		const nextKey = slug ? `${slug}:${authScope}` : '';
 		if (!nextKey || restoredStashedContactKey === nextKey) return;
 		restoredStashedContactKey = nextKey;
 		untrack(() => {
-			const stashed = consumeMembershipContactHandoff(slug, {
-				consume: Boolean(currentUserId)
-			});
+			const stashed = consumeMembershipContactHandoff(
+				slug,
+				currentUserId ? { consume: true, verifiedEmail: currentUserEmail } : { consume: false }
+			);
 			if (!stashed) return;
+			const serverRestored = handoffContact;
 			memberProfile = {
-				full_name: stashed.full_name || memberProfile.full_name,
-				email: stashed.email || memberProfile.email,
-				phone: stashed.phone || memberProfile.phone
+				full_name: serverRestored?.full_name || stashed.full_name || memberProfile.full_name,
+				email: serverRestored?.email || stashed.email || memberProfile.email,
+				phone: serverRestored?.phone || stashed.phone || memberProfile.phone
 			};
 		});
+	});
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const currentSearch = page?.url?.search || window.location.search || '';
+		if (!currentSearch.includes(MEMBERSHIP_HANDOFF_QUERY_PARAM)) return;
+		const currentUrl = new URL(window.location.href);
+		if (!currentUrl.searchParams.has(MEMBERSHIP_HANDOFF_QUERY_PARAM)) return;
+		const cleanedPath = stripMembershipHandoffTokenFromPath(
+			`${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
+		);
+		if (!cleanedPath) return;
+		const cleanedUrl = new URL(cleanedPath, currentUrl.origin);
+		lastAppliedHandoffSearch = cleanedUrl.search;
+		try {
+			replaceState(cleanedPath, page.state);
+		} catch {
+			window.history.replaceState({}, '', cleanedPath);
+		}
 	});
 
 	$effect(() => {
@@ -310,12 +357,18 @@
 		});
 	});
 
-	function buildCurrentHandoffReturnPath({ stashContact = false } = {}) {
+	function buildCurrentHandoffReturnPath({ stashContact = false, fallbackEmail = '' } = {}) {
 		const slug = group?.slug || '';
 		if (stashContact && slug) {
+			const typedEmail = String(memberProfile.email || '')
+				.trim()
+				.toLowerCase();
+			const contextualEmail = String(fallbackEmail || '')
+				.trim()
+				.toLowerCase();
 			stashMembershipContactHandoff(slug, {
 				fullName: memberProfile.full_name,
-				email: memberProfile.email,
+				email: typedEmail || contextualEmail,
 				phone: memberProfile.phone
 			});
 		}
@@ -333,8 +386,11 @@
 	$effect(() => {
 		const pathname = page?.url?.pathname || '';
 		if (!pathname) return;
-		return registerLoginReturnPathBuilder(pathname, () =>
-			buildCurrentHandoffReturnPath({ stashContact: true })
+		return registerLoginReturnPathBuilder(pathname, (loginContext) =>
+			buildCurrentHandoffReturnPath({
+				stashContact: true,
+				fallbackEmail: loginContext?.email || ''
+			})
 		);
 	});
 
@@ -795,6 +851,11 @@
 							email: profilePayload.email.toLowerCase(),
 							createProfile: true,
 							returnTo,
+							membershipContact: {
+								full_name: profilePayload.full_name,
+								email: profilePayload.email.toLowerCase(),
+								phone: profilePayload.phone
+							},
 							honeypot: guestHoneypot,
 							turnstileToken
 						})
@@ -975,6 +1036,10 @@
 		if (profileError) {
 			teardownPaymentElement();
 			preparedPaymentSignature = '';
+			return;
+		}
+		const targetSignature = buildPaymentSignature();
+		if (paymentFormReady && preparedPaymentSignature === targetSignature) {
 			return;
 		}
 		const timeoutId = setTimeout(() => {

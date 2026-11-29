@@ -1,11 +1,16 @@
 import { dev } from '$app/env';
+import * as privateEnv from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import { supabase } from '#lib/supabaseClient';
+import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
 import { enforceRateLimit, isSafeInternalPath, readJsonBody } from '#lib/server/security';
 import { isTurnstileEnabled } from '#lib/server/turnstile';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import { createOwnerInviteState } from '#lib/server/groupOwnerInvites';
-import { TURNSTILE_SECRET_KEY } from '$app/env/private';
+import {
+	buildMembershipHandoffEnvSource,
+	sanitizeAndSealMembershipReturnPath
+} from '#lib/server/membershipHandoffCrypto';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import { normalizeRoadIdCodeInput, resolveConfirmRedirectDestination } from '#lib/server/roadId';
 
@@ -15,7 +20,7 @@ import { normalizeRoadIdCodeInput, resolveConfirmRedirectDestination } from '#li
 //    email: "user@example.com",
 //    createProfile: true   // if creating a new profile; false for normal login
 // }
-const hasTurnstileSecret = Boolean(TURNSTILE_SECRET_KEY);
+const hasTurnstileSecret = Boolean(privateEnv.TURNSTILE_SECRET_KEY);
 
 /**
  * @param {any} event
@@ -50,6 +55,14 @@ export async function POST(event) {
 			(typeof body.createProfile === 'string' &&
 				body.createProfile.trim().toLowerCase() === 'true');
 		const returnTo = typeof body.returnTo === 'string' ? body.returnTo : '';
+		const rawMembershipContact =
+			body.membershipContact &&
+			typeof body.membershipContact === 'object' &&
+			!Array.isArray(body.membershipContact)
+				? body.membershipContact
+				: body.contact && typeof body.contact === 'object' && !Array.isArray(body.contact)
+					? body.contact
+					: null;
 		const honeypot = body.honeypot;
 		const turnstileToken = body.turnstileToken;
 		if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -68,7 +81,7 @@ export async function POST(event) {
 				return json({ error: 'Verification failed. Please try again.' }, { status: 400 });
 			}
 			const payload = new URLSearchParams({
-				secret: TURNSTILE_SECRET_KEY,
+				secret: privateEnv.TURNSTILE_SECRET_KEY || '',
 				response: turnstileToken
 			});
 			const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
@@ -107,8 +120,9 @@ export async function POST(event) {
 			try {
 				const returnUrl = new URL(safeReturn, requestOrigin);
 				const ownerSlug = returnUrl.searchParams.get('auto_add_owner')?.trim() || '';
-				// Never allow a caller to carry a capability into a newly issued link.
+				// Never allow a caller to carry a capability or handoff token into a newly issued link.
 				returnUrl.searchParams.delete('owner_invite');
+				returnUrl.searchParams.delete(MEMBERSHIP_HANDOFF_QUERY_PARAM);
 				safeReturn = `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
 				if (ownerSlug) {
 					ownerInviteRequested = true;
@@ -141,6 +155,14 @@ export async function POST(event) {
 				console.error('Unable to create owner invite capability:', inviteError);
 				return json({ error: 'Owner invitations are temporarily unavailable.' }, { status: 503 });
 			}
+		} else if (safeReturn !== '/') {
+			safeReturn = sanitizeAndSealMembershipReturnPath({
+				returnPath: safeReturn,
+				requestOrigin,
+				authEmail: email,
+				contact: rawMembershipContact,
+				env: buildMembershipHandoffEnvSource(privateEnv)
+			});
 		}
 		const params = new URLSearchParams({ return_to: safeReturn });
 		if (code) params.set('rid', code);

@@ -38,7 +38,7 @@ export function isSafeInternalPath(value) {
 	}
 }
 
-/** @type {{ pathname: string; build: () => string } | null} */
+/** @type {{ pathname: string; build: (context?: { email?: string }) => string } | null} */
 let registeredLoginReturnPathEntry = null;
 
 /**
@@ -61,7 +61,7 @@ function hasDotPathSegment(rawPath) {
  * string for `pathname` without mutating `window`. Returns an unregister cleanup.
  *
  * @param {string} pathname
- * @param {() => string} build
+ * @param {(context?: { email?: string }) => string} build
  * @returns {() => void}
  */
 export function registerLoginReturnPathBuilder(pathname, build) {
@@ -82,9 +82,10 @@ export function registerLoginReturnPathBuilder(pathname, build) {
  * `currentPathname` and passes `isSafeInternalPath`.
  *
  * @param {string} currentPathname
+ * @param {{ email?: string }} [context]
  * @returns {string}
  */
-export function resolveRegisteredLoginReturnPath(currentPathname) {
+export function resolveRegisteredLoginReturnPath(currentPathname, context = {}) {
 	if (
 		!registeredLoginReturnPathEntry ||
 		typeof currentPathname !== 'string' ||
@@ -93,7 +94,7 @@ export function resolveRegisteredLoginReturnPath(currentPathname) {
 		return '';
 	}
 	try {
-		const candidate = String(registeredLoginReturnPathEntry.build() || '').trim();
+		const candidate = String(registeredLoginReturnPathEntry.build(context) || '').trim();
 		if (!isSafeInternalPath(candidate) || hasDotPathSegment(candidate)) {
 			return '';
 		}

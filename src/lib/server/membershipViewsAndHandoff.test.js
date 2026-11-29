@@ -1,19 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import {
 	buildMembershipReturnPath,
 	consumeMembershipContactHandoff,
+	extractMembershipReturnGroupSlug,
 	MEMBERSHIP_CONTACT_HANDOFF_TTL_MS,
+	MEMBERSHIP_HANDOFF_QUERY_PARAM,
 	normalizeMembershipManageViewParam,
 	parseMembershipHandoffParams,
 	resolveInitialMembershipManageView,
-	stashMembershipContactHandoff
+	resolveRestoredMembershipContact,
+	stashMembershipContactHandoff,
+	stripMembershipHandoffTokenFromPath
 } from '../groups/membershipHandoff.js';
 import {
 	isSafeInternalPath,
 	registerLoginReturnPathBuilder,
 	resolveRegisteredLoginReturnPath
 } from '../security/navigation.js';
+import {
+	openMembershipContactHandoff,
+	resolveMembershipHandoffEncryptionKey,
+	resolveMembershipViewerContactState,
+	sanitizeAndSealMembershipReturnPath,
+	sealMembershipContactHandoff
+} from './membershipHandoffCrypto.js';
 import {
 	appendConnectStatusParams,
 	buildConnectReturnPath,
@@ -877,4 +889,378 @@ test('Stripe Connect return_to sanitization blocks traversal and cross-group red
 		),
 		'/groups/metro-velo/manage/membership?view=program&stripe=connected#stripe'
 	);
+});
+
+test('encrypted magic-link handoff seals contacts cross-tab without URL PII and restores ahead of profile defaults', () => {
+	const testEnv = {
+		SOCIAL_TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+	};
+	const now = 1_710_000_000_000;
+	const baseReturn = `${buildMembershipReturnPath({
+		slug: 'metro-velo',
+		tierId: 'tier-paid',
+		billingInterval: 'year',
+		customAmount: '45.00'
+	})}&${MEMBERSHIP_HANDOFF_QUERY_PARAM}=mh1.forged.caller.token`;
+
+	const sealedReturn = sanitizeAndSealMembershipReturnPath({
+		returnPath: baseReturn,
+		requestOrigin: 'https://3fp.org',
+		authEmail: 'Alex.Rider@Example.com',
+		contact: {
+			full_name: 'Alex\nTrack\\Alias',
+			email: 'Alex.Rider@Example.com',
+			phone: '(555) 867-5309'
+		},
+		now,
+		env: testEnv
+	});
+
+	assert.equal(isSafeInternalPath(sealedReturn), true);
+	assert.equal(sealedReturn.includes('forged.caller.token'), false);
+	assert.equal(sealedReturn.includes('Alex'), false);
+	assert.equal(sealedReturn.includes('Track'), false);
+	assert.equal(sealedReturn.includes('Example.com'), false);
+	assert.equal(sealedReturn.includes('867-5309'), false);
+	assert.equal(extractMembershipReturnGroupSlug(sealedReturn), 'metro-velo');
+
+	const parsedSealedUrl = new URL(sealedReturn, 'https://3fp.org');
+	const sealedToken = parsedSealedUrl.searchParams.get(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+	assert.ok(sealedToken && sealedToken.startsWith('mh1.'));
+
+	// Simulate clicking the magic link in a fresh browser/device (zero localStorage/sessionStorage)
+	const viewerState = resolveMembershipViewerContactState({
+		groupSlug: 'metro-velo',
+		user: { id: 'user-123', email: 'alex.rider@example.com' },
+		handoffToken: sealedToken,
+		memberships: [
+			{
+				contact_full_name: 'Old Club Name',
+				contact_email: 'alex.rider@example.com',
+				contact_phone: '555-111-2222'
+			}
+		],
+		globalProfile: {
+			full_name: 'Alex Global Profile',
+			email: 'alex.rider@example.com',
+			phone: '555-000-9999'
+		},
+		now: now + 60_000,
+		env: testEnv
+	});
+
+	assert.deepEqual(viewerState.handoffContact, {
+		full_name: 'AlexTrackAlias',
+		email: 'alex.rider@example.com',
+		phone: '(555) 867-5309'
+	});
+	assert.deepEqual(viewerState.currentUserProfile, {
+		full_name: 'AlexTrackAlias',
+		email: 'alex.rider@example.com',
+		phone: '(555) 867-5309'
+	});
+	assert.equal(viewerState.currentUserEmail, 'alex.rider@example.com');
+
+	// Stripping the token from browser history preserves tier, interval, and amount
+	assert.equal(
+		stripMembershipHandoffTokenFromPath(sealedReturn),
+		'/groups/metro-velo/membership?tier=tier-paid&interval=year&amount=45.00'
+	);
+});
+
+test('encrypted membership handoff rejects tampered, expired, cross-group, unauthenticated, and mismatched-email tokens', () => {
+	const testEnv = {
+		SOCIAL_TOKEN_ENCRYPTION_KEY: 'test-social-encryption-passphrase-for-handoff'
+	};
+	const now = 1_710_000_000_000;
+	const token = sealMembershipContactHandoff({
+		groupSlug: 'metro-velo',
+		authEmail: 'rider@example.com',
+		contact: {
+			full_name: 'Taylor Rider',
+			email: 'rider@example.com',
+			phone: '555-234-5678'
+		},
+		now,
+		env: testEnv
+	});
+	assert.ok(token);
+
+	const parts = token.split('.');
+	assert.equal(parts.length, 4);
+
+	// Tampered ciphertext
+	const flippedCipherChar = parts[3][0] === 'A' ? 'B' : 'A';
+	const tamperedCipherToken = `${parts[0]}.${parts[1]}.${parts[2]}.${flippedCipherChar}${parts[3].slice(1)}`;
+	assert.equal(
+		openMembershipContactHandoff(tamperedCipherToken, {
+			groupSlug: 'metro-velo',
+			verifiedEmail: 'rider@example.com',
+			now: now + 5_000,
+			env: testEnv
+		}),
+		null
+	);
+
+	// Tampered auth tag
+	const flippedTagChar = parts[2][0] === 'A' ? 'B' : 'A';
+	const tamperedTagToken = `${parts[0]}.${parts[1]}.${flippedTagChar}${parts[2].slice(1)}.${parts[3]}`;
+	assert.equal(
+		openMembershipContactHandoff(tamperedTagToken, {
+			groupSlug: 'metro-velo',
+			verifiedEmail: 'rider@example.com',
+			now: now + 5_000,
+			env: testEnv
+		}),
+		null
+	);
+
+	// Expired (> 30 minutes)
+	assert.equal(
+		openMembershipContactHandoff(token, {
+			groupSlug: 'metro-velo',
+			verifiedEmail: 'rider@example.com',
+			now: now + MEMBERSHIP_CONTACT_HANDOFF_TTL_MS + 1_000,
+			env: testEnv
+		}),
+		null
+	);
+
+	// Cross-group replay
+	assert.equal(
+		openMembershipContactHandoff(token, {
+			groupSlug: 'other-club',
+			verifiedEmail: 'rider@example.com',
+			now: now + 5_000,
+			env: testEnv
+		}),
+		null
+	);
+
+	// Unauthenticated viewer
+	const anonViewerState = resolveMembershipViewerContactState({
+		groupSlug: 'metro-velo',
+		user: null,
+		handoffToken: token,
+		now: now + 5_000,
+		env: testEnv
+	});
+	assert.equal(anonViewerState.handoffContact, null);
+	assert.equal(anonViewerState.currentUserProfile, null);
+	assert.equal(anonViewerState.currentUserEmail, null);
+
+	// Signed in as a different email: discards handoff without leaking Taylor's details
+	const mismatchedViewerState = resolveMembershipViewerContactState({
+		groupSlug: 'metro-velo',
+		user: { id: 'user-other', email: 'someone-else@example.com' },
+		handoffToken: token,
+		globalProfile: {
+			full_name: 'Someone Else',
+			email: 'someone-else@example.com',
+			phone: '555-999-0000'
+		},
+		now: now + 5_000,
+		env: testEnv
+	});
+	assert.equal(mismatchedViewerState.handoffContact, null);
+	assert.deepEqual(mismatchedViewerState.currentUserProfile, {
+		full_name: 'Someone Else',
+		email: 'someone-else@example.com',
+		phone: '555-999-0000'
+	});
+	assert.equal(mismatchedViewerState.currentUserEmail, 'someone-else@example.com');
+});
+
+test('membership handoff key derivation enforces domain separation, falls back across secrets, and degrades cleanly when unset', () => {
+	const hexSecret = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+	const rawSocialKey = Buffer.from(hexSecret, 'hex');
+	const sha256SocialKey = createHash('sha256').update(hexSecret).digest();
+
+	const keyFromSocial = resolveMembershipHandoffEncryptionKey({
+		env: {
+			SOCIAL_TOKEN_ENCRYPTION_KEY: hexSecret,
+			OWNER_INVITE_SECRET: 'owner-secret',
+			SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret'
+		}
+	});
+	assert.ok(keyFromSocial);
+	assert.equal(keyFromSocial.length, 32);
+	assert.notDeepEqual(keyFromSocial, rawSocialKey);
+	assert.notDeepEqual(keyFromSocial, sha256SocialKey);
+
+	const keyFromOwnerInvite = resolveMembershipHandoffEncryptionKey({
+		env: {
+			SOCIAL_TOKEN_ENCRYPTION_KEY: '',
+			OWNER_INVITE_SECRET: 'owner-secret',
+			SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret'
+		}
+	});
+	const keyFromServiceRole = resolveMembershipHandoffEncryptionKey({
+		env: {
+			SOCIAL_TOKEN_ENCRYPTION_KEY: '',
+			OWNER_INVITE_SECRET: '',
+			SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret'
+		}
+	});
+	assert.ok(keyFromOwnerInvite);
+	assert.ok(keyFromServiceRole);
+	assert.notDeepEqual(keyFromSocial, keyFromOwnerInvite);
+	assert.notDeepEqual(keyFromOwnerInvite, keyFromServiceRole);
+
+	// Fallback round-trip works with SUPABASE_SERVICE_ROLE_KEY alone
+	const serviceEnv = { SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret' };
+	const now = 1_710_000_000_000;
+	const serviceSealed = sealMembershipContactHandoff({
+		groupSlug: 'desert-spokes',
+		authEmail: 'member@example.com',
+		contact: { full_name: 'Desert Rider', phone: '555-321-0000' },
+		now,
+		env: serviceEnv
+	});
+	assert.ok(serviceSealed);
+	assert.deepEqual(
+		openMembershipContactHandoff(serviceSealed, {
+			groupSlug: 'desert-spokes',
+			verifiedEmail: 'member@example.com',
+			now: now + 1_000,
+			env: serviceEnv
+		}),
+		{
+			full_name: 'Desert Rider',
+			email: 'member@example.com',
+			phone: '555-321-0000'
+		}
+	);
+
+	// Clean degradation when no secret is configured in test environments
+	assert.equal(resolveMembershipHandoffEncryptionKey({ env: {} }), null);
+	const degradedPath = sanitizeAndSealMembershipReturnPath({
+		returnPath: `/groups/desert-spokes/membership?tier=tier-1&${MEMBERSHIP_HANDOFF_QUERY_PARAM}=stale`,
+		requestOrigin: 'https://3fp.org',
+		authEmail: 'member@example.com',
+		contact: { full_name: 'Desert Rider', phone: '555-321-0000' },
+		now,
+		env: {}
+	});
+	assert.equal(degradedPath, '/groups/desert-spokes/membership?tier=tier-1');
+});
+
+test('origin-shared browser storage fallback shares contacts across tabs, verifies email on consume, and forwards header login email context', () => {
+	/** @param {Map<string, string>} map */
+	const makeStorage = (map) => ({
+		/** @param {string} k */
+		getItem: (k) => map.get(k) ?? null,
+		/**
+		 * @param {string} k
+		 * @param {string} v
+		 */
+		setItem: (k, v) => {
+			map.set(k, v);
+		},
+		/** @param {string} k */
+		removeItem: (k) => {
+			map.delete(k);
+		}
+	});
+
+	const sharedLocalMap = new Map();
+	const tabOneSessionMap = new Map();
+	const tabTwoSessionMap = new Map();
+	const previousWindow = globalThis.window;
+
+	try {
+		// Tab 1 stashes contacts via header login (passes login modal email context)
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap),
+				sessionStorage: makeStorage(tabOneSessionMap)
+			}
+		});
+
+		let receivedContextEmail = '';
+		const unregister = registerLoginReturnPathBuilder(
+			'/groups/metro-velo/membership',
+			(context) => {
+				const loginEmail = context?.email || '';
+				receivedContextEmail = loginEmail;
+				stashMembershipContactHandoff(
+					'metro-velo',
+					{
+						fullName: 'Jordan Header Login',
+						email: loginEmail,
+						phone: '555-404-2020'
+					},
+					{ now: 1_710_000_000_000 }
+				);
+				return '/groups/metro-velo/membership?tier=tier-header';
+			}
+		);
+		const builtPath = resolveRegisteredLoginReturnPath('/groups/metro-velo/membership', {
+			email: 'Jordan@Example.com'
+		});
+		unregister();
+
+		assert.equal(builtPath, '/groups/metro-velo/membership?tier=tier-header');
+		assert.equal(receivedContextEmail, 'Jordan@Example.com');
+		assert.equal(sharedLocalMap.size, 1);
+		assert.equal(tabOneSessionMap.size, 0);
+
+		// Tab 2 (fresh sessionStorage, shared origin localStorage) rejects mismatched verifiedEmail
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap),
+				sessionStorage: makeStorage(tabTwoSessionMap)
+			}
+		});
+
+		assert.equal(
+			consumeMembershipContactHandoff('metro-velo', {
+				now: 1_710_000_005_000,
+				consume: false,
+				verifiedEmail: 'wrong@example.com'
+			}),
+			null
+		);
+		// Entry still intact because consume: false was used above; now consume with matching verifiedEmail
+		const consumedInTabTwo = consumeMembershipContactHandoff('metro-velo', {
+			now: 1_710_000_010_000,
+			consume: true,
+			verifiedEmail: 'jordan@example.com'
+		});
+		assert.deepEqual(consumedInTabTwo, {
+			full_name: 'Jordan Header Login',
+			email: 'jordan@example.com',
+			phone: '555-404-2020'
+		});
+		assert.equal(sharedLocalMap.size, 0);
+
+		// Restored stashed contact overrides global profile defaults without mutating global profile
+		const resolved = resolveRestoredMembershipContact({
+			stashedContact: consumedInTabTwo,
+			globalProfile: {
+				full_name: 'Jordan Global',
+				email: 'jordan@example.com',
+				phone: '555-000-0000'
+			}
+		});
+		assert.deepEqual(resolved, {
+			full_name: 'Jordan Header Login',
+			email: 'jordan@example.com',
+			phone: '555-404-2020'
+		});
+	} finally {
+		if (previousWindow === undefined) {
+			delete (/** @type {any} */ (globalThis).window);
+		} else {
+			Object.defineProperty(globalThis, 'window', {
+				configurable: true,
+				writable: true,
+				value: previousWindow
+			});
+		}
+	}
 });
