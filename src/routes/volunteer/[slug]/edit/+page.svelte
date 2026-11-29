@@ -136,8 +136,7 @@
 	const isDirty = $derived(currentStateSignature !== savedStateSignature);
 
 	let hostGroups = $state(pageData.hostGroups ?? []);
-	const initialHostGroupId =
-		eventRecordInitial.host_group_id ?? eventRecordInitial.hostGroupId ?? '';
+	const initialHostGroupId = $derived(eventRecord.host_group_id ?? eventRecord.hostGroupId ?? '');
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
 	let activeSponsorshipRequest = $state(pageData.activeSponsorshipRequest ?? null);
@@ -328,8 +327,27 @@
 		return match?.description ?? '';
 	}
 
-	async function handleHostGroupChange(nextGroupId) {
+	/**
+	 * @param {string} nextGroupId
+	 * @param {{ skipAutosave?: boolean }} [options]
+	 */
+	async function handleHostGroupChange(nextGroupId, options = {}) {
 		const normalizedId = nextGroupId || '';
+		if (options?.skipAutosave) {
+			const wasClean = !isDirty;
+			const nextDetails = { ...eventDetails, hostGroupId: normalizedId };
+			eventRecord = { ...eventRecord, host_group_id: normalizedId || null };
+			eventDetails = nextDetails;
+			if (wasClean) {
+				savedStateSignature = computeFullStateSignature(
+					nextDetails,
+					opportunities,
+					customQuestions,
+					eventEmails
+				);
+			}
+			return;
+		}
 		if (String(eventDetails.hostGroupId || '') !== String(normalizedId)) {
 			updateEventDetails({ hostGroupId: normalizedId });
 		}
@@ -340,6 +358,24 @@
 				body: JSON.stringify({ requestId: activeSponsorshipRequest.id })
 			}).catch(() => {});
 			activeSponsorshipRequest = null;
+		}
+	}
+
+	function handleActiveSponsorshipRequestChange(nextReq) {
+		activeSponsorshipRequest = nextReq;
+		if (nextReq?.status === 'pending') {
+			const wasClean = !isDirty;
+			const nextDetails = { ...eventDetails, hostGroupId: '' };
+			eventRecord = { ...eventRecord, host_group_id: null };
+			eventDetails = nextDetails;
+			if (wasClean) {
+				savedStateSignature = computeFullStateSignature(
+					nextDetails,
+					opportunities,
+					customQuestions,
+					eventEmails
+				);
+			}
 		}
 	}
 
@@ -597,7 +633,7 @@
 	}
 
 	function handleKeydown(e) {
-		if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
 			e.preventDefault();
 			if (String(persistedStatus).toLowerCase() === 'draft') {
 				void handleSaveDraft();
@@ -678,7 +714,7 @@
 		onEventDetailsChange={updateEventDetails}
 		onHostGroupChange={handleHostGroupChange}
 		onSponsorshipChange={handleSponsorshipChange}
-		onActiveSponsorshipRequestChange={(nextReq) => (activeSponsorshipRequest = nextReq)}
+		onActiveSponsorshipRequestChange={handleActiveSponsorshipRequestChange}
 		onGroupClaimed={handleGroupClaimed}
 		onAddOpportunity={addOpportunity}
 		onRemoveOpportunity={removeOpportunity}

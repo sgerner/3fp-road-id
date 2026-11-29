@@ -3,8 +3,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  release:
-    types: [published]
 permissions:
   contents: read
 concurrency:
@@ -33,12 +31,23 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache
-          key: ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore', 'tsconfig.json') }}-${{ github.sha }}
+          key: ${{ runner.os }}-lint-${{ hashFiles('package.json', 'package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-lint-${{ hashFiles('package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore', 'tsconfig.json') }}-
-      - run: npm run lint
-      - run: npm run check:ci
+            ${{ runner.os }}-lint-${{ hashFiles('package.json', 'package-lock.json', 'eslint.config.js', '.prettierrc', '.prettierignore', '.gitignore') }}-
+      - run: npm run lint:prettier
+      - run: npm run lint:js
+      - name: Lint Svelte and check types in parallel
+        run: |
+          status=0
+          npm run lint:svelte &
+          lint_svelte_pid=$!
+          npm run check:ci &
+          check_ci_pid=$!
+          wait "$lint_svelte_pid" || status=$?
+          wait "$check_ci_pid" || status=$?
+          exit "$status"
       - run: npm run check:farin
+      - run: npm run test:farin
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -91,7 +100,7 @@ jobs:
       - run: node scripts/with-webhook-test-server.mjs npm test
 
   deploy-farin:
-    if: github.event_name == 'push' || (github.event_name == 'release' && github.event.release.prerelease == false)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [verify, build, tests]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -101,10 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
           persist-credentials: false
-      - id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Configure Farin SSH access
         env:
           FARIN_DEPLOY_KEY: ${{ secrets.FARIN_DEPLOY_KEY }}
@@ -116,10 +122,10 @@ jobs:
           |1|urp2kSNXnF+vFdDWNmiubssBMkg=|Gir5NUSASb80nItU+dOzPqfiPsA= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHMqLpd1OkAh3mykfr8zgpUYE1HyJNHAuSDv3Bbz6LVm
           KNOWN_HOSTS
           chmod 0600 "$RUNNER_TEMP/farin-ssh/known_hosts"
-      - name: Deploy the checked commit or release
+      - name: Deploy the checked commit
         env:
           DEPLOY_REF: ${{ github.ref }}
-          DEPLOY_SHA: ${{ steps.source.outputs.sha }}
+          DEPLOY_SHA: ${{ github.sha }}
         run: |
           printf '%s\n%s\n' "$DEPLOY_REF" "$DEPLOY_SHA" | ssh -T \
             -i "$RUNNER_TEMP/farin-ssh/id_ed25519" \

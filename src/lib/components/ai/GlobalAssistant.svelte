@@ -1,5 +1,7 @@
 <script>
 	import { onMount, tick, untrack } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import { fade, fly } from 'svelte/transition';
 	import IconBot from '@lucide/svelte/icons/bot';
 	import IconSendHorizontal from '@lucide/svelte/icons/send-horizontal';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
@@ -1087,6 +1089,7 @@
 {#if isOpen}
 	<button
 		type="button"
+		transition:fade={{ duration: 180 }}
 		class="bg-surface-950/80 fixed inset-0 z-[79] cursor-default rounded-none border-0"
 		tabindex="-1"
 		aria-label="Close 3FP assistant"
@@ -1098,6 +1101,7 @@
 	{#if isOpen}
 		<div
 			bind:this={dialogEl}
+			transition:fly={{ y: 16, duration: 200, easing: cubicOut }}
 			class="assistant-lane-dialog border-surface-500 border-t-primary-500 bg-surface-900 text-surface-50 fixed right-2 bottom-2 z-[80] flex h-[min(82dvh,44rem)] w-[min(30rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-none border-2 border-t-4 md:absolute md:right-0 md:bottom-[calc(100%+0.5rem)]"
 			role="dialog"
 			aria-label="3FP assistant"
@@ -1795,7 +1799,7 @@
 	<button
 		bind:this={toggleButtonEl}
 		type="button"
-		class="group border-primary-500 bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-none border-2 px-3 py-2 font-black tracking-[0.16em] uppercase transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+		class="group border-surface-950-50/10 text-surface-950-50/60 hover:bg-surface-950-50/10 hover:text-surface-950-50 md:border-primary-500 md:bg-secondary-500 md:text-surface-50 md:hover:bg-primary-500 md:hover:text-surface-950 inline-flex h-9 items-center justify-center gap-1 rounded-lg border bg-transparent px-2 text-xs font-medium transition-colors md:h-auto md:min-h-10 md:min-w-10 md:gap-1.5 md:rounded-none md:border-2 md:px-3 md:py-2 md:font-black md:tracking-[0.16em] md:uppercase pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
 		aria-label={isOpen
 			? 'Close 3FP assistant'
@@ -1804,8 +1808,12 @@
 		{#if isOpen}
 			<IconX class="h-4 w-4" />
 		{:else}
-			<IconSparkles class="text-primary-500 group-hover:text-surface-950 h-3.5 w-3.5 shrink-0" />
-			<span class="text-xs font-black tracking-[0.16em] uppercase">
+			<IconSparkles
+				class="md:text-primary-500 md:group-hover:text-surface-950 h-3.5 w-3.5 shrink-0 text-current"
+			/>
+			<span
+				class="text-[11px] font-medium tracking-wide uppercase md:text-xs md:font-black md:tracking-[0.16em]"
+			>
 				{activeModeMeta?.buttonBadge || 'AI'}
 			</span>
 		{/if}
@@ -1813,11 +1821,20 @@
 </div>
 
 <style>
-	.assistant-lane-root,
-	.assistant-lane-root * {
+	.assistant-lane-dialog,
+	.assistant-lane-dialog * {
 		border-radius: 0 !important;
 		box-shadow: none !important;
 		backdrop-filter: none !important;
+	}
+
+	@media (min-width: 768px) {
+		.assistant-lane-root,
+		.assistant-lane-root * {
+			border-radius: 0 !important;
+			box-shadow: none !important;
+			backdrop-filter: none !important;
+		}
 	}
 
 	.assistant-message-copy :global(a.assistant-link) {

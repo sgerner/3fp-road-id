@@ -43,7 +43,7 @@
 	 *   questionsOpen?: boolean,
 	 *   remindersOpen?: boolean,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
-	 *   onHostGroupChange?: (groupId: string) => any,
+	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
 	 *   onGroupClaimed?: (group: any) => any,
@@ -125,7 +125,7 @@
 			.trim()
 			.toLowerCase()
 	);
-	const isDraftLifecycle = $derived(!isEditMode || normalizedPersistedStatus === 'draft');
+	const isDraftStatus = $derived(normalizedPersistedStatus === 'draft');
 	const isPublishedLifecycle = $derived(isEditMode && normalizedPersistedStatus === 'published');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
@@ -489,7 +489,7 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2 sm:justify-end">
-				{#if isDraftLifecycle}
+				{#if !isEditMode || isDraftStatus}
 					<button
 						type="button"
 						class="btn preset-outlined-surface-500 flex min-h-11 items-center gap-2"
