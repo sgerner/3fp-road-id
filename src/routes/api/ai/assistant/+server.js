@@ -13,9 +13,12 @@ import { enforceRateLimit, readRequestBytes } from '#lib/server/security';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	extractLatestUserMessage,
+	FOCUS_ALLOWED,
 	normalizeMessages,
+	normalizeObject,
 	persistLearnedAssistantContext,
 	runAssistantTurn,
+	safeSelect,
 	safeTrim,
 	uniqStrings
 } from '#lib/server/assistantCore';
@@ -25,13 +28,6 @@ import { POST as rideWriterPost } from '../ride-writer/+server.js';
 import { POST as groupSiteDraftChatPost } from '../../groups/[slug]/site/ai-draft-chat/+server.js';
 
 export const config = { maxDuration: 60 };
-
-const FOCUS_ALLOWED = new Set(['groups', 'rides', 'volunteer']);
-
-function normalizeObject(value) {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-	return value;
-}
 
 function summarizeProfileContext(profile) {
 	const metadata = normalizeObject(profile?.metadata);
@@ -53,20 +49,6 @@ function summarizeProfileContext(profile) {
 			recent_topics: uniqStrings(assistantMemory.recent_topics, 16)
 		}
 	};
-}
-
-async function safeSelect(queryPromise, label) {
-	try {
-		const { data, error } = await queryPromise;
-		if (error) {
-			console.warn(`assistant query failed for ${label}`, error);
-			return [];
-		}
-		return Array.isArray(data) ? data : [];
-	} catch (error) {
-		console.warn(`assistant query threw for ${label}`, error);
-		return [];
-	}
 }
 
 async function loadUserData(supabase, user) {
