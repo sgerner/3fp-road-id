@@ -45,4 +45,27 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow runs on pull requests and pushes to `main`, queuing `deploy-farin` in `farin-production-deploy` (`cancel-in-progress: false`) to deploy only pushes to `refs/heads/main` (passing `github.sha` directly) after `verify`, `build`, and `tests` pass. Publishing a GitHub Release or tag does not trigger CI or deploy to Farin. Farin accepts a dedicated SSH key restricted to the root-owned `/usr/local/sbin/deploy-3fp-release` script (installed from `ops/farin/deploy-release.sh`), which accepts only `refs/heads/main` (rejecting `refs/tags/*` and any other ref with exit code `2`) and waits a bounded timeout on `/run/lock/3fp-farin-release-deploy.lock` so consecutive SSH sessions do not collide during lock teardown.
+
+For `refs/heads/main`, the deployer fetches `refs/heads/main` without tags (`--no-tags`), verifies that the CI-checked commit is an ancestor of `FETCH_HEAD`, enforces fast-forward progression from `/var/lib/3fp-farin-release-deploy/last-successful-commit` (aborting if `refs/heads/main` was rewound or diverged), skips with status `0` when `last-successful-commit` already equals or descends from that commit, and checks out the exact verified commit instead of the floating branch tip, allowing pull requests to merge back to back without manual spacing. After building and starting `3fp-web`, it waits for the container TCP health check and retries both local `http://127.0.0.1:3000/api/health` and public `https://3fp.org/api/health` across brief container and Caddy cutover windows. If cutover or state commit fails or is interrupted (for example, by an SSH disconnect or CI timeout), `rollback()` restores `last-successful-commit`, the previous git checkout, and the previous image, rechecks container health and `/api/health` (or removes the unverified `3fp-web` container when no previous image exists), and exits non-zero. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+Before each build, `ops/farin/deploy-release.sh` tags the running image as `3fp-road-id:rollback` so Farin retains only the active `3fp-road-id:farin` image and one `3fp-road-id:rollback` image. After health checks pass and `last-successful-commit` is atomically updated, the script removes any retired rollback image, prunes dangling images carrying `org.3fp.service=web` (`docker image prune --force --filter label=org.3fp.service=web`), and caps BuildKit cache at `4gb` (`docker buildx prune --force --max-used-space=4gb`, falling back to `docker builder prune --force --keep-storage=4gb`) without affecting `/root/wazi2` Caddy, `supabase_default`, or other unlabeled host images. On a failed or interrupted deploy, `rollback()` restores `3fp-road-id:farin` and any prior `3fp-road-id:rollback` tag, removes the failed build image, and runs the same non-fatal cleanup before exiting.
+
+To roll back a bad production change, open a revert pull request against `main` and squash-merge it after CI passes so the rollback deploys as a fast-forward commit on `main`.
+
+`/usr/local/sbin/deploy-3fp-release` is installed outside `/opt/3fp-farin-release` and is not updated automatically by normal app deploys. After changing `ops/farin/deploy-release.sh`, refresh the root-owned host copy on Farin via `ops/farin/install-deployer.sh` (or `install` when the SSH key and sudoers rule are unchanged):
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh /opt/3fp-farin-release/ops/farin/deploy-release.sh < deploy-public-key.pub
+# Or, when only refreshing the script in place:
+sudo install -o root -g root -m 0755 /opt/3fp-farin-release/ops/farin/deploy-release.sh /usr/local/sbin/deploy-3fp-release
+```
+
+Verify workflow and deployment script changes locally with:
+
+```sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh
+npm run check:farin
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js
+npm test
+```

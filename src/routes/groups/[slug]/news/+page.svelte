@@ -6,6 +6,7 @@
 	import IconNewspaper from '@lucide/svelte/icons/newspaper';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import { page } from '$app/state';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import {
@@ -13,7 +14,7 @@
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data } = $props();
@@ -98,14 +99,14 @@
 		return query ? `${basePath}?${query}` : basePath;
 	}
 
-	const seoTitle = $derived.by(() =>
+	const seoTitle = $derived(
 		cleanSeoText(
 			openPost?.title
 				? `${openPost.title} — ${data.group.name} Updates`
 				: `${data.group.name} Updates`
 		)
 	);
-	const seoDescription = $derived.by(() =>
+	const seoDescription = $derived(
 		limitSeoText(
 			openPost?.preview_text ||
 				`${data.group.name} updates, route changes, event recaps, volunteer asks, and announcements.`,
@@ -115,16 +116,12 @@
 	const seoCanonical = $derived(
 		buildCanonicalUrl(page.url, currentPage > 1 ? ['open', 'q'] : ['open', 'q', 'page'])
 	);
-	const seoImage = $derived.by(() => {
-		const image =
-			openPost?.cover_image_url || data.group.cover_photo_url || data.group.logo_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(
+		resolveSeoImageUrl(
+			openPost?.cover_image_url || data.group.cover_photo_url || data.group.logo_url,
+			page.url.origin
+		)
+	);
 	const hasFilteredOrOpenQuery = $derived(
 		Boolean(
 			openSlug || data.search || page.url.searchParams.get('open') || page.url.searchParams.get('q')
@@ -175,39 +172,18 @@
 				}))
 			}
 		};
-		return toJsonLd([breadcrumbs, archive]);
+		return [breadcrumbs, archive];
 	});
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={hasFilteredOrOpenQuery
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	noindex={hasFilteredOrOpenQuery}
+	structuredData={seoStructuredData}
+/>
 
 <div class="mx-auto w-full max-w-5xl pb-12">
 	<nav
