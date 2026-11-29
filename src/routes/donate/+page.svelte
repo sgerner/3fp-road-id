@@ -192,6 +192,7 @@
 
 	function canAutoPreparePayment() {
 		return (
+			isMounted &&
 			Boolean(buildMountKey()) &&
 			Boolean(paymentElementHost) &&
 			!paymentFormReady &&
