@@ -41,19 +41,29 @@ registerHooks({
 
 const { saveUnifiedProfileWorkspace } = await import('./profileSave.js');
 const { removePersistedAvatar, uploadAndPersistAvatar } = await import('./profileAvatar.js');
+const { PUT: putProfileEndpoint } = await import('../../routes/api/profile/+server.js');
 
 /**
- * In-memory Supabase + Storage mock tracking every table and storage operation in order.
+ * In-memory Supabase + Storage mock tracking every table, RPC, and storage operation in order.
  * @param {{
  *   tables?: Record<string, any[]>,
  *   objects?: string[],
- *   failProfileUpdate?: boolean
+ *   failProfileUpdate?: boolean,
+ *   failRpcStage?:
+ *     | 'sms_unique_conflict'
+ *     | 'sms_consent_events'
+ *     | 'sms_outbox'
+ *     | 'road_id_profiles'
+ *     | 'emergency_contacts'
+ *     | 'profiles'
+ *     | null
  * }} [options]
  */
 function createWorkspaceMockSupabase({
 	tables = {},
 	objects = [],
-	failProfileUpdate = false
+	failProfileUpdate = false,
+	failRpcStage = null
 } = {}) {
 	/** @type {Array<{ kind: string, table?: string, action: string, detail?: any }>} */
 	const operations = [];
@@ -66,7 +76,8 @@ function createWorkspaceMockSupabase({
 		sms_subscriptions: structuredClone(tables.sms_subscriptions ?? []),
 		sms_consent_events: structuredClone(tables.sms_consent_events ?? []),
 		sms_outbox: structuredClone(tables.sms_outbox ?? []),
-		sms_threads: structuredClone(tables.sms_threads ?? [])
+		sms_threads: structuredClone(tables.sms_threads ?? []),
+		sms_thread_members: structuredClone(tables.sms_thread_members ?? [])
 	};
 	const storedObjects = new Set(objects);
 	let nextId = 100;
@@ -90,6 +101,326 @@ function createWorkspaceMockSupabase({
 		state,
 		storedObjects,
 		operations,
+		async rpc(fnName, params = {}) {
+			operations.push({ kind: 'rpc', action: fnName, detail: params });
+			if (fnName !== 'save_unified_profile_workspace') {
+				return { data: null, error: { message: `Unknown RPC ${fnName}` } };
+			}
+
+			// Simulate PostgreSQL single-transaction execution: mutate working state in exact
+			// RPC order, and roll back the entire snapshot if any stage raises an error.
+			const txSnapshot = structuredClone(state);
+			const now = '2026-11-29T22:00:00.000Z';
+			try {
+				const userId = params.p_user_id;
+				const payload = params.p_payload ?? {};
+				const profileInput = payload.profile ?? {};
+				const safetyInput = payload.safety ?? {};
+				const hasSmsPlan =
+					Boolean(payload.sms) && typeof payload.sms === 'object' && !Array.isArray(payload.sms);
+				const smsInput = hasSmsPlan ? payload.sms : {};
+
+				const currentProfileIdx = state.profiles.findIndex((r) => r.user_id === userId);
+				const currentProfile = currentProfileIdx >= 0 ? state.profiles[currentProfileIdx] : null;
+				const currentRoadIdIdx = state.road_id_profiles.findIndex((r) => r.user_id === userId);
+				const currentRoadId =
+					currentRoadIdIdx >= 0 ? state.road_id_profiles[currentRoadIdIdx] : null;
+				const existingSmsIdx = state.sms_subscriptions.findIndex((r) => r.user_id === userId);
+				const existingSms = existingSmsIdx >= 0 ? state.sms_subscriptions[existingSmsIdx] : null;
+
+				let savedSms = null;
+				let hasSmsSubscription = false;
+				let welcomeQueued = false;
+
+				// Stage 1: SMS mutations
+				if (hasSmsPlan) {
+					const isExplicitClear = Boolean(smsInput.is_explicit_profile_phone_clear);
+					const phoneForSub = String(smsInput.phone_for_subscription ?? '').trim();
+					const activeRequested = Boolean(smsInput.active_requested);
+					const categories = smsInput.categories ?? {};
+
+					if (isExplicitClear && existingSms) {
+						state.sms_outbox = state.sms_outbox.map((row) =>
+							row.phone_e164 === existingSms.phone_e164 &&
+							['queued', 'sending'].includes(row.status)
+								? { ...row, status: 'cancelled' }
+								: row
+						);
+						state.sms_threads = state.sms_threads.map((row) =>
+							row.user_id === userId &&
+							row.phone_e164 === existingSms.phone_e164 &&
+							row.status === 'open'
+								? { ...row, status: 'closed' }
+								: row
+						);
+						if (failRpcStage === 'sms_consent_events') {
+							throw new Error('Simulated sms_consent_events failure');
+						}
+						state.sms_consent_events.push({
+							id: nextId++,
+							subscription_id: existingSms.id,
+							user_id: userId,
+							phone_e164: existingSms.phone_e164,
+							event_type: 'web_pause',
+							status: 'paused'
+						});
+						state.sms_subscriptions = state.sms_subscriptions.filter(
+							(r) => r.id !== existingSms.id
+						);
+						hasSmsSubscription = false;
+						savedSms = null;
+					} else if (!isExplicitClear && phoneForSub) {
+						if (
+							failRpcStage === 'sms_unique_conflict' ||
+							state.sms_subscriptions.some(
+								(r) => r.phone_e164 === phoneForSub && r.user_id !== userId
+							)
+						) {
+							/** @type {Error & { code?: string }} */
+							const conflictErr = new Error('duplicate key value violates unique constraint');
+							conflictErr.code = '23505';
+							throw conflictErr;
+						}
+						const nextStatus =
+							existingSms?.status === 'blocked'
+								? 'blocked'
+								: activeRequested
+									? 'active'
+									: existingSms?.status === 'unsubscribed' && existingSms.phone_e164 === phoneForSub
+										? 'unsubscribed'
+										: 'paused';
+						const nextSub = {
+							id: existingSms?.id ?? nextId++,
+							user_id: userId,
+							phone_e164: phoneForSub,
+							status: nextStatus,
+							ride_reminders: Boolean(categories.ride_reminders),
+							volunteer_reminders: Boolean(categories.volunteer_reminders),
+							admin_messages: Boolean(categories.admin_messages),
+							bike_valet_messages: Boolean(categories.bike_valet_messages),
+							consent_version: smsInput.consent_version || '2026-09-23',
+							opted_in_at: activeRequested ? now : (existingSms?.opted_in_at ?? null),
+							opted_out_at: activeRequested ? null : (existingSms?.opted_out_at ?? now),
+							updated_at: now
+						};
+						if (existingSmsIdx >= 0) state.sms_subscriptions[existingSmsIdx] = nextSub;
+						else state.sms_subscriptions.push(nextSub);
+						savedSms = { ...nextSub };
+						hasSmsSubscription = true;
+
+						if (failRpcStage === 'sms_consent_events') {
+							throw new Error('Simulated sms_consent_events failure');
+						}
+						state.sms_consent_events.push({
+							id: nextId++,
+							subscription_id: savedSms.id,
+							user_id: userId,
+							phone_e164: phoneForSub,
+							event_type: activeRequested ? 'web_opt_in' : 'web_pause',
+							status: nextStatus
+						});
+
+						if (
+							activeRequested &&
+							nextStatus === 'active' &&
+							(!existingSms ||
+								existingSms.status !== 'active' ||
+								existingSms.phone_e164 !== phoneForSub)
+						) {
+							if (failRpcStage === 'sms_outbox') {
+								throw new Error('Simulated sms_outbox failure');
+							}
+							state.sms_threads.push({
+								id: nextId++,
+								user_id: userId,
+								phone_e164: phoneForSub,
+								context_key: 'general',
+								status: 'open'
+							});
+							state.sms_outbox.push({
+								id: nextId++,
+								subscription_id: savedSms.id,
+								user_id: userId,
+								phone_e164: phoneForSub,
+								kind: 'opt_in',
+								status: 'queued',
+								body: smsInput.welcome_body
+							});
+							welcomeQueued = true;
+						}
+					} else {
+						savedSms = existingSms ? { ...existingSms } : null;
+						hasSmsSubscription = Boolean(existingSms);
+					}
+				}
+
+				// Stage 2: road_id_profiles upsert
+				const effectiveName = String(safetyInput.effective_name ?? '').trim();
+				const effectivePhone = String(safetyInput.effective_phone ?? '').trim();
+				const nextRoadName = safetyInput.has_emergency_name
+					? String(safetyInput.emergency_full_name ?? '').trim() || effectiveName
+					: safetyInput.allow_blank_identity
+						? effectiveName
+						: effectiveName || String(currentRoadId?.full_name ?? '').trim();
+				const nextRoadPhone = safetyInput.has_emergency_phone
+					? String(safetyInput.emergency_phone ?? '').trim() || effectivePhone
+					: safetyInput.allow_blank_identity
+						? effectivePhone
+						: effectivePhone || String(currentRoadId?.phone ?? '').trim();
+				const nextBloodType = safetyInput.has_medical_fields
+					? String(safetyInput.blood_type ?? '').trim()
+					: String(currentRoadId?.blood_type ?? '').trim();
+				const nextAllergies = safetyInput.has_medical_fields
+					? String(safetyInput.allergies ?? '').trim()
+					: String(currentRoadId?.allergies ?? '').trim();
+				const nextMedication = safetyInput.has_medical_fields
+					? String(safetyInput.medication ?? '').trim()
+					: String(currentRoadId?.medication ?? '').trim();
+
+				const shouldWriteRoadId =
+					Boolean(currentRoadId) ||
+					Boolean(safetyInput.has_medical_fields) ||
+					Boolean(safetyInput.has_contacts_list) ||
+					Boolean(nextRoadName) ||
+					Boolean(nextRoadPhone);
+
+				let savedRoadId = currentRoadId ? { ...currentRoadId } : null;
+				if (shouldWriteRoadId) {
+					if (failRpcStage === 'road_id_profiles') {
+						throw new Error('Simulated road_id_profiles write failure');
+					}
+					savedRoadId = {
+						user_id: userId,
+						full_name: nextRoadName,
+						phone: nextRoadPhone,
+						blood_type: nextBloodType,
+						allergies: nextAllergies,
+						medication: nextMedication,
+						created_at: currentRoadId?.created_at ?? now
+					};
+					if (currentRoadIdIdx >= 0) state.road_id_profiles[currentRoadIdIdx] = savedRoadId;
+					else state.road_id_profiles.push(savedRoadId);
+				}
+
+				// Stage 3: emergency_contacts delete + update + insert
+				if (safetyInput.has_contacts_list) {
+					const submitted = Array.isArray(safetyInput.emergency_contacts)
+						? safetyInput.emergency_contacts
+						: [];
+					const ownedIds = new Set(
+						state.emergency_contacts.filter((r) => r.profile_id === userId).map((r) => String(r.id))
+					);
+					const retainedIds = new Set(
+						submitted
+							.filter(
+								(item) =>
+									item?.id !== null && item?.id !== undefined && ownedIds.has(String(item.id))
+							)
+							.map((item) => String(item.id))
+					);
+					state.emergency_contacts = state.emergency_contacts.filter(
+						(r) => r.profile_id !== userId || retainedIds.has(String(r.id))
+					);
+
+					for (const item of submitted) {
+						if (failRpcStage === 'emergency_contacts') {
+							throw new Error('Simulated emergency_contacts write failure after delete');
+						}
+						const idKey = item?.id !== null && item?.id !== undefined ? String(item.id) : null;
+						const existingContactIdx = idKey
+							? state.emergency_contacts.findIndex(
+									(r) => r.profile_id === userId && String(r.id) === idKey
+								)
+							: -1;
+						if (existingContactIdx >= 0) {
+							state.emergency_contacts[existingContactIdx] = {
+								...state.emergency_contacts[existingContactIdx],
+								contact_name: item.contact_name,
+								contact_phone: item.contact_phone,
+								contact_relationship: item.contact_relationship
+							};
+						} else {
+							state.emergency_contacts.push({
+								id: nextId++,
+								profile_id: userId,
+								contact_name: item.contact_name,
+								contact_phone: item.contact_phone,
+								contact_relationship: item.contact_relationship
+							});
+						}
+					}
+				}
+
+				const savedContacts = state.emergency_contacts
+					.filter((r) => r.profile_id === userId)
+					.sort((a, b) => Number(a.id) - Number(b.id))
+					.map((r) => ({ ...r }));
+				const primaryContact = savedContacts[0] ?? null;
+
+				// Stage 4: profiles update / insert
+				if (failProfileUpdate || failRpcStage === 'profiles') {
+					throw new Error('Simulated profiles write failure');
+				}
+				const baseMeta =
+					currentProfile?.metadata && typeof currentProfile.metadata === 'object'
+						? { ...currentProfile.metadata }
+						: {};
+				if (profileInput.recommendation_context) {
+					baseMeta.recommendation_context = profileInput.recommendation_context;
+				}
+				const nextProfile = {
+					id: currentProfile?.id ?? nextId++,
+					user_id: userId,
+					full_name: profileInput.full_name ?? null,
+					avatar_url: profileInput.avatar_url ?? null,
+					bio: profileInput.bio ?? null,
+					email: currentProfile?.email ?? null,
+					phone: profileInput.has_phone_input
+						? (profileInput.phone ?? null)
+						: (currentProfile?.phone ?? null),
+					emergency_contact_name: safetyInput.has_contacts_list
+						? (primaryContact?.contact_name ?? null)
+						: (currentProfile?.emergency_contact_name ?? null),
+					emergency_contact_phone: safetyInput.has_contacts_list
+						? (primaryContact?.contact_phone ?? null)
+						: (currentProfile?.emergency_contact_phone ?? null),
+					admin: currentProfile?.admin === true,
+					metadata: baseMeta,
+					updated_at: now,
+					created_at: currentProfile?.created_at ?? now
+				};
+				if (currentProfileIdx >= 0) state.profiles[currentProfileIdx] = nextProfile;
+				else state.profiles.push(nextProfile);
+
+				const linkedCodes = state.qr_codes
+					.filter((q) => q.profile_id === userId)
+					.map((q) => ({ code: q.code, created_at: q.created_at ?? null }));
+
+				return {
+					data: {
+						profile: { ...nextProfile },
+						road_id_profile: savedRoadId ? { ...savedRoadId } : null,
+						emergency_contacts: savedContacts,
+						linked_codes: linkedCodes,
+						sms_subscription: savedSms,
+						has_sms_subscription: hasSmsSubscription,
+						welcome_queued: welcomeQueued
+					},
+					error: null
+				};
+			} catch (err) {
+				for (const key of Object.keys(state)) {
+					state[key] = txSnapshot[key];
+				}
+				return {
+					data: null,
+					error: {
+						code: err?.code,
+						message: err?.message || 'RPC transaction failed'
+					}
+				};
+			}
+		},
 		storage: {
 			from(bucket) {
 				return {
@@ -695,6 +1026,192 @@ test('saveUnifiedProfileWorkspace commits zero profile or safety updates when SM
 		dbValid.state.sms_subscriptions.find((s) => s.user_id === 'user-1')?.phone_e164,
 		'+16025550188'
 	);
+	// Verify zero standalone table writes: all writes execute in a single save_unified_profile_workspace RPC call
+	assert.equal(
+		dbValid.operations.some(
+			(op) => op.kind === 'db' && ['insert', 'update', 'upsert', 'delete'].includes(op.action)
+		),
+		false
+	);
+	assert.equal(
+		dbValid.operations.filter(
+			(op) => op.kind === 'rpc' && op.action === 'save_unified_profile_workspace'
+		).length,
+		1
+	);
+});
+
+test('PUT /api/profile preserves 100% of prior SMS, profile, medical, and contact state when any database stage fails mid-save', async () => {
+	const baselineTables = {
+		profiles: [
+			{
+				id: 1,
+				user_id: 'user-1',
+				full_name: 'Original Name',
+				email: 'maya@example.com',
+				phone: '+14805550100',
+				bio: 'Original Bio',
+				emergency_contact_name: 'Keep Contact',
+				emergency_contact_phone: '+14805550199',
+				metadata: { custom_flag: 'intact' }
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-1',
+				full_name: 'Original Name',
+				phone: '+14805550100',
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'Aspirin'
+			}
+		],
+		emergency_contacts: [
+			{
+				id: 10,
+				profile_id: 'user-1',
+				contact_name: 'Keep Contact',
+				contact_phone: '+14805550199',
+				contact_relationship: 'Spouse'
+			},
+			{
+				id: 11,
+				profile_id: 'user-1',
+				contact_name: 'Delete Candidate',
+				contact_phone: '+14805550188',
+				contact_relationship: 'Sibling'
+			}
+		],
+		sms_subscriptions: [
+			{
+				id: 25,
+				user_id: 'user-1',
+				phone_e164: '+14805550100',
+				status: 'paused',
+				ride_reminders: false,
+				volunteer_reminders: false,
+				admin_messages: false,
+				bike_valet_messages: false
+			}
+		],
+		sms_consent_events: [],
+		sms_outbox: [],
+		sms_threads: [],
+		sms_thread_members: []
+	};
+
+	const unifiedRequestBody = {
+		full_name: 'Mutated Name',
+		phone: '(480) 555-0155',
+		bio: 'Mutated Bio',
+		location: 'Tempe, AZ',
+		interests: ['Gravel rides'],
+		recommendation_focus: ['rides'],
+		safety: {
+			full_name: 'Mutated Responder Name',
+			phone: '(480) 555-0155',
+			blood_type: 'AB-',
+			allergies: 'Penicillin',
+			medication: 'Albuterol',
+			emergency_contacts: [
+				{
+					id: 10,
+					contact_name: 'Mutated Contact',
+					contact_phone: '(480) 555-0177',
+					contact_relationship: 'Partner'
+				},
+				{
+					id: null,
+					contact_name: 'Brand New Contact',
+					contact_phone: '(480) 555-0166',
+					contact_relationship: 'Friend'
+				}
+			]
+		},
+		sms: {
+			use_separate_phone: true,
+			phone: '(602) 555-0144',
+			sms_consent: true,
+			ride_reminders: true,
+			volunteer_reminders: false,
+			admin_messages: true,
+			bike_valet_messages: false
+		}
+	};
+
+	/** @type {Array<{ stage: 'sms_consent_events' | 'sms_outbox' | 'road_id_profiles' | 'emergency_contacts' | 'profiles', expectedStatus: number }>} */
+	const failureStages = [
+		{ stage: 'sms_consent_events', expectedStatus: 500 },
+		{ stage: 'sms_outbox', expectedStatus: 500 },
+		{ stage: 'road_id_profiles', expectedStatus: 500 },
+		{ stage: 'emergency_contacts', expectedStatus: 500 },
+		{ stage: 'profiles', expectedStatus: 500 }
+	];
+
+	for (const { stage, expectedStatus } of failureStages) {
+		const db = createWorkspaceMockSupabase({
+			tables: baselineTables,
+			failRpcStage: stage
+		});
+		const expectedState = structuredClone(db.state);
+
+		const response = await putProfileEndpoint(
+			{
+				cookies: {},
+				fetch: globalThis.fetch,
+				request: new Request('https://3fp.org/api/profile', {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(unifiedRequestBody)
+				})
+			},
+			{
+				getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: db }),
+				getSmsServiceClient: () => db,
+				hasSmsInboxAccess: async () => false,
+				geocodeFn: async () => [{ label: 'Tempe, AZ', latitude: 33.4255, longitude: -111.94 }]
+			}
+		);
+
+		assert.equal(
+			response.status,
+			expectedStatus,
+			`Expected HTTP ${expectedStatus} on ${stage} failure`
+		);
+		const payload = await response.json();
+		assert.equal(typeof payload.error, 'string');
+		assert.deepEqual(
+			db.state,
+			expectedState,
+			`Expected 100% of prior state preserved when ${stage} fails`
+		);
+	}
+
+	// Concurrent 23505 unique SMS phone conflict inside the RPC returns HTTP 409 and preserves prior state
+	const dbConflict = createWorkspaceMockSupabase({
+		tables: baselineTables,
+		failRpcStage: 'sms_unique_conflict'
+	});
+	const expectedConflictState = structuredClone(dbConflict.state);
+	const conflictResponse = await putProfileEndpoint(
+		{
+			cookies: {},
+			fetch: globalThis.fetch,
+			request: new Request('https://3fp.org/api/profile', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(unifiedRequestBody)
+			})
+		},
+		{
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbConflict }),
+			getSmsServiceClient: () => dbConflict,
+			hasSmsInboxAccess: async () => false,
+			geocodeFn: async () => []
+		}
+	);
+	assert.equal(conflictResponse.status, 409);
+	assert.deepEqual(dbConflict.state, expectedConflictState);
 });
 
 test('avatar upload and removal persist profiles.avatar_url before removing Storage files and keep old files on DB error', async () => {

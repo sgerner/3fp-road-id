@@ -2,17 +2,19 @@ import { searchGeocode } from '#lib/server/geocoding';
 import {
 	loadRiderSafetyState,
 	reconcileRiderSafetyData,
-	saveUnifiedRiderSafety,
-	upsertOwnProfileRow,
+	sortEmergencyContacts,
 	validateSafetyPayload
 } from '#lib/server/roadIdProfile';
+import { SMS_CONSENT_TEXT, SMS_CONSENT_VERSION, validateSmsBody } from '#lib/server/sms';
 import {
-	executeSmsPreferencesMutation,
 	shouldProcessUnifiedSmsPayload,
 	smsPreferenceShape,
 	validateSmsPreferencesMutation
 } from '#lib/server/smsPreferences';
 import { normalizeE164PhoneNumber } from '#lib/utils/phone';
+
+const OPT_IN_WELCOME_SMS_BODY =
+	'3FP: You are subscribed to selected updates. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.';
 
 export const MAX_FULL_NAME_LENGTH = 120;
 export const MAX_BIO_LENGTH = 600;
@@ -267,33 +269,9 @@ export async function saveUnifiedProfileWorkspace({
 		}
 	}
 
-	// All validations succeeded. If SMS preferences need updating, apply SMS first with
-	// preserveProfilePhone=true so any concurrent 23505 unique conflict aborts BEFORE
-	// profile, medical, or contact tables are modified.
-	let savedSmsResult = null;
-	if (smsMutationPlan) {
-		try {
-			savedSmsResult = await executeSmsPreferencesMutation({
-				plan: smsMutationPlan,
-				serviceSupabase: smsServiceClient
-			});
-		} catch (err) {
-			if (err?.code === '23505') {
-				return {
-					ok: false,
-					status: 409,
-					error: 'That mobile number is already associated with another account.'
-				};
-			}
-			return {
-				ok: false,
-				status: 500,
-				error: 'Unable to save SMS preferences.'
-			};
-		}
-	}
-
-	const existingMetadata = normalizeMetadataObject(existingResult.data?.metadata);
+	// Resolve geocoding BEFORE opening the database transaction so external I/O never
+	// runs mid-write, and execute all SMS + safety + contact + profile mutations inside
+	// one atomic PostgreSQL RPC transaction (`public.save_unified_profile_workspace`).
 	const geocoded = location
 		? await geocodeFn(location, { limit: 1, fetchImpl }).catch(() => [])
 		: [];
@@ -312,83 +290,146 @@ export async function saveUnifiedProfileWorkspace({
 		updated_at: new Date().toISOString()
 	};
 
-	const metadata = {
-		...existingMetadata,
-		recommendation_context: recommendationContext
-	};
-
 	const isUnifiedSafetySubmit =
 		validatedSafety.value.hasMedicalFields || validatedSafety.value.hasContactsList;
 
-	let savedSafety;
+	/** @type {Record<string, any> | null} */
+	let smsRpcPayload = null;
+	if (smsMutationPlan) {
+		const welcomeSms = validateSmsBody(OPT_IN_WELCOME_SMS_BODY, { appendStopFooter: false });
+		smsRpcPayload = {
+			is_explicit_profile_phone_clear: Boolean(smsMutationPlan.isExplicitProfilePhoneClear),
+			phone_for_subscription: smsMutationPlan.phoneForSubscription || '',
+			active_requested: Boolean(smsMutationPlan.activeRequested),
+			consent_source: smsMutationPlan.consentSource || 'profile',
+			source_provided: Boolean(smsMutationPlan.sourceProvided),
+			consent_version: SMS_CONSENT_VERSION,
+			consent_text: SMS_CONSENT_TEXT,
+			welcome_body: welcomeSms.body,
+			welcome_segments: welcomeSms.segments,
+			categories: smsMutationPlan.categories
+		};
+	}
+
+	const rpcPayload = {
+		profile: {
+			full_name: fullName || null,
+			avatar_url: avatarUrl || null,
+			bio: bio || null,
+			has_phone_input: hasPhoneInput,
+			phone: phone || null,
+			recommendation_context: recommendationContext
+		},
+		safety: {
+			effective_name: fullName,
+			effective_phone: effectivePhone,
+			allow_blank_identity: isUnifiedSafetySubmit,
+			has_emergency_name: validatedSafety.value.hasEmergencyName,
+			emergency_full_name: validatedSafety.value.emergency_full_name,
+			has_emergency_phone: validatedSafety.value.hasEmergencyPhone,
+			emergency_phone: validatedSafety.value.emergency_phone,
+			has_medical_fields: validatedSafety.value.hasMedicalFields,
+			blood_type: validatedSafety.value.blood_type,
+			allergies: validatedSafety.value.allergies,
+			medication: validatedSafety.value.medication,
+			has_contacts_list: validatedSafety.value.hasContactsList,
+			emergency_contacts: validatedSafety.value.emergency_contacts
+		},
+		...(smsRpcPayload ? { sms: smsRpcPayload } : {})
+	};
+
+	const rpcClient = smsRpcPayload ? smsServiceClient : (smsServiceClient ?? supabase);
+	if (!rpcClient || typeof rpcClient.rpc !== 'function') {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Profile save service is temporarily unavailable.'
+		};
+	}
+
+	let rpcResult;
 	try {
-		savedSafety = await saveUnifiedRiderSafety(supabase, userId, {
-			fullName,
-			phone: effectivePhone,
-			safety: validatedSafety.value,
-			existingRoadId: safetyState.roadIdProfile,
-			existingContacts: safetyState.emergencyContacts,
-			allowBlankIdentity: isUnifiedSafetySubmit
+		rpcResult = await rpcClient.rpc('save_unified_profile_workspace', {
+			p_user_id: userId,
+			p_payload: rpcPayload
 		});
 	} catch (err) {
-		return { ok: false, status: 500, error: err?.message || 'Unable to save safety details.' };
+		if (err?.code === '23505') {
+			return {
+				ok: false,
+				status: 409,
+				error: 'That mobile number is already associated with another account.'
+			};
+		}
+		return {
+			ok: false,
+			status: 500,
+			error: err?.message || 'Unable to save profile.'
+		};
 	}
 
-	const primaryContact = savedSafety.emergencyContacts[0] ?? null;
-	/** @type {Record<string, any>} */
-	const mutableProfilePayload = {
-		full_name: fullName || null,
-		avatar_url: avatarUrl || null,
-		bio: bio || null,
-		metadata
-	};
-	if (hasPhoneInput) {
-		mutableProfilePayload.phone = phone || null;
-	}
-	if (validatedSafety.value.hasContactsList) {
-		mutableProfilePayload.emergency_contact_name = primaryContact?.contact_name || null;
-		mutableProfilePayload.emergency_contact_phone = primaryContact?.contact_phone || null;
+	if (rpcResult?.error) {
+		if (rpcResult.error.code === '23505') {
+			return {
+				ok: false,
+				status: 409,
+				error: 'That mobile number is already associated with another account.'
+			};
+		}
+		return {
+			ok: false,
+			status: 500,
+			error: rpcResult.error.message || 'Unable to save profile.'
+		};
 	}
 
-	const { data, error } = await upsertOwnProfileRow(
-		supabase,
-		userId,
-		mutableProfilePayload,
-		PROFILE_SELECT_COLUMNS
+	const rpcData =
+		rpcResult?.data && typeof rpcResult.data === 'object' && !Array.isArray(rpcResult.data)
+			? rpcResult.data
+			: {};
+	const savedProfileRow = rpcData.profile ?? null;
+	const savedRoadIdProfile = rpcData.road_id_profile ?? null;
+	const savedEmergencyContacts = sortEmergencyContacts(
+		Array.isArray(rpcData.emergency_contacts) ? rpcData.emergency_contacts : []
 	);
-
-	if (error) {
-		return { ok: false, status: 500, error: error.message || 'Unable to save profile.' };
-	}
+	const linkedCodes = Array.isArray(rpcData.linked_codes)
+		? rpcData.linked_codes
+				.map((row) => ({
+					code: safeProfileText(row?.code, 64),
+					created_at: row?.created_at ?? null
+				}))
+				.filter((row) => Boolean(row.code))
+		: safetyState.linkedCodes;
+	const claimedCodes = linkedCodes.map((row) => row.code);
 
 	const reconciled = reconcileRiderSafetyData({
-		profileRow: data,
-		roadIdRow: savedSafety.roadIdProfile,
-		emergencyContacts: savedSafety.emergencyContacts
+		profileRow: savedProfileRow,
+		roadIdRow: savedRoadIdProfile,
+		emergencyContacts: savedEmergencyContacts
 	});
-	const profile = normalizeProfileShape(data, reconciled);
+	const profile = normalizeProfileShape(savedProfileRow, reconciled);
 
 	return {
 		ok: true,
 		status: 200,
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
-		roadIdProfile: savedSafety.roadIdProfile,
+		roadIdProfile: savedRoadIdProfile,
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,
 			medication: reconciled.medication
 		},
 		emergencyContacts: reconciled.emergency_contacts,
-		claimedCodes: safetyState.claimedCodes,
-		linkedCodes: safetyState.linkedCodes,
+		claimedCodes,
+		linkedCodes,
 		...(hasSmsObject
 			? {
-					smsPreferences: savedSmsResult
-						? savedSmsResult.preferences
+					smsPreferences: smsRpcPayload
+						? smsPreferenceShape(rpcData.sms_subscription ?? null)
 						: smsPreferenceShape(existingSms, existingSms?.phone_e164 || ''),
-					hasSmsSubscription: savedSmsResult
-						? savedSmsResult.hasSmsSubscription
+					hasSmsSubscription: smsRpcPayload
+						? Boolean(rpcData.has_sms_subscription)
 						: Boolean(existingSms)
 				}
 			: {})

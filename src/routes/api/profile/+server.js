@@ -67,8 +67,21 @@ export async function GET({ cookies }) {
 	});
 }
 
-export async function PUT({ cookies, fetch, request }) {
-	const { user, supabase } = await getActivityClient(cookies);
+/**
+ * @param {any} event
+ * @param {{
+ *   getActivityClient?: (cookies: any) => Promise<{ user: any, supabase: any }>,
+ *   getSmsServiceClient?: () => any,
+ *   hasSmsInboxAccess?: (supabase: any, userId: string) => Promise<boolean>,
+ *   geocodeFn?: any
+ * }} [dependencies]
+ */
+export async function PUT(event, dependencies = {}) {
+	const { cookies, fetch, request } = event;
+	const resolveActivityClient = dependencies.getActivityClient ?? getActivityClient;
+	const resolveSmsServiceClient = dependencies.getSmsServiceClient ?? getSmsServiceClient;
+	const resolveSmsInboxAccess = dependencies.hasSmsInboxAccess ?? hasSmsInboxAccess;
+	const { user, supabase } = await resolveActivityClient(cookies);
 	if (!user?.id) {
 		return json({ error: 'Authentication required.' }, { status: 401 });
 	}
@@ -80,13 +93,14 @@ export async function PUT({ cookies, fetch, request }) {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
 
-	const smsServiceClient = getSmsServiceClient();
+	const smsServiceClient = resolveSmsServiceClient();
 	const result = await saveUnifiedProfileWorkspace({
 		supabase,
 		smsServiceClient,
 		userId: user.id,
 		body,
-		fetchImpl: fetch
+		fetchImpl: fetch,
+		...(dependencies.geocodeFn ? { geocodeFn: dependencies.geocodeFn } : {})
 	});
 
 	if (!result.ok) {
@@ -96,7 +110,7 @@ export async function PUT({ cookies, fetch, request }) {
 	const smsAccessClient = smsServiceClient ?? supabase;
 	const canManageSms =
 		result.profile?.admin === true ||
-		(await hasSmsInboxAccess(smsAccessClient, user.id).catch((err) => {
+		(await resolveSmsInboxAccess(smsAccessClient, user.id).catch((err) => {
 			console.warn('Unable to resolve SMS inbox access for profile update', err);
 			return false;
 		}));
