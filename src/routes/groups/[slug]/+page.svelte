@@ -28,12 +28,13 @@
 	import { page } from '$app/state';
 	import { fade, slide } from 'svelte/transition';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
@@ -471,15 +472,9 @@
 	const seoCanonical = $derived(
 		buildCanonicalUrl(page.url, ['auth', 'follow', 'follow_msg', 'auto_follow', 'auto_follow_tier'])
 	);
-	const seoImage = $derived.by(() => {
-		const image = data.group?.cover_photo_url || data.group?.logo_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(
+		resolveSeoImageUrl(data.group?.cover_photo_url || data.group?.logo_url, page.url.origin)
+	);
 	const seoStructuredData = $derived.by(() => {
 		const sameAs = (contactLinks || [])
 			.map((link) => String(link?.href || '').trim())
@@ -515,7 +510,7 @@
 				[data.group?.city, data.group?.state_region].filter(Boolean).join(', ') || undefined,
 			sameAs: sameAs.length ? sameAs : undefined
 		};
-		return toJsonLd([breadcrumbs, organization]);
+		return [breadcrumbs, organization];
 	});
 
 	function newsPostDate(post) {
@@ -571,33 +566,13 @@
 	const HeroCtaIcon = $derived(primaryCta ? ctaIcons[primaryCta.key] || IconLink : IconLink);
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	structuredData={seoStructuredData}
+/>
 
 {#if group}
 	<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip">

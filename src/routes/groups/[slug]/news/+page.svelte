@@ -11,12 +11,13 @@
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data } = $props();
@@ -81,8 +82,8 @@
 		}
 	}
 
-	const seoTitle = $derived.by(() => cleanSeoText(`${data.group.name} Updates`));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(`${data.group.name} Updates`));
+	const seoDescription = $derived(
 		limitSeoText(
 			`${data.group.name} updates, route changes, event recaps, volunteer asks, and announcements.`,
 			165
@@ -102,15 +103,9 @@
 			return raw;
 		}
 	});
-	const seoImage = $derived.by(() => {
-		const image = data.group.cover_photo_url || data.group.logo_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(
+		resolveSeoImageUrl(data.group.cover_photo_url || data.group.logo_url, page.url.origin)
+	);
 	const hasOpenOrSearchQuery = $derived(
 		Boolean(
 			openSlug ||
@@ -165,39 +160,18 @@
 				}))
 			}
 		};
-		return toJsonLd([breadcrumbs, archive]);
+		return [breadcrumbs, archive];
 	});
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={hasOpenOrSearchQuery
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	noindex={hasOpenOrSearchQuery}
+	structuredData={seoStructuredData}
+/>
 
 <div class="mx-auto w-full max-w-4xl min-w-0 pb-10">
 	<nav

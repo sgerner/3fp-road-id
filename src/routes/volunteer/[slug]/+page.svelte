@@ -53,12 +53,13 @@
 		validateInlineSmsInput
 	} from '#lib/sms/inlineEnrollment';
 	import { slide, fade } from 'svelte/transition';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	function getPageData() {
@@ -1390,8 +1391,8 @@
 		return opportunityTypeAccent[(type || '').toLowerCase()] ?? 'border-l-secondary-500';
 	}
 
-	const seoTitle = $derived.by(() => cleanSeoText(event.title || 'Volunteer Event'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(event.title || 'Volunteer Event'));
+	const seoDescription = $derived(
 		limitSeoText(
 			event.summary ||
 				eventType?.description ||
@@ -1400,15 +1401,9 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['auth']));
-	const seoImage = $derived.by(() => {
-		const image = hostGroup?.cover_photo_url || hostGroup?.logo_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(
+		resolveSeoImageUrl(hostGroup?.cover_photo_url || hostGroup?.logo_url, page.url.origin)
+	);
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
@@ -1454,39 +1449,19 @@
 					}
 				: undefined
 		};
-		return toJsonLd([breadcrumbs, eventSchema]);
+		return [breadcrumbs, eventSchema];
 	});
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | Volunteer | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={draftRestricted || authRequired
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="event" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | Volunteer | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | Volunteer | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | Volunteer | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="event"
+	noindex={draftRestricted || authRequired}
+	structuredData={seoStructuredData}
+/>
 
 <div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
 	{#if draftRestricted}
