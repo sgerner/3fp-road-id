@@ -12,6 +12,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		deriveDomainReturnBanner,
 		filterVisibleDomainOrders,
@@ -660,7 +661,7 @@
 		{/each}
 	</div>
 
-	<aside class="grid content-start gap-4">
+	<LandmarkAside class="grid content-start gap-4" ariaLabelledby="domain-setup-title">
 		{#if returnBanner}
 			<div
 				role={returnBanner.tone === 'error' ? 'alert' : 'status'}
@@ -713,7 +714,9 @@
 		<div class="border-surface-700 bg-surface-900 border-t-secondary-500 border border-t-4 p-4">
 			<div class="flex items-center gap-2">
 				<IconBadgeCheck class="text-primary-500 h-5 w-5" />
-				<p class="text-surface-50 m-0 font-bold uppercase">Domain setup, translated</p>
+				<p id="domain-setup-title" class="text-surface-50 m-0 font-bold uppercase">
+					Domain setup, translated
+				</p>
 			</div>
 			<ol class="text-surface-50 mt-3 grid gap-2 text-sm">
 				<li>1. Connect the domain here.</li>
@@ -748,5 +751,5 @@
 				/>
 			</div>
 		</details>
-	</aside>
+	</LandmarkAside>
 </div>
