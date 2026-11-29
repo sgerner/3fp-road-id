@@ -83,6 +83,36 @@
 	let galleryTopic = $state('All');
 	let evidenceOutcome = $state('All');
 	let motionReady = $state(false);
+	/** @type {Record<string, { chapter: string, campaign: string }>} */
+	const exampleLinks = {
+		PASSING: { chapter: 'chapter-4', campaign: '01-give-people-space' },
+		DOORS: { chapter: 'chapter-5', campaign: '06-before-the-door' },
+		TURNING: { chapter: 'chapter-5', campaign: '07-check-before-you-turn' }
+	};
+	let exampleIndex = $state(0);
+	const activeExample = $derived(report.quickGuide.examples[exampleIndex]);
+	const activeExampleLink = $derived(exampleLinks[activeExample?.label] ?? exampleLinks.PASSING);
+	const activeExampleTemplate = $derived(
+		report.campaignGallery.find(
+			(item) => item.campaign === activeExampleLink.campaign && item.kind === 'poster'
+		)
+	);
+	let pretestCopied = $state(false);
+	async function copyPretest() {
+		const text = [
+			'Show the draft to a few people from your audience. Ask:',
+			...report.quickGuide.questions.map((question, index) => `${index + 1}. ${question}`),
+			'',
+			report.quickGuide.test_tip
+		].join('\n');
+		try {
+			await navigator.clipboard.writeText(text);
+			pretestCopied = true;
+			setTimeout(() => (pretestCopied = false), 2000);
+		} catch {
+			/* Clipboard unavailable; the questions stay visible on the page. */
+		}
+	}
 	let isPrinting = $state(false);
 	/** @type {HTMLDivElement | undefined} */
 	let modeBarEl;
@@ -691,6 +721,7 @@
 		hidden={!isPrinting && activeMode !== 'read'}
 	>
 		<section id="start" class="start-section section-pad">
+			<p class="first-principle"><strong>First principle.</strong> {report.quickGuide.banner}</p>
 			<div class="takeaways-intro">
 				<p class="kicker"><span></span> THE RESEARCH / PUT IT TO WORK</p>
 				<h2>Make a safety message<br /><em>people can use.</em></h2>
@@ -717,20 +748,70 @@
 
 			<div class="takeaway-example">
 				<div>
-					<p class="kicker">EXAMPLE / A DRIVER PASSING A RIDER</p>
-					<blockquote>“{report.quickGuide.examples[0].text}”</blockquote>
+					<div class="example-tabs" role="group" aria-label="Choose an example message">
+						{#each report.quickGuide.examples as example, i (example.label)}
+							<button
+								type="button"
+								aria-pressed={exampleIndex === i}
+								onclick={() => (exampleIndex = i)}>{example.label}</button
+							>
+						{/each}
+					</div>
+					<blockquote aria-live="polite">“{activeExample.text}”</blockquote>
 					<p>
-						Show a driver waiting behind the rider. Ask a few drivers to explain when to wait before
-						you print a large batch.
+						One situation, one action, one moment. Show the safe behavior, not the crash, and ask a
+						few drivers to explain it back before you print a large batch.
 					</p>
+					<div class="takeaway-actions">
+						<a class="primary-link" href={`#${activeExampleLink.chapter}`}
+							>Explore this road encounter <span aria-hidden="true">↓</span></a
+						>
+						{#if activeExampleTemplate?.canvaTemplateUrl}
+							<a
+								class="secondary-mode-link"
+								href={activeExampleTemplate.canvaTemplateUrl}
+								target="_blank"
+								rel="noopener noreferrer">Customize the matching poster in Canva ↗</a
+							>
+						{/if}
+						<button
+							type="button"
+							class="secondary-mode-link"
+							onclick={() => selectMode('campaign')}
+						>
+							Open Campaign Kit and Templates →
+						</button>
+					</div>
 				</div>
-				<div class="takeaway-actions">
-					<a class="primary-link" href="#chapter-4"
-						>Explore this road encounter <span aria-hidden="true">↓</span></a
+				{#if activeExampleTemplate}
+					<img
+						class="example-poster"
+						src={activeExampleTemplate.src}
+						alt={activeExampleTemplate.alt}
+						loading="lazy"
+						decoding="async"
+					/>
+				{/if}
+			</div>
+			<div class="pretest">
+				<div>
+					<p class="kicker">BEFORE YOU PRINT / A 15-MINUTE TEST</p>
+					<h3>Show your draft to five people. Ask:</h3>
+					<ol>
+						{#each report.quickGuide.questions as question (question)}<li>{question}</li>{/each}
+					</ol>
+					<p>{report.quickGuide.test_tip}</p>
+				</div>
+				<div class="pretest-actions">
+					<button type="button" class="primary-link" onclick={copyPretest}
+						>{pretestCopied ? 'Copied ✓' : 'Copy these questions'}</button
 					>
-					<button type="button" class="secondary-mode-link" onclick={() => selectMode('campaign')}>
-						Open Campaign Kit and Templates →
-					</button>
+					<a
+						class="secondary-mode-link"
+						href={report.meta.quickPdfUrl}
+						target="_blank"
+						rel="noopener noreferrer">Keep the one-page guide · PDF ↗</a
+					>
 				</div>
 			</div>
 		</section>
@@ -1479,10 +1560,6 @@
 		margin-top: 1.5rem;
 	}
 
-	.takeaway-example .kicker {
-		font-size: 0.62rem;
-	}
-
 	.takeaway-example blockquote {
 		font-size: clamp(1.35rem, 2.3vw, 1.85rem);
 		font-weight: 800;
@@ -1491,13 +1568,96 @@
 		letter-spacing: -0.03em;
 	}
 
-	.takeaway-example p:last-child {
+	.takeaway-example blockquote + p {
 		font-size: 0.88rem;
 		line-height: 1.6;
 		color: var(--muted);
 	}
 
+	.first-principle {
+		padding: 1rem 1.25rem;
+		border-left: 4px solid var(--pink);
+		background: var(--report-soft);
+		line-height: 1.6;
+		margin-bottom: 2rem !important;
+	}
+
+	.example-tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.example-tabs button {
+		border: 1px solid var(--line);
+		background: var(--report-paper);
+		color: var(--purple);
+		font-size: 0.7rem;
+		font-weight: 800;
+		letter-spacing: 0.12em;
+		padding: 0.45rem 0.8rem;
+		min-height: 2.25rem;
+		cursor: pointer;
+	}
+
+	.example-tabs button[aria-pressed='true'] {
+		background: var(--purple);
+		border-color: var(--purple);
+		color: var(--report-paper);
+	}
+
+	.example-poster {
+		width: 100%;
+		max-width: 260px;
+		justify-self: center;
+		aspect-ratio: 8.5 / 11;
+		object-fit: cover;
+		box-shadow: 0 18px 40px color-mix(in srgb, var(--color-surface-950) 30%, transparent);
+		transform: rotate(2deg);
+	}
+
+	.pretest {
+		display: grid;
+		grid-template-columns: 1.4fr 1fr;
+		gap: 2rem;
+		align-items: end;
+		padding: clamp(1.4rem, 3vw, 2.25rem);
+		border: 2px solid var(--purple);
+		margin-top: 1.5rem;
+	}
+
+	.pretest .kicker {
+		color: var(--purple);
+		margin-bottom: 0.8rem;
+	}
+
+	.pretest h3 {
+		font-size: 1.35rem;
+	}
+
+	.pretest ol {
+		margin: 1rem 0;
+		padding-left: 1.4rem;
+		list-style: decimal;
+		line-height: 1.8;
+		font-weight: 700;
+	}
+
+	.pretest p:last-child {
+		color: var(--muted);
+		font-size: 0.9rem;
+		line-height: 1.6;
+	}
+
+	.pretest-actions {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.85rem;
+	}
+
 	.takeaway-actions {
+		margin-top: 1.25rem;
 		display: flex;
 		flex-direction: column;
 		gap: 0.85rem;
@@ -1897,8 +2057,13 @@
 		}
 
 		.quick-takeaways,
-		.takeaway-example {
+		.takeaway-example,
+		.pretest {
 			grid-template-columns: 1fr;
+		}
+
+		.example-poster {
+			max-width: 200px;
 		}
 
 		.section-heading {

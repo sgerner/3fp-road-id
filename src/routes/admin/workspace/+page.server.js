@@ -33,16 +33,23 @@ function normalizeError(error, fallback) {
 	return message;
 }
 
-async function assertNotIntegrationAdmin(userKey, operation) {
+function assertTargetNotIntegrationAdmin(target, operation) {
 	const delegatedAdminEmail = getDelegatedAdminEmail();
 	if (!delegatedAdminEmail) return;
 
-	const target = await getWorkspaceUser(userKey);
 	if (sameEmail(target?.primaryEmail, delegatedAdminEmail)) {
 		throw new Error(
 			`Cannot ${operation} ${delegatedAdminEmail}; this account is used for Workspace API delegation.`
 		);
 	}
+}
+
+async function assertNotIntegrationAdmin(userKey, operation) {
+	const delegatedAdminEmail = getDelegatedAdminEmail();
+	if (!delegatedAdminEmail) return;
+
+	const target = await getWorkspaceUser(userKey);
+	assertTargetNotIntegrationAdmin(target, operation);
 }
 
 export async function load({ cookies, url }) {
@@ -208,13 +215,18 @@ export const actions = {
 				redirectTo: `/?auth=forbidden&returnTo=${encodeURIComponent(url.pathname)}`
 			});
 			if (!userKey) return fail(400, { error: 'User identifier is required.' });
-			const expected = expectedConfirmation('DELETE', userKey);
-			if (!confirmationMatches(confirmText, 'DELETE', userKey)) {
+			const target = await getWorkspaceUser(userKey);
+			const targetEmail = cleanText(target?.primaryEmail);
+			if (!targetEmail) {
+				return fail(400, { error: 'Unable to resolve user primary email.' });
+			}
+			const expected = expectedConfirmation('DELETE', targetEmail);
+			if (!confirmationMatches(confirmText, 'DELETE', targetEmail)) {
 				return fail(400, { error: `Confirmation mismatch. Type exactly: ${expected}` });
 			}
-			await assertNotIntegrationAdmin(userKey, 'delete');
+			assertTargetNotIntegrationAdmin(target, 'delete');
 			await deleteWorkspaceUser(userKey);
-			return { success: true, message: `Deleted ${userKey}.`, deletedUserId: userKey };
+			return { success: true, message: `Deleted ${targetEmail}.`, deletedUserId: userKey };
 		} catch (error) {
 			return fail(400, { error: normalizeError(error, 'Unable to delete user.') });
 		}
@@ -231,16 +243,25 @@ export const actions = {
 				redirectTo: `/?auth=forbidden&returnTo=${encodeURIComponent(url.pathname)}`
 			});
 			if (!userKey) return fail(400, { error: 'User identifier is required.' });
+			const target = await getWorkspaceUser(userKey);
+			const targetEmail = cleanText(target?.primaryEmail);
+			if (!targetEmail) {
+				return fail(400, { error: 'Unable to resolve user primary email.' });
+			}
 			const action = suspended ? 'SUSPEND' : 'UNSUSPEND';
-			const expected = expectedConfirmation(action, userKey);
-			if (!confirmationMatches(confirmText, action, userKey)) {
+			const expected = expectedConfirmation(action, targetEmail);
+			if (!confirmationMatches(confirmText, action, targetEmail)) {
 				return fail(400, { error: `Confirmation mismatch. Type exactly: ${expected}` });
 			}
 			if (suspended) {
-				await assertNotIntegrationAdmin(userKey, 'suspend');
+				assertTargetNotIntegrationAdmin(target, 'suspend');
 			}
 			await setWorkspaceUserSuspended(userKey, suspended);
-			return { success: true, message: `${suspended ? 'Suspended' : 'Restored'} ${userKey}.` };
+			return {
+				success: true,
+				message: `${suspended ? 'Suspended' : 'Restored'} ${targetEmail}.`,
+				suspendedChange: { userId: userKey, suspended }
+			};
 		} catch (error) {
 			return fail(400, { error: normalizeError(error, 'Unable to update suspension.') });
 		}
@@ -256,12 +277,17 @@ export const actions = {
 				redirectTo: `/?auth=forbidden&returnTo=${encodeURIComponent(url.pathname)}`
 			});
 			if (!userKey) return fail(400, { error: 'User identifier is required.' });
-			const expected = expectedConfirmation('SIGNOUT', userKey);
-			if (!confirmationMatches(confirmText, 'SIGNOUT', userKey)) {
+			const target = await getWorkspaceUser(userKey);
+			const targetEmail = cleanText(target?.primaryEmail);
+			if (!targetEmail) {
+				return fail(400, { error: 'Unable to resolve user primary email.' });
+			}
+			const expected = expectedConfirmation('SIGNOUT', targetEmail);
+			if (!confirmationMatches(confirmText, 'SIGNOUT', targetEmail)) {
 				return fail(400, { error: `Confirmation mismatch. Type exactly: ${expected}` });
 			}
 			await signOutWorkspaceUser(userKey);
-			return { success: true, message: `Signed out all sessions for ${userKey}.` };
+			return { success: true, message: `Signed out all sessions for ${targetEmail}.` };
 		} catch (error) {
 			return fail(400, { error: normalizeError(error, 'Unable to sign out user.') });
 		}
