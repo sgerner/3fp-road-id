@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { render } from 'dom-serializer';
+import { findAll, getAttributeValue, getChildren, getName, textContent } from 'domutils';
 import { parseDocument } from 'htmlparser2';
-import { findAll, getAttributeValue, getInnerHTML, getName, textContent } from 'domutils';
 import sanitizeHtml from 'sanitize-html';
 import TurndownService from 'turndown';
 import { createClient } from '@supabase/supabase-js';
@@ -209,7 +210,7 @@ function parsePost(url, html) {
 		(element) => getName(element) === 'span' && classNames(element).includes('posts-author'),
 		[article]
 	)[0];
-	const bodyHtml = normalizeSourceMarkup(getInnerHTML(content));
+	const bodyHtml = normalizeSourceMarkup(render(getChildren(content)));
 	const turndown = new TurndownService({
 		headingStyle: 'atx',
 		bulletListMarker: '-',
@@ -1359,13 +1360,9 @@ async function main() {
 }
 
 export {
-	crawlPosts,
-	crawlSourcePageMedia,
 	extractSourcePageMedia,
 	mergeSourcePhotos,
 	parsePost,
-	seedFiles,
-	SOURCE_CONTENT_PAGES,
 	SOURCE_FILES,
 	SOURCE_LINKS,
 	SOURCE_PHOTOS

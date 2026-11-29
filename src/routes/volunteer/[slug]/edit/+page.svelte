@@ -27,11 +27,8 @@
 		createDraftShift,
 		mergeVolunteerAiDraft
 	} from '#lib/components/volunteer/ai-draft';
-	import {
-		createPersistedSnapshot,
-		findDeletedPublishedEntities,
-		saveVolunteerEventGraph
-	} from '#lib/services/volunteers';
+	import { saveVolunteerEventGraph } from '#lib/services/volunteers';
+	import { createPersistedSnapshot, findDeletedPublishedEntities } from '#lib/volunteer/reconcile';
 	import { buildVolunteerCommunicationsContextSnapshot } from '#lib/volunteer/communications-ai';
 	import { VOLUNTEER_MERGE_TAGS } from '#lib/volunteer/merge-tags';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';

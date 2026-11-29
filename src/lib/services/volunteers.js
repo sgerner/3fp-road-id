@@ -1,11 +1,7 @@
 import { browser } from '$app/env';
 import { supabase } from '#lib/supabaseClient';
 import { syncServerSession } from '#lib/security/session';
-import {
-	createPersistedSnapshot,
-	findDeletedPublishedEntities,
-	reconcileVolunteerEventGraph
-} from '#lib/volunteer/reconcile';
+import { reconcileVolunteerEventGraph } from '#lib/volunteer/reconcile';
 
 const VOLUNTEER_TABLES = {
 	events: 'volunteer_events',
@@ -195,19 +191,6 @@ const volunteerCustomQuestionsApi = createTableService(VOLUNTEER_TABLES.customQu
 const volunteerSignupResponsesApi = createTableService(VOLUNTEER_TABLES.signupResponses);
 const volunteerEventEmailsApi = createTableService(VOLUNTEER_TABLES.eventEmails);
 
-export {
-	VOLUNTEER_TABLES,
-	callVolunteerApi,
-	volunteerEventsApi,
-	volunteerOpportunitiesApi,
-	volunteerShiftsApi,
-	volunteerSignupsApi,
-	volunteerSignupShiftsApi,
-	volunteerCustomQuestionsApi,
-	volunteerSignupResponsesApi,
-	volunteerEventEmailsApi
-};
-
 export const listVolunteerEvents = (options) => volunteerEventsApi.list(options);
 export const getVolunteerEvent = (id, options) => volunteerEventsApi.get(id, options);
 export const createVolunteerEvent = (body, options) => volunteerEventsApi.create(body, options);
@@ -231,15 +214,10 @@ export const updateVolunteerShift = (id, body, options) =>
 	volunteerShiftsApi.update(id, body, options);
 export const deleteVolunteerShift = (id, options) => volunteerShiftsApi.remove(id, options);
 
-export const listVolunteerSignups = (options) => volunteerSignupsApi.list(options);
-export const getVolunteerSignup = (id, options) => volunteerSignupsApi.get(id, options);
 export const createVolunteerSignup = (body, options) => volunteerSignupsApi.create(body, options);
 export const updateVolunteerSignup = (id, body, options) =>
 	volunteerSignupsApi.update(id, body, options);
-export const deleteVolunteerSignup = (id, options) => volunteerSignupsApi.remove(id, options);
 
-export const listVolunteerSignupShifts = (options) => volunteerSignupShiftsApi.list(options);
-export const getVolunteerSignupShift = (id, options) => volunteerSignupShiftsApi.get(id, options);
 export const createVolunteerSignupShift = (body, options) =>
 	volunteerSignupShiftsApi.create(body, options);
 export const updateVolunteerSignupShift = (id, body, options) =>
@@ -257,9 +235,6 @@ export const updateVolunteerCustomQuestion = (id, body, options) =>
 export const deleteVolunteerCustomQuestion = (id, options) =>
 	volunteerCustomQuestionsApi.remove(id, options);
 
-export const listVolunteerSignupResponses = (options) => volunteerSignupResponsesApi.list(options);
-export const getVolunteerSignupResponse = (id, options) =>
-	volunteerSignupResponsesApi.get(id, options);
 export const createVolunteerSignupResponse = (body, options) =>
 	volunteerSignupResponsesApi.create(body, options);
 export const updateVolunteerSignupResponse = (id, body, options) =>
@@ -300,18 +275,3 @@ export const saveVolunteerEventGraph = (params) =>
 			deleteEmail: deleteVolunteerEventEmail
 		}
 	});
-
-export { createPersistedSnapshot, findDeletedPublishedEntities, reconcileVolunteerEventGraph };
-
-export const volunteerApi = {
-	tables: VOLUNTEER_TABLES,
-	events: volunteerEventsApi,
-	opportunities: volunteerOpportunitiesApi,
-	shifts: volunteerShiftsApi,
-	signups: volunteerSignupsApi,
-	signupShifts: volunteerSignupShiftsApi,
-	customQuestions: volunteerCustomQuestionsApi,
-	signupResponses: volunteerSignupResponsesApi,
-	eventEmails: volunteerEventEmailsApi,
-	call: callVolunteerApi
-};
