@@ -11,10 +11,28 @@ export const STRIPE_PAYMENT_APPEARANCE = {
 };
 
 /**
+ * Convert a dollar donation amount into integer cents if within [$1, $25,000].
+ *
+ * @param {any} value
+ * @returns {number | null}
+ */
+export function toDonationAmountCents(value) {
+	const numericAmount = Number(value);
+	if (!Number.isFinite(numericAmount)) return null;
+	const cents = Math.round(numericAmount * 100);
+	if (cents < 100 || cents > 2500000) return null;
+	return cents;
+}
+
+/**
  * @param {any} value
  * @returns {string}
  */
 export function formatDonationAmount(value) {
+	const cents = toDonationAmountCents(value);
+	if (cents !== null) {
+		return (cents / 100).toFixed(2);
+	}
 	const n = Number(value || 0);
 	return Number.isFinite(n) ? n.toFixed(2) : '0.00';
 }
@@ -24,8 +42,7 @@ export function formatDonationAmount(value) {
  * @returns {string}
  */
 export function validateDonationAmountOnly(amount) {
-	const numericAmount = Number(amount);
-	if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 25000) {
+	if (toDonationAmountCents(amount) === null) {
 		return 'Donation amount must be between $1 and $25,000.';
 	}
 	return '';
@@ -129,7 +146,8 @@ export function captureDonationPaymentSnapshot(state = {}) {
 	const groupSlug = recipientType === 'group' ? String(state?.groupSlug || '').trim() : '';
 	const recipientKey = buildRecipientKey({ recipientType, groupSlug });
 	const intentUrl = buildDonationIntentUrl({ recipientType, groupSlug });
-	const amount = Number(state?.amount);
+	const amountCents = toDonationAmountCents(state?.amount);
+	const amount = amountCents !== null ? amountCents / 100 : Number(state?.amount);
 	const formattedAmount = formatDonationAmount(amount);
 	const donorName = String(state?.donorName ?? '');
 	const donorEmail = String(state?.donorEmail ?? '');
@@ -151,6 +169,7 @@ export function captureDonationPaymentSnapshot(state = {}) {
 		recipientKey,
 		intentUrl,
 		amount,
+		amountCents,
 		formattedAmount,
 		donorName,
 		donorEmail,
@@ -162,7 +181,7 @@ export function captureDonationPaymentSnapshot(state = {}) {
 
 /**
  * Verify that live form state still matches the captured snapshot and remains
- * mountable.
+ * enabled for donations.
  *
  * @param {ReturnType<typeof captureDonationPaymentSnapshot> | null | undefined} snapshot
  * @param {{
@@ -173,14 +192,13 @@ export function captureDonationPaymentSnapshot(state = {}) {
  *   donorEmail?: any,
  *   donorMessage?: any,
  *   requestAnonymity?: any,
- *   donationEnabled?: boolean,
- *   paymentElementHost?: any
+ *   donationEnabled?: boolean
  * } | null | undefined} state
  * @returns {boolean}
  */
 export function doesSnapshotMatchState(snapshot, state) {
 	if (!snapshot || !state) return false;
-	if (!state.donationEnabled || !state.paymentElementHost) return false;
+	if (!state.donationEnabled) return false;
 	return (
 		buildRecipientKey(state) === snapshot.recipientKey &&
 		buildPaymentSignature(state) === snapshot.signature
@@ -188,9 +206,9 @@ export function doesSnapshotMatchState(snapshot, state) {
 }
 
 /**
- * Coordinate deferred PaymentIntent preparation, cancellation, and syncing so
- * stale responses from earlier recipients or donor form values can never attach
- * to newer form state.
+ * Coordinate Deferred Intent PaymentIntent creation, updates, and cancellation
+ * so stale responses from earlier recipients or donor form values can never
+ * attach to newer form state.
  *
  * @param {{
  *   getState: () => {
@@ -201,68 +219,47 @@ export function doesSnapshotMatchState(snapshot, state) {
  *     donorEmail?: any,
  *     donorMessage?: any,
  *     requestAnonymity?: any,
- *     donationEnabled?: boolean,
- *     paymentElementHost?: any
+ *     donationEnabled?: boolean
  *   },
  *   onStateChange?: (next: {
- *     stripe: any,
- *     elements: any,
- *     paymentElement: any,
- *     paymentFormReady: boolean,
- *     preparingPayment: boolean,
+ *     paymentIntentId: string,
+ *     paymentIntentClientSecret: string,
+ *     paymentReturnUrl: string,
  *     preparedAmount: string,
  *     preparedSignature: string,
  *     preparedRecipientKey: string,
- *     paymentIntentId: string,
- *     paymentIntentClientSecret: string,
- *     paymentReturnUrl: string
+ *     intentInFlight: boolean
  *   }) => void,
  *   fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
- *   loadStripeImpl: (publishableKey: string, options?: Record<string, any>) => Promise<any>,
- *   tickImpl?: () => Promise<void>,
- *   appearance?: Record<string, any>
+ *   updateIntentUrl?: string
  * }} options
  */
-export function createDonationPaymentPreparer({
+export function createDonationIntentCoordinator({
 	getState,
 	onStateChange,
 	fetchImpl = (input, init) => fetch(input, init),
-	loadStripeImpl,
-	tickImpl = async () => {},
-	appearance = STRIPE_PAYMENT_APPEARANCE
+	updateIntentUrl = '/api/donations/update-payment-intent'
 }) {
 	let generation = 0;
 	/** @type {{ id: number, snapshot: ReturnType<typeof captureDonationPaymentSnapshot>, abortController: AbortController } | null} */
 	let inFlight = null;
-	/** @type {any} */
-	let stripe = null;
-	/** @type {any} */
-	let elements = null;
-	/** @type {any} */
-	let paymentElement = null;
-	let paymentFormReady = false;
-	let preparingPayment = false;
-	let preparedAmount = '';
-	let preparedSignature = '';
-	let preparedRecipientKey = '';
 	let paymentIntentId = '';
 	let paymentIntentClientSecret = '';
 	let paymentReturnUrl = '';
+	let preparedAmount = '';
+	let preparedSignature = '';
+	let preparedRecipientKey = '';
 	let trackedRecipientKey = buildRecipientKey(getState?.() || {});
 
 	function getInternalState() {
 		return {
-			stripe,
-			elements,
-			paymentElement,
-			paymentFormReady,
-			preparingPayment,
+			paymentIntentId,
+			paymentIntentClientSecret,
+			paymentReturnUrl,
 			preparedAmount,
 			preparedSignature,
 			preparedRecipientKey,
-			paymentIntentId,
-			paymentIntentClientSecret,
-			paymentReturnUrl
+			intentInFlight: inFlight !== null
 		};
 	}
 
@@ -276,56 +273,50 @@ export function createDonationPaymentPreparer({
 		inFlight = null;
 		if (current) {
 			current.abortController.abort();
-		}
-		if (preparingPayment) {
-			preparingPayment = false;
 			emit();
 		}
 		return Boolean(current);
 	}
 
-	function teardown() {
+	function reset() {
 		generation += 1;
 		const current = inFlight;
 		inFlight = null;
 		if (current) {
 			current.abortController.abort();
 		}
-		if (paymentElement) {
-			paymentElement.destroy();
-			paymentElement = null;
-		}
-		elements = null;
-		stripe = null;
-		paymentFormReady = false;
-		preparingPayment = false;
-		preparedAmount = '';
-		preparedSignature = '';
-		preparedRecipientKey = '';
 		paymentIntentId = '';
 		paymentIntentClientSecret = '';
 		paymentReturnUrl = '';
+		preparedAmount = '';
+		preparedSignature = '';
+		preparedRecipientKey = '';
 		emit();
 	}
 
 	/**
-	 * Synchronize preparation/mounted state against the latest form values.
-	 * - Tears down any mounted or in-flight state if the recipient changed or
-	 *   donations are disabled.
-	 * - Aborts and invalidates an in-flight preparation if donor details or
-	 *   amount diverged from the captured request snapshot.
+	 * Synchronize stored or in-flight PaymentIntent state against live form state:
+	 * - Resets and aborts if the recipient changed or donations are disabled.
+	 * - Aborts an in-flight create/update request if donor details or amount
+	 *   diverged from its captured snapshot.
 	 *
 	 * @param {ReturnType<typeof getState>} [nextState]
-	 * @returns {'teardown' | 'invalidated' | 'unchanged'}
+	 * @returns {'reset' | 'invalidated' | 'unchanged'}
 	 */
 	function handleStateChange(nextState = getState()) {
 		const nextRecipientKey = buildRecipientKey(nextState);
 		if (nextRecipientKey !== trackedRecipientKey || !nextState?.donationEnabled) {
 			trackedRecipientKey = nextRecipientKey;
-			if (inFlight || paymentFormReady || paymentElement || paymentIntentId || preparingPayment) {
-				teardown();
+			if (
+				inFlight ||
+				paymentIntentId ||
+				paymentIntentClientSecret ||
+				preparedRecipientKey ||
+				preparedSignature
+			) {
+				reset();
 			}
-			return 'teardown';
+			return 'reset';
 		}
 
 		if (inFlight && !doesSnapshotMatchState(inFlight.snapshot, nextState)) {
@@ -337,32 +328,30 @@ export function createDonationPaymentPreparer({
 	}
 
 	/**
-	 * @param {{
-	 *   quiet?: boolean,
-	 *   onError?: (message: string) => void,
-	 *   onSuccess?: (message: string) => void
-	 * }} [options]
-	 * @returns {Promise<boolean>}
+	 * Create a new PaymentIntent for submission using an immutable snapshot.
+	 *
+	 * @param {number} [checkoutAmount]
 	 */
-	async function prepare(options = {}) {
-		const { quiet = false, onError, onSuccess } = options;
-		onError?.('');
-		if (!quiet) onSuccess?.('');
-
-		const initialState = getState();
-		const validationError = validateDonationAmountOnly(initialState?.amount);
+	async function createForSubmission(checkoutAmount) {
+		const baseState = getState();
+		const stateWithAmount =
+			checkoutAmount === undefined ? baseState : { ...baseState, amount: checkoutAmount };
+		const validationError = validateDonationFormState(stateWithAmount);
 		if (validationError) {
-			onError?.(validationError);
-			return false;
+			throw new Error(validationError);
 		}
-		if (!initialState?.donationEnabled || !initialState?.paymentElementHost) {
-			return false;
+		if (!stateWithAmount?.donationEnabled) {
+			throw new Error('Donations are not enabled for this recipient.');
 		}
 
-		const snapshot = captureDonationPaymentSnapshot(initialState);
+		const snapshot = captureDonationPaymentSnapshot(stateWithAmount);
 		trackedRecipientKey = snapshot.recipientKey;
 
-		teardown();
+		if (preparedRecipientKey && preparedRecipientKey !== snapshot.recipientKey) {
+			reset();
+		} else {
+			invalidateInFlight();
+		}
 
 		const requestId = ++generation;
 		const abortController = new AbortController();
@@ -371,7 +360,6 @@ export function createDonationPaymentPreparer({
 			snapshot,
 			abortController
 		};
-		preparingPayment = true;
 		emit();
 
 		const isCurrent = () =>
@@ -394,177 +382,156 @@ export function createDonationPaymentPreparer({
 					requestAnonymity: snapshot.requestAnonymity
 				})
 			});
+
 			if (!isCurrent()) {
-				if (inFlight?.id === requestId) {
-					invalidateInFlight();
-				}
-				return false;
+				throw new Error(
+					'Donation details changed while preparing payment. Please review and submit again.'
+				);
 			}
 
 			const payload = await response.json().catch(() => ({}));
 			if (!isCurrent()) {
-				if (inFlight?.id === requestId) {
-					invalidateInFlight();
-				}
-				return false;
+				throw new Error(
+					'Donation details changed while preparing payment. Please review and submit again.'
+				);
 			}
 
 			if (!response.ok) {
-				throw new Error(payload?.error || 'Unable to prepare payment form.');
+				throw new Error(payload?.error || 'Unable to prepare payment.');
 			}
-			if (
-				!payload?.clientSecret ||
-				!payload?.publishableKey ||
-				!payload?.connectedAccountId ||
-				!payload?.returnUrl
-			) {
-				throw new Error('Stripe payment form could not be initialized.');
+			if (!payload?.clientSecret || !payload?.returnUrl) {
+				throw new Error('Stripe payment could not be initialized.');
 			}
-
-			const nextStripe = await loadStripeImpl(payload.publishableKey, {
-				stripeAccount: payload.connectedAccountId
-			});
-			if (!isCurrent()) {
-				if (inFlight?.id === requestId) {
-					invalidateInFlight();
-				}
-				return false;
-			}
-			if (!nextStripe) {
-				throw new Error('Stripe.js failed to load.');
-			}
-
-			await tickImpl();
-			const liveBeforeMount = getState();
-			if (
-				inFlight?.id !== requestId ||
-				abortController.signal.aborted ||
-				!doesSnapshotMatchState(snapshot, liveBeforeMount)
-			) {
-				if (inFlight?.id === requestId) {
-					invalidateInFlight();
-				}
-				return false;
-			}
-
-			const nextElements = nextStripe.elements({
-				clientSecret: payload.clientSecret,
-				appearance
-			});
-			const nextPaymentElement = nextElements.create('payment', {
-				layout: {
-					type: 'tabs',
-					defaultCollapsed: false
-				}
-			});
-			paymentElement = nextPaymentElement;
-			nextPaymentElement.mount(liveBeforeMount.paymentElementHost);
 
 			inFlight = null;
-			preparingPayment = false;
-			stripe = nextStripe;
-			elements = nextElements;
-			preparedRecipientKey = snapshot.recipientKey;
-			preparedSignature = snapshot.signature;
-			preparedAmount = snapshot.formattedAmount;
 			paymentIntentId = payload.paymentIntentId || '';
 			paymentIntentClientSecret = payload.clientSecret;
 			paymentReturnUrl = payload.returnUrl;
-			paymentFormReady = true;
+			preparedRecipientKey = snapshot.recipientKey;
+			preparedSignature = snapshot.signature;
+			preparedAmount = snapshot.formattedAmount;
 			emit();
 
-			if (!quiet) {
-				onSuccess?.('Secure payment form loaded below.');
-			}
-			return true;
+			return getInternalState();
 		} catch (err) {
-			const wasCurrent = inFlight?.id === requestId;
-			const wasInvalidated =
-				abortController.signal.aborted ||
-				err?.name === 'AbortError' ||
-				!doesSnapshotMatchState(snapshot, getState());
-			if (wasCurrent) {
-				teardown();
-			}
-			if (wasCurrent && !wasInvalidated) {
-				onError?.(err?.message || 'Unable to prepare payment form.');
-			}
-			return false;
-		} finally {
 			if (inFlight?.id === requestId) {
 				inFlight = null;
-				preparingPayment = false;
 				emit();
 			}
+			if (abortController.signal.aborted || err?.name === 'AbortError') {
+				throw new Error(
+					'Donation details changed while preparing payment. Please review and submit again.'
+				);
+			}
+			throw err;
 		}
 	}
 
-	async function syncDetails() {
-		const currentState = getState();
-		const currentRecipientKey = buildRecipientKey(currentState);
-		if (!paymentIntentId || !paymentFormReady || preparedRecipientKey !== currentRecipientKey) {
-			return false;
+	/**
+	 * Synchronize an existing PaymentIntent before confirmation using an immutable
+	 * snapshot.
+	 *
+	 * @param {number} [checkoutAmount]
+	 */
+	async function syncForSubmission(checkoutAmount) {
+		const baseState = getState();
+		const stateWithAmount =
+			checkoutAmount === undefined ? baseState : { ...baseState, amount: checkoutAmount };
+		const validationError = validateDonationFormState(stateWithAmount);
+		if (validationError) {
+			throw new Error(validationError);
 		}
 
-		const snapshot = captureDonationPaymentSnapshot(currentState);
+		const currentRecipientKey = buildRecipientKey(stateWithAmount);
+		if (
+			!paymentIntentId ||
+			!paymentIntentClientSecret ||
+			preparedRecipientKey !== currentRecipientKey
+		) {
+			return createForSubmission(checkoutAmount);
+		}
+
+		const snapshot = captureDonationPaymentSnapshot(stateWithAmount);
 		const targetIntentId = paymentIntentId;
 		const targetClientSecret = paymentIntentClientSecret;
 
-		const response = await fetchImpl('/api/donations/update-payment-intent', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				paymentIntentId: targetIntentId,
-				clientSecret: targetClientSecret,
-				amount: snapshot.amount,
-				donorName: snapshot.donorName,
-				donorEmail: snapshot.donorEmail,
-				donorMessage: snapshot.donorMessage,
-				requestAnonymity: snapshot.requestAnonymity
-			})
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload?.error || 'Unable to update payment details.');
-		}
+		invalidateInFlight();
 
-		if (
-			!paymentFormReady ||
-			paymentIntentId !== targetIntentId ||
-			buildRecipientKey(getState()) !== snapshot.recipientKey
-		) {
-			throw new Error(
-				'Payment recipient changed while updating payment details. Please review and submit again.'
-			);
-		}
-
-		preparedSignature = snapshot.signature;
-		preparedAmount = snapshot.formattedAmount;
+		const requestId = ++generation;
+		const abortController = new AbortController();
+		inFlight = {
+			id: requestId,
+			snapshot,
+			abortController
+		};
 		emit();
 
-		if (elements?.fetchUpdates) {
-			await elements.fetchUpdates();
-		}
+		const isCurrent = () =>
+			inFlight?.id === requestId &&
+			!abortController.signal.aborted &&
+			paymentIntentId === targetIntentId &&
+			doesSnapshotMatchState(snapshot, getState());
 
-		if (
-			!paymentFormReady ||
-			paymentIntentId !== targetIntentId ||
-			!doesSnapshotMatchState(snapshot, getState())
-		) {
-			throw new Error(
-				'Donation details changed while updating payment form. Please submit again to confirm.'
-			);
-		}
+		try {
+			const response = await fetchImpl(updateIntentUrl, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				signal: abortController.signal,
+				body: JSON.stringify({
+					paymentIntentId: targetIntentId,
+					clientSecret: targetClientSecret,
+					amount: snapshot.amount,
+					donorName: snapshot.donorName,
+					donorEmail: snapshot.donorEmail,
+					donorMessage: snapshot.donorMessage,
+					requestAnonymity: snapshot.requestAnonymity
+				})
+			});
 
-		return true;
+			if (!isCurrent()) {
+				throw new Error(
+					'Donation details changed while updating payment details. Please review and submit again.'
+				);
+			}
+
+			const payload = await response.json().catch(() => ({}));
+			if (!isCurrent()) {
+				throw new Error(
+					'Donation details changed while updating payment details. Please review and submit again.'
+				);
+			}
+
+			if (!response.ok) {
+				throw new Error(payload?.error || 'Unable to update payment details.');
+			}
+
+			inFlight = null;
+			preparedRecipientKey = snapshot.recipientKey;
+			preparedSignature = snapshot.signature;
+			preparedAmount = snapshot.formattedAmount;
+			emit();
+
+			return getInternalState();
+		} catch (err) {
+			if (inFlight?.id === requestId) {
+				inFlight = null;
+				emit();
+			}
+			if (abortController.signal.aborted || err?.name === 'AbortError') {
+				throw new Error(
+					'Donation details changed while updating payment details. Please review and submit again.'
+				);
+			}
+			throw err;
+		}
 	}
 
 	return {
-		prepare,
-		syncDetails,
+		createForSubmission,
+		syncForSubmission,
 		handleStateChange,
 		invalidateInFlight,
-		teardown,
+		reset,
 		getInternalState
 	};
 }

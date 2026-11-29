@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { compile, parse } from 'svelte/compiler';
 import {
+	buildDonationIntentUrl,
 	buildPaymentSignature,
 	buildRecipientKey,
 	captureDonationPaymentSnapshot,
-	createDonationPaymentPreparer
+	createDonationIntentCoordinator,
+	doesSnapshotMatchState
 } from '../donations/paymentPreparation.js';
 
 const donatePageUrl = new URL('../../routes/donate/+page.svelte', import.meta.url);
@@ -24,44 +26,6 @@ function createDeferred() {
 	return { promise, resolve, reject };
 }
 
-function createMockStripeFactory() {
-	const mountedHosts = [];
-	const destroyedElements = [];
-	let fetchUpdatesCalls = 0;
-
-	const loadStripeImpl = async (_publishableKey, options) => ({
-		connectedAccountId: options?.stripeAccount || '',
-		elements({ clientSecret }) {
-			return {
-				clientSecret,
-				async fetchUpdates() {
-					fetchUpdatesCalls += 1;
-				},
-				create() {
-					const element = {
-						clientSecret,
-						mount(host) {
-							mountedHosts.push({ host, clientSecret, account: options?.stripeAccount });
-						},
-						focus() {},
-						destroy() {
-							destroyedElements.push(clientSecret);
-						}
-					};
-					return element;
-				}
-			};
-		}
-	});
-
-	return {
-		loadStripeImpl,
-		mountedHosts,
-		destroyedElements,
-		getFetchUpdatesCalls: () => fetchUpdatesCalls
-	};
-}
-
 test('donate page compiles cleanly for client and server targets', () => {
 	const clientCompiled = compile(donateSource, {
 		filename: 'src/routes/donate/+page.svelte',
@@ -75,37 +39,39 @@ test('donate page compiles cleanly for client and server targets', () => {
 	assert.ok(serverCompiled.js.code.length > 0);
 });
 
-test('donate page defers payment intent preparation until donor email interaction or submit and pauses on first mount', () => {
+test('donate page defers PaymentIntent creation until submit and pauses on first-time mount inside startCheckout', () => {
 	const ast = parse(donateSource, { modern: true });
 	assert.ok(ast.instance, 'Expected instance script in donate/+page.svelte');
 
-	// Passive mounts must never call preparePaymentElement inside onMount
+	// Passive mounts must never create a PaymentIntent in onMount or preparePaymentElement
 	assert.equal(
-		/\bonMount\s*\([\s\S]*?preparePaymentElement/.test(donateSource),
+		/\bonMount\s*\([\s\S]*?createPaymentIntent/.test(donateSource),
 		false,
-		'donate/+page.svelte must not call preparePaymentElement on mount'
+		'donate/+page.svelte must not create a PaymentIntent on mount'
 	);
+	const prepareMatch = donateSource.match(/async function preparePaymentElement\([\s\S]*?\n\t\}\n/);
+	assert.ok(prepareMatch, 'Expected preparePaymentElement function');
+	assert.doesNotMatch(prepareMatch[0], /create-payment-intent/);
 
-	// Donor email input wires oninput, onchange, and onblur handlers for on-demand preparation
+	// Donor email input wires oninput, onchange, and onblur handlers
 	assert.match(donateSource, /id="donor_email"[\s\S]*?oninput=\{handleDonorEmailInput\}/);
 	assert.match(donateSource, /id="donor_email"[\s\S]*?onchange=\{handleDonorEmailCommit\}/);
 	assert.match(donateSource, /id="donor_email"[\s\S]*?onblur=\{handleDonorEmailCommit\}/);
 
-	// First-time mount inside startCheckout returns before stripe.confirmPayment
+	// First-time mount inside startCheckout returns before elements.submit and stripe.confirmPayment
 	const checkoutMatch = donateSource.match(
-		/async function startCheckout\(event\)\s*\{([\s\S]*?)const \{ error: stripeError \} = await stripe\.confirmPayment/
+		/async function startCheckout\(event\)\s*\{([\s\S]*?)const \{ error: submitError \} = await elements\.submit\(\)/
 	);
-	assert.ok(checkoutMatch, 'Expected startCheckout before stripe.confirmPayment');
-	const preConfirmBlock = checkoutMatch[1];
+	assert.ok(checkoutMatch, 'Expected startCheckout before elements.submit');
+	const preSubmitBlock = checkoutMatch[1];
 	assert.match(
-		preConfirmBlock,
+		preSubmitBlock,
 		/if\s*\(!paymentFormReady\)\s*\{[\s\S]*?await preparePaymentElement\([\s\S]*?\breturn;\s*\}/,
-		'Expected startCheckout to return early after mounting paymentElement for the first time'
+		'Expected startCheckout to pause and return early after mounting paymentElement for the first time'
 	);
 });
 
-test('stale response after group recipient change is aborted and never mounts or marks newer recipient prepared', async () => {
-	const hostA = { id: 'host-a' };
+test('stale create-payment-intent response after group recipient change is aborted and never attaches to newer recipient', async () => {
 	const state = {
 		recipientType: 'group',
 		groupSlug: 'group-a',
@@ -114,17 +80,14 @@ test('stale response after group recipient change is aborted and never mounts or
 		donorEmail: 'alex@example.com',
 		donorMessage: '',
 		requestAnonymity: false,
-		donationEnabled: true,
-		paymentElementHost: hostA
+		donationEnabled: true
 	};
 
 	const inFlightFetch = createDeferred();
 	/** @type {Array<{ url: string, signal: AbortSignal, body: any }>} */
 	const fetchCalls = [];
-	const errors = [];
-	const stripeMock = createMockStripeFactory();
 
-	const preparer = createDonationPaymentPreparer({
+	const coordinator = createDonationIntentCoordinator({
 		getState: () => state,
 		fetchImpl: async (url, init) => {
 			fetchCalls.push({
@@ -133,30 +96,27 @@ test('stale response after group recipient change is aborted and never mounts or
 				body: JSON.parse(String(init?.body || '{}'))
 			});
 			return inFlightFetch.promise;
-		},
-		loadStripeImpl: stripeMock.loadStripeImpl
-	});
-
-	const preparePromise = preparer.prepare({
-		quiet: true,
-		onError: (msg) => {
-			if (msg) errors.push(msg);
 		}
 	});
 
+	const createPromise = coordinator.createForSubmission(25);
+
 	assert.equal(fetchCalls.length, 1);
-	assert.equal(fetchCalls[0].url, '/api/groups/group-a/donate/create-payment-intent');
-	assert.equal(preparer.getInternalState().preparingPayment, true);
+	assert.equal(
+		fetchCalls[0].url,
+		buildDonationIntentUrl({ recipientType: 'group', groupSlug: 'group-a' })
+	);
+	assert.equal(coordinator.getInternalState().intentInFlight, true);
 	assert.equal(fetchCalls[0].signal.aborted, false);
 
-	// Navigate / switch recipient to group-b while group-a request is still in flight
+	// Switch recipient to group-b while group-a request is still in flight
 	state.groupSlug = 'group-b';
-	const changeOutcome = preparer.handleStateChange();
-	assert.equal(changeOutcome, 'teardown');
+	const changeOutcome = coordinator.handleStateChange();
+	assert.equal(changeOutcome, 'reset');
 	assert.equal(fetchCalls[0].signal.aborted, true, 'Expected in-flight fetch to be aborted');
-	assert.equal(preparer.getInternalState().preparingPayment, false);
+	assert.equal(coordinator.getInternalState().intentInFlight, false);
 
-	// Even if the stale response resolves afterward, it must not mount or mark prepared
+	// Even if the stale response resolves afterward, it must reject and never populate group-b state
 	inFlightFetch.resolve(
 		Response.json({
 			ok: true,
@@ -168,20 +128,17 @@ test('stale response after group recipient change is aborted and never mounts or
 		})
 	);
 
-	const prepared = await preparePromise;
-	assert.equal(prepared, false);
-	assert.equal(stripeMock.mountedHosts.length, 0);
-	assert.deepEqual(errors, []);
+	await assert.rejects(createPromise, /Donation details changed while preparing payment/);
 
-	const internal = preparer.getInternalState();
-	assert.equal(internal.paymentFormReady, false);
+	const internal = coordinator.getInternalState();
 	assert.equal(internal.paymentIntentId, '');
+	assert.equal(internal.paymentIntentClientSecret, '');
+	assert.equal(internal.paymentReturnUrl, '');
 	assert.equal(internal.preparedSignature, '');
 	assert.equal(internal.preparedRecipientKey, '');
 });
 
-test('stale response when donor details or amount change mid-flight never stamps newer signature onto older PaymentIntent', async () => {
-	const host = { id: 'host-main' };
+test('stale create-payment-intent response when donor details or amount change mid-flight never stamps newer signature onto older PaymentIntent', async () => {
 	const state = {
 		recipientType: 'main',
 		groupSlug: '',
@@ -190,16 +147,13 @@ test('stale response when donor details or amount change mid-flight never stamps
 		donorEmail: 'casey@example.co',
 		donorMessage: '',
 		requestAnonymity: false,
-		donationEnabled: true,
-		paymentElementHost: host
+		donationEnabled: true
 	};
 
-	const loadStripeGate = createDeferred();
+	const responseGate = createDeferred();
 	const fetchCalls = [];
-	const errors = [];
-	const stripeMock = createMockStripeFactory();
 
-	const preparer = createDonationPaymentPreparer({
+	const coordinator = createDonationIntentCoordinator({
 		getState: () => state,
 		fetchImpl: async (url, init) => {
 			fetchCalls.push({
@@ -207,6 +161,9 @@ test('stale response when donor details or amount change mid-flight never stamps
 				body: JSON.parse(String(init?.body || '{}')),
 				signal: init?.signal
 			});
+			if (fetchCalls.length === 1) {
+				await responseGate.promise;
+			}
 			return Response.json({
 				ok: true,
 				clientSecret: `pi_${fetchCalls.length}_secret`,
@@ -215,72 +172,47 @@ test('stale response when donor details or amount change mid-flight never stamps
 				returnUrl: 'https://3fp.org/donate/success',
 				publishableKey: 'pk_test_123'
 			});
-		},
-		loadStripeImpl: async (pk, opts) => {
-			if (fetchCalls.length === 1) {
-				await loadStripeGate.promise;
-			}
-			return stripeMock.loadStripeImpl(pk, opts);
 		}
 	});
 
-	const firstPrepare = preparer.prepare({
-		quiet: true,
-		onError: (msg) => {
-			if (msg) errors.push(msg);
-		}
-	});
-
-	// Wait a microtask so fetch resolves and prepare is awaiting loadStripeImpl
-	await Promise.resolve();
-	await Promise.resolve();
+	const firstCreate = coordinator.createForSubmission(25);
 	assert.equal(fetchCalls.length, 1);
 	assert.equal(fetchCalls[0].body.amount, 25);
 	assert.equal(fetchCalls[0].body.donorEmail, 'casey@example.co');
 
-	// Mutate donor email and amount BEFORE loadStripe finishes (even without calling handleStateChange yet)
+	// Mutate donor email and amount BEFORE response resolves (even without calling handleStateChange yet)
 	state.amount = 100;
 	state.donorEmail = 'casey@example.com';
+	assert.equal(
+		doesSnapshotMatchState(captureDonationPaymentSnapshot({ ...state, amount: 25 }), state),
+		false
+	);
 
-	loadStripeGate.resolve(undefined);
-	const firstResult = await firstPrepare;
+	responseGate.resolve(undefined);
+	await assert.rejects(firstCreate, /Donation details changed while preparing payment/);
 
-	assert.equal(firstResult, false, 'Stale preparation must not resolve as prepared');
-	assert.equal(stripeMock.mountedHosts.length, 0, 'Stale PaymentElement must not mount');
-	assert.equal(preparer.getInternalState().paymentFormReady, false);
-	assert.equal(preparer.getInternalState().paymentIntentId, '');
-	assert.equal(preparer.getInternalState().preparedSignature, '');
-	assert.deepEqual(errors, []);
+	assert.equal(coordinator.getInternalState().paymentIntentId, '');
+	assert.equal(coordinator.getInternalState().preparedSignature, '');
 
-	// Subsequent preparation uses the updated $100 / casey@example.com snapshot and mounts cleanly
-	const secondResult = await preparer.prepare({
-		quiet: true,
-		onError: (msg) => {
-			if (msg) errors.push(msg);
-		}
-	});
-	assert.equal(secondResult, true);
+	// Subsequent submission uses the updated $100 / casey@example.com snapshot cleanly
+	const secondState = await coordinator.createForSubmission(100);
 	assert.equal(fetchCalls.length, 2);
 	assert.equal(fetchCalls[1].body.amount, 100);
 	assert.equal(fetchCalls[1].body.donorEmail, 'casey@example.com');
-	assert.equal(stripeMock.mountedHosts.length, 1);
+	assert.equal(secondState.paymentIntentId, 'pi_2');
+	assert.equal(secondState.preparedAmount, '100.00');
+	assert.equal(secondState.preparedRecipientKey, buildRecipientKey(state));
+	assert.equal(secondState.preparedSignature, buildPaymentSignature(state));
 
-	const internalAfterSecond = preparer.getInternalState();
-	assert.equal(internalAfterSecond.paymentFormReady, true);
-	assert.equal(internalAfterSecond.paymentIntentId, 'pi_2');
-	assert.equal(internalAfterSecond.preparedAmount, '100.00');
-	assert.equal(internalAfterSecond.preparedRecipientKey, buildRecipientKey(state));
-	assert.equal(internalAfterSecond.preparedSignature, buildPaymentSignature(state));
-
-	// Changing amount after valid mount keeps preparedSignature at $100 so syncDetails updates to $150
+	// Changing amount after creation keeps preparedSignature at $100 so syncForSubmission updates to $150
 	const snapshotAt100 = captureDonationPaymentSnapshot(state);
 	state.amount = 150;
-	assert.equal(preparer.handleStateChange(), 'unchanged');
-	assert.equal(preparer.getInternalState().preparedSignature, snapshotAt100.signature);
-	assert.notEqual(preparer.getInternalState().preparedSignature, buildPaymentSignature(state));
+	assert.equal(coordinator.handleStateChange(), 'unchanged');
+	assert.equal(coordinator.getInternalState().preparedSignature, snapshotAt100.signature);
+	assert.notEqual(coordinator.getInternalState().preparedSignature, buildPaymentSignature(state));
 });
 
-test('aborted earlier preparation does not clobber a newer concurrent preparation', async () => {
+test('aborted earlier PaymentIntent request does not clobber a newer concurrent request', async () => {
 	const state = {
 		recipientType: 'group',
 		groupSlug: 'group-one',
@@ -289,17 +221,14 @@ test('aborted earlier preparation does not clobber a newer concurrent preparatio
 		donorEmail: 'donor@example.com',
 		donorMessage: '',
 		requestAnonymity: false,
-		donationEnabled: true,
-		paymentElementHost: { id: 'host' }
+		donationEnabled: true
 	};
 
 	const firstFetch = createDeferred();
 	const secondFetch = createDeferred();
 	let callCount = 0;
-	const errors = [];
-	const stripeMock = createMockStripeFactory();
 
-	const preparer = createDonationPaymentPreparer({
+	const coordinator = createDonationIntentCoordinator({
 		getState: () => state,
 		fetchImpl: async (_url, init) => {
 			callCount += 1;
@@ -312,32 +241,21 @@ test('aborted earlier preparation does not clobber a newer concurrent preparatio
 				return firstFetch.promise;
 			}
 			return secondFetch.promise;
-		},
-		loadStripeImpl: stripeMock.loadStripeImpl
-	});
-
-	const p1 = preparer.prepare({
-		quiet: true,
-		onError: (msg) => {
-			if (msg) errors.push(msg);
 		}
 	});
 
-	// Switch to group-two and immediately start second preparation while first rejects asynchronously
+	const p1 = coordinator.createForSubmission(25);
+
+	// Switch to group-two and immediately start second request while first rejects asynchronously
 	state.groupSlug = 'group-two';
-	preparer.handleStateChange();
-	const p2 = preparer.prepare({
-		quiet: true,
-		onError: (msg) => {
-			if (msg) errors.push(msg);
-		}
-	});
+	coordinator.handleStateChange();
+	const p2 = coordinator.createForSubmission(25);
 
-	assert.equal(await p1, false);
+	await assert.rejects(p1, /Donation details changed while preparing payment/);
 	assert.equal(
-		preparer.getInternalState().preparingPayment,
+		coordinator.getInternalState().intentInFlight,
 		true,
-		'Aborting p1 must not reset preparingPayment while p2 is still in flight'
+		'Aborting p1 must not clear intentInFlight while p2 is still in flight'
 	);
 
 	secondFetch.resolve(
@@ -351,16 +269,13 @@ test('aborted earlier preparation does not clobber a newer concurrent preparatio
 		})
 	);
 
-	assert.equal(await p2, true);
-	assert.deepEqual(errors, []);
-	const finalState = preparer.getInternalState();
-	assert.equal(finalState.paymentFormReady, true);
+	const finalState = await p2;
 	assert.equal(finalState.paymentIntentId, 'pi_group_two');
 	assert.equal(finalState.preparedRecipientKey, 'group:group-two');
 	assert.equal(finalState.preparedSignature, buildPaymentSignature(state));
 });
 
-test('in-flight donor detail change aborts pending create-payment-intent and syncDetails syncs post-mount changes safely', async () => {
+test('in-flight donor detail change aborts pending create-payment-intent and syncForSubmission syncs post-create changes safely', async () => {
 	const state = {
 		recipientType: 'main',
 		groupSlug: '',
@@ -369,16 +284,14 @@ test('in-flight donor detail change aborts pending create-payment-intent and syn
 		donorEmail: 'jordan@example.co',
 		donorMessage: '',
 		requestAnonymity: false,
-		donationEnabled: true,
-		paymentElementHost: { id: 'host-sync' }
+		donationEnabled: true
 	};
 
 	const pendingFetch = createDeferred();
 	/** @type {Array<{ url: string, body: any, signal?: AbortSignal }>} */
 	const calls = [];
-	const stripeMock = createMockStripeFactory();
 
-	const preparer = createDonationPaymentPreparer({
+	const coordinator = createDonationIntentCoordinator({
 		getState: () => state,
 		fetchImpl: async (url, init) => {
 			calls.push({
@@ -400,19 +313,18 @@ test('in-flight donor detail change aborts pending create-payment-intent and syn
 				returnUrl: 'https://3fp.org/donate/success',
 				publishableKey: 'pk_test_123'
 			});
-		},
-		loadStripeImpl: stripeMock.loadStripeImpl
+		}
 	});
 
-	// 1. Start preparation, then edit donorEmail while create-payment-intent is still pending
-	const stalePromise = preparer.prepare({ quiet: true });
+	// 1. Start creation, then edit donorEmail while create-payment-intent is still pending
+	const stalePromise = coordinator.createForSubmission(25);
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].signal?.aborted, false);
 
 	state.donorEmail = 'jordan@example.com';
-	assert.equal(preparer.handleStateChange(), 'invalidated');
+	assert.equal(coordinator.handleStateChange(), 'invalidated');
 	assert.equal(calls[0].signal?.aborted, true);
-	assert.equal(preparer.getInternalState().preparingPayment, false);
+	assert.equal(coordinator.getInternalState().intentInFlight, false);
 
 	pendingFetch.resolve(
 		Response.json({
@@ -424,24 +336,23 @@ test('in-flight donor detail change aborts pending create-payment-intent and syn
 			publishableKey: 'pk_test_123'
 		})
 	);
-	assert.equal(await stalePromise, false);
-	assert.equal(preparer.getInternalState().paymentFormReady, false);
+	await assert.rejects(stalePromise, /Donation details changed while preparing payment/);
+	assert.equal(coordinator.getInternalState().paymentIntentId, '');
 
-	// 2. Prepare cleanly with updated email, then change amount + message after mount and syncDetails
-	assert.equal(await preparer.prepare({ quiet: true }), true);
-	assert.equal(preparer.getInternalState().paymentIntentId, 'pi_fresh');
-	assert.equal(preparer.getInternalState().preparedAmount, '25.00');
+	// 2. Create cleanly with updated email, then change amount + message and sync via syncForSubmission
+	const created = await coordinator.createForSubmission(25);
+	assert.equal(created.paymentIntentId, 'pi_fresh');
+	assert.equal(created.preparedAmount, '25.00');
 
 	state.amount = 75;
 	state.donorMessage = 'Keep streets safe!';
-	assert.notEqual(preparer.getInternalState().preparedSignature, buildPaymentSignature(state));
+	assert.notEqual(coordinator.getInternalState().preparedSignature, buildPaymentSignature(state));
 
-	assert.equal(await preparer.syncDetails(), true);
+	const synced = await coordinator.syncForSubmission(75);
 	assert.equal(calls.at(-1)?.url, '/api/donations/update-payment-intent');
 	assert.equal(calls.at(-1)?.body.paymentIntentId, 'pi_fresh');
 	assert.equal(calls.at(-1)?.body.amount, 75);
 	assert.equal(calls.at(-1)?.body.donorMessage, 'Keep streets safe!');
-	assert.equal(stripeMock.getFetchUpdatesCalls(), 1);
-	assert.equal(preparer.getInternalState().preparedAmount, '75.00');
-	assert.equal(preparer.getInternalState().preparedSignature, buildPaymentSignature(state));
+	assert.equal(synced.preparedAmount, '75.00');
+	assert.equal(synced.preparedSignature, buildPaymentSignature(state));
 });
