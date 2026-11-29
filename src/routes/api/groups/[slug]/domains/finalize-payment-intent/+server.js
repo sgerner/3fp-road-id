@@ -31,6 +31,12 @@ export async function POST({ cookies, params, request, fetch }) {
 		if (result?.reason === 'missing_payment_intent_id') {
 			return json({ error: 'payment_intent_id is required.' }, { status: 400 });
 		}
+		if (result?.reason === 'intent_amount_mismatch') {
+			return json(
+				{ error: result.error || 'Payment intent does not match domain order.' },
+				{ status: 400 }
+			);
+		}
 		if (!result?.matched) {
 			return json({ error: 'Domain order not found.' }, { status: 404 });
 		}

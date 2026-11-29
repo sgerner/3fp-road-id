@@ -52,7 +52,8 @@ async function loadAudienceSummary(serviceSupabase, groupId) {
 
 export const load = async ({ parent, cookies, url, fetch }) => {
 	const parentData = await parent();
-	const serviceSupabase = createServiceSupabaseClient();
+	const canManageGroup = Boolean(parentData.is_owner || parentData.is_admin);
+	const serviceSupabase = canManageGroup ? createServiceSupabaseClient() : null;
 	const domainReturn = await reconcileDomainPaymentReturn({
 		serviceSupabase,
 		group: parentData.group,

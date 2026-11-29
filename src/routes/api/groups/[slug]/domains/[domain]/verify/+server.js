@@ -9,6 +9,7 @@ export async function POST({ cookies, params }) {
 	try {
 		const domain = await verifyAttachedDomainForGroup({
 			serviceSupabase: auth.serviceSupabase,
+			groupId: auth.group.id,
 			domain: params.domain || ''
 		});
 		return json({ data: { domain } });

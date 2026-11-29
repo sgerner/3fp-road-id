@@ -32,7 +32,7 @@ registerHooks({
 				url:
 					'data:text/javascript,' +
 					encodeURIComponent(
-						'export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test_123"; export const PUBLIC_TURNSTILE_SITE_KEY = ""; export const env = {};'
+						'export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = "publishable-placeholder"; export const PUBLIC_TURNSTILE_SITE_KEY = ""; export const env = {};'
 					)
 			};
 		}
@@ -88,10 +88,13 @@ const {
 	createDomainPaymentIntentForGroup,
 	finalizeDomainOrderByPaymentIntentId,
 	reconcileDomainPaymentReturn,
-	setDomainAutoRenewForGroup
+	setDomainAutoRenewForGroup,
+	verifyAttachedDomainForGroup
 } = await import('./groupSiteDomains.js');
 const { POST: postFinalizePaymentIntent } =
 	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
+const { POST: postVerifyDomain } =
+	await import('../../routes/api/groups/[slug]/domains/[domain]/verify/+server.js');
 const { PATCH: patchDomainRenewal } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/renewal/+server.js');
 const { POST: postBillingPortal } =
@@ -431,7 +434,7 @@ test('createDomainPaymentIntentForGroup reuses modifiable checkout_pending order
 				createdIntentCount += 1;
 				const intent = {
 					id: `pi_${createdIntentCount}`,
-					client_secret: `pi_${createdIntentCount}_secret`,
+					client_secret: `intent-ref-${createdIntentCount}`,
 					status: 'requires_payment_method',
 					...params
 				};
@@ -542,6 +545,190 @@ test('createDomainPaymentIntentForGroup reuses modifiable checkout_pending order
 	assert.equal(collision.status, 409);
 	assert.equal(createdIntentCount, 2);
 	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+
+	// 5. Path traversal returnPath is normalized back to safe group Presence Studio default.
+	const traversal = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'freshspokes.bike',
+			contactInformation: validContact,
+			returnPath: '/groups/desert-spokes/manage/../../other-group/manage/presence?view=address'
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(traversal.ok, true);
+	if (traversal.ok) {
+		assert.equal(
+			traversal.returnUrl,
+			'https://3fp.org/groups/desert-spokes/manage/presence?view=address&domain_payment=return'
+		);
+	}
+
+	// 6. Domains already connected in group_site_domains return 409 before creating Stripe intents.
+	supabase.tables.group_site_domains.push({
+		id: 'dom-owned-other',
+		group_id: 'other-group',
+		domain: 'claimed.bike',
+		source: 'registered',
+		status: 'active'
+	});
+	const intentsBeforeClaimed = createdIntentCount;
+	const claimedConflict = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'claimed.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(claimedConflict.ok, false);
+	assert.equal(claimedConflict.status, 409);
+	assert.equal(createdIntentCount, intentsBeforeClaimed);
+});
+
+test('finalizeDomainOrderByPaymentIntentId keeps retryable PaymentIntents in checkout_pending, recovers after decline, and rejects mismatched intent metadata/amounts', async () => {
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'order-retry',
+				group_id: 'group-1',
+				requested_domain: 'retryable.bike',
+				status: 'checkout_pending',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_retry_1',
+				stripe_customer_id: 'cus_retry_1'
+			}
+		]
+	});
+
+	/** @type {any} */
+	let currentIntent = {
+		id: 'pi_retry_1',
+		status: 'requires_payment_method',
+		amount: 1576,
+		currency: 'usd',
+		customer: 'cus_retry_1',
+		last_payment_error: { message: 'Your card has insufficient funds.' },
+		metadata: {
+			context: 'group_site_domain_order',
+			group_id: 'group-1',
+			domain: 'retryable.bike'
+		}
+	};
+	let buyCalls = 0;
+
+	const deps = {
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve() {
+					return currentIntent;
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain, years }) => {
+			buyCalls += 1;
+			return { orderId: `vercel-${domain}-${years}` };
+		},
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: false,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	};
+
+	// 1. Declined card attempt surfaces error message while keeping order in checkout_pending for retry.
+	const declined = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_retry_1',
+		deps
+	});
+	assert.equal(declined.ok, true);
+	assert.equal(declined.reason, 'intent_not_succeeded');
+	assert.equal(declined.error, 'Your card has insufficient funds.');
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'checkout_pending');
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].last_error,
+		'Your card has insufficient funds.'
+	);
+	assert.equal(buyCalls, 0);
+
+	// 2. Underpaid PaymentIntent is rejected before calling registrar.
+	currentIntent = {
+		...currentIntent,
+		status: 'succeeded',
+		amount: 500,
+		payment_method: 'pm_card_ok',
+		last_payment_error: null
+	};
+	const underpaid = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_retry_1',
+		deps
+	});
+	assert.equal(underpaid.ok, false);
+	assert.equal(underpaid.reason, 'intent_amount_mismatch');
+	assert.equal(buyCalls, 0);
+
+	// 3. Mismatched domain metadata is rejected with 403 forbidden_group.
+	currentIntent = {
+		...currentIntent,
+		amount: 1576,
+		metadata: {
+			context: 'group_site_domain_order',
+			group_id: 'group-1',
+			domain: 'different.bike'
+		}
+	};
+	const wrongDomainMeta = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_retry_1',
+		deps
+	});
+	assert.equal(wrongDomainMeta.ok, false);
+	assert.equal(wrongDomainMeta.reason, 'forbidden_group');
+	assert.equal(buyCalls, 0);
+
+	// 4. Subsequent valid retry on the same PaymentIntent succeeds and registers the domain,
+	// even if an earlier pre-payment failure left status='failed' with paid_at=null.
+	supabase.tables.group_site_domain_orders[0].status = 'failed';
+	currentIntent = {
+		...currentIntent,
+		metadata: {
+			context: 'group_site_domain_order',
+			group_id: 'group-1',
+			domain: 'retryable.bike'
+		}
+	};
+	const recovered = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_retry_1',
+		deps
+	});
+	assert.equal(recovered.ok, true);
+	assert.equal(recovered.reason, 'registered');
+	assert.equal(buyCalls, 1);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registered');
+	assert.equal(supabase.tables.group_site_domain_orders[0].last_error, null);
 });
 
 test('finalizeDomainOrderByPaymentIntentId claims checkout_pending atomically once, populates renews_at, and enforces group ownership', async () => {
@@ -936,6 +1123,51 @@ test('external domains store auto_renew=false and block renewal toggles and bill
 		return_url: 'https://3fp.org/groups/desert-spokes/manage/presence?view=address'
 	});
 	assert.deepEqual(capturedPortalOptions, { stripeAccount: 'acct_connected_main' });
+
+	// Cross-group attach & verify guards prevent overwriting or verifying another group's domain.
+	await assert.rejects(
+		() =>
+			attachExistingDomainToGroup({
+				serviceSupabase: supabase,
+				group: { id: 'group-2', slug: 'other-club', name: 'Other Club' },
+				userId: 'user-2',
+				domain: 'rides.desertspokes.org'
+			}),
+		/already connected to another group/
+	);
+	await assert.rejects(
+		() =>
+			attachExistingDomainToGroup({
+				serviceSupabase: supabase,
+				group,
+				userId: 'user-1',
+				domain: 'desertspokes.bike'
+			}),
+		/already purchased for this group/
+	);
+	await assert.rejects(
+		() =>
+			verifyAttachedDomainForGroup({
+				serviceSupabase: supabase,
+				groupId: 'group-2',
+				domain: 'rides.desertspokes.org'
+			}),
+		/not attached to this group/
+	);
+
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-2',
+		group: { id: 'group-2', slug: 'other-club' },
+		serviceSupabase: supabase
+	});
+	const crossGroupVerifyRes = await postVerifyDomain(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'other-club', domain: 'rides.desertspokes.org' }
+		})
+	);
+	assert.equal(crossGroupVerifyRes.status, 400);
 });
 
 test('DomainPurchasePanel renders paired Lane Lines eyebrow labels across search and 10 contact inputs and separates Step 01 from Step 02', () => {

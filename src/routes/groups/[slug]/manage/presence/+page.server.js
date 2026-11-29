@@ -122,7 +122,8 @@ export const load = async ({ parent, url, cookies, fetch }) => {
 	const group = parentData.group;
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
 	const supabase = createRequestSupabaseClient(accessToken);
-	const serviceSupabase = createServiceSupabaseClient();
+	const canManageGroup = Boolean(parentData.is_owner || parentData.is_admin);
+	const serviceSupabase = canManageGroup ? createServiceSupabaseClient() : null;
 	const privateSupabase = serviceSupabase || supabase;
 
 	const domainReturn = await reconcileDomainPaymentReturn({
