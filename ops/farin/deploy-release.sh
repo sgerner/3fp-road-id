@@ -182,9 +182,12 @@ commit_deployment_state() {
 	state_tmp="$state_file.$$"
 	printf '%s\n' "$target_commit" > "$state_tmp" || return 1
 	chmod 0644 "$state_tmp" || return 1
-	mv -f "$state_tmp" "$state_file" || return 1
-	state_tmp=''
+	trap '' PIPE HUP INT TERM
+	if ! mv -f "$state_tmp" "$state_file"; then
+		return 1
+	fi
 	deploy_succeeded=true
+	state_tmp=''
 	return 0
 }
 
@@ -466,15 +469,16 @@ run_post_checkout() {
 			exit 1
 		fi
 		had_previous_state_file=true
+		if [[ "$previous_commit" != "$target_commit" ]]; then
+			checkout_modified=true
+		fi
 	fi
 
 	if [[ ! -d "$repository_path/.git" ]] ||
 		[[ "$(git -C "$repository_path" rev-parse --verify HEAD)" != "$target_commit" ]]; then
+		checkout_modified=false
 		printf 'Checked-out repository HEAD does not match target commit.\n' >&2
 		exit 1
-	fi
-	if [[ "$previous_commit" != "$target_commit" ]]; then
-		checkout_modified=true
 	fi
 	if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
 		printf 'Farin deployment files or environment files are missing.\n' >&2
@@ -509,11 +513,10 @@ run_post_checkout() {
 		checkout_modified=false
 		build_started=false
 		rollback_tag_pinned=false
-		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2
+		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2 || true
 		exit 1
 	fi
 
-	trap '' PIPE HUP INT TERM
 	if ! commit_deployment_state; then
 		rollback 'Failed to record deployed commit state' 1
 	fi

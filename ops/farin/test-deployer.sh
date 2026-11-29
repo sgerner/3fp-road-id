@@ -204,7 +204,13 @@ case "\${1:-}" in
 				fi
 				exit 0
 				;;
-			rm | prune)
+			rm)
+				if [[ "\${3:-}" == '3fp-road-id:rollback' ]]; then
+					rm -f "\$state_dir/rollback-pinned-image"
+				fi
+				exit 0
+				;;
+			prune)
 				exit 0
 				;;
 		esac
@@ -247,8 +253,12 @@ while [[ \$# -gt 0 ]]; do
 done
 
 mode="\$(cat "\$state_dir/curl-mode" 2>/dev/null || echo 'single-header')"
+if [[ -z "\$dump_file" ]]; then
+	[[ -z "\$out_file" ]] || printf '{"ok":true}\n' > "\$out_file"
+	exit 0
+fi
 case "\$mode" in
-	single-header)
+	single-header | signal-hup-after-ok)
 		if [[ -n "\$dump_file" ]]; then
 			cat > "\$dump_file" <<'HEADERS'
 HTTP/2 200
@@ -266,6 +276,10 @@ strict-transport-security: max-age=31536000
 HEADERS
 		fi
 		[[ -z "\$out_file" ]] || printf '{"ok":true}\n' > "\$out_file"
+		if [[ "\$mode" == 'signal-hup-after-ok' ]]; then
+			printf 'single-header\n' > "\$state_dir/curl-mode"
+			kill -HUP "\$PPID"
+		fi
 		exit 0
 		;;
 	duplicate-permissions-policy)
@@ -291,7 +305,43 @@ HEADERS
 esac
 EOF
 
-	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl"
+	cat > "$scratch/bin/mv" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+state_dir='$scratch/state'
+real_mv='/usr/bin/mv'
+if [[ ! -x "\$real_mv" ]]; then
+	real_mv='/bin/mv'
+fi
+dest="\${!#:-}"
+src=""
+if [[ \$# -ge 2 ]]; then
+	src_idx=\$(( \$# - 1 ))
+	src="\${!src_idx}"
+fi
+if [[ "\$dest" == '/var/lib/3fp-farin-release-deploy/last-successful-commit' && "\$src" != *.rollback.* ]]; then
+	mv_mode="\$(cat "\$state_dir/mv-mode" 2>/dev/null || echo 'normal')"
+	case "\$mv_mode" in
+		write-and-fail)
+			rm -f "\$state_dir/mv-mode"
+			cp "\$src" "\$dest"
+			printf 'mv: simulated state rename failure after partial write\n' >&2
+			exit 1
+			;;
+		pause-and-signal-hup)
+			rm -f "\$state_dir/mv-mode"
+			"\$real_mv" "\$@"
+			touch "\$state_dir/commit-mv-renamed"
+			sleep 0.12
+			kill -HUP "\$PPID" 2>/dev/null || true
+			exit 0
+			;;
+	esac
+fi
+exec "\$real_mv" "\$@"
+EOF
+
+	chmod 0755 "$scratch/bin/useradd" "$scratch/bin/visudo" "$scratch/bin/docker" "$scratch/bin/curl" "$scratch/bin/mv"
 	export PATH="$scratch/bin:$PATH"
 
 	# 1. Empty stdin without --refresh-script exits 2 with clear stderr message.
@@ -602,6 +652,103 @@ PY
 	v5_out="$(/usr/local/sbin/deploy-3fp-release < "$scratch/state/deploy-stdin")"
 	assert_eq "$v5_out" "Deployed refs/heads/main at $v5_sha." 'v5 retry deploy stdout'
 	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v5_sha" 'v5 retry last-successful-commit'
+
+	# Sync latest repo deploy-release.sh into test origin for v6/v7 success-boundary tests.
+	local v5_image v5_prior_rollback
+	v5_image="$(cat "$scratch/state/current-image")"
+	v5_prior_rollback="$(cat "$scratch/state/rollback-pinned-image")"
+	cp "$repo_root/ops/farin/deploy-release.sh" "$scratch/work/ops/farin/deploy-release.sh"
+	chmod 0644 "$scratch/work/ops/farin/deploy-release.sh"
+	printf '# v6\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" add ops/farin/deploy-release.sh ops/farin/compose.yaml
+	git -C "$scratch/work" commit --quiet -m 'v6 success-boundary release'
+	local v6_sha
+	v6_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	# 13. Pre-commit SIGHUP right after public /api/health probe succeeds rolls back image, checkout, and state consistently.
+	rm -f "$scratch/state/rollback-tags.log"
+	: > "$scratch/state/docker.log"
+	printf 'signal-hup-after-ok\n' > "$scratch/state/curl-mode"
+	local pre_commit_rc=0 pre_commit_err=''
+	pre_commit_err="$(printf 'refs/heads/main\n%s\n' "$v6_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || pre_commit_rc=$?
+	assert_eq "$pre_commit_rc" '129' 'pre-commit SIGHUP exit code'
+	assert_contains "$pre_commit_err" 'Deployment interrupted by SIGHUP; restoring the previous image.' 'pre-commit SIGHUP rollback message'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v5_image" 'pre-commit SIGHUP restored v5 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/tagged-image")" "$v5_image" 'pre-commit SIGHUP restored 3fp-road-id:farin to v5'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v5_prior_rollback" 'pre-commit SIGHUP restored prior 3fp-road-id:rollback'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$v5_sha" 'pre-commit SIGHUP restored checkout HEAD to v5'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v5_sha" 'pre-commit SIGHUP kept last-successful-commit at v5'
+	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after pre-commit SIGHUP'
+
+	# 14. Post-mv SIGHUP + closed pipes at the success boundary does NOT roll back and keeps image, checkout, and state at v6.
+	rm -f "$scratch/state/rollback-tags.log" "$scratch/state/commit-mv-renamed"
+	: > "$scratch/state/docker.log"
+	printf 'single-header\n' > "$scratch/state/curl-mode"
+	printf 'pause-and-signal-hup\n' > "$scratch/state/mv-mode"
+	printf 'refs/heads/main\n%s\n' "$v6_sha" > "$scratch/state/v6-stdin"
+	local post_mv_rc
+	post_mv_rc="$(
+		python3 - "$scratch/state" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+
+state_dir = pathlib.Path(sys.argv[1])
+r_fd, w_fd = os.pipe()
+with (state_dir / 'v6-stdin').open('rb') as stdin_file:
+    proc = subprocess.Popen(
+        ['/usr/local/sbin/deploy-3fp-release'],
+        stdin=stdin_file,
+        stdout=w_fd,
+        stderr=w_fd,
+    )
+os.close(w_fd)
+
+mv_marker = state_dir / 'commit-mv-renamed'
+for _ in range(250):
+    if mv_marker.exists():
+        break
+    time.sleep(0.02)
+assert mv_marker.exists(), 'post-mv boundary test did not reach state rename'
+os.close(r_fd)
+os.kill(proc.pid, signal.SIGHUP)
+print(proc.wait())
+PY
+	)"
+	assert_eq "$post_mv_rc" '0' 'post-mv SIGHUP boundary exit code'
+	if [[ -f "$scratch/state/rollback-tags.log" ]]; then
+		fail 'post-mv SIGHUP must not roll back 3fp-web image after last-successful-commit is updated'
+	fi
+	local v6_image
+	v6_image="sha256:image-$(cat "$scratch/state/build-count")"
+	assert_eq "$(cat "$scratch/state/current-image")" "$v6_image" 'post-mv SIGHUP kept v6 image running on 3fp-web'
+	assert_eq "$(cat "$scratch/state/tagged-image")" "$v6_image" 'post-mv SIGHUP kept 3fp-road-id:farin at v6'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v5_image" 'post-mv SIGHUP kept v5 as 3fp-road-id:rollback'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$v6_sha" 'post-mv SIGHUP kept checkout HEAD at v6'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v6_sha" 'post-mv SIGHUP kept last-successful-commit at v6'
+	flock -n /run/lock/3fp-farin-release-deploy.lock true || fail 'deploy lock not released after post-mv SIGHUP'
+
+	# 15. Failed state rename after partial write restores last-successful-commit, checkout, and image back to v6.
+	printf '# v7\n' >> "$scratch/work/ops/farin/compose.yaml"
+	git -C "$scratch/work" commit --quiet -am 'v7 failed-state-commit release'
+	local v7_sha
+	v7_sha="$(git -C "$scratch/work" rev-parse HEAD)"
+	git -C "$scratch/work" push --quiet "$scratch/origin.git" main
+
+	rm -f "$scratch/state/rollback-tags.log"
+	: > "$scratch/state/docker.log"
+	printf 'write-and-fail\n' > "$scratch/state/mv-mode"
+	local mv_fail_rc=0 mv_fail_err=''
+	mv_fail_err="$(printf 'refs/heads/main\n%s\n' "$v7_sha" | /usr/local/sbin/deploy-3fp-release 2>&1 >/dev/null)" || mv_fail_rc=$?
+	assert_eq "$mv_fail_rc" '1' 'failed state rename exit code'
+	assert_contains "$mv_fail_err" 'Failed to record deployed commit state; restoring the previous image.' 'failed state rename rollback message'
+	assert_contains "$mv_fail_err" "Restored deployment state file to $v6_sha." 'failed state rename state restore message'
+	assert_contains "$mv_fail_err" 'Rollback succeeded; restored container passed health verification.' 'failed state rename rollback health verification'
+	assert_eq "$(cat "$scratch/state/current-image")" "$v6_image" 'failed state rename restored v6 image on 3fp-web'
+	assert_eq "$(cat "$scratch/state/tagged-image")" "$v6_image" 'failed state rename restored 3fp-road-id:farin to v6'
+	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v5_image" 'failed state rename restored 3fp-road-id:rollback to v5'
+	assert_eq "$(git -C /opt/3fp-farin-release rev-parse HEAD)" "$v6_sha" 'failed state rename restored checkout HEAD to v6'
+	assert_eq "$(cat /var/lib/3fp-farin-release-deploy/last-successful-commit)" "$v6_sha" 'failed state rename restored last-successful-commit to v6'
+	assert_eq "$(ls -A /var/lib/3fp-farin-release-deploy)" 'last-successful-commit' 'failed state rename cleaned up temporary state files'
 }
 
 if [[ "${1:-}" == '--inside-namespace' ]]; then
