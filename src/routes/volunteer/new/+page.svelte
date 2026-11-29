@@ -118,22 +118,40 @@
 		return payload;
 	}
 
-	function getPageData() {
-		return data ?? {};
+	function getInitialEventTypeSlug() {
+		const initialTypes = data?.eventTypes ?? [];
+		return initialTypes[0]?.slug ?? 'ride';
 	}
-	const pageData = getPageData();
-	let hostGroups = $state(pageData.hostGroups ?? []);
-	let ownerGroupIds = $state(pageData.ownerGroupIds ?? []);
-	const eventTypes = pageData.eventTypes ?? [];
+	const pageData = $derived(data ?? {});
+	/** @type {string[]} */
+	let claimedGroupIds = $state([]);
+	const hostGroups = $derived.by(() => {
+		const baseGroups = pageData.hostGroups ?? [];
+		if (!claimedGroupIds.length) return baseGroups;
+		const claimedSet = new Set(claimedGroupIds.map(String));
+		return baseGroups.map((group) =>
+			claimedSet.has(String(group.id))
+				? { ...group, status: HOST_GROUP_STATUS.MANAGED, isClaimed: true, canManage: true }
+				: group
+		);
+	});
+	const ownerGroupIds = $derived.by(() => {
+		const baseOwnerIds = (pageData.ownerGroupIds ?? []).map(String);
+		if (!claimedGroupIds.length) return baseOwnerIds;
+		return Array.from(new Set([...baseOwnerIds, ...claimedGroupIds.map(String)]));
+	});
+	const eventTypes = $derived(pageData.eventTypes ?? []);
 
-	const eventTypeOptions = eventTypes.map((item) => ({
-		value: item.slug,
-		label: item.event_type,
-		description: item.description
-	}));
+	const eventTypeOptions = $derived(
+		eventTypes.map((item) => ({
+			value: item.slug,
+			label: item.event_type,
+			description: item.description
+		}))
+	);
 
 	const initialTimezone = FALLBACK_TIMEZONES[0];
-	const currentUser = $derived(data?.currentUser ?? null);
+	const currentUser = $derived(pageData.currentUser ?? null);
 
 	function sanitizeEventTypeSlug(value) {
 		if (!eventTypeOptions.length) return value || '';
@@ -168,12 +186,13 @@
 	}
 
 	let timezoneOptions = $state(FALLBACK_TIMEZONES);
+	let hostGroupTouched = $state(false);
 	let eventDetails = $state({
 		title: '',
 		slug: '',
 		summary: '',
 		description: '',
-		eventTypeSlug: eventTypeOptions[0]?.value ?? 'ride',
+		eventTypeSlug: getInitialEventTypeSlug(),
 		hostGroupId: '',
 		status: 'draft',
 		maxVolunteers: '',
@@ -213,6 +232,7 @@
 	let cloneApplying = $state(false);
 
 	function mergeEventDetails(patch, options = {}) {
+		const markDirty = options.markDirty !== false;
 		const normalizedPatch = { ...patch };
 		if ('eventTypeSlug' in normalizedPatch) {
 			normalizedPatch.eventTypeSlug = sanitizeEventTypeSlug(normalizedPatch.eventTypeSlug);
@@ -227,7 +247,9 @@
 		const prevEventDetails = eventDetails;
 		const next = { ...eventDetails, ...normalizedPatch };
 		eventDetails = next;
-		isDirty = true;
+		if (markDirty) {
+			isDirty = true;
+		}
 		lastEventDefaults = {
 			timezone: next.timezone,
 			locationName: next.locationName,
@@ -269,10 +291,12 @@
 	}
 
 	function handleHostGroupChange(nextGroupId) {
+		hostGroupTouched = true;
 		updateEventDetails({ hostGroupId: nextGroupId || '' });
 	}
 
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
+		hostGroupTouched = true;
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
 		if (sponsorshipGroupId && eventDetails.hostGroupId) {
@@ -284,13 +308,8 @@
 	function handleGroupClaimed(claimedGroup) {
 		if (!claimedGroup?.id) return;
 		const claimedId = String(claimedGroup.id);
-		hostGroups = hostGroups.map((group) =>
-			String(group.id) === claimedId
-				? { ...group, status: HOST_GROUP_STATUS.MANAGED, isClaimed: true, canManage: true }
-				: group
-		);
-		if (!ownerGroupIds.includes(claimedId)) {
-			ownerGroupIds = [...ownerGroupIds, claimedId];
+		if (!claimedGroupIds.includes(claimedId)) {
+			claimedGroupIds = [...claimedGroupIds, claimedId];
 		}
 	}
 
@@ -661,6 +680,7 @@
 
 		const safeHostGroupId =
 			clonedGroup && clonedStatus === HOST_GROUP_STATUS.MANAGED ? String(clonedGroup.id) : '';
+		hostGroupTouched = true;
 		sponsorshipGroupId =
 			clonedGroup && clonedStatus === HOST_GROUP_STATUS.EXTERNAL ? String(clonedGroup.id) : '';
 		sponsorshipMessage = '';
@@ -872,6 +892,36 @@
 	let saving = $state(false);
 	let saveIntent = $state('publish');
 
+	$effect(() => {
+		if (isDirty || hostGroupTouched || sponsorshipGroupId) return;
+		if (!currentUser?.id) {
+			if (eventDetails.hostGroupId) {
+				mergeEventDetails({ hostGroupId: '' }, { markDirty: false, slugSource: null });
+			}
+			return;
+		}
+		if (!pageData.isAdmin && !eventDetails.hostGroupId) {
+			const ownedSet = new Set(ownerGroupIds.map(String));
+			const ownedDefault = hostGroups.find((group) => ownedSet.has(String(group.id)))?.id;
+			if (ownedDefault) {
+				mergeEventDetails(
+					{ hostGroupId: String(ownedDefault) },
+					{ markDirty: false, slugSource: null }
+				);
+			}
+		}
+	});
+
+	$effect(() => {
+		if (isDirty || !eventTypeOptions.length) return;
+		if (!eventTypeOptions.some((option) => option.value === eventDetails.eventTypeSlug)) {
+			mergeEventDetails(
+				{ eventTypeSlug: eventTypeOptions[0].value },
+				{ markDirty: false, slugSource: null }
+			);
+		}
+	});
+
 	onMount(() => {
 		try {
 			if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
@@ -886,29 +936,20 @@
 				if (!timezoneOptions.includes(eventDetails.timezone)) {
 					const fallbackTimezone =
 						userZone && timezoneOptions.includes(userZone) ? userZone : timezoneOptions[0];
-					updateEventDetails({ timezone: fallbackTimezone });
+					updateEventDetails(
+						{ timezone: fallbackTimezone },
+						{ markDirty: false, slugSource: null }
+					);
 				} else if (
 					userZone &&
 					timezoneOptions.includes(userZone) &&
 					eventDetails.timezone === initialTimezone
 				) {
-					updateEventDetails({ timezone: userZone });
+					updateEventDetails({ timezone: userZone }, { markDirty: false, slugSource: null });
 				}
 			}
 		} catch {
 			// ignore unsupported browsers
-		}
-
-		const ownedDefault = !pageData.isAdmin
-			? hostGroups.find((group) => ownerGroupIds.includes(group.id))?.id
-			: '';
-		let initialHostGroupId = eventDetails.hostGroupId;
-		if (!initialHostGroupId && ownedDefault) {
-			initialHostGroupId = ownedDefault;
-		}
-
-		if (initialHostGroupId && initialHostGroupId !== eventDetails.hostGroupId) {
-			updateEventDetails({ hostGroupId: initialHostGroupId });
 		}
 
 		const searchParams = new URLSearchParams(window.location.search);

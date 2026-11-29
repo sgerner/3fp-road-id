@@ -28,47 +28,110 @@
 	} from '#lib/utils/roadId';
 
 	const { data } = $props();
-	function getPageData() {
-		return data ?? {};
+	function buildProfileSeed(sourceData = {}) {
+		const seedUser = sourceData.currentUser ?? null;
+		const seedProfile = sourceData.profile ?? null;
+		const seedRoadId = sourceData.roadIdProfile ?? null;
+		const seedContext = sourceData.context ?? {
+			location: '',
+			interests: [],
+			recommendation_focus: []
+		};
+		const seedAccountName = seedProfile?.full_name ?? seedUser?.user_metadata?.full_name ?? '';
+		const seedAccountPhone = formatPhoneNumber(seedProfile?.phone ?? '');
+		const seedLinkedCodes =
+			Array.isArray(sourceData.linkedCodes) && sourceData.linkedCodes.length
+				? [...sourceData.linkedCodes]
+				: (sourceData.claimedCodes ?? []).map((code) => ({ code, created_at: null }));
+		return {
+			userId: seedUser?.id ?? null,
+			fullName: seedUser ? seedAccountName || seedUser?.email || '' : '',
+			phone: seedUser ? seedAccountPhone : '',
+			avatarUrl: seedUser ? (seedProfile?.avatar_url ?? '') : '',
+			bio: seedUser ? (seedProfile?.bio ?? '') : '',
+			hasSmsSubscription: Boolean(seedUser && sourceData.hasSmsSubscription === true),
+			smsPhone: seedUser ? (sourceData.smsPreferences?.phone ?? '') : '',
+			smsConsent: Boolean(seedUser && sourceData.smsPreferences?.status === 'active'),
+			smsRideReminders: Boolean(seedUser && sourceData.smsPreferences?.ride_reminders === true),
+			smsVolunteerReminders: Boolean(
+				seedUser && sourceData.smsPreferences?.volunteer_reminders === true
+			),
+			smsAdminMessages: Boolean(seedUser && sourceData.smsPreferences?.admin_messages === true),
+			smsBikeValetMessages: Boolean(
+				seedUser && sourceData.smsPreferences?.bike_valet_messages === true
+			),
+			location: seedUser ? (seedContext?.location ?? '') : '',
+			interests: seedUser ? [...(seedContext?.interests ?? [])] : [],
+			recommendationFocus: seedUser ? [...(seedContext?.recommendation_focus ?? [])] : [],
+			locationConfirmation: seedUser ? (seedContext?.home_location?.label ?? '') : '',
+			emergencyFullName: seedUser
+				? String(seedRoadId?.full_name || seedAccountName || '').trim()
+				: '',
+			emergencyPhone: seedUser
+				? formatPhoneNumber(seedRoadId?.phone || seedProfile?.phone || '')
+				: '',
+			emergencyNameOverridden: Boolean(seedUser && String(seedRoadId?.full_name ?? '').trim()),
+			emergencyPhoneOverridden: Boolean(seedUser && String(seedRoadId?.phone ?? '').trim()),
+			emergencyBloodType: seedUser ? (seedRoadId?.blood_type ?? '') : '',
+			emergencyAllergies: seedUser ? (seedRoadId?.allergies ?? '') : '',
+			emergencyMedication: seedUser ? (seedRoadId?.medication ?? '') : '',
+			emergencyContacts: seedUser
+				? (sourceData.emergencyContacts ?? []).map((contact) => ({
+						id: contact.id ?? null,
+						contact_name: contact.contact_name ?? '',
+						contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
+						contact_relationship: contact.contact_relationship ?? ''
+					}))
+				: [],
+			linkedCodes: seedUser ? seedLinkedCodes : [],
+			claimedNoticeCode: seedUser ? (sourceData.claimedCode ?? null) : null
+		};
 	}
-	const pageData = getPageData();
 
-	const currentUser = pageData.currentUser ?? null;
-	const recommendationOptions = (pageData.recommendationOptions ?? []).filter(Boolean);
-	const interestSuggestions = (pageData.interestSuggestions ?? []).filter(Boolean);
-	const existingProfile = pageData.profile ?? null;
-	const existingRoadId = pageData.roadIdProfile ?? null;
-	const publicOrigin = String(pageData.publicOrigin || 'https://3fp.org').replace(/\/+$/, '');
-	const existingContext = pageData.context ?? {
-		location: '',
-		interests: [],
-		recommendation_focus: []
-	};
+	function getInitialProfileSeed() {
+		return buildProfileSeed(data ?? {});
+	}
 
-	const defaultAccountName =
-		existingProfile?.full_name ?? currentUser?.user_metadata?.full_name ?? '';
-	const defaultAccountPhone = formatPhoneNumber(existingProfile?.phone ?? '');
+	const initialSeed = getInitialProfileSeed();
+	const pageData = $derived(data ?? {});
 
-	let fullName = $state(defaultAccountName || currentUser?.email || '');
-	let phone = $state(defaultAccountPhone);
-	let avatarUrl = $state(existingProfile?.avatar_url ?? '');
-	let bio = $state(existingProfile?.bio ?? '');
+	const currentUser = $derived(pageData.currentUser ?? null);
+	const recommendationOptions = $derived((pageData.recommendationOptions ?? []).filter(Boolean));
+	const interestSuggestions = $derived((pageData.interestSuggestions ?? []).filter(Boolean));
+	const existingProfile = $derived(pageData.profile ?? null);
+	const existingRoadId = $derived(pageData.roadIdProfile ?? null);
+	const publicOrigin = $derived(
+		String(pageData.publicOrigin || 'https://3fp.org').replace(/\/+$/, '')
+	);
+	const existingContext = $derived(
+		pageData.context ?? {
+			location: '',
+			interests: [],
+			recommendation_focus: []
+		}
+	);
 
-	let hasSmsSubscription = $state(pageData.hasSmsSubscription === true);
-	let smsPhone = $state(pageData.smsPreferences?.phone ?? '');
-	let smsConsent = $state(pageData.smsPreferences?.status === 'active');
-	let smsRideReminders = $state(pageData.smsPreferences?.ride_reminders === true);
-	let smsVolunteerReminders = $state(pageData.smsPreferences?.volunteer_reminders === true);
-	let smsAdminMessages = $state(pageData.smsPreferences?.admin_messages === true);
-	let smsBikeValetMessages = $state(pageData.smsPreferences?.bike_valet_messages === true);
-	let location = $state(existingContext?.location ?? '');
-	let interests = $state([...(existingContext?.interests ?? [])]);
-	let recommendationFocus = $state([...(existingContext?.recommendation_focus ?? [])]);
+	let hydratedUserId = $state(initialSeed.userId);
+	let fullName = $state(initialSeed.fullName);
+	let phone = $state(initialSeed.phone);
+	let avatarUrl = $state(initialSeed.avatarUrl);
+	let bio = $state(initialSeed.bio);
+
+	let hasSmsSubscription = $state(initialSeed.hasSmsSubscription);
+	let smsPhone = $state(initialSeed.smsPhone);
+	let smsConsent = $state(initialSeed.smsConsent);
+	let smsRideReminders = $state(initialSeed.smsRideReminders);
+	let smsVolunteerReminders = $state(initialSeed.smsVolunteerReminders);
+	let smsAdminMessages = $state(initialSeed.smsAdminMessages);
+	let smsBikeValetMessages = $state(initialSeed.smsBikeValetMessages);
+	let location = $state(initialSeed.location);
+	let interests = $state(initialSeed.interests);
+	let recommendationFocus = $state(initialSeed.recommendationFocus);
 	let customInterest = $state('');
 	let saving = $state(false);
 	let saveError = $state('');
 	let saveSuccess = $state('');
-	let locationConfirmation = $state(existingContext?.home_location?.label ?? '');
+	let locationConfirmation = $state(initialSeed.locationConfirmation);
 	let uploadingAvatar = $state(false);
 	let avatarError = $state('');
 	/** @type {any} */
@@ -77,38 +140,77 @@
 	// ---------------------------
 	// Emergency ID / Safety & Road ID State (decoupled from SMS opt-ins)
 	// ---------------------------
-	let emergencyFullName = $state(
-		String(existingRoadId?.full_name || defaultAccountName || '').trim()
-	);
-	let emergencyPhone = $state(
-		formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
-	);
-	let emergencyNameOverridden = $state(Boolean(String(existingRoadId?.full_name ?? '').trim()));
-	let emergencyPhoneOverridden = $state(Boolean(String(existingRoadId?.phone ?? '').trim()));
+	let emergencyFullName = $state(initialSeed.emergencyFullName);
+	let emergencyPhone = $state(initialSeed.emergencyPhone);
+	let emergencyNameOverridden = $state(initialSeed.emergencyNameOverridden);
+	let emergencyPhoneOverridden = $state(initialSeed.emergencyPhoneOverridden);
+	// svelte-ignore state_referenced_locally
 	let emergencyBloodType = $state(existingRoadId?.blood_type ?? '');
-	let emergencyAllergies = $state(existingRoadId?.allergies ?? '');
-	let emergencyMedication = $state(existingRoadId?.medication ?? '');
+	let emergencyAllergies = $state(initialSeed.emergencyAllergies);
+	let emergencyMedication = $state(initialSeed.emergencyMedication);
 
-	let emergencyContacts = $state(
-		(pageData.emergencyContacts ?? []).map((contact) => ({
-			id: contact.id ?? null,
-			contact_name: contact.contact_name ?? '',
-			contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
-			contact_relationship: contact.contact_relationship ?? ''
-		}))
-	);
+	let emergencyContacts = $state(initialSeed.emergencyContacts);
 	let newContact = $state({
 		contact_name: '',
 		contact_phone: '',
 		contact_relationship: ''
 	});
 
-	let linkedCodes = $state(
-		Array.isArray(pageData.linkedCodes) && pageData.linkedCodes.length
-			? [...pageData.linkedCodes]
-			: (pageData.claimedCodes ?? []).map((code) => ({ code, created_at: null }))
-	);
-	let claimedNoticeCode = $state(pageData.claimedCode ?? null);
+	let linkedCodes = $state(initialSeed.linkedCodes);
+	let claimedNoticeCode = $state(initialSeed.claimedNoticeCode);
+
+	$effect(() => {
+		const snapshot = pageData;
+		const nextUserId = currentUser?.id ?? null;
+		if (hydratedUserId === nextUserId) {
+			if (nextUserId && snapshot.claimedCode && snapshot.claimedCode !== claimedNoticeCode) {
+				claimedNoticeCode = snapshot.claimedCode;
+			}
+			return;
+		}
+		const seed = buildProfileSeed(snapshot);
+		hydratedUserId = seed.userId;
+		fullName = seed.fullName;
+		phone = seed.phone;
+		avatarUrl = seed.avatarUrl;
+		bio = seed.bio;
+		hasSmsSubscription = seed.hasSmsSubscription;
+		smsPhone = seed.smsPhone;
+		smsConsent = seed.smsConsent;
+		smsRideReminders = seed.smsRideReminders;
+		smsVolunteerReminders = seed.smsVolunteerReminders;
+		smsAdminMessages = seed.smsAdminMessages;
+		smsBikeValetMessages = seed.smsBikeValetMessages;
+		location = seed.location;
+		interests = seed.interests;
+		recommendationFocus = seed.recommendationFocus;
+		locationConfirmation = seed.locationConfirmation;
+		emergencyFullName = seed.emergencyFullName;
+		emergencyPhone = seed.emergencyPhone;
+		emergencyNameOverridden = seed.emergencyNameOverridden;
+		emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
+		emergencyBloodType = seed.emergencyBloodType;
+		emergencyAllergies = seed.emergencyAllergies;
+		emergencyMedication = seed.emergencyMedication;
+		emergencyContacts = seed.emergencyContacts;
+		linkedCodes = seed.linkedCodes;
+		claimedNoticeCode = seed.claimedNoticeCode;
+		if (!seed.userId) {
+			customInterest = '';
+			saveError = '';
+			saveSuccess = '';
+			avatarError = '';
+			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
+			claimCodeInput = '';
+			claimError = '';
+			claimSuccess = '';
+			confirmUnlinkCode = '';
+			emergencySaveError = '';
+			emergencySaveSuccess = '';
+			contactError = '';
+			contactSuccess = '';
+		}
+	});
 	let claimCodeInput = $state('');
 	let claimingCode = $state(false);
 	let claimError = $state('');
