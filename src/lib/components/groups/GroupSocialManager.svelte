@@ -30,6 +30,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		IMAGE_STYLE_PRESETS,
 		buildArtworkStyleOptions,
@@ -3244,78 +3245,83 @@
 							<!-- /composer-form -->
 
 							<!-- RIGHT: Live preview pane -->
-							<aside
-								class="composer-preview"
-								class:composer-preview--expanded={composerPreviewExpandedEffective}
-								class:composer-preview--mobile-open={mobilePreviewOpenEffective}
+							<LandmarkAside
+								ariaLabelledby="social-composer-preview-heading"
+								class={`${mobilePreviewOpenEffective ? 'flex w-full flex-1' : 'hidden lg:flex'} ${composerPreviewExpandedEffective ? 'w-full' : 'lg:w-64 lg:shrink-0'} min-h-0`}
 							>
-								<div class="composer-preview__header">
-									<div class="flex items-center gap-2">
-										<span class="preview-label">Preview</span>
-										<span class={postTargetClass(composerPostTarget)}>
-											{postTargetLabel(composerPostTarget)}
-										</span>
-									</div>
-									{#if getDraftPreviewImage()?.url}
-										<button
-											type="button"
-											class="composer-preview-toggle composer-preview-toggle--desktop"
-											onclick={toggleComposerPreviewExpanded}
-										>
-											<IconMaximize2 class="h-3.5 w-3.5" />
-											View large
-										</button>
-										{#if mobilePreviewOpenEffective}
+								<div
+									class="composer-preview"
+									class:composer-preview--expanded={composerPreviewExpandedEffective}
+									class:composer-preview--mobile-open={mobilePreviewOpenEffective}
+								>
+									<div class="composer-preview__header">
+										<div class="flex items-center gap-2">
+											<h3 id="social-composer-preview-heading" class="preview-label">Preview</h3>
+											<span class={postTargetClass(composerPostTarget)}>
+												{postTargetLabel(composerPostTarget)}
+											</span>
+										</div>
+										{#if getDraftPreviewImage()?.url}
 											<button
 												type="button"
-												class="composer-preview-toggle composer-preview-toggle--mobile lg:hidden"
-												onclick={closeMobilePreview}
+												class="composer-preview-toggle composer-preview-toggle--desktop"
+												onclick={toggleComposerPreviewExpanded}
 											>
-												<IconMinimize2 class="h-3.5 w-3.5" />
-												Back to editor
+												<IconMaximize2 class="h-3.5 w-3.5" />
+												View large
 											</button>
+											{#if mobilePreviewOpenEffective}
+												<button
+													type="button"
+													class="composer-preview-toggle composer-preview-toggle--mobile lg:hidden"
+													onclick={closeMobilePreview}
+												>
+													<IconMinimize2 class="h-3.5 w-3.5" />
+													Back to editor
+												</button>
+											{/if}
 										{/if}
+									</div>
+									<div class="composer-preview__image-wrap">
+										{#if getDraftPreviewImage()?.url}
+											<img
+												src={getDraftPreviewImage().url}
+												alt="Draft preview"
+												class="composer-preview__image"
+												class:composer-preview__image--expanded={composerPreviewExpanded}
+											/>
+										{:else}
+											<div class="composer-preview__placeholder">
+												<IconImage class="h-10 w-10" />
+												<span class="mt-2 text-center text-xs"
+													>Image appears here after generation</span
+												>
+											</div>
+										{/if}
+									</div>
+									{#if !isComposerStoryTarget()}
+										<div class="composer-preview__caption">
+											{#if composerCaption.trim()}
+												<p class="composer-preview__caption-text">{composerCaption.trim()}</p>
+											{:else}
+												<p class="text-sm italic opacity-30">Your caption will appear here…</p>
+											{/if}
+										</div>
 									{/if}
-								</div>
-								<div class="composer-preview__image-wrap">
-									{#if getDraftPreviewImage()?.url}
-										<img
-											src={getDraftPreviewImage().url}
-											alt="Draft preview"
-											class="composer-preview__image"
-											class:composer-preview__image--expanded={composerPreviewExpanded}
-										/>
-									{:else}
-										<div class="composer-preview__placeholder">
-											<IconImage class="h-10 w-10" />
-											<span class="mt-2 text-center text-xs"
-												>Image appears here after generation</span
-											>
+									{#if effectiveScheduleBucket}
+										<div class="composer-preview__time">
+											<IconClock class="h-3 w-3 flex-shrink-0" />
+											{new Intl.DateTimeFormat(undefined, {
+												weekday: 'short',
+												month: 'short',
+												day: 'numeric',
+												hour: 'numeric',
+												minute: '2-digit'
+											}).format(effectiveScheduleBucket)}
 										</div>
 									{/if}
 								</div>
-								{#if !isComposerStoryTarget()}
-									<div class="composer-preview__caption">
-										{#if composerCaption.trim()}
-											<p class="composer-preview__caption-text">{composerCaption.trim()}</p>
-										{:else}
-											<p class="text-sm italic opacity-30">Your caption will appear here…</p>
-										{/if}
-									</div>
-								{/if}
-								{#if effectiveScheduleBucket}
-									<div class="composer-preview__time">
-										<IconClock class="h-3 w-3 flex-shrink-0" />
-										{new Intl.DateTimeFormat(undefined, {
-											weekday: 'short',
-											month: 'short',
-											day: 'numeric',
-											hour: 'numeric',
-											minute: '2-digit'
-										}).format(effectiveScheduleBucket)}
-									</div>
-								{/if}
-							</aside>
+							</LandmarkAside>
 						</div>
 						<!-- /composer-body -->
 
@@ -4939,9 +4945,11 @@
 		}
 	}
 
-	.preview-label {
+	.composer-preview__header .preview-label {
+		margin: 0;
 		font-size: 0.6875rem;
 		font-weight: 600;
+		line-height: 1.2;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 		color: var(--color-surface-500);

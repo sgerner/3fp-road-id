@@ -39,6 +39,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 	import GroupSiteAiAssistant from '#lib/components/groups/GroupSiteAiAssistant.svelte';
 	import GroupSiteBlockEditor from '#lib/components/groups/GroupSiteBlockEditor.svelte';
@@ -2230,7 +2231,10 @@
 			: ''}"
 	>
 		{#if showPreview}
-			<aside class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last">
+			<LandmarkAside
+				ariaLabel="Published presence preview"
+				class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last"
+			>
 				<GroupSitePreview
 					bind:mode={previewMode}
 					directorySrc={directoryPreviewSrc}
@@ -2240,7 +2244,7 @@
 					title={liveGroupDraft.name || data.group.name}
 					{dirty}
 				/>
-			</aside>
+			</LandmarkAside>
 		{/if}
 
 		<div
