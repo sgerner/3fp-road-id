@@ -11,6 +11,7 @@
 		"build": "vite build",
 		"preview": "vite preview",
 		"test": "node --test src/lib/server/*.test.js src/lib/security/*.test.js",
+		"test:farin": "bash ops/farin/test-deployer.sh",
 		"test:db": "node scripts/test-db.mjs",
 		"test:stripe-webhook": "node scripts/with-webhook-test-server.mjs",
 		"test:server-sanitizer": "node --no-experimental-require-module scripts/check-server-sanitizer.mjs",

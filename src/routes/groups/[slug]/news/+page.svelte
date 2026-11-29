@@ -6,6 +6,7 @@
 	import IconNewspaper from '@lucide/svelte/icons/newspaper';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import { page } from '$app/state';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
@@ -186,8 +187,7 @@
 />
 
 <div class="mx-auto w-full max-w-5xl pb-12">
-	<nav
-		aria-label="Breadcrumb"
+	<BreadcrumbNav
 		class="mb-4 flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.14em] uppercase"
 	>
 		<a class="text-surface-300 hover:text-primary-500" href="/groups">Groups</a>
@@ -196,8 +196,8 @@
 			>{data.group.name}</a
 		>
 		<span class="text-surface-500" aria-hidden="true">/</span>
-		<span class="text-primary-500">Updates</span>
-	</nav>
+		<span aria-current="page" class="text-primary-500">Updates</span>
+	</BreadcrumbNav>
 
 	<!-- Hero Section -->
 	<section class="news-hero" aria-labelledby="group-news-heading">

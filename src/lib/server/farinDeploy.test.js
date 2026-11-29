@@ -117,8 +117,23 @@ exit 0
 			join(binDir, 'curl'),
 			`#!/usr/bin/env bash
 set -Eeuo pipefail
+dump_file=''
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--dump-header | -D)
+			dump_file="$2"
+			shift 2
+			;;
+		*)
+			shift
+			;;
+	esac
+done
 if [[ "\${FARIN_TEST_CURL_FAIL:-0}" == '1' ]]; then
 	exit 22
+fi
+if [[ -n "$dump_file" ]]; then
+	printf 'HTTP/2 200\\r\\npermissions-policy: camera=(), geolocation=(), microphone=()\\r\\n\\r\\n' > "$dump_file"
 fi
 exit 0
 `,
@@ -191,6 +206,9 @@ exec /usr/bin/install "\${args[@]}"
 			join(authorDir, 'ops/farin/compose.yaml'),
 			'services:\n  web:\n    image: 3fp-road-id:farin\n'
 		);
+		writeFileSync(join(authorDir, 'ops/farin/deploy-release.sh'), harnessScript, {
+			mode: 0o644
+		});
 		writeFileSync(join(authorDir, 'version.txt'), 'v1\n');
 		git(authorDir, ['add', '.'], gitEnv);
 		git(authorDir, ['commit', '-m', 'Initial production commit'], gitEnv);
