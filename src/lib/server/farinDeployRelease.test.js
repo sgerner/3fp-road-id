@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -518,6 +518,9 @@ async function waitForMarker(filePath, substring, timeoutMs = 5000) {
 
 test('deploy-release.sh passes bash -n syntax validation and guards overrides behind EUID != 0', () => {
 	execFileSync('bash', ['-n', DEPLOY_SCRIPT], { stdio: 'pipe' });
+	if (spawnSync('shellcheck', ['--version'], { stdio: 'ignore' }).status === 0) {
+		execFileSync('shellcheck', [DEPLOY_SCRIPT], { stdio: 'pipe' });
+	}
 	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
 	assert.match(scriptSource, /if \[\[ "\$EUID" -ne 0 \]\]; then/);
 	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:farin-rollback'/);

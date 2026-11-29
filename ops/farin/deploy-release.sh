@@ -162,7 +162,7 @@ verify_health() {
 			break
 		fi
 		if ((attempt < health_max_attempts)); then
-			sleep "$health_poll_seconds" </dev/null >/dev/null 2>&1 9>&- &
+			sleep "$health_poll_seconds" >/dev/null 2>&1 9>&- &
 			health_sleep_pid=$!
 			wait "$health_sleep_pid" || true
 			health_sleep_pid=''
@@ -316,6 +316,7 @@ deploy_ref=''
 expected_commit=''
 IFS= read -r deploy_ref || true
 IFS= read -r expected_commit || true
+exec </dev/null
 case "$deploy_ref" in
 	refs/heads/main) ;;
 	refs/tags/*) ;;
