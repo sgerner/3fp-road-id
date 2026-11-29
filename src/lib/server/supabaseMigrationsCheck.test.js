@@ -9,6 +9,7 @@ import {
 	MIGRATION_FILENAME_PATTERN,
 	checkSupabaseMigrations,
 	parseArgs,
+	parseUtcTimestamp14,
 	resolveBaseRef,
 	runCli
 } from '../../../scripts/check-supabase-migrations.mjs';
@@ -308,6 +309,87 @@ test('rejects invalid filenames, subdirectories, and duplicate 14-digit prefixes
 	assert.ok(
 		result.errors.some((err) => /Duplicate 14-digit migration version "20261128010000"/.test(err))
 	);
+});
+
+test('validates 14-digit UTC calendar timestamps and rejects non-round-tripping dates and times', (t) => {
+	assert.equal(parseUtcTimestamp14('20261128183000')?.toISOString(), '2026-11-28T18:30:00.000Z');
+	assert.equal(parseUtcTimestamp14('20280229235959')?.toISOString(), '2028-02-29T23:59:59.000Z');
+	assert.equal(parseUtcTimestamp14('20000229000000')?.toISOString(), '2000-02-29T00:00:00.000Z');
+
+	for (const invalidVersion of [
+		'20260001000000', // month 00
+		'20261301000000', // month 13
+		'20260100000000', // day 00
+		'20260132000000', // Jan 32
+		'20260431000000', // Apr 31
+		'20261131000000', // Nov 31
+		'20260229000000', // non-leap Feb 29
+		'21000229000000', // century non-leap Feb 29
+		'20261128240000', // hour 24
+		'20261128250000', // hour 25
+		'20261128126000', // minute 60
+		'20261128120060', // second 60
+		'00990101000000', // two-digit Date.UTC rollover year
+		'20261128', // short
+		'2026112812000a' // non-digit
+	]) {
+		assert.equal(parseUtcTimestamp14(invalidVersion), null, `Expected ${invalidVersion} to fail`);
+	}
+
+	const { workDir } = createMigrationFixture(t);
+	git(workDir, ['checkout', '-b', 'feat/invalid-timestamps']);
+
+	const invalidFiles = [
+		'20260015000000_zero_month.sql',
+		'20260229000000_non_leap_feb_29.sql',
+		'20261128120060_bad_second.sql',
+		'20261128126000_bad_minute.sql',
+		'20261128240000_bad_hour.sql',
+		'20261131000000_nov_31.sql',
+		'20261301000000_add_table.sql'
+	];
+	for (const fileName of invalidFiles) {
+		writeMigration(workDir, fileName, 'select 1;\n');
+	}
+	writeMigration(workDir, '20280229235959_valid_leap_day.sql', 'select 1;\n');
+
+	/** @type {string[]} */
+	const stderrLines = [];
+	const exitCode = runCli([], {
+		cwd: workDir,
+		env: {},
+		now: FIXED_NOW,
+		stdout: () => {},
+		stderr: (line) => stderrLines.push(line)
+	});
+	assert.equal(exitCode, 1);
+
+	const result = checkSupabaseMigrations({ cwd: workDir, env: {}, now: FIXED_NOW });
+	assert.equal(result.ok, false);
+	assert.equal(result.errors.length, invalidFiles.length);
+	for (const fileName of invalidFiles) {
+		const version = fileName.slice(0, 14);
+		assert.ok(
+			result.errors.some(
+				(err) =>
+					err.includes(`Invalid migration timestamp "${version}"`) &&
+					err.includes(`supabase/migrations/${fileName}`)
+			),
+			`Expected invalid timestamp error for ${fileName}, got: ${result.errors.join('\n')}`
+		);
+	}
+	assert.ok(
+		stderrLines.some((line) => line.includes('20261301000000_add_table.sql')),
+		`Expected CLI stderr to mention 20261301000000_add_table.sql`
+	);
+
+	// Removing all invalid-timestamp files leaves the valid leap-day migration passing
+	for (const fileName of invalidFiles) {
+		fs.unlinkSync(path.join(workDir, 'supabase/migrations', fileName));
+	}
+	const validAfterCleanup = checkSupabaseMigrations({ cwd: workDir, env: {}, now: FIXED_NOW });
+	assert.equal(validAfterCleanup.ok, true, validAfterCleanup.errors.join('\n'));
+	assert.deepEqual(validAfterCleanup.addedFiles, ['20280229235959_valid_leap_day.sql']);
 });
 
 test('rejects edits, renames, and deletions of committed base migrations', (t) => {

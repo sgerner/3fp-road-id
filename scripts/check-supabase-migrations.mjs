@@ -232,7 +232,7 @@ function formatUtcTimestamp14(date) {
  * @param {string} version
  * @returns {Date | null}
  */
-function parseUtcTimestamp14(version) {
+export function parseUtcTimestamp14(version) {
 	if (!/^\d{14}$/.test(version)) return null;
 	const year = Number(version.slice(0, 4));
 	const month = Number(version.slice(4, 6));
@@ -399,17 +399,25 @@ export function checkSupabaseMigrations(options = {}) {
 
 		const content = fs.readFileSync(path.join(migrationsDir, entry.name));
 		const oid = hashGitBlob(content, hashAlgorithm);
-		const validName = MIGRATION_FILENAME_PATTERN.test(entry.name);
+		const matchesPattern = MIGRATION_FILENAME_PATTERN.test(entry.name);
+		const version = matchesPattern ? entry.name.slice(0, 14) : '';
+		const validTimestamp = matchesPattern && parseUtcTimestamp14(version) !== null;
+		const validName = matchesPattern && validTimestamp;
 		workingFiles.set(entry.name, { oid, validName });
 
-		if (!validName) {
+		if (!matchesPattern) {
 			errors.push(
 				`Invalid migration filename "${MIGRATIONS_SUBDIR}/${entry.name}": must match ${MIGRATION_FILENAME_PATTERN} (for example: 20261128140000_describe_change.sql).`
 			);
 			continue;
 		}
 
-		const version = entry.name.slice(0, 14);
+		if (!validTimestamp) {
+			errors.push(
+				`Invalid migration timestamp "${version}" in "${MIGRATIONS_SUBDIR}/${entry.name}": 14-digit prefix must be a valid UTC calendar timestamp (YYYYMMDDHHMMSS).`
+			);
+			continue;
+		}
 		const existingForVersion = seenVersions.get(version);
 		if (existingForVersion) {
 			errors.push(
@@ -428,6 +436,7 @@ export function checkSupabaseMigrations(options = {}) {
 		const match = /^(\d{14})_/.exec(baseName);
 		if (!match) continue;
 		const version = match[1];
+		if (parseUtcTimestamp14(version) === null) continue;
 		if (maxBaseVersion === null || version > maxBaseVersion) {
 			maxBaseVersion = version;
 			maxBaseFile = baseName;
