@@ -385,14 +385,18 @@ test('ops/farin/Dockerfile labels both build and runtime stages while preserving
 	assert.match(buildStage, /^LABEL\s+org\.3fp\.service="web"$/m);
 	assert.match(runtimeStage, /^LABEL\s+org\.3fp\.service="web"$/m);
 
-	assert.match(buildStage, /^COPY package\.json package-lock\.json \.\//m);
-	assert.match(buildStage, /^RUN npm ci$/m);
+	assert.match(buildStage, /^COPY package\.json package-lock\.json \.npmrc \.\//m);
+	assert.match(buildStage, /^RUN --mount=type=cache,target=\/root\/\.npm npm ci$/m);
+	assert.match(buildStage, /^COPY static \.\/static$/m);
 	assert.match(
 		buildStage,
 		/^RUN --mount=type=secret,id=production_env,target=\/app\/\.env,required=true npm run build$/m
 	);
+	assert.match(
+		buildStage,
+		/^RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules\/\.vite$/m
+	);
 	assert.match(runtimeStage, /^COPY --from=build --chown=node:node \/app\/build \.\/build$/m);
-	assert.match(runtimeStage, /^COPY --from=build --chown=node:node \/app\/static \.\/static$/m);
 	assert.match(
 		runtimeStage,
 		/^COPY --from=build --chown=node:node \/app\/node_modules \.\/node_modules$/m
