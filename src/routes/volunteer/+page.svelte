@@ -1,23 +1,15 @@
 <script>
 	import VolunteerEventsExplorer from '#lib/components/volunteer/VolunteerEventsExplorer.svelte';
+	import { buildVolunteerExplorerProps } from '#lib/volunteer/event-utils.js';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import { page } from '$app/state';
 
 	/** @type {{ data: Record<string, any> }} */
 	const { data } = $props();
 
-	const events = $derived((data?.events ?? []).filter(Boolean));
-	const hostGroups = $derived((data?.hostGroups ?? []).filter(Boolean));
-	const eventTypes = $derived((data?.eventTypes ?? []).filter(Boolean));
-	const hostOrgs = $derived((data?.hostOrgs ?? data?.organizations ?? []).filter(Boolean));
-	const opportunities = $derived(
-		(data?.volunteer_opportunities ?? data?.volunteerOpportunities ?? []).filter(Boolean)
-	);
-	/** @type {any} */
-	const currentUser = $derived(data?.user ?? null);
-	/** @type {any} */
+	const explorerProps = $derived(buildVolunteerExplorerProps(data));
 	const authRequired = $derived(
-		page.url.searchParams.get('auth') === 'required' && !currentUser?.id
+		page.url.searchParams.get('auth') === 'required' && !explorerProps.user?.id
 	);
 </script>
 
@@ -44,12 +36,7 @@
 		</section>
 	{/if}
 	<VolunteerEventsExplorer
-		eventsData={events}
-		hostGroupsData={hostGroups}
-		eventTypesData={eventTypes}
-		hostOrgsData={hostOrgs}
-		opportunitiesData={opportunities}
-		user={currentUser}
+		{...explorerProps}
 		title="Volunteer."
 		description="Browse rides, pop-up shops, workshops, and more. Filter by host, type, and location to find the right place to pitch in."
 		showCreateButton={true}
