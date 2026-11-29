@@ -12,12 +12,13 @@
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
 	import { filterLearnAttachmentAssets } from '#lib/learn/altText';
 	import { page } from '$app/state';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data, form } = $props();
@@ -315,8 +316,8 @@
 				asset.file_name.trim().length > 0
 		)
 	);
-	const seoTitle = $derived.by(() => cleanSeoText(data.article.title || 'Learn'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(data.article.title || 'Learn'));
+	const seoDescription = $derived(
 		limitSeoText(
 			data.article.summary ||
 				`${seoTitle} in the 3 Feet Please learn library, with explanations, examples, and practical guidance.`,
@@ -324,15 +325,7 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['revision']));
-	const seoImage = $derived.by(() => {
-		const image = data.article.cover_image_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(resolveSeoImageUrl(data.article.cover_image_url, page.url.origin));
 	const optimizedArticleImage = $derived(
 		optimizedImageUrl(data.article.cover_image_url, { width: 1200, height: 600, quality: 68 })
 	);
@@ -389,7 +382,7 @@
 				url: buildAbsoluteUrl(page.url.origin, '/')
 			}
 		};
-		return toJsonLd([breadcrumbs, article]);
+		return [breadcrumbs, article];
 	});
 
 	function formatDate(value, withTime = false) {
@@ -403,35 +396,15 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{seoTitle} · Learn | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={data.viewingRevision
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="article" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} · Learn | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} · Learn | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} · Learn | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="article"
+	noindex={Boolean(data.viewingRevision)}
+	structuredData={seoStructuredData}
+/>
 
 <!-- Reading progress bar (fixed to viewport top) -->
 <div class="progress-bar-track" aria-hidden="true">
