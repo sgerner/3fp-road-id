@@ -257,3 +257,133 @@ test('authoring forms and CoverMediaField defer AI catalogs until studio modal d
 		/import\(\s*['"]#lib\/components\/ai\/ArtworkStudioModal\.svelte['"]\s*\)/
 	);
 });
+
+test('ArtworkStudioModal reveals generated mobile candidates, retains focus, sizes mode tabs, and styles stacked dialogs', () => {
+	const studioSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/ai/ArtworkStudioModal.svelte'),
+		'utf8'
+	);
+
+	// Stage reveal after generateCandidate() gated on <900px and prefers-reduced-motion
+	assert.match(
+		studioSource,
+		/window\.matchMedia\(\s*['"]\(prefers-reduced-motion:\s*reduce\)['"]\s*\)/,
+		'ArtworkStudioModal must gate smooth scrolling with prefers-reduced-motion'
+	);
+	assert.match(
+		studioSource,
+		/!window\.matchMedia\(\s*['"]\(min-width:\s*900px\)['"]\s*\)\.matches/,
+		'ArtworkStudioModal must scroll stage into view below 900px'
+	);
+	assert.match(
+		studioSource,
+		/bodyEl\.scrollTo\(\s*\{[\s\S]*?behavior:\s*prefersReducedMotion\(\)\s*\?\s*['"]auto['"]\s*:\s*['"]smooth['"]/,
+		'ArtworkStudioModal must scroll .artwork-studio-body to reveal .artwork-studio-stage'
+	);
+	assert.match(
+		studioSource,
+		/candidateAltInputEl\?\.focus\?\.\(\s*\{\s*preventScroll:\s*true\s*\}\s*\)/,
+		'ArtworkStudioModal must focus the candidate alt input without overriding stage alignment'
+	);
+	assert.match(
+		studioSource,
+		/restoreControlsFocusAfterFailure\(\s*previousTriggerEl,\s*validationFailed\s*\)/,
+		'ArtworkStudioModal must restore keyboard focus inside controls when validation or generation fails'
+	);
+
+	// Compact mobile chrome below 640px
+	assert.match(
+		studioSource,
+		/<p[\s\S]*?id=\{descId\}[\s\S]*?\bhidden\b[\s\S]*?\bsm:block\b/,
+		'Header description copy must be hidden below 640px while preserving descId in DOM'
+	);
+	assert.match(
+		studioSource,
+		/<footer class="artwork-studio-footer">[\s\S]*?<p class="[^"]*\bhidden\b[^"]*\bsm:block\b/,
+		'Footer helper copy must be hidden below 640px'
+	);
+
+	// 44px (2.75rem) mode tabs and coarse-pointer sizing
+	assert.match(
+		studioSource,
+		/\.artwork-mode-tab\s*\{[\s\S]*?min-height:\s*2\.75rem;/,
+		'.artwork-mode-tab must set min-height: 2.75rem (44px)'
+	);
+	assert.match(
+		studioSource,
+		/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.artwork-mode-tab\s*\{[\s\S]*?min-height:\s*2\.75rem;/,
+		'.artwork-mode-tab must enforce 2.75rem min-height on coarse pointers'
+	);
+
+	// Stacked dialog rules for social authoring
+	assert.match(
+		studioSource,
+		/\.artwork-studio-dialog--stacked\s*\{[\s\S]*?z-index:\s*120;/,
+		'.artwork-studio-dialog--stacked must define an elevated z-index'
+	);
+	assert.match(
+		studioSource,
+		/\.artwork-studio-dialog--stacked::backdrop\s*\{[\s\S]*?background:\s*rgb\(0 0 0 \/ 90%\);/,
+		'.artwork-studio-dialog--stacked::backdrop must define dark backdrop styling'
+	);
+});
+
+test('CoverMediaField and ArtworkStudioModal enforce WCAG AA light-mode contrast on dark asphalt surfaces', () => {
+	const studioSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/ai/ArtworkStudioModal.svelte'),
+		'utf8'
+	);
+	const coverFieldSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/ai/CoverMediaField.svelte'),
+		'utf8'
+	);
+
+	// Modal heading overrides .app-shell h2 light-mode surface-950 rule
+	assert.match(
+		studioSource,
+		/<h2[^>]*class="(?:[^"]*\s)?text-surface-50!(?:\s[^"]*)?"/,
+		'ArtworkStudioModal <h2> must include text-surface-50! for light-mode contrast'
+	);
+	assert.match(
+		studioSource,
+		/\.artwork-studio-muted\s*\{\s*color:\s*var\(--color-surface-300\);\s*\}/,
+		'ArtworkStudioModal secondary text must use --color-surface-300'
+	);
+	assert.match(
+		studioSource,
+		/\.artwork-studio-dialog\s+:global\(:is\(\.input,\s*\.select,\s*\.textarea\)\)\s*\{[\s\S]*?background-color:\s*var\(--color-surface-950\);[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'ArtworkStudioModal must scope dark-asphalt form control colors'
+	);
+	assert.match(
+		studioSource,
+		/\.artwork-studio-dialog[\s\S]*?:global\(:is\(\.btn,\s*\.btn-icon\):is\(\.preset-tonal-surface,\s*\[class\*='preset-outlined'\]\)\)\s*\{[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'ArtworkStudioModal must scope dark-asphalt secondary button colors'
+	);
+
+	// CoverMediaField sets explicit light foregrounds on dark containers and scopes controls
+	assert.match(
+		coverFieldSource,
+		/\.cover-media-field\s*\{[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'.cover-media-field must set color: var(--color-surface-50)'
+	);
+	assert.match(
+		coverFieldSource,
+		/\.cover-media-dropzone\s*\{[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'.cover-media-dropzone must set color: var(--color-surface-50)'
+	);
+	assert.match(
+		coverFieldSource,
+		/\.cover-media-muted\s*\{\s*color:\s*var\(--color-surface-300\);\s*\}/,
+		'CoverMediaField secondary text must use --color-surface-300'
+	);
+	assert.match(
+		coverFieldSource,
+		/\.cover-media-field\s+:global\(:is\(\.input,\s*\.select,\s*\.textarea\)\)\s*\{[\s\S]*?background-color:\s*var\(--color-surface-950\);[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'CoverMediaField must scope dark-asphalt form control colors'
+	);
+	assert.match(
+		coverFieldSource,
+		/\.cover-media-field[\s\S]*?:global\(:is\(\.btn,\s*\.btn-icon\):is\(\.preset-tonal-surface,\s*\[class\*='preset-outlined'\]\)\)\s*\{[\s\S]*?color:\s*var\(--color-surface-50\);/,
+		'CoverMediaField must scope dark-asphalt secondary button colors'
+	);
+});
