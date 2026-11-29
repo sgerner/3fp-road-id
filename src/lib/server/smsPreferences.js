@@ -1,12 +1,13 @@
 import {
 	SMS_CONSENT_TEXT,
 	SMS_CONSENT_VERSION,
+	cancelQueuedSmsOutboxForKind,
 	cancelSmsOutboxForPhone,
 	cancelSmsVerificationOutboxForPhone,
 	closeSmsThreadsForPhone,
 	enqueueSms,
 	normalizeSmsPhone
-} from '#lib/server/sms';
+} from '#lib/server/sms.js';
 
 export const SMS_CATEGORY_KEYS = [
 	'ride_reminders',
@@ -24,12 +25,20 @@ const CONSENT_SOURCES = new Set([
 	'volunteer-management'
 ]);
 
+/**
+ * @param {any} value
+ * @param {boolean} [fallback]
+ */
 export function asSmsBoolean(value, fallback = false) {
 	if (typeof value === 'boolean') return value;
 	if (typeof value === 'string') return ['true', '1', 'yes', 'on'].includes(value.toLowerCase());
 	return fallback;
 }
 
+/**
+ * @param {any} subscription
+ * @param {string} [phone]
+ */
 export function smsPreferenceShape(subscription, phone) {
 	return {
 		phone: phone === undefined ? subscription?.phone_e164 || '' : phone,
@@ -70,13 +79,12 @@ export function shouldProcessUnifiedSmsPayload({ smsBody, existingSubscription }
 
 /**
  * Validates SMS preference changes and phone ownership BEFORE any DB write runs.
- * Performs zero mutations.
+ * Performs zero mutations and never reads or writes `profiles`.
  * @param {{
  *   body?: Record<string, any>,
  *   profilePhone?: string | null,
  *   existingSubscription?: Record<string, any> | null,
  *   serviceSupabase?: any,
- *   profileWriteClient?: any,
  *   userId: string,
  *   requireConsentForNewCategories?: boolean
  * }} params
@@ -90,14 +98,9 @@ export async function validateSmsPreferencesMutation({
 	profilePhone = '',
 	existingSubscription = null,
 	serviceSupabase = null,
-	profileWriteClient = null,
 	userId,
 	requireConsentForNewCategories = false
 }) {
-	const preserveProfilePhone = asSmsBoolean(
-		body.preserve_profile_phone ?? body.preserveProfilePhone,
-		false
-	);
 	const useSeparatePhone = asSmsBoolean(body.use_separate_phone ?? body.useSeparatePhone, false);
 	const phoneProvided = body.phone !== undefined;
 	const rawSubmittedPhone = phoneProvided ? String(body.phone ?? '').trim() : '';
@@ -119,6 +122,17 @@ export async function validateSmsPreferencesMutation({
 	const hasNewlyEnabledCategory = SMS_CATEGORY_KEYS.some(
 		(key) => categories[key] === true && existingSubscription?.[key] !== true
 	);
+
+	const requestedSource = String(body.source ?? 'profile')
+		.trim()
+		.toLowerCase();
+	const isProfileSource =
+		body.source === undefined || requestedSource === '' || requestedSource === 'profile';
+	const consentSource =
+		requestedSource && CONSENT_SOURCES.has(requestedSource) ? requestedSource : 'profile';
+	const isExplicitProfilePhoneClear = Boolean(
+		existingSubscription && phoneProvided && !rawSubmittedPhone && isProfileSource && !hasCategory
+	);
 	const smsConsent = asSmsBoolean(
 		body.sms_consent ?? body.smsConsent,
 		existingSubscription?.status === 'active' && hasCategory
@@ -138,10 +152,7 @@ export async function validateSmsPreferencesMutation({
 		};
 	}
 
-	const requiresPhone = requireConsentForNewCategories
-		? smsConsent || hasNewlyEnabledCategory
-		: hasCategory || smsConsent;
-	if (requiresPhone && !submittedPhone) {
+	if (!isExplicitProfilePhoneClear && (hasCategory || smsConsent) && !submittedPhone) {
 		return {
 			ok: false,
 			status: 400,
@@ -160,21 +171,13 @@ export async function validateSmsPreferencesMutation({
 	if (!serviceSupabase) {
 		return { ok: false, status: 503, error: 'SMS service is temporarily unavailable.' };
 	}
-	if (!preserveProfilePhone && !profileWriteClient) {
-		return { ok: false, status: 503, error: 'Profile service is temporarily unavailable.' };
-	}
 
-	const requestedSource = String(body.source || 'profile')
-		.trim()
-		.toLowerCase();
-	const consentSource = CONSENT_SOURCES.has(requestedSource) ? requestedSource : 'profile';
 	const activeRequested = Boolean(submittedPhone && smsConsent && hasCategory);
-	const isRemovingPhone = Boolean(phoneProvided && !rawSubmittedPhone && existingSubscription);
-	const phoneForSubscription = isRemovingPhone
+	const phoneForSubscription = isExplicitProfilePhoneClear
 		? ''
 		: submittedPhone || existingSubscription?.phone_e164 || '';
 
-	if (!isRemovingPhone && phoneForSubscription && submittedPhone) {
+	if (!isExplicitProfilePhoneClear && phoneForSubscription && submittedPhone) {
 		const phoneOwner = await serviceSupabase
 			.from('sms_subscriptions')
 			.select('user_id')
@@ -196,15 +199,15 @@ export async function validateSmsPreferencesMutation({
 		ok: true,
 		plan: {
 			userId,
-			preserveProfilePhone,
 			phoneProvided,
 			rawSubmittedPhone,
 			submittedPhone,
 			categories,
 			smsConsent,
 			consentSource,
+			sourceProvided: body.source !== undefined,
 			activeRequested,
-			isRemovingPhone,
+			isExplicitProfilePhoneClear,
 			phoneForSubscription,
 			existing: existingSubscription
 		}
@@ -216,28 +219,26 @@ export async function validateSmsPreferencesMutation({
  * @param {{
  *   plan: Record<string, any>,
  *   serviceSupabase: any,
- *   profileWriteClient?: any
+ *   enqueueSms?: typeof enqueueSms
  * }} params
  */
 export async function executeSmsPreferencesMutation({
 	plan,
 	serviceSupabase,
-	profileWriteClient = null
+	enqueueSms: enqueueSmsMessage = enqueueSms
 }) {
 	const {
 		userId,
-		preserveProfilePhone,
-		phoneProvided,
-		submittedPhone,
 		categories,
 		consentSource,
+		sourceProvided,
 		activeRequested,
-		isRemovingPhone,
+		isExplicitProfilePhoneClear,
 		phoneForSubscription,
 		existing
 	} = plan;
 
-	if (isRemovingPhone && existing) {
+	if (isExplicitProfilePhoneClear && existing) {
 		const now = new Date().toISOString();
 		await cancelSmsOutboxForPhone(
 			serviceSupabase,
@@ -259,15 +260,8 @@ export async function executeSmsPreferencesMutation({
 		if (consentEvent.error) throw consentEvent.error;
 		const deletion = await serviceSupabase.from('sms_subscriptions').delete().eq('id', existing.id);
 		if (deletion.error) throw deletion.error;
-		if (!preserveProfilePhone && profileWriteClient) {
-			const profileUpdate = await profileWriteClient
-				.from('profiles')
-				.update({ phone: null, updated_at: now })
-				.eq('user_id', userId);
-			if (profileUpdate.error) throw profileUpdate.error;
-		}
 		return {
-			preferences: smsPreferenceShape(null, ''),
+			preferences: smsPreferenceShape(null),
 			hasSmsSubscription: false,
 			consentText: SMS_CONSENT_TEXT,
 			consentVersion: SMS_CONSENT_VERSION,
@@ -281,7 +275,13 @@ export async function executeSmsPreferencesMutation({
 	if (phoneForSubscription) {
 		const now = new Date().toISOString();
 		const nextStatus =
-			existing?.status === 'blocked' ? 'blocked' : activeRequested ? 'active' : 'paused';
+			existing?.status === 'blocked'
+				? 'blocked'
+				: activeRequested
+					? 'active'
+					: existing?.status === 'unsubscribed' && existing.phone_e164 === phoneForSubscription
+						? 'unsubscribed'
+						: 'paused';
 		const subscriptionPayload = {
 			user_id: userId,
 			phone_e164: phoneForSubscription,
@@ -321,7 +321,7 @@ export async function executeSmsPreferencesMutation({
 			existing.phone_e164 !== phoneForSubscription ||
 			SMS_CATEGORY_KEYS.some((key) => existing[key] !== categories[key]);
 		if (changed) {
-			await serviceSupabase.from('sms_consent_events').insert({
+			const consentEvent = await serviceSupabase.from('sms_consent_events').insert({
 				subscription_id: subscriptionResult.data.id,
 				user_id: userId,
 				phone_e164: phoneForSubscription,
@@ -329,12 +329,22 @@ export async function executeSmsPreferencesMutation({
 				status: nextStatus,
 				consent_version: SMS_CONSENT_VERSION,
 				consent_text: SMS_CONSENT_TEXT,
-				source: activeRequested ? consentSource : existing?.consent_source || 'profile'
+				source:
+					activeRequested || sourceProvided ? consentSource : existing?.consent_source || 'profile'
 			});
+			if (consentEvent.error) throw consentEvent.error;
 		}
 
 		if (activeRequested) {
 			await cancelSmsVerificationOutboxForPhone(serviceSupabase, phoneForSubscription);
+			if (existing?.ride_reminders === true && !categories.ride_reminders) {
+				await cancelQueuedSmsOutboxForKind(
+					serviceSupabase,
+					phoneForSubscription,
+					'ride_reminder',
+					'Cancelled because ride reminders were turned off.'
+				);
+			}
 		}
 		if (existing?.phone_e164 && existing.phone_e164 !== phoneForSubscription) {
 			await cancelSmsOutboxForPhone(
@@ -358,7 +368,7 @@ export async function executeSmsPreferencesMutation({
 			nextStatus === 'active' &&
 			(!existing || existing.status !== 'active' || existing.phone_e164 !== phoneForSubscription)
 		) {
-			const result = await enqueueSms({
+			const result = await enqueueSmsMessage({
 				supabase: serviceSupabase,
 				userId,
 				phoneE164: phoneForSubscription,
@@ -372,19 +382,8 @@ export async function executeSmsPreferencesMutation({
 			welcomeQueued = result.queued === true;
 		}
 
-		if (!preserveProfilePhone && profileWriteClient) {
-			const profileUpdate = await profileWriteClient
-				.from('profiles')
-				.update({ phone: submittedPhone || null, updated_at: new Date().toISOString() })
-				.eq('user_id', userId);
-			if (profileUpdate.error) throw profileUpdate.error;
-		}
-
 		return {
-			preferences: smsPreferenceShape(
-				subscriptionResult.data,
-				phoneProvided ? submittedPhone : undefined
-			),
+			preferences: smsPreferenceShape(subscriptionResult.data),
 			hasSmsSubscription: true,
 			consentText: SMS_CONSENT_TEXT,
 			consentVersion: SMS_CONSENT_VERSION,
@@ -395,16 +394,8 @@ export async function executeSmsPreferencesMutation({
 		};
 	}
 
-	if (!preserveProfilePhone && existing && profileWriteClient) {
-		const profileUpdate = await profileWriteClient
-			.from('profiles')
-			.update({ phone: null, updated_at: new Date().toISOString() })
-			.eq('user_id', userId);
-		if (profileUpdate.error) throw profileUpdate.error;
-	}
-
 	return {
-		preferences: smsPreferenceShape(existing, ''),
+		preferences: smsPreferenceShape(existing),
 		hasSmsSubscription: Boolean(existing),
 		consentText: SMS_CONSENT_TEXT,
 		consentVersion: SMS_CONSENT_VERSION,

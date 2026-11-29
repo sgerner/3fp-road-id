@@ -1,40 +1,47 @@
 import { json } from '@sveltejs/kit';
-import { getActivityClient } from '#lib/server/activities';
-import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
-import { enforceRateLimit, readJsonBody } from '#lib/server/security';
+import { getActivityClient } from '#lib/server/activities.js';
+import { enforceRateLimit, readJsonBody } from '#lib/server/security.js';
 import {
 	SMS_CONSENT_TEXT,
 	SMS_CONSENT_VERSION,
-	getSmsServiceClient,
-	normalizeSmsPhone
-} from '#lib/server/sms';
+	enqueueSms,
+	getSmsServiceClient
+} from '#lib/server/sms.js';
 import {
 	executeSmsPreferencesMutation,
 	smsPreferenceShape,
 	validateSmsPreferencesMutation
-} from '#lib/server/smsPreferences';
+} from '#lib/server/smsPreferences.js';
 
-async function loadProfileAndSubscription(supabase, userId) {
-	const [profileResult, subscriptionResult] = await Promise.all([
-		supabase.from('profiles').select('phone').eq('user_id', userId).maybeSingle(),
-		supabase.from('sms_subscriptions').select('*').eq('user_id', userId).maybeSingle()
-	]);
-	if (profileResult.error) throw profileResult.error;
-	if (subscriptionResult.error) throw subscriptionResult.error;
-	return {
-		profile: profileResult.data,
-		subscription: subscriptionResult.data
-	};
+/**
+ * @param {any} supabase
+ * @param {string} userId
+ */
+async function loadSubscriptionForUser(supabase, userId) {
+	const { data, error } = await supabase
+		.from('sms_subscriptions')
+		.select('*')
+		.eq('user_id', userId)
+		.maybeSingle();
+	if (error) throw error;
+	return data ?? null;
 }
 
-export async function GET({ cookies }) {
-	const { user, supabase } = await getActivityClient(cookies);
+/**
+ * @param {any} event
+ * @param {{
+ *   getActivityClient?: typeof getActivityClient
+ * }} [dependencies]
+ */
+export async function GET(event, dependencies = {}) {
+	const resolveActivityClient = dependencies.getActivityClient ?? getActivityClient;
+	const { user, supabase } = await resolveActivityClient(event.cookies);
 	if (!user?.id) return json({ error: 'Authentication required.' }, { status: 401 });
 
 	try {
-		const { profile, subscription } = await loadProfileAndSubscription(supabase, user.id);
+		const subscription = await loadSubscriptionForUser(supabase, user.id);
 		return json({
-			preferences: smsPreferenceShape(subscription, normalizeSmsPhone(profile?.phone || '')),
+			preferences: smsPreferenceShape(subscription),
 			consentText: SMS_CONSENT_TEXT,
 			consentVersion: SMS_CONSENT_VERSION
 		});
@@ -44,9 +51,20 @@ export async function GET({ cookies }) {
 	}
 }
 
-export async function PUT(event) {
+/**
+ * @param {any} event
+ * @param {{
+ *   getActivityClient?: typeof getActivityClient,
+ *   getSmsServiceClient?: typeof getSmsServiceClient,
+ *   enqueueSms?: typeof enqueueSms
+ * }} [dependencies]
+ */
+export async function PUT(event, dependencies = {}) {
 	const { cookies, request } = event;
-	const { user, supabase } = await getActivityClient(cookies);
+	const resolveActivityClient = dependencies.getActivityClient ?? getActivityClient;
+	const resolveSmsServiceClient = dependencies.getSmsServiceClient ?? getSmsServiceClient;
+	const enqueueSmsMessage = dependencies.enqueueSms ?? enqueueSms;
+	const { user, supabase } = await resolveActivityClient(cookies);
 	if (!user?.id) return json({ error: 'Authentication required.' }, { status: 401 });
 
 	const limited = enforceRateLimit(event, { name: 'sms-preferences', limit: 20, key: user.id });
@@ -57,16 +75,16 @@ export async function PUT(event) {
 	const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {};
 
 	try {
-		const { profile, subscription: existing } = await loadProfileAndSubscription(supabase, user.id);
-		const service = getSmsServiceClient();
-		const profileWriteClient = createServiceSupabaseClient();
+		const existing = await loadSubscriptionForUser(supabase, user.id);
+		const service = resolveSmsServiceClient();
+		if (!service) {
+			return json({ error: 'SMS service is temporarily unavailable.' }, { status: 503 });
+		}
 
 		const validated = await validateSmsPreferencesMutation({
 			body,
-			profilePhone: profile?.phone || '',
 			existingSubscription: existing,
 			serviceSupabase: service,
-			profileWriteClient,
 			userId: user.id,
 			requireConsentForNewCategories: false
 		});
@@ -77,7 +95,7 @@ export async function PUT(event) {
 		const result = await executeSmsPreferencesMutation({
 			plan: validated.plan,
 			serviceSupabase: service,
-			profileWriteClient
+			enqueueSms: enqueueSmsMessage
 		});
 
 		const { hasSmsSubscription: _ignored, ...publicPayload } = result;

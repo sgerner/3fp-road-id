@@ -9,19 +9,18 @@ import {
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
 import { upsertDnsRecordsForVercelDomain } from '#lib/server/vercelDomains';
-import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 import {
 	CreateEmailIdentityCommand,
 	GetEmailIdentityCommand,
 	PutEmailIdentityMailFromAttributesCommand,
-	SESv2Client
+	SESv2Client,
+	SendEmailCommand
 } from '@aws-sdk/client-sesv2';
 
 const MANAGER_ROLES = ['owner', 'admin'];
 const AWS_CREDENTIALS = selectAwsSesCredentials(env);
 
 let cachedSesV2Client = null;
-let cachedSesClient = null;
 
 function cleanText(value, maxLength = 0) {
 	if (value === null || value === undefined) return '';
@@ -93,13 +92,6 @@ function ensureSesV2Client() {
 	const { region, credentials } = requireAwsCredentials();
 	cachedSesV2Client = new SESv2Client({ region, credentials });
 	return cachedSesV2Client;
-}
-
-function ensureSesClient() {
-	if (cachedSesClient) return cachedSesClient;
-	const { region, credentials } = requireAwsCredentials();
-	cachedSesClient = new SESClient({ region, credentials });
-	return cachedSesClient;
 }
 
 /**
@@ -679,7 +671,7 @@ export async function sendGroupManagedEmail({
 		throw new Error('From address is required.');
 	}
 
-	const client = ensureSesClient();
+	const client = ensureSesV2Client();
 	const brandingOrigin = cleanText(originBaseUrl || PUBLIC_URL_BASE, 2000) || undefined;
 	const shouldWrapWithBranding = branding?.wrap !== false;
 	const brandedHtml = html
@@ -711,32 +703,34 @@ export async function sendGroupManagedEmail({
 
 	const response = await client.send(
 		new SendEmailCommand({
-			Source: normalizedFrom,
+			FromEmailAddress: normalizedFrom,
 			Destination: {
 				ToAddresses: recipients
 			},
 			ReplyToAddresses: replyTo ? [replyTo] : undefined,
-			Message: {
-				Subject: {
-					Data: normalizedSubject,
-					Charset: 'UTF-8'
-				},
-				Body: {
-					Text: brandedText
-						? {
-								Data: brandedText,
-								Charset: 'UTF-8'
-							}
-						: undefined,
-					Html: brandedHtml
-						? {
-								Data: brandedHtml,
-								Charset: 'UTF-8'
-							}
-						: undefined
+			Content: {
+				Simple: {
+					Subject: {
+						Data: normalizedSubject,
+						Charset: 'UTF-8'
+					},
+					Body: {
+						Text: brandedText
+							? {
+									Data: brandedText,
+									Charset: 'UTF-8'
+								}
+							: undefined,
+						Html: brandedHtml
+							? {
+									Data: brandedHtml,
+									Charset: 'UTF-8'
+								}
+							: undefined
+					}
 				}
 			},
-			Tags: Array.isArray(tags) ? tags : undefined
+			EmailTags: Array.isArray(tags) && tags.length ? tags : undefined
 		})
 	);
 

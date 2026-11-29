@@ -330,7 +330,7 @@ export function validateUnifiedProfileForm(state = {}) {
 		};
 	}
 
-	if ((state.smsConsent || hasNewlyEnabledCategory) && !normalizedSmsPhone) {
+	if ((state.smsConsent || hasAnyCategory) && !normalizedSmsPhone) {
 		return { ok: false, error: 'Enter a valid mobile number before enabling SMS updates.' };
 	}
 

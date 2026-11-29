@@ -1461,8 +1461,9 @@
 							/>
 						</label>
 						<span class="text-xs opacity-85">
-							US numbers are saved in E.164 format for delivery. Turn off the switch above anytime
-							to inherit your primary phone from Section 01.
+							Separate from your emergency profile phone. US numbers are saved in E.164 format for
+							delivery. Turn off the switch above anytime to inherit your primary phone from Section
+							01.
 						</span>
 					</div>
 				{/if}

@@ -4,6 +4,24 @@ export const MAIN_ORG_LEGAL_NAME = 'CycleSafe Coalition';
 export const MAIN_ORG_EIN = '99-3658890';
 export const DEFAULT_DONATION_AMOUNT = 25;
 
+function cleanDonationGroupSlug(value) {
+	return String(value || '')
+		.trim()
+		.toLowerCase();
+}
+
+export function resolveDonationGroupSlug(searchParams) {
+	if (!searchParams || typeof searchParams.get !== 'function') {
+		return '';
+	}
+	return (
+		cleanDonationGroupSlug(searchParams.get('group')) ||
+		cleanDonationGroupSlug(searchParams.get('groupSlug')) ||
+		cleanDonationGroupSlug(searchParams.get('g')) ||
+		''
+	);
+}
+
 export function resolveDonationPrefillAmount(rawAmount) {
 	if (rawAmount === null || rawAmount === undefined) {
 		return DEFAULT_DONATION_AMOUNT;
@@ -24,6 +42,25 @@ export function resolveDonationPrefillAmount(rawAmount) {
 		return DEFAULT_DONATION_AMOUNT;
 	}
 	return Math.max(1, Math.min(25000, Math.round(parsed)));
+}
+
+export function resolveDonationPrefill(searchParams) {
+	if (!searchParams || typeof searchParams.get !== 'function') {
+		return {
+			amount: DEFAULT_DONATION_AMOUNT,
+			donorName: '',
+			donorEmail: ''
+		};
+	}
+	return {
+		amount: resolveDonationPrefillAmount(searchParams.get('amount')),
+		donorName: String(searchParams.get('name') || '')
+			.trim()
+			.slice(0, 120),
+		donorEmail: String(searchParams.get('email') || '')
+			.trim()
+			.slice(0, 254)
+	};
 }
 
 export const MAIN_ORG_TAX_NOTICE = `${MAIN_ORG_LEGAL_NAME} is a 501(c)(3) nonprofit registered in Arizona operating as ${MAIN_ORG_NAME} (EIN ${MAIN_ORG_EIN}). Donations are tax-deductible.`;
