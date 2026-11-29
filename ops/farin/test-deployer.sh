@@ -517,7 +517,7 @@ PY
 	local hup_rc=0
 	wait "$cutover_pid" || hup_rc=$?
 	assert_eq "$hup_rc" '129' 'SIGHUP during cutover exit code'
-	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (HUP); restoring the previous image.' 'SIGHUP rollback message'
+	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted by SIGHUP; restoring the previous image.' 'SIGHUP rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGHUP rollback tagged v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGHUP rollback restored v3 image on 3fp-web'
 	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'SIGHUP rollback restored prior 3fp-road-id:rollback tag'
@@ -545,7 +545,7 @@ PY
 	local term_rc=0
 	wait "$poll_pid" || term_rc=$?
 	assert_eq "$term_rc" '143' 'SIGTERM during health polling exit code'
-	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted (TERM); restoring the previous image.' 'SIGTERM rollback message'
+	assert_contains "$(cat "$scratch/state/deploy-stderr")" 'Deployment interrupted by SIGTERM; restoring the previous image.' 'SIGTERM rollback message'
 	assert_eq "$(cat "$scratch/state/rollback-tags.log")" "$v3_image" 'SIGTERM rollback tagged v3 image'
 	assert_eq "$(cat "$scratch/state/current-image")" "$v3_image" 'SIGTERM rollback restored v3 image on 3fp-web'
 	assert_eq "$(cat "$scratch/state/rollback-pinned-image")" "$v3_prior_rollback" 'SIGTERM rollback restored prior 3fp-road-id:rollback tag'

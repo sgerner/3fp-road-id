@@ -816,7 +816,7 @@ test('deploy-release.sh interruption-safe post-checkout rollback restores farin 
 		});
 
 		assert.equal(exitCode, 143, `Expected SIGTERM rollback exit 143, stderr: ${stderr}`);
-		assert.match(stderr, /Deployment interrupted \(TERM\); restoring the previous image\./);
+		assert.match(stderr, /Deployment interrupted by SIGTERM; restoring the previous image\./);
 		assert.equal(harness.readLastSuccessfulCommit(), commit2);
 
 		const afterSigterm = harness.readState();
