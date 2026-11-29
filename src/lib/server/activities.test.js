@@ -335,7 +335,7 @@ test('loadRideBySlug loads full private RSVPs for includePrivateRsvps and ride m
 	assert.equal(managerRide.occurrences[0].rsvps[0].participantPhone, '+14805550101');
 });
 
-test('loadRideBySlug projects public participants and masks blank or email names without querying activity_rsvps', async () => {
+test('loadRideBySlug projects public participants and masks blank, email, or phone-matching names without querying activity_rsvps', async () => {
 	const supabase = createRideSupabaseStub({
 		publicParticipants: [
 			{
@@ -359,6 +359,13 @@ test('loadRideBySlug projects public participants and masks blank or email names
 				activity_occurrence_id: 'occ-1',
 				participant_name: 'rider@example.invalid',
 				created_at: '2026-11-10T12:00:00.000Z'
+			},
+			{
+				id: 'rsvp-4',
+				activity_occurrence_id: 'occ-1',
+				participant_name: '+14805550188',
+				participant_phone: '+14805550188',
+				created_at: '2026-11-10T13:00:00.000Z'
 			}
 		]
 	});
@@ -390,6 +397,12 @@ test('loadRideBySlug projects public participants and masks blank or email names
 			status: 'going',
 			participantName: 'Rider',
 			createdAt: '2026-11-10T12:00:00.000Z'
+		},
+		{
+			id: 'rsvp-4',
+			status: 'going',
+			participantName: 'Rider',
+			createdAt: '2026-11-10T13:00:00.000Z'
 		}
 	]);
 });

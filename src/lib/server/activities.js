@@ -709,7 +709,9 @@ async function loadRideRsvps(supabase, activityId, { privateRsvps, rsvpViewerId 
 				activity_occurrence_id: rsvp.activity_occurrence_id,
 				status: 'going',
 				participant_name:
-					rsvp.participant_name?.trim() && !rsvp.participant_name.includes('@')
+					rsvp.participant_name?.trim() &&
+					!rsvp.participant_name.includes('@') &&
+					rsvp.participant_name.trim() !== rsvp.participant_phone?.trim()
 						? rsvp.participant_name
 						: 'Rider',
 				created_at: rsvp.created_at
