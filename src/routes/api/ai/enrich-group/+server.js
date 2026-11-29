@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
-import { DomUtils, parseDocument } from 'htmlparser2';
+import { parseDocument } from 'htmlparser2';
+import { getHtmlNodeText } from '#lib/server/domText.js';
 import { searchGeocode } from '#lib/server/geocoding';
 import { optimizeImageForStorage } from '#lib/server/storageImages';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -3730,7 +3731,7 @@ function extractHighValueHtmlBlocks(html = '') {
 		const tag = (node.name || '').toLowerCase();
 		if (HTML_SKIP_TAGS.has(tag)) return;
 		if (HTML_BLOCK_TAGS.has(tag)) {
-			const text = normalizeText(DomUtils.getText(node) || '');
+			const text = normalizeText(getHtmlNodeText(node));
 			if (!text) return;
 			const key = text.toLowerCase();
 			if (seen.has(key) || isLowValueBlockText(text)) return;
