@@ -8,8 +8,8 @@
 		"fullPdfUrl": "/reports/safer-cycling-better-messages/safer-cycling-better-messages-public-review.pdf",
 		"quickPdfUrl": "/reports/safer-cycling-better-messages/safer-cycling-campaigns-quick-guide.pdf",
 		"csvUrl": "/reports/safer-cycling-better-messages/evidence-matrix.csv",
-		"campaignAssetCount": 31,
-		"campaignTemplateCount": 31
+		"campaignAssetCount": 29,
+		"campaignTemplateCount": 29
 	},
 	"sections": [
 		{
@@ -2036,9 +2036,9 @@
 			"pageCount": 1,
 			"assetId": "3fp-poster-look-before-you-open-letter-native-v9",
 			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/3fp-poster-look-before-you-open-letter-native-v9.pdf",
-			"pdfBytes": 3760795,
+			"pdfBytes": 3761272,
 			"editableUrl": "/reports/safer-cycling-better-messages/downloads/3fp-poster-look-before-you-open-letter-native-v9.pptx",
-			"editableBytes": 3339407,
+			"editableBytes": 3339425,
 			"canvaTemplateUrl": "https://canva.link/pzg4p6qz800u3tm",
 			"dimensions": [8.5, 11]
 		},
@@ -2053,9 +2053,9 @@
 			"pageCount": 1,
 			"assetId": "3fp-poster-look-before-you-open-11x17-native-v9",
 			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/3fp-poster-look-before-you-open-11x17-native-v9.pdf",
-			"pdfBytes": 3784192,
+			"pdfBytes": 3784660,
 			"editableUrl": "/reports/safer-cycling-better-messages/downloads/3fp-poster-look-before-you-open-11x17-native-v9.pptx",
-			"editableBytes": 3864769,
+			"editableBytes": 3864793,
 			"canvaTemplateUrl": "https://canva.link/0cuqq9aaaxupnl7",
 			"dimensions": [11, 17]
 		},
@@ -2070,9 +2070,9 @@
 			"pageCount": 2,
 			"assetId": "before-the-door-practice-card-4x6-v3-v9",
 			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/before-the-door-practice-card-4x6-v3-v9.pdf",
-			"pdfBytes": 3688010,
+			"pdfBytes": 3688464,
 			"editableUrl": "/reports/safer-cycling-better-messages/downloads/before-the-door-practice-card-4x6-v3-v9.pptx",
-			"editableBytes": 2215374,
+			"editableBytes": 2215388,
 			"canvaTemplateUrl": "https://canva.link/vx499jceuh3s7si",
 			"dimensions": [4, 6]
 		},
@@ -2087,9 +2087,9 @@
 			"pageCount": 2,
 			"assetId": "before-the-door-practice-card-4x6-v3-v9",
 			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/before-the-door-practice-card-4x6-v3-v9.pdf",
-			"pdfBytes": 3688010,
+			"pdfBytes": 3688464,
 			"editableUrl": "/reports/safer-cycling-better-messages/downloads/before-the-door-practice-card-4x6-v3-v9.pptx",
-			"editableBytes": 2215374,
+			"editableBytes": 2215388,
 			"canvaTemplateUrl": "https://canva.link/vx499jceuh3s7si",
 			"dimensions": [4, 6]
 		},
@@ -2811,23 +2811,6 @@
 			"dimensions": [4, 6]
 		},
 		{
-			"id": "3fp-light-check-counter-sign-5x7-v9-page-01",
-			"title": "Light The Ride — Sign (page 1)",
-			"src": "/reports/safer-cycling-better-messages/campaigns/3fp-light-check-counter-sign-5x7-v9-page-01.webp",
-			"alt": "Light The Ride, sign, page 1 of 1",
-			"campaign": "05-light-the-ride",
-			"kind": "sign",
-			"page": 1,
-			"pageCount": 1,
-			"assetId": "3fp-light-check-counter-sign-5x7-v9",
-			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/3fp-light-check-counter-sign-5x7-v9.pdf",
-			"pdfBytes": 157004,
-			"editableUrl": "/reports/safer-cycling-better-messages/downloads/3fp-light-check-counter-sign-5x7-v9.pptx",
-			"editableBytes": 906689,
-			"canvaTemplateUrl": "https://canva.link/it7kxhjli0fvgo0",
-			"dimensions": [5, 7]
-		},
-		{
 			"id": "light-fitting-night-letter-v9-page-01",
 			"title": "Light Fitting Night — Flyer (page 1)",
 			"src": "/reports/safer-cycling-better-messages/campaigns/light-fitting-night-letter-v9-page-01.webp",
@@ -2842,23 +2825,6 @@
 			"editableUrl": "/reports/safer-cycling-better-messages/downloads/light-fitting-night-letter-v9.pptx",
 			"editableBytes": 3658146,
 			"canvaTemplateUrl": "https://canva.link/rg1dbnaqp8g5jz6",
-			"dimensions": [8.5, 11]
-		},
-		{
-			"id": "new-crossing-report-hazard-letter-v9-page-01",
-			"title": "New Crossing — Poster (page 1)",
-			"src": "/reports/safer-cycling-better-messages/campaigns/new-crossing-report-hazard-letter-v9-page-01.webp",
-			"alt": "New crossing and report a hazard poster, page 1 of 1",
-			"campaign": "12-new-crossing",
-			"kind": "poster",
-			"page": 1,
-			"pageCount": 1,
-			"assetId": "new-crossing-report-hazard-letter-v9",
-			"pdfUrl": "/reports/safer-cycling-better-messages/downloads/new-crossing-report-hazard-letter-v9.pdf",
-			"pdfBytes": 3260218,
-			"editableUrl": "/reports/safer-cycling-better-messages/downloads/new-crossing-report-hazard-letter-v9.pptx",
-			"editableBytes": 3358943,
-			"canvaTemplateUrl": "https://canva.link/8ignwcor2o7styq",
 			"dimensions": [8.5, 11]
 		},
 		{
