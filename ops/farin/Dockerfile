@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 FROM node:24-bookworm-slim AS build
+LABEL org.3fp.service="web"
 
 WORKDIR /app
 
@@ -19,6 +20,7 @@ RUN --mount=type=secret,id=production_env,target=/app/.env,required=true npm run
 RUN npm prune --omit=dev --no-audit --no-fund && rm -rf node_modules/.vite
 
 FROM node:24-bookworm-slim AS runtime
+LABEL org.3fp.service="web"
 
 WORKDIR /app
 
