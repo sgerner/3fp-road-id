@@ -996,6 +996,32 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 	const learnLayout = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+layout.svelte'), 'utf8');
 	assert.match(learnLayout, /<FullBleedShell/);
 	assert.equal(learnLayout.includes('@container'), false);
+
+	for (const seoRoute of [
+		'src/routes/+page.svelte',
+		'src/routes/groups/[slug]/+page.svelte',
+		'src/routes/groups/[slug]/news/+page.svelte',
+		'src/routes/learn/[slug]/+page.svelte'
+	]) {
+		const src = readFileSync(resolve(ROOT_DIR, seoRoute), 'utf8');
+		assert.match(src, /import SeoHead from '#lib\/components\/seo\/SeoHead\.svelte'/);
+		assert.match(src, /<SeoHead\b/);
+	}
+
+	const groupNewsRoute = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/groups/[slug]/news/+page.svelte'),
+		'utf8'
+	);
+	assert.match(groupNewsRoute, /<BreadcrumbNav\b/);
+	assert.match(groupNewsRoute, /news-hero-cover overflow-hidden/);
+
+	const learnArticleRoute = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/learn/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(learnArticleRoute, /<LandmarkAside[^>]*ariaLabelledby="learn-toc-heading"/);
+	assert.match(learnArticleRoute, /id="learn-mobile-toc-title"/);
+	assert.match(learnArticleRoute, /id="learn-toc-heading"/);
 });
 
 /**
