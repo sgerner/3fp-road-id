@@ -360,6 +360,7 @@ export async function saveInlineSmsPreferences({
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				phone: trimmedPhone,
+				preserve_profile_phone: true,
 				sms_consent: true,
 				...categoryPatch,
 				source

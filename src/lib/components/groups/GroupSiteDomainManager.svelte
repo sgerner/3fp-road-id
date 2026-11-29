@@ -9,6 +9,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { isReservedMicrositeSlug, normalizeMicrositeSlug } from '#lib/microsites/host';
 
 	/** @type {Record<string, any>} */
@@ -435,11 +436,11 @@
 		{/each}
 	</div>
 
-	<aside class="grid content-start gap-4">
+	<LandmarkAside class="grid content-start gap-4" ariaLabelledby="domain-setup-title">
 		<div class="card preset-tonal-secondary p-4">
 			<div class="flex items-center gap-2">
 				<IconBadgeCheck class="h-5 w-5" />
-				<p class="font-semibold">Domain setup, translated</p>
+				<p id="domain-setup-title" class="font-semibold">Domain setup, translated</p>
 			</div>
 			<ol class="mt-3 grid gap-2 text-sm">
 				<li>1. Connect the domain here.</li>
@@ -467,5 +468,5 @@
 				/>
 			</div>
 		</details>
-	</aside>
+	</LandmarkAside>
 </div>
