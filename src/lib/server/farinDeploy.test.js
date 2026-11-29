@@ -117,8 +117,23 @@ exit 0
 			join(binDir, 'curl'),
 			`#!/usr/bin/env bash
 set -Eeuo pipefail
+dump_file=''
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--dump-header | -D)
+			dump_file="$2"
+			shift 2
+			;;
+		*)
+			shift
+			;;
+	esac
+done
 if [[ "\${FARIN_TEST_CURL_FAIL:-0}" == '1' ]]; then
 	exit 22
+fi
+if [[ -n "$dump_file" ]]; then
+	printf 'HTTP/2 200\\r\\npermissions-policy: camera=(), geolocation=(), microphone=()\\r\\n\\r\\n' > "$dump_file"
 fi
 exit 0
 `,
@@ -191,6 +206,9 @@ exec /usr/bin/install "\${args[@]}"
 			join(authorDir, 'ops/farin/compose.yaml'),
 			'services:\n  web:\n    image: 3fp-road-id:farin\n'
 		);
+		writeFileSync(join(authorDir, 'ops/farin/deploy-release.sh'), harnessScript, {
+			mode: 0o644
+		});
 		writeFileSync(join(authorDir, 'version.txt'), 'v1\n');
 		git(authorDir, ['add', '.'], gitEnv);
 		git(authorDir, ['commit', '-m', 'Initial production commit'], gitEnv);
@@ -336,16 +354,13 @@ test('deploy-release.sh deploys fast-forward main and revert commits while rejec
 			assert.equal(duplicateDeploy.stdout, `Commit ${c1} is already deployed.\n`);
 			assert.equal(readFileSync(dockerLogFile, 'utf8'), '');
 
-			// Advance main with c2 and c3; a delayed deploy for stale c2 must abort with exit code 1.
+			// Advance main with c2 and c3 back-to-back: c2 deploys cleanly by checking out c2 (not c3),
+			// non-ancestor SHAs abort with exit code 1, c3 advances main, and a delayed c2 deploy skips cleanly.
 			writeFileSync(join(authorDir, 'version.txt'), 'v2-regression\n');
 			git(authorDir, ['add', 'version.txt'], gitEnv);
 			git(authorDir, ['commit', '-m', 'Ship v2 change'], gitEnv);
 			const c2 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
 			git(authorDir, ['push', 'origin', `${c2}:refs/heads/main`], gitEnv);
-
-			const c2Deploy = runDeploy('refs/heads/main', c2);
-			assert.equal(c2Deploy.status, 0, c2Deploy.stderr);
-			assert.equal(readFileSync(stateFile, 'utf8'), `${c2}\n`);
 
 			writeFileSync(join(authorDir, 'version.txt'), 'v3-followup\n');
 			git(authorDir, ['add', 'version.txt'], gitEnv);
@@ -353,16 +368,36 @@ test('deploy-release.sh deploys fast-forward main and revert commits while rejec
 			const c3 = git(authorDir, ['rev-parse', 'HEAD'], gitEnv);
 			git(authorDir, ['push', 'origin', `${c3}:refs/heads/main`], gitEnv);
 
-			const staleDeploy = runDeploy('refs/heads/main', c2);
-			assert.equal(staleDeploy.status, 1);
-			assert.equal(staleDeploy.stderr, 'Fetched ref does not match the commit that passed CI.\n');
+			const nonAncestorDeploy = runDeploy('refs/heads/main', sampleSha);
+			assert.equal(nonAncestorDeploy.status, 1);
+			assert.equal(
+				nonAncestorDeploy.stderr,
+				`Commit ${sampleSha} is not an ancestor of refs/heads/main.\n`
+			);
+			assert.equal(readFileSync(stateFile, 'utf8'), `${c1}\n`);
+			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c1);
+
+			const c2Deploy = runDeploy('refs/heads/main', c2);
+			assert.equal(c2Deploy.status, 0, c2Deploy.stderr);
 			assert.equal(readFileSync(stateFile, 'utf8'), `${c2}\n`);
 			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c2);
+			assert.equal(readFileSync(join(checkoutDir, 'version.txt'), 'utf8'), 'v2-regression\n');
 
 			const c3Deploy = runDeploy('refs/heads/main', c3);
 			assert.equal(c3Deploy.status, 0, c3Deploy.stderr);
 			assert.equal(readFileSync(stateFile, 'utf8'), `${c3}\n`);
 			assert.equal(readFileSync(join(checkoutDir, 'version.txt'), 'utf8'), 'v3-followup\n');
+
+			writeFileSync(dockerLogFile, '');
+			const supersededDeploy = runDeploy('refs/heads/main', c2);
+			assert.equal(supersededDeploy.status, 0, supersededDeploy.stderr);
+			assert.equal(
+				supersededDeploy.stdout,
+				`Skipping commit ${c2}; newer commit ${c3} is already deployed.\n`
+			);
+			assert.equal(readFileSync(dockerLogFile, 'utf8'), '');
+			assert.equal(readFileSync(stateFile, 'utf8'), `${c3}\n`);
+			assert.equal(git(checkoutDir, ['rev-parse', 'HEAD'], gitEnv), c3);
 
 			// Simulate a revert pull request squash-merged onto main: deploys cleanly as fast-forward.
 			git(authorDir, ['checkout', '-b', 'revert-v3'], gitEnv);

@@ -9,8 +9,12 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'ops/farin/deploy-release.sh');
 const INSTALL_SCRIPT = path.join(REPO_ROOT, 'ops/farin/install-deployer.sh');
+const AGENTS_DOC = path.join(REPO_ROOT, 'AGENTS.md');
+const FARIN_README = path.join(REPO_ROOT, 'ops/farin/README.md');
+const CI_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/ci.yml');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
 const REAL_MV = execFileSync('which', ['mv'], { encoding: 'utf8' }).trim();
+const REAL_CHMOD = execFileSync('which', ['chmod'], { encoding: 'utf8' }).trim();
 
 /**
  * @param {string} cwd
@@ -41,6 +45,7 @@ function git(cwd, args) {
  *   dockerBehavior?: Record<string, unknown>;
  *   curlBehavior?: Record<string, unknown>;
  *   mvBehavior?: Record<string, unknown>;
+ *   chmodBehavior?: Record<string, unknown>;
  * }} [options]
  */
 function createDeployHarness(options = {}) {
@@ -49,7 +54,8 @@ function createDeployHarness(options = {}) {
 		recordInitialStateFile = true,
 		dockerBehavior = {},
 		curlBehavior = {},
-		mvBehavior = {}
+		mvBehavior = {},
+		chmodBehavior = {}
 	} = options;
 
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
@@ -72,8 +78,73 @@ function createDeployHarness(options = {}) {
 	fs.writeFileSync(buildEnvFile, 'PUBLIC_URL_BASE=https://3fp.org\n');
 	fs.writeFileSync(productionEnvFile, 'NODE_ENV=production\n');
 
+	const originalScript = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+
+	/**
+	 * Rewrites deploy-release.sh with isolated temp paths and health poll settings.
+	 *
+	 * @param {{
+	 *   healthAttempts?: number;
+	 *   healthPollSeconds?: number;
+	 *   localHealthDelaySeconds?: number;
+	 *   publicHealthDelaySeconds?: number;
+	 *   lockWaitSeconds?: number;
+	 * }} [scriptOptions]
+	 */
+	function rewriteSandboxScript(scriptOptions = {}) {
+		const {
+			healthAttempts = 20,
+			healthPollSeconds = 2,
+			localHealthDelaySeconds = 0,
+			publicHealthDelaySeconds = 0,
+			lockWaitSeconds = 60
+		} = scriptOptions;
+		/** @type {Array<[string, string]>} */
+		const replacements = [
+			[
+				"readonly repository_url='https://github.com/sgerner/3fp-road-id.git'",
+				`readonly repository_url='${originBareDir}'`
+			],
+			[
+				"readonly repository_path='/opt/3fp-farin-release'",
+				`readonly repository_path='${repoPath}'`
+			],
+			[
+				"readonly state_directory='/var/lib/3fp-farin-release-deploy'",
+				`readonly state_directory='${stateDir}'`
+			],
+			['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
+			['/etc/3fp/build.env', buildEnvFile],
+			['/etc/3fp/production.env', productionEnvFile],
+			['readonly health_max_attempts=90', `readonly health_max_attempts=${healthAttempts}`],
+			[
+				'readonly local_health_delay_seconds=2',
+				`readonly local_health_delay_seconds=${localHealthDelaySeconds}`
+			],
+			[
+				'readonly public_health_delay_seconds=5',
+				`readonly public_health_delay_seconds=${publicHealthDelaySeconds}`
+			],
+			['readonly lock_wait_seconds=60', `readonly lock_wait_seconds=${lockWaitSeconds}`],
+			['sleep 2', `sleep ${healthPollSeconds}`]
+		];
+		let rewritten = originalScript;
+		for (const [target, replacement] of replacements) {
+			assert.ok(rewritten.includes(target), `Expected deploy-release.sh to contain ${target}`);
+			rewritten = rewritten.replaceAll(target, replacement);
+		}
+		return rewritten;
+	}
+
 	git(originWorkDir, ['init', '--initial-branch=main']);
 	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), VALID_COMPOSE_YAML);
+	fs.writeFileSync(
+		path.join(originWorkDir, 'ops/farin/deploy-release.sh'),
+		rewriteSandboxScript(),
+		{
+			mode: 0o755
+		}
+	);
 	fs.writeFileSync(path.join(originWorkDir, 'VERSION'), 'v1\n');
 	git(originWorkDir, ['add', '.']);
 	git(originWorkDir, ['commit', '-m', 'Initial healthy release']);
@@ -111,7 +182,9 @@ function createDeployHarness(options = {}) {
 		upCount: 0,
 		inspectHealthCount: 0,
 		execHealthCount: 0,
+		targetExecHealthCount: 0,
 		curlCount: 0,
+		targetCurlCount: 0,
 		dockerBehavior: {
 			failBuild: false,
 			pauseDuringBuildMs: 0,
@@ -119,11 +192,13 @@ function createDeployHarness(options = {}) {
 			targetHealthSequence: ['healthy'],
 			rollbackHealthSequence: ['healthy'],
 			failTargetExecHealth: false,
+			failTargetExecCount: 0,
 			failRollbackExecHealth: false,
 			...dockerBehavior
 		},
 		curlBehavior: {
 			failTargetCurl: false,
+			failTargetCurlCount: 0,
 			failRollbackCurl: false,
 			signalParentAfterTargetSuccess: '',
 			...curlBehavior
@@ -134,6 +209,10 @@ function createDeployHarness(options = {}) {
 			signalAfterCommitRename: '',
 			pauseAfterCommitRenameMs: 0,
 			...mvBehavior
+		},
+		chmodBehavior: {
+			signalAfterStagingStateTmp: '',
+			...chmodBehavior
 		}
 	};
 	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
@@ -264,9 +343,13 @@ if (args[0] === 'rm' && args[1] === '-f' && args[2] === '3fp-web') {
 if (args[0] === 'exec' && args[1] === '3fp-web') {
 	state.execHealthCount += 1;
 	const isRollbackContainer = state.container.image !== state.builtImageId && state.upCount > 1;
+	if (!isRollbackContainer) {
+		state.targetExecHealthCount = (state.targetExecHealthCount || 0) + 1;
+	}
 	const shouldFail = isRollbackContainer
 		? state.dockerBehavior.failRollbackExecHealth
-		: state.dockerBehavior.failTargetExecHealth;
+		: state.dockerBehavior.failTargetExecHealth ||
+			state.targetExecHealthCount <= (state.dockerBehavior.failTargetExecCount || 0);
 	saveState(state);
 	process.exit(shouldFail ? 1 : 0);
 }
@@ -323,6 +406,10 @@ if (args[0] === 'compose') {
 			fs.writeSync(2, 'missing 3fp-road-id:farin tag\\n');
 			process.exit(1);
 		}
+		if (targetImage === state.builtImageId) {
+			state.targetExecHealthCount = 0;
+			state.targetCurlCount = 0;
+		}
 		state.container = {
 			exists: true,
 			image: targetImage,
@@ -348,15 +435,26 @@ const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 state.calls.push({ bin: 'curl', args });
 state.curlCount += 1;
 const isRollbackContainer = state.container.image !== state.builtImageId && state.upCount > 1;
+if (!isRollbackContainer) {
+	state.targetCurlCount = (state.targetCurlCount || 0) + 1;
+}
 const shouldFail = isRollbackContainer
 	? state.curlBehavior.failRollbackCurl
-	: state.curlBehavior.failTargetCurl;
+	: state.curlBehavior.failTargetCurl ||
+		state.targetCurlCount <= (state.curlBehavior.failTargetCurlCount || 0);
 const tmp = statePath + '.' + process.pid + '.tmp';
 fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
 fs.renameSync(tmp, statePath);
 if (shouldFail) {
 	fs.writeSync(2, 'curl: (22) The requested URL returned error: 503\\n');
 	process.exit(22);
+}
+const dumpFlagIndex = args.indexOf('--dump-header');
+if (dumpFlagIndex >= 0 && args[dumpFlagIndex + 1]) {
+	fs.writeFileSync(
+		args[dumpFlagIndex + 1],
+		'HTTP/2 200\\r\\npermissions-policy: camera=(), geolocation=(), microphone=()\\r\\n\\r\\n'
+	);
 }
 if (!isRollbackContainer && state.curlBehavior?.signalParentAfterTargetSuccess) {
 	process.kill(process.ppid, state.curlBehavior.signalParentAfterTargetSuccess);
@@ -416,50 +514,70 @@ if (statePath && isCommitStateRename && fs.existsSync(statePath)) {
 execFileSync(realMv, args, { stdio: 'inherit' });
 `;
 
+	const fakeChmodSource = `#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const realChmod = ${JSON.stringify(REAL_CHMOD)};
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const stateDir = process.env.FARIN_TEST_STATE_DIR || '';
+const expectedPrefix = stateDir ? path.join(stateDir, 'last-successful-commit.') : '';
+const args = process.argv.slice(2);
+const target = args.at(-1) || '';
+const isStateTmpChmod =
+	Boolean(expectedPrefix) &&
+	target.startsWith(expectedPrefix) &&
+	!target.includes('.rollback.');
+
+execFileSync(realChmod, args, { stdio: 'inherit' });
+
+if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
+	const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+	if (state.chmodBehavior?.signalAfterStagingStateTmp) {
+		process.kill(process.ppid, state.chmodBehavior.signalAfterStagingStateTmp);
+	}
+}
+`;
+
 	const dockerBin = path.join(binDir, 'docker');
 	const curlBin = path.join(binDir, 'curl');
 	const mvBin = path.join(binDir, 'mv');
+	const chmodBin = path.join(binDir, 'chmod');
 	fs.writeFileSync(dockerBin, fakeDockerSource, { mode: 0o755 });
 	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
 	fs.writeFileSync(mvBin, fakeMvSource, { mode: 0o755 });
-
-	const originalScript = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+	fs.writeFileSync(chmodBin, fakeChmodSource, { mode: 0o755 });
 
 	/**
 	 * Writes a sandboxed copy of deploy-release.sh with isolated temp paths and health poll settings.
 	 *
-	 * @param {{ healthAttempts?: number; healthPollSeconds?: number }} [scriptOptions]
+	 * @param {{
+	 *   healthAttempts?: number;
+	 *   healthPollSeconds?: number;
+	 *   localHealthDelaySeconds?: number;
+	 *   publicHealthDelaySeconds?: number;
+	 *   lockWaitSeconds?: number;
+	 * }} [scriptOptions]
 	 */
 	function createSandboxScript(scriptOptions = {}) {
-		const { healthAttempts = 3, healthPollSeconds = 0.05 } = scriptOptions;
-		/** @type {Array<[string, string]>} */
-		const replacements = [
-			[
-				"readonly repository_url='https://github.com/sgerner/3fp-road-id.git'",
-				`readonly repository_url='${originBareDir}'`
-			],
-			[
-				"readonly repository_path='/opt/3fp-farin-release'",
-				`readonly repository_path='${repoPath}'`
-			],
-			[
-				"readonly state_directory='/var/lib/3fp-farin-release-deploy'",
-				`readonly state_directory='${stateDir}'`
-			],
-			['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
-			['/etc/3fp/build.env', buildEnvFile],
-			['/etc/3fp/production.env', productionEnvFile],
-			['readonly health_max_attempts=90', `readonly health_max_attempts=${healthAttempts}`],
-			['sleep 2', `sleep ${healthPollSeconds}`]
-		];
-		let rewritten = originalScript;
-		for (const [target, replacement] of replacements) {
-			assert.ok(rewritten.includes(target), `Expected deploy-release.sh to contain ${target}`);
-			rewritten = rewritten.replaceAll(target, replacement);
-		}
+		const {
+			healthAttempts = 3,
+			healthPollSeconds = 0.05,
+			localHealthDelaySeconds = 0,
+			publicHealthDelaySeconds = 0,
+			lockWaitSeconds = 60
+		} = scriptOptions;
+		const rewritten = rewriteSandboxScript({
+			healthAttempts,
+			healthPollSeconds,
+			localHealthDelaySeconds,
+			publicHealthDelaySeconds,
+			lockWaitSeconds
+		});
 		const scriptPath = path.join(
 			rootDir,
-			`deploy-release-${healthAttempts}-${String(healthPollSeconds).replace('.', '_')}.sh`
+			`deploy-release-${healthAttempts}-${lockWaitSeconds}-${String(healthPollSeconds).replace('.', '_')}.sh`
 		);
 		fs.writeFileSync(scriptPath, rewritten, { mode: 0o755 });
 		return scriptPath;
@@ -500,11 +618,21 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 	}
 
 	/**
-	 * @param {{ ref?: string; sha: string; extraEnv?: Record<string, string> }} params
+	 * @param {{
+	 *   ref?: string;
+	 *   sha: string;
+	 *   scriptPath?: string;
+	 *   extraEnv?: Record<string, string>;
+	 * }} params
 	 */
-	function runDeploy({ ref = 'refs/heads/main', sha, extraEnv = {} }) {
+	function runDeploy({
+		ref = 'refs/heads/main',
+		sha,
+		scriptPath = defaultSandboxScript,
+		extraEnv = {}
+	}) {
 		return new Promise((resolve, reject) => {
-			const child = spawn('bash', [defaultSandboxScript], {
+			const child = spawn('bash', [scriptPath], {
 				cwd: rootDir,
 				env: buildEnv(extraEnv),
 				stdio: ['pipe', 'pipe', 'pipe']
@@ -539,12 +667,32 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 	}
 
 	function readCheckoutHead() {
-		return git(repoPath, ['rev-parse', 'HEAD']);
+		if (!fs.existsSync(path.join(repoPath, '.git'))) {
+			return null;
+		}
+		try {
+			return git(repoPath, ['rev-parse', '--verify', 'HEAD']);
+		} catch {
+			return null;
+		}
+	}
+
+	function readCheckoutVersion() {
+		const versionFile = path.join(repoPath, 'VERSION');
+		return fs.existsSync(versionFile) ? fs.readFileSync(versionFile, 'utf8').trim() : null;
 	}
 
 	function readStoredCommit() {
 		const file = path.join(stateDir, 'last-successful-commit');
 		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : null;
+	}
+
+	/**
+	 * @param {string} value
+	 */
+	function writeStoredCommit(value) {
+		fs.mkdirSync(stateDir, { recursive: true });
+		fs.writeFileSync(path.join(stateDir, 'last-successful-commit'), `${value}\n`);
 	}
 
 	function cleanup() {
@@ -553,8 +701,11 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 
 	return {
 		rootDir,
+		originWorkDir,
+		originBareDir,
 		repoPath,
 		stateDir,
+		lockFile,
 		defaultSandboxScript,
 		createSandboxScript,
 		initialCommit,
@@ -566,7 +717,9 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 		readMockState,
 		updateMockState,
 		readCheckoutHead,
+		readCheckoutVersion,
 		readStoredCommit,
+		writeStoredCommit,
 		cleanup
 	};
 }
@@ -592,17 +745,80 @@ async function waitForMarker(filePath, substring, timeoutMs = 5000) {
 	throw new Error(`Timed out waiting for marker "${substring}" in ${filePath}`);
 }
 
-test('deploy-release.sh passes bash -n, shellcheck, and locks immutable production paths and traps', () => {
+test('deploy-release.sh passes bash -n, shellcheck, and locks immutable production paths, traps, lock wait, and docs', () => {
 	execFileSync('bash', ['-n', DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
 	execFileSync('shellcheck', [DEPLOY_SCRIPT, INSTALL_SCRIPT], { stdio: 'pipe' });
 	const scriptSource = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
 	assert.doesNotMatch(scriptSource, /FARIN_DEPLOY_/);
 	assert.match(scriptSource, /readonly rollback_image_name='3fp-road-id:rollback'/);
+	assert.match(scriptSource, /readonly lock_wait_seconds=60/);
+	assert.match(scriptSource, /readonly local_health_attempts=10/);
+	assert.match(scriptSource, /readonly public_health_attempts=12/);
+	assert.match(scriptSource, /flock -w "\$lock_wait_seconds" 9/);
+	assert.match(scriptSource, /http:\/\/127\.0\.0\.1:3000\/api\/health/);
+	assert.match(scriptSource, /https:\/\/3fp\.org\/api\/health/);
 	assert.match(scriptSource, /trap 'on_exit' EXIT/);
 	assert.match(scriptSource, /trap ':' PIPE/);
 	assert.match(scriptSource, /trap 'on_signal HUP 129' HUP/);
 	assert.match(scriptSource, /trap 'on_signal INT 130' INT/);
 	assert.match(scriptSource, /trap 'on_signal TERM 143' TERM/);
+
+	const agentsDoc = fs.readFileSync(AGENTS_DOC, 'utf8');
+	assert.ok(!agentsDoc.includes('Merge one pull request at a time'));
+	assert.match(agentsDoc, /ancestor of `refs\/heads\/main`/);
+	assert.match(agentsDoc, /\/usr\/local\/sbin\/deploy-3fp-release/);
+	assert.match(agentsDoc, /ops\/farin\/install-deployer\.sh/);
+
+	const farinReadme = fs.readFileSync(FARIN_README, 'utf8');
+	assert.match(farinReadme, /ancestor of `FETCH_HEAD`/);
+	assert.match(farinReadme, /\/usr\/local\/sbin\/deploy-3fp-release/);
+	assert.match(farinReadme, /ops\/farin\/install-deployer\.sh/);
+
+	const ciWorkflow = fs.readFileSync(CI_WORKFLOW, 'utf8');
+	assert.match(ciWorkflow, /group:\s*farin-production-deploy/);
+	assert.match(ciWorkflow, /cancel-in-progress:\s*false/);
+});
+
+test('deploy-release.sh preserves ref allowlisting, git check-ref-format, and 40-hex SHA checks', async () => {
+	const harness = createDeployHarness();
+	try {
+		git(harness.originWorkDir, ['tag', 'v1.0.0', harness.initialCommit]);
+		git(harness.originWorkDir, ['tag', '-a', 'v2.0.0', harness.initialCommit, '-m', 'Release v2']);
+		git(harness.originWorkDir, ['push', '--quiet', harness.originBareDir, '--tags']);
+
+		const badRef = await harness.runDeploy({
+			ref: 'refs/heads/feature',
+			sha: harness.initialCommit
+		});
+		assert.equal(badRef.code, 2);
+		assert.match(badRef.stderr, /Rejected deployment ref\./);
+
+		const lightweightTag = await harness.runDeploy({
+			ref: 'refs/tags/v1.0.0',
+			sha: harness.initialCommit
+		});
+		assert.equal(lightweightTag.code, 2);
+		assert.equal(lightweightTag.stderr, 'Rejected deployment ref.\n');
+
+		const annotatedTag = await harness.runDeploy({
+			ref: 'refs/tags/v2.0.0',
+			sha: harness.initialCommit
+		});
+		assert.equal(annotatedTag.code, 2);
+		assert.equal(annotatedTag.stderr, 'Rejected deployment ref.\n');
+
+		const invalidFormatRef = await harness.runDeploy({
+			ref: 'refs/tags/bad..tag',
+			sha: harness.initialCommit
+		});
+		assert.notEqual(invalidFormatRef.code, 0);
+
+		const badSha = await harness.runDeploy({ ref: 'refs/heads/main', sha: 'ABC123' });
+		assert.equal(badSha.code, 2);
+		assert.match(badSha.stderr, /Rejected deployment commit\./);
+	} finally {
+		harness.cleanup();
+	}
 });
 
 test('successful fast-forward deploy pins 3fp-road-id:rollback before build and records commit', async () => {
@@ -631,6 +847,285 @@ test('successful fast-forward deploy pins 3fp-road-id:rollback before build and 
 					call.args[3] === '3fp-road-id:rollback'
 			)
 		);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh deploys verified ancestor commits on main, checks out expected_commit instead of branch tip, and rolls back later failures to that ancestor', async () => {
+	const harness = createDeployHarness();
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+
+		const c2Result = await harness.runDeploy({ sha: c2 });
+		assert.equal(c2Result.code, 0, `unexpected stderr: ${c2Result.stderr}`);
+		assert.match(c2Result.stdout, new RegExp(`Deployed refs/heads/main at ${c2}\\.`));
+		assert.equal(harness.readCheckoutHead(), c2);
+		assert.equal(harness.readCheckoutVersion(), 'v2');
+		assert.equal(harness.readStoredCommit(), c2);
+
+		// If deploying c3 fails health verification, rollback restores c2 (not c1 or floating tip).
+		const c3ImageId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+		harness.updateMockState((state) => {
+			state.builtImageId = c3ImageId;
+			state.upCount = 0;
+			state.curlBehavior.failTargetCurl = true;
+			state.curlBehavior.failRollbackCurl = false;
+		});
+
+		const c3Failed = await harness.runDeploy({ sha: c3 });
+		assert.equal(c3Failed.code, 1);
+		assert.equal(harness.readCheckoutHead(), c2);
+		assert.equal(harness.readCheckoutVersion(), 'v2');
+		assert.equal(harness.readStoredCommit(), c2);
+		assert.equal(harness.readMockState().container.image, harness.builtImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh rejects commits that are not ancestors of refs/heads/main before checking out files', async () => {
+	const harness = createDeployHarness({ initialDeployed: false });
+	try {
+		git(harness.originWorkDir, ['checkout', '-qb', 'diverged', harness.initialCommit]);
+		fs.writeFileSync(path.join(harness.originWorkDir, 'VERSION'), 'diverged-v1\n');
+		git(harness.originWorkDir, ['add', 'VERSION']);
+		git(harness.originWorkDir, ['commit', '-m', 'Diverged commit']);
+		const divergedCommit = git(harness.originWorkDir, ['rev-parse', 'HEAD']);
+		git(harness.originWorkDir, [
+			'push',
+			'--quiet',
+			harness.originBareDir,
+			'HEAD:refs/heads/diverged'
+		]);
+		git(harness.originWorkDir, ['checkout', '-q', 'main']);
+
+		const unmerged = await harness.runDeploy({ sha: divergedCommit });
+		assert.equal(unmerged.code, 1);
+		assert.match(unmerged.stderr, /not an ancestor of refs\/heads\/main/);
+		assert.equal(harness.readCheckoutVersion(), null);
+		assert.equal(harness.readStoredCommit(), null);
+
+		const unknownSha = await harness.runDeploy({ sha: 'f'.repeat(40) });
+		assert.equal(unknownSha.code, 1);
+		assert.match(unknownSha.stderr, /not an ancestor of refs\/heads\/main/);
+		assert.equal(harness.readCheckoutVersion(), null);
+		assert.equal(harness.readStoredCommit(), null);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh skips superseded and already-deployed commits on main with status 0 without rebuilding', async () => {
+	const harness = createDeployHarness();
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+
+		const deployC3 = await harness.runDeploy({ sha: c3 });
+		assert.equal(deployC3.code, 0, deployC3.stderr);
+		assert.equal(harness.readStoredCommit(), c3);
+
+		harness.updateMockState((state) => {
+			state.calls = [];
+		});
+
+		const olderAncestor = await harness.runDeploy({ sha: c2 });
+		assert.equal(olderAncestor.code, 0, olderAncestor.stderr);
+		assert.equal(
+			olderAncestor.stdout,
+			`Skipping commit ${c2}; newer commit ${c3} is already deployed.\n`
+		);
+		assert.equal(harness.readCheckoutHead(), c3);
+		assert.equal(harness.readStoredCommit(), c3);
+		assert.equal(harness.readMockState().calls.length, 0);
+
+		const sameCommit = await harness.runDeploy({ sha: c3 });
+		assert.equal(sameCommit.code, 0, sameCommit.stderr);
+		assert.equal(sameCommit.stdout, `Commit ${c3} is already deployed.\n`);
+		assert.equal(harness.readMockState().calls.length, 0);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh enforces fast-forward checks against force-rewound main, diverged stored commits, and corrupted state', async () => {
+	const harness = createDeployHarness();
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+
+		const deployC3 = await harness.runDeploy({ sha: c3 });
+		assert.equal(deployC3.code, 0, deployC3.stderr);
+
+		// Force-rewinding origin/main behind last-successful-commit fails fast-forward verification.
+		git(harness.originWorkDir, [
+			'push',
+			'--quiet',
+			'--force',
+			harness.originBareDir,
+			`${c2}:refs/heads/main`
+		]);
+		const rewoundMain = await harness.runDeploy({ sha: c2 });
+		assert.equal(rewoundMain.code, 1);
+		assert.match(rewoundMain.stderr, /New deployment is not a fast-forward/);
+		assert.equal(harness.readStoredCommit(), c3);
+		assert.equal(harness.readCheckoutHead(), c3);
+		git(harness.originWorkDir, [
+			'push',
+			'--quiet',
+			'--force',
+			harness.originBareDir,
+			`${c3}:refs/heads/main`
+		]);
+
+		// Diverged stored commit also fails fast-forward verification.
+		git(harness.originWorkDir, ['checkout', '-qb', 'diverged', harness.initialCommit]);
+		fs.writeFileSync(path.join(harness.originWorkDir, 'VERSION'), 'diverged-v1\n');
+		git(harness.originWorkDir, ['add', 'VERSION']);
+		git(harness.originWorkDir, ['commit', '-m', 'Diverged commit']);
+		const divergedCommit = git(harness.originWorkDir, ['rev-parse', 'HEAD']);
+		git(harness.originWorkDir, [
+			'push',
+			'--quiet',
+			harness.originBareDir,
+			'HEAD:refs/heads/diverged'
+		]);
+		git(harness.originWorkDir, ['checkout', '-q', 'main']);
+		git(harness.repoPath, ['fetch', '--quiet', 'origin', 'refs/heads/diverged']);
+
+		harness.writeStoredCommit(divergedCommit);
+		const divergedMain = await harness.runDeploy({ sha: c3 });
+		assert.equal(divergedMain.code, 1);
+		assert.match(divergedMain.stderr, /New deployment is not a fast-forward/);
+
+		// Corrupted state file fails closed.
+		harness.writeStoredCommit('corrupted-sha');
+		const corrupted = await harness.runDeploy({ sha: c3 });
+		assert.equal(corrupted.code, 1);
+		assert.match(corrupted.stderr, /Stored deployment commit is invalid/);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh waits on lock teardown before acquiring lock and exits 1 when lock timeout expires', async () => {
+	const harness = createDeployHarness();
+	try {
+		const shortLockScript = harness.createSandboxScript({ lockWaitSeconds: 1 });
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+
+		// Hold lock briefly (~250ms) to simulate previous SSH session teardown.
+		const briefHolder = spawn('flock', [harness.lockFile, 'sleep', '0.25'], { stdio: 'ignore' });
+		const briefHolderClosed = new Promise((resolve) => briefHolder.once('close', resolve));
+		await new Promise((resolve) => setTimeout(resolve, 60));
+
+		const queuedResult = await harness.runDeploy({ sha: c2, scriptPath: shortLockScript });
+		await briefHolderClosed;
+
+		assert.equal(queuedResult.code, 0, queuedResult.stderr);
+		assert.equal(harness.readStoredCommit(), c2);
+
+		// Hold lock past the 1s timeout.
+		const longHolder = spawn('flock', [harness.lockFile, 'sleep', '2'], { stdio: 'ignore' });
+		const longHolderClosed = new Promise((resolve) => longHolder.once('close', resolve));
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		try {
+			const blocked = await harness.runDeploy({ sha: c3, scriptPath: shortLockScript });
+			assert.equal(blocked.code, 1);
+			assert.match(blocked.stderr, /A Farin 3fp deployment is already running\./);
+			assert.equal(harness.readStoredCommit(), c2);
+		} finally {
+			longHolder.kill('SIGTERM');
+			await longHolderClosed;
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('deploy-release.sh retries transient local and public /api/health failures and rolls back on persistent failure', async () => {
+	const harness = createDeployHarness({
+		dockerBehavior: {
+			failTargetExecCount: 2
+		},
+		curlBehavior: {
+			failTargetCurlCount: 3
+		}
+	});
+	try {
+		const c2 = harness.pushOriginCommit({ version: 'v2' });
+		const c3 = harness.pushOriginCommit({ version: 'v3' });
+
+		// Transient cutover failures on both local and public /api/health recover within retry window.
+		const recovered = await harness.runDeploy({ sha: c2 });
+		assert.equal(recovered.code, 0, recovered.stderr);
+		assert.match(recovered.stderr, /Local health check attempt 1\/10 failed; retrying/);
+		assert.match(recovered.stderr, /Public health check attempt 3\/12 failed; retrying/);
+		assert.equal(harness.readStoredCommit(), c2);
+		assert.equal(harness.readCheckoutHead(), c2);
+
+		const afterRecovered = harness.readMockState();
+		assert.equal(afterRecovered.execHealthCount, 3);
+		assert.equal(afterRecovered.curlCount, 4);
+
+		// Persistent public /api/health failure exhausts 12 target retries, restores c2 + previous image, and verifies rollback health.
+		const c3ImageId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+		harness.updateMockState((state) => {
+			state.builtImageId = c3ImageId;
+			state.upCount = 0;
+			state.execHealthCount = 0;
+			state.curlCount = 0;
+			state.dockerBehavior.failTargetExecCount = 0;
+			state.curlBehavior.failTargetCurlCount = 20;
+			state.curlBehavior.failRollbackCurl = false;
+		});
+
+		const publicFailed = await harness.runDeploy({ sha: c3 });
+		assert.equal(publicFailed.code, 1);
+		assert.match(
+			publicFailed.stderr,
+			/Deployment health check failed; restoring the previous image\./
+		);
+		assert.match(
+			publicFailed.stderr,
+			/Rollback succeeded; restored container passed health verification\./
+		);
+		assert.equal(harness.readStoredCommit(), c2);
+		assert.equal(harness.readCheckoutHead(), c2);
+
+		const afterPublicFailed = harness.readMockState();
+		assert.equal(
+			afterPublicFailed.targetCurlCount,
+			12,
+			'Expected 12 target public health attempts'
+		);
+		assert.equal(afterPublicFailed.curlCount, 13, 'Expected 12 target + 1 rollback curl check');
+		assert.equal(afterPublicFailed.container.image, harness.builtImageId);
+
+		// Persistent local /api/health failure exhausts 10 target attempts and rolls back before target curl probe.
+		harness.updateMockState((state) => {
+			state.builtImageId = c3ImageId;
+			state.upCount = 0;
+			state.execHealthCount = 0;
+			state.curlCount = 0;
+			state.targetCurlCount = 0;
+			state.dockerBehavior.failTargetExecCount = 20;
+			state.curlBehavior.failTargetCurlCount = 0;
+		});
+
+		const localFailed = await harness.runDeploy({ sha: c3 });
+		assert.equal(localFailed.code, 1);
+		assert.equal(harness.readStoredCommit(), c2);
+		assert.equal(harness.readCheckoutHead(), c2);
+
+		const afterLocalFailed = harness.readMockState();
+		assert.equal(afterLocalFailed.targetExecHealthCount, 10, 'Expected 10 target local attempts');
+		assert.equal(afterLocalFailed.targetCurlCount, 0, 'Target curl must not run when local fails');
+		assert.equal(afterLocalFailed.execHealthCount, 11, 'Expected 10 target + 1 rollback exec');
+		assert.equal(afterLocalFailed.curlCount, 1, 'Expected 1 post-rollback curl verification');
 	} finally {
 		harness.cleanup();
 	}
@@ -703,8 +1198,8 @@ test('failed post-rollback recovery probes log failure clearly and still exit no
 		const state = harness.readMockState();
 		assert.equal(state.container.image, harness.initialImageId);
 		assert.equal('3fp-road-id:rollback' in state.tags, false);
-		assert.equal(state.execHealthCount, 2);
-		assert.equal(state.curlCount, 1);
+		assert.equal(state.execHealthCount, 11);
+		assert.equal(state.curlCount, 12);
 	} finally {
 		harness.cleanup();
 	}
@@ -1011,6 +1506,29 @@ test('SIGHUP arriving as verify_health finishes before state commit rolls back c
 		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
 		assert.equal(harness.readStoredCommit(), harness.initialCommit);
 		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('SIGHUP arriving right after state_tmp is staged before mv rolls back image, checkout, and temp state file consistently', async () => {
+	const harness = createDeployHarness({
+		chmodBehavior: {
+			signalAfterStagingStateTmp: 'SIGHUP'
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-interrupted-during-state-tmp' });
+		const v2Result = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(v2Result.code, 129);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.deepEqual(fs.readdirSync(harness.stateDir), ['last-successful-commit']);
+		const afterRollback = harness.readMockState();
+		assert.equal(afterRollback.container.image, harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal('3fp-road-id:rollback' in afterRollback.tags, false);
 	} finally {
 		harness.cleanup();
 	}

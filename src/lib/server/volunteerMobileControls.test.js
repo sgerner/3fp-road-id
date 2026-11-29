@@ -51,8 +51,13 @@ test('volunteer event page mounts mobile sticky bar with 44px actions, reduced-m
 	assert.match(source, /data-testid="sticky-volunteer-signup-bar"/);
 	assert.match(
 		source,
-		/showStickyVolunteerBar && !eventFinished && !bulkSubmit\.success[\s\S]*?pb-\[calc\(5\.5rem\+env\(safe-area-inset-bottom\)\)\] md:pb-0/
+		/showStickyVolunteerBar && !eventFinished && !bulkSubmit\.success && !isSponsorshipPreview[\s\S]*?pb-\[calc\(5\.5rem\+env\(safe-area-inset-bottom\)\)\] md:pb-0/
 	);
+	assert.match(
+		source,
+		/\{#if showStickyVolunteerBar && !eventFinished && !bulkSubmit\.success && !isSponsorshipPreview\}[\s\S]*?data-testid="sticky-volunteer-signup-bar"/
+	);
+	assert.match(source, /min-h-11 min-w-11[\s\S]{0,240}Back to sponsorship queue/);
 	assert.match(source, /\(prefers-reduced-motion: reduce\)/);
 	assert.match(source, /getElementById\('complete-signup-heading'\)/);
 	assert.match(source, /id="complete-signup-heading"[\s\S]*?scroll-mt-24/);
