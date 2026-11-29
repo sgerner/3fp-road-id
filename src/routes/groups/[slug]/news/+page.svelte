@@ -11,6 +11,7 @@
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
@@ -174,10 +175,7 @@
 />
 
 <div class="mx-auto w-full max-w-4xl min-w-0 pb-10">
-	<nav
-		aria-label="Breadcrumb"
-		class="mb-3 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0 text-sm"
-	>
+	<BreadcrumbNav class="mb-3 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0 text-sm">
 		<a
 			class="hover:text-primary-400 inline-flex min-h-11 min-w-11 items-center justify-center px-2 font-semibold opacity-85 transition hover:opacity-100"
 			href="/groups"
@@ -192,8 +190,13 @@
 			<span class="truncate">{data.group.name}</span>
 		</a>
 		<span aria-hidden="true" class="opacity-50">/</span>
-		<span class="inline-flex items-center px-1.5 py-1 font-medium opacity-75">Updates</span>
-	</nav>
+		<span
+			aria-current="page"
+			class="text-surface-600-400 inline-flex items-center px-1.5 py-1 font-medium"
+		>
+			Updates
+		</span>
+	</BreadcrumbNav>
 
 	<!-- Hero Section -->
 	<section class="news-hero relative overflow-hidden">
