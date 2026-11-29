@@ -58,12 +58,6 @@
 			.join('');
 	}
 
-	function normalizeArray(value) {
-		if (Array.isArray(value)) return value;
-		if (value === null || value === undefined) return [];
-		return [value];
-	}
-
 	function chunk(values, size) {
 		if (!Array.isArray(values) || !values.length || size <= 0) return [];
 		const result = [];

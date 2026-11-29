@@ -8,6 +8,7 @@ readonly compose_file="$compose_directory/compose.yaml"
 readonly state_directory='/var/lib/3fp-farin-release-deploy'
 readonly state_file="$state_directory/last-successful-commit"
 readonly image_name='3fp-road-id:farin'
+readonly rollback_image_name='3fp-road-id:rollback'
 
 deploy_ref=''
 expected_commit=''
@@ -15,7 +16,6 @@ IFS= read -r deploy_ref || true
 IFS= read -r expected_commit || true
 case "$deploy_ref" in
 	refs/heads/main) ;;
-	refs/tags/*) ;;
 	*)
 		printf 'Rejected deployment ref.\n' >&2
 		exit 2
@@ -38,11 +38,11 @@ if [[ ! -d "$repository_path/.git" ]]; then
 		printf 'Deployment checkout path exists and is not empty.\n' >&2
 		exit 1
 	fi
-	git clone --quiet --no-checkout "$repository_url" "$repository_path"
+	git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
 fi
 
 git -C "$repository_path" remote set-url origin "$repository_url"
-git -C "$repository_path" fetch --quiet --force --prune --tags origin "$deploy_ref"
+git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
 target_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
 if [[ "$target_commit" != "$expected_commit" ]]; then
 	printf 'Fetched ref does not match the commit that passed CI.\n' >&2
@@ -84,17 +84,47 @@ compose=(
 	-f "$compose_file"
 )
 previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
+if [[ -n "$previous_image" ]]; then
+	docker image tag "$previous_image" "$rollback_image_name"
+fi
+built_image=''
+
+prune_docker_artifacts() {
+	docker image prune --force --filter label=org.3fp.service=web || true
+	if ! docker buildx prune --force --max-used-space=4gb; then
+		docker builder prune --force --keep-storage=4gb || true
+	fi
+}
 
 rollback() {
+	local failed_image="$built_image"
+	if [[ -z "$failed_image" ]]; then
+		failed_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	fi
 	if [[ -n "$previous_image" ]]; then
 		printf 'Deployment health check failed; restoring the previous image.\n' >&2
 		docker image tag "$previous_image" "$image_name"
 		"${compose[@]}" up -d --no-deps web
 	fi
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	fi
+	if [[ -n "$failed_image" && "$failed_image" != "$previous_image" && "$failed_image" != "$prior_rollback_image" ]]; then
+		docker image rm "$failed_image" || true
+	fi
+	prune_docker_artifacts
 	exit 1
 }
 
-"${compose[@]}" build web
+if ! "${compose[@]}" build web; then
+	if [[ -n "$prior_rollback_image" ]]; then
+		docker image tag "$prior_rollback_image" "$rollback_image_name" || true
+	fi
+	prune_docker_artifacts
+	exit 1
+fi
+built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
 if ! "${compose[@]}" up -d --no-deps web; then
 	rollback
 fi
@@ -123,4 +153,8 @@ state_tmp="$state_file.$$"
 printf '%s\n' "$target_commit" > "$state_tmp"
 chmod 0644 "$state_tmp"
 mv -f "$state_tmp" "$state_file"
+if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
+	docker image rm "$prior_rollback_image" || true
+fi
+prune_docker_artifacts
 printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit"
