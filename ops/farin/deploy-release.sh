@@ -17,12 +17,14 @@ readonly lock_wait_seconds=60
 readonly image_name='3fp-road-id:farin'
 readonly rollback_image_name='3fp-road-id:rollback'
 
+target_commit=''
 previous_commit=''
 previous_image=''
 prior_rollback_image=''
 built_image=''
 had_previous_state_file=false
 state_tmp=''
+health_headers=''
 checkout_modified=false
 rollback_tag_pinned=false
 build_started=false
@@ -37,11 +39,46 @@ compose=(
 	-f "$compose_file"
 )
 
+validate_deploy_inputs() {
+	local ref="$1"
+	local commit="$2"
+	case "$ref" in
+		refs/heads/main) ;;
+		*)
+			printf 'Rejected deployment ref.\n' >&2
+			exit 2
+			;;
+	esac
+	if ! git check-ref-format "$ref" >/dev/null 2>&1; then
+		printf 'Rejected deployment ref.\n' >&2
+		exit 2
+	fi
+	if [[ ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then
+		printf 'Rejected deployment commit.\n' >&2
+		exit 2
+	fi
+}
+
+acquire_deploy_lock() {
+	exec 9>/run/lock/3fp-farin-release-deploy.lock
+	if ! flock -w "$lock_wait_seconds" 9; then
+		printf 'A Farin 3fp deployment is already running.\n' >&2
+		exit 1
+	fi
+}
+
 stop_health_sleep() {
 	if [[ -n "$health_sleep_pid" ]]; then
 		kill "$health_sleep_pid" 2>/dev/null || true
 		wait "$health_sleep_pid" 2>/dev/null || true
 		health_sleep_pid=''
+	fi
+}
+
+cleanup_health_headers() {
+	if [[ -n "$health_headers" ]]; then
+		rm -f -- "$health_headers" >/dev/null 2>&1 || true
+		health_headers=''
 	fi
 }
 
@@ -148,15 +185,19 @@ commit_deployment_state() {
 		install -d -m 0755 "$state_directory" || return 1
 	fi
 	state_tmp="$state_file.$$"
-	printf '%s\n' "$expected_commit" > "$state_tmp" || return 1
+	printf '%s\n' "$target_commit" > "$state_tmp" || return 1
 	chmod 0644 "$state_tmp" || return 1
-	mv -f "$state_tmp" "$state_file" || return 1
-	state_tmp=''
+	trap '' PIPE HUP INT TERM
+	if ! mv -f "$state_tmp" "$state_file"; then
+		return 1
+	fi
 	deploy_succeeded=true
+	state_tmp=''
 	return 0
 }
 
 verify_health() {
+	local dump_headers_file="${1:-}"
 	local healthy=false
 	local health=''
 	local attempt
@@ -199,9 +240,22 @@ verify_health() {
 		return 1
 	fi
 
+	local -a curl_args=(
+		--fail
+		--silent
+		--show-error
+		--max-time 15
+		--output /dev/null
+	)
+	if [[ -n "$dump_headers_file" ]]; then
+		curl_args+=(--dump-header "$dump_headers_file")
+	fi
 	local public_healthy=false
 	for ((attempt = 1; attempt <= public_health_attempts; attempt++)); do
-		if curl --fail --silent --show-error --max-time 15 --output /dev/null "$public_health_url"; then
+		if [[ -n "$dump_headers_file" ]]; then
+			: > "$dump_headers_file"
+		fi
+		if curl "${curl_args[@]}" "$public_health_url"; then
 			public_healthy=true
 			break
 		fi
@@ -232,6 +286,7 @@ rollback() {
 	set +e +o pipefail
 
 	stop_health_sleep
+	cleanup_health_headers
 	exec </dev/null
 	local intro_message="${reason}; restoring the previous image."
 	if [[ -z "$previous_image" ]]; then
@@ -320,6 +375,7 @@ on_exit() {
 	set +e +o pipefail
 
 	stop_health_sleep
+	cleanup_health_headers
 	if [[ "$deploy_succeeded" == 'true' ]]; then
 		exit "$exit_code"
 	fi
@@ -348,6 +404,7 @@ on_signal() {
 	set +e +o pipefail
 
 	stop_health_sleep
+	cleanup_health_headers
 	if [[ "$deploy_succeeded" == 'true' ]]; then
 		exit 0
 	fi
@@ -374,109 +431,159 @@ trap 'on_signal HUP 129' HUP
 trap 'on_signal INT 130' INT
 trap 'on_signal TERM 143' TERM
 
-deploy_ref=''
-expected_commit=''
-IFS= read -r deploy_ref || true
-IFS= read -r expected_commit || true
-exec </dev/null
-case "$deploy_ref" in
-	refs/heads/main) ;;
-	*)
-		printf 'Rejected deployment ref.\n' >&2
-		exit 2
-		;;
-esac
-git check-ref-format "$deploy_ref" >/dev/null
-if [[ ! "$expected_commit" =~ ^[a-f0-9]{40}$ ]]; then
-	printf 'Rejected deployment commit.\n' >&2
+run_gatekeeper() {
+	local deploy_ref=''
+	local expected_commit=''
+	local fetched_commit=''
+	IFS= read -r deploy_ref || true
+	IFS= read -r expected_commit || true
+	exec </dev/null
+	validate_deploy_inputs "$deploy_ref" "$expected_commit"
+
+	acquire_deploy_lock
+
+	if [[ ! -d "$repository_path/.git" ]]; then
+		if [[ -e "$repository_path" ]] && [[ -n "$(find "$repository_path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+			printf 'Deployment checkout path exists and is not empty.\n' >&2
+			exit 1
+		fi
+		git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
+	fi
+
+	git -C "$repository_path" remote set-url origin "$repository_url"
+	git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
+	fetched_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
+	if ! git -C "$repository_path" rev-parse --verify --quiet "${expected_commit}^{commit}" >/dev/null ||
+		! git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$fetched_commit"; then
+		printf 'Commit %s is not an ancestor of %s.\n' "$expected_commit" "$deploy_ref" >&2
+		exit 1
+	fi
+
+	if [[ -f "$state_file" ]]; then
+		previous_commit="$(cat "$state_file")"
+		if [[ ! "$previous_commit" =~ ^[a-f0-9]{40}$ ]]; then
+			printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
+			exit 1
+		fi
+		had_previous_state_file=true
+		if ! git -C "$repository_path" rev-parse --verify --quiet "${previous_commit}^{commit}" >/dev/null ||
+			! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$fetched_commit"; then
+			printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
+			exit 1
+		fi
+		if [[ "$previous_commit" == "$expected_commit" ]]; then
+			printf 'Commit %s is already deployed.\n' "$expected_commit"
+			exit 0
+		fi
+		if git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$previous_commit"; then
+			printf 'Skipping commit %s; newer commit %s is already deployed.\n' "$expected_commit" "$previous_commit"
+			exit 0
+		fi
+		if ! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$expected_commit"; then
+			printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
+			exit 1
+		fi
+	fi
+
+	target_commit="$expected_commit"
+	checkout_modified=true
+	git -C "$repository_path" checkout --detach --force "$target_commit" >/dev/null
+	git -C "$repository_path" clean -fdx >/dev/null
+	if [[ -n "$(git -C "$repository_path" status --porcelain --untracked-files=all)" ]]; then
+		printf 'Deployment checkout is not clean after checkout.\n' >&2
+		exit 1
+	fi
+	if [[ ! -f "$repository_path/ops/farin/deploy-release.sh" ]]; then
+		printf 'Checked-out deployment script is missing.\n' >&2
+		exit 1
+	fi
+
+	exec /usr/bin/bash "$repository_path/ops/farin/deploy-release.sh" --post-checkout "$deploy_ref" "$target_commit"
+}
+
+run_post_checkout() {
+	local deploy_ref="$1"
+	target_commit="$2"
+	exec </dev/null
+	validate_deploy_inputs "$deploy_ref" "$target_commit"
+
+	if ! { true >&9; } 2>/dev/null; then
+		acquire_deploy_lock
+	fi
+
+	if [[ -f "$state_file" ]]; then
+		previous_commit="$(cat "$state_file")"
+		if [[ ! "$previous_commit" =~ ^[a-f0-9]{40}$ ]]; then
+			printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
+			exit 1
+		fi
+		had_previous_state_file=true
+		if [[ "$previous_commit" != "$target_commit" ]]; then
+			checkout_modified=true
+		fi
+	fi
+
+	if [[ ! -d "$repository_path/.git" ]] ||
+		[[ "$(git -C "$repository_path" rev-parse --verify HEAD)" != "$target_commit" ]]; then
+		checkout_modified=false
+		printf 'Checked-out repository HEAD does not match target commit.\n' >&2
+		exit 1
+	fi
+	if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
+		printf 'Farin deployment files or environment files are missing.\n' >&2
+		exit 1
+	fi
+
+	previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
+	prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
+	if [[ -n "$previous_image" ]]; then
+		docker image tag "$previous_image" "$rollback_image_name"
+		rollback_tag_pinned=true
+	fi
+
+	build_started=true
+	"${compose[@]}" build web
+	built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+	cutover_started=true
+	if ! "${compose[@]}" up -d --no-deps web; then
+		rollback 'Container cutover failed' 1
+	fi
+
+	health_headers="$(mktemp)"
+	if ! verify_health "$health_headers"; then
+		rollback 'Deployment health check failed' 1
+	fi
+
+	local permissions_policy_count
+	permissions_policy_count="$(grep -Eic '^permissions-policy[[:space:]]*:' "$health_headers" || true)"
+	cleanup_health_headers
+	if ((permissions_policy_count > 1)); then
+		cutover_started=false
+		checkout_modified=false
+		build_started=false
+		rollback_tag_pinned=false
+		printf 'Duplicate permissions-policy headers detected on https://3fp.org/api/health; remove "import security_headers" from the 3fp.org, www.3fp.org block in /root/wazi2/ops/Caddyfile (see ops/farin/Caddyfile.fragment) and reload Caddy. Leaving 3fp-web running without rollback.\n' >&2 || true
+		exit 1
+	fi
+
+	if ! commit_deployment_state; then
+		rollback 'Failed to record deployed commit state' 1
+	fi
+	if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
+		docker image rm "$prior_rollback_image" || true
+	fi
+	prune_docker_artifacts
+	printf 'Deployed %s at %s.\n' "$deploy_ref" "$target_commit" 2>/dev/null || true
+}
+
+if [[ $# -eq 0 ]]; then
+	run_gatekeeper
+elif [[ $# -eq 3 && "$1" == '--post-checkout' && "${BASH_SOURCE[0]}" != '/usr/local/sbin/deploy-3fp-release' ]]; then
+	{
+		run_post_checkout "$2" "$3"
+		exit 0
+	}
+else
+	printf 'Usage: deploy-3fp-release (reads deploy ref and commit from stdin)\n' >&2
 	exit 2
 fi
-
-exec 9>/run/lock/3fp-farin-release-deploy.lock
-if ! flock -w "$lock_wait_seconds" 9; then
-	printf 'A Farin 3fp deployment is already running.\n' >&2
-	exit 1
-fi
-
-if [[ ! -d "$repository_path/.git" ]]; then
-	if [[ -e "$repository_path" ]] && [[ -n "$(find "$repository_path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-		printf 'Deployment checkout path exists and is not empty.\n' >&2
-		exit 1
-	fi
-	git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
-fi
-
-git -C "$repository_path" remote set-url origin "$repository_url"
-git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
-fetched_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
-if ! git -C "$repository_path" rev-parse --verify --quiet "${expected_commit}^{commit}" >/dev/null ||
-	! git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$fetched_commit"; then
-	printf 'Commit %s is not an ancestor of %s.\n' "$expected_commit" "$deploy_ref" >&2
-	exit 1
-fi
-if [[ -f "$state_file" ]]; then
-	previous_commit="$(cat "$state_file")"
-	if [[ ! "$previous_commit" =~ ^[a-f0-9]{40}$ ]]; then
-		printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
-		exit 1
-	fi
-	had_previous_state_file=true
-	if ! git -C "$repository_path" rev-parse --verify --quiet "${previous_commit}^{commit}" >/dev/null ||
-		! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$fetched_commit"; then
-		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
-		exit 1
-	fi
-	if [[ "$previous_commit" == "$expected_commit" ]]; then
-		printf 'Commit %s is already deployed.\n' "$expected_commit"
-		exit 0
-	fi
-	if git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$previous_commit"; then
-		printf 'Skipping commit %s; newer commit %s is already deployed.\n' "$expected_commit" "$previous_commit"
-		exit 0
-	fi
-	if ! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$expected_commit"; then
-		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
-		exit 1
-	fi
-fi
-
-checkout_modified=true
-git -C "$repository_path" checkout --detach --force "$expected_commit" >/dev/null
-git -C "$repository_path" clean -fdx >/dev/null
-if [[ -n "$(git -C "$repository_path" status --porcelain --untracked-files=all)" ]]; then
-	printf 'Deployment checkout is not clean after checkout.\n' >&2
-	exit 1
-fi
-if [[ ! -f "$compose_file" || ! -r /etc/3fp/build.env || ! -r /etc/3fp/production.env ]]; then
-	printf 'Farin deployment files or environment files are missing.\n' >&2
-	exit 1
-fi
-
-previous_image="$(docker inspect --format '{{.Image}}' 3fp-web 2>/dev/null || true)"
-prior_rollback_image="$(docker image inspect --format '{{.Id}}' "$rollback_image_name" 2>/dev/null || true)"
-if [[ -n "$previous_image" ]]; then
-	docker image tag "$previous_image" "$rollback_image_name"
-	rollback_tag_pinned=true
-fi
-
-build_started=true
-"${compose[@]}" build web
-built_image="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
-cutover_started=true
-if ! "${compose[@]}" up -d --no-deps web; then
-	rollback 'Container cutover failed' 1
-fi
-
-if ! verify_health; then
-	rollback 'Deployment health check failed' 1
-fi
-
-trap '' PIPE HUP INT TERM
-if ! commit_deployment_state; then
-	rollback 'Failed to record deployed commit state' 1
-fi
-if [[ -n "$prior_rollback_image" && "$prior_rollback_image" != "$previous_image" && "$prior_rollback_image" != "$built_image" ]]; then
-	docker image rm "$prior_rollback_image" || true
-fi
-prune_docker_artifacts
-printf 'Deployed %s at %s.\n' "$deploy_ref" "$expected_commit" 2>/dev/null || true

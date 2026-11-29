@@ -269,9 +269,6 @@
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
-		if (sponsorshipGroupId && eventDetails.hostGroupId) {
-			updateEventDetails({ hostGroupId: '' });
-		}
 		isDirty = true;
 	}
 
@@ -864,6 +861,7 @@
 	let saveError = $state('');
 	let saveSuccess = $state('');
 	let saving = $state(false);
+	let navigatingAfterSave = $state(false);
 	let saveIntent = $state('publish');
 
 	onMount(() => {
@@ -1390,7 +1388,7 @@
 	}
 
 	async function handleSubmit(targetStatus = 'published') {
-		if (saving) return;
+		if (saving || navigatingAfterSave) return;
 		saving = true;
 		saveError = '';
 		saveSuccess = '';
@@ -1555,10 +1553,23 @@
 					: sponsorshipQueued
 						? 'Draft saved under personal hosting and sponsorship request sent.'
 						: 'Draft saved. You can publish when you are ready.';
-			if (normalizedStatus === 'published' && createdEvent.slug) {
+			if (createdEvent.slug) {
 				isDirty = false;
-				await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}`);
-				return;
+				navigatingAfterSave = true;
+				if (slugDebounce) clearTimeout(slugDebounce);
+				try {
+					if (normalizedStatus === 'published') {
+						await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}`);
+					} else {
+						await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}/edit`, {
+							replaceState: true
+						});
+					}
+					return;
+				} catch (navError) {
+					navigatingAfterSave = false;
+					throw navError;
+				}
 			}
 			isDirty = false;
 		} catch (error) {
@@ -1567,22 +1578,27 @@
 			}
 			saveError = error?.message || 'Unable to save event right now.';
 		} finally {
-			saving = false;
+			if (!navigatingAfterSave) {
+				saving = false;
+			}
 		}
 	}
 
 	const handlePublish = () => {
+		if (saving || navigatingAfterSave) return;
 		saveIntent = 'publish';
 		return handleSubmit('published');
 	};
 	const handleSaveDraft = () => {
+		if (saving || navigatingAfterSave) return;
 		saveIntent = 'draft';
 		return handleSubmit('draft');
 	};
 
 	function handleKeydown(e) {
-		if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
 			e.preventDefault();
+			if (saving || navigatingAfterSave) return;
 			handleSaveDraft();
 		}
 	}
@@ -1930,7 +1946,7 @@
 			{opportunities}
 			{customQuestions}
 			{eventEmails}
-			{saving}
+			saving={saving || navigatingAfterSave}
 			{saveIntent}
 			{saveError}
 			{saveSuccess}

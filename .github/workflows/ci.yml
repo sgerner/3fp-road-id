@@ -47,6 +47,7 @@ jobs:
           wait "$check_ci_pid" || status=$?
           exit "$status"
       - run: npm run check:farin
+      - run: npm run test:farin
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
