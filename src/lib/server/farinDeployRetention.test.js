@@ -413,6 +413,10 @@ test('ops/farin/Dockerfile labels both build and runtime stages while preserving
 		/^RUN --mount=type=secret,id=production_env,target=\/app\/\.env,required=true npm run build$/m
 	);
 	assert.match(runtimeStage, /^COPY --from=build --chown=node:node \/app\/build \.\/build$/m);
+	assert.doesNotMatch(
+		runtimeStage,
+		/^COPY --from=build --chown=node:node \/app\/static \.\/static$/m
+	);
 	assert.match(
 		runtimeStage,
 		/^COPY --from=build --chown=node:node \/app\/node_modules \.\/node_modules$/m
