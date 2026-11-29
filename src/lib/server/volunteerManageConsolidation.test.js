@@ -5,14 +5,18 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
 	buildImmediateBroadcastHistoryPayload,
+	buildVolunteerRosterCsv,
 	computeTargetVolunteerCount,
 	computeVolunteerCounts,
 	countApprovedVolunteers,
 	filterVolunteerAssignments,
+	formatCsvValue,
 	matchesAssignmentStatusFilter,
 	planTargetedShiftMove,
+	sanitizeCsvCellValue,
 	volunteerMatchesTargetStatuses
 } from '../volunteer/manage-utils.js';
+import { parseCsvRows } from './groupAccountingRules.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -317,8 +321,10 @@ test('volunteer management templates enforce 3 labeled tabs, retired AnalyticsOv
 	);
 	assert.doesNotMatch(signupSource, /queueDialog/);
 	assert.doesNotMatch(signupSource, /Queued Emails/);
+	assert.doesNotMatch(signupSource, /function formatCsvValue/);
 	assert.match(signupSource, /printable-roster-table/);
 	assert.match(signupSource, /approved_volunteers\.csv/);
+	assert.match(signupSource, /buildVolunteerRosterCsv\(/);
 	assert.match(signupSource, /onMoveShift\(/);
 	assert.match(signupSource, /onPresent\(/);
 
@@ -327,5 +333,108 @@ test('volunteer management templates enforce 3 labeled tabs, retired AnalyticsOv
 		'utf8'
 	);
 	assert.doesNotMatch(rosterSource, /totalApprovedVolunteersCount\s*\|\|\s*volunteers\.length/);
+	assert.doesNotMatch(rosterSource, /function formatCsvValue/);
+	assert.match(rosterSource, /buildVolunteerRosterCsv\(/);
 	assert.match(rosterSource, /\{totalApprovedVolunteersCount\}/);
+});
+
+test('formatCsvValue and buildVolunteerRosterCsv neutralize formula-leading values including after whitespace and control characters', () => {
+	// Empty / nullish values remain empty quoted cells
+	assert.equal(sanitizeCsvCellValue(null), '');
+	assert.equal(sanitizeCsvCellValue(undefined), '');
+	assert.equal(formatCsvValue(null), '""');
+	assert.equal(formatCsvValue(undefined), '""');
+	assert.equal(formatCsvValue(''), '""');
+
+	// Safe values keep their exact text while quoting commas, newlines, and embedded quotes
+	assert.equal(formatCsvValue('Alex Rivera'), '"Alex Rivera"');
+	assert.equal(formatCsvValue('alex+volunteer@example.org'), '"alex+volunteer@example.org"');
+	assert.equal(formatCsvValue('602-555-0101'), '"602-555-0101"');
+	assert.equal(formatCsvValue('Alex "AJ" Rivera'), '"Alex ""AJ"" Rivera"');
+	assert.equal(formatCsvValue('Tent A, Gate 2\nEarly'), '"Tent A, Gate 2\nEarly"');
+
+	// Direct formula-leading characters (=, +, -, @) get a literal single-quote prefix
+	assert.equal(formatCsvValue('=1+1'), '"\'=1+1"');
+	assert.equal(
+		formatCsvValue('=HYPERLINK("https://evil.example","Click")'),
+		'"\'=HYPERLINK(""https://evil.example"",""Click"")"'
+	);
+	assert.equal(formatCsvValue("+cmd|' /C calc'!A0"), "\"'+cmd|' /C calc'!A0\"");
+	assert.equal(formatCsvValue('+1-602-555-0199'), '"\'+1-602-555-0199"');
+	assert.equal(formatCsvValue("-2+3+cmd|' /C calc'!A0"), "\"'-2+3+cmd|' /C calc'!A0\"");
+	assert.equal(formatCsvValue('@SUM(A1:A2)'), '"\'@SUM(A1:A2)"');
+
+	// Leading whitespace and ASCII/Unicode control/format characters cannot bypass the sanitizer
+	assert.equal(formatCsvValue('   =1+1'), '"\'   =1+1"');
+	assert.equal(formatCsvValue('\t+SUM(A1:A2)'), '"\'\t+SUM(A1:A2)"');
+	assert.equal(formatCsvValue('\r\n-1+1'), '"\'\r\n-1+1"');
+	assert.equal(formatCsvValue('\u00a0@SUM(A1:A2)'), '"\'\u00a0@SUM(A1:A2)"');
+	assert.equal(
+		formatCsvValue('\u0000=IMPORTXML("https://evil.example","//a")'),
+		'"\'\u0000=IMPORTXML(""https://evil.example"",""//a"")"'
+	);
+	assert.equal(formatCsvValue('\u001f+1+1'), '"\'\u001f+1+1"');
+	assert.equal(formatCsvValue('\u007f-1+1'), '"\'\u007f-1+1"');
+	assert.equal(formatCsvValue('\u200b=1+1'), '"\'\u200b=1+1"');
+
+	// End-to-end roster CSV export round-trips cleanly with every formula-crafted field neutralized
+	const csv = buildVolunteerRosterCsv([
+		{
+			shift: {
+				opportunityTitle: 'Course "North" Marshal',
+				optionLabel: 'Sat, 8:00 AM – 10:00 AM'
+			},
+			volunteers: [
+				{
+					name: "=CMD|' /C calc'!A0",
+					email: '  @SUM(1,2)',
+					phone: '+1-602-555-0199',
+					emergencyContactName: '\t-2+3',
+					emergencyContactPhone: '\u0000=1+1',
+					status: 'approved'
+				},
+				{
+					name: 'Alex Rivera',
+					email: 'alex+1@example.org',
+					phone: '602-555-0101',
+					emergencyContactName: 'Sam "Coach" Rivera',
+					emergencyContactPhone: '602-555-0102',
+					status: 'checked_in'
+				}
+			]
+		}
+	]);
+
+	const parsed = parseCsvRows(csv);
+	assert.equal(parsed.length, 3);
+	assert.deepEqual(parsed[0], [
+		'Volunteer Name',
+		'Email',
+		'Phone',
+		'Emergency Contact Name',
+		'Emergency Contact Phone',
+		'Shift',
+		'Shift Time',
+		'Status'
+	]);
+	assert.deepEqual(parsed[1], [
+		"'=CMD|' /C calc'!A0",
+		"'  @SUM(1,2)",
+		"'+1-602-555-0199",
+		"'\t-2+3",
+		"'\u0000=1+1",
+		'Course "North" Marshal',
+		'Sat, 8:00 AM – 10:00 AM',
+		'approved'
+	]);
+	assert.deepEqual(parsed[2], [
+		'Alex Rivera',
+		'alex+1@example.org',
+		'602-555-0101',
+		'Sam "Coach" Rivera',
+		'602-555-0102',
+		'Course "North" Marshal',
+		'Sat, 8:00 AM – 10:00 AM',
+		'checked_in'
+	]);
 });

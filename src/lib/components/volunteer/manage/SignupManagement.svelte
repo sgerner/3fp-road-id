@@ -14,6 +14,7 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
 	import {
+		buildVolunteerRosterCsv,
 		countApprovedVolunteers,
 		isRosterAssignmentStatus,
 		matchesAssignmentStatusFilter,
@@ -423,46 +424,8 @@
 		return `${area}-${prefix}-${line}`;
 	}
 
-	function formatCsvValue(value: unknown): string {
-		if (value === null || value === undefined) return '""';
-		const str = String(value).replace(/"/g, '""');
-		return `"${str}"`;
-	}
-
 	function exportCsv() {
-		const lines = [
-			[
-				'Volunteer Name',
-				'Email',
-				'Phone',
-				'Emergency Contact Name',
-				'Emergency Contact Phone',
-				'Shift',
-				'Shift Time',
-				'Status'
-			].join(',')
-		];
-
-		for (const group of allRosterGroups) {
-			const opportunityTitle = group.shift?.opportunityTitle ?? '';
-			const shiftLabel = group.shift?.optionLabel ?? group.shift?.windowLabel ?? '';
-			for (const v of group.volunteers) {
-				lines.push(
-					[
-						formatCsvValue(v.name),
-						formatCsvValue(v.email),
-						formatCsvValue(v.phone),
-						formatCsvValue(v.emergencyContactName),
-						formatCsvValue(v.emergencyContactPhone),
-						formatCsvValue(opportunityTitle),
-						formatCsvValue(shiftLabel),
-						formatCsvValue(v.status)
-					].join(',')
-				);
-			}
-		}
-
-		const csvBody = `${lines.join('\n')}\n`;
+		const csvBody = buildVolunteerRosterCsv(allRosterGroups);
 		const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
 		const url = URL.createObjectURL(blob);
 		const link = document.createElement('a');

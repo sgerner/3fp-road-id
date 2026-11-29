@@ -5,6 +5,7 @@
 	import IconBrush from '@lucide/svelte/icons/brush-cleaning';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
 	import { SvelteMap } from 'svelte/reactivity';
+	import { buildVolunteerRosterCsv } from '#lib/volunteer/manage-utils.js';
 	import ManageActionButton from './ManageActionButton.svelte';
 	import ManageActionGrid from './ManageActionGrid.svelte';
 	import ManageContactRow from './ManageContactRow.svelte';
@@ -266,52 +267,17 @@
 		return `${area}-${prefix}-${line}`;
 	}
 
-	function formatCsvValue(value: unknown): string {
-		if (value === null || value === undefined) return '""';
-		const str = String(value).replace(/"/g, '""');
-		return `"${str}"`;
-	}
-
 	function exportCsv() {
-		let csvContent =
-			'data:text/csv;charset=utf-8,' +
-			[
-				'Volunteer Name',
-				'Email',
-				'Phone',
-				'Emergency Contact Name',
-				'Emergency Contact Phone',
-				'Shift',
-				'Shift Time',
-				'Status'
-			].join(',') +
-			'\n';
-
-		allShiftsWithVolunteers.forEach((group) => {
-			const opportunityTitle = group.shift?.opportunityTitle ?? '';
-			const shiftLabel = group.shift?.optionLabel ?? group.shift?.windowLabel ?? '';
-			group.volunteers.forEach((v) => {
-				const row = [
-					formatCsvValue(v.name),
-					formatCsvValue(v.email),
-					formatCsvValue(v.phone),
-					formatCsvValue(v.emergencyContactName),
-					formatCsvValue(v.emergencyContactPhone),
-					formatCsvValue(opportunityTitle),
-					formatCsvValue(shiftLabel),
-					formatCsvValue(v.status)
-				].join(',');
-				csvContent += row + '\n';
-			});
-		});
-
-		const encodedUri = encodeURI(csvContent);
+		const csvBody = buildVolunteerRosterCsv(allShiftsWithVolunteers);
+		const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
+		const url = URL.createObjectURL(blob);
 		const link = document.createElement('a');
-		link.setAttribute('href', encodedUri);
+		link.setAttribute('href', url);
 		link.setAttribute('download', 'approved_volunteers.csv');
 		document.body.appendChild(link);
 		link.click();
 		document.body.removeChild(link);
+		URL.revokeObjectURL(url);
 	}
 
 	function printRoster() {
