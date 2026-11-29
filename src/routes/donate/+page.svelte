@@ -7,6 +7,10 @@
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconEyeOff from '@lucide/svelte/icons/eye-off';
 	import { DEFAULT_DONATION_AMOUNT, resolveDonationPrefillAmount } from '#lib/donations/constants';
+	import {
+		createElementsAmountSync,
+		normalizeElementsAmountUpdateError
+	} from '#lib/donations/elementsAmountSync';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
@@ -69,7 +73,10 @@
 	let elements = null;
 	/** @type {any} */
 	let paymentElement = null;
-	let elementsAmountCents = 0;
+	/** @type {ReturnType<typeof createElementsAmountSync> | null} */
+	let elementsAmountSync = null;
+	let amountUpdateError = '';
+	let prepareGeneration = 0;
 	let mountedRecipientKey = '';
 	let preparedSignature = '';
 	let lastPrefill = initialPrefill;
@@ -126,11 +133,11 @@
 		return '';
 	}
 
-	function buildPaymentSignature() {
+	function buildPaymentSignature(amountValue = amount) {
 		return JSON.stringify({
 			recipientType,
 			groupSlug,
-			amount: formatAmount(amount),
+			amount: formatAmount(amountValue),
 			donorName: String(donorName || '').trim(),
 			donorEmail: String(donorEmail || '')
 				.trim()
@@ -141,13 +148,17 @@
 	}
 
 	function teardownPaymentElement() {
+		if (elementsAmountSync) {
+			elementsAmountSync.dispose();
+			elementsAmountSync = null;
+		}
 		if (paymentElement) {
 			paymentElement.destroy();
 			paymentElement = null;
 		}
 		elements = null;
 		stripe = null;
-		elementsAmountCents = 0;
+		amountUpdateError = '';
 		paymentFormReady = false;
 		paymentIntentId = '';
 		paymentIntentClientSecret = '';
@@ -157,6 +168,7 @@
 
 	async function preparePaymentElement(options = {}) {
 		const { quiet = false } = options;
+		const generation = ++prepareGeneration;
 		error = '';
 		if (!quiet) success = '';
 
@@ -167,19 +179,26 @@
 				throw new Error('Stripe payment form could not be initialized.');
 			}
 
-			const initialAmountCents = toAmountCents(amount) ?? DEFAULT_DONATION_AMOUNT * 100;
-			stripe = await loadStripe(publishableKey, {
+			const loadedStripe = await loadStripe(publishableKey, {
 				stripeAccount: connectedAccountId
 			});
-			if (!stripe) {
+			if (generation !== prepareGeneration) {
+				return false;
+			}
+			if (!loadedStripe) {
 				throw new Error('Stripe.js failed to load.');
 			}
 
 			await tick();
+			if (generation !== prepareGeneration) {
+				return false;
+			}
 			if (!paymentElementHost) {
 				throw new Error('Stripe payment form could not be initialized.');
 			}
 
+			const initialAmountCents = toAmountCents(amount) ?? DEFAULT_DONATION_AMOUNT * 100;
+			stripe = loadedStripe;
 			elements = stripe.elements({
 				mode: 'payment',
 				amount: initialAmountCents,
@@ -203,31 +222,47 @@
 				}
 			});
 			paymentElement.mount(paymentElementHost);
-			elementsAmountCents = initialAmountCents;
+			elementsAmountSync = createElementsAmountSync({
+				initialAmountCents,
+				updateAmount: (nextAmountCents) => elements.update({ amount: nextAmountCents }),
+				onBackgroundError: (updateErr) => {
+					amountUpdateError = updateErr.message;
+					if (!submitting) {
+						error = updateErr.message;
+					}
+				},
+				onBackgroundSuccess: () => {
+					if (amountUpdateError && error === amountUpdateError) {
+						error = '';
+					}
+					amountUpdateError = '';
+				}
+			});
 			paymentFormReady = true;
 			if (!quiet) {
 				success = 'Secure payment form loaded below.';
 			}
 			return true;
 		} catch (err) {
+			if (generation !== prepareGeneration) {
+				return false;
+			}
 			teardownPaymentElement();
 			error = err?.message || 'Unable to prepare payment form.';
 			return false;
 		} finally {
-			preparingPayment = false;
+			if (generation === prepareGeneration) {
+				preparingPayment = false;
+			}
 		}
 	}
 
 	$effect(() => {
 		const nextAmountCents = toAmountCents(amount);
-		if (!paymentFormReady || !elements || nextAmountCents === null) {
+		if (!paymentFormReady || !elements || !elementsAmountSync || nextAmountCents === null) {
 			return;
 		}
-		if (nextAmountCents === elementsAmountCents) {
-			return;
-		}
-		elementsAmountCents = nextAmountCents;
-		void Promise.resolve(elements.update({ amount: nextAmountCents })).catch(() => {});
+		elementsAmountSync.updateInBackground(nextAmountCents);
 	});
 
 	$effect(() => {
@@ -246,14 +281,14 @@
 		void untrack(() => preparePaymentElement({ quiet: true }));
 	});
 
-	async function createPaymentIntentForSubmission() {
+	async function createPaymentIntentForSubmission(checkoutAmount = Number(amount)) {
 		const response = await fetch(groupDonationIntentUrl, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				recipient: recipientType === 'group' ? 'group' : 'main',
 				group: recipientType === 'group' ? groupSlug : undefined,
-				amount: Number(amount),
+				amount: checkoutAmount,
 				donorName,
 				donorEmail,
 				donorMessage,
@@ -271,17 +306,17 @@
 		paymentIntentId = payload.paymentIntentId || '';
 		paymentIntentClientSecret = payload.clientSecret;
 		paymentReturnUrl = payload.returnUrl;
-		preparedSignature = buildPaymentSignature();
+		preparedSignature = buildPaymentSignature(checkoutAmount);
 	}
 
-	async function syncPaymentIntentDetails() {
+	async function syncPaymentIntentDetails(checkoutAmount = Number(amount)) {
 		const response = await fetch('/api/donations/update-payment-intent', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				paymentIntentId,
 				clientSecret: paymentIntentClientSecret,
-				amount: Number(amount),
+				amount: checkoutAmount,
 				donorName,
 				donorEmail,
 				donorMessage,
@@ -293,7 +328,7 @@
 			throw new Error(payload?.error || 'Unable to update payment details.');
 		}
 
-		preparedSignature = buildPaymentSignature();
+		preparedSignature = buildPaymentSignature(checkoutAmount);
 	}
 
 	async function startCheckout(event) {
@@ -310,7 +345,7 @@
 		if (!paymentFormReady) {
 			await preparePaymentElement({ quiet: true });
 		}
-		if (!paymentFormReady || !stripe || !elements) {
+		if (!paymentFormReady || !stripe || !elements || !elementsAmountSync) {
 			if (!error) {
 				error = 'Stripe payment form is not ready yet.';
 			}
@@ -322,12 +357,17 @@
 			error = 'Donation amount must be between $1 and $25,000.';
 			return;
 		}
+		const checkoutAmount = amountCents / 100;
 
 		submitting = true;
 		try {
-			if (elementsAmountCents !== amountCents) {
-				elementsAmountCents = amountCents;
-				await elements.update({ amount: amountCents });
+			try {
+				await elementsAmountSync.ensureSynced(amountCents);
+				amountUpdateError = '';
+			} catch (err) {
+				const updateErr = normalizeElementsAmountUpdateError(err);
+				amountUpdateError = updateErr.message;
+				throw updateErr;
 			}
 
 			const { error: submitError } = await elements.submit();
@@ -336,9 +376,9 @@
 			}
 
 			if (paymentIntentId && paymentIntentClientSecret) {
-				await syncPaymentIntentDetails();
+				await syncPaymentIntentDetails(checkoutAmount);
 			} else {
-				await createPaymentIntentForSubmission();
+				await createPaymentIntentForSubmission(checkoutAmount);
 			}
 
 			if (!paymentIntentClientSecret || !paymentReturnUrl) {
@@ -389,6 +429,7 @@
 	onDestroy(() => {
 		isMounted = false;
 		mountedRecipientKey = '';
+		prepareGeneration += 1;
 		teardownPaymentElement();
 	});
 
@@ -697,7 +738,8 @@
 								<button
 									type="button"
 									aria-pressed={Number(amount) === preset}
-									class="border-[3px] px-4 py-3 text-lg font-black tracking-wide uppercase tabular-nums transition {Number(
+									disabled={submitting}
+									class="border-[3px] px-4 py-3 text-lg font-black tracking-wide uppercase tabular-nums transition disabled:opacity-50 {Number(
 										amount
 									) === preset
 										? 'border-primary-500 bg-primary-500 text-surface-950'
@@ -717,10 +759,11 @@
 							<input
 								id="donation_amount"
 								type="number"
-								class="border-surface-50 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-[3px] py-3 pr-4 pl-9 text-xl font-black tabular-nums focus:outline-none"
+								class="border-surface-50 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-[3px] py-3 pr-4 pl-9 text-xl font-black tabular-nums focus:outline-none disabled:opacity-50"
 								min="1"
 								max="25000"
 								step="0.01"
+								disabled={submitting}
 								bind:value={amount}
 								required
 							/>
