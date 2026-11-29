@@ -21,7 +21,6 @@ IFS= read -r deploy_ref || true
 IFS= read -r expected_commit || true
 case "$deploy_ref" in
 	refs/heads/main) ;;
-	refs/tags/*) ;;
 	*)
 		printf 'Rejected deployment ref.\n' >&2
 		exit 2
@@ -44,27 +43,17 @@ if [[ ! -d "$repository_path/.git" ]]; then
 		printf 'Deployment checkout path exists and is not empty.\n' >&2
 		exit 1
 	fi
-	git clone --quiet --no-checkout "$repository_url" "$repository_path"
+	git clone --quiet --no-checkout --no-tags "$repository_url" "$repository_path"
 fi
 
 git -C "$repository_path" remote set-url origin "$repository_url"
-git -C "$repository_path" fetch --quiet --force --prune --tags origin "$deploy_ref"
+git -C "$repository_path" fetch --quiet --force --prune --no-tags origin refs/heads/main
 fetched_commit="$(git -C "$repository_path" rev-parse --verify 'FETCH_HEAD^{commit}')"
-case "$deploy_ref" in
-	refs/heads/main)
-		if ! git -C "$repository_path" rev-parse --verify --quiet "${expected_commit}^{commit}" >/dev/null ||
-			! git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$fetched_commit"; then
-			printf 'Commit %s is not an ancestor of %s.\n' "$expected_commit" "$deploy_ref" >&2
-			exit 1
-		fi
-		;;
-	refs/tags/*)
-		if [[ "$fetched_commit" != "$expected_commit" ]]; then
-			printf 'Fetched ref does not match the commit that passed CI.\n' >&2
-			exit 1
-		fi
-		;;
-esac
+if ! git -C "$repository_path" rev-parse --verify --quiet "${expected_commit}^{commit}" >/dev/null ||
+	! git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$fetched_commit"; then
+	printf 'Commit %s is not an ancestor of %s.\n' "$expected_commit" "$deploy_ref" >&2
+	exit 1
+fi
 previous_commit=''
 if [[ -f "$state_file" ]]; then
 	previous_commit="$(cat "$state_file")"
@@ -72,22 +61,20 @@ if [[ -f "$state_file" ]]; then
 		printf 'Stored deployment commit is invalid; refusing automatic deploy.\n' >&2
 		exit 1
 	fi
-	if [[ "$deploy_ref" == 'refs/heads/main' ]] &&
-		git -C "$repository_path" rev-parse --verify --quiet "${previous_commit}^{commit}" >/dev/null &&
-		git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$previous_commit"; then
-		if [[ "$previous_commit" == "$expected_commit" ]]; then
-			printf 'Skipping commit %s; already deployed.\n' "$expected_commit"
-		else
-			printf 'Skipping commit %s; newer commit %s is already deployed.\n' "$expected_commit" "$previous_commit"
-		fi
-		exit 0
+	if ! git -C "$repository_path" rev-parse --verify --quiet "${previous_commit}^{commit}" >/dev/null ||
+		! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$fetched_commit"; then
+		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
+		exit 1
 	fi
 	if [[ "$previous_commit" == "$expected_commit" ]]; then
 		printf 'Commit %s is already deployed.\n' "$expected_commit"
 		exit 0
 	fi
-	if ! git -C "$repository_path" rev-parse --verify --quiet "${previous_commit}^{commit}" >/dev/null ||
-		! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$expected_commit"; then
+	if git -C "$repository_path" merge-base --is-ancestor "$expected_commit" "$previous_commit"; then
+		printf 'Skipping commit %s; newer commit %s is already deployed.\n' "$expected_commit" "$previous_commit"
+		exit 0
+	fi
+	if ! git -C "$repository_path" merge-base --is-ancestor "$previous_commit" "$expected_commit"; then
 		printf 'New deployment is not a fast-forward from the last successful version.\n' >&2
 		exit 1
 	fi

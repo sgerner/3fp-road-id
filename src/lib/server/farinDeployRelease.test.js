@@ -324,43 +324,36 @@ test('deploy-release.sh skips superseded and already-deployed commits on main wi
 
 		const sameCommit = harness.runDeploy('refs/heads/main', harness.commits.c3);
 		assert.equal(sameCommit.status, 0, sameCommit.stderr);
-		assert.match(sameCommit.stdout, /Skipping commit/);
+		assert.equal(sameCommit.stdout, `Commit ${harness.commits.c3} is already deployed.\n`);
 		assert.equal(sameCommit.commands.length, 0);
 	} finally {
 		harness.cleanup();
 	}
 });
 
-test('deploy-release.sh enforces exact dereferenced commit matches and fast-forward checks for release tags and diverged histories', () => {
+test('deploy-release.sh rejects release tags with status 2 and enforces fast-forward checks against rewinds, diverged histories, and corrupted state', () => {
 	const harness = createDeployHarness();
 	try {
-		harness.writeStateCommit(harness.commits.c2);
-
-		const mismatchedTagCommit = harness.runDeploy('refs/tags/v2.0.0', harness.commits.c2);
-		assert.equal(mismatchedTagCommit.status, 1);
-		assert.match(
-			mismatchedTagCommit.stderr,
-			/Fetched ref does not match the commit that passed CI\./
-		);
-
-		const rawTagObjectInsteadOfCommit = harness.runDeploy(
-			'refs/tags/v2.0.0',
-			harness.commits.annotatedTagObject
-		);
-		assert.equal(rawTagObjectInsteadOfCommit.status, 1);
-		assert.match(
-			rawTagObjectInsteadOfCommit.stderr,
-			/Fetched ref does not match the commit that passed CI\./
-		);
-
-		const validAnnotatedTag = harness.runDeploy('refs/tags/v2.0.0', harness.commits.c3);
-		assert.equal(validAnnotatedTag.status, 0, validAnnotatedTag.stderr);
+		const initial = harness.runDeploy('refs/heads/main', harness.commits.c3);
+		assert.equal(initial.status, 0, initial.stderr);
 		assert.equal(harness.readStateCommit(), harness.commits.c3);
 
-		const olderTag = harness.runDeploy('refs/tags/v1.0.0', harness.commits.c1);
-		assert.equal(olderTag.status, 1);
-		assert.match(olderTag.stderr, /New deployment is not a fast-forward/);
+		const annotatedTagAttempt = harness.runDeploy('refs/tags/v2.0.0', harness.commits.c3);
+		assert.equal(annotatedTagAttempt.status, 2);
+		assert.equal(annotatedTagAttempt.stderr, 'Rejected deployment ref.\n');
+
+		const lightweightTagAttempt = harness.runDeploy('refs/tags/v1.0.0', harness.commits.c1);
+		assert.equal(lightweightTagAttempt.status, 2);
+		assert.equal(lightweightTagAttempt.stderr, 'Rejected deployment ref.\n');
+
+		// Force-rewinding origin/main behind last-successful-commit fails fast-forward verification
+		git(harness.originDir, ['checkout', '-q', '-B', 'main', harness.commits.c2]);
+		const rewoundMain = harness.runDeploy('refs/heads/main', harness.commits.c2);
+		assert.equal(rewoundMain.status, 1);
+		assert.match(rewoundMain.stderr, /New deployment is not a fast-forward/);
 		assert.equal(harness.readStateCommit(), harness.commits.c3);
+		assert.equal(harness.readCheckedOutCommit(), harness.commits.c3);
+		git(harness.originDir, ['checkout', '-q', '-B', 'main', harness.commits.c3]);
 
 		// Diverged stored commit on main also fails fast-forward verification
 		git(harness.checkoutDir, ['fetch', '--quiet', 'origin', 'refs/heads/diverged']);
