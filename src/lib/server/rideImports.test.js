@@ -1789,6 +1789,7 @@ test(
 					description text null,
 					start_location_name text not null,
 					start_location_address text null,
+					contact_email text null,
 					updated_at timestamptz not null default '2026-01-01T00:00:00Z'
 				);
 
@@ -1841,21 +1842,33 @@ test(
 						'Meetup event',
 						'Plaza C, 303 Rural Rd, Tempe, AZ, US',
 						'2026-01-01T00:00:00Z'
+					),
+					(
+						'00000000-0000-0000-0000-0000000000d4',
+						'ride',
+						'meetup:concurrent-d:4',
+						'meetup-concurrent-d',
+						'Concurrent Ride D',
+						'Sunset cruise.',
+						E'Sunset cruise.\n\nMeetup group: Delta Club\nMeetup event: https://www.meetup.com/delta/events/4/',
+						'Meetup event',
+						'Plaza D, 404 University Dr, Tempe, AZ, US',
+						'2026-01-01T00:00:00Z'
 					);
 
 				insert into public.ride_details (activity_event_id, pace_notes, updated_at) values
 					('00000000-0000-0000-0000-0000000000a1', 'Morning spin.', '2026-01-01T00:00:00Z'),
 					('00000000-0000-0000-0000-0000000000b2', '18-20 mph tempo', '2026-01-01T00:00:00Z'),
-					('00000000-0000-0000-0000-0000000000c3', 'Social loop.', '2026-01-01T00:00:00Z');
+					('00000000-0000-0000-0000-0000000000c3', 'Social loop.', '2026-01-01T00:00:00Z'),
+					('00000000-0000-0000-0000-0000000000d4', 'Sunset cruise.', '2026-01-01T00:00:00Z');
 				`
 			);
 
-			// Session 2 holds uncommitted row updates on Ride A (activity_events) and Ride B (ride_details).
-			const session2 = spawn(
-				'psql',
-				[testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'],
-				{ stdio: ['pipe', 'pipe', 'pipe'] }
-			);
+			// Session 2 holds uncommitted row updates on Ride A (activity_events), Ride B (ride_details),
+			// and Ride D (unrelated column contact_email without bumping updated_at).
+			const session2 = spawn('psql', [testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				stdio: ['pipe', 'pipe', 'pipe']
+			});
 			/** @type {import('node:child_process').ChildProcessWithoutNullStreams | null} */
 			let session1 = null;
 
@@ -1877,17 +1890,19 @@ test(
 						set pace_notes = 'Concurrent host pace edit on Ride B during planning',
 							updated_at = '2026-08-01T00:00:00Z'
 						where activity_event_id = '00000000-0000-0000-0000-0000000000b2';
+						update public.activity_events
+						set contact_email = 'concurrent@example.org'
+						where id = '00000000-0000-0000-0000-0000000000d4';
 						select 'SESSION2_LOCKED';
 					`);
 				});
 
-				// Session 1 runs the full migration in READ COMMITTED: it observes pre-commit snapshots of A, B, and C
-				// during planning, then blocks on FOR NO KEY UPDATE until Session 2 commits.
-				session1 = spawn(
-					'psql',
-					[testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'],
-					{ stdio: ['pipe', 'pipe', 'pipe'] }
-				);
+				// Session 1 runs the full migration in READ COMMITTED (without needing an external BEGIN/COMMIT wrapper):
+				// its atomic DO block observes pre-commit snapshots of A, B, C, and D during planning, then blocks on
+				// FOR NO KEY UPDATE until Session 2 commits.
+				session1 = spawn('psql', [testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+					stdio: ['pipe', 'pipe', 'pipe']
+				});
 				let session1Stderr = '';
 				session1.stderr.on('data', (chunk) => {
 					session1Stderr += chunk.toString();
@@ -1898,7 +1913,7 @@ test(
 						else reject(new Error(`Migration session exited ${code}: ${session1Stderr}`));
 					});
 				});
-				session1.stdin.end(`begin;\n${migrationSql}\ncommit;\n`);
+				session1.stdin.end(`${migrationSql}\n`);
 
 				const deadline = Date.now() + 10000;
 				while (Date.now() < deadline) {
@@ -1917,7 +1932,7 @@ test(
 				session1?.kill();
 			}
 
-			// Ride A and Ride B were skipped as stale (preserving concurrent edits and keeping footers intact since URLs were not saved),
+			// Rides A, B, and D were skipped as stale (preserving concurrent edits and keeping footers intact since URLs were not saved),
 			// while Ride C was backed up and migrated cleanly with 1:1 backup/update parity.
 			const finalCheck = run(
 				testDbUrl,
@@ -1926,11 +1941,12 @@ test(
 					(select string_agg(right(activity_event_id::text, 2), ',' order by activity_event_id) from public.ride_details_backfill_20261124) || '|' ||
 					(select ae.description || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000a1') || '|' ||
 					(select replace(ae.description, E'\\n', '/') || ':' || rd.pace_notes || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000b2') || '|' ||
-					(select ae.start_location_name || ':' || ae.description || ':' || coalesce(rd.pace_notes, '<null>') || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000c3');`
+					(select ae.start_location_name || ':' || ae.description || ':' || coalesce(rd.pace_notes, '<null>') || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000c3') || '|' ||
+					(select coalesce(ae.contact_email, '<null>') || ':' || ae.start_location_name || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000d4');`
 			);
 			assert.equal(
 				finalCheck,
-				'c3|c3|Concurrent host edit on Ride A during planning:<null>|Tempo ride.//Meetup group: Beta Club/Meetup event: https://www.meetup.com/beta/events/2/:Concurrent host pace edit on Ride B during planning:<null>|Plaza C:Social loop.:<null>:https://www.meetup.com/gamma/events/3/'
+				'c3|c3|Concurrent host edit on Ride A during planning:<null>|Tempo ride.//Meetup group: Beta Club/Meetup event: https://www.meetup.com/beta/events/2/:Concurrent host pace edit on Ride B during planning:<null>|Plaza C:Social loop.:<null>:https://www.meetup.com/gamma/events/3/|concurrent@example.org:Meetup event:<null>'
 			);
 		} finally {
 			run(databaseUrl, `drop database ${dbName} with (force)`);
