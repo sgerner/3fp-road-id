@@ -554,6 +554,11 @@ export function applyMarkdownAltReplacements(markdown, replacements = []) {
 
 function isLearnAttachmentAsset(asset) {
 	if (!asset || typeof asset !== 'object') return false;
+	const hasPublicUrl = Object.prototype.hasOwnProperty.call(asset, 'public_url');
+	const publicUrl = safeString(asset.public_url).trim();
+	const fileName = safeString(asset.file_name).trim();
+	if (hasPublicUrl && !publicUrl) return false;
+	if (!fileName && !publicUrl) return false;
 	const usageKind = safeString(asset.usage_kind ?? asset.usageKind ?? 'attachment')
 		.trim()
 		.toLowerCase();
