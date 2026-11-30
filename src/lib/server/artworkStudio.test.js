@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -416,7 +415,9 @@ let coverMediaHarness = null;
 async function ensureCoverMediaHarness() {
 	if (coverMediaHarness) return coverMediaHarness;
 
-	const viteCacheDir = fs.mkdtempSync(path.join(tmpdir(), 'cover-media-vite-'));
+	const cacheParent = path.join(repoRoot, '.cache');
+	fs.mkdirSync(cacheParent, { recursive: true });
+	const viteCacheDir = fs.mkdtempSync(path.join(cacheParent, 'cover-media-vite-'));
 	const virtualModules = {
 		'virtual:CoverMediaHarness.svelte': `
 			<script>
@@ -508,7 +509,20 @@ async function ensureCoverMediaHarness() {
 		`
 	};
 
-	const server = http.createServer();
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
+	let requestListener = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Harness starting');
+	};
+	const server = http.createServer((req, res) => requestListener(req, res));
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
 	const vite = await createViteServer({
 		root: repoRoot,
 		cacheDir: viteCacheDir,
@@ -542,10 +556,10 @@ async function ensureCoverMediaHarness() {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: false, watch: null }
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 
-	server.on('request', async (req, res) => {
+	requestListener = async (req, res) => {
 		try {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname === '/__test/cover-media') {
@@ -554,6 +568,7 @@ async function ensureCoverMediaHarness() {
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
 </head>
 <body>
 	<div id="app"></div>
@@ -571,21 +586,13 @@ async function ensureCoverMediaHarness() {
 			res.statusCode = 500;
 			res.end(String(err instanceof Error ? err.stack : err));
 		}
-	});
-
-	await new Promise((resolveListen) =>
-		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
-	);
-	const address = server.address();
-	if (!address || typeof address === 'string') {
-		throw new Error('Expected TCP server address');
-	}
+	};
 
 	coverMediaHarness = {
 		origin: `http://127.0.0.1:${address.port}`,
 		async close() {
-			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 			await vite.close();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
 			fs.rmSync(viteCacheDir, { recursive: true, force: true });
 		}
 	};
@@ -608,6 +615,12 @@ async function launchChromiumOrSkip(t) {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
 		const pwCacheDir = path.join(process.env.HOME || '/root', '.cache', 'ms-playwright');
+		const cachedFullBrowsers = fs.existsSync(pwCacheDir)
+			? fs
+					.readdirSync(pwCacheDir)
+					.filter((entry) => entry.startsWith('chromium-'))
+					.map((entry) => path.join(pwCacheDir, entry, 'chrome-linux64', 'chrome'))
+			: [];
 		const cachedShells = fs.existsSync(pwCacheDir)
 			? fs
 					.readdirSync(pwCacheDir)
@@ -617,11 +630,12 @@ async function launchChromiumOrSkip(t) {
 					)
 			: [];
 		const candidates = [
-			...cachedShells,
 			'/usr/bin/google-chrome',
 			'/usr/bin/google-chrome-stable',
 			'/usr/bin/chromium',
-			'/usr/bin/chromium-browser'
+			'/usr/bin/chromium-browser',
+			...cachedFullBrowsers,
+			...cachedShells
 		];
 		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
 		if (!executablePath) {
@@ -701,6 +715,7 @@ test('reconciled CoverMediaField preserves WCAG AA contrast, SC 2.5.3 accessible
 		});
 		try {
 			const page = await context.newPage();
+			await page.route(/^https?:\/\/fonts\.(googleapis|gstatic)\.com\//i, (route) => route.abort());
 			await page.addInitScript(CONTRAST_INIT_SCRIPT);
 			await page.goto(`${harness.origin}/__test/cover-media`, { waitUntil: 'domcontentloaded' });
 			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
