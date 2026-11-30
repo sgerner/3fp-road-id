@@ -25,8 +25,12 @@ const MIGRATIONS_SUBDIR = 'supabase/migrations';
 /**
  * @typedef {{
  *   ok: boolean;
+ *   headSha: string | null;
  *   baseRef: string | null;
+ *   baseSha: string | null;
+ *   mergeBaseSha: string | null;
  *   anchorRef: string | null;
+ *   anchorSha: string | null;
  *   maxBaseVersion: string | null;
  *   migrationCount: number;
  *   addedFiles: string[];
@@ -294,8 +298,12 @@ export function checkSupabaseMigrations(options = {}) {
 	if (!topLevelResult.ok) {
 		return {
 			ok: false,
+			headSha: null,
 			baseRef: null,
+			baseSha: null,
+			mergeBaseSha: null,
 			anchorRef: null,
+			anchorSha: null,
 			maxBaseVersion: null,
 			migrationCount: 0,
 			addedFiles: [],
@@ -303,6 +311,7 @@ export function checkSupabaseMigrations(options = {}) {
 		};
 	}
 	const repoRoot = topLevelResult.stdout.toString('utf8').trim();
+	const headSha = resolveCommitSha(repoRoot, 'HEAD');
 
 	const resolvedBase = resolveBaseRef({
 		cwd: repoRoot,
@@ -312,8 +321,12 @@ export function checkSupabaseMigrations(options = {}) {
 	if (!resolvedBase.ok) {
 		return {
 			ok: false,
+			headSha,
 			baseRef: null,
+			baseSha: null,
+			mergeBaseSha: null,
 			anchorRef: null,
+			anchorSha: null,
 			maxBaseVersion: null,
 			migrationCount: 0,
 			addedFiles: [],
@@ -325,8 +338,12 @@ export function checkSupabaseMigrations(options = {}) {
 	if (!fs.existsSync(migrationsDir) || !fs.statSync(migrationsDir).isDirectory()) {
 		return {
 			ok: false,
+			headSha,
 			baseRef: resolvedBase.ref,
+			baseSha: resolvedBase.sha,
+			mergeBaseSha: null,
 			anchorRef: null,
+			anchorSha: null,
 			maxBaseVersion: null,
 			migrationCount: 0,
 			addedFiles: [],
@@ -341,9 +358,11 @@ export function checkSupabaseMigrations(options = {}) {
 			? 'sha256'
 			: 'sha1';
 
-	const mergeBaseResult = runGit(repoRoot, ['merge-base', 'HEAD', resolvedBase.sha]);
-	const mergeBaseSha = mergeBaseResult.ok ? mergeBaseResult.stdout.toString('utf8').trim() : '';
-	const anchorSha = mergeBaseSha || resolvedBase.sha;
+	const mergeBaseInput = headSha ?? 'HEAD';
+	const mergeBaseResult = runGit(repoRoot, ['merge-base', mergeBaseInput, resolvedBase.sha]);
+	const mergeBaseRaw = mergeBaseResult.ok ? mergeBaseResult.stdout.toString('utf8').trim() : '';
+	const mergeBaseSha = mergeBaseRaw || null;
+	const anchorSha = mergeBaseSha ?? resolvedBase.sha;
 	const anchorLabel =
 		anchorSha === resolvedBase.sha ? resolvedBase.ref : `merge-base(${resolvedBase.ref})`;
 
@@ -351,8 +370,12 @@ export function checkSupabaseMigrations(options = {}) {
 	if (!baseBlobsResult.ok) {
 		return {
 			ok: false,
+			headSha,
 			baseRef: resolvedBase.ref,
+			baseSha: resolvedBase.sha,
+			mergeBaseSha,
 			anchorRef: anchorLabel,
+			anchorSha,
 			maxBaseVersion: null,
 			migrationCount: 0,
 			addedFiles: [],
@@ -368,8 +391,12 @@ export function checkSupabaseMigrations(options = {}) {
 	if (!anchorBlobsResult.ok) {
 		return {
 			ok: false,
+			headSha,
 			baseRef: resolvedBase.ref,
+			baseSha: resolvedBase.sha,
+			mergeBaseSha,
 			anchorRef: anchorLabel,
+			anchorSha,
 			maxBaseVersion: null,
 			migrationCount: 0,
 			addedFiles: [],
@@ -521,8 +548,12 @@ export function checkSupabaseMigrations(options = {}) {
 
 	return {
 		ok: errors.length === 0,
+		headSha,
 		baseRef: resolvedBase.ref,
+		baseSha: resolvedBase.sha,
+		mergeBaseSha,
 		anchorRef: anchorLabel,
+		anchorSha,
 		maxBaseVersion,
 		migrationCount: workingFiles.size,
 		addedFiles,
@@ -565,12 +596,28 @@ export function runCli(argv, options = {}) {
 		return 1;
 	}
 
-	const addedNote =
-		result.addedFiles.length > 0
-			? ` (${result.addedFiles.length} new after ${result.baseRef})`
-			: '';
+	/** @type {string[]} */
+	const details = [];
+	if (result.addedFiles.length > 0) {
+		details.push(`${result.addedFiles.length} new after ${result.baseRef}`);
+	}
+	if (result.headSha) {
+		details.push(`HEAD ${result.headSha}`);
+	}
+	if (result.baseSha) {
+		details.push(`base ${result.baseSha}`);
+	}
+	details.push(
+		result.mergeBaseSha
+			? `merge-base ${result.mergeBaseSha}`
+			: `merge-base none [anchor ${result.anchorSha ?? 'unknown'}]`
+	);
+	if (result.maxBaseVersion) {
+		details.push(`max base version ${result.maxBaseVersion}`);
+	}
+	const detailSuffix = details.length > 0 ? ` (${details.join('; ')})` : '';
 	writeStdout(
-		`✔ Verified ${result.migrationCount} Supabase migrations against ${result.baseRef}${addedNote}.`
+		`✔ Verified ${result.migrationCount} Supabase migrations against ${result.baseRef}${detailSuffix}.`
 	);
 	return 0;
 }

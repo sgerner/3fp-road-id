@@ -64,6 +64,7 @@ function createMigrationFixture(t) {
 	const originDir = path.join(root, 'origin.git');
 	const workDir = path.join(root, 'work');
 	git(root, ['init', '--bare', '--initial-branch=main', originDir]);
+	git(originDir, ['config', 'uploadpack.allowFilter', 'true']);
 	git(root, ['clone', originDir, workDir]);
 	configureGitIdentity(workDir);
 	git(workDir, ['checkout', '-B', 'main']);
@@ -483,7 +484,7 @@ test('handles shallow PR checkouts (--depth=1) via CLI subprocess with GITHUB_BA
 	});
 	assert.equal(detachedHeadResult.ok, true, detachedHeadResult.errors.join('\n'));
 
-	// Shallow fetch origin/main exactly as .github/workflows/ci.yml does
+	// Shallow fallback (--depth=1 without unshallowing) still works when HEAD has all base migrations
 	git(shallowValidDir, [
 		'fetch',
 		'--no-tags',
@@ -540,6 +541,178 @@ test('handles shallow PR checkouts (--depth=1) via CLI subprocess with GITHUB_BA
 		staleRun.stderr,
 		/git mv supabase\/migrations\/20261125090000_pr_stale_addition\.sql/
 	);
+});
+
+test('CI pull_request merge-commit workflow (--filter=blob:none --unshallow) resolves merge-base and enforces all PR checks', (t) => {
+	const { originDir, root, workDir } = createMigrationFixture(t);
+	const originUrl = pathToFileURLString(originDir);
+	const ciWorkflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+	assert.match(
+		ciWorkflow,
+		/git fetch --no-tags --filter=blob:none --unshallow origin "\+refs\/heads\/\$\{GITHUB_BASE_REF\}:refs\/remotes\/origin\/\$\{GITHUB_BASE_REF\}"/
+	);
+
+	// Advance origin/main to M1 (20261126000000) so PRs branching off M0 diverge from M1
+	const m0Sha = git(workDir, ['rev-parse', 'HEAD']);
+	writeMigration(workDir, '20261126000000_main_m1.sql', 'select 10;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Advance main to M1']);
+	git(workDir, ['push', 'origin', 'main']);
+	const m1Sha = git(workDir, ['rev-parse', 'HEAD']);
+
+	/**
+	 * Synthesizes refs/pull/<id>/merge on origin merging `baseSha` and `prBranch`, then checks it
+	 * out detached with `--depth=1` and runs the CI verify blobless unshallow fetch against live `main`.
+	 * @param {string} name
+	 * @param {string} baseSha
+	 * @param {string} prBranch
+	 */
+	function checkoutPrMergeRefLikeCi(name, baseSha, prBranch) {
+		const synthDir = path.join(root, `synth-${name}`);
+		git(root, ['clone', originDir, synthDir]);
+		configureGitIdentity(synthDir);
+		git(synthDir, ['checkout', '--detach', baseSha]);
+		git(synthDir, ['merge', '--no-ff', '--no-edit', `origin/${prBranch}`]);
+		const mergeCommitSha = git(synthDir, ['rev-parse', 'HEAD']);
+		git(synthDir, ['push', 'origin', `${mergeCommitSha}:refs/pull/${name}/merge`]);
+
+		const ciDir = createDetachedShallowCheckout(root, `ci-${name}`, originUrl, mergeCommitSha);
+		assert.equal(git(ciDir, ['rev-parse', '--is-shallow-repository']), 'true');
+		git(ciDir, [
+			'fetch',
+			'--no-tags',
+			'--filter=blob:none',
+			'--unshallow',
+			'origin',
+			'+refs/heads/main:refs/remotes/origin/main'
+		]);
+		assert.equal(git(ciDir, ['rev-parse', '--is-shallow-repository']), 'false');
+		return { ciDir, mergeCommitSha };
+	}
+
+	// 1. Unrelated UI PR whose refs/pull/<n>/merge was synthesized at M1 while live origin/main advanced to M2
+	git(workDir, ['checkout', '-b', 'pr-ui', m0Sha]);
+	fs.writeFileSync(path.join(workDir, 'README.md'), '# UI PR\n', 'utf8');
+	git(workDir, ['add', 'README.md']);
+	git(workDir, ['commit', '-m', 'UI only change']);
+	git(workDir, ['push', '-u', 'origin', 'pr-ui']);
+
+	// Advance live origin/main to M2 (20261127000000) after M1
+	git(workDir, ['checkout', 'main']);
+	writeMigration(workDir, '20261127000000_main_m2.sql', 'select 20;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Concurrent main M2 migration']);
+	git(workDir, ['push', 'origin', 'main']);
+	const m2Sha = git(workDir, ['rev-parse', 'HEAD']);
+
+	const uiPr = checkoutPrMergeRefLikeCi('ui', m1Sha, 'pr-ui');
+	const uiResult = checkSupabaseMigrations({
+		cwd: uiPr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(uiResult.ok, true, uiResult.errors.join('\n'));
+	assert.equal(uiResult.headSha, uiPr.mergeCommitSha);
+	assert.equal(uiResult.baseSha, m2Sha);
+	assert.equal(uiResult.mergeBaseSha, m1Sha);
+	assert.equal(uiResult.anchorRef, 'merge-base(origin/main)');
+	assert.equal(uiResult.maxBaseVersion, '20261127000000');
+
+	// 2. Valid monotonic migration PR (> M2)
+	git(workDir, ['checkout', '-b', 'pr-valid-ci', m1Sha]);
+	writeMigration(workDir, '20261128010000_valid_ci.sql', 'select 21;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Valid monotonic migration']);
+	git(workDir, ['push', '-u', 'origin', 'pr-valid-ci']);
+
+	const validPr = checkoutPrMergeRefLikeCi('valid', m2Sha, 'pr-valid-ci');
+	const validCli = spawnSync(process.execPath, [SCRIPT_PATH], {
+		cwd: validPr.ciDir,
+		encoding: 'utf8',
+		env: { PATH: process.env.PATH, GITHUB_BASE_REF: 'main', GIT_NO_LAZY_FETCH: '1' }
+	});
+	assert.equal(validCli.status, 0, validCli.stderr);
+	assert.match(validCli.stdout, /1 new after origin\/main/);
+	assert.match(validCli.stdout, new RegExp(`HEAD ${validPr.mergeCommitSha}`));
+	assert.match(validCli.stdout, new RegExp(`base ${m2Sha}`));
+	assert.match(validCli.stdout, new RegExp(`merge-base ${m2Sha}`));
+
+	// 3. Stale migration PR (20261126120000 > M1, synthesized at M1, but <= live M2 20261127000000)
+	git(workDir, ['checkout', '-b', 'pr-stale-vs-m2', m1Sha]);
+	writeMigration(workDir, '20261126120000_stale_after_m2.sql', 'select 22;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Migration stale against M2']);
+	git(workDir, ['push', '-u', 'origin', 'pr-stale-vs-m2']);
+
+	const stalePr = checkoutPrMergeRefLikeCi('stale', m1Sha, 'pr-stale-vs-m2');
+	const staleRes = checkSupabaseMigrations({
+		cwd: stalePr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(staleRes.ok, false);
+	assert.equal(staleRes.mergeBaseSha, m1Sha);
+	assert.match(
+		staleRes.errors[0] ?? '',
+		/Out-of-order migration "supabase\/migrations\/20261126120000_stale_after_m2\.sql": version 20261126120000 must be strictly greater than 20261127000000/
+	);
+
+	// 4. Duplicate prefix colliding with main, invalid filename, and invalid UTC calendar timestamp
+	git(workDir, ['checkout', '-b', 'pr-invalid-suite', m2Sha]);
+	writeMigration(workDir, '20261127000000_collides_with_m2.sql', 'select 23;\n');
+	writeMigration(workDir, '20261128020000_BadCaps.sql', 'select 24;\n');
+	writeMigration(workDir, '20261301000000_add_table.sql', 'select 25;\n');
+	git(workDir, ['add', '.']);
+	git(workDir, ['commit', '-m', 'Invalid suite']);
+	git(workDir, ['push', '-u', 'origin', 'pr-invalid-suite']);
+
+	const invalidPr = checkoutPrMergeRefLikeCi('invalid', m2Sha, 'pr-invalid-suite');
+	const invalidRes = checkSupabaseMigrations({
+		cwd: invalidPr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(invalidRes.ok, false);
+	assert.ok(invalidRes.errors.some((e) => /Duplicate 14-digit migration version/.test(e)));
+	assert.ok(invalidRes.errors.some((e) => /Out-of-order migration/.test(e)));
+	assert.ok(invalidRes.errors.some((e) => /Invalid migration filename.*BadCaps/.test(e)));
+	assert.ok(invalidRes.errors.some((e) => /Invalid migration timestamp "20261301000000"/.test(e)));
+
+	// 5. Edited, renamed, and deleted base migrations on refs/pull/<n>/merge
+	git(workDir, ['checkout', '-b', 'pr-mutated-base', m0Sha]);
+	writeMigration(workDir, '20261120120000_create_initial_tables.sql', '-- mutated\n');
+	git(workDir, [
+		'mv',
+		'supabase/migrations/20261124041500_add_item_status.sql',
+		'supabase/migrations/20261128030000_add_item_status.sql'
+	]);
+	git(workDir, ['add', '-A']);
+	git(workDir, ['commit', '-m', 'Mutate base migrations']);
+	git(workDir, ['push', '-u', 'origin', 'pr-mutated-base']);
+
+	const mutatedPr = checkoutPrMergeRefLikeCi('mutated', m2Sha, 'pr-mutated-base');
+	const mutatedRes = checkSupabaseMigrations({
+		cwd: mutatedPr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(mutatedRes.ok, false);
+	assert.ok(mutatedRes.errors.some((e) => /Edited committed migration/.test(e)));
+	assert.ok(mutatedRes.errors.some((e) => /Renamed committed migration/.test(e)));
+
+	git(workDir, ['checkout', '-b', 'pr-deleted-base', m0Sha]);
+	git(workDir, ['rm', 'supabase/migrations/20261120120000_create_initial_tables.sql']);
+	git(workDir, ['commit', '-m', 'Delete base migration']);
+	git(workDir, ['push', '-u', 'origin', 'pr-deleted-base']);
+
+	const deletedPr = checkoutPrMergeRefLikeCi('deleted', m2Sha, 'pr-deleted-base');
+	const deletedRes = checkSupabaseMigrations({
+		cwd: deletedPr.ciDir,
+		env: { GITHUB_BASE_REF: 'main' },
+		now: FIXED_NOW
+	});
+	assert.equal(deletedRes.ok, false);
+	assert.ok(deletedRes.errors.some((e) => /Deleted committed migration/.test(e)));
 });
 
 /**
