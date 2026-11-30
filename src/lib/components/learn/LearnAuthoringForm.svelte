@@ -1,10 +1,12 @@
 <script>
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import LearnEditor from '#lib/components/learn/LearnEditor.svelte';
 	import LearnMediaUploader from '#lib/components/learn/LearnMediaUploader.svelte';
 	import LearnWritingAssistant from '#lib/components/learn/LearnWritingAssistant.svelte';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import IconBookPlus from '@lucide/svelte/icons/book-plus';
+	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconPencil from '@lucide/svelte/icons/pencil';
 
 	/** @type {Record<string, any>} */
@@ -21,18 +23,135 @@
 			).values()
 		)
 	);
+
+	/**
+	 * @param {unknown} raw
+	 */
+	function slugifyCategory(raw) {
+		return String(raw ?? '')
+			.trim()
+			.toLowerCase()
+			.normalize('NFKD')
+			.replace(/[^\w\s-]/g, '')
+			.replace(/[\s_-]+/g, '-')
+			.replace(/^-+|-+$/g, '');
+	}
+
+	/**
+	 * @param {unknown} raw
+	 * @returns {string[]}
+	 */
+	function parseAssetIds(raw) {
+		if (Array.isArray(raw)) return raw.map((id) => String(id || '').trim()).filter(Boolean);
+		if (typeof raw !== 'string' || !raw.trim()) return [];
+		try {
+			const parsed = JSON.parse(raw);
+			return Array.isArray(parsed)
+				? parsed.map((id) => String(id || '').trim()).filter(Boolean)
+				: [];
+		} catch {
+			return [];
+		}
+	}
+
+	/** @type {HTMLFormElement | undefined} */
 	let formEl = $state();
-	let coverImageUrl = $state('');
-	let coverImageAlt = $state('');
+	let coverImageUrl = $state(untrack(() => values.coverImageUrl || ''));
+	let coverImageAlt = $state(untrack(() => values.coverImageAlt || ''));
 	let generatedCoverAssetId = $state('');
 	let coverUploading = $state(false);
 	let coverUploadError = $state('');
+	/** @type {any[]} */
 	let extraUploadedAssets = $state([]);
-	let summaryValue = $state('');
+	/** @type {string[]} */
+	let sessionLinkedAssetIds = $state(untrack(() => parseAssetIds(values.linkedAssetIds)));
+	let summaryValue = $state(untrack(() => values.summary || ''));
+	let selectedCategoryName = $state(
+		untrack(() => values.categoryName || data?.categories?.[0]?.name || 'General')
+	);
+	let selectedSubcategorySlug = $state(untrack(() => values.subcategorySlug || ''));
+	/** @type {any} */
+	let lastValuesRef = untrack(() => values);
 	/** @type {any} */
 	let editorApi = $state(null);
 	let editorReady = $state(false);
+	let mediaUploading = $state(false);
 	let saving = $state(false);
+
+	$effect(() => {
+		if (values !== lastValuesRef) {
+			lastValuesRef = values;
+			coverImageUrl = values.coverImageUrl || '';
+			coverImageAlt = values.coverImageAlt || '';
+			summaryValue = values.summary || '';
+			selectedCategoryName = values.categoryName || data?.categories?.[0]?.name || 'General';
+			selectedSubcategorySlug = values.subcategorySlug || '';
+			const restoredIds = parseAssetIds(values.linkedAssetIds);
+			if (restoredIds.length) {
+				sessionLinkedAssetIds = Array.from(new Set([...sessionLinkedAssetIds, ...restoredIds]));
+			}
+		}
+	});
+
+	const categoryOptions = $derived.by(() => {
+		const base = Array.isArray(data?.categories) ? [...data.categories] : [];
+		const currentName = selectedCategoryName.trim();
+		if (
+			currentName &&
+			!base.some((cat) => String(cat?.name || '').toLowerCase() === currentName.toLowerCase())
+		) {
+			base.unshift({
+				slug: slugifyCategory(currentName) || 'general',
+				name: currentName
+			});
+		}
+		if (!base.length) {
+			base.push({ slug: 'general', name: 'General' });
+		}
+		return base;
+	});
+
+	const selectedCategorySlug = $derived.by(() => {
+		const normalizedName = selectedCategoryName.trim().toLowerCase();
+		const matched = categoryOptions.find(
+			(cat) =>
+				String(cat?.name || '')
+					.trim()
+					.toLowerCase() === normalizedName
+		);
+		return matched?.slug || slugifyCategory(selectedCategoryName) || 'general';
+	});
+
+	const filteredSubcategories = $derived(
+		(data?.subcategories ?? []).filter(
+			(sub) => String(sub?.category_slug || '').trim() === selectedCategorySlug
+		)
+	);
+
+	/**
+	 * @param {Event & { currentTarget: HTMLSelectElement }} event
+	 */
+	function handleCategoryChange(event) {
+		const nextCategoryName = event.currentTarget.value;
+		selectedCategoryName = nextCategoryName;
+		const normalizedName = nextCategoryName.trim().toLowerCase();
+		const matchedCategory = categoryOptions.find(
+			(cat) =>
+				String(cat?.name || '')
+					.trim()
+					.toLowerCase() === normalizedName
+		);
+		const nextCategorySlug =
+			matchedCategory?.slug || slugifyCategory(nextCategoryName) || 'general';
+		const isCompatible = (data?.subcategories ?? []).some(
+			(sub) =>
+				sub.slug === selectedSubcategorySlug &&
+				String(sub.category_slug || '').trim() === nextCategorySlug
+		);
+		if (!isCompatible) {
+			selectedSubcategorySlug = '';
+		}
+	}
 
 	const mergedAssets = $derived(
 		Array.from(
@@ -44,11 +163,46 @@
 		)
 	);
 
-	$effect(() => {
-		coverImageUrl = values.coverImageUrl || '';
-		coverImageAlt = values.coverImageAlt || '';
-		summaryValue = values.summary || '';
-	});
+	const linkedAssetIds = $derived(
+		Array.from(
+			new Set(
+				[
+					...sessionLinkedAssetIds,
+					...extraUploadedAssets.map((asset) => asset?.id),
+					generatedCoverAssetId
+				]
+					.map((id) => String(id || '').trim())
+					.filter(Boolean)
+			)
+		)
+	);
+
+	/**
+	 * @param {any[]} batch
+	 */
+	function handleAssetsUploaded(batch) {
+		if (!Array.isArray(batch) || !batch.length) return;
+		extraUploadedAssets = [...batch, ...extraUploadedAssets];
+		const uploadedIds = batch.map((item) => String(item?.id || '').trim()).filter(Boolean);
+		if (uploadedIds.length) {
+			sessionLinkedAssetIds = Array.from(new Set([...sessionLinkedAssetIds, ...uploadedIds]));
+		}
+	}
+
+	/**
+	 * @param {any} mediaItem
+	 */
+	function handleInsertMedia(mediaItem) {
+		if (mediaItem?.id) {
+			sessionLinkedAssetIds = Array.from(
+				new Set([...sessionLinkedAssetIds, String(mediaItem.id).trim()])
+			);
+		}
+		if (editorApi?.insertMedia) {
+			return editorApi.insertMedia(mediaItem);
+		}
+		return editorApi?.insertSnippet?.(mediaItem?.markdown || '') ?? false;
+	}
 
 	function buildContext() {
 		if (!formEl) return {};
@@ -56,10 +210,9 @@
 		return {
 			title: formData.get('title')?.toString().trim() || article?.title || '',
 			summary: formData.get('summary')?.toString().trim() || '',
-			category: formData.get('categoryName')?.toString().trim() || '',
+			category: selectedCategoryName.trim(),
 			subcategory:
-				data.subcategories.find((sub) => sub.slug === formData.get('subcategorySlug')?.toString())
-					?.name || '',
+				(data.subcategories ?? []).find((sub) => sub.slug === selectedSubcategorySlug)?.name || '',
 			bodyMarkdown: formData.get('bodyMarkdown')?.toString() || ''
 		};
 	}
@@ -136,7 +289,8 @@
 			generatedCoverAssetId = uploadedAsset.id || '';
 			extraUploadedAssets = [uploadedAsset, ...extraUploadedAssets];
 		} catch (uploadError) {
-			coverUploadError = uploadError?.message || 'Unable to upload cover image.';
+			coverUploadError =
+				/** @type {any} */ (uploadError)?.message || 'Unable to upload cover image.';
 		} finally {
 			coverUploading = false;
 		}
@@ -156,25 +310,18 @@
 </svelte:head>
 
 <div class="mx-auto flex w-full max-w-5xl flex-col gap-6">
-	<header class="space-y-2">
-		<a
-			class="text-primary-300 inline-flex items-center gap-2 text-sm font-medium hover:underline"
-			href={editing ? `/learn/${article?.slug}` : '/learn'}
-		>
-			<span aria-hidden="true">←</span>
-			{editing ? 'Back to article' : 'Learn library'}
-		</a>
-		<h1 class="text-3xl font-black tracking-tight sm:text-4xl">
+	<header class="border-primary-500 space-y-2 border-l-4 pl-4">
+		<h1 class="m-0 text-3xl font-black tracking-tight uppercase italic sm:text-4xl">
 			{editing ? 'Edit article' : 'Create an article'}
 		</h1>
-		<p class="max-w-2xl text-sm leading-6 opacity-70">
-			Start with the idea and the useful details. You can add a summary, category, and media
-			whenever you need them.
+		<p class="text-surface-300 m-0 max-w-2xl text-sm leading-6">
+			Set the title, summary, and topic placement, write your guide, and attach any supporting files
+			before publishing.
 		</p>
 	</header>
 
 	<form
-		class="space-y-5"
+		class="space-y-6"
 		method="POST"
 		bind:this={formEl}
 		use:enhance={() => {
@@ -185,17 +332,66 @@
 			};
 		}}
 	>
-		<section class="bg-surface-950 space-y-5 p-4 sm:p-7" aria-label="Article draft">
+		<input type="hidden" name="linkedAssetIds" value={JSON.stringify(linkedAssetIds)} />
+		<input type="hidden" name="coverImageUrl" value={coverImageUrl} />
+		<input type="hidden" name="coverImageAlt" value={coverImageAlt} />
+
+		<section
+			class="border-surface-800 bg-surface-950 space-y-5 border-2 p-4 sm:p-7"
+			aria-label="Article metadata and draft"
+		>
 			<label class="block space-y-2">
-				<span class="label">Article title</span>
+				<span class="text-xs font-black tracking-[0.18em] uppercase">Article title</span>
 				<input
-					class="input text-lg"
+					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-12 w-full border-2 px-3.5 text-lg font-bold"
 					name="title"
 					placeholder="A clear, useful title"
 					required
 					value={values.title || ''}
 				/>
 			</label>
+
+			<label class="block space-y-2">
+				<span class="text-xs font-black tracking-[0.18em] uppercase">Short summary</span>
+				<textarea
+					class="bg-surface-900 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 min-h-20 w-full border-2 p-3.5 text-sm"
+					name="summary"
+					placeholder="A short description for article cards and search results."
+					bind:value={summaryValue}></textarea>
+			</label>
+
+			<div class="grid gap-4 md:grid-cols-2">
+				<label class="block space-y-2">
+					<span class="text-xs font-black tracking-[0.18em] uppercase">Category</span>
+					<select
+						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm font-bold"
+						name="categoryName"
+						value={selectedCategoryName}
+						onchange={handleCategoryChange}
+					>
+						{#each categoryOptions as cat (cat.slug)}
+							<option value={cat.name}>{cat.name}</option>
+						{/each}
+					</select>
+				</label>
+
+				<label class="block space-y-2">
+					<span class="text-xs font-black tracking-[0.18em] uppercase">Subcategory</span>
+					<select
+						class="bg-surface-900 text-surface-50 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm font-bold"
+						name="subcategorySlug"
+						value={selectedSubcategorySlug}
+						onchange={(event) => {
+							selectedSubcategorySlug = event.currentTarget.value;
+						}}
+					>
+						<option value="">General (no subcategory)</option>
+						{#each filteredSubcategories as sub (sub.slug)}
+							<option value={sub.slug}>{sub.name}</option>
+						{/each}
+					</select>
+				</label>
+			</div>
 
 			<LearnWritingAssistant
 				articleId={article?.id ?? null}
@@ -220,63 +416,32 @@
 				}}
 			/>
 
-			<details class="border-surface-500/30 bg-surface-900 border-t p-4 sm:p-5">
-				<summary class="cursor-pointer list-none font-semibold marker:hidden">
-					<span class="flex items-center justify-between gap-3"
-						>Article details <span class="text-xs font-normal opacity-60"
-							>Summary, URL, category, and cover</span
+			<details
+				class="border-surface-700 bg-surface-900 border-2"
+				open={Boolean(values.slug || coverImageUrl)}
+			>
+				<summary
+					class="hover:bg-surface-800 flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase transition [&::-webkit-details-marker]:hidden"
+				>
+					<span
+						>Cover art & custom URL slug <span class="font-normal opacity-70">(optional)</span
 						></span
 					>
+					<IconChevronDown class="h-4 w-4 shrink-0" />
 				</summary>
-				<div class="mt-5 space-y-5">
+				<div class="border-surface-800 space-y-5 border-t-2 p-4 sm:p-5">
 					<label class="block space-y-2">
-						<span class="label">Short summary</span>
-						<textarea
-							class="textarea min-h-24"
-							name="summary"
-							placeholder="A short description for article cards and search results."
-							bind:value={summaryValue}></textarea>
+						<span class="text-xs font-black tracking-[0.18em] uppercase">
+							Custom URL slug <span class="font-normal opacity-65">(optional)</span>
+						</span>
+						<input
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-11 w-full border-2 px-3 text-sm"
+							name="slug"
+							placeholder="generated-from-title"
+							value={values.slug || ''}
+						/>
 					</label>
-					<div class="grid gap-4 md:grid-cols-2">
-						<label class="space-y-2">
-							<span class="label"
-								>Custom URL slug <span class="font-normal opacity-60">(optional)</span></span
-							>
-							<input
-								class="input"
-								name="slug"
-								placeholder="generated-from-title"
-								value={values.slug || ''}
-							/>
-						</label>
-						<label class="space-y-2">
-							<span class="label">Category</span>
-							<input
-								class="input"
-								name="categoryName"
-								list="learn-category-options"
-								placeholder="Education"
-								value={values.categoryName || ''}
-							/>
-							<datalist id="learn-category-options">
-								{#each data.categories ?? [] as category}<option value={category.name}
-									></option>{/each}
-							</datalist>
-						</label>
-						<label class="space-y-2 md:col-span-2">
-							<span class="label">Subcategory</span>
-							<select class="select" name="subcategorySlug">
-								<option value="">None</option>
-								{#each data.subcategories as sub}
-									<option value={sub.slug} selected={values.subcategorySlug === sub.slug}
-										>{sub.category_slug} · {sub.name}</option
-									>
-								{/each}
-							</select>
-						</label>
-					</div>
-					<input type="hidden" name="coverImageUrl" value={coverImageUrl} />
-					<input type="hidden" name="coverImageAlt" value={coverImageAlt} />
+
 					<CoverMediaField
 						label="Article cover"
 						description="Upload a cover image directly, or open the studio to create editorial cover art."
@@ -301,46 +466,56 @@
 				</div>
 			</details>
 
-			{#if form?.error}<p class="text-error-500 text-sm" role="alert">{form.error}</p>{/if}
-			<div class="border-surface-500/15 flex flex-wrap items-center gap-3 border-t pt-5">
+			<LearnMediaUploader
+				articleId={article?.id}
+				uploaded={mergedAssets}
+				heading="Photos, files, and attachments"
+				description={editing
+					? 'Select files to upload automatically, insert media into the draft, or reuse recent uploads.'
+					: 'Select files to upload automatically and insert images or attachments before publishing.'}
+				getContext={buildContext}
+				onAssetsUploaded={handleAssetsUploaded}
+				onUploadingChange={(uploading) => (mediaUploading = uploading)}
+				onInsertMedia={handleInsertMedia}
+				onInsertSnippet={(snippet) => editorApi?.insertSnippet?.(snippet) ?? false}
+			/>
+
+			{#if form?.error}
+				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-sm font-bold" role="alert">
+					{form.error}
+				</p>
+			{/if}
+
+			<div class="border-surface-800 flex flex-wrap items-center gap-3 border-t-2 pt-5">
 				<button
-					class="btn preset-filled-primary-500 gap-2"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.18em] uppercase transition disabled:opacity-50"
 					type="submit"
-					disabled={!editorReady || saving}
+					disabled={!editorReady || saving || mediaUploading || coverUploading}
 				>
-					{#if saving}Saving…{:else if !editorReady}Preparing editor…{:else if editing}<IconPencil
-							class="h-4 w-4"
-						/> Save changes{:else}<IconBookPlus class="h-4 w-4" /> Publish article{/if}
+					{#if saving}
+						Saving…
+					{:else if mediaUploading || coverUploading}
+						Uploading media…
+					{:else if !editorReady}
+						Preparing editor…
+					{:else if editing}
+						<IconPencil class="h-4 w-4" /> Save changes
+					{:else}
+						<IconBookPlus class="h-4 w-4" /> Publish article
+					{/if}
 				</button>
-				<a class="btn preset-tonal-surface" href={editing ? `/learn/${article?.slug}` : '/learn'}
-					>Cancel</a
+				<a
+					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 items-center border-2 px-5 py-3 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
+					href={editing ? `/learn/${article?.slug}` : '/learn'}
 				>
-				<p class="basis-full text-xs leading-5 opacity-60">
+					Cancel
+				</a>
+				<p class="text-surface-400 m-0 basis-full text-xs leading-5">
 					{editing
 						? 'Saving updates the live article and keeps the previous version in its history.'
-						: 'New articles publish immediately. You can revise them later.'}
+						: 'New articles publish immediately and link any uploaded attachments.'}
 				</p>
 			</div>
 		</section>
-
-		<details class="border-surface-500/30 bg-surface-900 border-t p-4 sm:p-5">
-			<summary class="cursor-pointer font-semibold"
-				>Add or reuse photos, files, and media <span class="ml-1 text-sm font-normal opacity-60"
-					>(optional)</span
-				></summary
-			>
-			<div class="mt-4">
-				<LearnMediaUploader
-					articleId={article?.id}
-					uploaded={mergedAssets}
-					heading="Asset library"
-					description={editing
-						? 'Browse assets attached to this article, reuse recent uploads, or add new files.'
-						: 'Add an upload and insert it into the draft, or reuse something from a recent upload.'}
-					getContext={buildContext}
-					onInsertSnippet={(snippet) => editorApi?.insertSnippet?.(snippet) ?? false}
-				/>
-			</div>
-		</details>
 	</form>
 </div>
