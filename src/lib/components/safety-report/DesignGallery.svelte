@@ -346,9 +346,16 @@
 					<button
 						type="button"
 						class="image-button"
-						aria-label={`Preview ${set.title} (${set.pageCount === 1 ? '1 page' : `page ${pageIdx + 1} of ${set.pageCount}`})`}
 						onclick={(event) => openImage(index, pageIdx, event)}
 					>
+						<span class="set-badge"
+							>{set.pageCount === 1 ? '1 page' : `${set.pageCount}-page set`}</span
+						>
+						<span class="sr-only"
+							>, preview {set.title}{set.pageCount > 1
+								? ` (page ${pageIdx + 1} of ${set.pageCount})`
+								: ''}:
+						</span>
 						<img
 							src={currentPage.src}
 							alt={currentPage.alt}
@@ -357,22 +364,19 @@
 							width="600"
 							height="450"
 						/>
-						<span class="set-badge"
-							>{set.pageCount === 1 ? '1 page' : `${set.pageCount}-page set`}</span
-						>
 					</button>
 					{#if set.pageCount > 1}
 						<div class="page-stepper" aria-label={`Pages in ${set.title}`}>
 							<button
 								type="button"
 								aria-label={`Previous page of ${set.title}`}
-								onclick={() => stepCardPage(set, -1)}>‹</button
+								onclick={() => stepCardPage(set, -1)}><span aria-hidden="true">‹</span></button
 							>
 							<span>Page {pageIdx + 1} of {set.pageCount}</span>
 							<button
 								type="button"
 								aria-label={`Next page of ${set.title}`}
-								onclick={() => stepCardPage(set, 1)}>›</button
+								onclick={() => stepCardPage(set, 1)}><span aria-hidden="true">›</span></button
 							>
 						</div>
 					{/if}
@@ -406,26 +410,28 @@
 				</details>
 
 				<div class="card-actions">
-					{#if set.pdfUrl}<a
-							href={set.pdfUrl}
-							download
-							aria-label={`Download PDF set: ${set.title}`}>PDF set ↓</a
+					{#if set.pdfUrl}<a href={set.pdfUrl} download
+							><span>PDF set <span aria-hidden="true">↓</span></span><span class="sr-only"
+								>, download {set.title}</span
+							></a
 						>{/if}
-					{#if currentPage.pngUrl}<a
-							href={currentPage.pngUrl}
-							download
-							aria-label={`Download PNG page ${currentPage.page}: ${set.title}`}>PNG ↓</a
+					{#if currentPage.pngUrl}<a href={currentPage.pngUrl} download
+							><span>PNG <span aria-hidden="true">↓</span></span><span class="sr-only"
+								>, download page {currentPage.page} of {set.title}</span
+							></a
 						>{/if}
-					{#if set.editableUrl}<a
-							href={set.editableUrl}
-							download
-							aria-label={`Download PowerPoint: ${set.title}`}>PPTX ↓</a
+					{#if set.editableUrl}<a href={set.editableUrl} download
+							><span>PPTX <span aria-hidden="true">↓</span></span><span class="sr-only"
+								>, download PowerPoint for {set.title}</span
+							></a
 						>{/if}
 					{#if set.canvaTemplateUrl}<a
 							href={set.canvaTemplateUrl}
 							target="_blank"
 							rel="noopener noreferrer"
-							aria-label={`Make your own Canva copy: ${set.title}`}>Make a Canva copy ↗</a
+							><span>Make a Canva copy <span aria-hidden="true">↗</span></span><span class="sr-only"
+								>, {set.title}</span
+							></a
 						>{/if}
 				</div>
 			</article>
@@ -452,7 +458,7 @@
 					of {activeSet.pageCount}
 				</p>
 				<button type="button" class="close" onclick={closeImage} aria-label="Close preview"
-					>×</button
+					><span aria-hidden="true">×</span></button
 				>
 			</div>
 			<h2 id="gallery-dialog-title">{activeSet.title}</h2>
@@ -488,22 +494,26 @@
 		<div class="dialog-footer">
 			<div class="actions">
 				{#if activeSet.pdfUrl}<a class="download-primary" href={activeSet.pdfUrl} download
-						>Download PDF set ↓ <small>{bytes(activeSet.pdfBytes)}</small></a
+						><span>Download PDF set <span aria-hidden="true">↓</span></span>
+						<small>{bytes(activeSet.pdfBytes)}</small></a
 					>{/if}
 				{#if activePage.pngUrl}<a
 						class:download-primary={!activeSet.pdfUrl}
 						href={activePage.pngUrl}
 						download
-						>Download PNG (page {activePage.page}) ↓ <small>{bytes(activePage.pngBytes)}</small></a
+						><span>Download PNG (page {activePage.page}) <span aria-hidden="true">↓</span></span>
+						<small>{bytes(activePage.pngBytes)}</small></a
 					>{/if}
 				{#if activeSet.canvaTemplateUrl}<a
 						class="template-link"
 						href={activeSet.canvaTemplateUrl}
 						target="_blank"
-						rel="noopener noreferrer">Make your own Canva copy ↗</a
+						rel="noopener noreferrer"
+						><span>Make your own Canva copy <span aria-hidden="true">↗</span></span></a
 					>{/if}
 				{#if activeSet.editableUrl}<a href={activeSet.editableUrl} download
-						>Download editable PowerPoint ↓ <small>{bytes(activeSet.editableBytes)}</small></a
+						><span>Download editable PowerPoint <span aria-hidden="true">↓</span></span>
+						<small>{bytes(activeSet.editableBytes)}</small></a
 					>{/if}
 				{#if onAsk}<button
 						type="button"
@@ -512,13 +522,16 @@
 							closeImage();
 							await tick();
 							onAsk(question);
-						}}>Ask about this template&nbsp;→</button
+						}}><span>Ask about this template&nbsp;<span aria-hidden="true">→</span></span></button
 					>{/if}
 			</div>
 			<div class="navigation">
-				<button type="button" onclick={() => moveSet(-1)}>← Previous set</button><span
-					>Use Left / Right arrow keys to step pages</span
-				><button type="button" onclick={() => moveSet(1)}>Next set →</button>
+				<button type="button" onclick={() => moveSet(-1)}
+					><span><span aria-hidden="true">← </span>Previous set</span></button
+				><span>Use Left / Right arrow keys to step pages</span><button
+					type="button"
+					onclick={() => moveSet(1)}><span>Next set<span aria-hidden="true"> →</span></span></button
+				>
 			</div>
 		</div>
 	{/if}
@@ -696,6 +709,7 @@
 		position: absolute;
 		top: 0;
 		left: 0;
+		z-index: 1;
 		background: var(--color-secondary-950);
 		color: var(--color-primary-500);
 		padding: 0.28rem 0.55rem;
@@ -997,7 +1011,7 @@
 		font-size: 0.86rem;
 		font-weight: 800;
 	}
-	.navigation span {
+	.navigation > span {
 		font-size: 0.85rem;
 	}
 	@media (max-width: 860px) {
@@ -1058,7 +1072,7 @@
 		.grid {
 			grid-template-columns: 1fr;
 		}
-		.navigation span {
+		.navigation > span {
 			display: none;
 		}
 	}
@@ -1088,7 +1102,7 @@
 			margin-top: 0.4rem;
 			padding-top: 0.4rem;
 		}
-		.navigation span {
+		.navigation > span {
 			display: none;
 		}
 	}
