@@ -7,10 +7,10 @@ import {
 } from '#lib/server/learnCatalog.js';
 import { enforceRateLimit } from '#lib/server/security.js';
 
-export const LEARN_SEARCH_MAX_QUERY_LENGTH = 160;
-export const LEARN_SEARCH_MAX_RAW_LENGTH = 200;
-export const LEARN_SEARCH_DEFAULT_LIMIT = 50;
-export const LEARN_SEARCH_MAX_LIMIT = 80;
+const LEARN_SEARCH_MAX_QUERY_LENGTH = 160;
+const LEARN_SEARCH_MAX_RAW_LENGTH = 200;
+const LEARN_SEARCH_DEFAULT_LIMIT = 50;
+const LEARN_SEARCH_MAX_LIMIT = 80;
 
 const SEARCH_STOP_WORDS = new Set([
 	'a',
@@ -251,7 +251,7 @@ export function sanitizeLearnSearchQuery(raw) {
 	return cleaned;
 }
 
-export function validateLearnSearchQuery(raw) {
+function validateLearnSearchQuery(raw) {
 	if (raw === null || raw === undefined) {
 		return { ok: true, query: '' };
 	}
@@ -491,7 +491,7 @@ export function extractMatchedSnippet({
  *   parsedQuery: ReturnType<typeof parseLearnSearchConcepts>
  * }} options
  */
-export function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery }) {
+function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery }) {
 	if (!article || !parsedQuery?.sanitized) return null;
 
 	const titleNorm = normalizeForMatch(article.title);
@@ -632,7 +632,7 @@ export function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery })
  *   limit?: number
  * }} options
  */
-export function rankLearnSearchCatalog({
+function rankLearnSearchCatalog({
 	articles = [],
 	chunksByArticleId = new Map(),
 	query = '',

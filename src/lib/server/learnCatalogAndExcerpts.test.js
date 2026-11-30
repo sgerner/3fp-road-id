@@ -21,7 +21,7 @@ import {
 	SAFETY_REPORT_SLUG,
 	SAFETY_REPORT_SOURCE_PATH
 } from '#lib/server/learnCatalog.js';
-import { classifyContentType, inferLearnArticleSearchSignals } from '#lib/server/learnDiscovery.js';
+import { inferLearnArticleSearchSignals } from '#lib/server/learnDiscovery.js';
 
 function walkWikiFiles(dir) {
 	const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -206,32 +206,32 @@ test('safety classification marks Crash Response, Tips for Cyclists Safety, Emer
 	const reportEntry = buildSafetyReportCatalogEntry();
 	assert.equal(reportEntry.record.content_type, 'safety');
 	assert.equal(
-		classifyContentType({
+		inferLearnArticleSearchSignals({
 			title: 'Safer Cycling, Better Messages',
 			summary: reportEntry.record.summary,
 			bodyMarkdown: reportEntry.record.body_markdown,
 			categoryName: 'Education'
-		}),
+		}).content_type,
 		'safety'
 	);
 
 	// Genuine policy & toolkit articles still classify accurately
 	assert.equal(
-		classifyContentType({
+		inferLearnArticleSearchSignals({
 			title: 'Policy Audit Template',
 			summary: 'Audit Complete Streets ordinances and council resolutions',
 			bodyMarkdown: 'Review municipal legislation and council ordinances.',
 			categoryName: 'Policies'
-		}),
+		}).content_type,
 		'policy'
 	);
 	assert.equal(
-		classifyContentType({
+		inferLearnArticleSearchSignals({
 			title: 'Social Media Graphic Templates',
 			summary: 'Canva templates to design social media posts quickly',
 			bodyMarkdown: 'Use this template and checklist to plan graphics.',
 			categoryName: 'Community'
-		}),
+		}).content_type,
 		'toolkit'
 	);
 });

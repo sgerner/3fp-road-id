@@ -17,8 +17,7 @@ import {
 } from '#lib/server/learnDiscovery.js';
 import {
 	buildHybridArticleCandidates,
-	inferArticleIntent,
-	mapIntentToContentTypes
+	inferArticleIntent
 } from '#lib/server/learnRecommendations.js';
 
 /**
@@ -140,16 +139,11 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 	assert.equal(inferArticleIntent('What should I do after a bike crash?'), 'safety');
 	assert.equal(inferArticleIntent('How can I make my commute safer?'), 'safety');
 
-	const allowed = mapIntentToContentTypes('safety');
-	assert.ok(allowed);
-	assert.equal(allowed.has('safety'), true);
-	assert.equal(allowed.has('toolkit'), true);
-	assert.equal(allowed.has('policy'), true);
-
-	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete!
+	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete and outrank unrelated 'event' rows via soft intent boosts!
 	const legacyCrashToolkit = loadWikiFixture('education/crash-response.md', 'toolkit');
 	const legacyPolicy = loadWikiFixture('policies/complete-streets.md', 'policy');
-	const supabase = createHybridMockSupabase([legacyCrashToolkit, legacyPolicy]);
+	const unrelatedEvent = loadWikiFixture('community/meetups.md', 'event');
+	const supabase = createHybridMockSupabase([legacyCrashToolkit, legacyPolicy, unrelatedEvent]);
 
 	const result = await buildHybridArticleCandidates({
 		supabase,
@@ -158,13 +152,55 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 	});
 
 	assert.equal(result.intent, 'safety');
+	const crashIndex = result.candidates.findIndex(
+		(entry) => entry.article.title === 'Crash Response'
+	);
+	const safetyIndex = result.candidates.findIndex(
+		(entry) => entry.article.content_type === 'safety'
+	);
+	const policyIndex = result.candidates.findIndex(
+		(entry) => entry.article.title === 'Complete Streets Hub'
+	);
+	const eventIndex = result.candidates.findIndex((entry) => entry.article.content_type === 'event');
 	assert.ok(
-		result.candidates.some((entry) => entry.article.title === 'Crash Response'),
-		'Expected toolkit-typed Crash Response row to remain eligible on safety intent'
+		safetyIndex >= 0,
+		'Expected safety-typed report row to remain eligible on safety intent'
 	);
 	assert.ok(
-		result.candidates.some((entry) => entry.article.title === 'Complete Streets Hub'),
-		'Expected policy-typed row to remain eligible on safety intent'
+		crashIndex >= 0,
+		'Expected toolkit-typed Crash Response row to remain eligible on safety intent'
+	);
+	assert.ok(policyIndex >= 0, 'Expected policy-typed row to remain eligible on safety intent');
+	assert.ok(
+		eventIndex >= 0,
+		'Expected event-typed row to remain eligible without hard content_type drops'
+	);
+	assert.ok(
+		crashIndex < eventIndex && safetyIndex < eventIndex,
+		'Expected relevant crash and safety guides to outrank unrelated event row'
+	);
+
+	// On identical content, soft intent alignment boosts 'policy' above 'event' for 'safety' queries
+	const equalPolicy = loadWikiFixture('community/meetups.md', 'policy');
+	equalPolicy.article.id = 'id-meetups-policy';
+	equalPolicy.article.slug = 'meetups-policy';
+	const equalEvent = loadWikiFixture('community/meetups.md', 'event');
+	equalEvent.article.id = 'id-meetups-event';
+	equalEvent.article.slug = 'meetups-event';
+	const tieBreakResult = await buildHybridArticleCandidates({
+		supabase: createHybridMockSupabase([equalEvent, equalPolicy]),
+		queryText: 'What should I do after a bike crash?',
+		limit: 10
+	});
+	const equalPolicyIndex = tieBreakResult.candidates.findIndex(
+		(entry) => entry.article.id === 'id-meetups-policy'
+	);
+	const equalEventIndex = tieBreakResult.candidates.findIndex(
+		(entry) => entry.article.id === 'id-meetups-event'
+	);
+	assert.ok(
+		equalPolicyIndex >= 0 && equalEventIndex >= 0 && equalPolicyIndex < equalEventIndex,
+		'Expected policy-typed row to outrank identical event-typed row on safety intent via soft intent boost'
 	);
 });
 

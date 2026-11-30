@@ -1,6 +1,6 @@
 import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 
-export const STOP_WORDS = new Set([
+const STOP_WORDS = new Set([
 	'a',
 	'about',
 	'above',
@@ -201,7 +201,7 @@ const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
 				: new RegExp(`\\b${option.name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b`, 'i')
 	}));
 
-export const LEARN_EMBEDDING_DIM = 64;
+const LEARN_EMBEDDING_DIM = 64;
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -269,7 +269,7 @@ export function cosineSimilarity(a = [], b = []) {
 	return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export function embeddingToVectorLiteral(embedding = []) {
+function embeddingToVectorLiteral(embedding = []) {
 	const vector = Array.isArray(embedding) ? embedding : [];
 	return `[${vector.map((value) => Number(value || 0).toFixed(6)).join(',')}]`;
 }
@@ -307,7 +307,7 @@ function classifyRideType(text) {
 	return 'mixed';
 }
 
-export function classifyContentType({
+function classifyContentType({
 	title = '',
 	summary = '',
 	bodyMarkdown = '',
@@ -415,7 +415,7 @@ function extractAudience(text) {
 	return Array.from(new Set(audience));
 }
 
-export function extractLocation(text) {
+function extractLocation(text) {
 	const source = safeTrim(text);
 	if (!source) return { geo_scope: 'global', geo_city: null, geo_state: null };
 
