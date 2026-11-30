@@ -13,6 +13,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
+		getAssistantTriggerSuffix,
 		matchSafetyReportTemplates,
 		normalizeReportTopicLabel
 	} from '#lib/ai/assistantHelpers.js';
@@ -1788,21 +1789,21 @@
 		type="button"
 		class="group border-surface-950-50/10 text-surface-950-50/60 hover:bg-surface-950-50/10 hover:text-surface-950-50 md:border-primary-500 md:bg-secondary-500 md:text-surface-50 md:hover:bg-primary-500 md:hover:text-surface-950 inline-flex h-9 items-center justify-center gap-1 rounded-lg border bg-transparent px-2 text-xs font-medium transition-colors md:h-auto md:min-h-10 md:min-w-10 md:gap-1.5 md:rounded-none md:border-2 md:px-3 md:py-2 md:font-black md:tracking-[0.16em] md:uppercase pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
-		aria-label={isOpen
-			? 'Close 3FP assistant'
-			: `Open 3FP assistant (${activeModeMeta?.tabLabel || 'AI'})`}
+		aria-label={isOpen ? 'Close 3FP assistant' : undefined}
 	>
 		{#if isOpen}
-			<IconX class="h-4 w-4" />
+			<IconX class="h-4 w-4" aria-hidden="true" />
 		{:else}
 			<IconSparkles
 				class="md:text-primary-500 md:group-hover:text-surface-950 h-3.5 w-3.5 shrink-0 text-current"
+				aria-hidden="true"
 			/>
 			<span
 				class="text-[11px] font-medium tracking-wide uppercase md:text-xs md:font-black md:tracking-[0.16em]"
 			>
 				{activeModeMeta?.buttonBadge || 'AI'}
 			</span>
+			<span class="sr-only">{getAssistantTriggerSuffix(activeModeMeta)}</span>
 		{/if}
 	</button>
 </div>
