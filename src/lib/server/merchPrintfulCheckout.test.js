@@ -619,3 +619,797 @@ test('guardrails hold across security.js, printful.js, merch-sync-printful, and 
 	assert.match(checkoutSource, /borderRadius:\s*'0px'/);
 	assert.doesNotMatch(checkoutSource, /\brounded-/);
 });
+
+const {
+	createMerchCheckoutController,
+	STALE_PREPARATION_MESSAGE,
+	STALE_SUBMISSION_MESSAGE,
+	STALE_HOSTED_REDIRECT_MESSAGE
+} = await import('../merch/checkoutController.js');
+
+/**
+ * @template [T=any]
+ */
+function createDeferred() {
+	/** @type {(value: T | PromiseLike<T>) => void} */
+	let resolve = () => {};
+	/** @type {(reason?: any) => void} */
+	let reject = () => {};
+	const promise = new Promise((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+/**
+ * @param {Partial<Record<string, any>>} [overrides]
+ */
+function makeQuotePayload(overrides = {}) {
+	return {
+		subtotalCents: 4500,
+		taxCents: 0,
+		manualShippingFeeCents: 0,
+		printfulShippingFeeCents: 649,
+		fulfillmentFeeCents: 649,
+		donationCents: 0,
+		totalCents: 5149,
+		requiresShippingAddress: true,
+		shippingAddressReady: true,
+		manual: { present: false, selectedMethod: null },
+		printful: {
+			present: true,
+			addressReady: true,
+			selectedOption: { id: 'STANDARD', name: 'Flat Rate (Standard)', amountCents: 649 },
+			options: [{ id: 'STANDARD', name: 'Flat Rate (Standard)', amountCents: 649 }]
+		},
+		...overrides
+	};
+}
+
+/**
+ * @param {Record<string, any>} [options]
+ */
+function createControllerHarness(options = {}) {
+	const input = {
+		canCheckout: true,
+		cartItems: [
+			{
+				variantId: 'var-jersey-m',
+				productName: '3FP Jersey',
+				variantName: 'Medium',
+				partnerProvider: 'printful',
+				priceCents: 4500,
+				quantity: 1
+			}
+		],
+		manualMethods: [],
+		customerName: 'Jane Rider',
+		customerEmail: 'jane@example.com',
+		customerPhone: '+1 555 010 9999',
+		donationAmount: 0,
+		notes: 'Leave at porch',
+		manualFulfillmentMethodId: '',
+		printfulShippingOptionId: 'STANDARD',
+		line1: '123 Main St',
+		line2: '',
+		city: 'Portland',
+		stateRegion: 'OR',
+		postalCode: '97201',
+		country: 'US',
+		...(options.initialInput || {})
+	};
+
+	/** @type {any} */
+	let host = options.host !== undefined ? options.host : { id: 'payment-host' };
+	/** @type {Record<string, any>} */
+	let latestState = {};
+	/** @type {string[]} */
+	const navigatedUrls = [];
+	/** @type {Array<{ url: string, body: any }>} */
+	const requests = [];
+	let mountedCount = 0;
+	let destroyedCount = 0;
+	let fetchUpdatesCount = 0;
+	/** @type {any[]} */
+	const confirmPaymentCalls = [];
+
+	const defaultElementsInstance = {
+		create() {
+			return {
+				mount() {
+					mountedCount += 1;
+				},
+				destroy() {
+					destroyedCount += 1;
+				}
+			};
+		},
+		async fetchUpdates() {
+			fetchUpdatesCount += 1;
+			if (options.onFetchUpdates) {
+				return await options.onFetchUpdates(fetchUpdatesCount);
+			}
+			return {};
+		}
+	};
+
+	const defaultStripeInstance = {
+		elements() {
+			return options.elementsFactory
+				? options.elementsFactory({
+						onMount: () => {
+							mountedCount += 1;
+						},
+						onDestroy: () => {
+							destroyedCount += 1;
+						},
+						onFetchUpdates: async () => {
+							fetchUpdatesCount += 1;
+							return options.onFetchUpdates ? await options.onFetchUpdates(fetchUpdatesCount) : {};
+						}
+					})
+				: defaultElementsInstance;
+		},
+		async confirmPayment(params) {
+			confirmPaymentCalls.push(params);
+			if (options.onConfirmPayment) {
+				return await options.onConfirmPayment(params, confirmPaymentCalls.length);
+			}
+			return {};
+		}
+	};
+
+	const cartStore = {
+		setQuantity(variantId, quantity) {
+			input.cartItems = input.cartItems.map((line) =>
+				line.variantId === variantId ? { ...line, quantity } : line
+			);
+		},
+		remove(variantId) {
+			input.cartItems = input.cartItems.filter((line) => line.variantId !== variantId);
+		}
+	};
+
+	const controller = createMerchCheckoutController({
+		getInput: () => input,
+		getPaymentElementHost: () => host,
+		onStateChange: (next) => {
+			latestState = next;
+		},
+		setManualFulfillmentMethodId: (id) => {
+			input.manualFulfillmentMethodId = id;
+		},
+		setPrintfulShippingOptionId: (id) => {
+			input.printfulShippingOptionId = id;
+		},
+		cartStore,
+		quoteDebounceMs: options.quoteDebounceMs ?? 15,
+		fetchImpl: async (url, init) => {
+			const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
+			const record = { url: String(url), body: parsedBody };
+			requests.push(record);
+			if (options.onFetch) {
+				return await options.onFetch(record, requests.length);
+			}
+			if (record.url === '/api/merch/quote') {
+				const qty = Number(parsedBody?.items?.[0]?.quantity || 1);
+				const donationCents = Math.round(Number(parsedBody?.donationAmount || 0) * 100);
+				const subtotalCents = qty * 4500;
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						quote: makeQuotePayload({
+							subtotalCents,
+							donationCents,
+							totalCents: subtotalCents + 649 + donationCents
+						})
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/create-payment-intent') {
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						paymentIntentId: `pi_${requests.length}`,
+						clientSecret: `pi_${requests.length}_secret`,
+						publishableKey: 'pk_test_mock',
+						connectedAccountId: 'acct_connected_123',
+						returnUrl: 'https://3fp.org/merch/confirmation'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/update-payment-intent') {
+				return new Response(JSON.stringify({ ok: true, amountCents: 9999 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			if (record.url === '/api/merch/create-checkout-session') {
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						url: `https://checkout.stripe.com/c/pay/cs_${requests.length}`
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			throw new Error(`Unexpected URL ${record.url}`);
+		},
+		loadStripeImpl: async (...args) => {
+			if (options.onLoadStripe) {
+				const custom = await options.onLoadStripe(...args);
+				if (custom !== undefined) return custom;
+			}
+			return defaultStripeInstance;
+		},
+		tickImpl: async () => {
+			if (options.onTick) await options.onTick();
+		},
+		navigateImpl: (url) => {
+			navigatedUrls.push(url);
+		}
+	});
+
+	return {
+		input,
+		controller,
+		getState: () => latestState,
+		setHost: (nextHost) => {
+			host = nextHost;
+		},
+		requests,
+		navigatedUrls,
+		getMountedCount: () => mountedCount,
+		getDestroyedCount: () => destroyedCount,
+		getFetchUpdatesCount: () => fetchUpdatesCount,
+		confirmPaymentCalls,
+		defaultStripeInstance
+	};
+}
+
+test('checkout controller rejects edits during in-flight payment preparation across fetch, loadStripe, and tick and never charges stale details', async () => {
+	// 1. Edit while loadStripe is in-flight (exact race between create-payment-intent payload and post-loadStripe signature)
+	/** @type {ReturnType<typeof createDeferred> | null} */
+	let stripeGate = createDeferred();
+	const harness = createControllerHarness({
+		onLoadStripe: async () => {
+			if (stripeGate) {
+				await stripeGate.promise;
+			}
+			return undefined;
+		}
+	});
+
+	await harness.controller.refreshQuote();
+	assert.equal(harness.controller.isDetailsComplete(), true);
+
+	const firstPrepPromise = harness.controller.startCheckout();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(harness.getState().preparingPayment, true);
+	const createCallsAfterFirstPrepStart = harness.requests.filter(
+		(req) => req.url === '/api/merch/create-payment-intent'
+	);
+	assert.equal(createCallsAfterFirstPrepStart.length, 1);
+	assert.equal(createCallsAfterFirstPrepStart[0].body.notes, 'Leave at porch');
+	assert.equal(createCallsAfterFirstPrepStart[0].body.donationAmount, 0);
+
+	// User edits notes and donation while Stripe.js is still loading
+	harness.input.notes = 'Ring side bell';
+	harness.input.donationAmount = 25;
+	await harness.controller.refreshQuote();
+
+	stripeGate.resolve(undefined);
+	stripeGate = null;
+	const firstPrepResult = await firstPrepPromise;
+
+	assert.equal(firstPrepResult, false);
+	assert.equal(harness.getMountedCount(), 0);
+	assert.equal(harness.getState().paymentFormReady, false);
+	assert.equal(harness.getState().paymentIntentId, '');
+	assert.equal(harness.getState().preparedSignature, '');
+	assert.equal(harness.getState().paymentSetupError, '');
+	assert.equal(harness.getState().submitError, STALE_PREPARATION_MESSAGE);
+
+	// Subsequent Continue to payment prepares with the updated details, then Pay confirms those updated details
+	const secondPrepResult = await harness.controller.startCheckout();
+	assert.equal(secondPrepResult, true);
+	assert.equal(harness.getMountedCount(), 1);
+	assert.equal(harness.getState().paymentFormReady, true);
+
+	const createCalls = harness.requests.filter(
+		(req) => req.url === '/api/merch/create-payment-intent'
+	);
+	assert.equal(createCalls.length, 2);
+	assert.equal(createCalls[1].body.notes, 'Ring side bell');
+	assert.equal(createCalls[1].body.donationAmount, 25);
+
+	const confirmResult = await harness.controller.startCheckout();
+	assert.equal(confirmResult, true);
+	assert.equal(harness.confirmPaymentCalls.length, 1);
+
+	// 2. Edit while create-payment-intent fetch is in-flight rejects before calling loadStripe
+	const fetchGate = createDeferred();
+	let loadStripeCalls = 0;
+	const fetchRaceHarness = createControllerHarness({
+		onFetch: async (record) => {
+			if (record.url === '/api/merch/quote') {
+				return new Response(JSON.stringify({ ok: true, quote: makeQuotePayload() }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			if (record.url === '/api/merch/create-payment-intent') {
+				await fetchGate.promise;
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						paymentIntentId: 'pi_fetch_race',
+						clientSecret: 'pi_fetch_race_secret',
+						publishableKey: 'pk_test_mock',
+						connectedAccountId: 'acct_connected_123',
+						returnUrl: 'https://3fp.org/merch/confirmation'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			throw new Error(`Unexpected ${record.url}`);
+		},
+		onLoadStripe: async () => {
+			loadStripeCalls += 1;
+			return undefined;
+		}
+	});
+	await fetchRaceHarness.controller.refreshQuote();
+	const fetchRacePrep = fetchRaceHarness.controller.preparePaymentElement();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	fetchRaceHarness.input.customerEmail = 'updated@example.com';
+	fetchGate.resolve(undefined);
+	assert.equal(await fetchRacePrep, false);
+	assert.equal(loadStripeCalls, 0);
+	assert.equal(fetchRaceHarness.getMountedCount(), 0);
+	assert.equal(fetchRaceHarness.getState().submitError, STALE_PREPARATION_MESSAGE);
+
+	// 3. Edit while tick() is awaiting rejects before mounting PaymentElement
+	const tickGate = createDeferred();
+	const tickRaceHarness = createControllerHarness({
+		onTick: async () => {
+			await tickGate.promise;
+		}
+	});
+	await tickRaceHarness.controller.refreshQuote();
+	const tickRacePrep = tickRaceHarness.controller.preparePaymentElement();
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	tickRaceHarness.input.notes = 'Edited during tick';
+	tickGate.resolve(undefined);
+	assert.equal(await tickRacePrep, false);
+	assert.equal(tickRaceHarness.getMountedCount(), 0);
+	assert.equal(tickRaceHarness.getState().paymentFormReady, false);
+	assert.equal(tickRaceHarness.getState().submitError, STALE_PREPARATION_MESSAGE);
+});
+
+test('checkout controller rejects stale edits and intent teardown across update-payment-intent and elements.fetchUpdates', async () => {
+	/** @type {ReturnType<typeof createDeferred> | null} */
+	let fetchUpdatesGate = null;
+	/** @type {any} */
+	let nextFetchUpdatesResult = {};
+
+	const harness = createControllerHarness({
+		onFetchUpdates: async () => {
+			if (fetchUpdatesGate) {
+				await fetchUpdatesGate.promise;
+			}
+			return nextFetchUpdatesResult;
+		}
+	});
+
+	await harness.controller.refreshQuote();
+	assert.equal(await harness.controller.preparePaymentElement(), true);
+	assert.equal(harness.getState().paymentFormReady, true);
+
+	// Edit order details after setup so confirmation must sync via update-payment-intent + fetchUpdates
+	harness.input.donationAmount = 25;
+	await harness.controller.refreshQuote();
+
+	// 1. Intervening edit while elements.fetchUpdates() is awaiting blocks confirmPayment
+	fetchUpdatesGate = createDeferred();
+	const submitDuringFetchUpdates = harness.controller.startCheckout();
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(harness.getState().submitting, true);
+	assert.equal(harness.getFetchUpdatesCount(), 1);
+
+	// Mutate checkout details while fetchUpdates is still unresolved
+	harness.input.notes = 'Changed during fetchUpdates';
+	fetchUpdatesGate.resolve({});
+	fetchUpdatesGate = null;
+
+	assert.equal(await submitDuringFetchUpdates, false);
+	assert.equal(harness.confirmPaymentCalls.length, 0);
+	assert.equal(harness.getState().preparedSignature, '');
+	assert.equal(harness.getState().submitError, STALE_SUBMISSION_MESSAGE);
+	assert.equal(harness.getState().submitting, false);
+
+	// 2. If fetchUpdates returns a Stripe error, preparedSignature stays empty so retry re-syncs
+	nextFetchUpdatesResult = { error: { message: 'Stripe Elements refresh failed.' } };
+	assert.equal(await harness.controller.startCheckout(), false);
+	assert.equal(harness.confirmPaymentCalls.length, 0);
+	assert.equal(harness.getState().preparedSignature, '');
+	assert.equal(harness.getState().submitError, 'Stripe Elements refresh failed.');
+
+	// 3. Clean retry re-syncs latest details, runs fetchUpdates, and confirms payment once
+	nextFetchUpdatesResult = {};
+	assert.equal(await harness.controller.startCheckout(), true);
+	const updateCalls = harness.requests.filter(
+		(req) => req.url === '/api/merch/update-payment-intent'
+	);
+	assert.equal(updateCalls.length, 3);
+	assert.equal(updateCalls[2].body.paymentIntentId, 'pi_2');
+	assert.equal(updateCalls[2].body.donationAmount, 25);
+	assert.equal(updateCalls[2].body.notes, 'Changed during fetchUpdates');
+	assert.equal(harness.confirmPaymentCalls.length, 1);
+
+	// 4. Intent teardown (e.g. cart emptied) mid-sync aborts cleanly without confirming stale intent
+	harness.input.notes = 'Trigger another sync';
+	fetchUpdatesGate = createDeferred();
+	const submitBeforeTeardown = harness.controller.startCheckout();
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	harness.input.cartItems = [];
+	harness.controller.handleEmptyCart();
+	fetchUpdatesGate.resolve({});
+	fetchUpdatesGate = null;
+
+	assert.equal(await submitBeforeTeardown, false);
+	assert.equal(harness.confirmPaymentCalls.length, 1);
+	assert.equal(harness.getState().paymentFormReady, false);
+	assert.equal(harness.getState().submitting, false);
+});
+
+test('checkout controller acquires submit guard before sync and blocks overlapping submissions and mutations', async () => {
+	const updateGate = createDeferred();
+	const fetchUpdatesGate = createDeferred();
+	const confirmGate = createDeferred();
+
+	const harness = createControllerHarness({
+		onFetch: async (record, index) => {
+			if (record.url === '/api/merch/quote') {
+				const qty = Number(record.body?.items?.[0]?.quantity || 1);
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						quote: makeQuotePayload({
+							subtotalCents: qty * 4500,
+							totalCents: qty * 4500 + 649
+						})
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/create-payment-intent') {
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						paymentIntentId: `pi_guard_${index}`,
+						clientSecret: `pi_guard_${index}_secret`,
+						publishableKey: 'pk_test_mock',
+						connectedAccountId: 'acct_connected_123',
+						returnUrl: 'https://3fp.org/merch/confirmation'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/update-payment-intent') {
+				await updateGate.promise;
+				return new Response(JSON.stringify({ ok: true, amountCents: 9649 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			throw new Error(`Unexpected ${record.url}`);
+		},
+		onFetchUpdates: async () => {
+			await fetchUpdatesGate.promise;
+			return {};
+		},
+		onConfirmPayment: async () => {
+			await confirmGate.promise;
+			return {};
+		}
+	});
+
+	await harness.controller.refreshQuote();
+	assert.equal(await harness.controller.preparePaymentElement(), true);
+
+	// Change quantity from 1 -> 2 so startCheckout must run syncPaymentIntentDetails first
+	harness.controller.setCartLineQuantity('var-jersey-m', 2);
+	await harness.controller.refreshQuote();
+	assert.equal(harness.getState().quote.totalCents, 9649);
+
+	const firstSubmit = harness.controller.startCheckout();
+	// submitting MUST already be true synchronously / before update-payment-intent resolves
+	assert.equal(harness.getState().submitting, true);
+
+	// Fire overlapping actions while update-payment-intent is in-flight
+	assert.equal(await harness.controller.startCheckout(), false);
+	assert.equal(await harness.controller.preparePaymentElement(), false);
+	assert.equal(await harness.controller.startHostedCheckout(), false);
+	assert.equal(await harness.controller.retryShippingRates(), false);
+	harness.controller.setCartLineQuantity('var-jersey-m', 5);
+	assert.equal(harness.input.cartItems[0].quantity, 2);
+
+	updateGate.resolve(undefined);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	// Still submitting during elements.fetchUpdates()
+	assert.equal(harness.getState().submitting, true);
+	assert.equal(await harness.controller.startCheckout(), false);
+
+	fetchUpdatesGate.resolve(undefined);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	// Still submitting during stripe.confirmPayment()
+	assert.equal(harness.getState().submitting, true);
+	assert.equal(await harness.controller.startCheckout(), false);
+
+	confirmGate.resolve(undefined);
+	assert.equal(await firstSubmit, true);
+	assert.equal(harness.getState().submitting, false);
+
+	assert.equal(
+		harness.requests.filter((req) => req.url === '/api/merch/update-payment-intent').length,
+		1
+	);
+	assert.equal(harness.getFetchUpdatesCount(), 1);
+	assert.equal(harness.confirmPaymentCalls.length, 1);
+});
+
+test('checkout controller blocks hosted Stripe Checkout redirect when edits occur in-flight and redirects cleanly on retry', async () => {
+	/** @type {ReturnType<typeof createDeferred> | null} */
+	let sessionGate = createDeferred();
+
+	const harness = createControllerHarness({
+		onFetch: async (record, index) => {
+			if (record.url === '/api/merch/quote') {
+				const donationCents = Math.round(Number(record.body?.donationAmount || 0) * 100);
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						quote: makeQuotePayload({
+							donationCents,
+							totalCents: 5149 + donationCents
+						})
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/create-checkout-session') {
+				if (sessionGate) {
+					await sessionGate.promise;
+				}
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						url: `https://checkout.stripe.com/c/pay/cs_${index}`
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			throw new Error(`Unexpected ${record.url}`);
+		}
+	});
+
+	await harness.controller.refreshQuote();
+	const firstHosted = harness.controller.startHostedCheckout();
+	assert.equal(harness.getState().startingHostedCheckout, true);
+
+	// User edits donation and email while create-checkout-session is in-flight
+	harness.input.customerEmail = 'new-rider@example.com';
+	harness.input.donationAmount = 50;
+	await harness.controller.refreshQuote();
+
+	sessionGate.resolve(undefined);
+	sessionGate = null;
+	assert.equal(await firstHosted, false);
+	assert.deepEqual(harness.navigatedUrls, []);
+	assert.equal(harness.getState().startingHostedCheckout, false);
+	assert.equal(harness.getState().submitError, STALE_HOSTED_REDIRECT_MESSAGE);
+
+	// Retrying hosted checkout without intervening edits sends updated payload and redirects
+	assert.equal(await harness.controller.startHostedCheckout(), true);
+	const sessionCalls = harness.requests.filter(
+		(req) => req.url === '/api/merch/create-checkout-session'
+	);
+	assert.equal(sessionCalls.length, 2);
+	assert.equal(sessionCalls[1].body.customer.email, 'new-rider@example.com');
+	assert.equal(sessionCalls[1].body.donationAmount, 50);
+	assert.equal(harness.navigatedUrls.length, 1);
+	assert.match(harness.navigatedUrls[0], /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_/);
+});
+
+test('provider timeouts, single Printful 401 refresh cap, and manual quote/payment retries recover cleanly', async () => {
+	// 1. Upstream Printful timeout on shipping rates returns HTTP 503 retryable JSON without 401 token refresh or manual rate fallback
+	const printfulCalls = [];
+	let rateShouldTimeout = true;
+	globalThis.fetch = async (input) => {
+		const url = String(input);
+		printfulCalls.push(url);
+		if (url.endsWith('/v2/shipping-rates') && rateShouldTimeout) {
+			const timeoutErr = new Error('The operation was aborted due to timeout');
+			timeoutErr.name = 'TimeoutError';
+			throw timeoutErr;
+		}
+		return new Response(
+			JSON.stringify({
+				data: [{ id: 'STANDARD', name: 'Flat Rate (Standard)', rate: '6.49', currency: 'USD' }]
+			}),
+			{ status: 200, headers: { 'Content-Type': 'application/json' } }
+		);
+	};
+
+	const quotePayload = {
+		storeSlug: 'main',
+		items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+		shippingAddress: {
+			line1: '123 Main St',
+			city: 'Portland',
+			state: 'OR',
+			postalCode: '97201',
+			country: 'US'
+		}
+	};
+
+	const timedOutQuoteRes = await postQuote(
+		makeEvent('/api/merch/quote', quotePayload, '198.51.100.61')
+	);
+	assert.equal(timedOutQuoteRes.status, 503);
+	const timedOutQuoteBody = await timedOutQuoteRes.json();
+	assert.equal(timedOutQuoteBody.ok, false);
+	assert.equal(timedOutQuoteBody.code, 'service_unavailable');
+	assert.equal(timedOutQuoteBody.retryable, true);
+	assert.match(timedOutQuoteBody.error, /timed out/i);
+	// Must NOT trigger an OAuth refresh on a non-401 timeout
+	assert.equal(printfulCalls.length, 1);
+
+	// 2. Repeated Printful 401 stops after a SINGLE OAuth refresh (no infinite refresh loop)
+	const repeated401Calls = [];
+	globalThis.fetch = async (input) => {
+		const url = String(input);
+		repeated401Calls.push(url);
+		if (url.endsWith('/oauth/token')) {
+			return new Response(
+				JSON.stringify({
+					access_token: 'still-rejected-token',
+					refresh_token: 'rotated-refresh-token',
+					token_type: 'Bearer',
+					expires_at: Math.floor(Date.now() / 1000) + 3600
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		}
+		return new Response(
+			JSON.stringify({ error: { message: 'Invalid or expired OAuth access token.' } }),
+			{ status: 401, headers: { 'Content-Type': 'application/json' } }
+		);
+	};
+
+	const repeated401Result = await calculateMerchQuote({
+		storeId: 'store-main',
+		items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+		shippingAddress: quotePayload.shippingAddress
+	});
+	assert.equal(repeated401Result.ok, false);
+	assert.equal(repeated401Result.status, 503);
+	assert.equal(repeated401Result.retryable, true);
+	assert.equal(repeated401Calls.length, 3);
+	assert.equal(repeated401Calls.filter((url) => url.endsWith('/oauth/token')).length, 1);
+
+	// 3. End-to-end controller quote timeout -> Retry shipping rates -> payment setup timeout -> Retry payment setup -> sync timeout -> Retry submit
+	let failNextQuote = true;
+	let failNextCreateIntent = true;
+	let failNextUpdateIntent = true;
+
+	const harness = createControllerHarness({
+		onFetch: async (record) => {
+			if (record.url === '/api/merch/quote') {
+				if (failNextQuote) {
+					failNextQuote = false;
+					return new Response(
+						JSON.stringify({
+							ok: false,
+							code: 'service_unavailable',
+							retryable: true,
+							error: 'Printful request timed out. Please retry.'
+						}),
+						{ status: 503, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
+				const donationCents = Math.round(Number(record.body?.donationAmount || 0) * 100);
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						quote: makeQuotePayload({
+							donationCents,
+							totalCents: 5149 + donationCents
+						})
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/create-payment-intent') {
+				if (failNextCreateIntent) {
+					failNextCreateIntent = false;
+					const abortErr = new Error('The operation was aborted.');
+					abortErr.name = 'AbortError';
+					throw abortErr;
+				}
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						paymentIntentId: 'pi_recovered',
+						clientSecret: 'pi_recovered_secret',
+						publishableKey: 'pk_test_mock',
+						connectedAccountId: 'acct_connected_123',
+						returnUrl: 'https://3fp.org/merch/confirmation'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (record.url === '/api/merch/update-payment-intent') {
+				if (failNextUpdateIntent) {
+					failNextUpdateIntent = false;
+					return new Response(
+						JSON.stringify({
+							ok: false,
+							code: 'service_unavailable',
+							retryable: true,
+							error: 'Stripe payment update timed out.'
+						}),
+						{ status: 503, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
+				return new Response(JSON.stringify({ ok: true, amountCents: 6149 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			throw new Error(`Unexpected ${record.url}`);
+		}
+	});
+
+	// Initial quote fails with 503 timeout -> retryShippingRates recovers
+	await harness.controller.refreshQuote();
+	assert.equal(harness.getState().quote, null);
+	assert.equal(harness.getState().quoteError, 'Printful request timed out. Please retry.');
+	assert.equal(harness.controller.isDetailsComplete(), false);
+
+	assert.equal(await harness.controller.retryShippingRates(), true);
+	assert.equal(harness.getState().quoteError, '');
+	assert.equal(harness.getState().quote.totalCents, 5149);
+	assert.equal(harness.controller.isDetailsComplete(), true);
+
+	// Initial Continue to payment times out -> latches paymentSetupError with 0 background retries
+	assert.equal(await harness.controller.startCheckout(), false);
+	assert.equal(harness.getState().paymentFormReady, false);
+	assert.equal(harness.getState().paymentSetupError, 'Request timed out. Please try again.');
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	assert.equal(
+		harness.requests.filter((req) => req.url === '/api/merch/create-payment-intent').length,
+		1
+	);
+
+	// Manual Retry payment setup recovers and mounts PaymentElement
+	assert.equal(await harness.controller.startCheckout(), true);
+	assert.equal(harness.getState().paymentFormReady, true);
+	assert.equal(harness.getState().paymentSetupError, '');
+	assert.equal(harness.getMountedCount(), 1);
+
+	// Post-setup edit + first Pay submit hits 503 update timeout -> second Pay submit recovers and confirms
+	harness.input.donationAmount = 10;
+	await harness.controller.refreshQuote();
+	assert.equal(await harness.controller.startCheckout(), false);
+	assert.equal(harness.confirmPaymentCalls.length, 0);
+	assert.equal(harness.getState().preparedSignature, '');
+	assert.equal(harness.getState().submitError, 'Stripe payment update timed out.');
+
+	assert.equal(await harness.controller.startCheckout(), true);
+	assert.equal(harness.confirmPaymentCalls.length, 1);
+});

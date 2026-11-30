@@ -1734,7 +1734,7 @@ export async function createMerchCheckoutSession({
 			},
 			{ stripeAccount: stripeAccount.stripe_account_id }
 		);
-	} catch {
+	} catch (error) {
 		await supabase
 			.from('merch_orders')
 			.update({ status: 'failed', payment_status: 'failed', updated_at: new Date().toISOString() })
@@ -1744,7 +1744,7 @@ export async function createMerchCheckoutSession({
 			status: 503,
 			code: 'service_unavailable',
 			retryable: true,
-			error: 'Unable to create Stripe checkout session.'
+			error: cleanText(error?.message, 400) || 'Unable to create Stripe checkout session.'
 		};
 	}
 

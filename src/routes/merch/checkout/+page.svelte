@@ -17,6 +17,10 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import { Combobox, Portal, useListCollection } from '@skeletonlabs/skeleton-svelte';
 	import { merchCart } from '#lib/merch/cart';
+	import {
+		createMerchCheckoutController,
+		isCheckoutDetailsComplete
+	} from '#lib/merch/checkoutController';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import { US_STATE_OPTIONS, normalizeUsStateCode } from '#lib/geo/usStates';
 
@@ -77,8 +81,6 @@
 	let preparedSignature = $state('');
 	/** @type {any} */
 	let cartLoaded = $state(false);
-	let quoteTimer = 0;
-	let quoteRequestSeq = 0;
 
 	/** @type {any} */
 	let line1 = $state('');
@@ -127,13 +129,97 @@
 	);
 	/** @type {any} */
 	const checkoutDetailsComplete = $derived(
-		validateCheckoutForm() === '' && Boolean(quote) && !quotePending && !quoteLoading && !quoteError
+		isCheckoutDetailsComplete(
+			{
+				canCheckout: Boolean(data?.canCheckout),
+				cartItems,
+				manualMethods,
+				customerEmail,
+				manualFulfillmentMethodId,
+				printfulShippingOptionId,
+				line1,
+				city,
+				stateRegion,
+				postalCode
+			},
+			{
+				quote,
+				quotePending,
+				quoteLoading,
+				quoteError
+			}
+		)
 	);
 	/** @type {any} */
 	const payButtonDisabled = $derived(
 		submitting || preparingPayment || startingHostedCheckout || !checkoutDetailsComplete
 	);
 	const cartControlsDisabled = $derived(submitting || preparingPayment || startingHostedCheckout);
+
+	const checkoutController = createMerchCheckoutController({
+		getInput: () => ({
+			canCheckout: Boolean(data?.canCheckout),
+			cartItems,
+			manualMethods,
+			customerName,
+			customerEmail,
+			customerPhone,
+			donationAmount,
+			notes,
+			manualFulfillmentMethodId,
+			printfulShippingOptionId,
+			line1,
+			line2,
+			city,
+			stateRegion,
+			postalCode,
+			country
+		}),
+		getPaymentElementHost: () => paymentElementHost,
+		onStateChange: (next) => {
+			quote = next.quote;
+			quoteLoading = next.quoteLoading;
+			quotePending = next.quotePending;
+			quoteError = next.quoteError;
+			submitError = next.submitError;
+			submitSuccess = next.submitSuccess;
+			submitting = next.submitting;
+			preparingPayment = next.preparingPayment;
+			startingHostedCheckout = next.startingHostedCheckout;
+			paymentFormReady = next.paymentFormReady;
+			paymentSetupError = next.paymentSetupError;
+			paymentIntentId = next.paymentIntentId;
+			paymentIntentClientSecret = next.paymentIntentClientSecret;
+			paymentReturnUrl = next.paymentReturnUrl;
+			preparedSignature = next.preparedSignature;
+		},
+		setManualFulfillmentMethodId: (id) => {
+			manualFulfillmentMethodId = id;
+		},
+		setPrintfulShippingOptionId: (id) => {
+			printfulShippingOptionId = id;
+		},
+		cartStore: merchCart,
+		loadStripeImpl: loadStripe,
+		tickImpl: tick,
+		endpoints: {
+			quote: '/api/merch/quote',
+			createPaymentIntent: '/api/merch/create-payment-intent',
+			updatePaymentIntent: '/api/merch/update-payment-intent',
+			createCheckoutSession: '/api/merch/create-checkout-session'
+		},
+		appearance: {
+			theme: 'night',
+			variables: {
+				colorPrimary: '#f4ff00',
+				colorBackground: '#09090b',
+				colorText: '#f8f5dd',
+				colorDanger: '#ff6b6b',
+				fontFamily: 'inherit',
+				borderRadius: '0px'
+			}
+		}
+	});
 
 	/**
 	 * @param {any} raw
@@ -205,13 +291,6 @@
 		}
 	};
 
-	/** @type {any} */
-	let stripe = null;
-	/** @type {any} */
-	let elements = null;
-	/** @type {any} */
-	let paymentElement = null;
-
 	onMount(() => {
 		if (!customerEmail && data?.user?.email) {
 			customerEmail = data.user.email;
@@ -223,30 +302,32 @@
 		cartLoaded = true;
 		(async () => {
 			await tick();
-			await refreshQuote();
+			await checkoutController.refreshQuote();
 		})();
-		return () => {
-			if (quoteTimer) clearTimeout(quoteTimer);
-		};
 	});
 
 	onDestroy(() => {
-		teardownPaymentElement();
+		checkoutController.destroy();
 	});
 
 	$effect(() => {
 		if (!cartLoaded || cartItems.length > 0) return;
-		if (quoteTimer) {
-			clearTimeout(quoteTimer);
-			quoteTimer = 0;
-		}
-		quotePending = false;
-		quoteLoading = false;
-		if (quote !== null) quote = null;
-		if (printfulShippingOptionId) printfulShippingOptionId = '';
-		if (paymentSetupError) paymentSetupError = '';
-		if (paymentElement || paymentFormReady || paymentIntentId || preparedSignature) {
-			teardownPaymentElement();
+		if (
+			quote !== null ||
+			quotePending ||
+			quoteLoading ||
+			printfulShippingOptionId ||
+			paymentSetupError ||
+			paymentFormReady ||
+			paymentIntentId ||
+			paymentIntentClientSecret ||
+			paymentReturnUrl ||
+			preparedSignature ||
+			preparingPayment ||
+			submitting ||
+			startingHostedCheckout
+		) {
+			checkoutController.handleEmptyCart();
 		}
 	});
 
@@ -278,433 +359,31 @@
 		return `${min}-${max} items`;
 	}
 
-	function cartItemsPayload() {
-		return cartItems.map((line) => ({
-			variantId: line.variantId,
-			quantity: Number(line.quantity || 0)
-		}));
-	}
-
-	function shippingAddressPayload() {
-		return {
-			line1,
-			line2,
-			city,
-			state: String(stateRegion || '')
-				.trim()
-				.toUpperCase(),
-			postalCode,
-			country
-		};
-	}
-
-	function buildCheckoutPayload() {
-		return {
-			storeSlug: 'main',
-			items: cartItemsPayload(),
-			manualFulfillmentMethodId: hasManualItems ? manualFulfillmentMethodId || null : null,
-			printfulShippingOptionId: hasPrintfulItems ? printfulShippingOptionId || null : null,
-			donationAmount: Number(donationAmount || 0),
-			customer: {
-				name: customerName,
-				email: customerEmail,
-				phone: customerPhone
-			},
-			shippingAddress: shippingAddressPayload(),
-			notes
-		};
-	}
-
-	function buildPaymentSignature() {
-		const sortedItems = cartItemsPayload()
-			.slice()
-			.sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
-		return JSON.stringify({
-			...buildCheckoutPayload(),
-			items: sortedItems
-		});
-	}
-
-	function validateCheckoutForm() {
-		if (!data.canCheckout) return 'Checkout is currently unavailable.';
-		if (cartItems.length === 0) return 'Your cart is empty.';
-		if (!customerEmail || !/^\S+@\S+\.\S+$/.test(customerEmail)) {
-			return 'A valid email is required.';
-		}
-		if (hasManualItems && !manualFulfillmentMethodId) {
-			return 'Select a fulfillment method for manual items.';
-		}
-		if (needsAddress && (!line1 || !city || !stateRegion || !postalCode)) {
-			return 'Complete the United States shipping address.';
-		}
-		if (hasPrintfulItems && !printfulShippingOptionId) {
-			return 'Select a shipping option for Printful items.';
-		}
-		return '';
-	}
-
 	function scheduleQuote() {
-		if (quoteTimer) clearTimeout(quoteTimer);
-		quotePending = true;
-		/** @type {any} */ (quoteTimer) = setTimeout(() => {
-			quoteTimer = 0;
-			void refreshQuote();
-		}, 220);
+		checkoutController.scheduleQuote();
 	}
 
 	async function retryShippingRates() {
-		if (quoteLoading || submitting || preparingPayment || startingHostedCheckout) return;
-		if (quoteTimer) {
-			clearTimeout(quoteTimer);
-			quoteTimer = 0;
-		}
-		await refreshQuote();
-	}
-
-	function clearStaleCheckoutFeedback() {
-		preparedSignature = '';
-		quoteError = '';
-		submitError = '';
-		submitSuccess = '';
+		await checkoutController.retryShippingRates();
 	}
 
 	function setCartLineQuantity(variantId, nextQuantity) {
-		if (submitting || preparingPayment || startingHostedCheckout) return;
-		const clamped = Math.max(1, Math.min(20, Number(nextQuantity) || 1));
-		const existing = cartItems.find((line) => line.variantId === variantId);
-		if (!existing || Number(existing.quantity) === clamped) return;
-		clearStaleCheckoutFeedback();
-		merchCart.setQuantity(variantId, clamped);
-		scheduleQuote();
+		checkoutController.setCartLineQuantity(variantId, nextQuantity);
 	}
 
 	function removeCartLine(variantId) {
-		if (submitting || preparingPayment || startingHostedCheckout) return;
-		if (!cartItems.some((line) => line.variantId === variantId)) return;
-
-		clearStaleCheckoutFeedback();
-		const willBeEmpty = cartItems.every((line) => line.variantId === variantId);
-		if (willBeEmpty) {
-			if (quoteTimer) {
-				clearTimeout(quoteTimer);
-				quoteTimer = 0;
-			}
-			quoteRequestSeq += 1;
-			quotePending = false;
-			quoteLoading = false;
-			quote = null;
-			printfulShippingOptionId = '';
-			paymentSetupError = '';
-			teardownPaymentElement();
-			merchCart.remove(variantId);
-			return;
-		}
-
-		merchCart.remove(variantId);
-		const stillHasPrintful = ($merchCart ?? []).some((line) => line.partnerProvider === 'printful');
-		if (!stillHasPrintful) {
-			printfulShippingOptionId = '';
-		}
-		scheduleQuote();
-	}
-
-	function teardownPaymentElement() {
-		if (paymentElement) {
-			paymentElement.destroy();
-			paymentElement = null;
-		}
-		elements = null;
-		stripe = null;
-		paymentFormReady = false;
-		paymentIntentId = '';
-		paymentIntentClientSecret = '';
-		paymentReturnUrl = '';
-		preparedSignature = '';
-	}
-
-	async function refreshQuote(options = {}) {
-		const { allowPrintfulRetry = true } = options;
-		const requestId = ++quoteRequestSeq;
-		quotePending = false;
-		quoteError = '';
-		const items = cartItemsPayload();
-		if (!items.length) {
-			quote = null;
-			quoteLoading = false;
-			printfulShippingOptionId = '';
-			teardownPaymentElement();
-			return;
-		}
-
-		const currentHasManual = cartItems.some((line) => line.partnerProvider !== 'printful');
-		const currentHasPrintful = cartItems.some((line) => line.partnerProvider === 'printful');
-		const requestedPrintfulOptionId = currentHasPrintful ? printfulShippingOptionId || null : null;
-
-		quoteLoading = true;
-		try {
-			const response = await fetch('/api/merch/quote', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					storeSlug: 'main',
-					items,
-					manualFulfillmentMethodId: currentHasManual ? manualFulfillmentMethodId || null : null,
-					printfulShippingOptionId: requestedPrintfulOptionId,
-					shippingAddress: shippingAddressPayload(),
-					donationAmount: Number(donationAmount || 0)
-				})
-			});
-			const payload = await response.json().catch(() => ({}));
-			if (requestId !== quoteRequestSeq) return;
-
-			if (!response.ok) {
-				const errorMessage = payload?.error || 'Failed to calculate totals.';
-				if (
-					allowPrintfulRetry &&
-					requestedPrintfulOptionId &&
-					errorMessage === 'Selected Printful shipping option is no longer available.'
-				) {
-					printfulShippingOptionId = '';
-					preparedSignature = '';
-					return await refreshQuote({ allowPrintfulRetry: false });
-				}
-				throw new Error(errorMessage);
-			}
-			quote = payload?.quote || null;
-
-			if (!manualFulfillmentMethodId && payload?.quote?.manual?.selectedMethod?.id) {
-				manualFulfillmentMethodId = payload.quote.manual.selectedMethod.id;
-			}
-			if (payload?.quote?.printful?.selectedOption?.id) {
-				printfulShippingOptionId = payload.quote.printful.selectedOption.id;
-			} else if (!payload?.quote?.printful?.present) {
-				printfulShippingOptionId = '';
-			}
-		} catch (error) {
-			if (requestId !== quoteRequestSeq) return;
-			quoteError = error?.message || 'Failed to calculate totals.';
-			quote = null;
-		} finally {
-			if (requestId === quoteRequestSeq) {
-				quoteLoading = false;
-			}
-		}
-	}
-
-	/**
-	 * @param {any} [options]
-	 */
-	async function preparePaymentElement(options = {}) {
-		const { quiet = false } = options;
-		if (preparingPayment || submitting || startingHostedCheckout) return false;
-		paymentSetupError = '';
-		if (!quiet) {
-			submitError = '';
-			submitSuccess = '';
-		}
-
-		const validationError = validateCheckoutForm();
-		if (validationError) {
-			if (!quiet) submitError = validationError;
-			return false;
-		}
-		if (!paymentElementHost) {
-			const hostError = 'Payment container is not ready yet.';
-			paymentSetupError = hostError;
-			submitError = hostError;
-			return false;
-		}
-
-		preparingPayment = true;
-		try {
-			teardownPaymentElement();
-			const response = await fetch('/api/merch/create-payment-intent', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(buildCheckoutPayload())
-			});
-			const payload = await response.json().catch(() => ({}));
-			if (!response.ok) {
-				throw new Error(payload?.error || 'Unable to prepare payment form.');
-			}
-			if (
-				!payload?.clientSecret ||
-				!payload?.publishableKey ||
-				!payload?.connectedAccountId ||
-				!payload?.returnUrl
-			) {
-				throw new Error('Stripe payment form could not be initialized.');
-			}
-
-			stripe = await loadStripe(payload.publishableKey, {
-				stripeAccount: payload.connectedAccountId
-			});
-			if (!stripe) {
-				throw new Error('Stripe.js failed to load.');
-			}
-
-			paymentIntentId = payload.paymentIntentId || '';
-			paymentIntentClientSecret = payload.clientSecret;
-			paymentReturnUrl = payload.returnUrl;
-			preparedSignature = buildPaymentSignature();
-
-			await tick();
-			elements = stripe.elements({
-				clientSecret: payload.clientSecret,
-				appearance: {
-					theme: 'night',
-					variables: {
-						colorPrimary: '#f4ff00',
-						colorBackground: '#09090b',
-						colorText: '#f8f5dd',
-						colorDanger: '#ff6b6b',
-						fontFamily: 'inherit',
-						borderRadius: '0px'
-					}
-				}
-			});
-			paymentElement = elements.create('payment', {
-				layout: {
-					type: 'tabs',
-					defaultCollapsed: false
-				}
-			});
-			paymentElement.mount(paymentElementHost);
-			paymentFormReady = true;
-			paymentSetupError = '';
-			if (!quiet) submitSuccess = 'Secure payment form loaded below.';
-			return true;
-		} catch (error) {
-			const message = error?.message || 'Unable to prepare payment form.';
-			teardownPaymentElement();
-			paymentSetupError = message;
-			submitError = message;
-			return false;
-		} finally {
-			preparingPayment = false;
-		}
-	}
-
-	async function syncPaymentIntentDetails() {
-		if (!paymentIntentId) {
-			return preparePaymentElement({ quiet: false });
-		}
-
-		const response = await fetch('/api/merch/update-payment-intent', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				paymentIntentId,
-				clientSecret: paymentIntentClientSecret,
-				...buildCheckoutPayload()
-			})
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload?.error || 'Unable to update payment details.');
-		}
-
-		preparedSignature = buildPaymentSignature();
-		if (elements?.fetchUpdates) {
-			await elements.fetchUpdates();
-		}
+		checkoutController.removeCartLine(variantId);
 	}
 
 	async function startHostedCheckout() {
-		if (submitting || preparingPayment || startingHostedCheckout) return;
-		submitError = '';
-		submitSuccess = '';
-
-		const validationError = validateCheckoutForm();
-		if (validationError) {
-			submitError = validationError;
-			return;
-		}
-		if (!checkoutDetailsComplete) {
-			submitError =
-				quoteError ||
-				(quoteLoading
-					? 'Please wait while your order total is updated.'
-					: 'Your order total is not ready yet.');
-			return;
-		}
-
-		startingHostedCheckout = true;
-		try {
-			const response = await fetch('/api/merch/create-checkout-session', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(buildCheckoutPayload())
-			});
-			const payload = await response.json().catch(() => ({}));
-			if (!response.ok || !payload?.url) {
-				throw new Error(payload?.error || 'Unable to start hosted checkout.');
-			}
-			window.location.assign(payload.url);
-		} catch (error) {
-			submitError = error?.message || 'Unable to start hosted checkout.';
-			startingHostedCheckout = false;
-		}
+		await checkoutController.startHostedCheckout();
 	}
 
 	/**
 	 * @param {any} event
 	 */
 	async function startCheckout(event) {
-		event?.preventDefault?.();
-		if (submitting || preparingPayment || startingHostedCheckout) return;
-		submitError = '';
-		submitSuccess = '';
-
-		const validationError = validateCheckoutForm();
-		if (validationError) {
-			submitError = validationError;
-			return;
-		}
-		if (!checkoutDetailsComplete) {
-			submitError =
-				quoteError ||
-				(quoteLoading
-					? 'Please wait while your order total is updated.'
-					: 'Your order total is not ready yet.');
-			return;
-		}
-
-		if (!paymentFormReady) {
-			await preparePaymentElement({ quiet: false });
-			return;
-		}
-
-		if (preparedSignature !== buildPaymentSignature()) {
-			try {
-				await syncPaymentIntentDetails();
-			} catch (error) {
-				submitError = error?.message || 'Unable to update payment details.';
-				return;
-			}
-		}
-
-		if (!stripe || !elements || !paymentReturnUrl) {
-			submitError = 'Stripe payment form is not ready yet.';
-			return;
-		}
-
-		submitting = true;
-		try {
-			const { error: stripeError } = await stripe.confirmPayment({
-				elements,
-				confirmParams: {
-					return_url: paymentReturnUrl
-				}
-			});
-			if (stripeError) {
-				throw new Error(stripeError.message || 'Unable to confirm payment.');
-			}
-		} catch (error) {
-			submitError = error?.message || 'Unable to confirm payment.';
-		} finally {
-			submitting = false;
-		}
+		await checkoutController.startCheckout(event);
 	}
 </script>
 
