@@ -3,25 +3,11 @@ import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots.js';
 
 const VALID_EVENT_TYPES = new Set(['ride', 'volunteer']);
 const MAX_MESSAGE_LENGTH = 1000;
-const SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR =
-	'Event sponsorship requests are temporarily unavailable while database updates finish applying.';
 
 /** @param {unknown} value */
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
-}
-
-/** @param {any} error */
-export function isMissingSponsorshipSchemaError(error) {
-	if (!error) return false;
-	const code = safeTrim(error.code).toUpperCase();
-	if (code === '42P01' || code === 'PGRST205') return true;
-	const combined = `${safeTrim(error.message)} ${safeTrim(error.details)} ${safeTrim(error.hint)}`;
-	return (
-		/event_sponsorship_requests/i.test(combined) &&
-		/(does not exist|schema cache|could not find)/i.test(combined)
-	);
 }
 
 /** @param {unknown} value */
@@ -364,16 +350,12 @@ export async function loadActiveEventSponsorshipRequestCore({
 
 		const { data, error } = await query;
 		if (error) {
-			if (!isMissingSponsorshipSchemaError(error)) {
-				console.warn('Unable to load active sponsorship request', error);
-			}
+			console.warn('Unable to load active sponsorship request', error);
 			return null;
 		}
 		rows = data;
 	} catch (error) {
-		if (!isMissingSponsorshipSchemaError(error)) {
-			console.warn('Unable to load active sponsorship request', error);
-		}
+		console.warn('Unable to load active sponsorship request', error);
 		return null;
 	}
 	const row = rows?.[0];
@@ -414,13 +396,11 @@ export async function cancelPendingSponsorshipRequestsForEventCore({
 			query = query.eq('volunteer_event_id', volunteerEventId);
 		}
 		const { error } = await query;
-		if (error && !isMissingSponsorshipSchemaError(error)) {
+		if (error) {
 			console.warn('Unable to cancel superseded sponsorship requests', error);
 		}
 	} catch (error) {
-		if (!isMissingSponsorshipSchemaError(error)) {
-			console.warn('Unable to cancel superseded sponsorship requests', error);
-		}
+		console.warn('Unable to cancel superseded sponsorship requests', error);
 	}
 }
 
@@ -543,27 +523,11 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 			.eq('status', 'pending')
 			.maybeSingle();
 		if (pendingError) {
-			if (isMissingSponsorshipSchemaError(pendingError)) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-					error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-				};
-			}
 			console.error('Unable to query pending sponsorship request', pendingError);
 			return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 		}
 		existingPending = pendingRow;
 	} catch (error) {
-		if (isMissingSponsorshipSchemaError(error)) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-				error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-			};
-		}
 		console.error('Unable to query pending sponsorship request', error);
 		return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 	}
@@ -637,14 +601,6 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		.single();
 
 	if (insertError) {
-		if (isMissingSponsorshipSchemaError(insertError)) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-				error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-			};
-		}
 		console.error('Unable to create sponsorship request', insertError);
 		return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 	}
@@ -769,27 +725,11 @@ export async function cancelEventSponsorshipRequestCore({
 	try {
 		const { data: fetchedRow, error } = await query.maybeSingle();
 		if (error) {
-			if (isMissingSponsorshipSchemaError(error)) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-					error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-				};
-			}
 			console.error('Unable to look up sponsorship request to cancel', error);
 			return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
 		}
 		row = fetchedRow;
 	} catch (error) {
-		if (isMissingSponsorshipSchemaError(error)) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-				error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-			};
-		}
 		console.error('Unable to look up sponsorship request to cancel', error);
 		return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
 	}
@@ -859,16 +799,14 @@ export async function listGroupSponsorshipRequestsCore({
 			.limit(Math.max(1, Math.min(200, Number(limit) || 50)));
 
 		if (error || !Array.isArray(data) || data.length === 0) {
-			if (error && !isMissingSponsorshipSchemaError(error)) {
+			if (error) {
 				console.warn('Unable to list group sponsorship requests', error);
 			}
 			return [];
 		}
 		rows = data;
 	} catch (error) {
-		if (!isMissingSponsorshipSchemaError(error)) {
-			console.warn('Unable to list group sponsorship requests', error);
-		}
+		console.warn('Unable to list group sponsorship requests', error);
 		return [];
 	}
 
@@ -1023,16 +961,12 @@ export async function verifyPendingSponsorshipPreviewCore({
 			.limit(5);
 
 		if (error) {
-			if (!isMissingSponsorshipSchemaError(error)) {
-				console.warn('Unable to verify pending sponsorship preview', error);
-			}
+			console.warn('Unable to verify pending sponsorship preview', error);
 			return null;
 		}
 		pendingRows = Array.isArray(data) ? data : [];
 	} catch (error) {
-		if (!isMissingSponsorshipSchemaError(error)) {
-			console.warn('Unable to verify pending sponsorship preview', error);
-		}
+		console.warn('Unable to verify pending sponsorship preview', error);
 		return null;
 	}
 
@@ -1294,26 +1228,10 @@ export async function reviewEventSponsorshipRequestCore({
 			.maybeSingle();
 
 		if (existingError) {
-			if (isMissingSponsorshipSchemaError(existingError)) {
-				return {
-					ok: false,
-					status: 503,
-					code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-					error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-				};
-			}
 			return { ok: false, status: 404, error: 'Sponsorship request not found.' };
 		}
 		existing = existingRow;
-	} catch (error) {
-		if (isMissingSponsorshipSchemaError(error)) {
-			return {
-				ok: false,
-				status: 503,
-				code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
-				error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
-			};
-		}
+	} catch {
 		return { ok: false, status: 404, error: 'Sponsorship request not found.' };
 	}
 
