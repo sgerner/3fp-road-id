@@ -432,12 +432,18 @@ test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 
 		path.join(repoRoot, 'src/routes/api/rides/+server.js'),
 		'utf8'
 	);
-	assert.match(ridesApiSource, /sponsorshipWarning\s*=\s*[\s\S]*sponsorshipResult\.error/);
-	assert.match(
-		ridesApiSource,
-		/\.\.\.\(sponsorshipWarning\s*\?\s*\{\s*sponsorshipWarning\s*\}\s*:\s*\{\}\)/
-	);
+	assert.match(ridesApiSource, /finalizeRideMutation\(\{[\s\S]*?includeSponsorshipWarning:\s*true/);
 	assert.match(ridesApiSource, /status:\s*201/);
+
+	const rideMutationsSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/server/rideMutations.js'),
+		'utf8'
+	);
+	assert.match(rideMutationsSource, /sponsorshipWarning\s*=\s*[\s\S]*sponsorshipResult\.error/);
+	assert.match(
+		rideMutationsSource,
+		/\.\.\.\(includeSponsorshipWarning\s*&&\s*sponsorshipWarning\s*\?\s*\{\s*sponsorshipWarning\s*\}\s*:\s*\{\}\)/
+	);
 
 	const rideEditorSource = fs.readFileSync(
 		path.join(repoRoot, 'src/lib/components/ride/RideEditor.svelte'),

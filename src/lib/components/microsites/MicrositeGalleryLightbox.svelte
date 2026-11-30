@@ -169,14 +169,22 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		padding: 0.5rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		padding: 0.625rem;
 		border-radius: 0.5rem;
+		background: color-mix(in oklab, var(--color-surface-50) 8%, transparent);
 		color: var(--color-surface-100);
-		transition: background-color 0.15s ease;
+		opacity: 0.92;
+		transition:
+			background-color 0.15s ease,
+			opacity 0.15s ease;
 	}
 
-	.lightbox-close:hover {
-		background: color-mix(in oklab, var(--color-surface-50) 10%, transparent);
+	.lightbox-close:hover,
+	.lightbox-close:focus-visible {
+		opacity: 1;
+		background: color-mix(in oklab, var(--color-surface-50) 16%, transparent);
 	}
 
 	.lightbox-stage {
@@ -202,22 +210,25 @@
 		position: absolute;
 		top: 50%;
 		transform: translateY(-50%);
-		width: 2.5rem;
-		height: 2.5rem;
+		width: 2.75rem;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-950) 80%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-50) 15%, transparent);
+		background: color-mix(in oklab, var(--color-surface-950) 84%, transparent);
+		border: 1px solid color-mix(in oklab, var(--color-surface-50) 20%, transparent);
 		color: var(--color-surface-100);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		transition: all 0.15s ease;
-		opacity: 0.7;
+		opacity: 0.92;
 	}
 
-	.lightbox-nav:hover {
+	.lightbox-nav:hover,
+	.lightbox-nav:focus-visible {
 		opacity: 1;
-		background: color-mix(in oklab, var(--color-surface-950) 90%, transparent);
+		background: color-mix(in oklab, var(--color-surface-950) 92%, transparent);
 	}
 
 	.lightbox-prev {
