@@ -119,6 +119,26 @@
 	let createRateRuleMode = $state('flat');
 	/** @type {Record<string, boolean>} */
 	let refundOpenByOrderId = $state({});
+	/** @type {Record<string, string>} */
+	let refundIdempotencyKeyByOrderId = $state(
+		untrack(() => ({ ...(data?.refundIdempotencyKeys ?? {}) }))
+	);
+	/** @type {Record<string, boolean>} */
+	let refundSubmittingByOrderId = $state({});
+
+	function createRefundIdempotencyKey() {
+		if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+		return `refund-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+	}
+
+	/** @param {string} orderId */
+	function rotateRefundIdempotencyKey(orderId) {
+		if (!orderId) return;
+		refundIdempotencyKeyByOrderId = {
+			...refundIdempotencyKeyByOrderId,
+			[orderId]: createRefundIdempotencyKey()
+		};
+	}
 
 	$effect(() => {
 		const nextKey = buildQueryNavKey(data);
@@ -139,6 +159,13 @@
 			}
 			if (rateRuleModeById[method.id] === undefined) {
 				rateRuleModeById[method.id] = cleanText(method.rate_rule_mode) || 'flat';
+			}
+		}
+		for (const order of data.orders ?? []) {
+			if (!order?.id) continue;
+			if (!refundIdempotencyKeyByOrderId[order.id]) {
+				refundIdempotencyKeyByOrderId[order.id] =
+					cleanText(data?.refundIdempotencyKeys?.[order.id]) || createRefundIdempotencyKey();
 			}
 		}
 	});
@@ -250,14 +277,24 @@
 	}
 
 	/** @param {any} order */
+	function remainingRefundableCents(order) {
+		return Math.max(0, Number(order?.total_cents || 0) - Number(order?.refunded_cents || 0));
+	}
+
+	/** @param {any} order */
 	function canRefundOrder(order) {
 		if (!order) return false;
-		return (
-			normalizeKey(order.payment_status) === 'paid' &&
-			Boolean(
-				cleanText(order.stripe_payment_intent_id) && cleanText(order.stripe_connected_account_id)
-			)
-		);
+		if (normalizeKey(order.payment_status) !== 'paid') return false;
+		if (
+			!cleanText(order.stripe_payment_intent_id) ||
+			!cleanText(order.stripe_connected_account_id)
+		) {
+			return false;
+		}
+		if (order.refunded_cents !== undefined && order.total_cents !== undefined) {
+			return remainingRefundableCents(order) > 0;
+		}
+		return true;
 	}
 
 	/** @param {string} orderId */
@@ -365,12 +402,21 @@
 
 	/** @param {string} orderId */
 	function enhanceRefundOrder(orderId) {
+		refundSubmittingByOrderId = { ...refundSubmittingByOrderId, [orderId]: true };
 		return async (/** @type {any} */ { result, update }) => {
-			await update({ navigate: false });
-			if (result?.type === 'success') {
-				const next = { ...refundOpenByOrderId };
-				delete next[orderId];
-				refundOpenByOrderId = next;
+			try {
+				const succeeded = result?.type === 'success';
+				await update({ reset: succeeded, navigate: false });
+				if (succeeded) {
+					rotateRefundIdempotencyKey(orderId);
+					const next = { ...refundOpenByOrderId };
+					delete next[orderId];
+					refundOpenByOrderId = next;
+				}
+			} finally {
+				const nextSubmitting = { ...refundSubmittingByOrderId };
+				delete nextSubmitting[orderId];
+				refundSubmittingByOrderId = nextSubmitting;
 			}
 		};
 	}
@@ -1906,6 +1952,11 @@
 												>
 													Fulfillment: {order.fulfillment_status}
 												</span>
+												{#if Number(order.refunded_cents || 0) > 0 && order.payment_status === 'paid'}
+													<span class="bg-tertiary-500 text-surface-950 px-2 py-0.5">
+														Refunded: {formatCurrency(order.refunded_cents)}
+													</span>
+												{/if}
 											</div>
 										</div>
 
@@ -1974,6 +2025,8 @@
 											</button>
 
 											{#if isRefundExpanded}
+												{@const refundableCents = remainingRefundableCents(order)}
+												{@const isRefundSubmitting = Boolean(refundSubmittingByOrderId[order.id])}
 												<form
 													method="POST"
 													action="?/refundOrder"
@@ -1981,6 +2034,13 @@
 													class="border-surface-800 flex flex-wrap items-end gap-3 border-t p-4"
 												>
 													<input type="hidden" name="order_id" value={order.id} />
+													<input
+														type="hidden"
+														name="idempotency_key"
+														value={refundIdempotencyKeyByOrderId[order.id] ||
+															data?.refundIdempotencyKeys?.[order.id] ||
+															''}
+													/>
 
 													<label class="flex flex-col gap-1.5">
 														<span
@@ -1993,8 +2053,11 @@
 															type="number"
 															step="0.01"
 															min="0.5"
-															max={Number(order.total_cents || 0) / 100}
-															placeholder="Full amount"
+															max={refundableCents / 100}
+															placeholder={Number(order.refunded_cents || 0) > 0
+																? formatCurrency(refundableCents)
+																: 'Full amount'}
+															oninput={() => rotateRefundIdempotencyKey(order.id)}
 															class="input w-36"
 														/>
 													</label>
@@ -2005,7 +2068,11 @@
 														>
 															Reason
 														</span>
-														<select class="select w-52" name="reason">
+														<select
+															class="select w-52"
+															name="reason"
+															onchange={() => rotateRefundIdempotencyKey(order.id)}
+														>
 															<option value="">Reason (optional)</option>
 															<option value="requested_by_customer">Requested by customer</option>
 															<option value="duplicate">Duplicate</option>
@@ -2013,8 +2080,12 @@
 														</select>
 													</label>
 
-													<button class="btn btn-sm preset-filled-error-500" type="submit">
-														Refund
+													<button
+														class="btn btn-sm preset-filled-error-500"
+														type="submit"
+														disabled={isRefundSubmitting}
+													>
+														{isRefundSubmitting ? 'Refunding…' : 'Refund'}
 													</button>
 												</form>
 											{/if}

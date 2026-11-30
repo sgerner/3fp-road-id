@@ -52,6 +52,7 @@ registerHooks({
 });
 
 const {
+	buildStripeRefundIdempotencyKey,
 	canMarkMerchOrderFulfilled,
 	canRefundMerchOrder,
 	getPublicMerchCatalog,
@@ -64,7 +65,12 @@ const {
 
 /**
  * @param {Record<string, any[]>} [initialTables]
- * @param {{ failTableInsert?: string }} [hooks]
+ * @param {{
+ * 	failTableInsert?: string,
+ * 	failTableUpdateOnce?: string,
+ * 	rejectModernRefundColumns?: boolean,
+ * 	rpcErrorCode?: string
+ * }} [hooks]
  */
 function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 	/** @type {Record<string, any[]>} */
@@ -90,9 +96,44 @@ function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 	};
 
 	let seq = 1;
+	const modernRefundColumns = [
+		'idempotency_key',
+		'caller_supplied_key',
+		'request_fingerprint',
+		'claimed_at',
+		'completed_at',
+		'email_sent_at',
+		'error_message',
+		'updated_at'
+	];
+
+	/** @param {any} payload */
+	const findRejectedModernColumn = (payload) => {
+		if (!hooks.rejectModernRefundColumns || !payload || typeof payload !== 'object') return null;
+		const items = Array.isArray(payload) ? payload : [payload];
+		for (const item of items) {
+			for (const col of modernRefundColumns) {
+				if (col in item) return col;
+			}
+		}
+		return null;
+	};
 
 	return {
 		state,
+		...(hooks.rpcErrorCode
+			? {
+					async rpc(/** @type {string} */ fnName) {
+						return {
+							data: null,
+							error: {
+								code: hooks.rpcErrorCode,
+								message: `Could not find the function public.${fnName} in the schema cache`
+							}
+						};
+					}
+				}
+			: {}),
 		from(/** @type {string} */ table) {
 			/** @type {Array<(row: any) => boolean>} */
 			const filters = [];
@@ -110,7 +151,27 @@ function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 					if (hooks.failTableInsert === table) {
 						return { data: null, error: { message: `Simulated insert error on ${table}` } };
 					}
+					if (table === 'merch_refunds') {
+						const rejectedCol = findRejectedModernColumn(writePayload);
+						if (rejectedCol) {
+							return {
+								data: null,
+								error: {
+									code: 'PGRST204',
+									message: `Could not find the '${rejectedCol}' column of 'merch_refunds' in the schema cache`
+								}
+							};
+						}
+					}
 					const inputList = Array.isArray(writePayload) ? writePayload : [writePayload];
+					for (const entry of inputList) {
+						if (entry?.id && rows.some((existing) => existing.id === entry.id)) {
+							return {
+								data: null,
+								error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+							};
+						}
+					}
 					const inserted = inputList.map((entry) => {
 						const record = {
 							id: entry.id || `${table}-${seq++}`,
@@ -126,6 +187,22 @@ function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 				const matched = rows.filter((row) => filters.every((fn) => fn(row)));
 
 				if (op === 'update') {
+					if (hooks.failTableUpdateOnce === table) {
+						hooks.failTableUpdateOnce = undefined;
+						return { data: null, error: { message: `Simulated update timeout on ${table}` } };
+					}
+					if (table === 'merch_refunds') {
+						const rejectedCol = findRejectedModernColumn(writePayload);
+						if (rejectedCol) {
+							return {
+								data: null,
+								error: {
+									code: 'PGRST204',
+									message: `Could not find the '${rejectedCol}' column of 'merch_refunds' in the schema cache`
+								}
+							};
+						}
+					}
 					for (const row of matched) {
 						Object.assign(row, writePayload);
 					}
@@ -589,10 +666,13 @@ test('markMerchOrderFulfilled and refundMerchOrder enforce payment, fulfillment,
 		/Only paid orders can be refunded/
 	);
 
-	// Refunds paid Stripe order cleanly
+	// Refunds paid Stripe order cleanly and passes deterministic Stripe idempotencyKey
+	/** @type {Array<{ payload: any, options: any }>} */
+	const stripeCalls = [];
 	const stripeMock = {
 		refunds: {
-			async create(/** @type {any} */ payload) {
+			async create(/** @type {any} */ payload, /** @type {any} */ options) {
+				stripeCalls.push({ payload, options });
 				return { id: 're_test_100', amount: payload.amount, status: 'succeeded' };
 			}
 		}
@@ -601,12 +681,432 @@ test('markMerchOrderFulfilled and refundMerchOrder enforce payment, fulfillment,
 		orderId: 'ord-paid-unfulfilled',
 		amountDollars: '32.00',
 		reason: 'requested_by_customer',
+		idempotencyKey: 'req-100',
 		supabase: db,
 		stripeClient: stripeMock
 	});
 	assert.equal(refundRes.fullyRefunded, true);
+	assert.equal(refundRes.replayed, false);
+	assert.equal(stripeCalls.length, 1);
+	assert.equal(
+		stripeCalls[0].options.idempotencyKey,
+		buildStripeRefundIdempotencyKey('ord-paid-unfulfilled', 'req-100')
+	);
 	assert.equal(db.state.merch_orders[0].status, 'refunded');
 	assert.equal(db.state.merch_orders[0].payment_status, 'refunded');
+});
+
+test('refundMerchOrder recovers idempotently from Stripe network timeouts, local DB write timeouts, and post-completion replays', async () => {
+	const hooks = { failTableUpdateOnce: /** @type {string | undefined} */ (undefined) };
+	const db = createMerchSupabaseMock(
+		{
+			merch_orders: [
+				{
+					id: 'ord-timeout-1',
+					order_number: 'M-201',
+					status: 'paid',
+					payment_status: 'paid',
+					fulfillment_status: 'not_started',
+					total_cents: 3200,
+					currency: 'usd',
+					stripe_payment_intent_id: 'pi_201',
+					stripe_connected_account_id: 'acct_main'
+				},
+				{
+					id: 'ord-keyless-timeout',
+					order_number: 'M-202',
+					status: 'paid',
+					payment_status: 'paid',
+					fulfillment_status: 'not_started',
+					total_cents: 2500,
+					currency: 'usd',
+					stripe_payment_intent_id: 'pi_202',
+					stripe_connected_account_id: 'acct_main'
+				}
+			]
+		},
+		hooks
+	);
+
+	// Idempotent Stripe simulator: records accepted refunds by idempotencyKey even if the HTTP response drops.
+	/** @type {Map<string, { id: string, amount: number, status: string, payload: any }>} */
+	const stripeAcceptedByKey = new Map();
+	let stripeSeq = 1;
+	let dropNextStripeResponse = true;
+	let totalUniqueStripeRefunds = 0;
+
+	const stripeMock = {
+		refunds: {
+			async create(/** @type {any} */ payload, /** @type {any} */ options) {
+				assert.ok(options?.idempotencyKey, 'Expected Stripe idempotencyKey on refunds.create');
+				const existing = stripeAcceptedByKey.get(options.idempotencyKey);
+				if (existing) {
+					assert.equal(existing.payload.amount, payload.amount);
+					return { id: existing.id, amount: existing.amount, status: existing.status };
+				}
+				const created = {
+					id: `re_idem_${stripeSeq++}`,
+					amount: payload.amount,
+					status: 'succeeded',
+					payload
+				};
+				stripeAcceptedByKey.set(options.idempotencyKey, created);
+				totalUniqueStripeRefunds += 1;
+				if (dropNextStripeResponse) {
+					dropNextStripeResponse = false;
+					throw new Error('Stripe network response timed out');
+				}
+				return { id: created.id, amount: created.amount, status: created.status };
+			}
+		}
+	};
+
+	// 1. Stripe accepts $12.00 partial refund, but response times out before local finalize.
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-timeout-1',
+				amountDollars: '12.00',
+				reason: 'requested_by_customer',
+				idempotencyKey: 'partial-key-1',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/Stripe network response timed out/
+	);
+	assert.equal(totalUniqueStripeRefunds, 1);
+	assert.equal(db.state.merch_refunds.length, 1);
+	assert.equal(db.state.merch_refunds[0].status, 'pending');
+	assert.equal(db.state.merch_refunds[0].completed_at, null);
+	assert.equal(db.state.merch_refunds[0].claimed_at, null);
+
+	// Retry with the same idempotencyKey reclaims the durable pending row and replays without duplicate Stripe refund.
+	const recoveredPartial = await refundMerchOrder({
+		orderId: 'ord-timeout-1',
+		amountDollars: '12.00',
+		reason: 'requested_by_customer',
+		idempotencyKey: 'partial-key-1',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(totalUniqueStripeRefunds, 1);
+	assert.equal(recoveredPartial.refundId, 're_idem_1');
+	assert.equal(recoveredPartial.amountCents, 1200);
+	assert.equal(recoveredPartial.fullyRefunded, false);
+	assert.equal(recoveredPartial.replayed, false);
+	assert.equal(db.state.merch_orders[0].payment_status, 'paid');
+
+	// Replaying the completed partial refund returns replayed: true without calling Stripe again.
+	const replayedPartial = await refundMerchOrder({
+		orderId: 'ord-timeout-1',
+		amountDollars: '12.00',
+		reason: 'requested_by_customer',
+		idempotencyKey: 'partial-key-1',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(replayedPartial.replayed, true);
+	assert.equal(replayedPartial.refundId, 're_idem_1');
+	assert.equal(totalUniqueStripeRefunds, 1);
+
+	// Reusing the same idempotencyKey with different parameters rejects cleanly.
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-timeout-1',
+				amountDollars: '15.00',
+				reason: 'requested_by_customer',
+				idempotencyKey: 'partial-key-1',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/different refund parameters/
+	);
+
+	// 2. Stripe accepts remaining $20.00 refund, then local merch_orders update times out.
+	hooks.failTableUpdateOnce = 'merch_orders';
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-timeout-1',
+				amountDollars: '20.00',
+				reason: 'duplicate',
+				idempotencyKey: 'partial-key-2',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/Simulated update timeout on merch_orders/
+	);
+	assert.equal(totalUniqueStripeRefunds, 2);
+
+	// Retry completes local state without creating a 3rd Stripe refund, transitioning order to refunded.
+	const recoveredRemaining = await refundMerchOrder({
+		orderId: 'ord-timeout-1',
+		amountDollars: '20.00',
+		reason: 'duplicate',
+		idempotencyKey: 'partial-key-2',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(totalUniqueStripeRefunds, 2);
+	assert.equal(recoveredRemaining.refundId, 're_idem_2');
+	assert.equal(recoveredRemaining.fullyRefunded, true);
+	assert.equal(db.state.merch_orders[0].status, 'refunded');
+	assert.equal(db.state.merch_orders[0].payment_status, 'refunded');
+
+	// Replaying the completed full refund still succeeds idempotently even after payment_status is 'refunded'.
+	const replayedFull = await refundMerchOrder({
+		orderId: 'ord-timeout-1',
+		amountDollars: '20.00',
+		reason: 'duplicate',
+		idempotencyKey: 'partial-key-2',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(replayedFull.replayed, true);
+	assert.equal(replayedFull.fullyRefunded, true);
+	assert.equal(totalUniqueStripeRefunds, 2);
+
+	// 3. Keyless caller timeout + retry also reclaims the durable in-flight row and reuses its Stripe idempotencyKey.
+	dropNextStripeResponse = true;
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-keyless-timeout',
+				amountDollars: '10.00',
+				reason: 'requested_by_customer',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/Stripe network response timed out/
+	);
+	assert.equal(totalUniqueStripeRefunds, 3);
+
+	const recoveredKeyless = await refundMerchOrder({
+		orderId: 'ord-keyless-timeout',
+		amountDollars: '10.00',
+		reason: 'requested_by_customer',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(totalUniqueStripeRefunds, 3);
+	assert.equal(recoveredKeyless.refundId, 're_idem_3');
+	assert.equal(recoveredKeyless.amountCents, 1000);
+	assert.equal(recoveredKeyless.fullyRefunded, false);
+});
+
+test('refundMerchOrder prevents concurrent partial-refund races, duplicate in-flight claims, and lost order updates', async () => {
+	const db = createMerchSupabaseMock({
+		merch_orders: [
+			{
+				id: 'ord-race-over',
+				order_number: 'M-301',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'not_started',
+				total_cents: 3200,
+				currency: 'usd',
+				stripe_payment_intent_id: 'pi_301',
+				stripe_connected_account_id: 'acct_main'
+			},
+			{
+				id: 'ord-race-dup',
+				order_number: 'M-302',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'not_started',
+				total_cents: 3200,
+				currency: 'usd',
+				stripe_payment_intent_id: 'pi_302',
+				stripe_connected_account_id: 'acct_main'
+			},
+			{
+				id: 'ord-race-split',
+				order_number: 'M-303',
+				status: 'fulfilled',
+				payment_status: 'paid',
+				fulfillment_status: 'fulfilled',
+				total_cents: 3200,
+				currency: 'usd',
+				stripe_payment_intent_id: 'pi_303',
+				stripe_connected_account_id: 'acct_main'
+			}
+		]
+	});
+
+	let stripeCount = 0;
+	/** @type {string[]} */
+	const observedIdempotencyKeys = [];
+	const asyncStripeMock = {
+		refunds: {
+			async create(/** @type {any} */ payload, /** @type {any} */ options) {
+				observedIdempotencyKeys.push(options?.idempotencyKey || '');
+				const currentSeq = ++stripeCount;
+				await new Promise((resolve) => setTimeout(resolve, currentSeq % 2 === 0 ? 5 : 20));
+				return { id: `re_conc_${currentSeq}`, amount: payload.amount, status: 'succeeded' };
+			}
+		}
+	};
+
+	// A. Concurrent over-limit partial refunds ($20 + $20 on $32 order): exactly 1 wins, 1 rejects.
+	const overResults = await Promise.allSettled([
+		refundMerchOrder({
+			orderId: 'ord-race-over',
+			amountDollars: '20.00',
+			idempotencyKey: 'over-a',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		}),
+		refundMerchOrder({
+			orderId: 'ord-race-over',
+			amountDollars: '20.00',
+			idempotencyKey: 'over-b',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		})
+	]);
+	const overFulfilled = overResults.filter((r) => r.status === 'fulfilled');
+	const overRejected = overResults.filter((r) => r.status === 'rejected');
+	assert.equal(overFulfilled.length, 1);
+	assert.equal(overRejected.length, 1);
+	assert.match(
+		String(/** @type {any} */ (overRejected[0]).reason?.message),
+		/exceeds remaining refundable balance/
+	);
+	assert.equal(stripeCount, 1);
+	assert.equal(db.state.merch_orders[0].payment_status, 'paid');
+
+	// B. Concurrent keyless partial refunds ($10 + $10 without idempotencyKey): 1 winner, 1 blocked in-flight.
+	const dupResults = await Promise.allSettled([
+		refundMerchOrder({
+			orderId: 'ord-race-dup',
+			amountDollars: '10.00',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		}),
+		refundMerchOrder({
+			orderId: 'ord-race-dup',
+			amountDollars: '10.00',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		})
+	]);
+	assert.equal(dupResults.filter((r) => r.status === 'fulfilled').length, 1);
+	assert.equal(dupResults.filter((r) => r.status === 'rejected').length, 1);
+	assert.match(
+		String(/** @type {any} */ (dupResults.find((r) => r.status === 'rejected'))?.reason?.message),
+		/already in progress/
+	);
+	assert.equal(stripeCount, 2);
+
+	// C. Concurrent distinct-key partial refunds ($20 + $12 = $32) complete with distinct keys and no lost order status update.
+	const splitResults = await Promise.all([
+		refundMerchOrder({
+			orderId: 'ord-race-split',
+			amountDollars: '20.00',
+			idempotencyKey: 'split-20',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		}),
+		refundMerchOrder({
+			orderId: 'ord-race-split',
+			amountDollars: '12.00',
+			idempotencyKey: 'split-12',
+			supabase: db,
+			stripeClient: asyncStripeMock
+		})
+	]);
+	assert.equal(stripeCount, 4);
+	assert.equal(
+		splitResults.some((r) => r.fullyRefunded === true),
+		true
+	);
+	assert.equal(db.state.merch_orders[2].status, 'refunded');
+	assert.equal(db.state.merch_orders[2].payment_status, 'refunded');
+	assert.equal(new Set(observedIdempotencyKeys).size, 4);
+});
+
+test('refundMerchOrder pre-migration fallback handles PGRST202/PGRST204 while preserving idempotent timeout replay and concurrent caps', async () => {
+	const db = createMerchSupabaseMock(
+		{
+			merch_orders: [
+				{
+					id: 'ord-premig',
+					order_number: 'M-401',
+					status: 'paid',
+					payment_status: 'paid',
+					fulfillment_status: 'not_started',
+					total_cents: 3000,
+					currency: 'usd',
+					stripe_payment_intent_id: 'pi_401',
+					stripe_connected_account_id: 'acct_main'
+				}
+			]
+		},
+		{
+			rpcErrorCode: 'PGRST202',
+			rejectModernRefundColumns: true
+		}
+	);
+
+	/** @type {Map<string, { id: string, amount: number, status: string }>} */
+	const accepted = new Map();
+	let dropFirst = true;
+	const stripeMock = {
+		refunds: {
+			async create(/** @type {any} */ payload, /** @type {any} */ options) {
+				const prior = accepted.get(options.idempotencyKey);
+				if (prior) return prior;
+				const created = {
+					id: `re_leg_${accepted.size + 1}`,
+					amount: payload.amount,
+					status: 'succeeded'
+				};
+				accepted.set(options.idempotencyKey, created);
+				if (dropFirst) {
+					dropFirst = false;
+					throw new Error('Timeout before response');
+				}
+				return created;
+			}
+		}
+	};
+
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-premig',
+				amountDollars: '18.00',
+				idempotencyKey: 'leg-key-1',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/Timeout before response/
+	);
+	assert.equal(accepted.size, 1);
+
+	const recovered = await refundMerchOrder({
+		orderId: 'ord-premig',
+		amountDollars: '18.00',
+		idempotencyKey: 'leg-key-1',
+		supabase: db,
+		stripeClient: stripeMock
+	});
+	assert.equal(accepted.size, 1);
+	assert.equal(recovered.refundId, 're_leg_1');
+	assert.equal(recovered.fullyRefunded, false);
+
+	await assert.rejects(
+		async () =>
+			refundMerchOrder({
+				orderId: 'ord-premig',
+				amountDollars: '18.00',
+				idempotencyKey: 'leg-key-2',
+				supabase: db,
+				stripeClient: stripeMock
+			}),
+		/exceeds remaining refundable balance/
+	);
 });
 
 test('/merch/manage server actions and Svelte template enforce ActionData, use:enhance, standalone fulfillment forms, native dialog, and Lane Lines rules', () => {
@@ -660,6 +1160,8 @@ test('/merch/manage server actions and Svelte template enforce ActionData, use:e
 
 	assert.doesNotMatch(pageSource, /formaction="\?\/toggleFulfillment"/);
 	assert.doesNotMatch(pageSource, /formaction="\?\/deleteFulfillment"/);
+	assert.match(serverSource, /idempotencyKey:\s*formValue\(form,\s*'idempotency_key'\)/);
+	assert.match(pageSource, /name="idempotency_key"/);
 	assert.match(pageSource, /<dialog\b/);
 	assert.match(pageSource, /\.showModal\(\)/);
 	assert.match(pageSource, /<AdminHero\b/);

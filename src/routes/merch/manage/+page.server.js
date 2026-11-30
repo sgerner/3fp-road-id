@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { fail } from '@sveltejs/kit';
 import { requireAdmin } from '#lib/server/admin';
 import {
@@ -91,9 +92,15 @@ export const load = async ({ cookies, url }) => {
 	const section = VALID_SECTIONS.has(rawSection) ? rawSection : printfulStatus ? 'printful' : '';
 	const tab = VALID_TABS.has(rawTab) ? rawTab : section || printfulStatus ? 'settings' : 'orders';
 	const status = VALID_ORDER_STATUSES.has(rawStatus) ? rawStatus : 'paid';
+	const refundIdempotencyKeys = Object.fromEntries(
+		(dashboard.orders ?? [])
+			.filter((order) => Boolean(order?.id))
+			.map((order) => [order.id, randomUUID()])
+	);
 
 	return {
 		...dashboard,
+		refundIdempotencyKeys,
 		tab,
 		section,
 		status,
@@ -457,6 +464,7 @@ export const actions = {
 				orderId,
 				amountDollars: formValue(form, 'amount_dollars'),
 				reason: formValue(form, 'reason'),
+				idempotencyKey: formValue(form, 'idempotency_key'),
 				createdByUserId: user?.id || null,
 				fetchImpl: fetch
 			});
@@ -465,11 +473,18 @@ export const actions = {
 				action: 'refundOrder',
 				updated: 'refund',
 				orderId,
+				refundId: refundResult.refundId,
+				amountCents: refundResult.amountCents,
 				fullyRefunded: refundResult.fullyRefunded,
-				message: 'Refund submitted.'
+				replayed: Boolean(refundResult.replayed),
+				message: refundResult.replayed ? 'Refund already processed.' : 'Refund submitted.'
 			};
 		} catch (error) {
-			return fail(400, { error: error?.message || 'Failed to process refund.' });
+			return fail(400, {
+				error: error?.message || 'Failed to process refund.',
+				action: 'refundOrder',
+				orderId
+			});
 		}
 	}
 };
