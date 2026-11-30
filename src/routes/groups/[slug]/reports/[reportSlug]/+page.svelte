@@ -6,6 +6,7 @@
 	import IconTrendingDown from '@lucide/svelte/icons/trending-down';
 	import IconFileText from '@lucide/svelte/icons/file-text';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -92,7 +93,7 @@
 			</div>
 		</section>
 	{:else}
-		<nav class="flex items-center gap-2 text-sm">
+		<BreadcrumbNav class="flex items-center gap-2 text-sm">
 			<a
 				class="btn preset-tonal-surface btn-sm flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
 				href="/groups/{data.group.slug}"
@@ -100,7 +101,7 @@
 				<IconArrowLeft class="h-3.5 w-3.5" />
 				Back to {data.group.name}
 			</a>
-		</nav>
+		</BreadcrumbNav>
 
 		<header
 			class="card preset-tonal-surface border-surface-200-800/40 flex flex-col gap-4 rounded-xl border p-6 md:flex-row md:items-center md:justify-between"

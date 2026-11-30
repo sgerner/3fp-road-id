@@ -422,7 +422,7 @@
 					</p>
 				</a>
 
-				<nav class="hidden min-w-0 items-center gap-1 lg:flex">
+				<nav aria-label="Primary" class="hidden min-w-0 items-center gap-1 lg:flex">
 					{#each primaryNavItems as item}
 						<a href={item.href} class="microsite-nav-link {isActive(item.href) ? 'is-active' : ''}">
 							{item.label}
