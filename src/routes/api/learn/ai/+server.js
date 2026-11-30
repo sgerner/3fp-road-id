@@ -8,7 +8,10 @@ import {
 	navigateLearnArticles
 } from '#lib/server/learnAi';
 import { getLearnClient } from '#lib/server/learn';
-import { resolveProtectedLearnCatalogFallback } from '#lib/server/learnCatalog';
+import {
+	resolveLearnAiQuestionTarget,
+	resolveProtectedLearnCatalogFallback
+} from '#lib/server/learnCatalog';
 import {
 	enforceRateLimit,
 	fetchPublicHttp,
@@ -22,8 +25,7 @@ import {
 	canUseLearnAiAction,
 	cleanLearnAiString,
 	isLearnAdminUser,
-	LEARN_AI_SOURCE_LIMIT,
-	resolveLearnAiQuestionTarget
+	LEARN_AI_SOURCE_LIMIT
 } from '#lib/server/learnAiCore';
 
 const MAX_REQUEST_BYTES = 48 * 1024;

@@ -18,16 +18,21 @@ import {
 	estimateReadMinutes,
 	filterDistinctLearnTakeaways,
 	generateLearnReadingAid,
-	isGenericLearnPlaceholder
+	isGenericLearnPlaceholder,
+	stripWikiDirectives
 } from '#lib/learn/readingAid.js';
 import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.js';
 import {
 	buildDeterministicEmbedding,
 	buildLearnArticleChunks,
-	embeddingToVectorLiteral,
 	inferLearnArticleSearchSignals,
 	syncLearnArticleChunks
 } from '#lib/server/learnDiscovery.js';
+
+function formatVectorLiteral(embedding = []) {
+	const vector = Array.isArray(embedding) ? embedding : [];
+	return `[${vector.map((value) => Number(value || 0).toFixed(6)).join(',')}]`;
+}
 
 const LEARN_EDITOR_MODES = ['wysiwyg', 'markdown'];
 export const SAFETY_REPORT_SLUG = 'safer-cycling-better-messages';
@@ -617,7 +622,7 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	/** @type {string[]} */
 	const markdownBlocks = [`## Overview\n\n${overviewText}`];
 
-	const overviewEmbeddingLiteral = embeddingToVectorLiteral(
+	const overviewEmbeddingLiteral = formatVectorLiteral(
 		buildDeterministicEmbedding(`Overview ${overviewText}`)
 	);
 	/** @type {Array<{ chunk_index: number, heading: string, chunk_text: string, tags: string[], embedding: string, embedding_literal: string }>} */
@@ -667,7 +672,7 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 			...(law.status === 'no-specific-law' ? ['no-specific-law'] : ['3-feet', 'passing-rule'])
 		];
 
-		const chunkEmbeddingLiteral = embeddingToVectorLiteral(
+		const chunkEmbeddingLiteral = formatVectorLiteral(
 			buildDeterministicEmbedding(`${heading} ${chunkText}`)
 		);
 		rawChunks.push({
@@ -799,6 +804,41 @@ export function resolveProtectedLearnCatalogFallback({ id = null, slug = null } 
 		return buildSafetyReportCatalogEntry();
 	}
 	return null;
+}
+
+/**
+ * Resolves the verified Learn article record and section chunks for `/api/learn/ai` `ask`,
+ * falling back to synthesized protected catalog entries when zero DB migrations have run.
+ *
+ * @param {object} [options]
+ * @param {Record<string, any> | null} [options.dbArticle]
+ * @param {Array<Record<string, any>>} [options.dbChunks]
+ * @param {{ record: Record<string, any>, card: Record<string, any>, chunks: Array<Record<string, any>> } | null} [options.catalogFallback]
+ * @returns {{ article: Record<string, any> | null, chunks: Array<Record<string, any>> }}
+ */
+export function resolveLearnAiQuestionTarget({
+	dbArticle = null,
+	dbChunks = [],
+	catalogFallback = null
+} = {}) {
+	const article =
+		dbArticle ||
+		(catalogFallback
+			? {
+					...catalogFallback.record,
+					id: catalogFallback.card.id
+				}
+			: null);
+	if (!article) {
+		return { article: null, chunks: [] };
+	}
+	const chunks =
+		Array.isArray(dbChunks) && dbChunks.length > 0
+			? dbChunks
+			: Array.isArray(catalogFallback?.chunks)
+				? catalogFallback.chunks
+				: [];
+	return { article, chunks };
 }
 
 /**
@@ -1188,7 +1228,9 @@ export async function buildLearnArticleView(
 		markdown: article?.body_markdown
 	});
 	const keyTakeaways = filterDistinctLearnTakeaways({
-		keyTakeaways: Array.isArray(article?.key_takeaways) ? article.key_takeaways : [],
+		keyTakeaways: Array.isArray(article?.key_takeaways)
+			? article.key_takeaways.map((item) => stripWikiDirectives(item)).filter(Boolean)
+			: [],
 		summary: article?.summary || '',
 		markdown: article?.body_markdown || ''
 	});
@@ -1207,7 +1249,7 @@ export async function buildLearnArticleView(
 		coverImageAlt,
 		bodyHtml,
 		headings,
-		readerSummary: article?.reader_summary || readingAid.readerSummary,
+		readerSummary: stripWikiDirectives(article?.reader_summary || readingAid.readerSummary),
 		keyTakeaways,
 		estimatedReadMinutes: estimateReadMinutes(article?.body_markdown || ''),
 		authorProfile: profiles.get(article?.created_by_user_id) ?? null,

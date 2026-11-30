@@ -21,7 +21,7 @@ const STOP_WORDS = new Set([
 	'with'
 ]);
 
-export const LEARN_EMBEDDING_DIM = 64;
+const LEARN_EMBEDDING_DIM = 64;
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -92,7 +92,7 @@ export function cosineSimilarity(a = [], b = []) {
 	return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export function embeddingToVectorLiteral(embedding = []) {
+function embeddingToVectorLiteral(embedding = []) {
 	const vector = Array.isArray(embedding) ? embedding : [];
 	return `[${vector.map((value) => Number(value || 0).toFixed(6)).join(',')}]`;
 }
@@ -130,7 +130,7 @@ function classifyRideType(text) {
 	return 'mixed';
 }
 
-export function classifyContentType({
+function classifyContentType({
 	title = '',
 	summary = '',
 	bodyMarkdown = '',

@@ -652,7 +652,13 @@ export function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
 	let resolvedCity = isVagueLocationPlaceholder(city) ? '' : safeTrim(city);
 	let resolvedStateRaw = isVagueLocationPlaceholder(state) ? '' : safeTrim(state);
 
-	if (resolvedCity.includes(',') && !resolvedStateRaw) {
+	if (!resolvedStateRaw && /^washington\s*,?\s*d\.?\s*c\.?$/i.test(resolvedCity)) {
+		resolvedCity = 'Washington';
+		resolvedStateRaw = 'DC';
+	} else if (!resolvedStateRaw && /^d\.?\s*c\.?$/i.test(resolvedCity)) {
+		resolvedCity = '';
+		resolvedStateRaw = 'DC';
+	} else if (resolvedCity.includes(',') && !resolvedStateRaw) {
 		const [firstPart, ...restParts] = resolvedCity.split(',');
 		const maybeState = restParts.join(',').trim();
 		const maybeCode = normalizeUsStateCode(maybeState);

@@ -38,7 +38,7 @@ export function isPlaceholderLearnArticle(row) {
 	return false;
 }
 
-export const DEFAULT_ARTICLE_WEIGHTS = {
+const DEFAULT_ARTICLE_WEIGHTS = {
 	lexical_weight: 0.28,
 	semantic_weight: 0.32,
 	freshness_weight: 0.15,
@@ -136,7 +136,7 @@ export function inferArticleIntent(message) {
 	return 'general';
 }
 
-export function mapIntentToContentTypes(intent) {
+function mapIntentToContentTypes(intent) {
 	switch (intent) {
 		case 'safety':
 			// Allow toolkit and policy guides to compete on relevance during safety queries
@@ -290,8 +290,14 @@ export async function buildHybridArticleCandidates({
 	const queryTokens = tokenizeLearnText(queryText);
 	const queryEmbedding = buildDeterministicEmbedding(queryText || 'learn article');
 	const rawLocation = locationHint || profileContext?.location || '';
-	const expandedLocationParts = [rawLocation];
-	for (const part of String(rawLocation).split(/[,\s]+/)) {
+	const canonicalLocation = String(rawLocation)
+		.replace(
+			/\bwashington\s*,?\s*(?:d\.?\s*c\.?(?=$|[^a-z0-9])|district\s+of\s+columbia\b)/gi,
+			'District of Columbia DC'
+		)
+		.replace(/(?:^|([^a-z0-9]))d\.\s*c\.?(?=$|[^a-z0-9])/gi, '$1 DC ');
+	const expandedLocationParts = [canonicalLocation];
+	for (const part of canonicalLocation.split(/[,\s]+/)) {
 		const code = normalizeUsStateCode(part);
 		if (code) {
 			expandedLocationParts.push(code, getUsStateName(code));

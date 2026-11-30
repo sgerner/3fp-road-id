@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { json } from '@sveltejs/kit';
 import {
 	computeSafePassingLawCounts,
@@ -20,6 +22,9 @@ import {
 import {
 	ASSISTANT_ROUTES,
 	ASSISTANT_TOOLS,
+	extractLocationFromSingleText,
+	matchesUsStateInText,
+	parseLocationInput,
 	runAssistantTurn,
 	searchGuidesSql
 } from '#lib/server/assistantCore.js';
@@ -32,8 +37,7 @@ import {
 	buildLearnArticleQuestionPrompt,
 	buildLearnNavigationExplanationPrompt,
 	buildLearnQuestionContext,
-	rankLearnNavigationCandidates,
-	resolveLearnAiQuestionTarget
+	rankLearnNavigationCandidates
 } from '#lib/server/learnAiCore.js';
 import {
 	applyCategoryOrderUpdate,
@@ -48,6 +52,7 @@ import {
 	mergeSafePassingLawsIntoCatalog,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
+	resolveLearnAiQuestionTarget,
 	resolveProtectedLearnCatalogFallback,
 	SAFE_PASSING_LAWS_FALLBACK_ID,
 	SAFE_PASSING_LAWS_SLUG,
@@ -687,6 +692,8 @@ test('Learn search matches all 51 jurisdiction names, all 51 statute citations, 
 		'washington dc',
 		'Washington, D.C.',
 		'washington, d.c.',
+		'washington d.c.',
+		'What is the safe passing law in washington d.c.?',
 		'd.c.',
 		'dc'
 	]) {
@@ -731,6 +738,31 @@ test('Learn search matches all 51 jurisdiction names, all 51 statute citations, 
 });
 
 test('AI assistant recommends /learn/safe-passing-laws with accurate state details across discover, learn-library, and learn-article modes', async () => {
+	const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+	registerHooks({
+		resolve(specifier, context, nextResolve) {
+			if (
+				specifier === '$env/dynamic/private' ||
+				specifier === '$env/dynamic/public' ||
+				specifier === '$app/env/private' ||
+				specifier === '$app/env/public'
+			) {
+				return {
+					shortCircuit: true,
+					url: 'data:text/javascript,export const env = {}; export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const SUPABASE_SERVICE_ROLE_KEY = "service-role";'
+				};
+			}
+			if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+				return nextResolve(
+					pathToFileURL(path.join(repoRoot, 'src/lib', `${specifier.slice(5)}.js`)).href,
+					context
+				);
+			}
+			return nextResolve(specifier, context);
+		}
+	});
+	const { answerLearnArticleQuestion, navigateLearnArticles } =
+		await import('#lib/server/learnAi.js');
 	const supabase = createZeroMigrationWikiMockSupabase();
 
 	// 1. Route registration & reserved slug checks
@@ -778,7 +810,26 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	);
 	assert.match(californiaTurn.reply, /last reviewed 2022/i);
 
-	// Discover mode: uppercase and lowercase Washington, D.C. / d.c. / dc turns cite District of Columbia ONLY and never Washington State
+	// Assistant location helpers: lowercase and punctuated washington d.c. resolves to DC only and never WA
+	for (const rawDcLocation of ['washington d.c.', 'washington, d.c.', 'washington dc', 'd.c.']) {
+		const extractedDc = extractLocationFromSingleText(
+			`What is the safe passing law in ${rawDcLocation}?`
+		);
+		assert.equal(extractedDc?.stateCode, 'DC');
+		assert.notEqual(extractedDc?.stateCode, 'WA');
+		assert.equal(
+			matchesUsStateInText(`What is the safe passing law in ${rawDcLocation}?`, 'DC'),
+			true
+		);
+		assert.equal(
+			matchesUsStateInText(`What is the safe passing law in ${rawDcLocation}?`, 'WA'),
+			false
+		);
+	}
+	assert.equal(parseLocationInput({ city: 'washington d.c.' })?.stateCode, 'DC');
+	assert.equal(parseLocationInput({ raw: 'washington d.c.' })?.stateCode, 'DC');
+
+	// Discover mode: uppercase and lowercase Washington, D.C. / washington d.c. / d.c. / dc turns cite District of Columbia ONLY and never Washington State
 	for (const dcQuestion of [
 		'What is the safe passing law in Washington DC?',
 		'What is the safe passing law in washington, d.c.?',
@@ -869,16 +920,41 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	assert.match(explanationPrompt, /Pennsylvania \(PA\) — Passing rule: 4 feet/);
 	assert.match(explanationPrompt, /Pennsylvania Consolidated Statutes Title 75, § 3303/);
 
-	const lowercaseDcCandidates = await buildHybridArticleCandidates({
-		supabase,
-		queryText: 'What is the safe passing law in washington, d.c.?',
-		limit: 10
-	});
-	const rankedLowercaseDcNav = rankLearnNavigationCandidates(lowercaseDcCandidates.candidates, [
+	for (const lowercaseDcLibraryQuery of [
+		'What is the safe passing law in washington d.c.?',
 		'What is the safe passing law in washington, d.c.?'
-	]);
-	assert.equal(rankedLowercaseDcNav[0]?.article.slug, SAFE_PASSING_LAWS_SLUG);
-	assert.equal(rankedLowercaseDcNav[0]?.best_chunk_heading, 'District of Columbia (3 feet)');
+	]) {
+		const lowercaseDcCandidates = await buildHybridArticleCandidates({
+			supabase,
+			queryText: lowercaseDcLibraryQuery,
+			locationHint: 'washington d.c.',
+			limit: 10
+		});
+		const rankedLowercaseDcNav = rankLearnNavigationCandidates(lowercaseDcCandidates.candidates, [
+			lowercaseDcLibraryQuery
+		]);
+		assert.equal(rankedLowercaseDcNav[0]?.article.slug, SAFE_PASSING_LAWS_SLUG);
+		assert.equal(rankedLowercaseDcNav[0]?.best_chunk_heading, 'District of Columbia (3 feet)');
+
+		const navigatedDc = await navigateLearnArticles({
+			supabase,
+			question: lowercaseDcLibraryQuery,
+			generateJsonImpl: async (_prompt, _schema, schemaName) => {
+				if (schemaName === 'learn_navigation_intent') {
+					return { search_query: 'washington d.c. safe passing law' };
+				}
+				return {
+					text: 'State Safe-Passing Laws covers District of Columbia (D.C. Code 18-2202.10, 3 feet).'
+				};
+			}
+		});
+		assert.equal(navigatedDc.articles[0]?.slug, SAFE_PASSING_LAWS_SLUG);
+		assert.equal(navigatedDc.articles[0]?.matched_heading, 'District of Columbia (3 feet)');
+		assert.doesNotMatch(
+			navigatedDc.articles[0]?.matched_snippet || '',
+			/Washington Revised Code 46\.61\.110/
+		);
+	}
 
 	const libraryDispatchRes = /** @type {Response} */ (
 		await dispatchContextualAssistantRequest({
@@ -951,6 +1027,7 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	);
 
 	for (const lowercaseDcArticleQuestion of [
+		'What is the safe passing law in washington d.c.?',
 		'What is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in d.c.?',
 		'What is the safe passing law in dc?'
@@ -967,6 +1044,27 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 		);
 		assert.match(dcArticleContext.text, /D\.C\. Code 18-2202\.10/);
 	}
+
+	const dcArticleAnswer = await answerLearnArticleQuestion({
+		question: 'What is the safe passing law in washington d.c.?',
+		article: {
+			...resolvedTarget.article,
+			body_markdown: buildLearnQuestionContext(
+				resolvedTarget.article,
+				resolvedTarget.chunks,
+				'What is the safe passing law in washington d.c.?'
+			).text,
+			source_excerpt_truncated: true
+		},
+		generateJsonImpl: async (prompt) => {
+			assert.match(prompt, /\[Section: District of Columbia \(3 feet\)\]/);
+			return {
+				text: 'In the District of Columbia (D.C. Code 18-2202.10), motorists must allow at least 3 feet when passing a bicyclist (last reviewed 2022).'
+			};
+		}
+	});
+	assert.match(dcArticleAnswer, /District of Columbia/);
+	assert.doesNotMatch(dcArticleAnswer, /Washington Revised Code 46\.61\.110/);
 });
 
 test('public XML sitemap includes both /learn/safe-passing-laws and /3feetplease/laws', () => {
