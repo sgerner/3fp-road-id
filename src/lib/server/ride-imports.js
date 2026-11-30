@@ -330,7 +330,7 @@ function generateMonthlyOccurrences({ templateStart, durationMs, rule, horizonEn
 	return results;
 }
 
-function buildOccurrenceSchedule(activity, recurrenceRule) {
+export function buildOccurrenceSchedule(activity, recurrenceRule, { now = new Date() } = {}) {
 	const templateStart = new Date(activity.starts_at);
 	const templateEnd = new Date(activity.ends_at);
 	if (Number.isNaN(templateStart.getTime()) || Number.isNaN(templateEnd.getTime())) return [];
@@ -343,9 +343,13 @@ function buildOccurrenceSchedule(activity, recurrenceRule) {
 			}
 		];
 	}
+	const parsedNow = now instanceof Date ? now : new Date(now);
+	const effectiveNow = Number.isNaN(parsedNow.getTime()) ? new Date() : parsedNow;
+	const horizonBase =
+		effectiveNow.getTime() > templateStart.getTime() ? effectiveNow : templateStart;
 	const horizonEnd = recurrenceRule.until_on
 		? endOfUtcDay(new Date(`${recurrenceRule.until_on}T00:00:00.000Z`))
-		: endOfUtcDay(addUtcMonths(templateStart, MAX_OCCURRENCE_MONTHS));
+		: endOfUtcDay(addUtcMonths(horizonBase, MAX_OCCURRENCE_MONTHS));
 	const occurrences =
 		recurrenceRule.frequency === 'monthly'
 			? generateMonthlyOccurrences({ templateStart, durationMs, rule: recurrenceRule, horizonEnd })

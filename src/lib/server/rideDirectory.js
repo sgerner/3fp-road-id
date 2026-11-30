@@ -17,6 +17,59 @@ function coerceBoolean(value) {
 	return TRUTHY_VALUES.has(safeTrim(value).toLowerCase());
 }
 
+function toEpochMs(value) {
+	if (!value) return null;
+	const ms = Date.parse(String(value));
+	return Number.isFinite(ms) ? ms : null;
+}
+
+export function compareIsoTimestamps(left, right) {
+	const leftMs = toEpochMs(left);
+	const rightMs = toEpochMs(right);
+	if (leftMs !== null && rightMs !== null && leftMs !== rightMs) {
+		return leftMs - rightMs;
+	}
+	if (leftMs !== null && rightMs === null) return -1;
+	if (leftMs === null && rightMs !== null) return 1;
+	return safeTrim(left).localeCompare(safeTrim(right));
+}
+
+/**
+ * @param {any} occurrences
+ * @param {string | null} [nowIso]
+ */
+export function resolveEarliestFutureOccurrence(occurrences, nowIso = null) {
+	const list = Array.isArray(occurrences)
+		? occurrences
+		: occurrences && typeof occurrences === 'object'
+			? [occurrences]
+			: [];
+	const nowMs = nowIso ? toEpochMs(nowIso) : null;
+	let earliest = null;
+	/** @type {number | null} */
+	let earliestMs = null;
+
+	for (const occurrence of list) {
+		if (!occurrence?.starts_at) continue;
+		if (occurrence.status && occurrence.status !== 'scheduled') continue;
+		const startMs = toEpochMs(occurrence.starts_at);
+		if (startMs === null) continue;
+		if (nowMs !== null && startMs < nowMs) continue;
+		if (
+			earliest === null ||
+			earliestMs === null ||
+			startMs < earliestMs ||
+			(startMs === earliestMs &&
+				safeTrim(occurrence.starts_at).localeCompare(safeTrim(earliest.starts_at)) < 0)
+		) {
+			earliest = occurrence;
+			earliestMs = startMs;
+		}
+	}
+
+	return earliest;
+}
+
 export function chunkArray(items, chunkSize) {
 	const size = Math.max(1, Number(chunkSize) || 1);
 	const list = Array.isArray(items) ? items : [];
@@ -76,7 +129,12 @@ export function parseRideListParams(searchParamsInput) {
 	};
 }
 
-export function normalizeRideListRow(activity, recurringActivityIds) {
+/**
+ * @param {any} activity
+ * @param {Set<any>} recurringActivityIds
+ * @param {{ nowIso?: string | null }} [options]
+ */
+export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = null } = {}) {
 	const rawRideDetails = Array.isArray(activity.ride_details)
 		? (activity.ride_details[0] ?? null)
 		: (activity.ride_details ?? null);
@@ -91,6 +149,11 @@ export function normalizeRideListRow(activity, recurringActivityIds) {
 			}
 		: null;
 	const sourceEventId = activity.source_event_id ?? null;
+	const embeddedOccurrences = activity.upcoming_occurrences ?? activity.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliestOccurrence = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+		: null;
 
 	return {
 		id: activity.id,
@@ -111,8 +174,12 @@ export function normalizeRideListRow(activity, recurringActivityIds) {
 		startLocationAddress: activity.start_location_address,
 		startLatitude: activity.start_latitude,
 		startLongitude: activity.start_longitude,
-		nextOccurrenceStart: activity.next_occurrence_start,
-		nextOccurrenceEnd: activity.next_occurrence_end,
+		nextOccurrenceStart: hasEmbeddedOccurrences
+			? (earliestOccurrence?.starts_at ?? null)
+			: (activity.next_occurrence_start ?? null),
+		nextOccurrenceEnd: hasEmbeddedOccurrences
+			? (earliestOccurrence?.ends_at ?? null)
+			: (activity.next_occurrence_end ?? null),
 		recurrenceEnabled: recurringActivityIds.has(activity.id),
 		group: activity.group ?? null,
 		rideDetails,
@@ -147,7 +214,8 @@ function buildSelectColumns({ filterByDifficulty = false } = {}) {
 		ride_details(*),
 		group:groups(id,slug,name,city,state_region),
 		difficulty_links:activity_x_ride_difficulty_levels(level:ride_difficulty_levels(*)),
-		discipline_links:activity_x_riding_disciplines(discipline:riding_disciplines(*))${
+		discipline_links:activity_x_riding_disciplines(discipline:riding_disciplines(*)),
+		upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)${
 			filterByDifficulty
 				? ',\n\t\tdifficulty_filter:activity_x_ride_difficulty_levels!inner(difficulty_level_id)'
 				: ''
@@ -173,22 +241,24 @@ async function resolveDifficultyLevelIds(supabase, difficulty) {
 async function queryRideDetailsSearchMatches(supabase, ilikePattern, quotedPattern, nowIso) {
 	const primary = await supabase
 		.from('ride_details')
-		.select('activity_event_id,activity_events!inner(id)')
+		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
 		.or(`pace_notes.ilike.${quotedPattern},external_organizer_name.ilike.${quotedPattern}`)
 		.eq('activity_events.activity_type', 'ride')
 		.eq('activity_events.status', 'published')
-		.gte('activity_events.next_occurrence_start', nowIso)
+		.eq('activity_events.activity_occurrences.status', 'scheduled')
+		.gte('activity_events.activity_occurrences.starts_at', nowIso)
 		.limit(MAX_RELATED_SEARCH_IDS);
 	if (!primary?.error || !isMissingExternalRideColumnsError(primary.error)) {
 		return primary;
 	}
 	return supabase
 		.from('ride_details')
-		.select('activity_event_id,activity_events!inner(id)')
+		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
 		.ilike('pace_notes', ilikePattern)
 		.eq('activity_events.activity_type', 'ride')
 		.eq('activity_events.status', 'published')
-		.gte('activity_events.next_occurrence_start', nowIso)
+		.eq('activity_events.activity_occurrences.status', 'scheduled')
+		.gte('activity_events.activity_occurrences.starts_at', nowIso)
 		.limit(MAX_RELATED_SEARCH_IDS);
 }
 
@@ -223,11 +293,12 @@ async function resolveSearchRelatedFilters(supabase, search, nowIso) {
 		joinPromises.push(
 			supabase
 				.from('activity_x_ride_difficulty_levels')
-				.select('activity_event_id,activity_events!inner(id)')
+				.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
 				.in('difficulty_level_id', matchingDifficultyIds)
 				.eq('activity_events.activity_type', 'ride')
 				.eq('activity_events.status', 'published')
-				.gte('activity_events.next_occurrence_start', nowIso)
+				.eq('activity_events.activity_occurrences.status', 'scheduled')
+				.gte('activity_events.activity_occurrences.starts_at', nowIso)
 				.limit(MAX_RELATED_SEARCH_IDS)
 		);
 	}
@@ -235,11 +306,12 @@ async function resolveSearchRelatedFilters(supabase, search, nowIso) {
 		joinPromises.push(
 			supabase
 				.from('activity_x_riding_disciplines')
-				.select('activity_event_id,activity_events!inner(id)')
+				.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
 				.in('riding_discipline_id', matchingDisciplineIds)
 				.eq('activity_events.activity_type', 'ride')
 				.eq('activity_events.status', 'published')
-				.gte('activity_events.next_occurrence_start', nowIso)
+				.eq('activity_events.activity_occurrences.status', 'scheduled')
+				.gte('activity_events.activity_occurrences.starts_at', nowIso)
 				.limit(MAX_RELATED_SEARCH_IDS)
 		);
 	}
@@ -287,7 +359,8 @@ export async function queryPublishedUpcomingRides(
 ) {
 	const params = parseRideListParams(searchParamsInput);
 	const effectiveCeiling = Math.min(Math.max(1, params.limit), safetyCeiling);
-	const safeChunkSize = Math.min(Math.max(1, chunkSize), effectiveCeiling);
+	const scanCeiling = Math.max(1, safetyCeiling);
+	const safeChunkSize = Math.min(Math.max(1, chunkSize), scanCeiling);
 
 	if (params.hostGroupId && params.needsHost) {
 		return emptyResult(effectiveCeiling);
@@ -335,7 +408,8 @@ export async function queryPublishedUpcomingRides(
 			.select(selectColumns, includeCount ? { count: 'exact' } : undefined)
 			.eq('activity_type', 'ride')
 			.eq('status', 'published')
-			.gte('next_occurrence_start', nowIso);
+			.eq('upcoming_occurrences.status', 'scheduled')
+			.gte('upcoming_occurrences.starts_at', nowIso);
 
 		if (params.hostGroupId) {
 			query = query.eq('host_group_id', params.hostGroupId);
@@ -351,7 +425,8 @@ export async function queryPublishedUpcomingRides(
 		}
 
 		return query
-			.order('next_occurrence_start', { ascending: true })
+			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+			.limit(1, { referencedTable: 'upcoming_occurrences' })
 			.order('id', { ascending: true })
 			.range(from, to);
 	}
@@ -361,8 +436,8 @@ export async function queryPublishedUpcomingRides(
 	let from = 0;
 	let exactTotal = null;
 
-	while (activities.length < effectiveCeiling) {
-		const remaining = effectiveCeiling - activities.length;
+	while (activities.length < scanCeiling) {
+		const remaining = scanCeiling - activities.length;
 		const windowSize = Math.min(safeChunkSize, remaining);
 		const includeCount = exactTotal === null;
 		const { data, error, count } = await buildChunkQuery(from, from + windowSize - 1, includeCount);
@@ -375,8 +450,16 @@ export async function queryPublishedUpcomingRides(
 
 		for (const row of batch) {
 			if (!row?.id || seenIds.has(row.id)) continue;
+			const earliest = resolveEarliestFutureOccurrence(
+				row.upcoming_occurrences ?? row.activity_occurrences,
+				nowIso
+			);
+			if (!earliest) continue;
 			seenIds.add(row.id);
-			activities.push(row);
+			activities.push({
+				...row,
+				upcoming_occurrences: [earliest]
+			});
 		}
 
 		from += batch.length;
@@ -384,7 +467,17 @@ export async function queryPublishedUpcomingRides(
 		if (batch.length < windowSize) break;
 	}
 
-	const activityIds = activities.map((activity) => activity.id).filter(Boolean);
+	activities.sort((left, right) => {
+		const leftStart = left.upcoming_occurrences?.[0]?.starts_at ?? null;
+		const rightStart = right.upcoming_occurrences?.[0]?.starts_at ?? null;
+		return (
+			compareIsoTimestamps(leftStart, rightStart) ||
+			safeTrim(left.id).localeCompare(safeTrim(right.id))
+		);
+	});
+	const slicedActivities = activities.slice(0, effectiveCeiling);
+
+	const activityIds = slicedActivities.map((activity) => activity.id).filter(Boolean);
 	const recurringActivityIds = new Set();
 	if (activityIds.length) {
 		const idBatches = chunkArray(activityIds, recurrenceBatchSize);
@@ -404,8 +497,10 @@ export async function queryPublishedUpcomingRides(
 		}
 	}
 
-	const rows = activities.map((activity) => normalizeRideListRow(activity, recurringActivityIds));
-	const total = Number.isFinite(exactTotal) ? exactTotal : rows.length;
+	const rows = slicedActivities.map((activity) =>
+		normalizeRideListRow(activity, recurringActivityIds, { nowIso })
+	);
+	const total = Number.isFinite(exactTotal) ? exactTotal : activities.length;
 
 	return {
 		data: rows,

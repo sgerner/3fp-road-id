@@ -277,7 +277,8 @@ export async function PUT(event) {
 
 	const ride = await loadRideBySlug(supabase, slug, {
 		includeTemplates: true,
-		includePrivateRsvps: true
+		includePrivateRsvps: true,
+		rsvpViewerId: user.id
 	});
 	return json({
 		data: ride,

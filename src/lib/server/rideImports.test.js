@@ -758,6 +758,13 @@ test('rideDirectory exposes structured external fields and searches external_org
 									start_longitude: -80.36,
 									next_occurrence_start: '2026-12-01T13:00:00.000Z',
 									next_occurrence_end: '2026-12-01T15:00:00.000Z',
+									upcoming_occurrences: [
+										{
+											starts_at: '2026-12-01T13:00:00.000Z',
+											ends_at: '2026-12-01T15:00:00.000Z',
+											status: 'scheduled'
+										}
+									],
 									ride_details: [
 										{
 											external_event_url: 'https://www.meetup.com/freewheelers/events/12345/',
@@ -889,6 +896,13 @@ test('rideDirectory search and row normalization degrade gracefully before exter
 									start_longitude: -80.36,
 									next_occurrence_start: '2026-12-01T13:00:00.000Z',
 									next_occurrence_end: '2026-12-01T15:00:00.000Z',
+									upcoming_occurrences: [
+										{
+											starts_at: '2026-12-01T13:00:00.000Z',
+											ends_at: '2026-12-01T15:00:00.000Z',
+											status: 'scheduled'
+										}
+									],
 									ride_details: [{ pace_notes: '18-20 mph tempo', image_urls: [] }],
 									group: null,
 									difficulty_links: [],
