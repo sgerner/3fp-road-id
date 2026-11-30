@@ -2106,8 +2106,8 @@
 										<button
 											class="btn btn-sm preset-tonal-error px-2.5 py-1 text-xs font-medium"
 											type="submit"
-											aria-label="Void transaction {entry.description}"
-											onclick={(event) => confirmVoid(event, entry.description)}>Void</button
+											onclick={(event) => confirmVoid(event, entry.description)}
+											>Void<span class="sr-only">, transaction {entry.description}</span></button
 										>
 									{/if}
 								</ManageActionRow>
@@ -3683,9 +3683,10 @@
 														formenctype="multipart/form-data"
 														disabled={isReceiptUploading('entry', entry.id) ||
 															isSavingTransaction(entry.id)}
-														aria-label={`Attach receipt to ${entry.description}`}
 													>
-														{isReceiptUploading('entry', entry.id) ? 'Attaching…' : 'Attach'}
+														{isReceiptUploading('entry', entry.id) ? 'Attaching…' : 'Attach'}<span
+															class="sr-only">, receipt for {entry.description}</span
+														>
 													</button>
 												</div>
 											{/if}
@@ -3732,9 +3733,10 @@
 													name="reason"
 													value="Voided from transaction ledger"
 													formnovalidate
-													aria-label={`Void transaction ${entry.description}`}
 													disabled={isReceiptUploading('entry', entry.id)}
-													onclick={(event) => confirmVoid(event, entry.description)}>Void</button
+													onclick={(event) => confirmVoid(event, entry.description)}
+													>Void<span class="sr-only">, transaction {entry.description}</span
+													></button
 												>
 											{/if}
 										</div>
@@ -4211,9 +4213,11 @@
 									<button
 										class="btn btn-sm preset-tonal-surface font-semibold"
 										type="button"
-										aria-label="View latest {latestSync.provider} sync details"
 										aria-haspopup="dialog"
-										onclick={() => openSyncDetails(latestSync)}>View details</button
+										onclick={() => openSyncDetails(latestSync)}
+										>View details<span class="sr-only"
+											>, latest {latestSync.provider.replaceAll('_', ' ')} sync</span
+										></button
 									>
 								</ManageActionRow>
 								<dialog
@@ -4571,9 +4575,10 @@
 													formenctype="multipart/form-data"
 													disabled={isReceiptUploading('feed', item.id) ||
 														isPostingFeedItem(item.id)}
-													aria-label={`Attach receipt to ${item.description}`}
 												>
-													{isReceiptUploading('feed', item.id) ? 'Attaching…' : 'Attach'}
+													{isReceiptUploading('feed', item.id) ? 'Attaching…' : 'Attach'}<span
+														class="sr-only">, receipt for {item.description}</span
+													>
 												</button>
 											</div>
 										{/if}
