@@ -8,7 +8,7 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
-	import { CONTACT_ICON_MAP } from '#lib/groups/contactLinks';
+	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { renderMarkdown } from '#lib/markdown';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
 
@@ -199,14 +199,6 @@
 		if (link.key === 'phone') return 'Call organizers';
 		if (link.key === 'x') return 'X (Twitter)';
 		return link.key.charAt(0).toUpperCase() + link.key.slice(1);
-	}
-
-	function formatContactValue(href = '') {
-		return String(href)
-			.replace(/^mailto:/i, '')
-			.replace(/^tel:/i, '')
-			.replace(/^https?:\/\/(www\.)?/i, '')
-			.replace(/\/$/, '');
 	}
 
 	const donateAmountPresets = [10, 25, 50, 100];
@@ -652,6 +644,7 @@
 	}
 
 	.join-band {
+		min-width: 0;
 		background: var(--join-surface);
 		color: var(--join-ink);
 		border: 1px solid var(--join-line);
@@ -686,6 +679,7 @@
 		line-height: 1.05;
 		letter-spacing: -0.03em;
 		color: var(--join-ink);
+		overflow-wrap: break-word;
 	}
 
 	:global(.join-lead) {
@@ -695,6 +689,7 @@
 		font-size: 1rem;
 		line-height: 1.6;
 		color: var(--join-muted);
+		overflow-wrap: anywhere;
 	}
 
 	:global(.join-inline-link) {
@@ -702,6 +697,7 @@
 		font-weight: 600;
 		text-decoration: underline;
 		text-underline-offset: 3px;
+		overflow-wrap: anywhere;
 	}
 
 	.join-quick-jumps {
@@ -1152,12 +1148,13 @@
 		font-size: 0.95rem;
 		font-weight: 750;
 		color: var(--join-ink);
+		overflow-wrap: anywhere;
 	}
 
 	.join-link-meta {
 		font-size: 0.85rem;
+		line-height: 1.4;
 		color: var(--join-muted);
-		overflow: hidden;
-		text-overflow: ellipsis;
+		overflow-wrap: anywhere;
 	}
 </style>
