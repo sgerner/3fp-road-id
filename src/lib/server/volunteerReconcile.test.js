@@ -5,7 +5,13 @@ import {
 	findDeletedPublishedEntities,
 	reconcileVolunteerEventGraph
 } from '#lib/volunteer/reconcile.js';
-import { mergeVolunteerAiDraft } from '#lib/components/volunteer/ai-draft.js';
+import {
+	createDraftEmailTemplate,
+	createDraftOpportunity,
+	createDraftQuestion,
+	createDraftShift,
+	mergeVolunteerAiDraft
+} from '#lib/components/volunteer/ai-draft.js';
 
 function createRecorderApi() {
 	/** @type {Array<{ op: string, id?: string, body?: any }>} */
@@ -411,9 +417,19 @@ function createStatefulMockApi() {
 				calls.push({ op: 'updateEvent', id, body });
 				return { data: { id, ...body } };
 			},
+			getOpportunity: async (id) => ({
+				data: opportunitiesTable.get(id) ?? null
+			}),
 			createOpportunity: async (body) => {
 				maybeFail('createOpportunity', { body });
-				const id = `opp-db-${seq++}`;
+				const id = body?.id || `opp-db-${seq++}`;
+				if (opportunitiesTable.has(id)) {
+					const err = /** @type {Error & { status?: number }} */ (
+						new Error('Unable to complete request.')
+					);
+					err.status = 400;
+					throw err;
+				}
 				const row = { id, ...body };
 				opportunitiesTable.set(id, row);
 				calls.push({ op: 'createOpportunity', id, body });
@@ -435,12 +451,25 @@ function createStatefulMockApi() {
 				for (const [shiftId, shift] of shiftsTable.entries()) {
 					if (shift.opportunity_id === id) shiftsTable.delete(shiftId);
 				}
+				for (const [questionId, question] of questionsTable.entries()) {
+					if (question.opportunity_id === id) questionsTable.delete(questionId);
+				}
 				calls.push({ op: 'deleteOpportunity', id });
 				return { deleted: [{ id }] };
 			},
+			getShift: async (id) => ({
+				data: shiftsTable.get(id) ?? null
+			}),
 			createShift: async (body) => {
 				maybeFail('createShift', { body });
-				const id = `shift-db-${seq++}`;
+				const id = body?.id || `shift-db-${seq++}`;
+				if (shiftsTable.has(id)) {
+					const err = /** @type {Error & { status?: number }} */ (
+						new Error('Unable to complete request.')
+					);
+					err.status = 400;
+					throw err;
+				}
 				const row = { id, ...body };
 				shiftsTable.set(id, row);
 				calls.push({ op: 'createShift', id, body });
@@ -462,9 +491,19 @@ function createStatefulMockApi() {
 				calls.push({ op: 'deleteShift', id });
 				return { deleted: [{ id }] };
 			},
+			getQuestion: async (id) => ({
+				data: questionsTable.get(id) ?? null
+			}),
 			createQuestion: async (body) => {
 				maybeFail('createQuestion', { body });
-				const id = `question-db-${seq++}`;
+				const id = body?.id || `question-db-${seq++}`;
+				if (questionsTable.has(id)) {
+					const err = /** @type {Error & { status?: number }} */ (
+						new Error('Unable to complete request.')
+					);
+					err.status = 400;
+					throw err;
+				}
 				const row = { id, ...body };
 				questionsTable.set(id, row);
 				calls.push({ op: 'createQuestion', id, body });
@@ -486,9 +525,19 @@ function createStatefulMockApi() {
 				calls.push({ op: 'deleteQuestion', id });
 				return { deleted: [{ id }] };
 			},
+			getEmail: async (id) => ({
+				data: emailsTable.get(id) ?? null
+			}),
 			createEmail: async (body) => {
 				maybeFail('createEmail', { body });
-				const id = `email-db-${seq++}`;
+				const id = body?.id || `email-db-${seq++}`;
+				if (emailsTable.has(id)) {
+					const err = /** @type {Error & { status?: number }} */ (
+						new Error('Unable to complete request.')
+					);
+					err.status = 400;
+					throw err;
+				}
 				const row = { id, ...body };
 				emailsTable.set(id, row);
 				calls.push({ op: 'createEmail', id, body });
@@ -967,4 +1016,221 @@ test('reconcileVolunteerEventGraph keeps draft status on mid-publish child failu
 	const updateEventCalls = calls.filter((c) => c.op === 'updateEvent');
 	assert.equal(updateEventCalls.length, 1);
 	assert.equal(updateEventCalls[0].body.status, 'published');
+});
+
+test('reconcileVolunteerEventGraph preserves client UUIDs for primary-key idempotency across post-commit timeouts and stateless retries', async () => {
+	const { tables, api } = createStatefulMockApi();
+
+	const eventDetails = {
+		title: 'UUID Idempotent Rally',
+		slug: 'uuid-idempotent-rally',
+		eventTypeSlug: 'ride',
+		status: 'draft',
+		eventStart: '2026-12-15T08:00',
+		eventEnd: '2026-12-15T12:00',
+		timezone: 'UTC',
+		locationName: 'Downtown Plaza',
+		locationAddress: '10 Plaza Way'
+	};
+
+	const draftRole = createDraftOpportunity(eventDetails, [{ value: 'marshal', label: 'Marshal' }], {
+		title: 'Intersection Marshal',
+		shifts: [
+			createDraftShift(eventDetails, {
+				startsAt: '2026-12-15T08:00',
+				endsAt: '2026-12-15T10:00',
+				capacity: '4'
+			}),
+			createDraftShift(eventDetails, {
+				startsAt: '2026-12-15T10:00',
+				endsAt: '2026-12-15T12:00',
+				capacity: '4'
+			})
+		]
+	});
+	const draftQuestion = createDraftQuestion({
+		label: 'Walkie-talkie experience?',
+		opportunityId: draftRole.id
+	});
+	const draftEmail = createDraftEmailTemplate({
+		emailType: 'reminder',
+		sendOffsetMinutes: 1440,
+		subject: 'Marshal briefing',
+		body: 'Arrive 15 minutes early.'
+	});
+
+	// Simulate a network outage right AFTER the 2nd shift POST committed to Postgres,
+	// so neither onCheckpoint nor persistedSnapshot observed the 2nd shift response while offline.
+	let networkOffline = false;
+	let secondShiftCommitted = false;
+	const flakyPostCommitApi = {
+		...api,
+		getShift: async (id) => {
+			if (networkOffline) {
+				throw new Error('Network connection reset after shift commit');
+			}
+			return api.getShift(id);
+		},
+		createShift: async (body) => {
+			if (!secondShiftCommitted && body?.id === draftRole.shifts[1].id) {
+				secondShiftCommitted = true;
+				await api.createShift(body);
+				networkOffline = true;
+				throw new Error('Network connection reset after shift commit');
+			}
+			return api.createShift(body);
+		}
+	};
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-uuid-idempotent',
+				eventDetails,
+				targetStatus: 'draft',
+				opportunities: structuredClone([draftRole]),
+				customQuestions: structuredClone([draftQuestion]),
+				eventEmails: structuredClone([draftEmail]),
+				// Omit persistedSnapshot sharing completely to prove PK-level idempotency
+				persistedSnapshot: createPersistedSnapshot(),
+				api: flakyPostCommitApi
+			}),
+		/Network connection reset after shift commit/
+	);
+
+	// Role + both shifts were committed in DB with their exact client UUIDs before the response dropped
+	assert.equal(tables.opportunities.size, 1);
+	assert.equal(tables.shifts.size, 2);
+	assert.equal(tables.opportunities.has(draftRole.id), true);
+	assert.equal(tables.shifts.has(draftRole.shifts[0].id), true);
+	assert.equal(tables.shifts.has(draftRole.shifts[1].id), true);
+
+	// Network comes back online; retry with a brand-new empty persistedSnapshot (worst-case lost checkpoint)
+	networkOffline = false;
+	const updatedRole = structuredClone(draftRole);
+	updatedRole.title = 'Lead Intersection Marshal';
+	updatedRole.shifts[1].capacity = '6';
+
+	const recovered = await reconcileVolunteerEventGraph({
+		eventId: 'event-uuid-idempotent',
+		eventDetails,
+		targetStatus: 'published',
+		opportunities: [updatedRole],
+		customQuestions: structuredClone([draftQuestion]),
+		eventEmails: structuredClone([draftEmail]),
+		persistedSnapshot: createPersistedSnapshot(),
+		api: flakyPostCommitApi
+	});
+
+	assert.equal(tables.opportunities.size, 1, 'Zero duplicate roles even without shared snapshot');
+	assert.equal(tables.shifts.size, 2, 'Zero duplicate shifts after post-commit network timeout');
+	assert.equal(tables.questions.size, 1);
+	assert.equal(tables.emails.size, 1);
+	assert.equal(tables.opportunities.get(draftRole.id)?.title, 'Lead Intersection Marshal');
+	assert.equal(tables.shifts.get(draftRole.shifts[1].id)?.capacity, 6);
+	assert.equal(recovered.opportunities[0].id, draftRole.id);
+	assert.equal(recovered.opportunities[0].shifts[1].id, draftRole.shifts[1].id);
+});
+
+test('reconcileVolunteerEventGraph detaches questions when a partially created role is removed before retry', async () => {
+	const { tables, setFailRule, api } = createStatefulMockApi();
+	let snapshot = createPersistedSnapshot();
+
+	const eventDetails = {
+		title: 'Mid-Save Edit Retry',
+		slug: 'mid-save-edit-retry',
+		eventTypeSlug: 'ride',
+		status: 'draft',
+		eventStart: '2026-12-20T09:00',
+		eventEnd: '2026-12-20T12:00',
+		timezone: 'UTC'
+	};
+
+	let opportunities = [
+		{
+			id: 'local-role-temp',
+			title: 'Temporary Role',
+			opportunityType: 'marshal',
+			shifts: [
+				{
+					id: 'local-shift-temp-1',
+					startsAt: '2026-12-20T09:00',
+					endsAt: '2026-12-20T10:30',
+					timezone: 'UTC'
+				},
+				{
+					id: 'local-shift-temp-2',
+					startsAt: '2026-12-20T10:30',
+					endsAt: '2026-12-20T12:00',
+					timezone: 'UTC'
+				}
+			]
+		}
+	];
+	let questions = [
+		{
+			id: 'local-question-keep',
+			fieldKey: 'emergency-note',
+			label: 'Any medical notes?',
+			fieldType: 'text',
+			isRequired: false,
+			optionsRaw: '',
+			opportunityId: 'local-role-temp'
+		}
+	];
+
+	let shiftAttempts = 0;
+	setFailRule((op) => {
+		if (op === 'createShift') {
+			shiftAttempts += 1;
+			if (shiftAttempts === 2) {
+				throw new Error('Second shift failed');
+			}
+		}
+	});
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-remove-partial-role',
+				eventDetails,
+				targetStatus: 'draft',
+				opportunities,
+				customQuestions: questions,
+				eventEmails: [],
+				persistedSnapshot: snapshot,
+				onCheckpoint(cp) {
+					opportunities = cp.opportunities;
+					questions = cp.customQuestions;
+					snapshot = cp.persistedSnapshot;
+				},
+				api
+			}),
+		/Second shift failed/
+	);
+
+	assert.equal(tables.opportunities.size, 1);
+	assert.equal(tables.shifts.size, 1);
+
+	// Before retrying, user removes the partially created role (even if question still carried old local ID)
+	setFailRule(null);
+	const afterRetry = await reconcileVolunteerEventGraph({
+		eventId: 'event-remove-partial-role',
+		eventDetails,
+		targetStatus: 'draft',
+		opportunities: [],
+		customQuestions: [{ ...questions[0], opportunityId: 'local-role-temp' }],
+		eventEmails: [],
+		persistedSnapshot: snapshot,
+		api
+	});
+
+	assert.equal(tables.opportunities.size, 0, 'Partially created role cleaned up on retry');
+	assert.equal(tables.shifts.size, 0, 'Partially created shift cleaned up on retry');
+	assert.equal(
+		tables.questions.size,
+		1,
+		'Question detached before role delete instead of cascading'
+	);
+	assert.equal(afterRetry.customQuestions[0].opportunityId, '');
 });

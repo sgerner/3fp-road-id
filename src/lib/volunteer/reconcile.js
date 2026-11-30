@@ -15,9 +15,63 @@ function slugifyKey(text) {
 		.replace(/-+/g, '-');
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function normalizeEntityId(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
+}
+
+function isUuid(value) {
+	return UUID_PATTERN.test(normalizeEntityId(value));
+}
+
+function isDuplicateKeyError(error) {
+	if (!error) return false;
+	const code = String(error?.code ?? error?.payload?.code ?? '').trim();
+	if (code === '23505' || error?.status === 409) return true;
+	const msg = String(error?.message ?? error?.payload?.error ?? '');
+	return /duplicate key|already exists|unique constraint/i.test(msg);
+}
+
+function isAuthError(error) {
+	return error?.status === 401 || error?.status === 403 || String(error?.code ?? '') === '42501';
+}
+
+async function createOrRecoverByUuid({
+	candidateUuid,
+	createPayload,
+	updatePayload,
+	createFn,
+	getFn,
+	updateFn,
+	matchesParent,
+	apiOptions
+}) {
+	const payloadToCreate = candidateUuid ? { id: candidateUuid, ...createPayload } : createPayload;
+	try {
+		return await createFn(payloadToCreate, apiOptions);
+	} catch (createError) {
+		if (!candidateUuid || isAuthError(createError)) {
+			throw createError;
+		}
+		let confirmedExisting = isDuplicateKeyError(createError);
+		if (!confirmedExisting && typeof getFn === 'function') {
+			const existingRes = await getFn(candidateUuid, apiOptions).catch(() => null);
+			const existingRow = existingRes?.data ?? existingRes ?? null;
+			if (
+				existingRow &&
+				normalizeEntityId(existingRow.id) === candidateUuid &&
+				(!matchesParent || matchesParent(existingRow))
+			) {
+				confirmedExisting = true;
+			}
+		}
+		if (!confirmedExisting) {
+			throw createError;
+		}
+		return updateFn(candidateUuid, updatePayload, apiOptions);
+	}
 }
 
 function isSentOrImmediateEmail(email) {
@@ -298,19 +352,23 @@ function normalizeShiftTimes(shift, fallbackStart, fallbackEnd) {
  *   opportunities?: any[],
  *   customQuestions?: any[],
  *   eventEmails?: any[],
- *   persistedSnapshot: ReturnType<typeof createPersistedSnapshot>,
+ *   persistedSnapshot?: ReturnType<typeof createPersistedSnapshot>,
  *   onCheckpoint?: (checkpoint: VolunteerReconcileCheckpoint) => void,
  *   api: {
  *     updateEvent: (id: string, body: any, options?: any) => Promise<any>,
+ *     getOpportunity?: (id: string, options?: any) => Promise<any>,
  *     createOpportunity: (body: any, options?: any) => Promise<any>,
  *     updateOpportunity: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteOpportunity: (id: string, options?: any) => Promise<any>,
+ *     getShift?: (id: string, options?: any) => Promise<any>,
  *     createShift: (body: any, options?: any) => Promise<any>,
  *     updateShift: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteShift: (id: string, options?: any) => Promise<any>,
+ *     getQuestion?: (id: string, options?: any) => Promise<any>,
  *     createQuestion: (body: any, options?: any) => Promise<any>,
  *     updateQuestion: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteQuestion: (id: string, options?: any) => Promise<any>,
+ *     getEmail?: (id: string, options?: any) => Promise<any>,
  *     createEmail: (body: any, options?: any) => Promise<any>,
  *     updateEmail: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteEmail: (id: string, options?: any) => Promise<any>
@@ -326,7 +384,7 @@ export async function reconcileVolunteerEventGraph({
 	opportunities = [],
 	customQuestions = [],
 	eventEmails = [],
-	persistedSnapshot,
+	persistedSnapshot = createPersistedSnapshot(),
 	onCheckpoint,
 	api,
 	apiOptions = {}
@@ -390,11 +448,16 @@ export async function reconcileVolunteerEventGraph({
 		return {
 			...opp,
 			id: resolvedOppId,
-			shifts: (opp?.shifts ?? []).map((shift) => {
+			shifts: (opp?.shifts ?? []).map((shift, shiftIndex) => {
 				const explicitShiftId = normalizeEntityId(shift?.id);
-				const resolvedShiftId = explicitShiftId
-					? (maps.shiftIdByLocalId.get(explicitShiftId) ?? explicitShiftId)
-					: '';
+				const lookupShiftKey =
+					explicitShiftId ||
+					(resolvedOppId
+						? `anon-shift:${resolvedOppId}:${shiftIndex}:${String(shift?.startsAt ?? '')}:${String(shift?.endsAt ?? '')}`
+						: '');
+				const resolvedShiftId = lookupShiftKey
+					? (maps.shiftIdByLocalId.get(lookupShiftKey) ?? explicitShiftId)
+					: explicitShiftId;
 				return {
 					...shift,
 					id: resolvedShiftId
@@ -515,12 +578,37 @@ export async function reconcileVolunteerEventGraph({
 				title: trimmedOppTitle
 			};
 		} else {
-			const createdRes = await api.createOpportunity(oppPayload, apiOptions);
+			const candidateOppUuid = isUuid(resolvedOppId)
+				? resolvedOppId
+				: isUuid(explicitOppId)
+					? explicitOppId
+					: '';
+			const oppUpdatePayload = buildOpportunityPayload(
+				{
+					...opportunity,
+					title: trimmedOppTitle,
+					opportunityType: opportunity.opportunityType || 'other',
+					locationName: opportunity.locationName || nextEventDetails.locationName || '',
+					locationNotes: opportunity.locationNotes || nextEventDetails.locationAddress || ''
+				},
+				undefined
+			);
+			const createdRes = await createOrRecoverByUuid({
+				candidateUuid: candidateOppUuid,
+				createPayload: oppPayload,
+				updatePayload: oppUpdatePayload,
+				createFn: api.createOpportunity,
+				getFn: api.getOpportunity,
+				updateFn: api.updateOpportunity,
+				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				apiOptions
+			});
 			const createdOpp = createdRes?.data ?? createdRes;
-			if (!createdOpp?.id) {
+			const resolvedCreatedOppId = normalizeEntityId(createdOpp?.id) || candidateOppUuid;
+			if (!resolvedCreatedOppId) {
 				throw new Error(`Unable to save role “${opportunity.title}”.`);
 			}
-			remoteOppId = normalizeEntityId(createdOpp.id);
+			remoteOppId = resolvedCreatedOppId;
 			if (lookupOppKey) maps.opportunityIdByLocalId.set(lookupOppKey, remoteOppId);
 			if (explicitOppId) maps.opportunityIdByLocalId.set(explicitOppId, remoteOppId);
 			if (resolvedOppId) maps.opportunityIdByLocalId.set(resolvedOppId, remoteOppId);
@@ -615,12 +703,39 @@ export async function reconcileVolunteerEventGraph({
 				workingOpportunities[oppIndex].shifts[shiftIndex] = updatedShiftState;
 				nextShifts.push(updatedShiftState);
 			} else {
-				const createdShiftRes = await api.createShift(shiftPayload, apiOptions);
+				const candidateShiftUuid = isUuid(resolvedShiftId)
+					? resolvedShiftId
+					: isUuid(explicitShiftId)
+						? explicitShiftId
+						: '';
+				const shiftUpdatePayload = buildShiftPayload(
+					{
+						...shift,
+						startsAt: windowValues.startsAt,
+						endsAt: windowValues.endsAt,
+						timezone: shift.timezone || nextEventDetails.timezone || 'UTC',
+						locationName:
+							shift.locationName || opportunity.locationName || nextEventDetails.locationName || '',
+						locationAddress: shift.locationAddress || nextEventDetails.locationAddress || ''
+					},
+					undefined
+				);
+				const createdShiftRes = await createOrRecoverByUuid({
+					candidateUuid: candidateShiftUuid,
+					createPayload: shiftPayload,
+					updatePayload: shiftUpdatePayload,
+					createFn: api.createShift,
+					getFn: api.getShift,
+					updateFn: api.updateShift,
+					matchesParent: (row) =>
+						String(row?.opportunity_id ?? row?.opportunityId ?? '') === String(remoteOppId),
+					apiOptions
+				});
 				const createdShift = createdShiftRes?.data ?? createdShiftRes;
-				if (!createdShift?.id) {
+				const remoteShiftId = normalizeEntityId(createdShift?.id) || candidateShiftUuid;
+				if (!remoteShiftId) {
 					throw new Error('Unable to save shift.');
 				}
-				const remoteShiftId = normalizeEntityId(createdShift.id);
 				if (lookupShiftKey) maps.shiftIdByLocalId.set(lookupShiftKey, remoteShiftId);
 				if (explicitShiftId) maps.shiftIdByLocalId.set(explicitShiftId, remoteShiftId);
 				if (resolvedShiftId) maps.shiftIdByLocalId.set(resolvedShiftId, remoteShiftId);
@@ -683,7 +798,9 @@ export async function reconcileVolunteerEventGraph({
 			resolvedQId && persistedSnapshot.questions.has(resolvedQId)
 		);
 		const qOppKey = normalizeEntityId(question.opportunityId);
-		const mappedOppId = qOppKey ? (localToRemoteOppId.get(qOppKey) ?? null) : null;
+		const candidateOppId = qOppKey ? (localToRemoteOppId.get(qOppKey) ?? null) : null;
+		const mappedOppId =
+			candidateOppId && keptOpportunityIds.has(candidateOppId) ? candidateOppId : null;
 		const fieldKey = uniqueFieldKeys[index];
 
 		const questionPayload = buildQuestionPayload(
@@ -713,12 +830,36 @@ export async function reconcileVolunteerEventGraph({
 			workingQuestions[index] = updatedQState;
 			nextQuestions.push(updatedQState);
 		} else {
-			const createdQRes = await api.createQuestion(questionPayload, apiOptions);
+			const candidateQId = isUuid(resolvedQId)
+				? resolvedQId
+				: isUuid(explicitQId)
+					? explicitQId
+					: '';
+			const questionUpdatePayload = buildQuestionPayload(
+				{
+					...question,
+					label: question.label.trim(),
+					opportunityId: mappedOppId,
+					fieldKey,
+					position: index
+				},
+				undefined
+			);
+			const createdQRes = await createOrRecoverByUuid({
+				candidateUuid: candidateQId,
+				createPayload: questionPayload,
+				updatePayload: questionUpdatePayload,
+				createFn: api.createQuestion,
+				getFn: api.getQuestion,
+				updateFn: api.updateQuestion,
+				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				apiOptions
+			});
 			const createdQ = createdQRes?.data ?? createdQRes;
-			if (!createdQ?.id) {
+			const remoteQId = normalizeEntityId(createdQ?.id) || candidateQId;
+			if (!remoteQId) {
 				throw new Error(`Unable to save question “${question.label}”.`);
 			}
-			const remoteQId = normalizeEntityId(createdQ.id);
 			if (lookupQKey) maps.questionIdByLocalId.set(lookupQKey, remoteQId);
 			if (explicitQId) maps.questionIdByLocalId.set(explicitQId, remoteQId);
 			if (resolvedQId) maps.questionIdByLocalId.set(resolvedQId, remoteQId);
@@ -801,12 +942,27 @@ export async function reconcileVolunteerEventGraph({
 			workingEmails[workingIndex] = updatedEmailState;
 			nextEditableEmails.push(updatedEmailState);
 		} else {
-			const createdEmailRes = await api.createEmail(emailPayload, apiOptions);
+			const candidateEmailUuid = isUuid(resolvedEmailId)
+				? resolvedEmailId
+				: isUuid(explicitId)
+					? explicitId
+					: '';
+			const emailUpdatePayload = buildEmailPayload(email, undefined);
+			const createdEmailRes = await createOrRecoverByUuid({
+				candidateUuid: candidateEmailUuid,
+				createPayload: emailPayload,
+				updatePayload: emailUpdatePayload,
+				createFn: api.createEmail,
+				getFn: api.getEmail,
+				updateFn: api.updateEmail,
+				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				apiOptions
+			});
 			const createdEmail = createdEmailRes?.data ?? createdEmailRes;
-			if (!createdEmail?.id) {
+			const remoteEmailId = normalizeEntityId(createdEmail?.id) || candidateEmailUuid;
+			if (!remoteEmailId) {
 				throw new Error('Unable to save scheduled email.');
 			}
-			const remoteEmailId = normalizeEntityId(createdEmail.id);
 			if (lookupKey) maps.emailIdByLocalId.set(lookupKey, remoteEmailId);
 			if (explicitId) maps.emailIdByLocalId.set(explicitId, remoteEmailId);
 			if (resolvedEmailId) maps.emailIdByLocalId.set(resolvedEmailId, remoteEmailId);

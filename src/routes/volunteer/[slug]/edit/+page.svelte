@@ -126,6 +126,7 @@
 	let savedOpportunities = $state(initialOpportunities);
 	let savedCustomQuestions = $state(initialQuestions);
 	let savedEventEmails = $state(initialEmails);
+	let hasUncommittedPartialSave = $state(false);
 
 	const savedStateSignature = $derived(
 		computeFullStateSignature(
@@ -138,7 +139,9 @@
 	const currentStateSignature = $derived(
 		computeFullStateSignature(eventDetails, opportunities, customQuestions, eventEmails)
 	);
-	const isDirty = $derived(currentStateSignature !== savedStateSignature);
+	const isDirty = $derived(
+		hasUncommittedPartialSave || currentStateSignature !== savedStateSignature
+	);
 
 	let hostGroups = $state(pageData.hostGroups ?? []);
 	const initialHostGroupId = $derived(eventRecord.host_group_id ?? eventRecord.hostGroupId ?? '');
@@ -528,6 +531,7 @@
 
 		saving = true;
 		saveIntent = intent;
+		let checkpointedDuringAttempt = false;
 		try {
 			const reconciled = await saveVolunteerEventGraph({
 				eventId,
@@ -539,6 +543,8 @@
 				eventEmails,
 				persistedSnapshot,
 				onCheckpoint(checkpoint) {
+					checkpointedDuringAttempt = true;
+					hasUncommittedPartialSave = true;
 					if (checkpoint.eventRecord && typeof checkpoint.eventRecord === 'object') {
 						eventRecord = { ...eventRecord, ...checkpoint.eventRecord };
 					}
@@ -563,6 +569,7 @@
 			eventEmails = reconciled.eventEmails;
 			persistedSnapshot = reconciled.persistedSnapshot;
 			persistedStatus = normalizedTargetStatus;
+			hasUncommittedPartialSave = false;
 			savedEventDetails = { ...mergedDetails };
 			savedOpportunities = reconciled.opportunities;
 			savedCustomQuestions = reconciled.customQuestions;
@@ -588,6 +595,9 @@
 			saveSuccess = message;
 			notifySuccess(message);
 		} catch (err) {
+			if (checkpointedDuringAttempt) {
+				hasUncommittedPartialSave = true;
+			}
 			const msg = err?.message || 'Unable to save event changes.';
 			saveError = msg;
 			notifyError(msg);

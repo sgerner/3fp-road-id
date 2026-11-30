@@ -1183,11 +1183,15 @@
 			const eventId = createdEvent.id;
 
 			if (isRetryingCreatedEvent || hasChildEntities || createdEvent.status !== normalizedStatus) {
+				const resolvedRetrySlug =
+					eventDetails.slug ||
+					createdEvent.slug ||
+					(await ensureUniqueEventSlug(slugify(eventDetails.title) || 'volunteer-event'));
 				const reconciled = await saveVolunteerEventGraph({
 					eventId,
 					eventDetails: {
 						...eventDetails,
-						slug: eventDetails.slug || createdEvent.slug || slugify(eventDetails.title),
+						slug: resolvedRetrySlug,
 						hostGroupId: sponsorshipGroupId ? '' : eventDetails.hostGroupId
 					},
 					currentStatus: String(createdEvent.status || 'draft'),
@@ -1277,6 +1281,9 @@
 		} catch (error) {
 			if (previousStatus !== normalizedStatus) {
 				updateEventDetails({ status: previousStatus }, { markDirty: false });
+			}
+			if (pendingCreatedEvent?.id) {
+				isDirty = true;
 			}
 			saveError = error?.message || 'Unable to save event right now.';
 		} finally {

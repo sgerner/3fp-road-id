@@ -123,10 +123,10 @@ export function buildShiftPayload(patch, opportunityId) {
 	if (opportunityId !== undefined) payload.opportunity_id = opportunityId;
 	if ('startsAt' in patch) payload.starts_at = toIso(patch.startsAt);
 	if ('endsAt' in patch) payload.ends_at = toIso(patch.endsAt);
-	if (payload.starts_at && payload.ends_at) {
+	if ('startsAt' in patch && payload.starts_at && ('endsAt' in patch || !payload.ends_at)) {
 		const startsAtMs = Date.parse(payload.starts_at);
-		const endsAtMs = Date.parse(payload.ends_at);
-		if (Number.isFinite(startsAtMs) && Number.isFinite(endsAtMs) && endsAtMs <= startsAtMs) {
+		const endsAtMs = payload.ends_at ? Date.parse(payload.ends_at) : Number.NaN;
+		if (Number.isFinite(startsAtMs) && (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs)) {
 			payload.ends_at = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
 		}
 	}
