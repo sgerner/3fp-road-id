@@ -7,6 +7,8 @@
 	import { onDestroy } from 'svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 
 	let { data, cashAccounts, today, accountLabel, formatDate, formatCents } = $props();
 
@@ -1097,18 +1099,18 @@
 						align="start"
 					>
 						{#snippet actions()}
-							<label class="btn btn-sm preset-tonal-surface cursor-pointer font-semibold">
-								<IconUpload class="h-4 w-4" />
+							<FileUploadTrigger
+								inputId="reconciliation-statement-file"
+								name="statementFile"
+								accept="application/pdf,image/jpeg,image/png,image/webp"
+								disabled={workspaceClosed}
+								resetOnSelect={false}
+								class="btn btn-sm preset-tonal-surface font-semibold"
+								onchange={onStatementFileChange}
+							>
+								<IconUpload class="h-4 w-4" aria-hidden="true" />
 								<span>Choose statement</span>
-								<input
-									id="reconciliation-statement-file"
-									class="sr-only"
-									type="file"
-									name="statementFile"
-									accept="application/pdf,image/jpeg,image/png,image/webp"
-									onchange={onStatementFileChange}
-								/>
-							</label>
+							</FileUploadTrigger>
 						{/snippet}
 					</ManageCardHeader>
 					<div class="border-surface-500/10 bg-surface-500/5 space-y-3 rounded-xl border p-3">
@@ -1469,9 +1471,17 @@
 					</div>
 				</div>
 
-				<aside class="min-w-0 space-y-4">
+				<LandmarkAside
+					class="min-w-0 space-y-4"
+					ariaLabelledby="reconciliation-three-way-review-heading"
+				>
 					<div class="border-surface-500/10 space-y-3 rounded-xl border p-4">
-						<ManageCardHeader as="h3" title="Three-way review" titleClass="text-base font-bold">
+						<ManageCardHeader
+							as="h3"
+							titleId="reconciliation-three-way-review-heading"
+							title="Three-way review"
+							titleClass="text-base font-bold"
+						>
 							{#snippet badges()}
 								<span class="badge preset-tonal-primary px-2 py-0.5 text-[10px] font-bold"
 									>{matchedLineCount} matched</span
@@ -1631,7 +1641,7 @@
 							</p>
 						{/if}
 					</div>
-				</aside>
+				</LandmarkAside>
 			</div>
 
 			<details

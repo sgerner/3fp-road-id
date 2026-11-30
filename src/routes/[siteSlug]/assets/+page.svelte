@@ -125,7 +125,7 @@
 					type="search"
 					placeholder="Search links and files..."
 					bind:value={searchQuery}
-					class="search-input w-full rounded-xl border py-3 pr-4 pl-10 text-sm focus:ring-2 focus:outline-none"
+					class="search-input min-h-11 w-full rounded-xl border py-3 pr-4 pl-10 text-base focus:ring-2 focus:outline-none"
 				/>
 			</div>
 		</div>

@@ -92,17 +92,17 @@ function walkAst(node, visit) {
 function inspectSvelteSourceTitleCoverage(source) {
 	const ast = parse(source, { modern: true });
 	let foundTitle = false;
-	let detail = 'missing <svelte:head><title> or <PageTitle>';
+	let detail = 'missing <svelte:head><title>, <PageTitle>, or <SeoHead>';
 
 	walkAst(ast.fragment, (node) => {
 		if (foundTitle) return;
 
-		if (node.type === 'Component' && node.name === 'PageTitle') {
+		if (node.type === 'Component' && (node.name === 'PageTitle' || node.name === 'SeoHead')) {
 			const titleAttr = (node.attributes || []).find(
 				(/** @type {any} */ attr) => attr.type === 'Attribute' && attr.name === 'title'
 			);
 			if (!titleAttr || titleAttr.value === true) {
-				detail = '<PageTitle> missing title prop';
+				detail = `<${node.name}> missing title prop`;
 				return;
 			}
 			const chunks = Array.isArray(titleAttr.value) ? titleAttr.value : [titleAttr.value];
@@ -117,11 +117,11 @@ function inspectSvelteSourceTitleCoverage(source) {
 				.join('')
 				.trim();
 			if (!textValue || textValue === SITE_NAME) {
-				detail = `<PageTitle> has generic or empty title (${textValue || 'empty'})`;
+				detail = `<${node.name}> has generic or empty title (${textValue || 'empty'})`;
 				return;
 			}
 			foundTitle = true;
-			detail = `PageTitle(${textValue})`;
+			detail = `${node.name}(${textValue})`;
 			return;
 		}
 
@@ -176,7 +176,11 @@ function resolveLocalSvelteImports(svelteFilePath, source) {
 		} else if (specifier.startsWith('.')) {
 			candidate = path.resolve(path.dirname(svelteFilePath), specifier);
 		}
-		if (candidate && fs.existsSync(candidate)) {
+		if (
+			candidate &&
+			fs.existsSync(candidate) &&
+			!/\/(?:PageTitle|SeoHead)\.svelte$/.test(candidate.replace(/\\/g, '/'))
+		) {
 			importedPaths.push(candidate);
 		}
 	}
@@ -662,8 +666,14 @@ test('automated route title guard verifies all 70 rendered page routes supply de
 		inspectSvelteSourceTitleCoverage('<PageTitle title="" />').hasDescriptiveTitle,
 		false
 	);
+	assert.equal(inspectSvelteSourceTitleCoverage('<SeoHead title="" />').hasDescriptiveTitle, false);
 	assert.equal(
 		inspectSvelteSourceTitleCoverage('<PageTitle title="Groups" />').hasDescriptiveTitle,
+		true
+	);
+	assert.equal(
+		inspectSvelteSourceTitleCoverage('<SeoHead title={`${seoTitle} | 3 Feet Please`} />')
+			.hasDescriptiveTitle,
 		true
 	);
 

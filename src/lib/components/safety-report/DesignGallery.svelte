@@ -139,6 +139,12 @@
 			placement: 'Group rides, newcomer sessions, community events',
 			customize: 'Local groups, meeting details, pace, and accessibility'
 		},
+		'13-pretest-your-message': {
+			audience: 'Local groups preparing a campaign',
+			action: 'Check a draft with five people before printing it.',
+			placement: 'Planning meetings and volunteer sessions',
+			customize: 'The draft being tested and the audience you ask'
+		},
 		'11-arizona-riding-essentials': {
 			audience: 'New riders and families in Arizona',
 			action: 'Plan a ride with local gear, route, and heat-preparedness guidance.',
@@ -439,68 +445,81 @@
 	aria-labelledby="gallery-dialog-title"
 >
 	{#if activeSet && activePage}
-		<div class="dialog-top">
-			<p class="eyebrow">
-				Set {activeIndex + 1} / {results.length} · {displayType(activeSet.kind)} · Page {activePage.page}
-				of {activeSet.pageCount}
-			</p>
-			<button type="button" class="close" onclick={closeImage} aria-label="Close preview">×</button>
-		</div>
-		<h2 id="gallery-dialog-title">{activeSet.title}</h2>
-		{#if activeSet.pageCount > 1}
-			<div class="dialog-pages" role="group" aria-label="Select page in design set">
-				{#each activeSet.pages as pageItem, idx (pageItem.id)}
-					<button
-						type="button"
-						aria-pressed={activePageIndex === idx}
-						onclick={() => (activePageIndex = idx)}>Page {pageItem.page}</button
-					>
-				{/each}
+		<div class="dialog-header">
+			<div class="dialog-top">
+				<p class="eyebrow">
+					Set {activeIndex + 1} / {results.length} · {displayType(activeSet.kind)} · Page {activePage.page}
+					of {activeSet.pageCount}
+				</p>
+				<button type="button" class="close" onclick={closeImage} aria-label="Close preview"
+					>×</button
+				>
 			</div>
-		{/if}
-		{#key activePage.id}<img
-				class="full-image"
-				src={activePage.src}
-				alt={activePage.alt}
-				in:fade={{ duration: reducedMotion ? 0 : 180 }}
-			/>{/key}
-		<p class="caption">{activePage.alt}</p>
-		<div class="actions">
-			{#if activeSet.pdfUrl}<a class="download-primary" href={activeSet.pdfUrl} download
-					>Download PDF set ↓ <small>{bytes(activeSet.pdfBytes)}</small></a
-				>{/if}
-			{#if activePage.pngUrl}<a href={activePage.pngUrl} download
-					>Download PNG (page {activePage.page}) ↓ <small>{bytes(activePage.pngBytes)}</small></a
-				>{/if}
-			{#if activeSet.canvaTemplateUrl}<a
-					class="template-link"
-					href={activeSet.canvaTemplateUrl}
-					target="_blank"
-					rel="noopener noreferrer">Make your own Canva copy ↗</a
-				>{/if}
-			{#if activeSet.editableUrl}<a href={activeSet.editableUrl} download
-					>Download editable PowerPoint ↓ <small>{bytes(activeSet.editableBytes)}</small></a
-				>{/if}
-			{#if onAsk}<button
-					type="button"
-					onclick={async () => {
-						const question = `Help me adapt this template set for our community: ${activeSet.title} (${activePage.alt}).`;
-						closeImage();
-						await tick();
-						onAsk(question);
-					}}>Ask about this template →</button
-				>{/if}
+			<h2 id="gallery-dialog-title">{activeSet.title}</h2>
 		</div>
-		<p class="download-note">
-			The PDF and PowerPoint downloads include {activeSet.pageCount === 1
-				? 'the complete design'
-				: `all ${activeSet.pageCount} pages in this set`} ({formatSize(activeSet)}). Canva opens a
-			copy-safe template; check final layout, local rules, and QR links after editing.
-		</p>
-		<div class="navigation">
-			<button type="button" onclick={() => moveSet(-1)}>← Previous set</button><span
-				>Use Left / Right arrow keys to step pages</span
-			><button type="button" onclick={() => moveSet(1)}>Next set →</button>
+
+		<div class="dialog-body">
+			{#if activeSet.pageCount > 1}
+				<div class="dialog-pages" role="group" aria-label="Select page in design set">
+					{#each activeSet.pages as pageItem, idx (pageItem.id)}
+						<button
+							type="button"
+							aria-pressed={activePageIndex === idx}
+							onclick={() => (activePageIndex = idx)}>Page {pageItem.page}</button
+						>
+					{/each}
+				</div>
+			{/if}
+			{#key activePage.id}<img
+					class="full-image"
+					src={activePage.src}
+					alt={activePage.alt}
+					in:fade={{ duration: reducedMotion ? 0 : 180 }}
+				/>{/key}
+			<p class="caption">{activePage.alt}</p>
+			<p class="download-note">
+				The PDF and PowerPoint downloads include {activeSet.pageCount === 1
+					? 'the complete design'
+					: `all ${activeSet.pageCount} pages in this set`} ({formatSize(activeSet)}). Canva opens a
+				copy-safe template; check final layout, local rules, and QR links after editing.
+			</p>
+		</div>
+
+		<div class="dialog-footer">
+			<div class="actions">
+				{#if activeSet.pdfUrl}<a class="download-primary" href={activeSet.pdfUrl} download
+						>Download PDF set ↓ <small>{bytes(activeSet.pdfBytes)}</small></a
+					>{/if}
+				{#if activePage.pngUrl}<a
+						class:download-primary={!activeSet.pdfUrl}
+						href={activePage.pngUrl}
+						download
+						>Download PNG (page {activePage.page}) ↓ <small>{bytes(activePage.pngBytes)}</small></a
+					>{/if}
+				{#if activeSet.canvaTemplateUrl}<a
+						class="template-link"
+						href={activeSet.canvaTemplateUrl}
+						target="_blank"
+						rel="noopener noreferrer">Make your own Canva copy ↗</a
+					>{/if}
+				{#if activeSet.editableUrl}<a href={activeSet.editableUrl} download
+						>Download editable PowerPoint ↓ <small>{bytes(activeSet.editableBytes)}</small></a
+					>{/if}
+				{#if onAsk}<button
+						type="button"
+						onclick={async () => {
+							const question = `Help me adapt this template set for our community: ${activeSet.title} (${activePage.alt}).`;
+							closeImage();
+							await tick();
+							onAsk(question);
+						}}>Ask about this template&nbsp;→</button
+					>{/if}
+			</div>
+			<div class="navigation">
+				<button type="button" onclick={() => moveSet(-1)}>← Previous set</button><span
+					>Use Left / Right arrow keys to step pages</span
+				><button type="button" onclick={() => moveSet(1)}>Next set →</button>
+			</div>
 		</div>
 	{/if}
 </dialog>
@@ -612,11 +631,15 @@
 		color: var(--dg-ink);
 		border: 2px solid var(--dg-border);
 		background-color: var(--dg-paper);
-		font-size: 0.95rem;
+		font-size: 1rem;
 		font-weight: 600;
 		text-transform: none;
 	}
 	.reset-filters {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
 		min-height: 44px;
 		padding: 0.7rem 1rem;
 		border: 2px solid var(--dg-ink);
@@ -642,7 +665,7 @@
 		border-top: 4px solid var(--dg-purple);
 		background: var(--dg-paper);
 		padding: 1rem;
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	.preview-frame {
 		background: var(--dg-soft);
@@ -692,11 +715,17 @@
 		font-weight: 750;
 	}
 	.page-stepper button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
 		border: 0;
 		background: var(--dg-soft);
 		color: var(--dg-ink);
-		padding: 0.35rem 0.7rem;
-		font-size: 1rem;
+		padding: 0.5rem 0.85rem;
+		font-size: 1.1rem;
 		font-weight: 800;
 	}
 	.page-stepper button:hover {
@@ -714,14 +743,18 @@
 	}
 	.campaign-guidance {
 		margin-top: 0.75rem;
-		padding-top: 0.65rem;
+		padding-top: 0.35rem;
 		border-top: 1px solid var(--dg-line);
 		font-size: 0.85rem;
 		line-height: 1.45;
 	}
 	.campaign-guidance > summary {
+		display: flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		cursor: pointer;
-		padding-block: 0.3rem;
+		padding-block: 0.45rem;
 		color: var(--dg-muted);
 		font-size: 0.84rem;
 		font-weight: 750;
@@ -750,8 +783,13 @@
 		padding-top: 0.9rem;
 	}
 	.card-actions a {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		font-size: 0.78rem;
-		padding: 0.48rem 0.6rem;
+		padding: 0.5rem 0.75rem;
 		background: var(--dg-soft);
 		color: var(--dg-purple);
 		border: 1px solid var(--dg-border);
@@ -777,9 +815,8 @@
 		margin: auto;
 		width: min(1100px, calc(100% - 2rem));
 		max-width: 1100px;
-		max-height: 90vh;
-		overflow: auto;
-		padding: clamp(1rem, 4vw, 2.25rem);
+		max-height: min(90vh, calc(100dvh - 2rem));
+		padding: 0;
 		color: var(--dg-ink);
 		background: var(--dg-paper);
 		border: 2px solid var(--dg-ink);
@@ -787,6 +824,9 @@
 		border-radius: 0;
 	}
 	dialog[open] {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
 		animation: gallery-arrive 0.18s ease-out;
 	}
 	@keyframes gallery-arrive {
@@ -802,32 +842,64 @@
 	dialog::backdrop {
 		background: rgb(35 20 58 / 0.8);
 	}
+	.dialog-header {
+		flex-shrink: 0;
+		padding: clamp(0.85rem, 2.5vw, 1.5rem) clamp(1rem, 3.5vw, 2.25rem) 0.75rem;
+		border-bottom: 1px solid var(--dg-line);
+		background: var(--dg-paper);
+	}
+	.dialog-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding: clamp(0.75rem, 2vw, 1.25rem) clamp(1rem, 3.5vw, 2.25rem);
+	}
+	.dialog-footer {
+		flex-shrink: 0;
+		padding: 0.75rem clamp(1rem, 3.5vw, 2.25rem) clamp(0.85rem, 2.5vw, 1.5rem);
+		border-top: 1px solid var(--dg-border);
+		background: var(--dg-soft);
+	}
 	.dialog-top {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 1rem;
+		gap: 0.75rem;
 	}
 	.close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
+		flex-shrink: 0;
 		border: 0;
 		background: transparent;
 		color: var(--dg-ink);
-		font-size: 2.25rem;
+		font-size: 2rem;
 		line-height: 1;
-		padding: 0.1rem 0.4rem;
+		padding: 0.25rem;
 	}
 	dialog h2 {
-		font-size: clamp(1.4rem, 2.8vw, 2.2rem);
-		margin-bottom: 0.75rem;
+		font-size: clamp(1.2rem, 2.6vw, 2rem);
+		line-height: 1.15;
+		margin: 0.25rem 0 0;
 	}
 	.dialog-pages {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.4rem;
-		margin: 0.75rem 0;
+		margin: 0 0 0.75rem;
 	}
 	.dialog-pages button {
-		padding: 0.4rem 0.7rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
+		padding: 0.5rem 0.85rem;
 		border: 2px solid var(--dg-border);
 		background: var(--dg-paper);
 		color: var(--dg-ink);
@@ -842,34 +914,45 @@
 	.full-image {
 		display: block;
 		max-width: 100%;
-		max-height: 60vh;
+		max-height: min(46dvh, 420px);
 		width: auto;
 		height: auto;
-		margin: 1.25rem auto;
+		margin: 0.25rem auto 0.85rem;
 		object-fit: contain;
 		background: var(--color-surface-50);
 	}
 	.caption {
 		max-width: 65rem;
-		line-height: 1.6;
-		margin-bottom: 1rem;
+		line-height: 1.5;
+		margin: 0 0 0.65rem;
 	}
 	.actions,
 	.navigation {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.75rem 1.25rem;
+		gap: 0.5rem 1rem;
 	}
 	.actions a,
 	.actions button {
+		display: inline-flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.25rem 0.4rem;
+		box-sizing: border-box;
+		min-height: 44px;
+		min-width: 0;
+		padding: 0.5rem 0.25rem;
 		color: var(--dg-purple);
+		font-size: 0.88rem;
 		font-weight: 800;
+		text-align: left;
 		text-decoration: underline;
 		text-underline-offset: 0.2em;
 	}
 	.actions .download-primary,
 	.actions .template-link {
+		justify-content: center;
 		padding: 0.55rem 0.85rem;
 		text-decoration: none;
 	}
@@ -882,32 +965,36 @@
 		color: var(--color-primary-contrast-500);
 	}
 	.actions small {
-		display: block;
 		font-size: 0.74rem;
-		font-weight: 400;
+		font-weight: 600;
 	}
 	.actions button {
 		border: 0;
 		background: none;
-		padding: 0;
 	}
 	.download-note {
 		font-size: 0.85rem;
-		line-height: 1.6;
+		line-height: 1.55;
 		color: var(--dg-muted);
-		margin: 1rem 0;
+		margin: 0;
 	}
 	.navigation {
 		justify-content: space-between;
-		margin-top: 1.5rem;
-		padding-top: 1rem;
-		border-top: 1px solid var(--dg-border);
+		margin-top: 0.65rem;
+		padding-top: 0.65rem;
+		border-top: 1px solid var(--dg-line);
 	}
 	.navigation button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 2px solid var(--dg-ink);
 		background: var(--color-primary-500);
 		color: var(--color-primary-contrast-500);
-		padding: 0.6rem 0.9rem;
+		padding: 0.55rem 0.9rem;
+		font-size: 0.86rem;
 		font-weight: 800;
 	}
 	.navigation span {
@@ -921,10 +1008,85 @@
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 	}
+	@media (max-width: 720px) {
+		dialog {
+			width: calc(100% - 1rem);
+			max-height: calc(100dvh - 1rem);
+		}
+		.dialog-header {
+			padding: 0.65rem 0.85rem 0.55rem;
+		}
+		.dialog-header .eyebrow {
+			font-size: 0.7rem;
+		}
+		dialog h2 {
+			font-size: 1.12rem;
+		}
+		.dialog-body {
+			padding: 0.65rem 0.85rem;
+		}
+		.full-image {
+			max-height: min(26dvh, 200px);
+			margin: 0 auto 0.65rem;
+		}
+		.caption {
+			font-size: 0.88rem;
+			margin-bottom: 0.5rem;
+		}
+		.dialog-footer {
+			padding: 0.6rem 0.85rem 0.65rem;
+		}
+		.actions {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.4rem;
+		}
+		.actions a,
+		.actions button {
+			font-size: 0.78rem;
+			line-height: 1.2;
+			padding: 0.45rem 0.5rem;
+			overflow-wrap: break-word;
+		}
+		.navigation {
+			margin-top: 0.5rem;
+			padding-top: 0.5rem;
+		}
+	}
 	@media (max-width: 580px) {
 		.controls,
 		.grid {
 			grid-template-columns: 1fr;
+		}
+		.navigation span {
+			display: none;
+		}
+	}
+	@media (max-height: 520px) {
+		dialog {
+			width: min(1100px, calc(100% - 1rem));
+			max-height: calc(100dvh - 0.75rem);
+		}
+		.dialog-header {
+			padding: 0.4rem 0.85rem;
+		}
+		dialog h2 {
+			font-size: 1.05rem;
+			margin-top: 0.1rem;
+		}
+		.dialog-body {
+			padding: 0.45rem 0.85rem;
+		}
+		.full-image {
+			max-height: min(32dvh, 140px);
+			margin: 0 auto 0.45rem;
+		}
+		.dialog-footer {
+			padding: 0.45rem 0.85rem;
+		}
+		.navigation {
+			margin-top: 0.4rem;
+			padding-top: 0.4rem;
 		}
 		.navigation span {
 			display: none;
