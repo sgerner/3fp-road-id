@@ -27,8 +27,16 @@ function isBoilerplateLine(text) {
 	return false;
 }
 
+const WIKI_DIRECTIVE_PATTERN =
+	/\{\s*\.(?:is-(?:info|warning|success|danger)|links-list)(?:\s+\.(?:is-(?:info|warning|success|danger)|links-list))*\s*\}/gi;
+
+export function stripWikiDirectives(text) {
+	return safeTrim(text).replace(WIKI_DIRECTIVE_PATTERN, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export function stripMarkdown(text) {
 	return safeTrim(text)
+		.replace(WIKI_DIRECTIVE_PATTERN, ' ')
 		.replace(/<[^>]+>/g, ' ')
 		.replace(/!\[([^\]]*)\]\([^)]+\)/g, ' ')
 		.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
