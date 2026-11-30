@@ -230,8 +230,10 @@
 			min-width: 0;
 		}
 
-		:global(:where(.manage-page-content :is(.grid, .inline-grid) > *)),
-		:global(:where(.manage-page-content :is(.grid, .inline-grid) > .contents > *)) {
+		:global(:where(.manage-page-content :is(.grid, .inline-grid, [class*=':grid']) > *)),
+		:global(
+			:where(.manage-page-content :is(.grid, .inline-grid, [class*=':grid']) > .contents > *)
+		) {
 			min-width: 0;
 		}
 

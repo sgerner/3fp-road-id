@@ -7,6 +7,7 @@
 	import { onDestroy } from 'svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 
 	let { data, cashAccounts, today, accountLabel, formatDate, formatCents } = $props();
@@ -1098,18 +1099,18 @@
 						align="start"
 					>
 						{#snippet actions()}
-							<label class="btn btn-sm preset-tonal-surface cursor-pointer font-semibold">
-								<IconUpload class="h-4 w-4" />
+							<FileUploadTrigger
+								inputId="reconciliation-statement-file"
+								name="statementFile"
+								accept="application/pdf,image/jpeg,image/png,image/webp"
+								disabled={workspaceClosed}
+								resetOnSelect={false}
+								class="btn btn-sm preset-tonal-surface font-semibold"
+								onchange={onStatementFileChange}
+							>
+								<IconUpload class="h-4 w-4" aria-hidden="true" />
 								<span>Choose statement</span>
-								<input
-									id="reconciliation-statement-file"
-									class="sr-only"
-									type="file"
-									name="statementFile"
-									accept="application/pdf,image/jpeg,image/png,image/webp"
-									onchange={onStatementFileChange}
-								/>
-							</label>
+							</FileUploadTrigger>
 						{/snippet}
 					</ManageCardHeader>
 					<div class="border-surface-500/10 bg-surface-500/5 space-y-3 rounded-xl border p-3">

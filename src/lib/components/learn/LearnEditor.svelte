@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import '@toast-ui/editor/dist/toastui-editor.css';
 	import { attachLearnEditorAccessibility } from '#lib/learn/editorAccessibility.js';
 
@@ -76,8 +76,65 @@
 		syncHiddenFields();
 	}
 
+	/**
+	 * @param {{ url?: string, altText?: string, fileName?: string, isImage?: boolean, isDecorative?: boolean, markdown?: string }} [media]
+	 */
+	function insertMedia(media = {}) {
+		if (!editor || !ready) return false;
+		const url = String(media.url ?? '').trim();
+		const markdown = String(media.markdown ?? '').trim();
+		try {
+			if (editor.isMarkdownMode()) {
+				const snippet = markdown || url;
+				if (!snippet) return false;
+				editor.insertText(snippet);
+			} else if (media.isImage && url) {
+				editor.exec('addImage', {
+					imageUrl: url,
+					altText: media.isDecorative ? '' : String(media.altText ?? '').trim()
+				});
+			} else if (url) {
+				editor.exec('addLink', {
+					linkUrl: url,
+					linkText: String(media.fileName ?? '').trim() || url
+				});
+			} else if (markdown) {
+				editor.insertText(markdown);
+			} else {
+				return false;
+			}
+			editor.focus();
+			syncHiddenFields();
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	function insertSnippet(text) {
 		if (!editor || !ready || !text) return false;
+		const trimmed = String(text).trim();
+		if (!editor.isMarkdownMode()) {
+			const imageMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+			if (imageMatch) {
+				return insertMedia({
+					isImage: true,
+					url: imageMatch[2],
+					altText: imageMatch[1],
+					isDecorative: imageMatch[1] === '',
+					markdown: String(text)
+				});
+			}
+			const linkMatch = trimmed.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+			if (linkMatch) {
+				return insertMedia({
+					isImage: false,
+					url: linkMatch[2],
+					fileName: linkMatch[1],
+					markdown: String(text)
+				});
+			}
+		}
 		try {
 			editor.insertText(text);
 			editor.focus();
@@ -120,7 +177,7 @@
 		let destroyed = false;
 		hydrated = true;
 		void (async () => {
-			const mod = await import('@toast-ui/editor');
+			const [, mod] = await Promise.all([tick(), import('@toast-ui/editor')]);
 			if (destroyed) return;
 			const Editor = mod.Editor;
 
@@ -146,6 +203,7 @@
 			ready = true;
 			syncHiddenFields();
 			onReady?.({
+				insertMedia,
 				insertSnippet,
 				setMarkdown,
 				focus: () => editor?.focus?.(),
@@ -172,16 +230,17 @@
 				<p id={labelId} class="label">{label}</p>
 			{/if}
 			<div
-				class="border-surface-500/20 bg-surface-900/60 inline-flex rounded-full border p-1"
+				class="border-surface-500/30 bg-surface-900 inline-flex border-2 p-1"
 				role="group"
 				aria-label="Editor format"
 			>
 				<button
 					type="button"
 					aria-pressed={currentMode !== 'markdown'}
-					class="btn btn-sm {currentMode !== 'markdown'
-						? 'preset-filled-primary-500'
-						: 'preset-tonal-surface'}"
+					class="px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition {currentMode !==
+					'markdown'
+						? 'bg-primary-500 text-surface-950'
+						: 'text-surface-200 hover:bg-surface-800'}"
 					onclick={() => changeMode('wysiwyg')}
 				>
 					Rich text
@@ -189,9 +248,10 @@
 				<button
 					type="button"
 					aria-pressed={currentMode === 'markdown'}
-					class="btn btn-sm {currentMode === 'markdown'
-						? 'preset-filled-primary-500'
-						: 'preset-tonal-surface'}"
+					class="px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition {currentMode ===
+					'markdown'
+						? 'bg-primary-500 text-surface-950'
+						: 'text-surface-200 hover:bg-surface-800'}"
 					onclick={() => changeMode('markdown')}
 				>
 					Markdown
@@ -202,10 +262,7 @@
 		<label for={`${instanceId}-fallback`} id={labelId} class="label block">{label}</label>
 	{/if}
 
-	<div
-		class="learn-editor border-surface-500/20 overflow-hidden rounded-xl border"
-		hidden={!hydrated}
-	>
+	<div class="learn-editor border-surface-500/30 overflow-hidden border-2" hidden={!hydrated}>
 		<div bind:this={editorEl}></div>
 	</div>
 
@@ -219,7 +276,12 @@
 		aria-label={hasVisibleLabel ? undefined : resolvedAriaLabel}
 		aria-labelledby={hasVisibleLabel ? labelId : undefined}
 		hidden={hydrated}
-		readonly={hydrated}>{value}</textarea
+		readonly={hydrated}
+		oninput={(event) => {
+			if (!hydrated) {
+				onChange?.(event.currentTarget.value);
+			}
+		}}>{value}</textarea
 	>
 	<input bind:this={modeEl} name={modeName} type="hidden" value={mode} />
 </div>
@@ -245,7 +307,7 @@
 	/* Toolbar buttons - no background styling */
 	:global(.toastui-editor-toolbar button) {
 		border: 1px solid color-mix(in oklab, var(--color-surface-400) 20%, transparent) !important;
-		border-radius: 0.375rem !important;
+		border-radius: 0 !important;
 		margin: 0 2px !important;
 		min-width: 32px !important;
 		min-height: 32px !important;
