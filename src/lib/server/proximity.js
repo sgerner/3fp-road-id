@@ -9,10 +9,12 @@ import {
 } from './visitorLocation.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
+	compareIsoTimestamps,
 	inferCountryFromTimezone,
 	isCommercialRideTour,
 	isUsRideTimezone,
 	projectRideReadFields,
+	resolveEarliestFutureOccurrence,
 	sanitizeRideLocationName
 } from './rideReadProjection.js';
 import { resolveTimezoneFromCoordinates } from './timezones.js';
@@ -67,7 +69,8 @@ export const HOMEPAGE_FEATURED_RIDE_SELECT = `
 	next_occurrence_start,
 	next_occurrence_end,
 	ride_details(image_urls),
-	group:groups(id,slug,name,city,state_region,country)
+	group:groups(id,slug,name,city,state_region,country),
+	upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
 `;
 
 export const FALLBACK_RIDE_SELECT = `
@@ -87,7 +90,8 @@ export const FALLBACK_RIDE_SELECT = `
 	next_occurrence_start,
 	next_occurrence_end,
 	ride_details(image_urls),
-	group:groups(id,slug,name,city,state_region,country,latitude,longitude,is_published)
+	group:groups(id,slug,name,city,state_region,country,latitude,longitude,is_published),
+	upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
 `;
 
 function safeTrim(value) {
@@ -553,6 +557,13 @@ export function formatNearbyRideRow(row) {
 					}
 				: null;
 
+	const embeddedOccurrences = row.upcoming_occurrences ?? row.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliestOccurrence = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences)
+		: null;
+	if (hasEmbeddedOccurrences && !earliestOccurrence) return null;
+
 	const projected = projectRideReadFields({
 		...row,
 		group,
@@ -573,8 +584,12 @@ export function formatNearbyRideRow(row) {
 		startLocationAddress: row.start_location_address ?? row.startLocationAddress ?? null,
 		startLatitude: projected.startLatitude,
 		startLongitude: projected.startLongitude,
-		nextOccurrenceStart: row.next_occurrence_start ?? row.nextOccurrenceStart ?? null,
-		nextOccurrenceEnd: row.next_occurrence_end ?? row.nextOccurrenceEnd ?? null,
+		nextOccurrenceStart: hasEmbeddedOccurrences
+			? earliestOccurrence.starts_at
+			: (row.next_occurrence_start ?? row.nextOccurrenceStart ?? null),
+		nextOccurrenceEnd: hasEmbeddedOccurrences
+			? (earliestOccurrence.ends_at ?? null)
+			: (row.next_occurrence_end ?? row.nextOccurrenceEnd ?? null),
 		imageUrls,
 		isNoDrop: projected.isNoDrop,
 		rideDetails: projected.rideDetails,
@@ -653,8 +668,8 @@ async function fetchNearbyRidesFallback(
 			.select(FALLBACK_RIDE_SELECT)
 			.eq('activity_type', 'ride')
 			.eq('status', 'published')
-			.gte('next_occurrence_start', cutoffIso)
-			.order('next_occurrence_start', { ascending: true })
+			.eq('upcoming_occurrences.status', 'scheduled')
+			.gte('upcoming_occurrences.starts_at', cutoffIso)
 			.order('id', { ascending: true })
 			.range(from, from + pageSize - 1);
 
@@ -665,7 +680,29 @@ async function fetchNearbyRidesFallback(
 		from += pageSize;
 	}
 
-	const formatted = rows.map(formatNearbyRideRow).filter(Boolean);
+	const formatted = rows
+		.flatMap((row) => {
+			if (row?.upcoming_occurrences !== undefined || row?.activity_occurrences !== undefined) {
+				const earliest = resolveEarliestFutureOccurrence(
+					row.upcoming_occurrences ?? row.activity_occurrences,
+					cutoffIso
+				);
+				if (!earliest) return [];
+				const mappedWithEarliest = formatNearbyRideRow({
+					...row,
+					upcoming_occurrences: [earliest]
+				});
+				return mappedWithEarliest ? [mappedWithEarliest] : [];
+			}
+			const mapped = formatNearbyRideRow(row);
+			if (!mapped?.nextOccurrenceStart) return [];
+			return compareIsoTimestamps(mapped.nextOccurrenceStart, cutoffIso) >= 0 ? [mapped] : [];
+		})
+		.sort(
+			(a, b) =>
+				compareIsoTimestamps(a.nextOccurrenceStart, b.nextOccurrenceStart) ||
+				safeTrim(a.id).localeCompare(safeTrim(b.id))
+		);
 	return {
 		data: matchNearbyRidesInMemory(formatted, location, {
 			maxMiles: effectiveMaxMiles,
@@ -802,7 +839,6 @@ export async function fetchNearbyRides(
 		}
 		return { data: [], error };
 	}
-
 	const rawRows = Array.isArray(data) ? data : [];
 	const formatted = rawRows.map(formatNearbyRideRow).filter(Boolean);
 	const postFiltered = postFilterRpcRideCandidates(formatted, location, {
@@ -810,27 +846,35 @@ export async function fetchNearbyRides(
 		limit: safeLimit
 	});
 
-	if (
-		postFiltered.length < safeLimit &&
-		rawRows.length > postFiltered.length &&
-		rawRows.length >= safeLimit &&
-		typeof supabase.from === 'function'
-	) {
+	if (postFiltered.length < safeLimit && typeof supabase.from === 'function') {
 		const fallback = await fetchNearbyRidesFallback(supabase, location, {
 			maxMiles,
 			limit: safeLimit,
 			nowIso
 		});
-		if (!fallback.error && Array.isArray(fallback.data)) {
-			const merged = [...postFiltered];
-			const seenIds = new Set(merged.map((ride) => ride.id));
-			for (const candidate of fallback.data) {
-				if (merged.length >= safeLimit) break;
-				if (!candidate?.id || seenIds.has(candidate.id)) continue;
-				seenIds.add(candidate.id);
-				merged.push(candidate);
+		if (!fallback.error && Array.isArray(fallback.data) && fallback.data.length) {
+			const mergedById = new Map();
+			for (const ride of [...fallback.data, ...postFiltered]) {
+				if (ride?.id && !mergedById.has(ride.id)) {
+					mergedById.set(ride.id, ride);
+				}
 			}
-			return { data: merged.slice(0, safeLimit), error: null };
+			const merged = Array.from(mergedById.values())
+				.sort((left, right) => {
+					if (left.distanceMiles !== null && right.distanceMiles !== null) {
+						if (left.distanceMiles !== right.distanceMiles) {
+							return left.distanceMiles - right.distanceMiles;
+						}
+					} else if ((right.matchScore ?? 0) !== (left.matchScore ?? 0)) {
+						return (right.matchScore ?? 0) - (left.matchScore ?? 0);
+					}
+					return (
+						compareIsoTimestamps(left.nextOccurrenceStart, right.nextOccurrenceStart) ||
+						safeTrim(left.id).localeCompare(safeTrim(right.id))
+					);
+				})
+				.slice(0, safeLimit);
+			return { data: merged, error: null };
 		}
 	}
 
@@ -854,7 +898,8 @@ export async function loadHomepageDiscoveryData({
 		.select(HOMEPAGE_FEATURED_RIDE_SELECT)
 		.eq('activity_type', 'ride')
 		.eq('status', 'published')
-		.gte('next_occurrence_start', nowIso);
+		.eq('upcoming_occurrences.status', 'scheduled')
+		.gte('upcoming_occurrences.starts_at', nowIso);
 
 	if (typeof featuredRidesQuery.or === 'function') {
 		featuredRidesQuery = featuredRidesQuery.or(US_TIMEZONE_POSTGREST_OR);
@@ -882,7 +927,7 @@ export async function loadHomepageDiscoveryData({
 					nowIso
 				})
 			: Promise.resolve({ data: [], error: null }),
-		featuredRidesQuery.order('next_occurrence_start', { ascending: true }).limit(50)
+		featuredRidesQuery.order('id', { ascending: true }).limit(200)
 	]);
 
 	const localGroupsAvailable = hasLocalScope && !nearbyGroupsRes.error;
@@ -892,14 +937,33 @@ export async function loadHomepageDiscoveryData({
 	const nearbyRides =
 		!nearbyRidesRes.error && Array.isArray(nearbyRidesRes.data) ? nearbyRidesRes.data : [];
 	const fallbackRides = (Array.isArray(featuredRidesRes.data) ? featuredRidesRes.data : [])
-		.filter((row) => row && isUsRideTimezone(row.timezone) && !isCommercialRideTour(row))
-		.map(formatNearbyRideRow)
-		.filter(
-			(ride) =>
-				Boolean(ride) &&
-				!isCommercialRideTour(ride) &&
-				inferRideCountry(ride) === 'US' &&
-				inferRideCountry(ride) === verifiedVisitorCountry
+		.flatMap((row) => {
+			if (!row || !isUsRideTimezone(row.timezone)) return [];
+			let mapped = null;
+			if (row.upcoming_occurrences !== undefined || row.activity_occurrences !== undefined) {
+				const earliest = resolveEarliestFutureOccurrence(
+					row.upcoming_occurrences ?? row.activity_occurrences,
+					nowIso
+				);
+				if (!earliest) return [];
+				mapped = formatNearbyRideRow({
+					...row,
+					upcoming_occurrences: [earliest]
+				});
+			} else {
+				mapped = formatNearbyRideRow(row);
+				if (!mapped?.nextOccurrenceStart) return [];
+				if (compareIsoTimestamps(mapped.nextOccurrenceStart, nowIso) < 0) return [];
+			}
+			if (!mapped || isCommercialRideTour(mapped)) return [];
+			const rideCountry = inferRideCountry(mapped);
+			if (rideCountry !== 'US' || rideCountry !== verifiedVisitorCountry) return [];
+			return [mapped];
+		})
+		.sort(
+			(a, b) =>
+				compareIsoTimestamps(a.nextOccurrenceStart, b.nextOccurrenceStart) ||
+				safeTrim(a.id).localeCompare(safeTrim(b.id))
 		)
 		.slice(0, 2);
 

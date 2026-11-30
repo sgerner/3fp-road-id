@@ -231,6 +231,59 @@ function compactWhitespace(value) {
 	return safeTrim(value).replace(/\s+/g, ' ').trim();
 }
 
+function toEpochMs(value) {
+	if (!value) return null;
+	const ms = Date.parse(String(value));
+	return Number.isFinite(ms) ? ms : null;
+}
+
+export function compareIsoTimestamps(left, right) {
+	const leftMs = toEpochMs(left);
+	const rightMs = toEpochMs(right);
+	if (leftMs !== null && rightMs !== null && leftMs !== rightMs) {
+		return leftMs - rightMs;
+	}
+	if (leftMs !== null && rightMs === null) return -1;
+	if (leftMs === null && rightMs !== null) return 1;
+	return safeTrim(left).localeCompare(safeTrim(right));
+}
+
+/**
+ * @param {any} occurrences
+ * @param {string | null} [nowIso]
+ */
+export function resolveEarliestFutureOccurrence(occurrences, nowIso = null) {
+	const list = Array.isArray(occurrences)
+		? occurrences
+		: occurrences && typeof occurrences === 'object'
+			? [occurrences]
+			: [];
+	const nowMs = nowIso ? toEpochMs(nowIso) : null;
+	let earliest = null;
+	/** @type {number | null} */
+	let earliestMs = null;
+
+	for (const occurrence of list) {
+		if (!occurrence?.starts_at) continue;
+		if (occurrence.status && occurrence.status !== 'scheduled') continue;
+		const startMs = toEpochMs(occurrence.starts_at);
+		if (startMs === null) continue;
+		if (nowMs !== null && startMs < nowMs) continue;
+		if (
+			earliest === null ||
+			earliestMs === null ||
+			startMs < earliestMs ||
+			(startMs === earliestMs &&
+				safeTrim(occurrence.starts_at).localeCompare(safeTrim(earliest.starts_at)) < 0)
+		) {
+			earliest = occurrence;
+			earliestMs = startMs;
+		}
+	}
+
+	return earliest;
+}
+
 function stripPostalSuffix(value) {
 	return compactWhitespace(value)
 		.replace(/\s+\d{5}(?:-\d{4})?$/, '')

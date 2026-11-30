@@ -37,18 +37,66 @@ export function normalizeDirectoryView(value, fallback = 'list') {
 }
 
 /**
- * @typedef {{ get(name: string): string | null } | URLSearchParams | URL | string | null | undefined} SearchParamsInput
+ * @typedef {{ get(name: string): string | null; getAll?(name: string): string[] } | URLSearchParams | URL | string | null | undefined} SearchParamsInput
  */
 
 /**
  * @param {SearchParamsInput} input
- * @returns {{ get(name: string): string | null }}
+ * @returns {{ get(name: string): string | null; getAll?(name: string): string[] }}
  */
 function asSearchParams(input) {
 	if (input instanceof URLSearchParams) return input;
 	if (input instanceof URL) return input.searchParams;
 	if (input && typeof input === 'object' && typeof input.get === 'function') return input;
 	return new URLSearchParams(typeof input === 'string' ? input : '');
+}
+
+/**
+ * @param {{ get(name: string): string | null; getAll?(name: string): string[] }} sp
+ * @param {string} name
+ * @returns {number[]}
+ */
+function parsePositiveIntListParam(sp, name) {
+	const rawValues =
+		typeof sp.getAll === 'function' ? sp.getAll(name) : sp.get(name) !== null ? [sp.get(name)] : [];
+	/** @type {Set<number>} */
+	const seen = new Set();
+	/** @type {number[]} */
+	const ids = [];
+	for (const raw of rawValues) {
+		for (const part of String(raw ?? '').split(',')) {
+			const trimmed = safeTrim(part);
+			if (!/^\d+$/.test(trimmed)) continue;
+			const parsed = Number.parseInt(trimmed, 10);
+			if (Number.isFinite(parsed) && parsed > 0 && !seen.has(parsed)) {
+				seen.add(parsed);
+				ids.push(parsed);
+			}
+		}
+	}
+	return ids;
+}
+
+/**
+ * @param {Iterable<number | string> | null | undefined} values
+ * @returns {number[]}
+ */
+function normalizePositiveIntList(values) {
+	if (!values) return [];
+	/** @type {Set<number>} */
+	const seen = new Set();
+	/** @type {number[]} */
+	const ids = [];
+	for (const value of values) {
+		const trimmed = safeTrim(value);
+		if (!/^\d+$/.test(trimmed)) continue;
+		const parsed = Number.parseInt(trimmed, 10);
+		if (Number.isFinite(parsed) && parsed > 0 && !seen.has(parsed)) {
+			seen.add(parsed);
+			ids.push(parsed);
+		}
+	}
+	return ids;
 }
 
 /**
@@ -350,4 +398,211 @@ export function applyLearnUrlState(
 	else sp.delete('page');
 
 	return url;
+}
+
+/**
+ * @param {SearchParamsInput} searchParamsInput
+ */
+export function parseGroupsUrlState(searchParamsInput) {
+	const sp = asSearchParams(searchParamsInput);
+	const q = safeTrim(sp.get('q') ?? sp.get('search'));
+	const country = safeTrim(sp.get('country')).toUpperCase();
+	const state_region = safeTrim(sp.get('state_region'));
+	const group_type_ids = parsePositiveIntListParam(sp, 'group_type_ids');
+	const skill_level_ids = parsePositiveIntListParam(sp, 'skill_level_ids');
+	const audience_focus_ids = parsePositiveIntListParam(sp, 'audience_focus_ids');
+	const riding_discipline_ids = parsePositiveIntListParam(sp, 'riding_discipline_ids');
+	const rawSort = safeTrim(sp.get('sort')).toLowerCase();
+	const sort = rawSort === 'name' || rawSort === 'proximity' ? rawSort : '';
+	const view = normalizeDirectoryView(sp.get('view'), 'list') === 'map' ? 'map' : 'list';
+	const page = parsePositiveIntParam(sp.get('page'), 1);
+
+	return {
+		q,
+		country,
+		state_region,
+		group_type_ids,
+		skill_level_ids,
+		audience_focus_ids,
+		riding_discipline_ids,
+		sort,
+		view,
+		page
+	};
+}
+
+/**
+ * @param {URL | string} urlInput
+ * @param {{
+ *   q?: string;
+ *   country?: string;
+ *   state_region?: string;
+ *   group_type_ids?: Iterable<number | string> | null;
+ *   skill_level_ids?: Iterable<number | string> | null;
+ *   audience_focus_ids?: Iterable<number | string> | null;
+ *   riding_discipline_ids?: Iterable<number | string> | null;
+ *   sort?: string;
+ *   view?: string;
+ *   page?: number;
+ * }} [options]
+ */
+export function applyGroupsUrlState(
+	urlInput,
+	{
+		q = '',
+		country = '',
+		state_region = '',
+		group_type_ids = [],
+		skill_level_ids = [],
+		audience_focus_ids = [],
+		riding_discipline_ids = [],
+		sort = '',
+		view = 'list',
+		page = 1
+	} = {}
+) {
+	const url = cloneUrl(urlInput);
+	const sp = url.searchParams;
+
+	sp.delete('search');
+
+	const trimmedQ = safeTrim(q);
+	if (trimmedQ) sp.set('q', trimmedQ);
+	else sp.delete('q');
+
+	const trimmedCountry = safeTrim(country).toUpperCase();
+	if (trimmedCountry) sp.set('country', trimmedCountry);
+	else sp.delete('country');
+
+	const trimmedRegion = safeTrim(state_region);
+	if (trimmedRegion) sp.set('state_region', trimmedRegion);
+	else sp.delete('state_region');
+
+	const normalizedSort = safeTrim(sort).toLowerCase();
+	if (normalizedSort === 'name') sp.set('sort', 'name');
+	else sp.delete('sort');
+
+	sp.delete('group_type_ids');
+	for (const id of normalizePositiveIntList(group_type_ids)) {
+		sp.append('group_type_ids', String(id));
+	}
+
+	sp.delete('skill_level_ids');
+	for (const id of normalizePositiveIntList(skill_level_ids)) {
+		sp.append('skill_level_ids', String(id));
+	}
+
+	sp.delete('audience_focus_ids');
+	for (const id of normalizePositiveIntList(audience_focus_ids)) {
+		sp.append('audience_focus_ids', String(id));
+	}
+
+	sp.delete('riding_discipline_ids');
+	for (const id of normalizePositiveIntList(riding_discipline_ids)) {
+		sp.append('riding_discipline_ids', String(id));
+	}
+
+	const normalizedView = normalizeDirectoryView(view, 'list') === 'map' ? 'map' : 'list';
+	if (normalizedView === 'map') sp.set('view', 'map');
+	else sp.delete('view');
+
+	const normalizedPage = parsePositiveIntParam(page, 1);
+	if (normalizedPage > 1) sp.set('page', String(normalizedPage));
+	else sp.delete('page');
+
+	return url;
+}
+
+/**
+ * @param {Array<{ id: number | string }>} [groupTypes]
+ * @param {Array<number | string>} [selectedGroupTypeIds]
+ * @param {number} [visibleLimit]
+ */
+export function countOverflowGroupTypes(
+	groupTypes = [],
+	selectedGroupTypeIds = [],
+	visibleLimit = 6
+) {
+	if (!Array.isArray(groupTypes) || !Array.isArray(selectedGroupTypeIds)) return 0;
+	if (!selectedGroupTypeIds.length || groupTypes.length <= visibleLimit) return 0;
+	const selectedSet = new Set(normalizePositiveIntList(selectedGroupTypeIds));
+	return groupTypes.slice(Math.max(0, visibleLimit)).reduce((count, type) => {
+		const id = Number(type?.id);
+		return count + (Number.isFinite(id) && selectedSet.has(id) ? 1 : 0);
+	}, 0);
+}
+
+/**
+ * @param {{
+ *   groupTypes?: Array<{ id: number | string }>;
+ *   group_type_ids?: Array<number | string>;
+ *   skill_level_ids?: Array<number | string>;
+ *   audience_focus_ids?: Array<number | string>;
+ *   riding_discipline_ids?: Array<number | string>;
+ *   visibleTypeLimit?: number;
+ * }} [options]
+ */
+export function countAdvancedGroupFilters({
+	groupTypes = [],
+	group_type_ids = [],
+	skill_level_ids = [],
+	audience_focus_ids = [],
+	riding_discipline_ids = [],
+	visibleTypeLimit = 6
+} = {}) {
+	return (
+		normalizePositiveIntList(skill_level_ids).length +
+		normalizePositiveIntList(audience_focus_ids).length +
+		normalizePositiveIntList(riding_discipline_ids).length +
+		countOverflowGroupTypes(groupTypes, group_type_ids, visibleTypeLimit)
+	);
+}
+
+/**
+ * @param {{
+ *   id?: string | number | null;
+ *   badge?: string | null;
+ *   group_x_group_types?: Array<{ group_type_id?: number | string | null }> | null;
+ * } | null | undefined} point
+ * @param {Array<{ id: number | string; name?: string | null }>} [groupTypes]
+ * @param {Record<string, string[]>} [fallbackTypesMap]
+ */
+export function resolveGroupMapBadge(point, groupTypes = [], fallbackTypesMap = {}) {
+	if (!point || typeof point !== 'object') return '';
+	const existingBadge = safeTrim(point.badge);
+	if (existingBadge) return existingBadge;
+
+	if (Array.isArray(point.group_x_group_types) && point.group_x_group_types.length > 0) {
+		/** @type {Map<number, string>} */
+		const typeNameById = new Map();
+		for (const type of groupTypes || []) {
+			const id = Number(type?.id);
+			const name = safeTrim(type?.name);
+			if (Number.isFinite(id) && name) {
+				typeNameById.set(id, name);
+			}
+		}
+		for (const relation of point.group_x_group_types) {
+			const typeId = Number(relation?.group_type_id);
+			const name = typeNameById.get(typeId);
+			if (name) return name;
+		}
+	}
+
+	const key = point.id !== null && point.id !== undefined ? String(point.id) : '';
+	const fallbackList = key && fallbackTypesMap ? fallbackTypesMap[key] : undefined;
+	return Array.isArray(fallbackList) && fallbackList.length > 0 ? safeTrim(fallbackList[0]) : '';
+}
+
+/**
+ * @param {Record<string, any>} point
+ * @param {Array<{ id: number | string; name?: string | null }>} [groupTypes]
+ * @param {Record<string, string[]>} [fallbackTypesMap]
+ */
+export function mapGroupPointWithBadge(point, groupTypes = [], fallbackTypesMap = {}) {
+	const badge = resolveGroupMapBadge(point, groupTypes, fallbackTypesMap);
+	/** @type {Record<string, any>} */
+	const mapped = { ...(point || {}), badge };
+	delete mapped.group_x_group_types;
+	return mapped;
 }

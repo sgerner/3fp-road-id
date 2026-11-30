@@ -328,7 +328,7 @@
 					</div>
 					<button
 						type="button"
-						class="btn btn-sm preset-tonal-primary"
+						class="btn btn-sm preset-tonal-primary shrink-0"
 						onclick={(event) => {
 							event.stopPropagation();
 							selectDomainQuote(row);
@@ -344,7 +344,7 @@
 	{#if selectedDomainQuote}
 		<div class="domain-checkout-panel mt-4">
 			<div class="domain-checkout-header">
-				<div>
+				<div class="min-w-0">
 					<p class="domain-checkout-title">Selected domain</p>
 					<p class="domain-checkout-domain">{selectedDomainQuote.domain}</p>
 				</div>
@@ -424,7 +424,7 @@
 			<div class="mt-3">
 				<button
 					type="button"
-					class="btn preset-filled-primary-500"
+					class="btn preset-filled-primary-500 max-w-full"
 					disabled={domainCheckoutBusy || domainPreparingPayment}
 					onclick={() => void startDomainCheckout()}
 				>
@@ -454,6 +454,8 @@
 <style>
 	.domain-purchase-panel {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
 		gap: 0.75rem;
 		background: color-mix(in oklab, var(--color-surface-950, #0f172a) 50%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-500, #64748b) 20%, transparent);
@@ -469,13 +471,15 @@
 
 	.domain-search-row {
 		display: flex;
+		min-width: 0;
 		gap: 0.5rem;
 		align-items: center;
 	}
 
 	.domain-results {
 		display: grid;
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
 		gap: 0.625rem;
 	}
 
@@ -483,6 +487,8 @@
 		display: flex;
 		align-items: flex-start;
 		justify-content: space-between;
+		min-width: 0;
+		overflow-wrap: anywhere;
 		gap: 0.75rem;
 		padding: 0.875rem;
 		background: color-mix(in oklab, var(--color-surface-900, #111827) 80%, transparent);
@@ -500,6 +506,8 @@
 	}
 
 	.domain-result-name {
+		min-width: 0;
+		overflow-wrap: anywhere;
 		font-size: 0.875rem;
 		font-weight: 500;
 	}
@@ -518,6 +526,7 @@
 	}
 
 	.domain-checkout-panel {
+		min-width: 0;
 		border: 1px solid color-mix(in oklab, var(--color-primary-500, #f59e0b) 30%, transparent);
 		background: color-mix(in oklab, var(--color-surface-950, #0f172a) 70%, transparent);
 		border-radius: 0.75rem;
@@ -528,6 +537,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		min-width: 0;
+		overflow-wrap: anywhere;
 		gap: 0.75rem;
 	}
 
@@ -539,11 +550,14 @@
 	}
 
 	.domain-checkout-domain {
+		min-width: 0;
+		overflow-wrap: anywhere;
 		font-weight: 600;
 		font-size: 0.95rem;
 	}
 
 	.domain-checkout-total {
+		flex-shrink: 0;
 		font-weight: 700;
 		color: var(--color-primary-400, #fbbf24);
 	}
@@ -556,7 +570,8 @@
 
 	.domain-checkout-fields {
 		display: grid;
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
 		gap: 0.5rem;
 	}
 
@@ -570,6 +585,11 @@
 
 	@media (max-width: 640px) {
 		.domain-search-row {
+			flex-direction: column;
+			align-items: stretch;
+		}
+
+		.domain-result {
 			flex-direction: column;
 			align-items: stretch;
 		}

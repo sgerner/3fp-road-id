@@ -1,5 +1,6 @@
 <script>
-	import { buildAbsoluteUrl, limitSeoText, toJsonLd } from '#lib/seo';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import { buildAbsoluteUrl, limitSeoText, resolveSeoImageUrl } from '#lib/seo';
 	import { getRideImage } from '#lib/rides/media';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -26,9 +27,7 @@
 			160
 		)
 	);
-	const seoImage = $derived(
-		siteOrigin ? buildAbsoluteUrl(siteOrigin, '/3fp.png?v=2') : '/3fp.png?v=2'
-	);
+	const seoImage = $derived(resolveSeoImageUrl('/3fp.png?v=2', siteOrigin));
 	const shownGroups = $derived(
 		data.locationSource ? (data.localGroups ?? []) : (data.featuredGroups ?? [])
 	);
@@ -140,17 +139,15 @@
 			tone: 'bg-tertiary-500 text-surface-950 hover:bg-tertiary-400'
 		}
 	];
-	const seoStructuredData = $derived.by(() =>
-		toJsonLd({
-			'@context': 'https://schema.org',
-			'@type': 'Organization',
-			name: seoTitle,
-			url: canonicalUrl,
-			description: seoDescription,
-			logo: siteOrigin ? buildAbsoluteUrl(siteOrigin, '/logo.png?v=2') : '/logo.png?v=2',
-			sameAs: ['https://3feetplease.org']
-		})
-	);
+	const seoStructuredData = $derived({
+		'@context': 'https://schema.org',
+		'@type': 'Organization',
+		name: seoTitle,
+		url: canonicalUrl,
+		description: seoDescription,
+		logo: siteOrigin ? buildAbsoluteUrl(siteOrigin, '/logo.png?v=2') : '/logo.png?v=2',
+		sameAs: ['https://3feetplease.org']
+	});
 
 	function formatRideDate(value) {
 		if (!value) return { day: 'Soon', date: 'Time coming soon' };
@@ -184,14 +181,15 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | Find your cycling community</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
-	/>
-	<link rel="canonical" href={canonicalUrl} />
+<SeoHead
+	title={`${seoTitle} | Find your cycling community`}
+	description={seoDescription}
+	{canonicalUrl}
+	image={seoImage}
+	imageAlt="3 Feet Please logo"
+	siteName={seoTitle}
+	structuredData={seoStructuredData}
+>
 	{#if heroImageLarge}
 		<link
 			rel="preload"
@@ -202,19 +200,7 @@
 			fetchpriority="high"
 		/>
 	{/if}
-	<meta property="og:type" content="website" />
-	<meta property="og:site_name" content={seoTitle} />
-	<meta property="og:title" content={`${seoTitle} | Find your cycling community`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={canonicalUrl} />
-	<meta property="og:image" content={seoImage} />
-	<meta property="og:image:alt" content="3 Feet Please logo" />
-	<meta name="twitter:card" content="summary_large_image" />
-	<meta name="twitter:title" content={`${seoTitle} | Find your cycling community`} />
-	<meta name="twitter:description" content={seoDescription} />
-	<meta name="twitter:image" content={seoImage} />
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+</SeoHead>
 
 <!--
 	Visual direction: "Lane Lines" — flat, full-bleed color fields borrowed from road markings

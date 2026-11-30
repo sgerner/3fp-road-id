@@ -181,6 +181,15 @@ export const IMAGE_FRAME_PRESETS = [
 	{ id: 'bottom-right', label: 'Bottom right', panX: 100, panY: 100 }
 ];
 
+export function isImageFramePresetUnlocked(preset, { canPanX = false, canPanY = false } = {}) {
+	if (!preset || (!canPanX && !canPanY)) return false;
+	const movesX = Number(preset.panX) !== 0;
+	const movesY = Number(preset.panY) !== 0;
+	if (movesX && !canPanX) return false;
+	if (movesY && !canPanY) return false;
+	return true;
+}
+
 export function getImageOutputDimensions(target) {
 	if (target === 'logo') {
 		return {
@@ -199,6 +208,8 @@ export function getImageOutputDimensions(target) {
 		label: '16:9'
 	};
 }
+
+const PAN_OFFSET_EPSILON = 1e-6;
 
 export function computeBoundedImageFrame({
 	naturalWidth,
@@ -229,6 +240,10 @@ export function computeBoundedImageFrame({
 			zoom: clampedZoom,
 			panX: clampedPanX,
 			panY: clampedPanY,
+			effectivePanX: 0,
+			effectivePanY: 0,
+			canPanX: false,
+			canPanY: false,
 			baseScale: 1,
 			scale: clampedZoom,
 			drawWidth: frameWidth || 0,
@@ -248,10 +263,16 @@ export function computeBoundedImageFrame({
 	const scale = baseScale * clampedZoom;
 	const drawWidth = naturalWidth * scale;
 	const drawHeight = naturalHeight * scale;
-	const maxOffsetX = Math.max(0, (drawWidth - frameWidth) / 2);
-	const maxOffsetY = Math.max(0, (drawHeight - frameHeight) / 2);
-	const offsetX = -(clampedPanX / 100) * maxOffsetX;
-	const offsetY = -(clampedPanY / 100) * maxOffsetY;
+	const rawMaxOffsetX = Math.max(0, (drawWidth - frameWidth) / 2);
+	const rawMaxOffsetY = Math.max(0, (drawHeight - frameHeight) / 2);
+	const maxOffsetX = rawMaxOffsetX > PAN_OFFSET_EPSILON ? rawMaxOffsetX : 0;
+	const maxOffsetY = rawMaxOffsetY > PAN_OFFSET_EPSILON ? rawMaxOffsetY : 0;
+	const canPanX = maxOffsetX > 0;
+	const canPanY = maxOffsetY > 0;
+	const effectivePanX = canPanX ? clampedPanX || 0 : 0;
+	const effectivePanY = canPanY ? clampedPanY || 0 : 0;
+	const offsetX = canPanX ? -(effectivePanX / 100) * maxOffsetX : 0;
+	const offsetY = canPanY ? -(effectivePanY / 100) * maxOffsetY : 0;
 	const drawX = (frameWidth - drawWidth) / 2 + offsetX;
 	const drawY = (frameHeight - drawHeight) / 2 + offsetY;
 
@@ -259,6 +280,10 @@ export function computeBoundedImageFrame({
 		zoom: clampedZoom,
 		panX: clampedPanX,
 		panY: clampedPanY,
+		effectivePanX,
+		effectivePanY,
+		canPanX,
+		canPanY,
 		baseScale,
 		scale,
 		drawWidth,
