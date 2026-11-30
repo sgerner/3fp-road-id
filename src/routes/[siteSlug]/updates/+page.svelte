@@ -106,16 +106,16 @@
 					<label class="min-w-0 flex-1">
 						<span class="sr-only">Search the updates archive</span>
 						<input
-							class="input input-sm w-full"
+							class="input min-h-11 w-full"
 							name="q"
 							value={data.search || ''}
 							placeholder="Search the archive"
 							autocomplete="off"
 						/>
 					</label>
-					<button type="submit" class="btn btn-sm preset-filled-primary-500">Search</button>
+					<button type="submit" class="btn preset-filled-primary-500 min-h-11">Search</button>
 					{#if data.search}
-						<a href="?" class="btn btn-sm preset-tonal-surface">Clear</a>
+						<a href="?" class="btn preset-tonal-surface min-h-11">Clear</a>
 					{/if}
 				</form>
 			</div>
@@ -219,7 +219,8 @@
 					aria-label="Updates archive pages"
 				>
 					{#if data.page > 1}
-						<a href={archiveHref(data.page - 1)} class="btn btn-sm preset-tonal-surface">Previous</a
+						<a href={archiveHref(data.page - 1)} class="btn preset-tonal-surface min-h-11"
+							>Previous</a
 						>
 					{:else}
 						<span></span>
@@ -228,7 +229,7 @@
 						Page {data.page} of {totalPages}
 					</p>
 					{#if data.page < totalPages}
-						<a href={archiveHref(data.page + 1)} class="btn btn-sm preset-tonal-surface"
+						<a href={archiveHref(data.page + 1)} class="btn preset-tonal-surface min-h-11"
 							>Older updates</a
 						>
 					{:else}

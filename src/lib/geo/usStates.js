@@ -79,6 +79,43 @@ export function normalizeUsStateCode(value) {
 	return byName || '';
 }
 
+/**
+ * @param {unknown} value
+ * @param {{ commit?: boolean }} [options]
+ * @returns {string}
+ */
+export function resolveUsStateCode(value, { commit = false } = {}) {
+	const raw = String(value ?? '').trim();
+	if (!raw) return '';
+
+	const exact = normalizeUsStateCode(raw);
+	if (exact) {
+		if (!commit && raw.length <= 2 && raw !== exact) {
+			return '';
+		}
+		return exact;
+	}
+
+	const labelMatch = raw.match(/^([a-zA-Z]{2})\s*[-–—]\s*(.+)$/);
+	if (labelMatch) {
+		const codeFromLabel = normalizeUsStateCode(labelMatch[1]);
+		const suffixCode = resolveUsStateCode(labelMatch[2], { commit });
+		if (codeFromLabel && codeFromLabel === suffixCode) {
+			return codeFromLabel;
+		}
+	}
+
+	if (!commit) return '';
+
+	const normalizedPrefix = normalizeKey(raw);
+	if (normalizedPrefix.length < 2) return '';
+
+	const prefixMatches = US_STATE_OPTIONS.filter((entry) =>
+		normalizeKey(entry.name).startsWith(normalizedPrefix)
+	);
+	return prefixMatches.length === 1 ? prefixMatches[0].code : '';
+}
+
 export function getUsStateName(code) {
 	const normalized = normalizeUsStateCode(code);
 	return normalized ? US_STATE_NAME_BY_CODE.get(normalized) || '' : '';

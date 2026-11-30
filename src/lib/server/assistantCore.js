@@ -15,6 +15,10 @@ import {
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
+import {
+	compareIsoTimestamps,
+	resolveEarliestFutureOccurrence
+} from '#lib/server/rideDirectory.js';
 
 export const MAX_MESSAGE_COUNT = 24;
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -892,8 +896,17 @@ function normalizeGroupRow(row) {
 	};
 }
 
-function normalizeRideRow(row) {
+/**
+ * @param {any} row
+ * @param {string | null} [nowIso]
+ */
+function normalizeRideRow(row, nowIso = null) {
 	const joinedGroup = Array.isArray(row?.group) ? row.group[0] : row?.group;
+	const embeddedOccurrences = row?.upcoming_occurrences ?? row?.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliest = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+		: null;
 	return {
 		id: row?.id ?? null,
 		slug: row?.slug ?? null,
@@ -902,7 +915,12 @@ function normalizeRideRow(row) {
 		description: row?.description ?? '',
 		start_location_name: row?.start_location_name ?? '',
 		start_location_address: row?.start_location_address ?? '',
-		next_occurrence_start: row?.next_occurrence_start ?? null,
+		next_occurrence_start: hasEmbeddedOccurrences
+			? (earliest?.starts_at ?? null)
+			: (row?.next_occurrence_start ?? null),
+		next_occurrence_end: hasEmbeddedOccurrences
+			? (earliest?.ends_at ?? null)
+			: (row?.next_occurrence_end ?? null),
 		host_group_id: row?.host_group_id ?? null,
 		joinedGroup: joinedGroup ? normalizeGroupRow(joinedGroup) : null
 	};
@@ -1170,7 +1188,12 @@ async function searchHostedEventsSql(
 		selectColumns,
 		eqFilters = [],
 		startColumn,
+		filterStartColumn = startColumn,
 		startFloorIso,
+		orderColumn = startColumn,
+		orderReferencedTable,
+		referencedTableLimit = null,
+		requireStart = false,
 		locationNameColumn,
 		locationAddressColumn,
 		rowLimit,
@@ -1223,7 +1246,7 @@ async function searchHostedEventsSql(
 		}
 	}
 	if (typeof q.gte === 'function') {
-		q = q.gte(startColumn, startFloorIso);
+		q = q.gte(filterStartColumn, startFloorIso);
 	}
 
 	if (resolvedCity || resolvedState) {
@@ -1268,14 +1291,23 @@ async function searchHostedEventsSql(
 	}
 
 	if (typeof q.order === 'function') {
-		q = q.order(startColumn, { ascending: true });
+		q = orderReferencedTable
+			? q.order(orderColumn, { referencedTable: orderReferencedTable, ascending: true })
+			: q.order(orderColumn, { ascending: true });
 	}
 	if (typeof q.limit === 'function') {
+		if (referencedTableLimit) {
+			q = q.limit(referencedTableLimit.count, {
+				referencedTable: referencedTableLimit.referencedTable
+			});
+		}
 		q = q.limit(rowLimit);
 	}
 
 	const rawEvents = await safeSelect(q, queryLabel);
-	const events = rawEvents.map(normalizeRow).filter((row) => row.id && row.slug);
+	const events = rawEvents
+		.map((row) => normalizeRow(row))
+		.filter((row) => row.id && row.slug && (!requireStart || row[startColumn]));
 
 	const unresolvedGroupIds = uniqStrings(
 		events.map((row) => row.host_group_id).filter((id) => id && !groupMap.has(String(id))),
@@ -1390,7 +1422,7 @@ async function searchHostedEventsSql(
 		});
 	}
 
-	scored.sort((a, b) => b.score - a.score || String(a.startAt).localeCompare(String(b.startAt)));
+	scored.sort((a, b) => b.score - a.score || compareIsoTimestamps(a.startAt, b.startAt));
 	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
 }
 
@@ -1405,25 +1437,32 @@ export async function searchRidesSql(
 		now = new Date()
 	} = {}
 ) {
+	const nowIso = now.toISOString();
 	return searchHostedEventsSql(
 		supabase,
 		{ query, city, state, limit, affinityGroupIds, now },
 		{
 			table: 'activity_events',
 			selectColumns:
-				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id',
+				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)',
 			eqFilters: [
 				['activity_type', 'ride'],
-				['status', 'published']
+				['status', 'published'],
+				['upcoming_occurrences.status', 'scheduled']
 			],
 			startColumn: 'next_occurrence_start',
-			startFloorIso: now.toISOString(),
+			filterStartColumn: 'upcoming_occurrences.starts_at',
+			startFloorIso: nowIso,
+			orderColumn: 'starts_at',
+			orderReferencedTable: 'upcoming_occurrences',
+			referencedTableLimit: { referencedTable: 'upcoming_occurrences', count: 1 },
+			requireStart: true,
 			locationNameColumn: 'start_location_name',
 			locationAddressColumn: 'start_location_address',
 			rowLimit: 80,
 			queryLabel: 'search_rides',
 			hostGroupsLabel: 'ride host groups',
-			normalizeRow: normalizeRideRow,
+			normalizeRow: (row) => normalizeRideRow(row, nowIso),
 			urlPrefix: '/ride',
 			recommendationType: 'ride',
 			cityBoost: 28,

@@ -79,10 +79,13 @@ function createMockSupabase(fixtures = {}) {
 	 * @param {string} tableName
 	 */
 	function buildQuery(tableName) {
-		/** @type {{ table: string, filters: Array<(row: any) => boolean>, orGroups: any[], orderCol: string | null, orderAsc: boolean, limitCount: number | null }} */
+		/** @type {{ table: string, filters: Array<(row: any) => boolean>, occStatus: string | undefined, occMinStart: string | null, occLimit: number | null, orGroups: any[], orderCol: string | null, orderAsc: boolean, limitCount: number | null }} */
 		const state = {
 			table: tableName,
 			filters: [],
+			occStatus: undefined,
+			occMinStart: null,
+			occLimit: null,
 			orGroups: [],
 			orderCol: null,
 			orderAsc: true,
@@ -91,9 +94,40 @@ function createMockSupabase(fixtures = {}) {
 		queryLog.push(state);
 
 		const evaluate = () => {
-			let rows = [...(tables[tableName] || [])];
+			let rows = (tables[tableName] || []).map((row) => ({ ...row }));
 			for (const fn of state.filters) {
 				rows = rows.filter(fn);
+			}
+			if (state.occStatus !== undefined || state.occMinStart !== null) {
+				const minEpoch = state.occMinStart
+					? Date.parse(state.occMinStart)
+					: Number.NEGATIVE_INFINITY;
+				rows = rows
+					.map((row) => {
+						let occs = Array.isArray(row.upcoming_occurrences)
+							? [...row.upcoming_occurrences]
+							: row.upcoming_occurrences === undefined && row.next_occurrence_start
+								? [
+										{
+											starts_at: row.next_occurrence_start,
+											ends_at: row.next_occurrence_end ?? null,
+											status: 'scheduled'
+										}
+									]
+								: [];
+						if (state.occStatus !== undefined) {
+							occs = occs.filter((occ) => occ?.status === state.occStatus);
+						}
+						if (state.occMinStart !== null) {
+							occs = occs.filter((occ) => Date.parse(occ?.starts_at) >= minEpoch);
+						}
+						occs.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+						if (typeof state.occLimit === 'number') {
+							occs = occs.slice(0, state.occLimit);
+						}
+						return occs.length > 0 ? { ...row, upcoming_occurrences: occs } : null;
+					})
+					.filter(Boolean);
 			}
 			for (const orExpr of state.orGroups) {
 				const clauses = String(orExpr)
@@ -120,6 +154,10 @@ function createMockSupabase(fixtures = {}) {
 				return builder;
 			},
 			eq(col, val) {
+				if (col === 'upcoming_occurrences.status') {
+					state.occStatus = val;
+					return builder;
+				}
 				state.filters.push((row) => row?.[col] === val);
 				return builder;
 			},
@@ -128,6 +166,10 @@ function createMockSupabase(fixtures = {}) {
 				return builder;
 			},
 			gte(col, val) {
+				if (col === 'upcoming_occurrences.starts_at') {
+					state.occMinStart = val;
+					return builder;
+				}
 				state.filters.push((row) => String(row?.[col] ?? '') >= String(val));
 				return builder;
 			},
@@ -140,12 +182,23 @@ function createMockSupabase(fixtures = {}) {
 				state.orGroups.push(expr);
 				return builder;
 			},
-			order(col, { ascending = true } = {}) {
+			order(
+				col,
+				/** @type {{ ascending?: boolean, referencedTable?: string }} */ {
+					ascending = true,
+					referencedTable
+				} = {}
+			) {
+				if (referencedTable) return builder;
 				state.orderCol = col;
 				state.orderAsc = ascending;
 				return builder;
 			},
-			limit(n) {
+			limit(n, /** @type {{ referencedTable?: string }} */ { referencedTable } = {}) {
+				if (referencedTable === 'upcoming_occurrences') {
+					state.occLimit = n;
+					return builder;
+				}
 				state.limitCount = n;
 				return builder;
 			},
@@ -245,6 +298,13 @@ const SAMPLE_FIXTURES = {
 			start_location_name: 'Le Buzz Caffe',
 			start_location_address: '8969 E Tanque Verde Rd, Tucson, AZ 85749',
 			next_occurrence_start: '2026-11-25T14:00:00Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-11-25T14:00:00Z',
+					ends_at: '2026-11-25T16:00:00Z',
+					status: 'scheduled'
+				}
+			],
 			host_group_id: 'grp-tucson'
 		},
 		{
@@ -258,6 +318,13 @@ const SAMPLE_FIXTURES = {
 			start_location_name: 'Civic Space Park',
 			start_location_address: '424 N Central Ave, Phoenix, AZ 85004',
 			next_occurrence_start: '2026-11-28T02:00:00Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-11-28T02:00:00Z',
+					ends_at: '2026-11-28T04:00:00Z',
+					status: 'scheduled'
+				}
+			],
 			host_group_id: 'grp-phx'
 		},
 		{
@@ -271,6 +338,13 @@ const SAMPLE_FIXTURES = {
 			start_location_name: 'Pease Park',
 			start_location_address: '1100 Kingsbury St, Austin, TX 78703',
 			next_occurrence_start: '2026-11-23T15:00:00Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-11-23T15:00:00Z',
+					ends_at: '2026-11-23T17:00:00Z',
+					status: 'scheduled'
+				}
+			],
 			host_group_id: 'grp-austin'
 		}
 	],
@@ -772,6 +846,69 @@ test('inline message formatter renders emphasis, linkifies /roadid and /merch, r
 	assert.match(rendered, /<a href="\/donate" class="assistant-link">\/donate<\/a>\./);
 	assert.ok(!rendered.includes('<script>'));
 	assert.match(rendered, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test('searchRidesSql returns recurring rides with stale next_occurrence_start and omits past-only series', async () => {
+	const supabase = createMockSupabase({
+		groups: SAMPLE_FIXTURES.groups,
+		activity_events: [
+			{
+				id: 'ride-stale-phx',
+				slug: 'tip-ride-2',
+				title: 'TIP Ride',
+				summary: 'Weekly Tempe/Phoenix ride.',
+				description: 'Recurring club ride.',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+				next_occurrence_start: '2026-03-19T01:30:00Z',
+				upcoming_occurrences: [
+					{
+						starts_at: '2026-03-19T01:30:00Z',
+						ends_at: '2026-03-19T03:30:00Z',
+						status: 'scheduled'
+					},
+					{
+						starts_at: '2026-12-03T01:30:00+00:00',
+						ends_at: '2026-12-03T03:30:00+00:00',
+						status: 'scheduled'
+					}
+				],
+				host_group_id: 'grp-phx'
+			},
+			{
+				id: 'ride-past-phx',
+				slug: 'past-spring-ride',
+				title: 'Past Spring Ride',
+				summary: 'Ended recurring ride.',
+				description: 'No future occurrences.',
+				activity_type: 'ride',
+				status: 'published',
+				start_location_name: 'Civic Space Park',
+				start_location_address: '424 N Central Ave, Phoenix, AZ 85004',
+				next_occurrence_start: '2026-04-01T02:00:00Z',
+				upcoming_occurrences: [
+					{
+						starts_at: '2026-04-01T02:00:00Z',
+						ends_at: '2026-04-01T04:00:00Z',
+						status: 'scheduled'
+					}
+				],
+				host_group_id: 'grp-phx'
+			}
+		]
+	});
+
+	const recommendations = await searchRidesSql(supabase, {
+		state: 'AZ',
+		limit: 5,
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+
+	assert.equal(recommendations.length, 1);
+	assert.equal(recommendations[0].url, '/ride/tip-ride-2');
+	assert.equal(recommendations[0].title, 'TIP Ride');
 });
 
 test('searchRidesSql preserves scoring weights, recency and affinity boosts, joinedGroup fallback, and reason strings', async () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import { resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -12,7 +12,16 @@ import { buildDefaultGroupSiteConfig, mergeGroupSiteConfig } from '../microsites
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+const MICROSITE_VITE_CACHE_DIR = resolve(ROOT_DIR, 'node_modules/.vite-microsite-test');
+const WEBHOOK_SERVER_SOURCE_PATH = resolve(ROOT_DIR, 'scripts/with-webhook-test-server.mjs');
 const MICROSITE_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/+page.svelte');
+const JOIN_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/join/+page.svelte');
+const ASSETS_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/assets/+page.svelte');
+const UPDATES_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/updates/+page.svelte');
+const LIGHTBOX_SOURCE_PATH = resolve(
+	ROOT_DIR,
+	'src/lib/components/microsites/MicrositeGalleryLightbox.svelte'
+);
 const BLOCK_EDITOR_SOURCE_PATH = resolve(
 	ROOT_DIR,
 	'src/lib/components/groups/GroupSiteBlockEditor.svelte'
@@ -39,6 +48,9 @@ const LONG_PLAIN_TEXT_URL_INSTRUCTION =
 const EIGHTY_CHAR_BUTTON_LABEL =
 	'Register for the Saturday morning beginner no-drop group ride and waiver check';
 
+/**
+ * @param {Record<string, any>} [options]
+ */
 function buildMicrositeFixture({
 	slug = 'reston-bike-club',
 	name = 'Reston Bike Club',
@@ -48,7 +60,12 @@ function buildMicrositeFixture({
 	buttonUrl = '',
 	isSubpage = false,
 	isTbag = false,
-	isAdvocacy = false
+	isAdvocacy = false,
+	includeContactBlock = false,
+	advocacyPageSlug = '',
+	photoBucket = null,
+	assetBuckets = [],
+	trust = undefined
 } = {}) {
 	const group = {
 		id: `group-${slug}`,
@@ -73,6 +90,10 @@ function buildMicrositeFixture({
 		website_url: LONG_UNBROKEN_URL,
 		public_contact_email: LONG_EMAIL,
 		public_phone_number: '703-555-0199',
+		social_links: {
+			instagram: 'https://www.instagram.com/tempebicycleactiongroup/',
+			facebook: 'https://www.facebook.com/southerntierbicycleclubbinghamtonny/'
+		},
 		preferred_contact_method_instructions:
 			'Send questions via https://restonbikeclub.example.org/contact/weekly-ride-leaders-directory or email us.'
 	};
@@ -99,32 +120,45 @@ function buildMicrositeFixture({
 		}
 	});
 	const storyBlock = createGroupSiteBlock('story');
-	const blocks = [heroBlock, storyBlock];
+	const blocks = includeContactBlock
+		? [heroBlock, storyBlock, createGroupSiteBlock('contact')]
+		: [heroBlock, storyBlock];
 
-	const currentPage = isSubpage
-		? {
-				id: 'routes',
-				title: 'Routes & Weekly Schedule',
-				slug: 'routes',
-				description: 'Explore weekly start locations, pace expectations, and seasonal routes.',
-				is_home: false,
-				blocks
-			}
-		: {
-				id: 'home',
-				title: 'Home',
-				slug: '',
-				description: baseConfig.site_tagline,
-				is_home: true,
-				blocks
-			};
+	const matchedAdvocacyPage =
+		isAdvocacy && advocacyPageSlug
+			? (baseConfig.site_pages || []).find((p) => p.slug === advocacyPageSlug) || null
+			: null;
+
+	const currentPage = matchedAdvocacyPage
+		? matchedAdvocacyPage
+		: isSubpage
+			? {
+					id: 'routes',
+					title: 'Routes & Weekly Schedule',
+					slug: 'routes',
+					description: 'Explore weekly start locations, pace expectations, and seasonal routes.',
+					is_home: false,
+					blocks
+				}
+			: {
+					id: 'home',
+					title: 'Home',
+					slug: '',
+					description: baseConfig.site_tagline,
+					is_home: true,
+					blocks
+				};
 
 	const siteConfig = {
 		...baseConfig,
 		hero_style: heroStyle,
 		site_variant: isTbag ? 'tbag' : baseConfig.site_variant,
-		page_blocks: blocks,
-		site_pages: isSubpage ? [baseConfig.site_pages[0], currentPage] : [currentPage]
+		page_blocks: currentPage.blocks,
+		site_pages: matchedAdvocacyPage
+			? baseConfig.site_pages
+			: isSubpage
+				? [baseConfig.site_pages[0], currentPage]
+				: [currentPage]
 	};
 
 	return {
@@ -142,7 +176,9 @@ function buildMicrositeFixture({
 			volunteerEvents: [],
 			newsPosts: [],
 			instagramPosts: [],
-			photoBucket: null,
+			photoBucket,
+			assetBuckets,
+			trust,
 			contactLinks: [],
 			storyParagraphs: [
 				baseConfig.home_intro ||
@@ -190,6 +226,9 @@ before(async () => {
 				}
 			};
 		`,
+		'$app/navigation': `
+			export const goto = async () => {};
+		`,
 		'virtual:microsite-harness': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -205,6 +244,46 @@ before(async () => {
 			import '/src/app.css';
 			import Subpage from '/src/routes/[siteSlug]/[pageSlug]/+page.svelte';
 			mount(Subpage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:join-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import JoinPage from '/src/routes/[siteSlug]/join/+page.svelte';
+			mount(JoinPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:assets-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import AssetsPage from '/src/routes/[siteSlug]/assets/+page.svelte';
+			mount(AssetsPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:updates-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import UpdatesPage from '/src/routes/[siteSlug]/updates/+page.svelte';
+			mount(UpdatesPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:gallery-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import GalleryPage from '/src/routes/[siteSlug]/gallery/+page.svelte';
+			mount(GalleryPage, {
 				target: document.getElementById('app'),
 				props: { data: window.__FIXTURE_DATA }
 			});
@@ -243,6 +322,7 @@ before(async () => {
 
 	const vite = await createViteServer({
 		root: ROOT_DIR,
+		cacheDir: MICROSITE_VITE_CACHE_DIR,
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
@@ -255,6 +335,10 @@ before(async () => {
 			entries: [
 				'src/routes/[siteSlug]/+page.svelte',
 				'src/routes/[siteSlug]/[pageSlug]/+page.svelte',
+				'src/routes/[siteSlug]/join/+page.svelte',
+				'src/routes/[siteSlug]/assets/+page.svelte',
+				'src/routes/[siteSlug]/updates/+page.svelte',
+				'src/routes/[siteSlug]/gallery/+page.svelte',
 				'src/lib/components/groups/GroupSiteBlockEditor.svelte'
 			]
 		},
@@ -296,11 +380,26 @@ before(async () => {
 				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
 				let rawHtml = '';
 
-				if (url.pathname === '/__test/microsite' || url.pathname === '/__test/subpage') {
-					const entry =
-						url.pathname === '/__test/subpage'
-							? 'virtual:subpage-harness'
-							: 'virtual:microsite-harness';
+				const routeEntryMap = {
+					'/__test/microsite': 'virtual:microsite-harness',
+					'/__test/subpage': 'virtual:subpage-harness',
+					'/__test/join': 'virtual:join-harness',
+					'/__test/assets': 'virtual:assets-harness',
+					'/__test/updates': 'virtual:updates-harness',
+					'/__test/gallery': 'virtual:gallery-harness'
+				};
+
+				if (url.pathname in routeEntryMap) {
+					const entry = routeEntryMap[url.pathname];
+					const isTbagShell = fixtureData?.site?.siteConfig?.site_variant === 'tbag';
+					const isAdvocacyShell = fixtureData?.site?.group?.slug === '3-feet-please';
+					const shellClasses = [
+						'microsite-shell',
+						isTbagShell ? 'site-tbag' : '',
+						isAdvocacyShell ? 'site-advocacy' : ''
+					]
+						.filter(Boolean)
+						.join(' ');
 					rawHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -316,7 +415,7 @@ before(async () => {
 	</style>
 </head>
 <body style="margin:0">
-	<div class="microsite-shell" id="app"></div>
+	<div class="${shellClasses}" data-theme="3fp" data-color-mode="light" id="app"></div>
 	<script>window.__FIXTURE_DATA = ${serialized};</script>
 	<script type="module" src="/@id/__x00__${entry}"></script>
 </body>
@@ -388,6 +487,32 @@ after(async () => {
 test('microsite page removes dead hero CSS selectors and preserves key mobile/wrap contracts', () => {
 	const pageSource = readFileSync(MICROSITE_PAGE_SOURCE_PATH, 'utf8');
 	const editorSource = readFileSync(BLOCK_EDITOR_SOURCE_PATH, 'utf8');
+	const webhookServerSource = readFileSync(WEBHOOK_SERVER_SOURCE_PATH, 'utf8');
+
+	const defaultViteCacheDir = resolve(ROOT_DIR, 'node_modules/.vite');
+	const nodeModulesPrefix = `${resolve(ROOT_DIR, 'node_modules')}${sep}`;
+	const micrositeCacheDir = resolve(sharedHarness.vite.config.cacheDir);
+	const webhookCacheMatch = webhookServerSource.match(
+		/WEBHOOK_VITE_CACHE_DIR\s*=\s*resolve\(\s*import\.meta\.dirname,\s*['"]([^'"]+)['"]\s*\)/
+	);
+	if (!webhookCacheMatch?.[1]) {
+		assert.fail(
+			'Expected scripts/with-webhook-test-server.mjs to resolve WEBHOOK_VITE_CACHE_DIR from import.meta.dirname'
+		);
+	}
+	assert.match(
+		webhookServerSource,
+		/createServer\(\{[\s\S]*?cacheDir:\s*WEBHOOK_VITE_CACHE_DIR/,
+		'Expected scripts/with-webhook-test-server.mjs to pass WEBHOOK_VITE_CACHE_DIR to createServer'
+	);
+	const webhookCacheDir = resolve(dirname(WEBHOOK_SERVER_SOURCE_PATH), webhookCacheMatch[1]);
+
+	assert.equal(micrositeCacheDir, MICROSITE_VITE_CACHE_DIR);
+	assert.notEqual(micrositeCacheDir, defaultViteCacheDir);
+	assert.notEqual(webhookCacheDir, defaultViteCacheDir);
+	assert.notEqual(micrositeCacheDir, webhookCacheDir);
+	assert.equal(micrositeCacheDir.startsWith(nodeModulesPrefix), true);
+	assert.equal(webhookCacheDir.startsWith(nodeModulesPrefix), true);
 
 	for (const removedSelector of ['.hero-section', '.hero-bold', '.hero-orbit', '.hero-immersive']) {
 		assert.equal(
@@ -419,16 +544,47 @@ test('microsite page removes dead hero CSS selectors and preserves key mobile/wr
 	// Editor preview must react to device === 'phone' and avoid .app-shell [class*='orb'] / [class*='glow'] hiding
 	assert.match(editorSource, /device === 'phone'/);
 	assert.equal(/class="[^"]*(?:orb|glow)[^"]*"/i.test(editorSource), false);
+
+	// Contact link formatting, wrapping, 16px search inputs, and 2.75rem mobile controls
+	const joinSource = readFileSync(JOIN_PAGE_SOURCE_PATH, 'utf8');
+	const assetsSource = readFileSync(ASSETS_PAGE_SOURCE_PATH, 'utf8');
+	const updatesSource = readFileSync(UPDATES_PAGE_SOURCE_PATH, 'utf8');
+	const lightboxSource = readFileSync(LIGHTBOX_SOURCE_PATH, 'utf8');
+
+	assert.match(joinSource, /formatContactValue[\s\S]*from '#lib\/groups\/contactLinks'/);
+	assert.match(pageSource, /formatContactValue[\s\S]*from '#lib\/groups\/contactLinks'/);
+	assert.match(joinSource, /\.join-link-meta\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
+	assert.match(pageSource, /\.contact-link-value\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
+	assert.match(assetsSource, /search-input[^"]*text-base/);
+	assert.match(updatesSource, /class="input min-h-11 w-full"/);
+	assert.match(updatesSource, /pointer-events-none/);
+	assert.match(lightboxSource, /\.lightbox-close\s*\{[\s\S]*?min-height:\s*2\.75rem/);
+	assert.match(lightboxSource, /\.lightbox-nav\s*\{[\s\S]*?min-height:\s*2\.75rem/);
 });
 
 test('SSR renders hero variants, AutoLinkText plain-text URLs in facts, fallbacks, and editor preview', async () => {
 	const { render } = await sharedHarness.vite.ssrLoadModule('svelte/server');
+	const { formatContactValue } = await sharedHarness.vite.ssrLoadModule(
+		'/src/lib/groups/contactLinks.js'
+	);
 	const { default: MicrositePage } = await sharedHarness.vite.ssrLoadModule(
 		'/src/routes/[siteSlug]/+page.svelte'
 	);
 	const { default: BlockEditor } = await sharedHarness.vite.ssrLoadModule(
 		'/src/lib/components/groups/GroupSiteBlockEditor.svelte'
 	);
+
+	assert.equal(
+		formatContactValue('https://www.southerntierbicycleclub.org/'),
+		'southerntierbicycleclub.org'
+	);
+	assert.equal(
+		formatContactValue('http://instagram.com/tempebicycleactiongroup/'),
+		'instagram.com/tempebicycleactiongroup'
+	);
+	assert.equal(formatContactValue(`mailto:${LONG_EMAIL}`), LONG_EMAIL);
+	assert.equal(formatContactValue('tel:703-555-0199'), '703-555-0199');
+	assert.equal(formatContactValue(null), '');
 
 	for (const heroStyle of ['immersive', 'bold', 'orbit']) {
 		const data = buildMicrositeFixture({
@@ -791,6 +947,378 @@ test('Playwright 375x667 verifies mobile heroes, unclipped About facts, breakpoi
 			assert.equal(previewMetrics.factsColumns, 1);
 			assert.equal(previewMetrics.factFitsInRoot, true);
 		}
+
+		// 5. Verify wrapped contact links on microsite home and /join at 375x667 and 320x667
+		const contactHomeFixture = buildMicrositeFixture({
+			slug: 'southerntierbicycleclubbinghamtonny',
+			name: 'Southern Tier Bicycle Club',
+			heroStyle: 'immersive',
+			includeContactBlock: true
+		});
+		const contactHomeId = sharedHarness.registerFixture(contactHomeFixture);
+		for (const width of [375, 320]) {
+			await page.setViewportSize({ width, height: 667 });
+			await gotoReady(`${sharedHarness.origin}/__test/microsite?id=${contactHomeId}`);
+			const contactMetrics = await page.evaluate(() => {
+				const section = document.querySelector('.contact-section');
+				section?.scrollIntoView({ block: 'start' });
+				const rows = [...document.querySelectorAll('.contact-link')];
+				return {
+					scrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					rowCount: rows.length,
+					rows: rows.map((row) => {
+						const rowRect = row.getBoundingClientRect();
+						const valueEl = row.querySelector('.contact-link-value');
+						const labelEl = row.querySelector('.contact-link-label');
+						const arrowEl = row.querySelector('.contact-link-arrow');
+						const arrowRect = arrowEl?.getBoundingClientRect();
+						const valueStyle = valueEl ? getComputedStyle(valueEl) : null;
+						return {
+							height: rowRect.height,
+							valueText: valueEl?.textContent?.trim() || '',
+							valueClipped: valueEl ? valueEl.scrollWidth > valueEl.clientWidth + 1 : true,
+							labelClipped: labelEl ? labelEl.scrollWidth > labelEl.clientWidth + 1 : true,
+							textOverflow: valueStyle?.textOverflow || '',
+							whiteSpace: valueStyle?.whiteSpace || '',
+							arrowVisibleInsideRow: Boolean(
+								arrowRect &&
+								arrowRect.width >= 12 &&
+								arrowRect.right <= rowRect.right + 0.5 &&
+								arrowRect.right <= window.innerWidth
+							)
+						};
+					})
+				};
+			});
+
+			assert.ok(contactMetrics.rowCount >= 4, 'Expected website, social, email, and phone rows');
+			assert.ok(
+				contactMetrics.scrollWidth <= contactMetrics.viewportWidth,
+				`Expected zero horizontal overflow on contact home at ${width}px (${contactMetrics.scrollWidth} <= ${contactMetrics.viewportWidth})`
+			);
+			for (const row of contactMetrics.rows) {
+				assert.ok(row.height >= 44, `Expected >=44px contact row height, got ${row.height}px`);
+				assert.equal(row.valueClipped, false, `Expected unclipped value: ${row.valueText}`);
+				assert.equal(row.labelClipped, false, `Expected unclipped label for: ${row.valueText}`);
+				assert.notEqual(row.textOverflow, 'ellipsis');
+				assert.notEqual(row.whiteSpace, 'nowrap');
+				assert.equal(
+					/^https?:\/\/|^mailto:|^tel:|\/$/i.test(row.valueText),
+					false,
+					`Expected stripped contact display value, got ${row.valueText}`
+				);
+				assert.equal(row.arrowVisibleInsideRow, true, 'Expected trailing arrow icon in view');
+			}
+		}
+
+		for (const isClaimed of [false, true]) {
+			const joinFixture = buildMicrositeFixture({
+				slug: 'southerntierbicycleclubbinghamtonny',
+				name: 'Southern Tier Bicycle Club',
+				trust: { isClaimed, ownerCount: isClaimed ? 1 : 0 }
+			});
+			const joinId = sharedHarness.registerFixture(joinFixture);
+
+			for (const width of [375, 320]) {
+				await page.setViewportSize({ width, height: 667 });
+				await gotoReady(`${sharedHarness.origin}/__test/join?id=${joinId}`);
+				const joinMetrics = await page.evaluate(() => {
+					const contactSection = document.querySelector('#contact');
+					contactSection?.scrollIntoView({ block: 'start' });
+					const rows = [...document.querySelectorAll('.join-link-row')];
+					return {
+						scrollWidth: document.documentElement.scrollWidth,
+						viewportWidth: window.innerWidth,
+						rows: rows.map((row) => {
+							const rowRect = row.getBoundingClientRect();
+							const metaEl = row.querySelector('.join-link-meta');
+							const trailingSvg = row.querySelector(':scope > svg');
+							const svgRect = trailingSvg?.getBoundingClientRect();
+							const metaStyle = metaEl ? getComputedStyle(metaEl) : null;
+							return {
+								height: rowRect.height,
+								metaText: metaEl?.textContent?.trim() || '',
+								metaClipped: metaEl ? metaEl.scrollWidth > metaEl.clientWidth + 1 : true,
+								textOverflow: metaStyle?.textOverflow || '',
+								svgVisibleInsideRow: Boolean(
+									svgRect &&
+									svgRect.width >= 14 &&
+									svgRect.right <= rowRect.right + 0.5 &&
+									svgRect.right <= window.innerWidth
+								)
+							};
+						})
+					};
+				});
+
+				assert.ok(joinMetrics.rows.length >= 5, 'Expected website, social, email, phone, and 3fp');
+				assert.ok(
+					joinMetrics.scrollWidth <= joinMetrics.viewportWidth,
+					`Expected zero horizontal overflow on /join at ${width}px`
+				);
+				for (const row of joinMetrics.rows) {
+					assert.ok(row.height >= 44, `Expected >=44px join link row, got ${row.height}px`);
+					assert.equal(
+						row.metaClipped,
+						false,
+						`Expected unclipped .join-link-meta: ${row.metaText}`
+					);
+					assert.notEqual(row.textOverflow, 'ellipsis');
+					assert.equal(
+						/^https?:\/\/|^mailto:|^tel:/i.test(row.metaText),
+						false,
+						`Expected stripped URI prefix in .join-link-meta, got ${row.metaText}`
+					);
+					assert.equal(row.svgVisibleInsideRow, true, 'Expected trailing icon to stay in view');
+				}
+			}
+		}
+
+		// 6. Verify 16px search inputs and >=44px controls on /3-feet-please/laws, /assets, /updates, and /gallery lightbox
+		const lawsId = sharedHarness.registerFixture(
+			buildMicrositeFixture({
+				slug: '3-feet-please',
+				isAdvocacy: true,
+				advocacyPageSlug: 'laws'
+			})
+		);
+		for (const width of [375, 320]) {
+			await page.setViewportSize({ width, height: 667 });
+			await gotoReady(`${sharedHarness.origin}/__test/subpage?id=${lawsId}`);
+			await page.fill('.laws-directory-search input', 'Arizona');
+			const lawsMetrics = await page.evaluate(() => {
+				const searchSection = document.querySelector('#state-laws');
+				searchSection?.scrollIntoView({ block: 'start' });
+				const input = document.querySelector('.laws-directory-search input');
+				const clearBtn = document.querySelector('button[aria-label="Clear law search"]');
+				const filterBtns = [...document.querySelectorAll('.laws-directory-filters button')];
+				const sourceLink = document.querySelector('.law-entry-source');
+				if (!input || !clearBtn || !filterBtns.length || !sourceLink) {
+					throw new Error('Missing expected law directory controls');
+				}
+				const inputRect = input.getBoundingClientRect();
+				const clearRect = clearBtn.getBoundingClientRect();
+				return {
+					scrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					inputFontSize: parseFloat(getComputedStyle(input).fontSize),
+					inputHeight: inputRect.height,
+					inputWidth: inputRect.width,
+					clearWidth: clearRect.width,
+					clearHeight: clearRect.height,
+					clearFlexShrink: getComputedStyle(clearBtn).flexShrink,
+					filters: filterBtns.map((btn) => {
+						const r = btn.getBoundingClientRect();
+						return {
+							width: r.width,
+							height: r.height,
+							flexShrink: getComputedStyle(btn).flexShrink
+						};
+					}),
+					sourceHeight: sourceLink.getBoundingClientRect().height
+				};
+			});
+
+			assert.ok(
+				lawsMetrics.inputFontSize >= 16,
+				`Expected >=16px law search font-size, got ${lawsMetrics.inputFontSize}px`
+			);
+			assert.ok(
+				lawsMetrics.inputHeight >= 44,
+				`Expected >=44px law search input height, got ${lawsMetrics.inputHeight}px`
+			);
+			assert.ok(
+				lawsMetrics.inputWidth >= (width === 375 ? 170 : 120),
+				`Expected uncrowded law search input at ${width}px, got ${lawsMetrics.inputWidth}px`
+			);
+			assert.ok(lawsMetrics.clearWidth >= 44 && lawsMetrics.clearHeight >= 44);
+			assert.equal(lawsMetrics.clearFlexShrink, '0');
+			for (const filter of lawsMetrics.filters) {
+				assert.ok(filter.width >= 44 && filter.height >= 44);
+				assert.equal(filter.flexShrink, '0');
+			}
+			assert.ok(lawsMetrics.sourceHeight >= 44);
+			assert.ok(lawsMetrics.scrollWidth <= lawsMetrics.viewportWidth);
+		}
+
+		await page.setViewportSize({ width: 375, height: 667 });
+		const assetsFixture = buildMicrositeFixture({
+			isTbag: true,
+			assetBuckets: [
+				{
+					name: 'Club Resources',
+					link_assets: [
+						{
+							title: 'Tempe Bikeways Map',
+							description: 'Official city bike lanes and multi-use path network.',
+							href: 'https://www.tempe.gov/bikeways'
+						}
+					],
+					file_assets: [
+						{
+							title: 'Group Ride Waiver',
+							file_name: 'ride-waiver.pdf',
+							mime_type: 'application/pdf',
+							sizeLabel: '142 KB',
+							href: 'https://example.org/ride-waiver.pdf'
+						}
+					]
+				}
+			]
+		});
+		const assetsId = sharedHarness.registerFixture(assetsFixture);
+		await gotoReady(`${sharedHarness.origin}/__test/assets?id=${assetsId}`);
+		const assetsMetrics = await page.evaluate(() => {
+			const input = document.querySelector('.search-input');
+			if (!input) throw new Error('Missing .search-input on assets page');
+			const rect = input.getBoundingClientRect();
+			return {
+				scrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				fontSize: parseFloat(getComputedStyle(input).fontSize),
+				height: rect.height
+			};
+		});
+		assert.ok(
+			assetsMetrics.fontSize >= 16,
+			`Expected >=16px assets search input, got ${assetsMetrics.fontSize}px`
+		);
+		assert.ok(
+			assetsMetrics.height >= 44,
+			`Expected >=44px assets search input height, got ${assetsMetrics.height}px`
+		);
+		assert.ok(assetsMetrics.scrollWidth <= assetsMetrics.viewportWidth);
+
+		const updatesBase = buildMicrositeFixture({ slug: 'tempe-bicycle-action-group', isTbag: true });
+		const updatesId = sharedHarness.registerFixture({
+			...updatesBase,
+			search: 'ride',
+			page: 2,
+			pageSize: 2,
+			totalCount: 6,
+			initialOpenSlug: '',
+			openPost: null,
+			posts: [
+				{
+					id: 'post-1',
+					slug: 'tempe-spring-bike-count',
+					title: 'Tempe Spring Bike Count Volunteers Needed',
+					preview_text: 'Sign up for morning and evening intersections across Tempe.',
+					published_at: '2026-03-15T16:00:00Z'
+				},
+				{
+					id: 'post-2',
+					slug: 'southeast-canal-path-update',
+					title: 'Southeast Canal Path Detour Notes',
+					preview_text: 'Updated crossing guidance near Baseline Road.',
+					published_at: '2026-03-08T16:00:00Z'
+				}
+			]
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/updates?id=${updatesId}`);
+		const updatesMetrics = await page.evaluate(() => {
+			const input = document.querySelector('input[name="q"]');
+			const submitBtn = document.querySelector('form button[type="submit"]');
+			const clearLink = document.querySelector('form a');
+			const pageLinks = [...document.querySelectorAll('nav[aria-label="Updates archive pages"] a')];
+			const readPill = document.querySelector('article button .pointer-events-none');
+			const articleBtn = document.querySelector('article > button');
+			if (
+				!input ||
+				!submitBtn ||
+				!clearLink ||
+				pageLinks.length !== 2 ||
+				!readPill ||
+				!articleBtn
+			) {
+				throw new Error('Missing expected updates archive controls');
+			}
+			const inputRect = input.getBoundingClientRect();
+			return {
+				scrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				inputFontSize: parseFloat(getComputedStyle(input).fontSize),
+				inputHeight: inputRect.height,
+				controls: [submitBtn, clearLink, ...pageLinks].map((el) => {
+					const r = el.getBoundingClientRect();
+					return { text: el.textContent?.trim(), width: r.width, height: r.height };
+				}),
+				readPillPointerEvents: getComputedStyle(readPill).pointerEvents,
+				articleBtnHeight: articleBtn.getBoundingClientRect().height
+			};
+		});
+		assert.ok(
+			updatesMetrics.inputFontSize >= 16,
+			`Expected >=16px archive search input, got ${updatesMetrics.inputFontSize}px`
+		);
+		assert.ok(
+			updatesMetrics.inputHeight >= 44,
+			`Expected >=44px archive search input height, got ${updatesMetrics.inputHeight}px`
+		);
+		for (const ctrl of updatesMetrics.controls) {
+			assert.ok(
+				ctrl.width >= 44 && ctrl.height >= 44,
+				`Expected >=44x44px archive control "${ctrl.text}", got ${ctrl.width}x${ctrl.height}px`
+			);
+		}
+		assert.equal(updatesMetrics.readPillPointerEvents, 'none');
+		assert.ok(updatesMetrics.articleBtnHeight >= 44);
+		assert.ok(updatesMetrics.scrollWidth <= updatesMetrics.viewportWidth);
+
+		const galleryFixture = buildMicrositeFixture({
+			slug: 'tempe-bicycle-action-group',
+			isTbag: true,
+			photoBucket: {
+				asset_count: 3,
+				image_assets: [
+					{ id: 'img-1', title: 'Morning rollout', href: SVG_DATA_COVER },
+					{ id: 'img-2', title: 'Canal path group ride', href: SVG_DATA_LOGO },
+					{ id: 'img-3', title: 'Sunset social ride', href: SVG_DATA_COVER }
+				]
+			}
+		});
+		const galleryId = sharedHarness.registerFixture(galleryFixture);
+		await gotoReady(`${sharedHarness.origin}/__test/gallery?id=${galleryId}`);
+		await page.click('.gallery-item');
+		await page.waitForSelector('dialog.lightbox-dialog[open]');
+		const lightboxMetrics = await page.evaluate(async () => {
+			const dialog = document.querySelector('dialog.lightbox-dialog[open]');
+			if (!dialog) throw new Error('Expected open lightbox dialog');
+			await Promise.all(
+				dialog.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+			);
+			const closeBtn = dialog.querySelector('.lightbox-close');
+			const prevBtn = dialog.querySelector('.lightbox-prev');
+			const nextBtn = dialog.querySelector('.lightbox-next');
+			if (!closeBtn || !prevBtn || !nextBtn) {
+				throw new Error('Missing lightbox close/nav buttons');
+			}
+			return {
+				scrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				buttons: [closeBtn, prevBtn, nextBtn].map((btn) => {
+					const r = btn.getBoundingClientRect();
+					return {
+						label: btn.getAttribute('aria-label'),
+						width: r.width,
+						height: r.height,
+						opacity: parseFloat(getComputedStyle(btn).opacity)
+					};
+				})
+			};
+		});
+		for (const btn of lightboxMetrics.buttons) {
+			assert.ok(
+				btn.width >= 44 && btn.height >= 44,
+				`Expected >=44x44px lightbox button "${btn.label}", got ${btn.width}x${btn.height}px`
+			);
+			assert.ok(
+				btn.opacity >= 0.85,
+				`Expected elevated resting opacity on "${btn.label}", got ${btn.opacity}`
+			);
+		}
+		assert.ok(lightboxMetrics.scrollWidth <= lightboxMetrics.viewportWidth);
 
 		await context.close();
 	} finally {
