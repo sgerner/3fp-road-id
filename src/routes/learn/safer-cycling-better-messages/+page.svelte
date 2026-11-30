@@ -1658,7 +1658,7 @@
 		font-weight: 800;
 		letter-spacing: 0.12em;
 		padding: 0.45rem 0.8rem;
-		min-height: 2.25rem;
+		min-height: 2.75rem;
 		cursor: pointer;
 	}
 
