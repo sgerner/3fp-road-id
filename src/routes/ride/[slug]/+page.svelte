@@ -1,4 +1,6 @@
 <script>
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import { getRideImages } from '#lib/rides/media';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -524,8 +526,7 @@
 			class="flex flex-col justify-between gap-8 px-6 pt-8 pb-12 sm:px-10 lg:px-14 lg:pt-12 lg:pb-16"
 		>
 			<div class="flex flex-col gap-4">
-				<nav
-					aria-label="Breadcrumb"
+				<BreadcrumbNav
 					class="flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
 					<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
@@ -537,7 +538,7 @@
 					</a>
 					<span aria-hidden="true">/</span>
 					<span class="min-w-0 truncate">{seoTitle}</span>
-				</nav>
+				</BreadcrumbNav>
 
 				{#if (ride?.difficultyLevels ?? []).length || (ride?.ridingDisciplines ?? []).length}
 					<div class="flex flex-wrap gap-2">
@@ -1184,7 +1185,10 @@
 		</div>
 
 		<!-- SIDEBAR: MAP + PARTICIPANTS -->
-		<div class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between">
+		<LandmarkAside
+			ariaLabel="Ride map and participants"
+			class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between"
+		>
 			<div class="flex flex-col">
 				<section class="px-6 pt-12 pb-8 sm:px-10" aria-labelledby="map-heading">
 					<div class="mb-4 flex flex-col gap-1">
@@ -1295,7 +1299,7 @@
 					</div>
 				{/each}
 			</div>
-		</div>
+		</LandmarkAside>
 	</div>
 
 	<!-- PHOTO GALLERY -->
