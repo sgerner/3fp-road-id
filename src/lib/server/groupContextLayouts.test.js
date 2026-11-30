@@ -9,6 +9,7 @@ import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import {
 	buildGroupManageHref,
+	buildGroupNewsHref,
 	buildGroupProfileHref,
 	buildVolunteerGroupHref,
 	resolveGroupsLayoutContext,
@@ -130,6 +131,10 @@ test('groupContext path builders encode slugs and handle blank values safely', (
 		'/groups/tempe-bicycle-action-group'
 	);
 	assert.equal(
+		buildGroupNewsHref('tempe-bicycle-action-group'),
+		'/groups/tempe-bicycle-action-group/news'
+	);
+	assert.equal(
 		buildVolunteerGroupHref('tempe-bicycle-action-group'),
 		'/volunteer/groups/tempe-bicycle-action-group'
 	);
@@ -138,7 +143,9 @@ test('groupContext path builders encode slugs and handle blank values safely', (
 		'/groups/tempe-bicycle-action-group/manage'
 	);
 	assert.equal(buildGroupProfileHref('velo club/east'), '/groups/velo%20club%2Feast');
+	assert.equal(buildGroupNewsHref('velo club/east'), '/groups/velo%20club%2Feast/news');
 	assert.equal(buildGroupProfileHref(''), '');
+	assert.equal(buildGroupNewsHref(''), '');
 	assert.equal(buildVolunteerGroupHref(null), '');
 	assert.equal(buildGroupManageHref('   '), '');
 });
@@ -158,7 +165,7 @@ test('Groups layout renders group link and Volunteer Opportunities across profil
 		{
 			pathname: '/groups/tempe-bicycle-action-group/news',
 			pageData: { group: sampleGroup, can_edit: false },
-			expectedActiveHref: null
+			expectedActiveHref: '/groups/tempe-bicycle-action-group/news'
 		},
 		{
 			pathname: '/groups/tempe-bicycle-action-group/assets',
@@ -223,6 +230,14 @@ test('Groups layout renders group link and Volunteer Opportunities across profil
 					text: 'Tempe Bicycle Action Group',
 					ariaCurrent:
 						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group' ? 'page' : null
+				},
+				{
+					href: '/groups/tempe-bicycle-action-group/news',
+					text: 'Updates',
+					ariaCurrent:
+						routeCase.expectedActiveHref === '/groups/tempe-bicycle-action-group/news'
+							? 'page'
+							: null
 				},
 				{
 					href: '/volunteer/groups/tempe-bicycle-action-group',
