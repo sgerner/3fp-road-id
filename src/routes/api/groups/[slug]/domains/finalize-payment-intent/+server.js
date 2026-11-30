@@ -1,12 +1,15 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import { finalizeDomainOrderByPaymentIntentId } from '#lib/server/groupSiteDomains';
+import { readJsonBody } from '#lib/server/security';
 
 export async function POST({ cookies, params, request, fetch }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
 	if (!auth.ok) return json({ error: auth.error }, { status: auth.status });
 
-	const payload = await request.json().catch(() => ({}));
+	const bodyResult = await readJsonBody(request, { maxBytes: 32 * 1024 });
+	if (!bodyResult.ok) return json({ error: bodyResult.error }, { status: bodyResult.status });
+	const payload = bodyResult.value && typeof bodyResult.value === 'object' ? bodyResult.value : {};
 	const paymentIntentId = String(
 		payload?.payment_intent_id ?? payload?.paymentIntentId ?? ''
 	).trim();

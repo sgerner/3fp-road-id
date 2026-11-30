@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import { recoverOrRefundDomainOrder } from '#lib/server/groupSiteDomains';
+import { readJsonBody } from '#lib/server/security';
 
 export async function POST({ cookies, params, request, fetch }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
@@ -11,7 +12,9 @@ export async function POST({ cookies, params, request, fetch }) {
 		return json({ error: 'orderId is required.' }, { status: 400 });
 	}
 
-	const payload = await request.json().catch(() => ({}));
+	const bodyResult = await readJsonBody(request, { maxBytes: 32 * 1024 });
+	if (!bodyResult.ok) return json({ error: bodyResult.error }, { status: bodyResult.status });
+	const payload = bodyResult.value && typeof bodyResult.value === 'object' ? bodyResult.value : {};
 	const requestedAction = String(payload?.action ?? payload?.mode ?? 'auto')
 		.trim()
 		.toLowerCase();
@@ -25,7 +28,9 @@ export async function POST({ cookies, params, request, fetch }) {
 			groupId: auth.group.id,
 			orderId,
 			mode: /** @type {'auto' | 'retry' | 'refund'} */ (requestedAction),
-			refundReason: String(payload?.reason || '').trim(),
+			refundReason: String(payload?.reason || '')
+				.trim()
+				.slice(0, 500),
 			initiatedByUserId: auth.userId || null,
 			fetch
 		});
