@@ -1,9 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import * as learnMarkdown from '../learn/markdown.js';
 
 const { extractMarkdownHeadings, renderLearnMarkdown } = learnMarkdown;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const wikiRoot = path.resolve(__dirname, '../../../docs/3ftwiki');
+
+function collectMarkdownFiles(dir) {
+	/** @type {string[]} */
+	const results = [];
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const fullPath = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			results.push(...collectMarkdownFiles(fullPath));
+		} else if (entry.name.endsWith('.md')) {
+			results.push(fullPath);
+		}
+	}
+	return results;
+}
 
 async function readGuideFixture(relativePath) {
 	const raw = await readFile(new URL(relativePath, import.meta.url), 'utf8');
@@ -121,4 +140,119 @@ test('real Learn guide tables and templates stamp stackable cells and preserve t
 		await readGuideFixture('../../../docs/3ftwiki/policies/tragedy-action-guide.md')
 	);
 	assert.ok(tragedyGuideHtml.includes('<pre><code>Subject: Urgent Safety Improvements Needed'));
+});
+
+test('Wiki.js callout and links-list directives emit zero literal braces and preserve data-callout', async () => {
+	const markdown = [
+		'> **Info Callout**',
+		'> Helpful context for advocates.',
+		'{.is-info}',
+		'',
+		'> Warning inside blockquote',
+		'> {.is-warning}',
+		'',
+		'> Success callout text {.is-success}',
+		'',
+		'> Danger callout text',
+		'{.is-danger}',
+		'',
+		'- [First resource](https://example.com/a)',
+		'- [Second resource](https://example.com/b)',
+		'{.links-list}',
+		'',
+		'Inline code `{.is-info}` and fenced blocks remain untouched:',
+		'',
+		'```md',
+		'> Example syntax',
+		'{.is-warning}',
+		'```'
+	].join('\n');
+
+	const html = await renderLearnMarkdown(markdown);
+	assert.ok(html.includes('<blockquote data-callout="info">'));
+	assert.ok(html.includes('<blockquote data-callout="warning">'));
+	assert.ok(html.includes('<blockquote data-callout="success">'));
+	assert.ok(html.includes('<blockquote data-callout="danger">'));
+
+	const withoutCode = html.replace(
+		/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi,
+		''
+	);
+	assert.ok(!withoutCode.includes('{'));
+	assert.ok(!withoutCode.includes('}'));
+	assert.ok(!withoutCode.includes('.is-'));
+	assert.ok(!withoutCode.includes('.links-list'));
+	assert.ok(html.includes('<code>{.is-info}</code>'));
+});
+
+test('blockquote data-callout sanitization allows only info, warning, success, and danger', async () => {
+	const html = await renderLearnMarkdown(
+		[
+			'<blockquote data-callout="info"><p>Allowed</p></blockquote>',
+			'<blockquote data-callout="xss" onclick="alert(1)"><p>Blocked value</p></blockquote>',
+			'<blockquote data-callout="primary"><p>Unknown variant</p></blockquote>'
+		].join('\n\n')
+	);
+
+	assert.ok(html.includes('<blockquote data-callout="info"><p>Allowed</p></blockquote>'));
+	assert.ok(html.includes('<blockquote><p>Blocked value</p></blockquote>'));
+	assert.ok(html.includes('<blockquote><p>Unknown variant</p></blockquote>'));
+	assert.ok(!html.includes('data-callout="xss"'));
+	assert.ok(!html.includes('data-callout="primary"'));
+	assert.ok(!html.includes('<blockquote data-callout>'));
+	assert.ok(!html.includes('onclick'));
+});
+
+test('markdown link normalization rewrites NN-slug.md, bare emails, and legacy editor URLs', async () => {
+	const markdown = [
+		'- [Write Questionnaire](04-how-to-write-an-effective-candidate-questionnaire.md)',
+		'- [Email Stevie](stevie@biketempe.org)',
+		'- [Create New Guide](https://learn.3feetplease.org/e/en/new-page)'
+	].join('\n');
+
+	const html = await renderLearnMarkdown(markdown);
+	assert.ok(html.includes('href="/learn/how-to-write-an-effective-candidate-questionnaire"'));
+	assert.ok(html.includes('href="mailto:stevie@biketempe.org"'));
+	assert.ok(html.includes('href="/learn/new"'));
+});
+
+test('imported 3ftwiki guides render without directive leaks or broken .md/email/editor links', async () => {
+	const settingGoalsHtml = await renderLearnMarkdown(
+		await readGuideFixture('../../../docs/3ftwiki/policies/elections/setting-goals.md')
+	);
+	assert.ok(
+		settingGoalsHtml.includes('href="/learn/how-to-write-an-effective-candidate-questionnaire"')
+	);
+	assert.ok(!settingGoalsHtml.includes('.md"'));
+	assert.ok(!settingGoalsHtml.includes('{.is-'));
+	assert.ok(!settingGoalsHtml.includes('{.links-list}'));
+
+	const winterGamesHtml = await renderLearnMarkdown(
+		await readGuideFixture('../../../docs/3ftwiki/stories/tbag-winter-games.md')
+	);
+	assert.ok(winterGamesHtml.includes('href="mailto:stevie@biketempe.org"'));
+	assert.ok(!winterGamesHtml.includes('href="stevie@biketempe.org"'));
+
+	const caseStudyTemplateHtml = await renderLearnMarkdown(
+		await readGuideFixture('../../../docs/3ftwiki/story-template.md')
+	);
+	assert.ok(caseStudyTemplateHtml.includes('href="/learn/new"'));
+	assert.ok(!caseStudyTemplateHtml.includes('learn.3feetplease.org/e/'));
+	assert.ok(!caseStudyTemplateHtml.includes('{.is-'));
+
+	const allGuideFiles = collectMarkdownFiles(wikiRoot);
+	assert.ok(allGuideFiles.length >= 60);
+	for (const filePath of allGuideFiles) {
+		const raw = fs.readFileSync(filePath, 'utf8');
+		const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+		const html = await renderLearnMarkdown(body);
+		const withoutCode = html.replace(
+			/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi,
+			''
+		);
+		assert.ok(
+			!/\{\s*\.(?:is-(?:info|warning|success|danger)|links-list)\b/i.test(withoutCode),
+			`Expected zero leaked Wiki.js directives in ${path.relative(wikiRoot, filePath)}`
+		);
+	}
 });
