@@ -426,6 +426,7 @@ test('verify-host-headers.sh validates widget-frame and ordinary routes on both 
 		observedHostPaths.push(`${hostHeader}${rawUrl.pathname}`);
 
 		const headers = new Headers();
+		headers.set('set-cookie', 'theme=dark; Path=/; SameSite=Lax');
 		if (rawUrl.pathname === '/3feetpls') {
 			headers.set('location', '/roadid/3feetpls');
 		}
@@ -494,6 +495,23 @@ test('verify-host-headers.sh validates widget-frame and ordinary routes on both 
 			'3fp.org,www.3fp.org'
 		]);
 		assert.equal(passRun.status, 0, passRun.stderr);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\]\s+widget-frame\s+3fp\.org\/ride\/widget\/frame\s+status=200\s+xfo=0\(<none>\)\s+csp=1\(frame-ancestors \*\)\s+shared\[xcto=1,rp=1,pp=1,xdpc=1,xpcdp=1,hsts=1\]/
+		);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\]\s+widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\s+status=200\s+xfo=0\(<none>\)\s+csp=1\(frame-ancestors \*\)\s+shared\[xcto=1,rp=1,pp=1,xdpc=1,xpcdp=1,hsts=1\]/
+		);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\]\s+ordinary\s+3fp\.org\/ride\/widget\/framework\s+status=200\s+xfo=1\(SAMEORIGIN\)\s+csp=1\(frame-ancestors 'self'\)/
+		);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\]\s+ordinary\s+www\.3fp\.org\/ride\/widget\/framework\s+status=200\s+xfo=1\(SAMEORIGIN\)\s+csp=1\(frame-ancestors 'self'\)/
+		);
+		assert.doesNotMatch(passRun.stdout, /set-cookie/i);
 		assert.match(passRun.stdout, /3fp\.org,www\.3fp\.org/);
 		for (const expected of [
 			'3fp.org/ride/widget/frame',
@@ -516,6 +534,8 @@ test('verify-host-headers.sh validates widget-frame and ordinary routes on both 
 			'3fp.org,www.3fp.org'
 		]);
 		assert.equal(failRun.status, 1);
+		assert.match(failRun.stdout, /\[FAIL\]\s+widget-frame\s+3fp\.org\/ride\/widget\/frame/);
+		assert.match(failRun.stdout, /\[FAIL\]\s+widget-frame\s+www\.3fp\.org\/ride\/widget\/frame/);
 		assert.match(failRun.stderr, /FAIL:/);
 	} finally {
 		await new Promise((resolve) => server.close(() => resolve(undefined)));
