@@ -123,7 +123,10 @@
 
 	// Claim group support
 	const hasOwner = $derived(Boolean(data?.is_claimed));
-	let claimOpen = $state(false);
+	const claimRequested = $derived((page?.url?.searchParams?.get('claim') || '').trim() === '1');
+	let claimManualToggle = $state(/** @type {boolean | null} */ (null));
+	const claimOpen = $derived(claimManualToggle ?? claimRequested);
+	let claimSubmitting = $state(false);
 	let claimEmail = $state('');
 	let claimLoading = $state(false);
 	let claimError = $state('');
@@ -134,18 +137,20 @@
 	let claimTurnstile = $state(null);
 
 	async function claimGroup() {
+		if (claimSubmitting) return;
 		claimError = '';
 		const groupSlug = data.group?.slug;
 		if (!groupSlug) {
 			claimError = 'Group is unavailable.';
 			return;
 		}
+		claimSubmitting = true;
 		try {
 			const res = await fetch(`/api/groups/${encodeURIComponent(groupSlug)}/claim`, {
 				method: 'POST'
 			});
 			if (res.status === 401) {
-				claimOpen = true;
+				claimManualToggle = true;
 				return;
 			}
 			if (!res.ok) {
@@ -155,6 +160,8 @@
 			window.location.href = `/groups/${encodeURIComponent(groupSlug)}/manage/presence`;
 		} catch (e) {
 			claimError = e.message;
+		} finally {
+			claimSubmitting = false;
 		}
 	}
 
@@ -183,8 +190,10 @@
 			onSubmit: async (turnstileToken) => {
 				try {
 					const url = new URL(window.location.href);
+					url.searchParams.delete('claim');
+					url.hash = '';
 					url.searchParams.set('auto_claim_group', groupSlug);
-					const rt = `${url.pathname}${url.search}${url.hash}`;
+					const rt = `${url.pathname}${url.search}`;
 					const res = await fetch('/api/v1/auth/login', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
@@ -455,7 +464,15 @@
 		return limitSeoText(`${base}${tail}`, 165);
 	});
 	const seoCanonical = $derived(
-		buildCanonicalUrl(page.url, ['auth', 'follow', 'follow_msg', 'auto_follow', 'auto_follow_tier'])
+		buildCanonicalUrl(page.url, [
+			'auth',
+			'follow',
+			'follow_msg',
+			'auto_follow',
+			'auto_follow_tier',
+			'claim',
+			'auto_claim_group'
+		])
 	);
 	const seoImage = $derived(
 		resolveSeoImageUrl(data.group?.cover_photo_url || data.group?.logo_url, page.url.origin)
@@ -804,7 +821,10 @@
 							<IconFlag class="h-6 w-6" />
 						</div>
 						<div>
-							<h2 id="claim-heading" class="text-surface-950! m-0 text-2xl font-black uppercase">
+							<h2
+								id="claim-heading"
+								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black uppercase"
+							>
 								This group hasn't been claimed yet
 							</h2>
 							<p class="m-0 mt-1 text-base font-medium">
@@ -814,24 +834,45 @@
 					</div>
 					<div class="flex shrink-0">
 						{#if data.user}
-							<button
-								type="button"
-								class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 cursor-pointer px-7 py-4 text-sm font-black tracking-wide uppercase transition"
-								onclick={claimGroup}
+							<form
+								method="POST"
+								action={`/api/groups/${encodeURIComponent(data.group.slug)}/claim`}
+								onsubmit={(event) => {
+									event.preventDefault();
+									claimGroup();
+								}}
 							>
-								Claim Group
-							</button>
+								<button
+									type="submit"
+									class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 cursor-pointer px-7 py-4 text-sm font-black tracking-wide uppercase transition {claimSubmitting
+										? 'cursor-not-allowed opacity-70 motion-safe:animate-pulse'
+										: ''}"
+									disabled={claimSubmitting}
+								>
+									{claimSubmitting ? 'Claiming…' : 'Claim Group'}
+								</button>
+							</form>
 						{:else}
 							<button
 								type="button"
+								aria-expanded={claimOpen}
 								class="bg-surface-950 text-tertiary-400 hover:bg-secondary-500 hover:text-surface-50 cursor-pointer px-7 py-4 text-sm font-black tracking-wide uppercase transition"
-								onclick={() => (claimOpen = !claimOpen)}
+								onclick={() => (claimManualToggle = !claimOpen)}
 							>
 								Claim Group
 							</button>
 						{/if}
 					</div>
 				</div>
+
+				{#if claimError && data.user}
+					<div
+						class="bg-surface-950 text-tertiary-400 mt-4 max-w-xl px-4 py-3 text-xs font-bold uppercase"
+						role="alert"
+					>
+						{claimError}
+					</div>
+				{/if}
 
 				<!-- Email form for unauthenticated claim -->
 				{#if claimOpen && !data.user}
@@ -859,6 +900,7 @@
 								<input
 									id="claim-email"
 									type="email"
+									autocomplete="email"
 									bind:value={claimEmail}
 									placeholder="you@example.com"
 									class="bg-surface-900 text-surface-50 border-surface-50 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
@@ -871,14 +913,14 @@
 								enabled={data.turnstileEnabled !== false}
 							/>
 							{#if claimError}
-								<div class="text-tertiary-400 text-xs font-bold">{claimError}</div>
+								<div class="text-tertiary-400 text-xs font-bold" role="alert">{claimError}</div>
 							{/if}
 							{#if claimSuccess}
-								<div class="text-primary-500 text-xs font-bold">{claimSuccess}</div>
+								<div class="text-primary-500 text-xs font-bold" role="status">{claimSuccess}</div>
 							{/if}
 							<button
 								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 cursor-pointer px-6 py-3 text-sm font-black tracking-wide uppercase transition {!claimEmailValid ||
+								class="bg-primary-500 text-surface-950 hover:bg-surface-50 cursor-pointer px-7 py-4 text-sm font-black tracking-wide uppercase transition {!claimEmailValid ||
 								claimLoading
 									? 'cursor-not-allowed opacity-50'
 									: ''}"
@@ -889,6 +931,52 @@
 						</form>
 					</div>
 				{/if}
+			</section>
+		{:else if data.group?.slug && hasOwner && claimRequested}
+			<section
+				class="bg-warning-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-8 sm:px-10 lg:px-14"
+				in:fade={{ duration: 200 }}
+				aria-labelledby="claim-heading"
+				role="status"
+			>
+				<div class="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+					<div class="flex items-start gap-4">
+						<div
+							class="bg-surface-950 text-primary-500 flex h-12 w-12 shrink-0 items-center justify-center"
+							aria-hidden="true"
+						>
+							<IconInfo class="h-6 w-6" />
+						</div>
+						<div>
+							<h2
+								id="claim-heading"
+								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black uppercase"
+							>
+								This group already has an owner
+							</h2>
+							<p class="m-0 mt-1 text-base font-medium">
+								{#if data.can_edit}
+									You already have manager access to {groupName}. Open Presence Studio to update
+									club details or invite co-owners.
+								{:else}
+									{groupName} has already been claimed on 3 Feet Please. If you help organize this club,
+									ask an existing owner to invite you as a co-owner.
+								{/if}
+							</p>
+						</div>
+					</div>
+					{#if data.can_edit}
+						<div class="flex shrink-0">
+							<a
+								href={`/groups/${encodeURIComponent(data.group.slug)}/manage/presence`}
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								Manage Group
+								<IconArrowRight class="h-4 w-4" />
+							</a>
+						</div>
+					{/if}
+				</div>
 			</section>
 		{/if}
 

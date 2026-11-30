@@ -1,10 +1,15 @@
 import { dev } from '$app/env';
 import { json } from '@sveltejs/kit';
 import { supabase } from '#lib/supabaseClient';
+import { sendServerEmail } from '#lib/server/email';
+import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { enforceRateLimit, isSafeInternalPath, readJsonBody } from '#lib/server/security';
 import { isTurnstileEnabled } from '#lib/server/turnstile';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { createOwnerInviteState } from '#lib/server/groupOwnerInvites';
+import {
+	authorizeOwnerInviteLogin,
+	buildGroupOwnerInviteEmail
+} from '#lib/server/groupOwnerInvites';
 import { TURNSTILE_SECRET_KEY } from '$app/env/private';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import { normalizeRoadIdCodeInput, resolveConfirmRedirectDestination } from '#lib/server/roadId';
@@ -98,50 +103,53 @@ export async function POST(event) {
 			rid: code,
 			returnTo: isSafeInternalPath(returnTo) ? returnTo : '/'
 		});
-		let ownerInviteRequested = false;
 		/** @type {any} */
-		let ownerInviteGroup = null;
-		/** @type {any} */
-		let ownerInviteManager = null;
+		let ownerInviteAuth = null;
 		if (safeReturn !== '/') {
+			/** @type {URL} */
+			let returnUrl;
 			try {
-				const returnUrl = new URL(safeReturn, requestOrigin);
-				const ownerSlug = returnUrl.searchParams.get('auto_add_owner')?.trim() || '';
-				// Never allow a caller to carry a capability into a newly issued link.
-				returnUrl.searchParams.delete('owner_invite');
-				safeReturn = `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
-				if (ownerSlug) {
-					ownerInviteRequested = true;
-					const manager = await requireGroupSiteManager({
-						cookies: event.cookies,
-						groupSlug: ownerSlug
-					});
-					if (!manager.ok) {
-						return json({ error: manager.error }, { status: manager.status });
-					}
-					ownerInviteManager = manager;
-					ownerInviteGroup = manager.group;
-				}
+				returnUrl = new URL(safeReturn, requestOrigin);
 			} catch {
 				return json({ error: 'Invalid return path.' }, { status: 400 });
 			}
-		}
-		if (ownerInviteRequested) {
-			try {
-				const ownerInviteToken = createOwnerInviteState({
-					groupId: ownerInviteGroup.id,
-					groupSlug: ownerInviteGroup.slug,
-					invitedEmail: email,
-					inviterUserId: ownerInviteManager.userId
-				});
-				const returnUrl = new URL(safeReturn, requestOrigin);
-				returnUrl.searchParams.set('owner_invite', ownerInviteToken);
+
+			const ownerSlug = returnUrl.searchParams.get('auto_add_owner')?.trim() || '';
+			const suppliedOwnerInvite = returnUrl.searchParams.get('owner_invite')?.trim() || '';
+			// Never allow an unverified caller token to pass straight into a newly issued link.
+			returnUrl.searchParams.delete('owner_invite');
+			safeReturn = `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
+
+			if (ownerSlug) {
+				try {
+					ownerInviteAuth = await authorizeOwnerInviteLogin({
+						cookies: event.cookies,
+						ownerSlug,
+						suppliedOwnerInvite,
+						email,
+						requireManagerImpl: requireGroupSiteManager,
+						getServiceSupabase: createServiceSupabaseClient
+					});
+				} catch (inviteError) {
+					console.error('Unable to create owner invite capability:', inviteError);
+					return json({ error: 'Owner invitations are temporarily unavailable.' }, { status: 503 });
+				}
+
+				if (!ownerInviteAuth.ok) {
+					return json(
+						{
+							error: ownerInviteAuth.error,
+							...(ownerInviteAuth.code ? { code: ownerInviteAuth.code } : {})
+						},
+						{ status: ownerInviteAuth.status }
+					);
+				}
+
+				returnUrl.searchParams.set('owner_invite', ownerInviteAuth.ownerInviteToken);
 				safeReturn = `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
-			} catch (inviteError) {
-				console.error('Unable to create owner invite capability:', inviteError);
-				return json({ error: 'Owner invitations are temporarily unavailable.' }, { status: 503 });
 			}
 		}
+
 		const params = new URLSearchParams({ return_to: safeReturn });
 		if (code) params.set('rid', code);
 		const baseUrl = requestOrigin;
@@ -157,7 +165,7 @@ export async function POST(event) {
 		}
 
 		// Call signInWithOtp (Magic Link) with shouldCreateUser toggled.
-		const { data: authData, error: authError } = await supabase.auth.signInWithOtp({
+		const { error: authError } = await supabase.auth.signInWithOtp({
 			email,
 			options: {
 				shouldCreateUser: createProfile,
@@ -168,6 +176,29 @@ export async function POST(event) {
 		if (authError) {
 			console.warn('Magic-link request rejected by auth provider', authError);
 			return json({ error: 'Unable to send login link. Please try again.' }, { status: 400 });
+		}
+
+		if (ownerInviteAuth?.ok && !ownerInviteAuth.isRenewal) {
+			try {
+				let siteConfig = {};
+				if (ownerInviteAuth.serviceSupabase && ownerInviteAuth.group?.id) {
+					const { data: cfg } = await ownerInviteAuth.serviceSupabase
+						.from('group_site_configs')
+						.select('site_title,theme_colors')
+						.eq('group_id', ownerInviteAuth.group.id)
+						.maybeSingle();
+					if (cfg && typeof cfg === 'object') siteConfig = cfg;
+				}
+				const emailPayload = buildGroupOwnerInviteEmail({
+					group: ownerInviteAuth.group,
+					siteConfig,
+					invitedEmail: email,
+					origin: requestOrigin
+				});
+				await sendServerEmail(emailPayload, { fetch: event.fetch });
+			} catch (notifyErr) {
+				console.warn('Unable to deliver branded co-owner invite notification:', notifyErr);
+			}
 		}
 
 		// Bracelet code claiming runs atomically on /auth/confirm once identity is verified.

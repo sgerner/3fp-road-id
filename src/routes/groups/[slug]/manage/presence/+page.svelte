@@ -1300,13 +1300,15 @@
 			},
 			onSubmit: async (turnstileToken) => {
 				try {
+					const invitedAddress = ownerEmail.trim();
+					const clubLabel = (profileDraft.name || data.group?.name || 'this group').trim();
 					const rtUrl = new URL(window.location.href);
 					rtUrl.searchParams.set('auto_add_owner', data.group?.slug || '');
 					const response = await fetch('/api/v1/auth/login', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
 						body: JSON.stringify({
-							email: ownerEmail,
+							email: invitedAddress,
 							createProfile: true,
 							returnTo: rtUrl.pathname + rtUrl.search + rtUrl.hash,
 							honeypot: ownerHoneypot,
@@ -1317,7 +1319,7 @@
 						const payload = await response.json().catch(() => ({}));
 						throw new Error(payload.error || 'Failed to send invite');
 					}
-					ownerSuccess = `Invite sent to ${ownerEmail}. They will be added when they sign in.`;
+					ownerSuccess = `Invite sent to ${invitedAddress} for ${clubLabel}. Their sign-in link stays valid for 60 minutes (and can be resent for up to 24 hours).`;
 					ownerEmail = '';
 					ownerHoneypot = '';
 				} catch (error) {
@@ -2939,7 +2941,8 @@
 							</p>
 							<h3 class="text-surface-50 mt-1 text-lg font-bold">Group Managers</h3>
 							<p class="text-surface-300 text-sm">
-								Invite trusted organizers by email so they can help manage this presence.
+								Invite trusted organizers by email so they can help manage this presence. Invitation
+								sign-in links stay valid for 60 minutes.
 							</p>
 						</div>
 
@@ -2981,8 +2984,19 @@
 							variant="editor"
 							enabled={(data?.turnstileEnabled ?? page.data?.turnstileEnabled) !== false}
 						/>
-						{#if ownerError}<p class="text-error-400 text-xs">{ownerError}</p>{/if}
-						{#if ownerSuccess}<p class="text-success-400 text-xs">{ownerSuccess}</p>{/if}
+						{#if ownerError}
+							<div class="bg-error-500 text-surface-950 px-4 py-2.5 text-xs font-bold" role="alert">
+								{ownerError}
+							</div>
+						{/if}
+						{#if ownerSuccess}
+							<div
+								class="bg-success-500 text-surface-950 px-4 py-2.5 text-xs font-bold"
+								role="status"
+							>
+								{ownerSuccess}
+							</div>
+						{/if}
 
 						{#if owners.length}
 							<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">

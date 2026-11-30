@@ -41,7 +41,7 @@ export async function POST(event) {
 		// Resolve group
 		const { data: group, error: ge } = await serviceSupabase
 			.from('groups')
-			.select('id, slug')
+			.select('id, slug, name')
 			.eq('slug', slug)
 			.maybeSingle();
 		if (ge || !group) {
@@ -54,7 +54,14 @@ export async function POST(event) {
 			userEmail: user.email
 		});
 		if (!invite.ok) {
-			return json({ error: 'Invitation is invalid or expired.' }, { status: 403 });
+			return json(
+				{
+					error: 'Invitation is invalid or expired.',
+					slug: group.slug,
+					groupName: group.name || ''
+				},
+				{ status: 403 }
+			);
 		}
 		const { isAdmin, isOwner } = await readGroupSiteManagerRoles(
 			serviceSupabase,
@@ -62,7 +69,14 @@ export async function POST(event) {
 			invite.payload.inviterUserId
 		);
 		if (!isAdmin && !isOwner) {
-			return json({ error: 'Invitation is invalid or expired.' }, { status: 403 });
+			return json(
+				{
+					error: 'Invitation is invalid or expired.',
+					slug: group.slug,
+					groupName: group.name || ''
+				},
+				{ status: 403 }
+			);
 		}
 
 		// Upsert owner membership

@@ -1,9 +1,11 @@
 <script>
 	let { data } = $props();
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { supabase } from '#lib/supabaseClient';
 	import { replaceClientLocation } from '#lib/client/navigation';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import { extractGroupConfirmationContext, humanizeGroupSlug } from '#lib/groups/ownerInviteHint';
 	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { syncServerSession } from '#lib/security/session';
 	import {
@@ -14,6 +16,8 @@
 
 	let error = $state('');
 	let claimError = $state('');
+	/** @type {{ eyebrow: string, headline: string, detail: string, groupPath: string, groupName: string } | null} */
+	let groupOnboardingError = $state(null);
 	let message = $state('Completing login…');
 	let sending = $state(false);
 	let resendEmail = $state('');
@@ -21,10 +25,24 @@
 	let resendError = $state('');
 	let ridParam = $state('');
 	let returnToParam = $state('');
+	let serverMarkedResendExpired = $state(false);
 	let emailValid = $derived(isValidRoadIdEmail(resendEmail));
 	let resendHoneypot = $state('');
 	/** @type {any} */
 	let resendTurnstile = $state(null);
+
+	const effectiveReturnTo = $derived(
+		returnToParam || (page?.url ? page.url.searchParams.get('return_to') || '' : '')
+	);
+	const groupContext = $derived(
+		extractGroupConfirmationContext(effectiveReturnTo, {
+			contextGroup: data?.contextGroup ?? null
+		})
+	);
+	const inviteResendWindowExpired = $derived(
+		groupContext.mode === 'owner_invite' &&
+			(groupContext.isResendWindowExpired || serverMarkedResendExpired)
+	);
 
 	function normalizeParamsFromWeirdPath() {
 		try {
@@ -53,6 +71,14 @@
 			const returnTo = params.get('return_to');
 			ridParam = rid || '';
 			returnToParam = returnTo || '';
+
+			const initialContext = extractGroupConfirmationContext(returnTo || '', {
+				contextGroup: data?.contextGroup ?? null
+			});
+			if (initialContext.invitedEmail && !resendEmail) {
+				resendEmail = initialContext.invitedEmail;
+			}
+
 			const tokenHash = params.get('token_hash') || params.get('token');
 			const tokenTypeRaw = (params.get('type') || 'email').toLowerCase();
 			const tokenType = tokenTypeRaw === 'magiclink' ? 'email' : tokenTypeRaw;
@@ -123,9 +149,9 @@
 			if (returnTo && isSafeInternalPath(returnTo)) {
 				try {
 					const rtUrl = new URL(returnTo, window.location.origin);
-					autoClaimSlug = rtUrl.searchParams.get('auto_claim_group') || '';
-					autoAddOwnerSlug = rtUrl.searchParams.get('auto_add_owner') || '';
-					ownerInviteToken = rtUrl.searchParams.get('owner_invite') || '';
+					autoClaimSlug = (rtUrl.searchParams.get('auto_claim_group') || '').trim();
+					autoAddOwnerSlug = (rtUrl.searchParams.get('auto_add_owner') || '').trim();
+					ownerInviteToken = (rtUrl.searchParams.get('owner_invite') || '').trim();
 					rtUrl.searchParams.delete('auto_claim_group');
 					rtUrl.searchParams.delete('auto_add_owner');
 					rtUrl.searchParams.delete('owner_invite');
@@ -155,34 +181,98 @@
 			}
 
 			if (autoClaimSlug) {
+				const fallbackClubName =
+					initialContext.groupName || humanizeGroupSlug(autoClaimSlug) || 'this group';
+				const groupHref = `/groups/${encodeURIComponent(autoClaimSlug)}`;
+				message = `Claiming ${fallbackClubName}…`;
+				let groupClaimRes;
+				let groupClaimPayload = {};
 				try {
-					const claimRes = await fetch(`/api/groups/${encodeURIComponent(autoClaimSlug)}/claim`, {
+					groupClaimRes = await fetch(`/api/groups/${encodeURIComponent(autoClaimSlug)}/claim`, {
 						method: 'POST'
 					});
-					if (claimRes.ok) {
-						dest = `/groups/${encodeURIComponent(autoClaimSlug)}/manage/presence`;
-					}
+					groupClaimPayload = await groupClaimRes.json().catch(() => ({}));
 				} catch {
-					// Continue to fallback destination
+					groupOnboardingError = {
+						eyebrow: `Club Claim · ${fallbackClubName}`,
+						headline: `Unable to claim ${fallbackClubName}`,
+						detail: `Your account sign-in succeeded, but we could not reach the server to complete the claim. Open ${fallbackClubName} to try again.`,
+						groupPath: groupHref,
+						groupName: fallbackClubName
+					};
+					return;
 				}
+
+				if (!groupClaimRes.ok) {
+					const clubName = String(groupClaimPayload?.groupName || '').trim() || fallbackClubName;
+					const isAlreadyClaimed = groupClaimRes.status === 409;
+					groupOnboardingError = {
+						eyebrow: `Club Claim · ${clubName}`,
+						headline: isAlreadyClaimed
+							? `${clubName} has already been claimed`
+							: groupClaimPayload?.error || `Unable to claim ${clubName}`,
+						detail: isAlreadyClaimed
+							? `Your account sign-in succeeded, but another organizer already claimed ${clubName}. Ask an existing ${clubName} owner to send you a co-owner invitation.`
+							: `Your account sign-in succeeded, but ${clubName} could not be claimed (${groupClaimPayload?.error || `HTTP ${groupClaimRes.status}`}).`,
+						groupPath: groupHref,
+						groupName: clubName
+					};
+					return;
+				}
+
+				dest = `/groups/${encodeURIComponent(autoClaimSlug)}/manage/presence`;
 			}
 
-			if (autoAddOwnerSlug && ownerInviteToken) {
-				try {
-					const ownerRes = await fetch(
-						`/api/groups/${encodeURIComponent(autoAddOwnerSlug)}/owners`,
-						{
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({ inviteToken: ownerInviteToken })
-						}
-					);
-					if (ownerRes.ok) {
-						dest = `/groups/${encodeURIComponent(autoAddOwnerSlug)}/manage/presence`;
-					}
-				} catch {
-					// Continue to fallback destination
+			if (autoAddOwnerSlug) {
+				const fallbackClubName =
+					initialContext.groupName || humanizeGroupSlug(autoAddOwnerSlug) || 'this group';
+				const groupHref = `/groups/${encodeURIComponent(autoAddOwnerSlug)}`;
+				if (!ownerInviteToken) {
+					groupOnboardingError = {
+						eyebrow: `Co-Owner Invitation · ${fallbackClubName}`,
+						headline: `Invitation for ${fallbackClubName} is invalid or missing`,
+						detail: `Your account sign-in succeeded, but co-owner access to ${fallbackClubName} requires a valid signed invitation link from an active manager.`,
+						groupPath: groupHref,
+						groupName: fallbackClubName
+					};
+					return;
 				}
+
+				message = `Accepting invitation for ${fallbackClubName}…`;
+				let ownerRes;
+				let ownerPayload = {};
+				try {
+					ownerRes = await fetch(`/api/groups/${encodeURIComponent(autoAddOwnerSlug)}/owners`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ inviteToken: ownerInviteToken })
+					});
+					ownerPayload = await ownerRes.json().catch(() => ({}));
+				} catch {
+					groupOnboardingError = {
+						eyebrow: `Co-Owner Invitation · ${fallbackClubName}`,
+						headline: `Unable to verify invitation for ${fallbackClubName}`,
+						detail: `Your account sign-in succeeded, but we could not verify your co-owner invitation right now. Visit ${fallbackClubName} or try the link again.`,
+						groupPath: groupHref,
+						groupName: fallbackClubName
+					};
+					return;
+				}
+
+				if (!ownerRes.ok) {
+					const clubName = String(ownerPayload?.groupName || '').trim() || fallbackClubName;
+					const failureReason = ownerPayload?.error || 'Invitation is invalid or expired.';
+					groupOnboardingError = {
+						eyebrow: `Co-Owner Invitation · ${clubName}`,
+						headline: `${clubName}: ${failureReason}`,
+						detail: `Your account sign-in succeeded, but co-owner access to ${clubName} was not granted because the 60-minute invitation expired, did not match your signed-in email, or is no longer active. Ask a ${clubName} manager for a fresh invite.`,
+						groupPath: groupHref,
+						groupName: clubName
+					};
+					return;
+				}
+
+				dest = `/groups/${encodeURIComponent(autoAddOwnerSlug)}/manage/presence`;
 			}
 
 			message = 'Logged in! Redirecting…';
@@ -198,6 +288,7 @@
 		if (sending || !resendTurnstile) return;
 		resendError = '';
 		resendSuccess = '';
+		const useStandardFallback = inviteResendWindowExpired;
 		await resendTurnstile.submit({
 			validate: () => {
 				if (!emailValid) {
@@ -212,13 +303,21 @@
 			},
 			onSubmit: async (turnstileToken) => {
 				try {
+					const fallbackDestination = groupContext.groupPath || '/';
+					const targetReturnTo = useStandardFallback
+						? resolveConfirmRedirectDestination({
+								rid: ridParam,
+								returnTo: fallbackDestination
+							})
+						: resolveConfirmRedirectDestination({
+								rid: ridParam,
+								returnTo: returnToParam
+							});
+					/** @type {Record<string, any>} */
 					const body = {
 						email: resendEmail,
 						createProfile: true,
-						returnTo: resolveConfirmRedirectDestination({
-							rid: ridParam,
-							returnTo: returnToParam
-						}),
+						returnTo: targetReturnTo,
 						honeypot: resendHoneypot,
 						turnstileToken
 					};
@@ -230,9 +329,20 @@
 					});
 					if (!res.ok) {
 						const j = await res.json().catch(() => ({}));
+						if (j?.code === 'resend_window_expired') {
+							serverMarkedResendExpired = true;
+						}
 						throw new Error(j.error || 'Failed to send magic link');
 					}
-					resendSuccess = `We sent a new login link to ${resendEmail}.`;
+					if (useStandardFallback) {
+						resendSuccess = groupContext.groupName
+							? `We sent a standard sign-in link to ${resendEmail} to open ${groupContext.groupName}.`
+							: `We sent a standard sign-in link to ${resendEmail}.`;
+					} else if (groupContext.mode === 'owner_invite' && groupContext.groupName) {
+						resendSuccess = `We sent a renewed 60-minute co-owner link for ${groupContext.groupName} to ${resendEmail}.`;
+					} else {
+						resendSuccess = `We sent a new login link to ${resendEmail}.`;
+					}
 					resendHoneypot = '';
 				} catch (err) {
 					resendError = err.message || 'Unable to resend link.';
@@ -294,19 +404,62 @@
 				<div class="flex flex-wrap items-center gap-4">
 					<a
 						href="/profile#road-id"
-						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-8 py-3.5 text-base font-black tracking-wide uppercase transition"
+						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
 					>
 						Open Emergency ID
+					</a>
+				</div>
+			</div>
+		{:else if groupOnboardingError}
+			<div class="flex max-w-2xl flex-col gap-6">
+				<div class="bg-tertiary-500 text-surface-950 flex flex-col gap-2 p-6 sm:p-8" role="alert">
+					<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">
+						{groupOnboardingError.eyebrow}
+					</p>
+					<p class="m-0 text-2xl font-black uppercase italic">
+						{groupOnboardingError.headline}
+					</p>
+					<p class="m-0 text-sm font-medium">
+						{groupOnboardingError.detail}
+					</p>
+				</div>
+				<div class="flex flex-wrap items-center gap-4">
+					<a
+						href={groupOnboardingError.groupPath}
+						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+					>
+						View {groupOnboardingError.groupName}
 					</a>
 				</div>
 			</div>
 		{:else if error}
 			<div class="flex max-w-2xl flex-col gap-8">
 				<div class="bg-tertiary-500 text-surface-950 flex flex-col gap-2 p-6 sm:p-8" role="alert">
-					<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">Verification Issue</p>
+					<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">
+						{#if groupContext.mode === 'owner_invite' && groupContext.groupName}
+							Co-Owner Invitation · {groupContext.groupName}
+						{:else if groupContext.mode === 'claim' && groupContext.groupName}
+							Club Claim · {groupContext.groupName}
+						{:else}
+							Verification Issue
+						{/if}
+					</p>
 					<p class="m-0 text-2xl font-black uppercase italic">{error}</p>
 					<p class="m-0 text-sm font-medium">
-						Your link may be invalid or expired. Request a fresh magic link below.
+						{#if inviteResendWindowExpired}
+							This co-owner invitation{groupContext.groupName
+								? ` for ${groupContext.groupName}`
+								: ''} was issued more than 24 hours ago and can no longer be renewed automatically. Ask
+							an existing manager for a new invitation, or send a standard sign-in link below.
+						{:else if groupContext.mode === 'owner_invite' && groupContext.groupName}
+							Your 60-minute sign-in link for {groupContext.groupName} may have expired. Enter the invited
+							email address below within 24 hours to receive a fresh 60-minute co-owner link.
+						{:else if groupContext.mode === 'claim' && groupContext.groupName}
+							Your sign-in link to claim {groupContext.groupName} may be invalid or expired. Request a
+							fresh magic link below.
+						{:else}
+							Your link may be invalid or expired. Request a fresh magic link below.
+						{/if}
 					</p>
 				</div>
 
@@ -344,30 +497,42 @@
 					/>
 					{#if resendError}
 						<div
-							class="bg-tertiary-500 text-surface-950 px-4 py-2 text-xs font-bold uppercase"
+							class="bg-tertiary-500 text-surface-950 px-4 py-3 text-xs font-bold uppercase"
 							role="alert"
 						>
 							{resendError}
 						</div>
 					{/if}
 					{#if resendSuccess}
-						<div class="bg-primary-500 text-surface-950 px-4 py-2 text-xs font-black uppercase">
+						<div
+							class="bg-primary-500 text-surface-950 px-4 py-3 text-xs font-black uppercase"
+							role="status"
+						>
 							{resendSuccess}
 						</div>
 					{/if}
 					<div class="flex flex-wrap items-center gap-4">
 						<button
 							type="submit"
-							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-8 py-3.5 text-base font-black tracking-wide uppercase transition {sending
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition {sending
 								? 'motion-safe:animate-pulse'
 								: ''} {!emailValid || sending ? 'cursor-not-allowed opacity-50' : ''}"
 							disabled={!emailValid || sending}
 						>
-							Resend Magic Link
+							{inviteResendWindowExpired ? 'Send Standard Sign-In Link' : 'Resend Magic Link'}
 						</button>
-						<span class="text-surface-300 text-xs">
-							We’ll send a new link to the email above.
-						</span>
+						{#if groupContext.groupPath}
+							<a
+								href={groupContext.groupPath}
+								class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-[3px] px-6 py-3.5 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								View {groupContext.groupName || 'Group'}
+							</a>
+						{:else}
+							<span class="text-surface-300 text-xs">
+								We’ll send a new link to the email above.
+							</span>
+						{/if}
 					</div>
 				</form>
 			</div>
