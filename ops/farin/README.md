@@ -31,7 +31,19 @@ docker compose -f ops/farin/compose.yaml ps
 docker compose -f ops/farin/compose.yaml logs --tail=100 web
 ```
 
-The Caddy route is in `Caddyfile.fragment`. It omits `import security_headers` so SvelteKit (`src/hooks.server.js`) owns route-specific security headers (`referrer-policy`, `x-frame-options`, `content-security-policy`, `strict-transport-security`, and `permissions-policy`) without proxy header duplication—including omitting `x-frame-options` and emitting `content-security-policy: frame-ancestors *` on `/ride/widget/frame*` for cross-origin embeds while keeping `x-frame-options: SAMEORIGIN` and `frame-ancestors 'self'` on all other routes. Add or update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` (leaving other hosts and global snippets unchanged), reload Caddy (`caddy reload`) after confirming the `3fp-web` container is healthy, and verify headers with `curl -sSI https://3fp.org/ride/widget/frame` and `curl -sSI https://3fp.org/`. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
+The Caddy route is in `Caddyfile.fragment`. **Header ownership (coordinated across `#154`, `#170`, and `#190`)**: SvelteKit (`src/hooks.server.js`, via `applySecurityAndFramingHeaders` and `isEmbeddableWidgetFramePath` in `src/lib/server/securityHeaders.js`) is the single owner of shared response security headers (`x-content-type-options`, `referrer-policy`, `permissions-policy`, `x-dns-prefetch-control`, `x-permitted-cross-domain-policies`, and `strict-transport-security`) and route-specific framing headers across both `3fp.org` and `www.3fp.org`. Only widget-frame paths (`/ride/widget/frame` and `/ride/widget/frame/*`) omit `x-frame-options` and emit `content-security-policy: frame-ancestors *` for cross-origin embeds; all ordinary routes, sibling prefixes, and short-code redirects (`/`, `/api/health`, `/ride/widget`, `/ride/widget/framework`, `/3feetpls`, etc.) enforce `x-frame-options: SAMEORIGIN` and `content-security-policy: frame-ancestors 'self'`. `Caddyfile.fragment` intentionally omits `import security_headers` and any Caddy-level `@widget_frame` / `X-Frame-Options` / `frame-ancestors` directives so Caddy handles only `access_log`, Cloudflare DNS-01 TLS, and `reverse_proxy 3fp-web:3000` without duplicating headers or splitting framing logic between proxy and app. When integrating `#170` and `#190`, keep `Caddyfile.fragment` free of `import security_headers` and proxy framing matchers, route all security and framing headers through `applySecurityAndFramingHeaders`, and retain `#170`'s stateless `?c=` widget embed contract.
+
+**Pre-rollout embed migration (`?wid=` → `?c=`)**: Database-saved `?wid=<uuid>` widget IDs are retired (`/api/ride-widgets` and `/api/ride-widgets/[id]` return `HTTP 410 Gone`, and `/ride/widget/frame?wid=...` fails closed with `0` rides plus an `Open builder` recovery notice). Before rollout, replace any external `<iframe>` embeds still referencing retired `?wid=` URLs with stateless `/ride/widget/frame?c=<token>` URLs generated in `/ride/widget` (internal group microsites already emit stateless query URLs and require no `?wid=` migration).
+
+**Host-side Caddy gate (an application deploy does not apply `/root/wazi2/ops/Caddyfile` changes)**: Automatic or manual `3fp-web` deploys only rebuild and recreate the app container—they never edit or reload Farin's host Caddy configuration, and an unsynchronized `3fp.org, www.3fp.org` Caddy block that still imports `security_headers` will inject `X-Frame-Options: SAMEORIGIN` onto `/ride/widget/frame` and duplicate `X-Content-Type-Options`, `Referrer-Policy`, and `Strict-Transport-Security` even when `Permissions-Policy` appears once. Before or alongside rollout on `45.142.194.24`, update **only** the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` to match `ops/farin/Caddyfile.fragment` (leaving other hosts and global `(security_headers)` / `(access_log)` snippets unchanged), validate and reload Caddy after confirming `3fp-web` is healthy, and verify widget-frame vs. ordinary route headers on **both** `3fp.org` and `www.3fp.org`:
+
+```sh
+docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy validate --config /etc/caddy/Caddyfile
+docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy reload --config /etc/caddy/Caddyfile
+ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
+```
+
+Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
 
 Farin's host Caddyfile trusts Cloudflare's published IPv4 and IPv6 proxy ranges, with strict `X-Forwarded-For` parsing, so proxied requests retain the visitor IP. Refresh those static ranges if Cloudflare changes its published list. The `3fp.org` and `www.3fp.org` Caddy site uses `tls { dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN} }`. Set `CLOUDFLARE_3FP_API_TOKEN` in `/root/wazi2/ops/.env` using a token scoped only to the `3fp.org` zone with `Zone:Zone:Read` and `Zone:DNS:Edit`; the existing Farin token remains separate for its other zones. Caddy renews the certificate automatically using DNS-01 while Cloudflare proxying stays enabled. Cloudflare's SSL/TLS mode for this zone is set to **Full (strict)**, which validates Caddy's origin certificate.
 
@@ -68,9 +80,10 @@ sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
 Verify workflow and deployment script changes locally with:
 
 ```sh
-bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-host-headers.sh
 npm run check:farin
 npm run test:farin
-node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js
+DEPLOY_TARGET=node npm run build && npm run test:node-server
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js src/lib/server/rideWidgetStateless.test.js
 npm test
 ```

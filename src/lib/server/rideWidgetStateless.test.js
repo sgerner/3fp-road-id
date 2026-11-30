@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -47,6 +49,11 @@ const rideWidgetItemRoute = await import('../../routes/api/ride-widgets/[id]/+se
 const widgetBuilderServer = await import('../../routes/ride/widget/+page.server.js');
 const widgetFrameServer = await import('../../routes/ride/widget/frame/+page.server.js');
 const hooksServer = await import('../../hooks.server.js');
+const securityHeadersMod = await import('./securityHeaders.js');
+const micrositeHostMod = await import('../microsites/host.js');
+
+const { applySecurityAndFramingHeaders, isEmbeddableWidgetFramePath } = securityHeadersMod;
+const { resolveRootLayoutWrapperMode } = micrositeHostMod;
 
 const {
 	DEFAULT_RIDE_WIDGET_CONFIG,
@@ -270,59 +277,249 @@ test('POST /api/ride-widgets and GET /api/ride-widgets/[id] return HTTP 410 with
 	assert.match(getPayload.error, /\/ride\/widget/);
 });
 
-test('hooks.server.js and Caddyfile.fragment allow external framing on /ride/widget/frame* while preserving SAMEORIGIN elsewhere', async () => {
+test('hooks.server.js, securityHeaders.js, and Caddyfile.fragment coordinate single-owner framing headers across 3fp.org and www.3fp.org', async () => {
+	assert.equal(isEmbeddableWidgetFramePath('/ride/widget/frame'), true);
+	assert.equal(isEmbeddableWidgetFramePath('/ride/widget/frame/sub'), true);
+	assert.equal(isEmbeddableWidgetFramePath('/ride/widget'), false);
+	assert.equal(isEmbeddableWidgetFramePath('/ride/widget/framework'), false);
+	assert.equal(isEmbeddableWidgetFramePath('/'), false);
+
+	assert.equal(resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame' }), 'standalone-main');
+	assert.equal(
+		resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame/sub' }),
+		'standalone-main'
+	);
+	assert.equal(resolveRootLayoutWrapperMode({ pathname: '/ride/widget/framework' }), 'app-shell');
+
+	const existingCspHeaders = new Headers({
+		'x-frame-options': 'SAMEORIGIN',
+		'content-security-policy': "default-src 'self'; frame-ancestors 'self'"
+	});
+	applySecurityAndFramingHeaders(existingCspHeaders, '/ride/widget/frame', {
+		protocol: 'http:',
+		forwardedProto: 'https'
+	});
+	assert.equal(existingCspHeaders.get('x-frame-options'), null);
+	assert.equal(
+		existingCspHeaders.get('content-security-policy'),
+		"default-src 'self'; frame-ancestors *"
+	);
+	assert.equal(existingCspHeaders.get('strict-transport-security'), 'max-age=31536000');
+
 	/**
+	 * @param {string} host
 	 * @param {string} pathname
-	 * @param {string} [routeId]
+	 * @param {string | null} [routeId]
 	 * @returns {any}
 	 */
-	const makeEvent = (pathname, routeId = pathname) => ({
-		url: new URL(`https://3fp.org${pathname}`),
-		request: new Request(`https://3fp.org${pathname}`, {
-			headers: { host: '3fp.org' }
+	const makeEvent = (host, pathname, routeId = pathname) => ({
+		url: new URL(`http://${host}${pathname}`),
+		request: new Request(`http://${host}${pathname}`, {
+			headers: { host, 'x-forwarded-host': host, 'x-forwarded-proto': 'https' }
 		}),
 		route: { id: routeId },
 		locals: {},
 		getClientAddress: () => '198.51.100.50'
 	});
 
-	const frameRes = await hooksServer.handle({
-		event: makeEvent('/ride/widget/frame?c=e30', '/ride/widget/frame'),
-		resolve: async () =>
-			new Response('<html>frame</html>', {
-				headers: { 'x-frame-options': 'SAMEORIGIN' }
-			})
-	});
-	assert.equal(frameRes.headers.get('x-frame-options'), null);
-	assert.equal(frameRes.headers.get('content-security-policy'), 'frame-ancestors *');
-
-	const subFrameRes = await hooksServer.handle({
-		event: makeEvent('/ride/widget/frame/embed', '/ride/widget/frame'),
-		resolve: async () => new Response('<html>subframe</html>')
-	});
-	assert.equal(subFrameRes.headers.get('x-frame-options'), null);
-	assert.equal(subFrameRes.headers.get('content-security-policy'), 'frame-ancestors *');
-
-	for (const protectedPath of ['/', '/ride/widget', '/groups']) {
-		const res = await hooksServer.handle({
-			event: makeEvent(protectedPath, protectedPath),
-			resolve: async () => new Response('<html>page</html>')
+	for (const host of ['3fp.org', 'www.3fp.org']) {
+		const frameRes = await hooksServer.handle({
+			event: makeEvent(host, '/ride/widget/frame?c=e30', '/ride/widget/frame'),
+			resolve: async () =>
+				new Response('<html>frame</html>', {
+					headers: { 'x-frame-options': 'SAMEORIGIN' }
+				})
 		});
-		assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
-		assert.match(res.headers.get('content-security-policy') || '', /frame-ancestors 'self'/);
+		assert.equal(frameRes.headers.get('x-frame-options'), null);
+		assert.equal(frameRes.headers.get('content-security-policy'), 'frame-ancestors *');
+		assert.equal(frameRes.headers.get('strict-transport-security'), 'max-age=31536000');
+		assert.equal(frameRes.headers.get('x-content-type-options'), 'nosniff');
+
+		const subFrameRes = await hooksServer.handle({
+			event: makeEvent(host, '/ride/widget/frame/embed', '/ride/widget/frame'),
+			resolve: async () => new Response('<html>subframe</html>')
+		});
+		assert.equal(subFrameRes.headers.get('x-frame-options'), null);
+		assert.equal(subFrameRes.headers.get('content-security-policy'), 'frame-ancestors *');
+
+		for (const protectedPath of [
+			'/',
+			'/api/health',
+			'/ride/widget',
+			'/ride/widget/framework',
+			'/groups'
+		]) {
+			const res = await hooksServer.handle({
+				event: makeEvent(host, protectedPath, protectedPath),
+				resolve: async () => new Response('<html>page</html>')
+			});
+			assert.equal(
+				res.headers.get('x-frame-options'),
+				'SAMEORIGIN',
+				`Expected SAMEORIGIN on ${host}${protectedPath}`
+			);
+			assert.equal(
+				res.headers.get('content-security-policy'),
+				"frame-ancestors 'self'",
+				`Expected frame-ancestors 'self' on ${host}${protectedPath}`
+			);
+			assert.equal(res.headers.get('strict-transport-security'), 'max-age=31536000');
+		}
+
+		const redirectRes = await hooksServer.handle({
+			event: makeEvent(host, '/3feetpls', null),
+			resolve: async () => new Response('unused')
+		});
+		assert.equal(redirectRes.status, 301);
+		assert.equal(redirectRes.headers.get('location'), '/roadid/3feetpls');
+		assert.equal(redirectRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+		assert.equal(redirectRes.headers.get('content-security-policy'), "frame-ancestors 'self'");
+		assert.equal(redirectRes.headers.get('strict-transport-security'), 'max-age=31536000');
+
+		const authRes = await hooksServer.handle({
+			event: makeEvent(host, '/auth/confirm', '/auth/confirm'),
+			resolve: async () => new Response('<html>confirm</html>')
+		});
+		assert.equal(authRes.headers.get('referrer-policy'), 'no-referrer');
+		assert.equal(authRes.headers.get('x-frame-options'), 'SAMEORIGIN');
 	}
 
 	const caddyFragment = fs.readFileSync(
 		path.join(repoRoot, 'ops/farin/Caddyfile.fragment'),
 		'utf8'
 	);
+	assert.match(caddyFragment, /3fp\.org,\s*www\.3fp\.org\s*\{/);
 	assert.doesNotMatch(caddyFragment, /import\s+security_headers/);
+	assert.doesNotMatch(caddyFragment, /@widget_frame/i);
 	assert.doesNotMatch(caddyFragment, /X-Frame-Options/i);
+	assert.doesNotMatch(caddyFragment, /frame-ancestors/i);
 	assert.match(caddyFragment, /reverse_proxy\s+3fp-web:3000/);
 
 	const farinReadme = fs.readFileSync(path.join(repoRoot, 'ops/farin/README.md'), 'utf8');
-	assert.match(farinReadme, /caddy reload/i);
-	assert.match(farinReadme, /\/ride\/widget\/frame/);
+	assert.match(farinReadme, /applySecurityAndFramingHeaders/);
+	assert.match(farinReadme, /#170/);
+	assert.match(farinReadme, /#190/);
+	assert.match(farinReadme, /\?wid=/);
+	assert.match(farinReadme, /\?c=/);
+	assert.match(
+		farinReadme,
+		/application deploy does not apply `\/root\/wazi2\/ops\/Caddyfile` changes/
+	);
+	assert.match(farinReadme, /caddy validate --config \/etc\/caddy\/Caddyfile/);
+	assert.match(farinReadme, /caddy reload --config \/etc\/caddy\/Caddyfile/);
+	assert.match(
+		farinReadme,
+		/ops\/farin\/verify-host-headers\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org/
+	);
+});
+
+test('verify-host-headers.sh validates widget-frame and ordinary routes on both 3fp.org and www.3fp.org and rejects unsynchronized Caddy security_headers', async () => {
+	const verifyScript = path.join(repoRoot, 'ops/farin/verify-host-headers.sh');
+	/** @type {'synchronized' | 'unsynchronized-caddy-security-headers'} */
+	let proxyMode = 'synchronized';
+	/** @type {string[]} */
+	const observedHostPaths = [];
+
+	const server = http.createServer((req, res) => {
+		const rawUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		const hostHeader = String(req.headers.host || '');
+		observedHostPaths.push(`${hostHeader}${rawUrl.pathname}`);
+
+		const headers = new Headers();
+		if (rawUrl.pathname === '/3feetpls') {
+			headers.set('location', '/roadid/3feetpls');
+		}
+		applySecurityAndFramingHeaders(headers, rawUrl.pathname, {
+			protocol: 'http:',
+			forwardedProto: String(req.headers['x-forwarded-proto'] || '')
+		});
+
+		res.statusCode =
+			rawUrl.pathname === '/3feetpls'
+				? 301
+				: rawUrl.pathname === '/ride/widget/frame/subpath-check'
+					? 404
+					: 200;
+		for (const [name, value] of headers.entries()) {
+			res.setHeader(name, value);
+		}
+		if (proxyMode === 'unsynchronized-caddy-security-headers') {
+			// Matches Farin's unsynchronized `(security_headers)` snippet when `Permissions-Policy` is only emitted once by SvelteKit
+			res.setHeader('x-content-type-options', ['nosniff', 'nosniff']);
+			res.setHeader('referrer-policy', [
+				'strict-origin-when-cross-origin',
+				'strict-origin-when-cross-origin'
+			]);
+			res.setHeader('strict-transport-security', ['max-age=31536000', 'max-age=31536000']);
+			const appXfo = headers.get('x-frame-options');
+			res.setHeader('x-frame-options', appXfo ? [appXfo, 'SAMEORIGIN'] : 'SAMEORIGIN');
+		}
+		res.end(rawUrl.pathname === '/api/health' ? '{"ok":true}' : '<html></html>');
+	});
+
+	/**
+	 * @param {string[]} args
+	 * @returns {Promise<{ status: number | null, stdout: string, stderr: string }>}
+	 */
+	const runVerifyScript = (args) =>
+		new Promise((resolve, reject) => {
+			const child = spawn('bash', [verifyScript, ...args], {
+				stdio: ['ignore', 'pipe', 'pipe']
+			});
+			let stdout = '';
+			let stderr = '';
+			child.stdout.setEncoding('utf8');
+			child.stderr.setEncoding('utf8');
+			child.stdout.on('data', (chunk) => {
+				stdout += chunk;
+			});
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk;
+			});
+			child.once('error', reject);
+			child.once('close', (status) => {
+				resolve({ status, stdout, stderr });
+			});
+		});
+
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+	try {
+		const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+		const connectUrl = `http://127.0.0.1:${addr.port}`;
+
+		const passRun = await runVerifyScript([
+			'--connect-url',
+			connectUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		]);
+		assert.equal(passRun.status, 0, passRun.stderr);
+		assert.match(passRun.stdout, /3fp\.org,www\.3fp\.org/);
+		for (const expected of [
+			'3fp.org/ride/widget/frame',
+			'www.3fp.org/ride/widget/frame',
+			'3fp.org/ride/widget/framework',
+			'www.3fp.org/ride/widget/framework',
+			'3fp.org/api/health',
+			'www.3fp.org/api/health',
+			'3fp.org/3feetpls',
+			'www.3fp.org/3feetpls'
+		]) {
+			assert.ok(observedHostPaths.includes(expected), `Expected check on ${expected}`);
+		}
+
+		proxyMode = 'unsynchronized-caddy-security-headers';
+		const failRun = await runVerifyScript([
+			'--connect-url',
+			connectUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		]);
+		assert.equal(failRun.status, 1);
+		assert.match(failRun.stderr, /FAIL:/);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
 });
 
 test('fetchAllWidgetOrganizations paginates past 1,000 rows to load all 1,055 public clubs from A through Z', async () => {

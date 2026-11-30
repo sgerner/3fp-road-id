@@ -118,7 +118,11 @@ export function resolveRootLayoutWrapperMode({
 	if (isMicrosite) {
 		return hasError ? 'standalone-main' : 'microsite';
 	}
-	if (cleanText(pathname).startsWith('/ride/widget/frame')) {
+	const normalizedPathname = cleanText(pathname);
+	if (
+		normalizedPathname === '/ride/widget/frame' ||
+		normalizedPathname.startsWith('/ride/widget/frame/')
+	) {
 		return 'standalone-main';
 	}
 	return 'app-shell';
