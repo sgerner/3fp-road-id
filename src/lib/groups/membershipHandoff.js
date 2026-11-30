@@ -1,6 +1,6 @@
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 
-export const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
+const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
 const MEMBERSHIP_CONTACT_STORAGE_PREFIX = '3fp:membership_handoff_contact:';
 const MEMBERSHIP_AUTO_JOIN_STORAGE_PREFIX = '3fp:membership_handoff_auto_join:';
 
@@ -77,7 +77,7 @@ function removeKeyFromStorages(storages, key) {
  * @param {unknown} slug
  * @returns {string}
  */
-export function buildMembershipContactStorageKey(slug) {
+function buildMembershipContactStorageKey(slug) {
 	const cleanSlug = sanitizeParamText(slug, 120);
 	return cleanSlug ? `${MEMBERSHIP_CONTACT_STORAGE_PREFIX}${cleanSlug}` : '';
 }
@@ -86,7 +86,7 @@ export function buildMembershipContactStorageKey(slug) {
  * @param {unknown} slug
  * @returns {string}
  */
-export function buildMembershipAutoJoinStorageKey(slug) {
+function buildMembershipAutoJoinStorageKey(slug) {
 	const cleanSlug = sanitizeParamText(slug, 120);
 	return cleanSlug ? `${MEMBERSHIP_AUTO_JOIN_STORAGE_PREFIX}${cleanSlug}` : '';
 }
@@ -219,7 +219,7 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
  * @param {unknown} slug
  * @param {{ storage?: StorageLike | null }} [options]
  */
-export function clearMembershipContactHandoff(slug, options = {}) {
+function clearMembershipContactHandoff(slug, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
 	const storages = resolveHandoffStorages(options.storage);
 	if (!key || !storages.length) return;
@@ -590,7 +590,7 @@ export async function submitMembershipMagicLinkHandoff({
  * @param {unknown} value
  * @returns {'' | 'month' | 'year'}
  */
-export function normalizeHandoffInterval(value) {
+function normalizeHandoffInterval(value) {
 	const raw = sanitizeParamText(value, 16).toLowerCase();
 	if (raw === 'year' || raw === 'annual' || raw === 'yearly') return 'year';
 	if (raw === 'month' || raw === 'monthly') return 'month';
@@ -601,7 +601,7 @@ export function normalizeHandoffInterval(value) {
  * @param {unknown} value
  * @returns {string}
  */
-export function normalizeHandoffAmount(value) {
+function normalizeHandoffAmount(value) {
 	if (value === null || value === undefined) return '';
 	const raw = sanitizeParamText(value, 24);
 	if (!raw) return '';

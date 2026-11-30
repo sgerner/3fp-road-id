@@ -20,6 +20,7 @@ import {
 import { PUBLIC_URL_BASE } from '$app/env/public';
 import { MAX_EMAIL_HTML_LENGTH } from '#lib/groups/emailEditor';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection';
+import { compareIsoTimestamps, resolveEarliestFutureOccurrence } from '#lib/server/rideDirectory';
 import {
 	buildViewerStripeConnection,
 	getPublicMembershipProgram,
@@ -28,7 +29,6 @@ import {
 import {
 	buildTierCreatePayload,
 	buildTierUpdatePayload,
-	computeGlobalProfileBackfill,
 	ensureUserGlobalProfileDefaults,
 	executeUnifiedProgramAndTiersSave,
 	extractScopedContactColumns,
@@ -43,13 +43,6 @@ import {
 	DEFAULT_MEMBERSHIP_TIER_TEMPLATES
 } from '#lib/groups/membershipTemplates.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
-
-export {
-	computeGlobalProfileBackfill,
-	extractScopedContactColumns,
-	getPublicMembershipProgram,
-	mergeScopedMemberContact
-};
 
 const MANAGER_ROLES = ['owner', 'admin'];
 const DEFAULT_POLICY_MARKDOWN = `By joining, you agree to this membership policy.
@@ -75,9 +68,7 @@ const DEFAULT_PROGRAM = {
 	default_tier_id: null
 };
 
-const PROGRAM_ACCESS_MODES = new Set(['public', 'private_request']);
 const PROGRAM_CONTRIBUTION_MODES = new Set(['paid', 'donation']);
-const BILLING_TYPES = new Set(['one_time', 'recurring']);
 const INTERVAL_UNITS = new Set(['month', 'year']);
 const APPLICATION_STATUSES = new Set([
 	'submitted',
@@ -154,19 +145,6 @@ function normalizeContributionMode(value, fallback = 'donation') {
 	if (cleaned === 'required_fee') return 'paid';
 	if (PROGRAM_CONTRIBUTION_MODES.has(cleaned)) return cleaned;
 	return fallback;
-}
-
-function normalizeProfilePayload(profile) {
-	if (!profile || typeof profile !== 'object') return null;
-	const fullName = cleanText(profile.full_name || profile.fullName || '', 120);
-	const email = sanitizeEmail(profile.email || '');
-	const phone = cleanText(profile.phone || '', 40);
-	if (!fullName && !email && !phone) return null;
-	return {
-		full_name: fullName || null,
-		email: email || null,
-		phone: phone || null
-	};
 }
 
 function normalizeAmountCents(value, fallback = 0) {
@@ -1538,17 +1516,6 @@ async function loadBillingBySubscriptionId(serviceSupabase, subscriptionId) {
 	return data ?? null;
 }
 
-async function loadProgramById(serviceSupabase, programId) {
-	if (!programId) return null;
-	const { data, error } = await serviceSupabase
-		.from('group_membership_programs')
-		.select('*')
-		.eq('id', programId)
-		.maybeSingle();
-	if (error) throw new Error(error.message);
-	return data ?? null;
-}
-
 async function loadGroupById(serviceSupabase, groupId) {
 	if (!groupId) return null;
 	const { data, error } = await serviceSupabase
@@ -1667,17 +1634,41 @@ async function resolveEmailAudience({ serviceSupabase, groupId, audienceFilters 
 	return recipients;
 }
 
-async function loadUpcomingRideRows(serviceSupabase, groupId) {
-	const nowIso = toIsoNow();
+export async function loadUpcomingRideRows(serviceSupabase, groupId, { nowIso = toIsoNow() } = {}) {
 	const { data } = await serviceSupabase
 		.from('activity_events')
-		.select('id,slug,title,next_occurrence_start,start_location_name,start_location_address')
+		.select(
+			'id,slug,title,next_occurrence_start,next_occurrence_end,start_location_name,start_location_address,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)'
+		)
 		.eq('activity_type', 'ride')
+		.eq('status', 'published')
 		.eq('host_group_id', groupId)
-		.gte('next_occurrence_start', nowIso)
-		.order('next_occurrence_start', { ascending: true })
-		.limit(4);
-	return data || [];
+		.eq('upcoming_occurrences.status', 'scheduled')
+		.gte('upcoming_occurrences.starts_at', nowIso)
+		.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+		.limit(1, { referencedTable: 'upcoming_occurrences' })
+		.limit(200);
+
+	return (data || [])
+		.map((ride) => {
+			const embeddedOccurrences = ride.upcoming_occurrences ?? ride.activity_occurrences;
+			const earliest = resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso);
+			if (!earliest) return null;
+			return {
+				...ride,
+				next_occurrence_start: earliest.starts_at,
+				next_occurrence_end: earliest.ends_at ?? null,
+				nextOccurrenceStart: earliest.starts_at,
+				nextOccurrenceEnd: earliest.ends_at ?? null
+			};
+		})
+		.filter(Boolean)
+		.sort(
+			(left, right) =>
+				compareIsoTimestamps(left.next_occurrence_start, right.next_occurrence_start) ||
+				String(left.id).localeCompare(String(right.id))
+		)
+		.slice(0, 4);
 }
 
 async function loadUpcomingVolunteerRows(serviceSupabase, groupId) {
@@ -1843,7 +1834,7 @@ function extractInvoiceNextBillingAt(invoice) {
  *   | { ok: true, accessToken: string, user: any, userId: string, userEmail: string | null, userName: string | null, isAdmin: boolean, requestSupabase: any, serviceSupabase: any, group: any, canManage: true }
  * >}
  */
-export async function requireMembershipManager(cookies, groupSlug) {
+async function requireMembershipManager(cookies, groupSlug) {
 	const auth = await getAuthContext(cookies);
 	if (!auth) return { ok: false, status: 401, error: 'Authentication required.' };
 
