@@ -5,6 +5,8 @@ import {
 	requestMembershipTierChange
 } from '#lib/server/memberships';
 
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
+
 export const POST = async ({ params, cookies, request }) => {
 	const auth = await requireMembershipUser(cookies, params.slug);
 	if (!auth.ok) throw error(auth.status, auth.error);
@@ -50,7 +52,7 @@ export const POST = async ({ params, cookies, request }) => {
 		throw error(403, 'This group requires an approved application before joining.');
 	}
 	if (existing?.tier_id === tier_id) {
-		return json({ success: true, action: 'no_change' });
+		return json({ success: true, action: 'no_change' }, { headers: PRIVATE_NO_STORE_HEADERS });
 	}
 
 	if (membershipTierRequiresPayment(program, tier)) {
@@ -62,16 +64,24 @@ export const POST = async ({ params, cookies, request }) => {
 				payload: { membership_id: existing.id, requested_tier_id: tier.id }
 			});
 			if (!result.ok && result.status !== 409) throw error(result.status, result.error);
-			if (result.ok) return json({ success: true, action: 'scheduled_at_renewal' });
+			if (result.ok) {
+				return json(
+					{ success: true, action: 'scheduled_at_renewal' },
+					{ headers: PRIVATE_NO_STORE_HEADERS }
+				);
+			}
 		}
 
-		return json({
-			success: false,
-			requires_payment: true,
-			tier_id: tier.id,
-			tier_name: tier.name,
-			interval_unit: interval_unit || tier.interval_unit
-		});
+		return json(
+			{
+				success: false,
+				requires_payment: true,
+				tier_id: tier.id,
+				tier_name: tier.name,
+				interval_unit: interval_unit || tier.interval_unit
+			},
+			{ headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 
 	if (!existing) {
@@ -91,7 +101,10 @@ export const POST = async ({ params, cookies, request }) => {
 			.single();
 
 		if (insertErr) throw error(500, insertErr.message);
-		return json({ success: true, membership_id: newMembership.id, action: 'joined' });
+		return json(
+			{ success: true, membership_id: newMembership.id, action: 'joined' },
+			{ headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 
 	const { error: cancelError } = await serviceSupabase
@@ -111,5 +124,8 @@ export const POST = async ({ params, cookies, request }) => {
 		.eq('id', existing.id);
 
 	if (updateErr) throw error(500, updateErr.message);
-	return json({ success: true, action: 'changed_immediately' });
+	return json(
+		{ success: true, action: 'changed_immediately' },
+		{ headers: PRIVATE_NO_STORE_HEADERS }
+	);
 };

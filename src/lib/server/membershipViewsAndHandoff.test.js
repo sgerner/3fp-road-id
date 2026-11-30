@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, hkdfSync } from 'node:crypto';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -25,8 +25,12 @@ import {
 } from '../security/navigation.js';
 import {
 	buildMembershipHandoffEnvSource,
+	computeMembershipHandoffKeyFingerprint,
+	HANDOFF_DOMAIN_CONTEXT,
+	inspectMembershipHandoffKeyConfig,
 	openMembershipContactHandoff,
 	resolveMembershipHandoffEncryptionKey,
+	resolveMembershipHandoffEncryptionKeys,
 	resolveMembershipViewerContactState,
 	sanitizeAndSealMembershipReturnPath,
 	sealMembershipContactHandoff
@@ -1408,7 +1412,9 @@ test('deployed runtime key resolution reads dynamic production secrets when buil
 			phone: '555-303-9090'
 		});
 
-		// Dynamic $app/env/private takes precedence when SOCIAL_TOKEN_ENCRYPTION_KEY is populated in production.env
+		// Dynamic $app/env/private takes precedence when SOCIAL_TOKEN_ENCRYPTION_KEY is populated in production.env,
+		// while retaining SUPABASE_SERVICE_ROLE_KEY in the purpose-derived key ring so in-flight tokens sealed with
+		// the shared service-role fallback still open across runtimes/rotations.
 		const dynamicPrivateEnv = buildMembershipHandoffEnvSource({
 			SOCIAL_TOKEN_ENCRYPTION_KEY: 'farin-runtime-social-key-for-unit-test'
 		});
@@ -1416,15 +1422,87 @@ test('deployed runtime key resolution reads dynamic production secrets when buil
 			dynamicPrivateEnv.SOCIAL_TOKEN_ENCRYPTION_KEY,
 			'farin-runtime-social-key-for-unit-test'
 		);
-		assert.equal(
+		assert.deepEqual(
 			openMembershipContactHandoff(token, {
 				groupSlug: 'metro-velo',
 				verifiedEmail: 'rider@example.com',
 				now: now + 5_000,
 				env: dynamicPrivateEnv
 			}),
+			{
+				full_name: 'Runtime Key Rider',
+				email: 'rider@example.com',
+				phone: '555-303-9090'
+			}
+		);
+
+		// Disjoint secret ring (neither primary nor fallback matches) fails closed.
+		assert.equal(
+			openMembershipContactHandoff(token, {
+				groupSlug: 'metro-velo',
+				verifiedEmail: 'rider@example.com',
+				now: now + 5_000,
+				env: {
+					SOCIAL_TOKEN_ENCRYPTION_KEY: 'unrelated-social-key-for-unit-test',
+					OWNER_INVITE_SECRET: '',
+					SUPABASE_SERVICE_ROLE_KEY: 'unrelated-service-role-for-unit-test'
+				}
+			}),
 			null
 		);
+
+		// Secrets containing backslashes preserve exact raw bytes (matching social/crypto.js & groupOwnerInvites.js)
+		// and produce deterministic non-secret mh1-fp fingerprints matching ops/farin/README.md.
+		const backslashSecret = 'farin-shared-secret\\with-backslash-v1';
+		const ringConfig = inspectMembershipHandoffKeyConfig({
+			env: {
+				SOCIAL_TOKEN_ENCRYPTION_KEY: `  ${backslashSecret}  `,
+				OWNER_INVITE_SECRET: 'farin-owner-invite-secret-v1',
+				SUPABASE_SERVICE_ROLE_KEY: 'farin-service-role-secret-v1'
+			}
+		});
+		const expectedPrimaryKey = Buffer.from(
+			hkdfSync(
+				'sha256',
+				Buffer.from(backslashSecret, 'utf8'),
+				Buffer.alloc(0),
+				HANDOFF_DOMAIN_CONTEXT,
+				32
+			)
+		);
+		const strippedBackslashKey = Buffer.from(
+			hkdfSync(
+				'sha256',
+				Buffer.from(backslashSecret.replaceAll('\\', ''), 'utf8'),
+				Buffer.alloc(0),
+				HANDOFF_DOMAIN_CONTEXT,
+				32
+			)
+		);
+		assert.notDeepEqual(expectedPrimaryKey, strippedBackslashKey);
+		const keysInRing = resolveMembershipHandoffEncryptionKeys({
+			env: {
+				SOCIAL_TOKEN_ENCRYPTION_KEY: backslashSecret,
+				OWNER_INVITE_SECRET: 'farin-owner-invite-secret-v1',
+				SUPABASE_SERVICE_ROLE_KEY: 'farin-service-role-secret-v1'
+			}
+		});
+		assert.equal(keysInRing.length, 3);
+		assert.deepEqual(keysInRing[0], expectedPrimaryKey);
+		assert.equal(ringConfig.configured, true);
+		assert.equal(ringConfig.domain_context, HANDOFF_DOMAIN_CONTEXT);
+		assert.equal(ringConfig.primary_source, 'SOCIAL_TOKEN_ENCRYPTION_KEY');
+		assert.equal(
+			ringConfig.primary_fingerprint,
+			computeMembershipHandoffKeyFingerprint(expectedPrimaryKey)
+		);
+		assert.match(ringConfig.primary_fingerprint || '', /^mh1-fp:[0-9a-f]{16}$/);
+		assert.deepEqual(ringConfig.accepted_sources, [
+			'SOCIAL_TOKEN_ENCRYPTION_KEY',
+			'OWNER_INVITE_SECRET',
+			'SUPABASE_SERVICE_ROLE_KEY'
+		]);
+		assert.equal(JSON.stringify(ringConfig).includes(backslashSecret), false);
 	} finally {
 		for (const [key, value] of Object.entries(savedEnv)) {
 			if (value === undefined) {
@@ -1437,17 +1515,20 @@ test('deployed runtime key resolution reads dynamic production secrets when buil
 });
 
 test('membership handoff, login, confirm, and program routes enforce private, no-store and no-referrer headers', async () => {
+	const defaultOkResponse = respond({ ok: true, data: { enabled: true } });
+	assert.equal(defaultOkResponse.status, 200);
+	assert.equal(defaultOkResponse.headers.get('cache-control'), 'private, no-store');
+
+	const defaultErrResponse = respond({ ok: false, status: 403, error: 'Forbidden' });
+	assert.equal(defaultErrResponse.status, 403);
+	assert.equal(defaultErrResponse.headers.get('cache-control'), 'private, no-store');
+
 	const okResponse = respond({ ok: true, data: { enabled: true } }, 200, {
-		'cache-control': 'private, no-store'
+		'x-test-header': '1'
 	});
 	assert.equal(okResponse.status, 200);
 	assert.equal(okResponse.headers.get('cache-control'), 'private, no-store');
-
-	const errResponse = respond({ ok: false, status: 403, error: 'Forbidden' }, 200, {
-		'cache-control': 'private, no-store'
-	});
-	assert.equal(errResponse.status, 403);
-	assert.equal(errResponse.headers.get('cache-control'), 'private, no-store');
+	assert.equal(okResponse.headers.get('x-test-header'), '1');
 
 	registerHooks({
 		resolve(specifier, context, nextResolve) {
@@ -1593,4 +1674,32 @@ test('membership handoff, login, confirm, and program routes enforce private, no
 		'/api/v1/auth/login'
 	);
 	assert.equal(loginApiRes.headers.get('cache-control'), 'private, no-store');
+
+	const unmatchedHandoffRes = await handle(
+		/** @type {any} */ ({
+			event: {
+				url: new URL('https://3fp.org/unknown-path?membership_handoff=mh1.a.b.c'),
+				request: new Request('https://3fp.org/unknown-path?membership_handoff=mh1.a.b.c', {
+					headers: { host: '3fp.org' }
+				}),
+				route: { id: null },
+				locals: {}
+			},
+			resolve: async () => new Response('not found', { status: 404 })
+		})
+	);
+	assert.equal(unmatchedHandoffRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(unmatchedHandoffRes.headers.get('referrer-policy'), 'no-referrer');
+
+	const pathMicrositeJoinRes = await runHandleForRoute(
+		'https://3fp.org/canyonvelo/join',
+		'/[siteSlug]/join'
+	);
+	assert.equal(pathMicrositeJoinRes.headers.get('cache-control'), 'private, no-store');
+
+	const hostMicrositeJoinRes = await runHandleForRoute(
+		'https://canyonvelo.3fp.org/join',
+		'/[siteSlug]/join'
+	);
+	assert.equal(hostMicrositeJoinRes.headers.get('cache-control'), 'private, no-store');
 });

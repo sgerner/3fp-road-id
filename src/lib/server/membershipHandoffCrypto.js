@@ -9,8 +9,14 @@ import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { timingSafeStringEqual } from '#lib/server/security.js';
 
 const HANDOFF_TOKEN_VERSION = 'mh1';
-const HANDOFF_DOMAIN_CONTEXT = '3fp:membership-contact-handoff:v1';
+export const HANDOFF_DOMAIN_CONTEXT = '3fp:membership-contact-handoff:v1';
+const HANDOFF_FINGERPRINT_CONTEXT = '3fp:membership-contact-handoff:fingerprint:v1';
 const HANDOFF_AAD = Buffer.from(HANDOFF_DOMAIN_CONTEXT, 'utf8');
+const HANDOFF_SECRET_ENV_KEYS = /** @type {const} */ ([
+	'SOCIAL_TOKEN_ENCRYPTION_KEY',
+	'OWNER_INVITE_SECRET',
+	'SUPABASE_SERVICE_ROLE_KEY'
+]);
 const MAX_HANDOFF_TOKEN_LENGTH = 4_096;
 const MAX_PLAINTEXT_BYTES = 3_072;
 
@@ -29,6 +35,18 @@ function sanitizeText(value, maxLength = 0) {
 	}
 	cleaned = cleaned.trim();
 	return maxLength > 0 ? cleaned.slice(0, maxLength) : cleaned;
+}
+
+/**
+ * Trims raw secret strings without stripping printable punctuation such as `\`,
+ * matching `social/crypto.js` and `groupOwnerInvites.js`.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function cleanSecretValue(value) {
+	if (value === null || value === undefined) return '';
+	return String(value).trim();
 }
 
 /**
@@ -73,17 +91,81 @@ function decodeSecretMaterial(rawSecret) {
  */
 function readEnvSecret(primaryEnv, key) {
 	if (primaryEnv && typeof primaryEnv === 'object' && key in primaryEnv) {
-		const fromPrimary = sanitizeText(primaryEnv[key]);
+		const fromPrimary = cleanSecretValue(primaryEnv[key]);
 		if (fromPrimary) return fromPrimary;
 	}
 	if (primaryEnv !== undefined) {
 		return '';
 	}
-	return sanitizeText(process.env?.[key]);
+	return cleanSecretValue(process.env?.[key]);
 }
 
 /**
- * Derives a domain-separated 32-byte AES-256-GCM key from `SOCIAL_TOKEN_ENCRYPTION_KEY`,
+ * @param {string} rawSecret
+ * @returns {Buffer}
+ */
+function deriveHandoffKeyFromSecret(rawSecret) {
+	const ikm = decodeSecretMaterial(rawSecret);
+	return Buffer.from(hkdfSync('sha256', ikm, Buffer.alloc(0), HANDOFF_DOMAIN_CONTEXT, 32));
+}
+
+/**
+ * Derives a non-secret 64-bit verification fingerprint from a purpose-derived handoff key
+ * under a separate HKDF info context so operators can verify shared-key parity across
+ * deployments without exposing secret or key bytes.
+ *
+ * @param {Buffer} derivedKey
+ * @returns {string}
+ */
+export function computeMembershipHandoffKeyFingerprint(derivedKey) {
+	const digest = Buffer.from(
+		hkdfSync('sha256', derivedKey, Buffer.alloc(0), HANDOFF_FINGERPRINT_CONTEXT, 8)
+	);
+	return `mh1-fp:${digest.toString('hex')}`;
+}
+
+/**
+ * Resolves all configured purpose-derived 32-byte AES-256-GCM keys in priority order
+ * (`SOCIAL_TOKEN_ENCRYPTION_KEY` -> `OWNER_INVITE_SECRET` -> `SUPABASE_SERVICE_ROLE_KEY`),
+ * de-duplicated by derived key bytes. Sealing uses the primary key (`entries[0]`) while
+ * opening accepts any configured key in the ring so cross-instance handoffs succeed during
+ * secret rotation or when one runtime falls back to the shared `SUPABASE_SERVICE_ROLE_KEY`.
+ *
+ * @param {{ env?: Record<string, unknown> | null }} [options]
+ * @returns {Array<{ source: (typeof HANDOFF_SECRET_ENV_KEYS)[number]; key: Buffer; fingerprint: string }>}
+ */
+function resolveMembershipHandoffKeyEntries({ env } = {}) {
+	/** @type {Array<{ source: (typeof HANDOFF_SECRET_ENV_KEYS)[number]; key: Buffer; fingerprint: string }>} */
+	const entries = [];
+	const seenHex = new Set();
+
+	for (const envKey of HANDOFF_SECRET_ENV_KEYS) {
+		const rawSecret = readEnvSecret(env, envKey);
+		if (!rawSecret) continue;
+		const key = deriveHandoffKeyFromSecret(rawSecret);
+		const keyHex = key.toString('hex');
+		if (seenHex.has(keyHex)) continue;
+		seenHex.add(keyHex);
+		entries.push({
+			source: envKey,
+			key,
+			fingerprint: computeMembershipHandoffKeyFingerprint(key)
+		});
+	}
+
+	return entries;
+}
+
+/**
+ * @param {{ env?: Record<string, unknown> | null }} [options]
+ * @returns {Buffer[]}
+ */
+export function resolveMembershipHandoffEncryptionKeys({ env } = {}) {
+	return resolveMembershipHandoffKeyEntries({ env }).map((entry) => entry.key);
+}
+
+/**
+ * Derives the primary domain-separated 32-byte AES-256-GCM key from `SOCIAL_TOKEN_ENCRYPTION_KEY`,
  * falling back to `OWNER_INVITE_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`.
  * Returns `null` when no secret is configured so callers can degrade cleanly.
  *
@@ -91,14 +173,34 @@ function readEnvSecret(primaryEnv, key) {
  * @returns {Buffer | null}
  */
 export function resolveMembershipHandoffEncryptionKey({ env } = {}) {
-	const rawSecret =
-		readEnvSecret(env, 'SOCIAL_TOKEN_ENCRYPTION_KEY') ||
-		readEnvSecret(env, 'OWNER_INVITE_SECRET') ||
-		readEnvSecret(env, 'SUPABASE_SERVICE_ROLE_KEY');
-	if (!rawSecret) return null;
+	const keys = resolveMembershipHandoffEncryptionKeys({ env });
+	return keys[0] ?? null;
+}
 
-	const ikm = decodeSecretMaterial(rawSecret);
-	return Buffer.from(hkdfSync('sha256', ikm, Buffer.alloc(0), HANDOFF_DOMAIN_CONTEXT, 32));
+/**
+ * Returns non-secret metadata and HKDF fingerprints for verifying runtime shared-key
+ * configuration parity across environments without exposing secret values.
+ *
+ * @param {{ env?: Record<string, unknown> | null }} [options]
+ * @returns {{
+ *   configured: boolean;
+ *   domain_context: string;
+ *   primary_source: string | null;
+ *   primary_fingerprint: string | null;
+ *   accepted_sources: string[];
+ *   accepted_fingerprints: Array<{ source: string; fingerprint: string }>;
+ * }}
+ */
+export function inspectMembershipHandoffKeyConfig({ env } = {}) {
+	const entries = resolveMembershipHandoffKeyEntries({ env });
+	return {
+		configured: entries.length > 0,
+		domain_context: HANDOFF_DOMAIN_CONTEXT,
+		primary_source: entries[0]?.source ?? null,
+		primary_fingerprint: entries[0]?.fingerprint ?? null,
+		accepted_sources: entries.map((entry) => entry.source),
+		accepted_fingerprints: entries.map(({ source, fingerprint }) => ({ source, fingerprint }))
+	};
 }
 
 /**
@@ -110,10 +212,17 @@ export function resolveMembershipHandoffEncryptionKey({ env } = {}) {
 export function buildMembershipHandoffEnvSource(privateEnv) {
 	return {
 		SOCIAL_TOKEN_ENCRYPTION_KEY:
-			privateEnv?.SOCIAL_TOKEN_ENCRYPTION_KEY || process.env?.SOCIAL_TOKEN_ENCRYPTION_KEY || '',
-		OWNER_INVITE_SECRET: privateEnv?.OWNER_INVITE_SECRET || process.env?.OWNER_INVITE_SECRET || '',
+			cleanSecretValue(privateEnv?.SOCIAL_TOKEN_ENCRYPTION_KEY) ||
+			cleanSecretValue(process.env?.SOCIAL_TOKEN_ENCRYPTION_KEY) ||
+			'',
+		OWNER_INVITE_SECRET:
+			cleanSecretValue(privateEnv?.OWNER_INVITE_SECRET) ||
+			cleanSecretValue(process.env?.OWNER_INVITE_SECRET) ||
+			'',
 		SUPABASE_SERVICE_ROLE_KEY:
-			privateEnv?.SUPABASE_SERVICE_ROLE_KEY || process.env?.SUPABASE_SERVICE_ROLE_KEY || ''
+			cleanSecretValue(privateEnv?.SUPABASE_SERVICE_ROLE_KEY) ||
+			cleanSecretValue(process.env?.SUPABASE_SERVICE_ROLE_KEY) ||
+			''
 	};
 }
 
@@ -210,8 +319,8 @@ export function openMembershipContactHandoff(
 	const expectedEmail = normalizeEmail(verifiedEmail);
 	if (!expectedSlug || !expectedEmail) return null;
 
-	const key = resolveMembershipHandoffEncryptionKey({ env });
-	if (!key || key.length !== 32) return null;
+	const candidateKeys = resolveMembershipHandoffEncryptionKeys({ env });
+	if (!candidateKeys.length) return null;
 
 	const parts = token.split('.');
 	if (parts.length !== 4) return null;
@@ -220,26 +329,38 @@ export function openMembershipContactHandoff(
 		return null;
 	}
 
-	let decryptedJson = '';
+	let iv;
+	let tag;
+	let encrypted;
 	try {
-		const iv = Buffer.from(ivRaw, 'base64url');
-		const tag = Buffer.from(tagRaw, 'base64url');
-		const encrypted = Buffer.from(encryptedRaw, 'base64url');
-		if (
-			iv.length !== 12 ||
-			tag.length !== 16 ||
-			encrypted.length === 0 ||
-			encrypted.length > MAX_PLAINTEXT_BYTES
-		) {
-			return null;
-		}
-		const decipher = createDecipheriv('aes-256-gcm', key, iv);
-		decipher.setAAD(HANDOFF_AAD);
-		decipher.setAuthTag(tag);
-		const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-		decryptedJson = decrypted.toString('utf8');
+		iv = Buffer.from(ivRaw, 'base64url');
+		tag = Buffer.from(tagRaw, 'base64url');
+		encrypted = Buffer.from(encryptedRaw, 'base64url');
 	} catch {
 		return null;
+	}
+	if (
+		iv.length !== 12 ||
+		tag.length !== 16 ||
+		encrypted.length === 0 ||
+		encrypted.length > MAX_PLAINTEXT_BYTES
+	) {
+		return null;
+	}
+
+	let decryptedJson = '';
+	for (const key of candidateKeys) {
+		if (!key || key.length !== 32) continue;
+		try {
+			const decipher = createDecipheriv('aes-256-gcm', key, iv);
+			decipher.setAAD(HANDOFF_AAD);
+			decipher.setAuthTag(tag);
+			const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+			decryptedJson = decrypted.toString('utf8');
+			break;
+		} catch {
+			// Try next configured key in the purpose-derived handoff key ring.
+		}
 	}
 
 	if (!decryptedJson || decryptedJson.length > MAX_PLAINTEXT_BYTES) return null;

@@ -369,6 +369,80 @@ test('getPublicMembershipProgram exposes enabled private_request program and act
 	assert.equal(sanitizedMicrositeSummary.tiers.length, 1);
 	assert.equal('stripe_price_id' in sanitizedMicrositeSummary.tiers[0], false);
 	assert.deepEqual(sanitizedMicrositeSummary.formFields, []);
+
+	// Null or unknown access_mode must fail closed instead of coercing to public and leaking form fields/policy
+	assert.equal(
+		sanitizeAnonymousMembershipProgram({
+			id: 'prog_null_mode',
+			enabled: true,
+			access_mode: null,
+			policy_markdown: 'Should never be exposed'
+		}),
+		null
+	);
+	assert.deepEqual(
+		sanitizeAnonymousMembershipSummary({
+			program: {
+				id: 'prog_null_mode',
+				enabled: true,
+				access_mode: null,
+				policy_markdown: 'Should never be exposed'
+			},
+			tiers: [{ id: 'tier_1', is_active: true }],
+			formFields: [{ id: 'field_1', active: true }]
+		}),
+		{ program: null, tiers: [], formFields: [] }
+	);
+
+	// Partial microsite summary stubs omitting access_mode default to public CTA discovery while still redacting policy/fields
+	const partialStubSummary = sanitizeAnonymousMembershipSummary({
+		program: {
+			id: 'prog_partial_stub',
+			enabled: true,
+			cta_label: 'Join the Ride',
+			policy_markdown: 'Still redacted when raw access_mode is omitted'
+		},
+		tiers: [{ id: 'tier_stub', name: 'Supporter', is_active: true }],
+		formFields: [{ id: 'field_stub', label: 'Hidden', active: true }]
+	});
+	assert.equal(partialStubSummary.program?.access_mode, 'public');
+	assert.equal(partialStubSummary.program?.policy_markdown, null);
+	assert.deepEqual(partialStubSummary.formFields, []);
+
+	const nullModeSupabase = createSupabaseStub({
+		groups: () => ({
+			data: {
+				id: 'group_null_mode',
+				slug: 'null-mode-velo',
+				name: 'Null Mode',
+				is_published: true
+			},
+			error: null
+		}),
+		donation_accounts: () => ({ data: null, error: null }),
+		group_membership_programs: () => ({
+			data: {
+				id: 'prog_null_mode',
+				group_id: 'group_null_mode',
+				enabled: true,
+				access_mode: null,
+				policy_markdown: 'Internal draft policy'
+			},
+			error: null
+		}),
+		group_membership_tiers: () => {
+			assert.fail('tiers must not be queried when access_mode is null');
+		},
+		group_membership_form_fields: () => {
+			assert.fail('form_fields must not be queried when access_mode is null');
+		}
+	});
+	const nullModeResult = await getPublicMembershipProgram(nullModeSupabase, 'null-mode-velo');
+	assert.equal(nullModeResult.ok, true);
+	assert.ok(nullModeResult.ok);
+	assert.equal(nullModeResult.data.program, null);
+	assert.deepEqual(nullModeResult.data.tiers, []);
+	assert.deepEqual(nullModeResult.data.form_fields, []);
 });
 
 test('getPublicMembershipProgram returns 404 when group is unpublished or missing', async () => {

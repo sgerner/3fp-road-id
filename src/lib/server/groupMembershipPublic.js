@@ -135,16 +135,20 @@ function isAnonymousDiscoverableAccessMode(accessMode) {
 
 /**
  * @param {any} program
+ * @param {{ allowDefaultPublicAccessMode?: boolean }} [options]
  * @returns {Record<string, any> | null}
  */
-export function sanitizeAnonymousMembershipProgram(program) {
-	const effectiveAccessMode = program?.access_mode ?? 'public';
-	if (
-		!program ||
-		typeof program !== 'object' ||
-		program.enabled !== true ||
-		!isAnonymousDiscoverableAccessMode(effectiveAccessMode)
-	) {
+export function sanitizeAnonymousMembershipProgram(
+	program,
+	{ allowDefaultPublicAccessMode = false } = {}
+) {
+	if (!program || typeof program !== 'object' || program.enabled !== true) {
+		return null;
+	}
+	const rawAccessMode = program.access_mode;
+	const effectiveAccessMode =
+		rawAccessMode === undefined && allowDefaultPublicAccessMode ? 'public' : rawAccessMode;
+	if (!isAnonymousDiscoverableAccessMode(effectiveAccessMode)) {
 		return null;
 	}
 	const picked = pickFields(program, PUBLIC_MEMBERSHIP_PROGRAM_FIELD_LIST);
@@ -153,7 +157,7 @@ export function sanitizeAnonymousMembershipProgram(program) {
 		...picked,
 		enabled: true,
 		access_mode: effectiveAccessMode,
-		policy_markdown: program.access_mode === 'public' ? (picked.policy_markdown ?? null) : null
+		policy_markdown: rawAccessMode === 'public' ? (picked.policy_markdown ?? null) : null
 	};
 }
 
@@ -165,7 +169,9 @@ export function sanitizeAnonymousMembershipSummary({
 	tiers = [],
 	formFields = []
 } = {}) {
-	const sanitizedProgram = sanitizeAnonymousMembershipProgram(program);
+	const sanitizedProgram = sanitizeAnonymousMembershipProgram(program, {
+		allowDefaultPublicAccessMode: program?.access_mode === undefined
+	});
 	if (!sanitizedProgram) {
 		return { program: null, tiers: [], formFields: [] };
 	}

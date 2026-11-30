@@ -8,7 +8,33 @@ On Farin, keep the runtime variables at `/etc/3fp/production.env` and the build-
 
 The build file needs the static SvelteKit values: `PUBLIC_GOOGLE_MAPS_API_KEY`, `PUBLIC_STRIPE_PUBLISHABLE_KEY`, `PUBLIC_SUPABASE_ANON_KEY`, `PUBLIC_SUPABASE_URL`, `PUBLIC_TURNSTILE_SITE_KEY`, `PUBLIC_URL_BASE`, `TURNSTILE_ENABLED`, and `TURNSTILE_SECRET_KEY`. Runtime secrets belong only in `production.env`.
 
-Keep `SOCIAL_TOKEN_ENCRYPTION_KEY`, `OWNER_INVITE_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (never `build.env`). Encrypted membership contact handoff derives a domain-separated 32-byte AES-256-GCM key (`3fp:membership-contact-handoff:v1`) at runtime from `SOCIAL_TOKEN_ENCRYPTION_KEY`, falling back to `OWNER_INVITE_SECRET` and `SUPABASE_SERVICE_ROLE_KEY` if unset.
+Keep `SOCIAL_TOKEN_ENCRYPTION_KEY`, `OWNER_INVITE_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (never `build.env`). Encrypted membership contact handoff derives purpose-separated 32-byte AES-256-GCM keys via HKDF-SHA256 (`3fp:membership-contact-handoff:v1`) at runtime in priority order (`SOCIAL_TOKEN_ENCRYPTION_KEY` -> `OWNER_INVITE_SECRET` -> `SUPABASE_SERVICE_ROLE_KEY`), sealing new magic-link handoff tokens with the primary key and accepting any configured key in that ring on open. Keep `SOCIAL_TOKEN_ENCRYPTION_KEY` (and `SUPABASE_SERVICE_ROLE_KEY`) identical across `/etc/3fp/production.env` and any parallel runtime serving `3fp.org`, and verify non-secret HKDF key fingerprints (`mh1-fp:...`) inside the running container without printing secret values:
+
+```sh
+docker exec 3fp-web node --input-type=module -e '
+import { hkdfSync } from "node:crypto";
+for (const name of ["SOCIAL_TOKEN_ENCRYPTION_KEY", "OWNER_INVITE_SECRET", "SUPABASE_SERVICE_ROLE_KEY"]) {
+  const raw = String(process.env[name] ?? "").trim();
+  if (!raw) continue;
+  let ikm = Buffer.from(raw, "utf8");
+  if (/^[A-Fa-f0-9]{64}$/.test(raw)) ikm = Buffer.from(raw, "hex");
+  else {
+    try { const b = Buffer.from(raw, "base64"); if (b.length === 32) ikm = b; } catch {}
+  }
+  const key = Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), "3fp:membership-contact-handoff:v1", 32));
+  const fp = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "3fp:membership-contact-handoff:fingerprint:v1", 8)).toString("hex");
+  console.log(`${name}: mh1-fp:${fp}`);
+}
+'
+```
+
+After deploying to `https://3fp.org`, verify that anonymous `private_request` intake responses stay `Cache-Control: private, no-store` (`CF-Cache-Status: DYNAMIC` or `BYPASS`), enforce `Referrer-Policy: no-referrer` on `membership_handoff` URLs, and redact `policy_markdown`, `form_fields`, and `stripe_*` identifiers:
+
+```sh
+GROUP_SLUG="<private-request-group-slug>"
+curl -sSI "https://3fp.org/groups/${GROUP_SLUG}/membership?membership_handoff=mh1.probe.tag.payload" | grep -iE '^(http/|cache-control:|referrer-policy:|cf-cache-status:)'
+curl -sS -D - "https://3fp.org/api/groups/${GROUP_SLUG}/membership/program" | awk 'NR==1,/^$/{print} /^\{/{print}'
+```
 
 ## Provider integrations
 

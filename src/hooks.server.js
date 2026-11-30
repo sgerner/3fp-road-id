@@ -90,9 +90,10 @@ export const handle = async ({ event, resolve }) => {
 
 	const response = await resolve(event);
 	const routeId = event.route.id;
-	const hasMembershipHandoff =
-		routeId === '/groups/[slug]/membership' &&
-		event.url.searchParams.has(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+	const hasMembershipHandoff = event.url.searchParams.has(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+	const isMicrositeJoinPath =
+		Boolean(micrositeSlug) && (pathname === '/join' || pathname.startsWith('/join/'));
+	const isMembershipPath = /^\/(?:api\/)?groups\/[^/]+\/membership(?:\/|$)/.test(pathname);
 	if (
 		routeId === '/auth/confirm' ||
 		routeId === '/profile' ||
@@ -109,7 +110,10 @@ export const handle = async ({ event, resolve }) => {
 		routeId === '/api/auth/session' ||
 		routeId === '/api/v1/auth/login' ||
 		routeId === '/groups/[slug]/membership' ||
-		routeId?.startsWith('/api/groups/[slug]/membership')
+		routeId === '/[siteSlug]/join' ||
+		routeId?.startsWith('/api/groups/[slug]/membership') ||
+		isMembershipPath ||
+		isMicrositeJoinPath
 	) {
 		response.headers.set('cache-control', 'private, no-store');
 	}
