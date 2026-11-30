@@ -306,13 +306,18 @@
 							type="button"
 							class="group bg-surface-900 relative flex min-h-[13rem] w-full flex-1 cursor-pointer items-center justify-center overflow-hidden p-6 text-left"
 							onclick={() => openLightbox(featured, 0)}
-							aria-label={`View ${featured.name}`}
 						>
 							<span
 								class="bg-secondary-500 text-surface-50 absolute top-0 left-0 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.2em] uppercase"
 							>
-								<IconSparkles class="text-primary-500 h-3 w-3" />
+								<IconSparkles class="text-primary-500 h-3 w-3" aria-hidden="true" />
 								Featured Drop
+							</span>
+							<span
+								class="bg-surface-950 text-primary-500 border-surface-700 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t border-l px-2.5 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
+							>
+								<IconExpand class="h-3 w-3" aria-hidden="true" />
+								View<span class="sr-only">, </span>
 							</span>
 							<img
 								src={featuredImage}
@@ -325,12 +330,6 @@
 								decoding="async"
 								use:watchImageError={() => markImageFailed(featuredImage)}
 							/>
-							<span
-								class="bg-surface-950 text-primary-500 border-surface-700 absolute right-0 bottom-0 inline-flex items-center gap-1.5 border-t border-l px-2.5 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
-							>
-								<IconExpand class="h-3 w-3" />
-								View
-							</span>
 						</button>
 					{:else}
 						<div
@@ -486,8 +485,13 @@
 												type="button"
 												class="cinema-slide group/slide"
 												onclick={() => openLightbox(product, index)}
-												aria-label={`View ${product.name} image ${index + 1}`}
 											>
+												<span
+													class="bg-surface-950 text-surface-50 border-surface-700 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.18em] uppercase"
+												>
+													<IconExpand class="h-3 w-3" aria-hidden="true" />
+													Tap to expand<span class="sr-only">, </span>
+												</span>
 												<img
 													src={image}
 													alt={`${product.name} image ${index + 1}`}
@@ -498,12 +502,6 @@
 													decoding="async"
 													use:watchImageError={() => markImageFailed(image)}
 												/>
-												<span
-													class="bg-surface-950 text-surface-50 border-surface-700 absolute right-0 bottom-0 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.18em] uppercase"
-												>
-													<IconExpand class="h-3 w-3" />
-													Tap to expand
-												</span>
 											</button>
 										{/each}
 									</div>
