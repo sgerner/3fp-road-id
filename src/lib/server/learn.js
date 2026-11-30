@@ -4,23 +4,28 @@ import {
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
-import {
-	extractMarkdownHeadings,
-	renderLearnMarkdown,
-	splitMarkdownIntoSections
-} from '#lib/learn/markdown.js';
 import { sanitizeAltText } from '#lib/learn/altText.js';
-import { estimateReadMinutes, generateLearnReadingAid } from '#lib/learn/readingAid.js';
 import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.js';
 import {
+	buildLearnArticleView,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
 	mergeSafetyReportIntoCatalog,
 	normalizeLearnPayload,
-	slugifyLearn
+	parseLearnAssetIdList,
+	slugifyLearn,
+	syncLearnArticleAssets
 } from '#lib/server/learnCatalog.js';
 
-export { enrichLearnArticleCards, ensureUniqueLearnSlug, normalizeLearnPayload, slugifyLearn };
+export {
+	buildLearnArticleView,
+	enrichLearnArticleCards,
+	ensureUniqueLearnSlug,
+	normalizeLearnPayload,
+	slugifyLearn,
+	syncLearnArticleAssets
+};
+export const isLearnAdmin = isLearnAdminUser;
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -65,7 +70,8 @@ export function learnFormDataValues(formData) {
 		categoryName: value('categoryName', 120),
 		subcategorySlug: value('subcategorySlug', 180),
 		coverImageUrl: value('coverImageUrl', 2000),
-		coverImageAlt: value('coverImageAlt', 150)
+		coverImageAlt: value('coverImageAlt', 150),
+		linkedAssetIds: JSON.stringify(parseLearnAssetIdList(value('linkedAssetIds', 20_000)))
 	};
 }
 
@@ -204,85 +210,4 @@ export async function syncLearnCoverAsset(
 	} catch {
 		// Non-fatal cover metadata and link sync.
 	}
-}
-
-/**
- * @param {any} article
- * @param {object} [options]
- * @param {any[]} [options.revisions]
- * @param {any[]} [options.comments]
- * @param {any[]} [options.assets]
- * @param {Map<any, any>} [options.profiles]
- */
-export async function buildLearnArticleView(
-	article,
-	{ revisions = [], comments = [], assets = [], profiles = new Map() } = {}
-) {
-	const headings = extractMarkdownHeadings(article?.body_markdown || '');
-	const { introMarkdown, sections } = splitMarkdownIntoSections(article?.body_markdown || '');
-	const introHtml = introMarkdown ? await renderLearnMarkdown(introMarkdown, { headings }) : '';
-	const bodyHtml = await renderLearnMarkdown(article?.body_markdown || '', { headings });
-	const renderedSections = await Promise.all(
-		sections.map(async (section) => {
-			const sectionHeadings = extractMarkdownHeadings(section.markdown);
-			const wordCount = section.markdown.split(/\s+/).filter(Boolean).length;
-			return {
-				...section,
-				headings: sectionHeadings,
-				html: await renderLearnMarkdown(section.markdown, { headings: sectionHeadings }),
-				isCollapsible: wordCount > 180,
-				wordCount
-			};
-		})
-	);
-	const readingAid = generateLearnReadingAid({
-		title: article?.title,
-		summary: article?.summary,
-		markdown: article?.body_markdown
-	});
-
-	const matchingCoverAsset = article?.cover_image_url
-		? (assets || []).find((asset) => asset?.public_url === article.cover_image_url)
-		: null;
-	const coverImageAlt =
-		sanitizeAltText(matchingCoverAsset?.alt_text || '', {
-			fileName: matchingCoverAsset?.file_name || '',
-			imageUrl: article?.cover_image_url || ''
-		}) || safeTrim(article?.title);
-
-	return {
-		...article,
-		coverImageAlt,
-		bodyHtml,
-		introHtml,
-		headings,
-		sections: renderedSections,
-		hasStructuredSections: renderedSections.length > 0,
-		readerSummary: article?.reader_summary || readingAid.readerSummary,
-		keyTakeaways:
-			Array.isArray(article?.key_takeaways) && article.key_takeaways.length
-				? article.key_takeaways
-				: readingAid.keyTakeaways,
-		estimatedReadMinutes: estimateReadMinutes(article?.body_markdown || ''),
-		authorProfile: profiles.get(article?.created_by_user_id) ?? null,
-		editorProfile: profiles.get(article?.updated_by_user_id) ?? null,
-		revisions: await Promise.all(
-			(revisions || []).map(async (revision) => ({
-				...revision,
-				authorProfile: profiles.get(revision.created_by_user_id) ?? null,
-				bodyHtml: await renderLearnMarkdown(revision.body_markdown || '')
-			}))
-		),
-		comments: await Promise.all(
-			(comments || []).map(async (comment) => ({
-				...comment,
-				authorProfile: profiles.get(comment.author_user_id) ?? null,
-				bodyHtml: await renderLearnMarkdown(comment.body_markdown || '')
-			}))
-		),
-		assets: (assets || []).map((asset) => ({
-			...asset,
-			uploadedByProfile: profiles.get(asset.uploaded_by_user_id) ?? null
-		}))
-	};
 }
