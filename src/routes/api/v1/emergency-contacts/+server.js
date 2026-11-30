@@ -24,6 +24,9 @@ export async function POST({ request, cookies }) {
 	if (!safeFields) {
 		return json({ error: 'No valid contact fields were provided.' }, { status: 400 });
 	}
+	if (!safeFields.contact_name) {
+		return json({ error: 'Enter a name for each emergency contact.' }, { status: 400 });
+	}
 	const phoneValidation = validateDialablePhoneInput(safeFields.contact_phone, {
 		allowEmpty: false,
 		errorMessage: 'Enter a valid phone number for each emergency contact.'

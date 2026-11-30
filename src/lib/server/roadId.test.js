@@ -795,6 +795,95 @@ test('formatPublicResponderProfile, seed helpers, and GET /api/v1/code/[code] ne
 	const payload = await response.json();
 	assert.equal(payload.code, '3feetpls');
 	assert.equal(payload.profile?.full_name, '');
+	assert.equal('user_id' in (payload.profile ?? {}), false);
+	assert.equal(payload.profile?.is_owner, false);
+
+	// Intentional blank overrides ("") on road_id_profiles do not fall back to profiles name/phone on public scans,
+	// and cross-user viewers receive is_owner: false while the owner receives is_owner: true
+	/** @type {any} */ (globalThis).__roadIdCodeEndpointCtx = {
+		session: { user: { id: 'different-user' }, accessToken: 'tok-other' },
+		supabase: {
+			from(/** @type {string} */ table) {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					single() {
+						return Promise.resolve({
+							data: {
+								code: '3feetpls',
+								profile_id: 'user-blank-1',
+								profile: {
+									user_id: 'user-blank-1',
+									full_name: '',
+									phone: '',
+									blood_type: 'A-',
+									allergies: 'Penicillin',
+									medication: 'Eliquis',
+									emergency_contacts: [
+										{
+											id: 12,
+											profile_id: 'user-blank-1',
+											contact_name: 'Jordan Contact',
+											contact_phone: '+14805550199',
+											contact_relationship: 'Spouse'
+										}
+									]
+								}
+							},
+							error: null
+						});
+					},
+					maybeSingle() {
+						if (table === 'profiles') {
+							return Promise.resolve({
+								data: {
+									full_name: 'Private Account Name',
+									phone: '+14805550101',
+									emergency_contact_name: 'Legacy Contact',
+									emergency_contact_phone: '+14805550188'
+								},
+								error: null
+							});
+						}
+						return Promise.resolve({ data: null, error: null });
+					}
+				};
+			}
+		}
+	};
+
+	const blankScanCrossUser = await codeRoute.GET({
+		params: { code: '3feetpls' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.11',
+		request: new Request('https://3fp.org/api/v1/code/3feetpls')
+	});
+	assert.equal(blankScanCrossUser.status, 200);
+	const blankCrossPayload = await blankScanCrossUser.json();
+	assert.equal(blankCrossPayload.profile?.full_name, '');
+	assert.equal(blankCrossPayload.profile?.phone, '');
+	assert.equal(blankCrossPayload.profile?.is_owner, false);
+	assert.equal('user_id' in (blankCrossPayload.profile ?? {}), false);
+	assert.equal('profile_id' in (blankCrossPayload.profile?.emergency_contacts?.[0] ?? {}), false);
+
+	/** @type {any} */ (globalThis).__roadIdCodeEndpointCtx.session = {
+		user: { id: 'user-blank-1' },
+		accessToken: 'tok-owner'
+	};
+	const blankScanOwner = await codeRoute.GET({
+		params: { code: '3feetpls' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.12',
+		request: new Request('https://3fp.org/api/v1/code/3feetpls')
+	});
+	const blankOwnerPayload = await blankScanOwner.json();
+	assert.equal(blankOwnerPayload.profile?.full_name, '');
+	assert.equal(blankOwnerPayload.profile?.phone, '');
+	assert.equal(blankOwnerPayload.profile?.is_owner, true);
 });
 
 test('/profile/+page.server.js sets claimedCode to null when ?claimed= is unowned and keeps owned codes', async () => {
@@ -1093,6 +1182,23 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 
 	magicHarness.api.setFields({ fullName: 'Maya Chen' });
 	assert.equal(magicHarness.api.getState().completionScore, 17);
+
+	// 1b. Named account without an existing road_id_profiles row starts with emergencyNameOverridden === false
+	const unsetRoadHarness = createProfilePageHarness(
+		{
+			currentUser: { id: 'user-unset', email: 'maya@3fp.org', user_metadata: {} },
+			profile: { full_name: 'Maya Chen', phone: '+14805550101', avatar_url: '', bio: '' },
+			roadIdProfile: null,
+			emergencyContacts: [],
+			claimedCodes: [],
+			linkedCodes: [],
+			claimedCode: null
+		},
+		async () => new Response('{}', { status: 200 })
+	);
+	assert.equal(unsetRoadHarness.api.getState().emergencyFullName, 'Maya Chen');
+	assert.equal(unsetRoadHarness.api.getState().emergencyNameOverridden, false);
+	assert.equal(unsetRoadHarness.api.getState().emergencyPhoneOverridden, false);
 
 	// 2. Partial newContact draft and partial inline contacts are rejected, cleared inline contacts delete cleanly, and override flags stay synced
 	/** @type {{ method: string, url: string, body: any }[]} */

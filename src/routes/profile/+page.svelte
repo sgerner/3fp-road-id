@@ -101,10 +101,11 @@
 	// ---------------------------
 	// Emergency ID / Safety & Road ID State (decoupled from SMS opt-ins)
 	// ---------------------------
-	const initialEmergencyName = sanitizeAccountDisplayName(
-		existingRoadId?.full_name || defaultAccountName,
+	const initialRoadOnlyName = sanitizeAccountDisplayName(
+		existingRoadId?.full_name,
 		initialUser?.email
 	);
+	const initialEmergencyName = initialRoadOnlyName || defaultAccountName;
 	const hasClearedRoadIdName =
 		existingRoadId?.has_explicit_name === true && existingRoadId?.full_name === '';
 	const hasClearedRoadIdPhone =
@@ -116,7 +117,7 @@
 			? ''
 			: formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
 	);
-	let emergencyNameOverridden = $state(Boolean(initialEmergencyName) || hasClearedRoadIdName);
+	let emergencyNameOverridden = $state(Boolean(initialRoadOnlyName) || hasClearedRoadIdName);
 	let emergencyPhoneOverridden = $state(
 		Boolean(String(existingRoadId?.phone ?? '').trim()) || hasClearedRoadIdPhone
 	);
@@ -217,10 +218,8 @@
 			nextUser?.email
 		);
 		const nextAccountPhone = formatPhoneNumber(nextProfile?.phone ?? '');
-		const nextEmergencyName = sanitizeAccountDisplayName(
-			nextRoadId?.full_name || nextAccountName,
-			nextUser?.email
-		);
+		const nextRoadOnlyName = sanitizeAccountDisplayName(nextRoadId?.full_name, nextUser?.email);
+		const nextEmergencyName = nextRoadOnlyName || nextAccountName;
 		const nextClearedName = nextRoadId?.has_explicit_name === true && nextRoadId?.full_name === '';
 		const nextClearedPhone = nextRoadId?.has_explicit_phone === true && nextRoadId?.phone === '';
 
@@ -243,7 +242,7 @@
 		emergencyPhone = nextClearedPhone
 			? ''
 			: formatPhoneNumber(nextRoadId?.phone || nextProfile?.phone || '');
-		emergencyNameOverridden = Boolean(nextEmergencyName) || nextClearedName;
+		emergencyNameOverridden = Boolean(nextRoadOnlyName) || nextClearedName;
 		emergencyPhoneOverridden = Boolean(String(nextRoadId?.phone ?? '').trim()) || nextClearedPhone;
 		emergencyBloodType = nextRoadId?.blood_type ?? '';
 		emergencyAllergies = nextRoadId?.allergies ?? '';

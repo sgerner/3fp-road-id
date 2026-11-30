@@ -48,6 +48,12 @@ export async function PUT({ request, cookies }) {
 		return json({ error: 'No valid profile fields were provided.' }, { status: 400 });
 	}
 	if (
+		Object.prototype.hasOwnProperty.call(safeFields, 'full_name') &&
+		safeFields.full_name.includes('@')
+	) {
+		safeFields.full_name = '';
+	}
+	if (
 		Object.prototype.hasOwnProperty.call(safeFields, 'blood_type') &&
 		!ALLOWED_BLOOD_TYPES.has(safeFields.blood_type)
 	) {

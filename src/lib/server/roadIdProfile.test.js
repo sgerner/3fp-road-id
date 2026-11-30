@@ -6,6 +6,7 @@ import {
 	claimBraceletForUser,
 	formatMedicationList,
 	isValidRoadIdCode,
+	reconcileAfterBraceletClaim,
 	reconcileRiderSafetyData,
 	saveUnifiedRiderSafety,
 	syncVolunteerContactToProfile,
@@ -627,13 +628,14 @@ test('saveUnifiedRiderSafety honors custom and cleared emergency overrides witho
 	assert.equal(savedCleared.roadIdProfile?.phone, '');
 });
 
-test('reconcileRiderSafetyData masks @-containing full_name strings in profile and Road ID rows', () => {
+test('reconcileRiderSafetyData masks @-containing full_name strings and honors intentional blank overrides on public scans', async () => {
 	const bothEmails = reconcileRiderSafetyData({
 		profileRow: { full_name: 'rider@example.com', phone: '+14805550101' },
 		roadIdRow: { full_name: 'rider+tag@3fp.org', phone: '' },
 		preferRoadIdIdentity: true
 	});
 	assert.equal(bothEmails.full_name, '');
+	assert.equal(bothEmails.phone, '');
 
 	const profileEmailRoadName = reconcileRiderSafetyData({
 		profileRow: { full_name: 'rider@example.com', phone: '+14805550101' },
@@ -641,6 +643,44 @@ test('reconcileRiderSafetyData masks @-containing full_name strings in profile a
 		preferRoadIdIdentity: false
 	});
 	assert.equal(profileEmailRoadName.full_name, 'Taylor Rider');
+
+	// Intentional blank overrides ("") on road_id_profiles must not leak profile name/phone on public scans
+	const intentionalBlankPublic = reconcileRiderSafetyData({
+		profileRow: { full_name: 'Maya Private', phone: '+14805550101' },
+		roadIdRow: { full_name: '', phone: '', blood_type: 'O+', allergies: '', medication: '' },
+		preferRoadIdIdentity: true
+	});
+	assert.equal(intentionalBlankPublic.full_name, '');
+	assert.equal(intentionalBlankPublic.phone, '');
+
+	// Unset (null) fields on road_id_profiles still fall back to non-email profile name/phone
+	const unsetRoadPublic = reconcileRiderSafetyData({
+		profileRow: { full_name: 'Maya Public', phone: '+14805550101' },
+		roadIdRow: { full_name: null, phone: null, blood_type: 'O+', allergies: '', medication: '' },
+		preferRoadIdIdentity: true
+	});
+	assert.equal(unsetRoadPublic.full_name, 'Maya Public');
+	assert.equal(unsetRoadPublic.phone, '+14805550101');
+
+	// reconcileAfterBraceletClaim preserves intentional "" overrides while backfilling null fields
+	const claimDb = createMockSupabase({
+		profiles: [
+			{ id: 1, user_id: 'user-blank-claim', full_name: 'Maya Nickname', phone: '+14805550101' }
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-blank-claim',
+				full_name: '',
+				phone: '',
+				blood_type: 'A+',
+				allergies: 'Bees',
+				medication: ''
+			}
+		]
+	});
+	await reconcileAfterBraceletClaim(claimDb, 'user-blank-claim');
+	assert.equal(claimDb.state.road_id_profiles[0].full_name, '');
+	assert.equal(claimDb.state.road_id_profiles[0].phone, '');
 });
 
 test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return HTTP 400 for non-dialable phones before Supabase writes', async () => {
@@ -658,9 +698,33 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 		value: '555-0199'
 	});
 
-	/** @type {{ currentDb: ReturnType<typeof createMockSupabase> }} */
+	/** @type {{ currentDb: ReturnType<typeof createMockSupabase>, session: any }} */
 	const routeCtx = {
+		session: {
+			accessToken: 'tok-v1',
+			user: { id: 'user-v1', email: 'maya@3fp.org', user_metadata: {} }
+		},
 		currentDb: createMockSupabase({
+			profiles: [
+				{
+					id: 1,
+					user_id: 'user-v1',
+					full_name: 'Maya Chen',
+					phone: '+14805550101',
+					emergency_contact_name: 'Alex Chen',
+					emergency_contact_phone: '+14805550199',
+					metadata: {}
+				},
+				{
+					id: 2,
+					user_id: 'user-other',
+					full_name: 'Other Rider',
+					phone: '+16025550122',
+					emergency_contact_name: 'Other Contact',
+					emergency_contact_phone: '+16025550188',
+					metadata: {}
+				}
+			],
 			road_id_profiles: [
 				{
 					user_id: 'user-v1',
@@ -668,6 +732,14 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 					phone: '+14805550101',
 					blood_type: 'O+',
 					allergies: '',
+					medication: ''
+				},
+				{
+					user_id: 'user-other',
+					full_name: 'Other Rider',
+					phone: '+16025550122',
+					blood_type: 'B+',
+					allergies: 'Latex',
 					medication: ''
 				}
 			],
@@ -678,19 +750,23 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 					contact_name: 'Alex Chen',
 					contact_phone: '+14805550199',
 					contact_relationship: 'Partner'
+				},
+				{
+					id: 99,
+					profile_id: 'user-other',
+					contact_name: 'Other Contact',
+					contact_phone: '+16025550188',
+					contact_relationship: 'Spouse'
 				}
 			]
 		})
 	};
-	globalThis.__roadIdRouteTestCtx = routeCtx;
+	/** @type {any} */ (globalThis).__roadIdRouteTestCtx = routeCtx;
 
 	/** @type {any} */ (nodeModule).registerHooks({
 		resolve(specifier, context, nextResolve) {
-			if (specifier === 'virtual:roadid-test-session') {
-				return { url: 'virtual:roadid-test-session', shortCircuit: true };
-			}
-			if (specifier === 'virtual:roadid-test-supabase') {
-				return { url: 'virtual:roadid-test-supabase', shortCircuit: true };
+			if (specifier.startsWith('virtual:roadid-test-')) {
+				return { url: specifier, shortCircuit: true };
 			}
 			if (
 				context.parentURL?.includes('/src/routes/api/v1/') &&
@@ -704,6 +780,24 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 			) {
 				return { url: 'virtual:roadid-test-supabase', shortCircuit: true };
 			}
+			if (
+				context.parentURL?.includes('/src/routes/api/profile/') &&
+				specifier === '#lib/server/activities'
+			) {
+				return { url: 'virtual:roadid-test-profile-activities', shortCircuit: true };
+			}
+			if (
+				context.parentURL?.includes('/src/routes/api/profile/') &&
+				specifier === '#lib/server/sms'
+			) {
+				return { url: 'virtual:roadid-test-profile-sms', shortCircuit: true };
+			}
+			if (
+				context.parentURL?.includes('/src/routes/api/profile/') &&
+				specifier === '#lib/server/geocoding'
+			) {
+				return { url: 'virtual:roadid-test-profile-geocoding', shortCircuit: true };
+			}
 			if (specifier.startsWith('#lib/') && !/\.[a-z0-9]+$/i.test(specifier)) {
 				return nextResolve(`${specifier}.js`, context);
 			}
@@ -715,7 +809,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 					format: 'module',
 					shortCircuit: true,
 					source: `export async function resolveVerifiedSession() {
-						return { accessToken: 'tok-v1', user: { id: 'user-v1', email: 'maya@3fp.org', user_metadata: {} } };
+						return globalThis.__roadIdRouteTestCtx.session;
 					}`
 				};
 			}
@@ -731,6 +825,33 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 					}`
 				};
 			}
+			if (url === 'virtual:roadid-test-profile-activities') {
+				return {
+					format: 'module',
+					shortCircuit: true,
+					source: `export async function getActivityClient() {
+						return {
+							user: globalThis.__roadIdRouteTestCtx.session.user,
+							supabase: globalThis.__roadIdRouteTestCtx.currentDb
+						};
+					}`
+				};
+			}
+			if (url === 'virtual:roadid-test-profile-sms') {
+				return {
+					format: 'module',
+					shortCircuit: true,
+					source: `export function getSmsServiceClient() { return null; }
+					export async function hasSmsInboxAccess() { return false; }`
+				};
+			}
+			if (url === 'virtual:roadid-test-profile-geocoding') {
+				return {
+					format: 'module',
+					shortCircuit: true,
+					source: `export async function searchGeocode() { return []; }`
+				};
+			}
 			return nextLoad(url, context);
 		}
 	});
@@ -743,6 +864,9 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	);
 	const contactByIdRoute = await import(
 		new URL('../../routes/api/v1/emergency-contacts/[id]/+server.js?test=1', import.meta.url).href
+	);
+	const apiProfileRoute = await import(
+		new URL('../../routes/api/profile/+server.js?test=1', import.meta.url).href
 	);
 
 	routeCtx.currentDb.operations.length = 0;
@@ -759,12 +883,24 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	assert.equal(badProfilePhoneRes.status, 400);
 	assert.equal(routeCtx.currentDb.operations.length, 0);
 
-	// Clearing phone ("") on PUT /api/v1/road-id-profile is allowed and stores ""
+	// Cross-user user_id on PUT /api/v1/road-id-profile returns 403 before touching Supabase
+	const crossUserRoadProfileRes = await roadIdProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/v1/road-id-profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ user_id: 'user-other', full_name: 'Intruder' })
+		}),
+		cookies: {}
+	});
+	assert.equal(crossUserRoadProfileRes.status, 403);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	// Clearing phone ("") and masking email full_name on PUT /api/v1/road-id-profile stores ""
 	const clearProfilePhoneRes = await roadIdProfileRoute.PUT({
 		request: new Request('https://3fp.org/api/v1/road-id-profile', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ full_name: '', phone: '' })
+			body: JSON.stringify({ full_name: 'maya@3fp.org', phone: '' })
 		}),
 		cookies: {}
 	});
@@ -773,7 +909,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	assert.equal(clearedBody.profile?.phone, '');
 	assert.equal(clearedBody.profile?.full_name, '');
 
-	// 2. Non-dialable or blank phone on POST /api/v1/emergency-contacts returns 400 before touching Supabase
+	// 2. Non-dialable phone or blank contact_name on POST /api/v1/emergency-contacts returns 400 before touching Supabase
 	routeCtx.currentDb.operations.length = 0;
 	for (const badPhone of ['12345', 'call-me', '']) {
 		const badCreateRes = await contactsRoute.POST({
@@ -787,8 +923,34 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 		assert.equal(badCreateRes.status, 400);
 		assert.equal(routeCtx.currentDb.operations.length, 0);
 	}
+	const blankNameCreateRes = await contactsRoute.POST({
+		request: new Request('https://3fp.org/api/v1/emergency-contacts', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ contact_name: '   ', contact_phone: '(480) 555-0144' })
+		}),
+		cookies: {}
+	});
+	assert.equal(blankNameCreateRes.status, 400);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
 
-	// 3. Non-dialable or blank phone on PUT /api/v1/emergency-contacts/[id] returns 400 before touching Supabase
+	// Cross-user profile_id on POST /api/v1/emergency-contacts returns 403 before touching Supabase
+	const crossUserContactCreateRes = await contactsRoute.POST({
+		request: new Request('https://3fp.org/api/v1/emergency-contacts', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				profile_id: 'user-other',
+				contact_name: 'Intruder',
+				contact_phone: '(480) 555-0144'
+			})
+		}),
+		cookies: {}
+	});
+	assert.equal(crossUserContactCreateRes.status, 403);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	// 3. Non-dialable phone or blank name on PUT & PATCH /api/v1/emergency-contacts/[id] returns 400 before touching Supabase
 	for (const badPhone of ['999', 'none', '']) {
 		const badUpdateRes = await contactByIdRoute.PUT({
 			request: new Request('https://3fp.org/api/v1/emergency-contacts/9', {
@@ -802,6 +964,64 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 		assert.equal(badUpdateRes.status, 400);
 		assert.equal(routeCtx.currentDb.operations.length, 0);
 	}
+	const badPatchNameRes = await contactByIdRoute.PATCH({
+		request: new Request('https://3fp.org/api/v1/emergency-contacts/9', {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ contact_name: '   ', contact_phone: '(480) 555-0144' })
+		}),
+		cookies: {},
+		params: { id: '9' }
+	});
+	assert.equal(badPatchNameRes.status, 400);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	// Cross-user PUT, PATCH, and DELETE on another user's contact (#99) are denied (403 / 404) without mutating row #99
+	const crossUserPutBodyRes = await contactByIdRoute.PUT({
+		request: new Request('https://3fp.org/api/v1/emergency-contacts/99', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				profile_id: 'user-other',
+				contact_name: 'Hacked',
+				contact_phone: '(480) 555-0144'
+			})
+		}),
+		cookies: {},
+		params: { id: '99' }
+	});
+	assert.equal(crossUserPutBodyRes.status, 403);
+
+	const crossUserPutIdRes = await contactByIdRoute.PUT({
+		request: new Request('https://3fp.org/api/v1/emergency-contacts/99', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ contact_name: 'Hacked', contact_phone: '(480) 555-0144' })
+		}),
+		cookies: {},
+		params: { id: '99' }
+	});
+	assert.equal(crossUserPutIdRes.status, 404);
+
+	const crossUserDeleteRes = await contactByIdRoute.DELETE({
+		cookies: {},
+		params: { id: '99' }
+	});
+	assert.equal(crossUserDeleteRes.status, 404);
+	const otherContactAfter = routeCtx.currentDb.state.emergency_contacts.find((c) => c.id === 99);
+	assert.equal(otherContactAfter?.contact_name, 'Other Contact');
+
+	// Deleting own sole contact (#9) clears profiles.emergency_contact_* so fallback cannot resurrect it
+	const ownDeleteRes = await contactByIdRoute.DELETE({
+		cookies: {},
+		params: { id: '9' }
+	});
+	assert.equal(ownDeleteRes.status, 200);
+	const ownProfileAfterDelete = routeCtx.currentDb.state.profiles.find(
+		(p) => p.user_id === 'user-v1'
+	);
+	assert.equal(ownProfileAfterDelete?.emergency_contact_name, null);
+	assert.equal(ownProfileAfterDelete?.emergency_contact_phone, null);
 
 	// Valid phone on POST /api/v1/emergency-contacts normalizes and writes
 	const validCreateRes = await contactsRoute.POST({
@@ -819,4 +1039,45 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	assert.equal(validCreateRes.status, 200);
 	const createdPayload = await validCreateRes.json();
 	assert.equal(createdPayload.contact?.contact_phone, '+14805550144');
+
+	// 4. /api/profile PUT & PATCH enforce cross-user 403 denials, PATCH phone validation, and email masking
+	routeCtx.currentDb.operations.length = 0;
+	const crossUserApiProfilePut = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ user_id: 'user-other', full_name: 'Intruder' })
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(crossUserApiProfilePut.status, 403);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	const crossUserApiProfilePatch = await apiProfileRoute.PATCH({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ user_id: 'user-other', emergency_contact_name: 'Intruder' })
+		}),
+		cookies: {}
+	});
+	assert.equal(crossUserApiProfilePatch.status, 403);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	const invalidPatchPhoneRes = await apiProfileRoute.PATCH({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ emergency_contact_name: 'Sam', emergency_contact_phone: '123' })
+		}),
+		cookies: {}
+	});
+	assert.equal(invalidPatchPhoneRes.status, 400);
+	assert.equal(routeCtx.currentDb.operations.length, 0);
+
+	// Unauthenticated calls return 401
+	routeCtx.session = { accessToken: null, user: null };
+	assert.equal((await roadIdProfileRoute.GET({ cookies: {} })).status, 401);
+	assert.equal((await apiProfileRoute.GET({ cookies: {} })).status, 401);
 });

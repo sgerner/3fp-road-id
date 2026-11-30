@@ -7,6 +7,7 @@ import {
 	saveUnifiedRiderSafety,
 	syncVolunteerContactToProfile,
 	upsertOwnProfileRow,
+	validateDialablePhoneInput,
 	validateSafetyPayload
 } from '#lib/server/roadIdProfile';
 import { getSmsServiceClient, hasSmsInboxAccess } from '#lib/server/sms';
@@ -79,16 +80,63 @@ function extractRecommendationContext(metadata) {
 	};
 }
 
+function maskEmailName(value) {
+	const cleaned = safeText(value, MAX_FULL_NAME_LENGTH);
+	if (!cleaned || cleaned.includes('@')) return '';
+	return cleaned;
+}
+
+function formatRoadIdProfileResponse(roadIdProfile, userId) {
+	if (!roadIdProfile) return null;
+	return {
+		...roadIdProfile,
+		user_id: roadIdProfile.user_id ?? userId,
+		full_name: roadIdProfile.full_name ?? '',
+		phone: roadIdProfile.phone ?? '',
+		has_explicit_name: typeof roadIdProfile.full_name === 'string',
+		has_explicit_phone: typeof roadIdProfile.phone === 'string'
+	};
+}
+
+function hasForeignUserTarget(body, userId) {
+	if (!body || typeof body !== 'object') return false;
+	if (body.user_id && body.user_id !== userId) return true;
+	if (body.profile_id && body.profile_id !== userId) return true;
+	if (
+		body.safety &&
+		typeof body.safety === 'object' &&
+		!Array.isArray(body.safety) &&
+		body.safety.user_id &&
+		body.safety.user_id !== userId
+	) {
+		return true;
+	}
+	const contactsList = Array.isArray(body.safety?.emergency_contacts)
+		? body.safety.emergency_contacts
+		: Array.isArray(body.emergency_contacts)
+			? body.emergency_contacts
+			: [];
+	for (const entry of contactsList) {
+		if (entry && typeof entry === 'object' && entry.profile_id && entry.profile_id !== userId) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * @param {Record<string, any> | null | undefined} profileRow
  * @param {Record<string, any> | null} [reconciled]
  */
 function normalizeProfileShape(profileRow, reconciled = null) {
 	if (!profileRow && !reconciled) return null;
+	const safeFullName = reconciled
+		? reconciled.full_name || null
+		: maskEmailName(profileRow?.full_name) || null;
 	return {
 		id: profileRow?.id ?? null,
 		user_id: profileRow?.user_id ?? null,
-		full_name: (reconciled?.full_name || profileRow?.full_name) ?? null,
+		full_name: safeFullName,
 		avatar_url: profileRow?.avatar_url ?? null,
 		bio: profileRow?.bio ?? null,
 		email: profileRow?.email ?? null,
@@ -149,7 +197,7 @@ export async function GET({ cookies }) {
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
 		canManageSms,
-		roadIdProfile: safetyState.roadIdProfile,
+		roadIdProfile: formatRoadIdProfileResponse(safetyState.roadIdProfile, user.id),
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,
@@ -173,8 +221,14 @@ export async function PUT({ cookies, fetch, request }) {
 	} catch {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
+	if (!body || typeof body !== 'object' || Array.isArray(body)) {
+		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+	}
+	if (hasForeignUserTarget(body, user.id)) {
+		return json({ error: 'You can only update your own profile.' }, { status: 403 });
+	}
 
-	const fullName = safeText(body?.full_name ?? body?.fullName, MAX_FULL_NAME_LENGTH);
+	const fullName = maskEmailName(body?.full_name ?? body?.fullName);
 	const bio = safeText(body?.bio, MAX_BIO_LENGTH);
 	const avatarUrl = safeUrl(body?.avatar_url ?? body?.avatarUrl);
 	const location = safeText(body?.location ?? body?.homeLocation, MAX_LOCATION_LENGTH);
@@ -305,7 +359,7 @@ export async function PUT({ cookies, fetch, request }) {
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
 		canManageSms,
-		roadIdProfile: savedSafety.roadIdProfile,
+		roadIdProfile: formatRoadIdProfileResponse(savedSafety.roadIdProfile, user.id),
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,
@@ -329,13 +383,39 @@ export async function PATCH({ cookies, request }) {
 	} catch {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
+	if (!body || typeof body !== 'object' || Array.isArray(body)) {
+		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+	}
+	if (hasForeignUserTarget(body, user.id)) {
+		return json({ error: 'You can only update your own profile.' }, { status: 403 });
+	}
+
+	if (Object.prototype.hasOwnProperty.call(body, 'phone') && body.phone !== undefined) {
+		const phoneCheck = validateDialablePhoneInput(body.phone, {
+			allowEmpty: true,
+			errorMessage: 'Enter a valid phone number.'
+		});
+		if (!phoneCheck.ok) {
+			return json({ error: phoneCheck.error }, { status: 400 });
+		}
+	}
+	const rawContactPhone = body?.emergency_contact_phone ?? body?.emergencyContactPhone;
+	if (rawContactPhone !== undefined) {
+		const contactPhoneCheck = validateDialablePhoneInput(rawContactPhone, {
+			allowEmpty: true,
+			errorMessage: 'Enter a valid phone number for each emergency contact.'
+		});
+		if (!contactPhoneCheck.ok) {
+			return json({ error: contactPhoneCheck.error }, { status: 400 });
+		}
+	}
 
 	try {
 		const synced = await syncVolunteerContactToProfile(supabase, user.id, {
 			fullName: body?.full_name ?? body?.fullName,
 			phone: body?.phone,
 			emergencyContactName: body?.emergency_contact_name ?? body?.emergencyContactName,
-			emergencyContactPhone: body?.emergency_contact_phone ?? body?.emergencyContactPhone
+			emergencyContactPhone: rawContactPhone
 		});
 		const reconciled = reconcileRiderSafetyData({
 			profileRow: synced.profile,
@@ -344,7 +424,7 @@ export async function PATCH({ cookies, request }) {
 		});
 		return json({
 			profile: normalizeProfileShape(synced.profile, reconciled),
-			roadIdProfile: synced.roadIdProfile,
+			roadIdProfile: formatRoadIdProfileResponse(synced.roadIdProfile, user.id),
 			safetyProfile: {
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,

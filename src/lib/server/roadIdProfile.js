@@ -137,11 +137,23 @@ export function reconcileRiderSafetyData({
 } = {}) {
 	const profileName = sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH);
 	const roadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
-	const fullName = preferRoadIdIdentity ? roadName || profileName : profileName || roadName;
+	const hasExplicitBlankRoadName =
+		typeof roadIdRow?.full_name === 'string' && roadIdRow.full_name.trim() === '';
+	const fullName = preferRoadIdIdentity
+		? hasExplicitBlankRoadName
+			? ''
+			: roadName || profileName
+		: profileName || roadName;
 
 	const profilePhone = cleanText(profileRow?.phone, MAX_PHONE_LENGTH);
 	const roadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
-	const phone = preferRoadIdIdentity ? roadPhone || profilePhone : profilePhone || roadPhone;
+	const hasExplicitBlankRoadPhone =
+		typeof roadIdRow?.phone === 'string' && roadIdRow.phone.trim() === '';
+	const phone = preferRoadIdIdentity
+		? hasExplicitBlankRoadPhone
+			? ''
+			: roadPhone || profilePhone
+		: profilePhone || roadPhone;
 
 	const bloodType = cleanText(roadIdRow?.blood_type, MAX_BLOOD_TYPE_LENGTH);
 	const allergies = cleanText(roadIdRow?.allergies, MAX_MEDICAL_TEXT_LENGTH);
@@ -1002,15 +1014,19 @@ export async function reconcileAfterBraceletClaim(userSupabase, userId) {
 		emergencyContacts: contacts
 	});
 
-	if (
-		(!cleanText(roadIdRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) ||
-		(!cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone)
-	) {
+	const roadNameUnset =
+		roadIdRow?.full_name === null ||
+		roadIdRow?.full_name === undefined ||
+		String(roadIdRow.full_name).includes('@');
+	const roadPhoneUnset = roadIdRow?.phone === null || roadIdRow?.phone === undefined;
+	if ((roadNameUnset && reconciled.full_name) || (roadPhoneUnset && reconciled.phone)) {
 		await userSupabase.from('road_id_profiles').upsert(
 			{
 				user_id: userId,
-				full_name: cleanText(roadIdRow?.full_name, MAX_NAME_LENGTH) || reconciled.full_name,
-				phone: cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH) || reconciled.phone,
+				full_name: roadNameUnset
+					? reconciled.full_name
+					: sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH),
+				phone: roadPhoneUnset ? reconciled.phone : cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH),
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
