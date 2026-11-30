@@ -432,6 +432,100 @@ test('Road ID routes share email/profile helpers and bind #blood_type in unified
 	);
 });
 
+test('/profile restores vector QR print sheets, syncs workspace tabs, unifies saveProfile, and enlarges SMS targets', () => {
+	const appCss = readSource('../../app.css');
+	const profilePage = readSource('../../routes/profile/+page.svelte');
+
+	const appPrintIdx = appCss.indexOf('@media print');
+	assert.ok(appPrintIdx >= 0, 'src/app.css should define an @media print block');
+	const appPrintBlock = appCss.slice(appPrintIdx);
+	assert.match(appPrintBlock, /#main-content\s*\{\s*overflow:\s*visible\s*!important;/);
+	assert.match(
+		appPrintBlock,
+		/\.roadid-qr-print-only,\s*\.roadid-qr-print-only \*\s*\{\s*visibility:\s*visible;/
+	);
+	assert.match(
+		appPrintBlock,
+		/\.roadid-qr-print-only\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?left:\s*0;[\s\S]*?top:\s*0;/
+	);
+	assert.match(appPrintBlock, /\.roadid-qr-print-only svg\s*\{[\s\S]*?max-width:\s*100%;/);
+
+	const styleMatch = profilePage.match(/<style>([\s\S]*?)<\/style>/);
+	assert.ok(styleMatch, 'profile/+page.svelte should contain a <style> block');
+	const profileStyle = styleMatch[1];
+	const profilePrintIdx = profileStyle.indexOf('@media print');
+	assert.ok(profilePrintIdx >= 0, 'profile/+page.svelte should define an @media print block');
+	const beforePrintStyle = profileStyle.slice(0, profilePrintIdx);
+	const inPrintStyle = profileStyle.slice(profilePrintIdx);
+	assert.doesNotMatch(beforePrintStyle, /printing-roadid-qr/);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only,\s*\.roadid-qr-print-only :global\(\*\)\s*\{\s*visibility:\s*visible\s*!important;/
+	);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*0;[\s\S]*?left:\s*0;/
+	);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only :global\(svg\)\s*\{[\s\S]*?max-width:\s*100%;/
+	);
+
+	assert.doesNotMatch(profilePage, /setTimeout\(\s*cleanup\s*,\s*1500\s*\)/);
+	assert.match(profilePage, /window\.addEventListener\('afterprint',\s*handleAfterPrint\)/);
+	assert.match(profilePage, /window\.matchMedia\('print'\)/);
+	assert.match(profilePage, /onDestroy\(\(\)\s*=>\s*\{\s*clearQrPrintMode\(\);/);
+
+	assert.match(profilePage, /role="tablist"/);
+	assert.match(profilePage, /label:\s*'Profile'/);
+	assert.match(profilePage, /label:\s*'SMS'/);
+	assert.match(profilePage, /label:\s*'Emergency ID'/);
+	const tabpanelMatches = [
+		...profilePage.matchAll(/role="tabpanel"[\s\S]*?hidden=\{activeTab !==/g)
+	];
+	assert.equal(tabpanelMatches.length, 3);
+	assert.match(profilePage, /normalizedHash === 'road-id'/);
+	assert.match(profilePage, /normalizedHash === 'safety'/);
+	assert.match(profilePage, /params\.has\('claimed'\)/);
+	assert.match(profilePage, /normalizedHash === 'sms' \|\| normalizedHash === 'sms-heading'/);
+	assert.match(profilePage, /<svelte:window\s+onhashchange=\{handleHashChange\}/);
+
+	assert.doesNotMatch(profilePage, /saveEmergencyProfile/);
+	assert.doesNotMatch(profilePage, /\/api\/v1\/road-id-profile['"`]/);
+	assert.match(profilePage, /<form[\s\S]*?onsubmit=\{saveProfile\}/);
+	assert.match(profilePage, /const shouldSaveSms =/);
+	assert.match(
+		profilePage,
+		/emergencyNameOverridden =\s*emergencyNameOverridden \|\|\s*Boolean\(nextRoadName\)/
+	);
+	assert.match(
+		profilePage,
+		/emergencyPhoneOverridden =\s*emergencyPhoneOverridden \|\|\s*Boolean\(String\(payload\.roadIdProfile\.phone \?\? ''\)\.trim\(\)\)/
+	);
+	const saveButtonLabels = [...profilePage.matchAll(/\{saving \? 'Saving…' : 'Save changes'\}/g)];
+	assert.equal(saveButtonLabels.length, 3);
+	assert.doesNotMatch(profilePage, /Save profile & SMS|Save Emergency ID/);
+
+	assert.match(profileStyle, /\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*1\.75rem;/);
+	assert.match(
+		profileStyle,
+		/@media \(pointer: coarse\)\s*\{\s*\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*2\.75rem;/
+	);
+	assert.match(
+		profilePage,
+		/<input[\s\S]*?h-6 w-6[\s\S]*?pointer-coarse:h-11 pointer-coarse:w-11[\s\S]*?bind:checked=\{smsConsent\}/
+	);
+	for (const href of ['/terms', '/privacy']) {
+		const escapedHref = href.replace('/', '\\/');
+		assert.match(
+			profilePage,
+			new RegExp(
+				`<a[\\s\\S]*?min-h-6[\\s\\S]*?pointer-coarse:min-h-11[\\s\\S]*?href="${escapedHref}"`
+			)
+		);
+	}
+});
+
 test('Road ID checklists pair adaptive foreground and surface tokens across color modes', () => {
 	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
 	const crashResponse = readSource('../components/CrashResponse.svelte');
@@ -782,7 +876,7 @@ test('/profile/+page.server.js sets claimedCode to null when ?claimed= is unowne
 
 /**
  * Evaluates `/profile/+page.svelte` instance script with lightweight Svelte 5 rune shims
- * so unit tests can exercise mount state, saveEmergencyProfile, saveProfile, and sign-out effects.
+ * so unit tests can exercise mount state, unified saveProfile, inline contact handlers, and sign-out effects.
  * @param {Record<string, any>} initialData
  * @param {(url: string, options?: RequestInit) => Promise<Response>} fetchImpl
  */
@@ -862,8 +956,10 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			linkedCodes,
 			claimedNoticeCode,
 			completionScore,
-			emergencySaveError,
-			emergencySaveSuccess
+			saveError,
+			saveSuccess,
+			contactError,
+			contactSuccess
 		}),
 		setFields: (patch) => {
 			if ('fullName' in patch) fullName = patch.fullName;
@@ -875,15 +971,23 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			if ('emergencyContacts' in patch) emergencyContacts = patch.emergencyContacts;
 			if ('newContact' in patch) newContact = patch.newContact;
 		},
-		saveEmergencyProfile,
-		saveProfile
+		saveProfile,
+		handleSaveExistingContact,
+		handleDeleteContact
 	};`;
 
 	const sandbox = vm.createContext({
 		console,
 		URL,
+		URLSearchParams,
 		Blob,
 		FormData,
+		page: { url: new URL('https://3fp.org/profile') },
+		afterNavigate: () => {},
+		onMount: () => {},
+		onDestroy: () => {},
+		flushSync: (/** @type {() => void} */ fn) => fn(),
+		tick: () => Promise.resolve(),
 		CustomEvent: class CustomEvent {
 			/**
 			 * @param {string} type
@@ -894,7 +998,13 @@ function createProfilePageHarness(initialData, fetchImpl) {
 				this.detail = init?.detail;
 			}
 		},
-		window: { dispatchEvent() {} },
+		window: {
+			location: { href: 'https://3fp.org/profile', pathname: '/profile', search: '', hash: '' },
+			history: { state: null, replaceState() {} },
+			dispatchEvent() {},
+			addEventListener() {},
+			removeEventListener() {}
+		},
 		fetch: fetchImpl,
 		formatPhoneNumber,
 		normalizePhoneNumber,
@@ -984,7 +1094,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	magicHarness.api.setFields({ fullName: 'Maya Chen' });
 	assert.equal(magicHarness.api.getState().completionScore, 17);
 
-	// 2. Partial newContact draft is rejected, inline cleared contact triggers DELETE, and override flags stay synced
+	// 2. Partial newContact draft and partial inline contacts are rejected, cleared inline contacts delete cleanly, and override flags stay synced
 	/** @type {{ method: string, url: string, body: any }[]} */
 	const requests = [];
 	const editHarness = createProfilePageHarness(
@@ -1007,6 +1117,12 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 					contact_name: 'Obsolete Contact',
 					contact_phone: '+14805550199',
 					contact_relationship: 'Friend'
+				},
+				{
+					id: 88,
+					contact_name: 'Inline Row Contact',
+					contact_phone: '+14805550188',
+					contact_relationship: 'Sibling'
 				}
 			],
 			claimedCodes: ['3feetpls'],
@@ -1017,21 +1133,6 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 			const method = options.method || 'GET';
 			const parsed = options.body ? JSON.parse(String(options.body)) : null;
 			requests.push({ method, url: String(url), body: parsed });
-			if (url === '/api/v1/road-id-profile') {
-				return new Response(
-					JSON.stringify({
-						profile: {
-							user_id: 'user-edit',
-							full_name: parsed.full_name,
-							phone: parsed.phone,
-							blood_type: parsed.blood_type,
-							allergies: parsed.allergies,
-							medication: parsed.medication
-						}
-					}),
-					{ status: 200 }
-				);
-			}
 			if (String(url).startsWith('/api/v1/emergency-contacts/') && method === 'DELETE') {
 				return new Response(JSON.stringify({ message: 'Contact deleted successfully' }), {
 					status: 200
@@ -1052,6 +1153,12 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 				);
 			}
 			if (url === '/api/profile' && method === 'PUT') {
+				const retainedContacts = (parsed.safety?.emergency_contacts ?? []).filter(
+					(/** @type {any} */ c) =>
+						String(c.contact_name ?? '').trim() ||
+						String(c.contact_phone ?? '').trim() ||
+						String(c.contact_relationship ?? '').trim()
+				);
 				return new Response(
 					JSON.stringify({
 						profile: {
@@ -1072,7 +1179,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 							allergies: parsed.safety.allergies,
 							medication: parsed.safety.medication
 						},
-						emergencyContacts: []
+						emergencyContacts: retainedContacts
 					}),
 					{ status: 200 }
 				);
@@ -1085,41 +1192,52 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	editHarness.api.setFields({
 		newContact: { contact_name: 'Partial Contact', contact_phone: '', contact_relationship: '' }
 	});
-	await editHarness.api.saveEmergencyProfile();
-	assert.match(editHarness.api.getState().emergencySaveError, /name and phone/i);
+	await editHarness.api.saveProfile();
+	assert.match(editHarness.api.getState().saveError, /name and phone/i);
 	assert.equal(requests.length, 0);
 
-	// Clear the draft, clear existing contact #77 inline, and clear Emergency ID overrides to ""
+	// Clearing all fields on inline row #88 and clicking Save Contact issues DELETE + PATCH sync
+	const contactsBeforeInlineDelete = editHarness.api.getState().emergencyContacts;
+	contactsBeforeInlineDelete[1] = {
+		id: 88,
+		contact_name: '',
+		contact_phone: '',
+		contact_relationship: ''
+	};
 	editHarness.api.setFields({
 		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' },
+		emergencyContacts: contactsBeforeInlineDelete
+	});
+	await editHarness.api.handleSaveExistingContact(contactsBeforeInlineDelete[1], 1);
+	assert.deepEqual(
+		requests.map((r) => `${r.method} ${r.url}`),
+		['DELETE /api/v1/emergency-contacts/88', 'PATCH /api/profile']
+	);
+	assert.equal(editHarness.api.getState().emergencyContacts.length, 1);
+
+	// Clear remaining contact #77 inline, clear Emergency ID overrides to "", and submit unified saveProfile
+	requests.length = 0;
+	editHarness.api.setFields({
 		emergencyFullName: '',
 		emergencyPhone: '',
 		emergencyNameOverridden: true,
 		emergencyPhoneOverridden: true,
 		emergencyContacts: [{ id: 77, contact_name: '', contact_phone: '', contact_relationship: '' }]
 	});
-	await editHarness.api.saveEmergencyProfile();
+	await editHarness.api.saveProfile();
 
-	assert.equal(editHarness.api.getState().emergencySaveError, '');
+	assert.equal(editHarness.api.getState().saveError, '');
 	assert.deepEqual(
 		requests.map((r) => `${r.method} ${r.url}`),
-		['PUT /api/v1/road-id-profile', 'DELETE /api/v1/emergency-contacts/77', 'PATCH /api/profile']
+		['PUT /api/profile']
 	);
-	assert.equal(requests[0].body.full_name, '');
-	assert.equal(requests[0].body.phone, '');
+	assert.equal(requests[0].body.safety.full_name, '');
+	assert.equal(requests[0].body.safety.phone, '');
 	assert.equal(editHarness.api.getState().emergencyContacts.length, 0);
 	assert.equal(editHarness.api.getState().emergencyNameOverridden, true);
 	assert.equal(editHarness.api.getState().emergencyPhoneOverridden, true);
 
-	// Saving Emergency ID again without contact mutations skips unconditional PATCH /api/profile
-	requests.length = 0;
-	await editHarness.api.saveEmergencyProfile();
-	assert.deepEqual(
-		requests.map((r) => `${r.method} ${r.url}`),
-		['PUT /api/v1/road-id-profile']
-	);
-
-	// Subsequent general Save profile honors cleared overrides ("") instead of copying Maya Nickname
+	// Subsequent unified Save changes continues honoring cleared overrides ("") instead of copying Maya Nickname
 	requests.length = 0;
 	await editHarness.api.saveProfile();
 	assert.equal(requests[0].method, 'PUT');

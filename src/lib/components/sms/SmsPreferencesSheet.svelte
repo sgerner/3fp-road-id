@@ -20,8 +20,6 @@
 	let phone = $state('');
 	let rideReminders = $state(false);
 	let adminMessages = $state(false);
-	let volunteerReminders = $state(false);
-	let bikeValetMessages = $state(false);
 	let consentText = $state(SMS_INLINE_DEFAULT_CONSENT_TEXT);
 
 	let sheetPhone = $state('');
@@ -41,9 +39,6 @@
 	);
 	const enablingAnyRideCategory = $derived(sheetRideReminders || sheetAdminMessages);
 	const hadAnyRideCategory = $derived(activeRideReminders || activeAdminMessages);
-	const otherCategoriesActive = $derived(
-		subscriptionStatus === 'active' && (volunteerReminders || bikeValetMessages)
-	);
 	const canSubmitSheet = $derived(
 		!saving &&
 			(enablingAnyRideCategory ? Boolean(sheetPhone.trim()) && sheetConsent : hadAnyRideCategory)
@@ -73,8 +68,6 @@
 		subscriptionStatus = preferences.status || 'paused';
 		rideReminders = preferences.ride_reminders === true;
 		adminMessages = preferences.admin_messages === true;
-		volunteerReminders = preferences.volunteer_reminders === true;
-		bikeValetMessages = preferences.bike_valet_messages === true;
 	}
 
 	onMount(async () => {
@@ -130,18 +123,27 @@
 
 		const submittedPhone = sheetPhone.trim() || phone;
 		const source = sheetAdminMessages && !sheetRideReminders ? adminSource : rideSource;
+		const requestBody = enablingAnyRideCategory
+			? {
+					phone: submittedPhone,
+					preserve_profile_phone: true,
+					sms_consent: true,
+					ride_reminders: sheetRideReminders,
+					admin_messages: sheetAdminMessages,
+					source
+				}
+			: {
+					preserve_profile_phone: true,
+					ride_reminders: false,
+					admin_messages: false,
+					source
+				};
 
 		try {
 			const response = await fetch('/api/sms/preferences', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					phone: submittedPhone,
-					sms_consent: enablingAnyRideCategory ? true : otherCategoriesActive,
-					ride_reminders: sheetRideReminders,
-					admin_messages: sheetAdminMessages,
-					source
-				})
+				body: JSON.stringify(requestBody)
 			});
 			const payload = await response.json().catch(() => ({}));
 			if (!response.ok) {
@@ -151,7 +153,7 @@
 			const savedPreferences = payload?.preferences ?? {};
 			syncFromPreferences({
 				...savedPreferences,
-				phone: savedPreferences.phone || submittedPhone
+				phone: savedPreferences.phone || (enablingAnyRideCategory ? submittedPhone : phone)
 			});
 			loadError = '';
 			if (enablingAnyRideCategory && subscriptionStatus !== 'active') {
@@ -351,11 +353,8 @@
 				required={enablingAnyRideCategory}
 			/>
 			<span class="text-surface-200 text-xs leading-snug">
-				Saved to your
-				<a class="text-primary-300 hover:text-surface-50 font-bold underline" href="/profile"
-					>Profile</a
-				>
-				in E.164 format for delivery.
+				Separate from your emergency profile phone. US numbers are saved in E.164 format for
+				delivery.
 			</span>
 		</label>
 

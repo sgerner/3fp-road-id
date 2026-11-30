@@ -1,9 +1,15 @@
 import { error } from '@sveltejs/kit';
-import { ANONYMITY_NOTICE, GROUP_TAX_NOTICE } from '#lib/donations/constants';
+import {
+	ANONYMITY_NOTICE,
+	GROUP_TAX_NOTICE,
+	resolveDonationPrefill
+} from '#lib/donations/constants';
 import { getDonationRecipient } from '#lib/server/donations';
+import { resolveStripePublishableKey } from '#lib/server/stripe';
 
 export const load = async ({ params, url }) => {
 	const groupSlug = String(params.slug || '').trim();
+	const prefill = resolveDonationPrefill(url.searchParams);
 
 	let recipient = null;
 	let loadError = '';
@@ -21,14 +27,21 @@ export const load = async ({ params, url }) => {
 	}
 
 	const donationAccount = recipient?.donationAccount || null;
-	const donationEnabled = Boolean(
-		donationAccount?.stripe_account_id && donationAccount?.charges_enabled === true
-	);
 	const claimed = Boolean(recipient?.claimed);
+	const donationEnabled = Boolean(
+		claimed && donationAccount?.stripe_account_id && donationAccount?.charges_enabled === true
+	);
+	const publishableKey = donationEnabled ? resolveStripePublishableKey() : '';
+	const connectedAccountId = donationEnabled
+		? String(donationAccount?.stripe_account_id || '').trim()
+		: '';
 
 	return {
 		loadError,
 		groupSlug,
+		prefill,
+		publishableKey,
+		connectedAccountId,
 		recipient: recipient
 			? {
 					type: recipient.type,
