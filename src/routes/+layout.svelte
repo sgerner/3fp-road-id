@@ -13,6 +13,7 @@
 		createSessionReconciler,
 		hasServerSessionMismatch,
 		isTransientAuthError,
+		resolveSafeAuthRedirect,
 		syncServerSessionWithStatus
 	} from '#lib/security/session';
 	import {
@@ -530,16 +531,28 @@
 			return result;
 		}
 		if (result.status === 'rejected') {
-			const { data: latestSessionData } = await client.auth
-				.getSession()
-				.catch(() => ({ data: { session: null } }));
-			const latestSession = latestSessionData?.session ?? null;
+			const { session: latestSession, transientError } = await readActiveBrowserSession(client);
 			const rejectedToken =
 				typeof session?.access_token === 'string' ? session.access_token.trim() : '';
 			const latestToken =
 				typeof latestSession?.access_token === 'string' ? latestSession.access_token.trim() : '';
 			if (latestSession?.user && latestToken && latestToken !== rejectedToken) {
 				return reconcileAuthenticatedSession(latestSession, client, options);
+			}
+			if (transientError) {
+				user = session?.user || user || null;
+				showLogin = false;
+				sessionReconciler.scheduleTransientRetry({
+					userId: session?.user?.id ?? user?.id ?? null,
+					forceRefresh: Boolean(options?.forceRefresh)
+				});
+				return {
+					status: 'transient_error',
+					synced: false,
+					didRedirect: false,
+					didRefresh: false,
+					target: ''
+				};
 			}
 			await clearRejectedClientSession(client);
 			return result;
@@ -678,10 +691,43 @@
 		showLogin = true;
 	}
 
+	let didMountClient = $state(false);
+	let lastReconciledHref = '';
+
+	$effect(() => {
+		const currentHref = page.url.href;
+		const currentUserId = user?.id ?? null;
+		if (!didMountClient || isMicrositeRoute || isLoggingOut || isClearingRejectedSession) {
+			return;
+		}
+		if (!currentUserId || currentHref === lastReconciledHref) {
+			return;
+		}
+		lastReconciledHref = currentHref;
+		const needsRedirect = Boolean(
+			resolveSafeAuthRedirect(page.url, { isSafeInternalPathImpl: isSafeInternalPath })
+		);
+		const needsMismatchSync = hasServerSessionMismatch({
+			sessionUserId: currentUserId,
+			layoutUserId: data?.user?.id ?? null,
+			pageData: page.data
+		});
+		if (
+			(!needsRedirect && !needsMismatchSync) ||
+			sessionReconciler.isReconciling(currentUserId) ||
+			sessionReconciler.hasPendingRetry(currentUserId)
+		) {
+			return;
+		}
+		void initSession();
+	});
+
 	onMount(() => {
 		if (isMicrositeRoute) {
 			return;
 		}
+		didMountClient = true;
+		lastReconciledHref = page.url.href;
 		try {
 			const storedTheme = window.localStorage.getItem(themeStorageKey);
 			const initialTheme = normalizeTheme(storedTheme || document.documentElement.dataset.theme);

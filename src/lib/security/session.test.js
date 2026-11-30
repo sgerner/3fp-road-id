@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { isSafeInternalPath } from './navigation.js';
 import {
 	createSessionReconciler,
@@ -8,6 +11,64 @@ import {
 	resolveSafeAuthRedirect,
 	syncServerSessionRequest
 } from './sessionReconciliation.js';
+
+/** @type {(accessToken: string) => Promise<{ data: { user: { id: string } | null }; error: any }>} */
+let mockGetUserImpl = async () => ({
+	data: { user: { id: 'user-default' } },
+	error: null
+});
+
+const MOCK_SUPABASE_SERVER_URL = 'virtual:session-test-supabase-server';
+
+/** @type {Record<string, any>} */
+globalThis.__SESSION_TEST_GET_USER__ = (/** @type {string} */ token) => mockGetUserImpl(token);
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === '#lib/server/supabaseClient') {
+			return {
+				shortCircuit: true,
+				url: MOCK_SUPABASE_SERVER_URL
+			};
+		}
+		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const SUPABASE_SERVICE_ROLE_KEY = "service-role";'
+			};
+		}
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			return nextResolve(
+				pathToFileURL(path.resolve('src/lib', `${specifier.slice(5)}.js`)).href,
+				context
+			);
+		}
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url === MOCK_SUPABASE_SERVER_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: `
+					export function createRequestSupabaseClient() {
+						return {
+							auth: {
+								getUser(accessToken) {
+									return globalThis.__SESSION_TEST_GET_USER__(accessToken);
+								}
+							}
+						};
+					}
+				`
+			};
+		}
+		return nextLoad(url, context);
+	}
+});
+
+const { DELETE: deleteAuthSession, POST: postAuthSession } =
+	await import('../../routes/api/auth/session/+server.js');
 
 /**
  * @template T
@@ -665,4 +726,116 @@ test('isTransientAuthError and scheduleTransientRetry recover when reading the b
 	assert.equal(refreshCalls, 1, 'Scheduled recovery must preserve forceRefresh: true');
 	assert.equal(reconciler.needsRetry(), false);
 	assert.equal(reconciler.hasPendingRetry(), false);
+});
+
+test('POST and DELETE /api/auth/session map valid tokens to 200, rejected credentials to 401, and transient upstream errors to 503', async () => {
+	let ipCounter = 1;
+	/**
+	 * @param {string} method
+	 * @param {Record<string, any> | null} [body]
+	 */
+	function createSessionEvent(method, body = null) {
+		/** @type {Array<{ name: string; value: string; options: Record<string, any> }>} */
+		const setCookies = [];
+		/** @type {Array<{ name: string; options: Record<string, any> }>} */
+		const deletedCookies = [];
+		const clientIp = `198.51.100.${ipCounter++}`;
+		const request = new Request('https://3fp.org/api/auth/session', {
+			method,
+			headers: body ? { 'content-type': 'application/json' } : {},
+			body: body ? JSON.stringify(body) : undefined
+		});
+		return {
+			event: /** @type {any} */ ({
+				request,
+				url: new URL('https://3fp.org/api/auth/session'),
+				getClientAddress: () => clientIp,
+				cookies: {
+					set(name, value, options) {
+						setCookies.push({ name, value, options });
+					},
+					delete(name, options) {
+						deletedCookies.push({ name, options });
+					}
+				}
+			}),
+			setCookies,
+			deletedCookies
+		};
+	}
+
+	// 1. Valid bearer token sets httpOnly sb_session cookie and returns 200
+	mockGetUserImpl = async (token) => {
+		assert.equal(token, 'valid-jwt-token');
+		return { data: { user: { id: 'user-valid' } }, error: null };
+	};
+	const validCall = createSessionEvent('POST', { access_token: '  valid-jwt-token  ' });
+	const validRes = await postAuthSession(validCall.event);
+	assert.equal(validRes.status, 200);
+	assert.deepEqual(await validRes.json(), { ok: true });
+	assert.equal(validCall.setCookies.length, 1);
+	assert.equal(validCall.setCookies[0].name, 'sb_session');
+	assert.deepEqual(JSON.parse(validCall.setCookies[0].value), {
+		access_token: 'valid-jwt-token'
+	});
+	assert.equal(validCall.setCookies[0].options.httpOnly, true);
+	assert.equal(validCall.setCookies[0].options.sameSite, 'lax');
+	assert.equal(validCall.setCookies[0].options.secure, true);
+	assert.equal(validCall.setCookies[0].options.path, '/');
+
+	// 2. Explicit 401/403 AuthApiError or missing token returns 401 without setting cookie
+	const missingTokenCall = createSessionEvent('POST', { access_token: '   ' });
+	const missingTokenRes = await postAuthSession(missingTokenCall.event);
+	assert.equal(missingTokenRes.status, 401);
+	assert.equal(missingTokenCall.setCookies.length, 0);
+
+	for (const rejectedError of [
+		{ name: 'AuthApiError', status: 401, message: 'Invalid JWT' },
+		{ name: 'AuthApiError', status: 403, message: 'Forbidden' }
+	]) {
+		mockGetUserImpl = async () => ({ data: { user: null }, error: rejectedError });
+		const rejectedCall = createSessionEvent('POST', { access_token: 'revoked-jwt' });
+		const rejectedRes = await postAuthSession(rejectedCall.event);
+		assert.equal(rejectedRes.status, 401);
+		assert.equal(rejectedCall.setCookies.length, 0);
+		assert.equal(rejectedCall.deletedCookies.length, 0);
+	}
+
+	// 3. Transient upstream Supabase errors (AuthRetryableFetchError, 5xx, 429, 408, thrown transport error) return 503
+	for (const transientError of [
+		{ name: 'AuthRetryableFetchError', status: 0, message: 'fetch failed' },
+		{ name: 'AuthRetryableFetchError', status: 503, message: 'Service Unavailable' },
+		{ name: 'AuthApiError', status: 502, message: 'Bad Gateway' },
+		{ name: 'AuthApiError', status: 429, message: 'Too Many Requests' },
+		{ name: 'AuthApiError', status: 408, message: 'Request Timeout' }
+	]) {
+		mockGetUserImpl = async () => ({ data: { user: null }, error: transientError });
+		const transientCall = createSessionEvent('POST', { access_token: 'valid-jwt-during-outage' });
+		const transientRes = await postAuthSession(transientCall.event);
+		assert.equal(
+			transientRes.status,
+			503,
+			`Expected 503 for transient error ${JSON.stringify(transientError)}`
+		);
+		assert.equal(transientCall.setCookies.length, 0);
+		assert.equal(transientCall.deletedCookies.length, 0);
+	}
+
+	mockGetUserImpl = async () => {
+		throw new TypeError('fetch failed');
+	};
+	const thrownCall = createSessionEvent('POST', {
+		access_token: 'valid-jwt-during-transport-drop'
+	});
+	const thrownRes = await postAuthSession(thrownCall.event);
+	assert.equal(thrownRes.status, 503);
+	assert.equal(thrownCall.setCookies.length, 0);
+	assert.equal(thrownCall.deletedCookies.length, 0);
+
+	// 4. DELETE clears sb_session cookie
+	const deleteCall = createSessionEvent('DELETE');
+	const deleteRes = await deleteAuthSession(deleteCall.event);
+	assert.equal(deleteRes.status, 200);
+	assert.deepEqual(await deleteRes.json(), { ok: true });
+	assert.deepEqual(deleteCall.deletedCookies, [{ name: 'sb_session', options: { path: '/' } }]);
 });
