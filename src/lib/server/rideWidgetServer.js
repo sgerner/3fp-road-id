@@ -39,24 +39,49 @@ export function isEmbeddableWidgetFramePath(pathname) {
 }
 
 /**
- * Apply standard response security headers while exempting `/ride/widget/frame` from same-origin framing blocks.
+ * Apply standard response security headers while granting cross-origin framing only to `/ride/widget/frame` and `/ride/widget/frame/*`.
+ * Coordinated with Farin Caddy (`ops/farin/Caddyfile.fragment`) and #170 so SvelteKit is the single owner of security and framing headers.
  * @param {Headers} headers
  * @param {string | null | undefined} pathname
- * @param {{ protocol?: string }} [options]
+ * @param {{ protocol?: string, forwardedProto?: string }} [options]
  */
-export function applySecurityAndFramingHeaders(headers, pathname, { protocol = '' } = {}) {
+export function applySecurityAndFramingHeaders(
+	headers,
+	pathname,
+	{ protocol = '', forwardedProto = '' } = {}
+) {
 	for (const [name, value] of Object.entries(BASE_SECURITY_HEADERS)) {
 		if (!headers.has(name)) headers.set(name, value);
 	}
 
-	if (!isEmbeddableWidgetFramePath(pathname)) {
+	if (isEmbeddableWidgetFramePath(pathname)) {
+		headers.delete('x-frame-options');
+		const existingCsp = headers.get('content-security-policy');
+		if (existingCsp) {
+			const directives = existingCsp
+				.split(';')
+				.map((directive) => directive.trim())
+				.filter((directive) => directive && !/^frame-ancestors\b/i.test(directive));
+			directives.push('frame-ancestors *');
+			headers.set('content-security-policy', directives.join('; '));
+		} else {
+			headers.set('content-security-policy', 'frame-ancestors *');
+		}
+	} else {
 		if (!headers.has('x-frame-options')) {
 			headers.set('x-frame-options', 'SAMEORIGIN');
 		}
-		headers.append('content-security-policy', "frame-ancestors 'self'");
+		const existingCsp = headers.get('content-security-policy');
+		if (!existingCsp || !/(?:^|;)\s*frame-ancestors\b/i.test(existingCsp)) {
+			headers.append('content-security-policy', "frame-ancestors 'self'");
+		}
 	}
 
-	if (protocol === 'https:') {
+	const normalizedForwardedProto = String(forwardedProto || '')
+		.split(',')[0]
+		?.trim()
+		.toLowerCase();
+	if (protocol === 'https:' || normalizedForwardedProto === 'https') {
 		headers.set('strict-transport-security', 'max-age=31536000');
 	}
 }

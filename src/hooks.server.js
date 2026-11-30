@@ -61,15 +61,20 @@ function resolveRequestHostname(event) {
 }
 
 export const handle = async ({ event, resolve }) => {
-	const path = event.url.pathname.slice(1); // remove leading slash
+	const pathname = event.url.pathname || '/';
+	const forwardedProto = firstHeaderValue(event.request.headers.get('x-forwarded-proto'));
+	const path = pathname.slice(1); // remove leading slash
 	if (redirectCodes.has(path)) {
-		return new Response(null, {
+		const redirectResponse = new Response(null, {
 			status: 301,
 			headers: { location: `/roadid/${path}` }
 		});
+		applySecurityAndFramingHeaders(redirectResponse.headers, pathname, {
+			protocol: event.url.protocol,
+			forwardedProto
+		});
+		return redirectResponse;
 	}
-
-	const pathname = event.url.pathname || '/';
 	const normalizedHost = resolveRequestHostname(event);
 	const slugFromSubdomain = extractMicrositeSlugFromHostname(normalizedHost);
 	const slugFromCustomDomain =
@@ -105,7 +110,8 @@ export const handle = async ({ event, resolve }) => {
 		response.headers.set('cache-control', 'private, no-store');
 	}
 	applySecurityAndFramingHeaders(response.headers, pathname, {
-		protocol: event.url.protocol
+		protocol: event.url.protocol,
+		forwardedProto
 	});
 
 	return response;
