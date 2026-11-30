@@ -773,3 +773,127 @@ test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, v
 	assert.ok(manageTabButtons.some((label) => label.includes('Email Participants')));
 	assert.ok(manageTabButtons.some((label) => label.includes('Edit One Occurrence')));
 });
+
+test('rideMutations computes recurrence starts_on and cutoffStart in venue timezone and omits hostIds when unspecified', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { buildRideRecurrenceRule, finalizeRideMutation } = await vite.ssrLoadModule(
+		'#lib/server/rideMutations.js'
+	);
+
+	// Evening ride at 6:00 PM America/Phoenix (UTC next day 01:00Z) keeps local starts_on date
+	const createRule = buildRideRecurrenceRule({
+		activityEventId: 'ride-tz-1',
+		recurrence: {
+			enabled: true,
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [2],
+			by_set_positions: null,
+			until_on: '2026-11-24'
+		},
+		startsAt: '2026-11-04T01:00:00.000Z',
+		timezone: 'America/Phoenix',
+		nowIso: '2026-11-01T00:00:00.000Z'
+	});
+	assert.equal(createRule?.starts_on, '2026-11-03');
+
+	// Offset-free cutoffStart in America/Phoenix normalizes to venue civil date and UTC instant
+	/** @type {any[]} */
+	const upsertedRules = [];
+	/** @type {any[]} */
+	const relationCalls = [];
+	/** @type {any[]} */
+	const syncCalls = [];
+	/** @type {any} */
+	const mockWriteDb = {
+		from(/** @type {string} */ table) {
+			return {
+				delete() {
+					return {
+						eq() {
+							return Promise.resolve({ error: null });
+						}
+					};
+				},
+				insert() {
+					return Promise.resolve({ error: null });
+				},
+				upsert(/** @type {any} */ row) {
+					if (table === 'activity_recurrence_rules') {
+						upsertedRules.push(row);
+					}
+					return Promise.resolve({ error: null });
+				}
+			};
+		}
+	};
+
+	const response = await finalizeRideMutation(
+		{
+			mode: 'update',
+			order: 'update',
+			writeClient: mockWriteDb,
+			supabase: mockWriteDb,
+			serviceSupabase: null,
+			user: { id: 'cohost-1' },
+			activityEventId: 'ride-tz-1',
+			slug: 'tuesday-sunset-loop',
+			nowIso: '2026-11-01T00:00:00.000Z',
+			prepared: {
+				payload: {
+					activity: {
+						timezone: 'America/Phoenix',
+						host_group_id: null
+					},
+					recurrence: {
+						enabled: true,
+						frequency: 'weekly',
+						interval_count: 1,
+						by_weekdays: [2],
+						by_set_positions: null,
+						until_on: '2026-11-24'
+					},
+					exclusions: [],
+					difficultyLevelIds: [],
+					ridingDisciplineIds: [],
+					emailTemplates: []
+				},
+				sponsorshipGroupId: null,
+				sponsorshipMessage: '',
+				cancelPendingSponsorship: false
+			},
+			scheduleActivity: {
+				id: 'ride-tz-1',
+				timezone: 'America/Phoenix',
+				starts_at: '2026-11-04T01:00:00.000Z',
+				ends_at: '2026-11-04T03:00:00.000Z'
+			},
+			cutoffStart: '2026-11-10T18:00',
+			hostIds: undefined
+		},
+		{
+			async upsertActivityRelations(_db, _id, opts = {}) {
+				relationCalls.push(opts);
+			},
+			async syncActivityOccurrences(_db, _id, _schedule, opts) {
+				syncCalls.push(opts);
+			},
+			async refreshActivityNextOccurrence() {},
+			async loadRideBySlug() {
+				return /** @type {any} */ ({ activity: { slug: 'tuesday-sunset-loop' } });
+			}
+		}
+	);
+
+	assert.equal(response.status, 200);
+	assert.equal(upsertedRules.length, 1);
+	assert.equal(upsertedRules[0].starts_on, '2026-11-10');
+	assert.equal(relationCalls.length, 1);
+	assert.equal(Object.hasOwn(relationCalls[0], 'hostIds'), false);
+	assert.deepEqual(syncCalls, [
+		{
+			cutoffStart: '2026-11-11T01:00:00.000Z',
+			timezone: 'America/Phoenix'
+		}
+	]);
+});

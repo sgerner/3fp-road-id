@@ -105,12 +105,12 @@ function normalizeProfilePayload(profile) {
 	};
 }
 
-export const SCOPED_CONTACT_COLUMNS = ['contact_full_name', 'contact_email', 'contact_phone'];
+const SCOPED_CONTACT_COLUMNS = ['contact_full_name', 'contact_email', 'contact_phone'];
 
 /**
  * @param {Record<string, any> | null | undefined} payload
  */
-export function stripScopedContactColumns(payload) {
+function stripScopedContactColumns(payload) {
 	if (!payload || typeof payload !== 'object') return payload;
 	const next = { ...payload };
 	for (const column of SCOPED_CONTACT_COLUMNS) {
@@ -123,7 +123,7 @@ export function stripScopedContactColumns(payload) {
  * @param {any} error
  * @returns {boolean}
  */
-export function isMissingScopedContactColumnError(error) {
+function isMissingScopedContactColumnError(error) {
 	if (!error) return false;
 	const code = cleanText(error?.code || '', 32).toUpperCase();
 	const text = [error?.message, error?.details, error?.hint]
