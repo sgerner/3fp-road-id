@@ -1,6 +1,6 @@
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 
-export const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
+const MEMBERSHIP_CONTACT_HANDOFF_TTL_MS = 30 * 60 * 1000;
 const MEMBERSHIP_CONTACT_STORAGE_PREFIX = '3fp:membership_handoff_contact:';
 
 /**
@@ -46,7 +46,7 @@ function resolveSessionStorage(storageOverride) {
  * @param {unknown} slug
  * @returns {string}
  */
-export function buildMembershipContactStorageKey(slug) {
+function buildMembershipContactStorageKey(slug) {
 	const cleanSlug = sanitizeParamText(slug, 120);
 	return cleanSlug ? `${MEMBERSHIP_CONTACT_STORAGE_PREFIX}${cleanSlug}` : '';
 }
@@ -150,7 +150,7 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
  * @param {unknown} value
  * @returns {'' | 'month' | 'year'}
  */
-export function normalizeHandoffInterval(value) {
+function normalizeHandoffInterval(value) {
 	const raw = sanitizeParamText(value, 16).toLowerCase();
 	if (raw === 'year' || raw === 'annual' || raw === 'yearly') return 'year';
 	if (raw === 'month' || raw === 'monthly') return 'month';
@@ -161,7 +161,7 @@ export function normalizeHandoffInterval(value) {
  * @param {unknown} value
  * @returns {string}
  */
-export function normalizeHandoffAmount(value) {
+function normalizeHandoffAmount(value) {
 	if (value === null || value === undefined) return '';
 	const raw = sanitizeParamText(value, 24);
 	if (!raw) return '';
