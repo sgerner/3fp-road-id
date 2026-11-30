@@ -1,11 +1,135 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { parseDocument } from 'htmlparser2';
+import { createServer as createViteServer } from 'vite';
+import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
 	buildHostGroupOptions,
 	buildOccurrenceDraft,
+	countActiveRsvpRecipients,
 	filterHostGroupOptions,
+	filterOccurrenceRoster,
+	partitionOccurrenceRsvps,
 	toLocalDateTimeValue
 } from '#lib/rides/editorHelpers.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+/**
+ * @param {any} node
+ * @param {(el: any) => boolean} predicate
+ * @param {any[]} [acc]
+ */
+function findElements(node, predicate, acc = []) {
+	if (!node) return acc;
+	if (node.type === 'tag' && predicate(node)) {
+		acc.push(node);
+	}
+	if (Array.isArray(node.children)) {
+		for (const child of node.children) {
+			findElements(child, predicate, acc);
+		}
+	}
+	return acc;
+}
+
+/**
+ * @param {any} node
+ * @returns {string}
+ */
+function getTextContent(node) {
+	if (!node) return '';
+	if (node.type === 'text') return node.data || '';
+	if (Array.isArray(node.children)) {
+		return node.children.map(getTextContent).join('');
+	}
+	return '';
+}
+
+/** @type {import('vite').ViteDevServer | null} */
+let vite = null;
+/** @type {string | null} */
+let viteCacheDir = null;
+
+before(async () => {
+	viteCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-editor-test-'));
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				url: new URL('https://3fp.org/ride/dawn-to-dusk/manage'),
+				params: { slug: 'dawn-to-dusk' },
+				data: {}
+			};
+		`,
+		'$app/env': `export const browser = false; export const dev = false;`,
+		'$app/environment': `export const browser = false; export const dev = false;`,
+		'$app/env/private': `
+			export const SUPABASE_SERVICE_ROLE_KEY = '';
+			export const TURNSTILE_SECRET_KEY = '';
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export const goto = async () => {};
+			export const invalidateAll = async () => {};
+			export const refreshAll = async () => {};
+		`
+	};
+
+	vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: viteCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		optimizeDeps: {
+			noDiscovery: true
+		},
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'ride-editor-test-virtuals',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() })
+		],
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
+	});
+});
+
+after(async () => {
+	if (vite) {
+		await vite.close();
+		vite = null;
+	}
+	if (viteCacheDir) {
+		rmSync(viteCacheDir, { recursive: true, force: true });
+		viteCacheDir = null;
+	}
+});
 
 test('buildOccurrenceDraft returns null when occurrence is empty or undefined', () => {
 	assert.equal(buildOccurrenceDraft(undefined), null);
@@ -33,8 +157,47 @@ test('buildOccurrenceDraft maps occurrence fields into an editable draft', () =>
 		status: 'scheduled',
 		startLocationName: 'Civic Space Park',
 		startLocationAddress: '424 N Central Ave, Phoenix, AZ',
+		startLatitude: null,
+		startLongitude: null,
 		endLocationName: '',
-		endLocationAddress: ''
+		endLocationAddress: '',
+		endLatitude: null,
+		endLongitude: null
+	});
+});
+
+test('buildOccurrenceDraft formats timestamps in venue timezone and preserves start and end coordinates', () => {
+	const occurrence = {
+		id: 'occ-42',
+		title_override: 'Holiday pace edition',
+		starts_at: '2026-11-25T15:00:00.000Z',
+		ends_at: '2026-11-25T17:00:00.000Z',
+		timezone: 'America/Phoenix',
+		status: 'scheduled',
+		start_location_name: 'Civic Space Park',
+		start_location_address: '424 N Central Ave, Phoenix, AZ',
+		start_latitude: 33.4526,
+		start_longitude: -112.074,
+		end_location_name: '',
+		end_location_address: null,
+		end_latitude: null,
+		end_longitude: null
+	};
+
+	assert.deepEqual(buildOccurrenceDraft(occurrence), {
+		id: 'occ-42',
+		titleOverride: 'Holiday pace edition',
+		startsAt: '2026-11-25T08:00',
+		endsAt: '2026-11-25T10:00',
+		status: 'scheduled',
+		startLocationName: 'Civic Space Park',
+		startLocationAddress: '424 N Central Ave, Phoenix, AZ',
+		startLatitude: 33.4526,
+		startLongitude: -112.074,
+		endLocationName: '',
+		endLocationAddress: '',
+		endLatitude: null,
+		endLongitude: null
 	});
 });
 
@@ -63,4 +226,674 @@ test('filterHostGroupOptions keeps empty array on unmatched search instead of re
 
 	const unmatched = filterHostGroupOptions(options, 'zzzz-nonexistent-org');
 	assert.deepEqual(unmatched, []);
+});
+
+test('normalizeRidePayload and toLocalDateTimeValue preserve America/Phoenix wall-clock times across UTC saves', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { normalizeRidePayload, toZonedIso } = await vite.ssrLoadModule(
+		'#lib/server/activities.js'
+	);
+
+	const firstSave = normalizeRidePayload({
+		title: 'Desert Sunrise Roll',
+		timezone: 'America/Phoenix',
+		startsAt: '2026-07-14T08:00',
+		endsAt: '2026-07-14T10:00',
+		startLocationName: 'Tempe Beach Park'
+	});
+
+	assert.equal(firstSave.activity.timezone, 'America/Phoenix');
+	assert.equal(firstSave.activity.starts_at, '2026-07-14T15:00:00.000Z');
+	assert.equal(firstSave.activity.ends_at, '2026-07-14T17:00:00.000Z');
+
+	const formattedStart = toLocalDateTimeValue(firstSave.activity.starts_at, 'America/Phoenix');
+	const formattedEnd = toLocalDateTimeValue(firstSave.activity.ends_at, 'America/Phoenix');
+	assert.equal(formattedStart, '2026-07-14T08:00');
+	assert.equal(formattedEnd, '2026-07-14T10:00');
+
+	const secondSave = normalizeRidePayload({
+		title: 'Desert Sunrise Roll',
+		timezone: 'America/Phoenix',
+		startsAt: formattedStart,
+		endsAt: formattedEnd,
+		startLocationName: 'Tempe Beach Park'
+	});
+	assert.equal(secondSave.activity.starts_at, '2026-07-14T15:00:00.000Z');
+	assert.equal(secondSave.activity.ends_at, '2026-07-14T17:00:00.000Z');
+
+	// Explicit Z / offset instants pass through without re-offsetting
+	assert.equal(
+		toZonedIso('2026-07-14T15:00:00.000Z', 'America/Phoenix'),
+		'2026-07-14T15:00:00.000Z'
+	);
+});
+
+test('buildOccurrenceSchedule keeps evening opening dates, matches local weekdays/skips, holds DST hours, and resolves spring-forward gaps', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { buildOccurrenceSchedule, normalizeRidePayload, toZonedIso } = await vite.ssrLoadModule(
+		'#lib/server/activities.js'
+	);
+
+	// 1. Evening Tuesday 6:00 PM ride in America/Phoenix (UTC date is Wednesday 01:00Z)
+	const eveningPayload = normalizeRidePayload({
+		title: 'Tuesday Sunset Loop',
+		timezone: 'America/Phoenix',
+		startsAt: '2026-11-03T18:00',
+		endsAt: '2026-11-03T20:00',
+		startLocationName: 'Civic Space Park',
+		recurrenceEnabled: true,
+		recurrenceFrequency: 'weekly',
+		recurrenceInterval: 1,
+		recurrenceWeekdays: [2],
+		recurrenceUntilOn: '2026-11-17',
+		exclusions: [{ starts_on: '2026-11-10', ends_on: '2026-11-10', note: 'Holiday closure' }]
+	});
+
+	const startsOn = toEventDateKey(
+		eveningPayload.activity.starts_at,
+		eveningPayload.activity.timezone
+	);
+	assert.equal(startsOn, '2026-11-03');
+
+	const eveningSchedule = buildOccurrenceSchedule(
+		eveningPayload.activity,
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [2],
+			by_set_positions: null,
+			starts_on: startsOn,
+			until_on: '2026-11-17'
+		},
+		eveningPayload.exclusions
+	);
+
+	assert.deepEqual(
+		eveningSchedule.map((item) => item.starts_at),
+		['2026-11-04T01:00:00.000Z', '2026-11-18T01:00:00.000Z']
+	);
+	assert.deepEqual(
+		eveningSchedule.map((item) => toLocalDateTimeValue(item.starts_at, 'America/Phoenix')),
+		['2026-11-03T18:00', '2026-11-17T18:00']
+	);
+
+	// 2. Monthly 1st Tuesday evening ride in America/Los_Angeles
+	const monthlyPayload = normalizeRidePayload({
+		title: 'First Tuesday Night Ride',
+		timezone: 'America/Los_Angeles',
+		startsAt: '2026-10-06T18:30',
+		endsAt: '2026-10-06T20:30',
+		startLocationName: 'Grand Park'
+	});
+	const monthlySchedule = buildOccurrenceSchedule(
+		monthlyPayload.activity,
+		{
+			frequency: 'monthly',
+			interval_count: 1,
+			by_weekdays: [2],
+			by_set_positions: [1],
+			starts_on: toEventDateKey(monthlyPayload.activity.starts_at, 'America/Los_Angeles'),
+			until_on: '2026-12-05'
+		},
+		[]
+	);
+	assert.deepEqual(
+		monthlySchedule.map((item) => toLocalDateTimeValue(item.starts_at, 'America/Los_Angeles')),
+		['2026-10-06T18:30', '2026-11-03T18:30', '2026-12-01T18:30']
+	);
+	// Oct 6 is PDT (01:30Z Oct 7), Nov 3 and Dec 1 are PST (02:30Z next UTC day)
+	assert.deepEqual(
+		monthlySchedule.map((item) => item.starts_at),
+		['2026-10-07T01:30:00.000Z', '2026-11-04T02:30:00.000Z', '2026-12-02T02:30:00.000Z']
+	);
+
+	// 3. Weekly 8:00 AM America/Los_Angeles ride across spring-forward (2026-03-08) and fall-back (2026-11-01)
+	const springSchedule = buildOccurrenceSchedule(
+		{
+			starts_at: '2026-03-01T16:00:00.000Z',
+			ends_at: '2026-03-01T18:00:00.000Z',
+			timezone: 'America/Los_Angeles'
+		},
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [7],
+			starts_on: '2026-03-01',
+			until_on: '2026-03-15'
+		},
+		[]
+	);
+	assert.deepEqual(
+		springSchedule.map((item) => item.starts_at),
+		['2026-03-01T16:00:00.000Z', '2026-03-08T15:00:00.000Z', '2026-03-15T15:00:00.000Z']
+	);
+	assert.deepEqual(
+		springSchedule.map((item) => toLocalDateTimeValue(item.starts_at, 'America/Los_Angeles')),
+		['2026-03-01T08:00', '2026-03-08T08:00', '2026-03-15T08:00']
+	);
+
+	const fallSchedule = buildOccurrenceSchedule(
+		{
+			starts_at: '2026-10-25T15:00:00.000Z',
+			ends_at: '2026-10-25T17:00:00.000Z',
+			timezone: 'America/Los_Angeles'
+		},
+		{
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [7],
+			starts_on: '2026-10-25',
+			until_on: '2026-11-08'
+		},
+		[]
+	);
+	assert.deepEqual(
+		fallSchedule.map((item) => item.starts_at),
+		['2026-10-25T15:00:00.000Z', '2026-11-01T16:00:00.000Z', '2026-11-08T16:00:00.000Z']
+	);
+
+	// 4. Nonexistent spring-forward gap (02:30 on 2026-03-08 in America/Los_Angeles) advances deterministically to 03:30 PDT (10:30Z)
+	const gapIso = toZonedIso('2026-03-08T02:30', 'America/Los_Angeles');
+	assert.equal(gapIso, '2026-03-08T10:30:00.000Z');
+	assert.equal(toLocalDateTimeValue(gapIso, 'America/Los_Angeles'), '2026-03-08T03:30');
+
+	// Ambiguous fall-back overlap (01:30 on 2026-11-01 in America/Los_Angeles) selects the earlier PDT instant (08:30Z)
+	const overlapIso = toZonedIso('2026-11-01T01:30', 'America/Los_Angeles');
+	assert.equal(overlapIso, '2026-11-01T08:30:00.000Z');
+});
+
+test('upsertActivityRelations preserves activity_hosts when hostIds is omitted and updates non-destructively when provided', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { upsertActivityRelations } = await vite.ssrLoadModule('#lib/server/activities.js');
+
+	/** @type {Array<{ activity_event_id: string, user_id: string }>} */
+	let hostRows = [
+		{ activity_event_id: 'ride-1', user_id: 'cohost-a' },
+		{ activity_event_id: 'ride-1', user_id: 'cohost-b' }
+	];
+	/** @type {string[]} */
+	const hostOps = [];
+
+	/** @type {any} */
+	const mockSupabase = {
+		from(/** @type {string} */ table) {
+			if (table === 'activity_hosts') {
+				return {
+					select() {
+						return {
+							async eq() {
+								hostOps.push('select');
+								return { data: [...hostRows], error: null };
+							}
+						};
+					},
+					insert(/** @type {Array<{ activity_event_id: string, user_id: string }>} */ rows) {
+						hostOps.push(`insert:${rows.map((r) => r.user_id).join(',')}`);
+						hostRows = [...hostRows, ...rows];
+						return Promise.resolve({ error: null });
+					},
+					delete() {
+						return {
+							eq(/** @type {string} */ col1, /** @type {string} */ val1) {
+								const chain = {
+									eq(/** @type {string} */ col2, /** @type {string} */ val2) {
+										hostOps.push(`delete:${val2}`);
+										hostRows = hostRows.filter(
+											(row) =>
+												!(
+													row[/** @type {'activity_event_id'} */ (col1)] === val1 &&
+													row[/** @type {'user_id'} */ (col2)] === val2
+												)
+										);
+										return Promise.resolve({ error: null });
+									},
+									then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+										hostOps.push('delete-all');
+										hostRows = hostRows.filter(
+											(row) => row[/** @type {'activity_event_id'} */ (col1)] !== val1
+										);
+										return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
+									}
+								};
+								return chain;
+							}
+						};
+					}
+				};
+			}
+			return {
+				delete() {
+					return {
+						eq() {
+							return Promise.resolve({ error: null });
+						}
+					};
+				},
+				insert() {
+					return Promise.resolve({ error: null });
+				}
+			};
+		}
+	};
+
+	// Saving RideEditor series details omits hostIds -> existing co-hosts stay untouched
+	await upsertActivityRelations(mockSupabase, 'ride-1', {
+		difficultyLevelIds: [],
+		ridingDisciplineIds: [],
+		emailTemplates: []
+	});
+	assert.deepEqual(
+		hostRows.map((row) => row.user_id),
+		['cohost-a', 'cohost-b']
+	);
+	assert.deepEqual(hostOps, []);
+
+	// Explicit hostIds inserts new co-hosts before removing dropped co-hosts while retaining cohost-a
+	await upsertActivityRelations(mockSupabase, 'ride-1', {
+		difficultyLevelIds: [],
+		ridingDisciplineIds: [],
+		emailTemplates: [],
+		hostIds: ['cohost-a', 'cohost-c']
+	});
+	assert.deepEqual(
+		hostRows.map((row) => row.user_id),
+		['cohost-a', 'cohost-c']
+	);
+	assert.deepEqual(hostOps, ['select', 'insert:cohost-c', 'delete:cohost-b']);
+});
+
+test('buildOccurrencePatch retains unchanged coordinates, clears emptied locations, and parses venue-zoned times', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { buildOccurrencePatch } = await vite.ssrLoadModule('#lib/server/activities.js');
+
+	const existingOccurrence = {
+		id: 'occ-7',
+		title_override: null,
+		starts_at: '2026-11-25T15:00:00.000Z',
+		ends_at: '2026-11-25T17:00:00.000Z',
+		status: 'scheduled',
+		start_location_name: 'Civic Space Park',
+		start_location_address: '424 N Central Ave, Phoenix, AZ',
+		start_latitude: 33.4526,
+		start_longitude: -112.074,
+		end_location_name: ' Steele Indian School Park ',
+		end_location_address: '300 E Indian School Rd, Phoenix, AZ',
+		end_latitude: 33.4985,
+		end_longitude: -112.0685
+	};
+
+	// 1. Editing title/time without sending coordinates retains both start and end pins and parses Phoenix time
+	const preserved = buildOccurrencePatch(
+		existingOccurrence,
+		{
+			titleOverride: 'Thanksgiving Eve Special',
+			startsAt: '2026-11-25T08:30',
+			endsAt: '2026-11-25T10:30',
+			startLocationName: 'Civic Space Park',
+			startLocationAddress: '424 N Central Ave, Phoenix, AZ',
+			endLocationName: 'Steele Indian School Park',
+			endLocationAddress: '300 E Indian School Rd, Phoenix, AZ'
+		},
+		'America/Phoenix'
+	);
+	assert.equal(preserved.error, null);
+	assert.ok(preserved.patch);
+	assert.equal(preserved.patch.title_override, 'Thanksgiving Eve Special');
+	assert.equal(preserved.patch.starts_at, '2026-11-25T15:30:00.000Z');
+	assert.equal(preserved.patch.ends_at, '2026-11-25T17:30:00.000Z');
+	assert.equal(preserved.patch.start_latitude, 33.4526);
+	assert.equal(preserved.patch.start_longitude, -112.074);
+	assert.equal(preserved.patch.end_latitude, 33.4985);
+	assert.equal(preserved.patch.end_longitude, -112.0685);
+
+	// 2. Emptying override location clears its coordinates while keeping untouched end coordinates
+	const cleared = buildOccurrencePatch(
+		existingOccurrence,
+		{
+			startLocationName: '',
+			startLocationAddress: ''
+		},
+		'America/Phoenix'
+	);
+	assert.equal(cleared.error, null);
+	assert.ok(cleared.patch);
+	assert.equal(cleared.patch.start_location_name, null);
+	assert.equal(cleared.patch.start_location_address, null);
+	assert.equal(cleared.patch.start_latitude, null);
+	assert.equal(cleared.patch.start_longitude, null);
+	assert.equal(cleared.patch.end_latitude, 33.4985);
+	assert.equal(cleared.patch.end_longitude, -112.0685);
+});
+
+test('email reminders, SMS reminders, and calendar .ics include occurrence title_override and finish overrides', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const {
+		buildRideReminderContext,
+		buildRideSmsReminderBody,
+		formatOccurrenceTitle,
+		renderRideEmailTemplate
+	} = await vite.ssrLoadModule('#lib/server/activities.js');
+	const { buildIcsContent, eventLocation } = await vite.ssrLoadModule('#lib/calendar/links.js');
+
+	const activity = {
+		id: 'act-9',
+		slug: 'tuesday-social-roll',
+		title: 'Tuesday Social Roll',
+		summary: 'Conversational neighborhood cruise.',
+		description: 'Lights required after sunset.',
+		timezone: 'America/Phoenix',
+		start_location_name: 'Tempe Beach Park',
+		start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ'
+	};
+	const rideDetails = {
+		end_location_name: 'Tempe Beach Park',
+		end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+		pace_notes: '12-14 mph',
+		estimated_distance_miles: 14,
+		waiver_required: false
+	};
+	const occurrence = {
+		id: 'occ-99',
+		starts_at: '2026-12-02T01:00:00.000Z',
+		ends_at: '2026-12-02T03:00:00.000Z',
+		status: 'scheduled',
+		title_override: 'Solstice Glow Ride',
+		start_location_name: 'Papago Park Ramada',
+		start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+		end_location_name: 'Pedal Haus Brewery',
+		end_location_address: '730 S Mill Ave, Tempe, AZ'
+	};
+
+	const reminderCtx = buildRideReminderContext({
+		activity,
+		rideDetails,
+		occurrence,
+		rsvp: { participant_name: 'Sam Cyclist' },
+		rideUrl: 'https://3fp.org/ride/tuesday-social-roll'
+	});
+	assert.equal(reminderCtx.rideTitle, 'Solstice Glow Ride');
+	assert.match(reminderCtx.startLocation, /Papago Park Ramada/);
+	assert.match(reminderCtx.endLocation, /Pedal Haus Brewery/);
+	assert.equal(reminderCtx.finishLine, 'Finish: Pedal Haus Brewery, 730 S Mill Ave, Tempe, AZ');
+
+	// Default template without explicit {{finish_line}} automatically includes Finish line under {{start_location}}
+	const renderedSubject = renderRideEmailTemplate('Tomorrow: {{ride_title}}', reminderCtx);
+	const renderedBody = renderRideEmailTemplate(
+		'Hi {{participant_name}},\n\nMeet at {{start_location}}.\n{{pace_line}}\nDetails: {{ride_url}}',
+		reminderCtx
+	);
+	assert.equal(renderedSubject, 'Tomorrow: Solstice Glow Ride');
+	assert.match(renderedBody, /Meet at Papago Park Ramada, 625 N Galvin Pkwy, Phoenix, AZ\./);
+	assert.match(renderedBody, /Finish: Pedal Haus Brewery, 730 S Mill Ave, Tempe, AZ/);
+
+	const smsBody = buildRideSmsReminderBody({
+		activity,
+		rideDetails,
+		occurrence,
+		when: 'Tue, Dec 1, 6:00 PM MST',
+		detailsUrl: 'https://3fp.org/ride/tuesday-social-roll'
+	});
+	assert.match(smsBody, /Reminder for Solstice Glow Ride on Tue, Dec 1, 6:00 PM MST\./);
+	assert.match(smsBody, /Meet: Papago Park Ramada\./);
+	assert.match(smsBody, /Finish: Pedal Haus Brewery\./);
+
+	// Calendar .ics export matches /api/calendar/rides/[slug] logic
+	const finishLocation = eventLocation(
+		occurrence.end_location_name || rideDetails.end_location_name,
+		occurrence.end_location_address || rideDetails.end_location_address
+	);
+	const ics = buildIcsContent({
+		uid: `ride-${activity.id}-${occurrence.id}@3fp.org`,
+		title: formatOccurrenceTitle(activity, occurrence),
+		start: occurrence.starts_at,
+		end: occurrence.ends_at,
+		location: eventLocation(occurrence.start_location_name, occurrence.start_location_address),
+		description: [activity.summary, `Finish: ${finishLocation}`, activity.description].join('\n\n'),
+		url: 'https://3fp.org/ride/tuesday-social-roll'
+	});
+	const unfoldedIcs = ics.replace(/\r\n /g, '');
+	assert.match(unfoldedIcs, /SUMMARY:Solstice Glow Ride/);
+	assert.match(unfoldedIcs, /Finish: Pedal Haus Brewery\\, 730 S Mill Ave\\, Tempe\\, AZ/);
+});
+
+test('roster helpers, RideEditor SSR, and template enforce active-first RSVPs, venue-zoned selects, and square Lane Lines tokens', async () => {
+	const rsvps = [
+		{
+			id: 'rsvp-1',
+			status: 'going',
+			participantName: 'Alex Going',
+			participantEmail: 'alex@3fp.org'
+		},
+		{
+			id: 'rsvp-2',
+			status: 'going',
+			participantName: 'Alex Duplicate',
+			participantEmail: 'alex@3fp.org'
+		},
+		{
+			id: 'rsvp-3',
+			status: 'going',
+			participantName: 'Blair Going',
+			participantEmail: 'blair@3fp.org'
+		},
+		{
+			id: 'rsvp-4',
+			status: 'cancelled',
+			participantName: 'Casey Cancelled',
+			participantEmail: 'casey@3fp.org'
+		}
+	];
+
+	const partitioned = partitionOccurrenceRsvps(rsvps);
+	assert.equal(partitioned.going.length, 3);
+	assert.equal(partitioned.cancelled.length, 1);
+	assert.equal(filterOccurrenceRoster(rsvps).length, 3);
+	assert.equal(filterOccurrenceRoster(rsvps, 'cancelled').length, 1);
+	// Matches /api/rides/[rideId]/emails deduplicated active recipient count
+	assert.equal(countActiveRsvpRecipients(rsvps), 2);
+
+	assert.ok(vite, 'Vite server must be initialized');
+	const { readFileSync } = await import('node:fs');
+	const editorSource = readFileSync(
+		resolve(ROOT_DIR, 'src/lib/components/ride/RideEditor.svelte'),
+		'utf8'
+	);
+	// Roster filter tabs use aria-pressed, border-b-4, and surface-950 tags without rounded-* or preset-tonal-*
+	const [, afterRosterHeading] = editorSource.split('Occurrence roster');
+	const [rosterBlock] = (afterRosterHeading || '').split(
+		"{#if manageMode && activeManageTab === 'email'}"
+	);
+	assert.ok(rosterBlock, 'Expected Occurrence roster markup');
+	assert.match(rosterBlock, /aria-pressed=\{rosterStatusFilter === 'going'\}/);
+	assert.match(rosterBlock, /aria-pressed=\{rosterStatusFilter === 'cancelled'\}/);
+	assert.match(rosterBlock, /border-b-4/);
+	assert.match(rosterBlock, /text-surface-950/);
+	assert.doesNotMatch(rosterBlock, /\brounded-/);
+	assert.doesNotMatch(rosterBlock, /\bpreset-tonal-/);
+
+	// Inline occurrence geocoding controls exist for start and end overrides
+	assert.match(editorSource, /geocodeOccurrence\('start'\)/);
+	assert.match(editorSource, /geocodeOccurrence\('end'\)/);
+	assert.match(editorSource, /rideDraftFingerprint\(buildPayload\(\)\)/);
+
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RideEditor } = await vite.ssrLoadModule(
+		'/src/lib/components/ride/RideEditor.svelte'
+	);
+
+	const { body } = render(RideEditor, {
+		props: {
+			pageTitle: 'Manage Ride',
+			manageMode: true,
+			currentUser: { id: 'host-1', email: 'host@3fp.org' },
+			initialRide: {
+				activity: {
+					id: 'ride-manage-1',
+					slug: 'desert-sunrise',
+					title: 'Desert Sunrise',
+					status: 'published',
+					timezone: 'America/Phoenix',
+					starts_at: '2026-11-25T15:00:00.000Z',
+					ends_at: '2026-11-25T17:00:00.000Z',
+					start_location_name: 'Tempe Beach Park',
+					host_user_id: 'host-1'
+				},
+				rideDetails: {
+					participant_visibility: 'public',
+					is_no_drop: true
+				},
+				recurrenceRule: {
+					frequency: 'weekly',
+					interval_count: 1,
+					by_weekdays: [3],
+					starts_on: '2026-11-25'
+				},
+				hosts: [{ userId: 'cohost-1', profile: { fullName: 'Jordan CoHost', email: 'j@3fp.org' } }],
+				occurrences: [
+					{
+						id: 'occ-future-1',
+						status: 'scheduled',
+						starts_at: '2026-12-02T15:00:00.000Z',
+						ends_at: '2026-12-02T17:00:00.000Z',
+						timezone: 'America/Phoenix',
+						title_override: 'Sunrise Cocoa Edition',
+						rsvps
+					}
+				]
+			}
+		}
+	});
+
+	const doc = parseDocument(body);
+	const manageTabButtons = findElements(doc, (el) => el.name === 'button').map((el) =>
+		getTextContent(el).trim()
+	);
+	assert.ok(manageTabButtons.some((label) => label.includes('Series Details')));
+	assert.ok(manageTabButtons.some((label) => label.includes('Hosts and Participants')));
+	assert.ok(manageTabButtons.some((label) => label.includes('Email Participants')));
+	assert.ok(manageTabButtons.some((label) => label.includes('Edit One Occurrence')));
+});
+
+test('rideMutations computes recurrence starts_on and cutoffStart in venue timezone and omits hostIds when unspecified', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { buildRideRecurrenceRule, finalizeRideMutation } = await vite.ssrLoadModule(
+		'#lib/server/rideMutations.js'
+	);
+
+	// Evening ride at 6:00 PM America/Phoenix (UTC next day 01:00Z) keeps local starts_on date
+	const createRule = buildRideRecurrenceRule({
+		activityEventId: 'ride-tz-1',
+		recurrence: {
+			enabled: true,
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [2],
+			by_set_positions: null,
+			until_on: '2026-11-24'
+		},
+		startsAt: '2026-11-04T01:00:00.000Z',
+		timezone: 'America/Phoenix',
+		nowIso: '2026-11-01T00:00:00.000Z'
+	});
+	assert.equal(createRule?.starts_on, '2026-11-03');
+
+	// Offset-free cutoffStart in America/Phoenix normalizes to venue civil date and UTC instant
+	/** @type {any[]} */
+	const upsertedRules = [];
+	/** @type {any[]} */
+	const relationCalls = [];
+	/** @type {any[]} */
+	const syncCalls = [];
+	/** @type {any} */
+	const mockWriteDb = {
+		from(/** @type {string} */ table) {
+			return {
+				delete() {
+					return {
+						eq() {
+							return Promise.resolve({ error: null });
+						}
+					};
+				},
+				insert() {
+					return Promise.resolve({ error: null });
+				},
+				upsert(/** @type {any} */ row) {
+					if (table === 'activity_recurrence_rules') {
+						upsertedRules.push(row);
+					}
+					return Promise.resolve({ error: null });
+				}
+			};
+		}
+	};
+
+	const response = await finalizeRideMutation(
+		{
+			mode: 'update',
+			order: 'update',
+			writeClient: mockWriteDb,
+			supabase: mockWriteDb,
+			serviceSupabase: null,
+			user: { id: 'cohost-1' },
+			activityEventId: 'ride-tz-1',
+			slug: 'tuesday-sunset-loop',
+			nowIso: '2026-11-01T00:00:00.000Z',
+			prepared: {
+				payload: {
+					activity: {
+						timezone: 'America/Phoenix',
+						host_group_id: null
+					},
+					recurrence: {
+						enabled: true,
+						frequency: 'weekly',
+						interval_count: 1,
+						by_weekdays: [2],
+						by_set_positions: null,
+						until_on: '2026-11-24'
+					},
+					exclusions: [],
+					difficultyLevelIds: [],
+					ridingDisciplineIds: [],
+					emailTemplates: []
+				},
+				sponsorshipGroupId: null,
+				sponsorshipMessage: '',
+				cancelPendingSponsorship: false
+			},
+			scheduleActivity: {
+				id: 'ride-tz-1',
+				timezone: 'America/Phoenix',
+				starts_at: '2026-11-04T01:00:00.000Z',
+				ends_at: '2026-11-04T03:00:00.000Z'
+			},
+			cutoffStart: '2026-11-10T18:00',
+			hostIds: undefined
+		},
+		{
+			async upsertActivityRelations(_db, _id, opts = {}) {
+				relationCalls.push(opts);
+			},
+			async syncActivityOccurrences(_db, _id, _schedule, opts) {
+				syncCalls.push(opts);
+			},
+			async refreshActivityNextOccurrence() {},
+			async loadRideBySlug() {
+				return /** @type {any} */ ({ activity: { slug: 'tuesday-sunset-loop' } });
+			}
+		}
+	);
+
+	assert.equal(response.status, 200);
+	assert.equal(upsertedRules.length, 1);
+	assert.equal(upsertedRules[0].starts_on, '2026-11-10');
+	assert.equal(relationCalls.length, 1);
+	assert.equal(Object.hasOwn(relationCalls[0], 'hostIds'), false);
+	assert.deepEqual(syncCalls, [
+		{
+			cutoffStart: '2026-11-11T01:00:00.000Z',
+			timezone: 'America/Phoenix'
+		}
+	]);
 });
