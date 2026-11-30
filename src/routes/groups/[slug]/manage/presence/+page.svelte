@@ -47,6 +47,7 @@
 	import GroupSitePartnerEditor from '#lib/components/groups/GroupSitePartnerEditor.svelte';
 	import GroupSitePreview from '#lib/components/groups/GroupSitePreview.svelte';
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
+	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import CoordinatePinPicker from '#lib/components/map/CoordinatePinPicker.svelte';
 	import {
@@ -2004,7 +2005,7 @@
 	{/each}
 </form>
 
-<div class="mx-auto grid max-w-[1800px] gap-4 pb-28 sm:pb-12">
+<div class="mx-auto grid max-w-[1800px] gap-4 pb-12">
 	<!-- Studio Header & Unified Preview Switcher -->
 	<header
 		class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4 p-4 sm:p-5"
@@ -3516,15 +3517,17 @@
 							</button>
 						{/each}
 					</div>
-					<button
-						class="btn preset-filled-secondary-500 w-fit"
-						type="button"
-						onclick={refreshBrandPalette}
-						disabled={refreshingPalette}
-					>
-						<IconSparkles class="h-4 w-4" />
-						{refreshingPalette ? 'Refreshing colors…' : 'Refresh colors from logo'}
-					</button>
+					<ManageActionRow>
+						<button
+							class="btn preset-filled-secondary-500 w-fit max-w-full"
+							type="button"
+							onclick={refreshBrandPalette}
+							disabled={refreshingPalette}
+						>
+							<IconSparkles class="h-4 w-4" />
+							{refreshingPalette ? 'Refreshing colors…' : 'Refresh colors from logo'}
+						</button>
+					</ManageActionRow>
 				</section>
 
 				<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
@@ -3918,20 +3921,20 @@
 				data-testid="presence-publish-bar"
 				class="border-surface-700 bg-surface-950 border-t-4 {dirty
 					? 'border-t-warning-500'
-					: 'border-t-primary-500'} fixed inset-x-3 bottom-3 z-30 flex flex-wrap items-center gap-3 border p-3 shadow-2xl sm:sticky sm:inset-x-auto sm:bottom-3"
+					: 'border-t-primary-500'} sticky bottom-3 z-30 flex min-w-0 flex-wrap items-center gap-3 border p-3 shadow-2xl"
 			>
 				<div class="mr-auto min-w-0">
-					<p class="text-surface-50 text-sm font-bold">
+					<p class="text-surface-50 mb-0 text-sm font-bold sm:mb-1">
 						{dirty
 							? 'Unpublished changes ready'
 							: 'Directory listing & custom website are up to date'}
 					</p>
-					<p class="text-surface-300 text-xs">
+					<p class="text-surface-300 hidden text-xs sm:block">
 						Saves profile details, website sections, AI drafts, and web address together.
 					</p>
 				</div>
 
-				<div class="flex flex-wrap items-center gap-2">
+				<ManageActionRow>
 					{#if dirty}
 						<button
 							type="button"
@@ -3951,7 +3954,7 @@
 						<IconSave class="h-4 w-4" />
 						{submitting ? 'Publishing…' : 'Publish changes'}
 					</button>
-				</div>
+				</ManageActionRow>
 			</div>
 		</div>
 	</div>

@@ -71,18 +71,18 @@
 						oninput={(event) => onupdate(index, { logo: event.currentTarget.value })}
 					/></label
 				>
-				<div class="label">
+				<div class="label min-w-0">
 					<span>Or upload a logo</span>
 					<FileUploadTrigger
 						externalInputId={`sponsor-file-${sponsor._editorId}`}
 						ariaLabel={sponsor.name?.trim()
 							? `Choose file for partner ${index + 1} (${sponsor.name.trim()}) logo`
 							: `Choose file for partner ${index + 1} logo`}
-						class="btn preset-tonal-surface w-fit"
+						class="btn preset-tonal-surface w-fit max-w-full"
 					>
 						Choose file
 					</FileUploadTrigger>
-					<span class="truncate text-xs opacity-60"
+					<span class="block max-w-full truncate text-xs opacity-60"
 						>{fileNames[sponsor._editorId] || 'No file selected'}</span
 					>
 				</div>
