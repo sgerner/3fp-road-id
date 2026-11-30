@@ -13,8 +13,10 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
+		getAssistantTriggerSuffix,
 		matchSafetyReportTemplates,
-		normalizeReportTopicLabel
+		normalizeReportTopicLabel,
+		tokenizeReportCitations
 	} from '#lib/ai/assistantHelpers.js';
 	import {
 		normalizeAssistantHref,
@@ -591,8 +593,12 @@
 		closeAssistant();
 	}
 
-	function handleReportCitationClick(event, targetId) {
-		event.preventDefault();
+	/**
+	 * @param {string} targetId
+	 * @param {MouseEvent | null} [event]
+	 */
+	function openTarget(targetId, event = null) {
+		event?.preventDefault();
 		const cleanId = String(targetId || '')
 			.replace(/^#/, '')
 			.trim();
@@ -607,14 +613,19 @@
 				return;
 			}
 			const target = document.getElementById(cleanId);
-			if (!target) return;
+			if (!target) {
+				if (window.location.pathname !== '/learn/safer-cycling-better-messages') {
+					window.location.assign(`/learn/safer-cycling-better-messages#${cleanId}`);
+				}
+				return;
+			}
 			/** @type {HTMLElement | null} */
 			let ancestor = target;
 			while (ancestor) {
 				if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 				ancestor = ancestor.parentElement;
 			}
-			window.history.replaceState(null, '', `#${cleanId}`);
+			window.history.pushState(window.history.state, '', `#${cleanId}`);
 			target.scrollIntoView({
 				behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
 					? 'instant'
@@ -622,6 +633,31 @@
 				block: 'start'
 			});
 		});
+	}
+
+	function handleReportCitationClick(event, targetId) {
+		openTarget(targetId, event);
+	}
+
+	/**
+	 * @param {AssistantMessage} entry
+	 */
+	function getSafetyReportMessageSegments(entry) {
+		/** @type {string[]} */
+		const knownIds = [];
+		if (Array.isArray(pageConfig?.report?.sources)) {
+			for (const src of pageConfig.report.sources) {
+				const rec = String(src?.record || src?.id || '').trim();
+				if (rec) knownIds.push(rec);
+			}
+		}
+		if (Array.isArray(entry?.reportEvidence?.sources)) {
+			for (const src of entry.reportEvidence.sources) {
+				const rec = String(src?.record || '').trim();
+				if (rec) knownIds.push(rec);
+			}
+		}
+		return tokenizeReportCitations(entry?.content || '', knownIds.length ? knownIds : null);
 	}
 
 	function markRecommendationSaved(key) {
@@ -1247,6 +1283,19 @@
 							<div class="assistant-message-copy m-0 text-sm leading-relaxed break-words">
 								{#if entry.id === 'welcome' && messages.length === 1}
 									{@html renderAssistantMessageHtml(activeModeMeta?.welcome || entry.content)}
+								{:else if entry.role === 'assistant' && entry.mode === 'safety-report'}
+									<p class="m-0 whitespace-pre-line">
+										{#each getSafetyReportMessageSegments(entry) as segment}
+											{#if segment.type === 'citation'}
+												<a
+													href={`#${segment.targetId}`}
+													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mx-0.5 inline-flex items-center px-1.5 py-0.5 text-[11px] font-black uppercase no-underline transition"
+													onclick={(event) => openTarget(segment.targetId, event)}
+													>{segment.label}</a
+												>
+											{:else}{segment.value}{/if}
+										{/each}
+									</p>
 								{:else}
 									{@html renderAssistantMessageHtml(entry.content)}
 								{/if}
@@ -1788,21 +1837,21 @@
 		type="button"
 		class="group border-surface-950-50/10 text-surface-950-50/60 hover:bg-surface-950-50/10 hover:text-surface-950-50 md:border-primary-500 md:bg-secondary-500 md:text-surface-50 md:hover:bg-primary-500 md:hover:text-surface-950 inline-flex h-9 items-center justify-center gap-1 rounded-lg border bg-transparent px-2 text-xs font-medium transition-colors md:h-auto md:min-h-10 md:min-w-10 md:gap-1.5 md:rounded-none md:border-2 md:px-3 md:py-2 md:font-black md:tracking-[0.16em] md:uppercase pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 		onclick={toggleAssistant}
-		aria-label={isOpen
-			? 'Close 3FP assistant'
-			: `Open 3FP assistant (${activeModeMeta?.tabLabel || 'AI'})`}
+		aria-label={isOpen ? 'Close 3FP assistant' : undefined}
 	>
 		{#if isOpen}
-			<IconX class="h-4 w-4" />
+			<IconX class="h-4 w-4" aria-hidden="true" />
 		{:else}
 			<IconSparkles
 				class="md:text-primary-500 md:group-hover:text-surface-950 h-3.5 w-3.5 shrink-0 text-current"
+				aria-hidden="true"
 			/>
 			<span
 				class="text-[11px] font-medium tracking-wide uppercase md:text-xs md:font-black md:tracking-[0.16em]"
 			>
 				{activeModeMeta?.buttonBadge || 'AI'}
 			</span>
+			<span class="sr-only">{getAssistantTriggerSuffix(activeModeMeta)}</span>
 		{/if}
 	</button>
 </div>

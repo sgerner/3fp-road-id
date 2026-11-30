@@ -26,8 +26,13 @@
 		heading = 'Media Library',
 		description = '',
 		onInsertSnippet = null,
+		onInsertMedia = null,
+		onAssetsUploaded = null,
+		onUploadingChange = null,
 		getContext = null
 	} = $props();
+
+	const fileInputId = $props.id();
 
 	const FILTERS = [
 		{ value: 'all', label: 'All files' },
@@ -35,8 +40,6 @@
 		{ value: 'documents', label: 'Documents' }
 	];
 
-	/** @type {any} */
-	let files = $state([]);
 	let loading = $state(false);
 	let error = $state('');
 	let statusNotice = $state('');
@@ -47,9 +50,13 @@
 	let insertedAssetId = $state('');
 	let copiedNotice = $state('');
 	let previewAssetId = $state('');
-	/** @type {any} */
+	/** @type {HTMLDialogElement | null} */
 	let previewDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let lastPreviewTrigger = null;
+	/** @type {any[]} */
 	let localUploads = $state([]);
+	/** @type {Record<string, any>} */
 	let assetOverrides = $state({});
 	let results = $derived.by(() => {
 		const seen = new Set();
@@ -138,6 +145,22 @@
 	$effect(() => {
 		if (previewAsset && previewDialog && !previewDialog.open) previewDialog.showModal();
 	});
+
+	/**
+	 * @param {any} item
+	 * @param {MouseEvent} event
+	 */
+	function openAssetPreview(item, event) {
+		lastPreviewTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+		previewAssetId = item.assetKey;
+	}
+
+	function handlePreviewClose() {
+		previewAssetId = '';
+		const trigger = lastPreviewTrigger;
+		lastPreviewTrigger = null;
+		trigger?.focus?.();
+	}
 
 	let visibleFilters = $derived(
 		articleId ? [...FILTERS, { value: 'article', label: 'This article' }] : FILTERS
@@ -319,7 +342,17 @@
 		error = '';
 		void persistAssetAlt(item);
 
-		const inserted = onInsertSnippet?.(snippet);
+		const inserted = onInsertMedia
+			? onInsertMedia({
+					id: item.id,
+					url: item.url,
+					altText: item.altText,
+					fileName: item.fileName,
+					isImage: item.isImage,
+					isDecorative: item.isDecorative,
+					markdown: snippet
+				})
+			: onInsertSnippet?.(snippet);
 		if (inserted) {
 			insertedAssetId = item.assetKey;
 			copiedAssetId = '';
@@ -331,24 +364,29 @@
 		await copySnippet(item);
 	}
 
-	async function uploadFiles() {
-		if (!files.length) return;
-		if (files.length > 8) {
+	/**
+	 * @param {File[]} selectedFiles
+	 */
+	async function uploadFiles(selectedFiles) {
+		if (!selectedFiles.length) return;
+		if (selectedFiles.length > 8) {
 			error = 'You can upload up to 8 files at a time.';
 			return;
 		}
-		if (files.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) {
+		if (selectedFiles.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) {
 			error = 'Choose files totaling no more than 64 MB per upload.';
 			return;
 		}
 		error = '';
+		copiedNotice = '';
 		statusNotice = 'Uploading files and drafting image alt text…';
 		loading = true;
+		onUploadingChange?.(true);
 
 		try {
 			const ctx = getContext?.() ?? {};
 			const payload = new FormData();
-			for (const file of files) payload.append('files', file);
+			for (const file of selectedFiles) payload.append('files', file);
 			if (articleId) payload.append('articleId', articleId);
 			if (ctx.title) payload.append('articleTitle', ctx.title);
 			if (ctx.bodyMarkdown) payload.append('bodyMarkdown', ctx.bodyMarkdown);
@@ -364,7 +402,7 @@
 
 			const uploadedBatch = Array.isArray(body?.files) ? body.files : [];
 			localUploads = [...uploadedBatch, ...localUploads];
-			files = [];
+			onAssetsUploaded?.(uploadedBatch);
 			currentPage = 1;
 
 			const uploadedImages = uploadedBatch.filter((item) =>
@@ -383,55 +421,68 @@
 				statusNotice = `Uploaded ${uploadedBatch.length} file(s).`;
 			}
 		} catch (uploadError) {
-			error = uploadError.message || 'Upload failed.';
+			error = /** @type {any} */ (uploadError)?.message || 'Upload failed.';
 			statusNotice = '';
 		} finally {
 			loading = false;
+			onUploadingChange?.(false);
+		}
+	}
+
+	/**
+	 * @param {Event & { currentTarget: HTMLInputElement }} event
+	 */
+	function handleFileInputChange(event) {
+		const selected = Array.from(event.currentTarget.files ?? []);
+		event.currentTarget.value = '';
+		if (selected.length) {
+			void uploadFiles(selected);
 		}
 	}
 </script>
 
-<section class="border-surface-500/30 bg-surface-900 space-y-4 border-t p-5">
-	<div class="space-y-1">
-		<p class="label">{heading}</p>
-		<p class="text-sm opacity-70">
-			{description ||
-				'Upload files, review AI-drafted image alt text, preview assets, and insert or copy markdown snippets for the article.'}
-		</p>
-	</div>
+<section class="border-surface-700 bg-surface-900 space-y-4 border-2 p-5">
+	<div class="flex flex-wrap items-start justify-between gap-4">
+		<div class="space-y-1">
+			<p class="text-primary-500 m-0 text-xs font-black tracking-[0.2em] uppercase">{heading}</p>
+			<p class="text-surface-300 m-0 text-sm">
+				{description ||
+					'Select files to upload immediately, review image alt text, and insert media into the article.'}
+			</p>
+		</div>
 
-	<input
-		type="file"
-		multiple
-		accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/csv"
-		onchange={(event) => {
-			files = Array.from(event.currentTarget.files ?? []);
-		}}
-	/>
-
-	<div class="flex flex-wrap items-center gap-3">
-		<button
-			class="btn preset-filled-secondary-500 gap-2"
-			type="button"
-			disabled={loading}
-			onclick={uploadFiles}
-		>
-			{#if loading}
-				<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
-				Uploading…
-			{:else}
-				<IconUpload class="h-4 w-4" />
-				Upload files
-			{/if}
-		</button>
-		{#if files.length}
-			<p class="text-sm opacity-70">{files.length} file(s) ready.</p>
-		{/if}
+		<div class="flex flex-wrap items-center gap-3">
+			<label
+				for={fileInputId}
+				class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 focus-within:outline-primary-500 inline-flex min-h-11 cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition focus-within:outline-2 focus-within:outline-offset-2 {loading
+					? 'pointer-events-none opacity-60'
+					: ''}"
+			>
+				{#if loading}
+					<IconLoader class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+					<span>Uploading…</span>
+				{:else}
+					<IconUpload class="h-4 w-4" aria-hidden="true" />
+					<span>Select files</span>
+				{/if}
+				<input
+					id={fileInputId}
+					class="sr-only"
+					type="file"
+					multiple
+					disabled={loading}
+					accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/csv"
+					onchange={handleFileInputChange}
+				/>
+			</label>
+		</div>
 	</div>
 
 	<div aria-live="polite" role="status">
 		{#if statusNotice && !copiedNotice}
-			<p class="border-surface-500/30 bg-surface-950 border-l-2 px-3 py-2 text-xs opacity-85">
+			<p
+				class="border-primary-500 bg-surface-950 text-surface-200 m-0 border-l-4 px-3 py-2 text-xs font-medium"
+			>
 				{statusNotice}
 			</p>
 		{/if}
@@ -439,27 +490,29 @@
 
 	{#if copiedNotice}
 		<div
-			class="border-success-500/25 bg-success-500/10 flex items-start gap-3 border p-3 text-sm"
+			class="border-primary-500 bg-surface-950 text-surface-50 flex items-start gap-3 border-2 p-3 text-sm"
 			role="status"
 			aria-live="polite"
 		>
-			<IconCheck class="text-success-500 mt-0.5 h-4 w-4" />
-			<p>{copiedNotice}</p>
+			<IconCheck class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
+			<p class="m-0">{copiedNotice}</p>
 		</div>
 	{/if}
 
 	{#if error}
-		<p class="text-error-500 text-sm" role="alert">{error}</p>
+		<p class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-sm font-bold" role="alert">
+			{error}
+		</p>
 	{/if}
 
 	{#if displayItems.length}
 		<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
 			<label class="relative block md:max-w-md md:flex-1">
 				<IconSearch
-					class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 opacity-50"
+					class="text-surface-400 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 				/>
 				<input
-					class="input pl-10"
+					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-10 w-full border-2 pr-3 pl-10 text-sm"
 					type="search"
 					placeholder="Search files, alt text, types, or paths"
 					bind:value={search}
@@ -469,13 +522,15 @@
 				/>
 			</label>
 
-			<div class="flex flex-wrap gap-2">
+			<div class="flex flex-wrap gap-1.5">
 				{#each visibleFilters as filter}
 					<button
 						type="button"
-						class="btn btn-sm {activeFilter === filter.value
-							? 'preset-filled-primary-500'
-							: 'preset-tonal-surface'}"
+						aria-pressed={activeFilter === filter.value}
+						class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition {activeFilter ===
+						filter.value
+							? 'bg-primary-500 border-primary-500 text-surface-950'
+							: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500'}"
 						onclick={() => {
 							activeFilter = filter.value;
 							currentPage = 1;
@@ -490,14 +545,9 @@
 		{#if filteredItems.length}
 			<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
 				{#each pagedItems as item (item.assetKey)}
-					<div class="border-surface-500/20 bg-surface-950 overflow-hidden border">
-						<button
-							type="button"
-							aria-label={`Open preview for ${item.fileName}`}
-							class="asset-preview bg-surface-900 flex h-48 w-full items-center justify-center overflow-hidden"
-							onclick={() => {
-								previewAssetId = item.assetKey;
-							}}
+					<div class="border-surface-700 bg-surface-950 flex flex-col justify-between border-2">
+						<div
+							class="bg-surface-900 border-surface-800 flex h-44 w-full items-center justify-center overflow-hidden border-b-2"
 						>
 							{#if item.isImage}
 								<img
@@ -509,37 +559,33 @@
 								/>
 							{:else}
 								{@const PreviewIcon = getPreviewIcon(item)}
-								<div class="flex flex-col items-center gap-3 px-6 text-center" aria-hidden="true">
-									<PreviewIcon class="h-12 w-12 opacity-70" />
-									<div class="space-y-1">
-										<p class="text-sm font-semibold">{item.mimeType || 'Document'}</p>
-										<p class="text-xs opacity-60">Click to preview details and actions</p>
-									</div>
+								<div class="flex flex-col items-center gap-2 px-6 text-center" aria-hidden="true">
+									<PreviewIcon class="h-10 w-10 opacity-70" />
+									<p class="m-0 text-xs font-bold uppercase">{item.mimeType || 'Document'}</p>
 								</div>
 							{/if}
-						</button>
+						</div>
 
-						<div class="space-y-3 p-4">
+						<div class="flex flex-1 flex-col justify-between gap-3 p-4">
 							<div class="space-y-2">
 								<div class="flex items-start justify-between gap-3">
-									<p class="line-clamp-2 text-sm font-semibold">{item.fileName}</p>
-									<div class="flex flex-wrap justify-end gap-1 text-[10px] uppercase opacity-70">
+									<p class="m-0 line-clamp-2 text-sm font-bold">{item.fileName}</p>
+									<div class="flex flex-wrap justify-end gap-1 text-[10px] font-bold uppercase">
 										{#if item.usageKind}
-											<span class="chip preset-tonal-surface text-[10px]">{item.usageKind}</span>
+											<span class="bg-surface-800 text-surface-200 px-2 py-0.5"
+												>{item.usageKind}</span
+											>
 										{/if}
 										{#if item.altGenerated && !item.isDecorative}
-											<span class="chip preset-tonal-secondary text-[10px]">AI alt</span>
+											<span class="bg-secondary-500 text-surface-50 px-2 py-0.5">AI alt</span>
 										{/if}
 										{#if item.isAttachedToArticle}
-											<span class="chip preset-tonal-primary text-[10px]">attached here</span>
-										{/if}
-										{#if item.sourceType === 'import'}
-											<span class="chip preset-tonal-tertiary text-[10px]">imported</span>
+											<span class="bg-primary-500 text-surface-950 px-2 py-0.5">attached</span>
 										{/if}
 									</div>
 								</div>
 
-								<div class="flex flex-wrap gap-x-3 gap-y-1 text-xs opacity-65">
+								<div class="text-surface-400 flex flex-wrap gap-x-3 gap-y-1 text-xs">
 									<span>{item.mimeType || 'file'}</span>
 									{#if item.sizeBytes}
 										<span>{formatSize(item.sizeBytes)}</span>
@@ -548,28 +594,24 @@
 										<span>{formatDate(item.createdAt)}</span>
 									{/if}
 								</div>
-
-								{#if item.sourcePath}
-									<p class="line-clamp-2 text-xs opacity-55">{item.sourcePath}</p>
-								{/if}
 							</div>
 
 							{#if item.isImage}
-								<div class="border-surface-500/20 bg-surface-900 space-y-2 border p-3">
+								<div class="border-surface-700 bg-surface-900 space-y-2 border p-3">
 									<div class="flex items-center justify-between gap-2">
 										<label
-											class="text-xs font-semibold tracking-wide uppercase"
+											class="text-xs font-bold tracking-wide uppercase"
 											for={`card-alt-input-${item.assetKey}`}
 										>
 											Alt text
 										</label>
-										<span class="text-[11px] tabular-nums opacity-65">
+										<span class="text-surface-400 text-[11px] tabular-nums">
 											{item.isDecorative ? 0 : item.altText.length}/{LEARN_ALT_TEXT_MAX_LENGTH}
 										</span>
 									</div>
 									<input
 										id={`card-alt-input-${item.assetKey}`}
-										class="input text-xs"
+										class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-9 w-full border px-2.5 text-xs disabled:opacity-50"
 										type="text"
 										maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 										disabled={item.isDecorative}
@@ -603,17 +645,25 @@
 										</label>
 										<button
 											type="button"
-											class="btn btn-sm preset-tonal-surface gap-1.5 text-xs"
+											class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold uppercase transition disabled:opacity-50"
 											disabled={item.draftingAlt || item.isDecorative}
-											aria-label={`Draft alt text with AI for ${item.fileName}`}
 											onclick={() => draftAssetAlt(item)}
 										>
 											{#if item.draftingAlt}
-												<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-												Drafting…
+												<IconLoader
+													class="h-3.5 w-3.5 motion-safe:animate-spin"
+													aria-hidden="true"
+												/>
+												<span
+													>Drafting…<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{:else}
-												<IconSparkles class="h-3.5 w-3.5" />
-												Draft with AI
+												<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+												<span
+													>Draft with AI<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{/if}
 										</button>
 									</div>
@@ -622,43 +672,25 @@
 
 							<div class="flex flex-wrap gap-2">
 								<button
-									class="btn btn-sm preset-filled-primary-500 gap-2"
+									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
 									type="button"
-									aria-label={`Insert ${item.fileName} into article`}
 									onclick={() => insertSnippet(item)}
 								>
 									{#if insertedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" />
-										Inserted
+										<IconCheck class="h-4 w-4" aria-hidden="true" />
+										<span>Inserted<span class="sr-only">, {item.fileName} into article</span></span>
 									{:else}
-										<IconFileImage class="h-4 w-4" />
-										Insert
+										<IconFileImage class="h-4 w-4" aria-hidden="true" />
+										<span>Insert<span class="sr-only">, {item.fileName} into article</span></span>
 									{/if}
 								</button>
 								<button
-									class="btn btn-sm preset-tonal-surface gap-2"
+									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-2 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
 									type="button"
-									aria-label={`Copy markdown for ${item.fileName}`}
-									onclick={() => copySnippet(item)}
+									onclick={(event) => openAssetPreview(item, event)}
 								>
-									{#if copiedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" />
-										Copied
-									{:else}
-										<IconCopy class="h-4 w-4" />
-										Copy
-									{/if}
-								</button>
-								<button
-									class="btn btn-sm preset-tonal-surface gap-2"
-									type="button"
-									aria-label={`Preview ${item.fileName}`}
-									onclick={() => {
-										previewAssetId = item.assetKey;
-									}}
-								>
-									<IconEye class="h-4 w-4" />
-									Preview
+									<IconEye class="h-4 w-4" aria-hidden="true" />
+									<span>Preview<span class="sr-only">, {item.fileName}</span></span>
 								</button>
 							</div>
 						</div>
@@ -668,13 +700,15 @@
 
 			{#if totalPages > 1}
 				<div class="flex flex-wrap items-center justify-between gap-3">
-					<p class="text-xs opacity-65">
-						Showing {(currentPage - 1) * PAGE_SIZE + 1}-
-						{Math.min(currentPage * PAGE_SIZE, filteredItems.length)} of {filteredItems.length}
+					<p class="text-surface-400 m-0 text-xs">
+						Showing {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(
+							currentPage * PAGE_SIZE,
+							filteredItems.length
+						)} of {filteredItems.length}
 					</p>
 					<div class="flex items-center gap-2">
 						<button
-							class="btn btn-sm preset-tonal-surface"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 min-h-9 border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40"
 							type="button"
 							disabled={currentPage <= 1}
 							onclick={() => {
@@ -683,9 +717,9 @@
 						>
 							Previous
 						</button>
-						<p class="text-xs opacity-70">Page {currentPage} / {totalPages}</p>
+						<p class="text-surface-300 m-0 text-xs">Page {currentPage} / {totalPages}</p>
 						<button
-							class="btn btn-sm preset-tonal-surface"
+							class="border-surface-600 text-surface-50 hover:border-primary-500 min-h-9 border-2 px-3 py-1 text-xs font-bold uppercase disabled:opacity-40"
 							type="button"
 							disabled={currentPage >= totalPages}
 							onclick={() => {
@@ -698,7 +732,7 @@
 				</div>
 			{/if}
 		{:else}
-			<div class="border-surface-500/30 bg-surface-950 border border-dashed p-6 text-sm opacity-70">
+			<div class="border-surface-700 bg-surface-950 text-surface-300 border-2 p-6 text-sm">
 				No assets match that search yet.
 			</div>
 		{/if}
@@ -708,15 +742,15 @@
 {#if previewAsset}
 	<dialog
 		bind:this={previewDialog}
-		class="border-surface-500/20 bg-surface-950 text-surface-50 backdrop:bg-surface-50-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-4xl overflow-hidden border p-0"
+		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-4xl overflow-hidden border-2 border-t-4 p-0"
 		aria-label={`Preview ${previewAsset.fileName}`}
-		onclose={() => (previewAssetId = '')}
+		onclose={handlePreviewClose}
 	>
 		<div class="flex max-h-[90dvh] flex-col">
-			<div class="border-surface-500/15 flex items-start justify-between gap-4 border-b p-5">
+			<div class="border-surface-800 flex items-start justify-between gap-4 border-b-2 p-5">
 				<div class="space-y-1">
-					<p class="text-lg font-semibold">{previewAsset.fileName}</p>
-					<div class="flex flex-wrap gap-x-3 gap-y-1 text-xs opacity-65">
+					<p class="m-0 text-lg font-black uppercase">{previewAsset.fileName}</p>
+					<div class="text-surface-400 flex flex-wrap gap-x-3 gap-y-1 text-xs">
 						<span>{previewAsset.mimeType || 'file'}</span>
 						{#if previewAsset.sizeBytes}
 							<span>{formatSize(previewAsset.sizeBytes)}</span>
@@ -727,12 +761,12 @@
 					</div>
 				</div>
 				<button
-					class="btn btn-sm preset-tonal-surface"
+					class="border-surface-600 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-9 items-center justify-center border-2 p-2 transition"
 					type="button"
 					aria-label="Close media preview"
-					onclick={() => previewDialog.close()}
+					onclick={() => previewDialog?.close()}
 				>
-					<IconX class="h-4 w-4" />
+					<IconX class="h-4 w-4" aria-hidden="true" />
 				</button>
 			</div>
 
@@ -747,38 +781,39 @@
 					/>
 				{:else if previewAsset.isPdf}
 					<iframe
-						class="border-surface-500/20 bg-surface-900 h-[60vh] w-full border"
+						class="border-surface-700 bg-surface-900 h-[60vh] w-full border-2"
 						src={previewAsset.url}
 						title={previewAsset.fileName}
 					></iframe>
 				{:else}
 					{@const PreviewIcon = getPreviewIcon(previewAsset)}
 					<div
-						class="border-surface-500/25 bg-surface-900 flex h-[32vh] flex-col items-center justify-center border border-dashed px-6 text-center"
+						class="border-surface-700 bg-surface-900 flex h-[32vh] flex-col items-center justify-center border-2 px-6 text-center"
 					>
 						<PreviewIcon class="h-14 w-14 opacity-65" />
-						<p class="mt-4 text-base font-semibold">Preview not embedded for this file type</p>
-						<p class="mt-2 max-w-xl text-sm opacity-70">
-							Use the actions below to open the file directly or copy a markdown link into the
-							article.
+						<p class="m-0 mt-4 text-base font-bold uppercase">
+							Preview not embedded for this file type
+						</p>
+						<p class="text-surface-300 m-0 mt-2 max-w-xl text-sm">
+							Use the actions below to copy a markdown link or open the file directly.
 						</p>
 					</div>
 				{/if}
 
 				{#if previewAsset.sourcePath}
-					<p class="mt-4 text-xs opacity-55">{previewAsset.sourcePath}</p>
+					<p class="text-surface-400 m-0 mt-4 text-xs">{previewAsset.sourcePath}</p>
 				{/if}
 
 				{#if previewAsset.isImage}
-					<div class="border-surface-500/20 bg-surface-900 mt-4 space-y-2 border p-4">
+					<div class="border-surface-700 bg-surface-900 mt-4 space-y-2 border-2 p-4">
 						<div class="flex items-center justify-between gap-2">
 							<label
-								class="text-xs font-semibold tracking-wide uppercase"
+								class="text-xs font-bold tracking-wide uppercase"
 								for={`dialog-alt-input-${previewAsset.assetKey}`}
 							>
 								Image alt text
 							</label>
-							<span class="text-xs tabular-nums opacity-65">
+							<span class="text-surface-400 text-xs tabular-nums">
 								{previewAsset.isDecorative
 									? 0
 									: previewAsset.altText.length}/{LEARN_ALT_TEXT_MAX_LENGTH}
@@ -786,7 +821,7 @@
 						</div>
 						<input
 							id={`dialog-alt-input-${previewAsset.assetKey}`}
-							class="input text-sm"
+							class="bg-surface-950 text-surface-50 border-surface-600 focus:border-primary-500 h-10 w-full border-2 px-3 text-sm disabled:opacity-50"
 							type="text"
 							maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 							disabled={previewAsset.isDecorative}
@@ -820,17 +855,22 @@
 							</label>
 							<button
 								type="button"
-								class="btn btn-sm preset-tonal-surface gap-1.5 text-xs"
+								class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase transition disabled:opacity-50"
 								disabled={previewAsset.draftingAlt || previewAsset.isDecorative}
-								aria-label={`Draft alt text with AI for ${previewAsset.fileName}`}
 								onclick={() => draftAssetAlt(previewAsset)}
 							>
 								{#if previewAsset.draftingAlt}
-									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-									Drafting…
+									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+									<span
+										>Drafting…<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{:else}
-									<IconSparkles class="h-3.5 w-3.5" />
-									Draft with AI
+									<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+									<span
+										>Draft with AI<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{/if}
 							</button>
 						</div>
@@ -838,7 +878,7 @@
 				{/if}
 
 				<textarea
-					class="textarea mt-4 min-h-24 text-xs"
+					class="bg-surface-900 text-surface-200 border-surface-700 mt-4 min-h-24 w-full border-2 p-3 font-mono text-xs"
 					aria-label="Markdown snippet"
 					readonly
 					value={buildSnippet(previewAsset) ||
@@ -847,43 +887,30 @@
 							: '')}></textarea>
 			</div>
 
-			<div class="border-surface-500/15 flex flex-wrap gap-2 border-t p-5">
+			<div class="border-surface-800 flex flex-wrap gap-2 border-t-2 p-5">
 				<button
-					class="btn preset-filled-primary-500 gap-2"
-					type="button"
-					onclick={() => insertSnippet(previewAsset)}
-				>
-					<IconFileImage class="h-4 w-4" />
-					Insert into article
-				</button>
-				<button
-					class="btn preset-tonal-surface gap-2"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-10 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition"
 					type="button"
 					onclick={() => copySnippet(previewAsset)}
 				>
-					<IconCopy class="h-4 w-4" />
-					Copy markdown
+					{#if copiedAssetId === previewAsset.assetKey}
+						<IconCheck class="h-4 w-4" aria-hidden="true" />
+						<span>Copied<span class="sr-only">, markdown for {previewAsset.fileName}</span></span>
+					{:else}
+						<IconCopy class="h-4 w-4" aria-hidden="true" />
+						<span>Copy markdown<span class="sr-only">, for {previewAsset.fileName}</span></span>
+					{/if}
 				</button>
 				<a
-					class="btn preset-tonal-surface gap-2"
+					class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-10 items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
 					href={previewAsset.url}
 					target="_blank"
 					rel="noreferrer"
 				>
-					<IconExternalLink class="h-4 w-4" />
-					Open file
+					<IconExternalLink class="h-4 w-4" aria-hidden="true" />
+					<span>Open file<span class="sr-only">, {previewAsset.fileName}</span></span>
 				</a>
 			</div>
 		</div>
 	</dialog>
 {/if}
-
-<style>
-	.asset-preview {
-		cursor: pointer;
-	}
-
-	.asset-preview img {
-		display: block;
-	}
-</style>
