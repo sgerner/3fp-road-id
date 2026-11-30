@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/env';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
@@ -170,7 +170,7 @@
 			createIcon(this: { _setIconStyles: (el: HTMLElement, name: string) => void }) {
 				const btn = document.createElement('button');
 				btn.type = 'button';
-				const isSelected = selectedId === opts.itemId;
+				const isSelected = untrack(() => selectedId) === opts.itemId;
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-pin-btn');
 				if (opts.accentColor) {
@@ -452,18 +452,54 @@
 
 	function handleInlineReady({ map, L }: { map: LeafletMapInstance; L: LeafletModule }) {
 		const layer = buildLayerForMap(L, map);
-		inlineCtx = { map, L, layer, markers: new Map() };
+		const surface: SurfaceContext = { map, L, layer, markers: new Map() };
+		const syncCurrentPressed = () =>
+			syncPressedStates(
+				surface,
+				untrack(() => selectedId)
+			);
+		map.on('zoomend', syncCurrentPressed);
+		map.on('moveend', syncCurrentPressed);
+		inlineCtx = surface;
 		return () => {
+			map.off?.('zoomend', syncCurrentPressed);
+			map.off?.('moveend', syncCurrentPressed);
 			inlineCtx = null;
 		};
 	}
 
 	function handleModalReady({ map, L }: { map: LeafletMapInstance; L: LeafletModule }) {
 		const layer = buildLayerForMap(L, map);
-		modalCtx = { map, L, layer, markers: new Map() };
+		const surface: SurfaceContext = { map, L, layer, markers: new Map() };
+		const syncCurrentPressed = () =>
+			syncPressedStates(
+				surface,
+				untrack(() => selectedId)
+			);
+		map.on('zoomend', syncCurrentPressed);
+		map.on('moveend', syncCurrentPressed);
+		modalCtx = surface;
 		return () => {
+			map.off?.('zoomend', syncCurrentPressed);
+			map.off?.('moveend', syncCurrentPressed);
 			modalCtx = null;
 		};
+	}
+
+	function clearSelection(surfaceMode: 'inline' | 'modal') {
+		const prevId = selectedId;
+		selectedId = null;
+		if (!prevId || typeof document === 'undefined') return;
+		const activeSurface = surfaceMode === 'modal' ? modalCtx : inlineCtx;
+		const pinEl = activeSurface?.markers.get(prevId)?.getElement?.();
+		const fallbackEl = activeSurface?.map.getContainer?.();
+		void tick().then(() => {
+			if (pinEl instanceof HTMLElement && pinEl.isConnected) {
+				pinEl.focus({ preventScroll: true });
+			} else if (fallbackEl instanceof HTMLElement && fallbackEl.isConnected) {
+				fallbackEl.focus({ preventScroll: true });
+			}
+		});
 	}
 
 	$effect(() => {
@@ -570,7 +606,7 @@
 	});
 </script>
 
-{#snippet selectionPanelContent()}
+{#snippet selectionPanelContent(surfaceMode: 'inline' | 'modal')}
 	{#if selectedItem}
 		<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
@@ -626,7 +662,7 @@
 					rel={selectedItem.external ? 'noopener noreferrer' : undefined}
 					class={variant === 'widget'
 						? 'widget-inspector-cta'
-						: 'bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-9 items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
+						: 'bg-primary-500 text-surface-950 hover:bg-surface-50 focus-visible:outline-surface-50 inline-flex min-h-9 items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
 				>
 					<span>{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
 					{#if selectedItem.external}
@@ -639,9 +675,9 @@
 					type="button"
 					class={variant === 'widget'
 						? 'widget-inspector-clear'
-						: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
+						: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
 					aria-label={`Clear selected ${itemNounSingular}: ${selectedItem.title}`}
-					onclick={() => (selectedId = null)}
+					onclick={() => clearSelection(surfaceMode)}
 				>
 					<IconX class="h-3.5 w-3.5" aria-hidden="true" />
 					<span>Clear</span>
@@ -693,7 +729,7 @@
 				: 'widget-map-inspector'
 			: `bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6${selectedItem ? ' sticky bottom-0 z-[1050]' : ''}`}
 	>
-		{@render selectionPanelContent()}
+		{@render selectionPanelContent('inline')}
 	</div>
 {/snippet}
 
@@ -785,7 +821,7 @@
 							: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'
 					}`}
 				>
-					{@render selectionPanelContent()}
+					{@render selectionPanelContent('modal')}
 				</div>
 			</div>
 		</div>
@@ -880,6 +916,12 @@
 		font-weight: 700;
 		text-transform: uppercase;
 		cursor: pointer;
+	}
+
+	.widget-inspector-cta:focus-visible,
+	.widget-inspector-clear:focus-visible {
+		outline: 3px solid var(--widget-accent, #0e7490);
+		outline-offset: 2px;
 	}
 
 	@media (pointer: coarse) {

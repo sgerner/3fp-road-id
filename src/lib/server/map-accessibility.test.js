@@ -191,6 +191,8 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	assert.match(explorerSource, /cooperativeGestures=\{false\}/);
 	assert.match(explorerSource, /panBy\s*\(/);
 	assert.match(explorerSource, /prefers-reduced-motion:\s*reduce/);
+	assert.match(explorerSource, /untrack\(\(\)\s*=>\s*selectedId\)/);
+	assert.match(explorerSource, /function\s+clearSelection\(/);
 
 	const leafletCss = fs.readFileSync(path.join(REPO_ROOT, 'src/lib/map/leaflet.css'), 'utf8');
 	assert.match(

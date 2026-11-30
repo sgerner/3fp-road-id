@@ -80,6 +80,7 @@ export interface LeafletMapInstance {
 	dragging?: LeafletHandler;
 	touchZoom?: LeafletHandler;
 	on: (event: string, handler: (ev: LeafletPointerEvent) => void) => LeafletMapInstance;
+	off?: (event: string, handler?: (ev: LeafletPointerEvent) => void) => LeafletMapInstance;
 	remove: () => void;
 }
 
