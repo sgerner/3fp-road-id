@@ -38,7 +38,7 @@ export function isPlaceholderLearnArticle(row) {
 	return false;
 }
 
-export const DEFAULT_ARTICLE_WEIGHTS = {
+const DEFAULT_ARTICLE_WEIGHTS = {
 	lexical_weight: 0.28,
 	semantic_weight: 0.32,
 	freshness_weight: 0.15,
@@ -138,7 +138,7 @@ export function inferArticleIntent(message) {
 	return 'general';
 }
 
-export function mapIntentToContentTypes(intent) {
+function mapIntentToContentTypes(intent) {
 	switch (intent) {
 		case 'safety':
 			// Allow toolkit and policy guides to compete on relevance during safety queries

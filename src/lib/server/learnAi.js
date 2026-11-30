@@ -21,10 +21,10 @@ import {
 	generateReadingAidWithFallback,
 	LEARN_AI_READER_REASONING_EFFORT,
 	LEARN_AI_SOURCE_LIMIT,
-	LEARN_AI_WRITER_REASONING_EFFORT,
 	normalizeLearnAiTakeaways,
 	normalizeLearnAiTextResult,
 	rankLearnNavigationCandidates,
+	resolveLearnActionReasoningEffort,
 	runLearnMarkdownAltAudit,
 	sanitizeAltText
 } from './learnAiCore.js';
@@ -325,7 +325,8 @@ export async function generateLearnAiTakeaways({ title = '', summary = '', conte
 		const result = await generateJson(
 			buildLearnTakeawaysPrompt({ title, summary, content: source }),
 			TAKEAWAYS_SCHEMA,
-			'learn_reading_aid'
+			'learn_reading_aid',
+			{ reasoningEffort: resolveLearnActionReasoningEffort('takeaways') }
 		);
 		return normalizeLearnAiTakeaways(result);
 	} catch (error) {
@@ -367,7 +368,7 @@ export async function generateLearnWritingDraft({ title = '', content = '', prom
 		buildLearnWritingPrompt({ title, prompt: instruction, content: source }),
 		TEXT_SCHEMA,
 		'learn_writing_assistant',
-		{ reasoningEffort: LEARN_AI_WRITER_REASONING_EFFORT }
+		{ reasoningEffort: resolveLearnActionReasoningEffort('write') }
 	);
 	const draft = normalizeLearnAiTextResult(result, 18_000);
 	if (!draft) throw new Error('AI did not return a usable draft.');
@@ -379,7 +380,7 @@ export async function answerLearnArticleQuestion({ question, article }) {
 		buildLearnArticleQuestionPrompt(question, article),
 		TEXT_SCHEMA,
 		'learn_article_answer',
-		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
+		{ reasoningEffort: resolveLearnActionReasoningEffort('ask') }
 	);
 	const answer = normalizeLearnAiTextResult(result, 2000);
 	if (!answer) throw new Error('AI did not return a usable answer.');
@@ -404,11 +405,12 @@ export async function navigateLearnArticles({
 		return { articles: [], answer: 'Describe what you are looking for.' };
 	const cleanCategorySlug = cleanText(categorySlug, 120).toLowerCase();
 	const cleanCategoryName = cleanText(categoryName, 120);
+	const readerEffort = resolveLearnActionReasoningEffort('navigate');
 	const intent = await generateJson(
 		buildLearnNavigationIntentPrompt(question),
 		NAVIGATION_INTENT_SCHEMA,
 		'learn_navigation_intent',
-		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
+		{ reasoningEffort: readerEffort }
 	);
 	const query = cleanText(intent.search_query, 300);
 	if (!query) throw new Error('AI did not return a usable search query.');
@@ -476,7 +478,7 @@ export async function navigateLearnArticles({
 		}),
 		TEXT_SCHEMA,
 		'learn_navigation_explanation',
-		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
+		{ reasoningEffort: readerEffort }
 	);
 	const answer = normalizeLearnAiTextResult(explanation, 800);
 	if (!answer) throw new Error('AI did not return a usable article explanation.');
