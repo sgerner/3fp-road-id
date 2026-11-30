@@ -4,6 +4,7 @@
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import IconUpload from '@lucide/svelte/icons/upload';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { LEARN_ALT_TEXT_MAX_LENGTH, sanitizeAltText } from '#lib/learn/altText';
 
 	/** @type {Record<string, any>} */
@@ -44,8 +45,6 @@
 	const inputId = $props.id();
 	const altInputId = `${inputId}-alt`;
 
-	/** @type {HTMLInputElement | null} */
-	let fileInputEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
 	let studioTriggerEl = $state(null);
 	/** @type {any} */
@@ -86,15 +85,7 @@
 	async function handleFiles(fileList) {
 		const files = Array.from(fileList ?? []).filter(Boolean);
 		if (!files.length || disabled || uploading) return;
-		await onSelectFiles?.(files);
-	}
-
-	function onInputChange(event) {
-		const files = event.currentTarget?.files;
-		void handleFiles(files);
-		if (event.currentTarget) {
-			event.currentTarget.value = '';
-		}
+		await onSelectFiles?.(multiple ? files : files.slice(0, 1));
 	}
 
 	function handleDragOver(event) {
@@ -162,43 +153,36 @@
 		</div>
 
 		<div class="flex flex-wrap items-center gap-2">
-			<input
-				bind:this={fileInputEl}
-				id={inputId}
-				type="file"
-				class="sr-only"
+			<FileUploadTrigger
+				{inputId}
 				{accept}
 				{multiple}
 				disabled={disabled || uploading}
-				onchange={onInputChange}
-			/>
-			<button
-				type="button"
+				resetOnSelect={true}
 				class="btn preset-filled-primary-500 gap-2"
-				disabled={disabled || uploading}
-				onclick={() => fileInputEl?.click()}
+				onSelectFiles={handleFiles}
 			>
 				{#if uploading}
-					<IconLoader class="h-4 w-4 animate-spin" />
+					<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
 					<span>Uploading…</span>
 				{:else}
-					<IconUpload class="h-4 w-4" />
+					<IconUpload class="h-4 w-4" aria-hidden="true" />
 					<span>{imageUrl ? replaceButtonLabel : uploadButtonLabel}</span>
 				{/if}
-			</button>
+			</FileUploadTrigger>
 
 			<button
 				bind:this={studioTriggerEl}
 				type="button"
-				class="btn preset-tonal-surface gap-2"
+				class="btn preset-tonal-surface focus-visible:outline-primary-500 gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
 				disabled={studioDisabled || loadingStudio}
 				onclick={openStudio}
 			>
 				{#if loadingStudio}
-					<IconLoader class="h-4 w-4 animate-spin" />
+					<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
 					<span>Opening studio…</span>
 				{:else}
-					<IconSparkles class="h-4 w-4" />
+					<IconSparkles class="h-4 w-4" aria-hidden="true" />
 					<span>{studioButtonLabel}</span>
 				{/if}
 			</button>
@@ -229,11 +213,11 @@
 				<div class="cover-media-preview-actions">
 					<button
 						type="button"
-						class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 gap-1.5 border border-white/25"
+						class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
 						onclick={onRemove}
 						disabled={uploading}
 					>
-						<IconTrash2 class="h-3.5 w-3.5" />
+						<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>{removeButtonLabel}</span>
 					</button>
 				</div>
@@ -250,7 +234,7 @@
 				<input
 					id={altInputId}
 					type="text"
-					class="input text-sm"
+					class="input focus-visible:outline-primary-500 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
 					maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 					placeholder="Describe the key visual subject for screen-reader users"
 					bind:value={imageAlt}
@@ -260,30 +244,22 @@
 			</div>
 		{/if}
 	{:else}
-		<div
+		<FileUploadTrigger
+			variant="dropzone"
+			externalInputId={inputId}
+			{multiple}
+			disabled={disabled || uploading}
 			class={`cover-media-dropzone ${previewAspectClass}`}
-			class:cover-media-dropzone--drag={dragActive}
-			role="button"
-			tabindex={disabled || uploading ? -1 : 0}
-			aria-label={`${uploadButtonLabel} — drag and drop or press Enter`}
-			onclick={() => !disabled && !uploading && fileInputEl?.click()}
-			onkeydown={(event) => {
-				if ((event.key === 'Enter' || event.key === ' ') && !disabled && !uploading) {
-					event.preventDefault();
-					fileInputEl?.click();
-				}
-			}}
-			ondragover={handleDragOver}
-			ondragenter={handleDragOver}
-			ondragleave={handleDragLeave}
-			ondrop={handleDrop}
+			dragActiveClass="cover-media-dropzone--drag"
+			onSelectFiles={handleFiles}
 		>
-			<IconImage class="cover-media-muted h-7 w-7" />
-			<p class="m-0 text-sm font-medium">Drop a cover image here or browse a local file</p>
+			<IconImage class="cover-media-muted h-7 w-7" aria-hidden="true" />
+			<span class="text-sm font-medium">Drop a cover image here or browse a local file</span>
 			{#if helperNote}
-				<p class="cover-media-muted m-0 text-xs">{helperNote}</p>
+				<span class="cover-media-muted text-xs">{helperNote}</span>
 			{/if}
-		</div>
+			<span class="sr-only">, {label} ({uploadButtonLabel})</span>
+		</FileUploadTrigger>
 	{/if}
 </div>
 
@@ -316,7 +292,6 @@
 		flex-direction: column;
 		gap: 0.875rem;
 		padding: 1rem;
-		border-radius: 0.875rem;
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 35%, transparent);
 		background: color-mix(in oklab, var(--color-surface-900) 65%, var(--color-surface-950));
 		color: var(--color-surface-50);
@@ -371,7 +346,6 @@
 	.cover-media-preview-frame {
 		position: relative;
 		overflow: hidden;
-		border-radius: 0.75rem;
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 45%, transparent);
 		background: var(--color-surface-950);
 	}
@@ -389,15 +363,16 @@
 		gap: 0.5rem;
 	}
 
-	.cover-media-dropzone {
+	.cover-media-field :global(.cover-media-dropzone) {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
 		gap: 0.375rem;
+		width: 100%;
 		max-height: 15rem;
 		padding: 1.5rem;
-		border-radius: 0.75rem;
 		border: 2px dashed var(--color-surface-500);
 		background: color-mix(in oklab, var(--color-surface-950) 75%, transparent);
 		color: var(--color-surface-50);
@@ -408,8 +383,8 @@
 			background 160ms ease;
 	}
 
-	.cover-media-dropzone:hover,
-	.cover-media-dropzone--drag {
+	.cover-media-field :global(.cover-media-dropzone:hover),
+	.cover-media-field :global(.cover-media-dropzone--drag) {
 		border-color: var(--color-primary-500);
 		background: color-mix(in oklab, var(--color-surface-800) 55%, var(--color-surface-950));
 	}
