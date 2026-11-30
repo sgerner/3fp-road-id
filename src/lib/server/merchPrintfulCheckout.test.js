@@ -1448,3 +1448,255 @@ test('provider timeouts, single Printful 401 refresh cap, and manual quote/payme
 	assert.equal(await harness.controller.startCheckout(), true);
 	assert.equal(harness.confirmPaymentCalls.length, 1);
 });
+
+const { GET: getLocationRegion } = await import('../../routes/api/location/region/+server.js');
+
+test('/api/location/region resolves edge headers, falls back safely on direct/proxied IP lookups, and enforces per-IP rate limits', async () => {
+	// 1. Proxied Cloudflare/Vercel region headers resolve immediately without upstream IP lookup
+	let ipLookupCount = 0;
+	/**
+	 * @param {{
+	 *   headers?: Record<string, string>;
+	 *   getClientAddress?: () => string;
+	 *   fetchImpl?: (url: any) => Promise<Response>;
+	 * }} [opts]
+	 * @returns {any}
+	 */
+	const makeRegionEvent = ({ headers = {}, getClientAddress, fetchImpl } = {}) => ({
+		request: new Request('https://3fp.org/api/location/region', { headers }),
+		fetch:
+			fetchImpl ||
+			(async () => {
+				ipLookupCount += 1;
+				return new Response(JSON.stringify({ country_code: 'US', region_code: 'WA' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}),
+		getClientAddress: getClientAddress || (() => '198.51.100.70')
+	});
+
+	const cfRes = await getLocationRegion(
+		makeRegionEvent({
+			headers: { 'cf-ipcountry': 'US', 'cf-region-code': 'or' },
+			getClientAddress: () => '198.51.100.71'
+		})
+	);
+	assert.equal(cfRes.status, 200);
+	assert.deepEqual(await cfRes.json(), { stateCode: 'OR', source: 'request_header' });
+	assert.equal(ipLookupCount, 0);
+
+	// Non-US edge country header skips US state header match and falls back cleanly
+	const nonUsRes = await getLocationRegion(
+		makeRegionEvent({
+			headers: { 'cf-ipcountry': 'CA', 'cf-region-code': 'ON' },
+			getClientAddress: () => '198.51.100.72',
+			fetchImpl: async () =>
+				new Response(JSON.stringify({ country_code: 'CA', region_code: 'ON' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+		})
+	);
+	assert.equal(nonUsRes.status, 200);
+	assert.deepEqual(await nonUsRes.json(), { stateCode: null, source: null });
+
+	// 2. Direct IP lookup passes resolved client IP and degrades safely when getClientAddress throws
+	/** @type {string[]} */
+	const lookedUpUrls = [];
+	const ipFallbackRes = await getLocationRegion(
+		makeRegionEvent({
+			getClientAddress: () => '198.51.100.73',
+			fetchImpl: async (url) => {
+				lookedUpUrls.push(String(url));
+				return new Response(JSON.stringify({ country_code: 'US', region_code: 'AZ' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+		})
+	);
+	assert.equal(ipFallbackRes.status, 200);
+	assert.deepEqual(await ipFallbackRes.json(), { stateCode: 'AZ', source: 'ip_lookup' });
+	assert.deepEqual(lookedUpUrls, ['https://ipapi.co/198.51.100.73/json/']);
+
+	const throwingAddressRes = await getLocationRegion(
+		makeRegionEvent({
+			getClientAddress: () => {
+				throw new Error('Address header absent on direct loopback probe');
+			},
+			fetchImpl: async () => new Response('upstream unavailable', { status: 503 })
+		})
+	);
+	assert.equal(throwingAddressRes.status, 200);
+	assert.deepEqual(await throwingAddressRes.json(), { stateCode: null, source: null });
+
+	// 3. Enforces 30 requests / 10m per client IP while keeping other client IPs unaffected
+	for (let i = 0; i < 30; i += 1) {
+		const okRes = await getLocationRegion(
+			makeRegionEvent({
+				headers: { 'cf-ipcountry': 'US', 'cf-region-code': 'OR' },
+				getClientAddress: () => '198.51.100.74'
+			})
+		);
+		assert.equal(okRes.status, 200);
+	}
+	const rateLimitedRes = await getLocationRegion(
+		makeRegionEvent({
+			headers: { 'cf-ipcountry': 'US', 'cf-region-code': 'OR' },
+			getClientAddress: () => '198.51.100.74'
+		})
+	);
+	assert.equal(rateLimitedRes.status, 429);
+	assert.equal(rateLimitedRes.headers.get('cache-control'), 'no-store');
+	assert.ok(Number(rateLimitedRes.headers.get('retry-after')) >= 1);
+
+	const otherIpRes = await getLocationRegion(
+		makeRegionEvent({
+			headers: { 'cf-ipcountry': 'US', 'cf-region-code': 'WA' },
+			getClientAddress: () => '198.51.100.75'
+		})
+	);
+	assert.equal(otherIpRes.status, 200);
+	assert.deepEqual(await otherIpRes.json(), { stateCode: 'WA', source: 'request_header' });
+});
+
+const { forwardedAddress } = await import('@sveltejs/adapter-server/runtime');
+const { handle: serverHandle } = await import('../../hooks.server.js');
+const { GET: getHealth } = await import('../../routes/api/health/+server.js');
+
+test('hooks.server.js + /api/health and /api/merch/create-payment-intent honor trusted ingress hop/IP extraction without breaking local health probes', async () => {
+	mockSupabaseClient = createMerchSupabaseMock();
+	mockStripeClient = {
+		paymentIntents: {
+			async create(params) {
+				return {
+					id: 'pi_hop_test',
+					client_secret: 'pi_hop_test_secret',
+					amount: params.amount
+				};
+			}
+		}
+	};
+	globalThis.fetch = async (input) => {
+		const url = String(input);
+		if (url.endsWith('/v2/shipping-rates')) {
+			return new Response(
+				JSON.stringify({
+					data: [
+						{
+							id: 'STANDARD',
+							name: 'Flat Rate (Standard)',
+							rate: '5.99',
+							currency: 'USD'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		}
+		throw new Error(`Unexpected upstream URL: ${url}`);
+	};
+
+	// 1. Local http://127.0.0.1:3000/api/health probe WITHOUT X-Forwarded-For succeeds through hooks.server.js even when getClientAddress throws (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2)
+	const localHealthUrl = new URL('http://127.0.0.1:3000/api/health');
+	const localHealthEvent = /** @type {any} */ ({
+		request: new Request(localHealthUrl.href),
+		url: localHealthUrl,
+		locals: {},
+		route: { id: '/api/health' },
+		cookies: { get: () => undefined },
+		getClientAddress: () =>
+			forwardedAddress({
+				header: 'x-forwarded-for',
+				value: undefined,
+				depth: 2,
+				envPrefix: ''
+			})
+	});
+	assert.throws(() => localHealthEvent.getClientAddress());
+	const localHealthRes = await serverHandle({
+		event: localHealthEvent,
+		resolve: async (ev) => getHealth(/** @type {any} */ (ev))
+	});
+	assert.equal(localHealthRes.status, 200);
+	assert.equal(localHealthRes.headers.get('cache-control'), 'no-store');
+	assert.equal((await localHealthRes.json()).ok, true);
+
+	// 2. Public https://3fp.org/api/health behind Cloudflare -> Caddy succeeds with single permissions-policy and HSTS
+	const publicHealthUrl = new URL('https://3fp.org/api/health');
+	const publicHealthRes = await serverHandle({
+		event: /** @type {any} */ ({
+			request: new Request(publicHealthUrl.href, {
+				headers: { 'x-forwarded-for': '203.0.113.99, 198.51.100.80, 172.18.0.5' }
+			}),
+			url: publicHealthUrl,
+			locals: {},
+			route: { id: '/api/health' },
+			cookies: { get: () => undefined },
+			getClientAddress: () =>
+				forwardedAddress({
+					header: 'x-forwarded-for',
+					value: '203.0.113.99, 198.51.100.80, 172.18.0.5',
+					depth: 2,
+					envPrefix: ''
+				})
+		}),
+		resolve: async (ev) => getHealth(/** @type {any} */ (ev))
+	});
+	assert.equal(publicHealthRes.status, 200);
+	assert.ok(publicHealthRes.headers.get('strict-transport-security'));
+	assert.ok(publicHealthRes.headers.get('permissions-policy'));
+
+	// 3. /api/merch/create-payment-intent behind Cloudflare + Caddy (XFF_DEPTH=2) isolates per-visitor 12-req buckets and ignores spoofed leftmost XFF entries
+	const makeProxiedMerchEvent = (xffChain) => {
+		const reqUrl = new URL('https://3fp.org/api/merch/create-payment-intent');
+		return /** @type {any} */ ({
+			request: new Request(reqUrl.href, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'x-forwarded-for': xffChain
+				},
+				body: JSON.stringify({
+					storeSlug: 'main',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'STANDARD',
+					customer: { name: 'Hop Tester', email: 'hop@example.com' },
+					shippingAddress: {
+						line1: '123 Main St',
+						city: 'Portland',
+						state: 'OR',
+						postalCode: '97201',
+						country: 'US'
+					}
+				})
+			}),
+			url: reqUrl,
+			cookies: { get: () => undefined },
+			getClientAddress: () =>
+				forwardedAddress({
+					header: 'x-forwarded-for',
+					value: xffChain,
+					depth: 2,
+					envPrefix: ''
+				})
+		});
+	};
+
+	for (let i = 0; i < 12; i += 1) {
+		const res = await postCreatePaymentIntent(
+			makeProxiedMerchEvent(`203.0.113.${i + 1}, 198.51.100.81, 172.18.0.5`)
+		);
+		assert.equal(res.status, 200);
+	}
+	const visitor81Limited = await postCreatePaymentIntent(
+		makeProxiedMerchEvent('203.0.113.250, 198.51.100.81, 172.18.0.5')
+	);
+	assert.equal(visitor81Limited.status, 429);
+
+	const visitor82Allowed = await postCreatePaymentIntent(
+		makeProxiedMerchEvent('198.51.100.82, 172.18.0.5')
+	);
+	assert.equal(visitor82Allowed.status, 200);
+});
