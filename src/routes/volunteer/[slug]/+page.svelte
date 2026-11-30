@@ -1,4 +1,5 @@
 <script>
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	let { data } = $props();
 	import { onMount } from 'svelte';
@@ -53,12 +54,13 @@
 		validateInlineSmsInput
 	} from '#lib/sms/inlineEnrollment';
 	import { slide, fade } from 'svelte/transition';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	function getPageData() {
@@ -74,6 +76,8 @@
 	const authRequired = pageData.authRequired ?? false;
 	const draftRestricted = pageData.draftForbidden ?? false;
 	const canManage = pageData.canManageEvent ?? false;
+	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
+	const sponsorshipPreviewRequest = $derived(data?.sponsorshipPreviewRequest ?? null);
 	let signups = [...(pageData.signups ?? [])];
 	let signupShifts = [...(pageData.signupShifts ?? [])];
 	let signupResponses = [...(pageData.signupResponses ?? [])];
@@ -669,6 +673,9 @@
 	}
 
 	function volunteerShiftCalendarLinks(shift, opportunity) {
+		if (isSponsorshipPreview || event?.status === 'draft') {
+			return { googleUrl: '', icsUrl: '' };
+		}
 		const origin = page?.url?.origin || '';
 		const slug = event?.slug || '';
 		const eventUrl =
@@ -1390,8 +1397,8 @@
 		return opportunityTypeAccent[(type || '').toLowerCase()] ?? 'border-l-secondary-500';
 	}
 
-	const seoTitle = $derived.by(() => cleanSeoText(event.title || 'Volunteer Event'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(event.title || 'Volunteer Event'));
+	const seoDescription = $derived(
 		limitSeoText(
 			event.summary ||
 				eventType?.description ||
@@ -1400,15 +1407,9 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['auth']));
-	const seoImage = $derived.by(() => {
-		const image = hostGroup?.cover_photo_url || hostGroup?.logo_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(
+		resolveSeoImageUrl(hostGroup?.cover_photo_url || hostGroup?.logo_url, page.url.origin)
+	);
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
@@ -1454,39 +1455,20 @@
 					}
 				: undefined
 		};
-		return toJsonLd([breadcrumbs, eventSchema]);
+		return [breadcrumbs, eventSchema];
 	});
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | Volunteer | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={draftRestricted || authRequired
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="event" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | Volunteer | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | Volunteer | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | Volunteer | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="event"
+	noindex={isSponsorshipPreview || event.status === 'draft' || draftRestricted || authRequired}
+	nofollow={isSponsorshipPreview || event.status === 'draft'}
+	structuredData={seoStructuredData}
+/>
 
 <div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
 	{#if draftRestricted}
@@ -1531,8 +1513,7 @@
 		</section>
 	{:else}
 		<!-- BREADCRUMB BAR -->
-		<nav
-			aria-label="Breadcrumb"
+		<BreadcrumbNav
 			class="bg-surface-950 text-surface-300 border-surface-800 flex flex-wrap items-center gap-2 border-b px-6 py-3 text-xs font-bold tracking-[0.18em] uppercase sm:px-10 lg:px-14"
 		>
 			<a
@@ -1552,7 +1533,7 @@
 					{hostGroup.name}
 				</a>
 			{/if}
-		</nav>
+		</BreadcrumbNav>
 
 		{#if (authFlag === 'required' && !user?.id) || authFlag === 'forbidden'}
 			<section
@@ -1584,6 +1565,36 @@
 			</section>
 		{/if}
 
+		{#if isSponsorshipPreview}
+			<section
+				role="status"
+				aria-label="Draft sponsorship preview"
+				class="bg-warning-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
+			>
+				<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+					<div class="space-y-1">
+						<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
+							<span class="bg-surface-950 text-warning-400 px-2 py-0.5">Draft</span>
+							<span>Read-only sponsorship preview</span>
+						</p>
+						<p class="m-0 text-sm font-semibold">
+							Reviewing unpublished volunteer event details requested for {sponsorshipPreviewRequest?.groupName ||
+								'your organization'}. Volunteer signups and editing controls are disabled until
+							published or approved.
+						</p>
+					</div>
+					{#if sponsorshipPreviewRequest?.groupSlug}
+						<a
+							href={`/groups/${encodeURIComponent(sponsorshipPreviewRequest.groupSlug)}/manage#sponsorship-requests`}
+							class="bg-surface-950 text-warning-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							Back to sponsorship queue
+						</a>
+					{/if}
+				</div>
+			</section>
+		{/if}
+
 		<!-- HERO BANNER -->
 		<header class="bg-primary-500 text-surface-950">
 			<div class="flex flex-col gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16">
@@ -1599,9 +1610,9 @@
 					{:else}
 						<span class="text-xs font-bold tracking-[0.22em] uppercase">Volunteer Event</span>
 					{/if}
-					{#if canManage}
+					{#if canManage || isSponsorshipPreview}
 						<span class={statusInfo.className}>{statusInfo.label}</span>
-						{#if event.waitlist_enabled}
+						{#if canManage && event.waitlist_enabled}
 							<span
 								class="border-surface-950 text-surface-950 border-2 px-3 py-0.5 text-xs font-black tracking-[0.18em] uppercase"
 							>
@@ -1843,7 +1854,7 @@
 		{/if}
 
 		<!-- LOGIN / VOLUNTEER CTA -->
-		{#if !user && !eventFinished}
+		{#if !user && !eventFinished && !isSponsorshipPreview}
 			<section
 				class="bg-secondary-500 text-surface-50 border-surface-950 border-b-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 				aria-labelledby="ready-volunteer-heading"
@@ -1976,21 +1987,23 @@
 				{:else}
 					<div class="flex flex-col gap-6">
 						<!-- Instruction banner -->
-						{#if !user}
-							<div
-								class="border-primary-500 text-primary-500 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.18em] uppercase"
-							>
-								<a class="underline underline-offset-4" href="#ready-volunteer-heading">
-									Sign in above to choose shifts and share your details.
-								</a>
-							</div>
-						{:else}
-							<div
-								class="bg-secondary-500 text-surface-50 flex items-center gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase"
-							>
-								<IconArrowDown class="text-primary-500 h-4 w-4 shrink-0" />
-								<span>Click on any shift card below to select it.</span>
-							</div>
+						{#if !isSponsorshipPreview}
+							{#if !user}
+								<div
+									class="border-primary-500 text-primary-500 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.18em] uppercase"
+								>
+									<a class="underline underline-offset-4" href="#ready-volunteer-heading">
+										Sign in above to choose shifts and share your details.
+									</a>
+								</div>
+							{:else}
+								<div
+									class="bg-secondary-500 text-surface-50 flex items-center gap-3 px-4 py-3 text-xs font-black tracking-[0.18em] uppercase"
+								>
+									<IconArrowDown class="text-primary-500 h-4 w-4 shrink-0" />
+									<span>Click on any shift card below to select it.</span>
+								</div>
+							{/if}
 						{/if}
 
 						<div class="border-surface-50 divide-surface-800 divide-y-2 border-t-2">
@@ -2084,14 +2097,14 @@
 																	? 'border-primary-500 bg-primary-500 text-surface-950'
 																	: 'border-surface-700 bg-surface-900 text-surface-50 hover:border-primary-500'
 															}`}
-															aria-pressed={user ? isSelected : undefined}
-															disabled={eventFinished}
+															aria-pressed={user && !isSponsorshipPreview ? isSelected : undefined}
+															disabled={eventFinished || isSponsorshipPreview}
 															onclick={() => {
+																if (eventFinished || isSponsorshipPreview) return;
 																if (!user) {
 																	window.dispatchEvent(new CustomEvent('open-login'));
 																	return;
 																}
-																if (eventFinished) return;
 																toggleShiftSelection(opportunity.id, shift.id);
 															}}
 														>
@@ -2146,7 +2159,7 @@
 															{#if shift.notes}
 																<p class="m-0 mt-2 text-xs opacity-85">{shift.notes}</p>
 															{/if}
-															{#if !user && !eventFinished}<span
+															{#if !user && !eventFinished && !isSponsorshipPreview}<span
 																	class="mt-2 block text-xs font-bold">Sign in to select</span
 																>{/if}
 														</button>
@@ -2182,7 +2195,7 @@
 										{/if}
 									</div>
 
-									{#if !selectedOpportunities.length && user && !eventFinished}
+									{#if !selectedOpportunities.length && user && !eventFinished && !isSponsorshipPreview}
 										<div
 											class="border-tertiary-500 text-tertiary-400 flex items-center gap-2 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.16em] uppercase lg:ml-20"
 											transition:slide
@@ -2202,7 +2215,7 @@
 		{/if}
 
 		<!-- COMPLETE SIGNUP (authenticated) -->
-		{#if user && !bulkSubmit.success && !eventFinished}
+		{#if user && !bulkSubmit.success && !eventFinished && !isSponsorshipPreview}
 			<section
 				class="bg-secondary-500 text-surface-50 border-surface-950 border-t-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 				transition:slide
@@ -2370,7 +2383,7 @@
 		{/if}
 
 		<!-- HAVE A QUESTION (collapsible) -->
-		{#if organizerEmail}
+		{#if !isSponsorshipPreview && organizerEmail}
 			<section
 				class="bg-surface-950 text-surface-50 border-surface-800 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14"
 			>
@@ -2483,7 +2496,7 @@
 					</div>
 				{/if}
 			</section>
-		{:else}
+		{:else if !isSponsorshipPreview}
 			<section
 				class="bg-surface-950 text-surface-50 border-surface-800 border-t-[3px] px-6 py-10 sm:px-10 lg:px-14"
 			>

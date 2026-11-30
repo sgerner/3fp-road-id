@@ -197,21 +197,27 @@
 			if (sponsorshipGroupId) {
 				onSponsorshipChange({ groupId: '', message: '' });
 			}
-			if (hostGroupId) {
-				onHostGroupChange('');
-			}
 			return;
 		}
 
 		// External claimed organization -> personal hosting + sponsorship request
 		pendingClaimGroupId = '';
-		if (hostGroupId) {
-			onHostGroupChange('');
-		}
 		onSponsorshipChange({
 			groupId: String(group.id),
 			message: sponsorshipMessage
 		});
+	}
+
+	function cancelStaging() {
+		pendingClaimGroupId = '';
+		searchQuery = '';
+		claimError = '';
+		claimSuccessMessage = '';
+		sponsorshipActionError = '';
+		sponsorshipActionSuccess = '';
+		if (sponsorshipGroupId || sponsorshipMessage) {
+			onSponsorshipChange({ groupId: '', message: '' });
+		}
 	}
 
 	function choosePersonalHosting() {
@@ -312,6 +318,9 @@
 
 			onActiveSponsorshipRequestChange(result.data ?? null);
 			onSponsorshipChange({ groupId: '', message: '' });
+			if (hostGroupId) {
+				onHostGroupChange('', { skipAutosave: true });
+			}
 			sponsorshipActionSuccess = `Sponsorship request sent to ${group.name}. This event stays under personal hosting until approved.`;
 		} catch (error) {
 			sponsorshipActionError =
@@ -434,10 +443,9 @@
 						{@const status = getHostGroupStatus(group)}
 						{@const badge = getHostGroupBadgeMeta(status)}
 						{@const location = formatHostGroupLocation(group)}
+						{@const activeSelectionId = pendingClaimGroupId || sponsorshipGroupId || hostGroupId}
 						{@const isSelected =
-							String(hostGroupId) === String(group.id) ||
-							String(pendingClaimGroupId) === String(group.id) ||
-							String(sponsorshipGroupId) === String(group.id)}
+							Boolean(activeSelectionId) && String(activeSelectionId) === String(group.id)}
 						<button
 							id="{inputId}-option-{group.id}"
 							type="button"
@@ -499,43 +507,7 @@
 		</div>
 	{/if}
 
-	{#if attachedGroup}
-		<div
-			class="bg-surface-900 flex flex-col justify-between gap-3 border-l-4 p-3 sm:flex-row sm:items-center {isPreservedCoHostAffiliation
-				? 'border-primary-500'
-				: 'border-success-500'}"
-		>
-			<div class="min-w-0 space-y-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="rounded-none px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase {isPreservedCoHostAffiliation
-							? 'bg-primary-500 text-surface-950'
-							: 'bg-success-500 text-surface-950'}"
-					>
-						{isPreservedCoHostAffiliation ? 'Affiliated' : 'Managed'}
-					</span>
-					<span class="text-surface-50 text-sm font-bold">{attachedGroup.name}</span>
-					{#if formatHostGroupLocation(attachedGroup)}
-						<span class="text-surface-400 text-xs">· {formatHostGroupLocation(attachedGroup)}</span>
-					{/if}
-				</div>
-				<p class="text-surface-300 text-xs">
-					{#if isPreservedCoHostAffiliation}
-						Approved host organization. Saving your edits preserves this club affiliation.
-					{:else}
-						This event will publish directly under {attachedGroup.name}.
-					{/if}
-				</p>
-			</div>
-			<button
-				type="button"
-				class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex shrink-0 items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold uppercase transition-colors pointer-coarse:min-h-11"
-				onclick={choosePersonalHosting}
-			>
-				Host independently
-			</button>
-		</div>
-	{:else if pendingClaimGroup}
+	{#if pendingClaimGroup}
 		<div class="border-warning-500 bg-surface-900 space-y-3 border-t-4 p-4">
 			<div class="space-y-1">
 				<div class="flex flex-wrap items-center gap-2">
@@ -580,6 +552,14 @@
 					onclick={choosePersonalHosting}
 				>
 					Host independently
+				</button>
+				<button
+					type="button"
+					class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors pointer-coarse:min-h-11"
+					disabled={claimInFlight}
+					onclick={cancelStaging}
+				>
+					Cancel
 				</button>
 			</div>
 		</div>
@@ -645,20 +625,73 @@
 						>
 							Host independently
 						</button>
+						<button
+							type="button"
+							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors pointer-coarse:min-h-11"
+							disabled={sponsorshipSendInFlight}
+							onclick={cancelStaging}
+						>
+							Cancel
+						</button>
 					</div>
 				{:else}
 					<span class="text-surface-300 text-xs">
 						Sponsorship request will be queued automatically when you save this event.
 					</span>
-					<button
-						type="button"
-						class="border-surface-600 text-surface-100 hover:border-surface-300 inline-flex items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold uppercase transition-colors pointer-coarse:min-h-11"
-						onclick={choosePersonalHosting}
-					>
-						Host independently
-					</button>
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							class="border-surface-600 text-surface-100 hover:border-surface-300 inline-flex items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold uppercase transition-colors pointer-coarse:min-h-11"
+							onclick={choosePersonalHosting}
+						>
+							Host independently
+						</button>
+						<button
+							type="button"
+							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold uppercase transition-colors pointer-coarse:min-h-11"
+							onclick={cancelStaging}
+						>
+							Cancel
+						</button>
+					</div>
 				{/if}
 			</div>
+		</div>
+	{:else if attachedGroup}
+		<div
+			class="bg-surface-900 flex flex-col justify-between gap-3 border-l-4 p-3 sm:flex-row sm:items-center {isPreservedCoHostAffiliation
+				? 'border-primary-500'
+				: 'border-success-500'}"
+		>
+			<div class="min-w-0 space-y-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span
+						class="rounded-none px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase {isPreservedCoHostAffiliation
+							? 'bg-primary-500 text-surface-950'
+							: 'bg-success-500 text-surface-950'}"
+					>
+						{isPreservedCoHostAffiliation ? 'Affiliated' : 'Managed'}
+					</span>
+					<span class="text-surface-50 text-sm font-bold">{attachedGroup.name}</span>
+					{#if formatHostGroupLocation(attachedGroup)}
+						<span class="text-surface-400 text-xs">· {formatHostGroupLocation(attachedGroup)}</span>
+					{/if}
+				</div>
+				<p class="text-surface-300 text-xs">
+					{#if isPreservedCoHostAffiliation}
+						Approved host organization. Saving your edits preserves this club affiliation.
+					{:else}
+						This event will publish directly under {attachedGroup.name}.
+					{/if}
+				</p>
+			</div>
+			<button
+				type="button"
+				class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex shrink-0 items-center justify-center rounded-none border px-3 py-1.5 text-xs font-bold uppercase transition-colors pointer-coarse:min-h-11"
+				onclick={choosePersonalHosting}
+			>
+				Host independently
+			</button>
 		</div>
 	{:else if activeSponsorshipRequest?.status === 'pending'}
 		<div

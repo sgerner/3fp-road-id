@@ -1,5 +1,5 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
+import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import * as env from '$app/env/private';
 import {
 	createRequestSupabaseClient,
@@ -239,9 +239,9 @@ const DISALLOWED_HTML_SNIPPETS = [
 
 type SesTag = { Name: string; Value: string };
 
-let cachedClient: SESClient | null = null;
+let cachedClient: SESv2Client | null = null;
 
-function ensureSesClient(): SESClient {
+function ensureSesClient(): SESv2Client {
 	if (cachedClient) {
 		return cachedClient;
 	}
@@ -256,7 +256,7 @@ function ensureSesClient(): SESClient {
 		throw new Error('AWS SES credentials are not configured.');
 	}
 
-	cachedClient = new SESClient({
+	cachedClient = new SESv2Client({
 		region,
 		credentials
 	});
@@ -841,7 +841,7 @@ export const POST: RequestHandler = async (event) => {
 		return json({ error: 'No SES from-address configured.' }, { status: 500 });
 	}
 
-	let client: SESClient;
+	let client: SESv2Client;
 	try {
 		client = ensureSesClient();
 	} catch (error) {
@@ -901,32 +901,34 @@ export const POST: RequestHandler = async (event) => {
 		: '';
 
 	const command = new SendEmailCommand({
-		Source: fromAddress,
+		FromEmailAddress: fromAddress,
 		Destination: {
 			ToAddresses: validation.to
 		},
 		ReplyToAddresses: validation.replyTo ? [validation.replyTo] : undefined,
-		Message: {
-			Subject: {
-				Data: validation.subject,
-				Charset: 'UTF-8'
-			},
-			Body: {
-				Text: brandedText
-					? {
-							Data: brandedText,
-							Charset: 'UTF-8'
-						}
-					: undefined,
-				Html: brandedHtml
-					? {
-							Data: brandedHtml,
-							Charset: 'UTF-8'
-						}
-					: undefined
+		Content: {
+			Simple: {
+				Subject: {
+					Data: validation.subject,
+					Charset: 'UTF-8'
+				},
+				Body: {
+					Text: brandedText
+						? {
+								Data: brandedText,
+								Charset: 'UTF-8'
+							}
+						: undefined,
+					Html: brandedHtml
+						? {
+								Data: brandedHtml,
+								Charset: 'UTF-8'
+							}
+						: undefined
+				}
 			}
 		},
-		Tags: normalizedTags.length ? normalizedTags : undefined
+		EmailTags: normalizedTags.length ? normalizedTags : undefined
 	});
 
 	try {

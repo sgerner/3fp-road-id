@@ -461,43 +461,6 @@ function buildShiftConfirmationText({ shiftDetails = [], portalUrl }) {
 	return lines.join('\n\n');
 }
 
-function buildHostContactBlock(host) {
-	const rows = [
-		host.name ? `<li><strong>Host:</strong> ${escapeHtml(host.name)}</li>` : '',
-		host.email
-			? `<li><strong>Email:</strong> <a href="mailto:${escapeHtml(host.email)}" style="color:#38bdf8;">${escapeHtml(host.email)}</a></li>`
-			: '',
-		host.phone
-			? `<li><strong>Phone:</strong> <a href="tel:${escapeHtml(host.phone)}" style="color:#38bdf8;">${escapeHtml(host.phone)}</a></li>`
-			: '',
-		host.website
-			? `<li><strong>Website:</strong> <a href="${escapeHtml(host.website)}" style="color:#38bdf8;">${escapeHtml(host.website)}</a></li>`
-			: ''
-	].filter(Boolean);
-
-	if (!rows.length) {
-		return '<p>We will share contact details soon.</p>';
-	}
-
-	return `
-<section class="merge-block" style="border-radius:16px;padding:16px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.35);">
-        <h4 style="margin:0 0 12px;font-size:16px;font-weight:600;color:#e2e8f0;">Host contact</h4>
-        <ul style="margin:0;padding:0 0 0 18px;color:#cbd5f5;font-size:14px;line-height:1.6;">
-                ${rows.join('')}
-        </ul>
-</section>
-`.trim();
-}
-
-function buildHostContactText(host) {
-	const lines = [];
-	if (host.name) lines.push(`Host: ${host.name}`);
-	if (host.email) lines.push(`Email: ${host.email}`);
-	if (host.phone) lines.push(`Phone: ${host.phone}`);
-	if (host.website) lines.push(`Website: ${host.website}`);
-	return lines.length ? lines.join('\n') : 'We will share contact details soon.';
-}
-
 function buildPortalBlock(portalUrl) {
 	const url = escapeHtml(portalUrl);
 	return `
@@ -820,7 +783,6 @@ export function getMergeTagExample(token, context, format = 'text') {
 	return format === 'html' ? (resolved.html ?? '') : (resolved.text ?? '');
 }
 
-export { VOLUNTEER_PORTAL_PATH };
 export function buildShiftCalendarBlocks(context = {}) {
 	return {
 		html: buildShiftCalendarHtml(context.shiftDetails ?? []),
