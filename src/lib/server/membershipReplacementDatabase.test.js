@@ -5,7 +5,7 @@ import test from 'node:test';
 import {
 	claimMembershipPaymentTransition,
 	completeMembershipPaymentTransition,
-	markMembershipLoserReconciled,
+	reconcileLosingMembershipPayment,
 	recordZeroMembershipTransition
 } from './membershipPaymentTransitions.js';
 
@@ -74,6 +74,41 @@ test(
 
 				${fs.readFileSync('supabase/migrations/20261130120000_serialize_membership_billing_replacements.sql', 'utf8')}
 				`
+			);
+
+			// 0. Migration-before-code ordering: pre-cutover `main` CRUD on group_memberships and group_membership_billing
+			//    continues to work identically after applying the additive migration before rolling out updated app code.
+			const preCutoverUserId = '00000000-0000-0000-0000-000000000031';
+			const preCutoverMembershipId = '00000000-0000-0000-0000-000000000021';
+			const preCutoverCheck = run(
+				testDbUrl,
+				`
+				insert into auth.users (id) values ('${preCutoverUserId}');
+				grant usage on schema auth to service_role;
+				grant select on auth.users, public.groups to service_role;
+				grant select, insert, update, delete on public.group_memberships, public.group_membership_billing to service_role;
+				set role service_role;
+				insert into public.group_memberships (id, group_id, user_id, status)
+				values ('${preCutoverMembershipId}', '${groupId}', '${preCutoverUserId}', 'active');
+				insert into public.group_membership_billing (membership_id, stripe_subscription_id)
+				values ('${preCutoverMembershipId}', 'sub_pre_cutover_1');
+				update public.group_membership_billing
+				set stripe_subscription_id = 'sub_pre_cutover_2'
+				where membership_id = '${preCutoverMembershipId}';
+				select m.status || ':' || b.stripe_subscription_id
+				from public.group_memberships m
+				join public.group_membership_billing b on b.membership_id = m.id
+				where m.id = '${preCutoverMembershipId}';
+				delete from public.group_memberships where id = '${preCutoverMembershipId}';
+				`
+			).trim();
+			assert.equal(preCutoverCheck, 'active:sub_pre_cutover_2');
+			assert.equal(
+				run(
+					testDbUrl,
+					`set role service_role; select count(*) from public.group_membership_payment_transitions;`
+				).trim(),
+				'0'
 			);
 
 			// 1. Verify anon and authenticated roles cannot read/write table or execute any of the 4 RPCs
@@ -250,15 +285,133 @@ test(
 			assert.equal(completedReplay.ok, true);
 			assert.equal(completedReplay.already_completed, true);
 
-			const reconciledLoser = await markMembershipLoserReconciled(pgServiceSupabase, {
+			// Reconcile the concurrent loser end-to-end via reconcileLosingMembershipPayment against real Postgres:
+			// First simulate a partial refund (600 cents of loserAmountCents), confirming loser_pending + last_error persist;
+			// then retry to refund the exact remainder, transition to loser_reconciled, and verify idempotent replay.
+			const loserSubId = loserClaim.transition.stripe_subscription_id;
+			const loserPiId = loserClaim.transition.stripe_payment_intent_id;
+			const loserAmountCents = loserClaim.transition.amount_cents;
+			/** @type {Array<{ id: string, amount: number, status: string }>} */
+			const recordedLoserRefunds = [];
+			let forcePartialFirstAttempt = true;
+			let subCancelCount = 0;
+
+			const mockLoserStripe = {
+				paymentIntents: {
+					retrieve: async (id) => ({
+						id,
+						status: 'succeeded',
+						amount: loserAmountCents,
+						amount_received: loserAmountCents
+					})
+				},
+				refunds: {
+					list: async () => ({
+						data: [...recordedLoserRefunds],
+						has_more: false
+					}),
+					create: async (params) => {
+						const createdAmount = forcePartialFirstAttempt ? 600 : params.amount;
+						forcePartialFirstAttempt = false;
+						const refund = {
+							id: `re_pg_${recordedLoserRefunds.length + 1}`,
+							amount: createdAmount,
+							status: 'succeeded'
+						};
+						recordedLoserRefunds.push(refund);
+						return refund;
+					}
+				}
+			};
+			const cancelSubStub = async () => {
+				subCancelCount += 1;
+				return { alreadyCanceled: subCancelCount > 1 };
+			};
+
+			const partialLoserOutcome = await reconcileLosingMembershipPayment({
+				serviceSupabase: pgServiceSupabase,
+				stripe: mockLoserStripe,
+				stripeAccountId: 'acct_pg_test',
+				cancelStripeSubscriptionSafely: cancelSubStub,
 				groupId,
 				userId,
 				paymentKey: loserClaim.transition.payment_key,
-				reconciliationAction: 'canceled_and_refunded',
-				stripeRefundId: 're_pg_1'
+				transition: loserClaim.transition,
+				subscriptionId: loserSubId,
+				paymentIntentId: loserPiId,
+				amountCents: loserAmountCents
+			});
+			assert.equal(partialLoserOutcome.ok, false);
+			if (!partialLoserOutcome.ok) {
+				assert.equal(partialLoserOutcome.retryable, true);
+				assert.match(partialLoserOutcome.error, /Duplicate refund incomplete/);
+			}
+
+			const persistedPendingRow = JSON.parse(
+				run(
+					testDbUrl,
+					`set role service_role; select row_to_json(t) from public.group_membership_payment_transitions t where payment_key = '${loserClaim.transition.payment_key}';`
+				).trim()
+			);
+			assert.equal(persistedPendingRow.resolution, 'loser_pending');
+			assert.equal(persistedPendingRow.stripe_refund_id, 're_pg_1');
+			assert.match(persistedPendingRow.last_error, /Duplicate refund incomplete/);
+
+			const retryPendingClaim = await claimMembershipPaymentTransition(pgServiceSupabase, {
+				groupId,
+				userId,
+				paymentKey: loserClaim.transition.payment_key,
+				billingType: 'recurring',
+				stripeSubscriptionId: loserSubId,
+				stripePaymentIntentId: loserPiId,
+				expectedPredecessorSubId: 'sub_pred_1',
+				expectedPredecessorSeq: 0,
+				tierId,
+				intervalUnit: 'month',
+				amountCents: loserAmountCents
+			});
+			assert.equal(retryPendingClaim.outcome, 'loser_pending');
+
+			const reconciledLoser = await reconcileLosingMembershipPayment({
+				serviceSupabase: pgServiceSupabase,
+				stripe: mockLoserStripe,
+				stripeAccountId: 'acct_pg_test',
+				cancelStripeSubscriptionSafely: cancelSubStub,
+				groupId,
+				userId,
+				paymentKey: loserClaim.transition.payment_key,
+				transition: retryPendingClaim.transition,
+				subscriptionId: loserSubId,
+				paymentIntentId: loserPiId,
+				amountCents: loserAmountCents
 			});
 			assert.equal(reconciledLoser.ok, true);
-			assert.equal(reconciledLoser.reconciled, true);
+			if (reconciledLoser.ok) {
+				assert.equal(reconciledLoser.reconciliation_action, 'canceled_and_refunded');
+				assert.equal(reconciledLoser.stripe_refund_id, 're_pg_2');
+			}
+			assert.deepEqual(
+				recordedLoserRefunds.map((r) => r.amount),
+				[600, loserAmountCents - 600]
+			);
+
+			const replayReconciledClaim = await claimMembershipPaymentTransition(pgServiceSupabase, {
+				groupId,
+				userId,
+				paymentKey: loserClaim.transition.payment_key,
+				billingType: 'recurring',
+				stripeSubscriptionId: loserSubId,
+				stripePaymentIntentId: loserPiId,
+				expectedPredecessorSubId: 'sub_pred_1',
+				expectedPredecessorSeq: 0,
+				tierId,
+				intervalUnit: 'month',
+				amountCents: loserAmountCents
+			});
+			assert.equal(replayReconciledClaim.outcome, 'already_reconciled_loser');
+			assert.equal(replayReconciledClaim.transition.reconciliation_action, 'canceled_and_refunded');
+			assert.equal(replayReconciledClaim.transition.stripe_refund_id, 're_pg_2');
+			assert.equal(replayReconciledClaim.transition.last_error, null);
 
 			// 5. Historical predecessor replay returns superseded_historical_winner, while stale late replacement becomes loser_pending
 			const historicalReplay = await claimMembershipPaymentTransition(pgServiceSupabase, {

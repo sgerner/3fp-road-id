@@ -5,7 +5,7 @@ const ACTIVE_MEMBERSHIP_STATUSES = ['active', 'past_due', 'paused'];
 /** @type {Map<string, Promise<any>>} */
 const inProcessReplacementChains = new Map();
 
-/** @type {Map<string, Promise<{ refundId: string | null, alreadyRefunded: boolean }>>} */
+/** @type {Map<string, Promise<{ refundId: string, refundIds: string[], refundedAmountCents: number, alreadyRefunded: boolean }>>} */
 const inFlightDuplicateRefunds = new Map();
 
 /**
@@ -929,24 +929,172 @@ export async function recordZeroMembershipTransition(
 }
 
 /**
+ * @param {string} message
+ * @param {string | null} [stripeRefundId]
+ * @returns {Error}
+ */
+function createRefundReconciliationError(message, stripeRefundId = null) {
+	const err = /** @type {any} */ (new Error(message));
+	if (stripeRefundId) {
+		err.stripeRefundId = stripeRefundId;
+	}
+	return err;
+}
+
+/**
+ * Lists all refunds for a PaymentIntent or Charge (paginating when `has_more` is true)
+ * and computes aggregate `succeeded` vs `pending`/`requires_action` refund amounts.
+ *
+ * @param {{
+ *   stripe: any,
+ *   stripeOptions: { stripeAccount: string },
+ *   paymentIntentId: string | null,
+ *   chargeId: string | null
+ * }} options
+ * @returns {Promise<{
+ *   succeededAmountCents: number,
+ *   pendingAmountCents: number,
+ *   succeededIds: string[],
+ *   pendingIds: string[]
+ * }>}
+ */
+async function summarizeExistingStripeRefunds({
+	stripe,
+	stripeOptions,
+	paymentIntentId,
+	chargeId
+}) {
+	if (typeof stripe?.refunds?.list !== 'function') {
+		return {
+			succeededAmountCents: 0,
+			pendingAmountCents: 0,
+			succeededIds: [],
+			pendingIds: []
+		};
+	}
+
+	/** @type {any[]} */
+	const allEntries = [];
+	const seenIds = new Set();
+	/** @type {string | null} */
+	let startingAfter = null;
+	const maxPages = 20;
+
+	for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+		const listQuery = {
+			...(paymentIntentId ? { payment_intent: paymentIntentId } : { charge: chargeId }),
+			limit: 100,
+			...(startingAfter ? { starting_after: startingAfter } : {})
+		};
+		const page = await stripe.refunds.list(listQuery, stripeOptions);
+		const pageItems = Array.isArray(page?.data) ? page.data : [];
+		let addedInPage = 0;
+		for (const item of pageItems) {
+			const id = extractStripeId(item);
+			if (!id || seenIds.has(id)) continue;
+			seenIds.add(id);
+			allEntries.push(item);
+			addedInPage += 1;
+		}
+		if (!page?.has_more || addedInPage === 0 || pageItems.length === 0) {
+			break;
+		}
+		startingAfter = extractStripeId(pageItems[pageItems.length - 1]);
+		if (!startingAfter) break;
+	}
+
+	let succeededAmountCents = 0;
+	let pendingAmountCents = 0;
+	/** @type {string[]} */
+	const succeededIds = [];
+	/** @type {string[]} */
+	const pendingIds = [];
+
+	for (const entry of allEntries) {
+		const id = extractStripeId(entry);
+		if (!id) continue;
+		const status = cleanText(entry?.status, 40).toLowerCase();
+		if (status === 'failed' || status === 'canceled') {
+			continue;
+		}
+		const amount = Number(entry?.amount);
+		if (status === 'succeeded') {
+			if (!Number.isInteger(amount) || amount <= 0) {
+				throw createRefundReconciliationError(
+					`Existing succeeded refund ${id} is missing a valid positive integer amount; cannot verify full refund.`,
+					id
+				);
+			}
+			succeededAmountCents += amount;
+			succeededIds.push(id);
+			continue;
+		}
+		if (status === 'pending' || status === 'requires_action') {
+			if (!Number.isInteger(amount) || amount <= 0) {
+				throw createRefundReconciliationError(
+					`Existing pending refund ${id} is missing a valid positive integer amount.`,
+					id
+				);
+			}
+			pendingAmountCents += amount;
+			pendingIds.push(id);
+			continue;
+		}
+		throw createRefundReconciliationError(
+			`Existing refund ${id} has unrecognized status '${status || 'empty'}'; preserving loser_pending.`,
+			id
+		);
+	}
+
+	return {
+		succeededAmountCents,
+		pendingAmountCents,
+		succeededIds,
+		pendingIds
+	};
+}
+
+/**
+ * Ensures 100% of `capturedAmountCents` is refunded with `status === 'succeeded'`
+ * across existing + newly issued refunds before allowing loser reconciliation to complete.
+ *
  * @param {{
  *   stripe: any,
  *   stripeAccountId: string,
  *   paymentIntentId: string | null,
  *   chargeId: string | null,
+ *   capturedAmountCents: number,
  *   groupId: string,
  *   userId: string
  * }} options
- * @returns {Promise<{ refundId: string | null, alreadyRefunded: boolean }>}
+ * @returns {Promise<{
+ *   refundId: string,
+ *   refundIds: string[],
+ *   refundedAmountCents: number,
+ *   alreadyRefunded: boolean
+ * }>}
  */
 async function refundDuplicateStripePaymentSafely({
 	stripe,
 	stripeAccountId,
 	paymentIntentId,
 	chargeId,
+	capturedAmountCents,
 	groupId,
 	userId
 }) {
+	const targetAmountCents = Number(capturedAmountCents);
+	if (!Number.isInteger(targetAmountCents) || targetAmountCents <= 0) {
+		throw new Error(
+			'Cannot verify duplicate membership refund without a positive integer captured amount.'
+		);
+	}
+	if (!paymentIntentId && !chargeId) {
+		throw new Error(
+			'Cannot refund duplicate membership payment without a payment_intent or charge ID.'
+		);
+	}
+
 	const targetKey = paymentIntentId ? `pi:${paymentIntentId}` : `ch:${chargeId}`;
 	const inFlightKey = `${stripeAccountId}:${targetKey}`;
 	const existingPromise = inFlightDuplicateRefunds.get(inFlightKey);
@@ -954,19 +1102,30 @@ async function refundDuplicateStripePaymentSafely({
 
 	const runRefund = async () => {
 		const stripeOptions = { stripeAccount: stripeAccountId };
+		const summary = await summarizeExistingStripeRefunds({
+			stripe,
+			stripeOptions,
+			paymentIntentId,
+			chargeId
+		});
 
-		if (typeof stripe?.refunds?.list === 'function') {
-			const listQuery = paymentIntentId
-				? { payment_intent: paymentIntentId, limit: 5 }
-				: { charge: chargeId, limit: 5 };
-			const existingRefunds = await stripe.refunds.list(listQuery, stripeOptions);
-			const validRefund = (existingRefunds?.data || []).find(
-				(/** @type {any} */ entry) =>
-					entry?.id && !['failed', 'canceled'].includes(cleanText(entry?.status, 40))
+		if (summary.succeededAmountCents >= targetAmountCents && summary.succeededIds.length > 0) {
+			return {
+				refundId: summary.succeededIds[0],
+				refundIds: summary.succeededIds,
+				refundedAmountCents: summary.succeededAmountCents,
+				alreadyRefunded: true
+			};
+		}
+
+		const remainingUninitiatedCents =
+			targetAmountCents - (summary.succeededAmountCents + summary.pendingAmountCents);
+
+		if (remainingUninitiatedCents <= 0) {
+			throw createRefundReconciliationError(
+				`Pending Stripe refund (${summary.pendingAmountCents} cents; ${summary.succeededAmountCents} of ${targetAmountCents} cents succeeded) has not settled yet; preserving loser_pending.`,
+				summary.pendingIds[0] || summary.succeededIds[0] || null
 			);
-			if (validRefund?.id) {
-				return { refundId: String(validRefund.id), alreadyRefunded: true };
-			}
 		}
 
 		if (typeof stripe?.refunds?.create !== 'function') {
@@ -977,6 +1136,7 @@ async function refundDuplicateStripePaymentSafely({
 			const refund = await stripe.refunds.create(
 				{
 					...(paymentIntentId ? { payment_intent: paymentIntentId } : { charge: chargeId }),
+					amount: remainingUninitiatedCents,
 					reason: 'duplicate',
 					metadata: {
 						membership_flow: 'group_membership',
@@ -987,8 +1147,49 @@ async function refundDuplicateStripePaymentSafely({
 				},
 				stripeOptions
 			);
+			const createdId = extractStripeId(refund);
+			if (!createdId) {
+				throw new Error('Stripe refund response did not include a refund ID.');
+			}
+			const createdStatus = cleanText(refund?.status, 40).toLowerCase();
+			if (createdStatus === 'failed' || createdStatus === 'canceled') {
+				throw new Error(
+					`Stripe duplicate refund ${createdId} finished with status '${createdStatus}'.`
+				);
+			}
+			if (createdStatus === 'pending' || createdStatus === 'requires_action') {
+				throw createRefundReconciliationError(
+					`Stripe duplicate refund ${createdId} is '${createdStatus}'; preserving loser_pending until settlement.`,
+					createdId
+				);
+			}
+			if (createdStatus !== 'succeeded') {
+				throw createRefundReconciliationError(
+					`Stripe duplicate refund ${createdId} returned unexpected status '${createdStatus || 'unknown'}'; preserving loser_pending.`,
+					createdId
+				);
+			}
+
+			const createdAmount = Number(refund?.amount);
+			if (!Number.isInteger(createdAmount) || createdAmount <= 0) {
+				throw createRefundReconciliationError(
+					`Stripe duplicate refund ${createdId} did not return a valid positive integer amount.`,
+					createdId
+				);
+			}
+
+			const totalSucceededCents = summary.succeededAmountCents + createdAmount;
+			if (totalSucceededCents < targetAmountCents) {
+				throw createRefundReconciliationError(
+					`Duplicate refund incomplete (${totalSucceededCents} of ${targetAmountCents} cents succeeded; ${summary.pendingAmountCents} cents pending); preserving loser_pending for remainder recovery.`,
+					createdId
+				);
+			}
+
 			return {
-				refundId: extractStripeId(refund) || null,
+				refundId: createdId,
+				refundIds: [...summary.succeededIds, createdId],
+				refundedAmountCents: totalSucceededCents,
 				alreadyRefunded: false
 			};
 		} catch (refundError) {
@@ -998,7 +1199,34 @@ async function refundDuplicateStripePaymentSafely({
 				errCode === 'charge_already_refunded' ||
 				/already been refunded/i.test(String(err?.message || ''))
 			) {
-				return { refundId: null, alreadyRefunded: true };
+				if (typeof stripe?.refunds?.list !== 'function') {
+					throw new Error(
+						'Stripe reported charge_already_refunded, but refunds.list is unavailable to verify succeeded refund amount.'
+					);
+				}
+				const recheck = await summarizeExistingStripeRefunds({
+					stripe,
+					stripeOptions,
+					paymentIntentId,
+					chargeId
+				});
+				if (recheck.succeededAmountCents >= targetAmountCents && recheck.succeededIds.length > 0) {
+					return {
+						refundId: recheck.succeededIds[0],
+						refundIds: recheck.succeededIds,
+						refundedAmountCents: recheck.succeededAmountCents,
+						alreadyRefunded: true
+					};
+				}
+				if (recheck.pendingAmountCents > 0) {
+					throw createRefundReconciliationError(
+						`Charge already has a pending refund in flight (${recheck.pendingAmountCents} cents; ${recheck.succeededAmountCents} of ${targetAmountCents} cents succeeded); preserving loser_pending until settlement.`,
+						recheck.pendingIds[0] || recheck.succeededIds[0] || null
+					);
+				}
+				throw new Error(
+					`Stripe reported charge_already_refunded, but succeeded refunds (${recheck.succeededAmountCents} cents) are less than captured amount (${targetAmountCents} cents).`
+				);
 			}
 			throw refundError;
 		}
@@ -1012,7 +1240,7 @@ async function refundDuplicateStripePaymentSafely({
 }
 
 /**
- * Cancels any losing subscription and cancels or refunds its payment, then
+ * Cancels any losing subscription and cancels or fully refunds its payment, then
  * marks the durable transition row as `loser_reconciled`.
  *
  * @param {{
@@ -1087,7 +1315,14 @@ export async function reconcileLosingMembershipPayment({
 		}
 
 		/** @type {any} */
-		let invoiceObj = null;
+		let invoiceObj =
+			effectiveSubId &&
+			verifiedSubscription?.id === effectiveSubId &&
+			verifiedSubscription?.latest_invoice &&
+			typeof verifiedSubscription.latest_invoice === 'object'
+				? verifiedSubscription.latest_invoice
+				: null;
+
 		if (effectiveSubId && !resolvedPiId && !resolvedChargeId) {
 			let subObj = verifiedSubscription?.id === effectiveSubId ? verifiedSubscription : null;
 			if (!subObj?.latest_invoice && typeof stripe?.subscriptions?.retrieve === 'function') {
@@ -1144,6 +1379,8 @@ export async function reconcileLosingMembershipPayment({
 			}
 		}
 
+		/** @type {any} */
+		let retrievedSessionObj = null;
 		if (
 			!effectiveSubId &&
 			!resolvedPiId &&
@@ -1151,44 +1388,51 @@ export async function reconcileLosingMembershipPayment({
 			resolvedSessionId &&
 			typeof stripe?.checkout?.sessions?.retrieve === 'function'
 		) {
-			const sessionObj = await stripe.checkout.sessions.retrieve(
+			retrievedSessionObj = await stripe.checkout.sessions.retrieve(
 				resolvedSessionId,
 				{},
 				stripeOptions
 			);
-			resolvedPiId = extractStripeId(sessionObj?.payment_intent) || resolvedPiId;
-		}
-
-		const persistedRefundId = cleanNullableText(transition?.stripe_refund_id, 255);
-		if (persistedRefundId) {
-			const action = effectiveSubId ? 'canceled_and_refunded' : 'refunded_one_time';
-			await markMembershipLoserReconciled(serviceSupabase, {
-				groupId,
-				userId,
-				paymentKey,
-				reconciliationAction: action,
-				stripeRefundId: persistedRefundId
-			});
-			return {
-				ok: true,
-				reconciliation_action: action,
-				stripe_refund_id: persistedRefundId
-			};
+			resolvedPiId = extractStripeId(retrievedSessionObj?.payment_intent) || resolvedPiId;
 		}
 
 		const expectedAmount =
-			amountCents !== null && amountCents !== undefined
-				? Number(amountCents)
-				: transition?.amount_cents !== null && transition?.amount_cents !== undefined
-					? Number(transition.amount_cents)
+			amountCents !== null && amountCents !== undefined && Number.isFinite(Number(amountCents))
+				? Math.trunc(Number(amountCents))
+				: transition?.amount_cents !== null &&
+					  transition?.amount_cents !== undefined &&
+					  Number.isFinite(Number(transition.amount_cents))
+					? Math.trunc(Number(transition.amount_cents))
 					: null;
-		const invoiceZeroPaid =
+		const invoiceStatus = cleanText(invoiceObj?.status, 40).toLowerCase();
+		const invoiceZeroPaid = Boolean(
 			invoiceObj &&
+			(!invoiceStatus || invoiceStatus === 'paid' || invoiceStatus === 'void') &&
 			invoiceObj.amount_paid !== undefined &&
 			invoiceObj.amount_paid !== null &&
-			Number(invoiceObj.amount_paid) === 0;
+			Number(invoiceObj.amount_paid) === 0
+		);
+
+		const sessionForStatus = retrievedSessionObj || stripeSession || null;
+		const sessionPaymentStatus = cleanText(sessionForStatus?.payment_status, 40).toLowerCase();
+		const sessionStatus = cleanText(sessionForStatus?.status, 40).toLowerCase();
 
 		if (!resolvedPiId && !resolvedChargeId) {
+			if (invoiceObj && invoiceStatus && !['paid', 'void'].includes(invoiceStatus)) {
+				throw new Error(
+					`Invoice ${extractStripeId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending until settlement.`
+				);
+			}
+			if (sessionPaymentStatus && !['paid', 'no_payment_required'].includes(sessionPaymentStatus)) {
+				throw new Error(
+					`Checkout session payment_status is '${sessionPaymentStatus}'; preserving loser_pending.`
+				);
+			}
+			if (sessionStatus && !['succeeded', 'paid', 'complete'].includes(sessionStatus)) {
+				throw new Error(
+					`Payment status is '${sessionStatus}'; preserving loser_pending until settlement.`
+				);
+			}
 			if (invoiceZeroPaid || expectedAmount === 0) {
 				const action = effectiveSubId ? 'canceled_subscription_no_charge' : 'no_charge';
 				await markMembershipLoserReconciled(serviceSupabase, {
@@ -1209,9 +1453,20 @@ export async function reconcileLosingMembershipPayment({
 			);
 		}
 
+		/** @type {number | null} */
+		let capturedAmountCents = null;
+		let verifiedPaidOutcome = false;
+
+		/** @type {any} */
+		let intentObj = null;
 		if (resolvedPiId && typeof stripe?.paymentIntents?.retrieve === 'function') {
-			const intentObj = await stripe.paymentIntents.retrieve(resolvedPiId, {}, stripeOptions);
-			const intentStatus = cleanText(intentObj?.status, 40);
+			intentObj = await stripe.paymentIntents.retrieve(resolvedPiId, {}, stripeOptions);
+		} else if (invoiceObj?.payment_intent && typeof invoiceObj.payment_intent === 'object') {
+			intentObj = invoiceObj.payment_intent;
+		}
+
+		if (intentObj) {
+			const intentStatus = cleanText(intentObj?.status, 40).toLowerCase();
 			resolvedChargeId =
 				resolvedChargeId || extractStripeId(intentObj?.latest_charge || intentObj?.charge);
 			if (intentStatus === 'canceled') {
@@ -1237,10 +1492,20 @@ export async function reconcileLosingMembershipPayment({
 					'requires_capture',
 					'requires_confirmation',
 					'requires_action'
-				].includes(intentStatus) &&
-				typeof stripe?.paymentIntents?.cancel === 'function'
+				].includes(intentStatus)
 			) {
-				await stripe.paymentIntents.cancel(resolvedPiId, {}, stripeOptions);
+				if (!resolvedPiId || typeof stripe?.paymentIntents?.cancel !== 'function') {
+					throw new Error(
+						`Stripe paymentIntents.cancel is unavailable to cancel uncaptured PaymentIntent ${resolvedPiId || ''} (${intentStatus}).`
+					);
+				}
+				const canceledIntent = await stripe.paymentIntents.cancel(resolvedPiId, {}, stripeOptions);
+				const canceledStatus = cleanText(canceledIntent?.status, 40).toLowerCase();
+				if (canceledStatus && canceledStatus !== 'canceled') {
+					throw new Error(
+						`PaymentIntent ${resolvedPiId} cancel returned status '${canceledStatus}'; preserving loser_pending.`
+					);
+				}
 				const action = effectiveSubId
 					? 'canceled_subscription_and_payment_intent'
 					: 'canceled_payment_intent';
@@ -1257,6 +1522,187 @@ export async function reconcileLosingMembershipPayment({
 					stripe_refund_id: null
 				};
 			}
+			if (intentStatus === 'processing') {
+				throw new Error(
+					`PaymentIntent ${resolvedPiId || ''} is still processing; preserving loser_pending until payment settles.`
+				);
+			}
+			if (intentStatus !== 'succeeded') {
+				throw new Error(
+					`PaymentIntent ${resolvedPiId || ''} has non-refundable status '${intentStatus || 'unknown'}'; preserving loser_pending.`
+				);
+			}
+			verifiedPaidOutcome = true;
+
+			if (intentObj.amount_received !== undefined && intentObj.amount_received !== null) {
+				const received = Number(intentObj.amount_received);
+				if (!Number.isInteger(received) || received < 0) {
+					throw new Error(`PaymentIntent ${resolvedPiId || ''} has invalid amount_received.`);
+				}
+				if (received === 0) {
+					if (expectedAmount === 0) {
+						const action = effectiveSubId ? 'canceled_subscription_no_charge' : 'no_charge';
+						await markMembershipLoserReconciled(serviceSupabase, {
+							groupId,
+							userId,
+							paymentKey,
+							reconciliationAction: action,
+							stripeRefundId: null
+						});
+						return {
+							ok: true,
+							reconciliation_action: action,
+							stripe_refund_id: null
+						};
+					}
+					throw new Error(
+						`PaymentIntent ${resolvedPiId || ''} reports 0 amount_received; preserving loser_pending.`
+					);
+				}
+				capturedAmountCents = received;
+			} else if (intentObj.amount !== undefined && intentObj.amount !== null) {
+				const intentAmount = Number(intentObj.amount);
+				if (!Number.isInteger(intentAmount) || intentAmount < 0) {
+					throw new Error(`PaymentIntent ${resolvedPiId || ''} has invalid amount.`);
+				}
+				if (intentAmount === 0 && expectedAmount === 0) {
+					const action = effectiveSubId ? 'canceled_subscription_no_charge' : 'no_charge';
+					await markMembershipLoserReconciled(serviceSupabase, {
+						groupId,
+						userId,
+						paymentKey,
+						reconciliationAction: action,
+						stripeRefundId: null
+					});
+					return {
+						ok: true,
+						reconciliation_action: action,
+						stripe_refund_id: null
+					};
+				}
+				if (intentAmount > 0) {
+					capturedAmountCents = intentAmount;
+				}
+			}
+		}
+
+		/** @type {any} */
+		let chargeObj =
+			intentObj?.latest_charge && typeof intentObj.latest_charge === 'object'
+				? intentObj.latest_charge
+				: intentObj?.charge && typeof intentObj.charge === 'object'
+					? intentObj.charge
+					: null;
+		if (
+			!chargeObj &&
+			resolvedChargeId &&
+			(!verifiedPaidOutcome || capturedAmountCents === null) &&
+			typeof stripe?.charges?.retrieve === 'function'
+		) {
+			chargeObj = await stripe.charges.retrieve(resolvedChargeId, {}, stripeOptions);
+		}
+
+		if (chargeObj) {
+			const chargeStatus = cleanText(chargeObj?.status, 40).toLowerCase();
+			if (chargeObj.captured === false || chargeStatus === 'pending') {
+				throw new Error(
+					`Charge ${resolvedChargeId || extractStripeId(chargeObj) || ''} is pending or uncaptured; preserving loser_pending.`
+				);
+			}
+			if (chargeObj.paid === false || (chargeStatus && chargeStatus !== 'succeeded')) {
+				throw new Error(
+					`Charge ${resolvedChargeId || extractStripeId(chargeObj) || ''} has status '${chargeStatus || 'unpaid'}'; preserving loser_pending.`
+				);
+			}
+			verifiedPaidOutcome = true;
+			if (capturedAmountCents === null) {
+				if (chargeObj.amount_captured !== undefined && chargeObj.amount_captured !== null) {
+					const captured = Number(chargeObj.amount_captured);
+					if (!Number.isInteger(captured) || captured <= 0) {
+						throw new Error(
+							`Charge ${resolvedChargeId || ''} reports non-positive amount_captured.`
+						);
+					}
+					capturedAmountCents = captured;
+				} else if (chargeObj.amount !== undefined && chargeObj.amount !== null) {
+					const chargeAmount = Number(chargeObj.amount);
+					if (!Number.isInteger(chargeAmount) || chargeAmount <= 0) {
+						throw new Error(`Charge ${resolvedChargeId || ''} reports non-positive amount.`);
+					}
+					capturedAmountCents = chargeAmount;
+				}
+			}
+		}
+
+		if (invoiceObj) {
+			if (invoiceStatus && invoiceStatus !== 'paid' && !verifiedPaidOutcome) {
+				throw new Error(
+					`Invoice ${extractStripeId(invoiceObj) || ''} has status '${invoiceStatus}'; preserving loser_pending.`
+				);
+			}
+			if (invoiceStatus === 'paid' || invoiceObj.paid === true) {
+				verifiedPaidOutcome = true;
+			}
+			if (
+				capturedAmountCents === null &&
+				invoiceObj.amount_paid !== undefined &&
+				invoiceObj.amount_paid !== null
+			) {
+				const invoicePaidAmount = Number(invoiceObj.amount_paid);
+				if (Number.isInteger(invoicePaidAmount) && invoicePaidAmount > 0) {
+					capturedAmountCents = invoicePaidAmount;
+				}
+			}
+		}
+
+		if (!verifiedPaidOutcome) {
+			if (sessionPaymentStatus && sessionPaymentStatus !== 'paid') {
+				throw new Error(
+					`Stripe session payment_status is '${sessionPaymentStatus}'; preserving loser_pending.`
+				);
+			}
+			if (sessionStatus && !['succeeded', 'paid', 'complete'].includes(sessionStatus)) {
+				throw new Error(`Stripe session status is '${sessionStatus}'; preserving loser_pending.`);
+			}
+			if (sessionPaymentStatus === 'paid' || ['succeeded', 'paid'].includes(sessionStatus)) {
+				verifiedPaidOutcome = true;
+			}
+		}
+
+		if (
+			capturedAmountCents === null &&
+			sessionForStatus?.amount_total !== undefined &&
+			sessionForStatus?.amount_total !== null
+		) {
+			const sessionTotal = Number(sessionForStatus.amount_total);
+			if (Number.isInteger(sessionTotal) && sessionTotal > 0) {
+				capturedAmountCents = sessionTotal;
+			}
+		}
+
+		if (!verifiedPaidOutcome) {
+			throw new Error(
+				'Unable to verify succeeded payment status before refunding superseded membership payment.'
+			);
+		}
+
+		if (
+			capturedAmountCents === null &&
+			expectedAmount !== null &&
+			Number.isInteger(expectedAmount) &&
+			expectedAmount > 0
+		) {
+			capturedAmountCents = expectedAmount;
+		}
+
+		if (
+			capturedAmountCents === null ||
+			!Number.isInteger(capturedAmountCents) ||
+			capturedAmountCents <= 0
+		) {
+			throw new Error(
+				'Unable to determine captured payment amount to verify full duplicate refund.'
+			);
 		}
 
 		const refundOutcome = await refundDuplicateStripePaymentSafely({
@@ -1264,6 +1710,7 @@ export async function reconcileLosingMembershipPayment({
 			stripeAccountId,
 			paymentIntentId: resolvedPiId,
 			chargeId: resolvedChargeId,
+			capturedAmountCents,
 			groupId,
 			userId
 		});
@@ -1284,6 +1731,7 @@ export async function reconcileLosingMembershipPayment({
 		};
 	} catch (reconcileError) {
 		const err = /** @type {any} */ (reconcileError);
+		const partialOrPendingRefundId = cleanNullableText(err?.stripeRefundId, 255);
 		const message =
 			cleanText(err?.message, 500) || 'Unable to cancel or refund superseded membership payment.';
 		console.error('Unable to reconcile superseded losing membership payment', {
@@ -1292,6 +1740,7 @@ export async function reconcileLosingMembershipPayment({
 			paymentKey,
 			subscriptionId: effectiveSubId,
 			paymentIntentId: resolvedPiId,
+			stripeRefundId: partialOrPendingRefundId,
 			message
 		});
 		await markMembershipLoserReconciled(serviceSupabase, {
@@ -1299,6 +1748,7 @@ export async function reconcileLosingMembershipPayment({
 			userId,
 			paymentKey,
 			reconciliationAction: 'reconcile_failed',
+			stripeRefundId: partialOrPendingRefundId,
 			error: message
 		}).catch((markErr) => {
 			console.error('Unable to persist loser reconciliation error', markErr);

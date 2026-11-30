@@ -3896,6 +3896,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 	let latestChargeId = null;
 	let resolvedInvoiceId = null;
 	let paymentStatus;
+	let actualPaymentStatus = null;
 	try {
 		if (!subscriptionId) {
 			const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
@@ -3903,6 +3904,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			customerId = extractStripeObjectId(intent.customer);
 			latestChargeId = extractStripeObjectId(intent.latest_charge || intent.charge);
 			paymentStatus = intent.status;
+			actualPaymentStatus = intent.status || null;
 
 			if (!isMembershipMetadata(metadata) || metadata.membership_billing_type === 'recurring') {
 				// Current Stripe intents link to invoices through InvoicePayment. Older
@@ -3955,9 +3957,8 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 					error: 'Payment does not belong to this membership context.'
 				};
 			}
-			const subscriptionPaid =
-				['active', 'trialing'].includes(subscription.status) &&
-				Boolean(invoice && (invoice.status === 'paid' || invoice.paid === true));
+			const invoicePaid = Boolean(invoice && (invoice.status === 'paid' || invoice.paid === true));
+			const subscriptionPaid = ['active', 'trialing'].includes(subscription.status) && invoicePaid;
 			if (
 				!subscriptionPaid &&
 				paymentIntentId &&
@@ -3966,9 +3967,24 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			) {
 				const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
 				paymentStatus = intent?.status;
+				actualPaymentStatus = intent?.status || actualPaymentStatus;
 				latestChargeId =
 					latestChargeId || extractStripeObjectId(intent?.latest_charge || intent?.charge);
 			}
+			if (!actualPaymentStatus && invoicePaid) {
+				actualPaymentStatus = 'paid';
+			}
+			const existingSubTransition = !subscriptionPaid
+				? await loadExistingMembershipPaymentTransition(
+						auth.serviceSupabase,
+						auth.group.id,
+						`sub:${subscription.id}`
+					)
+				: null;
+			const hasExistingSubLoser = Boolean(
+				existingSubTransition &&
+				['loser_pending', 'loser_reconciled'].includes(existingSubTransition.resolution)
+			);
 			const intentFailedStatus =
 				paymentStatus && ['failed', 'requires_payment_method', 'canceled'].includes(paymentStatus)
 					? paymentStatus
@@ -3978,7 +3994,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 				['void', 'uncollectible'].includes(invoice?.status)
 					? intentFailedStatus || 'failed'
 					: null;
-			if (!invoice) {
+			if (!invoice && !hasExistingSubLoser) {
 				return {
 					ok: true,
 					data: {
@@ -3987,10 +4003,10 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 					}
 				};
 			}
-			if (extractSubscriptionIdFromInvoice(invoice) !== subscription.id) {
+			if (invoice && extractSubscriptionIdFromInvoice(invoice) !== subscription.id) {
 				return { ok: false, status: 409, error: 'Invoice does not belong to this subscription.' };
 			}
-			if (paymentIntentId) {
+			if (invoice && paymentIntentId) {
 				const legacyIntentId = extractStripeObjectId(invoice.payment_intent);
 				const payments = legacyIntentId
 					? null
@@ -4011,7 +4027,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 				) {
 					return { ok: false, status: 409, error: 'Payment does not belong to this subscription.' };
 				}
-				if (invoicePayment && invoicePayment.status !== 'paid') {
+				if (invoicePayment && invoicePayment.status !== 'paid' && !hasExistingSubLoser) {
 					const invoicePaymentFailure =
 						invoicePayment.status === 'canceled' || invoicePayment.status === 'failed'
 							? intentFailedStatus || 'failed'
@@ -4067,12 +4083,16 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 		}
 	}
 
+	const sessionStatus = actualPaymentStatus || paymentStatus || 'succeeded';
+	const sessionPaymentStatus =
+		sessionStatus === 'succeeded' || sessionStatus === 'paid' ? 'paid' : sessionStatus;
+
 	const activation = await activateMembershipFromMetadata({
 		serviceSupabase: auth.serviceSupabase,
 		metadata,
 		stripeSession: {
-			payment_status: 'paid',
-			status: 'succeeded',
+			payment_status: sessionPaymentStatus,
+			status: sessionStatus,
 			customer: customerId,
 			subscription: subscriptionId,
 			payment_intent: paymentIntentId,

@@ -3120,8 +3120,10 @@ test('concurrent paid replacements elect a single durable winner and cancel + re
 				},
 				async create(params, requestOpts) {
 					assert.equal(requestOpts?.idempotencyKey, undefined);
+					assert.equal(typeof params.amount, 'number');
+					assert.ok(params.amount > 0);
 					refundCalls.push(params);
-					return { id: `re_${refundCalls.length}`, status: 'succeeded' };
+					return { id: `re_${refundCalls.length}`, status: 'succeeded', amount: params.amount };
 				}
 			}
 		}
@@ -3335,7 +3337,7 @@ test('concurrent paid replacements elect a single durable winner and cancel + re
 				},
 				async create(params) {
 					newUserRefunds.push(params);
-					return { id: 're_init', status: 'succeeded' };
+					return { id: 're_init', status: 'succeeded', amount: params.amount };
 				}
 			}
 		}
@@ -3552,7 +3554,7 @@ test('interruption and crash recovery preserve winner exclusivity and finish los
 			refunds: {
 				async list({ payment_intent }) {
 					if (refundAlreadyCreatedInStripe && payment_intent === 'pi_lose') {
-						return { data: [{ id: 're_existing', status: 'succeeded' }] };
+						return { data: [{ id: 're_existing', status: 'succeeded', amount: 3000 }] };
 					}
 					return { data: [] };
 				},
@@ -3562,7 +3564,7 @@ test('interruption and crash recovery preserve winner exclusivity and finish los
 					}
 					refundAlreadyCreatedInStripe = true;
 					refundCalls.push(params);
-					return { id: 're_lose_1', status: 'succeeded' };
+					return { id: 're_lose_1', status: 'succeeded', amount: params.amount };
 				}
 			}
 		}
@@ -3835,7 +3837,7 @@ test('webhook replays on reconciled losers and historical winners are idempotent
 				},
 				async create(params) {
 					refundCalls.push(params);
-					return { id: `re_${refundCalls.length}`, status: 'succeeded' };
+					return { id: `re_${refundCalls.length}`, status: 'succeeded', amount: params.amount };
 				}
 			}
 		}
@@ -4123,7 +4125,11 @@ test('stale checkout or payment-intent completion after another upgrade or free 
 				},
 				async create(params) {
 					refundCalls.push(params);
-					return { id: `re_stale_${refundCalls.length}`, status: 'succeeded' };
+					return {
+						id: `re_stale_${refundCalls.length}`,
+						status: 'succeeded',
+						amount: params.amount
+					};
 				}
 			}
 		}
@@ -4664,4 +4670,471 @@ test('one-time Checkout Session resolves payment_intent id so paired payment_int
 	assert.equal(refundCalls.length, 0);
 	assert.equal(tables.group_membership_payment_transitions.length, 1);
 	assert.equal(tables.group_membership_payment_transitions[0].payment_key, 'pi:pi_onetime_1');
+});
+
+test('refundDuplicateStripePaymentSafely enforces aggregate succeeded refund accounting and retry-safe remainder recovery across partial, failed, and paginated refunds', async () => {
+	const refundCreateCalls = [];
+	const refundListCalls = [];
+	/** @type {Array<{ id: string, status: string, amount: number }>} */
+	const stripeRefundLedger = [
+		{ id: 're_failed_old', status: 'failed', amount: 1500 },
+		{ id: 're_canceled_old', status: 'canceled', amount: 1500 },
+		{ id: 're_partial_1', status: 'succeeded', amount: 600 }
+	];
+	let createStage = 0;
+
+	const losingMetadata = {
+		membership_flow: 'group_membership',
+		membership_group_id: 'group_1',
+		membership_tier_id: 'tier_custom',
+		membership_user_id: 'user_1',
+		membership_billing_type: 'one_time',
+		membership_amount_cents: '2000',
+		membership_predecessor_sub_id: 'sub_old_base',
+		membership_predecessor_seq: '0'
+	};
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_partial_1',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_advocate',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 1500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_partial_1',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_partial',
+				stripe_subscription_id: 'sub_current_winner',
+				last_payment_status: 'paid'
+			}
+		],
+		stripeMock: {
+			webhooks: {
+				constructEvent(rawBody) {
+					return JSON.parse(rawBody);
+				}
+			},
+			paymentIntents: {
+				async retrieve(id) {
+					assert.equal(id, 'pi_partial_loser');
+					// Captured amount_received (1500) governs over nominal amount (2000)
+					return {
+						id: 'pi_partial_loser',
+						status: 'succeeded',
+						amount: 2000,
+						amount_received: 1500,
+						customer: 'cus_partial',
+						latest_charge: 'ch_partial_loser',
+						metadata: losingMetadata
+					};
+				}
+			},
+			refunds: {
+				async list(query) {
+					refundListCalls.push(query);
+					// Paginate 2 items at a time to exercise starting_after pagination
+					const startIdx = query?.starting_after
+						? stripeRefundLedger.findIndex((r) => r.id === query.starting_after) + 1
+						: 0;
+					const slice = stripeRefundLedger.slice(startIdx, startIdx + 2);
+					return {
+						data: structuredClone(slice),
+						has_more: startIdx + 2 < stripeRefundLedger.length
+					};
+				},
+				async create(params) {
+					refundCreateCalls.push(params);
+					createStage += 1;
+					if (createStage === 1) {
+						throw new Error('Transient network failure issuing remainder refund');
+					}
+					if (createStage === 2) {
+						// Partial creation (400 instead of requested 900) -> total 600 + 400 = 1000 < 1500
+						const partialSecond = { id: 're_partial_2', status: 'succeeded', amount: 400 };
+						stripeRefundLedger.push(partialSecond);
+						return partialSecond;
+					}
+					const finalSlice = {
+						id: 're_partial_3',
+						status: 'succeeded',
+						amount: params.amount
+					};
+					stripeRefundLedger.push(finalSlice);
+					return finalSlice;
+				}
+			}
+		}
+	});
+
+	const eventBody = JSON.stringify({
+		id: 'evt_pi_partial_loser',
+		type: 'payment_intent.succeeded',
+		account: 'acct_tbag',
+		data: {
+			object: {
+				id: 'pi_partial_loser',
+				status: 'succeeded',
+				customer: 'cus_partial',
+				latest_charge: 'ch_partial_loser',
+				metadata: losingMetadata
+			}
+		}
+	});
+
+	// Attempt 1: Existing succeeded refund is only 600 of 1500 captured; requests remainder 900, which fails transiently -> HTTP 500 & loser_pending preserved
+	const attempt1 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: eventBody
+		})
+	});
+	assert.equal(attempt1.status, 500);
+	assert.equal(refundCreateCalls.length, 1);
+	assert.equal(refundCreateCalls[0].amount, 900);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+
+	// Attempt 2: Requests 900 again, Stripe returns partial 400 (re_partial_2). Even though stripe_refund_id is persisted on loser_pending,
+	// aggregate 600 + 400 = 1000 < 1500 so reconciliation MUST NOT mark complete -> HTTP 500 & loser_pending preserved!
+	const attempt2 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: eventBody
+		})
+	});
+	assert.equal(attempt2.status, 500);
+	assert.equal(refundCreateCalls.length, 2);
+	assert.equal(refundCreateCalls[1].amount, 900);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+	assert.equal(tables.group_membership_payment_transitions[0].stripe_refund_id, 're_partial_2');
+
+	// Attempt 3: Does NOT trust persisted stripe_refund_id; paginates refunds.list, computes aggregate 600 + 400 = 1000,
+	// issues exact remaining 500 refund, proves 600 + 400 + 500 = 1500 >= 1500, and marks loser_reconciled (HTTP 200)!
+	const attempt3 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: eventBody
+		})
+	});
+	assert.equal(attempt3.status, 200);
+	assert.equal(refundCreateCalls.length, 3);
+	assert.equal(refundCreateCalls[2].amount, 500);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_reconciled');
+	assert.equal(tables.group_membership_payment_transitions[0].stripe_refund_id, 're_partial_3');
+	assert.ok(refundListCalls.some((q) => Boolean(q?.starting_after)));
+
+	// Attempt 4: Replay after loser_reconciled issues zero additional refunds
+	const attempt4 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: eventBody
+		})
+	});
+	assert.equal(attempt4.status, 200);
+	assert.equal(refundCreateCalls.length, 3);
+});
+
+test('reconcileLosingMembershipPayment preserves loser_pending for processing PaymentIntents and pending/requires_action refunds without over-refunding', async () => {
+	const refundCreateCalls = [];
+	let piStatus = 'processing';
+	/** @type {Array<{ id: string, status: string, amount: number }>} */
+	let refundLedger = [];
+	let nextCreateStatus = 'pending';
+	let throwAlreadyRefunded = false;
+
+	const loserMeta = {
+		membership_flow: 'group_membership',
+		membership_group_id: 'group_1',
+		membership_tier_id: 'tier_custom',
+		membership_user_id: 'user_1',
+		membership_billing_type: 'one_time',
+		membership_amount_cents: '2500',
+		membership_predecessor_sub_id: 'sub_base_1',
+		membership_predecessor_seq: '0'
+	};
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_pend_1',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_advocate',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 1500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_pend_1',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_pend',
+				stripe_subscription_id: 'sub_active_win',
+				last_payment_status: 'paid'
+			}
+		],
+		stripeMock: {
+			paymentIntents: {
+				async retrieve() {
+					return {
+						id: 'pi_pending_flow',
+						status: piStatus,
+						amount: 2500,
+						amount_received: piStatus === 'succeeded' ? 2500 : 0,
+						customer: 'cus_pend',
+						latest_charge: piStatus === 'succeeded' ? 'ch_pend' : null,
+						metadata: loserMeta
+					};
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: structuredClone(refundLedger), has_more: false };
+				},
+				async create(params) {
+					if (throwAlreadyRefunded) {
+						const err = /** @type {any} */ (new Error('Charge ch_pend has already been refunded.'));
+						err.code = 'charge_already_refunded';
+						throw err;
+					}
+					refundCreateCalls.push(params);
+					const created = {
+						id: `re_pend_${refundCreateCalls.length}`,
+						status: nextCreateStatus,
+						amount: params.amount
+					};
+					refundLedger.push(created);
+					return created;
+				}
+			}
+		}
+	});
+
+	// 1. Loser arrives while PaymentIntent is still 'processing' -> loser_pending preserved, zero refunds created
+	const procRes = await handleMembershipStripeEvent(
+		{
+			type: 'payment_intent.succeeded',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'pi_pending_flow',
+					status: 'processing',
+					customer: 'cus_pend',
+					metadata: loserMeta
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(procRes.ok, false);
+	assert.equal(procRes.retryable, true);
+	assert.equal(refundCreateCalls.length, 0);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+
+	// Also verify finalizeMembershipPaymentIntent preserves loser_pending (HTTP 502) while PI is processing
+	const finalizeProc = await finalizeMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { payment_intent_id: 'pi_pending_flow' }
+	});
+	assert.equal(finalizeProc.ok, false);
+	assert.equal(finalizeProc.status, 502);
+	assert.equal(refundCreateCalls.length, 0);
+
+	// 2. PaymentIntent settles to 'succeeded', but Stripe creates refund in 'pending' status -> loser_pending preserved
+	piStatus = 'succeeded';
+	nextCreateStatus = 'pending';
+	const pendRefundRes = await handleMembershipStripeEvent(
+		{
+			type: 'payment_intent.succeeded',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'pi_pending_flow',
+					status: 'succeeded',
+					customer: 'cus_pend',
+					latest_charge: 'ch_pend',
+					metadata: loserMeta
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(pendRefundRes.ok, false);
+	assert.equal(pendRefundRes.retryable, true);
+	assert.equal(refundCreateCalls.length, 1);
+	assert.equal(refundCreateCalls[0].amount, 2500);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+	assert.equal(tables.group_membership_payment_transitions[0].stripe_refund_id, 're_pend_1');
+
+	// 3. Retry while refund is still 'pending' MUST NOT create a second duplicate refund and MUST stay loser_pending
+	const whilePendingRetry = await finalizeMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { payment_intent_id: 'pi_pending_flow' }
+	});
+	assert.equal(whilePendingRetry.ok, false);
+	assert.equal(whilePendingRetry.status, 502);
+	assert.equal(refundCreateCalls.length, 1);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+
+	// 4. Suppose pending refund fails, and a concurrent charge_already_refunded occurs while a partial+pending exists -> stays loser_pending
+	refundLedger = [{ id: 're_pend_1', status: 'failed', amount: 2500 }];
+	nextCreateStatus = 'requires_action';
+	const reqActionRes = await finalizeMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { payment_intent_id: 'pi_pending_flow' }
+	});
+	assert.equal(reqActionRes.ok, false);
+	assert.equal(refundCreateCalls.length, 2);
+	assert.equal(refundCreateCalls[1].amount, 2500);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+
+	// 5. Once refund settles to 'succeeded' in Stripe, retry via charge_already_refunded/list verifies 2500 >= 2500 and marks loser_reconciled
+	refundLedger = [
+		{ id: 're_pend_1', status: 'failed', amount: 2500 },
+		{ id: 're_pend_2', status: 'succeeded', amount: 2500 }
+	];
+	throwAlreadyRefunded = true;
+	const settledRes = await finalizeMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { payment_intent_id: 'pi_pending_flow' }
+	});
+	assert.equal(settledRes.ok, true);
+	assert.equal(settledRes.data.reconciled, true);
+	assert.equal(settledRes.data.stripe_refund_id, 're_pend_2');
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_reconciled');
+});
+
+test('paid replacement and zero-payment downgrade fall back via isMissingScopedContactColumnError when scoped contact columns are absent', async () => {
+	let missingContactColumns = true;
+	const updatePayloads = [];
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_legacy_cols',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_free',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: null,
+				interval_unit: null,
+				contribution_amount_cents: 0,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		shouldFailOperation({ table, mode, payload }) {
+			if (table === 'group_memberships' && mode === 'update') {
+				updatePayloads.push(structuredClone(payload));
+				if (
+					missingContactColumns &&
+					('contact_full_name' in (payload || {}) ||
+						'contact_email' in (payload || {}) ||
+						'contact_phone' in (payload || {}))
+				) {
+					return {
+						code: 'PGRST204',
+						message:
+							"Could not find the 'contact_full_name' column of 'group_memberships' in the schema cache"
+					};
+				}
+			}
+			return null;
+		},
+		stripeMock: {
+			subscriptions: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'active',
+						customer: 'cus_legacy',
+						current_period_end: 1805000000
+					};
+				},
+				async cancel(id) {
+					return { id, status: 'canceled' };
+				}
+			}
+		}
+	});
+
+	const upgradeRes = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_legacy_cols',
+					payment_status: 'paid',
+					customer: 'cus_legacy',
+					subscription: 'sub_legacy_new',
+					metadata: {
+						membership_flow: 'group_membership',
+						membership_group_id: 'group_1',
+						membership_tier_id: 'tier_advocate',
+						membership_user_id: 'user_1',
+						membership_billing_type: 'recurring',
+						membership_interval_unit: 'month',
+						membership_amount_cents: '1500',
+						membership_contact_name: 'Casey Cyclist',
+						membership_contact_email: 'casey@example.org',
+						membership_contact_phone: '555-0199',
+						membership_predecessor_sub_id: 'none',
+						membership_predecessor_seq: '0'
+					}
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(upgradeRes.ok, true);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_advocate');
+	assert.equal(updatePayloads.length, 2);
+	assert.equal('contact_full_name' in updatePayloads[0], true);
+	assert.equal('contact_full_name' in updatePayloads[1], false);
+
+	// Also verify zero-payment downgrade falls back cleanly on missing scoped contact columns
+	const zeroRes = await applyZeroPaymentMembership({
+		serviceSupabase,
+		groupId: 'group_1',
+		userId: 'user_1',
+		tier: tables.group_membership_tiers[0],
+		billingInterval: null,
+		contactProfile: {
+			contact_full_name: 'Casey Updated',
+			contact_email: 'casey2@example.org',
+			contact_phone: '555-0188'
+		},
+		source: 'online',
+		status: 'active'
+	});
+	assert.equal(zeroRes.ok, true);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+	missingContactColumns = false;
 });
