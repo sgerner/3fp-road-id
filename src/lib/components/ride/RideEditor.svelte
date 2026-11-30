@@ -1216,11 +1216,10 @@
 										{#if form.externalEventUrl}
 											<button
 												type="button"
-												aria-label="Clear external registration link"
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
 												onclick={() => (form = { ...form, externalEventUrl: '' })}
 											>
-												Clear
+												<span>Clear<span class="sr-only">, external registration link</span></span>
 											</button>
 										{/if}
 									</div>
@@ -1239,11 +1238,10 @@
 										{#if form.externalOrganizerName}
 											<button
 												type="button"
-												aria-label="Clear external organizer name"
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
 												onclick={() => (form = { ...form, externalOrganizerName: '' })}
 											>
-												Clear
+												<span>Clear<span class="sr-only">, external organizer name</span></span>
 											</button>
 										{/if}
 									</div>
