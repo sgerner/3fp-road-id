@@ -50,6 +50,23 @@
 
 	const showVisibleLabel = $derived(Boolean(label) && !iconOnly);
 	const computedAriaLabel = $derived(ariaLabel ?? label);
+	const srOnlySuffix = $derived.by(() => {
+		if (!showVisibleLabel || !label || !ariaLabel) return '';
+		const visible = label.trim();
+		const full = ariaLabel.trim();
+		if (!visible || !full || full.toLowerCase() === visible.toLowerCase()) return '';
+		if (full.toLowerCase().startsWith(visible.toLowerCase())) {
+			const rest = full.slice(visible.length);
+			if (!rest.trim()) return '';
+			return /^[,:;.\-–—]/.test(rest.trimStart()) ? rest : `, ${rest.trimStart()}`;
+		}
+		const stem = visible.replace(/(?:…|\.\.\.)$/, '').trim();
+		if (stem && full.toLowerCase().startsWith(stem.toLowerCase())) {
+			const rest = full.slice(stem.length).trim();
+			return rest ? `, ${rest}` : '';
+		}
+		return `, ${full}`;
+	});
 
 	const toneClasses = $derived.by(() => {
 		const isFilled = variant === 'filled' || selected === true;
@@ -98,7 +115,7 @@
 	{type}
 	{disabled}
 	{title}
-	aria-label={computedAriaLabel}
+	aria-label={showVisibleLabel ? undefined : computedAriaLabel}
 	aria-pressed={selected}
 	{onclick}
 	class={`focus-visible:outline-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 py-2 text-center text-xs leading-tight font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -106,11 +123,14 @@
 	} ${toneClasses} ${className}`}
 >
 	{#if Icon}
-		<Icon class="h-4 w-4 shrink-0" />
+		<span class="inline-flex shrink-0" aria-hidden="true">
+			<Icon class="h-4 w-4 shrink-0" />
+		</span>
 	{/if}
 	{#if showVisibleLabel}
 		<span class="min-w-0 truncate">{label}</span>
-	{:else}
-		<span class="sr-only">{computedAriaLabel}</span>
+		{#if srOnlySuffix}
+			<span class="sr-only">{srOnlySuffix}</span>
+		{/if}
 	{/if}
 </button>
