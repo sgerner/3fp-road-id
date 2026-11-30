@@ -64,7 +64,7 @@
 			<div class="mt-8 flex flex-wrap gap-3">
 				<button
 					type="button"
-					class="bg-surface-950 text-secondary-500 hover:bg-surface-50 inline-flex items-center px-7 py-4 text-sm font-black tracking-wide uppercase transition disabled:opacity-60"
+					class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center px-7 py-4 text-sm font-black tracking-wide uppercase transition disabled:opacity-60"
 					disabled={refreshing}
 					onclick={checkOrderStatus}
 				>

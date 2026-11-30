@@ -433,6 +433,7 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 		assert.equal(usData.visitorLocationLabel, 'Salt Lake City, UT');
 		assert.equal(headers['cache-control'], 'private, no-store');
 		assert.equal(usData.article.slug, 'safe-passing-laws');
+		assert.equal(usData.isProtectedCatalogArticle, true);
 		assert.equal(usData.canEdit, false);
 
 		const intlHeaders = {};
@@ -482,6 +483,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 				category_slug: 'education',
 				category_name: 'Education'
 			},
+			isProtectedCatalogArticle: true,
 			canEdit: false
 		};
 

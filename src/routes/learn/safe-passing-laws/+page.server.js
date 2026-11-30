@@ -35,6 +35,7 @@ export const load = async (event) => {
 			category_slug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
 			category_name: SAFE_PASSING_LAWS_CATEGORY_NAME
 		},
+		isProtectedCatalogArticle: true,
 		canEdit: false
 	};
 };

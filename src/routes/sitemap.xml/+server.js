@@ -265,9 +265,10 @@ export const GET = async ({ fetch, url }) => {
 			siteSlug: micrositeSlug,
 			fetch,
 			url,
-			publicPathname: '/'
+			publicPathname: '/',
+			isHostMounted: true
 		}).catch(() => null);
-		if (site) {
+		if (site && !site.redirectMicrositeSlug) {
 			for (const entry of buildMicrositeEntries(site, url.origin)) {
 				addSitemapEntry(entryMap, entry.loc, entry.lastmod);
 			}
