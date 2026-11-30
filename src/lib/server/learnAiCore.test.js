@@ -10,7 +10,6 @@ import {
 	canAccessLearnAiArticle,
 	canUseLearnAiAction,
 	cleanLearnAiString,
-	filterLearnNavigationCandidates,
 	generateReadingAidWithFallback,
 	normalizeLearnAiTakeaways,
 	normalizeLearnAiTextResult,
@@ -90,20 +89,7 @@ test('takeaway normalization rejects invalid output fields and bounds valid resu
 	assert.equal(result.keyTakeaways.length, 5);
 });
 
-test('navigation retrieval keeps only lexical matches with a confidence signal', () => {
-	const candidates = [
-		{ article: { slug: 'match' }, features: { lexical: 0.3 } },
-		{ article: { slug: 'section-match' }, features: { chunk_lexical: 0.3 } },
-		{ article: { slug: 'noise' }, features: { lexical: 0.01, chunk_lexical: 0.01 } }
-	];
-	assert.deepEqual(
-		filterLearnNavigationCandidates(candidates).map((item) => item.article.slug),
-		['match', 'section-match']
-	);
-	assert.deepEqual(filterLearnNavigationCandidates([]), []);
-});
-
-test('navigation boosts exact article title matches above broad event matches', () => {
+test('navigation boosts exact article title matches and enforces lexical confidence thresholds', () => {
 	const ranked = rankLearnNavigationCandidates(
 		[
 			{
@@ -115,11 +101,25 @@ test('navigation boosts exact article title matches above broad event matches', 
 				article: { id: 'community', slug: 'community-rides', title: 'Community Rides' },
 				features: { lexical: 0.2 },
 				score: 0.2
+			},
+			{
+				article: { id: 'section-match', slug: 'route-planning', title: 'Route Planning' },
+				features: { chunk_lexical: 0.3 },
+				score: 0.1
+			},
+			{
+				article: { id: 'noise', slug: 'unrelated-topic', title: 'Unrelated Topic' },
+				features: { lexical: 0.01, chunk_lexical: 0.01 },
+				score: 0.95
 			}
 		],
 		['organize a community ride']
 	);
-	assert.equal(ranked[0].article.id, 'community');
+	assert.deepEqual(
+		ranked.map((item) => item.article.id),
+		['community', 'events', 'section-match']
+	);
+	assert.deepEqual(rankLearnNavigationCandidates([], ['organize a community ride']), []);
 });
 
 test('public questions and private creator articles enforce visibility and writing auth', () => {

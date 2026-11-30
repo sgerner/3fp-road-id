@@ -20,14 +20,7 @@ import {
 	slugifyLearn
 } from '#lib/server/learnCatalog.js';
 
-export {
-	canManageLearnAsset,
-	enrichLearnArticleCards,
-	ensureUniqueLearnSlug,
-	normalizeLearnPayload,
-	slugifyLearn
-};
-export const isLearnAdmin = isLearnAdminUser;
+export { enrichLearnArticleCards, ensureUniqueLearnSlug, normalizeLearnPayload, slugifyLearn };
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
