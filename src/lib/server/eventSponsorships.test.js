@@ -108,6 +108,7 @@ function createInMemorySponsorshipDb() {
 		const filters = [];
 		let pendingUpdate = null;
 		let pendingInsert = null;
+		let pendingDelete = false;
 		let headOptions = null;
 
 		const applyFilters = (rows) =>
@@ -127,6 +128,12 @@ function createInMemorySponsorshipDb() {
 			}
 
 			const matched = applyFilters(tableRows);
+
+			if (pendingDelete) {
+				const matchedSet = new Set(matched);
+				state[table] = tableRows.filter((row) => !matchedSet.has(row));
+				return { data: matched.map((r) => ({ ...r })), count: matched.length, error: null };
+			}
 
 			if (pendingUpdate) {
 				for (const row of matched) {
@@ -153,6 +160,10 @@ function createInMemorySponsorshipDb() {
 			},
 			update(patch) {
 				pendingUpdate = patch;
+				return this;
+			},
+			delete() {
+				pendingDelete = true;
 				return this;
 			},
 			eq(col, val) {
@@ -679,6 +690,7 @@ test('unavailable schema (42P01 / PGRST205) returns retryable 503 on create/canc
 		});
 		assert.equal(insertUnavailableRes.status, 503);
 		assert.equal(insertUnavailableRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 
 		const cancelMutationUnavailableRes = await cancelEventSponsorshipRequestCore({
 			supabase: makeMutationFailingClient(seededPending, missingRelationError),
@@ -718,6 +730,238 @@ test('unavailable schema (42P01 / PGRST205) returns retryable 503 on create/canc
 		assert.equal(reviewMutationOrdinaryRes.code, undefined);
 	} finally {
 		console.warn = origWarn;
+		console.error = origError;
+	}
+});
+
+test('thrown and returned transport or server failures preserve retryable 5xx semantics and failed inserts preserve prior host_group_id', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.activity_events[0].host_group_id = 'group-managed';
+
+	const seededPendingSameGroup = {
+		id: 'req-pending-same',
+		group_id: 'group-claimed',
+		requester_user_id: 'organizer-1',
+		activity_event_id: 'ride-1',
+		volunteer_event_id: null,
+		message: 'Original note',
+		status: 'pending',
+		created_at: '2026-12-01T00:00:00.000Z',
+		updated_at: '2026-12-01T00:00:00.000Z'
+	};
+
+	/**
+	 * @param {Record<string, any> | null} existingRow
+	 * @param {{ thrown?: any, error?: any, responseStatus?: number }} failure
+	 */
+	function makeSponsorshipMutationFailureClient(existingRow, failure) {
+		return {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'event_sponsorship_requests') {
+					return db.client.from(table);
+				}
+				let isMutation = false;
+				const settleMutation = () => {
+					if (failure.thrown) {
+						return Promise.reject(failure.thrown);
+					}
+					return Promise.resolve({
+						data: null,
+						error: failure.error,
+						...(failure.responseStatus !== undefined ? { status: failure.responseStatus } : {})
+					});
+				};
+				const chain = {
+					select: () => chain,
+					insert: () => {
+						isMutation = true;
+						return chain;
+					},
+					update: () => {
+						isMutation = true;
+						return chain;
+					},
+					eq: () => chain,
+					in: () => chain,
+					order: () => chain,
+					limit: () => chain,
+					maybeSingle: () =>
+						isMutation ? settleMutation() : Promise.resolve({ data: existingRow, error: null }),
+					single: () =>
+						isMutation ? settleMutation() : Promise.resolve({ data: existingRow, error: null }),
+					/**
+					 * @param {any} onFulfilled
+					 * @param {any} onRejected
+					 */
+					then: (onFulfilled, onRejected) =>
+						(isMutation
+							? settleMutation()
+							: Promise.resolve({ data: existingRow ? [existingRow] : [], error: null })
+						).then(onFulfilled, onRejected)
+				};
+				return chain;
+			}
+		};
+	}
+
+	const origError = console.error;
+	console.error = () => {};
+	try {
+		const transportFetchFailure = new TypeError('fetch failed');
+		const resetError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+		const serverException = new Error('Unexpected upstream database failure');
+		const gatewayError = Object.assign(new Error('Upstream gateway failure'), { status: 502 });
+		const statementTimeoutError = {
+			code: '57014',
+			message: 'canceling statement due to statement timeout'
+		};
+		const postgrestTransportError = {
+			code: '',
+			message: 'TypeError: fetch failed',
+			details: 'TypeError: fetch failed'
+		};
+
+		// 1. Thrown transport and server errors on existing-pending update (around line 611), new insert (around line 668),
+		//    cancel update (around line 848), and review update (around line 1382) return 5xx rather than 400 or 409,
+		//    and preserve prior host_group_id across every failed create/update path.
+		for (const [failureSpec, expectedStatus] of /** @type {const} */ ([
+			[{ thrown: transportFetchFailure }, 503],
+			[{ thrown: resetError }, 503],
+			[{ thrown: serverException }, 500],
+			[{ thrown: gatewayError }, 502],
+			[{ error: statementTimeoutError, responseStatus: 500 }, 503],
+			[{ error: postgrestTransportError, responseStatus: 0 }, 503],
+			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500]
+		])) {
+			const updateFailClient = makeSponsorshipMutationFailureClient(
+				seededPendingSameGroup,
+				failureSpec
+			);
+			const updateRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: updateFailClient,
+				serviceSupabase: updateFailClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed',
+				message: 'Updated note during outage'
+			});
+			assert.equal(updateRes.ok, false);
+			assert.equal(updateRes.status, expectedStatus);
+			assert.equal(updateRes.code, undefined);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+			const insertFailClient = makeSponsorshipMutationFailureClient(null, failureSpec);
+			const insertRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: insertFailClient,
+				serviceSupabase: insertFailClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed'
+			});
+			assert.equal(insertRes.ok, false);
+			assert.equal(insertRes.status, expectedStatus);
+			assert.equal(insertRes.code, undefined);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+			const cancelFailClient = makeSponsorshipMutationFailureClient(
+				seededPendingSameGroup,
+				failureSpec
+			);
+			const cancelRes = await cancelEventSponsorshipRequestCore({
+				supabase: cancelFailClient,
+				serviceSupabase: cancelFailClient,
+				user: { id: 'organizer-1' },
+				requestId: 'req-pending-same'
+			});
+			assert.equal(cancelRes.ok, false);
+			assert.equal(cancelRes.status, expectedStatus);
+			assert.equal(cancelRes.code, undefined);
+
+			const reviewFailClient = makeSponsorshipMutationFailureClient(
+				seededPendingSameGroup,
+				failureSpec
+			);
+			const reviewRes = await reviewEventSponsorshipRequestCore({
+				supabase: reviewFailClient,
+				serviceSupabase: reviewFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: 'req-pending-same',
+				decision: 'approve'
+			});
+			assert.equal(reviewRes.ok, false);
+			assert.equal(reviewRes.status, expectedStatus);
+			assert.equal(reviewRes.code, undefined);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		}
+
+		// 2. Client validation and conflict errors on insert still map to 400 / 409 AND preserve prior host_group_id.
+		const validationInsertClient = makeSponsorshipMutationFailureClient(null, {
+			error: { code: '23514', message: 'violates check constraint' }
+		});
+		const validationInsertRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: validationInsertClient,
+			serviceSupabase: validationInsertClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(validationInsertRes.ok, false);
+		assert.equal(validationInsertRes.status, 400);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+		const conflictInsertClient = makeSponsorshipMutationFailureClient(null, {
+			error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+		});
+		const conflictInsertRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: conflictInsertClient,
+			serviceSupabase: conflictInsertClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(conflictInsertRes.ok, false);
+		assert.equal(conflictInsertRes.status, 409);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+		// 3. If insert succeeds but clearing targetEvent.host_group_id fails afterward, the inserted request is rolled back
+		//    and the event retains its prior host_group_id.
+		const hostResetFailingClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'activity_events') {
+					return db.client.from(table);
+				}
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => db.client.from(table).select(cols, options),
+					update: () => ({
+						eq: () => Promise.reject(new TypeError('fetch failed'))
+					})
+				};
+			}
+		};
+		const hostResetFailRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: hostResetFailingClient,
+			serviceSupabase: hostResetFailingClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(hostResetFailRes.ok, false);
+		assert.equal(hostResetFailRes.status, 503);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		assert.equal(db.state.event_sponsorship_requests.length, 0);
+	} finally {
 		console.error = origError;
 	}
 });
