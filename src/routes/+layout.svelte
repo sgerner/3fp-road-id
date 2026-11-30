@@ -527,7 +527,7 @@
 		}
 		showUserMenu = false;
 		const result = await sessionReconciler.reconcile(session, options);
-		if (result.status === 'cancelled' || isLoggingOut) {
+		if (result.status === 'cancelled' || result.status === 'unauthenticated' || isLoggingOut) {
 			return result;
 		}
 		if (result.status === 'rejected') {
@@ -565,7 +565,17 @@
 		return result;
 	}
 
-	async function readActiveBrowserSession(client) {
+	function clearTransientSupabaseRefreshCooldown(client) {
+		const cachedFailure = client?.auth?.lastRefreshFailure;
+		if (cachedFailure && isTransientAuthError(cachedFailure?.result?.error)) {
+			client.auth.lastRefreshFailure = null;
+		}
+	}
+
+	async function readActiveBrowserSession(client, { clearTransientRefreshCooldown = false } = {}) {
+		if (clearTransientRefreshCooldown) {
+			clearTransientSupabaseRefreshCooldown(client);
+		}
 		try {
 			const { data: sessionData, error: sessionError } = await client.auth.getSession();
 			return {
@@ -584,7 +594,9 @@
 		if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
 		if (!sessionReconciler.needsRetry()) return;
 		const client = await ensureAuthSubscription();
-		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
+		const { session: activeSession, transientError } = await readActiveBrowserSession(client, {
+			clearTransientRefreshCooldown: true
+		});
 		if (transientError) {
 			sessionReconciler.scheduleTransientRetry({
 				userId: user?.id ?? null,
@@ -658,7 +670,9 @@
 	async function reconcileLoginPrompt() {
 		if (isMicrositeRoute || isLoggingOut) return;
 		const client = await ensureAuthSubscription();
-		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
+		const { session: activeSession, transientError } = await readActiveBrowserSession(client, {
+			clearTransientRefreshCooldown: true
+		});
 		if (activeSession?.user) {
 			const result = await reconcileAuthenticatedSession(activeSession, client, {
 				forceRefresh: true

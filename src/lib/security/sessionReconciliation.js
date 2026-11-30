@@ -90,7 +90,16 @@ function normalizeSessionSyncResult(value) {
 export function isTransientAuthError(error) {
 	if (!error || typeof error !== 'object') return false;
 	const candidate = /** @type {Record<string, any>} */ (error);
-	if (candidate.name === 'AuthRetryableFetchError') return true;
+	if (
+		candidate.name === 'AuthRetryableFetchError' ||
+		candidate.name === 'AuthUnknownError' ||
+		candidate.name === 'AbortError' ||
+		candidate.name === 'TimeoutError' ||
+		error instanceof TypeError ||
+		candidate.name === 'TypeError'
+	) {
+		return true;
+	}
 	const status = typeof candidate.status === 'number' ? candidate.status : null;
 	return status === 0 || status === 408 || status === 429 || (status !== null && status >= 500);
 }

@@ -679,10 +679,15 @@ test('createSessionReconciler retains session on transient network/5xx failure, 
 test('isTransientAuthError and scheduleTransientRetry recover when reading the browser session fails transiently', async () => {
 	assert.equal(isTransientAuthError({ name: 'AuthRetryableFetchError', status: 0 }), true);
 	assert.equal(isTransientAuthError({ name: 'AuthRetryableFetchError', status: 503 }), true);
+	assert.equal(isTransientAuthError({ name: 'AuthUnknownError' }), true);
+	assert.equal(isTransientAuthError(new TypeError('fetch failed')), true);
+	assert.equal(isTransientAuthError({ name: 'AbortError' }), true);
+	assert.equal(isTransientAuthError({ name: 'TimeoutError' }), true);
 	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 429 }), true);
 	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 408 }), true);
 	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 401 }), false);
 	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 403 }), false);
+	assert.equal(isTransientAuthError({ name: 'AuthSessionMissingError', status: 400 }), false);
 	assert.equal(isTransientAuthError(null), false);
 
 	/** @type {Array<{ callback: () => void; delayMs: number }>} */
@@ -805,6 +810,8 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	for (const transientError of [
 		{ name: 'AuthRetryableFetchError', status: 0, message: 'fetch failed' },
 		{ name: 'AuthRetryableFetchError', status: 503, message: 'Service Unavailable' },
+		{ name: 'AuthUnknownError', message: 'Unexpected token < in JSON' },
+		new TypeError('fetch failed'),
 		{ name: 'AuthApiError', status: 502, message: 'Bad Gateway' },
 		{ name: 'AuthApiError', status: 429, message: 'Too Many Requests' },
 		{ name: 'AuthApiError', status: 408, message: 'Request Timeout' }

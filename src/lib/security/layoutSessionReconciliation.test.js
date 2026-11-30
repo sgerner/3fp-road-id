@@ -234,7 +234,7 @@ let sharedBrowser = null;
 async function waitForConcurrentBrowsersToSettle() {
 	if (!existsSync('/proc')) return;
 	const selfPid = String(process.pid);
-	const deadline = Date.now() + 45_000;
+	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
 		let activeHeadlessBrowser = false;
 		try {
@@ -278,7 +278,6 @@ async function getSharedBrowserOrSkip(t) {
 }
 
 before(async () => {
-	await waitForConcurrentBrowsersToSettle();
 	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
 	let handleRequest = (_req, res) => {
 		res.statusCode = 503;
@@ -601,6 +600,10 @@ before(async () => {
 			state.tokenRefreshRequests += 1;
 			const rawBody = (await readRawBody(req)).toString('utf8');
 			if (state.transientTokenStatus !== null) {
+				if (state.transientTokenStatus === 0) {
+					req.socket.destroy();
+					return;
+				}
 				res.writeHead(state.transientTokenStatus, { 'Content-Type': 'application/json' });
 				res.end(JSON.stringify({ message: 'Auth token refresh temporarily unavailable' }));
 				return;
@@ -914,6 +917,30 @@ test('+layout.svelte clears local session on explicit 401/403 rejected credentia
 			);
 		}
 	);
+
+	// 1c. Rejected refresh_token (400 invalid_grant) with expired access_token clears localStorage and refreshes stale server state
+	await withSeededSessionPage(
+		browser,
+		buildStoredSession({ valid: false, expiredAccessToken: true }),
+		async ({ page }) => {
+			resetState();
+			await page.goto(`${origin}/profile?staleServerAuth=1`, { waitUntil: 'domcontentloaded' });
+			await page.waitForFunction((key) => window.localStorage.getItem(key) === null, STORAGE_KEY, {
+				timeout: 10000
+			});
+			await page.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+			assert.equal(state.tokenRefreshRequests >= 1, true);
+			assert.ok(
+				state.sessionRequests.some((entry) => entry.method === 'DELETE' && entry.status === 200),
+				'Expected DELETE /api/auth/session when expired access_token + rejected refresh_token clears session'
+			);
+			assert.equal(state.refreshPageDataCalls >= 1, true);
+		}
+	);
 });
 
 test('+layout.svelte preserves and retries a still-valid session across transport and 5xx transient failures', async (t) => {
@@ -1041,17 +1068,23 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 		assert.ok(state.navigatedPaths.includes('/volunteer/hosted'));
 	});
 
-	// 2c & 2d. Expired access_token + valid refresh_token across 503 /auth/v1/token outage, plus post-cookie-expiry client navigation
+	// 2c & 2d. Expired access_token + valid refresh_token across transport reset & 503 /auth/v1/token outage, plus post-cookie-expiry client navigation
 	await withSeededSessionPage(
 		browser,
 		buildStoredSession({ valid: true, expiredAccessToken: true }),
 		async ({ context, page }) => {
 			resetState();
-			state.transientTokenStatus = 503;
+			state.transientTokenStatus = 0;
 
 			await page.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
+			const deadlineTokenTransport = Date.now() + 8000;
+			while (Date.now() < deadlineTokenTransport && state.tokenRefreshRequests < 1) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			state.transientTokenStatus = 503;
+			const countBefore503 = state.tokenRefreshRequests;
 			const deadlineToken503 = Date.now() + 8000;
-			while (Date.now() < deadlineToken503 && state.tokenRefreshRequests < 1) {
+			while (Date.now() < deadlineToken503 && state.tokenRefreshRequests <= countBefore503) {
 				await new Promise((r) => setTimeout(r, 50));
 			}
 			const preservedRefreshSession = await page.evaluate(
@@ -1060,15 +1093,16 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 			);
 			assert.ok(
 				preservedRefreshSession && preservedRefreshSession.includes('valid-refresh-token'),
-				'Valid refresh_token must remain in localStorage when /auth/v1/token fails transiently with 503'
+				'Valid refresh_token must remain in localStorage when /auth/v1/token fails transiently with transport reset and 503'
 			);
 			assert.equal(
 				state.sessionRequests.some((entry) => entry.method === 'DELETE'),
 				false
 			);
 
-			// Restore /auth/v1/token without reloading -> scheduled retry in +layout.svelte mints fresh access_token and hydrates in place
+			// Restore /auth/v1/token without reloading -> retry in +layout.svelte mints fresh access_token and hydrates in place
 			state.transientTokenStatus = null;
+			await page.evaluate(() => window.dispatchEvent(new Event('online')));
 			await page.waitForFunction(
 				(expectedId) =>
 					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
