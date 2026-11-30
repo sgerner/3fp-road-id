@@ -587,22 +587,43 @@ p {
 }
 
 @media print {
+	#main-content {
+		overflow: visible !important;
+	}
+
 	body * {
 		visibility: hidden;
 	}
 
 	.printable-roster-table,
-	.printable-roster-table * {
+	.printable-roster-table *,
+	.roadid-qr-print-only,
+	.roadid-qr-print-only * {
 		visibility: visible;
 	}
 
-	.printable-roster-table {
+	.printable-roster-table,
+	.roadid-qr-print-only {
 		display: block;
 		position: absolute;
 		left: 0;
 		top: 0;
 		width: 100%;
+	}
+
+	.printable-roster-table {
 		padding: 1rem;
+	}
+
+	.roadid-qr-print-only {
+		background: #ffffff;
+		padding: 0;
+	}
+
+	.roadid-qr-print-only svg {
+		display: block;
+		max-width: 100%;
+		height: auto;
 	}
 
 	h1 {

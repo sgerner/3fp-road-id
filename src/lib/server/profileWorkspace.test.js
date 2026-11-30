@@ -766,6 +766,7 @@ test('contact draft and unified client validation block half-filled drafts and m
 		newContact: { contact_name: 'Alex', contact_phone: '', contact_relationship: 'Partner' }
 	});
 	assert.equal(blockedDraft.ok, false);
+	assert.equal(blockedDraft.targetTab, 'road-id');
 	assert.match(blockedDraft.error, /phone number/i);
 
 	const blockedMissingConsent = validateUnifiedProfileForm({
@@ -775,7 +776,14 @@ test('contact draft and unified client validation block half-filled drafts and m
 		baselineSmsCategories: { ride_reminders: false }
 	});
 	assert.equal(blockedMissingConsent.ok, false);
+	assert.equal(blockedMissingConsent.targetTab, 'sms');
 	assert.match(blockedMissingConsent.error, /consent/i);
+
+	const blockedInvalidPrimaryPhone = validateUnifiedProfileForm({
+		phone: '123'
+	});
+	assert.equal(blockedInvalidPrimaryPhone.ok, false);
+	assert.equal(blockedInvalidPrimaryPhone.targetTab, 'profile');
 
 	const snapshotA = serializeProfileWorkspaceDraft({ fullName: 'Maya', phone: '4805550101' });
 	const snapshotB = serializeProfileWorkspaceDraft({ fullName: 'Maya', phone: '(480) 555-0101' });

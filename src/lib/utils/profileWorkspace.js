@@ -285,12 +285,16 @@ export function inspectContactDraft(draft) {
  *   emergencyContacts?: Array<{ id?: any, contact_name?: string, contact_phone?: string, contact_relationship?: string }>,
  *   newContact?: { contact_name?: string, contact_phone?: string, contact_relationship?: string }
  * }} state
- * @returns {{ ok: true } | { ok: false, error: string, contactError?: string }}
+ * @returns {{ ok: true } | { ok: false, error: string, contactError?: string, targetTab?: 'profile' | 'sms' | 'road-id' }}
  */
 export function validateUnifiedProfileForm(state = {}) {
 	const rawPrimaryPhone = String(state.phone ?? '').trim();
 	if (rawPrimaryPhone && !normalizeE164PhoneNumber(rawPrimaryPhone)) {
-		return { ok: false, error: 'Enter a valid phone number in Essentials (Section 01).' };
+		return {
+			ok: false,
+			error: 'Enter a valid phone number in Essentials (Section 01).',
+			targetTab: 'profile'
+		};
 	}
 
 	const smsOverridden = state.smsPhoneOverridden === true;
@@ -301,7 +305,7 @@ export function validateUnifiedProfileForm(state = {}) {
 		: '';
 
 	if (smsOverridden && rawCustomSmsPhone && !normalizedSmsPhone) {
-		return { ok: false, error: 'Enter a valid SMS mobile number.' };
+		return { ok: false, error: 'Enter a valid SMS mobile number.', targetTab: 'sms' };
 	}
 
 	const categories = state.smsCategories ?? {};
@@ -326,16 +330,25 @@ export function validateUnifiedProfileForm(state = {}) {
 	) {
 		return {
 			ok: false,
-			error: 'Enter a separate SMS mobile number or turn off the separate SMS number switch.'
+			error: 'Enter a separate SMS mobile number or turn off the separate SMS number switch.',
+			targetTab: 'sms'
 		};
 	}
 
 	if ((state.smsConsent || hasAnyCategory) && !normalizedSmsPhone) {
-		return { ok: false, error: 'Enter a valid mobile number before enabling SMS updates.' };
+		return {
+			ok: false,
+			error: 'Enter a valid mobile number before enabling SMS updates.',
+			targetTab: 'sms'
+		};
 	}
 
 	if (hasNewlyEnabledCategory && !state.smsConsent) {
-		return { ok: false, error: 'Check the SMS consent box before enabling SMS updates.' };
+		return {
+			ok: false,
+			error: 'Check the SMS consent box before enabling SMS updates.',
+			targetTab: 'sms'
+		};
 	}
 
 	if (state.emergencyIdentityOverridden) {
@@ -343,7 +356,8 @@ export function validateUnifiedProfileForm(state = {}) {
 		if (rawOverridePhone && normalizePhoneNumber(rawOverridePhone).length < 7) {
 			return {
 				ok: false,
-				error: 'Enter a valid phone number for your Emergency ID card.'
+				error: 'Enter a valid phone number for your Emergency ID card.',
+				targetTab: 'road-id'
 			};
 		}
 	}
@@ -355,11 +369,11 @@ export function validateUnifiedProfileForm(state = {}) {
 		const cPhone = String(entry?.contact_phone ?? '').trim();
 		if (!cName) {
 			const msg = `Enter a name for Emergency Contact #${i + 1}, or remove that contact.`;
-			return { ok: false, error: msg, contactError: msg };
+			return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
 		}
 		if (!cPhone || normalizePhoneNumber(cPhone).length < 7) {
 			const msg = `Enter a valid phone number for Emergency Contact #${i + 1} (${cName}).`;
-			return { ok: false, error: msg, contactError: msg };
+			return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
 		}
 	}
 
@@ -368,13 +382,14 @@ export function validateUnifiedProfileForm(state = {}) {
 		return {
 			ok: false,
 			error: draftCheck.error,
-			contactError: draftCheck.error
+			contactError: draftCheck.error,
+			targetTab: 'road-id'
 		};
 	}
 
 	if (contacts.length + (draftCheck.isComplete ? 1 : 0) > 10) {
 		const msg = 'You can save up to 10 emergency contacts.';
-		return { ok: false, error: msg, contactError: msg };
+		return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
 	}
 
 	return { ok: true };
