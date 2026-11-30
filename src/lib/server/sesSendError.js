@@ -42,6 +42,10 @@ const ERROR_MESSAGES = new Map([
 	['Throttling', 'Amazon SES is rate limiting email sends. Wait a moment and try again.'],
 	['ThrottlingException', 'Amazon SES is rate limiting email sends. Wait a moment and try again.'],
 	[
+		'TooManyRequestsException',
+		'Amazon SES is rate limiting email sends. Wait a moment and try again.'
+	],
+	[
 		'LimitExceededException',
 		'Amazon SES sending quota has been reached. Review the account sending quota in AWS SES.'
 	]

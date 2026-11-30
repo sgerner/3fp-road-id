@@ -150,22 +150,14 @@ export function scrollReveal(node) {
 		else registerTargets();
 	};
 
-	if (typeof motionQuery.addEventListener === 'function') {
-		motionQuery.addEventListener('change', handleMotionPreferenceChange);
-	} else {
-		motionQuery.addListener(handleMotionPreferenceChange);
-	}
+	motionQuery.addEventListener('change', handleMotionPreferenceChange);
 
 	return {
 		destroy() {
 			node.removeEventListener('focusin', handleFocusIn);
 			mutationObserver?.disconnect();
 			observer?.disconnect();
-			if (typeof motionQuery.removeEventListener === 'function') {
-				motionQuery.removeEventListener('change', handleMotionPreferenceChange);
-			} else {
-				motionQuery.removeListener(handleMotionPreferenceChange);
-			}
+			motionQuery.removeEventListener('change', handleMotionPreferenceChange);
 		}
 	};
 }

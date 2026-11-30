@@ -19,6 +19,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import { enhance } from '$app/forms';
 	import { completeFormUpdate } from '#lib/client/navigation';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { fade, slide } from 'svelte/transition';
 	import { tick } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -83,7 +84,6 @@
 	let pendingDeleteAssetId = $state('');
 	let pendingAddLink = $state(false);
 	let pendingLinkUpdateAssetId = $state('');
-	let dragOverBucket = $state('');
 	let lightboxOpen = $state(false);
 	/** @type {any} */
 	let lightboxItems = $state([]);
@@ -118,56 +118,6 @@
 		if (bucket?.slug === 'photos') return `${count} photo${count !== 1 ? 's' : ''}`;
 		if (bucket?.slug === 'files') return `${count} file${count !== 1 ? 's' : ''}`;
 		return `${count} link${count !== 1 ? 's' : ''}`;
-	}
-
-	function handleFileSelect(event, bucketSlug) {
-		const files = Array.from(event.target.files || []);
-		if (files.length) {
-			activeTab = bucketSlug;
-			// Auto-submit the form
-			event.target.closest('form')?.requestSubmit();
-		}
-	}
-
-	function handleDragOver(event, bucketSlug) {
-		event.preventDefault();
-		event.stopPropagation();
-		dragOverBucket = bucketSlug;
-		if (event.dataTransfer) {
-			event.dataTransfer.dropEffect = 'copy';
-		}
-	}
-
-	function handleDragLeave(event, bucketSlug) {
-		event.preventDefault();
-		event.stopPropagation();
-		if (dragOverBucket === bucketSlug) {
-			dragOverBucket = '';
-		}
-	}
-
-	function handleDrop(event, bucketSlug) {
-		event.preventDefault();
-		event.stopPropagation();
-		dragOverBucket = '';
-		activeTab = bucketSlug;
-
-		const files = Array.from(event.dataTransfer?.files || []).filter(
-			(file) => file instanceof File
-		);
-		if (!files.length) return;
-
-		const uploadZone = event.currentTarget;
-		const form = uploadZone?.closest('form');
-		const input = form?.querySelector('input[type="file"][name="files"]');
-		if (!form || !input) return;
-
-		const transfer = new DataTransfer();
-		for (const file of files) {
-			transfer.items.add(file);
-		}
-		input.files = transfer.files;
-		form.requestSubmit();
 	}
 
 	function resetLinkForm() {
@@ -457,31 +407,29 @@
 							use:enhance={enhanceUpload(activeTab)}
 						>
 							<div class="flex-1">
-								<label
-									class="upload-zone border-surface-400-600/40 hover:border-secondary-500/60 hover:bg-surface-200-800/30 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-4 transition-colors {pendingUploadBucket ===
+								<FileUploadTrigger
+									variant="dropzone"
+									name="files"
+									multiple
+									accept={activeTab === 'photos'
+										? 'image/*'
+										: 'application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip'}
+									disabled={pendingUploadBucket === activeTab}
+									resetOnSelect={false}
+									class="upload-zone border-surface-400-600/40 hover:border-secondary-500/60 hover:bg-surface-200-800/30 transition-colors {pendingUploadBucket ===
 									activeTab
 										? 'is-uploading'
-										: ''} {dragOverBucket === activeTab ? 'is-dragging' : ''}"
-									ondragover={(event) => handleDragOver(event, activeTab)}
-									ondragenter={(event) => handleDragOver(event, activeTab)}
-									ondragleave={(event) => handleDragLeave(event, activeTab)}
-									ondrop={(event) => handleDrop(event, activeTab)}
+										: ''}"
+									dragActiveClass="is-dragging"
+									onSelectFiles={(_, { form: uploadForm }) => {
+										activeTab = bucket.slug;
+										uploadForm?.requestSubmit();
+									}}
 								>
-									<input
-										type="file"
-										name="files"
-										multiple
-										accept={activeTab === 'photos'
-											? 'image/*'
-											: 'application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip'}
-										class="hidden"
-										disabled={pendingUploadBucket === activeTab}
-										onchange={(e) => handleFileSelect(e, activeTab)}
-									/>
 									{#if pendingUploadBucket === activeTab}
-										<IconLoaderCircle class="h-5 w-5 animate-spin opacity-70" />
+										<IconLoaderCircle class="h-5 w-5 animate-spin opacity-70" aria-hidden="true" />
 									{:else}
-										<IconUpload class="h-5 w-5 opacity-50" />
+										<IconUpload class="h-5 w-5 opacity-50" aria-hidden="true" />
 									{/if}
 									<span class="text-center text-sm opacity-70">
 										{#if pendingUploadBucket === activeTab}
@@ -497,7 +445,7 @@
 											? 'JPG, PNG, WEBP up to 25MB'
 											: 'PDF, DOC, XLS, PPT, TXT up to 25MB'}
 									</span>
-								</label>
+								</FileUploadTrigger>
 							</div>
 						</form>
 					{/if}
@@ -893,17 +841,17 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.upload-zone {
+	.assets-manager :global(.upload-zone) {
 		min-height: 100px;
 	}
 
-	.upload-zone.is-uploading {
+	.assets-manager :global(.upload-zone.is-uploading) {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 70%, transparent);
 		background: color-mix(in oklab, var(--color-secondary-500) 10%, var(--color-surface-900));
 		animation: uploading-pulse 900ms ease-in-out infinite;
 	}
 
-	.upload-zone.is-dragging {
+	.assets-manager :global(.upload-zone.is-dragging) {
 		border-color: color-mix(in oklab, var(--color-secondary-500) 90%, transparent);
 		background: color-mix(in oklab, var(--color-secondary-500) 16%, var(--color-surface-900));
 	}
