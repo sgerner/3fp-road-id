@@ -1,9 +1,11 @@
+import { eventLocation } from '#lib/calendar/links.js';
+import { getCachedDateTimeFormat, toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
 	createRequestSupabaseClient,
 	createServiceSupabaseClient
-} from '#lib/server/supabaseClient';
-import { resolveVerifiedSession } from '#lib/server/session';
-import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones';
+} from '#lib/server/supabaseClient.js';
+import { resolveVerifiedSession } from '#lib/server/session.js';
+import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones.js';
 
 const MAX_OCCURRENCE_MONTHS = 18;
 const ACTIVITY_SELECT = `
@@ -66,6 +68,165 @@ function toIso(value) {
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/**
+ * Parse an offset-free civil `YYYY-MM-DD[T ]HH:mm(:ss(.sss))` string into validated components.
+ * Returns `null` when an explicit `Z` or `±HH:MM` offset is present or components are out of range.
+ * @param {string} raw
+ */
+function parseCivilDateTimeParts(raw) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/.exec(
+		raw
+	);
+	if (!match) return null;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const hour = Number(match[4]);
+	const minute = Number(match[5]);
+	const second = match[6] ? Number(match[6]) : 0;
+	const millisecond = match[7] ? Number(match[7].padEnd(3, '0')) : 0;
+	if (
+		month < 1 ||
+		month > 12 ||
+		day < 1 ||
+		day > 31 ||
+		hour < 0 ||
+		hour > 23 ||
+		minute < 0 ||
+		minute > 59 ||
+		second < 0 ||
+		second > 59
+	) {
+		return null;
+	}
+	const probe = new Date(Date.UTC(year, month - 1, day));
+	if (
+		probe.getUTCFullYear() !== year ||
+		probe.getUTCMonth() !== month - 1 ||
+		probe.getUTCDate() !== day
+	) {
+		return null;
+	}
+	return { year, month, day, hour, minute, second, millisecond };
+}
+
+/**
+ * Extract civil wall-clock components of a `Date` in `timezone`.
+ * @param {Date} date
+ * @param {string} timezone
+ */
+function getZonedDateTimeParts(date, timezone) {
+	const canonicalTz = normalizeTimezone(timezone, 'UTC');
+	const parts = getCachedDateTimeFormat(
+		canonicalTz,
+		{
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+			hourCycle: 'h23'
+		},
+		'en-US'
+	).formatToParts(date);
+	/** @type {Record<string, string>} */
+	const map = {};
+	for (const part of parts) {
+		if (part.type !== 'literal') map[part.type] = part.value;
+	}
+	const hourRaw = Number(map.hour);
+	return {
+		year: Number(map.year),
+		month: Number(map.month),
+		day: Number(map.day),
+		hour: hourRaw === 24 ? 0 : hourRaw,
+		minute: Number(map.minute),
+		second: Number(map.second),
+		millisecond: ((date.getTime() % 1000) + 1000) % 1000
+	};
+}
+
+/**
+ * Deterministically resolve civil wall-clock components in `timezone` to a UTC `Date`:
+ * - Exact single instants resolve directly.
+ * - Fall-back overlaps select the earlier (pre-transition) occurrence.
+ * - Spring-forward gaps advance forward across the DST gap (`targetWallMs - beforeOffset`).
+ * @param {{ year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond?: number }} parts
+ * @param {string} [timezone]
+ */
+function resolveCivilDateTimeToUtcDate(parts, timezone = 'UTC') {
+	const canonicalTz = normalizeTimezone(timezone, 'UTC');
+	const ms = parts.millisecond ?? 0;
+	const targetWallMs = Date.UTC(
+		parts.year,
+		parts.month - 1,
+		parts.day,
+		parts.hour,
+		parts.minute,
+		parts.second,
+		ms
+	);
+	if (canonicalTz === 'UTC') {
+		return new Date(targetWallMs);
+	}
+
+	/** @param {number} utcMs */
+	const wallMsAt = (utcMs) => {
+		const zoned = getZonedDateTimeParts(new Date(utcMs), canonicalTz);
+		return Date.UTC(
+			zoned.year,
+			zoned.month - 1,
+			zoned.day,
+			zoned.hour,
+			zoned.minute,
+			zoned.second,
+			zoned.millisecond
+		);
+	};
+	/** @param {number} utcMs */
+	const offsetAt = (utcMs) => wallMsAt(utcMs) - utcMs;
+
+	const approxUtcMs = targetWallMs - offsetAt(targetWallMs);
+	const beforeOffset = offsetAt(approxUtcMs - 6 * 3600_000);
+	const afterOffset = offsetAt(approxUtcMs + 6 * 3600_000);
+
+	const candidateBefore = targetWallMs - beforeOffset;
+	if (wallMsAt(candidateBefore) === targetWallMs) {
+		return new Date(candidateBefore);
+	}
+
+	const candidateAfter = targetWallMs - afterOffset;
+	if (wallMsAt(candidateAfter) === targetWallMs) {
+		return new Date(candidateAfter);
+	}
+
+	return new Date(candidateBefore);
+}
+
+/**
+ * Parse a `Date`, ISO timestamp with offset, or offset-free `datetime-local` string in `timezone`.
+ * @param {unknown} value
+ * @param {string | null | undefined} [timezone]
+ * @returns {string | null}
+ */
+export function toZonedIso(value, timezone = 'UTC') {
+	if (!value) return null;
+	if (value instanceof Date) {
+		return Number.isNaN(value.getTime()) ? null : value.toISOString();
+	}
+	const raw = safeTrim(value);
+	if (!raw) return null;
+	const civilParts = parseCivilDateTimeParts(raw);
+	if (civilParts) {
+		return resolveCivilDateTimeToUtcDate(
+			civilParts,
+			normalizeTimezone(timezone, 'UTC')
+		).toISOString();
+	}
+	return toIso(raw);
+}
+
 function normalizeOccurrenceStartKey(value) {
 	return toIso(value) || safeTrim(value);
 }
@@ -110,24 +271,50 @@ function parseDateOnly(value) {
 	if (!value) return null;
 	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
 	if (!match) return null;
+	const year = Number(match[1]);
+	const month = Number(match[2]) - 1;
+	const day = Number(match[3]);
+	const probe = new Date(Date.UTC(year, month, day));
+	if (
+		probe.getUTCFullYear() !== year ||
+		probe.getUTCMonth() !== month ||
+		probe.getUTCDate() !== day
+	) {
+		return null;
+	}
+	return { year, month, day };
+}
+
+function formatDateOnlyParts({ year, month, day }) {
+	return `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(
+		day
+	).padStart(2, '0')}`;
+}
+
+function addCivilMonthsParts({ year, month, day }, months) {
+	const totalMonths = year * 12 + month + months;
+	const nextYear = Math.floor(totalMonths / 12);
+	const nextMonth = ((totalMonths % 12) + 12) % 12;
+	const daysInNextMonth = new Date(Date.UTC(nextYear, nextMonth + 1, 0)).getUTCDate();
 	return {
-		year: Number(match[1]),
-		month: Number(match[2]) - 1,
-		day: Number(match[3])
+		year: nextYear,
+		month: nextMonth,
+		day: Math.min(day, daysInNextMonth)
 	};
 }
 
-function buildUtcDateFromParts({ year, month, day }, templateDate) {
-	return new Date(
-		Date.UTC(
+function buildZonedDateFromCivilParts({ year, month, day }, templateParts, timezone) {
+	return resolveCivilDateTimeToUtcDate(
+		{
 			year,
-			month,
+			month: month + 1,
 			day,
-			templateDate.getUTCHours(),
-			templateDate.getUTCMinutes(),
-			templateDate.getUTCSeconds(),
-			templateDate.getUTCMilliseconds()
-		)
+			hour: templateParts.hour,
+			minute: templateParts.minute,
+			second: templateParts.second,
+			millisecond: templateParts.millisecond
+		},
+		timezone
 	);
 }
 
@@ -138,12 +325,6 @@ function isoWeekday(date) {
 
 function startOfUtcDay(date) {
 	return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
-function endOfUtcDay(date) {
-	return new Date(
-		Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23, 59, 59, 999)
-	);
 }
 
 function addUtcDays(date, days) {
@@ -158,7 +339,7 @@ function addUtcMonths(date, months) {
 	return next;
 }
 
-function formatOccurrenceTitle(activity, occurrence) {
+export function formatOccurrenceTitle(activity, occurrence) {
 	return safeTrim(occurrence?.title_override) || safeTrim(activity?.title) || 'Ride';
 }
 
@@ -235,8 +416,8 @@ export function normalizeRidePayload(payload = {}) {
 			status: safeTrim(payload.status) || 'draft',
 			timezone: canonicalTimezone,
 			is_host: coerceBoolean(payload.isHost ?? payload.is_host, true),
-			starts_at: toIso(payload.startsAt ?? payload.starts_at),
-			ends_at: toIso(payload.endsAt ?? payload.ends_at),
+			starts_at: toZonedIso(payload.startsAt ?? payload.starts_at, canonicalTimezone),
+			ends_at: toZonedIso(payload.endsAt ?? payload.ends_at, canonicalTimezone),
 			start_location_name: safeTrim(payload.startLocationName ?? payload.start_location_name),
 			start_location_address:
 				safeTrim(payload.startLocationAddress ?? payload.start_location_address) || null,
@@ -317,27 +498,46 @@ export function normalizeRidePayload(payload = {}) {
 	};
 }
 
-function generateWeeklyOccurrences({ templateStart, durationMs, rule, horizonEnd, exclusions }) {
+function generateWeeklyOccurrences({
+	templateStart,
+	templateParts,
+	timezone,
+	durationMs,
+	rule,
+	horizonDateKey,
+	exclusions
+}) {
+	/** @type {Array<{ starts_at: string, ends_at: string }>} */
 	const results = [];
 	const firstDate = parseDateOnly(rule.starts_on);
-	if (!firstDate) return results;
+	const horizonDate = parseDateOnly(horizonDateKey);
+	if (!firstDate || !horizonDate) return results;
 	const cursor = startOfUtcDay(new Date(Date.UTC(firstDate.year, firstDate.month, firstDate.day)));
-	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateStart)];
-	for (let day = new Date(cursor); day <= horizonEnd; day = addUtcDays(day, 1)) {
-		const diffDays = Math.floor((day.getTime() - cursor.getTime()) / 86_400_000);
+	const horizonCursor = startOfUtcDay(
+		new Date(Date.UTC(horizonDate.year, horizonDate.month, horizonDate.day))
+	);
+	const templateCivilDay = new Date(
+		Date.UTC(templateParts.year, templateParts.month - 1, templateParts.day)
+	);
+	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateCivilDay)];
+	for (let day = new Date(cursor); day <= horizonCursor; day = addUtcDays(day, 1)) {
+		const diffDays = Math.round((day.getTime() - cursor.getTime()) / 86_400_000);
 		const weekIndex = Math.floor(diffDays / 7);
 		if (weekIndex % rule.interval_count !== 0) continue;
 		if (!weekdays.includes(isoWeekday(day))) continue;
-		const startsAt = buildUtcDateFromParts(
+		const candidateDateKey = toDateOnlyUtc(day);
+		const startsAt = buildZonedDateFromCivilParts(
 			{
 				year: day.getUTCFullYear(),
 				month: day.getUTCMonth(),
 				day: day.getUTCDate()
 			},
-			templateStart
+			templateParts,
+			timezone
 		);
 		if (startsAt < templateStart) continue;
-		if (exclusions.has(toDateOnlyUtc(startsAt))) continue;
+		const zonedDateKey = toEventDateKey(startsAt, timezone) || candidateDateKey;
+		if (exclusions.has(candidateDateKey) || exclusions.has(zonedDateKey)) continue;
 		results.push({
 			starts_at: startsAt.toISOString(),
 			ends_at: new Date(startsAt.getTime() + durationMs).toISOString()
@@ -361,16 +561,30 @@ function nthWeekdayOfMonth(year, month, weekday, position) {
 	return dates[position - 1] ?? null;
 }
 
-function generateMonthlyOccurrences({ templateStart, durationMs, rule, horizonEnd, exclusions }) {
+function generateMonthlyOccurrences({
+	templateStart,
+	templateParts,
+	timezone,
+	durationMs,
+	rule,
+	horizonDateKey,
+	exclusions
+}) {
+	/** @type {Array<{ starts_at: string, ends_at: string }>} */
 	const results = [];
 	const startDate = parseDateOnly(rule.starts_on);
-	if (!startDate) return results;
+	const horizonDate = parseDateOnly(horizonDateKey);
+	if (!startDate || !horizonDate) return results;
 	const origin = new Date(Date.UTC(startDate.year, startDate.month, 1));
-	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateStart)];
+	const horizonMonth = new Date(Date.UTC(horizonDate.year, horizonDate.month, 1));
+	const templateCivilDay = new Date(
+		Date.UTC(templateParts.year, templateParts.month - 1, templateParts.day)
+	);
+	const weekdays = rule.by_weekdays.length ? rule.by_weekdays : [isoWeekday(templateCivilDay)];
 	const positions = rule.by_set_positions.length ? rule.by_set_positions : [1];
 	for (
 		let monthCursor = new Date(origin);
-		monthCursor <= horizonEnd;
+		monthCursor <= horizonMonth;
 		monthCursor = addUtcMonths(monthCursor, 1)
 	) {
 		const monthDelta =
@@ -386,17 +600,20 @@ function generateMonthlyOccurrences({ templateStart, durationMs, rule, horizonEn
 					position
 				);
 				if (!day) continue;
-				const startsAt = buildUtcDateFromParts(
+				const candidateDateKey = toDateOnlyUtc(day);
+				if (candidateDateKey > horizonDateKey) continue;
+				const startsAt = buildZonedDateFromCivilParts(
 					{
 						year: day.getUTCFullYear(),
 						month: day.getUTCMonth(),
 						day: day.getUTCDate()
 					},
-					templateStart
+					templateParts,
+					timezone
 				);
 				if (startsAt < templateStart) continue;
-				if (startsAt > horizonEnd) continue;
-				if (exclusions.has(toDateOnlyUtc(startsAt))) continue;
+				const zonedDateKey = toEventDateKey(startsAt, timezone) || candidateDateKey;
+				if (exclusions.has(candidateDateKey) || exclusions.has(zonedDateKey)) continue;
 				results.push({
 					starts_at: startsAt.toISOString(),
 					ends_at: new Date(startsAt.getTime() + durationMs).toISOString()
@@ -422,6 +639,11 @@ export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = [
 		];
 	}
 
+	const timezone = normalizeTimezone(activity.timezone, 'UTC');
+	const templateParts = getZonedDateTimeParts(templateStart, timezone);
+	const templateDateKey = toEventDateKey(templateStart, timezone) || toDateOnlyUtc(templateStart);
+	const untilOn = safeTrim(recurrenceRule.until_on) || null;
+
 	const rule = {
 		frequency: safeTrim(recurrenceRule.frequency),
 		interval_count: Math.max(1, toInteger(recurrenceRule.interval_count) ?? 1),
@@ -435,13 +657,23 @@ export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = [
 				.map((value) => toInteger(value))
 				.filter(Boolean)
 		),
-		starts_on: safeTrim(recurrenceRule.starts_on) || toDateOnlyUtc(templateStart),
-		until_on: safeTrim(recurrenceRule.until_on) || null
+		starts_on: safeTrim(recurrenceRule.starts_on) || templateDateKey,
+		until_on: untilOn
 	};
 
-	const horizonEnd = rule.until_on
-		? endOfUtcDay(new Date(`${rule.until_on}T00:00:00.000Z`))
-		: endOfUtcDay(addUtcMonths(templateStart, MAX_OCCURRENCE_MONTHS));
+	const horizonDateKey =
+		rule.until_on && parseDateOnly(rule.until_on)
+			? rule.until_on
+			: formatDateOnlyParts(
+					addCivilMonthsParts(
+						{
+							year: templateParts.year,
+							month: templateParts.month - 1,
+							day: templateParts.day
+						},
+						MAX_OCCURRENCE_MONTHS
+					)
+				);
 	const exclusionDates = new Set();
 	for (const exclusion of exclusions) {
 		const start = parseDateOnly(exclusion.starts_on);
@@ -460,16 +692,20 @@ export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = [
 		rule.frequency === 'monthly'
 			? generateMonthlyOccurrences({
 					templateStart,
+					templateParts,
+					timezone,
 					durationMs,
 					rule,
-					horizonEnd,
+					horizonDateKey,
 					exclusions: exclusionDates
 				})
 			: generateWeeklyOccurrences({
 					templateStart,
+					templateParts,
+					timezone,
 					durationMs,
 					rule,
-					horizonEnd,
+					horizonDateKey,
 					exclusions: exclusionDates
 				});
 
@@ -478,19 +714,32 @@ export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = [
 	);
 }
 
+/**
+ * @param {any} supabase
+ * @param {any} activityEventId
+ * @param {Array<Record<string, any>>} schedule
+ * @param {{ cutoffStart?: string | Date | null, timezone?: string | null }} [options]
+ */
 export async function syncActivityOccurrences(
 	supabase,
 	activityEventId,
 	schedule,
-	{ cutoffStart = null } = {}
+	{ cutoffStart = null, timezone = 'UTC' } = {}
 ) {
-	const cutoffIso = cutoffStart ? toIso(cutoffStart) : null;
+	const cutoffIso = cutoffStart ? toZonedIso(cutoffStart, timezone) : null;
+	const earliestScheduleStart = schedule.length
+		? normalizeOccurrenceStartKey(schedule[0]?.starts_at)
+		: null;
+	const queryFloorIso =
+		cutoffIso && earliestScheduleStart && earliestScheduleStart < cutoffIso
+			? earliestScheduleStart
+			: cutoffIso;
 	let occurrenceQuery = supabase
 		.from('activity_occurrences')
 		.select('*')
 		.eq('activity_event_id', activityEventId)
 		.order('starts_at', { ascending: true });
-	if (cutoffIso) occurrenceQuery = occurrenceQuery.gte('starts_at', cutoffIso);
+	if (queryFloorIso) occurrenceQuery = occurrenceQuery.gte('starts_at', queryFloorIso);
 	const { data: existingRows, error: existingError } = await occurrenceQuery;
 	if (existingError) throw existingError;
 
@@ -537,6 +786,7 @@ export async function syncActivityOccurrences(
 	for (const row of existing) {
 		const startKey = normalizeOccurrenceStartKey(row.starts_at);
 		if (!row.is_generated) continue;
+		if (cutoffIso && startKey && startKey < cutoffIso) continue;
 		if (wantedStarts.has(startKey)) continue;
 		const { error } = await supabase
 			.from('activity_occurrences')
@@ -868,7 +1118,12 @@ export async function loadRideById(supabase, id, options = {}) {
 export async function upsertActivityRelations(
 	supabase,
 	activityEventId,
-	{ difficultyLevelIds = [], ridingDisciplineIds = [], emailTemplates = [], hostIds = [] } = {}
+	{
+		difficultyLevelIds = [],
+		ridingDisciplineIds = [],
+		emailTemplates = [],
+		hostIds = undefined
+	} = {}
 ) {
 	await supabase
 		.from('activity_x_ride_difficulty_levels')
@@ -898,16 +1153,49 @@ export async function upsertActivityRelations(
 		if (error) throw error;
 	}
 
-	const uniqueHostIds = uniq(hostIds.map((id) => safeTrim(id)).filter(Boolean));
-	await supabase.from('activity_hosts').delete().eq('activity_event_id', activityEventId);
-	if (uniqueHostIds.length) {
-		const { error } = await supabase.from('activity_hosts').insert(
-			uniqueHostIds.map((userId) => ({
-				activity_event_id: activityEventId,
-				user_id: userId
-			}))
-		);
-		if (error) throw error;
+	if (Array.isArray(hostIds)) {
+		const uniqueHostIds = uniq(hostIds.map((id) => safeTrim(id)).filter(Boolean));
+		if (!uniqueHostIds.length) {
+			const { error } = await supabase
+				.from('activity_hosts')
+				.delete()
+				.eq('activity_event_id', activityEventId);
+			if (error) throw error;
+		} else {
+			const { data: existingHosts, error: existingHostsError } = await supabase
+				.from('activity_hosts')
+				.select('user_id')
+				.eq('activity_event_id', activityEventId);
+			if (existingHostsError) throw existingHostsError;
+
+			const existingIds = new Set(
+				asArray(existingHosts)
+					.map((row) => safeTrim(row?.user_id))
+					.filter(Boolean)
+			);
+			const wantedIds = new Set(uniqueHostIds);
+			const toInsert = uniqueHostIds.filter((userId) => !existingIds.has(userId));
+			const toRemove = Array.from(existingIds).filter((userId) => !wantedIds.has(userId));
+
+			if (toInsert.length) {
+				const { error } = await supabase.from('activity_hosts').insert(
+					toInsert.map((userId) => ({
+						activity_event_id: activityEventId,
+						user_id: userId
+					}))
+				);
+				if (error) throw error;
+			}
+
+			for (const removedUserId of toRemove) {
+				const { error } = await supabase
+					.from('activity_hosts')
+					.delete()
+					.eq('activity_event_id', activityEventId)
+					.eq('user_id', removedUserId);
+				if (error) throw error;
+			}
+		}
 	}
 
 	await supabase.from('activity_email_templates').delete().eq('activity_event_id', activityEventId);
@@ -925,6 +1213,124 @@ export async function upsertActivityRelations(
 		);
 		if (error) throw error;
 	}
+}
+
+/**
+ * Build a non-destructive `activity_occurrences` update patch that normalizes timestamps
+ * in the venue timezone and retains existing coordinates unless the location is changed or cleared.
+ * @param {Record<string, any>} occurrence
+ * @param {Record<string, any>} [payload]
+ * @param {string | null | undefined} [timezone]
+ */
+export function buildOccurrencePatch(occurrence, payload = {}, timezone = 'UTC') {
+	const canonicalTz = normalizeTimezone(timezone, 'UTC');
+	const hasTitleOverride = 'titleOverride' in payload || 'title_override' in payload;
+	const rawStartsAt = payload.startsAt ?? payload.starts_at;
+	const rawEndsAt = payload.endsAt ?? payload.ends_at;
+	const nextStartsAt =
+		rawStartsAt !== undefined && rawStartsAt !== null && safeTrim(rawStartsAt) !== ''
+			? toZonedIso(rawStartsAt, canonicalTz)
+			: occurrence.starts_at;
+	const nextEndsAt =
+		rawEndsAt !== undefined && rawEndsAt !== null && safeTrim(rawEndsAt) !== ''
+			? toZonedIso(rawEndsAt, canonicalTz)
+			: occurrence.ends_at;
+	if (!nextStartsAt || !nextEndsAt) {
+		return { patch: null, error: 'Valid occurrence start and end times are required.' };
+	}
+
+	const resolveLocationOverride = (
+		/** @type {'start' | 'end'} */ prefix,
+		/** @type {string | null} */ existingName,
+		/** @type {string | null} */ existingAddress,
+		/** @type {number | null} */ existingLat,
+		/** @type {number | null} */ existingLng
+	) => {
+		const camelName = `${prefix}LocationName`;
+		const snakeName = `${prefix}_location_name`;
+		const camelAddr = `${prefix}LocationAddress`;
+		const snakeAddr = `${prefix}_location_address`;
+		const camelLat = `${prefix}Latitude`;
+		const snakeLat = `${prefix}_latitude`;
+		const camelLng = `${prefix}Longitude`;
+		const snakeLng = `${prefix}_longitude`;
+
+		const hasName = camelName in payload || snakeName in payload;
+		const hasAddr = camelAddr in payload || snakeAddr in payload;
+		const hasLat = camelLat in payload || snakeLat in payload;
+		const hasLng = camelLng in payload || snakeLng in payload;
+
+		const prevName = safeTrim(existingName) || null;
+		const prevAddr = safeTrim(existingAddress) || null;
+		const nextName = hasName
+			? safeTrim(payload[camelName] ?? payload[snakeName]) || null
+			: prevName;
+		const nextAddr = hasAddr
+			? safeTrim(payload[camelAddr] ?? payload[snakeAddr]) || null
+			: prevAddr;
+
+		const locationEmptied = !nextName && !nextAddr && (hasName || hasAddr);
+		const locationTextChanged =
+			(hasName && nextName !== prevName) || (hasAddr && nextAddr !== prevAddr);
+
+		let nextLat = existingLat ?? null;
+		let nextLng = existingLng ?? null;
+
+		if (locationEmptied || (!nextName && !nextAddr && !hasLat && !hasLng)) {
+			nextLat = null;
+			nextLng = null;
+		} else if (hasLat || hasLng) {
+			nextLat = toNumber(payload[camelLat] ?? payload[snakeLat]);
+			nextLng = toNumber(payload[camelLng] ?? payload[snakeLng]);
+		} else if (locationTextChanged) {
+			nextLat = null;
+			nextLng = null;
+		}
+
+		return {
+			name: nextName,
+			address: nextAddr,
+			latitude: nextLat,
+			longitude: nextLng
+		};
+	};
+
+	const startLoc = resolveLocationOverride(
+		'start',
+		occurrence.start_location_name,
+		occurrence.start_location_address,
+		occurrence.start_latitude,
+		occurrence.start_longitude
+	);
+	const endLoc = resolveLocationOverride(
+		'end',
+		occurrence.end_location_name,
+		occurrence.end_location_address,
+		occurrence.end_latitude,
+		occurrence.end_longitude
+	);
+
+	return {
+		error: null,
+		patch: {
+			title_override: hasTitleOverride
+				? safeTrim(payload.titleOverride ?? payload.title_override) || null
+				: (occurrence.title_override ?? null),
+			starts_at: nextStartsAt,
+			ends_at: nextEndsAt,
+			status: safeTrim(payload.status) || occurrence.status,
+			start_location_name: startLoc.name,
+			start_location_address: startLoc.address,
+			start_latitude: startLoc.latitude,
+			start_longitude: startLoc.longitude,
+			end_location_name: endLoc.name,
+			end_location_address: endLoc.address,
+			end_latitude: endLoc.latitude,
+			end_longitude: endLoc.longitude,
+			is_generated: false,
+			updated_at: new Date().toISOString()
+		}
+	};
 }
 
 export function buildOccurrenceView(activity, rideDetails, occurrence) {
@@ -952,11 +1358,27 @@ function renderTemplateLine(value) {
 }
 
 export function renderRideEmailTemplate(templateText, context) {
+	let output = safeTrim(templateText);
+	const hasExplicitFinishToken =
+		output.includes('{{end_location}}') ||
+		output.includes('{{finish_location}}') ||
+		output.includes('{{finish_line}}');
+	const finishLine = renderTemplateLine(context.finishLine);
+	if (!hasExplicitFinishToken && finishLine && output.includes('{{start_location}}')) {
+		output = output.replace(
+			/^.*\{\{start_location\}\}.*$/m,
+			(matchedLine) => `${matchedLine}\n${finishLine}`
+		);
+	}
+
 	const replacements = {
 		'{{ride_title}}': context.rideTitle,
 		'{{ride_date}}': context.rideDate,
 		'{{ride_time}}': context.rideTime,
 		'{{start_location}}': context.startLocation,
+		'{{end_location}}': context.endLocation ?? '',
+		'{{finish_location}}': context.finishLocation ?? context.endLocation ?? '',
+		'{{finish_line}}': finishLine,
 		'{{participant_name}}': context.participantName,
 		'{{ride_url}}': context.rideUrl,
 		'{{pace_line}}': renderTemplateLine(context.paceLine),
@@ -964,7 +1386,6 @@ export function renderRideEmailTemplate(templateText, context) {
 		'{{waiver_line}}': renderTemplateLine(context.waiverLine)
 	};
 
-	let output = safeTrim(templateText);
 	for (const [token, replacement] of Object.entries(replacements)) {
 		output = output.split(token).join(replacement ?? '');
 	}
@@ -977,14 +1398,15 @@ export function formatRideDateTimeRange(startsAt, endsAt, timezone = 'UTC') {
 	if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
 		return { rideDate: '', rideTime: '' };
 	}
+	const canonicalTz = normalizeTimezone(timezone, 'UTC');
 	const dateFormatter = new Intl.DateTimeFormat('en-US', {
-		timeZone: timezone,
+		timeZone: canonicalTz,
 		weekday: 'short',
 		month: 'short',
 		day: 'numeric'
 	});
 	const timeFormatter = new Intl.DateTimeFormat('en-US', {
-		timeZone: timezone,
+		timeZone: canonicalTz,
 		hour: 'numeric',
 		minute: '2-digit'
 	});
@@ -1000,11 +1422,23 @@ export function buildRideReminderContext({ activity, rideDetails, occurrence, rs
 		occurrence.ends_at,
 		activity.timezone
 	);
+	const startLocation =
+		eventLocation(
+			safeTrim(occurrence?.start_location_name) || safeTrim(activity?.start_location_name),
+			safeTrim(occurrence?.start_location_address) || safeTrim(activity?.start_location_address)
+		) || safeTrim(activity?.start_location_name);
+	const endLocation = eventLocation(
+		safeTrim(occurrence?.end_location_name) || safeTrim(rideDetails?.end_location_name),
+		safeTrim(occurrence?.end_location_address) || safeTrim(rideDetails?.end_location_address)
+	);
 	return {
-		rideTitle: activity.title,
+		rideTitle: formatOccurrenceTitle(activity, occurrence),
 		rideDate,
 		rideTime,
-		startLocation: safeTrim(occurrence.start_location_name) || activity.start_location_name,
+		startLocation,
+		endLocation,
+		finishLocation: endLocation,
+		finishLine: endLocation ? `Finish: ${endLocation}` : '',
 		participantName: rsvp.participant_name,
 		rideUrl,
 		paceLine: rideDetails?.pace_notes ? `Pace: ${rideDetails.pace_notes}` : '',
@@ -1013,6 +1447,32 @@ export function buildRideReminderContext({ activity, rideDetails, occurrence, rs
 			: '',
 		waiverLine: rideDetails?.waiver_required ? 'A waiver is required before the ride.' : ''
 	};
+}
+
+export function buildRideSmsReminderBody({ activity, rideDetails, occurrence, when, detailsUrl }) {
+	const clean = (/** @type {unknown} */ value, /** @type {number} */ max) =>
+		String(value || '')
+			.trim()
+			.replace(/\s+/g, ' ')
+			.slice(0, max);
+	const title = clean(occurrence?.title_override || activity?.title, 90) || 'your ride';
+	const location = clean(
+		occurrence?.start_location_name ||
+			occurrence?.start_location_address ||
+			activity?.start_location_name ||
+			activity?.start_location_address,
+		80
+	);
+	const finish = clean(
+		occurrence?.end_location_name ||
+			occurrence?.end_location_address ||
+			rideDetails?.end_location_name ||
+			rideDetails?.end_location_address,
+		80
+	);
+	const locationLine = location ? ` Meet: ${location}.` : '';
+	const finishLine = finish ? ` Finish: ${finish}.` : '';
+	return `3FP: Reminder for ${title} on ${when}.${locationLine}${finishLine} Details: ${detailsUrl}`;
 }
 
 export async function getCronSecretVerifier(secretName, providedSecret) {

@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { toEventDateKey } from '#lib/calendar/monthGrid';
 import {
 	buildOccurrenceSchedule,
 	ensureUniqueActivitySlug,
@@ -186,7 +187,9 @@ export async function POST(event) {
 				by_weekdays: payload.recurrence.by_weekdays,
 				by_set_positions:
 					payload.recurrence.frequency === 'monthly' ? payload.recurrence.by_set_positions : null,
-				starts_on: payload.activity.starts_at.slice(0, 10),
+				starts_on:
+					toEventDateKey(payload.activity.starts_at, payload.activity.timezone) ||
+					payload.activity.starts_at.slice(0, 10),
 				until_on: payload.recurrence.until_on
 			}
 		: null;
@@ -215,14 +218,23 @@ export async function POST(event) {
 		}
 	}
 
+	const explicitHostIds = Array.isArray(rawPayload?.hostUserIds)
+		? rawPayload.hostUserIds
+		: Array.isArray(rawPayload?.host_user_ids)
+			? rawPayload.host_user_ids
+			: undefined;
+
 	await upsertActivityRelations(writeSupabase, activity.id, {
 		difficultyLevelIds: payload.difficultyLevelIds,
 		ridingDisciplineIds: payload.ridingDisciplineIds,
-		emailTemplates: payload.emailTemplates
+		emailTemplates: payload.emailTemplates,
+		hostIds: explicitHostIds
 	});
 
 	const schedule = buildOccurrenceSchedule(activityInsert, recurrenceRule, payload.exclusions);
-	await syncActivityOccurrences(writeSupabase, activity.id, schedule);
+	await syncActivityOccurrences(writeSupabase, activity.id, schedule, {
+		timezone: payload.activity.timezone
+	});
 	await refreshActivityNextOccurrence(writeSupabase, activity.id);
 
 	let sponsorshipRequest = null;

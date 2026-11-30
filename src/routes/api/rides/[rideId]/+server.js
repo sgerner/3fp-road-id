@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { toEventDateKey } from '#lib/calendar/monthGrid';
 import {
 	buildOccurrenceSchedule,
 	canManageActivity,
@@ -9,6 +10,7 @@ import {
 	normalizeRidePayload,
 	refreshActivityNextOccurrence,
 	syncActivityOccurrences,
+	toZonedIso,
 	upsertActivityRelations
 } from '#lib/server/activities';
 import { UNAUTHORIZED_HOST_GROUP_MESSAGE } from '#lib/server/apiV1Errors';
@@ -135,7 +137,7 @@ export async function PUT(event) {
 		payload.activity.slug || payload.activity.title || existing.slug,
 		rideId
 	);
-	const cutoffStart = rawPayload?.cutoffStart ?? null;
+	const rawCutoffStart = rawPayload?.cutoffStart ?? null;
 	const nextHostUserId = resolveUpdatedRideHostUserId({
 		existingHostUserId: existing.host_user_id,
 		editorUserId: user.id,
@@ -211,9 +213,12 @@ export async function PUT(event) {
 		}
 	}
 
+	const cutoffStart = rawCutoffStart ? toZonedIso(rawCutoffStart, updatedActivity.timezone) : null;
+
 	/** @type {any} */
 	let recurrenceRule = null;
 	if (payload.recurrence.enabled) {
+		const effectiveStartIso = cutoffStart || updatedActivity.starts_at;
 		recurrenceRule = {
 			activity_event_id: rideId,
 			updated_at: nowIso,
@@ -222,7 +227,9 @@ export async function PUT(event) {
 			by_weekdays: payload.recurrence.by_weekdays,
 			by_set_positions:
 				payload.recurrence.frequency === 'monthly' ? payload.recurrence.by_set_positions : null,
-			starts_on: (cutoffStart || updatedActivity.starts_at).slice(0, 10),
+			starts_on:
+				toEventDateKey(effectiveStartIso, updatedActivity.timezone) ||
+				effectiveStartIso.slice(0, 10),
 			until_on: payload.recurrence.until_on
 		};
 		const { error } = await supabase
@@ -236,15 +243,24 @@ export async function PUT(event) {
 		await supabase.from('activity_recurrence_rules').delete().eq('activity_event_id', rideId);
 	}
 
+	const explicitHostIds = Array.isArray(rawPayload?.hostUserIds)
+		? rawPayload.hostUserIds
+		: Array.isArray(rawPayload?.host_user_ids)
+			? rawPayload.host_user_ids
+			: undefined;
+
 	await upsertActivityRelations(supabase, rideId, {
 		difficultyLevelIds: payload.difficultyLevelIds,
 		ridingDisciplineIds: payload.ridingDisciplineIds,
 		emailTemplates: payload.emailTemplates,
-		hostIds: rawPayload?.hostUserIds ?? []
+		hostIds: explicitHostIds
 	});
 
 	const schedule = buildOccurrenceSchedule(updatedActivity, recurrenceRule, payload.exclusions);
-	await syncActivityOccurrences(supabase, rideId, schedule, { cutoffStart });
+	await syncActivityOccurrences(supabase, rideId, schedule, {
+		cutoffStart,
+		timezone: updatedActivity.timezone
+	});
 	await refreshActivityNextOccurrence(supabase, rideId);
 
 	let sponsorshipRequest = null;
