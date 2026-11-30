@@ -11,9 +11,8 @@
 	import ManageFilterToolbar, { type ToolbarSelectFilter } from './ManageFilterToolbar.svelte';
 	import ManageShiftHeader, { type ShiftHeaderBadge } from './ManageShiftHeader.svelte';
 	import {
-		buildVolunteerQuestionCsvCells,
 		buildVolunteerQuestionCsvColumns,
-		formatCsvCell,
+		buildVolunteerRosterCsv,
 		resolveVolunteerResponseEntries,
 		type VolunteerCustomQuestion,
 		type VolunteerResponseRecord
@@ -280,42 +279,7 @@
 	const orderedCustomQuestions = $derived(buildVolunteerQuestionCsvColumns(customQuestions));
 
 	function exportCsv() {
-		const { questions: csvQuestions, headers: questionHeaders } = orderedCustomQuestions;
-		const headerRow = [
-			formatCsvCell('Volunteer Name'),
-			formatCsvCell('Email'),
-			formatCsvCell('Phone'),
-			formatCsvCell('Emergency Contact Name'),
-			formatCsvCell('Emergency Contact Phone'),
-			formatCsvCell('Shift'),
-			formatCsvCell('Shift Time'),
-			formatCsvCell('Status'),
-			...questionHeaders
-		].join(',');
-
-		const rows = [headerRow];
-
-		allShiftsWithVolunteers.forEach((group) => {
-			const opportunityTitle = group.shift?.opportunityTitle ?? '';
-			const shiftLabel = group.shift?.optionLabel ?? group.shift?.windowLabel ?? '';
-			group.volunteers.forEach((v) => {
-				const responseCells = buildVolunteerQuestionCsvCells(v.responses, csvQuestions);
-				const row = [
-					formatCsvCell(v.name),
-					formatCsvCell(v.email),
-					formatCsvCell(v.phone),
-					formatCsvCell(v.emergencyContactName),
-					formatCsvCell(v.emergencyContactPhone),
-					formatCsvCell(opportunityTitle),
-					formatCsvCell(shiftLabel),
-					formatCsvCell(v.status),
-					...responseCells
-				].join(',');
-				rows.push(row);
-			});
-		});
-
-		const csvBody = rows.join('\n') + '\n';
+		const csvBody = buildVolunteerRosterCsv(allShiftsWithVolunteers, customQuestions);
 		const encodedUri = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvBody);
 		const link = document.createElement('a');
 		link.setAttribute('href', encodedUri);

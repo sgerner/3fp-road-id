@@ -348,20 +348,49 @@ export function resolveVolunteerResponseEntries(responses, customQuestions, opti
 	return entries;
 }
 
+// eslint-disable-next-line no-control-regex -- Hidden leading controls/whitespace must not bypass CSV formula protection.
+const CSV_FORMULA_LEADING_RE = /^[\s\u0000-\u001f\u007f-\u009f\p{Cf}]*[=+\-@]/u;
+
+const BASE_ROSTER_CSV_HEADERS = [
+	'Volunteer Name',
+	'Email',
+	'Phone',
+	'Emergency Contact Name',
+	'Emergency Contact Phone',
+	'Shift',
+	'Shift Time',
+	'Status'
+];
+
 /**
- * Escapes a value as an RFC-4180 double-quoted CSV cell.
+ * Prefixes spreadsheet formula-leading values (including values preceded by
+ * whitespace or ASCII/Unicode control/format characters) with a literal single quote (`'`).
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function sanitizeCsvCellValue(value) {
+	if (value === null || value === undefined) return '';
+	const text = String(value);
+	return CSV_FORMULA_LEADING_RE.test(text) ? `'${text}` : text;
+}
+
+/**
+ * Escapes a value as a formula-safe RFC-4180 double-quoted CSV cell, prefixing
+ * formula-leading values with a literal single quote (`'`) and doubling embedded quotes.
  *
  * @param {unknown} value
  * @returns {string}
  */
 export function formatCsvCell(value) {
-	if (value === null || value === undefined) return '""';
-	const str = String(value).replace(/"/g, '""');
-	return `"${str}"`;
+	const sanitized = sanitizeCsvCellValue(value);
+	return `"${sanitized.replace(/"/g, '""')}"`;
 }
 
+export const formatCsvValue = formatCsvCell;
+
 /**
- * Builds ordered custom question metadata and escaped CSV header cells.
+ * Builds ordered custom question metadata and formula-safe CSV header cells.
  *
  * @param {VolunteerCustomQuestion[] | null | undefined} customQuestions
  * @returns {{ questions: VolunteerCustomQuestion[], headers: string[] }}
@@ -375,7 +404,7 @@ export function buildVolunteerQuestionCsvColumns(customQuestions) {
 }
 
 /**
- * Builds escaped CSV answer cells aligned with `orderedQuestions`.
+ * Builds formula-safe CSV answer cells aligned with `orderedQuestions`.
  *
  * @param {VolunteerResponseRecord[] | null | undefined} responses
  * @param {VolunteerCustomQuestion[]} orderedQuestions
@@ -383,18 +412,88 @@ export function buildVolunteerQuestionCsvColumns(customQuestions) {
  */
 export function buildVolunteerQuestionCsvCells(responses, orderedQuestions) {
 	if (!Array.isArray(orderedQuestions) || orderedQuestions.length === 0) return [];
-	/** @type {Map<string, VolunteerResponseRecord>} */
-	const responseByQuestionId = new Map();
+	/** @type {Map<string, VolunteerResponseRecord[]>} */
+	const responsesByQuestionId = new Map();
 	for (const row of responses ?? []) {
 		if (!row || typeof row !== 'object') continue;
 		const qIdRaw = row.question_id ?? row.questionId ?? row.custom_question_id ?? null;
 		if (qIdRaw === null || qIdRaw === undefined) continue;
-		responseByQuestionId.set(String(qIdRaw), row);
+		const qId = String(qIdRaw).trim();
+		if (!qId) continue;
+		if (!responsesByQuestionId.has(qId)) {
+			responsesByQuestionId.set(qId, []);
+		}
+		responsesByQuestionId.get(qId)?.push(row);
 	}
 
 	return orderedQuestions.map((question) => {
-		const row = responseByQuestionId.get(String(question.id));
-		const formatted = row ? formatVolunteerResponseValue(row, question) : '';
-		return formatCsvCell(formatted);
+		const matchingRows = responsesByQuestionId.get(String(question.id)) ?? [];
+		/** @type {string[]} */
+		const uniqueFormatted = [];
+		const seen = new Set();
+		for (const row of matchingRows) {
+			const formatted = formatVolunteerResponseValue(row, question);
+			if (!formatted || seen.has(formatted)) continue;
+			seen.add(formatted);
+			uniqueFormatted.push(formatted);
+		}
+		return formatCsvCell(uniqueFormatted.join('; '));
 	});
+}
+
+/**
+ * Builds the `approved_volunteers.csv` payload from grouped shift roster entries
+ * and custom questions, formatting every header and cell with `formatCsvCell`
+ * to neutralize spreadsheet formula injection.
+ *
+ * @param {Array<{
+ *   shift?: {
+ *     opportunityTitle?: unknown,
+ *     optionLabel?: unknown,
+ *     windowLabel?: unknown
+ *   } | null,
+ *   volunteers?: Array<{
+ *     name?: unknown,
+ *     email?: unknown,
+ *     phone?: unknown,
+ *     emergencyContactName?: unknown,
+ *     emergencyContactPhone?: unknown,
+ *     status?: unknown,
+ *     responses?: VolunteerResponseRecord[] | null
+ *   }> | null
+ * }> | null | undefined} [groups]
+ * @param {VolunteerCustomQuestion[] | null | undefined} [customQuestions]
+ * @returns {string}
+ */
+export function buildVolunteerRosterCsv(groups = [], customQuestions = []) {
+	const { questions: csvQuestions, headers: questionHeaders } =
+		buildVolunteerQuestionCsvColumns(customQuestions);
+	const lines = [
+		[...BASE_ROSTER_CSV_HEADERS.map((header) => formatCsvCell(header)), ...questionHeaders].join(
+			','
+		)
+	];
+
+	for (const group of groups ?? []) {
+		const opportunityTitle = group?.shift?.opportunityTitle ?? '';
+		const shiftLabel = group?.shift?.optionLabel ?? group?.shift?.windowLabel ?? '';
+		for (const volunteer of group?.volunteers ?? []) {
+			const responseCells = buildVolunteerQuestionCsvCells(volunteer?.responses, csvQuestions);
+			lines.push(
+				[
+					formatCsvCell(volunteer?.name),
+					formatCsvCell(volunteer?.email),
+					formatCsvCell(volunteer?.phone),
+					formatCsvCell(volunteer?.emergencyContactName),
+					formatCsvCell(volunteer?.emergencyContactPhone),
+					formatCsvCell(opportunityTitle),
+					formatCsvCell(shiftLabel),
+					formatCsvCell(volunteer?.status),
+					...responseCells
+				].join(',')
+			);
+		}
+	}
+
+	return `${lines.join('\n')}\n`;
 }

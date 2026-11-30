@@ -6,13 +6,17 @@ import { escapeHtml, renderMarkdown } from '../markdown.js';
 import {
 	buildVolunteerQuestionCsvCells,
 	buildVolunteerQuestionCsvColumns,
+	buildVolunteerRosterCsv,
 	decodeHtmlEntities,
 	formatCsvCell,
+	formatCsvValue,
 	formatVolunteerResponseValue,
 	plainTextFromHtml,
 	resolveVolunteerResponseEntries,
+	sanitizeCsvCellValue,
 	sortCustomQuestions
 } from '../volunteer/responses.js';
+import { parseCsvRows } from './groupAccountingRules.js';
 import {
 	buildEmailContent,
 	createVolunteerHostNotificationsHandler,
@@ -140,31 +144,193 @@ test('formatVolunteerResponseValue and resolveVolunteerResponseEntries format al
 	);
 });
 
-test('CSV question column and cell builders escape quotes, commas, and hash symbols safely', () => {
+test('CSV formatters neutralize formula-leading names, headers, and answers across whitespace, control, and format characters', () => {
+	// Empty / nullish values remain empty quoted cells
+	assert.equal(sanitizeCsvCellValue(null), '');
+	assert.equal(sanitizeCsvCellValue(undefined), '');
+	assert.equal(formatCsvCell(null), '""');
+	assert.equal(formatCsvCell(undefined), '""');
+	assert.equal(formatCsvCell(''), '""');
+	assert.equal(formatCsvValue, formatCsvCell);
+
+	// Safe values keep exact text while escaping quotes, commas, newlines, and hash symbols
+	assert.equal(formatCsvCell('Alex "AJ" Rivera'), '"Alex ""AJ"" Rivera"');
+	assert.equal(formatCsvCell('alex+volunteer@example.org'), '"alex+volunteer@example.org"');
+	assert.equal(formatCsvCell('602-555-0101'), '"602-555-0101"');
+	assert.equal(formatCsvCell('Channel #3\nTent B'), '"Channel #3\nTent B"');
+
+	// Direct formula-leading characters (=, +, -, @) get a literal single-quote prefix
+	assert.equal(formatCsvCell('=1+1'), '"\'=1+1"');
+	assert.equal(
+		formatCsvCell('=HYPERLINK("https://evil.example","Click")'),
+		'"\'=HYPERLINK(""https://evil.example"",""Click"")"'
+	);
+	assert.equal(formatCsvCell("+cmd|' /C calc'!A0"), "\"'+cmd|' /C calc'!A0\"");
+	assert.equal(formatCsvCell('+1-602-555-0199'), '"\'+1-602-555-0199"');
+	assert.equal(formatCsvCell("-2+3+cmd|' /C calc'!A0"), "\"'-2+3+cmd|' /C calc'!A0\"");
+	assert.equal(formatCsvCell('@SUM(A1:A2)'), '"\'@SUM(A1:A2)"');
+
+	// Leading whitespace, ASCII C0/C1 controls, and Unicode format characters cannot bypass neutralization
+	assert.equal(formatCsvCell('   =1+1'), '"\'   =1+1"');
+	assert.equal(formatCsvCell('\t+SUM(A1:A2)'), '"\'\t+SUM(A1:A2)"');
+	assert.equal(formatCsvCell('\r\n-1+1'), '"\'\r\n-1+1"');
+	assert.equal(formatCsvCell('\u00a0@SUM(A1:A2)'), '"\'\u00a0@SUM(A1:A2)"');
+	assert.equal(
+		formatCsvCell('\u0000=IMPORTXML("https://evil.example","//a")'),
+		'"\'\u0000=IMPORTXML(""https://evil.example"",""//a"")"'
+	);
+	assert.equal(formatCsvCell('\u001f+1+1'), '"\'\u001f+1+1"');
+	assert.equal(formatCsvCell('\u007f-1+1'), '"\'\u007f-1+1"');
+	assert.equal(formatCsvCell('\u0085@SUM(A1:A2)'), '"\'\u0085@SUM(A1:A2)"');
+	assert.equal(formatCsvCell('\u200b=1+1'), '"\'\u200b=1+1"');
+	assert.equal(formatCsvCell('\u200e+1+1'), '"\'\u200e+1+1"');
+	assert.equal(formatCsvCell('\ufeff@SUM(A1:A2)'), '"\'\ufeff@SUM(A1:A2)"');
+
+	// Custom question headers neutralize formula-leading labels (direct, whitespace, control, and format)
 	const questions = [
+		{ id: 'q1', label: 'Radio Channel #', field_type: 'text', position: 1 },
 		{ id: 'q2', label: 'Dietary, Allergies & "Notes"', field_type: 'textarea', position: 2 },
-		{ id: 'q1', label: 'Radio Channel #', field_type: 'text', position: 1 }
+		{
+			id: 'q3',
+			label: '=HYPERLINK("https://evil.example","Survey")',
+			field_type: 'text',
+			position: 3
+		},
+		{ id: 'q4', label: '  \t+SUM(A1:A2)', field_type: 'text', position: 4 },
+		{ id: 'q5', label: '\u0000-cmd', field_type: 'multiselect', position: 5 },
+		{
+			id: 'q6',
+			label: '\u200b@IMPORTDATA("https://evil.example")',
+			field_type: 'number',
+			position: 6
+		}
 	];
 
 	const { questions: ordered, headers } = buildVolunteerQuestionCsvColumns(questions);
-	assert.deepEqual(headers, ['"Radio Channel #"', '"Dietary, Allergies & ""Notes"""']);
+	assert.deepEqual(headers, [
+		'"Radio Channel #"',
+		'"Dietary, Allergies & ""Notes"""',
+		'"\'=HYPERLINK(""https://evil.example"",""Survey"")"',
+		'"\'+SUM(A1:A2)"',
+		'"\'\u0000-cmd"',
+		'"\'\u200b@IMPORTDATA(""https://evil.example"")"'
+	]);
 
+	// Custom question answers neutralize formula-leading responses across all field types
 	const cells = buildVolunteerQuestionCsvCells(
 		[
-			{
-				question_id: 'q1',
-				response: 'Channel #3'
-			},
-			{
-				question_id: 'q2',
-				response: 'Peanut-free, "vegan"'
-			}
+			{ question_id: 'q1', response: 'Channel #3' },
+			{ question_id: 'q2', response: 'Peanut-free, "vegan"' },
+			{ question_id: 'q3', response: '\ufeff   =1+1' },
+			{ question_id: 'q4', response: "\u001f+cmd|' /C calc'!A0" },
+			{ question_id: 'q5', response: ['\u200b@SUM(1,2)', 'CPR'] },
+			{ question_id: 'q6', response: -5 }
 		],
 		ordered
 	);
 
-	assert.deepEqual(cells, ['"Channel #3"', '"Peanut-free, ""vegan"""']);
-	assert.equal(formatCsvCell(null), '""');
+	assert.deepEqual(cells, [
+		'"Channel #3"',
+		'"Peanut-free, ""vegan"""',
+		'"\'=1+1"',
+		"\"'\u001f+cmd|' /C calc'!A0\"",
+		'"\'\u200b@SUM(1,2), CPR"',
+		'"\'-5"'
+	]);
+
+	// End-to-end roster CSV export neutralizes names, contact fields, shift labels, headers, and answers
+	const csv = buildVolunteerRosterCsv(
+		[
+			{
+				shift: {
+					opportunityTitle: '=Course "North" Marshal',
+					optionLabel: '\u200b+Sat, 8:00 AM – 10:00 AM'
+				},
+				volunteers: [
+					{
+						name: "=CMD|' /C calc'!A0",
+						email: '  @SUM(1,2)',
+						phone: '+1-602-555-0199',
+						emergencyContactName: '\t-2+3',
+						emergencyContactPhone: '\u0000=1+1',
+						status: '@approved',
+						responses: [
+							{ question_id: 'q1', response: 'Channel #4' },
+							{ question_id: 'q2', response: '\r\n-Allergy "note"' },
+							{ question_id: 'q3', response: '\u0000=IMPORTXML("https://evil.example","//a")' },
+							{ question_id: 'q4', response: '\u200e+1+1' },
+							{ question_id: 'q5', response: '["=Med","First Aid"]' },
+							{ question_id: 'q6', response: '' }
+						]
+					},
+					{
+						name: '\u200b+Blair Chen',
+						email: 'blair+ride@example.org',
+						phone: '602-555-0102',
+						emergencyContactName: 'Sam "Coach" Chen',
+						emergencyContactPhone: '602-555-0103',
+						status: 'checked_in',
+						responses: [
+							{ signup_id: 's1', question_id: 'q1', response: 'Channel #2' },
+							{ signup_id: 's2', question_id: 'q1', response: '' }
+						]
+					}
+				]
+			}
+		],
+		questions
+	);
+
+	const parsed = parseCsvRows(csv);
+	assert.equal(parsed.length, 3);
+	assert.deepEqual(parsed[0], [
+		'Volunteer Name',
+		'Email',
+		'Phone',
+		'Emergency Contact Name',
+		'Emergency Contact Phone',
+		'Shift',
+		'Shift Time',
+		'Status',
+		'Radio Channel #',
+		'Dietary, Allergies & "Notes"',
+		'\'=HYPERLINK("https://evil.example","Survey")',
+		"'+SUM(A1:A2)",
+		"'\u0000-cmd",
+		'\'\u200b@IMPORTDATA("https://evil.example")'
+	]);
+	assert.deepEqual(parsed[1], [
+		"'=CMD|' /C calc'!A0",
+		"'  @SUM(1,2)",
+		"'+1-602-555-0199",
+		"'\t-2+3",
+		"'\u0000=1+1",
+		'\'=Course "North" Marshal',
+		"'\u200b+Sat, 8:00 AM – 10:00 AM",
+		"'@approved",
+		'Channel #4',
+		'\'-Allergy "note"',
+		'\'\u0000=IMPORTXML("https://evil.example","//a")',
+		"'\u200e+1+1",
+		"'=Med, First Aid",
+		''
+	]);
+	assert.deepEqual(parsed[2], [
+		"'\u200b+Blair Chen",
+		'blair+ride@example.org',
+		'602-555-0102',
+		'Sam "Coach" Chen',
+		'602-555-0103',
+		'\'=Course "North" Marshal',
+		"'\u200b+Sat, 8:00 AM – 10:00 AM",
+		'checked_in',
+		'Channel #2',
+		'',
+		'',
+		'',
+		'',
+		''
+	]);
 });
 
 test('volunteer-host-notifications POST loads custom questions and responses for register emails and omits them for cancel emails', async () => {
@@ -508,10 +674,13 @@ test('organizer manage view passes customQuestions and renders Lane Lines Signup
 	assert.match(signupManagementSource, /Signup Responses/);
 	assert.match(signupManagementSource, /rounded-none border-l-4/);
 
-	// ApprovedRoster renders Signup Responses on cards, printable table, and encodeURIComponent CSV export
+	// ApprovedRoster renders Signup Responses on cards, printable table, and formula-safe encodeURIComponent CSV export
 	assert.match(approvedRosterSource, /resolveVolunteerResponseEntries/);
 	assert.match(approvedRosterSource, /buildVolunteerQuestionCsvColumns/);
-	assert.match(approvedRosterSource, /buildVolunteerQuestionCsvCells/);
+	assert.match(
+		approvedRosterSource,
+		/buildVolunteerRosterCsv\(allShiftsWithVolunteers,\s*customQuestions\)/
+	);
 	assert.match(approvedRosterSource, /Signup Responses/);
 	assert.match(approvedRosterSource, /encodeURIComponent\(csvBody\)/);
 	assert.match(approvedRosterSource, /<th>Responses<\/th>/);
