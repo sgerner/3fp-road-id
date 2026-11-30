@@ -16,11 +16,15 @@ export function normalizeWorkspaceAliases(aliases) {
 }
 
 export function expectedConfirmation(action, target) {
-	return `${action} ${target}`;
+	return `${cleanText(action).toUpperCase()} ${cleanText(target)}`;
 }
 
 export function confirmationMatches(value, action, target) {
-	return cleanText(value) === expectedConfirmation(action, target);
+	const normalizedAction = cleanText(action).toUpperCase();
+	const normalizedTarget = cleanText(target).toLowerCase();
+	if (!normalizedAction || !normalizedTarget) return false;
+	const normalizedValue = cleanText(value).replace(/\s+/g, ' ').toLowerCase();
+	return normalizedValue === `${normalizedAction.toLowerCase()} ${normalizedTarget}`;
 }
 
 export function sameEmail(left, right) {

@@ -98,6 +98,18 @@ export function buildContactLinks(group) {
 	return [...website, ...socialLinks, ...tail];
 }
 
+/**
+ * Strip URI schemes, www. host prefix, and trailing slash for readable contact display.
+ * @param {string | null | undefined} [href]
+ */
+export function formatContactValue(href = '') {
+	return String(href ?? '')
+		.replace(/^mailto:/i, '')
+		.replace(/^tel:/i, '')
+		.replace(/^https?:\/\/(www\.)?/i, '')
+		.replace(/\/$/, '');
+}
+
 export function selectPrimaryCta(group, contactLinks = []) {
 	const g = group || {};
 	const links = Array.isArray(contactLinks) ? contactLinks : [];

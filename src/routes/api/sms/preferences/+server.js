@@ -1,17 +1,17 @@
 import { json } from '@sveltejs/kit';
-import { getActivityClient } from '#lib/server/activities';
-import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
-import { enforceRateLimit, readJsonBody } from '#lib/server/security';
+import { getActivityClient } from '#lib/server/activities.js';
+import { enforceRateLimit, readJsonBody } from '#lib/server/security.js';
 import {
 	SMS_CONSENT_TEXT,
 	SMS_CONSENT_VERSION,
+	cancelQueuedSmsOutboxForKind,
 	cancelSmsOutboxForPhone,
 	cancelSmsVerificationOutboxForPhone,
 	closeSmsThreadsForPhone,
 	getSmsServiceClient,
 	enqueueSms,
 	normalizeSmsPhone
-} from '#lib/server/sms';
+} from '#lib/server/sms.js';
 
 const CATEGORY_KEYS = [
 	'ride_reminders',
@@ -28,15 +28,22 @@ const CONSENT_SOURCES = new Set([
 	'volunteer-management'
 ]);
 
+/**
+ * @param {any} value
+ * @param {boolean} [fallback]
+ */
 function asBoolean(value, fallback = false) {
 	if (typeof value === 'boolean') return value;
 	if (typeof value === 'string') return ['true', '1', 'yes', 'on'].includes(value.toLowerCase());
 	return fallback;
 }
 
-function preferenceShape(subscription, phone) {
+/**
+ * @param {any} subscription
+ */
+function preferenceShape(subscription) {
 	return {
-		phone: phone === undefined ? subscription?.phone_e164 || '' : phone,
+		phone: subscription?.phone_e164 || '',
 		status: subscription?.status || 'paused',
 		ride_reminders: subscription?.ride_reminders === true,
 		volunteer_reminders: subscription?.volunteer_reminders === true,
@@ -48,27 +55,35 @@ function preferenceShape(subscription, phone) {
 	};
 }
 
-async function loadProfileAndSubscription(supabase, userId) {
-	const [profileResult, subscriptionResult] = await Promise.all([
-		supabase.from('profiles').select('phone').eq('user_id', userId).maybeSingle(),
-		supabase.from('sms_subscriptions').select('*').eq('user_id', userId).maybeSingle()
-	]);
-	if (profileResult.error) throw profileResult.error;
-	if (subscriptionResult.error) throw subscriptionResult.error;
-	return {
-		profile: profileResult.data,
-		subscription: subscriptionResult.data
-	};
+/**
+ * @param {any} supabase
+ * @param {string} userId
+ */
+async function loadSubscriptionForUser(supabase, userId) {
+	const { data, error } = await supabase
+		.from('sms_subscriptions')
+		.select('*')
+		.eq('user_id', userId)
+		.maybeSingle();
+	if (error) throw error;
+	return data ?? null;
 }
 
-export async function GET({ cookies }) {
-	const { user, supabase } = await getActivityClient(cookies);
+/**
+ * @param {any} event
+ * @param {{
+ *   getActivityClient?: typeof getActivityClient
+ * }} [dependencies]
+ */
+export async function GET(event, dependencies = {}) {
+	const resolveActivityClient = dependencies.getActivityClient ?? getActivityClient;
+	const { user, supabase } = await resolveActivityClient(event.cookies);
 	if (!user?.id) return json({ error: 'Authentication required.' }, { status: 401 });
 
 	try {
-		const { profile, subscription } = await loadProfileAndSubscription(supabase, user.id);
+		const subscription = await loadSubscriptionForUser(supabase, user.id);
 		return json({
-			preferences: preferenceShape(subscription, normalizeSmsPhone(profile?.phone || '')),
+			preferences: preferenceShape(subscription),
 			consentText: SMS_CONSENT_TEXT,
 			consentVersion: SMS_CONSENT_VERSION
 		});
@@ -78,9 +93,20 @@ export async function GET({ cookies }) {
 	}
 }
 
-export async function PUT(event) {
+/**
+ * @param {any} event
+ * @param {{
+ *   getActivityClient?: typeof getActivityClient,
+ *   getSmsServiceClient?: typeof getSmsServiceClient,
+ *   enqueueSms?: typeof enqueueSms
+ * }} [dependencies]
+ */
+export async function PUT(event, dependencies = {}) {
 	const { cookies, request } = event;
-	const { user, supabase } = await getActivityClient(cookies);
+	const resolveActivityClient = dependencies.getActivityClient ?? getActivityClient;
+	const resolveSmsServiceClient = dependencies.getSmsServiceClient ?? getSmsServiceClient;
+	const enqueueSmsMessage = dependencies.enqueueSms ?? enqueueSms;
+	const { user, supabase } = await resolveActivityClient(cookies);
 	if (!user?.id) return json({ error: 'Authentication required.' }, { status: 401 });
 
 	const limited = enforceRateLimit(event, { name: 'sms-preferences', limit: 20, key: user.id });
@@ -91,49 +117,46 @@ export async function PUT(event) {
 	const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {};
 
 	try {
-		const { profile, subscription: existing } = await loadProfileAndSubscription(supabase, user.id);
-		const service = getSmsServiceClient();
+		const existing = await loadSubscriptionForUser(supabase, user.id);
+		const service = resolveSmsServiceClient();
 		if (!service)
 			return json({ error: 'SMS service is temporarily unavailable.' }, { status: 503 });
-		const profileWriteClient = createServiceSupabaseClient();
-		if (!profileWriteClient)
-			return json({ error: 'Profile service is temporarily unavailable.' }, { status: 503 });
 		const phoneProvided = body.phone !== undefined;
-		const preserveProfilePhone = asBoolean(
-			body.preserve_profile_phone ?? body.preserveProfilePhone,
-			false
-		);
 		const submittedPhone = !phoneProvided
-			? normalizeSmsPhone(profile?.phone || existing?.phone_e164 || '')
+			? normalizeSmsPhone(existing?.phone_e164 || '')
 			: normalizeSmsPhone(body.phone);
 		const rawSubmittedPhone = phoneProvided ? String(body.phone ?? '').trim() : '';
 		if (rawSubmittedPhone && !submittedPhone) {
 			return json({ error: 'Enter a valid mobile number.' }, { status: 400 });
 		}
-		const hasCategory = CATEGORY_KEYS.some((key) => asBoolean(body[key], existing?.[key] === true));
+		const categories = Object.fromEntries(
+			CATEGORY_KEYS.map((key) => [key, asBoolean(body[key], existing?.[key] === true)])
+		);
+		const hasCategory = Object.values(categories).some(Boolean);
+		const requestedSource = String(body.source ?? 'profile')
+			.trim()
+			.toLowerCase();
+		const isProfileSource =
+			body.source === undefined || requestedSource === '' || requestedSource === 'profile';
+		const consentSource =
+			requestedSource && CONSENT_SOURCES.has(requestedSource) ? requestedSource : 'profile';
+		const isExplicitProfilePhoneClear = Boolean(
+			existing && phoneProvided && !rawSubmittedPhone && isProfileSource && !hasCategory
+		);
 		const smsConsent = asBoolean(
 			body.sms_consent ?? body.smsConsent,
 			existing?.status === 'active' && hasCategory
 		);
 
-		if ((hasCategory || smsConsent) && !submittedPhone) {
+		if (!isExplicitProfilePhoneClear && (hasCategory || smsConsent) && !submittedPhone) {
 			return json(
 				{ error: 'Enter a valid mobile number before enabling SMS updates.' },
 				{ status: 400 }
 			);
 		}
 
-		const categories = Object.fromEntries(
-			CATEGORY_KEYS.map((key) => [key, asBoolean(body[key], existing?.[key] === true)])
-		);
-		const requestedSource = String(body.source || 'profile')
-			.trim()
-			.toLowerCase();
-		const consentSource = CONSENT_SOURCES.has(requestedSource) ? requestedSource : 'profile';
-		const activeRequested = Boolean(
-			submittedPhone && smsConsent && Object.values(categories).some(Boolean)
-		);
-		if (phoneProvided && !rawSubmittedPhone && existing) {
+		const activeRequested = Boolean(submittedPhone && smsConsent && hasCategory);
+		if (isExplicitProfilePhoneClear && existing) {
 			const now = new Date().toISOString();
 			await cancelSmsOutboxForPhone(
 				service,
@@ -155,15 +178,8 @@ export async function PUT(event) {
 			if (consentEvent.error) throw consentEvent.error;
 			const deletion = await service.from('sms_subscriptions').delete().eq('id', existing.id);
 			if (deletion.error) throw deletion.error;
-			if (!preserveProfilePhone) {
-				const profileUpdate = await profileWriteClient
-					.from('profiles')
-					.update({ phone: null, updated_at: now })
-					.eq('user_id', user.id);
-				if (profileUpdate.error) throw profileUpdate.error;
-			}
 			return json({
-				preferences: preferenceShape(null, ''),
+				preferences: preferenceShape(null),
 				consentText: SMS_CONSENT_TEXT,
 				consentVersion: SMS_CONSENT_VERSION,
 				welcomeQueued: false,
@@ -193,7 +209,13 @@ export async function PUT(event) {
 			}
 			const now = new Date().toISOString();
 			const nextStatus =
-				existing?.status === 'blocked' ? 'blocked' : activeRequested ? 'active' : 'paused';
+				existing?.status === 'blocked'
+					? 'blocked'
+					: activeRequested
+						? 'active'
+						: existing?.status === 'unsubscribed' && existing.phone_e164 === phoneForSubscription
+							? 'unsubscribed'
+							: 'paused';
 			const subscriptionPayload = {
 				user_id: user.id,
 				phone_e164: phoneForSubscription,
@@ -235,7 +257,7 @@ export async function PUT(event) {
 				existing.phone_e164 !== phoneForSubscription ||
 				CATEGORY_KEYS.some((key) => existing[key] !== categories[key]);
 			if (changed) {
-				await service.from('sms_consent_events').insert({
+				const consentEvent = await service.from('sms_consent_events').insert({
 					subscription_id: subscriptionResult.data.id,
 					user_id: user.id,
 					phone_e164: phoneForSubscription,
@@ -243,12 +265,24 @@ export async function PUT(event) {
 					status: nextStatus,
 					consent_version: SMS_CONSENT_VERSION,
 					consent_text: SMS_CONSENT_TEXT,
-					source: activeRequested ? consentSource : existing?.consent_source || 'profile'
+					source:
+						activeRequested || body.source !== undefined
+							? consentSource
+							: existing?.consent_source || 'profile'
 				});
+				if (consentEvent.error) throw consentEvent.error;
 			}
 
 			if (activeRequested) {
 				await cancelSmsVerificationOutboxForPhone(service, phoneForSubscription);
+				if (existing?.ride_reminders === true && !categories.ride_reminders) {
+					await cancelQueuedSmsOutboxForKind(
+						service,
+						phoneForSubscription,
+						'ride_reminder',
+						'Cancelled because ride reminders were turned off.'
+					);
+				}
 			}
 			if (existing?.phone_e164 && existing.phone_e164 !== phoneForSubscription) {
 				await cancelSmsOutboxForPhone(
@@ -272,7 +306,7 @@ export async function PUT(event) {
 				nextStatus === 'active' &&
 				(!existing || existing.status !== 'active' || existing.phone_e164 !== phoneForSubscription)
 			) {
-				const result = await enqueueSms({
+				const result = await enqueueSmsMessage({
 					supabase: service,
 					userId: user.id,
 					phoneE164: phoneForSubscription,
@@ -286,19 +320,8 @@ export async function PUT(event) {
 				welcomeQueued = result.queued === true;
 			}
 
-			if (!preserveProfilePhone) {
-				const profileUpdate = await profileWriteClient
-					.from('profiles')
-					.update({ phone: submittedPhone || null, updated_at: new Date().toISOString() })
-					.eq('user_id', user.id);
-				if (profileUpdate.error) throw profileUpdate.error;
-			}
-
 			return json({
-				preferences: preferenceShape(
-					subscriptionResult.data,
-					phoneProvided ? submittedPhone : undefined
-				),
+				preferences: preferenceShape(subscriptionResult.data),
 				consentText: SMS_CONSENT_TEXT,
 				consentVersion: SMS_CONSENT_VERSION,
 				welcomeQueued,
@@ -308,15 +331,8 @@ export async function PUT(event) {
 			});
 		}
 
-		if (!preserveProfilePhone && existing) {
-			const profileUpdate = await profileWriteClient
-				.from('profiles')
-				.update({ phone: null, updated_at: new Date().toISOString() })
-				.eq('user_id', user.id);
-			if (profileUpdate.error) throw profileUpdate.error;
-		}
 		return json({
-			preferences: preferenceShape(existing, ''),
+			preferences: preferenceShape(existing),
 			consentText: SMS_CONSENT_TEXT,
 			consentVersion: SMS_CONSENT_VERSION,
 			welcomeQueued: false

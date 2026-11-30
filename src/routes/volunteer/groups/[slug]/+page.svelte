@@ -2,6 +2,7 @@
 	import GroupHeroCard from '#lib/components/groups/GroupHeroCard.svelte';
 	import VolunteerEventsExplorer from '#lib/components/volunteer/VolunteerEventsExplorer.svelte';
 	import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
+	import { buildVolunteerExplorerProps } from '#lib/volunteer/event-utils.js';
 	import { page } from '$app/state';
 	import { buildCanonicalUrl, cleanSeoText, limitSeoText } from '#lib/seo';
 
@@ -11,16 +12,7 @@
 	const group = $derived(data?.group ?? null);
 	const contactLinks = $derived(buildContactLinks(group));
 	const primaryCta = $derived(selectPrimaryCta(group, contactLinks));
-
-	const events = $derived((data?.events ?? []).filter(Boolean));
-	const hostGroups = $derived((data?.hostGroups ?? []).filter(Boolean));
-	const eventTypes = $derived((data?.eventTypes ?? []).filter(Boolean));
-	const hostOrgs = $derived((data?.hostOrgs ?? data?.organizations ?? []).filter(Boolean));
-	const opportunities = $derived(
-		(data?.volunteer_opportunities ?? data?.volunteerOpportunities ?? []).filter(Boolean)
-	);
-	/** @type {any} */
-	const currentUser = $derived(data?.user ?? null);
+	const explorerProps = $derived(buildVolunteerExplorerProps(data));
 
 	/** @type {any} */
 	const locationLabel = $derived.by(() => {
@@ -70,14 +62,4 @@
 	</div>
 {/if}
 
-<VolunteerEventsExplorer
-	eventsData={events}
-	hostGroupsData={hostGroups}
-	eventTypesData={eventTypes}
-	hostOrgsData={hostOrgs}
-	opportunitiesData={opportunities}
-	user={currentUser}
-	{title}
-	{description}
-	showCreateButton={false}
-/>
+<VolunteerEventsExplorer {...explorerProps} {title} {description} showCreateButton={false} />
