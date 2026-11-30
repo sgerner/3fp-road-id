@@ -422,6 +422,100 @@ test('Road ID routes share email/profile helpers and bind #blood_type in unified
 	);
 });
 
+test('/profile restores vector QR print sheets, syncs workspace tabs, unifies saveProfile, and enlarges SMS targets', () => {
+	const appCss = readSource('../../app.css');
+	const profilePage = readSource('../../routes/profile/+page.svelte');
+
+	const appPrintIdx = appCss.indexOf('@media print');
+	assert.ok(appPrintIdx >= 0, 'src/app.css should define an @media print block');
+	const appPrintBlock = appCss.slice(appPrintIdx);
+	assert.match(appPrintBlock, /#main-content\s*\{\s*overflow:\s*visible\s*!important;/);
+	assert.match(
+		appPrintBlock,
+		/\.roadid-qr-print-only,\s*\.roadid-qr-print-only \*\s*\{\s*visibility:\s*visible;/
+	);
+	assert.match(
+		appPrintBlock,
+		/\.roadid-qr-print-only\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?left:\s*0;[\s\S]*?top:\s*0;/
+	);
+	assert.match(appPrintBlock, /\.roadid-qr-print-only svg\s*\{[\s\S]*?max-width:\s*100%;/);
+
+	const styleMatch = profilePage.match(/<style>([\s\S]*?)<\/style>/);
+	assert.ok(styleMatch, 'profile/+page.svelte should contain a <style> block');
+	const profileStyle = styleMatch[1];
+	const profilePrintIdx = profileStyle.indexOf('@media print');
+	assert.ok(profilePrintIdx >= 0, 'profile/+page.svelte should define an @media print block');
+	const beforePrintStyle = profileStyle.slice(0, profilePrintIdx);
+	const inPrintStyle = profileStyle.slice(profilePrintIdx);
+	assert.doesNotMatch(beforePrintStyle, /printing-roadid-qr/);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only,\s*\.roadid-qr-print-only :global\(\*\)\s*\{\s*visibility:\s*visible\s*!important;/
+	);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*0;[\s\S]*?left:\s*0;/
+	);
+	assert.match(
+		inPrintStyle,
+		/\.roadid-qr-print-only :global\(svg\)\s*\{[\s\S]*?max-width:\s*100%;/
+	);
+
+	assert.doesNotMatch(profilePage, /setTimeout\(\s*cleanup\s*,\s*1500\s*\)/);
+	assert.match(profilePage, /window\.addEventListener\('afterprint',\s*handleAfterPrint\)/);
+	assert.match(profilePage, /window\.matchMedia\('print'\)/);
+	assert.match(profilePage, /onDestroy\(\(\)\s*=>\s*\{\s*clearQrPrintMode\(\);/);
+
+	assert.match(profilePage, /role="tablist"/);
+	assert.match(profilePage, /label:\s*'Profile'/);
+	assert.match(profilePage, /label:\s*'SMS'/);
+	assert.match(profilePage, /label:\s*'Emergency ID'/);
+	const tabpanelMatches = [
+		...profilePage.matchAll(/role="tabpanel"[\s\S]*?hidden=\{activeTab !==/g)
+	];
+	assert.equal(tabpanelMatches.length, 3);
+	assert.match(profilePage, /normalizedHash === 'road-id'/);
+	assert.match(profilePage, /normalizedHash === 'safety'/);
+	assert.match(profilePage, /params\.has\('claimed'\)/);
+	assert.match(profilePage, /normalizedHash === 'sms' \|\| normalizedHash === 'sms-heading'/);
+	assert.match(profilePage, /<svelte:window\s+onhashchange=\{handleHashChange\}/);
+
+	assert.doesNotMatch(profilePage, /saveEmergencyProfile/);
+	assert.doesNotMatch(profilePage, /\/api\/v1\/road-id-profile['"`]/);
+	assert.match(profilePage, /<form[\s\S]*?onsubmit=\{saveProfile\}/);
+	assert.match(profilePage, /const shouldSaveSms =/);
+	assert.match(
+		profilePage,
+		/emergencyNameOverridden = Boolean\(String\(payload\.roadIdProfile\.full_name \?\? ''\)\.trim\(\)\);/
+	);
+	assert.match(
+		profilePage,
+		/emergencyPhoneOverridden = Boolean\(String\(payload\.roadIdProfile\.phone \?\? ''\)\.trim\(\)\);/
+	);
+	const saveButtonLabels = [...profilePage.matchAll(/\{saving \? 'Saving…' : 'Save changes'\}/g)];
+	assert.equal(saveButtonLabels.length, 3);
+	assert.doesNotMatch(profilePage, /Save profile & SMS|Save Emergency ID/);
+
+	assert.match(profileStyle, /\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*1\.75rem;/);
+	assert.match(
+		profileStyle,
+		/@media \(pointer: coarse\)\s*\{\s*\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*2\.75rem;/
+	);
+	assert.match(
+		profilePage,
+		/<input[\s\S]*?h-6 w-6[\s\S]*?pointer-coarse:h-11 pointer-coarse:w-11[\s\S]*?bind:checked=\{smsConsent\}/
+	);
+	for (const href of ['/terms', '/privacy']) {
+		const escapedHref = href.replace('/', '\\/');
+		assert.match(
+			profilePage,
+			new RegExp(
+				`<a[\\s\\S]*?min-h-6[\\s\\S]*?pointer-coarse:min-h-11[\\s\\S]*?href="${escapedHref}"`
+			)
+		);
+	}
+});
+
 test('Road ID checklists pair adaptive foreground and surface tokens across color modes', () => {
 	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
 	const crashResponse = readSource('../components/CrashResponse.svelte');
