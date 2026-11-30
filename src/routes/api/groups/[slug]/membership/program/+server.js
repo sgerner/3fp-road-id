@@ -1,5 +1,4 @@
 import { respond } from '#lib/server/groupApiResponse';
-import { json } from '@sveltejs/kit';
 import { getMembershipProgramForViewer, updateMembershipProgram } from '#lib/server/memberships';
 
 export async function GET({ params, cookies, url }) {
