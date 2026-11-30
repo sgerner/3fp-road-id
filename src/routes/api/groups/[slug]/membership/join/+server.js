@@ -1,5 +1,4 @@
 import { respond } from '#lib/server/groupApiResponse';
-import { json } from '@sveltejs/kit';
 import { joinMembership } from '#lib/server/memberships';
 
 export async function POST({ params, cookies, request }) {
