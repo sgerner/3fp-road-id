@@ -31,7 +31,7 @@ docker compose -f ops/farin/compose.yaml ps
 docker compose -f ops/farin/compose.yaml logs --tail=100 web
 ```
 
-The Caddy route is in `Caddyfile.fragment`. Add that block to the existing `/root/wazi2/ops/Caddyfile` and reload Caddy after confirming the `3fp-web` container is healthy. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
+The Caddy route is in `Caddyfile.fragment`. It omits `import security_headers` so SvelteKit (`src/hooks.server.js`) owns route-specific security headers (`referrer-policy`, `x-frame-options`, `content-security-policy`, `strict-transport-security`, and `permissions-policy`) without proxy header duplication. Add or update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` (leaving other hosts and global snippets unchanged) and reload Caddy after confirming the `3fp-web` container is healthy. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
 
 Farin's host Caddyfile trusts Cloudflare's published IPv4 and IPv6 proxy ranges, with strict `X-Forwarded-For` parsing, so proxied requests retain the visitor IP. Refresh those static ranges if Cloudflare changes its published list. The `3fp.org` and `www.3fp.org` Caddy site uses `tls { dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN} }`. Set `CLOUDFLARE_3FP_API_TOKEN` in `/root/wazi2/ops/.env` using a token scoped only to the `3fp.org` zone with `Zone:Zone:Read` and `Zone:DNS:Edit`; the existing Farin token remains separate for its other zones. Caddy renews the certificate automatically using DNS-01 while Cloudflare proxying stays enabled. Cloudflare's SSL/TLS mode for this zone is set to **Full (strict)**, which validates Caddy's origin certificate.
 
@@ -45,4 +45,32 @@ The app has no `vercel.json` cron configuration. Existing scheduled API calls ar
 
 ## Automatic deployment
 
-The GitHub Actions CI workflow deploys `main` after all checks pass and deploys published stable releases after the same checks pass. Farin accepts a dedicated SSH key that is restricted to a root-owned deployment script; the script fetches only `main` or the release tag, builds the Node image, waits for the container health check and `/api/health`, and restores the previous image if health verification fails. Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+The GitHub Actions CI workflow runs on pull requests and pushes to `main`, queuing `deploy-farin` in `farin-production-deploy` (`cancel-in-progress: false`) to deploy only pushes to `refs/heads/main` (passing `github.sha` directly) after `verify`, `build`, and `tests` pass. Publishing a GitHub Release or tag does not trigger CI or deploy to Farin. Farin (`45.142.194.24`) accepts a dedicated SSH key restricted in `/var/lib/3fp-deploy/.ssh/authorized_keys` and `/etc/sudoers.d/3fp-deploy` to zero-argument runs of `/usr/local/sbin/deploy-3fp-release` (installed from `ops/farin/deploy-release.sh`). Store the matching private key only as the repository Actions secret `FARIN_DEPLOY_KEY`.
+
+`/usr/local/sbin/deploy-3fp-release` acts as a minimal root gatekeeper: it accepts only `refs/heads/main` (rejecting `refs/tags/*` and any other ref with exit code `2`), validates the commit SHA on `stdin`, waits a bounded timeout on `/run/lock/3fp-farin-release-deploy.lock` so consecutive SSH sessions do not collide during lock teardown, fetches `refs/heads/main` without tags (`--no-tags`), verifies that the CI-checked commit is an ancestor of `FETCH_HEAD`, enforces fast-forward progression from `/var/lib/3fp-farin-release-deploy/last-successful-commit` (aborting if `refs/heads/main` was rewound or diverged), skips with status `0` when `last-successful-commit` already equals or descends from that commit, checks out the exact verified commit in a clean `/opt/3fp-farin-release` instead of the floating branch tip (allowing pull requests to merge back to back without manual spacing), and delegates post-checkout work via `exec /usr/bin/bash /opt/3fp-farin-release/ops/farin/deploy-release.sh --post-checkout "$deploy_ref" "$target_commit"` with the `flock` descriptor open. Subsequent `main` updates to `--post-checkout` (Compose build/up, waiting for the container TCP health check and retrying both local `http://127.0.0.1:3000/api/health` and public `https://3fp.org/api/health` across brief container and Caddy cutover windows, `EXIT`/`HUP`/`INT`/`TERM` rollback protection, image/cache pruning, and duplicate `permissions-policy` header checks) take effect on that same deploy without manual host copies. If cutover or state commit fails or is interrupted (for example, by an SSH disconnect or CI timeout), `rollback()` restores `last-successful-commit`, the previous git checkout, and the previous image, rechecks container health and `/api/health` (or removes the unverified `3fp-web` container when no previous image exists), and exits non-zero. If `https://3fp.org/api/health` returns duplicate `permissions-policy` headers, `--post-checkout` exits `1` with a Caddy remediation message without rolling back `3fp-web`.
+
+Before each build, `--post-checkout` tags the running image as `3fp-road-id:rollback` so Farin retains only the active `3fp-road-id:farin` image and one `3fp-road-id:rollback` image. After health checks pass and `last-successful-commit` is atomically updated, the script removes any retired rollback image, prunes dangling images carrying `org.3fp.service=web` (`docker image prune --force --filter label=org.3fp.service=web`), and caps BuildKit cache at `4gb` (`docker buildx prune --force --max-used-space=4gb`, falling back to `docker builder prune --force --keep-storage=4gb`) without affecting `/root/wazi2` Caddy, `supabase_default`, or other unlabeled host images. On a failed or interrupted deploy, `rollback()` restores `3fp-road-id:farin` and any prior `3fp-road-id:rollback` tag, removes the failed build image, and runs the same non-fatal cleanup before exiting.
+
+To roll back a bad production change, open a revert pull request against `main` and squash-merge it after CI passes so the rollback deploys as a fast-forward commit on `main`.
+
+Bootstrap `3fp-deploy` and install the gatekeeper on a new host as `root` (empty `stdin` without `--refresh-script` exits `2` with an error on `stderr`):
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh < deploy-public-key.pub
+```
+
+When cutting over or updating the gatekeeper itself on `45.142.194.24`, first update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` to match `ops/farin/Caddyfile.fragment` (removing `import security_headers`) and reload Caddy **before** running `--refresh-script`, so the next `--post-checkout` probe against `https://3fp.org/api/health` sees zero duplicate security headers. Then refresh `/usr/local/sbin/deploy-3fp-release` while keeping `/var/lib/3fp-deploy/.ssh/authorized_keys` unchanged:
+
+```sh
+sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
+```
+
+Verify workflow and deployment script changes locally with:
+
+```sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh
+npm run check:farin
+npm run test:farin
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js
+npm test
+```

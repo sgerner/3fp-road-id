@@ -8,13 +8,17 @@ import {
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
+import {
+	compareIsoTimestamps,
+	resolveEarliestFutureOccurrence
+} from '#lib/server/rideDirectory.js';
 
 export const MAX_MESSAGE_COUNT = 24;
 export const MAX_MESSAGE_LENGTH = 1000;
 export const MAX_RECOMMENDATIONS = 6;
 export const DEFAULT_TURN_TIMEOUT_MS = 5200;
 
-const FOCUS_ALLOWED = new Set(['groups', 'rides', 'volunteer']);
+export const FOCUS_ALLOWED = new Set(['groups', 'rides', 'volunteer']);
 
 const LOCATION_HEADERS = {
 	city: ['cf-ipcity', 'x-vercel-ip-city', 'x-azure-clientip-city'],
@@ -449,7 +453,7 @@ export function safeTrim(value) {
 	return String(value).trim();
 }
 
-function normalizeObject(value) {
+export function normalizeObject(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 	return value;
 }
@@ -854,7 +858,7 @@ function matchesCityInText(text, city) {
 	return new RegExp(`\\b${escapeRegExp(cleanCity)}\\b`, 'i').test(safeTrim(text));
 }
 
-async function safeSelect(queryPromise, label) {
+export async function safeSelect(queryPromise, label) {
 	try {
 		const { data, error } = await queryPromise;
 		if (error) {
@@ -885,8 +889,17 @@ function normalizeGroupRow(row) {
 	};
 }
 
-function normalizeRideRow(row) {
+/**
+ * @param {any} row
+ * @param {string | null} [nowIso]
+ */
+function normalizeRideRow(row, nowIso = null) {
 	const joinedGroup = Array.isArray(row?.group) ? row.group[0] : row?.group;
+	const embeddedOccurrences = row?.upcoming_occurrences ?? row?.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliest = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+		: null;
 	return {
 		id: row?.id ?? null,
 		slug: row?.slug ?? null,
@@ -895,7 +908,12 @@ function normalizeRideRow(row) {
 		description: row?.description ?? '',
 		start_location_name: row?.start_location_name ?? '',
 		start_location_address: row?.start_location_address ?? '',
-		next_occurrence_start: row?.next_occurrence_start ?? null,
+		next_occurrence_start: hasEmbeddedOccurrences
+			? (earliest?.starts_at ?? null)
+			: (row?.next_occurrence_start ?? null),
+		next_occurrence_end: hasEmbeddedOccurrences
+			? (earliest?.ends_at ?? null)
+			: (row?.next_occurrence_end ?? null),
 		host_group_id: row?.host_group_id ?? null,
 		joinedGroup: joinedGroup ? normalizeGroupRow(joinedGroup) : null
 	};
@@ -1138,7 +1156,12 @@ export async function searchGroupsSql(
 	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
 }
 
-export async function searchRidesSql(
+/**
+ * @param {any} supabase
+ * @param {Record<string, any>} options
+ * @param {Record<string, any>} config
+ */
+async function searchHostedEventsSql(
 	supabase,
 	{
 		query = '',
@@ -1147,8 +1170,38 @@ export async function searchRidesSql(
 		limit = 6,
 		affinityGroupIds = new Set(),
 		now = new Date()
-	} = {}
+	} = {},
+	config
 ) {
+	const {
+		table,
+		selectColumns,
+		eqFilters = [],
+		startColumn,
+		filterStartColumn = startColumn,
+		startFloorIso,
+		orderColumn = startColumn,
+		orderReferencedTable,
+		referencedTableLimit = null,
+		requireStart = false,
+		locationNameColumn,
+		locationAddressColumn,
+		rowLimit,
+		queryLabel,
+		hostGroupsLabel,
+		normalizeRow,
+		urlPrefix,
+		recommendationType,
+		cityBoost,
+		stateBoost,
+		affinityBoost = 5,
+		titleKeywordBoost,
+		bodyKeywordBoost,
+		extraKeywordFields,
+		scoreRecency = null,
+		buildReason
+	} = config;
+
 	const parsedLoc = parseLocationInput({ city, state });
 	const resolvedCity = parsedLoc?.city || '';
 	const resolvedState = parsedLoc?.state || '';
@@ -1160,7 +1213,6 @@ export async function searchRidesSql(
 		state: resolvedState,
 		stateName
 	});
-	const nowIso = now.toISOString();
 
 	const locationGroups =
 		resolvedCity || resolvedState
@@ -1176,85 +1228,86 @@ export async function searchRidesSql(
 		.filter(Boolean)
 		.slice(0, 80);
 
-	const runRideQuery = async ({ applyLocationOr = true, applyKeywords = false } = {}) => {
-		let q = supabase
-			.from('activity_events')
-			.select(
-				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id'
-			);
-		if (typeof q.eq === 'function') {
-			q = q.eq('activity_type', 'ride').eq('status', 'published');
+	let q = supabase.from(table).select(selectColumns);
+	if (typeof q.eq === 'function') {
+		for (const [col, val] of eqFilters) {
+			q = q.eq(col, val);
 		}
-		if (typeof q.gte === 'function') {
-			q = q.gte('next_occurrence_start', nowIso);
-		}
+	}
+	if (typeof q.gte === 'function') {
+		q = q.gte(filterStartColumn, startFloorIso);
+	}
 
-		if (applyLocationOr && (resolvedCity || resolvedState)) {
-			const locClauses = [];
-			if (resolvedCity) {
-				const cleanCity = sanitizePostgrestTerm(resolvedCity);
-				if (cleanCity) {
-					locClauses.push(`start_location_address.ilike.%${cleanCity}%`);
-					locClauses.push(`start_location_name.ilike.%${cleanCity}%`);
-				}
+	if (resolvedCity || resolvedState) {
+		const locClauses = [];
+		if (resolvedCity) {
+			const cleanCity = sanitizePostgrestTerm(resolvedCity);
+			if (cleanCity) {
+				locClauses.push(`${locationAddressColumn}.ilike.%${cleanCity}%`);
+				locClauses.push(`${locationNameColumn}.ilike.%${cleanCity}%`);
 			}
-			if (resolvedState) {
-				const cleanStateName = sanitizePostgrestTerm(stateName || resolvedState);
-				if (cleanStateName) {
-					locClauses.push(`start_location_address.ilike.%${cleanStateName}%`);
-				}
-				if (stateCode) {
-					locClauses.push(`start_location_address.ilike.% ${stateCode}%`);
-				}
+		}
+		if (resolvedState) {
+			const cleanStateName = sanitizePostgrestTerm(stateName || resolvedState);
+			if (cleanStateName) {
+				locClauses.push(`${locationAddressColumn}.ilike.%${cleanStateName}%`);
 			}
-			if (matchingGroupIds.length > 0) {
-				locClauses.push(`host_group_id.in.(${matchingGroupIds.join(',')})`);
+			if (stateCode) {
+				locClauses.push(`${locationAddressColumn}.ilike.% ${stateCode}%`);
 			}
-			if (locClauses.length > 0 && typeof q.or === 'function') {
-				q = q.or(locClauses.join(','));
-			}
-		} else if (applyKeywords && specificTerms.length > 0) {
-			const kwClauses = specificTerms.slice(0, 4).flatMap((term) => {
-				const clean = sanitizePostgrestTerm(term);
-				if (!clean) return [];
-				return [
-					`title.ilike.%${clean}%`,
-					`summary.ilike.%${clean}%`,
-					`description.ilike.%${clean}%`,
-					`start_location_name.ilike.%${clean}%`,
-					`start_location_address.ilike.%${clean}%`
-				];
+		}
+		if (matchingGroupIds.length > 0) {
+			locClauses.push(`host_group_id.in.(${matchingGroupIds.join(',')})`);
+		}
+		if (locClauses.length > 0 && typeof q.or === 'function') {
+			q = q.or(locClauses.join(','));
+		}
+	} else if (specificTerms.length > 0) {
+		const kwClauses = specificTerms.slice(0, 4).flatMap((term) => {
+			const clean = sanitizePostgrestTerm(term);
+			if (!clean) return [];
+			return [
+				`title.ilike.%${clean}%`,
+				`summary.ilike.%${clean}%`,
+				`description.ilike.%${clean}%`,
+				`${locationNameColumn}.ilike.%${clean}%`,
+				`${locationAddressColumn}.ilike.%${clean}%`
+			];
+		});
+		if (kwClauses.length > 0 && typeof q.or === 'function') {
+			q = q.or(kwClauses.join(','));
+		}
+	}
+
+	if (typeof q.order === 'function') {
+		q = orderReferencedTable
+			? q.order(orderColumn, { referencedTable: orderReferencedTable, ascending: true })
+			: q.order(orderColumn, { ascending: true });
+	}
+	if (typeof q.limit === 'function') {
+		if (referencedTableLimit) {
+			q = q.limit(referencedTableLimit.count, {
+				referencedTable: referencedTableLimit.referencedTable
 			});
-			if (kwClauses.length > 0 && typeof q.or === 'function') {
-				q = q.or(kwClauses.join(','));
-			}
 		}
+		q = q.limit(rowLimit);
+	}
 
-		if (typeof q.order === 'function') {
-			q = q.order('next_occurrence_start', { ascending: true });
-		}
-		if (typeof q.limit === 'function') {
-			q = q.limit(80);
-		}
-		return safeSelect(q, 'search_rides');
-	};
+	const rawEvents = await safeSelect(q, queryLabel);
+	const events = rawEvents
+		.map((row) => normalizeRow(row))
+		.filter((row) => row.id && row.slug && (!requireStart || row[startColumn]));
 
-	const rawRides = await runRideQuery({
-		applyLocationOr: Boolean(resolvedCity || resolvedState),
-		applyKeywords: !resolvedCity && !resolvedState && specificTerms.length > 0
-	});
-
-	const rides = rawRides.map(normalizeRideRow).filter((row) => row.id && row.slug);
 	const unresolvedGroupIds = uniqStrings(
-		rides.map((row) => row.host_group_id).filter((id) => id && !groupMap.has(String(id))),
-		80
+		events.map((row) => row.host_group_id).filter((id) => id && !groupMap.has(String(id))),
+		rowLimit
 	);
 	if (unresolvedGroupIds.length > 0) {
 		let hostQuery = supabase.from('groups').select('id,slug,name,city,state_region,country');
 		if (typeof hostQuery.in === 'function') {
 			hostQuery = hostQuery.in('id', unresolvedGroupIds);
 		}
-		const hostGroups = await safeSelect(hostQuery, 'ride host groups');
+		const hostGroups = await safeSelect(hostQuery, hostGroupsLabel);
 		for (const rawGroup of hostGroups) {
 			const group = normalizeGroupRow(rawGroup);
 			if (group.id) groupMap.set(String(group.id), group);
@@ -1263,11 +1316,11 @@ export async function searchRidesSql(
 
 	const locationLabel = formatLocationLabel({ city: resolvedCity, state: resolvedState });
 	const scored = [];
-	for (const ride of rides) {
-		const url = normalizeAssistantHref(`/ride/${ride.slug}`);
+	for (const event of events) {
+		const url = normalizeAssistantHref(`${urlPrefix}/${event.slug}`);
 		if (!url) continue;
-		const hostGroup = ride.joinedGroup || groupMap.get(String(ride.host_group_id)) || null;
-		const addressText = [ride.start_location_name, ride.start_location_address]
+		const hostGroup = event.joinedGroup || groupMap.get(String(event.host_group_id)) || null;
+		const addressText = [event[locationNameColumn], event[locationAddressColumn]]
 			.filter(Boolean)
 			.join(', ');
 		const groupLocationText = [hostGroup?.city, hostGroup?.state_region].filter(Boolean).join(', ');
@@ -1285,23 +1338,19 @@ export async function searchRidesSql(
 
 		// A city match must not override an explicit state filter.
 		if (resolvedState && !stateMatched) continue;
-		if (resolvedCity && !resolvedState && !cityMatched) {
-			continue;
-		}
+		if (resolvedCity && !resolvedState && !cityMatched) continue;
 
 		let score = 10;
-		if (cityMatched) score += 28;
-		if (stateMatched) score += 14;
+		if (cityMatched) score += cityBoost;
+		if (stateMatched) score += stateBoost;
 
 		const blob = [
-			ride.title,
-			ride.summary,
-			ride.description,
-			ride.start_location_name,
-			ride.start_location_address,
-			hostGroup?.name,
-			hostGroup?.city,
-			hostGroup?.state_region
+			event.title,
+			event.summary,
+			event.description,
+			event[locationNameColumn],
+			event[locationAddressColumn],
+			...extraKeywordFields(event, hostGroup)
 		]
 			.filter(Boolean)
 			.join(' ')
@@ -1310,53 +1359,110 @@ export async function searchRidesSql(
 		const matchedTerms = [];
 		for (const term of specificTerms) {
 			if (blob.includes(term)) {
-				score += ride.title.toLowerCase().includes(term) ? 9 : 4;
+				score +=
+					titleKeywordBoost === bodyKeywordBoost
+						? bodyKeywordBoost
+						: event.title.toLowerCase().includes(term)
+							? titleKeywordBoost
+							: bodyKeywordBoost;
 				matchedTerms.push(term);
 			}
 		}
 
-		if (ride.host_group_id && affinityGroupIds.has(String(ride.host_group_id))) {
-			score += 5;
+		if (event.host_group_id && affinityGroupIds.has(String(event.host_group_id))) {
+			score += affinityBoost;
+		}
+		if (scoreRecency) {
+			score += scoreRecency(event, now);
 		}
 
-		if (ride.next_occurrence_start) {
-			const startTs = new Date(ride.next_occurrence_start).getTime();
-			if (Number.isFinite(startTs)) {
-				const daysOut = (startTs - now.getTime()) / 86400000;
-				if (daysOut >= -1 && daysOut <= 14) score += 4;
-				else if (daysOut > 14 && daysOut <= 45) score += 2;
-			}
-		}
-
-		let reason = 'Upcoming published group ride.';
-		if (cityMatched && locationLabel) {
-			reason = `Starts in ${locationLabel}.`;
-		} else if (stateMatched && locationLabel) {
-			reason = `Upcoming ride near ${locationLabel}.`;
-		} else if (matchedTerms.length) {
-			reason = `Matches ${matchedTerms.slice(0, 2).join(', ')}.`;
-		}
+		const reason = buildReason({ cityMatched, stateMatched, locationLabel, matchedTerms });
 
 		scored.push({
 			score,
-			startAt: ride.next_occurrence_start || '',
+			startAt: event[startColumn] || '',
 			recommendation: {
-				id: String(ride.id),
-				type: 'ride',
-				title: ride.title,
+				id: String(event.id),
+				type: recommendationType,
+				title: event.title,
 				subtitle: combinedLocationText || null,
-				summary: ride.summary || ride.description || null,
+				summary: event.summary || event.description || null,
 				url,
 				reason
 			}
 		});
 	}
 
-	scored.sort((a, b) => {
-		if (b.score !== a.score) return b.score - a.score;
-		return String(a.startAt).localeCompare(String(b.startAt));
-	});
+	scored.sort((a, b) => b.score - a.score || compareIsoTimestamps(a.startAt, b.startAt));
 	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
+}
+
+export async function searchRidesSql(
+	supabase,
+	{
+		query = '',
+		city = '',
+		state = '',
+		limit = 6,
+		affinityGroupIds = new Set(),
+		now = new Date()
+	} = {}
+) {
+	const nowIso = now.toISOString();
+	return searchHostedEventsSql(
+		supabase,
+		{ query, city, state, limit, affinityGroupIds, now },
+		{
+			table: 'activity_events',
+			selectColumns:
+				'id,slug,title,summary,description,start_location_name,start_location_address,next_occurrence_start,host_group_id,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)',
+			eqFilters: [
+				['activity_type', 'ride'],
+				['status', 'published'],
+				['upcoming_occurrences.status', 'scheduled']
+			],
+			startColumn: 'next_occurrence_start',
+			filterStartColumn: 'upcoming_occurrences.starts_at',
+			startFloorIso: nowIso,
+			orderColumn: 'starts_at',
+			orderReferencedTable: 'upcoming_occurrences',
+			referencedTableLimit: { referencedTable: 'upcoming_occurrences', count: 1 },
+			requireStart: true,
+			locationNameColumn: 'start_location_name',
+			locationAddressColumn: 'start_location_address',
+			rowLimit: 80,
+			queryLabel: 'search_rides',
+			hostGroupsLabel: 'ride host groups',
+			normalizeRow: (row) => normalizeRideRow(row, nowIso),
+			urlPrefix: '/ride',
+			recommendationType: 'ride',
+			cityBoost: 28,
+			stateBoost: 14,
+			affinityBoost: 5,
+			titleKeywordBoost: 9,
+			bodyKeywordBoost: 4,
+			extraKeywordFields: (_ride, hostGroup) => [
+				hostGroup?.name,
+				hostGroup?.city,
+				hostGroup?.state_region
+			],
+			scoreRecency: (ride, refNow) => {
+				if (!ride.next_occurrence_start) return 0;
+				const startTs = new Date(ride.next_occurrence_start).getTime();
+				if (!Number.isFinite(startTs)) return 0;
+				const daysOut = (startTs - refNow.getTime()) / 86400000;
+				if (daysOut >= -1 && daysOut <= 14) return 4;
+				if (daysOut > 14 && daysOut <= 45) return 2;
+				return 0;
+			},
+			buildReason: ({ cityMatched, stateMatched, locationLabel, matchedTerms }) => {
+				if (cityMatched && locationLabel) return `Starts in ${locationLabel}.`;
+				if (stateMatched && locationLabel) return `Upcoming ride near ${locationLabel}.`;
+				if (matchedTerms.length) return `Matches ${matchedTerms.slice(0, 2).join(', ')}.`;
+				return 'Upcoming published group ride.';
+			}
+		}
+	);
 }
 
 export async function searchVolunteerEventsSql(
@@ -1370,183 +1476,39 @@ export async function searchVolunteerEventsSql(
 		now = new Date()
 	} = {}
 ) {
-	const parsedLoc = parseLocationInput({ city, state });
-	const resolvedCity = parsedLoc?.city || '';
-	const resolvedState = parsedLoc?.state || '';
-	const stateCode = parsedLoc?.stateCode || normalizeUsStateCode(resolvedState);
-	const stateName = parsedLoc?.stateName || getUsStateName(stateCode);
-	const cappedLimit = Math.max(1, Math.min(Number(limit) || 6, MAX_RECOMMENDATIONS));
-	const specificTerms = tokenizeSpecificSearchTerms(query, {
-		city: resolvedCity,
-		state: resolvedState,
-		stateName
-	});
-
 	const volunteerFloor = new Date(now);
 	volunteerFloor.setDate(volunteerFloor.getDate() - 3);
 
-	const locationGroups =
-		resolvedCity || resolvedState
-			? await queryGroupsForLocation(supabase, {
-					city: resolvedCity,
-					state: resolvedState,
-					limit: 120
-				})
-			: [];
-	const groupMap = new Map(locationGroups.map((group) => [String(group.id), group]));
-	const matchingGroupIds = locationGroups
-		.map((group) => sanitizePostgrestTerm(group.id))
-		.filter(Boolean)
-		.slice(0, 80);
-
-	let q = supabase
-		.from('volunteer_events')
-		.select(
-			'id,slug,title,summary,description,event_start,location_name,location_address,host_group_id,event_type_slug'
-		);
-	if (typeof q.eq === 'function') {
-		q = q.eq('status', 'published');
-	}
-	if (typeof q.gte === 'function') {
-		q = q.gte('event_start', volunteerFloor.toISOString());
-	}
-
-	if (resolvedCity || resolvedState) {
-		const locClauses = [];
-		if (resolvedCity) {
-			const cleanCity = sanitizePostgrestTerm(resolvedCity);
-			if (cleanCity) {
-				locClauses.push(`location_address.ilike.%${cleanCity}%`);
-				locClauses.push(`location_name.ilike.%${cleanCity}%`);
-			}
+	return searchHostedEventsSql(
+		supabase,
+		{ query, city, state, limit, affinityGroupIds, now },
+		{
+			table: 'volunteer_events',
+			selectColumns:
+				'id,slug,title,summary,description,event_start,location_name,location_address,host_group_id,event_type_slug',
+			eqFilters: [['status', 'published']],
+			startColumn: 'event_start',
+			startFloorIso: volunteerFloor.toISOString(),
+			locationNameColumn: 'location_name',
+			locationAddressColumn: 'location_address',
+			rowLimit: 60,
+			queryLabel: 'search_volunteer_events',
+			hostGroupsLabel: 'volunteer host groups',
+			normalizeRow: normalizeVolunteerRow,
+			urlPrefix: '/volunteer',
+			recommendationType: 'volunteer',
+			cityBoost: 26,
+			stateBoost: 12,
+			affinityBoost: 5,
+			titleKeywordBoost: 6,
+			bodyKeywordBoost: 6,
+			extraKeywordFields: (event, hostGroup) => [event.event_type_slug, hostGroup?.name],
+			buildReason: ({ cityMatched, stateMatched, locationLabel }) =>
+				(cityMatched || stateMatched) && locationLabel
+					? `Volunteer event near ${locationLabel}.`
+					: 'Upcoming volunteer shift on 3 Feet Please.'
 		}
-		if (resolvedState) {
-			const cleanStateName = sanitizePostgrestTerm(stateName || resolvedState);
-			if (cleanStateName) {
-				locClauses.push(`location_address.ilike.%${cleanStateName}%`);
-			}
-			if (stateCode) {
-				locClauses.push(`location_address.ilike.% ${stateCode}%`);
-			}
-		}
-		if (matchingGroupIds.length > 0) {
-			locClauses.push(`host_group_id.in.(${matchingGroupIds.join(',')})`);
-		}
-		if (locClauses.length > 0 && typeof q.or === 'function') {
-			q = q.or(locClauses.join(','));
-		}
-	} else if (specificTerms.length > 0) {
-		const kwClauses = specificTerms.slice(0, 4).flatMap((term) => {
-			const clean = sanitizePostgrestTerm(term);
-			if (!clean) return [];
-			return [
-				`title.ilike.%${clean}%`,
-				`summary.ilike.%${clean}%`,
-				`description.ilike.%${clean}%`,
-				`location_name.ilike.%${clean}%`,
-				`location_address.ilike.%${clean}%`
-			];
-		});
-		if (kwClauses.length > 0 && typeof q.or === 'function') {
-			q = q.or(kwClauses.join(','));
-		}
-	}
-
-	if (typeof q.order === 'function') {
-		q = q.order('event_start', { ascending: true });
-	}
-	if (typeof q.limit === 'function') {
-		q = q.limit(60);
-	}
-
-	const rawEvents = await safeSelect(q, 'search_volunteer_events');
-	const events = rawEvents.map(normalizeVolunteerRow).filter((row) => row.id && row.slug);
-
-	const unresolvedGroupIds = uniqStrings(
-		events.map((row) => row.host_group_id).filter((id) => id && !groupMap.has(String(id))),
-		60
 	);
-	if (unresolvedGroupIds.length > 0) {
-		let hostQuery = supabase.from('groups').select('id,slug,name,city,state_region,country');
-		if (typeof hostQuery.in === 'function') {
-			hostQuery = hostQuery.in('id', unresolvedGroupIds);
-		}
-		const hostGroups = await safeSelect(hostQuery, 'volunteer host groups');
-		for (const rawGroup of hostGroups) {
-			const group = normalizeGroupRow(rawGroup);
-			if (group.id) groupMap.set(String(group.id), group);
-		}
-	}
-
-	const locationLabel = formatLocationLabel({ city: resolvedCity, state: resolvedState });
-	const scored = [];
-	for (const event of events) {
-		const url = normalizeAssistantHref(`/volunteer/${event.slug}`);
-		if (!url) continue;
-		const hostGroup = groupMap.get(String(event.host_group_id)) || null;
-		const addressText = [event.location_name, event.location_address].filter(Boolean).join(', ');
-		const groupLocText = [hostGroup?.city, hostGroup?.state_region].filter(Boolean).join(', ');
-		const combinedLocationText = [addressText, groupLocText].filter(Boolean).join(' · ');
-
-		const stateMatched = resolvedState
-			? matchesUsStateInText(addressText, resolvedState) ||
-				matchesUsStateInText(hostGroup?.state_region || '', resolvedState) ||
-				matchesUsStateInText(groupLocText, resolvedState)
-			: false;
-		const cityMatched = resolvedCity
-			? matchesCityInText(addressText, resolvedCity) ||
-				matchesCityInText(hostGroup?.city || '', resolvedCity)
-			: false;
-
-		if (resolvedState && !stateMatched) continue;
-		if (resolvedCity && !resolvedState && !cityMatched) continue;
-
-		let score = 10;
-		if (cityMatched) score += 26;
-		if (stateMatched) score += 12;
-
-		const blob = [
-			event.title,
-			event.summary,
-			event.description,
-			event.location_name,
-			event.location_address,
-			event.event_type_slug,
-			hostGroup?.name
-		]
-			.filter(Boolean)
-			.join(' ')
-			.toLowerCase();
-
-		for (const term of specificTerms) {
-			if (blob.includes(term)) score += 6;
-		}
-		if (event.host_group_id && affinityGroupIds.has(String(event.host_group_id))) {
-			score += 5;
-		}
-
-		let reason = 'Upcoming volunteer shift on 3 Feet Please.';
-		if ((cityMatched || stateMatched) && locationLabel) {
-			reason = `Volunteer event near ${locationLabel}.`;
-		}
-
-		scored.push({
-			score,
-			startAt: event.event_start || '',
-			recommendation: {
-				id: String(event.id),
-				type: 'volunteer',
-				title: event.title,
-				subtitle: combinedLocationText || null,
-				summary: event.summary || event.description || null,
-				url,
-				reason
-			}
-		});
-	}
-
-	scored.sort((a, b) => b.score - a.score || String(a.startAt).localeCompare(String(b.startAt)));
-	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
 }
 
 /**
@@ -2136,6 +2098,33 @@ export async function runAssistantTurn({
 		}
 	};
 
+	/**
+	 * @param {any[]} items
+	 */
+	const summarizeToolItems = (items) =>
+		items.map((item) => ({
+			title: item.title,
+			subtitle: item.subtitle,
+			url: item.url,
+			reason: item.reason
+		}));
+
+	/** @type {Record<string, { resultKey: string, run: (searchOpts: { query: string, city: string, state: string, limit: any, affinityGroupIds: Set<string> }) => Promise<any[]> }>} */
+	const searchToolHandlers = {
+		search_rides: {
+			resultKey: 'rides',
+			run: (searchOpts) => searchRidesSql(supabase, { ...searchOpts, now })
+		},
+		search_groups: {
+			resultKey: 'groups',
+			run: (searchOpts) => searchGroupsSql(supabase, searchOpts)
+		},
+		search_volunteer_events: {
+			resultKey: 'volunteer_events',
+			run: (searchOpts) => searchVolunteerEventsSql(supabase, { ...searchOpts, now })
+		}
+	};
+
 	const executeTool = async (toolCall) => {
 		const name = safeTrim(toolCall?.name);
 		const args = normalizeObject(toolCall?.args);
@@ -2149,34 +2138,11 @@ export async function runAssistantTurn({
 			return { error: 'Unknown route_key.' };
 		}
 
-		if (name === 'search_rides') {
-			invokedSearchTools.add('search_rides');
+		if (Object.hasOwn(searchToolHandlers, name)) {
+			const { resultKey, run } = searchToolHandlers[name];
+			invokedSearchTools.add(name);
 			const loc = resolveSearchLocationArgs(args);
-			const items = await searchRidesSql(supabase, {
-				query: safeTrim(args.query),
-				city: loc.city,
-				state: loc.state,
-				limit: args.limit,
-				affinityGroupIds,
-				now
-			});
-			pushRecommendations(items);
-			return {
-				location_used: formatLocationLabel(loc) || null,
-				count: items.length,
-				rides: items.map((item) => ({
-					title: item.title,
-					subtitle: item.subtitle,
-					url: item.url,
-					reason: item.reason
-				}))
-			};
-		}
-
-		if (name === 'search_groups') {
-			invokedSearchTools.add('search_groups');
-			const loc = resolveSearchLocationArgs(args);
-			const items = await searchGroupsSql(supabase, {
+			const items = await run({
 				query: safeTrim(args.query),
 				city: loc.city,
 				state: loc.state,
@@ -2187,36 +2153,7 @@ export async function runAssistantTurn({
 			return {
 				location_used: formatLocationLabel(loc) || null,
 				count: items.length,
-				groups: items.map((item) => ({
-					title: item.title,
-					subtitle: item.subtitle,
-					url: item.url,
-					reason: item.reason
-				}))
-			};
-		}
-
-		if (name === 'search_volunteer_events') {
-			invokedSearchTools.add('search_volunteer_events');
-			const loc = resolveSearchLocationArgs(args);
-			const items = await searchVolunteerEventsSql(supabase, {
-				query: safeTrim(args.query),
-				city: loc.city,
-				state: loc.state,
-				limit: args.limit,
-				affinityGroupIds,
-				now
-			});
-			pushRecommendations(items);
-			return {
-				location_used: formatLocationLabel(loc) || null,
-				count: items.length,
-				volunteer_events: items.map((item) => ({
-					title: item.title,
-					subtitle: item.subtitle,
-					url: item.url,
-					reason: item.reason
-				}))
+				[resultKey]: summarizeToolItems(items)
 			};
 		}
 
@@ -2246,12 +2183,7 @@ export async function runAssistantTurn({
 			pushRecommendations(result.recommendations);
 			return {
 				count: result.recommendations.length,
-				guides: result.recommendations.map((item) => ({
-					title: item.title,
-					subtitle: item.subtitle,
-					url: item.url,
-					reason: item.reason
-				}))
+				guides: summarizeToolItems(result.recommendations)
 			};
 		}
 

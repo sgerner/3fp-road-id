@@ -27,6 +27,13 @@ function makeActivityRow(index, overrides = {}) {
 		start_longitude: -111.94,
 		next_occurrence_start: start.toISOString(),
 		next_occurrence_end: end.toISOString(),
+		upcoming_occurrences: [
+			{
+				starts_at: start.toISOString(),
+				ends_at: end.toISOString(),
+				status: 'scheduled'
+			}
+		],
 		ride_details: [{ pace_notes: '14-16 mph', image_urls: [] }],
 		group:
 			index % 3 === 0
@@ -105,6 +112,7 @@ function createRidesSupabaseMock({
 			 *   ors: string[];
 			 *   gte: [string, any] | null;
 			 *   orders: Array<[string, any]>;
+			 *   referencedLimits: Record<string, number>;
 			 *   range: [number, number] | null;
 			 * }}
 			 */
@@ -118,6 +126,7 @@ function createRidesSupabaseMock({
 				ors: [],
 				gte: null,
 				orders: [],
+				referencedLimits: {},
 				range: null
 			};
 
@@ -155,7 +164,11 @@ function createRidesSupabaseMock({
 					state.orders.push([col, opts]);
 					return this;
 				},
-				limit(n) {
+				limit(n, opts) {
+					if (opts?.referencedTable) {
+						state.referencedLimits[opts.referencedTable] = n;
+						return this;
+					}
 					state.limit = n;
 					recorded.relatedLimits.push([table, n]);
 					return this;
@@ -197,15 +210,40 @@ function createRidesSupabaseMock({
 							}
 							if (table === 'activity_events') {
 								recorded.activityCalls.push({ ...state });
-								let filtered = [...activities];
+								let filtered = activities.map((row) => ({ ...row }));
 
 								for (const [col, val] of state.eqs) {
+									if (col.includes('.')) continue;
 									filtered = filtered.filter((row) => row[col] === val);
 								}
 								for (const [col, val] of state.nullChecks) {
 									if (val === null) filtered = filtered.filter((row) => row[col] === null);
 								}
-								if (state.gte) {
+								const occStatusEq = state.eqs.find(
+									([col]) => col === 'upcoming_occurrences.status'
+								)?.[1];
+								const occStartGte =
+									state.gte?.[0] === 'upcoming_occurrences.starts_at' ? state.gte[1] : null;
+								if (occStatusEq !== undefined || occStartGte !== null) {
+									const minEpoch = occStartGte ? Date.parse(occStartGte) : Number.NEGATIVE_INFINITY;
+									const occLimit = state.referencedLimits.upcoming_occurrences ?? null;
+									filtered = filtered.flatMap((row) => {
+										let matching = Array.isArray(row.upcoming_occurrences)
+											? [...row.upcoming_occurrences]
+											: [];
+										if (occStatusEq !== undefined) {
+											matching = matching.filter((occ) => occ?.status === occStatusEq);
+										}
+										if (occStartGte !== null) {
+											matching = matching.filter((occ) => Date.parse(occ?.starts_at) >= minEpoch);
+										}
+										matching.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+										if (typeof occLimit === 'number') {
+											matching = matching.slice(0, occLimit);
+										}
+										return matching.length > 0 ? [{ ...row, upcoming_occurrences: matching }] : [];
+									});
+								} else if (state.gte) {
 									const [col, minVal] = state.gte;
 									filtered = filtered.filter((row) => row[col] >= minVal);
 								}
@@ -238,11 +276,7 @@ function createRidesSupabaseMock({
 									);
 								}
 
-								filtered.sort(
-									(a, b) =>
-										a.next_occurrence_start.localeCompare(b.next_occurrence_start) ||
-										a.id.localeCompare(b.id)
-								);
+								filtered.sort((a, b) => a.id.localeCompare(b.id));
 								const totalCount = filtered.length;
 								const [from, to] = state.range ?? [0, filtered.length - 1];
 								recorded.activityRanges.push([from, to]);
@@ -360,4 +394,85 @@ test('queryPublishedUpcomingRides enforces safety ceiling while reporting exact 
 	assert.equal(result.meta.returned, 120);
 	assert.equal(result.meta.safetyCeiling, 120);
 	assert.equal(result.meta.truncated, true);
+});
+
+test('queryPublishedUpcomingRides returns recurring rides with stale next_occurrence_start sorted by earliest future occurrence and omits past-only series', async () => {
+	const staleClubRide = makeActivityRow(10, {
+		id: 'ride-stale-tbag',
+		title: 'TIP Ride',
+		slug: 'tip-ride-2',
+		next_occurrence_start: '2026-03-19T01:30:00.000Z',
+		next_occurrence_end: '2026-03-19T03:30:00.000Z',
+		upcoming_occurrences: [
+			{
+				starts_at: '2026-03-19T01:30:00+00:00',
+				ends_at: '2026-03-19T03:30:00+00:00',
+				status: 'scheduled'
+			},
+			{
+				starts_at: '2026-12-03T01:30:00+00:00',
+				ends_at: '2026-12-03T03:30:00+00:00',
+				status: 'cancelled'
+			},
+			{
+				starts_at: '2026-12-10T01:30:00+00:00',
+				ends_at: '2026-12-10T03:30:00+00:00',
+				status: 'scheduled'
+			},
+			{
+				starts_at: '2026-12-03T15:00:00+00:00',
+				ends_at: '2026-12-03T17:00:00+00:00',
+				status: 'scheduled'
+			}
+		]
+	});
+	const laterSingleRide = makeActivityRow(0, {
+		id: 'ride-later-single',
+		title: 'Weekend Desert Loop',
+		slug: 'weekend-desert-loop',
+		next_occurrence_start: '2026-12-06T16:00:00.000Z',
+		next_occurrence_end: '2026-12-06T19:00:00.000Z',
+		upcoming_occurrences: [
+			{
+				starts_at: '2026-12-06T16:00:00.000Z',
+				ends_at: '2026-12-06T19:00:00.000Z',
+				status: 'scheduled'
+			}
+		]
+	});
+	const expiredSeries = makeActivityRow(1, {
+		id: 'ride-expired-series',
+		title: 'Finished Spring Series',
+		slug: 'finished-spring-series',
+		next_occurrence_start: '2026-04-01T01:00:00.000Z',
+		next_occurrence_end: '2026-04-01T03:00:00.000Z',
+		upcoming_occurrences: [
+			{
+				starts_at: '2026-04-01T01:00:00.000Z',
+				ends_at: '2026-04-01T03:00:00.000Z',
+				status: 'scheduled'
+			},
+			{
+				starts_at: '2026-12-05T01:00:00.000Z',
+				ends_at: '2026-12-05T03:00:00.000Z',
+				status: 'cancelled'
+			}
+		]
+	});
+
+	const supabase = createRidesSupabaseMock({
+		activities: [laterSingleRide, staleClubRide, expiredSeries],
+		recurringIds: new Set(['ride-stale-tbag', 'ride-expired-series'])
+	});
+
+	const result = await queryPublishedUpcomingRides(supabase, new URLSearchParams('limit=1'), {
+		nowIso: '2026-11-28T00:00:00.000Z'
+	});
+
+	assert.equal(result.count, 2);
+	assert.equal(result.data.length, 1);
+	assert.equal(result.data[0].slug, 'tip-ride-2');
+	assert.equal(result.data[0].nextOccurrenceStart, '2026-12-03T15:00:00+00:00');
+	assert.equal(result.data[0].nextOccurrenceEnd, '2026-12-03T17:00:00+00:00');
+	assert.equal(result.data[0].recurrenceEnabled, true);
 });
