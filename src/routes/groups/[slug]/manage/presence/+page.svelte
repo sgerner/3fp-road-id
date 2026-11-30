@@ -3966,22 +3966,25 @@
 	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(44rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if cropping}
-		<div class="flex min-h-0 flex-1 flex-col">
+		<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 			<div
-				class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between gap-3 border-b-2 px-5 py-4"
+				class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between gap-3 border-b-2 px-4 py-2.5 sm:px-5 sm:py-4"
 			>
-				<h3 id="presence-crop-heading" class="text-surface-50! m-0 text-xl font-black uppercase">
+				<h3
+					id="presence-crop-heading"
+					class="text-surface-50! m-0 text-base font-black uppercase sm:text-xl"
+				>
 					Frame {cropTarget === 'logo' ? 'Logo (1:1)' : 'Cover Photo (16:9)'}
 				</h3>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center border-2 px-3 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center border-2 px-3 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeCropper}
 				>
 					Cancel
 				</button>
 			</div>
-			<div class="flex-1 overflow-y-auto p-5">
+			<div class="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-2.5 sm:p-5">
 				<SliderImageFramer
 					bind:this={cropFramer}
 					src={cropSrc}
@@ -3994,11 +3997,11 @@
 				/>
 			</div>
 			<div
-				class="border-surface-800 bg-surface-900 flex shrink-0 justify-end gap-2.5 border-t-2 px-5 py-4"
+				class="border-surface-800 bg-surface-900 flex shrink-0 justify-end gap-2.5 border-t-2 px-4 py-2.5 sm:px-5 sm:py-4"
 			>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeCropper}
 				>
 					Cancel
@@ -4006,7 +4009,7 @@
 				<button
 					type="button"
 					disabled={!cropReady}
-					class="border-primary-500 bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:border-tertiary-500 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-6 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
+					class="border-primary-500 bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:border-tertiary-500 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-6 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={applyCrop}
 				>
 					Apply
