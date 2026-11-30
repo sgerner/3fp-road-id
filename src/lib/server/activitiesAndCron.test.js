@@ -12,7 +12,9 @@ globalThis.__activitiesTestHarness = {
 	accessToken: null,
 	sentEmails: [],
 	hostGroups: [],
-	activeSponsorshipRequest: null
+	activeSponsorshipRequest: null,
+	pendingSponsorshipPreview: null,
+	sanitizeRideSponsorshipPreview: (/** @type {any} */ ride) => ride
 };
 
 registerHooks({
@@ -44,7 +46,7 @@ registerHooks({
 		if (specifier === '#lib/server/eventSponsorships') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest;'
+				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest; export const verifyPendingSponsorshipPreview = async (options) => (typeof globalThis.__activitiesTestHarness.pendingSponsorshipPreview === "function" ? globalThis.__activitiesTestHarness.pendingSponsorshipPreview(options) : globalThis.__activitiesTestHarness.pendingSponsorshipPreview); export const sanitizeRideSponsorshipPreview = (ride) => globalThis.__activitiesTestHarness.sanitizeRideSponsorshipPreview(ride);'
 			};
 		}
 		if (specifier === '#lib/server/hostGroupDirectory') {
@@ -80,6 +82,8 @@ const { buildOccurrenceSchedule: buildImportedOccurrenceSchedule } =
 	await import('./ride-imports.js');
 const { buildMicrositeRideWidgetRides, loadAllPublishedRides } = await import('./groupSites.js');
 const { loadUpcomingRideRows } = await import('./memberships.js');
+const { sanitizeRideSponsorshipPreview } = await import('./eventSponsorshipsCore.js');
+globalThis.__activitiesTestHarness.sanitizeRideSponsorshipPreview = sanitizeRideSponsorshipPreview;
 const { load: loadRideDetailPage } = await import('../../routes/ride/[slug]/+page.server.js');
 const { load: loadRideManagePage } =
 	await import('../../routes/ride/[slug]/manage/+page.server.js');
@@ -634,6 +638,7 @@ test('anonymous GET to /ride/[slug] and /api/rides/[rideId]/hosts returns HTTP 2
 	assert.equal(pageData.ride.activity.slug, 'tip-ride-2');
 	assert.deepEqual(pageData.ride.groupManagers, []);
 	assert.equal(pageData.ride.hosts.length, 1);
+	assert.ok(pageData.ride.hosts[0].profile);
 	assert.equal(pageData.ride.hosts[0].profile.email, null);
 
 	const hostsResponse = await getRideHosts(
