@@ -34,39 +34,6 @@ export function generateDigitalRoadIdCode() {
 	return `${DIGITAL_ROAD_ID_PREFIX}${suffix}`;
 }
 
-/** @type {Map<string, Promise<void>>} */
-const digitalIssuanceQueues = new Map();
-
-/**
- * Serializes concurrent digital QR issuance attempts per rider within a server
- * process so read-then-insert fallbacks recheck live capacity sequentially.
- *
- * @template T
- * @param {string} userId
- * @param {() => Promise<T>} task
- * @returns {Promise<T>}
- */
-async function withSerializedUserIssuance(userId, task) {
-	const previous = digitalIssuanceQueues.get(userId) ?? Promise.resolve();
-	/** @type {() => void} */
-	let release = () => {};
-	const gate = new Promise((resolve) => {
-		release = /** @type {() => void} */ (resolve);
-	});
-	const tail = previous.then(() => gate);
-	digitalIssuanceQueues.set(userId, tail);
-
-	await previous;
-	try {
-		return await task();
-	} finally {
-		release();
-		if (digitalIssuanceQueues.get(userId) === tail) {
-			digitalIssuanceQueues.delete(userId);
-		}
-	}
-}
-
 /**
  * @param {any} error
  */
@@ -242,8 +209,9 @@ export async function ensureRoadIdProfileExists({
 /**
  * Mints a random `qr-` digital sticker code for an authenticated rider via
  * `serviceSupabase`, enforcing the per-rider active digital code cap
- * transactionally via `public.issue_digital_road_id_code` (with a serialized
- * per-user fallback before `supabase db push`).
+ * transactionally via `public.issue_digital_road_id_code`. Fails closed with
+ * HTTP 503 if `serviceSupabase` or the deployed `issue_digital_road_id_code`
+ * RPC is unavailable so issuance never runs without cross-instance cap enforcement.
  *
  * @param {{
  *   serviceSupabase: any,
@@ -263,7 +231,7 @@ export async function issueDigitalRoadIdCodeForUser({
 	if (!userId) {
 		return { ok: false, status: 401, error: 'Authentication required.' };
 	}
-	if (!serviceSupabase) {
+	if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
 		return {
 			ok: false,
 			status: 503,
@@ -277,164 +245,66 @@ export async function issueDigitalRoadIdCodeForUser({
 	);
 	const capExceededError = `You can have up to ${cap} active digital QR codes. Unlink an unused qr- sticker code before generating another.`;
 
-	return withSerializedUserIssuance(userId, async () => {
-		if (typeof serviceSupabase.rpc === 'function') {
-			/** @type {any} */
-			let rpcFailure = null;
-			let useLegacyFallback = false;
+	/** @type {any} */
+	let rpcFailure = null;
 
-			for (let attempt = 0; attempt < 5; attempt += 1) {
-				const candidate = generateDigitalRoadIdCode();
-				const { data: rpcData, error: rpcError } = await serviceSupabase.rpc(
-					'issue_digital_road_id_code',
-					{
-						target_code: candidate,
-						owner_user_id: userId,
-						seed_full_name: seedFullName || null,
-						seed_phone: seedPhone || null,
-						max_digital_codes: cap
-					}
-				);
-
-				if (rpcError) {
-					if (isMissingIssueDigitalRpcError(rpcError)) {
-						useLegacyFallback = true;
-						break;
-					}
-					rpcFailure = rpcError;
-					if (String(rpcError?.code || '') === '40001') {
-						continue;
-					}
-					break;
-				}
-
-				const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-				const outcome = row?.status || 'invalid';
-				if (outcome === 'limit_reached') {
-					return { ok: false, status: 409, error: capExceededError };
-				}
-				if (outcome === 'code_conflict') {
-					rpcFailure = { code: '23505', message: 'Duplicate digital QR code candidate.' };
-					continue;
-				}
-				if (outcome === 'issued') {
-					const issuedCode = row?.code || candidate;
-					const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
-					return {
-						ok: true,
-						status: 201,
-						claimStatus: 'issued',
-						code: issuedCode,
-						profile: bundle.roadIdProfile,
-						codes: bundle.linkedCodes
-					};
-				}
-
-				rpcFailure = { message: `Unexpected RPC issuance status: ${outcome}` };
-				break;
+	for (let attempt = 0; attempt < 5; attempt += 1) {
+		const candidate = generateDigitalRoadIdCode();
+		const { data: rpcData, error: rpcError } = await serviceSupabase.rpc(
+			'issue_digital_road_id_code',
+			{
+				target_code: candidate,
+				owner_user_id: userId,
+				seed_full_name: seedFullName || null,
+				seed_phone: seedPhone || null,
+				max_digital_codes: cap
 			}
+		);
 
-			if (!useLegacyFallback) {
-				console.error('Digital Road ID QR issuance failed:', rpcFailure);
-				return { ok: false, status: 500, error: 'Unable to generate digital QR code.' };
+		if (rpcError) {
+			if (isMissingIssueDigitalRpcError(rpcError)) {
+				console.error('Digital Road ID QR issuance RPC unavailable:', rpcError);
+				return {
+					ok: false,
+					status: 503,
+					error: 'Digital QR code issuance is temporarily unavailable.'
+				};
 			}
+			rpcFailure = rpcError;
+			if (String(rpcError?.code || '') === '40001') {
+				continue;
+			}
+			break;
 		}
 
-		const { data: existingRows, error: existingErr } = await serviceSupabase
-			.from('qr_codes')
-			.select('code')
-			.eq('profile_id', userId);
-
-		if (existingErr) {
-			console.error('Unable to inspect existing Road ID QR codes:', existingErr);
-			return { ok: false, status: 500, error: 'Unable to check linked QR codes.' };
+		const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+		const outcome = row?.status || 'invalid';
+		if (outcome === 'limit_reached') {
+			return { ok: false, status: 409, error: capExceededError };
 		}
-
-		const activeDigitalCount = Array.isArray(existingRows)
-			? existingRows.filter((row) => isDigitalRoadIdCode(row?.code)).length
-			: 0;
-		if (activeDigitalCount >= cap) {
+		if (outcome === 'code_conflict') {
+			rpcFailure = { code: '23505', message: 'Duplicate digital QR code candidate.' };
+			continue;
+		}
+		if (outcome === 'issued') {
+			const issuedCode = row?.code || candidate;
+			const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
 			return {
-				ok: false,
-				status: 409,
-				error: capExceededError
+				ok: true,
+				status: 201,
+				claimStatus: 'issued',
+				code: issuedCode,
+				profile: bundle.roadIdProfile,
+				codes: bundle.linkedCodes
 			};
 		}
 
-		const ensured = await ensureRoadIdProfileExists({
-			client: serviceSupabase,
-			userId,
-			fallbackFullName: seedFullName || '',
-			fallbackPhone: seedPhone || ''
-		});
-		if (!ensured.ok) {
-			return {
-				ok: false,
-				status: 500,
-				error: ensured.error || 'Unable to initialize emergency profile.'
-			};
-		}
+		rpcFailure = { message: `Unexpected RPC issuance status: ${outcome}` };
+		break;
+	}
 
-		let issuedCode = '';
-		/** @type {any} */
-		let insertError = null;
-		for (let attempt = 0; attempt < 5; attempt += 1) {
-			const candidate = generateDigitalRoadIdCode();
-			const { data: insertedRow, error } = await serviceSupabase
-				.from('qr_codes')
-				.insert({
-					code: candidate,
-					profile_id: userId
-				})
-				.select('code,profile_id,created_at')
-				.single();
-
-			if (!error && insertedRow?.code) {
-				issuedCode = insertedRow.code;
-				insertError = null;
-				break;
-			}
-
-			insertError = error;
-			const errCode = String(error?.code || '');
-			const errMsg = String(error?.message || '');
-			if (errCode !== '23505' && !/duplicate key|unique/i.test(errMsg)) {
-				break;
-			}
-		}
-
-		if (!issuedCode) {
-			console.error('Digital Road ID QR issuance failed:', insertError);
-			return { ok: false, status: 500, error: 'Unable to generate digital QR code.' };
-		}
-
-		const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
-		const digitalCodes = bundle.linkedCodes.filter((row) => isDigitalRoadIdCode(row.code));
-		if (
-			digitalCodes.length > cap &&
-			digitalCodes.slice(cap).some((row) => row.code === issuedCode)
-		) {
-			await serviceSupabase
-				.from('qr_codes')
-				.delete()
-				.eq('code', issuedCode)
-				.eq('profile_id', userId);
-			return {
-				ok: false,
-				status: 409,
-				error: capExceededError
-			};
-		}
-
-		return {
-			ok: true,
-			status: 201,
-			claimStatus: 'issued',
-			code: issuedCode,
-			profile: bundle.roadIdProfile,
-			codes: bundle.linkedCodes
-		};
-	});
+	console.error('Digital Road ID QR issuance failed:', rpcFailure);
+	return { ok: false, status: 500, error: 'Unable to generate digital QR code.' };
 }
 
 export async function claimRoadIdCodeForUser({

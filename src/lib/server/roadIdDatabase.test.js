@@ -43,6 +43,47 @@ test(
 		const userA = '00000000-0000-0000-0000-0000000000a1';
 		const userB = '00000000-0000-0000-0000-0000000000b2';
 		const userC = '00000000-0000-0000-0000-0000000000c3';
+		const userD = '00000000-0000-0000-0000-0000000000d4';
+
+		const assertRoadIdRpcPrivileges = (/** @type {string} */ conn) => {
+			for (const signature of [
+				'public.issue_digital_road_id_code(text, uuid, text, text, integer)',
+				'public.claim_road_id_code(text, uuid, text, text)',
+				'public.unlink_road_id_code(text, uuid)'
+			]) {
+				const meta = runSync(
+					conn,
+					`
+					select
+						proc.prosecdef::text || '|' ||
+						coalesce(('search_path=public, pg_temp' = any(proc.proconfig))::text, 'false') || '|' ||
+						exists (
+							select 1
+							from aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl
+							where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+						)::text || '|' ||
+						has_function_privilege('anon', proc.oid, 'EXECUTE')::text || '|' ||
+						has_function_privilege('authenticated', proc.oid, 'EXECUTE')::text || '|' ||
+						has_function_privilege('service_role', proc.oid, 'EXECUTE')::text
+					from pg_proc proc
+					where proc.oid = '${signature}'::regprocedure;
+					`
+				);
+				assert.equal(
+					meta,
+					'true|true|false|false|false|true',
+					`Expected ${signature} to be SECURITY DEFINER with hardened search_path and service_role-only EXECUTE`
+				);
+			}
+		};
+
+		const migratedIssueRpcExists = runSync(
+			databaseUrl,
+			`select (to_regprocedure('public.issue_digital_road_id_code(text, uuid, text, text, integer)') is not null)::text;`
+		);
+		if (migratedIssueRpcExists === 't' || migratedIssueRpcExists === 'true') {
+			assertRoadIdRpcPrivileges(databaseUrl);
+		}
 
 		try {
 			runSync(
@@ -73,10 +114,16 @@ test(
 
 				create table public.qr_codes (
 					code text primary key,
-					profile_id uuid references auth.users(id),
+					profile_id uuid references auth.users(id) on delete set null,
 					created_at timestamptz default now(),
 					constraint qr_codes_road_id_profile_fk
-						foreign key (profile_id) references public.road_id_profiles(user_id)
+						foreign key (profile_id) references public.road_id_profiles(user_id) on delete set null
+				);
+
+				create table public.scan_logs (
+					id uuid primary key default gen_random_uuid(),
+					qr_code text not null references public.qr_codes(code) on delete cascade,
+					scanned_at timestamptz default now()
 				);
 
 				create table public.emergency_contacts (
@@ -144,20 +191,23 @@ test(
 					on table public.road_id_profiles, public.emergency_contacts, public.qr_codes
 					from anon, authenticated, public;
 				revoke all on all sequences in schema public from anon, authenticated, public;
-				grant all on public.road_id_profiles, public.emergency_contacts, public.qr_codes, public.profiles to service_role;
+				grant all on public.road_id_profiles, public.emergency_contacts, public.qr_codes, public.scan_logs, public.profiles to service_role;
 
-				insert into auth.users (id) values ('${userA}'), ('${userB}'), ('${userC}');
+				insert into auth.users (id) values ('${userA}'), ('${userB}'), ('${userC}'), ('${userD}');
 				insert into public.profiles (user_id, full_name, phone) values
 					('${userA}', 'Maya Chen', '+14805550101'),
 					('${userB}', 'Jordan Diaz', '+16025550102'),
-					('${userC}', 'Elena Vance', '+14805550177');
-				insert into public.qr_codes (code) values ('BAND0001'), ('RACECODE'), ('SPARE002'), ('BAND0003');
+					('${userC}', 'Elena Vance', '+14805550177'),
+					('${userD}', 'Kai Lin', '+14805550188');
+				insert into public.qr_codes (code) values ('BAND0001'), ('RACECODE'), ('SPARE002'), ('BAND0003'), ('QR_BAND_1');
 
 				${fs.readFileSync('supabase/migrations/20261121200000_unify_road_id_profile_claims.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261124033000_grant_authenticated_road_id_writes.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261129120000_issue_digital_road_id_code.sql', 'utf8')}
 				`
 			);
+
+			assertRoadIdRpcPrivileges(testDbUrl);
 
 			// 1. Atomic claim seeds road_id_profiles from profiles and binds qr_codes in one transaction
 			const firstClaim = runSync(
@@ -379,26 +429,50 @@ test(
 			);
 			assert.equal(invalidShortDigital, 'invalid');
 
-			// Physical wristband claimed by userC does not consume digital QR capacity
+			const invalidAlphabetDigital = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.issue_digital_road_id_code('qr-0123456789abcdef', '${userC}');`
+			);
+			assert.equal(invalidAlphabetDigital, 'invalid');
+
+			// Physical wristbands (including underscore-separated QR_BAND_1) claimed by userC
+			// do not consume digital QR capacity.
 			const userCBand = runSync(
 				testDbUrl,
 				`set role service_role; select status from public.claim_road_id_code('BAND0003', '${userC}');`
 			);
 			assert.equal(userCBand, 'claimed');
+			const userCUnderscoreBand = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.claim_road_id_code('QR_BAND_1', '${userC}');`
+			);
+			assert.equal(userCUnderscoreBand, 'claimed');
 
-			// Issue 3 digital codes sequentially and verify duplicate candidate returns code_conflict
-			const initialDigitalCodes = [
-				'qr-23456789abcdefgh',
-				'qr-3456789abcdefghj',
-				'qr-456789abcdefghjk'
-			];
-			for (const digitalCode of initialDigitalCodes) {
-				const issued = runSync(
-					testDbUrl,
-					`set role service_role; select status || ':' || code from public.issue_digital_road_id_code('${digitalCode}', '${userC}');`
-				);
-				assert.equal(issued, `issued:${digitalCode}`);
-			}
+			// Seed two pre-existing legacy qr- rows (8-char lowercase and mixed-case) with scan_logs
+			// to verify legacy qr- rows count toward the 5-code digital cap and cascade cleanly on delete.
+			runSync(
+				testDbUrl,
+				`
+				set role service_role;
+				insert into public.qr_codes (code, profile_id) values
+					('qr-legacy88', '${userC}'),
+					('QR-LEGACY99', '${userC}');
+				insert into public.scan_logs (qr_code) values ('qr-legacy88'), ('QR-LEGACY99');
+				`
+			);
+
+			// Issue 2 modern 80-bit digital codes (including uppercase normalization) -> 2 legacy + 2 modern = 4 of 5 used
+			const normalizedUpperIssued = runSync(
+				testDbUrl,
+				`set role service_role; select status || ':' || code from public.issue_digital_road_id_code('  QR-23456789ABCDEFGH  ', '${userC}');`
+			);
+			assert.equal(normalizedUpperIssued, 'issued:qr-23456789abcdefgh');
+
+			const secondModernIssued = runSync(
+				testDbUrl,
+				`set role service_role; select status || ':' || code from public.issue_digital_road_id_code('qr-3456789abcdefghj', '${userC}');`
+			);
+			assert.equal(secondModernIssued, 'issued:qr-3456789abcdefghj');
 
 			const duplicateCandidate = runSync(
 				testDbUrl,
@@ -406,7 +480,19 @@ test(
 			);
 			assert.equal(duplicateCandidate, 'code_conflict');
 
-			// Race 4 concurrent transactions when 2 digital slots remain (3 of 5 used)
+			// Deleting one legacy qr- row permanently removes its scan_logs and frees capacity (back to 3 of 5 used)
+			const deletedLegacy = runSync(
+				testDbUrl,
+				`
+				set role service_role;
+				delete from public.qr_codes where code = 'qr-legacy88' and profile_id = '${userC}';
+				select (select count(*) from public.scan_logs where qr_code = 'qr-legacy88') || '|' ||
+				       (select count(*) from public.qr_codes where profile_id = '${userC}' and lower(code) like 'qr-%');
+				`
+			);
+			assert.equal(deletedLegacy.split('\n').at(-1), '0|3');
+
+			// Race 4 concurrent transactions when 2 digital slots remain (1 legacy QR-LEGACY99 + 2 modern = 3 of 5 used)
 			const raceCandidates = [
 				'qr-56789abcdefghjkm',
 				'qr-6789abcdefghjkmn',
@@ -432,6 +518,62 @@ test(
 				`select count(*) from public.qr_codes where profile_id = '${userC}' and lower(code) like 'qr-%';`
 			);
 			assert.equal(totalUserCDigital, '5');
+
+			const totalUserCAllCodes = runSync(
+				testDbUrl,
+				`select count(*) from public.qr_codes where profile_id = '${userC}';`
+			);
+			assert.equal(totalUserCAllCodes, '7');
+
+			// 8. Zero-profile rider (userD has no road_id_profiles row yet) racing 4 concurrent
+			//    transactions against max_digital_codes = 2 serializes via pg_advisory_xact_lock
+			//    without profile upsert races or cap overflow.
+			const zeroProfileCandidates = [
+				'qr-abcdefghjkmnpqrs',
+				'qr-bcdefghjkmnpqrst',
+				'qr-cdefghjkmnpqrstu',
+				'qr-defghjkmnpqrstuv'
+			];
+			const zeroProfileOutputs = await Promise.all(
+				zeroProfileCandidates.map((candidate, idx) =>
+					runConcurrentSql(
+						idx < 2
+							? `begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userD}', null, null, 2); select pg_sleep(0.2); commit;`
+							: `select pg_sleep(0.04); begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userD}', null, null, 2); commit;`
+					)
+				)
+			);
+			const zeroProfileStatuses = zeroProfileOutputs
+				.map((out) => out.split('\n').filter(Boolean)[0])
+				.sort();
+			assert.deepEqual(zeroProfileStatuses, ['issued', 'issued', 'limit_reached', 'limit_reached']);
+
+			const userDState = runSync(
+				testDbUrl,
+				`
+				select full_name || '|' || phone || '|' || (
+					select count(*) from public.qr_codes where profile_id = '${userD}'
+				)
+				from public.road_id_profiles
+				where user_id = '${userD}';
+				`
+			);
+			assert.equal(userDState, 'Kai Lin|+14805550188|2');
+
+			// 9. Concurrent cross-rider candidate collision returns ['code_conflict', 'issued'] cleanly
+			const [collisionA, collisionB] = await Promise.all([
+				runConcurrentSql(
+					`begin; set local role service_role; select status from public.issue_digital_road_id_code('qr-9abcdefghjkmnpqr', '${userA}'); select pg_sleep(0.15); commit;`
+				),
+				runConcurrentSql(
+					`select pg_sleep(0.03); begin; set local role service_role; select status from public.issue_digital_road_id_code('qr-9abcdefghjkmnpqr', '${userB}'); commit;`
+				)
+			]);
+			const collisionOutcomes = [
+				collisionA.split('\n').filter(Boolean)[0],
+				collisionB.split('\n').filter(Boolean)[0]
+			].sort();
+			assert.deepEqual(collisionOutcomes, ['code_conflict', 'issued']);
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

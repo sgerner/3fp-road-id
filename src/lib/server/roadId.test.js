@@ -624,8 +624,8 @@ test('generateDigitalRoadIdCode creates 80-bit base32 qr- codes within the 42-by
 	assert.equal(isDigitalRoadIdCode('qr-'), false);
 });
 
-test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collisions, and enforces 409 cap via RPC and PGRST202 fallback', async () => {
-	// 1. Transactional RPC path
+test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collisions, enforces 409 cap via RPC, and fails closed with 503 when RPC is missing', async () => {
+	// 1. Transactional RPC path (including physical wristband exclusion and legacy qr- cap counting)
 	const rpcDb = createStatefulRoadIdDb({
 		profiles: [
 			{
@@ -636,7 +636,9 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 		],
 		qr_codes: [
 			// Physical wristbands do not count against the per-rider digital sticker cap
-			{ code: 'BAND0001', profile_id: 'rider-zero', created_at: '2026-11-20T00:00:00Z' }
+			{ code: 'BAND0001', profile_id: 'rider-zero', created_at: '2026-11-20T00:00:00Z' },
+			// Pre-existing legacy qr- codes DO count toward the per-rider digital sticker cap
+			{ code: 'qr-abc23456', profile_id: 'rider-zero', created_at: '2026-11-21T00:00:00Z' }
 		],
 		failNextInsertWithDuplicate: true
 	});
@@ -650,15 +652,15 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 	assert.ok(first.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(first.code));
 	assert.equal(first.profile?.full_name, 'Elena Vance');
 	assert.equal(first.profile?.phone, '+14805550177');
-	assert.equal(first.codes?.length, 2);
+	assert.equal(first.codes?.length, 3);
 	assert.equal(
 		rpcDb.events.filter((e) => e === 'rpc:issue_digital_road_id_code').length,
 		2,
 		'Expected retry after initial code_conflict'
 	);
 
-	// Mint remaining digital codes up to MAX_DIGITAL_ROAD_ID_CODES_PER_USER
-	for (let count = 2; count <= MAX_DIGITAL_ROAD_ID_CODES_PER_USER; count += 1) {
+	// Mint remaining digital codes up to MAX_DIGITAL_ROAD_ID_CODES_PER_USER (1 legacy + 1 issued = 2 so far)
+	for (let count = 3; count <= MAX_DIGITAL_ROAD_ID_CODES_PER_USER; count += 1) {
 		const next = await issueDigitalRoadIdCodeForUser({
 			serviceSupabase: rpcDb,
 			userId: 'rider-zero'
@@ -674,33 +676,54 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 	assert.equal(overCap.status, 409);
 	assert.match(overCap.error || '', /active digital QR codes/i);
 
-	// 2. Pre-migration PGRST202 fallback path verifies FK upsert order before qr_codes insert
-	const fallbackDb = createStatefulRoadIdDb({
+	// 2. Missing RPC (PGRST202 / 42883 / client without .rpc) fails closed with HTTP 503 and zero writes
+	const missingRpcDb = createStatefulRoadIdDb({
 		profiles: [
 			{
-				user_id: 'rider-fallback',
+				user_id: 'rider-pre-schema',
 				full_name: 'Nadia Ortiz',
 				phone: '+16025550144'
 			}
 		],
-		failNextInsertWithDuplicate: true,
 		missingIssueRpc: true
 	});
 
-	const fallbackFirst = await issueDigitalRoadIdCodeForUser({
-		serviceSupabase: fallbackDb,
-		userId: 'rider-fallback'
+	const preSchemaAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: missingRpcDb,
+		userId: 'rider-pre-schema'
 	});
-	assert.equal(fallbackFirst.ok, true);
-	assert.equal(fallbackFirst.status, 201);
-	assert.ok(fallbackFirst.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(fallbackFirst.code));
-	const upsertIdx = fallbackDb.events.indexOf('road_id_profiles:upsert');
-	const insertIdx = fallbackDb.events.indexOf('qr_codes:insert');
-	assert.ok(upsertIdx >= 0 && insertIdx > upsertIdx);
+	assert.equal(preSchemaAttempt.ok, false);
+	assert.equal(preSchemaAttempt.status, 503);
+	assert.equal(missingRpcDb.tables.road_id_profiles.length, 0);
+	assert.equal(missingRpcDb.tables.qr_codes.length, 0);
+	assert.equal(missingRpcDb.events.includes('road_id_profiles:upsert'), false);
+	assert.equal(missingRpcDb.events.includes('qr_codes:insert'), false);
+
+	const pgUndefinedFunctionAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: {
+			rpc: async () => ({
+				data: null,
+				error: {
+					code: '42883',
+					message:
+						'function public.issue_digital_road_id_code(text, uuid, text, text, integer) does not exist'
+				}
+			})
+		},
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(pgUndefinedFunctionAttempt.ok, false);
+	assert.equal(pgUndefinedFunctionAttempt.status, 503);
+
+	const noRpcMethodAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: { from: () => ({}) },
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(noRpcMethodAttempt.ok, false);
+	assert.equal(noRpcMethodAttempt.status, 503);
 });
 
-test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent requests without overflow', async () => {
-	// 1. Concurrent requests against transactional RPC (simulating parallel requests across workers)
+test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent RPC requests without overflow', async () => {
 	const concurrentRpcDb = createStatefulRoadIdDb({
 		profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
 		road_id_profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
@@ -725,7 +748,7 @@ test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent re
 		asyncDelayMs: 12
 	});
 
-	// Simulate 8 concurrent requests arriving simultaneously when 3 of 5 slots are already used
+	// Simulate 8 concurrent requests arriving simultaneously across workers when 3 of 5 slots are already used
 	const rpcResults = await Promise.all(
 		Array.from({ length: 8 }, () =>
 			issueDigitalRoadIdCodeForUser({
@@ -751,64 +774,6 @@ test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent re
 			(row) => row.profile_id === 'rider-race-rpc' && isDigitalRoadIdCode(row.code)
 		).length,
 		MAX_DIGITAL_ROAD_ID_CODES_PER_USER
-	);
-
-	// 2. Concurrent requests on pre-migration fallback path (missingIssueRpc: true) with async read/insert latency
-	const concurrentFallbackDb = createStatefulRoadIdDb({
-		profiles: [
-			{ user_id: 'rider-race-fallback', full_name: 'Devon Brooks', phone: '+14805550155' }
-		],
-		road_id_profiles: [
-			{ user_id: 'rider-race-fallback', full_name: 'Devon Brooks', phone: '+14805550155' }
-		],
-		qr_codes: [
-			{ code: 'BAND0008', profile_id: 'rider-race-fallback', created_at: '2026-11-28T00:00:01Z' },
-			{
-				code: 'qr-56789abcdefghjkm',
-				profile_id: 'rider-race-fallback',
-				created_at: '2026-11-28T00:00:02Z'
-			},
-			{
-				code: 'qr-6789abcdefghjkmn',
-				profile_id: 'rider-race-fallback',
-				created_at: '2026-11-28T00:00:03Z'
-			},
-			{
-				code: 'qr-789abcdefghjkmnp',
-				profile_id: 'rider-race-fallback',
-				created_at: '2026-11-28T00:00:04Z'
-			}
-		],
-		missingIssueRpc: true,
-		asyncDelayMs: 12
-	});
-
-	const fallbackResults = await Promise.all(
-		Array.from({ length: 8 }, () =>
-			issueDigitalRoadIdCodeForUser({
-				serviceSupabase: concurrentFallbackDb,
-				userId: 'rider-race-fallback'
-			})
-		)
-	);
-
-	const fallbackIssued = fallbackResults.filter((r) => r.ok);
-	const fallbackRejected = fallbackResults.filter((r) => !r.ok);
-	assert.equal(fallbackIssued.length, 2);
-	assert.equal(fallbackRejected.length, 6);
-	for (const rejected of fallbackRejected) {
-		assert.equal(rejected.status, 409);
-	}
-	assert.equal(
-		concurrentFallbackDb.tables.qr_codes.filter(
-			(row) => row.profile_id === 'rider-race-fallback' && isDigitalRoadIdCode(row.code)
-		).length,
-		MAX_DIGITAL_ROAD_ID_CODES_PER_USER
-	);
-	assert.equal(
-		concurrentFallbackDb.events.includes('qr_codes:delete'),
-		false,
-		'Serialized per-user queue should prevent excess inserts before writing'
 	);
 });
 
