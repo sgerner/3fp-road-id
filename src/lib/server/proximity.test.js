@@ -173,8 +173,15 @@ test('loadHomepageDiscoveryData degrades to featuredGroups instead of 0 local gr
 			start_location_address: 'Tempe, AZ',
 			start_latitude: 33.43,
 			start_longitude: -111.94,
-			next_occurrence_start: '2026-12-03T14:00:00Z',
-			next_occurrence_end: '2026-12-03T16:00:00Z',
+			next_occurrence_start: '2026-03-19T14:00:00Z',
+			next_occurrence_end: '2026-03-19T16:00:00Z',
+			upcoming_occurrences: [
+				{
+					starts_at: '2026-12-03T14:00:00Z',
+					ends_at: '2026-12-03T16:00:00Z',
+					status: 'scheduled'
+				}
+			],
 			ride_details: { image_urls: ['https://example.com/desert.jpg'] },
 			group: {
 				id: 'feat-1',
@@ -220,7 +227,8 @@ test('loadHomepageDiscoveryData degrades to featuredGroups instead of 0 local gr
 	const degraded = await loadHomepageDiscoveryData({
 		supabase: failingNearbySupabase,
 		visitorLocation: visitor,
-		siteOrigin: 'https://3fp.org'
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-11-28T00:00:00Z'
 	});
 
 	// Because nearby lookup errored, locationSource must clear to null so +page.svelte
@@ -230,8 +238,11 @@ test('loadHomepageDiscoveryData degrades to featuredGroups instead of 0 local gr
 	assert.deepEqual(degraded.featuredGroups, featured);
 	assert.equal(degraded.rideSource, 'featured');
 	assert.deepEqual(
-		degraded.localRides.map((r) => r.id),
-		['feat-ride-1']
+		degraded.localRides.map((r) => ({
+			id: r.id,
+			nextOccurrenceStart: r.nextOccurrenceStart
+		})),
+		[{ id: 'feat-ride-1', nextOccurrenceStart: '2026-12-03T14:00:00Z' }]
 	);
 	assert.equal(degraded.groupsHref, '/groups?country=US&state_region=IA');
 });

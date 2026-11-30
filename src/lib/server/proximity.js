@@ -1,3 +1,4 @@
+import { compareIsoTimestamps, resolveEarliestFutureOccurrence } from './rideDirectory.js';
 import { buildGroupsDirectoryHref } from './visitorLocation.js';
 
 export const DEFAULT_PROXIMITY_RADIUS_MILES = 250;
@@ -33,7 +34,8 @@ export const HOMEPAGE_FEATURED_RIDE_SELECT = `
 	next_occurrence_start,
 	next_occurrence_end,
 	ride_details(image_urls),
-	group:groups(id,slug,name,city,state_region,country)
+	group:groups(id,slug,name,city,state_region,country),
+	upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
 `;
 
 function safeTrim(value) {
@@ -75,6 +77,13 @@ export function formatNearbyRideRow(row) {
 					}
 				: null;
 
+	const embeddedOccurrences = row.upcoming_occurrences ?? row.activity_occurrences;
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliestOccurrence = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences)
+		: null;
+	if (hasEmbeddedOccurrences && !earliestOccurrence) return null;
+
 	return {
 		id: row.id,
 		title: row.title,
@@ -89,8 +98,12 @@ export function formatNearbyRideRow(row) {
 		startLocationAddress: row.start_location_address ?? row.startLocationAddress ?? null,
 		startLatitude: row.start_latitude ?? row.startLatitude ?? null,
 		startLongitude: row.start_longitude ?? row.startLongitude ?? null,
-		nextOccurrenceStart: row.next_occurrence_start ?? row.nextOccurrenceStart ?? null,
-		nextOccurrenceEnd: row.next_occurrence_end ?? row.nextOccurrenceEnd ?? null,
+		nextOccurrenceStart: earliestOccurrence
+			? earliestOccurrence.starts_at
+			: (row.next_occurrence_start ?? row.nextOccurrenceStart ?? null),
+		nextOccurrenceEnd: earliestOccurrence
+			? (earliestOccurrence.ends_at ?? null)
+			: (row.next_occurrence_end ?? row.nextOccurrenceEnd ?? null),
 		imageUrls,
 		group,
 		distanceMiles: row.distance_miles ?? row.distanceMiles ?? null,
@@ -176,9 +189,10 @@ export async function loadHomepageDiscoveryData({
 			.select(HOMEPAGE_FEATURED_RIDE_SELECT)
 			.eq('activity_type', 'ride')
 			.eq('status', 'published')
-			.gte('next_occurrence_start', nowIso)
-			.order('next_occurrence_start', { ascending: true })
-			.limit(2)
+			.eq('upcoming_occurrences.status', 'scheduled')
+			.gte('upcoming_occurrences.starts_at', nowIso)
+			.order('id', { ascending: true })
+			.limit(200)
 	]);
 
 	const localGroupsAvailable = hasLocalScope && !nearbyGroupsRes.error;
@@ -188,8 +202,29 @@ export async function loadHomepageDiscoveryData({
 	const nearbyRides =
 		!nearbyRidesRes.error && Array.isArray(nearbyRidesRes.data) ? nearbyRidesRes.data : [];
 	const fallbackRides = (Array.isArray(featuredRidesRes.data) ? featuredRidesRes.data : [])
-		.map(formatNearbyRideRow)
-		.filter((row) => row !== null);
+		.flatMap((row) => {
+			if (row?.upcoming_occurrences !== undefined || row?.activity_occurrences !== undefined) {
+				const earliest = resolveEarliestFutureOccurrence(
+					row.upcoming_occurrences ?? row.activity_occurrences,
+					nowIso
+				);
+				if (!earliest) return [];
+				const mappedWithEarliest = formatNearbyRideRow({
+					...row,
+					upcoming_occurrences: [earliest]
+				});
+				return mappedWithEarliest ? [mappedWithEarliest] : [];
+			}
+			const mapped = formatNearbyRideRow(row);
+			if (!mapped?.nextOccurrenceStart) return [];
+			return compareIsoTimestamps(mapped.nextOccurrenceStart, nowIso) >= 0 ? [mapped] : [];
+		})
+		.sort(
+			(a, b) =>
+				compareIsoTimestamps(a.nextOccurrenceStart, b.nextOccurrenceStart) ||
+				safeTrim(a.id).localeCompare(safeTrim(b.id))
+		)
+		.slice(0, 2);
 
 	const localRides = nearbyRides.length ? nearbyRides : fallbackRides;
 	const rideSource = nearbyRides.length ? 'local' : localRides.length ? 'featured' : null;
