@@ -12,7 +12,9 @@ globalThis.__activitiesTestHarness = {
 	accessToken: null,
 	sentEmails: [],
 	hostGroups: [],
-	activeSponsorshipRequest: null
+	activeSponsorshipRequest: null,
+	pendingSponsorshipPreview: null,
+	sanitizeRideSponsorshipPreview: (/** @type {any} */ ride) => ride
 };
 
 registerHooks({
@@ -44,7 +46,7 @@ registerHooks({
 		if (specifier === '#lib/server/eventSponsorships') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest;'
+				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest; export const verifyPendingSponsorshipPreview = async () => globalThis.__activitiesTestHarness.pendingSponsorshipPreview; export const sanitizeRideSponsorshipPreview = (ride) => globalThis.__activitiesTestHarness.sanitizeRideSponsorshipPreview(ride);'
 			};
 		}
 		if (specifier === '#lib/server/hostGroupDirectory') {
@@ -76,6 +78,8 @@ const {
 	maintainRecurringRideOccurrences,
 	syncActivityOccurrences
 } = await import('./activities.js');
+const { sanitizeRideSponsorshipPreview } = await import('./eventSponsorshipsCore.js');
+globalThis.__activitiesTestHarness.sanitizeRideSponsorshipPreview = sanitizeRideSponsorshipPreview;
 const { buildOccurrenceSchedule: buildImportedOccurrenceSchedule } =
 	await import('./ride-imports.js');
 const { buildMicrositeRideWidgetRides, loadAllPublishedRides } = await import('./groupSites.js');
@@ -634,7 +638,9 @@ test('anonymous GET to /ride/[slug] and /api/rides/[rideId]/hosts returns HTTP 2
 	assert.equal(pageData.ride.activity.slug, 'tip-ride-2');
 	assert.deepEqual(pageData.ride.groupManagers, []);
 	assert.equal(pageData.ride.hosts.length, 1);
-	assert.equal(pageData.ride.hosts[0].profile.email, null);
+	const hostProfile = pageData.ride.hosts[0]?.profile;
+	assert.ok(hostProfile);
+	assert.equal(hostProfile.email, null);
 
 	const hostsResponse = await getRideHosts(
 		/** @type {any} */ ({
