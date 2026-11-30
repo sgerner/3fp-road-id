@@ -8,6 +8,7 @@ import {
 	getGroupSnapshotCacheSize,
 	invalidateGroupSnapshotCache,
 	loadGroupProfilePageData,
+	loadPublicGroupRides,
 	loadPublicGroupSnapshot,
 	resolveGroupPageCacheControl
 } from './groupSnapshots.js';
@@ -87,7 +88,14 @@ function createMockSupabase({ role = 'anon', handlers = {}, onQuery = null } = {
 					state.orders.push({ column, options });
 					return builder;
 				},
-				limit(count) {
+				limit(count, options) {
+					if (options?.referencedTable) {
+						state.referencedLimits = {
+							...(state.referencedLimits || {}),
+							[options.referencedTable]: count
+						};
+						return builder;
+					}
 					state.limitValue = count;
 					return builder;
 				},
@@ -212,6 +220,13 @@ function buildSampleGroupFixtures({
 					start_longitude: -111.94,
 					next_occurrence_start: '2026-12-02T01:30:00.000Z',
 					next_occurrence_end: '2026-12-02T03:00:00.000Z',
+					upcoming_occurrences: [
+						{
+							starts_at: '2026-12-02T01:30:00.000Z',
+							ends_at: '2026-12-02T03:00:00.000Z',
+							status: 'scheduled'
+						}
+					],
 					ride_details: [{ distance_miles: 14, image_urls: ['https://example.com/ride.jpg'] }],
 					group: { id: groupId, slug, name: 'Tempe Bike Club', city: 'Tempe', state_region: 'AZ' },
 					difficulty_links: [{ level: { id: 1, name: 'Casual' } }],
@@ -1093,4 +1108,108 @@ test('enforces public vs private Cache-Control rules and preserves auto_follow r
 		tier_id: 'tier-free-1',
 		billing_interval: 'month'
 	});
+});
+
+test('loadPublicGroupRides resolves earliest future scheduled occurrence for stale recurring rides and omits past-only series', async () => {
+	const groupId = 'group-tbag';
+	const nowIso = '2026-11-28T00:00:00.000Z';
+	const publicSupabase = createMockSupabase({
+		role: 'anon',
+		handlers: {
+			activity_events: () => ({
+				data: [
+					{
+						id: 'ride-winter',
+						title: 'TBAG Winter Games',
+						slug: 'tbag-winter-games',
+						status: 'published',
+						host_group_id: groupId,
+						next_occurrence_start: '2026-02-10T01:30:00.000Z',
+						next_occurrence_end: '2026-02-10T03:30:00.000Z',
+						upcoming_occurrences: [
+							{
+								starts_at: '2026-12-12T17:00:00.000Z',
+								ends_at: '2026-12-12T20:00:00.000Z',
+								status: 'scheduled'
+							}
+						],
+						ride_details: [{ image_urls: [] }],
+						group: { id: groupId, slug: 'tempe-bicycle-action-group', name: 'TBAG' },
+						difficulty_links: [],
+						discipline_links: [],
+						recurrence_rules: [{ activity_event_id: 'ride-winter' }]
+					},
+					{
+						id: 'ride-tip',
+						title: 'TIP Ride',
+						slug: 'tip-ride-2',
+						status: 'published',
+						host_group_id: groupId,
+						next_occurrence_start: '2026-03-19T01:30:00.000Z',
+						next_occurrence_end: '2026-03-19T03:30:00.000Z',
+						upcoming_occurrences: [
+							{
+								starts_at: '2026-03-19T01:30:00.000Z',
+								ends_at: '2026-03-19T03:30:00.000Z',
+								status: 'scheduled'
+							},
+							{
+								starts_at: '2026-12-03T01:30:00+00:00',
+								ends_at: '2026-12-03T03:30:00+00:00',
+								status: 'scheduled'
+							}
+						],
+						ride_details: [{ image_urls: [] }],
+						group: { id: groupId, slug: 'tempe-bicycle-action-group', name: 'TBAG' },
+						difficulty_links: [],
+						discipline_links: [],
+						recurrence_rules: [{ activity_event_id: 'ride-tip' }]
+					},
+					{
+						id: 'ride-past-only',
+						title: 'Past Club Series',
+						slug: 'past-club-series',
+						status: 'published',
+						host_group_id: groupId,
+						next_occurrence_start: '2026-01-15T01:30:00.000Z',
+						next_occurrence_end: '2026-01-15T03:30:00.000Z',
+						upcoming_occurrences: [
+							{
+								starts_at: '2026-01-15T01:30:00.000Z',
+								ends_at: '2026-01-15T03:30:00.000Z',
+								status: 'scheduled'
+							}
+						],
+						ride_details: [{ image_urls: [] }],
+						group: { id: groupId, slug: 'tempe-bicycle-action-group', name: 'TBAG' },
+						difficulty_links: [],
+						discipline_links: [],
+						recurrence_rules: [{ activity_event_id: 'ride-past-only' }]
+					}
+				],
+				error: null
+			})
+		}
+	});
+
+	const rides = await loadPublicGroupRides(publicSupabase, groupId, nowIso);
+	assert.deepEqual(
+		rides.map((ride) => ({
+			slug: ride.slug,
+			nextOccurrenceStart: ride.nextOccurrenceStart,
+			nextOccurrenceEnd: ride.nextOccurrenceEnd
+		})),
+		[
+			{
+				slug: 'tip-ride-2',
+				nextOccurrenceStart: '2026-12-03T01:30:00+00:00',
+				nextOccurrenceEnd: '2026-12-03T03:30:00+00:00'
+			},
+			{
+				slug: 'tbag-winter-games',
+				nextOccurrenceStart: '2026-12-12T17:00:00.000Z',
+				nextOccurrenceEnd: '2026-12-12T20:00:00.000Z'
+			}
+		]
+	);
 });

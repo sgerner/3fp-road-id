@@ -183,6 +183,13 @@
 							>
 								{req.eventType === 'ride' ? 'Ride' : 'Volunteer'}
 							</span>
+							{#if !req.eventStatus || req.eventStatus === 'draft'}
+								<span
+									class="border-warning-500 bg-surface-900 text-warning-400 rounded-none border px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase"
+								>
+									Draft
+								</span>
+							{/if}
 							{#if req.eventPublicPath}
 								<a
 									href={req.eventPublicPath}

@@ -20,6 +20,7 @@ import {
 import { PUBLIC_URL_BASE } from '$app/env/public';
 import { MAX_EMAIL_HTML_LENGTH } from '#lib/groups/emailEditor';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection';
+import { compareIsoTimestamps, resolveEarliestFutureOccurrence } from '#lib/server/rideDirectory';
 import {
 	buildViewerStripeConnection,
 	getPublicMembershipProgram,
@@ -1719,17 +1720,41 @@ async function resolveEmailAudience({ serviceSupabase, groupId, audienceFilters 
 	return recipients;
 }
 
-async function loadUpcomingRideRows(serviceSupabase, groupId) {
-	const nowIso = toIsoNow();
+export async function loadUpcomingRideRows(serviceSupabase, groupId, { nowIso = toIsoNow() } = {}) {
 	const { data } = await serviceSupabase
 		.from('activity_events')
-		.select('id,slug,title,next_occurrence_start,start_location_name,start_location_address')
+		.select(
+			'id,slug,title,next_occurrence_start,next_occurrence_end,start_location_name,start_location_address,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)'
+		)
 		.eq('activity_type', 'ride')
+		.eq('status', 'published')
 		.eq('host_group_id', groupId)
-		.gte('next_occurrence_start', nowIso)
-		.order('next_occurrence_start', { ascending: true })
-		.limit(4);
-	return data || [];
+		.eq('upcoming_occurrences.status', 'scheduled')
+		.gte('upcoming_occurrences.starts_at', nowIso)
+		.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+		.limit(1, { referencedTable: 'upcoming_occurrences' })
+		.limit(200);
+
+	return (data || [])
+		.map((ride) => {
+			const embeddedOccurrences = ride.upcoming_occurrences ?? ride.activity_occurrences;
+			const earliest = resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso);
+			if (!earliest) return null;
+			return {
+				...ride,
+				next_occurrence_start: earliest.starts_at,
+				next_occurrence_end: earliest.ends_at ?? null,
+				nextOccurrenceStart: earliest.starts_at,
+				nextOccurrenceEnd: earliest.ends_at ?? null
+			};
+		})
+		.filter(Boolean)
+		.sort(
+			(left, right) =>
+				compareIsoTimestamps(left.next_occurrence_start, right.next_occurrence_start) ||
+				String(left.id).localeCompare(String(right.id))
+		)
+		.slice(0, 4);
 }
 
 async function loadUpcomingVolunteerRows(serviceSupabase, groupId) {

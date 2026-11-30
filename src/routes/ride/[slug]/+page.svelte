@@ -1,4 +1,6 @@
 <script>
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import { getRideImages } from '#lib/rides/media';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -17,12 +19,13 @@
 	import { escapeHtml } from '#lib/markdown';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
 	import { formatRideSchedule, getTimezoneBadge, getViewerTimezone } from '#lib/calendar/monthGrid';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data } = $props();
@@ -53,6 +56,8 @@
 	let viewerTimezone = $state('UTC');
 
 	const canManage = $derived(Boolean(data?.canManage));
+	const isSponsorshipPreview = $derived(Boolean(data?.isSponsorshipPreview));
+	const sponsorshipPreviewRequest = $derived(data?.sponsorshipPreviewRequest ?? null);
 	const currentUser = $derived(data?.currentUser ?? null);
 	const upcomingOccurrences = $derived(
 		occurrences.filter((occurrence) => isUpcomingOccurrence(occurrence))
@@ -69,12 +74,15 @@
 	);
 	const visibleOccurrences = $derived(upcomingOccurrences.slice(0, 5));
 	const canClaim = $derived(
-		Boolean(currentUser?.id) && !activity?.host_user_id && !activity?.host_group_id
+		!isSponsorshipPreview &&
+			Boolean(currentUser?.id) &&
+			!activity?.host_user_id &&
+			!activity?.host_group_id
 	);
 	const claimLabel = $derived(ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride');
 	const selectedCalendarLinks = $derived(selectedOccurrenceCalendarLinks());
-	const seoTitle = $derived.by(() => cleanSeoText(activity?.title || 'Ride'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(activity?.title || 'Ride'));
+	const seoDescription = $derived(
 		limitSeoText(
 			activity?.summary ||
 				activity?.description ||
@@ -83,15 +91,7 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url));
-	const seoImage = $derived.by(() => {
-		const image = leadRideImage || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(resolveSeoImageUrl(leadRideImage, page.url.origin));
 	const seoStructuredData = $derived.by(() => {
 		const breadcrumbs = {
 			'@context': 'https://schema.org',
@@ -130,7 +130,7 @@
 						}
 					: undefined
 		};
-		return toJsonLd([breadcrumbs, rideEvent]);
+		return [breadcrumbs, rideEvent];
 	});
 	const urlPattern = /(?:https?:\/\/|www\.)[^\s<]+/gi;
 	const maxLinkLabelLength = 88;
@@ -308,7 +308,13 @@
 	}
 
 	function selectedOccurrenceCalendarLinks() {
-		if (!isUpcomingOccurrence(selectedOccurrence)) return { googleUrl: '', icsUrl: '' };
+		if (
+			isSponsorshipPreview ||
+			activity?.status === 'draft' ||
+			!isUpcomingOccurrence(selectedOccurrence)
+		) {
+			return { googleUrl: '', icsUrl: '' };
+		}
 		const origin = page?.url?.origin || '';
 		const slug = activity?.slug || '';
 		const rideUrl = origin && slug ? `${origin}/ride/${encodeURIComponent(slug)}` : '';
@@ -405,39 +411,54 @@
 	const hasMapCoords = $derived(isValidLatLng(mapLatitude, mapLongitude));
 </script>
 
-<svelte:head>
-	<title>{seoTitle} | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1"
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="event" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="event"
+	noindex={isSponsorshipPreview || activity?.status === 'draft'}
+	nofollow={isSponsorshipPreview || activity?.status === 'draft'}
+	structuredData={seoStructuredData}
+/>
 
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
-		selectedOccurrence ? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0' : ''
+		selectedOccurrence && !isSponsorshipPreview
+			? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0'
+			: ''
 	}`}
 >
+	{#if isSponsorshipPreview}
+		<section
+			role="status"
+			aria-label="Draft sponsorship preview"
+			class="bg-warning-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
+		>
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="space-y-1">
+					<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
+						<span class="bg-surface-950 text-warning-400 px-2 py-0.5">Draft</span>
+						<span>Read-only sponsorship preview</span>
+					</p>
+					<p class="m-0 text-sm font-semibold">
+						Reviewing unpublished ride details requested for {sponsorshipPreviewRequest?.groupName ||
+							'your organization'}. Public RSVPs and editing controls are disabled until published
+						or approved.
+					</p>
+				</div>
+				{#if sponsorshipPreviewRequest?.groupSlug}
+					<a
+						href={`/groups/${encodeURIComponent(sponsorshipPreviewRequest.groupSlug)}/manage#sponsorship-requests`}
+						class="bg-surface-950 text-warning-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+					>
+						Back to sponsorship queue
+					</a>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
 	<!-- HERO -->
 	<section
 		class="bg-primary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
@@ -447,8 +468,7 @@
 			class="flex flex-col justify-between gap-8 px-6 pt-8 pb-12 sm:px-10 lg:px-14 lg:pt-12 lg:pb-16"
 		>
 			<div class="flex flex-col gap-4">
-				<nav
-					aria-label="Breadcrumb"
+				<BreadcrumbNav
 					class="flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
 					<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
@@ -460,7 +480,7 @@
 					</a>
 					<span aria-hidden="true">/</span>
 					<span class="min-w-0 truncate">{seoTitle}</span>
-				</nav>
+				</BreadcrumbNav>
 
 				{#if (ride?.difficultyLevels ?? []).length || (ride?.ridingDisciplines ?? []).length}
 					<div class="flex flex-wrap gap-2">
@@ -517,7 +537,7 @@
 
 			<div class="flex flex-col gap-6">
 				<div bind:this={heroRsvpEl} class="flex flex-wrap items-center gap-3">
-					{#if selectedOccurrence && currentUser}
+					{#if !isSponsorshipPreview && selectedOccurrence && currentUser}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition"
@@ -533,7 +553,7 @@
 								RSVP
 							{/if}
 						</button>
-					{:else if selectedOccurrence}
+					{:else if !isSponsorshipPreview && selectedOccurrence}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
@@ -553,15 +573,6 @@
 						>
 							Manage ride
 						</a>
-					{:else if canClaim}
-						<button
-							type="button"
-							class="bg-tertiary-500 text-surface-950 hover:bg-surface-950 hover:text-tertiary-400 inline-flex items-center justify-center px-6 py-4 text-sm font-black tracking-wide uppercase transition"
-							onclick={claimRide}
-							disabled={claimLoading}
-						>
-							{claimLoading ? 'Claiming...' : claimLabel}
-						</button>
 					{/if}
 
 					{#if selectedCalendarLinks.googleUrl}
@@ -583,7 +594,9 @@
 						</a>
 					{/if}
 
-					<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="ride" />
+					{#if !isSponsorshipPreview && activity?.status !== 'draft'}
+						<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="ride" />
+					{/if}
 				</div>
 
 				{#if rsvpError}
@@ -591,13 +604,6 @@
 						class="bg-tertiary-500 text-surface-950 border-surface-950 border-[3px] p-4 text-sm font-black uppercase"
 					>
 						{rsvpError}
-					</div>
-				{/if}
-				{#if claimError}
-					<div
-						class="bg-tertiary-500 text-surface-950 border-surface-950 border-[3px] p-4 text-sm font-black uppercase"
-					>
-						{claimError}
 					</div>
 				{/if}
 			</div>
@@ -626,36 +632,44 @@
 			</div>
 
 			<div
-				class="bg-surface-950 text-surface-50 absolute right-0 bottom-0 left-12 grid grid-cols-2 gap-3 px-5 py-4 sm:left-16 sm:grid-cols-4"
+				class="bg-surface-950 text-surface-50 absolute right-0 bottom-0 left-12 flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-4 sm:left-16 sm:gap-x-8"
 			>
-				<div>
-					<span class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-						Distance
-					</span>
-					<span class="block text-sm font-black uppercase">
-						{rideDetails?.estimated_distance_miles
-							? `${rideDetails.estimated_distance_miles} mi`
-							: 'TBD'}
-					</span>
-				</div>
-				<div>
-					<span class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-						Duration
-					</span>
-					<span class="block text-sm font-black uppercase">
-						{rideDetails?.estimated_duration_minutes
-							? `${rideDetails.estimated_duration_minutes} min`
-							: 'TBD'}
-					</span>
-				</div>
-				<div>
-					<span class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase">
-						Elevation
-					</span>
-					<span class="block text-sm font-black uppercase">
-						{rideDetails?.elevation_gain_feet ? `${rideDetails.elevation_gain_feet} ft` : 'TBD'}
-					</span>
-				</div>
+				{#if rideDetails?.estimated_distance_miles}
+					<div>
+						<span
+							class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+						>
+							Distance
+						</span>
+						<span class="block text-sm font-black uppercase tabular-nums">
+							{rideDetails.estimated_distance_miles} mi
+						</span>
+					</div>
+				{/if}
+				{#if rideDetails?.estimated_duration_minutes}
+					<div>
+						<span
+							class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+						>
+							Duration
+						</span>
+						<span class="block text-sm font-black uppercase tabular-nums">
+							{rideDetails.estimated_duration_minutes} min
+						</span>
+					</div>
+				{/if}
+				{#if rideDetails?.elevation_gain_feet}
+					<div>
+						<span
+							class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+						>
+							Elevation
+						</span>
+						<span class="block text-sm font-black uppercase tabular-nums">
+							{rideDetails.elevation_gain_feet} ft
+						</span>
+					</div>
+				{/if}
 				<div>
 					<span class="text-primary-500 block text-[0.65rem] font-bold tracking-[0.2em] uppercase">
 						Drop style
@@ -668,14 +682,14 @@
 		</div>
 	</section>
 
-	{#if currentUser}
+	{#if currentUser && !isSponsorshipPreview}
 		{#key currentUser.id}
 			<SmsPreferencesSheet />
 		{/key}
 	{/if}
 
 	<!-- UNCLAIMED CALLOUT -->
-	{#if !activity?.host_user_id && !activity?.host_group_id}
+	{#if !isSponsorshipPreview && !activity?.host_user_id && !activity?.host_group_id}
 		<section
 			class="bg-tertiary-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-8 sm:px-10 lg:px-14"
 			aria-labelledby="unclaimed-heading"
@@ -697,7 +711,7 @@
 				{#if canClaim}
 					<button
 						type="button"
-						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 shrink-0 px-7 py-4 text-sm font-black tracking-wide uppercase transition"
+						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 shrink-0 px-6 py-3.5 text-sm font-black tracking-wide uppercase transition"
 						onclick={claimRide}
 						disabled={claimLoading}
 					>
@@ -713,6 +727,14 @@
 					</button>
 				{/if}
 			</div>
+			{#if claimError}
+				<div
+					role="alert"
+					class="bg-surface-950 text-surface-50 border-surface-950 mt-4 border-[3px] p-4 text-sm font-black uppercase"
+				>
+					{claimError}
+				</div>
+			{/if}
 		</section>
 	{/if}
 
@@ -770,86 +792,48 @@
 						{/if}
 					</div>
 
-					<div class="border-surface-800 border-b py-5 sm:border-r sm:pr-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Distance
-						</div>
-						<div class="text-surface-50 mt-1 text-2xl font-black italic tabular-nums">
-							{rideDetails?.estimated_distance_miles
-								? `${rideDetails.estimated_distance_miles} miles`
-								: 'TBD'}
-						</div>
-					</div>
-
-					<div class="border-surface-800 border-b py-5 sm:pl-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Duration
-						</div>
-						<div class="text-surface-50 mt-1 text-2xl font-black italic tabular-nums">
-							{rideDetails?.estimated_duration_minutes
-								? `${rideDetails.estimated_duration_minutes} min`
-								: 'TBD'}
-						</div>
-					</div>
-
-					<div class="border-surface-800 border-b py-5 sm:border-r sm:pr-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Elevation
-						</div>
-						<div class="text-surface-50 mt-1 text-2xl font-black italic tabular-nums">
-							{rideDetails?.elevation_gain_feet ? `${rideDetails.elevation_gain_feet} ft` : 'TBD'}
-						</div>
-					</div>
-
-					<div class="border-surface-800 border-b py-5 sm:pl-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Drop style
-						</div>
-						<div class="text-surface-50 mt-1 text-2xl font-black uppercase italic">
-							{rideDetails?.is_no_drop ? 'No-drop' : 'Drop ride'}
-						</div>
-					</div>
-
-					<div class="border-surface-800 border-b py-5 sm:col-span-2">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Pace</div>
-						{#if rideDetails?.pace_notes}
+					{#if rideDetails?.pace_notes}
+						<div class="border-surface-800 border-b py-5 sm:col-span-2">
+							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Pace</div>
 							<div class="text-surface-50 mt-1.5 text-base leading-relaxed font-medium">
 								{@html renderLinkifiedText(rideDetails.pace_notes)}
 							</div>
-						{:else}
-							<div class="text-surface-300 mt-1.5 text-base">Not specified</div>
-						{/if}
-					</div>
+						</div>
+					{/if}
 
-					<div class="border-surface-800 border-b py-5 sm:col-span-2">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Surface
+					{#if (rideDetails?.surface_types ?? []).length}
+						<div class="border-surface-800 border-b py-5 sm:col-span-2">
+							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Surface
+							</div>
+							<div class="mt-2.5 flex flex-wrap gap-2">
+								{#each rideDetails?.surface_types ?? [] as surface (surface)}
+									<span
+										class="bg-primary-500 text-surface-950 px-3 py-1 text-xs font-black uppercase"
+									>
+										{surface}
+									</span>
+								{/each}
+							</div>
 						</div>
-						<div class="mt-2.5 flex flex-wrap gap-2">
-							{#each rideDetails?.surface_types ?? [] as surface (surface)}
-								<span
-									class="bg-primary-500 text-surface-950 px-3 py-1 text-xs font-black uppercase"
-								>
-									{surface}
-								</span>
-							{/each}
-						</div>
-					</div>
+					{/if}
 
-					<div class="border-surface-800 border-b py-5 sm:col-span-2">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Bike suitability
+					{#if (rideDetails?.bike_suitability ?? []).length}
+						<div class="border-surface-800 border-b py-5 sm:col-span-2">
+							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Bike suitability
+							</div>
+							<div class="mt-2.5 flex flex-wrap gap-2">
+								{#each rideDetails?.bike_suitability ?? [] as bike (bike)}
+									<span
+										class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black uppercase"
+									>
+										{bike}
+									</span>
+								{/each}
+							</div>
 						</div>
-						<div class="mt-2.5 flex flex-wrap gap-2">
-							{#each rideDetails?.bike_suitability ?? [] as bike (bike)}
-								<span
-									class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black uppercase"
-								>
-									{bike}
-								</span>
-							{/each}
-						</div>
-					</div>
+					{/if}
 
 					{#if rideDetails?.accessibility_notes}
 						<div class="border-surface-800 border-b py-5 sm:col-span-2">
@@ -876,55 +860,47 @@
 			</section>
 
 			<!-- Hosting -->
-			<section class="flex flex-col gap-6" aria-labelledby="hosting-heading">
-				<div class="flex flex-col gap-2">
-					<p
-						class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-					>
-						<IconBadgeInfo class="h-4 w-4" /> Organization
-					</p>
-					<h2
-						id="hosting-heading"
-						class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
-					>
-						Hosting
-					</h2>
-				</div>
+			{#if activity?.host_group_id || activity?.host_user_id}
+				<section class="flex flex-col gap-6" aria-labelledby="hosting-heading">
+					<div class="flex flex-col gap-2">
+						<p
+							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+						>
+							<IconBadgeInfo class="h-4 w-4" /> Organization
+						</p>
+						<h2
+							id="hosting-heading"
+							class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+						>
+							Hosting
+						</h2>
+					</div>
 
-				<div class="border-surface-50 grid border-t-2 sm:grid-cols-2">
-					<div class="border-surface-800 border-b py-5 sm:border-r sm:pr-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Organizer
-						</div>
-						<div class="text-surface-50 mt-1 text-lg font-black uppercase">
-							{#if activity?.host_group_id}
-								{#if activity?.group?.slug && activity?.group?.name}
-									<a
-										class="text-primary-500 hover:text-surface-50 underline decoration-2 underline-offset-4"
-										href={`/groups/${encodeURIComponent(activity.group.slug)}`}
-									>
-										{activity.group.name}
-									</a>
+					<div class="border-surface-50 border-t-2">
+						<div class="border-surface-800 border-b py-5">
+							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+								Organizer
+							</div>
+							<div class="text-surface-50 mt-1 text-lg font-black uppercase">
+								{#if activity?.host_group_id}
+									{#if activity?.group?.slug && activity?.group?.name}
+										<a
+											class="text-primary-500 hover:text-surface-50 underline decoration-2 underline-offset-4"
+											href={`/groups/${encodeURIComponent(activity.group.slug)}`}
+										>
+											{activity.group.name}
+										</a>
+									{:else}
+										Organization-hosted ride
+									{/if}
 								{:else}
-									Organization-hosted ride
+									Hosted by a rider on 3FP
 								{/if}
-							{:else if activity?.host_user_id}
-								Hosted by a rider on 3FP
-							{:else}
-								No host attached yet
-							{/if}
+							</div>
 						</div>
 					</div>
-					<div class="border-surface-800 border-b py-5 sm:pl-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
-							Participant list
-						</div>
-						<div class="text-surface-50 mt-1 text-lg font-black uppercase">
-							{rideDetails?.participant_visibility === 'private' ? 'Private to hosts' : 'Public'}
-						</div>
-					</div>
-				</div>
-			</section>
+				</section>
+			{/if}
 
 			<!-- Upcoming Occurrences -->
 			<section class="flex flex-col gap-6" aria-labelledby="occurrences-heading">
@@ -1009,12 +985,115 @@
 							Showing the next 5 upcoming occurrences.
 						</p>
 					{/if}
+					{#if !isSponsorshipPreview && selectedOccurrence}
+						{@const desktopOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
+						<div
+							role="region"
+							aria-label="Selected occurrence actions"
+							data-testid="desktop-occurrence-actions"
+							class="bg-surface-900 border-primary-500 mt-4 hidden flex-col gap-3 border-t-4 p-5 md:flex"
+						>
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="flex min-w-0 flex-col gap-1">
+									<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+										Selected date
+									</span>
+									<p
+										class="text-surface-50 m-0 flex flex-wrap items-center gap-2 text-sm font-black tracking-wide uppercase"
+									>
+										<span>{occurrenceLabel(selectedOccurrence)}</span>
+										{#if desktopOccBadge}
+											<span
+												class="border-surface-300 bg-surface-950 text-primary-500 shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+											>
+												{desktopOccBadge}
+											</span>
+										{/if}
+									</p>
+								</div>
+								{#if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+									<span
+										class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+									>
+										You're in
+									</span>
+								{/if}
+							</div>
+
+							{#if rsvpError}
+								<p
+									role="alert"
+									class="bg-tertiary-500 text-surface-950 m-0 px-4 py-3 text-xs font-black tracking-wide uppercase"
+								>
+									{rsvpError}
+								</p>
+							{/if}
+
+							<div class="flex flex-wrap items-center gap-3">
+								{#if currentUser}
+									<button
+										type="button"
+										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
+										onclick={() =>
+											submitRsvp(
+												currentUserRsvp(selectedOccurrence)?.status === 'going'
+													? 'cancelled'
+													: 'going'
+											)}
+										disabled={rsvpLoadingId === selectedOccurrence?.id}
+									>
+										{#if rsvpLoadingId === selectedOccurrence?.id}
+											Saving…
+										{:else if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+											Leave ride
+										{:else}
+											RSVP
+										{/if}
+									</button>
+								{:else}
+									<button
+										type="button"
+										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition"
+										onclick={(event) => {
+											event.stopPropagation();
+											window.dispatchEvent(new Event('open-login'));
+										}}
+									>
+										Log in to RSVP
+									</button>
+								{/if}
+
+								{#if selectedCalendarLinks.googleUrl}
+									<a
+										href={selectedCalendarLinks.googleUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
+									>
+										Add to Google Calendar
+									</a>
+								{/if}
+
+								{#if selectedCalendarLinks.icsUrl}
+									<a
+										href={selectedCalendarLinks.icsUrl}
+										class="border-surface-300 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.12em] uppercase transition hover:no-underline"
+									>
+										Download .ics
+									</a>
+								{/if}
+							</div>
+						</div>
+					{/if}
 				</div>
 			</section>
 		</div>
 
 		<!-- SIDEBAR: MAP + PARTICIPANTS -->
-		<aside class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between">
+		<LandmarkAside
+			ariaLabel="Ride map and participants"
+			class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between"
+		>
 			<div class="flex flex-col">
 				<section class="px-6 pt-12 pb-8 sm:px-10" aria-labelledby="map-heading">
 					<div class="mb-4 flex flex-col gap-1">
@@ -1115,7 +1194,7 @@
 					</div>
 				{/each}
 			</div>
-		</aside>
+		</LandmarkAside>
 	</div>
 
 	<!-- PHOTO GALLERY -->
@@ -1174,7 +1253,7 @@
 		</section>
 	{/if}
 
-	{#if selectedOccurrence && showStickyRsvpBar}
+	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar}
 		{@const stickyOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
 		<div
 			role="region"

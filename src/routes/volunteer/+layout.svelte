@@ -7,6 +7,7 @@
 	import IconSquarePen from '@lucide/svelte/icons/square-pen';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import SecondarySectionNav from '#lib/components/ui/SecondarySectionNav.svelte';
+	import { resolveVolunteerLayoutGroupContext } from '#lib/groups/groupContext.js';
 
 	/** @type {Record<string, any>} */
 	let { data, children } = $props();
@@ -15,6 +16,14 @@
 	const currentUser = $derived(data?.volunteerNavUser ?? null);
 	const currentEvent = $derived(page.data?.event ?? null);
 	const currentEventSlug = $derived(currentEvent?.slug ?? null);
+	const volunteerGroupContext = $derived(
+		resolveVolunteerLayoutGroupContext({
+			layoutData: data,
+			pageData: page.data,
+			pathname
+		})
+	);
+	const currentGroupProfileHref = $derived(volunteerGroupContext.groupProfileHref);
 	const canManageCurrentEvent = $derived(
 		Boolean(
 			currentEventSlug &&
@@ -25,29 +34,41 @@
 	);
 
 	const navSections = $derived.by(() => {
+		/** @type {Array<{ label: string, href: string, icon?: any, tone?: string, match?: string }>} */
+		const primaryItems = [
+			{
+				label: 'Volunteer',
+				href: '/volunteer',
+				icon: IconHandHeart
+			},
+			{
+				label: 'By Group',
+				href: '/volunteer/groups',
+				icon: IconUsers,
+				tone: 'tertiary'
+			},
+			{
+				label: 'My Shifts',
+				href: '/volunteer/shifts',
+				icon: IconClipboardList,
+				tone: 'primary'
+			}
+		];
+
+		if (currentGroupProfileHref) {
+			primaryItems.push({
+				label: 'Group Profile',
+				href: currentGroupProfileHref,
+				icon: IconUsers,
+				tone: 'secondary'
+			});
+		}
+
 		/** @type {Array<{ label: string, items: Array<{ label: string, href: string, icon?: any, tone?: string, match?: string }> }>} */
 		const sections = [
 			{
 				label: '',
-				items: [
-					{
-						label: 'Volunteer',
-						href: '/volunteer',
-						icon: IconHandHeart
-					},
-					{
-						label: 'By Group',
-						href: '/volunteer/groups',
-						icon: IconUsers,
-						tone: 'tertiary'
-					},
-					{
-						label: 'My Shifts',
-						href: '/volunteer/shifts',
-						icon: IconClipboardList,
-						tone: 'primary'
-					}
-				]
+				items: primaryItems
 			}
 		];
 
