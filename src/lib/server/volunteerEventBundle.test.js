@@ -1,0 +1,1180 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { reconcileRiderSafetyData } from './roadIdProfile.js';
+import { buildVolunteerSignupStats, loadVolunteerEventBundle } from './volunteerEventBundle.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * @typedef {{
+ *   session: { accessToken: string | null, user: Record<string, any> | null, verified: boolean, tokenPayload: any },
+ *   safetyState: { roadIdProfile: Record<string, any> | null, emergencyContacts: Record<string, any>[], claimedCodes: string[] },
+ *   pendingPreview: any,
+ *   sponsorshipPreviewData: any,
+ *   activeSponsorshipRequest: any,
+ *   hostGroupDirectory: { hostGroups: Record<string, any>[], managedGroupIds: string[] }
+ * }} RouteTestState
+ */
+
+/** @returns {RouteTestState} */
+function createDefaultRouteState() {
+	return {
+		session: {
+			accessToken: null,
+			user: null,
+			verified: false,
+			tokenPayload: null
+		},
+		safetyState: {
+			roadIdProfile: null,
+			emergencyContacts: [],
+			claimedCodes: []
+		},
+		pendingPreview: null,
+		sponsorshipPreviewData: null,
+		activeSponsorshipRequest: null,
+		hostGroupDirectory: {
+			hostGroups: [],
+			managedGroupIds: []
+		}
+	};
+}
+
+/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData }} */
+const routeMocks = {
+	state: createDefaultRouteState(),
+	reconcileRiderSafetyData
+};
+
+/** @type {Record<string, any>} */ (globalThis).__VOLUNTEER_BUNDLE_TEST_MOCKS__ = routeMocks;
+
+const VIRTUAL_SESSION_URL = 'virtual:volunteer-bundle-test-session';
+const VIRTUAL_SPONSORSHIPS_URL = 'virtual:volunteer-bundle-test-sponsorships';
+const VIRTUAL_ROAD_ID_URL = 'virtual:volunteer-bundle-test-road-id';
+const VIRTUAL_HOST_DIR_URL = 'virtual:volunteer-bundle-test-host-dir';
+const VIRTUAL_SUPABASE_URL = 'virtual:volunteer-bundle-test-supabase';
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (context.parentURL?.includes('/node_modules/')) {
+			return nextResolve(specifier, context);
+		}
+		if (specifier === '$app/env') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const browser = false; export const dev = false;'
+			};
+		}
+		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon";'
+			};
+		}
+		if (specifier === '#lib/server/session' || specifier === '#lib/server/session.js') {
+			return { shortCircuit: true, url: VIRTUAL_SESSION_URL };
+		}
+		if (
+			specifier === '#lib/server/eventSponsorships' ||
+			specifier === '#lib/server/eventSponsorships.js'
+		) {
+			return { shortCircuit: true, url: VIRTUAL_SPONSORSHIPS_URL };
+		}
+		if (specifier === '#lib/server/roadIdProfile' || specifier === '#lib/server/roadIdProfile.js') {
+			return { shortCircuit: true, url: VIRTUAL_ROAD_ID_URL };
+		}
+		if (
+			specifier === '#lib/server/hostGroupDirectory' ||
+			specifier === '#lib/server/hostGroupDirectory.js'
+		) {
+			return { shortCircuit: true, url: VIRTUAL_HOST_DIR_URL };
+		}
+		if (
+			specifier === '#lib/server/supabaseClient' ||
+			specifier === '#lib/server/supabaseClient.js'
+		) {
+			return { shortCircuit: true, url: VIRTUAL_SUPABASE_URL };
+		}
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			return nextResolve(
+				pathToFileURL(path.join(repoRoot, 'src/lib', `${specifier.slice(5)}.js`)).href,
+				context
+			);
+		}
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url === VIRTUAL_SESSION_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source:
+					'export async function resolveVerifiedSession() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.session; }'
+			};
+		}
+		if (url === VIRTUAL_SPONSORSHIPS_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: [
+					'export async function verifyPendingSponsorshipPreview() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.pendingPreview; }',
+					'export async function loadVolunteerSponsorshipPreview() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.sponsorshipPreviewData; }',
+					'export async function loadActiveEventSponsorshipRequest() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.activeSponsorshipRequest; }'
+				].join('\n')
+			};
+		}
+		if (url === VIRTUAL_ROAD_ID_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: [
+					'export async function loadRiderSafetyState() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.safetyState; }',
+					'export function reconcileRiderSafetyData(opts) { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.reconcileRiderSafetyData(opts); }'
+				].join('\n')
+			};
+		}
+		if (url === VIRTUAL_HOST_DIR_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source:
+					'export async function loadHostGroupDirectory() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.state.hostGroupDirectory; }'
+			};
+		}
+		if (url === VIRTUAL_SUPABASE_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: [
+					'export function createRequestSupabaseClient(token) { return { kind: "request", token }; }',
+					'export function createServiceSupabaseClient() { return { kind: "service" }; }'
+				].join('\n')
+			};
+		}
+		return nextLoad(url, context);
+	}
+});
+
+const { load: loadDetail, _loadVolunteerEvent } =
+	await import('../../routes/volunteer/[slug]/+page.server.js');
+const { load: loadManage } = await import('../../routes/volunteer/[slug]/manage/+page.server.js');
+const { load: loadEdit } = await import('../../routes/volunteer/[slug]/edit/+page.server.js');
+
+/**
+ * @param {(url: string) => { status?: number, ok?: boolean, body?: any } | undefined} responder
+ */
+function createFetchMock(responder) {
+	/** @type {string[]} */
+	const calls = [];
+
+	/** @type {typeof globalThis.fetch} */
+	const fetchImpl = async (input) => {
+		const url = String(input);
+		calls.push(url);
+		const reply = responder(url) ?? {};
+		const status = reply.status ?? (reply.ok === false ? 500 : 200);
+		const ok = reply.ok ?? (status >= 200 && status < 300);
+		const body =
+			reply.body !== undefined
+				? reply.body
+				: ok
+					? { data: [], error: null }
+					: { error: `HTTP ${status}` };
+		const serialized = typeof body === 'string' ? body : JSON.stringify(body);
+		return /** @type {Response} */ (
+			/** @type {unknown} */ ({
+				ok,
+				status,
+				statusText: ok ? 'OK' : `Error ${status}`,
+				async text() {
+					return serialized;
+				},
+				async json() {
+					return typeof body === 'string' ? JSON.parse(body) : body;
+				}
+			})
+		);
+	};
+
+	return { fetchImpl, calls };
+}
+
+/**
+ * @template T
+ * @param {() => Promise<T>} fn
+ */
+async function captureConsoleWarn(fn) {
+	/** @type {any[][]} */
+	const warnings = [];
+	const origWarn = console.warn;
+	console.warn = (...args) => {
+		warnings.push(args);
+	};
+	try {
+		const result = await fn();
+		return { result, warnings };
+	} finally {
+		console.warn = origWarn;
+	}
+}
+
+/**
+ * @param {number} index
+ */
+function makeUuid(index) {
+	return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+}
+
+test('loadVolunteerEventBundle returns empty arrays without fetching when eventId is empty', async () => {
+	const { fetchImpl, calls } = createFetchMock(() => ({ body: { data: [] } }));
+	const empty = await loadVolunteerEventBundle(fetchImpl, null);
+	assert.equal(calls.length, 0);
+	assert.deepEqual(empty, {
+		opportunities: [],
+		customQuestions: [],
+		eventEmails: [],
+		signups: [],
+		signupShifts: [],
+		signupResponses: [],
+		profiles: []
+	});
+});
+
+test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, and deduplicated UUID profiles by 20 IDs, normalizes String shift keys, and sorts shifts by starts_at', async () => {
+	const opportunities = Array.from({ length: 25 }, (_, i) => ({
+		id: i === 0 ? 101 : `opp-${i + 1}`,
+		title: `Opportunity ${String(i + 1).padStart(2, '0')}`
+	}));
+
+	const uuidA = makeUuid(1);
+	const uuidB = makeUuid(2);
+	const signups = Array.from({ length: 25 }, (_, i) => ({
+		id: `signup-${i + 1}`,
+		// Repeat uuidA and uuidB plus 20 more unique UUIDs = 22 unique UUIDs + 1 null guest signup
+		volunteer_user_id:
+			i === 0 || i === 1 ? uuidA : i === 2 ? null : i === 3 ? uuidB : makeUuid(i + 10)
+	}));
+
+	const { fetchImpl, calls } = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return { body: { data: opportunities } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			if (url.includes('101')) {
+				return {
+					body: {
+						data: [
+							// Out-of-order timestamps + string opportunity_id matching numeric opportunity.id 101
+							{
+								id: 'shift-late',
+								opportunity_id: '101',
+								starts_at: '2026-12-05T18:00:00.000Z'
+							},
+							{
+								id: 'shift-early',
+								opportunityId: '101',
+								starts_at: '2026-12-05T14:00:00.000Z'
+							}
+						]
+					}
+				};
+			}
+			return {
+				body: {
+					data: [
+						{
+							id: 'shift-batch-2',
+							volunteer_opportunity_id: 'opp-25',
+							starts_at: '2026-12-05T16:00:00.000Z'
+						}
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+			return { body: { data: [{ id: 'q-1', position: 0 }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { body: { data: signups } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+			return { body: { data: [{ id: 'ss-1', shift_id: 'shift-early', status: 'approved' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-responses?')) {
+			return { body: { data: [{ id: 'sr-1', question_id: 'q-1' }] } };
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			return { body: { data: [{ id: 'prof-1', user_id: uuidA }] } };
+		}
+		throw new Error(`Unexpected URL: ${url}`);
+	});
+
+	const bundle = await loadVolunteerEventBundle(fetchImpl, 'ev-1', {
+		includeEmails: false,
+		includeSignups: true,
+		signupsOrder: 'created_at.asc',
+		signupResponsesOrder: 'created_at.asc',
+		errorMode: 'sveltekit'
+	});
+
+	const shiftCalls = calls.filter((url) => url.startsWith('/api/v1/volunteer-opportunity-shifts?'));
+	assert.equal(shiftCalls.length, 2);
+
+	const signupShiftCalls = calls.filter((url) =>
+		url.startsWith('/api/v1/volunteer-signup-shifts?')
+	);
+	assert.equal(signupShiftCalls.length, 2);
+
+	const signupResponseCalls = calls.filter((url) =>
+		url.startsWith('/api/v1/volunteer-signup-responses?')
+	);
+	assert.equal(signupResponseCalls.length, 2);
+	assert.ok(signupResponseCalls.every((url) => url.includes('order=created_at.asc')));
+
+	const profileCalls = calls.filter((url) => url.startsWith('/api/v1/profiles?'));
+	// 22 unique UUIDs -> 2 chunks of 20 and 2 via user_id=in.(...) (never or= or Number NaN)
+	assert.equal(profileCalls.length, 2);
+	for (const url of profileCalls) {
+		const parsed = new URL(url, 'https://3fp.org');
+		assert.equal(parsed.searchParams.get('or'), null);
+		const userIdIn = parsed.searchParams.get('user_id') ?? '';
+		assert.match(userIdIn, /^in\.\([0-9a-f-]{36}(,[0-9a-f-]{36})*\)$/);
+	}
+
+	assert.equal(
+		calls.some((url) => url.startsWith('/api/v1/volunteer-event-emails?')),
+		false
+	);
+
+	// Numeric opportunity.id 101 matched string '101' shifts and sorted by starts_at ascending
+	assert.deepEqual(
+		bundle.opportunities[0].shifts.map((/** @type {any} */ s) => s.id),
+		['shift-early', 'shift-late']
+	);
+	assert.deepEqual(
+		bundle.opportunities[24].shifts.map((/** @type {any} */ s) => s.id),
+		['shift-batch-2']
+	);
+	assert.equal(bundle.signupShifts.length, 2);
+	assert.equal(bundle.signupResponses.length, 2);
+	assert.equal(bundle.profiles.length, 2);
+});
+
+test('loadVolunteerEventBundle supports opposite email sort orders, includeSignups: false, and falls back to [] when volunteer-event-emails fails', async () => {
+	const manageEmailsMock = createFetchMock(() => ({
+		body: { data: [{ id: 'em-1' }] }
+	}));
+	const manageBundle = await loadVolunteerEventBundle(manageEmailsMock.fetchImpl, 'ev-2', {
+		includeEmails: true,
+		emailOrder: 'created_at.desc',
+		includeSignups: false,
+		errorMode: 'warn'
+	});
+	assert.equal(manageBundle.eventEmails.length, 1);
+	assert.ok(
+		manageEmailsMock.calls.includes(
+			'/api/v1/volunteer-event-emails?event_id=eq.ev-2&order=created_at.desc'
+		)
+	);
+	assert.equal(
+		manageEmailsMock.calls.some((url) => url.startsWith('/api/v1/volunteer-signups')),
+		false
+	);
+
+	const editEmailsFailMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-event-emails?')) {
+			return { status: 500, body: { error: 'emails unavailable' } };
+		}
+		return { body: { data: [] } };
+	});
+	const editBundle = await loadVolunteerEventBundle(editEmailsFailMock.fetchImpl, 'ev-2', {
+		includeEmails: true,
+		emailOrder: 'send_offset_minutes.asc',
+		includeSignups: false,
+		errorMode: 'throw'
+	});
+	assert.ok(
+		editEmailsFailMock.calls.includes(
+			'/api/v1/volunteer-event-emails?event_id=eq.ev-2&order=send_offset_minutes.asc'
+		)
+	);
+	assert.deepEqual(editBundle.eventEmails, []);
+});
+
+test('loadVolunteerEventBundle preserves sveltekit, warn, and throw errorModes across 403, 404, and 500 responses', async () => {
+	// 1. sveltekit mode: 403 on signups/profiles -> [], 500 on signups -> throws SvelteKit HttpError
+	const public403Mock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { status: 403, body: { error: 'Forbidden' } };
+		}
+		return { body: { data: [] } };
+	});
+	const public403Bundle = await loadVolunteerEventBundle(public403Mock.fetchImpl, 'ev-pub', {
+		errorMode: 'sveltekit'
+	});
+	assert.deepEqual(public403Bundle.signups, []);
+	assert.deepEqual(public403Bundle.profiles, []);
+
+	const profile403Mock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { body: { data: [{ id: 's-1', volunteer_user_id: makeUuid(99) }] } };
+		}
+		if (
+			url.startsWith('/api/v1/profiles?') ||
+			url.startsWith('/api/v1/volunteer-signup-shifts?') ||
+			url.startsWith('/api/v1/volunteer-signup-responses?')
+		) {
+			return { status: 403, body: { error: 'Forbidden' } };
+		}
+		return { body: { data: [] } };
+	});
+	const profile403Bundle = await loadVolunteerEventBundle(profile403Mock.fetchImpl, 'ev-pub', {
+		errorMode: 'sveltekit'
+	});
+	assert.equal(profile403Bundle.signups.length, 1);
+	assert.deepEqual(profile403Bundle.signupShifts, []);
+	assert.deepEqual(profile403Bundle.signupResponses, []);
+	assert.deepEqual(profile403Bundle.profiles, []);
+
+	const sveltekit500Mock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { status: 500, body: { error: 'Database offline' } };
+		}
+		return { body: { data: [] } };
+	});
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(sveltekit500Mock.fetchImpl, 'ev-pub', { errorMode: 'sveltekit' }),
+		/** @param {any} err */ (err) =>
+			err?.status === 500 && err?.body?.message === 'Database offline'
+	);
+
+	// 2. warn mode: 403/404 -> silent [], 500 -> console.warn + []
+	const warn404Mock = createFetchMock(() => ({ status: 404, body: { error: 'Not found' } }));
+	const warn404Result = await captureConsoleWarn(() =>
+		loadVolunteerEventBundle(warn404Mock.fetchImpl, 'ev-warn', {
+			includeEmails: true,
+			errorMode: 'warn'
+		})
+	);
+	assert.equal(warn404Result.warnings.length, 0);
+	assert.deepEqual(warn404Result.result.opportunities, []);
+
+	const warn500Mock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return { status: 500, body: { error: 'Upstream failure' } };
+		}
+		return { body: { data: [] } };
+	});
+	const warn500Result = await captureConsoleWarn(() =>
+		loadVolunteerEventBundle(warn500Mock.fetchImpl, 'ev-warn', {
+			includeEmails: true,
+			errorMode: 'warn'
+		})
+	);
+	assert.equal(warn500Result.warnings.length, 1);
+	assert.equal(warn500Result.warnings[0][0], 'Unable to load volunteer opportunities');
+	assert.deepEqual(warn500Result.result.opportunities, []);
+
+	// 3. throw mode: throws Error with .status on non-email failures
+	const throwMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+			return { status: 502, body: { error: 'Bad gateway' } };
+		}
+		return { body: { data: [] } };
+	});
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(throwMock.fetchImpl, 'ev-edit', {
+				includeEmails: true,
+				includeSignups: false,
+				errorMode: 'throw'
+			}),
+		/** @param {any} err */ (err) => err instanceof Error && /** @type {any} */ (err).status === 502
+	);
+});
+
+test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, userSignups, and masks sponsorship previews', () => {
+	const signups = [
+		{ id: 'su-1', volunteer_user_id: 'user-1', volunteer_email: 'other@example.org' },
+		{ id: 'su-2', volunteer_user_id: null, volunteer_email: 'rider@example.org' },
+		{ id: 'su-3', volunteer_user_id: 'user-9', volunteer_email: 'someone@example.org' }
+	];
+	const signupShifts = [
+		{ shift_id: 'sh-1', status: 'approved' },
+		{ shift_id: 'sh-1', status: 'waitlisted' },
+		{ volunteer_shift_id: 'sh-1', status: 'approved' },
+		{ shiftId: 'sh-2', status: 'confirmed' },
+		{ shift_id: 'sh-2', status: 'pending' }
+	];
+
+	const stats = buildVolunteerSignupStats({
+		signups,
+		signupShifts,
+		user: { id: 'user-1', email: null },
+		profile: { email: 'rider@example.org' },
+		isSponsorshipPreview: false
+	});
+
+	assert.deepEqual(stats.shiftSignupCounts, {
+		'sh-1': { approved: 2, waitlisted: 1 },
+		'sh-2': { approved: 0, waitlisted: 0 }
+	});
+	assert.deepEqual(stats.approvalCounts, {
+		confirmed: 3,
+		pending: 1
+	});
+	assert.deepEqual(
+		stats.userSignups.map((s) => s.id),
+		['su-1', 'su-2']
+	);
+
+	const previewMasked = buildVolunteerSignupStats({
+		signups,
+		signupShifts,
+		user: { id: 'user-1', email: 'rider@example.org' },
+		profile: { email: 'rider@example.org' },
+		isSponsorshipPreview: true
+	});
+	assert.deepEqual(previewMasked, {
+		shiftSignupCounts: {},
+		approvalCounts: { confirmed: 0, pending: 0 },
+		userSignups: []
+	});
+});
+
+test('detail +page.server.js batches multi-opportunity shifts, reconciles Road ID profile, and masks draft sponsorship previews', async () => {
+	routeMocks.state = createDefaultRouteState();
+	const eventId = '8d740d62-36d8-4559-aaba-dd340d6aadda';
+	const hostUserId = makeUuid(50);
+
+	// 1. Public load on 3-opportunity event (Rob Dollar Bike Rodeo shape) with 403 on signups
+	const publicMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'rob-dollar-bike-rodeo',
+						title: 'Rob Dollar Bike Rodeo',
+						status: 'published',
+						event_start: '2027-04-01T15:00:00.000Z',
+						event_end: '2027-04-01T19:00:00.000Z',
+						contact_email: 'rodeo@3fp.org',
+						host_user_id: hostUserId,
+						host_group_id: { id: 'grp-1', name: 'TBAG' },
+						event_type_slug: 'clinic'
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/groups?')) {
+			return { body: { data: { id: 'grp-1', name: 'TBAG' } } };
+		}
+		if (url.startsWith('/api/v1/volunteer-event-types?')) {
+			return { body: { data: { slug: 'clinic', event_type: 'Skills Clinic' } } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'opp-coach', title: 'Cycling Skills Coach' },
+						{ id: 'opp-mech', title: 'Bike Mechanic' },
+						{ id: 'opp-greet', title: 'Welcome Station Greeter' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'sh-1', opportunity_id: 'opp-coach', starts_at: '2027-04-01T15:00:00.000Z' },
+						{ id: 'sh-2', opportunity_id: 'opp-mech', starts_at: '2027-04-01T15:30:00.000Z' },
+						{ id: 'sh-3', opportunity_id: 'opp-greet', starts_at: '2027-04-01T14:30:00.000Z' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+			return { body: { data: [{ id: 'cq-1', label: 'T-shirt size' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { status: 403, body: { error: 'Forbidden' } };
+		}
+		throw new Error(`Unexpected public detail URL: ${url}`);
+	});
+
+	/** @type {Record<string, string>} */
+	const headers = {};
+	const publicData = await loadDetail(
+		/** @type {any} */ ({
+			params: { slug: 'rob-dollar-bike-rodeo' },
+			fetch: publicMock.fetchImpl,
+			cookies: { get: () => null },
+			url: new URL('https://3fp.org/volunteer/rob-dollar-bike-rodeo'),
+			setHeaders: (/** @type {Record<string, string>} */ h) => Object.assign(headers, h)
+		})
+	);
+
+	// 3 opportunities hydrated in a SINGLE batched shift call instead of 3 eq. calls
+	const shiftCalls = publicMock.calls.filter((url) =>
+		url.startsWith('/api/v1/volunteer-opportunity-shifts?')
+	);
+	assert.equal(shiftCalls.length, 1);
+	assert.ok(shiftCalls[0].includes('opportunity_id=in.%28opp-coach%2Copp-mech%2Copp-greet%29'));
+	assert.equal(publicData.opportunities.length, 3);
+	assert.equal(publicData.opportunities[0].shifts[0].id, 'sh-1');
+	assert.equal(publicData.opportunities[1].shifts[0].id, 'sh-2');
+	assert.equal(publicData.opportunities[2].shifts[0].id, 'sh-3');
+	assert.deepEqual(publicData.signups, []);
+	assert.deepEqual(publicData.profiles, []);
+	assert.deepEqual(publicData.shiftSignupCounts, {});
+	assert.deepEqual(publicData.approvalCounts, { confirmed: 0, pending: 0 });
+	assert.equal(headers['cache-control'], undefined);
+
+	// 2. Non-host reviewer draft sponsorship preview clears contact fields, signups, profiles, and signup counts
+	const reviewerId = makeUuid(77);
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: reviewerId, email: 'reviewer@example.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	routeMocks.state.safetyState = {
+		roadIdProfile: { full_name: 'Road ID Reviewer', phone: '+16025550100' },
+		emergencyContacts: [{ id: 1, contact_name: 'Pat', contact_phone: '+16025550199' }],
+		claimedCodes: []
+	};
+	routeMocks.state.pendingPreview = {
+		request: { id: 'req-1', status: 'pending' }
+	};
+
+	const draftPreviewMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'draft-rodeo',
+						title: 'Draft Rodeo',
+						status: 'draft',
+						contact_email: 'private@3fp.org',
+						contact_phone: '602-555-0123',
+						host_user_id: hostUserId,
+						host_group_id: null
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return {
+				body: {
+					data: [
+						{
+							id: 'su-secret',
+							volunteer_user_id: reviewerId,
+							volunteer_email: 'reviewer@example.org'
+						}
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+			return { body: { data: [{ id: 'ss-secret', shift_id: 'sh-1', status: 'approved' }] } };
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			if (url.includes('single=true')) {
+				return {
+					body: {
+						data: {
+							user_id: reviewerId,
+							full_name: 'Reviewer Profile',
+							email: 'reviewer@example.org',
+							admin: false
+						}
+					}
+				};
+			}
+			return { body: { data: [{ id: 'p-1', user_id: reviewerId }] } };
+		}
+		return { body: { data: [] } };
+	});
+
+	/** @type {Record<string, string>} */
+	const draftHeaders = {};
+	const draftPreviewData = await loadDetail(
+		/** @type {any} */ ({
+			params: { slug: 'draft-rodeo' },
+			fetch: draftPreviewMock.fetchImpl,
+			cookies: { get: () => null },
+			url: new URL('https://3fp.org/volunteer/draft-rodeo'),
+			setHeaders: (/** @type {Record<string, string>} */ h) => Object.assign(draftHeaders, h)
+		})
+	);
+
+	assert.equal(draftHeaders['cache-control'], 'private, no-store');
+	assert.equal(draftPreviewData.isSponsorshipPreview, true);
+	assert.equal(draftPreviewData.draftForbidden, false);
+	assert.equal(draftPreviewData.event.contact_email, null);
+	assert.equal(draftPreviewData.event.contact_phone, null);
+	assert.equal(draftPreviewData.organizerEmail, '');
+	assert.deepEqual(draftPreviewData.signups, []);
+	assert.deepEqual(draftPreviewData.signupShifts, []);
+	assert.deepEqual(draftPreviewData.signupResponses, []);
+	assert.deepEqual(draftPreviewData.profiles, []);
+	assert.deepEqual(draftPreviewData.shiftSignupCounts, {});
+	assert.deepEqual(draftPreviewData.approvalCounts, { confirmed: 0, pending: 0 });
+	assert.deepEqual(draftPreviewData.userSignups, []);
+	assert.equal(draftPreviewData.profile, null);
+
+	// 3. _loadVolunteerEvent with hydrateBundle: false skips child bundle tables while reconciling Road ID profile
+	routeMocks.state.pendingPreview = null;
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: hostUserId, email: 'host@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	const unhydratedCallsMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'rob-dollar-bike-rodeo',
+						status: 'published',
+						contact_email: 'host@3fp.org',
+						host_user_id: hostUserId,
+						host_group_id: null
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			return {
+				body: {
+					data: {
+						user_id: hostUserId,
+						full_name: '',
+						email: 'host@3fp.org',
+						phone: '',
+						admin: false
+					}
+				}
+			};
+		}
+		throw new Error(`Unexpected child query when hydrateBundle is false: ${url}`);
+	});
+
+	const baseOnly = await _loadVolunteerEvent(
+		/** @type {any} */ ({
+			params: { slug: 'rob-dollar-bike-rodeo' },
+			fetch: unhydratedCallsMock.fetchImpl,
+			cookies: { get: () => null },
+			url: new URL('https://3fp.org/volunteer/rob-dollar-bike-rodeo'),
+			setHeaders: () => {}
+		}),
+		{ hydrateBundle: false }
+	);
+	assert.equal(baseOnly.canManageEvent, true);
+	assert.equal(baseOnly.profile?.full_name, 'Road ID Reviewer');
+	assert.equal(baseOnly.profile?.emergency_contact_name, 'Pat');
+	assert.deepEqual(baseOnly.opportunities, []);
+	assert.deepEqual(baseOnly.signups, []);
+});
+
+test('manage/+page.server.js enforces 303 redirects before child queries and runs single-pass bundle hydration with PageData parity', async () => {
+	const eventId = makeUuid(100);
+	const hostUserId = makeUuid(101);
+	const volunteerUuid = makeUuid(202);
+
+	const baseEventResponder = (/** @type {string} */ url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'spring-cleanup',
+						title: 'Spring Cleanup',
+						status: 'published',
+						contact_email: 'cleanup@3fp.org',
+						host_user_id: hostUserId,
+						host_group_id: { id: 'grp-10', name: 'Cleanup Crew' }
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/groups?')) {
+			return { body: { data: { id: 'grp-10', name: 'Cleanup Crew' } } };
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('single=true')) {
+			return {
+				body: {
+					data: {
+						user_id: routeMocks.state.session.user?.id ?? hostUserId,
+						full_name: 'Host Rider',
+						email: 'host@3fp.org',
+						admin: false
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/group-members?')) {
+			return { body: { data: [{ user_id: hostUserId, profile: { email: 'host@3fp.org' } }] } };
+		}
+		if (url.startsWith('/api/v1/v-volunteer-event-hosts-with-profiles?')) {
+			return { body: { data: [] } };
+		}
+		return undefined;
+	};
+
+	// 1. Unauthenticated -> 303 redirect to ?auth=required&returnTo=... with ZERO child bundle queries
+	routeMocks.state = createDefaultRouteState();
+	const unauthMock = createFetchMock((url) => {
+		const baseReply = baseEventResponder(url);
+		if (baseReply) return baseReply;
+		throw new Error(`Child query ran before unauthenticated redirect: ${url}`);
+	});
+
+	await assert.rejects(
+		() =>
+			loadManage(
+				/** @type {any} */ ({
+					params: { slug: 'spring-cleanup' },
+					fetch: unauthMock.fetchImpl,
+					cookies: { get: () => null },
+					url: new URL('https://3fp.org/volunteer/spring-cleanup/manage?tab=roster'),
+					setHeaders: () => {}
+				})
+			),
+		/** @param {any} err */ (err) =>
+			err?.status === 303 &&
+			err?.location ===
+				'/volunteer/spring-cleanup?auth=required&returnTo=%2Fvolunteer%2Fspring-cleanup%2Fmanage%3Ftab%3Droster'
+	);
+
+	// 2. Authenticated non-manager -> 303 redirect to ?auth=forbidden with ZERO child bundle queries
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: makeUuid(999), email: 'visitor@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	const forbiddenMock = createFetchMock((url) => {
+		const baseReply = baseEventResponder(url);
+		if (baseReply) return baseReply;
+		throw new Error(`Child query ran before forbidden redirect: ${url}`);
+	});
+
+	await assert.rejects(
+		() =>
+			loadManage(
+				/** @type {any} */ ({
+					params: { slug: 'spring-cleanup' },
+					fetch: forbiddenMock.fetchImpl,
+					cookies: { get: () => null },
+					url: new URL('https://3fp.org/volunteer/spring-cleanup/manage'),
+					setHeaders: () => {}
+				})
+			),
+		/** @param {any} err */ (err) =>
+			err?.status === 303 && err?.location === '/volunteer/spring-cleanup?auth=forbidden'
+	);
+
+	// 3. Authorized host -> single-pass child queries + full PageData parity
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: hostUserId, email: 'host@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	const manageMock = createFetchMock((url) => {
+		const baseReply = baseEventResponder(url);
+		if (baseReply) return baseReply;
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'opp-1', title: 'Check-In' },
+						{ id: 'opp-2', title: 'Course Sweep' },
+						{ id: 'opp-3', title: 'Hydration' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			return {
+				body: {
+					data: [{ id: 'sh-1', opportunity_id: 'opp-1', starts_at: '2027-05-01T15:00:00.000Z' }]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+			return { body: { data: [{ id: 'q-1', position: 0 }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-event-emails?')) {
+			return { body: { data: [{ id: 'em-1', subject: 'Welcome' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return {
+				body: {
+					data: [
+						{
+							id: 'su-1',
+							volunteer_user_id: volunteerUuid,
+							volunteer_email: 'vol@3fp.org'
+						},
+						{
+							id: 'su-host',
+							volunteer_user_id: hostUserId,
+							volunteer_email: 'host@3fp.org'
+						}
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'ss-1', signup_id: 'su-1', shift_id: 'sh-1', status: 'approved' },
+						{ id: 'ss-2', signup_id: 'su-host', shift_id: 'sh-1', status: 'pending' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-responses?')) {
+			return { body: { data: [{ id: 'sr-1', signup_id: 'su-1', question_id: 'q-1' }] } };
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('user_id=in.')) {
+			return {
+				body: {
+					data: [
+						{ id: 'p-vol', user_id: volunteerUuid, full_name: 'Volunteer One' },
+						{ id: 'p-host', user_id: hostUserId, full_name: 'Host Rider' }
+					]
+				}
+			};
+		}
+		throw new Error(`Unexpected manage URL: ${url}`);
+	});
+
+	const manageData = await loadManage(
+		/** @type {any} */ ({
+			params: { slug: 'spring-cleanup' },
+			fetch: manageMock.fetchImpl,
+			cookies: { get: () => null },
+			url: new URL('https://3fp.org/volunteer/spring-cleanup/manage'),
+			setHeaders: () => {}
+		})
+	);
+
+	// Verify single-pass query counts for all child tables
+	for (const prefix of [
+		'/api/v1/volunteer-opportunities?',
+		'/api/v1/volunteer-opportunity-shifts?',
+		'/api/v1/volunteer-custom-questions?',
+		'/api/v1/volunteer-event-emails?',
+		'/api/v1/volunteer-signups?',
+		'/api/v1/volunteer-signup-shifts?',
+		'/api/v1/volunteer-signup-responses?'
+	]) {
+		assert.equal(
+			manageMock.calls.filter((url) => url.startsWith(prefix)).length,
+			1,
+			`expected exactly 1 request for ${prefix}`
+		);
+	}
+	assert.equal(
+		manageMock.calls.filter(
+			(url) => url.startsWith('/api/v1/profiles?') && url.includes('user_id=in.')
+		).length,
+		1
+	);
+	assert.ok(
+		manageMock.calls.includes(
+			`/api/v1/volunteer-event-emails?event_id=eq.${eventId}&order=created_at.desc`
+		)
+	);
+	assert.ok(
+		manageMock.calls.includes(
+			`/api/v1/volunteer-signups?event_id=eq.${eventId}&order=created_at.asc`
+		)
+	);
+
+	// Verify PageData parity including computed signup stats
+	assert.equal(manageData.event.id, eventId);
+	assert.equal(manageData.opportunities.length, 3);
+	assert.equal(manageData.opportunities[0].shifts.length, 1);
+	assert.equal(manageData.customQuestions.length, 1);
+	assert.equal(manageData.eventEmails.length, 1);
+	assert.equal(manageData.signups.length, 2);
+	assert.equal(manageData.signupShifts.length, 2);
+	assert.equal(manageData.signupResponses.length, 1);
+	assert.equal(manageData.profiles.length, 2);
+	assert.deepEqual(manageData.shiftSignupCounts, { 'sh-1': { approved: 1, waitlisted: 0 } });
+	assert.deepEqual(manageData.approvalCounts, { confirmed: 1, pending: 1 });
+	assert.deepEqual(
+		manageData.userSignups.map((/** @type {any} */ s) => s.id),
+		['su-host']
+	);
+	assert.equal(manageData.primaryHost.user_id, hostUserId);
+	assert.equal(manageData.groupOwners.length, 1);
+	assert.equal(manageData.returnTo, '/volunteer/spring-cleanup/manage');
+});
+
+test('edit/+page.server.js enforces 303 redirects and hydrates bundle with send_offset_minutes.asc, String shift keys, and no signup queries', async () => {
+	const eventId = makeUuid(300);
+	const hostUserId = makeUuid(301);
+
+	// 1. Unauthenticated -> 303 redirect with zero API calls
+	routeMocks.state = createDefaultRouteState();
+	const unauthEditMock = createFetchMock((url) => {
+		throw new Error(`Unexpected API call before unauthenticated edit redirect: ${url}`);
+	});
+	await assert.rejects(
+		() =>
+			loadEdit(
+				/** @type {any} */ ({
+					params: { slug: 'fall-clinic' },
+					cookies: { get: () => null },
+					fetch: unauthEditMock.fetchImpl,
+					url: new URL('https://3fp.org/volunteer/fall-clinic/edit')
+				})
+			),
+		/** @param {any} err */ (err) =>
+			err?.status === 303 &&
+			err?.location ===
+				'/volunteer/fall-clinic?auth=required&returnTo=%2Fvolunteer%2Ffall-clinic%2Fedit'
+	);
+
+	// 2. Non-manager -> 303 redirect before child bundle queries
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: makeUuid(888), email: 'other@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	const forbiddenEditMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'fall-clinic',
+						host_user_id: hostUserId,
+						created_by_user_id: hostUserId,
+						host_group_id: null
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			return { body: { data: { admin: false } } };
+		}
+		if (url.startsWith('/api/v1/v-volunteer-event-hosts-with-profiles?')) {
+			return { body: { data: [] } };
+		}
+		throw new Error(`Unexpected child query before forbidden edit redirect: ${url}`);
+	});
+	await assert.rejects(
+		() =>
+			loadEdit(
+				/** @type {any} */ ({
+					params: { slug: 'fall-clinic' },
+					cookies: { get: () => null },
+					fetch: forbiddenEditMock.fetchImpl,
+					url: new URL('https://3fp.org/volunteer/fall-clinic/edit')
+				})
+			),
+		/** @param {any} err */ (err) =>
+			err?.status === 303 && err?.location === '/volunteer/fall-clinic?auth=forbidden'
+	);
+
+	// 3. Authorized edit load -> hydrates bundle with send_offset_minutes.asc, skips signups, normalizes String shift keys
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: hostUserId, email: 'host@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+	routeMocks.state.hostGroupDirectory = {
+		hostGroups: [{ id: 'grp-edit', name: 'Edit Group' }],
+		managedGroupIds: ['grp-edit']
+	};
+	routeMocks.state.activeSponsorshipRequest = { id: 'sp-1', status: 'pending' };
+
+	const editMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'fall-clinic',
+						title: 'Fall Clinic',
+						host_user_id: hostUserId,
+						created_by_user_id: hostUserId,
+						host_group_id: 'grp-edit'
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			return { body: { data: { admin: true } } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return { body: { data: [{ id: 77, title: 'Helmet Fitter' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			return {
+				body: {
+					data: [{ id: 'sh-77', opportunity_id: '77', starts_at: '2027-10-01T16:00:00.000Z' }]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-custom-questions?')) {
+			return { body: { data: [{ id: 'q-edit', label: 'Certifications' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-event-emails?')) {
+			return { body: { data: [{ id: 'em-edit', send_offset_minutes: -1440 }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-event-types?')) {
+			return { body: { data: [{ slug: 'clinic', event_type: 'Clinic', description: 'Clinic' }] } };
+		}
+		throw new Error(`Unexpected edit URL: ${url}`);
+	});
+
+	const editData = await loadEdit(
+		/** @type {any} */ ({
+			params: { slug: 'fall-clinic' },
+			cookies: { get: () => null },
+			fetch: editMock.fetchImpl,
+			url: new URL('https://3fp.org/volunteer/fall-clinic/edit')
+		})
+	);
+
+	assert.ok(
+		editMock.calls.includes(
+			`/api/v1/volunteer-event-emails?event_id=eq.${eventId}&order=send_offset_minutes.asc`
+		)
+	);
+	assert.equal(
+		editMock.calls.some((url) => url.startsWith('/api/v1/volunteer-signups')),
+		false
+	);
+	assert.equal(editData.event.id, eventId);
+	assert.equal(editData.opportunities.length, 1);
+	assert.equal(editData.opportunities[0].shifts.length, 1);
+	assert.equal(editData.opportunities[0].shifts[0].id, 'sh-77');
+	assert.equal(editData.customQuestions.length, 1);
+	assert.equal(editData.eventEmails.length, 1);
+	assert.deepEqual(editData.hostGroups, [{ id: 'grp-edit', name: 'Edit Group' }]);
+	assert.deepEqual(editData.ownerGroupIds, ['grp-edit']);
+	assert.deepEqual(editData.activeSponsorshipRequest, { id: 'sp-1', status: 'pending' });
+	assert.equal(editData.isAdmin, true);
+	assert.equal(editData.returnTo, '/volunteer/fall-clinic/edit');
+});
