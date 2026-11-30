@@ -2,7 +2,7 @@ import { error, fail } from '@sveltejs/kit';
 import { enrichLearnArticleCards, getLearnClient, slugifyLearn } from '#lib/server/learn.js';
 import {
 	applyCategoryOrderUpdate,
-	mergeSafetyReportIntoCatalog
+	mergeStaticLearnCatalogEntries
 } from '#lib/server/learnCatalog.js';
 import { sanitizeLearnSearchQuery, searchLearnArticles } from '#lib/server/learnSearch.js';
 
@@ -52,7 +52,7 @@ export const load = async ({ params, cookies, url }) => {
 	if (artError) throw artError;
 
 	const enriched = await enrichLearnArticleCards(supabase, rawArticles ?? []);
-	const articles = mergeSafetyReportIntoCatalog(enriched, { categorySlug: category.slug });
+	const articles = mergeStaticLearnCatalogEntries(enriched, { categorySlug: category.slug });
 
 	return {
 		category,

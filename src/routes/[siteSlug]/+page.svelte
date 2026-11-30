@@ -1,5 +1,6 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -32,11 +33,15 @@
 		inferTbagSourceMediaPage,
 		tbagSourceMediaKey
 	} from '#lib/microsites/tempeBicycleActionGroup';
+	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
 		THREE_FEET_LAWS_SOURCE_FILE,
-		THREE_FEET_LAW_STATUS_LABELS
+		THREE_FEET_LAW_STATUS_LABELS,
+		applyLawDirectoryUrlState,
+		filterAndRankThreeFeetLaws,
+		parseLawDirectoryUrlState
 	} from '#lib/microsites/laws';
 	import { slide } from 'svelte/transition';
 	/** @type {Record<string, any>} */
@@ -381,25 +386,143 @@
 	const hasVolunteer = $derived(site.volunteerEvents?.length > 0);
 	/** @type {any} */
 	const hasNews = $derived(site.newsPosts?.length > 0);
+	const initialLawsUrlState = untrack(() =>
+		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)
+	);
 	/** @type {any} */
-	let lawsQuery = $state('');
+	let lawsQuery = $state(initialLawsUrlState.query);
 	/** @type {any} */
-	let lawsFilter = $state('all');
+	let lawsFilter = $state(initialLawsUrlState.filter);
 	/** @type {any} */
-	const filteredLaws = $derived.by(() => {
-		const query = lawsQuery.trim().toLowerCase();
-		return THREE_FEET_LAWS.filter((law) => {
-			const matchesFilter =
-				lawsFilter === 'all' ||
-				(lawsFilter === 'rule' && law.status !== 'no-specific-law') ||
-				(lawsFilter === 'no-specific-law' && law.status === 'no-specific-law');
-			if (!matchesFilter) return false;
-			if (!query) return true;
-			return [law.state, law.distance, law.statute, law.summary]
-				.join(' ')
-				.toLowerCase()
-				.includes(query);
+	let expandedLawSlug = $state(initialLawsUrlState.expandedSlug);
+	/** @type {any} */
+	const filteredLaws = $derived.by(() =>
+		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
+			query: lawsQuery,
+			filter: lawsFilter
+		})
+	);
+	/** @type {any} */
+	const activeExpandedLawSlug = $derived.by(() => {
+		if (filteredLaws.length === 1) return filteredLaws[0].slug;
+		if (expandedLawSlug && filteredLaws.some((law) => law.slug === expandedLawSlug)) {
+			return expandedLawSlug;
+		}
+		return '';
+	});
+	/**
+	 * @param {any} law
+	 * @param {number} index
+	 */
+	function isMicrositeLawOpen(law, index) {
+		if (filteredLaws.length === 1) return true;
+		if (activeExpandedLawSlug) return law.slug === activeExpandedLawSlug;
+		return !lawsQuery.trim() && index === 0;
+	}
+	/**
+	 * @param {{ query?: string, filter?: string, slug?: string }} [next]
+	 */
+	function syncMicrositeLawUrl({
+		query = lawsQuery,
+		filter = lawsFilter,
+		slug = activeExpandedLawSlug
+	} = {}) {
+		if (typeof window === 'undefined') return;
+		if (!pageBlocks.some((block) => block.type === 'law_directory')) return;
+		const nextUrl = applyLawDirectoryUrlState(
+			window.location.href,
+			{
+				query,
+				filter,
+				expandedSlug: slug
+			},
+			THREE_FEET_LAWS
+		);
+		if (nextUrl.href === window.location.href) return;
+		Promise.resolve(goto(nextUrl, buildShallowReplaceGotoOptions({}))).catch(() => {});
+		if (window.location.href !== nextUrl.href && window.history?.replaceState) {
+			window.history.replaceState(window.history.state, '', nextUrl.toString());
+		}
+	}
+	/**
+	 * @param {string} slug
+	 */
+	async function scrollMicrositeLawIntoView(slug) {
+		if (!slug || typeof document === 'undefined') return;
+		await tick();
+		const el = document.getElementById(slug);
+		if (el) {
+			el.scrollIntoView({ block: 'start', behavior: 'auto' });
+		}
+	}
+	/**
+	 * @param {any} event
+	 */
+	function handleMicrositeLawQueryInput(event) {
+		const nextQuery = event.currentTarget.value;
+		lawsQuery = nextQuery;
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
+			query: nextQuery,
+			filter: lawsFilter
 		});
+		const nextSlug = matches.length === 1 ? matches[0].slug : '';
+		expandedLawSlug = nextSlug;
+		syncMicrositeLawUrl({ query: nextQuery, filter: lawsFilter, slug: nextSlug });
+	}
+	/**
+	 * @param {'all' | 'rule' | 'no-specific-law'} nextFilter
+	 */
+	function setMicrositeLawFilter(nextFilter) {
+		lawsFilter = nextFilter;
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
+			query: lawsQuery,
+			filter: nextFilter
+		});
+		const nextSlug =
+			matches.length === 1
+				? matches[0].slug
+				: matches.some((item) => item.slug === expandedLawSlug)
+					? expandedLawSlug
+					: '';
+		expandedLawSlug = nextSlug;
+		syncMicrositeLawUrl({ query: lawsQuery, filter: nextFilter, slug: nextSlug });
+	}
+	/**
+	 * @param {any} law
+	 * @param {any} event
+	 */
+	function handleMicrositeLawToggle(law, event) {
+		if (filteredLaws.length === 1) return;
+		if (event.currentTarget.open) {
+			expandedLawSlug = law.slug;
+			syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: law.slug });
+		} else if (expandedLawSlug === law.slug) {
+			expandedLawSlug = '';
+			syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: '' });
+		}
+	}
+	onMount(() => {
+		if (!pageBlocks.some((block) => block.type === 'law_directory')) return;
+		const syncFromLocation = async () => {
+			const parsed = parseLawDirectoryUrlState(
+				window.location.search,
+				window.location.hash,
+				THREE_FEET_LAWS
+			);
+			lawsQuery = parsed.query;
+			lawsFilter = parsed.filter;
+			expandedLawSlug = parsed.expandedSlug;
+			if (parsed.scrollTargetSlug) {
+				await scrollMicrositeLawIntoView(parsed.scrollTargetSlug);
+			}
+		};
+		syncFromLocation();
+		window.addEventListener('hashchange', syncFromLocation);
+		window.addEventListener('popstate', syncFromLocation);
+		return () => {
+			window.removeEventListener('hashchange', syncFromLocation);
+			window.removeEventListener('popstate', syncFromLocation);
+		};
 	});
 	/** @type {any} */
 	const lawCounts = $derived.by(() => ({
@@ -921,35 +1044,45 @@ HERO — cinematic cover with integrated CTAs
 							<IconSearch class="h-4 w-4 shrink-0" />
 							<input
 								type="search"
-								placeholder="Search a state, statute, or keyword"
-								aria-label="Search a state, statute, or keyword"
-								bind:value={lawsQuery}
+								placeholder="Search a state, postal code (UT, DC), statute, or keyword"
+								aria-label="Search a state, postal code, statute, or keyword"
+								value={lawsQuery}
+								oninput={handleMicrositeLawQueryInput}
 							/>
 							{#if lawsQuery}
-								<button type="button" aria-label="Clear law search" onclick={() => (lawsQuery = '')}
-									>×</button
+								<button
+									type="button"
+									aria-label="Clear law search"
+									onclick={() => {
+										lawsQuery = '';
+										expandedLawSlug = '';
+										syncMicrositeLawUrl({ query: '', filter: lawsFilter, slug: '' });
+									}}>×</button
 								>
 							{/if}
 						</label>
 						<div class="laws-directory-filters" aria-label="Filter state laws">
 							<button
 								type="button"
+								aria-pressed={lawsFilter === 'all'}
 								class:active={lawsFilter === 'all'}
-								onclick={() => (lawsFilter = 'all')}
+								onclick={() => setMicrositeLawFilter('all')}
 							>
 								All <span>{lawCounts.all}</span>
 							</button>
 							<button
 								type="button"
+								aria-pressed={lawsFilter === 'rule'}
 								class:active={lawsFilter === 'rule'}
-								onclick={() => (lawsFilter = 'rule')}
+								onclick={() => setMicrositeLawFilter('rule')}
 							>
 								Passing rule <span>{lawCounts.rule}</span>
 							</button>
 							<button
 								type="button"
+								aria-pressed={lawsFilter === 'no-specific-law'}
 								class:active={lawsFilter === 'no-specific-law'}
-								onclick={() => (lawsFilter = 'no-specific-law')}
+								onclick={() => setMicrositeLawFilter('no-specific-law')}
 							>
 								No specific distance <span>{lawCounts['no-specific-law']}</span>
 							</button>
@@ -966,10 +1099,18 @@ HERO — cinematic cover with integrated CTAs
 
 					{#if filteredLaws.length}
 						<div class="laws-directory-list">
-							{#each filteredLaws as law, index (law.state)}
-								<details class="law-entry" open={index === 0}>
+							{#each filteredLaws as law, index (law.stateCode)}
+								<details
+									id={law.slug}
+									class="law-entry"
+									open={isMicrositeLawOpen(law, index)}
+									ontoggle={(event) => handleMicrositeLawToggle(law, event)}
+								>
 									<summary class="law-entry-summary">
-										<span class="law-entry-state">{law.state}</span>
+										<span class="law-entry-state">
+											<span class="law-entry-code">{law.stateCode}</span>
+											<span>{law.state}</span>
+										</span>
 										<span class="law-entry-distance">{law.distance}</span>
 										<span class="law-entry-status">{lawStatusLabel(law.status)}</span>
 										<span class="law-entry-chevron" aria-hidden="true">⌄</span>
@@ -1017,6 +1158,8 @@ HERO — cinematic cover with integrated CTAs
 								onclick={() => {
 									lawsQuery = '';
 									lawsFilter = 'all';
+									expandedLawSlug = '';
+									syncMicrositeLawUrl({ query: '', filter: 'all', slug: '' });
 								}}
 							>
 								Show all states
@@ -3551,9 +3694,28 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy .law-entry-state {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.55rem;
+		min-width: 0;
 		color: var(--advocacy-ink);
 		font-size: 1rem;
 		font-weight: 800;
+	}
+
+	.site-advocacy .law-entry-code {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 2rem;
+		padding: 0.15rem 0.35rem;
+		border-radius: 0.35rem;
+		background: rgba(29, 83, 107, 0.12);
+		color: var(--advocacy-blue);
+		font-size: 0.72rem;
+		font-weight: 850;
+		letter-spacing: 0.06em;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.site-advocacy .law-entry-distance {

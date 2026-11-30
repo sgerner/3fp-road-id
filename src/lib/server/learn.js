@@ -15,7 +15,7 @@ import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.j
 import {
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
-	mergeSafetyReportIntoCatalog,
+	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	slugifyLearn
 } from '#lib/server/learnCatalog.js';
@@ -87,7 +87,7 @@ export async function listPublishedLearnArticles(supabase) {
 
 	if (queryError) throw queryError;
 	const enriched = await enrichLearnArticleCards(supabase, data ?? []);
-	return mergeSafetyReportIntoCatalog(enriched);
+	return mergeStaticLearnCatalogEntries(enriched);
 }
 
 export async function getLearnArticleBySlug(supabase, slug) {

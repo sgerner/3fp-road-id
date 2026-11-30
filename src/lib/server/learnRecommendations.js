@@ -1,7 +1,9 @@
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle
 } from '#lib/server/learnCatalog.js';
 import {
 	buildDeterministicEmbedding,
@@ -118,7 +120,7 @@ export function inferArticleIntent(message) {
 	const text = safeTrim(message).toLowerCase();
 	if (!text) return 'general';
 	if (
-		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|passing\s+distance|close\s+pass|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run)\b/.test(
+		/\b(crash|crashes|collision|safety|safer|safe[- ](?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|passing\s+laws?|bike\s+laws?|bicycle\s+laws?|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|4\s*feet|four\s*feet|passing\s+distance|close\s+pass|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run)\b/.test(
 			text
 		)
 	) {
@@ -139,7 +141,7 @@ export function mapIntentToContentTypes(intent) {
 			// instead of dropping them upfront.
 			return new Set(['safety', 'guide', 'toolkit', 'policy', 'reference']);
 		case 'policy':
-			return new Set(['policy', 'reference', 'guide']);
+			return new Set(['policy', 'safety', 'reference', 'guide']);
 		case 'toolkit':
 			return new Set(['toolkit', 'guide', 'reference']);
 		case 'story':
@@ -316,9 +318,14 @@ export async function buildHybridArticleCandidates({
 
 	const rawRows = [...(articleRowsResponse.data || [])];
 	const reportEntry = buildSafetyReportCatalogEntry();
-	const hasSyncedReport = rawRows.some((row) => isProtectedLearnCatalogArticle(row));
+	const hasSyncedReport = rawRows.some((row) => isSafetyReportCatalogArticle(row));
 	if (!hasSyncedReport) {
 		rawRows.push(reportEntry.card);
+	}
+	const safePassingLawsEntry = buildSafePassingLawsCatalogEntry();
+	const hasSyncedSafePassingLaws = rawRows.some((row) => isSafePassingLawsCatalogArticle(row));
+	if (!hasSyncedSafePassingLaws) {
+		rawRows.push(safePassingLawsEntry.card);
 	}
 
 	const articles = rawRows
@@ -350,7 +357,7 @@ export async function buildHybridArticleCandidates({
 					locationTokens,
 					`${article.geo_city} ${article.geo_state} ${article.geo_scope}`
 				) +
-			(article.geo_scope === 'global' ? 0.12 : 0.0);
+			(article.geo_scope === 'global' || article.geo_scope === 'national' ? 0.12 : 0.0);
 
 		const metadataBoost =
 			(article.content_type === intent ? 0.12 : 0) +
@@ -385,6 +392,9 @@ export async function buildHybridArticleCandidates({
 		const mergedChunkRows = [...(!chunkError && Array.isArray(chunkRows) ? chunkRows : [])];
 		if (!hasSyncedReport && articleIdsForChunks.includes(reportEntry.card.id)) {
 			mergedChunkRows.push(...reportEntry.chunks);
+		}
+		if (!hasSyncedSafePassingLaws && articleIdsForChunks.includes(safePassingLawsEntry.card.id)) {
+			mergedChunkRows.push(...safePassingLawsEntry.chunks);
 		}
 
 		if (mergedChunkRows.length) {

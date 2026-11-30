@@ -8,6 +8,7 @@ import {
 	navigateLearnArticles
 } from '#lib/server/learnAi';
 import { getLearnClient } from '#lib/server/learn';
+import { resolveStaticLearnCatalogEntryBySlugOrId } from '#lib/server/learnCatalog';
 import {
 	enforceRateLimit,
 	fetchPublicHttp,
@@ -229,14 +230,20 @@ export async function POST(event) {
 				.from('learn_articles')
 				.select('id,slug,title,summary,body_markdown,is_published,created_by_user_id');
 			query = id ? query.eq('id', id) : query.eq('slug', slug);
-			const { data: article, error: articleError } = await query.maybeSingle();
+			const { data: dbArticle, error: articleError } = await query.maybeSingle();
 			if (articleError) throw articleError;
+			const staticEntry = !dbArticle
+				? resolveStaticLearnCatalogEntryBySlugOrId({ id, slug })
+				: null;
+			const article =
+				dbArticle || (staticEntry ? { ...staticEntry.card, ...staticEntry.record } : null);
 			if (!article || !canAccessLearnAiArticle(article, user)) {
 				return fail('Article not found.', 404);
 			}
 			/** @type {any} */
-			let chunks = [];
+			let chunks = staticEntry ? staticEntry.chunks : [];
 			if (
+				!staticEntry &&
 				typeof (/** @type {any} */ (article).body_markdown) === 'string' &&
 				/** @type {any} */ (article).body_markdown.length > LEARN_AI_SOURCE_LIMIT
 			) {

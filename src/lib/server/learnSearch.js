@@ -1,8 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle,
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle,
+	SAFE_PASSING_LAWS_CATEGORY_SLUG,
 	SAFETY_REPORT_CATEGORY_SLUG
 } from '#lib/server/learnCatalog.js';
 import { enforceRateLimit } from '#lib/server/security.js';
@@ -52,17 +55,18 @@ const SEARCH_STOP_WORDS = new Set([
 const PHRASE_CONCEPT_EXPANSIONS = [
 	{
 		pattern:
-			/\b(?:3\s*feet|three\s*feet|3\s*ft|3ft|safe\s+passing|passing\s+distance|close\s+pass(?:es|ing)?)\b/i,
+			/\b(?:3\s*feet|three\s*feet|3\s*ft|3ft|safe[- ]passing|passing\s+distance|passing\s+laws?|close\s+pass(?:es|ing)?|bike\s+laws?|bicycle\s+laws?)\b/i,
 		phrases: [
 			'3 feet',
 			'three feet',
+			'safe-passing laws',
 			'passing distance',
 			'safe room to pass',
 			'wait behind',
 			'pass safely',
 			'share the road'
 		],
-		tokens: ['passing', 'feet', 'overtaking']
+		tokens: ['passing', 'feet', 'overtaking', 'law', 'statute']
 	},
 	{
 		pattern: /\b(?:crash\s+checklist|after\s+a\s+(?:bike\s+)?crash|bike\s+crash)\b/i,
@@ -139,7 +143,10 @@ const TOKEN_SYNONYMS = new Map([
 	['potholes', ['pothole', 'potholes', 'debris', 'hazard']],
 	['emergency', ['emergency', '911', 'protocols', 'medical', 'urgent']],
 	['waiver', ['waiver', 'waivers', 'liability', 'insurance']],
-	['ghost', ['ghost bike', 'memorial', 'vigil']]
+	['ghost', ['ghost bike', 'memorial', 'vigil']],
+	['law', ['law', 'laws', 'statute', 'statutes', 'code']],
+	['laws', ['laws', 'law', 'statute', 'statutes', 'code']],
+	['statute', ['statute', 'statutes', 'law', 'laws', 'code']]
 ]);
 
 const GENERIC_MODIFIER_TOKENS = new Set([
@@ -842,11 +849,10 @@ export async function searchLearnArticles({
 		}
 	}
 
-	// Ensure the authoritative Safer Cycling, Better Messages report participates in search
-	// even if the database has not yet run the catalog backfill.
-	const hasSyncedReport = Array.from(articleMap.values()).some((row) =>
-		isProtectedLearnCatalogArticle(row)
-	);
+	// Ensure authoritative static Learn resources participate in search
+	// even when the database has not synced catalog rows.
+	const existingArticles = Array.from(articleMap.values());
+	const hasSyncedReport = existingArticles.some((row) => isSafetyReportCatalogArticle(row));
 	const reportMatchesScope =
 		(!categorySlug || categorySlug === 'all' || categorySlug === SAFETY_REPORT_CATEGORY_SLUG) &&
 		(!categoryName ||
@@ -857,6 +863,23 @@ export async function searchLearnArticles({
 		const reportEntry = buildSafetyReportCatalogEntry();
 		addArticle(reportEntry.card);
 		for (const chunk of reportEntry.chunks) {
+			addChunk(chunk);
+		}
+	}
+
+	const hasSyncedSafePassingLaws = existingArticles.some((row) =>
+		isSafePassingLawsCatalogArticle(row)
+	);
+	const safePassingMatchesScope =
+		(!categorySlug || categorySlug === 'all' || categorySlug === SAFE_PASSING_LAWS_CATEGORY_SLUG) &&
+		(!categoryName ||
+			categoryName === 'all' ||
+			categoryName.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG);
+
+	if (!hasSyncedSafePassingLaws && safePassingMatchesScope) {
+		const lawsEntry = buildSafePassingLawsCatalogEntry();
+		addArticle(lawsEntry.card);
+		for (const chunk of lawsEntry.chunks) {
 			addChunk(chunk);
 		}
 	}

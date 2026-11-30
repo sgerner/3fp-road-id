@@ -4,7 +4,7 @@ import {
 	rideDraftFingerprint,
 	summarizeRideDraft
 } from '#lib/ai/assistantHelpers.js';
-import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
+import { isStaticLearnCatalogFallbackId } from '#lib/server/learnCatalog.js';
 
 export const MAX_ASSISTANT_ENVELOPE_BYTES = 128 * 1024;
 
@@ -51,7 +51,12 @@ export function inferLearnArticleSlug(pathname) {
 	if (!match) return '';
 	const slug = safeDecodeSegment(match[1]).trim();
 	if (!slug) return '';
-	const reserved = new Set(['new', 'category', 'safer-cycling-better-messages']);
+	const reserved = new Set([
+		'new',
+		'category',
+		'safer-cycling-better-messages',
+		'safe-passing-laws'
+	]);
 	if (reserved.has(slug.toLowerCase())) return '';
 	return slug.slice(0, 180);
 }
@@ -121,7 +126,11 @@ export function resolveAssistantDispatch(payload = {}) {
 				articleId: explicitArticleId
 			};
 		}
-		if (/^\/learn\/?$/i.test(pathname) || /^\/learn\/category\/[^/]+\/?$/i.test(pathname)) {
+		if (
+			/^\/learn\/?$/i.test(pathname) ||
+			/^\/learn\/category\/[^/]+\/?$/i.test(pathname) ||
+			/^\/learn\/safe-passing-laws\/?$/i.test(pathname)
+		) {
 			return { mode: 'learn-library', pathname };
 		}
 		const articleSlug = explicitArticleSlug || inferLearnArticleSlug(pathname);
@@ -300,7 +309,8 @@ export async function dispatchContextualAssistantRequest({
 					.filter((article) => article?.slug && article?.title)
 					.map((article) => {
 						const rawId = article.id ? String(article.id) : '';
-						const persistedArticleId = rawId && rawId !== SAFETY_REPORT_FALLBACK_ID ? rawId : null;
+						const persistedArticleId =
+							rawId && !isStaticLearnCatalogFallbackId(rawId) ? rawId : null;
 						const categoryLabel = article.category_name
 							? String(article.category_name)
 							: 'Learn field guide';
