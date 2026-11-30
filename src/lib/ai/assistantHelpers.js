@@ -194,6 +194,11 @@ export function getDiscoveryConfigForPathname(rawPathname = '/') {
 	};
 }
 
+export function getAssistantTriggerSuffix(modeMeta) {
+	const tabLabel = String(modeMeta?.tabLabel || '').trim();
+	return tabLabel ? `, open 3FP assistant (${tabLabel})` : ', open 3FP assistant';
+}
+
 export function getContextualModeDefaults(mode, options = {}) {
 	switch (mode) {
 		case 'learn-library': {
@@ -205,6 +210,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				...(categoryName ? { categoryName } : {}),
 				tabLabel: 'Library guide',
 				buttonBadge: 'Guide',
+				triggerSuffix: ', open 3FP assistant (Library guide)',
 				subtitle: categoryName
 					? `Grounded in Learn · ${categoryName}`
 					: 'Grounded in the Learn field guide',
@@ -232,6 +238,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'learn-article',
 				tabLabel: 'This article',
 				buttonBadge: 'Article',
+				triggerSuffix: ', open 3FP assistant (This article)',
 				subtitle: articleTitle
 					? `Grounded in “${articleTitle}”`
 					: 'Grounded in this article (check source details)',
@@ -253,6 +260,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'safety-report',
 				tabLabel: 'Safety report',
 				buttonBadge: 'Report',
+				triggerSuffix: ', open 3FP assistant (Safety report)',
 				subtitle: topicLabel
 					? `Research review · ${topicLabel}`
 					: 'Grounded in Safer Cycling, Better Messages (68 sources)',
@@ -268,6 +276,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'learn-write',
 				tabLabel: 'Article studio',
 				buttonBadge: 'Write',
+				triggerSuffix: ', open 3FP assistant (Article studio)',
 				subtitle: options.canAskSavedArticle
 					? 'Drafting & takeaway previews · Saved article Q&A available'
 					: 'Drafting & takeaway previews · Review before applying',
@@ -287,6 +296,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'ride-write',
 				tabLabel: 'Ride Muse',
 				buttonBadge: 'Ride AI',
+				triggerSuffix: ', open 3FP assistant (Ride Muse)',
 				subtitle: 'Co-plan route details, schedule & copy · Preview before applying',
 				placeholder:
 					'Monthly coffee ride, 18 miles, casual no-drop pace, first Saturday at 8am downtown…',
@@ -305,6 +315,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'group-site-write',
 				tabLabel: 'Website studio',
 				buttonBadge: 'Site AI',
+				triggerSuffix: ', open 3FP assistant (Website studio)',
 				subtitle: 'Update microsite copy, palette & sections · Preview before applying',
 				placeholder: 'Example: Make the homepage warmer and put our weekly rides first…',
 				maxLength: 1200,
@@ -323,6 +334,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'discover',
 				tabLabel: 'General discovery',
 				buttonBadge: 'AI',
+				triggerSuffix: ', open 3FP assistant (General discovery)',
 				subtitle: discovery.subtitle,
 				placeholder: discovery.placeholder,
 				maxLength: 500,
