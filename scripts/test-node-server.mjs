@@ -978,8 +978,39 @@ try {
 	assert.equal(applyRes.status, 201);
 	assert.equal(applyRes.headers.get('cache-control'), 'private, no-store');
 
-	// 2c. Negative group/email binding checks: cross-group replay and mismatched-email session
-	//     both reject the handoff token without leaking Jordan's contact fields.
+	// 2c. Negative anonymous, cross-group, and different-email tab checks:
+	//     anonymous tabs, cross-group replays, and mismatched-email sessions all reject the real
+	//     mh1.* handoff token without leaking Jordan's contact fields in SSR HTML or __data.json.
+	const anonWithRealTokenHtmlRes = await fetch(
+		`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
+		{
+			headers: { accept: 'text/html' },
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		}
+	);
+	assert.equal(anonWithRealTokenHtmlRes.status, 200);
+	assert.equal(anonWithRealTokenHtmlRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(anonWithRealTokenHtmlRes.headers.get('referrer-policy'), 'no-referrer');
+	const anonWithRealTokenHtml = await anonWithRealTokenHtmlRes.text();
+	assert.equal(anonWithRealTokenHtml.includes('Jordan Canyon Applicant'), false);
+	assert.equal(anonWithRealTokenHtml.includes('applicant@example.com'), false);
+	assert.equal(anonWithRealTokenHtml.includes('555-818-2026'), false);
+
+	const anonWithRealTokenDataRes = await fetch(
+		`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
+		{
+			headers: { accept: 'application/json' },
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		}
+	);
+	assert.equal(anonWithRealTokenDataRes.status, 200);
+	assert.equal(anonWithRealTokenDataRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(anonWithRealTokenDataRes.headers.get('referrer-policy'), 'no-referrer');
+	const anonWithRealTokenDataText = await anonWithRealTokenDataRes.text();
+	assert.equal(anonWithRealTokenDataText.includes('Jordan Canyon Applicant'), false);
+	assert.equal(anonWithRealTokenDataText.includes('applicant@example.com'), false);
+	assert.equal(anonWithRealTokenDataText.includes('555-818-2026'), false);
+
 	const crossGroupRes = await fetch(
 		`${instanceB.baseUrl}/groups/other-club/membership/__data.json?membership_handoff=${encodeURIComponent(handoffToken)}`,
 		{
@@ -1008,6 +1039,25 @@ try {
 	});
 	assert.equal(otherSessionRes.status, 200);
 	const otherCookie = extractSessionCookie(otherSessionRes.headers);
+
+	const wrongEmailHtmlRes = await fetch(
+		`${instanceB.baseUrl}${sealedReturnUrl.pathname}${sealedReturnUrl.search}`,
+		{
+			headers: {
+				accept: 'text/html',
+				cookie: otherCookie
+			},
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		}
+	);
+	assert.equal(wrongEmailHtmlRes.status, 200);
+	assert.equal(wrongEmailHtmlRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(wrongEmailHtmlRes.headers.get('referrer-policy'), 'no-referrer');
+	const wrongEmailHtml = await wrongEmailHtmlRes.text();
+	assert.equal(wrongEmailHtml.includes('Jordan Canyon Applicant'), false);
+	assert.equal(wrongEmailHtml.includes('applicant@example.com'), false);
+	assert.equal(wrongEmailHtml.includes('555-818-2026'), false);
+
 	const wrongEmailRes = await fetch(
 		`${instanceB.baseUrl}${sealedReturnUrl.pathname}/__data.json${sealedReturnUrl.search}`,
 		{
@@ -1023,6 +1073,7 @@ try {
 	assert.equal(wrongEmailRes.headers.get('referrer-policy'), 'no-referrer');
 	const wrongEmailText = await wrongEmailRes.text();
 	assert.equal(wrongEmailText.includes('Jordan Canyon Applicant'), false);
+	assert.equal(wrongEmailText.includes('applicant@example.com'), false);
 	assert.equal(wrongEmailText.includes('555-818-2026'), false);
 	assert.equal(wrongEmailText.includes('Other Rider Profile'), true);
 

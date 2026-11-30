@@ -30,9 +30,9 @@ function sanitizeParamText(value, maxLength = 120) {
 }
 
 /**
- * Resolves origin-shared `window.localStorage` by default so header magic-link
- * logins opened in a new browser tab can still restore stashed club contacts,
- * falling back to `window.sessionStorage` when `localStorage` is unavailable.
+ * Resolves tab-scoped `window.sessionStorage` when no explicit storage override
+ * is supplied. Origin-wide `window.localStorage` is never used for membership
+ * contact details so typed PII cannot leak across browser tabs or sessions.
  *
  * @param {StorageLike | null | undefined} [storageOverride]
  * @returns {StorageLike | null}
@@ -41,11 +41,6 @@ function resolveContactStorage(storageOverride) {
 	if (storageOverride !== undefined) return storageOverride || null;
 	if (typeof window === 'undefined') return null;
 	try {
-		if (window.localStorage) return window.localStorage;
-	} catch {
-		// Fall back to sessionStorage when localStorage is blocked.
-	}
-	try {
 		return window.sessionStorage || null;
 	} catch {
 		return null;
@@ -53,18 +48,18 @@ function resolveContactStorage(storageOverride) {
 }
 
 /**
- * @param {StorageLike | null | undefined} [storageOverride]
- * @param {StorageLike | null} [primaryStorage]
- * @returns {StorageLike | null}
+ * Best-effort removal of any legacy origin-wide `localStorage` entry under `key`.
+ * Membership contact handoff never reads from or writes to `localStorage`.
+ *
+ * @param {StorageLike | null | undefined} storageOverride
+ * @param {string} key
  */
-function resolveLegacyTabStorage(storageOverride, primaryStorage = null) {
-	if (storageOverride !== undefined) return null;
-	if (typeof window === 'undefined') return null;
+function purgeLegacyLocalStorageContact(storageOverride, key) {
+	if (storageOverride !== undefined || !key || typeof window === 'undefined') return;
 	try {
-		const session = window.sessionStorage || null;
-		return session && session !== primaryStorage ? session : null;
+		window.localStorage?.removeItem(key);
 	} catch {
-		return null;
+		// Ignore blocked localStorage environments.
 	}
 }
 
@@ -94,8 +89,8 @@ function buildMembershipContactStorageKey(slug) {
  */
 export function stashMembershipContactHandoff(slug, contact = {}, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
+	purgeLegacyLocalStorageContact(options.storage, key);
 	const storage = resolveContactStorage(options.storage);
-	const legacyStorage = resolveLegacyTabStorage(options.storage, storage);
 	if (!key || !storage) return false;
 
 	const full_name = sanitizeParamText(contact?.fullName ?? contact?.full_name ?? '', 120);
@@ -105,11 +100,6 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 	try {
 		if (!full_name && !email && !phone) {
 			storage.removeItem(key);
-			try {
-				legacyStorage?.removeItem(key);
-			} catch {
-				// Ignore legacy cleanup errors.
-			}
 			return false;
 		}
 		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
@@ -126,11 +116,6 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 				expires_at: now + ttlMs
 			})
 		);
-		try {
-			legacyStorage?.removeItem(key);
-		} catch {
-			// Ignore legacy cleanup errors.
-		}
 		return true;
 	} catch {
 		return false;
@@ -149,32 +134,19 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
  */
 export function consumeMembershipContactHandoff(slug, options = {}) {
 	const key = buildMembershipContactStorageKey(slug);
+	purgeLegacyLocalStorageContact(options.storage, key);
 	const storage = resolveContactStorage(options.storage);
-	const legacyStorage = resolveLegacyTabStorage(options.storage, storage);
 	if (!key || !storage) return null;
 
-	/** @type {StorageLike} */
-	let activeStorage = storage;
 	try {
-		let raw = storage.getItem(key);
-		if (!raw && legacyStorage) {
-			raw = legacyStorage.getItem(key);
-			if (raw) activeStorage = legacyStorage;
-		}
+		const raw = storage.getItem(key);
 		if (!raw) return null;
 
 		const parsed = JSON.parse(raw);
 		const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
 		const expiresAt = Number(parsed?.expires_at || 0);
 		if (!parsed || typeof parsed !== 'object' || !Number.isFinite(expiresAt) || expiresAt <= now) {
-			activeStorage.removeItem(key);
-			if (legacyStorage && activeStorage !== legacyStorage) {
-				try {
-					legacyStorage.removeItem(key);
-				} catch {
-					// Ignore legacy cleanup errors.
-				}
-			}
+			storage.removeItem(key);
 			return null;
 		}
 
@@ -186,28 +158,14 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
 			const expectedEmail = sanitizeParamText(options.verifiedEmail, 254).toLowerCase();
 			if (!expectedEmail || !email || email !== expectedEmail) {
 				if (options.consume !== false) {
-					activeStorage.removeItem(key);
-					if (legacyStorage && activeStorage !== legacyStorage) {
-						try {
-							legacyStorage.removeItem(key);
-						} catch {
-							// Ignore legacy cleanup errors.
-						}
-					}
+					storage.removeItem(key);
 				}
 				return null;
 			}
 		}
 
 		if (options.consume !== false) {
-			activeStorage.removeItem(key);
-			if (legacyStorage && activeStorage !== legacyStorage) {
-				try {
-					legacyStorage.removeItem(key);
-				} catch {
-					// Ignore legacy cleanup errors.
-				}
-			}
+			storage.removeItem(key);
 		}
 
 		if (!full_name && !email && !phone) return null;
@@ -215,7 +173,7 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
 		return { full_name, email, phone };
 	} catch {
 		try {
-			activeStorage.removeItem(key);
+			storage.removeItem(key);
 		} catch {
 			// Ignore storage cleanup errors.
 		}

@@ -21,6 +21,7 @@ import {
 import {
 	isSafeInternalPath,
 	registerLoginReturnPathBuilder,
+	resolveRegisteredLoginMembershipContact,
 	resolveRegisteredLoginReturnPath
 } from '../security/navigation.js';
 import {
@@ -1222,16 +1223,27 @@ test('membership handoff key derivation enforces domain separation, falls back a
 	assert.equal(degradedPath, '/groups/desert-spokes/membership?tier=tier-1');
 });
 
-test('origin-shared browser storage fallback shares contacts across tabs, verifies email on consume, and forwards header login email context', () => {
-	/** @param {Map<string, string>} map */
-	const makeStorage = (map) => ({
+test('header login forwards contact through encrypted handoff without localStorage PII while isolating anonymous and different-email tabs', () => {
+	/**
+	 * @param {Map<string, string>} map
+	 * @param {{ forbidSet?: boolean; forbidGet?: boolean }} [guards]
+	 */
+	const makeStorage = (map, guards = {}) => ({
 		/** @param {string} k */
-		getItem: (k) => map.get(k) ?? null,
+		getItem: (k) => {
+			if (guards.forbidGet) {
+				throw new Error(`Unexpected getItem("${k}") on origin-wide localStorage`);
+			}
+			return map.get(k) ?? null;
+		},
 		/**
 		 * @param {string} k
 		 * @param {string} v
 		 */
 		setItem: (k, v) => {
+			if (guards.forbidSet) {
+				throw new Error(`Unexpected setItem("${k}") on origin-wide localStorage`);
+			}
 			map.set(k, v);
 		},
 		/** @param {string} k */
@@ -1240,95 +1252,301 @@ test('origin-shared browser storage fallback shares contacts across tabs, verifi
 		}
 	});
 
-	const sharedLocalMap = new Map();
+	const sharedLocalMap = new Map([
+		[
+			'3fp:membership_handoff_contact:metro-velo',
+			JSON.stringify({
+				full_name: 'Legacy LocalStorage Leak',
+				email: 'legacy@example.com',
+				phone: '555-000-9999',
+				expires_at: 1_710_001_800_000
+			})
+		]
+	]);
 	const tabOneSessionMap = new Map();
-	const tabTwoSessionMap = new Map();
+	const tabTwoAnonSessionMap = new Map();
+	const tabThreeOtherUserSessionMap = new Map();
+	const tabFourAuthedSessionMap = new Map();
 	const previousWindow = globalThis.window;
+	const handoffEnv = {
+		SOCIAL_TOKEN_ENCRYPTION_KEY: 'farin-header-handoff-unit-key',
+		OWNER_INVITE_SECRET: '',
+		SUPABASE_SERVICE_ROLE_KEY: 'farin-header-service-role-unit-key'
+	};
+	const now = 1_710_000_000_000;
 
 	try {
-		// Tab 1 stashes contacts via header login (passes login modal email context)
+		// Tab 1: Guest types name + phone on /groups/metro-velo/membership and signs in via Header Login.
+		// localStorage forbids both getItem and setItem (only removeItem cleanup is permitted).
 		Object.defineProperty(globalThis, 'window', {
 			configurable: true,
 			writable: true,
 			value: {
-				localStorage: makeStorage(sharedLocalMap),
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
 				sessionStorage: makeStorage(tabOneSessionMap)
 			}
 		});
 
-		let receivedContextEmail = '';
+		const draftFormState = {
+			full_name: 'Jordan Header Login',
+			email: '',
+			phone: '555-404-2020'
+		};
+
+		const buildContactForHeader = (/** @type {{ email?: string } | undefined} */ loginContext) => {
+			const typedEmail = draftFormState.email.trim().toLowerCase();
+			const contextualEmail = String(loginContext?.email || '')
+				.trim()
+				.toLowerCase();
+			if (typedEmail && contextualEmail && typedEmail !== contextualEmail) {
+				return null;
+			}
+			return {
+				full_name: draftFormState.full_name,
+				email: typedEmail || contextualEmail,
+				phone: draftFormState.phone
+			};
+		};
+
 		const unregister = registerLoginReturnPathBuilder(
 			'/groups/metro-velo/membership',
-			(context) => {
-				const loginEmail = context?.email || '';
-				receivedContextEmail = loginEmail;
-				stashMembershipContactHandoff(
-					'metro-velo',
-					{
-						fullName: 'Jordan Header Login',
-						email: loginEmail,
-						phone: '555-404-2020'
-					},
-					{ now: 1_710_000_000_000 }
-				);
-				return '/groups/metro-velo/membership?tier=tier-header';
+			(loginContext) => {
+				const contact = buildContactForHeader(loginContext);
+				if (contact) {
+					stashMembershipContactHandoff('metro-velo', contact, { now });
+				}
+				return '/groups/metro-velo/membership?tier=tier-header&interval=year';
+			},
+			{
+				buildMembershipContact: buildContactForHeader
 			}
 		);
+
 		const builtPath = resolveRegisteredLoginReturnPath('/groups/metro-velo/membership', {
 			email: 'Jordan@Example.com'
 		});
+		const headerMembershipContact = resolveRegisteredLoginMembershipContact(
+			'/groups/metro-velo/membership',
+			{ email: 'Jordan@Example.com' }
+		);
+		assert.equal(
+			resolveRegisteredLoginMembershipContact('/groups/other-club/membership', {
+				email: 'Jordan@Example.com'
+			}),
+			null
+		);
+
+		// Mismatched typed email vs header login email refuses to attach another person's draft contact
+		draftFormState.email = 'someone-else@example.com';
+		assert.equal(
+			resolveRegisteredLoginMembershipContact('/groups/metro-velo/membership', {
+				email: 'Jordan@Example.com'
+			}),
+			null
+		);
 		unregister();
+		assert.equal(
+			resolveRegisteredLoginMembershipContact('/groups/metro-velo/membership', {
+				email: 'Jordan@Example.com'
+			}),
+			null
+		);
 
-		assert.equal(builtPath, '/groups/metro-velo/membership?tier=tier-header');
-		assert.equal(receivedContextEmail, 'Jordan@Example.com');
-		assert.equal(sharedLocalMap.size, 1);
-		assert.equal(tabOneSessionMap.size, 0);
+		assert.equal(builtPath, '/groups/metro-velo/membership?tier=tier-header&interval=year');
+		assert.deepEqual(headerMembershipContact, {
+			full_name: 'Jordan Header Login',
+			email: 'jordan@example.com',
+			phone: '555-404-2020'
+		});
+		// Legacy localStorage entry was purged and zero plaintext PII was written to localStorage
+		assert.equal(sharedLocalMap.size, 0);
+		assert.equal(tabOneSessionMap.size, 1);
 
-		// Tab 2 (fresh sessionStorage, shared origin localStorage) rejects mismatched verifiedEmail
+		// Server /api/v1/auth/login seals header login membershipContact into encrypted mh1.* handoff
+		const sealedHeaderReturnPath = sanitizeAndSealMembershipReturnPath({
+			returnPath: builtPath,
+			requestOrigin: 'https://3fp.org',
+			authEmail: 'Jordan@Example.com',
+			contact: headerMembershipContact,
+			now,
+			env: handoffEnv
+		});
+		const sealedHeaderUrl = new URL(sealedHeaderReturnPath, 'https://3fp.org');
+		const headerHandoffToken = sealedHeaderUrl.searchParams.get(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+		assert.ok(headerHandoffToken && headerHandoffToken.startsWith('mh1.'));
+		assert.equal(sealedHeaderReturnPath.includes('Jordan'), false);
+		assert.equal(sealedHeaderReturnPath.includes('404-2020'), false);
+
+		// Tab 2 (anonymous same-origin tab): never receives or displays stashed or encrypted contact PII
 		Object.defineProperty(globalThis, 'window', {
 			configurable: true,
 			writable: true,
 			value: {
-				localStorage: makeStorage(sharedLocalMap),
-				sessionStorage: makeStorage(tabTwoSessionMap)
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
+				sessionStorage: makeStorage(tabTwoAnonSessionMap)
 			}
 		});
-
 		assert.equal(
 			consumeMembershipContactHandoff('metro-velo', {
-				now: 1_710_000_005_000,
+				now: now + 2_000,
 				consume: false,
-				verifiedEmail: 'wrong@example.com'
+				verifiedEmail: ''
 			}),
 			null
 		);
-		// Entry still intact because consume: false was used above; now consume with matching verifiedEmail
-		const consumedInTabTwo = consumeMembershipContactHandoff('metro-velo', {
-			now: 1_710_000_010_000,
-			consume: true,
-			verifiedEmail: 'jordan@example.com'
-		});
-		assert.deepEqual(consumedInTabTwo, {
-			full_name: 'Jordan Header Login',
-			email: 'jordan@example.com',
-			phone: '555-404-2020'
-		});
-		assert.equal(sharedLocalMap.size, 0);
+		assert.deepEqual(
+			resolveMembershipViewerContactState({
+				groupSlug: 'metro-velo',
+				user: null,
+				handoffToken: headerHandoffToken,
+				now: now + 2_000,
+				env: handoffEnv
+			}),
+			{
+				currentUserEmail: null,
+				currentUserProfile: null,
+				handoffContact: null
+			}
+		);
 
-		// Restored stashed contact overrides global profile defaults without mutating global profile
-		const resolved = resolveRestoredMembershipContact({
-			stashedContact: consumedInTabTwo,
-			globalProfile: {
-				full_name: 'Jordan Global',
-				email: 'jordan@example.com',
-				phone: '555-000-0000'
+		// Even in Tab 1 itself while still unauthenticated, verifiedEmail check blocks unauthenticated display
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
+				sessionStorage: makeStorage(tabOneSessionMap)
 			}
 		});
-		assert.deepEqual(resolved, {
-			full_name: 'Jordan Header Login',
-			email: 'jordan@example.com',
-			phone: '555-404-2020'
+		assert.equal(
+			consumeMembershipContactHandoff('metro-velo', {
+				now: now + 3_000,
+				consume: false,
+				verifiedEmail: ''
+			}),
+			null
+		);
+
+		// Tab 3 (signed in as a different email): rejects both encrypted mh1.* token and mismatched tab storage
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
+				sessionStorage: makeStorage(tabThreeOtherUserSessionMap)
+			}
 		});
+		assert.deepEqual(
+			resolveMembershipViewerContactState({
+				groupSlug: 'metro-velo',
+				user: { id: 'user-other', email: 'other@example.com' },
+				handoffToken: headerHandoffToken,
+				now: now + 4_000,
+				env: handoffEnv
+			}),
+			{
+				currentUserEmail: 'other@example.com',
+				currentUserProfile: {
+					full_name: null,
+					email: 'other@example.com',
+					phone: null
+				},
+				handoffContact: null
+			}
+		);
+		assert.equal(
+			consumeMembershipContactHandoff('metro-velo', {
+				now: now + 4_000,
+				consume: true,
+				verifiedEmail: 'other@example.com'
+			}),
+			null
+		);
+
+		// If a different user signs into Tab 1 itself, consume: true rejects AND purges Tab 1's sessionStorage
+		const tabOneCopyMap = new Map(tabOneSessionMap);
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
+				sessionStorage: makeStorage(tabOneCopyMap)
+			}
+		});
+		assert.equal(
+			consumeMembershipContactHandoff('metro-velo', {
+				now: now + 4_500,
+				consume: true,
+				verifiedEmail: 'other@example.com'
+			}),
+			null
+		);
+		assert.equal(tabOneCopyMap.size, 0);
+
+		// Tab 4 (fresh cross-tab magic-link tab authenticated as jordan@example.com):
+		// restores contact via encrypted server handoff without any shared browser storage!
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: makeStorage(sharedLocalMap, { forbidSet: true, forbidGet: true }),
+				sessionStorage: makeStorage(tabFourAuthedSessionMap)
+			}
+		});
+		assert.equal(
+			consumeMembershipContactHandoff('metro-velo', {
+				now: now + 5_000,
+				consume: true,
+				verifiedEmail: 'jordan@example.com'
+			}),
+			null
+		);
+		const serverRestoredInTabFour = resolveMembershipViewerContactState({
+			groupSlug: 'metro-velo',
+			user: { id: 'user-jordan', email: 'Jordan@Example.com' },
+			handoffToken: headerHandoffToken,
+			now: now + 5_000,
+			env: handoffEnv
+		});
+		assert.deepEqual(serverRestoredInTabFour, {
+			currentUserEmail: 'jordan@example.com',
+			currentUserProfile: {
+				full_name: 'Jordan Header Login',
+				email: 'jordan@example.com',
+				phone: '555-404-2020'
+			},
+			handoffContact: {
+				full_name: 'Jordan Header Login',
+				email: 'jordan@example.com',
+				phone: '555-404-2020'
+			}
+		});
+		assert.deepEqual(
+			resolveRestoredMembershipContact({
+				stashedContact: serverRestoredInTabFour.handoffContact,
+				globalProfile: {
+					full_name: 'Jordan Global',
+					email: 'jordan@example.com',
+					phone: '555-000-0000'
+				}
+			}),
+			{
+				full_name: 'Jordan Header Login',
+				email: 'jordan@example.com',
+				phone: '555-404-2020'
+			}
+		);
+
+		// Verify membership/+page.svelte never calls consumeMembershipContactHandoff for unauthenticated viewers
+		const membershipPageSource = fs.readFileSync(
+			path.resolve('src/routes/groups/[slug]/membership/+page.svelte'),
+			'utf8'
+		);
+		assert.equal(
+			membershipPageSource.includes('if (!slug || !currentUserId || !currentUserEmail) return;'),
+			true
+		);
+		assert.equal(membershipPageSource.includes('{ consume: false }'), false);
 	} finally {
 		if (previousWindow === undefined) {
 			delete (/** @type {any} */ (globalThis).window);

@@ -268,15 +268,15 @@
 
 	$effect(() => {
 		const slug = group?.slug || '';
-		const authScope = currentUserId ? `auth:${currentUserId}` : 'guest';
-		const nextKey = slug ? `${slug}:${authScope}` : '';
-		if (!nextKey || restoredStashedContactKey === nextKey) return;
+		if (!slug || !currentUserId || !currentUserEmail) return;
+		const nextKey = `${slug}:auth:${currentUserId}`;
+		if (restoredStashedContactKey === nextKey) return;
 		restoredStashedContactKey = nextKey;
 		untrack(() => {
-			const stashed = consumeMembershipContactHandoff(
-				slug,
-				currentUserId ? { consume: true, verifiedEmail: currentUserEmail } : { consume: false }
-			);
+			const stashed = consumeMembershipContactHandoff(slug, {
+				consume: true,
+				verifiedEmail: currentUserEmail
+			});
 			if (!stashed) return;
 			const serverRestored = handoffContact;
 			memberProfile = {
@@ -339,20 +339,35 @@
 		});
 	});
 
+	function buildCurrentHandoffContact(fallbackEmail = '') {
+		const fullName = String(memberProfile.full_name || '').trim();
+		const typedEmail = String(memberProfile.email || '')
+			.trim()
+			.toLowerCase();
+		const contextualEmail = String(fallbackEmail || '')
+			.trim()
+			.toLowerCase();
+		const phone = String(memberProfile.phone || '').trim();
+		if (typedEmail && contextualEmail && typedEmail !== contextualEmail) {
+			return null;
+		}
+		if (!fullName && !typedEmail && !phone) {
+			return null;
+		}
+		return {
+			full_name: fullName,
+			email: typedEmail || contextualEmail,
+			phone
+		};
+	}
+
 	function buildCurrentHandoffReturnPath({ stashContact = false, fallbackEmail = '' } = {}) {
 		const slug = group?.slug || '';
 		if (stashContact && slug) {
-			const typedEmail = String(memberProfile.email || '')
-				.trim()
-				.toLowerCase();
-			const contextualEmail = String(fallbackEmail || '')
-				.trim()
-				.toLowerCase();
-			stashMembershipContactHandoff(slug, {
-				fullName: memberProfile.full_name,
-				email: typedEmail || contextualEmail,
-				phone: memberProfile.phone
-			});
+			const contactToStash = buildCurrentHandoffContact(fallbackEmail);
+			if (contactToStash) {
+				stashMembershipContactHandoff(slug, contactToStash);
+			}
 		}
 		const activeCustomAmount = selectedTierAllowsCustom
 			? String(selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput).trim()
@@ -368,11 +383,17 @@
 	$effect(() => {
 		const pathname = page?.url?.pathname || '';
 		if (!pathname) return;
-		return registerLoginReturnPathBuilder(pathname, (loginContext) =>
-			buildCurrentHandoffReturnPath({
-				stashContact: true,
-				fallbackEmail: loginContext?.email || ''
-			})
+		return registerLoginReturnPathBuilder(
+			pathname,
+			(loginContext) =>
+				buildCurrentHandoffReturnPath({
+					stashContact: true,
+					fallbackEmail: loginContext?.email || ''
+				}),
+			{
+				buildMembershipContact: (loginContext) =>
+					buildCurrentHandoffContact(loginContext?.email || '')
+			}
 		);
 	});
 

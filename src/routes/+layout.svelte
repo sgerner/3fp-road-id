@@ -9,8 +9,10 @@
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
 	import { syncServerSession } from '#lib/security/session';
+	import { extractMembershipReturnGroupSlug } from '#lib/groups/membershipHandoff';
 	import {
 		isSafeInternalPath,
+		resolveRegisteredLoginMembershipContact,
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
@@ -605,6 +607,7 @@
 			onSubmit: async (turnstileToken) => {
 				try {
 					let rt = '/';
+					let membershipContact = null;
 					if (typeof window !== 'undefined') {
 						const currentUrl = new URL(window.location.href);
 						const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname, { email });
@@ -614,6 +617,14 @@
 							isSafeInternalPath(requestedReturnTo)
 								? requestedReturnTo
 								: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
+						const effectiveReturnTo = intent?.returnTo ?? rt;
+						const activeGroupSlug = extractMembershipReturnGroupSlug(currentUrl.pathname);
+						const targetGroupSlug = extractMembershipReturnGroupSlug(effectiveReturnTo);
+						if (activeGroupSlug && activeGroupSlug === targetGroupSlug) {
+							membershipContact = resolveRegisteredLoginMembershipContact(currentUrl.pathname, {
+								email
+							});
+						}
 					}
 					const res = await fetch('/api/v1/auth/login', {
 						method: 'POST',
@@ -622,6 +633,7 @@
 							email,
 							createProfile: true,
 							returnTo: intent?.returnTo ?? rt,
+							...(membershipContact ? { membershipContact } : {}),
 							honeypot,
 							turnstileToken
 						})

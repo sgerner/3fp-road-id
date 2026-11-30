@@ -38,8 +38,39 @@ export function isSafeInternalPath(value) {
 	}
 }
 
-/** @type {{ pathname: string; build: (context?: { email?: string }) => string } | null} */
+/**
+ * @typedef {{
+ *   full_name?: unknown;
+ *   fullName?: unknown;
+ *   email?: unknown;
+ *   phone?: unknown;
+ * }} LoginMembershipContactDraft
+ */
+
+/**
+ * @type {{
+ *   pathname: string;
+ *   build: (context?: { email?: string }) => string;
+ *   buildMembershipContact: ((context?: { email?: string }) => LoginMembershipContactDraft | null) | null;
+ * } | null}
+ */
 let registeredLoginReturnPathEntry = null;
+
+/**
+ * @param {unknown} value
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function sanitizeLoginContactField(value, maxLength) {
+	if (value === null || value === undefined) return '';
+	let cleaned = '';
+	for (const ch of String(value)) {
+		const code = ch.charCodeAt(0);
+		if (ch === '\\' || code < 0x20 || code === 0x7f) continue;
+		cleaned += ch;
+	}
+	return cleaned.trim().slice(0, maxLength);
+}
 
 /**
  * @param {string} rawPath
@@ -58,17 +89,26 @@ function hasDotPathSegment(rawPath) {
 
 /**
  * Register a route-scoped builder that enriches the post-login `returnTo` query
- * string for `pathname` without mutating `window`. Returns an unregister cleanup.
+ * string (and optional server-sealed membership contact payload) for `pathname`
+ * without mutating `window`. Returns an unregister cleanup.
  *
  * @param {string} pathname
  * @param {(context?: { email?: string }) => string} build
+ * @param {{
+ *   buildMembershipContact?: ((context?: { email?: string }) => LoginMembershipContactDraft | null) | null;
+ * }} [options]
  * @returns {() => void}
  */
-export function registerLoginReturnPathBuilder(pathname, build) {
+export function registerLoginReturnPathBuilder(pathname, build, options = {}) {
 	if (typeof pathname !== 'string' || !pathname.startsWith('/') || typeof build !== 'function') {
 		return () => {};
 	}
-	const entry = { pathname, build };
+	const entry = {
+		pathname,
+		build,
+		buildMembershipContact:
+			typeof options?.buildMembershipContact === 'function' ? options.buildMembershipContact : null
+	};
 	registeredLoginReturnPathEntry = entry;
 	return () => {
 		if (registeredLoginReturnPathEntry === entry) {
@@ -105,5 +145,45 @@ export function resolveRegisteredLoginReturnPath(currentPathname, context = {}) 
 		return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 	} catch {
 		return '';
+	}
+}
+
+/**
+ * Resolve an optional membership contact draft registered for `currentPathname`
+ * so header magic-link login can seal contact details into the encrypted server
+ * handoff without using origin-wide browser storage.
+ *
+ * @param {string} currentPathname
+ * @param {{ email?: string }} [context]
+ * @returns {{ full_name: string; email: string; phone: string } | null}
+ */
+export function resolveRegisteredLoginMembershipContact(currentPathname, context = {}) {
+	if (
+		!registeredLoginReturnPathEntry ||
+		typeof currentPathname !== 'string' ||
+		registeredLoginReturnPathEntry.pathname !== currentPathname ||
+		typeof registeredLoginReturnPathEntry.buildMembershipContact !== 'function'
+	) {
+		return null;
+	}
+	try {
+		const raw = registeredLoginReturnPathEntry.buildMembershipContact(context);
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+			return null;
+		}
+		const full_name = sanitizeLoginContactField(raw.fullName ?? raw.full_name ?? '', 120);
+		const typedEmail = sanitizeLoginContactField(raw.email ?? '', 254).toLowerCase();
+		const loginEmail = sanitizeLoginContactField(context?.email ?? '', 254).toLowerCase();
+		const phone = sanitizeLoginContactField(raw.phone ?? '', 40);
+		if (typedEmail && loginEmail && typedEmail !== loginEmail) {
+			return null;
+		}
+		const email = typedEmail || loginEmail;
+		if (!full_name && !typedEmail && !phone) {
+			return null;
+		}
+		return { full_name, email, phone };
+	} catch {
+		return null;
 	}
 }
