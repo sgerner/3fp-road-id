@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	attachLearnEditorAccessibility,
-	syncLearnEditorAccessibility
-} from '../learn/editorAccessibility.js';
+import { attachLearnEditorAccessibility } from '../learn/editorAccessibility.js';
 
 function matchesSingleSelector(el, rawSelector) {
 	let selector = rawSelector.trim();
@@ -491,10 +488,10 @@ function createEditorFixture() {
 	};
 }
 
-test('syncLearnEditorAccessibility normalizes ProseMirror names, pseudo-clipboard, and ARIA roles', () => {
+test('attachLearnEditorAccessibility normalizes ProseMirror names, pseudo-clipboard, and ARIA roles', () => {
 	const fixture = createEditorFixture();
 
-	syncLearnEditorAccessibility(fixture.rootEl, {
+	const cleanup = attachLearnEditorAccessibility(fixture.rootEl, {
 		labelId: 'learn-editor-1-label',
 		ariaLabel: 'Article body'
 	});
@@ -523,7 +520,7 @@ test('syncLearnEditorAccessibility normalizes ProseMirror names, pseudo-clipboar
 	assert.equal(fixture.scrollSyncCheckbox.getAttribute('aria-label'), 'Scroll sync');
 
 	// Fallback to aria-label when no visual label element exists (e.g., GroupNewsEditorForm)
-	syncLearnEditorAccessibility(fixture.rootEl, {
+	cleanup.sync({
 		labelId: '',
 		ariaLabel: 'Update body'
 	});
@@ -532,6 +529,8 @@ test('syncLearnEditorAccessibility normalizes ProseMirror names, pseudo-clipboar
 		assert.equal(pm.getAttribute('aria-labelledby'), null);
 		assert.equal(pm.getAttribute('aria-label'), 'Update body');
 	}
+
+	cleanup.destroy();
 });
 
 test('attachLearnEditorAccessibility lets unmodified Tab and Shift+Tab exit ProseMirror without preventDefault', () => {
