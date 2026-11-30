@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
 import {
 	buildUniqueMarkerLabels,
 	clampCoordinate,
@@ -13,6 +19,666 @@ import {
 
 const REPO_ROOT = process.cwd();
 
+const TILE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="#e6ecf2"/>
+  <path d="M0 64h256M0 128h256M0 192h256M64 0v256M128 0v256M192 0v256" stroke="#cfd8e3" stroke-width="2"/>
+  <path d="M0 128h256M128 0v256" stroke="#b8c6d6" stroke-width="4"/>
+</svg>`;
+
+const DIRECTORY_ITEMS_FIXTURE = [
+	{
+		id: 'tempe-lake-roll',
+		lat: 33.4323,
+		lng: -111.9426,
+		title: 'Tempe Town Lake Sunset Roll',
+		subtitle: 'Fri · 6:00 PM MST',
+		meta: 'Tempe Beach Park · Tempe, AZ',
+		badge: 'Casual',
+		href: '/ride/tempe-lake-roll',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'papago-sunset-spin',
+		lat: 33.4352,
+		lng: -111.9441,
+		title: 'Papago Buttes Social Spin',
+		subtitle: 'Sat · 5:30 PM MST',
+		meta: 'Papago Park Ramada · Phoenix, AZ',
+		badge: 'Social',
+		href: '/ride/papago-sunset-spin',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'tucson-loop-cruise',
+		lat: 32.2194,
+		lng: -110.9854,
+		title: 'Tucson Rillito River Loop',
+		subtitle: 'Sun · 9:00 AM MST',
+		meta: 'Mercado San Agustin · Tucson, AZ',
+		badge: 'No-Drop',
+		href: '/ride/tucson-loop-cruise',
+		ctaLabel: 'View ride'
+	},
+	{
+		id: 'flagstaff-pines-roll',
+		lat: 35.1983,
+		lng: -111.6513,
+		title: 'Flagstaff Urban Trail Roll',
+		subtitle: 'Mon · 11:00 AM MST',
+		meta: 'Wheeler Park · Flagstaff, AZ',
+		badge: 'Trail',
+		href: '/ride/flagstaff-pines-roll',
+		ctaLabel: 'View ride'
+	}
+];
+
+const WIDGET_DATA_FIXTURE = {
+	config: {
+		defaultTab: 'map',
+		theme: 'dark',
+		density: 'comfortable',
+		showUserFilters: false,
+		showAddButton: false,
+		prefixCity: false,
+		difficultyColors: true
+	},
+	rides: [
+		{
+			id: 'widget-tempe',
+			slug: 'tempe-lake-roll',
+			title: 'Tempe Town Lake Sunset Roll',
+			summary: 'Evening loop around Tempe Town Lake.',
+			timezone: 'America/Phoenix',
+			nextOccurrenceStart: '2026-12-05T01:00:00Z',
+			nextOccurrenceEnd: '2026-12-05T03:00:00Z',
+			startLocationName: 'Tempe Beach Park',
+			startLocationAddress: '80 W Rio Salado Pkwy, Tempe, AZ',
+			startLatitude: 33.4323,
+			startLongitude: -111.9426,
+			difficulty: 'casual',
+			group: { name: 'Tempe Bicycle Action Group', city: 'Tempe', state_region: 'AZ' }
+		},
+		{
+			id: 'widget-tucson',
+			slug: 'tucson-loop-cruise',
+			title: 'Tucson Rillito River Loop',
+			summary: 'Car-free Loop morning ride.',
+			timezone: 'America/Phoenix',
+			nextOccurrenceStart: '2026-12-07T16:00:00Z',
+			nextOccurrenceEnd: '2026-12-07T18:30:00Z',
+			startLocationName: 'Mercado San Agustin',
+			startLocationAddress: '100 S Avenida del Convento, Tucson, AZ',
+			startLatitude: 32.2194,
+			startLongitude: -110.9854,
+			difficulty: 'beginner',
+			group: { name: 'Tucson Loop Riders', city: 'Tucson', state_region: 'AZ' }
+		}
+	]
+};
+
+/** @type {any} */
+let sharedHarness = null;
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch (error) {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+		if (executablePath) {
+			return chromium.launch({
+				headless: true,
+				executablePath,
+				args: launchArgs
+			});
+		}
+		const message = error instanceof Error ? error.message : String(error ?? '');
+		if (process.env.CI || !message.includes("Executable doesn't exist")) {
+			throw error;
+		}
+		t.skip(
+			'Playwright chromium-headless-shell is not installed; run `npx playwright install chromium --only-shell` before `npm test`'
+		);
+		return null;
+	}
+}
+
+async function getSharedMapHarness() {
+	if (sharedHarness) return sharedHarness;
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/');
+				}
+			};
+		`,
+		'virtual:DirectoryExplorerFixture.svelte': `
+			<script>
+				import DirectoryMapExplorer from '/src/lib/components/map/DirectoryMapExplorer.svelte';
+				let { items = [] } = $props();
+				let expanded = $state(false);
+			</script>
+			<div style="height: 260px; display: flex; align-items: flex-end; justify-content: space-between; padding-bottom: 12px;">
+				<h1 style="margin: 0; font-size: 1.5rem;">Community Rides Map</h1>
+				<button
+					type="button"
+					class="bg-primary-500 text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center px-4 py-2 text-xs font-black uppercase"
+					onclick={() => (expanded = true)}
+				>
+					Expand Map
+				</button>
+			</div>
+			<DirectoryMapExplorer
+				regionLabel="Community rides map"
+				{items}
+				itemNounSingular="ride"
+				itemNounPlural="rides"
+				cluster={true}
+				expandable={true}
+				bind:expanded
+				expandedTitle="All Mapped Community Rides"
+				footerHint="Select any marker to inspect ride details."
+			/>
+			<div style="height: 640px; padding-top: 24px;">
+				<p>Additional directory listings below the map.</p>
+			</div>
+		`,
+		'virtual:directory-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import DirectoryExplorerFixture from 'virtual:DirectoryExplorerFixture.svelte';
+			mount(DirectoryExplorerFixture, {
+				target: document.getElementById('app'),
+				props: { items: window.__FIXTURE_ITEMS }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:widget-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import WidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+			mount(WidgetFramePage, {
+				target: document.getElementById('app'),
+				props: { data: window.__WIDGET_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:PickerFixture.svelte': `
+			<script>
+				import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
+				let lat = $state(33.4255);
+				let lng = $state(-111.94);
+			</script>
+			<div style="height: 220px; display: flex; align-items: flex-end; padding-bottom: 12px;">
+				<h1 style="margin: 0; font-size: 1.5rem;">Event Location Picker</h1>
+			</div>
+			<CoordinatePinPicker
+				regionLabel="Event start coordinate picker"
+				latitude={lat}
+				longitude={lng}
+				latitudeName="latitude"
+				longitudeName="longitude"
+				allowClear={true}
+				onCoordinatesChange={(payload) => {
+					lat = payload.latitude;
+					lng = payload.longitude;
+				}}
+			/>
+			<div style="height: 620px; padding-top: 24px;">
+				<p>Additional form fields below the coordinate picker.</p>
+			</div>
+		`,
+		'virtual:picker-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import PickerFixture from 'virtual:PickerFixture.svelte';
+			mount(PickerFixture, {
+				target: document.getElementById('app')
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	const server = http.createServer();
+	const viteCacheDir = fs.mkdtempSync(path.join(tmpdir(), 'map-a11y-vite-'));
+
+	const vite = await createViteServer({
+		root: REPO_ROOT,
+		cacheDir: viteCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': path.resolve(REPO_ROOT, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			include: ['leaflet', 'leaflet.markercluster'],
+			entries: [
+				'src/lib/components/map/AccessibleMapShell.svelte',
+				'src/lib/components/map/DirectoryMapExplorer.svelte',
+				'src/lib/components/map/CoordinatePinPicker.svelte',
+				'src/routes/ride/widget/frame/+page.svelte'
+			]
+		},
+		plugins: [
+			{
+				name: 'map-accessibility-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server } }
+	});
+
+	const serializedItems = JSON.stringify(DIRECTORY_ITEMS_FIXTURE).replace(/</g, '\\u003c');
+	const serializedWidget = JSON.stringify(WIDGET_DATA_FIXTURE).replace(/</g, '\\u003c');
+
+	server.on('request', async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/__test/directory-map') {
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div class="app-shell" style="--app-header-height: 72px">
+		<header class="app-header" style="position:sticky;top:0;z-index:60;height:72px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
+			<span>3 Feet Please</span>
+		</header>
+		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			<div id="app"></div>
+		</main>
+	</div>
+	<script>window.__FIXTURE_ITEMS = ${serializedItems};</script>
+	<script type="module" src="/@id/__x00__virtual:directory-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			if (url.pathname === '/__test/widget-frame') {
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__WIDGET_DATA = ${serializedWidget};</script>
+	<script type="module" src="/@id/__x00__virtual:widget-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			if (url.pathname === '/__test/coordinate-picker') {
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div class="app-shell" style="--app-header-height: 72px">
+		<header class="app-header" style="position:sticky;top:0;z-index:60;height:72px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
+			<span>3 Feet Please</span>
+		</header>
+		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			<div id="app"></div>
+		</main>
+	</div>
+	<script type="module" src="/@id/__x00__virtual:picker-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(err instanceof Error ? err.stack || err.message : err));
+		}
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
+	sharedHarness = {
+		vite,
+		origin: `http://127.0.0.1:${address.port}`,
+		async close() {
+			await new Promise((resolveClose) => server.close(resolveClose));
+			await vite.close();
+			fs.rmSync(viteCacheDir, { recursive: true, force: true });
+		}
+	};
+
+	return sharedHarness;
+}
+
+after(async () => {
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+/**
+ * @param {any} t
+ * @param {(context: any) => Promise<void>} fn
+ */
+async function withMobileTouchPage(t, fn) {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return false;
+	const context = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		isMobile: true,
+		hasTouch: true,
+		deviceScaleFactor: 1
+	});
+	try {
+		await context.route('**/*.tile.openstreetmap.org/**', (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: 'image/svg+xml',
+				body: TILE_SVG
+			})
+		);
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		await fn(context);
+		return true;
+	} finally {
+		await context.close().catch(() => {});
+		await browser.close().catch(() => {});
+	}
+}
+
+/**
+ * @param {any} context
+ * @param {any} prevPage
+ * @param {string} url
+ * @param {any} vite
+ */
+async function gotoReadyFixture(context, prevPage, url, vite) {
+	if (prevPage) {
+		await prevPage.close().catch(() => {});
+	}
+	/** @type {any} */
+	let lastError = null;
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const page = await context.newPage();
+		let sawOutdatedOptimizeDep = false;
+		/** @param {any} res */
+		const onResponse = (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		};
+		page.on('response', onResponse);
+		try {
+			await page.goto(url, { waitUntil: 'load' });
+			if (sawOutdatedOptimizeDep) {
+				await vite?.waitForRequestsIdle?.();
+				await page.close().catch(() => {});
+				continue;
+			}
+			await page.waitForFunction(
+				() => /** @type {any} */ (window).__TEST_READY === true,
+				undefined,
+				{ timeout: 30000 }
+			);
+			await page
+				.locator('.leaflet-container')
+				.first()
+				.waitFor({ state: 'visible', timeout: 20000 });
+			await page.waitForTimeout(250);
+			page.off('response', onResponse);
+			return page;
+		} catch (err) {
+			lastError = err;
+			page.off('response', onResponse);
+			await page.close().catch(() => {});
+			await vite?.waitForRequestsIdle?.().catch?.(() => {});
+		}
+	}
+	throw lastError;
+}
+
+/**
+ * @param {any} page
+ * @param {string} containerSelector
+ * @param {{ deltaX?: number, deltaY?: number }} [opts]
+ */
+async function dispatchSingleFingerSwipe(
+	page,
+	containerSelector,
+	{ deltaX = 0, deltaY = -160 } = {}
+) {
+	const cdp = await page.context().newCDPSession(page);
+	try {
+		const box = await page.locator(containerSelector).first().boundingBox();
+		assert.ok(box, `Expected bounding box for ${containerSelector}`);
+		const startX = Math.round(box.x + box.width * 0.55);
+		const startY = Math.round(box.y + Math.min(box.height * 0.65, 210));
+		const steps = 8;
+
+		await cdp.send('Input.dispatchTouchEvent', {
+			type: 'touchStart',
+			touchPoints: [{ x: startX, y: startY, radiusX: 5, radiusY: 5, id: 1 }]
+		});
+		for (let i = 1; i <= steps; i++) {
+			const x = Math.round(startX + (deltaX * i) / steps);
+			const y = Math.round(startY + (deltaY * i) / steps);
+			await cdp.send('Input.dispatchTouchEvent', {
+				type: 'touchMove',
+				touchPoints: [{ x, y, radiusX: 5, radiusY: 5, id: 1 }]
+			});
+			await page.waitForTimeout(16);
+		}
+		await cdp.send('Input.dispatchTouchEvent', {
+			type: 'touchEnd',
+			touchPoints: []
+		});
+		await page.waitForTimeout(140);
+	} finally {
+		await cdp.detach().catch(() => {});
+	}
+}
+
+/**
+ * @param {any} page
+ * @param {string} containerSelector
+ */
+async function dispatchTwoFingerPanAndZoom(page, containerSelector) {
+	const cdp = await page.context().newCDPSession(page);
+	try {
+		const box = await page.locator(containerSelector).first().boundingBox();
+		assert.ok(box, `Expected bounding box for ${containerSelector}`);
+		const cx = Math.round(box.x + box.width / 2);
+		const cy = Math.round(box.y + Math.min(box.height / 2, 180));
+
+		await cdp.send('Input.dispatchTouchEvent', {
+			type: 'touchStart',
+			touchPoints: [
+				{ x: cx - 35, y: cy, radiusX: 5, radiusY: 5, id: 1 },
+				{ x: cx + 35, y: cy, radiusX: 5, radiusY: 5, id: 2 }
+			]
+		});
+		for (let step = 1; step <= 6; step++) {
+			const spread = 35 + step * 4;
+			const panY = -step * 8;
+			await cdp.send('Input.dispatchTouchEvent', {
+				type: 'touchMove',
+				touchPoints: [
+					{ x: cx - spread, y: cy + panY, radiusX: 5, radiusY: 5, id: 1 },
+					{ x: cx + spread, y: cy + panY, radiusX: 5, radiusY: 5, id: 2 }
+				]
+			});
+			await page.waitForTimeout(20);
+		}
+		await cdp.send('Input.dispatchTouchEvent', {
+			type: 'touchEnd',
+			touchPoints: []
+		});
+		await page.waitForTimeout(300);
+	} finally {
+		await cdp.detach().catch(() => {});
+	}
+}
+
+/**
+ * @param {any} page
+ * @param {string} label
+ * @param {string} [scopeSelector]
+ */
+async function assertCoarseControlTargets(page, label, scopeSelector = '.accessible-map-shell') {
+	const metrics = await page.evaluate((/** @type {string} */ scopeSel) => {
+		const root = document.querySelector(scopeSel);
+		if (!root) return null;
+		const zoomBtns = Array.from(root.querySelectorAll('.leaflet-bar a')).map((el) => {
+			const r = el.getBoundingClientRect();
+			return { width: r.width, height: r.height, top: r.top, bottom: r.bottom };
+		});
+		const attrLinks = Array.from(root.querySelectorAll('.leaflet-control-attribution a')).map(
+			(el) => {
+				const r = el.getBoundingClientRect();
+				return { width: r.width, height: r.height };
+			}
+		);
+		const pins = Array.from(root.querySelectorAll('.map-pin-btn')).map((el) => {
+			const r = el.getBoundingClientRect();
+			return { width: r.width, height: r.height };
+		});
+		const clusters = Array.from(root.querySelectorAll('.map-cluster-btn')).map((el) => {
+			const r = el.getBoundingClientRect();
+			return { width: r.width, height: r.height };
+		});
+		const panBtnEl = root.querySelector('.map-pan-toggle');
+		const panBtn = panBtnEl
+			? (() => {
+					const r = panBtnEl.getBoundingClientRect();
+					return {
+						width: r.width,
+						height: r.height,
+						ariaPressed: panBtnEl.getAttribute('aria-pressed')
+					};
+				})()
+			: null;
+		return { zoomBtns, attrLinks, pins, clusters, panBtn };
+	}, scopeSelector);
+
+	assert.ok(metrics, `${label}: missing ${scopeSelector}`);
+	assert.ok(metrics.zoomBtns.length >= 2, `${label}: expected >=2 zoom buttons`);
+	for (const btn of metrics.zoomBtns) {
+		assert.ok(
+			btn.width >= 44 && btn.height >= 44,
+			`${label}: zoom button ${btn.width}x${btn.height} < 44x44`
+		);
+	}
+	const zoomGap = metrics.zoomBtns[1].top - metrics.zoomBtns[0].bottom;
+	assert.ok(zoomGap >= 3.9, `${label}: zoom button gap ${zoomGap}px < 4px`);
+
+	assert.ok(metrics.attrLinks.length >= 1, `${label}: expected >=1 attribution link`);
+	for (const link of metrics.attrLinks) {
+		assert.ok(
+			link.width >= 24 && link.height >= 24,
+			`${label}: attribution link ${link.width}x${link.height} < 24x24`
+		);
+	}
+	for (const pin of metrics.pins) {
+		assert.ok(
+			pin.width >= 44 && pin.height >= 44,
+			`${label}: pin ${pin.width}x${pin.height} < 44x44`
+		);
+	}
+	for (const cluster of metrics.clusters) {
+		assert.ok(
+			cluster.width >= 44 && cluster.height >= 44,
+			`${label}: cluster ${cluster.width}x${cluster.height} < 44x44`
+		);
+	}
+	if (metrics.panBtn) {
+		assert.ok(
+			metrics.panBtn.width >= 44 && metrics.panBtn.height >= 44,
+			`${label}: Pan map toggle ${metrics.panBtn.width}x${metrics.panBtn.height} < 44x44`
+		);
+	}
+	return metrics;
+}
+
+/**
+ * @param {string} dir
+ * @param {string[]} [out]
+ */
 function collectSourceFiles(dir, out = []) {
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const fullPath = path.join(dir, entry.name);
@@ -231,4 +897,583 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 		'CoordinatePinPicker inputs must not use sub-16px text-sm'
 	);
 	assert.match(pickerSource, /bind:singleFingerPan/);
+});
+
+test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map toggle, inline/widget/modal selection-sheet tap targets, keyboard focus restoration, and CoordinatePinPicker 16px+/44px+ controls', async (t) => {
+	const harness = await getSharedMapHarness();
+
+	await withMobileTouchPage(t, async (context) => {
+		let page = await gotoReadyFixture(
+			context,
+			null,
+			`${harness.origin}/__test/directory-map`,
+			harness.vite
+		);
+
+		await page.evaluate(() => {
+			const shell = document.querySelector('.accessible-map-shell');
+			if (shell) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + shell.getBoundingClientRect().top - 180),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(120);
+
+		const controls = await assertCoarseControlTargets(page, 'DirectoryMapExplorer inline');
+		assert.ok(controls.pins.length >= 2, 'Expected individual 44x44 map pin buttons');
+		assert.ok(controls.clusters.length >= 1, 'Expected 44x44 cluster button');
+		assert.ok(controls.panBtn, 'Expected >=44x44 Pan map toggle button on coarse pointer');
+		assert.equal(controls.panBtn.ariaPressed, 'false');
+
+		// 1. Cooperative single-finger vertical swipe scrolls page natively without panning map & displays two-finger hint
+		const beforeSwipe = await page.evaluate(() => {
+			const container = document.querySelector('.leaflet-container');
+			const marker =
+				document.querySelector('.map-cluster-btn') || document.querySelector('.map-pin-btn');
+			const cr = container?.getBoundingClientRect();
+			const mr = marker?.getBoundingClientRect();
+			return {
+				scrollY: window.scrollY,
+				relY: cr && mr ? mr.y - cr.y : null
+			};
+		});
+		await dispatchSingleFingerSwipe(page, '.leaflet-container', { deltaY: -150 });
+		const afterSwipe = await page.evaluate(() => {
+			const container = document.querySelector('.leaflet-container');
+			const marker =
+				document.querySelector('.map-cluster-btn') || document.querySelector('.map-pin-btn');
+			const cr = container?.getBoundingClientRect();
+			const mr = marker?.getBoundingClientRect();
+			return {
+				scrollY: window.scrollY,
+				relY: cr && mr ? mr.y - cr.y : null,
+				touchAction: container ? window.getComputedStyle(container).touchAction : '',
+				hintText: document.querySelector('.map-gesture-hint')?.textContent?.trim() ?? ''
+			};
+		});
+		assert.ok(
+			afterSwipe.scrollY > beforeSwipe.scrollY,
+			`Expected single-finger swipe to scroll page: before=${beforeSwipe.scrollY}, after=${afterSwipe.scrollY}`
+		);
+		assert.ok(
+			beforeSwipe.relY !== null &&
+				afterSwipe.relY !== null &&
+				Math.abs(afterSwipe.relY - beforeSwipe.relY) <= 1,
+			'Expected cooperative single-finger swipe not to pan markers inside the map canvas'
+		);
+		assert.match(afterSwipe.touchAction, /pan-x\s+pan-y|pan-y\s+pan-x/);
+		assert.match(afterSwipe.hintText, /two fingers/i);
+
+		// Stop any inertial window scroll before testing two-finger multi-touch pan/zoom
+		await page.evaluate(() => window.scrollTo({ top: window.scrollY, behavior: 'instant' }));
+		await page.waitForTimeout(80);
+
+		// 2. Two-finger multi-touch gesture pans/zooms map inside .leaflet-container, plus 44px zoom control tap
+		const beforeTwoFinger = await page.evaluate(() => {
+			const container = document.querySelector('.leaflet-container');
+			const marker =
+				document.querySelector('.map-cluster-btn') || document.querySelector('.map-pin-btn');
+			const cr = container?.getBoundingClientRect();
+			const mr = marker?.getBoundingClientRect();
+			return cr && mr ? { relX: mr.x - cr.x, relY: mr.y - cr.y } : null;
+		});
+		await dispatchTwoFingerPanAndZoom(page, '.leaflet-container');
+		const afterTwoFinger = await page.evaluate(() => {
+			const container = document.querySelector('.leaflet-container');
+			const marker =
+				document.querySelector('.map-cluster-btn') || document.querySelector('.map-pin-btn');
+			const cr = container?.getBoundingClientRect();
+			const mr = marker?.getBoundingClientRect();
+			return cr && mr ? { relX: mr.x - cr.x, relY: mr.y - cr.y } : null;
+		});
+		assert.ok(
+			beforeTwoFinger &&
+				afterTwoFinger &&
+				Math.hypot(
+					afterTwoFinger.relX - beforeTwoFinger.relX,
+					afterTwoFinger.relY - beforeTwoFinger.relY
+				) > 3,
+			'Expected two-finger multi-touch gesture to pan/zoom map markers inside .leaflet-container'
+		);
+		await page.locator('.leaflet-control-zoom-out').first().tap();
+		await page.waitForTimeout(250);
+
+		// 3. One-finger Pan map toggle switches to direct single-finger map panning without scrolling page
+		await page.evaluate(() => {
+			const shell = document.querySelector('.accessible-map-shell');
+			const header = document.querySelector('.app-header');
+			const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+			if (shell) {
+				window.scrollTo({
+					top: Math.max(0, window.scrollY + shell.getBoundingClientRect().top - (headerBottom + 8)),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(120);
+
+		const panToggle = page.locator('.accessible-map-shell .map-pan-toggle').first();
+		await panToggle.tap();
+		await page.waitForTimeout(120);
+
+		const toggleActiveState = await page.evaluate(() => {
+			const btn = document.querySelector('.accessible-map-shell .map-pan-toggle');
+			const container = document.querySelector('.accessible-map-shell .leaflet-container');
+			const marker =
+				document.querySelector('.map-pin-btn') || document.querySelector('.map-cluster-btn');
+			const r = marker?.getBoundingClientRect();
+			return {
+				ariaPressed: btn?.getAttribute('aria-pressed') ?? '',
+				hasCooperativeClass: container?.classList.contains('leaflet-cooperative-touch') ?? true,
+				scrollY: window.scrollY,
+				markerRect: r ? { x: r.x, y: r.y } : null
+			};
+		});
+		assert.equal(toggleActiveState.ariaPressed, 'true');
+		assert.equal(toggleActiveState.hasCooperativeClass, false);
+
+		await dispatchSingleFingerSwipe(page, '.leaflet-container', { deltaX: -65, deltaY: -80 });
+		const afterDirectPan = await page.evaluate(() => {
+			const marker =
+				document.querySelector('.map-pin-btn') || document.querySelector('.map-cluster-btn');
+			const r = marker?.getBoundingClientRect();
+			return {
+				scrollY: window.scrollY,
+				hintVisible: Boolean(document.querySelector('.map-gesture-hint')),
+				markerRect: r ? { x: r.x, y: r.y } : null
+			};
+		});
+		assert.equal(afterDirectPan.scrollY, toggleActiveState.scrollY);
+		assert.equal(afterDirectPan.hintVisible, false);
+		assert.ok(
+			toggleActiveState.markerRect &&
+				afterDirectPan.markerRect &&
+				Math.hypot(
+					afterDirectPan.markerRect.x - toggleActiveState.markerRect.x,
+					afterDirectPan.markerRect.y - toggleActiveState.markerRect.y
+				) > 25,
+			'Expected single-finger drag with Pan map active to move map markers directly'
+		);
+
+		await dispatchSingleFingerSwipe(page, '.leaflet-container', { deltaX: 65, deltaY: 80 });
+		await panToggle.tap();
+		await page.waitForTimeout(120);
+		assert.equal(await panToggle.getAttribute('aria-pressed'), 'false');
+
+		// 4. Selecting/tapping sheet targets: sticky inline sheet stays 100% in 375x667 & covered pin pans above sheet
+		const lowestPinIdx = await page.evaluate(() => {
+			const pins = Array.from(document.querySelectorAll('.map-pin-btn'));
+			let bestIdx = 0;
+			let bestTop = -Infinity;
+			pins.forEach((pin, idx) => {
+				const top = pin.getBoundingClientRect().top;
+				if (top > bestTop) {
+					bestTop = top;
+					bestIdx = idx;
+				}
+			});
+			return bestIdx;
+		});
+		await page.locator('.map-pin-btn').nth(lowestPinIdx).tap();
+		await page.waitForTimeout(350);
+
+		const inlineSheet = await page.evaluate(() => {
+			const viewLink = Array.from(document.querySelectorAll('.accessible-map-shell a')).find((a) =>
+				/view ride/i.test(a.textContent || '')
+			);
+			const clearBtn = Array.from(document.querySelectorAll('.accessible-map-shell button')).find(
+				(b) => /^clear$/i.test((b.textContent || '').trim())
+			);
+			const selectedPin = document.querySelector('.map-pin-btn.is-selected');
+			const sheet = viewLink?.closest('[aria-live="polite"]');
+			const vr = viewLink?.getBoundingClientRect();
+			const cr = clearBtn?.getBoundingClientRect();
+			const pr = selectedPin?.getBoundingClientRect();
+			const sr = sheet?.getBoundingClientRect();
+			return {
+				view: vr ? { top: vr.top, bottom: vr.bottom, width: vr.width, height: vr.height } : null,
+				clear: cr ? { top: cr.top, bottom: cr.bottom, width: cr.width, height: cr.height } : null,
+				pin: pr ? { top: pr.top, bottom: pr.bottom } : null,
+				sheet: sr ? { top: sr.top, bottom: sr.bottom } : null
+			};
+		});
+		assert.ok(
+			inlineSheet.view &&
+				inlineSheet.view.top >= 0 &&
+				inlineSheet.view.bottom <= 667 &&
+				inlineSheet.view.width >= 44 &&
+				inlineSheet.view.height >= 44
+		);
+		assert.ok(
+			inlineSheet.clear &&
+				inlineSheet.clear.top >= 0 &&
+				inlineSheet.clear.bottom <= 667 &&
+				inlineSheet.clear.width >= 44 &&
+				inlineSheet.clear.height >= 44
+		);
+		assert.ok(
+			inlineSheet.pin && inlineSheet.sheet && inlineSheet.pin.bottom <= inlineSheet.sheet.top + 2,
+			'Expected selected pin to pan above sticky selection sheet'
+		);
+
+		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
+		await page.waitForTimeout(150);
+
+		// 5. Keyboard focus, skip link, canvas arrow pan, pin Enter selection, Tab to sheet, Clear focus restore, & cluster zoom preservation
+		const skipLink = page.locator('.accessible-map-shell a.skip-map-controls').first();
+		await skipLink.focus();
+		const skipMetrics = await page.evaluate(() => {
+			const el = document.activeElement;
+			const r = el?.getBoundingClientRect();
+			return { text: el?.textContent?.trim() ?? '', width: r?.width ?? 0, height: r?.height ?? 0 };
+		});
+		assert.equal(skipMetrics.text, 'Skip map controls');
+		assert.ok(skipMetrics.width > 80 && skipMetrics.height >= 32);
+		await page.keyboard.press('Enter');
+		const skipTargetId = await page.evaluate(() => document.activeElement?.id ?? '');
+		assert.match(skipTargetId, /-after-map$/);
+
+		const mapGroup = page.locator('.accessible-map-shell .leaflet-container[role="group"]').first();
+		await mapGroup.focus();
+		const pinBeforeKeyPan = await page.evaluate(() => {
+			const r = document.querySelector('.map-pin-btn')?.getBoundingClientRect();
+			return r ? r.y : null;
+		});
+		await page.keyboard.press('ArrowDown');
+		await page.waitForTimeout(220);
+		const pinAfterKeyPan = await page.evaluate(() => {
+			const r = document.querySelector('.map-pin-btn')?.getBoundingClientRect();
+			return r ? r.y : null;
+		});
+		assert.ok(
+			pinBeforeKeyPan !== null &&
+				pinAfterKeyPan !== null &&
+				Math.abs(pinAfterKeyPan - pinBeforeKeyPan) > 5,
+			'Expected ArrowDown on focused map canvas to pan markers'
+		);
+
+		const firstPin = page.locator('.accessible-map-shell .map-pin-btn').first();
+		await firstPin.focus();
+		const beforeKeySelect = await page.evaluate(() => {
+			const el = document.activeElement;
+			const cs = el ? window.getComputedStyle(el) : null;
+			return {
+				ariaPressed: el?.getAttribute('aria-pressed') ?? '',
+				ariaControls: el?.getAttribute('aria-controls') ?? '',
+				outlineStyle: cs?.outlineStyle ?? 'none'
+			};
+		});
+		assert.equal(beforeKeySelect.ariaPressed, 'false');
+		assert.ok(beforeKeySelect.ariaControls.length > 0);
+		assert.notEqual(beforeKeySelect.outlineStyle, 'none');
+
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(250);
+		const afterKeySelect = await page.evaluate((/** @type {string} */ controlsId) => {
+			const active = document.activeElement;
+			const inspector = controlsId ? document.getElementById(controlsId) : null;
+			return {
+				activeSamePin:
+					Boolean(active?.classList.contains('map-pin-btn')) &&
+					Boolean(active?.classList.contains('is-selected')),
+				ariaPressed: active?.getAttribute('aria-pressed') ?? '',
+				heading: inspector?.querySelector('h3')?.textContent?.trim() ?? ''
+			};
+		}, beforeKeySelect.ariaControls);
+		assert.equal(afterKeySelect.activeSamePin, true);
+		assert.equal(afterKeySelect.ariaPressed, 'true');
+		assert.ok(afterKeySelect.heading.length > 0);
+
+		let reachedViewRide = false;
+		for (let i = 0; i < 12; i++) {
+			await page.keyboard.press('Tab');
+			const text = await page.evaluate(() => (document.activeElement?.textContent || '').trim());
+			if (/^view ride$/i.test(text)) {
+				reachedViewRide = true;
+				break;
+			}
+		}
+		assert.equal(reachedViewRide, true, 'Expected Tab to reach View ride CTA in selection sheet');
+
+		await page.keyboard.press('Tab');
+		const clearFocused = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName ?? '',
+			text: (document.activeElement?.textContent || '').trim()
+		}));
+		assert.equal(clearFocused.tag, 'BUTTON');
+		assert.equal(clearFocused.text, 'Clear');
+
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(150);
+		const restoredPinFocus = await page.evaluate(() => ({
+			isPinBtn: document.activeElement?.classList.contains('map-pin-btn') ?? false,
+			ariaPressed: document.activeElement?.getAttribute('aria-pressed') ?? ''
+		}));
+		assert.equal(restoredPinFocus.isPinBtn, true);
+		assert.equal(restoredPinFocus.ariaPressed, 'false');
+
+		// Expanding a 44px cluster button zooms in, and selecting an unclustered pin preserves expanded zoom
+		const clusterBtn = page.locator('.accessible-map-shell .map-cluster-btn').first();
+		await clusterBtn.focus();
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(350);
+		const pinsAfterClusterExpand = await page.locator('.accessible-map-shell .map-pin-btn').count();
+		assert.ok(pinsAfterClusterExpand >= 2);
+		await page.locator('.accessible-map-shell .map-pin-btn').first().tap();
+		await page.waitForTimeout(250);
+		const pinsAfterSelect = await page.locator('.accessible-map-shell .map-pin-btn').count();
+		assert.ok(pinsAfterSelect >= 2, 'Selecting an expanded pin must not reset zoom/cluster state');
+		await page.locator('.accessible-map-shell button', { hasText: /\bclear\b/i }).tap();
+		await page.waitForTimeout(150);
+
+		// 6. Expanded modal dialog: direct single-finger drag, pinned 44px footer actions, focus trap, & Escape focus restore
+		const expandBtn = page.getByRole('button', { name: /expand map/i });
+		await expandBtn.focus();
+		await page.keyboard.press('Enter');
+
+		const dialog = page.locator('[role="dialog"]');
+		await dialog.waitFor({ state: 'visible' });
+		await page.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
+		await page.waitForTimeout(350);
+
+		const initialModalFocus = await page.evaluate(() =>
+			(document.activeElement?.textContent || '').trim()
+		);
+		assert.match(initialModalFocus, /Close Expanded Map/i);
+
+		await assertCoarseControlTargets(
+			page,
+			'DirectoryMapExplorer modal',
+			'[role="dialog"] .accessible-map-shell'
+		);
+
+		const modalMarkerBefore = await page.evaluate(() => {
+			const marker =
+				document.querySelector('[role="dialog"] .map-pin-btn') ||
+				document.querySelector('[role="dialog"] .map-cluster-btn');
+			const r = marker?.getBoundingClientRect();
+			return r ? { x: r.x, y: r.y } : null;
+		});
+		await dispatchSingleFingerSwipe(page, '[role="dialog"] .leaflet-container', { deltaY: -80 });
+		const modalMarkerAfter = await page.evaluate(() => {
+			const marker =
+				document.querySelector('[role="dialog"] .map-pin-btn') ||
+				document.querySelector('[role="dialog"] .map-cluster-btn');
+			const r = marker?.getBoundingClientRect();
+			return r ? { x: r.x, y: r.y } : null;
+		});
+		assert.ok(
+			modalMarkerBefore &&
+				modalMarkerAfter &&
+				Math.abs(modalMarkerAfter.y - modalMarkerBefore.y) > 20,
+			'Expected modal map (cooperativeGestures=false) to pan directly on single-finger drag'
+		);
+		await dispatchSingleFingerSwipe(page, '[role="dialog"] .leaflet-container', { deltaY: 80 });
+
+		const modalPinCenter = await page.evaluate(() => {
+			const canvas = document.querySelector('[role="dialog"] .leaflet-container');
+			const cr = canvas?.getBoundingClientRect();
+			if (!cr) return null;
+			const pins = Array.from(document.querySelectorAll('[role="dialog"] .map-pin-btn'));
+			for (const pin of pins) {
+				const r = pin.getBoundingClientRect();
+				if (r.top >= cr.top + 8 && r.bottom <= cr.bottom - 8) {
+					return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+				}
+			}
+			return null;
+		});
+		assert.ok(modalPinCenter, 'Expected visible pin inside modal map canvas');
+		await page.touchscreen.tap(modalPinCenter.x, modalPinCenter.y);
+		await page.waitForTimeout(350);
+
+		const modalFooter = await page.evaluate(() => {
+			const dlg = document.querySelector('[role="dialog"]');
+			const closeR = Array.from(dlg?.querySelectorAll('button') ?? [])
+				.find((b) => /close expanded map/i.test(b.textContent || ''))
+				?.getBoundingClientRect();
+			const viewR = Array.from(dlg?.querySelectorAll('a') ?? [])
+				.find((a) => /view ride/i.test(a.textContent || ''))
+				?.getBoundingClientRect();
+			const clearR = Array.from(dlg?.querySelectorAll('button') ?? [])
+				.find((b) => /^clear$/i.test((b.textContent || '').trim()))
+				?.getBoundingClientRect();
+			return {
+				close: closeR
+					? { width: closeR.width, height: closeR.height, bottom: closeR.bottom }
+					: null,
+				view: viewR ? { width: viewR.width, height: viewR.height, bottom: viewR.bottom } : null,
+				clear: clearR ? { width: clearR.width, height: clearR.height, bottom: clearR.bottom } : null
+			};
+		});
+		assert.ok(modalFooter.close && modalFooter.close.width >= 44 && modalFooter.close.height >= 44);
+		assert.ok(
+			modalFooter.view &&
+				modalFooter.view.width >= 44 &&
+				modalFooter.view.height >= 44 &&
+				modalFooter.view.bottom <= 667
+		);
+		assert.ok(
+			modalFooter.clear &&
+				modalFooter.clear.width >= 44 &&
+				modalFooter.clear.height >= 44 &&
+				modalFooter.clear.bottom <= 667
+		);
+
+		await page.keyboard.press('Escape');
+		await page.waitForTimeout(180);
+		assert.equal(await dialog.count(), 0);
+		const restoredTrigger = await page.evaluate(() =>
+			(document.activeElement?.textContent || '').trim()
+		);
+		assert.match(restoredTrigger, /Expand Map/i);
+
+		// 7. Standalone /ride/widget/frame at scrollY = 0 (outside .app-shell, overflow: clip)
+		page = await gotoReadyFixture(
+			context,
+			page,
+			`${harness.origin}/__test/widget-frame`,
+			harness.vite
+		);
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await page.waitForTimeout(100);
+
+		await assertCoarseControlTargets(page, 'Standalone widget frame');
+
+		const pinPoint = await page.evaluate(() => {
+			const pins = Array.from(document.querySelectorAll('.map-pin-btn'));
+			for (let i = pins.length - 1; i >= 0; i--) {
+				const r = pins[i].getBoundingClientRect();
+				if (r.top >= 10 && r.bottom <= window.innerHeight - 10) {
+					return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+				}
+			}
+			return null;
+		});
+		assert.ok(pinPoint, 'Expected visible widget map pin');
+		await page.touchscreen.tap(pinPoint.x, pinPoint.y);
+		await page.waitForTimeout(350);
+
+		const widgetSheet = await page.evaluate(() => {
+			const cta = document.querySelector('.widget-inspector-cta')?.getBoundingClientRect();
+			const clr = document.querySelector('.widget-inspector-clear')?.getBoundingClientRect();
+			return {
+				scrollY: window.scrollY,
+				cta: cta
+					? { top: cta.top, bottom: cta.bottom, width: cta.width, height: cta.height }
+					: null,
+				clear: clr
+					? { top: clr.top, bottom: clr.bottom, width: clr.width, height: clr.height }
+					: null
+			};
+		});
+		assert.equal(widgetSheet.scrollY, 0);
+		assert.ok(
+			widgetSheet.cta &&
+				widgetSheet.cta.top >= 0 &&
+				widgetSheet.cta.bottom <= 667 &&
+				widgetSheet.cta.width >= 44 &&
+				widgetSheet.cta.height >= 44
+		);
+		assert.ok(
+			widgetSheet.clear &&
+				widgetSheet.clear.top >= 0 &&
+				widgetSheet.clear.bottom <= 667 &&
+				widgetSheet.clear.width >= 44 &&
+				widgetSheet.clear.height >= 44
+		);
+
+		// 8. CoordinatePinPicker: >=16px & >=44px inputs, >=44x44px buttons, Pan map toggle, & Shift+ArrowUp fine nudge
+		page = await gotoReadyFixture(
+			context,
+			page,
+			`${harness.origin}/__test/coordinate-picker`,
+			harness.vite
+		);
+
+		await page.evaluate(() => {
+			const shell = document.querySelector('.accessible-map-shell');
+			const header = document.querySelector('.app-header');
+			const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+			if (shell) {
+				window.scrollTo({
+					top: Math.max(
+						0,
+						window.scrollY + shell.getBoundingClientRect().top - (headerBottom + 12)
+					),
+					behavior: 'instant'
+				});
+			}
+		});
+		await page.waitForTimeout(120);
+
+		await assertCoarseControlTargets(page, 'CoordinatePinPicker');
+
+		const pickerMetrics = await page.evaluate(() => {
+			const inputs = Array.from(document.querySelectorAll('input')).map((input) => {
+				const r = input.getBoundingClientRect();
+				const cs = window.getComputedStyle(input);
+				return {
+					type: input.getAttribute('type') || 'text',
+					fontSize: parseFloat(cs.fontSize),
+					height: r.height
+				};
+			});
+			const buttons = Array.from(document.querySelectorAll('button'))
+				.filter((btn) =>
+					/(find|pan map|set pin at map center|clear pin)/i.test(btn.textContent || '')
+				)
+				.map((btn) => {
+					const r = btn.getBoundingClientRect();
+					return {
+						text: (btn.textContent || '').trim(),
+						width: r.width,
+						height: r.height
+					};
+				});
+			return { inputs, buttons, docScrollWidth: document.documentElement.scrollWidth };
+		});
+		assert.equal(pickerMetrics.docScrollWidth, 375);
+		assert.equal(pickerMetrics.inputs.length, 3);
+		for (const input of pickerMetrics.inputs) {
+			assert.ok(input.fontSize >= 16, `Expected input font-size >= 16px, got ${input.fontSize}`);
+			assert.ok(input.height >= 44, `Expected input height >= 44px, got ${input.height}`);
+		}
+		assert.equal(pickerMetrics.buttons.length, 4);
+		for (const btn of pickerMetrics.buttons) {
+			assert.ok(
+				btn.width >= 44 && btn.height >= 44,
+				`Expected picker button "${btn.text}" >= 44x44, got ${btn.width}x${btn.height}`
+			);
+		}
+
+		const pickerPanToggle = page.locator('.accessible-map-shell .map-pan-toggle').first();
+		await pickerPanToggle.tap();
+		await page.waitForTimeout(120);
+		assert.equal(await pickerPanToggle.getAttribute('aria-pressed'), 'true');
+
+		const scrollBeforePickerPan = await page.evaluate(() => window.scrollY);
+		await dispatchSingleFingerSwipe(page, '.accessible-map-shell .leaflet-container', {
+			deltaY: -90
+		});
+		const scrollAfterPickerPan = await page.evaluate(() => window.scrollY);
+		assert.equal(scrollAfterPickerPan, scrollBeforePickerPan);
+
+		const setPinBtn = page.getByRole('button', { name: /set pin at map center/i });
+		await setPinBtn.focus();
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(120);
+
+		const latInput = page.locator('input[name="latitude"]');
+		const latBeforeNudge = Number(await latInput.inputValue());
+		await page.keyboard.press('Shift+ArrowUp');
+		await page.waitForTimeout(120);
+		const latAfterNudge = Number(await latInput.inputValue());
+		assert.ok(
+			Math.abs(latAfterNudge - (latBeforeNudge + 0.0001)) < 1e-6,
+			`Expected Shift+ArrowUp to fine-nudge latitude by +0.0001: before=${latBeforeNudge}, after=${latAfterNudge}`
+		);
+	});
 });
