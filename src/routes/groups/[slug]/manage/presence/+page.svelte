@@ -1959,6 +1959,8 @@
 			type="file"
 			name={`sponsor_logo_file_${index}`}
 			accept="image/png,image/jpeg,image/webp,image/gif"
+			tabindex="-1"
+			aria-hidden="true"
 			onchange={(event) => {
 				sponsorFileNames = {
 					...sponsorFileNames,

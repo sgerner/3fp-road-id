@@ -14,7 +14,7 @@ import {
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
 
-export const GROUP_ASSET_ALLOWED_MIME_TYPES = [
+const GROUP_ASSET_ALLOWED_MIME_TYPES = [
 	'image/jpeg',
 	'image/png',
 	'image/webp',
@@ -41,7 +41,7 @@ export function getGroupAssetsReadClient() {
 	return createServiceSupabaseClient() ?? createRequestSupabaseClient(null);
 }
 
-export function requireGroupAssetsServiceClient() {
+function requireGroupAssetsServiceClient() {
 	const client = createServiceSupabaseClient();
 	if (!client) {
 		throw new Error('SUPABASE_SERVICE_ROLE_KEY is required for group asset uploads.');
@@ -191,14 +191,6 @@ export async function listGroupAssetBuckets(supabase, groupId, { includeEmpty = 
 	if (error) throw new Error(error.message);
 
 	return groupGroupAssetsByBucket(assets ?? [], { includeEmpty });
-}
-
-export async function loadGroupAssetBucket(supabase, groupId, bucket) {
-	const rawBucket = cleanText(bucket).toLowerCase();
-	if (!GROUP_ASSET_BUCKETS.includes(rawBucket)) return null;
-	const normalizedBucket = cleanGroupAssetBucket(rawBucket);
-	const buckets = await listGroupAssetBuckets(supabase, groupId, { includeEmpty: true });
-	return buckets.find((entry) => entry.slug === normalizedBucket) ?? null;
 }
 
 export function buildGroupAssetObjectPath({ groupId, bucket, fileName }) {
