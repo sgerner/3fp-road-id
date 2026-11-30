@@ -150,6 +150,11 @@
 		text-transform: uppercase;
 	}
 	.open-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		background: var(--color-secondary-950);
 		border: 2px solid var(--ra-ink);
 		border-radius: 0;
@@ -174,6 +179,10 @@
 		margin-top: 1.25rem;
 	}
 	.suggestions button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		background: var(--ra-soft);
 		border: 2px solid var(--ra-border);
 		border-radius: 0;
