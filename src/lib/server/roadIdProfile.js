@@ -800,7 +800,12 @@ export async function syncVolunteerContactToProfile(
  *   checkWriteErrors?: boolean
  * }} [options]
  * @returns {Promise<
- *   | { ok: true, reconciled: ReturnType<typeof reconcileRiderSafetyData> }
+ *   | {
+ *       ok: true,
+ *       reconciled: ReturnType<typeof reconcileRiderSafetyData>,
+ *       hasExplicitBlankRoadName: boolean,
+ *       hasExplicitBlankRoadPhone: boolean
+ *     }
  *   | {
  *       ok: false,
  *       status: 500,
@@ -837,23 +842,36 @@ async function reconcileClaimSafetyProfile(
 
 	const hasEmailRoadName =
 		typeof roadIdRow?.full_name === 'string' && roadIdRow.full_name.includes('@');
+	const hasExplicitBlankRoadName =
+		typeof roadIdRow?.full_name === 'string' && roadIdRow.full_name.trim() === '';
+	const hasExplicitBlankRoadPhone =
+		typeof roadIdRow?.phone === 'string' && roadIdRow.phone.trim() === '';
 	const existingRoadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
 	const existingRoadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
 	const shouldUpsertRoadId = preserveRoadIdIdentity
 		? hasEmailRoadName ||
-			(!existingRoadName && Boolean(reconciled.full_name)) ||
-			(!existingRoadPhone && Boolean(reconciled.phone))
+			(!hasExplicitBlankRoadName && !existingRoadName && Boolean(reconciled.full_name)) ||
+			(!hasExplicitBlankRoadPhone && !existingRoadPhone && Boolean(reconciled.phone))
 		: true;
+
+	const nextRoadFullName = hasExplicitBlankRoadName
+		? ''
+		: preserveRoadIdIdentity
+			? existingRoadName || reconciled.full_name
+			: reconciled.full_name;
+	const nextRoadPhone = hasExplicitBlankRoadPhone
+		? ''
+		: preserveRoadIdIdentity
+			? existingRoadPhone || reconciled.phone
+			: reconciled.phone;
 
 	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
 	if (shouldUpsertRoadId) {
 		const roadIdQuery = userSupabase.from('road_id_profiles').upsert(
 			{
 				user_id: userId,
-				full_name: preserveRoadIdIdentity
-					? existingRoadName || reconciled.full_name
-					: reconciled.full_name,
-				phone: preserveRoadIdIdentity ? existingRoadPhone || reconciled.phone : reconciled.phone,
+				full_name: nextRoadFullName,
+				phone: nextRoadPhone,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
@@ -922,7 +940,7 @@ async function reconcileClaimSafetyProfile(
 		await upsertOwnProfileRow(userSupabase, userId, profileBackfill, 'id,user_id');
 	}
 
-	return { ok: true, reconciled };
+	return { ok: true, reconciled, hasExplicitBlankRoadName, hasExplicitBlankRoadPhone };
 }
 
 /**
@@ -970,7 +988,7 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 	if (!safetySync.ok) {
 		return safetySync;
 	}
-	const { reconciled } = safetySync;
+	const { reconciled, hasExplicitBlankRoadName, hasExplicitBlankRoadPhone } = safetySync;
 
 	if (qrLookup.data.profile_id === userId) {
 		return { ok: true, code, alreadyOwned: true };
@@ -980,17 +998,27 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		const rpcRes = await serviceSupabase.rpc('claim_road_id_code', {
 			target_code: code,
 			claimant_user_id: userId,
-			seed_full_name: reconciled.full_name || null,
-			seed_phone: reconciled.phone || null
+			seed_full_name: hasExplicitBlankRoadName ? null : reconciled.full_name || null,
+			seed_phone: hasExplicitBlankRoadPhone ? null : reconciled.phone || null
 		});
 		if (!rpcRes.error) {
 			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
 			const outcome = row?.status || '';
-			if (outcome === 'claimed') {
-				return { ok: true, code: row?.code || code, alreadyOwned: false };
-			}
-			if (outcome === 'already_owned') {
-				return { ok: true, code: row?.code || code, alreadyOwned: true };
+			if (outcome === 'claimed' || outcome === 'already_owned') {
+				if (hasExplicitBlankRoadName || hasExplicitBlankRoadPhone) {
+					await userSupabase
+						.from('road_id_profiles')
+						.update({
+							...(hasExplicitBlankRoadName ? { full_name: '' } : {}),
+							...(hasExplicitBlankRoadPhone ? { phone: '' } : {})
+						})
+						.eq('user_id', userId);
+				}
+				return {
+					ok: true,
+					code: row?.code || code,
+					alreadyOwned: outcome === 'already_owned'
+				};
 			}
 			if (outcome === 'conflict') {
 				return {

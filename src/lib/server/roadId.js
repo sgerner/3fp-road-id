@@ -93,7 +93,7 @@ export async function loadUserRoadIdBundle(supabase, userId) {
 		roadIdProfile: profileRes.data
 			? {
 					user_id: profileRes.data.user_id,
-					full_name: profileRes.data.full_name ?? '',
+					full_name: maskEmailFullName(profileRes.data.full_name),
 					phone: profileRes.data.phone ?? '',
 					blood_type: profileRes.data.blood_type ?? '',
 					allergies: profileRes.data.allergies ?? '',
@@ -207,11 +207,26 @@ export async function claimRoadIdCodeForUser({
 		return { ok: false, status: 503, error: 'Bracelet claiming is temporarily unavailable.' };
 	}
 
+	let existingRoadProfile = null;
+	if (typeof serviceSupabase.from === 'function') {
+		const existingRes = await serviceSupabase
+			.from('road_id_profiles')
+			.select('user_id,full_name,phone')
+			.eq('user_id', userId)
+			.maybeSingle();
+		existingRoadProfile = existingRes?.data ?? null;
+	}
+	const hadExplicitBlankName =
+		typeof existingRoadProfile?.full_name === 'string' &&
+		existingRoadProfile.full_name.trim() === '';
+	const hadExplicitBlankPhone =
+		typeof existingRoadProfile?.phone === 'string' && existingRoadProfile.phone.trim() === '';
+
 	const { data: rpcData, error: rpcError } = await serviceSupabase.rpc('claim_road_id_code', {
 		target_code: code,
 		claimant_user_id: userId,
-		seed_full_name: maskEmailFullName(seedFullName) || null,
-		seed_phone: seedPhone || null
+		seed_full_name: hadExplicitBlankName ? null : maskEmailFullName(seedFullName) || null,
+		seed_phone: hadExplicitBlankPhone ? null : seedPhone || null
 	});
 
 	if (rpcError) {
@@ -248,6 +263,21 @@ export async function claimRoadIdCodeForUser({
 	}
 	if (outcome !== 'claimed' && outcome !== 'already_owned') {
 		return { ok: false, status: 400, error: 'Unable to claim bracelet code.' };
+	}
+
+	if (
+		(hadExplicitBlankName || hadExplicitBlankPhone) &&
+		typeof serviceSupabase.from === 'function'
+	) {
+		const roadTable = serviceSupabase.from('road_id_profiles');
+		if (typeof roadTable?.update === 'function') {
+			await roadTable
+				.update({
+					...(hadExplicitBlankName ? { full_name: '' } : {}),
+					...(hadExplicitBlankPhone ? { phone: '' } : {})
+				})
+				.eq('user_id', userId);
+		}
 	}
 
 	const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);

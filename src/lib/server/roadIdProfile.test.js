@@ -16,8 +16,9 @@ import {
 
 /**
  * @param {Record<string, any[]>} [initialTables]
+ * @param {{ enableClaimRpc?: boolean }} [options]
  */
-function createMockSupabase(initialTables = {}) {
+function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {}) {
 	/** @type {Record<string, any>[]} */
 	const operations = [];
 	/** @type {Record<string, any[]>} */
@@ -50,6 +51,7 @@ function createMockSupabase(initialTables = {}) {
 			const ctx = {
 				table,
 				action: 'select',
+				selectCols: '*',
 				payload: null,
 				onConflict: null,
 				filters: [],
@@ -141,6 +143,28 @@ function createMockSupabase(initialTables = {}) {
 				}
 
 				let matched = rows.filter((row) => matchesFilters(row, ctx.filters)).map((r) => ({ ...r }));
+				if (
+					ctx.table === 'qr_codes' &&
+					typeof ctx.selectCols === 'string' &&
+					ctx.selectCols.includes('profile:road_id_profiles')
+				) {
+					matched = matched.map((qrRow) => {
+						const roadProfile = qrRow.profile_id
+							? state.road_id_profiles.find((rp) => rp.user_id === qrRow.profile_id)
+							: null;
+						return {
+							...qrRow,
+							profile: roadProfile
+								? {
+										...roadProfile,
+										emergency_contacts: state.emergency_contacts
+											.filter((ec) => ec.profile_id === qrRow.profile_id)
+											.map((ec) => ({ ...ec }))
+									}
+								: null
+						};
+					});
+				}
 				if (ctx.orderCol) {
 					matched.sort((a, b) => {
 						if (a[ctx.orderCol] < b[ctx.orderCol]) return ctx.orderAsc ? -1 : 1;
@@ -160,7 +184,8 @@ function createMockSupabase(initialTables = {}) {
 			};
 
 			const builder = {
-				select() {
+				select(/** @type {string} */ cols = '*') {
+					ctx.selectCols = cols;
 					return builder;
 				},
 				insert(payload) {
@@ -209,7 +234,74 @@ function createMockSupabase(initialTables = {}) {
 				}
 			};
 			return builder;
-		}
+		},
+		...(enableClaimRpc
+			? {
+					async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+						operations.push({ table: fn, action: 'rpc' });
+						if (fn !== 'claim_road_id_code') {
+							return { data: null, error: { message: `Unknown RPC ${fn}` } };
+						}
+						const targetCode = String(args.target_code ?? '').trim();
+						const claimantId = args.claimant_user_id;
+						if (!claimantId || !/^[A-Za-z0-9_-]{4,64}$/.test(targetCode)) {
+							return {
+								data: [{ status: 'invalid', code: targetCode, profile_id: null }],
+								error: null
+							};
+						}
+						const qrRow = state.qr_codes.find((q) => q.code === targetCode);
+						if (!qrRow) {
+							return {
+								data: [{ status: 'not_found', code: targetCode, profile_id: null }],
+								error: null
+							};
+						}
+						if (qrRow.profile_id && qrRow.profile_id !== claimantId) {
+							return {
+								data: [{ status: 'conflict', code: qrRow.code, profile_id: null }],
+								error: null
+							};
+						}
+						const acct = state.profiles.find((p) => p.user_id === claimantId) ?? null;
+						const nonBlank = (/** @type {any} */ v) => {
+							const t = String(v ?? '').trim();
+							return t ? t : null;
+						};
+						const seedName = nonBlank(args.seed_full_name) ?? nonBlank(acct?.full_name);
+						const seedPhone = nonBlank(args.seed_phone) ?? nonBlank(acct?.phone);
+						const existingIdx = state.road_id_profiles.findIndex((rp) => rp.user_id === claimantId);
+						if (existingIdx >= 0) {
+							const cur = state.road_id_profiles[existingIdx];
+							state.road_id_profiles[existingIdx] = {
+								...cur,
+								full_name: nonBlank(cur.full_name) ?? seedName,
+								phone: nonBlank(cur.phone) ?? seedPhone
+							};
+						} else {
+							state.road_id_profiles.push({
+								user_id: claimantId,
+								full_name: seedName,
+								phone: seedPhone,
+								blood_type: null,
+								allergies: null,
+								medication: null
+							});
+						}
+						if (qrRow.profile_id === claimantId) {
+							return {
+								data: [{ status: 'already_owned', code: qrRow.code, profile_id: claimantId }],
+								error: null
+							};
+						}
+						qrRow.profile_id = claimantId;
+						return {
+							data: [{ status: 'claimed', code: qrRow.code, profile_id: claimantId }],
+							error: null
+						};
+					}
+				}
+			: {})
 	};
 }
 
@@ -408,8 +500,8 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 		road_id_profiles: [
 			{
 				user_id: 'user-3',
-				full_name: '',
-				phone: '',
+				full_name: null,
+				phone: null,
 				blood_type: 'A-',
 				allergies: 'Bees',
 				medication: ''
@@ -773,7 +865,7 @@ test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road I
 		contact_relationship: 'Emergency contact'
 	});
 
-	// 2. Partial custom override fills only the blank identity field on road_id_profiles (without .single())
+	// 2. Partial custom override fills only the unset (null) identity field on road_id_profiles (without .single())
 	//    and backfills blank profiles fields from road_id_profiles and emergency_contacts.
 	const partialDb = createMockSupabase({
 		profiles: [
@@ -790,7 +882,7 @@ test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road I
 			{
 				user_id: 'user-partial',
 				full_name: 'Custom Alias',
-				phone: '',
+				phone: null,
 				blood_type: 'B+',
 				allergies: 'Sulfa',
 				medication: 'asprin, Insulin'
@@ -843,6 +935,43 @@ test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road I
 	assert.equal(partialDb.state.profiles[0].phone, '+14805550202');
 	assert.equal(partialDb.state.profiles[0].emergency_contact_name, 'Taylor Alias');
 	assert.equal(partialDb.state.profiles[0].emergency_contact_phone, '+14805550299');
+
+	// 3. Saved intentional blank overrides ("") on road_id_profiles are preserved when profiles has nonempty identity fields
+	const blankOverrideDb = createMockSupabase({
+		profiles: [
+			{
+				id: 3,
+				user_id: 'user-blank-override',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199'
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-blank-override',
+				full_name: '',
+				phone: '',
+				blood_type: 'O+',
+				allergies: 'Penicillin',
+				medication: 'Eliquis'
+			}
+		],
+		emergency_contacts: []
+	});
+
+	await reconcileAfterBraceletClaim(blankOverrideDb, 'user-blank-override');
+	assert.equal(
+		blankOverrideDb.operations.some(
+			(op) => op.table === 'road_id_profiles' && op.action === 'upsert'
+		),
+		false
+	);
+	assert.equal(blankOverrideDb.state.road_id_profiles[0].full_name, '');
+	assert.equal(blankOverrideDb.state.road_id_profiles[0].phone, '');
+	assert.equal(blankOverrideDb.state.emergency_contacts.length, 1);
+	assert.equal(blankOverrideDb.state.emergency_contacts[0].contact_name, 'Jordan Chen');
 });
 
 test('reconcileAfterBraceletClaim ignores profile read and write errors while propagating loadRiderSafetyState query errors', async () => {
@@ -892,7 +1021,7 @@ test('reconcileAfterBraceletClaim ignores profile read and write errors while pr
 			{
 				user_id: 'user-w-err',
 				full_name: 'Rider Name',
-				phone: '',
+				phone: null,
 				blood_type: 'A+',
 				allergies: '',
 				medication: ''
@@ -1596,4 +1725,205 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	routeCtx.session = { accessToken: null, user: null };
 	assert.equal((await roadIdProfileRoute.GET({ cookies: {} })).status, 401);
 	assert.equal((await apiProfileRoute.GET({ cookies: {} })).status, 401);
+
+	// 5. Claim-to-public-scan regressions: saved blank Road ID overrides ("") remain "" through
+	//    both /api/v1/code/[code]/claim and /api/v1/road-id-profile/codes when the account has
+	//    nonempty identity fields, and GET /api/v1/code/[code] projects "" without leaking account identity.
+	const codeClaimRoute = await import(
+		new URL('../../routes/api/v1/code/[code]/claim/+server.js?test=1', import.meta.url).href
+	);
+	const roadIdCodesRoute = await import(
+		new URL('../../routes/api/v1/road-id-profile/codes/+server.js?test=1', import.meta.url).href
+	);
+	const publicScanRoute = await import(
+		new URL('../../routes/api/v1/code/[code]/+server.js?test=1', import.meta.url).href
+	);
+
+	const claimScanDb = createMockSupabase(
+		{
+			profiles: [
+				{
+					id: 1,
+					user_id: 'user-blank-claim',
+					full_name: 'Maya Chen',
+					phone: '+14805550101',
+					email: 'maya@3fp.org',
+					emergency_contact_name: 'Jordan Chen',
+					emergency_contact_phone: '+14805550199',
+					metadata: {}
+				},
+				{
+					id: 2,
+					user_id: 'user-partial-blank-claim',
+					full_name: 'Alex Diaz',
+					phone: '+16025550177',
+					email: 'alex@3fp.org',
+					emergency_contact_name: 'Sam Diaz',
+					emergency_contact_phone: '+16025550188',
+					metadata: {}
+				}
+			],
+			road_id_profiles: [
+				{
+					user_id: 'user-partial-blank-claim',
+					full_name: '',
+					phone: null,
+					blood_type: 'B-',
+					allergies: 'Sulfa',
+					medication: ''
+				}
+			],
+			emergency_contacts: [],
+			qr_codes: [
+				{ code: 'BLANKSCAN1', profile_id: null, created_at: '2026-11-30T00:00:00Z' },
+				{ code: 'BLANKSCAN2', profile_id: null, created_at: '2026-11-30T00:01:00Z' },
+				{ code: 'PARTBLANK1', profile_id: null, created_at: '2026-11-30T00:02:00Z' }
+			]
+		},
+		{ enableClaimRpc: true }
+	);
+	routeCtx.currentDb = claimScanDb;
+	routeCtx.session = {
+		accessToken: 'tok-blank-claim',
+		user: {
+			id: 'user-blank-claim',
+			email: 'maya@3fp.org',
+			user_metadata: { full_name: 'Maya Chen' }
+		}
+	};
+
+	// Save intentional blank overrides ("") via PUT /api/profile while keeping nonempty account identity
+	const saveBlankOverridesRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Maya Chen',
+				phone: '(480) 555-0101',
+				safety: {
+					full_name: '',
+					phone: '',
+					blood_type: 'O+',
+					allergies: 'Penicillin',
+					medication: 'Eliquis',
+					emergency_contacts: [
+						{
+							contact_name: 'Jordan Chen',
+							contact_phone: '(480) 555-0199',
+							contact_relationship: 'Spouse'
+						}
+					]
+				}
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(saveBlankOverridesRes.status, 200);
+	assert.equal(claimScanDb.state.profiles[0].full_name, 'Maya Chen');
+	assert.equal(claimScanDb.state.profiles[0].phone, '+14805550101');
+	assert.equal(claimScanDb.state.road_id_profiles[1].full_name, '');
+	assert.equal(claimScanDb.state.road_id_profiles[1].phone, '');
+
+	// 5a. Claim BLANKSCAN1 via POST /api/v1/code/[code]/claim, then scan anonymously via GET /api/v1/code/[code]
+	const directClaimRes = await codeClaimRoute.POST({
+		params: { code: 'BLANKSCAN1' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.50',
+		request: new Request('https://3fp.org/api/v1/code/BLANKSCAN1/claim', { method: 'POST' })
+	});
+	assert.equal(directClaimRes.status, 200);
+
+	routeCtx.session = { accessToken: null, user: null };
+	const scanAfterDirectClaim = await publicScanRoute.GET({
+		params: { code: 'BLANKSCAN1' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.51',
+		request: new Request('https://3fp.org/api/v1/code/BLANKSCAN1')
+	});
+	assert.equal(scanAfterDirectClaim.status, 200);
+	const scanDirectPayload = await scanAfterDirectClaim.json();
+	assert.equal(scanDirectPayload.code, 'BLANKSCAN1');
+	assert.equal(scanDirectPayload.profile?.claimed, true);
+	assert.equal(scanDirectPayload.profile?.is_owner, false);
+	assert.equal(scanDirectPayload.profile?.full_name, '');
+	assert.equal(scanDirectPayload.profile?.phone, '');
+	assert.equal(scanDirectPayload.profile?.blood_type, 'O+');
+	assert.equal(scanDirectPayload.profile?.allergies, 'Penicillin');
+	assert.equal(scanDirectPayload.profile?.medication, 'Eliquis');
+	assert.equal(scanDirectPayload.profile?.emergency_contacts?.length, 1);
+	assert.equal(scanDirectPayload.profile?.emergency_contacts?.[0]?.contact_name, 'Jordan Chen');
+
+	// 5b. Claim BLANKSCAN2 via POST /api/v1/road-id-profile/codes, then scan anonymously via GET /api/v1/code/[code]
+	routeCtx.session = {
+		accessToken: 'tok-blank-claim',
+		user: {
+			id: 'user-blank-claim',
+			email: 'maya@3fp.org',
+			user_metadata: { full_name: 'Maya Chen' }
+		}
+	};
+	const codesClaimRes = await roadIdCodesRoute.POST({
+		cookies: {},
+		getClientAddress: () => '203.0.113.52',
+		request: new Request('https://3fp.org/api/v1/road-id-profile/codes', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ code: 'BLANKSCAN2' })
+		})
+	});
+	assert.equal(codesClaimRes.status, 200);
+	const codesClaimBody = await codesClaimRes.json();
+	assert.equal(codesClaimBody.profile?.full_name, '');
+	assert.equal(codesClaimBody.profile?.phone, '');
+
+	routeCtx.session = { accessToken: null, user: null };
+	const scanAfterCodesClaim = await publicScanRoute.GET({
+		params: { code: 'BLANKSCAN2' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.53',
+		request: new Request('https://3fp.org/api/v1/code/BLANKSCAN2')
+	});
+	assert.equal(scanAfterCodesClaim.status, 200);
+	const scanCodesPayload = await scanAfterCodesClaim.json();
+	assert.equal(scanCodesPayload.profile?.claimed, true);
+	assert.equal(scanCodesPayload.profile?.is_owner, false);
+	assert.equal(scanCodesPayload.profile?.full_name, '');
+	assert.equal(scanCodesPayload.profile?.phone, '');
+	assert.equal(scanCodesPayload.profile?.blood_type, 'O+');
+	assert.equal(claimScanDb.state.profiles[0].full_name, 'Maya Chen');
+	assert.equal(claimScanDb.state.profiles[0].phone, '+14805550101');
+
+	// 5c. Partial blank override (full_name: '', phone: null) keeps blank full_name while inheriting unset phone
+	routeCtx.session = {
+		accessToken: 'tok-partial-blank',
+		user: {
+			id: 'user-partial-blank-claim',
+			email: 'alex@3fp.org',
+			user_metadata: { full_name: 'Alex Diaz' }
+		}
+	};
+	const partialClaimRes = await roadIdCodesRoute.POST({
+		cookies: {},
+		getClientAddress: () => '203.0.113.54',
+		request: new Request('https://3fp.org/api/v1/road-id-profile/codes', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ code: 'PARTBLANK1' })
+		})
+	});
+	assert.equal(partialClaimRes.status, 200);
+
+	routeCtx.session = { accessToken: null, user: null };
+	const scanPartialPayload = await (
+		await publicScanRoute.GET({
+			params: { code: 'PARTBLANK1' },
+			cookies: {},
+			getClientAddress: () => '203.0.113.55',
+			request: new Request('https://3fp.org/api/v1/code/PARTBLANK1')
+		})
+	).json();
+	assert.equal(scanPartialPayload.profile?.full_name, '');
+	assert.equal(scanPartialPayload.profile?.phone, '+16025550177');
+	assert.equal(scanPartialPayload.profile?.emergency_contacts?.[0]?.contact_name, 'Sam Diaz');
 });
