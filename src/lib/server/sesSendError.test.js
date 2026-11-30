@@ -35,6 +35,20 @@ test('explains sandbox identity verification failures without echoing the addres
 	assert.doesNotMatch(result.message, /sgerner@gmail\.com|US-EAST-2/);
 });
 
+test('maps SES v2 TooManyRequestsException to safe rate-limit guidance', () => {
+	const result = describeSesSendFailure({
+		name: 'TooManyRequestsException',
+		message: 'Too many requests for sender leader@example.org',
+		$metadata: { requestId: 'sesv2-req-429' }
+	});
+
+	assert.equal(result.code, 'TooManyRequestsException');
+	assert.equal(result.requestId, 'sesv2-req-429');
+	assert.match(result.message, /rate limiting email sends/);
+	assert.match(result.message, /sesv2-req-429/);
+	assert.doesNotMatch(result.message, /leader@example\.org/);
+});
+
 test('uses a safe fallback for unknown errors and omits invalid request references', () => {
 	const result = describeSesSendFailure({
 		name: 'SomeAwsError',

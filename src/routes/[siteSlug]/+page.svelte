@@ -18,7 +18,7 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import SafePassingLawsDirectory from '#lib/components/laws/SafePassingLawsDirectory.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
-	import { CONTACT_ICON_MAP } from '#lib/groups/contactLinks';
+	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
@@ -1488,9 +1488,7 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 								<div class="contact-link-icon"><ContactIcon class="h-4 w-4" /></div>
 								<div class="contact-link-text">
 									<span class="contact-link-label">{contactLabel(link)}</span>
-									<span class="contact-link-value"
-										>{link.href.replace(/^mailto:/, '').replace(/^tel:/, '')}</span
-									>
+									<span class="contact-link-value">{formatContactValue(link.href)}</span>
 								</div>
 								<IconArrowRight class="contact-link-arrow" />
 							</a>
@@ -2803,6 +2801,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		font-weight: 600;
 		color: var(--color-surface-950);
 		display: block;
+		overflow-wrap: anywhere;
 	}
 	:global([data-color-mode='dark']) .contact-link-label {
 		color: var(--color-surface-50);
@@ -2811,9 +2810,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		font-size: 0.75rem;
 		color: var(--color-surface-700);
 		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
 	}
 	:global([data-color-mode='dark']) .contact-link-value {
 		color: var(--color-surface-200);

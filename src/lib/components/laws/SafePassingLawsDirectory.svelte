@@ -3,6 +3,7 @@
 	import IconRotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
@@ -98,7 +99,7 @@
 	<div class="laws-directory-controls">
 		<label class="laws-directory-search">
 			<span class="sr-only">Search state laws</span>
-			<IconSearch class="h-4 w-4" />
+			<IconSearch class="h-4 w-4 shrink-0" />
 			<input
 				type="search"
 				placeholder="Search a state, statute, or keyword"
@@ -171,7 +172,7 @@
 							class="law-entry-source"
 						>
 							<span>{law.sourceLabel}</span>
-							<IconExternalLink class="h-4 w-4" />
+							<IconExternalLink class="h-4 w-4 shrink-0" />
 						</a>
 					</div>
 				</details>
@@ -181,7 +182,7 @@
 		<div class="laws-directory-empty">
 			<IconSearch class="h-5 w-5" />
 			<p>No states match “{query}”.</p>
-			<button type="button" class="btn preset-tonal-surface" onclick={resetFilters}>
+			<button type="button" class="btn preset-tonal-surface min-h-11" onclick={resetFilters}>
 				Show all states
 			</button>
 		</div>
@@ -214,7 +215,7 @@
 					<input
 						id="learn-safe-passing-search"
 						type="search"
-						class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-sm focus:outline-none"
+						class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:outline-none sm:text-sm"
 						placeholder="Try Pennsylvania, 75 Pa.C.S. § 3303, 4 feet, or change lanes"
 						value={query}
 						oninput={(event) => updateQuery(event.currentTarget.value)}
@@ -416,9 +417,9 @@
 		{/if}
 
 		<!-- 2022 EDUCATIONAL DISCLAIMER -->
-		<aside
+		<LandmarkAside
 			class="border-tertiary-500 bg-surface-900 mt-8 border-l-4 px-5 py-4"
-			aria-label="Legal and currency disclaimer"
+			ariaLabel="Legal and currency disclaimer"
 		>
 			<p class="text-surface-200 m-0 text-sm leading-relaxed">
 				<strong class="text-surface-50 font-black uppercase">
@@ -429,7 +430,7 @@
 				state legislature or Department of Transportation source before relying on a rule; this
 				directory provides educational information, not legal advice.
 			</p>
-		</aside>
+		</LandmarkAside>
 	</section>
 {/if}
 
@@ -449,24 +450,44 @@
 	:global(.site-advocacy) .laws-directory-search {
 		display: flex;
 		align-items: center;
-		gap: 0.65rem;
+		gap: 0.5rem;
 		min-width: 0;
-		padding: 0 0.85rem;
+		min-height: 2.75rem;
+		padding: 0 0.35rem 0 0.85rem;
 		border: 1px solid var(--advocacy-line);
 		border-radius: 0.65rem;
 		background: #fbfcf9;
 		color: var(--advocacy-blue);
 	}
 
+	:global(.site-advocacy) .laws-directory-search:focus-within {
+		border-color: var(--advocacy-blue);
+		box-shadow: 0 0 0 2px rgb(29 83 107 / 0.2);
+	}
+
 	:global(.site-advocacy) .laws-directory-search input {
+		flex: 1;
 		min-width: 0;
 		width: 100%;
-		padding: 0.82rem 0;
+		min-height: 2.75rem;
+		padding: 0.68rem 0.4rem 0.68rem 0;
 		border: 0;
 		outline: 0;
+		box-shadow: none;
 		background: transparent;
 		color: var(--advocacy-ink);
-		font-size: 0.95rem;
+		font-size: 1rem;
+	}
+
+	:global(.site-advocacy) .laws-directory-search input:focus {
+		outline: 0;
+		box-shadow: none;
+	}
+
+	:global(.site-advocacy) .laws-directory-search input::-webkit-search-cancel-button {
+		-webkit-appearance: none;
+		appearance: none;
+		display: none;
 	}
 
 	:global(.site-advocacy) .laws-directory-search input::placeholder {
@@ -474,8 +495,14 @@
 	}
 
 	:global(.site-advocacy) .laws-directory-search button {
-		width: 1.8rem;
-		height: 1.8rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: 2.75rem;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 		border-radius: 999px;
 		color: var(--advocacy-muted);
 		font-size: 1.4rem;
@@ -496,8 +523,12 @@
 	:global(.site-advocacy) .laws-directory-filters button {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
 		gap: 0.45rem;
-		padding: 0.48rem 0.7rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		padding: 0.48rem 0.8rem;
 		border: 1px solid transparent;
 		border-radius: 999px;
 		color: var(--advocacy-muted);
@@ -640,6 +671,7 @@
 		gap: 0.6rem;
 		width: fit-content;
 		max-width: 100%;
+		min-height: 2.75rem;
 		padding: 0.6rem 0.75rem;
 		border-radius: 0.55rem;
 		background: var(--advocacy-ink);

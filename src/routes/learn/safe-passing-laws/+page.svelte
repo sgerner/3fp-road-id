@@ -8,13 +8,15 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import SafePassingLawsDirectory from '#lib/components/laws/SafePassingLawsDirectory.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
 		computeSafePassingLawCounts,
 		normalizeLawStatusFilter
 	} from '#lib/laws/safePassingLaws.js';
-	import { buildAbsoluteUrl, buildCanonicalUrl, toJsonLd } from '#lib/seo';
+	import { buildAbsoluteUrl, buildCanonicalUrl } from '#lib/seo';
 
 	/**
 	 * @typedef {import('#lib/laws/safePassingLaws.js').SafePassingLawStatusFilter} SafePassingLawStatusFilter
@@ -74,37 +76,28 @@
 	const pageTitle = 'State Safe-Passing Laws · 50 States & D.C. Directory · 3 Feet Please';
 	const pageDescription = `Look up bicycle safe-passing laws, minimum buffer distances, and statute citations across all 50 U.S. states and Washington, D.C. (${counts.rule} specific passing rules, ${counts.noSpecificLaw} general-care jurisdictions).`;
 	const canonicalUrl = $derived(buildCanonicalUrl(page.url));
-	const structuredData = $derived(
-		toJsonLd({
-			'@context': 'https://schema.org',
-			'@type': 'Dataset',
-			name: 'State Safe-Passing Laws Directory (50 U.S. States & D.C.)',
-			description: pageDescription,
-			url: buildAbsoluteUrl(page.url.origin, '/learn/safe-passing-laws'),
-			temporalCoverage: THREE_FEET_LAWS_LAST_REVIEWED,
-			creator: {
-				'@type': 'Organization',
-				name: '3 Feet Please',
-				url: buildAbsoluteUrl(page.url.origin, '/')
-			}
-		})
-	);
-	const structuredDataTag = $derived(
-		`<script type="application/ld+json">${structuredData}<` + '/script>'
-	);
+	const structuredData = $derived({
+		'@context': 'https://schema.org',
+		'@type': 'Dataset',
+		name: 'State Safe-Passing Laws Directory (50 U.S. States & D.C.)',
+		description: pageDescription,
+		url: buildAbsoluteUrl(page.url.origin, '/learn/safe-passing-laws'),
+		temporalCoverage: THREE_FEET_LAWS_LAST_REVIEWED,
+		creator: {
+			'@type': 'Organization',
+			name: '3 Feet Please',
+			url: buildAbsoluteUrl(page.url.origin, '/')
+		}
+	});
 </script>
 
-<svelte:head>
-	<title>{pageTitle}</title>
-	<meta name="description" content={pageDescription} />
-	<link rel="canonical" href={canonicalUrl} />
-	<meta property="og:title" content="State Safe-Passing Laws · 3 Feet Please" />
-	<meta property="og:description" content={pageDescription} />
-	<meta property="og:type" content="article" />
-	<meta property="og:url" content={canonicalUrl} />
-	<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-	{@html structuredDataTag}
-</svelte:head>
+<SeoHead
+	title={pageTitle}
+	description={pageDescription}
+	{canonicalUrl}
+	ogType="article"
+	{structuredData}
+/>
 
 <div>
 	<!-- COMPACT SPLIT HERO (Lane Lines) -->
@@ -141,9 +134,9 @@
 				</div>
 			</div>
 
-			<aside
+			<LandmarkAside
 				class="border-tertiary-500 bg-surface-900 flex flex-col gap-4 border-t-4 p-5 lg:col-span-4"
-				aria-label="Campaign planning and AI law lookup"
+				ariaLabel="Campaign planning and AI law lookup"
 			>
 				<p class="text-tertiary-400 m-0 text-xs font-bold tracking-[0.2em] uppercase">
 					Pair Law With Action
@@ -169,7 +162,7 @@
 						<IconSparkles class="h-4 w-4 shrink-0" />
 					</button>
 				</div>
-			</aside>
+			</LandmarkAside>
 		</div>
 	</header>
 

@@ -85,3 +85,15 @@ test('volunteer group route renders GroupHeroCard in a full-bleed wrapper with c
 		/<GroupHeroCard\s+\{group\}\s+canEdit=\{false\}\s+\{contactLinks\}\s+\{primaryCta\}\s*\/>/
 	);
 });
+
+test('GroupHeroCard derives rectangular Group Profile link to /groups/[slug] with or without primaryCta', async () => {
+	const source = await readFile(groupHeroCardPath, 'utf8');
+
+	assert.match(source, /buildGroupProfileHref\(group\?\.slug\)/);
+	assert.match(
+		source,
+		/Boolean\(canEdit \|\| primaryCta \|\| resolvedProfileHref \|\| membershipCta\)/
+	);
+	assert.match(source, /<span>Group Profile<\/span>/);
+	assert.doesNotMatch(source, /\bbackdrop-blur\b/);
+});

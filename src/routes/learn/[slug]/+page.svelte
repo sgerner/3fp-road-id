@@ -1,5 +1,6 @@
 <script>
 	import { tick } from 'svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -12,12 +13,13 @@
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
 	import { filterLearnAttachmentAssets } from '#lib/learn/altText';
 	import { page } from '$app/state';
+	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
 		cleanSeoText,
 		limitSeoText,
-		toJsonLd
+		resolveSeoImageUrl
 	} from '#lib/seo';
 
 	const { data, form } = $props();
@@ -307,8 +309,8 @@
 	const tocHeadingsDesktop = $derived((data.article.headings ?? []).filter((h) => h.depth <= 2));
 	const tocHeadingsMobile = $derived(tocHeadingsDesktop);
 	const attachedMediaAssets = $derived(filterLearnAttachmentAssets(data.article.assets));
-	const seoTitle = $derived.by(() => cleanSeoText(data.article.title || 'Learn'));
-	const seoDescription = $derived.by(() =>
+	const seoTitle = $derived(cleanSeoText(data.article.title || 'Learn'));
+	const seoDescription = $derived(
 		limitSeoText(
 			data.article.summary ||
 				`${seoTitle} in the 3 Feet Please learn library, with explanations, examples, and practical guidance.`,
@@ -316,15 +318,7 @@
 		)
 	);
 	const seoCanonical = $derived(buildCanonicalUrl(page.url, ['revision']));
-	const seoImage = $derived.by(() => {
-		const image = data.article.cover_image_url || '';
-		if (!image) return '';
-		try {
-			return new URL(image, page.url.origin).toString();
-		} catch {
-			return image;
-		}
-	});
+	const seoImage = $derived(resolveSeoImageUrl(data.article.cover_image_url, page.url.origin));
 	const optimizedArticleImage = $derived(
 		optimizedImageUrl(data.article.cover_image_url, { width: 1200, height: 600, quality: 68 })
 	);
@@ -381,7 +375,7 @@
 				url: buildAbsoluteUrl(page.url.origin, '/')
 			}
 		};
-		return toJsonLd([breadcrumbs, article]);
+		return [breadcrumbs, article];
 	});
 
 	function formatDate(value, withTime = false) {
@@ -395,35 +389,15 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{seoTitle} · Learn | 3 Feet Please</title>
-	<meta name="description" content={seoDescription} />
-	<meta
-		name="robots"
-		content={data.viewingRevision
-			? 'noindex,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'
-			: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1'}
-	/>
-	<link rel="canonical" href={seoCanonical} />
-
-	<meta property="og:type" content="article" />
-	<meta property="og:site_name" content="3 Feet Please" />
-	<meta property="og:title" content={`${seoTitle} · Learn | 3 Feet Please`} />
-	<meta property="og:description" content={seoDescription} />
-	<meta property="og:url" content={seoCanonical} />
-	{#if seoImage}
-		<meta property="og:image" content={seoImage} />
-	{/if}
-
-	<meta name="twitter:card" content={seoImage ? 'summary_large_image' : 'summary'} />
-	<meta name="twitter:title" content={`${seoTitle} · Learn | 3 Feet Please`} />
-	<meta name="twitter:description" content={seoDescription} />
-	{#if seoImage}
-		<meta name="twitter:image" content={seoImage} />
-	{/if}
-
-	{@html '<script type="application/ld+json">' + seoStructuredData + '</script>'}
-</svelte:head>
+<SeoHead
+	title={`${seoTitle} · Learn | 3 Feet Please`}
+	description={seoDescription}
+	canonicalUrl={seoCanonical}
+	image={seoImage}
+	ogType="article"
+	noindex={Boolean(data.viewingRevision)}
+	structuredData={seoStructuredData}
+/>
 
 <!-- Reading progress bar (fixed to viewport top) -->
 <div class="progress-bar-track" aria-hidden="true">
@@ -620,11 +594,14 @@
 						>
 							<span class="flex items-center gap-2">
 								<IconListTree class="h-4 w-4" />
-								<span>On this page</span>
+								<span id="learn-mobile-toc-title">On this page</span>
 							</span>
 							<IconChevronDown class="toc-accordion-chevron h-4 w-4" />
 						</summary>
-						<nav class="border-surface-800 flex flex-col border-t-2 p-3">
+						<nav
+							aria-labelledby="learn-mobile-toc-title"
+							class="border-surface-800 flex flex-col border-t-2 p-3"
+						>
 							{#each tocHeadingsMobile as heading}
 								<a
 									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold transition hover:no-underline {heading.depth >
@@ -687,13 +664,13 @@
 
 			<!-- ═══ DESKTOP TOC SIDEBAR (xl+) ════════════════════════════════════ -->
 			{#if tocHeadingsDesktop.length}
-				<aside class="hidden xl:block">
+				<LandmarkAside class="hidden xl:block" ariaLabelledby="learn-toc-heading">
 					<div class="toc-panel">
-						<div class="toc-sidebar-label">
+						<div id="learn-toc-heading" class="toc-sidebar-label">
 							<IconListTree class="h-3.5 w-3.5" />
 							On this page
 						</div>
-						<nav class="toc-sidebar-nav">
+						<nav class="toc-sidebar-nav" aria-label="Table of contents">
 							{#each tocHeadingsDesktop as heading}
 								<a
 									class={`toc-sidebar-link ${heading.depth === 2 ? 'toc-sidebar-link-h2' : ''} ${heading.depth === 3 ? 'toc-sidebar-link-h3' : ''} ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
@@ -704,7 +681,7 @@
 							{/each}
 						</nav>
 					</div>
-				</aside>
+				</LandmarkAside>
 			{/if}
 		</div>
 	</div>
