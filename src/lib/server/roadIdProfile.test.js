@@ -38,7 +38,11 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 	function matchesFilters(row, filters) {
 		return filters.every((f) => {
 			if (f.type === 'eq') return row[f.column] === f.value;
-			if (f.type === 'is') return row[f.column] === f.value;
+			if (f.type === 'is') {
+				return f.value === null
+					? row[f.column] === null || row[f.column] === undefined
+					: row[f.column] === f.value;
+			}
 			return true;
 		});
 	}
@@ -54,6 +58,7 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 				selectCols: '*',
 				payload: null,
 				onConflict: null,
+				ignoreDuplicates: false,
 				filters: [],
 				orderCol: null,
 				orderAsc: true,
@@ -98,6 +103,18 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 				if (ctx.action === 'upsert') {
 					const key = ctx.onConflict || 'id';
 					const existingIdx = rows.findIndex((r) => r[key] === ctx.payload[key]);
+					if (existingIdx >= 0 && ctx.ignoreDuplicates) {
+						if (ctx.expectSingle) {
+							return {
+								data: null,
+								error: {
+									code: 'PGRST116',
+									message: 'JSON object requested, multiple (or no) rows returned'
+								}
+							};
+						}
+						return { data: ctx.expectMaybeSingle ? null : [], error: null };
+					}
 					let saved;
 					if (existingIdx >= 0) {
 						rows[existingIdx] = { ...rows[existingIdx], ...ctx.payload };
@@ -197,6 +214,7 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 					ctx.action = 'upsert';
 					ctx.payload = payload;
 					ctx.onConflict = opts.onConflict || null;
+					ctx.ignoreDuplicates = Boolean(opts.ignoreDuplicates);
 					return builder;
 				},
 				update(payload) {
@@ -586,7 +604,7 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 	assert.equal(formatMedicationList('asprin,  Albuterol , '), 'Aspirin, Albuterol');
 });
 
-test('claimBraceletForUser reconciles account identity overrides, backfills blank profiles, and passes reconciled seed to RPC', async () => {
+test('claimBraceletForUser invokes RPC first without pre-RPC reads or unconditional upserts, preserves custom overrides, and backfills blank profiles', async () => {
 	const overrideDb = createMockSupabase({
 		profiles: [
 			{
@@ -622,9 +640,11 @@ test('claimBraceletForUser reconciles account identity overrides, backfills blan
 
 	/** @type {Record<string, any>[]} */
 	const rpcCalls = [];
+	let preRpcOperations = -1;
 	const serviceWithRpc = {
 		...overrideDb,
 		async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+			preRpcOperations = overrideDb.operations.length;
 			rpcCalls.push({ fn, args });
 			overrideDb.state.qr_codes[0].profile_id = args.claimant_user_id;
 			return {
@@ -641,9 +661,15 @@ test('claimBraceletForUser reconciles account identity overrides, backfills blan
 		code: 'BAND7777'
 	});
 	assert.deepEqual(claimed, { ok: true, code: 'BAND7777', alreadyOwned: false });
-	// Direct claim unconditionally syncs road_id_profiles with reconciled account identity while preserving medical fields
-	assert.equal(overrideDb.state.road_id_profiles[0].full_name, 'Account Name');
-	assert.equal(overrideDb.state.road_id_profiles[0].phone, '+14805550101');
+	// RPC executes first with zero pre-RPC reads/writes on road_id_profiles and zero unconditional upserts
+	assert.equal(preRpcOperations, 0);
+	assert.equal(
+		overrideDb.operations.some((op) => op.table === 'road_id_profiles' && op.action === 'upsert'),
+		false
+	);
+	// Direct claim preserves custom road_id_profiles overrides and medical fields while normalizing medication
+	assert.equal(overrideDb.state.road_id_profiles[0].full_name, 'Custom Card Name');
+	assert.equal(overrideDb.state.road_id_profiles[0].phone, '+14805559999');
 	assert.equal(overrideDb.state.road_id_profiles[0].blood_type, 'O-');
 	assert.equal(overrideDb.state.road_id_profiles[0].allergies, 'Penicillin');
 	assert.equal(overrideDb.state.road_id_profiles[0].medication, 'Aspirin');
@@ -657,8 +683,8 @@ test('claimBraceletForUser reconciles account identity overrides, backfills blan
 		args: {
 			target_code: 'BAND7777',
 			claimant_user_id: 'user-override',
-			seed_full_name: 'Account Name',
-			seed_phone: '+14805550101'
+			seed_full_name: null,
+			seed_phone: null
 		}
 	});
 
@@ -2291,4 +2317,332 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	).json();
 	assert.equal(unclaimedScan.code, 'UNCLAIMED1');
 	assert.equal(unclaimedScan.profile, null);
+
+	// 5g. Route-level concurrency regressions on POST /api/v1/code/[code]/claim and
+	//     POST /api/v1/road-id-profile/codes: concurrent clears (PUT /api/v1/road-id-profile -> "")
+	//     landing before RPC, after RPC, or mid-reconciliation after a stale SELECT read must NEVER
+	//     be overwritten by an unconditional identity upsert.
+	const raceDb = createMockSupabase(
+		{
+			profiles: [
+				{
+					id: 10,
+					user_id: 'user-claim-race',
+					full_name: 'Maya Chen',
+					phone: '+14805550101',
+					email: 'maya@3fp.org',
+					emergency_contact_name: 'Jordan Chen',
+					emergency_contact_phone: '+14805550199',
+					metadata: {}
+				}
+			],
+			road_id_profiles: [
+				{
+					user_id: 'user-claim-race',
+					full_name: 'Maya Chen',
+					phone: '+14805550101',
+					blood_type: 'O+',
+					allergies: 'Penicillin',
+					medication: 'asprin'
+				}
+			],
+			emergency_contacts: [],
+			qr_codes: [
+				{ code: 'RACECLR01', profile_id: null, created_at: '2026-11-30T01:00:00Z' },
+				{ code: 'RACECLR02', profile_id: null, created_at: '2026-11-30T01:01:00Z' },
+				{ code: 'RACESTALE1', profile_id: null, created_at: '2026-11-30T01:02:00Z' },
+				{ code: 'RACESTALE2', profile_id: null, created_at: '2026-11-30T01:03:00Z' },
+				{ code: 'RACEMISS1', profile_id: null, created_at: '2026-11-30T01:04:00Z' },
+				{ code: 'INTRPTCLM1', profile_id: null, created_at: '2026-11-30T01:05:00Z' }
+			]
+		},
+		{ enableClaimRpc: true }
+	);
+	if (typeof raceDb.rpc !== 'function') {
+		throw new Error('Expected raceDb.rpc to be defined');
+	}
+	const raceBaseRpc = raceDb.rpc.bind(raceDb);
+	const raceBaseFrom = raceDb.from.bind(raceDb);
+	const raceSession = {
+		accessToken: 'tok-claim-race',
+		user: {
+			id: 'user-claim-race',
+			email: 'maya@3fp.org',
+			user_metadata: { full_name: 'Maya Chen' }
+		}
+	};
+
+	const runConcurrentClearRoute = async () => {
+		const prevDb = routeCtx.currentDb;
+		const prevSession = routeCtx.session;
+		routeCtx.currentDb = raceDb;
+		routeCtx.session = raceSession;
+		try {
+			const clearRes = await roadIdProfileRoute.PUT({
+				request: new Request('https://3fp.org/api/v1/road-id-profile', {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						full_name: '',
+						phone: '',
+						blood_type: 'O+',
+						allergies: 'Penicillin',
+						medication: 'Aspirin'
+					})
+				}),
+				cookies: {}
+			});
+			assert.equal(clearRes.status, 200);
+		} finally {
+			routeCtx.currentDb = prevDb;
+			routeCtx.session = prevSession;
+		}
+	};
+
+	// Race 1: Concurrent PUT /api/v1/road-id-profile clear lands right before claim_road_id_code RPC
+	// during POST /api/v1/code/RACECLR01/claim (when account initially had nonempty identity).
+	routeCtx.currentDb = {
+		state: raceDb.state,
+		operations: raceDb.operations,
+		async rpc(/** @type {string} */ fn, /** @type {any} */ args) {
+			await runConcurrentClearRoute();
+			return raceBaseRpc(fn, args);
+		},
+		from: raceBaseFrom
+	};
+	routeCtx.session = raceSession;
+	raceDb.operations.length = 0;
+
+	const raceClearBeforeRpcRes = await codeClaimRoute.POST({
+		params: { code: 'RACECLR01' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.70',
+		request: new Request('https://3fp.org/api/v1/code/RACECLR01/claim', { method: 'POST' })
+	});
+	assert.equal(raceClearBeforeRpcRes.status, 200);
+	assert.equal(raceDb.state.road_id_profiles[0].full_name, '');
+	assert.equal(raceDb.state.road_id_profiles[0].phone, '');
+
+	routeCtx.currentDb = raceDb;
+	routeCtx.session = { accessToken: null, user: null };
+	const scanRaceClear1 = await (
+		await publicScanRoute.GET({
+			params: { code: 'RACECLR01' },
+			cookies: {},
+			getClientAddress: () => '203.0.113.71',
+			request: new Request('https://3fp.org/api/v1/code/RACECLR01')
+		})
+	).json();
+	assert.equal(scanRaceClear1.profile?.claimed, true);
+	assert.equal(scanRaceClear1.profile?.full_name, '');
+	assert.equal(scanRaceClear1.profile?.phone, '');
+
+	// Race 2: road_id_profiles starts unset (null), RPC seeds from profiles during
+	// POST /api/v1/code/RACECLR02/claim, and concurrent clear lands right after RPC before reconciliation.
+	raceDb.state.road_id_profiles[0].full_name = null;
+	raceDb.state.road_id_profiles[0].phone = null;
+	routeCtx.currentDb = {
+		state: raceDb.state,
+		operations: raceDb.operations,
+		async rpc(/** @type {string} */ fn, /** @type {any} */ args) {
+			const out = await raceBaseRpc(fn, args);
+			await runConcurrentClearRoute();
+			return out;
+		},
+		from: raceBaseFrom
+	};
+	routeCtx.session = raceSession;
+
+	const raceClearAfterRpcRes = await codeClaimRoute.POST({
+		params: { code: 'RACECLR02' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.72',
+		request: new Request('https://3fp.org/api/v1/code/RACECLR02/claim', { method: 'POST' })
+	});
+	assert.equal(raceClearAfterRpcRes.status, 200);
+	assert.equal(raceDb.state.road_id_profiles[0].full_name, '');
+	assert.equal(raceDb.state.road_id_profiles[0].phone, '');
+
+	routeCtx.currentDb = raceDb;
+	routeCtx.session = { accessToken: null, user: null };
+	const scanRaceClear2 = await (
+		await publicScanRoute.GET({
+			params: { code: 'RACECLR02' },
+			cookies: {},
+			getClientAddress: () => '203.0.113.73',
+			request: new Request('https://3fp.org/api/v1/code/RACECLR02')
+		})
+	).json();
+	assert.equal(scanRaceClear2.profile?.full_name, '');
+	assert.equal(scanRaceClear2.profile?.phone, '');
+
+	// Race 3: Stale SELECT read inside post-claim reconciliation (on BOTH POST /api/v1/code/[code]/claim
+	// and POST /api/v1/road-id-profile/codes) followed by a concurrent clear BEFORE reconciliation writes.
+	// Atomic CAS predicates (.eq('full_name', staleEmail) and .is('phone', null)) must reject overwriting "".
+	for (const [staleCode, viaClaimEndpoint] of /** @type {const} */ ([
+		['RACESTALE1', true],
+		['RACESTALE2', false]
+	])) {
+		let injectedConcurrentClear = false;
+		let postRpcDone = false;
+		let postRpcRoadIdReads = 0;
+		const targetReadIndex = viaClaimEndpoint ? 1 : 2;
+		const staleReadRaceDb = {
+			state: raceDb.state,
+			operations: raceDb.operations,
+			async rpc(/** @type {string} */ fn, /** @type {any} */ args) {
+				const out = await raceBaseRpc(fn, args);
+				postRpcDone = true;
+				return out;
+			},
+			from(/** @type {string} */ table) {
+				const builder = raceBaseFrom(table);
+				if (table !== 'road_id_profiles') return builder;
+				const origMaybeSingle = builder.maybeSingle.bind(builder);
+				builder.maybeSingle = async () => {
+					if (postRpcDone && !injectedConcurrentClear) {
+						postRpcRoadIdReads += 1;
+						if (postRpcRoadIdReads === targetReadIndex) {
+							// Force unset/legacy state right as reconcileClaimSafetyProfile reads roadIdRow
+							raceDb.state.road_id_profiles[0].full_name = 'legacy@3fp.org';
+							raceDb.state.road_id_profiles[0].phone = null;
+							raceDb.state.road_id_profiles[0].medication = 'asprin';
+						}
+					}
+					const snap = await origMaybeSingle();
+					if (
+						postRpcDone &&
+						!injectedConcurrentClear &&
+						postRpcRoadIdReads === targetReadIndex &&
+						snap.data?.full_name === 'legacy@3fp.org'
+					) {
+						injectedConcurrentClear = true;
+						// Concurrent clear lands AFTER loadRiderSafetyState read stale roadIdRow
+						// and BEFORE reconcileClaimSafetyProfile writes to road_id_profiles!
+						await runConcurrentClearRoute();
+					}
+					return snap;
+				};
+				return builder;
+			}
+		};
+
+		routeCtx.currentDb = staleReadRaceDb;
+		routeCtx.session = raceSession;
+
+		const staleRaceRes = viaClaimEndpoint
+			? await codeClaimRoute.POST({
+					params: { code: staleCode },
+					cookies: {},
+					getClientAddress: () => '203.0.113.74',
+					request: new Request(`https://3fp.org/api/v1/code/${staleCode}/claim`, {
+						method: 'POST'
+					})
+				})
+			: await roadIdCodesRoute.POST({
+					cookies: {},
+					getClientAddress: () => '203.0.113.75',
+					request: new Request('https://3fp.org/api/v1/road-id-profile/codes', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ code: staleCode })
+					})
+				});
+		assert.equal(staleRaceRes.status, 200);
+		assert.equal(injectedConcurrentClear, true);
+		assert.equal(raceDb.state.road_id_profiles[0].full_name, '');
+		assert.equal(raceDb.state.road_id_profiles[0].phone, '');
+
+		routeCtx.currentDb = raceDb;
+		routeCtx.session = { accessToken: null, user: null };
+		const staleScan = await (
+			await publicScanRoute.GET({
+				params: { code: staleCode },
+				cookies: {},
+				getClientAddress: () => '203.0.113.76',
+				request: new Request(`https://3fp.org/api/v1/code/${staleCode}`)
+			})
+		).json();
+		assert.equal(staleScan.profile?.claimed, true);
+		assert.equal(staleScan.profile?.full_name, '');
+		assert.equal(staleScan.profile?.phone, '');
+	}
+
+	// Race 4: Non-RPC fallback on POST /api/v1/code/RACEMISS1/claim when roadIdRow === null during
+	// pre-claim read and concurrent PUT /api/v1/road-id-profile inserts "" before ignoreDuplicates upsert.
+	raceDb.state.road_id_profiles = [];
+	let injectedMissingRowClear = false;
+	const fallbackNoRpcRaceDb = {
+		state: raceDb.state,
+		operations: raceDb.operations,
+		from(/** @type {string} */ table) {
+			const builder = raceBaseFrom(table);
+			if (table !== 'road_id_profiles') return builder;
+			const origMaybeSingle = builder.maybeSingle.bind(builder);
+			builder.maybeSingle = async () => {
+				const snap = await origMaybeSingle();
+				if (!injectedMissingRowClear && snap.data === null) {
+					injectedMissingRowClear = true;
+					await runConcurrentClearRoute();
+				}
+				return snap;
+			};
+			return builder;
+		}
+	};
+	routeCtx.currentDb = fallbackNoRpcRaceDb;
+	routeCtx.session = raceSession;
+
+	const fallbackRaceRes = await codeClaimRoute.POST({
+		params: { code: 'RACEMISS1' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.77',
+		request: new Request('https://3fp.org/api/v1/code/RACEMISS1/claim', { method: 'POST' })
+	});
+	assert.equal(fallbackRaceRes.status, 200);
+	assert.equal(injectedMissingRowClear, true);
+	assert.equal(raceDb.state.road_id_profiles[0]?.full_name, '');
+	assert.equal(raceDb.state.road_id_profiles[0]?.phone, '');
+
+	// Race 5: Post-RPC interruption on POST /api/v1/code/INTRPTCLM1/claim still succeeds (200)
+	// and preserves blank overrides ("") on public scans.
+	let directRpcDone = false;
+	routeCtx.currentDb = {
+		state: raceDb.state,
+		operations: raceDb.operations,
+		async rpc(/** @type {string} */ fn, /** @type {any} */ args) {
+			const out = await raceBaseRpc(fn, args);
+			directRpcDone = true;
+			return out;
+		},
+		from(/** @type {string} */ table) {
+			if (directRpcDone && table === 'road_id_profiles') {
+				throw new Error('Simulated post-RPC connection drop on claim endpoint');
+			}
+			return raceBaseFrom(table);
+		}
+	};
+	routeCtx.session = raceSession;
+
+	const interruptedDirectClaimRes = await codeClaimRoute.POST({
+		params: { code: 'INTRPTCLM1' },
+		cookies: {},
+		getClientAddress: () => '203.0.113.78',
+		request: new Request('https://3fp.org/api/v1/code/INTRPTCLM1/claim', { method: 'POST' })
+	});
+	assert.equal(interruptedDirectClaimRes.status, 200);
+
+	routeCtx.currentDb = raceDb;
+	routeCtx.session = { accessToken: null, user: null };
+	const interruptedDirectScan = await (
+		await publicScanRoute.GET({
+			params: { code: 'INTRPTCLM1' },
+			cookies: {},
+			getClientAddress: () => '203.0.113.79',
+			request: new Request('https://3fp.org/api/v1/code/INTRPTCLM1')
+		})
+	).json();
+	assert.equal(interruptedDirectScan.profile?.claimed, true);
+	assert.equal(interruptedDirectScan.profile?.full_name, '');
+	assert.equal(interruptedDirectScan.profile?.phone, '');
 });

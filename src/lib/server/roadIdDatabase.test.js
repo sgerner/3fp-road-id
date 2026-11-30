@@ -340,6 +340,40 @@ test(
 				),
 				'Maya Concurrent|+14805557777'
 			);
+
+			// Concurrent clear ("") racing with claim_road_id_code and authenticated CAS reconciliation
+			// (ON CONFLICT DO NOTHING + WHERE full_name IS NULL / phone IS NULL) never overwrites ""
+			runSync(testDbUrl, `insert into public.qr_codes (code) values ('CONCCLR1');`);
+			await Promise.all([
+				runConcurrentSql(
+					`begin; set local role authenticated; select set_config('request.jwt.claim.sub', '${userA}', true); update public.road_id_profiles set full_name = '', phone = '' where user_id = '${userA}'; select pg_sleep(0.15); commit;`
+				),
+				runConcurrentSql(
+					`select pg_sleep(0.03); begin; set local role service_role; select status from public.claim_road_id_code('CONCCLR1', '${userA}', 'Maya Chen', '+14805550101'); commit;`
+				)
+			]);
+			runSync(
+				testDbUrl,
+				`
+				begin;
+				set local role authenticated;
+				select set_config('request.jwt.claim.sub', '${userA}', true);
+				insert into public.road_id_profiles (user_id, full_name, phone)
+				values ('${userA}', 'Maya Chen', '+14805550101')
+				on conflict (user_id) do nothing;
+				update public.road_id_profiles set full_name = 'Maya Chen' where user_id = '${userA}' and full_name is null;
+				update public.road_id_profiles set phone = '+14805550101' where user_id = '${userA}' and phone is null;
+				commit;
+				`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') from public.road_id_profiles where user_id = '${userA}';`
+				),
+				'|'
+			);
+
 			runSync(
 				testDbUrl,
 				`set role service_role;
@@ -348,6 +382,7 @@ test(
 				 select public.unlink_road_id_code('PARTPHON1', '${userA}');
 				 select public.unlink_road_id_code('EMAIL001', '${userA}');
 				 select public.unlink_road_id_code('CONC0001', '${userA}');
+				 select public.unlink_road_id_code('CONCCLR1', '${userA}');
 				 update public.road_id_profiles set full_name = 'Maya L. Chen', phone = '+14805559999' where user_id = '${userA}';`
 			);
 

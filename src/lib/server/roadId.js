@@ -163,12 +163,22 @@ export async function ensureRoadIdProfileExists({
 				full_name: seedName || null,
 				phone: seedPhone || null
 			},
-			{ onConflict: 'user_id' }
+			{ onConflict: 'user_id', ignoreDuplicates: true }
 		)
 		.select('user_id,full_name,phone,blood_type,allergies,medication')
 		.single();
 
 	if (upsertErr) {
+		if (upsertErr.code === 'PGRST116') {
+			const { data: concurrentProfile, error: refetchErr } = await client
+				.from('road_id_profiles')
+				.select('user_id,full_name,phone,blood_type,allergies,medication')
+				.eq('user_id', userId)
+				.maybeSingle();
+			if (!refetchErr && concurrentProfile) {
+				return { ok: true, profile: concurrentProfile };
+			}
+		}
 		return { ok: false, error: upsertErr.message || 'Unable to initialize emergency profile.' };
 	}
 	return { ok: true, profile: inserted };
