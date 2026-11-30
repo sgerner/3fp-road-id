@@ -598,8 +598,14 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	const nationalCitationsMarkdown = THREE_FEET_LAWS_NATIONAL_SOURCES.map(
 		(source) => `[${source.label}](${source.url})`
 	).join(', ');
+	const dcEntry = entries.find((entry) => normalizeUsStateCode(entry?.state) === 'DC');
+	const dcHasSpecificRule = Boolean(dcEntry && dcEntry.status !== 'no-specific-law');
+	const dcHasNoSpecificLaw = Boolean(dcEntry && dcEntry.status === 'no-specific-law');
+	const totalJurisdictionsLabel = `${counts.all} U.S. ${counts.all === 1 ? 'jurisdiction' : 'jurisdictions'}`;
+	const ruleJurisdictionsLabel = `${counts.rule} ${counts.rule === 1 ? 'jurisdiction' : 'jurisdictions'}${dcHasSpecificRule ? ' (including D.C.)' : ''}`;
+	const noSpecificJurisdictionsLabel = `${counts.noSpecificLaw} ${counts.noSpecificLaw === 1 ? 'jurisdiction' : 'jurisdictions'}${dcHasNoSpecificLaw ? ' (including D.C.)' : ''}`;
 	const summary = `State-by-state directory of bicycle safe-passing laws, minimum passing distances, and statute citations across all 50 U.S. states and Washington, D.C. (${counts.rule} specific passing rules and ${counts.noSpecificLaw} general-care standards as of ${THREE_FEET_LAWS_LAST_REVIEWED}; sources: official state statutes, DMV handbooks, NCSL, and League of American Bicyclists).`;
-	const readerSummary = `Interactive legal reference (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}) covering bicycle overtaking statutes across ${counts.all} U.S. jurisdictions: ${counts.rule} states and D.C. establish a specific minimum passing distance or lane-change requirement, while ${counts.noSpecificLaw} rely on general safe-passing care, citing official state statutes, DMV handbooks, the NCSL Safely Passing Bicyclists Chart, and League of American Bicyclists State Bike Laws.`;
+	const readerSummary = `Interactive legal reference (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}) covering bicycle overtaking statutes across ${totalJurisdictionsLabel}: ${ruleJurisdictionsLabel} ${counts.rule === 1 ? 'establishes' : 'establish'} a specific minimum passing distance or lane-change requirement, while ${noSpecificJurisdictionsLabel} ${counts.noSpecificLaw === 1 ? 'relies' : 'rely'} on general safe-passing care, citing official state statutes, DMV handbooks, the NCSL Safely Passing Bicyclists Chart, and League of American Bicyclists State Bike Laws.`;
 	const keyTakeaways = [
 		`As of the ${THREE_FEET_LAWS_LAST_REVIEWED} directory review, ${counts.rule} of ${counts.all} U.S. jurisdictions define a specific minimum bicycle passing distance (such as 3 feet or 4 feet) or lane-change requirement.`,
 		`As of ${THREE_FEET_LAWS_LAST_REVIEWED}, ${counts.noSpecificLaw} jurisdictions rely on general due-care overtaking rules without a fixed foot-based buffer.`,

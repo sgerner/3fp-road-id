@@ -484,6 +484,29 @@ test('buildSafePassingLawsCatalogEntry synthesizes 52 chunks and guards safe-pas
 	assert.equal(entry.chunks.length, 52, 'Expected 1 Overview chunk + 51 jurisdiction chunks');
 	assert.match(entry.record.summary, /as of 2022/i);
 	assert.match(entry.record.summary, /NCSL/i);
+	assert.equal(entry.record.reader_summary, entry.card.reader_summary);
+	assert.match(entry.record.reader_summary, /\b51 U\.S\. jurisdictions\b/);
+	assert.match(entry.record.reader_summary, /\b42 jurisdictions \(including D\.C\.\) establish\b/);
+	assert.match(entry.record.reader_summary, /\b9 jurisdictions rely\b/);
+	assert.doesNotMatch(entry.record.reader_summary, /\b(?:51|42|9)\s+(?:U\.S\.\s+)?states\b/i);
+	assert.doesNotMatch(entry.record.summary, /\b(?:51|42|9)\s+(?:U\.S\.\s+)?states\b/i);
+	assert.doesNotMatch(entry.chunks[0].chunk_text, /\b(?:51|42|9)\s+(?:U\.S\.\s+)?states\b/i);
+	for (const takeaway of entry.record.key_takeaways) {
+		assert.doesNotMatch(takeaway, /\b(?:51|42|9)\s+(?:U\.S\.\s+)?states\b/i);
+	}
+
+	const sampleJurisdictions = THREE_FEET_LAWS.filter((law) =>
+		['California', 'District of Columbia', 'Alaska'].includes(law.state)
+	);
+	const sampleEntry = buildSafePassingLawsCatalogEntry(sampleJurisdictions);
+	assert.match(sampleEntry.record.reader_summary, /\b3 U\.S\. jurisdictions\b/);
+	assert.match(
+		sampleEntry.record.reader_summary,
+		/\b2 jurisdictions \(including D\.C\.\) establish\b/
+	);
+	assert.match(sampleEntry.record.reader_summary, /\b1 jurisdiction relies\b/);
+	assert.doesNotMatch(sampleEntry.record.reader_summary, /\b(?:3|2|1)\s+(?:U\.S\.\s+)?states\b/i);
+
 	assert.match(
 		entry.chunks[0].chunk_text,
 		/https:\/\/www\.ncsl\.org\/transportation\/safely-passing-bicyclists-chart/
