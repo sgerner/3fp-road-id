@@ -9,7 +9,13 @@
 		BIKE_SUITABILITY_OPTIONS,
 		WEEKDAY_OPTIONS
 	} from '#lib/rides/constants';
-	import { buildOccurrenceDraft, toLocalDateTimeValue } from '#lib/rides/editorHelpers';
+	import { formatRideSchedule, getTimezoneShortName } from '#lib/calendar/monthGrid';
+	import {
+		buildOccurrenceDraft,
+		countActiveRsvpRecipients,
+		partitionOccurrenceRsvps,
+		toLocalDateTimeValue
+	} from '#lib/rides/editorHelpers';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconMail from '@lucide/svelte/icons/mail';
@@ -94,6 +100,7 @@
 		const activity = ride.activity ?? {};
 		const rideDetails = ride.rideDetails ?? {};
 		const recurrenceRule = ride.recurrenceRule ?? null;
+		const resolvedTimezone = activity.timezone || base.timezone;
 
 		return {
 			...base,
@@ -102,10 +109,10 @@
 			summary: activity.summary || '',
 			description: activity.description || '',
 			status: activity.status || 'published',
-			timezone: activity.timezone || base.timezone,
+			timezone: resolvedTimezone,
 			isHost: Boolean(activity.host_user_id),
-			startsAt: toLocalDateTimeValue(activity.starts_at),
-			endsAt: toLocalDateTimeValue(activity.ends_at),
+			startsAt: toLocalDateTimeValue(activity.starts_at, resolvedTimezone),
+			endsAt: toLocalDateTimeValue(activity.ends_at, resolvedTimezone),
 			startLocationName: activity.start_location_name || '',
 			startLocationAddress: activity.start_location_address || '',
 			startLatitude: activity.start_latitude ?? '',
@@ -213,6 +220,7 @@
 		const metadata = draft.metadata ?? {};
 		const rideDraft = draft.ride ?? {};
 		const recurrence = draft.recurrence ?? {};
+		const draftTimezone = safeTrim(metadata.timezone) || form.timezone;
 
 		form = {
 			...form,
@@ -220,8 +228,13 @@
 			summary: metadata.summary ?? form.summary,
 			description: metadata.description ?? form.description,
 			status: metadata.status ?? form.status,
-			startsAt: metadata.starts_at ? toLocalDateTimeValue(metadata.starts_at) : form.startsAt,
-			endsAt: metadata.ends_at ? toLocalDateTimeValue(metadata.ends_at) : form.endsAt,
+			timezone: draftTimezone,
+			startsAt: metadata.starts_at
+				? toLocalDateTimeValue(metadata.starts_at, draftTimezone)
+				: form.startsAt,
+			endsAt: metadata.ends_at
+				? toLocalDateTimeValue(metadata.ends_at, draftTimezone)
+				: form.endsAt,
 			startLocationName: metadata.start_location_name ?? form.startLocationName,
 			startLocationAddress: metadata.start_location_address ?? form.startLocationAddress,
 			startLatitude: metadata.start_latitude ?? form.startLatitude,
@@ -713,25 +726,139 @@
 		});
 	}
 
+	function formatOccurrenceOptionLabel(occurrence) {
+		if (!occurrence?.starts_at) return '';
+		const tz = form.timezone || initialRide?.activity?.timezone || 'UTC';
+		const schedule = formatRideSchedule(occurrence.starts_at, occurrence.ends_at, tz, {
+			rangeSeparator: ' - '
+		});
+		const shortTz = getTimezoneShortName(occurrence.starts_at, tz);
+		const base = shortTz ? `${schedule} (${shortTz})` : schedule;
+		const titleOverride = safeTrim(occurrence.title_override);
+		return titleOverride ? `${base} · ${titleOverride}` : base;
+	}
+
 	function beginOccurrenceEdit(occurrence) {
 		occurrenceSaveError = '';
+		occurrenceGeocodeError = '';
 		if (!occurrence) {
 			occurrenceDraft = null;
 			return;
 		}
 		selectedManageOccurrenceId = occurrence.id ?? selectedManageOccurrenceId;
-		occurrenceDraft = buildOccurrenceDraft(occurrence);
+		occurrenceDraft = buildOccurrenceDraft(
+			occurrence,
+			form.timezone || initialRide?.activity?.timezone
+		);
+	}
+
+	function updateOccurrenceLocationField(prefix, field, value) {
+		if (!occurrenceDraft) return;
+		const latKey = prefix === 'start' ? 'startLatitude' : 'endLatitude';
+		const lngKey = prefix === 'start' ? 'startLongitude' : 'endLongitude';
+		occurrenceDraft = {
+			...occurrenceDraft,
+			[field]: value,
+			[latKey]: null,
+			[lngKey]: null
+		};
+	}
+
+	async function geocodeOccurrence(prefix) {
+		if (!occurrenceDraft) return;
+		const query =
+			prefix === 'start'
+				? occurrenceDraft.startLocationAddress || occurrenceDraft.startLocationName
+				: occurrenceDraft.endLocationAddress || occurrenceDraft.endLocationName;
+		if (!safeTrim(query)) return;
+
+		occurrenceGeocodeLoading = prefix;
+		occurrenceGeocodeError = '';
+		try {
+			const match = await geocodeLocation(query);
+			if (!match) throw new Error('No matching location was found.');
+			if (prefix === 'start') {
+				occurrenceDraft = {
+					...occurrenceDraft,
+					startLocationAddress: occurrenceDraft.startLocationAddress || match.label,
+					startLatitude: match.latitude,
+					startLongitude: match.longitude
+				};
+			} else {
+				occurrenceDraft = {
+					...occurrenceDraft,
+					endLocationAddress: occurrenceDraft.endLocationAddress || match.label,
+					endLatitude: match.latitude,
+					endLongitude: match.longitude
+				};
+			}
+		} catch (error) {
+			occurrenceGeocodeError = error.message || 'Unable to geocode location.';
+		} finally {
+			occurrenceGeocodeLoading = '';
+		}
+	}
+
+	async function ensureGeocodedOccurrenceDraft() {
+		if (!occurrenceDraft) return null;
+		let nextDraft = { ...occurrenceDraft };
+		let didUpdate = false;
+
+		const startQuery = safeTrim(nextDraft.startLocationAddress || nextDraft.startLocationName);
+		if (!startQuery) {
+			if (nextDraft.startLatitude !== null || nextDraft.startLongitude !== null) {
+				nextDraft.startLatitude = null;
+				nextDraft.startLongitude = null;
+				didUpdate = true;
+			}
+		} else if (nextDraft.startLatitude == null || nextDraft.startLongitude == null) {
+			const match = await geocodeLocation(startQuery).catch(() => null);
+			if (match) {
+				nextDraft = {
+					...nextDraft,
+					startLocationAddress: nextDraft.startLocationAddress || match.label,
+					startLatitude: match.latitude,
+					startLongitude: match.longitude
+				};
+				didUpdate = true;
+			}
+		}
+
+		const endQuery = safeTrim(nextDraft.endLocationAddress || nextDraft.endLocationName);
+		if (!endQuery) {
+			if (nextDraft.endLatitude !== null || nextDraft.endLongitude !== null) {
+				nextDraft.endLatitude = null;
+				nextDraft.endLongitude = null;
+				didUpdate = true;
+			}
+		} else if (nextDraft.endLatitude == null || nextDraft.endLongitude == null) {
+			const match = await geocodeLocation(endQuery).catch(() => null);
+			if (match) {
+				nextDraft = {
+					...nextDraft,
+					endLocationAddress: nextDraft.endLocationAddress || match.label,
+					endLatitude: match.latitude,
+					endLongitude: match.longitude
+				};
+				didUpdate = true;
+			}
+		}
+
+		if (didUpdate) occurrenceDraft = nextDraft;
+		return nextDraft;
 	}
 
 	async function saveOccurrence() {
 		if (!occurrenceDraft?.id) return;
 		occurrenceSaveError = '';
+		occurrenceGeocodeError = '';
 		occurrenceSaving = true;
 		try {
-			const response = await fetch(`/api/rides/${rideId}/occurrences/${occurrenceDraft.id}`, {
+			const draftPayload = (await ensureGeocodedOccurrenceDraft()) ?? occurrenceDraft;
+			const response = await fetch(`/api/rides/${rideId}/occurrences/${draftPayload.id}`, {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(occurrenceDraft)
+				body: JSON.stringify(draftPayload)
 			});
 			const result = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(result?.error || 'Unable to update occurrence.');
@@ -859,6 +986,9 @@
 	let occurrenceDraft = $state(null);
 	let occurrenceSaving = $state(false);
 	let occurrenceSaveError = $state('');
+	let occurrenceGeocodeLoading = $state('');
+	let occurrenceGeocodeError = $state('');
+	let rosterStatusFilter = $state('going');
 	let newHostEmail = $state('');
 	let hostSaving = $state(false);
 	let hostError = $state('');
@@ -869,7 +999,7 @@
 	let organizerEmailError = $state('');
 	let organizerEmailSuccess = $state('');
 	let selectedManageOccurrenceId = $state(null);
-	let applyFromOccurrenceStart = $state('');
+	let applyFromOccurrenceId = $state('');
 	let localHostGroups = $state([]);
 	let sponsorshipGroupId = $state('');
 	let sponsorshipMessage = $state('');
@@ -888,12 +1018,35 @@
 	];
 
 	const occurrenceEntries = $derived(initialRide?.occurrences ?? []);
+	const applyFromOccurrence = $derived(
+		occurrenceEntries.find(
+			(occurrence) =>
+				occurrence.status === 'scheduled' && String(occurrence.id) === String(applyFromOccurrenceId)
+		) ?? null
+	);
+	const applyFromOccurrenceStart = $derived(
+		applyFromOccurrence
+			? toLocalDateTimeValue(
+					applyFromOccurrence.starts_at,
+					form.timezone || initialRide?.activity?.timezone || 'UTC'
+				)
+			: ''
+	);
 	const selectedOccurrence = $derived(
 		occurrenceEntries.find(
 			(occurrence) => String(occurrence.id) === String(selectedManageOccurrenceId)
 		) ?? null
 	);
 	const selectedOccurrenceRsvps = $derived(selectedOccurrence?.rsvps ?? []);
+	const partitionedOccurrenceRsvps = $derived(partitionOccurrenceRsvps(selectedOccurrenceRsvps));
+	const goingOccurrenceRsvps = $derived(partitionedOccurrenceRsvps.going);
+	const cancelledOccurrenceRsvps = $derived(partitionedOccurrenceRsvps.cancelled);
+	const filteredOccurrenceRsvps = $derived(
+		rosterStatusFilter === 'cancelled' ? cancelledOccurrenceRsvps : goingOccurrenceRsvps
+	);
+	const activeOccurrenceRecipientCount = $derived(
+		countActiveRsvpRecipients(selectedOccurrenceRsvps)
+	);
 
 	let initializedFromProps = $state(false);
 
@@ -926,7 +1079,8 @@
 			initialRide?.occurrences?.[0] ??
 			null;
 		selectedManageOccurrenceId = nextOccurrence?.id ?? null;
-		applyFromOccurrenceStart = manageMode ? nextOccurrence?.starts_at || '' : '';
+		applyFromOccurrenceId =
+			manageMode && nextOccurrence?.status === 'scheduled' ? String(nextOccurrence.id) : '';
 		localHostGroups = Array.isArray(hostGroups) ? [...hostGroups] : [];
 		activeSponsorshipRequest = initialSponsorshipRequest ?? null;
 		initializedFromProps = true;
@@ -950,6 +1104,7 @@
 			try {
 				const browserTimezone = Intl.DateTimeFormat().resolvedOptions()?.timeZone;
 				if (
+					!initialRide?.activity?.timezone &&
 					browserTimezone &&
 					timezoneOptions.includes(browserTimezone) &&
 					form.timezone === DEFAULT_RIDE_FORM.timezone
@@ -1192,9 +1347,9 @@
 								</select>
 							</label>
 							<div
-								class="border-surface-500 grid min-w-0 grid-cols-1 gap-4 border p-4 md:col-span-2 md:grid-cols-2"
+								class="border-surface-500 grid min-w-0 grid-cols-1 gap-4 border p-4 md:col-span-2"
 							>
-								<div class="min-w-0 md:col-span-2">
+								<div class="min-w-0">
 									<div class="font-medium">External registration &amp; attribution</div>
 									<p class="text-sm opacity-75">
 										Optional. Add an external event URL (Meetup, BikeReg, Eventbrite, etc.) to
@@ -1219,7 +1374,7 @@
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
 												onclick={() => (form = { ...form, externalEventUrl: '' })}
 											>
-												<span>Clear<span class="sr-only">, external registration link</span></span>
+												Clear link
 											</button>
 										{/if}
 									</div>
@@ -1241,7 +1396,7 @@
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
 												onclick={() => (form = { ...form, externalOrganizerName: '' })}
 											>
-												<span>Clear<span class="sr-only">, external organizer name</span></span>
+												Clear organizer
 											</button>
 										{/if}
 									</div>
@@ -1487,11 +1642,11 @@
 									{#if manageMode && occurrenceEntries.length}
 										<label class="block min-w-0">
 											<span class="label mb-1">Apply series changes from</span>
-											<select class="select" bind:value={applyFromOccurrenceStart}>
+											<select class="select" bind:value={applyFromOccurrenceId}>
 												<option value="">Series start</option>
 												{#each occurrenceEntries.filter((entry) => entry.status === 'scheduled') as occurrence}
-													<option value={occurrence.starts_at}>
-														{new Date(occurrence.starts_at).toLocaleString()}
+													<option value={String(occurrence.id)}>
+														{formatOccurrenceOptionLabel(occurrence)}
 													</option>
 												{/each}
 											</select>
@@ -1894,11 +2049,21 @@
 						</div>
 
 						<div class="min-w-0 space-y-4">
-							<div>
-								<h3 class="font-semibold">Occurrence roster</h3>
-								<p class="text-sm opacity-70">
-									Participants are shown for the selected ride occurrence.
-								</p>
+							<div class="flex flex-wrap items-start justify-between gap-2">
+								<div>
+									<h3 class="font-semibold">Occurrence roster</h3>
+									<p class="text-sm opacity-70">
+										Active riders are shown by default ({activeOccurrenceRecipientCount} email
+										{activeOccurrenceRecipientCount === 1 ? 'recipient' : 'recipients'}).
+									</p>
+								</div>
+								{#if selectedOccurrence}
+									<span
+										class="bg-success-500 text-surface-950 shrink-0 px-2.5 py-1 text-xs font-black tracking-wide uppercase tabular-nums"
+									>
+										{goingOccurrenceRsvps.length} going
+									</span>
+								{/if}
 							</div>
 							{#if occurrenceEntries.length}
 								<select
@@ -1908,20 +2073,73 @@
 								>
 									<option value="">Choose an occurrence</option>
 									{#each occurrenceEntries as occurrence}
-										<option value={occurrence.id}
-											>{new Date(occurrence.starts_at).toLocaleString()}</option
-										>
+										<option value={occurrence.id}>{formatOccurrenceOptionLabel(occurrence)}</option>
 									{/each}
 								</select>
+
+								<div
+									class="border-surface-800 flex flex-wrap border-b-2"
+									role="group"
+									aria-label="Filter occurrence roster by RSVP status"
+								>
+									<button
+										type="button"
+										aria-pressed={rosterStatusFilter === 'going'}
+										class={`flex min-h-11 items-center gap-2 border-b-4 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition-colors ${
+											rosterStatusFilter === 'going'
+												? 'border-primary-500 bg-primary-500 text-surface-950'
+												: 'text-surface-200 hover:border-surface-500 hover:text-surface-50 border-transparent'
+										}`}
+										onclick={() => (rosterStatusFilter = 'going')}
+									>
+										{#if rosterStatusFilter !== 'going'}
+											<span class="bg-success-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+										{/if}
+										<span>Going ({goingOccurrenceRsvps.length})</span>
+									</button>
+									<button
+										type="button"
+										aria-pressed={rosterStatusFilter === 'cancelled'}
+										class={`flex min-h-11 items-center gap-2 border-b-4 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition-colors ${
+											rosterStatusFilter === 'cancelled'
+												? 'border-primary-500 bg-primary-500 text-surface-950'
+												: 'text-surface-200 hover:border-surface-500 hover:text-surface-50 border-transparent'
+										}`}
+										onclick={() => (rosterStatusFilter = 'cancelled')}
+									>
+										{#if rosterStatusFilter !== 'cancelled'}
+											<span class="bg-warning-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+										{/if}
+										<span>Cancelled ({cancelledOccurrenceRsvps.length})</span>
+									</button>
+								</div>
+
 								<div class="space-y-2">
-									{#each selectedOccurrenceRsvps as rsvp (rsvp.id)}
-										<div class="border-surface-500 min-w-0 border p-3">
-											<div class="font-medium break-words">{rsvp.participantName}</div>
-											<div class="text-sm break-all opacity-70">{rsvp.participantEmail}</div>
+									{#each filteredOccurrenceRsvps as rsvp (rsvp.id)}
+										<div
+											class="border-surface-500 flex flex-wrap items-center justify-between gap-3 border p-3"
+										>
+											<div class="min-w-0 flex-1">
+												<div class="font-medium break-words">{rsvp.participantName}</div>
+												{#if rsvp.participantEmail}
+													<div class="text-sm break-all opacity-70">{rsvp.participantEmail}</div>
+												{/if}
+											</div>
+											<span
+												class={`text-surface-950 shrink-0 px-2.5 py-1 text-xs font-black tracking-wide uppercase ${
+													rsvp.status === 'cancelled' ? 'bg-warning-500' : 'bg-success-500'
+												}`}
+											>
+												{rsvp.status === 'cancelled' ? 'Cancelled' : 'Going'}
+											</span>
 										</div>
 									{/each}
-									{#if !selectedOccurrenceRsvps.length}
-										<p class="text-sm opacity-70">No one has RSVP'd for that occurrence yet.</p>
+									{#if !filteredOccurrenceRsvps.length}
+										<p class="text-sm opacity-70">
+											{rosterStatusFilter === 'cancelled'
+												? 'No cancelled RSVPs for that occurrence.'
+												: "No active riders have RSVP'd for that occurrence yet."}
+										</p>
 									{/if}
 								</div>
 							{/if}
@@ -1932,9 +2150,19 @@
 
 			{#if manageMode && activeManageTab === 'email'}
 				<section class="card preset-tonal-surface min-w-0 p-5">
-					<div class="mb-4 flex items-center gap-2 text-lg font-semibold">
-						<IconMail class="h-5 w-5 shrink-0" />
-						Email Participants
+					<div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+						<div class="flex items-center gap-2 text-lg font-semibold">
+							<IconMail class="h-5 w-5 shrink-0" />
+							Email Participants
+						</div>
+						{#if selectedOccurrence}
+							<span
+								class="bg-primary-500 text-surface-950 px-2.5 py-1 text-xs font-black tracking-wide uppercase tabular-nums"
+							>
+								{activeOccurrenceRecipientCount} active
+								{activeOccurrenceRecipientCount === 1 ? 'recipient' : 'recipients'}
+							</span>
+						{/if}
 					</div>
 					<div class="grid grid-cols-1 gap-4">
 						<label class="block min-w-0">
@@ -1942,9 +2170,7 @@
 							<select class="select w-full min-w-0" bind:value={selectedManageOccurrenceId}>
 								<option value="">Choose an occurrence</option>
 								{#each occurrenceEntries as occurrence}
-									<option value={occurrence.id}
-										>{new Date(occurrence.starts_at).toLocaleString()}</option
-									>
+									<option value={occurrence.id}>{formatOccurrenceOptionLabel(occurrence)}</option>
 								{/each}
 							</select>
 						</label>
@@ -1998,9 +2224,7 @@
 								>
 									<option value="">Pick one occurrence</option>
 									{#each occurrenceEntries as occurrence}
-										<option value={occurrence.id}
-											>{new Date(occurrence.starts_at).toLocaleString()}</option
-										>
+										<option value={occurrence.id}>{formatOccurrenceOptionLabel(occurrence)}</option>
 									{/each}
 								</select>
 							</label>
@@ -2035,21 +2259,85 @@
 									</label>
 									<label class="block min-w-0 md:col-span-2">
 										<span class="label mb-1">Start location override</span>
-										<input class="input" bind:value={occurrenceDraft.startLocationName} />
+										<input
+											class="input"
+											value={occurrenceDraft.startLocationName}
+											oninput={(event) =>
+												updateOccurrenceLocationField(
+													'start',
+													'startLocationName',
+													event.currentTarget.value
+												)}
+										/>
 									</label>
 									<label class="block min-w-0 md:col-span-2">
 										<span class="label mb-1">Start address override</span>
-										<input class="input" bind:value={occurrenceDraft.startLocationAddress} />
+										<div class="flex flex-wrap gap-2">
+											<input
+												class="input min-w-0 flex-1"
+												value={occurrenceDraft.startLocationAddress}
+												oninput={(event) =>
+													updateOccurrenceLocationField(
+														'start',
+														'startLocationAddress',
+														event.currentTarget.value
+													)}
+											/>
+											<button
+												type="button"
+												class="btn preset-outlined-secondary-500 min-h-11 shrink-0"
+												onclick={() => geocodeOccurrence('start')}
+												disabled={occurrenceGeocodeLoading === 'start'}
+											>
+												{occurrenceGeocodeLoading === 'start' ? 'Locating...' : 'Geocode'}
+											</button>
+										</div>
 									</label>
 									<label class="block min-w-0">
 										<span class="label mb-1">End location override</span>
-										<input class="input" bind:value={occurrenceDraft.endLocationName} />
+										<input
+											class="input"
+											value={occurrenceDraft.endLocationName}
+											oninput={(event) =>
+												updateOccurrenceLocationField(
+													'end',
+													'endLocationName',
+													event.currentTarget.value
+												)}
+										/>
 									</label>
 									<label class="block min-w-0">
 										<span class="label mb-1">End address override</span>
-										<input class="input" bind:value={occurrenceDraft.endLocationAddress} />
+										<div class="flex flex-wrap gap-2">
+											<input
+												class="input min-w-0 flex-1"
+												value={occurrenceDraft.endLocationAddress}
+												oninput={(event) =>
+													updateOccurrenceLocationField(
+														'end',
+														'endLocationAddress',
+														event.currentTarget.value
+													)}
+											/>
+											<button
+												type="button"
+												class="btn preset-outlined-secondary-500 min-h-11 shrink-0"
+												onclick={() => geocodeOccurrence('end')}
+												disabled={occurrenceGeocodeLoading === 'end'}
+											>
+												{occurrenceGeocodeLoading === 'end' ? 'Locating...' : 'Geocode'}
+											</button>
+										</div>
 									</label>
 								</div>
+								{#if occurrenceGeocodeError}
+									<div
+										class="border-warning-500 bg-warning-500 text-surface-950 border p-3 text-sm"
+										role="alert"
+									>
+										{occurrenceGeocodeError}
+									</div>
+								{/if}
 								<div class="mt-4 flex flex-wrap items-center gap-3">
 									<button
 										type="button"

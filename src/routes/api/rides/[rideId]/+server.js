@@ -3,6 +3,7 @@ import {
 	ensureUniqueActivitySlug,
 	getActivityServiceClient,
 	isValidExternalEventUrlInput,
+	toZonedIso,
 	updateRideDetailsCompat
 } from '#lib/server/activities';
 import { UNAUTHORIZED_HOST_GROUP_MESSAGE } from '#lib/server/apiV1Errors';
@@ -56,7 +57,7 @@ export async function PUT(event) {
 		payload.activity.slug || payload.activity.title || existing.slug,
 		rideId
 	);
-	const cutoffStart = rawPayload?.cutoffStart ?? null;
+	const rawCutoffStart = rawPayload?.cutoffStart ?? null;
 
 	const activityPatch = buildRideActivityEventFields({
 		mode: 'update',
@@ -91,6 +92,13 @@ export async function PUT(event) {
 		return rideErrorResponse(rideError.message, 400);
 	}
 
+	const cutoffStart = rawCutoffStart ? toZonedIso(rawCutoffStart, updatedActivity.timezone) : null;
+	const explicitHostIds = Array.isArray(rawPayload?.hostUserIds)
+		? rawPayload.hostUserIds
+		: Array.isArray(rawPayload?.host_user_ids)
+			? rawPayload.host_user_ids
+			: undefined;
+
 	return finalizeRideMutation({
 		mode: 'update',
 		order: 'update',
@@ -104,7 +112,7 @@ export async function PUT(event) {
 		prepared,
 		scheduleActivity: updatedActivity,
 		cutoffStart,
-		hostIds: rawPayload?.hostUserIds ?? [],
+		hostIds: explicitHostIds,
 		includeSponsorshipWarning: true,
 		allowCancelPending: true,
 		status: 200,

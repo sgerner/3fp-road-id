@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import {
+	buildOccurrencePatch,
 	canManageActivity,
 	getActivityClient,
 	refreshActivityNextOccurrence
@@ -22,34 +23,39 @@ export async function PUT({ params, request, cookies }) {
 	const payload = await request.json().catch(() => null);
 	if (!payload) return invalid('Invalid request body.');
 
-	const { data: occurrence, error: occurrenceError } = await supabase
-		.from('activity_occurrences')
-		.select('*')
-		.eq('id', params.occurrenceId)
-		.eq('activity_event_id', params.rideId)
-		.maybeSingle();
+	const [{ data: activity, error: activityError }, { data: occurrence, error: occurrenceError }] =
+		await Promise.all([
+			supabase
+				.from('activity_events')
+				.select('id,timezone')
+				.eq('id', params.rideId)
+				.eq('activity_type', 'ride')
+				.maybeSingle(),
+			supabase
+				.from('activity_occurrences')
+				.select('*')
+				.eq('id', params.occurrenceId)
+				.eq('activity_event_id', params.rideId)
+				.maybeSingle()
+		]);
+	if (activityError) {
+		console.error('Unable to load ride activity for occurrence update', activityError);
+		return invalid(activityError.message, 400);
+	}
 	if (occurrenceError) {
 		console.error('Unable to load ride occurrence', occurrenceError);
 		return invalid(occurrenceError.message, 400);
 	}
 	if (!occurrence) return invalid('Ride occurrence not found.', 404);
 
-	const patch = {
-		title_override: payload.titleOverride ?? payload.title_override ?? null,
-		starts_at: payload.startsAt ?? payload.starts_at ?? occurrence.starts_at,
-		ends_at: payload.endsAt ?? payload.ends_at ?? occurrence.ends_at,
-		status: payload.status ?? occurrence.status,
-		start_location_name: payload.startLocationName ?? payload.start_location_name ?? null,
-		start_location_address: payload.startLocationAddress ?? payload.start_location_address ?? null,
-		start_latitude: payload.startLatitude ?? payload.start_latitude ?? null,
-		start_longitude: payload.startLongitude ?? payload.start_longitude ?? null,
-		end_location_name: payload.endLocationName ?? payload.end_location_name ?? null,
-		end_location_address: payload.endLocationAddress ?? payload.end_location_address ?? null,
-		end_latitude: payload.endLatitude ?? payload.end_latitude ?? null,
-		end_longitude: payload.endLongitude ?? payload.end_longitude ?? null,
-		is_generated: false,
-		updated_at: new Date().toISOString()
-	};
+	const { patch, error: patchError } = buildOccurrencePatch(
+		occurrence,
+		payload,
+		activity?.timezone
+	);
+	if (patchError || !patch) {
+		return invalid(patchError || 'Invalid occurrence update.', 400);
+	}
 
 	const { data, error } = await supabase
 		.from('activity_occurrences')

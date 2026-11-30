@@ -1,5 +1,10 @@
 import { json } from '@sveltejs/kit';
-import { canManageActivity, getActivityClient, loadRideById } from '#lib/server/activities';
+import {
+	canManageActivity,
+	getActivityClient,
+	getActivityServiceClient,
+	loadRideById
+} from '#lib/server/activities';
 
 function invalid(message, status = 400) {
 	return json({ error: message }, { status });
@@ -43,7 +48,8 @@ export async function POST({ params, request, cookies }) {
 	}).catch(() => null);
 	if (!ride) return invalid('Ride not found or unavailable.', 404);
 
-	const { data: profile, error: profileError } = await supabase
+	const lookupClient = getActivityServiceClient() || supabase;
+	const { data: profile, error: profileError } = await lookupClient
 		.from('profiles')
 		.select('user_id,full_name,email')
 		.eq('email', email)
