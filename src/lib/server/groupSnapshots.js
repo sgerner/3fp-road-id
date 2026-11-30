@@ -14,6 +14,10 @@ import {
 	buildGroupRedirectLocation,
 	cleanGroupSlug
 } from '#lib/server/groupRouting.js';
+import {
+	compareIsoTimestamps,
+	resolveEarliestFutureOccurrence
+} from '#lib/server/rideDirectory.js';
 
 export const GROUP_SNAPSHOT_CACHE_TTL_MS = 60_000;
 export const GROUP_SNAPSHOT_CACHE_MAX_ENTRIES = 256;
@@ -531,7 +535,7 @@ function hasEmbeddedRecurrenceRule(recurrenceRules) {
 	return Boolean(recurrenceRules?.activity_event_id);
 }
 
-async function loadPublicGroupRides(publicSupabase, groupId, nowIso) {
+export async function loadPublicGroupRides(publicSupabase, groupId, nowIso) {
 	try {
 		const { data: activities, error } = await publicSupabase
 			.from('activity_events')
@@ -555,14 +559,17 @@ async function loadPublicGroupRides(publicSupabase, groupId, nowIso) {
 					group:groups(id,slug,name,city,state_region),
 					difficulty_links:activity_x_ride_difficulty_levels(level:ride_difficulty_levels(*)),
 					discipline_links:activity_x_riding_disciplines(discipline:riding_disciplines(*)),
-					recurrence_rules:activity_recurrence_rules(activity_event_id)
+					recurrence_rules:activity_recurrence_rules(activity_event_id),
+					upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
 				`
 			)
 			.eq('activity_type', 'ride')
 			.eq('status', 'published')
 			.eq('host_group_id', groupId)
-			.gte('next_occurrence_start', nowIso)
-			.order('next_occurrence_start', { ascending: true })
+			.eq('upcoming_occurrences.status', 'scheduled')
+			.gte('upcoming_occurrences.starts_at', nowIso)
+			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+			.limit(1, { referencedTable: 'upcoming_occurrences' })
 			.limit(200);
 
 		if (error) {
@@ -570,35 +577,48 @@ async function loadPublicGroupRides(publicSupabase, groupId, nowIso) {
 			return [];
 		}
 
-		return (activities ?? []).map((activity) => ({
-			id: activity.id,
-			title: activity.title,
-			slug: activity.slug,
-			summary: activity.summary,
-			description: activity.description,
-			timezone: activity.timezone,
-			hostGroupId: activity.host_group_id,
-			startLocationName: activity.start_location_name,
-			startLocationAddress: activity.start_location_address,
-			startLatitude: activity.start_latitude,
-			startLongitude: activity.start_longitude,
-			nextOccurrenceStart: activity.next_occurrence_start,
-			nextOccurrenceEnd: activity.next_occurrence_end,
-			recurrenceEnabled: hasEmbeddedRecurrenceRule(activity.recurrence_rules),
-			group: activity.group ?? null,
-			rideDetails: Array.isArray(activity.ride_details)
-				? (activity.ride_details[0] ?? null)
-				: (activity.ride_details ?? null),
-			imageUrls: Array.isArray(activity.ride_details)
-				? (activity.ride_details[0]?.image_urls ?? [])
-				: (activity.ride_details?.image_urls ?? []),
-			difficultyLevels: (activity.difficulty_links ?? [])
-				.map((entry) => entry?.level)
-				.filter(Boolean),
-			ridingDisciplines: (activity.discipline_links ?? [])
-				.map((entry) => entry?.discipline)
-				.filter(Boolean)
-		}));
+		return (activities ?? [])
+			.map((activity) => {
+				const embeddedOccurrences = activity.upcoming_occurrences ?? activity.activity_occurrences;
+				const earliest = resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso);
+				if (!earliest) return null;
+
+				return {
+					id: activity.id,
+					title: activity.title,
+					slug: activity.slug,
+					summary: activity.summary,
+					description: activity.description,
+					timezone: activity.timezone,
+					hostGroupId: activity.host_group_id,
+					startLocationName: activity.start_location_name,
+					startLocationAddress: activity.start_location_address,
+					startLatitude: activity.start_latitude,
+					startLongitude: activity.start_longitude,
+					nextOccurrenceStart: earliest.starts_at,
+					nextOccurrenceEnd: earliest.ends_at ?? null,
+					recurrenceEnabled: hasEmbeddedRecurrenceRule(activity.recurrence_rules),
+					group: activity.group ?? null,
+					rideDetails: Array.isArray(activity.ride_details)
+						? (activity.ride_details[0] ?? null)
+						: (activity.ride_details ?? null),
+					imageUrls: Array.isArray(activity.ride_details)
+						? (activity.ride_details[0]?.image_urls ?? [])
+						: (activity.ride_details?.image_urls ?? []),
+					difficultyLevels: (activity.difficulty_links ?? [])
+						.map((entry) => entry?.level)
+						.filter(Boolean),
+					ridingDisciplines: (activity.discipline_links ?? [])
+						.map((entry) => entry?.discipline)
+						.filter(Boolean)
+				};
+			})
+			.filter(Boolean)
+			.sort(
+				(a, b) =>
+					compareIsoTimestamps(a.nextOccurrenceStart, b.nextOccurrenceStart) ||
+					String(a.id).localeCompare(String(b.id))
+			);
 	} catch (err) {
 		console.warn('Failed to load rides for group snapshot', err);
 		return [];
