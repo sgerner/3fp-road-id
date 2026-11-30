@@ -8,7 +8,8 @@ import {
 	THREE_FEET_LAWS_SOURCE_FILE,
 	computeSafePassingLawCounts,
 	getSafePassingLawSources,
-	getSafePassingLawStatusLabel
+	getSafePassingLawStatusLabel,
+	isDcJurisdiction
 } from '#lib/laws/safePassingLaws.js';
 import { sanitizeAltText } from '#lib/learn/altText.js';
 import { extractMarkdownHeadings, renderLearnMarkdown } from '#lib/learn/markdown.js';
@@ -598,7 +599,7 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	const nationalCitationsMarkdown = THREE_FEET_LAWS_NATIONAL_SOURCES.map(
 		(source) => `[${source.label}](${source.url})`
 	).join(', ');
-	const dcEntry = entries.find((entry) => normalizeUsStateCode(entry?.state) === 'DC');
+	const dcEntry = entries.find((entry) => isDcJurisdiction(entry?.state));
 	const dcHasSpecificRule = Boolean(dcEntry && dcEntry.status !== 'no-specific-law');
 	const dcHasNoSpecificLaw = Boolean(dcEntry && dcEntry.status === 'no-specific-law');
 	const totalJurisdictionsLabel = `${counts.all} U.S. ${counts.all === 1 ? 'jurisdiction' : 'jurisdictions'}`;
@@ -632,7 +633,7 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	];
 
 	entries.forEach((law, idx) => {
-		const stateCode = normalizeUsStateCode(law.state);
+		const stateCode = isDcJurisdiction(law.state) ? 'DC' : normalizeUsStateCode(law.state);
 		const statusLabel = getSafePassingLawStatusLabel(law.status);
 		const heading = `${law.state} (${law.distance})`;
 		const jurisdictionLabel =

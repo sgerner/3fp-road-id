@@ -55,6 +55,8 @@ const QUERY_STOPWORDS = new Set([
 	'it',
 	'me',
 	'my',
+	'near',
+	'around',
 	'of',
 	'on',
 	'or',
@@ -138,6 +140,19 @@ export function normalizeLawSearchText(value) {
 }
 
 /**
+ * Return true when a jurisdiction name or alias refers to Washington, D.C. / District of Columbia.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isDcJurisdiction(value) {
+	const raw = String(value ?? '').trim();
+	if (!raw) return false;
+	if (normalizeUsStateCode(raw) === 'DC') return true;
+	return /^(?:washington\s*,?\s*d\.?\s*c\.?|d\.?\s*c\.?)$/i.test(raw);
+}
+
+/**
  * Normalize a status filter parameter from URL or UI state.
  *
  * @param {unknown} value
@@ -214,7 +229,7 @@ export function computeSafePassingLawCounts(entries = THREE_FEET_LAWS) {
  * @returns {string}
  */
 function buildLawSearchAliases(law) {
-	const stateCode = normalizeUsStateCode(law.state);
+	const stateCode = isDcJurisdiction(law.state) ? 'DC' : normalizeUsStateCode(law.state);
 	const statusLabel = getSafePassingLawStatusLabel(law.status);
 	const combined = `${law.distance} ${law.summary}`.toLowerCase();
 	/** @type {string[]} */
@@ -222,7 +237,7 @@ function buildLawSearchAliases(law) {
 	if (stateCode) {
 		aliases.push(stateCode.toLowerCase());
 		if (stateCode === 'DC') {
-			aliases.push('washington dc', 'washington d c', 'd c');
+			aliases.push('district of columbia', 'washington dc', 'washington d c', 'd c');
 		}
 	}
 	if (/\b(?:3\s*feet|three\s*feet)\b/i.test(combined)) {
@@ -293,18 +308,25 @@ export function filterSafePassingLaws(entries = THREE_FEET_LAWS, options = {}) {
 		return statusFiltered;
 	}
 
-	// Exact US state name, 2-letter abbreviation, or D.C. alias check (e.g. "Pennsylvania", "PA", "Virginia", "DC", "Washington, D.C.")
-	const directStateCode = /^(?:washington\s*,?\s*d\.?\s*c\.?|d\.?\s*c\.?)$/i.test(rawQuery)
-		? 'DC'
-		: normalizeUsStateCode(rawQuery);
+	// Exact US state name, 2-letter abbreviation, or D.C. alias check (e.g. "Pennsylvania", "PA", "Virginia", "DC", "Washington, D.C.", "washington, d.c.")
+	const directStateCode = isDcJurisdiction(rawQuery) ? 'DC' : normalizeUsStateCode(rawQuery);
 	if (directStateCode) {
+		if (directStateCode === 'DC') {
+			return statusFiltered.filter((law) => isDcJurisdiction(law.state));
+		}
 		const targetStateName = getUsStateName(directStateCode).toLowerCase();
 		return statusFiltered.filter((law) => law.state.toLowerCase() === targetStateName);
 	}
 
 	const distanceConstraint = extractDistanceConstraint(rawQuery);
+	const queryWithCanonicalDc = rawQuery
+		.replace(/\bwashington\s*,?\s*d\.?\s*c\.?(?=$|[^a-z0-9])/gi, ' district of columbia ')
+		.replace(/(?:^|([^a-z0-9]))d\.\s*c\.?(?=$|[^a-z0-9])/gi, '$1 dc ');
 	const queryWithoutDistancePhrase = normalizeLawSearchText(
-		rawQuery.replace(/\b(?:2|two|3|three|4|four|5|five)\s*(?:-\s*)?(?:foot|feet|ft)\b/gi, ' ')
+		queryWithCanonicalDc.replace(
+			/\b(?:2|two|3|three|4|four|5|five)\s*(?:-\s*)?(?:foot|feet|ft)\b/gi,
+			' '
+		)
 	);
 	const rawTokens = queryWithoutDistancePhrase.split(' ').filter(Boolean);
 	const meaningfulTokens = rawTokens.filter((token) => !QUERY_STOPWORDS.has(token));
@@ -349,7 +371,11 @@ export function filterSafePassingLaws(entries = THREE_FEET_LAWS, options = {}) {
 		}
 
 		if (specificTokens.length > 0) {
-			return specificTokens.every((token) => normalizedHaystack.includes(token));
+			return specificTokens.every((token) =>
+				token === 'dc'
+					? /(?:^|\s)dc(?:\s|$)/.test(normalizedHaystack)
+					: normalizedHaystack.includes(token)
+			);
 		}
 
 		if (distanceConstraint || asksForNoSpecificLaw || meaningfulTokens.length > 0) {
@@ -380,12 +406,10 @@ export function findMatchingSafePassingLaws(text, entries = THREE_FEET_LAWS) {
 	const hasDcMention =
 		/\bdistrict\s+of\s+columbia\b/.test(normalized) ||
 		/\bwashington\s+d\s*c\b/.test(normalized) ||
-		/\bd\.\s*c\.(?=\s|$|[^a-z0-9])/i.test(raw) ||
-		/\b(?:in|for|of)\s+d\.?\s*c\.?(?=\b|\s|$)/i.test(raw) ||
-		/^d\.?\s*c\.?$/i.test(raw) ||
-		/\bDC\b/.test(raw);
+		/(?:^|[^a-z0-9])d\.\s*c\.?(?=$|[^a-z0-9])/i.test(raw) ||
+		/\bdc\b/i.test(raw);
 	if (hasDcMention) {
-		const dcEntry = list.find((law) => law.state === 'District of Columbia');
+		const dcEntry = list.find((law) => isDcJurisdiction(law.state));
 		if (dcEntry) {
 			seen.add(dcEntry.state);
 			matched.push(dcEntry);

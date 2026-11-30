@@ -258,9 +258,12 @@ export function filterLearnNavigationCandidates(candidates) {
 
 function navigationTokens(value) {
 	return String(value || '')
+		.replace(/\bwashington\s*,?\s*d\.?\s*c\.?(?=$|[^a-z0-9])/gi, ' district of columbia dc ')
+		.replace(/(?:^|([^a-z0-9]))d\.\s*c\.?(?=$|[^a-z0-9])/gi, '$1 dc ')
 		.toLowerCase()
 		.replace(/[^a-z0-9\s-]/g, ' ')
 		.split(/[\s-]+/)
+		.flatMap((token) => (token === 'dc' ? ['district', 'columbia', 'dc'] : [token]))
 		.filter((token) => token.length > 1)
 		.map((token) => (token.length > 3 && token.endsWith('s') ? token.slice(0, -1) : token));
 }

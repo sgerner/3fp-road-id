@@ -668,10 +668,17 @@ export function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
 		if (parsedFromRaw) return parsedFromRaw;
 	}
 
-	const stateCode = normalizeUsStateCode(resolvedStateRaw);
+	const isExplicitWashingtonDc = /^washington\s*,?\s*d\.?\s*c\.?$/i.test(resolvedStateRaw);
+	const stateCode = isExplicitWashingtonDc ? 'DC' : normalizeUsStateCode(resolvedStateRaw);
+	if (isExplicitWashingtonDc && !resolvedCity) {
+		resolvedCity = 'Washington';
+	}
 	const stateName = stateCode ? getUsStateName(stateCode) : '';
 	const finalState = stateCode || resolvedStateRaw;
-	const finalCity = cleanExtractedCityCandidate(resolvedCity);
+	let finalCity = cleanExtractedCityCandidate(resolvedCity);
+	if (stateCode === 'DC' && /^washington$/i.test(finalCity)) {
+		finalCity = 'Washington';
+	}
 	const label = formatLocationLabel({ city: finalCity, state: finalState });
 	if (!finalCity && !finalState) return null;
 
@@ -687,6 +694,32 @@ export function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
 export function extractLocationFromSingleText(text, { allowBareCity = false } = {}) {
 	const source = safeTrim(text);
 	if (!source || isVagueLocationPlaceholder(source)) return null;
+
+	// 0. Case-insensitive Washington, D.C. / D.C. disambiguation (prevents falling through to Washington State `WA`)
+	if (
+		/\bwashington\s*,?\s*(?:d\.?\s*c\.?(?=$|[^a-z0-9])|district\s+of\s+columbia\b)/i.test(source)
+	) {
+		return {
+			city: 'Washington',
+			state: 'DC',
+			stateCode: 'DC',
+			stateName: 'District of Columbia',
+			label: 'Washington, DC'
+		};
+	}
+	if (
+		/(?:^|[^a-z0-9])d\.\s*c\.?(?=$|[^a-z0-9])/i.test(source) ||
+		/\b(?:in|near|around|from|at|for|visiting)\s+dc\b/i.test(source) ||
+		(allowBareCity && /^dc$/i.test(source))
+	) {
+		return {
+			city: '',
+			state: 'DC',
+			stateCode: 'DC',
+			stateName: 'District of Columbia',
+			label: 'District of Columbia'
+		};
+	}
 
 	// 1. Preposition + "City, State": e.g., "Where do cycling groups meet in Madison, WI?"
 	const prepCommaRegex =
@@ -853,23 +886,43 @@ export function matchesUsStateInText(text, stateInput) {
 	const source = safeTrim(text);
 	if (!source) return false;
 
-	const stateCode = normalizeUsStateCode(stateInput);
+	const stateCode = /^washington\s*,?\s*d\.?\s*c\.?$/i.test(safeTrim(stateInput))
+		? 'DC'
+		: normalizeUsStateCode(stateInput);
 	if (!stateCode) {
 		const fallback = safeTrim(stateInput).toLowerCase();
 		return Boolean(fallback && source.toLowerCase().includes(fallback));
 	}
 
+	if (stateCode === 'DC') {
+		if (
+			/\bwashington\s*,?\s*d\.?\s*c\.?(?=$|[^a-z0-9])/i.test(source) ||
+			/(?:^|[^a-z0-9])d\.\s*c\.?(?=$|[^a-z0-9])/i.test(source) ||
+			/\bdc\b/i.test(source)
+		) {
+			return true;
+		}
+	}
+
+	const effectiveSource =
+		stateCode === 'WA'
+			? source.replace(
+					/\bwashington\s*,?\s*(?:d\.?\s*c\.?(?=$|[^a-z0-9])|district\s+of\s+columbia\b)/gi,
+					' '
+				)
+			: source;
+
 	const stateName = getUsStateName(stateCode);
-	if (source.trim().toUpperCase() === stateCode) return true;
-	if (stateName && new RegExp(`\\b${escapeRegExp(stateName)}\\b`, 'i').test(source)) {
+	if (effectiveSource.trim().toUpperCase() === stateCode) return true;
+	if (stateName && new RegExp(`\\b${escapeRegExp(stateName)}\\b`, 'i').test(effectiveSource)) {
 		return true;
 	}
 	// Comma + 2-letter code (case-insensitive, e.g. "Madison, WI" or "Phoenix, az 85004")
-	if (new RegExp(`,\\s*${stateCode}(?:\\s+\\d{5}(?:-\\d{4})?|\\b|$)`, 'i').test(source)) {
+	if (new RegExp(`,\\s*${stateCode}(?:\\s+\\d{5}(?:-\\d{4})?|\\b|$)`, 'i').test(effectiveSource)) {
 		return true;
 	}
 	// Uppercase 2-letter token with word boundaries (avoids matching lowercase "in" inside "Main St")
-	if (new RegExp(`(?:^|\\s)${stateCode}(?:\\s+\\d{5}(?:-\\d{4})?|\\b|$)`).test(source)) {
+	if (new RegExp(`(?:^|\\s)${stateCode}(?:\\s+\\d{5}(?:-\\d{4})?|\\b|$)`).test(effectiveSource)) {
 		return true;
 	}
 	return false;

@@ -142,6 +142,7 @@ const PHRASE_CONCEPT_EXPANSIONS = [
 
 const TOKEN_SYNONYMS = new Map([
 	['911', ['911', 'emergency', 'medical help', 'call police', 'ambulance']],
+	['dc', ['dc', 'district of columbia', 'washington dc']],
 	['3ft', ['3 feet', 'three feet', 'passing distance', 'safe room to pass']],
 	['4ft', ['4 feet', 'four feet', 'passing rule', 'passing distance']],
 	['foot', ['foot', 'feet', '3 feet', 'three feet', 'passing distance']],
@@ -268,7 +269,16 @@ function stemToken(token) {
 }
 
 export function parseLearnSearchConcepts(rawQuery) {
-	const sanitized = sanitizeLearnSearchQuery(rawQuery);
+	const canonicalRaw =
+		typeof rawQuery === 'string'
+			? rawQuery
+					.replace(/\bwashington\s*,?\s*d\.?\s*c\.?(?=$|[^\p{L}\p{N}])/giu, 'District of Columbia')
+					.replace(
+						/(?:^|([^\p{L}\p{N}]))(?:d\.\s*c\.?|dc)(?=$|[^\p{L}\p{N}])/giu,
+						'$1District of Columbia'
+					)
+			: rawQuery;
+	const sanitized = sanitizeLearnSearchQuery(canonicalRaw);
 	if (!sanitized) {
 		return {
 			sanitized: '',

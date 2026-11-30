@@ -34,10 +34,13 @@ function clamp(value, min, max) {
 
 export function tokenizeLearnText(value) {
 	return safeTrim(value)
+		.replace(/\bwashington\s*,?\s*d\.?\s*c\.?(?=$|[^a-z0-9])/gi, ' district of columbia dc ')
+		.replace(/(?:^|([^a-z0-9]))d\.\s*c\.?(?=$|[^a-z0-9])/gi, '$1 dc ')
 		.toLowerCase()
 		.normalize('NFKD')
 		.replace(/[^a-z0-9\s-]/g, ' ')
 		.split(/\s+/)
+		.flatMap((token) => (token === 'dc' ? ['district', 'columbia', 'dc'] : [token]))
 		.filter((token) => (token.length > 1 || /^\d+$/.test(token)) && !STOP_WORDS.has(token));
 }
 
