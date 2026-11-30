@@ -76,6 +76,20 @@ export const load = async ({ params, url, fetch, cookies }) => {
 				payment_status: finalizeResult.data.payment_status || 'succeeded',
 				error: null
 			};
+		} else if (finalizeResult.data?.superseded === true) {
+			paymentRedirect = {
+				status: 'reconciled',
+				completed: false,
+				superseded: true,
+				reconciled: Boolean(finalizeResult.data.reconciled),
+				membership_id: finalizeResult.data.membership_id || null,
+				payment_intent_id: paymentIntentId || null,
+				subscription_id: subscriptionId || null,
+				payment_status: finalizeResult.data.payment_status || 'canceled',
+				reconciliation_action: finalizeResult.data.reconciliation_action || null,
+				stripe_refund_id: finalizeResult.data.stripe_refund_id || null,
+				error: null
+			};
 		} else {
 			const verifiedPaymentStatus = String(finalizeResult.data?.payment_status || 'processing')
 				.trim()

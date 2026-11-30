@@ -40,6 +40,20 @@ import {
 	updateExistingMembershipContactWithFallback
 } from '#lib/server/membershipProgramAndContacts.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import {
+	claimMembershipPaymentTransition,
+	completeMembershipPaymentTransition,
+	deriveMembershipPaymentKey,
+	hasActiveWinnerSupersedingSubscription,
+	hasAnyPendingWinnerTransition,
+	hasWinnerSupersedingSubscription,
+	loadExistingMembershipPaymentTransition,
+	loadLatestCompletedWinnerTransition,
+	loadMembershipPredecessorSnapshot,
+	parseOptionalSequence,
+	reconcileLosingMembershipPayment,
+	recordZeroMembershipTransition
+} from '#lib/server/membershipPaymentTransitions.js';
 
 export {
 	computeGlobalProfileBackfill,
@@ -903,29 +917,6 @@ async function stripeAccountMatchesMembershipGroup(serviceSupabase, groupId, str
 	return account?.stripe_account_id === stripeAccountId;
 }
 
-async function loadCurrentMembershipSubscriptionId(serviceSupabase, groupId, userId) {
-	if (!groupId || !userId) return null;
-	const { data: rows, error: membershipError } = await serviceSupabase
-		.from('group_memberships')
-		.select('id')
-		.eq('group_id', groupId)
-		.eq('user_id', userId)
-		.in('status', ['active', 'past_due', 'paused'])
-		.order('created_at', { ascending: false })
-		.limit(1);
-	if (membershipError) throw new Error(membershipError.message);
-	const membershipId = rows?.[0]?.id;
-	if (!membershipId) return null;
-
-	const { data: billing, error: billingError } = await serviceSupabase
-		.from('group_membership_billing')
-		.select('stripe_subscription_id')
-		.eq('membership_id', membershipId)
-		.maybeSingle();
-	if (billingError) throw new Error(billingError.message);
-	return cleanNullableText(billing?.stripe_subscription_id, 255);
-}
-
 /**
  * @param {{
  *   serviceSupabase: any,
@@ -994,11 +985,12 @@ async function createCheckoutSession({
 		};
 	}
 
-	const supersedesSubscriptionId = await loadCurrentMembershipSubscriptionId(
+	const predecessorSnapshot = await loadMembershipPredecessorSnapshot(
 		serviceSupabase,
 		group.id,
 		userId
 	);
+	const supersedesSubscriptionId = predecessorSnapshot.subscriptionId;
 	const scopedContact = extractScopedContactColumns(contactProfile, contactProfile);
 	/** @type {Record<string, string>} */
 	const metadata = {
@@ -1013,6 +1005,8 @@ async function createCheckoutSession({
 		membership_billing_type: mode === 'subscription' ? 'recurring' : 'one_time',
 		membership_interval_unit: billingInterval || '',
 		membership_amount_cents: String(amountCents),
+		membership_predecessor_sub_id: supersedesSubscriptionId || 'none',
+		membership_predecessor_seq: String(predecessorSnapshot.completedSeq),
 		membership_contact_name: cleanText(scopedContact.contact_full_name || '', 120),
 		membership_contact_email: sanitizeEmail(scopedContact.contact_email || ''),
 		membership_contact_phone: cleanText(scopedContact.contact_phone || '', 40)
@@ -1361,11 +1355,28 @@ export async function applyZeroPaymentMembership({
 				.in('status', ['approved', 'payment_pending']);
 		}
 
+		await recordZeroMembershipTransition(serviceSupabase, {
+			groupId,
+			userId,
+			membershipId: inserted.id,
+			observedPredecessorSubId: null,
+			tierId: tier.id,
+			intervalUnit: normalizedInterval
+		});
+
 		return {
 			ok: true,
 			action: 'joined',
 			membership: inserted,
 			superseded_subscription_id: null
+		};
+	}
+
+	if (await hasAnyPendingWinnerTransition(serviceSupabase, groupId, userId)) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Another membership payment update is currently finishing. Please retry in a moment.'
 		};
 	}
 
@@ -1407,6 +1418,29 @@ export async function applyZeroPaymentMembership({
 				ok: false,
 				status: 502,
 				error: 'Unable to cancel your existing Stripe subscription. Please try again.'
+			};
+		}
+
+		if (await hasAnyPendingWinnerTransition(serviceSupabase, groupId, userId)) {
+			return {
+				ok: false,
+				status: 409,
+				error: 'Another membership payment update is currently finishing. Please retry in a moment.'
+			};
+		}
+		const { data: refreshedBilling, error: refreshedBillingError } = await serviceSupabase
+			.from('group_membership_billing')
+			.select('stripe_subscription_id')
+			.eq('membership_id', existing.id)
+			.maybeSingle();
+		if (refreshedBillingError) throw new Error(refreshedBillingError.message);
+		const latestStoredSubId = cleanNullableText(refreshedBilling?.stripe_subscription_id, 255);
+		if (latestStoredSubId && latestStoredSubId !== previousSubscriptionId) {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'Another paid membership update completed concurrently. Refresh and review your current tier.'
 			};
 		}
 
@@ -1510,6 +1544,15 @@ export async function applyZeroPaymentMembership({
 			.eq('id', applicationId)
 			.in('status', ['approved', 'payment_pending']);
 	}
+
+	await recordZeroMembershipTransition(serviceSupabase, {
+		groupId,
+		userId,
+		membershipId: existing.id,
+		observedPredecessorSubId: previousSubscriptionId,
+		tierId: tier.id,
+		intervalUnit: normalizedInterval
+	});
 
 	return {
 		ok: true,
@@ -3025,6 +3068,27 @@ export async function applyForMembership({ cookies, groupSlug, payload, fetchImp
 	if (!program || program.enabled === false) {
 		return { ok: false, status: 409, error: 'Membership is not currently enabled for this group.' };
 	}
+
+	// Intentional: existing active members already passed admission review and manage/upgrade
+	// their tier directly rather than queuing duplicate membership applications.
+	const { data: activeMembershipRows, error: activeMembershipError } = await serviceSupabase
+		.from('group_memberships')
+		.select('id,status')
+		.eq('group_id', auth.group.id)
+		.eq('user_id', auth.userId)
+		.eq('status', 'active')
+		.order('created_at', { ascending: false })
+		.limit(1);
+	if (activeMembershipError) throw new Error(activeMembershipError.message);
+	if (activeMembershipRows?.length) {
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'You already have an active membership in this group. Manage or upgrade your tier from your membership page.'
+		};
+	}
+
 	const contributionMode = normalizeContributionMode(program.contribution_mode, 'donation');
 	if (contributionMode === 'paid' && tier) {
 		const requestedInterval = cleanNullableText(payload?.billing_interval, 16);
@@ -3143,12 +3207,25 @@ export async function joinMembership({ cookies, groupSlug, payload }) {
 	if (!program || program.enabled === false) {
 		return { ok: false, status: 409, error: 'Membership is not currently enabled for this group.' };
 	}
+	// Intentional: only existing active members in private_request programs bypass
+	// the application gate because they were already admitted and are in good standing.
 	if (program.access_mode === 'private_request') {
-		return {
-			ok: false,
-			status: 403,
-			error: 'This group requires an approved application before joining.'
-		};
+		const { data: activeRows, error: activeError } = await serviceSupabase
+			.from('group_memberships')
+			.select('id,status')
+			.eq('group_id', auth.group.id)
+			.eq('user_id', auth.userId)
+			.eq('status', 'active')
+			.order('created_at', { ascending: false })
+			.limit(1);
+		if (activeError) throw new Error(activeError.message);
+		if (!activeRows?.length) {
+			return {
+				ok: false,
+				status: 403,
+				error: 'This group requires an approved application before joining.'
+			};
+		}
 	}
 	if (!tier) {
 		return { ok: false, status: 400, error: 'Select a membership tier.' };
@@ -3275,6 +3352,19 @@ export async function createMembershipCheckout({ cookies, groupSlug, payload, re
 				status: 409,
 				error: 'Application must be approved before checkout is available.'
 			};
+		}
+	} else if (existingMembership && applicationId) {
+		// If an active member explicitly references an open approved/payment_pending
+		// application (e.g. legacy admin-approved upgrade), attach it so completion
+		// closes the row cleanly while ignoring historical completed applications.
+		const candidateApp = await resolveApplicationContext(serviceSupabase, applicationId);
+		if (
+			candidateApp &&
+			candidateApp.group_id === auth.group.id &&
+			candidateApp.user_id === auth.userId &&
+			['approved', 'payment_pending'].includes(candidateApp.status)
+		) {
+			application = candidateApp;
 		}
 	}
 
@@ -3442,6 +3532,19 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 				error: 'Application must be approved before checkout is available.'
 			};
 		}
+	} else if (existingMembership && applicationId) {
+		// If an active member explicitly references an open approved/payment_pending
+		// application (e.g. legacy admin-approved upgrade), attach it so completion
+		// closes the row cleanly while ignoring historical completed applications.
+		const candidateApp = await resolveApplicationContext(serviceSupabase, applicationId);
+		if (
+			candidateApp &&
+			candidateApp.group_id === auth.group.id &&
+			candidateApp.user_id === auth.userId &&
+			['approved', 'payment_pending'].includes(candidateApp.status)
+		) {
+			application = candidateApp;
+		}
 	}
 
 	const billingInterval = resolveTierBillingInterval(tier, requestedInterval);
@@ -3525,11 +3628,12 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 	const currency = normalizeCurrency(tier.currency);
 	const billingType = tier?.billing_type === 'one_time' ? 'one_time' : 'recurring';
 	const paymentMode = billingType === 'one_time' ? 'payment' : 'subscription';
-	const supersedesSubscriptionId = await loadCurrentMembershipSubscriptionId(
+	const predecessorSnapshot = await loadMembershipPredecessorSnapshot(
 		serviceSupabase,
 		auth.group.id,
 		auth.userId
 	);
+	const supersedesSubscriptionId = predecessorSnapshot.subscriptionId;
 	/** @type {Record<string, string>} */
 	const metadata = {
 		membership_flow: 'group_membership',
@@ -3543,6 +3647,8 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 		membership_billing_type: billingType,
 		membership_interval_unit: billingType === 'one_time' ? '' : billingInterval || '',
 		membership_amount_cents: String(finalAmount),
+		membership_predecessor_sub_id: supersedesSubscriptionId || 'none',
+		membership_predecessor_seq: String(predecessorSnapshot.completedSeq),
 		membership_contact_name: cleanText(scopedContact.contact_full_name || '', 120),
 		membership_contact_email: sanitizeEmail(scopedContact.contact_email || ''),
 		membership_contact_phone: cleanText(scopedContact.contact_phone || '', 40)
@@ -3724,12 +3830,28 @@ export async function createMembershipPaymentIntent({ cookies, groupSlug, payloa
 					payment_status: 'paid',
 					status: 'succeeded',
 					customer: subscription.customer || null,
-					subscription: subscription.id
+					subscription: subscription.id,
+					payment_intent: paymentIntentId,
+					invoice: extractStripeObjectId(latestInvoiceSnapshot)
 				},
 				stripeAccountId: donationAccount.stripe_account_id,
 				fetchImpl: null,
 				retrievedSubscription: subscription
 			});
+			if (activation?.ok && activation?.superseded_loser) {
+				return {
+					ok: true,
+					data: {
+						requires_payment: false,
+						superseded: true,
+						reconciled: Boolean(activation.reconciled),
+						membership_id: activation.membership_id || null,
+						connected_account_id: donationAccount.stripe_account_id,
+						payment_mode: paymentMode,
+						return_url: `${baseUrl}/groups/${encodeURIComponent(auth.group.slug)}/membership`
+					}
+				};
+			}
 			if (activation?.ok) {
 				return {
 					ok: true,
@@ -3805,12 +3927,15 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 	let customerId;
 	let subscriptionId = subscriptionIdFromPayload;
 	let retrievedSubscription = null;
+	let latestChargeId = null;
+	let resolvedInvoiceId = null;
 	let paymentStatus;
 	try {
 		if (!subscriptionId) {
 			const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
 			metadata = intent.metadata;
 			customerId = extractStripeObjectId(intent.customer);
+			latestChargeId = extractStripeObjectId(intent.latest_charge || intent.charge);
 			paymentStatus = intent.status;
 
 			if (!isMembershipMetadata(metadata) || metadata.membership_billing_type === 'recurring') {
@@ -3831,6 +3956,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 					);
 					if (payments.data.length === 1) invoice = payments.data[0].invoice;
 				}
+				resolvedInvoiceId = extractStripeObjectId(invoice);
 				subscriptionId = extractSubscriptionIdFromInvoice(invoice);
 				if (!subscriptionId) {
 					return { ok: false, status: 409, error: 'This payment is not a membership payment.' };
@@ -3851,6 +3977,7 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			if (typeof invoice === 'string') {
 				invoice = await stripe.invoices.retrieve(invoice, {}, stripeOptions);
 			}
+			resolvedInvoiceId = extractStripeObjectId(invoice) || resolvedInvoiceId;
 			if (
 				!isMembershipMetadata(metadata) ||
 				metadata.membership_group_id !== auth.group.id ||
@@ -3873,6 +4000,8 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			) {
 				const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
 				paymentStatus = intent?.status;
+				latestChargeId =
+					latestChargeId || extractStripeObjectId(intent?.latest_charge || intent?.charge);
 			}
 			const intentFailedStatus =
 				paymentStatus && ['failed', 'requires_payment_method', 'canceled'].includes(paymentStatus)
@@ -3950,8 +4079,26 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 	) {
 		return { ok: false, status: 403, error: 'Payment does not belong to this membership context.' };
 	}
+
 	if (paymentStatus !== 'succeeded') {
-		return { ok: true, data: { completed: false, payment_status: paymentStatus } };
+		const isOneTimeFinalize = cleanText(metadata.membership_billing_type || '', 20) === 'one_time';
+		const candidateKey = deriveMembershipPaymentKey({
+			isOneTime: isOneTimeFinalize,
+			subscriptionId,
+			paymentIntentId,
+			fallbackSeed: `${auth.userId}:${metadata.membership_tier_id || ''}`
+		});
+		const existingTransition = await loadExistingMembershipPaymentTransition(
+			auth.serviceSupabase,
+			auth.group.id,
+			candidateKey
+		);
+		if (
+			!existingTransition ||
+			!['loser_pending', 'loser_reconciled'].includes(existingTransition.resolution)
+		) {
+			return { ok: true, data: { completed: false, payment_status: paymentStatus } };
+		}
 	}
 
 	const activation = await activateMembershipFromMetadata({
@@ -3961,7 +4108,10 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			payment_status: 'paid',
 			status: 'succeeded',
 			customer: customerId,
-			subscription: subscriptionId
+			subscription: subscriptionId,
+			payment_intent: paymentIntentId,
+			latest_charge: latestChargeId,
+			invoice: resolvedInvoiceId
 		},
 		stripeAccountId: donationAccount.stripe_account_id,
 		fetchImpl,
@@ -3973,6 +4123,21 @@ export async function finalizeMembershipPaymentIntent({ cookies, groupSlug, payl
 			ok: false,
 			status: activation?.retryable ? 502 : 500,
 			error: activation?.error || 'Unable to activate membership after payment confirmation.'
+		};
+	}
+
+	if (activation?.superseded_loser) {
+		return {
+			ok: true,
+			data: {
+				completed: false,
+				superseded: true,
+				reconciled: Boolean(activation.reconciled),
+				membership_id: activation.membership_id || null,
+				payment_status: 'canceled',
+				reconciliation_action: activation.reconciliation_action || null,
+				stripe_refund_id: activation.stripe_refund_id || null
+			}
 		};
 	}
 
@@ -5695,7 +5860,20 @@ export async function processScheduledMembershipEmails({
  *   retrievedSubscription?: any,
  *   fromBootstrapOrReplay?: boolean
  * }} options
- * @returns {Promise<{ ok: false, matched: boolean, retryable?: boolean, error: string } | { ok: true, matched: boolean, skipped?: boolean, membership_id?: string }>}
+ * @returns {Promise<
+ *   | { ok: false, matched: boolean, retryable?: boolean, error: string }
+ *   | {
+ *       ok: true,
+ *       matched: boolean,
+ *       skipped?: boolean,
+ *       already_completed?: boolean,
+ *       superseded_loser?: boolean,
+ *       reconciled?: boolean,
+ *       reconciliation_action?: string | null,
+ *       stripe_refund_id?: string | null,
+ *       membership_id?: string
+ *     }
+ * >}
  */
 async function activateMembershipFromMetadata({
 	serviceSupabase,
@@ -5720,6 +5898,11 @@ async function activateMembershipFromMetadata({
 		metadata.membership_supersedes_sub_id || metadata.membership_supersedes_subscription_id || '',
 		255
 	);
+	const expectedPredecessorSubRaw = cleanNullableText(
+		metadata.membership_predecessor_sub_id || supersedesSubIdFromMetadata || '',
+		255
+	);
+	const expectedPredecessorSeq = parseOptionalSequence(metadata.membership_predecessor_seq);
 
 	if (!groupId || !userId || !tierId) {
 		return {
@@ -5790,13 +5973,36 @@ async function activateMembershipFromMetadata({
 		: typeof stripeSession?.subscription === 'string'
 			? stripeSession.subscription
 			: stripeSession?.subscription?.id || null;
+	const paymentIntentId = extractStripeObjectId(stripeSession?.payment_intent);
+	const chargeId = extractStripeObjectId(stripeSession?.latest_charge || stripeSession?.charge);
+	const invoiceId = extractStripeObjectId(stripeSession?.invoice);
+	const rawSessionId = extractStripeObjectId(stripeSession?.id);
+	const checkoutSessionId = rawSessionId?.startsWith('cs_') ? rawSessionId : null;
+
+	const paymentKey = deriveMembershipPaymentKey({
+		isOneTime,
+		subscriptionId,
+		paymentIntentId,
+		checkoutSessionId: checkoutSessionId || rawSessionId,
+		fallbackSeed: `${userId}:${tierId}:${applicationId || ''}`
+	});
+
+	const existingTransition = await loadExistingMembershipPaymentTransition(
+		serviceSupabase,
+		groupId,
+		paymentKey
+	);
+	const isExistingLoser = Boolean(
+		existingTransition &&
+		['loser_pending', 'loser_reconciled'].includes(existingTransition.resolution)
+	);
 
 	const stripe = getStripeClient();
 	let verifiedSubscription =
 		subscriptionId && retrievedSubscription?.id === subscriptionId ? retrievedSubscription : null;
 	if (subscriptionId && !verifiedSubscription) {
 		if (typeof stripe?.subscriptions?.retrieve !== 'function') {
-			if (fromBootstrapOrReplay) {
+			if (fromBootstrapOrReplay && !isExistingLoser) {
 				return { ok: true, matched: false, skipped: true };
 			}
 		} else {
@@ -5810,9 +6016,12 @@ async function activateMembershipFromMetadata({
 				const err = /** @type {any} */ (retrieveErr);
 				const errCode = err?.code || err?.raw?.code;
 				if (errCode === 'resource_missing' || err?.statusCode === 404) {
-					return { ok: true, matched: false, skipped: true };
+					if (!isExistingLoser) {
+						return { ok: true, matched: false, skipped: true };
+					}
+				} else {
+					throw retrieveErr;
 				}
-				throw retrieveErr;
 			}
 		}
 	}
@@ -5820,6 +6029,7 @@ async function activateMembershipFromMetadata({
 	if (
 		subscriptionId &&
 		verifiedSubscription &&
+		!isExistingLoser &&
 		!['active', 'trialing'].includes(cleanText(verifiedSubscription?.status, 40))
 	) {
 		return { ok: true, matched: false, skipped: true };
@@ -5848,22 +6058,27 @@ async function activateMembershipFromMetadata({
 	}
 
 	const previousSubscriptionId = cleanNullableText(existingBilling?.stripe_subscription_id, 255);
-	const supersededSubscriptionId =
+	const hasDifferentStoredSub = Boolean(
 		previousSubscriptionId && previousSubscriptionId !== subscriptionId
-			? previousSubscriptionId
-			: null;
+	);
 
-	if (supersededSubscriptionId) {
+	let forceLoser = false;
+	if (!existingTransition && hasDifferentStoredSub && subscriptionId) {
+		const supersededByLedger = await hasWinnerSupersedingSubscription(
+			serviceSupabase,
+			groupId,
+			userId,
+			subscriptionId
+		);
+		if (supersededByLedger) {
+			return { ok: true, matched: false, skipped: true };
+		}
+
 		const explicitSupersedeMatch =
 			Boolean(supersedesSubIdFromMetadata) &&
 			supersedesSubIdFromMetadata === previousSubscriptionId;
-		const mustCheckDifferentLiveSub =
-			fromBootstrapOrReplay ||
-			(Boolean(supersedesSubIdFromMetadata) &&
-				supersedesSubIdFromMetadata !== previousSubscriptionId) ||
-			Boolean(verifiedSubscription?.created);
 
-		if (!explicitSupersedeMatch && mustCheckDifferentLiveSub) {
+		if (!explicitSupersedeMatch) {
 			let previousSubscription = null;
 			if (typeof stripe?.subscriptions?.retrieve === 'function') {
 				try {
@@ -5880,62 +6095,177 @@ async function activateMembershipFromMetadata({
 					}
 				}
 			}
+
 			const previousIsLive =
 				previousSubscription !== null
 					? ['active', 'trialing'].includes(cleanText(previousSubscription?.status, 40))
 					: fromBootstrapOrReplay;
+			const previousSupersedesIncoming =
+				cleanNullableText(
+					previousSubscription?.metadata?.membership_supersedes_sub_id ||
+						previousSubscription?.metadata?.membership_predecessor_sub_id ||
+						'',
+					255
+				) === subscriptionId;
 			const incomingOlderThanPrevious =
 				Boolean(verifiedSubscription?.created) &&
 				Boolean(previousSubscription?.created) &&
 				Number(verifiedSubscription.created) < Number(previousSubscription.created);
+			const latestCompletedWinner = await loadLatestCompletedWinnerTransition(
+				serviceSupabase,
+				groupId,
+				userId
+			);
+
 			if (
-				previousIsLive &&
-				(fromBootstrapOrReplay ||
-					incomingOlderThanPrevious ||
-					(Boolean(supersedesSubIdFromMetadata) &&
-						supersedesSubIdFromMetadata !== previousSubscriptionId))
+				previousSupersedesIncoming ||
+				(previousIsLive &&
+					!latestCompletedWinner &&
+					!expectedPredecessorSubRaw &&
+					expectedPredecessorSeq === null &&
+					(fromBootstrapOrReplay || incomingOlderThanPrevious))
 			) {
 				return { ok: true, matched: false, skipped: true };
+			}
+
+			if (
+				previousIsLive &&
+				latestCompletedWinner &&
+				!expectedPredecessorSubRaw &&
+				expectedPredecessorSeq === null &&
+				verifiedSubscription?.created &&
+				latestCompletedWinner.completed_at &&
+				Number(verifiedSubscription.created) * 1000 <=
+					Date.parse(latestCompletedWinner.completed_at)
+			) {
+				forceLoser = true;
 			}
 		}
 	}
 
-	const membership =
-		existingMembership ||
-		(await findOrCreateMembership({
+	const normalizedContributionAmountCents =
+		membershipAmountCents === null ? null : normalizeAmountCents(membershipAmountCents, 0);
+
+	const claimResult = await claimMembershipPaymentTransition(serviceSupabase, {
+		groupId,
+		userId,
+		paymentKey,
+		billingType: isOneTime ? 'one_time' : 'recurring',
+		stripeSubscriptionId: subscriptionId,
+		stripePaymentIntentId: paymentIntentId,
+		stripeChargeId: chargeId,
+		stripeInvoiceId: invoiceId,
+		stripeCheckoutSessionId: checkoutSessionId,
+		expectedPredecessorSubId: expectedPredecessorSubRaw,
+		expectedPredecessorSeq,
+		tierId,
+		intervalUnit: normalizedInterval,
+		amountCents: normalizedContributionAmountCents,
+		forceLoser
+	});
+
+	if (claimResult.outcome === 'superseded_historical_winner') {
+		return { ok: true, matched: false, skipped: true };
+	}
+
+	if (claimResult.outcome === 'already_completed_winner') {
+		return {
+			ok: true,
+			matched: true,
+			skipped: true,
+			already_completed: true,
+			membership_id:
+				claimResult.membership_id ||
+				claimResult.transition?.membership_id ||
+				existingMembership?.id ||
+				undefined
+		};
+	}
+
+	if (claimResult.outcome === 'already_reconciled_loser') {
+		return {
+			ok: true,
+			matched: true,
+			skipped: true,
+			superseded_loser: true,
+			reconciled: true,
+			reconciliation_action: claimResult.transition?.reconciliation_action || 'reconciled',
+			stripe_refund_id: claimResult.transition?.stripe_refund_id || null,
+			membership_id: claimResult.membership_id || existingMembership?.id || undefined
+		};
+	}
+
+	if (claimResult.outcome === 'loser_pending') {
+		const reconcileResult = await reconcileLosingMembershipPayment({
+			stripe,
+			stripeAccountId,
 			serviceSupabase,
+			cancelStripeSubscriptionSafely,
 			groupId,
 			userId,
-			tierId,
-			billingInterval: normalizedInterval,
-			applicationId,
-			contactProfile: metadataContact,
-			source: 'online',
-			status: 'active'
-		}));
+			paymentKey,
+			transition: claimResult.transition,
+			subscriptionId,
+			paymentIntentId,
+			chargeId,
+			invoiceId,
+			checkoutSessionId,
+			verifiedSubscription,
+			stripeSession,
+			amountCents: normalizedContributionAmountCents
+		});
+		if (!reconcileResult.ok) {
+			return {
+				ok: false,
+				matched: true,
+				retryable: true,
+				error: reconcileResult.error
+			};
+		}
 
-	const customerId =
-		extractStripeObjectId(stripeSession?.customer) ||
-		extractStripeObjectId(verifiedSubscription?.customer) ||
-		null;
-	const paymentStatus = cleanNullableText(
-		stripeSession?.payment_status || stripeSession?.status || 'paid',
-		120
+		await writeAuditLog(serviceSupabase, {
+			group_id: groupId,
+			actor_user_id: userId,
+			action: 'payment.reconciled_duplicate',
+			entity_type: 'group_membership',
+			entity_id: claimResult.membership_id || existingMembership?.id || null,
+			after_snapshot: {
+				payment_key: paymentKey,
+				tier_id: tierId,
+				subscription_id: subscriptionId,
+				payment_intent_id: paymentIntentId,
+				reason: claimResult.reason || claimResult.transition?.reconciliation_action || null,
+				reconciliation_action: reconcileResult.reconciliation_action,
+				stripe_refund_id: reconcileResult.stripe_refund_id
+			}
+		});
+
+		return {
+			ok: true,
+			matched: true,
+			skipped: true,
+			superseded_loser: true,
+			reconciled: true,
+			reconciliation_action: reconcileResult.reconciliation_action,
+			stripe_refund_id: reconcileResult.stripe_refund_id,
+			membership_id: claimResult.membership_id || existingMembership?.id || undefined
+		};
+	}
+
+	const observedPredecessorSubId = cleanNullableText(
+		claimResult.transition?.observed_predecessor_sub_id,
+		255
 	);
-
-	const billingUpdates = {
-		stripe_customer_id: customerId ?? existingBilling?.stripe_customer_id ?? null,
-		stripe_subscription_id: subscriptionId,
-		stripe_price_id: isOneTime
-			? null
-			: cleanNullableText(metadata.membership_tier_price_id || '', 255),
-		last_payment_status: paymentStatus,
-		next_billing_at: null
-	};
+	const supersededSubscriptionId =
+		observedPredecessorSubId && observedPredecessorSubId !== subscriptionId
+			? observedPredecessorSubId
+			: previousSubscriptionId && previousSubscriptionId !== subscriptionId
+				? previousSubscriptionId
+				: null;
 
 	if (supersededSubscriptionId) {
 		// Cancel the superseded subscription in Stripe first before writing the new pointer so a
-		// crash in between never orphans the old subscription or loses previousSubscriptionId.
+		// crash in between never orphans the old subscription or loses observedPredecessorSubId.
 		try {
 			await cancelStripeSubscriptionSafely({
 				stripe,
@@ -5957,14 +6287,59 @@ async function activateMembershipFromMetadata({
 		}
 	}
 
+	let membership = existingMembership;
+	if (!membership && claimResult.transition?.membership_id) {
+		const recoveredMembership = await loadMembershipById(
+			serviceSupabase,
+			claimResult.transition.membership_id
+		);
+		if (
+			recoveredMembership &&
+			recoveredMembership.group_id === groupId &&
+			recoveredMembership.user_id === userId
+		) {
+			membership = recoveredMembership;
+		}
+	}
+	if (!membership) {
+		membership = await findOrCreateMembership({
+			serviceSupabase,
+			groupId,
+			userId,
+			tierId,
+			billingInterval: normalizedInterval,
+			applicationId,
+			contactProfile: metadataContact,
+			source: 'online',
+			status: 'active'
+		});
+	}
+
+	const customerId =
+		extractStripeObjectId(stripeSession?.customer) ||
+		extractStripeObjectId(verifiedSubscription?.customer) ||
+		null;
+	const paymentStatus = cleanNullableText(
+		stripeSession?.payment_status || stripeSession?.status || 'paid',
+		120
+	);
+
+	const billingUpdates = {
+		stripe_customer_id: customerId ?? existingBilling?.stripe_customer_id ?? null,
+		stripe_subscription_id: subscriptionId,
+		stripe_price_id: isOneTime
+			? null
+			: cleanNullableText(metadata.membership_tier_price_id || '', 255),
+		last_payment_status: paymentStatus,
+		next_billing_at: null
+	};
+
 	await upsertBillingForMembership({
 		serviceSupabase,
 		membershipId: membership.id,
 		updates: billingUpdates
 	});
 
-	const normalizedContributionAmountCents =
-		membershipAmountCents === null ? null : normalizeAmountCents(membershipAmountCents, 0);
 	const isTierChange = Boolean(membership?.tier_id && membership.tier_id !== tierId);
 	const isContributionOrIntervalChange =
 		membership.interval_unit !== normalizedInterval ||
@@ -6041,8 +6416,18 @@ async function activateMembershipFromMetadata({
 		await serviceSupabase
 			.from('group_membership_applications')
 			.update({ status: 'completed', updated_at: toIsoNow() })
-			.eq('id', applicationId);
+			.eq('id', applicationId)
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.in('status', ['approved', 'payment_pending']);
 	}
+
+	await completeMembershipPaymentTransition(serviceSupabase, {
+		groupId,
+		userId,
+		paymentKey,
+		membershipId: membership.id
+	});
 
 	await writeAuditLog(serviceSupabase, {
 		group_id: groupId,
@@ -6162,7 +6547,9 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 				payment_status: 'paid',
 				status: 'succeeded',
 				customer: dataObject?.customer,
-				subscription: null
+				subscription: null,
+				payment_intent: dataObject?.id,
+				latest_charge: dataObject?.latest_charge || dataObject?.charge || null
 			},
 			stripeAccountId,
 			fetchImpl,
@@ -6208,8 +6595,17 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 		let membership = billing
 			? await loadMembershipById(serviceSupabase, billing.membership_id)
 			: null;
+		let pendingWinnerRecovery = false;
+		if (eventType === 'invoice.paid' && membership?.group_id) {
+			const existingSubTransition = await loadExistingMembershipPaymentTransition(
+				serviceSupabase,
+				membership.group_id,
+				`sub:${subscriptionId}`
+			);
+			pendingWinnerRecovery = existingSubTransition?.resolution === 'winner_pending';
+		}
 
-		if ((!billing || !membership) && eventType === 'invoice.paid') {
+		if ((!billing || !membership || pendingWinnerRecovery) && eventType === 'invoice.paid') {
 			if (!stripeAccountId) {
 				const invoiceSubMetadata =
 					dataObject?.parent?.subscription_details?.metadata ||
@@ -6242,11 +6638,31 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 						}
 					}
 					const subscriptionStatus = cleanText(subscription?.status, 40);
-					const metadata = subscription?.metadata || {};
+					const metadata =
+						subscription?.metadata ||
+						dataObject?.parent?.subscription_details?.metadata ||
+						dataObject?.subscription_details?.metadata ||
+						dataObject?.metadata ||
+						{};
+					let hasExistingLoserTransition = false;
+					if (isMembershipMetadata(metadata)) {
+						const subGroupId = cleanText(metadata.membership_group_id, 64);
+						if (subGroupId) {
+							const existingTransition = await loadExistingMembershipPaymentTransition(
+								serviceSupabase,
+								subGroupId,
+								`sub:${subscriptionId}`
+							);
+							hasExistingLoserTransition = Boolean(
+								existingTransition &&
+								['loser_pending', 'loser_reconciled'].includes(existingTransition.resolution)
+							);
+						}
+					}
 					if (
-						subscription &&
 						isMembershipMetadata(metadata) &&
-						['active', 'trialing'].includes(subscriptionStatus)
+						((subscription && ['active', 'trialing'].includes(subscriptionStatus)) ||
+							hasExistingLoserTransition)
 					) {
 						const activation = await activateMembershipFromMetadata({
 							serviceSupabase,
@@ -6254,8 +6670,11 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 							stripeSession: {
 								payment_status: 'paid',
 								status: 'paid',
-								customer: subscription?.customer || null,
-								subscription: subscription.id
+								customer: subscription?.customer || dataObject?.customer || null,
+								subscription: subscription?.id || subscriptionId,
+								invoice: cleanNullableText(dataObject?.id, 255),
+								payment_intent: extractStripeObjectId(dataObject?.payment_intent),
+								charge: extractStripeObjectId(dataObject?.charge)
 							},
 							stripeAccountId,
 							fetchImpl,
@@ -6263,6 +6682,9 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 							fromBootstrapOrReplay: true
 						});
 						if (!activation?.ok && activation?.matched) {
+							return activation;
+						}
+						if (activation?.ok && activation?.superseded_loser) {
 							return activation;
 						}
 						if (activation?.ok && !activation?.skipped) {
@@ -6436,6 +6858,18 @@ export async function handleMembershipStripeEvent(event, fetchImpl) {
 			.select('membership_id');
 		if (billingUpdateError) throw new Error(billingUpdateError.message);
 		if (!updatedBillingRows?.length) return { ok: true, matched: false };
+
+		if (
+			membershipStatus === 'cancelled' &&
+			(await hasActiveWinnerSupersedingSubscription(
+				serviceSupabase,
+				membership.group_id,
+				membership.user_id,
+				subscriptionId
+			))
+		) {
+			return { ok: true, matched: true };
+		}
 
 		const { data: latestBilling, error: latestBillingError } = await serviceSupabase
 			.from('group_membership_billing')

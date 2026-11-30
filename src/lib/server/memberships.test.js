@@ -114,6 +114,7 @@ registerHooks({
 });
 
 const {
+	applyForMembership,
 	applyZeroPaymentMembership,
 	approveMembershipApplication,
 	createMembershipCheckout,
@@ -138,8 +139,11 @@ function createInMemorySupabase(tables, options = {}) {
 
 	return {
 		from(table) {
-			if (role === 'request' && table === 'group_membership_billing') {
-				throw new Error('permission denied for table group_membership_billing');
+			if (
+				role === 'request' &&
+				(table === 'group_membership_billing' || table === 'group_membership_payment_transitions')
+			) {
+				throw new Error(`permission denied for table ${table}`);
 			}
 			if (!tables[table]) tables[table] = [];
 
@@ -2952,4 +2956,1632 @@ test('approveMembershipApplication for a free tier cancels an existing paid Stri
 	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
 	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
 	assert.equal(tables.group_memberships[0].contribution_amount_cents, 0);
+});
+
+test('concurrent paid replacements elect a single durable winner and cancel + refund the losing payment', async () => {
+	// Part A: Two concurrent recurring upgrades reading the same predecessor sub_A
+	const canceledSubs = [];
+	const refundCalls = [];
+	/** @type {Map<string, any>} */
+	const liveStripeSubs = new Map([
+		[
+			'sub_A',
+			{
+				id: 'sub_A',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1800000000,
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_supporter',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '500'
+				}
+			}
+		],
+		[
+			'sub_B',
+			{
+				id: 'sub_B',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1802600000,
+				latest_invoice: {
+					id: 'in_B',
+					status: 'paid',
+					subscription: 'sub_B',
+					payment_intent: { id: 'pi_B', status: 'succeeded', latest_charge: 'ch_B' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_advocate',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '1500',
+					membership_predecessor_sub_id: 'sub_A',
+					membership_predecessor_seq: '0',
+					membership_supersedes_sub_id: 'sub_A'
+				}
+			}
+		],
+		[
+			'sub_C',
+			{
+				id: 'sub_C',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1802700000,
+				latest_invoice: {
+					id: 'in_C',
+					status: 'paid',
+					subscription: 'sub_C',
+					payment_intent: { id: 'pi_C', status: 'succeeded', latest_charge: 'ch_C' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_custom',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '2500',
+					membership_predecessor_sub_id: 'sub_A',
+					membership_predecessor_seq: '0',
+					membership_supersedes_sub_id: 'sub_A'
+				}
+			}
+		]
+	]);
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_race_1',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_race_1',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_1',
+				stripe_subscription_id: 'sub_A',
+				last_payment_status: 'paid'
+			}
+		],
+		stripeMock: {
+			paymentIntents: {
+				async retrieve(id) {
+					if (id === 'pi_B') {
+						return {
+							id: 'pi_B',
+							status: 'succeeded',
+							customer: 'cus_1',
+							latest_charge: 'ch_B',
+							invoice: { subscription: 'sub_B' },
+							metadata: {}
+						};
+					}
+					if (id === 'pi_C') {
+						return {
+							id: 'pi_C',
+							status: 'succeeded',
+							customer: 'cus_1',
+							latest_charge: 'ch_C',
+							invoice: { subscription: 'sub_C' },
+							metadata: {}
+						};
+					}
+					if (id === 'pi_D') {
+						return {
+							id: 'pi_D',
+							status: 'succeeded',
+							customer: 'cus_1',
+							latest_charge: 'ch_D',
+							invoice: { subscription: 'sub_D' },
+							metadata: {}
+						};
+					}
+					throw new Error(`Unexpected PI ${id}`);
+				}
+			},
+			subscriptions: {
+				async retrieve(id) {
+					const sub = liveStripeSubs.get(id);
+					if (!sub) throw new Error(`Unknown sub ${id}`);
+					return structuredClone(sub);
+				},
+				async cancel(id, params, requestOpts) {
+					assert.equal(requestOpts?.idempotencyKey, undefined);
+					canceledSubs.push(id);
+					const sub = liveStripeSubs.get(id);
+					if (sub) sub.status = 'canceled';
+					return { id, status: 'canceled' };
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: [] };
+				},
+				async create(params, requestOpts) {
+					assert.equal(requestOpts?.idempotencyKey, undefined);
+					refundCalls.push(params);
+					return { id: `re_${refundCalls.length}`, status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	const [resB, resC] = await Promise.all([
+		finalizeMembershipPaymentIntent({
+			cookies: {},
+			groupSlug: 'tempe-bicycle-action-group',
+			payload: { payment_intent_id: 'pi_B' }
+		}),
+		handleMembershipStripeEvent(
+			{
+				type: 'invoice.paid',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'in_C',
+						customer: 'cus_1',
+						subscription: 'sub_C',
+						payment_intent: 'pi_C',
+						charge: 'ch_C',
+						lines: { data: [{ period: { end: 1802700000 } }] }
+					}
+				}
+			},
+			serviceSupabase
+		)
+	]);
+
+	assert.equal(resB.ok, true);
+	assert.equal(resC.ok, true);
+
+	// Exactly one live Stripe subscription remains active, matching the stored billing pointer
+	const activeSubIds = [...liveStripeSubs.values()]
+		.filter((sub) => sub.status === 'active')
+		.map((sub) => sub.id);
+	assert.equal(activeSubIds.length, 1);
+	const winningSubId = activeSubIds[0];
+	const losingSubId = winningSubId === 'sub_B' ? 'sub_C' : 'sub_B';
+	const losingPiId = winningSubId === 'sub_B' ? 'pi_C' : 'pi_B';
+
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, winningSubId);
+	assert.equal(
+		tables.group_memberships[0].tier_id,
+		winningSubId === 'sub_B' ? 'tier_advocate' : 'tier_custom'
+	);
+	assert.ok(canceledSubs.includes('sub_A'), 'predecessor sub_A must be canceled');
+	assert.ok(canceledSubs.includes(losingSubId), 'losing replacement subscription must be canceled');
+	assert.equal(refundCalls.length, 1);
+	assert.equal(refundCalls[0].payment_intent, losingPiId);
+	assert.equal(refundCalls[0].reason, 'duplicate');
+
+	const transitions = tables.group_membership_payment_transitions;
+	assert.equal(transitions.length, 2);
+	assert.equal(transitions.filter((row) => row.resolution === 'winner_completed').length, 1);
+	assert.equal(transitions.filter((row) => row.resolution === 'loser_reconciled').length, 1);
+
+	// Part B: Concurrent recurring upgrade vs one-time lifetime upgrade
+	const currentWinnerSeq = String(
+		transitions.find((row) => row.resolution === 'winner_completed').transition_seq
+	);
+	liveStripeSubs.set('sub_D', {
+		id: 'sub_D',
+		status: 'active',
+		customer: 'cus_1',
+		current_period_end: 1805000000,
+		latest_invoice: {
+			id: 'in_D',
+			payment_intent: { id: 'pi_D', status: 'succeeded', latest_charge: 'ch_D' }
+		},
+		metadata: {
+			membership_flow: 'group_membership',
+			membership_group_id: 'group_1',
+			membership_tier_id: 'tier_supporter',
+			membership_user_id: 'user_1',
+			membership_billing_type: 'recurring',
+			membership_interval_unit: 'year',
+			membership_amount_cents: '5000',
+			membership_predecessor_sub_id: winningSubId,
+			membership_predecessor_seq: currentWinnerSeq,
+			membership_supersedes_sub_id: winningSubId
+		}
+	});
+
+	const [resRecurring, resOneTime] = await Promise.all([
+		handleMembershipStripeEvent(
+			{
+				type: 'invoice.paid',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'in_D',
+						customer: 'cus_1',
+						subscription: 'sub_D',
+						payment_intent: 'pi_D',
+						charge: 'ch_D',
+						lines: { data: [{ period: { end: 1805000000 } }] }
+					}
+				}
+			},
+			serviceSupabase
+		),
+		handleMembershipStripeEvent(
+			{
+				type: 'payment_intent.succeeded',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'pi_lifetime',
+						status: 'succeeded',
+						customer: 'cus_1',
+						latest_charge: 'ch_lifetime',
+						metadata: {
+							membership_flow: 'group_membership',
+							membership_group_id: 'group_1',
+							membership_tier_id: 'tier_lifetime',
+							membership_user_id: 'user_1',
+							membership_billing_type: 'one_time',
+							membership_amount_cents: '10000',
+							membership_predecessor_sub_id: winningSubId,
+							membership_predecessor_seq: currentWinnerSeq,
+							membership_supersedes_sub_id: winningSubId
+						}
+					}
+				}
+			},
+			serviceSupabase
+		)
+	]);
+	assert.equal(resRecurring.ok, true);
+	assert.equal(resOneTime.ok, true);
+	assert.equal(refundCalls.length, 2, 'losing payment in recurring-vs-onetime race is refunded');
+	if (tables.group_memberships[0].tier_id === 'tier_lifetime') {
+		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+		assert.equal(liveStripeSubs.get('sub_D')?.status, 'canceled');
+	} else {
+		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_D');
+		assert.equal(refundCalls[1].payment_intent, 'pi_lifetime');
+	}
+
+	// Part C: Concurrent initial checkouts from brand-new user (none predecessor)
+	const newUserRefunds = [];
+	const newUserSubs = new Map([
+		[
+			'sub_init_1',
+			{
+				id: 'sub_init_1',
+				status: 'active',
+				customer: 'cus_new',
+				current_period_end: 1805000000,
+				latest_invoice: {
+					id: 'in_init_1',
+					payment_intent: { id: 'pi_init_1', status: 'succeeded' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_supporter',
+					membership_user_id: 'user_new',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '500',
+					membership_predecessor_sub_id: 'none',
+					membership_predecessor_seq: '0'
+				}
+			}
+		],
+		[
+			'sub_init_2',
+			{
+				id: 'sub_init_2',
+				status: 'active',
+				customer: 'cus_new',
+				current_period_end: 1805000000,
+				latest_invoice: {
+					id: 'in_init_2',
+					payment_intent: { id: 'pi_init_2', status: 'succeeded' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_advocate',
+					membership_user_id: 'user_new',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '1500',
+					membership_predecessor_sub_id: 'none',
+					membership_predecessor_seq: '0'
+				}
+			}
+		]
+	]);
+
+	const { tables: initTables, serviceSupabase: initDb } = setupHarness({
+		user: { id: 'user_new', email: 'new@example.org' },
+		stripeMock: {
+			subscriptions: {
+				async retrieve(id) {
+					return structuredClone(newUserSubs.get(id));
+				},
+				async cancel(id) {
+					const s = newUserSubs.get(id);
+					if (s) s.status = 'canceled';
+					return { id, status: 'canceled' };
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: [] };
+				},
+				async create(params) {
+					newUserRefunds.push(params);
+					return { id: 're_init', status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	await Promise.all([
+		handleMembershipStripeEvent(
+			{
+				type: 'invoice.paid',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'in_init_1',
+						customer: 'cus_new',
+						subscription: 'sub_init_1',
+						payment_intent: 'pi_init_1'
+					}
+				}
+			},
+			initDb
+		),
+		handleMembershipStripeEvent(
+			{
+				type: 'invoice.paid',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'in_init_2',
+						customer: 'cus_new',
+						subscription: 'sub_init_2',
+						payment_intent: 'pi_init_2'
+					}
+				}
+			},
+			initDb
+		)
+	]);
+
+	assert.equal(initTables.group_memberships.length, 1);
+	assert.equal(newUserRefunds.length, 1);
+	const remainingInitActive = [...newUserSubs.values()].filter((s) => s.status === 'active');
+	assert.equal(remainingInitActive.length, 1);
+	assert.equal(
+		initTables.group_membership_billing[0].stripe_subscription_id,
+		remainingInitActive[0].id
+	);
+});
+
+test('interruption and crash recovery preserve winner exclusivity and finish loser cancel/refund idempotently', async () => {
+	// Part A & B: Winner crash before billing upsert AND after billing upsert before membership update
+	let failBillingUpsert = true;
+	let failMembershipUpdate = false;
+	let failLoserRefund = false;
+	let failLoserMarkReconciled = false;
+	let refundAlreadyCreatedInStripe = false;
+	const refundCalls = [];
+	const canceledSubs = [];
+
+	const stripeSubs = new Map([
+		[
+			'sub_old',
+			{
+				id: 'sub_old',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1800000000,
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_supporter',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '500'
+				}
+			}
+		],
+		[
+			'sub_win',
+			{
+				id: 'sub_win',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1803000000,
+				latest_invoice: {
+					id: 'in_win',
+					payment_intent: { id: 'pi_win', status: 'succeeded', latest_charge: 'ch_win' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_advocate',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '1500',
+					membership_predecessor_sub_id: 'sub_old',
+					membership_predecessor_seq: '0',
+					membership_supersedes_sub_id: 'sub_old'
+				}
+			}
+		],
+		[
+			'sub_lose_crash',
+			{
+				id: 'sub_lose_crash',
+				status: 'active',
+				customer: 'cus_1',
+				current_period_end: 1803000000,
+				latest_invoice: {
+					id: 'in_lose',
+					payment_intent: { id: 'pi_lose', status: 'succeeded', latest_charge: 'ch_lose' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_custom',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '3000',
+					membership_predecessor_sub_id: 'sub_old',
+					membership_predecessor_seq: '0',
+					membership_supersedes_sub_id: 'sub_old'
+				}
+			}
+		]
+	]);
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_crash',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_crash',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_1',
+				stripe_subscription_id: 'sub_old',
+				last_payment_status: 'paid'
+			}
+		],
+		shouldFailOperation({ table, mode, payload }) {
+			if (failBillingUpsert && table === 'group_membership_billing' && mode === 'upsert') {
+				return 'simulated crash before billing upsert';
+			}
+			if (
+				failMembershipUpdate &&
+				table === 'group_memberships' &&
+				mode === 'update' &&
+				payload?.tier_id === 'tier_advocate'
+			) {
+				return 'simulated crash after billing upsert before membership tier update';
+			}
+			if (
+				failLoserMarkReconciled &&
+				table === 'group_membership_payment_transitions' &&
+				mode === 'update' &&
+				payload?.resolution === 'loser_reconciled'
+			) {
+				return 'simulated crash before marking loser reconciled';
+			}
+			return null;
+		},
+		stripeMock: {
+			webhooks: {
+				constructEvent(rawBody) {
+					return JSON.parse(rawBody);
+				}
+			},
+			paymentIntents: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'succeeded',
+						customer: 'cus_1',
+						latest_charge: id === 'pi_win' ? 'ch_win' : 'ch_lose',
+						invoice: { subscription: id === 'pi_win' ? 'sub_win' : 'sub_lose_crash' },
+						metadata: {}
+					};
+				}
+			},
+			subscriptions: {
+				async retrieve(id) {
+					return structuredClone(stripeSubs.get(id));
+				},
+				async cancel(id) {
+					canceledSubs.push(id);
+					const sub = stripeSubs.get(id);
+					if (sub) {
+						if (sub.status === 'canceled') {
+							const err = /** @type {any} */ (new Error(`No such subscription: '${id}'`));
+							err.code = 'resource_missing';
+							throw err;
+						}
+						sub.status = 'canceled';
+					}
+					return { id, status: 'canceled' };
+				}
+			},
+			refunds: {
+				async list({ payment_intent }) {
+					if (refundAlreadyCreatedInStripe && payment_intent === 'pi_lose') {
+						return { data: [{ id: 're_existing', status: 'succeeded' }] };
+					}
+					return { data: [] };
+				},
+				async create(params) {
+					if (failLoserRefund) {
+						throw new Error('Stripe transient refund error');
+					}
+					refundAlreadyCreatedInStripe = true;
+					refundCalls.push(params);
+					return { id: 're_lose_1', status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	// Step 1: Winner claims winner_pending, cancels sub_old, then crashes before billing upsert
+	await assert.rejects(
+		() =>
+			handleMembershipStripeEvent(
+				{
+					type: 'invoice.paid',
+					account: 'acct_tbag',
+					data: {
+						object: {
+							id: 'in_win',
+							customer: 'cus_1',
+							subscription: 'sub_win',
+							payment_intent: 'pi_win'
+						}
+					}
+				},
+				serviceSupabase
+			),
+		/simulated crash before billing upsert/
+	);
+	assert.equal(stripeSubs.get('sub_old')?.status, 'canceled');
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'winner_pending');
+
+	// Step 2: While sub_win is winner_pending, customer.subscription.deleted for sub_old arrives:
+	// it clears the stale pointer if matching, and MUST NOT mark mem_crash cancelled!
+	const delRes = await handleMembershipStripeEvent(
+		{
+			type: 'customer.subscription.deleted',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'sub_old',
+					status: 'canceled',
+					metadata: stripeSubs.get('sub_old')?.metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(delRes.ok, true);
+	assert.equal(tables.group_memberships[0].status, 'active');
+
+	// Step 3: Concurrent zero-payment downgrade is rejected with 409 while winner_pending is in flight
+	const zeroConflict = await applyZeroPaymentMembership({
+		serviceSupabase,
+		groupId: 'group_1',
+		userId: 'user_1',
+		tier: tables.group_membership_tiers[0],
+		billingInterval: null,
+		source: 'online',
+		status: 'active'
+	});
+	assert.equal(zeroConflict.ok, false);
+	assert.equal(zeroConflict.status, 409);
+
+	// Step 4: Loser arrives while winner is still winner_pending, cancels sub_lose_crash, then refund fails -> HTTP 500
+	failLoserRefund = true;
+	const loseEventBody = JSON.stringify({
+		id: 'evt_lose_1',
+		type: 'invoice.paid',
+		account: 'acct_tbag',
+		data: {
+			object: {
+				id: 'in_lose',
+				customer: 'cus_1',
+				subscription: 'sub_lose_crash',
+				payment_intent: 'pi_lose',
+				charge: 'ch_lose'
+			}
+		}
+	});
+	const loseWebhook500 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: loseEventBody
+		})
+	});
+	assert.equal(loseWebhook500.status, 500);
+	assert.equal(stripeSubs.get('sub_lose_crash')?.status, 'canceled');
+
+	// Step 5: Loser retries when sub_lose_crash is ALREADY 'canceled' in Stripe; refund succeeds,
+	// then DB crashes before marking loser_reconciled -> HTTP 500
+	failLoserRefund = false;
+	failLoserMarkReconciled = true;
+	const loseWebhook500Db = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: loseEventBody
+		})
+	});
+	assert.equal(loseWebhook500Db.status, 500);
+	assert.equal(refundCalls.length, 1);
+
+	// Step 6: Loser retries a third time; refunds.list sees existing refund so NO duplicate refund is issued,
+	// and row transitions to loser_reconciled (HTTP 200)
+	failLoserMarkReconciled = false;
+	const loseWebhook200 = await postStripeWebhookRoute({
+		request: new Request('https://3fp.org/api/stripe/webhook', {
+			method: 'POST',
+			headers: { 'stripe-signature': 'sig_test' },
+			body: loseEventBody
+		})
+	});
+	assert.equal(loseWebhook200.status, 200);
+	assert.equal(refundCalls.length, 1, 'must not issue a second refund after crash recovery');
+	const loserRow = tables.group_membership_payment_transitions.find(
+		(r) => r.stripe_subscription_id === 'sub_lose_crash'
+	);
+	assert.equal(loserRow.resolution, 'loser_reconciled');
+
+	// Step 7: Winner retries; billing upsert succeeds, then crashes before group_memberships.update
+	failBillingUpsert = false;
+	failMembershipUpdate = true;
+	await assert.rejects(
+		() =>
+			handleMembershipStripeEvent(
+				{
+					type: 'invoice.paid',
+					account: 'acct_tbag',
+					data: {
+						object: {
+							id: 'in_win',
+							customer: 'cus_1',
+							subscription: 'sub_win',
+							payment_intent: 'pi_win'
+						}
+					}
+				},
+				serviceSupabase
+			),
+		/simulated crash after billing upsert/
+	);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_win');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_supporter');
+
+	// Step 8: Winner retries invoice.paid again; pendingWinnerRecovery finishes tier update & winner_completed
+	failMembershipUpdate = false;
+	const winRecovered = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_win',
+					customer: 'cus_1',
+					subscription: 'sub_win',
+					payment_intent: 'pi_win',
+					lines: { data: [{ period: { end: 1803000000 } }] }
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(winRecovered.ok, true);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_advocate');
+	const winnerRow = tables.group_membership_payment_transitions.find(
+		(r) => r.stripe_subscription_id === 'sub_win'
+	);
+	assert.equal(winnerRow.resolution, 'winner_completed');
+});
+
+test('webhook replays on reconciled losers and historical winners are idempotent and sequential A -> B -> C upgrades succeed', async () => {
+	const canceledSubs = [];
+	const refundCalls = [];
+	const stripeSubs = new Map([
+		[
+			'sub_seq_A',
+			{
+				id: 'sub_seq_A',
+				status: 'active',
+				customer: 'cus_seq',
+				current_period_end: 1800000000,
+				latest_invoice: {
+					id: 'in_seq_A',
+					payment_intent: { id: 'pi_seq_A', status: 'succeeded' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_supporter',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '500',
+					membership_predecessor_sub_id: 'none',
+					membership_predecessor_seq: '0'
+				}
+			}
+		],
+		[
+			'sub_seq_loser',
+			{
+				id: 'sub_seq_loser',
+				status: 'active',
+				customer: 'cus_seq',
+				current_period_end: 1800000000,
+				latest_invoice: {
+					id: 'in_seq_loser',
+					payment_intent: { id: 'pi_seq_loser', status: 'succeeded' }
+				},
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_advocate',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '1500',
+					membership_predecessor_sub_id: 'none',
+					membership_predecessor_seq: '0'
+				}
+			}
+		]
+	]);
+
+	const { tables, serviceSupabase } = setupHarness({
+		stripeMock: {
+			customers: {
+				async create() {
+					return { id: 'cus_seq' };
+				},
+				async retrieve() {
+					return { id: 'cus_seq' };
+				}
+			},
+			checkout: {
+				sessions: {
+					async create(params) {
+						const nextId = stripeSubs.has('sub_seq_B') ? 'sub_seq_C' : 'sub_seq_B';
+						stripeSubs.set(nextId, {
+							id: nextId,
+							status: 'active',
+							customer: 'cus_seq',
+							current_period_end: 1805000000,
+							latest_invoice: {
+								id: `in_${nextId}`,
+								payment_intent: { id: `pi_${nextId}`, status: 'succeeded' }
+							},
+							metadata: { ...params.subscription_data.metadata }
+						});
+						return {
+							id: `cs_${nextId}`,
+							url: `https://checkout.stripe.com/${nextId}`,
+							metadata: params.metadata
+						};
+					}
+				}
+			},
+			subscriptions: {
+				async retrieve(id) {
+					return structuredClone(stripeSubs.get(id));
+				},
+				async cancel(id) {
+					canceledSubs.push(id);
+					const sub = stripeSubs.get(id);
+					if (sub) sub.status = 'canceled';
+					return { id, status: 'canceled' };
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: [] };
+				},
+				async create(params) {
+					refundCalls.push(params);
+					return { id: `re_${refundCalls.length}`, status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	// 1. Activate initial sub_seq_A
+	await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_seq_A',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_A',
+					payment_intent: 'pi_seq_A'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_seq_A');
+
+	// 2. Loser sub_seq_loser arrives and is reconciled once
+	const loseFirst = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_seq_loser',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_loser',
+					payment_intent: 'pi_seq_loser'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(loseFirst.reconciled, true);
+	assert.equal(refundCalls.length, 1);
+
+	// 3. Replaying invoice.paid AND checkout.session.completed for reconciled loser is a pure no-op
+	const loseReplayInvoice = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_seq_loser',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_loser',
+					payment_intent: 'pi_seq_loser'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	const loseReplayCheckout = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_seq_loser',
+					payment_status: 'paid',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_loser',
+					metadata: stripeSubs.get('sub_seq_loser')?.metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(loseReplayInvoice.reconciled, true);
+	assert.equal(loseReplayCheckout.reconciled, true);
+	assert.equal(refundCalls.length, 1, 'replaying loser webhooks must not refund again');
+
+	// 4. Sequential upgrade A -> B via createMembershipCheckout
+	const checkoutB = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_advocate', billing_interval: 'month' },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(checkoutB.ok, true);
+	await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_sub_seq_B',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_B',
+					payment_intent: 'pi_sub_seq_B'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_seq_B');
+	assert.equal(refundCalls.length, 1, 'intentional upgrade A -> B must not refund A or B');
+
+	// 5. Replaying historical winner sub_seq_A after A -> B upgrade is skipped without refunding sub_seq_A
+	const replayHistoricalA = await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_seq_A',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_A',
+					payment_intent: 'pi_seq_A'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(replayHistoricalA.ok, true);
+	assert.equal(replayHistoricalA.matched, false);
+	const replayHistoricalACheckout = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_seq_A',
+					payment_status: 'paid',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_A',
+					metadata: stripeSubs.get('sub_seq_A')?.metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(replayHistoricalACheckout.skipped, true);
+	assert.equal(refundCalls.length, 1);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_seq_B');
+
+	// 6. Sequential upgrade B -> C via createMembershipCheckout
+	const checkoutC = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_custom',
+			billing_interval: 'month',
+			custom_amount_cents: 2200
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(checkoutC.ok, true);
+	await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_sub_seq_C',
+					customer: 'cus_seq',
+					subscription: 'sub_seq_C',
+					payment_intent: 'pi_sub_seq_C'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_seq_C');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_custom');
+	assert.equal(refundCalls.length, 1, 'intentional upgrade B -> C must not refund B or C');
+	assert.ok(canceledSubs.includes('sub_seq_A'));
+	assert.ok(canceledSubs.includes('sub_seq_B'));
+});
+
+test('stale checkout or payment-intent completion after another upgrade or free downgrade is canceled and refunded without overwriting state', async () => {
+	const canceledSubs = [];
+	const refundCalls = [];
+	/** @type {Map<string, any>} */
+	const stripeSubs = new Map([
+		[
+			'sub_base',
+			{
+				id: 'sub_base',
+				status: 'active',
+				customer: 'cus_stale',
+				current_period_end: 1800000000,
+				metadata: {
+					membership_flow: 'group_membership',
+					membership_group_id: 'group_1',
+					membership_tier_id: 'tier_supporter',
+					membership_user_id: 'user_1',
+					membership_billing_type: 'recurring',
+					membership_interval_unit: 'month',
+					membership_amount_cents: '500'
+				}
+			}
+		]
+	]);
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_stale',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_stale',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_stale',
+				stripe_subscription_id: 'sub_base',
+				last_payment_status: 'paid'
+			}
+		],
+		stripeMock: {
+			customers: {
+				async retrieve() {
+					return { id: 'cus_stale' };
+				}
+			},
+			checkout: {
+				sessions: {
+					async create(params) {
+						return {
+							id: 'cs_tab1_stale',
+							url: 'https://checkout.stripe.com/cs_tab1_stale',
+							metadata: params.metadata,
+							subscription_data: params.subscription_data
+						};
+					}
+				}
+			},
+			paymentIntents: {
+				async retrieve(id) {
+					if (id === 'pi_stale_after_free') {
+						return {
+							id: 'pi_stale_after_free',
+							status: 'succeeded',
+							customer: 'cus_stale',
+							latest_charge: 'ch_stale_free',
+							invoice: { subscription: 'sub_stale_after_free' },
+							metadata: {}
+						};
+					}
+					if (id === 'pi_tab1_stale') {
+						return {
+							id: 'pi_tab1_stale',
+							status: 'succeeded',
+							customer: 'cus_stale',
+							latest_charge: 'ch_tab1_stale',
+							invoice: { subscription: 'sub_tab1_stale' },
+							metadata: {}
+						};
+					}
+					throw new Error(`Unexpected PI ${id}`);
+				}
+			},
+			subscriptions: {
+				async retrieve(id) {
+					return structuredClone(stripeSubs.get(id));
+				},
+				async cancel(id) {
+					canceledSubs.push(id);
+					const sub = stripeSubs.get(id);
+					if (sub) sub.status = 'canceled';
+					return { id, status: 'canceled' };
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: [] };
+				},
+				async create(params) {
+					refundCalls.push(params);
+					return { id: `re_stale_${refundCalls.length}`, status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	// Tab 1 opens a checkout session while sub_base (seq 0) is active
+	const staleCheckoutInit = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_custom', billing_interval: 'month', custom_amount_cents: 1800 },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(staleCheckoutInit.ok, true);
+
+	// Tab 2 upgrades sub_base -> sub_winner first
+	stripeSubs.set('sub_winner', {
+		id: 'sub_winner',
+		status: 'active',
+		customer: 'cus_stale',
+		current_period_end: 1804000000,
+		latest_invoice: {
+			id: 'in_winner',
+			payment_intent: { id: 'pi_winner', status: 'succeeded' }
+		},
+		metadata: {
+			membership_flow: 'group_membership',
+			membership_group_id: 'group_1',
+			membership_tier_id: 'tier_advocate',
+			membership_user_id: 'user_1',
+			membership_billing_type: 'recurring',
+			membership_interval_unit: 'month',
+			membership_amount_cents: '1500',
+			membership_predecessor_sub_id: 'sub_base',
+			membership_predecessor_seq: '0',
+			membership_supersedes_sub_id: 'sub_base'
+		}
+	});
+	await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_winner',
+					customer: 'cus_stale',
+					subscription: 'sub_winner',
+					payment_intent: 'pi_winner'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_winner');
+
+	// Now Tab 1's older checkout completes (stamped with predecessor sub_base / seq 0)
+	stripeSubs.set('sub_tab1_stale', {
+		id: 'sub_tab1_stale',
+		status: 'active',
+		customer: 'cus_stale',
+		current_period_end: 1804100000,
+		latest_invoice: {
+			id: 'in_tab1_stale',
+			status: 'paid',
+			subscription: 'sub_tab1_stale',
+			payment_intent: { id: 'pi_tab1_stale', status: 'succeeded' }
+		},
+		metadata: {
+			membership_flow: 'group_membership',
+			membership_group_id: 'group_1',
+			membership_tier_id: 'tier_custom',
+			membership_user_id: 'user_1',
+			membership_billing_type: 'recurring',
+			membership_interval_unit: 'month',
+			membership_amount_cents: '1800',
+			membership_predecessor_sub_id: 'sub_base',
+			membership_predecessor_seq: '0',
+			membership_supersedes_sub_id: 'sub_base'
+		}
+	});
+	const staleRes = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_tab1_stale',
+					payment_status: 'paid',
+					customer: 'cus_stale',
+					subscription: 'sub_tab1_stale',
+					metadata: stripeSubs.get('sub_tab1_stale')?.metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(staleRes.reconciled, true);
+	assert.equal(stripeSubs.get('sub_tab1_stale')?.status, 'canceled');
+	assert.equal(refundCalls.length, 1);
+	assert.equal(refundCalls[0].payment_intent, 'pi_tab1_stale');
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, 'sub_winner');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_advocate');
+
+	// Part B: Stale PaymentIntent created while on sub_winner (seq 1) completing AFTER user downgrades to free
+	stripeSubs.set('sub_stale_after_free', {
+		id: 'sub_stale_after_free',
+		status: 'active',
+		customer: 'cus_stale',
+		current_period_end: 1805000000,
+		latest_invoice: {
+			id: 'in_stale_after_free',
+			status: 'paid',
+			subscription: 'sub_stale_after_free',
+			payment_intent: { id: 'pi_stale_after_free', status: 'succeeded' }
+		},
+		metadata: {
+			membership_flow: 'group_membership',
+			membership_group_id: 'group_1',
+			membership_tier_id: 'tier_supporter',
+			membership_user_id: 'user_1',
+			membership_billing_type: 'recurring',
+			membership_interval_unit: 'year',
+			membership_amount_cents: '5000',
+			membership_predecessor_sub_id: 'sub_winner',
+			membership_predecessor_seq: '1',
+			membership_supersedes_sub_id: 'sub_winner'
+		}
+	});
+
+	// User downgrades to Neighbor (tier_free) first
+	const downgradeRes = await joinMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_free' }
+	});
+	assert.equal(downgradeRes.ok, true);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+
+	// Stale redirect completes via +page.server.js load -> reconciled without reviving paid tier
+	const mockPageFetch = async (path) => {
+		if (String(path).startsWith('/api/v1/groups')) {
+			return {
+				ok: true,
+				async json() {
+					return {
+						data: {
+							id: 'group_1',
+							slug: 'tempe-bicycle-action-group',
+							name: 'Tempe Bicycle Action Group'
+						}
+					};
+				}
+			};
+		}
+		if (String(path).includes('/membership/program')) {
+			return {
+				ok: true,
+				async json() {
+					return {
+						data: {
+							program: { id: 'prog_1', enabled: true, contribution_mode: 'donation' },
+							tiers: []
+						}
+					};
+				}
+			};
+		}
+		return {
+			ok: false,
+			async json() {
+				return {};
+			}
+		};
+	};
+	const pageData = await loadMembershipPage({
+		params: { slug: 'tempe-bicycle-action-group' },
+		cookies: {},
+		url: new URL(
+			'https://3fp.org/groups/tempe-bicycle-action-group/membership?payment_intent=pi_stale_after_free&redirect_status=succeeded'
+		),
+		fetch: mockPageFetch
+	});
+	assert.equal(pageData.payment_redirect?.status, 'reconciled');
+	assert.equal(pageData.payment_redirect?.superseded, true);
+	assert.equal(stripeSubs.get('sub_stale_after_free')?.status, 'canceled');
+	assert.equal(refundCalls.length, 2);
+	assert.equal(refundCalls[1].payment_intent, 'pi_stale_after_free');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+
+	const svelteSource = readFileSync(
+		new URL('../../routes/groups/[slug]/membership/+page.svelte', import.meta.url),
+		'utf8'
+	);
+	assert.match(
+		svelteSource,
+		/\['approved',\s*'payment_pending'\]\.includes\(latestApplication\.status\)/
+	);
+	assert.match(svelteSource, /initialPaymentRedirect\?\.superseded === true/);
+});
+
+test('private_request application behavior is consistent for existing active members vs non-active statuses and admin approvals', async () => {
+	/** @type {any} */
+	let capturedCheckoutMetadata = null;
+	const canceledSubs = [];
+
+	const { tables, serviceSupabase } = setupHarness({
+		accessMode: 'private_request',
+		memberships: [
+			{
+				id: 'mem_priv_active',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_priv_active',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_priv',
+				stripe_subscription_id: 'sub_priv_old',
+				last_payment_status: 'paid'
+			}
+		],
+		applications: [
+			{
+				id: 'app_completed_historical',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				status: 'completed',
+				selected_tier_id: 'tier_supporter',
+				submitted_at: '2025-12-15T00:00:00.000Z'
+			},
+			{
+				id: 'app_open_upgrade',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				status: 'approved',
+				selected_tier_id: 'tier_advocate',
+				contact_email: 'rider@example.org',
+				submitted_at: '2026-01-10T00:00:00.000Z'
+			}
+		],
+		stripeMock: {
+			customers: {
+				async create() {
+					return { id: 'cus_priv' };
+				},
+				async retrieve() {
+					return { id: 'cus_priv' };
+				},
+				async update() {
+					return { id: 'cus_priv' };
+				}
+			},
+			products: {
+				async retrieve(id) {
+					return { id, active: true };
+				},
+				async update(id) {
+					return { id, active: true };
+				}
+			},
+			prices: {
+				async retrieve(id) {
+					return {
+						id,
+						active: true,
+						currency: 'usd',
+						unit_amount: 1500,
+						recurring: { interval: 'month', interval_count: 1 }
+					};
+				},
+				async create() {
+					return { id: 'price_advocate_month' };
+				}
+			},
+			checkout: {
+				sessions: {
+					async create(params) {
+						capturedCheckoutMetadata = params.subscription_data?.metadata || params.metadata;
+						return {
+							id: 'cs_priv_1',
+							url: 'https://checkout.stripe.com/cs_priv_1'
+						};
+					}
+				}
+			},
+			subscriptions: {
+				async create(params) {
+					return {
+						id: 'sub_priv_new',
+						status: 'incomplete',
+						metadata: params.metadata,
+						latest_invoice: {
+							id: 'in_priv_new',
+							payment_intent: {
+								id: 'pi_priv_new',
+								status: 'requires_payment_method',
+								client_secret: 'pi_priv_new_secret_123'
+							}
+						}
+					};
+				},
+				async retrieve(id) {
+					if (id === 'sub_priv_old') {
+						return { id: 'sub_priv_old', status: 'active', customer: 'cus_priv', metadata: {} };
+					}
+					return {
+						id: 'sub_priv_new',
+						status: 'active',
+						customer: 'cus_priv',
+						current_period_end: 1805000000,
+						latest_invoice: {
+							id: 'in_priv_new',
+							payment_intent: { id: 'pi_priv_new', status: 'succeeded' }
+						},
+						metadata: {
+							membership_flow: 'group_membership',
+							membership_group_id: 'group_1',
+							membership_tier_id: 'tier_advocate',
+							membership_user_id: 'user_1',
+							membership_billing_type: 'recurring',
+							membership_interval_unit: 'month',
+							membership_amount_cents: '1500',
+							membership_application_id: 'app_open_upgrade',
+							membership_predecessor_sub_id: 'sub_priv_old',
+							membership_predecessor_seq: '0',
+							membership_supersedes_sub_id: 'sub_priv_old'
+						}
+					};
+				},
+				async cancel(id) {
+					canceledSubs.push(id);
+					return { id, status: 'canceled' };
+				}
+			}
+		}
+	});
+
+	// 1. Existing active member calling applyForMembership receives 409 and creates no duplicate application
+	const applyActiveRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { selected_tier_id: 'tier_advocate', answers: [] },
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(applyActiveRes.ok, false);
+	assert.equal(applyActiveRes.status, 409);
+	assert.equal(tables.group_membership_applications.length, 2);
+
+	// 2. Passing historical completed application_id to createMembershipCheckout is ignored for active members (succeeds)
+	const checkoutWithHistoricalApp = await createMembershipCheckout({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_advocate',
+			billing_interval: 'month',
+			application_id: 'app_completed_historical'
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(checkoutWithHistoricalApp.ok, true);
+	assert.equal(capturedCheckoutMetadata?.membership_application_id || '', '');
+	assert.equal(
+		tables.group_membership_applications.find((a) => a.id === 'app_completed_historical')?.status,
+		'completed'
+	);
+
+	// 3. Passing an open approved application_id attaches it -> payment_pending -> completed upon payment
+	const piWithOpenApp = await createMembershipPaymentIntent({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: {
+			tier_id: 'tier_advocate',
+			billing_interval: 'month',
+			application_id: 'app_open_upgrade'
+		},
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership')
+	});
+	assert.equal(piWithOpenApp.ok, true);
+	assert.equal(
+		tables.group_membership_applications.find((a) => a.id === 'app_open_upgrade')?.status,
+		'payment_pending'
+	);
+
+	// 4. Manager approving a paid application for an active member stamps predecessor metadata without mutating membership early
+	tables.profiles[0].admin = true;
+	tables.group_membership_applications.push({
+		id: 'app_admin_paid',
+		group_id: 'group_1',
+		user_id: 'user_1',
+		status: 'submitted',
+		selected_tier_id: 'tier_advocate',
+		contact_email: 'rider@example.org',
+		submitted_at: '2026-01-12T00:00:00.000Z'
+	});
+	const adminApproveRes = await approveMembershipApplication({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		applicationId: 'app_admin_paid',
+		payload: { review_notes: 'Approved tier upgrade' },
+		requestUrl: new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership'),
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(adminApproveRes.ok, true);
+	assert.equal(adminApproveRes.data.requires_payment, true);
+	assert.equal(capturedCheckoutMetadata?.membership_predecessor_sub_id, 'sub_priv_old');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_supporter');
+
+	// Complete the upgrade -> closes app_open_upgrade to completed and cancels sub_priv_old
+	await handleMembershipStripeEvent(
+		{
+			type: 'invoice.paid',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'in_priv_new',
+					customer: 'cus_priv',
+					subscription: 'sub_priv_new',
+					payment_intent: 'pi_priv_new'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(
+		tables.group_membership_applications.find((a) => a.id === 'app_open_upgrade')?.status,
+		'completed'
+	);
+	assert.ok(canceledSubs.includes('sub_priv_old'));
+
+	// 5. Non-active member (e.g. cancelled) CANNOT bypass private_request, CAN submit a new application
+	tables.profiles[0].admin = false;
+	tables.group_memberships[0].status = 'cancelled';
+	const joinCancelled = await joinMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { tier_id: 'tier_free' }
+	});
+	assert.equal(joinCancelled.ok, false);
+	assert.equal(joinCancelled.status, 403);
+
+	const applyCancelledRes = await applyForMembership({
+		cookies: {},
+		groupSlug: 'tempe-bicycle-action-group',
+		payload: { selected_tier_id: 'tier_supporter', answers: [] },
+		fetchImpl: async () => new Response('{}', { status: 200 })
+	});
+	assert.equal(applyCancelledRes.ok, true);
+	assert.equal(applyCancelledRes.data.status, 'submitted');
 });

@@ -122,9 +122,11 @@
 	let statusMessage = $state(
 		initialPaymentRedirect?.completed === true
 			? 'Membership activated.'
-			: initialPaymentRedirect?.status === 'processing'
-				? 'Confirming your payment with Stripe…'
-				: ''
+			: initialPaymentRedirect?.superseded === true
+				? 'Another membership update already completed. Duplicate payment was canceled and refunded.'
+				: initialPaymentRedirect?.status === 'processing'
+					? 'Confirming your payment with Stripe…'
+					: ''
 	);
 	let memberActionBusy = $state(false);
 	let forceUpgradeCheckout = $state(false);
@@ -587,10 +589,14 @@
 	}
 
 	function buildPaymentPayload() {
+		const payableApplicationId =
+			latestApplication && ['approved', 'payment_pending'].includes(latestApplication.status)
+				? latestApplication.id
+				: null;
 		return {
 			tier_id: selectedTierId,
 			billing_interval: selectedBillingInterval,
-			application_id: latestApplication?.id || null,
+			application_id: payableApplicationId,
 			custom_amount_cents: selectedTierAllowsCustom ? customAmountCents : null,
 			profile: buildProfilePayload()
 		};
@@ -723,6 +729,16 @@
 		if (result?.completed) {
 			syncActivatedMembershipState();
 			setFeedback('Membership activated.');
+			stripRedirectQueryParams();
+			await refreshPageData();
+			syncActivatedMembershipState();
+			return;
+		}
+		if (result?.superseded === true) {
+			syncActivatedMembershipState();
+			setFeedback(
+				'Another membership update already completed. Duplicate payment was canceled and refunded.'
+			);
 			stripRedirectQueryParams();
 			await refreshPageData();
 			syncActivatedMembershipState();
@@ -1181,6 +1197,17 @@
 					syncActivatedMembershipState();
 					return;
 				}
+				if (result?.superseded === true) {
+					redirectState = 'reconciled';
+					redirectSuppressAutoPrepare = false;
+					syncActivatedMembershipState();
+					setFeedback(
+						'Another membership update already completed. Duplicate payment was canceled and refunded.'
+					);
+					await refreshPageData();
+					syncActivatedMembershipState();
+					return;
+				}
 				const nextStatus = String(result?.payment_status || 'processing')
 					.trim()
 					.toLowerCase();
@@ -1233,6 +1260,15 @@
 			redirectState = 'succeeded';
 			syncActivatedMembershipState(currentMembership);
 			setFeedback('Membership activated.');
+			return;
+		}
+
+		if (redirectInfo?.superseded === true) {
+			redirectState = 'reconciled';
+			syncActivatedMembershipState(currentMembership);
+			setFeedback(
+				'Another membership update already completed. Duplicate payment was canceled and refunded.'
+			);
 			return;
 		}
 
