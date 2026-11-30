@@ -1085,22 +1085,26 @@ export function sanitizeRideSponsorshipPreview(ride) {
 	const hosts = Array.isArray(ride.hosts)
 		? ride.hosts.map((host) => ({
 				userId: host?.userId ?? null,
-				profile: {
-					userId: host?.profile?.userId ?? null,
-					fullName: host?.profile?.fullName ?? null,
-					email: null
-				}
+				profile: host?.profile
+					? {
+							userId: host.profile.userId ?? null,
+							fullName: host.profile.fullName ?? null,
+							email: null
+						}
+					: null
 			}))
 		: [];
 	const groupManagers = Array.isArray(ride.groupManagers)
 		? ride.groupManagers.map((manager) => ({
 				userId: manager?.userId ?? null,
 				role: manager?.role ?? null,
-				profile: {
-					userId: manager?.profile?.userId ?? null,
-					fullName: manager?.profile?.fullName ?? null,
-					email: null
-				}
+				profile: manager?.profile
+					? {
+							userId: manager.profile.userId ?? null,
+							fullName: manager.profile.fullName ?? null,
+							email: null
+						}
+					: null
 			}))
 		: [];
 	return {

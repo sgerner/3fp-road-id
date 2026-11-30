@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import sharp from 'sharp';
@@ -1577,18 +1577,18 @@ test(
 				'true|true||Host ride summary.\\nMore information: https://hostclub.example.org/coffee-spin|Bring lights and cash for espresso.\\n\\nMore information:\\n\\nHost Club: https://hostclub.example.org/coffee-spin|15-17 mph social roll.\\nEvent link: https://hostclub.example.org/coffee-spin|<null>|<null>'
 			);
 
-			// Backup table row counts equal updated row counts on initial run (6 activity_events: 1,3,4,5,7,8; 7 ride_details: 1,3,4,5,7,8,9).
+			// Backup table candidate IDs and row counts match updated rows 1:1 on initial run (6 activity_events: 1,3,4,5,7,8; 7 ride_details: 1,3,4,5,7,8,9).
 			const activityCounts = run(
 				testDbUrl,
-				`select (select count(*) from public.activity_events_backfill_20261124)::text || '|' || (select count(*) from public.activity_events where updated_at > '2026-01-01T00:00:00Z')::text;`
+				`select (select count(*) from public.activity_events_backfill_20261124)::text || '|' || (select count(*) from public.activity_events where updated_at > '2026-01-01T00:00:00Z')::text || '|' || (select string_agg(right(id::text, 2), ',' order by id) from public.activity_events_backfill_20261124);`
 			);
-			assert.equal(activityCounts, '6|6');
+			assert.equal(activityCounts, '6|6|01,03,04,05,07,08');
 
 			const rideDetailsBackupCounts = run(
 				testDbUrl,
-				`select (select count(*) from public.ride_details_backfill_20261124)::text || '|' || (select count(*) from public.ride_details where updated_at > '2026-01-01T00:00:00Z')::text;`
+				`select (select count(*) from public.ride_details_backfill_20261124)::text || '|' || (select count(*) from public.ride_details where updated_at > '2026-01-01T00:00:00Z')::text || '|' || (select string_agg(right(activity_event_id::text, 2), ',' order by activity_event_id) from public.ride_details_backfill_20261124);`
 			);
-			assert.equal(rideDetailsBackupCounts, '7|7');
+			assert.equal(rideDetailsBackupCounts, '7|7|01,03,04,05,07,08,09');
 
 			// Re-run after inserting a new legacy imported row (Row 11): existing rows stay untouched, and Row 11 is appended to both backup tables before update.
 			const beforeRerunStamp = run(
@@ -1650,7 +1650,28 @@ test(
 				)
 			);
 
-			// Uncomment and execute the rollback block from the bottom of the migration and verify restoration across BOTH Run 1 and Run 2 rows.
+			// Simulate post-migration edits before running rollback:
+			// - Row 3: host edits activity_events.description + updated_at via RideEditor (relying on ride_details.external_event_url).
+			// - Row 4: direct SQL edit to ride_details.pace_notes without bumping updated_at.
+			run(
+				testDbUrl,
+				`
+				update public.activity_events
+				set description = 'Host updated route notes after migration.',
+					updated_at = '2027-01-15T00:00:00Z'
+				where id = '00000000-0000-0000-0000-000000000003';
+
+				update public.ride_details
+				set pace_notes = '19-21 mph updated race pace'
+				where activity_event_id = '00000000-0000-0000-0000-000000000004';
+				`
+			);
+
+			// Re-running the migration after post-migration edits must also leave Row 3 and Row 4 untouched.
+			run(testDbUrl, migrationSql);
+
+			// Uncomment and execute the conflict-aware rollback block from the bottom of the migration:
+			// unmodified rows from Run 1 and Run 2 restore cleanly, while Row 3 and Row 4 are preserved and reported in pg_temp.backfill_restore_conflicts.
 			const rollbackMarker = '-- Rollback (manual):';
 			const markerIndex = migrationSql.indexOf(rollbackMarker);
 			assert.ok(markerIndex !== -1, 'Expected commented rollback block at bottom of migration');
@@ -1660,7 +1681,11 @@ test(
 				.slice(1)
 				.map((line) => line.replace(/^--\s?/, ''))
 				.join('\n');
-			run(testDbUrl, uncommentedRollbackSql);
+			const conflictReport = run(
+				testDbUrl,
+				`${uncommentedRollbackSql}\nselect right(activity_event_id::text, 2) || ':' || activity_events_modified_since_migration::text || ':' || ride_details_modified_since_migration::text from pg_temp.backfill_restore_conflicts order by activity_event_id;`
+			);
+			assert.equal(conflictReport, '03:true:false\n04:false:true');
 
 			const restoredMeetupRow = run(
 				testDbUrl,
@@ -1684,6 +1709,228 @@ test(
 			assert.equal(
 				restoredLateSyncRow,
 				'Meetup event|Evening recovery spin.\\nMeetup event: https://www.meetup.com/late-sync/events/111/|13-15 mph conversational pace; regroup at coffee stop.\\nMeetup event: https://www.meetup.com/late-sync/events/111/|<null>|true|true'
+			);
+
+			// Row 3 post-migration description edit AND its migrated external_event_url are preserved (not overwritten or orphaned).
+			const preservedRow3 = run(
+				testDbUrl,
+				`select ae.description || '|' || (ae.updated_at = '2027-01-15T00:00:00Z')::text || '|' || coalesce(rd.external_event_url, '<null>') || '|' || coalesce(rd.external_organizer_name, '<null>')
+				 from public.activity_events ae
+				 join public.ride_details rd on rd.activity_event_id = ae.id
+				 where ae.id = '00000000-0000-0000-0000-000000000003';`
+			);
+			assert.equal(
+				preservedRow3,
+				'Host updated route notes after migration.|true|https://www.biketempe.org/events/roll|Bike Tempe'
+			);
+
+			// Row 4 post-migration pace_notes edit (even without an updated_at bump) AND its stripped description/external URLs are preserved.
+			const preservedRow4 = run(
+				testDbUrl,
+				`select replace(ae.description, E'\\n', ' / ') || '|' || rd.pace_notes || '|' || coalesce(rd.external_event_url, '<null>') || '|' || coalesce(rd.external_group_url, '<null>')
+				 from public.activity_events ae
+				 join public.ride_details rd on rd.activity_event_id = ae.id
+				 where ae.id = '00000000-0000-0000-0000-000000000004';`
+			);
+			assert.equal(
+				preservedRow4,
+				'Location: Zirconia, NC / Category: Gravel/Mtb|19-21 mph updated race pace|https://www.nccyclocross.com/|https://www.weeklyrides.com/index.php/rides-events/9343-nccx'
+			);
+		} finally {
+			run(databaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);
+
+test(
+	'structured external ride fields migration skips stale rows modified concurrently after planning while migrating clean candidates',
+	{ skip: !databaseUrl },
+	async () => {
+		if (!databaseUrl) return;
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+		const dbName = `ride_external_stale_guard_test_${process.pid}`;
+		/**
+		 * @param {string} connection
+		 * @param {string} sql
+		 */
+		const run = (connection, sql) =>
+			execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		const migrationSql = fs.readFileSync(
+			'supabase/migrations/20261126231500_add_structured_external_ride_fields.sql',
+			'utf8'
+		);
+
+		run(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
+		run(databaseUrl, `create database ${dbName}`);
+		url.pathname = `/${dbName}`;
+		const testDbUrl = url.toString();
+
+		try {
+			// Apply schema + initial empty migration so ride_details columns/constraints exist, then drop empty backup tables
+			// so we test concurrent READ COMMITTED writes against both activity_events and ride_details during initial backup creation.
+			run(
+				testDbUrl,
+				`
+				create table public.activity_events (
+					id uuid primary key,
+					activity_type text not null default 'ride',
+					source_event_id text null,
+					host_user_id uuid null,
+					host_group_id uuid null,
+					slug text not null unique,
+					title text not null,
+					summary text null,
+					description text null,
+					start_location_name text not null,
+					start_location_address text null,
+					updated_at timestamptz not null default '2026-01-01T00:00:00Z'
+				);
+
+				create table public.ride_details (
+					activity_event_id uuid primary key references public.activity_events(id) on delete cascade,
+					pace_notes text null,
+					updated_at timestamptz not null default '2026-01-01T00:00:00Z'
+				);
+
+				${migrationSql}
+
+				drop table public.activity_events_backfill_20261124;
+				drop table public.ride_details_backfill_20261124;
+
+				insert into public.activity_events (
+					id, activity_type, source_event_id, slug, title, summary, description, start_location_name, start_location_address, updated_at
+				) values
+					(
+						'00000000-0000-0000-0000-0000000000a1',
+						'ride',
+						'meetup:concurrent-a:1',
+						'meetup-concurrent-a',
+						'Concurrent Ride A',
+						'Morning spin.',
+						E'Morning spin.\n\nMeetup group: Alpha Club\nMeetup event: https://www.meetup.com/alpha/events/1/',
+						'Meetup event',
+						' Plaza A, 101 Main St, Tempe, AZ, US',
+						'2026-01-01T00:00:00Z'
+					),
+					(
+						'00000000-0000-0000-0000-0000000000b2',
+						'ride',
+						'meetup:concurrent-b:2',
+						'meetup-concurrent-b',
+						'Concurrent Ride B',
+						'Tempo ride.',
+						E'Tempo ride.\n\nMeetup group: Beta Club\nMeetup event: https://www.meetup.com/beta/events/2/',
+						'Meetup event',
+						'Plaza B, 202 Mill Ave, Tempe, AZ, US',
+						'2026-01-01T00:00:00Z'
+					),
+					(
+						'00000000-0000-0000-0000-0000000000c3',
+						'ride',
+						'meetup:clean-c:3',
+						'meetup-clean-c',
+						'Clean Candidate Ride C',
+						'Social loop.',
+						E'Social loop.\n\nMeetup group: Gamma Club\nMeetup event: https://www.meetup.com/gamma/events/3/',
+						'Meetup event',
+						'Plaza C, 303 Rural Rd, Tempe, AZ, US',
+						'2026-01-01T00:00:00Z'
+					);
+
+				insert into public.ride_details (activity_event_id, pace_notes, updated_at) values
+					('00000000-0000-0000-0000-0000000000a1', 'Morning spin.', '2026-01-01T00:00:00Z'),
+					('00000000-0000-0000-0000-0000000000b2', '18-20 mph tempo', '2026-01-01T00:00:00Z'),
+					('00000000-0000-0000-0000-0000000000c3', 'Social loop.', '2026-01-01T00:00:00Z');
+				`
+			);
+
+			// Session 2 holds uncommitted row updates on Ride A (activity_events) and Ride B (ride_details).
+			const session2 = spawn(
+				'psql',
+				[testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'],
+				{ stdio: ['pipe', 'pipe', 'pipe'] }
+			);
+			/** @type {import('node:child_process').ChildProcessWithoutNullStreams | null} */
+			let session1 = null;
+
+			try {
+				await new Promise((resolve, reject) => {
+					let out = '';
+					session2.stderr.on('data', (chunk) => reject(new Error(chunk.toString())));
+					session2.stdout.on('data', (chunk) => {
+						out += chunk.toString();
+						if (out.includes('SESSION2_LOCKED')) resolve(undefined);
+					});
+					session2.stdin.write(`
+						begin;
+						update public.activity_events
+						set description = 'Concurrent host edit on Ride A during planning',
+							updated_at = '2026-08-01T00:00:00Z'
+						where id = '00000000-0000-0000-0000-0000000000a1';
+						update public.ride_details
+						set pace_notes = 'Concurrent host pace edit on Ride B during planning',
+							updated_at = '2026-08-01T00:00:00Z'
+						where activity_event_id = '00000000-0000-0000-0000-0000000000b2';
+						select 'SESSION2_LOCKED';
+					`);
+				});
+
+				// Session 1 runs the full migration in READ COMMITTED: it observes pre-commit snapshots of A, B, and C
+				// during planning, then blocks on FOR NO KEY UPDATE until Session 2 commits.
+				session1 = spawn(
+					'psql',
+					[testDbUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'],
+					{ stdio: ['pipe', 'pipe', 'pipe'] }
+				);
+				let session1Stderr = '';
+				session1.stderr.on('data', (chunk) => {
+					session1Stderr += chunk.toString();
+				});
+				const session1Done = new Promise((resolve, reject) => {
+					session1?.on('exit', (code) => {
+						if (code === 0) resolve(undefined);
+						else reject(new Error(`Migration session exited ${code}: ${session1Stderr}`));
+					});
+				});
+				session1.stdin.end(`begin;\n${migrationSql}\ncommit;\n`);
+
+				const deadline = Date.now() + 10000;
+				while (Date.now() < deadline) {
+					const waitingLocks = run(
+						databaseUrl,
+						`select count(*)::text from pg_stat_activity where datname = '${dbName}' and wait_event_type = 'Lock';`
+					);
+					if (Number(waitingLocks) >= 1) break;
+					await new Promise((r) => setTimeout(r, 20));
+				}
+
+				session2.stdin.end('commit;\n');
+				await session1Done;
+			} finally {
+				session2.kill();
+				session1?.kill();
+			}
+
+			// Ride A and Ride B were skipped as stale (preserving concurrent edits and keeping footers intact since URLs were not saved),
+			// while Ride C was backed up and migrated cleanly with 1:1 backup/update parity.
+			const finalCheck = run(
+				testDbUrl,
+				`select
+					(select string_agg(right(id::text, 2), ',' order by id) from public.activity_events_backfill_20261124) || '|' ||
+					(select string_agg(right(activity_event_id::text, 2), ',' order by activity_event_id) from public.ride_details_backfill_20261124) || '|' ||
+					(select ae.description || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000a1') || '|' ||
+					(select replace(ae.description, E'\\n', '/') || ':' || rd.pace_notes || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000b2') || '|' ||
+					(select ae.start_location_name || ':' || ae.description || ':' || coalesce(rd.pace_notes, '<null>') || ':' || coalesce(rd.external_event_url, '<null>') from public.activity_events ae join public.ride_details rd on rd.activity_event_id = ae.id where ae.id = '00000000-0000-0000-0000-0000000000c3');`
+			);
+			assert.equal(
+				finalCheck,
+				'c3|c3|Concurrent host edit on Ride A during planning:<null>|Tempo ride.//Meetup group: Beta Club/Meetup event: https://www.meetup.com/beta/events/2/:Concurrent host pace edit on Ride B during planning:<null>|Plaza C:Social loop.:<null>:https://www.meetup.com/gamma/events/3/'
 			);
 		} finally {
 			run(databaseUrl, `drop database ${dbName} with (force)`);
