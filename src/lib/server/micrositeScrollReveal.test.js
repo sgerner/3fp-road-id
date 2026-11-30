@@ -19,6 +19,11 @@ const VIRTUAL_HARNESS_RESOLVED = resolve(
 	ROOT_DIR,
 	'src/routes/[siteSlug]/__virtual_scroll_reveal_harness.svelte'
 );
+const VIRTUAL_CLIENT_SHELL_ID = '/__virtual_scroll_reveal_client_shell.svelte';
+const VIRTUAL_CLIENT_SHELL_RESOLVED = resolve(
+	ROOT_DIR,
+	'src/routes/[siteSlug]/__virtual_scroll_reveal_client_shell.svelte'
+);
 
 const SVG_DATA_IMAGE =
 	'data:image/svg+xml;utf8,' +
@@ -211,7 +216,13 @@ function buildPartnerSiteFixture({ postCount = 48, photoCount = 12, assetCount =
  * @param {any} t
  */
 async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
 	try {
 		return await chromium.launch({
 			headless: true,
@@ -291,13 +302,23 @@ before(async () => {
 		'virtual:scroll-reveal-client': `
 			import { mount, unmount } from 'svelte';
 			import '/src/app.css';
-			import Harness from '${VIRTUAL_HARNESS_ID}';
+			import ClientShell from '${VIRTUAL_CLIENT_SHELL_ID}';
+			const routeModules = {
+				home: () => import('/src/routes/[siteSlug]/+page.svelte'),
+				subpage: () => import('/src/routes/[siteSlug]/[pageSlug]/+page.svelte'),
+				updates: () => import('/src/routes/[siteSlug]/updates/+page.svelte'),
+				gallery: () => import('/src/routes/[siteSlug]/gallery/+page.svelte'),
+				assets: () => import('/src/routes/[siteSlug]/assets/+page.svelte'),
+				join: () => import('/src/routes/[siteSlug]/join/+page.svelte')
+			};
+			const loader = routeModules[window.__FIXTURE_ROUTE] || routeModules.home;
+			const { default: PageComponent } = await loader();
 			const target = document.getElementById('app');
 			target.innerHTML = '';
-			const instance = mount(Harness, {
+			const instance = mount(ClientShell, {
 				target,
 				props: {
-					route: window.__FIXTURE_ROUTE,
+					PageComponent,
 					data: window.__FIXTURE_DATA
 				}
 			});
@@ -305,6 +326,17 @@ before(async () => {
 			window.__TEST_READY = true;
 		`
 	};
+
+	const clientShellSvelteSource = `<script>
+	import MicrositeLayout from '/src/routes/[siteSlug]/+layout.svelte';
+
+	let { PageComponent, data } = $props();
+</script>
+
+<MicrositeLayout {data}>
+	<PageComponent {data} />
+</MicrositeLayout>
+`;
 
 	const harnessSvelteSource = `<script>
 	import MicrositeLayout from '/src/routes/[siteSlug]/+layout.svelte';
@@ -377,11 +409,13 @@ before(async () => {
 				name: 'scroll-reveal-test-virtual-entries',
 				resolveId(id) {
 					if (id === VIRTUAL_HARNESS_ID) return VIRTUAL_HARNESS_RESOLVED;
+					if (id === VIRTUAL_CLIENT_SHELL_ID) return VIRTUAL_CLIENT_SHELL_RESOLVED;
 					if (id in virtualModules) return `\0${id}`;
 					return null;
 				},
 				load(id) {
 					if (id === VIRTUAL_HARNESS_RESOLVED) return harnessSvelteSource;
+					if (id === VIRTUAL_CLIENT_SHELL_RESOLVED) return clientShellSvelteSource;
 					if (id.startsWith('\0')) {
 						const key = id.slice(1);
 						if (key in virtualModules) return virtualModules[key];
@@ -530,6 +564,35 @@ async function gotoReadyPage(page, url) {
 	}
 }
 
+/**
+ * Opens a fresh Playwright page, navigates to `url`, runs `fn(page)`, and closes the page.
+ *
+ * @template T
+ * @param {import('playwright').BrowserContext} context
+ * @param {string} url
+ * @param {(page: import('playwright').Page) => Promise<T>} fn
+ * @param {{ width: number, height: number }} [viewport]
+ */
+async function withReadyPage(context, url, fn, viewport) {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const page = await context.newPage();
+		try {
+			if (viewport) await page.setViewportSize(viewport);
+			await gotoReadyPage(page, url);
+			return await fn(page);
+		} catch (err) {
+			const msg = String(/** @type {any} */ (err)?.message || err);
+			if (attempt < 2 && (msg.includes('Page crashed') || msg.includes('Target closed'))) {
+				continue;
+			}
+			throw err;
+		} finally {
+			await page.close().catch(() => {});
+		}
+	}
+	throw new Error(`Failed to open ready page for ${url}`);
+}
+
 after(async () => {
 	if (sharedHarness) {
 		await sharedHarness.close();
@@ -567,9 +630,6 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 
 	try {
 		const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
-		const page = await context.newPage();
-		/** @param {string} url */
-		const gotoReady = (url) => gotoReadyPage(page, url);
 
 		const viewports = [
 			{ width: 640, height: 400 },
@@ -589,66 +649,74 @@ test('Playwright verifies tall >6,000px sections reveal across zoomed and mobile
 
 		for (const vp of viewports) {
 			// 1. Tall updates archive section (> 6,000px)
-			await page.setViewportSize(vp);
-			await gotoReady(`${sharedHarness.origin}/__test/microsite-route?id=${updatesId}`);
+			await withReadyPage(
+				context,
+				`${sharedHarness.origin}/__test/microsite-route?id=${updatesId}`,
+				async (page) => {
+					await page.evaluate(async () => {
+						const sections = document.querySelectorAll('.microsite-updates-page > section');
+						const listSection = sections[1];
+						if (!listSection) throw new Error('Missing updates list section');
+						listSection.scrollIntoView({ block: 'start' });
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						// Position so only the first 4px of the >6,000px section intersect the viewport.
+						const rect = listSection.getBoundingClientRect();
+						window.scrollBy(0, rect.top - window.innerHeight + 4);
+					});
 
-			await page.evaluate(async () => {
-				const sections = document.querySelectorAll('.microsite-updates-page > section');
-				const listSection = sections[1];
-				if (!listSection) throw new Error('Missing updates list section');
-				listSection.scrollIntoView({ block: 'start' });
-				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-				// Position so only the first 4px of the >6,000px section intersect the viewport.
-				const rect = listSection.getBoundingClientRect();
-				window.scrollBy(0, rect.top - window.innerHeight + 4);
-			});
-
-			await page.waitForFunction(
-				() => {
-					const listSection = document.querySelectorAll('.microsite-updates-page > section')[1];
-					if (!listSection) return false;
-					return (
-						listSection.getBoundingClientRect().height > 6000 &&
-						listSection.classList.contains('is-visible') &&
-						getComputedStyle(listSection).opacity === '1'
+					await page.waitForFunction(
+						() => {
+							const listSection = document.querySelectorAll('.microsite-updates-page > section')[1];
+							if (!listSection) return false;
+							return (
+								listSection.getBoundingClientRect().height > 6000 &&
+								listSection.classList.contains('is-visible') &&
+								getComputedStyle(listSection).opacity === '1'
+							);
+						},
+						null,
+						{ timeout: 5_000 }
 					);
 				},
-				null,
-				{ timeout: 5_000 }
+				vp
 			);
 
 			// 2. State Safe-Passing Laws directory (> 6,000px when disclosures expand or on zoomed screens)
-			await page.setViewportSize(vp);
-			await gotoReady(`${sharedHarness.origin}/__test/microsite-route?id=${lawsId}`);
+			await withReadyPage(
+				context,
+				`${sharedHarness.origin}/__test/microsite-route?id=${lawsId}`,
+				async (page) => {
+					await page.evaluate(async () => {
+						const lawsSection = document.querySelector('.laws-directory-section');
+						if (!lawsSection) throw new Error('Missing .laws-directory-section');
+						// Expand state law entries so the section exceeds 6,000px at every viewport width.
+						for (const details of lawsSection.querySelectorAll('details.law-entry')) {
+							details.setAttribute('open', '');
+						}
+						// Scroll near the preceding block first so content-visibility settles above lawsSection,
+						// then place only the first 4px of lawsSection inside the viewport.
+						const prev = lawsSection.previousElementSibling;
+						if (prev) prev.scrollIntoView({ block: 'start' });
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						const rect = lawsSection.getBoundingClientRect();
+						window.scrollBy(0, rect.top - window.innerHeight + 4);
+					});
 
-			await page.evaluate(async () => {
-				const lawsSection = document.querySelector('.laws-directory-section');
-				if (!lawsSection) throw new Error('Missing .laws-directory-section');
-				// Expand state law entries so the section exceeds 6,000px at every viewport width.
-				for (const details of lawsSection.querySelectorAll('details.law-entry')) {
-					details.setAttribute('open', '');
-				}
-				// Scroll near the preceding block first so content-visibility settles above lawsSection,
-				// then place only the first 4px of lawsSection inside the viewport.
-				const prev = lawsSection.previousElementSibling;
-				if (prev) prev.scrollIntoView({ block: 'start' });
-				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-				const rect = lawsSection.getBoundingClientRect();
-				window.scrollBy(0, rect.top - window.innerHeight + 4);
-			});
-
-			await page.waitForFunction(
-				() => {
-					const lawsSection = document.querySelector('.laws-directory-section');
-					if (!lawsSection) return false;
-					return (
-						lawsSection.getBoundingClientRect().height > 6000 &&
-						lawsSection.classList.contains('is-visible') &&
-						getComputedStyle(lawsSection).opacity === '1'
+					await page.waitForFunction(
+						() => {
+							const lawsSection = document.querySelector('.laws-directory-section');
+							if (!lawsSection) return false;
+							return (
+								lawsSection.getBoundingClientRect().height > 6000 &&
+								lawsSection.classList.contains('is-visible') &&
+								getComputedStyle(lawsSection).opacity === '1'
+							);
+						},
+						null,
+						{ timeout: 5_000 }
 					);
 				},
-				null,
-				{ timeout: 5_000 }
+				vp
 			);
 		}
 
@@ -664,9 +732,6 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 
 	try {
 		const context = await browser.newContext({ viewport: { width: 1024, height: 420 } });
-		const page = await context.newPage();
-		/** @param {string} url */
-		const gotoReady = (url) => gotoReadyPage(page, url);
 
 		const partnerData = buildPartnerSiteFixture({ postCount: 10, photoCount: 10, assetCount: 5 });
 
@@ -675,34 +740,38 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 			route: 'gallery',
 			data: { ...partnerData, pathname: '/tempe-bicycle-action-group/gallery' }
 		});
-		await gotoReady(`${sharedHarness.origin}/__test/microsite-route?id=${galleryId}`);
+		const initialMountCheck = await withReadyPage(
+			context,
+			`${sharedHarness.origin}/__test/microsite-route?id=${galleryId}`,
+			(page) =>
+				page.evaluate(() => {
+					const targets = Array.from(document.querySelectorAll('.microsite-scroll-reveal'));
+					const inViewport = targets.filter((el) => {
+						const r = el.getBoundingClientRect();
+						return r.bottom > 0 && r.top < window.innerHeight;
+					});
+					const belowFold = targets.filter(
+						(el) => el.getBoundingClientRect().top >= window.innerHeight
+					);
 
-		const initialMountCheck = await page.evaluate(() => {
-			const targets = Array.from(document.querySelectorAll('.microsite-scroll-reveal'));
-			const inViewport = targets.filter((el) => {
-				const r = el.getBoundingClientRect();
-				return r.bottom > 0 && r.top < window.innerHeight;
-			});
-			const belowFold = targets.filter(
-				(el) => el.getBoundingClientRect().top >= window.innerHeight
-			);
-
-			return {
-				inViewportCount: inViewport.length,
-				inViewportAllImmediate: inViewport.every(
-					(el) =>
-						el.classList.contains('is-visible') &&
-						getComputedStyle(el).opacity === '1' &&
-						getComputedStyle(el).transform === 'none' &&
-						/** @type {HTMLElement} */ (el).style.getPropertyValue('--microsite-reveal-delay') ===
-							'0ms'
-				),
-				belowFoldCount: belowFold.length,
-				belowFoldUnrevealed: belowFold.some(
-					(el) => !el.classList.contains('is-visible') && getComputedStyle(el).opacity === '0'
-				)
-			};
-		});
+					return {
+						inViewportCount: inViewport.length,
+						inViewportAllImmediate: inViewport.every(
+							(el) =>
+								el.classList.contains('is-visible') &&
+								getComputedStyle(el).opacity === '1' &&
+								getComputedStyle(el).transform === 'none' &&
+								/** @type {HTMLElement} */ (el).style.getPropertyValue(
+									'--microsite-reveal-delay'
+								) === '0ms'
+						),
+						belowFoldCount: belowFold.length,
+						belowFoldUnrevealed: belowFold.some(
+							(el) => !el.classList.contains('is-visible') && getComputedStyle(el).opacity === '0'
+						)
+					};
+				})
+		);
 
 		assert.ok(initialMountCheck.inViewportCount >= 1, 'Expected initial-viewport reveal targets');
 		assert.equal(
@@ -767,209 +836,343 @@ test('Playwright verifies initial-viewport immediate reveal, sequential Tab/Shif
 		];
 
 		for (const tmpl of templateFixtures) {
-			await gotoReady(`${sharedHarness.origin}/__test/microsite-route?id=${tmpl.id}`);
+			await withReadyPage(
+				context,
+				`${sharedHarness.origin}/__test/microsite-route?id=${tmpl.id}`,
+				async (page) => {
+					const preTabState = await page.evaluate(() => {
+						window.scrollTo(0, 0);
+						const main = document.getElementById('main-content');
+						if (!main) throw new Error('Missing #main-content');
+						const hiddenRevealCount = Array.from(
+							main.querySelectorAll('.microsite-scroll-reveal')
+						).filter((el) => !el.classList.contains('is-visible')).length;
+						const joinRevealedCount = main.querySelectorAll(
+							'.join-hub .microsite-scroll-reveal'
+						).length;
+						main.focus();
+						return { hiddenRevealCount, joinRevealedCount };
+					});
 
-			const preTabState = await page.evaluate(() => {
-				window.scrollTo(0, 0);
-				const main = document.getElementById('main-content');
-				if (!main) throw new Error('Missing #main-content');
-				const hiddenRevealCount = Array.from(
-					main.querySelectorAll('.microsite-scroll-reveal')
-				).filter((el) => !el.classList.contains('is-visible')).length;
-				const joinRevealedCount = main.querySelectorAll(
-					'.join-hub .microsite-scroll-reveal'
-				).length;
-				main.focus();
-				return { hiddenRevealCount, joinRevealedCount };
-			});
-
-			if (tmpl.expectHiddenBeforeTab) {
-				assert.ok(
-					preTabState.hiddenRevealCount >= 1,
-					`Expected ${tmpl.name} template to start with below-the-fold unrevealed targets`
-				);
-			}
-			if (tmpl.name === 'join') {
-				assert.equal(
-					preTabState.joinRevealedCount,
-					0,
-					'Expected .join-hub sections not to match removed .microsite-join-page selector'
-				);
-			}
-
-			// Forward Tab traversal through <main>
-			let forwardStops = 0;
-			/** @type {Array<Record<string, any>>} */
-			const opacityFailures = [];
-
-			for (let step = 0; step < 120; step++) {
-				await page.keyboard.press('Tab');
-				const stop = await page.evaluate(() => {
-					const main = document.getElementById('main-content');
-					const active = document.activeElement;
-					if (!main || !active || active === document.body || !main.contains(active)) {
-						return { insideMain: false };
+					if (tmpl.expectHiddenBeforeTab) {
+						assert.ok(
+							preTabState.hiddenRevealCount >= 1,
+							`Expected ${tmpl.name} template to start with below-the-fold unrevealed targets`
+						);
+					}
+					if (tmpl.name === 'join') {
+						assert.equal(
+							preTabState.joinRevealedCount,
+							0,
+							'Expected .join-hub sections not to match removed .microsite-join-page selector'
+						);
 					}
 
-					let effectiveOpacity = 1;
-					/** @type {Element | null} */
-					let cursor = active;
-					/** @type {string[]} */
-					const nonVisibleAncestors = [];
-					while (cursor && cursor !== document.documentElement) {
-						const style = getComputedStyle(cursor);
-						effectiveOpacity *= parseFloat(style.opacity || '1');
-						if (cursor.classList.contains('microsite-scroll-reveal')) {
-							if (!cursor.classList.contains('is-visible') || style.transform !== 'none') {
-								nonVisibleAncestors.push(cursor.tagName);
+					// Forward Tab traversal through <main>
+					let forwardStops = 0;
+					/** @type {Array<Record<string, any>>} */
+					const opacityFailures = [];
+
+					for (let step = 0; step < 120; step++) {
+						await page.keyboard.press('Tab');
+						const stop = await page.evaluate(() => {
+							const main = document.getElementById('main-content');
+							const active = document.activeElement;
+							if (!main || !active || active === document.body || !main.contains(active)) {
+								return { insideMain: false };
 							}
+
+							let effectiveOpacity = 1;
+							/** @type {Element | null} */
+							let cursor = active;
+							/** @type {string[]} */
+							const nonVisibleAncestors = [];
+							while (cursor && cursor !== document.documentElement) {
+								const style = getComputedStyle(cursor);
+								effectiveOpacity *= parseFloat(style.opacity || '1');
+								if (cursor.classList.contains('microsite-scroll-reveal')) {
+									if (!cursor.classList.contains('is-visible') || style.transform !== 'none') {
+										nonVisibleAncestors.push(cursor.tagName);
+									}
+								}
+								cursor = cursor.parentElement;
+							}
+
+							return {
+								insideMain: true,
+								tag: active.tagName,
+								label: (active.textContent || active.getAttribute('aria-label') || '')
+									.trim()
+									.slice(0, 40),
+								effectiveOpacity,
+								nonVisibleAncestors
+							};
+						});
+
+						if (!stop.insideMain) break;
+						forwardStops++;
+						if (
+							(stop.effectiveOpacity ?? 0) < 0.999 ||
+							(stop.nonVisibleAncestors?.length ?? 0) > 0
+						) {
+							opacityFailures.push({ direction: 'Tab', ...stop });
 						}
-						cursor = cursor.parentElement;
 					}
 
+					assert.ok(
+						forwardStops >= 3,
+						`Expected at least 3 keyboard Tab stops in ${tmpl.name}, got ${forwardStops}`
+					);
+					assert.deepEqual(
+						opacityFailures,
+						[],
+						`Expected zero Tab stops below opacity 1 in ${tmpl.name}, got ${JSON.stringify(opacityFailures)}`
+					);
+
+					// Reverse Shift+Tab traversal back into <main>
+					// Focus the last focusable element inside <main>, then Shift+Tab across several stops.
+					await page.evaluate(() => {
+						const main = document.getElementById('main-content');
+						if (!main) return;
+						const focusables = Array.from(
+							main.querySelectorAll(
+								'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+							)
+						).filter((el) => /** @type {HTMLElement} */ (el).offsetParent !== null);
+						const last = /** @type {HTMLElement | undefined} */ (focusables.at(-1));
+						last?.focus();
+					});
+
+					for (let backStep = 0; backStep < Math.min(forwardStops - 1, 15); backStep++) {
+						await page.keyboard.press('Shift+Tab');
+						const backStop = await page.evaluate(() => {
+							const main = document.getElementById('main-content');
+							const active = document.activeElement;
+							if (!main || !active || !main.contains(active)) return { insideMain: false };
+							let effectiveOpacity = 1;
+							/** @type {Element | null} */
+							let cursor = active;
+							while (cursor && cursor !== document.documentElement) {
+								effectiveOpacity *= parseFloat(getComputedStyle(cursor).opacity || '1');
+								cursor = cursor.parentElement;
+							}
+							return { insideMain: true, tag: active.tagName, effectiveOpacity };
+						});
+						if (!backStop.insideMain) break;
+						assert.equal(
+							backStop.effectiveOpacity,
+							1,
+							`Expected Shift+Tab stop in ${tmpl.name} to have effective opacity 1`
+						);
+					}
+				}
+			);
+		}
+
+		// 3. Verify keyboard Tab focus entering an unrevealed below-the-fold target inside an unrevealed
+		// below-the-fold section immediately exposes both it and its section, and remains visible after blur
+		const freshUpdatesId = sharedHarness.registerFixture({
+			route: 'updates',
+			data: { ...partnerData, pathname: '/tempe-bicycle-action-group/updates' }
+		});
+		await withReadyPage(
+			context,
+			`${sharedHarness.origin}/__test/microsite-route?id=${freshUpdatesId}`,
+			async (page) => {
+				const preKeyboardSectionCheck = await page.evaluate(() => {
+					window.scrollTo(0, 0);
+					const sections = document.querySelectorAll('.microsite-updates-page > section');
+					const listSection = sections[1];
+					const firstCard = listSection?.querySelector('article[data-scroll-reveal="stagger"]');
+					const searchSubmit = /** @type {HTMLButtonElement | null} */ (
+						sections[0]?.querySelector('form button[type="submit"]')
+					);
+					if (!listSection || !firstCard || !searchSubmit) {
+						throw new Error('Missing updates sections, stagger card, or search submit button');
+					}
+					searchSubmit.focus({ preventScroll: true });
 					return {
-						insideMain: true,
-						tag: active.tagName,
-						label: (active.textContent || active.getAttribute('aria-label') || '')
-							.trim()
-							.slice(0, 40),
-						effectiveOpacity,
-						nonVisibleAncestors
+						sectionTop: listSection.getBoundingClientRect().top,
+						viewportHeight: window.innerHeight,
+						sectionInitiallyVisible: listSection.classList.contains('is-visible'),
+						cardInitiallyVisible: firstCard.classList.contains('is-visible'),
+						sectionBeforeOpacity: getComputedStyle(listSection).opacity,
+						cardBeforeOpacity: getComputedStyle(firstCard).opacity
 					};
 				});
 
-				if (!stop.insideMain) break;
-				forwardStops++;
-				if ((stop.effectiveOpacity ?? 0) < 0.999 || (stop.nonVisibleAncestors?.length ?? 0) > 0) {
-					opacityFailures.push({ direction: 'Tab', ...stop });
-				}
-			}
-
-			assert.ok(
-				forwardStops >= 3,
-				`Expected at least 3 keyboard Tab stops in ${tmpl.name}, got ${forwardStops}`
-			);
-			assert.deepEqual(
-				opacityFailures,
-				[],
-				`Expected zero Tab stops below opacity 1 in ${tmpl.name}, got ${JSON.stringify(opacityFailures)}`
-			);
-
-			// Reverse Shift+Tab traversal back into <main>
-			// Focus the last focusable element inside <main>, then Shift+Tab across several stops.
-			await page.evaluate(() => {
-				const main = document.getElementById('main-content');
-				if (!main) return;
-				const focusables = Array.from(
-					main.querySelectorAll(
-						'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
-					)
-				).filter((el) => /** @type {HTMLElement} */ (el).offsetParent !== null);
-				const last = /** @type {HTMLElement | undefined} */ (focusables.at(-1));
-				last?.focus();
-			});
-
-			for (let backStep = 0; backStep < Math.min(forwardStops - 1, 15); backStep++) {
-				await page.keyboard.press('Shift+Tab');
-				const backStop = await page.evaluate(() => {
-					const main = document.getElementById('main-content');
-					const active = document.activeElement;
-					if (!main || !active || !main.contains(active)) return { insideMain: false };
-					let effectiveOpacity = 1;
-					/** @type {Element | null} */
-					let cursor = active;
-					while (cursor && cursor !== document.documentElement) {
-						effectiveOpacity *= parseFloat(getComputedStyle(cursor).opacity || '1');
-						cursor = cursor.parentElement;
-					}
-					return { insideMain: true, tag: active.tagName, effectiveOpacity };
-				});
-				if (!backStop.insideMain) break;
-				assert.equal(
-					backStop.effectiveOpacity,
-					1,
-					`Expected Shift+Tab stop in ${tmpl.name} to have effective opacity 1`
+				assert.ok(
+					preKeyboardSectionCheck.sectionTop >= preKeyboardSectionCheck.viewportHeight,
+					`Expected updates list section to start below the fold (${preKeyboardSectionCheck.sectionTop} >= ${preKeyboardSectionCheck.viewportHeight})`
 				);
-			}
-		}
+				assert.equal(preKeyboardSectionCheck.sectionInitiallyVisible, false);
+				assert.equal(preKeyboardSectionCheck.cardInitiallyVisible, false);
+				assert.equal(preKeyboardSectionCheck.sectionBeforeOpacity, '0');
+				assert.equal(preKeyboardSectionCheck.cardBeforeOpacity, '0');
 
-		// 3. Verify blurring a keyboard-focused below-the-fold control keeps both control and section permanently at opacity 1
+				await page.keyboard.press('Tab');
+
+				const onKeyboardFocusCheck = await page.evaluate(() => {
+					const sections = document.querySelectorAll('.microsite-updates-page > section');
+					const listSection = sections[1];
+					const firstCard = listSection?.querySelector('article[data-scroll-reveal="stagger"]');
+					const firstBtn = firstCard?.querySelector('button');
+					if (!listSection || !firstCard || !firstBtn) {
+						throw new Error('Missing updates list section, card, or button');
+					}
+					const focusedMatchesFirstBtn = document.activeElement === firstBtn;
+					const onFocusCardOpacity = getComputedStyle(firstCard).opacity;
+					const onFocusCardTransform = getComputedStyle(firstCard).transform;
+					const onFocusSectionOpacity = getComputedStyle(listSection).opacity;
+					const onFocusSectionTransform = getComputedStyle(listSection).transform;
+					const cardInstant = firstCard.classList.contains('is-instant');
+					const sectionInstant = listSection.classList.contains('is-instant');
+					const cardVisible = firstCard.classList.contains('is-visible');
+					const sectionVisible = listSection.classList.contains('is-visible');
+
+					/** @type {HTMLElement} */ (firstBtn).blur();
+					const afterBlurCardOpacity = getComputedStyle(firstCard).opacity;
+					const afterBlurCardTransform = getComputedStyle(firstCard).transform;
+					const afterBlurSectionOpacity = getComputedStyle(listSection).opacity;
+					const afterBlurSectionTransform = getComputedStyle(listSection).transform;
+					const sectionFocusWithinAfterBlur = listSection.matches(':focus-within');
+
+					return {
+						focusedMatchesFirstBtn,
+						onFocusCardOpacity,
+						onFocusCardTransform,
+						onFocusSectionOpacity,
+						onFocusSectionTransform,
+						cardInstant,
+						sectionInstant,
+						cardVisible,
+						sectionVisible,
+						afterBlurCardOpacity,
+						afterBlurCardTransform,
+						afterBlurSectionOpacity,
+						afterBlurSectionTransform,
+						sectionFocusWithinAfterBlur
+					};
+				});
+
+				assert.equal(onKeyboardFocusCheck.focusedMatchesFirstBtn, true);
+				assert.equal(onKeyboardFocusCheck.onFocusCardOpacity, '1');
+				assert.equal(onKeyboardFocusCheck.onFocusCardTransform, 'none');
+				assert.equal(onKeyboardFocusCheck.onFocusSectionOpacity, '1');
+				assert.equal(onKeyboardFocusCheck.onFocusSectionTransform, 'none');
+				assert.equal(onKeyboardFocusCheck.cardInstant, true);
+				assert.equal(onKeyboardFocusCheck.sectionInstant, true);
+				assert.equal(onKeyboardFocusCheck.cardVisible, true);
+				assert.equal(onKeyboardFocusCheck.sectionVisible, true);
+				assert.equal(onKeyboardFocusCheck.sectionFocusWithinAfterBlur, false);
+				assert.equal(onKeyboardFocusCheck.afterBlurCardOpacity, '1');
+				assert.equal(onKeyboardFocusCheck.afterBlurCardTransform, 'none');
+				assert.equal(onKeyboardFocusCheck.afterBlurSectionOpacity, '1');
+				assert.equal(onKeyboardFocusCheck.afterBlurSectionTransform, 'none');
+
+				await page.waitForTimeout(600);
+				const postDelayUpdatesBlurCheck = await page.evaluate(() => {
+					const listSection = document.querySelectorAll('.microsite-updates-page > section')[1];
+					const firstCard = listSection?.querySelector('article[data-scroll-reveal="stagger"]');
+					if (!listSection || !firstCard) return null;
+					return {
+						cardOpacity: getComputedStyle(firstCard).opacity,
+						cardTransform: getComputedStyle(firstCard).transform,
+						sectionOpacity: getComputedStyle(listSection).opacity,
+						sectionTransform: getComputedStyle(listSection).transform
+					};
+				});
+				assert.deepEqual(postDelayUpdatesBlurCheck, {
+					cardOpacity: '1',
+					cardTransform: 'none',
+					sectionOpacity: '1',
+					sectionTransform: 'none'
+				});
+			},
+			{ width: 1024, height: 220 }
+		);
+
+		// 4. Verify blurring a directly focused below-the-fold gallery control also keeps both control and section permanently at opacity 1
 		const freshGalleryId = sharedHarness.registerFixture({
 			route: 'gallery',
 			data: { ...partnerData, pathname: '/tempe-bicycle-action-group/gallery' }
 		});
-		await gotoReady(`${sharedHarness.origin}/__test/microsite-route?id=${freshGalleryId}`);
+		await withReadyPage(
+			context,
+			`${sharedHarness.origin}/__test/microsite-route?id=${freshGalleryId}`,
+			async (page) => {
+				const blurCheck = await page.evaluate(() => {
+					window.scrollTo(0, 0);
+					const buttons = Array.from(
+						document.querySelectorAll('button.gallery-item[data-scroll-reveal="stagger"]')
+					);
+					const targetBtn = /** @type {HTMLButtonElement | undefined} */ (
+						buttons.find((btn) => !btn.classList.contains('is-visible'))
+					);
+					if (!targetBtn) throw new Error('Expected an unrevealed below-the-fold gallery button');
+					const ancestorSection = targetBtn.closest('section.microsite-scroll-reveal');
+					if (!ancestorSection)
+						throw new Error('Expected ancestor .microsite-scroll-reveal section');
 
-		const blurCheck = await page.evaluate(() => {
-			window.scrollTo(0, 0);
-			const buttons = Array.from(
-				document.querySelectorAll('button.gallery-item[data-scroll-reveal="stagger"]')
-			);
-			const targetBtn = /** @type {HTMLButtonElement | undefined} */ (
-				buttons.find((btn) => !btn.classList.contains('is-visible'))
-			);
-			if (!targetBtn) throw new Error('Expected an unrevealed below-the-fold gallery button');
-			const ancestorSection = targetBtn.closest('section.microsite-scroll-reveal');
-			if (!ancestorSection) throw new Error('Expected ancestor .microsite-scroll-reveal section');
+					const beforeFocusOpacity = getComputedStyle(targetBtn).opacity;
+					targetBtn.setAttribute('data-blur-target', 'true');
+					targetBtn.focus();
+					const onFocusBtnOpacity = getComputedStyle(targetBtn).opacity;
+					const onFocusSectionOpacity = getComputedStyle(ancestorSection).opacity;
 
-			const beforeFocusOpacity = getComputedStyle(targetBtn).opacity;
-			targetBtn.setAttribute('data-blur-target', 'true');
-			targetBtn.focus();
-			const onFocusBtnOpacity = getComputedStyle(targetBtn).opacity;
-			const onFocusSectionOpacity = getComputedStyle(ancestorSection).opacity;
+					// Immediately blur in the same synchronous turn to verify no transition snap-back occurs.
+					targetBtn.blur();
+					const afterSyncBlurBtnOpacity = getComputedStyle(targetBtn).opacity;
+					const afterSyncBlurSectionOpacity = getComputedStyle(ancestorSection).opacity;
 
-			// Immediately blur in the same synchronous turn to verify no transition snap-back occurs.
-			targetBtn.blur();
-			const afterSyncBlurBtnOpacity = getComputedStyle(targetBtn).opacity;
-			const afterSyncBlurSectionOpacity = getComputedStyle(ancestorSection).opacity;
+					return {
+						beforeFocusOpacity,
+						onFocusBtnOpacity,
+						onFocusSectionOpacity,
+						afterSyncBlurBtnOpacity,
+						afterSyncBlurSectionOpacity,
+						btnHasVisible: targetBtn.classList.contains('is-visible'),
+						sectionHasVisible: ancestorSection.classList.contains('is-visible')
+					};
+				});
 
-			return {
-				beforeFocusOpacity,
-				onFocusBtnOpacity,
-				onFocusSectionOpacity,
-				afterSyncBlurBtnOpacity,
-				afterSyncBlurSectionOpacity,
-				btnHasVisible: targetBtn.classList.contains('is-visible'),
-				sectionHasVisible: ancestorSection.classList.contains('is-visible')
-			};
-		});
+				assert.equal(blurCheck.beforeFocusOpacity, '0');
+				assert.equal(blurCheck.onFocusBtnOpacity, '1');
+				assert.equal(blurCheck.onFocusSectionOpacity, '1');
+				assert.equal(blurCheck.afterSyncBlurBtnOpacity, '1');
+				assert.equal(blurCheck.afterSyncBlurSectionOpacity, '1');
+				assert.equal(blurCheck.btnHasVisible, true);
+				assert.equal(blurCheck.sectionHasVisible, true);
 
-		assert.equal(blurCheck.beforeFocusOpacity, '0');
-		assert.equal(blurCheck.onFocusBtnOpacity, '1');
-		assert.equal(blurCheck.onFocusSectionOpacity, '1');
-		assert.equal(blurCheck.afterSyncBlurBtnOpacity, '1');
-		assert.equal(blurCheck.afterSyncBlurSectionOpacity, '1');
-		assert.equal(blurCheck.btnHasVisible, true);
-		assert.equal(blurCheck.sectionHasVisible, true);
-
-		// Wait past the 560ms reveal window and confirm blurred target + section stay permanently visible
-		await page.waitForTimeout(600);
-		await page.waitForFunction(
-			() => {
-				const blurredBtn = document.querySelector('[data-blur-target="true"]');
-				const ancestorSection = blurredBtn?.closest('section.microsite-scroll-reveal');
-				if (!blurredBtn || !ancestorSection) return false;
-				const buttons = Array.from(
-					document.querySelectorAll('button.gallery-item[data-scroll-reveal="stagger"]')
-				).filter((btn) => btn.classList.contains('is-visible'));
-				return (
-					buttons.length >= 1 &&
-					getComputedStyle(blurredBtn).opacity === '1' &&
-					getComputedStyle(blurredBtn).transform === 'none' &&
-					getComputedStyle(ancestorSection).opacity === '1' &&
-					getComputedStyle(ancestorSection).transform === 'none' &&
-					buttons.every(
-						(btn) =>
-							getComputedStyle(btn).opacity === '1' && getComputedStyle(btn).transform === 'none'
-					)
+				// Wait past the 560ms reveal window and confirm blurred target + section stay permanently visible
+				await page.waitForTimeout(600);
+				await page.waitForFunction(
+					() => {
+						const blurredBtn = document.querySelector('[data-blur-target="true"]');
+						const ancestorSection = blurredBtn?.closest('section.microsite-scroll-reveal');
+						if (!blurredBtn || !ancestorSection) return false;
+						const buttons = Array.from(
+							document.querySelectorAll('button.gallery-item[data-scroll-reveal="stagger"]')
+						).filter((btn) => btn.classList.contains('is-visible'));
+						return (
+							buttons.length >= 1 &&
+							getComputedStyle(blurredBtn).opacity === '1' &&
+							getComputedStyle(blurredBtn).transform === 'none' &&
+							getComputedStyle(ancestorSection).opacity === '1' &&
+							getComputedStyle(ancestorSection).transform === 'none' &&
+							buttons.every(
+								(btn) =>
+									getComputedStyle(btn).opacity === '1' &&
+									getComputedStyle(btn).transform === 'none'
+							)
+						);
+					},
+					null,
+					{ timeout: 5_000 }
 				);
 			},
-			null,
-			{ timeout: 5_000 }
+			{ width: 1024, height: 420 }
 		);
-		await page.evaluate(() => {
-			/** @type {any} */ (window).__UNMOUNT_HARNESS?.();
-		});
 
 		await context.close();
 	} finally {

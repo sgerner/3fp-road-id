@@ -10,19 +10,31 @@ const REVEALED_CLASS = 'is-visible';
 const INSTANT_CLASS = 'is-instant';
 
 /**
+ * @typedef {Element & { style?: CSSStyleDeclaration }} RevealElement
+ */
+
+/**
  * @param {ParentNode} node
+ * @returns {RevealElement[]}
  */
 function getTargets(node) {
-	return Array.from(node.querySelectorAll(REVEAL_SELECTOR));
+	return /** @type {RevealElement[]} */ (Array.from(node.querySelectorAll(REVEAL_SELECTOR)));
 }
 
 /**
  * @param {Element} target
  */
 function isIntersectingViewport(target) {
-	const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-	const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
-	if (viewportHeight <= 0 || viewportWidth <= 0) return false;
+	const docElement = typeof document !== 'undefined' ? document.documentElement : null;
+	const viewportHeight = window.innerHeight || docElement?.clientHeight || 0;
+	const viewportWidth = window.innerWidth || docElement?.clientWidth || 0;
+	if (
+		viewportHeight <= 0 ||
+		viewportWidth <= 0 ||
+		typeof target.getBoundingClientRect !== 'function'
+	) {
+		return false;
+	}
 	const rect = target.getBoundingClientRect();
 	return (
 		rect.bottom > 0 && rect.top < viewportHeight && rect.right > 0 && rect.left < viewportWidth
@@ -44,24 +56,22 @@ export function scrollReveal(node) {
 	if (typeof window === 'undefined') return {};
 
 	const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-	/** @type {Set<Element>} */
+	/** @type {Set<RevealElement>} */
 	const observedTargets = new Set();
-	/** @type {Set<Element>} */
+	/** @type {Set<RevealElement>} */
 	const pendingInitialCheck = new Set();
 	/** @type {IntersectionObserver | null} */
 	let observer = null;
 
 	/**
-	 * @param {Element} target
+	 * @param {RevealElement} target
 	 * @param {{ immediate?: boolean }} [options]
 	 */
 	const reveal = (target, { immediate = false } = {}) => {
 		pendingInitialCheck.delete(target);
 		if (immediate) {
 			target.classList.add(INSTANT_CLASS);
-			if (target instanceof HTMLElement) {
-				target.style.setProperty('--microsite-reveal-delay', '0ms');
-			}
+			target.style?.setProperty('--microsite-reveal-delay', '0ms');
 		}
 		target.classList.add(REVEALED_CLASS);
 		observer?.unobserve(target);
@@ -73,7 +83,7 @@ export function scrollReveal(node) {
 
 	const registerTargets = () => {
 		const targets = getTargets(node);
-		/** @type {Set<Element>} */
+		/** @type {Set<RevealElement>} */
 		const initiallyVisible = new Set();
 		if (!motionQuery.matches && observer) {
 			for (const target of targets) {
@@ -92,12 +102,10 @@ export function scrollReveal(node) {
 			if (motionQuery.matches || !observer || initiallyVisible.has(target)) {
 				reveal(target, { immediate: true });
 			} else {
-				if (target instanceof HTMLElement) {
-					target.style.setProperty(
-						'--microsite-reveal-delay',
-						`${Math.min((index % 5) * 45, 180)}ms`
-					);
-				}
+				target.style?.setProperty(
+					'--microsite-reveal-delay',
+					`${Math.min((index % 5) * 45, 180)}ms`
+				);
 				pendingInitialCheck.add(target);
 				observer.observe(target);
 			}
@@ -108,9 +116,10 @@ export function scrollReveal(node) {
 		observer = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
-					const isInitialObservation = pendingInitialCheck.delete(entry.target);
+					const target = /** @type {RevealElement} */ (entry.target);
+					const isInitialObservation = pendingInitialCheck.delete(target);
 					if (entry.isIntersecting) {
-						reveal(entry.target, { immediate: isInitialObservation });
+						reveal(target, { immediate: isInitialObservation });
 					}
 				}
 			},
@@ -128,22 +137,29 @@ export function scrollReveal(node) {
 	 * @param {FocusEvent} event
 	 */
 	const handleFocusIn = (event) => {
-		let current = event.target instanceof Element ? event.target : null;
+		let current =
+			typeof Element !== 'undefined'
+				? event.target instanceof Element
+					? /** @type {RevealElement} */ (event.target)
+					: null
+				: /** @type {RevealElement | null} */ (event.target);
 		while (current && current !== node) {
 			if (
 				observedTargets.has(current) ||
-				current.classList.contains(REVEAL_CLASS) ||
-				current.matches(REVEAL_SELECTOR)
+				current.classList?.contains(REVEAL_CLASS) ||
+				current.matches?.(REVEAL_SELECTOR)
 			) {
 				observedTargets.add(current);
-				current.classList.add(REVEAL_CLASS);
+				current.classList?.add(REVEAL_CLASS);
 				reveal(current, { immediate: true });
 			}
-			current = current.parentElement;
+			current = /** @type {RevealElement | null} */ (current.parentElement ?? null);
 		}
 	};
 
-	node.addEventListener('focusin', handleFocusIn);
+	if (typeof node.addEventListener === 'function') {
+		node.addEventListener('focusin', handleFocusIn);
+	}
 
 	const handleMotionPreferenceChange = () => {
 		if (motionQuery.matches) revealAll();
@@ -154,7 +170,9 @@ export function scrollReveal(node) {
 
 	return {
 		destroy() {
-			node.removeEventListener('focusin', handleFocusIn);
+			if (typeof node.removeEventListener === 'function') {
+				node.removeEventListener('focusin', handleFocusIn);
+			}
 			mutationObserver?.disconnect();
 			observer?.disconnect();
 			motionQuery.removeEventListener('change', handleMotionPreferenceChange);
