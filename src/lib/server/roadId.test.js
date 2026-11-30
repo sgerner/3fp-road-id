@@ -13,7 +13,9 @@ import {
 	formatPublicResponderProfile,
 	generateDigitalRoadIdCode,
 	isDigitalRoadIdCode,
+	isDigitalRoadIdIssuanceAvailable,
 	issueDigitalRoadIdCodeForUser,
+	lookupRoadIdCode,
 	normalizeRoadIdCodeInput,
 	pickRoadIdProfileFields,
 	resolveConfirmRedirectDestination,
@@ -721,6 +723,134 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 	});
 	assert.equal(noRpcMethodAttempt.ok, false);
 	assert.equal(noRpcMethodAttempt.status, 503);
+
+	// 3. Readiness gate helper confirms deployed RPC presence before enabling UI issuance
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(null), false);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable({ from: () => ({}) }), false);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(missingRpcDb), false);
+	assert.equal(
+		await isDigitalRoadIdIssuanceAvailable({
+			rpc: async () => ({
+				data: null,
+				error: {
+					code: '42501',
+					message: 'permission denied for function issue_digital_road_id_code'
+				}
+			})
+		}),
+		false
+	);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(rpcDb), true);
+});
+
+test('lookupRoadIdCode resolves legacy wristbands, legacy qr- codes, and uppercase digital scans while rejecting orphaned qr- rows', async () => {
+	const db = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-lookup',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199'
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'rider-lookup',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				blood_type: 'A+',
+				allergies: 'Latex',
+				medication: 'Aspirin'
+			}
+		],
+		qr_codes: [
+			{ code: '3feetpls', profile_id: 'rider-lookup' },
+			{ code: 'BAND_UNCLAIMED', profile_id: null },
+			{ code: 'qr-01legacy', profile_id: 'rider-lookup' },
+			{ code: 'qr-23456789abcdefgh', profile_id: 'rider-lookup' },
+			{ code: 'qr-orphan00', profile_id: null }
+		]
+	});
+
+	// Extend stateful stub qr_codes single select to attach joined road_id_profiles
+	const origFrom = db.from.bind(db);
+	const lookupStub = {
+		...db,
+		from(/** @type {string} */ table) {
+			if (table !== 'qr_codes') return origFrom(table);
+			let targetCode = '';
+			const chain = {
+				select() {
+					return chain;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					if (col === 'code') targetCode = String(val);
+					return chain;
+				},
+				async single() {
+					const qr = db.tables.qr_codes.find((row) => row.code === targetCode);
+					if (!qr) return { data: null, error: { code: 'PGRST116', message: 'Row not found' } };
+					const rp = qr.profile_id
+						? db.tables.road_id_profiles.find((p) => p.user_id === qr.profile_id) || null
+						: null;
+					return {
+						data: {
+							...qr,
+							profile: rp ? { ...rp, emergency_contacts: [] } : null
+						},
+						error: null
+					};
+				}
+			};
+			return chain;
+		}
+	};
+
+	const claimedLegacyBand = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: '3feetpls',
+		viewerUserId: 'rider-lookup'
+	});
+	assert.equal(claimedLegacyBand.ok, true);
+	assert.equal(claimedLegacyBand.status, 200);
+	assert.equal(claimedLegacyBand.profile?.full_name, 'Maya Chen');
+	assert.equal(claimedLegacyBand.profile?.is_owner, true);
+	assert.equal(claimedLegacyBand.profile?.emergency_contacts[0]?.contact_name, 'Jordan Chen');
+
+	const unclaimedBand = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'BAND_UNCLAIMED'
+	});
+	assert.deepEqual(unclaimedBand, {
+		ok: true,
+		status: 200,
+		code: 'BAND_UNCLAIMED',
+		profile: null
+	});
+
+	const legacyDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'qr-01legacy'
+	});
+	assert.equal(legacyDigital.ok, true);
+	assert.equal(legacyDigital.status, 200);
+	assert.equal(legacyDigital.profile?.blood_type, 'A+');
+
+	const uppercaseDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'QR-23456789ABCDEFGH'
+	});
+	assert.equal(uppercaseDigital.ok, true);
+	assert.equal(uppercaseDigital.status, 200);
+	assert.equal(uppercaseDigital.code, 'qr-23456789abcdefgh');
+
+	const orphanedDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'qr-orphan00'
+	});
+	assert.equal(orphanedDigital.ok, false);
+	assert.equal(orphanedDigital.status, 404);
 });
 
 test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent RPC requests without overflow', async () => {
@@ -989,6 +1119,15 @@ test('Road ID routes share email/profile helpers and bind #blood_type in unified
 	);
 	assert.match(profilePage, /Generate Digital QR Code/);
 	assert.match(profilePage, /body:\s*JSON\.stringify\(\{\s*action:\s*'issue'\s*\}\)/);
+	assert.match(profilePage, /pageData\.digitalIssuanceAvailable === true/);
+	assert.match(profilePage, /disabled=\{digitalIssuanceDisabled\}/);
+
+	const profileServer = readSource('../../routes/profile/+page.server.js');
+	assert.match(
+		profileServer,
+		/isDigitalRoadIdIssuanceAvailable\(createServiceSupabaseClient\(\)\)/
+	);
+	assert.match(profileServer, /digitalIssuanceAvailable/);
 
 	const codesEndpoint = readSource('../../routes/api/v1/road-id-profile/codes/+server.js');
 	assert.match(codesEndpoint, /name:\s*'road-id-issue'/);

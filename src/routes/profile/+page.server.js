@@ -1,5 +1,6 @@
 import { getActivityClient } from '#lib/server/activities';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
+import { isDigitalRoadIdIssuanceAvailable } from '#lib/server/roadId';
 import {
 	BLOOD_TYPE_OPTIONS,
 	isValidRoadIdCode,
@@ -7,6 +8,7 @@ import {
 	reconcileRiderSafetyData
 } from '#lib/server/roadIdProfile';
 import { SMS_CONSENT_TEXT, SMS_CONSENT_VERSION } from '#lib/server/sms';
+import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 
 /** @type {any} */
 const INTEREST_SUGGESTIONS = [
@@ -116,6 +118,7 @@ export const load = async ({ cookies, url }) => {
 			claimedCodes: [],
 			linkedCodes: [],
 			claimedCode: null,
+			digitalIssuanceAvailable: false,
 			bloodTypeOptions: BLOOD_TYPE_OPTIONS,
 			publicOrigin,
 			context: { location: '', home_location: {}, interests: [], recommendation_focus: [] },
@@ -128,7 +131,7 @@ export const load = async ({ cookies, url }) => {
 		};
 	}
 
-	const [profileRes, smsRes, safetyState] = await Promise.all([
+	const [profileRes, smsRes, safetyState, digitalIssuanceAvailable] = await Promise.all([
 		supabase
 			.from('profiles')
 			.select(
@@ -151,7 +154,8 @@ export const load = async ({ cookies, url }) => {
 				claimedCodes: /** @type {string[]} */ ([]),
 				linkedCodes: /** @type {{ code: string, created_at: any }[]} */ ([])
 			};
-		})
+		}),
+		isDigitalRoadIdIssuanceAvailable(createServiceSupabaseClient())
 	]);
 
 	const data = /** @type {any} */ (profileRes.data ?? null);
@@ -206,6 +210,7 @@ export const load = async ({ cookies, url }) => {
 		linkedCodes: safetyState.linkedCodes,
 		claimedCode:
 			claimedCode && safetyState.claimedCodes.includes(claimedCode) ? claimedCode : claimedCode,
+		digitalIssuanceAvailable,
 		bloodTypeOptions: BLOOD_TYPE_OPTIONS,
 		publicOrigin,
 		context: extractContext(profile?.metadata ?? {}),

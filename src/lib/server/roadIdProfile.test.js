@@ -418,7 +418,8 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 		qr_codes: [
 			{ code: '3feetnew', profile_id: null },
 			{ code: 'taken123', profile_id: 'other-user' },
-			{ code: 'qr-orphan2345', profile_id: null }
+			{ code: 'qr-orphan2345', profile_id: null },
+			{ code: 'qr-23456789abcdefgh', profile_id: 'user-3' }
 		]
 	});
 
@@ -469,6 +470,19 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 	});
 	assert.equal(orphanQrClaim.ok, false);
 	assert.equal(orphanQrClaim.status, 404);
+
+	// Owned lowercase digital qr- code resolves idempotently even when uppercase-scanned
+	const ownedUpperQrClaim = await claimBraceletForUser({
+		serviceSupabase: db,
+		userSupabase: db,
+		userId: 'user-3',
+		code: 'QR-23456789ABCDEFGH'
+	});
+	assert.deepEqual(ownedUpperQrClaim, {
+		ok: true,
+		code: 'qr-23456789abcdefgh',
+		alreadyOwned: true
+	});
 
 	assert.equal(formatMedicationList('asprin,  Albuterol , '), 'Aspirin, Albuterol');
 });

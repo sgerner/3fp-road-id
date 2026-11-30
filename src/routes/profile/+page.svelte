@@ -117,6 +117,7 @@
 	let claimCodeInput = $state('');
 	let claimingCode = $state(false);
 	let issuingDigitalCode = $state(false);
+	let digitalIssuanceUnavailableRuntime = $state(false);
 	let claimError = $state('');
 	let claimSuccess = $state('');
 	let confirmUnlinkCode = $state('');
@@ -274,6 +275,13 @@
 	const claimedCodes = $derived(linkedCodes.map((item) => item.code).filter(Boolean));
 	const activeDigitalCodeCount = $derived.by(
 		() => linkedCodes.filter((item) => isDigitalRoadIdCode(item?.code)).length
+	);
+	const digitalIssuanceAvailable = $derived(
+		pageData.digitalIssuanceAvailable === true && !digitalIssuanceUnavailableRuntime
+	);
+	const atDigitalCodeCap = $derived(activeDigitalCodeCount >= MAX_DIGITAL_ROAD_ID_CODES_PER_USER);
+	const digitalIssuanceDisabled = $derived(
+		issuingDigitalCode || !digitalIssuanceAvailable || atDigitalCodeCap
 	);
 
 	const hasSavedEmergencyContact = $derived.by(() =>
@@ -869,7 +877,7 @@
 	}
 
 	async function handleIssueDigitalCode() {
-		if (!currentUser?.id || issuingDigitalCode) return;
+		if (!currentUser?.id || digitalIssuanceDisabled) return;
 
 		issuingDigitalCode = true;
 		claimError = '';
@@ -882,6 +890,9 @@
 			});
 			const payload = await res.json().catch(() => ({}));
 			if (!res.ok) {
+				if (res.status === 503) {
+					digitalIssuanceUnavailableRuntime = true;
+				}
 				throw new Error(payload?.error || 'Unable to generate digital QR code.');
 			}
 
@@ -2206,16 +2217,22 @@
 										No wristband needed · Printable Stickers
 									</p>
 									<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-										Mint a scannable <code class="text-surface-50 font-mono">qr-</code> code for
-										helmets, bike frames, or wallet cards ({activeDigitalCodeCount}/{MAX_DIGITAL_ROAD_ID_CODES_PER_USER}
-										active).
+										{#if digitalIssuanceAvailable}
+											Mint a scannable <code class="text-surface-50 font-mono">qr-</code> code for
+											helmets, bike frames, or wallet cards ({activeDigitalCodeCount}/{MAX_DIGITAL_ROAD_ID_CODES_PER_USER}
+											active).
+										{:else}
+											Digital <code class="text-surface-50 font-mono">qr-</code> sticker issuance will
+											unlock once the database update finishes deploying. You can claim physical wristbands
+											and save medical details now.
+										{/if}
 									</p>
 								</div>
 								<button
 									type="button"
-									class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition"
+									class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
 									onclick={handleIssueDigitalCode}
-									disabled={issuingDigitalCode}
+									disabled={digitalIssuanceDisabled}
 								>
 									<IconQrCode class="h-4 w-4 shrink-0" />
 									{issuingDigitalCode ? 'Generating…' : 'Generate Digital QR Code'}
@@ -2450,9 +2467,15 @@
 											Generate a digital QR code or claim a bracelet to print stickers
 										</p>
 										<p class="text-surface-300 m-0 mt-1 text-xs leading-relaxed">
-											No physical wristband required—mint a scannable
-											<code class="text-surface-50 font-mono">qr-</code> code in one click to unlock vector
-											SVG downloads and printable multi-label sheets.
+											{#if digitalIssuanceAvailable}
+												No physical wristband required—mint a scannable
+												<code class="text-surface-50 font-mono">qr-</code> code in one click to unlock
+												vector SVG downloads and printable multi-label sheets.
+											{:else}
+												Claim a physical wristband code above now, or mint a digital
+												<code class="text-surface-50 font-mono">qr-</code> code once the database update
+												finishes deploying.
+											{/if}
 										</p>
 									</div>
 									{#if claimError}
@@ -2465,9 +2488,9 @@
 									{/if}
 									<button
 										type="button"
-										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-5 py-2.5 text-xs font-black tracking-wider uppercase transition"
+										class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 self-start px-5 py-2.5 text-xs font-black tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50"
 										onclick={handleIssueDigitalCode}
-										disabled={issuingDigitalCode}
+										disabled={digitalIssuanceDisabled}
 									>
 										<IconQrCode class="h-4 w-4 shrink-0" />
 										{issuingDigitalCode ? 'Generating…' : 'Generate Digital QR Code'}

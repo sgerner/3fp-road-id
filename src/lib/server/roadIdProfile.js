@@ -877,11 +877,23 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		};
 	}
 
-	const qrLookup = await serviceSupabase
+	let qrLookup = await serviceSupabase
 		.from('qr_codes')
 		.select('code,profile_id')
 		.eq('code', code)
 		.maybeSingle();
+	if (
+		!qrLookup.error &&
+		!qrLookup.data &&
+		isDigitalRoadIdCode(code) &&
+		code !== code.toLowerCase()
+	) {
+		qrLookup = await serviceSupabase
+			.from('qr_codes')
+			.select('code,profile_id')
+			.eq('code', code.toLowerCase())
+			.maybeSingle();
+	}
 
 	if (qrLookup.error) {
 		return { ok: false, status: 500, reason: 'lookup_error', error: 'Unable to verify bracelet.' };
@@ -911,7 +923,7 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 	const { reconciled } = safetySync;
 
 	if (qrLookup.data.profile_id === userId) {
-		return { ok: true, code, alreadyOwned: true };
+		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
 	}
 
 	if (typeof serviceSupabase.rpc === 'function') {

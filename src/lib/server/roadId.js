@@ -11,6 +11,7 @@ import {
 	normalizeRoadIdCodeInput,
 	resolveConfirmRedirectDestination
 } from '#lib/utils/roadId.js';
+import { reconcileRiderSafetyData } from './roadIdProfile.js';
 
 export {
 	DIGITAL_ROAD_ID_ALPHABET,
@@ -47,6 +48,39 @@ function isMissingIssueDigitalRpcError(error) {
 			message
 		)
 	);
+}
+
+/**
+ * Confirms that the deployed `public.issue_digital_road_id_code` RPC is present
+ * and executable by `service_role` before enabling digital QR code issuance.
+ * Uses a zero-lock, zero-write validation probe (`target_code: ''`, `owner_user_id: null`)
+ * and returns `false` when `serviceSupabase` is unconfigured or the migration
+ * has not yet been applied (`PGRST202` / `42883`).
+ *
+ * @param {any} serviceSupabase
+ * @returns {Promise<boolean>}
+ */
+export async function isDigitalRoadIdIssuanceAvailable(serviceSupabase) {
+	if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
+		return false;
+	}
+	try {
+		const { data, error } = await serviceSupabase.rpc('issue_digital_road_id_code', {
+			target_code: '',
+			owner_user_id: null
+		});
+		if (error) {
+			if (!isMissingIssueDigitalRpcError(error)) {
+				console.warn('Digital Road ID issuance RPC check failed:', error);
+			}
+			return false;
+		}
+		const row = Array.isArray(data) ? data[0] : data;
+		return row?.status === 'invalid';
+	} catch (err) {
+		console.warn('Digital Road ID issuance RPC check threw:', err);
+		return false;
+	}
 }
 
 const ROAD_ID_PROFILE_FIELDS = {
@@ -331,11 +365,18 @@ export async function claimRoadIdCodeForUser({
 	}
 
 	if (isDigitalRoadIdCode(code)) {
-		const { data: existingQr, error: qrErr } = await serviceSupabase
+		let { data: existingQr, error: qrErr } = await serviceSupabase
 			.from('qr_codes')
 			.select('code,profile_id')
 			.eq('code', code)
 			.maybeSingle();
+		if (!qrErr && !existingQr && code !== code.toLowerCase()) {
+			({ data: existingQr, error: qrErr } = await serviceSupabase
+				.from('qr_codes')
+				.select('code,profile_id')
+				.eq('code', code.toLowerCase())
+				.maybeSingle());
+		}
 		if (qrErr) {
 			return { ok: false, status: 500, error: 'Unable to verify bracelet code.' };
 		}
@@ -431,32 +472,39 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 	}
 
 	if (isDigitalRoadIdCode(code)) {
-		const { data: deletedRows, error: deleteError } = await serviceSupabase
+		let { data: deletedRows, error: deleteError } = await serviceSupabase
 			.from('qr_codes')
 			.delete()
 			.eq('code', code)
 			.eq('profile_id', userId)
 			.select('code');
+		let deletedCount = Array.isArray(deletedRows) ? deletedRows.length : deletedRows?.code ? 1 : 0;
+		if (!deleteError && deletedCount === 0 && code !== code.toLowerCase()) {
+			({ data: deletedRows, error: deleteError } = await serviceSupabase
+				.from('qr_codes')
+				.delete()
+				.eq('code', code.toLowerCase())
+				.eq('profile_id', userId)
+				.select('code'));
+			deletedCount = Array.isArray(deletedRows) ? deletedRows.length : deletedRows?.code ? 1 : 0;
+		}
 
 		if (deleteError) {
 			console.error('Digital Road ID delete failed:', deleteError);
 			return { ok: false, status: 400, error: 'Unable to delete digital QR code.' };
 		}
-		const deletedCount = Array.isArray(deletedRows)
-			? deletedRows.length
-			: deletedRows?.code
-				? 1
-				: 0;
 		if (deletedCount === 0) {
 			return { ok: false, status: 404, error: 'Linked QR code not found.' };
 		}
 
+		const unlinkedCode =
+			(Array.isArray(deletedRows) ? deletedRows[0]?.code : deletedRows?.code) || code;
 		const bundle = await loadUserRoadIdBundle(serviceSupabase, userId);
 		return {
 			ok: true,
 			status: 200,
 			deleted: true,
-			unlinkedCode: code,
+			unlinkedCode,
 			codes: bundle.linkedCodes
 		};
 	}
@@ -481,5 +529,127 @@ export async function unlinkRoadIdCodeForUser({ serviceSupabase, userId, rawCode
 		deleted: false,
 		unlinkedCode: code,
 		codes: bundle.linkedCodes
+	};
+}
+
+/**
+ * Resolves a Road ID code for public responder display via `serviceSupabase`,
+ * preserving unclaimed physical wristband prompts (`profile: null`), legacy
+ * wristband and legacy `qr-` responder cards, case-insensitive lookup for
+ * lowercase-issued `qr-` codes, and HTTP 404 on deleted or orphaned `qr-` rows.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   rawCode: string | null | undefined,
+ *   viewerUserId?: string | null,
+ *   resolveViewerUserId?: (() => Promise<string | null>) | null
+ * }} options
+ */
+export async function lookupRoadIdCode({
+	serviceSupabase,
+	rawCode,
+	viewerUserId = null,
+	resolveViewerUserId = null
+}) {
+	const code = typeof rawCode === 'string' ? rawCode : '';
+	if (!ROAD_ID_CODE_PATTERN.test(code)) {
+		return { ok: false, status: 404, error: 'Profile not found.' };
+	}
+	if (!serviceSupabase) {
+		return { ok: false, status: 500, error: 'Service client is unavailable.' };
+	}
+
+	const selectColumns = `
+				code,
+				profile_id,
+				profile:road_id_profiles (
+					user_id,
+					full_name,
+					phone,
+					blood_type,
+					allergies,
+					medication,
+					emergency_contacts (
+						id,
+						contact_name,
+						contact_phone,
+						contact_relationship
+					)
+				)
+			`;
+
+	let [{ data, error }, resolvedViewerId] = await Promise.all([
+		serviceSupabase.from('qr_codes').select(selectColumns).eq('code', code).single(),
+		typeof resolveViewerUserId === 'function'
+			? resolveViewerUserId()
+			: Promise.resolve(viewerUserId)
+	]);
+
+	if (error && isDigitalRoadIdCode(code) && code !== code.toLowerCase()) {
+		({ data, error } = await serviceSupabase
+			.from('qr_codes')
+			.select(selectColumns)
+			.eq('code', code.toLowerCase())
+			.single());
+	}
+
+	if (error || !data) {
+		return { ok: false, status: 404, error: 'Profile not found.' };
+	}
+
+	const roadIdRow = data.profile || null;
+	const ownerUserId = data.profile_id || roadIdRow?.user_id || null;
+	const isOwner = Boolean(resolvedViewerId && ownerUserId && resolvedViewerId === ownerUserId);
+
+	if (!ownerUserId) {
+		if (isDigitalRoadIdCode(data.code)) {
+			return { ok: false, status: 404, error: 'Profile not found.' };
+		}
+		return {
+			ok: true,
+			status: 200,
+			code: data.code,
+			profile: null
+		};
+	}
+
+	/** @type {Record<string, any> | null} */
+	let profileFallback = null;
+	const needsProfileFallback =
+		!roadIdRow?.full_name || !roadIdRow?.phone || !roadIdRow?.emergency_contacts?.length;
+	if (needsProfileFallback) {
+		const profileRes = await serviceSupabase
+			.from('profiles')
+			.select('full_name,phone,emergency_contact_name,emergency_contact_phone')
+			.eq('user_id', ownerUserId)
+			.maybeSingle();
+		if (!profileRes.error) {
+			profileFallback = profileRes.data ?? null;
+		}
+	}
+
+	const reconciled = reconcileRiderSafetyData({
+		profileRow: profileFallback,
+		roadIdRow,
+		emergencyContacts: roadIdRow?.emergency_contacts ?? [],
+		preferRoadIdIdentity: true
+	});
+
+	return {
+		ok: true,
+		status: 200,
+		code: data.code,
+		profile: formatPublicResponderProfile(
+			{
+				user_id: ownerUserId,
+				full_name: reconciled.full_name,
+				phone: reconciled.phone,
+				blood_type: reconciled.blood_type,
+				allergies: reconciled.allergies,
+				medication: reconciled.medication,
+				emergency_contacts: reconciled.emergency_contacts
+			},
+			isOwner
+		)
 	};
 }

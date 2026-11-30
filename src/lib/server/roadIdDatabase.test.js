@@ -3,6 +3,11 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import {
+	isDigitalRoadIdIssuanceAvailable,
+	issueDigitalRoadIdCodeForUser,
+	lookupRoadIdCode
+} from './roadId.js';
 
 const execFileAsync = promisify(execFile);
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
@@ -44,6 +49,227 @@ test(
 		const userB = '00000000-0000-0000-0000-0000000000b2';
 		const userC = '00000000-0000-0000-0000-0000000000c3';
 		const userD = '00000000-0000-0000-0000-0000000000d4';
+		const userDeleted = '00000000-0000-0000-0000-0000000000e5';
+
+		/** @param {string} val */
+		const sqlLiteral = (val) => `'${String(val).replaceAll("'", "''")}'`;
+
+		/**
+		 * Minimal PostgreSQL-backed serviceSupabase adapter executing queries and RPCs
+		 * directly against `conn` under `service_role` via `psql`.
+		 * @param {string} conn
+		 */
+		const createPostgresServiceSupabase = (conn) => ({
+			async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args = {}) {
+				if (fn !== 'issue_digital_road_id_code') {
+					return { data: null, error: { code: 'PGRST202', message: `Unsupported RPC ${fn}` } };
+				}
+				const targetSql =
+					args.target_code === null || args.target_code === undefined
+						? 'null::text'
+						: sqlLiteral(String(args.target_code));
+				const ownerSql = args.owner_user_id
+					? `${sqlLiteral(args.owner_user_id)}::uuid`
+					: 'null::uuid';
+				const nameSql = args.seed_full_name ? sqlLiteral(args.seed_full_name) : 'null::text';
+				const phoneSql = args.seed_phone ? sqlLiteral(args.seed_phone) : 'null::text';
+				const capSql =
+					args.max_digital_codes !== undefined && args.max_digital_codes !== null
+						? `${Math.trunc(Number(args.max_digital_codes))}::integer`
+						: '5::integer';
+				try {
+					const raw = runSync(
+						conn,
+						`
+						begin;
+						set local role service_role;
+						select coalesce(json_agg(row_to_json(r)), '[]'::json)::text
+						from public.issue_digital_road_id_code(${targetSql}, ${ownerSql}, ${nameSql}, ${phoneSql}, ${capSql}) r;
+						commit;
+						`
+					);
+					const jsonLine = raw
+						.split('\n')
+						.map((line) => line.trim())
+						.find((line) => line.startsWith('['));
+					return { data: jsonLine ? JSON.parse(jsonLine) : [], error: null };
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					const code = /does not exist/i.test(message)
+						? '42883'
+						: /permission denied/i.test(message)
+							? '42501'
+							: 'XX000';
+					return { data: null, error: { code, message } };
+				}
+			},
+			from(/** @type {string} */ table) {
+				/** @type {Record<string, string>} */
+				const filters = {};
+				const builder = {
+					select() {
+						return builder;
+					},
+					eq(/** @type {string} */ col, /** @type {any} */ val) {
+						filters[col] = String(val ?? '');
+						return builder;
+					},
+					order() {
+						return builder;
+					},
+					async single() {
+						if (table !== 'qr_codes') {
+							return {
+								data: null,
+								error: { code: 'PGRST116', message: 'Unsupported single query' }
+							};
+						}
+						const raw = runSync(
+							conn,
+							`
+							begin;
+							set local role service_role;
+							select coalesce(
+								(
+									select row_to_json(row_payload)::text
+									from (
+										select
+											q.code,
+											q.profile_id,
+											case
+												when rp.user_id is null then null
+												else json_build_object(
+													'user_id', rp.user_id,
+													'full_name', rp.full_name,
+													'phone', rp.phone,
+													'blood_type', rp.blood_type,
+													'allergies', rp.allergies,
+													'medication', rp.medication,
+													'emergency_contacts', coalesce(
+														(
+															select json_agg(
+																json_build_object(
+																	'id', ec.id,
+																	'contact_name', ec.contact_name,
+																	'contact_phone', ec.contact_phone,
+																	'contact_relationship', ec.contact_relationship
+																)
+																order by ec.id asc
+															)
+															from public.emergency_contacts ec
+															where ec.profile_id = rp.user_id
+														),
+														'[]'::json
+													)
+												)
+											end as profile
+										from public.qr_codes q
+										left join public.road_id_profiles rp on rp.user_id = q.profile_id
+										where q.code = ${sqlLiteral(filters.code ?? '')}
+									) row_payload
+								),
+								''
+							);
+							commit;
+							`
+						);
+						const jsonLine = raw
+							.split('\n')
+							.map((line) => line.trim())
+							.find((line) => line.startsWith('{'));
+						if (!jsonLine) {
+							return { data: null, error: { code: 'PGRST116', message: 'Row not found' } };
+						}
+						return { data: JSON.parse(jsonLine), error: null };
+					},
+					async maybeSingle() {
+						if (table === 'profiles') {
+							const raw = runSync(
+								conn,
+								`
+								begin;
+								set local role service_role;
+								select coalesce(
+									(
+										select row_to_json(p)::text
+										from (
+											select full_name, phone, emergency_contact_name, emergency_contact_phone
+											from public.profiles
+											where user_id = ${sqlLiteral(filters.user_id ?? '')}::uuid
+										) p
+									),
+									''
+								);
+								commit;
+								`
+							);
+							const jsonLine = raw
+								.split('\n')
+								.map((line) => line.trim())
+								.find((line) => line.startsWith('{'));
+							return { data: jsonLine ? JSON.parse(jsonLine) : null, error: null };
+						}
+						if (table === 'road_id_profiles') {
+							const raw = runSync(
+								conn,
+								`
+								begin;
+								set local role service_role;
+								select coalesce(
+									(
+										select row_to_json(rp)::text
+										from public.road_id_profiles rp
+										where rp.user_id = ${sqlLiteral(filters.user_id ?? '')}::uuid
+									),
+									''
+								);
+								commit;
+								`
+							);
+							const jsonLine = raw
+								.split('\n')
+								.map((line) => line.trim())
+								.find((line) => line.startsWith('{'));
+							return { data: jsonLine ? JSON.parse(jsonLine) : null, error: null };
+						}
+						return { data: null, error: null };
+					},
+					then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+						const execList = async () => {
+							if (table === 'qr_codes') {
+								const raw = runSync(
+									conn,
+									`
+									begin;
+									set local role service_role;
+									select coalesce(
+										(
+											select json_agg(row_to_json(q) order by q.created_at asc, q.code asc)::text
+											from (
+												select code, profile_id, created_at
+												from public.qr_codes
+												where profile_id = ${sqlLiteral(filters.profile_id ?? '')}::uuid
+											) q
+										),
+										'[]'
+									);
+									commit;
+									`
+								);
+								const jsonLine = raw
+									.split('\n')
+									.map((line) => line.trim())
+									.find((line) => line.startsWith('['));
+								return { data: jsonLine ? JSON.parse(jsonLine) : [], error: null };
+							}
+							return { data: [], error: null };
+						};
+						return execList().then(resolve, reject);
+					}
+				};
+				return builder;
+			}
+		});
 
 		const assertRoadIdRpcPrivileges = (/** @type {string} */ conn) => {
 			for (const signature of [
@@ -99,7 +325,9 @@ test(
 				create table public.profiles (
 					user_id uuid primary key references auth.users(id) on delete cascade,
 					full_name text,
-					phone text
+					phone text,
+					emergency_contact_name text,
+					emergency_contact_phone text
 				);
 
 				create table public.road_id_profiles (
@@ -193,21 +421,61 @@ test(
 				revoke all on all sequences in schema public from anon, authenticated, public;
 				grant all on public.road_id_profiles, public.emergency_contacts, public.qr_codes, public.scan_logs, public.profiles to service_role;
 
-				insert into auth.users (id) values ('${userA}'), ('${userB}'), ('${userC}'), ('${userD}');
-				insert into public.profiles (user_id, full_name, phone) values
-					('${userA}', 'Maya Chen', '+14805550101'),
-					('${userB}', 'Jordan Diaz', '+16025550102'),
-					('${userC}', 'Elena Vance', '+14805550177'),
-					('${userD}', 'Kai Lin', '+14805550188');
-				insert into public.qr_codes (code) values ('BAND0001'), ('RACECODE'), ('SPARE002'), ('BAND0003'), ('QR_BAND_1');
+				insert into auth.users (id) values ('${userA}'), ('${userB}'), ('${userC}'), ('${userD}'), ('${userDeleted}');
+				insert into public.profiles (user_id, full_name, phone, emergency_contact_name, emergency_contact_phone) values
+					('${userA}', 'Maya Chen', '+14805550101', 'Alex Chen', '+14805550190'),
+					('${userB}', 'Jordan Diaz', '+16025550102', null, null),
+					('${userC}', 'Elena Vance', '+14805550177', 'Marco Vance', '+14805550199'),
+					('${userD}', 'Kai Lin', '+14805550188', null, null),
+					('${userDeleted}', 'Retired Rider', '+14805550195', null, null);
+				insert into public.qr_codes (code) values
+					('BAND0001'),
+					('RACECODE'),
+					('SPARE002'),
+					('BAND0003'),
+					('QR_BAND_1'),
+					('3feetpls'),
+					('SpareBand99'),
+					('BAND_ORPHAN');
 
 				${fs.readFileSync('supabase/migrations/20261121200000_unify_road_id_profile_claims.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261124033000_grant_authenticated_road_id_writes.sql', 'utf8')}
-				${fs.readFileSync('supabase/migrations/20261129120000_issue_digital_road_id_code.sql', 'utf8')}
 				`
 			);
 
+			const pgServiceSupabase = createPostgresServiceSupabase(testDbUrl);
+
+			// Before 20261129120000_issue_digital_road_id_code.sql is deployed, the readiness gate
+			// reports false and issuance fails closed with HTTP 503 and zero table writes.
+			assert.equal(await isDigitalRoadIdIssuanceAvailable(pgServiceSupabase), false);
+			const preMigrationIssuance = await issueDigitalRoadIdCodeForUser({
+				serviceSupabase: pgServiceSupabase,
+				userId: userC
+			});
+			assert.equal(preMigrationIssuance.ok, false);
+			assert.equal(preMigrationIssuance.status, 503);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select (select count(*) from public.road_id_profiles where user_id = '${userC}') || '|' || (select count(*) from public.qr_codes where profile_id = '${userC}');`
+				),
+				'0|0'
+			);
+
+			runSync(
+				testDbUrl,
+				fs.readFileSync('supabase/migrations/20261129120000_issue_digital_road_id_code.sql', 'utf8')
+			);
+
 			assertRoadIdRpcPrivileges(testDbUrl);
+			assert.equal(await isDigitalRoadIdIssuanceAvailable(pgServiceSupabase), true);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select (select count(*) from public.road_id_profiles where user_id = '${userC}') || '|' || (select count(*) from public.qr_codes where profile_id = '${userC}');`
+				),
+				'0|0'
+			);
 
 			// 1. Atomic claim seeds road_id_profiles from profiles and binds qr_codes in one transaction
 			const firstClaim = runSync(
@@ -525,6 +793,55 @@ test(
 			);
 			assert.equal(totalUserCAllCodes, '7');
 
+			// Also verify the exact 4 -> 5 single-slot active-code cap boundary under 6 concurrent psql sessions
+			runSync(
+				testDbUrl,
+				`set role service_role; delete from public.qr_codes where code = 'qr-3456789abcdefghj' and profile_id = '${userC}';`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select count(*) from public.qr_codes where profile_id = '${userC}' and lower(code) like 'qr-%';`
+				),
+				'4'
+			);
+
+			const fifthSlotCandidates = [
+				'qr-a23456789bcdefgh',
+				'qr-b23456789cdefghj',
+				'qr-c23456789defghjk',
+				'qr-d23456789efghjkm',
+				'qr-e23456789fghjkmn',
+				'qr-f23456789ghjkmnp'
+			];
+			const fifthSlotOutputs = await Promise.all(
+				fifthSlotCandidates.map((candidate, idx) =>
+					runConcurrentSql(
+						idx === 0
+							? `begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userC}'); select pg_sleep(0.2); commit;`
+							: `select pg_sleep(0.03); begin; set local role service_role; select status from public.issue_digital_road_id_code('${candidate}', '${userC}'); commit;`
+					)
+				)
+			);
+			const fifthSlotStatuses = fifthSlotOutputs
+				.map((out) => out.split('\n').filter(Boolean)[0])
+				.sort();
+			assert.deepEqual(fifthSlotStatuses, [
+				'issued',
+				'limit_reached',
+				'limit_reached',
+				'limit_reached',
+				'limit_reached',
+				'limit_reached'
+			]);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select count(*) from public.qr_codes where profile_id = '${userC}' and lower(code) like 'qr-%';`
+				),
+				'5'
+			);
+
 			// 8. Zero-profile rider (userD has no road_id_profiles row yet) racing 4 concurrent
 			//    transactions against max_digital_codes = 2 serializes via pg_advisory_xact_lock
 			//    without profile upsert races or cap overflow.
@@ -574,6 +891,130 @@ test(
 				collisionB.split('\n').filter(Boolean)[0]
 			].sort();
 			assert.deepEqual(collisionOutcomes, ['code_conflict', 'issued']);
+
+			// 10. PostgreSQL legacy-code & digital-code responder lookup verification:
+			//     covers claimed legacy wristbands (3feetpls, SpareBand99, BAND0003, QR_BAND_1),
+			//     unclaimed legacy wristbands (BAND0001), claimed pre-80-bit legacy qr- codes
+			//     (qr-01legacy, QR-LEGACY99), case-shifted digital qr- scans, deleted qr- codes,
+			//     and ON DELETE SET NULL orphaned rows.
+			runSync(
+				testDbUrl,
+				`
+				set role service_role;
+				select * from public.claim_road_id_code('3feetpls', '${userA}');
+				select * from public.claim_road_id_code('SpareBand99', '${userA}');
+				update public.road_id_profiles
+				set blood_type = 'O+', allergies = 'Penicillin', medication = 'Albuterol'
+				where user_id = '${userC}';
+				insert into public.emergency_contacts (profile_id, contact_name, contact_phone, contact_relationship)
+				values ('${userC}', 'Marco Vance', '+14805550199', 'Partner');
+				insert into public.qr_codes (code, profile_id)
+				values ('qr-01legacy', '${userC}');
+
+				select * from public.claim_road_id_code('BAND_ORPHAN', '${userDeleted}');
+				select * from public.issue_digital_road_id_code('qr-g23456789hjkmnpq', '${userDeleted}');
+				`
+			);
+			runSync(testDbUrl, `delete from auth.users where id = '${userDeleted}';`);
+
+			// Unclaimed physical wristband returns 200 with profile: null so claim UI renders
+			const unclaimedBandLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'BAND0001'
+			});
+			assert.deepEqual(unclaimedBandLookup, {
+				ok: true,
+				status: 200,
+				code: 'BAND0001',
+				profile: null
+			});
+
+			// Claimed legacy wristbands (lowercase 3feetpls + mixed-case SpareBand99) resolve responder card
+			// including fallback emergency contact from public.profiles while redacting user_id/profile_id
+			const legacy3fpLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: '3feetpls',
+				viewerUserId: userA
+			});
+			assert.equal(legacy3fpLookup.ok, true);
+			assert.equal(legacy3fpLookup.status, 200);
+			assert.equal(legacy3fpLookup.profile?.full_name, 'Maya L. Chen');
+			assert.equal(legacy3fpLookup.profile?.is_owner, true);
+			assert.equal('user_id' in (legacy3fpLookup.profile || {}), false);
+			assert.equal(legacy3fpLookup.profile?.emergency_contacts[0]?.contact_name, 'Alex Chen');
+
+			const mixedBandLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'SpareBand99'
+			});
+			assert.equal(mixedBandLookup.ok, true);
+			assert.equal(mixedBandLookup.status, 200);
+			assert.equal(mixedBandLookup.profile?.full_name, 'Maya L. Chen');
+			assert.equal(mixedBandLookup.profile?.is_owner, false);
+
+			// Physical wristband lookup remains case-sensitive
+			const wrongCaseBandLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'spareband99'
+			});
+			assert.equal(wrongCaseBandLookup.ok, false);
+			assert.equal(wrongCaseBandLookup.status, 404);
+
+			// Claimed underscore legacy wristband (QR_BAND_1) and pre-80-bit legacy qr- codes
+			// (qr-01legacy and QR-LEGACY99) resolve full medical & emergency contact details
+			for (const legacyCode of ['BAND0003', 'QR_BAND_1', 'qr-01legacy', 'QR-LEGACY99']) {
+				const res = await lookupRoadIdCode({
+					serviceSupabase: pgServiceSupabase,
+					rawCode: legacyCode
+				});
+				assert.equal(res.ok, true, `Expected ${legacyCode} lookup to succeed`);
+				assert.equal(res.status, 200);
+				assert.equal(res.code, legacyCode);
+				assert.equal(res.profile?.full_name, 'Elena Vance');
+				assert.equal(res.profile?.blood_type, 'O+');
+				assert.equal(res.profile?.allergies, 'Penicillin');
+				assert.equal(res.profile?.medication, 'Albuterol');
+				assert.equal(res.profile?.emergency_contacts[0]?.contact_name, 'Marco Vance');
+			}
+
+			// Uppercase scan of a lowercase-issued 80-bit digital qr- code resolves cleanly
+			const uppercaseDigitalScan = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'QR-23456789ABCDEFGH',
+				viewerUserId: userC
+			});
+			assert.equal(uppercaseDigitalScan.ok, true);
+			assert.equal(uppercaseDigitalScan.status, 200);
+			assert.equal(uppercaseDigitalScan.code, 'qr-23456789abcdefgh');
+			assert.equal(uppercaseDigitalScan.profile?.full_name, 'Elena Vance');
+			assert.equal(uppercaseDigitalScan.profile?.is_owner, true);
+
+			// Deleted digital qr- code (qr-legacy88) and ON DELETE SET NULL orphaned digital qr- code
+			// return HTTP 404, whereas ON DELETE SET NULL physical wristband returns profile: null
+			const deletedLegacyLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'qr-legacy88'
+			});
+			assert.equal(deletedLegacyLookup.ok, false);
+			assert.equal(deletedLegacyLookup.status, 404);
+
+			const orphanedDigitalLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'qr-g23456789hjkmnpq'
+			});
+			assert.equal(orphanedDigitalLookup.ok, false);
+			assert.equal(orphanedDigitalLookup.status, 404);
+
+			const orphanedWristbandLookup = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: 'BAND_ORPHAN'
+			});
+			assert.deepEqual(orphanedWristbandLookup, {
+				ok: true,
+				status: 200,
+				code: 'BAND_ORPHAN',
+				profile: null
+			});
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}
