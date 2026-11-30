@@ -29,7 +29,7 @@
 
 	function itemClass(item) {
 		const base =
-			'inline-flex min-w-0 max-w-full items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline motion-safe:transition pointer-coarse:min-h-11 pointer-coarse:min-w-11';
+			'inline-flex min-h-11 min-w-11 max-w-full items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline motion-safe:transition';
 		if (isActive(item)) {
 			return `${base} bg-primary-500 text-surface-950`;
 		}
@@ -64,7 +64,7 @@
 		aria-label={ariaLabel}
 		class="bg-surface-950 text-surface-50 border-surface-800 -mx-4 -mt-4 mb-4 flex flex-wrap items-center justify-between gap-3 border-b-[3px] px-6 py-3 sm:px-10 lg:px-14"
 	>
-		<div class="flex flex-wrap items-center gap-3">
+		<div class="flex max-w-full min-w-0 flex-wrap items-center gap-3">
 			<span
 				class="text-primary-500 mr-2 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 			>
@@ -75,7 +75,7 @@
 		</div>
 
 		{#if sections[1]?.items?.length}
-			<div class="flex flex-wrap items-center gap-2">
+			<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 				{#if sections[1].label}
 					<span class="text-surface-300 text-[0.65rem] font-bold tracking-[0.22em] uppercase">
 						{sections[1].label}
