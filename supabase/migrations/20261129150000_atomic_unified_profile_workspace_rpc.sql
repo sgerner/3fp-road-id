@@ -141,6 +141,14 @@ begin
 		raise exception 'Invalid profile workspace payload.' using errcode = '22023';
 	end if;
 
+	if exists (
+		select 1
+		from jsonb_object_keys(p_payload) as top_keys(key_name)
+		where top_keys.key_name not in ('profile', 'safety', 'sms')
+	) then
+		raise exception 'Unexpected key in profile workspace payload.' using errcode = '22023';
+	end if;
+
 	if (p_payload ? 'profile')
 		and p_payload -> 'profile' is not null
 		and jsonb_typeof(p_payload -> 'profile') not in ('object', 'null') then
@@ -177,6 +185,20 @@ begin
 	end if;
 
 	-- Validate & normalize profile inputs before performing any table writes.
+	if exists (
+		select 1
+		from jsonb_object_keys(v_profile_input) as profile_keys(key_name)
+		where profile_keys.key_name not in (
+			'full_name',
+			'avatar_url',
+			'bio',
+			'has_phone_input',
+			'phone',
+			'recommendation_context'
+		)
+	) then
+		raise exception 'Unexpected key in profile payload.' using errcode = '22023';
+	end if;
 	if (v_profile_input ? 'full_name')
 		and jsonb_typeof(v_profile_input -> 'full_name') not in ('string', 'null') then
 		raise exception 'Invalid profile full_name.' using errcode = '22023';
@@ -402,6 +424,27 @@ begin
 	end if;
 
 	-- Validate & normalize safety and emergency contact inputs before locking or mutating rows.
+	if exists (
+		select 1
+		from jsonb_object_keys(v_safety_input) as safety_keys(key_name)
+		where safety_keys.key_name not in (
+			'effective_name',
+			'effective_phone',
+			'allow_blank_identity',
+			'has_emergency_name',
+			'emergency_full_name',
+			'has_emergency_phone',
+			'emergency_phone',
+			'has_medical_fields',
+			'blood_type',
+			'allergies',
+			'medication',
+			'has_contacts_list',
+			'emergency_contacts'
+		)
+	) then
+		raise exception 'Unexpected key in safety payload.' using errcode = '22023';
+	end if;
 	if (v_safety_input ? 'allow_blank_identity')
 		and jsonb_typeof(v_safety_input -> 'allow_blank_identity') not in ('boolean', 'null') then
 		raise exception 'Invalid allow_blank_identity flag.' using errcode = '22023';
@@ -509,6 +552,20 @@ begin
 			if jsonb_typeof(v_contact_elem) <> 'object' then
 				raise exception 'Invalid emergency contact entry.' using errcode = '22023';
 			end if;
+			if exists (
+				select 1
+				from jsonb_object_keys(v_contact_elem) as contact_keys(key_name)
+				where contact_keys.key_name not in (
+					'id',
+					'profile_id',
+					'contact_name',
+					'contact_phone',
+					'contact_relationship',
+					'created_at'
+				)
+			) then
+				raise exception 'Unexpected key in emergency contact entry.' using errcode = '22023';
+			end if;
 			v_contact_id_text := nullif(btrim(coalesce(v_contact_elem ->> 'id', '')), '');
 			v_contact_name := btrim(coalesce(v_contact_elem ->> 'contact_name', ''));
 			v_raw_contact_phone := btrim(coalesce(v_contact_elem ->> 'contact_phone', ''));
@@ -563,6 +620,24 @@ begin
 
 	-- Validate & normalize SMS mutation inputs before locking or mutating rows.
 	if v_has_sms_plan then
+		if exists (
+			select 1
+			from jsonb_object_keys(v_sms_input) as sms_keys(key_name)
+			where sms_keys.key_name not in (
+				'is_explicit_profile_phone_clear',
+				'phone_for_subscription',
+				'active_requested',
+				'consent_source',
+				'source_provided',
+				'consent_version',
+				'consent_text',
+				'welcome_body',
+				'welcome_segments',
+				'categories'
+			)
+		) then
+			raise exception 'Unexpected key in SMS payload.' using errcode = '22023';
+		end if;
 		if (v_sms_input ? 'is_explicit_profile_phone_clear')
 			and jsonb_typeof(v_sms_input -> 'is_explicit_profile_phone_clear') not in ('boolean', 'null') then
 			raise exception 'Invalid SMS clear flag.' using errcode = '22023';
@@ -618,6 +693,18 @@ begin
 			when jsonb_typeof(v_sms_input -> 'categories') = 'object' then v_sms_input -> 'categories'
 			else '{}'::jsonb
 		end;
+		if exists (
+			select 1
+			from jsonb_object_keys(v_categories) as cat_keys(key_name)
+			where cat_keys.key_name not in (
+				'ride_reminders',
+				'volunteer_reminders',
+				'admin_messages',
+				'bike_valet_messages'
+			)
+		) then
+			raise exception 'Unexpected key in SMS categories payload.' using errcode = '22023';
+		end if;
 		if ((v_categories ? 'ride_reminders') and jsonb_typeof(v_categories -> 'ride_reminders') not in ('boolean', 'null'))
 			or ((v_categories ? 'volunteer_reminders') and jsonb_typeof(v_categories -> 'volunteer_reminders') not in ('boolean', 'null'))
 			or ((v_categories ? 'admin_messages') and jsonb_typeof(v_categories -> 'admin_messages') not in ('boolean', 'null'))
@@ -1341,3 +1428,17 @@ revoke all on function public.save_unified_profile_workspace(uuid, jsonb)
 	from public, anon, authenticated;
 grant execute on function public.save_unified_profile_workspace(uuid, jsonb)
 	to service_role;
+
+-- Align RLS policies and table grants so server-managed SMS and QR tables deny
+-- direct anon/authenticated writes at every layer.
+drop policy if exists sms_subscriptions_insert_own on public.sms_subscriptions;
+drop policy if exists sms_subscriptions_update_own on public.sms_subscriptions;
+
+revoke insert, update, delete on table
+	public.sms_subscriptions,
+	public.sms_consent_events,
+	public.sms_outbox,
+	public.sms_threads,
+	public.sms_thread_members,
+	public.qr_codes
+from public, anon, authenticated;

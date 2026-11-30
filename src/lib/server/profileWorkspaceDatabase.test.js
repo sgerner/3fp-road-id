@@ -821,6 +821,29 @@ test(
 				/row-level security policy/i
 			);
 
+			// Volunteer host CANNOT overwrite non-contact fields (bio, avatar_url, metadata) on signed-up volunteer
+			for (const forbiddenColSql of [
+				`update public.profiles set bio = 'Host bio tamper' where user_id = '${signedVolunteerId}'`,
+				`update public.profiles set avatar_url = 'https://evil.example/a.png' where user_id = '${signedVolunteerId}'`,
+				`update public.profiles set metadata = '{"tamper":true}'::jsonb where user_id = '${signedVolunteerId}'`
+			]) {
+				assert.throws(
+					() =>
+						runSync(
+							testDbUrl,
+							`
+							begin;
+							set local role authenticated;
+							select set_config('request.jwt.claim.role', 'authenticated', true);
+							select set_config('request.jwt.claim.sub', '${hostId}', true);
+							${forbiddenColSql};
+							commit;
+							`
+						),
+					/Volunteer managers may only manage volunteer contact fields/i
+				);
+			}
+
 			// Non-manager group member CANNOT update signed-up volunteer
 			const memberOut = runSync(
 				testDbUrl,
@@ -840,5 +863,171 @@ test(
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}
+	}
+);
+
+test(
+	'Full migrated Supabase PostgreSQL schema verifies migration ordering, RPC restrictions, volunteer/ownership authorization, denied direct writes, rollback, and pre-app rollout compatibility',
+	{ skip: !databaseUrl },
+	() => {
+		if (!databaseUrl) return;
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+
+		const runSync = (sql) =>
+			execFileSync('psql', [databaseUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		// 1. Confirm live migrated database catalog state, migration order, RPC grants, and server-managed table revokes
+		const catalogCheck = JSON.parse(
+			runSync(`
+				select json_build_object(
+					'has_migrations_table', to_regclass('supabase_migrations.schema_migrations') is not null,
+					'tail_migrations', case
+						when to_regclass('supabase_migrations.schema_migrations') is not null then (
+							select coalesce(json_agg(version order by version), '[]'::json)
+							from supabase_migrations.schema_migrations
+							where version >= '20261121200000'
+						)
+						else '[]'::json
+					end,
+					'rpc_anon_exec', has_function_privilege('anon', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
+					'rpc_auth_exec', has_function_privilege('authenticated', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
+					'rpc_service_exec', has_function_privilege('service_role', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
+					'sms_auth_write', has_table_privilege('authenticated', 'public.sms_subscriptions', 'INSERT, UPDATE, DELETE'),
+					'consent_auth_write', has_table_privilege('authenticated', 'public.sms_consent_events', 'INSERT, UPDATE, DELETE'),
+					'outbox_auth_write', has_table_privilege('authenticated', 'public.sms_outbox', 'INSERT, UPDATE, DELETE'),
+					'threads_auth_write', has_table_privilege('authenticated', 'public.sms_threads', 'INSERT, UPDATE, DELETE'),
+					'qr_auth_write', has_table_privilege('authenticated', 'public.qr_codes', 'INSERT, UPDATE, DELETE'),
+					'sms_write_policies', (
+						select count(*)::int
+						from pg_policies
+						where schemaname = 'public'
+							and tablename = 'sms_subscriptions'
+							and cmd in ('INSERT', 'UPDATE', 'DELETE')
+					)
+				)::text;
+			`)
+		);
+
+		if (catalogCheck.has_migrations_table) {
+			assert.deepEqual(catalogCheck.tail_migrations, [
+				'20261121200000',
+				'20261122000000',
+				'20261124033000',
+				'20261124035028',
+				'20261124041500',
+				'20261126000000',
+				'20261128140000',
+				'20261129150000'
+			]);
+		}
+		assert.equal(catalogCheck.rpc_anon_exec, false);
+		assert.equal(catalogCheck.rpc_auth_exec, false);
+		assert.equal(catalogCheck.rpc_service_exec, true);
+		assert.equal(catalogCheck.sms_auth_write, false);
+		assert.equal(catalogCheck.consent_auth_write, false);
+		assert.equal(catalogCheck.outbox_auth_write, false);
+		assert.equal(catalogCheck.threads_auth_write, false);
+		assert.equal(catalogCheck.qr_auth_write, false);
+		assert.equal(catalogCheck.sms_write_policies, 0);
+
+		// 2. Execute the full migrated SQL verification suite against the live Supabase schema
+		//    (covers ownership, all volunteer roles, denied direct writes, DB validation, and rollback)
+		execFileSync(
+			'psql',
+			[
+				databaseUrl,
+				'-X',
+				'-v',
+				'ON_ERROR_STOP=1',
+				'-q',
+				'-f',
+				'supabase/tests/unified_profile_workspace_atomic.sql'
+			],
+			{ encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }
+		);
+
+		// 3. Verify pre-app-deployment compatibility: with BOTH RPC migrations applied on PostgreSQL,
+		//    legacy `main` write operations (authenticated own-profile UPDATE, own road_id_profiles UPSERT,
+		//    volunteer-host contact UPDATE, and service_role sms_subscriptions UPSERT) continue succeeding
+		//    before the new app build cuts over.
+		const compatOut = runSync(`
+			begin;
+			insert into auth.users (id, email) values
+				('00000000-0000-4000-8000-000000000f01', 'legacy-rider@example.com'),
+				('00000000-0000-4000-8000-000000000f02', 'legacy-host@example.com');
+
+			insert into public.volunteer_events (
+				id, host_user_id, created_by_user_id, title, slug, status, event_start, event_end
+			) values (
+				'00000000-0000-4000-8000-000000000f11',
+				'00000000-0000-4000-8000-000000000f02',
+				'00000000-0000-4000-8000-000000000f02',
+				'Pre-Cutover Shift',
+				'pre-cutover-shift-f11',
+				'published',
+				now() + interval '1 day',
+				now() + interval '2 days'
+			);
+			insert into public.volunteer_opportunities (id, event_id, title)
+			values ('00000000-0000-4000-8000-000000000f12', '00000000-0000-4000-8000-000000000f11', 'Greeter');
+			insert into public.volunteer_signups (
+				event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email
+			) values (
+				'00000000-0000-4000-8000-000000000f11',
+				'00000000-0000-4000-8000-000000000f12',
+				'00000000-0000-4000-8000-000000000f01',
+				'Legacy Rider',
+				'legacy-rider@example.com'
+			);
+
+			set local role authenticated;
+			select set_config('request.jwt.claim.role', 'authenticated', true);
+			select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000f01', true);
+			update public.profiles
+			set full_name = 'Legacy Main Rider', phone = '+14805550701'
+			where user_id = '00000000-0000-4000-8000-000000000f01';
+			insert into public.road_id_profiles (user_id, full_name, phone, blood_type)
+			values ('00000000-0000-4000-8000-000000000f01', 'Legacy Main Rider', '+14805550701', 'A+');
+
+			select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000f02', true);
+			update public.profiles
+			set emergency_contact_name = 'Host Pre-Cutover Contact'
+			where user_id = '00000000-0000-4000-8000-000000000f01';
+
+			reset role;
+			set local role service_role;
+			select set_config('request.jwt.claim.role', 'service_role', true);
+			insert into public.sms_subscriptions (
+				user_id, phone_e164, status, ride_reminders, consent_version, consent_text, consent_source
+			) values (
+				'00000000-0000-4000-8000-000000000f01',
+				'+14805550701',
+				'active',
+				true,
+				'2026-09-23',
+				'Consent',
+				'profile'
+			);
+
+			select json_build_object(
+				'profile_name', (select full_name from public.profiles where user_id = '00000000-0000-4000-8000-000000000f01'),
+				'emergency_contact_name', (select emergency_contact_name from public.profiles where user_id = '00000000-0000-4000-8000-000000000f01'),
+				'blood_type', (select blood_type from public.road_id_profiles where user_id = '00000000-0000-4000-8000-000000000f01'),
+				'sms_status', (select status from public.sms_subscriptions where user_id = '00000000-0000-4000-8000-000000000f01')
+			)::text;
+			rollback;
+		`);
+		const compatJsonLine = compatOut.split('\n').filter(Boolean).at(-1) ?? '{}';
+		assert.deepEqual(JSON.parse(compatJsonLine), {
+			profile_name: 'Legacy Main Rider',
+			emergency_contact_name: 'Host Pre-Cutover Contact',
+			blood_type: 'A+',
+			sms_status: 'active'
+		});
 	}
 );
