@@ -3,11 +3,34 @@ import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots.js';
 
 const VALID_EVENT_TYPES = new Set(['ride', 'volunteer']);
 const MAX_MESSAGE_LENGTH = 1000;
+const SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR =
+	'Event sponsorship requests are temporarily unavailable while database updates finish applying.';
 
 /** @param {unknown} value */
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
+}
+
+/** @param {any} error */
+export function isMissingSponsorshipSchemaError(error) {
+	if (!error) return false;
+	const code = safeTrim(error.code).toUpperCase();
+	if (code === '42P01' || code === 'PGRST205') return true;
+	const combined = `${safeTrim(error.message)} ${safeTrim(error.details)} ${safeTrim(error.hint)}`;
+	return (
+		/event_sponsorship_requests/i.test(combined) &&
+		/(does not exist|schema cache|could not find)/i.test(combined)
+	);
+}
+
+function sponsorshipSchemaUnavailableResponse() {
+	return {
+		ok: false,
+		status: 503,
+		code: 'SPONSORSHIP_SCHEMA_UNAVAILABLE',
+		error: SPONSORSHIP_SCHEMA_UNAVAILABLE_ERROR
+	};
 }
 
 /** @param {unknown} value */
@@ -524,11 +547,17 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 			.maybeSingle();
 		if (pendingError) {
 			console.error('Unable to query pending sponsorship request', pendingError);
+			if (isMissingSponsorshipSchemaError(pendingError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
 			return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 		}
 		existingPending = pendingRow;
 	} catch (error) {
 		console.error('Unable to query pending sponsorship request', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
 		return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 	}
 
@@ -553,34 +582,60 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 	}
 
 	if (existingPending && String(existingPending.group_id) === String(group.id)) {
-		const { data: updatedRow, error: updateError } = await serviceSupabase
-			.from('event_sponsorship_requests')
-			.update({
-				message: normalizedMessage,
-				updated_at: nowIso
-			})
-			.eq('id', existingPending.id)
-			.select('*')
-			.single();
+		try {
+			const { data: updatedRow, error: updateError } = await serviceSupabase
+				.from('event_sponsorship_requests')
+				.update({
+					message: normalizedMessage,
+					updated_at: nowIso
+				})
+				.eq('id', existingPending.id)
+				.select('*')
+				.single();
 
-		if (updateError) {
-			console.error('Unable to update existing sponsorship request', updateError);
+			if (updateError) {
+				console.error('Unable to update existing sponsorship request', updateError);
+				if (isMissingSponsorshipSchemaError(updateError)) {
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				return { ok: false, status: 400, error: 'Unable to update sponsorship request.' };
+			}
+
+			return {
+				ok: true,
+				status: 200,
+				notified: false,
+				data: hydrateRequestSummary(updatedRow, { group, event: targetEvent })
+			};
+		} catch (error) {
+			console.error('Unable to update existing sponsorship request', error);
+			if (isMissingSponsorshipSchemaError(error)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
 			return { ok: false, status: 400, error: 'Unable to update sponsorship request.' };
 		}
-
-		return {
-			ok: true,
-			status: 200,
-			notified: false,
-			data: hydrateRequestSummary(updatedRow, { group, event: targetEvent })
-		};
 	}
 
 	if (existingPending) {
-		await serviceSupabase
-			.from('event_sponsorship_requests')
-			.update({ status: 'cancelled', updated_at: nowIso })
-			.eq('id', existingPending.id);
+		try {
+			const { error: cancelSupersededError } = await serviceSupabase
+				.from('event_sponsorship_requests')
+				.update({ status: 'cancelled', updated_at: nowIso })
+				.eq('id', existingPending.id);
+			if (cancelSupersededError) {
+				console.error('Unable to cancel superseded sponsorship request', cancelSupersededError);
+				if (isMissingSponsorshipSchemaError(cancelSupersededError)) {
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
+			}
+		} catch (error) {
+			console.error('Unable to cancel superseded sponsorship request', error);
+			if (isMissingSponsorshipSchemaError(error)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
+		}
 	}
 
 	const insertPayload = {
@@ -594,14 +649,27 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		updated_at: nowIso
 	};
 
-	const { data: createdRow, error: insertError } = await serviceSupabase
-		.from('event_sponsorship_requests')
-		.insert(insertPayload)
-		.select('*')
-		.single();
+	let createdRow = null;
+	try {
+		const { data: insertedRow, error: insertError } = await serviceSupabase
+			.from('event_sponsorship_requests')
+			.insert(insertPayload)
+			.select('*')
+			.single();
 
-	if (insertError) {
-		console.error('Unable to create sponsorship request', insertError);
+		if (insertError) {
+			console.error('Unable to create sponsorship request', insertError);
+			if (isMissingSponsorshipSchemaError(insertError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
+		}
+		createdRow = insertedRow;
+	} catch (error) {
+		console.error('Unable to create sponsorship request', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
 		return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 	}
 
@@ -726,11 +794,17 @@ export async function cancelEventSponsorshipRequestCore({
 		const { data: fetchedRow, error } = await query.maybeSingle();
 		if (error) {
 			console.error('Unable to look up sponsorship request to cancel', error);
+			if (isMissingSponsorshipSchemaError(error)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
 			return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
 		}
 		row = fetchedRow;
 	} catch (error) {
 		console.error('Unable to look up sponsorship request to cancel', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
 		return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
 	}
 	if (!row) {
@@ -759,13 +833,24 @@ export async function cancelEventSponsorshipRequestCore({
 	}
 
 	const nowIso = new Date().toISOString();
-	const { error: cancelError } = await serviceSupabase
-		.from('event_sponsorship_requests')
-		.update({ status: 'cancelled', updated_at: nowIso })
-		.eq('id', row.id);
+	try {
+		const { error: cancelError } = await serviceSupabase
+			.from('event_sponsorship_requests')
+			.update({ status: 'cancelled', updated_at: nowIso })
+			.eq('id', row.id);
 
-	if (cancelError) {
-		console.error('Unable to cancel sponsorship request', cancelError);
+		if (cancelError) {
+			console.error('Unable to cancel sponsorship request', cancelError);
+			if (isMissingSponsorshipSchemaError(cancelError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
+		}
+	} catch (error) {
+		console.error('Unable to cancel sponsorship request', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
 		return { ok: false, status: 400, error: 'Unable to cancel sponsorship request.' };
 	}
 
@@ -1228,10 +1313,18 @@ export async function reviewEventSponsorshipRequestCore({
 			.maybeSingle();
 
 		if (existingError) {
+			if (isMissingSponsorshipSchemaError(existingError)) {
+				console.error('Unable to query sponsorship request for review', existingError);
+				return sponsorshipSchemaUnavailableResponse();
+			}
 			return { ok: false, status: 404, error: 'Sponsorship request not found.' };
 		}
 		existing = existingRow;
-	} catch {
+	} catch (error) {
+		if (isMissingSponsorshipSchemaError(error)) {
+			console.error('Unable to query sponsorship request for review', error);
+			return sponsorshipSchemaUnavailableResponse();
+		}
 		return { ok: false, status: 404, error: 'Sponsorship request not found.' };
 	}
 
@@ -1257,21 +1350,47 @@ export async function reviewEventSponsorshipRequestCore({
 	const nextStatus = normalizedDecision === 'approve' ? 'approved' : 'declined';
 	const cleanNote = safeTrim(decisionNote).slice(0, MAX_MESSAGE_LENGTH) || null;
 
-	const { data: updatedRequest, error: updateError } = await serviceSupabase
-		.from('event_sponsorship_requests')
-		.update({
-			status: nextStatus,
-			reviewed_by_user_id: user.id,
-			reviewed_at: nowIso,
-			decision_note: cleanNote,
-			updated_at: nowIso
-		})
-		.eq('id', existing.id)
-		.eq('status', 'pending')
-		.select('*')
-		.maybeSingle();
+	let updatedRequest = null;
+	try {
+		const { data: updatedRow, error: updateError } = await serviceSupabase
+			.from('event_sponsorship_requests')
+			.update({
+				status: nextStatus,
+				reviewed_by_user_id: user.id,
+				reviewed_at: nowIso,
+				decision_note: cleanNote,
+				updated_at: nowIso
+			})
+			.eq('id', existing.id)
+			.eq('status', 'pending')
+			.select('*')
+			.maybeSingle();
 
-	if (updateError || !updatedRequest) {
+		if (updateError) {
+			if (isMissingSponsorshipSchemaError(updateError)) {
+				console.error('Unable to update sponsorship request during review', updateError);
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return {
+				ok: false,
+				status: 409,
+				error: 'Unable to update sponsorship request. Refresh and try again.'
+			};
+		}
+		updatedRequest = updatedRow;
+	} catch (error) {
+		if (isMissingSponsorshipSchemaError(error)) {
+			console.error('Unable to update sponsorship request during review', error);
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		return {
+			ok: false,
+			status: 409,
+			error: 'Unable to update sponsorship request. Refresh and try again.'
+		};
+	}
+
+	if (!updatedRequest) {
 		return {
 			ok: false,
 			status: 409,

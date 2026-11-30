@@ -4,6 +4,7 @@ import {
 	cancelEventSponsorshipRequestCore,
 	cancelPendingSponsorshipRequestsForEventCore,
 	createOrUpdateEventSponsorshipRequestCore,
+	isMissingSponsorshipSchemaError,
 	listGroupSponsorshipRequestsCore,
 	loadActiveEventSponsorshipRequestCore,
 	loadVolunteerSponsorshipPreviewCore,
@@ -438,36 +439,45 @@ test('sponsorship dashboard notifications only email group owners so non-owner s
 	assert.deepEqual(sentEmails[0].to, ['jordan@club.example']);
 });
 
-test('sponsorship query failures log warnings on reads and return standard 400/404 statuses on writes without mutating host_group_id', async () => {
+test('unavailable schema (42P01 / PGRST205) returns retryable 503 on create/cancel/review while logging read warnings and preserving 400/404 for other errors', async () => {
 	const db = createInMemorySponsorshipDb();
 	db.state.activity_events[0].host_group_id = 'group-managed';
 
-	const queryError = {
+	const schemaCacheError = {
 		code: 'PGRST205',
 		message: "Could not find the table 'public.event_sponsorship_requests' in the schema cache"
 	};
-
-	const failingClient = {
-		from(table) {
-			if (table !== 'event_sponsorship_requests') {
-				return db.client.from(table);
-			}
-			const chain = {
-				select: () => chain,
-				insert: () => chain,
-				update: () => chain,
-				eq: () => chain,
-				in: () => chain,
-				order: () => chain,
-				limit: () => chain,
-				maybeSingle: () => Promise.resolve({ data: null, error: queryError }),
-				single: () => Promise.resolve({ data: null, error: queryError }),
-				then: (resolve, reject) =>
-					Promise.resolve({ data: null, error: queryError }).then(resolve, reject)
-			};
-			return chain;
-		}
+	const missingRelationError = {
+		code: '42P01',
+		message: 'relation "public.event_sponsorship_requests" does not exist'
 	};
+	assert.equal(isMissingSponsorshipSchemaError(schemaCacheError), true);
+	assert.equal(isMissingSponsorshipSchemaError(missingRelationError), true);
+	assert.equal(isMissingSponsorshipSchemaError({ code: '23505', message: 'duplicate key' }), false);
+
+	function makeFailingSponsorshipClient(errorPayload) {
+		return {
+			from(table) {
+				if (table !== 'event_sponsorship_requests') {
+					return db.client.from(table);
+				}
+				const chain = {
+					select: () => chain,
+					insert: () => chain,
+					update: () => chain,
+					eq: () => chain,
+					in: () => chain,
+					order: () => chain,
+					limit: () => chain,
+					maybeSingle: () => Promise.resolve({ data: null, error: errorPayload }),
+					single: () => Promise.resolve({ data: null, error: errorPayload }),
+					then: (resolve, reject) =>
+						Promise.resolve({ data: null, error: errorPayload }).then(resolve, reject)
+				};
+				return chain;
+			}
+		};
+	}
 
 	/** @type {string[]} */
 	const warnings = [];
@@ -479,79 +489,233 @@ test('sponsorship query failures log warnings on reads and return standard 400/4
 	console.error = (msg) => errors.push(String(msg));
 
 	try {
-		const listed = await listGroupSponsorshipRequestsCore({
-			serviceSupabase: failingClient,
-			groupId: 'group-claimed',
-			group: db.state.groups[0]
-		});
-		assert.deepEqual(listed, []);
+		// 1. Unavailable schema (PGRST205 & 42P01): SSR reads/cancels log console.warn and degrade safely;
+		//    create, cancel, and review return retryable 503 SPONSORSHIP_SCHEMA_UNAVAILABLE without mutating host_group_id.
+		for (const unavailableErr of [schemaCacheError, missingRelationError]) {
+			const unavailableClient = makeFailingSponsorshipClient(unavailableErr);
 
-		const active = await loadActiveEventSponsorshipRequestCore({
-			serviceSupabase: failingClient,
-			activityEventId: 'ride-1'
-		});
-		assert.equal(active, null);
+			const listed = await listGroupSponsorshipRequestsCore({
+				serviceSupabase: unavailableClient,
+				groupId: 'group-claimed',
+				group: db.state.groups[0]
+			});
+			assert.deepEqual(listed, []);
 
-		await cancelPendingSponsorshipRequestsForEventCore({
-			serviceSupabase: failingClient,
-			activityEventId: 'ride-1'
-		});
+			const active = await loadActiveEventSponsorshipRequestCore({
+				serviceSupabase: unavailableClient,
+				activityEventId: 'ride-1'
+			});
+			assert.equal(active, null);
 
-		const preview = await verifyPendingSponsorshipPreviewCore({
-			supabase: failingClient,
-			serviceSupabase: failingClient,
-			userId: 'club-owner-1',
-			eventType: 'ride',
-			slug: 'sunrise-canal-roll'
-		});
-		assert.equal(preview, null);
+			await cancelPendingSponsorshipRequestsForEventCore({
+				serviceSupabase: unavailableClient,
+				activityEventId: 'ride-1'
+			});
+
+			const preview = await verifyPendingSponsorshipPreviewCore({
+				supabase: unavailableClient,
+				serviceSupabase: unavailableClient,
+				userId: 'club-owner-1',
+				eventType: 'ride',
+				slug: 'sunrise-canal-roll'
+			});
+			assert.equal(preview, null);
+
+			const createRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: unavailableClient,
+				serviceSupabase: unavailableClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed'
+			});
+			assert.equal(createRes.ok, false);
+			assert.equal(createRes.status, 503);
+			assert.equal(createRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+
+			const cancelRes = await cancelEventSponsorshipRequestCore({
+				supabase: unavailableClient,
+				serviceSupabase: unavailableClient,
+				user: { id: 'organizer-1' },
+				requestId: 'req-1'
+			});
+			assert.equal(cancelRes.ok, false);
+			assert.equal(cancelRes.status, 503);
+			assert.equal(cancelRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+
+			const reviewRes = await reviewEventSponsorshipRequestCore({
+				supabase: unavailableClient,
+				serviceSupabase: unavailableClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: 'req-1',
+				decision: 'approve'
+			});
+			assert.equal(reviewRes.ok, false);
+			assert.equal(reviewRes.status, 503);
+			assert.equal(reviewRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+		}
 
 		assert.deepEqual(warnings, [
+			'Unable to list group sponsorship requests',
+			'Unable to load active sponsorship request',
+			'Unable to cancel superseded sponsorship requests',
+			'Unable to verify pending sponsorship preview',
 			'Unable to list group sponsorship requests',
 			'Unable to load active sponsorship request',
 			'Unable to cancel superseded sponsorship requests',
 			'Unable to verify pending sponsorship preview'
 		]);
 
-		const createRes = await createOrUpdateEventSponsorshipRequestCore({
-			supabase: failingClient,
-			serviceSupabase: failingClient,
+		// 2. Ordinary non-schema database errors retain 400 on create/cancel and 404 on review.
+		errors.length = 0;
+		const ordinaryErrorClient = makeFailingSponsorshipClient({
+			code: '22P02',
+			message: 'invalid input syntax for type uuid: "req-invalid"'
+		});
+
+		const ordinaryCreateRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: ordinaryErrorClient,
+			serviceSupabase: ordinaryErrorClient,
 			user: { id: 'organizer-1', email: 'alex@organizer.example' },
 			eventType: 'ride',
 			eventId: 'ride-1',
 			groupId: 'group-claimed'
 		});
-		assert.equal(createRes.ok, false);
-		assert.equal(createRes.status, 400);
-		assert.equal(createRes.code, undefined);
+		assert.equal(ordinaryCreateRes.ok, false);
+		assert.equal(ordinaryCreateRes.status, 400);
+		assert.equal(ordinaryCreateRes.code, undefined);
 		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
 
-		const cancelRes = await cancelEventSponsorshipRequestCore({
-			supabase: failingClient,
-			serviceSupabase: failingClient,
+		const ordinaryCancelRes = await cancelEventSponsorshipRequestCore({
+			supabase: ordinaryErrorClient,
+			serviceSupabase: ordinaryErrorClient,
 			user: { id: 'organizer-1' },
-			requestId: 'req-1'
+			requestId: 'req-invalid'
 		});
-		assert.equal(cancelRes.ok, false);
-		assert.equal(cancelRes.status, 400);
-		assert.equal(cancelRes.code, undefined);
+		assert.equal(ordinaryCancelRes.ok, false);
+		assert.equal(ordinaryCancelRes.status, 400);
+		assert.equal(ordinaryCancelRes.code, undefined);
 
 		assert.deepEqual(errors, [
 			'Unable to query pending sponsorship request',
 			'Unable to look up sponsorship request to cancel'
 		]);
 
-		const reviewRes = await reviewEventSponsorshipRequestCore({
-			supabase: failingClient,
-			serviceSupabase: failingClient,
+		const ordinaryReviewRes = await reviewEventSponsorshipRequestCore({
+			supabase: ordinaryErrorClient,
+			serviceSupabase: ordinaryErrorClient,
 			user: { id: 'club-owner-1' },
 			groupSlug: 'desert-wheelmen',
-			requestId: 'req-1',
+			requestId: 'req-invalid',
 			decision: 'approve'
 		});
-		assert.equal(reviewRes.ok, false);
-		assert.equal(reviewRes.status, 404);
-		assert.equal(reviewRes.code, undefined);
+		assert.equal(ordinaryReviewRes.ok, false);
+		assert.equal(ordinaryReviewRes.status, 404);
+		assert.equal(ordinaryReviewRes.code, undefined);
+
+		// 3. Mutation-step (insert/update) failures after a successful lookup also distinguish 503 vs 400/409.
+		const seededPending = {
+			id: 'req-seeded-1',
+			group_id: 'group-claimed',
+			requester_user_id: 'organizer-1',
+			activity_event_id: 'ride-1',
+			volunteer_event_id: null,
+			status: 'pending'
+		};
+		function makeMutationFailingClient(existingRow, mutationError) {
+			return {
+				from(table) {
+					if (table !== 'event_sponsorship_requests') {
+						return db.client.from(table);
+					}
+					let isMutation = false;
+					const chain = {
+						select: () => chain,
+						insert: () => {
+							isMutation = true;
+							return chain;
+						},
+						update: () => {
+							isMutation = true;
+							return chain;
+						},
+						eq: () => chain,
+						in: () => chain,
+						order: () => chain,
+						limit: () => chain,
+						maybeSingle: () =>
+							Promise.resolve(
+								isMutation
+									? { data: null, error: mutationError }
+									: { data: existingRow, error: null }
+							),
+						single: () =>
+							Promise.resolve(
+								isMutation
+									? { data: null, error: mutationError }
+									: { data: existingRow, error: null }
+							),
+						then: (resolve, reject) =>
+							Promise.resolve(
+								isMutation
+									? { data: null, error: mutationError }
+									: { data: existingRow ? [existingRow] : [], error: null }
+							).then(resolve, reject)
+					};
+					return chain;
+				}
+			};
+		}
+
+		const insertUnavailableRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: makeMutationFailingClient(null, schemaCacheError),
+			serviceSupabase: makeMutationFailingClient(null, schemaCacheError),
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(insertUnavailableRes.status, 503);
+		assert.equal(insertUnavailableRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+
+		const cancelMutationUnavailableRes = await cancelEventSponsorshipRequestCore({
+			supabase: makeMutationFailingClient(seededPending, missingRelationError),
+			serviceSupabase: makeMutationFailingClient(seededPending, missingRelationError),
+			user: { id: 'organizer-1' },
+			requestId: 'req-seeded-1'
+		});
+		assert.equal(cancelMutationUnavailableRes.status, 503);
+		assert.equal(cancelMutationUnavailableRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+
+		const reviewMutationUnavailableRes = await reviewEventSponsorshipRequestCore({
+			supabase: makeMutationFailingClient(seededPending, schemaCacheError),
+			serviceSupabase: makeMutationFailingClient(seededPending, schemaCacheError),
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: 'req-seeded-1',
+			decision: 'approve'
+		});
+		assert.equal(reviewMutationUnavailableRes.status, 503);
+		assert.equal(reviewMutationUnavailableRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+
+		const reviewMutationOrdinaryRes = await reviewEventSponsorshipRequestCore({
+			supabase: makeMutationFailingClient(seededPending, {
+				code: '23514',
+				message: 'check constraint'
+			}),
+			serviceSupabase: makeMutationFailingClient(seededPending, {
+				code: '23514',
+				message: 'check constraint'
+			}),
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: 'req-seeded-1',
+			decision: 'approve'
+		});
+		assert.equal(reviewMutationOrdinaryRes.status, 409);
+		assert.equal(reviewMutationOrdinaryRes.code, undefined);
 	} finally {
 		console.warn = origWarn;
 		console.error = origError;
@@ -783,7 +947,7 @@ test('staged host preservation avoids premature host_group_id clears and prevent
 	);
 });
 
-test('draft sponsorship previews authorize target club managers, sanitize private fields, and block unauthorized viewers', async () => {
+test('draft sponsorship previews authorize target club managers, sanitize private fields, block unauthorized viewers, and degrade on missing schema', async () => {
 	const db = createInMemorySponsorshipDb();
 
 	// Create a draft ride and a draft volunteer event under personal hosting (host_group_id = null)
@@ -1027,6 +1191,47 @@ test('draft sponsorship previews authorize target club managers, sanitize privat
 		}),
 		null
 	);
+
+	// Missing schema (42P01) degrades cleanly to null while emitting a warning diagnostic without throwing HTTP 500
+	const missingSchemaClient = {
+		from(table) {
+			if (table !== 'event_sponsorship_requests') {
+				return db.client.from(table);
+			}
+			const missingErr = {
+				code: '42P01',
+				message: 'relation "public.event_sponsorship_requests" does not exist'
+			};
+			const chain = {
+				select: () => chain,
+				eq: () => chain,
+				order: () => chain,
+				limit: () => chain,
+				then: (resolve, reject) =>
+					Promise.resolve({ data: null, error: missingErr }).then(resolve, reject)
+			};
+			return chain;
+		}
+	};
+	/** @type {string[]} */
+	const previewWarnings = [];
+	const origPreviewWarn = console.warn;
+	console.warn = (msg) => previewWarnings.push(String(msg));
+	try {
+		assert.equal(
+			await verifyPendingSponsorshipPreviewCore({
+				supabase: missingSchemaClient,
+				serviceSupabase: missingSchemaClient,
+				userId: 'club-owner-1',
+				eventType: 'volunteer',
+				slug: 'draft-bike-valet'
+			}),
+			null
+		);
+		assert.deepEqual(previewWarnings, ['Unable to verify pending sponsorship preview']);
+	} finally {
+		console.warn = origPreviewWarn;
+	}
 
 	// Verify merged SeoHead noindex/nofollow and desktop occurrence action guards on preview routes
 	const ridePageSource = readFileSync(
