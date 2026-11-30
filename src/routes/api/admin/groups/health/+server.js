@@ -325,8 +325,13 @@ export async function GET({ cookies, url }) {
 		),
 		fetchRows(
 			'activity_events',
-			'host_group_id,status,published_at,next_occurrence_start,updated_at,created_at',
-			(q) => q.in('host_group_id', groupIds)
+			'id,host_group_id,status,published_at,next_occurrence_start,updated_at,created_at,upcoming_occurrences:activity_occurrences(starts_at,status)',
+			(q) =>
+				q
+					.in('host_group_id', groupIds)
+					.eq('upcoming_occurrences.status', 'scheduled')
+					.gte('upcoming_occurrences.starts_at', now.toISOString())
+					.limit(1, { referencedTable: 'upcoming_occurrences' })
 		),
 		fetchRows(
 			'volunteer_events',
@@ -409,10 +414,16 @@ export async function GET({ cookies, url }) {
 				row.published_at
 			);
 		}
-		if (
-			toMs(row.next_occurrence_start) !== null &&
-			/** @type {any} */ (toMs)(row.next_occurrence_start) >= nowMs
-		) {
+		const upcomingOccurrences = Array.isArray(row.upcoming_occurrences)
+			? row.upcoming_occurrences
+			: [];
+		const hasFutureOccurrence = upcomingOccurrences.some(
+			(occurrence) =>
+				(!occurrence?.status || occurrence.status === 'scheduled') &&
+				toMs(occurrence?.starts_at) !== null &&
+				/** @type {any} */ (toMs)(occurrence.starts_at) >= nowMs
+		);
+		if (row.status === 'published' && hasFutureOccurrence) {
 			summary.activity.rides_upcoming += 1;
 		}
 	}
