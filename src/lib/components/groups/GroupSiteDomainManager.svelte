@@ -435,7 +435,7 @@
 			class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
 		>
 			<div class="flex items-start justify-between gap-3">
-				<div>
+				<div class="min-w-0">
 					<p class={eyebrowLabelClass}>Included address</p>
 					<h2 class="text-surface-50! mt-1 text-xl font-black uppercase">
 						Your website already has a home
@@ -535,9 +535,9 @@
 			{@const badge = domainStatusBadge(row)}
 			<article class="border-surface-700 bg-surface-900 grid gap-3 border p-4">
 				<div class="flex flex-wrap items-start justify-between gap-3">
-					<div>
+					<div class="min-w-0">
 						<div class="flex flex-wrap items-center gap-2">
-							<p class="text-surface-50 m-0 font-bold">{row.domain}</p>
+							<p class="text-surface-50 m-0 font-bold wrap-anywhere">{row.domain}</p>
 							<span class="badge {badge.className}">{badge.label}</span>
 							{#if isRegistered && row.auto_renew}
 								<span class="badge border-surface-500 bg-surface-950 text-surface-50 border">
@@ -693,7 +693,9 @@
 					{#each visibleOrders as orderItem (orderItem.id)}
 						<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
 							<div class="flex flex-wrap items-center justify-between gap-2">
-								<span class="text-surface-50 font-bold">{orderItem.domain}</span>
+								<span class="text-surface-50 min-w-0 font-bold wrap-anywhere"
+									>{orderItem.domain}</span
+								>
 								<span
 									class="badge {orderItem.tone === 'success'
 										? 'bg-success-500 text-surface-950'

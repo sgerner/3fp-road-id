@@ -1,6 +1,5 @@
 <script>
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { loadStripe } from '@stripe/stripe-js';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconCheck from '@lucide/svelte/icons/check';
@@ -15,6 +14,15 @@
 		validateDomainContactInformation
 	} from '#lib/groups/domainOrderStatus';
 
+	/**
+	 * @param {string} publishableKey
+	 * @param {Record<string, any>} [options]
+	 */
+	async function defaultLoadStripeClient(publishableKey, options) {
+		const { loadStripe } = await import('@stripe/stripe-js');
+		return loadStripe(publishableKey, options);
+	}
+
 	/** @type {Record<string, any>} */
 	let {
 		groupSlug,
@@ -23,7 +31,7 @@
 		returnPath = '',
 		title = 'Buy Domain',
 		onOrderUpdated = null,
-		loadStripeClient = loadStripe,
+		loadStripeClient = defaultLoadStripeClient,
 		initialSelectedQuote = null,
 		initialCheckoutStep = 'contact'
 	} = $props();
@@ -438,15 +446,15 @@
 	});
 </script>
 
-<div class="border-surface-700 bg-surface-950 flex flex-col gap-4 border-2 p-4">
+<div class="domain-purchase-panel border-surface-700 bg-surface-950 border-2 p-4">
 	<p class="text-surface-50 m-0 text-sm font-black tracking-wide uppercase">{title}</p>
 
-	<div class="flex flex-col gap-1.5">
+	<div class="flex min-w-0 flex-col gap-1.5">
 		<label for="{uid}-domain-search" class={eyebrowLabelClass}>Domain name</label>
-		<div class="flex flex-col gap-2 sm:flex-row sm:items-stretch">
+		<div class="domain-search-row">
 			<input
 				id="{uid}-domain-search"
-				class="{fieldControlClass} flex-1"
+				class="{fieldControlClass} min-w-0 flex-1"
 				bind:value={domainSearchQuery}
 				placeholder="biketempe"
 				onkeydown={(event) => {
@@ -458,7 +466,7 @@
 			/>
 			<button
 				type="button"
-				class="btn preset-filled-primary-500 shrink-0"
+				class="btn preset-filled-primary-500 max-w-full shrink-0"
 				disabled={domainSearchBusy}
 				onclick={() => void searchDomains()}
 			>
@@ -471,16 +479,16 @@
 	</div>
 
 	{#if domainSearchResults.length}
-		<div class="grid gap-2">
+		<div class="domain-results">
 			{#each domainSearchResults as row (row.domain)}
 				{@const isSelected = selectedDomainQuote?.domain === row.domain}
 				<div
-					class="bg-surface-900 flex items-start justify-between gap-3 border-2 p-3 transition-colors {isSelected
+					class="domain-result bg-surface-900 border-2 p-3 transition-colors {isSelected
 						? 'border-primary-500'
 						: 'border-surface-700'}"
 				>
 					<div class="min-w-0">
-						<p class="text-surface-50 m-0 truncate text-sm font-bold">{row.domain}</p>
+						<p class="domain-result-name text-surface-50 m-0 text-sm font-bold">{row.domain}</p>
 						<p class="text-primary-500 m-0 mt-0.5 text-sm font-black tabular-nums">
 							{formatUsd(row.pricing.purchase.totalCents)}
 						</p>
@@ -491,10 +499,13 @@
 					<button
 						type="button"
 						aria-pressed={isSelected}
-						class="btn btn-sm shrink-0 {isSelected
+						class="btn btn-sm max-w-full shrink-0 {isSelected
 							? 'preset-filled-primary-500'
 							: 'preset-outlined-surface-500 border-surface-500 text-surface-50 border-2'}"
-						onclick={() => selectDomainQuote(row)}
+						onclick={(event) => {
+							event.stopPropagation();
+							selectDomainQuote(row);
+						}}
 					>
 						{isSelected ? 'Selected' : 'Select'}
 					</button>
@@ -505,18 +516,16 @@
 
 	{#if selectedDomainQuote}
 		<div
-			class="border-surface-700 bg-surface-900 border-t-primary-500 flex flex-col gap-4 border border-t-4 p-4"
+			class="domain-checkout-panel border-surface-700 bg-surface-900 border-t-primary-500 flex flex-col gap-4 border border-t-4 p-4"
 		>
-			<div
-				class="border-surface-800 flex flex-wrap items-baseline justify-between gap-2 border-b-2 pb-3"
-			>
-				<div>
+			<div class="domain-checkout-header border-surface-800 border-b-2 pb-3">
+				<div class="min-w-0">
 					<p class="{eyebrowLabelClass} m-0">Selected domain</p>
-					<p class="text-surface-50 m-0 mt-0.5 text-base font-black">
+					<p class="domain-checkout-domain text-surface-50 m-0 mt-0.5 text-base font-black">
 						{selectedDomainQuote.domain}
 					</p>
 				</div>
-				<p class="text-primary-500 m-0 text-lg font-black tabular-nums">
+				<p class="text-primary-500 m-0 shrink-0 text-lg font-black tabular-nums">
 					{formatUsd(selectedDomainQuote.pricing.purchase.totalCents)}
 				</p>
 			</div>
@@ -525,7 +534,7 @@
 			</p>
 
 			{#if checkoutStep === 'contact'}
-				<div class="flex flex-col gap-3" data-checkout-step="01">
+				<div class="flex min-w-0 flex-col gap-3" data-checkout-step="01">
 					<div class="flex items-center gap-2">
 						<span class="text-tertiary-500 text-sm font-black italic tabular-nums">01</span>
 						<span class="text-surface-50 text-xs font-bold tracking-[0.22em] uppercase">
@@ -533,8 +542,8 @@
 						</span>
 					</div>
 
-					<div class="grid gap-3 sm:grid-cols-2">
-						<div class="flex flex-col gap-1">
+					<div class="domain-checkout-fields">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-first-name" class={eyebrowLabelClass}>First name</label>
 							<input
 								id="{uid}-first-name"
@@ -545,7 +554,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-last-name" class={eyebrowLabelClass}>Last name</label>
 							<input
 								id="{uid}-last-name"
@@ -556,7 +565,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-email" class={eyebrowLabelClass}>Email address</label>
 							<input
 								id="{uid}-email"
@@ -568,7 +577,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-phone" class={eyebrowLabelClass}>Phone number</label>
 							<input
 								id="{uid}-phone"
@@ -580,7 +589,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1 sm:col-span-2">
+						<div class="domain-checkout-field-span flex min-w-0 flex-col gap-1">
 							<label for="{uid}-address1" class={eyebrowLabelClass}>Address line 1</label>
 							<input
 								id="{uid}-address1"
@@ -591,7 +600,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1 sm:col-span-2">
+						<div class="domain-checkout-field-span flex min-w-0 flex-col gap-1">
 							<label for="{uid}-address2" class={eyebrowLabelClass}>
 								Address line 2 (optional)
 							</label>
@@ -604,7 +613,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-city" class={eyebrowLabelClass}>City</label>
 							<input
 								id="{uid}-city"
@@ -615,7 +624,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-state" class={eyebrowLabelClass}>State / Province</label>
 							<input
 								id="{uid}-state"
@@ -626,7 +635,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-zip" class={eyebrowLabelClass}>Postal code</label>
 							<input
 								id="{uid}-zip"
@@ -637,7 +646,7 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-1">
+						<div class="flex min-w-0 flex-col gap-1">
 							<label for="{uid}-country" class={eyebrowLabelClass}>Country code</label>
 							<input
 								id="{uid}-country"
@@ -653,7 +662,7 @@
 					<div>
 						<button
 							type="button"
-							class="btn preset-filled-primary-500 w-full sm:w-auto"
+							class="btn preset-filled-primary-500 w-full max-w-full sm:w-auto"
 							disabled={domainPreparingPayment || domainCheckoutBusy}
 							onclick={() => void continueToDomainPayment()}
 						>
@@ -668,7 +677,7 @@
 					</div>
 				</div>
 			{:else}
-				<div class="flex flex-col gap-3" data-checkout-step="02">
+				<div class="flex min-w-0 flex-col gap-3" data-checkout-step="02">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex items-center gap-2">
 							<span class="text-tertiary-500 text-sm font-black italic tabular-nums">02</span>
@@ -678,7 +687,7 @@
 						</div>
 						<button
 							type="button"
-							class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+							class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 max-w-full border-2"
 							disabled={domainCheckoutBusy || domainPreparingPayment}
 							onclick={editContactDetails}
 						>
@@ -687,7 +696,7 @@
 						</button>
 					</div>
 
-					<div class="border-surface-800 bg-surface-950 border p-3 text-xs">
+					<div class="border-surface-800 bg-surface-950 min-w-0 border p-3 text-xs wrap-anywhere">
 						<p class="text-surface-50 m-0 font-bold">
 							{contactSummaryName} · {registrarContact.email}
 						</p>
@@ -695,14 +704,14 @@
 					</div>
 
 					<div
-						class="border-surface-500 bg-surface-950 min-h-14 border-2 p-3"
+						class="border-surface-500 bg-surface-950 min-h-14 min-w-0 border-2 p-3"
 						bind:this={domainPaymentElementHost}
 					></div>
 
 					<div>
 						<button
 							type="button"
-							class="btn preset-filled-primary-500 w-full sm:w-auto"
+							class="btn preset-filled-primary-500 w-full max-w-full sm:w-auto"
 							disabled={!canSubmitPayment}
 							onclick={() => void confirmDomainPayment()}
 						>
@@ -722,14 +731,14 @@
 	{#if describedLiveOrder && !statusBanner}
 		<div
 			role={describedLiveOrder.tone === 'error' ? 'alert' : 'status'}
-			class="text-surface-950 flex items-start gap-3 px-4 py-3 text-sm font-medium {describedLiveOrder.tone ===
+			class="text-surface-950 flex min-w-0 items-start gap-3 px-4 py-3 text-sm font-medium {describedLiveOrder.tone ===
 			'success'
 				? 'bg-success-500'
 				: describedLiveOrder.tone === 'warning'
 					? 'bg-warning-500'
 					: 'bg-error-500'}"
 		>
-			<div class="min-w-0">
+			<div class="min-w-0 wrap-anywhere">
 				<p class="m-0 font-black tracking-wide uppercase">
 					{describedLiveOrder.domain} · {describedLiveOrder.badgeLabel}
 				</p>
@@ -741,7 +750,7 @@
 	{#if statusBanner}
 		<div
 			role={statusBanner.tone === 'error' ? 'alert' : 'status'}
-			class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {statusBanner.tone ===
+			class="text-surface-950 flex min-w-0 items-start gap-2.5 px-4 py-3 text-sm font-medium {statusBanner.tone ===
 			'success'
 				? 'bg-success-500'
 				: statusBanner.tone === 'warning'
@@ -755,7 +764,95 @@
 			{:else}
 				<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
 			{/if}
-			<p class="m-0 min-w-0 leading-snug">{statusBanner.message}</p>
+			<p class="m-0 min-w-0 leading-snug wrap-anywhere">{statusBanner.message}</p>
 		</div>
 	{/if}
 </div>
+
+<style>
+	.domain-purchase-panel {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
+		gap: 1rem;
+	}
+
+	.domain-search-row {
+		display: flex;
+		min-width: 0;
+		gap: 0.5rem;
+		align-items: stretch;
+	}
+
+	.domain-results {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
+		gap: 0.5rem;
+	}
+
+	.domain-result {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		gap: 0.75rem;
+	}
+
+	.domain-result-name {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.domain-checkout-panel {
+		min-width: 0;
+	}
+
+	.domain-checkout-header {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		gap: 0.75rem;
+	}
+
+	.domain-checkout-domain {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.domain-checkout-fields {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
+		gap: 0.75rem;
+	}
+
+	@media (max-width: 640px) {
+		.domain-search-row {
+			flex-direction: column;
+			align-items: stretch;
+		}
+
+		.domain-result {
+			flex-direction: column;
+			align-items: stretch;
+		}
+	}
+
+	@media (min-width: 900px) {
+		.domain-results {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.domain-checkout-fields {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.domain-checkout-field-span {
+			grid-column: span 2 / span 2;
+		}
+	}
+</style>
