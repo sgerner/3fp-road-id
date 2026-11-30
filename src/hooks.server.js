@@ -1,3 +1,4 @@
+import { MEMBERSHIP_HANDOFF_QUERY_PARAM } from '#lib/groups/membershipHandoff';
 import {
 	shouldSkipMicrositeRouting,
 	extractMicrositeSlugFromHostname,
@@ -89,18 +90,27 @@ export const handle = async ({ event, resolve }) => {
 
 	const response = await resolve(event);
 	const routeId = event.route.id;
+	const hasMembershipHandoff =
+		routeId === '/groups/[slug]/membership' &&
+		event.url.searchParams.has(MEMBERSHIP_HANDOFF_QUERY_PARAM);
 	if (
 		routeId === '/auth/confirm' ||
 		routeId === '/profile' ||
 		routeId === '/roadid/[code]' ||
 		routeId === '/api/v1/code/[code]' ||
 		routeId === '/api/v1/code/[code]/claim' ||
-		routeId?.startsWith('/api/v1/road-id-profile')
+		routeId?.startsWith('/api/v1/road-id-profile') ||
+		hasMembershipHandoff
 	) {
 		response.headers.set('cache-control', 'private, no-store');
 		response.headers.set('referrer-policy', 'no-referrer');
 	}
-	if (routeId === '/api/auth/session') {
+	if (
+		routeId === '/api/auth/session' ||
+		routeId === '/api/v1/auth/login' ||
+		routeId === '/groups/[slug]/membership' ||
+		routeId?.startsWith('/api/groups/[slug]/membership')
+	) {
 		response.headers.set('cache-control', 'private, no-store');
 	}
 	const securityHeaders = {

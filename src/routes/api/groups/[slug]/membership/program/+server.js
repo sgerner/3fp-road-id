@@ -1,6 +1,7 @@
 import { respond } from '#lib/server/groupApiResponse';
-import { json } from '@sveltejs/kit';
 import { getMembershipProgramForViewer, updateMembershipProgram } from '#lib/server/memberships';
+
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
 
 export async function GET({ params, cookies, url }) {
 	const includeInactive =
@@ -11,7 +12,7 @@ export async function GET({ params, cookies, url }) {
 		groupSlug: params.slug,
 		includeInactive
 	});
-	return respond(result);
+	return respond(result, 200, PRIVATE_NO_STORE_HEADERS);
 }
 
 export async function PUT({ params, cookies, request }) {
@@ -21,5 +22,5 @@ export async function PUT({ params, cookies, request }) {
 		groupSlug: params.slug,
 		payload
 	});
-	return respond(result);
+	return respond(result, 200, PRIVATE_NO_STORE_HEADERS);
 }

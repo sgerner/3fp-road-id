@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
 	buildMembershipReturnPath,
 	consumeMembershipContactHandoff,
@@ -20,12 +24,14 @@ import {
 	resolveRegisteredLoginReturnPath
 } from '../security/navigation.js';
 import {
+	buildMembershipHandoffEnvSource,
 	openMembershipContactHandoff,
 	resolveMembershipHandoffEncryptionKey,
 	resolveMembershipViewerContactState,
 	sanitizeAndSealMembershipReturnPath,
 	sealMembershipContactHandoff
 } from './membershipHandoffCrypto.js';
+import { respond } from './groupApiResponse.js';
 import {
 	appendConnectStatusParams,
 	buildConnectReturnPath,
@@ -1263,4 +1269,261 @@ test('origin-shared browser storage fallback shares contacts across tabs, verifi
 			});
 		}
 	}
+});
+
+test('deployed runtime key resolution reads dynamic production secrets when build-time static env omits them', () => {
+	const envTsSource = fs.readFileSync(path.resolve('src/env.ts'), 'utf8');
+	const staticSection = envTsSource.slice(envTsSource.indexOf('{ static: true }') - 120);
+	for (const runtimeSecretName of [
+		'SOCIAL_TOKEN_ENCRYPTION_KEY',
+		'OWNER_INVITE_SECRET',
+		'SUPABASE_SERVICE_ROLE_KEY'
+	]) {
+		assert.equal(
+			envTsSource.includes(`'${runtimeSecretName}'`),
+			true,
+			`Expected src/env.ts to declare ${runtimeSecretName}`
+		);
+		assert.equal(
+			staticSection.includes(`'${runtimeSecretName}'`),
+			false,
+			`Expected ${runtimeSecretName} to remain a dynamic runtime variable, not static build-time`
+		);
+	}
+
+	const savedEnv = {
+		SOCIAL_TOKEN_ENCRYPTION_KEY: process.env.SOCIAL_TOKEN_ENCRYPTION_KEY,
+		OWNER_INVITE_SECRET: process.env.OWNER_INVITE_SECRET,
+		SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY
+	};
+
+	try {
+		delete process.env.SOCIAL_TOKEN_ENCRYPTION_KEY;
+		delete process.env.OWNER_INVITE_SECRET;
+		process.env.SUPABASE_SERVICE_ROLE_KEY = 'farin-runtime-service-role-for-unit-test';
+
+		// Simulate build-only module snapshot with empty static bindings; runtime process.env supplies secrets
+		const serviceFallbackEnv = buildMembershipHandoffEnvSource({});
+		assert.deepEqual(serviceFallbackEnv, {
+			SOCIAL_TOKEN_ENCRYPTION_KEY: '',
+			OWNER_INVITE_SECRET: '',
+			SUPABASE_SERVICE_ROLE_KEY: 'farin-runtime-service-role-for-unit-test'
+		});
+
+		const now = 1_710_000_000_000;
+		const sealedWithRuntimeFallback = sanitizeAndSealMembershipReturnPath({
+			returnPath: '/groups/metro-velo/membership?tier=tier-annual&interval=year',
+			requestOrigin: 'https://3fp.org',
+			authEmail: 'rider@example.com',
+			contact: {
+				full_name: 'Runtime Key Rider',
+				email: 'rider@example.com',
+				phone: '555-303-9090'
+			},
+			now,
+			env: serviceFallbackEnv
+		});
+		const token = new URL(sealedWithRuntimeFallback, 'https://3fp.org').searchParams.get(
+			MEMBERSHIP_HANDOFF_QUERY_PARAM
+		);
+		assert.ok(token && token.startsWith('mh1.'));
+
+		const restored = resolveMembershipViewerContactState({
+			groupSlug: 'metro-velo',
+			user: { id: 'user-runtime', email: 'rider@example.com' },
+			handoffToken: token,
+			now: now + 5_000,
+			env: buildMembershipHandoffEnvSource({})
+		});
+		assert.deepEqual(restored.handoffContact, {
+			full_name: 'Runtime Key Rider',
+			email: 'rider@example.com',
+			phone: '555-303-9090'
+		});
+
+		// Dynamic $app/env/private takes precedence when SOCIAL_TOKEN_ENCRYPTION_KEY is populated in production.env
+		const dynamicPrivateEnv = buildMembershipHandoffEnvSource({
+			SOCIAL_TOKEN_ENCRYPTION_KEY: 'farin-runtime-social-key-for-unit-test'
+		});
+		assert.equal(
+			dynamicPrivateEnv.SOCIAL_TOKEN_ENCRYPTION_KEY,
+			'farin-runtime-social-key-for-unit-test'
+		);
+		assert.equal(
+			openMembershipContactHandoff(token, {
+				groupSlug: 'metro-velo',
+				verifiedEmail: 'rider@example.com',
+				now: now + 5_000,
+				env: dynamicPrivateEnv
+			}),
+			null
+		);
+	} finally {
+		for (const [key, value] of Object.entries(savedEnv)) {
+			if (value === undefined) {
+				delete process.env[key];
+			} else {
+				process.env[key] = value;
+			}
+		}
+	}
+});
+
+test('membership handoff, login, confirm, and program routes enforce private, no-store and no-referrer headers', async () => {
+	const okResponse = respond({ ok: true, data: { enabled: true } }, 200, {
+		'cache-control': 'private, no-store'
+	});
+	assert.equal(okResponse.status, 200);
+	assert.equal(okResponse.headers.get('cache-control'), 'private, no-store');
+
+	const errResponse = respond({ ok: false, status: 403, error: 'Forbidden' }, 200, {
+		'cache-control': 'private, no-store'
+	});
+	assert.equal(errResponse.status, 403);
+	assert.equal(errResponse.headers.get('cache-control'), 'private, no-store');
+
+	registerHooks({
+		resolve(specifier, context, nextResolve) {
+			if (specifier === '$app/env') {
+				return {
+					shortCircuit: true,
+					url: 'data:text/javascript,export const dev = false; export const browser = false;'
+				};
+			}
+			if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+				return {
+					shortCircuit: true,
+					url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const PUBLIC_TURNSTILE_SITE_KEY = ""; export const TURNSTILE_ENABLED = "false"; export const TURNSTILE_SECRET_KEY = ""; export const SOCIAL_TOKEN_ENCRYPTION_KEY = "farin-runtime-social-key-for-unit-test"; export const OWNER_INVITE_SECRET = ""; export const SUPABASE_SERVICE_ROLE_KEY = "farin-runtime-service-role-for-unit-test";'
+				};
+			}
+			if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+				return nextResolve(
+					pathToFileURL(path.resolve('src/lib', `${specifier.slice(5)}.js`)).href,
+					context
+				);
+			}
+			return nextResolve(specifier, context);
+		}
+	});
+
+	const { handle } = await import('../../hooks.server.js');
+	const { load: loadMembershipPage } =
+		await import('../../routes/groups/[slug]/membership/+page.server.js');
+	const { POST: postAuthLogin } = await import('../../routes/api/v1/auth/login/+server.js');
+
+	// 1. /groups/[slug]/membership load sets private, no-store unconditionally and no-referrer on handoff URLs
+	/** @type {Record<string, string>} */
+	const anonPageHeaders = {};
+	await loadMembershipPage(
+		/** @type {any} */ ({
+			params: { slug: 'canyon-velo' },
+			url: new URL('https://3fp.org/groups/canyon-velo/membership'),
+			cookies: { get: () => undefined },
+			setHeaders: (next) => Object.assign(anonPageHeaders, next),
+			fetch: async (input) => {
+				const target = String(input);
+				if (target.startsWith('/api/v1/groups?')) {
+					return new Response(
+						JSON.stringify({ data: { id: 'group-1', slug: 'canyon-velo', name: 'Canyon Velo' } }),
+						{ status: 200 }
+					);
+				}
+				return new Response(JSON.stringify({ data: { program: { enabled: true }, tiers: [] } }), {
+					status: 200
+				});
+			}
+		})
+	);
+	assert.equal(anonPageHeaders['cache-control'], 'private, no-store');
+	assert.equal(anonPageHeaders['referrer-policy'], undefined);
+
+	/** @type {Record<string, string>} */
+	const handoffPageHeaders = {};
+	await assert.rejects(
+		() =>
+			loadMembershipPage(
+				/** @type {any} */ ({
+					params: { slug: 'missing-club' },
+					url: new URL(
+						'https://3fp.org/groups/missing-club/membership?membership_handoff=mh1.test.token.value'
+					),
+					cookies: { get: () => undefined },
+					setHeaders: (next) => Object.assign(handoffPageHeaders, next),
+					fetch: async () => new Response(JSON.stringify({ data: null }), { status: 404 })
+				})
+			),
+		(/** @type {any} */ err) => err?.status === 404
+	);
+	assert.equal(handoffPageHeaders['cache-control'], 'private, no-store');
+	assert.equal(handoffPageHeaders['referrer-policy'], 'no-referrer');
+
+	// 2. /api/v1/auth/login sets private, no-store even on early validation errors
+	const loginBadReq = await postAuthLogin({
+		request: new Request('https://3fp.org/api/v1/auth/login', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ email: 'not-an-email' })
+		}),
+		cookies: { get: () => undefined },
+		getClientAddress: () => '127.0.0.1',
+		url: new URL('https://3fp.org/api/v1/auth/login')
+	});
+	assert.equal(loginBadReq.status, 400);
+	assert.equal(loginBadReq.headers.get('cache-control'), 'private, no-store');
+
+	// 3. hooks.server.js handle enforces private, no-store and route-specific referrer-policy
+	/**
+	 * @param {string} urlString
+	 * @param {string} routeId
+	 */
+	async function runHandleForRoute(urlString, routeId) {
+		const url = new URL(urlString);
+		return handle(
+			/** @type {any} */ ({
+				event: {
+					url,
+					request: new Request(urlString, { headers: { host: url.host } }),
+					route: { id: routeId },
+					locals: {}
+				},
+				resolve: async () => new Response('ok', { status: 200 })
+			})
+		);
+	}
+
+	const confirmRes = await runHandleForRoute(
+		'https://3fp.org/auth/confirm?token_hash=test&type=magiclink',
+		'/auth/confirm'
+	);
+	assert.equal(confirmRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(confirmRes.headers.get('referrer-policy'), 'no-referrer');
+
+	const handoffRes = await runHandleForRoute(
+		'https://3fp.org/groups/metro-velo/membership?tier=tier-1&membership_handoff=mh1.a.b.c',
+		'/groups/[slug]/membership'
+	);
+	assert.equal(handoffRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(handoffRes.headers.get('referrer-policy'), 'no-referrer');
+
+	const plainMembershipRes = await runHandleForRoute(
+		'https://3fp.org/groups/metro-velo/membership',
+		'/groups/[slug]/membership'
+	);
+	assert.equal(plainMembershipRes.headers.get('cache-control'), 'private, no-store');
+	assert.equal(
+		plainMembershipRes.headers.get('referrer-policy'),
+		'strict-origin-when-cross-origin'
+	);
+
+	const programApiRes = await runHandleForRoute(
+		'https://3fp.org/api/groups/metro-velo/membership/program',
+		'/api/groups/[slug]/membership/program'
+	);
+	assert.equal(programApiRes.headers.get('cache-control'), 'private, no-store');
+
+	const loginApiRes = await runHandleForRoute(
+		'https://3fp.org/api/v1/auth/login',
+		'/api/v1/auth/login'
+	);
+	assert.equal(loginApiRes.headers.get('cache-control'), 'private, no-store');
 });

@@ -21,6 +21,15 @@ import { normalizeRoadIdCodeInput, resolveConfirmRedirectDestination } from '#li
 //    createProfile: true   // if creating a new profile; false for normal login
 // }
 const hasTurnstileSecret = Boolean(privateEnv.TURNSTILE_SECRET_KEY);
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
+
+/**
+ * @param {Record<string, unknown>} payload
+ * @param {number} [status]
+ */
+function jsonNoStore(payload, status = 200) {
+	return json(payload, { status, headers: PRIVATE_NO_STORE_HEADERS });
+}
 
 /**
  * @param {any} event
@@ -32,22 +41,25 @@ export async function POST(event) {
 		limit: 10,
 		windowMs: 15 * 60 * 1000
 	});
-	if (limited) return limited;
+	if (limited) {
+		limited.headers.set('cache-control', 'private, no-store');
+		return limited;
+	}
 
 	try {
 		const parsedBody = await readJsonBody(request, { maxBytes: 16 * 1024 });
 		if (!parsedBody.ok) {
-			return json({ error: parsedBody.error }, { status: parsedBody.status });
+			return jsonNoStore({ error: parsedBody.error }, parsedBody.status);
 		}
 		const body = parsedBody.value;
 		if (!body || typeof body !== 'object' || Array.isArray(body)) {
-			return json({ error: 'Invalid request body.' }, { status: 400 });
+			return jsonNoStore({ error: 'Invalid request body.' }, 400);
 		}
 
 		const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
 		const code = rawCode ? normalizeRoadIdCodeInput(rawCode) : '';
 		if (rawCode && !code) {
-			return json({ error: 'Enter a valid bracelet code.' }, { status: 400 });
+			return jsonNoStore({ error: 'Enter a valid bracelet code.' }, 400);
 		}
 		const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
 		const createProfile =
@@ -66,19 +78,19 @@ export async function POST(event) {
 		const honeypot = body.honeypot;
 		const turnstileToken = body.turnstileToken;
 		if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-			return json({ error: 'Enter a valid email address.' }, { status: 400 });
+			return jsonNoStore({ error: 'Enter a valid email address.' }, 400);
 		}
 		const requestOrigin = getConfiguredPublicOrigin();
 
 		if (typeof honeypot === 'string' && honeypot.trim().length > 0) {
-			return json({ error: 'Invalid submission.' }, { status: 400 });
+			return jsonNoStore({ error: 'Invalid submission.' }, 400);
 		}
 
 		const turnstileEnabled = isTurnstileEnabled();
 
 		if (turnstileEnabled && hasTurnstileSecret) {
 			if (!turnstileToken || typeof turnstileToken !== 'string') {
-				return json({ error: 'Verification failed. Please try again.' }, { status: 400 });
+				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
 			}
 			const payload = new URLSearchParams({
 				secret: privateEnv.TURNSTILE_SECRET_KEY || '',
@@ -92,17 +104,17 @@ export async function POST(event) {
 			});
 			if (!verify.ok) {
 				console.error('Turnstile verification failed to respond:', verify.status);
-				return json({ error: 'Verification failed. Please try again.' }, { status: 400 });
+				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
 			}
 			const verification = await verify.json().catch(() => ({ success: false }));
 			if (!verification?.success) {
 				console.warn('Turnstile verification failure', verification);
-				return json({ error: 'Verification failed. Please try again.' }, { status: 400 });
+				return jsonNoStore({ error: 'Verification failed. Please try again.' }, 400);
 			}
 		} else if (turnstileEnabled && !hasTurnstileSecret) {
 			console.error('TURNSTILE_SECRET_KEY is not configured while Turnstile is enabled.');
 			if (!dev) {
-				return json({ error: 'Verification is temporarily unavailable.' }, { status: 503 });
+				return jsonNoStore({ error: 'Verification is temporarily unavailable.' }, 503);
 			}
 		}
 
@@ -131,13 +143,13 @@ export async function POST(event) {
 						groupSlug: ownerSlug
 					});
 					if (!manager.ok) {
-						return json({ error: manager.error }, { status: manager.status });
+						return jsonNoStore({ error: manager.error }, manager.status);
 					}
 					ownerInviteManager = manager;
 					ownerInviteGroup = manager.group;
 				}
 			} catch {
-				return json({ error: 'Invalid return path.' }, { status: 400 });
+				return jsonNoStore({ error: 'Invalid return path.' }, 400);
 			}
 		}
 		if (ownerInviteRequested) {
@@ -153,7 +165,7 @@ export async function POST(event) {
 				safeReturn = `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
 			} catch (inviteError) {
 				console.error('Unable to create owner invite capability:', inviteError);
-				return json({ error: 'Owner invitations are temporarily unavailable.' }, { status: 503 });
+				return jsonNoStore({ error: 'Owner invitations are temporarily unavailable.' }, 503);
 			}
 		} else if (safeReturn !== '/') {
 			safeReturn = sanitizeAndSealMembershipReturnPath({
@@ -175,7 +187,7 @@ export async function POST(event) {
 			redirectUrl = confirmUrl.toString();
 		} catch (buildErr) {
 			console.error('Failed to construct auth redirect URL:', buildErr);
-			return json({ error: 'Auth redirect URL is misconfigured.' }, { status: 500 });
+			return jsonNoStore({ error: 'Auth redirect URL is misconfigured.' }, 500);
 		}
 
 		// Call signInWithOtp (Magic Link) with shouldCreateUser toggled.
@@ -189,13 +201,13 @@ export async function POST(event) {
 
 		if (authError) {
 			console.warn('Magic-link request rejected by auth provider', authError);
-			return json({ error: 'Unable to send login link. Please try again.' }, { status: 400 });
+			return jsonNoStore({ error: 'Unable to send login link. Please try again.' }, 400);
 		}
 
 		// Bracelet code claiming runs atomically on /auth/confirm once identity is verified.
-		return json({ message: 'Magic link sent. Please check your email.' });
+		return jsonNoStore({ message: 'Magic link sent. Please check your email.' });
 	} catch (error) {
 		console.error('Unexpected error in auth login endpoint:', error);
-		return json({ error: 'Unexpected error occurred' }, { status: 500 });
+		return jsonNoStore({ error: 'Unexpected error occurred' }, 500);
 	}
 }

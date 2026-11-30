@@ -23,6 +23,10 @@ async function safeJson(fetchPromise, fallback = null) {
 export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 	const slug = params.slug;
 	const handoffToken = url.searchParams.get(MEMBERSHIP_HANDOFF_QUERY_PARAM) || '';
+	setHeaders({
+		'cache-control': 'private, no-store',
+		...(handoffToken ? { 'referrer-policy': 'no-referrer' } : {})
+	});
 
 	const group = await safeJson(
 		fetch(`/api/v1/groups?slug=eq.${encodeURIComponent(slug)}&single=true`),
@@ -38,9 +42,6 @@ export const load = async ({ params, url, fetch, cookies, setHeaders }) => {
 	);
 
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
-	if (handoffToken || (accessToken && user?.id)) {
-		setHeaders({ 'cache-control': 'private, no-store' });
-	}
 
 	let myApplications = [];
 	let myMemberships = [];

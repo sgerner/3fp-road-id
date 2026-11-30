@@ -1213,3 +1213,241 @@ test('loadPublicGroupRides resolves earliest future scheduled occurrence for sta
 		]
 	);
 });
+
+test('combined group snapshot projects future recurring ride occurrences alongside redacted private_request membership program', async () => {
+	clearGroupSnapshotCache();
+	const slug = 'canyon-velo';
+	const groupId = 'group-canyon-1';
+	const nowMs = Date.parse('2026-11-28T00:00:00.000Z');
+	let activityQueries = 0;
+	let programQueries = 0;
+	let formFieldQueries = 0;
+
+	const { publicHandlers, serviceHandlers } = buildSampleGroupFixtures({
+		slug,
+		groupId,
+		membershipAccessMode: 'private_request'
+	});
+
+	const publicSupabase = createMockSupabase({
+		role: 'anon',
+		handlers: {
+			...publicHandlers,
+			activity_events: () => {
+				activityQueries += 1;
+				return {
+					data: [
+						{
+							id: 'ride-saturday',
+							title: 'Saturday Canyon Climb',
+							slug: 'saturday-canyon-climb',
+							status: 'published',
+							host_group_id: groupId,
+							host_user_id: 'secret-host-id',
+							next_occurrence_start: '2026-03-07T15:00:00.000Z',
+							next_occurrence_end: '2026-03-07T18:00:00.000Z',
+							upcoming_occurrences: [
+								{
+									starts_at: '2026-12-05T15:00:00.000Z',
+									ends_at: '2026-12-05T18:00:00.000Z',
+									status: 'cancelled'
+								},
+								{
+									starts_at: '2026-12-12T15:00:00.000Z',
+									ends_at: '2026-12-12T18:00:00.000Z',
+									status: 'scheduled'
+								}
+							],
+							ride_details: [{ distance_miles: 38, image_urls: [] }],
+							group: { id: groupId, slug, name: 'Canyon Velo' },
+							difficulty_links: [],
+							discipline_links: [],
+							recurrence_rules: [{ activity_event_id: 'ride-saturday' }]
+						},
+						{
+							id: 'ride-wednesday',
+							title: 'Wednesday Tempo',
+							slug: 'wednesday-tempo',
+							status: 'published',
+							host_group_id: groupId,
+							host_user_id: 'secret-host-id-2',
+							next_occurrence_start: '2026-02-04T01:00:00.000Z',
+							next_occurrence_end: '2026-02-04T02:30:00.000Z',
+							upcoming_occurrences: [
+								{
+									starts_at: '2026-02-04T01:00:00.000Z',
+									ends_at: '2026-02-04T02:30:00.000Z',
+									status: 'scheduled'
+								},
+								{
+									starts_at: '2026-12-02T01:00:00.000Z',
+									ends_at: '2026-12-02T02:30:00.000Z',
+									status: 'scheduled'
+								}
+							],
+							ride_details: [{ distance_miles: 22, image_urls: [] }],
+							group: { id: groupId, slug, name: 'Canyon Velo' },
+							difficulty_links: [],
+							discipline_links: [],
+							recurrence_rules: [{ activity_event_id: 'ride-wednesday' }]
+						},
+						{
+							id: 'ride-expired',
+							title: 'Retired Winter Series',
+							slug: 'retired-winter-series',
+							status: 'published',
+							host_group_id: groupId,
+							next_occurrence_start: '2026-01-10T16:00:00.000Z',
+							next_occurrence_end: '2026-01-10T18:00:00.000Z',
+							upcoming_occurrences: [
+								{
+									starts_at: '2026-01-10T16:00:00.000Z',
+									ends_at: '2026-01-10T18:00:00.000Z',
+									status: 'scheduled'
+								}
+							],
+							ride_details: [{ image_urls: [] }],
+							group: { id: groupId, slug, name: 'Canyon Velo' },
+							difficulty_links: [],
+							discipline_links: [],
+							recurrence_rules: [{ activity_event_id: 'ride-expired' }]
+						}
+					],
+					error: null
+				};
+			}
+		}
+	});
+
+	const serviceSupabase = createMockSupabase({
+		role: 'service_role',
+		handlers: {
+			...serviceHandlers,
+			group_membership_programs: (state) => {
+				programQueries += 1;
+				const base = serviceHandlers.group_membership_programs(state);
+				if (!base.data) return base;
+				return {
+					data: {
+						...base.data,
+						cta_label: 'Request Membership',
+						policy_markdown: 'Board sponsor required before riding.'
+					},
+					error: null
+				};
+			},
+			group_membership_tiers: (state) => {
+				const isActiveFilter = state.filters.find(
+					(f) => f.op === 'eq' && f.column === 'is_active'
+				)?.value;
+				const rows = [
+					{
+						id: 'tier-active-request',
+						program_id: 'prog-1',
+						name: 'Club Member',
+						amount_cents: 6000,
+						monthly_amount_cents: null,
+						annual_amount_cents: 6000,
+						allow_custom_amount: false,
+						is_active: true,
+						is_default: true,
+						stripe_account_id: 'acct_secret',
+						stripe_price_id: 'price_secret',
+						stripe_product_id: 'prod_secret'
+					},
+					{
+						id: 'tier-inactive-request',
+						program_id: 'prog-1',
+						name: 'Archived Legacy Tier',
+						amount_cents: 2500,
+						is_active: false,
+						is_default: false
+					}
+				];
+				return {
+					data: isActiveFilter === true ? rows.filter((row) => row.is_active) : rows,
+					error: null
+				};
+			},
+			group_membership_form_fields: () => {
+				formFieldQueries += 1;
+				return {
+					data: [{ id: 'field-sponsor', label: 'Sponsor member name', active: true }],
+					error: null
+				};
+			}
+		}
+	});
+
+	const anonHeaders = {};
+	const anonPage = await loadGroupProfilePageData({
+		params: { slug },
+		cookies: {},
+		url: new URL(`https://3fp.org/groups/${slug}`),
+		parent: async () => ({ groupsNavUser: null, isAdmin: false }),
+		setHeaders: (next) => Object.assign(anonHeaders, next),
+		publicSupabase,
+		serviceSupabase,
+		now: nowMs
+	});
+
+	assert.equal(anonHeaders['cache-control'], GROUP_PUBLIC_CACHE_CONTROL);
+	assert.deepEqual(
+		anonPage.rides.map((ride) => ({
+			slug: ride.slug,
+			nextOccurrenceStart: ride.nextOccurrenceStart,
+			recurrenceEnabled: ride.recurrenceEnabled,
+			hasHostUserId: 'hostUserId' in ride
+		})),
+		[
+			{
+				slug: 'wednesday-tempo',
+				nextOccurrenceStart: '2026-12-02T01:00:00.000Z',
+				recurrenceEnabled: true,
+				hasHostUserId: false
+			},
+			{
+				slug: 'saturday-canyon-climb',
+				nextOccurrenceStart: '2026-12-12T15:00:00.000Z',
+				recurrenceEnabled: true,
+				hasHostUserId: false
+			}
+		]
+	);
+	assert.equal(anonPage.membership_program?.access_mode, 'private_request');
+	assert.equal(anonPage.membership_program?.cta_label, 'Request Membership');
+	assert.equal(anonPage.membership_program?.policy_markdown, null);
+	assert.equal(anonPage.membership_tiers.length, 1);
+	assert.equal(anonPage.membership_tiers[0].id, 'tier-active-request');
+	assert.equal('stripe_account_id' in anonPage.membership_tiers[0], false);
+	assert.equal('stripe_price_id' in anonPage.membership_tiers[0], false);
+	assert.equal('stripe_product_id' in anonPage.membership_tiers[0], false);
+	assert.deepEqual(anonPage.membership_form_fields, []);
+	assert.equal(formFieldQueries, 0);
+
+	const memberHeaders = {};
+	const memberPage = await loadGroupProfilePageData({
+		params: { slug },
+		cookies: {},
+		url: new URL(`https://3fp.org/groups/${slug}`),
+		parent: async () => ({ groupsNavUser: { id: 'rider-1' }, isAdmin: false }),
+		setHeaders: (next) => Object.assign(memberHeaders, next),
+		publicSupabase,
+		serviceSupabase,
+		getRequestSupabase: () => createMockSupabase({ role: 'authenticated' }),
+		resolveSessionImpl: async () => ({
+			user: { id: 'rider-1' },
+			accessToken: 'jwt-rider-1',
+			verified: true
+		}),
+		now: nowMs + 5_000
+	});
+
+	assert.equal(memberHeaders['cache-control'], GROUP_PRIVATE_CACHE_CONTROL);
+	assert.equal(activityQueries, 1);
+	assert.equal(programQueries, 1);
+	assert.equal(formFieldQueries, 0);
+	assert.equal(memberPage.rides.length, 2);
+	assert.equal(memberPage.membership_program?.policy_markdown, null);
+	assert.deepEqual(memberPage.membership_form_fields, []);
+});
