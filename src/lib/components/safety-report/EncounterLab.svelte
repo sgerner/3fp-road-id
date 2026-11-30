@@ -1,8 +1,9 @@
 <script>
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	/** @type {{ onAsk?: (question: string) => void, initialMode?: string, instanceId?: string }} */
-	let { onAsk, initialMode = 'passing', instanceId = 'encounter' } = $props();
+	/** @type {{ onAsk?: (question: string) => void, initialMode?: string, instanceId?: string, contextLabel?: string }} */
+	let { onAsk, initialMode = 'passing', instanceId = 'encounter', contextLabel = '' } = $props();
+	const trimmedContextLabel = $derived(contextLabel.trim());
 	let mode = $state(untrack(() => initialMode));
 	let oncoming = $state(true);
 	let limitedRoom = $state(true);
@@ -63,10 +64,13 @@
 	);
 </script>
 
-<section class="lab" aria-labelledby={`${instanceId}-title`}>
+<section class="lab" aria-labelledby={`${instanceId}-eyebrow ${instanceId}-title`}>
 	<div class="intro">
 		<div>
-			<p class="eyebrow">Encounter lab <span aria-hidden="true">✳</span></p>
+			<p id={`${instanceId}-eyebrow`} class="eyebrow">
+				Encounter lab{trimmedContextLabel ? ` · ${trimmedContextLabel}` : ''}
+				<span aria-hidden="true">✳</span>
+			</p>
 			<h2 id={`${instanceId}-title`}>See the decision<br /><em>in the street.</em></h2>
 		</div>
 		<p class="intro-copy">
@@ -399,6 +403,8 @@
 		outline-offset: 3px;
 	}
 	.mode-list button {
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 2px solid var(--color-surface-500);
 		background: var(--color-secondary-800);
 		color: var(--color-surface-50);
@@ -519,6 +525,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		box-sizing: border-box;
+		min-height: 44px;
 		gap: 0.5rem;
 		background: var(--panel-chip);
 		color: var(--panel-ink);
@@ -582,8 +590,12 @@
 		margin-left: 0.5rem;
 	}
 	.ask {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		margin-top: auto;
-		padding: 1rem 0 0;
+		padding: 0.65rem 0;
 		background: none;
 		border: 0;
 		color: var(--panel-purple);
