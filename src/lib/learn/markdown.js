@@ -91,51 +91,6 @@ export function extractMarkdownHeadings(markdown) {
 	return headings;
 }
 
-export function splitMarkdownIntoSections(markdown) {
-	const lines = safeTrim(markdown).replace(/\r\n?/g, '\n').split('\n');
-	const headingMatches = lines
-		.map((line, index) => {
-			const match = line.match(/^(#{1,6})\s+(.*)$/);
-			return match
-				? { index, depth: match[1].length, raw: line, text: stripMarkdown(match[2]) }
-				: null;
-		})
-		.filter((heading) => heading !== null);
-
-	const splitDepth = headingMatches.some((heading) => heading.depth === 2)
-		? 2
-		: headingMatches.some((heading) => heading.depth === 1)
-			? 1
-			: null;
-
-	if (!splitDepth) {
-		return {
-			introMarkdown: safeTrim(markdown),
-			sections: []
-		};
-	}
-
-	const boundaryIndexes = headingMatches
-		.filter((heading) => heading.depth === splitDepth)
-		.map((heading) => heading.index);
-
-	const introLines = lines.slice(0, boundaryIndexes[0]);
-	const sections = boundaryIndexes.map((startIndex, index) => {
-		const endIndex = boundaryIndexes[index + 1] ?? lines.length;
-		const chunk = lines.slice(startIndex, endIndex).join('\n').trim();
-		const heading = headingMatches.find((item) => item.index === startIndex);
-		return {
-			title: heading?.text || `Section ${index + 1}`,
-			markdown: chunk
-		};
-	});
-
-	return {
-		introMarkdown: introLines.join('\n').trim(),
-		sections
-	};
-}
-
 function escapeHtmlAttribute(value) {
 	return safeTrim(value)
 		.replace(/&/g, '&amp;')
