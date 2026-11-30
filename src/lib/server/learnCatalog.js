@@ -12,7 +12,8 @@ import {
 	estimateReadMinutes,
 	filterDistinctLearnTakeaways,
 	generateLearnReadingAid,
-	isGenericLearnPlaceholder
+	isGenericLearnPlaceholder,
+	stripWikiDirectives
 } from '#lib/learn/readingAid.js';
 import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.js';
 import {
@@ -1035,7 +1036,9 @@ export async function buildLearnArticleView(
 		markdown: article?.body_markdown
 	});
 	const keyTakeaways = filterDistinctLearnTakeaways({
-		keyTakeaways: Array.isArray(article?.key_takeaways) ? article.key_takeaways : [],
+		keyTakeaways: Array.isArray(article?.key_takeaways)
+			? article.key_takeaways.map((item) => stripWikiDirectives(item)).filter(Boolean)
+			: [],
 		summary: article?.summary || '',
 		markdown: article?.body_markdown || ''
 	});
@@ -1054,7 +1057,7 @@ export async function buildLearnArticleView(
 		coverImageAlt,
 		bodyHtml,
 		headings,
-		readerSummary: article?.reader_summary || readingAid.readerSummary,
+		readerSummary: stripWikiDirectives(article?.reader_summary || readingAid.readerSummary),
 		keyTakeaways,
 		estimatedReadMinutes: estimateReadMinutes(article?.body_markdown || ''),
 		authorProfile: profiles.get(article?.created_by_user_id) ?? null,

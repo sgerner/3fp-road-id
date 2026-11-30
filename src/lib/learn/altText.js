@@ -57,7 +57,7 @@ function safeString(value) {
 	return value;
 }
 
-export function stripRedundantAltPrefix(value) {
+function stripRedundantAltPrefix(value) {
 	const raw = safeString(value).trim();
 	if (!raw) return '';
 	const stripped = raw.replace(REDUNDANT_ALT_PREFIX_RE, '').trim();
@@ -136,7 +136,7 @@ export function isFilenameOrPlaceholderAlt(altText, imageUrlOrFileName = '') {
 	return false;
 }
 
-export function truncateAltText(value, maxLength = LEARN_ALT_TEXT_MAX_LENGTH) {
+function truncateAltText(value, maxLength = LEARN_ALT_TEXT_MAX_LENGTH) {
 	const cleaned = safeString(value).trim();
 	if (!cleaned || cleaned.length <= maxLength) return cleaned;
 
@@ -552,8 +552,13 @@ export function applyMarkdownAltReplacements(markdown, replacements = []) {
 	return updated;
 }
 
-export function isLearnAttachmentAsset(asset) {
+function isLearnAttachmentAsset(asset) {
 	if (!asset || typeof asset !== 'object') return false;
+	const hasPublicUrl = Object.prototype.hasOwnProperty.call(asset, 'public_url');
+	const publicUrl = safeString(asset.public_url).trim();
+	const fileName = safeString(asset.file_name).trim();
+	if (hasPublicUrl && !publicUrl) return false;
+	if (!fileName && !publicUrl) return false;
 	const usageKind = safeString(asset.usage_kind ?? asset.usageKind ?? 'attachment')
 		.trim()
 		.toLowerCase();

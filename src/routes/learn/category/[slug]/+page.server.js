@@ -5,6 +5,7 @@ import {
 	mergeStaticLearnCatalogEntries
 } from '#lib/server/learnCatalog.js';
 import { sanitizeLearnSearchQuery, searchLearnArticles } from '#lib/server/learnSearch.js';
+import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 
 export const load = async ({ params, cookies, url }) => {
 	const { user, supabase } = await getLearnClient(cookies);
@@ -51,7 +52,8 @@ export const load = async ({ params, cookies, url }) => {
 	if (subError) throw subError;
 	if (artError) throw artError;
 
-	const enriched = await enrichLearnArticleCards(supabase, rawArticles ?? []);
+	const visibleRawArticles = (rawArticles ?? []).filter((row) => !isPlaceholderLearnArticle(row));
+	const enriched = await enrichLearnArticleCards(supabase, visibleRawArticles);
 	const articles = mergeStaticLearnCatalogEntries(enriched, { categorySlug: category.slug });
 
 	return {

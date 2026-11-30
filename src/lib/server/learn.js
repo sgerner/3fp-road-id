@@ -16,14 +16,13 @@ import {
 	slugifyLearn,
 	syncLearnArticleAssets
 } from '#lib/server/learnCatalog.js';
+import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 
 export {
 	buildLearnArticleView,
-	canManageLearnAsset,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
 	normalizeLearnPayload,
-	parseLearnAssetIdList,
 	slugifyLearn,
 	syncLearnArticleAssets
 };
@@ -87,7 +86,8 @@ export async function listPublishedLearnArticles(supabase) {
 		.order('updated_at', { ascending: false });
 
 	if (queryError) throw queryError;
-	const enriched = await enrichLearnArticleCards(supabase, data ?? []);
+	const visibleRows = (data ?? []).filter((row) => !isPlaceholderLearnArticle(row));
+	const enriched = await enrichLearnArticleCards(supabase, visibleRows);
 	return mergeStaticLearnCatalogEntries(enriched);
 }
 
@@ -115,11 +115,43 @@ export async function getLearnProfilesMap(supabase, userIds) {
 	return new Map((data ?? []).map((profile) => [profile.user_id, profile]));
 }
 
+/**
+ * @param {string} rawPathOrUrl
+ * @returns {string}
+ */
+function deriveLearnAssetFileName(rawPathOrUrl) {
+	const cleaned = safeTrim(rawPathOrUrl).split(/[?#]/, 1)[0] || '';
+	if (!cleaned) return '';
+	const lastSegment = cleaned.split('/').filter(Boolean).pop() || '';
+	if (!lastSegment) return '';
+	try {
+		return safeTrim(decodeURIComponent(lastSegment));
+	} catch {
+		return safeTrim(lastSegment);
+	}
+}
+
+/**
+ * @param {any} asset
+ */
 function normalizeLearnAssetRecord(asset) {
-	if (!asset) return null;
-	const base = asset.asset ? { ...asset.asset } : { ...asset };
+	if (!asset || typeof asset !== 'object') return null;
+	const hasJoinedAsset = Object.prototype.hasOwnProperty.call(asset, 'asset');
+	if (hasJoinedAsset && (!asset.asset || typeof asset.asset !== 'object')) {
+		return null;
+	}
+	const base = hasJoinedAsset ? { ...asset.asset } : { ...asset };
+	const publicUrl = safeTrim(base.public_url);
+	if (!publicUrl) return null;
+	const fileName =
+		safeTrim(base.file_name) ||
+		deriveLearnAssetFileName(base.object_path || base.source_path || publicUrl);
+	if (!fileName) return null;
+
 	return {
 		...base,
+		public_url: publicUrl,
+		file_name: fileName,
 		link_id: asset.id ?? null,
 		usage_kind: asset.usage_kind ?? 'attachment',
 		sort_order: asset.sort_order ?? 0,
@@ -127,13 +159,42 @@ function normalizeLearnAssetRecord(asset) {
 	};
 }
 
-export async function listLearnAssetsForArticle(supabase, articleId) {
-	if (!articleId) return [];
+/**
+ * @param {any} supabase
+ * @param {string | null | undefined} articleId
+ * @param {{ serviceSupabase?: any, getServiceClient?: (() => any) | null }} [options]
+ */
+export async function listLearnAssetsForArticle(
+	supabase,
+	articleId,
+	{ serviceSupabase = undefined, getServiceClient = null } = {}
+) {
+	if (!supabase || !articleId) return [];
 
-	const { data, error: queryError } = await supabase
+	const { data: visibleArticle, error: visibilityError } = await supabase
+		.from('learn_articles')
+		.select('id')
+		.eq('id', articleId)
+		.maybeSingle();
+
+	if (visibilityError) throw visibilityError;
+	if (!visibleArticle?.id) return [];
+
+	let reader = serviceSupabase ?? null;
+	if (!reader) {
+		if (typeof getServiceClient === 'function') {
+			reader = getServiceClient();
+		} else if (createServiceSupabaseClient()) {
+			reader = getLearnServiceClient();
+		} else {
+			reader = supabase;
+		}
+	}
+
+	const { data, error: queryError } = await reader
 		.from('learn_article_asset_links')
 		.select('id, usage_kind, sort_order, created_at, asset:learn_assets(*)')
-		.eq('article_id', articleId)
+		.eq('article_id', visibleArticle.id)
 		.order('sort_order', { ascending: true })
 		.order('created_at', { ascending: true });
 
