@@ -1602,7 +1602,6 @@
 										type="button"
 										class="application-row-header"
 										aria-expanded={isExpanded}
-										aria-label={`${isExpanded ? 'Collapse' : 'Expand'} application for ${applicantName}`}
 										onclick={() => toggleApplicationExpanded(app)}
 									>
 										<div class="application-info">
