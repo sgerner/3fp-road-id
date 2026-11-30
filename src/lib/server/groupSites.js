@@ -19,6 +19,7 @@ import {
 	serializeGroupSiteConfig
 } from '#lib/microsites/config';
 import {
+	buildMicrositeChildHref,
 	deriveMicrositeCapabilities,
 	resolveMicrositeActionHref
 } from '#lib/microsites/capabilities';
@@ -722,11 +723,51 @@ export async function upsertGroupSiteConfig(groupId, config, { supabaseClient = 
 	return data;
 }
 
-function micrositePageCacheKey({ siteSlug, url, publicPathname }) {
+/**
+ * @param {{
+ *   siteSlug?: any;
+ *   url?: any;
+ *   publicPathname?: any;
+ *   isHostMounted?: boolean;
+ * }} [options]
+ */
+function micrositePageCacheKey({ siteSlug, url, publicPathname, isHostMounted = false } = {}) {
 	const normalizedSlug = normalizeMicrositeSlug(siteSlug);
 	const pathname = cleanText(publicPathname || url?.pathname) || '/';
 	const origin = cleanText(url?.origin) || 'default-origin';
-	return `${origin}|${normalizedSlug}|${pathname}`;
+	const mountMode = isHostMounted ? 'host' : 'path';
+	return `${origin}|${mountMode}|${normalizedSlug}|${pathname}`;
+}
+
+export function clearMicrositePageCache() {
+	MICROSITE_PAGE_CACHE.clear();
+}
+
+export function getMicrositePageCacheSize() {
+	return MICROSITE_PAGE_CACHE.size;
+}
+
+/**
+ * @param {any} canonicalSlug
+ * @param {any} [pathname]
+ * @param {any} [search]
+ */
+export function buildMicrositeRedirectLocation(canonicalSlug, pathname = '/', search = '') {
+	const safeSlug = normalizeMicrositeSlug(canonicalSlug);
+	if (!safeSlug) return '';
+	const canonicalRoot = `/${encodeURIComponent(safeSlug)}`;
+	const normalizedPathname = cleanText(pathname || '/').replace(/\/{2,}/g, '/');
+	let subpath = '';
+	if (normalizedPathname.startsWith('/')) {
+		const secondSlashIndex = normalizedPathname.indexOf('/', 1);
+		if (secondSlashIndex !== -1) {
+			subpath = normalizedPathname.slice(secondSlashIndex).replace(/\/+$/, '');
+		}
+	}
+	const rawSearch = typeof search === 'string' ? search.trim() : '';
+	const normalizedSearch =
+		!rawSearch || rawSearch === '?' ? '' : rawSearch.startsWith('?') ? rawSearch : `?${rawSearch}`;
+	return `${canonicalRoot}${subpath}${normalizedSearch}`;
 }
 
 export function invalidateMicrositePageCache(groupId) {
@@ -735,20 +776,46 @@ export function invalidateMicrositePageCache(groupId) {
 	}
 }
 
-async function loadGroupByMicrositeSlug(normalizedSlug, rawSlug) {
-	const db = pickGroupSiteClient();
-	const { data, error } = await db
-		.from('groups')
-		.select('*')
-		.or(`microsite_slug.eq.${normalizedSlug},slug.eq.${rawSlug}`)
-		.limit(1)
-		.maybeSingle();
-	if (error) throw error;
-	return data;
+/**
+ * @param {string} value
+ */
+function formatPostgrestOrValue(value) {
+	if (/^[a-zA-Z0-9._-]+$/.test(value)) return value;
+	return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-async function loadDonationEnabled(groupId) {
-	const db = pickGroupSiteClient();
+/**
+ * @param {string} normalizedSlug
+ * @param {any} rawSlug
+ * @param {any} [supabaseClient]
+ */
+async function loadGroupByMicrositeSlug(normalizedSlug, rawSlug, supabaseClient = null) {
+	const db = supabaseClient ?? pickGroupSiteClient();
+	const clauses = [`microsite_slug.eq.${normalizedSlug}`];
+	const cleanedRaw = cleanText(rawSlug);
+	if (cleanedRaw) {
+		clauses.push(`slug.eq.${formatPostgrestOrValue(cleanedRaw)}`);
+		const loweredRaw = cleanedRaw.toLowerCase();
+		if (loweredRaw !== cleanedRaw) {
+			clauses.push(`slug.eq.${formatPostgrestOrValue(loweredRaw)}`);
+		}
+	}
+	const { data, error } = await db.from('groups').select('*').or(clauses.join(',')).limit(2);
+	if (error) throw error;
+	const rows = Array.isArray(data) ? data : data ? [data] : [];
+	return (
+		rows.find((row) => normalizeMicrositeSlug(row?.microsite_slug) === normalizedSlug) ||
+		rows[0] ||
+		null
+	);
+}
+
+/**
+ * @param {string} groupId
+ * @param {any} [supabaseClient]
+ */
+async function loadDonationEnabled(groupId, supabaseClient = null) {
+	const db = supabaseClient ?? pickGroupSiteClient();
 	const { data } = await db
 		.from('donation_accounts')
 		.select('stripe_account_id,charges_enabled')
@@ -969,8 +1036,12 @@ async function loadGroupTaxonomy(fetchImpl, groupId) {
 	};
 }
 
-async function loadOwnerCount(groupId) {
-	const db = pickGroupSiteClient();
+/**
+ * @param {string} groupId
+ * @param {any} [supabaseClient]
+ */
+async function loadOwnerCount(groupId, supabaseClient = null) {
+	const db = supabaseClient ?? pickGroupSiteClient();
 	const { count } = await db
 		.from('group_members')
 		.select('user_id', { count: 'exact', head: true })
@@ -1000,7 +1071,7 @@ function summarizeStats({ group, rides, volunteerEvents }) {
 	];
 }
 
-function buildActionButtons(group, primaryCta, { siteUrl, capabilities }) {
+function buildActionButtons(group, primaryCta, { basePath = '', capabilities }) {
 	const actions = [];
 	if (primaryCta?.href) {
 		actions.push({
@@ -1012,7 +1083,7 @@ function buildActionButtons(group, primaryCta, { siteUrl, capabilities }) {
 	if (capabilities?.hasMembership) {
 		actions.push({
 			label: cleanText(capabilities.membershipCtaLabel) || 'Follow',
-			href: `${siteUrl}/join`,
+			href: buildMicrositeChildHref(basePath, '/join'),
 			external: false
 		});
 	}
@@ -1068,7 +1139,19 @@ export async function loadMicrositeNewsArchive(
 	return { ...archive, openPost };
 }
 
+/**
+ * @param {Record<string, any>} args
+ */
 export async function loadGroupMicrosite(args) {
+	const isHostMounted = Boolean(args?.isHostMounted);
+	const rawSiteSlug = String(args?.siteSlug ?? '');
+	const normalizedSiteSlug = normalizeMicrositeSlug(rawSiteSlug);
+	const canUseCache =
+		Boolean(normalizedSiteSlug) && (isHostMounted || rawSiteSlug === normalizedSiteSlug);
+	if (!canUseCache) {
+		return loadGroupMicrositeUncached(args);
+	}
+
 	const key = micrositePageCacheKey(args);
 	const now = Date.now();
 	const cached = MICROSITE_PAGE_CACHE.get(key);
@@ -1084,7 +1167,7 @@ export async function loadGroupMicrosite(args) {
 	entry.promise = loadGroupMicrositeUncached(args)
 		.then((site) => {
 			entry.groupId = site?.group?.id || null;
-			if (!site && MICROSITE_PAGE_CACHE.get(key) === entry) {
+			if ((!site || site.redirectMicrositeSlug) && MICROSITE_PAGE_CACHE.get(key) === entry) {
 				MICROSITE_PAGE_CACHE.delete(key);
 			}
 			return site;
@@ -1097,24 +1180,48 @@ export async function loadGroupMicrosite(args) {
 	return entry.promise;
 }
 
-async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, publicPathname }) {
+/**
+ * @param {Record<string, any>} args
+ */
+async function loadGroupMicrositeUncached({
+	siteSlug,
+	fetch: fetchImpl,
+	url,
+	publicPathname,
+	isHostMounted = false,
+	supabaseClient = null
+}) {
 	const normalizedSiteSlug = normalizeMicrositeSlug(siteSlug);
 	if (!normalizedSiteSlug) return null;
 
-	const group = await loadGroupByMicrositeSlug(normalizedSiteSlug, siteSlug);
+	const db = supabaseClient ?? pickGroupSiteClient();
+	const group = await loadGroupByMicrositeSlug(normalizedSiteSlug, siteSlug, db);
 	if (!group) return null;
 
-	const storedConfig = await getGroupSiteConfig(group.id, { group });
-	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), storedConfig);
 	const micrositeSlug = normalizeMicrositeSlug(group.microsite_slug || group.slug);
+	if (!micrositeSlug) return null;
+
 	const previewPath = `/${encodeURIComponent(micrositeSlug)}`;
-	const pathname = cleanText(publicPathname || url?.pathname);
-	const basePath =
-		pathname === `/${micrositeSlug}` || pathname.startsWith(`/${micrositeSlug}/`)
-			? previewPath
-			: '';
+	const pathname = cleanText(publicPathname || url?.pathname) || '/';
+	const rawSiteSlug = String(siteSlug ?? '');
+	if (
+		!isHostMounted &&
+		(rawSiteSlug !== micrositeSlug ||
+			!(pathname === '/' || pathname === previewPath || pathname.startsWith(`${previewPath}/`)))
+	) {
+		return {
+			redirectMicrositeSlug: micrositeSlug
+		};
+	}
+
+	const storedConfig = await getGroupSiteConfig(group.id, { group, supabaseClient: db });
+	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), storedConfig);
+	const basePath = isHostMounted ? '' : previewPath;
 	const siteUrl = `${new URL(url).origin}${basePath}`;
-	const routePath = basePath ? pathname.slice(basePath.length) || '/' : pathname || '/';
+	const routePath =
+		pathname === previewPath || pathname.startsWith(`${previewPath}/`)
+			? pathname.slice(previewPath.length) || '/'
+			: pathname || '/';
 	const routeSegment = routePath.split('/').filter(Boolean)[0]?.toLowerCase() || '';
 	const currentPage = routeSegment
 		? siteConfig.site_pages.find((page) => page.slug === routeSegment)
@@ -1185,10 +1292,12 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 		instagramFeed
 	] = await Promise.all([
 		needsAssets
-			? listGroupAssetBuckets(getGroupAssetsReadClient(), group.id).catch(() => [])
+			? listGroupAssetBuckets(supabaseClient ?? getGroupAssetsReadClient(), group.id).catch(
+					() => []
+				)
 			: Promise.resolve([]),
 		needsNews
-			? listPublishedGroupNewsSummaries(pickGroupSiteClient(), group.id, {
+			? listPublishedGroupNewsSummaries(db, group.id, {
 					page: 1,
 					pageSize: 3
 				})
@@ -1203,15 +1312,13 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 		needsMembership
 			? loadMembershipSummary(fetchImpl, group.slug)
 			: Promise.resolve(EMPTY_MEMBERSHIP),
-		needsDonation ? loadDonationEnabled(group.id).catch(() => false) : Promise.resolve(false),
+		needsDonation ? loadDonationEnabled(group.id, db).catch(() => false) : Promise.resolve(false),
 		needsTaxonomy
 			? loadGroupTaxonomy(fetchImpl, group.id)
 			: Promise.resolve({ audiences: [], disciplines: [], skills: [] }),
-		needsTrust ? loadOwnerCount(group.id).catch(() => 0) : Promise.resolve(0),
+		needsTrust ? loadOwnerCount(group.id, db).catch(() => 0) : Promise.resolve(0),
 		needsInstagram
-			? loadInstagramPostsForGroup({ serviceSupabase: pickGroupSiteClient(), group }).catch(
-					() => EMPTY_INSTAGRAM_FEED
-				)
+			? loadInstagramPostsForGroup({ serviceSupabase: db, group }).catch(() => EMPTY_INSTAGRAM_FEED)
 			: Promise.resolve(EMPTY_INSTAGRAM_FEED)
 	]);
 	const assetBuckets = isTbagSite ? internalizeTbagAssetBuckets(rawAssetBuckets) : rawAssetBuckets;
@@ -1272,7 +1379,7 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 			: null
 		: null;
 	const actions = buildActionButtons(group, primaryCta, {
-		siteUrl: basePath || siteUrl,
+		basePath,
 		capabilities
 	});
 	const stats = summarizeStats({
