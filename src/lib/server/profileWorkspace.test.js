@@ -41,7 +41,11 @@ registerHooks({
 
 const { saveUnifiedProfileWorkspace } = await import('./profileSave.js');
 const { removePersistedAvatar, uploadAndPersistAvatar } = await import('./profileAvatar.js');
+const { validateSafetyPayload } = await import('./roadIdProfile.js');
+const { validateSmsPreferencesMutation } = await import('./smsPreferences.js');
 const { PUT: putProfileEndpoint } = await import('../../routes/api/profile/+server.js');
+const { PUT: putSmsPreferencesEndpoint } =
+	await import('../../routes/api/sms/preferences/+server.js');
 
 /**
  * In-memory Supabase + Storage mock tracking every table, RPC, and storage operation in order.
@@ -1426,4 +1430,133 @@ test('/profile Svelte template mounts one sticky save bar, removes legacy save/c
 	// Lane Lines rules: zero rounded-* or backdrop-blur classes
 	assert.doesNotMatch(source, /\brounded-/);
 	assert.doesNotMatch(source, /\bbackdrop-blur\b/);
+});
+
+test('remaining service_role server paths validate standalone SMS preferences, avatar paths/URLs, and safety phone payloads', async () => {
+	// 1. validateSafetyPayload rejects script/alpha characters in 10-digit strings and non-string scalar fields
+	const badEmergencyPhone = validateSafetyPayload({
+		safety: { phone: '4805550101<script>' }
+	});
+	assert.equal(badEmergencyPhone.ok, false);
+	if (!badEmergencyPhone.ok) assert.match(badEmergencyPhone.error, /valid phone/i);
+
+	const badContactPhone = validateSafetyPayload({
+		emergency_contacts: [{ contact_name: 'Jordan', contact_phone: '4805550101abc' }]
+	});
+	assert.equal(badContactPhone.ok, false);
+	if (!badContactPhone.ok) assert.match(badContactPhone.error, /valid phone/i);
+
+	const badMedicalType = validateSafetyPayload({
+		blood_type: /** @type {any} */ (123)
+	});
+	assert.equal(badMedicalType.ok, false);
+	if (!badMedicalType.ok) assert.match(badMedicalType.error, /valid blood type/i);
+
+	// 2. validateSmsPreferencesMutation & PUT /api/sms/preferences reject spoofed user_id, array payloads, non-string phone, and unknown consent source
+	const spoofedSmsUser = await validateSmsPreferencesMutation({
+		body: { user_id: 'other-user', phone: '(480) 555-0101' },
+		userId: 'user-1'
+	});
+	assert.equal(spoofedSmsUser.ok, false);
+	if (!spoofedSmsUser.ok) assert.equal(spoofedSmsUser.status, 403);
+
+	const badSmsSource = await validateSmsPreferencesMutation({
+		body: { phone: '(480) 555-0101', source: 'spoofed-source' },
+		userId: 'user-1'
+	});
+	assert.equal(badSmsSource.ok, false);
+	if (!badSmsSource.ok) assert.equal(badSmsSource.status, 400);
+
+	const badSmsPhoneType = await validateSmsPreferencesMutation({
+		body: { phone: 4805550101 },
+		userId: 'user-1'
+	});
+	assert.equal(badSmsPhoneType.ok, false);
+	if (!badSmsPhoneType.ok) assert.equal(badSmsPhoneType.status, 400);
+
+	const dbSms = createWorkspaceMockSupabase({ tables: {} });
+	const arraySmsResponse = await putSmsPreferencesEndpoint(
+		/** @type {any} */ ({
+			cookies: {},
+			request: new Request('https://3fp.org/api/sms/preferences', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(['not-an-object'])
+			})
+		}),
+		/** @type {any} */ ({
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbSms }),
+			getSmsServiceClient: () => dbSms,
+			hasSmsInboxAccess: async () => false
+		})
+	);
+	assert.equal(arraySmsResponse.status, 400);
+
+	const crossUserSmsResponse = await putSmsPreferencesEndpoint(
+		/** @type {any} */ ({
+			cookies: {},
+			request: new Request('https://3fp.org/api/sms/preferences', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ user_id: 'user-2', phone: '(480) 555-0101' })
+			})
+		}),
+		/** @type {any} */ ({
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbSms }),
+			getSmsServiceClient: () => dbSms,
+			hasSmsInboxAccess: async () => false
+		})
+	);
+	assert.equal(crossUserSmsResponse.status, 403);
+
+	// 3. Avatar upload/removal rejects traversal user IDs, unsupported extensions, missing profileClient, and non-http(s) URLs
+	const badOwnerUpload = await uploadAndPersistAvatar({
+		userId: '../other-user',
+		profileClient: dbSms,
+		storageClient: dbSms,
+		optimized: { buffer: Buffer.from('x'), contentType: 'image/webp', extension: 'webp' }
+	});
+	assert.equal(badOwnerUpload.ok, false);
+	assert.equal(badOwnerUpload.status, 400);
+
+	const badExtUpload = await uploadAndPersistAvatar({
+		userId: 'user-1',
+		profileClient: dbSms,
+		storageClient: dbSms,
+		optimized: { buffer: Buffer.from('<svg/>'), contentType: 'image/svg+xml', extension: 'svg' }
+	});
+	assert.equal(badExtUpload.ok, false);
+	assert.equal(badExtUpload.status, 400);
+
+	const missingProfileClientRemove = await removePersistedAvatar({
+		userId: 'user-1',
+		profileClient: null,
+		storageClient: dbSms
+	});
+	assert.equal(missingProfileClientRemove.ok, false);
+	assert.equal(missingProfileClientRemove.status, 400);
+
+	const nonHttpStorageClient = {
+		...dbSms,
+		storage: {
+			from(bucket) {
+				const inner = dbSms.storage.from(bucket);
+				return {
+					...inner,
+					getPublicUrl() {
+						return { data: { publicUrl: 'javascript:alert(1)' } };
+					}
+				};
+			}
+		}
+	};
+	const nonHttpUpload = await uploadAndPersistAvatar({
+		userId: 'user-1',
+		profileClient: dbSms,
+		storageClient: nonHttpStorageClient,
+		optimized: { buffer: Buffer.from('x'), contentType: 'image/webp', extension: 'webp' }
+	});
+	assert.equal(nonHttpUpload.ok, false);
+	assert.equal(nonHttpUpload.status, 500);
+	assert.equal(dbSms.storedObjects.has('profiles/user-1/avatar.webp'), false);
 });

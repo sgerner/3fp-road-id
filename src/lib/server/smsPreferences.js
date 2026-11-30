@@ -101,6 +101,22 @@ export async function validateSmsPreferencesMutation({
 	userId,
 	requireConsentForNewCategories = false
 }) {
+	if (!body || typeof body !== 'object' || Array.isArray(body)) {
+		return { ok: false, status: 400, error: 'Invalid JSON payload.' };
+	}
+	if (!userId) {
+		return { ok: false, status: 401, error: 'Authentication required.' };
+	}
+	if (body.user_id !== undefined && body.user_id !== null && String(body.user_id) !== userId) {
+		return { ok: false, status: 403, error: 'You can only update your own SMS preferences.' };
+	}
+	if (body.phone !== undefined && body.phone !== null && typeof body.phone !== 'string') {
+		return { ok: false, status: 400, error: 'Enter a valid mobile number.' };
+	}
+	if (body.source !== undefined && body.source !== null && typeof body.source !== 'string') {
+		return { ok: false, status: 400, error: 'Invalid SMS consent source.' };
+	}
+
 	const useSeparatePhone = asSmsBoolean(body.use_separate_phone ?? body.useSeparatePhone, false);
 	const phoneProvided = body.phone !== undefined;
 	const rawSubmittedPhone = phoneProvided ? String(body.phone ?? '').trim() : '';
@@ -123,13 +139,15 @@ export async function validateSmsPreferencesMutation({
 		(key) => categories[key] === true && existingSubscription?.[key] !== true
 	);
 
-	const requestedSource = String(body.source ?? 'profile')
+	const requestedSource = String(body.source ?? '')
 		.trim()
 		.toLowerCase();
+	if (requestedSource && !CONSENT_SOURCES.has(requestedSource)) {
+		return { ok: false, status: 400, error: 'Invalid SMS consent source.' };
+	}
 	const isProfileSource =
 		body.source === undefined || requestedSource === '' || requestedSource === 'profile';
-	const consentSource =
-		requestedSource && CONSENT_SOURCES.has(requestedSource) ? requestedSource : 'profile';
+	const consentSource = requestedSource || 'profile';
 	const isExplicitProfilePhoneClear = Boolean(
 		existingSubscription && phoneProvided && !rawSubmittedPhone && isProfileSource && !hasCategory
 	);

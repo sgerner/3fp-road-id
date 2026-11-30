@@ -26,7 +26,7 @@ async function buildReconciledProfile(supabase, userId, profileRow) {
 export async function POST(event) {
 	const { request, cookies } = event;
 	const { user, supabase } = await getActivityClient(cookies);
-	if (!user?.id) {
+	if (!user?.id || !supabase) {
 		return json({ error: 'Authentication required.' }, { status: 401 });
 	}
 
@@ -73,7 +73,7 @@ export async function POST(event) {
 
 	const result = await uploadAndPersistAvatar({
 		userId: user.id,
-		profileClient: supabase || storageClient,
+		profileClient: supabase,
 		storageClient,
 		optimized
 	});
@@ -81,14 +81,14 @@ export async function POST(event) {
 		return json({ error: result.error }, { status: result.status });
 	}
 
-	const profile = await buildReconciledProfile(supabase || storageClient, user.id, result.profile);
+	const profile = await buildReconciledProfile(supabase, user.id, result.profile);
 	return json({ url: result.url, profile });
 }
 
 export async function DELETE(event) {
 	const { cookies } = event;
 	const { user, supabase } = await getActivityClient(cookies);
-	if (!user?.id) {
+	if (!user?.id || !supabase) {
 		return json({ error: 'Authentication required.' }, { status: 401 });
 	}
 
@@ -113,13 +113,13 @@ export async function DELETE(event) {
 
 	const result = await removePersistedAvatar({
 		userId: user.id,
-		profileClient: supabase || storageClient,
+		profileClient: supabase,
 		storageClient
 	});
 	if (!result.ok) {
 		return json({ error: result.error }, { status: result.status });
 	}
 
-	const profile = await buildReconciledProfile(supabase || storageClient, user.id, result.profile);
+	const profile = await buildReconciledProfile(supabase, user.id, result.profile);
 	return json({ url: '', profile });
 }

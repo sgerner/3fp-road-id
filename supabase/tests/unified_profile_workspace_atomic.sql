@@ -6,9 +6,12 @@ declare
 	v_rpc_oid constant regprocedure := 'public.save_unified_profile_workspace(uuid, jsonb)'::regprocedure;
 	v_claim_rpc_oid constant regprocedure := 'public.claim_road_id_code(text, uuid, text, text)'::regprocedure;
 	v_unlink_rpc_oid constant regprocedure := 'public.unlink_road_id_code(text, uuid)'::regprocedure;
+	v_enqueue_sms_oid constant regprocedure := 'public.enqueue_sms_outbox(uuid, uuid, uuid, text, public.sms_message_kind, text, text, uuid, jsonb)'::regprocedure;
+	v_claim_sms_oid constant regprocedure := 'public.claim_sms_outbox(integer)'::regprocedure;
 	v_ins_helper_oid constant regprocedure := 'public.can_insert_volunteer_managed_profile(uuid)'::regprocedure;
 	v_upd_helper_oid constant regprocedure := 'public.can_update_volunteer_managed_profile(uuid)'::regprocedure;
 	v_trig_fn_oid constant regprocedure := 'public.protect_profile_privileged_fields()'::regprocedure;
+	v_srv_fn regprocedure;
 	v_public_execute boolean;
 	v_fn_config text[];
 	v_is_secdef boolean;
@@ -82,14 +85,32 @@ begin
 		raise exception 'authenticated must have EXECUTE privilege on volunteer profile helpers';
 	end if;
 
-	if has_function_privilege('anon', v_claim_rpc_oid, 'EXECUTE')
-		or has_function_privilege('authenticated', v_claim_rpc_oid, 'EXECUTE')
-		or not has_function_privilege('service_role', v_claim_rpc_oid, 'EXECUTE')
-		or has_function_privilege('anon', v_unlink_rpc_oid, 'EXECUTE')
-		or has_function_privilege('authenticated', v_unlink_rpc_oid, 'EXECUTE')
-		or not has_function_privilege('service_role', v_unlink_rpc_oid, 'EXECUTE') then
-		raise exception 'Road ID claim/unlink RPCs must remain restricted to service_role';
-	end if;
+	foreach v_srv_fn in array array[
+		v_rpc_oid,
+		v_claim_rpc_oid,
+		v_unlink_rpc_oid,
+		v_enqueue_sms_oid,
+		v_claim_sms_oid
+	] loop
+		select exists (
+			select 1
+			from pg_proc proc,
+				aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl
+			where proc.oid = v_srv_fn
+				and acl.grantee = 0
+				and acl.privilege_type = 'EXECUTE'
+		)
+		into v_public_execute;
+
+		if v_public_execute then
+			raise exception 'PUBLIC must not retain EXECUTE on %', v_srv_fn;
+		end if;
+		if has_function_privilege('anon', v_srv_fn, 'EXECUTE')
+			or has_function_privilege('authenticated', v_srv_fn, 'EXECUTE')
+			or not has_function_privilege('service_role', v_srv_fn, 'EXECUTE') then
+			raise exception 'Service-role RPC % must deny anon/authenticated and allow service_role', v_srv_fn;
+		end if;
+	end loop;
 
 	if has_function_privilege('anon', v_trig_fn_oid, 'EXECUTE')
 		or has_function_privilege('authenticated', v_trig_fn_oid, 'EXECUTE')
@@ -278,14 +299,23 @@ select set_config('request.jwt.claim.role', 'anon', true);
 select set_config('request.jwt.claim.sub', '', true);
 
 do $$
+declare
+	v_rpc_stmt text;
 begin
-	perform public.save_unified_profile_workspace(
-		'00000000-0000-4000-8000-000000000901',
-		'{"profile":{"full_name":"Anon Bypass"}}'::jsonb
-	);
-	raise exception 'anon should be denied EXECUTE on save_unified_profile_workspace';
-exception
-	when insufficient_privilege then null;
+	foreach v_rpc_stmt in array array[
+		'select public.save_unified_profile_workspace(''00000000-0000-4000-8000-000000000901'', ''{"profile":{"full_name":"Anon Bypass"}}''::jsonb)',
+		'select * from public.claim_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'', null, null)',
+		'select public.unlink_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'')',
+		'select * from public.enqueue_sms_outbox(null, null, ''00000000-0000-4000-8000-000000000901'', ''+14805550101'', ''system'', ''Body'', ''anon-rpc-dedupe'')',
+		'select * from public.claim_sms_outbox(5)'
+	] loop
+		begin
+			execute v_rpc_stmt;
+			raise exception 'anon should be denied EXECUTE: %', v_rpc_stmt;
+		exception
+			when insufficient_privilege then null;
+		end;
+	end loop;
 end $$;
 
 do $$
@@ -316,14 +346,23 @@ select set_config('request.jwt.claim.role', 'authenticated', true);
 select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000901', true);
 
 do $$
+declare
+	v_rpc_stmt text;
 begin
-	perform public.save_unified_profile_workspace(
-		'00000000-0000-4000-8000-000000000901',
-		'{"profile":{"full_name":"Authenticated Direct Bypass","phone":"unvalidated-phone"}}'::jsonb
-	);
-	raise exception 'authenticated should be denied EXECUTE on save_unified_profile_workspace';
-exception
-	when insufficient_privilege then null;
+	foreach v_rpc_stmt in array array[
+		'select public.save_unified_profile_workspace(''00000000-0000-4000-8000-000000000901'', ''{"profile":{"full_name":"Authenticated Direct Bypass","phone":"unvalidated-phone"}}''::jsonb)',
+		'select * from public.claim_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'', ''Auth Bypass'', ''+14805550101'')',
+		'select public.unlink_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'')',
+		'select * from public.enqueue_sms_outbox(null, null, ''00000000-0000-4000-8000-000000000901'', ''+14805550101'', ''system'', ''Body'', ''auth-rpc-dedupe'')',
+		'select * from public.claim_sms_outbox(5)'
+	] loop
+		begin
+			execute v_rpc_stmt;
+			raise exception 'authenticated should be denied EXECUTE: %', v_rpc_stmt;
+		exception
+			when insufficient_privilege then null;
+		end;
+	end loop;
 end $$;
 
 -- 3. Verify RLS ownership, volunteer-role profile checks, and denied writes under `authenticated`.
@@ -589,14 +628,21 @@ reset role;
 select set_config('request.jwt.claim.role', 'authenticated', true);
 select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000901', true);
 do $$
+declare
+	v_guard_stmt text;
 begin
-	perform public.save_unified_profile_workspace(
-		'00000000-0000-4000-8000-000000000901',
-		'{"profile":{"full_name":"Role Guard Check"}}'::jsonb
-	);
-	raise exception 'Expected authenticated JWT claim role to be rejected inside RPC body';
-exception
-	when insufficient_privilege then null;
+	foreach v_guard_stmt in array array[
+		'select public.save_unified_profile_workspace(''00000000-0000-4000-8000-000000000901'', ''{"profile":{"full_name":"Role Guard Check"}}''::jsonb)',
+		'select * from public.claim_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'', null, null)',
+		'select public.unlink_road_id_code(''TESTBAND901'', ''00000000-0000-4000-8000-000000000901'')'
+	] loop
+		begin
+			execute v_guard_stmt;
+			raise exception 'Expected authenticated JWT claim role to be rejected inside RPC body: %', v_guard_stmt;
+		exception
+			when insufficient_privilege then null;
+		end;
+	end loop;
 end $$;
 
 -- 4. Switch to trusted service_role to verify PostgreSQL RPC validation, normalization,
@@ -641,10 +687,17 @@ begin
 		'{"safety":{"unexpected_safety_key":true}}'::jsonb,
 		'{"safety":{"has_medical_fields":true,"blood_type":"Z+"}}'::jsonb,
 		'{"safety":{"has_emergency_phone":true,"emergency_phone":"123"}}'::jsonb,
+		'{"safety":{"has_emergency_phone":true,"emergency_phone":"4805550101<script>"}}'::jsonb,
+		'{"safety":{"effective_phone":"+04805550101"}}'::jsonb,
+		'{"safety":{"has_medical_fields":true,"blood_type":123}}'::jsonb,
 		'{"safety":{"has_contacts_list":true,"emergency_contacts":[{"contact_name":"Only Name","contact_phone":""}]}}'::jsonb,
+		'{"safety":{"has_contacts_list":true,"emergency_contacts":[{"contact_name":"Name","contact_phone":"4805550133<script>"}]}}'::jsonb,
+		'{"safety":{"has_contacts_list":true,"emergency_contacts":[{"contact_name":["bad"],"contact_phone":"+14805550133"}]}}'::jsonb,
 		'{"safety":{"has_contacts_list":true,"emergency_contacts":[{"contact_name":"Name","contact_phone":"+14805550133","extra":true}]}}'::jsonb,
 		'{"sms":{"unexpected_sms_key":true}}'::jsonb,
 		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"12345","active_requested":false}}'::jsonb,
+		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":false,"welcome_segments":1.5}}'::jsonb,
+		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":false,"welcome_segments":11}}'::jsonb,
 		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":true,"categories":{"ride_reminders":false}}}'::jsonb,
 		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":true,"categories":{"ride_reminders":true,"extra_cat":true}}}'::jsonb,
 		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":false,"consent_source":"spoofed-source"}}'::jsonb
@@ -845,6 +898,142 @@ begin
 	if (select full_name from public.profiles where user_id = v_rider_id) <> 'Maya Chen' then
 		raise exception 'profiles.full_name should have remained Maya Chen after profile write failure';
 	end if;
+end $$;
+
+reset role;
+drop trigger trg_fail_profile_write_atomic on public.profiles;
+drop function pg_temp.fail_profile_write_in_atomic_suite();
+
+-- 6. Validate all remaining service_role RPCs (`claim_road_id_code`, `unlink_road_id_code`,
+--    `enqueue_sms_outbox`) and PostgreSQL table CHECK constraints on direct service_role writes.
+insert into public.qr_codes (code, profile_id) values ('SEEDBAND904', null);
+
+set local role service_role;
+select set_config('request.jwt.claim.role', 'service_role', true);
+
+do $$
+declare
+	v_rider_id constant uuid := '00000000-0000-4000-8000-000000000901';
+	v_other_id constant uuid := '00000000-0000-4000-8000-000000000902';
+	v_seed_user_id constant uuid := '00000000-0000-4000-8000-000000000904';
+	v_missing_user_id constant uuid := '00000000-0000-4000-8000-000000009999';
+	v_claim_res record;
+	v_enq_res record;
+	v_bad_sql text;
+	v_i integer;
+begin
+	-- 6a. claim_road_id_code rejects missing auth.users ID, bad code format, >200 seed_full_name,
+	--     and malformed/scripted seed_phone as 'invalid' with zero writes.
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_missing_user_id, 'Ghost', '+14805550199');
+	if v_claim_res.status <> 'invalid' then
+		raise exception 'Expected missing auth.users claimant to return invalid, got %', v_claim_res.status;
+	end if;
+
+	select * into v_claim_res from public.claim_road_id_code('bad code!', v_seed_user_id, 'Host', '+14805550199');
+	if v_claim_res.status <> 'invalid' then
+		raise exception 'Expected malformed target_code to return invalid, got %', v_claim_res.status;
+	end if;
+
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_seed_user_id, repeat('N', 201), '+14805550199');
+	if v_claim_res.status <> 'invalid' then
+		raise exception 'Expected oversized seed_full_name to return invalid, got %', v_claim_res.status;
+	end if;
+
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_seed_user_id, 'Host', '4805550199<script>');
+	if v_claim_res.status <> 'invalid' then
+		raise exception 'Expected scripted seed_phone to return invalid, got %', v_claim_res.status;
+	end if;
+
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_seed_user_id, 'Host', '+04805550199');
+	if v_claim_res.status <> 'invalid' then
+		raise exception 'Expected invalid E.164 seed_phone to return invalid, got %', v_claim_res.status;
+	end if;
+
+	if exists (select 1 from public.road_id_profiles where user_id = v_seed_user_id)
+		or (select profile_id from public.qr_codes where code = 'SEEDBAND904') is not null then
+		raise exception 'Rejected claim_road_id_code inputs must not mutate road_id_profiles or qr_codes';
+	end if;
+
+	-- Valid claim normalizes seed_phone to E.164, claims QR code, and blocks cross-user conflict/unlink
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_seed_user_id, '  Host Rider  ', '(480) 555-0188');
+	if v_claim_res.status <> 'claimed'
+		or (select phone from public.road_id_profiles where user_id = v_seed_user_id) <> '+14805550188'
+		or (select full_name from public.road_id_profiles where user_id = v_seed_user_id) <> 'Host Rider' then
+		raise exception 'Expected claim_road_id_code to normalize seed_phone and seed road_id_profiles';
+	end if;
+
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_other_id, null, null);
+	if v_claim_res.status <> 'conflict' then
+		raise exception 'Expected cross-user claim_road_id_code to return conflict, got %', v_claim_res.status;
+	end if;
+
+	if public.unlink_road_id_code('SEEDBAND904', v_other_id) is not false
+		or public.unlink_road_id_code('bad code!', v_seed_user_id) is not false then
+		raise exception 'unlink_road_id_code must return false for non-owner or malformed code';
+	end if;
+
+	if public.unlink_road_id_code('SEEDBAND904', v_seed_user_id) is not true then
+		raise exception 'unlink_road_id_code must return true for actual code owner';
+	end if;
+
+	-- 6b. enqueue_sms_outbox enforces sms_outbox phone/body CHECK constraints and 12/24h daily limit
+	begin
+		perform * from public.enqueue_sms_outbox(null, null, v_rider_id, 'not-e164', 'system', 'Valid body', 'bad-phone-outbox');
+		raise exception 'enqueue_sms_outbox must reject non-E.164 phone';
+	exception
+		when check_violation then null;
+	end;
+
+	begin
+		perform * from public.enqueue_sms_outbox(null, null, v_rider_id, '+16025559955', 'system', '', 'empty-body-outbox');
+		raise exception 'enqueue_sms_outbox must reject empty body';
+	exception
+		when check_violation then null;
+	end;
+
+	for v_i in 1..12 loop
+		select * into v_enq_res from public.enqueue_sms_outbox(
+			null, null, v_rider_id, '+16025559955', 'ride_reminder', 'Reminder #' || v_i::text, 'cap-dedupe-' || v_i::text
+		);
+		if v_enq_res.id is null or v_enq_res.status <> 'queued' then
+			raise exception 'Expected outbox message % <= 12 to queue, got %', v_i, v_enq_res.status;
+		end if;
+	end loop;
+
+	begin
+		perform * from public.enqueue_sms_outbox(
+			null, null, v_rider_id, '+16025559955', 'ride_reminder', 'Reminder #13', 'cap-dedupe-13'
+		);
+		raise exception 'Expected 13th non-compliance SMS within 24h to raise sms_daily_limit';
+	exception
+		when raise_exception then
+			if sqlerrm <> 'sms_daily_limit' then
+				raise;
+			end if;
+	end;
+
+	-- 6c. Direct service_role table writes are bounded by PostgreSQL CHECK constraints (23514)
+	foreach v_bad_sql in array array[
+		'update public.profiles set avatar_url = ''javascript:alert(1)'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.profiles set phone = ''not-a-phone'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.profiles set emergency_contact_phone = ''123'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.road_id_profiles set blood_type = ''ZZ+'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.road_id_profiles set phone = ''4805550101<script>'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.road_id_profiles set allergies = repeat(''a'', 2001) where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'insert into public.emergency_contacts (profile_id, contact_name, contact_phone) values (''00000000-0000-4000-8000-000000000901'', ''   '', ''+14805550199'')',
+		'insert into public.emergency_contacts (profile_id, contact_name, contact_phone) values (''00000000-0000-4000-8000-000000000901'', ''Valid Name'', ''4805550199<script>'')',
+		'update public.sms_subscriptions set consent_source = ''spoofed-source'' where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'update public.sms_subscriptions set ride_reminders = false, volunteer_reminders = false, admin_messages = false, bike_valet_messages = false where user_id = ''00000000-0000-4000-8000-000000000901''',
+		'insert into public.sms_consent_events (user_id, phone_e164, event_type, status, source) values (''00000000-0000-4000-8000-000000000901'', ''+16025559901'', ''web_opt_in'', ''active'', ''spoofed-source'')',
+		'insert into public.sms_consent_events (user_id, phone_e164, event_type, status, source) values (''00000000-0000-4000-8000-000000000901'', ''bad-phone'', ''web_opt_in'', ''active'', ''profile'')'
+	] loop
+		begin
+			execute v_bad_sql;
+			raise exception 'Expected service_role CHECK constraint rejection (23514) for: %', v_bad_sql;
+		exception
+			when check_violation then null;
+		end;
+	end loop;
 end $$;
 
 rollback;

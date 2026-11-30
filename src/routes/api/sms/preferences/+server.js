@@ -72,7 +72,10 @@ export async function PUT(event, dependencies = {}) {
 
 	const parsed = await readJsonBody(request, { maxBytes: 32 * 1024 });
 	if (!parsed.ok) return json({ error: parsed.error }, { status: parsed.status });
-	const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {};
+	if (!parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+	}
+	const body = parsed.value;
 
 	try {
 		const existing = await loadSubscriptionForUser(supabase, user.id);

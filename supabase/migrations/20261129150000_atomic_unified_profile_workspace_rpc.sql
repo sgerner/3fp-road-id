@@ -465,9 +465,38 @@ begin
 		and jsonb_typeof(v_safety_input -> 'has_contacts_list') not in ('boolean', 'null') then
 		raise exception 'Invalid has_contacts_list flag.' using errcode = '22023';
 	end if;
+	if (v_safety_input ? 'effective_name')
+		and jsonb_typeof(v_safety_input -> 'effective_name') not in ('string', 'null') then
+		raise exception 'Invalid effective_name.' using errcode = '22023';
+	end if;
 	if (v_safety_input ? 'effective_phone')
 		and jsonb_typeof(v_safety_input -> 'effective_phone') not in ('string', 'null') then
 		raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'emergency_full_name')
+		and jsonb_typeof(v_safety_input -> 'emergency_full_name') not in ('string', 'null') then
+		raise exception 'Invalid emergency_full_name.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'emergency_phone')
+		and jsonb_typeof(v_safety_input -> 'emergency_phone') not in ('string', 'null') then
+		raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'blood_type')
+		and jsonb_typeof(v_safety_input -> 'blood_type') not in ('string', 'null') then
+		raise exception 'Select a valid blood type.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'allergies')
+		and jsonb_typeof(v_safety_input -> 'allergies') not in ('string', 'null') then
+		raise exception 'Invalid allergies payload.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'medication')
+		and jsonb_typeof(v_safety_input -> 'medication') not in ('string', 'null') then
+		raise exception 'Invalid medication payload.' using errcode = '22023';
+	end if;
+
+	if (v_safety_input ? 'effective_name')
+		and length(btrim(coalesce(v_safety_input ->> 'effective_name', ''))) > 200 then
+		raise exception 'Emergency name is too long.' using errcode = '22023';
 	end if;
 
 	v_allow_blank_identity := coalesce((v_safety_input ->> 'allow_blank_identity')::boolean, false);
@@ -492,15 +521,19 @@ begin
 			raise exception 'Emergency card phone number is too long.' using errcode = '22023';
 		end if;
 		if v_raw_emergency_phone <> '' then
+			if v_raw_emergency_phone !~ '^[+0-9().\-\s]+$'
+				or position('+' in substr(v_raw_emergency_phone, 2)) > 0 then
+				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+			end if;
 			v_phone_digits := regexp_replace(v_raw_emergency_phone, '\D', '', 'g');
-			if length(v_phone_digits) < 7 then
+			if length(v_phone_digits) not between 7 and 15 then
 				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
 			end if;
 			if left(v_raw_emergency_phone, 1) = '+' then
 				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
 					v_emergency_phone := '+' || v_phone_digits;
 				else
-					v_emergency_phone := v_raw_emergency_phone;
+					raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
 				end if;
 			elsif length(v_phone_digits) = 10 then
 				v_emergency_phone := '+1' || v_phone_digits;
@@ -516,6 +549,12 @@ begin
 		v_next_blood_type := btrim(coalesce(v_safety_input ->> 'blood_type', ''));
 		if v_next_blood_type not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
 			raise exception 'Select a valid blood type.' using errcode = '22023';
+		end if;
+		if length(btrim(coalesce(v_safety_input ->> 'allergies', ''))) > 2000 then
+			raise exception 'Allergies text is too long.' using errcode = '22023';
+		end if;
+		if length(btrim(coalesce(v_safety_input ->> 'medication', ''))) > 2000 then
+			raise exception 'Medication text is too long.' using errcode = '22023';
 		end if;
 		v_next_allergies := left(btrim(coalesce(v_safety_input ->> 'allergies', '')), 2000);
 		v_raw_medication := left(btrim(coalesce(v_safety_input ->> 'medication', '')), 2000);
@@ -566,6 +605,17 @@ begin
 			) then
 				raise exception 'Unexpected key in emergency contact entry.' using errcode = '22023';
 			end if;
+			if (v_contact_elem ? 'id')
+				and jsonb_typeof(v_contact_elem -> 'id') not in ('string', 'number', 'null') then
+				raise exception 'Invalid emergency contact id.' using errcode = '22023';
+			end if;
+			if ((v_contact_elem ? 'profile_id') and jsonb_typeof(v_contact_elem -> 'profile_id') not in ('string', 'null'))
+				or ((v_contact_elem ? 'created_at') and jsonb_typeof(v_contact_elem -> 'created_at') not in ('string', 'null'))
+				or ((v_contact_elem ? 'contact_name') and jsonb_typeof(v_contact_elem -> 'contact_name') not in ('string', 'null'))
+				or ((v_contact_elem ? 'contact_phone') and jsonb_typeof(v_contact_elem -> 'contact_phone') not in ('string', 'null'))
+				or ((v_contact_elem ? 'contact_relationship') and jsonb_typeof(v_contact_elem -> 'contact_relationship') not in ('string', 'null')) then
+				raise exception 'Invalid emergency contact entry.' using errcode = '22023';
+			end if;
 			v_contact_id_text := nullif(btrim(coalesce(v_contact_elem ->> 'id', '')), '');
 			v_contact_name := btrim(coalesce(v_contact_elem ->> 'contact_name', ''));
 			v_raw_contact_phone := btrim(coalesce(v_contact_elem ->> 'contact_phone', ''));
@@ -587,8 +637,12 @@ begin
 			if length(v_raw_contact_phone) > 64 then
 				raise exception 'Emergency contact phone number is too long.' using errcode = '22023';
 			end if;
+			if v_raw_contact_phone !~ '^[+0-9().\-\s]+$'
+				or position('+' in substr(v_raw_contact_phone, 2)) > 0 then
+				raise exception 'Enter a valid phone number for each emergency contact.' using errcode = '22023';
+			end if;
 			v_phone_digits := regexp_replace(v_raw_contact_phone, '\D', '', 'g');
-			if length(v_phone_digits) < 7 then
+			if length(v_phone_digits) not between 7 and 15 then
 				raise exception 'Enter a valid phone number for each emergency contact.' using errcode = '22023';
 			end if;
 			if length(v_contact_relationship) > 120 then
@@ -599,7 +653,7 @@ begin
 				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
 					v_contact_phone := '+' || v_phone_digits;
 				else
-					v_contact_phone := v_raw_contact_phone;
+					raise exception 'Enter a valid phone number for each emergency contact.' using errcode = '22023';
 				end if;
 			elsif length(v_phone_digits) = 10 then
 				v_contact_phone := '+1' || v_phone_digits;
@@ -650,8 +704,22 @@ begin
 			and jsonb_typeof(v_sms_input -> 'source_provided') not in ('boolean', 'null') then
 			raise exception 'Invalid SMS source_provided flag.' using errcode = '22023';
 		end if;
+		if ((v_sms_input ? 'phone_for_subscription') and jsonb_typeof(v_sms_input -> 'phone_for_subscription') not in ('string', 'null'))
+			or ((v_sms_input ? 'consent_source') and jsonb_typeof(v_sms_input -> 'consent_source') not in ('string', 'null'))
+			or ((v_sms_input ? 'consent_version') and jsonb_typeof(v_sms_input -> 'consent_version') not in ('string', 'null'))
+			or ((v_sms_input ? 'consent_text') and jsonb_typeof(v_sms_input -> 'consent_text') not in ('string', 'null'))
+			or ((v_sms_input ? 'welcome_body') and jsonb_typeof(v_sms_input -> 'welcome_body') not in ('string', 'null')) then
+			raise exception 'Invalid SMS payload field type.' using errcode = '22023';
+		end if;
 		if (v_sms_input ? 'welcome_segments')
 			and jsonb_typeof(v_sms_input -> 'welcome_segments') not in ('number', 'null') then
+			raise exception 'Invalid SMS welcome_segments.' using errcode = '22023';
+		end if;
+		if jsonb_typeof(v_sms_input -> 'welcome_segments') = 'number'
+			and (
+				(v_sms_input ->> 'welcome_segments') !~ '^[0-9]+$'
+				or (v_sms_input ->> 'welcome_segments')::integer not between 1 and 10
+			) then
 			raise exception 'Invalid SMS welcome_segments.' using errcode = '22023';
 		end if;
 
@@ -675,15 +743,24 @@ begin
 		end if;
 		v_source_provided := coalesce((v_sms_input ->> 'source_provided')::boolean, false);
 		v_consent_version := coalesce(nullif(btrim(v_sms_input ->> 'consent_version'), ''), '2026-09-23');
+		if length(v_consent_version) > 64 then
+			raise exception 'Invalid SMS consent_version.' using errcode = '22023';
+		end if;
 		v_consent_text := coalesce(
 			nullif(btrim(v_sms_input ->> 'consent_text'), ''),
 			'By checking the SMS consent box or selecting “Agree & enable SMS,” I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'
 		);
+		if length(v_consent_text) > 2000 then
+			raise exception 'Invalid SMS consent_text.' using errcode = '22023';
+		end if;
 		v_welcome_body := coalesce(
 			nullif(btrim(v_sms_input ->> 'welcome_body'), ''),
 			'3FP: You are subscribed to selected updates. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.'
 		);
-		v_welcome_segments := greatest(1, coalesce((v_sms_input ->> 'welcome_segments')::integer, 1));
+		if char_length(v_welcome_body) not between 1 and 480 then
+			raise exception 'Invalid SMS welcome_body.' using errcode = '22023';
+		end if;
+		v_welcome_segments := coalesce((v_sms_input ->> 'welcome_segments')::integer, 1);
 		if (v_sms_input ? 'categories')
 			and v_sms_input -> 'categories' is not null
 			and jsonb_typeof(v_sms_input -> 'categories') not in ('object', 'null') then
@@ -1143,15 +1220,19 @@ begin
 			) then
 			v_effective_phone := v_raw_effective_phone;
 		else
+			if v_raw_effective_phone !~ '^[+0-9().\-\s]+$'
+				or position('+' in substr(v_raw_effective_phone, 2)) > 0 then
+				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+			end if;
 			v_phone_digits := regexp_replace(v_raw_effective_phone, '\D', '', 'g');
-			if length(v_phone_digits) < 7 then
+			if length(v_phone_digits) not between 7 and 15 then
 				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
 			end if;
 			if left(v_raw_effective_phone, 1) = '+' then
 				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
 					v_effective_phone := '+' || v_phone_digits;
 				else
-					v_effective_phone := v_raw_effective_phone;
+					raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
 				end if;
 			elsif length(v_phone_digits) = 10 then
 				v_effective_phone := '+1' || v_phone_digits;
@@ -1428,6 +1509,301 @@ revoke all on function public.save_unified_profile_workspace(uuid, jsonb)
 	from public, anon, authenticated;
 grant execute on function public.save_unified_profile_workspace(uuid, jsonb)
 	to service_role;
+
+-- Harden remaining service_role Road ID claim/unlink RPCs with defense-in-depth
+-- caller role checks, auth.users verification, and seed_full_name / seed_phone validation.
+create or replace function public.claim_road_id_code(
+	target_code text,
+	claimant_user_id uuid,
+	seed_full_name text default null,
+	seed_phone text default null
+)
+returns table(status text, code text, profile_id uuid)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+	v_caller_role text := coalesce(nullif((select auth.role()), ''), current_user);
+	v_code text := btrim(coalesce(target_code, ''));
+	v_raw_seed_name text := btrim(coalesce(seed_full_name, ''));
+	v_raw_seed_phone text := btrim(coalesce(seed_phone, ''));
+	v_seed_digits text;
+	v_normalized_seed_phone text := null;
+	v_qr record;
+	v_profile_name text;
+	v_profile_phone text;
+begin
+	if v_caller_role not in ('service_role', 'supabase_admin', 'postgres') then
+		raise exception 'Road ID claim writes require service_role.' using errcode = '42501';
+	end if;
+
+	if claimant_user_id is null or v_code = '' or v_code !~ '^[A-Za-z0-9_-]{4,64}$' then
+		return query select 'invalid'::text, v_code, null::uuid;
+		return;
+	end if;
+
+	if length(v_raw_seed_name) > 200 then
+		return query select 'invalid'::text, v_code, null::uuid;
+		return;
+	end if;
+
+	if v_raw_seed_phone <> '' then
+		if length(v_raw_seed_phone) > 64
+			or v_raw_seed_phone !~ '^[+0-9().\-\s]+$'
+			or position('+' in substr(v_raw_seed_phone, 2)) > 0 then
+			return query select 'invalid'::text, v_code, null::uuid;
+			return;
+		end if;
+		v_seed_digits := regexp_replace(v_raw_seed_phone, '\D', '', 'g');
+		if length(v_seed_digits) not between 7 and 15 then
+			return query select 'invalid'::text, v_code, null::uuid;
+			return;
+		end if;
+		if left(v_raw_seed_phone, 1) = '+' then
+			if length(v_seed_digits) between 8 and 15 and left(v_seed_digits, 1) <> '0' then
+				v_normalized_seed_phone := '+' || v_seed_digits;
+			else
+				return query select 'invalid'::text, v_code, null::uuid;
+				return;
+			end if;
+		elsif length(v_seed_digits) = 10 then
+			v_normalized_seed_phone := '+1' || v_seed_digits;
+		elsif length(v_seed_digits) = 11 and left(v_seed_digits, 1) = '1' then
+			v_normalized_seed_phone := '+' || v_seed_digits;
+		else
+			v_normalized_seed_phone := v_raw_seed_phone;
+		end if;
+	end if;
+
+	if not exists (select 1 from auth.users u where u.id = claimant_user_id) then
+		return query select 'invalid'::text, v_code, null::uuid;
+		return;
+	end if;
+
+	select q.code, q.profile_id
+	into v_qr
+	from public.qr_codes q
+	where q.code = v_code
+	for update;
+
+	if not found then
+		return query select 'not_found'::text, v_code, null::uuid;
+		return;
+	end if;
+
+	if v_qr.profile_id is not null and v_qr.profile_id <> claimant_user_id then
+		return query select 'conflict'::text, v_qr.code, null::uuid;
+		return;
+	end if;
+
+	select
+		nullif(left(btrim(p.full_name), 200), ''),
+		nullif(left(btrim(p.phone), 64), '')
+	into v_profile_name, v_profile_phone
+	from public.profiles p
+	where p.user_id = claimant_user_id;
+
+	v_profile_name := coalesce(nullif(v_raw_seed_name, ''), v_profile_name);
+	v_profile_phone := coalesce(v_normalized_seed_phone, v_profile_phone);
+
+	insert into public.road_id_profiles (user_id, full_name, phone)
+	values (claimant_user_id, v_profile_name, v_profile_phone)
+	on conflict (user_id) do update
+	set
+		full_name = coalesce(nullif(btrim(public.road_id_profiles.full_name), ''), excluded.full_name),
+		phone = coalesce(nullif(btrim(public.road_id_profiles.phone), ''), excluded.phone);
+
+	if v_qr.profile_id = claimant_user_id then
+		return query select 'already_owned'::text, v_qr.code, claimant_user_id;
+		return;
+	end if;
+
+	update public.qr_codes q
+	set profile_id = claimant_user_id
+	where q.code = v_qr.code
+		and q.profile_id is null;
+
+	return query select 'claimed'::text, v_qr.code, claimant_user_id;
+end;
+$function$;
+
+revoke all on function public.claim_road_id_code(text, uuid, text, text)
+	from public, anon, authenticated;
+grant execute on function public.claim_road_id_code(text, uuid, text, text)
+	to service_role;
+
+create or replace function public.unlink_road_id_code(
+	target_code text,
+	owner_user_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+	v_caller_role text := coalesce(nullif((select auth.role()), ''), current_user);
+	v_code text := btrim(coalesce(target_code, ''));
+	updated_rows integer;
+begin
+	if v_caller_role not in ('service_role', 'supabase_admin', 'postgres') then
+		raise exception 'Road ID unlink writes require service_role.' using errcode = '42501';
+	end if;
+
+	if owner_user_id is null or v_code = '' or v_code !~ '^[A-Za-z0-9_-]{4,64}$' then
+		return false;
+	end if;
+
+	perform 1
+	from public.qr_codes q
+	where q.code = v_code
+		and q.profile_id = owner_user_id
+	for update;
+
+	if not found then
+		return false;
+	end if;
+
+	update public.qr_codes q
+	set profile_id = null
+	where q.code = v_code
+		and q.profile_id = owner_user_id;
+
+	get diagnostics updated_rows = row_count;
+	return updated_rows = 1;
+end;
+$function$;
+
+revoke all on function public.unlink_road_id_code(text, uuid)
+	from public, anon, authenticated;
+grant execute on function public.unlink_road_id_code(text, uuid)
+	to service_role;
+
+-- Enforce database-level CHECK constraints across remaining service_role-writable
+-- profile, Road ID, emergency contact, and SMS tables (`NOT VALID` avoids locking
+-- or failing on historical rows while immediately enforcing on every INSERT/UPDATE).
+alter table public.profiles
+	drop constraint if exists profiles_avatar_url_http_check;
+alter table public.profiles
+	add constraint profiles_avatar_url_http_check
+	check (
+		avatar_url is null
+		or btrim(avatar_url) = ''
+		or (char_length(avatar_url) <= 2000 and avatar_url ~* '^https?://')
+	) not valid;
+
+alter table public.profiles
+	drop constraint if exists profiles_phone_format_check;
+alter table public.profiles
+	add constraint profiles_phone_format_check
+	check (
+		phone is null
+		or btrim(phone) = ''
+		or (
+			char_length(phone) <= 64
+			and phone ~ '^[+0-9().\-\s]+$'
+			and position('+' in substr(btrim(phone), 2)) = 0
+			and char_length(regexp_replace(phone, '\D', '', 'g')) between 7 and 15
+		)
+	) not valid;
+
+alter table public.profiles
+	drop constraint if exists profiles_emergency_phone_format_check;
+alter table public.profiles
+	add constraint profiles_emergency_phone_format_check
+	check (
+		emergency_contact_phone is null
+		or btrim(emergency_contact_phone) = ''
+		or (
+			char_length(emergency_contact_phone) <= 64
+			and emergency_contact_phone ~ '^[+0-9().\-\s]+$'
+			and position('+' in substr(btrim(emergency_contact_phone), 2)) = 0
+			and char_length(regexp_replace(emergency_contact_phone, '\D', '', 'g')) between 7 and 15
+		)
+	) not valid;
+
+alter table public.road_id_profiles
+	drop constraint if exists road_id_profiles_blood_type_check;
+alter table public.road_id_profiles
+	add constraint road_id_profiles_blood_type_check
+	check (
+		blood_type is null
+		or btrim(blood_type) in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-')
+	) not valid;
+
+alter table public.road_id_profiles
+	drop constraint if exists road_id_profiles_phone_format_check;
+alter table public.road_id_profiles
+	add constraint road_id_profiles_phone_format_check
+	check (
+		phone is null
+		or btrim(phone) = ''
+		or (
+			char_length(phone) <= 64
+			and phone ~ '^[+0-9().\-\s]+$'
+			and position('+' in substr(btrim(phone), 2)) = 0
+			and char_length(regexp_replace(phone, '\D', '', 'g')) between 7 and 15
+		)
+	) not valid;
+
+alter table public.road_id_profiles
+	drop constraint if exists road_id_profiles_length_check;
+alter table public.road_id_profiles
+	add constraint road_id_profiles_length_check
+	check (
+		(full_name is null or char_length(full_name) <= 200)
+		and (allergies is null or char_length(allergies) <= 2000)
+		and (medication is null or char_length(medication) <= 2000)
+	) not valid;
+
+alter table public.emergency_contacts
+	drop constraint if exists emergency_contacts_fields_check;
+alter table public.emergency_contacts
+	add constraint emergency_contacts_fields_check
+	check (
+		btrim(contact_name) <> ''
+		and char_length(contact_name) <= 200
+		and char_length(contact_phone) <= 64
+		and contact_phone ~ '^[+0-9().\-\s]+$'
+		and position('+' in substr(btrim(contact_phone), 2)) = 0
+		and char_length(regexp_replace(contact_phone, '\D', '', 'g')) between 7 and 15
+		and (contact_relationship is null or char_length(contact_relationship) <= 120)
+	) not valid;
+
+alter table public.sms_subscriptions
+	drop constraint if exists sms_subscriptions_consent_source_check;
+alter table public.sms_subscriptions
+	add constraint sms_subscriptions_consent_source_check
+	check (
+		consent_source is null
+		or consent_source in (
+			'profile',
+			'ride-rsvp',
+			'ride-rsvp-admin-messages',
+			'volunteer-signup',
+			'volunteer-signup-admin-messages',
+			'volunteer-management',
+			'signalwire-inbound'
+		)
+	) not valid;
+
+alter table public.sms_consent_events
+	drop constraint if exists sms_consent_events_source_check;
+alter table public.sms_consent_events
+	add constraint sms_consent_events_source_check
+	check (
+		source is null
+		or source in (
+			'profile',
+			'ride-rsvp',
+			'ride-rsvp-admin-messages',
+			'volunteer-signup',
+			'volunteer-signup-admin-messages',
+			'volunteer-management',
+			'signalwire-inbound'
+		)
+	) not valid;
 
 -- Align RLS policies and table grants so server-managed SMS and QR tables deny
 -- direct anon/authenticated writes at every layer.

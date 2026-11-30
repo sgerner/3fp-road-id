@@ -43,6 +43,19 @@ export function normalizeContactPhoneInput(value) {
 	return normalizeE164PhoneNumber(raw) || raw;
 }
 
+const SAFETY_PHONE_CHAR_PATTERN = /^[+0-9().\-\s]+$/;
+
+export function isValidSafetyPhoneInput(value) {
+	if (typeof value !== 'string') return false;
+	const raw = value.trim();
+	if (!raw || raw.length > MAX_PHONE_LENGTH) return false;
+	if (!SAFETY_PHONE_CHAR_PATTERN.test(raw) || raw.slice(1).includes('+')) return false;
+	const digits = normalizePhoneNumber(raw);
+	if (digits.length < 7 || digits.length > 15) return false;
+	if (raw.startsWith('+') && !normalizeE164PhoneNumber(raw)) return false;
+	return true;
+}
+
 export function sortEmergencyContacts(contacts) {
 	if (!Array.isArray(contacts)) return [];
 	return contacts
@@ -183,10 +196,17 @@ export function validateSafetyPayload(body) {
 
 	let emergencyFullName = '';
 	if (hasEmergencyName) {
+		if (
+			safetySource.full_name !== null &&
+			safetySource.full_name !== undefined &&
+			typeof safetySource.full_name !== 'string'
+		) {
+			return { ok: false, error: 'Invalid emergency name.' };
+		}
 		const rawEmergencyName =
 			safetySource.full_name === null || safetySource.full_name === undefined
 				? ''
-				: String(safetySource.full_name).trim();
+				: safetySource.full_name.trim();
 		if (rawEmergencyName.length > MAX_NAME_LENGTH) {
 			return { ok: false, error: 'Emergency name is too long.' };
 		}
@@ -195,14 +215,21 @@ export function validateSafetyPayload(body) {
 
 	let emergencyPhone = '';
 	if (hasEmergencyPhone) {
+		if (
+			safetySource.phone !== null &&
+			safetySource.phone !== undefined &&
+			typeof safetySource.phone !== 'string'
+		) {
+			return { ok: false, error: 'Enter a valid phone number for your Emergency ID card.' };
+		}
 		const rawEmergencyPhone =
 			safetySource.phone === null || safetySource.phone === undefined
 				? ''
-				: String(safetySource.phone).trim();
+				: safetySource.phone.trim();
 		if (rawEmergencyPhone.length > MAX_PHONE_LENGTH) {
 			return { ok: false, error: 'Emergency card phone number is too long.' };
 		}
-		if (rawEmergencyPhone && normalizePhoneNumber(rawEmergencyPhone).length < 7) {
+		if (rawEmergencyPhone && !isValidSafetyPhoneInput(rawEmergencyPhone)) {
 			return { ok: false, error: 'Enter a valid phone number for your Emergency ID card.' };
 		}
 		emergencyPhone = rawEmergencyPhone ? normalizeContactPhoneInput(rawEmergencyPhone) : '';
@@ -215,14 +242,38 @@ export function validateSafetyPayload(body) {
 
 	let bloodType = '';
 	if (hasBloodType) {
+		if (
+			safetySource.blood_type !== null &&
+			safetySource.blood_type !== undefined &&
+			typeof safetySource.blood_type !== 'string'
+		) {
+			return { ok: false, error: 'Select a valid blood type.' };
+		}
 		const rawBlood =
 			safetySource.blood_type === null || safetySource.blood_type === undefined
 				? ''
-				: String(safetySource.blood_type).trim();
+				: safetySource.blood_type.trim();
 		if (!ALLOWED_BLOOD_TYPES.has(rawBlood)) {
 			return { ok: false, error: 'Select a valid blood type.' };
 		}
 		bloodType = rawBlood;
+	}
+
+	if (
+		hasAllergies &&
+		safetySource.allergies !== null &&
+		safetySource.allergies !== undefined &&
+		typeof safetySource.allergies !== 'string'
+	) {
+		return { ok: false, error: 'Invalid allergies payload.' };
+	}
+	if (
+		hasMedication &&
+		safetySource.medication !== null &&
+		safetySource.medication !== undefined &&
+		typeof safetySource.medication !== 'string'
+	) {
+		return { ok: false, error: 'Invalid medication payload.' };
 	}
 
 	const allergies = hasAllergies ? cleanText(safetySource.allergies, MAX_MEDICAL_TEXT_LENGTH) : '';
@@ -248,18 +299,31 @@ export function validateSafetyPayload(body) {
 			if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
 				return { ok: false, error: 'Invalid emergency contact entry.' };
 			}
+			if (
+				(rawEntry.contact_name !== null &&
+					rawEntry.contact_name !== undefined &&
+					typeof rawEntry.contact_name !== 'string') ||
+				(rawEntry.contact_phone !== null &&
+					rawEntry.contact_phone !== undefined &&
+					typeof rawEntry.contact_phone !== 'string') ||
+				(rawEntry.contact_relationship !== null &&
+					rawEntry.contact_relationship !== undefined &&
+					typeof rawEntry.contact_relationship !== 'string')
+			) {
+				return { ok: false, error: 'Invalid emergency contact entry.' };
+			}
 			const rawName =
 				rawEntry.contact_name === null || rawEntry.contact_name === undefined
 					? ''
-					: String(rawEntry.contact_name).trim();
+					: rawEntry.contact_name.trim();
 			const rawPhone =
 				rawEntry.contact_phone === null || rawEntry.contact_phone === undefined
 					? ''
-					: String(rawEntry.contact_phone).trim();
+					: rawEntry.contact_phone.trim();
 			const rawRelationship =
 				rawEntry.contact_relationship === null || rawEntry.contact_relationship === undefined
 					? ''
-					: String(rawEntry.contact_relationship).trim();
+					: rawEntry.contact_relationship.trim();
 
 			if (!rawName && !rawPhone && !rawRelationship) {
 				continue;
@@ -271,11 +335,11 @@ export function validateSafetyPayload(body) {
 			if (rawName.length > MAX_NAME_LENGTH) {
 				return { ok: false, error: 'Emergency contact name is too long.' };
 			}
-			if (!rawPhone || normalizePhoneNumber(rawPhone).length < 7) {
-				return { ok: false, error: 'Enter a valid phone number for each emergency contact.' };
-			}
 			if (rawPhone.length > MAX_PHONE_LENGTH) {
 				return { ok: false, error: 'Emergency contact phone number is too long.' };
+			}
+			if (!rawPhone || !isValidSafetyPhoneInput(rawPhone)) {
+				return { ok: false, error: 'Enter a valid phone number for each emergency contact.' };
 			}
 			if (rawRelationship.length > MAX_RELATIONSHIP_LENGTH) {
 				return { ok: false, error: 'Emergency contact relationship is too long.' };

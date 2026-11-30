@@ -1,9 +1,22 @@
+import { safeProfileUrl } from './profileSave.js';
 import { upsertOwnProfileRow } from './roadIdProfile.js';
 
 export const AVATAR_BUCKET_NAME = 'storage';
+const ALLOWED_AVATAR_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+const SAFE_AVATAR_OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isSafeAvatarUserId(userId) {
+	return typeof userId === 'string' && SAFE_AVATAR_OWNER_ID_PATTERN.test(userId);
+}
 
 export function buildAvatarObjectPath(userId, extension) {
-	return `profiles/${userId}/avatar.${extension}`;
+	const cleanExt = String(extension ?? '')
+		.trim()
+		.toLowerCase();
+	if (!isSafeAvatarUserId(userId) || !ALLOWED_AVATAR_EXTENSIONS.has(cleanExt)) {
+		return null;
+	}
+	return `profiles/${userId}/avatar.${cleanExt}`;
 }
 
 export function avatarObjectPathFromPublicUrl(value) {
@@ -20,7 +33,7 @@ export function avatarObjectPathFromPublicUrl(value) {
 }
 
 function isOwnedAvatarObjectPath(userId, objectPath) {
-	if (!userId || !objectPath) return false;
+	if (!isSafeAvatarUserId(userId) || !objectPath) return false;
 	return objectPath.startsWith(`profiles/${userId}/`) && !objectPath.includes('..');
 }
 
@@ -46,6 +59,14 @@ export async function uploadAndPersistAvatar({
 	optimized,
 	now = Date.now()
 }) {
+	if (!isSafeAvatarUserId(userId) || !profileClient || !storageClient) {
+		return { ok: false, status: 400, error: 'Invalid avatar upload request.' };
+	}
+	const objectPath = buildAvatarObjectPath(userId, optimized?.extension);
+	if (!objectPath) {
+		return { ok: false, status: 400, error: 'Avatar must be a JPG, PNG, WEBP, or GIF image.' };
+	}
+
 	const { data: currentProfile, error: readError } = await profileClient
 		.from('profiles')
 		.select('avatar_url')
@@ -60,7 +81,6 @@ export async function uploadAndPersistAvatar({
 	}
 
 	const previousPath = avatarObjectPathFromPublicUrl(currentProfile?.avatar_url);
-	const objectPath = buildAvatarObjectPath(userId, optimized.extension);
 
 	const { error: uploadError } = await storageClient.storage
 		.from(AVATAR_BUCKET_NAME)
@@ -80,11 +100,18 @@ export async function uploadAndPersistAvatar({
 	const { data: publicUrlData } = storageClient.storage
 		.from(AVATAR_BUCKET_NAME)
 		.getPublicUrl(objectPath);
-	if (!publicUrlData?.publicUrl) {
+	const nextAvatarUrl = publicUrlData?.publicUrl
+		? safeProfileUrl(`${publicUrlData.publicUrl}?v=${now}`)
+		: '';
+	if (!nextAvatarUrl) {
+		if (objectPath !== previousPath) {
+			await storageClient.storage
+				.from(AVATAR_BUCKET_NAME)
+				.remove([objectPath])
+				.catch(() => null);
+		}
 		return { ok: false, status: 500, error: 'Unable to resolve avatar URL.' };
 	}
-
-	const nextAvatarUrl = `${publicUrlData.publicUrl}?v=${now}`;
 	const { data: updatedProfile, error: profileError } = await upsertOwnProfileRow(
 		profileClient,
 		userId,
@@ -138,6 +165,9 @@ export async function uploadAndPersistAvatar({
  * >}
  */
 export async function removePersistedAvatar({ userId, profileClient, storageClient }) {
+	if (!isSafeAvatarUserId(userId) || !profileClient || !storageClient) {
+		return { ok: false, status: 400, error: 'Invalid avatar removal request.' };
+	}
 	const { data: currentProfile, error: readError } = await profileClient
 		.from('profiles')
 		.select('avatar_url')

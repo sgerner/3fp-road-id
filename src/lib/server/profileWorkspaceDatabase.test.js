@@ -206,6 +206,9 @@ test(
 					('${userA}', '+14805550101', 'paused', false, '2026-09-23', 'Consent', 'profile'),
 					('${userB}', '+16025550199', 'active', true, '2026-09-23', 'Consent', 'profile');
 
+				grant all on all tables in schema public to service_role;
+				grant all on all sequences in schema public to service_role;
+
 				${fs.readFileSync('supabase/migrations/20261129150000_atomic_unified_profile_workspace_rpc.sql', 'utf8')}
 				`
 			);
@@ -280,23 +283,17 @@ test(
 
 			const initialSnapshot = snapshotUserAState();
 
-			// 0a. Direct RPC execution by `anon` and `authenticated` is blocked by PostgreSQL privileges
-			assert.throws(
-				() =>
-					runSync(
-						testDbUrl,
-						`set role anon; select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`
-					),
-				/permission denied for function save_unified_profile_workspace/i
-			);
-			assert.throws(
-				() =>
-					runSync(
-						testDbUrl,
-						`set role authenticated; select set_config('request.jwt.claims', '{"sub":"${userA}","role":"authenticated"}', false); select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`
-					),
-				/permission denied for function save_unified_profile_workspace/i
-			);
+			// 0a. Direct RPC execution by `anon` and `authenticated` is blocked by PostgreSQL privileges across all service_role RPCs
+			for (const deniedRpcSql of [
+				`set role anon; select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`,
+				`set role authenticated; select set_config('request.jwt.claims', '{"sub":"${userA}","role":"authenticated"}', false); select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`,
+				`set role anon; select * from public.claim_road_id_code('BAND01', '${userA}', null, null);`,
+				`set role authenticated; select * from public.claim_road_id_code('BAND01', '${userA}', null, null);`,
+				`set role anon; select public.unlink_road_id_code('BAND01', '${userA}');`,
+				`set role authenticated; select public.unlink_road_id_code('BAND01', '${userA}');`
+			]) {
+				assert.throws(() => runSync(testDbUrl, deniedRpcSql), /permission denied for function/i);
+			}
 			assert.deepEqual(snapshotUserAState(), initialSnapshot);
 
 			// 0b. PostgreSQL enforces equivalent validation on caller-supplied values even on the service_role path
@@ -313,10 +310,20 @@ test(
 					}
 				},
 				{ safety: { has_medical_fields: true, blood_type: 'ZZ+' } },
+				{ safety: { has_emergency_phone: true, emergency_phone: '4805550101<script>' } },
+				{ safety: { effective_phone: '+04805550101' } },
 				{
 					safety: {
 						has_contacts_list: true,
 						emergency_contacts: [{ id: null, contact_name: 'Valid', contact_phone: '123' }]
+					}
+				},
+				{
+					safety: {
+						has_contacts_list: true,
+						emergency_contacts: [
+							{ id: null, contact_name: 'Valid', contact_phone: '4805550101<script>' }
+						]
 					}
 				},
 				{
@@ -574,6 +581,41 @@ test(
 			assert.equal(committed.consent_events, 1);
 			assert.equal(committed.outbox, 1);
 			assert.equal(committed.threads, 1);
+
+			// 6. Remaining service_role paths: claim_road_id_code validation + direct table CHECK constraints
+			runSync(testDbUrl, `insert into public.qr_codes (code) values ('CHECKBAND1');`);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('CHECKBAND1', '${userB}', 'Jordan', '4805550199<script>');`
+				),
+				'invalid'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('CHECKBAND1', '${userB}', '  Jordan Diaz  ', '(602) 555-0199');`
+				),
+				'claimed'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select full_name || '|' || phone from public.road_id_profiles where user_id = '${userB}';`
+				),
+				'Jordan Diaz|+16025550199'
+			);
+
+			for (const badServiceWrite of [
+				`set role service_role; update public.profiles set avatar_url = 'javascript:alert(1)' where user_id = '${userA}';`,
+				`set role service_role; update public.profiles set phone = 'not-a-phone' where user_id = '${userA}';`,
+				`set role service_role; update public.road_id_profiles set blood_type = 'BAD' where user_id = '${userA}';`,
+				`set role service_role; insert into public.emergency_contacts (profile_id, contact_name, contact_phone) values ('${userA}', 'Bad', '4805550101<script>');`,
+				`set role service_role; update public.sms_subscriptions set consent_source = 'bogus-source' where user_id = '${userA}';`,
+				`set role service_role; insert into public.sms_consent_events (user_id, phone_e164, event_type, status, source) values ('${userA}', '+16025550144', 'web_opt_in', 'active', 'bogus-source');`
+			]) {
+				assert.throws(() => runSync(testDbUrl, badServiceWrite), /violates check constraint/i);
+			}
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}
@@ -897,6 +939,10 @@ test(
 					'rpc_anon_exec', has_function_privilege('anon', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
 					'rpc_auth_exec', has_function_privilege('authenticated', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
 					'rpc_service_exec', has_function_privilege('service_role', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE'),
+					'claim_auth_exec', has_function_privilege('authenticated', 'public.claim_road_id_code(text, uuid, text, text)', 'EXECUTE'),
+					'unlink_auth_exec', has_function_privilege('authenticated', 'public.unlink_road_id_code(text, uuid)', 'EXECUTE'),
+					'enqueue_sms_auth_exec', has_function_privilege('authenticated', 'public.enqueue_sms_outbox(uuid, uuid, uuid, text, public.sms_message_kind, text, text, uuid, jsonb)', 'EXECUTE'),
+					'claim_sms_auth_exec', has_function_privilege('authenticated', 'public.claim_sms_outbox(integer)', 'EXECUTE'),
 					'sms_auth_write', has_table_privilege('authenticated', 'public.sms_subscriptions', 'INSERT, UPDATE, DELETE'),
 					'consent_auth_write', has_table_privilege('authenticated', 'public.sms_consent_events', 'INSERT, UPDATE, DELETE'),
 					'outbox_auth_write', has_table_privilege('authenticated', 'public.sms_outbox', 'INSERT, UPDATE, DELETE'),
@@ -928,6 +974,10 @@ test(
 		assert.equal(catalogCheck.rpc_anon_exec, false);
 		assert.equal(catalogCheck.rpc_auth_exec, false);
 		assert.equal(catalogCheck.rpc_service_exec, true);
+		assert.equal(catalogCheck.claim_auth_exec, false);
+		assert.equal(catalogCheck.unlink_auth_exec, false);
+		assert.equal(catalogCheck.enqueue_sms_auth_exec, false);
+		assert.equal(catalogCheck.claim_sms_auth_exec, false);
 		assert.equal(catalogCheck.sms_auth_write, false);
 		assert.equal(catalogCheck.consent_auth_write, false);
 		assert.equal(catalogCheck.outbox_auth_write, false);
