@@ -1,4 +1,5 @@
 <script>
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	let { data } = $props();
 	import { onMount } from 'svelte';
@@ -1512,8 +1513,7 @@
 		</section>
 	{:else}
 		<!-- BREADCRUMB BAR -->
-		<nav
-			aria-label="Breadcrumb"
+		<BreadcrumbNav
 			class="bg-surface-950 text-surface-300 border-surface-800 flex flex-wrap items-center gap-2 border-b px-6 py-3 text-xs font-bold tracking-[0.18em] uppercase sm:px-10 lg:px-14"
 		>
 			<a
@@ -1533,7 +1533,7 @@
 					{hostGroup.name}
 				</a>
 			{/if}
-		</nav>
+		</BreadcrumbNav>
 
 		{#if (authFlag === 'required' && !user?.id) || authFlag === 'forbidden'}
 			<section
