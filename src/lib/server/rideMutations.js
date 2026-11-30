@@ -847,6 +847,7 @@ export async function dispatchRideSponsorship(
  * @param {{
  *   supabase: any,
  *   slug: string,
+ *   rsvpViewerId?: string | null,
  *   sponsorshipRequest?: any,
  *   sponsorshipWarning?: string,
  *   includeSponsorshipWarning?: boolean,
@@ -861,6 +862,7 @@ export async function loadSavedRideResponse(
 	{
 		supabase,
 		slug,
+		rsvpViewerId = undefined,
 		sponsorshipRequest = null,
 		sponsorshipWarning = '',
 		includeSponsorshipWarning = false,
@@ -871,7 +873,8 @@ export async function loadSavedRideResponse(
 	const loadRideBySlugFn = dependencies.loadRideBySlug ?? loadRideBySlug;
 	const ride = await loadRideBySlugFn(supabase, slug, {
 		includeTemplates: true,
-		includePrivateRsvps: true
+		includePrivateRsvps: true,
+		...(rsvpViewerId !== undefined ? { rsvpViewerId } : {})
 	});
 
 	return json(
@@ -1015,6 +1018,7 @@ export async function finalizeRideMutation(
 		{
 			supabase,
 			slug,
+			rsvpViewerId: user?.id,
 			sponsorshipRequest,
 			sponsorshipWarning,
 			includeSponsorshipWarning: resolvedIncludeWarning,

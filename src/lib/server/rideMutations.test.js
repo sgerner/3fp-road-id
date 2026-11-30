@@ -865,22 +865,36 @@ test('persistence, schedule sync, and sponsorship helpers preserve create vs upd
 		assert.equal(createDispatch.sponsorshipWarning, '');
 		assert.equal(warnings.at(-1)?.[0], 'Ride created, but sponsorship request returned error:');
 
+		/** @type {any[]} */
+		const loadCalls = [];
 		const createRes = await loadSavedRideResponse(
 			{
 				supabase: {},
 				slug: 'my-ride',
+				rsvpViewerId: 'u1',
 				sponsorshipRequest: createDispatch.sponsorshipRequest,
 				sponsorshipWarning: 'Should not appear',
 				includeSponsorshipWarning: false,
 				status: 201
 			},
 			{
-				async loadRideBySlug() {
+				async loadRideBySlug(_supabase, slugArg, optsArg) {
+					loadCalls.push([slugArg, optsArg]);
 					return /** @type {any} */ ({ activity: { slug: 'my-ride' } });
 				}
 			}
 		);
 		assert.equal(createRes.status, 201);
+		assert.deepEqual(loadCalls, [
+			[
+				'my-ride',
+				{
+					includeTemplates: true,
+					includePrivateRsvps: true,
+					rsvpViewerId: 'u1'
+				}
+			]
+		]);
 		const createJson = await createRes.json();
 		assert.deepEqual(createJson, {
 			data: { activity: { slug: 'my-ride' } },
