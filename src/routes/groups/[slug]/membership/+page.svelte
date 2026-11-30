@@ -16,11 +16,8 @@
 	import IconZap from '@lucide/svelte/icons/zap';
 	import IconHeart from '@lucide/svelte/icons/heart';
 	import IconStar from '@lucide/svelte/icons/star';
-	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconInfo from '@lucide/svelte/icons/info';
 	import IconClock from '@lucide/svelte/icons/clock';
-	import IconTrendingDown from '@lucide/svelte/icons/trending-down';
-	import IconWallet from '@lucide/svelte/icons/wallet';
 	import IconUser from '@lucide/svelte/icons/user';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -172,21 +169,6 @@
 		selectedTier?.annual_amount_cents === null || selectedTier?.annual_amount_cents === undefined
 			? null
 			: Number(selectedTier.annual_amount_cents || 0)
-	);
-	const selectedTierHasMonthly = $derived(
-		selectedTier
-			? selectedTier?.monthly_amount_cents !== null &&
-				selectedTier?.monthly_amount_cents !== undefined
-				? true
-				: selectedTier?.amount_cents !== null && selectedTier?.amount_cents !== undefined
-					? true
-					: selectedTier.allow_custom_amount === true
-			: false
-	);
-	const selectedTierHasAnnual = $derived(
-		selectedTier
-			? selectedTierAnnualCents !== null || selectedTier.allow_custom_amount === true
-			: false
 	);
 	const accessMode = $derived(program?.access_mode || 'public');
 	const contributionMode = $derived(program?.contribution_mode || 'donation');

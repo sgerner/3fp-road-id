@@ -63,7 +63,7 @@ const PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST = [
 	'updated_at'
 ];
 
-export const PUBLIC_MEMBERSHIP_GROUP_COLUMNS = PUBLIC_MEMBERSHIP_GROUP_FIELD_LIST.join(',');
+const PUBLIC_MEMBERSHIP_GROUP_COLUMNS = PUBLIC_MEMBERSHIP_GROUP_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_PROGRAM_COLUMNS = PUBLIC_MEMBERSHIP_PROGRAM_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_TIER_COLUMNS = PUBLIC_MEMBERSHIP_TIER_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS =
@@ -76,7 +76,7 @@ function pickFields(row, keys) {
 	);
 }
 
-export function resolveViewerIncludeInactive(includeInactive, { canManage = false } = {}) {
+function resolveViewerIncludeInactive(includeInactive, { canManage = false } = {}) {
 	return canManage === true ? Boolean(includeInactive) : false;
 }
 
@@ -138,11 +138,12 @@ function isAnonymousDiscoverableAccessMode(accessMode) {
  * @returns {Record<string, any> | null}
  */
 export function sanitizeAnonymousMembershipProgram(program) {
+	const effectiveAccessMode = program?.access_mode ?? 'public';
 	if (
 		!program ||
 		typeof program !== 'object' ||
 		program.enabled !== true ||
-		!isAnonymousDiscoverableAccessMode(program.access_mode)
+		!isAnonymousDiscoverableAccessMode(effectiveAccessMode)
 	) {
 		return null;
 	}
@@ -151,6 +152,7 @@ export function sanitizeAnonymousMembershipProgram(program) {
 	return {
 		...picked,
 		enabled: true,
+		access_mode: effectiveAccessMode,
 		policy_markdown: program.access_mode === 'public' ? (picked.policy_markdown ?? null) : null
 	};
 }
@@ -172,7 +174,7 @@ export function sanitizeAnonymousMembershipSummary({
 		.map((tier) => sanitizeMembershipTierForViewer(tier, { canManage: false }))
 		.filter(Boolean);
 	const sanitizedFormFields =
-		sanitizedProgram.access_mode === 'public'
+		program?.access_mode === 'public'
 			? (Array.isArray(formFields) ? formFields : [])
 					.filter((field) => field && typeof field === 'object' && field.active !== false)
 					.map((field) => pickFields(field, PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST))

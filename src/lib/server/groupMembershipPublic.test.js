@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS,
-	PUBLIC_MEMBERSHIP_GROUP_COLUMNS,
 	PUBLIC_MEMBERSHIP_PROGRAM_COLUMNS,
 	PUBLIC_MEMBERSHIP_TIER_COLUMNS,
 	getPublicMembershipProgram,
 	resolveMembershipProgramForViewer,
-	resolveViewerIncludeInactive,
 	sanitizeAnonymousMembershipProgram,
 	sanitizeAnonymousMembershipSummary
 } from './groupMembershipPublic.js';
@@ -180,7 +178,10 @@ test('getPublicMembershipProgram enforces visibility predicates, public projecti
 
 	const byTable = Object.fromEntries(serviceSupabase.queries.map((q) => [q.table, q.operations]));
 	assert.deepEqual(byTable.groups, [
-		{ method: 'select', columns: PUBLIC_MEMBERSHIP_GROUP_COLUMNS },
+		{
+			method: 'select',
+			columns: 'id,slug,name,website_url,social_links,public_contact_email'
+		},
 		{ method: 'eq', column: 'slug', value: 'tempe-bicycle-action-group' },
 		{ method: 'eq', column: 'is_published', value: true },
 		{ method: 'maybeSingle' }
@@ -380,16 +381,29 @@ test('getPublicMembershipProgram returns 404 when group is unpublished or missin
 });
 
 test('resolveMembershipProgramForViewer routes anonymous callers to public service and ignores includeInactive', async () => {
-	assert.equal(resolveViewerIncludeInactive(true, { canManage: false }), false);
-	assert.equal(resolveViewerIncludeInactive(true, { canManage: true }), true);
-
 	const serviceSupabase = createSupabaseStub({
 		groups: () => ({
 			data: { id: 'group_1', slug: 'public-club', name: 'Public Club', is_published: true },
 			error: null
 		}),
 		donation_accounts: () => ({ data: null, error: null }),
-		group_membership_programs: () => ({ data: null, error: null })
+		group_membership_programs: () => ({
+			data: {
+				id: 'prog_1',
+				group_id: 'group_1',
+				enabled: true,
+				access_mode: 'public'
+			},
+			error: null
+		}),
+		group_membership_tiers: () => ({
+			data: [
+				{ id: 'tier_active', program_id: 'prog_1', name: 'Active', is_active: true },
+				{ id: 'tier_inactive', program_id: 'prog_1', name: 'Inactive', is_active: false }
+			],
+			error: null
+		}),
+		group_membership_form_fields: () => ({ data: [], error: null })
 	});
 
 	const requestSupabase = {
@@ -408,8 +422,11 @@ test('resolveMembershipProgramForViewer routes anonymous callers to public servi
 
 	assert.equal(result.ok, true);
 	assert.ok(result.ok);
-	assert.equal(result.data.program, null);
 	assert.equal(result.data.can_manage, false);
+	assert.deepEqual(
+		result.data.tiers.map((tier) => tier.id),
+		['tier_active']
+	);
 });
 
 test('resolveMembershipProgramForViewer keeps signed-in riders on requestSupabase for invite-only programs while forcing includeInactive false', async () => {
@@ -533,4 +550,29 @@ test('resolveMembershipProgramForViewer preserves inactive tiers and stripe_acco
 	assert.equal(result.data.stripe_connection.stripe_account_id, 'acct_manager_visible');
 	assert.equal(result.data.tiers[0].stripe_account_id, 'acct_manager_visible');
 	assert.equal(result.data.tiers[0].is_active, false);
+
+	await resolveMembershipProgramForViewer({
+		viewer: { userId: 'manager_1', isAdmin: false, requestSupabase },
+		serviceSupabase,
+		groupSlug: 'managed-club',
+		includeInactive: false,
+		loadGroupBySlugFn: async () => ({
+			id: 'group_managed',
+			slug: 'managed-club',
+			name: 'Managed Club'
+		}),
+		isGroupManagerFn: async () => true,
+		loadDonationAccountFn: async () => null,
+		ensureProgramFn: async () => ({
+			id: 'prog_managed',
+			group_id: 'group_managed',
+			enabled: true,
+			access_mode: 'public'
+		}),
+		loadProgramBundleFn: async (_client, _programId, options) => {
+			capturedBundleOptions = options;
+			return { tiers: [], fields: [] };
+		}
+	});
+	assert.deepEqual(capturedBundleOptions, { includeInactive: false });
 });

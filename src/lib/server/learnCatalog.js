@@ -1,10 +1,15 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import safetyReport from '../content/safetyReport.json' with { type: 'json' };
+import { sanitizeAltText } from '#lib/learn/altText.js';
+import { extractMarkdownHeadings, renderLearnMarkdown } from '#lib/learn/markdown.js';
 import {
 	buildLearnCardExcerpt,
+	estimateReadMinutes,
+	filterDistinctLearnTakeaways,
 	generateLearnReadingAid,
 	isGenericLearnPlaceholder
 } from '#lib/learn/readingAid.js';
+import { canManageLearnAsset, isLearnAdminUser } from '#lib/server/learnAiCore.js';
 import {
 	buildLearnArticleChunks,
 	inferLearnArticleSearchSignals,
@@ -122,14 +127,19 @@ export async function ensureUniqueLearnSlug(supabase, source, excludeId = null) 
 	return `${base}-${Date.now()}`;
 }
 
-export function normalizeLearnPayload(formData) {
+/**
+ * @param {FormData} formData
+ * @param {{ categories?: Array<{ slug?: string, name?: string }> | null, subcategories?: Array<{ slug?: string, name?: string, category_slug?: string }> | null }} [options]
+ */
+export function normalizeLearnPayload(formData, { categories = null, subcategories = null } = {}) {
 	const title = safeTrim(formData.get('title'));
 	const summary = safeTrim(formData.get('summary')) || null;
 	const bodyMarkdown = safeTrim(formData.get('bodyMarkdown'));
 	const requestedSlug = safeTrim(formData.get('slug'));
 	const editorMode = safeTrim(formData.get('editorMode')) || 'wysiwyg';
-	const category = normalizeLearnCategory(formData.get('categoryName'));
+	let category = normalizeLearnCategory(formData.get('categoryName'));
 	const subcategorySlug = safeTrim(formData.get('subcategorySlug')) || null;
+	let subcategoryName = null;
 	const coverImageUrl = safeTrim(formData.get('coverImageUrl')) || null;
 
 	if (!title) {
@@ -151,6 +161,30 @@ export function normalizeLearnPayload(formData) {
 		);
 	}
 
+	if (Array.isArray(categories) && categories.length > 0) {
+		const matchedCategory = categories.find(
+			(item) =>
+				safeTrim(item?.slug).toLowerCase() === category.slug.toLowerCase() ||
+				safeTrim(item?.name).toLowerCase() === category.name.toLowerCase()
+		);
+		if (matchedCategory?.slug && matchedCategory?.name) {
+			category = {
+				slug: safeTrim(matchedCategory.slug),
+				name: safeTrim(matchedCategory.name)
+			};
+		}
+	}
+
+	if (subcategorySlug && Array.isArray(subcategories)) {
+		const matchedSubcategory = subcategories.find(
+			(item) => safeTrim(item?.slug) === subcategorySlug
+		);
+		if (!matchedSubcategory || safeTrim(matchedSubcategory.category_slug) !== category.slug) {
+			throw error(400, 'Selected subcategory does not belong to the chosen category.');
+		}
+		subcategoryName = safeTrim(matchedSubcategory.name) || null;
+	}
+
 	return {
 		title,
 		summary,
@@ -160,6 +194,9 @@ export function normalizeLearnPayload(formData) {
 		category_slug: category.slug,
 		category_name: category.name,
 		subcategory_slug: subcategorySlug,
+		...(subcategoryName !== null || Array.isArray(subcategories)
+			? { subcategory_name: subcategoryName }
+			: {}),
 		cover_image_url: coverImageUrl
 	};
 }
@@ -587,4 +624,188 @@ export async function syncSafetyReportToDatabase(supabase, { userId = null } = {
 	});
 
 	return { articleId, chunkCount: chunks.length };
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * @param {unknown} rawValue
+ * @returns {string[]}
+ */
+export function parseLearnAssetIdList(rawValue) {
+	if (Array.isArray(rawValue)) {
+		return Array.from(
+			new Set(rawValue.map((entry) => safeTrim(entry)).filter((entry) => UUID_PATTERN.test(entry)))
+		);
+	}
+	const text = safeTrim(rawValue);
+	if (!text) return [];
+	try {
+		const parsed = JSON.parse(text);
+		if (Array.isArray(parsed)) {
+			return parseLearnAssetIdList(parsed);
+		}
+	} catch {
+		// Fall back to comma-separated list if not JSON.
+	}
+	return Array.from(
+		new Set(
+			text
+				.split(',')
+				.map((entry) => safeTrim(entry))
+				.filter((entry) => UUID_PATTERN.test(entry))
+		)
+	);
+}
+
+/**
+ * @param {string | null | undefined} markdown
+ * @returns {string[]}
+ */
+function extractLearnMediaUrlsFromMarkdown(markdown) {
+	const raw = safeTrim(markdown);
+	if (!raw) return [];
+	const matches = raw.match(/https?:\/\/[^\s)"'<>]+\/learn-media\/[^\s)"'<>]+/gi) ?? [];
+	return Array.from(new Set(matches.map((url) => safeTrim(url)).filter(Boolean)));
+}
+
+/**
+ * Links assets uploaded during authoring or referenced in body markdown to a saved Learn article.
+ *
+ * @param {any} supabase
+ * @param {object} [options]
+ * @param {string} [options.articleId]
+ * @param {string[] | string} [options.assetIds]
+ * @param {string} [options.bodyMarkdown]
+ * @param {string} [options.coverImageUrl]
+ * @param {any} [options.user]
+ */
+export async function syncLearnArticleAssets(
+	supabase,
+	{ articleId = '', assetIds = [], bodyMarkdown = '', coverImageUrl = '', user = null } = {}
+) {
+	if (!supabase || !articleId || !user?.id) return;
+
+	const requestedIds = parseLearnAssetIdList(assetIds);
+	const referencedUrls = extractLearnMediaUrlsFromMarkdown(bodyMarkdown);
+	if (!requestedIds.length && !referencedUrls.length) return;
+
+	try {
+		/** @type {any[]} */
+		const matchedAssets = [];
+		if (requestedIds.length > 0) {
+			const { data: byIds } = await supabase
+				.from('learn_assets')
+				.select('id, public_url, mime_type, article_id, uploaded_by_user_id')
+				.in('id', requestedIds);
+			if (Array.isArray(byIds)) matchedAssets.push(...byIds);
+		}
+		if (referencedUrls.length > 0) {
+			const { data: byUrls } = await supabase
+				.from('learn_assets')
+				.select('id, public_url, mime_type, article_id, uploaded_by_user_id')
+				.in('public_url', referencedUrls);
+			if (Array.isArray(byUrls)) matchedAssets.push(...byUrls);
+		}
+
+		const uniqueAssets = Array.from(
+			new Map(matchedAssets.filter((asset) => asset?.id).map((asset) => [asset.id, asset])).values()
+		);
+		if (!uniqueAssets.length) return;
+
+		const cleanCoverUrl = safeTrim(coverImageUrl);
+		const needsAdminCheck = uniqueAssets.some(
+			(asset) => !asset.article_id && asset.uploaded_by_user_id !== user.id
+		);
+		const isAdmin = needsAdminCheck ? await isLearnAdminUser(supabase, user.id) : false;
+
+		for (const asset of uniqueAssets) {
+			if (!asset.article_id && canManageLearnAsset(asset, user, { isAdmin })) {
+				await supabase.from('learn_assets').update({ article_id: articleId }).eq('id', asset.id);
+			}
+
+			const publicUrl = safeTrim(asset.public_url);
+			const mimeType = safeTrim(asset.mime_type);
+			const usageKind =
+				cleanCoverUrl && publicUrl === cleanCoverUrl
+					? 'cover'
+					: mimeType.startsWith('image/')
+						? 'embedded'
+						: 'attachment';
+
+			await supabase.from('learn_article_asset_links').upsert(
+				{
+					article_id: articleId,
+					asset_id: asset.id,
+					created_by_user_id: user.id,
+					usage_kind: usageKind
+				},
+				{ onConflict: 'article_id,asset_id' }
+			);
+		}
+	} catch {
+		// Non-fatal asset link sync.
+	}
+}
+
+/**
+ * @param {any} article
+ * @param {object} [options]
+ * @param {any[]} [options.revisions]
+ * @param {any[]} [options.comments]
+ * @param {any[]} [options.assets]
+ * @param {Map<any, any>} [options.profiles]
+ */
+export async function buildLearnArticleView(
+	article,
+	{ revisions = [], comments = [], assets = [], profiles = new Map() } = {}
+) {
+	const headings = extractMarkdownHeadings(article?.body_markdown || '');
+	const bodyHtml = await renderLearnMarkdown(article?.body_markdown || '', { headings });
+	const readingAid = generateLearnReadingAid({
+		title: article?.title,
+		summary: article?.summary,
+		markdown: article?.body_markdown
+	});
+	const keyTakeaways = filterDistinctLearnTakeaways({
+		keyTakeaways: Array.isArray(article?.key_takeaways) ? article.key_takeaways : [],
+		summary: article?.summary || '',
+		markdown: article?.body_markdown || ''
+	});
+
+	const matchingCoverAsset = article?.cover_image_url
+		? (assets || []).find((asset) => asset?.public_url === article.cover_image_url)
+		: null;
+	const coverImageAlt =
+		sanitizeAltText(matchingCoverAsset?.alt_text || '', {
+			fileName: matchingCoverAsset?.file_name || '',
+			imageUrl: article?.cover_image_url || ''
+		}) || safeTrim(article?.title);
+
+	return {
+		...article,
+		coverImageAlt,
+		bodyHtml,
+		headings,
+		readerSummary: article?.reader_summary || readingAid.readerSummary,
+		keyTakeaways,
+		estimatedReadMinutes: estimateReadMinutes(article?.body_markdown || ''),
+		authorProfile: profiles.get(article?.created_by_user_id) ?? null,
+		editorProfile: profiles.get(article?.updated_by_user_id) ?? null,
+		revisions: (revisions || []).map((revision) => ({
+			...revision,
+			authorProfile: profiles.get(revision.created_by_user_id) ?? null
+		})),
+		comments: await Promise.all(
+			(comments || []).map(async (comment) => ({
+				...comment,
+				authorProfile: profiles.get(comment.author_user_id) ?? null,
+				bodyHtml: await renderLearnMarkdown(comment.body_markdown || '')
+			}))
+		),
+		assets: (assets || []).map((asset) => ({
+			...asset,
+			uploadedByProfile: profiles.get(asset.uploaded_by_user_id) ?? null
+		}))
+	};
 }

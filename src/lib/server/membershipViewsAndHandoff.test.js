@@ -50,9 +50,7 @@ import {
 	executeUnifiedProgramAndTiersSave,
 	extractScopedContactColumns,
 	insertWithScopedContactFallback,
-	isMissingScopedContactColumnError,
 	mergeScopedMemberContact,
-	stripScopedContactColumns,
 	updateExistingMembershipContactWithFallback
 } from './membershipProgramAndContacts.js';
 
@@ -493,16 +491,29 @@ test('guest magic-link return path omits PII from query string while short-lived
 		null
 	);
 
-	// Expired entry is discarded and removed
+	// Default 30-minute TTL keeps entry valid just before expiry and discards it once expired
+	const defaultTtlMs = 30 * 60 * 1000;
 	stashMembershipContactHandoff(
 		'metro-velo',
 		{ fullName: 'Expired User', email: 'expired@example.com' },
 		{ storage: mockSessionStorage, now: baseNow }
 	);
+	assert.deepEqual(
+		consumeMembershipContactHandoff('metro-velo', {
+			storage: mockSessionStorage,
+			now: baseNow + defaultTtlMs - 1,
+			consume: false
+		}),
+		{
+			full_name: 'Expired User',
+			email: 'expired@example.com',
+			phone: ''
+		}
+	);
 	assert.equal(
 		consumeMembershipContactHandoff('metro-velo', {
 			storage: mockSessionStorage,
-			now: baseNow + MEMBERSHIP_CONTACT_HANDOFF_TTL_MS + 1
+			now: baseNow + defaultTtlMs + 1
 		}),
 		null
 	);
@@ -709,42 +720,8 @@ test('resolveMembershipProgramForViewer enriches manager stripe_connection with 
 });
 
 test('pre-migration PostgREST missing-column fallback strips scoped contact columns on PGRST204/42703 while surfacing unrelated errors', async () => {
-	assert.equal(
-		isMissingScopedContactColumnError({
-			code: 'PGRST204',
-			message:
-				"Could not find the 'contact_full_name' column of 'group_memberships' in the schema cache"
-		}),
-		true
-	);
-	assert.equal(
-		isMissingScopedContactColumnError({
-			code: '42703',
-			message: 'column "contact_phone" of relation "group_membership_applications" does not exist'
-		}),
-		true
-	);
-	assert.equal(
-		isMissingScopedContactColumnError({
-			code: '23505',
-			message: 'duplicate key value violates unique constraint'
-		}),
-		false
-	);
-
-	const stripped = stripScopedContactColumns({
-		group_id: 'group-1',
-		user_id: 'user-1',
-		contact_full_name: 'Alex',
-		contact_email: 'alex@example.com',
-		contact_phone: '555-0100'
-	});
-	assert.deepEqual(stripped, {
-		group_id: 'group-1',
-		user_id: 'user-1'
-	});
-
 	const insertPayloads = [];
+	let missingColumnErrorCode = 'PGRST204';
 	const preMigrationClient = {
 		from(tableName) {
 			return {
@@ -754,12 +731,19 @@ test('pre-migration PostgREST missing-column fallback strips scoped contact colu
 						select() {
 							return {
 								async single() {
-									if ('contact_full_name' in payload) {
+									if (
+										'contact_full_name' in payload ||
+										'contact_email' in payload ||
+										'contact_phone' in payload
+									) {
 										return {
 											data: null,
 											error: {
-												code: 'PGRST204',
-												message: `Could not find the 'contact_full_name' column of '${tableName}' in the schema cache`
+												code: missingColumnErrorCode,
+												message:
+													missingColumnErrorCode === '42703'
+														? `column "contact_phone" of relation "${tableName}" does not exist`
+														: `Could not find the 'contact_full_name' column of '${tableName}' in the schema cache`
 											}
 										};
 									}
@@ -810,7 +794,30 @@ test('pre-migration PostgREST missing-column fallback strips scoped contact colu
 	assert.equal(insertRes.data.id, 'inserted-1');
 	assert.equal(insertPayloads.length, 2);
 	assert.equal('contact_full_name' in insertPayloads[0].payload, true);
-	assert.equal('contact_full_name' in insertPayloads[1].payload, false);
+	assert.deepEqual(insertPayloads[1].payload, {
+		group_id: 'group-1',
+		user_id: 'user-1',
+		tier_id: 'tier-1'
+	});
+
+	missingColumnErrorCode = '42703';
+	const appInsertRes = await insertWithScopedContactFallback(
+		preMigrationClient,
+		'group_membership_applications',
+		{
+			group_id: 'group-1',
+			user_id: 'user-1',
+			contact_full_name: 'Alex Rider',
+			contact_email: 'alex@example.com',
+			contact_phone: '555-0100'
+		}
+	);
+	assert.equal(appInsertRes.error, null);
+	assert.equal(insertPayloads.length, 4);
+	assert.deepEqual(insertPayloads[3].payload, {
+		group_id: 'group-1',
+		user_id: 'user-1'
+	});
 
 	const existingRow = { id: 'mem-existing', group_id: 'group-1', user_id: 'user-1' };
 	const updateRes = await updateExistingMembershipContactWithFallback(
@@ -822,6 +829,66 @@ test('pre-migration PostgREST missing-column fallback strips scoped contact colu
 	assert.equal(updateRes.error, null);
 	assert.equal(updateRes.skippedScopedContactColumns, true);
 	assert.deepEqual(updateRes.data, existingRow);
+
+	const duplicateKeyError = {
+		code: '23505',
+		message: 'duplicate key value violates unique constraint'
+	};
+	let duplicateInsertAttempts = 0;
+	const duplicateErrorClient = {
+		from() {
+			return {
+				insert() {
+					duplicateInsertAttempts += 1;
+					return {
+						select() {
+							return {
+								async single() {
+									return { data: null, error: duplicateKeyError };
+								}
+							};
+						}
+					};
+				},
+				update() {
+					return {
+						eq() {
+							return {
+								select() {
+									return {
+										async single() {
+											return { data: null, error: duplicateKeyError };
+										}
+									};
+								}
+							};
+						}
+					};
+				}
+			};
+		}
+	};
+
+	const duplicateInsertRes = await insertWithScopedContactFallback(
+		duplicateErrorClient,
+		'group_memberships',
+		{
+			group_id: 'group-1',
+			user_id: 'user-1',
+			contact_full_name: 'Alex Rider'
+		}
+	);
+	assert.equal(duplicateInsertAttempts, 1);
+	assert.deepEqual(duplicateInsertRes.error, duplicateKeyError);
+
+	const duplicateUpdateRes = await updateExistingMembershipContactWithFallback(
+		duplicateErrorClient,
+		existingRow,
+		{ contact_email: 'alex@example.com' },
+		'2026-11-23T00:00:00.000Z'
+	);
+	assert.deepEqual(duplicateUpdateRes.error, duplicateKeyError);
+	assert.equal('skippedScopedContactColumns' in duplicateUpdateRes, false);
 });
 
 test('route-scoped login return path builder enriches only matching pathnames without mutating window', () => {
