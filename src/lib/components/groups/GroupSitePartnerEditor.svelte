@@ -70,13 +70,13 @@
 						oninput={(event) => onupdate(index, { logo: event.currentTarget.value })}
 					/></label
 				>
-				<div class="label">
+				<div class="label min-w-0">
 					<span>Or upload a logo</span>
 					<label
-						class="btn preset-tonal-surface w-fit cursor-pointer"
+						class="btn preset-tonal-surface w-fit max-w-full cursor-pointer"
 						for={`sponsor-file-${sponsor._editorId}`}>Choose file</label
 					>
-					<span class="truncate text-xs opacity-60"
+					<span class="block max-w-full truncate text-xs opacity-60"
 						>{fileNames[sponsor._editorId] || 'No file selected'}</span
 					>
 				</div>
