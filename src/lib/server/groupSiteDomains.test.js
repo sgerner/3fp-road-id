@@ -160,7 +160,7 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 		tables,
 		from(tableName) {
 			if (!tables[tableName]) tables[tableName] = [];
-			/** @type {Array<{ type: string, column: string, value: any }>} */
+			/** @type {Array<{ type: string, column: string, value: any, operator?: string }>} */
 			const filters = [];
 			/** @type {{ column: string, ascending: boolean } | null} */
 			let orderSpec = null;
@@ -183,6 +183,12 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 							return row?.[filter.column] === null || row?.[filter.column] === undefined;
 						}
 						return row?.[filter.column] === filter.value;
+					}
+					if (filter.type === 'not') {
+						if (filter.operator === 'is' && filter.value === null) {
+							return row?.[filter.column] !== null && row?.[filter.column] !== undefined;
+						}
+						return row?.[filter.column] !== filter.value;
 					}
 					if (filter.type === 'in') return filter.value.includes(row?.[filter.column]);
 					if (filter.type === 'lte') {
@@ -330,6 +336,10 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 				},
 				is(column, value) {
 					filters.push({ type: 'is', column, value });
+					return builder;
+				},
+				not(column, operator, value) {
+					filters.push({ type: 'not', column, operator, value });
 					return builder;
 				},
 				in(column, value) {
@@ -3603,3 +3613,293 @@ test(
 		}
 	}
 );
+
+test('recoverOrRefundDomainOrder preserves retryable state on pending/partial refunds, refunds only remaining balance, blocks post-refund domain buys, escapes refund email HTML, and enforces /recover body size', async () => {
+	const t0 = new Date('2026-11-30T17:00:00.000Z');
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+	/** @type {Array<{ id: string, payment_intent: string, amount: number, status: string, stripeAccount?: string }>} */
+	const stripeRefundRows = [
+		{
+			id: 'refund-partial-1',
+			payment_intent: 'intent-partial-1',
+			amount: 500,
+			status: 'succeeded'
+		}
+	];
+	let nextCreateStatus = 'pending';
+	/** @type {number | null} */
+	let nextCreateAmountOverride = null;
+	let buyCalls = 0;
+	/** @type {any[]} */
+	const sentEmails = [];
+
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'ord-unpaid-failed-0',
+				group_id: 'group-1',
+				requested_domain: 'unpaid-older.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				paid_at: null,
+				updated_at: '2026-11-30T16:00:00.000Z',
+				created_at: '2026-11-30T16:00:00.000Z',
+				last_error: 'Card declined.'
+			},
+			{
+				id: 'ord-pending-ref-1',
+				group_id: 'group-1',
+				requested_domain: 'pending-settle.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct-main-1',
+				stripe_payment_intent_id: 'intent-pending-1',
+				stripe_customer_id: 'cust-ref-1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T16:50:00.000Z',
+				updated_at: '2026-11-30T16:50:00.000Z',
+				created_at: '2026-11-30T16:49:00.000Z',
+				last_error: 'Registrar rejected <a href="https://evil.example">click</a> & retry'
+			},
+			{
+				id: 'ord-partial-ref-1',
+				group_id: 'group-1',
+				requested_domain: 'partial-remainder.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct-main-1',
+				stripe_payment_intent_id: 'intent-partial-1',
+				stripe_customer_id: 'cust-ref-1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T16:59:30.000Z',
+				updated_at: '2026-11-30T16:59:30.000Z',
+				created_at: '2026-11-30T16:59:00.000Z',
+				last_error: 'Domain unavailable at registrar.'
+			}
+		]
+	});
+
+	const stripeStub = {
+		paymentIntents: {
+			async retrieve(/** @type {string} */ id) {
+				const activeRefunded = stripeRefundRows
+					.filter(
+						(entry) =>
+							entry.payment_intent === id && ['succeeded', 'pending'].includes(entry.status)
+					)
+					.reduce((sum, entry) => sum + entry.amount, 0);
+				return {
+					id,
+					status: 'succeeded',
+					amount: 1576,
+					amount_received: 1576,
+					amount_refunded: activeRefunded,
+					currency: 'usd',
+					customer: 'cust-ref-1',
+					payment_method: 'method-ref-1',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: 'group-1'
+					}
+				};
+			}
+		},
+		refunds: {
+			async list(/** @type {{ payment_intent: string }} */ { payment_intent }) {
+				return {
+					data: stripeRefundRows.filter((entry) => entry.payment_intent === payment_intent)
+				};
+			},
+			async create(/** @type {any} */ params, /** @type {any} */ stripeOpts) {
+				const created = {
+					id: `refund-item-${stripeRefundRows.length + 1}`,
+					payment_intent: params.payment_intent,
+					amount: nextCreateAmountOverride ?? params.amount,
+					status: nextCreateStatus,
+					stripeAccount: stripeOpts?.stripeAccount
+				};
+				stripeRefundRows.push(created);
+				return created;
+			}
+		}
+	};
+
+	const deps = {
+		now: t0,
+		getStripeClient: () => stripeStub,
+		buyDomainWithVercel: async () => {
+			buyCalls += 1;
+			return { orderId: 'vord-unexpected-buy' };
+		},
+		getVercelDomain: async () => null,
+		// Even if the domain becomes available again while a refund is pending/partial,
+		// recovery must NOT buy the domain once a refund is in flight or partially completed.
+		getVercelDomainAvailability: async () => ({ available: true }),
+		sendEmail: async (/** @type {any} */ msg) => {
+			sentEmails.push(msg);
+			return { ok: true };
+		}
+	};
+
+	// 1. Pending Stripe refund preserves durable retryable status='failed' (refund_pending=true)
+	// without prematurely marking status='refunded' or sending a confirmation email.
+	const pendingRes = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-pending-ref-1',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(pendingRes.ok, true);
+	assert.equal(pendingRes.action, 'refund_pending');
+	assert.equal(pendingRes.reason, 'refund_pending');
+	assert.equal(sentEmails.length, 0, 'must not email refund confirmation while refund is pending');
+	const pendingOrderRow = supabase.tables.group_site_domain_orders.find(
+		(row) => row.id === 'ord-pending-ref-1'
+	);
+	assert.equal(pendingOrderRow.status, 'failed');
+	assert.equal(pendingOrderRow.price_snapshot.refund_pending, true);
+
+	// 2. While refund is pending, neither mode='auto' sweep, mode='retry', nor PaymentIntent replay
+	// may buy the domain or create a duplicate Stripe refund.
+	const sweepWhilePending = await recoverStaleDomainOrders({
+		serviceSupabase: supabase,
+		limit: 1,
+		deps
+	});
+	assert.equal(sweepWhilePending.pending, 1);
+	assert.equal(buyCalls, 0);
+	assert.equal(
+		stripeRefundRows.filter((row) => row.payment_intent === 'intent-pending-1').length,
+		1,
+		'must not duplicate pending refund'
+	);
+
+	const retryBlockedWhileRefunding = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-pending-ref-1',
+		mode: 'retry',
+		deps
+	});
+	assert.equal(retryBlockedWhileRefunding.ok, false);
+	assert.equal(retryBlockedWhileRefunding.status, 409);
+	assert.equal(buyCalls, 0);
+
+	const finalizeBlockedAfterRefund = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		paymentIntentId: 'intent-partial-1',
+		deps
+	});
+	assert.equal(finalizeBlockedAfterRefund.reason, 'already_terminal');
+	assert.equal(buyCalls, 0);
+
+	// 3. If the pending refund later fails at Stripe, the next recovery issues a replacement refund;
+	// once succeeded covers the full 1576 cents, status transitions to 'refunded' with escaped HTML email.
+	const pendingStripeRefund = stripeRefundRows.find(
+		(row) => row.payment_intent === 'intent-pending-1'
+	);
+	assert.ok(pendingStripeRefund);
+	pendingStripeRefund.status = 'failed';
+	nextCreateStatus = 'succeeded';
+	const settledAfterFailure = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-pending-ref-1',
+		mode: 'auto',
+		deps
+	});
+	assert.equal(settledAfterFailure.ok, true);
+	assert.equal(settledAfterFailure.action, 'refunded');
+	assert.equal(settledAfterFailure.order.status, 'refunded');
+	assert.equal(settledAfterFailure.order.price_snapshot.refund_pending, false);
+	assert.equal(sentEmails.length, 1);
+	assert.doesNotMatch(sentEmails[0].html, /<a href=/);
+	assert.match(sentEmails[0].html, /&lt;a href=&quot;https:\/\/evil\.example&quot;&gt;/);
+
+	// 4. Existing partial succeeded refund (500 cents) causes recovery to refund ONLY the remaining 1076 cents;
+	// if Stripe returns a smaller partial refund first (400 cents), recovery preserves retryable refund_incomplete
+	// and refunds the final 676-cent remainder on the next pass.
+	nextCreateAmountOverride = 400;
+	const incompletePartial = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-partial-ref-1',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(incompletePartial.ok, false);
+	assert.equal(incompletePartial.status, 502);
+	assert.equal(incompletePartial.reason, 'refund_incomplete');
+	const partialCreates = stripeRefundRows.filter(
+		(row) => row.payment_intent === 'intent-partial-1'
+	);
+	assert.equal(partialCreates.length, 2);
+
+	nextCreateAmountOverride = null;
+	const completedRemainder = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-partial-ref-1',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(completedRemainder.ok, true);
+	assert.equal(completedRemainder.action, 'refunded');
+	assert.equal(completedRemainder.order.status, 'refunded');
+	const allPartialRefunds = stripeRefundRows.filter(
+		(row) => row.payment_intent === 'intent-partial-1' && row.status === 'succeeded'
+	);
+	assert.deepEqual(
+		allPartialRefunds.map((row) => row.amount),
+		[500, 400, 676],
+		'idempotently refunded exact unrefunded remainder to reach 1576 cents'
+	);
+
+	// 5. Oversized JSON request body (> 32 KiB) on POST /orders/[orderId]/recover returns 413.
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-1',
+		group,
+		serviceSupabase: supabase
+	});
+	const oversizedBody = JSON.stringify({ action: 'refund', reason: 'x'.repeat(40 * 1024) });
+	const oversizedRes = await postRecoverDomainOrder(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes', orderId: 'ord-partial-ref-1' },
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/orders/ord-partial-ref-1/recover',
+				{
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'Content-Length': String(Buffer.byteLength(oversizedBody))
+					},
+					body: oversizedBody
+				}
+			)
+		})
+	);
+	assert.equal(oversizedRes.status, 413);
+});

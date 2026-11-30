@@ -236,6 +236,19 @@ export function describeDomainOrder(order, options = {}) {
 			canRefund: isStale
 		};
 	}
+	if (order?.price_snapshot?.refund_pending === true) {
+		return {
+			id: cleanText(order?.id) || domain,
+			domain,
+			status: 'failed',
+			badgeLabel: 'Refund pending',
+			tone: 'warning',
+			summary: lastError || 'Refund submitted to Stripe and awaiting settlement before completing.',
+			lastError,
+			canRetry: false,
+			canRefund: isPaid
+		};
+	}
 	return {
 		id: cleanText(order?.id) || domain,
 		domain,
@@ -321,6 +334,14 @@ export function deriveDomainReturnBanner({
 				message: domain
 					? `Domain registration could not be completed for ${domain}. Your payment was refunded.`
 					: 'Domain registration could not be completed. Your payment was refunded.'
+			};
+		}
+		if (reason === 'refund_pending' || order?.price_snapshot?.refund_pending === true) {
+			return {
+				tone: 'warning',
+				message: domain
+					? `Refund submitted to Stripe for ${domain} and awaiting settlement.`
+					: 'Refund submitted to Stripe and awaiting settlement.'
 			};
 		}
 		if (orderStatus === 'failed') {

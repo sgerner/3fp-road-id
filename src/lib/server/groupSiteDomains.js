@@ -2148,16 +2148,34 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		typeof session.payment_intent === 'string'
 			? session.payment_intent
 			: cleanText(expandedPaymentIntent?.id);
+	let resolvedSessionIntent = expandedPaymentIntent;
 	let paymentMethodId =
 		typeof expandedPaymentIntent?.payment_method === 'string'
 			? expandedPaymentIntent.payment_method
 			: cleanText(expandedPaymentIntent?.payment_method?.id);
 	if (paymentIntentId && !paymentMethodId) {
-		const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId, {}, stripeOptions);
+		resolvedSessionIntent = await stripe.paymentIntents.retrieve(
+			paymentIntentId,
+			{},
+			stripeOptions
+		);
 		paymentMethodId =
-			typeof paymentIntent.payment_method === 'string'
-				? paymentIntent.payment_method
-				: cleanText(paymentIntent.payment_method?.id);
+			typeof resolvedSessionIntent?.payment_method === 'string'
+				? resolvedSessionIntent.payment_method
+				: cleanText(resolvedSessionIntent?.payment_method?.id);
+	}
+	if (
+		order?.price_snapshot?.refund_pending === true ||
+		toCents(resolvedSessionIntent?.amount_refunded) > 0
+	) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_terminal',
+			domain,
+			order,
+			...(cleanText(order.last_error) ? { error: cleanText(order.last_error) } : {})
+		};
 	}
 	const stripeCustomerId =
 		typeof session.customer === 'string'
@@ -2421,6 +2439,20 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		};
 	}
 
+	if (
+		order?.price_snapshot?.refund_pending === true ||
+		toCents(paymentIntent?.amount_refunded) > 0
+	) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_terminal',
+			domain,
+			order,
+			...(cleanText(order.last_error) ? { error: cleanText(order.last_error) } : {})
+		};
+	}
+
 	const paymentMethodId =
 		typeof paymentIntent?.payment_method === 'string'
 			? paymentIntent.payment_method
@@ -2505,6 +2537,15 @@ export async function reconcileDomainPaymentReturn({
 	};
 }
 
+function escapeHtml(value) {
+	return cleanText(value)
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
 async function sendDomainReceiptEmail({
 	to,
 	domain,
@@ -2516,12 +2557,13 @@ async function sendDomainReceiptEmail({
 		style: 'currency',
 		currency: 'USD'
 	}).format(toCents(totalCents) / 100);
+	const safeDomain = cleanText(domain).replace(/[\r\n]+/g, ' ');
 
-	const subject = `Your domain order receipt for ${domain}`;
+	const subject = `Your domain order receipt for ${safeDomain}`;
 	const text = [
 		`Thank you for your order.`,
 		``,
-		`Domain: ${domain}`,
+		`Domain: ${safeDomain}`,
 		`Total charged: ${amount}`,
 		``,
 		`We are provisioning the domain and SSL certificate now.`
@@ -2529,7 +2571,7 @@ async function sendDomainReceiptEmail({
 
 	const html = [
 		`<p>Thank you for your order.</p>`,
-		`<p><strong>Domain:</strong> ${domain}<br/><strong>Total charged:</strong> ${amount}</p>`,
+		`<p><strong>Domain:</strong> ${escapeHtml(safeDomain)}<br/><strong>Total charged:</strong> ${escapeHtml(amount)}</p>`,
 		`<p>We are provisioning the domain and SSL certificate now.</p>`
 	].join('');
 
@@ -2557,21 +2599,22 @@ async function sendDomainRefundEmail({
 		style: 'currency',
 		currency: 'USD'
 	}).format(toCents(totalCents) / 100);
-	const note = cleanText(reason);
+	const safeDomain = cleanText(domain).replace(/[\r\n]+/g, ' ');
+	const note = cleanText(reason).slice(0, 500);
 
-	const subject = `Refund processed for domain order ${domain}`;
+	const subject = `Refund processed for domain order ${safeDomain}`;
 	const text = [
 		`We issued a full refund for your domain order.`,
 		``,
-		`Domain: ${domain}`,
+		`Domain: ${safeDomain}`,
 		`Amount refunded: ${amount}`,
 		...(note ? [``, `Details: ${note}`] : [])
 	].join('\n');
 
 	const html = [
 		`<p>We issued a full refund for your domain order.</p>`,
-		`<p><strong>Domain:</strong> ${domain}<br/><strong>Amount refunded:</strong> ${amount}</p>`,
-		...(note ? [`<p><strong>Details:</strong> ${note}</p>`] : [])
+		`<p><strong>Domain:</strong> ${escapeHtml(safeDomain)}<br/><strong>Amount refunded:</strong> ${escapeHtml(amount)}</p>`,
+		...(note ? [`<p><strong>Details:</strong> ${escapeHtml(note)}</p>`] : [])
 	].join('');
 
 	return sendEmailFn(
@@ -2793,39 +2836,75 @@ async function executeVerifiedDomainOrderRefund({
 		: new Date();
 	const refundedAtIso = nowDate.toISOString();
 
-	/** @type {any} */
-	let refund = null;
-	const intentAmountRefunded = Number(paymentIntent?.amount_refunded || 0);
-	const alreadyFullyRefundedOnIntent =
-		Number.isFinite(intentAmountRefunded) && intentAmountRefunded >= expectedRefundCents;
+	/**
+	 * @param {any} intentObj
+	 * @param {any[] | null} listedItems
+	 */
+	const summarizeRefundTotals = (intentObj, listedItems) => {
+		const intentRefunded = toCents(intentObj?.amount_refunded);
+		if (!Array.isArray(listedItems)) {
+			return {
+				succeededCents: intentRefunded,
+				inFlightCents: 0,
+				latestRefund: null
+			};
+		}
+		let succeededFromList = 0;
+		let inFlightFromList = 0;
+		/** @type {any} */
+		let newestInFlight = null;
+		/** @type {any} */
+		let newestSucceeded = null;
+		for (const entry of listedItems) {
+			const entryStatus = cleanLower(entry?.status);
+			const entryAmount = toCents(entry?.amount);
+			if (entryStatus === 'succeeded') {
+				succeededFromList += entryAmount;
+				if (!newestSucceeded) newestSucceeded = entry;
+			} else if (entryStatus === 'pending' || entryStatus === 'requires_action') {
+				inFlightFromList += entryAmount;
+				if (!newestInFlight) newestInFlight = entry;
+			}
+		}
+		return {
+			succeededCents: Math.max(succeededFromList, Math.max(0, intentRefunded - inFlightFromList)),
+			inFlightCents: inFlightFromList,
+			latestRefund: newestInFlight || newestSucceeded || null
+		};
+	};
 
-	if (!alreadyFullyRefundedOnIntent && typeof stripe?.refunds?.list === 'function') {
+	/** @type {any[] | null} */
+	let listedRefundItems = null;
+	if (typeof stripe?.refunds?.list === 'function') {
 		const existingRefunds = await stripe.refunds
-			.list({ payment_intent: paymentIntentId, limit: 5 }, stripeOptions)
+			.list({ payment_intent: paymentIntentId, limit: 100 }, stripeOptions)
 			.catch(() => null);
-		const refundItems = Array.isArray(existingRefunds?.data) ? existingRefunds.data : [];
-		refund =
-			refundItems.find(
-				(entry) =>
-					['succeeded', 'pending'].includes(cleanLower(entry?.status)) &&
-					Number(entry?.amount || 0) >= expectedRefundCents
-			) || null;
+		if (existingRefunds && Array.isArray(existingRefunds.data)) {
+			listedRefundItems = existingRefunds.data;
+		}
 	}
 
-	if (!alreadyFullyRefundedOnIntent && !refund) {
+	let {
+		succeededCents,
+		inFlightCents,
+		latestRefund: refund
+	} = summarizeRefundTotals(paymentIntent, listedRefundItems);
+
+	if (succeededCents + inFlightCents < expectedRefundCents) {
 		if (typeof stripe?.refunds?.create !== 'function') {
 			throw new Error('Stripe refunds client is not available.');
 		}
+		const remainingRefundCents = expectedRefundCents - (succeededCents + inFlightCents);
 		const stripeReason = ['duplicate', 'fraudulent', 'requested_by_customer'].includes(
 			cleanLower(refundReason)
 		)
 			? cleanLower(refundReason)
 			: 'requested_by_customer';
 		try {
-			refund = await stripe.refunds.create(
+			const createdRefund = await stripe.refunds.create(
 				{
 					payment_intent: paymentIntentId,
-					amount: expectedRefundCents,
+					amount: remainingRefundCents,
 					reason: stripeReason,
 					metadata: {
 						context: 'group_site_domain_order_refund',
@@ -2836,6 +2915,20 @@ async function executeVerifiedDomainOrderRefund({
 				},
 				stripeOptions
 			);
+			const createdStatus = cleanLower(createdRefund?.status) || 'succeeded';
+			if (createdStatus === 'failed' || createdStatus === 'canceled') {
+				throw new Error(`Stripe refund did not succeed (status: ${createdStatus}).`);
+			}
+			const createdAmountCents = toCents(createdRefund?.amount ?? remainingRefundCents);
+			if (!(createdAmountCents > 0)) {
+				throw new Error('Stripe refund returned zero amount.');
+			}
+			refund = createdRefund;
+			if (createdStatus === 'succeeded') {
+				succeededCents += createdAmountCents;
+			} else {
+				inFlightCents += createdAmountCents;
+			}
 		} catch (refundError) {
 			if (!isStripeAlreadyRefundedError(refundError)) throw refundError;
 			const refreshedIntent = await stripe.paymentIntents.retrieve(
@@ -2843,26 +2936,102 @@ async function executeVerifiedDomainOrderRefund({
 				{},
 				stripeOptions
 			);
-			if (Number(refreshedIntent?.amount_refunded || 0) < expectedRefundCents) {
+			/** @type {any[] | null} */
+			let refreshedListItems = null;
+			if (typeof stripe?.refunds?.list === 'function') {
+				const refreshedList = await stripe.refunds
+					.list({ payment_intent: paymentIntentId, limit: 100 }, stripeOptions)
+					.catch(() => null);
+				if (refreshedList && Array.isArray(refreshedList.data)) {
+					refreshedListItems = refreshedList.data;
+				}
+			}
+			const refreshedTotals = summarizeRefundTotals(refreshedIntent, refreshedListItems);
+			succeededCents = refreshedTotals.succeededCents;
+			inFlightCents = refreshedTotals.inFlightCents;
+			refund = refreshedTotals.latestRefund || refund;
+			if (succeededCents + inFlightCents < expectedRefundCents) {
 				throw refundError;
 			}
 		}
 	}
 
-	const refundStatus = cleanLower(refund?.status) || 'succeeded';
-	if (refundStatus === 'failed' || refundStatus === 'canceled') {
-		throw new Error(`Stripe refund did not succeed (status: ${refundStatus}).`);
-	}
-
-	const refundNote =
-		cleanText(failureNote) ||
-		cleanText(claimedOrder.last_error) ||
-		cleanText(refundReason) ||
-		`Domain registration could not be completed for ${domain}.`;
 	const baseSnapshot =
 		claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
 			? claimedOrder.price_snapshot
 			: {};
+	const refundNote = (
+		cleanText(baseSnapshot?.refund?.reason) ||
+		cleanText(failureNote) ||
+		cleanText(claimedOrder.last_error) ||
+		cleanText(refundReason) ||
+		`Domain registration could not be completed for ${domain}.`
+	).slice(0, 500);
+
+	if (succeededCents < expectedRefundCents) {
+		const isFullyCoveredWithPending = succeededCents + inFlightCents >= expectedRefundCents;
+		const pendingStatus = isFullyCoveredWithPending
+			? cleanLower(refund?.status) || 'pending'
+			: 'partial';
+		const pendingErrorMessage = isFullyCoveredWithPending
+			? `Stripe refund is pending settlement for ${domain}.`
+			: `Partial Stripe refund recorded (${succeededCents}/${expectedRefundCents} cents); remaining balance still requires refund.`;
+		const { data: pendingRefundOrder, error: pendingRefundUpdateError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.update({
+				status: 'failed',
+				stripe_payment_intent_id: paymentIntentId,
+				last_error: pendingErrorMessage,
+				price_snapshot: {
+					...baseSnapshot,
+					registrar_reconcile_required: false,
+					registrar_confirmed_unpurchased: true,
+					refund_pending: true,
+					refund: {
+						stripe_refund_id: cleanText(refund?.id) || null,
+						amount_cents: succeededCents + inFlightCents,
+						refunded_cents: succeededCents,
+						pending_cents: inFlightCents,
+						expected_cents: expectedRefundCents,
+						status: pendingStatus,
+						updated_at: refundedAtIso,
+						initiated_by_user_id: initiatedByUserId || null,
+						reason: refundNote
+					}
+				},
+				updated_at: refundedAtIso
+			})
+			.eq('id', claimedOrder.id)
+			.select('*')
+			.single();
+		if (pendingRefundUpdateError) throw pendingRefundUpdateError;
+
+		if (!isFullyCoveredWithPending) {
+			return {
+				ok: false,
+				matched: true,
+				status: 502,
+				action: 'refund_incomplete',
+				reason: 'refund_incomplete',
+				domain,
+				error: pendingErrorMessage,
+				order: pendingRefundOrder,
+				refundId: cleanText(refund?.id) || null
+			};
+		}
+
+		return {
+			ok: true,
+			matched: true,
+			action: 'refund_pending',
+			reason: 'refund_pending',
+			domain,
+			order: pendingRefundOrder,
+			refundId: cleanText(refund?.id) || null
+		};
+	}
+
+	const refundStatus = 'succeeded';
 
 	const { data: refundedOrder, error: refundUpdateError } = await serviceSupabase
 		.from('group_site_domain_orders')
@@ -2873,9 +3042,10 @@ async function executeVerifiedDomainOrderRefund({
 			price_snapshot: {
 				...baseSnapshot,
 				registrar_reconcile_required: false,
+				refund_pending: false,
 				refund: {
 					stripe_refund_id: cleanText(refund?.id) || null,
-					amount_cents: Number(refund?.amount || expectedRefundCents) || expectedRefundCents,
+					amount_cents: succeededCents,
 					status: refundStatus,
 					refunded_at: refundedAtIso,
 					initiated_by_user_id: initiatedByUserId || null,
@@ -2899,7 +3069,7 @@ async function executeVerifiedDomainOrderRefund({
 			paymentIntentId,
 			checkoutSessionId: checkoutSessionId || null,
 			stripeRefundId: cleanText(refund?.id) || null,
-			amountCents: Number(refund?.amount || expectedRefundCents) || expectedRefundCents,
+			amountCents: succeededCents,
 			reason: refundNote
 		}
 	});
@@ -3304,7 +3474,15 @@ export async function recoverOrRefundDomainOrder({
 		};
 	}
 
-	if (reconciled.state === 'not_purchased_available' && mode !== 'refund') {
+	const hasExistingOrPendingRefund =
+		claimedOrder?.price_snapshot?.refund_pending === true ||
+		toCents(verifiedPayment.paymentIntent?.amount_refunded) > 0;
+
+	if (
+		reconciled.state === 'not_purchased_available' &&
+		mode !== 'refund' &&
+		!hasExistingOrPendingRefund
+	) {
 		let retryPurchased = false;
 		let retryOrderId = '';
 		try {
@@ -3480,9 +3658,11 @@ export async function recoverOrRefundDomainOrder({
 		}
 	}
 
-	const unavailableMessage =
-		reconciled.state === 'not_purchased_unavailable' ||
-		reconciled.state === 'registrar_order_failed'
+	const unavailableMessage = hasExistingOrPendingRefund
+		? cleanText(claimedOrder.last_error) ||
+			'A refund is already in progress or partially completed for this domain order.'
+		: reconciled.state === 'not_purchased_unavailable' ||
+			  reconciled.state === 'registrar_order_failed'
 			? reconciled.error
 			: cleanText(claimedOrder.last_error) ||
 				`Domain order for ${domain} was cancelled and refunded.`;
@@ -3572,7 +3752,7 @@ export async function recoverStaleDomainOrders({
 		.select('*')
 		.eq('status', 'registering')
 		.order('updated_at', { ascending: true })
-		.limit(Math.max(limit * 2, 50));
+		.limit(Math.max(limit * 4, 100));
 	if (staleError) throw staleError;
 
 	const staleRegisteringRows = (Array.isArray(registeringRows) ? registeringRows : []).filter(
@@ -3583,8 +3763,9 @@ export async function recoverStaleDomainOrders({
 		.from('group_site_domain_orders')
 		.select('*')
 		.eq('status', 'failed')
+		.not('paid_at', 'is', null)
 		.order('updated_at', { ascending: true })
-		.limit(limit);
+		.limit(Math.max(limit * 4, 100));
 	if (failedFetchError) throw failedFetchError;
 
 	const staleCutoffMs = Date.parse(staleBeforeIso);
@@ -3593,7 +3774,8 @@ export async function recoverStaleDomainOrders({
 			if (!cleanText(row?.paid_at)) return false;
 			if (
 				cleanText(row?.vercel_order_id) ||
-				row?.price_snapshot?.registrar_reconcile_required === true
+				row?.price_snapshot?.registrar_reconcile_required === true ||
+				row?.price_snapshot?.refund_pending === true
 			) {
 				return true;
 			}
@@ -3638,7 +3820,7 @@ export async function recoverStaleDomainOrders({
 				recovered += 1;
 			} else if (outcome.reason === 'order_refunded' || outcome.reason === 'already_refunded') {
 				refunded += 1;
-			} else if (outcome.reason === 'already_registering') {
+			} else if (outcome.reason === 'already_registering' || outcome.reason === 'refund_pending') {
 				pending += 1;
 			} else {
 				failed += 1;
