@@ -12,7 +12,8 @@ globalThis.__activitiesTestHarness = {
 	accessToken: null,
 	sentEmails: [],
 	hostGroups: [],
-	activeSponsorshipRequest: null
+	activeSponsorshipRequest: null,
+	pendingSponsorshipPreview: null
 };
 
 registerHooks({
@@ -44,7 +45,7 @@ registerHooks({
 		if (specifier === '#lib/server/eventSponsorships') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest;'
+				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest; export const verifyPendingSponsorshipPreview = async () => globalThis.__activitiesTestHarness.pendingSponsorshipPreview ?? null; export const sanitizeRideSponsorshipPreview = (ride) => ride;'
 			};
 		}
 		if (specifier === '#lib/server/hostGroupDirectory') {
@@ -634,6 +635,7 @@ test('anonymous GET to /ride/[slug] and /api/rides/[rideId]/hosts returns HTTP 2
 	assert.equal(pageData.ride.activity.slug, 'tip-ride-2');
 	assert.deepEqual(pageData.ride.groupManagers, []);
 	assert.equal(pageData.ride.hosts.length, 1);
+	assert.ok(pageData.ride.hosts[0].profile);
 	assert.equal(pageData.ride.hosts[0].profile.email, null);
 
 	const hostsResponse = await getRideHosts(
