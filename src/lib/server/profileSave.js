@@ -116,11 +116,59 @@ export function normalizeProfileShape(profileRow, reconciled = null) {
 }
 
 /**
+ * Maps PostgreSQL / PostgREST RPC errors from `public.save_unified_profile_workspace`
+ * to deterministic HTTP status codes without leaking raw schema-cache internals.
+ * @param {any} rpcError
+ * @returns {{ ok: false, status: number, error: string }}
+ */
+function mapProfileWorkspaceRpcError(rpcError) {
+	const code = String(rpcError?.code ?? '').trim();
+	if (code === '23505') {
+		return {
+			ok: false,
+			status: 409,
+			error: 'That mobile number is already associated with another account.'
+		};
+	}
+	if (code === '22023' || code === '22P02') {
+		return {
+			ok: false,
+			status: 400,
+			error: rpcError?.message || 'Invalid profile update.'
+		};
+	}
+	if (code === '42501') {
+		return {
+			ok: false,
+			status: 403,
+			error: 'Not authorized to modify this profile.'
+		};
+	}
+	if (code === 'PGRST202' || code === '42883') {
+		console.error(
+			'save_unified_profile_workspace RPC is unavailable; ensure Supabase migrations are deployed before the app:',
+			rpcError
+		);
+		return {
+			ok: false,
+			status: 503,
+			error: 'Profile save service is temporarily unavailable.'
+		};
+	}
+	return {
+		ok: false,
+		status: 500,
+		error: rpcError?.message || 'Unable to save profile.'
+	};
+}
+
+/**
  * Validates profile, safety/contact drafts, and optional SMS preferences BEFORE
  * committing any changes across `sms_subscriptions`, `road_id_profiles`,
  * `emergency_contacts`, and `profiles`.
  * @param {{
  *   supabase: any,
+ *   serviceSupabase?: any,
  *   smsServiceClient?: any,
  *   userId: string,
  *   body: any,
@@ -146,6 +194,7 @@ export function normalizeProfileShape(profileRow, reconciled = null) {
  */
 export async function saveUnifiedProfileWorkspace({
 	supabase,
+	serviceSupabase = null,
 	smsServiceClient = null,
 	userId,
 	body,
@@ -155,7 +204,14 @@ export async function saveUnifiedProfileWorkspace({
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
 		return { ok: false, status: 400, error: 'Invalid JSON payload.' };
 	}
+	if (!userId) {
+		return { ok: false, status: 401, error: 'Authentication required.' };
+	}
+	if (body.user_id !== undefined && body.user_id !== null && String(body.user_id) !== userId) {
+		return { ok: false, status: 403, error: 'You can only update your own profile.' };
+	}
 
+	const trustedServiceClient = serviceSupabase ?? smsServiceClient;
 	const fullName = safeProfileText(body?.full_name ?? body?.fullName, MAX_FULL_NAME_LENGTH);
 	const bio = safeProfileText(body?.bio, MAX_BIO_LENGTH);
 	const avatarUrl = safeProfileUrl(body?.avatar_url ?? body?.avatarUrl);
@@ -241,7 +297,7 @@ export async function saveUnifiedProfileWorkspace({
 				body: smsValidationBody,
 				profilePhone: effectivePhone,
 				existingSubscription: existingSms,
-				serviceSupabase: smsServiceClient,
+				serviceSupabase: trustedServiceClient,
 				userId,
 				requireConsentForNewCategories: true
 			});
@@ -269,6 +325,14 @@ export async function saveUnifiedProfileWorkspace({
 		}
 	}
 
+	if (!trustedServiceClient || typeof trustedServiceClient.rpc !== 'function') {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Profile save service is temporarily unavailable.'
+		};
+	}
+
 	// Resolve geocoding BEFORE opening the database transaction so external I/O never
 	// runs mid-write, and execute all SMS + safety + contact + profile mutations inside
 	// one atomic PostgreSQL RPC transaction (`public.save_unified_profile_workspace`).
@@ -280,7 +344,7 @@ export async function saveUnifiedProfileWorkspace({
 		location,
 		home_location: location
 			? {
-					label: match?.label || location,
+					label: safeProfileText(match?.label || location, MAX_LOCATION_LENGTH),
 					latitude: Number.isFinite(match?.latitude) ? match.latitude : null,
 					longitude: Number.isFinite(match?.longitude) ? match.longitude : null
 				}
@@ -338,49 +402,18 @@ export async function saveUnifiedProfileWorkspace({
 		...(smsRpcPayload ? { sms: smsRpcPayload } : {})
 	};
 
-	const rpcClient = smsRpcPayload ? smsServiceClient : (smsServiceClient ?? supabase);
-	if (!rpcClient || typeof rpcClient.rpc !== 'function') {
-		return {
-			ok: false,
-			status: 503,
-			error: 'Profile save service is temporarily unavailable.'
-		};
-	}
-
 	let rpcResult;
 	try {
-		rpcResult = await rpcClient.rpc('save_unified_profile_workspace', {
+		rpcResult = await trustedServiceClient.rpc('save_unified_profile_workspace', {
 			p_user_id: userId,
 			p_payload: rpcPayload
 		});
 	} catch (err) {
-		if (err?.code === '23505') {
-			return {
-				ok: false,
-				status: 409,
-				error: 'That mobile number is already associated with another account.'
-			};
-		}
-		return {
-			ok: false,
-			status: 500,
-			error: err?.message || 'Unable to save profile.'
-		};
+		return mapProfileWorkspaceRpcError(err);
 	}
 
 	if (rpcResult?.error) {
-		if (rpcResult.error.code === '23505') {
-			return {
-				ok: false,
-				status: 409,
-				error: 'That mobile number is already associated with another account.'
-			};
-		}
-		return {
-			ok: false,
-			status: 500,
-			error: rpcResult.error.message || 'Unable to save profile.'
-		};
+		return mapProfileWorkspaceRpcError(rpcResult.error);
 	}
 
 	const rpcData =

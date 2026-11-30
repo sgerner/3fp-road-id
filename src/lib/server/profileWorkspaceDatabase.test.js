@@ -280,47 +280,123 @@ test(
 
 			const initialSnapshot = snapshotUserAState();
 
+			// 0a. Direct RPC execution by `anon` and `authenticated` is blocked by PostgreSQL privileges
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`set role anon; select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`
+					),
+				/permission denied for function save_unified_profile_workspace/i
+			);
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`set role authenticated; select set_config('request.jwt.claims', '{"sub":"${userA}","role":"authenticated"}', false); select public.save_unified_profile_workspace('${userA}', '{}'::jsonb);`
+					),
+				/permission denied for function save_unified_profile_workspace/i
+			);
+			assert.deepEqual(snapshotUserAState(), initialSnapshot);
+
+			// 0b. PostgreSQL enforces equivalent validation on caller-supplied values even on the service_role path
+			const invalidPayloads = [
+				{ profile: { has_phone_input: true, phone: 'not-a-phone' } },
+				{ profile: { avatar_url: 'javascript:alert(1)' } },
+				{ profile: { recommendation_context: { injected_key: 'bad' } } },
+				{ profile: { recommendation_context: { recommendation_focus: ['admin_hack'] } } },
+				{
+					profile: {
+						recommendation_context: {
+							home_location: { label: 'Bad', lat: 120, lng: -111.9, source: 'manual' }
+						}
+					}
+				},
+				{ safety: { has_medical_fields: true, blood_type: 'ZZ+' } },
+				{
+					safety: {
+						has_contacts_list: true,
+						emergency_contacts: [{ id: null, contact_name: 'Valid', contact_phone: '123' }]
+					}
+				},
+				{
+					sms: {
+						phone_for_subscription: '+16025550144',
+						active_requested: true,
+						consent_source: 'untrusted_source',
+						source_provided: true,
+						categories: {
+							ride_reminders: true,
+							volunteer_reminders: false,
+							admin_messages: false,
+							bike_valet_messages: false
+						}
+					}
+				}
+			];
+			for (const invalidObj of invalidPayloads) {
+				const invalidLit = JSON.stringify(invalidObj).replaceAll("'", "''");
+				assert.throws(
+					() =>
+						runSync(
+							testDbUrl,
+							`set role service_role; select public.save_unified_profile_workspace('${userA}', '${invalidLit}'::jsonb);`
+						),
+					/ERROR:/
+				);
+			}
+			assert.deepEqual(snapshotUserAState(), initialSnapshot);
+
 			const mutationPayloadObj = {
 				profile: {
-					full_name: 'Mutated Maya',
+					full_name: '  Mutated Maya  ',
 					avatar_url:
 						'https://example.supabase.co/storage/v1/object/public/storage/profiles/u/a.webp',
 					bio: 'Mutated Bio',
 					has_phone_input: true,
-					phone: '+14805550155',
-					recommendation_context: { location: 'Tempe, AZ' }
+					phone: '(480) 555-0155',
+					recommendation_context: {
+						location: '  Tempe, AZ  ',
+						home_location: {
+							label: 'Tempe, AZ',
+							latitude: 33.4255119,
+							longitude: -111.9400054
+						},
+						interests: ['Gravel', 'gravel', 'Commuting'],
+						recommendation_focus: ['RIDES', 'volunteer']
+					}
 				},
 				safety: {
 					effective_name: 'Mutated Maya',
-					effective_phone: '+14805550155',
+					effective_phone: '(480) 555-0155',
 					allow_blank_identity: true,
 					has_emergency_name: true,
 					emergency_full_name: 'Mutated Responder Name',
 					has_emergency_phone: true,
-					emergency_phone: '+14805550155',
+					emergency_phone: '(480) 555-0155',
 					has_medical_fields: true,
 					blood_type: 'O-',
 					allergies: 'Penicillin',
-					medication: 'Albuterol',
+					medication: 'asprin, Albuterol',
 					has_contacts_list: true,
 					emergency_contacts: [
 						{
 							id: 11,
 							contact_name: 'Mutated Spouse',
-							contact_phone: '+14805550188',
+							contact_phone: '(480) 555-0188',
 							contact_relationship: 'Spouse'
 						},
 						{
 							id: null,
 							contact_name: 'Added Friend',
-							contact_phone: '+14805550177',
+							contact_phone: '1-480-555-0177',
 							contact_relationship: 'Friend'
 						}
 					]
 				},
 				sms: {
 					is_explicit_profile_phone_clear: false,
-					phone_for_subscription: '+16025550144',
+					phone_for_subscription: '(602) 555-0144',
 					active_requested: true,
 					consent_source: 'profile',
 					source_provided: true,
@@ -467,14 +543,30 @@ test(
 			assert.equal(committed.profile.emergency_contact_phone, '+14805550188');
 			assert.equal(committed.profile.metadata.custom_key, 'keep');
 			assert.equal(committed.profile.metadata.recommendation_context.location, 'Tempe, AZ');
+			assert.deepEqual(committed.profile.metadata.recommendation_context.home_location, {
+				label: 'Tempe, AZ',
+				latitude: 33.4255119,
+				longitude: -111.9400054
+			});
+			assert.deepEqual(committed.profile.metadata.recommendation_context.interests, [
+				'Gravel',
+				'Commuting'
+			]);
+			assert.deepEqual(committed.profile.metadata.recommendation_context.recommendation_focus, [
+				'rides',
+				'volunteer'
+			]);
 			assert.equal(committed.road_id.full_name, 'Mutated Responder Name');
+			assert.equal(committed.road_id.phone, '+14805550155');
 			assert.equal(committed.road_id.blood_type, 'O-');
 			assert.equal(committed.road_id.allergies, 'Penicillin');
-			assert.equal(committed.road_id.medication, 'Albuterol');
+			assert.equal(committed.road_id.medication, 'Aspirin, Albuterol');
 			assert.equal(committed.contacts.length, 2);
 			assert.equal(committed.contacts[0].id, 11);
 			assert.equal(committed.contacts[0].contact_name, 'Mutated Spouse');
+			assert.equal(committed.contacts[0].contact_phone, '+14805550188');
 			assert.equal(committed.contacts[1].contact_name, 'Added Friend');
+			assert.equal(committed.contacts[1].contact_phone, '+14805550177');
 			assert.equal(committed.sms_sub.phone_e164, '+16025550144');
 			assert.equal(committed.sms_sub.status, 'active');
 			assert.equal(committed.sms_sub.ride_reminders, true);
@@ -482,6 +574,269 @@ test(
 			assert.equal(committed.consent_events, 1);
 			assert.equal(committed.outbox, 1);
 			assert.equal(committed.threads, 1);
+		} finally {
+			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
+		}
+	}
+);
+
+test(
+	'PostgreSQL RLS enforces profile ownership, volunteer-role scoping, and denied cross-user writes without recursion',
+	{ skip: !databaseUrl },
+	() => {
+		if (!databaseUrl) return;
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+		const dbName = `profile_rls_volunteer_test_${process.pid}`;
+
+		const runSync = (connection, sql) =>
+			execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		runSync(databaseUrl, fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8'));
+		runSync(databaseUrl, `create database ${dbName}`);
+		url.pathname = `/${dbName}`;
+		const testDbUrl = url.toString();
+
+		const ownerId = '00000000-0000-4000-8000-000000000e01';
+		const otherId = '00000000-0000-4000-8000-000000000e02';
+		const hostId = '00000000-0000-4000-8000-000000000e03';
+		const cohostId = '00000000-0000-4000-8000-000000000e04';
+		const groupAdminId = '00000000-0000-4000-8000-000000000e05';
+		const groupMemberId = '00000000-0000-4000-8000-000000000e06';
+		const signedVolunteerId = '00000000-0000-4000-8000-000000000e07';
+		const unsignedUserId = '00000000-0000-4000-8000-000000000e08';
+		const eventId = '00000000-0000-4000-8000-000000000e11';
+		const groupId = '00000000-0000-4000-8000-000000000e12';
+
+		try {
+			runSync(
+				testDbUrl,
+				`
+				create extension if not exists pgcrypto;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key, email text);
+				create or replace function auth.uid() returns uuid language sql stable as $$
+					select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+				$$;
+				create or replace function auth.role() returns text language sql stable as $$
+					select nullif(current_setting('request.jwt.claim.role', true), '');
+				$$;
+				grant usage on schema public, auth to anon, authenticated, service_role;
+
+				create table public.profiles (
+					id uuid primary key default gen_random_uuid(),
+					user_id uuid unique references auth.users(id) on delete cascade,
+					full_name text,
+					avatar_url text,
+					bio text,
+					email text,
+					phone text,
+					emergency_contact_name text,
+					emergency_contact_phone text,
+					metadata jsonb not null default '{}'::jsonb,
+					admin boolean not null default false
+				);
+				alter table public.profiles enable row level security;
+
+				create table public.groups (id uuid primary key, name text);
+				create table public.group_members (
+					group_id uuid not null references public.groups(id) on delete cascade,
+					user_id uuid not null references auth.users(id) on delete cascade,
+					role text not null,
+					primary key (group_id, user_id)
+				);
+				create table public.volunteer_events (
+					id uuid primary key,
+					host_user_id uuid references auth.users(id),
+					created_by_user_id uuid references auth.users(id),
+					host_group_id uuid references public.groups(id)
+				);
+				create table public.volunteer_event_hosts (
+					event_id uuid not null references public.volunteer_events(id) on delete cascade,
+					user_id uuid not null references auth.users(id) on delete cascade,
+					primary key (event_id, user_id)
+				);
+				create table public.volunteer_signups (
+					id uuid primary key default gen_random_uuid(),
+					event_id uuid not null references public.volunteer_events(id) on delete cascade,
+					volunteer_user_id uuid references auth.users(id) on delete set null
+				);
+
+				create or replace function public.can_manage_volunteer_event(target_event_id uuid)
+				returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+					select exists (
+						select 1
+						from public.volunteer_events ve
+						where ve.id = target_event_id
+							and (
+								ve.host_user_id = (select auth.uid())
+								or ve.created_by_user_id = (select auth.uid())
+								or exists (
+									select 1 from public.volunteer_event_hosts veh
+									where veh.event_id = ve.id and veh.user_id = (select auth.uid())
+								)
+								or exists (
+									select 1 from public.group_members gm
+									where gm.group_id = ve.host_group_id
+										and gm.user_id = (select auth.uid())
+										and gm.role in ('owner', 'admin')
+								)
+							)
+					);
+				$$;
+				grant execute on function public.can_manage_volunteer_event(uuid) to authenticated, service_role;
+
+				create policy profiles_select_own on public.profiles
+					for select to authenticated using (user_id = (select auth.uid()));
+				create policy profiles_insert_self_safe on public.profiles
+					for insert to authenticated
+					with check (user_id = (select auth.uid()) and admin = false and email is null);
+				create policy profiles_update_self_safe on public.profiles
+					for update to authenticated
+					using (user_id = (select auth.uid()))
+					with check (user_id = (select auth.uid()));
+
+				revoke all on table public.profiles from anon, authenticated, public;
+				grant select on table public.profiles to anon, authenticated;
+				grant insert (user_id, full_name, avatar_url, bio, metadata, phone, emergency_contact_name, emergency_contact_phone)
+					on table public.profiles to authenticated;
+				grant update (full_name, avatar_url, bio, metadata, phone, emergency_contact_name, emergency_contact_phone)
+					on table public.profiles to authenticated;
+
+				${fs.readFileSync('supabase/migrations/20261128140000_fix_profile_write_policy_recursion.sql', 'utf8')}
+
+				create policy profiles_select_volunteer_managed on public.profiles
+					for select to authenticated
+					using (public.can_update_volunteer_managed_profile(user_id));
+
+				insert into auth.users (id, email) values
+					('${ownerId}', 'owner@example.com'),
+					('${otherId}', 'other@example.com'),
+					('${hostId}', 'host@example.com'),
+					('${cohostId}', 'cohost@example.com'),
+					('${groupAdminId}', 'groupadmin@example.com'),
+					('${groupMemberId}', 'groupmember@example.com'),
+					('${signedVolunteerId}', 'signed@example.com'),
+					('${unsignedUserId}', 'unsigned@example.com');
+
+				insert into public.profiles (user_id, full_name, email, phone) values
+					('${ownerId}', 'Owner Rider', 'owner@example.com', '+14805550101'),
+					('${otherId}', 'Other Rider', 'other@example.com', '+14805550102'),
+					('${signedVolunteerId}', 'Signed Volunteer', 'signed@example.com', '+14805550107');
+
+				insert into public.groups (id, name) values ('${groupId}', 'Test Group');
+				insert into public.group_members (group_id, user_id, role) values
+					('${groupId}', '${groupAdminId}', 'admin'),
+					('${groupId}', '${groupMemberId}', 'member');
+				insert into public.volunteer_events (id, host_user_id, created_by_user_id, host_group_id)
+					values ('${eventId}', '${hostId}', '${hostId}', '${groupId}');
+				insert into public.volunteer_event_hosts (event_id, user_id)
+					values ('${eventId}', '${cohostId}');
+				insert into public.volunteer_signups (event_id, volunteer_user_id)
+					values ('${eventId}', '${signedVolunteerId}');
+				`
+			);
+
+			// Owner can update own profile, cannot escalate admin/email, cannot update other user's profile
+			const ownerOut = runSync(
+				testDbUrl,
+				`
+				begin;
+				set local role authenticated;
+				select set_config('request.jwt.claim.role', 'authenticated', true);
+				select set_config('request.jwt.claim.sub', '${ownerId}', true);
+				with upd_self as (
+					update public.profiles set bio = 'Updated own bio' where user_id = '${ownerId}' returning 1
+				),
+				upd_other as (
+					update public.profiles set bio = 'Tampered' where user_id = '${otherId}' returning 1
+				)
+				select (select count(*) from upd_self)::text || ':' || (select count(*) from upd_other)::text;
+				commit;
+				`
+			);
+			assert.ok(ownerOut.endsWith('1:0'));
+
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`
+						begin;
+						set local role authenticated;
+						select set_config('request.jwt.claim.sub', '${ownerId}', true);
+						update public.profiles set admin = true where user_id = '${ownerId}';
+						commit;
+						`
+					),
+				/permission denied/i
+			);
+
+			// Host, co-host, and group admin CAN update signed-up volunteer, CANNOT update or insert unrelated user
+			for (const managerId of [hostId, cohostId, groupAdminId]) {
+				const mgrOut = runSync(
+					testDbUrl,
+					`
+					begin;
+					set local role authenticated;
+					select set_config('request.jwt.claim.role', 'authenticated', true);
+					select set_config('request.jwt.claim.sub', '${managerId}', true);
+					with upd_vol as (
+						update public.profiles
+						set emergency_contact_name = 'Managed by ${managerId.slice(-4)}'
+						where user_id = '${signedVolunteerId}'
+						returning 1
+					),
+					upd_other as (
+						update public.profiles
+						set full_name = 'Tamper Unrelated'
+						where user_id = '${otherId}'
+						returning 1
+					)
+					select (select count(*) from upd_vol)::text || ':' || (select count(*) from upd_other)::text;
+					commit;
+					`
+				);
+				assert.ok(mgrOut.endsWith('1:0'));
+			}
+
+			// Volunteer host CANNOT insert profile for an unsigned user_id
+			assert.throws(
+				() =>
+					runSync(
+						testDbUrl,
+						`
+						begin;
+						set local role authenticated;
+						select set_config('request.jwt.claim.role', 'authenticated', true);
+						select set_config('request.jwt.claim.sub', '${hostId}', true);
+						insert into public.profiles (user_id, full_name) values ('${unsignedUserId}', 'Injected');
+						commit;
+						`
+					),
+				/row-level security policy/i
+			);
+
+			// Non-manager group member CANNOT update signed-up volunteer
+			const memberOut = runSync(
+				testDbUrl,
+				`
+				begin;
+				set local role authenticated;
+				select set_config('request.jwt.claim.role', 'authenticated', true);
+				select set_config('request.jwt.claim.sub', '${groupMemberId}', true);
+				with upd_vol as (
+					update public.profiles set bio = 'Unauthorized member edit' where user_id = '${signedVolunteerId}' returning 1
+				)
+				select (select count(*) from upd_vol)::text;
+				commit;
+				`
+			);
+			assert.ok(memberOut.endsWith('0'));
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

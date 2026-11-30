@@ -96,6 +96,7 @@ export async function PUT(event, dependencies = {}) {
 	const smsServiceClient = resolveSmsServiceClient();
 	const result = await saveUnifiedProfileWorkspace({
 		supabase,
+		serviceSupabase: smsServiceClient,
 		smsServiceClient,
 		userId: user.id,
 		body,

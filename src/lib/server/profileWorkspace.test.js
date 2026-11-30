@@ -1220,6 +1220,98 @@ test('PUT /api/profile preserves 100% of prior SMS, profile, medical, and contac
 	);
 	assert.equal(conflictResponse.status, 409);
 	assert.deepEqual(dbConflict.state, expectedConflictState);
+
+	// Missing service_role client never falls back to authenticated `supabase` (even without SMS)
+	const dbAuthOnly = createWorkspaceMockSupabase({ tables: baselineTables });
+	const missingServiceResponse = await putProfileEndpoint(
+		{
+			cookies: {},
+			fetch: globalThis.fetch,
+			request: new Request('https://3fp.org/api/profile', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					full_name: 'No Service Role Save',
+					phone: '(480) 555-0155'
+				})
+			})
+		},
+		{
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbAuthOnly }),
+			getSmsServiceClient: () => null,
+			hasSmsInboxAccess: async () => false,
+			geocodeFn: async () => []
+		}
+	);
+	assert.equal(missingServiceResponse.status, 503);
+	assert.equal(
+		dbAuthOnly.operations.some((op) => op.kind === 'rpc'),
+		false,
+		'Authenticated request client must never invoke save_unified_profile_workspace RPC'
+	);
+	assert.deepEqual(dbAuthOnly.state, expectedConflictState);
+
+	// Cross-user body.user_id spoofing is rejected with HTTP 403 and zero writes
+	const spoofUserResponse = await putProfileEndpoint(
+		{
+			cookies: {},
+			fetch: globalThis.fetch,
+			request: new Request('https://3fp.org/api/profile', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					user_id: 'other-user-id',
+					full_name: 'Spoofed Name'
+				})
+			})
+		},
+		{
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbAuthOnly }),
+			getSmsServiceClient: () => dbAuthOnly,
+			hasSmsInboxAccess: async () => false,
+			geocodeFn: async () => []
+		}
+	);
+	assert.equal(spoofUserResponse.status, 403);
+	assert.deepEqual(dbAuthOnly.state, expectedConflictState);
+
+	// Unapplied RPC migration (PGRST202 / 42883) maps cleanly to HTTP 503 with zero partial writes
+	const unmigratedServiceClient = {
+		...dbAuthOnly,
+		async rpc() {
+			return {
+				data: null,
+				error: {
+					code: 'PGRST202',
+					message: 'Could not find the function public.save_unified_profile_workspace'
+				}
+			};
+		}
+	};
+	const unmigratedResponse = await putProfileEndpoint(
+		{
+			cookies: {},
+			fetch: globalThis.fetch,
+			request: new Request('https://3fp.org/api/profile', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					full_name: 'Before Migration Rollout',
+					phone: '(480) 555-0155'
+				})
+			})
+		},
+		{
+			getActivityClient: async () => ({ user: { id: 'user-1' }, supabase: dbAuthOnly }),
+			getSmsServiceClient: () => unmigratedServiceClient,
+			hasSmsInboxAccess: async () => false,
+			geocodeFn: async () => []
+		}
+	);
+	assert.equal(unmigratedResponse.status, 503);
+	const unmigratedPayload = await unmigratedResponse.json();
+	assert.equal(unmigratedPayload.error, 'Profile save service is temporarily unavailable.');
+	assert.deepEqual(dbAuthOnly.state, expectedConflictState);
 });
 
 test('avatar upload and removal persist profiles.avatar_url before removing Storage files and keep old files on DB error', async () => {

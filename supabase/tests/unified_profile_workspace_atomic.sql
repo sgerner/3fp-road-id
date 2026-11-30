@@ -1,28 +1,122 @@
 begin;
 
+-- 1. Confirm migration order, SECURITY DEFINER / search_path settings, and strict RPC ACL lockdown.
 do $$
 declare
-	v_rider_id uuid := '00000000-0000-4000-8000-000000000901';
-	v_other_id uuid := '00000000-0000-4000-8000-000000000902';
-	v_admin_id uuid := '00000000-0000-4000-8000-000000000903';
-	v_contact_keep_id bigint;
-	v_contact_drop_id bigint;
-	v_result jsonb;
+	v_rpc_oid constant regprocedure := 'public.save_unified_profile_workspace(uuid, jsonb)'::regprocedure;
+	v_ins_helper_oid constant regprocedure := 'public.can_insert_volunteer_managed_profile(uuid)'::regprocedure;
+	v_upd_helper_oid constant regprocedure := 'public.can_update_volunteer_managed_profile(uuid)'::regprocedure;
+	v_public_execute boolean;
+	v_fn_config text[];
+	v_is_secdef boolean;
 begin
-	-- 1. Verify function privilege lockdown: anon cannot execute; authenticated and service_role can.
-	if has_function_privilege('anon', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE') then
-		raise exception 'anon must not have EXECUTE privilege on public.save_unified_profile_workspace';
-	end if;
-	if not has_function_privilege('authenticated', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE')
-		or not has_function_privilege('service_role', 'public.save_unified_profile_workspace(uuid, jsonb)', 'EXECUTE') then
-		raise exception 'authenticated and service_role must have EXECUTE privilege on public.save_unified_profile_workspace';
+	if to_regclass('supabase_migrations.schema_migrations') is not null then
+		if not exists (
+			select 1
+			from supabase_migrations.schema_migrations
+			where version = '20261128140000'
+		) or not exists (
+			select 1
+			from supabase_migrations.schema_migrations
+			where version = '20261129150000'
+		) then
+			raise exception 'Expected migrations 20261128140000 and 20261129150000 in schema_migrations';
+		end if;
+
+		if not exists (
+			select 1
+			from supabase_migrations.schema_migrations
+			where version = '20261126000000'
+		) then
+			raise exception 'Expected prerequisite migration 20261126000000 before 20261128140000';
+		end if;
+
+		if exists (
+			select 1
+			from supabase_migrations.schema_migrations
+			where version > '20261128140000'
+				and version < '20261129150000'
+		) then
+			raise exception 'Unexpected migration ordered between 20261128140000 and 20261129150000';
+		end if;
 	end if;
 
+	if to_regprocedure('public.can_insert_volunteer_managed_profile()') is not null then
+		raise exception 'Unscoped zero-arg can_insert_volunteer_managed_profile() must not remain';
+	end if;
+
+	select proc.prosecdef, proc.proconfig
+	into v_is_secdef, v_fn_config
+	from pg_proc proc
+	where proc.oid = v_rpc_oid;
+
+	if not v_is_secdef or v_fn_config is null or not ('search_path=public, pg_temp' = any(v_fn_config)) then
+		raise exception 'save_unified_profile_workspace must be SECURITY DEFINER with search_path=public, pg_temp';
+	end if;
+
+	select exists (
+		select 1
+		from pg_proc proc,
+			aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl
+		where proc.oid = v_rpc_oid
+			and acl.grantee = 0
+			and acl.privilege_type = 'EXECUTE'
+	)
+	into v_public_execute;
+
+	if v_public_execute then
+		raise exception 'PUBLIC must not retain EXECUTE on save_unified_profile_workspace';
+	end if;
+	if has_function_privilege('anon', v_rpc_oid, 'EXECUTE') then
+		raise exception 'anon must not have EXECUTE privilege on save_unified_profile_workspace';
+	end if;
+	if has_function_privilege('authenticated', v_rpc_oid, 'EXECUTE') then
+		raise exception 'authenticated must not have EXECUTE privilege on save_unified_profile_workspace';
+	end if;
+	if not has_function_privilege('service_role', v_rpc_oid, 'EXECUTE') then
+		raise exception 'service_role must have EXECUTE privilege on save_unified_profile_workspace';
+	end if;
+
+	if has_function_privilege('anon', v_ins_helper_oid, 'EXECUTE')
+		or has_function_privilege('anon', v_upd_helper_oid, 'EXECUTE') then
+		raise exception 'anon must not have EXECUTE privilege on volunteer profile helpers';
+	end if;
+	if not has_function_privilege('authenticated', v_ins_helper_oid, 'EXECUTE')
+		or not has_function_privilege('authenticated', v_upd_helper_oid, 'EXECUTE') then
+		raise exception 'authenticated must have EXECUTE privilege on volunteer profile helpers';
+	end if;
+end $$;
+
+-- Seed fixture users, profiles, Road ID records, volunteer event, group roles, and signups.
+do $$
+declare
+	v_rider_id constant uuid := '00000000-0000-4000-8000-000000000901';
+	v_other_id constant uuid := '00000000-0000-4000-8000-000000000902';
+	v_admin_id constant uuid := '00000000-0000-4000-8000-000000000903';
+	v_vol_host_id constant uuid := '00000000-0000-4000-8000-000000000904';
+	v_vol_cohost_id constant uuid := '00000000-0000-4000-8000-000000000905';
+	v_group_admin_id constant uuid := '00000000-0000-4000-8000-000000000906';
+	v_group_member_id constant uuid := '00000000-0000-4000-8000-000000000907';
+	v_signed_volunteer_id constant uuid := '00000000-0000-4000-8000-000000000908';
+	v_no_profile_user_id constant uuid := '00000000-0000-4000-8000-000000000909';
+
+	v_group_id constant uuid := '00000000-0000-4000-8000-000000000911';
+	v_event_id constant uuid := '00000000-0000-4000-8000-000000000921';
+	v_opp_id constant uuid := '00000000-0000-4000-8000-000000000931';
+begin
 	insert into auth.users (id, email)
 	values
 		(v_rider_id, 'rider901@example.com'),
 		(v_other_id, 'other902@example.com'),
-		(v_admin_id, 'admin903@example.com');
+		(v_admin_id, 'admin903@example.com'),
+		(v_vol_host_id, 'volhost904@example.com'),
+		(v_vol_cohost_id, 'volcohost905@example.com'),
+		(v_group_admin_id, 'groupadmin906@example.com'),
+		(v_group_member_id, 'groupmember907@example.com'),
+		(v_signed_volunteer_id, 'volunteer908@example.com'),
+		(v_no_profile_user_id, 'noprofile909@example.com');
+
+	delete from public.profiles where user_id = v_no_profile_user_id;
 
 	update public.profiles
 	set full_name = 'Original Rider',
@@ -35,21 +129,33 @@ begin
 	where user_id = v_rider_id;
 
 	update public.profiles
+	set full_name = 'Other Rider',
+		email = 'other902@example.com',
+		phone = '+14805550202'
+	where user_id = v_other_id;
+
+	update public.profiles
 	set full_name = 'Global Admin',
 		email = 'admin903@example.com',
 		admin = true
 	where user_id = v_admin_id;
 
+	update public.profiles
+	set full_name = 'Signed Volunteer',
+		email = 'volunteer908@example.com',
+		phone = '+14805550808'
+	where user_id = v_signed_volunteer_id;
+
 	insert into public.road_id_profiles (user_id, full_name, phone, blood_type, allergies, medication)
-	values (v_rider_id, 'Original Rider', '+14805550101', 'A+', 'Latex', 'Aspirin');
+	values
+		(v_rider_id, 'Original Rider', '+14805550101', 'A+', 'Latex', 'Aspirin'),
+		(v_other_id, 'Other Rider', '+14805550202', 'B+', 'None known', 'None known');
 
 	insert into public.emergency_contacts (profile_id, contact_name, contact_phone, contact_relationship)
-	values (v_rider_id, 'Keep Contact', '+14805550111', 'Spouse')
-	returning id into v_contact_keep_id;
-
-	insert into public.emergency_contacts (profile_id, contact_name, contact_phone, contact_relationship)
-	values (v_rider_id, 'Drop Contact', '+14805550122', 'Sibling')
-	returning id into v_contact_drop_id;
+	values
+		(v_rider_id, 'Keep Contact', '+14805550111', 'Spouse'),
+		(v_rider_id, 'Drop Contact', '+14805550122', 'Sibling'),
+		(v_other_id, 'Other Contact', '+14805550299', 'Partner');
 
 	insert into public.qr_codes (code, profile_id)
 	values ('TESTBAND901', v_rider_id);
@@ -72,77 +178,376 @@ begin
 		'profile'
 	);
 
-	-- 2. Authenticated caller authorization checks (cannot write another user or include sms).
-	perform set_config('request.jwt.claim.role', 'authenticated', true);
+	insert into public.groups (id, name, slug, microsite_slug, city, state_region)
+	values (v_group_id, 'Safety Test Club', 'safety-test-club-911', 'safety-test-club-911', 'Tempe', 'AZ');
+
+	insert into public.group_members (group_id, user_id, role)
+	values
+		(v_group_id, v_group_admin_id, 'admin'),
+		(v_group_id, v_group_member_id, 'member');
+
+	insert into public.volunteer_events (
+		id, host_user_id, created_by_user_id, host_group_id, title, slug, status, event_start, event_end
+	) values (
+		v_event_id,
+		v_vol_host_id,
+		v_vol_host_id,
+		v_group_id,
+		'Bike Valet Shift',
+		'bike-valet-shift-921',
+		'published',
+		now() + interval '1 day',
+		now() + interval '2 days'
+	);
+
+	insert into public.volunteer_event_hosts (event_id, user_id)
+	values (v_event_id, v_vol_cohost_id);
+
+	insert into public.volunteer_opportunities (id, event_id, title)
+	values (v_opp_id, v_event_id, 'Check-in Crew');
+
+	insert into public.volunteer_signups (
+		event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email
+	) values (
+		v_event_id, v_opp_id, v_signed_volunteer_id, 'Signed Volunteer', 'volunteer908@example.com'
+	);
+end $$;
+
+-- 2. Verify anon & authenticated roles cannot call save_unified_profile_workspace directly.
+set local role anon;
+select set_config('request.jwt.claim.role', 'anon', true);
+select set_config('request.jwt.claim.sub', '', true);
+
+do $$
+begin
+	perform public.save_unified_profile_workspace(
+		'00000000-0000-4000-8000-000000000901',
+		'{"profile":{"full_name":"Anon Bypass"}}'::jsonb
+	);
+	raise exception 'anon should be denied EXECUTE on save_unified_profile_workspace';
+exception
+	when insufficient_privilege then null;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claim.role', 'authenticated', true);
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000901', true);
+
+do $$
+begin
+	perform public.save_unified_profile_workspace(
+		'00000000-0000-4000-8000-000000000901',
+		'{"profile":{"full_name":"Authenticated Direct Bypass","phone":"unvalidated-phone"}}'::jsonb
+	);
+	raise exception 'authenticated should be denied EXECUTE on save_unified_profile_workspace';
+exception
+	when insufficient_privilege then null;
+end $$;
+
+-- 3. Verify RLS ownership, volunteer-role profile checks, and denied writes under `authenticated`.
+do $$
+declare
+	v_rider_id constant uuid := '00000000-0000-4000-8000-000000000901';
+	v_other_id constant uuid := '00000000-0000-4000-8000-000000000902';
+	v_vol_host_id constant uuid := '00000000-0000-4000-8000-000000000904';
+	v_vol_cohost_id constant uuid := '00000000-0000-4000-8000-000000000905';
+	v_group_admin_id constant uuid := '00000000-0000-4000-8000-000000000906';
+	v_group_member_id constant uuid := '00000000-0000-4000-8000-000000000907';
+	v_signed_volunteer_id constant uuid := '00000000-0000-4000-8000-000000000908';
+	v_no_profile_user_id constant uuid := '00000000-0000-4000-8000-000000000909';
+	v_rows integer;
+begin
+	-- 3a. Rider can update own mutable profile/Road ID/contact rows without policy recursion,
+	--     cannot escalate admin/email, and cannot write another user's rows or sms_subscriptions.
 	perform set_config('request.jwt.claim.sub', v_rider_id::text, true);
 
+	update public.profiles
+	set bio = 'Self RLS bio check'
+	where user_id = v_rider_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Rider should be able to update own profile row under RLS';
+	end if;
+
+	-- Revert bio back to 'Original bio' for later snapshot assertions
+	update public.profiles set bio = 'Original bio' where user_id = v_rider_id;
+
 	begin
-		perform public.save_unified_profile_workspace(
-			v_other_id,
-			'{"profile":{"full_name":"Intruder"}}'::jsonb
-		);
-		raise exception 'Expected cross-user authenticated call to fail';
+		execute 'update public.profiles set admin = true where user_id = $1' using v_rider_id;
+		raise exception 'Authenticated rider must not be able to update profiles.admin';
 	exception
 		when insufficient_privilege then null;
 	end;
 
 	begin
-		perform public.save_unified_profile_workspace(
-			v_rider_id,
-			'{"profile":{"full_name":"Rider"},"sms":{"phone_for_subscription":"+14805550101","active_requested":true}}'::jsonb
-		);
-		raise exception 'Expected authenticated SMS write to fail without service_role';
+		execute 'update public.profiles set email = $1 where user_id = $2'
+			using 'spoof@example.com', v_rider_id;
+		raise exception 'Authenticated rider must not be able to update profiles.email';
 	exception
 		when insufficient_privilege then null;
 	end;
 
-	-- 3. Service-role coordinated happy-path save updates SMS, consent event, welcome outbox,
-	--    thread + admin member, road_id_profiles, emergency_contacts, and profiles atomically.
-	perform set_config('request.jwt.claim.role', 'service_role', true);
-	perform set_config('request.jwt.claim.sub', '', true);
+	update public.profiles
+	set full_name = 'Cross-User Tamper'
+	where user_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Rider must not be able to update another user profile';
+	end if;
 
+	update public.road_id_profiles
+	set allergies = 'Tampered'
+	where user_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Rider must not be able to update another user road_id_profiles row';
+	end if;
+
+	delete from public.emergency_contacts where profile_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Rider must not be able to delete another user emergency_contacts';
+	end if;
+
+	begin
+		insert into public.sms_subscriptions (user_id, phone_e164, status)
+		values (v_rider_id, '+14805550101', 'active');
+		raise exception 'Direct authenticated insert into sms_subscriptions must be denied';
+	exception
+		when insufficient_privilege then null;
+	end;
+
+	-- 3b. Volunteer event host, invited co-host, and host-group admin CAN update mutable contact fields
+	--     on a signed-up volunteer's profile, CANNOT update an unrelated rider's profile, and CANNOT
+	--     insert a profile row for an unrelated user_id who has not signed up on their event.
+	perform set_config('request.jwt.claim.sub', v_vol_host_id::text, true);
+
+	update public.profiles
+	set emergency_contact_name = 'Host Added Contact',
+		emergency_contact_phone = '+14805550811'
+	where user_id = v_signed_volunteer_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Volunteer event host should be able to update signed-up volunteer profile';
+	end if;
+
+	update public.profiles
+	set full_name = 'Unrelated Tamper By Host'
+	where user_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Volunteer event host must not update a profile not signed up on their event';
+	end if;
+
+	begin
+		insert into public.profiles (user_id, full_name, phone)
+		values (v_no_profile_user_id, 'Injected Unrelated Profile', '+14805550909');
+		raise exception 'Volunteer event host must not insert a profile for an unrelated user_id';
+	exception
+		when insufficient_privilege then null;
+	end;
+
+	-- Once v_no_profile_user_id is signed up on the host's event, the volunteer manager CAN insert their missing profile
+	reset role;
+	insert into public.volunteer_signups (
+		event_id, opportunity_id, volunteer_user_id, volunteer_name, volunteer_email
+	) values (
+		'00000000-0000-4000-8000-000000000921',
+		'00000000-0000-4000-8000-000000000931',
+		v_no_profile_user_id,
+		'No Profile Volunteer',
+		'noprofile909@example.com'
+	);
+	set local role authenticated;
+	perform set_config('request.jwt.claim.role', 'authenticated', true);
+	perform set_config('request.jwt.claim.sub', v_vol_host_id::text, true);
+
+	insert into public.profiles (user_id, full_name, phone)
+	values (v_no_profile_user_id, 'Managed Signed Volunteer', '+14805550909');
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Volunteer event host should be able to insert missing profile for signed-up volunteer';
+	end if;
+
+	-- Invited volunteer co-host can also update signed-up volunteer mutable details
+	perform set_config('request.jwt.claim.sub', v_vol_cohost_id::text, true);
+	update public.profiles
+	set emergency_contact_name = 'Cohost Updated Contact'
+	where user_id = v_signed_volunteer_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Invited volunteer event co-host should update signed-up volunteer profile';
+	end if;
+
+	-- Host-group admin can also update signed-up volunteer mutable details
+	perform set_config('request.jwt.claim.sub', v_group_admin_id::text, true);
+	update public.profiles
+	set emergency_contact_name = 'Group Admin Updated Contact'
+	where user_id = v_signed_volunteer_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Host group admin should update signed-up volunteer profile';
+	end if;
+
+	-- Plain group member (non-owner/non-admin) CANNOT update signed-up volunteer profile
+	perform set_config('request.jwt.claim.sub', v_group_member_id::text, true);
+	update public.profiles
+	set emergency_contact_name = 'Unauthorized Member Edit'
+	where user_id = v_signed_volunteer_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Non-manager group member must not update signed-up volunteer profile';
+	end if;
+
+	-- Volunteer event host CANNOT escalate admin/email or modify Road ID medical/contact tables of signed-up volunteer
+	perform set_config('request.jwt.claim.sub', v_vol_host_id::text, true);
+	begin
+		execute 'update public.profiles set admin = true where user_id = $1' using v_signed_volunteer_id;
+		raise exception 'Volunteer event host must not escalate profiles.admin';
+	exception
+		when insufficient_privilege then null;
+	end;
+
+	update public.road_id_profiles
+	set allergies = 'Host Tamper'
+	where user_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Volunteer event host must not update another rider road_id_profiles';
+	end if;
+
+	delete from public.emergency_contacts where profile_id = v_other_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 0 then
+		raise exception 'Volunteer event host must not delete another rider emergency_contacts';
+	end if;
+end $$;
+
+-- 3c. Defense-in-depth: even if invoked by a role with EXECUTE, an authenticated JWT role claim is rejected (42501).
+reset role;
+select set_config('request.jwt.claim.role', 'authenticated', true);
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000901', true);
+do $$
+begin
+	perform public.save_unified_profile_workspace(
+		'00000000-0000-4000-8000-000000000901',
+		'{"profile":{"full_name":"Role Guard Check"}}'::jsonb
+	);
+	raise exception 'Expected authenticated JWT claim role to be rejected inside RPC body';
+exception
+	when insufficient_privilege then null;
+end $$;
+
+-- 4. Switch to trusted service_role to verify PostgreSQL RPC validation, normalization,
+--    denied invalid payloads, coordinated commit, and mid-RPC transaction rollback.
+reset role;
+set local role service_role;
+select set_config('request.jwt.claim.role', 'service_role', true);
+select set_config('request.jwt.claim.sub', '', true);
+
+do $$
+declare
+	v_rider_id constant uuid := '00000000-0000-4000-8000-000000000901';
+	v_contact_keep_id bigint;
+	v_contact_drop_id bigint;
+	v_result jsonb;
+	v_bad_payload jsonb;
+begin
+	select id into v_contact_keep_id
+	from public.emergency_contacts
+	where profile_id = v_rider_id and contact_name = 'Keep Contact';
+
+	select id into v_contact_drop_id
+	from public.emergency_contacts
+	where profile_id = v_rider_id and contact_name = 'Drop Contact';
+
+	-- 4a. Verify PostgreSQL rejects invalid inputs (22023) with zero writes:
+	--     malformed profile phone, non-http avatar_url, injected/malformed recommendation_context,
+	--     invalid blood_type, partial emergency contact, >10 contacts, and invalid SMS payloads.
+	foreach v_bad_payload in array array[
+		'{"profile":{"has_phone_input":true,"phone":"not-a-phone"}}'::jsonb,
+		'{"profile":{"has_phone_input":true,"phone":"555-0100"}}'::jsonb,
+		'{"profile":{"avatar_url":"javascript:alert(1)"}}'::jsonb,
+		'{"profile":{"recommendation_context":"not-an-object"}}'::jsonb,
+		'{"profile":{"recommendation_context":{"injected_key":true}}}'::jsonb,
+		'{"profile":{"recommendation_context":{"location":"Tempe","home_location":{"label":"Tempe","latitude":95,"longitude":-111.9}}}}'::jsonb,
+		'{"profile":{"recommendation_context":{"interests":"not-an-array"}}}'::jsonb,
+		'{"profile":{"recommendation_context":{"recommendation_focus":["hacked"]}}}'::jsonb,
+		'{"safety":{"has_medical_fields":true,"blood_type":"Z+"}}'::jsonb,
+		'{"safety":{"has_emergency_phone":true,"emergency_phone":"123"}}'::jsonb,
+		'{"safety":{"has_contacts_list":true,"emergency_contacts":[{"contact_name":"Only Name","contact_phone":""}]}}'::jsonb,
+		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"12345","active_requested":false}}'::jsonb,
+		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":true,"categories":{"ride_reminders":false}}}'::jsonb,
+		'{"sms":{"is_explicit_profile_phone_clear":false,"phone_for_subscription":"+16025559901","active_requested":false,"consent_source":"spoofed-source"}}'::jsonb
+	] loop
+		begin
+			perform public.save_unified_profile_workspace(v_rider_id, v_bad_payload);
+			raise exception 'Expected invalid payload to fail with 22023: %', v_bad_payload;
+		exception
+			when invalid_parameter_value then null;
+		end;
+	end loop;
+
+	if (select full_name from public.profiles where user_id = v_rider_id) <> 'Original Rider'
+		or (select phone from public.profiles where user_id = v_rider_id) <> '+14805550101' then
+		raise exception 'Rejected payloads must leave existing profile untouched';
+	end if;
+
+	-- 4b. Service-role coordinated happy-path save normalizes raw phone numbers, medication tokens,
+	--     and recommendation_context (case-insensitive interest dedup, focus casing) and updates
+	--     SMS, consent event, welcome outbox, thread + admin member, road_id_profiles,
+	--     emergency_contacts, and profiles atomically.
 	v_result := public.save_unified_profile_workspace(
 		v_rider_id,
 		jsonb_build_object(
 			'profile', jsonb_build_object(
-				'full_name', 'Maya Chen',
+				'full_name', '  Maya Chen  ',
 				'avatar_url', 'https://example.supabase.co/storage/v1/object/public/storage/profiles/u/a.webp',
 				'bio', 'Updated commuter bio',
 				'has_phone_input', true,
-				'phone', '+14805550101',
-				'recommendation_context', jsonb_build_object('location', 'Tempe, AZ')
+				'phone', '(480) 555-0101',
+				'recommendation_context', jsonb_build_object(
+					'location', '  Tempe, AZ  ',
+					'home_location', jsonb_build_object(
+						'label', 'Tempe, AZ',
+						'latitude', 33.4255,
+						'longitude', -111.94
+					),
+					'interests', jsonb_build_array('Road riding', 'road riding', '  Night loops  ', ''),
+					'recommendation_focus', jsonb_build_array('RIDES', 'volunteer', 'rides')
+				)
 			),
 			'safety', jsonb_build_object(
 				'effective_name', 'Maya Chen',
-				'effective_phone', '+14805550101',
+				'effective_phone', '(480) 555-0101',
 				'allow_blank_identity', true,
 				'has_emergency_name', true,
 				'emergency_full_name', 'Maya L. Chen',
 				'has_emergency_phone', true,
-				'emergency_phone', '+14805550101',
+				'emergency_phone', '(480) 555-0101',
 				'has_medical_fields', true,
 				'blood_type', 'O-',
 				'allergies', 'None known',
-				'medication', 'Albuterol',
+				'medication', 'asprin,  Albuterol ',
 				'has_contacts_list', true,
 				'emergency_contacts', jsonb_build_array(
 					jsonb_build_object(
 						'id', v_contact_keep_id,
 						'contact_name', 'Jordan Chen',
-						'contact_phone', '+14805550133',
+						'contact_phone', '(480) 555-0133',
 						'contact_relationship', 'Partner'
 					),
 					jsonb_build_object(
 						'id', null,
 						'contact_name', 'Taylor Diaz',
-						'contact_phone', '+14805550144',
+						'contact_phone', '1-480-555-0144',
 						'contact_relationship', 'Friend'
 					)
 				)
 			),
 			'sms', jsonb_build_object(
 				'is_explicit_profile_phone_clear', false,
-				'phone_for_subscription', '+16025559901',
+				'phone_for_subscription', '(602) 555-9901',
 				'active_requested', true,
 				'consent_source', 'profile',
 				'source_provided', true,
@@ -161,11 +566,21 @@ begin
 	);
 
 	if (v_result -> 'profile' ->> 'full_name') <> 'Maya Chen'
+		or (v_result -> 'profile' ->> 'phone') <> '+14805550101'
 		or (v_result -> 'profile' ->> 'email') <> 'rider901@example.com'
+		or ((v_result -> 'profile' ->> 'admin')::boolean) is not false
 		or ((v_result -> 'profile' -> 'metadata' ->> 'preserved_flag')::boolean) is not true
+		or (v_result -> 'profile' -> 'metadata' -> 'recommendation_context' ->> 'location') <> 'Tempe, AZ'
+		or (v_result -> 'profile' -> 'metadata' -> 'recommendation_context' -> 'interests') <> '["Road riding", "Night loops"]'::jsonb
+		or (v_result -> 'profile' -> 'metadata' -> 'recommendation_context' -> 'recommendation_focus') <> '["rides", "volunteer"]'::jsonb
 		or (v_result -> 'road_id_profile' ->> 'full_name') <> 'Maya L. Chen'
+		or (v_result -> 'road_id_profile' ->> 'phone') <> '+14805550101'
 		or (v_result -> 'road_id_profile' ->> 'blood_type') <> 'O-'
+		or (v_result -> 'road_id_profile' ->> 'medication') <> 'Aspirin, Albuterol'
 		or jsonb_array_length(v_result -> 'emergency_contacts') <> 2
+		or (v_result -> 'emergency_contacts' -> 0 ->> 'contact_phone') <> '+14805550133'
+		or (v_result -> 'emergency_contacts' -> 1 ->> 'contact_phone') <> '+14805550144'
+		or (v_result -> 'sms_subscription' ->> 'phone_e164') <> '+16025559901'
 		or (v_result ->> 'welcome_queued')::boolean is not true then
 		raise exception 'Unexpected atomic save result: %', v_result;
 	end if;
@@ -173,21 +588,30 @@ begin
 	if exists (select 1 from public.emergency_contacts where id = v_contact_drop_id) then
 		raise exception 'Removed emergency contact should have been deleted';
 	end if;
+end $$;
 
-	-- 4. Mid-RPC failure on a later table write (public.profiles) rolls back earlier SMS,
-	--    consent event, road_id_profiles, and emergency_contacts mutations in the same call.
-	execute $trg$
-		create function pg_temp.fail_profile_write_in_atomic_suite()
-		returns trigger
-		language plpgsql
-		as $fn$
-		begin
-			raise exception 'simulated_mid_save_profile_failure';
-		end;
-		$fn$;
-	$trg$;
-	execute 'create trigger trg_fail_profile_write_atomic before update on public.profiles for each row execute function pg_temp.fail_profile_write_in_atomic_suite()';
+-- 5. Mid-RPC failure on a later table write (public.profiles) rolls back earlier SMS,
+--    consent event, road_id_profiles, and emergency_contacts mutations in the same call.
+reset role;
+create function pg_temp.fail_profile_write_in_atomic_suite()
+returns trigger
+language plpgsql
+as $fn$
+begin
+	raise exception 'simulated_mid_save_profile_failure';
+end;
+$fn$;
+create trigger trg_fail_profile_write_atomic
+	before update on public.profiles
+	for each row execute function pg_temp.fail_profile_write_in_atomic_suite();
 
+set local role service_role;
+select set_config('request.jwt.claim.role', 'service_role', true);
+
+do $$
+declare
+	v_rider_id constant uuid := '00000000-0000-4000-8000-000000000901';
+begin
 	begin
 		perform public.save_unified_profile_workspace(
 			v_rider_id,
@@ -231,7 +655,6 @@ begin
 			end if;
 	end;
 
-	-- Verify SMS subscription was NOT deleted, contacts were NOT wiped, and medical/profile rows stayed intact.
 	if not exists (
 		select 1
 		from public.sms_subscriptions

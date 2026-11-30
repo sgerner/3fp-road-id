@@ -1,7 +1,8 @@
 -- Coordinate unified /profile workspace writes across sms_subscriptions,
 -- sms_consent_events, sms_outbox, sms_threads, sms_thread_members,
 -- road_id_profiles, emergency_contacts, and profiles inside a single
--- database transaction so mid-save failures roll back all prior writes.
+-- service-role database transaction with PostgreSQL-enforced validation
+-- and normalization so mid-save failures roll back all prior writes.
 
 create or replace function public.save_unified_profile_workspace(
 	p_user_id uuid,
@@ -14,19 +15,13 @@ set search_path = public, pg_temp
 as $function$
 declare
 	v_caller_role text := coalesce(nullif((select auth.role()), ''), current_user);
-	v_caller_uid uuid := (select auth.uid());
 	v_is_privileged_caller boolean := v_caller_role in ('service_role', 'supabase_admin', 'postgres');
 	v_now timestamptz := timezone('utc', now());
 
-	v_profile_input jsonb := coalesce(p_payload -> 'profile', '{}'::jsonb);
-	v_safety_input jsonb := coalesce(p_payload -> 'safety', '{}'::jsonb);
-	v_has_sms_plan boolean := (
-		p_payload is not null
-		and (p_payload ? 'sms')
-		and p_payload -> 'sms' is not null
-		and jsonb_typeof(p_payload -> 'sms') = 'object'
-	);
-	v_sms_input jsonb := case when v_has_sms_plan then p_payload -> 'sms' else '{}'::jsonb end;
+	v_profile_input jsonb;
+	v_safety_input jsonb;
+	v_has_sms_plan boolean := false;
+	v_sms_input jsonb := '{}'::jsonb;
 
 	v_current_profile public.profiles%rowtype;
 	v_has_current_profile boolean := false;
@@ -46,8 +41,11 @@ declare
 
 	-- SMS variables
 	v_is_explicit_clear boolean;
+	v_raw_sms_phone text;
+	v_sms_digits text;
 	v_phone_for_subscription text;
 	v_active_requested boolean;
+	v_raw_consent_source text;
 	v_consent_source text;
 	v_source_provided boolean;
 	v_consent_version text;
@@ -67,13 +65,19 @@ declare
 
 	-- Profile & safety variables
 	v_has_phone_input boolean;
+	v_raw_profile_phone text;
+	v_phone_digits text;
 	v_profile_phone text;
+	v_raw_avatar_url text;
 	v_effective_name text;
+	v_raw_effective_phone text;
 	v_effective_phone text;
 	v_allow_blank_identity boolean;
 	v_has_emergency_name boolean;
+	v_raw_emergency_name text;
 	v_emergency_full_name text;
 	v_has_emergency_phone boolean;
+	v_raw_emergency_phone text;
 	v_emergency_phone text;
 	v_has_medical_fields boolean;
 	v_has_contacts_list boolean;
@@ -81,20 +85,42 @@ declare
 	v_next_road_phone text;
 	v_next_blood_type text;
 	v_next_allergies text;
+	v_raw_medication text;
+	v_med_token text;
+	v_med_tokens text[] := '{}'::text[];
 	v_next_medication text;
 	v_should_write_road_id boolean;
 
 	v_contacts_input jsonb;
+	v_validated_contacts jsonb := '[]'::jsonb;
 	v_retained_ids bigint[] := '{}'::bigint[];
 	v_seen_ids text[] := '{}'::text[];
 	v_contact_elem jsonb;
 	v_contact_id_text text;
 	v_contact_name text;
+	v_raw_contact_phone text;
 	v_contact_phone text;
 	v_contact_relationship text;
 	v_saved_contacts_json jsonb := '[]'::jsonb;
 	v_primary_contact_name text := null;
 	v_primary_contact_phone text := null;
+
+	-- Recommendation context normalization variables
+	v_rc_input jsonb;
+	v_rc_location text;
+	v_rc_home_location jsonb;
+	v_hl_label text;
+	v_hl_lat double precision;
+	v_hl_lng double precision;
+	v_rc_interests jsonb := '[]'::jsonb;
+	v_seen_interests text[] := '{}'::text[];
+	v_rc_focus jsonb := '[]'::jsonb;
+	v_seen_focus text[] := '{}'::text[];
+	v_arr_elem jsonb;
+	v_item_text text;
+	v_rc_updated_raw text;
+	v_rc_updated_at timestamptz;
+	v_sanitized_rc jsonb := null;
 
 	v_profile_full_name text;
 	v_profile_avatar_url text;
@@ -103,6 +129,10 @@ declare
 	v_next_metadata jsonb;
 	v_linked_codes_json jsonb := '[]'::jsonb;
 begin
+	if not v_is_privileged_caller then
+		raise exception 'Profile workspace writes require service_role.' using errcode = '42501';
+	end if;
+
 	if p_user_id is null then
 		raise exception 'User ID is required.' using errcode = '22023';
 	end if;
@@ -111,12 +141,517 @@ begin
 		raise exception 'Invalid profile workspace payload.' using errcode = '22023';
 	end if;
 
-	if not v_is_privileged_caller then
-		if v_caller_uid is null or p_user_id is distinct from v_caller_uid then
-			raise exception 'Not authorized to modify this profile.' using errcode = '42501';
+	if (p_payload ? 'profile')
+		and p_payload -> 'profile' is not null
+		and jsonb_typeof(p_payload -> 'profile') not in ('object', 'null') then
+		raise exception 'Invalid profile payload.' using errcode = '22023';
+	end if;
+
+	if (p_payload ? 'safety')
+		and p_payload -> 'safety' is not null
+		and jsonb_typeof(p_payload -> 'safety') not in ('object', 'null') then
+		raise exception 'Invalid safety payload.' using errcode = '22023';
+	end if;
+
+	if (p_payload ? 'sms')
+		and p_payload -> 'sms' is not null
+		and jsonb_typeof(p_payload -> 'sms') not in ('object', 'null') then
+		raise exception 'Invalid SMS payload.' using errcode = '22023';
+	end if;
+
+	v_profile_input := case
+		when jsonb_typeof(p_payload -> 'profile') = 'object' then p_payload -> 'profile'
+		else '{}'::jsonb
+	end;
+	v_safety_input := case
+		when jsonb_typeof(p_payload -> 'safety') = 'object' then p_payload -> 'safety'
+		else '{}'::jsonb
+	end;
+	v_has_sms_plan := jsonb_typeof(p_payload -> 'sms') = 'object';
+	if v_has_sms_plan then
+		v_sms_input := p_payload -> 'sms';
+	end if;
+
+	if not exists (select 1 from auth.users u where u.id = p_user_id) then
+		raise exception 'Target user does not exist.' using errcode = '22023';
+	end if;
+
+	-- Validate & normalize profile inputs before performing any table writes.
+	if (v_profile_input ? 'full_name')
+		and jsonb_typeof(v_profile_input -> 'full_name') not in ('string', 'null') then
+		raise exception 'Invalid profile full_name.' using errcode = '22023';
+	end if;
+	if (v_profile_input ? 'bio')
+		and jsonb_typeof(v_profile_input -> 'bio') not in ('string', 'null') then
+		raise exception 'Invalid profile bio.' using errcode = '22023';
+	end if;
+	if (v_profile_input ? 'avatar_url')
+		and jsonb_typeof(v_profile_input -> 'avatar_url') not in ('string', 'null') then
+		raise exception 'Invalid avatar URL.' using errcode = '22023';
+	end if;
+	if (v_profile_input ? 'has_phone_input')
+		and jsonb_typeof(v_profile_input -> 'has_phone_input') not in ('boolean', 'null') then
+		raise exception 'Invalid has_phone_input flag.' using errcode = '22023';
+	end if;
+	if (v_profile_input ? 'phone')
+		and jsonb_typeof(v_profile_input -> 'phone') not in ('string', 'null') then
+		raise exception 'Enter a valid phone number.' using errcode = '22023';
+	end if;
+
+	v_profile_full_name := nullif(left(btrim(coalesce(v_profile_input ->> 'full_name', '')), 120), '');
+	v_profile_bio := nullif(left(btrim(coalesce(v_profile_input ->> 'bio', '')), 600), '');
+
+	v_raw_avatar_url := btrim(coalesce(v_profile_input ->> 'avatar_url', ''));
+	if v_raw_avatar_url <> '' then
+		if length(v_raw_avatar_url) > 2000 or v_raw_avatar_url !~* '^https?://' then
+			raise exception 'Invalid avatar URL.' using errcode = '22023';
 		end if;
-		if v_has_sms_plan then
-			raise exception 'SMS preference writes require service_role.' using errcode = '42501';
+		v_profile_avatar_url := v_raw_avatar_url;
+	else
+		v_profile_avatar_url := null;
+	end if;
+
+	v_has_phone_input := coalesce(
+		(v_profile_input ->> 'has_phone_input')::boolean,
+		(v_profile_input ? 'phone'),
+		false
+	);
+	v_profile_phone := null;
+	if v_has_phone_input then
+		v_raw_profile_phone := btrim(coalesce(v_profile_input ->> 'phone', ''));
+		if length(v_raw_profile_phone) > 64 then
+			raise exception 'Enter a valid phone number.' using errcode = '22023';
+		end if;
+		if v_raw_profile_phone <> '' then
+			v_phone_digits := regexp_replace(v_raw_profile_phone, '\D', '', 'g');
+			if left(v_raw_profile_phone, 1) = '+' then
+				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
+					v_profile_phone := '+' || v_phone_digits;
+				else
+					raise exception 'Enter a valid phone number.' using errcode = '22023';
+				end if;
+			elsif length(v_phone_digits) = 10 then
+				v_profile_phone := '+1' || v_phone_digits;
+			elsif length(v_phone_digits) = 11 and left(v_phone_digits, 1) = '1' then
+				v_profile_phone := '+' || v_phone_digits;
+			else
+				raise exception 'Enter a valid phone number.' using errcode = '22023';
+			end if;
+		end if;
+	end if;
+
+	-- Validate & canonicalize recommendation_context to match JS normalization.
+	if (v_profile_input ? 'recommendation_context')
+		and jsonb_typeof(v_profile_input -> 'recommendation_context') <> 'null' then
+		if jsonb_typeof(v_profile_input -> 'recommendation_context') <> 'object' then
+			raise exception 'Invalid recommendation_context.' using errcode = '22023';
+		end if;
+		v_rc_input := v_profile_input -> 'recommendation_context';
+
+		if exists (
+			select 1
+			from jsonb_object_keys(v_rc_input) as rc_keys(key_name)
+			where rc_keys.key_name not in (
+				'location',
+				'home_location',
+				'interests',
+				'recommendation_focus',
+				'updated_at'
+			)
+		) then
+			raise exception 'Unexpected key in recommendation_context.' using errcode = '22023';
+		end if;
+
+		if (v_rc_input ? 'location')
+			and jsonb_typeof(v_rc_input -> 'location') not in ('string', 'null') then
+			raise exception 'Invalid recommendation_context.location.' using errcode = '22023';
+		end if;
+		v_rc_location := left(btrim(coalesce(v_rc_input ->> 'location', '')), 120);
+
+		if not (v_rc_input ? 'home_location')
+			or jsonb_typeof(v_rc_input -> 'home_location') = 'null' then
+			v_rc_home_location := 'null'::jsonb;
+		else
+			if jsonb_typeof(v_rc_input -> 'home_location') <> 'object' then
+				raise exception 'Invalid recommendation_context.home_location.' using errcode = '22023';
+			end if;
+			if exists (
+				select 1
+				from jsonb_object_keys(v_rc_input -> 'home_location') as hl_keys(key_name)
+				where hl_keys.key_name not in ('label', 'latitude', 'longitude')
+			) then
+				raise exception 'Unexpected key in recommendation_context.home_location.' using errcode = '22023';
+			end if;
+			if (v_rc_input -> 'home_location' ? 'label')
+				and jsonb_typeof(v_rc_input -> 'home_location' -> 'label') not in ('string', 'null') then
+				raise exception 'Invalid recommendation_context.home_location.label.' using errcode = '22023';
+			end if;
+			if (v_rc_input -> 'home_location' ? 'latitude')
+				and jsonb_typeof(v_rc_input -> 'home_location' -> 'latitude') not in ('number', 'null') then
+				raise exception 'Invalid recommendation_context.home_location.latitude.' using errcode = '22023';
+			end if;
+			if (v_rc_input -> 'home_location' ? 'longitude')
+				and jsonb_typeof(v_rc_input -> 'home_location' -> 'longitude') not in ('number', 'null') then
+				raise exception 'Invalid recommendation_context.home_location.longitude.' using errcode = '22023';
+			end if;
+
+			v_hl_label := coalesce(
+				nullif(left(btrim(coalesce(v_rc_input -> 'home_location' ->> 'label', '')), 120), ''),
+				v_rc_location
+			);
+			v_hl_lat := case
+				when jsonb_typeof(v_rc_input -> 'home_location' -> 'latitude') = 'number'
+					then (v_rc_input -> 'home_location' ->> 'latitude')::double precision
+				else null
+			end;
+			v_hl_lng := case
+				when jsonb_typeof(v_rc_input -> 'home_location' -> 'longitude') = 'number'
+					then (v_rc_input -> 'home_location' ->> 'longitude')::double precision
+				else null
+			end;
+			if v_hl_lat is not null and (v_hl_lat < -90 or v_hl_lat > 90) then
+				raise exception 'recommendation_context.home_location.latitude out of range.' using errcode = '22023';
+			end if;
+			if v_hl_lng is not null and (v_hl_lng < -180 or v_hl_lng > 180) then
+				raise exception 'recommendation_context.home_location.longitude out of range.' using errcode = '22023';
+			end if;
+
+			if v_rc_location = '' then
+				v_rc_home_location := 'null'::jsonb;
+			else
+				v_rc_home_location := jsonb_build_object(
+					'label', v_hl_label,
+					'latitude', v_hl_lat,
+					'longitude', v_hl_lng
+				);
+			end if;
+		end if;
+
+		if (v_rc_input ? 'interests') and jsonb_typeof(v_rc_input -> 'interests') <> 'null' then
+			if jsonb_typeof(v_rc_input -> 'interests') <> 'array' then
+				raise exception 'Invalid recommendation_context.interests.' using errcode = '22023';
+			end if;
+			for v_arr_elem in
+				select value from jsonb_array_elements(v_rc_input -> 'interests')
+			loop
+				if jsonb_typeof(v_arr_elem) <> 'string' then
+					raise exception 'Invalid interest entry.' using errcode = '22023';
+				end if;
+				v_item_text := left(btrim(v_arr_elem #>> '{}'), 40);
+				if v_item_text = '' or lower(v_item_text) = any(v_seen_interests) then
+					continue;
+				end if;
+				v_seen_interests := array_append(v_seen_interests, lower(v_item_text));
+				v_rc_interests := v_rc_interests || to_jsonb(v_item_text);
+				exit when jsonb_array_length(v_rc_interests) >= 12;
+			end loop;
+		end if;
+
+		if (v_rc_input ? 'recommendation_focus')
+			and jsonb_typeof(v_rc_input -> 'recommendation_focus') <> 'null' then
+			if jsonb_typeof(v_rc_input -> 'recommendation_focus') <> 'array' then
+				raise exception 'Invalid recommendation_context.recommendation_focus.' using errcode = '22023';
+			end if;
+			for v_arr_elem in
+				select value from jsonb_array_elements(v_rc_input -> 'recommendation_focus')
+			loop
+				if jsonb_typeof(v_arr_elem) <> 'string' then
+					raise exception 'Invalid recommendation_focus entry.' using errcode = '22023';
+				end if;
+				v_item_text := lower(left(btrim(v_arr_elem #>> '{}'), 20));
+				if v_item_text = '' then
+					continue;
+				end if;
+				if v_item_text not in ('groups', 'rides', 'volunteer') then
+					raise exception 'Invalid recommendation_focus value.' using errcode = '22023';
+				end if;
+				if v_item_text = any(v_seen_focus) then
+					continue;
+				end if;
+				v_seen_focus := array_append(v_seen_focus, v_item_text);
+				v_rc_focus := v_rc_focus || to_jsonb(v_item_text);
+			end loop;
+		end if;
+
+		if (v_rc_input ? 'updated_at') and jsonb_typeof(v_rc_input -> 'updated_at') <> 'null' then
+			if jsonb_typeof(v_rc_input -> 'updated_at') <> 'string' then
+				raise exception 'Invalid recommendation_context.updated_at.' using errcode = '22023';
+			end if;
+			v_rc_updated_raw := btrim(v_rc_input ->> 'updated_at');
+			if v_rc_updated_raw = '' then
+				v_rc_updated_at := v_now;
+			else
+				begin
+					v_rc_updated_at := v_rc_updated_raw::timestamptz;
+				exception
+					when others then
+						raise exception 'Invalid recommendation_context.updated_at timestamp.' using errcode = '22023';
+				end;
+			end if;
+		else
+			v_rc_updated_at := v_now;
+		end if;
+
+		v_sanitized_rc := jsonb_build_object(
+			'location', v_rc_location,
+			'home_location', v_rc_home_location,
+			'interests', v_rc_interests,
+			'recommendation_focus', v_rc_focus,
+			'updated_at', to_char(timezone('utc', v_rc_updated_at), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+		);
+	end if;
+
+	-- Validate & normalize safety and emergency contact inputs before locking or mutating rows.
+	if (v_safety_input ? 'allow_blank_identity')
+		and jsonb_typeof(v_safety_input -> 'allow_blank_identity') not in ('boolean', 'null') then
+		raise exception 'Invalid allow_blank_identity flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_emergency_name')
+		and jsonb_typeof(v_safety_input -> 'has_emergency_name') not in ('boolean', 'null') then
+		raise exception 'Invalid has_emergency_name flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_emergency_phone')
+		and jsonb_typeof(v_safety_input -> 'has_emergency_phone') not in ('boolean', 'null') then
+		raise exception 'Invalid has_emergency_phone flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_medical_fields')
+		and jsonb_typeof(v_safety_input -> 'has_medical_fields') not in ('boolean', 'null') then
+		raise exception 'Invalid has_medical_fields flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_contacts_list')
+		and jsonb_typeof(v_safety_input -> 'has_contacts_list') not in ('boolean', 'null') then
+		raise exception 'Invalid has_contacts_list flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'effective_phone')
+		and jsonb_typeof(v_safety_input -> 'effective_phone') not in ('string', 'null') then
+		raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+	end if;
+
+	v_allow_blank_identity := coalesce((v_safety_input ->> 'allow_blank_identity')::boolean, false);
+	v_has_emergency_name := coalesce((v_safety_input ->> 'has_emergency_name')::boolean, false);
+	v_has_emergency_phone := coalesce((v_safety_input ->> 'has_emergency_phone')::boolean, false);
+	v_has_medical_fields := coalesce((v_safety_input ->> 'has_medical_fields')::boolean, false);
+	v_has_contacts_list := coalesce((v_safety_input ->> 'has_contacts_list')::boolean, false);
+
+	v_emergency_full_name := '';
+	if v_has_emergency_name then
+		v_raw_emergency_name := btrim(coalesce(v_safety_input ->> 'emergency_full_name', ''));
+		if length(v_raw_emergency_name) > 200 then
+			raise exception 'Emergency name is too long.' using errcode = '22023';
+		end if;
+		v_emergency_full_name := v_raw_emergency_name;
+	end if;
+
+	v_emergency_phone := '';
+	if v_has_emergency_phone then
+		v_raw_emergency_phone := btrim(coalesce(v_safety_input ->> 'emergency_phone', ''));
+		if length(v_raw_emergency_phone) > 64 then
+			raise exception 'Emergency card phone number is too long.' using errcode = '22023';
+		end if;
+		if v_raw_emergency_phone <> '' then
+			v_phone_digits := regexp_replace(v_raw_emergency_phone, '\D', '', 'g');
+			if length(v_phone_digits) < 7 then
+				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+			end if;
+			if left(v_raw_emergency_phone, 1) = '+' then
+				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
+					v_emergency_phone := '+' || v_phone_digits;
+				else
+					v_emergency_phone := v_raw_emergency_phone;
+				end if;
+			elsif length(v_phone_digits) = 10 then
+				v_emergency_phone := '+1' || v_phone_digits;
+			elsif length(v_phone_digits) = 11 and left(v_phone_digits, 1) = '1' then
+				v_emergency_phone := '+' || v_phone_digits;
+			else
+				v_emergency_phone := v_raw_emergency_phone;
+			end if;
+		end if;
+	end if;
+
+	if v_has_medical_fields then
+		v_next_blood_type := btrim(coalesce(v_safety_input ->> 'blood_type', ''));
+		if v_next_blood_type not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
+			raise exception 'Select a valid blood type.' using errcode = '22023';
+		end if;
+		v_next_allergies := left(btrim(coalesce(v_safety_input ->> 'allergies', '')), 2000);
+		v_raw_medication := left(btrim(coalesce(v_safety_input ->> 'medication', '')), 2000);
+		v_med_tokens := '{}'::text[];
+		if v_raw_medication <> '' then
+			foreach v_med_token in array string_to_array(v_raw_medication, ',')
+			loop
+				v_med_token := btrim(v_med_token);
+				if v_med_token = '' then
+					continue;
+				end if;
+				if lower(v_med_token) = 'asprin' then
+					v_med_token := 'Aspirin';
+				end if;
+				v_med_tokens := array_append(v_med_tokens, v_med_token);
+			end loop;
+		end if;
+		v_next_medication := left(array_to_string(v_med_tokens, ', '), 2000);
+	end if;
+
+	if v_has_contacts_list then
+		if not (v_safety_input ? 'emergency_contacts')
+			or jsonb_typeof(v_safety_input -> 'emergency_contacts') <> 'array' then
+			raise exception 'Invalid emergency contacts list.' using errcode = '22023';
+		end if;
+		v_contacts_input := v_safety_input -> 'emergency_contacts';
+		if jsonb_array_length(v_contacts_input) > 10 then
+			raise exception 'You can save up to 10 emergency contacts.' using errcode = '22023';
+		end if;
+
+		for v_contact_elem in
+			select value from jsonb_array_elements(v_contacts_input)
+		loop
+			if jsonb_typeof(v_contact_elem) <> 'object' then
+				raise exception 'Invalid emergency contact entry.' using errcode = '22023';
+			end if;
+			v_contact_id_text := nullif(btrim(coalesce(v_contact_elem ->> 'id', '')), '');
+			v_contact_name := btrim(coalesce(v_contact_elem ->> 'contact_name', ''));
+			v_raw_contact_phone := btrim(coalesce(v_contact_elem ->> 'contact_phone', ''));
+			v_contact_relationship := btrim(coalesce(v_contact_elem ->> 'contact_relationship', ''));
+
+			if v_contact_name = '' and v_raw_contact_phone = '' and v_contact_relationship = '' then
+				continue;
+			end if;
+
+			if v_contact_name = '' then
+				raise exception 'Enter a name for each emergency contact.' using errcode = '22023';
+			end if;
+			if length(v_contact_name) > 200 then
+				raise exception 'Emergency contact name is too long.' using errcode = '22023';
+			end if;
+			if v_raw_contact_phone = '' then
+				raise exception 'Enter a valid phone number for each emergency contact.' using errcode = '22023';
+			end if;
+			if length(v_raw_contact_phone) > 64 then
+				raise exception 'Emergency contact phone number is too long.' using errcode = '22023';
+			end if;
+			v_phone_digits := regexp_replace(v_raw_contact_phone, '\D', '', 'g');
+			if length(v_phone_digits) < 7 then
+				raise exception 'Enter a valid phone number for each emergency contact.' using errcode = '22023';
+			end if;
+			if length(v_contact_relationship) > 120 then
+				raise exception 'Emergency contact relationship is too long.' using errcode = '22023';
+			end if;
+
+			if left(v_raw_contact_phone, 1) = '+' then
+				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
+					v_contact_phone := '+' || v_phone_digits;
+				else
+					v_contact_phone := v_raw_contact_phone;
+				end if;
+			elsif length(v_phone_digits) = 10 then
+				v_contact_phone := '+1' || v_phone_digits;
+			elsif length(v_phone_digits) = 11 and left(v_phone_digits, 1) = '1' then
+				v_contact_phone := '+' || v_phone_digits;
+			else
+				v_contact_phone := v_raw_contact_phone;
+			end if;
+
+			v_validated_contacts := v_validated_contacts || jsonb_build_object(
+				'id', v_contact_id_text,
+				'contact_name', v_contact_name,
+				'contact_phone', v_contact_phone,
+				'contact_relationship', v_contact_relationship
+			);
+		end loop;
+	end if;
+
+	-- Validate & normalize SMS mutation inputs before locking or mutating rows.
+	if v_has_sms_plan then
+		if (v_sms_input ? 'is_explicit_profile_phone_clear')
+			and jsonb_typeof(v_sms_input -> 'is_explicit_profile_phone_clear') not in ('boolean', 'null') then
+			raise exception 'Invalid SMS clear flag.' using errcode = '22023';
+		end if;
+		if (v_sms_input ? 'active_requested')
+			and jsonb_typeof(v_sms_input -> 'active_requested') not in ('boolean', 'null') then
+			raise exception 'Invalid SMS active_requested flag.' using errcode = '22023';
+		end if;
+		if (v_sms_input ? 'source_provided')
+			and jsonb_typeof(v_sms_input -> 'source_provided') not in ('boolean', 'null') then
+			raise exception 'Invalid SMS source_provided flag.' using errcode = '22023';
+		end if;
+		if (v_sms_input ? 'welcome_segments')
+			and jsonb_typeof(v_sms_input -> 'welcome_segments') not in ('number', 'null') then
+			raise exception 'Invalid SMS welcome_segments.' using errcode = '22023';
+		end if;
+
+		v_is_explicit_clear := coalesce((v_sms_input ->> 'is_explicit_profile_phone_clear')::boolean, false);
+		v_raw_sms_phone := btrim(coalesce(v_sms_input ->> 'phone_for_subscription', ''));
+		v_active_requested := coalesce((v_sms_input ->> 'active_requested')::boolean, false);
+		v_raw_consent_source := lower(btrim(coalesce(v_sms_input ->> 'consent_source', '')));
+		if v_raw_consent_source = '' then
+			v_consent_source := 'profile';
+		elsif v_raw_consent_source in (
+			'profile',
+			'ride-rsvp',
+			'ride-rsvp-admin-messages',
+			'volunteer-signup',
+			'volunteer-signup-admin-messages',
+			'volunteer-management'
+		) then
+			v_consent_source := v_raw_consent_source;
+		else
+			raise exception 'Invalid SMS consent source.' using errcode = '22023';
+		end if;
+		v_source_provided := coalesce((v_sms_input ->> 'source_provided')::boolean, false);
+		v_consent_version := coalesce(nullif(btrim(v_sms_input ->> 'consent_version'), ''), '2026-09-23');
+		v_consent_text := coalesce(
+			nullif(btrim(v_sms_input ->> 'consent_text'), ''),
+			'By checking the SMS consent box or selecting “Agree & enable SMS,” I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'
+		);
+		v_welcome_body := coalesce(
+			nullif(btrim(v_sms_input ->> 'welcome_body'), ''),
+			'3FP: You are subscribed to selected updates. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.'
+		);
+		v_welcome_segments := greatest(1, coalesce((v_sms_input ->> 'welcome_segments')::integer, 1));
+		if (v_sms_input ? 'categories')
+			and v_sms_input -> 'categories' is not null
+			and jsonb_typeof(v_sms_input -> 'categories') not in ('object', 'null') then
+			raise exception 'Invalid SMS categories payload.' using errcode = '22023';
+		end if;
+		v_categories := case
+			when jsonb_typeof(v_sms_input -> 'categories') = 'object' then v_sms_input -> 'categories'
+			else '{}'::jsonb
+		end;
+		if ((v_categories ? 'ride_reminders') and jsonb_typeof(v_categories -> 'ride_reminders') not in ('boolean', 'null'))
+			or ((v_categories ? 'volunteer_reminders') and jsonb_typeof(v_categories -> 'volunteer_reminders') not in ('boolean', 'null'))
+			or ((v_categories ? 'admin_messages') and jsonb_typeof(v_categories -> 'admin_messages') not in ('boolean', 'null'))
+			or ((v_categories ? 'bike_valet_messages') and jsonb_typeof(v_categories -> 'bike_valet_messages') not in ('boolean', 'null')) then
+			raise exception 'Invalid SMS category flag.' using errcode = '22023';
+		end if;
+		v_ride_reminders := coalesce((v_categories ->> 'ride_reminders')::boolean, false);
+		v_volunteer_reminders := coalesce((v_categories ->> 'volunteer_reminders')::boolean, false);
+		v_admin_messages := coalesce((v_categories ->> 'admin_messages')::boolean, false);
+		v_bike_valet_messages := coalesce((v_categories ->> 'bike_valet_messages')::boolean, false);
+
+		v_phone_for_subscription := '';
+		if not v_is_explicit_clear and v_raw_sms_phone <> '' then
+			v_sms_digits := regexp_replace(v_raw_sms_phone, '\D', '', 'g');
+			if left(v_raw_sms_phone, 1) = '+' then
+				if length(v_sms_digits) between 8 and 15 and left(v_sms_digits, 1) <> '0' then
+					v_phone_for_subscription := '+' || v_sms_digits;
+				else
+					raise exception 'Enter a valid mobile number.' using errcode = '22023';
+				end if;
+			elsif length(v_sms_digits) = 10 then
+				v_phone_for_subscription := '+1' || v_sms_digits;
+			elsif length(v_sms_digits) = 11 and left(v_sms_digits, 1) = '1' then
+				v_phone_for_subscription := '+' || v_sms_digits;
+			else
+				raise exception 'Enter a valid mobile number.' using errcode = '22023';
+			end if;
+
+			if v_active_requested
+				and not (v_ride_reminders or v_volunteer_reminders or v_admin_messages or v_bike_valet_messages) then
+				raise exception 'Select at least one SMS category before enabling active SMS.' using errcode = '22023';
+			end if;
+		elsif not v_is_explicit_clear and v_active_requested then
+			raise exception 'Enter a valid mobile number before enabling SMS updates.' using errcode = '22023';
 		end if;
 	end if;
 
@@ -153,27 +688,6 @@ begin
 
 	-- 1. SMS preferences, consent audit events, thread closures, and outbox updates
 	if v_has_sms_plan then
-		v_is_explicit_clear := coalesce((v_sms_input ->> 'is_explicit_profile_phone_clear')::boolean, false);
-		v_phone_for_subscription := btrim(coalesce(v_sms_input ->> 'phone_for_subscription', ''));
-		v_active_requested := coalesce((v_sms_input ->> 'active_requested')::boolean, false);
-		v_consent_source := coalesce(nullif(btrim(v_sms_input ->> 'consent_source'), ''), 'profile');
-		v_source_provided := coalesce((v_sms_input ->> 'source_provided')::boolean, false);
-		v_consent_version := coalesce(nullif(btrim(v_sms_input ->> 'consent_version'), ''), '2026-09-23');
-		v_consent_text := coalesce(
-			nullif(btrim(v_sms_input ->> 'consent_text'), ''),
-			'By checking the SMS consent box or selecting “Agree & enable SMS,” I agree to receive recurring 3 Feet Please SMS messages about the categories I select. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, START to rejoin, or HELP for help.'
-		);
-		v_welcome_body := coalesce(
-			nullif(btrim(v_sms_input ->> 'welcome_body'), ''),
-			'3FP: You are subscribed to selected updates. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.'
-		);
-		v_welcome_segments := greatest(1, coalesce((v_sms_input ->> 'welcome_segments')::integer, 1));
-		v_categories := coalesce(v_sms_input -> 'categories', '{}'::jsonb);
-		v_ride_reminders := coalesce((v_categories ->> 'ride_reminders')::boolean, false);
-		v_volunteer_reminders := coalesce((v_categories ->> 'volunteer_reminders')::boolean, false);
-		v_admin_messages := coalesce((v_categories ->> 'admin_messages')::boolean, false);
-		v_bike_valet_messages := coalesce((v_categories ->> 'bike_valet_messages')::boolean, false);
-
 		if v_is_explicit_clear and v_has_existing_sms then
 			update public.sms_outbox
 			set status = 'cancelled',
@@ -523,31 +1037,57 @@ begin
 	end if;
 
 	-- 2. Road ID emergency profile upsert
-	v_has_phone_input := coalesce((v_profile_input ->> 'has_phone_input')::boolean, false);
-	v_profile_phone := nullif(btrim(coalesce(v_profile_input ->> 'phone', '')), '');
-	v_effective_name := left(btrim(coalesce(v_safety_input ->> 'effective_name', v_profile_input ->> 'full_name', '')), 200);
-	v_effective_phone := left(
-		btrim(
-			case
-				when v_safety_input ? 'effective_phone' then coalesce(v_safety_input ->> 'effective_phone', '')
-				when v_has_phone_input then coalesce(v_profile_phone, '')
-				else coalesce(
+	v_effective_name := left(
+		btrim(coalesce(v_safety_input ->> 'effective_name', v_profile_full_name, '')),
+		200
+	);
+
+	if v_safety_input ? 'effective_phone' then
+		v_raw_effective_phone := btrim(coalesce(v_safety_input ->> 'effective_phone', ''));
+		if length(v_raw_effective_phone) > 64 then
+			raise exception 'Emergency card phone number is too long.' using errcode = '22023';
+		end if;
+		if v_raw_effective_phone = '' then
+			v_effective_phone := '';
+		elsif not v_has_phone_input
+			and v_raw_effective_phone in (
+				btrim(coalesce(v_current_profile.phone, '')),
+				btrim(coalesce(v_current_road_id.phone, ''))
+			) then
+			v_effective_phone := v_raw_effective_phone;
+		else
+			v_phone_digits := regexp_replace(v_raw_effective_phone, '\D', '', 'g');
+			if length(v_phone_digits) < 7 then
+				raise exception 'Enter a valid phone number for your Emergency ID card.' using errcode = '22023';
+			end if;
+			if left(v_raw_effective_phone, 1) = '+' then
+				if length(v_phone_digits) between 8 and 15 and left(v_phone_digits, 1) <> '0' then
+					v_effective_phone := '+' || v_phone_digits;
+				else
+					v_effective_phone := v_raw_effective_phone;
+				end if;
+			elsif length(v_phone_digits) = 10 then
+				v_effective_phone := '+1' || v_phone_digits;
+			elsif length(v_phone_digits) = 11 and left(v_phone_digits, 1) = '1' then
+				v_effective_phone := '+' || v_phone_digits;
+			else
+				v_effective_phone := v_raw_effective_phone;
+			end if;
+		end if;
+	elsif v_has_phone_input then
+		v_effective_phone := coalesce(v_profile_phone, '');
+	else
+		v_effective_phone := left(
+			btrim(
+				coalesce(
 					nullif(btrim(coalesce(v_current_profile.phone, '')), ''),
 					nullif(btrim(coalesce(v_current_road_id.phone, '')), ''),
 					''
 				)
-			end
-		),
-		64
-	);
-
-	v_allow_blank_identity := coalesce((v_safety_input ->> 'allow_blank_identity')::boolean, false);
-	v_has_emergency_name := coalesce((v_safety_input ->> 'has_emergency_name')::boolean, false);
-	v_emergency_full_name := left(btrim(coalesce(v_safety_input ->> 'emergency_full_name', '')), 200);
-	v_has_emergency_phone := coalesce((v_safety_input ->> 'has_emergency_phone')::boolean, false);
-	v_emergency_phone := left(btrim(coalesce(v_safety_input ->> 'emergency_phone', '')), 64);
-	v_has_medical_fields := coalesce((v_safety_input ->> 'has_medical_fields')::boolean, false);
-	v_has_contacts_list := coalesce((v_safety_input ->> 'has_contacts_list')::boolean, false);
+			),
+			64
+		);
+	end if;
 
 	v_next_road_name := coalesce(
 		case
@@ -566,11 +1106,7 @@ begin
 		''
 	);
 
-	if v_has_medical_fields then
-		v_next_blood_type := left(btrim(coalesce(v_safety_input ->> 'blood_type', '')), 64);
-		v_next_allergies := left(btrim(coalesce(v_safety_input ->> 'allergies', '')), 2000);
-		v_next_medication := left(btrim(coalesce(v_safety_input ->> 'medication', '')), 2000);
-	else
+	if not v_has_medical_fields then
 		v_next_blood_type := left(btrim(coalesce(v_current_road_id.blood_type, '')), 64);
 		v_next_allergies := left(btrim(coalesce(v_current_road_id.allergies, '')), 2000);
 		v_next_medication := left(btrim(coalesce(v_current_road_id.medication, '')), 2000);
@@ -616,19 +1152,13 @@ begin
 
 	-- 3. Emergency contacts reconciliation (deletes, updates, inserts)
 	if v_has_contacts_list then
-		v_contacts_input := case
-			when jsonb_typeof(v_safety_input -> 'emergency_contacts') = 'array'
-				then v_safety_input -> 'emergency_contacts'
-			else '[]'::jsonb
-		end;
-
 		select coalesce(array_agg(distinct ec.id), '{}'::bigint[])
 		into v_retained_ids
 		from public.emergency_contacts ec
 		where ec.profile_id = p_user_id
 			and exists (
 				select 1
-				from jsonb_array_elements(v_contacts_input) elem
+				from jsonb_array_elements(v_validated_contacts) elem
 				where nullif(btrim(coalesce(elem ->> 'id', '')), '') = ec.id::text
 			);
 
@@ -637,16 +1167,12 @@ begin
 			and not (ec.id = any(v_retained_ids));
 
 		for v_contact_elem in
-			select value from jsonb_array_elements(v_contacts_input)
+			select value from jsonb_array_elements(v_validated_contacts)
 		loop
 			v_contact_id_text := nullif(btrim(coalesce(v_contact_elem ->> 'id', '')), '');
-			v_contact_name := left(btrim(coalesce(v_contact_elem ->> 'contact_name', '')), 200);
-			v_contact_phone := left(btrim(coalesce(v_contact_elem ->> 'contact_phone', '')), 64);
-			v_contact_relationship := left(btrim(coalesce(v_contact_elem ->> 'contact_relationship', '')), 120);
-
-			if v_contact_name = '' and v_contact_phone = '' and v_contact_relationship = '' then
-				continue;
-			end if;
+			v_contact_name := v_contact_elem ->> 'contact_name';
+			v_contact_phone := v_contact_elem ->> 'contact_phone';
+			v_contact_relationship := v_contact_elem ->> 'contact_relationship';
 
 			if v_contact_id_text is not null
 				and not (v_contact_id_text = any(v_seen_ids))
@@ -704,21 +1230,16 @@ begin
 	end if;
 
 	-- 4. Rider profile upsert (preserving privileged admin & email fields and sibling metadata keys)
-	v_profile_full_name := nullif(left(btrim(coalesce(v_profile_input ->> 'full_name', '')), 120), '');
-	v_profile_avatar_url := nullif(left(btrim(coalesce(v_profile_input ->> 'avatar_url', '')), 2000), '');
-	v_profile_bio := nullif(left(btrim(coalesce(v_profile_input ->> 'bio', '')), 600), '');
-
 	v_base_metadata := case
 		when v_has_current_profile and jsonb_typeof(v_current_profile.metadata) = 'object'
 			then v_current_profile.metadata
 		else '{}'::jsonb
 	end;
-	if v_profile_input ? 'recommendation_context'
-		and jsonb_typeof(v_profile_input -> 'recommendation_context') = 'object' then
+	if v_sanitized_rc is not null then
 		v_next_metadata := jsonb_set(
 			v_base_metadata,
 			'{recommendation_context}',
-			v_profile_input -> 'recommendation_context',
+			v_sanitized_rc,
 			true
 		);
 	else
@@ -819,4 +1340,4 @@ $function$;
 revoke all on function public.save_unified_profile_workspace(uuid, jsonb)
 	from public, anon, authenticated;
 grant execute on function public.save_unified_profile_workspace(uuid, jsonb)
-	to authenticated, service_role;
+	to service_role;
