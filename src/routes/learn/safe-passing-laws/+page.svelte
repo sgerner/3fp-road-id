@@ -3,6 +3,7 @@
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
+	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import { onMount, untrack } from 'svelte';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
@@ -13,6 +14,7 @@
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
+		THREE_FEET_LAWS_NATIONAL_SOURCES,
 		computeSafePassingLawCounts,
 		normalizeLawStatusFilter
 	} from '#lib/laws/safePassingLaws.js';
@@ -74,7 +76,7 @@
 	}
 
 	const pageTitle = 'State Safe-Passing Laws · 50 States & D.C. Directory · 3 Feet Please';
-	const pageDescription = `Look up bicycle safe-passing laws, minimum buffer distances, and statute citations across all 50 U.S. states and Washington, D.C. (${counts.rule} specific passing rules, ${counts.noSpecificLaw} general-care jurisdictions).`;
+	const pageDescription = `Look up bicycle safe-passing laws, minimum buffer distances, and statute citations across all 50 U.S. states and Washington, D.C. (${counts.rule} specific passing rules and ${counts.noSpecificLaw} general-care jurisdictions as of ${THREE_FEET_LAWS_LAST_REVIEWED}; citing official state statutes, DMV handbooks, NCSL, and League of American Bicyclists).`;
 	const canonicalUrl = $derived(buildCanonicalUrl(page.url));
 	const structuredData = $derived({
 		'@context': 'https://schema.org',
@@ -83,6 +85,8 @@
 		description: pageDescription,
 		url: buildAbsoluteUrl(page.url.origin, '/learn/safe-passing-laws'),
 		temporalCoverage: THREE_FEET_LAWS_LAST_REVIEWED,
+		dateModified: THREE_FEET_LAWS_LAST_REVIEWED,
+		isBasedOn: THREE_FEET_LAWS_NATIONAL_SOURCES.map((source) => source.url),
 		creator: {
 			'@type': 'Organization',
 			name: '3 Feet Please',
@@ -105,7 +109,7 @@
 		<div class="grid items-start gap-8 lg:grid-cols-12">
 			<div class="border-primary-500 flex flex-col gap-4 border-l-4 pl-5 lg:col-span-8">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-					50 States + D.C. · Statute Directory
+					50 States + D.C. · Statute Directory · Last Reviewed {THREE_FEET_LAWS_LAST_REVIEWED}
 				</p>
 				<h1
 					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-tight uppercase italic sm:text-5xl"
@@ -114,8 +118,9 @@
 				</h1>
 				<p class="text-surface-200 m-0 max-w-2xl text-base leading-relaxed sm:text-lg">
 					Check the minimum bicycle passing buffer, lane-change rule, and statute citation where you
-					ride or organize. Compare {counts.rule} jurisdictions with specific passing rules and
-					{counts.noSpecificLaw} relying on general due-care standards.
+					ride or organize. As of our {THREE_FEET_LAWS_LAST_REVIEWED} legislative review, {counts.rule}
+					jurisdictions define a specific passing rule and {counts.noSpecificLaw} rely on general due-care
+					standards.
 				</p>
 				<div class="flex flex-wrap items-center gap-x-6 gap-y-2 pt-1 text-xs font-bold uppercase">
 					<span class="text-surface-100">
@@ -131,6 +136,26 @@
 						<strong class="text-warning-400 font-black tabular-nums">{counts.noSpecificLaw}</strong> No
 						Specific Distance
 					</span>
+					<span class="text-surface-700" aria-hidden="true">/</span>
+					<span class="text-surface-200">
+						As of <strong class="text-tertiary-400 font-black tabular-nums"
+							>{THREE_FEET_LAWS_LAST_REVIEWED}</strong
+						>
+					</span>
+				</div>
+				<div class="text-surface-300 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+					<span class="font-bold tracking-wider uppercase">Official references:</span>
+					{#each THREE_FEET_LAWS_NATIONAL_SOURCES.slice(0, 2) as refSource (refSource.url)}
+						<a
+							href={refSource.url}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="text-primary-400 hover:text-primary-300 inline-flex items-center gap-1 font-semibold underline pointer-coarse:min-h-11"
+						>
+							<span>{refSource.label}</span>
+							<IconExternalLink class="h-3.5 w-3.5 shrink-0" />
+						</a>
+					{/each}
 				</div>
 			</div>
 

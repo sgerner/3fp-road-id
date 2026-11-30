@@ -158,20 +158,70 @@ export function buildLearnArticleQuestionPrompt(question, article) {
 	)}`;
 }
 
+const QUESTION_STOPWORDS = new Set([
+	'a',
+	'an',
+	'and',
+	'are',
+	'at',
+	'be',
+	'by',
+	'can',
+	'do',
+	'does',
+	'for',
+	'from',
+	'how',
+	'if',
+	'in',
+	'is',
+	'it',
+	'me',
+	'my',
+	'of',
+	'on',
+	'or',
+	'should',
+	'tell',
+	'that',
+	'the',
+	'their',
+	'this',
+	'to',
+	'was',
+	'what',
+	'when',
+	'where',
+	'which',
+	'who',
+	'why',
+	'with',
+	'you',
+	'your'
+]);
+
 export function buildLearnQuestionContext(article, chunks, question) {
 	const fullText = typeof article?.body_markdown === 'string' ? article.body_markdown : '';
 	if (fullText.length <= LEARN_AI_SOURCE_LIMIT) {
 		return { text: fullText, truncated: false };
 	}
-	const queryTerms = [...new Set(navigationTokens(question))];
+	const rawQueryTerms = [...new Set(navigationTokens(question))];
+	const filteredQueryTerms = rawQueryTerms.filter((term) => !QUESTION_STOPWORDS.has(term));
+	const queryTerms = filteredQueryTerms.length ? filteredQueryTerms : rawQueryTerms;
 	const eligible = (Array.isArray(chunks) ? chunks : [])
 		.map((chunk) => {
 			const text = typeof chunk?.chunk_text === 'string' ? chunk.chunk_text : '';
-			const searchable = new Set(navigationTokens(`${chunk?.heading || ''} ${text}`));
-			const score = queryTerms.filter((term) => searchable.has(term)).length;
+			const heading = cleanLearnAiString(chunk?.heading, 200);
+			const headingTokens = new Set(navigationTokens(heading));
+			const searchable = new Set(navigationTokens(`${heading} ${text}`));
+			const score = queryTerms.reduce((total, term) => {
+				if (headingTokens.has(term)) return total + 3;
+				if (searchable.has(term)) return total + 1;
+				return total;
+			}, 0);
 			return {
 				text,
-				heading: cleanLearnAiString(chunk?.heading, 200),
+				heading,
 				score,
 				index: Number(chunk?.chunk_index || 0)
 			};

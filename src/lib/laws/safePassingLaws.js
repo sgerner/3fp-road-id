@@ -2,9 +2,16 @@ import { getUsStateName, normalizeUsStateCode } from '#lib/geo/usStates.js';
 import {
 	THREE_FEET_LAWS,
 	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAWS_NATIONAL_SOURCES,
 	THREE_FEET_LAWS_SOURCE_FILE,
 	THREE_FEET_LAW_STATUS_LABELS
 } from '#lib/microsites/laws.js';
+
+/**
+ * @typedef {Object} SafePassingLawSource
+ * @property {string} label
+ * @property {string} url
+ */
 
 /**
  * @typedef {Object} SafePassingLawEntry
@@ -17,6 +24,7 @@ import {
  * @property {string} summary
  * @property {string} sourceLabel
  * @property {string} sourceUrl
+ * @property {readonly SafePassingLawSource[]} [additionalSources]
  */
 
 /**
@@ -160,6 +168,28 @@ export function getSafePassingLawStatusLabel(status) {
 }
 
 /**
+ * Return all official citation links (primary statute source + any additional official handbooks/guides) for a jurisdiction entry.
+ *
+ * @param {SafePassingLawEntry} law
+ * @returns {SafePassingLawSource[]}
+ */
+export function getSafePassingLawSources(law) {
+	/** @type {SafePassingLawSource[]} */
+	const sources = [];
+	if (law?.sourceLabel && law?.sourceUrl) {
+		sources.push({ label: law.sourceLabel, url: law.sourceUrl });
+	}
+	if (Array.isArray(law?.additionalSources)) {
+		for (const extra of law.additionalSources) {
+			if (extra?.label && extra?.url) {
+				sources.push({ label: extra.label, url: extra.url });
+			}
+		}
+	}
+	return sources;
+}
+
+/**
  * Compute total, specific-rule, and no-specific-law counts across entries.
  *
  * @param {readonly SafePassingLawEntry[]} [entries]
@@ -285,13 +315,16 @@ export function filterSafePassingLaws(entries = THREE_FEET_LAWS, options = {}) {
 
 	return statusFiltered.filter((law) => {
 		const aliases = buildLawSearchAliases(law);
+		const sourceLabels = getSafePassingLawSources(law)
+			.map((source) => source.label)
+			.join(' ');
 		const rawHaystack = [
 			law.state,
 			law.distance,
 			law.statute,
 			law.summary,
 			law.passed,
-			law.sourceLabel,
+			sourceLabels,
 			aliases
 		]
 			.filter(Boolean)
@@ -345,9 +378,12 @@ export function findMatchingSafePassingLaws(text, entries = THREE_FEET_LAWS) {
 	const seen = new Set();
 
 	const hasDcMention =
-		/\bdistrict\s+of\s+columbia\b/i.test(raw) ||
-		/\bwashington\s*,?\s*d\.?\s*c\.?(?:\b|$)/i.test(raw) ||
-		/\bin\s+d\.?\s*c\.?(?:\b|$)/i.test(raw);
+		/\bdistrict\s+of\s+columbia\b/.test(normalized) ||
+		/\bwashington\s+d\s*c\b/.test(normalized) ||
+		/\bd\.\s*c\.(?=\s|$|[^a-z0-9])/i.test(raw) ||
+		/\b(?:in|for|of)\s+d\.?\s*c\.?(?=\b|\s|$)/i.test(raw) ||
+		/^d\.?\s*c\.?$/i.test(raw) ||
+		/\bDC\b/.test(raw);
 	if (hasDcMention) {
 		const dcEntry = list.find((law) => law.state === 'District of Columbia');
 		if (dcEntry) {
@@ -394,6 +430,7 @@ export function findMatchingSafePassingLaws(text, entries = THREE_FEET_LAWS) {
 export {
 	THREE_FEET_LAWS,
 	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAWS_NATIONAL_SOURCES,
 	THREE_FEET_LAWS_SOURCE_FILE,
 	THREE_FEET_LAW_STATUS_LABELS
 };

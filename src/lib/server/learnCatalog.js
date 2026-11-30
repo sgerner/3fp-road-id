@@ -4,8 +4,10 @@ import { normalizeUsStateCode } from '#lib/geo/usStates.js';
 import {
 	THREE_FEET_LAWS,
 	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAWS_NATIONAL_SOURCES,
 	THREE_FEET_LAWS_SOURCE_FILE,
 	computeSafePassingLawCounts,
+	getSafePassingLawSources,
 	getSafePassingLawStatusLabel
 } from '#lib/laws/safePassingLaws.js';
 import {
@@ -556,15 +558,18 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	const entries = Array.isArray(laws) ? laws : THREE_FEET_LAWS;
 	const counts = computeSafePassingLawCounts(entries);
 	const title = 'State Safe-Passing Laws';
-	const summary = `State-by-state directory of bicycle safe-passing laws, minimum passing distances (3 feet, 4 feet, lane-change rules), and official statute citations across all 50 U.S. states and Washington, D.C.`;
-	const readerSummary = `Interactive legal reference covering bicycle overtaking statutes across ${counts.all} U.S. jurisdictions: ${counts.rule} states and D.C. establish a specific minimum passing distance or lane-change requirement, while ${counts.noSpecificLaw} rely on general safe-passing care (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}).`;
+	const nationalCitationsMarkdown = THREE_FEET_LAWS_NATIONAL_SOURCES.map(
+		(source) => `[${source.label}](${source.url})`
+	).join(', ');
+	const summary = `State-by-state directory of bicycle safe-passing laws, minimum passing distances, and statute citations across all 50 U.S. states and Washington, D.C. (${counts.rule} specific passing rules and ${counts.noSpecificLaw} general-care standards as of ${THREE_FEET_LAWS_LAST_REVIEWED}; sources: official state statutes, DMV handbooks, NCSL, and League of American Bicyclists).`;
+	const readerSummary = `Interactive legal reference (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}) covering bicycle overtaking statutes across ${counts.all} U.S. jurisdictions: ${counts.rule} states and D.C. establish a specific minimum passing distance or lane-change requirement, while ${counts.noSpecificLaw} rely on general safe-passing care, citing official state statutes, DMV handbooks, the NCSL Safely Passing Bicyclists Chart, and League of American Bicyclists State Bike Laws.`;
 	const keyTakeaways = [
-		`${counts.rule} of ${counts.all} U.S. jurisdictions define a specific minimum bicycle passing distance (such as 3 feet or 4 feet) or lane-change requirement.`,
-		`${counts.noSpecificLaw} jurisdictions rely on general due-care overtaking rules without a fixed foot-based buffer.`,
-		`Search by state name, statute citation, passing distance, or rule status, and confirm current statutory language with official state legislature links (${THREE_FEET_LAWS_LAST_REVIEWED} reference).`
+		`As of the ${THREE_FEET_LAWS_LAST_REVIEWED} directory review, ${counts.rule} of ${counts.all} U.S. jurisdictions define a specific minimum bicycle passing distance (such as 3 feet or 4 feet) or lane-change requirement.`,
+		`As of ${THREE_FEET_LAWS_LAST_REVIEWED}, ${counts.noSpecificLaw} jurisdictions rely on general due-care overtaking rules without a fixed foot-based buffer.`,
+		`Confirm current statutory language with each linked state legislature or DMV handbook source, the NCSL Safely Passing Bicyclists Chart (ncsl.org), and League of American Bicyclists State Bike Laws (bikeleague.org) (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}).`
 	];
 
-	const overviewText = `${title}. ${summary} ${readerSummary} Source dataset: ${THREE_FEET_LAWS_SOURCE_FILE}. Educational information only, not legal advice.`;
+	const overviewText = `${title} (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}). ${summary} ${readerSummary} National reference trackers: ${nationalCitationsMarkdown}. Source dataset: ${THREE_FEET_LAWS_SOURCE_FILE}. Educational information only, not legal advice.`;
 	/** @type {string[]} */
 	const markdownBlocks = [`## Overview\n\n${overviewText}`];
 
@@ -587,12 +592,20 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 		const stateCode = normalizeUsStateCode(law.state);
 		const statusLabel = getSafePassingLawStatusLabel(law.status);
 		const heading = `${law.state} (${law.distance})`;
+		const jurisdictionLabel =
+			stateCode === 'DC'
+				? `${law.state} (Washington, D.C. / Washington DC)`
+				: `${law.state}${stateCode ? ` (${stateCode})` : ''}`;
+		const sourcesList = getSafePassingLawSources(law)
+			.map((source) => `[${source.label}](${source.url})`)
+			.join(', ');
 		const chunkText = [
-			`${law.state}${stateCode ? ` (${stateCode})` : ''} — Passing rule: ${law.distance} (${statusLabel}).`,
+			`${jurisdictionLabel} — Passing rule: ${law.distance} (${statusLabel}).`,
 			`Statute citation: ${law.statute}.`,
 			law.passed ? `Listed as passed: ${law.passed}.` : '',
 			law.summary,
-			`Official reference: ${law.sourceLabel}.`
+			sourcesList ? `Official sources: ${sourcesList}.` : `Official reference: ${law.sourceLabel}.`,
+			`Last reviewed: ${THREE_FEET_LAWS_LAST_REVIEWED}.`
 		]
 			.filter(Boolean)
 			.join(' ');

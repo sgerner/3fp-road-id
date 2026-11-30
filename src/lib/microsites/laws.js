@@ -7,6 +7,20 @@
  */
 export const THREE_FEET_LAWS_LAST_REVIEWED = '2022';
 export const THREE_FEET_LAWS_SOURCE_FILE = '3FT Laws.xlsx';
+export const THREE_FEET_LAWS_NATIONAL_SOURCES = Object.freeze([
+	Object.freeze({
+		label: 'NCSL Safely Passing Bicyclists Chart',
+		url: 'https://www.ncsl.org/transportation/safely-passing-bicyclists-chart'
+	}),
+	Object.freeze({
+		label: 'League of American Bicyclists State Bike Laws',
+		url: 'https://bikeleague.org/bike-laws/state-bike-laws/'
+	}),
+	Object.freeze({
+		label: 'Bicycle Friendly States Report Cards',
+		url: 'https://bikeleague.org/bfa/states/state-report-cards/'
+	})
+]);
 
 export const THREE_FEET_LAWS = Object.freeze([
 	{
@@ -64,13 +78,19 @@ export const THREE_FEET_LAWS = Object.freeze([
 		passed: 2014,
 		ranking: 4,
 		status: 'specific',
-		distance: '3 feet',
+		distance: '3 feet + lane change when safe',
 		statute: 'California Vehicle Code 21760',
 		summary:
-			'California requires at least three feet when passing a bicycle. A driver may pass with less only when it is reasonable and prudent and does not endanger the person riding.',
+			'California directs drivers to change to another lane to pass a bicyclist in the travel lane when safe, then return to the original lane once clear. When changing lanes is not possible, drivers must allow at least three feet of space between the vehicle and the bicyclist; if three feet of clearance cannot be given, do not pass until three feet of clearance is available.',
 		sourceLabel: 'California Vehicle Code 21760',
 		sourceUrl:
-			'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?sectionNum=21760.&lawCode=VEH'
+			'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?sectionNum=21760.&lawCode=VEH',
+		additionalSources: Object.freeze([
+			Object.freeze({
+				label: 'California DMV Driver’s Handbook',
+				url: 'https://www.dmv.ca.gov/portal/handbook/california-driver-handbook/laws-and-rules-of-the-road-cont1/'
+			})
+		])
 	},
 	{
 		state: 'Colorado',

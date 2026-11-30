@@ -7,10 +7,15 @@ import {
 	computeSafePassingLawCounts,
 	filterSafePassingLaws,
 	findMatchingSafePassingLaws,
+	getSafePassingLawSources,
 	normalizeLawStatusFilter
 } from '#lib/laws/safePassingLaws.js';
 import { generateLearnReadingAid, isGenericLearnPlaceholder } from '#lib/learn/readingAid.js';
-import { THREE_FEET_LAWS, THREE_FEET_LAWS_LAST_REVIEWED } from '#lib/microsites/laws.js';
+import {
+	THREE_FEET_LAWS,
+	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAWS_NATIONAL_SOURCES
+} from '#lib/microsites/laws.js';
 import {
 	ASSISTANT_ROUTES,
 	ASSISTANT_TOOLS,
@@ -396,6 +401,56 @@ test('shared safePassingLaws helpers and /learn/safe-passing-laws +page.js load 
 	assert.equal(dcByAlias.length, 1);
 	assert.equal(dcByAlias[0].state, 'District of Columbia');
 
+	const dcByUnpunctuated = filterSafePassingLaws(THREE_FEET_LAWS, { query: 'Washington DC' });
+	assert.equal(dcByUnpunctuated.length, 1);
+	assert.equal(dcByUnpunctuated[0].state, 'District of Columbia');
+	assert.equal(
+		dcByUnpunctuated.some((law) => law.state === 'Washington'),
+		false
+	);
+
+	// Regression: unpunctuated `Washington DC` in findMatchingSafePassingLaws matches District of Columbia ONLY and never Washington State
+	const matchedBareDc = findMatchingSafePassingLaws('Washington DC');
+	assert.deepEqual(
+		matchedBareDc.map((law) => law.state),
+		['District of Columbia']
+	);
+	const matchedQuestionDc = findMatchingSafePassingLaws(
+		'What is the bicycle passing law in Washington DC?'
+	);
+	assert.deepEqual(
+		matchedQuestionDc.map((law) => law.state),
+		['District of Columbia']
+	);
+	const matchedWashingtonState = findMatchingSafePassingLaws(
+		'What is the bicycle passing law in Washington?'
+	);
+	assert.deepEqual(
+		matchedWashingtonState.map((law) => law.state),
+		['Washington']
+	);
+
+	// California entry reflects official DMV Driver's Handbook lane-change + 3-foot + do-not-pass rule and cites both statute and DMV handbook
+	const californiaLaw = THREE_FEET_LAWS.find((law) => law.state === 'California');
+	assert.ok(californiaLaw, 'Expected California entry in THREE_FEET_LAWS');
+	assert.match(californiaLaw.summary, /change to another lane/i);
+	assert.match(californiaLaw.summary, /at least three feet/i);
+	assert.match(californiaLaw.summary, /do not pass/i);
+	assert.doesNotMatch(californiaLaw.summary, /pass with less/i);
+	const californiaSources = getSafePassingLawSources(californiaLaw);
+	assert.equal(californiaSources.length, 2);
+	assert.equal(californiaSources[0].label, 'California Vehicle Code 21760');
+	assert.equal(californiaSources[1].label, 'California DMV Driver’s Handbook');
+	assert.equal(
+		californiaSources[1].url,
+		'https://www.dmv.ca.gov/portal/handbook/california-driver-handbook/laws-and-rules-of-the-road-cont1/'
+	);
+	assert.equal(
+		filterSafePassingLaws(THREE_FEET_LAWS, { query: 'California DMV Driver’s Handbook' })[0]?.state,
+		'California'
+	);
+	assert.ok(THREE_FEET_LAWS_NATIONAL_SOURCES.length >= 2);
+
 	const paByStatute = filterSafePassingLaws(THREE_FEET_LAWS, { query: '75 Pa.C.S. § 3303(a)(3)' });
 	assert.equal(paByStatute.length, 1);
 	assert.equal(paByStatute[0].state, 'Pennsylvania');
@@ -426,6 +481,20 @@ test('buildSafePassingLawsCatalogEntry synthesizes 52 chunks and guards safe-pas
 	assert.equal(entry.record.import_source_path, SAFE_PASSING_LAWS_SOURCE_PATH);
 	assert.equal(entry.record.category_slug, 'education');
 	assert.equal(entry.chunks.length, 52, 'Expected 1 Overview chunk + 51 jurisdiction chunks');
+	assert.match(entry.record.summary, /as of 2022/i);
+	assert.match(entry.record.summary, /NCSL/i);
+	assert.match(
+		entry.chunks[0].chunk_text,
+		/https:\/\/www\.ncsl\.org\/transportation\/safely-passing-bicyclists-chart/
+	);
+	const caChunk = entry.chunks.find((chunk) => chunk.heading.startsWith('California ('));
+	assert.ok(caChunk, 'Expected California chunk in synthesized catalog entry');
+	assert.match(caChunk.chunk_text, /California Vehicle Code 21760/);
+	assert.match(
+		caChunk.chunk_text,
+		/https:\/\/www\.dmv\.ca\.gov\/portal\/handbook\/california-driver-handbook\/laws-and-rules-of-the-road-cont1\//
+	);
+	assert.match(caChunk.chunk_text, /Last reviewed: 2022/);
 	assert.equal(isGenericLearnPlaceholder(entry.card.card_excerpt), false);
 	assert.equal(isProtectedLearnCatalogSlug(SAFE_PASSING_LAWS_SLUG), true);
 	assert.equal(isProtectedLearnCatalogArticle(entry.card), true);
@@ -555,6 +624,10 @@ test('Learn search matches all 51 jurisdiction names, all 51 statute citations, 
 		);
 	}
 
+	const dcSearch = await searchLearnArticles({ supabase, query: 'Washington DC', limit: 5 });
+	assert.equal(dcSearch.articles[0]?.slug, SAFE_PASSING_LAWS_SLUG);
+	assert.match(dcSearch.articles[0]?.matched_heading || '', /^District of Columbia\b/);
+
 	for (const passingQuery of ['state laws', '3 foot law', 'safe passing laws']) {
 		const res = await searchLearnArticles({ supabase, query: passingQuery, limit: 5 });
 		assert.equal(
@@ -614,7 +687,52 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	assert.match(discoverTurn.reply, /Pennsylvania/);
 	assert.match(discoverTurn.reply, /4 feet/);
 	assert.match(discoverTurn.reply, /Pennsylvania Consolidated Statutes Title 75, § 3303/);
+	assert.match(discoverTurn.reply, /last reviewed 2022/i);
+	assert.match(discoverTurn.reply, /https:\/\/codes\.findlaw\.com\/pa\//);
 	assert.match(discoverTurn.reply, /\/learn\/safe-passing-laws/);
+
+	// Discover mode: California turn cites both CVC 21760 and California DMV Driver's Handbook plus 2022 review date
+	const californiaTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'What is the bicycle passing law in California?' }],
+		aiModelOverride: null,
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+	assert.match(californiaTurn.reply, /change to another lane/i);
+	assert.match(californiaTurn.reply, /do not pass/i);
+	assert.match(californiaTurn.reply, /California Vehicle Code 21760/);
+	assert.match(
+		californiaTurn.reply,
+		/https:\/\/www\.dmv\.ca\.gov\/portal\/handbook\/california-driver-handbook\/laws-and-rules-of-the-road-cont1\//
+	);
+	assert.match(californiaTurn.reply, /last reviewed 2022/i);
+
+	// Discover mode: unpunctuated Washington DC turn cites District of Columbia ONLY and does not cite Washington State
+	const dcTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'What is the safe passing law in Washington DC?' }],
+		aiModelOverride: null,
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+	assert.match(dcTurn.reply, /District of Columbia/);
+	assert.doesNotMatch(dcTurn.reply, /Washington Revised Code 46\.61\.110/);
+
+	// Discover mode: general overview fallback includes 42/9 counts, clear 2022 review date, and official national source links
+	const overviewTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'What are the state bicycle safe-passing laws?' }],
+		aiModelOverride: null,
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+	assert.equal(overviewTurn.navigationTarget?.url, '/learn/safe-passing-laws');
+	assert.match(overviewTurn.reply, /42 of 51/);
+	assert.match(overviewTurn.reply, /last reviewed 2022/i);
+	assert.match(
+		overviewTurn.reply,
+		/https:\/\/www\.ncsl\.org\/transportation\/safely-passing-bicyclists-chart/
+	);
+	assert.match(overviewTurn.reply, /https:\/\/bikeleague\.org\/bike-laws\/state-bike-laws\//);
+	assert.match(overviewTurn.reply, /\/learn\/safe-passing-laws/);
 
 	const guideSearch = await searchGuidesSql(supabase, {
 		query: 'Arizona 3 foot passing statute',

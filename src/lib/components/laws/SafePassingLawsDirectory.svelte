@@ -7,9 +7,11 @@
 	import {
 		THREE_FEET_LAWS,
 		THREE_FEET_LAWS_LAST_REVIEWED,
+		THREE_FEET_LAWS_NATIONAL_SOURCES,
 		THREE_FEET_LAWS_SOURCE_FILE,
 		computeSafePassingLawCounts,
 		filterSafePassingLaws,
+		getSafePassingLawSources,
 		getSafePassingLawStatusLabel
 	} from '#lib/laws/safePassingLaws.js';
 
@@ -130,9 +132,15 @@
 	<div class="laws-directory-summary" aria-live="polite">
 		<span
 			>{filteredLaws.length}
-			{filteredLaws.length === 1 ? 'jurisdiction' : 'jurisdictions'}</span
+			{filteredLaws.length === 1 ? 'jurisdiction' : 'jurisdictions'} · Last reviewed {THREE_FEET_LAWS_LAST_REVIEWED}</span
 		>
-		<span>Source: {THREE_FEET_LAWS_SOURCE_FILE}</span>
+		<span class="laws-directory-summary-sources">
+			Sources:
+			{#each THREE_FEET_LAWS_NATIONAL_SOURCES.slice(0, 2) as refSource, refIdx (refSource.url)}
+				<a href={refSource.url} target="_blank" rel="noopener noreferrer">{refSource.label}</a
+				>{refIdx < 1 ? ' · ' : ''}
+			{/each}
+		</span>
 	</div>
 
 	{#if filteredLaws.length}
@@ -165,15 +173,19 @@
 								</div>
 							{/if}
 						</div>
-						<a
-							href={law.sourceUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="law-entry-source"
-						>
-							<span>{law.sourceLabel}</span>
-							<IconExternalLink class="h-4 w-4 shrink-0" />
-						</a>
+						<div class="law-entry-sources">
+							{#each getSafePassingLawSources(law) as source (source.url)}
+								<a
+									href={source.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="law-entry-source"
+								>
+									<span>{source.label}</span>
+									<IconExternalLink class="h-4 w-4 shrink-0" />
+								</a>
+							{/each}
+						</div>
 					</div>
 				</details>
 			{/each}
@@ -189,9 +201,16 @@
 	{/if}
 
 	<p class="laws-directory-disclaimer">
-		Last reviewed in {THREE_FEET_LAWS_LAST_REVIEWED} (compiled from {THREE_FEET_LAWS_SOURCE_FILE}).
-		Traffic laws change and may be interpreted differently by jurisdiction. Confirm the current
-		statute with an official source; this page is educational information, not legal advice.
+		Last reviewed in {THREE_FEET_LAWS_LAST_REVIEWED} (compiled from {THREE_FEET_LAWS_SOURCE_FILE}:
+		{counts.rule} specific passing rules and {counts.noSpecificLaw} general-care standards as of
+		{THREE_FEET_LAWS_LAST_REVIEWED}). Traffic laws change and may be interpreted differently by
+		jurisdiction. Confirm current statutory text with each state’s linked source, the
+		<a href={THREE_FEET_LAWS_NATIONAL_SOURCES[0].url} target="_blank" rel="noopener noreferrer"
+			>{THREE_FEET_LAWS_NATIONAL_SOURCES[0].label}</a
+		>, and
+		<a href={THREE_FEET_LAWS_NATIONAL_SOURCES[1].url} target="_blank" rel="noopener noreferrer"
+			>{THREE_FEET_LAWS_NATIONAL_SOURCES[1].label}</a
+		>; this page is educational information, not legal advice.
 	</p>
 {:else}
 	<!-- COMPACT FILTER TOOLBAR (Lane Lines) -->
@@ -278,8 +297,19 @@
 				Showing {filteredLaws.length} of {counts.all}
 				{counts.all === 1 ? 'jurisdiction' : 'jurisdictions'}
 			</p>
-			<p class="text-surface-300 m-0 font-medium">
-				Last reviewed {THREE_FEET_LAWS_LAST_REVIEWED} · Dataset: {THREE_FEET_LAWS_SOURCE_FILE}
+			<p class="text-surface-300 m-0 flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
+				<span>Last reviewed {THREE_FEET_LAWS_LAST_REVIEWED} · Official trackers:</span>
+				{#each THREE_FEET_LAWS_NATIONAL_SOURCES.slice(0, 2) as refSource, refIdx (refSource.url)}
+					<a
+						href={refSource.url}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="text-primary-400 hover:text-primary-300 inline-flex items-center gap-1 underline pointer-coarse:min-h-11"
+					>
+						<span>{refSource.label}</span>
+						<IconExternalLink class="h-3 w-3 shrink-0" />
+					</a>{refIdx < 1 ? '·' : ''}
+				{/each}
 			</p>
 		</div>
 	</div>
@@ -379,16 +409,20 @@
 								{/if}
 							</dl>
 
-							<div class="mt-5">
-								<a
-									href={law.sourceUrl}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition hover:no-underline"
-								>
-									<span>{law.sourceLabel}</span>
-									<IconExternalLink class="h-4 w-4 shrink-0" />
-								</a>
+							<div class="mt-5 flex flex-wrap gap-2.5">
+								{#each getSafePassingLawSources(law) as source, sourceIdx (source.url)}
+									<a
+										href={source.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										class={sourceIdx === 0
+											? 'bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center gap-2 px-4 py-2.5 text-xs font-black tracking-wider uppercase transition hover:no-underline'
+											: 'border-surface-500 bg-surface-950 text-surface-100 hover:border-primary-500 hover:text-primary-400 inline-flex min-h-11 items-center gap-2 border px-4 py-2.5 text-xs font-black tracking-wider uppercase transition hover:no-underline'}
+									>
+										<span>{source.label}</span>
+										<IconExternalLink class="h-4 w-4 shrink-0" />
+									</a>
+								{/each}
 							</div>
 						</div>
 					</details>
@@ -423,12 +457,27 @@
 		>
 			<p class="text-surface-200 m-0 text-sm leading-relaxed">
 				<strong class="text-surface-50 font-black uppercase">
-					{THREE_FEET_LAWS_LAST_REVIEWED} Educational Reference:
+					Last Reviewed {THREE_FEET_LAWS_LAST_REVIEWED} · Educational Reference:
 				</strong>
-				Compiled from {THREE_FEET_LAWS_SOURCE_FILE}. Traffic laws change and may be interpreted
-				differently by state or municipality. Always confirm the current statute with an official
-				state legislature or Department of Transportation source before relying on a rule; this
-				directory provides educational information, not legal advice.
+				As of our {THREE_FEET_LAWS_LAST_REVIEWED} legislative review ({THREE_FEET_LAWS_SOURCE_FILE}),
+				{counts.rule} jurisdictions define a specific passing rule and {counts.noSpecificLaw} rely on
+				general safe-passing standards. Traffic laws change and may be interpreted differently by state
+				or municipality. Confirm current statutory language with each jurisdiction’s linked official statute
+				or driver handbook, the
+				<a
+					href={THREE_FEET_LAWS_NATIONAL_SOURCES[0].url}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="text-primary-400 hover:text-primary-300 font-semibold underline"
+					>{THREE_FEET_LAWS_NATIONAL_SOURCES[0].label}</a
+				>, and
+				<a
+					href={THREE_FEET_LAWS_NATIONAL_SOURCES[1].url}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="text-primary-400 hover:text-primary-300 font-semibold underline"
+					>{THREE_FEET_LAWS_NATIONAL_SOURCES[1].label}</a
+				>; this directory provides educational information, not legal advice.
 			</p>
 		</LandmarkAside>
 	</section>
@@ -564,12 +613,21 @@
 
 	:global(.site-advocacy) .laws-directory-summary {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: space-between;
-		gap: 1rem;
+		gap: 0.5rem 1rem;
 		padding: 0.85rem clamp(1.25rem, 4vw, 2.5rem);
 		color: var(--advocacy-muted);
 		font-size: 0.76rem;
 		font-weight: 650;
+	}
+
+	:global(.site-advocacy) .laws-directory-summary-sources a,
+	:global(.site-advocacy) .laws-directory-disclaimer a {
+		color: var(--advocacy-blue);
+		font-weight: 700;
+		text-decoration: underline;
+		overflow-wrap: anywhere;
 	}
 
 	:global(.site-advocacy) .laws-directory-list {
@@ -664,6 +722,12 @@
 		font-size: 0.82rem;
 	}
 
+	:global(.site-advocacy) .law-entry-sources {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+	}
+
 	:global(.site-advocacy) .law-entry-source {
 		display: inline-flex;
 		align-items: center;
@@ -729,6 +793,11 @@
 	:global([data-color-mode='dark']) :global(.site-advocacy) .laws-directory-summary,
 	:global([data-color-mode='dark']) :global(.site-advocacy) .laws-directory-disclaimer {
 		color: var(--advocacy-muted);
+	}
+
+	:global([data-color-mode='dark']) :global(.site-advocacy) .laws-directory-summary-sources a,
+	:global([data-color-mode='dark']) :global(.site-advocacy) .laws-directory-disclaimer a {
+		color: var(--advocacy-lime);
 	}
 
 	@media (max-width: 700px) {

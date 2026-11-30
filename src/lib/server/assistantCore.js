@@ -7,7 +7,13 @@ import {
 } from '#lib/server/learnRecommendations.js';
 import { isProtectedLearnFallbackId } from '#lib/server/learnCatalog.js';
 import { extractMatchedSnippet } from '#lib/server/learnSearch.js';
-import { findMatchingSafePassingLaws } from '#lib/laws/safePassingLaws.js';
+import {
+	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAWS_NATIONAL_SOURCES,
+	computeSafePassingLawCounts,
+	findMatchingSafePassingLaws,
+	getSafePassingLawSources
+} from '#lib/laws/safePassingLaws.js';
 import { getUsStateName, normalizeUsStateCode, US_STATE_OPTIONS } from '#lib/geo/usStates.js';
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 import { normalizeAssistantHref, normalizeNavigationTarget } from '#lib/ai/assistantMessage.js';
@@ -1860,18 +1866,26 @@ export function buildDeterministicReply({
 		if (matchedLaws.length > 0) {
 			const summaries = matchedLaws
 				.slice(0, 2)
-				.map((law) => `**${law.state}** — **${law.distance}** (*${law.statute}*): ${law.summary}`)
+				.map((law) => {
+					const citations = getSafePassingLawSources(law)
+						.map((source) => `[${source.label}](${source.url})`)
+						.join(', ');
+					return `**${law.state}** — **${law.distance}** (*${law.statute}*): ${law.summary} (Sources: ${citations}; last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}).`;
+				})
 				.join(' ');
 			return {
-				reply: `${summaries} Browse all 50 states and D.C. in [State Safe-Passing Laws](/learn/safe-passing-laws).`,
+				reply: `${summaries} Confirm current statutory text with official state sources or browse all 50 states and D.C. in [State Safe-Passing Laws](/learn/safe-passing-laws).`,
 				follow_up_question:
 					'Want to check another state statute or read our safe-passing campaign research?',
 				learnedContext: null
 			};
 		}
+		const counts = computeSafePassingLawCounts();
+		const nationalLinks = THREE_FEET_LAWS_NATIONAL_SOURCES.slice(0, 2)
+			.map((source) => `[${source.label}](${source.url})`)
+			.join(' and ');
 		return {
-			reply:
-				'42 jurisdictions define a specific safe-passing rule for motorists overtaking people on bikes, while 9 jurisdictions rely on general safe-passing standards (2022 legislative snapshot). Search by state, distance, or statute citation in [State Safe-Passing Laws](/learn/safe-passing-laws).',
+			reply: `As of our ${THREE_FEET_LAWS_LAST_REVIEWED} legislative review (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}), ${counts.rule} of ${counts.all} U.S. jurisdictions define a specific safe-passing rule for motorists overtaking people on bikes, while ${counts.noSpecificLaw} rely on general safe-passing standards. Verify current enactments via ${nationalLinks}, or search per-state statute links in [State Safe-Passing Laws](/learn/safe-passing-laws).`,
 			follow_up_question: 'Which state or statute citation would you like to look up?',
 			learnedContext: null
 		};
@@ -1979,7 +1993,7 @@ Built-in 3 Feet Please routes (ONLY link to real 3fp.org routes and tool results
 - /volunteer (https://3fp.org/volunteer): Browse published volunteer events and shifts (/volunteer/new to host a volunteer event).
 - /get-involved (https://3fp.org/get-involved): Advocacy roles, partnerships, board/volunteer interest form, and posting hub.
 - /learn (https://3fp.org/learn): Cycling safety guides, 3-foot passing resources, and toolkits (/learn/new to write and publish a guide).
-- /learn/safe-passing-laws (https://3fp.org/learn/safe-passing-laws): Interactive 50-state and D.C. bicycle safe-passing laws directory with minimum passing distances, statute citations, and official legislature links.
+- /learn/safe-passing-laws (https://3fp.org/learn/safe-passing-laws): Interactive 50-state and D.C. bicycle safe-passing laws directory (last reviewed ${THREE_FEET_LAWS_LAST_REVIEWED}; 42 specific-rule and 9 general-standard jurisdictions as of ${THREE_FEET_LAWS_LAST_REVIEWED}) with minimum passing distances, statute citations, and official legislature/DMV handbook links, alongside national legislative trackers at NCSL (https://www.ncsl.org/transportation/safely-passing-bicyclists-chart) and League of American Bicyclists (https://bikeleague.org/bike-laws/state-bike-laws/). Always keep the ${THREE_FEET_LAWS_LAST_REVIEWED} last-reviewed date and official source links visible when summarizing safe-passing laws.
 - /ride (https://3fp.org/ride): Upcoming published bike rides (/ride/new to post a ride).
 - /groups (https://3fp.org/groups): Cycling clubs, advocacy groups, and local chapters (/groups/new to create a group).
 - /merch (https://3fp.org/merch): Official 3 Feet Please cycling apparel and gear shop.
@@ -2006,7 +2020,7 @@ ${conversation}`;
 }
 
 const FINAL_JSON_INSTRUCTIONS = `Return JSON with keys:
-- reply (string, concise markdown up to 110 words using clean internal paths like /roadid, /donate, /groups/... or [Title](/path) links; mention top tool results when present; never invent listings, never mention commercial Road iD, and never output /learn/to-do)
+- reply (string, concise markdown up to 110 words using clean internal paths like /roadid, /donate, /groups/... or [Title](/path) links, plus official external statute/reference links and the ${THREE_FEET_LAWS_LAST_REVIEWED} last-reviewed date when summarizing safe-passing laws; mention top tool results when present; never invent listings, never mention commercial Road iD, and never output /learn/to-do)
 - follow_up_question (string or null)
 - learned_context (object with location, interests, recommendation_focus ONLY when explicitly stated by the user in chat messages; NEVER copy request_geo_ip_location into learned_context; use null if nothing explicit was stated).`;
 
