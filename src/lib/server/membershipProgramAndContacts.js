@@ -590,7 +590,217 @@ export async function syncProgramDefaultTier(
 	};
 }
 
+const UUID_V4ISH_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isUuidString(value) {
+	return typeof value === 'string' && UUID_V4ISH_PATTERN.test(value.trim());
+}
+
+/**
+ * @template T
+ * @param {T} row
+ * @returns {T}
+ */
+function cloneRowSnapshot(row) {
+	if (!row || typeof row !== 'object') return row;
+	return JSON.parse(JSON.stringify(row));
+}
+
+/**
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function isMissingSaveProgramBundleRpcError(error) {
+	if (!error || typeof error !== 'object') return false;
+	const code = String(error.code || '').toUpperCase();
+	const message = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
+	if (code === 'PGRST202' || code === '42883') {
+		return /save_group_membership_program_bundle/i.test(message) || !message.trim();
+	}
+	return (
+		/save_group_membership_program_bundle/i.test(message) &&
+		/(could not find|does not exist|schema cache)/i.test(message)
+	);
+}
+
+/**
+ * @param {string} message
+ * @param {number} [status]
+ * @returns {Error & { status: number }}
+ */
+function createSaveStepError(message, status = 400) {
+	const err = /** @type {Error & { status: number }} */ (
+		new Error(message || 'Unable to save membership program.')
+	);
+	err.status = status;
+	return err;
+}
+
+/**
+ * Best-effort compensating rollback for pre-migration / mock sequential saves when
+ * `public.save_group_membership_program_bundle` is not available.
+ *
+ * @param {{
+ *   serviceSupabase: any;
+ *   beforeProgram: Record<string, any>;
+ *   existingTiers: Array<Record<string, any>>;
+ *   createdFieldIds: string[];
+ *   mutatedBeforeFields: Array<Record<string, any>>;
+ *   hardDeletedFields: Array<Record<string, any>>;
+ *   createdTierIds: string[];
+ *   mutatedBeforeTiers: Array<Record<string, any>>;
+ *   hardDeletedTiers: Array<Record<string, any>>;
+ *   touchedProgram: boolean;
+ * }} state
+ * @returns {Promise<{ ok: boolean; errors: string[] }>}
+ */
+async function rollbackUnifiedSaveMutations({
+	serviceSupabase,
+	beforeProgram,
+	existingTiers,
+	createdFieldIds,
+	mutatedBeforeFields,
+	hardDeletedFields,
+	createdTierIds,
+	mutatedBeforeTiers,
+	hardDeletedTiers,
+	touchedProgram
+}) {
+	/** @type {string[]} */
+	const errors = [];
+
+	if (createdFieldIds.length > 0) {
+		const { error } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.delete()
+			.in('id', createdFieldIds);
+		if (error)
+			errors.push(error.message || 'Failed to remove created form fields during rollback.');
+	}
+
+	for (const fieldSnap of [...mutatedBeforeFields].reverse()) {
+		const { id, ...rest } = fieldSnap;
+		const { error } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.update(rest)
+			.eq('id', id);
+		if (error) errors.push(error.message || `Failed to restore form field ${id}.`);
+	}
+
+	for (const deletedFieldSnap of [...hardDeletedFields].reverse()) {
+		const { error } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.insert(deletedFieldSnap);
+		if (error)
+			errors.push(error.message || `Failed to re-insert form field ${deletedFieldSnap.id}.`);
+	}
+
+	if (touchedProgram || hardDeletedTiers.length > 0 || createdTierIds.length > 0) {
+		const { error: detachDefaultErr } = await serviceSupabase
+			.from('group_membership_programs')
+			.update({ default_tier_id: null, updated_at: beforeProgram.updated_at })
+			.eq('id', beforeProgram.id);
+		if (detachDefaultErr) {
+			errors.push(detachDefaultErr.message || 'Failed to detach default_tier_id during rollback.');
+		}
+	}
+
+	if (createdTierIds.length > 0) {
+		const { error } = await serviceSupabase
+			.from('group_membership_tiers')
+			.delete()
+			.in('id', createdTierIds);
+		if (error) errors.push(error.message || 'Failed to remove created tiers during rollback.');
+	}
+
+	if (mutatedBeforeTiers.length > 0 || hardDeletedTiers.length > 0 || touchedProgram) {
+		const { error: clearDefaultsErr } = await serviceSupabase
+			.from('group_membership_tiers')
+			.update({ is_default: false })
+			.eq('program_id', beforeProgram.id)
+			.eq('is_default', true);
+		if (clearDefaultsErr) {
+			errors.push(clearDefaultsErr.message || 'Failed to reset tier defaults during rollback.');
+		}
+	}
+
+	for (const tierSnap of [...mutatedBeforeTiers].reverse()) {
+		const { id, ...rest } = tierSnap;
+		const { error } = await serviceSupabase
+			.from('group_membership_tiers')
+			.update({ ...rest, is_default: false })
+			.eq('id', id);
+		if (error) errors.push(error.message || `Failed to restore tier ${id}.`);
+	}
+
+	for (const deletedTierSnap of [...hardDeletedTiers].reverse()) {
+		const { error } = await serviceSupabase
+			.from('group_membership_tiers')
+			.insert({ ...deletedTierSnap, is_default: false });
+		if (error) errors.push(error.message || `Failed to re-insert tier ${deletedTierSnap.id}.`);
+	}
+
+	const originalDefaultTierIds = new Set(
+		(existingTiers || [])
+			.filter((tier) => tier?.is_default === true && tier?.is_active !== false)
+			.map((tier) => tier.id)
+	);
+	if (beforeProgram.default_tier_id) {
+		const matchingOriginal = (existingTiers || []).find(
+			(tier) => tier?.id === beforeProgram.default_tier_id && tier?.is_active !== false
+		);
+		if (matchingOriginal) {
+			originalDefaultTierIds.add(matchingOriginal.id);
+		}
+	}
+	for (const defaultId of originalDefaultTierIds) {
+		const origTier = (existingTiers || []).find((tier) => tier?.id === defaultId);
+		const { error } = await serviceSupabase
+			.from('group_membership_tiers')
+			.update({
+				is_default: true,
+				...(origTier?.updated_at !== undefined ? { updated_at: origTier.updated_at } : {})
+			})
+			.eq('id', defaultId)
+			.eq('program_id', beforeProgram.id);
+		if (error) errors.push(error.message || `Failed to restore default flag on tier ${defaultId}.`);
+	}
+
+	if (touchedProgram || hardDeletedTiers.length > 0 || createdTierIds.length > 0) {
+		const { id, ...programRest } = beforeProgram;
+		const { error: restoreProgErr } = await serviceSupabase
+			.from('group_membership_programs')
+			.update(programRest)
+			.eq('id', id);
+		if (restoreProgErr) {
+			errors.push(restoreProgErr.message || 'Failed to restore program row during rollback.');
+		}
+	}
+
+	return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Executes a unified membership program, tier, default-tier, policy, and form-field setup save.
+ *
+ * Historical answer retention contract:
+ * - Removing a custom form field (`deleted_field_ids`) NEVER deletes historical rows in
+ *   `group_membership_application_answers`. Any field referenced by submitted/historical
+ *   answers is soft-deactivated (`active: false, required: false`) so existing application
+ *   reviews preserve both the answer value and its question label; only unreferenced fields
+ *   are hard-deleted.
+ *
+ * Atomicity & retry durability contract:
+ * - Uses `public.save_group_membership_program_bundle` when available so all deletes, updates,
+ *   inserts, and `default_tier_id` updates commit or roll back in one PostgreSQL transaction.
+ * - Falls back to durable compensating rollback when the RPC is not yet deployed (`PGRST202` /
+ *   `42883`) or in lightweight mocks, ensuring mid-save failures restore `default_tier_id`,
+ *   deleted rows, and created draft rows so retries do not duplicate tiers or lose defaults.
+ *
  * @param {{
  *   serviceSupabase: any;
  *   before: Record<string, any>;
@@ -781,7 +991,7 @@ export async function executeUnifiedProgramAndTiersSave({
 				updates: {
 					...nextUpdates,
 					// Synchronize is_default in syncProgramDefaultTier to avoid unique index conflicts.
-					is_default: existingTier.is_default
+					is_default: nextUpdates.is_active === false ? false : existingTier.is_default
 				},
 				requestedDefault:
 					tierInput.is_default !== undefined ? normalizeBoolean(tierInput.is_default, false) : null
@@ -795,7 +1005,7 @@ export async function executeUnifiedProgramAndTiersSave({
 		: [];
 	/** @type {Set<string>} */
 	const deletedFieldIdSet = new Set();
-	/** @type {Array<Record<string, any>>} */
+	/** @type {Array<{ field: Record<string, any>; softDelete: boolean }>} */
 	const validatedFieldDeletes = [];
 	for (const rawId of deletedFieldIdInputs) {
 		const fieldId = cleanNullableText(rawId, 64);
@@ -809,7 +1019,29 @@ export async function executeUnifiedProgramAndTiersSave({
 			};
 		}
 		deletedFieldIdSet.add(fieldId);
-		validatedFieldDeletes.push(existingField);
+		validatedFieldDeletes.push({ field: existingField, softDelete: false });
+	}
+
+	if (validatedFieldDeletes.length > 0) {
+		const { data: referencedAnswers, error: referencedAnswersError } = await serviceSupabase
+			.from('group_membership_application_answers')
+			.select('id,field_id')
+			.in('field_id', Array.from(deletedFieldIdSet));
+		if (referencedAnswersError) {
+			return { ok: false, status: 400, error: referencedAnswersError.message };
+		}
+		/** @type {Set<string>} */
+		const answeredFieldIds = new Set();
+		for (const answerRow of referencedAnswers || []) {
+			if (answerRow?.field_id) {
+				answeredFieldIds.add(String(answerRow.field_id));
+			}
+		}
+		for (const entry of validatedFieldDeletes) {
+			if (answeredFieldIds.has(entry.field.id)) {
+				entry.softDelete = true;
+			}
+		}
 	}
 
 	const fieldBatchInputs = Array.isArray(payload?.form_fields) ? payload.form_fields : null;
@@ -971,143 +1203,6 @@ export async function executeUnifiedProgramAndTiersSave({
 		}
 	}
 
-	// 5. All inputs are validated. Apply mutations in order.
-	if (before.default_tier_id && deletedTierIdSet.has(before.default_tier_id)) {
-		const { error: clearProgramDefaultError } = await serviceSupabase
-			.from('group_membership_programs')
-			.update({ default_tier_id: null, updated_at: now })
-			.eq('id', before.id);
-		if (clearProgramDefaultError) {
-			return { ok: false, status: 400, error: clearProgramDefaultError.message };
-		}
-	}
-
-	for (const deleteEntry of validatedTierDeletes) {
-		const beforeTier = deleteEntry.tier;
-		if (deleteEntry.softDelete) {
-			const { error: softDeleteError } = await serviceSupabase
-				.from('group_membership_tiers')
-				.update({ is_active: false, is_default: false, updated_at: now })
-				.eq('id', beforeTier.id)
-				.eq('program_id', before.id);
-			if (softDeleteError) {
-				return { ok: false, status: 400, error: softDeleteError.message };
-			}
-		} else {
-			const { error: tierDeleteError } = await serviceSupabase
-				.from('group_membership_tiers')
-				.delete()
-				.eq('id', beforeTier.id)
-				.eq('program_id', before.id);
-			if (tierDeleteError) {
-				if (String(tierDeleteError.code || '') === '23503') {
-					const { error: fallbackDeactivateError } = await serviceSupabase
-						.from('group_membership_tiers')
-						.update({ is_active: false, is_default: false, updated_at: now })
-						.eq('id', beforeTier.id)
-						.eq('program_id', before.id);
-					if (fallbackDeactivateError) {
-						return { ok: false, status: 400, error: fallbackDeactivateError.message };
-					}
-				} else {
-					return { ok: false, status: 400, error: tierDeleteError.message };
-				}
-			}
-		}
-		if (typeof onTierDeleted === 'function') {
-			await onTierDeleted(beforeTier);
-		}
-	}
-
-	for (const entry of validatedTierUpdates) {
-		const { data: updatedTier, error: tierUpdateError } = await serviceSupabase
-			.from('group_membership_tiers')
-			.update(entry.updates)
-			.eq('id', entry.before.id)
-			.select('*')
-			.single();
-		if (tierUpdateError) {
-			return { ok: false, status: 400, error: tierUpdateError.message };
-		}
-		if (typeof onTierUpdated === 'function') {
-			await onTierUpdated(entry.before, updatedTier);
-		}
-	}
-
-	/** @type {Map<string, string>} */
-	const createdTierIdByClientId = new Map();
-	for (let index = 0; index < validatedTierCreates.length; index += 1) {
-		const entry = validatedTierCreates[index];
-		const { data: createdTier, error: tierCreateError } = await serviceSupabase
-			.from('group_membership_tiers')
-			.insert({
-				...entry.insertPayload,
-				// Synchronize is_default in syncProgramDefaultTier to avoid unique index conflicts.
-				is_default: false
-			})
-			.select('*')
-			.single();
-		if (tierCreateError) {
-			return { ok: false, status: 400, error: tierCreateError.message };
-		}
-		if (entry.clientId && createdTier?.id) {
-			createdTierIdByClientId.set(entry.clientId, createdTier.id);
-		}
-		if (!desiredDefaultTierId && fallbackDefaultCreatedIndex === index && createdTier?.id) {
-			desiredDefaultTierId = entry.insertPayload.is_active !== false ? createdTier.id : null;
-		}
-		if (typeof onTierCreated === 'function') {
-			await onTierCreated(createdTier);
-		}
-	}
-
-	if (desiredDefaultTierId && createdTierIdByClientId.has(desiredDefaultTierId)) {
-		desiredDefaultTierId = createdTierIdByClientId.get(desiredDefaultTierId) || null;
-	}
-
-	for (const beforeField of validatedFieldDeletes) {
-		const { error: fieldDeleteError } = await serviceSupabase
-			.from('group_membership_form_fields')
-			.delete()
-			.eq('id', beforeField.id)
-			.eq('program_id', before.id);
-		if (fieldDeleteError) {
-			return { ok: false, status: 400, error: fieldDeleteError.message };
-		}
-		if (typeof onFieldDeleted === 'function') {
-			await onFieldDeleted(beforeField);
-		}
-	}
-
-	for (const entry of validatedFieldUpdates) {
-		const { data: updatedField, error: fieldUpdateError } = await serviceSupabase
-			.from('group_membership_form_fields')
-			.update(entry.updates)
-			.eq('id', entry.before.id)
-			.select('*')
-			.single();
-		if (fieldUpdateError) {
-			return { ok: false, status: 400, error: fieldUpdateError.message };
-		}
-		if (typeof onFieldUpdated === 'function') {
-			await onFieldUpdated(entry.before, updatedField);
-		}
-	}
-
-	for (const entry of validatedFieldCreates) {
-		const { data: createdField, error: fieldCreateError } = await serviceSupabase
-			.from('group_membership_form_fields')
-			.insert(entry.insertPayload)
-			.select('*')
-			.single();
-		if (fieldCreateError) {
-			return { ok: false, status: 400, error: fieldCreateError.message };
-		}
-		if (typeof onFieldCreated === 'function') {
-			await onFieldCreated(createdField);
-		}
-	}
-
 	const hasPolicyMarkdown = payload?.policy_markdown !== undefined;
 	const nextPolicyMarkdown = hasPolicyMarkdown
 		? cleanText(payload.policy_markdown ?? '', 50000)
@@ -1122,46 +1217,438 @@ export async function executeUnifiedProgramAndTiersSave({
 				: null;
 	const shouldBumpPolicyVersion =
 		hasPolicyMarkdown && (explicitBump !== null ? explicitBump : policyChanged);
+	const nextPolicyVersion = shouldBumpPolicyVersion
+		? (normalizeInteger(before.policy_version, 1) || 1) + 1
+		: before.policy_version;
+	const enabled = normalizeBoolean(payload?.enabled, before.enabled !== false);
+	const ctaLabel = cleanText(payload?.cta_label || before.cta_label || 'Follow', 80);
 
-	/** @type {Record<string, any>} */
-	const updates = {
-		enabled: normalizeBoolean(payload?.enabled, before.enabled !== false),
-		access_mode: accessMode,
-		cta_label: cleanText(payload?.cta_label || before.cta_label || 'Follow', 80),
-		contribution_mode: contributionMode,
-		default_tier_id: desiredDefaultTierId,
-		updated_at: now
-	};
+	// 5A. Primary execution path: single PostgreSQL transaction via RPC when available.
+	if (typeof serviceSupabase?.rpc === 'function' && isUuidString(before?.id)) {
+		const desiredDefaultIsClientDraft = Boolean(
+			desiredDefaultTierId && stagedCreateByClientId.has(desiredDefaultTierId)
+		);
+		const mutationPlan = {
+			tier_deletes: validatedTierDeletes.map((entry) => ({
+				id: entry.tier.id,
+				soft_delete: entry.softDelete
+			})),
+			tier_updates: validatedTierUpdates.map((entry) => ({
+				id: entry.before.id,
+				updates: entry.updates
+			})),
+			tier_creates: validatedTierCreates.map((entry) => ({
+				client_id: entry.clientId,
+				insert: entry.insertPayload
+			})),
+			field_deletes: validatedFieldDeletes.map((entry) => ({
+				id: entry.field.id,
+				soft_delete: entry.softDelete
+			})),
+			field_updates: validatedFieldUpdates.map((entry) => ({
+				id: entry.before.id,
+				updates: entry.updates
+			})),
+			field_creates: validatedFieldCreates.map((entry) => ({
+				client_id: entry.clientId,
+				insert: entry.insertPayload
+			})),
+			desired_default_tier_id:
+				desiredDefaultTierId && !desiredDefaultIsClientDraft ? desiredDefaultTierId : null,
+			desired_default_client_id: desiredDefaultIsClientDraft ? desiredDefaultTierId : null,
+			desired_default_create_index:
+				!desiredDefaultTierId && fallbackDefaultCreatedIndex >= 0
+					? fallbackDefaultCreatedIndex
+					: -1,
+			program_updates: {
+				enabled,
+				access_mode: accessMode,
+				cta_label: ctaLabel,
+				contribution_mode: contributionMode,
+				has_policy_markdown: hasPolicyMarkdown,
+				policy_markdown: nextPolicyMarkdown,
+				update_policy_timestamp: Boolean(
+					hasPolicyMarkdown && (policyChanged || shouldBumpPolicyVersion)
+				),
+				policy_version: nextPolicyVersion
+			}
+		};
 
-	if (hasPolicyMarkdown) {
-		updates.policy_markdown = nextPolicyMarkdown;
-		if (policyChanged || shouldBumpPolicyVersion) {
-			updates.policy_updated_at = now;
+		const rpcRes = await serviceSupabase.rpc('save_group_membership_program_bundle', {
+			p_program_id: before.id,
+			p_mutation_plan: mutationPlan,
+			p_now: now
+		});
+
+		if (!rpcRes?.error) {
+			const bundle = Array.isArray(rpcRes?.data) ? rpcRes.data[0] : rpcRes?.data;
+			if (!bundle?.program) {
+				return {
+					ok: false,
+					status: 500,
+					error: 'Membership program save returned an empty result.'
+				};
+			}
+
+			if (typeof onTierDeleted === 'function') {
+				for (const item of bundle.deleted_tiers || []) {
+					if (item?.before) await onTierDeleted(item.before);
+				}
+			}
+			if (typeof onTierUpdated === 'function') {
+				for (const item of bundle.updated_tiers || []) {
+					if (item?.before && item?.after) await onTierUpdated(item.before, item.after);
+				}
+			}
+			if (typeof onTierCreated === 'function') {
+				for (const item of bundle.created_tiers || []) {
+					if (item) await onTierCreated(item);
+				}
+			}
+			if (typeof onFieldDeleted === 'function') {
+				for (const item of bundle.deleted_fields || []) {
+					if (item?.before) await onFieldDeleted(item.before);
+				}
+			}
+			if (typeof onFieldUpdated === 'function') {
+				for (const item of bundle.updated_fields || []) {
+					if (item?.before && item?.after) await onFieldUpdated(item.before, item.after);
+				}
+			}
+			if (typeof onFieldCreated === 'function') {
+				for (const item of bundle.created_fields || []) {
+					if (item) await onFieldCreated(item);
+				}
+			}
+
+			return {
+				ok: true,
+				program: bundle.program,
+				hasPolicyMarkdown,
+				policyChanged,
+				shouldBumpPolicyVersion
+			};
 		}
-		updates.policy_version = shouldBumpPolicyVersion
-			? (normalizeInteger(before.policy_version, 1) || 1) + 1
-			: before.policy_version;
+
+		if (!isMissingSaveProgramBundleRpcError(rpcRes.error)) {
+			const rpcMessage = rpcRes.error.message || 'Unable to save membership program.';
+			const rpcDetails = String(rpcRes.error.details || '');
+			const rpcCode = String(rpcRes.error.code || '');
+			const status =
+				rpcDetails === 'live_membership_conflict' || /actively assigned to it/i.test(rpcMessage)
+					? 409
+					: rpcCode === 'P0002'
+						? 404
+						: 400;
+			return { ok: false, status, error: rpcMessage };
+		}
 	}
 
-	const { error: programError } = await serviceSupabase
-		.from('group_membership_programs')
-		.update(updates)
-		.eq('id', before.id);
-	if (programError) return { ok: false, status: 400, error: programError.message };
+	// 5B. Pre-migration / mock fallback path with durable compensating rollback.
+	const beforeProgramSnapshot = cloneRowSnapshot(before);
+	/** @type {Array<Record<string, any>>} */
+	const hardDeletedTiers = [];
+	/** @type {Array<Record<string, any>>} */
+	const mutatedBeforeTiers = [];
+	/** @type {string[]} */
+	const createdTierIds = [];
+	/** @type {Array<Record<string, any>>} */
+	const hardDeletedFields = [];
+	/** @type {Array<Record<string, any>>} */
+	const mutatedBeforeFields = [];
+	/** @type {string[]} */
+	const createdFieldIds = [];
+	let touchedProgram = false;
 
-	const syncResult = await syncProgramDefaultTier(
-		serviceSupabase,
-		before.id,
-		desiredDefaultTierId,
-		now
-	);
-	if (!syncResult.ok) return syncResult;
+	/** @type {Array<Record<string, any>>} */
+	const deletedTiersForAudit = [];
+	/** @type {Array<{ before: Record<string, any>; after: Record<string, any> }>} */
+	const updatedTiersForAudit = [];
+	/** @type {Array<Record<string, any>>} */
+	const createdTiersForAudit = [];
+	/** @type {Array<Record<string, any>>} */
+	const deletedFieldsForAudit = [];
+	/** @type {Array<{ before: Record<string, any>; after: Record<string, any> }>} */
+	const updatedFieldsForAudit = [];
+	/** @type {Array<Record<string, any>>} */
+	const createdFieldsForAudit = [];
 
-	return {
-		ok: true,
-		program: syncResult.program,
-		hasPolicyMarkdown,
-		policyChanged,
-		shouldBumpPolicyVersion
-	};
+	let resolvedDefaultTierId = desiredDefaultTierId;
+
+	try {
+		if (before.default_tier_id && deletedTierIdSet.has(before.default_tier_id)) {
+			const { error: clearProgramDefaultError } = await serviceSupabase
+				.from('group_membership_programs')
+				.update({ default_tier_id: null, updated_at: now })
+				.eq('id', before.id);
+			if (clearProgramDefaultError) {
+				throw createSaveStepError(clearProgramDefaultError.message, 400);
+			}
+			touchedProgram = true;
+		}
+
+		for (const deleteEntry of validatedTierDeletes) {
+			const beforeTier = deleteEntry.tier;
+			const tierSnapshot = cloneRowSnapshot(beforeTier);
+			if (deleteEntry.softDelete) {
+				const { error: softDeleteError } = await serviceSupabase
+					.from('group_membership_tiers')
+					.update({ is_active: false, is_default: false, updated_at: now })
+					.eq('id', beforeTier.id)
+					.eq('program_id', before.id);
+				if (softDeleteError) {
+					throw createSaveStepError(softDeleteError.message, 400);
+				}
+				mutatedBeforeTiers.push(tierSnapshot);
+			} else {
+				const { error: tierDeleteError } = await serviceSupabase
+					.from('group_membership_tiers')
+					.delete()
+					.eq('id', beforeTier.id)
+					.eq('program_id', before.id);
+				if (tierDeleteError) {
+					if (String(tierDeleteError.code || '') === '23503') {
+						const { error: fallbackDeactivateError } = await serviceSupabase
+							.from('group_membership_tiers')
+							.update({ is_active: false, is_default: false, updated_at: now })
+							.eq('id', beforeTier.id)
+							.eq('program_id', before.id);
+						if (fallbackDeactivateError) {
+							throw createSaveStepError(fallbackDeactivateError.message, 400);
+						}
+						mutatedBeforeTiers.push(tierSnapshot);
+					} else {
+						throw createSaveStepError(tierDeleteError.message, 400);
+					}
+				} else {
+					hardDeletedTiers.push(tierSnapshot);
+				}
+			}
+			deletedTiersForAudit.push(beforeTier);
+		}
+
+		for (const entry of validatedTierUpdates) {
+			const beforeTierSnapshot = cloneRowSnapshot(entry.before);
+			const { data: updatedTier, error: tierUpdateError } = await serviceSupabase
+				.from('group_membership_tiers')
+				.update(entry.updates)
+				.eq('id', entry.before.id)
+				.select('*')
+				.single();
+			if (tierUpdateError) {
+				throw createSaveStepError(tierUpdateError.message, 400);
+			}
+			mutatedBeforeTiers.push(beforeTierSnapshot);
+			updatedTiersForAudit.push({ before: entry.before, after: updatedTier });
+		}
+
+		/** @type {Map<string, string>} */
+		const createdTierIdByClientId = new Map();
+		for (let index = 0; index < validatedTierCreates.length; index += 1) {
+			const entry = validatedTierCreates[index];
+			const { data: createdTier, error: tierCreateError } = await serviceSupabase
+				.from('group_membership_tiers')
+				.insert({
+					...entry.insertPayload,
+					// Synchronize is_default in syncProgramDefaultTier to avoid unique index conflicts.
+					is_default: false
+				})
+				.select('*')
+				.single();
+			if (tierCreateError) {
+				throw createSaveStepError(tierCreateError.message, 400);
+			}
+			if (createdTier?.id) {
+				createdTierIds.push(createdTier.id);
+			}
+			if (entry.clientId && createdTier?.id) {
+				createdTierIdByClientId.set(entry.clientId, createdTier.id);
+			}
+			if (!resolvedDefaultTierId && fallbackDefaultCreatedIndex === index && createdTier?.id) {
+				resolvedDefaultTierId = entry.insertPayload.is_active !== false ? createdTier.id : null;
+			}
+			createdTiersForAudit.push(createdTier);
+		}
+
+		if (resolvedDefaultTierId && createdTierIdByClientId.has(resolvedDefaultTierId)) {
+			resolvedDefaultTierId = createdTierIdByClientId.get(resolvedDefaultTierId) || null;
+		}
+
+		for (const deleteFieldEntry of validatedFieldDeletes) {
+			const beforeField = deleteFieldEntry.field;
+			const fieldSnapshot = cloneRowSnapshot(beforeField);
+			if (deleteFieldEntry.softDelete) {
+				const { error: softFieldError } = await serviceSupabase
+					.from('group_membership_form_fields')
+					.update({ active: false, required: false, updated_at: now })
+					.eq('id', beforeField.id)
+					.eq('program_id', before.id);
+				if (softFieldError) {
+					throw createSaveStepError(softFieldError.message, 400);
+				}
+				mutatedBeforeFields.push(fieldSnapshot);
+			} else {
+				const { error: fieldDeleteError } = await serviceSupabase
+					.from('group_membership_form_fields')
+					.delete()
+					.eq('id', beforeField.id)
+					.eq('program_id', before.id);
+				if (fieldDeleteError) {
+					if (String(fieldDeleteError.code || '') === '23503') {
+						const { error: fallbackFieldError } = await serviceSupabase
+							.from('group_membership_form_fields')
+							.update({ active: false, required: false, updated_at: now })
+							.eq('id', beforeField.id)
+							.eq('program_id', before.id);
+						if (fallbackFieldError) {
+							throw createSaveStepError(fallbackFieldError.message, 400);
+						}
+						mutatedBeforeFields.push(fieldSnapshot);
+					} else {
+						throw createSaveStepError(fieldDeleteError.message, 400);
+					}
+				} else {
+					hardDeletedFields.push(fieldSnapshot);
+				}
+			}
+			deletedFieldsForAudit.push(beforeField);
+		}
+
+		for (const entry of validatedFieldUpdates) {
+			const beforeFieldSnapshot = cloneRowSnapshot(entry.before);
+			const { data: updatedField, error: fieldUpdateError } = await serviceSupabase
+				.from('group_membership_form_fields')
+				.update(entry.updates)
+				.eq('id', entry.before.id)
+				.select('*')
+				.single();
+			if (fieldUpdateError) {
+				throw createSaveStepError(fieldUpdateError.message, 400);
+			}
+			mutatedBeforeFields.push(beforeFieldSnapshot);
+			updatedFieldsForAudit.push({ before: entry.before, after: updatedField });
+		}
+
+		for (const entry of validatedFieldCreates) {
+			const { data: createdField, error: fieldCreateError } = await serviceSupabase
+				.from('group_membership_form_fields')
+				.insert(entry.insertPayload)
+				.select('*')
+				.single();
+			if (fieldCreateError) {
+				throw createSaveStepError(fieldCreateError.message, 400);
+			}
+			if (createdField?.id) {
+				createdFieldIds.push(createdField.id);
+			}
+			createdFieldsForAudit.push(createdField);
+		}
+
+		/** @type {Record<string, any>} */
+		const updates = {
+			enabled,
+			access_mode: accessMode,
+			cta_label: ctaLabel,
+			contribution_mode: contributionMode,
+			default_tier_id: resolvedDefaultTierId,
+			updated_at: now
+		};
+
+		if (hasPolicyMarkdown) {
+			updates.policy_markdown = nextPolicyMarkdown;
+			if (policyChanged || shouldBumpPolicyVersion) {
+				updates.policy_updated_at = now;
+			}
+			updates.policy_version = nextPolicyVersion;
+		}
+
+		const { error: programError } = await serviceSupabase
+			.from('group_membership_programs')
+			.update(updates)
+			.eq('id', before.id);
+		if (programError) {
+			throw createSaveStepError(programError.message, 400);
+		}
+		touchedProgram = true;
+
+		const syncResult = await syncProgramDefaultTier(
+			serviceSupabase,
+			before.id,
+			resolvedDefaultTierId,
+			now
+		);
+		if (!syncResult.ok) {
+			throw createSaveStepError(
+				syncResult.error || 'Unable to synchronize default tier.',
+				syncResult.status || 400
+			);
+		}
+
+		const finalDefaultId = syncResult.defaultTierId || null;
+
+		if (typeof onTierDeleted === 'function') {
+			for (const deletedTier of deletedTiersForAudit) {
+				await onTierDeleted(deletedTier);
+			}
+		}
+		if (typeof onTierUpdated === 'function') {
+			for (const item of updatedTiersForAudit) {
+				await onTierUpdated(item.before, {
+					...item.after,
+					is_default: Boolean(finalDefaultId && item.after?.id === finalDefaultId)
+				});
+			}
+		}
+		if (typeof onTierCreated === 'function') {
+			for (const createdTier of createdTiersForAudit) {
+				await onTierCreated({
+					...createdTier,
+					is_default: Boolean(finalDefaultId && createdTier?.id === finalDefaultId)
+				});
+			}
+		}
+		if (typeof onFieldDeleted === 'function') {
+			for (const deletedField of deletedFieldsForAudit) {
+				await onFieldDeleted(deletedField);
+			}
+		}
+		if (typeof onFieldUpdated === 'function') {
+			for (const item of updatedFieldsForAudit) {
+				await onFieldUpdated(item.before, item.after);
+			}
+		}
+		if (typeof onFieldCreated === 'function') {
+			for (const createdField of createdFieldsForAudit) {
+				await onFieldCreated(createdField);
+			}
+		}
+
+		return {
+			ok: true,
+			program: syncResult.program,
+			hasPolicyMarkdown,
+			policyChanged,
+			shouldBumpPolicyVersion
+		};
+	} catch (/** @type {any} */ saveErr) {
+		const rollbackResult = await rollbackUnifiedSaveMutations({
+			serviceSupabase,
+			beforeProgram: beforeProgramSnapshot,
+			existingTiers,
+			createdFieldIds,
+			mutatedBeforeFields,
+			hardDeletedFields,
+			createdTierIds,
+			mutatedBeforeTiers,
+			hardDeletedTiers,
+			touchedProgram
+		});
+		const status = !rollbackResult.ok ? 500 : Number(saveErr?.status) || 400;
+		return {
+			ok: false,
+			status,
+			error: saveErr?.message || 'Unable to save membership program.',
+			rolledBack: rollbackResult.ok
+		};
+	}
 }

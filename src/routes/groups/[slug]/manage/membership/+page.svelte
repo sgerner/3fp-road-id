@@ -1160,7 +1160,7 @@
 		if (
 			typeof window !== 'undefined' &&
 			!window.confirm(
-				'Remove this custom question from your setup draft? Changes take effect when you click Save Program and Tiers.'
+				'Remove this custom question from your setup draft? Questions with submitted answers are retired (marked Inactive) so historical application answers remain intact.'
 			)
 		) {
 			return;
@@ -2353,6 +2353,9 @@
 											<div class="flex flex-wrap items-center gap-4">
 												{#if String(field.id).startsWith('draft-')}
 													<span class="badge warning">Draft</span>
+												{/if}
+												{#if field.active === false}
+													<span class="badge">Inactive (answers retained)</span>
 												{/if}
 												<label class="checkbox-label">
 													<input type="checkbox" bind:checked={field.required} />

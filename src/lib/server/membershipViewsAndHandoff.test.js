@@ -4,11 +4,16 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+	buildMembershipAutoJoinStorageKey,
+	buildMembershipContactStorageKey,
 	buildMembershipReturnPath,
 	canAutoJoinFreeMembershipTier,
 	clearMembershipAutoJoinHandoff,
+	clearMembershipContactHandoff,
+	clearMembershipHandoff,
 	consumeMembershipAutoJoinHandoff,
 	consumeMembershipContactHandoff,
+	extractMembershipSlugFromPath,
 	hasMembershipAutoJoinParam,
 	isFreeOrOneTimeMembershipTier,
 	MEMBERSHIP_CONTACT_HANDOFF_TTL_MS,
@@ -16,7 +21,8 @@ import {
 	parseMembershipHandoffParams,
 	resolveInitialMembershipManageView,
 	stashMembershipAutoJoinHandoff,
-	stashMembershipContactHandoff
+	stashMembershipContactHandoff,
+	submitMembershipMagicLinkHandoff
 } from '../groups/membershipHandoff.js';
 import {
 	DEFAULT_MEMBERSHIP_TIER_TEMPLATES,
@@ -46,6 +52,7 @@ import {
 	executeUnifiedProgramAndTiersSave,
 	extractScopedContactColumns,
 	insertWithScopedContactFallback,
+	isMissingSaveProgramBundleRpcError,
 	isMissingScopedContactColumnError,
 	mergeScopedMemberContact,
 	stripScopedContactColumns,
@@ -57,6 +64,7 @@ import {
  *   programs?: Array<Record<string, any>>;
  *   tiers?: Array<Record<string, any>>;
  *   formFields?: Array<Record<string, any>>;
+ *   applicationAnswers?: Array<Record<string, any>>;
  *   memberships?: Array<Record<string, any>>;
  *   billings?: Array<Record<string, any>>;
  *   profiles?: Array<Record<string, any>>;
@@ -66,6 +74,7 @@ function createMembershipSupabaseMock({
 	programs = [],
 	tiers = [],
 	formFields = [],
+	applicationAnswers = [],
 	memberships = [],
 	billings = [],
 	profiles = []
@@ -75,6 +84,7 @@ function createMembershipSupabaseMock({
 		group_membership_programs: programs.map((row) => ({ ...row })),
 		group_membership_tiers: tiers.map((row) => ({ ...row })),
 		group_membership_form_fields: formFields.map((row) => ({ ...row })),
+		group_membership_application_answers: applicationAnswers.map((row) => ({ ...row })),
 		group_memberships: memberships.map((row) => ({ ...row })),
 		group_membership_billing: billings.map((row) => ({ ...row })),
 		profiles: profiles.map((row) => ({ ...row }))
@@ -82,6 +92,8 @@ function createMembershipSupabaseMock({
 	/** @type {Array<Record<string, any>>} */
 	const profileUpserts = [];
 	let generatedSeq = 0;
+	/** @type {((op: { tableName: string; action: 'select' | 'insert' | 'update' | 'delete' }) => { code?: string; message: string } | null) | null} */
+	let faultInjector = null;
 
 	/**
 	 * @param {Record<string, any>} row
@@ -100,6 +112,12 @@ function createMembershipSupabaseMock({
 		tables,
 		profileUpserts,
 		/**
+		 * @param {((op: { tableName: string; action: 'select' | 'insert' | 'update' | 'delete' }) => { code?: string; message: string } | null) | null} fn
+		 */
+		setFaultInjector(fn) {
+			faultInjector = fn;
+		},
+		/**
 		 * @param {string} tableName
 		 */
 		from(tableName) {
@@ -114,6 +132,19 @@ function createMembershipSupabaseMock({
 			let pendingDelete = false;
 
 			const execute = () => {
+				const action = pendingInserts
+					? 'insert'
+					: pendingDelete
+						? 'delete'
+						: pendingUpdate
+							? 'update'
+							: 'select';
+				if (faultInjector) {
+					const injectedError = faultInjector({ tableName, action });
+					if (injectedError) {
+						return { data: null, error: injectedError };
+					}
+				}
 				if (pendingInserts) {
 					const inserted = pendingInserts.map((item) => {
 						generatedSeq += 1;
@@ -128,6 +159,23 @@ function createMembershipSupabaseMock({
 				}
 				const matched = rows.filter((row) => matchesFilters(row, filters));
 				if (pendingDelete) {
+					if (tableName === 'group_membership_form_fields') {
+						const referenced = matched.some((target) =>
+							tables.group_membership_application_answers.some(
+								(answer) => answer.field_id === target.id
+							)
+						);
+						if (referenced) {
+							return {
+								data: null,
+								error: {
+									code: '23503',
+									message:
+										'update or delete on table "group_membership_form_fields" violates foreign key constraint "group_membership_application_answers_field_id_fkey"'
+								}
+							};
+						}
+					}
 					for (const target of matched) {
 						const idx = rows.indexOf(target);
 						if (idx >= 0) rows.splice(idx, 1);
@@ -190,11 +238,14 @@ function createMembershipSupabaseMock({
 				},
 				async maybeSingle() {
 					const { data, error } = execute();
-					return { data: data[0] ?? null, error };
+					return { data: data?.[0] ?? null, error };
 				},
 				async single() {
 					const { data, error } = execute();
-					if (!data.length) {
+					if (error) {
+						return { data: null, error };
+					}
+					if (!data || !data.length) {
 						return { data: null, error: { message: `No ${tableName} row matched` } };
 					}
 					return { data: data[0], error };
@@ -1404,4 +1455,502 @@ test('policy markdown sanitization and membership templates enforce Lane Lines a
 		'utf8'
 	);
 	assert.doesNotMatch(stripeCardSource, /preset-tonal-/);
+	assert.match(publicMembershipSource, /submitMembershipMagicLinkHandoff/);
+	assert.match(publicMembershipSource, /clearMembershipHandoff/);
+
+	const layoutSource = fs.readFileSync(path.join(repoRoot, 'src/routes/+layout.svelte'), 'utf8');
+	assert.match(layoutSource, /clearMembershipHandoff/);
+});
+
+test('mid-save failure rolls back deleted defaults and staged inserts so retry leaves zero duplicate tiers and retains historical answers', async () => {
+	const programUuid = '00000000-0000-4000-8000-000000008801';
+	const store = createMembershipSupabaseMock({
+		programs: [
+			{
+				id: programUuid,
+				group_id: 'group-rollback',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				cta_label: 'Follow',
+				policy_markdown: 'Original policy v1',
+				policy_version: 1,
+				policy_updated_at: null,
+				default_tier_id: 'tier-old-default',
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		tiers: [
+			{
+				id: 'tier-old-default',
+				program_id: programUuid,
+				name: 'Legacy Default',
+				description: 'Will be replaced by Neighbor',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'one_time',
+				interval_unit: null,
+				interval_count: null,
+				is_default: true,
+				is_active: true,
+				sort_order: 0,
+				allow_custom_amount: false,
+				min_amount_cents: null,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			},
+			{
+				id: 'tier-keep',
+				program_id: programUuid,
+				name: 'Supporter',
+				description: 'Original description',
+				amount_cents: 500,
+				monthly_amount_cents: 500,
+				annual_amount_cents: 5000,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: false,
+				is_active: true,
+				sort_order: 1,
+				allow_custom_amount: false,
+				min_amount_cents: null,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		formFields: [
+			{
+				id: 'field-answered',
+				program_id: programUuid,
+				field_type: 'text',
+				label: 'Why do you ride with us?',
+				help_text: null,
+				required: true,
+				options_json: [],
+				sort_order: 0,
+				active: true,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			},
+			{
+				id: 'field-unused',
+				program_id: programUuid,
+				field_type: 'checkbox',
+				label: 'Unused Temporary Prompt',
+				help_text: null,
+				required: false,
+				options_json: [],
+				sort_order: 10,
+				active: true,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		applicationAnswers: [
+			{
+				id: 'answer-hist-1',
+				application_id: 'app-hist-1',
+				field_id: 'field-answered',
+				value_json: 'Safe bike lanes across Tempe'
+			}
+		]
+	});
+
+	assert.equal(
+		isMissingSaveProgramBundleRpcError({
+			code: 'PGRST202',
+			message:
+				'Could not find the function public.save_group_membership_program_bundle(p_mutation_plan, p_now, p_program_id) in the schema cache'
+		}),
+		true
+	);
+	assert.equal(
+		isMissingSaveProgramBundleRpcError({
+			code: '23514',
+			message: 'new row violates check constraint'
+		}),
+		false
+	);
+
+	// Verify pre-migration PGRST202 fallback engages cleanly while mid-save failure triggers compensating rollback.
+	/** @type {any} */ (store).rpc = async () => ({
+		data: null,
+		error: {
+			code: 'PGRST202',
+			message:
+				'Could not find the function public.save_group_membership_program_bundle in the schema cache'
+		}
+	});
+
+	const savePayload = {
+		enabled: true,
+		access_mode: 'private_request',
+		contribution_mode: 'donation',
+		cta_label: 'Join Club',
+		policy_markdown: 'Updated policy v2',
+		default_tier_id: 'draft-neighbor',
+		deleted_tier_ids: ['tier-old-default'],
+		tiers: [
+			{
+				id: 'draft-neighbor',
+				name: 'Neighbor',
+				description: 'New free default tier',
+				billing_type: 'one_time',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				is_default: true,
+				is_active: true,
+				sort_order: 0
+			},
+			{
+				id: 'tier-keep',
+				name: 'Supporter Plus',
+				description: 'Edited recurring tier',
+				monthly_amount_cents: 1000,
+				annual_amount_cents: 10000,
+				is_active: true,
+				sort_order: 1
+			}
+		],
+		deleted_field_ids: ['field-answered', 'field-unused'],
+		form_fields: [
+			{
+				id: 'draft-field-emergency',
+				field_type: 'text',
+				label: 'Emergency Contact Phone',
+				required: true,
+				active: true,
+				sort_order: 0
+			}
+		]
+	};
+
+	// Fail AFTER tier delete, tier update, tier insert, and field delete/soft-delete have executed!
+	let failNextFieldInsert = true;
+	store.setFaultInjector(({ tableName, action }) => {
+		if (
+			failNextFieldInsert &&
+			tableName === 'group_membership_form_fields' &&
+			action === 'insert'
+		) {
+			failNextFieldInsert = false;
+			return { code: 'XX000', message: 'Simulated transient database failure mid-save' };
+		}
+		return null;
+	});
+
+	let auditCountDuringFailure = 0;
+	const failedSave = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-30T10:00:00.000Z',
+		payload: savePayload,
+		onTierCreated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onTierUpdated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onTierDeleted: () => {
+			auditCountDuringFailure += 1;
+		},
+		onFieldCreated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onFieldDeleted: () => {
+			auditCountDuringFailure += 1;
+		}
+	});
+
+	assert.equal(failedSave.ok, false);
+	assert.equal(failedSave.rolledBack, true);
+	assert.equal(auditCountDuringFailure, 0);
+
+	// Original default_tier_id, tiers, fields, and historical answers must all be intact after rollback!
+	assert.equal(store.tables.group_membership_programs[0].default_tier_id, 'tier-old-default');
+	assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Original policy v1');
+	assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
+	assert.equal(store.tables.group_membership_tiers.length, 2);
+	const restoredOldDefault = store.tables.group_membership_tiers.find(
+		(t) => t.id === 'tier-old-default'
+	);
+	const restoredKeep = store.tables.group_membership_tiers.find((t) => t.id === 'tier-keep');
+	assert.ok(restoredOldDefault);
+	assert.equal(restoredOldDefault.is_default, true);
+	assert.ok(restoredKeep);
+	assert.equal(restoredKeep.name, 'Supporter');
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+	const restoredAnsweredField = store.tables.group_membership_form_fields.find(
+		(f) => f.id === 'field-answered'
+	);
+	assert.ok(restoredAnsweredField);
+	assert.equal(restoredAnsweredField.active, true);
+	assert.equal(restoredAnsweredField.required, true);
+	assert.equal(store.tables.group_membership_application_answers.length, 1);
+
+	// Now retry the exact same save payload: must succeed cleanly with ZERO duplicate Neighbor tiers,
+	// valid new default_tier_id, hard-deleted unused field, and soft-deactivated answered field retaining historical answers!
+	let retryAudits = 0;
+	const retriedSave = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-30T10:02:00.000Z',
+		payload: savePayload,
+		onTierCreated: () => {
+			retryAudits += 1;
+		}
+	});
+
+	assert.equal(retriedSave.ok, true);
+	assert.equal(retryAudits, 1);
+	const neighborTiers = store.tables.group_membership_tiers.filter((t) => t.name === 'Neighbor');
+	assert.equal(neighborTiers.length, 1);
+	assert.equal(neighborTiers[0].is_default, true);
+	assert.equal(store.tables.group_membership_programs[0].default_tier_id, neighborTiers[0].id);
+	assert.equal(store.tables.group_membership_tiers.length, 2);
+
+	// Historical application answers are retained; answered field is soft-deactivated, unused field is hard-deleted.
+	assert.equal(store.tables.group_membership_application_answers.length, 1);
+	assert.equal(
+		store.tables.group_membership_application_answers[0].value_json,
+		'Safe bike lanes across Tempe'
+	);
+	const retiredAnsweredField = store.tables.group_membership_form_fields.find(
+		(f) => f.id === 'field-answered'
+	);
+	assert.ok(retiredAnsweredField);
+	assert.equal(retiredAnsweredField.active, false);
+	assert.equal(retiredAnsweredField.required, false);
+	assert.equal(retiredAnsweredField.label, 'Why do you ride with us?');
+	assert.equal(
+		store.tables.group_membership_form_fields.some((f) => f.id === 'field-unused'),
+		false
+	);
+});
+
+test('disposable magic-link handoff purges storage on failed submission or email mismatch while supporting same-browser cross-tab auto-join', async () => {
+	/**
+	 * @param {Map<string, string>} map
+	 */
+	function createStorage(map) {
+		return {
+			/** @param {string} key */
+			getItem: (key) => map.get(key) ?? null,
+			/**
+			 * @param {string} key
+			 * @param {string} value
+			 */
+			setItem: (key, value) => {
+				map.set(key, value);
+			},
+			/** @param {string} key */
+			removeItem: (key) => {
+				map.delete(key);
+			}
+		};
+	}
+
+	const sharedLocalBacking = new Map();
+	const tabASessionBacking = new Map();
+	const tabBSessionBacking = new Map();
+	const otherBrowserBacking = new Map();
+
+	const slug = 'tempe-bicycle-action-group';
+	const tierId = '7acb25f1-ff8a-4ff5-9f1e-fcef0e5ea358';
+	const contactKey = buildMembershipContactStorageKey(slug);
+	const autoJoinKey = buildMembershipAutoJoinStorageKey(slug);
+	const now = 1_701_000_000_000;
+
+	assert.equal(
+		extractMembershipSlugFromPath(`/groups/${slug}/membership?tier=${tierId}&auto_join=1#join`),
+		slug
+	);
+	assert.equal(extractMembershipSlugFromPath('/ride'), '');
+
+	const previousWindow = globalThis.window;
+	try {
+		// Tab A in Browser 1: seed stale handoff, then simulate a FAILED magic-link login (HTTP 400).
+		globalThis.window = /** @type {any} */ ({
+			localStorage: createStorage(sharedLocalBacking),
+			sessionStorage: createStorage(tabASessionBacking)
+		});
+
+		stashMembershipContactHandoff(
+			slug,
+			{ fullName: 'Stale Rider', email: 'stale@example.org', phone: '480-555-0100' },
+			{ now }
+		);
+		stashMembershipAutoJoinHandoff(slug, { tierId, email: 'stale@example.org' }, { now });
+		assert.equal(sharedLocalBacking.has(contactKey), true);
+		assert.equal(sharedLocalBacking.has(autoJoinKey), true);
+
+		const failedLogin = await submitMembershipMagicLinkHandoff({
+			slug,
+			tierId,
+			autoJoin: true,
+			contact: {
+				full_name: 'Jordan Rider',
+				email: 'jordan@example.org',
+				phone: '480-555-0199'
+			},
+			turnstileToken: 'bad-token',
+			now,
+			fetchImpl: async () =>
+				new Response(JSON.stringify({ error: 'Verification failed. Please try again.' }), {
+					status: 400,
+					headers: { 'content-type': 'application/json' }
+				})
+		});
+
+		assert.equal(failedLogin.ok, false);
+		assert.equal(sharedLocalBacking.size, 0);
+		assert.equal(tabASessionBacking.size, 0);
+
+		// Network exception during magic-link submission also leaves zero handoff state in storage.
+		const networkFailure = await submitMembershipMagicLinkHandoff({
+			slug,
+			tierId,
+			autoJoin: true,
+			contact: {
+				full_name: 'Jordan Rider',
+				email: 'jordan@example.org',
+				phone: '480-555-0199'
+			},
+			now,
+			fetchImpl: async () => {
+				throw new Error('Network offline');
+			}
+		});
+		assert.equal(networkFailure.ok, false);
+		assert.equal(sharedLocalBacking.size, 0);
+		assert.equal(tabASessionBacking.size, 0);
+
+		// Successful magic-link submission in Tab A stashes handoff in localStorage + sessionStorage.
+		/** @type {any} */
+		let capturedLoginBody = null;
+		const okLogin = await submitMembershipMagicLinkHandoff({
+			slug,
+			tierId,
+			autoJoin: true,
+			contact: {
+				full_name: 'Jordan Rider',
+				email: 'Jordan@Example.org',
+				phone: '480-555-0199'
+			},
+			turnstileToken: 'ok-token',
+			now,
+			fetchImpl: async (_url, init) => {
+				capturedLoginBody = JSON.parse(String(init?.body || '{}'));
+				return new Response(JSON.stringify({ message: 'Magic link sent.' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+		});
+		assert.equal(okLogin.ok, true);
+		assert.equal(
+			capturedLoginBody.returnTo,
+			`/groups/${slug}/membership?tier=${tierId}&auto_join=1`
+		);
+		assert.equal(sharedLocalBacking.has(contactKey), true);
+		assert.equal(sharedLocalBacking.has(autoJoinKey), true);
+
+		// Different browser (e.g. phone or separate profile with empty localStorage): cannot auto-join.
+		globalThis.window = /** @type {any} */ ({
+			localStorage: createStorage(otherBrowserBacking),
+			sessionStorage: createStorage(new Map())
+		});
+		assert.equal(
+			consumeMembershipAutoJoinHandoff(slug, {
+				now: now + 5_000,
+				expectedTierId: tierId,
+				expectedEmail: 'jordan@example.org',
+				clearOnMismatch: true
+			}),
+			null
+		);
+
+		// New Tab B in the SAME browser (shares localStorage, fresh empty sessionStorage):
+		// verified rider automatically restores contact + auto_join once, disposing storage immediately.
+		globalThis.window = /** @type {any} */ ({
+			localStorage: createStorage(sharedLocalBacking),
+			sessionStorage: createStorage(tabBSessionBacking)
+		});
+		assert.equal(tabBSessionBacking.size, 0);
+		assert.deepEqual(
+			consumeMembershipContactHandoff(slug, {
+				now: now + 5_000,
+				consume: true,
+				expectedEmail: 'jordan@example.org',
+				clearOnMismatch: true
+			}),
+			{
+				full_name: 'Jordan Rider',
+				email: 'jordan@example.org',
+				phone: '480-555-0199'
+			}
+		);
+		assert.deepEqual(
+			consumeMembershipAutoJoinHandoff(slug, {
+				now: now + 5_000,
+				expectedTierId: tierId,
+				expectedEmail: 'jordan@example.org',
+				clearOnMismatch: true
+			}),
+			{
+				tier_id: tierId,
+				email: 'jordan@example.org'
+			}
+		);
+		assert.equal(sharedLocalBacking.size, 0);
+		assert.equal(tabBSessionBacking.size, 0);
+
+		// Shared-browser safety: if another user signs in while a handoff is stashed, clearOnMismatch purges PII.
+		stashMembershipContactHandoff(
+			slug,
+			{
+				fullName: 'Private Rider',
+				email: 'private@example.org',
+				phone: '480-555-0177',
+				authEmail: 'private@example.org'
+			},
+			{ now }
+		);
+		stashMembershipAutoJoinHandoff(slug, { tierId, email: 'private@example.org' }, { now });
+		assert.equal(
+			consumeMembershipContactHandoff(slug, {
+				now: now + 1_000,
+				consume: true,
+				expectedEmail: 'different-user@example.org',
+				clearOnMismatch: true
+			}),
+			null
+		);
+		assert.equal(
+			consumeMembershipAutoJoinHandoff(slug, {
+				now: now + 1_000,
+				expectedTierId: tierId,
+				expectedEmail: 'different-user@example.org',
+				clearOnMismatch: true
+			}),
+			null
+		);
+		assert.equal(sharedLocalBacking.size, 0);
+
+		// Explicit disposal helpers also purge any remaining keys cleanly.
+		stashMembershipContactHandoff(slug, { fullName: 'Temp', email: 'temp@example.org' }, { now });
+		clearMembershipContactHandoff(slug);
+		assert.equal(sharedLocalBacking.size, 0);
+		stashMembershipContactHandoff(slug, { fullName: 'Temp', email: 'temp@example.org' }, { now });
+		stashMembershipAutoJoinHandoff(slug, { tierId, email: 'temp@example.org' }, { now });
+		clearMembershipHandoff(slug);
+		assert.equal(sharedLocalBacking.size, 0);
+	} finally {
+		globalThis.window = previousWindow;
+	}
 });

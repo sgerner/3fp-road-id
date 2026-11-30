@@ -98,6 +98,8 @@ export function buildMembershipAutoJoinStorageKey(slug) {
  *   full_name?: unknown;
  *   email?: unknown;
  *   phone?: unknown;
+ *   authEmail?: unknown;
+ *   auth_email?: unknown;
  * }} [contact]
  * @param {{
  *   storage?: StorageLike | null;
@@ -114,6 +116,10 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 	const full_name = sanitizeParamText(contact?.fullName ?? contact?.full_name ?? '', 120);
 	const email = sanitizeParamText(contact?.email ?? '', 254).toLowerCase();
 	const phone = sanitizeParamText(contact?.phone ?? '', 40);
+	const auth_email = sanitizeParamText(
+		contact?.authEmail ?? contact?.auth_email ?? '',
+		254
+	).toLowerCase();
 
 	if (!full_name && !email && !phone) {
 		removeKeyFromStorages(storages, key);
@@ -129,6 +135,7 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
 		full_name,
 		email,
 		phone,
+		...(auth_email ? { auth_email } : {}),
 		expires_at: now + ttlMs
 	});
 
@@ -150,6 +157,8 @@ export function stashMembershipContactHandoff(slug, contact = {}, options = {}) 
  *   storage?: StorageLike | null;
  *   now?: number;
  *   consume?: boolean;
+ *   expectedEmail?: unknown;
+ *   clearOnMismatch?: boolean;
  * }} [options]
  * @returns {{ full_name: string; email: string; phone: string } | null}
  */
@@ -178,13 +187,25 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
 			return null;
 		}
 
+		const full_name = sanitizeParamText(parsed.full_name, 120);
+		const email = sanitizeParamText(parsed.email, 254).toLowerCase();
+		const phone = sanitizeParamText(parsed.phone, 40);
+		const boundEmail = sanitizeParamText(parsed.auth_email || parsed.email, 254).toLowerCase();
+
+		if (options.expectedEmail !== undefined) {
+			const expectedEmail = sanitizeParamText(options.expectedEmail ?? '', 254).toLowerCase();
+			if (boundEmail && (!expectedEmail || expectedEmail !== boundEmail)) {
+				if (options.clearOnMismatch === true) {
+					removeKeyFromStorages(storages, key);
+				}
+				return null;
+			}
+		}
+
 		if (options.consume !== false) {
 			removeKeyFromStorages(storages, key);
 		}
 
-		const full_name = sanitizeParamText(parsed.full_name, 120);
-		const email = sanitizeParamText(parsed.email, 254).toLowerCase();
-		const phone = sanitizeParamText(parsed.phone, 40);
 		if (!full_name && !email && !phone) return null;
 
 		return { full_name, email, phone };
@@ -192,6 +213,17 @@ export function consumeMembershipContactHandoff(slug, options = {}) {
 		removeKeyFromStorages(storages, key);
 		return null;
 	}
+}
+
+/**
+ * @param {unknown} slug
+ * @param {{ storage?: StorageLike | null }} [options]
+ */
+export function clearMembershipContactHandoff(slug, options = {}) {
+	const key = buildMembershipContactStorageKey(slug);
+	const storages = resolveHandoffStorages(options.storage);
+	if (!key || !storages.length) return;
+	removeKeyFromStorages(storages, key);
 }
 
 /**
@@ -387,6 +419,171 @@ export function clearMembershipAutoJoinHandoff(slug, options = {}) {
 	const storages = resolveHandoffStorages(options.storage);
 	if (!key || !storages.length) return;
 	removeKeyFromStorages(storages, key);
+}
+
+/**
+ * Disposes both stashed contact PII and `auto_join` handoff entries for `slug`.
+ *
+ * @param {unknown} slug
+ * @param {{ storage?: StorageLike | null }} [options]
+ */
+export function clearMembershipHandoff(slug, options = {}) {
+	clearMembershipContactHandoff(slug, options);
+	clearMembershipAutoJoinHandoff(slug, options);
+}
+
+/**
+ * Extracts `<slug>` when `path` targets `/groups/<slug>/membership` (with optional query/hash).
+ *
+ * @param {unknown} path
+ * @returns {string}
+ */
+export function extractMembershipSlugFromPath(path) {
+	if (typeof path !== 'string') return '';
+	const trimmed = path.trim();
+	if (!trimmed.startsWith('/groups/')) return '';
+	const pathname = trimmed.split(/[?#]/, 1)[0] || '';
+	const match = /^\/groups\/([^/]+)\/membership\/?$/.exec(pathname);
+	if (!match?.[1]) return '';
+	try {
+		return sanitizeParamText(decodeURIComponent(match[1]), 120);
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Submits the guest magic-link login request and stashes short-lived contact + `auto_join`
+ * handoff state ONLY after `/api/v1/auth/login` succeeds. Any validation, network, or HTTP
+ * failure disposes previously stashed handoff records so failed submissions never retain PII.
+ *
+ * @param {{
+ *   slug?: unknown;
+ *   tierId?: unknown;
+ *   billingInterval?: unknown;
+ *   customAmount?: unknown;
+ *   autoJoin?: boolean;
+ *   contact?: {
+ *     full_name?: unknown;
+ *     fullName?: unknown;
+ *     email?: unknown;
+ *     phone?: unknown;
+ *   };
+ *   honeypot?: string;
+ *   turnstileToken?: string;
+ *   fetchImpl?: typeof fetch;
+ *   storage?: StorageLike | null;
+ *   now?: number;
+ *   ttlMs?: number;
+ * }} [params]
+ * @returns {Promise<{ ok: true; email: string; returnTo: string } | { ok: false; error: string }>}
+ */
+export async function submitMembershipMagicLinkHandoff({
+	slug = '',
+	tierId = '',
+	billingInterval = '',
+	customAmount = '',
+	autoJoin = false,
+	contact = {},
+	honeypot = '',
+	turnstileToken = '',
+	fetchImpl = typeof fetch === 'function' ? fetch : undefined,
+	storage,
+	now,
+	ttlMs
+} = {}) {
+	const cleanSlug = sanitizeParamText(slug, 120);
+	const storageOptions = storage !== undefined ? { storage } : {};
+	const normalizedEmail = sanitizeParamText(contact?.email ?? '', 254).toLowerCase();
+	if (!cleanSlug || !normalizedEmail || !/^\S+@\S+\.\S+$/.test(normalizedEmail)) {
+		if (cleanSlug) clearMembershipHandoff(cleanSlug, storageOptions);
+		return { ok: false, error: 'Enter a valid email address.' };
+	}
+
+	const returnTo = buildMembershipReturnPath({
+		slug: cleanSlug,
+		tierId,
+		billingInterval,
+		customAmount,
+		autoJoin
+	});
+	if (!isSafeInternalPath(returnTo) || returnTo === '/') {
+		clearMembershipHandoff(cleanSlug, storageOptions);
+		return {
+			ok: false,
+			error: 'Unable to prepare return link. Please reload and try again.'
+		};
+	}
+
+	if (typeof fetchImpl !== 'function') {
+		clearMembershipHandoff(cleanSlug, storageOptions);
+		return { ok: false, error: 'Unable to send magic link right now.' };
+	}
+
+	try {
+		const response = await fetchImpl('/api/v1/auth/login', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				email: normalizedEmail,
+				createProfile: true,
+				returnTo,
+				honeypot,
+				turnstileToken
+			})
+		});
+		const payload = await response.json().catch(() => ({}));
+		if (!response.ok) {
+			clearMembershipHandoff(cleanSlug, storageOptions);
+			return {
+				ok: false,
+				error: payload?.error || 'Unable to send magic link.'
+			};
+		}
+
+		stashMembershipContactHandoff(
+			cleanSlug,
+			{
+				fullName: contact?.fullName ?? contact?.full_name ?? '',
+				email: normalizedEmail,
+				phone: contact?.phone ?? '',
+				authEmail: normalizedEmail
+			},
+			{
+				...(storage !== undefined ? { storage } : {}),
+				...(now !== undefined ? { now } : {}),
+				...(ttlMs !== undefined ? { ttlMs } : {})
+			}
+		);
+		if (autoJoin) {
+			stashMembershipAutoJoinHandoff(
+				cleanSlug,
+				{
+					tierId,
+					email: normalizedEmail
+				},
+				{
+					...(storage !== undefined ? { storage } : {}),
+					...(now !== undefined ? { now } : {}),
+					...(ttlMs !== undefined ? { ttlMs } : {})
+				}
+			);
+		} else {
+			clearMembershipAutoJoinHandoff(cleanSlug, storageOptions);
+		}
+
+		return {
+			ok: true,
+			email: normalizedEmail,
+			returnTo
+		};
+	} catch (/** @type {any} */ err) {
+		clearMembershipHandoff(cleanSlug, storageOptions);
+		return {
+			ok: false,
+			error: err?.message || 'Unable to send magic link right now.'
+		};
+	}
 }
 
 /**

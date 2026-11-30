@@ -2631,11 +2631,45 @@ export async function deleteMembershipFormField({ cookies, groupSlug, fieldId })
 		return { ok: false, status: 403, error: 'Field does not belong to this group.' };
 	}
 
-	const { error } = await serviceSupabase
-		.from('group_membership_form_fields')
-		.delete()
-		.eq('id', fieldId);
-	if (error) return { ok: false, status: 400, error: error.message };
+	const { data: referencedAnswers, error: referencedAnswersError } = await serviceSupabase
+		.from('group_membership_application_answers')
+		.select('id')
+		.eq('field_id', fieldId)
+		.limit(1);
+	if (referencedAnswersError) {
+		return { ok: false, status: 400, error: referencedAnswersError.message };
+	}
+
+	const now = toIsoNow();
+	let softDeleted = false;
+	if ((referencedAnswers || []).length > 0) {
+		const { error: deactivateError } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.update({ active: false, required: false, updated_at: now })
+			.eq('id', fieldId)
+			.eq('program_id', program.id);
+		if (deactivateError) return { ok: false, status: 400, error: deactivateError.message };
+		softDeleted = true;
+	} else {
+		const { error } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.delete()
+			.eq('id', fieldId)
+			.eq('program_id', program.id);
+		if (error) {
+			if (String(error.code || '') === '23503') {
+				const { error: fallbackError } = await serviceSupabase
+					.from('group_membership_form_fields')
+					.update({ active: false, required: false, updated_at: now })
+					.eq('id', fieldId)
+					.eq('program_id', program.id);
+				if (fallbackError) return { ok: false, status: 400, error: fallbackError.message };
+				softDeleted = true;
+			} else {
+				return { ok: false, status: 400, error: error.message };
+			}
+		}
+	}
 
 	await writeAuditLog(serviceSupabase, {
 		group_id: auth.group.id,
@@ -2647,7 +2681,7 @@ export async function deleteMembershipFormField({ cookies, groupSlug, fieldId })
 	});
 
 	invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || groupSlug });
-	return { ok: true, data: { id: fieldId } };
+	return { ok: true, data: { id: fieldId, deactivated: softDeleted } };
 }
 
 export async function applyForMembership({ cookies, groupSlug, payload, fetchImpl }) {

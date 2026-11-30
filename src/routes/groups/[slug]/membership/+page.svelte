@@ -30,13 +30,15 @@
 		buildMembershipReturnPath,
 		canAutoJoinFreeMembershipTier,
 		clearMembershipAutoJoinHandoff,
+		clearMembershipHandoff,
 		consumeMembershipAutoJoinHandoff,
 		consumeMembershipContactHandoff,
 		hasMembershipAutoJoinParam,
 		isFreeOrOneTimeMembershipTier,
 		parseMembershipHandoffParams,
 		stashMembershipAutoJoinHandoff,
-		stashMembershipContactHandoff
+		stashMembershipContactHandoff,
+		submitMembershipMagicLinkHandoff
 	} from '#lib/groups/membershipHandoff';
 	import { renderMarkdown } from '#lib/markdown';
 	import { isSafeInternalPath, registerLoginReturnPathBuilder } from '#lib/security/navigation';
@@ -323,7 +325,13 @@
 			if (restoredStashedContactKey !== nextKey) {
 				restoredStashedContactKey = nextKey;
 				const stashed = consumeMembershipContactHandoff(slug, {
-					consume: Boolean(currentUserId)
+					consume: Boolean(currentUserId),
+					...(currentUserId
+						? {
+								expectedEmail: currentUserEmail,
+								clearOnMismatch: true
+							}
+						: {})
 				});
 				if (stashed) {
 					mergedProfile = {
@@ -355,7 +363,8 @@
 				null;
 			const matchedAutoJoin = consumeMembershipAutoJoinHandoff(slug, {
 				expectedTierId: targetTier?.id || '',
-				expectedEmail: currentUserEmail
+				expectedEmail: currentUserEmail,
+				clearOnMismatch: true
 			});
 			if (!matchedAutoJoin || !targetTier || !canAutoJoinFreeMembershipTier(program, targetTier)) {
 				return;
@@ -370,8 +379,12 @@
 			};
 			selectedTierId = targetTier.id;
 			memberProfile = resolvedProfile;
-			if (!validateProfilePayload(resolvedProfile)) {
+			const autoJoinValidationError = validateProfilePayload(resolvedProfile);
+			if (!autoJoinValidationError) {
 				void joinNow({ tierIdOverride: targetTier.id, profileOverride: resolvedProfile });
+			} else {
+				clearMembershipHandoff(slug);
+				setFeedback('', autoJoinValidationError);
 			}
 		});
 	});
@@ -499,6 +512,8 @@
 	 * @param {{ tierIdOverride?: string; profileOverride?: { full_name: string; email: string; phone: string } | null }} [options]
 	 */
 	async function joinNow(options = {}) {
+		const slug = group?.slug || '';
+		if (slug) clearMembershipHandoff(slug);
 		const effectiveTierId = options?.tierIdOverride || selectedTierId;
 		if (!effectiveTierId) {
 			setFeedback('', 'Select a membership tier first.');
@@ -707,6 +722,7 @@
 	}
 
 	async function submitInlinePayment() {
+		if (group?.slug) clearMembershipHandoff(group.slug);
 		if (!selectedTierId) {
 			setFeedback('', 'Select a membership tier first.');
 			return;
@@ -777,6 +793,7 @@
 	}
 
 	async function submitApplication() {
+		if (group?.slug) clearMembershipHandoff(group.slug);
 		if (!selectedTierId) {
 			setFeedback('', 'Select a tier before submitting your application.');
 			return;
@@ -904,77 +921,89 @@
 	async function submitGuestMagicLink(event) {
 		event?.preventDefault?.();
 		if (guestMagicLinkBusy || !guestTurnstile) return;
+		const slug = group?.slug || '';
 		/** @type {{ full_name: string; email: string; phone: string } | null} */
 		let profilePayload = null;
-		let returnTo = '';
+		let shouldAutoJoin = false;
+		let magicLinkSucceeded = false;
 		guestTurnstile.clearError();
-		await guestTurnstile.submit({
-			validate: () => {
-				if (!selectedTierId) {
-					setFeedback('', 'Select a membership tier first.');
-					return false;
-				}
-				if (guestHoneypot.trim()) {
-					setFeedback('', 'Invalid submission.');
-					return false;
-				}
-				profilePayload = buildProfilePayload();
-				const profileError = validateProfilePayload(profilePayload);
-				if (profileError) {
-					setFeedback('', profileError);
-					return false;
-				}
-				if (
-					selectedTierAllowsCustom &&
-					contributionMode === 'paid' &&
-					Number(customAmountCents || 0) < Math.max(1, selectedTierMinAmountCents)
-				) {
-					setFeedback(
-						'',
-						`Enter an amount of at least ${formatMembershipPrice(Math.max(1, selectedTierMinAmountCents))}.`
-					);
-					return false;
-				}
-
-				const shouldAutoJoin = canAutoJoinFreeMembershipTier(program, selectedTier);
-				returnTo = buildCurrentHandoffReturnPath({
-					stashContact: true,
-					autoJoin: shouldAutoJoin
-				});
-				if (!isSafeInternalPath(returnTo)) {
-					setFeedback('', 'Unable to prepare return link. Please reload and try again.');
-					return false;
-				}
-				setFeedback();
-				return true;
-			},
-			onSubmit: async (/** @type {string} */ turnstileToken) => {
-				if (!profilePayload) return;
-				try {
-					const response = await fetch('/api/v1/auth/login', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							email: profilePayload.email.toLowerCase(),
-							createProfile: true,
-							returnTo,
-							honeypot: guestHoneypot,
-							turnstileToken
-						})
-					});
-					const payload = await response.json().catch(() => ({}));
-					if (!response.ok) {
-						throw new Error(payload?.error || 'Unable to send magic link.');
+		try {
+			await guestTurnstile.submit({
+				validate: () => {
+					if (!selectedTierId) {
+						setFeedback('', 'Select a membership tier first.');
+						return false;
+					}
+					if (guestHoneypot.trim()) {
+						setFeedback('', 'Invalid submission.');
+						return false;
+					}
+					profilePayload = buildProfilePayload();
+					const profileError = validateProfilePayload(profilePayload);
+					if (profileError) {
+						setFeedback('', profileError);
+						return false;
+					}
+					if (
+						selectedTierAllowsCustom &&
+						contributionMode === 'paid' &&
+						Number(customAmountCents || 0) < Math.max(1, selectedTierMinAmountCents)
+					) {
+						setFeedback(
+							'',
+							`Enter an amount of at least ${formatMembershipPrice(Math.max(1, selectedTierMinAmountCents))}.`
+						);
+						return false;
 					}
 
-					magicLinkSentEmail = profilePayload.email.toLowerCase();
+					shouldAutoJoin = canAutoJoinFreeMembershipTier(program, selectedTier);
+					const candidateReturnTo = buildCurrentHandoffReturnPath({
+						stashContact: false,
+						autoJoin: shouldAutoJoin
+					});
+					if (!isSafeInternalPath(candidateReturnTo)) {
+						setFeedback('', 'Unable to prepare return link. Please reload and try again.');
+						return false;
+					}
+					setFeedback();
+					return true;
+				},
+				onSubmit: async (/** @type {string} */ turnstileToken) => {
+					if (!profilePayload) return;
+					const activeCustomAmount = selectedTierAllowsCustom
+						? String(
+								selectedBillingInterval === 'year' ? customAnnualInput : customMonthlyInput
+							).trim()
+						: '';
+					const handoffResult = await submitMembershipMagicLinkHandoff({
+						slug,
+						tierId: selectedTierId,
+						billingInterval: isFreeOrOneTimeMembershipTier(selectedTier)
+							? ''
+							: selectedBillingInterval,
+						customAmount: activeCustomAmount,
+						autoJoin: shouldAutoJoin,
+						contact: profilePayload,
+						honeypot: guestHoneypot,
+						turnstileToken,
+						fetchImpl: fetch
+					});
+					if (!handoffResult.ok) {
+						setFeedback('', handoffResult.error || 'Unable to send magic link right now.');
+						return;
+					}
+
+					magicLinkSucceeded = true;
+					magicLinkSentEmail = handoffResult.email;
 					guestHoneypot = '';
 					setFeedback();
-				} catch (/** @type {any} */ magicError) {
-					setFeedback('', magicError?.message || 'Unable to send magic link right now.');
 				}
+			});
+		} finally {
+			if (!magicLinkSucceeded && slug) {
+				clearMembershipHandoff(slug);
 			}
-		});
+		}
 	}
 
 	/**
