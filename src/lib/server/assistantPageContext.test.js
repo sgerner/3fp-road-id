@@ -33,7 +33,47 @@ function createTableSupabase(fixtures = {}) {
 			const rows = fixtures[table] || [];
 			/** @type {Array<(row: any) => boolean>} */
 			const filters = [];
+			/** @type {string | undefined} */
+			let occStatus = undefined;
+			/** @type {string | null} */
+			let occMinStart = null;
+			/** @type {number | null} */
+			let occLimit = null;
 			let maxRows = rows.length || 50;
+
+			const evaluateRows = () => {
+				let matched = rows.filter((r) => filters.every((fn) => fn(r))).map((r) => ({ ...r }));
+				if (occStatus !== undefined || occMinStart !== null) {
+					const minEpoch = occMinStart ? Date.parse(occMinStart) : Number.NEGATIVE_INFINITY;
+					matched = matched
+						.map((row) => {
+							let occs = Array.isArray(row.upcoming_occurrences)
+								? [...row.upcoming_occurrences]
+								: row.upcoming_occurrences === undefined && row.next_occurrence_start
+									? [
+											{
+												starts_at: row.next_occurrence_start,
+												ends_at: row.next_occurrence_end ?? null,
+												status: 'scheduled'
+											}
+										]
+									: [];
+							if (occStatus !== undefined) {
+								occs = occs.filter((occ) => occ?.status === occStatus);
+							}
+							if (occMinStart !== null) {
+								occs = occs.filter((occ) => Date.parse(occ?.starts_at) >= minEpoch);
+							}
+							occs.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+							if (typeof occLimit === 'number') {
+								occs = occs.slice(0, occLimit);
+							}
+							return occs.length > 0 ? { ...row, upcoming_occurrences: occs } : null;
+						})
+						.filter((row) => row !== null);
+				}
+				return matched;
+			};
 
 			const builder = {
 				select(cols = '*') {
@@ -41,6 +81,10 @@ function createTableSupabase(fixtures = {}) {
 					return builder;
 				},
 				eq(col, val) {
+					if (col === 'upcoming_occurrences.status') {
+						occStatus = String(val);
+						return builder;
+					}
 					filters.push((row) => row?.[col] === val);
 					return builder;
 				},
@@ -54,6 +98,10 @@ function createTableSupabase(fixtures = {}) {
 					return builder;
 				},
 				gte(col, val) {
+					if (col === 'upcoming_occurrences.starts_at') {
+						occMinStart = String(val);
+						return builder;
+					}
 					filters.push((row) => String(row?.[col] ?? '') >= String(val));
 					return builder;
 				},
@@ -84,16 +132,20 @@ function createTableSupabase(fixtures = {}) {
 				order() {
 					return builder;
 				},
-				limit(n) {
+				limit(n, /** @type {{ referencedTable?: string }} */ { referencedTable } = {}) {
+					if (referencedTable === 'upcoming_occurrences') {
+						occLimit = Number(n) || null;
+						return builder;
+					}
 					maxRows = Number(n) || maxRows;
 					return builder;
 				},
 				maybeSingle() {
-					const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+					const matched = evaluateRows();
 					return Promise.resolve({ data: matched[0] ?? null, error: null });
 				},
 				single() {
-					const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+					const matched = evaluateRows();
 					return Promise.resolve(
 						matched[0]
 							? { data: matched[0], error: null }
@@ -124,7 +176,7 @@ function createTableSupabase(fixtures = {}) {
 				},
 				then(resolve, reject) {
 					try {
-						const matched = rows.filter((r) => filters.every((fn) => fn(r))).slice(0, maxRows);
+						const matched = evaluateRows().slice(0, maxRows);
 						return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
 					} catch (err) {
 						return Promise.reject(err).then(resolve, reject);
@@ -535,6 +587,13 @@ test('statewide backfills distinguish exact city, service-area, and statewide la
 				start_location_name: 'Wheeler Park',
 				start_location_address: 'Flagstaff, AZ',
 				next_occurrence_start: '2026-12-10T16:00:00.000Z',
+				upcoming_occurrences: [
+					{
+						starts_at: '2026-12-10T16:00:00.000Z',
+						ends_at: '2026-12-10T18:00:00.000Z',
+						status: 'scheduled'
+					}
+				],
 				activity_type: 'ride',
 				status: 'published',
 				host_group_id: null
@@ -546,6 +605,13 @@ test('statewide backfills distinguish exact city, service-area, and statewide la
 				start_location_name: 'Civic Space Park',
 				start_location_address: '424 N Central Ave, Phoenix, AZ',
 				next_occurrence_start: '2026-12-11T02:00:00.000Z',
+				upcoming_occurrences: [
+					{
+						starts_at: '2026-12-11T02:00:00.000Z',
+						ends_at: '2026-12-11T04:00:00.000Z',
+						status: 'scheduled'
+					}
+				],
 				activity_type: 'ride',
 				status: 'published',
 				host_group_id: 'az-phx-club'

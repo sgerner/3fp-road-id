@@ -7,6 +7,10 @@ import {
 	SAFETY_REPORT_SLUG
 } from '#lib/server/learnCatalog.js';
 import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
+import {
+	compareIsoTimestamps,
+	resolveEarliestFutureOccurrence
+} from '#lib/server/rideDirectory.js';
 import { ROAD_ID_CODE_PATTERN } from '#lib/server/roadId.js';
 
 export const MAX_CURRENT_PAGE_CONTEXT_CHARS = 2400;
@@ -290,21 +294,27 @@ async function resolveGroupPageContext(supabase, slug, now) {
 	const nowIso = now.toISOString();
 	let ridesQuery = supabase
 		.from('activity_events')
-		.select('slug,title,next_occurrence_start,start_location_name,timezone');
+		.select(
+			'slug,title,next_occurrence_start,start_location_name,timezone,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)'
+		);
 	if (typeof ridesQuery?.eq === 'function') {
 		ridesQuery = ridesQuery
 			.eq('host_group_id', group.id)
 			.eq('activity_type', 'ride')
-			.eq('status', 'published');
+			.eq('status', 'published')
+			.eq('upcoming_occurrences.status', 'scheduled');
 	}
 	if (typeof ridesQuery?.gte === 'function') {
-		ridesQuery = ridesQuery.gte('next_occurrence_start', nowIso);
+		ridesQuery = ridesQuery.gte('upcoming_occurrences.starts_at', nowIso);
 	}
 	if (typeof ridesQuery?.order === 'function') {
-		ridesQuery = ridesQuery.order('next_occurrence_start', { ascending: true });
+		ridesQuery = ridesQuery.order('starts_at', {
+			referencedTable: 'upcoming_occurrences',
+			ascending: true
+		});
 	}
 	if (typeof ridesQuery?.limit === 'function') {
-		ridesQuery = ridesQuery.limit(3);
+		ridesQuery = ridesQuery.limit(1, { referencedTable: 'upcoming_occurrences' }).limit(12);
 	}
 
 	let volunteerQuery = supabase
@@ -323,10 +333,29 @@ async function resolveGroupPageContext(supabase, slug, now) {
 		volunteerQuery = volunteerQuery.limit(3);
 	}
 
-	const [upcomingRides, upcomingVolunteer] = await Promise.all([
+	const [rawUpcomingRides, upcomingVolunteer] = await Promise.all([
 		safeList(ridesQuery),
 		safeList(volunteerQuery)
 	]);
+	const upcomingRides = rawUpcomingRides
+		.map((ride) => {
+			const embeddedOccurrences = ride?.upcoming_occurrences ?? ride?.activity_occurrences;
+			const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+			const earliest = hasEmbeddedOccurrences
+				? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+				: null;
+			const resolvedStart = hasEmbeddedOccurrences
+				? (earliest?.starts_at ?? null)
+				: (ride?.next_occurrence_start ?? null);
+			if (!resolvedStart) return null;
+			return {
+				...ride,
+				next_occurrence_start: resolvedStart
+			};
+		})
+		.filter((ride) => ride !== null)
+		.sort((a, b) => compareIsoTimestamps(a.next_occurrence_start, b.next_occurrence_start))
+		.slice(0, 3);
 
 	const groupSlug = safeTrim(group.slug) || slug;
 	const url = `/groups/${encodeURIComponent(groupSlug)}`;
@@ -415,14 +444,15 @@ async function resolveGroupPageContext(supabase, slug, now) {
 /**
  * @param {any} supabase
  * @param {string} slug
+ * @param {Date} now
  */
-async function resolveRidePageContext(supabase, slug) {
+async function resolveRidePageContext(supabase, slug, now) {
 	if (!supabase || typeof supabase.from !== 'function') return null;
 
 	let q = supabase
 		.from('activity_events')
 		.select(
-			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,timezone,start_location_name,start_location_address,host_group_id,activity_type,status'
+			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,timezone,start_location_name,start_location_address,host_group_id,activity_type,status,upcoming_occurrences:activity_occurrences(starts_at,ends_at,status)'
 		);
 	if (typeof q.eq === 'function') {
 		q = q.eq('slug', slug).eq('activity_type', 'ride').eq('status', 'published');
@@ -460,7 +490,15 @@ async function resolveRidePageContext(supabase, slug) {
 
 	const rideSlug = safeTrim(ride.slug) || slug;
 	const url = `/ride/${encodeURIComponent(rideSlug)}`;
-	const startWhen = formatDateLabel(ride.next_occurrence_start || ride.starts_at, ride.timezone);
+	const embeddedOccurrences = ride?.upcoming_occurrences ?? ride?.activity_occurrences;
+	const earliestFuture =
+		embeddedOccurrences !== undefined
+			? resolveEarliestFutureOccurrence(embeddedOccurrences, now.toISOString())
+			: null;
+	const startWhen = formatDateLabel(
+		earliestFuture?.starts_at || ride.next_occurrence_start || ride.starts_at,
+		ride.timezone
+	);
 	const startWhere = [safeTrim(ride.start_location_name), safeTrim(ride.start_location_address)]
 		.filter(Boolean)
 		.join(', ');
@@ -835,7 +873,7 @@ export async function resolveAssistantPageContext({
 			return await resolveGroupPageContext(supabase, matched.param, now);
 		}
 		if (matched.kind === 'ride') {
-			return await resolveRidePageContext(supabase, matched.param);
+			return await resolveRidePageContext(supabase, matched.param, now);
 		}
 		if (matched.kind === 'volunteer') {
 			return await resolveVolunteerPageContext(supabase, matched.param);
