@@ -11,12 +11,8 @@ import { buildSafetyReportCatalogEntry } from '#lib/server/learnCatalog.js';
 import {
 	extractMatchedSnippet,
 	handleLearnSearchRequest,
-	LEARN_SEARCH_MAX_QUERY_LENGTH,
-	LEARN_SEARCH_MAX_RAW_LENGTH,
-	parseLearnSearchConcepts,
 	sanitizeLearnSearchQuery,
-	searchLearnArticles,
-	validateLearnSearchQuery
+	searchLearnArticles
 } from '#lib/server/learnSearch.js';
 
 function walkWikiFiles(dir) {
@@ -330,19 +326,24 @@ const AUDITED_SAFETY_QUERIES = [
 	'pothole'
 ];
 
-test('sanitizeLearnSearchQuery and validateLearnSearchQuery enforce bounds and clean unsafe input', () => {
+test('sanitizeLearnSearchQuery and handleLearnSearchRequest enforce bounds and clean unsafe input', async () => {
 	assert.equal(sanitizeLearnSearchQuery('  3   feet \u0000\u0007 '), '3 feet');
 	assert.equal(sanitizeLearnSearchQuery('911 & (crash | checklist)!'), '911 crash checklist');
 	assert.equal(sanitizeLearnSearchQuery('"unclosed quote 3 feet'), 'unclosed quote 3 feet');
 	assert.equal(sanitizeLearnSearchQuery('"3 feet" passing'), '"3 feet" passing');
 	assert.equal(sanitizeLearnSearchQuery('bike -negated'), 'bike negated');
 
-	const maxSanitized = sanitizeLearnSearchQuery('a'.repeat(LEARN_SEARCH_MAX_QUERY_LENGTH + 25));
-	assert.equal(maxSanitized.length, LEARN_SEARCH_MAX_QUERY_LENGTH);
+	const maxSanitized = sanitizeLearnSearchQuery('a'.repeat(185));
+	assert.equal(maxSanitized.length, 160);
 
-	const tooLong = validateLearnSearchQuery('x'.repeat(LEARN_SEARCH_MAX_RAW_LENGTH + 1));
-	assert.equal(tooLong.ok, false);
-	assert.match(tooLong.error ?? '', /200 characters or fewer/);
+	const tooLongResponse = await handleLearnSearchRequest({
+		url: new URL(`https://3fp.org/api/learn/search?q=${'x'.repeat(201)}`),
+		cookies: { get: () => undefined },
+		getClientAddress: () => '203.0.113.76'
+	});
+	assert.equal(tooLongResponse.status, 400);
+	const tooLongPayload = await tooLongResponse.json();
+	assert.match(tooLongPayload.error ?? '', /200 characters or fewer/);
 });
 
 test('server search matches all audited rider-safety queries on /learn and /learn/category/education with snippets', async () => {
@@ -407,7 +408,7 @@ test('server search matches all audited rider-safety queries on /learn and /lear
 
 test('extractMatchedSnippet centers on matched terms and strips markdown cleanly', () => {
 	const snippet = extractMatchedSnippet({
-		query: parseLearnSearchConcepts('911 medical help'),
+		query: '911 medical help',
 		heading: 'Emergency Response Steps',
 		text:
 			'Introductory context. '.repeat(12) +
