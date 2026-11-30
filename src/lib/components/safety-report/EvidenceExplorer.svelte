@@ -1,8 +1,14 @@
 <script>
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	/** @type {{ report: Record<string, any>, outcome?: string, onNavigate?: (target: string) => void, onAsk?: (question: string) => void }} */
-	let { report, outcome = $bindable('All'), onNavigate = undefined, onAsk = undefined } = $props();
+	/** @type {{ report: Record<string, any>, outcome?: string, originChapterId?: string, onNavigate?: (target: string) => void, onAsk?: (question: string) => void }} */
+	let {
+		report,
+		outcome = $bindable('All'),
+		originChapterId = '',
+		onNavigate = undefined,
+		onAsk = undefined
+	} = $props();
 
 	let motionDuration = $state(140);
 	onMount(() => {
@@ -50,13 +56,54 @@
 	const axis = (value) =>
 		48 + ((Math.log(value) - Math.log(0.1)) / (Math.log(3) - Math.log(0.1))) * 504;
 
-	function citingChapter(recordId) {
-		const chapter = (report?.sections ?? []).find(
-			(section) => section.id !== 'references' && section.sourceIds?.includes(recordId)
-		);
-		return chapter
-			? { id: chapter.id, label: chapter.title }
-			: { id: `citation-${recordId}`, label: 'References' };
+	/**
+	 * @param {Record<string, any>} section
+	 */
+	function toChapterLinkTarget(section) {
+		const cleanTitle = String(section?.title || '').replace(/^\d+\.\s*/, '');
+		const shortLabel = section?.number ? `Chapter ${section.number}` : cleanTitle;
+		return {
+			id: String(section.id),
+			number: section.number ?? null,
+			label: String(section.title || ''),
+			cleanTitle,
+			shortLabel
+		};
+	}
+
+	/**
+	 * @param {string} recordId
+	 */
+	function citingChapters(recordId) {
+		return (report?.sections ?? [])
+			.filter((section) => section.id !== 'references' && section.sourceIds?.includes(recordId))
+			.map(toChapterLinkTarget);
+	}
+
+	/**
+	 * @param {string} recordId
+	 * @param {string} [preferredChapterId]
+	 */
+	function citingChapter(recordId, preferredChapterId = originChapterId) {
+		const chapters = citingChapters(recordId);
+		const matchedOrigin = preferredChapterId
+			? chapters.find((chapter) => chapter.id === preferredChapterId)
+			: null;
+		const chosen = matchedOrigin ?? chapters[0] ?? null;
+		if (!chosen) {
+			return {
+				id: `citation-${recordId}`,
+				number: null,
+				label: 'References',
+				cleanTitle: 'References',
+				shortLabel: 'References',
+				isOrigin: false
+			};
+		}
+		return {
+			...chosen,
+			isOrigin: Boolean(matchedOrigin)
+		};
 	}
 
 	function setAllStudiesOpen(open) {
@@ -118,7 +165,8 @@
 
 	<div class="records">
 		{#each matches as source (source.id)}
-			{@const chapterTarget = citingChapter(source.id)}
+			{@const chapters = citingChapters(source.id)}
+			{@const chapterTarget = citingChapter(source.id, originChapterId)}
 			<details id={`ref-${source.id}`} in:fade={{ duration: motionDuration }}>
 				<summary
 					><span class="record-id">{source.id}</span><span
@@ -161,7 +209,10 @@
 									event.preventDefault();
 									onNavigate(chapterTarget.id);
 								}
-							}}>Read in report ({chapterTarget.label.replace(/^\d+\.\s*/, '')}) →</a
+							}}
+							>{chapterTarget.isOrigin
+								? `Return to ${chapterTarget.number ? `${chapterTarget.shortLabel}: ` : ''}${chapterTarget.cleanTitle} →`
+								: `Read in report (${chapterTarget.number ? `${chapterTarget.shortLabel}: ` : ''}${chapterTarget.cleanTitle}) →`}</a
 						>
 						{#if onAsk}<button
 								type="button"
@@ -170,6 +221,23 @@
 								>Ask about {source.id} →</button
 							>{/if}
 					</div>
+					{#if chapters.length > 1}
+						<div class="citing-chapters" aria-label={`All chapters citing ${source.id}`}>
+							<span class="citing-label">Cited in {chapters.length} chapters:</span>
+							{#each chapters as chapter (chapter.id)}
+								<a
+									href={`#${chapter.id}`}
+									class:active-origin={chapter.id === originChapterId}
+									onclick={(event) => {
+										if (onNavigate) {
+											event.preventDefault();
+											onNavigate(chapter.id);
+										}
+									}}>{chapter.shortLabel}: {chapter.cleanTitle}</a
+								>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			</details>
 		{/each}
@@ -512,6 +580,35 @@
 		gap: 0.25rem 1.25rem;
 		align-items: center;
 		margin-top: 0.75rem;
+	}
+	.citing-chapters {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1rem;
+		align-items: center;
+		margin-top: 0.75rem;
+		padding-top: 0.65rem;
+		border-top: 1px dashed var(--ee-line);
+		font-size: 0.88rem;
+	}
+	.citing-label {
+		font-weight: 800;
+		color: var(--ee-muted);
+	}
+	.citing-chapters a {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.25rem;
+		text-align: left;
+	}
+	.citing-chapters a.active-origin {
+		color: var(--color-primary-contrast-500, var(--color-secondary-950));
+		background: var(--color-primary-500);
+		padding: 0.5rem 0.55rem;
+		font-weight: 800;
+		text-decoration: none;
 	}
 	button {
 		cursor: pointer;
