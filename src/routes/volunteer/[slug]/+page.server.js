@@ -1,4 +1,8 @@
 import { error } from '@sveltejs/kit';
+import {
+	loadVolunteerSponsorshipPreview,
+	verifyPendingSponsorshipPreview
+} from '#lib/server/eventSponsorships';
 import { loadRiderSafetyState, reconcileRiderSafetyData } from '#lib/server/roadIdProfile';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
@@ -63,15 +67,70 @@ function chunk(array, size) {
 	return result;
 }
 
-export const load = async ({ params, fetch, cookies, url }) => {
+function computeEventFinished(event, now = new Date()) {
+	const eventStartDate = event?.event_start ? new Date(event.event_start) : null;
+	const eventEndDate = event?.event_end ? new Date(event.event_end) : null;
+	return Boolean(
+		(eventEndDate && !Number.isNaN(eventEndDate.getTime()) && eventEndDate < now) ||
+		(!eventEndDate &&
+			eventStartDate &&
+			!Number.isNaN(eventStartDate.getTime()) &&
+			eventStartDate < now)
+	);
+}
+
+export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 	const slug = params.slug?.trim();
 	if (!slug) throw error(404, 'Volunteer event not found');
 
-	const eventResponse = await fetchSingle(fetch, 'volunteer-events', {
-		slug: `eq.${slug}`,
-		single: 'true',
-		select: '*,host_group_id(*)'
-	});
+	let privateNoStoreApplied = false;
+	const markPrivateNoStore = () => {
+		if (!privateNoStoreApplied) {
+			setHeaders({ 'cache-control': 'private, no-store' });
+			privateNoStoreApplied = true;
+		}
+	};
+
+	const { accessToken, user: sessionUser } = await resolveVerifiedSession(cookies);
+	if (sessionUser?.id) {
+		markPrivateNoStore();
+	}
+
+	let eventResponse = null;
+	try {
+		eventResponse = await fetchSingle(fetch, 'volunteer-events', {
+			slug: `eq.${slug}`,
+			single: 'true',
+			select: '*,host_group_id(*)'
+		});
+	} catch (err) {
+		if (err?.status === 404 && sessionUser?.id) {
+			const userSupabase = accessToken ? createRequestSupabaseClient(accessToken) : null;
+			const previewAuth = await verifyPendingSponsorshipPreview({
+				supabase: userSupabase,
+				userId: sessionUser.id,
+				eventType: 'volunteer',
+				slug
+			});
+			if (previewAuth?.event?.id) {
+				const previewData = await loadVolunteerSponsorshipPreview({
+					eventId: previewAuth.event.id
+				});
+				if (previewData) {
+					markPrivateNoStore();
+					return {
+						...previewData,
+						user: { ...sessionUser },
+						profile: null,
+						returnTo: url.pathname + url.search,
+						eventFinished: computeEventFinished(previewData.event),
+						sponsorshipPreviewRequest: previewAuth.request ?? null
+					};
+				}
+			}
+		}
+		throw err;
+	}
 
 	const event = {
 		...eventResponse,
@@ -81,18 +140,7 @@ export const load = async ({ params, fetch, cookies, url }) => {
 
 	if (!event) throw error(404, 'Volunteer event not found');
 
-	const now = new Date();
-	const eventStartDate = event?.event_start ? new Date(event.event_start) : null;
-	const eventEndDate = event?.event_end ? new Date(event.event_end) : null;
-	const eventFinished = Boolean(
-		(eventEndDate && !Number.isNaN(eventEndDate.getTime()) && eventEndDate < now) ||
-		(!eventEndDate &&
-			eventStartDate &&
-			!Number.isNaN(eventStartDate.getTime()) &&
-			eventStartDate < now)
-	);
-
-	const { accessToken, user: sessionUser } = await resolveVerifiedSession(cookies);
+	const eventFinished = computeEventFinished(event);
 
 	const eventContactEmail =
 		event?.contact_email?.trim?.() ||
@@ -120,9 +168,14 @@ export const load = async ({ params, fetch, cookies, url }) => {
 
 	const eventStatus = event.status ?? event.volunteer_event_status ?? null;
 	const isDraft = !eventStatus || eventStatus === 'draft';
+	if (isDraft) {
+		markPrivateNoStore();
+	}
 	let authRequired = false;
 	let draftForbidden = false;
 	let canManageEvent = false;
+	let isSponsorshipPreview = false;
+	let sponsorshipPreviewRequest = null;
 
 	let hostGroup = null;
 
@@ -356,18 +409,40 @@ export const load = async ({ params, fetch, cookies, url }) => {
 		if (!user?.id) {
 			authRequired = true;
 		} else if (!canManageEvent) {
-			draftForbidden = true;
+			const userSupabase = accessToken ? createRequestSupabaseClient(accessToken) : null;
+			const previewAuth = await verifyPendingSponsorshipPreview({
+				supabase: userSupabase,
+				userId: user.id,
+				eventType: 'volunteer',
+				eventId: event.id,
+				slug
+			});
+			if (previewAuth) {
+				isSponsorshipPreview = true;
+				sponsorshipPreviewRequest = previewAuth.request ?? null;
+				draftForbidden = false;
+				event.contact_email = null;
+				event.contact_phone = null;
+				organizerEmail = '';
+				signups = [];
+				signupShifts = [];
+				signupResponses = [];
+				profiles = [];
+			} else {
+				draftForbidden = true;
+			}
 		}
 	}
 
 	const userEmail = user?.email ?? profile?.email ?? null;
-	const userSignups = user
-		? signups.filter((signup) => {
-				if (!signup) return false;
-				if (signup.volunteer_user_id && signup.volunteer_user_id === user.id) return true;
-				return userEmail && signup.volunteer_email && signup.volunteer_email === userEmail;
-			})
-		: [];
+	const userSignups =
+		user && !isSponsorshipPreview
+			? signups.filter((signup) => {
+					if (!signup) return false;
+					if (signup.volunteer_user_id && signup.volunteer_user_id === user.id) return true;
+					return userEmail && signup.volunteer_email && signup.volunteer_email === userEmail;
+				})
+			: [];
 
 	return {
 		event,
@@ -379,15 +454,18 @@ export const load = async ({ params, fetch, cookies, url }) => {
 		signupShifts,
 		signupResponses,
 		profiles,
-		shiftSignupCounts,
-		approvalCounts,
+		shiftSignupCounts: isSponsorshipPreview ? {} : shiftSignupCounts,
+		approvalCounts: isSponsorshipPreview ? { confirmed: 0, pending: 0 } : approvalCounts,
 		user,
-		profile,
+		profile: isSponsorshipPreview ? null : profile,
 		userSignups,
 		returnTo: url.pathname + url.search,
 		authRequired,
 		draftForbidden,
+		canManage: canManageEvent,
 		canManageEvent,
+		isSponsorshipPreview,
+		sponsorshipPreviewRequest,
 		organizerEmail,
 		eventFinished
 	};

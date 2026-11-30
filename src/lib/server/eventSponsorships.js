@@ -8,9 +8,12 @@ import {
 	createOrUpdateEventSponsorshipRequestCore,
 	listGroupSponsorshipRequestsCore,
 	loadActiveEventSponsorshipRequestCore,
+	loadVolunteerSponsorshipPreviewCore,
 	resolveUpdatedRideHostUserId,
 	reviewEventSponsorshipRequestCore,
-	shouldAuthorizeRideHostGroupChange
+	sanitizeRideSponsorshipPreview,
+	shouldAuthorizeRideHostGroupChange,
+	verifyPendingSponsorshipPreviewCore
 } from '#lib/server/eventSponsorshipsCore.js';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin.js';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient.js';
@@ -19,8 +22,21 @@ export {
 	canUserManageGroupCore as canUserManageGroup,
 	canUserManageVolunteerEventCore as canUserManageVolunteerEvent,
 	resolveUpdatedRideHostUserId,
+	sanitizeRideSponsorshipPreview,
 	shouldAuthorizeRideHostGroupChange
 };
+
+/** @param {Parameters<typeof verifyPendingSponsorshipPreviewCore>[0]} [options] */
+export function verifyPendingSponsorshipPreview(options = {}) {
+	const { serviceSupabase = createServiceSupabaseClient(), ...rest } = options;
+	return verifyPendingSponsorshipPreviewCore({ ...rest, serviceSupabase });
+}
+
+/** @param {Parameters<typeof loadVolunteerSponsorshipPreviewCore>[0]} [options] */
+export function loadVolunteerSponsorshipPreview(options = {}) {
+	const { serviceSupabase = createServiceSupabaseClient(), ...rest } = options;
+	return loadVolunteerSponsorshipPreviewCore({ ...rest, serviceSupabase });
+}
 
 /** @param {Parameters<typeof loadActiveEventSponsorshipRequestCore>[0]} [options] */
 export function loadActiveEventSponsorshipRequest(options = {}) {
