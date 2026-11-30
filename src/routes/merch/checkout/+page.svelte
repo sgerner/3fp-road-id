@@ -19,7 +19,7 @@
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { merchCart } from '#lib/merch/cart';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { US_STATE_OPTIONS, normalizeUsStateCode } from '#lib/geo/usStates';
+	import { US_STATE_OPTIONS, normalizeUsStateCode, resolveUsStateCode } from '#lib/geo/usStates';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -85,6 +85,9 @@
 	let city = $state('');
 	/** @type {any} */
 	let stateRegion = $state('');
+	/** @type {string} */
+	let stateInputValue = $state('');
+	let stateTouched = $state(false);
 	/** @type {any} */
 	let postalCode = $state('');
 	const country = 'US';
@@ -131,64 +134,114 @@
 		submitting || preparingPayment || !checkoutDetailsComplete || !paymentFormReady
 	);
 	const cartControlsDisabled = $derived(submitting || preparingPayment);
+	const normalizedStateRegion = $derived(normalizeUsStateCode(stateRegion));
+	const trimmedStateInput = $derived(String(stateInputValue || '').trim());
+	const hasUnmatchedStateQuery = $derived(
+		Boolean(trimmedStateInput) && stateItems.length === 0 && !normalizedStateRegion
+	);
+	const stateError = $derived.by(() => {
+		if (!needsAddress || normalizedStateRegion) return '';
+		if (hasUnmatchedStateQuery) return 'Select a valid US state or territory.';
+		if (!stateTouched) return '';
+		return trimmedStateInput
+			? 'Select a valid US state or territory.'
+			: 'Select a US state or territory.';
+	});
+	const stateInvalid = $derived(Boolean(stateError));
+
+	/**
+	 * @param {any} nextCode
+	 */
+	const updateStateRegion = (nextCode) => {
+		const normalized = normalizeUsStateCode(nextCode);
+		if (stateRegion === normalized) return normalized;
+		stateRegion = normalized;
+		clearStaleCheckoutFeedback();
+		scheduleQuote();
+		return normalized;
+	};
 
 	/**
 	 * @param {any} raw
-	 * @param {{ commitShortCode?: boolean }} [options]
+	 * @param {{ commit?: boolean, syncInput?: boolean }} [options]
 	 */
-	const syncStateFromInput = (raw, { commitShortCode = false } = {}) => {
-		const trimmed = String(raw || '').trim();
-		const normalized = normalizeUsStateCode(trimmed);
-		if (!normalized) return false;
-		if (!commitShortCode && trimmed.length <= 2 && trimmed !== normalized) {
-			return false;
+	const applyStateInput = (raw, { commit = false, syncInput = commit } = {}) => {
+		const resolved = resolveUsStateCode(raw, { commit });
+		if (resolved) {
+			stateTouched = true;
+			updateStateRegion(resolved);
+			if (syncInput) {
+				stateInputValue = resolved;
+			}
+			return true;
 		}
-		stateRegion = normalized;
-		scheduleQuote();
-		return true;
+		if (stateRegion) {
+			stateTouched = true;
+		}
+		updateStateRegion('');
+		return false;
 	};
 
 	/** @type {any} */
-	const onStateOpenChange = () => {
+	const onStateOpenChange = (event) => {
+		if (event?.open) {
+			if (event?.reason !== 'input-change') {
+				stateItems = usStates;
+			}
+			return;
+		}
 		stateItems = usStates;
+		if (event?.reason === 'interact-outside') {
+			stateTouched = true;
+			applyStateInput(stateInputValue, { commit: true, syncInput: true });
+		}
 	};
 
 	/** @type {any} */
 	const onStateInputValueChange = (event) => {
-		const rawInput = String(event?.inputValue || '').trim();
-		const inputValue = rawInput.toLowerCase();
-		if (!inputValue) {
-			stateItems = usStates;
+		if (event?.reason === 'item-select') {
+			stateInputValue = normalizeUsStateCode(stateRegion);
 			return;
 		}
-		const filtered = usStates.filter((region) =>
-			`${region.code} ${region.name}`.toLowerCase().includes(inputValue)
+		const nextRaw = String(event?.inputValue ?? '');
+		stateInputValue = nextRaw;
+		const query = nextRaw.trim().toLowerCase();
+		if (!query) {
+			stateItems = usStates;
+			applyStateInput('', { commit: false, syncInput: false });
+			return;
+		}
+		stateItems = usStates.filter((region) =>
+			`${region.code} ${region.name}`.toLowerCase().includes(query)
 		);
-		stateItems = filtered.length ? filtered : usStates;
-		syncStateFromInput(rawInput, { commitShortCode: event?.reason !== 'input-change' });
+		const shouldCommit = event?.reason !== 'input-change';
+		applyStateInput(nextRaw, { commit: shouldCommit, syncInput: shouldCommit });
 	};
 
 	/** @type {any} */
 	const onStateValueChange = (event) => {
 		/** @type {any} */
 		const next = Array.isArray(event?.value) ? String(event.value[0] || '') : '';
-		stateRegion = normalizeUsStateCode(next);
-		scheduleQuote();
+		const normalized = normalizeUsStateCode(next);
+		stateTouched = true;
+		stateInputValue = normalized;
+		stateItems = usStates;
+		updateStateRegion(normalized);
 	};
 
 	/** @type {any} */
 	const onStateDomInput = (event) => {
 		const target = event?.currentTarget;
 		if (!(target instanceof HTMLInputElement)) return;
-		const isSingleCharTyping =
+		const isInteractiveTyping =
 			typeof InputEvent !== 'undefined' &&
 			event instanceof InputEvent &&
-			event.inputType === 'insertText' &&
-			typeof event.data === 'string' &&
-			event.data.length === 1 &&
+			event.inputType !== 'insertReplacementText' &&
 			typeof document !== 'undefined' &&
 			document.activeElement === target;
-		if (syncStateFromInput(target.value, { commitShortCode: !isSingleCharTyping })) {
+		if (isInteractiveTyping) return;
+		stateInputValue = target.value;
+		if (applyStateInput(target.value, { commit: true, syncInput: true })) {
 			target.value = stateRegion;
 		}
 	};
@@ -197,7 +250,31 @@
 	const onStateDomChange = (event) => {
 		const target = event?.currentTarget;
 		if (!(target instanceof HTMLInputElement)) return;
-		if (syncStateFromInput(target.value, { commitShortCode: true })) {
+		stateTouched = true;
+		stateInputValue = target.value;
+		if (applyStateInput(target.value, { commit: true, syncInput: true })) {
+			target.value = stateRegion;
+		}
+	};
+
+	/** @type {any} */
+	const onStateDomBlur = (event) => {
+		const related = event?.relatedTarget;
+		if (
+			related instanceof Element &&
+			(related.closest('[data-scope="combobox"][data-part="content"]') ||
+				related.closest('[data-scope="combobox"][data-part="trigger"]'))
+		) {
+			return;
+		}
+		stateTouched = true;
+		const target = event?.currentTarget;
+		const currentValue = target instanceof HTMLInputElement ? target.value : stateInputValue;
+		stateInputValue = currentValue;
+		if (
+			applyStateInput(currentValue, { commit: true, syncInput: true }) &&
+			target instanceof HTMLInputElement
+		) {
 			target.value = stateRegion;
 		}
 	};
@@ -299,9 +376,7 @@
 			line1,
 			line2,
 			city,
-			state: String(stateRegion || '')
-				.trim()
-				.toUpperCase(),
+			state: normalizeUsStateCode(stateRegion),
 			postalCode,
 			country
 		};
@@ -343,8 +418,19 @@
 		if (hasManualItems && !manualFulfillmentMethodId) {
 			return 'Select a fulfillment method for manual items.';
 		}
-		if (needsAddress && (!line1 || !city || !stateRegion || !postalCode)) {
-			return 'Complete the United States shipping address.';
+		if (needsAddress) {
+			const validState = normalizeUsStateCode(stateRegion);
+			if (
+				!String(line1 || '').trim() ||
+				!String(city || '').trim() ||
+				!validState ||
+				!String(postalCode || '').trim()
+			) {
+				if (String(stateInputValue || '').trim() && !validState) {
+					return 'Select a valid United States state or territory.';
+				}
+				return 'Complete the United States shipping address.';
+			}
 		}
 		if (hasPrintfulItems && !printfulShippingOptionId) {
 			return 'Select a shipping option for Printful items.';
@@ -607,6 +693,11 @@
 		submitError = '';
 		submitSuccess = '';
 
+		if (needsAddress) {
+			stateTouched = true;
+			applyStateInput(stateInputValue, { commit: true, syncInput: true });
+		}
+
 		const validationError = validateCheckoutForm();
 		if (validationError) {
 			submitError = validationError;
@@ -766,7 +857,7 @@
 				</div>
 				<a
 					href="#checkout-summary"
-					class="text-primary-500 border-primary-500 shrink-0 border-b text-xs font-black tracking-wide uppercase hover:no-underline"
+					class="text-primary-500 border-primary-500 inline-flex min-h-6 shrink-0 items-center border-b text-xs font-black tracking-wide uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				>
 					View summary
 				</a>
@@ -776,11 +867,13 @@
 			{/if}
 		</div>
 		<!-- ═══ MAIN SPLIT GRID ════════════════════════════════════════ -->
-		<div class="bg-surface-950 grid lg:grid-cols-[minmax(0,1.3fr)_minmax(24rem,1fr)]">
+		<div
+			class="bg-surface-950 grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.3fr)_minmax(24rem,1fr)]"
+		>
 			<!-- ── LEFT: Form ────────────────────────────────────────── -->
 			<form
 				id="merch-checkout-form"
-				class="border-surface-800 divide-surface-800 flex flex-col divide-y-[3px] lg:border-r-[3px]"
+				class="border-surface-800 divide-surface-800 flex min-w-0 flex-col divide-y-[3px] lg:border-r-[3px]"
 				onsubmit={startCheckout}
 			>
 				<!-- 01: Contact -->
@@ -825,7 +918,7 @@
 							<input
 								id="customer_name"
 								autocomplete="name"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerName}
 								maxlength="140"
 								placeholder="Jane Smith"
@@ -842,7 +935,7 @@
 								id="customer_email"
 								type="email"
 								autocomplete="email"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerEmail}
 								required
 								placeholder="jane@example.com"
@@ -861,7 +954,7 @@
 								id="customer_phone"
 								type="tel"
 								autocomplete="tel"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={customerPhone}
 								maxlength="40"
 								placeholder="+1 555 000 0000"
@@ -911,7 +1004,7 @@
 							</label>
 							<select
 								id="manual_method"
-								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+								class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 								bind:value={manualFulfillmentMethodId}
 								onchange={scheduleQuote}
 								required
@@ -983,7 +1076,7 @@
 								<input
 									id="line1"
 									autocomplete="shipping address-line1"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={line1}
 									required={needsAddress}
 									oninput={scheduleQuote}
@@ -1003,7 +1096,7 @@
 								<input
 									id="line2"
 									autocomplete="shipping address-line2"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={line2}
 									oninput={scheduleQuote}
 									placeholder="Apt, suite, unit, etc."
@@ -1019,14 +1112,14 @@
 								<input
 									id="city"
 									autocomplete="shipping address-level2"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={city}
 									required={needsAddress}
 									oninput={scheduleQuote}
 									placeholder="Portland"
 								/>
 							</div>
-							<div class="flex flex-col gap-1.5">
+							<div class="flex min-w-0 flex-col gap-1.5">
 								<label
 									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
 									for="state"
@@ -1035,22 +1128,41 @@
 								</label>
 								<Combobox
 									collection={stateCollection}
-									value={stateRegion ? [stateRegion] : []}
+									value={normalizedStateRegion ? [normalizedStateRegion] : []}
+									inputValue={stateInputValue}
+									allowCustomValue
+									selectionBehavior="preserve"
+									required={needsAddress}
+									invalid={stateInvalid}
 									onOpenChange={onStateOpenChange}
 									onInputValueChange={onStateInputValueChange}
 									onValueChange={onStateValueChange}
 									inputBehavior="autohighlight"
 									placeholder="Search state…"
 									openOnClick
-									class="w-full"
+									class="w-full min-w-0"
 								>
-									<Combobox.Control class="w-full">
+									<Combobox.Control
+										class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-stretch"
+									>
 										<Combobox.Input
 											id="state"
 											autocomplete="shipping address-level1"
+											required={needsAddress}
+											aria-invalid={stateInvalid || undefined}
+											aria-describedby={stateError ? 'state-error' : undefined}
 											oninput={onStateDomInput}
 											onchange={onStateDomChange}
-											class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+											onblur={onStateDomBlur}
+											class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full min-w-0 border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm {stateInvalid
+												? 'border-error-500!'
+												: ''}"
+										/>
+										<Combobox.Trigger
+											class="border-surface-700 bg-surface-900 text-surface-200 hover:bg-surface-800 hover:text-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition {stateInvalid
+												? 'border-error-500!'
+												: ''}"
+											aria-label="Toggle state options"
 										/>
 									</Combobox.Control>
 									<Portal>
@@ -1058,27 +1170,30 @@
 											<Combobox.Content
 												class="bg-surface-950 border-primary-500 z-50 max-h-64 overflow-auto border-2 p-1"
 											>
-												{#each stateItems as region (region.code)}
-													<Combobox.Item
-														item={region}
-														class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer p-2 text-sm font-bold"
-													>
-														<Combobox.ItemText>{region.code} - {region.name}</Combobox.ItemText>
-														<Combobox.ItemIndicator />
-													</Combobox.Item>
-												{/each}
+												{#if stateItems.length > 0}
+													{#each stateItems as region (region.code)}
+														<Combobox.Item
+															item={region}
+															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 data-[highlighted]:bg-primary-500 data-[highlighted]:text-surface-950 flex min-h-11 cursor-pointer items-center justify-between gap-2 p-2 text-sm font-bold"
+														>
+															<Combobox.ItemText>{region.code} - {region.name}</Combobox.ItemText>
+															<Combobox.ItemIndicator />
+														</Combobox.Item>
+													{/each}
+												{:else}
+													<li class="text-surface-300 px-3 py-2.5 text-sm" role="status">
+														No matching US states found.
+													</li>
+												{/if}
 											</Combobox.Content>
 										</Combobox.Positioner>
 									</Portal>
 								</Combobox>
-								<input
-									class="sr-only"
-									required={needsAddress}
-									value={stateRegion}
-									tabindex="-1"
-									aria-hidden="true"
-									readonly
-								/>
+								{#if stateError}
+									<p id="state-error" class="text-error-400 m-0 text-xs font-bold" role="alert">
+										{stateError}
+									</p>
+								{/if}
 							</div>
 							<div class="flex flex-col gap-1.5">
 								<label
@@ -1090,7 +1205,7 @@
 								<input
 									id="postal"
 									autocomplete="shipping postal-code"
-									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-sm font-medium focus:outline-none"
+									class="border-surface-700 bg-surface-900 text-surface-50 focus:border-primary-500 w-full border-2 px-4 py-3 text-base font-medium focus:outline-none sm:text-sm"
 									bind:value={postalCode}
 									required={needsAddress}
 									oninput={scheduleQuote}
@@ -1106,7 +1221,7 @@
 								</label>
 								<input
 									id="country"
-									class="border-surface-800 bg-surface-900 text-surface-300 w-full border-2 px-4 py-3 text-sm font-medium"
+									class="border-surface-800 bg-surface-900 text-surface-300 w-full border-2 px-4 py-3 text-base font-medium sm:text-sm"
 									value="United States"
 									disabled
 								/>
@@ -1284,7 +1399,7 @@
 									type="number"
 									min="0"
 									step="1"
-									class="border-surface-950 bg-surface-950 text-surface-50 w-36 border-2 py-2.5 pr-3 pl-7 text-sm font-black tabular-nums focus:outline-none"
+									class="border-surface-950 bg-surface-950 text-surface-50 w-36 border-2 py-2.5 pr-3 pl-7 text-base font-black tabular-nums focus:outline-none sm:text-sm"
 									bind:value={donationAmount}
 									oninput={scheduleQuote}
 								/>
@@ -1302,7 +1417,7 @@
 					</label>
 					<textarea
 						id="notes"
-						class="border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full resize-none border-2 p-3 text-sm font-medium"
+						class="border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full resize-none border-2 p-3 text-base font-medium sm:text-sm"
 						rows="3"
 						bind:value={notes}
 						placeholder="Any special instructions or requests…"></textarea>
@@ -1310,7 +1425,10 @@
 			</form>
 
 			<!-- ── RIGHT: Order Summary + Payment ───────────────────── -->
-			<LandmarkAside ariaLabel="Order summary and payment" class="bg-surface-950 flex flex-col">
+			<LandmarkAside
+				ariaLabel="Order summary and payment"
+				class="bg-surface-950 flex min-w-0 flex-col"
+			>
 				<section
 					id="checkout-summary"
 					class="sticky top-16 flex flex-col gap-6 px-6 py-10 sm:px-10"
@@ -1379,7 +1497,7 @@
 											>
 												<button
 													type="button"
-													class="text-surface-50 enabled:hover:bg-primary-500 enabled:hover:text-surface-950 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+													class="text-surface-50 enabled:hover:bg-primary-500 enabled:hover:text-surface-950 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 													disabled={cartControlsDisabled || qty <= 1}
 													onclick={() => setCartLineQuantity(line.variantId, qty - 1)}
 													aria-label={`Decrease quantity for ${line.productName}`}
@@ -1391,7 +1509,7 @@
 												</span>
 												<button
 													type="button"
-													class="text-surface-50 enabled:hover:bg-primary-500 enabled:hover:text-surface-950 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+													class="text-surface-50 enabled:hover:bg-primary-500 enabled:hover:text-surface-950 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 													disabled={cartControlsDisabled || qty >= 20}
 													onclick={() => setCartLineQuantity(line.variantId, qty + 1)}
 													aria-label={`Increase quantity for ${line.productName}`}
@@ -1403,7 +1521,7 @@
 									</div>
 									<button
 										type="button"
-										class="border-surface-700 text-surface-300 enabled:hover:border-primary-500 enabled:hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center border-2 transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+										class="border-surface-700 text-surface-300 enabled:hover:border-primary-500 enabled:hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center border-2 transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 										disabled={cartControlsDisabled}
 										onclick={() => removeCartLine(line.variantId)}
 										aria-label={`Remove ${line.productName}`}
