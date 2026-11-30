@@ -1,6 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { buildIcsContent, eventLocation } from '#lib/calendar/links';
-import { getActivityServiceClient, loadRideBySlug } from '#lib/server/activities';
+import {
+	formatOccurrenceTitle,
+	getActivityServiceClient,
+	loadRideBySlug
+} from '#lib/server/activities';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 
 function safeTrim(value) {
@@ -40,15 +44,23 @@ export async function GET({ params, url }) {
 	const occurrenceId = safeTrim(url.searchParams.get('occurrenceId'));
 	const occurrence = selectOccurrence(ride, occurrenceId);
 	if (!occurrence) throw error(410, 'No upcoming occurrence is scheduled for this ride.');
-	const title = safeTrim(ride.activity?.title) || 'Ride';
+	const title = formatOccurrenceTitle(ride.activity, occurrence);
 	const start = occurrence.starts_at;
 	const end = occurrence.ends_at || start;
 	const location = eventLocation(
 		occurrence?.start_location_name || ride.activity?.start_location_name,
 		occurrence?.start_location_address || ride.activity?.start_location_address
 	);
+	const finishLocation = eventLocation(
+		occurrence?.end_location_name || ride.rideDetails?.end_location_name,
+		occurrence?.end_location_address || ride.rideDetails?.end_location_address
+	);
 	const rideUrl = `${getConfiguredPublicOrigin()}/ride/${encodeURIComponent(ride.activity.slug)}`;
-	const description = [safeTrim(ride.activity?.summary), safeTrim(ride.activity?.description)]
+	const description = [
+		safeTrim(ride.activity?.summary),
+		finishLocation ? `Finish: ${finishLocation}` : '',
+		safeTrim(ride.activity?.description)
+	]
 		.filter(Boolean)
 		.join('\n\n');
 
