@@ -130,24 +130,22 @@
 		<button
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-up` : undefined}
-			aria-label={`Move ${itemLabel} up`}
 			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
 			disabled={disabled || safeIndex <= 0}
 			onclick={() => handleStep(-1)}
 		>
 			<IconChevronUp class="h-4 w-4 shrink-0" aria-hidden="true" />
-			<span>Move up</span>
+			<span>Move up<span class="sr-only">, {itemLabel}</span></span>
 		</button>
 		<button
 			type="button"
 			data-focus-key={focusKey ? `${focusKey}-down` : undefined}
-			aria-label={`Move ${itemLabel} down`}
 			class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-1 border-2 px-2.5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
 			disabled={disabled || safeIndex >= safeCount - 1}
 			onclick={() => handleStep(1)}
 		>
 			<IconChevronDown class="h-4 w-4 shrink-0" aria-hidden="true" />
-			<span>Move down</span>
+			<span>Move down<span class="sr-only">, {itemLabel}</span></span>
 		</button>
 	</div>
 

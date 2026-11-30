@@ -493,10 +493,7 @@ test('Presence Studio mobile layout CSS and markup contracts hold across modifie
 	);
 
 	assert.match(partnerEditorSource, /class="label min-w-0"/);
-	assert.match(
-		partnerEditorSource,
-		/class="btn preset-tonal-surface w-fit max-w-full cursor-pointer"/
-	);
+	assert.match(partnerEditorSource, /class="btn preset-tonal-surface w-fit max-w-full"/);
 	assert.match(partnerEditorSource, /class="block max-w-full truncate text-xs opacity-60"/);
 
 	assert.match(
@@ -768,17 +765,17 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		const partnerMetrics = await page.evaluate((expectedName) => {
 			const spans = [...document.querySelectorAll('.truncate')];
 			const filenameSpan = spans.find((el) => (el.textContent || '').trim() === expectedName);
-			const chooseLabel = [...document.querySelectorAll('label')].find(
+			const chooseButton = [...document.querySelectorAll('button')].find(
 				(el) => (el.textContent || '').trim() === 'Choose file'
 			);
 			const card = filenameSpan?.closest('article');
-			if (!filenameSpan || !chooseLabel || !card) {
-				throw new Error('Missing partner filename span, Choose file label, or card');
+			if (!filenameSpan || !chooseButton || !card) {
+				throw new Error('Missing partner filename span, Choose file button, or card');
 			}
 			const spanStyle = getComputedStyle(filenameSpan);
 			const spanRect = filenameSpan.getBoundingClientRect();
 			const cardRect = card.getBoundingClientRect();
-			const chooseRect = chooseLabel.getBoundingClientRect();
+			const chooseRect = chooseButton.getBoundingClientRect();
 
 			return {
 				display: spanStyle.display,
@@ -802,7 +799,7 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		assert.ok(partnerMetrics.spanRight <= partnerMetrics.cardRight + 0.5);
 		assert.ok(partnerMetrics.chooseRight <= partnerMetrics.cardRight + 0.5);
 		await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-		await page.locator('label', { hasText: 'Choose file' }).first().click({ trial: true });
+		await page.locator('button', { hasText: 'Choose file' }).first().click({ trial: true });
 		await assertNoHorizontalOverflow('quick (76-char partner filename)');
 		await page.getByRole('button', { name: 'Discard changes' }).click();
 
