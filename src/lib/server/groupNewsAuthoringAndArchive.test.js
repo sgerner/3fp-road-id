@@ -334,6 +334,7 @@ test('editor, management route, and public archive templates enforce visibility,
 	const editorSource = readRepoFile('src/lib/components/groups/GroupNewsEditorForm.svelte');
 	const manageServerSource = readRepoFile('src/routes/groups/[slug]/manage/news/+page.server.js');
 	const managePageSource = readRepoFile('src/routes/groups/[slug]/manage/news/+page.svelte');
+	const archiveHelperSource = readRepoFile('src/lib/server/groupNewsArchive.js');
 	const archiveServerSource = readRepoFile('src/routes/groups/[slug]/news/+page.server.js');
 	const archivePageSource = readRepoFile('src/routes/groups/[slug]/news/+page.svelte');
 
@@ -370,9 +371,10 @@ test('editor, management route, and public archive templates enforce visibility,
 
 	// Public archive paginates 24 summaries, loads single open post, exposes GET search and page links, and avoids rounded classes
 	assert.match(archiveServerSource, /ARCHIVE_PAGE_SIZE = 24/);
-	assert.match(archiveServerSource, /listPublicGroupNewsSummaries/);
-	assert.match(archiveServerSource, /listPublishedGroupNewsSummaries/);
-	assert.match(archiveServerSource, /getPublicGroupNewsPostBySlug/);
+	assert.match(archiveServerSource, /loadGroupNewsArchive/);
+	assert.match(archiveHelperSource, /listPublicGroupNewsSummaries/);
+	assert.match(archiveHelperSource, /listPublishedGroupNewsSummaries/);
+	assert.match(archiveHelperSource, /getPublicGroupNewsPostBySlug/);
 	assert.doesNotMatch(archiveServerSource, /listPublicGroupNewsPosts/);
 	assert.doesNotMatch(archiveServerSource, /listPublishedGroupNewsPosts/);
 	assert.match(archivePageSource, /method="GET"/);

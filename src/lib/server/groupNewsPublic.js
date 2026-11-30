@@ -140,7 +140,7 @@ export async function listPublicGroupNewsPosts(serviceSupabase, groupId, { limit
 /**
  * @param {any} serviceSupabase
  * @param {any} groupId
- * @param {{ page?: number, pageSize?: number, search?: string }} [options]
+ * @param {{ page?: number | string, pageSize?: number | string, search?: string }} [options]
  */
 export async function listPublicGroupNewsSummaries(
 	serviceSupabase,
