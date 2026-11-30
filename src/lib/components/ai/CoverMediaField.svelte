@@ -179,10 +179,10 @@
 				onclick={openStudio}
 			>
 				{#if loadingStudio}
-					<IconLoader class="h-4 w-4 animate-spin" />
+					<IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
 					<span>Opening studio…</span>
 				{:else}
-					<IconSparkles class="h-4 w-4" />
+					<IconSparkles class="h-4 w-4" aria-hidden="true" />
 					<span>{studioButtonLabel}</span>
 				{/if}
 			</button>
@@ -217,7 +217,7 @@
 						onclick={onRemove}
 						disabled={uploading}
 					>
-						<IconTrash2 class="h-3.5 w-3.5" />
+						<IconTrash2 class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>{removeButtonLabel}</span>
 					</button>
 				</div>
@@ -258,6 +258,7 @@
 			{#if helperNote}
 				<span class="text-xs opacity-60">{helperNote}</span>
 			{/if}
+			<span class="sr-only">, {label} ({uploadButtonLabel})</span>
 		</FileUploadTrigger>
 	{/if}
 </div>
@@ -316,6 +317,7 @@
 	}
 
 	.cover-media-field :global(.cover-media-dropzone) {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
