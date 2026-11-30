@@ -3,22 +3,5 @@
 	tls {
 		dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN}
 	}
-
-	@widget_frame path /ride/widget/frame /ride/widget/frame/*
-	handle @widget_frame {
-		header {
-			Strict-Transport-Security "max-age=31536000"
-			X-Content-Type-Options "nosniff"
-			Referrer-Policy "strict-origin-when-cross-origin"
-			-X-Frame-Options
-			-Server
-			defer
-		}
-		reverse_proxy 3fp-web:3000
-	}
-
-	handle {
-		import security_headers
-		reverse_proxy 3fp-web:3000
-	}
+	reverse_proxy 3fp-web:3000
 }

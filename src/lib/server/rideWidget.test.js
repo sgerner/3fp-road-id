@@ -22,25 +22,14 @@ import {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-test('Caddyfile.fragment exempts /ride/widget/frame from global security_headers while keeping security_headers on other routes', () => {
+test('Caddyfile.fragment omits import security_headers and framing blocks so SvelteKit hooks own route-specific framing headers', () => {
 	const caddyfile = fs.readFileSync(path.join(repoRoot, 'ops/farin/Caddyfile.fragment'), 'utf8');
 
-	assert.match(
-		caddyfile,
-		/@widget_frame\s+path\s+\/ride\/widget\/frame\s+\/ride\/widget\/frame\/\*/
-	);
-	const widgetBlockMatch = caddyfile.match(/handle\s+@widget_frame\s*\{([\s\S]*?)\n\t\}/);
-	assert.ok(widgetBlockMatch, 'Expected handle @widget_frame block in Caddyfile.fragment');
-	const widgetBlock = widgetBlockMatch[1];
-
-	assert.doesNotMatch(widgetBlock, /import\s+security_headers/);
-	assert.match(widgetBlock, /-X-Frame-Options/);
-	assert.match(widgetBlock, /reverse_proxy\s+3fp-web:3000/);
-
-	const fallbackBlockMatch = caddyfile.match(/\thandle\s*\{([\s\S]*?)\n\t\}/);
-	assert.ok(fallbackBlockMatch, 'Expected fallback handle block for non-widget routes');
-	assert.match(fallbackBlockMatch[1], /import\s+security_headers/);
-	assert.match(fallbackBlockMatch[1], /reverse_proxy\s+3fp-web:3000/);
+	assert.match(caddyfile, /3fp\.org,\s*www\.3fp\.org\s*\{/);
+	assert.doesNotMatch(caddyfile, /import\s+security_headers/);
+	assert.doesNotMatch(caddyfile, /X-Frame-Options/i);
+	assert.doesNotMatch(caddyfile, /frame-ancestors/i);
+	assert.match(caddyfile, /reverse_proxy\s+3fp-web:3000/);
 });
 
 test('applySecurityAndFramingHeaders omits framing restrictions only on /ride/widget/frame and enforces them elsewhere', () => {
