@@ -406,14 +406,19 @@
 					<p class="font-black">{groupName}</p>
 				</div>
 				{#each blocks as block, index (block.id)}
+					{@const hasBlockNameContent =
+						block.type === 'heading' ||
+						block.type === 'eyebrow' ||
+						block.type === 'text' ||
+						block.type === 'button' ||
+						(block.type === 'image' && (!safePreviewUrl(block.url) || Boolean(block.alt?.trim())))}
 					<button
-						class="block w-full cursor-grab px-6 py-3 text-left transition-all duration-200 outline-none active:cursor-grabbing sm:px-10 {selectedId ===
+						class="relative block w-full cursor-grab px-6 py-3 text-left transition-all duration-200 outline-none active:cursor-grabbing sm:px-10 {selectedId ===
 						block.id
 							? 'bg-primary-50/30 ring-primary-500 ring-2 ring-inset'
 							: 'hover:bg-primary-50/20 hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'}"
 						type="button"
 						aria-pressed={selectedId === block.id}
-						aria-label={`Edit ${blockLabel(block.type)} block ${index + 1}`}
 						data-email-block-id={block.id}
 						onclick={(event) => selectBlock(block.id, event.currentTarget)}
 						draggable="true"
@@ -454,8 +459,13 @@
 								style:color="#ffffff">{block.text || 'Learn more'}</span
 							>
 						{:else}
-							<span class="preset-divider-top block"></span>
+							<span class="preset-divider-top block" aria-hidden="true"></span>
 						{/if}
+						<span class="sr-only"
+							>{hasBlockNameContent
+								? `, edit ${blockLabel(block.type)} block ${index + 1}`
+								: `Edit ${blockLabel(block.type)} block ${index + 1}`}</span
+						>
 					</button>
 				{:else}
 					<button

@@ -1603,11 +1603,10 @@
 									<button
 										type="button"
 										class="btn preset-outlined-secondary-500 min-h-11 shrink-0"
-										aria-label="Add a skipped date or date range"
 										onclick={addExclusion}
 									>
-										<IconPlus class="h-4 w-4" />
-										Add skip
+										<IconPlus class="h-4 w-4" aria-hidden="true" />
+										<span>Add skip<span class="sr-only">, date or date range</span></span>
 									</button>
 								</div>
 								<div class="space-y-3">
@@ -1853,11 +1852,13 @@
 										<button
 											type="button"
 											class="btn preset-outlined-error-500 min-h-11"
-											aria-label={`Remove ${template.name || 'email template'}`}
 											onclick={() => removeEmailTemplate(template.id)}
 										>
-											<IconTrash2 class="h-4 w-4" />
-											Remove
+											<IconTrash2 class="h-4 w-4" aria-hidden="true" />
+											<span
+												>Remove<span class="sr-only">, {template.name || 'email template'}</span
+												></span
+											>
 										</button>
 									</div>
 								</div>

@@ -459,10 +459,10 @@
 					: ''}"
 			>
 				{#if loading}
-					<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+					<IconLoader class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
 					<span>Uploading…</span>
 				{:else}
-					<IconUpload class="h-4 w-4" />
+					<IconUpload class="h-4 w-4" aria-hidden="true" />
 					<span>Select files</span>
 				{/if}
 				<input
@@ -647,15 +647,23 @@
 											type="button"
 											class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold uppercase transition disabled:opacity-50"
 											disabled={item.draftingAlt || item.isDecorative}
-											aria-label={`Draft alt text with AI for ${item.fileName}`}
 											onclick={() => draftAssetAlt(item)}
 										>
 											{#if item.draftingAlt}
-												<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-												Drafting…
+												<IconLoader
+													class="h-3.5 w-3.5 motion-safe:animate-spin"
+													aria-hidden="true"
+												/>
+												<span
+													>Drafting…<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{:else}
-												<IconSparkles class="h-3.5 w-3.5" />
-												Draft with AI
+												<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+												<span
+													>Draft with AI<span class="sr-only">, alt text for {item.fileName}</span
+													></span
+												>
 											{/if}
 										</button>
 									</div>
@@ -666,25 +674,23 @@
 								<button
 									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
 									type="button"
-									aria-label={`Insert ${item.fileName} into article`}
 									onclick={() => insertSnippet(item)}
 								>
 									{#if insertedAssetId === item.assetKey}
-										<IconCheck class="h-4 w-4" />
-										Inserted
+										<IconCheck class="h-4 w-4" aria-hidden="true" />
+										<span>Inserted<span class="sr-only">, {item.fileName} into article</span></span>
 									{:else}
-										<IconFileImage class="h-4 w-4" />
-										Insert
+										<IconFileImage class="h-4 w-4" aria-hidden="true" />
+										<span>Insert<span class="sr-only">, {item.fileName} into article</span></span>
 									{/if}
 								</button>
 								<button
 									class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 items-center gap-2 border-2 px-3.5 py-1.5 text-xs font-black tracking-[0.14em] uppercase transition"
 									type="button"
-									aria-label={`Preview ${item.fileName}`}
 									onclick={(event) => openAssetPreview(item, event)}
 								>
-									<IconEye class="h-4 w-4" />
-									Preview
+									<IconEye class="h-4 w-4" aria-hidden="true" />
+									<span>Preview<span class="sr-only">, {item.fileName}</span></span>
 								</button>
 							</div>
 						</div>
@@ -760,7 +766,7 @@
 					aria-label="Close media preview"
 					onclick={() => previewDialog?.close()}
 				>
-					<IconX class="h-4 w-4" />
+					<IconX class="h-4 w-4" aria-hidden="true" />
 				</button>
 			</div>
 
@@ -851,15 +857,20 @@
 								type="button"
 								class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase transition disabled:opacity-50"
 								disabled={previewAsset.draftingAlt || previewAsset.isDecorative}
-								aria-label={`Draft alt text with AI for ${previewAsset.fileName}`}
 								onclick={() => draftAssetAlt(previewAsset)}
 							>
 								{#if previewAsset.draftingAlt}
-									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-									Drafting…
+									<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+									<span
+										>Drafting…<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{:else}
-									<IconSparkles class="h-3.5 w-3.5" />
-									Draft with AI
+									<IconSparkles class="h-3.5 w-3.5" aria-hidden="true" />
+									<span
+										>Draft with AI<span class="sr-only">, alt text for {previewAsset.fileName}</span
+										></span
+									>
 								{/if}
 							</button>
 						</div>
@@ -883,11 +894,11 @@
 					onclick={() => copySnippet(previewAsset)}
 				>
 					{#if copiedAssetId === previewAsset.assetKey}
-						<IconCheck class="h-4 w-4" />
-						Copied
+						<IconCheck class="h-4 w-4" aria-hidden="true" />
+						<span>Copied<span class="sr-only">, markdown for {previewAsset.fileName}</span></span>
 					{:else}
-						<IconCopy class="h-4 w-4" />
-						Copy markdown
+						<IconCopy class="h-4 w-4" aria-hidden="true" />
+						<span>Copy markdown<span class="sr-only">, for {previewAsset.fileName}</span></span>
 					{/if}
 				</button>
 				<a
@@ -896,8 +907,8 @@
 					target="_blank"
 					rel="noreferrer"
 				>
-					<IconExternalLink class="h-4 w-4" />
-					Open file
+					<IconExternalLink class="h-4 w-4" aria-hidden="true" />
+					<span>Open file<span class="sr-only">, {previewAsset.fileName}</span></span>
 				</a>
 			</div>
 		</div>
