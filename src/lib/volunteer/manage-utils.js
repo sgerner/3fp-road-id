@@ -476,3 +476,347 @@ export function buildVolunteerRosterCsv(groups = []) {
 
 	return `${lines.join('\n')}\n`;
 }
+
+/**
+ * @typedef {{
+ *   assignmentId: string,
+ *   revision: number,
+ *   status: string,
+ *   shiftId: string
+ * }} AssignmentEmailRevisionSnapshot
+ */
+
+/**
+ * Finds the live volunteer and normalized assignment metadata for `assignmentId`.
+ *
+ * @param {any[]} [volunteers]
+ * @param {string | null | undefined} [assignmentId]
+ * @returns {{
+ *   volunteer: any,
+ *   assignment: any,
+ *   assignmentId: string,
+ *   status: string,
+ *   shiftId: string
+ * } | null}
+ */
+export function findCurrentAssignmentSnapshot(volunteers = [], assignmentId = '') {
+	const targetId = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+	if (!targetId) return null;
+
+	for (const volunteer of volunteers ?? []) {
+		const assignments = Array.isArray(volunteer?.assignments) ? volunteer.assignments : [];
+		const found = assignments.find(
+			(/** @type {any} */ item) =>
+				item?.id !== null && item?.id !== undefined && String(item.id) === targetId
+		);
+		if (found) {
+			return {
+				volunteer,
+				assignment: found,
+				assignmentId: targetId,
+				status: normalizeAssignmentStatus(found.status),
+				shiftId: found.shiftId !== null && found.shiftId !== undefined ? String(found.shiftId) : ''
+			};
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Checks whether a captured status-email revision snapshot still matches both the
+ * monotonic per-assignment revision counter and the live assignment's status and shift.
+ *
+ * @param {Partial<AssignmentEmailRevisionSnapshot> | null | undefined} snapshot
+ * @param {{
+ *   volunteers: any[],
+ *   currentRevision: number,
+ *   emailStatusTriggers?: Set<string> | null
+ * }} context
+ * @returns {boolean}
+ */
+export function isAssignmentRevisionCurrent(snapshot, context) {
+	if (!snapshot?.assignmentId) return false;
+	if (typeof snapshot.revision !== 'number' || snapshot.revision !== context.currentRevision) {
+		return false;
+	}
+
+	const live = findCurrentAssignmentSnapshot(context.volunteers, snapshot.assignmentId);
+	if (!live) return false;
+
+	const expectedStatus = normalizeAssignmentStatus(snapshot.status);
+	if (!expectedStatus || live.status !== expectedStatus) {
+		return false;
+	}
+
+	if (context.emailStatusTriggers && !context.emailStatusTriggers.has(live.status)) {
+		return false;
+	}
+
+	const expectedShiftId =
+		snapshot.shiftId !== null && snapshot.shiftId !== undefined ? String(snapshot.shiftId) : '';
+	if (!expectedShiftId || live.shiftId !== expectedShiftId) {
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Coordinates per-assignment revisions, inline status-email sends, failure tracking,
+ * and validated retries so stale completions can never surface or resend obsolete emails.
+ *
+ * @param {{
+ *   getVolunteers: () => any[],
+ *   getFailures: () => any[],
+ *   setFailures: (failures: any[]) => void,
+ *   sendEmail: (payload: any) => Promise<any>,
+ *   emailStatusTriggers?: Set<string>,
+ *   createFailureId?: () => string,
+ *   onSendSuccess?: (details: any) => void,
+ *   onSendFailure?: (failure: any, error: unknown) => void,
+ *   onRetrySuccess?: (entry: any) => void,
+ *   onRetryFailure?: (entry: any, errorMessage: string) => void
+ * }} options
+ */
+export function createStatusEmailCoordinator({
+	getVolunteers,
+	getFailures,
+	setFailures,
+	sendEmail,
+	emailStatusTriggers = undefined,
+	createFailureId = () =>
+		globalThis?.crypto?.randomUUID?.() ??
+		`status-email-failure-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+	onSendSuccess = undefined,
+	onSendFailure = undefined,
+	onRetrySuccess = undefined,
+	onRetryFailure = undefined
+}) {
+	/** @type {Map<string, number>} */
+	const assignmentRevisions = new Map();
+	/** @type {Map<string, number>} */
+	const latestCommittedSeq = new Map();
+	let mutationCounter = 0;
+
+	/**
+	 * @param {string | null | undefined} assignmentId
+	 * @returns {number}
+	 */
+	function getRevision(assignmentId) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) return 0;
+		return assignmentRevisions.get(id) ?? 0;
+	}
+
+	/**
+	 * @param {Partial<AssignmentEmailRevisionSnapshot> | null | undefined} snapshot
+	 * @returns {boolean}
+	 */
+	function isCurrent(snapshot) {
+		if (!snapshot?.assignmentId) return false;
+		return isAssignmentRevisionCurrent(snapshot, {
+			volunteers: getVolunteers(),
+			currentRevision: getRevision(snapshot.assignmentId),
+			emailStatusTriggers
+		});
+	}
+
+	function pruneStaleFailures() {
+		const current = getFailures();
+		if (!current.length) return;
+		const valid = current.filter((entry) => isCurrent(entry));
+		if (valid.length !== current.length) {
+			setFailures(valid);
+		}
+	}
+
+	/**
+	 * @param {string | null | undefined} _assignmentId
+	 * @returns {number}
+	 */
+	function beginMutation(_assignmentId) {
+		mutationCounter += 1;
+		return mutationCounter;
+	}
+
+	/**
+	 * @param {string | null | undefined} assignmentId
+	 * @param {number} seq
+	 * @returns {boolean}
+	 */
+	function canCommitMutation(assignmentId, seq) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) return false;
+		const committed = latestCommittedSeq.get(id) ?? 0;
+		if (seq < committed) return false;
+		latestCommittedSeq.set(id, seq);
+		return true;
+	}
+
+	/**
+	 * @param {string | null | undefined} assignmentId
+	 * @returns {number}
+	 */
+	function advanceRevision(assignmentId) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) return 0;
+		const nextRevision = getRevision(id) + 1;
+		assignmentRevisions.set(id, nextRevision);
+		pruneStaleFailures();
+		return nextRevision;
+	}
+
+	/**
+	 * @param {{
+	 *   assignmentId: string,
+	 *   shiftId: string,
+	 *   status: string,
+	 *   volunteerName: string,
+	 *   volunteerEmail: string,
+	 *   shiftLabel?: string,
+	 *   emailPayload: any,
+	 *   revision?: number
+	 * }} params
+	 */
+	async function sendStatusEmail({
+		assignmentId,
+		shiftId,
+		status,
+		volunteerName,
+		volunteerEmail,
+		shiftLabel = '',
+		emailPayload,
+		revision = undefined
+	}) {
+		const targetId = assignmentId ? String(assignmentId) : '';
+		const targetShiftId = shiftId ? String(shiftId) : '';
+		if (!targetId || !targetShiftId || !status) {
+			return { status: 'noop' };
+		}
+
+		const expectedRevision = revision ?? getRevision(targetId);
+		/** @type {AssignmentEmailRevisionSnapshot} */
+		const snapshot = {
+			assignmentId: targetId,
+			revision: expectedRevision,
+			status: normalizeAssignmentStatus(status),
+			shiftId: targetShiftId
+		};
+
+		if (!isCurrent(snapshot)) {
+			pruneStaleFailures();
+			return { status: 'stale' };
+		}
+
+		setFailures(
+			getFailures().filter((entry) => entry.assignmentId !== targetId && isCurrent(entry))
+		);
+
+		try {
+			await sendEmail(emailPayload);
+			if (!isCurrent(snapshot)) {
+				pruneStaleFailures();
+				return { status: 'stale' };
+			}
+			onSendSuccess?.({
+				assignmentId: targetId,
+				status,
+				volunteerName,
+				volunteerEmail,
+				shiftLabel
+			});
+			return { status: 'sent' };
+		} catch (error) {
+			if (!isCurrent(snapshot)) {
+				pruneStaleFailures();
+				return { status: 'stale' };
+			}
+
+			const err = /** @type {any} */ (error);
+			const errorMessage = err?.message || 'Unable to send shift status email.';
+			const failureEntry = {
+				id: createFailureId(),
+				assignmentId: targetId,
+				revision: expectedRevision,
+				shiftId: targetShiftId,
+				volunteerName,
+				volunteerEmail,
+				status,
+				shiftLabel,
+				emailPayload,
+				error: errorMessage,
+				retrying: false
+			};
+
+			setFailures([
+				...getFailures().filter((entry) => entry.assignmentId !== targetId && isCurrent(entry)),
+				failureEntry
+			]);
+			onSendFailure?.(failureEntry, error);
+			return { status: 'failed', failure: failureEntry };
+		}
+	}
+
+	/**
+	 * @param {string} failureId
+	 */
+	async function retryStatusEmail(failureId) {
+		const entry = getFailures().find((item) => item.id === failureId);
+		if (!entry || entry.retrying) {
+			return { status: 'noop' };
+		}
+
+		if (!isCurrent(entry)) {
+			setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+			return { status: 'discarded' };
+		}
+
+		setFailures(
+			getFailures().map((item) => (item.id === failureId ? { ...item, retrying: true } : item))
+		);
+
+		try {
+			await sendEmail(entry.emailPayload);
+			setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+			if (isCurrent(entry)) {
+				onRetrySuccess?.(entry);
+			}
+			return { status: 'sent' };
+		} catch (error) {
+			if (!isCurrent(entry)) {
+				setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+				return { status: 'discarded' };
+			}
+
+			const err = /** @type {any} */ (error);
+			const nextError = err?.message || 'Unable to send shift status email.';
+			setFailures(
+				getFailures().map((item) =>
+					item.id === failureId ? { ...item, retrying: false, error: nextError } : item
+				)
+			);
+			onRetryFailure?.(entry, nextError);
+			return { status: 'failed', error: nextError };
+		}
+	}
+
+	/**
+	 * @param {string} failureId
+	 */
+	function dismissFailure(failureId) {
+		setFailures(getFailures().filter((item) => item.id !== failureId));
+	}
+
+	return {
+		getRevision,
+		isCurrent,
+		pruneStaleFailures,
+		beginMutation,
+		canCommitMutation,
+		advanceRevision,
+		sendStatusEmail,
+		retryStatusEmail,
+		dismissFailure
+	};
+}

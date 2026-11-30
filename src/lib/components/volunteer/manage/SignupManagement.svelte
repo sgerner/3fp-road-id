@@ -108,6 +108,9 @@
 
 	type StatusEmailFailureItem = {
 		id: string;
+		assignmentId?: string;
+		revision?: number;
+		shiftId?: string | null;
 		volunteerName: string;
 		volunteerEmail: string;
 		status: string;

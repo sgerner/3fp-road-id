@@ -9,8 +9,11 @@ import {
 	computeTargetVolunteerCount,
 	computeVolunteerCounts,
 	countApprovedVolunteers,
+	createStatusEmailCoordinator,
 	filterVolunteerAssignments,
+	findCurrentAssignmentSnapshot,
 	formatCsvValue,
+	isAssignmentRevisionCurrent,
 	matchesAssignmentStatusFilter,
 	planTargetedShiftMove,
 	sanitizeCsvCellValue,
@@ -437,4 +440,294 @@ test('formatCsvValue and buildVolunteerRosterCsv neutralize formula-leading valu
 		'Sat, 8:00 AM – 10:00 AM',
 		'checked_in'
 	]);
+});
+
+/**
+ * @returns {{
+ *   promise: Promise<any>,
+ *   resolve: (value?: any) => void,
+ *   reject: (reason?: unknown) => void
+ * }}
+ */
+function createDeferred() {
+	/** @type {(value?: any) => void} */
+	let resolve = () => {};
+	/** @type {(reason?: unknown) => void} */
+	let reject = () => {};
+	const promise = new Promise((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+test('createStatusEmailCoordinator prevents older failed status emails from creating or sending stale retry entries while preserving current-revision retries', async () => {
+	const emailStatusTriggers = new Set([
+		'approved',
+		'waitlisted',
+		'declined',
+		'cancelled',
+		'confirmed'
+	]);
+
+	/** @type {any[]} */
+	let volunteers = [
+		{
+			id: 'vol-elena',
+			name: 'Elena Vance',
+			email: 'elena@example.org',
+			assignments: [{ id: 'asgn-elena', shiftId: 'shift-1', status: 'pending' }]
+		}
+	];
+	/** @type {any[]} */
+	let failures = [];
+	/** @type {any[]} */
+	const inFlightCalls = [];
+	/** @type {any[]} */
+	const deliveredPayloads = [];
+	/** @type {any[]} */
+	const surfacedFailures = [];
+	/** @type {any[]} */
+	const retriedSuccesses = [];
+	let failureIdCounter = 0;
+
+	/** @type {'deferred' | 'resolve' | 'reject'} */
+	let sendMode = 'deferred';
+
+	const coordinator = createStatusEmailCoordinator({
+		getVolunteers: () => volunteers,
+		getFailures: () => failures,
+		setFailures: (next) => {
+			failures = next;
+		},
+		emailStatusTriggers,
+		createFailureId: () => `failure-${++failureIdCounter}`,
+		sendEmail: (payload) => {
+			if (sendMode === 'resolve') {
+				deliveredPayloads.push(payload);
+				return Promise.resolve({ ok: true });
+			}
+			if (sendMode === 'reject') {
+				return Promise.reject(new Error(`SES failure for ${payload.subject}`));
+			}
+			const deferred = createDeferred();
+			inFlightCalls.push({ payload, deferred });
+			return deferred.promise.then((res) => {
+				deliveredPayloads.push(payload);
+				return res;
+			});
+		},
+		onSendFailure: (entry) => {
+			surfacedFailures.push(entry);
+		},
+		onRetrySuccess: (entry) => {
+			retriedSuccesses.push(entry);
+		}
+	});
+
+	/**
+	 * Simulates committing a new assignment status in `manage/+page.svelte`.
+	 *
+	 * @param {string} nextStatus
+	 * @param {string} [nextShiftId]
+	 */
+	function commitAssignmentUpdate(nextStatus, nextShiftId = 'shift-1') {
+		volunteers = volunteers.map((v) => ({
+			...v,
+			assignments: v.assignments.map((/** @type {any} */ a) =>
+				a.id === 'asgn-elena' ? { ...a, status: nextStatus, shiftId: nextShiftId } : a
+			)
+		}));
+		return coordinator.advanceRevision('asgn-elena');
+	}
+
+	// 1. Start an 'approved' status email (revision 1), leaving its sendEmail request pending
+	const rev1 = commitAssignmentUpdate('approved');
+	assert.equal(rev1, 1);
+	const staleApprovedPromise = coordinator.sendStatusEmail({
+		assignmentId: 'asgn-elena',
+		shiftId: 'shift-1',
+		status: 'approved',
+		volunteerName: 'Elena Vance',
+		volunteerEmail: 'elena@example.org',
+		shiftLabel: 'Sat, 8:00 AM – 10:00 AM',
+		emailPayload: { to: 'elena@example.org', subject: 'Approved shift notification' },
+		revision: rev1
+	});
+	assert.equal(inFlightCalls.length, 1);
+
+	// 2. Newer status update ('waitlisted', revision 2) arrives and its email succeeds BEFORE rev 1 settles
+	const rev2 = commitAssignmentUpdate('waitlisted');
+	assert.equal(rev2, 2);
+	const waitlistedPromise = coordinator.sendStatusEmail({
+		assignmentId: 'asgn-elena',
+		shiftId: 'shift-1',
+		status: 'waitlisted',
+		volunteerName: 'Elena Vance',
+		volunteerEmail: 'elena@example.org',
+		shiftLabel: 'Sat, 8:00 AM – 10:00 AM',
+		emailPayload: { to: 'elena@example.org', subject: 'Waitlisted shift notification' },
+		revision: rev2
+	});
+	assert.equal(inFlightCalls.length, 2);
+	inFlightCalls[1].deferred.resolve({ ok: true });
+	const waitlistedOutcome = await waitlistedPromise;
+	assert.equal(waitlistedOutcome.status, 'sent');
+	assert.deepEqual(
+		deliveredPayloads.map((p) => p.subject),
+		['Waitlisted shift notification']
+	);
+
+	// 3. Now the older 'approved' email (revision 1) FAILS after the newer status update
+	inFlightCalls[0].deferred.reject(new Error('SES timeout on older approved email'));
+	const staleApprovedOutcome = await staleApprovedPromise;
+	assert.equal(staleApprovedOutcome.status, 'stale');
+	assert.equal(failures.length, 0, 'Older failed email must not surface a stale retry entry');
+	assert.equal(surfacedFailures.length, 0, 'Older failed email must not emit failure toast');
+
+	// 4. Overlap where an older send fails AFTER a newer send ALSO failed:
+	//    Start 'approved' (revision 3, delayed), then move to 'declined' (revision 4, fails first),
+	//    then fail revision 3 -> only 'declined' (revision 4) remains and retries cleanly.
+	const rev3 = commitAssignmentUpdate('approved');
+	const olderRev3Promise = coordinator.sendStatusEmail({
+		assignmentId: 'asgn-elena',
+		shiftId: 'shift-1',
+		status: 'approved',
+		volunteerName: 'Elena Vance',
+		volunteerEmail: 'elena@example.org',
+		shiftLabel: 'Sat, 8:00 AM – 10:00 AM',
+		emailPayload: { to: 'elena@example.org', subject: 'Stale rev3 approved notification' },
+		revision: rev3
+	});
+	const rev3Call = inFlightCalls[2];
+
+	sendMode = 'reject';
+	const rev4 = commitAssignmentUpdate('declined');
+	const currentRev4Outcome = await coordinator.sendStatusEmail({
+		assignmentId: 'asgn-elena',
+		shiftId: 'shift-1',
+		status: 'declined',
+		volunteerName: 'Elena Vance',
+		volunteerEmail: 'elena@example.org',
+		shiftLabel: 'Sat, 8:00 AM – 10:00 AM',
+		emailPayload: { to: 'elena@example.org', subject: 'Current rev4 declined notification' },
+		revision: rev4
+	});
+	assert.equal(currentRev4Outcome.status, 'failed');
+	assert.equal(failures.length, 1);
+	assert.equal(failures[0].status, 'declined');
+	assert.equal(failures[0].revision, rev4);
+
+	// Reject the older rev3 request AFTER rev4's retry entry is already visible
+	rev3Call.deferred.reject(new Error('Late rev3 failure'));
+	const rev3Outcome = await olderRev3Promise;
+	assert.equal(rev3Outcome.status, 'stale');
+	assert.equal(failures.length, 1, 'Current revision failure must remain intact');
+	assert.equal(failures[0].status, 'declined');
+	assert.equal(failures[0].emailPayload.subject, 'Current rev4 declined notification');
+
+	// 5. Retry for the current revision ('declined', rev4) succeeds and sends ONLY the current payload
+	sendMode = 'resolve';
+	const retryOutcome = await coordinator.retryStatusEmail(failures[0].id);
+	assert.equal(retryOutcome.status, 'sent');
+	assert.equal(failures.length, 0);
+	assert.equal(retriedSuccesses.length, 1);
+	assert.equal(retriedSuccesses[0].status, 'declined');
+	assert.deepEqual(
+		deliveredPayloads.map((p) => p.subject),
+		['Waitlisted shift notification', 'Current rev4 declined notification']
+	);
+});
+
+test('retryStatusEmail validates current assignment status, shift, and ABA revision before retrying and discards stale failures', async () => {
+	const emailStatusTriggers = new Set(['approved', 'waitlisted', 'declined']);
+
+	/** @type {any[]} */
+	let volunteers = [
+		{
+			id: 'vol-carlos',
+			name: 'Carlos Rivera',
+			email: 'carlos@example.org',
+			assignments: [{ id: 'asgn-carlos', shiftId: 'shift-morning', status: 'pending' }]
+		}
+	];
+	/** @type {any[]} */
+	let failures = [];
+	/** @type {any[]} */
+	const sentPayloads = [];
+
+	/** @type {'resolve' | 'reject'} */
+	let mode = 'reject';
+
+	const coordinator = createStatusEmailCoordinator({
+		getVolunteers: () => volunteers,
+		getFailures: () => failures,
+		setFailures: (next) => {
+			failures = next;
+		},
+		emailStatusTriggers,
+		sendEmail: async (payload) => {
+			if (mode === 'reject') {
+				throw new Error('Delivery failed');
+			}
+			sentPayloads.push(payload);
+			return { ok: true };
+		}
+	});
+
+	// Create a valid failure at revision 1 ('approved', 'shift-morning')
+	volunteers[0].assignments[0].status = 'approved';
+	const rev1 = coordinator.advanceRevision('asgn-carlos');
+	await coordinator.sendStatusEmail({
+		assignmentId: 'asgn-carlos',
+		shiftId: 'shift-morning',
+		status: 'approved',
+		volunteerName: 'Carlos Rivera',
+		volunteerEmail: 'carlos@example.org',
+		emailPayload: { to: 'carlos@example.org', subject: 'Approved Morning' },
+		revision: rev1
+	});
+	assert.equal(failures.length, 1);
+	const staleFailureId = failures[0].id;
+
+	// Even if underlying assignment state changes directly without advanceRevision (e.g. checked_in or moved shift),
+	// retryStatusEmail rechecks live assignment status & shift immediately before sending and discards stale entry.
+	volunteers = [
+		{
+			...volunteers[0],
+			assignments: [{ id: 'asgn-carlos', shiftId: 'shift-morning', status: 'no_show' }]
+		}
+	];
+	mode = 'resolve';
+	const staleRetryResult = await coordinator.retryStatusEmail(staleFailureId);
+	assert.equal(staleRetryResult.status, 'discarded');
+	assert.equal(failures.length, 0, 'Stale failure must be discarded immediately before retrying');
+	assert.equal(sentPayloads.length, 0, 'Stale payload must never be sent on retry');
+
+	// Verify ABA guard: approved (rev 2, slow) -> waitlisted (rev 3) -> approved (rev 4, muted)
+	// cannot be satisfied by rev 2's snapshot even though live status returned to 'approved'.
+	volunteers[0].assignments[0].status = 'approved';
+	const rev2 = coordinator.advanceRevision('asgn-carlos');
+	volunteers[0].assignments[0].status = 'waitlisted';
+	coordinator.advanceRevision('asgn-carlos');
+	volunteers[0].assignments[0].status = 'approved';
+	const rev4 = coordinator.advanceRevision('asgn-carlos');
+
+	assert.equal(
+		isAssignmentRevisionCurrent(
+			{
+				assignmentId: 'asgn-carlos',
+				revision: rev2,
+				status: 'approved',
+				shiftId: 'shift-morning'
+			},
+			{
+				volunteers,
+				currentRevision: rev4,
+				emailStatusTriggers
+			}
+		),
+		false
+	);
+	assert.equal(findCurrentAssignmentSnapshot(volunteers, 'asgn-carlos')?.status, 'approved');
 });
