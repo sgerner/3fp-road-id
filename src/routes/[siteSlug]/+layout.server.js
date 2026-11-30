@@ -1,13 +1,27 @@
-import { error } from '@sveltejs/kit';
-import { loadGroupMicrosite } from '#lib/server/groupSites';
+import { error, redirect } from '@sveltejs/kit';
+import { buildMicrositeRedirectLocation, loadGroupMicrosite } from '#lib/server/groupSites';
 
-export const load = async ({ params, fetch, url, locals, setHeaders }) => {
+export const load = async (event) => {
+	const { params, fetch, url, locals, setHeaders } = event;
+	const publicPathname = locals?.micrositePublicPathname || url.pathname;
+	const isHostMounted = Boolean(locals?.micrositeSlug);
+	/** @type {Record<string, any>} */
+	const extraEvent = event;
 	const site = await loadGroupMicrosite({
 		siteSlug: params.siteSlug,
 		fetch,
 		url,
-		publicPathname: locals?.micrositePublicPathname || url.pathname
+		publicPathname,
+		isHostMounted,
+		supabaseClient: extraEvent.supabaseClient ?? null
 	});
+
+	if (site?.redirectMicrositeSlug) {
+		throw redirect(
+			308,
+			buildMicrositeRedirectLocation(site.redirectMicrositeSlug, publicPathname, url.search)
+		);
+	}
 
 	if (!site) {
 		throw error(404, 'Microsite not found.');
