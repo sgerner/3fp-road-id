@@ -581,30 +581,45 @@
 									>{/if}
 							</div>
 						{/if}
+						{@const sectionHeadingText =
+							block.type === 'hero'
+								? block.title ||
+									(isHomePage ? blockHeading(block) : page?.title || blockHeading(block))
+								: blockHeading(block)}
 						<div
-							class="site-preview-block group relative cursor-pointer overflow-hidden transition-all duration-300 {selectedBlock?.id ===
+							class="site-preview-block group relative overflow-hidden transition-all duration-300 {selectedBlock?.id ===
 							block.id
 								? 'ring-primary-500 ring-4 ring-inset'
 								: 'hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'} {draggedBlockId ===
 							block.id
 								? 'scale-[0.98] opacity-40'
 								: ''}"
-							draggable={block.type !== 'hero'}
-							ondragstart={(event) => beginBlockDrag(event, block)}
-							ondragend={clearDrag}
-							onclick={() => selectBlock(block.id)}
-							onkeydown={(event) => {
-								if (event.key === 'Enter' || event.key === ' ') {
-									event.preventDefault();
-									selectBlock(block.id);
-								}
-							}}
-							role="button"
-							tabindex="0"
 							data-editor-block-id={block.id}
-							aria-label={`Edit ${GROUP_SITE_BLOCK_TYPES[block.type]?.label || 'section'}`}
 						>
-							<div class="absolute top-2 right-2 z-10 flex items-center gap-1">
+							<button
+								type="button"
+								class="focus-visible:ring-primary-500 absolute inset-0 z-20 bg-transparent text-left focus:outline-none focus-visible:ring-4 focus-visible:ring-inset {selectedBlock?.id ===
+								block.id
+									? 'ring-primary-500 ring-4 ring-inset'
+									: 'hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'} {block.type !==
+								'hero'
+									? 'cursor-grab active:cursor-grabbing'
+									: 'cursor-pointer'}"
+								aria-pressed={selectedBlock?.id === block.id}
+								draggable={block.type !== 'hero'}
+								ondragstart={(event) => beginBlockDrag(event, block)}
+								ondragend={clearDrag}
+								onclick={() => selectBlock(block.id)}
+							>
+								<span class="sr-only"
+									>Edit {GROUP_SITE_BLOCK_TYPES[block.type]?.label || 'section'}, section {index +
+										1}: {sectionHeadingText}</span
+								>
+							</button>
+							<div
+								class="pointer-events-none absolute top-2 right-2 z-30 flex items-center gap-1"
+								aria-hidden="true"
+							>
 								<span class="badge preset-tonal-surface text-[0.65rem]">{index + 1}</span>
 								{#if block.type !== 'hero'}<span class="card preset-tonal-surface p-1.5"
 										><IconGrip class="h-4 w-4" /></span
