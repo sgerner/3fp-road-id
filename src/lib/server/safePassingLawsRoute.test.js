@@ -467,6 +467,7 @@ test('shared safePassingLaws helpers and /learn/safe-passing-laws +page.js load 
 		url: new URL('https://3fp.org/learn/safe-passing-laws?q=Pennsylvania&status=rule')
 	});
 	assert.equal(loaded.canEdit, false);
+	assert.equal(loaded.isProtectedCatalogArticle, true);
 	assert.equal(loaded.article.slug, SAFE_PASSING_LAWS_SLUG);
 	assert.equal(loaded.article.category_slug, 'education');
 	assert.equal(loaded.article.category_name, 'Education');

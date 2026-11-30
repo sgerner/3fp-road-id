@@ -9,6 +9,7 @@ export function load({ url }) {
 		initialQuery,
 		initialStatus,
 		canEdit: false,
+		isProtectedCatalogArticle: true,
 		article: {
 			id: null,
 			slug: 'safe-passing-laws',

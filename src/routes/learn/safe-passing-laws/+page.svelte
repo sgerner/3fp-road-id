@@ -24,7 +24,7 @@
 	 * @typedef {import('#lib/laws/safePassingLaws.js').SafePassingLawStatusFilter} SafePassingLawStatusFilter
 	 */
 
-	/** @type {{ data: { initialQuery?: string, initialStatus?: SafePassingLawStatusFilter, canEdit?: boolean, article?: Record<string, any> } }} */
+	/** @type {{ data: { initialQuery?: string, initialStatus?: SafePassingLawStatusFilter, canEdit?: boolean, isProtectedCatalogArticle?: boolean, article?: Record<string, any> } }} */
 	let { data } = $props();
 
 	const assistant = getAssistantContext();

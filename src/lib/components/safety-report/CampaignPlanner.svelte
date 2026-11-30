@@ -199,7 +199,7 @@
 						<p style="margin-top: 0.65rem;">
 							<a
 								href="/learn/safe-passing-laws"
-								style="font-weight: 700; text-decoration: underline;"
+								style="display: inline-flex; min-height: 44px; align-items: center; padding: 0.35rem 0; font-weight: 700; text-decoration: underline;"
 								>Look up state safe-passing laws &amp; statute citations (50 states + D.C.) →</a
 							>
 						</p>
@@ -213,17 +213,19 @@
 			{#if sources.length}
 				<div class="evidence">
 					<strong>Evidence in this report</strong>
-					{#each sources as source, index (source.record)}
-						<a
-							href={sourceLink(source.record)}
-							onclick={(event) => {
-								if (onNavigate) {
-									event.preventDefault();
-									onNavigate(`ref-${source.record}`);
-								}
-							}}>{source.record}<span class="sr-only">: {source.title}</span></a
-						>{index < sources.length - 1 ? ', ' : ''}
-					{/each}
+					<div class="evidence-links">
+						{#each sources as source (source.record)}
+							<a
+								href={sourceLink(source.record)}
+								onclick={(event) => {
+									if (onNavigate) {
+										event.preventDefault();
+										onNavigate(`ref-${source.record}`);
+									}
+								}}>{source.record}<span class="sr-only">: {source.title}</span></a
+							>
+						{/each}
+					</div>
 					<p>
 						Use each study for the outcome it measured; match your local check to the change you
 						want.
@@ -414,6 +416,8 @@
 		color: var(--planner-ink);
 	}
 	.materials summary {
+		min-height: 44px;
+		box-sizing: border-box;
 		cursor: pointer;
 		list-style: none;
 	}
@@ -493,7 +497,7 @@
 	.step-heading h3 {
 		margin: 0;
 		font-size: 1.25rem;
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	.step-heading p {
 		margin: 0.25rem 0 0;
@@ -508,6 +512,7 @@
 	.bundle {
 		display: flex;
 		flex-direction: column;
+		box-sizing: border-box;
 		min-height: 140px;
 		gap: 0.55rem;
 		padding: 1rem;
@@ -538,6 +543,8 @@
 	.path-button {
 		display: inline-flex;
 		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		gap: 0.65rem;
 		padding: 0.7rem 0.95rem;
 		border: 2px solid var(--planner-line);
@@ -546,7 +553,7 @@
 		color: var(--planner-ink);
 		font-weight: 750;
 		cursor: pointer;
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	.path-button span {
 		color: var(--planner-secondary);
@@ -618,10 +625,25 @@
 		line-height: 1.5;
 	}
 	.evidence strong {
+		display: block;
 		color: var(--planner-ink);
-		margin-right: 0.5rem;
+		margin-bottom: 0.45rem;
+	}
+	.evidence-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
 	}
 	.evidence a {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
+		padding: 0.4rem 0.6rem;
+		border: 1px solid var(--planner-line);
+		background: var(--planner-panel);
 		color: var(--planner-secondary);
 		font-weight: 800;
 		text-decoration: underline;
@@ -633,6 +655,7 @@
 	.ask-button,
 	.primary-action,
 	.secondary-action {
+		box-sizing: border-box;
 		min-height: 44px;
 		padding: 0.7rem 1rem;
 		border: 2px solid var(--planner-ink);
@@ -717,21 +740,26 @@
 	.material-links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem 0.85rem;
+		gap: 0.2rem 0.85rem;
 		align-items: center;
 	}
 	.material-links a,
 	.link-button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.25rem;
 		color: var(--planner-secondary);
 		font-size: 0.86rem;
 		font-weight: 750;
+		text-align: left;
 		text-decoration: underline;
 		text-underline-offset: 0.18em;
 	}
 	.link-button {
 		border: 0;
 		background: none;
-		padding: 0;
 		cursor: pointer;
 	}
 	.empty {
@@ -752,6 +780,7 @@
 	}
 	.fields input,
 	.kit-label textarea {
+		box-sizing: border-box;
 		width: 100%;
 		min-height: 44px;
 		padding: 0.7rem;
@@ -760,6 +789,7 @@
 		background: var(--planner-panel);
 		color: var(--planner-ink);
 		font: inherit;
+		font-size: 1rem;
 	}
 	.evaluation-actions {
 		display: flex;
@@ -786,6 +816,11 @@
 		color: var(--planner-muted);
 	}
 	.kit-preview summary {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0;
 		width: fit-content;
 		color: var(--planner-secondary);
 		font-weight: 750;
@@ -833,7 +868,7 @@
 			grid-template-columns: 1fr;
 		}
 		.bundle {
-			min-height: auto;
+			min-height: 44px;
 		}
 		.recommendation-top {
 			align-items: flex-start;
