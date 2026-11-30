@@ -1399,7 +1399,7 @@
 		<div
 			class="grid min-h-[calc(100dvh-var(--app-header-height))] grid-cols-1 md:grid-cols-[6.5rem_minmax(0,1fr)]"
 		>
-			<aside class="app-rail hidden md:block">
+			<div class="app-rail hidden md:block">
 				<div
 					class="app-rail__scroll sticky top-[var(--app-header-height)] flex h-[calc(100dvh-var(--app-header-height))] flex-col overflow-y-auto"
 				>
@@ -1473,7 +1473,7 @@
 						</div>
 					</div>
 				</div>
-			</aside>
+			</div>
 
 			<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
 				{@render children()}

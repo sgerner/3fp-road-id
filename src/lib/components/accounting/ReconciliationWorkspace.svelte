@@ -7,6 +7,7 @@
 	import { onDestroy } from 'svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 
 	let { data, cashAccounts, today, accountLabel, formatDate, formatCents } = $props();
 
@@ -1469,9 +1470,17 @@
 					</div>
 				</div>
 
-				<aside class="min-w-0 space-y-4">
+				<LandmarkAside
+					class="min-w-0 space-y-4"
+					ariaLabelledby="reconciliation-three-way-review-heading"
+				>
 					<div class="border-surface-500/10 space-y-3 rounded-xl border p-4">
-						<ManageCardHeader as="h3" title="Three-way review" titleClass="text-base font-bold">
+						<ManageCardHeader
+							as="h3"
+							titleId="reconciliation-three-way-review-heading"
+							title="Three-way review"
+							titleClass="text-base font-bold"
+						>
 							{#snippet badges()}
 								<span class="badge preset-tonal-primary px-2 py-0.5 text-[10px] font-bold"
 									>{matchedLineCount} matched</span
@@ -1631,7 +1640,7 @@
 							</p>
 						{/if}
 					</div>
-				</aside>
+				</LandmarkAside>
 			</div>
 
 			<details

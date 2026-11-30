@@ -1,0 +1,397 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseDocument } from 'htmlparser2';
+import { createRawSnippet } from 'svelte';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith('.svelte')) {
+			const filename = fileURLToPath(url);
+			const source = fs.readFileSync(filename, 'utf8');
+			const compiled = compile(source, { generate: 'server', filename });
+			return { format: 'module', shortCircuit: true, source: compiled.js.code };
+		}
+		return nextLoad(url, context);
+	}
+});
+
+const { default: LandmarkAside } = await import('#lib/components/ui/LandmarkAside.svelte');
+const { default: BreadcrumbNav } = await import('#lib/components/ui/BreadcrumbNav.svelte');
+const { default: EncounterLab } = await import('#lib/components/safety-report/EncounterLab.svelte');
+const safetyReport = JSON.parse(
+	fs.readFileSync(path.join(repoRoot, 'src/lib/content/safetyReport.json'), 'utf8')
+);
+
+function findElements(node, predicate, acc = []) {
+	if (!node) return acc;
+	if (node.type === 'tag' && predicate(node)) {
+		acc.push(node);
+	}
+	if (Array.isArray(node.children)) {
+		for (const child of node.children) {
+			findElements(child, predicate, acc);
+		}
+	}
+	return acc;
+}
+
+function getAccessibleText(node) {
+	if (!node) return '';
+	if (node.type === 'text') return node.data || '';
+	if (node.type === 'tag') {
+		if (node.attribs?.['aria-hidden'] === 'true') return '';
+		if (node.name === 'br') return ' ';
+		if (Array.isArray(node.children)) {
+			return node.children.map(getAccessibleText).join('');
+		}
+	}
+	return '';
+}
+
+function computeLandmarkAccessibleName(doc, el) {
+	const labelledby = el.attribs?.['aria-labelledby']?.trim();
+	if (labelledby) {
+		const parts = labelledby
+			.split(/\s+/)
+			.filter(Boolean)
+			.map((id) => {
+				const target = findElements(doc, (candidate) => candidate.attribs?.id === id)[0];
+				assert.ok(target, `expected aria-labelledby target #${id} to exist in rendered DOM`);
+				return getAccessibleText(target).replace(/\s+/g, ' ').trim();
+			})
+			.filter(Boolean);
+		return parts.join(' ');
+	}
+	return (el.attribs?.['aria-label'] || '').replace(/\s+/g, ' ').trim();
+}
+
+function collectSvelteFiles(dirPath, acc = []) {
+	for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+		const fullPath = path.join(dirPath, entry.name);
+		if (entry.isDirectory()) {
+			collectSvelteFiles(fullPath, acc);
+		} else if (entry.isFile() && entry.name.endsWith('.svelte')) {
+			acc.push(fullPath);
+		}
+	}
+	return acc;
+}
+
+function stripNonMarkupBlocks(source) {
+	return source
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+		.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+}
+
+function extractOpeningTags(markup, tagName) {
+	const tags = [];
+	const openPattern = new RegExp(`<${tagName}\\b`, 'g');
+	let match;
+	while ((match = openPattern.exec(markup)) !== null) {
+		let idx = match.index + match[0].length;
+		let braceDepth = 0;
+		let quote = '';
+		while (idx < markup.length) {
+			const ch = markup[idx];
+			if (quote) {
+				if (ch === '\\') {
+					idx += 2;
+					continue;
+				}
+				if (ch === quote) quote = '';
+			} else if (ch === '"' || ch === "'" || ch === '`') {
+				quote = ch;
+			} else if (ch === '{') {
+				braceDepth += 1;
+			} else if (ch === '}') {
+				braceDepth = Math.max(0, braceDepth - 1);
+			} else if (ch === '>' && braceDepth === 0) {
+				tags.push(markup.slice(match.index, idx + 1));
+				break;
+			}
+			idx += 1;
+		}
+	}
+	return tags;
+}
+
+test('LandmarkAside enforces a non-empty ariaLabel or ariaLabelledby and renders a complementary landmark', () => {
+	const children = createRawSnippet(() => ({
+		render: () => '<h2 id="sidebar-heading">Send review</h2><p>Checklist ready</p>'
+	}));
+
+	const byLabel = render(LandmarkAside, {
+		props: {
+			ariaLabel: 'Ride map and participants',
+			class: 'sidebar-shell',
+			children
+		}
+	});
+	const docByLabel = parseDocument(byLabel.body);
+	const asideByLabel = findElements(docByLabel, (el) => el.name === 'aside');
+	assert.equal(asideByLabel.length, 1);
+	assert.equal(asideByLabel[0].attribs['aria-label'], 'Ride map and participants');
+	assert.equal(asideByLabel[0].attribs['aria-labelledby'], undefined);
+	assert.match(asideByLabel[0].attribs.class, /\bsidebar-shell\b/);
+
+	const byHeading = render(LandmarkAside, {
+		props: {
+			ariaLabelledby: 'sidebar-heading',
+			'aria-live': 'polite',
+			tabindex: -1,
+			children
+		}
+	});
+	const docByHeading = parseDocument(byHeading.body);
+	const asideByHeading = findElements(docByHeading, (el) => el.name === 'aside');
+	assert.equal(asideByHeading.length, 1);
+	assert.equal(asideByHeading[0].attribs['aria-labelledby'], 'sidebar-heading');
+	assert.equal(asideByHeading[0].attribs['aria-label'], undefined);
+	assert.equal(asideByHeading[0].attribs['aria-live'], 'polite');
+	assert.equal(asideByHeading[0].attribs.tabindex, '-1');
+	assert.equal(computeLandmarkAccessibleName(docByHeading, asideByHeading[0]), 'Send review');
+
+	assert.throws(
+		() =>
+			render(LandmarkAside, { props: /** @type {any} */ ({ ariaLabel: '   ', children }) }).body,
+		/LandmarkAside requires a non-empty ariaLabel or ariaLabelledby prop/
+	);
+	assert.throws(
+		() => render(LandmarkAside, { props: /** @type {any} */ ({ children }) }).body,
+		/LandmarkAside requires a non-empty ariaLabel or ariaLabelledby prop/
+	);
+});
+
+test('BreadcrumbNav standardizes aria-label="Breadcrumb" and rejects blank labels', () => {
+	const defaultItems = render(BreadcrumbNav, {
+		props: {
+			items: [
+				{ label: 'Groups', href: '/groups' },
+				{ label: 'Bike Tempe', href: '/groups/bike-tempe' },
+				{ label: 'Updates', current: true }
+			]
+		}
+	});
+	const docDefault = parseDocument(defaultItems.body);
+	const navs = findElements(docDefault, (el) => el.name === 'nav');
+	assert.equal(navs.length, 1);
+	assert.equal(navs[0].attribs['aria-label'], 'Breadcrumb');
+
+	const currentSpan = findElements(
+		docDefault,
+		(el) => el.name === 'span' && el.attribs?.['aria-current'] === 'page'
+	);
+	assert.equal(currentSpan.length, 1);
+	assert.equal(getAccessibleText(currentSpan[0]), 'Updates');
+
+	const customChildren = createRawSnippet(() => ({
+		render: () => '<a href="/groups/bike-tempe">Back to Bike Tempe</a>'
+	}));
+	const customNav = render(BreadcrumbNav, {
+		props: {
+			ariaLabel: 'Group report trail',
+			class: 'flex items-center gap-2 text-sm',
+			children: customChildren
+		}
+	});
+	const docCustom = parseDocument(customNav.body);
+	const renderedCustomNav = findElements(docCustom, (el) => el.name === 'nav')[0];
+	assert.equal(renderedCustomNav.attribs['aria-label'], 'Group report trail');
+
+	assert.throws(
+		() => render(BreadcrumbNav, { props: { ariaLabel: '   ', children: customChildren } }).body,
+		/BreadcrumbNav requires a non-empty ariaLabel prop/
+	);
+});
+
+test('Expanded safety report chapters render EncounterLab regions with unique accessible names and unique DOM IDs', () => {
+	const labChapters = safetyReport.sections.filter(
+		(section) => section.id === 'chapter-4' || section.id === 'chapter-5'
+	);
+	assert.equal(labChapters.length, 2);
+
+	const combinedHtml = labChapters
+		.map(
+			(section) =>
+				render(EncounterLab, {
+					props: {
+						instanceId: section.id,
+						contextLabel: section.title
+							.replace(/^\d+\.\s*/, '')
+							.split(':')[0]
+							.trim(),
+						initialMode: section.id === 'chapter-5' ? 'door' : 'passing'
+					}
+				}).body
+		)
+		.join('\n');
+
+	const doc = parseDocument(combinedHtml);
+	const sections = findElements(doc, (el) => el.name === 'section');
+	assert.equal(sections.length, 2);
+
+	const names = sections.map((section) => computeLandmarkAccessibleName(doc, section));
+	assert.deepEqual(names, [
+		'Encounter lab · Passing and lane position See the decision in the street.',
+		'Encounter lab · Doors, junctions and large vehicles See the decision in the street.'
+	]);
+	assert.equal(
+		new Set(names).size,
+		2,
+		'expected unique region names across chapter-4 and chapter-5'
+	);
+
+	const allIds = findElements(doc, (el) => Boolean(el.attribs?.id)).map((el) => el.attribs.id);
+	assert.equal(
+		new Set(allIds).size,
+		allIds.length,
+		'expected zero duplicate DOM IDs when both EncounterLab chapters expand simultaneously'
+	);
+});
+
+test('Root layout renders .app-rail as a non-landmark <div> around <nav aria-label="Primary"> and preserves print selectors', () => {
+	const layoutSource = fs.readFileSync(path.join(repoRoot, 'src/routes/+layout.svelte'), 'utf8');
+	const layoutMarkup = stripNonMarkupBlocks(layoutSource);
+
+	assert.doesNotMatch(layoutMarkup, /<aside\b[^>]*class="[^"]*\bapp-rail\b/);
+	assert.match(layoutMarkup, /<div\s+class="app-rail hidden md:block">/);
+	assert.match(layoutMarkup, /<nav\s+aria-label="Primary"\s+class="app-rail__nav/);
+
+	const profileSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/profile/+page.svelte'),
+		'utf8'
+	);
+	assert.match(profileSource, /:global\(body\.printing-roadid-qr\s+\.app-rail\)/);
+
+	const safetyReportPageSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/learn/safer-cycling-better-messages/+page.svelte'),
+		'utf8'
+	);
+	assert.match(safetyReportPageSource, /:global\(body:has\(\.report-page\)\s+\.app-rail\)/);
+});
+
+test('All <aside> and <nav> landmarks across routes and components expose non-empty accessible names and resolve static ariaLabelledby targets', () => {
+	const svelteFiles = [
+		...collectSvelteFiles(path.join(repoRoot, 'src/routes')),
+		...collectSvelteFiles(path.join(repoRoot, 'src/lib/components'))
+	];
+
+	const primitiveDefinitions = new Set([
+		path.join(repoRoot, 'src/lib/components/ui/LandmarkAside.svelte'),
+		path.join(repoRoot, 'src/lib/components/ui/BreadcrumbNav.svelte'),
+		path.join(repoRoot, 'src/lib/components/ui/SecondarySectionNav.svelte')
+	]);
+
+	let landmarkAsideUsages = 0;
+	let breadcrumbNavUsages = 0;
+
+	for (const filePath of svelteFiles) {
+		const relPath = path.relative(repoRoot, filePath);
+		const rawSource = fs.readFileSync(filePath, 'utf8');
+		const markup = stripNonMarkupBlocks(rawSource);
+
+		if (!primitiveDefinitions.has(filePath)) {
+			for (const tag of extractOpeningTags(markup, 'aside')) {
+				assert.match(
+					tag,
+					/\baria-(label|labelledby)\s*=\s*(?:"[^"\s][^"]*"|'[^'\s][^']*'|`[^`]+`|\{[^}]+\})/,
+					`unlabeled <aside> in ${relPath}: ${tag}`
+				);
+			}
+
+			for (const tag of extractOpeningTags(markup, 'nav')) {
+				assert.match(
+					tag,
+					/\baria-(label|labelledby)\s*=\s*(?:"[^"\s][^"]*"|'[^'\s][^']*'|`[^`]+`|\{[^}]+\})/,
+					`unlabeled <nav> in ${relPath}: ${tag}`
+				);
+			}
+		}
+
+		for (const tag of extractOpeningTags(markup, 'LandmarkAside')) {
+			landmarkAsideUsages += 1;
+			assert.match(
+				tag,
+				/\b(ariaLabel|ariaLabelledby)\s*=\s*(?:"[^"\s][^"]*"|'[^'\s][^']*'|`[^`]+`|\{[^}]+\})/,
+				`LandmarkAside missing ariaLabel/ariaLabelledby in ${relPath}: ${tag}`
+			);
+
+			const staticLabelMatch = tag.match(/\bariaLabel\s*=\s*"([^"]*)"/);
+			if (staticLabelMatch) {
+				assert.doesNotMatch(
+					staticLabelMatch[1],
+					/\b(sidebar|navigation|complementary)\b/i,
+					`LandmarkAside ariaLabel should omit role words in ${relPath}: "${staticLabelMatch[1]}"`
+				);
+			}
+
+			const staticLabelledbyMatch = tag.match(/\bariaLabelledby\s*=\s*"([^"]*)"/);
+			if (staticLabelledbyMatch) {
+				const ids = staticLabelledbyMatch[1].trim().split(/\s+/).filter(Boolean);
+				assert.ok(ids.length > 0, `empty ariaLabelledby in ${relPath}`);
+				for (const id of ids) {
+					const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+					assert.match(
+						markup,
+						new RegExp(`\\b(?:id|titleId)\\s*=\\s*["']${escapedId}["']`),
+						`LandmarkAside ariaLabelledby target "${id}" not found in ${relPath}`
+					);
+				}
+			}
+		}
+
+		for (const tag of extractOpeningTags(markup, 'BreadcrumbNav')) {
+			breadcrumbNavUsages += 1;
+			const staticLabelMatch = tag.match(/\bariaLabel\s*=\s*"([^"]*)"/);
+			if (staticLabelMatch) {
+				assert.ok(
+					staticLabelMatch[1].trim().length > 0,
+					`blank BreadcrumbNav ariaLabel in ${relPath}`
+				);
+				assert.doesNotMatch(
+					staticLabelMatch[1],
+					/\b(sidebar|navigation|complementary)\b/i,
+					`BreadcrumbNav ariaLabel should omit role words in ${relPath}: "${staticLabelMatch[1]}"`
+				);
+			}
+		}
+	}
+
+	assert.ok(
+		landmarkAsideUsages >= 11,
+		`expected >= 11 LandmarkAside adoptions, saw ${landmarkAsideUsages}`
+	);
+	assert.ok(
+		breadcrumbNavUsages >= 4,
+		`expected >= 4 BreadcrumbNav adoptions, saw ${breadcrumbNavUsages}`
+	);
+
+	// Verify /learn/[slug] mobile TOC, desktop TOC, and desktop aside have distinct accessible names.
+	const learnArticleMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/learn/[slug]/+page.svelte'), 'utf8')
+	);
+	assert.match(learnArticleMarkup, /<nav\s+aria-labelledby="learn-mobile-toc-title"/);
+	assert.match(
+		learnArticleMarkup,
+		/<nav\s+class="toc-sidebar-nav"\s+aria-label="Table of contents">/
+	);
+	assert.match(
+		learnArticleMarkup,
+		/<LandmarkAside\s+class="hidden xl:block"\s+ariaLabelledby="learn-toc-heading">/
+	);
+
+	// Verify microsite header <nav aria-label="Primary"> pairs distinctly with <nav aria-label="Updates archive pages">.
+	const micrositeLayoutMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/+layout.svelte'), 'utf8')
+	);
+	assert.match(micrositeLayoutMarkup, /<nav\s+aria-label="Primary"\s+class="hidden min-w-0/);
+});
