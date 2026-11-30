@@ -1,5 +1,4 @@
 import { respond } from '#lib/server/groupApiResponse';
-import { json } from '@sveltejs/kit';
 import { updateMembershipEmailCampaign } from '#lib/server/memberships';
 
 export async function PUT({ params, cookies, request }) {
