@@ -63,7 +63,7 @@ const PUBLIC_MEMBERSHIP_FORM_FIELD_FIELD_LIST = [
 	'updated_at'
 ];
 
-export const PUBLIC_MEMBERSHIP_GROUP_COLUMNS = PUBLIC_MEMBERSHIP_GROUP_FIELD_LIST.join(',');
+const PUBLIC_MEMBERSHIP_GROUP_COLUMNS = PUBLIC_MEMBERSHIP_GROUP_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_PROGRAM_COLUMNS = PUBLIC_MEMBERSHIP_PROGRAM_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_TIER_COLUMNS = PUBLIC_MEMBERSHIP_TIER_FIELD_LIST.join(',');
 export const PUBLIC_MEMBERSHIP_FORM_FIELD_COLUMNS =
@@ -76,7 +76,7 @@ function pickFields(row, keys) {
 	);
 }
 
-export function resolveViewerIncludeInactive(includeInactive, { canManage = false } = {}) {
+function resolveViewerIncludeInactive(includeInactive, { canManage = false } = {}) {
 	return canManage === true ? Boolean(includeInactive) : false;
 }
 
