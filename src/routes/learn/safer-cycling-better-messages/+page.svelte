@@ -78,6 +78,7 @@
 	let query = $state('');
 	let searchOpen = $state(false);
 	let currentChapterTopic = $state('');
+	let originChapterId = $state('');
 	let selectedPathway = $state('passing');
 	let galleryType = $state('All');
 	let galleryTopic = $state('All');
@@ -263,17 +264,43 @@
 			.slice(0, 12);
 	});
 
-	function syncUrl(mode, hashId = '') {
+	function syncUrl(mode, hashId = '', { push = true } = {}) {
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
 		url.searchParams.set('mode', mode);
 		url.searchParams.delete('view');
 		url.hash = hashId ? `#${hashId}` : '';
-		window.history.replaceState(
-			window.history.state,
-			'',
-			`${url.pathname}${url.search}${url.hash}`
+		const nextHref = `${url.pathname}${url.search}${url.hash}`;
+		const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+		if (nextHref === currentHref) return;
+		if (push) {
+			window.history.pushState(window.history.state, '', nextHref);
+		} else {
+			window.history.replaceState(window.history.state, '', nextHref);
+		}
+	}
+
+	/**
+	 * @param {string} rawId
+	 * @returns {string}
+	 */
+	function resolveChapterSectionId(rawId) {
+		const cleanId = String(rawId || '')
+			.trim()
+			.replace(/^#/, '');
+		if (!cleanId) return '';
+		const directSection = report.sections.find(
+			(section) => section.id === cleanId && section.id !== 'references'
 		);
+		if (directSection) return directSection.id;
+		if (typeof document !== 'undefined') {
+			const el = document.getElementById(cleanId);
+			const chapterDetails = el?.closest('.report-reading > details[id]');
+			if (chapterDetails?.id && chapterDetails.id !== 'references') {
+				return chapterDetails.id;
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -365,9 +392,16 @@
 		}
 	}
 
-	async function reveal(rawId, { scroll = true, updateUrl = false } = {}) {
+	async function reveal(rawId, { scroll = true, updateUrl = false, pushHistory = true } = {}) {
 		const resolved = resolveTarget(rawId);
 		if (!resolved) return;
+
+		if (activeMode === 'read' && resolved.mode !== 'read' && typeof window !== 'undefined') {
+			const hashChapterId = resolveChapterSectionId(window.location.hash);
+			if (hashChapterId) {
+				originChapterId = hashChapterId;
+			}
+		}
 
 		if (resolved.pathway) selectedPathway = resolved.pathway;
 		if (resolved.resetGallery) {
@@ -381,7 +415,7 @@
 			activeMode = resolved.mode;
 		}
 		if (updateUrl) {
-			syncUrl(resolved.mode, resolved.targetId);
+			syncUrl(resolved.mode, resolved.targetId, { push: pushHistory });
 		}
 
 		await tick();
@@ -395,6 +429,13 @@
 		while (ancestor) {
 			if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 			ancestor = ancestor.parentElement;
+		}
+
+		if (resolved.mode === 'read') {
+			const targetChapterId = resolveChapterSectionId(resolved.targetId);
+			if (targetChapterId) {
+				originChapterId = targetChapterId;
+			}
 		}
 
 		if (scroll) {
@@ -411,7 +452,7 @@
 	async function navigateTo(id) {
 		if (!id) return;
 		searchOpen = false;
-		await reveal(id, { scroll: true, updateUrl: true });
+		await reveal(id, { scroll: true, updateUrl: true, pushHistory: true });
 	}
 
 	async function selectMode(modeId, focusTab = false) {
@@ -421,7 +462,7 @@
 		const stickyTop = modeBarEl ? parseFloat(getComputedStyle(modeBarEl).top) || 0 : 73;
 		const wasScrolledPastHeader = barRect ? barRect.top <= stickyTop + 5 : false;
 		activeMode = modeId;
-		syncUrl(modeId, '');
+		syncUrl(modeId, '', { push: true });
 		await tick();
 		scrollActiveTabIntoView(modeId);
 		if (focusTab) {
@@ -456,14 +497,15 @@
 		if (rawHash) {
 			try {
 				const decoded = decodeURIComponent(rawHash);
-				await reveal(decoded, { scroll: true, updateUrl: true });
+				await reveal(decoded, { scroll: true, updateUrl: false });
 				return;
 			} catch {
 				/* Ignore malformed hash fragments. */
 			}
 		}
-		if (modeFromQuery && modeFromQuery !== activeMode) {
-			activeMode = modeFromQuery;
+		const nextMode = modeFromQuery || 'read';
+		if (nextMode !== activeMode) {
+			activeMode = nextMode;
 		}
 		await tick();
 		scrollActiveTabIntoView(activeMode);
@@ -477,7 +519,24 @@
 		const href = target.getAttribute('href');
 		if (!href || href === '#') return;
 		event.preventDefault();
-		navigateTo(href.slice(1));
+
+		const destinationId = href.slice(1);
+		const sourceChapter = target.closest('.report-reading > details[id]');
+		if (sourceChapter?.id && sourceChapter.id !== 'references') {
+			originChapterId = sourceChapter.id;
+			const resolved = resolveTarget(destinationId);
+			if (
+				activeMode === 'read' &&
+				resolved &&
+				resolved.mode !== 'read' &&
+				typeof window !== 'undefined' &&
+				!window.location.hash
+			) {
+				syncUrl('read', sourceChapter.id, { push: false });
+			}
+		}
+
+		navigateTo(destinationId);
 	}
 
 	function openChapters(open) {
@@ -984,6 +1043,7 @@
 			<EvidenceExplorer
 				{report}
 				bind:outcome={evidenceOutcome}
+				{originChapterId}
 				onNavigate={navigateTo}
 				onAsk={askReport}
 			/>
