@@ -22,6 +22,7 @@
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
@@ -863,10 +864,11 @@
 				<iframe class="min-h-[48rem] w-full" title="Email preview" sandbox="" srcdoc={previewHtml}
 				></iframe>
 			</div>
-			<aside class="grid content-start gap-4">
+			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-send-review-title">
 				<div class="card preset-tonal-surface p-4">
 					<ManageCardHeader
 						as="div"
+						titleId="email-send-review-title"
 						title="Send review"
 						titleClass="font-semibold"
 						subtitle="Only real blockers stop a send."
@@ -923,7 +925,7 @@
 				<button class="btn preset-tonal-surface" type="button" onclick={() => selectView('compose')}
 					>Back to design</button
 				>
-			</aside>
+			</LandmarkAside>
 		</div>
 	{:else if activeView === 'campaigns'}
 		<div
@@ -1216,9 +1218,9 @@
 						</article>{/each}
 				</div>
 			</div>
-			<aside class="grid content-start gap-4">
+			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-sender-setup-title">
 				<div class="card preset-tonal-primary p-4">
-					<p class="font-semibold">What happens next?</p>
+					<p id="email-sender-setup-title" class="font-semibold">What happens next?</p>
 					<ol class="mt-3 grid gap-2 text-sm">
 						<li>1. Add the address members should see.</li>
 						<li>2. Copy any DNS records to your domain provider.</li>
@@ -1247,7 +1249,7 @@
 					href={`/groups/${group.slug}/manage/presence?view=address`}
 					><IconExternalLink class="h-4 w-4" /> Website domains</a
 				>
-			</aside>
+			</LandmarkAside>
 		</div>
 	{/if}
 </div>

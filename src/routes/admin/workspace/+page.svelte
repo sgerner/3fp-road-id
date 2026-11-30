@@ -13,6 +13,7 @@
 	import IconShieldAlert from '@lucide/svelte/icons/shield-alert';
 	import IconLogOut from '@lucide/svelte/icons/log-out';
 	import IconCheck from '@lucide/svelte/icons/check';
+	import IconX from '@lucide/svelte/icons/x';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 
@@ -34,6 +35,41 @@
 	let deletedUserIds = $state([]);
 	/** @type {any} */
 	let aliasChanges = $state([]);
+	/** @type {Record<string, boolean>} */
+	let suspendedChanges = $state({});
+
+	/** @type {HTMLDialogElement | null} */
+	let confirmDialogEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let confirmInputEl = $state(null);
+	/** @type {any} */
+	let pendingConfirm = $state(null);
+	let confirmInput = $state('');
+	let confirmError = $state('');
+	let confirmSubmitting = $state(false);
+
+	$effect(() => {
+		if (!confirmDialogEl) return;
+		if (pendingConfirm && !confirmDialogEl.open) {
+			confirmDialogEl.showModal();
+			queueMicrotask(() => confirmInputEl?.focus());
+		} else if (!pendingConfirm && confirmDialogEl.open) {
+			confirmDialogEl.close();
+		}
+	});
+
+	const isConfirmMatch = $derived.by(() => {
+		if (!pendingConfirm?.phrase) return false;
+		const normalizedInput = String(confirmInput || '')
+			.trim()
+			.replace(/\s+/g, ' ')
+			.toLowerCase();
+		const normalizedPhrase = String(pendingConfirm.phrase)
+			.trim()
+			.replace(/\s+/g, ' ')
+			.toLowerCase();
+		return Boolean(normalizedPhrase) && normalizedInput === normalizedPhrase;
+	});
 
 	const users = $derived.by(() => {
 		const loadedIds = new Set(data.users.map((u) => u.id));
@@ -45,7 +81,11 @@
 		);
 		return [...data.users, ...pending]
 			.filter((u) => !deletedUserIds.includes(u.id))
-			.map((u) => ({ ...u, aliases: applyAliasChanges(u) }))
+			.map((u) => ({
+				...u,
+				suspended: u.id in suspendedChanges ? suspendedChanges[u.id] : u.suspended,
+				aliases: applyAliasChanges(u)
+			}))
 			.sort((a, b) => String(a.primaryEmail).localeCompare(String(b.primaryEmail)));
 	});
 
@@ -64,10 +104,16 @@
 
 	function trackResult(result) {
 		if (result.type !== 'success') return;
-		const { createdUser, deletedUserId, aliasChange } = result.data || {};
+		const { createdUser, deletedUserId, aliasChange, suspendedChange } = result.data || {};
 		if (createdUser?.id) createdUsers = [...createdUsers, createdUser];
 		if (deletedUserId) deletedUserIds = [...deletedUserIds, deletedUserId];
 		if (aliasChange) aliasChanges = [...aliasChanges, aliasChange];
+		if (suspendedChange?.userId) {
+			suspendedChanges = {
+				...suspendedChanges,
+				[suspendedChange.userId]: Boolean(suspendedChange.suspended)
+			};
+		}
 	}
 
 	function handleAliasChange() {
@@ -210,17 +256,59 @@
 		};
 	}
 
-	function requirePhrase(event, phrase, actionLabel) {
-		const entered = window.prompt(`Type "${phrase}" to ${actionLabel}.`);
-		if (entered === null) {
-			event.preventDefault();
-			return;
-		}
-		const formElement = event.currentTarget.form;
-		const input = formElement.querySelector('input[name="confirmText"]');
-		if (input) {
-			input.value = entered.trim();
-		}
+	/**
+	 * @param {{
+	 *   formAction: string,
+	 *   phrase: string,
+	 *   title: string,
+	 *   description: string,
+	 *   submitLabel: string,
+	 *   submitClass: string,
+	 *   fields: Record<string, string>,
+	 *   clearSelectionOnSuccess?: boolean
+	 * }} config
+	 */
+	function openConfirmDialog(config) {
+		confirmInput = '';
+		confirmError = '';
+		confirmSubmitting = false;
+		pendingConfirm = config;
+	}
+
+	function closeConfirmDialog() {
+		if (confirmSubmitting) return;
+		pendingConfirm = null;
+		confirmInput = '';
+		confirmError = '';
+	}
+
+	function handleDialogClose() {
+		pendingConfirm = null;
+		confirmInput = '';
+		confirmError = '';
+		confirmSubmitting = false;
+	}
+
+	function handleConfirmedAction() {
+		const clearSelection = Boolean(pendingConfirm?.clearSelectionOnSuccess);
+		confirmSubmitting = true;
+		confirmError = '';
+		return async ({ result, update }) => {
+			trackResult(result);
+			await update();
+			confirmSubmitting = false;
+			if (result.type === 'success') {
+				if (clearSelection) {
+					selectedUserId = null;
+					resetPassword = '';
+				}
+				pendingConfirm = null;
+				confirmInput = '';
+				confirmError = '';
+			} else if (result.type === 'failure') {
+				confirmError = result.data?.error || 'Unable to complete action.';
+			}
+		};
 	}
 
 	function handleCreateUser() {
@@ -239,16 +327,6 @@
 			await update();
 			if (result.type === 'success') {
 				resetPassword = '';
-			}
-		};
-	}
-
-	function handleDeleteUser() {
-		return async ({ result, update }) => {
-			trackResult(result);
-			await update();
-			if (result.type === 'success') {
-				selectedUserId = null;
 			}
 		};
 	}
@@ -273,7 +351,7 @@
 		{#if !data.configured}
 			<AdminNotice tone="error" title="Not Configured">
 				Workspace management is not configured. Set
-				<code class="bg-surface-950 text-surface-50 px-1.5 font-mono"
+				<code class="bg-surface-950 text-surface-50 px-1.5 font-mono break-all whitespace-normal"
 					>GOOGLE_WORKSPACE_ADMIN_EMAIL</code
 				>
 				and service account credentials in server env vars.
@@ -305,18 +383,18 @@
 
 {#if data.configured}
 	<div
-		class="grid flex-1 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]"
+		class="grid flex-1 grid-cols-1 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]"
 	>
 		<!-- USERS LIST -->
 		<section
-			class="bg-surface-900 border-surface-800 border-t-secondary-500 flex-col border-t-4 md:border-r-2 {selectedUserId ||
+			class="bg-surface-900 border-surface-800 border-t-secondary-500 min-w-0 flex-col border-t-4 md:border-r-2 {selectedUserId ||
 			showCreateForm
 				? 'hidden md:flex'
 				: 'flex'}"
 			aria-labelledby="workspace-users-heading"
 		>
-			<div class="flex flex-col gap-4 px-6 pt-6 pb-5">
-				<div class="flex items-center justify-between gap-3">
+			<div class="flex min-w-0 flex-col gap-4 px-6 pt-6 pb-5">
+				<div class="flex flex-wrap items-center justify-between gap-3">
 					<h2 id="workspace-users-heading" class="m-0 text-xl">Users ({users.length})</h2>
 					<button
 						type="button"
@@ -332,13 +410,13 @@
 					</button>
 				</div>
 
-				<form class="flex gap-2" method="GET">
-					<div class="relative flex-1">
+				<form class="flex flex-wrap gap-2" method="GET">
+					<div class="relative min-w-0 flex-1">
 						<IconSearch
 							class="text-surface-300 pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2"
 						/>
 						<input
-							class="input ps-9 text-sm"
+							class="input w-full ps-9 text-sm"
 							type="text"
 							name="q"
 							aria-label="Search users"
@@ -346,12 +424,12 @@
 							placeholder="Search name or email..."
 						/>
 					</div>
-					<button class="btn preset-outlined-surface-500" type="submit">Search</button>
+					<button class="btn preset-outlined-surface-500 shrink-0" type="submit">Search</button>
 				</form>
 			</div>
 
 			<ul
-				class="border-surface-800 m-0 flex max-h-[calc(100dvh-22rem)] list-none flex-col overflow-y-auto border-t-2 p-0"
+				class="border-surface-800 m-0 flex min-w-0 list-none flex-col border-t-2 p-0 md:max-h-[calc(100dvh-22rem)] md:overflow-y-auto"
 			>
 				{#if !users.length}
 					<li class="text-surface-300 px-6 py-12 text-center text-sm">No users found.</li>
@@ -441,10 +519,12 @@
 			{#if showCreateForm}
 				<!-- ================= CREATE USER ================= -->
 				<div class="flex flex-col gap-8 px-6 py-8 sm:px-10 lg:px-12 lg:py-10">
-					<div class="border-surface-800 flex items-start justify-between gap-4 border-b-2 pb-6">
-						<div class="flex flex-col gap-1">
+					<div
+						class="border-surface-800 flex flex-wrap items-start justify-between gap-4 border-b-2 pb-6"
+					>
+						<div class="flex min-w-0 flex-1 flex-col gap-1">
 							<h2 class="m-0 flex items-center gap-3 text-2xl">
-								<IconUserPlus class="h-6 w-6" aria-hidden="true" />
+								<IconUserPlus class="h-6 w-6 shrink-0" aria-hidden="true" />
 								<span>Create New User</span>
 							</h2>
 							<p class="text-surface-300 m-0 text-sm">
@@ -453,7 +533,7 @@
 						</div>
 						<button
 							type="button"
-							class="btn btn-sm preset-outlined-surface-500 md:hidden"
+							class="btn btn-sm preset-outlined-surface-500 shrink-0 md:hidden"
 							onclick={() => {
 								createPassword = '';
 								showCreateForm = false;
@@ -553,7 +633,7 @@
 							</label>
 						</div>
 
-						<div class="border-surface-800 flex gap-3 border-t-2 pt-6">
+						<div class="border-surface-800 flex flex-wrap gap-3 border-t-2 pt-6">
 							<button
 								type="button"
 								class="btn preset-outlined-surface-500 flex-1 py-3"
@@ -573,8 +653,10 @@
 			{:else if selectedUser}
 				<!-- ================= MANAGE USER ================= -->
 				<div class="flex flex-col gap-8 px-6 py-8 sm:px-10 lg:px-12 lg:py-10">
-					<div class="border-surface-800 flex items-start justify-between gap-4 border-b-2 pb-6">
-						<div class="flex min-w-0 items-center gap-4">
+					<div
+						class="border-surface-800 flex flex-wrap items-start justify-between gap-4 border-b-2 pb-6"
+					>
+						<div class="flex min-w-0 flex-1 items-center gap-4">
 							<span
 								class="text-surface-950 flex h-16 w-16 shrink-0 items-center justify-center text-xl font-black {selectedUser.suspended
 									? 'bg-error-500'
@@ -610,7 +692,7 @@
 
 						<button
 							type="button"
-							class="btn btn-sm preset-outlined-surface-500 md:hidden"
+							class="btn btn-sm preset-outlined-surface-500 shrink-0 md:hidden"
 							onclick={() => {
 								selectedUserId = null;
 								resetPassword = '';
@@ -620,18 +702,22 @@
 						</button>
 					</div>
 
-					<div class="border-surface-800 flex border-b-2" role="group" aria-label="User sections">
+					<div
+						class="border-surface-800 flex flex-wrap border-b-2"
+						role="group"
+						aria-label="User sections"
+					>
 						{#each [{ key: 'profile', label: 'Profile', icon: IconUser }, { key: 'security', label: 'Security', icon: IconLock }, { key: 'aliases', label: 'Aliases', icon: IconMail }] as tab (tab.key)}
 							<button
 								type="button"
 								aria-pressed={activeTab === tab.key}
-								class="-mb-0.5 flex flex-1 cursor-pointer items-center justify-center gap-2 border-b-4 px-3 py-3 text-xs font-black tracking-[0.14em] uppercase transition sm:text-sm {activeTab ===
+								class="-mb-0.5 flex flex-1 cursor-pointer items-center justify-center gap-1.5 border-b-4 px-2 py-3 text-xs font-black tracking-[0.08em] uppercase transition sm:gap-2 sm:px-3 sm:text-sm sm:tracking-[0.14em] {activeTab ===
 								tab.key
 									? 'border-primary-500 text-primary-500'
 									: 'text-surface-300 hover:text-surface-50 border-transparent'}"
 								onclick={() => (activeTab = tab.key)}
 							>
-								<tab.icon class="h-4 w-4" aria-hidden="true" />
+								<tab.icon class="h-4 w-4 shrink-0" aria-hidden="true" />
 								{tab.label}
 							</button>
 						{/each}
@@ -769,76 +855,76 @@
 								Quick Actions &amp; Danger Zone
 							</h3>
 
-							<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+							<div class="flex flex-wrap gap-3">
 								<!-- Suspend / Unsuspend -->
-								<form method="POST" action="?/setSuspended" use:enhance class="contents">
-									<input type="hidden" name="userKey" value={selectedUser.id} />
-									<input
-										type="hidden"
-										name="suspended"
-										value={selectedUser.suspended ? 'false' : 'true'}
-									/>
-									<input type="hidden" name="confirmText" value="" />
-									<button
-										class="btn w-full {selectedUser.suspended
-											? 'preset-outlined-success-500'
-											: 'preset-outlined-warning-500'}"
-										type="submit"
-										onclick={(event) =>
-											requirePhrase(
-												event,
-												`${selectedUser.suspended ? 'UNSUSPEND' : 'SUSPEND'} ${selectedUser.id}`,
-												`${selectedUser.suspended ? 'unsuspend' : 'suspend'} ${selectedUser.primaryEmail}`
-											)}
-									>
-										{#if selectedUser.suspended}
-											<IconCheck class="h-4 w-4" /> Unsuspend
-										{:else}
-											<IconShieldAlert class="h-4 w-4" /> Suspend
-										{/if}
-									</button>
-								</form>
+								<button
+									class="btn flex-[1_1_10rem] {selectedUser.suspended
+										? 'preset-outlined-success-500'
+										: 'preset-outlined-warning-500'}"
+									type="button"
+									onclick={() =>
+										openConfirmDialog({
+											formAction: '?/setSuspended',
+											phrase: `${selectedUser.suspended ? 'UNSUSPEND' : 'SUSPEND'} ${selectedUser.primaryEmail}`,
+											title: selectedUser.suspended ? 'Unsuspend User' : 'Suspend User',
+											description: `Type the confirmation phrase below to ${selectedUser.suspended ? 'restore access for' : 'suspend'} ${selectedUser.primaryEmail}.`,
+											submitLabel: selectedUser.suspended ? 'Unsuspend User' : 'Suspend User',
+											submitClass: selectedUser.suspended
+												? 'preset-filled-success-500'
+												: 'preset-filled-warning-500',
+											fields: {
+												userKey: selectedUser.id,
+												suspended: selectedUser.suspended ? 'false' : 'true'
+											}
+										})}
+								>
+									{#if selectedUser.suspended}
+										<IconCheck class="h-4 w-4" /> Unsuspend
+									{:else}
+										<IconShieldAlert class="h-4 w-4" /> Suspend
+									{/if}
+								</button>
 
 								<!-- Sign Out Sessions -->
-								<form method="POST" action="?/signOut" use:enhance class="contents">
-									<input type="hidden" name="userKey" value={selectedUser.id} />
-									<input type="hidden" name="confirmText" value="" />
-									<button
-										class="btn preset-outlined-surface-500 w-full"
-										type="submit"
-										onclick={(event) =>
-											requirePhrase(
-												event,
-												`SIGNOUT ${selectedUser.id}`,
-												`sign out all sessions for ${selectedUser.primaryEmail}`
-											)}
-									>
-										<IconLogOut class="h-4 w-4" /> Sign Out
-									</button>
-								</form>
+								<button
+									class="btn preset-outlined-surface-500 flex-[1_1_10rem]"
+									type="button"
+									onclick={() =>
+										openConfirmDialog({
+											formAction: '?/signOut',
+											phrase: `SIGNOUT ${selectedUser.primaryEmail}`,
+											title: 'Sign Out Sessions',
+											description: `Type the confirmation phrase below to sign out all active sessions for ${selectedUser.primaryEmail}.`,
+											submitLabel: 'Sign Out',
+											submitClass: 'preset-filled-primary-500',
+											fields: {
+												userKey: selectedUser.id
+											}
+										})}
+								>
+									<IconLogOut class="h-4 w-4" /> Sign Out
+								</button>
 
 								<!-- Delete User -->
-								<form
-									method="POST"
-									action="?/deleteUser"
-									use:enhance={handleDeleteUser}
-									class="contents sm:col-span-2 lg:col-span-1"
+								<button
+									class="btn preset-filled-error-500 flex-[1_1_10rem]"
+									type="button"
+									onclick={() =>
+										openConfirmDialog({
+											formAction: '?/deleteUser',
+											phrase: `DELETE ${selectedUser.primaryEmail}`,
+											title: 'Delete User',
+											description: `Type the confirmation phrase below to permanently delete ${selectedUser.primaryEmail}.`,
+											submitLabel: 'Delete User',
+											submitClass: 'preset-filled-error-500',
+											fields: {
+												userKey: selectedUser.id
+											},
+											clearSelectionOnSuccess: true
+										})}
 								>
-									<input type="hidden" name="userKey" value={selectedUser.id} />
-									<input type="hidden" name="confirmText" value="" />
-									<button
-										class="btn preset-filled-error-500 w-full"
-										type="submit"
-										onclick={(event) =>
-											requirePhrase(
-												event,
-												`DELETE ${selectedUser.id}`,
-												`delete ${selectedUser.primaryEmail}`
-											)}
-									>
-										<IconTrash2 class="h-4 w-4" /> Delete User
-									</button>
-								</form>
+									<IconTrash2 class="h-4 w-4" /> Delete User
+								</button>
 							</div>
 						</section>
 					{:else}
@@ -850,15 +936,15 @@
 								method="POST"
 								action="?/addAlias"
 								use:enhance={handleAliasChange}
-								class="flex gap-2"
+								class="flex flex-wrap gap-2"
 							>
 								<input type="hidden" name="userKey" value={selectedUser.id} />
-								<div class="relative flex-1">
+								<div class="relative min-w-0 flex-[1_1_12rem]">
 									<IconMail
 										class="text-surface-300 pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2"
 									/>
 									<input
-										class="input ps-9 text-sm"
+										class="input w-full ps-9 text-sm"
 										type="email"
 										name="alias"
 										aria-label="New alias address"
@@ -886,26 +972,32 @@
 								<ul class="border-surface-800 m-0 flex list-none flex-col border-t-2 p-0">
 									{#each selectedUser.aliases as alias (alias)}
 										<li
-											class="border-surface-800 flex items-center justify-between gap-3 border-b py-3"
+											class="border-surface-800 flex flex-wrap items-center justify-between gap-3 border-b py-3"
 										>
-											<span class="flex min-w-0 items-center gap-3 text-sm font-bold">
+											<span class="flex min-w-0 flex-1 items-center gap-3 text-sm font-bold">
 												<IconMail class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true" />
 												<span class="truncate">{alias}</span>
 											</span>
 
-											<form method="POST" action="?/deleteAlias" use:enhance={handleAliasChange}>
-												<input type="hidden" name="userKey" value={selectedUser.id} />
-												<input type="hidden" name="alias" value={alias} />
-												<input type="hidden" name="confirmText" value="" />
-												<button
-													class="btn btn-sm preset-outlined-error-500 whitespace-nowrap"
-													type="submit"
-													onclick={(event) =>
-														requirePhrase(event, `REMOVE ${alias}`, `remove alias ${alias}`)}
-												>
-													Remove
-												</button>
-											</form>
+											<button
+												class="btn btn-sm preset-outlined-error-500 shrink-0 whitespace-nowrap"
+												type="button"
+												onclick={() =>
+													openConfirmDialog({
+														formAction: '?/deleteAlias',
+														phrase: `REMOVE ${alias}`,
+														title: 'Remove Email Alias',
+														description: `Type the confirmation phrase below to remove alias ${alias} from ${selectedUser.primaryEmail}.`,
+														submitLabel: 'Remove Alias',
+														submitClass: 'preset-filled-error-500',
+														fields: {
+															userKey: selectedUser.id,
+															alias
+														}
+													})}
+											>
+												Remove
+											</button>
 										</li>
 									{/each}
 								</ul>
@@ -962,3 +1054,104 @@
 		></div>
 	</div>
 {/snippet}
+
+<!-- m-auto: Tailwind's reset zeroes the margin that centers a modal dialog. -->
+<dialog
+	bind:this={confirmDialogEl}
+	aria-labelledby="workspace-confirm-heading"
+	aria-describedby="workspace-confirm-description"
+	onclose={handleDialogClose}
+	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[90dvh] w-full max-w-[min(30rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
+>
+	{#if pendingConfirm}
+		<form
+			method="POST"
+			action={pendingConfirm.formAction}
+			use:enhance={handleConfirmedAction}
+			class="flex min-h-0 flex-1 flex-col"
+		>
+			{#each Object.entries(pendingConfirm.fields || {}) as [fieldName, fieldValue] (fieldName)}
+				<input type="hidden" name={fieldName} value={fieldValue} />
+			{/each}
+
+			<div
+				class="border-surface-800 flex shrink-0 items-center justify-between gap-3 border-b-2 px-5 py-4"
+			>
+				<h2 id="workspace-confirm-heading" class="m-0 min-w-0 truncate text-xl">
+					{pendingConfirm.title}
+				</h2>
+				<button
+					type="button"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 shrink-0 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					aria-label="Close confirmation dialog"
+					disabled={confirmSubmitting}
+					onclick={closeConfirmDialog}
+				>
+					<IconX class="h-5 w-5" aria-hidden="true" />
+				</button>
+			</div>
+
+			<div class="flex flex-col gap-4 overflow-y-auto p-5">
+				<p
+					id="workspace-confirm-description"
+					class="text-surface-300 m-0 text-sm leading-snug break-words"
+				>
+					{pendingConfirm.description}
+				</p>
+
+				<div class="bg-surface-900 border-surface-700 flex flex-col gap-1.5 border-2 px-3.5 py-3">
+					<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+						Required phrase
+					</span>
+					<code
+						class="text-primary-500 font-mono text-sm font-bold break-all whitespace-normal select-all"
+					>
+						{pendingConfirm.phrase}
+					</code>
+				</div>
+
+				<label class="flex flex-col gap-2">
+					<span class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase">
+						Confirmation phrase
+					</span>
+					<input
+						bind:this={confirmInputEl}
+						class="input font-mono text-sm"
+						type="text"
+						name="confirmText"
+						bind:value={confirmInput}
+						placeholder={pendingConfirm.phrase}
+						autocomplete="off"
+						autocapitalize="off"
+						spellcheck="false"
+						required
+					/>
+				</label>
+
+				{#if confirmError}
+					<AdminNotice tone="error" title="Action Failed">{confirmError}</AdminNotice>
+				{/if}
+			</div>
+
+			<div
+				class="border-surface-800 bg-surface-900 flex shrink-0 flex-wrap justify-end gap-2 border-t-2 px-5 py-4"
+			>
+				<button
+					type="button"
+					class="btn preset-outlined-surface-500 min-h-9 min-w-9"
+					disabled={confirmSubmitting}
+					onclick={closeConfirmDialog}
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					class="btn min-h-9 min-w-9 {pendingConfirm.submitClass}"
+					disabled={!isConfirmMatch || confirmSubmitting}
+				>
+					{confirmSubmitting ? 'Working...' : pendingConfirm.submitLabel}
+				</button>
+			</div>
+		</form>
+	{/if}
+</dialog>

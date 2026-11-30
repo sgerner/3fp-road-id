@@ -92,7 +92,7 @@
 		let saving = false;
 
 		async function run() {
-			if (!Object.keys(pending).length) return;
+			if (!Object.keys(pending).length) return false;
 			const payload = pending;
 			pending = {};
 			if (timer) {
@@ -107,6 +107,7 @@
 				if (successMessage) {
 					notifySuccess(successMessage);
 				}
+				return true;
 			} catch (err) {
 				const message = err?.message || errorMessage || 'Unable to save changes.';
 				notifyError(message);
@@ -124,8 +125,20 @@
 			timer = setTimeout(run, delay);
 		}
 
+		/** @param {string[]} [keys] */
+		function clearKeys(keys = []) {
+			for (const key of keys) {
+				delete pending[key];
+			}
+			if (!Object.keys(pending).length && timer) {
+				clearTimeout(timer);
+				timer = null;
+			}
+		}
+
 		return {
 			queue,
+			clearKeys,
 			flush: run,
 			get isSaving() {
 				return saving;
@@ -178,8 +191,18 @@
 		return match?.description ?? '';
 	}
 
-	async function handleHostGroupChange(nextGroupId) {
+	/**
+	 * @param {string} nextGroupId
+	 * @param {{ skipAutosave?: boolean }} [options]
+	 */
+	async function handleHostGroupChange(nextGroupId, options = {}) {
 		const normalizedId = nextGroupId || '';
+		if (options?.skipAutosave) {
+			eventAutosave.clearKeys(['hostGroupId']);
+			eventRecord = { ...eventRecord, host_group_id: normalizedId || null };
+			eventDetails = { ...eventDetails, hostGroupId: normalizedId };
+			return;
+		}
 		if (String(eventDetails.hostGroupId || '') !== String(normalizedId)) {
 			updateEventDetails({ hostGroupId: normalizedId });
 		}
@@ -190,6 +213,15 @@
 				body: JSON.stringify({ requestId: activeSponsorshipRequest.id })
 			}).catch(() => {});
 			activeSponsorshipRequest = null;
+		}
+	}
+
+	function handleActiveSponsorshipRequestChange(nextReq) {
+		activeSponsorshipRequest = nextReq;
+		if (nextReq?.status === 'pending') {
+			eventAutosave.clearKeys(['hostGroupId']);
+			eventRecord = { ...eventRecord, host_group_id: null };
+			eventDetails = { ...eventDetails, hostGroupId: '' };
 		}
 	}
 
@@ -583,30 +615,41 @@
 	}
 
 	async function flushAllAutosaves() {
-		const tasks = [
+		const results = await Promise.all([
 			eventAutosave.flush(),
 			...Array.from(opportunityAutosaves.values(), (entry) => entry.flush()),
 			...Array.from(shiftAutosaves.values(), (entry) => entry.flush()),
 			...Array.from(questionAutosaves.values(), (entry) => entry.flush()),
 			...Array.from(emailAutosaves.values(), (entry) => entry.flush())
-		];
-		await Promise.all(tasks);
+		]);
+		return results.some(Boolean);
 	}
 
-	async function handleSaveDraft() {
-		saveIntent = 'draft';
-		try {
-			const statusChanged = eventDetails.status !== 'draft';
-			if (statusChanged) {
-				updateEventDetails({ status: 'draft' });
+	async function handleSaveChanges() {
+		const isDraftStatus = !eventDetails.status || eventDetails.status === 'draft';
+		saveIntent = isDraftStatus ? 'draft' : 'save';
+		if (!isDraftStatus) {
+			if (!eventDetails.title?.trim()) {
+				notifyError('Event title is required.');
+				return;
 			}
-			await flushAllAutosaves();
-			if (!statusChanged) {
-				notifySuccess('Draft saved');
+			if (!eventDetails.eventStart) {
+				notifyError('Event start is required.');
+				return;
+			}
+		}
+		try {
+			const flushedAny = await flushAllAutosaves();
+			if (!flushedAny && activeSaveCount === 0) {
+				notifySuccess(isDraftStatus ? 'Draft saved' : 'Event changes saved');
 			}
 		} catch {
 			// individual autosave handlers report errors via toast
 		}
+	}
+
+	async function handleSaveDraft() {
+		return handleSaveChanges();
 	}
 
 	async function handlePublish() {
@@ -630,6 +673,14 @@
 			}
 		} catch {
 			// individual autosave handlers report errors via toast
+		}
+	}
+
+	/** @param {KeyboardEvent} event */
+	function handleKeydown(event) {
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+			event.preventDefault();
+			void handleSaveChanges();
 		}
 	}
 
@@ -694,6 +745,8 @@
 	}
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <svelte:head>
 	<title>Edit volunteer event</title>
 	<meta name="robots" content="noindex,nofollow" />
@@ -749,7 +802,7 @@
 		onEventDetailsChange={updateEventDetails}
 		onHostGroupChange={handleHostGroupChange}
 		onSponsorshipChange={handleSponsorshipChange}
-		onActiveSponsorshipRequestChange={(nextReq) => (activeSponsorshipRequest = nextReq)}
+		onActiveSponsorshipRequestChange={handleActiveSponsorshipRequestChange}
 		onGroupClaimed={handleGroupClaimed}
 		onAddOpportunity={rolesAddOpportunityWrapper}
 		onRemoveOpportunity={rolesRemoveOpportunityWrapper}
@@ -765,5 +818,6 @@
 		onUpdateEmail={commUpdateEmailWrapper}
 		onSubmit={handlePublish}
 		onSaveDraft={handleSaveDraft}
+		onSaveChanges={handleSaveChanges}
 	/>
 </div>
