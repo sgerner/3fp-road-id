@@ -326,14 +326,75 @@ export async function buyDomainWithVercel({
 	};
 }
 
+function isVercelNotFoundError(error) {
+	const status = Number(error?.status || error?.statusCode || error?.data$?.status || 0);
+	if (status === 404) return true;
+	const code = cleanText(error?.code || error?.data$?.code).toLowerCase();
+	if (['not_found', 'domain_not_found', 'order_not_found'].includes(code)) return true;
+	const name = cleanText(error?.name);
+	return name === 'DomainNotFound' || name === 'NotFound';
+}
+
+export async function getVercelDomain(domain) {
+	const vercel = getVercelClient();
+	const normalized = assertDomain(domain);
+	try {
+		const response = await vercel.domains.getDomain({
+			domain: normalized,
+			...getTeamContext()
+		});
+		const domainData = /** @type {any} */ (response)?.domain ?? response;
+		if (!domainData || typeof domainData !== 'object') return null;
+		const rawBoughtAt = domainData.boughtAt;
+		const rawExpiresAt = domainData.expiresAt;
+		return {
+			id: cleanText(domainData.id),
+			name: normalizeDomain(domainData.name || normalized),
+			boughtAt:
+				rawBoughtAt !== null && rawBoughtAt !== undefined && Number.isFinite(Number(rawBoughtAt))
+					? Number(rawBoughtAt)
+					: null,
+			expiresAt:
+				rawExpiresAt !== null && rawExpiresAt !== undefined && Number.isFinite(Number(rawExpiresAt))
+					? Number(rawExpiresAt)
+					: null,
+			renew: typeof domainData.renew === 'boolean' ? domainData.renew : undefined,
+			verified: domainData.verified === true,
+			serviceType: cleanText(domainData.serviceType) || null,
+			orderId: cleanText(domainData.orderId) || null
+		};
+	} catch (error) {
+		if (isVercelNotFoundError(error)) return null;
+		throw error;
+	}
+}
+
+export async function getVercelDomainAvailability(domain) {
+	const vercel = getVercelClient();
+	const normalized = assertDomain(domain);
+	const response = await vercel.domainsRegistrar.getDomainAvailability({
+		domain: normalized,
+		...getTeamContext()
+	});
+	return {
+		domain: normalized,
+		available: response?.available === true
+	};
+}
+
 export async function getVercelDomainOrder(orderId) {
 	const vercel = getVercelClient();
 	const cleanedOrderId = cleanText(orderId);
 	if (!cleanedOrderId) throw new Error('Vercel order id is required.');
-	return vercel.domainsRegistrar.getOrder({
-		orderId: cleanedOrderId,
-		...getTeamContext()
-	});
+	try {
+		return await vercel.domainsRegistrar.getOrder({
+			orderId: cleanedOrderId,
+			...getTeamContext()
+		});
+	} catch (error) {
+		if (isVercelNotFoundError(error)) return null;
+		throw error;
+	}
 }
 
 export async function renewDomainWithVercel({ domain, years = 1, expectedPriceCents }) {

@@ -28,7 +28,8 @@ export async function POST({ cookies, params, request, url }) {
 			paymentIntentId: result.paymentIntentId,
 			connectedAccountId: result.connectedAccountId,
 			returnUrl: result.returnUrl,
-			publishableKey: getStripePublishableKey()
+			publishableKey: getStripePublishableKey(),
+			order: result.order || null
 		});
 	} catch (error) {
 		return json(

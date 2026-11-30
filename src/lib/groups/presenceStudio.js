@@ -1,5 +1,6 @@
 import { buildDefaultGroupSiteConfig } from '#lib/microsites/config.js';
 import { deriveLegacySiteVisibility } from '#lib/microsites/blocks.js';
+import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus.js';
 import {
 	extractGroupSiteEditorFormValues,
 	mergeGroupSiteEditorConfig
@@ -119,7 +120,7 @@ export function buildPresenceRedirectFromEdit(slug, searchParamsOrUrl = '') {
 export function buildPresenceRedirectFromSite(slug, searchParamsOrUrl = '') {
 	const encodedSlug = encodeURIComponent(cleanText(slug));
 	const params = toSearchParams(searchParamsOrUrl);
-	const hasDomainReturn = params.has('domain_checkout') || params.has('domain_payment');
+	const hasDomainReturn = parseDomainReturnParams(params).hasDomainReturn;
 	const defaultView = hasDomainReturn ? 'address' : 'builder';
 	const resolvedView = normalizePresenceStudioView(params.get('view'), defaultView);
 	params.set('view', resolvedView);
