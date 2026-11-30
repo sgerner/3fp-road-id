@@ -19,11 +19,9 @@ import {
 
 export {
 	buildLearnArticleView,
-	canManageLearnAsset,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
 	normalizeLearnPayload,
-	parseLearnAssetIdList,
 	slugifyLearn,
 	syncLearnArticleAssets
 };
