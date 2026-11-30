@@ -1,6 +1,8 @@
 import { error } from '@sveltejs/kit';
 
 const ID_BATCH_SIZE = 20;
+const SHIFT_PAGE_SIZE = 500;
+const MAX_SHIFT_OFFSET = 10_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POSITIVE_INTEGER_PATTERN = /^\d+$/;
 
@@ -330,6 +332,74 @@ function parseShiftStartTimestamp(shift) {
 }
 
 /**
+ * @param {Record<string, any> | null | undefined} a
+ * @param {Record<string, any> | null | undefined} b
+ * @returns {number}
+ */
+function compareOpportunityShifts(a, b) {
+	const startDiff = parseShiftStartTimestamp(a) - parseShiftStartTimestamp(b);
+	if (startDiff !== 0) return startDiff;
+	const idA = a?.id === null || a?.id === undefined ? '' : String(a.id);
+	const idB = b?.id === null || b?.id === undefined ? '' : String(b.id);
+	if (idA < idB) return -1;
+	if (idA > idB) return 1;
+	return 0;
+}
+
+/**
+ * Pages through `/api/v1/volunteer-opportunity-shifts` for a single opportunity ID batch
+ * using stable `(starts_at, id)` ordering so `/api/v1`'s `MAX_RESULT_ROWS = 500` limit
+ * never drops shifts when combined rows across batched opportunities exceed 500.
+ *
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string[]} batch
+ * @param {'sveltekit' | 'warn' | 'throw'} errorMode
+ * @returns {Promise<Record<string, any>[]>}
+ */
+async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode) {
+	/** @type {Record<string, any>[]} */
+	const collected = [];
+	/** @type {Set<string>} */
+	const seenShiftIds = new Set();
+
+	for (let offset = 0; offset <= MAX_SHIFT_OFFSET; offset += SHIFT_PAGE_SIZE) {
+		const pageRows = await fetchResourceRows(
+			fetchImpl,
+			'volunteer-opportunity-shifts',
+			{
+				opportunity_id: `in.(${batch.join(',')})`,
+				order: ['starts_at.asc', 'id.asc'],
+				limit: SHIFT_PAGE_SIZE,
+				offset
+			},
+			errorMode
+		);
+
+		let addedInPage = 0;
+		for (const row of pageRows) {
+			if (!row || typeof row !== 'object') continue;
+			const rawId = row.id;
+			const idKey =
+				rawId !== null && rawId !== undefined && String(rawId).trim() !== ''
+					? String(rawId).trim()
+					: null;
+			if (idKey) {
+				if (seenShiftIds.has(idKey)) continue;
+				seenShiftIds.add(idKey);
+			}
+			collected.push(row);
+			addedInPage += 1;
+		}
+
+		if (pageRows.length < SHIFT_PAGE_SIZE || addedInPage === 0) {
+			break;
+		}
+	}
+
+	return collected;
+}
+
+/**
  * Hydrates child tables for a single volunteer event with configurable sort orders and error handling.
  *
  * @param {typeof globalThis.fetch} fetch
@@ -401,17 +471,7 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 			shiftRows = await runBundleQuery(
 				async () => {
 					const responses = await Promise.all(
-						batches.map((batch) =>
-							fetchResourceRows(
-								fetch,
-								'volunteer-opportunity-shifts',
-								{
-									opportunity_id: `in.(${batch.join(',')})`,
-									order: 'starts_at.asc'
-								},
-								errorMode
-							)
-						)
+						batches.map((batch) => fetchOpportunityShiftBatch(fetch, batch, errorMode))
 					);
 					return responses.flat();
 				},
@@ -440,7 +500,7 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		}
 
 		for (const bucket of shiftsByOpportunity.values()) {
-			bucket.sort((a, b) => parseShiftStartTimestamp(a) - parseShiftStartTimestamp(b));
+			bucket.sort(compareOpportunityShifts);
 		}
 
 		return opportunityRows.map((opportunity) => {

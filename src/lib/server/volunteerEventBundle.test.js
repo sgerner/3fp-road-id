@@ -43,10 +43,11 @@ function createDefaultRouteState() {
 	};
 }
 
-/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData }} */
+/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData, supabaseFactory: ((token: string | null) => any) | null }} */
 const routeMocks = {
 	state: createDefaultRouteState(),
-	reconcileRiderSafetyData
+	reconcileRiderSafetyData,
+	supabaseFactory: null
 };
 
 /** @type {Record<string, any>} */ (globalThis).__VOLUNTEER_BUNDLE_TEST_MOCKS__ = routeMocks;
@@ -149,7 +150,7 @@ registerHooks({
 				format: 'module',
 				shortCircuit: true,
 				source: [
-					'export function createRequestSupabaseClient(token) { return { kind: "request", token }; }',
+					'export function createRequestSupabaseClient(token) { const factory = globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.supabaseFactory; return factory ? factory(token) : { kind: "request", token }; }',
 					'export function createServiceSupabaseClient() { return { kind: "service" }; }'
 				].join('\n')
 			};
@@ -162,6 +163,7 @@ const { load: loadDetail, _loadVolunteerEvent } =
 	await import('../../routes/volunteer/[slug]/+page.server.js');
 const { load: loadManage } = await import('../../routes/volunteer/[slug]/manage/+page.server.js');
 const { load: loadEdit } = await import('../../routes/volunteer/[slug]/edit/+page.server.js');
+const { GET: getApiV1 } = await import('../../routes/api/v1/[...table]/+server.js');
 
 /**
  * @param {(url: string) => { status?: number, ok?: boolean, body?: any } | undefined} responder
@@ -325,6 +327,12 @@ test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, a
 
 	const shiftCalls = calls.filter((url) => url.startsWith('/api/v1/volunteer-opportunity-shifts?'));
 	assert.equal(shiftCalls.length, 2);
+	for (const url of shiftCalls) {
+		const parsed = new URL(url, 'https://3fp.org');
+		assert.deepEqual(parsed.searchParams.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.equal(parsed.searchParams.get('limit'), '500');
+		assert.equal(parsed.searchParams.get('offset'), '0');
+	}
 
 	const signupShiftCalls = calls.filter((url) =>
 		url.startsWith('/api/v1/volunteer-signup-shifts?')
@@ -364,6 +372,330 @@ test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, a
 	assert.equal(bundle.signupShifts.length, 2);
 	assert.equal(bundle.signupResponses.length, 2);
 	assert.equal(bundle.profiles.length, 2);
+});
+
+test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volunteer-opportunity-shifts with stable starts_at,id ordering when combined rows exceed MAX_RESULT_ROWS=500 (<500 per opportunity)', async () => {
+	routeMocks.state = createDefaultRouteState();
+	const eventId = makeUuid(600);
+	const hostUserId = makeUuid(601);
+	const oppIds = ['opp-alpha', 'opp-beta', 'opp-gamma'];
+	const shiftsPerOpportunity = 220; // 220 < 500 per opportunity, 660 > 500 combined
+
+	/** @type {Record<string, any>[]} */
+	const opportunities = [
+		{ id: oppIds[0], event_id: eventId, title: 'Alpha Station' },
+		{ id: oppIds[1], event_id: eventId, title: 'Beta Station' },
+		{ id: oppIds[2], event_id: eventId, title: 'Gamma Station' }
+	];
+
+	// Build 660 shifts across 3 opportunities, deliberately placing 30 shifts with an identical
+	// starts_at timestamp across the 500-row page boundary (indices 485..514) and storing rows in
+	// reverse order so missing `id.asc` tie-breaking would drop/duplicate rows across pages.
+	const sharedBoundaryIso = new Date(Date.UTC(2027, 5, 1, 8, 0, 0) + 485 * 60_000).toISOString();
+	/** @type {Record<string, any>[]} */
+	const canonicalShifts = [];
+	for (let index = 0; index < oppIds.length * shiftsPerOpportunity; index += 1) {
+		const oppId = oppIds[index % oppIds.length];
+		const startsAt =
+			index >= 485 && index < 515
+				? sharedBoundaryIso
+				: new Date(Date.UTC(2027, 5, 1, 8, 0, 0) + index * 60_000).toISOString();
+		canonicalShifts.push({
+			id: makeUuid(10_000 + index),
+			opportunity_id: oppId,
+			starts_at: startsAt
+		});
+	}
+	const shuffledDbShifts = [...canonicalShifts].reverse();
+
+	/**
+	 * Minimal in-memory Supabase table mock wired into the real `/api/v1/[...table]/+server.js`
+	 * GET handler so MAX_RESULT_ROWS=500 clamping and `searchParams.getAll('order')` are verified end-to-end.
+	 *
+	 * @param {Record<string, Record<string, any>[]>} tables
+	 * @param {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null }>} queryLog
+	 */
+	function createInMemorySupabase(tables, queryLog) {
+		return {
+			from(/** @type {string} */ table) {
+				/** @type {Array<(row: Record<string, any>) => boolean>} */
+				const filters = [];
+				/** @type {Array<[string, boolean]>} */
+				const orders = [];
+				/** @type {[number, number] | null} */
+				let rangeBounds = null;
+				let mode = 'many';
+
+				const builder = {
+					select() {
+						return builder;
+					},
+					eq(/** @type {string} */ col, /** @type {any} */ val) {
+						filters.push((row) => String(row[col]) === String(val));
+						return builder;
+					},
+					in(/** @type {string} */ col, /** @type {any[]} */ vals) {
+						const allowed = new Set(vals.map((v) => String(v)));
+						filters.push((row) => allowed.has(String(row[col])));
+						return builder;
+					},
+					order(/** @type {string} */ col, /** @type {{ ascending?: boolean }} */ opts = {}) {
+						orders.push([col, opts.ascending !== false]);
+						return builder;
+					},
+					range(/** @type {number} */ from, /** @type {number} */ to) {
+						rangeBounds = [from, to];
+						return builder;
+					},
+					limit(/** @type {number} */ count) {
+						rangeBounds = [0, count - 1];
+						return builder;
+					},
+					single() {
+						mode = 'single';
+						return builder;
+					},
+					maybeSingle() {
+						mode = 'maybeSingle';
+						return builder;
+					},
+					then(
+						/** @type {(value: any) => any} */ onFulfilled,
+						/** @type {(reason: any) => any} */ onRejected
+					) {
+						try {
+							queryLog.push({ table, orders: [...orders], range: rangeBounds });
+							const source = tables[table];
+							if (!source) {
+								return Promise.resolve({
+									data: null,
+									error: { message: `Missing table ${table}` }
+								}).then(onFulfilled, onRejected);
+							}
+							for (const [col] of orders) {
+								if (source.length > 0 && !(col in source[0])) {
+									return Promise.resolve({
+										data: null,
+										error: { message: `Unknown order column ${col}` }
+									}).then(onFulfilled, onRejected);
+								}
+							}
+
+							let rows = source.filter((row) => filters.every((fn) => fn(row)));
+							if (orders.length > 0) {
+								rows = [...rows].sort((a, b) => {
+									for (const [col, asc] of orders) {
+										const av = String(a[col] ?? '');
+										const bv = String(b[col] ?? '');
+										if (av < bv) return asc ? -1 : 1;
+										if (av > bv) return asc ? 1 : -1;
+									}
+									return 0;
+								});
+							}
+							if (rangeBounds) {
+								const [from, to] = rangeBounds;
+								rows = to < from ? [] : rows.slice(from, to + 1);
+							}
+							if (mode === 'single') {
+								if (rows.length !== 1) {
+									return Promise.resolve({
+										data: null,
+										error: { code: 'PGRST116', message: 'Not single' }
+									}).then(onFulfilled, onRejected);
+								}
+								return Promise.resolve({ data: rows[0], error: null }).then(
+									onFulfilled,
+									onRejected
+								);
+							}
+							if (mode === 'maybeSingle') {
+								return Promise.resolve({ data: rows[0] ?? null, error: null }).then(
+									onFulfilled,
+									onRejected
+								);
+							}
+							return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+						} catch (err) {
+							return Promise.reject(err).then(onFulfilled, onRejected);
+						}
+					}
+				};
+
+				return builder;
+			}
+		};
+	}
+
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null }>} */
+	const queryLog = [];
+	/** @type {string[]} */
+	const apiCalls = [];
+
+	const tables = {
+		volunteer_events: [
+			{
+				id: eventId,
+				slug: 'mega-rodeo',
+				title: 'Mega Bike Rodeo',
+				status: 'published',
+				event_start: '2027-06-01T08:00:00.000Z',
+				event_end: '2027-06-02T20:00:00.000Z',
+				contact_email: 'rodeo@3fp.org',
+				host_user_id: hostUserId,
+				created_by_user_id: hostUserId,
+				host_group_id: null,
+				event_type_slug: null
+			}
+		],
+		volunteer_opportunities: opportunities,
+		volunteer_opportunity_shifts: shuffledDbShifts,
+		volunteer_custom_questions: [],
+		volunteer_event_emails: [],
+		volunteer_signups: [],
+		volunteer_event_types: [],
+		v_volunteer_event_hosts_with_profiles: [],
+		profiles: [
+			{
+				id: 'prof-host',
+				user_id: hostUserId,
+				full_name: 'Host Rider',
+				email: 'rodeo@3fp.org',
+				admin: false
+			}
+		]
+	};
+
+	try {
+		routeMocks.supabaseFactory = () => createInMemorySupabase(tables, queryLog);
+
+		/** @type {typeof globalThis.fetch} */
+		const apiV1Fetch = async (input) => {
+			const rawUrl = String(input);
+			apiCalls.push(rawUrl);
+			const parsedUrl = new URL(rawUrl, 'https://3fp.org');
+			const tableParam = parsedUrl.pathname.replace(/^\/api\/v1\//, '');
+			return getApiV1({
+				params: { table: tableParam },
+				url: parsedUrl,
+				cookies: { get: () => null }
+			});
+		};
+
+		const detailData = await loadDetail(
+			/** @type {any} */ ({
+				params: { slug: 'mega-rodeo' },
+				fetch: apiV1Fetch,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/mega-rodeo'),
+				setHeaders: () => {}
+			})
+		);
+
+		const shiftUrls = apiCalls.filter((u) => u.startsWith('/api/v1/volunteer-opportunity-shifts?'));
+		assert.equal(shiftUrls.length, 2);
+
+		const page0Params = new URL(shiftUrls[0], 'https://3fp.org').searchParams;
+		const page1Params = new URL(shiftUrls[1], 'https://3fp.org').searchParams;
+		assert.deepEqual(page0Params.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.equal(page0Params.get('limit'), '500');
+		assert.equal(page0Params.get('offset'), '0');
+		assert.deepEqual(page1Params.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.equal(page1Params.get('limit'), '500');
+		assert.equal(page1Params.get('offset'), '500');
+
+		const shiftDbQueries = queryLog.filter((q) => q.table === 'volunteer_opportunity_shifts');
+		assert.equal(shiftDbQueries.length, 2);
+		assert.deepEqual(shiftDbQueries[0].orders, [
+			['starts_at', true],
+			['id', true]
+		]);
+		assert.deepEqual(shiftDbQueries[0].range, [0, 499]);
+		assert.deepEqual(shiftDbQueries[1].orders, [
+			['starts_at', true],
+			['id', true]
+		]);
+		assert.deepEqual(shiftDbQueries[1].range, [500, 999]);
+
+		assert.equal(detailData.opportunities.length, 3);
+		for (let oppIdx = 0; oppIdx < oppIds.length; oppIdx += 1) {
+			const oppId = oppIds[oppIdx];
+			const expectedIds = canonicalShifts
+				.filter((s) => s.opportunity_id === oppId)
+				.map((s) => s.id);
+			const actualIds = detailData.opportunities[oppIdx].shifts.map((/** @type {any} */ s) => s.id);
+			assert.equal(actualIds.length, shiftsPerOpportunity);
+			assert.deepEqual(actualIds, expectedIds);
+		}
+
+		// Verify manage and edit loaders also hydrate all 660 shifts across 3 opportunities
+		routeMocks.state.session = {
+			accessToken: 'test-token',
+			user: { id: hostUserId, email: 'rodeo@3fp.org' },
+			verified: true,
+			tokenPayload: null
+		};
+		const manageData = await loadManage(
+			/** @type {any} */ ({
+				params: { slug: 'mega-rodeo' },
+				fetch: apiV1Fetch,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/mega-rodeo/manage'),
+				setHeaders: () => {}
+			})
+		);
+		const editData = await loadEdit(
+			/** @type {any} */ ({
+				params: { slug: 'mega-rodeo' },
+				fetch: apiV1Fetch,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/mega-rodeo/edit')
+			})
+		);
+		assert.equal(
+			manageData.opportunities.reduce(
+				(/** @type {number} */ sum, /** @type {any} */ o) => sum + o.shifts.length,
+				0
+			),
+			660
+		);
+		assert.equal(
+			editData.opportunities.reduce(
+				(/** @type {number} */ sum, /** @type {any} */ o) => sum + o.shifts.length,
+				0
+			),
+			660
+		);
+
+		// Exact 500-row boundary: 2 opportunities * 250 shifts = 500 rows -> page 0 (500 rows) + page 1 (0 rows)
+		apiCalls.length = 0;
+		tables.volunteer_opportunities = opportunities.slice(0, 2);
+		tables.volunteer_opportunity_shifts = canonicalShifts
+			.filter((s) => s.opportunity_id === oppIds[0] || s.opportunity_id === oppIds[1])
+			.slice(0, 440)
+			.concat(
+				Array.from({ length: 60 }, (_, idx) => ({
+					id: makeUuid(20_000 + idx),
+					opportunity_id: idx % 2 === 0 ? oppIds[0] : oppIds[1],
+					starts_at: '2027-06-02T12:00:00.000Z'
+				}))
+			);
+		const exact500Bundle = await loadVolunteerEventBundle(apiV1Fetch, eventId, {
+			includeEmails: false,
+			includeSignups: false,
+			errorMode: 'throw'
+		});
+		const exact500ShiftUrls = apiCalls.filter((u) =>
+			u.startsWith('/api/v1/volunteer-opportunity-shifts?')
+		);
+		assert.equal(exact500ShiftUrls.length, 2);
+		assert.equal(
+			exact500Bundle.opportunities[0].shifts.length + exact500Bundle.opportunities[1].shifts.length,
+			500
+		);
+	} finally {
+		routeMocks.supabaseFactory = null;
+	}
 });
 
 test('loadVolunteerEventBundle queries legacy numeric profile IDs via id=in.(...) alongside UUID user_id=in.(...), chunks by 20, deduplicates overlapping rows, and avoids 400s', async () => {
