@@ -1,6 +1,7 @@
 <script>
 	import { page } from '$app/state';
 	import IconHandHeart from '@lucide/svelte/icons/hand-heart';
+	import IconNewspaper from '@lucide/svelte/icons/newspaper';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSquarePen from '@lucide/svelte/icons/square-pen';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -49,6 +50,12 @@
 					label: groupContext.currentGroupName,
 					href: groupContext.groupProfileHref,
 					icon: IconUsers
+				},
+				{
+					label: 'Updates',
+					href: groupContext.groupNewsHref,
+					icon: IconNewspaper,
+					match: 'prefix'
 				},
 				{
 					label: 'Volunteer Opportunities',

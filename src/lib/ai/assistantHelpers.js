@@ -65,6 +65,108 @@ export function buildSafetyReportPrompts(rawTopic, activeView = 'Read Report') {
 	return SAFETY_REPORT_VIEW_PROMPTS[activeView] ?? SAFETY_REPORT_VIEW_PROMPTS['Read Report'];
 }
 
+/**
+ * Resolves a raw R-number token against an optional set of valid report source IDs.
+ * @param {string} rawRecord
+ * @param {Set<string> | null} validSet
+ * @returns {string}
+ */
+function resolveCanonicalReportRecord(rawRecord, validSet) {
+	const upper = String(rawRecord || '')
+		.trim()
+		.toUpperCase();
+	if (!/^R\d{1,3}$/.test(upper)) return '';
+	if (!validSet || validSet.size === 0) return upper;
+	if (validSet.has(upper)) return upper;
+	const digits = upper.slice(1);
+	if (digits.length === 1) {
+		const padded = `R0${digits}`;
+		if (validSet.has(padded)) return padded;
+	}
+	return '';
+}
+
+/**
+ * Splits plain-text safety report assistant answers into text and interactive [R##]
+ * citation segments so Svelte templates can render citation controls without @html.
+ * @param {string} text
+ * @param {Iterable<string> | null} [validRecords]
+ * @returns {Array<{ type: 'text', value: string } | { type: 'citation', record: string, label: string, targetId: string }>}
+ */
+export function tokenizeReportCitations(text, validRecords = null) {
+	const source = String(text ?? '');
+	if (!source) return [];
+
+	const validSet = validRecords
+		? new Set(
+				Array.from(validRecords, (item) =>
+					String(item || '')
+						.trim()
+						.toUpperCase()
+				).filter(Boolean)
+			)
+		: null;
+
+	/** @type {Array<{ type: 'text', value: string } | { type: 'citation', record: string, label: string, targetId: string }>} */
+	const segments = [];
+	const pushText = (/** @type {string} */ value) => {
+		if (!value) return;
+		const prev = segments[segments.length - 1];
+		if (prev && prev.type === 'text') {
+			prev.value += value;
+		} else {
+			segments.push({ type: 'text', value });
+		}
+	};
+
+	const bracketPattern = /\[\s*(R\d{1,3}(?:\s*[,;]\s*R\d{1,3})*)\s*\]/gi;
+	let cursor = 0;
+	let match;
+
+	while ((match = bracketPattern.exec(source)) !== null) {
+		if (match.index > cursor) {
+			pushText(source.slice(cursor, match.index));
+		}
+
+		const inner = match[1];
+		const rawTokens = inner.split(/(\s*[,;]\s*)/);
+		const resolvedParts = rawTokens.map((part) => {
+			if (/^R\d{1,3}$/i.test(part.trim())) {
+				const canonical = resolveCanonicalReportRecord(part, validSet);
+				return canonical
+					? { isCitation: true, canonical, raw: part }
+					: { isCitation: false, raw: part };
+			}
+			return { isCitation: false, raw: part };
+		});
+
+		if (!resolvedParts.some((item) => item.isCitation)) {
+			pushText(match[0]);
+		} else {
+			for (const item of resolvedParts) {
+				if (item.isCitation && item.canonical) {
+					segments.push({
+						type: 'citation',
+						record: item.canonical,
+						label: `[${item.canonical}]`,
+						targetId: `ref-${item.canonical}`
+					});
+				} else if (item.raw) {
+					pushText(item.raw);
+				}
+			}
+		}
+
+		cursor = bracketPattern.lastIndex;
+	}
+
+	if (cursor < source.length) {
+		pushText(source.slice(cursor));
+	}
+
+	return segments;
+}
+
 export function matchSafetyReportTemplates(report, question, rawTopic = '') {
 	if (!report || !Array.isArray(report.campaignGallery)) return [];
 	const topicLabel = normalizeReportTopicLabel(rawTopic);
