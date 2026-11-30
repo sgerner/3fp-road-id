@@ -10,12 +10,17 @@ import {
 	canAccessLearnAiArticle,
 	canUseLearnAiAction,
 	cleanLearnAiString,
+	executeLearnJsonRequest,
 	filterLearnNavigationCandidates,
 	generateReadingAidWithFallback,
+	LEARN_AI_READER_REASONING_EFFORT,
+	LEARN_AI_WRITER_REASONING_EFFORT,
+	matchesLearnCategoryScope,
 	normalizeLearnAiTakeaways,
 	normalizeLearnAiTextResult,
 	parseLearnAiJson,
 	rankLearnNavigationCandidates,
+	resolveLearnActionReasoningEffort,
 	withLearnAiTimeout
 } from './learnAiCore.js';
 
@@ -149,4 +154,136 @@ test('slow or failed takeaway generation falls back before blocking article subm
 	assert.equal(fallbackCalls, 1);
 
 	await assert.rejects(withLearnAiTimeout(new Promise(() => {}), 10), { code: 'AI_TIMEOUT' });
+});
+
+test('category-scoped navigation ranks active category guides first, excludes placeholders, and discloses supplements', () => {
+	assert.equal(
+		matchesLearnCategoryScope(
+			{ category_slug: 'education', category_name: 'Education' },
+			{ categorySlug: 'education' }
+		),
+		true
+	);
+	assert.equal(
+		matchesLearnCategoryScope(
+			{ category_name: 'Community' },
+			{ categorySlug: 'education', categoryName: 'Education' }
+		),
+		false
+	);
+
+	const candidates = [
+		{
+			article: {
+				id: 'todo-1',
+				slug: 'to-do',
+				title: 'To-Do',
+				category_slug: 'general',
+				category_name: 'General'
+			},
+			features: { lexical: 0.9 },
+			score: 0.99
+		},
+		{
+			article: {
+				id: 'cross-high',
+				slug: 'community-safety',
+				title: 'Tips for Cyclists Safety',
+				category_slug: 'community',
+				category_name: 'Community'
+			},
+			features: { lexical: 0.55 },
+			score: 0.95
+		},
+		{
+			article: {
+				id: 'gen-1',
+				slug: 'story-template',
+				title: 'Story Template',
+				category_slug: 'general',
+				category_name: 'General',
+				summary: 'Template for sharing rider stories.'
+			},
+			features: { lexical: 0.02 },
+			score: 0.4
+		},
+		{
+			article: {
+				id: 'cross-soft',
+				slug: 'crash-response',
+				title: 'Crash Response',
+				category_slug: 'education',
+				category_name: 'Education'
+			},
+			features: { lexical: 0.01 },
+			score: 0.35
+		}
+	];
+
+	const ranked = rankLearnNavigationCandidates(candidates, ['Where should I start in General?'], {
+		categorySlug: 'general',
+		categoryName: 'General',
+		maxResults: 5
+	});
+
+	assert.equal(
+		ranked.some((entry) => entry.article.slug === 'to-do'),
+		false,
+		'Expected placeholder to-do slug to be excluded'
+	);
+	assert.equal(ranked[0].article.slug, 'story-template');
+	assert.equal(ranked[0].categoryMatch, true);
+	assert.equal(ranked[0].crossCategorySupplement, false);
+	assert.equal(ranked[1].article.slug, 'community-safety');
+	assert.equal(ranked[1].crossCategorySupplement, true);
+	assert.equal(ranked[2].article.slug, 'crash-response');
+	assert.equal(ranked[2].crossCategorySupplement, true);
+
+	const prompt = buildLearnNavigationExplanationPrompt(
+		'Where should I start in General?',
+		ranked.map((entry) => ({
+			...entry.article,
+			cross_category_supplement: entry.crossCategorySupplement
+		})),
+		{ categorySlug: 'general', categoryName: 'General' }
+	);
+	assert.ok(prompt.includes('"cross_category_supplement":true'));
+	assert.ok(prompt.includes('fewer than 5 guides are published in that category'));
+});
+
+test('Learn AI JSON helper uses low reasoning effort for reader calls and medium for writing', async () => {
+	assert.equal(LEARN_AI_READER_REASONING_EFFORT, 'low');
+	assert.equal(LEARN_AI_WRITER_REASONING_EFFORT, 'medium');
+	assert.equal(resolveLearnActionReasoningEffort('navigate'), 'low');
+	assert.equal(resolveLearnActionReasoningEffort('ask'), 'low');
+	assert.equal(resolveLearnActionReasoningEffort('takeaways'), 'low');
+	assert.equal(resolveLearnActionReasoningEffort('write'), 'medium');
+
+	/** @type {any[]} */
+	const capturedConfigs = [];
+	const mockClient = {
+		async generateContent({ config }) {
+			capturedConfigs.push(config);
+			return { text: '{"text":"Grounded explanation."}' };
+		}
+	};
+
+	await executeLearnJsonRequest({
+		client: mockClient,
+		model: { provider: 'openai', model: 'gpt-6-luna' },
+		prompt: 'Explain guides',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_navigation_answer'
+	});
+	await executeLearnJsonRequest({
+		client: mockClient,
+		model: { provider: 'openai', model: 'gpt-6-luna' },
+		prompt: 'Draft article',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_writing_draft',
+		reasoningEffort: resolveLearnActionReasoningEffort('write')
+	});
+
+	assert.equal(capturedConfigs[0].reasoningEffort, 'low');
+	assert.equal(capturedConfigs[1].reasoningEffort, 'medium');
 });

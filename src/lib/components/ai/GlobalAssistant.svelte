@@ -13,6 +13,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
+		buildModeRequestBody as buildAssistantModeRequestBody,
 		matchSafetyReportTemplates,
 		normalizeReportTopicLabel
 	} from '#lib/ai/assistantHelpers.js';
@@ -118,6 +119,8 @@
 	let hasMounted = $state(false);
 	let lastLoadedStorageKey = $state('');
 	let activeTopicOverride = $state('');
+	/** @type {AssistantMessage | null} */
+	let inFlightUserEntry = null;
 
 	const pageConfig = $derived(assistantContext.pageConfig);
 	const hasPageMode = $derived(assistantContext.hasPageMode);
@@ -152,12 +155,14 @@
 	});
 
 	$effect(() => {
+		if (!hasMounted) return;
 		if (initialOpen && !assistantContext.pendingRequest) {
 			untrack(() => openAssistant());
 		}
 	});
 
 	$effect(() => {
+		if (!hasMounted) return;
 		const req = assistantContext.pendingRequest;
 		if (!req) return;
 		untrack(() => {
@@ -198,6 +203,7 @@
 
 	/** @param {HTMLElement | null} [explicitTrigger] */
 	function openAssistant(explicitTrigger = null) {
+		syncSyntheticWelcome();
 		if (isOpen) {
 			void tick().then(() => {
 				if (!isOpen) return;
@@ -244,6 +250,7 @@
 
 	function handleModeSwitch(targetPreference) {
 		assistantContext.selectMode(targetPreference);
+		syncSyntheticWelcome();
 		error = '';
 		statusBanner = null;
 		void tick().then(() => {
@@ -450,11 +457,63 @@
 	}
 
 	/**
-	 * @param {unknown} raw
+	 * @param {string} [welcomeMode]
+	 * @param {string} [welcomeText]
+	 * @returns {AssistantMessage}
+	 */
+	function buildWelcomeMessage(welcomeMode = activeMode, welcomeText = activeModeMeta?.welcome) {
+		return {
+			...DEFAULT_WELCOME,
+			mode: welcomeMode || DEFAULT_WELCOME.mode,
+			content: String(welcomeText || '').trim() || DEFAULT_WELCOME.content
+		};
+	}
+
+	/**
+	 * @param {AssistantMessage[]} list
+	 * @param {string} [welcomeMode]
+	 * @param {string} [welcomeText]
 	 * @returns {AssistantMessage[]}
 	 */
-	function normalizeSavedMessages(raw) {
-		if (!Array.isArray(raw)) return [DEFAULT_WELCOME];
+	function stampSyntheticWelcomeList(
+		list,
+		welcomeMode = activeMode,
+		welcomeText = activeModeMeta?.welcome
+	) {
+		const nextWelcome = String(welcomeText || '').trim() || DEFAULT_WELCOME.content;
+		const nextMode = welcomeMode || DEFAULT_WELCOME.mode;
+		let changed = false;
+		const updated = list.map((entry) => {
+			if (entry.id !== 'welcome' || !entry.synthetic) return entry;
+			if (entry.content === nextWelcome && entry.mode === nextMode) return entry;
+			changed = true;
+			return {
+				...entry,
+				mode: nextMode,
+				content: nextWelcome
+			};
+		});
+		return changed ? updated : list;
+	}
+
+	function syncSyntheticWelcome(welcomeMode = activeMode, welcomeText = activeModeMeta?.welcome) {
+		const next = stampSyntheticWelcomeList(messages, welcomeMode, welcomeText);
+		if (next !== messages) {
+			messages = next;
+		}
+	}
+
+	/**
+	 * @param {unknown} raw
+	 * @param {{ welcomeMode?: string, welcomeText?: string }} [options]
+	 * @returns {AssistantMessage[]}
+	 */
+	function normalizeSavedMessages(
+		raw,
+		{ welcomeMode = activeMode, welcomeText = activeModeMeta?.welcome } = {}
+	) {
+		const welcomeEntry = buildWelcomeMessage(welcomeMode, welcomeText);
+		if (!Array.isArray(raw)) return [welcomeEntry];
 		const rows = raw
 			.map((entry) => {
 				if (!entry || typeof entry !== 'object') return null;
@@ -467,13 +526,14 @@
 				const followUpQuestion = entry.followUpQuestion
 					? String(entry.followUpQuestion).trim()
 					: null;
-				const isDefaultWelcome = entry.id === 'welcome' || entry.synthetic === true;
+				const isSynthetic = entry.id === 'welcome' || entry.synthetic === true;
+				const isWelcomeCard = entry.id === 'welcome' && isSynthetic;
 				return /** @type {AssistantMessage} */ ({
 					id: entry.id || generateId(role),
 					role,
-					synthetic: isDefaultWelcome,
-					mode: entry.mode ? String(entry.mode) : 'discover',
-					content,
+					synthetic: isSynthetic,
+					mode: isWelcomeCard ? welcomeEntry.mode : entry.mode ? String(entry.mode) : 'discover',
+					content: isWelcomeCard ? welcomeEntry.content : content,
 					recommendations,
 					navigationTarget,
 					followUpQuestion,
@@ -491,13 +551,20 @@
 			)
 			.slice(-24);
 		if (!rows.length || rows[0]?.role !== 'assistant') {
-			return [DEFAULT_WELCOME, ...rows];
+			return [welcomeEntry, ...rows].slice(-24);
 		}
 		return rows;
 	}
 
 	function saveMessages() {
-		if (typeof window === 'undefined' || !hasMounted) return;
+		if (
+			typeof window === 'undefined' ||
+			!hasMounted ||
+			!storageKey ||
+			storageKey !== lastLoadedStorageKey
+		) {
+			return;
+		}
 		try {
 			const serializable = messages.slice(-24).map((entry) => ({
 				id: entry.id,
@@ -524,14 +591,22 @@
 
 	function loadMessagesFromStorage(key) {
 		if (typeof window === 'undefined') return;
+		/** @type {AssistantMessage[]} */
+		let hydrated;
 		try {
 			const saved = JSON.parse(window.localStorage.getItem(key) || '[]');
-			messages = normalizeSavedMessages(saved);
+			hydrated = normalizeSavedMessages(saved);
 			activeLocationHint = String(window.localStorage.getItem(locationStorageKey) || '').trim();
 		} catch {
-			messages = [DEFAULT_WELCOME];
+			hydrated = [buildWelcomeMessage()];
 			activeLocationHint = '';
 		}
+		const pendingTurn = inFlightUserEntry;
+		const mergedInFlight = pendingTurn && !hydrated.some((entry) => entry.id === pendingTurn.id);
+		if (mergedInFlight && pendingTurn) {
+			hydrated = [...hydrated, pendingTurn].slice(-24);
+		}
+		messages = hydrated;
 		messageShownAt.clear();
 		for (const entry of messages) {
 			if (entry?.role === 'assistant' && entry?.id) {
@@ -539,6 +614,9 @@
 			}
 		}
 		lastLoadedStorageKey = key;
+		if (mergedInFlight) {
+			saveMessages();
+		}
 	}
 
 	async function scrollAssistantMessageToTop(messageId) {
@@ -828,60 +906,19 @@
 		}
 	}
 
-	function buildModeRequestBody(conversationMessages, explicitLearnAction = '') {
-		const mode = activeMode;
-		const base = {
-			mode,
+	function buildModeRequestBody(
+		conversationMessages,
+		explicitLearnAction = '',
+		modeOverride = activeMode
+	) {
+		return buildAssistantModeRequestBody({
+			mode: modeOverride,
 			pathname,
-			messages: conversationMessages
-				.filter((entry) => !entry.synthetic)
-				.slice(-20)
-				.map((entry) => ({ role: entry.role, content: entry.content }))
-		};
-
-		if (mode === 'learn-article') {
-			return {
-				...base,
-				articleSlug: pageConfig?.articleSlug || '',
-				articleId: pageConfig?.articleId || ''
-			};
-		}
-
-		if (mode === 'safety-report') {
-			return {
-				...base,
-				topic: effectiveTopic
-			};
-		}
-
-		if (mode === 'learn-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				articleId: pageConfig?.articleId || editorContext.articleId || '',
-				learnAction: explicitLearnAction || '',
-				editorContext
-			};
-		}
-
-		if (mode === 'ride-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				editorContext
-			};
-		}
-
-		if (mode === 'group-site-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				groupSlug: pageConfig?.groupSlug || '',
-				editorContext
-			};
-		}
-
-		return base;
+			conversationMessages,
+			pageConfig,
+			effectiveTopic,
+			explicitLearnAction
+		});
 	}
 
 	/** @param {{ learnAction?: string }} [options] */
@@ -902,33 +939,39 @@
 
 		const requestMode = activeMode;
 		const requestTopic = effectiveTopic;
+		const requestWelcome = activeModeMeta?.welcome || DEFAULT_WELCOME.content;
 		input = '';
 		error = '';
 		statusBanner = null;
 		sending = true;
 		activeLearnAction = explicitLearnAction;
 
+		/** @type {AssistantMessage} */
+		const userEntry = {
+			id: generateId('user'),
+			role: 'user',
+			synthetic: false,
+			mode: requestMode,
+			content: message,
+			recommendations: [],
+			navigationTarget: null,
+			followUpQuestion: null,
+			reportEvidence: null,
+			templates: [],
+			proposal: null
+		};
+		inFlightUserEntry = userEntry;
+
 		/** @type {AssistantMessage[]} */
 		const nextMessages = [
-			...messages,
-			{
-				id: generateId('user'),
-				role: 'user',
-				synthetic: false,
-				mode: requestMode,
-				content: message,
-				recommendations: [],
-				navigationTarget: null,
-				followUpQuestion: null,
-				reportEvidence: null,
-				templates: [],
-				proposal: null
-			}
+			...stampSyntheticWelcomeList(messages, requestMode, requestWelcome),
+			userEntry
 		];
 		messages = nextMessages;
+		saveMessages();
 
 		try {
-			const requestBody = buildModeRequestBody(nextMessages, explicitLearnAction);
+			const requestBody = buildModeRequestBody(nextMessages, explicitLearnAction, requestMode);
 			const response = await fetch('/api/ai/assistant', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -958,6 +1001,7 @@
 							proposal: null
 						}
 					];
+					saveMessages();
 					await scrollAssistantMessageToTop(assistantId);
 				}
 				return;
@@ -990,6 +1034,7 @@
 				proposal: payload?.proposal || null
 			};
 			messages = [...messages, assistantEntry];
+			saveMessages();
 			messageShownAt.set(assistantId, Date.now());
 			queueArticleImpressions(assistantEntry);
 			await scrollAssistantMessageToTop(assistantId);
@@ -1013,9 +1058,13 @@
 					proposal: null
 				}
 			];
+			saveMessages();
 			messageShownAt.set(assistantId, Date.now());
 			await scrollAssistantMessageToTop(assistantId);
 		} finally {
+			if (inFlightUserEntry?.id === userEntry.id) {
+				inFlightUserEntry = null;
+			}
 			sending = false;
 			activeLearnAction = '';
 			resizeInputTextarea();
@@ -1023,13 +1072,7 @@
 	}
 
 	function clearChat() {
-		messages = [
-			{
-				...DEFAULT_WELCOME,
-				mode: activeMode,
-				content: activeModeMeta?.welcome || DEFAULT_WELCOME.content
-			}
-		];
+		messages = [buildWelcomeMessage(activeMode, activeModeMeta?.welcome)];
 		activeLocationHint = '';
 		error = '';
 		statusBanner = null;
@@ -1042,8 +1085,8 @@
 	onMount(() => {
 		if (typeof window === 'undefined') return;
 		ensureAssistantSessionId();
-		hasMounted = true;
 		loadMessagesFromStorage(storageKey);
+		hasMounted = true;
 
 		const onGlobalKeydown = (event) => {
 			if (!isOpen || event.key !== 'Escape') return;
@@ -1068,7 +1111,16 @@
 	});
 
 	$effect(() => {
-		messages.length;
+		if (!hasMounted) return;
+		const mode = activeMode;
+		const welcome = activeModeMeta?.welcome;
+		untrack(() => {
+			syncSyntheticWelcome(mode, welcome);
+		});
+	});
+
+	$effect(() => {
+		messages;
 		activeLocationHint;
 		saveMessages();
 	});
@@ -1245,7 +1297,7 @@
 							}`}
 						>
 							<div class="assistant-message-copy m-0 text-sm leading-relaxed break-words">
-								{#if entry.id === 'welcome' && messages.length === 1}
+								{#if entry.id === 'welcome' && entry.synthetic}
 									{@html renderAssistantMessageHtml(activeModeMeta?.welcome || entry.content)}
 								{:else}
 									{@html renderAssistantMessageHtml(entry.content)}

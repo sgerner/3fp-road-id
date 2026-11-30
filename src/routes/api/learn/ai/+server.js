@@ -267,9 +267,19 @@ export async function POST(event) {
 		if (action === 'navigate') {
 			const question = cleanText(body.question, 700);
 			if (!question) return fail('Describe what you are looking for.');
-			return json(await navigateLearnArticles({ supabase, question }), {
-				headers: { 'cache-control': 'no-store' }
-			});
+			const categorySlug = cleanText(body.categorySlug, 120).toLowerCase();
+			const categoryName = cleanText(body.categoryName, 120);
+			return json(
+				await navigateLearnArticles({
+					supabase,
+					question,
+					categorySlug,
+					categoryName
+				}),
+				{
+					headers: { 'cache-control': 'no-store' }
+				}
+			);
 		}
 		return fail('Unknown AI action.');
 	} catch (error) {

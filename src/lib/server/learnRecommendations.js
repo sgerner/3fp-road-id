@@ -1,8 +1,11 @@
 import { stripMarkdown } from '#lib/learn/readingAid.js';
 import {
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle
+	isProtectedLearnCatalogArticle,
+	mergeSafetyReportIntoCatalog,
+	slugifyLearn
 } from '#lib/server/learnCatalog.js';
+import { matchesLearnCategoryScope } from '#lib/server/learnAiCore.js';
 import {
 	buildDeterministicEmbedding,
 	cosineSimilarity,
@@ -77,6 +80,8 @@ function normalizeWeights(raw = {}) {
 }
 
 function normalizeArticle(row) {
+	const categoryName = safeTrim(row?.category_name);
+	const categorySlug = safeTrim(row?.category_slug).toLowerCase() || slugifyLearn(categoryName);
 	return {
 		id: row?.id ?? null,
 		slug: row?.slug ?? null,
@@ -85,7 +90,8 @@ function normalizeArticle(row) {
 		reader_summary: row?.reader_summary ?? '',
 		key_takeaways: Array.isArray(row?.key_takeaways) ? row.key_takeaways : [],
 		import_source_path: row?.import_source_path ?? null,
-		category_name: row?.category_name ?? row?.category_slug ?? '',
+		category_slug: categorySlug,
+		category_name: categoryName || categorySlug,
 		subcategory_name: row?.subcategory_name ?? '',
 		tags: Array.isArray(row?.tags) ? row.tags : [],
 		audience: Array.isArray(row?.audience) ? row.audience : [],
@@ -180,6 +186,7 @@ function buildArticleText(article) {
 		article.summary,
 		article.reader_summary,
 		...(article.key_takeaways || []),
+		article.category_slug,
 		article.category_name,
 		article.subcategory_name,
 		article.content_type,
@@ -262,6 +269,8 @@ function diversifyCandidates(candidates, limit, diversityWeight = 0.06) {
  * @param {{
  *   supabase: any,
  *   queryText: any,
+ *   categorySlug?: string | null,
+ *   categoryName?: string | null,
  *   profileContext?: any,
  *   locationHint?: any,
  *   historyTerms?: string[],
@@ -273,6 +282,8 @@ function diversifyCandidates(candidates, limit, diversityWeight = 0.06) {
 export async function buildHybridArticleCandidates({
 	supabase,
 	queryText,
+	categorySlug = null,
+	categoryName = null,
 	profileContext = null,
 	locationHint = null,
 	historyTerms = [],
@@ -285,6 +296,10 @@ export async function buildHybridArticleCandidates({
 	const intentContentTypes = mapIntentToContentTypes(intent);
 	const queryTokens = tokenizeLearnText(queryText);
 	const queryEmbedding = buildDeterministicEmbedding(queryText || 'learn article');
+	const hasCategoryScope = Boolean(
+		(safeTrim(categorySlug) && safeTrim(categorySlug).toLowerCase() !== 'all') ||
+		(safeTrim(categoryName) && safeTrim(categoryName).toLowerCase() !== 'all')
+	);
 	const rawLocation = locationHint || profileContext?.location || '';
 	const expandedLocationParts = [rawLocation];
 	for (const part of String(rawLocation).split(/[,\s]+/)) {
@@ -300,7 +315,7 @@ export async function buildHybridArticleCandidates({
 	let articleQuery = supabase
 		.from('learn_articles')
 		.select(
-			'id,slug,title,summary,reader_summary,key_takeaways,import_source_path,category_name,subcategory_name,tags,audience,difficulty_level,ride_type,geo_scope,geo_city,geo_state,content_type,is_evergreen,metadata_confidence,updated_at,article_embedding'
+			'id,slug,title,summary,reader_summary,key_takeaways,import_source_path,category_slug,category_name,subcategory_name,tags,audience,difficulty_level,ride_type,geo_scope,geo_city,geo_state,content_type,is_evergreen,metadata_confidence,updated_at,article_embedding'
 		)
 		.eq('is_published', true);
 	if (typeof articleQuery.neq === 'function') {
@@ -314,12 +329,10 @@ export async function buildHybridArticleCandidates({
 		return { intent, candidates: [] };
 	}
 
-	const rawRows = [...(articleRowsResponse.data || [])];
+	const fetchedRows = [...(articleRowsResponse.data || [])];
 	const reportEntry = buildSafetyReportCatalogEntry();
-	const hasSyncedReport = rawRows.some((row) => isProtectedLearnCatalogArticle(row));
-	if (!hasSyncedReport) {
-		rawRows.push(reportEntry.card);
-	}
+	const hasSyncedReport = fetchedRows.some((row) => isProtectedLearnCatalogArticle(row));
+	const rawRows = mergeSafetyReportIntoCatalog(fetchedRows);
 
 	const articles = rawRows
 		.map(normalizeArticle)
@@ -333,7 +346,15 @@ export async function buildHybridArticleCandidates({
 	/** @type {Array<{ article: any, score: number, features: Record<string, number>, best_chunk_id?: any, best_chunk_heading?: string | null, best_chunk_text?: string }>} */
 	const prelim = [];
 	for (const article of articles) {
-		if (intentContentTypes && !intentContentTypes.has(article.content_type)) continue;
+		const inActiveCategory =
+			hasCategoryScope &&
+			matchesLearnCategoryScope(article, {
+				categorySlug: categorySlug || '',
+				categoryName: categoryName || ''
+			});
+		if (!inActiveCategory && intentContentTypes && !intentContentTypes.has(article.content_type)) {
+			continue;
+		}
 		const articleId = String(article.id);
 		if (feedbackSignals.hiddenArticleIds.has(articleId)) continue;
 
@@ -352,7 +373,9 @@ export async function buildHybridArticleCandidates({
 				) +
 			(article.geo_scope === 'global' ? 0.12 : 0.0);
 
+		const categoryMatch = inActiveCategory ? 1 : 0;
 		const metadataBoost =
+			(inActiveCategory ? 0.55 : 0) +
 			(article.content_type === intent ? 0.12 : 0) +
 			(article.metadata_confidence >= 0.7 ? 0.05 : 0) +
 			(article.audience?.length ? 0.03 : 0);
@@ -368,7 +391,14 @@ export async function buildHybridArticleCandidates({
 		prelim.push({
 			article,
 			score,
-			features: { lexical, semantic, freshness, personalization, location }
+			features: {
+				lexical,
+				semantic,
+				freshness,
+				personalization,
+				location,
+				category_match: categoryMatch
+			}
 		});
 	}
 
@@ -427,11 +457,25 @@ export async function buildHybridArticleCandidates({
 		}
 	}
 
-	const diverse = diversifyCandidates(
-		topForChunking.sort((a, b) => b.score - a.score),
-		limit,
-		normalizedWeights.diversity_weight
-	);
+	const sortedForDiversify = topForChunking.sort((a, b) => b.score - a.score);
+	let diverse;
+	if (hasCategoryScope) {
+		const inCategoryPool = sortedForDiversify.filter((entry) => entry.features.category_match > 0);
+		const crossCategoryPool = sortedForDiversify.filter((entry) => !entry.features.category_match);
+		const primarySelected = diversifyCandidates(
+			inCategoryPool,
+			limit,
+			normalizedWeights.diversity_weight
+		);
+		const remainingSlots = Math.max(0, limit - primarySelected.length);
+		const supplementSelected =
+			remainingSlots > 0
+				? diversifyCandidates(crossCategoryPool, remainingSlots, normalizedWeights.diversity_weight)
+				: [];
+		diverse = [...primarySelected, ...supplementSelected];
+	} else {
+		diverse = diversifyCandidates(sortedForDiversify, limit, normalizedWeights.diversity_weight);
+	}
 
 	return {
 		intent,

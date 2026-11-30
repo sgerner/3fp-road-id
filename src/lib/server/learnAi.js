@@ -15,17 +15,18 @@ import {
 	buildLearnTakeawaysPrompt,
 	buildLearnWritingPrompt,
 	cleanLearnAiString,
+	executeLearnJsonRequest,
 	executeLearnMultimodalAltRequest,
 	extractMarkdownImages,
 	generateReadingAidWithFallback,
+	LEARN_AI_READER_REASONING_EFFORT,
 	LEARN_AI_SOURCE_LIMIT,
+	LEARN_AI_WRITER_REASONING_EFFORT,
 	normalizeLearnAiTakeaways,
 	normalizeLearnAiTextResult,
-	parseLearnAiJson,
 	rankLearnNavigationCandidates,
 	runLearnMarkdownAltAudit,
-	sanitizeAltText,
-	withLearnAiTimeout
+	sanitizeAltText
 } from './learnAiCore.js';
 
 const TAKEAWAYS_SCHEMA = {
@@ -56,7 +57,12 @@ const AUDIT_CONCURRENCY = 3;
 
 const cleanText = cleanLearnAiString;
 
-async function generateJson(prompt, schema, schemaName) {
+async function generateJson(
+	prompt,
+	schema,
+	schemaName,
+	{ reasoningEffort = LEARN_AI_READER_REASONING_EFFORT } = {}
+) {
 	if (!isAiModelConfigured('structured_text')) {
 		/** @type {Error & { code?: string }} */
 		const error = new Error(
@@ -66,18 +72,15 @@ async function generateJson(prompt, schema, schemaName) {
 		throw error;
 	}
 	const { client, model } = requireAiModel('structured_text');
-	const response = await withLearnAiTimeout(
-		client.generateContent({
-			model: model.model,
-			contents: prompt,
-			config: { responseMimeType: 'application/json', responseSchema: schema, schemaName }
-		}),
-		30_000
-	);
-	let text = response?.text ?? '';
-	const parsed = parseLearnAiJson(text);
-	if (!parsed) throw new Error('AI returned an invalid response.');
-	return parsed;
+	return executeLearnJsonRequest({
+		client,
+		model,
+		prompt,
+		schema,
+		schemaName,
+		reasoningEffort,
+		timeoutMs: 30_000
+	});
 }
 
 /**
@@ -363,7 +366,8 @@ export async function generateLearnWritingDraft({ title = '', content = '', prom
 	const result = await generateJson(
 		buildLearnWritingPrompt({ title, prompt: instruction, content: source }),
 		TEXT_SCHEMA,
-		'learn_writing_assistant'
+		'learn_writing_assistant',
+		{ reasoningEffort: LEARN_AI_WRITER_REASONING_EFFORT }
 	);
 	const draft = normalizeLearnAiTextResult(result, 18_000);
 	if (!draft) throw new Error('AI did not return a usable draft.');
@@ -374,31 +378,60 @@ export async function answerLearnArticleQuestion({ question, article }) {
 	const result = await generateJson(
 		buildLearnArticleQuestionPrompt(question, article),
 		TEXT_SCHEMA,
-		'learn_article_answer'
+		'learn_article_answer',
+		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
 	);
 	const answer = normalizeLearnAiTextResult(result, 2000);
 	if (!answer) throw new Error('AI did not return a usable answer.');
 	return answer;
 }
 
-export async function navigateLearnArticles({ supabase, question }) {
+/**
+ * @param {{
+ *   supabase: any,
+ *   question: string,
+ *   categorySlug?: string,
+ *   categoryName?: string
+ * }} options
+ */
+export async function navigateLearnArticles({
+	supabase,
+	question,
+	categorySlug = '',
+	categoryName = ''
+}) {
 	if (!cleanText(question, 700))
 		return { articles: [], answer: 'Describe what you are looking for.' };
+	const cleanCategorySlug = cleanText(categorySlug, 120).toLowerCase();
+	const cleanCategoryName = cleanText(categoryName, 120);
 	const intent = await generateJson(
 		buildLearnNavigationIntentPrompt(question),
 		NAVIGATION_INTENT_SCHEMA,
-		'learn_navigation_intent'
+		'learn_navigation_intent',
+		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
 	);
 	const query = cleanText(intent.search_query, 300);
 	if (!query) throw new Error('AI did not return a usable search query.');
 	const originalQuery = cleanText(question, 700);
 	const queries = [...new Set([query, originalQuery])];
 	const retrievals = await Promise.all(
-		queries.map((queryText) => buildHybridArticleCandidates({ supabase, queryText, limit: 24 }))
+		queries.map((queryText) =>
+			buildHybridArticleCandidates({
+				supabase,
+				queryText,
+				categorySlug: cleanCategorySlug,
+				categoryName: cleanCategoryName,
+				limit: 24
+			})
+		)
 	);
 	const ranked = rankLearnNavigationCandidates(
 		retrievals.flatMap((retrieval) => retrieval.candidates),
-		queries
+		queries,
+		{
+			categorySlug: cleanCategorySlug,
+			categoryName: cleanCategoryName
+		}
 	);
 	if (!ranked.length) {
 		return {
@@ -429,25 +462,43 @@ export async function navigateLearnArticles({ supabase, question }) {
 			summary: article.summary || cardExcerpt,
 			reader_summary: article.reader_summary || '',
 			key_takeaways: Array.isArray(article.key_takeaways) ? article.key_takeaways.slice(0, 4) : [],
+			category_slug: article.category_slug || '',
 			category_name: article.category_name,
+			cross_category_supplement: Boolean(entry.crossCategorySupplement),
 			matched_heading: snippet.matched_heading,
 			matched_snippet: snippet.matched_snippet
 		};
 	});
 	const explanation = await generateJson(
-		buildLearnNavigationExplanationPrompt(question, groundedCandidates),
+		buildLearnNavigationExplanationPrompt(question, groundedCandidates, {
+			categorySlug: cleanCategorySlug,
+			categoryName: cleanCategoryName
+		}),
 		TEXT_SCHEMA,
-		'learn_navigation_explanation'
+		'learn_navigation_explanation',
+		{ reasoningEffort: LEARN_AI_READER_REASONING_EFFORT }
 	);
 	const answer = normalizeLearnAiTextResult(explanation, 800);
 	if (!answer) throw new Error('AI did not return a usable article explanation.');
 	const articles = groundedCandidates.map(
-		({ id, slug, title, summary, category_name, matched_heading, matched_snippet }) => ({
+		({
 			id,
 			slug,
 			title,
 			summary,
+			category_slug,
 			category_name,
+			cross_category_supplement,
+			matched_heading,
+			matched_snippet
+		}) => ({
+			id,
+			slug,
+			title,
+			summary,
+			...(category_slug ? { category_slug } : {}),
+			category_name,
+			...(cross_category_supplement ? { cross_category_supplement: true } : {}),
 			...(matched_heading ? { matched_heading } : {}),
 			...(matched_snippet ? { matched_snippet } : {})
 		})

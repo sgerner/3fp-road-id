@@ -197,9 +197,12 @@ export function getDiscoveryConfigForPathname(rawPathname = '/') {
 export function getContextualModeDefaults(mode, options = {}) {
 	switch (mode) {
 		case 'learn-library': {
+			const categorySlug = String(options.categorySlug || '').trim();
 			const categoryName = String(options.categoryName || '').trim();
 			return {
 				mode: 'learn-library',
+				...(categorySlug ? { categorySlug } : {}),
+				...(categoryName ? { categoryName } : {}),
 				tabLabel: 'Library guide',
 				buttonBadge: 'Guide',
 				subtitle: categoryName
@@ -511,4 +514,93 @@ export function verifyAppliedFingerprint(currentFingerprint, appliedFingerprint,
 		};
 	}
 	return { ok: true, conflict: false, error: '' };
+}
+
+/**
+ * @param {{
+ *   mode?: string,
+ *   pathname?: string,
+ *   conversationMessages?: Array<Record<string, any>>,
+ *   pageConfig?: Record<string, any> | null,
+ *   effectiveTopic?: string,
+ *   explicitLearnAction?: string
+ * }} [options]
+ */
+export function buildModeRequestBody({
+	mode = 'discover',
+	pathname = '/',
+	conversationMessages = [],
+	pageConfig = null,
+	effectiveTopic = '',
+	explicitLearnAction = ''
+} = {}) {
+	const activeMode = String(mode || 'discover').trim() || 'discover';
+	const filteredMessages = (Array.isArray(conversationMessages) ? conversationMessages : [])
+		.filter((entry) => {
+			if (!entry || typeof entry !== 'object' || entry.synthetic) return false;
+			const entryMode = String(entry.mode || 'discover').trim() || 'discover';
+			return entryMode === activeMode;
+		})
+		.slice(-20)
+		.map((entry) => ({ role: entry.role, content: entry.content }));
+
+	const base = {
+		mode: activeMode,
+		pathname,
+		messages: filteredMessages
+	};
+
+	if (activeMode === 'learn-library') {
+		const categorySlug = String(pageConfig?.categorySlug || '').trim();
+		const categoryName = String(pageConfig?.categoryName || '').trim();
+		return {
+			...base,
+			...(categorySlug ? { categorySlug } : {}),
+			...(categoryName ? { categoryName } : {})
+		};
+	}
+
+	if (activeMode === 'learn-article') {
+		return {
+			...base,
+			articleSlug: pageConfig?.articleSlug || '',
+			articleId: pageConfig?.articleId || ''
+		};
+	}
+
+	if (activeMode === 'safety-report') {
+		return {
+			...base,
+			topic: effectiveTopic
+		};
+	}
+
+	if (activeMode === 'learn-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			articleId: pageConfig?.articleId || editorContext.articleId || '',
+			learnAction: explicitLearnAction || '',
+			editorContext
+		};
+	}
+
+	if (activeMode === 'ride-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			editorContext
+		};
+	}
+
+	if (activeMode === 'group-site-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			groupSlug: pageConfig?.groupSlug || '',
+			editorContext
+		};
+	}
+
+	return base;
 }

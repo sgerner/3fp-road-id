@@ -4,11 +4,13 @@ import { json } from '@sveltejs/kit';
 import {
 	buildSafetyReportDispatchBody,
 	dispatchContextualAssistantRequest,
+	inferLearnCategorySlug,
 	MODE_MAX_BYTES,
 	resolveAssistantDispatch,
 	sanitizeDispatchMessages
 } from './assistantDispatch.js';
 import {
+	buildModeRequestBody,
 	buildSafetyReportPrompts,
 	getContextualModeDefaults,
 	getDiscoveryConfigForPathname,
@@ -525,4 +527,167 @@ test('mode metadata and report template matching cover standard pages and campai
 	const matched = matchSafetyReportTemplates(mockReport, 'What works for safe passing?');
 	assert.equal(matched.length, 1);
 	assert.equal(matched[0].assetId, 'asset-pass-1');
+});
+
+test('buildModeRequestBody and sanitizeDispatchMessages enforce mode boundaries across modes', () => {
+	const mixedConversation = [
+		{
+			id: 'welcome',
+			role: 'assistant',
+			mode: 'safety-report',
+			synthetic: true,
+			content: 'Ask about Safer Cycling, Better Messages...'
+		},
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' },
+		{ role: 'user', mode: 'learn-library', content: 'Where should I start in Education?' },
+		{ role: 'assistant', mode: 'learn-library', content: 'Start with Crash Response and ALERT.' },
+		{ role: 'user', mode: 'safety-report', content: 'What works for safe passing?' },
+		{ role: 'assistant', mode: 'safety-report', content: 'Specific lateral space cues help.' },
+		{ role: 'user', mode: 'ride-write', content: 'Draft a casual Sunday coffee spin' },
+		{ role: 'user', mode: 'group-site-write', content: 'Make the hero section warmer' }
+	];
+
+	const safetyBody = buildModeRequestBody({
+		mode: 'safety-report',
+		pathname: '/learn/safer-cycling-better-messages',
+		conversationMessages: mixedConversation,
+		effectiveTopic: '4. Passing Encounters'
+	});
+	assert.deepEqual(safetyBody.messages, [
+		{ role: 'user', content: 'What works for safe passing?' },
+		{ role: 'assistant', content: 'Specific lateral space cues help.' }
+	]);
+	assert.equal(safetyBody.topic, '4. Passing Encounters');
+
+	const rideWriteBody = buildModeRequestBody({
+		mode: 'ride-write',
+		pathname: '/ride/new',
+		conversationMessages: mixedConversation,
+		pageConfig: { getContext: () => ({ title: 'Sunday Spin' }) }
+	});
+	assert.deepEqual(rideWriteBody.messages, [
+		{ role: 'user', content: 'Draft a casual Sunday coffee spin' }
+	]);
+
+	const siteWriteBody = buildModeRequestBody({
+		mode: 'group-site-write',
+		pathname: '/groups/desert-spoke/manage/site',
+		conversationMessages: mixedConversation,
+		pageConfig: {
+			groupSlug: 'desert-spoke',
+			getContext: () => ({ currentConfig: { site_title: 'Desert Spoke' } })
+		}
+	});
+	assert.deepEqual(siteWriteBody.messages, [
+		{ role: 'user', content: 'Make the hero section warmer' }
+	]);
+
+	const discoverBody = buildModeRequestBody({
+		mode: 'discover',
+		pathname: '/ride',
+		conversationMessages: mixedConversation
+	});
+	assert.deepEqual(discoverBody.messages, [
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' }
+	]);
+
+	// sanitizeDispatchMessages also enforces mode boundaries on the server
+	const serverFiltered = sanitizeDispatchMessages(mixedConversation, { mode: 'safety-report' });
+	assert.deepEqual(serverFiltered, [
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' },
+		{ role: 'user', content: 'What works for safe passing?' },
+		{ role: 'assistant', content: 'Specific lateral space cues help.' }
+	]);
+
+	const onlyOtherModeAssistant = sanitizeDispatchMessages(
+		[
+			{ role: 'user', mode: 'discover', content: 'Find rides' },
+			{ role: 'assistant', mode: 'safety-report', content: 'Orphan assistant reply' }
+		],
+		{ mode: 'safety-report' }
+	);
+	assert.deepEqual(onlyOtherModeAssistant, []);
+});
+
+test('category scope flows from LearnNavigator defaults and pathname inference into /api/learn/ai', async () => {
+	const categoryDefaults = getContextualModeDefaults('learn-library', {
+		categorySlug: 'education',
+		categoryName: 'Education'
+	});
+	assert.ok(categoryDefaults.welcome.includes('Education'));
+	assert.ok(categoryDefaults.starterPrompts[0].includes('Education'));
+
+	const libRequestBody = buildModeRequestBody({
+		mode: 'learn-library',
+		pathname: '/learn/category/education',
+		conversationMessages: [
+			{ role: 'user', mode: 'learn-library', content: 'Where should I start in Education?' }
+		],
+		pageConfig: { categorySlug: 'education', categoryName: 'Education' }
+	});
+	assert.equal(libRequestBody.categorySlug, 'education');
+	assert.equal(libRequestBody.categoryName, 'Education');
+
+	assert.equal(inferLearnCategorySlug('/learn/category/policies'), 'policies');
+	assert.equal(inferLearnCategorySlug('/learn/category/all'), '');
+	assert.equal(inferLearnCategorySlug('/learn/crash-response'), '');
+
+	const inferred = resolveAssistantDispatch({ pathname: '/learn/category/Education/' });
+	assert.equal(inferred.mode, 'learn-library');
+	assert.equal(inferred.categorySlug, 'education');
+
+	/** @type {any} */
+	let capturedLearnPayload = null;
+	const res = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event: createMockEvent(),
+			payload: {
+				pathname: '/learn/category/general',
+				categoryName: 'General',
+				messages: [{ role: 'user', mode: 'learn-library', content: 'Where should I start?' }]
+			},
+			byteLength: 240,
+			handlers: {
+				learnAi: async (subEvent) => {
+					capturedLearnPayload = await subEvent.request.json();
+					return json({
+						answer:
+							'Start with Story Template in General; Crash Response from Education is included as a related supplement.',
+						articles: [
+							{
+								id: 'gen-1',
+								slug: 'story-template',
+								title: 'Story Template',
+								category_slug: 'general',
+								category_name: 'General',
+								cross_category_supplement: false,
+								summary: 'How to share your cycling story.'
+							},
+							{
+								id: 'edu-1',
+								slug: 'crash-response',
+								title: 'Crash Response',
+								category_slug: 'education',
+								category_name: 'Education',
+								cross_category_supplement: true,
+								matched_heading: '1. Stay Safe',
+								summary: 'Immediate steps after a bike crash.'
+							}
+						]
+					});
+				}
+			}
+		})
+	);
+
+	assert.equal(res.status, 200);
+	assert.equal(capturedLearnPayload.action, 'navigate');
+	assert.equal(capturedLearnPayload.categorySlug, 'general');
+	assert.equal(capturedLearnPayload.categoryName, 'General');
+	const data = await res.json();
+	assert.equal(data.recommendations[0].subtitle, 'General');
+	assert.equal(data.recommendations[1].subtitle, 'Related from Education · 1. Stay Safe');
 });

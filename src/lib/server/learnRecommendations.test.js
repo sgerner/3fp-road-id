@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json } from '@sveltejs/kit';
 import { generateLearnReadingAid } from '#lib/learn/readingAid.js';
+import { getContextualModeDefaults } from '#lib/ai/assistantHelpers.js';
 import { dispatchContextualAssistantRequest } from '#lib/server/assistantDispatch.js';
 import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
 import {
@@ -25,11 +26,24 @@ import {
  * @param {string} relPath
  * @param {string | null} [overrideContentType]
  */
-function loadWikiFixture(relPath, overrideContentType = null) {
+function loadWikiFixture(relPath, overrideContentType = null, slugOverride = null) {
 	const raw = fs.readFileSync(path.resolve('docs/3ftwiki', relPath), 'utf8');
 	let meta = {};
 	let body = raw;
-	if (raw.startsWith('---')) {
+	if (relPath.endsWith('.html')) {
+		const commentMatch = raw.match(/<!--([\s\S]*?)-->/);
+		if (commentMatch) {
+			for (const line of commentMatch[1].split(/\r?\n/)) {
+				const idx = line.indexOf(':');
+				if (idx > 0) meta[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+			}
+			body = raw
+				.replace(commentMatch[0], '')
+				.replace(/<[^>]+>/g, ' ')
+				.replace(/\s+/g, ' ')
+				.trim();
+		}
+	} else if (raw.startsWith('---')) {
 		const parts = raw.split(/^---\s*$/m);
 		if (parts.length >= 3) {
 			body = parts.slice(2).join('---\n').trim();
@@ -39,9 +53,31 @@ function loadWikiFixture(relPath, overrideContentType = null) {
 			}
 		}
 	}
-	const title = meta.title || path.basename(relPath, '.md');
+	const ext = path.extname(relPath);
+	const title = meta.title || path.basename(relPath, ext);
 	const summary = meta.description || null;
-	const categoryName = relPath.split('/')[0];
+	const parts = relPath.split('/');
+	const categorySlug = parts.length <= 1 ? 'general' : parts[0].toLowerCase();
+	const categoryNames = {
+		community: 'Community',
+		education: 'Education',
+		general: 'General',
+		outreach: 'Outreach',
+		policies: 'Policies',
+		stories: 'Stories',
+		support: 'Support'
+	};
+	const categoryName = categoryNames[categorySlug] || categorySlug;
+	const slug =
+		slugOverride ||
+		(parts.length <= 1
+			? String(title)
+					.toLowerCase()
+					.replace(/[^\w\s-]/g, '')
+					.replace(/[\s_-]+/g, '-')
+					.replace(/^-+|-+$/g, '')
+			: path.basename(relPath, ext).toLowerCase());
+	const id = `id-${relPath.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
 	const aid = generateLearnReadingAid({ title, summary: summary || '', markdown: body });
 	const signals = inferLearnArticleSearchSignals({
 		title,
@@ -49,7 +85,6 @@ function loadWikiFixture(relPath, overrideContentType = null) {
 		bodyMarkdown: body,
 		categoryName
 	});
-	const id = `id-${path.basename(relPath, '.md').toLowerCase()}`;
 	const chunks = buildLearnArticleChunks({
 		title,
 		summary: summary || aid.readerSummary,
@@ -69,12 +104,13 @@ function loadWikiFixture(relPath, overrideContentType = null) {
 	return {
 		article: {
 			id,
-			slug: path.basename(relPath, '.md').toLowerCase(),
+			slug,
 			title,
 			summary,
 			reader_summary: aid.readerSummary,
 			key_takeaways: aid.keyTakeaways,
 			import_source_path: relPath,
+			category_slug: categorySlug,
 			category_name: categoryName,
 			subcategory_name: '',
 			tags: signals.tags,
@@ -354,4 +390,128 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 		reason: 'Evidence-based cyclist safety and passing-distance report.',
 		url: '/learn/safer-cycling-better-messages'
 	});
+});
+
+test('starter prompts across all 7 Learn categories return every published non-placeholder guide in that category ahead of cross-category supplements', async () => {
+	const categories = [
+		{ slug: 'community', name: 'Community' },
+		{ slug: 'education', name: 'Education' },
+		{ slug: 'general', name: 'General' },
+		{ slug: 'outreach', name: 'Outreach' },
+		{ slug: 'policies', name: 'Policies' },
+		{ slug: 'stories', name: 'Stories' },
+		{ slug: 'support', name: 'Support' }
+	];
+
+	const allFixtures = [];
+	/** @type {Record<string, string[]>} */
+	const expectedNonPlaceholderSlugsByCategory = {};
+
+	function walkWikiFiles(dirPath) {
+		const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+		/** @type {string[]} */
+		const out = [];
+		for (const entry of entries) {
+			const full = path.join(dirPath, entry.name);
+			if (entry.isDirectory()) {
+				out.push(...walkWikiFiles(full));
+			} else if (entry.name.endsWith('.md') || entry.name.endsWith('.html')) {
+				out.push(full);
+			}
+		}
+		return out.sort();
+	}
+
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const validCategorySlugs = new Set(categories.map((c) => c.slug));
+	for (const c of categories) {
+		expectedNonPlaceholderSlugsByCategory[c.slug] = [];
+	}
+
+	let slugCounter = 0;
+	const seenSlugs = new Set();
+	for (const fullFile of walkWikiFiles(docsRoot)) {
+		const relPath = path.relative(docsRoot, fullFile).replace(/\\/g, '/');
+		const topSegment = relPath.includes('/') ? relPath.split('/')[0].toLowerCase() : 'general';
+		if (!validCategorySlugs.has(topSegment)) continue;
+		const fixture = loadWikiFixture(relPath);
+		let uniqueSlug = fixture.article.slug;
+		if (seenSlugs.has(uniqueSlug)) {
+			slugCounter += 1;
+			uniqueSlug = `${uniqueSlug}-${slugCounter}`;
+			fixture.article.slug = uniqueSlug;
+		}
+		seenSlugs.add(uniqueSlug);
+		allFixtures.push(fixture);
+		if (uniqueSlug !== 'to-do') {
+			expectedNonPlaceholderSlugsByCategory[topSegment].push(uniqueSlug);
+		}
+	}
+	// buildHybridArticleCandidates merges the protected safety report into Education
+	expectedNonPlaceholderSlugsByCategory.education.push('safer-cycling-better-messages');
+
+	const supabase = createHybridMockSupabase(allFixtures);
+
+	for (const category of categories) {
+		const { starterPrompts } = getContextualModeDefaults('learn-library', {
+			categorySlug: category.slug,
+			categoryName: category.name
+		});
+		assert.ok(starterPrompts.length >= 3);
+
+		for (const starterPrompt of starterPrompts) {
+			const retrieval = await buildHybridArticleCandidates({
+				supabase,
+				queryText: starterPrompt,
+				categorySlug: category.slug,
+				categoryName: category.name,
+				limit: 12
+			});
+			const ranked = rankLearnNavigationCandidates(retrieval.candidates, [starterPrompt], {
+				categorySlug: category.slug,
+				categoryName: category.name,
+				maxResults: 5
+			}).slice(0, 5);
+
+			assert.equal(
+				ranked.some((entry) => entry.article.slug === 'to-do'),
+				false,
+				`Expected placeholder to-do to be excluded in ${category.slug} for prompt "${starterPrompt}"`
+			);
+
+			const expectedSlugs = expectedNonPlaceholderSlugsByCategory[category.slug];
+			const expectedInTop5 = Math.min(5, expectedSlugs.length);
+
+			assert.equal(
+				ranked.length,
+				5,
+				`Expected 5 recommendations (including soft backfill when <5) for ${category.slug}, got ${ranked.length}`
+			);
+
+			const leadingSlice = ranked.slice(0, expectedInTop5);
+			for (const entry of leadingSlice) {
+				assert.equal(
+					entry.article.category_slug,
+					category.slug,
+					`Expected leading result ${entry.article.slug} in ${category.slug} for "${starterPrompt}" to belong to ${category.slug}, got ${entry.article.category_slug}`
+				);
+				assert.equal(entry.crossCategorySupplement, false);
+			}
+
+			if (expectedSlugs.length < 5) {
+				const returnedCategorySlugs = leadingSlice.map((entry) => entry.article.slug).sort();
+				assert.deepEqual(
+					returnedCategorySlugs,
+					[...expectedSlugs].sort(),
+					`Expected all ${expectedSlugs.length} non-placeholder guides in ${category.slug} to appear first for "${starterPrompt}"`
+				);
+				const supplementSlice = ranked.slice(expectedSlugs.length);
+				assert.equal(supplementSlice.length, 5 - expectedSlugs.length);
+				for (const supplement of supplementSlice) {
+					assert.notEqual(supplement.article.category_slug, category.slug);
+					assert.equal(supplement.crossCategorySupplement, true);
+				}
+			}
+		}
+	}
 });
