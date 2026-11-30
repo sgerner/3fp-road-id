@@ -1322,6 +1322,27 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				modalFooter.clear.bottom <= 667
 		);
 
+		// Simulate WebKit/Safari touch-tap focus behavior (blurring activeElement to document.body)
+		await page.evaluate(() => {
+			if (document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur();
+			}
+		});
+		await page.keyboard.press('Tab');
+		const trappedAfterBlur = await page.evaluate(() =>
+			Boolean(document.querySelector('[role="dialog"]')?.contains(document.activeElement))
+		);
+		assert.equal(
+			trappedAfterBlur,
+			true,
+			'Tab must return focus inside dialog even from document.body'
+		);
+
+		await page.evaluate(() => {
+			if (document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur();
+			}
+		});
 		await page.keyboard.press('Escape');
 		await page.waitForTimeout(180);
 		assert.equal(await dialog.count(), 0);

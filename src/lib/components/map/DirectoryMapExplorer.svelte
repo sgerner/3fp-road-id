@@ -586,6 +586,7 @@
 			}
 			const previousOverflow = document.body.style.overflow;
 			document.body.style.overflow = 'hidden';
+			window.addEventListener('keydown', handleDialogKeydown);
 			void tick().then(() => {
 				modalCloseBtn?.focus();
 				window.setTimeout(() => {
@@ -596,6 +597,7 @@
 				}, 80);
 			});
 			return () => {
+				window.removeEventListener('keydown', handleDialogKeydown);
 				document.body.style.overflow = previousOverflow;
 			};
 		} else if (previousFocusEl) {
@@ -776,7 +778,6 @@
 			aria-labelledby={modalTitleId}
 			tabindex="-1"
 			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[94dvh] max-h-[94dvh] w-[min(96vw,84rem)] flex-col border-t-4 p-0"
-			onkeydown={handleDialogKeydown}
 		>
 			<div
 				class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b-2 px-5 py-3.5"
