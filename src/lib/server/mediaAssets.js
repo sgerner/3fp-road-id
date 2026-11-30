@@ -1,6 +1,6 @@
 import { optimizeImageForStorage } from './storageImages.js';
 
-export const CANONICAL_MEDIA_BUCKETS = new Set(['ride-media', 'group-social-media']);
+const CANONICAL_MEDIA_BUCKETS = new Set(['ride-media', 'group-social-media']);
 
 const MIME_TYPE_TO_EXTENSION = new Map([
 	['image/jpeg', '.jpg'],
@@ -58,12 +58,7 @@ async function sha256Hex(value) {
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function buildCanonicalMediaObjectPath(
-	bucketId,
-	contentHash,
-	mimeType,
-	fallbackFileName = ''
-) {
+function buildCanonicalMediaObjectPath(bucketId, contentHash, mimeType, fallbackFileName = '') {
 	const bucket = normalizeBucketId(bucketId);
 	const extension = extensionForMimeType(mimeType, fallbackFileName);
 	const prefix = bucket === 'ride-media' ? 'canonical/rides' : 'canonical/social';
@@ -214,19 +209,5 @@ export async function uploadCanonicalMediaAsset({
 		mime_type: storedRow.mime_type || normalizedMimeType,
 		size_bytes: storedRow.size_bytes ?? normalizedBuffer.byteLength,
 		deduped: false
-	};
-}
-
-export function normalizeMediaAssetSummary(asset, fallback = {}) {
-	if (!asset) return null;
-	return {
-		url: cleanText(asset.public_url || fallback.url),
-		bucket: cleanText(asset.bucket || asset.bucket_id || fallback.bucket),
-		object_path: cleanText(asset.object_path || fallback.object_path),
-		content_hash: cleanText(asset.content_hash || fallback.content_hash),
-		file_name: cleanText(asset.file_name || fallback.file_name),
-		mime_type: cleanText(asset.mime_type || fallback.mime_type),
-		size_bytes: Number(asset.size_bytes ?? fallback.size_bytes ?? 0) || 0,
-		deduped: Boolean(asset.deduped || fallback.deduped)
 	};
 }
