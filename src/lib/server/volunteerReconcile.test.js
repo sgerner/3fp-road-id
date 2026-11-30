@@ -372,3 +372,599 @@ test('mergeVolunteerAiDraft preserves published status and matching UUIDs in edi
 	assert.equal(merged.eventEmails.length, 1);
 	assert.equal(merged.eventEmails[0].id, 'sent-1');
 });
+
+function createStatefulMockApi() {
+	/** @type {Array<{ op: string, id?: string, body?: any }>} */
+	const calls = [];
+	/** @type {Map<string, any>} */
+	const opportunitiesTable = new Map();
+	/** @type {Map<string, any>} */
+	const shiftsTable = new Map();
+	/** @type {Map<string, any>} */
+	const questionsTable = new Map();
+	/** @type {Map<string, any>} */
+	const emailsTable = new Map();
+	let seq = 1;
+	/** @type {((op: string, payload: any) => void) | null} */
+	let failRule = null;
+
+	const maybeFail = (/** @type {string} */ op, /** @type {any} */ payload) => {
+		if (failRule) {
+			failRule(op, payload);
+		}
+	};
+
+	return {
+		calls,
+		tables: {
+			opportunities: opportunitiesTable,
+			shifts: shiftsTable,
+			questions: questionsTable,
+			emails: emailsTable
+		},
+		setFailRule(/** @type {((op: string, payload: any) => void) | null} */ fn) {
+			failRule = fn;
+		},
+		api: {
+			updateEvent: async (id, body) => {
+				maybeFail('updateEvent', { id, body });
+				calls.push({ op: 'updateEvent', id, body });
+				return { data: { id, ...body } };
+			},
+			createOpportunity: async (body) => {
+				maybeFail('createOpportunity', { body });
+				const id = `opp-db-${seq++}`;
+				const row = { id, ...body };
+				opportunitiesTable.set(id, row);
+				calls.push({ op: 'createOpportunity', id, body });
+				return { data: row };
+			},
+			updateOpportunity: async (id, body) => {
+				maybeFail('updateOpportunity', { id, body });
+				if (!opportunitiesTable.has(id)) {
+					throw new Error(`Missing opportunity ${id}`);
+				}
+				const row = { ...opportunitiesTable.get(id), ...body, id };
+				opportunitiesTable.set(id, row);
+				calls.push({ op: 'updateOpportunity', id, body });
+				return { data: row };
+			},
+			deleteOpportunity: async (id) => {
+				maybeFail('deleteOpportunity', { id });
+				opportunitiesTable.delete(id);
+				for (const [shiftId, shift] of shiftsTable.entries()) {
+					if (shift.opportunity_id === id) shiftsTable.delete(shiftId);
+				}
+				calls.push({ op: 'deleteOpportunity', id });
+				return { deleted: [{ id }] };
+			},
+			createShift: async (body) => {
+				maybeFail('createShift', { body });
+				const id = `shift-db-${seq++}`;
+				const row = { id, ...body };
+				shiftsTable.set(id, row);
+				calls.push({ op: 'createShift', id, body });
+				return { data: row };
+			},
+			updateShift: async (id, body) => {
+				maybeFail('updateShift', { id, body });
+				if (!shiftsTable.has(id)) {
+					throw new Error(`Missing shift ${id}`);
+				}
+				const row = { ...shiftsTable.get(id), ...body, id };
+				shiftsTable.set(id, row);
+				calls.push({ op: 'updateShift', id, body });
+				return { data: row };
+			},
+			deleteShift: async (id) => {
+				maybeFail('deleteShift', { id });
+				shiftsTable.delete(id);
+				calls.push({ op: 'deleteShift', id });
+				return { deleted: [{ id }] };
+			},
+			createQuestion: async (body) => {
+				maybeFail('createQuestion', { body });
+				const id = `question-db-${seq++}`;
+				const row = { id, ...body };
+				questionsTable.set(id, row);
+				calls.push({ op: 'createQuestion', id, body });
+				return { data: row };
+			},
+			updateQuestion: async (id, body) => {
+				maybeFail('updateQuestion', { id, body });
+				if (!questionsTable.has(id)) {
+					throw new Error(`Missing question ${id}`);
+				}
+				const row = { ...questionsTable.get(id), ...body, id };
+				questionsTable.set(id, row);
+				calls.push({ op: 'updateQuestion', id, body });
+				return { data: row };
+			},
+			deleteQuestion: async (id) => {
+				maybeFail('deleteQuestion', { id });
+				questionsTable.delete(id);
+				calls.push({ op: 'deleteQuestion', id });
+				return { deleted: [{ id }] };
+			},
+			createEmail: async (body) => {
+				maybeFail('createEmail', { body });
+				const id = `email-db-${seq++}`;
+				const row = { id, ...body };
+				emailsTable.set(id, row);
+				calls.push({ op: 'createEmail', id, body });
+				return { data: row };
+			},
+			updateEmail: async (id, body) => {
+				maybeFail('updateEmail', { id, body });
+				if (!emailsTable.has(id)) {
+					throw new Error(`Missing email ${id}`);
+				}
+				const row = { ...emailsTable.get(id), ...body, id };
+				emailsTable.set(id, row);
+				calls.push({ op: 'updateEmail', id, body });
+				return { data: row };
+			},
+			deleteEmail: async (id) => {
+				maybeFail('deleteEmail', { id });
+				emailsTable.delete(id);
+				calls.push({ op: 'deleteEmail', id });
+				return { deleted: [{ id }] };
+			}
+		}
+	};
+}
+
+test('reconcileVolunteerEventGraph checkpoints created role and shift IDs so fail-then-retry produces zero duplicates', async () => {
+	const { calls, tables, setFailRule, api } = createStatefulMockApi();
+
+	const baseEventDetails = {
+		title: 'Community Repair Ride',
+		slug: 'community-repair-ride',
+		summary: 'Neighborhood bike tune-up',
+		description: 'Full event description',
+		eventTypeSlug: 'ride',
+		hostGroupId: '',
+		status: 'draft',
+		eventStart: '2026-10-12T08:00',
+		eventEnd: '2026-10-12T14:00',
+		timezone: 'America/Phoenix',
+		locationName: 'Civic Park',
+		locationAddress: '500 Central Ave'
+	};
+
+	let opportunitiesState = [
+		{
+			id: 'local-opp-1',
+			title: 'Course Marshal',
+			description: 'Intersection safety',
+			opportunityType: 'marshal',
+			requiresApproval: false,
+			autoConfirmAttendance: true,
+			minVolunteers: '1',
+			maxVolunteers: '6',
+			waitlistLimit: '',
+			locationName: 'Civic Park',
+			locationNotes: '',
+			shifts: [
+				{
+					id: 'local-shift-1',
+					startsAt: '2026-10-12T08:00',
+					endsAt: '2026-10-12T10:00',
+					timezone: 'America/Phoenix',
+					capacity: '3',
+					locationName: 'North Gate',
+					locationAddress: '',
+					notes: 'Wave 1'
+				},
+				{
+					id: 'local-shift-2',
+					startsAt: '2026-10-12T10:00',
+					endsAt: '2026-10-12T12:00',
+					timezone: 'America/Phoenix',
+					capacity: '3',
+					locationName: 'South Gate',
+					locationAddress: '',
+					notes: 'Wave 2'
+				}
+			]
+		},
+		{
+			id: 'local-opp-2',
+			title: 'Check-In Table',
+			description: 'Greet volunteers',
+			opportunityType: 'coordination',
+			requiresApproval: false,
+			autoConfirmAttendance: true,
+			minVolunteers: '1',
+			maxVolunteers: '4',
+			waitlistLimit: '',
+			locationName: 'Civic Park',
+			locationNotes: '',
+			shifts: [
+				{
+					id: 'local-shift-3',
+					startsAt: '2026-10-12T07:30',
+					endsAt: '2026-10-12T09:30',
+					timezone: 'America/Phoenix',
+					capacity: '2',
+					locationName: 'Welcome Tent',
+					locationAddress: '',
+					notes: 'Early check-in'
+				}
+			]
+		}
+	];
+
+	let questionsState = [
+		{
+			id: 'local-q-1',
+			fieldKey: 'vest-size',
+			label: 'Safety vest size',
+			helpText: '',
+			fieldType: 'select',
+			isRequired: true,
+			optionsRaw: 'S\nM\nL',
+			optionDraft: '',
+			opportunityId: 'local-opp-1'
+		}
+	];
+
+	let emailsState = [
+		{
+			id: 'local-email-1',
+			emailType: 'reminder',
+			sendOffsetMinutes: 1440,
+			subject: 'Reminder for {{event_title}}',
+			body: 'See you at Civic Park!',
+			requireConfirmation: false,
+			surveyUrl: '',
+			lastSentAt: null
+		}
+	];
+
+	let persistedSnapshot = createPersistedSnapshot();
+
+	// Attempt 1: Role 1 + Shift 1 succeed, then Shift 2 fails mid-reconcile
+	let shiftCreateAttempts = 0;
+	setFailRule((op) => {
+		if (op === 'createShift') {
+			shiftCreateAttempts += 1;
+			if (shiftCreateAttempts === 2) {
+				throw new Error('Transient network failure while creating second shift');
+			}
+		}
+	});
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-retry-1',
+				eventDetails: baseEventDetails,
+				targetStatus: 'draft',
+				opportunities: opportunitiesState,
+				customQuestions: questionsState,
+				eventEmails: emailsState,
+				persistedSnapshot,
+				onCheckpoint(cp) {
+					opportunitiesState = cp.opportunities;
+					questionsState = cp.customQuestions;
+					emailsState = cp.eventEmails;
+					persistedSnapshot = cp.persistedSnapshot;
+				},
+				api
+			}),
+		/Transient network failure while creating second shift/
+	);
+
+	assert.equal(tables.opportunities.size, 1, 'Role 1 created once in Attempt 1');
+	assert.equal(tables.shifts.size, 1, 'Shift 1 created once in Attempt 1');
+	assert.equal(opportunitiesState[0].id, 'opp-db-1', 'Checkpointed Role 1 remote ID');
+	assert.equal(opportunitiesState[0].shifts[0].id, 'shift-db-2', 'Checkpointed Shift 1 remote ID');
+	assert.equal(opportunitiesState[0].shifts[1].id, 'local-shift-2', 'Uncreated Shift 2 retained');
+	assert.equal(opportunitiesState[1].id, 'local-opp-2', 'Unprocessed Role 2 retained');
+	assert.equal(
+		questionsState[0].opportunityId,
+		'opp-db-1',
+		'Role-scoped question remapped to checkpointed Role 1 ID'
+	);
+
+	// Attempt 2: Shift 2 + Role 2 + Shift 3 + Question 1 succeed, then Email 1 fails
+	setFailRule((op) => {
+		if (op === 'createEmail') {
+			throw new Error('Transient failure while creating scheduled email');
+		}
+	});
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-retry-1',
+				eventDetails: baseEventDetails,
+				targetStatus: 'draft',
+				opportunities: opportunitiesState,
+				customQuestions: questionsState,
+				eventEmails: emailsState,
+				persistedSnapshot,
+				onCheckpoint(cp) {
+					opportunitiesState = cp.opportunities;
+					questionsState = cp.customQuestions;
+					emailsState = cp.eventEmails;
+					persistedSnapshot = cp.persistedSnapshot;
+				},
+				api
+			}),
+		/Transient failure while creating scheduled email/
+	);
+
+	assert.equal(tables.opportunities.size, 2, 'Exactly 2 roles exist after Attempt 2');
+	assert.equal(tables.shifts.size, 3, 'Exactly 3 shifts exist after Attempt 2');
+	assert.equal(tables.questions.size, 1, 'Exactly 1 question exists after Attempt 2');
+	assert.equal(tables.emails.size, 0, 'Email not yet created');
+
+	// Attempt 3: Full retry succeeds cleanly without duplicating any previously created entity
+	setFailRule(null);
+	const finalResult = await reconcileVolunteerEventGraph({
+		eventId: 'event-retry-1',
+		eventDetails: baseEventDetails,
+		targetStatus: 'published',
+		opportunities: opportunitiesState,
+		customQuestions: questionsState,
+		eventEmails: emailsState,
+		persistedSnapshot,
+		onCheckpoint(cp) {
+			opportunitiesState = cp.opportunities;
+			questionsState = cp.customQuestions;
+			emailsState = cp.eventEmails;
+			persistedSnapshot = cp.persistedSnapshot;
+		},
+		api
+	});
+
+	assert.equal(tables.opportunities.size, 2, 'No duplicate roles after retry');
+	assert.equal(tables.shifts.size, 3, 'No duplicate shifts after retry');
+	assert.equal(tables.questions.size, 1, 'No duplicate questions after retry');
+	assert.equal(tables.emails.size, 1, 'Scheduled email created once on final retry');
+
+	assert.equal(
+		calls.filter((c) => c.op === 'createOpportunity').length,
+		2,
+		'createOpportunity called at most once per logical role across all 3 attempts'
+	);
+	assert.equal(
+		calls.filter((c) => c.op === 'createShift').length,
+		3,
+		'createShift succeeded once per logical shift across all 3 attempts'
+	);
+	assert.equal(finalResult.opportunities.length, 2);
+	assert.equal(finalResult.opportunities[0].shifts.length, 2);
+	assert.equal(finalResult.opportunities[1].shifts.length, 1);
+	assert.equal(finalResult.customQuestions[0].opportunityId, 'opp-db-1');
+});
+
+test('reconcileVolunteerEventGraph is retry-safe even when caller retries with unmutated input arrays and shared persistedSnapshot', async () => {
+	const { tables, setFailRule, api } = createStatefulMockApi();
+
+	const frozenInputs = {
+		opportunities: [
+			{
+				id: 'draft-role-a',
+				title: 'Sweep Rider',
+				opportunityType: 'marshal',
+				shifts: [
+					{
+						id: 'draft-shift-a1',
+						startsAt: '2026-11-05T09:00',
+						endsAt: '2026-11-05T11:00',
+						timezone: 'UTC'
+					}
+				]
+			},
+			{
+				id: 'draft-role-b',
+				title: 'Mechanic',
+				opportunityType: 'repair',
+				shifts: [
+					{
+						id: 'draft-shift-b1',
+						startsAt: '2026-11-05T09:00',
+						endsAt: '2026-11-05T12:00',
+						timezone: 'UTC'
+					}
+				]
+			}
+		],
+		customQuestions: [
+			{
+				id: 'draft-question-a',
+				fieldKey: 'tools',
+				label: 'Bringing repair stand?',
+				fieldType: 'text',
+				isRequired: false,
+				optionsRaw: '',
+				opportunityId: 'draft-role-b'
+			}
+		]
+	};
+
+	const sharedSnapshot = createPersistedSnapshot();
+
+	// Fail when creating second role after first role + its shift already succeeded
+	let oppCreates = 0;
+	setFailRule((op) => {
+		if (op === 'createOpportunity') {
+			oppCreates += 1;
+			if (oppCreates === 2) {
+				throw new Error('Second role create failed');
+			}
+		}
+	});
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-retry-unmutated',
+				eventDetails: {
+					title: 'Autumn Sweep',
+					slug: 'autumn-sweep',
+					eventTypeSlug: 'ride',
+					status: 'draft',
+					eventStart: '2026-11-05T09:00',
+					eventEnd: '2026-11-05T12:00',
+					timezone: 'UTC'
+				},
+				targetStatus: 'draft',
+				opportunities: structuredClone(frozenInputs.opportunities),
+				customQuestions: structuredClone(frozenInputs.customQuestions),
+				eventEmails: [],
+				persistedSnapshot: sharedSnapshot,
+				api
+			}),
+		/Second role create failed/
+	);
+
+	assert.equal(tables.opportunities.size, 1);
+	assert.equal(tables.shifts.size, 1);
+
+	// Retry passing brand-new clones with the original local IDs ('draft-role-a', 'draft-shift-a1')
+	setFailRule(null);
+	const retried = await reconcileVolunteerEventGraph({
+		eventId: 'event-retry-unmutated',
+		eventDetails: {
+			title: 'Autumn Sweep',
+			slug: 'autumn-sweep',
+			eventTypeSlug: 'ride',
+			status: 'draft',
+			eventStart: '2026-11-05T09:00',
+			eventEnd: '2026-11-05T12:00',
+			timezone: 'UTC'
+		},
+		targetStatus: 'published',
+		opportunities: structuredClone(frozenInputs.opportunities),
+		customQuestions: structuredClone(frozenInputs.customQuestions),
+		eventEmails: [],
+		persistedSnapshot: sharedSnapshot,
+		api
+	});
+
+	assert.equal(tables.opportunities.size, 2, 'Zero duplicate roles when retrying with local IDs');
+	assert.equal(tables.shifts.size, 2, 'Zero duplicate shifts when retrying with local IDs');
+	assert.equal(tables.questions.size, 1);
+	assert.equal(retried.customQuestions[0].opportunityId, retried.opportunities[1].id);
+});
+
+test('reconcileVolunteerEventGraph keeps draft status on mid-publish child failure and avoids empty-ID collisions on retry', async () => {
+	const { calls, tables, setFailRule, api } = createStatefulMockApi();
+	const sharedSnapshot = createPersistedSnapshot();
+	let latestCheckpointStatus = 'draft';
+
+	const idLessOpportunities = [
+		{
+			id: '',
+			title: 'Route Marshal',
+			opportunityType: 'marshal',
+			shifts: [
+				{
+					id: '',
+					startsAt: '2026-12-01T08:00',
+					endsAt: '2026-12-01T10:00',
+					timezone: 'UTC'
+				}
+			]
+		},
+		{
+			id: '',
+			title: 'Water Station',
+			opportunityType: 'hospitality',
+			shifts: [
+				{
+					id: '',
+					startsAt: '2026-12-01T09:00',
+					endsAt: '2026-12-01T11:00',
+					timezone: 'UTC'
+				}
+			]
+		}
+	];
+
+	let shiftCreates = 0;
+	setFailRule((op) => {
+		if (op === 'createShift') {
+			shiftCreates += 1;
+			if (shiftCreates === 2) {
+				throw new Error('Water station shift failed during publish');
+			}
+		}
+	});
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-draft-publish-retry',
+				eventDetails: {
+					title: 'Winter Solstice Ride',
+					slug: 'winter-solstice-ride',
+					eventTypeSlug: 'ride',
+					status: 'draft',
+					eventStart: '2026-12-01T08:00',
+					eventEnd: '2026-12-01T12:00',
+					timezone: 'UTC'
+				},
+				currentStatus: 'draft',
+				targetStatus: 'published',
+				opportunities: structuredClone(idLessOpportunities),
+				customQuestions: [],
+				eventEmails: [],
+				persistedSnapshot: sharedSnapshot,
+				onCheckpoint(cp) {
+					latestCheckpointStatus = cp.status;
+				},
+				api
+			}),
+		/Water station shift failed during publish/
+	);
+
+	// Event must NOT be prematurely promoted to 'published' while child writes failed
+	assert.equal(
+		calls.filter((c) => c.op === 'updateEvent').length,
+		0,
+		'Draft event is not promoted to published when a child write fails'
+	);
+	assert.equal(latestCheckpointStatus, 'draft');
+	assert.equal(tables.opportunities.size, 2);
+	assert.equal(tables.shifts.size, 1);
+	assert.equal(sharedSnapshot.opportunityIdByLocalId.has(''), false);
+	assert.equal(sharedSnapshot.shiftIdByLocalId.has(''), false);
+
+	// Retry publishing with fresh clones of the id-less roles/shifts
+	setFailRule(null);
+	const published = await reconcileVolunteerEventGraph({
+		eventId: 'event-draft-publish-retry',
+		eventDetails: {
+			title: 'Winter Solstice Ride',
+			slug: 'winter-solstice-ride',
+			eventTypeSlug: 'ride',
+			status: 'draft',
+			eventStart: '2026-12-01T08:00',
+			eventEnd: '2026-12-01T12:00',
+			timezone: 'UTC'
+		},
+		currentStatus: 'draft',
+		targetStatus: 'published',
+		opportunities: structuredClone(idLessOpportunities),
+		customQuestions: [],
+		eventEmails: [],
+		persistedSnapshot: sharedSnapshot,
+		onCheckpoint(cp) {
+			latestCheckpointStatus = cp.status;
+		},
+		api
+	});
+
+	assert.equal(tables.opportunities.size, 2, 'No duplicate roles even when inputs had empty IDs');
+	assert.equal(tables.shifts.size, 2, 'No duplicate shifts even when inputs had empty IDs');
+	assert.equal(published.eventDetails.status, 'published');
+	assert.equal(latestCheckpointStatus, 'published');
+	const updateEventCalls = calls.filter((c) => c.op === 'updateEvent');
+	assert.equal(updateEventCalls.length, 1);
+	assert.equal(updateEventCalls[0].body.status, 'published');
+});

@@ -6,16 +6,14 @@
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import {
 		createVolunteerEvent,
-		createVolunteerOpportunity,
-		createVolunteerShift,
-		createVolunteerCustomQuestion,
-		createVolunteerEventEmail,
 		listVolunteerEvents,
 		listVolunteerOpportunities,
 		listVolunteerShifts,
 		listVolunteerCustomQuestions,
-		listVolunteerEventEmails
+		listVolunteerEventEmails,
+		saveVolunteerEventGraph
 	} from '#lib/services/volunteers';
+	import { createPersistedSnapshot } from '#lib/volunteer/reconcile';
 	import { buildVolunteerCommunicationsContextSnapshot } from '#lib/volunteer/communications-ai';
 	import { VOLUNTEER_MERGE_TAGS } from '#lib/volunteer/merge-tags';
 	import {
@@ -172,6 +170,10 @@
 	let saving = $state(false);
 	let navigatingAfterSave = $state(false);
 	let saveIntent = $state('publish');
+	/** @type {Record<string, any> | null} */
+	let pendingCreatedEvent = $state(null);
+	let pendingPersistedSnapshot = $state(createPersistedSnapshot());
+	let sponsorshipSentForEventId = $state('');
 
 	function currentDraftFingerprint() {
 		return volunteerDraftFingerprint({
@@ -523,8 +525,11 @@
 	async function checkSlugExists(slug) {
 		if (typeof window === 'undefined') return false;
 		try {
+			const excludeParam = pendingCreatedEvent?.id
+				? `&id=neq.${encodeURIComponent(String(pendingCreatedEvent.id))}`
+				: '';
 			const res = await fetch(
-				`/api/v1/volunteer-events?select=id&slug=eq.${encodeURIComponent(slug)}&limit=1`
+				`/api/v1/volunteer-events?select=id&slug=eq.${encodeURIComponent(slug)}${excludeParam}&limit=1`
 			);
 			if (!res.ok) return false;
 			const payload = await res.json().catch(() => ({}));
@@ -958,18 +963,6 @@
 		);
 	}
 
-	function normalizeShiftWindow(startValue, endValue) {
-		const startsAt = toIso(startValue);
-		if (!startsAt) return null;
-		let endsAt = toIso(endValue);
-		const startsAtMs = Date.parse(startsAt);
-		const endsAtMs = endsAt ? Date.parse(endsAt) : NaN;
-		if (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs) {
-			endsAt = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
-		}
-		return { startsAt, endsAt };
-	}
-
 	async function createVolunteerEventWithUniqueSlug(payload) {
 		const baseSlug =
 			slugify(payload?.slug || payload?.title || 'volunteer-event') || 'volunteer-event';
@@ -1139,138 +1132,102 @@
 				eventEndIso = new Date(eventStartMs + 60 * 60 * 1000).toISOString();
 			}
 
-			const eventPayload = {
-				title: eventDetails.title.trim(),
-				slug: eventDetails.slug || slugify(eventDetails.title),
-				summary: eventDetails.summary || null,
-				description: eventDetails.description || null,
-				event_type_slug: eventDetails.eventTypeSlug || 'ride',
-				host_group_id: sponsorshipGroupId ? null : eventDetails.hostGroupId || null,
-				event_start: eventStartIso,
-				event_end: eventEndIso,
-				timezone: eventDetails.timezone,
-				location_name: eventDetails.locationName || null,
-				location_address: eventDetails.locationAddress || null,
-				latitude: numberOrNull(eventDetails.latitude),
-				longitude: numberOrNull(eventDetails.longitude),
-				max_volunteers: numberOrNull(eventDetails.maxVolunteers),
-				status: normalizedStatus,
-				contact_email: eventDetails.contactEmail || null,
-				contact_phone: eventDetails.contactPhone || null,
-				require_signup_approval: !!eventDetails.requireSignupApproval,
-				waitlist_enabled: !!eventDetails.waitlistEnabled,
-				register_notifications: !!eventDetails.registerNotifications,
-				cancel_notifications: !!eventDetails.cancelNotifications,
-				host_user_id: currentUser.id,
-				created_by_user_id: currentUser.id
-			};
+			const hasChildEntities =
+				opportunities.some((op) => op?.title?.trim()) ||
+				customQuestions.some((q) => q?.label?.trim()) ||
+				eventEmails.some((e) => e && (e.subject?.trim() || e.body?.trim()));
 
-			const eventResponse = await createVolunteerEventWithUniqueSlug(eventPayload);
-			const createdEvent = eventResponse?.data ?? eventResponse;
-			if (!createdEvent?.id) throw new Error('Failed to create event.');
+			const isRetryingCreatedEvent = Boolean(pendingCreatedEvent?.id);
+			/** @type {Record<string, any>} */
+			let createdEvent = pendingCreatedEvent ?? {};
+
+			if (!createdEvent.id) {
+				const initialCreateStatus =
+					hasChildEntities && normalizedStatus === 'published' ? 'draft' : normalizedStatus;
+				const eventPayload = {
+					title: eventDetails.title.trim(),
+					slug: eventDetails.slug || slugify(eventDetails.title),
+					summary: eventDetails.summary || null,
+					description: eventDetails.description || null,
+					event_type_slug: eventDetails.eventTypeSlug || 'ride',
+					host_group_id: sponsorshipGroupId ? null : eventDetails.hostGroupId || null,
+					event_start: eventStartIso,
+					event_end: eventEndIso,
+					timezone: eventDetails.timezone,
+					location_name: eventDetails.locationName || null,
+					location_address: eventDetails.locationAddress || null,
+					latitude: numberOrNull(eventDetails.latitude),
+					longitude: numberOrNull(eventDetails.longitude),
+					max_volunteers: numberOrNull(eventDetails.maxVolunteers),
+					status: initialCreateStatus,
+					contact_email: eventDetails.contactEmail || null,
+					contact_phone: eventDetails.contactPhone || null,
+					require_signup_approval: !!eventDetails.requireSignupApproval,
+					waitlist_enabled: !!eventDetails.waitlistEnabled,
+					register_notifications: !!eventDetails.registerNotifications,
+					cancel_notifications: !!eventDetails.cancelNotifications,
+					host_user_id: currentUser.id,
+					created_by_user_id: currentUser.id
+				};
+
+				const eventResponse = await createVolunteerEventWithUniqueSlug(eventPayload);
+				createdEvent = eventResponse?.data ?? eventResponse;
+				if (!createdEvent?.id) throw new Error('Failed to create event.');
+				pendingCreatedEvent = createdEvent;
+				pendingPersistedSnapshot = createPersistedSnapshot();
+				if (createdEvent.slug) {
+					assignSlug(createdEvent.slug);
+				}
+			}
 
 			const eventId = createdEvent.id;
 
-			const opportunityResults = [];
-			for (const opportunity of opportunities) {
-				if (!opportunity.title?.trim()) continue;
-				const opportunityPayload = {
-					event_id: eventId,
-					title: opportunity.title.trim(),
-					description: opportunity.description || null,
-					opportunity_type: opportunity.opportunityType || 'other',
-					requires_approval: !!opportunity.requiresApproval,
-					auto_confirm_attendance: !!opportunity.autoConfirmAttendance,
-					min_volunteers: numberOrNull(opportunity.minVolunteers) ?? 0,
-					max_volunteers: numberOrNull(opportunity.maxVolunteers),
-					waitlist_limit: numberOrNull(opportunity.waitlistLimit),
-					location_name: opportunity.locationName || null,
-					location_notes: opportunity.locationNotes || null
-				};
-
-				const createdOppResponse = await createVolunteerOpportunity(opportunityPayload);
-				const createdOpp = createdOppResponse?.data ?? createdOppResponse;
-				if (createdOpp?.id) {
-					opportunityResults.push({ local: opportunity, remote: createdOpp });
-					for (const shift of opportunity.shifts ?? []) {
-						if (!shift.startsAt && !shift.endsAt) continue;
-						const normalizedShiftWindow = normalizeShiftWindow(
-							shift.startsAt || shift.endsAt,
-							shift.endsAt || shift.startsAt
-						);
-						if (!normalizedShiftWindow) continue;
-						const shiftPayload = {
-							opportunity_id: createdOpp.id,
-							starts_at: normalizedShiftWindow.startsAt,
-							ends_at: normalizedShiftWindow.endsAt,
-							timezone: shift.timezone || eventDetails.timezone,
-							capacity: numberOrNull(shift.capacity),
-							location_name:
-								shift.locationName || opportunity.locationName || eventDetails.locationName || null,
-							location_address: shift.locationAddress || eventDetails.locationAddress || null,
-							notes: shift.notes || null
-						};
-						await createVolunteerShift(shiftPayload);
+			if (isRetryingCreatedEvent || hasChildEntities || createdEvent.status !== normalizedStatus) {
+				const reconciled = await saveVolunteerEventGraph({
+					eventId,
+					eventDetails: {
+						...eventDetails,
+						slug: eventDetails.slug || createdEvent.slug || slugify(eventDetails.title),
+						hostGroupId: sponsorshipGroupId ? '' : eventDetails.hostGroupId
+					},
+					currentStatus: String(createdEvent.status || 'draft'),
+					targetStatus: normalizedStatus,
+					opportunities,
+					customQuestions,
+					eventEmails,
+					persistedSnapshot: pendingPersistedSnapshot,
+					onCheckpoint(checkpoint) {
+						if (checkpoint.eventRecord && typeof checkpoint.eventRecord === 'object') {
+							createdEvent = { ...createdEvent, ...checkpoint.eventRecord };
+							pendingCreatedEvent = createdEvent;
+						} else if (checkpoint.status && createdEvent) {
+							createdEvent = { ...createdEvent, status: checkpoint.status };
+							pendingCreatedEvent = createdEvent;
+						}
+						opportunities = checkpoint.opportunities;
+						customQuestions = checkpoint.customQuestions;
+						eventEmails = checkpoint.eventEmails;
+						pendingPersistedSnapshot = checkpoint.persistedSnapshot;
 					}
+				});
+
+				if (reconciled.eventRecord && typeof reconciled.eventRecord === 'object') {
+					createdEvent = { ...createdEvent, ...reconciled.eventRecord };
 				}
-			}
-
-			const createdOpportunityIds = new Map(
-				opportunityResults.map(({ local, remote }) => [String(local.id), remote.id])
-			);
-
-			const usedQuestionKeys = new Set();
-			for (const [index, question] of customQuestions.entries()) {
-				if (!question.label?.trim()) continue;
-				const optionsArray = (question.optionsRaw || '')
-					.split(/\r?\n|,/)
-					.map((item) => item.trim())
-					.filter(Boolean);
-				const resolvedOpportunityId = question.opportunityId
-					? (createdOpportunityIds.get(String(question.opportunityId)) ?? null)
-					: null;
-				const baseKey = ensureFieldKey(
-					question.fieldKey || question.label,
-					`question-${index + 1}`
-				);
-				let uniqueKey = baseKey;
-				let keySuffix = 2;
-				while (usedQuestionKeys.has(uniqueKey)) {
-					uniqueKey = `${baseKey}-${keySuffix++}`;
-				}
-				usedQuestionKeys.add(uniqueKey);
-				const payload = {
-					event_id: eventId,
-					opportunity_id: resolvedOpportunityId,
-					field_key: uniqueKey,
-					label: question.label.trim(),
-					help_text: question.helpText || null,
-					field_type: question.fieldType || 'text',
-					is_required: !!question.isRequired,
-					options: optionsArray.length ? optionsArray : null,
-					position: index
+				createdEvent = {
+					...createdEvent,
+					slug: createdEvent.slug || reconciled.eventDetails?.slug || eventDetails.slug,
+					status: normalizedStatus
 				};
-				await createVolunteerCustomQuestion(payload);
+				pendingCreatedEvent = createdEvent;
+				opportunities = reconciled.opportunities;
+				customQuestions = reconciled.customQuestions;
+				eventEmails = reconciled.eventEmails;
+				pendingPersistedSnapshot = reconciled.persistedSnapshot;
 			}
 
-			for (const email of eventEmails) {
-				if (!email.subject?.trim() && !email.body?.trim()) continue;
-				const normalizedType =
-					email.emailType === 'thankyou' ? 'thank_you' : email.emailType || 'reminder';
-				const payload = {
-					event_id: eventId,
-					email_type: normalizedType,
-					send_offset_minutes: Number(email.sendOffsetMinutes) || 0,
-					subject: email.subject || '',
-					body: email.body || '',
-					require_confirmation: !!email.requireConfirmation,
-					survey_url: email.surveyUrl || null
-				};
-				await createVolunteerEventEmail(payload);
-			}
-
-			let sponsorshipQueued = false;
-			if (sponsorshipGroupId) {
+			let sponsorshipQueued = sponsorshipSentForEventId === String(eventId);
+			if (sponsorshipGroupId && !sponsorshipQueued) {
 				const sponsorshipRes = await fetch('/api/event-sponsorship-requests', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -1286,6 +1243,7 @@
 					console.warn('Volunteer event saved, but sponsorship request failed:', sponsorshipJson);
 				} else {
 					sponsorshipQueued = true;
+					sponsorshipSentForEventId = String(eventId);
 				}
 			}
 

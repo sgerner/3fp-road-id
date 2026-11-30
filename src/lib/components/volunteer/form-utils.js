@@ -100,6 +100,10 @@ export function buildEventUpdatePayload(patch) {
 	if ('longitude' in patch) payload.longitude = numberOrNull(patch.longitude);
 	if ('contactEmail' in patch) payload.contact_email = stringOrNull(patch.contactEmail);
 	if ('contactPhone' in patch) payload.contact_phone = stringOrNull(patch.contactPhone);
+	if ('registerNotifications' in patch)
+		payload.register_notifications = ensureBoolean(patch.registerNotifications);
+	if ('cancelNotifications' in patch)
+		payload.cancel_notifications = ensureBoolean(patch.cancelNotifications);
 	return payload;
 }
 export function mapShiftRecordToFormDetails(record) {

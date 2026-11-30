@@ -532,11 +532,25 @@
 			const reconciled = await saveVolunteerEventGraph({
 				eventId,
 				eventDetails,
+				currentStatus: persistedStatus,
 				targetStatus: normalizedTargetStatus,
 				opportunities,
 				customQuestions,
 				eventEmails,
-				persistedSnapshot
+				persistedSnapshot,
+				onCheckpoint(checkpoint) {
+					if (checkpoint.eventRecord && typeof checkpoint.eventRecord === 'object') {
+						eventRecord = { ...eventRecord, ...checkpoint.eventRecord };
+					}
+					if (checkpoint.status) {
+						persistedStatus = checkpoint.status;
+						eventDetails = { ...eventDetails, status: checkpoint.status };
+					}
+					opportunities = checkpoint.opportunities;
+					customQuestions = checkpoint.customQuestions;
+					eventEmails = checkpoint.eventEmails;
+					persistedSnapshot = checkpoint.persistedSnapshot;
+				}
 			});
 
 			if (reconciled.eventRecord && typeof reconciled.eventRecord === 'object') {
