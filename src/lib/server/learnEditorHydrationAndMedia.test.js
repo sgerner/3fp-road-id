@@ -51,6 +51,7 @@ function getTextContent(node) {
 async function launchChromiumOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
+		'--disable-gpu',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
 		'--disable-webgl',

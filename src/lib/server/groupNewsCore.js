@@ -59,6 +59,27 @@ function isValidEmailAddress(value) {
 }
 
 export const GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES = ['active', 'past_due', 'cancelled'];
+const GROUP_UPDATE_SOURCE = 'group_update';
+const GROUP_UPDATE_AUDIENCE_PAGE_SIZE = 1000;
+const GROUP_UPDATE_PROFILE_BATCH_SIZE = 200;
+const GROUP_UPDATE_DELIVERY_BATCH_SIZE = 1000;
+const GROUP_UPDATE_SEND_BATCH_LIMIT = 25;
+
+/**
+ * @param {(from: number, to: number) => PromiseLike<{ data: any[] | null, error: any }>} buildPageQuery
+ * @param {number} [pageSize]
+ */
+async function fetchPagedQueryRows(buildPageQuery, pageSize = GROUP_UPDATE_AUDIENCE_PAGE_SIZE) {
+	/** @type {any[]} */
+	const rows = [];
+	for (let offset = 0; ; offset += pageSize) {
+		const { data, error: queryError } = await buildPageQuery(offset, offset + pageSize - 1);
+		if (queryError) throw queryError;
+		const page = data ?? [];
+		rows.push(...page);
+		if (page.length < pageSize) return rows;
+	}
+}
 
 export function slugifyGroupNews(value) {
 	return safeTrim(value)
@@ -388,15 +409,17 @@ export async function listGroupUpdateEmailRecipients(
 	const normalizedStatuses = normalizeGroupUpdateEmailAudienceStatuses(statuses);
 
 	const nowMs = Date.now();
-	const { data: memberships, error: membershipError } = await supabase
-		.from('group_memberships')
-		.select('id,user_id,status,started_at,ends_at,created_at')
-		.eq('group_id', groupId)
-		.in('status', normalizedStatuses);
+	const memberships = await fetchPagedQueryRows((from, to) =>
+		supabase
+			.from('group_memberships')
+			.select('id,user_id,status,started_at,ends_at,created_at')
+			.eq('group_id', groupId)
+			.in('status', normalizedStatuses)
+			.order('id', { ascending: true })
+			.range(from, to)
+	);
 
-	if (membershipError) throw membershipError;
-
-	const activeMemberships = [...(memberships ?? [])]
+	const activeMemberships = [...memberships]
 		.filter((row) => {
 			if (!row?.user_id) return false;
 			if (!row.ends_at) return true;
@@ -406,7 +429,8 @@ export async function listGroupUpdateEmailRecipients(
 		.sort((left, right) => {
 			const leftTime = new Date(left?.started_at || left?.created_at || 0).getTime();
 			const rightTime = new Date(right?.started_at || right?.created_at || 0).getTime();
-			return rightTime - leftTime;
+			if (rightTime !== leftTime) return rightTime - leftTime;
+			return String(right?.id || '').localeCompare(String(left?.id || ''));
 		});
 
 	const membershipByUserId = new Map();
@@ -419,14 +443,22 @@ export async function listGroupUpdateEmailRecipients(
 	const userIds = [...membershipByUserId.keys()];
 	if (!userIds.length) return [];
 
-	const { data: profiles, error: profileError } = await supabase
-		.from('profiles')
-		.select('user_id,email,full_name')
-		.in('user_id', userIds);
+	/** @type {any[]} */
+	const profiles = [];
+	for (let offset = 0; offset < userIds.length; offset += GROUP_UPDATE_PROFILE_BATCH_SIZE) {
+		const userIdBatch = userIds.slice(offset, offset + GROUP_UPDATE_PROFILE_BATCH_SIZE);
+		const batchProfiles = await fetchPagedQueryRows((from, to) =>
+			supabase
+				.from('profiles')
+				.select('user_id,email,full_name')
+				.in('user_id', userIdBatch)
+				.order('user_id', { ascending: true })
+				.range(from, to)
+		);
+		profiles.push(...batchProfiles);
+	}
 
-	if (profileError) throw profileError;
-
-	const profilesByUserId = new Map((profiles ?? []).map((profile) => [profile.user_id, profile]));
+	const profilesByUserId = new Map(profiles.map((profile) => [profile.user_id, profile]));
 
 	return userIds
 		.map((userId) => {
@@ -485,7 +517,7 @@ export async function buildGroupUpdateEmailSnapshot({
 		subjectLine,
 		bodyMarkdown,
 		audienceFilters: {
-			source: 'group_update',
+			source: GROUP_UPDATE_SOURCE,
 			group_news_post_id: post.id,
 			group_news_post_slug: post.slug,
 			is_private: isPrivatePost,
@@ -550,16 +582,219 @@ export async function queueGroupUpdateEmailBatch(
 		updated_at: nowIso
 	}));
 
-	const { error: deliveryError } = await serviceSupabase
-		.from('group_membership_email_sends')
-		.insert(deliveries);
+	for (let offset = 0; offset < deliveries.length; offset += GROUP_UPDATE_DELIVERY_BATCH_SIZE) {
+		const deliveryBatch = deliveries.slice(offset, offset + GROUP_UPDATE_DELIVERY_BATCH_SIZE);
+		const { error: deliveryError } = await serviceSupabase
+			.from('group_membership_email_sends')
+			.insert(deliveryBatch);
 
-	if (deliveryError) {
-		await serviceSupabase.from('group_membership_emails').delete().eq('id', email.id);
-		throw deliveryError;
+		if (deliveryError) {
+			await serviceSupabase.from('group_membership_emails').delete().eq('id', email.id);
+			throw deliveryError;
+		}
 	}
 
 	return { emailId: email.id, queuedCount: deliveries.length };
+}
+
+async function markDueGroupUpdateCampaignsAsSending(supabase) {
+	const nowIso = new Date().toISOString();
+	const { error: updateError } = await supabase
+		.from('group_membership_emails')
+		.update({
+			status: 'sending',
+			updated_at: nowIso
+		})
+		.eq('status', 'scheduled')
+		.lte('scheduled_at', nowIso)
+		.contains('audience_filters', { source: GROUP_UPDATE_SOURCE });
+
+	if (updateError) throw updateError;
+}
+
+async function refreshGroupUpdateCampaignStatus(supabase, emailId) {
+	const sends = await fetchPagedQueryRows((from, to) =>
+		supabase
+			.from('group_membership_email_sends')
+			.select('id,send_state')
+			.eq('email_id', emailId)
+			.order('id', { ascending: true })
+			.range(from, to)
+	);
+
+	const summary = sends.reduce(
+		(state, send) => {
+			if (send.send_state === 'pending') state.pending += 1;
+			else if (send.send_state === 'sent') state.sent += 1;
+			else if (send.send_state === 'failed') state.failed += 1;
+			else if (send.send_state === 'skipped') state.skipped += 1;
+			return state;
+		},
+		{ pending: 0, sent: 0, failed: 0, skipped: 0 }
+	);
+
+	const nextStatus = summary.pending > 0 ? 'sending' : summary.failed > 0 ? 'failed' : 'sent';
+	const finishedAt = summary.pending === 0 ? new Date().toISOString() : null;
+
+	const { error: updateError } = await supabase
+		.from('group_membership_emails')
+		.update({
+			status: nextStatus,
+			sent_count: summary.sent,
+			failed_count: summary.failed,
+			sent_at: finishedAt,
+			updated_at: new Date().toISOString()
+		})
+		.eq('id', emailId);
+
+	if (updateError) throw updateError;
+}
+
+/**
+ * @param {any} supabase
+ * @param {{
+ *   sendEmail: (payload: any, options?: any) => Promise<any>,
+ *   fetch?: typeof fetch,
+ *   batchLimit?: number
+ * }} options
+ */
+export async function processQueuedGroupUpdateEmails(
+	supabase,
+	{ sendEmail, fetch: fetchImpl, batchLimit = GROUP_UPDATE_SEND_BATCH_LIMIT }
+) {
+	const safeBatchLimit = Math.max(
+		1,
+		Number.parseInt(String(batchLimit), 10) || GROUP_UPDATE_SEND_BATCH_LIMIT
+	);
+	await markDueGroupUpdateCampaignsAsSending(supabase);
+
+	const { data: campaignRows, error: campaignsError } = await supabase
+		.from('group_membership_emails')
+		.select('id,group_id,campaign_name,subject_template,body_template,audience_filters,status')
+		.eq('status', 'sending')
+		.contains('audience_filters', { source: GROUP_UPDATE_SOURCE })
+		.order('scheduled_at', { ascending: true })
+		.limit(safeBatchLimit);
+
+	if (campaignsError) throw campaignsError;
+
+	const campaignIds = (campaignRows ?? []).map((row) => row.id).filter(Boolean);
+	if (!campaignIds.length) {
+		return {
+			processed: 0,
+			sent: 0,
+			failed: 0,
+			skipped: 0
+		};
+	}
+
+	const campaignsById = new Map((campaignRows ?? []).map((row) => [row.id, row]));
+
+	const { data: sends, error: sendsError } = await supabase
+		.from('group_membership_email_sends')
+		.select('id,email_id,recipient_email,created_at')
+		.eq('send_state', 'pending')
+		.in('email_id', campaignIds)
+		.order('created_at', { ascending: true })
+		.order('id', { ascending: true })
+		.limit(safeBatchLimit);
+
+	if (sendsError) throw sendsError;
+
+	let sent = 0;
+	let failed = 0;
+	let skipped = 0;
+	const touchedEmailIds = new Set();
+	const renderedByCampaignId = new Map();
+
+	for (const send of sends ?? []) {
+		const emailCampaign = campaignsById.get(send.email_id);
+		if (!emailCampaign || emailCampaign.status !== 'sending') continue;
+
+		touchedEmailIds.add(emailCampaign.id);
+		const nowIso = new Date().toISOString();
+		const recipientEmail = safeTrim(send.recipient_email).toLowerCase();
+
+		if (!isValidEmailAddress(recipientEmail)) {
+			const { error: skipError } = await supabase
+				.from('group_membership_email_sends')
+				.update({
+					send_state: 'skipped',
+					error_text: 'Missing valid recipient email.',
+					updated_at: nowIso
+				})
+				.eq('id', send.id);
+			if (skipError) {
+				console.error('Unable to mark invalid group update email send as skipped', skipError);
+			}
+			skipped += 1;
+			continue;
+		}
+
+		try {
+			let content = renderedByCampaignId.get(emailCampaign.id);
+			if (!content) {
+				content = await renderGroupUpdateEmailContent(emailCampaign);
+				renderedByCampaignId.set(emailCampaign.id, content);
+			}
+			await sendEmail(
+				{
+					to: recipientEmail,
+					subject: emailCampaign.subject_template,
+					html: content.html,
+					text: content.text,
+					tags: [
+						{ Name: 'context', Value: 'group-update' },
+						{ Name: 'group_membership_email_id', Value: String(emailCampaign.id) }
+					],
+					branding: content.branding
+				},
+				{ fetch: fetchImpl }
+			);
+
+			const { error: updateError } = await supabase
+				.from('group_membership_email_sends')
+				.update({
+					send_state: 'sent',
+					error_text: null,
+					sent_at: nowIso,
+					updated_at: nowIso
+				})
+				.eq('id', send.id);
+			if (updateError) {
+				console.error('Unable to store sent group update email send', updateError);
+			}
+			sent += 1;
+		} catch (sendError) {
+			const { error: updateError } = await supabase
+				.from('group_membership_email_sends')
+				.update({
+					send_state: 'failed',
+					error_text: sendError?.message || 'Email send failed.',
+					updated_at: nowIso
+				})
+				.eq('id', send.id);
+			if (updateError) {
+				console.error('Unable to store failed group update email send', updateError);
+			}
+			failed += 1;
+		}
+	}
+
+	for (const emailId of touchedEmailIds) {
+		try {
+			await refreshGroupUpdateCampaignStatus(supabase, emailId);
+		} catch (refreshError) {
+			console.error('Unable to refresh group update email campaign status', refreshError);
+		}
+	}
+
+	return {
+		processed: (sends ?? []).length,
+		sent,
+		failed,
+		skipped
+	};
 }
 
 export async function renderGroupUpdateEmailContent(emailCampaign) {
