@@ -744,30 +744,38 @@ async function rollbackUnifiedSaveMutations({
 		if (error) errors.push(error.message || `Failed to re-insert tier ${deletedTierSnap.id}.`);
 	}
 
-	const originalDefaultTierIds = new Set(
-		(existingTiers || [])
-			.filter((tier) => tier?.is_default === true && tier?.is_active !== false)
-			.map((tier) => tier.id)
-	);
-	if (beforeProgram.default_tier_id) {
-		const matchingOriginal = (existingTiers || []).find(
-			(tier) => tier?.id === beforeProgram.default_tier_id && tier?.is_active !== false
+	if (
+		touchedProgram ||
+		mutatedBeforeTiers.length > 0 ||
+		hardDeletedTiers.length > 0 ||
+		createdTierIds.length > 0
+	) {
+		const originalDefaultTierIds = new Set(
+			(existingTiers || [])
+				.filter((tier) => tier?.is_default === true && tier?.is_active !== false)
+				.map((tier) => tier.id)
 		);
-		if (matchingOriginal) {
-			originalDefaultTierIds.add(matchingOriginal.id);
+		if (beforeProgram.default_tier_id) {
+			const matchingOriginal = (existingTiers || []).find(
+				(tier) => tier?.id === beforeProgram.default_tier_id && tier?.is_active !== false
+			);
+			if (matchingOriginal) {
+				originalDefaultTierIds.add(matchingOriginal.id);
+			}
 		}
-	}
-	for (const defaultId of originalDefaultTierIds) {
-		const origTier = (existingTiers || []).find((tier) => tier?.id === defaultId);
-		const { error } = await serviceSupabase
-			.from('group_membership_tiers')
-			.update({
-				is_default: true,
-				...(origTier?.updated_at !== undefined ? { updated_at: origTier.updated_at } : {})
-			})
-			.eq('id', defaultId)
-			.eq('program_id', beforeProgram.id);
-		if (error) errors.push(error.message || `Failed to restore default flag on tier ${defaultId}.`);
+		for (const defaultId of originalDefaultTierIds) {
+			const origTier = (existingTiers || []).find((tier) => tier?.id === defaultId);
+			const { error } = await serviceSupabase
+				.from('group_membership_tiers')
+				.update({
+					is_default: true,
+					...(origTier?.updated_at !== undefined ? { updated_at: origTier.updated_at } : {})
+				})
+				.eq('id', defaultId)
+				.eq('program_id', beforeProgram.id);
+			if (error)
+				errors.push(error.message || `Failed to restore default flag on tier ${defaultId}.`);
+		}
 	}
 
 	if (touchedProgram || hardDeletedTiers.length > 0 || createdTierIds.length > 0) {
@@ -864,12 +872,33 @@ export async function executeUnifiedProgramAndTiersSave({
 	}
 
 	if (validatedTierDeletes.length > 0) {
-		const { data: referencedMemberships, error: referencedMembershipsError } = await serviceSupabase
-			.from('group_memberships')
-			.select('id,tier_id,status')
-			.in('tier_id', Array.from(deletedTierIdSet));
+		const deletedIds = Array.from(deletedTierIdSet);
+		const [
+			{ data: referencedMemberships, error: referencedMembershipsError },
+			{ data: referencedApplications, error: referencedApplicationsError },
+			{ data: referencedTierChanges, error: referencedTierChangesError }
+		] = await Promise.all([
+			serviceSupabase
+				.from('group_memberships')
+				.select('id,tier_id,status')
+				.in('tier_id', deletedIds),
+			serviceSupabase
+				.from('group_membership_applications')
+				.select('id,selected_tier_id')
+				.in('selected_tier_id', deletedIds),
+			serviceSupabase
+				.from('group_membership_tier_change_requests')
+				.select('id,requested_tier_id')
+				.in('requested_tier_id', deletedIds)
+		]);
 		if (referencedMembershipsError) {
 			return { ok: false, status: 400, error: referencedMembershipsError.message };
+		}
+		if (referencedApplicationsError) {
+			return { ok: false, status: 400, error: referencedApplicationsError.message };
+		}
+		if (referencedTierChangesError) {
+			return { ok: false, status: 400, error: referencedTierChangesError.message };
 		}
 		const liveStatuses = new Set(['active', 'past_due', 'paused']);
 		/** @type {Set<string>} */
@@ -886,6 +915,16 @@ export async function executeUnifiedProgramAndTiersSave({
 			}
 			if (row?.tier_id) {
 				historicalTierIds.add(String(row.tier_id));
+			}
+		}
+		for (const appRow of referencedApplications || []) {
+			if (appRow?.selected_tier_id) {
+				historicalTierIds.add(String(appRow.selected_tier_id));
+			}
+		}
+		for (const changeRow of referencedTierChanges || []) {
+			if (changeRow?.requested_tier_id) {
+				historicalTierIds.add(String(changeRow.requested_tier_id));
 			}
 		}
 		for (const entry of validatedTierDeletes) {
@@ -991,7 +1030,10 @@ export async function executeUnifiedProgramAndTiersSave({
 				updates: {
 					...nextUpdates,
 					// Synchronize is_default in syncProgramDefaultTier to avoid unique index conflicts.
-					is_default: nextUpdates.is_active === false ? false : existingTier.is_default
+					is_default:
+						nextUpdates.is_active === false || existingTier.is_active === false
+							? false
+							: existingTier.is_default
 				},
 				requestedDefault:
 					tierInput.is_default !== undefined ? normalizeBoolean(tierInput.is_default, false) : null

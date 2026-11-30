@@ -159,6 +159,11 @@ begin
 			or exists (select 1 from public.group_memberships gm where gm.tier_id = v_tier_id)
 			or exists (
 				select 1
+				from public.group_membership_applications app
+				where app.selected_tier_id = v_tier_id
+			)
+			or exists (
+				select 1
 				from public.group_membership_tier_change_requests tcr
 				where tcr.requested_tier_id = v_tier_id
 			) then
@@ -248,7 +253,8 @@ begin
 			end,
 			is_active = coalesce((v_upd->>'is_active')::boolean, v_before_tier.is_active),
 			is_default = case
-				when coalesce((v_upd->>'is_active')::boolean, v_before_tier.is_active) = false then false
+				when coalesce((v_upd->>'is_active')::boolean, v_before_tier.is_active) = false
+					or v_before_tier.is_active = false then false
 				else v_before_tier.is_default
 			end,
 			sort_order = coalesce((v_upd->>'sort_order')::integer, v_before_tier.sort_order),
@@ -455,7 +461,11 @@ begin
 				else v_before_field.help_text
 			end,
 			required = coalesce((v_upd->>'required')::boolean, v_before_field.required),
-			options_json = coalesce(v_upd->'options_json', v_before_field.options_json),
+			options_json = case
+				when v_upd ? 'options_json' and jsonb_typeof(v_upd->'options_json') = 'array'
+					then v_upd->'options_json'
+				else v_before_field.options_json
+			end,
 			sort_order = coalesce((v_upd->>'sort_order')::integer, v_before_field.sort_order),
 			active = coalesce((v_upd->>'active')::boolean, v_before_field.active),
 			updated_at = v_now
@@ -495,7 +505,10 @@ begin
 			v_ins->>'label',
 			v_ins->>'help_text',
 			coalesce((v_ins->>'required')::boolean, false),
-			coalesce(v_ins->'options_json', '[]'::jsonb),
+			case
+				when jsonb_typeof(v_ins->'options_json') = 'array' then v_ins->'options_json'
+				else '[]'::jsonb
+			end,
 			coalesce((v_ins->>'sort_order')::integer, v_create_idx * 10),
 			coalesce((v_ins->>'active')::boolean, true),
 			v_now,

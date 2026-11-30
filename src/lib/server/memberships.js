@@ -2371,11 +2371,30 @@ export async function deleteMembershipTier({ cookies, groupSlug, tierId }) {
 		return { ok: false, status: 403, error: 'Tier does not belong to this group.' };
 	}
 
-	const { data: referencedMemberships, error: referencedError } = await serviceSupabase
-		.from('group_memberships')
-		.select('id,status')
-		.eq('tier_id', tierId);
+	const [
+		{ data: referencedMemberships, error: referencedError },
+		{ data: referencedApplications, error: referencedApplicationsError },
+		{ data: referencedTierChanges, error: referencedTierChangesError }
+	] = await Promise.all([
+		serviceSupabase.from('group_memberships').select('id,status').eq('tier_id', tierId),
+		serviceSupabase
+			.from('group_membership_applications')
+			.select('id')
+			.eq('selected_tier_id', tierId)
+			.limit(1),
+		serviceSupabase
+			.from('group_membership_tier_change_requests')
+			.select('id')
+			.eq('requested_tier_id', tierId)
+			.limit(1)
+	]);
 	if (referencedError) return { ok: false, status: 400, error: referencedError.message };
+	if (referencedApplicationsError) {
+		return { ok: false, status: 400, error: referencedApplicationsError.message };
+	}
+	if (referencedTierChangesError) {
+		return { ok: false, status: 400, error: referencedTierChangesError.message };
+	}
 	const liveStatuses = new Set(['active', 'past_due', 'paused']);
 	if (
 		(referencedMemberships || []).some((row) =>
@@ -2391,7 +2410,11 @@ export async function deleteMembershipTier({ cookies, groupSlug, tierId }) {
 	}
 
 	const now = new Date().toISOString();
-	if ((referencedMemberships || []).length > 0) {
+	const hasHistoricalReferences =
+		(referencedMemberships || []).length > 0 ||
+		(referencedApplications || []).length > 0 ||
+		(referencedTierChanges || []).length > 0;
+	if (hasHistoricalReferences) {
 		const { error: softError } = await serviceSupabase
 			.from('group_membership_tiers')
 			.update({ is_active: false, is_default: false, updated_at: now })
