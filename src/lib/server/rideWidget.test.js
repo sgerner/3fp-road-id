@@ -19,12 +19,11 @@ import {
 	parseRideWidgetConfigFromSearchParams
 } from '../rides/widgetConfig.js';
 import {
-	applySecurityAndFramingHeaders,
-	isEmbeddableWidgetFramePath,
 	loadRideWidgetBuilderData,
 	loadRideWidgetFrameData,
 	resolveRadiusState
 } from './rideWidgetServer.js';
+import { applySecurityAndFramingHeaders, isEmbeddableWidgetFramePath } from './securityHeaders.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -39,6 +38,7 @@ test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #
 	assert.match(caddyfile, /reverse_proxy\s+3fp-web:3000/);
 
 	const readme = fs.readFileSync(path.join(repoRoot, 'ops/farin/README.md'), 'utf8');
+	assert.match(readme, /src\/lib\/server\/securityHeaders\.js/);
 	assert.match(readme, /applySecurityAndFramingHeaders/);
 	assert.match(readme, /#170/);
 	assert.match(readme, /#190/);
@@ -48,6 +48,12 @@ test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #
 	assert.match(
 		readme,
 		/ops\/farin\/verify-host-headers\.sh https:\/\/3fp\.org https:\/\/www\.3fp\.org/
+	);
+
+	const rideLayout = fs.readFileSync(path.join(repoRoot, 'src/routes/ride/+layout.svelte'), 'utf8');
+	assert.match(
+		rideLayout,
+		/pathname === '\/ride\/widget\/frame' \|\| pathname\.startsWith\('\/ride\/widget\/frame\/'\)/
 	);
 });
 
@@ -127,8 +133,17 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			forwardedProto: String(req.headers['x-forwarded-proto'] || '')
 		});
 
-		const status = rawUrl.pathname === '/ride/widget/frame/subpath-check' ? 404 : 200;
+		const status =
+			rawUrl.pathname === '/3feetpls'
+				? 301
+				: rawUrl.pathname === '/ride/widget/frame/subpath-check' ||
+					  rawUrl.pathname === '/ride/widget/framework'
+					? 404
+					: 200;
 		res.statusCode = status;
+		if (status === 301) {
+			res.setHeader('location', '/roadid/3feetpls');
+		}
 		for (const [name, value] of headers.entries()) {
 			res.setHeader(name, value);
 		}
@@ -187,13 +202,25 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 		assert.equal(passRun.status, 0, passRun.stderr);
 		assert.match(passRun.stdout, /\[PASS\] widget-frame\s+3fp\.org\/ride\/widget\/frame\b/);
 		assert.match(passRun.stdout, /\[PASS\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\b/);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\] widget-frame\s+3fp\.org\/ride\/widget\/frame\?c=eyJ0aCI6ImRhcmsifQ\b/
+		);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\?c=eyJ0aCI6ImRhcmsifQ\b/
+		);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/ride\/widget\/framework\b/);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/ride\/widget\/framework\b/);
+		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/3feetpls\b/);
+		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/3feetpls\b/);
 		assert.match(passRun.stdout, /3fp\.org,www\.3fp\.org/);
 		assert.ok(observedHosts.includes('3fp.org/ride/widget/frame'));
 		assert.ok(observedHosts.includes('www.3fp.org/ride/widget/frame'));
 		assert.ok(observedHosts.includes('3fp.org/ride/widget/framework'));
 		assert.ok(observedHosts.includes('www.3fp.org/ride/widget/framework'));
+		assert.ok(observedHosts.includes('3fp.org/3feetpls'));
+		assert.ok(observedHosts.includes('www.3fp.org/3feetpls'));
 
 		proxyMode = 'duplicate-security-headers';
 		const failRun = await runVerifyScript([

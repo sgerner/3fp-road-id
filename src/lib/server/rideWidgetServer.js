@@ -8,15 +8,6 @@ import {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HOST_SCOPE_VALUES = new Set(['all', 'group_only', 'selected_groups']);
 
-const BASE_SECURITY_HEADERS = Object.freeze({
-	'x-content-type-options': 'nosniff',
-	'referrer-policy': 'strict-origin-when-cross-origin',
-	'permissions-policy':
-		'camera=(), geolocation=(), microphone=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()',
-	'x-dns-prefetch-control': 'off',
-	'x-permitted-cross-domain-policies': 'none'
-});
-
 /**
  * @param {unknown} value
  */
@@ -27,63 +18,6 @@ function toFiniteNumber(value) {
 		if (Number.isFinite(parsed)) return parsed;
 	}
 	return null;
-}
-
-/**
- * Check whether a request pathname belongs to the embeddable `/ride/widget/frame` route.
- * @param {string | null | undefined} pathname
- */
-export function isEmbeddableWidgetFramePath(pathname) {
-	const normalized = String(pathname || '/');
-	return normalized === '/ride/widget/frame' || normalized.startsWith('/ride/widget/frame/');
-}
-
-/**
- * Apply standard response security headers while granting cross-origin framing only to `/ride/widget/frame` and `/ride/widget/frame/*`.
- * Coordinated with Farin Caddy (`ops/farin/Caddyfile.fragment`) and #170 so SvelteKit is the single owner of security and framing headers.
- * @param {Headers} headers
- * @param {string | null | undefined} pathname
- * @param {{ protocol?: string, forwardedProto?: string }} [options]
- */
-export function applySecurityAndFramingHeaders(
-	headers,
-	pathname,
-	{ protocol = '', forwardedProto = '' } = {}
-) {
-	for (const [name, value] of Object.entries(BASE_SECURITY_HEADERS)) {
-		if (!headers.has(name)) headers.set(name, value);
-	}
-
-	if (isEmbeddableWidgetFramePath(pathname)) {
-		headers.delete('x-frame-options');
-		const existingCsp = headers.get('content-security-policy');
-		if (existingCsp) {
-			const directives = existingCsp
-				.split(';')
-				.map((directive) => directive.trim())
-				.filter((directive) => directive && !/^frame-ancestors\b/i.test(directive));
-			directives.push('frame-ancestors *');
-			headers.set('content-security-policy', directives.join('; '));
-		} else {
-			headers.set('content-security-policy', 'frame-ancestors *');
-		}
-	} else {
-		if (!headers.has('x-frame-options')) {
-			headers.set('x-frame-options', 'SAMEORIGIN');
-		}
-		const existingCsp = headers.get('content-security-policy');
-		if (!existingCsp || !/(?:^|;)\s*frame-ancestors\b/i.test(existingCsp)) {
-			headers.append('content-security-policy', "frame-ancestors 'self'");
-		}
-	}
-
-	const normalizedForwardedProto = String(forwardedProto || '')
-		.split(',')[0]
-		?.trim()
-		.toLowerCase();
-	if (protocol === 'https:' || normalizedForwardedProto === 'https') {
-		headers.set('strict-transport-security', 'max-age=31536000');
-	}
 }
 
 /**

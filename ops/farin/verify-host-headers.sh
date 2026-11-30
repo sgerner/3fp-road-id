@@ -8,9 +8,10 @@ Usage:
   verify-host-headers.sh --connect-url http://127.0.0.1:3000 [--hosts 3fp.org,www.3fp.org] [--forwarded-proto https]
 
 Verifies across every target host (defaulting to both https://3fp.org and https://www.3fp.org) that:
-  1. Widget-frame paths (/ride/widget/frame, /ride/widget/frame?near=85281&radius=25, /ride/widget/frame/sub)
+  1. Widget-frame paths (/ride/widget/frame, /ride/widget/frame?near=85281&radius=25,
+     /ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ, /ride/widget/frame/subpath-check)
      omit X-Frame-Options and emit Content-Security-Policy: frame-ancestors *.
-  2. Ordinary and sibling routes (/, /api/health, /ride/widget, /ride/widget/framework)
+  2. Ordinary, sibling, and redirect routes (/api/health, /, /ride/widget, /ride/widget/framework, /3feetpls)
      retain X-Frame-Options: SAMEORIGIN and Content-Security-Policy: frame-ancestors 'self'.
   3. Shared security headers (Permissions-Policy, X-Content-Type-Options, Referrer-Policy,
      and Strict-Transport-Security over HTTPS) are emitted once without Caddy proxy duplication.
@@ -350,12 +351,14 @@ verify_host_target() {
 
 	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame' "$use_host_override" "$expect_hsts" 'true'
 	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?near=85281&radius=25' "$use_host_override" "$expect_hsts" 'true'
+	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ' "$use_host_override" "$expect_hsts" 'true'
 	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame/subpath-check' "$use_host_override" "$expect_hsts" 'false'
 
 	verify_ordinary_route "$host_label" "$base_url" '/api/health' "$use_host_override" "$expect_hsts" 'true'
 	verify_ordinary_route "$host_label" "$base_url" '/' "$use_host_override" "$expect_hsts" 'false'
 	verify_ordinary_route "$host_label" "$base_url" '/ride/widget' "$use_host_override" "$expect_hsts" 'false'
 	verify_ordinary_route "$host_label" "$base_url" '/ride/widget/framework' "$use_host_override" "$expect_hsts" 'false'
+	verify_ordinary_route "$host_label" "$base_url" '/3feetpls' "$use_host_override" "$expect_hsts" 'false'
 }
 
 if [[ -n "$connect_url" ]]; then

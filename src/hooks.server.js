@@ -4,7 +4,7 @@ import {
 	normalizeHostname
 } from '#lib/microsites/host';
 import { lookupCustomDomainMicrositeSlug } from '#lib/server/micrositeRouting';
-import { applySecurityAndFramingHeaders } from '#lib/server/rideWidgetServer';
+import { applySecurityAndFramingHeaders } from '#lib/server/securityHeaders.js';
 import { resolveVisitorLocation, shouldSkipVisitorLocation } from '#lib/server/visitorLocation';
 
 const redirectCodes = new Set([
@@ -62,7 +62,7 @@ function resolveRequestHostname(event) {
 
 export const handle = async ({ event, resolve }) => {
 	const pathname = event.url.pathname || '/';
-	const forwardedProto = firstHeaderValue(event.request.headers.get('x-forwarded-proto'));
+	const forwardedProto = firstHeaderValue(event.request.headers?.get('x-forwarded-proto'));
 	const path = pathname.slice(1); // remove leading slash
 	if (redirectCodes.has(path)) {
 		const redirectResponse = new Response(null, {
@@ -75,6 +75,7 @@ export const handle = async ({ event, resolve }) => {
 		});
 		return redirectResponse;
 	}
+
 	const normalizedHost = resolveRequestHostname(event);
 	const slugFromSubdomain = extractMicrositeSlugFromHostname(normalizedHost);
 	const slugFromCustomDomain =
