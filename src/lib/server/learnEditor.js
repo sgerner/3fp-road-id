@@ -23,7 +23,14 @@ export async function prepareLearnArticleSave(
 	{ supabase, user, formData, articleId = null, existingArticle = null }
 ) {
 	await assertEditableLearnArticle(supabase, { articleId, existingArticle });
-	const normalized = normalizeLearnPayload(formData);
+	const [{ data: categories }, { data: subcategories }] = await Promise.all([
+		supabase.from('learn_categories').select('slug, name'),
+		supabase.from('learn_subcategories').select('slug, name, category_slug')
+	]);
+	const normalized = normalizeLearnPayload(formData, {
+		categories: categories ?? [],
+		subcategories: subcategories ?? []
+	});
 	await assertEditableLearnArticle(supabase, { requestedSlug: normalized.slug });
 	const userLimited = enforceRateLimit(event, {
 		name: 'learn-ai-save-user',

@@ -791,6 +791,141 @@ export async function syncVolunteerContactToProfile(
 }
 
 /**
+ * Reconciles profiles, road_id_profiles, and emergency_contacts under RLS
+ * during or after a bracelet claim without overwriting non-empty medical records.
+ * @param {any} userSupabase
+ * @param {string} userId
+ * @param {{
+ *   preserveRoadIdIdentity?: boolean,
+ *   checkWriteErrors?: boolean
+ * }} [options]
+ * @returns {Promise<
+ *   | { ok: true, reconciled: ReturnType<typeof reconcileRiderSafetyData> }
+ *   | {
+ *       ok: false,
+ *       status: 500,
+ *       reason: 'profile_error' | 'road_id_upsert_error' | 'contact_seed_error',
+ *       error: string
+ *     }
+ * >}
+ */
+async function reconcileClaimSafetyProfile(
+	userSupabase,
+	userId,
+	{ preserveRoadIdIdentity = false, checkWriteErrors = false } = {}
+) {
+	const [profileRes, safetyState] = await Promise.all([
+		userSupabase
+			.from('profiles')
+			.select('id,user_id,full_name,phone,emergency_contact_name,emergency_contact_phone')
+			.eq('user_id', userId)
+			.maybeSingle(),
+		loadRiderSafetyState(userSupabase, userId)
+	]);
+	if (profileRes.error) {
+		return { ok: false, status: 500, reason: 'profile_error', error: 'Unable to load profile.' };
+	}
+
+	const profileRow = profileRes.data ?? null;
+	const roadIdRow = safetyState.roadIdProfile;
+	const contacts = safetyState.emergencyContacts;
+	const reconciled = reconcileRiderSafetyData({
+		profileRow,
+		roadIdRow,
+		emergencyContacts: contacts
+	});
+
+	const hasEmailRoadName =
+		typeof roadIdRow?.full_name === 'string' && roadIdRow.full_name.includes('@');
+	const existingRoadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
+	const existingRoadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
+	const shouldUpsertRoadId = preserveRoadIdIdentity
+		? hasEmailRoadName ||
+			(!existingRoadName && Boolean(reconciled.full_name)) ||
+			(!existingRoadPhone && Boolean(reconciled.phone))
+		: true;
+
+	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
+	if (shouldUpsertRoadId) {
+		const roadIdQuery = userSupabase.from('road_id_profiles').upsert(
+			{
+				user_id: userId,
+				full_name: preserveRoadIdIdentity
+					? existingRoadName || reconciled.full_name
+					: reconciled.full_name,
+				phone: preserveRoadIdIdentity ? existingRoadPhone || reconciled.phone : reconciled.phone,
+				blood_type: reconciled.blood_type,
+				allergies: reconciled.allergies,
+				medication: reconciled.medication
+			},
+			{ onConflict: 'user_id' }
+		);
+		const roadIdUpsert = checkWriteErrors
+			? await roadIdQuery.select('user_id').single()
+			: await roadIdQuery;
+
+		if (checkWriteErrors && roadIdUpsert?.error) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'road_id_upsert_error',
+				error: 'Unable to prepare safety profile.'
+			};
+		}
+	}
+
+	// Seed emergency_contacts from profiles if none exist in emergency_contacts yet
+	if (
+		contacts.length === 0 &&
+		reconciled.primary_emergency_contact?.contact_name &&
+		reconciled.primary_emergency_contact?.contact_phone
+	) {
+		const seedContact = await userSupabase.from('emergency_contacts').insert({
+			profile_id: userId,
+			contact_name: reconciled.primary_emergency_contact.contact_name,
+			contact_phone: reconciled.primary_emergency_contact.contact_phone,
+			contact_relationship:
+				reconciled.primary_emergency_contact.contact_relationship || 'Emergency contact'
+		});
+		if (checkWriteErrors && seedContact?.error) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'contact_seed_error',
+				error: 'Unable to sync emergency contact.'
+			};
+		}
+	}
+
+	// Backfill blank or email-derived profiles fields from existing road_id_profiles / emergency_contacts
+	/** @type {Record<string, any>} */
+	const profileBackfill = {};
+	if (!sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
+		profileBackfill.full_name = reconciled.full_name;
+	}
+	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone) {
+		profileBackfill.phone = reconciled.phone;
+	}
+	if (
+		!cleanText(profileRow?.emergency_contact_name, MAX_NAME_LENGTH) &&
+		reconciled.primary_emergency_contact?.contact_name
+	) {
+		profileBackfill.emergency_contact_name = reconciled.primary_emergency_contact.contact_name;
+	}
+	if (
+		!cleanText(profileRow?.emergency_contact_phone, MAX_PHONE_LENGTH) &&
+		reconciled.primary_emergency_contact?.contact_phone
+	) {
+		profileBackfill.emergency_contact_phone = reconciled.primary_emergency_contact.contact_phone;
+	}
+	if (Object.keys(profileBackfill).length > 0) {
+		await upsertOwnProfileRow(userSupabase, userId, profileBackfill, 'id,user_id');
+	}
+
+	return { ok: true, reconciled };
+}
+
+/**
  * Reconciles existing rider details under RLS and atomically claims an unclaimed
  * QR code on public.qr_codes without overwriting non-empty medical records.
  */
@@ -828,100 +963,14 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		};
 	}
 
-	const [profileRes, safetyState] = await Promise.all([
-		userSupabase
-			.from('profiles')
-			.select('id,user_id,full_name,phone,emergency_contact_name,emergency_contact_phone')
-			.eq('user_id', userId)
-			.maybeSingle(),
-		loadRiderSafetyState(userSupabase, userId)
-	]);
-	if (profileRes.error) {
-		return { ok: false, status: 500, reason: 'profile_error', error: 'Unable to load profile.' };
-	}
-
-	const profileRow = profileRes.data ?? null;
-	const roadIdRow = safetyState.roadIdProfile;
-	const contacts = safetyState.emergencyContacts;
-	const reconciled = reconcileRiderSafetyData({
-		profileRow,
-		roadIdRow,
-		emergencyContacts: contacts
+	const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
+		preserveRoadIdIdentity: false,
+		checkWriteErrors: true
 	});
-
-	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
-	const roadIdUpsert = await userSupabase
-		.from('road_id_profiles')
-		.upsert(
-			{
-				user_id: userId,
-				full_name: reconciled.full_name,
-				phone: reconciled.phone,
-				blood_type: reconciled.blood_type,
-				allergies: reconciled.allergies,
-				medication: reconciled.medication
-			},
-			{ onConflict: 'user_id' }
-		)
-		.select('user_id')
-		.single();
-
-	if (roadIdUpsert.error) {
-		return {
-			ok: false,
-			status: 500,
-			reason: 'road_id_upsert_error',
-			error: 'Unable to prepare safety profile.'
-		};
+	if (!safetySync.ok) {
+		return safetySync;
 	}
-
-	// Seed emergency_contacts from profiles if none exist in emergency_contacts yet
-	if (
-		contacts.length === 0 &&
-		reconciled.primary_emergency_contact?.contact_name &&
-		reconciled.primary_emergency_contact?.contact_phone
-	) {
-		const seedContact = await userSupabase.from('emergency_contacts').insert({
-			profile_id: userId,
-			contact_name: reconciled.primary_emergency_contact.contact_name,
-			contact_phone: reconciled.primary_emergency_contact.contact_phone,
-			contact_relationship:
-				reconciled.primary_emergency_contact.contact_relationship || 'Emergency contact'
-		});
-		if (seedContact.error) {
-			return {
-				ok: false,
-				status: 500,
-				reason: 'contact_seed_error',
-				error: 'Unable to sync emergency contact.'
-			};
-		}
-	}
-
-	// Backfill blank profiles fields from existing road_id_profiles / emergency_contacts
-	/** @type {Record<string, any>} */
-	const profileBackfill = {};
-	if (!cleanText(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
-		profileBackfill.full_name = reconciled.full_name;
-	}
-	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone) {
-		profileBackfill.phone = reconciled.phone;
-	}
-	if (
-		!cleanText(profileRow?.emergency_contact_name, MAX_NAME_LENGTH) &&
-		reconciled.primary_emergency_contact?.contact_name
-	) {
-		profileBackfill.emergency_contact_name = reconciled.primary_emergency_contact.contact_name;
-	}
-	if (
-		!cleanText(profileRow?.emergency_contact_phone, MAX_PHONE_LENGTH) &&
-		reconciled.primary_emergency_contact?.contact_phone
-	) {
-		profileBackfill.emergency_contact_phone = reconciled.primary_emergency_contact.contact_phone;
-	}
-	if (Object.keys(profileBackfill).length > 0) {
-		await upsertOwnProfileRow(userSupabase, userId, profileBackfill, 'id,user_id');
-	}
+	const { reconciled } = safetySync;
 
 	if (qrLookup.data.profile_id === userId) {
 		return { ok: true, code, alreadyOwned: true };
@@ -995,81 +1044,8 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
  */
 export async function reconcileAfterBraceletClaim(userSupabase, userId) {
 	if (!userSupabase || !userId) return;
-	const [profileRes, safetyState] = await Promise.all([
-		userSupabase
-			.from('profiles')
-			.select('id,user_id,full_name,phone,emergency_contact_name,emergency_contact_phone')
-			.eq('user_id', userId)
-			.maybeSingle(),
-		loadRiderSafetyState(userSupabase, userId)
-	]);
-	if (profileRes.error) return;
-
-	const profileRow = profileRes.data ?? null;
-	const roadIdRow = safetyState.roadIdProfile;
-	const contacts = safetyState.emergencyContacts;
-	const reconciled = reconcileRiderSafetyData({
-		profileRow,
-		roadIdRow,
-		emergencyContacts: contacts
+	await reconcileClaimSafetyProfile(userSupabase, userId, {
+		preserveRoadIdIdentity: true,
+		checkWriteErrors: false
 	});
-
-	const roadNameUnset =
-		roadIdRow?.full_name === null ||
-		roadIdRow?.full_name === undefined ||
-		String(roadIdRow.full_name).includes('@');
-	const roadPhoneUnset = roadIdRow?.phone === null || roadIdRow?.phone === undefined;
-	if ((roadNameUnset && reconciled.full_name) || (roadPhoneUnset && reconciled.phone)) {
-		await userSupabase.from('road_id_profiles').upsert(
-			{
-				user_id: userId,
-				full_name: roadNameUnset
-					? reconciled.full_name
-					: sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH),
-				phone: roadPhoneUnset ? reconciled.phone : cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH),
-				blood_type: reconciled.blood_type,
-				allergies: reconciled.allergies,
-				medication: reconciled.medication
-			},
-			{ onConflict: 'user_id' }
-		);
-	}
-
-	if (
-		contacts.length === 0 &&
-		reconciled.primary_emergency_contact?.contact_name &&
-		reconciled.primary_emergency_contact?.contact_phone
-	) {
-		await userSupabase.from('emergency_contacts').insert({
-			profile_id: userId,
-			contact_name: reconciled.primary_emergency_contact.contact_name,
-			contact_phone: reconciled.primary_emergency_contact.contact_phone,
-			contact_relationship:
-				reconciled.primary_emergency_contact.contact_relationship || 'Emergency contact'
-		});
-	}
-
-	/** @type {Record<string, any>} */
-	const profileBackfill = {};
-	if (!cleanText(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
-		profileBackfill.full_name = reconciled.full_name;
-	}
-	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone) {
-		profileBackfill.phone = reconciled.phone;
-	}
-	if (
-		!cleanText(profileRow?.emergency_contact_name, MAX_NAME_LENGTH) &&
-		reconciled.primary_emergency_contact?.contact_name
-	) {
-		profileBackfill.emergency_contact_name = reconciled.primary_emergency_contact.contact_name;
-	}
-	if (
-		!cleanText(profileRow?.emergency_contact_phone, MAX_PHONE_LENGTH) &&
-		reconciled.primary_emergency_contact?.contact_phone
-	) {
-		profileBackfill.emergency_contact_phone = reconciled.primary_emergency_contact.contact_phone;
-	}
-	if (Object.keys(profileBackfill).length > 0) {
-		await upsertOwnProfileRow(userSupabase, userId, profileBackfill, 'id,user_id');
-	}
 }
