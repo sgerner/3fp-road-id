@@ -4,9 +4,12 @@ import {
 	PUBLIC_GROUP_NEWS_GROUP_COLUMNS,
 	PUBLIC_GROUP_NEWS_POST_COLUMNS,
 	PUBLIC_GROUP_NEWS_PROFILE_COLUMNS,
+	PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
 	getGroupNewsProfilesMap,
 	getPublicGroupBySlug,
-	listPublicGroupNewsPosts
+	getPublicGroupNewsPostBySlug,
+	listPublicGroupNewsPosts,
+	listPublicGroupNewsSummaries
 } from './groupNewsPublic.js';
 
 /** @param {Record<string, any>} [handlers] */
@@ -43,6 +46,14 @@ function createSupabaseStub(handlers = {}) {
 			},
 			limit(value) {
 				record.operations.push({ method: 'limit', value });
+				return this;
+			},
+			range(from, to) {
+				record.operations.push({ method: 'range', from, to });
+				return this;
+			},
+			or(filters) {
+				record.operations.push({ method: 'or', filters });
 				return this;
 			},
 			maybeSingle() {
@@ -244,4 +255,149 @@ test('getGroupNewsProfilesMap projects only public profile display columns', asy
 		full_name: 'Alex Rider',
 		avatar_url: 'https://example.org/avatar.jpg'
 	});
+});
+
+test('listPublicGroupNewsSummaries paginates published non-private summaries with explicit columns and search', async () => {
+	const supabase = createSupabaseStub({
+		groups: () => ({
+			data: { id: 'group_tbag', is_published: true },
+			error: null
+		}),
+		group_news_posts: () => ({
+			data: [
+				{
+					id: 'post_25',
+					group_id: 'group_tbag',
+					created_by_user_id: 'user_1',
+					updated_by_user_id: 'user_1',
+					title: 'Bike Valet Schedule',
+					slug: 'bike-valet-schedule',
+					summary: 'Volunteer shifts open for fall festivals.',
+					body_markdown: 'Should not be projected in summary mode',
+					published_at: '2026-09-12T18:00:00Z',
+					created_at: '2026-09-12T17:00:00Z',
+					updated_at: '2026-09-12T18:00:00Z',
+					source_url: 'https://www.biketempe.org/valet',
+					source_name: 'Tempe Bicycle Action Group',
+					source_published_at: '2026-09-12T18:00:00Z',
+					cover_image_url: null,
+					is_private: false,
+					internal_column: 'secret'
+				},
+				{
+					id: 'post_private',
+					group_id: 'group_tbag',
+					title: 'Private Note',
+					slug: 'private-note',
+					published_at: '2026-09-12T19:00:00Z',
+					is_private: true
+				}
+			],
+			count: 645,
+			error: null
+		})
+	});
+
+	const archive = await listPublicGroupNewsSummaries(supabase, 'group_tbag', {
+		page: 2,
+		pageSize: 24,
+		search: '  bike-valet! '
+	});
+
+	assert.equal(supabase.queries.length, 2);
+	assert.equal(supabase.queries[1].table, 'group_news_posts');
+	assert.deepEqual(supabase.queries[1].operations, [
+		{
+			method: 'select',
+			columns: PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
+			options: { count: 'exact' }
+		},
+		{ method: 'eq', column: 'group_id', value: 'group_tbag' },
+		{ method: 'not', column: 'published_at', operator: 'is', value: null },
+		{ method: 'eq', column: 'is_private', value: false },
+		{
+			method: 'order',
+			column: 'published_at',
+			options: { ascending: false, nullsFirst: false }
+		},
+		{
+			method: 'order',
+			column: 'created_at',
+			options: { ascending: false }
+		},
+		{ method: 'range', from: 24, to: 47 },
+		{
+			method: 'or',
+			filters: 'title.ilike.%bike valet%,summary.ilike.%bike valet%,slug.ilike.%bike valet%'
+		}
+	]);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('*'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('body_markdown'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('is_private'), false);
+	assert.equal(archive.totalCount, 645);
+	assert.equal(archive.page, 2);
+	assert.equal(archive.pageSize, 24);
+	assert.equal(archive.search, 'bike valet');
+	assert.equal(archive.posts.length, 1);
+	assert.equal('body_markdown' in archive.posts[0], false);
+	assert.equal('is_private' in archive.posts[0], false);
+	assert.equal('internal_column' in archive.posts[0], false);
+	assert.equal(archive.posts[0].preview_text, 'Volunteer shifts open for fall festivals.');
+});
+
+test('getPublicGroupNewsPostBySlug enforces published group, non-private published post, and public columns', async () => {
+	const unpublishedClient = createSupabaseStub({
+		groups: () => ({ data: null, error: null }),
+		group_news_posts: () => {
+			assert.fail('group_news_posts should not be queried for unpublished groups');
+		}
+	});
+	assert.equal(
+		await getPublicGroupNewsPostBySlug(unpublishedClient, 'group_draft', 'post-1'),
+		null
+	);
+
+	const publishedClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_99',
+				group_id: 'group_tbag',
+				created_by_user_id: 'user_1',
+				updated_by_user_id: 'user_1',
+				title: 'Mill Avenue Bike Lanes',
+				slug: 'mill-avenue-bike-lanes',
+				summary: null,
+				body_markdown: 'Protected **lanes** open next week.',
+				published_at: '2026-08-01T12:00:00Z',
+				created_at: '2026-08-01T11:00:00Z',
+				updated_at: '2026-08-01T12:00:00Z',
+				source_url: null,
+				source_name: null,
+				source_published_at: null,
+				cover_image_url: null,
+				is_private: false,
+				secret_flag: true
+			},
+			error: null
+		})
+	});
+
+	const post = await getPublicGroupNewsPostBySlug(
+		publishedClient,
+		'group_tbag',
+		' mill-avenue-bike-lanes '
+	);
+	assert.ok(post);
+	assert.deepEqual(publishedClient.queries[1].operations, [
+		{ method: 'select', columns: PUBLIC_GROUP_NEWS_POST_COLUMNS },
+		{ method: 'eq', column: 'group_id', value: 'group_tbag' },
+		{ method: 'eq', column: 'slug', value: 'mill-avenue-bike-lanes' },
+		{ method: 'not', column: 'published_at', operator: 'is', value: null },
+		{ method: 'eq', column: 'is_private', value: false },
+		{ method: 'maybeSingle' }
+	]);
+	assert.equal('is_private' in post, false);
+	assert.equal('secret_flag' in post, false);
+	assert.equal(post.preview_text, 'Protected lanes open next week.');
 });
