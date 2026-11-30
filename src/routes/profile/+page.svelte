@@ -198,6 +198,13 @@
 		emergencyContacts = seed.emergencyContacts;
 		linkedCodes = seed.linkedCodes;
 		claimedNoticeCode = seed.claimedNoticeCode;
+		if (seed.claimedNoticeCode && typeof window !== 'undefined' && !window.location.hash) {
+			activeTab = resolveProfileTab(
+				window.location.hash,
+				window.location.search,
+				seed.claimedNoticeCode
+			);
+		}
 		if (!seed.userId) {
 			customInterest = '';
 			saveError = '';
@@ -208,8 +215,6 @@
 			claimError = '';
 			claimSuccess = '';
 			confirmUnlinkCode = '';
-			emergencySaveError = '';
-			emergencySaveSuccess = '';
 			contactError = '';
 			contactSuccess = '';
 		}
@@ -288,7 +293,7 @@
 	}
 
 	let activeTab = $state(
-		resolveProfileTab(page.url?.hash ?? '', page.url?.search ?? '', pageData.claimedCode ?? null)
+		resolveProfileTab(page.url?.hash ?? '', page.url?.search ?? '', initialSeed.claimedNoticeCode)
 	);
 	/** @type {Record<string, HTMLButtonElement | null>} */
 	let tabButtonEls = $state({
