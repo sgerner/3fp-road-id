@@ -2,6 +2,7 @@ import {
 	createRequestSupabaseClient,
 	createServiceSupabaseClient
 } from '#lib/server/supabaseClient';
+import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { normalizeTimezone, resolveTimezoneFromCoordinates } from '#lib/server/timezones';
 
@@ -407,7 +408,12 @@ function generateMonthlyOccurrences({ templateStart, durationMs, rule, horizonEn
 	return results;
 }
 
-export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = []) {
+export function buildOccurrenceSchedule(
+	activity,
+	recurrenceRule,
+	exclusions = [],
+	{ now = new Date() } = {}
+) {
 	const templateStart = new Date(activity.starts_at);
 	const templateEnd = new Date(activity.ends_at);
 	if (Number.isNaN(templateStart.getTime()) || Number.isNaN(templateEnd.getTime())) return [];
@@ -439,9 +445,13 @@ export function buildOccurrenceSchedule(activity, recurrenceRule, exclusions = [
 		until_on: safeTrim(recurrenceRule.until_on) || null
 	};
 
+	const parsedNow = now instanceof Date ? now : new Date(now);
+	const effectiveNow = Number.isNaN(parsedNow.getTime()) ? new Date() : parsedNow;
+	const horizonBase =
+		effectiveNow.getTime() > templateStart.getTime() ? effectiveNow : templateStart;
 	const horizonEnd = rule.until_on
 		? endOfUtcDay(new Date(`${rule.until_on}T00:00:00.000Z`))
-		: endOfUtcDay(addUtcMonths(templateStart, MAX_OCCURRENCE_MONTHS));
+		: endOfUtcDay(addUtcMonths(horizonBase, MAX_OCCURRENCE_MONTHS));
 	const exclusionDates = new Set();
 	for (const exclusion of exclusions) {
 		const start = parseDateOnly(exclusion.starts_on);
@@ -485,6 +495,13 @@ export async function syncActivityOccurrences(
 	{ cutoffStart = null } = {}
 ) {
 	const cutoffIso = cutoffStart ? toIso(cutoffStart) : null;
+	const cutoffEpoch = cutoffIso ? Date.parse(cutoffIso) : Number.NaN;
+	const effectiveSchedule = Number.isFinite(cutoffEpoch)
+		? asArray(schedule).filter((entry) => {
+				const startEpoch = Date.parse(entry?.starts_at);
+				return Number.isFinite(startEpoch) && startEpoch >= cutoffEpoch;
+			})
+		: asArray(schedule);
 	let occurrenceQuery = supabase
 		.from('activity_occurrences')
 		.select('*')
@@ -506,10 +523,10 @@ export async function syncActivityOccurrences(
 			.map((row) => [normalizeOccurrenceStartKey(row.starts_at), row])
 	);
 	const wantedStarts = new Set(
-		schedule.map((entry) => normalizeOccurrenceStartKey(entry.starts_at))
+		effectiveSchedule.map((entry) => normalizeOccurrenceStartKey(entry.starts_at))
 	);
 
-	for (const entry of schedule) {
+	for (const entry of effectiveSchedule) {
 		const startKey = normalizeOccurrenceStartKey(entry.starts_at);
 		if (!startKey) continue;
 		if (manualByStart.has(startKey)) continue;
@@ -589,6 +606,259 @@ export async function refreshActivityNextOccurrence(supabase, activityEventId) {
 	if (updateError) throw updateError;
 }
 
+async function fetchPagedMaintenanceRows(buildPageQuery) {
+	const rows = [];
+	let offset = 0;
+
+	while (rows.length < RIDES_SAFETY_CEILING) {
+		const remaining = RIDES_SAFETY_CEILING - rows.length;
+		const pageSize = Math.min(RIDES_CHUNK_SIZE, remaining);
+		const { data, error } = await buildPageQuery(offset, offset + pageSize - 1);
+		if (error) throw error;
+
+		const batch = asArray(data);
+		rows.push(...batch);
+		if (batch.length < pageSize) break;
+		offset += batch.length;
+	}
+
+	return rows;
+}
+
+function pickEarliestScheduledOccurrence(occurrences, nowEpoch) {
+	let earliest = null;
+	let earliestEpoch = Number.POSITIVE_INFINITY;
+
+	for (const occurrence of asArray(occurrences)) {
+		if (!occurrence || occurrence.status !== 'scheduled' || !occurrence.starts_at) continue;
+		const startEpoch = Date.parse(occurrence.starts_at);
+		if (!Number.isFinite(startEpoch) || startEpoch < nowEpoch) continue;
+		if (startEpoch < earliestEpoch) {
+			earliestEpoch = startEpoch;
+			earliest = occurrence;
+		}
+	}
+
+	return earliest;
+}
+
+export async function maintainRecurringRideOccurrences(supabase, { now = new Date() } = {}) {
+	if (!supabase) {
+		return {
+			extendedSeries: 0,
+			insertedOccurrences: 0,
+			syncedNextOccurrences: 0
+		};
+	}
+
+	const parsedNow = now instanceof Date ? now : new Date(now);
+	const effectiveNow = Number.isNaN(parsedNow.getTime()) ? new Date() : parsedNow;
+	const nowIso = effectiveNow.toISOString();
+	const nowEpoch = effectiveNow.getTime();
+	const updatedIso = new Date().toISOString();
+
+	let extendedSeries = 0;
+	let insertedOccurrences = 0;
+	let syncedNextOccurrences = 0;
+	const syncedActivityIds = new Set();
+
+	const openEndedRules = await fetchPagedMaintenanceRows((from, to) =>
+		supabase
+			.from('activity_recurrence_rules')
+			.select(
+				`
+				activity_event_id,
+				frequency,
+				interval_count,
+				by_weekdays,
+				by_set_positions,
+				starts_on,
+				until_on,
+				activity:activity_events!inner(
+					id,
+					activity_type,
+					status,
+					starts_at,
+					ends_at,
+					next_occurrence_start,
+					next_occurrence_end
+				)
+			`
+			)
+			.is('until_on', null)
+			.eq('activity.activity_type', 'ride')
+			.in('activity.status', ['published', 'draft'])
+			.order('activity_event_id', { ascending: true })
+			.range(from, to)
+	);
+
+	const openActivityIds = uniq(
+		openEndedRules
+			.map((rule) => {
+				const activity = Array.isArray(rule?.activity) ? rule.activity[0] : rule?.activity;
+				return safeTrim(activity?.id || rule?.activity_event_id);
+			})
+			.filter(Boolean)
+	);
+
+	const exclusionsByActivityId = new Map();
+	for (let index = 0; index < openActivityIds.length; index += RIDES_CHUNK_SIZE) {
+		const chunkIds = openActivityIds.slice(index, index + RIDES_CHUNK_SIZE);
+		const { data: exclusionRows, error: exclusionError } = await supabase
+			.from('activity_recurrence_exclusions')
+			.select('activity_event_id,starts_on,ends_on')
+			.in('activity_event_id', chunkIds);
+		if (exclusionError) throw exclusionError;
+		for (const row of asArray(exclusionRows)) {
+			const activityId = safeTrim(row?.activity_event_id);
+			if (!activityId) continue;
+			if (!exclusionsByActivityId.has(activityId)) {
+				exclusionsByActivityId.set(activityId, []);
+			}
+			exclusionsByActivityId.get(activityId)?.push(row);
+		}
+	}
+
+	for (const rule of openEndedRules) {
+		const activity = Array.isArray(rule?.activity) ? rule.activity[0] : rule?.activity;
+		if (!activity?.id) continue;
+		const exclusions = exclusionsByActivityId.get(String(activity.id)) ?? [];
+		const desiredFuture = buildOccurrenceSchedule(activity, rule, exclusions, {
+			now: effectiveNow
+		}).filter((entry) => {
+			const startEpoch = Date.parse(entry.starts_at);
+			return Number.isFinite(startEpoch) && startEpoch >= nowEpoch;
+		});
+		if (!desiredFuture.length) continue;
+
+		const { data: existingRows, error: existingError } = await supabase
+			.from('activity_occurrences')
+			.select('id,starts_at,ends_at,status,is_generated')
+			.eq('activity_event_id', activity.id)
+			.gte('starts_at', nowIso)
+			.order('starts_at', { ascending: true });
+		if (existingError) throw existingError;
+
+		const existingFuture = asArray(existingRows);
+		const existingStartKeys = new Set(
+			existingFuture.map((row) => normalizeOccurrenceStartKey(row.starts_at)).filter(Boolean)
+		);
+		const missingEntries = desiredFuture.filter((entry) => {
+			const startKey = normalizeOccurrenceStartKey(entry.starts_at);
+			return startKey && !existingStartKeys.has(startKey);
+		});
+
+		if (missingEntries.length) {
+			const rowsToInsert = missingEntries.map((entry) => ({
+				activity_event_id: activity.id,
+				starts_at: entry.starts_at,
+				ends_at: entry.ends_at,
+				status: 'scheduled',
+				is_generated: true,
+				updated_at: updatedIso
+			}));
+			const { error: insertError } = await supabase
+				.from('activity_occurrences')
+				.insert(rowsToInsert);
+			if (insertError) throw insertError;
+			extendedSeries += 1;
+			insertedOccurrences += rowsToInsert.length;
+		}
+
+		const combinedFuture = [
+			...existingFuture,
+			...missingEntries.map((entry) => ({
+				starts_at: entry.starts_at,
+				ends_at: entry.ends_at,
+				status: 'scheduled'
+			}))
+		];
+		const earliestScheduled = pickEarliestScheduledOccurrence(combinedFuture, nowEpoch);
+		if (earliestScheduled) {
+			const currentStartKey = normalizeOccurrenceStartKey(activity.next_occurrence_start);
+			const currentEndKey = normalizeOccurrenceStartKey(activity.next_occurrence_end);
+			const targetStartKey = normalizeOccurrenceStartKey(earliestScheduled.starts_at);
+			const targetEndKey = normalizeOccurrenceStartKey(earliestScheduled.ends_at);
+			if (currentStartKey !== targetStartKey || currentEndKey !== targetEndKey) {
+				const { error: syncError } = await supabase
+					.from('activity_events')
+					.update({
+						next_occurrence_start: earliestScheduled.starts_at,
+						next_occurrence_end: earliestScheduled.ends_at ?? null,
+						updated_at: updatedIso
+					})
+					.eq('id', activity.id);
+				if (syncError) throw syncError;
+				syncedNextOccurrences += 1;
+				syncedActivityIds.add(String(activity.id));
+			}
+		}
+	}
+
+	const buildStaleEventsQuery = (applyStaleFilter) =>
+		fetchPagedMaintenanceRows((from, to) =>
+			applyStaleFilter(
+				supabase
+					.from('activity_events')
+					.select(
+						`
+						id,
+						next_occurrence_start,
+						next_occurrence_end,
+						upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)
+					`
+					)
+					.eq('activity_type', 'ride')
+					.in('status', ['published', 'draft'])
+					.eq('upcoming_occurrences.status', 'scheduled')
+					.gte('upcoming_occurrences.starts_at', nowIso)
+					.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
+					.limit(1, { referencedTable: 'upcoming_occurrences' })
+			)
+				.order('id', { ascending: true })
+				.range(from, to)
+		);
+
+	const [pastStaleEvents, nullStaleEvents] = await Promise.all([
+		buildStaleEventsQuery((query) => query.lt('next_occurrence_start', nowIso)),
+		buildStaleEventsQuery((query) => query.is('next_occurrence_start', null))
+	]);
+
+	for (const eventRow of [...pastStaleEvents, ...nullStaleEvents]) {
+		const activityId = safeTrim(eventRow?.id);
+		if (!activityId || syncedActivityIds.has(activityId)) continue;
+		const earliestScheduled = pickEarliestScheduledOccurrence(
+			eventRow.upcoming_occurrences,
+			nowEpoch
+		);
+		if (!earliestScheduled) continue;
+
+		const currentStartKey = normalizeOccurrenceStartKey(eventRow.next_occurrence_start);
+		const currentEndKey = normalizeOccurrenceStartKey(eventRow.next_occurrence_end);
+		const targetStartKey = normalizeOccurrenceStartKey(earliestScheduled.starts_at);
+		const targetEndKey = normalizeOccurrenceStartKey(earliestScheduled.ends_at);
+		if (currentStartKey === targetStartKey && currentEndKey === targetEndKey) continue;
+
+		const { error: updateError } = await supabase
+			.from('activity_events')
+			.update({
+				next_occurrence_start: earliestScheduled.starts_at,
+				next_occurrence_end: earliestScheduled.ends_at ?? null,
+				updated_at: updatedIso
+			})
+			.eq('id', activityId);
+		if (updateError) throw updateError;
+		syncedActivityIds.add(activityId);
+		syncedNextOccurrences += 1;
+	}
+
+	return {
+		extendedSeries,
+		insertedOccurrences,
+		syncedNextOccurrences
+	};
+}
+
 export async function loadRideLookups(supabase) {
 	const [
 		{ data: difficultyLevels, error: difficultyError },
@@ -637,7 +907,7 @@ async function loadActivityHosts(
 }
 
 async function loadGroupManagers(supabase, groupId, { includePrivateProfiles = false } = {}) {
-	if (!groupId) return [];
+	if (!supabase || !groupId) return [];
 	const { data: members, error } = await supabase
 		.from('group_members')
 		.select('user_id,role')
@@ -729,7 +999,8 @@ async function loadRideRecord(
 		includeTemplates = false,
 		includePrivateProfiles = false,
 		includePrivateRsvps = false,
-		rsvpViewerId = undefined
+		rsvpViewerId = undefined,
+		serviceSupabase = undefined
 	} = {}
 ) {
 	let query = supabase.from('activity_events').select(ACTIVITY_SELECT).eq('activity_type', 'ride');
@@ -739,9 +1010,15 @@ async function loadRideRecord(
 	const { data: activity, error: activityError } = await query.maybeSingle();
 	if (activityError) throw activityError;
 	if (!activity) return null;
-	const canManageRsvps = rsvpViewerId
+	const shouldCheckManage = Boolean(rsvpViewerId) || Boolean(includePrivateProfiles);
+	const canManageRsvps = shouldCheckManage
 		? await canManageActivity(supabase, activity.id).catch(() => false)
 		: false;
+	const allowPrivateProfiles = Boolean(includePrivateProfiles && canManageRsvps);
+	const managerClient =
+		canManageRsvps && activity.host_group_id
+			? (serviceSupabase ?? getActivityServiceClient())
+			: null;
 
 	const [
 		{ data: rideDetails, error: rideDetailsError },
@@ -783,8 +1060,12 @@ async function loadRideRecord(
 			privateRsvps: includePrivateRsvps || canManageRsvps,
 			rsvpViewerId
 		}),
-		loadActivityHosts(supabase, activity.id, { includePrivateProfiles }),
-		loadGroupManagers(supabase, activity.host_group_id, { includePrivateProfiles }),
+		loadActivityHosts(supabase, activity.id, { includePrivateProfiles: allowPrivateProfiles }),
+		canManageRsvps && activity.host_group_id
+			? loadGroupManagers(managerClient, activity.host_group_id, {
+					includePrivateProfiles: allowPrivateProfiles
+				})
+			: Promise.resolve([]),
 		includeTemplates
 			? supabase
 					.from('activity_email_templates')
