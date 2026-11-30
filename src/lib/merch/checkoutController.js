@@ -1,3 +1,5 @@
+import { normalizeUsStateCode } from '../geo/usStates.js';
+
 export const STALE_PREPARATION_MESSAGE =
 	'Your checkout details changed while loading payment fields. Review your updated total and continue to payment.';
 export const STALE_SUBMISSION_MESSAGE =
@@ -86,12 +88,19 @@ export function validateCheckoutInput(input) {
 	const selectedManualMethod =
 		manualMethods.find((method) => method?.id === manualFulfillmentMethodId) || null;
 	const needsAddress = Boolean(hasPrintfulItems || selectedManualMethod?.requires_address);
-	const line1 = String(input?.line1 || '');
-	const city = String(input?.city || '');
-	const stateRegion = String(input?.stateRegion || '');
-	const postalCode = String(input?.postalCode || '');
-	if (needsAddress && (!line1 || !city || !stateRegion || !postalCode)) {
-		return 'Complete the United States shipping address.';
+	if (needsAddress) {
+		const validState = normalizeUsStateCode(input?.stateRegion);
+		if (
+			!String(input?.line1 || '').trim() ||
+			!String(input?.city || '').trim() ||
+			!validState ||
+			!String(input?.postalCode || '').trim()
+		) {
+			if (String(input?.stateInputValue || '').trim() && !validState) {
+				return 'Select a valid United States state or territory.';
+			}
+			return 'Complete the United States shipping address.';
+		}
 	}
 	const printfulShippingOptionId = String(input?.printfulShippingOptionId || '');
 	if (hasPrintfulItems && !printfulShippingOptionId) {
@@ -149,9 +158,7 @@ export function buildCheckoutSnapshot(input, quoteOverride = undefined) {
 			line1: String(input?.line1 ?? ''),
 			line2: String(input?.line2 ?? ''),
 			city: String(input?.city ?? ''),
-			state: String(input?.stateRegion || '')
-				.trim()
-				.toUpperCase(),
+			state: normalizeUsStateCode(input?.stateRegion),
 			postalCode: String(input?.postalCode ?? ''),
 			country: String(input?.country || 'US')
 		},

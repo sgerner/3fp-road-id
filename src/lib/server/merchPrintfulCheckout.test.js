@@ -621,11 +621,46 @@ test('guardrails hold across security.js, printful.js, merch-sync-printful, and 
 });
 
 const {
+	buildCheckoutSnapshot,
 	createMerchCheckoutController,
+	validateCheckoutInput,
 	STALE_PREPARATION_MESSAGE,
 	STALE_SUBMISSION_MESSAGE,
 	STALE_HOSTED_REDIRECT_MESSAGE
 } = await import('../merch/checkoutController.js');
+
+test('checkoutController normalizes US state codes and surfaces invalid state queries', () => {
+	const baseInput = {
+		canCheckout: true,
+		cartItems: [{ variantId: 'var-jersey-m', partnerProvider: 'printful', quantity: 1 }],
+		customerEmail: 'jane@example.com',
+		printfulShippingOptionId: 'STANDARD',
+		line1: '123 Main St',
+		city: 'Portland',
+		stateRegion: 'Oregon',
+		stateInputValue: 'Oregon',
+		postalCode: '97201'
+	};
+	assert.equal(validateCheckoutInput(baseInput), '');
+	assert.equal(buildCheckoutSnapshot(baseInput).payload.shippingAddress.state, 'OR');
+
+	assert.equal(
+		validateCheckoutInput({
+			...baseInput,
+			stateRegion: '',
+			stateInputValue: 'Ontario'
+		}),
+		'Select a valid United States state or territory.'
+	);
+	assert.equal(
+		validateCheckoutInput({
+			...baseInput,
+			stateRegion: '',
+			stateInputValue: ''
+		}),
+		'Complete the United States shipping address.'
+	);
+});
 
 /**
  * @template [T=any]
