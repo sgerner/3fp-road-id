@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getCronSecretVerifier } from '#lib/server/activities';
+import { recoverStaleDomainOrders } from '#lib/server/groupSiteDomains';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { getDomainConfigForProject, verifyMicrositeProjectDomain } from '#lib/server/vercelDomains';
 
@@ -140,6 +141,19 @@ async function handleCron(event) {
 		return json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured.' }, { status: 500 });
 	}
 
+	const orderRecovery = await recoverStaleDomainOrders({
+		serviceSupabase,
+		fetch: event.fetch
+	}).catch((error) => ({
+		processed: 0,
+		recovered: 0,
+		refunded: 0,
+		pending: 0,
+		failed: 1,
+		error: cleanText(error?.message) || 'Unable to sweep stale domain orders.',
+		results: []
+	}));
+
 	const { data: domains, error: fetchError } = await serviceSupabase
 		.from('group_site_domains')
 		.select('id,group_id,domain,source,status,updated_at')
@@ -147,7 +161,10 @@ async function handleCron(event) {
 		.order('updated_at', { ascending: true });
 	if (fetchError) {
 		return json(
-			{ error: fetchError.message || 'Unable to load domains for polling.' },
+			{
+				error: fetchError.message || 'Unable to load domains for polling.',
+				orderRecovery
+			},
 			{ status: 500 }
 		);
 	}
@@ -159,7 +176,8 @@ async function handleCron(event) {
 		provisioning: 0,
 		pending_dns: 0,
 		failed: 0,
-		results: []
+		results: [],
+		orderRecovery
 	};
 
 	for (const domainRow of Array.isArray(domains) ? domains : []) {

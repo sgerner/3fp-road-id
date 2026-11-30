@@ -8,7 +8,8 @@ const DOMAIN_RETURN_QUERY_PARAMS = [
 	'source_redirect_slug'
 ];
 
-const VISIBLE_ORDER_STATUSES = new Set(['registering', 'registered', 'failed']);
+const VISIBLE_ORDER_STATUSES = new Set(['registering', 'registered', 'failed', 'refunded']);
+const DEFAULT_STALE_REGISTERING_MS = 2 * 60 * 1000;
 
 /**
  * @param {any} value
@@ -166,11 +167,25 @@ export function stripDomainReturnQueryParams(currentHref, preserveParams = {}) {
 
 /**
  * @param {any} order
+ * @param {{ now?: Date | string | number, staleLeaseMs?: number }} [options]
  */
-export function describeDomainOrder(order) {
+export function describeDomainOrder(order, options = {}) {
 	const status = cleanLower(order?.status);
 	const domain = cleanText(order?.requested_domain).toLowerCase();
 	const lastError = cleanText(order?.last_error);
+	const isPaid = Boolean(cleanText(order?.paid_at));
+	const rawNow = options?.now;
+	const nowMs =
+		rawNow === undefined
+			? Date.now()
+			: rawNow instanceof Date
+				? rawNow.getTime()
+				: typeof rawNow === 'number'
+					? rawNow
+					: Date.parse(String(rawNow));
+	const staleLeaseMs = Number.isFinite(Number(options?.staleLeaseMs))
+		? Math.max(1_000, Number(options?.staleLeaseMs))
+		: DEFAULT_STALE_REGISTERING_MS;
 
 	if (status === 'registered') {
 		return {
@@ -180,18 +195,45 @@ export function describeDomainOrder(order) {
 			badgeLabel: 'Registered',
 			tone: 'success',
 			summary: 'Domain registered and connected. SSL and DNS provisioning run automatically.',
-			lastError: ''
+			lastError: '',
+			canRetry: false,
+			canRefund: false
+		};
+	}
+	if (status === 'refunded') {
+		return {
+			id: cleanText(order?.id) || domain,
+			domain,
+			status: 'refunded',
+			badgeLabel: 'Refunded',
+			tone: 'warning',
+			summary: lastError
+				? `Payment refunded. ${lastError}`
+				: 'Payment was refunded because domain registration could not be completed.',
+			lastError,
+			canRetry: false,
+			canRefund: false
 		};
 	}
 	if (status === 'registering') {
+		const stamp =
+			cleanText(order?.updated_at) || cleanText(order?.paid_at) || cleanText(order?.created_at);
+		const claimMs = stamp ? Date.parse(stamp) : Number.NaN;
+		const isStale = Boolean(
+			stamp && Number.isFinite(claimMs) && Number.isFinite(nowMs) && claimMs <= nowMs - staleLeaseMs
+		);
 		return {
 			id: cleanText(order?.id) || domain,
 			domain,
 			status: 'registering',
 			badgeLabel: 'Registering',
 			tone: 'warning',
-			summary: 'Payment confirmed. Completing domain registration and DNS setup now.',
-			lastError: ''
+			summary: isStale
+				? 'Registration took longer than expected. Reconcile with the registrar to finish setup or refund.'
+				: 'Payment confirmed. Completing domain registration and DNS setup now.',
+			lastError: '',
+			canRetry: isStale,
+			canRefund: isStale
 		};
 	}
 	return {
@@ -201,18 +243,21 @@ export function describeDomainOrder(order) {
 		badgeLabel: 'Failed',
 		tone: 'error',
 		summary: lastError || 'Domain registration could not be completed.',
-		lastError
+		lastError,
+		canRetry: isPaid,
+		canRefund: isPaid
 	};
 }
 
 /**
- * Returns visible order rows (`registering`, `registered`, `failed`) for studio display.
+ * Returns visible order rows (`registering`, `registered`, `failed`, `refunded`) for studio display.
  * Deduplicates older attempts for the same domain when a newer status row exists, while
- * keeping any active `registering` or `failed` rows visible.
+ * keeping any active `registering`, `failed`, or `refunded` rows visible.
  *
  * @param {any} orders
+ * @param {{ now?: Date | string | number, staleLeaseMs?: number }} [options]
  */
-export function filterVisibleDomainOrders(orders) {
+export function filterVisibleDomainOrders(orders, options = {}) {
 	if (!Array.isArray(orders)) return [];
 	/** @type {Array<ReturnType<typeof describeDomainOrder>>} */
 	const items = [];
@@ -220,7 +265,7 @@ export function filterVisibleDomainOrders(orders) {
 	for (const order of orders) {
 		const status = cleanLower(order?.status);
 		if (!VISIBLE_ORDER_STATUSES.has(status)) continue;
-		const described = describeDomainOrder(order);
+		const described = describeDomainOrder(order, options);
 		const dedupeKey = `${described.domain}|${described.status}|${described.lastError}`;
 		if (seenDomainStatus.has(dedupeKey)) continue;
 		seenDomainStatus.add(dedupeKey);
@@ -249,7 +294,7 @@ export function deriveDomainReturnBanner({
 				? orders.find(
 						(candidate) =>
 							cleanText(candidate?.id) === cleanText(rawOrder.id) &&
-							['registered', 'failed'].includes(cleanLower(candidate?.status))
+							['registered', 'failed', 'refunded'].includes(cleanLower(candidate?.status))
 					)
 				: null;
 		const order = matchingLatestOrder || rawOrder;
@@ -264,6 +309,18 @@ export function deriveDomainReturnBanner({
 				message: domain
 					? `${domain} is registered and provisioning now.`
 					: 'Domain is registered and provisioning now.'
+			};
+		}
+		if (
+			orderStatus === 'refunded' ||
+			reason === 'order_refunded' ||
+			reason === 'already_refunded'
+		) {
+			return {
+				tone: 'warning',
+				message: domain
+					? `Domain registration could not be completed for ${domain}. Your payment was refunded.`
+					: 'Domain registration could not be completed. Your payment was refunded.'
 			};
 		}
 		if (orderStatus === 'failed') {
@@ -336,6 +393,12 @@ export function deriveDomainReturnBanner({
 			return {
 				tone: 'success',
 				message: `${latestOrder.domain} is registered and provisioning now.`
+			};
+		}
+		if (latestOrder.status === 'refunded') {
+			return {
+				tone: 'warning',
+				message: `Domain registration could not be completed for ${latestOrder.domain}. Your payment was refunded.`
 			};
 		}
 		if (latestOrder.status === 'registering') {

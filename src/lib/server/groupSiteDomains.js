@@ -9,12 +9,17 @@ import {
 	getDomainConfigForProject,
 	getMicrositeProjectDomain,
 	getDomainPriceQuote,
+	getVercelDomain,
+	getVercelDomainAvailability,
+	getVercelDomainOrder,
 	normalizeDomain,
 	removeDomainFromMicrositeProject,
 	searchBulkDomainAvailability,
 	updateVercelDomainAutoRenew,
 	verifyMicrositeProjectDomain
 } from '#lib/server/vercelDomains';
+
+export const DOMAIN_REGISTRATION_CLAIM_LEASE_MS = 2 * 60 * 1000;
 
 const UPDATABLE_PAYMENT_INTENT_STATUSES = new Set(['requires_payment_method']);
 const OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES = new Set([
@@ -56,6 +61,291 @@ function isStripeResourceMissingError(error) {
 	const code = cleanLower(error?.code || error?.raw?.code);
 	const statusCode = Number(error?.statusCode || error?.status || 0);
 	return code === 'resource_missing' || statusCode === 404;
+}
+
+function isStripeAlreadyRefundedError(error) {
+	const code = cleanLower(error?.code || error?.raw?.code);
+	const message = cleanLower(error?.message);
+	return code === 'charge_already_refunded' || message.includes('already been refunded');
+}
+
+/**
+ * @param {Date | string | number} [now]
+ * @param {number} [leaseMs]
+ */
+export function staleDomainRegistrationCutoff(
+	now = new Date(),
+	leaseMs = DOMAIN_REGISTRATION_CLAIM_LEASE_MS
+) {
+	const timestamp = now instanceof Date ? now.getTime() : new Date(now).getTime();
+	if (!Number.isFinite(timestamp)) throw new TypeError('A valid recovery time is required.');
+	const safeLeaseMs = Number.isFinite(Number(leaseMs))
+		? Math.max(1_000, Number(leaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
+	return new Date(timestamp - safeLeaseMs).toISOString();
+}
+
+/**
+ * @param {any} order
+ * @param {{ now?: Date | string | number, leaseMs?: number }} [options]
+ */
+export function isStaleDomainRegistrationClaim(
+	order,
+	{ now = new Date(), leaseMs = DOMAIN_REGISTRATION_CLAIM_LEASE_MS } = {}
+) {
+	if (cleanLower(order?.status) !== 'registering') return false;
+	const stamp =
+		cleanText(order?.updated_at) || cleanText(order?.paid_at) || cleanText(order?.created_at);
+	if (!stamp) return true;
+	const claimMs = Date.parse(stamp);
+	if (!Number.isFinite(claimMs)) return true;
+	const cutoffMs = Date.parse(staleDomainRegistrationCutoff(now, leaseMs));
+	return claimMs <= cutoffMs;
+}
+
+/**
+ * @param {any} error
+ */
+function isAmbiguousRegistrarError(error) {
+	const status = Number(error?.status || error?.statusCode || error?.data$?.status || 0);
+	if (status === 429 || status >= 500) return true;
+	const code = cleanLower(error?.code || error?.cause?.code || error?.data$?.code);
+	if (
+		[
+			'etimedout',
+			'econnreset',
+			'econnrefused',
+			'epipe',
+			'und_err_socket',
+			'und_err_headers_timeout',
+			'und_err_body_timeout',
+			'abort_err'
+		].includes(code)
+	) {
+		return true;
+	}
+	const message = cleanLower(error?.message);
+	return /timed?\s*out|timeout|socket|hang\s*up|econnreset|etimedout|fetch failed|network|bad gateway|service unavailable|gateway|unexpected eof|aborted/.test(
+		message
+	);
+}
+
+/**
+ * @param {any} domainInfo
+ */
+function isVercelDomainBoughtByAccount(domainInfo) {
+	if (!domainInfo || typeof domainInfo !== 'object') return false;
+	const boughtAt = domainInfo.boughtAt;
+	const expiresAt = domainInfo.expiresAt;
+	if (boughtAt !== null && boughtAt !== undefined && Number(boughtAt) > 0) return true;
+	if (expiresAt !== null && expiresAt !== undefined && Number(expiresAt) > 0) return true;
+	if (cleanText(domainInfo.orderId)) return true;
+	return false;
+}
+
+/**
+ * @param {any} registrarOrder
+ * @param {any} domainEntry
+ * @param {string} domain
+ */
+function formatRegistrarOrderFailure(registrarOrder, domainEntry, domain) {
+	const entryCode = cleanText(domainEntry?.error?.code);
+	const orderCode = cleanText(registrarOrder?.error?.code);
+	const code = entryCode || orderCode;
+	if (code) {
+		return `Registrar order for ${domain} failed (${code}).`;
+	}
+	return `Registrar order for ${domain} failed at the registrar.`;
+}
+
+/**
+ * Reconciles registrar-side state with Vercel before retrying a domain purchase or issuing a refund.
+ *
+ * @param {{
+ *   domain: string,
+ *   vercelOrderId?: string | null,
+ *   orderCreatedAt?: Date | string | number | null,
+ *   deps?: Record<string, any>
+ * }} options
+ * @returns {Promise<
+ *   | {
+ *       state: 'purchased_by_us',
+ *       vercelOrderId: string | null,
+ *       registrarOrder: any,
+ *       accountDomain: any,
+ *       expiresAtIso: string | null,
+ *       autoRenew: boolean
+ *     }
+ *   | {
+ *       state: 'registrar_pending',
+ *       vercelOrderId: string | null,
+ *       registrarOrder: any
+ *     }
+ *   | {
+ *       state: 'not_purchased_available'
+ *     }
+ *   | {
+ *       state: 'not_purchased_unavailable' | 'registrar_order_failed',
+ *       vercelOrderId?: string | null,
+ *       registrarOrder?: any,
+ *       error: string
+ *     }
+ * >}
+ */
+export async function reconcileRegistrarDomainState({
+	domain,
+	vercelOrderId = '',
+	orderCreatedAt = '',
+	deps = {}
+}) {
+	const normalizedDomain = normalizeDomain(domain);
+	if (!normalizedDomain) {
+		throw new Error('Domain is required for registrar reconciliation.');
+	}
+	const cleanedOrderId = cleanText(vercelOrderId);
+	const orderCreatedMs = cleanText(orderCreatedAt)
+		? Date.parse(cleanText(orderCreatedAt))
+		: Number.NaN;
+	const hasVercelToken = Boolean(cleanText(env.VERCEL_API_TOKEN));
+
+	if (cleanedOrderId) {
+		const hasOrderLookup = Boolean(deps.getVercelDomainOrder || hasVercelToken);
+		if (!hasOrderLookup) {
+			return {
+				state: 'purchased_by_us',
+				vercelOrderId: cleanedOrderId,
+				registrarOrder: null,
+				accountDomain: null,
+				expiresAtIso: null,
+				autoRenew: true
+			};
+		}
+
+		const getOrderFn = deps.getVercelDomainOrder || getVercelDomainOrder;
+		const registrarOrder = await getOrderFn(cleanedOrderId);
+		if (registrarOrder && typeof registrarOrder === 'object') {
+			const orderDomains = Array.isArray(registrarOrder.domains) ? registrarOrder.domains : [];
+			const domainEntry =
+				orderDomains.find(
+					(entry) => normalizeDomain(entry?.domainName || entry?.domain) === normalizedDomain
+				) || (orderDomains.length === 1 ? orderDomains[0] : null);
+			const domainStatus = cleanLower(domainEntry?.status);
+			const topStatus = cleanLower(registrarOrder.status);
+			const resolvedOrderId = cleanText(registrarOrder.orderId) || cleanedOrderId;
+
+			if (domainStatus === 'completed' || (!domainStatus && topStatus === 'completed')) {
+				/** @type {any} */
+				let accountDomain = null;
+				if (deps.getVercelDomain || hasVercelToken) {
+					const getDomainFn = deps.getVercelDomain || getVercelDomain;
+					accountDomain = await Promise.resolve(getDomainFn(normalizedDomain)).catch(() => null);
+				}
+				const expiresAtIso =
+					accountDomain?.expiresAt && Number.isFinite(Number(accountDomain.expiresAt))
+						? new Date(Number(accountDomain.expiresAt)).toISOString()
+						: null;
+				const autoRenew =
+					typeof accountDomain?.renew === 'boolean'
+						? accountDomain.renew
+						: typeof domainEntry?.autoRenew === 'boolean'
+							? domainEntry.autoRenew
+							: true;
+				return {
+					state: 'purchased_by_us',
+					vercelOrderId: resolvedOrderId,
+					registrarOrder,
+					accountDomain,
+					expiresAtIso,
+					autoRenew
+				};
+			}
+
+			if (domainStatus === 'pending' || topStatus === 'purchasing' || topStatus === 'draft') {
+				return {
+					state: 'registrar_pending',
+					vercelOrderId: resolvedOrderId,
+					registrarOrder
+				};
+			}
+
+			if (
+				['failed', 'refunded', 'refund-failed'].includes(domainStatus) ||
+				topStatus === 'failed'
+			) {
+				if (deps.getVercelDomain || hasVercelToken) {
+					const getDomainFn = deps.getVercelDomain || getVercelDomain;
+					const fallbackDomain = await getDomainFn(normalizedDomain);
+					if (isVercelDomainBoughtByAccount(fallbackDomain)) {
+						return {
+							state: 'purchased_by_us',
+							vercelOrderId: cleanText(fallbackDomain?.orderId) || resolvedOrderId,
+							registrarOrder,
+							accountDomain: fallbackDomain,
+							expiresAtIso:
+								fallbackDomain?.expiresAt && Number.isFinite(Number(fallbackDomain.expiresAt))
+									? new Date(Number(fallbackDomain.expiresAt)).toISOString()
+									: null,
+							autoRenew: typeof fallbackDomain?.renew === 'boolean' ? fallbackDomain.renew : true
+						};
+					}
+				}
+				return {
+					state: 'registrar_order_failed',
+					vercelOrderId: resolvedOrderId,
+					registrarOrder,
+					error: formatRegistrarOrderFailure(registrarOrder, domainEntry, normalizedDomain)
+				};
+			}
+		}
+	}
+
+	const getDomainFn = deps.getVercelDomain || getVercelDomain;
+	const accountDomain = await getDomainFn(normalizedDomain);
+	if (isVercelDomainBoughtByAccount(accountDomain)) {
+		const boughtAtMs = Number(accountDomain?.boughtAt);
+		if (
+			!cleanedOrderId &&
+			Number.isFinite(orderCreatedMs) &&
+			Number.isFinite(boughtAtMs) &&
+			boughtAtMs > 0 &&
+			boughtAtMs < orderCreatedMs - 24 * 60 * 60 * 1000
+		) {
+			return {
+				state: 'not_purchased_unavailable',
+				error: `Domain ${normalizedDomain} was already registered on the registrar account before this order was created.`
+			};
+		}
+		return {
+			state: 'purchased_by_us',
+			vercelOrderId: cleanText(accountDomain?.orderId) || cleanedOrderId || null,
+			registrarOrder: null,
+			accountDomain,
+			expiresAtIso:
+				accountDomain?.expiresAt && Number.isFinite(Number(accountDomain.expiresAt))
+					? new Date(Number(accountDomain.expiresAt)).toISOString()
+					: null,
+			autoRenew: typeof accountDomain?.renew === 'boolean' ? accountDomain.renew : true
+		};
+	}
+	if (accountDomain) {
+		return {
+			state: 'not_purchased_unavailable',
+			error: `Domain ${normalizedDomain} already exists on Vercel as an external domain and was not purchased through the registrar.`
+		};
+	}
+
+	const getAvailabilityFn = deps.getVercelDomainAvailability || getVercelDomainAvailability;
+	const availability = await getAvailabilityFn(normalizedDomain);
+	if (availability?.available === true) {
+		return {
+			state: 'not_purchased_available'
+		};
+	}
+
+	return {
+		state: 'not_purchased_unavailable',
+		error: `Domain ${normalizedDomain} was not acquired on the registrar account and is no longer available for purchase.`
+	};
 }
 
 function resolveDomainStatus({ source, verified, config }) {
@@ -544,6 +834,31 @@ export async function createDomainCheckoutForGroup({
 		);
 	}
 
+	const { data: existingCheckoutOrders, error: existingCheckoutOrdersError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('id,status,paid_at')
+		.eq('group_id', group.id)
+		.eq('requested_domain', domain)
+		.order('created_at', { ascending: false })
+		.limit(10);
+	if (existingCheckoutOrdersError) throw existingCheckoutOrdersError;
+	for (const existingRow of Array.isArray(existingCheckoutOrders) ? existingCheckoutOrders : []) {
+		const rowStatus = cleanLower(existingRow?.status);
+		if (rowStatus === 'registered') {
+			throw new Error('This domain was already purchased for this group.');
+		}
+		if (rowStatus === 'registering' || rowStatus === 'paid') {
+			throw new Error(
+				'Payment for this domain is already processing. Refresh to check registration status.'
+			);
+		}
+		if (rowStatus === 'failed' && cleanText(existingRow?.paid_at)) {
+			throw new Error(
+				'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
+			);
+		}
+	}
+
 	const quote = await getDomainPriceQuote(domain, 1);
 	const fees = computeDomainFees({
 		basePurchasePriceCents: quote.purchasePriceCents,
@@ -735,7 +1050,6 @@ export async function createDomainPaymentIntentForGroup({
 		.select('*')
 		.eq('group_id', group.id)
 		.eq('requested_domain', domain)
-		.in('status', ['checkout_pending', 'cancelled'])
 		.order('created_at', { ascending: false })
 		.limit(10);
 	if (existingOrderError) {
@@ -746,8 +1060,39 @@ export async function createDomainPaymentIntentForGroup({
 		};
 	}
 
-	const reusableCandidates = (Array.isArray(candidateOrders) ? candidateOrders : []).filter(
-		(row) => !cleanText(row?.stripe_checkout_session_id) && !cleanText(row?.paid_at)
+	const recentOrders = Array.isArray(candidateOrders) ? candidateOrders : [];
+	for (const row of recentOrders) {
+		const rowStatus = cleanLower(row?.status);
+		if (rowStatus === 'registered') {
+			return {
+				ok: false,
+				status: 409,
+				error: 'This domain was already purchased for this group.'
+			};
+		}
+		if (rowStatus === 'registering' || rowStatus === 'paid') {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'Payment for this domain is already processing. Refresh to check registration status.'
+			};
+		}
+		if (rowStatus === 'failed' && cleanText(row?.paid_at)) {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
+			};
+		}
+	}
+
+	const reusableCandidates = recentOrders.filter(
+		(row) =>
+			['checkout_pending', 'cancelled'].includes(cleanLower(row?.status)) &&
+			!cleanText(row?.stripe_checkout_session_id) &&
+			!cleanText(row?.paid_at)
 	);
 	const existingOrder =
 		reusableCandidates.find((row) => cleanLower(row.status) === 'checkout_pending') ||
@@ -971,6 +1316,249 @@ export async function createDomainPaymentIntentForGroup({
 }
 
 /**
+ * Checks whether another group or another order already owns a domain or registrar order ID.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   domain: string,
+ *   groupId: string,
+ *   orderId: string,
+ *   vercelOrderId?: string | null
+ * }} options
+ */
+async function findConflictingDomainOwner({
+	serviceSupabase,
+	domain,
+	groupId,
+	orderId,
+	vercelOrderId = null
+}) {
+	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
+		.from('group_site_domains')
+		.select('id,group_id')
+		.eq('domain', domain)
+		.maybeSingle();
+	if (existingDomainError) throw existingDomainError;
+	if (existingDomain?.id && cleanText(existingDomain.group_id) !== cleanText(groupId)) {
+		return 'Domain is already connected to another group.';
+	}
+
+	const { data: domainOrders, error: domainOrdersError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('id,group_id,status,vercel_order_id')
+		.eq('requested_domain', domain)
+		.order('created_at', { ascending: false })
+		.limit(20);
+	if (domainOrdersError) throw domainOrdersError;
+	const cleanedVercelOrderId = cleanText(vercelOrderId);
+	for (const candidate of Array.isArray(domainOrders) ? domainOrders : []) {
+		if (cleanText(candidate?.id) === cleanText(orderId)) continue;
+		if (cleanedVercelOrderId && cleanText(candidate?.vercel_order_id) === cleanedVercelOrderId) {
+			return 'Registrar order already belongs to another domain order.';
+		}
+		if (
+			cleanText(candidate?.group_id) !== cleanText(groupId) &&
+			['registered', 'registering'].includes(cleanLower(candidate?.status))
+		) {
+			return 'Domain is already registered by another group.';
+		}
+	}
+	return '';
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   claimedOrder: any,
+ *   domain: string,
+ *   years: number,
+ *   vercelOrderId?: string | null,
+ *   expiresAtIso?: string | null,
+ *   autoRenew?: boolean,
+ *   stripeConnectedAccountId?: string | null,
+ *   stripeCustomerId?: string | null,
+ *   paymentIntentId?: string | null,
+ *   paymentMethodId?: string | null,
+ *   checkoutSessionId?: string | null,
+ *   fetchImpl?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+async function completePurchasedDomainOrderAttachment({
+	serviceSupabase,
+	claimedOrder,
+	domain,
+	years,
+	vercelOrderId = null,
+	expiresAtIso = null,
+	autoRenew = true,
+	stripeConnectedAccountId = null,
+	stripeCustomerId = null,
+	paymentIntentId = null,
+	paymentMethodId = null,
+	checkoutSessionId = null,
+	fetchImpl,
+	deps = {}
+}) {
+	const addDomainFn = deps.addDomainToMicrositeProject || addDomainToMicrositeProject;
+	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
+	const autoProvisionSenderFn =
+		deps.autoProvisionEmailSenderForRegisteredDomain || autoProvisionEmailSenderForRegisteredDomain;
+	const sendEmailFn = deps.sendEmail || sendEmail;
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+
+	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
+		.from('group_site_domains')
+		.select('id,group_id')
+		.eq('domain', domain)
+		.maybeSingle();
+	if (existingDomainError) throw existingDomainError;
+	if (
+		existingDomain?.id &&
+		cleanText(existingDomain.group_id) !== cleanText(claimedOrder.group_id)
+	) {
+		throw new Error('Domain is already connected to another group.');
+	}
+
+	const projectDomain = await addDomainFn(domain);
+	const config = await getDomainConfigFn(domain).catch(() => null);
+	const status = resolveDomainStatus({
+		source: 'registered',
+		verified: projectDomain.verified === true,
+		config
+	});
+
+	const fulfilledAtIso = nowDate.toISOString();
+	const renewsAtIso = cleanText(expiresAtIso) || addUtcYearsIso(years, nowDate);
+	const renewalFees = claimedOrder.price_snapshot?.fees?.renewal || null;
+	const resolvedAutoRenew = autoRenew !== false;
+	const resolvedVercelOrderId =
+		cleanText(vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
+
+	const { data: domainRow, error: domainUpsertError } = await serviceSupabase
+		.from('group_site_domains')
+		.upsert(
+			{
+				group_id: claimedOrder.group_id,
+				domain,
+				source: 'registered',
+				status,
+				vercel_project_domain: domain,
+				vercel_order_id: resolvedVercelOrderId,
+				vercel_verified: status === 'active',
+				verification: projectDomain.verification || [],
+				dns_config: config || {},
+				auto_renew: resolvedAutoRenew,
+				renewal_enabled: resolvedAutoRenew,
+				renewal_status: resolvedAutoRenew ? 'active' : 'paused',
+				base_renewal_price_cents: renewalFees?.baseCents ?? claimedOrder.base_price_cents ?? null,
+				renewal_markup_cents: renewalFees?.markupCents ?? claimedOrder.markup_cents ?? null,
+				renewal_stripe_fee_cents:
+					renewalFees?.stripeFeeCents ?? claimedOrder.stripe_fee_cents ?? null,
+				next_renewal_charge_cents: renewalFees?.totalCents ?? claimedOrder.total_cents ?? null,
+				renews_at: renewsAtIso,
+				stripe_connected_account_id:
+					stripeConnectedAccountId || cleanText(claimedOrder.stripe_connected_account_id) || null,
+				stripe_customer_id: stripeCustomerId || cleanText(claimedOrder.stripe_customer_id) || null,
+				stripe_payment_method_id:
+					paymentMethodId || cleanText(claimedOrder.stripe_payment_method_id) || null,
+				last_payment_failed_at: null,
+				last_error: null,
+				created_by_user_id: claimedOrder.created_by_user_id || null,
+				updated_at: fulfilledAtIso
+			},
+			{ onConflict: 'domain' }
+		)
+		.select('*')
+		.single();
+	if (domainUpsertError) throw domainUpsertError;
+
+	const baseSnapshot =
+		claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+			? claimedOrder.price_snapshot
+			: {};
+	const { data: registeredOrder, error: orderUpdateError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.update({
+			status: 'registered',
+			domain_id: domainRow?.id || null,
+			vercel_order_id: resolvedVercelOrderId,
+			price_snapshot: {
+				...baseSnapshot,
+				registrar_reconcile_required: false
+			},
+			last_error: null,
+			fulfilled_at: fulfilledAtIso,
+			updated_at: fulfilledAtIso
+		})
+		.eq('id', claimedOrder.id)
+		.select('*')
+		.single();
+	if (orderUpdateError) throw orderUpdateError;
+
+	await serviceSupabase.from('group_site_domain_events').insert({
+		group_id: claimedOrder.group_id,
+		domain_id: domainRow?.id || null,
+		order_id: claimedOrder.id,
+		provider: 'system',
+		event_type: 'domain_order_registered',
+		payload: {
+			checkoutSessionId:
+				checkoutSessionId || cleanText(claimedOrder.stripe_checkout_session_id) || null,
+			paymentIntentId: paymentIntentId || cleanText(claimedOrder.stripe_payment_intent_id) || null,
+			domain,
+			vercelOrderId: resolvedVercelOrderId
+		}
+	});
+
+	const senderProvisionResult = await autoProvisionSenderFn({
+		serviceSupabase,
+		groupId: claimedOrder.group_id,
+		domain,
+		createdByUserId: claimedOrder.created_by_user_id || null
+	}).catch((error) => ({
+		ok: false,
+		error: error?.message || 'Unable to auto-provision sender domain.'
+	}));
+
+	if (senderProvisionResult?.ok !== true) {
+		await serviceSupabase.from('group_site_domain_events').insert({
+			group_id: claimedOrder.group_id,
+			domain_id: domainRow?.id || null,
+			order_id: claimedOrder.id,
+			provider: 'system',
+			event_type: 'domain_order_email_sender_provision_failed',
+			processing_status: 'failed',
+			error_message: senderProvisionResult?.error || 'Unable to auto-provision sender domain.',
+			payload: {
+				domain
+			}
+		});
+	}
+
+	if (cleanText(claimedOrder.receipt_email)) {
+		await sendDomainReceiptEmail({
+			to: claimedOrder.receipt_email,
+			domain,
+			totalCents: claimedOrder.total_cents,
+			fetch: fetchImpl,
+			sendEmailFn
+		}).catch((error) => {
+			console.error('Failed to send domain receipt email', error);
+		});
+	}
+
+	return {
+		registeredOrder,
+		domainRow
+	};
+}
+
+/**
  * @param {{
  *   serviceSupabase: any,
  *   order: any,
@@ -994,34 +1582,72 @@ async function fulfillDomainOrderAfterPayment({
 	checkoutSessionId,
 	deps = {}
 }) {
-	const nowIso = new Date().toISOString();
-	const hasExistingVercelOrder = Boolean(cleanText(order.vercel_order_id));
-	const claimableStatuses =
-		Boolean(cleanText(order.paid_at)) && !hasExistingVercelOrder
-			? ['checkout_pending']
-			: ['checkout_pending', 'cancelled', 'failed'];
-	const { data: claimedOrder, error: claimError } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.update({
-			status: 'registering',
-			stripe_connected_account_id:
-				stripeConnectedAccountId || order.stripe_connected_account_id || null,
-			stripe_payment_intent_id: paymentIntentId || order.stripe_payment_intent_id || null,
-			stripe_customer_id: stripeCustomerId || order.stripe_customer_id || null,
-			stripe_payment_method_id: paymentMethodId || order.stripe_payment_method_id || null,
-			last_error: null,
-			paid_at: cleanText(order.paid_at) || nowIso,
-			updated_at: nowIso
-		})
-		.eq('id', order.id)
-		.in('status', claimableStatuses)
-		.select('*')
-		.maybeSingle();
-	if (claimError) throw claimError;
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const nowIso = nowDate.toISOString();
+	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
+		? Math.max(1_000, Number(deps.claimLeaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
+	const staleBeforeIso = staleDomainRegistrationCutoff(nowDate, leaseMs);
+	const priorStatus = cleanLower(order.status);
+	const priorUpdatedAt = cleanText(order.updated_at);
+	const wasStaleRegistering =
+		priorStatus === 'registering' &&
+		isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs });
+	const domain = normalizeDomain(order.requested_domain);
 
-	const activeOrder = claimedOrder || order;
-	const contactInformation = activeOrder.contact_information || {};
-	const domain = normalizeDomain(activeOrder.requested_domain);
+	if (priorStatus === 'registering' && !wasStaleRegistering) {
+		return {
+			ok: true,
+			matched: true,
+			reason: 'already_registering',
+			domain,
+			order
+		};
+	}
+
+	const hasExistingVercelOrder = Boolean(cleanText(order.vercel_order_id));
+	const hadPriorReconcileFlag = order?.price_snapshot?.registrar_reconcile_required === true;
+	const canClaimFailedOrder =
+		!cleanText(order.paid_at) ||
+		hasExistingVercelOrder ||
+		hadPriorReconcileFlag ||
+		deps.allowFailedOrderRetry === true;
+
+	const claimUpdatePayload = {
+		status: 'registering',
+		stripe_connected_account_id:
+			stripeConnectedAccountId || order.stripe_connected_account_id || null,
+		stripe_payment_intent_id: paymentIntentId || order.stripe_payment_intent_id || null,
+		stripe_customer_id: stripeCustomerId || order.stripe_customer_id || null,
+		stripe_payment_method_id: paymentMethodId || order.stripe_payment_method_id || null,
+		last_error: null,
+		paid_at: cleanText(order.paid_at) || nowIso,
+		updated_at: nowIso
+	};
+
+	let claimQuery = serviceSupabase
+		.from('group_site_domain_orders')
+		.update(claimUpdatePayload)
+		.eq('id', order.id);
+
+	if (wasStaleRegistering) {
+		claimQuery = claimQuery.eq('status', 'registering');
+		claimQuery = priorUpdatedAt
+			? claimQuery.lte('updated_at', staleBeforeIso)
+			: claimQuery.is('updated_at', null);
+	} else {
+		const claimableStatuses = canClaimFailedOrder
+			? ['checkout_pending', 'paid', 'cancelled', 'failed']
+			: ['checkout_pending', 'paid'];
+		claimQuery = claimQuery.in('status', claimableStatuses);
+	}
+
+	const { data: claimedOrder, error: claimError } = await claimQuery.select('*').maybeSingle();
+	if (claimError) throw claimError;
 
 	if (!claimedOrder) {
 		const { data: latestOrder, error: latestOrderError } = await serviceSupabase
@@ -1044,31 +1670,148 @@ async function fulfillDomainOrderAfterPayment({
 		};
 	}
 
+	const contactInformation = claimedOrder.contact_information || {};
 	const buyDomainFn = deps.buyDomainWithVercel || buyDomainWithVercel;
-	const addDomainFn = deps.addDomainToMicrositeProject || addDomainToMicrositeProject;
-	const getDomainConfigFn = deps.getDomainConfigForProject || getDomainConfigForProject;
-	const autoProvisionSenderFn =
-		deps.autoProvisionEmailSenderForRegisteredDomain || autoProvisionEmailSenderForRegisteredDomain;
-	const sendEmailFn = deps.sendEmail || sendEmail;
-
 	let vercelOrderId = cleanText(claimedOrder.vercel_order_id);
+	const requiresRegistrarReconciliation =
+		wasStaleRegistering ||
+		Boolean(cleanText(order.paid_at)) ||
+		Boolean(vercelOrderId) ||
+		hadPriorReconcileFlag ||
+		deps.requireRegistrarReconciliation === true ||
+		deps.allowFailedOrderRetry === true;
+
+	let domainAlreadyPurchased = false;
+	/** @type {string | null} */
+	let reconciledExpiresAtIso = null;
+	let reconciledAutoRenew = true;
+	let registrarPurchaseStarted = false;
+	let registrarPurchaseSucceeded = false;
 
 	try {
-		const { data: conflictingDomain, error: conflictingDomainError } = await serviceSupabase
-			.from('group_site_domains')
-			.select('id,group_id')
-			.eq('domain', domain)
-			.maybeSingle();
-		if (conflictingDomainError) throw conflictingDomainError;
-		if (
-			conflictingDomain?.id &&
-			cleanText(conflictingDomain.group_id) !== cleanText(claimedOrder.group_id)
-		) {
-			throw new Error('Domain is already connected to another group.');
+		const initialOwnerConflict = await findConflictingDomainOwner({
+			serviceSupabase,
+			domain,
+			groupId: claimedOrder.group_id,
+			orderId: claimedOrder.id,
+			vercelOrderId
+		});
+		if (initialOwnerConflict) {
+			const conflictError = /** @type {any} */ (new Error(initialOwnerConflict));
+			conflictError.registrarConfirmedUnpurchased = true;
+			throw conflictError;
+		}
+
+		if (requiresRegistrarReconciliation) {
+			/** @type {Awaited<ReturnType<typeof reconcileRegistrarDomainState>>} */
+			let reconciled;
+			try {
+				reconciled = await reconcileRegistrarDomainState({
+					domain,
+					vercelOrderId,
+					orderCreatedAt: claimedOrder.created_at,
+					deps
+				});
+			} catch (reconcileError) {
+				const reconcileFailureMessage =
+					reconcileError?.message || 'Unable to reconcile domain state with registrar.';
+				const snapshot =
+					claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+						? claimedOrder.price_snapshot
+						: {};
+				await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						status: 'registering',
+						last_error: reconcileFailureMessage,
+						price_snapshot: {
+							...snapshot,
+							registrar_reconcile_required: true
+						},
+						updated_at: priorUpdatedAt || staleBeforeIso
+					})
+					.eq('id', claimedOrder.id);
+				if (reconcileError && typeof reconcileError === 'object') {
+					/** @type {any} */ (reconcileError).registrarReconcileTransientError = true;
+				}
+				throw reconcileError;
+			}
+
+			if (reconciled.state === 'registrar_pending') {
+				const pendingVercelOrderId = cleanText(reconciled.vercelOrderId) || vercelOrderId || null;
+				const { data: pendingOrder, error: pendingOrderError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						status: 'registering',
+						vercel_order_id: pendingVercelOrderId,
+						last_error: null,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id)
+					.select('*')
+					.maybeSingle();
+				if (pendingOrderError) throw pendingOrderError;
+				return {
+					ok: true,
+					matched: true,
+					reason: 'already_registering',
+					domain,
+					order: pendingOrder || claimedOrder
+				};
+			}
+
+			if (reconciled.state === 'purchased_by_us') {
+				const candidateOrderId = cleanText(reconciled.vercelOrderId) || vercelOrderId;
+				const reconciledConflict = await findConflictingDomainOwner({
+					serviceSupabase,
+					domain,
+					groupId: claimedOrder.group_id,
+					orderId: claimedOrder.id,
+					vercelOrderId: candidateOrderId
+				});
+				if (reconciledConflict) {
+					const conflictError = /** @type {any} */ (new Error(reconciledConflict));
+					conflictError.registrarConfirmedUnpurchased = true;
+					throw conflictError;
+				}
+				domainAlreadyPurchased = true;
+				reconciledExpiresAtIso = reconciled.expiresAtIso || null;
+				reconciledAutoRenew = reconciled.autoRenew !== false;
+				const nextOrderId = candidateOrderId;
+				if (nextOrderId && nextOrderId !== vercelOrderId) {
+					vercelOrderId = nextOrderId;
+					const { error: syncOrderIdError } = await serviceSupabase
+						.from('group_site_domain_orders')
+						.update({
+							vercel_order_id: vercelOrderId,
+							updated_at: new Date().toISOString()
+						})
+						.eq('id', claimedOrder.id);
+					if (syncOrderIdError) throw syncOrderIdError;
+				}
+				await serviceSupabase.from('group_site_domain_events').insert({
+					group_id: claimedOrder.group_id,
+					order_id: claimedOrder.id,
+					provider: 'vercel',
+					event_type: 'domain_order_reconciled_from_registrar',
+					payload: {
+						domain,
+						vercelOrderId: vercelOrderId || null
+					}
+				});
+			} else if (
+				reconciled.state === 'not_purchased_unavailable' ||
+				reconciled.state === 'registrar_order_failed'
+			) {
+				const unrecoverableError = /** @type {any} */ (new Error(reconciled.error));
+				unrecoverableError.registrarConfirmedUnpurchased = true;
+				throw unrecoverableError;
+			}
 		}
 
 		const years = Math.max(1, Number(claimedOrder.years || 1) || 1);
-		if (!vercelOrderId) {
+		if (!domainAlreadyPurchased && !vercelOrderId) {
+			registrarPurchaseStarted = true;
 			const registration = await buyDomainFn({
 				domain,
 				years,
@@ -1076,136 +1819,54 @@ async function fulfillDomainOrderAfterPayment({
 				expectedPriceCents: claimedOrder.base_price_cents,
 				contactInformation
 			});
+			registrarPurchaseSucceeded = true;
 			vercelOrderId = cleanText(registration?.orderId);
-			if (vercelOrderId) {
+			const snapshot =
+				claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+					? claimedOrder.price_snapshot
+					: {};
+			try {
 				const { error: recordOrderIdError } = await serviceSupabase
 					.from('group_site_domain_orders')
 					.update({
-						vercel_order_id: vercelOrderId,
+						...(vercelOrderId ? { vercel_order_id: vercelOrderId } : {}),
+						price_snapshot: {
+							...snapshot,
+							registrar_reconcile_required: !vercelOrderId
+						},
 						updated_at: new Date().toISOString()
 					})
 					.eq('id', claimedOrder.id);
 				if (recordOrderIdError) throw recordOrderIdError;
+			} catch (recordErr) {
+				const saveError = /** @type {any} */ (
+					new Error(
+						recordErr?.message ||
+							'Domain was purchased at registrar, but saving registrar order ID failed.'
+					)
+				);
+				saveError.code = 'REGISTRAR_ORDER_ID_SAVE_FAILED';
+				saveError.afterRegistrarPurchase = true;
+				throw saveError;
 			}
 		}
 
-		const projectDomain = await addDomainFn(domain);
-		const config = await getDomainConfigFn(domain).catch(() => null);
-		const status = resolveDomainStatus({
-			source: 'registered',
-			verified: projectDomain.verified === true,
-			config
-		});
-
-		const fulfilledAtDate = new Date();
-		const fulfilledAtIso = fulfilledAtDate.toISOString();
-		const renewsAtIso = addUtcYearsIso(years, fulfilledAtDate);
-		const renewalFees = claimedOrder.price_snapshot?.fees?.renewal || null;
-
-		const { data: domainRow, error: domainUpsertError } = await serviceSupabase
-			.from('group_site_domains')
-			.upsert(
-				{
-					group_id: claimedOrder.group_id,
-					domain,
-					source: 'registered',
-					status,
-					vercel_project_domain: domain,
-					vercel_order_id: vercelOrderId || null,
-					vercel_verified: status === 'active',
-					verification: projectDomain.verification || [],
-					dns_config: config || {},
-					auto_renew: true,
-					renewal_enabled: true,
-					renewal_status: 'active',
-					base_renewal_price_cents: renewalFees?.baseCents ?? claimedOrder.base_price_cents ?? null,
-					renewal_markup_cents: renewalFees?.markupCents ?? claimedOrder.markup_cents ?? null,
-					renewal_stripe_fee_cents:
-						renewalFees?.stripeFeeCents ?? claimedOrder.stripe_fee_cents ?? null,
-					next_renewal_charge_cents: renewalFees?.totalCents ?? claimedOrder.total_cents ?? null,
-					renews_at: renewsAtIso,
-					stripe_connected_account_id:
-						stripeConnectedAccountId || cleanText(claimedOrder.stripe_connected_account_id) || null,
-					stripe_customer_id:
-						stripeCustomerId || cleanText(claimedOrder.stripe_customer_id) || null,
-					stripe_payment_method_id:
-						paymentMethodId || cleanText(claimedOrder.stripe_payment_method_id) || null,
-					last_payment_failed_at: null,
-					last_error: null,
-					created_by_user_id: claimedOrder.created_by_user_id || null,
-					updated_at: fulfilledAtIso
-				},
-				{ onConflict: 'domain' }
-			)
-			.select('*')
-			.single();
-		if (domainUpsertError) throw domainUpsertError;
-
-		const { data: registeredOrder, error: orderUpdateError } = await serviceSupabase
-			.from('group_site_domain_orders')
-			.update({
-				status: 'registered',
-				domain_id: domainRow?.id || null,
-				vercel_order_id: vercelOrderId || null,
-				last_error: null,
-				fulfilled_at: fulfilledAtIso,
-				updated_at: fulfilledAtIso
-			})
-			.eq('id', claimedOrder.id)
-			.select('*')
-			.single();
-		if (orderUpdateError) throw orderUpdateError;
-
-		await serviceSupabase.from('group_site_domain_events').insert({
-			group_id: claimedOrder.group_id,
-			domain_id: domainRow?.id || null,
-			order_id: claimedOrder.id,
-			provider: 'system',
-			event_type: 'domain_order_registered',
-			payload: {
-				checkoutSessionId: checkoutSessionId || null,
-				paymentIntentId: paymentIntentId || null,
-				domain,
-				vercelOrderId: vercelOrderId || null
-			}
-		});
-
-		const senderProvisionResult = await autoProvisionSenderFn({
+		const { registeredOrder, domainRow } = await completePurchasedDomainOrderAttachment({
 			serviceSupabase,
-			groupId: claimedOrder.group_id,
+			claimedOrder,
 			domain,
-			createdByUserId: claimedOrder.created_by_user_id || null
-		}).catch((error) => ({
-			ok: false,
-			error: error?.message || 'Unable to auto-provision sender domain.'
-		}));
-
-		if (senderProvisionResult?.ok !== true) {
-			await serviceSupabase.from('group_site_domain_events').insert({
-				group_id: claimedOrder.group_id,
-				domain_id: domainRow?.id || null,
-				order_id: claimedOrder.id,
-				provider: 'system',
-				event_type: 'domain_order_email_sender_provision_failed',
-				processing_status: 'failed',
-				error_message: senderProvisionResult?.error || 'Unable to auto-provision sender domain.',
-				payload: {
-					domain
-				}
-			});
-		}
-
-		if (cleanText(claimedOrder.receipt_email)) {
-			await sendDomainReceiptEmail({
-				to: claimedOrder.receipt_email,
-				domain,
-				totalCents: claimedOrder.total_cents,
-				fetch: fetchImpl,
-				sendEmailFn
-			}).catch((error) => {
-				console.error('Failed to send domain receipt email', error);
-			});
-		}
+			years,
+			vercelOrderId: vercelOrderId || null,
+			expiresAtIso: reconciledExpiresAtIso,
+			autoRenew: reconciledAutoRenew,
+			stripeConnectedAccountId,
+			stripeCustomerId,
+			paymentIntentId,
+			paymentMethodId,
+			checkoutSessionId,
+			fetchImpl,
+			deps
+		});
 
 		return {
 			ok: true,
@@ -1217,11 +1878,54 @@ async function fulfillDomainOrderAfterPayment({
 		};
 	} catch (error) {
 		const failureMessage = error?.message || 'Failed to register domain after payment.';
+		if (error?.registrarReconcileTransientError === true) {
+			throw error;
+		}
+		if (error?.afterRegistrarPurchase === true) {
+			await Promise.resolve(
+				serviceSupabase.from('group_site_domain_events').insert({
+					group_id: claimedOrder.group_id,
+					order_id: claimedOrder.id,
+					provider: 'system',
+					event_type: 'domain_order_save_id_interrupted',
+					processing_status: 'failed',
+					error_message: failureMessage,
+					payload: {
+						checkoutSessionId: checkoutSessionId || null,
+						paymentIntentId: paymentIntentId || null,
+						domain
+					}
+				})
+			).catch(() => null);
+			throw error;
+		}
+
+		const persistedVercelOrderId =
+			(registrarPurchaseSucceeded ? vercelOrderId : '') ||
+			(domainAlreadyPurchased ? vercelOrderId : '') ||
+			cleanText(claimedOrder.vercel_order_id) ||
+			null;
+		const ambiguousWithoutOrderId =
+			!persistedVercelOrderId &&
+			!error?.registrarConfirmedUnpurchased &&
+			((registrarPurchaseStarted &&
+				!registrarPurchaseSucceeded &&
+				isAmbiguousRegistrarError(error)) ||
+				(registrarPurchaseSucceeded && !vercelOrderId));
+		const baseSnapshot =
+			claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+				? claimedOrder.price_snapshot
+				: {};
 		const { data: failedOrder, error: failedOrderError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'failed',
-				vercel_order_id: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null,
+				vercel_order_id: persistedVercelOrderId,
+				price_snapshot: {
+					...baseSnapshot,
+					registrar_reconcile_required: ambiguousWithoutOrderId,
+					...(error?.registrarConfirmedUnpurchased ? { registrar_confirmed_unpurchased: true } : {})
+				},
 				last_error: failureMessage,
 				updated_at: new Date().toISOString()
 			})
@@ -1240,7 +1944,8 @@ async function fulfillDomainOrderAfterPayment({
 				checkoutSessionId: checkoutSessionId || null,
 				paymentIntentId: paymentIntentId || null,
 				domain,
-				vercelOrderId: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null
+				vercelOrderId: persistedVercelOrderId,
+				registrarReconcileRequired: ambiguousWithoutOrderId
 			}
 		});
 		return {
@@ -1252,7 +1957,7 @@ async function fulfillDomainOrderAfterPayment({
 			order: failedOrder || {
 				...claimedOrder,
 				status: 'failed',
-				vercel_order_id: vercelOrderId || cleanText(claimedOrder.vercel_order_id) || null,
+				vercel_order_id: persistedVercelOrderId,
 				last_error: failureMessage
 			}
 		};
@@ -1294,15 +1999,27 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 			error: 'This domain order belongs to a different group.'
 		};
 	}
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
+		? Math.max(1_000, Number(deps.claimLeaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
 	const orderStatus = cleanLower(order.status);
 	const domain = normalizeDomain(order.requested_domain);
-	if (orderStatus === 'registering') {
+	if (
+		orderStatus === 'registering' &&
+		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
+	) {
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
 	const isUnrecoverableSessionFailure =
 		orderStatus === 'failed' &&
 		Boolean(cleanText(order.paid_at)) &&
-		!cleanText(order.vercel_order_id);
+		!cleanText(order.vercel_order_id) &&
+		order?.price_snapshot?.registrar_reconcile_required !== true;
 	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableSessionFailure) {
 		return {
 			ok: true,
@@ -1497,15 +2214,27 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		};
 	}
 
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
+		? Math.max(1_000, Number(deps.claimLeaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
 	const orderStatus = cleanLower(order.status);
 	const domain = normalizeDomain(order.requested_domain);
-	if (orderStatus === 'registering') {
+	if (
+		orderStatus === 'registering' &&
+		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
+	) {
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
 	const isUnrecoverableFailure =
 		orderStatus === 'failed' &&
 		Boolean(cleanText(order.paid_at)) &&
-		!cleanText(order.vercel_order_id);
+		!cleanText(order.vercel_order_id) &&
+		order?.price_snapshot?.registrar_reconcile_required !== true;
 	if (['registered', 'refunded'].includes(orderStatus) || isUnrecoverableFailure) {
 		return {
 			ok: true,
@@ -1813,6 +2542,1131 @@ async function sendDomainReceiptEmail({
 		},
 		{ fetch: fetchImpl }
 	);
+}
+
+async function sendDomainRefundEmail({
+	to,
+	domain,
+	totalCents,
+	reason,
+	fetch: fetchImpl,
+	sendEmailFn = sendEmail
+}) {
+	const amount = new Intl.NumberFormat('en-US', {
+		style: 'currency',
+		currency: 'USD'
+	}).format(toCents(totalCents) / 100);
+	const note = cleanText(reason);
+
+	const subject = `Refund processed for domain order ${domain}`;
+	const text = [
+		`We issued a full refund for your domain order.`,
+		``,
+		`Domain: ${domain}`,
+		`Amount refunded: ${amount}`,
+		...(note ? [``, `Details: ${note}`] : [])
+	].join('\n');
+
+	const html = [
+		`<p>We issued a full refund for your domain order.</p>`,
+		`<p><strong>Domain:</strong> ${domain}<br/><strong>Amount refunded:</strong> ${amount}</p>`,
+		...(note ? [`<p><strong>Details:</strong> ${note}</p>`] : [])
+	].join('');
+
+	return sendEmailFn(
+		{
+			to,
+			subject,
+			text,
+			html,
+			tags: [{ Name: 'context', Value: 'group-site-domain-refund' }]
+		},
+		{ fetch: fetchImpl }
+	);
+}
+
+/**
+ * Verifies Stripe payment status and references for a domain order prior to recovery or refund.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   order: any,
+ *   domain: string,
+ *   stripe: any
+ * }} options
+ */
+async function resolveVerifiedStripePaymentForOrder({ serviceSupabase, order, domain, stripe }) {
+	const fallbackConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase).catch(
+		() => ''
+	);
+	const stripeConnectedAccountId =
+		cleanText(order.stripe_connected_account_id) || fallbackConnectedAccountId;
+	const stripeOptions = stripeConnectedAccountId
+		? { stripeAccount: stripeConnectedAccountId }
+		: undefined;
+
+	let resolvedPaymentIntentId = cleanText(order.stripe_payment_intent_id);
+	const checkoutSessionId = cleanText(order.stripe_checkout_session_id);
+	/** @type {any} */
+	let paymentIntent = null;
+	/** @type {any} */
+	let checkoutSession = null;
+
+	if (resolvedPaymentIntentId) {
+		paymentIntent = await stripe.paymentIntents.retrieve(
+			resolvedPaymentIntentId,
+			{},
+			stripeOptions
+		);
+	} else if (checkoutSessionId) {
+		checkoutSession = await stripe.checkout.sessions.retrieve(
+			checkoutSessionId,
+			{ expand: ['payment_intent'] },
+			stripeOptions
+		);
+		const expandedIntent =
+			checkoutSession?.payment_intent && typeof checkoutSession.payment_intent === 'object'
+				? checkoutSession.payment_intent
+				: null;
+		resolvedPaymentIntentId =
+			typeof checkoutSession?.payment_intent === 'string'
+				? cleanText(checkoutSession.payment_intent)
+				: cleanText(expandedIntent?.id);
+		if (expandedIntent) {
+			paymentIntent = expandedIntent;
+		} else if (resolvedPaymentIntentId) {
+			paymentIntent = await stripe.paymentIntents.retrieve(
+				resolvedPaymentIntentId,
+				{},
+				stripeOptions
+			);
+		}
+	}
+
+	const metadataSource = paymentIntent?.metadata || checkoutSession?.metadata || null;
+	const metadataContext = cleanLower(metadataSource?.context);
+	if (metadataContext && metadataContext !== 'group_site_domain_order') {
+		return {
+			ok: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Stripe payment metadata context does not match a domain order.'
+		};
+	}
+	const metadataGroupId = cleanText(metadataSource?.group_id);
+	if (metadataGroupId && metadataGroupId !== cleanText(order.group_id)) {
+		return {
+			ok: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Stripe payment metadata does not match the domain order group.'
+		};
+	}
+	const metadataDomain = normalizeDomain(metadataSource?.domain);
+	if (metadataDomain && metadataDomain !== domain) {
+		return {
+			ok: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'Stripe payment metadata does not match the requested domain.'
+		};
+	}
+
+	const intentStatus = cleanLower(paymentIntent?.status);
+	const sessionPaymentStatus = cleanLower(checkoutSession?.payment_status);
+	const isPaid = intentStatus === 'succeeded' || sessionPaymentStatus === 'paid';
+	if (!isPaid) {
+		return {
+			ok: false,
+			status: 409,
+			reason: 'order_not_paid',
+			error: 'Only paid domain orders can be recovered or refunded.'
+		};
+	}
+
+	const expectedTotalCents = toCents(order.total_cents);
+	const intentCurrency = cleanLower(paymentIntent?.currency || checkoutSession?.currency);
+	const intentAmount = Number(paymentIntent?.amount);
+	const hasAmountReceived =
+		paymentIntent?.amount_received !== undefined && paymentIntent?.amount_received !== null;
+	const intentAmountReceived = Number(paymentIntent?.amount_received);
+	const sessionAmountTotal = Number(checkoutSession?.amount_total);
+	if (
+		(intentCurrency && intentCurrency !== cleanLower(order.currency || 'usd')) ||
+		(expectedTotalCents > 0 &&
+			paymentIntent?.amount !== undefined &&
+			paymentIntent?.amount !== null &&
+			Number.isFinite(intentAmount) &&
+			intentAmount < expectedTotalCents) ||
+		(expectedTotalCents > 0 &&
+			hasAmountReceived &&
+			Number.isFinite(intentAmountReceived) &&
+			intentAmountReceived < expectedTotalCents) ||
+		(expectedTotalCents > 0 &&
+			checkoutSession?.amount_total !== undefined &&
+			checkoutSession?.amount_total !== null &&
+			Number.isFinite(sessionAmountTotal) &&
+			sessionAmountTotal < expectedTotalCents)
+	) {
+		return {
+			ok: false,
+			status: 400,
+			reason: 'intent_amount_mismatch',
+			error: 'Stripe payment amount or currency does not match the domain order.'
+		};
+	}
+
+	const paymentMethodId =
+		typeof paymentIntent?.payment_method === 'string'
+			? cleanText(paymentIntent.payment_method)
+			: cleanText(paymentIntent?.payment_method?.id);
+	const stripeCustomerId =
+		typeof paymentIntent?.customer === 'string'
+			? cleanText(paymentIntent.customer)
+			: cleanText(paymentIntent?.customer?.id) ||
+				(typeof checkoutSession?.customer === 'string'
+					? cleanText(checkoutSession.customer)
+					: cleanText(checkoutSession?.customer?.id));
+
+	return {
+		ok: true,
+		stripeConnectedAccountId,
+		stripeOptions,
+		paymentIntent,
+		checkoutSession,
+		paymentIntentId: resolvedPaymentIntentId,
+		checkoutSessionId: checkoutSessionId || null,
+		paymentMethodId: paymentMethodId || cleanText(order.stripe_payment_method_id) || null,
+		stripeCustomerId: stripeCustomerId || cleanText(order.stripe_customer_id) || null
+	};
+}
+
+/**
+ * Issues a full Stripe refund on the connected account for an unpurchased paid domain order
+ * before marking `group_site_domain_orders.status = 'refunded'`.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   claimedOrder: any,
+ *   domain: string,
+ *   stripe: any,
+ *   stripeOptions: any,
+ *   paymentIntent: any,
+ *   paymentIntentId: string,
+ *   checkoutSessionId?: string | null,
+ *   refundReason?: string,
+ *   failureNote?: string,
+ *   initiatedByUserId?: string | null,
+ *   fetchImpl?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+async function executeVerifiedDomainOrderRefund({
+	serviceSupabase,
+	claimedOrder,
+	domain,
+	stripe,
+	stripeOptions,
+	paymentIntent,
+	paymentIntentId,
+	checkoutSessionId = null,
+	refundReason = '',
+	failureNote = '',
+	initiatedByUserId = null,
+	fetchImpl,
+	deps = {}
+}) {
+	if (!cleanText(paymentIntentId)) {
+		throw new Error('Domain order is missing a Stripe PaymentIntent ID for refund.');
+	}
+	const expectedRefundCents = toCents(claimedOrder.total_cents);
+	if (!(expectedRefundCents > 0)) {
+		throw new Error('Domain order refund amount must be greater than zero.');
+	}
+
+	const sendEmailFn = deps.sendEmail || sendEmail;
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const refundedAtIso = nowDate.toISOString();
+
+	/** @type {any} */
+	let refund = null;
+	const intentAmountRefunded = Number(paymentIntent?.amount_refunded || 0);
+	const alreadyFullyRefundedOnIntent =
+		Number.isFinite(intentAmountRefunded) && intentAmountRefunded >= expectedRefundCents;
+
+	if (!alreadyFullyRefundedOnIntent && typeof stripe?.refunds?.list === 'function') {
+		const existingRefunds = await stripe.refunds
+			.list({ payment_intent: paymentIntentId, limit: 5 }, stripeOptions)
+			.catch(() => null);
+		const refundItems = Array.isArray(existingRefunds?.data) ? existingRefunds.data : [];
+		refund =
+			refundItems.find(
+				(entry) =>
+					['succeeded', 'pending'].includes(cleanLower(entry?.status)) &&
+					Number(entry?.amount || 0) >= expectedRefundCents
+			) || null;
+	}
+
+	if (!alreadyFullyRefundedOnIntent && !refund) {
+		if (typeof stripe?.refunds?.create !== 'function') {
+			throw new Error('Stripe refunds client is not available.');
+		}
+		const stripeReason = ['duplicate', 'fraudulent', 'requested_by_customer'].includes(
+			cleanLower(refundReason)
+		)
+			? cleanLower(refundReason)
+			: 'requested_by_customer';
+		try {
+			refund = await stripe.refunds.create(
+				{
+					payment_intent: paymentIntentId,
+					amount: expectedRefundCents,
+					reason: stripeReason,
+					metadata: {
+						context: 'group_site_domain_order_refund',
+						order_id: String(claimedOrder.id),
+						group_id: String(claimedOrder.group_id),
+						domain
+					}
+				},
+				stripeOptions
+			);
+		} catch (refundError) {
+			if (!isStripeAlreadyRefundedError(refundError)) throw refundError;
+			const refreshedIntent = await stripe.paymentIntents.retrieve(
+				paymentIntentId,
+				{},
+				stripeOptions
+			);
+			if (Number(refreshedIntent?.amount_refunded || 0) < expectedRefundCents) {
+				throw refundError;
+			}
+		}
+	}
+
+	const refundStatus = cleanLower(refund?.status) || 'succeeded';
+	if (refundStatus === 'failed' || refundStatus === 'canceled') {
+		throw new Error(`Stripe refund did not succeed (status: ${refundStatus}).`);
+	}
+
+	const refundNote =
+		cleanText(failureNote) ||
+		cleanText(claimedOrder.last_error) ||
+		cleanText(refundReason) ||
+		`Domain registration could not be completed for ${domain}.`;
+	const baseSnapshot =
+		claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+			? claimedOrder.price_snapshot
+			: {};
+
+	const { data: refundedOrder, error: refundUpdateError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.update({
+			status: 'refunded',
+			stripe_payment_intent_id: paymentIntentId,
+			last_error: refundNote,
+			price_snapshot: {
+				...baseSnapshot,
+				registrar_reconcile_required: false,
+				refund: {
+					stripe_refund_id: cleanText(refund?.id) || null,
+					amount_cents: Number(refund?.amount || expectedRefundCents) || expectedRefundCents,
+					status: refundStatus,
+					refunded_at: refundedAtIso,
+					initiated_by_user_id: initiatedByUserId || null,
+					reason: refundNote
+				}
+			},
+			updated_at: refundedAtIso
+		})
+		.eq('id', claimedOrder.id)
+		.select('*')
+		.single();
+	if (refundUpdateError) throw refundUpdateError;
+
+	await serviceSupabase.from('group_site_domain_events').insert({
+		group_id: claimedOrder.group_id,
+		order_id: claimedOrder.id,
+		provider: 'stripe',
+		event_type: 'domain_order_refunded',
+		payload: {
+			domain,
+			paymentIntentId,
+			checkoutSessionId: checkoutSessionId || null,
+			stripeRefundId: cleanText(refund?.id) || null,
+			amountCents: Number(refund?.amount || expectedRefundCents) || expectedRefundCents,
+			reason: refundNote
+		}
+	});
+
+	if (cleanText(claimedOrder.receipt_email)) {
+		await sendDomainRefundEmail({
+			to: claimedOrder.receipt_email,
+			domain,
+			totalCents: expectedRefundCents,
+			reason: refundNote,
+			fetch: fetchImpl,
+			sendEmailFn
+		}).catch((error) => {
+			console.error('Failed to send domain refund email', error);
+		});
+	}
+
+	return {
+		ok: true,
+		matched: true,
+		action: 'refunded',
+		reason: 'order_refunded',
+		domain,
+		order: refundedOrder,
+		refundId: cleanText(refund?.id) || null
+	};
+}
+
+/**
+ * Reconciles a paid domain order with Vercel Registrar before either completing attachment,
+ * retrying domain registration, or refunding the connected-account Stripe payment.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   orderId: any,
+ *   groupId?: string | null,
+ *   mode?: 'auto' | 'retry' | 'refund',
+ *   refundReason?: string,
+ *   initiatedByUserId?: string | null,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function recoverOrRefundDomainOrder({
+	serviceSupabase,
+	orderId,
+	groupId = null,
+	mode = 'auto',
+	refundReason = '',
+	initiatedByUserId = null,
+	fetch: fetchImpl,
+	deps = {}
+}) {
+	const normalizedOrderId = cleanText(orderId);
+	if (!normalizedOrderId) {
+		return {
+			ok: false,
+			matched: false,
+			status: 400,
+			reason: 'missing_order_id',
+			error: 'orderId is required.'
+		};
+	}
+
+	const { data: order, error: orderError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('*')
+		.eq('id', normalizedOrderId)
+		.maybeSingle();
+	if (orderError) throw orderError;
+	if (!order) {
+		return {
+			ok: false,
+			matched: false,
+			status: 404,
+			reason: 'order_not_found',
+			error: 'Domain order not found.'
+		};
+	}
+	if (cleanText(groupId) && cleanText(order.group_id) !== cleanText(groupId)) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_group',
+			error: 'This domain order belongs to a different group.'
+		};
+	}
+
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const nowIso = nowDate.toISOString();
+	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
+		? Math.max(1_000, Number(deps.claimLeaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
+	const staleBeforeIso = staleDomainRegistrationCutoff(nowDate, leaseMs);
+	const orderStatus = cleanLower(order.status);
+	const priorUpdatedAt = cleanText(order.updated_at);
+	const domain = normalizeDomain(order.requested_domain);
+
+	if (orderStatus === 'registered') {
+		return {
+			ok: true,
+			matched: true,
+			action: 'none',
+			reason: 'already_registered',
+			domain,
+			order
+		};
+	}
+	if (orderStatus === 'refunded') {
+		return {
+			ok: true,
+			matched: true,
+			action: 'none',
+			reason: 'already_refunded',
+			domain,
+			order
+		};
+	}
+	if (
+		orderStatus === 'registering' &&
+		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			action: 'none',
+			reason: 'already_registering',
+			domain,
+			order,
+			error:
+				'Domain registration is currently in progress. Wait for the active claim lease to expire before retrying or refunding.'
+		};
+	}
+
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const stripe = getStripeFn();
+	const verifiedPayment = await resolveVerifiedStripePaymentForOrder({
+		serviceSupabase,
+		order,
+		domain,
+		stripe
+	});
+	if (!verifiedPayment.ok) {
+		return {
+			ok: false,
+			matched: verifiedPayment.reason !== 'forbidden_group',
+			status: verifiedPayment.status,
+			action: 'none',
+			reason: verifiedPayment.reason,
+			domain,
+			order,
+			error: verifiedPayment.error
+		};
+	}
+
+	let claimQuery = serviceSupabase
+		.from('group_site_domain_orders')
+		.update({
+			status: 'registering',
+			stripe_connected_account_id:
+				verifiedPayment.stripeConnectedAccountId || order.stripe_connected_account_id || null,
+			stripe_payment_intent_id:
+				verifiedPayment.paymentIntentId || order.stripe_payment_intent_id || null,
+			stripe_customer_id: verifiedPayment.stripeCustomerId || order.stripe_customer_id || null,
+			stripe_payment_method_id:
+				verifiedPayment.paymentMethodId || order.stripe_payment_method_id || null,
+			paid_at: cleanText(order.paid_at) || nowIso,
+			updated_at: nowIso
+		})
+		.eq('id', order.id);
+
+	if (orderStatus === 'registering') {
+		claimQuery = claimQuery.eq('status', 'registering');
+		claimQuery = priorUpdatedAt
+			? claimQuery.lte('updated_at', staleBeforeIso)
+			: claimQuery.is('updated_at', null);
+	} else {
+		claimQuery = claimQuery.in('status', ['failed', 'paid', 'checkout_pending', 'cancelled']);
+	}
+
+	const { data: claimedOrder, error: claimError } = await claimQuery.select('*').maybeSingle();
+	if (claimError) throw claimError;
+
+	if (!claimedOrder) {
+		const { data: latestOrder, error: latestOrderError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('id', order.id)
+			.maybeSingle();
+		if (latestOrderError) throw latestOrderError;
+		const latestStatus = cleanLower(latestOrder?.status);
+		if (latestStatus === 'registered') {
+			return {
+				ok: true,
+				matched: true,
+				action: 'none',
+				reason: 'already_registered',
+				domain,
+				order: latestOrder
+			};
+		}
+		if (latestStatus === 'refunded') {
+			return {
+				ok: true,
+				matched: true,
+				action: 'none',
+				reason: 'already_refunded',
+				domain,
+				order: latestOrder
+			};
+		}
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			action: 'none',
+			reason: 'already_registering',
+			domain,
+			order: latestOrder || order,
+			error: 'Another recovery operation is already in progress for this domain order.'
+		};
+	}
+
+	const restorePreClaimOrderState = async (/** @type {string} */ errorMessage) => {
+		await Promise.resolve(
+			serviceSupabase
+				.from('group_site_domain_orders')
+				.update({
+					status: orderStatus === 'registering' ? 'registering' : 'failed',
+					last_error: errorMessage || cleanText(order.last_error) || null,
+					updated_at:
+						orderStatus === 'registering'
+							? priorUpdatedAt || staleBeforeIso
+							: new Date().toISOString()
+				})
+				.eq('id', claimedOrder.id)
+		).catch(() => null);
+	};
+
+	const years = Math.max(1, Number(claimedOrder.years || 1) || 1);
+	const buyDomainFn = deps.buyDomainWithVercel || buyDomainWithVercel;
+
+	/** @type {Awaited<ReturnType<typeof reconcileRegistrarDomainState>>} */
+	let reconciled;
+	try {
+		reconciled = await reconcileRegistrarDomainState({
+			domain,
+			vercelOrderId: claimedOrder.vercel_order_id,
+			orderCreatedAt: claimedOrder.created_at,
+			deps
+		});
+		if (reconciled.state === 'purchased_by_us') {
+			const candidateOrderId =
+				cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
+			const ownerConflict = await findConflictingDomainOwner({
+				serviceSupabase,
+				domain,
+				groupId: claimedOrder.group_id,
+				orderId: claimedOrder.id,
+				vercelOrderId: candidateOrderId
+			});
+			if (ownerConflict) {
+				reconciled = {
+					state: 'not_purchased_unavailable',
+					error: ownerConflict
+				};
+			}
+		}
+	} catch (reconcileError) {
+		await restorePreClaimOrderState(
+			reconcileError?.message || 'Unable to reconcile domain state with registrar.'
+		);
+		throw reconcileError;
+	}
+
+	if (reconciled.state === 'purchased_by_us') {
+		try {
+			const reconciledOrderId =
+				cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
+			if (reconciledOrderId && reconciledOrderId !== cleanText(claimedOrder.vercel_order_id)) {
+				const { error: syncIdError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						vercel_order_id: reconciledOrderId,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id);
+				if (syncIdError) throw syncIdError;
+			}
+			await serviceSupabase.from('group_site_domain_events').insert({
+				group_id: claimedOrder.group_id,
+				order_id: claimedOrder.id,
+				provider: 'vercel',
+				event_type: 'domain_order_reconciled_from_registrar',
+				payload: {
+					domain,
+					vercelOrderId: reconciledOrderId
+				}
+			});
+			const { registeredOrder, domainRow } = await completePurchasedDomainOrderAttachment({
+				serviceSupabase,
+				claimedOrder,
+				domain,
+				years,
+				vercelOrderId: reconciledOrderId,
+				expiresAtIso: reconciled.expiresAtIso || null,
+				autoRenew: reconciled.autoRenew !== false,
+				stripeConnectedAccountId: verifiedPayment.stripeConnectedAccountId,
+				stripeCustomerId: verifiedPayment.stripeCustomerId,
+				paymentIntentId: verifiedPayment.paymentIntentId,
+				paymentMethodId: verifiedPayment.paymentMethodId,
+				checkoutSessionId: verifiedPayment.checkoutSessionId,
+				fetchImpl,
+				deps
+			});
+			return {
+				ok: true,
+				matched: true,
+				action: 'recovered_registration',
+				reason: 'registered',
+				domain,
+				order: registeredOrder,
+				domainRow
+			};
+		} catch (attachError) {
+			const attachFailureMessage =
+				attachError?.message || 'Failed to finish attaching already-purchased domain.';
+			const { data: attachFailedOrder } = await serviceSupabase
+				.from('group_site_domain_orders')
+				.update({
+					status: 'failed',
+					vercel_order_id:
+						cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null,
+					price_snapshot: {
+						...(claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+							? claimedOrder.price_snapshot
+							: {}),
+						registrar_reconcile_required: !cleanText(
+							reconciled.vercelOrderId || claimedOrder.vercel_order_id
+						)
+					},
+					last_error: attachFailureMessage,
+					updated_at: new Date().toISOString()
+				})
+				.eq('id', claimedOrder.id)
+				.select('*')
+				.maybeSingle();
+			return {
+				ok: false,
+				matched: true,
+				status: 502,
+				action: 'attach_failed',
+				reason: 'registration_failed',
+				domain,
+				error: attachFailureMessage,
+				order: attachFailedOrder || claimedOrder
+			};
+		}
+	}
+
+	if (reconciled.state === 'registrar_pending') {
+		const pendingOrderId =
+			cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
+		const { data: pendingOrder, error: pendingError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.update({
+				status: 'registering',
+				vercel_order_id: pendingOrderId,
+				last_error: null,
+				updated_at: new Date().toISOString()
+			})
+			.eq('id', claimedOrder.id)
+			.select('*')
+			.maybeSingle();
+		if (pendingError) throw pendingError;
+		if (mode === 'refund') {
+			return {
+				ok: false,
+				matched: true,
+				status: 409,
+				action: 'awaiting_registrar',
+				reason: 'already_registering',
+				domain,
+				order: pendingOrder || claimedOrder,
+				error:
+					'Domain purchase is still pending at the registrar and cannot be refunded until registrar status settles.'
+			};
+		}
+		return {
+			ok: true,
+			matched: true,
+			action: 'awaiting_registrar',
+			reason: 'already_registering',
+			domain,
+			order: pendingOrder || claimedOrder
+		};
+	}
+
+	if (reconciled.state === 'not_purchased_available' && mode !== 'refund') {
+		let retryPurchased = false;
+		let retryOrderId = '';
+		try {
+			const { data: conflictingDomain, error: conflictingDomainError } = await serviceSupabase
+				.from('group_site_domains')
+				.select('id,group_id')
+				.eq('domain', domain)
+				.maybeSingle();
+			if (conflictingDomainError) throw conflictingDomainError;
+			if (
+				conflictingDomain?.id &&
+				cleanText(conflictingDomain.group_id) !== cleanText(claimedOrder.group_id)
+			) {
+				const conflictErr = /** @type {any} */ (
+					new Error('Domain is already connected to another group.')
+				);
+				conflictErr.registrarConfirmedUnpurchased = true;
+				throw conflictErr;
+			}
+
+			const registration = await buyDomainFn({
+				domain,
+				years,
+				autoRenew: true,
+				expectedPriceCents: claimedOrder.base_price_cents,
+				contactInformation: claimedOrder.contact_information || {}
+			});
+			retryPurchased = true;
+			retryOrderId = cleanText(registration?.orderId);
+			const snapshot =
+				claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+					? claimedOrder.price_snapshot
+					: {};
+			try {
+				const { error: saveRetryIdError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						...(retryOrderId ? { vercel_order_id: retryOrderId } : {}),
+						price_snapshot: {
+							...snapshot,
+							registrar_reconcile_required: !retryOrderId
+						},
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id);
+				if (saveRetryIdError) throw saveRetryIdError;
+			} catch (recordErr) {
+				const saveError = /** @type {any} */ (
+					new Error(
+						recordErr?.message ||
+							'Domain was purchased at registrar, but saving registrar order ID failed.'
+					)
+				);
+				saveError.code = 'REGISTRAR_ORDER_ID_SAVE_FAILED';
+				saveError.afterRegistrarPurchase = true;
+				throw saveError;
+			}
+
+			const { registeredOrder, domainRow } = await completePurchasedDomainOrderAttachment({
+				serviceSupabase,
+				claimedOrder,
+				domain,
+				years,
+				vercelOrderId: retryOrderId || null,
+				stripeConnectedAccountId: verifiedPayment.stripeConnectedAccountId,
+				stripeCustomerId: verifiedPayment.stripeCustomerId,
+				paymentIntentId: verifiedPayment.paymentIntentId,
+				paymentMethodId: verifiedPayment.paymentMethodId,
+				checkoutSessionId: verifiedPayment.checkoutSessionId,
+				fetchImpl,
+				deps
+			});
+
+			return {
+				ok: true,
+				matched: true,
+				action: 'retried_and_registered',
+				reason: 'registered',
+				domain,
+				order: registeredOrder,
+				domainRow
+			};
+		} catch (retryError) {
+			if (retryError?.afterRegistrarPurchase === true) {
+				throw retryError;
+			}
+			const retryFailureMessage =
+				retryError?.message || 'Domain registration retry could not be completed.';
+			if (
+				retryPurchased ||
+				(!retryError?.registrarConfirmedUnpurchased && isAmbiguousRegistrarError(retryError))
+			) {
+				const { data: ambiguousFailedOrder } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						status: 'failed',
+						vercel_order_id: retryOrderId || null,
+						price_snapshot: {
+							...(claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+								? claimedOrder.price_snapshot
+								: {}),
+							registrar_reconcile_required: !retryOrderId
+						},
+						last_error: retryFailureMessage,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id)
+					.select('*')
+					.maybeSingle();
+				return {
+					ok: false,
+					matched: true,
+					status: 502,
+					action: 'retry_interrupted',
+					reason: 'registration_failed',
+					domain,
+					error: retryFailureMessage,
+					order: ambiguousFailedOrder || claimedOrder
+				};
+			}
+
+			if (mode === 'retry') {
+				const { data: retryFailedOrder, error: retryFailedOrderError } = await serviceSupabase
+					.from('group_site_domain_orders')
+					.update({
+						status: 'failed',
+						price_snapshot: {
+							...(claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+								? claimedOrder.price_snapshot
+								: {}),
+							registrar_reconcile_required: false,
+							registrar_confirmed_unpurchased: true
+						},
+						last_error: retryFailureMessage,
+						updated_at: new Date().toISOString()
+					})
+					.eq('id', claimedOrder.id)
+					.select('*')
+					.maybeSingle();
+				if (retryFailedOrderError) throw retryFailedOrderError;
+				return {
+					ok: false,
+					matched: true,
+					status: 409,
+					action: 'retry_failed',
+					reason: 'registration_failed',
+					domain,
+					error: retryFailureMessage,
+					order: retryFailedOrder || claimedOrder
+				};
+			}
+
+			try {
+				return await executeVerifiedDomainOrderRefund({
+					serviceSupabase,
+					claimedOrder,
+					domain,
+					stripe,
+					stripeOptions: verifiedPayment.stripeOptions,
+					paymentIntent: verifiedPayment.paymentIntent,
+					paymentIntentId: verifiedPayment.paymentIntentId || '',
+					checkoutSessionId: verifiedPayment.checkoutSessionId,
+					refundReason,
+					failureNote: retryFailureMessage,
+					initiatedByUserId,
+					fetchImpl,
+					deps
+				});
+			} catch (refundError) {
+				await restorePreClaimOrderState(refundError?.message || retryFailureMessage);
+				throw refundError;
+			}
+		}
+	}
+
+	const unavailableMessage =
+		reconciled.state === 'not_purchased_unavailable' ||
+		reconciled.state === 'registrar_order_failed'
+			? reconciled.error
+			: cleanText(claimedOrder.last_error) ||
+				`Domain order for ${domain} was cancelled and refunded.`;
+
+	if (mode === 'retry') {
+		const { data: unavailableOrder, error: unavailableUpdateError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.update({
+				status: 'failed',
+				price_snapshot: {
+					...(claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
+						? claimedOrder.price_snapshot
+						: {}),
+					registrar_reconcile_required: false,
+					registrar_confirmed_unpurchased: true
+				},
+				last_error: unavailableMessage,
+				updated_at: new Date().toISOString()
+			})
+			.eq('id', claimedOrder.id)
+			.select('*')
+			.maybeSingle();
+		if (unavailableUpdateError) throw unavailableUpdateError;
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			action: 'retry_unavailable',
+			reason: 'registration_failed',
+			domain,
+			error: unavailableMessage,
+			order: unavailableOrder || claimedOrder
+		};
+	}
+
+	try {
+		return await executeVerifiedDomainOrderRefund({
+			serviceSupabase,
+			claimedOrder,
+			domain,
+			stripe,
+			stripeOptions: verifiedPayment.stripeOptions,
+			paymentIntent: verifiedPayment.paymentIntent,
+			paymentIntentId: verifiedPayment.paymentIntentId || '',
+			checkoutSessionId: verifiedPayment.checkoutSessionId,
+			refundReason,
+			failureNote: unavailableMessage,
+			initiatedByUserId,
+			fetchImpl,
+			deps
+		});
+	} catch (refundError) {
+		await restorePreClaimOrderState(refundError?.message || unavailableMessage);
+		throw refundError;
+	}
+}
+
+/**
+ * Sweeps stale `registering` and ambiguous post-payment `failed` domain orders, reconciling
+ * registrar state before finishing attachment, retrying registration, or refunding.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   limit?: number,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function recoverStaleDomainOrders({
+	serviceSupabase,
+	limit = 20,
+	fetch: fetchImpl,
+	deps = {}
+}) {
+	const nowDate = deps.now
+		? deps.now instanceof Date
+			? deps.now
+			: new Date(deps.now)
+		: new Date();
+	const leaseMs = Number.isFinite(Number(deps.claimLeaseMs))
+		? Math.max(1_000, Number(deps.claimLeaseMs))
+		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
+	const staleBeforeIso = staleDomainRegistrationCutoff(nowDate, leaseMs);
+
+	const { data: registeringRows, error: staleError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('*')
+		.eq('status', 'registering')
+		.order('updated_at', { ascending: true })
+		.limit(Math.max(limit * 2, 50));
+	if (staleError) throw staleError;
+
+	const staleRegisteringRows = (Array.isArray(registeringRows) ? registeringRows : []).filter(
+		(row) => isStaleDomainRegistrationClaim(row, { now: nowDate, leaseMs })
+	);
+
+	const { data: recentFailedRows, error: failedFetchError } = await serviceSupabase
+		.from('group_site_domain_orders')
+		.select('*')
+		.eq('status', 'failed')
+		.order('updated_at', { ascending: true })
+		.limit(limit);
+	if (failedFetchError) throw failedFetchError;
+
+	const staleCutoffMs = Date.parse(staleBeforeIso);
+	const recoverableFailedRows = (Array.isArray(recentFailedRows) ? recentFailedRows : []).filter(
+		(row) => {
+			if (!cleanText(row?.paid_at)) return false;
+			if (
+				cleanText(row?.vercel_order_id) ||
+				row?.price_snapshot?.registrar_reconcile_required === true
+			) {
+				return true;
+			}
+			const stamp = cleanText(row?.updated_at) || cleanText(row?.paid_at);
+			if (!stamp) return true;
+			const rowMs = Date.parse(stamp);
+			return !Number.isFinite(rowMs) || rowMs <= staleCutoffMs;
+		}
+	);
+
+	const seenOrderIds = new Set();
+	/** @type {any[]} */
+	const candidates = [];
+	for (const row of [
+		...(Array.isArray(staleRegisteringRows) ? staleRegisteringRows : []),
+		...recoverableFailedRows
+	]) {
+		const id = cleanText(row?.id);
+		if (!id || seenOrderIds.has(id)) continue;
+		seenOrderIds.add(id);
+		candidates.push(row);
+		if (candidates.length >= limit) break;
+	}
+
+	let recovered = 0;
+	let refunded = 0;
+	let pending = 0;
+	let failed = 0;
+	/** @type {any[]} */
+	const results = [];
+
+	for (const candidate of candidates) {
+		try {
+			const outcome = await recoverOrRefundDomainOrder({
+				serviceSupabase,
+				orderId: candidate.id,
+				mode: 'auto',
+				fetch: fetchImpl,
+				deps
+			});
+			if (outcome.reason === 'registered' || outcome.reason === 'already_registered') {
+				recovered += 1;
+			} else if (outcome.reason === 'order_refunded' || outcome.reason === 'already_refunded') {
+				refunded += 1;
+			} else if (outcome.reason === 'already_registering') {
+				pending += 1;
+			} else {
+				failed += 1;
+			}
+			results.push({
+				orderId: candidate.id,
+				domain: normalizeDomain(candidate.requested_domain),
+				action: outcome.action || 'none',
+				reason: outcome.reason
+			});
+		} catch (error) {
+			failed += 1;
+			results.push({
+				orderId: candidate.id,
+				domain: normalizeDomain(candidate.requested_domain),
+				action: 'error',
+				error: error?.message || 'Unable to recover stale domain order.'
+			});
+		}
+	}
+
+	return {
+		processed: candidates.length,
+		recovered,
+		refunded,
+		pending,
+		failed,
+		results
+	};
 }
 
 /**

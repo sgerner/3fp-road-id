@@ -84,17 +84,24 @@ const {
 } = await import('#lib/groups/domainOrderStatus.js');
 const { buildPresenceRedirectFromSite } = await import('#lib/groups/presenceStudio.js');
 const {
+	DOMAIN_REGISTRATION_CLAIM_LEASE_MS,
 	attachExistingDomainToGroup,
 	createDomainBillingPortalSession,
 	createDomainPaymentIntentForGroup,
 	finalizeDomainOrderByCheckoutSessionId,
 	finalizeDomainOrderByPaymentIntentId,
+	isStaleDomainRegistrationClaim,
 	reconcileDomainPaymentReturn,
+	reconcileRegistrarDomainState,
+	recoverOrRefundDomainOrder,
+	recoverStaleDomainOrders,
 	setDomainAutoRenewForGroup,
 	verifyAttachedDomainForGroup
 } = await import('./groupSiteDomains.js');
 const { POST: postFinalizePaymentIntent } =
 	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
+const { POST: postRecoverDomainOrder } =
+	await import('../../routes/api/groups/[slug]/domains/orders/[orderId]/recover/+server.js');
 const { POST: postVerifyDomain } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/verify/+server.js');
 const { PATCH: patchDomainRenewal } =
@@ -123,9 +130,10 @@ const validContact = {
 /**
  * In-memory Supabase stub supporting select/insert/update/upsert/delete with atomic filters.
  * @param {Record<string, any[]>} [initialTables]
+ * @param {{ onBeforeMutation?: (info: { tableName: string, mode: string, payload: any, filters: any[] }) => Error | null | undefined }} [options]
  * @returns {any}
  */
-function createDomainSupabaseStub(initialTables = {}) {
+function createDomainSupabaseStub(initialTables = {}, options = {}) {
 	/** @type {Record<string, any[]>} */
 	const tables = {
 		donation_accounts: [
@@ -169,15 +177,44 @@ function createDomainSupabaseStub(initialTables = {}) {
 			const matchesFilters = (/** @type {Record<string, any>} */ row) =>
 				filters.every((filter) => {
 					if (filter.type === 'eq') return row?.[filter.column] === filter.value;
+					if (filter.type === 'is') {
+						if (filter.value === null) {
+							return row?.[filter.column] === null || row?.[filter.column] === undefined;
+						}
+						return row?.[filter.column] === filter.value;
+					}
 					if (filter.type === 'in') return filter.value.includes(row?.[filter.column]);
 					if (filter.type === 'lte') {
-						return String(row?.[filter.column] || '') <= String(filter.value || '');
+						const rowVal = row?.[filter.column];
+						if (rowVal === null || rowVal === undefined || rowVal === '') return false;
+						const rowDate = Date.parse(String(rowVal));
+						const targetDate = Date.parse(String(filter.value || ''));
+						if (Number.isFinite(rowDate) && Number.isFinite(targetDate)) {
+							return rowDate <= targetDate;
+						}
+						return String(rowVal) <= String(filter.value || '');
 					}
 					return true;
 				});
 
+			/** @type {Error | null} */
+			let simulatedError = null;
+
 			const runOperation = () => {
-				if (executedRows !== null) return executedRows;
+				if (executedRows !== null || simulatedError !== null) return executedRows || [];
+				if (mode !== 'select' && typeof options.onBeforeMutation === 'function') {
+					const maybeError = options.onBeforeMutation({
+						tableName,
+						mode,
+						payload: mutationPayload,
+						filters
+					});
+					if (maybeError) {
+						simulatedError = maybeError;
+						executedRows = [];
+						return executedRows;
+					}
+				}
 				const list = tables[tableName];
 
 				if (mode === 'insert') {
@@ -290,6 +327,10 @@ function createDomainSupabaseStub(initialTables = {}) {
 					filters.push({ type: 'eq', column, value });
 					return builder;
 				},
+				is(column, value) {
+					filters.push({ type: 'is', column, value });
+					return builder;
+				},
 				in(column, value) {
 					filters.push({ type: 'in', column, value });
 					return builder;
@@ -298,8 +339,8 @@ function createDomainSupabaseStub(initialTables = {}) {
 					filters.push({ type: 'lte', column, value });
 					return builder;
 				},
-				order(column, options = {}) {
-					orderSpec = { column, ascending: options.ascending !== false };
+				order(column, orderOptions = {}) {
+					orderSpec = { column, ascending: orderOptions.ascending !== false };
 					return builder;
 				},
 				limit(count) {
@@ -308,10 +349,16 @@ function createDomainSupabaseStub(initialTables = {}) {
 				},
 				maybeSingle() {
 					const rows = runOperation();
+					if (simulatedError) {
+						return Promise.resolve({ data: null, error: simulatedError });
+					}
 					return Promise.resolve({ data: rows[0] ?? null, error: null });
 				},
 				single() {
 					const rows = runOperation();
+					if (simulatedError) {
+						return Promise.resolve({ data: null, error: simulatedError });
+					}
 					if (!rows[0]) {
 						return Promise.resolve({ data: null, error: new Error('Row not found.') });
 					}
@@ -319,7 +366,10 @@ function createDomainSupabaseStub(initialTables = {}) {
 				},
 				then(onFulfilled, onRejected) {
 					const rows = runOperation();
-					return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+					return Promise.resolve({
+						data: simulatedError ? null : rows,
+						error: simulatedError
+					}).then(onFulfilled, onRejected);
 				}
 			};
 			return builder;
@@ -1794,3 +1844,885 @@ test(
 		);
 	}
 );
+
+test('finalizeDomainOrderByPaymentIntentId recovers from interruption after registrar purchase and before registrar order ID is saved without repurchasing', async () => {
+	const t0 = new Date('2026-11-30T10:00:00.000Z');
+	let failSaveRegistrarOrderIdOnce = true;
+	/** @type {any} */
+	let purchasedOnRegistrar = null;
+	let buyCalls = 0;
+	let getDomainCalls = 0;
+
+	const supabase = createDomainSupabaseStub(
+		{
+			group_site_domain_orders: [
+				{
+					id: 'ord-save-int-pi',
+					group_id: 'group-1',
+					requested_domain: 'interrupted-pi.bike',
+					status: 'checkout_pending',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_connected_main',
+					stripe_payment_intent_id: 'pi_save_int_1',
+					stripe_customer_id: 'cus_int_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_at: '2026-11-30T09:59:30.000Z'
+				}
+			]
+		},
+		{
+			onBeforeMutation({ tableName, mode, payload }) {
+				if (
+					failSaveRegistrarOrderIdOnce &&
+					tableName === 'group_site_domain_orders' &&
+					mode === 'update' &&
+					payload?.vercel_order_id
+				) {
+					failSaveRegistrarOrderIdOnce = false;
+					return new Error('Simulated DB crash after purchase and before registrar ID saved');
+				}
+				return null;
+			}
+		}
+	);
+
+	const makeDeps = (/** @type {Date} */ now) => ({
+		now,
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'succeeded',
+						amount: 1576,
+						amount_received: 1576,
+						currency: 'usd',
+						customer: 'cus_int_1',
+						payment_method: 'pm_card_int_1',
+						metadata: {
+							context: 'group_site_domain_order',
+							group_id: 'group-1',
+							domain: 'interrupted-pi.bike'
+						}
+					};
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain }) => {
+			buyCalls += 1;
+			purchasedOnRegistrar = {
+				id: 'dom_vercel_1',
+				name: domain,
+				boughtAt: t0.getTime() + 500,
+				expiresAt: Date.parse('2027-11-30T10:00:00.000Z'),
+				renew: true,
+				verified: false,
+				orderId: 'vord-pi-reconciled-1'
+			};
+			return { orderId: 'vord-pi-reconciled-1' };
+		},
+		getVercelDomain: async () => {
+			getDomainCalls += 1;
+			return purchasedOnRegistrar;
+		},
+		getVercelDomainAvailability: async () => ({
+			domain: 'interrupted-pi.bike',
+			available: !purchasedOnRegistrar
+		}),
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: false,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	});
+
+	// 1. Initial fulfillment buys domain on Vercel, then crashes BEFORE saving vercel_order_id.
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: supabase,
+				groupId: 'group-1',
+				paymentIntentId: 'pi_save_int_1',
+				deps: makeDeps(t0)
+			}),
+		/Simulated DB crash after purchase and before registrar ID saved/
+	);
+	assert.equal(buyCalls, 1, 'registrar purchase ran once');
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registering');
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].vercel_order_id,
+		undefined,
+		'vercel_order_id was not persisted before interruption'
+	);
+	assert.equal(supabase.tables.group_site_domains.length, 0);
+
+	// 2. While claim lease is still fresh (< 2 min), replay returns already_registering without touching registrar.
+	const freshReplay = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_save_int_1',
+		deps: makeDeps(new Date(t0.getTime() + 30_000))
+	});
+	assert.equal(freshReplay.ok, true);
+	assert.equal(freshReplay.reason, 'already_registering');
+	assert.equal(buyCalls, 1);
+	assert.equal(getDomainCalls, 0);
+
+	// 3. Once claim lease expires (> 2 min), stale-claim recovery reconciles with Vercel Registrar FIRST,
+	// detects the already-purchased domain without calling buyDomainWithVercel, persists the reconciled
+	// registrar order ID, attaches the domain, and marks the order registered.
+	const staleNow = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 5_000);
+	assert.equal(
+		isStaleDomainRegistrationClaim(supabase.tables.group_site_domain_orders[0], { now: staleNow }),
+		true
+	);
+	const recovered = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_save_int_1',
+		deps: makeDeps(staleNow)
+	});
+	assert.equal(recovered.ok, true);
+	assert.equal(recovered.reason, 'registered');
+	assert.equal(buyCalls, 1, 'must NOT call buyDomainWithVercel a second time');
+	assert.equal(getDomainCalls, 1, 'reconciled domain state from Vercel before retry');
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registered');
+	assert.equal(supabase.tables.group_site_domain_orders[0].vercel_order_id, 'vord-pi-reconciled-1');
+	assert.equal(supabase.tables.group_site_domains.length, 1);
+	assert.equal(supabase.tables.group_site_domains[0].domain, 'interrupted-pi.bike');
+	assert.equal(supabase.tables.group_site_domains[0].renews_at, '2027-11-30T10:00:00.000Z');
+	assert.ok(
+		supabase.tables.group_site_domain_events.some(
+			(evt) => evt.event_type === 'domain_order_reconciled_from_registrar'
+		)
+	);
+});
+
+test('finalizeDomainOrderByCheckoutSessionId recovers stale registering claims after post-purchase save failure, guards transient registrar outages, and serializes concurrent stale replays', async () => {
+	const t0 = new Date('2026-11-30T11:00:00.000Z');
+	let failSaveRegistrarOrderIdOnce = true;
+	let failReconcileOnce = true;
+	/** @type {any} */
+	let purchasedOnRegistrar = null;
+	let buyCalls = 0;
+	let getDomainCalls = 0;
+
+	const supabase = createDomainSupabaseStub(
+		{
+			group_site_domain_orders: [
+				{
+					id: 'ord-save-int-cs',
+					group_id: 'group-1',
+					requested_domain: 'interrupted-cs.bike',
+					status: 'checkout_pending',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_connected_main',
+					stripe_checkout_session_id: 'cs_save_int_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_at: '2026-11-30T10:59:00.000Z'
+				}
+			]
+		},
+		{
+			onBeforeMutation({ tableName, mode, payload }) {
+				if (
+					failSaveRegistrarOrderIdOnce &&
+					tableName === 'group_site_domain_orders' &&
+					mode === 'update' &&
+					payload?.vercel_order_id
+				) {
+					failSaveRegistrarOrderIdOnce = false;
+					return new Error('Checkout session DB drop before registrar order ID persisted');
+				}
+				return null;
+			}
+		}
+	);
+
+	const makeDeps = (/** @type {Date} */ now) => ({
+		now,
+		getStripeClient: () => ({
+			checkout: {
+				sessions: {
+					async retrieve(id) {
+						return {
+							id,
+							status: 'complete',
+							payment_status: 'paid',
+							currency: 'usd',
+							amount_total: 1576,
+							customer: 'cus_cs_1',
+							payment_intent: {
+								id: 'pi_cs_1',
+								payment_method: 'pm_cs_1'
+							},
+							metadata: {
+								context: 'group_site_domain_order',
+								group_id: 'group-1',
+								domain: 'interrupted-cs.bike'
+							}
+						};
+					}
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain }) => {
+			buyCalls += 1;
+			purchasedOnRegistrar = {
+				id: 'dom_vercel_cs',
+				name: domain,
+				boughtAt: t0.getTime() + 400,
+				expiresAt: Date.parse('2027-11-30T11:00:00.000Z'),
+				renew: true,
+				verified: false,
+				orderId: null
+			};
+			return { orderId: 'vord-cs-unsaved-1' };
+		},
+		getVercelDomain: async () => {
+			getDomainCalls += 1;
+			if (failReconcileOnce) {
+				failReconcileOnce = false;
+				const outage = /** @type {any} */ (new Error('Vercel API 503 Service Unavailable'));
+				outage.status = 503;
+				throw outage;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			return purchasedOnRegistrar;
+		},
+		getVercelDomainAvailability: async () => ({
+			domain: 'interrupted-cs.bike',
+			available: false
+		}),
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: true,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: false }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	});
+
+	// 1. Initial Checkout Session fulfillment purchases domain then fails saving registrar order ID.
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: supabase,
+				groupId: 'group-1',
+				sessionId: 'cs_save_int_1',
+				deps: makeDeps(t0)
+			}),
+		/Checkout session DB drop before registrar order ID persisted/
+	);
+	assert.equal(buyCalls, 1);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registering');
+	assert.equal(supabase.tables.group_site_domain_orders[0].vercel_order_id, undefined);
+
+	// 2. Fresh replay returns already_registering.
+	const fresh = await finalizeDomainOrderByCheckoutSessionId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		sessionId: 'cs_save_int_1',
+		deps: makeDeps(new Date(t0.getTime() + 20_000))
+	});
+	assert.equal(fresh.reason, 'already_registering');
+	assert.equal(buyCalls, 1);
+
+	// 3. Stale replay during a transient Vercel 503 throws WITHOUT calling buyDomainWithVercel
+	// and preserves the stale claim so subsequent webhook retries can still recover.
+	const staleTime = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 10_000);
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: supabase,
+				sessionId: 'cs_save_int_1',
+				deps: makeDeps(staleTime)
+			}),
+		/503 Service Unavailable/
+	);
+	assert.equal(
+		buyCalls,
+		1,
+		'transient registrar lookup error must never trigger buyDomainWithVercel'
+	);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registering');
+
+	// 4. Two concurrent stale replays race: atomic CAS ensures only ONE worker reconciles and attaches.
+	const [replayA, replayB] = await Promise.all([
+		finalizeDomainOrderByCheckoutSessionId({
+			serviceSupabase: supabase,
+			sessionId: 'cs_save_int_1',
+			deps: makeDeps(staleTime)
+		}),
+		finalizeDomainOrderByCheckoutSessionId({
+			serviceSupabase: supabase,
+			groupId: 'group-1',
+			sessionId: 'cs_save_int_1',
+			deps: makeDeps(staleTime)
+		})
+	]);
+	assert.equal(buyCalls, 1);
+	assert.equal(getDomainCalls, 2, '1 failed 503 attempt + 1 winning concurrent recovery');
+	const replayReasons = [replayA.reason, replayB.reason].sort();
+	assert.deepEqual(replayReasons, ['already_registering', 'registered']);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registered');
+	assert.equal(supabase.tables.group_site_domains[0].status, 'active');
+});
+
+test('reconcileRegistrarDomainState and stale recovery handle ambiguous buy timeouts and pre-purchase crashes safely', async () => {
+	const t0 = new Date('2026-11-30T12:00:00.000Z');
+	let buyCalls = 0;
+	/** @type {any} */
+	let registrarDomain = null;
+
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'ord-timeout-1',
+				group_id: 'group-1',
+				requested_domain: 'timeout-bought.bike',
+				status: 'checkout_pending',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_timeout_1',
+				stripe_customer_id: 'cus_timeout_1',
+				created_at: '2026-11-30T11:59:00.000Z'
+			},
+			{
+				id: 'ord-prebuy-crash',
+				group_id: 'group-1',
+				requested_domain: 'never-sent.bike',
+				status: 'registering',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_prebuy_1',
+				stripe_customer_id: 'cus_timeout_1',
+				paid_at: '2026-11-30T11:50:00.000Z',
+				updated_at: '2026-11-30T11:50:00.000Z',
+				created_at: '2026-11-30T11:49:00.000Z'
+			}
+		]
+	});
+
+	let timeoutOnce = true;
+	const deps = {
+		now: t0,
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'succeeded',
+						amount: 1576,
+						amount_received: 1576,
+						currency: 'usd',
+						customer: 'cus_timeout_1',
+						payment_method: 'pm_timeout_1',
+						metadata: {
+							context: 'group_site_domain_order',
+							group_id: 'group-1'
+						}
+					};
+				}
+			}
+		}),
+		buyDomainWithVercel: async ({ domain }) => {
+			buyCalls += 1;
+			if (domain === 'timeout-bought.bike' && timeoutOnce) {
+				timeoutOnce = false;
+				registrarDomain = {
+					id: 'dom_timeout_1',
+					name: domain,
+					boughtAt: t0.getTime() + 100,
+					expiresAt: Date.parse('2027-11-30T12:00:00.000Z'),
+					renew: true,
+					verified: false,
+					orderId: 'vord-timeout-1'
+				};
+				const err = /** @type {any} */ (new Error('request timed out waiting for registrar'));
+				err.code = 'ETIMEDOUT';
+				throw err;
+			}
+			return { orderId: `vord-${domain}` };
+		},
+		getVercelDomain: async (domain) => (domain === 'timeout-bought.bike' ? registrarDomain : null),
+		getVercelDomainAvailability: async (domain) => ({
+			domain,
+			available: domain === 'never-sent.bike'
+		}),
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: false,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	};
+
+	// 1. Ambiguous network timeout during buyDomainWithVercel records registrar_reconcile_required=true;
+	// replay reconciles via getVercelDomain and finishes registration WITHOUT buying twice.
+	const timedOut = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_timeout_1',
+		deps
+	});
+	assert.equal(timedOut.ok, false);
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].price_snapshot.registrar_reconcile_required,
+		true
+	);
+	assert.equal(buyCalls, 1);
+
+	const reconciledTimeout = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_timeout_1',
+		deps
+	});
+	assert.equal(reconciledTimeout.ok, true);
+	assert.equal(reconciledTimeout.reason, 'registered');
+	assert.equal(buyCalls, 1, 'did not repurchase domain after timeout');
+
+	// 2. Pre-purchase worker crash (stale registering, 404 on getVercelDomain, available=true) retries purchase once.
+	const retriedPrebuy = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		paymentIntentId: 'pi_prebuy_1',
+		deps
+	});
+	assert.equal(retriedPrebuy.ok, true);
+	assert.equal(retriedPrebuy.reason, 'registered');
+	assert.equal(buyCalls, 2);
+
+	// 3. Direct unit check on reconcileRegistrarDomainState when domain was bought on shared Vercel account
+	// days BEFORE this order was created: treated as not_purchased_unavailable rather than hijacking.
+	const preExistingCheck = await reconcileRegistrarDomainState({
+		domain: 'older-group.bike',
+		vercelOrderId: '',
+		orderCreatedAt: '2026-11-30T12:00:00.000Z',
+		deps: {
+			getVercelDomain: async () => ({
+				id: 'dom_old',
+				name: 'older-group.bike',
+				boughtAt: Date.parse('2026-06-01T00:00:00.000Z'),
+				expiresAt: Date.parse('2027-06-01T00:00:00.000Z'),
+				renew: true
+			})
+		}
+	});
+	assert.equal(preExistingCheck.state, 'not_purchased_unavailable');
+});
+
+test('recoverOrRefundDomainOrder, recoverStaleDomainOrders, and POST /orders/[orderId]/recover reconcile registrar state before refunding, guard cross-group domains, and unlock fresh checkouts after refund', async () => {
+	const t0 = new Date('2026-11-30T14:00:00.000Z');
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+	/** @type {any[]} */
+	const createdRefunds = [];
+	let buyCalls = 0;
+	let sentEmails = 0;
+
+	const supabase = createDomainSupabaseStub({
+		group_site_domains: [
+			{
+				id: 'dom-group-2',
+				group_id: 'group-2',
+				domain: 'owned-by-other.bike',
+				source: 'registered',
+				status: 'active'
+			}
+		],
+		group_site_domain_orders: [
+			{
+				id: 'ord-actually-bought',
+				group_id: 'group-1',
+				requested_domain: 'saved-by-reconcile.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_rec_bought',
+				stripe_customer_id: 'cus_rec_1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T13:55:00.000Z',
+				updated_at: '2026-11-30T13:55:00.000Z',
+				created_at: '2026-11-30T13:54:00.000Z',
+				last_error: 'Timed out reading registrar response.'
+			},
+			{
+				id: 'ord-unpurchased-fail',
+				group_id: 'group-1',
+				requested_domain: 'taken-elsewhere.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_rec_refund',
+				stripe_customer_id: 'cus_rec_1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T13:50:00.000Z',
+				updated_at: '2026-11-30T13:50:00.000Z',
+				created_at: '2026-11-30T13:49:00.000Z',
+				last_error: 'Domain was taken during checkout.'
+			},
+			{
+				id: 'ord-cross-group-collision',
+				group_id: 'group-1',
+				requested_domain: 'owned-by-other.bike',
+				status: 'registering',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_rec_cross',
+				stripe_customer_id: 'cus_rec_1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T13:40:00.000Z',
+				updated_at: '2026-11-30T13:40:00.000Z',
+				created_at: '2026-11-30T13:39:00.000Z'
+			},
+			{
+				id: 'ord-fresh-active',
+				group_id: 'group-1',
+				requested_domain: 'active-lease.bike',
+				status: 'registering',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct_connected_main',
+				stripe_payment_intent_id: 'pi_rec_active',
+				paid_at: '2026-11-30T13:59:30.000Z',
+				updated_at: '2026-11-30T13:59:30.000Z',
+				created_at: '2026-11-30T13:59:00.000Z'
+			}
+		]
+	});
+
+	const stripeStub = {
+		customers: {
+			async create(params) {
+				return { id: 'cus_new_after_refund', ...params };
+			},
+			async update(id, params) {
+				return { id, ...params };
+			}
+		},
+		paymentIntents: {
+			async retrieve(id) {
+				const refundedForIntent = createdRefunds
+					.filter((entry) => entry.payment_intent === id)
+					.reduce((sum, entry) => sum + entry.amount, 0);
+				return {
+					id,
+					status: 'succeeded',
+					amount: 1576,
+					amount_received: 1576,
+					amount_refunded: refundedForIntent,
+					currency: 'usd',
+					customer: 'cus_rec_1',
+					payment_method: 'pm_rec_1',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: 'group-1'
+					}
+				};
+			},
+			async create(params) {
+				return {
+					id: 'pi_recheckout_1',
+					client_secret: 'test',
+					status: 'requires_payment_method',
+					...params
+				};
+			}
+		},
+		refunds: {
+			async list({ payment_intent }) {
+				return {
+					data: createdRefunds.filter((entry) => entry.payment_intent === payment_intent)
+				};
+			},
+			async create(params, stripeOptions) {
+				const refund = {
+					id: `refund-${createdRefunds.length + 1}`,
+					status: 'succeeded',
+					...params,
+					stripeAccount: stripeOptions?.stripeAccount
+				};
+				createdRefunds.push(refund);
+				return refund;
+			}
+		}
+	};
+
+	const deps = {
+		now: t0,
+		getStripeClient: () => stripeStub,
+		getDomainPriceQuote: async () => ({
+			years: 1,
+			purchasePriceCents: 1400,
+			renewalPriceCents: 1400
+		}),
+		resolvePublicBaseUrl: () => 'https://3fp.org',
+		buyDomainWithVercel: async () => {
+			buyCalls += 1;
+			return { orderId: 'vord-should-not-run' };
+		},
+		getVercelDomain: async (domain) => {
+			if (domain === 'saved-by-reconcile.bike') {
+				return {
+					id: 'dom_saved_1',
+					name: domain,
+					boughtAt: Date.parse('2026-11-30T13:55:02.000Z'),
+					expiresAt: Date.parse('2027-11-30T13:55:02.000Z'),
+					renew: true,
+					verified: false,
+					orderId: 'vord-saved-1'
+				};
+			}
+			if (domain === 'owned-by-other.bike') {
+				return {
+					id: 'dom_other_group',
+					name: domain,
+					boughtAt: Date.parse('2026-11-30T13:00:00.000Z'),
+					expiresAt: Date.parse('2027-11-30T13:00:00.000Z'),
+					renew: true,
+					verified: true,
+					orderId: 'vord-other-group'
+				};
+			}
+			return null;
+		},
+		getVercelDomainAvailability: async () => ({ available: false }),
+		addDomainToMicrositeProject: async (domain) => ({
+			name: domain,
+			verified: false,
+			verification: []
+		}),
+		getDomainConfigForProject: async () => ({ misconfigured: true }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => {
+			sentEmails += 1;
+			return { ok: true };
+		}
+	};
+
+	// 1. Fresh active registering claim refuses premature recovery/refund with 409.
+	const activeBlocked = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		orderId: 'ord-fresh-active',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(activeBlocked.ok, false);
+	assert.equal(activeBlocked.status, 409);
+	assert.equal(createdRefunds.length, 0);
+
+	// 2. While ord-unpurchased-fail is a paid failed order, starting a new checkout is blocked (409)
+	// so the organizer cannot be double-charged before reconciling or refunding.
+	const blockedRecheckout = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'taken-elsewhere.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(blockedRecheckout.ok, false);
+	assert.equal(blockedRecheckout.status, 409);
+
+	// 3. Requesting mode='refund' on ord-actually-bought reconciles with Vercel FIRST, sees the domain
+	// WAS purchased for this order, skips refunding, and completes attachment -> status='registered'.
+	const savedInsteadOfRefund = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		orderId: 'ord-actually-bought',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(savedInsteadOfRefund.ok, true);
+	assert.equal(savedInsteadOfRefund.action, 'recovered_registration');
+	assert.equal(savedInsteadOfRefund.reason, 'registered');
+	assert.equal(createdRefunds.length, 0, 'must never refund an order whose domain was purchased');
+	assert.equal(buyCalls, 0);
+
+	// 4. Explicit refund on unpurchased failed order creates full Stripe refund on connected account
+	// BEFORE marking status='refunded', and idempotently handles repeat calls.
+	const refunded = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		orderId: 'ord-unpurchased-fail',
+		mode: 'refund',
+		refundReason: 'requested_by_customer',
+		initiatedByUserId: 'user-1',
+		deps
+	});
+	assert.equal(refunded.ok, true);
+	assert.equal(refunded.action, 'refunded');
+	assert.equal(refunded.reason, 'order_refunded');
+	assert.equal(createdRefunds.length, 1);
+	assert.equal(createdRefunds[0].payment_intent, 'pi_rec_refund');
+	assert.equal(createdRefunds[0].amount, 1576);
+	assert.equal(createdRefunds[0].stripeAccount, 'acct_connected_main');
+	const refundedRow = supabase.tables.group_site_domain_orders.find(
+		(row) => row.id === 'ord-unpurchased-fail'
+	);
+	assert.equal(refundedRow.status, 'refunded');
+	assert.equal(refundedRow.price_snapshot.refund.stripe_refund_id, 'refund-1');
+
+	const duplicateRefundCall = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		orderId: 'ord-unpurchased-fail',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(duplicateRefundCall.ok, true);
+	assert.equal(duplicateRefundCall.reason, 'already_refunded');
+	assert.equal(createdRefunds.length, 1, 'idempotent on repeat refund request');
+
+	// Once refunded, creating a fresh PaymentIntent order for that domain is permitted again.
+	const unlockedRecheckout = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'taken-elsewhere.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(unlockedRecheckout.ok, true);
+
+	// 5. Background sweep recoverStaleDomainOrders skips fresh active claims, protects group-2's
+	// owned-by-other.bike from cross-group hijack, and refunds ord-cross-group-collision cleanly.
+	const sweep = await recoverStaleDomainOrders({
+		serviceSupabase: supabase,
+		deps
+	});
+	assert.equal(sweep.processed, 1, 'only stale ord-cross-group-collision was eligible');
+	assert.equal(sweep.refunded, 1);
+	assert.equal(createdRefunds.length, 2);
+	assert.equal(createdRefunds[1].payment_intent, 'pi_rec_cross');
+	assert.equal(
+		supabase.tables.group_site_domains.find((row) => row.domain === 'owned-by-other.bike')
+			?.group_id,
+		'group-2',
+		'group-2 ownership preserved intact'
+	);
+	assert.ok(sentEmails >= 2);
+
+	// 6. POST /api/groups/[slug]/domains/orders/[orderId]/recover enforces manager auth and cross-group 403,
+	// and GroupSiteDomainManager SSR renders recovery/refund controls and Refunded badges.
+	__setMockGroupSiteAuth({ ok: false, status: 403, error: 'Forbidden' });
+	const unauthEndpoint = await postRecoverDomainOrder(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes', orderId: 'ord-unpurchased-fail' },
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/orders/ord-unpurchased-fail/recover',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ action: 'refund' })
+				}
+			)
+		})
+	);
+	assert.equal(unauthEndpoint.status, 403);
+
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-2',
+		group: { id: 'other-group', slug: 'other-group' },
+		serviceSupabase: supabase
+	});
+	const crossGroupEndpoint = await postRecoverDomainOrder(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'other-group', orderId: 'ord-unpurchased-fail' },
+			request: new Request(
+				'https://3fp.org/api/groups/other-group/domains/orders/ord-unpurchased-fail/recover',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ action: 'refund' })
+				}
+			)
+		})
+	);
+	assert.equal(crossGroupEndpoint.status, 403);
+
+	const { body: managerHtml } = render(GroupSiteDomainManager, {
+		props: {
+			group,
+			slug: 'desert-spokes',
+			currentSlug: 'desert-spokes',
+			liveUrl: 'desert-spokes.3fp.bike',
+			initialDomains: [],
+			initialOrders: [
+				refundedRow,
+				{
+					id: 'ord-paid-failed-ui',
+					requested_domain: 'needs-action.bike',
+					status: 'failed',
+					paid_at: '2026-11-30T13:50:00.000Z',
+					last_error: 'Registrar timeout.'
+				}
+			]
+		}
+	});
+	assert.match(managerHtml, /Refunded/);
+	assert.match(managerHtml, /Reconcile \/ retry/);
+	assert.match(managerHtml, /Refund payment/);
+});

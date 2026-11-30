@@ -64,6 +64,7 @@
 	let verifying = $state('');
 	let renewalBusy = $state('');
 	let billingPortalBusy = $state('');
+	let orderRecoveryBusy = $state('');
 	let deleting = $state('');
 	let notice = $state('');
 	let error = $state('');
@@ -240,6 +241,54 @@
 			}
 		}
 		await loadDomains();
+	}
+
+	/**
+	 * @param {any} orderItem
+	 * @param {'retry' | 'refund'} action
+	 */
+	async function recoverDomainOrder(orderItem, action) {
+		if (!orderItem?.id) return;
+		if (
+			action === 'refund' &&
+			!confirm(
+				`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
+			)
+		) {
+			return;
+		}
+		notice = '';
+		error = '';
+		try {
+			orderRecoveryBusy = `${orderItem.id}:${action}`;
+			const response = await fetch(
+				`/api/groups/${encodeURIComponent(group.slug)}/domains/orders/${encodeURIComponent(orderItem.id)}/recover`,
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ action })
+				}
+			);
+			const payload = await response.json().catch(() => ({}));
+			const result = payload?.data || null;
+			if (result?.order) {
+				orders = [result.order, ...orders.filter((item) => item?.id !== result.order.id)];
+			}
+			await loadDomains();
+			if (result) {
+				const nextBanner = deriveDomainReturnBanner({ finalizeResult: result, orders });
+				if (nextBanner) {
+					returnBanner = nextBanner;
+				}
+			}
+			if (!response.ok) {
+				throw new Error(payload?.error || result?.error || 'Unable to recover domain order.');
+			}
+		} catch (cause) {
+			error = cause?.message || 'Unable to recover domain order.';
+		} finally {
+			orderRecoveryBusy = '';
+		}
 	}
 
 	async function attachDomain() {
@@ -707,6 +756,39 @@
 								</span>
 							</div>
 							<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
+							{#if orderItem.canRetry || orderItem.canRefund}
+								<div class="mt-1 flex flex-wrap gap-1.5">
+									{#if orderItem.canRetry}
+										<button
+											class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+											type="button"
+											onclick={() => void recoverDomainOrder(orderItem, 'retry')}
+											disabled={Boolean(orderRecoveryBusy)}
+										>
+											<IconRefresh
+												class="h-3.5 w-3.5 {orderRecoveryBusy === `${orderItem.id}:retry`
+													? 'motion-safe:animate-spin'
+													: ''}"
+											/>
+											{orderRecoveryBusy === `${orderItem.id}:retry`
+												? 'Checking…'
+												: 'Reconcile / retry'}
+										</button>
+									{/if}
+									{#if orderItem.canRefund}
+										<button
+											class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+											type="button"
+											onclick={() => void recoverDomainOrder(orderItem, 'refund')}
+											disabled={Boolean(orderRecoveryBusy)}
+										>
+											{orderRecoveryBusy === `${orderItem.id}:refund`
+												? 'Refunding…'
+												: 'Refund payment'}
+										</button>
+									{/if}
+								</div>
+							{/if}
 						</article>
 					{/each}
 				</div>
