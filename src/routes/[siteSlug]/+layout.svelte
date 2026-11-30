@@ -273,14 +273,9 @@
 
 	onMount(() => {
 		const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-		/** @type {any} */
 		const handleMotionPreferenceChange = () => (prefersReducedMotion = motionQuery.matches);
 		handleMotionPreferenceChange();
-		if (typeof motionQuery.addEventListener === 'function') {
-			motionQuery.addEventListener('change', handleMotionPreferenceChange);
-		} else {
-			motionQuery.addListener(handleMotionPreferenceChange);
-		}
+		motionQuery.addEventListener('change', handleMotionPreferenceChange);
 
 		try {
 			const stored = window.localStorage.getItem(micrositeColorModeStorageKey);
@@ -291,11 +286,7 @@
 		hasMounted = true;
 
 		return () => {
-			if (typeof motionQuery.removeEventListener === 'function') {
-				motionQuery.removeEventListener('change', handleMotionPreferenceChange);
-			} else {
-				motionQuery.removeListener(handleMotionPreferenceChange);
-			}
+			motionQuery.removeEventListener('change', handleMotionPreferenceChange);
 		};
 	});
 

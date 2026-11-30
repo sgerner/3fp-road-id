@@ -28,7 +28,6 @@ import {
 } from '#lib/server/groupMembershipPublic';
 import {
 	buildTierUpdatePayload,
-	computeGlobalProfileBackfill,
 	ensureUserGlobalProfileDefaults,
 	executeUnifiedProgramAndTiersSave,
 	extractScopedContactColumns,
@@ -38,13 +37,6 @@ import {
 	updateExistingMembershipContactWithFallback
 } from '#lib/server/membershipProgramAndContacts.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
-
-export {
-	computeGlobalProfileBackfill,
-	extractScopedContactColumns,
-	getPublicMembershipProgram,
-	mergeScopedMemberContact
-};
 
 const MANAGER_ROLES = ['owner', 'admin'];
 const DEFAULT_POLICY_MARKDOWN = `By joining, you agree to this membership policy.
@@ -70,9 +62,7 @@ const DEFAULT_PROGRAM = {
 	default_tier_id: null
 };
 
-const PROGRAM_ACCESS_MODES = new Set(['public', 'private_request']);
 const PROGRAM_CONTRIBUTION_MODES = new Set(['paid', 'donation']);
-const BILLING_TYPES = new Set(['one_time', 'recurring']);
 const INTERVAL_UNITS = new Set(['month', 'year']);
 const APPLICATION_STATUSES = new Set([
 	'submitted',
@@ -207,19 +197,6 @@ function normalizeContributionMode(value, fallback = 'donation') {
 	if (cleaned === 'required_fee') return 'paid';
 	if (PROGRAM_CONTRIBUTION_MODES.has(cleaned)) return cleaned;
 	return fallback;
-}
-
-function normalizeProfilePayload(profile) {
-	if (!profile || typeof profile !== 'object') return null;
-	const fullName = cleanText(profile.full_name || profile.fullName || '', 120);
-	const email = sanitizeEmail(profile.email || '');
-	const phone = cleanText(profile.phone || '', 40);
-	if (!fullName && !email && !phone) return null;
-	return {
-		full_name: fullName || null,
-		email: email || null,
-		phone: phone || null
-	};
 }
 
 function normalizeAmountCents(value, fallback = 0) {
@@ -1591,17 +1568,6 @@ async function loadBillingBySubscriptionId(serviceSupabase, subscriptionId) {
 	return data ?? null;
 }
 
-async function loadProgramById(serviceSupabase, programId) {
-	if (!programId) return null;
-	const { data, error } = await serviceSupabase
-		.from('group_membership_programs')
-		.select('*')
-		.eq('id', programId)
-		.maybeSingle();
-	if (error) throw new Error(error.message);
-	return data ?? null;
-}
-
 async function loadGroupById(serviceSupabase, groupId) {
 	if (!groupId) return null;
 	const { data, error } = await serviceSupabase
@@ -1920,7 +1886,7 @@ function extractInvoiceNextBillingAt(invoice) {
  *   | { ok: true, accessToken: string, user: any, userId: string, userEmail: string | null, userName: string | null, isAdmin: boolean, requestSupabase: any, serviceSupabase: any, group: any, canManage: true }
  * >}
  */
-export async function requireMembershipManager(cookies, groupSlug) {
+async function requireMembershipManager(cookies, groupSlug) {
 	const auth = await getAuthContext(cookies);
 	if (!auth) return { ok: false, status: 401, error: 'Authentication required.' };
 

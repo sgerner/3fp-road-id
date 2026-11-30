@@ -22,6 +22,7 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
@@ -1233,22 +1234,16 @@
 										</p>
 									</div>
 									{#if form.imageUrls.length < 6}
-										<label
-											class="btn btn-sm preset-outlined-primary-500 min-h-11 cursor-pointer gap-2"
+										<FileUploadTrigger
+											accept="image/jpeg,image/png,image/webp,image/gif"
+											multiple
+											disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
+											resetOnSelect={true}
+											class="btn btn-sm preset-outlined-primary-500 min-h-11 gap-2"
+											onSelectFiles={uploadImages}
 										>
-											<input
-												type="file"
-												class="hidden"
-												accept="image/jpeg,image/png,image/webp,image/gif"
-												multiple
-												disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
-												onchange={(event) => {
-													void uploadImages(event.currentTarget.files);
-													event.currentTarget.value = '';
-												}}
-											/>
 											{imageUploading ? 'Uploading…' : 'Add gallery photos'}
-										</label>
+										</FileUploadTrigger>
 									{/if}
 								</div>
 
@@ -1453,11 +1448,10 @@
 									<button
 										type="button"
 										class="btn preset-outlined-secondary-500 min-h-11 shrink-0"
-										aria-label="Add a skipped date or date range"
 										onclick={addExclusion}
 									>
-										<IconPlus class="h-4 w-4" />
-										Add skip
+										<IconPlus class="h-4 w-4" aria-hidden="true" />
+										<span>Add skip<span class="sr-only">, date or date range</span></span>
 									</button>
 								</div>
 								<div class="space-y-3">
@@ -1703,11 +1697,13 @@
 										<button
 											type="button"
 											class="btn preset-outlined-error-500 min-h-11"
-											aria-label={`Remove ${template.name || 'email template'}`}
 											onclick={() => removeEmailTemplate(template.id)}
 										>
-											<IconTrash2 class="h-4 w-4" />
-											Remove
+											<IconTrash2 class="h-4 w-4" aria-hidden="true" />
+											<span
+												>Remove<span class="sr-only">, {template.name || 'email template'}</span
+												></span
+											>
 										</button>
 									</div>
 								</div>
