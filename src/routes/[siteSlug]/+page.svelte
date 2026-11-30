@@ -17,7 +17,7 @@
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
-	import { CONTACT_ICON_MAP } from '#lib/groups/contactLinks';
+	import { CONTACT_ICON_MAP, formatContactValue } from '#lib/groups/contactLinks';
 	import { safeNavigationUrl } from '#lib/security/urls.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 	import { LAZY_IMAGE_PLACEHOLDER, lazyImage } from '#lib/media/lazyImage';
@@ -918,7 +918,7 @@ HERO — cinematic cover with integrated CTAs
 					<div class="laws-directory-controls">
 						<label class="laws-directory-search">
 							<span class="sr-only">Search state laws</span>
-							<IconSearch class="h-4 w-4" />
+							<IconSearch class="h-4 w-4 shrink-0" />
 							<input
 								type="search"
 								placeholder="Search a state, statute, or keyword"
@@ -1001,7 +1001,7 @@ HERO — cinematic cover with integrated CTAs
 											class="law-entry-source"
 										>
 											<span>{law.sourceLabel}</span>
-											<IconExternalLink class="h-4 w-4" />
+											<IconExternalLink class="h-4 w-4 shrink-0" />
 										</a>
 									</div>
 								</details>
@@ -1013,7 +1013,7 @@ HERO — cinematic cover with integrated CTAs
 							<p>No states match “{lawsQuery}”.</p>
 							<button
 								type="button"
-								class="btn preset-tonal-surface"
+								class="btn preset-tonal-surface min-h-11"
 								onclick={() => {
 									lawsQuery = '';
 									lawsFilter = 'all';
@@ -1628,9 +1628,7 @@ NEW RIDER NOTE — Helpful for newcomers (optional)
 								<div class="contact-link-icon"><ContactIcon class="h-4 w-4" /></div>
 								<div class="contact-link-text">
 									<span class="contact-link-label">{contactLabel(link)}</span>
-									<span class="contact-link-value"
-										>{link.href.replace(/^mailto:/, '').replace(/^tel:/, '')}</span
-									>
+									<span class="contact-link-value">{formatContactValue(link.href)}</span>
 								</div>
 								<IconArrowRight class="contact-link-arrow" />
 							</a>
@@ -2943,6 +2941,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		font-weight: 600;
 		color: var(--color-surface-950);
 		display: block;
+		overflow-wrap: anywhere;
 	}
 	:global([data-color-mode='dark']) .contact-link-label {
 		color: var(--color-surface-50);
@@ -2951,9 +2950,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		font-size: 0.75rem;
 		color: var(--color-surface-700);
 		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
 	}
 	:global([data-color-mode='dark']) .contact-link-value {
 		color: var(--color-surface-200);
@@ -3409,24 +3406,44 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	.site-advocacy .laws-directory-search {
 		display: flex;
 		align-items: center;
-		gap: 0.65rem;
+		gap: 0.5rem;
 		min-width: 0;
-		padding: 0 0.85rem;
+		min-height: 2.75rem;
+		padding: 0 0.35rem 0 0.85rem;
 		border: 1px solid var(--advocacy-line);
 		border-radius: 0.65rem;
 		background: #fbfcf9;
 		color: var(--advocacy-blue);
 	}
 
+	.site-advocacy .laws-directory-search:focus-within {
+		border-color: var(--advocacy-blue);
+		box-shadow: 0 0 0 2px rgb(29 83 107 / 0.2);
+	}
+
 	.site-advocacy .laws-directory-search input {
+		flex: 1;
 		min-width: 0;
 		width: 100%;
-		padding: 0.82rem 0;
+		min-height: 2.75rem;
+		padding: 0.68rem 0.4rem 0.68rem 0;
 		border: 0;
 		outline: 0;
+		box-shadow: none;
 		background: transparent;
 		color: var(--advocacy-ink);
-		font-size: 0.95rem;
+		font-size: 1rem;
+	}
+
+	.site-advocacy .laws-directory-search input:focus {
+		outline: 0;
+		box-shadow: none;
+	}
+
+	.site-advocacy .laws-directory-search input::-webkit-search-cancel-button {
+		-webkit-appearance: none;
+		appearance: none;
+		display: none;
 	}
 
 	.site-advocacy .laws-directory-search input::placeholder {
@@ -3434,8 +3451,14 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	}
 
 	.site-advocacy .laws-directory-search button {
-		width: 1.8rem;
-		height: 1.8rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: 2.75rem;
+		height: 2.75rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 		border-radius: 999px;
 		color: var(--advocacy-muted);
 		font-size: 1.4rem;
@@ -3456,8 +3479,12 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	.site-advocacy .laws-directory-filters button {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
 		gap: 0.45rem;
-		padding: 0.48rem 0.7rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		padding: 0.48rem 0.8rem;
 		border: 1px solid transparent;
 		border-radius: 999px;
 		color: var(--advocacy-muted);
@@ -3604,6 +3631,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		gap: 0.6rem;
 		width: fit-content;
 		max-width: 100%;
+		min-height: 2.75rem;
 		padding: 0.6rem 0.75rem;
 		border-radius: 0.55rem;
 		background: var(--advocacy-ink);
