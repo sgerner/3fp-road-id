@@ -37,6 +37,15 @@ export function buildGroupProfileHref(slug) {
  * @param {unknown} slug
  * @returns {string}
  */
+export function buildGroupNewsHref(slug) {
+	const encoded = encodeGroupSlugSegment(slug);
+	return encoded ? `/groups/${encoded}/news` : '';
+}
+
+/**
+ * @param {unknown} slug
+ * @returns {string}
+ */
 export function buildVolunteerGroupHref(slug) {
 	const encoded = encodeGroupSlugSegment(slug);
 	return encoded ? `/volunteer/groups/${encoded}` : '';
@@ -119,6 +128,7 @@ export function resolveGroupsLayoutContext({
 	const currentGroupSlug = currentGroup?.slug ?? null;
 	const currentGroupId = currentGroup?.id ?? null;
 	const groupProfileHref = currentGroupSlug ? buildGroupProfileHref(currentGroupSlug) : '';
+	const groupNewsHref = currentGroupSlug ? buildGroupNewsHref(currentGroupSlug) : '';
 	const volunteerGroupHref = currentGroupSlug ? buildVolunteerGroupHref(currentGroupSlug) : '';
 	const manageGroupHref = currentGroupSlug ? buildGroupManageHref(currentGroupSlug) : '';
 	const rawManageHref = currentGroupSlug ? `/groups/${currentGroupSlug}/manage` : '';
@@ -161,6 +171,7 @@ export function resolveGroupsLayoutContext({
 		currentGroupSlug,
 		currentGroupName: currentGroup?.name ?? 'Group Profile',
 		groupProfileHref,
+		groupNewsHref,
 		volunteerGroupHref,
 		manageGroupHref,
 		ownedGroups,

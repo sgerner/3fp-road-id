@@ -451,6 +451,26 @@ function buildFixtures() {
 				group: sampleGroup,
 				initialOpenSlug: 'rio-salado-bridge-lighting-update',
 				selectedSlug: 'rio-salado-bridge-lighting-update',
+				page: 1,
+				pageSize: 24,
+				totalCount: 30,
+				search: '',
+				openPost: {
+					id: 'post-1',
+					slug: 'rio-salado-bridge-lighting-update',
+					title: 'Rio Salado Multi-Use Path Lighting & Wayfinding Upgrade Schedule',
+					preview_text:
+						'City crews begin installing low-glare LED path lighting and detour signage next Monday.',
+					body_markdown:
+						'Full detour maps and night-riding recommendations are posted for commuters.',
+					estimatedReadMinutes: 2,
+					source_name: 'Tempe Bicycle Action Group',
+					source_url: 'https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map',
+					source_published_at: '2026-03-10T12:00:00Z',
+					bodyHtml:
+						'<p>Full detour maps and night-riding recommendations are posted at <a href="https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map">https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map</a>.</p>',
+					published_at: '2026-03-10T12:00:00Z'
+				},
 				posts: [
 					{
 						id: 'post-1',
@@ -458,9 +478,6 @@ function buildFixtures() {
 						title: 'Rio Salado Multi-Use Path Lighting & Wayfinding Upgrade Schedule',
 						preview_text:
 							'City crews begin installing low-glare LED path lighting and detour signage next Monday.',
-						body: 'Full detour maps and night-riding recommendations are posted for commuters.',
-						bodyHtml:
-							'<p>Full detour maps and night-riding recommendations are posted at <a href="https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map">https://biketempe.example.org/updates/rio-salado-bridge-lighting-detour-map</a>.</p>',
 						published_at: '2026-03-10T12:00:00Z'
 					},
 					{
@@ -469,8 +486,6 @@ function buildFixtures() {
 						title: 'Volunteer Signups Open for Annual East Valley Corridor Bike Count',
 						preview_text:
 							'Two-hour morning and evening intersection shifts available across Tempe.',
-						body: 'Sign up for a neighborhood count station.',
-						bodyHtml: '<p>Sign up for a neighborhood count station.</p>',
 						published_at: '2026-03-04T12:00:00Z'
 					}
 				]
@@ -639,6 +654,7 @@ before(async () => {
 			import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
 			import RootLayout from '/src/routes/+layout.svelte';
+			import GroupsLayout from '/src/routes/groups/+layout.svelte';
 			import LearnLayout from '/src/routes/learn/+layout.svelte';
 			${routeImports}
 
@@ -692,7 +708,26 @@ before(async () => {
 								};
 							}
 						}))
-					: pageSnippet;
+					: pathname.startsWith('/groups/')
+						? createRawSnippet(() => ({
+								render: () => '<div data-groups-slot></div>',
+								setup(target) {
+									const groups = mount(GroupsLayout, {
+										target,
+										props: {
+											data: {
+												groupsNavUser: null,
+												groupsNavOwnedGroups: []
+											},
+											children: pageSnippet
+										}
+									});
+									return () => {
+										unmount(groups);
+									};
+								}
+							}))
+						: pageSnippet;
 
 				flushSync(() => {
 					activeInstance = mount(RootLayout, {
