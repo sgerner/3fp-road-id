@@ -196,6 +196,21 @@
 			? null
 			: Number(selectedTier.annual_amount_cents || 0)
 	);
+	const selectedTierHasMonthly = $derived(
+		selectedTier
+			? selectedTier?.monthly_amount_cents !== null &&
+				selectedTier?.monthly_amount_cents !== undefined
+				? true
+				: selectedTier?.amount_cents !== null && selectedTier?.amount_cents !== undefined
+					? true
+					: selectedTier.allow_custom_amount === true
+			: false
+	);
+	const selectedTierHasAnnual = $derived(
+		selectedTier
+			? selectedTierAnnualCents !== null || selectedTier.allow_custom_amount === true
+			: false
+	);
 	const accessMode = $derived(program?.access_mode || 'public');
 	const contributionMode = $derived(program?.contribution_mode || 'donation');
 	const stripeReady = $derived(

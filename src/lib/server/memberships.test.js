@@ -4585,3 +4585,83 @@ test('private_request application behavior is consistent for existing active mem
 	assert.equal(applyCancelledRes.ok, true);
 	assert.equal(applyCancelledRes.data.status, 'submitted');
 });
+
+test('one-time Checkout Session resolves payment_intent id so paired payment_intent.succeeded webhook is idempotent', async () => {
+	const refundCalls = [];
+	const metadata = {
+		membership_flow: 'group_membership',
+		membership_group_id: 'group_1',
+		membership_tier_id: 'tier_lifetime',
+		membership_user_id: 'user_1',
+		membership_billing_type: 'one_time',
+		membership_amount_cents: '10000',
+		membership_predecessor_sub_id: 'none',
+		membership_predecessor_seq: '0'
+	};
+	const { tables, serviceSupabase } = setupHarness({
+		stripeMock: {
+			checkout: {
+				sessions: {
+					async retrieve(id) {
+						assert.equal(id, 'cs_onetime_1');
+						return {
+							id: 'cs_onetime_1',
+							payment_intent: 'pi_onetime_1',
+							payment_status: 'paid'
+						};
+					}
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: [] };
+				},
+				async create(params) {
+					refundCalls.push(params);
+					return { id: 're_unexpected', status: 'succeeded' };
+				}
+			}
+		}
+	});
+
+	const sessionRes = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_onetime_1',
+					payment_status: 'paid',
+					customer: 'cus_onetime_1',
+					payment_intent: null,
+					metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(sessionRes.ok, true);
+	assert.equal(sessionRes.matched, true);
+
+	const intentRes = await handleMembershipStripeEvent(
+		{
+			type: 'payment_intent.succeeded',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'pi_onetime_1',
+					status: 'succeeded',
+					customer: 'cus_onetime_1',
+					latest_charge: 'ch_onetime_1',
+					metadata
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(intentRes.ok, true);
+	assert.equal(intentRes.already_completed, true);
+	assert.equal(refundCalls.length, 0);
+	assert.equal(tables.group_membership_payment_transitions.length, 1);
+	assert.equal(tables.group_membership_payment_transitions[0].payment_key, 'pi:pi_onetime_1');
+});

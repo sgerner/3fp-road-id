@@ -5939,11 +5939,33 @@ async function activateMembershipFromMetadata({
 		: typeof stripeSession?.subscription === 'string'
 			? stripeSession.subscription
 			: stripeSession?.subscription?.id || null;
-	const paymentIntentId = extractStripeObjectId(stripeSession?.payment_intent);
+	let paymentIntentId = extractStripeObjectId(stripeSession?.payment_intent);
 	const chargeId = extractStripeObjectId(stripeSession?.latest_charge || stripeSession?.charge);
 	const invoiceId = extractStripeObjectId(stripeSession?.invoice);
 	const rawSessionId = extractStripeObjectId(stripeSession?.id);
 	const checkoutSessionId = rawSessionId?.startsWith('cs_') ? rawSessionId : null;
+	const stripe = getStripeClient();
+	if (
+		isOneTime &&
+		!paymentIntentId &&
+		checkoutSessionId &&
+		typeof stripe?.checkout?.sessions?.retrieve === 'function'
+	) {
+		try {
+			const fullSession = await stripe.checkout.sessions.retrieve(
+				checkoutSessionId,
+				{},
+				{ stripeAccount: stripeAccountId }
+			);
+			paymentIntentId = extractStripeObjectId(fullSession?.payment_intent) || paymentIntentId;
+		} catch (sessionRetrieveErr) {
+			const err = /** @type {any} */ (sessionRetrieveErr);
+			const errCode = err?.code || err?.raw?.code;
+			if (errCode !== 'resource_missing' && err?.statusCode !== 404) {
+				throw sessionRetrieveErr;
+			}
+		}
+	}
 
 	const paymentKey = deriveMembershipPaymentKey({
 		isOneTime,
@@ -5963,7 +5985,6 @@ async function activateMembershipFromMetadata({
 		['loser_pending', 'loser_reconciled'].includes(existingTransition.resolution)
 	);
 
-	const stripe = getStripeClient();
 	let verifiedSubscription =
 		subscriptionId && retrievedSubscription?.id === subscriptionId ? retrievedSubscription : null;
 	if (subscriptionId && !verifiedSubscription) {
