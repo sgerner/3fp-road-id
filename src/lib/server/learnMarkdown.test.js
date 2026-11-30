@@ -3,24 +3,20 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as learnMarkdown from '../learn/markdown.js';
 
-const { extractMarkdownHeadings, renderLearnMarkdown, splitMarkdownIntoSections } = learnMarkdown;
+const { extractMarkdownHeadings, renderLearnMarkdown } = learnMarkdown;
 
 async function readGuideFixture(relativePath) {
 	const raw = await readFile(new URL(relativePath, import.meta.url), 'utf8');
 	return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
 }
 
-test('learn markdown module exports only active heading, section, and rendering helpers', () => {
+test('learn markdown module exports only active heading and rendering helpers', () => {
 	assert.deepEqual(Object.keys(learnMarkdown).sort(), [
 		'extractMarkdownHeadings',
-		'renderLearnMarkdown',
-		'splitMarkdownIntoSections'
+		'renderLearnMarkdown'
 	]);
 	assert.equal('parseMarkdownDocument' in learnMarkdown, false);
-	assert.deepEqual(splitMarkdownIntoSections('Intro\n\n## Section One\n\nBody'), {
-		introMarkdown: 'Intro',
-		sections: [{ title: 'Section One', markdown: '## Section One\n\nBody' }]
-	});
+	assert.equal('splitMarkdownIntoSections' in learnMarkdown, false);
 });
 
 test('article outline matches rendered headings including setext and duplicate headings', async () => {
