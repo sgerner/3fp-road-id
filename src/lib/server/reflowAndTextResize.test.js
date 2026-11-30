@@ -534,10 +534,14 @@ function buildFixtures() {
 const ROUTE_FIXTURES = buildFixtures();
 const ALL_FOURTEEN_ROUTES = Object.keys(ROUTE_FIXTURES);
 
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+
 /**
  * @param {{ skip: (msg?: string) => void }} t
  */
-async function launchChromiumOrSkip(t) {
+async function getSharedBrowserOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
 	const launchArgs = [
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
@@ -546,7 +550,8 @@ async function launchChromiumOrSkip(t) {
 		'--disable-webgl2'
 	];
 	try {
-		return await chromium.launch({ headless: true, args: launchArgs });
+		sharedBrowser = await chromium.launch({ headless: true, args: launchArgs });
+		return sharedBrowser;
 	} catch {
 		const candidates = [
 			'/usr/bin/google-chrome',
@@ -559,7 +564,8 @@ async function launchChromiumOrSkip(t) {
 			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
 			return null;
 		}
-		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+		sharedBrowser = await chromium.launch({ headless: true, executablePath, args: launchArgs });
+		return sharedBrowser;
 	}
 }
 
@@ -837,6 +843,10 @@ before(async () => {
 });
 
 after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close();
+		sharedBrowser = null;
+	}
 	if (sharedHarness) {
 		await sharedHarness.close();
 		sharedHarness = null;
@@ -995,7 +1005,13 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 
 	const learnLayout = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+layout.svelte'), 'utf8');
 	assert.match(learnLayout, /<FullBleedShell/);
+	assert.match(learnLayout, /aria-label="Learn secondary navigation"/);
+	assert.match(learnLayout, /Return to current version/);
 	assert.equal(learnLayout.includes('@container'), false);
+
+	const learnIndexRoute = readFileSync(resolve(ROOT_DIR, 'src/routes/learn/+page.svelte'), 'utf8');
+	assert.match(learnIndexRoute, /@\[52rem\]:grid-cols-\[minmax\(0,1\.35fr\)_minmax\(0,0\.65fr\)\]/);
+	assert.match(learnIndexRoute, /aria-label="Topic filters and category pages"/);
 
 	for (const seoRoute of [
 		'src/routes/+page.svelte',
@@ -1018,6 +1034,11 @@ test('shared shells remove global overflow-x-clip, centralize FullBleedShell & L
 	const learnArticleRoute = readFileSync(
 		resolve(ROOT_DIR, 'src/routes/learn/[slug]/+page.svelte'),
 		'utf8'
+	);
+	assert.match(learnArticleRoute, /selectTopLevelLearnHeadings/);
+	assert.match(
+		learnArticleRoute,
+		/class:article-page-root--with-toc=\{outline\.allHeadings\.length > 0\}/
 	);
 	assert.match(learnArticleRoute, /<LandmarkAside[^>]*ariaLabelledby="learn-toc-heading"/);
 	assert.match(learnArticleRoute, /id="learn-mobile-toc-title"/);
@@ -1088,11 +1109,11 @@ async function createIsolatedPage(context) {
 }
 
 test('all 14 audited routes pass 320x256 CSS pixel reflow with scrollWidth === clientWidth and zero clipped elements', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 320, height: 256 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 320, height: 256 } });
 		const { page, renderRoute } = await createIsolatedPage(context);
 
 		for (const routeKey of ALL_FOURTEEN_ROUTES) {
@@ -1116,19 +1137,17 @@ test('all 14 audited routes pass 320x256 CSS pixel reflow with scrollWidth === c
 				`Expected zero clipped elements at 320x256 on ${routeKey}`
 			);
 		}
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elements, zero 0px grid columns, and targeted reflow checks', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 		const { page, renderRoute } = await createIsolatedPage(context);
 
 		for (const routeKey of ALL_FOURTEEN_ROUTES) {
@@ -1317,19 +1336,17 @@ test('all 14 audited routes pass 1280x800 with 200% text size, zero clipped elem
 				});
 			}
 		}
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layouts', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 		const { page, renderRoute } = await createIsolatedPage(context);
 
 		// 1. /privacy clauses keep 3-column grid at 100% desktop
@@ -1371,9 +1388,7 @@ test('desktop 1280x800 at 100% text size preserves multi-column Lane Lines layou
 			return (cols.match(/\d+(?:\.\d+)?px/g) || []).length;
 		});
 		assert.equal(triptychCols, 3, 'Expected 3-column Get involved triptych on desktop 100%');
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
