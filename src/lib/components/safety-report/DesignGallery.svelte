@@ -139,12 +139,6 @@
 			placement: 'Group rides, newcomer sessions, community events',
 			customize: 'Local groups, meeting details, pace, and accessibility'
 		},
-		'12-new-crossing': {
-			audience: 'Riders and drivers using a redesigned junction',
-			action: 'Show how to use a new crossing and where to report a hazard.',
-			placement: 'Near new infrastructure, city and neighborhood channels',
-			customize: 'The crossing layout, local reporting channel, and opening date'
-		},
 		'13-pretest-your-message': {
 			audience: 'Local groups preparing a campaign',
 			action: 'Check a draft with five people before printing it.',

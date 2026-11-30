@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
+import { resolve } from 'node:path';
 import { createServer } from 'vite';
 
 const BANK_CONNECTIONS_PATH = '/rest/v1/group_accounting_bank_connections';
+const WEBHOOK_VITE_CACHE_DIR = resolve(import.meta.dirname, '../node_modules/.vite-webhook-test');
 
 function startPostgrestStub() {
 	const server = http.createServer((req, res) => {
@@ -104,6 +106,7 @@ try {
 	process.env.STRIPE_CONNECT_WEBHOOK_SECRET = '';
 
 	viteServer = await createServer({
+		cacheDir: WEBHOOK_VITE_CACHE_DIR,
 		envDir: false,
 		logLevel: 'error',
 		optimizeDeps: { noDiscovery: true },
