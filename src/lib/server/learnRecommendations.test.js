@@ -17,8 +17,7 @@ import {
 } from '#lib/server/learnDiscovery.js';
 import {
 	buildHybridArticleCandidates,
-	inferArticleIntent,
-	mapIntentToContentTypes
+	inferArticleIntent
 } from '#lib/server/learnRecommendations.js';
 
 /**
@@ -140,16 +139,11 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 	assert.equal(inferArticleIntent('What should I do after a bike crash?'), 'safety');
 	assert.equal(inferArticleIntent('How can I make my commute safer?'), 'safety');
 
-	const allowed = mapIntentToContentTypes('safety');
-	assert.ok(allowed);
-	assert.equal(allowed.has('safety'), true);
-	assert.equal(allowed.has('toolkit'), true);
-	assert.equal(allowed.has('policy'), true);
-
-	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete!
+	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete, while unrelated 'event' rows are filtered out!
 	const legacyCrashToolkit = loadWikiFixture('education/crash-response.md', 'toolkit');
 	const legacyPolicy = loadWikiFixture('policies/complete-streets.md', 'policy');
-	const supabase = createHybridMockSupabase([legacyCrashToolkit, legacyPolicy]);
+	const unrelatedEvent = loadWikiFixture('community/meetups.md', 'event');
+	const supabase = createHybridMockSupabase([legacyCrashToolkit, legacyPolicy, unrelatedEvent]);
 
 	const result = await buildHybridArticleCandidates({
 		supabase,
@@ -159,12 +153,21 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 
 	assert.equal(result.intent, 'safety');
 	assert.ok(
+		result.candidates.some((entry) => entry.article.content_type === 'safety'),
+		'Expected safety-typed report row to remain eligible on safety intent'
+	);
+	assert.ok(
 		result.candidates.some((entry) => entry.article.title === 'Crash Response'),
 		'Expected toolkit-typed Crash Response row to remain eligible on safety intent'
 	);
 	assert.ok(
 		result.candidates.some((entry) => entry.article.title === 'Complete Streets Hub'),
 		'Expected policy-typed row to remain eligible on safety intent'
+	);
+	assert.equal(
+		result.candidates.some((entry) => entry.article.content_type === 'event'),
+		false,
+		'Expected event-typed row to be excluded on safety intent'
 	);
 });
 
