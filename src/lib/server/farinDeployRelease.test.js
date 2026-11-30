@@ -14,6 +14,7 @@ const FARIN_README = path.join(REPO_ROOT, 'ops/farin/README.md');
 const CI_WORKFLOW = path.join(REPO_ROOT, '.github/workflows/ci.yml');
 const VALID_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, 'ops/farin/compose.yaml'), 'utf8');
 const REAL_MV = execFileSync('which', ['mv'], { encoding: 'utf8' }).trim();
+const REAL_CHMOD = execFileSync('which', ['chmod'], { encoding: 'utf8' }).trim();
 
 /**
  * @param {string} cwd
@@ -44,6 +45,7 @@ function git(cwd, args) {
  *   dockerBehavior?: Record<string, unknown>;
  *   curlBehavior?: Record<string, unknown>;
  *   mvBehavior?: Record<string, unknown>;
+ *   chmodBehavior?: Record<string, unknown>;
  * }} [options]
  */
 function createDeployHarness(options = {}) {
@@ -52,7 +54,8 @@ function createDeployHarness(options = {}) {
 		recordInitialStateFile = true,
 		dockerBehavior = {},
 		curlBehavior = {},
-		mvBehavior = {}
+		mvBehavior = {},
+		chmodBehavior = {}
 	} = options;
 
 	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farin-deploy-test-'));
@@ -75,8 +78,73 @@ function createDeployHarness(options = {}) {
 	fs.writeFileSync(buildEnvFile, 'PUBLIC_URL_BASE=https://3fp.org\n');
 	fs.writeFileSync(productionEnvFile, 'NODE_ENV=production\n');
 
+	const originalScript = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+
+	/**
+	 * Rewrites deploy-release.sh with isolated temp paths and health poll settings.
+	 *
+	 * @param {{
+	 *   healthAttempts?: number;
+	 *   healthPollSeconds?: number;
+	 *   localHealthDelaySeconds?: number;
+	 *   publicHealthDelaySeconds?: number;
+	 *   lockWaitSeconds?: number;
+	 * }} [scriptOptions]
+	 */
+	function rewriteSandboxScript(scriptOptions = {}) {
+		const {
+			healthAttempts = 20,
+			healthPollSeconds = 2,
+			localHealthDelaySeconds = 0,
+			publicHealthDelaySeconds = 0,
+			lockWaitSeconds = 60
+		} = scriptOptions;
+		/** @type {Array<[string, string]>} */
+		const replacements = [
+			[
+				"readonly repository_url='https://github.com/sgerner/3fp-road-id.git'",
+				`readonly repository_url='${originBareDir}'`
+			],
+			[
+				"readonly repository_path='/opt/3fp-farin-release'",
+				`readonly repository_path='${repoPath}'`
+			],
+			[
+				"readonly state_directory='/var/lib/3fp-farin-release-deploy'",
+				`readonly state_directory='${stateDir}'`
+			],
+			['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
+			['/etc/3fp/build.env', buildEnvFile],
+			['/etc/3fp/production.env', productionEnvFile],
+			['readonly health_max_attempts=90', `readonly health_max_attempts=${healthAttempts}`],
+			[
+				'readonly local_health_delay_seconds=2',
+				`readonly local_health_delay_seconds=${localHealthDelaySeconds}`
+			],
+			[
+				'readonly public_health_delay_seconds=5',
+				`readonly public_health_delay_seconds=${publicHealthDelaySeconds}`
+			],
+			['readonly lock_wait_seconds=60', `readonly lock_wait_seconds=${lockWaitSeconds}`],
+			['sleep 2', `sleep ${healthPollSeconds}`]
+		];
+		let rewritten = originalScript;
+		for (const [target, replacement] of replacements) {
+			assert.ok(rewritten.includes(target), `Expected deploy-release.sh to contain ${target}`);
+			rewritten = rewritten.replaceAll(target, replacement);
+		}
+		return rewritten;
+	}
+
 	git(originWorkDir, ['init', '--initial-branch=main']);
 	fs.writeFileSync(path.join(originWorkDir, 'ops/farin/compose.yaml'), VALID_COMPOSE_YAML);
+	fs.writeFileSync(
+		path.join(originWorkDir, 'ops/farin/deploy-release.sh'),
+		rewriteSandboxScript(),
+		{
+			mode: 0o755
+		}
+	);
 	fs.writeFileSync(path.join(originWorkDir, 'VERSION'), 'v1\n');
 	git(originWorkDir, ['add', '.']);
 	git(originWorkDir, ['commit', '-m', 'Initial healthy release']);
@@ -141,6 +209,10 @@ function createDeployHarness(options = {}) {
 			signalAfterCommitRename: '',
 			pauseAfterCommitRenameMs: 0,
 			...mvBehavior
+		},
+		chmodBehavior: {
+			signalAfterStagingStateTmp: '',
+			...chmodBehavior
 		}
 	};
 	fs.writeFileSync(mockStateFile, JSON.stringify(initialMockState, null, 2));
@@ -377,6 +449,13 @@ if (shouldFail) {
 	fs.writeSync(2, 'curl: (22) The requested URL returned error: 503\\n');
 	process.exit(22);
 }
+const dumpFlagIndex = args.indexOf('--dump-header');
+if (dumpFlagIndex >= 0 && args[dumpFlagIndex + 1]) {
+	fs.writeFileSync(
+		args[dumpFlagIndex + 1],
+		'HTTP/2 200\\r\\npermissions-policy: camera=(), geolocation=(), microphone=()\\r\\n\\r\\n'
+	);
+}
 if (!isRollbackContainer && state.curlBehavior?.signalParentAfterTargetSuccess) {
 	process.kill(process.ppid, state.curlBehavior.signalParentAfterTargetSuccess);
 }
@@ -435,14 +514,40 @@ if (statePath && isCommitStateRename && fs.existsSync(statePath)) {
 execFileSync(realMv, args, { stdio: 'inherit' });
 `;
 
+	const fakeChmodSource = `#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const realChmod = ${JSON.stringify(REAL_CHMOD)};
+const statePath = process.env.FARIN_TEST_MOCK_STATE;
+const stateDir = process.env.FARIN_TEST_STATE_DIR || '';
+const expectedPrefix = stateDir ? path.join(stateDir, 'last-successful-commit.') : '';
+const args = process.argv.slice(2);
+const target = args.at(-1) || '';
+const isStateTmpChmod =
+	Boolean(expectedPrefix) &&
+	target.startsWith(expectedPrefix) &&
+	!target.includes('.rollback.');
+
+execFileSync(realChmod, args, { stdio: 'inherit' });
+
+if (statePath && isStateTmpChmod && fs.existsSync(statePath)) {
+	const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+	if (state.chmodBehavior?.signalAfterStagingStateTmp) {
+		process.kill(process.ppid, state.chmodBehavior.signalAfterStagingStateTmp);
+	}
+}
+`;
+
 	const dockerBin = path.join(binDir, 'docker');
 	const curlBin = path.join(binDir, 'curl');
 	const mvBin = path.join(binDir, 'mv');
+	const chmodBin = path.join(binDir, 'chmod');
 	fs.writeFileSync(dockerBin, fakeDockerSource, { mode: 0o755 });
 	fs.writeFileSync(curlBin, fakeCurlSource, { mode: 0o755 });
 	fs.writeFileSync(mvBin, fakeMvSource, { mode: 0o755 });
-
-	const originalScript = fs.readFileSync(DEPLOY_SCRIPT, 'utf8');
+	fs.writeFileSync(chmodBin, fakeChmodSource, { mode: 0o755 });
 
 	/**
 	 * Writes a sandboxed copy of deploy-release.sh with isolated temp paths and health poll settings.
@@ -463,40 +568,13 @@ execFileSync(realMv, args, { stdio: 'inherit' });
 			publicHealthDelaySeconds = 0,
 			lockWaitSeconds = 60
 		} = scriptOptions;
-		/** @type {Array<[string, string]>} */
-		const replacements = [
-			[
-				"readonly repository_url='https://github.com/sgerner/3fp-road-id.git'",
-				`readonly repository_url='${originBareDir}'`
-			],
-			[
-				"readonly repository_path='/opt/3fp-farin-release'",
-				`readonly repository_path='${repoPath}'`
-			],
-			[
-				"readonly state_directory='/var/lib/3fp-farin-release-deploy'",
-				`readonly state_directory='${stateDir}'`
-			],
-			['exec 9>/run/lock/3fp-farin-release-deploy.lock', `exec 9>${lockFile}`],
-			['/etc/3fp/build.env', buildEnvFile],
-			['/etc/3fp/production.env', productionEnvFile],
-			['readonly health_max_attempts=90', `readonly health_max_attempts=${healthAttempts}`],
-			[
-				'readonly local_health_delay_seconds=2',
-				`readonly local_health_delay_seconds=${localHealthDelaySeconds}`
-			],
-			[
-				'readonly public_health_delay_seconds=5',
-				`readonly public_health_delay_seconds=${publicHealthDelaySeconds}`
-			],
-			['readonly lock_wait_seconds=60', `readonly lock_wait_seconds=${lockWaitSeconds}`],
-			['sleep 2', `sleep ${healthPollSeconds}`]
-		];
-		let rewritten = originalScript;
-		for (const [target, replacement] of replacements) {
-			assert.ok(rewritten.includes(target), `Expected deploy-release.sh to contain ${target}`);
-			rewritten = rewritten.replaceAll(target, replacement);
-		}
+		const rewritten = rewriteSandboxScript({
+			healthAttempts,
+			healthPollSeconds,
+			localHealthDelaySeconds,
+			publicHealthDelaySeconds,
+			lockWaitSeconds
+		});
 		const scriptPath = path.join(
 			rootDir,
 			`deploy-release-${healthAttempts}-${lockWaitSeconds}-${String(healthPollSeconds).replace('.', '_')}.sh`
@@ -1428,6 +1506,29 @@ test('SIGHUP arriving as verify_health finishes before state commit rolls back c
 		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
 		assert.equal(harness.readStoredCommit(), harness.initialCommit);
 		assert.equal(harness.readMockState().container.image, harness.initialImageId);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test('SIGHUP arriving right after state_tmp is staged before mv rolls back image, checkout, and temp state file consistently', async () => {
+	const harness = createDeployHarness({
+		chmodBehavior: {
+			signalAfterStagingStateTmp: 'SIGHUP'
+		}
+	});
+	try {
+		const v2Commit = harness.pushOriginCommit({ version: 'v2-interrupted-during-state-tmp' });
+		const v2Result = await harness.runDeploy({ sha: v2Commit });
+
+		assert.equal(v2Result.code, 129);
+		assert.equal(harness.readCheckoutHead(), harness.initialCommit);
+		assert.equal(harness.readStoredCommit(), harness.initialCommit);
+		assert.deepEqual(fs.readdirSync(harness.stateDir), ['last-successful-commit']);
+		const afterRollback = harness.readMockState();
+		assert.equal(afterRollback.container.image, harness.initialImageId);
+		assert.equal(afterRollback.tags['3fp-road-id:farin'], harness.initialImageId);
+		assert.equal('3fp-road-id:rollback' in afterRollback.tags, false);
 	} finally {
 		harness.cleanup();
 	}

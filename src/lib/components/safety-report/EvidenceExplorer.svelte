@@ -435,6 +435,7 @@
 	.download {
 		display: inline-flex;
 		align-items: center;
+		box-sizing: border-box;
 		gap: 0.5rem;
 		min-height: 44px;
 		padding: 0.65rem 1rem;
@@ -450,6 +451,11 @@
 		color: light-dark(var(--color-surface-50), var(--color-surface-950));
 	}
 	.chart-link {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.25rem;
 		font-size: 0.9rem;
 	}
 	label {
@@ -468,6 +474,7 @@
 		padding: 0.7rem 2rem 0.7rem 0.8rem;
 		color: var(--ee-ink);
 		font: inherit;
+		font-size: 1rem;
 		font-weight: 600;
 	}
 	select:focus-visible,
@@ -482,8 +489,8 @@
 		flex-wrap: wrap;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.75rem 1.25rem;
-		margin: 1rem 0 0.6rem;
+		gap: 0.5rem 1.25rem;
+		margin: 0.75rem 0 0.4rem;
 	}
 	.count {
 		font-weight: 800;
@@ -491,19 +498,23 @@
 	.bulk-controls {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.85rem;
+		gap: 0.35rem 0.85rem;
 	}
 	.bulk-controls button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 0;
 		background: none;
-		padding: 0;
+		padding: 0.5rem 0.35rem;
 		color: var(--ee-purple);
 		font-size: 0.84rem;
 		font-weight: 800;
 	}
 	details {
 		border-top: 1px solid var(--ee-line);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	details:last-child {
 		border-bottom: 1px solid var(--ee-line);
@@ -513,6 +524,8 @@
 		grid-template-columns: 4rem 1fr 1.5rem;
 		gap: 0.7rem;
 		align-items: start;
+		min-height: 44px;
+		box-sizing: border-box;
 		padding: 1.1rem 0;
 		cursor: pointer;
 		list-style: none;
@@ -564,15 +577,15 @@
 	.links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.85rem 1.5rem;
+		gap: 0.25rem 1.25rem;
 		align-items: center;
 		margin-top: 0.75rem;
 	}
 	.citing-chapters {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem 1rem;
-		align-items: baseline;
+		gap: 0.25rem 1rem;
+		align-items: center;
 		margin-top: 0.75rem;
 		padding-top: 0.65rem;
 		border-top: 1px dashed var(--ee-line);
@@ -582,10 +595,18 @@
 		font-weight: 800;
 		color: var(--ee-muted);
 	}
+	.citing-chapters a {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.25rem;
+		text-align: left;
+	}
 	.citing-chapters a.active-origin {
 		color: var(--color-primary-contrast-500, var(--color-secondary-950));
 		background: var(--color-primary-500);
-		padding: 0.15rem 0.45rem;
+		padding: 0.5rem 0.55rem;
 		font-weight: 800;
 		text-decoration: none;
 	}
@@ -603,11 +624,19 @@
 			background-color 140ms ease,
 			border-color 140ms ease;
 	}
+	.links a,
+	.links button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.25rem;
+		text-align: left;
+	}
 	.links button {
 		color: var(--ee-purple);
 		border: 0;
 		background: none;
-		padding: 0;
 		text-decoration: underline;
 		text-underline-offset: 0.2em;
 	}
@@ -622,7 +651,7 @@
 			)
 		);
 		border-top: 4px solid var(--ee-pink);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	.interval label {
 		display: block;

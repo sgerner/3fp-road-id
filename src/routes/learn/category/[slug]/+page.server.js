@@ -57,6 +57,7 @@ export const load = async ({ params, cookies, url }) => {
 	const articles = mergeSafetyReportIntoCatalog(enriched, { categorySlug: category.slug });
 
 	return {
+		currentUser: user ?? null,
 		category,
 		subcategories: subcategories ?? [],
 		articles,

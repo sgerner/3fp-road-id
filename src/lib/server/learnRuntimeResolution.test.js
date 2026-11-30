@@ -39,8 +39,12 @@ module.registerHooks({
 	}
 });
 
-const { listLearnAssetsForArticle, listPublishedLearnArticles, normalizeLearnAssetRecord } =
-	await import('./learn.js');
+const {
+	buildLearnArticleView,
+	listLearnAssetsForArticle,
+	listPublishedLearnArticles,
+	normalizeLearnAssetRecord
+} = await import('./learn.js');
 const { filterLearnAttachmentAssets, isLearnAttachmentAsset } = await import('../learn/altText.js');
 const { isPlaceholderLearnArticle } = await import('./learnRecommendations.js');
 const { searchLearnArticles } = await import('./learnSearch.js');
@@ -326,7 +330,7 @@ test('placeholder guides like to-do are excluded from Learn directory, category 
 	}
 });
 
-test('tokenizeReportCitations turns inline [R##] tokens into safe template segments and SAFETY_REPORT maps all 19 multi-chapter studies', () => {
+test('tokenizeReportCitations turns inline [R##] tokens into safe template segments and SAFETY_REPORT maps all 19 multi-chapter studies', async () => {
 	const validRecords = SAFETY_REPORT.sources.map((/** @type {any} */ src) => src.id || src.record);
 	const segments = tokenizeReportCitations(
 		'Passing signage worked best with road markings [R42] and enforcement [R15, R47], while [R999] and <img src=x onerror=alert(1)> stay plain text.',
@@ -368,4 +372,17 @@ test('tokenizeReportCitations turns inline [R##] tokens into safe template segme
 	);
 	assert.ok(!reportAssistantSource.includes('{@html'));
 	assert.ok(reportAssistantSource.includes('openTarget('));
+
+	// Verify buildLearnArticleView strips Wiki.js directives from stored reader_summary and key_takeaways
+	const directiveView = await buildLearnArticleView({
+		id: '22222222-2222-4222-8222-222222222222',
+		title: 'Directive Cleanup Check',
+		slug: 'directive-cleanup-check',
+		summary: 'Concise overview for coalition organizers.',
+		reader_summary: 'Key guidance for coalition meetings {.is-info}',
+		key_takeaways: ['Confirm council agenda deadlines early {.is-warning}'],
+		body_markdown: '## Preparation\n\n> Agenda tip\n{.is-info}\n'
+	});
+	assert.equal(directiveView.readerSummary, 'Key guidance for coalition meetings');
+	assert.deepEqual(directiveView.keyTakeaways, ['Confirm council agenda deadlines early']);
 });

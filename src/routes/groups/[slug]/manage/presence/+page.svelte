@@ -39,6 +39,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 	import GroupSiteAiAssistant from '#lib/components/groups/GroupSiteAiAssistant.svelte';
 	import GroupSiteBlockEditor from '#lib/components/groups/GroupSiteBlockEditor.svelte';
@@ -46,6 +47,7 @@
 	import GroupSitePartnerEditor from '#lib/components/groups/GroupSitePartnerEditor.svelte';
 	import GroupSitePreview from '#lib/components/groups/GroupSitePreview.svelte';
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
+	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import CoordinatePinPicker from '#lib/components/map/CoordinatePinPicker.svelte';
 	import {
@@ -1955,6 +1957,8 @@
 			type="file"
 			name={`sponsor_logo_file_${index}`}
 			accept="image/png,image/jpeg,image/webp,image/gif"
+			tabindex="-1"
+			aria-hidden="true"
 			onchange={(event) => {
 				sponsorFileNames = {
 					...sponsorFileNames,
@@ -2001,7 +2005,7 @@
 	{/each}
 </form>
 
-<div class="mx-auto grid max-w-[1800px] gap-4 pb-28 sm:pb-12">
+<div class="mx-auto grid max-w-[1800px] gap-4 pb-12">
 	<!-- Studio Header & Unified Preview Switcher -->
 	<header
 		class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4 p-4 sm:p-5"
@@ -2228,7 +2232,10 @@
 			: ''}"
 	>
 		{#if showPreview}
-			<aside class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last">
+			<LandmarkAside
+				ariaLabel="Published presence preview"
+				class="order-first min-w-0 2xl:sticky 2xl:top-24 2xl:order-last"
+			>
 				<GroupSitePreview
 					bind:mode={previewMode}
 					directorySrc={directoryPreviewSrc}
@@ -2238,7 +2245,7 @@
 					title={liveGroupDraft.name || data.group.name}
 					{dirty}
 				/>
-			</aside>
+			</LandmarkAside>
 		{/if}
 
 		<div
@@ -3510,15 +3517,17 @@
 							</button>
 						{/each}
 					</div>
-					<button
-						class="btn preset-filled-secondary-500 w-fit"
-						type="button"
-						onclick={refreshBrandPalette}
-						disabled={refreshingPalette}
-					>
-						<IconSparkles class="h-4 w-4" />
-						{refreshingPalette ? 'Refreshing colors…' : 'Refresh colors from logo'}
-					</button>
+					<ManageActionRow>
+						<button
+							class="btn preset-filled-secondary-500 w-fit max-w-full"
+							type="button"
+							onclick={refreshBrandPalette}
+							disabled={refreshingPalette}
+						>
+							<IconSparkles class="h-4 w-4" />
+							{refreshingPalette ? 'Refreshing colors…' : 'Refresh colors from logo'}
+						</button>
+					</ManageActionRow>
 				</section>
 
 				<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
@@ -3912,20 +3921,20 @@
 				data-testid="presence-publish-bar"
 				class="border-surface-700 bg-surface-950 border-t-4 {dirty
 					? 'border-t-warning-500'
-					: 'border-t-primary-500'} fixed inset-x-3 bottom-3 z-30 flex flex-wrap items-center gap-3 border p-3 shadow-2xl sm:sticky sm:inset-x-auto sm:bottom-3"
+					: 'border-t-primary-500'} sticky bottom-3 z-30 flex min-w-0 flex-wrap items-center gap-3 border p-3 shadow-2xl"
 			>
 				<div class="mr-auto min-w-0">
-					<p class="text-surface-50 text-sm font-bold">
+					<p class="text-surface-50 mb-0 text-sm font-bold sm:mb-1">
 						{dirty
 							? 'Unpublished changes ready'
 							: 'Directory listing & custom website are up to date'}
 					</p>
-					<p class="text-surface-300 text-xs">
+					<p class="text-surface-300 hidden text-xs sm:block">
 						Saves profile details, website sections, AI drafts, and web address together.
 					</p>
 				</div>
 
-				<div class="flex flex-wrap items-center gap-2">
+				<ManageActionRow>
 					{#if dirty}
 						<button
 							type="button"
@@ -3945,7 +3954,7 @@
 						<IconSave class="h-4 w-4" />
 						{submitting ? 'Publishing…' : 'Publish changes'}
 					</button>
-				</div>
+				</ManageActionRow>
 			</div>
 		</div>
 	</div>
@@ -3959,22 +3968,25 @@
 	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(44rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if cropping}
-		<div class="flex min-h-0 flex-1 flex-col">
+		<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 			<div
-				class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between gap-3 border-b-2 px-5 py-4"
+				class="border-surface-800 bg-surface-900 flex shrink-0 items-center justify-between gap-3 border-b-2 px-4 py-2.5 sm:px-5 sm:py-4"
 			>
-				<h3 id="presence-crop-heading" class="text-surface-50! m-0 text-xl font-black uppercase">
+				<h3
+					id="presence-crop-heading"
+					class="text-surface-50! m-0 text-base font-black uppercase sm:text-xl"
+				>
 					Frame {cropTarget === 'logo' ? 'Logo (1:1)' : 'Cover Photo (16:9)'}
 				</h3>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center border-2 px-3 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center border-2 px-3 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeCropper}
 				>
 					Cancel
 				</button>
 			</div>
-			<div class="flex-1 overflow-y-auto p-5">
+			<div class="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-2.5 sm:p-5">
 				<SliderImageFramer
 					bind:this={cropFramer}
 					src={cropSrc}
@@ -3987,11 +3999,11 @@
 				/>
 			</div>
 			<div
-				class="border-surface-800 bg-surface-900 flex shrink-0 justify-end gap-2.5 border-t-2 px-5 py-4"
+				class="border-surface-800 bg-surface-900 flex shrink-0 justify-end gap-2.5 border-t-2 px-4 py-2.5 sm:px-5 sm:py-4"
 			>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-5 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeCropper}
 				>
 					Cancel
@@ -3999,7 +4011,7 @@
 				<button
 					type="button"
 					disabled={!cropReady}
-					class="border-primary-500 bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:border-tertiary-500 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-6 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40"
+					class="border-primary-500 bg-primary-500 text-surface-950 hover:bg-tertiary-500 hover:border-tertiary-500 focus-visible:outline-primary-500 inline-flex h-10 min-h-9 min-w-9 items-center justify-center border-2 px-6 text-xs font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={applyCrop}
 				>
 					Apply
