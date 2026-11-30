@@ -69,7 +69,10 @@ test('THREE_FEET_LAWS updates Utah, D.C., and all 6 broken statutory links', () 
 	assert.equal(utah.state, 'Utah');
 	assert.equal(utah.statute, 'Utah Code § 41-6a-706.5');
 	assert.equal(utah.sourceUrl, 'https://le.utah.gov/xcode/Title41/Chapter6A/41-6a-S706.5.html');
-	assert.match(utah.summary, /forbids operating a motor vehicle within three feet/i);
+	assert.match(
+		utah.summary,
+		/prohibits knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+	);
 	assert.doesNotMatch(utah.summary, /requires a vehicle to pass a bicycle within three feet/i);
 
 	const dc = resolveLawJurisdiction('DC');
@@ -105,6 +108,168 @@ test('THREE_FEET_LAWS updates Utah, D.C., and all 6 broken statutory links', () 
 		),
 		false
 	);
+});
+
+test('Utah Code § 41-6a-706.5 summary distinguishes qualifying mental states and protected vulnerable-user categories', () => {
+	/**
+	 * Evaluates whether a candidate Utah § 41-6a-706.5 summary preserves the
+	 * statutory mens rea and vulnerable-user definition without broadening scope.
+	 *
+	 * @param {string} summaryText
+	 */
+	function evaluateUtahStatutorySummary(summaryText) {
+		const text = String(summaryText ?? '');
+		const threeFootOperationMentions = [
+			...text.matchAll(/operat(?:e|es|ing) a motor vehicle within three feet/gi)
+		];
+		const allMentionsQualifiedByMensRea =
+			threeFootOperationMentions.length > 0 &&
+			threeFootOperationMentions.every((match) => {
+				const prefix = text.slice(Math.max(0, (match.index ?? 0) - 45), match.index ?? 0);
+				return /knowingly,\s*intentionally,\s*or\s*recklessly\s+$/i.test(prefix);
+			});
+
+		const hasBroadenedMentalStateOrDuty =
+			/\b(?:forbids operating a motor vehicle within three feet|requiring drivers to leave at least three feet|requires (?:drivers|a vehicle) to (?:leave|pass)|strict[- ]liability|regardless of intent|negligent(?:ly)?|careless(?:ly)?)\b/i.test(
+				text
+			);
+
+		const requiredProtectedCategories = [
+			/\bpedestrian\b/i,
+			/\bwork upon a highway\b/i,
+			/\butilities facilities along a highway\b/i,
+			/\bemergency services within the right-of-way of a highway\b/i,
+			/\bperson riding an animal\b/i,
+			/\bfarm tractor or implement of husbandry without an enclosed shell\b/i,
+			/\bskateboard\b/i,
+			/\broller skates\b/i,
+			/\bin-line skates\b/i,
+			/\bbicycle\b/i,
+			/\belectric assisted bicycle\b/i,
+			/\belectric personal assistive mobility device\b/i,
+			/\bhigh power electric device\b/i,
+			/\bmoped\b/i,
+			/\bmotor assisted scooter\b/i,
+			/\bmotorcycle\b/i,
+			/\bmanual wheelchair\b/i,
+			/\bgolf cart\b/i
+		];
+		const hasAllProtectedCategories = requiredProtectedCategories.every((pattern) =>
+			pattern.test(text)
+		);
+
+		const wheelchairMentions = [...text.matchAll(/\b([a-z-]+)\s+wheelchair\b/gi)];
+		const onlyManualWheelchair =
+			wheelchairMentions.length > 0 &&
+			wheelchairMentions.every((m) => m[1].toLowerCase() === 'manual');
+
+		const tractorMentions = [
+			...text.matchAll(/\bfarm tractor or implement of husbandry([^,.;)]*)/gi)
+		];
+		const onlyUnenclosedTractor =
+			tractorMentions.length > 0 &&
+			tractorMentions.every((m) => /without an enclosed shell/i.test(m[1]));
+
+		const hasUnstatutoryCategoryBroadening =
+			/\b(?:moving bicycle|all road users|any road user|all vehicles|any vehicle|passenger car|enclosed cab|motorized wheelchair|power wheelchair)\b/i.test(
+				text
+			);
+
+		return {
+			qualifyingMentalState: allMentionsQualifiedByMensRea && !hasBroadenedMentalStateOrDuty,
+			protectedUserScope:
+				/\bvulnerable user of a highway\b/i.test(text) &&
+				hasAllProtectedCategories &&
+				onlyManualWheelchair &&
+				onlyUnenclosedTractor &&
+				!hasUnstatutoryCategoryBroadening
+		};
+	}
+
+	const utah = resolveLawJurisdiction('UT');
+	assert.ok(utah);
+	assert.deepEqual(evaluateUtahStatutorySummary(utah.summary), {
+		qualifyingMentalState: true,
+		protectedUserScope: true
+	});
+
+	// Regression checks: previously broadened or misqualified summaries must be rejected
+	assert.equal(
+		evaluateUtahStatutorySummary(
+			'Utah Code § 41-6a-706.5 forbids operating a motor vehicle within three feet of a moving bicycle, requiring drivers to leave at least three feet of clearance when passing.'
+		).qualifyingMentalState,
+		false,
+		'rejects unqualified strict-liability prohibition and broadened passing duty'
+	);
+	assert.equal(
+		evaluateUtahStatutorySummary(
+			utah.summary.replace(
+				'knowingly, intentionally, or recklessly',
+				'knowingly, intentionally, recklessly, or negligently'
+			)
+		).qualifyingMentalState,
+		false,
+		'rejects non-statutory negligence mental-state broadening'
+	);
+	assert.equal(
+		evaluateUtahStatutorySummary(utah.summary.replace('manual wheelchair', 'motorized wheelchair'))
+			.protectedUserScope,
+		false,
+		'distinguishes manual wheelchair from motorized wheelchair'
+	);
+	assert.equal(
+		evaluateUtahStatutorySummary(utah.summary.replace(' without an enclosed shell', ''))
+			.protectedUserScope,
+		false,
+		'distinguishes unenclosed farm tractor/implement of husbandry from enclosed-shell equipment'
+	);
+	assert.equal(
+		evaluateUtahStatutorySummary(`${utah.summary} Applies to all road users.`).protectedUserScope,
+		false,
+		'rejects broadening beyond statutory vulnerable-user categories'
+	);
+
+	assert.equal(
+		evaluateUtahStatutorySummary(utah.summary.replace('manual wheelchair', 'power wheelchair'))
+			.protectedUserScope,
+		false,
+		'distinguishes manual wheelchair from power wheelchair'
+	);
+
+	// Directory search distinguishes qualifying mental states and protected categories for UT
+	for (const qualifyingQuery of [
+		'Utah knowingly, intentionally, or recklessly',
+		'Utah vulnerable user of a highway',
+		'Utah manual wheelchair',
+		'Utah electric assisted bicycle',
+		'Utah without an enclosed shell',
+		'Utah riding an animal',
+		'Utah golf cart'
+	]) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: qualifyingQuery });
+		assert.equal(
+			matches.some((law) => law.stateCode === 'UT'),
+			true,
+			`matches UT for statutory qualifier "${qualifyingQuery}"`
+		);
+	}
+
+	for (const nonQualifyingQuery of [
+		'Utah negligently',
+		'Utah carelessly',
+		'Utah strict liability',
+		'Utah motorized wheelchair',
+		'Utah enclosed cab',
+		'Utah passenger car',
+		'Utah all road users'
+	]) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: nonQualifyingQuery });
+		assert.equal(
+			matches.some((law) => law.stateCode === 'UT'),
+			false,
+			`excludes UT for non-statutory qualifier "${nonQualifyingQuery}"`
+		);
+	}
 });
 
 test('filterAndRankThreeFeetLaws matches all 51 postal codes cleanly and ranks state names first', () => {

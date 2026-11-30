@@ -321,7 +321,14 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.ok(utahMatch, 'returns safe-passing-laws for "Utah 3 feet law"');
 		assert.equal(utahMatch.matched_heading, 'Utah (UT)');
 		assert.match(utahMatch.matched_snippet, /41-6a-706\.5/);
-		assert.match(utahMatch.matched_snippet, /forbids operating a motor vehicle within three feet/i);
+		assert.match(
+			utahMatch.matched_snippet,
+			/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+		);
+		assert.doesNotMatch(
+			utahMatch.matched_snippet,
+			/forbids operating a motor vehicle within three feet|requiring drivers to leave at least three feet/i
+		);
 	});
 
 	test('Learn recommendations and AI assistant dispatch index and reserve safe-passing-laws', async () => {
@@ -354,7 +361,7 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 									category_name: 'Education',
 									matched_heading: 'Utah (UT)',
 									matched_snippet:
-										'Utah Code § 41-6a-706.5 forbids operating a motor vehicle within three feet of a moving bicycle.'
+										'Utah Code § 41-6a-706.5 prohibits an operator of a motor vehicle from knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway.'
 								}
 							]
 						}),
@@ -378,6 +385,19 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.ok(candidate, 'includes safe-passing-laws in hybrid AI/recommendation candidates');
 		assert.equal(candidate.best_chunk_heading, 'Utah (UT)');
 		assert.match(candidate.best_chunk_text, /41-6a-706\.5/);
+		assert.match(
+			candidate.best_chunk_text,
+			/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+		);
+		const utahCatalogChunk = buildSafePassingLawsCatalogEntry().chunks.find(
+			(chunk) => chunk.heading === 'Utah (UT)'
+		);
+		assert.ok(utahCatalogChunk, 'indexes full Utah (UT) catalog chunk');
+		assert.match(utahCatalogChunk.chunk_text, /manual wheelchair/i);
+		assert.match(
+			utahCatalogChunk.chunk_text,
+			/farm tractor or implement of husbandry without an enclosed shell/i
+		);
 	});
 });
 
@@ -524,7 +544,16 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		);
 		const utahBodyText = getElementText(utahDetails[0]);
 		assert.match(utahBodyText, /Utah Code § 41-6a-706\.5/);
-		assert.match(utahBodyText, /forbids operating a motor vehicle within three feet/i);
+		assert.match(
+			utahBodyText,
+			/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+		);
+		assert.match(utahBodyText, /farm tractor or implement of husbandry without an enclosed shell/i);
+		assert.match(utahBodyText, /manual wheelchair/i);
+		assert.doesNotMatch(
+			utahBodyText,
+			/forbids operating a motor vehicle within three feet|requiring drivers to leave at least three feet/i
+		);
 
 		// Verify US visitor quick-jump link is rendered and targets #colorado
 		const quickJumpLinks = findElements(
@@ -658,6 +687,10 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		assert.equal(micrositeUtahEntries.length, 1);
 		assert.equal(micrositeUtahEntries[0].attribs.id, 'utah');
 		assert.equal(Object.hasOwn(micrositeUtahEntries[0].attribs, 'open'), true);
+		assert.match(
+			getElementText(micrositeUtahEntries[0]),
+			/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+		);
 
 		setTestUrl('https://3fp.org/3feetplease/laws?state=IN#indiana');
 		const micrositeIndianaDoc = parseDocument(

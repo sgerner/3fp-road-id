@@ -568,7 +568,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet',
 		statute: 'Utah Code § 41-6a-706.5',
 		summary:
-			'Utah Code § 41-6a-706.5 forbids operating a motor vehicle within three feet of a moving bicycle, requiring drivers to leave at least three feet of clearance when passing.',
+			'Utah prohibits knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway—defined in Utah Code § 41-6a-706.5 as a pedestrian (including a person engaged in work upon a highway or upon utilities facilities along a highway or providing emergency services within the right-of-way of a highway), a person riding an animal, or a person operating on a highway a farm tractor or implement of husbandry without an enclosed shell, skateboard, roller skates, in-line skates, bicycle, electric assisted bicycle, electric personal assistive mobility device, high power electric device, moped, motor assisted scooter, motorcycle, manual wheelchair, or golf cart.',
 		sourceLabel: 'Utah Code § 41-6a-706.5',
 		sourceUrl: 'https://le.utah.gov/xcode/Title41/Chapter6A/41-6a-S706.5.html'
 	},
