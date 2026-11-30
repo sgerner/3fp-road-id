@@ -1,4 +1,4 @@
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	buildLearnArticleView,
 	getLearnArticleBySlug,
@@ -6,12 +6,27 @@ import {
 	getLearnProfilesMap,
 	listLearnAssetsForArticle
 } from '#lib/server/learn';
+import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations';
+
+/** @type {Record<string, string>} */
+const LEGACY_LEARN_SLUG_REDIRECTS = {
+	'hosting-a-candidate-podcast-or-video-interview':
+		'hosting-a-candidate-podcast-or-long-form-video-interview'
+};
 
 export const load = async ({ params, url, cookies }) => {
 	const { user, supabase } = await getLearnClient(cookies);
 	const article = await getLearnArticleBySlug(supabase, params.slug);
 
 	if (!article) {
+		const redirectSlug = LEGACY_LEARN_SLUG_REDIRECTS[String(params.slug || '').toLowerCase()];
+		if (redirectSlug) {
+			throw redirect(308, `/learn/${redirectSlug}${url.search}`);
+		}
+		throw error(404, 'Article not found.');
+	}
+
+	if (!user?.id && isPlaceholderLearnArticle(article)) {
 		throw error(404, 'Article not found.');
 	}
 
@@ -41,12 +56,16 @@ export const load = async ({ params, url, cookies }) => {
 			.neq('id', article.id)
 			.eq('is_published', true)
 			.order('updated_at', { ascending: false })
-			.limit(4)
+			.limit(8)
 	]);
 
 	if (revisionsError) throw revisionsError;
 	if (commentsError) throw commentsError;
 	if (relatedError) throw relatedError;
+
+	const visibleRelated = (related ?? [])
+		.filter((item) => !isPlaceholderLearnArticle(item))
+		.slice(0, 4);
 
 	const requestedRevision = revisionId
 		? (revisions ?? []).find((item) => item.id === revisionId)
@@ -93,7 +112,7 @@ export const load = async ({ params, url, cookies }) => {
 			assets,
 			profiles
 		}),
-		relatedArticles: related ?? []
+		relatedArticles: visibleRelated
 	};
 };
 
