@@ -457,3 +457,83 @@ test('SSR hides both desktop occurrence actions and mobile sticky RSVP bar when 
 		0
 	);
 });
+
+test('SSR renders occurrence title_override, start and finish overrides, calendar override links, and square badges', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+
+	const futureStart = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000 + 2 * 3600 * 1000).toISOString();
+
+	const data = buildRidePageData({
+		hostUserId: 'host-1',
+		rideDetails: {
+			end_location_name: 'Tempe Beach Park',
+			end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ'
+		},
+		occurrences: [
+			{
+				id: 'occ-override-1',
+				status: 'scheduled',
+				starts_at: futureStart,
+				ends_at: futureEnd,
+				timezone: 'America/Phoenix',
+				title_override: 'Full Moon Canal Special',
+				start_location_name: 'Papago Park Ramada',
+				start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+				start_latitude: 33.4596,
+				start_longitude: -111.9487,
+				end_location_name: 'Pedal Haus Brewery',
+				end_location_address: '730 S Mill Ave, Tempe, AZ',
+				rsvps: []
+			}
+		]
+	});
+
+	const { body } = render(RidePage, { props: { data } });
+	const doc = parseDocument(body);
+
+	// Hero title shows title_override and series reference
+	const titleNodes = findElements(doc, (el) => el.attribs?.id === 'ride-title');
+	assert.equal(titleNodes.length, 1);
+	assert.equal(getTextContent(titleNodes[0]).trim(), 'Full Moon Canal Special');
+	assert.match(body, /Series: Dawn to Dusk Social Roll/);
+
+	// Meet and Finish show occurrence overrides and Date override square badges
+	assert.match(body, /Papago Park Ramada/);
+	assert.match(body, /625 N Galvin Pkwy, Phoenix, AZ/);
+	assert.match(body, /Pedal Haus Brewery/);
+	assert.match(body, /730 S Mill Ave, Tempe, AZ/);
+	assert.equal((body.match(/Date override/g) || []).length, 2);
+
+	// Upcoming occurrence button shows plain-text start -> finish and Override badge without nested links/buttons
+	assert.match(body, /Papago Park Ramada → Pedal Haus Brewery/);
+	const buttons = findElements(doc, (el) => el.name === 'button');
+	for (const btn of buttons) {
+		const nested = findElements(
+			btn,
+			(child) => child !== btn && (child.name === 'button' || child.name === 'a')
+		);
+		assert.equal(nested.length, 0);
+	}
+
+	// Google Calendar link carries overridden title, start location, and Finish description
+	const googleLinks = findElements(
+		doc,
+		(el) => el.name === 'a' && /calendar\.google\.com/.test(el.attribs?.href || '')
+	);
+	assert.ok(googleLinks.length >= 1, 'Expected Google Calendar link');
+	const googleUrl = new URL(googleLinks[0].attribs.href);
+	assert.equal(googleUrl.searchParams.get('text'), 'Full Moon Canal Special');
+	assert.match(googleUrl.searchParams.get('location') || '', /Papago Park Ramada/);
+	assert.match(googleUrl.searchParams.get('details') || '', /Finish: Pedal Haus Brewery/);
+
+	// .ics link targets selected occurrenceId
+	const icsLinks = findElements(
+		doc,
+		(el) => el.name === 'a' && /\/api\/calendar\/rides\//.test(el.attribs?.href || '')
+	);
+	assert.ok(icsLinks.length >= 1, 'Expected .ics download link');
+	assert.match(icsLinks[0].attribs.href, /occurrenceId=occ-override-1/);
+});

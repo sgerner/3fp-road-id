@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { toEventDateKey } from '#lib/calendar/monthGrid';
 import {
 	buildOccurrenceSchedule,
 	canManageActivity,
@@ -7,6 +8,7 @@ import {
 	normalizeRidePayload,
 	refreshActivityNextOccurrence,
 	syncActivityOccurrences,
+	toZonedIso,
 	upsertActivityRelations
 } from '#lib/server/activities';
 import { UNAUTHORIZED_HOST_GROUP_MESSAGE } from '#lib/server/apiV1Errors';
@@ -491,6 +493,7 @@ export function buildRideActivityEventFields(
  *   recurrence: Record<string, any> | null | undefined,
  *   startsAt: string,
  *   cutoffStart?: string | null,
+ *   timezone?: string | null,
  *   nowIso: string
  * }} options
  * @returns {Record<string, any> | null}
@@ -500,9 +503,15 @@ export function buildRideRecurrenceRule({
 	recurrence,
 	startsAt,
 	cutoffStart = null,
+	timezone = undefined,
 	nowIso
 }) {
 	if (!recurrence?.enabled) return null;
+
+	const normalizedCutoffStart =
+		cutoffStart && timezone ? toZonedIso(cutoffStart, timezone) : cutoffStart;
+	const effectiveStartIso = String(normalizedCutoffStart || startsAt);
+	const zonedStartsOn = timezone ? toEventDateKey(effectiveStartIso, timezone) : null;
 
 	return {
 		activity_event_id: activityEventId,
@@ -511,7 +520,7 @@ export function buildRideRecurrenceRule({
 		interval_count: recurrence.interval_count,
 		by_weekdays: recurrence.by_weekdays,
 		by_set_positions: recurrence.frequency === 'monthly' ? recurrence.by_set_positions : null,
-		starts_on: String(cutoffStart || startsAt).slice(0, 10),
+		starts_on: zonedStartsOn || effectiveStartIso.slice(0, 10),
 		until_on: recurrence.until_on
 	};
 }
@@ -526,6 +535,7 @@ export function buildRideRecurrenceRule({
  *   recurrence: Record<string, any> | null | undefined,
  *   startsAt: string,
  *   cutoffStart?: string | null,
+ *   timezone?: string | null,
  *   nowIso: string
  * }} options
  * @returns {Promise<
@@ -535,7 +545,7 @@ export function buildRideRecurrenceRule({
  */
 export async function persistRideRecurrenceRule(
 	db,
-	{ mode, activityEventId, recurrence, startsAt, cutoffStart = null, nowIso }
+	{ mode, activityEventId, recurrence, startsAt, cutoffStart = null, timezone = undefined, nowIso }
 ) {
 	const validatedMode = assertRideMutationMode(mode);
 	const recurrenceRule = buildRideRecurrenceRule({
@@ -543,6 +553,7 @@ export async function persistRideRecurrenceRule(
 		recurrence,
 		startsAt,
 		cutoffStart,
+		timezone,
 		nowIso
 	});
 
@@ -633,6 +644,7 @@ export async function persistRideExclusions(db, { mode, activityEventId, userId,
  *   exclusions: Array<Record<string, any>>,
  *   startsAt: string,
  *   cutoffStart?: string | null,
+ *   timezone?: string | null,
  *   nowIso: string
  * }} options
  * @returns {Promise<
@@ -651,6 +663,7 @@ export async function persistRideRecurrenceAndExclusions(
 		exclusions,
 		startsAt,
 		cutoffStart = null,
+		timezone = undefined,
 		nowIso
 	}
 ) {
@@ -664,6 +677,7 @@ export async function persistRideRecurrenceAndExclusions(
 			recurrence,
 			startsAt,
 			cutoffStart,
+			timezone,
 			nowIso
 		});
 		if (!ruleResult.ok) return ruleResult;
@@ -697,6 +711,7 @@ export async function persistRideRecurrenceAndExclusions(
 		recurrence,
 		startsAt,
 		cutoffStart,
+		timezone,
 		nowIso
 	});
 }
@@ -712,7 +727,8 @@ export async function persistRideRecurrenceAndExclusions(
  *   scheduleActivity: Record<string, any>,
  *   recurrenceRule: Record<string, any> | null,
  *   hostIds?: any[],
- *   cutoffStart?: string | null
+ *   cutoffStart?: string | null,
+ *   timezone?: string | null
  * }} options
  * @param {{
  *   upsertActivityRelations?: typeof upsertActivityRelations,
@@ -721,7 +737,7 @@ export async function persistRideRecurrenceAndExclusions(
  *     supabase: any,
  *     activityEventId: any,
  *     schedule: any,
- *     options?: { cutoffStart?: string | null }
+ *     options?: { cutoffStart?: string | null, timezone?: string | null }
  *   ) => Promise<any>,
  *   refreshActivityNextOccurrence?: typeof refreshActivityNextOccurrence
  * }} [dependencies]
@@ -729,14 +745,14 @@ export async function persistRideRecurrenceAndExclusions(
  */
 export async function syncRideRelationsAndSchedule(
 	db,
-	{ activityEventId, payload, scheduleActivity, recurrenceRule, hostIds, cutoffStart },
+	{ activityEventId, payload, scheduleActivity, recurrenceRule, hostIds, cutoffStart, timezone },
 	dependencies = {}
 ) {
 	const upsertActivityRelationsFn = dependencies.upsertActivityRelations ?? upsertActivityRelations;
 	const buildOccurrenceScheduleFn = dependencies.buildOccurrenceSchedule ?? buildOccurrenceSchedule;
 	const syncActivityOccurrencesFn =
 		dependencies.syncActivityOccurrences ??
-		/** @type {(supabase: any, activityEventId: any, schedule: any, options?: { cutoffStart?: string | null }) => Promise<any>} */ (
+		/** @type {(supabase: any, activityEventId: any, schedule: any, options?: { cutoffStart?: string | null, timezone?: string | null }) => Promise<any>} */ (
 			syncActivityOccurrences
 		);
 	const refreshActivityNextOccurrenceFn =
@@ -750,8 +766,12 @@ export async function syncRideRelationsAndSchedule(
 	});
 
 	const schedule = buildOccurrenceScheduleFn(scheduleActivity, recurrenceRule, payload.exclusions);
-	if (cutoffStart !== undefined) {
-		await syncActivityOccurrencesFn(db, activityEventId, schedule, { cutoffStart });
+	const resolvedTimezone = timezone ?? scheduleActivity?.timezone ?? payload?.activity?.timezone;
+	if (cutoffStart !== undefined || resolvedTimezone !== undefined) {
+		await syncActivityOccurrencesFn(db, activityEventId, schedule, {
+			...(cutoffStart !== undefined ? { cutoffStart } : {}),
+			...(resolvedTimezone !== undefined ? { timezone: resolvedTimezone } : {})
+		});
 	} else {
 		await syncActivityOccurrencesFn(db, activityEventId, schedule);
 	}
@@ -923,7 +943,7 @@ export async function loadSavedRideResponse(
  *     supabase: any,
  *     activityEventId: any,
  *     schedule: any,
- *     options?: { cutoffStart?: string | null }
+ *     options?: { cutoffStart?: string | null, timezone?: string | null }
  *   ) => Promise<any>,
  *   refreshActivityNextOccurrence?: typeof refreshActivityNextOccurrence,
  *   createOrUpdateEventSponsorshipRequest?: typeof createOrUpdateEventSponsorshipRequest,
@@ -958,6 +978,15 @@ export async function finalizeRideMutation(
 	const validatedMode = assertRideMutationMode(mode);
 	const isUpdate = validatedMode === 'update';
 	const { payload, sponsorshipGroupId, sponsorshipMessage, cancelPendingSponsorship } = prepared;
+	const timezone = scheduleActivity?.timezone ?? payload?.activity?.timezone;
+	const resolvedCutoffStart =
+		cutoffStart === undefined
+			? undefined
+			: cutoffStart
+				? timezone
+					? toZonedIso(cutoffStart, timezone)
+					: cutoffStart
+				: null;
 
 	const resolvedIncludeWarning = includeSponsorshipWarning ?? isUpdate;
 	const resolvedAllowCancelPending = allowCancelPending ?? isUpdate;
@@ -976,7 +1005,8 @@ export async function finalizeRideMutation(
 		recurrence: payload.recurrence,
 		exclusions: payload.exclusions,
 		startsAt: scheduleActivity.starts_at,
-		cutoffStart: cutoffStart ?? null,
+		cutoffStart: resolvedCutoffStart ?? null,
+		timezone,
 		nowIso
 	});
 	if (!persistenceResult.ok) {
@@ -991,7 +1021,8 @@ export async function finalizeRideMutation(
 			scheduleActivity,
 			recurrenceRule: persistenceResult.recurrenceRule,
 			hostIds,
-			cutoffStart
+			cutoffStart: resolvedCutoffStart,
+			timezone
 		},
 		dependencies
 	);
