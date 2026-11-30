@@ -721,10 +721,14 @@ export async function syncVolunteerContactToProfile(
 	let updatedRoadId = currentRoadId;
 	if (shouldEnsureRoadId) {
 		const preservedRoadName = currentRoadId
-			? sanitizePublicRiderName(currentRoadId.full_name, MAX_NAME_LENGTH)
+			? typeof currentRoadId.full_name === 'string'
+				? sanitizePublicRiderName(currentRoadId.full_name, MAX_NAME_LENGTH)
+				: sanitizePublicRiderName(nextFullName, MAX_NAME_LENGTH)
 			: sanitizePublicRiderName(nextFullName, MAX_NAME_LENGTH);
 		const preservedRoadPhone = currentRoadId
-			? cleanText(currentRoadId.phone, MAX_PHONE_LENGTH)
+			? typeof currentRoadId.phone === 'string'
+				? cleanText(currentRoadId.phone, MAX_PHONE_LENGTH)
+				: normalizedPhone
 			: normalizedPhone;
 		const roadIdRes = await supabase
 			.from('road_id_profiles')
@@ -848,12 +852,6 @@ async function reconcileClaimSafetyProfile(
 		typeof roadIdRow?.phone === 'string' && roadIdRow.phone.trim() === '';
 	const existingRoadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
 	const existingRoadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
-	const shouldUpsertRoadId = preserveRoadIdIdentity
-		? hasEmailRoadName ||
-			(!hasExplicitBlankRoadName && !existingRoadName && Boolean(reconciled.full_name)) ||
-			(!hasExplicitBlankRoadPhone && !existingRoadPhone && Boolean(reconciled.phone))
-		: true;
-
 	const nextRoadFullName = hasExplicitBlankRoadName
 		? ''
 		: preserveRoadIdIdentity
@@ -864,6 +862,18 @@ async function reconcileClaimSafetyProfile(
 		: preserveRoadIdIdentity
 			? existingRoadPhone || reconciled.phone
 			: reconciled.phone;
+	const roadIdAlreadyMatches =
+		roadIdRow !== null &&
+		roadIdRow.full_name === nextRoadFullName &&
+		roadIdRow.phone === nextRoadPhone &&
+		cleanText(roadIdRow.blood_type, MAX_BLOOD_TYPE_LENGTH) === reconciled.blood_type &&
+		cleanText(roadIdRow.allergies, MAX_MEDICAL_TEXT_LENGTH) === reconciled.allergies &&
+		(roadIdRow.medication ?? '') === reconciled.medication;
+	const shouldUpsertRoadId = preserveRoadIdIdentity
+		? hasEmailRoadName ||
+			(!hasExplicitBlankRoadName && !existingRoadName && Boolean(reconciled.full_name)) ||
+			(!hasExplicitBlankRoadPhone && !existingRoadPhone && Boolean(reconciled.phone))
+		: !roadIdAlreadyMatches;
 
 	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
 	if (shouldUpsertRoadId) {
@@ -1005,15 +1015,6 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
 			const outcome = row?.status || '';
 			if (outcome === 'claimed' || outcome === 'already_owned') {
-				if (hasExplicitBlankRoadName || hasExplicitBlankRoadPhone) {
-					await userSupabase
-						.from('road_id_profiles')
-						.update({
-							...(hasExplicitBlankRoadName ? { full_name: '' } : {}),
-							...(hasExplicitBlankRoadPhone ? { phone: '' } : {})
-						})
-						.eq('user_id', userId);
-				}
 				return {
 					ok: true,
 					code: row?.code || code,

@@ -17,7 +17,10 @@ export async function POST({ request, cookies }) {
 		return json({ error: parsedBody.error }, { status: parsedBody.status });
 	}
 	const body = parsedBody.value;
-	if (body?.profile_id && body.profile_id !== user.id) {
+	if (
+		(body?.profile_id && body.profile_id !== user.id) ||
+		(body?.user_id && body.user_id !== user.id)
+	) {
 		return json({ error: 'You can only create contacts for your own profile.' }, { status: 403 });
 	}
 	const safeFields = pickEmergencyContactFields(body);

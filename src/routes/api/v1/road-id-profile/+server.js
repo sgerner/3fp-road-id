@@ -39,8 +39,8 @@ export async function PUT({ request, cookies }) {
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
 		return json({ error: 'Invalid profile update.' }, { status: 400 });
 	}
-	const { user_id, ...updatedFields } = body;
-	if (user_id && user_id !== user.id) {
+	const { user_id, profile_id, ...updatedFields } = body;
+	if ((user_id && user_id !== user.id) || (profile_id && profile_id !== user.id)) {
 		return json({ error: 'You can only update your own profile.' }, { status: 403 });
 	}
 	const safeFields = pickRoadIdProfileFields(updatedFields);

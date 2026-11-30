@@ -256,6 +256,79 @@ test('claimRoadIdCodeForUser maps RPC outcomes to HTTP statuses and supports ide
 	});
 	assert.equal(missing.ok, false);
 	assert.equal(missing.status, 404);
+
+	// Blank overrides rely solely on atomic claim_road_id_code without separate post-RPC updates,
+	// so concurrent edits after the RPC are preserved and interruptions never expose inherited identity
+	let concurrentRow = {
+		user_id: 'user-1',
+		full_name: '',
+		phone: '',
+		blood_type: 'O+',
+		allergies: '',
+		medication: ''
+	};
+	let updateCalledOnRoadId = false;
+	const atomicClaimStub = {
+		async rpc(/** @type {string} */ fn, /** @type {any} */ args) {
+			assert.equal(fn, 'claim_road_id_code');
+			assert.equal(args.seed_full_name, 'Maya Chen');
+			assert.equal(args.seed_phone, '+14805550101');
+			// Simulate concurrent user edit landing right after claim_road_id_code commits
+			concurrentRow = {
+				...concurrentRow,
+				full_name: 'Maya Concurrent',
+				phone: '+14805557777'
+			};
+			return {
+				data: [{ status: 'claimed', code: 'BAND0002', profile_id: 'user-1' }],
+				error: null
+			};
+		},
+		from(/** @type {string} */ table) {
+			return {
+				update() {
+					if (table === 'road_id_profiles') updateCalledOnRoadId = true;
+					throw new Error('claimRoadIdCodeForUser must not run a post-RPC update');
+				},
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				order() {
+					return this;
+				},
+				maybeSingle() {
+					if (table === 'road_id_profiles') {
+						return Promise.resolve({ data: concurrentRow, error: null });
+					}
+					return Promise.resolve({ data: null, error: null });
+				},
+				then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+					if (table === 'qr_codes') {
+						return Promise.resolve({
+							data: [{ code: 'BAND0002', created_at: '2026-11-30T00:00:00Z' }],
+							error: null
+						}).then(resolve, reject);
+					}
+					return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+				}
+			};
+		}
+	};
+
+	const concurrentClaim = await claimRoadIdCodeForUser({
+		serviceSupabase: atomicClaimStub,
+		userId: 'user-1',
+		rawCode: 'BAND0002',
+		seedFullName: 'Maya Chen',
+		seedPhone: '+14805550101'
+	});
+	assert.equal(concurrentClaim.ok, true);
+	assert.equal(updateCalledOnRoadId, false);
+	assert.equal(concurrentClaim.profile?.full_name, 'Maya Concurrent');
+	assert.equal(concurrentClaim.profile?.phone, '+14805557777');
 });
 
 test('unlinkRoadIdCodeForUser unlinks owned codes and returns 404 for unowned codes', async () => {

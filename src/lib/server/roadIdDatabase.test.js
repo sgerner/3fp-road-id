@@ -153,6 +153,7 @@ test(
 
 				${fs.readFileSync('supabase/migrations/20261121200000_unify_road_id_profile_claims.sql', 'utf8')}
 				${fs.readFileSync('supabase/migrations/20261124033000_grant_authenticated_road_id_writes.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261130220000_preserve_blank_road_id_overrides_on_claim.sql', 'utf8')}
 				`
 			);
 
@@ -231,6 +232,124 @@ test(
 				`select full_name || '|' || phone from public.road_id_profiles where user_id = '${userA}';`
 			);
 			assert.equal(preservedOverrides, 'Maya L. Chen|+14805559999');
+
+			// 3b. Intentional blank overrides ("") and partial blank overrides are preserved atomically inside
+			//     claim_road_id_code even when public.profiles and seed_* hold nonempty identity values,
+			//     email-derived names are scrubbed, and concurrent edits are never overwritten.
+			runSync(
+				testDbUrl,
+				`insert into public.qr_codes (code) values ('BLANK001'), ('PARTNAME1'), ('PARTPHON1'), ('EMAIL001'), ('CONC0001');`
+			);
+			runSync(
+				testDbUrl,
+				`update public.road_id_profiles set full_name = '', phone = '' where user_id = '${userA}';`
+			);
+			const fullBlankClaim = runSync(
+				testDbUrl,
+				`set role service_role; select status from public.claim_road_id_code('BLANK001', '${userA}', 'Maya Seed', '+14805550000');`
+			);
+			assert.equal(fullBlankClaim, 'claimed');
+			const afterFullBlank = runSync(
+				testDbUrl,
+				`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') from public.road_id_profiles where user_id = '${userA}';`
+			);
+			assert.equal(afterFullBlank, '|');
+
+			// Partial blank override A: full_name = '' (intentional blank), phone = null (unset -> inherits)
+			runSync(
+				testDbUrl,
+				`update public.road_id_profiles set full_name = '', phone = null where user_id = '${userA}';`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('PARTNAME1', '${userA}', 'Maya Seed', null);`
+				),
+				'claimed'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') from public.road_id_profiles where user_id = '${userA}';`
+				),
+				'|+14805550101'
+			);
+
+			// Partial blank override B: full_name = null (unset -> inherits), phone = '' (intentional blank)
+			runSync(
+				testDbUrl,
+				`update public.road_id_profiles set full_name = null, phone = '' where user_id = '${userA}';`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('PARTPHON1', '${userA}', null, '+14805550000');`
+				),
+				'claimed'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') from public.road_id_profiles where user_id = '${userA}';`
+				),
+				'Maya Chen|'
+			);
+
+			// Email-derived names in profiles / seed_full_name / legacy road_id_profiles are scrubbed
+			runSync(
+				testDbUrl,
+				`update public.profiles set full_name = 'maya@3fp.org' where user_id = '${userA}';
+				 update public.road_id_profiles set full_name = 'legacy@3fp.org', phone = '' where user_id = '${userA}';`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('EMAIL001', '${userA}', 'seed@3fp.org', '+14805550000');`
+				),
+				'claimed'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') from public.road_id_profiles where user_id = '${userA}';`
+				),
+				'|'
+			);
+			runSync(
+				testDbUrl,
+				`update public.profiles set full_name = 'Maya Chen' where user_id = '${userA}';`
+			);
+
+			// Concurrent edit racing with claim_road_id_code serializes on road_id_profiles without clobbering the edit
+			runSync(
+				testDbUrl,
+				`update public.road_id_profiles set full_name = '', phone = '' where user_id = '${userA}';`
+			);
+			await Promise.all([
+				runConcurrentSql(
+					`begin; set local role authenticated; select set_config('request.jwt.claim.sub', '${userA}', true); update public.road_id_profiles set full_name = 'Maya Concurrent', phone = '+14805557777' where user_id = '${userA}'; select pg_sleep(0.15); commit;`
+				),
+				runConcurrentSql(
+					`select pg_sleep(0.03); begin; set local role service_role; select status from public.claim_road_id_code('CONC0001', '${userA}', 'Maya Chen', '+14805550101'); commit;`
+				)
+			]);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select full_name || '|' || phone from public.road_id_profiles where user_id = '${userA}';`
+				),
+				'Maya Concurrent|+14805557777'
+			);
+			runSync(
+				testDbUrl,
+				`set role service_role;
+				 select public.unlink_road_id_code('BLANK001', '${userA}');
+				 select public.unlink_road_id_code('PARTNAME1', '${userA}');
+				 select public.unlink_road_id_code('PARTPHON1', '${userA}');
+				 select public.unlink_road_id_code('EMAIL001', '${userA}');
+				 select public.unlink_road_id_code('CONC0001', '${userA}');
+				 update public.road_id_profiles set full_name = 'Maya L. Chen', phone = '+14805559999' where user_id = '${userA}';`
+			);
 
 			// 4. Unlinking works only for the owner and keeps road_id_profiles + other codes intact
 			const wrongUnlink = runSync(

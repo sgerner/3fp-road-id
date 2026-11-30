@@ -26,6 +26,46 @@ export async function POST(event) {
 		return json({ error: 'Invalid bracelet code.' }, { status: 400 });
 	}
 
+	const queryTargets = event.url?.searchParams
+		? [
+				event.url.searchParams.get('user_id'),
+				event.url.searchParams.get('profile_id'),
+				event.url.searchParams.get('claimant_user_id')
+			]
+		: [];
+	if (queryTargets.some((candidate) => candidate !== null && candidate !== user.id)) {
+		return json(
+			{ error: 'You can only claim bracelet codes for your own profile.' },
+			{ status: 403 }
+		);
+	}
+	if (event.request) {
+		const rawBody = await event.request
+			.clone()
+			.text()
+			.catch(() => '');
+		if (rawBody.trim()) {
+			let body = null;
+			try {
+				body = JSON.parse(rawBody);
+			} catch {
+				return json({ error: 'Invalid request body.' }, { status: 400 });
+			}
+			if (!body || typeof body !== 'object' || Array.isArray(body)) {
+				return json({ error: 'Invalid request body.' }, { status: 400 });
+			}
+			const foreignBodyTarget = [body.user_id, body.profile_id, body.claimant_user_id].find(
+				(candidate) => candidate !== undefined && candidate !== null && candidate !== user.id
+			);
+			if (foreignBodyTarget !== undefined) {
+				return json(
+					{ error: 'You can only claim bracelet codes for your own profile.' },
+					{ status: 403 }
+				);
+			}
+		}
+	}
+
 	const serviceSupabase = createServiceSupabaseClient();
 	const userSupabase = createRequestSupabaseClient(accessToken);
 

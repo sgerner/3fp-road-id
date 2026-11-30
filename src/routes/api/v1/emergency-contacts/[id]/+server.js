@@ -32,7 +32,10 @@ export async function PUT({ request, cookies, params }) {
 		return json({ error: parsedBody.error }, { status: parsedBody.status });
 	}
 	const payload = parsedBody.value;
-	if (payload?.profile_id && payload.profile_id !== user.id) {
+	if (
+		(payload?.profile_id && payload.profile_id !== user.id) ||
+		(payload?.user_id && payload.user_id !== user.id)
+	) {
 		return json({ error: 'You can only update contacts for your own profile.' }, { status: 403 });
 	}
 	const safeFields = pickEmergencyContactFields(payload);
