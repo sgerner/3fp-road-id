@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { getCronSecretVerifier } from '#lib/server/activities';
+import { buildRideSmsReminderBody, getCronSecretVerifier } from '#lib/server/activities';
 import {
 	buildSmsUrl,
 	formatSmsDateTime,
@@ -38,12 +38,14 @@ function safeText(value, max = 160) {
 		.slice(0, max);
 }
 
-function rideBody({ activity, occurrence }) {
-	const title = safeText(occurrence.title_override || activity.title, 120) || 'your ride';
-	const when = formatSmsDateTime(occurrence.starts_at, activity.timezone);
-	const location = safeText(occurrence.start_location_name || activity.start_location_name, 100);
-	const locationLine = location ? ` Meet: ${location}.` : '';
-	return `3FP: Reminder for ${title} on ${when}.${locationLine} Details: ${buildSmsUrl(`/ride/${activity.slug}`)}`;
+export function _rideBody({ activity, rideDetails, occurrence }) {
+	return buildRideSmsReminderBody({
+		activity,
+		rideDetails,
+		occurrence,
+		when: formatSmsDateTime(occurrence?.starts_at, activity?.timezone),
+		detailsUrl: buildSmsUrl(`/ride/${activity.slug}`)
+	});
 }
 
 function volunteerBody({ event, opportunity, shift }) {
@@ -100,7 +102,7 @@ export async function POST(event) {
 				supabase
 					.from('activity_rsvps')
 					.select(
-						'id,user_id,activity_event_id,activity_occurrence_id,status,activity:activity_events(id,title,slug,status,timezone,start_location_name),occurrence:activity_occurrences(id,starts_at,ends_at,status,title_override,start_location_name)'
+						'id,user_id,activity_event_id,activity_occurrence_id,status,activity:activity_events(id,title,slug,status,timezone,start_location_name,start_location_address,ride_details(end_location_name,end_location_address)),occurrence:activity_occurrences(id,starts_at,ends_at,status,title_override,start_location_name,start_location_address,end_location_name,end_location_address)'
 					)
 					.eq('status', 'going')
 					.order('id', { ascending: true }),
@@ -109,6 +111,7 @@ export async function POST(event) {
 
 		for (const rsvp of rideRsvps || []) {
 			const activity = one(rsvp.activity);
+			const rideDetails = one(activity?.ride_details);
 			const occurrence = one(rsvp.occurrence);
 			const subscription = subscriptions.get(String(rsvp.user_id || ''));
 			if (
@@ -127,7 +130,7 @@ export async function POST(event) {
 				const context = {
 					activityEventId: activity.id,
 					activityOccurrenceId: occurrence.id,
-					subject: `Ride reminder: ${safeText(activity.title, 120)}`
+					subject: `Ride reminder: ${safeText(occurrence.title_override || activity.title, 120)}`
 				};
 				if (!rideManagers.has(activity.id)) {
 					rideManagers.set(activity.id, await getSmsManagerIds(supabase, context));
@@ -137,7 +140,7 @@ export async function POST(event) {
 					userId: rsvp.user_id,
 					phoneE164: subscription.phone_e164,
 					kind: 'ride_reminder',
-					body: rideBody({ activity, occurrence }),
+					body: _rideBody({ activity, rideDetails, occurrence }),
 					dedupeKey: `ride-reminder:${rsvp.id}:${occurrence.id}:24h`,
 					context,
 					managerUserIds: rideManagers.get(activity.id),
