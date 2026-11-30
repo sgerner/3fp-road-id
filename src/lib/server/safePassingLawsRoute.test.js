@@ -410,6 +410,7 @@ test('shared safePassingLaws helpers and /learn/safe-passing-laws +page.js load 
 		'washington d.c.',
 		'Washington DC',
 		'washington dc',
+		'what is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in washington, d.c.?',
 		'd.c. bike passing law',
 		'dc bike passing law'
@@ -438,6 +439,7 @@ test('shared safePassingLaws helpers and /learn/safe-passing-laws +page.js load 
 		'd.c.',
 		'dc',
 		'What is the bicycle passing law in Washington DC?',
+		'what is the safe passing law in washington, d.c.?',
 		'What is the bicycle passing law in washington, d.c.?',
 		'What is the bicycle passing law in washington dc?',
 		'What is the bicycle passing law in d.c.?',
@@ -693,6 +695,7 @@ test('Learn search matches all 51 jurisdiction names, all 51 statute citations, 
 		'Washington, D.C.',
 		'washington, d.c.',
 		'washington d.c.',
+		'what is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in washington d.c.?',
 		'd.c.',
 		'dc'
@@ -812,25 +815,23 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 
 	// Assistant location helpers: lowercase and punctuated washington d.c. resolves to DC only and never WA
 	for (const rawDcLocation of ['washington d.c.', 'washington, d.c.', 'washington dc', 'd.c.']) {
-		const extractedDc = extractLocationFromSingleText(
-			`What is the safe passing law in ${rawDcLocation}?`
-		);
+		const lowercaseQuestion = `what is the safe passing law in ${rawDcLocation}?`;
+		const extractedDc = extractLocationFromSingleText(lowercaseQuestion);
 		assert.equal(extractedDc?.stateCode, 'DC');
 		assert.notEqual(extractedDc?.stateCode, 'WA');
-		assert.equal(
-			matchesUsStateInText(`What is the safe passing law in ${rawDcLocation}?`, 'DC'),
-			true
-		);
-		assert.equal(
-			matchesUsStateInText(`What is the safe passing law in ${rawDcLocation}?`, 'WA'),
-			false
-		);
+		assert.equal(matchesUsStateInText(lowercaseQuestion, 'DC'), true);
+		assert.equal(matchesUsStateInText(lowercaseQuestion, 'WA'), false);
 	}
 	assert.equal(parseLocationInput({ city: 'washington d.c.' })?.stateCode, 'DC');
+	assert.equal(parseLocationInput({ city: 'washington', state: 'd.c.' })?.stateCode, 'DC');
+	assert.equal(parseLocationInput({ raw: 'washington, d.c.' })?.stateCode, 'DC');
 	assert.equal(parseLocationInput({ raw: 'washington d.c.' })?.stateCode, 'DC');
 
-	// Discover mode: uppercase and lowercase Washington, D.C. / washington d.c. / d.c. / dc turns cite District of Columbia ONLY and never Washington State
+	// Discover mode: uppercase and all-lowercase Washington, D.C. / washington, d.c. / washington d.c. / d.c. / dc turns cite District of Columbia ONLY and never Washington State
 	for (const dcQuestion of [
+		'what is the safe passing law in washington, d.c.?',
+		'what is the safe passing law in washington d.c.?',
+		'what is the safe passing law in washington dc?',
 		'What is the safe passing law in Washington DC?',
 		'What is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in washington d.c.?',
@@ -855,13 +856,76 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 		assert.match(dcTurn.recommendations[0]?.reason || '', /District of Columbia.*18-2202\.10/);
 		assert.doesNotMatch(
 			dcTurn.recommendations[0]?.reason || '',
-			/Washington Revised Code 46\.61\.110/
+			/Washington Revised Code 46\.61\.110|Washington State|\bWashington\s*\(WA\)/i
 		);
 		assert.match(dcTurn.reply, /District of Columbia/);
 		assert.match(dcTurn.reply, /D\.C\. Code 18-2202\.10/);
-		assert.doesNotMatch(dcTurn.reply, /Washington Revised Code 46\.61\.110/);
+		assert.doesNotMatch(
+			dcTurn.reply,
+			/Washington Revised Code 46\.61\.110|Washington State|\*\*Washington\*\*|app\.leg\.wa\.gov/i
+		);
 		assert.notEqual(dcTurn.context?.locationHint, 'Washington');
 	}
+
+	// Tool-augmented discover turn: lowercase "what is the safe passing law in washington, d.c.?" calling search_guides identifies D.C. without citing Washington State
+	const toolAugmentedDcTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'what is the safe passing law in washington, d.c.?' }],
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ contents, config }) {
+					if (config.tools) {
+						return {
+							text: '',
+							toolCalls: [
+								{
+									id: 'call_dc_guides',
+									callId: 'call_dc_guides',
+									name: 'search_guides',
+									args: {
+										query: 'what is the safe passing law in washington, d.c.?',
+										city: 'washington',
+										state: 'd.c.',
+										limit: 4
+									}
+								}
+							]
+						};
+					}
+					const serialized = JSON.stringify(contents);
+					assert.match(serialized, /District of Columbia/);
+					assert.match(serialized, /18-2202\.10/);
+					assert.doesNotMatch(serialized, /Washington Revised Code 46\.61\.110/);
+					return {
+						text: JSON.stringify({
+							reply: '',
+							follow_up_question: null,
+							learned_context: {
+								location: 'washington, d.c.',
+								interests: [],
+								recommendation_focus: []
+							}
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		},
+		now: new Date('2026-11-28T00:00:00Z')
+	});
+	assert.equal(toolAugmentedDcTurn.navigationTarget?.url, '/learn/safe-passing-laws');
+	assert.equal(
+		toolAugmentedDcTurn.recommendations[0]?.subtitle,
+		'Education · District of Columbia (3 feet)'
+	);
+	assert.match(toolAugmentedDcTurn.reply, /District of Columbia/);
+	assert.match(toolAugmentedDcTurn.reply, /D\.C\. Code 18-2202\.10/);
+	assert.doesNotMatch(
+		toolAugmentedDcTurn.reply,
+		/Washington Revised Code 46\.61\.110|Washington State|\*\*Washington\*\*|app\.leg\.wa\.gov/i
+	);
+	assert.equal(toolAugmentedDcTurn.context?.locationHint, 'Washington, DC');
 
 	// Discover mode: general overview fallback includes 42/9 counts, clear 2022 review date, and official national source links
 	const overviewTurn = await runAssistantTurn({
@@ -921,6 +985,7 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	assert.match(explanationPrompt, /Pennsylvania Consolidated Statutes Title 75, § 3303/);
 
 	for (const lowercaseDcLibraryQuery of [
+		'what is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in washington d.c.?',
 		'What is the safe passing law in washington, d.c.?'
 	]) {
@@ -1027,6 +1092,7 @@ test('AI assistant recommends /learn/safe-passing-laws with accurate state detai
 	);
 
 	for (const lowercaseDcArticleQuestion of [
+		'what is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in washington d.c.?',
 		'What is the safe passing law in washington, d.c.?',
 		'What is the safe passing law in d.c.?',

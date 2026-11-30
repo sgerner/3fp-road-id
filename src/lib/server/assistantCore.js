@@ -2403,7 +2403,12 @@ export async function runAssistantTurn({
 		} else if (invokedSearchTools.has('search_volunteer_events')) {
 			selectedNavigationTarget = resolveRouteTarget('volunteer');
 		} else if (invokedSearchTools.has('search_guides')) {
-			selectedNavigationTarget = resolveRouteTarget('learn');
+			selectedNavigationTarget = resolveRouteTarget(
+				isSafePassingLawQuery(latestUserMessage) ||
+					collectedRecommendations[0]?.url === '/learn/safe-passing-laws'
+					? 'safe_passing_laws'
+					: 'learn'
+			);
 		} else {
 			const plan = inferDeterministicPlan(normalizedMessages);
 			if (plan?.routeKey) {
@@ -2469,7 +2474,10 @@ export async function runAssistantTurn({
 			}
 
 			const parsed = safeParseJson(aiResult?.text ?? '');
-			replyText = safeTrim(parsed?.reply || aiResult?.text || '');
+			replyText =
+				parsed && typeof parsed === 'object'
+					? safeTrim(parsed.reply)
+					: safeTrim(aiResult?.text || '');
 			followUpQuestion = safeTrim(parsed?.follow_up_question) || null;
 			learnedContext = normalizeLearnedContext(parsed?.learned_context);
 		} catch (error) {
