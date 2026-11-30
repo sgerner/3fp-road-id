@@ -740,6 +740,26 @@ test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collis
 		}),
 		false
 	);
+	assert.equal(
+		await isDigitalRoadIdIssuanceAvailable({
+			rpc: async () => ({
+				data: [{ status: 'misconfigured_acl', code: null, profile_id: null }],
+				error: null
+			})
+		}),
+		false
+	);
+	const misconfiguredAclAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: {
+			rpc: async () => ({
+				data: [{ status: 'misconfigured_acl', code: null, profile_id: null }],
+				error: null
+			})
+		},
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(misconfiguredAclAttempt.ok, false);
+	assert.equal(misconfiguredAclAttempt.status, 503);
 	assert.equal(await isDigitalRoadIdIssuanceAvailable(rpcDb), true);
 });
 

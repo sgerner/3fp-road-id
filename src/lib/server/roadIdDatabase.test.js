@@ -477,6 +477,39 @@ test(
 				'0|0'
 			);
 
+			// If EXECUTE leaks to authenticated, anon, or PUBLIC in pg_proc, both the readiness gate
+			// and issuance endpoint fail closed with HTTP 503 and zero table writes until revoked.
+			for (const leakedRole of ['authenticated', 'anon', 'public']) {
+				runSync(
+					testDbUrl,
+					`grant execute on function public.issue_digital_road_id_code(text, uuid, text, text, integer) to ${leakedRole};`
+				);
+				assert.equal(
+					await isDigitalRoadIdIssuanceAvailable(pgServiceSupabase),
+					false,
+					`Expected readiness gate to fail closed when ${leakedRole} holds EXECUTE`
+				);
+				const leakedIssuance = await issueDigitalRoadIdCodeForUser({
+					serviceSupabase: pgServiceSupabase,
+					userId: userC
+				});
+				assert.equal(leakedIssuance.ok, false);
+				assert.equal(leakedIssuance.status, 503);
+				runSync(
+					testDbUrl,
+					`revoke all on function public.issue_digital_road_id_code(text, uuid, text, text, integer) from public, anon, authenticated; grant execute on function public.issue_digital_road_id_code(text, uuid, text, text, integer) to service_role;`
+				);
+			}
+			assertRoadIdRpcPrivileges(testDbUrl);
+			assert.equal(await isDigitalRoadIdIssuanceAvailable(pgServiceSupabase), true);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select (select count(*) from public.road_id_profiles where user_id = '${userC}') || '|' || (select count(*) from public.qr_codes where profile_id = '${userC}');`
+				),
+				'0|0'
+			);
+
 			// 1. Atomic claim seeds road_id_profiles from profiles and binds qr_codes in one transaction
 			const firstClaim = runSync(
 				testDbUrl,

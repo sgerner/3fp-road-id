@@ -15,12 +15,38 @@ security definer
 set search_path = public, pg_temp
 as $function$
 declare
+  v_fn constant pg_catalog.regprocedure :=
+    'public.issue_digital_road_id_code(text, uuid, text, text, integer)'::pg_catalog.regprocedure;
   v_code text := lower(btrim(coalesce(target_code, '')));
   v_cap integer := greatest(1, coalesce(max_digital_codes, 5));
   v_active_digital_count integer;
   v_profile_name text;
   v_profile_phone text;
 begin
+  -- Fail closed unless EXECUTE in pg_proc is revoked from PUBLIC, anon, and
+  -- authenticated and granted to service_role.
+  if exists (
+       select 1
+       from pg_catalog.pg_proc proc,
+            pg_catalog.aclexplode(coalesce(proc.proacl, pg_catalog.acldefault('f', proc.proowner))) acl
+       where proc.oid = v_fn
+         and acl.grantee = 0
+         and acl.privilege_type = 'EXECUTE'
+     )
+     or (
+       pg_catalog.to_regrole('anon') is not null
+       and pg_catalog.has_function_privilege('anon', v_fn, 'EXECUTE')
+     )
+     or (
+       pg_catalog.to_regrole('authenticated') is not null
+       and pg_catalog.has_function_privilege('authenticated', v_fn, 'EXECUTE')
+     )
+     or pg_catalog.to_regrole('service_role') is null
+     or not pg_catalog.has_function_privilege('service_role', v_fn, 'EXECUTE') then
+    return query select 'misconfigured_acl'::text, null::text, null::uuid;
+    return;
+  end if;
+
   if owner_user_id is null
      or v_code = ''
      or v_code !~ '^qr-[23456789abcdefghijkmnpqrstuvwxyz]{16}$' then

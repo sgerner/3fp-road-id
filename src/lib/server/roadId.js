@@ -51,11 +51,12 @@ function isMissingIssueDigitalRpcError(error) {
 }
 
 /**
- * Confirms that the deployed `public.issue_digital_road_id_code` RPC is present
- * and executable by `service_role` before enabling digital QR code issuance.
- * Uses a zero-lock, zero-write validation probe (`target_code: ''`, `owner_user_id: null`)
- * and returns `false` when `serviceSupabase` is unconfigured or the migration
- * has not yet been applied (`PGRST202` / `42883`).
+ * Confirms that the deployed `public.issue_digital_road_id_code` RPC is present,
+ * executable by `service_role`, and revoked from `PUBLIC`/`anon`/`authenticated`
+ * before enabling digital QR code issuance. Uses a zero-lock, zero-write validation
+ * probe (`target_code: ''`, `owner_user_id: null`) and returns `false` when
+ * `serviceSupabase` is unconfigured, the migration has not yet been applied
+ * (`PGRST202` / `42883`), or `pg_proc` grants are misconfigured (`misconfigured_acl`).
  *
  * @param {any} serviceSupabase
  * @returns {Promise<boolean>}
@@ -76,6 +77,12 @@ export async function isDigitalRoadIdIssuanceAvailable(serviceSupabase) {
 			return false;
 		}
 		const row = Array.isArray(data) ? data[0] : data;
+		if (row?.status === 'misconfigured_acl') {
+			console.warn(
+				'Digital Road ID issuance RPC ACL check failed: EXECUTE must be limited to service_role.'
+			);
+			return false;
+		}
 		return row?.status === 'invalid';
 	} catch (err) {
 		console.warn('Digital Road ID issuance RPC check threw:', err);
@@ -313,6 +320,16 @@ export async function issueDigitalRoadIdCodeForUser({
 
 		const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
 		const outcome = row?.status || 'invalid';
+		if (outcome === 'misconfigured_acl') {
+			console.error(
+				'Digital Road ID QR issuance RPC ACL is misconfigured (EXECUTE must be limited to service_role).'
+			);
+			return {
+				ok: false,
+				status: 503,
+				error: 'Digital QR code issuance is temporarily unavailable.'
+			};
+		}
 		if (outcome === 'limit_reached') {
 			return { ok: false, status: 409, error: capExceededError };
 		}

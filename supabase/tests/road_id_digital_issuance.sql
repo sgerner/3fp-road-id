@@ -132,6 +132,25 @@ begin
 		raise exception 'Readiness probe must not initialize road_id_profiles';
 	end if;
 
+	-- Verify the RPC fails closed with misconfigured_acl if EXECUTE leaks to authenticated/anon/PUBLIC
+	reset role;
+	grant execute on function public.issue_digital_road_id_code(text, uuid, text, text, integer) to authenticated;
+	set local role service_role;
+	select * into rec from public.issue_digital_road_id_code('', null);
+	if rec.status is distinct from 'misconfigured_acl' then
+		raise exception 'Expected readiness probe to fail closed with misconfigured_acl when authenticated holds EXECUTE, got %', rec;
+	end if;
+	select * into rec from public.issue_digital_road_id_code('qr-23456789abcdefgh', rider_one);
+	if rec.status is distinct from 'misconfigured_acl' then
+		raise exception 'Expected issuance to fail closed with misconfigured_acl when authenticated holds EXECUTE, got %', rec;
+	end if;
+	reset role;
+	revoke all on function public.issue_digital_road_id_code(text, uuid, text, text, integer)
+		from public, anon, authenticated;
+	grant execute on function public.issue_digital_road_id_code(text, uuid, text, text, integer)
+		to service_role;
+	set local role service_role;
+
 	-- Claim legacy physical wristbands (lowercase, mixed-case, and QR_ underscore prefix)
 	select * into rec from public.claim_road_id_code('3feetpls_t', rider_one);
 	if rec.status is distinct from 'claimed' then
