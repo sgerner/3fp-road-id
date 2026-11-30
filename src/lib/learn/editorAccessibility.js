@@ -182,7 +182,7 @@ function canUseLabelledBy(rootEl, labelId) {
 	return true;
 }
 
-export function syncLearnEditorAccessibility(rootEl, options = {}) {
+function syncLearnEditorAccessibility(rootEl, options = {}) {
 	if (!isElement(rootEl) || typeof rootEl.querySelectorAll !== 'function') return;
 
 	const trimmedLabelId = safeTrim(options.labelId);
