@@ -735,6 +735,54 @@ test('claimBraceletForUser invokes RPC first without pre-RPC reads or unconditio
 	assert.equal(backfillDb.state.profiles[0].phone, '+14805550144');
 	assert.equal(backfillDb.state.profiles[0].emergency_contact_name, 'Card Contact');
 	assert.equal(backfillDb.state.profiles[0].emergency_contact_phone, '+14805550155');
+
+	// Real RPC execution errors fail closed (500) without bypassing the atomic RPC via non-transactional writes
+	const rpcErrDb = createMockSupabase({
+		profiles: [{ id: 3, user_id: 'user-rpc-err', full_name: 'Alex', phone: '+14805550100' }],
+		road_id_profiles: [{ user_id: 'user-rpc-err', full_name: '', phone: '' }],
+		qr_codes: [{ code: 'BAND9999', profile_id: null }]
+	});
+	const rpcErrRes = await claimBraceletForUser({
+		serviceSupabase: {
+			...rpcErrDb,
+			async rpc() {
+				return { data: null, error: { code: '40001', message: 'serialization_failure' } };
+			}
+		},
+		userSupabase: rpcErrDb,
+		userId: 'user-rpc-err',
+		code: 'BAND9999'
+	});
+	assert.deepEqual(rpcErrRes, {
+		ok: false,
+		status: 500,
+		reason: 'claim_error',
+		error: 'Unable to claim bracelet.'
+	});
+	assert.equal(rpcErrDb.operations.length, 0);
+	assert.equal(rpcErrDb.state.qr_codes[0].profile_id, null);
+	assert.equal(rpcErrDb.state.road_id_profiles[0].full_name, '');
+
+	// Unnamed/unphoned rider on non-RPC fallback initializes road_id_profiles fields as null (unset), not ""
+	const unnamedFallbackDb = createMockSupabase({
+		profiles: [{ id: 4, user_id: 'user-unnamed-fb', full_name: null, phone: null }],
+		road_id_profiles: [],
+		qr_codes: [{ code: 'BAND0004', profile_id: null }]
+	});
+	const unnamedFallbackClaim = await claimBraceletForUser({
+		serviceSupabase: {
+			...unnamedFallbackDb,
+			async rpc() {
+				return { data: null, error: { code: 'PGRST202', message: 'function not found' } };
+			}
+		},
+		userSupabase: unnamedFallbackDb,
+		userId: 'user-unnamed-fb',
+		code: 'BAND0004'
+	});
+	assert.equal(unnamedFallbackClaim.ok, true);
+	assert.equal(unnamedFallbackDb.state.road_id_profiles[0].full_name, null);
+	assert.equal(unnamedFallbackDb.state.road_id_profiles[0].phone, null);
 });
 
 test('claimBraceletForUser returns status 500 on profile load, road_id_profiles upsert, and emergency_contacts seed errors', async () => {
@@ -1095,6 +1143,16 @@ test('reconcileAfterBraceletClaim ignores profile read and write errors while pr
 					...builder,
 					upsert() {
 						return Promise.resolve({ data: null, error: { message: 'rls write denied' } });
+					},
+					update() {
+						return {
+							eq() {
+								return this;
+							},
+							is() {
+								return Promise.resolve({ data: null, error: { message: 'rls update denied' } });
+							}
+						};
 					}
 				};
 			}

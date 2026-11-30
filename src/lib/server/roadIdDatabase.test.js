@@ -320,6 +320,8 @@ test(
 				`update public.profiles set full_name = 'Maya Chen' where user_id = '${userA}';`
 			);
 
+			const waitForRoadIdRowLockSql = `do $$ declare i int := 0; begin while i < 400 and not exists (select 1 from pg_locks where relation = 'public.road_id_profiles'::regclass and mode = 'RowExclusiveLock' and granted) loop perform pg_sleep(0.005); i := i + 1; end loop; end $$;`;
+
 			// Concurrent edit racing with claim_road_id_code serializes on road_id_profiles without clobbering the edit
 			runSync(
 				testDbUrl,
@@ -330,7 +332,7 @@ test(
 					`begin; set local role authenticated; select set_config('request.jwt.claim.sub', '${userA}', true); update public.road_id_profiles set full_name = 'Maya Concurrent', phone = '+14805557777' where user_id = '${userA}'; select pg_sleep(0.15); commit;`
 				),
 				runConcurrentSql(
-					`select pg_sleep(0.03); begin; set local role service_role; select status from public.claim_road_id_code('CONC0001', '${userA}', 'Maya Chen', '+14805550101'); commit;`
+					`${waitForRoadIdRowLockSql} begin; set local role service_role; select status from public.claim_road_id_code('CONC0001', '${userA}', 'Maya Chen', '+14805550101'); commit;`
 				)
 			]);
 			assert.equal(
@@ -349,7 +351,7 @@ test(
 					`begin; set local role authenticated; select set_config('request.jwt.claim.sub', '${userA}', true); update public.road_id_profiles set full_name = '', phone = '' where user_id = '${userA}'; select pg_sleep(0.15); commit;`
 				),
 				runConcurrentSql(
-					`select pg_sleep(0.03); begin; set local role service_role; select status from public.claim_road_id_code('CONCCLR1', '${userA}', 'Maya Chen', '+14805550101'); commit;`
+					`${waitForRoadIdRowLockSql} begin; set local role service_role; select status from public.claim_road_id_code('CONCCLR1', '${userA}', 'Maya Chen', '+14805550101'); commit;`
 				)
 			]);
 			runSync(

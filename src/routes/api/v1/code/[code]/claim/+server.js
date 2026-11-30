@@ -73,7 +73,11 @@ export async function POST(event) {
 		serviceSupabase,
 		userSupabase,
 		userId: user.id,
-		code
+		code,
+		seedFullName:
+			typeof user.user_metadata?.full_name === 'string'
+				? user.user_metadata.full_name.trim().slice(0, 200)
+				: null
 	});
 
 	if (!result.ok) {

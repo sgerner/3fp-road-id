@@ -848,8 +848,8 @@ async function reconcileClaimSafetyProfile(
 		const roadIdQuery = userSupabase.from('road_id_profiles').upsert(
 			{
 				user_id: userId,
-				full_name: reconciled.full_name,
-				phone: reconciled.phone,
+				full_name: reconciled.full_name || null,
+				phone: reconciled.phone || null,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
@@ -1055,6 +1055,21 @@ export async function claimBraceletForUser({
 			if (outcome === 'invalid') {
 				return { ok: false, status: 400, reason: 'invalid_code', error: 'Invalid bracelet code.' };
 			}
+			return {
+				ok: false,
+				status: 500,
+				reason: 'claim_error',
+				error: 'Unable to claim bracelet.'
+			};
+		}
+		const missingRpcFn = rpcRes.error?.code === 'PGRST202' || rpcRes.error?.code === '42883';
+		if (!missingRpcFn) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'claim_error',
+				error: 'Unable to claim bracelet.'
+			};
 		}
 	}
 
