@@ -11,43 +11,37 @@ globalThis.__activitiesTestHarness = {
 	sessionUser: null,
 	accessToken: null,
 	sentEmails: [],
-	hostGroups: [],
-	activeSponsorshipRequest: null
+	hostGroups: []
 };
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
+		const normalizedSpecifier = specifier.endsWith('.js') ? specifier.slice(0, -3) : specifier;
 		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
 			return {
 				shortCircuit: true,
 				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test"; export const TURNSTILE_ENABLED = "false"; export const SUPABASE_SERVICE_ROLE_KEY = "service-role";'
 			};
 		}
-		if (specifier === '#lib/server/supabaseClient') {
+		if (normalizedSpecifier === '#lib/server/supabaseClient') {
 			return {
 				shortCircuit: true,
 				url: 'data:text/javascript,export const createRequestSupabaseClient = () => globalThis.__activitiesTestHarness.requestSupabase; export const createServiceSupabaseClient = () => globalThis.__activitiesTestHarness.serviceSupabase;'
 			};
 		}
-		if (specifier === '#lib/server/session') {
+		if (normalizedSpecifier === '#lib/server/session') {
 			return {
 				shortCircuit: true,
 				url: 'data:text/javascript,export const resolveVerifiedSession = async () => ({ accessToken: globalThis.__activitiesTestHarness.accessToken, user: globalThis.__activitiesTestHarness.sessionUser, verified: Boolean(globalThis.__activitiesTestHarness.sessionUser) });'
 			};
 		}
-		if (specifier === '#lib/server/email') {
+		if (normalizedSpecifier === '#lib/server/email') {
 			return {
 				shortCircuit: true,
 				url: 'data:text/javascript,export const sendServerEmail = async (payload) => { globalThis.__activitiesTestHarness.sentEmails.push(payload); return { ok: true }; };'
 			};
 		}
-		if (specifier === '#lib/server/eventSponsorships') {
-			return {
-				shortCircuit: true,
-				url: 'data:text/javascript,export const loadActiveEventSponsorshipRequest = async () => globalThis.__activitiesTestHarness.activeSponsorshipRequest; export const verifyPendingSponsorshipPreview = async () => globalThis.__activitiesTestHarness.pendingSponsorshipPreview ?? null; export const sanitizeRideSponsorshipPreview = (ride) => (ride && typeof ride === "object" ? ride : null);'
-			};
-		}
-		if (specifier === '#lib/server/hostGroupDirectory') {
+		if (normalizedSpecifier === '#lib/server/hostGroupDirectory') {
 			return {
 				shortCircuit: true,
 				url: 'data:text/javascript,export const loadHostGroupDirectory = async () => ({ hostGroups: globalThis.__activitiesTestHarness.hostGroups });'
@@ -109,6 +103,7 @@ function createInMemorySupabase({ role = 'anon', tables = {}, rpcs = {}, queryLo
 		activity_email_deliveries: [...(tables.activity_email_deliveries || [])],
 		ride_difficulty_levels: [...(tables.ride_difficulty_levels || [])],
 		riding_disciplines: [...(tables.riding_disciplines || [])],
+		event_sponsorship_requests: [...(tables.event_sponsorship_requests || [])],
 		group_members: [...(tables.group_members || [])],
 		groups: [...(tables.groups || [])],
 		profiles: [...(tables.profiles || [])],
@@ -265,7 +260,7 @@ function createInMemorySupabase({ role = 'anon', tables = {}, rpcs = {}, queryLo
 					return { data: rows[0] ?? null, error: null };
 				}
 				return {
-					data: rows,
+					data: state.selectOptions?.head ? null : rows,
 					count: state.selectOptions?.count === 'exact' ? totalCount : null,
 					error: null
 				};
@@ -634,9 +629,10 @@ test('anonymous GET to /ride/[slug] and /api/rides/[rideId]/hosts returns HTTP 2
 	assert.equal(pageData.ride.activity.slug, 'tip-ride-2');
 	assert.deepEqual(pageData.ride.groupManagers, []);
 	assert.equal(pageData.ride.hosts.length, 1);
-	const hostProfile = pageData.ride.hosts[0].profile;
-	assert.ok(hostProfile);
-	assert.equal(hostProfile.email, null);
+	const hostProfile = pageData.ride.hosts[0]?.profile ?? null;
+	assert.notEqual(hostProfile, null);
+	assert.equal(hostProfile?.fullName ?? null, 'Alex Rider');
+	assert.equal(hostProfile?.email ?? null, null);
 
 	const hostsResponse = await getRideHosts(
 		/** @type {any} */ ({
@@ -791,6 +787,107 @@ test('authenticated non-managers get groupManagers: [] while verified managers r
 		managerServiceLog.some((q) => q.table === 'group_members'),
 		true
 	);
+
+	// Case 3: Pending sponsorship preview on /ride/[slug] resolves real #lib/server/eventSponsorships exports and redacts host/manager PII
+	const draftPreviewFixtures = {
+		activity_events: [
+			{
+				id: 'ride-draft-preview',
+				activity_type: 'ride',
+				status: 'draft',
+				title: 'Pending Club Ride',
+				slug: 'pending-club-ride',
+				host_group_id: null,
+				host_user_id: 'organizer-1',
+				created_by_user_id: 'organizer-1',
+				contact_email: 'organizer@example.com',
+				contact_phone: '555-0100',
+				starts_at: '2026-12-10T01:30:00.000Z',
+				ends_at: '2026-12-10T03:30:00.000Z',
+				next_occurrence_start: '2026-12-10T01:30:00.000Z',
+				next_occurrence_end: '2026-12-10T03:30:00.000Z'
+			}
+		],
+		ride_details: [{ activity_event_id: 'ride-draft-preview', participant_visibility: 'public' }],
+		activity_occurrences: [
+			{
+				id: 'occ-draft-1',
+				activity_event_id: 'ride-draft-preview',
+				starts_at: '2026-12-10T01:30:00.000Z',
+				ends_at: '2026-12-10T03:30:00.000Z',
+				status: 'scheduled'
+			}
+		],
+		activity_hosts: [
+			{ activity_event_id: 'ride-draft-preview', user_id: 'organizer-1', created_at: '2026-01-01' },
+			{
+				activity_event_id: 'ride-draft-preview',
+				user_id: 'redacted-host',
+				created_at: '2026-01-02'
+			}
+		],
+		public_profiles: [{ user_id: 'organizer-1', full_name: 'Organizer One' }],
+		profiles: [
+			{
+				user_id: 'organizer-1',
+				full_name: 'Organizer One',
+				email: 'organizer@example.com',
+				admin: false
+			},
+			{ user_id: 'mgr-1', full_name: 'Club Admin', email: 'admin@tbag.org', admin: false }
+		],
+		groups: [
+			{
+				id: 'group-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'TBAG',
+				city: 'Tempe',
+				state_region: 'AZ'
+			}
+		],
+		group_members: [{ group_id: 'group-tbag', user_id: 'mgr-1', role: 'owner' }],
+		event_sponsorship_requests: [
+			{
+				id: 'req-preview-1',
+				activity_event_id: 'ride-draft-preview',
+				volunteer_event_id: null,
+				group_id: 'group-tbag',
+				requester_user_id: 'organizer-1',
+				status: 'pending',
+				message: 'Please sponsor our ride',
+				created_at: '2026-11-29T00:00:00.000Z',
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		]
+	};
+
+	globalThis.__activitiesTestHarness.requestSupabase = createInMemorySupabase({
+		role: 'authenticated',
+		tables: { ...draftPreviewFixtures, activity_events: [] }
+	});
+	globalThis.__activitiesTestHarness.serviceSupabase = createInMemorySupabase({
+		role: 'service_role',
+		tables: draftPreviewFixtures
+	});
+	globalThis.__activitiesTestHarness.sessionUser = { id: 'mgr-1', email: 'admin@tbag.org' };
+	globalThis.__activitiesTestHarness.accessToken = 'jwt-manager';
+
+	const previewPageData = await loadRideDetailPage(
+		/** @type {any} */ ({
+			params: { slug: 'pending-club-ride' },
+			cookies: {},
+			setHeaders: () => {}
+		})
+	);
+	assert.equal(previewPageData.isSponsorshipPreview, true);
+	assert.equal(previewPageData.canManage, false);
+	assert.deepEqual(previewPageData.ride.groupManagers, []);
+	assert.equal(previewPageData.ride.activity.contact_email, null);
+	assert.equal(previewPageData.ride.hosts.length, 2);
+	assert.equal(previewPageData.ride.hosts[0]?.profile?.fullName ?? null, 'Organizer One');
+	assert.equal(previewPageData.ride.hosts[0]?.profile?.email ?? null, null);
+	assert.equal(previewPageData.ride.hosts[1]?.profile?.fullName ?? null, null);
+	assert.equal(previewPageData.ride.hosts[1]?.profile?.email ?? null, null);
 });
 
 test('groupSites filters microsite rides by host scope before slicing and memberships/admin health resolve upcoming rides from activity_occurrences', async () => {
