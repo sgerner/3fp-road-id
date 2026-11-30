@@ -6,6 +6,7 @@ import {
 	getActivityServiceClient,
 	getCronSecretVerifier,
 	loadRideById,
+	maintainRecurringRideOccurrences,
 	renderRideEmailTemplate
 } from '#lib/server/activities';
 
@@ -28,6 +29,18 @@ export async function POST(event) {
 	if (!supabase) return json({ error: 'Service client unavailable' }, { status: 500 });
 
 	const now = Date.now();
+	let maintenance = {
+		extendedSeries: 0,
+		insertedOccurrences: 0,
+		syncedNextOccurrences: 0
+	};
+	try {
+		maintenance = await maintainRecurringRideOccurrences(supabase, { now: new Date(now) });
+	} catch (maintenanceError) {
+		console.error('Unable to maintain recurring ride occurrences', maintenanceError);
+		return json({ error: maintenanceError.message }, { status: 500 });
+	}
+
 	const horizonIso = new Date(now + 14 * 24 * 60 * 60 * 1000).toISOString();
 	const { data: templates, error: templatesError } = await supabase
 		.from('activity_email_templates')
@@ -132,5 +145,11 @@ export async function POST(event) {
 		processed.push(template.id);
 	}
 
-	return json({ data: { sent, processed } });
+	return json({
+		data: {
+			sent,
+			processed,
+			...maintenance
+		}
+	});
 }
