@@ -966,6 +966,495 @@ test('thrown and returned transport or server failures preserve retryable 5xx se
 	}
 });
 
+test('approval link failures (returned and thrown) keep sponsorship request pending and retryable, and post-link request update failures roll back host_group_id', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.volunteer_events.push({
+		id: 'vol-1',
+		title: 'Neighborhood Trail Sweep',
+		slug: 'neighborhood-trail-sweep',
+		status: 'published',
+		event_start: '2026-12-10T15:00:00.000Z',
+		event_end: '2026-12-10T18:00:00.000Z',
+		timezone: 'America/Phoenix',
+		host_user_id: 'organizer-1',
+		created_by_user_id: 'organizer-1',
+		host_group_id: null,
+		contact_email: 'alex@organizer.example'
+	});
+
+	const rideCreated = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'ride',
+		eventId: 'ride-1',
+		groupId: 'group-claimed'
+	});
+	assert.equal(rideCreated.ok, true);
+	assert.ok(rideCreated.data);
+	const rideRequestId = rideCreated.data.id;
+
+	const volCreated = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-1',
+		groupId: 'group-claimed'
+	});
+	assert.equal(volCreated.ok, true);
+	assert.ok(volCreated.data);
+	const volRequestId = volCreated.data.id;
+
+	/**
+	 * @param {string} targetTable
+	 * @param {{ thrown?: any, error?: any, responseStatus?: number }} failure
+	 */
+	function makeEventLinkFailureClient(targetTable, failure) {
+		return {
+			/** @param {string} table */
+			from(table) {
+				if (table !== targetTable) {
+					return db.client.from(table);
+				}
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => db.client.from(table).select(cols, options),
+					update: () => {
+						const settle = () => {
+							if (failure.thrown) {
+								return Promise.reject(failure.thrown);
+							}
+							return Promise.resolve({
+								data: null,
+								error: failure.error,
+								...(failure.responseStatus !== undefined ? { status: failure.responseStatus } : {})
+							});
+						};
+						const chain = {
+							eq: () => chain,
+							select: () => chain,
+							maybeSingle: () => settle(),
+							/**
+							 * @param {any} onFulfilled
+							 * @param {any} onRejected
+							 */
+							then: (onFulfilled, onRejected) => settle().then(onFulfilled, onRejected)
+						};
+						return chain;
+					}
+				};
+			}
+		};
+	}
+
+	/** @type {any[]} */
+	const sentEmails = [];
+	/** @type {any[]} */
+	const invalidatedGroups = [];
+	const origError = console.error;
+	console.error = () => {};
+
+	try {
+		const linkFailureCases = /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ thrown: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }, 503],
+			[{ thrown: new Error('Unexpected link write failure') }, 500],
+			[{ thrown: Object.assign(new Error('Upstream gateway failure'), { status: 502 }) }, 502],
+			[
+				{
+					error: { code: '57014', message: 'canceling statement due to statement timeout' },
+					responseStatus: 500
+				},
+				503
+			],
+			[
+				{
+					error: { code: '', message: 'TypeError: fetch failed', details: 'TypeError' },
+					responseStatus: 0
+				},
+				503
+			],
+			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500],
+			[{ error: { code: '23503', message: 'foreign key violation' }, responseStatus: 400 }, 400],
+			[{ error: { code: '42501', message: 'permission denied' }, responseStatus: 403 }, 403]
+		]);
+
+		for (const [failureSpec, expectedStatus] of linkFailureCases) {
+			const rideLinkFailClient = makeEventLinkFailureClient('activity_events', failureSpec);
+			const rideFailRes = await reviewEventSponsorshipRequestCore({
+				supabase: rideLinkFailClient,
+				serviceSupabase: rideLinkFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: rideRequestId,
+				decision: 'approve',
+				sendEmailFn: async (payload) => sentEmails.push(payload),
+				invalidateGroupCacheFn: (target) => invalidatedGroups.push(target)
+			});
+			assert.equal(rideFailRes.ok, false);
+			assert.equal(rideFailRes.status, expectedStatus);
+			assert.equal(db.state.activity_events[0].host_group_id, null);
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+			assert.equal(db.state.event_sponsorship_requests[0].reviewed_at ?? null, null);
+
+			const volLinkFailClient = makeEventLinkFailureClient('volunteer_events', failureSpec);
+			const volFailRes = await reviewEventSponsorshipRequestCore({
+				supabase: volLinkFailClient,
+				serviceSupabase: volLinkFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: volRequestId,
+				decision: 'approve',
+				sendEmailFn: async (payload) => sentEmails.push(payload),
+				invalidateGroupCacheFn: (target) => invalidatedGroups.push(target)
+			});
+			assert.equal(volFailRes.ok, false);
+			assert.equal(volFailRes.status, expectedStatus);
+			assert.equal(db.state.volunteer_events[0].host_group_id, null);
+			assert.equal(db.state.event_sponsorship_requests[1].status, 'pending');
+			assert.equal(db.state.event_sponsorship_requests[1].reviewed_at ?? null, null);
+		}
+
+		assert.equal(sentEmails.length, 0);
+		assert.equal(invalidatedGroups.length, 0);
+
+		// Post-link event_sponsorship_requests update failure (returned, thrown, and 0-row concurrent race)
+		// rolls back host_group_id on the event and keeps the request retryable when still pending.
+		for (const [reqFailSpec, expectedStatus] of /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500],
+			[{ emptyRow: true }, 409]
+		])) {
+			const postLinkFailClient = {
+				/** @param {string} table */
+				from(table) {
+					if (table !== 'event_sponsorship_requests') {
+						return db.client.from(table);
+					}
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => db.client.from(table).select(cols, options),
+						update: () => {
+							const settle = () => {
+								if ('thrown' in reqFailSpec && reqFailSpec.thrown) {
+									return Promise.reject(reqFailSpec.thrown);
+								}
+								if ('emptyRow' in reqFailSpec && reqFailSpec.emptyRow) {
+									return Promise.resolve({ data: null, error: null, status: 200 });
+								}
+								return Promise.resolve({
+									data: null,
+									error: 'error' in reqFailSpec ? reqFailSpec.error : null,
+									status: 'responseStatus' in reqFailSpec ? reqFailSpec.responseStatus : 500
+								});
+							};
+							const chain = {
+								eq: () => chain,
+								select: () => chain,
+								maybeSingle: () => settle()
+							};
+							return chain;
+						}
+					};
+				}
+			};
+
+			const postLinkRes = await reviewEventSponsorshipRequestCore({
+				supabase: postLinkFailClient,
+				serviceSupabase: postLinkFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: rideRequestId,
+				decision: 'approve',
+				sendEmailFn: async (payload) => sentEmails.push(payload),
+				invalidateGroupCacheFn: (target) => invalidatedGroups.push(target)
+			});
+			assert.equal(postLinkRes.ok, false);
+			assert.equal(postLinkRes.status, expectedStatus);
+			assert.equal(db.state.activity_events[0].host_group_id, null);
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+		}
+
+		// Retrying both approvals after transient link/update failures clears succeeds cleanly.
+		const rideRetryRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: rideRequestId,
+			decision: 'approve',
+			sendEmailFn: async (payload) => sentEmails.push(payload),
+			invalidateGroupCacheFn: (target) => invalidatedGroups.push(target)
+		});
+		assert.equal(rideRetryRes.ok, true);
+		assert.equal(rideRetryRes.status, 200);
+		assert.equal(rideRetryRes.data?.status, 'approved');
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'approved');
+
+		const volRetryRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: volRequestId,
+			decision: 'approve',
+			sendEmailFn: async (payload) => sentEmails.push(payload),
+			invalidateGroupCacheFn: (target) => invalidatedGroups.push(target)
+		});
+		assert.equal(volRetryRes.ok, true);
+		assert.equal(volRetryRes.status, 200);
+		assert.equal(volRetryRes.data?.status, 'approved');
+		assert.equal(db.state.volunteer_events[0].host_group_id, 'group-claimed');
+		assert.equal(db.state.event_sponsorship_requests[1].status, 'approved');
+
+		assert.equal(sentEmails.length, 2);
+		assert.equal(invalidatedGroups.length, 2);
+
+		// Once genuinely approved and linked, duplicate approval returns 409.
+		const duplicateApproveRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: rideRequestId,
+			decision: 'approve'
+		});
+		assert.equal(duplicateApproveRes.ok, false);
+		assert.equal(duplicateApproveRes.status, 409);
+	} finally {
+		console.error = origError;
+	}
+});
+
+test('target-event and group lookup failures (returned and thrown) preserve 5xx semantics instead of collapsing to 404 or 403', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.activity_hosts.push({
+		activity_event_id: 'ride-1',
+		user_id: 'cohost-1'
+	});
+	db.state.volunteer_events.push({
+		id: 'vol-lookup-1',
+		title: 'Riverbed Cleanup',
+		slug: 'riverbed-cleanup',
+		status: 'published',
+		event_start: '2026-12-14T15:00:00.000Z',
+		event_end: '2026-12-14T18:00:00.000Z',
+		timezone: 'America/Phoenix',
+		host_user_id: 'organizer-1',
+		created_by_user_id: 'organizer-1',
+		host_group_id: null,
+		contact_email: 'alex@organizer.example'
+	});
+
+	const ridePending = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'ride',
+		eventId: 'ride-1',
+		groupId: 'group-claimed'
+	});
+	assert.ok(ridePending.data);
+
+	const volPending = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-lookup-1',
+		groupId: 'group-claimed'
+	});
+	assert.ok(volPending.data);
+
+	/**
+	 * @param {string} failingTable
+	 * @param {{ thrown?: any, error?: any, responseStatus?: number }} failure
+	 */
+	function makeTableReadFailureClient(failingTable, failure) {
+		return {
+			/** @param {string} table */
+			from(table) {
+				if (table !== failingTable) {
+					return db.client.from(table);
+				}
+				const settle = () => {
+					if (failure.thrown) {
+						return Promise.reject(failure.thrown);
+					}
+					return Promise.resolve({
+						data: null,
+						error: failure.error,
+						...(failure.responseStatus !== undefined ? { status: failure.responseStatus } : {})
+					});
+				};
+				const chain = {
+					select: () => chain,
+					eq: () => chain,
+					in: () => chain,
+					order: () => chain,
+					limit: () => chain,
+					maybeSingle: () => settle(),
+					single: () => settle(),
+					/**
+					 * @param {any} onFulfilled
+					 * @param {any} onRejected
+					 */
+					then: (onFulfilled, onRejected) => settle().then(onFulfilled, onRejected)
+				};
+				return chain;
+			}
+		};
+	}
+
+	const origError = console.error;
+	console.error = () => {};
+
+	try {
+		const lookupFailures = /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ thrown: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }, 503],
+			[{ thrown: new Error('Unexpected target event lookup failure') }, 500],
+			[{ thrown: Object.assign(new Error('Upstream gateway failure'), { status: 502 }) }, 502],
+			[
+				{
+					error: { code: '57014', message: 'canceling statement due to statement timeout' },
+					responseStatus: 500
+				},
+				503
+			],
+			[
+				{
+					error: { code: '', message: 'TypeError: fetch failed' },
+					responseStatus: 0
+				},
+				503
+			],
+			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500]
+		]);
+
+		for (const [failureSpec, expectedStatus] of lookupFailures) {
+			const rideEventFailClient = makeTableReadFailureClient('activity_events', failureSpec);
+			const volEventFailClient = makeTableReadFailureClient('volunteer_events', failureSpec);
+			const groupFailClient = makeTableReadFailureClient('groups', failureSpec);
+
+			const createRideLookupRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: rideEventFailClient,
+				serviceSupabase: rideEventFailClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed'
+			});
+			assert.equal(createRideLookupRes.ok, false);
+			assert.equal(createRideLookupRes.status, expectedStatus);
+
+			const createVolLookupRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: volEventFailClient,
+				serviceSupabase: volEventFailClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'volunteer',
+				eventId: 'vol-lookup-1',
+				groupId: 'group-claimed'
+			});
+			assert.equal(createVolLookupRes.ok, false);
+			assert.equal(createVolLookupRes.status, expectedStatus);
+
+			const reviewRideLookupRes = await reviewEventSponsorshipRequestCore({
+				supabase: rideEventFailClient,
+				serviceSupabase: rideEventFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: ridePending.data.id,
+				decision: 'approve'
+			});
+			assert.equal(reviewRideLookupRes.ok, false);
+			assert.equal(reviewRideLookupRes.status, expectedStatus);
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+
+			const reviewVolLookupRes = await reviewEventSponsorshipRequestCore({
+				supabase: volEventFailClient,
+				serviceSupabase: volEventFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: volPending.data.id,
+				decision: 'approve'
+			});
+			assert.equal(reviewVolLookupRes.ok, false);
+			assert.equal(reviewVolLookupRes.status, expectedStatus);
+			assert.equal(db.state.event_sponsorship_requests[1].status, 'pending');
+
+			const cohostCancelLookupRes = await cancelEventSponsorshipRequestCore({
+				supabase: rideEventFailClient,
+				serviceSupabase: rideEventFailClient,
+				user: { id: 'cohost-1' },
+				requestId: ridePending.data.id
+			});
+			assert.equal(cohostCancelLookupRes.ok, false);
+			assert.equal(cohostCancelLookupRes.status, expectedStatus);
+
+			const createGroupLookupRes = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: groupFailClient,
+				serviceSupabase: groupFailClient,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed'
+			});
+			assert.equal(createGroupLookupRes.ok, false);
+			assert.equal(createGroupLookupRes.status, expectedStatus);
+
+			const reviewGroupLookupRes = await reviewEventSponsorshipRequestCore({
+				supabase: groupFailClient,
+				serviceSupabase: groupFailClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: ridePending.data.id,
+				decision: 'approve'
+			});
+			assert.equal(reviewGroupLookupRes.ok, false);
+			assert.equal(reviewGroupLookupRes.status, expectedStatus);
+		}
+
+		// Genuine missing target events and invalid UUID syntax (22P02) still return 404.
+		const missingCreateRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-does-not-exist',
+			groupId: 'group-claimed'
+		});
+		assert.equal(missingCreateRes.ok, false);
+		assert.equal(missingCreateRes.status, 404);
+
+		const invalidUuidClient = makeTableReadFailureClient('activity_events', {
+			error: { code: '22P02', message: 'invalid input syntax for type uuid' },
+			responseStatus: 400
+		});
+		const invalidUuidReviewRes = await reviewEventSponsorshipRequestCore({
+			supabase: invalidUuidClient,
+			serviceSupabase: invalidUuidClient,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: ridePending.data.id,
+			decision: 'approve'
+		});
+		assert.equal(invalidUuidReviewRes.ok, false);
+		assert.equal(invalidUuidReviewRes.status, 404);
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+	} finally {
+		console.error = origError;
+	}
+});
+
 test('multi-save draft transitions keep a single volunteer_events row, send one sponsorship email, and preserve published status on edit saves', async () => {
 	const db = createInMemorySponsorshipDb();
 	const sentEmails = [];

@@ -96,6 +96,27 @@ function resolveSponsorshipErrorStatus(
 		);
 
 	if (
+		!code &&
+		!isPostgrestTransportStatus &&
+		!isTransportCode &&
+		!isTransportErrorType &&
+		!hasTransportSignal &&
+		hasHttpStatus &&
+		explicitStatus >= 400 &&
+		explicitStatus < 500
+	) {
+		if (explicitStatus === 401 || explicitStatus === 403 || explicitStatus === 404) {
+			return explicitStatus;
+		}
+		if (explicitStatus === 409) {
+			return conflictStatus;
+		}
+		if (explicitStatus === 400 || explicitStatus === 422) {
+			return validationStatus;
+		}
+	}
+
+	if (
 		explicitStatus === 503 ||
 		isPostgrestTransportStatus ||
 		isTransientDbCode ||
@@ -234,6 +255,211 @@ async function rollbackSponsorshipRequestMutation(
 	}
 }
 
+/**
+ * @param {{ error: any, responseStatus: number | null }} lookupResult
+ * @param {{
+ *   logLabel: string,
+ *   notFoundError: string,
+ *   forbiddenError: string,
+ *   serverError: string
+ * }} messages
+ */
+function mapLookupFailureResponse(
+	lookupResult,
+	{ logLabel, notFoundError, forbiddenError, serverError }
+) {
+	const { error, responseStatus } = lookupResult;
+	if (isMissingSponsorshipSchemaError(error)) {
+		console.error(logLabel, error);
+		return sponsorshipSchemaUnavailableResponse();
+	}
+	const status = resolveSponsorshipErrorStatus(error, {
+		validationStatus: 404,
+		conflictStatus: 409,
+		responseStatus
+	});
+	if (status >= 500) {
+		console.error(logLabel, error);
+		return {
+			ok: false,
+			status,
+			error: serverError
+		};
+	}
+	if (status === 403) {
+		return {
+			ok: false,
+			status: 403,
+			error: forbiddenError
+		};
+	}
+	return {
+		ok: false,
+		status,
+		error: notFoundError
+	};
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   eventType: string,
+ *   eventId: string,
+ *   groupId: string,
+ *   nowIso: string
+ * }} options
+ */
+async function attachApprovedHostGroupToEvent({
+	serviceSupabase,
+	eventType,
+	eventId,
+	groupId,
+	nowIso
+}) {
+	const tableName = eventType === 'ride' ? 'activity_events' : 'volunteer_events';
+	try {
+		const eqQuery = serviceSupabase
+			.from(tableName)
+			.update({
+				host_group_id: groupId,
+				updated_at: nowIso
+			})
+			.eq('id', eventId);
+
+		if (typeof eqQuery?.select === 'function') {
+			const selectedQuery = eqQuery.select('id');
+			if (typeof selectedQuery?.maybeSingle === 'function') {
+				const {
+					data: linkedRow,
+					error: linkError,
+					status: linkStatus
+				} = await selectedQuery.maybeSingle();
+				if (linkError) {
+					console.error('Unable to attach approved host organization to event', linkError);
+					if (isMissingSponsorshipSchemaError(linkError)) {
+						return sponsorshipSchemaUnavailableResponse();
+					}
+					return {
+						ok: false,
+						status: resolveSponsorshipErrorStatus(linkError, {
+							validationStatus: 400,
+							conflictStatus: 409,
+							responseStatus: linkStatus
+						}),
+						error: 'Unable to attach organization to event. Please try again.'
+					};
+				}
+				if (!linkedRow) {
+					return {
+						ok: false,
+						status: 404,
+						error: 'The requested event is no longer available.'
+					};
+				}
+				return { ok: true, status: 200, error: '' };
+			}
+		}
+
+		const { error: linkError, status: linkStatus } = await eqQuery;
+		if (linkError) {
+			console.error('Unable to attach approved host organization to event', linkError);
+			if (isMissingSponsorshipSchemaError(linkError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return {
+				ok: false,
+				status: resolveSponsorshipErrorStatus(linkError, {
+					validationStatus: 400,
+					conflictStatus: 409,
+					responseStatus: linkStatus
+				}),
+				error: 'Unable to attach organization to event. Please try again.'
+			};
+		}
+		return { ok: true, status: 200, error: '' };
+	} catch (error) {
+		console.error('Unable to attach approved host organization to event', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		return {
+			ok: false,
+			status: resolveSponsorshipErrorStatus(error, {
+				validationStatus: 400,
+				conflictStatus: 409
+			}),
+			error: 'Unable to attach organization to event. Please try again.'
+		};
+	}
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   eventType: string,
+ *   eventId: string,
+ *   groupId: string,
+ *   previousHostGroupId: string | null,
+ *   nowIso: string
+ * }} options
+ */
+async function rollbackApprovedEventHostGroup({
+	serviceSupabase,
+	eventType,
+	eventId,
+	groupId,
+	previousHostGroupId,
+	nowIso
+}) {
+	const tableName = eventType === 'ride' ? 'activity_events' : 'volunteer_events';
+	try {
+		let rollbackQuery = serviceSupabase
+			.from(tableName)
+			.update({
+				host_group_id: previousHostGroupId,
+				updated_at: nowIso
+			})
+			.eq('id', eventId);
+		if (typeof rollbackQuery?.eq === 'function') {
+			rollbackQuery = rollbackQuery.eq('host_group_id', groupId);
+		}
+		const { error: rollbackError } = await rollbackQuery;
+		if (rollbackError) {
+			console.error(
+				'Unable to roll back event host organization after sponsorship review failure',
+				rollbackError
+			);
+		}
+	} catch (rollbackError) {
+		console.error(
+			'Unable to roll back event host organization after sponsorship review failure',
+			rollbackError
+		);
+	}
+}
+
+/**
+ * @param {any} serviceSupabase
+ * @param {string} selectCols
+ * @param {string} filterCol
+ * @param {string} filterVal
+ */
+async function loadGroupByFilter(serviceSupabase, selectCols, filterCol, filterVal) {
+	try {
+		const { data, error, status } = await serviceSupabase
+			.from('groups')
+			.select(selectCols)
+			.eq(filterCol, filterVal)
+			.maybeSingle();
+		if (error) {
+			return { group: null, error, responseStatus: status ?? null };
+		}
+		return { group: data ?? null, error: null, responseStatus: status ?? 200 };
+	} catch (error) {
+		return { group: null, error, responseStatus: null };
+	}
+}
+
 /** @param {unknown} value */
 function escapeHtml(value) {
 	return safeTrim(value)
@@ -317,23 +543,54 @@ export function resolveUpdatedRideHostUserId({
  * @param {string | null | undefined} userId
  * @param {string | null | undefined} groupId
  */
-export async function canUserManageGroupCore(supabase, serviceSupabase, userId, groupId) {
-	if (!userId || !groupId) return false;
+async function resolveGroupManagementAccess(supabase, serviceSupabase, userId, groupId) {
+	if (!userId || !groupId) {
+		return { allowed: false, error: null, responseStatus: null };
+	}
 	const db = serviceSupabase || supabase;
-	if (!db) return false;
+	if (!db) {
+		return { allowed: false, error: null, responseStatus: null };
+	}
 
-	const [{ data: memberRows }, { data: profile }] = await Promise.all([
-		db
-			.from('group_members')
-			.select('role')
-			.eq('group_id', groupId)
-			.eq('user_id', userId)
-			.in('role', ['owner', 'admin']),
-		db.from('profiles').select('admin').eq('user_id', userId).maybeSingle()
-	]);
+	try {
+		const [memberRes, profileRes] = await Promise.all([
+			db
+				.from('group_members')
+				.select('role')
+				.eq('group_id', groupId)
+				.eq('user_id', userId)
+				.in('role', ['owner', 'admin']),
+			db.from('profiles').select('admin').eq('user_id', userId).maybeSingle()
+		]);
 
-	if (profile?.admin === true) return true;
-	return Array.isArray(memberRows) && memberRows.length > 0;
+		if (profileRes?.data?.admin === true) {
+			return { allowed: true, error: null, responseStatus: null };
+		}
+		if (Array.isArray(memberRes?.data) && memberRes.data.length > 0) {
+			return { allowed: true, error: null, responseStatus: null };
+		}
+
+		const queryError = memberRes?.error || profileRes?.error || null;
+		const queryStatus = memberRes?.error ? memberRes?.status : profileRes?.status;
+		if (queryError) {
+			return { allowed: false, error: queryError, responseStatus: queryStatus ?? null };
+		}
+
+		return { allowed: false, error: null, responseStatus: null };
+	} catch (error) {
+		return { allowed: false, error, responseStatus: null };
+	}
+}
+
+/**
+ * @param {any} supabase
+ * @param {any} serviceSupabase
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} groupId
+ */
+export async function canUserManageGroupCore(supabase, serviceSupabase, userId, groupId) {
+	const result = await resolveGroupManagementAccess(supabase, serviceSupabase, userId, groupId);
+	return result.allowed;
 }
 
 /**
@@ -424,45 +681,61 @@ async function defaultCanManageRide(supabase, serviceSupabase, userId, eventReco
  * @param {string} eventType
  * @param {string} eventId
  */
-async function loadTargetEvent(serviceSupabase, eventType, eventId) {
-	if (eventType === 'ride') {
-		const { data, error } = await serviceSupabase
-			.from('activity_events')
+async function loadTargetEventResult(serviceSupabase, eventType, eventId) {
+	try {
+		if (eventType === 'ride') {
+			const { data, error, status } = await serviceSupabase
+				.from('activity_events')
+				.select(
+					'id, activity_type, title, slug, status, starts_at, ends_at, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
+				)
+				.eq('id', eventId)
+				.eq('activity_type', 'ride')
+				.maybeSingle();
+			if (error) {
+				return { event: null, error, responseStatus: status ?? null };
+			}
+			return {
+				event: data
+					? {
+							...data,
+							eventType: 'ride',
+							startsAt: data.starts_at,
+							endsAt: data.ends_at,
+							publicPath: data.slug ? `/ride/${encodeURIComponent(data.slug)}` : '/ride'
+						}
+					: null,
+				error: null,
+				responseStatus: status ?? 200
+			};
+		}
+
+		const { data, error, status } = await serviceSupabase
+			.from('volunteer_events')
 			.select(
-				'id, activity_type, title, slug, status, starts_at, ends_at, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
+				'id, title, slug, status, event_start, event_end, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
 			)
 			.eq('id', eventId)
-			.eq('activity_type', 'ride')
 			.maybeSingle();
-		if (error) throw error;
-		return data
-			? {
-					...data,
-					eventType: 'ride',
-					startsAt: data.starts_at,
-					endsAt: data.ends_at,
-					publicPath: data.slug ? `/ride/${encodeURIComponent(data.slug)}` : '/ride'
-				}
-			: null;
+		if (error) {
+			return { event: null, error, responseStatus: status ?? null };
+		}
+		return {
+			event: data
+				? {
+						...data,
+						eventType: 'volunteer',
+						startsAt: data.event_start,
+						endsAt: data.event_end,
+						publicPath: data.slug ? `/volunteer/${encodeURIComponent(data.slug)}` : '/volunteer'
+					}
+				: null,
+			error: null,
+			responseStatus: status ?? 200
+		};
+	} catch (error) {
+		return { event: null, error, responseStatus: null };
 	}
-
-	const { data, error } = await serviceSupabase
-		.from('volunteer_events')
-		.select(
-			'id, title, slug, status, event_start, event_end, timezone, host_user_id, created_by_user_id, host_group_id, contact_email'
-		)
-		.eq('id', eventId)
-		.maybeSingle();
-	if (error) throw error;
-	return data
-		? {
-				...data,
-				eventType: 'volunteer',
-				startsAt: data.event_start,
-				endsAt: data.event_end,
-				publicPath: data.slug ? `/volunteer/${encodeURIComponent(data.slug)}` : '/volunteer'
-			}
-		: null;
 }
 
 /**
@@ -676,31 +949,69 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	const [targetEvent, { data: group, error: groupError }] = await Promise.all([
-		loadTargetEvent(serviceSupabase, normalizedType, normalizedEventId).catch((err) => {
-			console.error('Unable to load event for sponsorship request', err);
-			return null;
-		}),
-		serviceSupabase
-			.from('groups')
-			.select('id, name, slug, city, state_region, public_contact_email')
-			.eq('id', normalizedGroupId)
-			.maybeSingle()
+	const [targetEventLookup, groupLookup] = await Promise.all([
+		loadTargetEventResult(serviceSupabase, normalizedType, normalizedEventId),
+		loadGroupByFilter(
+			serviceSupabase,
+			'id, name, slug, city, state_region, public_contact_email',
+			'id',
+			normalizedGroupId
+		)
 	]);
 
+	if (targetEventLookup.error) {
+		return mapLookupFailureResponse(targetEventLookup, {
+			logLabel: 'Unable to load event for sponsorship request',
+			notFoundError: 'Event not found.',
+			forbiddenError: 'You do not have permission to request sponsorship for this event.',
+			serverError: 'Unable to create sponsorship request.'
+		});
+	}
+	const targetEvent = targetEventLookup.event;
 	if (!targetEvent) {
 		return { ok: false, status: 404, error: 'Event not found.' };
 	}
-	if (groupError || !group) {
+
+	if (groupLookup.error) {
+		return mapLookupFailureResponse(groupLookup, {
+			logLabel: 'Unable to load organization for sponsorship request',
+			notFoundError: 'Organization not found.',
+			forbiddenError: 'You do not have permission to request sponsorship for this event.',
+			serverError: 'Unable to create sponsorship request.'
+		});
+	}
+	const group = groupLookup.group;
+	if (!group) {
 		return { ok: false, status: 404, error: 'Organization not found.' };
 	}
 
-	const canManageEvent =
-		normalizedType === 'ride'
-			? canManageRideFn
-				? await Promise.resolve(canManageRideFn(supabase, normalizedEventId)).catch(() => false)
-				: await defaultCanManageRide(supabase, serviceSupabase, user.id, targetEvent)
-			: await canUserManageVolunteerEventCore(supabase, serviceSupabase, user.id, targetEvent);
+	let canManageEvent = false;
+	try {
+		canManageEvent =
+			normalizedType === 'ride'
+				? canManageRideFn
+					? Boolean(await canManageRideFn(supabase, normalizedEventId))
+					: await defaultCanManageRide(supabase, serviceSupabase, user.id, targetEvent)
+				: await canUserManageVolunteerEventCore(supabase, serviceSupabase, user.id, targetEvent);
+	} catch (error) {
+		if (isMissingSponsorshipSchemaError(error)) {
+			console.error('Unable to verify event management permission for sponsorship request', error);
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		const status = resolveSponsorshipErrorStatus(error, {
+			validationStatus: 403,
+			conflictStatus: 409
+		});
+		if (status >= 500) {
+			console.error('Unable to verify event management permission for sponsorship request', error);
+			return {
+				ok: false,
+				status,
+				error: 'Unable to create sponsorship request.'
+			};
+		}
+		canManageEvent = false;
+	}
 
 	if (!canManageEvent) {
 		return {
@@ -710,7 +1021,24 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	const isClaimed = await getGroupClaimStatus(serviceSupabase, group.id);
+	/** @type {boolean | null} */
+	let isClaimed = null;
+	try {
+		isClaimed = await getGroupClaimStatus(serviceSupabase, group.id);
+	} catch (error) {
+		console.error('Unable to verify organization claim status for sponsorship request', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		return {
+			ok: false,
+			status: resolveSponsorshipErrorStatus(error, {
+				validationStatus: 400,
+				conflictStatus: 409
+			}),
+			error: 'Unable to create sponsorship request.'
+		};
+	}
 	if (isClaimed === false) {
 		return {
 			ok: false,
@@ -721,13 +1049,38 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	const alreadyManagesGroup = await canUserManageGroupCore(
+	const groupAccess = await resolveGroupManagementAccess(
 		supabase,
 		serviceSupabase,
 		user.id,
 		group.id
 	);
-	if (alreadyManagesGroup) {
+	if (groupAccess.error) {
+		if (isMissingSponsorshipSchemaError(groupAccess.error)) {
+			console.error(
+				'Unable to check group management status for sponsorship request',
+				groupAccess.error
+			);
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		const status = resolveSponsorshipErrorStatus(groupAccess.error, {
+			validationStatus: 400,
+			conflictStatus: 409,
+			responseStatus: groupAccess.responseStatus
+		});
+		if (status >= 500) {
+			console.error(
+				'Unable to check group management status for sponsorship request',
+				groupAccess.error
+			);
+			return {
+				ok: false,
+				status,
+				error: 'Unable to create sponsorship request.'
+			};
+		}
+	}
+	if (groupAccess.allowed) {
 		return {
 			ok: false,
 			status: 409,
@@ -989,11 +1342,18 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	const { data: requesterProfile } = await serviceSupabase
-		.from('profiles')
-		.select('full_name, email')
-		.eq('user_id', user.id)
-		.maybeSingle();
+	/** @type {Record<string, any> | null} */
+	let requesterProfile = null;
+	try {
+		const { data } = await serviceSupabase
+			.from('profiles')
+			.select('full_name, email')
+			.eq('user_id', user.id)
+			.maybeSingle();
+		requesterProfile = data ?? null;
+	} catch (profileError) {
+		console.warn('Unable to load requester profile after saving sponsorship request', profileError);
+	}
 
 	const requesterName =
 		safeTrim(requesterProfile?.full_name) ||
@@ -1147,16 +1507,69 @@ export async function cancelEventSponsorshipRequestCore({
 	if (!authorized) {
 		const rowEventType = row.activity_event_id ? 'ride' : 'volunteer';
 		const rowEventId = row.activity_event_id || row.volunteer_event_id;
-		const targetEvent = await loadTargetEvent(serviceSupabase, rowEventType, rowEventId).catch(
-			() => null
+		const targetEventLookup = await loadTargetEventResult(
+			serviceSupabase,
+			rowEventType,
+			rowEventId
 		);
+		if (targetEventLookup.error) {
+			if (isMissingSponsorshipSchemaError(targetEventLookup.error)) {
+				console.error(
+					'Unable to load event while authorizing sponsorship cancellation',
+					targetEventLookup.error
+				);
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			const status = resolveSponsorshipErrorStatus(targetEventLookup.error, {
+				validationStatus: 404,
+				conflictStatus: 409,
+				responseStatus: targetEventLookup.responseStatus
+			});
+			if (status >= 500) {
+				console.error(
+					'Unable to load event while authorizing sponsorship cancellation',
+					targetEventLookup.error
+				);
+				return {
+					ok: false,
+					status,
+					error: 'Unable to cancel sponsorship request.'
+				};
+			}
+		}
+		const targetEvent = targetEventLookup.event;
 		if (targetEvent) {
-			authorized =
-				rowEventType === 'ride'
-					? canManageRideFn
-						? await Promise.resolve(canManageRideFn(supabase, rowEventId)).catch(() => false)
-						: await defaultCanManageRide(supabase, serviceSupabase, user.id, targetEvent)
-					: await canUserManageVolunteerEventCore(supabase, serviceSupabase, user.id, targetEvent);
+			try {
+				authorized =
+					rowEventType === 'ride'
+						? canManageRideFn
+							? Boolean(await canManageRideFn(supabase, rowEventId))
+							: await defaultCanManageRide(supabase, serviceSupabase, user.id, targetEvent)
+						: await canUserManageVolunteerEventCore(
+								supabase,
+								serviceSupabase,
+								user.id,
+								targetEvent
+							);
+			} catch (error) {
+				if (isMissingSponsorshipSchemaError(error)) {
+					console.error('Unable to verify permission to cancel sponsorship request', error);
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				const status = resolveSponsorshipErrorStatus(error, {
+					validationStatus: 403,
+					conflictStatus: 409
+				});
+				if (status >= 500) {
+					console.error('Unable to verify permission to cancel sponsorship request', error);
+					return {
+						ok: false,
+						status,
+						error: 'Unable to cancel sponsorship request.'
+					};
+				}
+				authorized = false;
+			}
 		}
 	}
 
@@ -1631,18 +2044,58 @@ export async function reviewEventSponsorshipRequestCore({
 		return { ok: false, status: 400, error: 'Decision must be "approve" or "decline".' };
 	}
 
-	const { data: group, error: groupError } = await serviceSupabase
-		.from('groups')
-		.select('id, name, slug')
-		.eq('slug', safeTrim(groupSlug))
-		.maybeSingle();
-
-	if (groupError || !group) {
+	const groupLookup = await loadGroupByFilter(
+		serviceSupabase,
+		'id, name, slug',
+		'slug',
+		safeTrim(groupSlug)
+	);
+	if (groupLookup.error) {
+		return mapLookupFailureResponse(groupLookup, {
+			logLabel: 'Unable to query organization for sponsorship review',
+			notFoundError: 'Organization not found.',
+			forbiddenError:
+				'You do not have permission to review sponsorship requests for this organization.',
+			serverError: 'Unable to review sponsorship request. Please try again.'
+		});
+	}
+	const group = groupLookup.group;
+	if (!group) {
 		return { ok: false, status: 404, error: 'Organization not found.' };
 	}
 
-	const canManage = await canUserManageGroupCore(supabase, serviceSupabase, user.id, group.id);
-	if (!canManage) {
+	const groupAccess = await resolveGroupManagementAccess(
+		supabase,
+		serviceSupabase,
+		user.id,
+		group.id
+	);
+	if (groupAccess.error) {
+		if (isMissingSponsorshipSchemaError(groupAccess.error)) {
+			console.error(
+				'Unable to verify organization management for sponsorship review',
+				groupAccess.error
+			);
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		const status = resolveSponsorshipErrorStatus(groupAccess.error, {
+			validationStatus: 403,
+			conflictStatus: 409,
+			responseStatus: groupAccess.responseStatus
+		});
+		if (status >= 500) {
+			console.error(
+				'Unable to verify organization management for sponsorship review',
+				groupAccess.error
+			);
+			return {
+				ok: false,
+				status,
+				error: 'Unable to review sponsorship request. Please try again.'
+			};
+		}
+	}
+	if (!groupAccess.allowed) {
 		return {
 			ok: false,
 			status: 403,
@@ -1732,7 +2185,17 @@ export async function reviewEventSponsorshipRequestCore({
 
 	const eventType = existing.activity_event_id ? 'ride' : 'volunteer';
 	const eventId = existing.activity_event_id || existing.volunteer_event_id;
-	const targetEvent = await loadTargetEvent(serviceSupabase, eventType, eventId).catch(() => null);
+	const targetEventLookup = await loadTargetEventResult(serviceSupabase, eventType, eventId);
+	if (targetEventLookup.error) {
+		return mapLookupFailureResponse(targetEventLookup, {
+			logLabel: 'Unable to load target event for sponsorship review',
+			notFoundError: 'The requested event is no longer available.',
+			forbiddenError:
+				'You do not have permission to review sponsorship requests for this organization.',
+			serverError: 'Unable to review sponsorship request. Please try again.'
+		});
+	}
+	const targetEvent = targetEventLookup.event;
 	if (!targetEvent) {
 		return { ok: false, status: 404, error: 'The requested event is no longer available.' };
 	}
@@ -1740,6 +2203,20 @@ export async function reviewEventSponsorshipRequestCore({
 	const nowIso = new Date().toISOString();
 	const nextStatus = normalizedDecision === 'approve' ? 'approved' : 'declined';
 	const cleanNote = safeTrim(decisionNote).slice(0, MAX_MESSAGE_LENGTH) || null;
+	const previousHostGroupId = targetEvent.host_group_id ?? null;
+
+	if (normalizedDecision === 'approve') {
+		const linkResult = await attachApprovedHostGroupToEvent({
+			serviceSupabase,
+			eventType,
+			eventId,
+			groupId: group.id,
+			nowIso
+		});
+		if (!linkResult.ok) {
+			return linkResult;
+		}
+	}
 
 	/** @type {Record<string, any> | null} */
 	let updatedRequest = null;
@@ -1763,6 +2240,16 @@ export async function reviewEventSponsorshipRequestCore({
 			.maybeSingle();
 
 		if (updateError) {
+			if (normalizedDecision === 'approve') {
+				await rollbackApprovedEventHostGroup({
+					serviceSupabase,
+					eventType,
+					eventId,
+					groupId: group.id,
+					previousHostGroupId,
+					nowIso
+				});
+			}
 			if (isMissingSponsorshipSchemaError(updateError)) {
 				console.error('Unable to update sponsorship request during review', updateError);
 				return sponsorshipSchemaUnavailableResponse();
@@ -1784,6 +2271,16 @@ export async function reviewEventSponsorshipRequestCore({
 		}
 		updatedRequest = updatedRow;
 	} catch (error) {
+		if (normalizedDecision === 'approve') {
+			await rollbackApprovedEventHostGroup({
+				serviceSupabase,
+				eventType,
+				eventId,
+				groupId: group.id,
+				previousHostGroupId,
+				nowIso
+			});
+		}
 		if (isMissingSponsorshipSchemaError(error)) {
 			console.error('Unable to update sponsorship request during review', error);
 			return sponsorshipSchemaUnavailableResponse();
@@ -1804,6 +2301,16 @@ export async function reviewEventSponsorshipRequestCore({
 	}
 
 	if (!updatedRequest) {
+		if (normalizedDecision === 'approve') {
+			await rollbackApprovedEventHostGroup({
+				serviceSupabase,
+				eventType,
+				eventId,
+				groupId: group.id,
+				previousHostGroupId,
+				nowIso
+			});
+		}
 		return {
 			ok: false,
 			status: 409,
@@ -1812,40 +2319,7 @@ export async function reviewEventSponsorshipRequestCore({
 	}
 
 	if (normalizedDecision === 'approve') {
-		const tableName = eventType === 'ride' ? 'activity_events' : 'volunteer_events';
-		try {
-			const { error: linkError, status: linkStatus } = await serviceSupabase
-				.from(tableName)
-				.update({
-					host_group_id: group.id,
-					updated_at: nowIso
-				})
-				.eq('id', eventId);
-
-			if (linkError) {
-				console.error('Unable to attach approved host organization to event', linkError);
-				return {
-					ok: false,
-					status: resolveSponsorshipErrorStatus(linkError, {
-						validationStatus: 400,
-						conflictStatus: 409,
-						responseStatus: linkStatus
-					}),
-					error: 'Request marked approved, but linking the organization to the event failed.'
-				};
-			}
-		} catch (error) {
-			console.error('Unable to attach approved host organization to event', error);
-			return {
-				ok: false,
-				status: resolveSponsorshipErrorStatus(error, {
-					validationStatus: 400,
-					conflictStatus: 409
-				}),
-				error: 'Request marked approved, but linking the organization to the event failed.'
-			};
-		}
-
+		targetEvent.host_group_id = group.id;
 		if (typeof invalidateGroupCacheFn === 'function') {
 			invalidateGroupCacheFn({ groupId: group.id, slug: group.slug });
 		}
