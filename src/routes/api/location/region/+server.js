@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { normalizeUsStateCode } from '#lib/geo/usStates.js';
 import {
 	enforceRateLimit,
+	hasTrustedProxyHeaders,
 	isPrivateIp,
 	normalizeIpAddress,
 	resolveClientAddress
@@ -27,18 +28,6 @@ function readHeader(request, keys = []) {
 		if (value) return value.trim();
 	}
 	return '';
-}
-
-function hasPublicDirectSocketPeer(event) {
-	const req = event?.platform?.req;
-	if (!req || typeof req !== 'object') return false;
-	const socketIp = normalizeIpAddress(
-		req.socket?.remoteAddress ||
-			req.connection?.remoteAddress ||
-			req.connection?.socket?.remoteAddress ||
-			req.info?.remoteAddress
-	);
-	return Boolean(socketIp && !isPrivateIp(socketIp));
 }
 
 function evictIpRegionCache(now) {
@@ -97,7 +86,7 @@ export async function GET(event) {
 	});
 	if (limited) return limited;
 
-	if (!hasPublicDirectSocketPeer(event)) {
+	if (hasTrustedProxyHeaders(event)) {
 		const headerCountry = readHeader(request, COUNTRY_HEADERS).toUpperCase();
 		const headerRegion = normalizeUsStateCode(readHeader(request, REGION_HEADERS));
 

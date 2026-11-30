@@ -198,3 +198,50 @@ test('GET /api/location/region ignores spoofed headers from a direct public sock
 	});
 	assert.deepEqual(requestedUrls, ['https://ipapi.co/198.51.100.210/json/']);
 });
+
+test('GET /api/location/region ignores spoofed CF headers and spoofed leftmost X-Forwarded-For on direct-to-Caddy requests bypassing Cloudflare', async () => {
+	const previousDepth = process.env.XFF_DEPTH;
+	process.env.XFF_DEPTH = '2';
+	try {
+		const requestedUrls = [];
+		const directBypassXff = '203.0.113.1, 198.51.100.211';
+		const response = await getLocationRegion(
+			createRegionEvent({
+				socketRemoteAddress: '172.18.0.5',
+				headers: {
+					'cf-ipcountry': 'CA',
+					'cf-region-code': 'NY',
+					'cf-connecting-ip': '203.0.113.1',
+					'x-real-ip': '198.51.100.211',
+					'x-forwarded-for': directBypassXff
+				},
+				clientAddress: () =>
+					forwardedAddress({
+						header: 'x-forwarded-for',
+						value: directBypassXff,
+						depth: 2,
+						envPrefix: ''
+					}),
+				fetchImpl: async (url) => {
+					requestedUrls.push(String(url));
+					return Response.json({
+						country_code: 'US',
+						region_code: 'OR'
+					});
+				}
+			})
+		);
+
+		assert.deepEqual(await response.json(), {
+			stateCode: 'OR',
+			source: 'ip_lookup'
+		});
+		assert.deepEqual(requestedUrls, ['https://ipapi.co/198.51.100.211/json/']);
+	} finally {
+		if (previousDepth === undefined) {
+			delete process.env.XFF_DEPTH;
+		} else {
+			process.env.XFF_DEPTH = previousDepth;
+		}
+	}
+});

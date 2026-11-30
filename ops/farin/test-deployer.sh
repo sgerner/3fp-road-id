@@ -41,6 +41,8 @@ run_static_checks() {
 		fail 'ops/farin/Caddyfile.fragment missing import access_log'
 	grep -Fq 'reverse_proxy 3fp-web:3000' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing reverse_proxy 3fp-web:3000'
+	grep -Fq 'header_up X-Real-IP {client_ip}' "$repo_root/ops/farin/Caddyfile.fragment" ||
+		fail 'ops/farin/Caddyfile.fragment missing header_up X-Real-IP {client_ip}'
 
 	if [[ "$EUID" -ne 0 ]]; then
 		local non_root_err=''

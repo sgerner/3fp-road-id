@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { json } from '@sveltejs/kit';
 export { isSafeInternalPath } from '../security/navigation.js';
@@ -11,6 +11,39 @@ const rateLimitBuckets = new Map();
 const MAX_RATE_LIMIT_BUCKETS = 10_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 let nextRateLimitSweepAt = 0;
+
+/**
+ * Cloudflare's published IPv4 and IPv6 reverse-proxy ranges, matching Farin's
+ * host Caddy `trusted_proxies` configuration.
+ */
+export const CLOUDFLARE_PROXY_CIDRS = Object.freeze([
+	'173.245.48.0/20',
+	'103.21.244.0/22',
+	'103.22.200.0/22',
+	'103.31.4.0/22',
+	'141.101.64.0/18',
+	'108.162.192.0/18',
+	'190.93.240.0/20',
+	'188.114.96.0/20',
+	'197.234.240.0/22',
+	'198.41.128.0/17',
+	'162.158.0.0/15',
+	'104.16.0.0/13',
+	'104.24.0.0/14',
+	'172.64.0.0/13',
+	'131.0.72.0/22',
+	'2400:cb00::/32',
+	'2606:4700::/32',
+	'2803:f800::/32',
+	'2405:b500::/32',
+	'2405:8100::/32',
+	'2a06:98c0::/29',
+	'2c0f:f248::/32'
+]);
+
+const customProxyBlockListCache = new Map();
+const MAX_PROXY_BLOCKLIST_CACHE = 16;
+let defaultTrustedProxyBlockList = null;
 
 function cleanText(value) {
 	return value === null || value === undefined ? '' : String(value).trim();
@@ -96,13 +129,17 @@ function readEventHeader(event, name) {
 	return cleanText(rawValue);
 }
 
-function extractForwardedIp(headerValue, depth) {
+function splitForwardedHeader(headerValue) {
 	const raw = cleanText(headerValue);
-	if (!raw) return '';
-	const parts = raw
+	if (!raw) return [];
+	return raw
 		.split(',')
 		.map((part) => cleanText(part))
 		.filter(Boolean);
+}
+
+function extractForwardedIp(headerValue, depth) {
+	const parts = splitForwardedHeader(headerValue);
 	if (!parts.length) return '';
 	const startIndex = parts.length >= depth ? parts.length - depth : parts.length - 1;
 	for (let index = startIndex; index < parts.length; index += 1) {
@@ -110,6 +147,110 @@ function extractForwardedIp(headerValue, depth) {
 		if (normalized) return normalized;
 	}
 	return '';
+}
+
+function buildTrustedProxyBlockList(entries) {
+	const blockList = new BlockList();
+	for (const rawEntry of entries) {
+		const entry = cleanText(rawEntry);
+		if (!entry) continue;
+		const slashIndex = entry.indexOf('/');
+		if (slashIndex === -1) {
+			const normalized = normalizeIpAddress(entry);
+			const family = isIP(normalized);
+			if (family === 4 || family === 6) {
+				blockList.addAddress(normalized, family === 4 ? 'ipv4' : 'ipv6');
+			}
+			continue;
+		}
+		const network = normalizeIpAddress(entry.slice(0, slashIndex));
+		const prefix = Number.parseInt(entry.slice(slashIndex + 1), 10);
+		const family = isIP(network);
+		const maxPrefix = family === 4 ? 32 : family === 6 ? 128 : -1;
+		if (maxPrefix > 0 && Number.isInteger(prefix) && prefix >= 0 && prefix <= maxPrefix) {
+			blockList.addSubnet(network, prefix, family === 4 ? 'ipv4' : 'ipv6');
+		}
+	}
+	return blockList;
+}
+
+function resolveTrustedProxyBlockList(options = {}) {
+	const customSource = options?.trustedProxyCidrs ?? process.env.TRUSTED_PROXY_CIDRS;
+	const customTokens = Array.isArray(customSource)
+		? customSource.map((entry) => cleanText(entry)).filter(Boolean)
+		: cleanText(customSource)
+				.split(/[\s,]+/)
+				.map((entry) => entry.trim())
+				.filter(Boolean);
+
+	if (!customTokens.length && !options?.replaceDefaultTrustedProxies) {
+		if (!defaultTrustedProxyBlockList) {
+			defaultTrustedProxyBlockList = buildTrustedProxyBlockList(CLOUDFLARE_PROXY_CIDRS);
+		}
+		return defaultTrustedProxyBlockList;
+	}
+
+	const replaceDefaults = Boolean(options?.replaceDefaultTrustedProxies);
+	const cacheKey = `${replaceDefaults ? 'replace' : 'extend'}:${customTokens.join(',')}`;
+	const cached = customProxyBlockListCache.get(cacheKey);
+	if (cached) {
+		customProxyBlockListCache.delete(cacheKey);
+		customProxyBlockListCache.set(cacheKey, cached);
+		return cached;
+	}
+
+	const combined = replaceDefaults ? customTokens : [...CLOUDFLARE_PROXY_CIDRS, ...customTokens];
+	const built = buildTrustedProxyBlockList(combined);
+	customProxyBlockListCache.set(cacheKey, built);
+	while (customProxyBlockListCache.size > MAX_PROXY_BLOCKLIST_CACHE) {
+		const oldestKey = customProxyBlockListCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		customProxyBlockListCache.delete(oldestKey);
+	}
+	return built;
+}
+
+/**
+ * Check whether an IP belongs to a trusted proxy hop (a private/internal proxy
+ * or Cloudflare's published reverse-proxy ranges, plus any configured
+ * `TRUSTED_PROXY_CIDRS`).
+ *
+ * @param {any} address
+ * @param {{ trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function isTrustedProxyIp(address, options = {}) {
+	const normalized = normalizeIpAddress(address);
+	if (!normalized) return false;
+	if (isPrivateIp(normalized)) return true;
+	const family = isIP(normalized);
+	if (family !== 4 && family !== 6) return false;
+	const blockList = resolveTrustedProxyBlockList(options);
+	return blockList.check(normalized, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+function extractValidatedForwardedIp(xffParts, depth, options = {}) {
+	if (!xffParts.length) return '';
+	let index = xffParts.length - 1;
+	let current = normalizeIpAddress(xffParts[index]);
+	if (!current) {
+		return extractForwardedIp(xffParts.join(', '), 1);
+	}
+	const maxStepsLeft = Math.max(0, depth - 1);
+	let stepsTaken = 0;
+	while (stepsTaken < maxStepsLeft && index > 0) {
+		if (!isTrustedProxyIp(current, options)) {
+			break;
+		}
+		const previous = normalizeIpAddress(xffParts[index - 1]);
+		if (!previous) {
+			break;
+		}
+		index -= 1;
+		current = previous;
+		stepsTaken += 1;
+	}
+	return current;
 }
 
 function readSocketAddress(event) {
@@ -124,12 +265,41 @@ function readSocketAddress(event) {
 }
 
 /**
- * Resolve and normalize a client IP address. Proxy headers (`cf-connecting-ip`,
- * `x-real-ip`, `x-forwarded-for`) are only read when the direct socket peer is
- * a verified private IP address.
+ * Determine whether edge geolocation/proxy headers (`cf-*`, `x-vercel-ip-*`,
+ * `x-region-code`, etc.) came through a trusted proxy chain rather than a
+ * direct public socket peer or a direct-to-Caddy caller bypassing Cloudflare.
  *
  * @param {any} event
- * @param {{ xffDepth?: number | string }} [options]
+ * @param {{ trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function hasTrustedProxyHeaders(event, options = {}) {
+	const hasNodeReq = Boolean(event?.platform?.req && typeof event.platform.req === 'object');
+	if (!hasNodeReq) {
+		return true;
+	}
+	const socketIp = readSocketAddress(event);
+	if (socketIp && !isPrivateIp(socketIp)) {
+		return false;
+	}
+	const xffParts = splitForwardedHeader(readEventHeader(event, 'x-forwarded-for'));
+	if (xffParts.length > 0) {
+		const lastHop = normalizeIpAddress(xffParts[xffParts.length - 1]);
+		if (!lastHop || !isTrustedProxyIp(lastHop, options)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Resolve and normalize a client IP address. Proxy headers (`cf-connecting-ip`,
+ * `x-real-ip`, `x-forwarded-for`) are only read when the direct socket peer is
+ * a verified private IP address, and multi-hop `x-forwarded-for` traversal only
+ * steps left across verified trusted proxy hops (`isTrustedProxyIp`).
+ *
+ * @param {any} event
+ * @param {{ xffDepth?: number | string, trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
  * @returns {string}
  */
 export function resolveClientAddress(event, options = {}) {
@@ -143,6 +313,21 @@ export function resolveClientAddress(event, options = {}) {
 	}
 
 	if (socketIp) {
+		const rawXff = readEventHeader(event, 'x-forwarded-for');
+		const xffParts = splitForwardedHeader(rawXff);
+		const lastHop = xffParts.length > 0 ? normalizeIpAddress(xffParts[xffParts.length - 1]) : '';
+		const hasUntrustedLastHop = Boolean(lastHop) && !isTrustedProxyIp(lastHop, options);
+
+		if (hasUntrustedLastHop) {
+			const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
+			return realIp && !isPrivateIp(realIp) ? realIp : lastHop;
+		}
+
+		if (xffDepth >= 2 && xffParts.length > 0) {
+			const xffResolved = extractValidatedForwardedIp(xffParts, xffDepth, options);
+			if (xffResolved) return xffResolved;
+		}
+
 		try {
 			const adapterAddress = cleanText(event?.getClientAddress?.());
 			const normalizedAdapterIp = adapterAddress.includes(',')
@@ -156,28 +341,18 @@ export function resolveClientAddress(event, options = {}) {
 			// exceeds the hop count (e.g. single-hop requests to Caddy or loopback).
 		}
 
-		const rawXff = readEventHeader(event, 'x-forwarded-for');
-		const xffParts = rawXff
-			? rawXff
-					.split(',')
-					.map((part) => cleanText(part))
-					.filter(Boolean)
-			: [];
-
-		if (xffDepth >= 2 && xffParts.length > 0) {
-			const xffResolved = extractForwardedIp(rawXff, xffDepth);
-			if (xffResolved) return xffResolved;
-		}
-
 		const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
 		if (realIp) return realIp;
 
-		if (xffParts.length !== 1) {
+		const canTrustEdgeHeader =
+			xffParts.length === 0 ||
+			(xffParts.length >= 2 && Boolean(lastHop) && isTrustedProxyIp(lastHop, options));
+		if (canTrustEdgeHeader) {
 			const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
 			if (cfConnectingIp) return cfConnectingIp;
 		}
 
-		const forwardedIp = extractForwardedIp(rawXff, xffDepth);
+		const forwardedIp = extractValidatedForwardedIp(xffParts, xffDepth, options);
 		if (forwardedIp) return forwardedIp;
 
 		return socketIp;

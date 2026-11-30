@@ -472,7 +472,9 @@ export function createDonationIntentCoordinator({
 			paymentIntentId === targetIntentId &&
 			doesSnapshotMatchState(snapshot, getState());
 
+		let requestDispatched = false;
 		try {
+			requestDispatched = true;
 			const response = await fetchImpl(updateIntentUrl, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -513,8 +515,17 @@ export function createDonationIntentCoordinator({
 
 			return getInternalState();
 		} catch (err) {
+			let stateChanged = false;
 			if (inFlight?.id === requestId) {
 				inFlight = null;
+				stateChanged = true;
+			}
+			if (requestDispatched && paymentIntentId === targetIntentId) {
+				preparedSignature = '';
+				preparedAmount = '';
+				stateChanged = true;
+			}
+			if (stateChanged) {
 				emit();
 			}
 			if (abortController.signal.aborted || err?.name === 'AbortError') {

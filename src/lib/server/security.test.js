@@ -5,8 +5,10 @@ import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
 import {
 	enforceRateLimit,
 	fetchPublicHttp,
+	hasTrustedProxyHeaders,
 	isPrivateIp,
 	isPublicHttpUrl,
+	isTrustedProxyIp,
 	normalizeIpAddress,
 	readFormData,
 	resolveClientAddress,
@@ -346,4 +348,151 @@ test('normalizeIpAddress canonicalizes IPv4/IPv6 variants and resolveClientAddre
 		})
 	};
 	assert.equal(resolveClientAddress(missingAdapterAddressEvent), 'unknown');
+});
+
+test('multi-hop X-Forwarded-For validation stops at untrusted direct-to-Caddy hops while traversing Cloudflare IPv4/IPv6 and custom proxy CIDRs', () => {
+	assert.equal(isTrustedProxyIp('172.70.42.10'), true);
+	assert.equal(isTrustedProxyIp('104.16.12.34'), true);
+	assert.equal(isTrustedProxyIp('2606:4700::6810:1234'), true);
+	assert.equal(isTrustedProxyIp('2a06:98c0::1'), true);
+	assert.equal(isTrustedProxyIp('172.18.0.5'), true);
+	assert.equal(isTrustedProxyIp('127.0.0.1'), true);
+	assert.equal(isTrustedProxyIp('198.51.100.42'), false);
+	assert.equal(isTrustedProxyIp('2001:4860:4860::8888'), false);
+	assert.equal(isTrustedProxyIp('198.51.100.42', { trustedProxyCidrs: ['198.51.100.0/24'] }), true);
+
+	const previousDepth = process.env.XFF_DEPTH;
+	process.env.XFF_DEPTH = '2';
+	try {
+		// Direct-to-Caddy caller bypassing Cloudflare with rotating spoofed X-Forwarded-For:
+		// adapter-node forwardedAddress(depth=2) returns the spoofed token, but resolveClientAddress
+		// stops at the untrusted rightmost hop (198.51.100.42).
+		const directBypassCallerIp = '198.51.100.42';
+		const directBypassBucket = `direct-caddy-bypass-${Date.now()}`;
+		for (let attempt = 1; attempt <= 12; attempt += 1) {
+			const spoofedXff = `203.0.113.${attempt}, ${directBypassCallerIp}`;
+			const event = {
+				request: new Request('https://3fp.org/api/donations/create-payment-intent', {
+					method: 'POST',
+					headers: {
+						'x-forwarded-for': spoofedXff,
+						'x-real-ip': directBypassCallerIp,
+						'cf-connecting-ip': `203.0.113.${attempt}`,
+						'cf-ipcountry': 'US',
+						'cf-region-code': 'CA'
+					}
+				}),
+				platform: {
+					req: {
+						socket: { remoteAddress: '172.18.0.5' },
+						headers: {
+							'x-forwarded-for': spoofedXff,
+							'x-real-ip': directBypassCallerIp,
+							'cf-connecting-ip': `203.0.113.${attempt}`
+						}
+					}
+				},
+				getClientAddress: () =>
+					forwardedAddress({
+						header: 'x-forwarded-for',
+						value: spoofedXff,
+						depth: 2,
+						envPrefix: ''
+					})
+			};
+
+			assert.equal(hasTrustedProxyHeaders(event), false);
+			assert.equal(resolveClientAddress(event), directBypassCallerIp);
+			assert.equal(
+				enforceRateLimit(event, { name: directBypassBucket, limit: 12, windowMs: 600_000 }),
+				null
+			);
+		}
+
+		const thirteenthSpoofedXff = `192.0.2.99, ${directBypassCallerIp}`;
+		const blockedBypass = enforceRateLimit(
+			{
+				request: new Request('https://3fp.org/api/donations/create-payment-intent', {
+					method: 'POST',
+					headers: {
+						'x-forwarded-for': thirteenthSpoofedXff,
+						'x-real-ip': directBypassCallerIp,
+						'cf-connecting-ip': '192.0.2.99'
+					}
+				}),
+				platform: {
+					req: {
+						socket: { remoteAddress: '172.18.0.5' },
+						headers: { 'x-forwarded-for': thirteenthSpoofedXff }
+					}
+				},
+				getClientAddress: () =>
+					forwardedAddress({
+						header: 'x-forwarded-for',
+						value: thirteenthSpoofedXff,
+						depth: 2,
+						envPrefix: ''
+					})
+			},
+			{ name: directBypassBucket, limit: 12, windowMs: 600_000 }
+		);
+		assert.ok(blockedBypass);
+		assert.equal(blockedBypass.status, 429);
+
+		// Legitimate Cloudflare IPv6 edge hop resolves the IPv6 visitor address and trusts edge headers
+		const ipv6Xff = '2001:4860:4860::8888, 2606:4700::6810:1234';
+		const ipv6Event = {
+			request: new Request('https://3fp.org/api/location/region', {
+				headers: {
+					'x-forwarded-for': ipv6Xff,
+					'cf-ipcountry': 'US',
+					'cf-region-code': 'WA'
+				}
+			}),
+			platform: {
+				req: {
+					socket: { remoteAddress: '172.18.0.5' },
+					headers: { 'x-forwarded-for': ipv6Xff }
+				}
+			},
+			getClientAddress: () =>
+				forwardedAddress({
+					header: 'x-forwarded-for',
+					value: ipv6Xff,
+					depth: 2,
+					envPrefix: ''
+				})
+		};
+		assert.equal(hasTrustedProxyHeaders(ipv6Event), true);
+		assert.equal(resolveClientAddress(ipv6Event), '2001:4860:4860::8888');
+
+		// Even when xffDepth=1, an untrusted rightmost X-Forwarded-For hop prevents cf-connecting-ip spoofing
+		const depthOneBypassEvent = {
+			request: new Request('https://3fp.org/api/donations/create-payment-intent', {
+				method: 'POST',
+				headers: {
+					'x-forwarded-for': '203.0.113.99, 198.51.100.42',
+					'cf-connecting-ip': '203.0.113.99'
+				}
+			}),
+			platform: {
+				req: {
+					socket: { remoteAddress: '172.18.0.5' },
+					headers: {
+						'x-forwarded-for': '203.0.113.99, 198.51.100.42',
+						'cf-connecting-ip': '203.0.113.99'
+					}
+				}
+			},
+			getClientAddress: () => '203.0.113.99'
+		};
+		assert.equal(hasTrustedProxyHeaders(depthOneBypassEvent), false);
+		assert.equal(resolveClientAddress(depthOneBypassEvent, { xffDepth: 1 }), '198.51.100.42');
+	} finally {
+		if (previousDepth === undefined) {
+			delete process.env.XFF_DEPTH;
+		} else {
+			process.env.XFF_DEPTH = previousDepth;
+		}
+	}
 });
