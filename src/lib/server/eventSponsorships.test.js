@@ -7,10 +7,19 @@ import {
 	isMissingSponsorshipSchemaError,
 	listGroupSponsorshipRequestsCore,
 	loadActiveEventSponsorshipRequestCore,
+	loadVolunteerSponsorshipPreviewCore,
 	resolveUpdatedRideHostUserId,
 	reviewEventSponsorshipRequestCore,
-	shouldAuthorizeRideHostGroupChange
+	sanitizeRideSponsorshipPreview,
+	shouldAuthorizeRideHostGroupChange,
+	verifyPendingSponsorshipPreviewCore
 } from './eventSponsorshipsCore.js';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, '../../..');
 
 function createInMemorySponsorshipDb() {
 	const state = {
@@ -75,9 +84,21 @@ function createInMemorySponsorshipDb() {
 				contact_email: 'alex@organizer.example'
 			}
 		],
+		/** @type {Record<string, any>[]} */
 		volunteer_events: [],
+		/** @type {Record<string, any>[]} */
+		volunteer_event_types: [],
+		/** @type {Record<string, any>[]} */
+		volunteer_opportunities: [],
+		/** @type {Record<string, any>[]} */
+		volunteer_opportunity_shifts: [],
+		/** @type {Record<string, any>[]} */
+		volunteer_custom_questions: [],
+		/** @type {Record<string, any>[]} */
 		activity_hosts: [],
+		/** @type {Record<string, any>[]} */
 		volunteer_event_hosts: [],
+		/** @type {Record<string, any>[]} */
 		event_sponsorship_requests: []
 	};
 
@@ -513,4 +534,530 @@ test('pre-migration missing schema (42P01 / PGRST205) degrades gracefully withou
 	assert.equal(reviewRes.ok, false);
 	assert.equal(reviewRes.status, 503);
 	assert.equal(reviewRes.code, 'SPONSORSHIP_SCHEMA_UNAVAILABLE');
+});
+
+test('multi-save draft transitions keep a single volunteer_events row, send one sponsorship email, and preserve published status on edit saves', async () => {
+	const db = createInMemorySponsorshipDb();
+	const sentEmails = [];
+	const sendEmailStub = async (payload) => {
+		sentEmails.push(payload);
+	};
+
+	// First draft save on /volunteer/new creates a single draft volunteer_events record
+	await db.client
+		.from('volunteer_events')
+		.insert({
+			id: 'vol-draft-1',
+			title: 'Canal Path Cleanup',
+			slug: 'canal-path-cleanup',
+			status: 'draft',
+			event_start: '2026-12-12T15:00:00.000Z',
+			event_end: '2026-12-12T18:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		})
+		.single();
+
+	const firstSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-draft-1',
+		groupId: 'group-claimed',
+		message: 'Initial draft request for cleanup supplies',
+		sendEmailFn: sendEmailStub
+	});
+	assert.equal(firstSponsorship.ok, true);
+	assert.equal(firstSponsorship.status, 201);
+	assert.equal(sentEmails.length, 1);
+
+	// Subsequent draft saves / Cmd+S on /volunteer/[slug]/edit update the same event in place
+	await db.client
+		.from('volunteer_events')
+		.update({
+			title: 'Canal Path Cleanup & Coffee',
+			status: 'draft',
+			updated_at: '2026-12-01T10:05:00.000Z'
+		})
+		.eq('id', 'vol-draft-1')
+		.single();
+
+	const secondSponsorship = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-draft-1',
+		groupId: 'group-claimed',
+		message: 'Updated shift counts before publishing',
+		sendEmailFn: sendEmailStub
+	});
+	assert.equal(secondSponsorship.ok, true);
+	assert.equal(secondSponsorship.status, 200);
+	assert.equal(secondSponsorship.notified, false);
+
+	// Publishing transitions the existing row to 'published' and later Save changes keeps status = 'published'
+	await db.client
+		.from('volunteer_events')
+		.update({ status: 'published', updated_at: '2026-12-01T10:10:00.000Z' })
+		.eq('id', 'vol-draft-1')
+		.single();
+
+	await db.client
+		.from('volunteer_events')
+		.update({ summary: 'Gloves provided at check-in', updated_at: '2026-12-01T10:15:00.000Z' })
+		.eq('id', 'vol-draft-1')
+		.single();
+
+	assert.equal(db.state.volunteer_events.length, 1);
+	assert.equal(db.state.volunteer_events[0].slug, 'canal-path-cleanup');
+	assert.equal(db.state.volunteer_events[0].status, 'published');
+	assert.equal(sentEmails.length, 1);
+
+	// Verify route and form contracts for redirect, navigation lock, and status preservation
+	const volunteerNewSource = readFileSync(
+		resolve(repoRoot, 'src/routes/volunteer/new/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		volunteerNewSource,
+		/goto\(`\/volunteer\/\$\{encodeURIComponent\(createdEvent\.slug\)\}\/edit`,\s*\{\s*replaceState:\s*true\s*\}\)/
+	);
+	assert.match(volunteerNewSource, /if\s*\(saving\s*\|\|\s*navigatingAfterSave\)\s*return;/);
+
+	const volunteerFormSource = readFileSync(
+		resolve(repoRoot, 'src/lib/components/volunteer/VolunteerEventForm.svelte'),
+		'utf8'
+	);
+	assert.match(volunteerFormSource, /Save changes/);
+	assert.match(volunteerFormSource, /!isEditMode\s*\|\|\s*isDraftStatus/);
+
+	const volunteerEditSource = readFileSync(
+		resolve(repoRoot, 'src/routes/volunteer/[slug]/edit/+page.svelte'),
+		'utf8'
+	);
+	assert.match(volunteerEditSource, /<svelte:window\s+onkeydown=\{handleKeydown\}\s*\/>/);
+	assert.doesNotMatch(volunteerEditSource, /eventDetails\.status\s*=\s*'draft'/);
+});
+
+test('staged host preservation avoids premature host_group_id clears and prevents SQLSTATE 42501 co-host lockouts', async () => {
+	const db = createInMemorySponsorshipDb();
+	const externalGroup = {
+		id: 'group-external-2',
+		name: 'Sonoran Velo',
+		slug: 'sonoran-velo',
+		city: 'Scottsdale',
+		state_region: 'AZ',
+		public_contact_email: 'info@sonoranvelo.example'
+	};
+	db.state.groups.push(externalGroup);
+	db.state.group_members.push({
+		group_id: 'group-external-2',
+		user_id: 'other-owner-2',
+		role: 'owner'
+	});
+
+	db.state.volunteer_events.push({
+		id: 'vol-affiliated-1',
+		title: 'Desert Aid Station',
+		slug: 'desert-aid-station',
+		status: 'published',
+		event_start: '2026-12-20T14:00:00.000Z',
+		event_end: '2026-12-20T19:00:00.000Z',
+		timezone: 'America/Phoenix',
+		host_user_id: 'club-owner-1',
+		created_by_user_id: 'club-owner-1',
+		host_group_id: 'group-claimed',
+		contact_email: 'jordan@club.example'
+	});
+	db.state.volunteer_event_hosts.push({
+		event_id: 'vol-affiliated-1',
+		user_id: 'organizer-1'
+	});
+
+	// Simulate private.authorize_event_host_group_change() trigger for authenticated co-host updates
+	function simulateCohostEventUpdate(actorUserId, patch) {
+		const current = db.state.volunteer_events[0];
+		const nextHostGroupId =
+			patch.host_group_id !== undefined ? patch.host_group_id : current.host_group_id;
+		const changed = String(current.host_group_id ?? '') !== String(nextHostGroupId ?? '');
+		if (changed && nextHostGroupId !== null) {
+			const managesNextGroup = db.state.group_members.some(
+				(m) =>
+					m.group_id === nextHostGroupId &&
+					m.user_id === actorUserId &&
+					(m.role === 'owner' || m.role === 'admin')
+			);
+			if (!managesNextGroup) {
+				const err = new Error('Not authorized to attach event to host group');
+				/** @type {any} */ (err).code = '42501';
+				throw err;
+			}
+		}
+		Object.assign(current, patch);
+	}
+
+	// Co-host stages an UNCLAIMED or EXTERNAL group locally: eventDetails.hostGroupId remains 'group-claimed'
+	let localHostGroupId = db.state.volunteer_events[0].host_group_id;
+	let stagedSponsorshipGroupId = 'group-external-2';
+	assert.equal(stagedSponsorshipGroupId, 'group-external-2');
+
+	// Background autosave runs while staging is open -> host_group_id is unchanged, no 42501
+	simulateCohostEventUpdate('organizer-1', {
+		title: 'Desert Aid Station (Updated)',
+		host_group_id: localHostGroupId
+	});
+	assert.equal(db.state.volunteer_events[0].host_group_id, 'group-claimed');
+
+	// Co-host clicks Cancel on staging -> staging clears and host_group_id stays 'group-claimed' without 42501
+	stagedSponsorshipGroupId = '';
+	simulateCohostEventUpdate('organizer-1', {
+		summary: 'Restored original club card cleanly',
+		host_group_id: localHostGroupId
+	});
+	assert.equal(stagedSponsorshipGroupId, '');
+	assert.equal(db.state.volunteer_events[0].host_group_id, 'group-claimed');
+
+	// Explicit confirmation submits sponsorship request -> server resets host_group_id to null via serviceSupabase
+	const sponsorshipRes = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-affiliated-1',
+		groupId: 'group-external-2'
+	});
+	assert.equal(sponsorshipRes.ok, true);
+	assert.equal(db.state.volunteer_events[0].host_group_id, null);
+
+	// Client syncs localHostGroupId = null with skipAutosave so later co-host edits never send stale 'group-claimed'
+	localHostGroupId = null;
+	assert.doesNotThrow(() => {
+		simulateCohostEventUpdate('organizer-1', {
+			summary: 'Follow-up edit after sponsorship submission',
+			host_group_id: localHostGroupId
+		});
+	});
+	assert.equal(db.state.volunteer_events[0].host_group_id, null);
+
+	const selectorSource = readFileSync(
+		resolve(repoRoot, 'src/lib/components/groups/HostOrganizationSelector.svelte'),
+		'utf8'
+	);
+	assert.match(selectorSource, /function cancelStaging\(\)/);
+	assert.match(selectorSource, /onHostGroupChange\('',\s*\{\s*skipAutosave:\s*true\s*\}\)/);
+
+	const rideEditorSource = readFileSync(
+		resolve(repoRoot, 'src/lib/components/ride/RideEditor.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(
+		rideEditorSource,
+		/function handleSponsorshipChange[\s\S]{0,220}hostGroupId:\s*''/
+	);
+});
+
+test('draft sponsorship previews authorize target club managers, sanitize private fields, block unauthorized viewers, and degrade on missing schema', async () => {
+	const db = createInMemorySponsorshipDb();
+
+	// Create a draft ride and a draft volunteer event under personal hosting (host_group_id = null)
+	db.state.activity_events.push({
+		id: 'ride-draft-preview',
+		activity_type: 'ride',
+		title: 'Draft Moonlight Ride',
+		slug: 'draft-moonlight-ride',
+		status: 'draft',
+		starts_at: '2026-12-18T02:00:00.000Z',
+		ends_at: '2026-12-18T04:00:00.000Z',
+		timezone: 'America/Phoenix',
+		host_user_id: 'organizer-1',
+		created_by_user_id: 'organizer-1',
+		host_group_id: null,
+		contact_email: 'private-ride-host@organizer.example'
+	});
+
+	db.state.volunteer_events.push({
+		id: 'vol-draft-preview',
+		title: 'Draft Bike Valet',
+		slug: 'draft-bike-valet',
+		status: 'draft',
+		summary: 'Secure bike parking for festival attendees',
+		description: 'Volunteers check in bikes and hand out claim tags.',
+		event_type_slug: 'marshal',
+		event_start: '2026-12-19T16:00:00.000Z',
+		event_end: '2026-12-19T21:00:00.000Z',
+		timezone: 'America/Phoenix',
+		location_name: 'Civic Space Park',
+		host_user_id: 'organizer-1',
+		created_by_user_id: 'organizer-1',
+		host_group_id: null,
+		contact_email: 'private-vol-host@organizer.example',
+		contact_phone: '602-555-0199'
+	});
+	db.state.volunteer_event_types.push({
+		slug: 'marshal',
+		event_type: 'Course Marshal',
+		description: 'Event support'
+	});
+	db.state.volunteer_opportunities.push({
+		id: 'opp-valet-1',
+		event_id: 'vol-draft-preview',
+		title: 'Valet Intake Crew',
+		opportunity_type: 'coordination',
+		min_volunteers: 2,
+		max_volunteers: 6
+	});
+	db.state.volunteer_opportunity_shifts.push({
+		id: 'shift-valet-1',
+		opportunity_id: 'opp-valet-1',
+		starts_at: '2026-12-19T16:00:00.000Z',
+		ends_at: '2026-12-19T18:30:00.000Z',
+		timezone: 'America/Phoenix',
+		capacity: 4
+	});
+	db.state.volunteer_custom_questions.push({
+		id: 'question-valet-1',
+		event_id: 'vol-draft-preview',
+		field_key: 'tshirt_size',
+		label: 'T-shirt size',
+		field_type: 'select',
+		options: ['S', 'M', 'L'],
+		is_required: false,
+		position: 0
+	});
+
+	const rideReq = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'ride',
+		eventId: 'ride-draft-preview',
+		groupId: 'group-claimed',
+		message: 'Please preview our route before publishing'
+	});
+	assert.equal(rideReq.ok, true);
+
+	const volReq = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'organizer-1', email: 'alex@organizer.example' },
+		eventType: 'volunteer',
+		eventId: 'vol-draft-preview',
+		groupId: 'group-claimed',
+		message: 'Please review shifts before we open signups'
+	});
+	assert.equal(volReq.ok, true);
+
+	// Queue exposes eventStatus = 'draft' and public paths so GroupSponsorshipQueue can badge and link them
+	const queueItems = await listGroupSponsorshipRequestsCore({
+		serviceSupabase: db.client,
+		groupId: 'group-claimed',
+		group: db.state.groups[0]
+	});
+	assert.equal(queueItems.length, 2);
+	assert.ok(queueItems.every((item) => Boolean(item && item.eventStatus === 'draft')));
+
+	// Target club owner gets authorized preview for both pending draft ride and volunteer event
+	const ridePreviewAuth = await verifyPendingSponsorshipPreviewCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		userId: 'club-owner-1',
+		eventType: 'ride',
+		slug: 'draft-moonlight-ride'
+	});
+	assert.ok(ridePreviewAuth);
+	assert.equal(ridePreviewAuth.event.id, 'ride-draft-preview');
+	assert.equal(ridePreviewAuth.group?.slug, 'desert-wheelmen');
+
+	const volPreviewAuth = await verifyPendingSponsorshipPreviewCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		userId: 'club-owner-1',
+		eventType: 'volunteer',
+		slug: 'draft-bike-valet'
+	});
+	assert.ok(volPreviewAuth);
+	assert.equal(volPreviewAuth.event.id, 'vol-draft-preview');
+	assert.equal(volPreviewAuth.group?.name, 'Desert Wheelmen');
+
+	// Sanitized ride preview strips private emails, phones, RSVPs, and email templates
+	const sanitizedRide = sanitizeRideSponsorshipPreview({
+		activity: {
+			id: 'ride-draft-preview',
+			title: 'Draft Moonlight Ride',
+			status: 'draft',
+			contact_email: 'private-ride-host@organizer.example',
+			contact_phone: '602-555-0100'
+		},
+		canManageRsvps: true,
+		occurrences: [
+			{
+				id: 'occ-1',
+				starts_at: '2026-12-18T02:00:00.000Z',
+				rsvps: [{ id: 'rsvp-1', participant_email: 'secret@rider.example' }]
+			}
+		],
+		hosts: [
+			{
+				userId: 'organizer-1',
+				profile: {
+					userId: 'organizer-1',
+					fullName: 'Alex Rider',
+					email: 'alex@organizer.example'
+				}
+			}
+		],
+		groupManagers: [
+			{
+				userId: 'club-owner-1',
+				role: 'owner',
+				profile: {
+					userId: 'club-owner-1',
+					fullName: 'Jordan Board',
+					email: 'jordan@club.example'
+				}
+			}
+		],
+		emailTemplates: [{ id: 'tmpl-1', subject: 'Private reminder' }]
+	});
+	assert.ok(sanitizedRide);
+	assert.equal(sanitizedRide.canManageRsvps, false);
+	assert.equal(sanitizedRide.activity.contact_email, null);
+	assert.equal(sanitizedRide.activity.contact_phone, null);
+	assert.deepEqual(sanitizedRide.occurrences[0].rsvps, []);
+	assert.equal(sanitizedRide.hosts[0].profile?.fullName, 'Alex Rider');
+	assert.equal(sanitizedRide.hosts[0].profile?.email, null);
+	assert.equal(sanitizedRide.groupManagers[0].profile?.email, null);
+	assert.deepEqual(sanitizedRide.emailTemplates, []);
+
+	// Sanitized volunteer preview loads shifts & questions via serviceSupabase while omitting PII and management flags
+	const volPreviewPayload = await loadVolunteerSponsorshipPreviewCore({
+		serviceSupabase: db.client,
+		eventId: volPreviewAuth.event.id
+	});
+	assert.ok(volPreviewPayload);
+	assert.equal(volPreviewPayload.isSponsorshipPreview, true);
+	assert.equal(volPreviewPayload.canManage, false);
+	assert.equal(volPreviewPayload.canManageEvent, false);
+	assert.equal(volPreviewPayload.draftForbidden, false);
+	assert.equal(volPreviewPayload.event.contact_email, null);
+	assert.equal(volPreviewPayload.event.contact_phone, null);
+	assert.equal(volPreviewPayload.organizerEmail, '');
+	assert.deepEqual(volPreviewPayload.signups, []);
+	assert.deepEqual(volPreviewPayload.profiles, []);
+	assert.equal(volPreviewPayload.opportunities.length, 1);
+	assert.equal(volPreviewPayload.opportunities[0].shifts.length, 1);
+	assert.equal(volPreviewPayload.customQuestions.length, 1);
+
+	// Anonymous visitors, unrelated users, and managers of other groups are denied preview access
+	assert.equal(
+		await verifyPendingSponsorshipPreviewCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			userId: null,
+			eventType: 'volunteer',
+			slug: 'draft-bike-valet'
+		}),
+		null
+	);
+	assert.equal(
+		await verifyPendingSponsorshipPreviewCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			userId: 'random-visitor-99',
+			eventType: 'volunteer',
+			slug: 'draft-bike-valet'
+		}),
+		null
+	);
+	assert.equal(
+		await verifyPendingSponsorshipPreviewCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			userId: 'organizer-1',
+			eventType: 'ride',
+			slug: 'draft-moonlight-ride'
+		}),
+		null
+	);
+
+	// Declined requests no longer grant draft preview access
+	assert.ok(rideReq.data);
+	await reviewEventSponsorshipRequestCore({
+		supabase: db.client,
+		serviceSupabase: db.client,
+		user: { id: 'club-owner-1' },
+		groupSlug: 'desert-wheelmen',
+		requestId: rideReq.data.id,
+		decision: 'decline'
+	});
+	assert.equal(
+		await verifyPendingSponsorshipPreviewCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			userId: 'club-owner-1',
+			eventType: 'ride',
+			slug: 'draft-moonlight-ride'
+		}),
+		null
+	);
+
+	// Pre-migration missing schema (42P01 / PGRST205) degrades cleanly to null without throwing HTTP 500
+	const missingSchemaClient = {
+		from(table) {
+			if (table !== 'event_sponsorship_requests') {
+				return db.client.from(table);
+			}
+			const missingErr = {
+				code: '42P01',
+				message: 'relation "public.event_sponsorship_requests" does not exist'
+			};
+			const chain = {
+				select: () => chain,
+				eq: () => chain,
+				order: () => chain,
+				limit: () => chain,
+				then: (resolve, reject) =>
+					Promise.resolve({ data: null, error: missingErr }).then(resolve, reject)
+			};
+			return chain;
+		}
+	};
+	assert.equal(
+		await verifyPendingSponsorshipPreviewCore({
+			supabase: missingSchemaClient,
+			serviceSupabase: missingSchemaClient,
+			userId: 'club-owner-1',
+			eventType: 'volunteer',
+			slug: 'draft-bike-valet'
+		}),
+		null
+	);
+
+	// Verify merged SeoHead noindex/nofollow and desktop occurrence action guards on preview routes
+	const ridePageSource = readFileSync(
+		resolve(repoRoot, 'src/routes/ride/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		ridePageSource,
+		/<SeoHead[\s\S]*?noindex=\{isSponsorshipPreview \|\| activity\?\.status === 'draft'\}[\s\S]*?nofollow=\{isSponsorshipPreview \|\| activity\?\.status === 'draft'\}/
+	);
+	assert.match(
+		ridePageSource,
+		/\{#if !isSponsorshipPreview && selectedOccurrence\}[\s\S]*?data-testid="desktop-occurrence-actions"/
+	);
+
+	const volunteerPageSource = readFileSync(
+		resolve(repoRoot, 'src/routes/volunteer/[slug]/+page.svelte'),
+		'utf8'
+	);
+	assert.match(
+		volunteerPageSource,
+		/<SeoHead[\s\S]*?noindex=\{isSponsorshipPreview \|\| event\.status === 'draft' \|\| draftRestricted \|\| authRequired\}[\s\S]*?nofollow=\{isSponsorshipPreview \|\| event\.status === 'draft'\}/
+	);
 });

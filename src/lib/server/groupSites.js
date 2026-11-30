@@ -5,8 +5,7 @@ import {
 	buildGroupNewsView,
 	getGroupNewsProfilesMap,
 	getGroupNewsPostBySlug,
-	listPublishedGroupNewsSummaries,
-	listPublishedGroupNewsPosts
+	listPublishedGroupNewsSummaries
 } from '#lib/server/groupNews';
 import { normalizeVolunteerEvents } from '#lib/volunteer/event-utils';
 import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
@@ -801,47 +800,101 @@ async function loadRides(fetchImpl, groupId, limit = 4) {
 		);
 		if (!response.ok) return [];
 		const payload = await response.json().catch(() => ({}));
-		return Array.isArray(payload?.data) ? payload.data.slice(0, limit) : [];
-	} catch {
-		return [];
-	}
-}
-
-async function loadAllPublishedRides(fetchImpl, limit = 200) {
-	try {
-		const response = await fetchImpl('/api/rides');
-		if (!response.ok) return [];
-		const payload = await response.json().catch(() => ({}));
 		const rows = Array.isArray(payload?.data) ? payload.data : [];
-		return rows.slice(0, limit);
+		const normalizedGroupId = cleanText(groupId).toLowerCase();
+		return rows
+			.filter((ride) => {
+				if (!normalizedGroupId) return true;
+				const rideGroupId = cleanText(ride?.hostGroupId ?? ride?.group?.id).toLowerCase();
+				return !rideGroupId || rideGroupId === normalizedGroupId;
+			})
+			.slice(0, limit);
 	} catch {
 		return [];
 	}
 }
 
-function buildMicrositeRideWidgetRides({ allRides, group, siteConfig }) {
-	if (!siteConfig?.ride_widget_enabled) return [];
-	const hostScope = cleanText(siteConfig.ride_widget_host_scope) || 'group_only';
-	const selectedGroupIds = Array.isArray(siteConfig.ride_widget_group_ids)
+/**
+ * @param {any} rides
+ * @param {{ group?: any, siteConfig?: any }} [options]
+ */
+function filterRidesByMicrositeHostScope(rides, { group = null, siteConfig = null } = {}) {
+	const rows = Array.isArray(rides) ? rides : [];
+	const hostScope = cleanText(siteConfig?.ride_widget_host_scope) || 'group_only';
+	const selectedGroupIds = Array.isArray(siteConfig?.ride_widget_group_ids)
 		? siteConfig.ride_widget_group_ids
 				.map((value) => cleanText(value).toLowerCase())
 				.filter(Boolean)
 		: [];
-	const widgetConfig = siteConfig?.ride_widget_config || {};
 
 	if (hostScope === 'group_only') {
-		return filterRidesForWidget(allRides, {
-			...widgetConfig,
-			organizationSlug: cleanText(group?.slug).toLowerCase()
-		}).slice(0, 24);
+		const targetGroupId = cleanText(group?.id).toLowerCase();
+		const targetGroupSlug = cleanText(group?.slug).toLowerCase();
+		return rows.filter((ride) => {
+			const rideGroupId = cleanText(ride?.hostGroupId ?? ride?.group?.id).toLowerCase();
+			const rideGroupSlug = cleanText(ride?.group?.slug).toLowerCase();
+			if (targetGroupId && rideGroupId === targetGroupId) return true;
+			if (targetGroupSlug && rideGroupSlug === targetGroupSlug) return true;
+			return false;
+		});
 	}
+
 	if (hostScope === 'selected_groups' && selectedGroupIds.length) {
 		const selected = new Set(selectedGroupIds);
-		return filterRidesForWidget(allRides, widgetConfig)
-			.filter((ride) => selected.has(cleanText(ride?.group?.id).toLowerCase()))
-			.slice(0, 24);
+		return rows.filter((ride) =>
+			selected.has(cleanText(ride?.hostGroupId ?? ride?.group?.id).toLowerCase())
+		);
 	}
-	return filterRidesForWidget(allRides, widgetConfig).slice(0, 24);
+
+	return rows;
+}
+
+export async function loadAllPublishedRides(fetchImpl, optionsOrLimit = {}) {
+	const options =
+		typeof optionsOrLimit === 'number' ? { limit: optionsOrLimit } : optionsOrLimit || {};
+	const { group = null, siteConfig = null, limit = 240 } = options;
+	try {
+		const hostScope = cleanText(siteConfig?.ride_widget_host_scope) || 'group_only';
+		const groupId = cleanText(group?.id);
+		const url =
+			siteConfig && hostScope === 'group_only' && groupId
+				? `/api/rides?${new URLSearchParams({ host_group_id: groupId }).toString()}`
+				: '/api/rides';
+		const response = await fetchImpl(url);
+		if (!response.ok) return [];
+		const payload = await response.json().catch(() => ({}));
+		const rows = Array.isArray(payload?.data) ? payload.data : [];
+		const scopedRows = siteConfig
+			? filterRidesByMicrositeHostScope(rows, { group, siteConfig })
+			: rows;
+		return Number.isFinite(limit) && limit > 0 ? scopedRows.slice(0, limit) : scopedRows;
+	} catch {
+		return [];
+	}
+}
+
+export function buildMicrositeRideWidgetRides({
+	allRides,
+	group,
+	siteConfig,
+	hasRideCalendarBlock = false,
+	limit = 240
+}) {
+	if (!siteConfig?.ride_widget_enabled && !hasRideCalendarBlock) return [];
+	const hostScope = cleanText(siteConfig?.ride_widget_host_scope) || 'group_only';
+	const widgetConfig = siteConfig?.ride_widget_config || {};
+	const scopedRides = filterRidesByMicrositeHostScope(allRides, { group, siteConfig });
+
+	if (hostScope === 'group_only') {
+		const filtered = filterRidesForWidget(scopedRides, {
+			...widgetConfig,
+			organizationSlug: cleanText(group?.slug).toLowerCase()
+		});
+		return Number.isFinite(limit) && limit > 0 ? filtered.slice(0, limit) : filtered;
+	}
+
+	const filtered = filterRidesForWidget(scopedRides, widgetConfig);
+	return Number.isFinite(limit) && limit > 0 ? filtered.slice(0, limit) : filtered;
 }
 
 async function fetchApiList(fetchImpl, resource, params = {}) {
@@ -991,18 +1044,6 @@ function internalizeTbagAssetBuckets(assetBuckets = []) {
 		document_assets: mapAssets(bucket.document_assets),
 		link_assets: mapAssets(bucket.link_assets)
 	}));
-}
-
-export async function loadMicrositeNewsViews(groupId) {
-	const db = pickGroupSiteClient();
-	const posts = await listPublishedGroupNewsPosts(db, groupId);
-	const profileIds = Array.from(
-		new Set(
-			posts.flatMap((post) => [post.created_by_user_id, post.updated_by_user_id]).filter(Boolean)
-		)
-	);
-	const profiles = await getGroupNewsProfilesMap(db, profileIds);
-	return Promise.all(posts.map((post) => buildGroupNewsView(post, { profiles })));
 }
 
 export async function loadMicrositeNewsArchive(
@@ -1155,7 +1196,9 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 					.catch(() => [])
 			: Promise.resolve([]),
 		needsRides ? loadRides(fetchImpl, group.id, 4) : Promise.resolve([]),
-		needsAllRides ? loadAllPublishedRides(fetchImpl, 240) : Promise.resolve([]),
+		needsAllRides
+			? loadAllPublishedRides(fetchImpl, { group, siteConfig, limit: 240 })
+			: Promise.resolve([]),
 		needsVolunteer ? loadVolunteerEvents(fetchImpl, group.id, 4) : Promise.resolve([]),
 		needsMembership
 			? loadMembershipSummary(fetchImpl, group.slug)
@@ -1173,7 +1216,13 @@ async function loadGroupMicrositeUncached({ siteSlug, fetch: fetchImpl, url, pub
 	]);
 	const assetBuckets = isTbagSite ? internalizeTbagAssetBuckets(rawAssetBuckets) : rawAssetBuckets;
 
-	const widgetRides = buildMicrositeRideWidgetRides({ allRides, group, siteConfig });
+	const widgetRides = buildMicrositeRideWidgetRides({
+		allRides,
+		group,
+		siteConfig,
+		hasRideCalendarBlock:
+			currentBlockTypes.has('ride_calendar') || allBlockTypes.has('ride_calendar')
+	});
 
 	const photoBucket = assetBuckets.find((bucket) => bucket.slug === 'photos') || null;
 	const rawContactLinks = buildContactLinks(group).filter(

@@ -29,7 +29,7 @@
 
 	function itemClass(item) {
 		const base =
-			'inline-flex min-w-0 max-w-full items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11';
+			'inline-flex min-w-0 max-w-full items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.14em] whitespace-nowrap uppercase hover:no-underline motion-safe:transition pointer-coarse:min-h-11 pointer-coarse:min-w-11';
 		if (isActive(item)) {
 			return `${base} bg-primary-500 text-surface-950`;
 		}
@@ -39,7 +39,7 @@
 		if (item?.tone === 'tertiary') {
 			return `${base} bg-tertiary-500 text-surface-950 hover:bg-primary-500`;
 		}
-		return `${base} border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 border-2`;
+		return `${base} border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 border-2`;
 	}
 </script>
 
@@ -71,7 +71,7 @@
 				<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
 				{title}
 			</span>
-			{@render navItems(sections[0]?.items ?? [], 'max-w-[10rem] truncate sm:max-w-[14rem]')}
+			{@render navItems(sections[0]?.items ?? [], 'max-w-[12rem] truncate sm:max-w-[16.5rem]')}
 		</div>
 
 		{#if sections[1]?.items?.length}

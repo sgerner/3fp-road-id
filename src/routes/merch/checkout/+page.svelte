@@ -16,6 +16,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconX from '@lucide/svelte/icons/x';
 	import { Combobox, Portal, useListCollection } from '@skeletonlabs/skeleton-svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { merchCart } from '#lib/merch/cart';
 	import {
 		createMerchCheckoutController,
@@ -1061,7 +1062,7 @@
 			</form>
 
 			<!-- ── RIGHT: Order Summary + Payment ───────────────────── -->
-			<aside class="bg-surface-950 flex flex-col">
+			<LandmarkAside ariaLabel="Order summary and payment" class="bg-surface-950 flex flex-col">
 				<section
 					id="checkout-summary"
 					class="sticky top-16 flex flex-col gap-6 px-6 py-10 sm:px-10"
@@ -1351,7 +1352,7 @@
 						</span>
 					</div>
 				</section>
-			</aside>
+			</LandmarkAside>
 		</div>
 	{/if}
 </div>

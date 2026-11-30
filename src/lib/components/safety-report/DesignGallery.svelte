@@ -139,6 +139,12 @@
 			placement: 'Group rides, newcomer sessions, community events',
 			customize: 'Local groups, meeting details, pace, and accessibility'
 		},
+		'13-pretest-your-message': {
+			audience: 'Local groups preparing a campaign',
+			action: 'Check a draft with five people before printing it.',
+			placement: 'Planning meetings and volunteer sessions',
+			customize: 'The draft being tested and the audience you ask'
+		},
 		'11-arizona-riding-essentials': {
 			audience: 'New riders and families in Arizona',
 			action: 'Plan a ride with local gear, route, and heat-preparedness guidance.',
