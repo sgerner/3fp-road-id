@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { isTransientAuthError } from '#lib/security/sessionReconciliation';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 import { enforceRateLimit, readJsonBody } from '#lib/server/security';
 
@@ -62,7 +63,14 @@ export async function POST(event) {
 	try {
 		const supabase = createRequestSupabaseClient(accessToken);
 		const { data, error } = await supabase.auth.getUser(accessToken);
-		if (error || !data?.user?.id) {
+		if (error) {
+			if (isTransientAuthError(error)) {
+				console.error('Unable to sync authenticated session:', error);
+				return json({ error: 'Unable to establish an authenticated session.' }, { status: 503 });
+			}
+			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
+		}
+		if (!data?.user?.id) {
 			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
 		}
 		setAccessTokenCookie(event, accessToken);

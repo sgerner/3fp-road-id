@@ -1,7 +1,18 @@
 import { isSafeInternalPath } from './navigation.js';
 
 /**
- * @typedef {'noop' | 'refreshed' | 'redirected' | 'rejected' | 'unauthenticated' | 'cancelled'} SessionReconciliationStatus
+ * @typedef {'synced' | 'rejected' | 'transient_error' | 'skipped'} SessionSyncOutcome
+ */
+
+/**
+ * @typedef {Object} SessionSyncResult
+ * @property {boolean} ok
+ * @property {SessionSyncOutcome} outcome
+ * @property {number | null} status
+ */
+
+/**
+ * @typedef {'noop' | 'refreshed' | 'redirected' | 'rejected' | 'transient_error' | 'unauthenticated' | 'cancelled'} SessionReconciliationStatus
  */
 
 /**
@@ -31,20 +42,80 @@ function normalizeUserId(value) {
 }
 
 /**
+ * @param {SessionSyncResult | boolean | SessionSyncOutcome | null | undefined} value
+ * @returns {SessionSyncResult}
+ */
+function normalizeSessionSyncResult(value) {
+	if (typeof value === 'boolean') {
+		return value
+			? { ok: true, outcome: 'synced', status: 200 }
+			: { ok: false, outcome: 'rejected', status: null };
+	}
+	if (typeof value === 'string') {
+		if (value === 'synced') {
+			return { ok: true, outcome: 'synced', status: 200 };
+		}
+		if (value === 'transient_error' || value === 'skipped') {
+			return { ok: false, outcome: value, status: null };
+		}
+		return { ok: false, outcome: 'rejected', status: null };
+	}
+	if (value && typeof value === 'object') {
+		const status = typeof value.status === 'number' ? value.status : null;
+		if (value.ok === true || value.outcome === 'synced') {
+			return { ok: true, outcome: 'synced', status: status ?? 200 };
+		}
+		if (value.outcome === 'transient_error' || value.outcome === 'skipped') {
+			return { ok: false, outcome: value.outcome, status };
+		}
+		if (value.outcome === 'rejected') {
+			return { ok: false, outcome: 'rejected', status };
+		}
+		if (status !== null && status !== 401 && status !== 403) {
+			return { ok: false, outcome: 'transient_error', status };
+		}
+		return { ok: false, outcome: 'rejected', status };
+	}
+	return { ok: false, outcome: 'transient_error', status: null };
+}
+
+/**
+ * Determine whether an error returned by Supabase Auth or fetch represents a
+ * transient network, rate-limit, or 5xx upstream failure rather than rejected
+ * credentials.
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isTransientAuthError(error) {
+	if (!error || typeof error !== 'object') return false;
+	const candidate = /** @type {Record<string, any>} */ (error);
+	if (candidate.name === 'AuthRetryableFetchError') return true;
+	const status = typeof candidate.status === 'number' ? candidate.status : null;
+	return status === 0 || status === 408 || status === 429 || (status !== null && status >= 500);
+}
+
+/**
  * Sync the browser's access token (or sign-out state) with `/api/auth/session`
  * without ever transmitting or storing refresh tokens in cookies.
+ *
+ * Returns distinct outcomes for accepted syncs (`synced`), rejected credentials
+ * (`rejected` on HTTP 401/403), transient network/server failures
+ * (`transient_error`), and non-browser environments (`skipped`).
  *
  * @param {{ access_token?: string | null } | null | undefined} session
  * @param {typeof fetch} [fetchImpl]
  * @param {boolean} [isBrowser]
- * @returns {Promise<boolean>}
+ * @returns {Promise<SessionSyncResult>}
  */
 export async function syncServerSessionRequest(
 	session,
 	fetchImpl = globalThis.fetch,
 	isBrowser = true
 ) {
-	if (!isBrowser || typeof fetchImpl !== 'function') return false;
+	if (!isBrowser || typeof fetchImpl !== 'function') {
+		return { ok: false, outcome: 'skipped', status: null };
+	}
 
 	const accessToken = typeof session?.access_token === 'string' ? session.access_token.trim() : '';
 	/** @type {RequestInit} */
@@ -62,9 +133,32 @@ export async function syncServerSessionRequest(
 
 	try {
 		const response = await fetchImpl('/api/auth/session', options);
-		return Boolean(response?.ok);
+		const status = typeof response?.status === 'number' ? response.status : null;
+		if (response?.ok) {
+			return {
+				ok: true,
+				outcome: 'synced',
+				status: status ?? 200
+			};
+		}
+		if (accessToken && (status === 401 || status === 403)) {
+			return {
+				ok: false,
+				outcome: 'rejected',
+				status
+			};
+		}
+		return {
+			ok: false,
+			outcome: 'transient_error',
+			status
+		};
 	} catch {
-		return false;
+		return {
+			ok: false,
+			outcome: 'transient_error',
+			status: null
+		};
 	}
 }
 
@@ -181,17 +275,52 @@ export function resolveSafeAuthRedirect(
 }
 
 /**
+ * @param {() => void} callback
+ * @param {number} delayMs
+ * @returns {any}
+ */
+function defaultSetTimer(callback, delayMs) {
+	const handle = setTimeout(callback, delayMs);
+	if (
+		handle &&
+		typeof handle === 'object' &&
+		'unref' in handle &&
+		typeof handle.unref === 'function'
+	) {
+		handle.unref();
+	}
+	return handle;
+}
+
+/**
+ * @param {any} handle
+ */
+function defaultClearTimer(handle) {
+	clearTimeout(handle);
+}
+
+/**
  * Create a single-flight browser-to-server session reconciler that deduplicates
  * concurrent hydration and auth-change events for the same user, validates
- * `auth=required` `returnTo` redirects, and supports logout cancellation.
+ * `auth=required` `returnTo` redirects, retains & retries valid browser sessions
+ * on transient sync failures, and supports logout cancellation.
  *
  * @param {{
- *   syncSessionCookie: (session: any) => Promise<boolean>;
+ *   syncSessionCookie: (session: any) => Promise<SessionSyncResult | boolean | SessionSyncOutcome>;
  *   refreshPageData: () => Promise<any>;
  *   navigateAfterMutation: (path: string) => Promise<any>;
  *   getCurrentUrl?: () => UrlLike;
  *   hasMismatch?: (userId: string) => boolean;
  *   isSafeInternalPathImpl?: (value: unknown) => boolean;
+ *   autoRetry?: boolean;
+ *   getRetrySession?: (() => Promise<any> | any) | null;
+ *   onTransientRetry?: ((info: { userId: string; session: any; attempt: number; forceRefresh: boolean }) => Promise<any> | any) | null;
+ *   onRetrySettled?: ((result: SessionReconciliationResult, session: any) => Promise<any> | any) | null;
+ *   retryBaseDelayMs?: number;
+ *   retryMaxDelayMs?: number;
+ *   maxRetries?: number;
+ *   setTimer?: (callback: () => void, delayMs: number) => any;
+ *   clearTimer?: (handle: any) => void;
  * }} deps
  */
 export function createSessionReconciler({
@@ -200,12 +329,25 @@ export function createSessionReconciler({
 	navigateAfterMutation,
 	getCurrentUrl = () => null,
 	hasMismatch = () => false,
-	isSafeInternalPathImpl = isSafeInternalPath
+	isSafeInternalPathImpl = isSafeInternalPath,
+	autoRetry = undefined,
+	getRetrySession = null,
+	onTransientRetry = null,
+	onRetrySettled = null,
+	retryBaseDelayMs = 1000,
+	retryMaxDelayMs = 16000,
+	maxRetries = 5,
+	setTimer = defaultSetTimer,
+	clearTimer = defaultClearTimer
 }) {
+	const shouldScheduleRetries =
+		autoRetry ?? Boolean(onTransientRetry || getRetrySession || onRetrySettled);
+
 	let currentEpoch = 0;
 	/**
 	 * @type {{
 	 *   userId: string;
+	 *   accessToken: string;
 	 *   epoch: number;
 	 *   forceRefresh: boolean;
 	 *   phase: 'syncing' | 'completing';
@@ -215,6 +357,25 @@ export function createSessionReconciler({
 	let inFlight = null;
 	/** @type {{ epoch: number; userId: string; accessToken: string } | null} */
 	let lastSynced = null;
+	/**
+	 * @type {{
+	 *   epoch: number;
+	 *   userId: string;
+	 *   session: any;
+	 *   forceRefresh: boolean;
+	 *   attempts: number;
+	 * } | null}
+	 */
+	let pendingRetry = null;
+	/** @type {any} */
+	let retryTimer = null;
+
+	function clearPendingRetryTimer() {
+		if (retryTimer !== null) {
+			clearTimer(retryTimer);
+			retryTimer = null;
+		}
+	}
 
 	/**
 	 * @returns {SessionReconciliationResult}
@@ -229,53 +390,40 @@ export function createSessionReconciler({
 		};
 	}
 
-	return {
-		cancel() {
-			currentEpoch += 1;
-			inFlight = null;
-			lastSynced = null;
-		},
+	/**
+	 * @param {{ access_token?: string | null; user?: { id?: string | null } | null } | null | undefined} session
+	 * @param {{ forceRefresh?: boolean; _isScheduledRetry?: boolean }} [options]
+	 * @returns {Promise<SessionReconciliationResult>}
+	 */
+	async function reconcile(session, options = {}) {
+		const requestedForceRefresh = options?.forceRefresh === true;
+		const isScheduledRetry = options?._isScheduledRetry === true;
+		const userId = normalizeUserId(session?.user?.id);
+		const accessToken =
+			typeof session?.access_token === 'string' ? session.access_token.trim() : '';
 
-		/**
-		 * @param {string} [userId]
-		 * @returns {boolean}
-		 */
-		isReconciling(userId) {
-			if (!inFlight || inFlight.epoch !== currentEpoch) return false;
-			if (!userId) return true;
-			return inFlight.userId === normalizeUserId(userId);
-		},
+		if (!userId || !accessToken) {
+			return {
+				status: 'unauthenticated',
+				synced: false,
+				didRedirect: false,
+				didRefresh: false,
+				target: ''
+			};
+		}
 
-		/**
-		 * @param {{ access_token?: string | null; user?: { id?: string | null } | null } | null | undefined} session
-		 * @param {{ forceRefresh?: boolean }} [options]
-		 * @returns {Promise<SessionReconciliationResult>}
-		 */
-		async reconcile(session, options = {}) {
-			const forceRefresh = options?.forceRefresh === true;
-			const userId = normalizeUserId(session?.user?.id);
-			const accessToken =
-				typeof session?.access_token === 'string' ? session.access_token.trim() : '';
-
-			if (!userId || !accessToken) {
-				return {
-					status: 'unauthenticated',
-					synced: false,
-					didRedirect: false,
-					didRefresh: false,
-					target: ''
-				};
+		if (inFlight && inFlight.userId === userId && inFlight.epoch === currentEpoch) {
+			const joinedFlight = inFlight;
+			if (requestedForceRefresh && joinedFlight.phase === 'syncing') {
+				joinedFlight.forceRefresh = true;
 			}
-
-			if (inFlight && inFlight.userId === userId && inFlight.epoch === currentEpoch) {
-				const joinedFlight = inFlight;
-				if (forceRefresh && joinedFlight.phase === 'syncing') {
-					joinedFlight.forceRefresh = true;
-				}
-				const sharedResult = await joinedFlight.promise;
+			const sharedResult = await joinedFlight.promise;
+			if (joinedFlight.epoch !== currentEpoch) {
+				return cancelledResult();
+			}
+			if (joinedFlight.accessToken === accessToken) {
 				if (
-					forceRefresh &&
-					joinedFlight.epoch === currentEpoch &&
+					requestedForceRefresh &&
 					sharedResult.synced &&
 					!sharedResult.didRedirect &&
 					!sharedResult.didRefresh
@@ -295,53 +443,85 @@ export function createSessionReconciler({
 				}
 				return sharedResult;
 			}
+		}
 
-			if (
-				!forceRefresh &&
-				lastSynced &&
-				lastSynced.epoch === currentEpoch &&
-				lastSynced.userId === userId &&
-				lastSynced.accessToken === accessToken &&
-				!resolveSafeAuthRedirect(getCurrentUrl(), { isSafeInternalPathImpl }) &&
-				!hasMismatch(userId)
-			) {
-				return {
-					status: 'noop',
-					synced: true,
-					didRedirect: false,
-					didRefresh: false,
-					target: ''
-				};
-			}
+		clearPendingRetryTimer();
 
-			const epoch = currentEpoch;
-			/**
-			 * @type {{
-			 *   userId: string;
-			 *   epoch: number;
-			 *   forceRefresh: boolean;
-			 *   phase: 'syncing' | 'completing';
-			 *   promise: Promise<SessionReconciliationResult>;
-			 * }}
-			 */
-			const entry = {
-				userId,
-				epoch,
-				forceRefresh,
-				phase: 'syncing',
-				promise: /** @type {any} */ (null)
+		const inheritedForceRefresh = Boolean(
+			pendingRetry &&
+			pendingRetry.epoch === currentEpoch &&
+			(!pendingRetry.userId || pendingRetry.userId === userId) &&
+			pendingRetry.forceRefresh
+		);
+		const effectiveForceRefresh = requestedForceRefresh || inheritedForceRefresh;
+		const previousAttempts =
+			isScheduledRetry &&
+			pendingRetry &&
+			pendingRetry.epoch === currentEpoch &&
+			(!pendingRetry.userId || pendingRetry.userId === userId)
+				? pendingRetry.attempts
+				: 0;
+
+		if (
+			!effectiveForceRefresh &&
+			lastSynced &&
+			lastSynced.epoch === currentEpoch &&
+			lastSynced.userId === userId &&
+			lastSynced.accessToken === accessToken &&
+			!resolveSafeAuthRedirect(getCurrentUrl(), { isSafeInternalPathImpl }) &&
+			!hasMismatch(userId)
+		) {
+			return {
+				status: 'noop',
+				synced: true,
+				didRedirect: false,
+				didRefresh: false,
+				target: ''
 			};
+		}
 
-			entry.promise = (async () => {
+		const epoch = currentEpoch;
+		/**
+		 * @type {{
+		 *   userId: string;
+		 *   accessToken: string;
+		 *   epoch: number;
+		 *   forceRefresh: boolean;
+		 *   phase: 'syncing' | 'completing';
+		 *   promise: Promise<SessionReconciliationResult>;
+		 * }}
+		 */
+		const entry = {
+			userId,
+			accessToken,
+			epoch,
+			forceRefresh: effectiveForceRefresh,
+			phase: 'syncing',
+			promise: /** @type {any} */ (null)
+		};
+
+		entry.promise = (async () => {
+			try {
+				/** @type {SessionSyncResult} */
+				let syncOutcome;
 				try {
-					const synced = Boolean(await syncSessionCookie(session));
-					if (epoch !== currentEpoch) {
-						return cancelledResult();
+					syncOutcome = normalizeSessionSyncResult(await syncSessionCookie(session));
+				} catch {
+					syncOutcome = { ok: false, outcome: 'transient_error', status: null };
+				}
+
+				if (epoch !== currentEpoch) {
+					return cancelledResult();
+				}
+
+				if (!syncOutcome.ok) {
+					if (lastSynced?.userId === userId) {
+						lastSynced = null;
 					}
-					if (!synced) {
-						if (lastSynced?.userId === userId) {
-							lastSynced = null;
-						}
+
+					if (syncOutcome.outcome === 'rejected') {
+						pendingRetry = null;
+						clearPendingRetryTimer();
 						return {
 							status: 'rejected',
 							synced: false,
@@ -351,55 +531,205 @@ export function createSessionReconciler({
 						};
 					}
 
-					lastSynced = { epoch, userId, accessToken };
-					entry.phase = 'completing';
-					const redirectTarget = resolveSafeAuthRedirect(getCurrentUrl(), {
-						isSafeInternalPathImpl
+					scheduleRetryRecord({
+						epoch,
+						userId,
+						session,
+						forceRefresh: entry.forceRefresh,
+						previousAttempts
 					});
-					if (redirectTarget) {
-						await navigateAfterMutation(redirectTarget);
-						if (epoch !== currentEpoch) {
-							return cancelledResult();
-						}
-						return {
-							status: 'redirected',
-							synced: true,
-							didRedirect: true,
-							didRefresh: false,
-							target: redirectTarget
-						};
-					}
-
-					if (entry.forceRefresh || Boolean(hasMismatch(userId))) {
-						await refreshPageData();
-						if (epoch !== currentEpoch) {
-							return cancelledResult();
-						}
-						return {
-							status: 'refreshed',
-							synced: true,
-							didRedirect: false,
-							didRefresh: true,
-							target: ''
-						};
-					}
 
 					return {
-						status: 'noop',
-						synced: true,
+						status: 'transient_error',
+						synced: false,
 						didRedirect: false,
 						didRefresh: false,
 						target: ''
 					};
-				} finally {
-					if (inFlight === entry) {
-						inFlight = null;
-					}
 				}
-			})();
 
-			inFlight = entry;
-			return entry.promise;
+				pendingRetry = null;
+				clearPendingRetryTimer();
+				lastSynced = { epoch, userId, accessToken };
+				entry.phase = 'completing';
+				const redirectTarget = resolveSafeAuthRedirect(getCurrentUrl(), {
+					isSafeInternalPathImpl
+				});
+				if (redirectTarget) {
+					await navigateAfterMutation(redirectTarget);
+					if (epoch !== currentEpoch) {
+						return cancelledResult();
+					}
+					return {
+						status: 'redirected',
+						synced: true,
+						didRedirect: true,
+						didRefresh: false,
+						target: redirectTarget
+					};
+				}
+
+				if (entry.forceRefresh || Boolean(hasMismatch(userId))) {
+					await refreshPageData();
+					if (epoch !== currentEpoch) {
+						return cancelledResult();
+					}
+					return {
+						status: 'refreshed',
+						synced: true,
+						didRedirect: false,
+						didRefresh: true,
+						target: ''
+					};
+				}
+
+				return {
+					status: 'noop',
+					synced: true,
+					didRedirect: false,
+					didRefresh: false,
+					target: ''
+				};
+			} finally {
+				if (inFlight === entry) {
+					inFlight = null;
+				}
+			}
+		})();
+
+		inFlight = entry;
+		return entry.promise;
+	}
+
+	/**
+	 * @param {{
+	 *   epoch: number;
+	 *   userId: string;
+	 *   session: any;
+	 *   forceRefresh: boolean;
+	 *   previousAttempts: number;
+	 * }} params
+	 */
+	function scheduleRetryRecord({ epoch, userId, session, forceRefresh, previousAttempts }) {
+		const nextAttempt = previousAttempts + 1;
+		const retryRecord = {
+			epoch,
+			userId,
+			session,
+			forceRefresh,
+			attempts: nextAttempt
+		};
+		pendingRetry = retryRecord;
+
+		if (shouldScheduleRetries && maxRetries > 0 && nextAttempt <= maxRetries) {
+			const baseDelay = Math.max(0, Number(retryBaseDelayMs) || 0);
+			const maxDelay = Math.max(baseDelay, Number(retryMaxDelayMs) || baseDelay);
+			const delayMs = Math.min(maxDelay, baseDelay * 2 ** (nextAttempt - 1));
+			clearPendingRetryTimer();
+			retryTimer = setTimer(() => {
+				retryTimer = null;
+				if (epoch !== currentEpoch || pendingRetry !== retryRecord) {
+					return;
+				}
+				if (typeof onTransientRetry === 'function') {
+					void Promise.resolve(
+						onTransientRetry({
+							userId,
+							session: retryRecord.session,
+							attempt: nextAttempt,
+							forceRefresh: retryRecord.forceRefresh
+						})
+					).catch(() => {});
+					return;
+				}
+				void (async () => {
+					let nextSession = retryRecord.session;
+					if (typeof getRetrySession === 'function') {
+						try {
+							nextSession = await getRetrySession();
+						} catch {
+							nextSession = retryRecord.session;
+						}
+					}
+					if (epoch !== currentEpoch) return;
+					const retryResult = await reconcile(nextSession, {
+						forceRefresh: retryRecord.forceRefresh,
+						_isScheduledRetry: true
+					});
+					if (epoch === currentEpoch && typeof onRetrySettled === 'function') {
+						await onRetrySettled(retryResult, nextSession);
+					}
+				})().catch(() => {});
+			}, delayMs);
 		}
+	}
+
+	return {
+		cancel() {
+			currentEpoch += 1;
+			clearPendingRetryTimer();
+			pendingRetry = null;
+			inFlight = null;
+			lastSynced = null;
+		},
+
+		/**
+		 * Schedule a transient retry when reading or refreshing the browser session
+		 * itself encountered a temporary network or 5xx error.
+		 *
+		 * @param {{ userId?: string | null; session?: any; forceRefresh?: boolean; isScheduledRetry?: boolean }} [options]
+		 */
+		scheduleTransientRetry(options = {}) {
+			const userId = normalizeUserId(options?.userId);
+			const isScheduledRetry = options?.isScheduledRetry === true;
+			const inheritedForce = Boolean(
+				pendingRetry && pendingRetry.epoch === currentEpoch && pendingRetry.forceRefresh
+			);
+			const previousAttempts =
+				isScheduledRetry && pendingRetry && pendingRetry.epoch === currentEpoch
+					? pendingRetry.attempts
+					: 0;
+			scheduleRetryRecord({
+				epoch: currentEpoch,
+				userId,
+				session: options?.session ?? pendingRetry?.session ?? null,
+				forceRefresh: Boolean(options?.forceRefresh) || inheritedForce,
+				previousAttempts
+			});
+		},
+
+		/**
+		 * @param {string} [userId]
+		 * @returns {boolean}
+		 */
+		isReconciling(userId) {
+			if (!inFlight || inFlight.epoch !== currentEpoch) return false;
+			if (!userId) return true;
+			return inFlight.userId === normalizeUserId(userId);
+		},
+
+		/**
+		 * @param {string} [userId]
+		 * @returns {boolean}
+		 */
+		hasPendingRetry(userId) {
+			if (retryTimer === null || !pendingRetry || pendingRetry.epoch !== currentEpoch) {
+				return false;
+			}
+			if (!userId || !pendingRetry.userId) return true;
+			return pendingRetry.userId === normalizeUserId(userId);
+		},
+
+		/**
+		 * @param {string} [userId]
+		 * @returns {boolean}
+		 */
+		needsRetry(userId) {
+			if (!pendingRetry || pendingRetry.epoch !== currentEpoch) return false;
+			if (!userId || !pendingRetry.userId) return true;
+			return pendingRetry.userId === normalizeUserId(userId);
+		},
+
+		reconcile
 	};
 }

@@ -4,6 +4,7 @@ import { isSafeInternalPath } from './navigation.js';
 import {
 	createSessionReconciler,
 	hasServerSessionMismatch,
+	isTransientAuthError,
 	resolveSafeAuthRedirect,
 	syncServerSessionRequest
 } from './sessionReconciliation.js';
@@ -23,7 +24,7 @@ function createDeferred() {
 	return { promise, resolve, reject };
 }
 
-test('syncServerSessionRequest posts only access_token, deletes on sign-out, and returns boolean status', async () => {
+test('syncServerSessionRequest distinguishes synced, rejected credentials, transient errors, and SSR skips', async () => {
 	/** @type {Array<{ url: any; options: RequestInit | undefined }>} */
 	const calls = [];
 	const okFetch = async (url, options) => {
@@ -39,7 +40,7 @@ test('syncServerSessionRequest posts only access_token, deletes on sign-out, and
 		okFetch,
 		true
 	);
-	assert.equal(synced, true);
+	assert.deepEqual(synced, { ok: true, outcome: 'synced', status: 200 });
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].url, '/api/auth/session');
 	assert.equal(calls[0].options?.method, 'POST');
@@ -49,33 +50,60 @@ test('syncServerSessionRequest posts only access_token, deletes on sign-out, and
 	assert.equal('refresh_token' in parsedBody, false);
 
 	const deleted = await syncServerSessionRequest(null, okFetch, true);
-	assert.equal(deleted, true);
+	assert.deepEqual(deleted, { ok: true, outcome: 'synced', status: 200 });
 	assert.equal(calls.length, 2);
 	assert.equal(calls[1].options?.method, 'DELETE');
 	assert.equal(calls[1].options?.body, undefined);
 
-	const rejected = await syncServerSessionRequest(
-		{ access_token: 'expired-token' },
-		async () => new Response(JSON.stringify({ ok: false }), { status: 401 }),
-		true
-	);
-	assert.equal(rejected, false);
+	for (const rejectedStatus of [401, 403]) {
+		const rejected = await syncServerSessionRequest(
+			{ access_token: 'expired-or-revoked-token' },
+			async () => new Response(JSON.stringify({ ok: false }), { status: rejectedStatus }),
+			true
+		);
+		assert.deepEqual(rejected, {
+			ok: false,
+			outcome: 'rejected',
+			status: rejectedStatus
+		});
+	}
+
+	for (const transientStatus of [408, 429, 500, 502, 503, 504]) {
+		const transientHttp = await syncServerSessionRequest(
+			{ access_token: 'valid-token-during-outage' },
+			async () => new Response(JSON.stringify({ ok: false }), { status: transientStatus }),
+			true
+		);
+		assert.deepEqual(transientHttp, {
+			ok: false,
+			outcome: 'transient_error',
+			status: transientStatus
+		});
+	}
 
 	const networkFailure = await syncServerSessionRequest(
 		{ access_token: 'network-error-token' },
 		async () => {
-			throw new Error('offline');
+			throw new TypeError('Failed to fetch');
 		},
 		true
 	);
-	assert.equal(networkFailure, false);
+	assert.deepEqual(networkFailure, {
+		ok: false,
+		outcome: 'transient_error',
+		status: null
+	});
 
 	const serverSideNoop = await syncServerSessionRequest(
 		{ access_token: 'ssr-token' },
 		okFetch,
 		false
 	);
-	assert.equal(serverSideNoop, false);
+	assert.deepEqual(serverSideNoop, {
+		ok: false,
+		outcome: 'skipped',
+		status: null
+	});
 	assert.equal(calls.length, 2);
 });
 
@@ -250,7 +278,7 @@ test('createSessionReconciler deduplicates concurrent hydration and auth-change 
 	const authEventPromise = reconciler.reconcile(session);
 	assert.equal(reconciler.isReconciling('user-42'), true);
 
-	syncGate.resolve(true);
+	syncGate.resolve({ ok: true, outcome: 'synced', status: 200 });
 	const [hydrationResult, authEventResult] = await Promise.all([
 		hydrationPromise,
 		authEventPromise
@@ -279,7 +307,7 @@ test('createSessionReconciler navigates to safe returnTo on auth=required and bl
 	);
 
 	const reconciler = createSessionReconciler({
-		syncSessionCookie: async () => true,
+		syncSessionCookie: async () => ({ ok: true, outcome: 'synced', status: 200 }),
 		refreshPageData: async () => {
 			refreshCalls += 1;
 		},
@@ -321,7 +349,8 @@ test('createSessionReconciler navigates to safe returnTo on auth=required and bl
 });
 
 test('createSessionReconciler skips refresh on matching token refresh, upgrades forceRefresh, handles rejected sessions, and cancels on logout', async () => {
-	let syncResponse = true;
+	/** @type {import('./sessionReconciliation.js').SessionSyncResult} */
+	let syncResponse = { ok: true, outcome: 'synced', status: 200 };
 	let mismatch = false;
 	let syncCalls = 0;
 	let refreshCalls = 0;
@@ -378,14 +407,14 @@ test('createSessionReconciler skips refresh on matching token refresh, upgrades 
 	});
 	const passiveCall = gatedReconciler.reconcile(session);
 	const openLoginCall = gatedReconciler.reconcile(session, { forceRefresh: true });
-	syncGate.resolve(true);
+	syncGate.resolve({ ok: true, outcome: 'synced', status: 200 });
 	const [passiveRes, openLoginRes] = await Promise.all([passiveCall, openLoginCall]);
 	assert.equal(passiveRes.status, 'refreshed');
 	assert.equal(openLoginRes.status, 'refreshed');
 	assert.equal(refreshCalls, 1);
 
-	// 3. Rejected token returns status: 'rejected' without refreshing
-	syncResponse = false;
+	// 3. Rejected token returns status: 'rejected' without scheduling retries or refreshing
+	syncResponse = { ok: false, outcome: 'rejected', status: 401 };
 	mismatch = true;
 	const rejectedResult = await reconciler.reconcile(session);
 	assert.deepEqual(rejectedResult, {
@@ -395,6 +424,8 @@ test('createSessionReconciler skips refresh on matching token refresh, upgrades 
 		didRefresh: false,
 		target: ''
 	});
+	assert.equal(reconciler.needsRetry('user-1'), false);
+	assert.equal(reconciler.hasPendingRetry('user-1'), false);
 	assert.equal(refreshCalls, 1);
 
 	// 4. Logout cancel() invalidates in-flight reconciliation before it can refresh or redirect
@@ -416,7 +447,7 @@ test('createSessionReconciler skips refresh on matching token refresh, upgrades 
 
 	const inFlightBeforeLogout = logoutReconciler.reconcile(session);
 	logoutReconciler.cancel();
-	slowSyncGate.resolve(true);
+	slowSyncGate.resolve({ ok: true, outcome: 'synced', status: 200 });
 	const cancelledResult = await inFlightBeforeLogout;
 	assert.deepEqual(cancelledResult, {
 		status: 'cancelled',
@@ -427,4 +458,211 @@ test('createSessionReconciler skips refresh on matching token refresh, upgrades 
 	});
 	assert.equal(postLogoutRefreshCalls, 0);
 	assert.equal(postLogoutNavigateCalls, 0);
+});
+
+test('createSessionReconciler retains session on transient network/5xx failure, schedules retries with backoff, and stops on rejection or cancel', async () => {
+	/** @type {Array<{ id: number; callback: () => void; delayMs: number; cleared: boolean }>} */
+	const scheduledTimers = [];
+	let nextTimerId = 1;
+	const fakeSetTimer = (callback, delayMs) => {
+		const record = { id: nextTimerId++, callback, delayMs, cleared: false };
+		scheduledTimers.push(record);
+		return record;
+	};
+	const fakeClearTimer = (handle) => {
+		if (handle) {
+			handle.cleared = true;
+		}
+	};
+
+	/** @type {Array<() => Promise<Response>>} */
+	const plannedFetchResponses = [
+		// Attempt 1: network error
+		async () => {
+			throw new TypeError('network down');
+		},
+		// Attempt 2: 503 Service Unavailable
+		async () => new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 }),
+		// Attempt 3: 200 OK recovery
+		async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+	];
+
+	let activeSession = {
+		access_token: 'valid-token-v1',
+		user: { id: 'user-transient' }
+	};
+	let localSignOutCount = 0;
+	let refreshCalls = 0;
+	/** @type {import('./sessionReconciliation.js').SessionReconciliationResult[]} */
+	const settledRetryResults = [];
+
+	const reconciler = createSessionReconciler({
+		syncSessionCookie: (sess) =>
+			syncServerSessionRequest(
+				sess,
+				async () => {
+					const responder = plannedFetchResponses.shift();
+					assert.ok(responder, 'Unexpected extra fetch call');
+					return responder();
+				},
+				true
+			),
+		refreshPageData: async () => {
+			refreshCalls += 1;
+		},
+		navigateAfterMutation: async () => {},
+		getCurrentUrl: () => new URL('https://3fp.org/profile'),
+		hasMismatch: () => false,
+		getRetrySession: async () => activeSession,
+		onRetrySettled: async (result) => {
+			if (result.status === 'rejected') {
+				localSignOutCount += 1;
+			}
+			settledRetryResults.push(result);
+		},
+		retryBaseDelayMs: 500,
+		retryMaxDelayMs: 4000,
+		maxRetries: 4,
+		setTimer: fakeSetTimer,
+		clearTimer: fakeClearTimer
+	});
+
+	// Initial open-login attempt with forceRefresh: true hits transient network failure
+	const firstAttempt = await reconciler.reconcile(activeSession, { forceRefresh: true });
+	assert.deepEqual(firstAttempt, {
+		status: 'transient_error',
+		synced: false,
+		didRedirect: false,
+		didRefresh: false,
+		target: ''
+	});
+	assert.equal(
+		localSignOutCount,
+		0,
+		'Must NOT sign out browser session on transient network error'
+	);
+	assert.equal(reconciler.needsRetry('user-transient'), true);
+	assert.equal(reconciler.hasPendingRetry('user-transient'), true);
+	assert.equal(scheduledTimers.length, 1);
+	assert.equal(scheduledTimers[0].delayMs, 500);
+	assert.equal(refreshCalls, 0);
+
+	// Token rotates in browser while waiting for retry; scheduled retry #1 hits 503 and backs off to 1000ms
+	activeSession = {
+		access_token: 'valid-token-v2',
+		user: { id: 'user-transient' }
+	};
+	scheduledTimers[0].callback();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(settledRetryResults.length, 1);
+	assert.equal(settledRetryResults[0].status, 'transient_error');
+	assert.equal(localSignOutCount, 0, 'Must NOT sign out browser session on 503 error');
+	assert.equal(scheduledTimers.length, 2);
+	assert.equal(scheduledTimers[1].delayMs, 1000);
+	assert.equal(refreshCalls, 0);
+
+	// Scheduled retry #2 succeeds with 200 OK and preserves forceRefresh: true from initial attempt
+	scheduledTimers[1].callback();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(settledRetryResults.length, 2);
+	assert.deepEqual(settledRetryResults[1], {
+		status: 'refreshed',
+		synced: true,
+		didRedirect: false,
+		didRefresh: true,
+		target: ''
+	});
+	assert.equal(refreshCalls, 1);
+	assert.equal(reconciler.needsRetry('user-transient'), false);
+	assert.equal(reconciler.hasPendingRetry('user-transient'), false);
+	assert.equal(localSignOutCount, 0);
+
+	// Subsequent transient failure followed by 401 rejected credential clears retry state and reports rejected
+	plannedFetchResponses.push(
+		async () => new Response(JSON.stringify({ error: 'unavailable' }), { status: 502 }),
+		async () => new Response(JSON.stringify({ error: 'revoked' }), { status: 401 })
+	);
+	activeSession = {
+		access_token: 'revoked-after-outage',
+		user: { id: 'user-transient' }
+	};
+	const outageAttempt = await reconciler.reconcile(activeSession);
+	assert.equal(outageAttempt.status, 'transient_error');
+	assert.equal(scheduledTimers.length, 3);
+
+	scheduledTimers[2].callback();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(settledRetryResults.at(-1)?.status, 'rejected');
+	assert.equal(localSignOutCount, 1, 'Rejected 401 retry should trigger local sign-out handler');
+	assert.equal(reconciler.needsRetry('user-transient'), false);
+	assert.equal(reconciler.hasPendingRetry('user-transient'), false);
+	assert.equal(scheduledTimers.length, 3, 'Must not schedule further retries after 401 rejection');
+
+	// Transient failure followed by cancel() clears pending retry timer immediately
+	plannedFetchResponses.push(
+		async () => new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 })
+	);
+	const beforeLogout = await reconciler.reconcile({
+		access_token: 'valid-token-v3',
+		user: { id: 'user-transient' }
+	});
+	assert.equal(beforeLogout.status, 'transient_error');
+	assert.equal(scheduledTimers.length, 4);
+	assert.equal(scheduledTimers[3].cleared, false);
+	reconciler.cancel();
+	assert.equal(scheduledTimers[3].cleared, true);
+	assert.equal(reconciler.hasPendingRetry('user-transient'), false);
+	assert.equal(reconciler.needsRetry('user-transient'), false);
+});
+
+test('isTransientAuthError and scheduleTransientRetry recover when reading the browser session fails transiently', async () => {
+	assert.equal(isTransientAuthError({ name: 'AuthRetryableFetchError', status: 0 }), true);
+	assert.equal(isTransientAuthError({ name: 'AuthRetryableFetchError', status: 503 }), true);
+	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 429 }), true);
+	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 408 }), true);
+	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 401 }), false);
+	assert.equal(isTransientAuthError({ name: 'AuthApiError', status: 403 }), false);
+	assert.equal(isTransientAuthError(null), false);
+
+	/** @type {Array<{ callback: () => void; delayMs: number }>} */
+	const timers = [];
+	let retryCallbacks = 0;
+	let refreshCalls = 0;
+
+	const reconciler = createSessionReconciler({
+		syncSessionCookie: async () => ({ ok: true, outcome: 'synced', status: 200 }),
+		refreshPageData: async () => {
+			refreshCalls += 1;
+		},
+		navigateAfterMutation: async () => {},
+		getCurrentUrl: () => new URL('https://3fp.org/ride/new'),
+		hasMismatch: () => false,
+		onTransientRetry: async () => {
+			retryCallbacks += 1;
+			await reconciler.reconcile(
+				{ access_token: 'refreshed-after-outage', user: { id: 'user-recover' } },
+				{ _isScheduledRetry: true }
+			);
+		},
+		retryBaseDelayMs: 250,
+		setTimer: (callback, delayMs) => {
+			const entry = { callback, delayMs };
+			timers.push(entry);
+			return entry;
+		},
+		clearTimer: () => {}
+	});
+
+	reconciler.scheduleTransientRetry({ forceRefresh: true });
+	assert.equal(reconciler.needsRetry(), true);
+	assert.equal(reconciler.hasPendingRetry(), true);
+	assert.equal(timers.length, 1);
+	assert.equal(timers[0].delayMs, 250);
+
+	timers[0].callback();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(retryCallbacks, 1);
+	assert.equal(refreshCalls, 1, 'Scheduled recovery must preserve forceRefresh: true');
+	assert.equal(reconciler.needsRetry(), false);
+	assert.equal(reconciler.hasPendingRetry(), false);
 });

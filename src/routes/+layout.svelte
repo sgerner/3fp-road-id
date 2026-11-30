@@ -12,7 +12,8 @@
 	import {
 		createSessionReconciler,
 		hasServerSessionMismatch,
-		syncServerSession
+		isTransientAuthError,
+		syncServerSessionWithStatus
 	} from '#lib/security/session';
 	import {
 		isSafeInternalPath,
@@ -411,11 +412,15 @@
 	}
 
 	async function syncSessionCookie(session) {
-		const synced = await syncServerSession(session);
-		if (session && !synced) {
-			console.warn('Unable to sync authenticated session with the server.');
+		const result = await syncServerSessionWithStatus(session);
+		if (session && !result.ok) {
+			console.warn(
+				result.outcome === 'rejected'
+					? 'Server rejected authenticated browser session.'
+					: 'Unable to sync authenticated session with the server; retaining browser session for retry.'
+			);
 		}
-		return synced;
+		return result;
 	}
 
 	function clearClientAuthState() {
@@ -460,7 +465,10 @@
 				layoutUserId: data?.user?.id ?? null,
 				pageData: page.data
 			}),
-		isSafeInternalPathImpl: isSafeInternalPath
+		isSafeInternalPathImpl: isSafeInternalPath,
+		onTransientRetry: () => {
+			void retryTransientSessionSync(true);
+		}
 	});
 
 	async function loadAuthenticatedHeaderState(nextUser) {
@@ -521,14 +529,71 @@
 		if (result.status === 'cancelled' || isLoggingOut) {
 			return result;
 		}
-		if (!result.synced) {
+		if (result.status === 'rejected') {
+			const { data: latestSessionData } = await client.auth
+				.getSession()
+				.catch(() => ({ data: { session: null } }));
+			const latestSession = latestSessionData?.session ?? null;
+			const rejectedToken =
+				typeof session?.access_token === 'string' ? session.access_token.trim() : '';
+			const latestToken =
+				typeof latestSession?.access_token === 'string' ? latestSession.access_token.trim() : '';
+			if (latestSession?.user && latestToken && latestToken !== rejectedToken) {
+				return reconcileAuthenticatedSession(latestSession, client, options);
+			}
 			await clearRejectedClientSession(client);
 			return result;
 		}
 		user = session?.user || null;
 		showLogin = false;
-		await loadAuthenticatedHeaderState(user);
+		if (result.synced) {
+			await loadAuthenticatedHeaderState(user);
+		}
 		return result;
+	}
+
+	async function readActiveBrowserSession(client) {
+		try {
+			const { data: sessionData, error: sessionError } = await client.auth.getSession();
+			return {
+				session: sessionData?.session ?? null,
+				transientError: isTransientAuthError(sessionError)
+			};
+		} catch (err) {
+			return {
+				session: null,
+				transientError: isTransientAuthError(err) || err instanceof TypeError
+			};
+		}
+	}
+
+	async function retryTransientSessionSync(isScheduledRetry = false) {
+		if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
+		if (!sessionReconciler.needsRetry()) return;
+		const client = await ensureAuthSubscription();
+		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
+		if (transientError) {
+			sessionReconciler.scheduleTransientRetry({
+				userId: user?.id ?? null,
+				isScheduledRetry
+			});
+			return;
+		}
+		if (!activeSession?.user) {
+			sessionReconciler.cancel();
+			const hadAuthenticatedState = Boolean(user?.id) || hasServerAuthenticatedState();
+			clearClientAuthState();
+			if (hadAuthenticatedState) {
+				await syncSessionCookie(null);
+				await refreshPageData();
+			}
+			return;
+		}
+		await reconcileAuthenticatedSession(
+			activeSession,
+			client,
+			isScheduledRetry ? { _isScheduledRetry: true } : {}
+		);
 	}
 
 	async function ensureAuthSubscription() {
@@ -541,17 +606,17 @@
 				void reconcileAuthenticatedSession(session, client);
 				return;
 			}
-			const hadAuthenticatedState = Boolean(user?.id) || hasServerAuthenticatedState();
+			if (authEvent !== 'SIGNED_OUT') {
+				return;
+			}
 			sessionReconciler.cancel();
 			clearClientAuthState();
-			if (authEvent === 'SIGNED_OUT' || hadAuthenticatedState) {
-				void (async () => {
-					await syncSessionCookie(null);
-					if (!isMicrositeRoute) {
-						await refreshPageData();
-					}
-				})();
-			}
+			void (async () => {
+				await syncSessionCookie(null);
+				if (!isMicrositeRoute) {
+					await refreshPageData();
+				}
+			})();
 		});
 		authSubscription = subscriptionData?.subscription ?? null;
 		return client;
@@ -560,10 +625,13 @@
 	async function initSession() {
 		if (isMicrositeRoute || isLoggingOut) return;
 		const client = await ensureAuthSubscription();
-		const { data: sessionData } = await client.auth.getSession();
-		const activeSession = sessionData?.session ?? null;
+		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
 		if (activeSession?.user) {
 			await reconcileAuthenticatedSession(activeSession, client);
+			return;
+		}
+		if (transientError) {
+			sessionReconciler.scheduleTransientRetry({ userId: user?.id ?? null });
 			return;
 		}
 		const hadAuthenticatedState = Boolean(user?.id) || hasServerAuthenticatedState();
@@ -577,15 +645,28 @@
 	async function reconcileLoginPrompt() {
 		if (isMicrositeRoute || isLoggingOut) return;
 		const client = await ensureAuthSubscription();
-		const { data: sessionData } = await client.auth.getSession();
-		const activeSession = sessionData?.session ?? null;
+		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
 		if (activeSession?.user) {
 			const result = await reconcileAuthenticatedSession(activeSession, client, {
 				forceRefresh: true
 			});
-			if (result.status !== 'cancelled' && !result.synced) {
+			if (result.status === 'rejected') {
 				showLogin = true;
+			} else if (result.status === 'transient_error') {
+				toaster.error({
+					title: 'Unable to reach the server to verify your session. Retrying automatically…'
+				});
 			}
+			return;
+		}
+		if (transientError) {
+			sessionReconciler.scheduleTransientRetry({
+				userId: user?.id ?? null,
+				forceRefresh: true
+			});
+			toaster.error({
+				title: 'Unable to reach the server to verify your session. Retrying automatically…'
+			});
 			return;
 		}
 		const hadAuthenticatedState = Boolean(user?.id) || hasServerAuthenticatedState();
@@ -725,6 +806,16 @@
 		const onKeyMenu = (e) => {
 			if (e.key === 'Escape') showMobileMenu = false;
 		};
+		const onOnlineRecovery = () => {
+			if (sessionReconciler.needsRetry()) {
+				void retryTransientSessionSync(false);
+			}
+		};
+		const onVisibilityRecovery = () => {
+			if (document.visibilityState === 'visible' && sessionReconciler.needsRetry()) {
+				void retryTransientSessionSync(false);
+			}
+		};
 		// Dismiss before page buttons can request sign-in during the same click.
 		document.addEventListener('click', onDocClick, true);
 		document.addEventListener('keydown', onKey);
@@ -732,9 +823,13 @@
 		document.addEventListener('keydown', onKeyUserMenu);
 		document.addEventListener('click', onDocClickMenu);
 		document.addEventListener('keydown', onKeyMenu);
+		document.addEventListener('visibilitychange', onVisibilityRecovery);
+		window.addEventListener('online', onOnlineRecovery);
 		window.addEventListener('profile-updated', onProfileUpdated);
 		return () => {
+			sessionReconciler.cancel();
 			window.removeEventListener('open-login', openLogin);
+			window.removeEventListener('online', onOnlineRecovery);
 			authSubscription?.unsubscribe?.();
 			authSubscription = null;
 			document.removeEventListener('click', onDocClick, true);
@@ -743,6 +838,7 @@
 			document.removeEventListener('keydown', onKeyUserMenu);
 			document.removeEventListener('click', onDocClickMenu);
 			document.removeEventListener('keydown', onKeyMenu);
+			document.removeEventListener('visibilitychange', onVisibilityRecovery);
 			window.removeEventListener('profile-updated', onProfileUpdated);
 		};
 	});
