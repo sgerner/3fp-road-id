@@ -20,11 +20,9 @@ import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 
 export {
 	buildLearnArticleView,
-	canManageLearnAsset,
 	enrichLearnArticleCards,
 	ensureUniqueLearnSlug,
 	normalizeLearnPayload,
-	parseLearnAssetIdList,
 	slugifyLearn,
 	syncLearnArticleAssets
 };
@@ -136,7 +134,7 @@ function deriveLearnAssetFileName(rawPathOrUrl) {
 /**
  * @param {any} asset
  */
-export function normalizeLearnAssetRecord(asset) {
+function normalizeLearnAssetRecord(asset) {
 	if (!asset || typeof asset !== 'object') return null;
 	const hasJoinedAsset = Object.prototype.hasOwnProperty.call(asset, 'asset');
 	if (hasJoinedAsset && (!asset.asset || typeof asset.asset !== 'object')) {

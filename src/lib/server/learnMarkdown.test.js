@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import * as learnMarkdown from '../learn/markdown.js';
 
-const { extractMarkdownHeadings, renderLearnMarkdown, splitMarkdownIntoSections } = learnMarkdown;
+const { extractMarkdownHeadings, renderLearnMarkdown } = learnMarkdown;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wikiRoot = path.resolve(__dirname, '../../../docs/3ftwiki');
 
@@ -29,17 +29,13 @@ async function readGuideFixture(relativePath) {
 	return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
 }
 
-test('learn markdown module exports only active heading, section, and rendering helpers', () => {
+test('learn markdown module exports only active heading and rendering helpers', () => {
 	assert.deepEqual(Object.keys(learnMarkdown).sort(), [
 		'extractMarkdownHeadings',
-		'renderLearnMarkdown',
-		'splitMarkdownIntoSections'
+		'renderLearnMarkdown'
 	]);
 	assert.equal('parseMarkdownDocument' in learnMarkdown, false);
-	assert.deepEqual(splitMarkdownIntoSections('Intro\n\n## Section One\n\nBody'), {
-		introMarkdown: 'Intro',
-		sections: [{ title: 'Section One', markdown: '## Section One\n\nBody' }]
-	});
+	assert.equal('splitMarkdownIntoSections' in learnMarkdown, false);
 });
 
 test('article outline matches rendered headings including setext and duplicate headings', async () => {
