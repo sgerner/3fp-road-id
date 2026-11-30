@@ -1,7 +1,45 @@
 import { isSafeInternalPath } from '#lib/security/navigation.js';
 
-export const OWNER_INVITE_TTL_MINUTES = 60;
+export const OWNER_INVITE_TTL_MINUTES = 15;
+export const MIN_OWNER_INVITE_TTL_SECONDS = 60;
+export const MAX_OWNER_INVITE_TTL_SECONDS = 60 * 60;
 export const OWNER_INVITE_RESEND_CAP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Normalize an invite lifetime in minutes into the supported `[1, 60]` display range.
+ *
+ * @param {any} value
+ * @param {number} [fallback]
+ */
+export function normalizeInviteTtlMinutes(value, fallback = OWNER_INVITE_TTL_MINUTES) {
+	const fallbackInt =
+		Number.isFinite(Number(fallback)) && Number(fallback) >= 1
+			? Math.min(60, Math.max(1, Math.round(Number(fallback))))
+			: OWNER_INVITE_TTL_MINUTES;
+	const numeric = Number(value);
+	if (!Number.isFinite(numeric) || numeric <= 0) return fallbackInt;
+	return Math.min(60, Math.max(1, Math.round(numeric)));
+}
+
+/**
+ * Format a duration phrase like `15 minutes` or `1 minute`.
+ *
+ * @param {any} minutes
+ */
+export function formatInviteDurationWords(minutes) {
+	const normalized = normalizeInviteTtlMinutes(minutes);
+	return normalized === 1 ? '1 minute' : `${normalized} minutes`;
+}
+
+/**
+ * Format a hyphenated adjective phrase like `15-minute` or `1-minute`.
+ *
+ * @param {any} minutes
+ */
+export function formatInviteDurationAdjective(minutes) {
+	const normalized = normalizeInviteTtlMinutes(minutes);
+	return `${normalized}-minute`;
+}
 
 function decodeBase64UrlUtf8(encoded) {
 	if (typeof encoded !== 'string' || !encoded || encoded.length > 4_096) return null;
@@ -36,13 +74,17 @@ export function humanizeGroupSlug(slug) {
 /**
  * Decode an `owner_invite` token's JSON payload solely for non-authoritative UI
  * hints on `/auth/confirm` (displaying club name, pre-filling the invited
- * address, and detecting when the 24-hour renewal window has elapsed). Server
- * routes always verify the HMAC signature before granting or renewing access.
+ * address, reading the issued TTL in minutes, and detecting when the 24-hour
+ * renewal window has elapsed). Server routes always verify the HMAC signature
+ * before granting or renewing access.
  *
  * @param {any} token
- * @param {{ now?: number }} [options]
+ * @param {{ now?: number, defaultTtlMinutes?: number }} [options]
  */
-export function parseUntrustedOwnerInviteHint(token, { now = Date.now() } = {}) {
+export function parseUntrustedOwnerInviteHint(
+	token,
+	{ now = Date.now(), defaultTtlMinutes = OWNER_INVITE_TTL_MINUTES } = {}
+) {
 	if (typeof token !== 'string') return null;
 	const trimmed = token.trim();
 	const separator = trimmed.lastIndexOf('.');
@@ -75,10 +117,22 @@ export function parseUntrustedOwnerInviteHint(token, { now = Date.now() } = {}) 
 	const isResendWindowExpired =
 		origIssuedAtMs !== null ? now - origIssuedAtMs >= OWNER_INVITE_RESEND_CAP_MS : false;
 
+	const hasValidTtlSpan =
+		Number.isSafeInteger(issuedAtSeconds) &&
+		Number.isSafeInteger(expiresAtSeconds) &&
+		expiresAtSeconds > issuedAtSeconds;
+	const ttlMinutes = hasValidTtlSpan
+		? normalizeInviteTtlMinutes(
+				(expiresAtSeconds - issuedAtSeconds) / 60,
+				normalizeInviteTtlMinutes(defaultTtlMinutes)
+			)
+		: normalizeInviteTtlMinutes(defaultTtlMinutes);
+
 	return {
 		groupSlug,
 		groupName,
 		invitedEmail,
+		ttlMinutes,
 		origIssuedAtSeconds: hasValidOrigIat ? origIssuedAtSeconds : null,
 		expiresAtSeconds: Number.isSafeInteger(expiresAtSeconds) ? expiresAtSeconds : null,
 		isResendWindowExpired
@@ -90,12 +144,13 @@ export function parseUntrustedOwnerInviteHint(token, { now = Date.now() } = {}) 
  * `/auth/confirm` `return_to` path.
  *
  * @param {any} returnTo
- * @param {{ contextGroup?: { slug?: string, name?: string } | null, now?: number }} [options]
+ * @param {{ contextGroup?: { slug?: string, name?: string } | null, defaultTtlMinutes?: number, now?: number }} [options]
  */
 export function extractGroupConfirmationContext(
 	returnTo,
-	{ contextGroup = null, now = Date.now() } = {}
+	{ contextGroup = null, defaultTtlMinutes = OWNER_INVITE_TTL_MINUTES, now = Date.now() } = {}
 ) {
+	const fallbackTtlMinutes = normalizeInviteTtlMinutes(defaultTtlMinutes);
 	const empty = {
 		mode: /** @type {'none' | 'claim' | 'owner_invite'} */ ('none'),
 		groupSlug: '',
@@ -103,6 +158,7 @@ export function extractGroupConfirmationContext(
 		groupPath: '',
 		ownerInviteToken: '',
 		invitedEmail: '',
+		ttlMinutes: fallbackTtlMinutes,
 		isResendWindowExpired: false
 	};
 
@@ -121,7 +177,10 @@ export function extractGroupConfirmationContext(
 	const autoAddOwnerSlug = (parsedUrl.searchParams.get('auto_add_owner') || '').trim();
 	const ownerInviteToken = (parsedUrl.searchParams.get('owner_invite') || '').trim();
 	const inviteHint = ownerInviteToken
-		? parseUntrustedOwnerInviteHint(ownerInviteToken, { now })
+		? parseUntrustedOwnerInviteHint(ownerInviteToken, {
+				now,
+				defaultTtlMinutes: fallbackTtlMinutes
+			})
 		: null;
 
 	let pathGroupSlug = '';
@@ -155,6 +214,7 @@ export function extractGroupConfirmationContext(
 		groupPath: groupSlug ? `/groups/${encodeURIComponent(groupSlug)}` : '',
 		ownerInviteToken,
 		invitedEmail: inviteHint?.invitedEmail || '',
+		ttlMinutes: inviteHint?.ttlMinutes ?? fallbackTtlMinutes,
 		isResendWindowExpired: Boolean(inviteHint?.isResendWindowExpired)
 	};
 }

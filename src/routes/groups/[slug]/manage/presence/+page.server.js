@@ -13,6 +13,7 @@ import {
 	upsertGroupSiteConfig
 } from '#lib/server/groupSites';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+import { resolveOwnerInviteTtlMinutes } from '#lib/server/groupOwnerInvites';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection.js';
 import {
 	managedSponsorLogoObjectPaths,
@@ -222,6 +223,7 @@ export const load = async ({ parent, url, cookies }) => {
 			user_id: row.user_id,
 			email: ownerEmails.find((entry) => entry.user_id === row.user_id)?.email || ''
 		})),
+		ownerInviteTtlMinutes: resolveOwnerInviteTtlMinutes(),
 		donation_account: donationResponse?.data ?? null,
 		membership_billing_guard: membershipBillingGuard,
 		stripe_status: url.searchParams.get('stripe') || '',

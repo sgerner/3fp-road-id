@@ -1,10 +1,18 @@
 import { createHmac } from 'node:crypto';
 import * as env from '$app/env/private';
 import { DEFAULT_BRAND_ORIGIN, normalizeEmailBrand } from '#lib/email/branding';
+import {
+	MAX_OWNER_INVITE_TTL_SECONDS,
+	MIN_OWNER_INVITE_TTL_SECONDS,
+	formatInviteDurationAdjective,
+	formatInviteDurationWords,
+	normalizeInviteTtlMinutes
+} from '#lib/groups/ownerInviteHint';
 import { readGroupSiteManagerRoles } from '#lib/server/groupSiteAuth';
 import { timingSafeStringEqual } from '#lib/server/security';
 
-const OWNER_INVITE_TTL_MS = 60 * 60 * 1000;
+const DEFAULT_OWNER_INVITE_TTL_SECONDS = 15 * 60;
+const OWNER_INVITE_TTL_MS = DEFAULT_OWNER_INVITE_TTL_SECONDS * 1000;
 const OWNER_INVITE_MAX_RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_TOKEN_LENGTH = 4_096;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -14,6 +22,45 @@ function getInviteSecret(secretOverride) {
 		return secretOverride.trim();
 	}
 	return String(env.OWNER_INVITE_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
+/**
+ * Resolve the configured HMAC capability TTL in seconds, defaulting to `900`
+ * (15 minutes — matching `main`'s conservative baseline) and clamping optional
+ * `OWNER_INVITE_TTL_SECONDS` overrides to `[60, 3600]`.
+ *
+ * @param {any} [ttlSecondsOverride]
+ */
+export function resolveOwnerInviteTtlSeconds(ttlSecondsOverride = undefined) {
+	const rawCandidate =
+		ttlSecondsOverride !== undefined && ttlSecondsOverride !== null && ttlSecondsOverride !== ''
+			? ttlSecondsOverride
+			: env.OWNER_INVITE_TTL_SECONDS;
+	if (rawCandidate === undefined || rawCandidate === null || String(rawCandidate).trim() === '') {
+		return DEFAULT_OWNER_INVITE_TTL_SECONDS;
+	}
+	const parsed = Number(String(rawCandidate).trim());
+	if (!Number.isFinite(parsed) || parsed <= 0) {
+		return DEFAULT_OWNER_INVITE_TTL_SECONDS;
+	}
+	return Math.min(
+		MAX_OWNER_INVITE_TTL_SECONDS,
+		Math.max(MIN_OWNER_INVITE_TTL_SECONDS, Math.floor(parsed))
+	);
+}
+
+/**
+ * @param {any} [ttlSecondsOverride]
+ */
+function resolveOwnerInviteTtlMs(ttlSecondsOverride = undefined) {
+	return resolveOwnerInviteTtlSeconds(ttlSecondsOverride) * 1000;
+}
+
+/**
+ * @param {any} [ttlSecondsOverride]
+ */
+export function resolveOwnerInviteTtlMinutes(ttlSecondsOverride = undefined) {
+	return normalizeInviteTtlMinutes(resolveOwnerInviteTtlSeconds(ttlSecondsOverride) / 60);
 }
 
 function encode(value) {
@@ -111,6 +158,7 @@ function parseVerifiedInvitePayload(token, secret) {
 		!Number.isSafeInteger(expiresAt) ||
 		!Number.isSafeInteger(origIat) ||
 		issuedAt <= 0 ||
+		expiresAt <= issuedAt ||
 		origIat <= 0 ||
 		origIat > issuedAt
 	) {
@@ -126,9 +174,10 @@ function parseVerifiedInvitePayload(token, secret) {
 }
 
 /**
- * Create a 60-minute signed capability for a specific group and invited email
- * address, storing the club name and initial issue timestamp so verified
- * invitees can renew expired magic links for up to 24 hours.
+ * Create a short-lived signed capability (default 15 minutes, or configured
+ * `OWNER_INVITE_TTL_SECONDS`) for a specific group and invited email address,
+ * storing the club name and initial issue timestamp so verified invitees can
+ * renew expired links for up to 24 hours.
  *
  * @param {{
  *   groupId: string,
@@ -138,7 +187,8 @@ function parseVerifiedInvitePayload(token, secret) {
  *   inviterUserId: string,
  *   originalIssuedAt?: number,
  *   now?: number,
- *   secretOverride?: string
+ *   secretOverride?: string,
+ *   ttlSecondsOverride?: number
  * }} options
  */
 export function createOwnerInviteState({
@@ -149,11 +199,13 @@ export function createOwnerInviteState({
 	inviterUserId,
 	originalIssuedAt = undefined,
 	now = Date.now(),
-	secretOverride = undefined
+	secretOverride = undefined,
+	ttlSecondsOverride = undefined
 }) {
 	const secret = getInviteSecret(secretOverride);
 	if (!secret) throw new Error('OWNER_INVITE_SECRET is not configured.');
 
+	const ttlMs = resolveOwnerInviteTtlMs(ttlSecondsOverride);
 	const issuedAtSeconds = Math.floor(now / 1000);
 	const origIatSeconds = Number.isSafeInteger(originalIssuedAt)
 		? Number(originalIssuedAt)
@@ -172,23 +224,23 @@ export function createOwnerInviteState({
 			inviterUserId: String(inviterUserId || ''),
 			iat: issuedAtSeconds,
 			origIat: origIatSeconds,
-			exp: Math.floor((now + OWNER_INVITE_TTL_MS) / 1000)
+			exp: Math.floor((now + ttlMs) / 1000)
 		})
 	);
 	return `${payload}.${sign(payload, secret)}`;
 }
 
 /**
- * Verify an active 60-minute capability and bind it to the route's group and
- * the canonical email returned by Supabase Auth.
+ * Verify an active capability and bind it to the route's group and the
+ * canonical email returned by Supabase Auth.
  *
  * @param {any} token
- * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string }} [options]
+ * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number }} [options]
  * @returns {{ ok: false } | { ok: true, payload: Record<string, any> }}
  */
 export function verifyOwnerInviteState(
 	token,
-	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride } = {}
+	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
 ) {
 	const secret = getInviteSecret(secretOverride);
 	const parsed = parseVerifiedInvitePayload(token, secret);
@@ -197,7 +249,7 @@ export function verifyOwnerInviteState(
 	const { payload, issuedAt, expiresAt, origIat } = parsed;
 	const nowSeconds = Math.floor(now / 1000);
 	const expectedEmail = normalizeEmail(userEmail);
-	const maxTtlSeconds = Math.ceil(OWNER_INVITE_TTL_MS / 1000);
+	const maxTtlSeconds = resolveOwnerInviteTtlSeconds(ttlSecondsOverride);
 	const maxResendSeconds = Math.ceil(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
 
 	if (
@@ -217,18 +269,18 @@ export function verifyOwnerInviteState(
 }
 
 /**
- * Verify a signed `owner_invite` token for an unauthenticated magic-link
- * resend renewal on `/auth/confirm`. Allows tokens whose 60-minute `exp` has
- * passed while enforcing HMAC authenticity, target group match, email match,
- * and the 24-hour renewal cap from `origIat`.
+ * Verify a signed `owner_invite` token for a magic-link renewal on
+ * `/auth/confirm`. Allows tokens whose short-lived `exp` has passed while
+ * enforcing HMAC authenticity, target group match, email match, and the
+ * 24-hour renewal cap from `origIat`.
  *
  * @param {any} token
- * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string }} [options]
+ * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number }} [options]
  * @returns {{ ok: false, reason: 'invalid_token' | 'group_mismatch' | 'email_mismatch' | 'resend_window_expired' } | { ok: true, payload: Record<string, any>, origIat: number }}
  */
 export function verifyOwnerInviteRenewal(
 	token,
-	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride } = {}
+	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
 ) {
 	const secret = getInviteSecret(secretOverride);
 	const parsed = parseVerifiedInvitePayload(token, secret);
@@ -238,7 +290,10 @@ export function verifyOwnerInviteRenewal(
 
 	const { payload, issuedAt, expiresAt, origIat } = parsed;
 	const nowSeconds = Math.floor(now / 1000);
-	const maxTtlSeconds = Math.ceil(OWNER_INVITE_TTL_MS / 1000);
+	const maxTtlSeconds = Math.max(
+		resolveOwnerInviteTtlSeconds(ttlSecondsOverride),
+		MAX_OWNER_INVITE_TTL_SECONDS
+	);
 	if (issuedAt > nowSeconds + 60 || expiresAt - issuedAt > maxTtlSeconds + 60) {
 		return { ok: false, reason: 'invalid_token' };
 	}
@@ -278,13 +333,15 @@ export async function authorizeOwnerInviteLogin({
 	getServiceSupabase,
 	readManagerRolesImpl = readGroupSiteManagerRoles,
 	now = Date.now(),
-	secretOverride
+	secretOverride,
+	ttlSecondsOverride
 }) {
 	const slug = cleanText(ownerSlug, 200);
 	if (!slug) {
 		return { ok: false, status: 400, error: 'Group slug is required.' };
 	}
 
+	const inviteTtlMinutes = resolveOwnerInviteTtlMinutes(ttlSecondsOverride);
 	const trimmedInvite = cleanText(suppliedOwnerInvite, MAX_TOKEN_LENGTH + 16);
 	if (trimmedInvite) {
 		const serviceSupabase = getServiceSupabase?.();
@@ -306,7 +363,8 @@ export async function authorizeOwnerInviteLogin({
 			groupSlug: group.slug,
 			userEmail: email,
 			now,
-			secretOverride
+			secretOverride,
+			ttlSecondsOverride
 		});
 		if (!renewal.ok) {
 			if (renewal.reason === 'resend_window_expired') {
@@ -348,7 +406,8 @@ export async function authorizeOwnerInviteLogin({
 			inviterUserId: renewal.payload.inviterUserId,
 			originalIssuedAt: renewal.origIat,
 			now,
-			secretOverride
+			secretOverride,
+			ttlSecondsOverride
 		});
 
 		return {
@@ -356,7 +415,8 @@ export async function authorizeOwnerInviteLogin({
 			isRenewal: true,
 			group,
 			serviceSupabase,
-			ownerInviteToken: token
+			ownerInviteToken: token,
+			inviteTtlMinutes
 		};
 	}
 
@@ -382,7 +442,8 @@ export async function authorizeOwnerInviteLogin({
 		invitedEmail: email,
 		inviterUserId: manager.userId,
 		now,
-		secretOverride
+		secretOverride,
+		ttlSecondsOverride
 	});
 
 	return {
@@ -390,7 +451,8 @@ export async function authorizeOwnerInviteLogin({
 		isRenewal: false,
 		group: manager.group,
 		serviceSupabase: manager.serviceSupabase,
-		ownerInviteToken: token
+		ownerInviteToken: token,
+		inviteTtlMinutes
 	};
 }
 
@@ -398,15 +460,19 @@ export async function authorizeOwnerInviteLogin({
  * Build a club-branded notification email payload (`SendEmailRequestBody`) for
  * co-owner invitations sent from Presence Studio.
  *
- * @param {{ group?: Record<string, any>, siteConfig?: Record<string, any>, invitedEmail?: string, origin?: string }} [options]
+ * @param {{ group?: Record<string, any>, siteConfig?: Record<string, any>, invitedEmail?: string, origin?: string, ttlMinutes?: number }} [options]
  */
 export function buildGroupOwnerInviteEmail({
 	group = {},
 	siteConfig = {},
 	invitedEmail = '',
-	origin = DEFAULT_BRAND_ORIGIN
+	origin = DEFAULT_BRAND_ORIGIN,
+	ttlMinutes = undefined
 } = {}) {
 	const baseOrigin = normalizeOrigin(origin);
+	const resolvedMinutes = normalizeInviteTtlMinutes(ttlMinutes ?? resolveOwnerInviteTtlMinutes());
+	const durationWords = formatInviteDurationWords(resolvedMinutes);
+	const durationAdjective = formatInviteDurationAdjective(resolvedMinutes);
 	const colors =
 		siteConfig?.theme_colors && typeof siteConfig.theme_colors === 'object'
 			? siteConfig.theme_colors
@@ -434,14 +500,14 @@ export function buildGroupOwnerInviteEmail({
 	const subject = `You're invited to help manage ${clubName} on 3 Feet Please`;
 	const text = [
 		`A fellow organizer invited ${recipient || 'you'} to help manage ${clubName} on 3 Feet Please.`,
-		`Check your inbox for your sign-in magic link. That sign-in link stays active for 60 minutes, and if it expires you can request a fresh link on the confirmation page within 24 hours.`,
+		`Check your inbox for your sign-in magic link. That co-owner invitation link stays active for ${durationWords}, and if it expires you can request a fresh link on the confirmation page within 24 hours.`,
 		`Club profile: ${groupUrl}`
 	].join('\n\n');
 
 	const html = [
 		`<p style="margin:0 0 14px 0;">A fellow organizer invited <strong>${escapeHtml(recipient || 'you')}</strong> to help manage <strong>${escapeHtml(clubName)}</strong> on 3 Feet Please.</p>`,
-		`<p style="margin:0 0 14px 0;">Open the sign-in magic link sent to this email address within <strong>60 minutes</strong> to accept co-owner access and open Presence Studio.</p>`,
-		`<p style="margin:0;">If the 60-minute magic link expires before you open it, you can request a fresh link directly on the confirmation page for up to 24 hours.</p>`
+		`<p style="margin:0 0 14px 0;">Open the sign-in magic link sent to this email address within <strong>${escapeHtml(durationWords)}</strong> to accept co-owner access and open Presence Studio.</p>`,
+		`<p style="margin:0;">If the ${escapeHtml(durationAdjective)} invitation link expires before you open it, you can request a fresh link directly on the confirmation page for up to 24 hours.</p>`
 	].join('');
 
 	return {
@@ -461,4 +527,4 @@ export function buildGroupOwnerInviteEmail({
 	};
 }
 
-export { OWNER_INVITE_MAX_RESEND_WINDOW_MS, OWNER_INVITE_TTL_MS };
+export { DEFAULT_OWNER_INVITE_TTL_SECONDS, OWNER_INVITE_MAX_RESEND_WINDOW_MS, OWNER_INVITE_TTL_MS };

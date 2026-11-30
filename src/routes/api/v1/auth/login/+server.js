@@ -193,7 +193,8 @@ export async function POST(event) {
 					group: ownerInviteAuth.group,
 					siteConfig,
 					invitedEmail: email,
-					origin: requestOrigin
+					origin: requestOrigin,
+					ttlMinutes: ownerInviteAuth.inviteTtlMinutes
 				});
 				await sendServerEmail(emailPayload, { fetch: event.fetch });
 			} catch (notifyErr) {
@@ -202,7 +203,10 @@ export async function POST(event) {
 		}
 
 		// Bracelet code claiming runs atomically on /auth/confirm once identity is verified.
-		return json({ message: 'Magic link sent. Please check your email.' });
+		return json({
+			message: 'Magic link sent. Please check your email.',
+			...(ownerInviteAuth?.ok ? { inviteTtlMinutes: ownerInviteAuth.inviteTtlMinutes } : {})
+		});
 	} catch (error) {
 		console.error('Unexpected error in auth login endpoint:', error);
 		return json({ error: 'Unexpected error occurred' }, { status: 500 });

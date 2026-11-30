@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { enforceRateLimit, readJsonBody } from '#lib/server/security';
-import { verifyOwnerInviteState } from '#lib/server/groupOwnerInvites';
+import { verifyOwnerInviteRenewal, verifyOwnerInviteState } from '#lib/server/groupOwnerInvites';
 import { readGroupSiteManagerRoles } from '#lib/server/groupSiteAuth';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 
@@ -25,7 +25,10 @@ export async function POST(event) {
 				? parsedBody.value.inviteToken
 				: '';
 		if (typeof inviteToken !== 'string' || !inviteToken.trim()) {
-			return json({ error: 'Invitation is invalid or expired.' }, { status: 403 });
+			return json(
+				{ error: 'Invitation is invalid or expired.', code: 'invalid_token', canRenew: false },
+				{ status: 403 }
+			);
 		}
 
 		const { user } = await resolveVerifiedSession(event.cookies);
@@ -48,15 +51,52 @@ export async function POST(event) {
 			return json({ error: 'Group not found' }, { status: 404 });
 		}
 
-		const invite = verifyOwnerInviteState(inviteToken.trim(), {
+		const trimmedToken = inviteToken.trim();
+		const invite = verifyOwnerInviteState(trimmedToken, {
 			groupId: group.id,
 			groupSlug: group.slug,
 			userEmail: user.email
 		});
 		if (!invite.ok) {
+			const renewal = verifyOwnerInviteRenewal(trimmedToken, {
+				groupId: group.id,
+				groupSlug: group.slug,
+				userEmail: user.email
+			});
+			if (renewal.ok) {
+				const { isAdmin, isOwner } = await readGroupSiteManagerRoles(
+					serviceSupabase,
+					group.id,
+					renewal.payload.inviterUserId
+				);
+				if (isAdmin || isOwner) {
+					return json(
+						{
+							error: 'Invitation has expired.',
+							code: 'invite_expired',
+							canRenew: true,
+							slug: group.slug,
+							groupName: group.name || ''
+						},
+						{ status: 403 }
+					);
+				}
+				return json(
+					{
+						error: 'Invitation is invalid or expired.',
+						code: 'inviter_inactive',
+						canRenew: false,
+						slug: group.slug,
+						groupName: group.name || ''
+					},
+					{ status: 403 }
+				);
+			}
 			return json(
 				{
 					error: 'Invitation is invalid or expired.',
+					code: renewal.reason,
+					canRenew: false,
 					slug: group.slug,
 					groupName: group.name || ''
 				},
@@ -72,6 +112,8 @@ export async function POST(event) {
 			return json(
 				{
 					error: 'Invitation is invalid or expired.',
+					code: 'inviter_inactive',
+					canRenew: false,
 					slug: group.slug,
 					groupName: group.name || ''
 				},

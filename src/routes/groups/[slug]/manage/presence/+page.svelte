@@ -63,6 +63,11 @@
 		toIsoDateTimeValue,
 		validateGroupSiteDraftSubmission
 	} from '#lib/groups/siteEditor';
+	import {
+		OWNER_INVITE_TTL_MINUTES,
+		formatInviteDurationWords,
+		normalizeInviteTtlMinutes
+	} from '#lib/groups/ownerInviteHint';
 	import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks';
 	import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
@@ -1315,11 +1320,15 @@
 							turnstileToken
 						})
 					});
+					const payload = await response.json().catch(() => ({}));
 					if (!response.ok) {
-						const payload = await response.json().catch(() => ({}));
 						throw new Error(payload.error || 'Failed to send invite');
 					}
-					ownerSuccess = `Invite sent to ${invitedAddress} for ${clubLabel}. Their sign-in link stays valid for 60 minutes (and can be resent for up to 24 hours).`;
+					const issuedTtlWords = formatInviteDurationWords(
+						payload?.inviteTtlMinutes ??
+							normalizeInviteTtlMinutes(data?.ownerInviteTtlMinutes, OWNER_INVITE_TTL_MINUTES)
+					);
+					ownerSuccess = `Invite sent to ${invitedAddress} for ${clubLabel}. Their co-owner invitation link stays valid for ${issuedTtlWords} (and can be resent for up to 24 hours).`;
 					ownerEmail = '';
 					ownerHoneypot = '';
 				} catch (error) {
@@ -2943,8 +2952,10 @@
 							</p>
 							<h3 class="text-surface-50 mt-1 text-lg font-bold">Group Managers</h3>
 							<p class="text-surface-300 text-sm">
-								Invite trusted organizers by email so they can help manage this presence. Invitation
-								sign-in links stay valid for 60 minutes.
+								Invite trusted organizers by email so they can help manage this presence. Co-owner
+								invitation links stay valid for {formatInviteDurationWords(
+									normalizeInviteTtlMinutes(data?.ownerInviteTtlMinutes, OWNER_INVITE_TTL_MINUTES)
+								)} and can be renewed on the confirmation page for up to 24 hours.
 							</p>
 						</div>
 

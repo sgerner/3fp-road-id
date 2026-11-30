@@ -21,7 +21,7 @@ import {
 } from '../../routes/groups/[slug]/claim/+server.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
-const TEST_SECRET = 'test-owner-invite-hmac-secret-60m';
+const TEST_SECRET = 'test-owner-invite-hmac-secret-15m';
 
 /**
  * @param {any} t
@@ -77,6 +77,7 @@ before(async () => {
 		`,
 		'$app/env/private': `
 			export const OWNER_INVITE_SECRET = '${TEST_SECRET}';
+			export const OWNER_INVITE_TTL_SECONDS = '';
 			export const SUPABASE_SERVICE_ROLE_KEY = '${TEST_SECRET}';
 			export const EMAIL_API_SECRET = '${TEST_SECRET}';
 			export const TURNSTILE_SECRET_KEY = '';
@@ -257,6 +258,9 @@ before(async () => {
 				'#lib': resolve(ROOT_DIR, 'src/lib')
 			}
 		},
+		optimizeDeps: {
+			entries: ['src/routes/groups/[slug]/+page.svelte', 'src/routes/auth/confirm/+page.svelte']
+		},
 		plugins: [
 			{
 				name: 'claim-owner-invites-stubs',
@@ -312,7 +316,7 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: { server } }
+		server: { middlewareMode: true, hmr: { server }, watch: null }
 	});
 
 	const fixtures = new Map();
@@ -454,15 +458,19 @@ test('GET and HEAD /groups/[slug]/claim return stateless HTTP 303 redirects to ?
 	);
 });
 
-test('groupOwnerInvites aligns TTL to 60 minutes, stores groupName + origIat, redeems at minutes 15-59, and caps resend renewals at 24 hours', async () => {
+test('groupOwnerInvites defaults to 15-minute HMAC TTL, supports bounded OWNER_INVITE_TTL_SECONDS overrides, expires at minute 16, and caps resend renewals at 24 hours', async () => {
 	const invites = await harness.vite.ssrLoadModule('/src/lib/server/groupOwnerInvites.js');
-	const configToml = readFileSync(resolve(ROOT_DIR, 'supabase/config.toml'), 'utf8');
-	const otpMatch = configToml.match(/otp_expiry\s*=\s*(\d+)/);
-	assert.ok(otpMatch, 'Expected otp_expiry in supabase/config.toml');
-	assert.equal(invites.OWNER_INVITE_TTL_MS, Number(otpMatch[1]) * 1000);
-	assert.equal(invites.OWNER_INVITE_TTL_MS, 60 * 60 * 1000);
-	assert.equal(OWNER_INVITE_TTL_MINUTES, 60);
+	assert.equal(invites.DEFAULT_OWNER_INVITE_TTL_SECONDS, 15 * 60);
+	assert.equal(invites.OWNER_INVITE_TTL_MS, 15 * 60 * 1000);
+	assert.equal(invites.resolveOwnerInviteTtlMinutes(), 15);
+	assert.equal(OWNER_INVITE_TTL_MINUTES, 15);
 	assert.equal(invites.OWNER_INVITE_MAX_RESEND_WINDOW_MS, OWNER_INVITE_RESEND_CAP_MS);
+
+	// Bounded runtime override alignment ([60, 3600] seconds)
+	assert.equal(invites.resolveOwnerInviteTtlSeconds(1800), 1800);
+	assert.equal(invites.resolveOwnerInviteTtlMinutes(1800), 30);
+	assert.equal(invites.resolveOwnerInviteTtlSeconds(10), 60);
+	assert.equal(invites.resolveOwnerInviteTtlSeconds(99999), 3600);
 
 	const t0 = Date.UTC(2026, 10, 30, 6, 0, 0);
 	const token = invites.createOwnerInviteState({
@@ -475,40 +483,131 @@ test('groupOwnerInvites aligns TTL to 60 minutes, stores groupName + origIat, re
 		secretOverride: TEST_SECRET
 	});
 
-	const clientHint = parseUntrustedOwnerInviteHint(token, { now: t0 + 30 * 60 * 1000 });
+	const clientHint = parseUntrustedOwnerInviteHint(token, { now: t0 + 10 * 60 * 1000 });
 	assert.equal(clientHint?.groupSlug, 'madison-bikes-inc-madison-wi');
 	assert.equal(clientHint?.groupName, 'Madison Bikes');
 	assert.equal(clientHint?.invitedEmail, 'coowner@madisonbikes.org');
+	assert.equal(clientHint?.ttlMinutes, 15);
 	assert.equal(clientHint?.isResendWindowExpired, false);
 
-	// Redeemable across the full 60-minute window (minute 15, minute 30, minute 59)
-	for (const minute of [15, 30, 59]) {
+	// Redeemable across the 15-minute window including 14m59s boundary
+	for (const elapsedMs of [60 * 1000, 10 * 60 * 1000, 14 * 60 * 1000, (14 * 60 + 59) * 1000]) {
 		const verified = invites.verifyOwnerInviteState(token, {
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			userEmail: 'coowner@madisonbikes.org',
-			now: t0 + minute * 60 * 1000,
+			now: t0 + elapsedMs,
 			secretOverride: TEST_SECRET
 		});
-		assert.equal(verified.ok, true, `Expected invite to redeem at minute ${minute}`);
+		assert.equal(verified.ok, true, `Expected invite to redeem at ${elapsedMs}ms`);
 		assert.equal(verified.payload.groupName, 'Madison Bikes');
 		assert.equal(verified.payload.origIat, Math.floor(t0 / 1000));
 	}
 
-	// Expired at minute 61 for direct redemption
+	// Expired at exact 15m00s and minute 16 for direct redemption (even if hosted OTP link is still alive)
+	for (const expiredElapsedMs of [15 * 60 * 1000, 16 * 60 * 1000]) {
+		assert.equal(
+			invites.verifyOwnerInviteState(token, {
+				groupId: 'grp-madison-1',
+				groupSlug: 'madison-bikes-inc-madison-wi',
+				userEmail: 'coowner@madisonbikes.org',
+				now: t0 + expiredElapsedMs,
+				secretOverride: TEST_SECRET
+			}).ok,
+			false,
+			`Expected invite to expire at ${expiredElapsedMs}ms`
+		);
+	}
+
+	// Optional operator override (e.g. 1800s = 30m and 3600s = 60m) aligns token exp, verification, and hint ttlMinutes
+	const custom30mToken = invites.createOwnerInviteState({
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		groupName: 'Madison Bikes',
+		invitedEmail: 'coowner@madisonbikes.org',
+		inviterUserId: 'owner-user-1',
+		now: t0,
+		secretOverride: TEST_SECRET,
+		ttlSecondsOverride: 1800
+	});
+	assert.equal(parseUntrustedOwnerInviteHint(custom30mToken, { now: t0 })?.ttlMinutes, 30);
 	assert.equal(
-		invites.verifyOwnerInviteState(token, {
+		invites.verifyOwnerInviteState(custom30mToken, {
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			userEmail: 'coowner@madisonbikes.org',
-			now: t0 + 61 * 60 * 1000,
-			secretOverride: TEST_SECRET
+			now: t0 + 25 * 60 * 1000,
+			secretOverride: TEST_SECRET,
+			ttlSecondsOverride: 1800
+		}).ok,
+		true
+	);
+	assert.equal(
+		invites.verifyOwnerInviteState(custom30mToken, {
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			userEmail: 'coowner@madisonbikes.org',
+			now: t0 + 31 * 60 * 1000,
+			secretOverride: TEST_SECRET,
+			ttlSecondsOverride: 1800
 		}).ok,
 		false
 	);
 
-	// Valid for renewal at hour 2 and hour 23.5
-	const tRenew = t0 + 23.5 * 60 * 60 * 1000;
+	// Fresh unused-invite boundary check for OWNER_INVITE_TTL_SECONDS = 3600 near 59 minutes and at/after 60 minutes
+	const custom60mToken = invites.createOwnerInviteState({
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		groupName: 'Madison Bikes',
+		invitedEmail: 'coowner@madisonbikes.org',
+		inviterUserId: 'owner-user-1',
+		now: t0,
+		secretOverride: TEST_SECRET,
+		ttlSecondsOverride: 3600
+	});
+	assert.equal(parseUntrustedOwnerInviteHint(custom60mToken, { now: t0 })?.ttlMinutes, 60);
+	for (const valid60mElapsedMs of [59 * 60 * 1000, (59 * 60 + 59) * 1000]) {
+		assert.equal(
+			invites.verifyOwnerInviteState(custom60mToken, {
+				groupId: 'grp-madison-1',
+				groupSlug: 'madison-bikes-inc-madison-wi',
+				userEmail: 'coowner@madisonbikes.org',
+				now: t0 + valid60mElapsedMs,
+				secretOverride: TEST_SECRET,
+				ttlSecondsOverride: 3600
+			}).ok,
+			true,
+			`Expected 60m override invite to redeem at ${valid60mElapsedMs}ms`
+		);
+	}
+	for (const expired60mElapsedMs of [60 * 60 * 1000, 61 * 60 * 1000]) {
+		assert.equal(
+			invites.verifyOwnerInviteState(custom60mToken, {
+				groupId: 'grp-madison-1',
+				groupSlug: 'madison-bikes-inc-madison-wi',
+				userEmail: 'coowner@madisonbikes.org',
+				now: t0 + expired60mElapsedMs,
+				secretOverride: TEST_SECRET,
+				ttlSecondsOverride: 3600
+			}).ok,
+			false,
+			`Expected 60m override invite to expire at ${expired60mElapsedMs}ms`
+		);
+		assert.equal(
+			invites.verifyOwnerInviteRenewal(custom60mToken, {
+				groupId: 'grp-madison-1',
+				groupSlug: 'madison-bikes-inc-madison-wi',
+				userEmail: 'coowner@madisonbikes.org',
+				now: t0 + expired60mElapsedMs,
+				secretOverride: TEST_SECRET,
+				ttlSecondsOverride: 3600
+			}).ok,
+			true
+		);
+	}
+
+	// Valid for renewal at minute 16 and hour 23.85
+	const tRenew = t0 + (23 * 60 + 50) * 60 * 1000;
 	const renewalCheck = invites.verifyOwnerInviteRenewal(token, {
 		groupId: 'grp-madison-1',
 		groupSlug: 'madison-bikes-inc-madison-wi',
@@ -529,13 +628,13 @@ test('groupOwnerInvites aligns TTL to 60 minutes, stores groupName + origIat, re
 		secretOverride: TEST_SECRET
 	});
 
-	// Renewed token minted at 23.5h remains redeemable 45m later (24.25h from t0) within its 60m OTP window
+	// Renewed token minted at 23h50m remains redeemable 12m later (24h02m from t0) within its 15m window
 	assert.equal(
 		invites.verifyOwnerInviteState(renewedToken, {
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			userEmail: 'coowner@madisonbikes.org',
-			now: tRenew + 45 * 60 * 1000,
+			now: tRenew + 12 * 60 * 1000,
 			secretOverride: TEST_SECRET
 		}).ok,
 		true
@@ -588,7 +687,7 @@ test('authorizeOwnerInviteLogin + buildGroupOwnerInviteEmail enforce 403 on mism
 		}
 	};
 
-	// 1. Manager mints initial 60m invite
+	// 1. Manager mints initial 15m invite
 	const minted = await invites.authorizeOwnerInviteLogin({
 		cookies: {},
 		ownerSlug: sampleGroup.slug,
@@ -606,8 +705,9 @@ test('authorizeOwnerInviteLogin + buildGroupOwnerInviteEmail enforce 403 on mism
 	});
 	assert.equal(minted.ok, true);
 	assert.equal(minted.isRenewal, false);
+	assert.equal(minted.inviteTtlMinutes, 15);
 
-	// 2. Branded club email names the club and 60-minute window and wraps cleanly with branding helpers
+	// 2. Branded club email names the club and 15-minute window and wraps cleanly with branding helpers
 	const emailPayload = invites.buildGroupOwnerInviteEmail({
 		group: sampleGroup,
 		siteConfig: {
@@ -615,12 +715,15 @@ test('authorizeOwnerInviteLogin + buildGroupOwnerInviteEmail enforce 403 on mism
 			theme_colors: { surface: '#0f172a', secondary: '#7c3aed', accent: '#d7f205' }
 		},
 		invitedEmail: 'coowner@madisonbikes.org',
-		origin: 'https://3fp.org'
+		origin: 'https://3fp.org',
+		ttlMinutes: minted.inviteTtlMinutes
 	});
 	assert.equal(emailPayload.to, 'coowner@madisonbikes.org');
 	assert.match(emailPayload.subject, /Madison Bikes/);
-	assert.match(emailPayload.text, /60 minutes/);
-	assert.match(emailPayload.html, /60 minutes/);
+	assert.match(emailPayload.text, /15 minutes/);
+	assert.match(emailPayload.html, /15 minutes/);
+	assert.doesNotMatch(emailPayload.text, /60 minutes/);
+	assert.doesNotMatch(emailPayload.html, /60 minutes/);
 	const wrappedHtml = wrapHtmlWithBranding(emailPayload.html, {
 		origin: 'https://3fp.org',
 		brand: emailPayload.branding.brand,
@@ -747,11 +850,14 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 	assert.equal(ctx.groupSlug, 'madison-bikes-inc-madison-wi');
 	assert.equal(ctx.groupName, 'Madison Bikes');
 	assert.equal(ctx.groupPath, '/groups/madison-bikes-inc-madison-wi');
+	assert.equal(ctx.ttlMinutes, 15);
 
 	assert.equal(typeof origCreateService, 'function');
 
 	/** @type {any} */ (globalThis).__SERVICE_SUPABASE_FACTORY = () => ({
 		from(table) {
+			/** @type {Record<string, any>} */
+			const eqFilters = {};
 			const resolveRows = () => {
 				if (table === 'groups') {
 					return [
@@ -762,7 +868,13 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 					return [{ admin: false }];
 				}
 				if (table === 'group_members') {
-					return [{ user_id: 'manager-1', role: 'owner' }];
+					const allMembers = [
+						{ group_id: 'grp-madison-1', user_id: 'manager-1', role: 'owner' },
+						.../** @type {any[]} */ (globalThis.__INSERTED_GROUP_MEMBERS || [])
+					];
+					return allMembers.filter((row) =>
+						Object.entries(eqFilters).every(([key, value]) => row[key] === value)
+					);
 				}
 				if (table === 'group_site_configs') {
 					return [
@@ -784,7 +896,9 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 					);
 					return Promise.resolve({ data: rows, error: null });
 				},
-				eq() {
+				/** @param {string} col @param {any} val */
+				eq(col, val) {
+					eqFilters[col] = val;
 					return builder;
 				},
 				in() {
@@ -820,7 +934,8 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 
 	try {
 		/** @type {any} */ (globalThis).__SENT_SERVER_EMAILS = [];
-		// Manager invite issues 60-minute owner_invite and delivers club-branded email
+		/** @type {any} */ (globalThis).__INSERTED_GROUP_MEMBERS = [];
+		// Manager invite issues 15-minute owner_invite, returns inviteTtlMinutes: 15, and delivers club-branded email
 		const managerRes = await authLoginMod.POST({
 			request: new Request('https://3fp.org/api/v1/auth/login', {
 				method: 'POST',
@@ -840,31 +955,35 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 			fetch
 		});
 		assert.equal(managerRes.status, 200);
+		const managerJson = await managerRes.json();
+		assert.equal(managerJson.inviteTtlMinutes, 15);
 		const sentEmails = /** @type {any[]} */ (/** @type {any} */ (globalThis).__SENT_SERVER_EMAILS);
 		assert.equal(sentEmails.length, 1, 'Expected club-branded invite email');
 		assert.equal(sentEmails[0].to, 'coowner@madisonbikes.org');
 		assert.match(sentEmails[0].subject, /Madison Bikes/);
-		assert.match(sentEmails[0].html, /60 minutes/);
+		assert.match(sentEmails[0].html, /15 minutes/);
+		assert.doesNotMatch(sentEmails[0].html, /60 minutes/);
 
-		// Redeeming a co-owner invite minted 30 minutes ago (between minute 15 and 59) succeeds with HTTP 200 on POST /api/groups/[slug]/owners
 		const ownersMod = await harness.vite.ssrLoadModule(
 			'/src/routes/api/groups/[slug]/owners/+server.js'
 		);
-		const token30mOld = invites.createOwnerInviteState({
+
+		// Expiry/renewal regression step 1: a 16-minute-old invite fails direct redemption with HTTP 403 + code: 'invite_expired', canRenew: true (even when Supabase session is valid)
+		const token16mOld = invites.createOwnerInviteState({
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			groupName: 'Madison Bikes',
 			invitedEmail: 'coowner@madisonbikes.org',
 			inviterUserId: 'manager-1',
-			now: Date.now() - 30 * 60 * 1000,
+			now: Date.now() - 16 * 60 * 1000,
 			secretOverride: TEST_SECRET
 		});
-		const redeemRes = await ownersMod.POST({
+		const expiredRedeemRes = await ownersMod.POST({
 			params: { slug: 'madison-bikes-inc-madison-wi' },
 			request: new Request('https://3fp.org/api/groups/madison-bikes-inc-madison-wi/owners', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ inviteToken: token30mOld })
+				body: JSON.stringify({ inviteToken: token16mOld })
 			}),
 			cookies: {
 				get: (/** @type {string} */ name) =>
@@ -872,9 +991,92 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 			},
 			getClientAddress: () => '198.51.100.44'
 		});
-		assert.equal(redeemRes.status, 200);
-		const redeemJson = await redeemRes.json();
-		assert.deepEqual(redeemJson, { ok: true, slug: 'madison-bikes-inc-madison-wi' });
+		assert.equal(expiredRedeemRes.status, 403);
+		const expiredRedeemJson = await expiredRedeemRes.json();
+		assert.equal(expiredRedeemJson.code, 'invite_expired');
+		assert.equal(expiredRedeemJson.canRenew, true);
+		assert.equal(expiredRedeemJson.groupName, 'Madison Bikes');
+		assert.equal(
+			/** @type {any[]} */ (globalThis.__INSERTED_GROUP_MEMBERS).length,
+			0,
+			'Expired 15m token must not insert co-owner membership'
+		);
+
+		// Expiry/renewal regression step 2: renewing that expired 16m token via POST /api/v1/auth/login mints a fresh 15m token preserving origIat
+		const expiredRenewalReturnTo = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(token16mOld)}`;
+		const renewExpiredRes = await authLoginMod.POST({
+			request: new Request('https://3fp.org/api/v1/auth/login', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					email: 'coowner@madisonbikes.org',
+					createProfile: true,
+					returnTo: expiredRenewalReturnTo
+				})
+			}),
+			cookies: { get: () => undefined },
+			getClientAddress: () => '198.51.100.45',
+			fetch
+		});
+		assert.equal(renewExpiredRes.status, 200);
+		const renewExpiredJson = await renewExpiredRes.json();
+		assert.equal(renewExpiredJson.inviteTtlMinutes, 15);
+		assert.ok(capturedOtpArgs?.options?.emailRedirectTo, 'Expected signInWithOtp emailRedirectTo');
+		const renewedConfirmUrl = new URL(capturedOtpArgs.options.emailRedirectTo);
+		const renewedReturnToStr = renewedConfirmUrl.searchParams.get('return_to') || '';
+		const renewedParsedUrl = new URL(renewedReturnToStr, 'https://3fp.org');
+		const freshlyMintedToken = renewedParsedUrl.searchParams.get('owner_invite') || '';
+		assert.ok(freshlyMintedToken);
+		assert.notEqual(freshlyMintedToken, token16mOld);
+
+		// Expiry/renewal regression step 3: redeeming the freshly renewed 15m token succeeds (HTTP 200) and inserts co-owner membership
+		const redeemRenewedRes = await ownersMod.POST({
+			params: { slug: 'madison-bikes-inc-madison-wi' },
+			request: new Request('https://3fp.org/api/groups/madison-bikes-inc-madison-wi/owners', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ inviteToken: freshlyMintedToken })
+			}),
+			cookies: {
+				get: (/** @type {string} */ name) =>
+					name === 'sb_session' ? JSON.stringify({ access_token: 'invitee-token' }) : undefined
+			},
+			getClientAddress: () => '198.51.100.46'
+		});
+		assert.equal(redeemRenewedRes.status, 200);
+		const redeemRenewedJson = await redeemRenewedRes.json();
+		assert.deepEqual(redeemRenewedJson, { ok: true, slug: 'madison-bikes-inc-madison-wi' });
+		assert.deepEqual(/** @type {any} */ (globalThis).__INSERTED_GROUP_MEMBERS, [
+			{ group_id: 'grp-madison-1', user_id: 'invitee-1', role: 'owner' }
+		]);
+
+		// Expiry/renewal regression step 4: >=24h expired token returns 403 resend_window_expired (canRenew: false) on both /owners and /auth/login
+		const token25hOld = invites.createOwnerInviteState({
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			groupName: 'Madison Bikes',
+			invitedEmail: 'coowner@madisonbikes.org',
+			inviterUserId: 'manager-1',
+			now: Date.now() - 25 * 60 * 60 * 1000,
+			secretOverride: TEST_SECRET
+		});
+		const redeem25hRes = await ownersMod.POST({
+			params: { slug: 'madison-bikes-inc-madison-wi' },
+			request: new Request('https://3fp.org/api/groups/madison-bikes-inc-madison-wi/owners', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ inviteToken: token25hOld })
+			}),
+			cookies: {
+				get: (/** @type {string} */ name) =>
+					name === 'sb_session' ? JSON.stringify({ access_token: 'invitee-token' }) : undefined
+			},
+			getClientAddress: () => '198.51.100.47'
+		});
+		assert.equal(redeem25hRes.status, 403);
+		const redeem25hJson = await redeem25hRes.json();
+		assert.equal(redeem25hJson.code, 'resend_window_expired');
+		assert.equal(redeem25hJson.canRenew, false);
 
 		// Uninvited unauthenticated POST to /api/v1/auth/login with auto_add_owner returns 403
 		const uninvitedReq = new Request('https://3fp.org/api/v1/auth/login', {
@@ -896,27 +1098,6 @@ test('POST /api/v1/auth/login renews valid <24h owner_invite with HTTP 200 and r
 		assert.equal(uninvitedRes.status, 403);
 
 		const validRenewalReturnTo = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(validToken)}`;
-		const renewRes = await authLoginMod.POST({
-			request: new Request('https://3fp.org/api/v1/auth/login', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					email: 'coowner@madisonbikes.org',
-					createProfile: true,
-					returnTo: validRenewalReturnTo
-				})
-			}),
-			cookies: { get: () => undefined },
-			getClientAddress: () => '198.51.100.42',
-			fetch
-		});
-		assert.equal(renewRes.status, 200);
-		assert.ok(capturedOtpArgs?.options?.emailRedirectTo, 'Expected signInWithOtp emailRedirectTo');
-		const redirectConfirmUrl = new URL(capturedOtpArgs.options.emailRedirectTo);
-		const renewedReturnTo = redirectConfirmUrl.searchParams.get('return_to') || '';
-		const renewedUrl = new URL(renewedReturnTo, 'https://3fp.org');
-		assert.ok(renewedUrl.searchParams.get('owner_invite'));
-
 		const mismatchRes = await authLoginMod.POST({
 			request: new Request('https://3fp.org/api/v1/auth/login', {
 				method: 'POST',
@@ -947,9 +1128,52 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 	const invites = await harness.vite.ssrLoadModule('/src/lib/server/groupOwnerInvites.js');
 
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		const context = await browser.newContext({ viewport: { width: 960, height: 720 } });
 		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
 		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		/** @param {any} p */
+		const watchPage = (p) => {
+			p.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+			p.on('response', (res) => {
+				if (res.status() === 504) {
+					sawOutdatedOptimizeDep = true;
+				}
+			});
+		};
+		watchPage(page);
+		/** @param {any} targetPage @param {string} targetUrl */
+		const gotoReady = async (targetPage, targetUrl) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				pageErrors.length = 0;
+				await targetPage.goto(targetUrl, { waitUntil: 'load' });
+				if (sawOutdatedOptimizeDep) {
+					await harness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				if (pageErrors.length) {
+					throw new Error(`Browser pageerror: ${pageErrors.join('\n')}`);
+				}
+				await targetPage.waitForFunction(
+					() => /** @type {any} */ (window).__TEST_READY === true,
+					null,
+					{
+						timeout: 15_000
+					}
+				);
+				return;
+			}
+			await targetPage.waitForFunction(
+				() => /** @type {any} */ (window).__TEST_READY === true,
+				null,
+				{
+					timeout: 15_000
+				}
+			);
+		};
 
 		const baseGroup = {
 			id: 'grp-madison-1',
@@ -974,10 +1198,10 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 				turnstileEnabled: false
 			}
 		});
-		await page.goto(
+		await gotoReady(
+			page,
 			`${harness.origin}/groups/madison-bikes-inc-madison-wi?claim=1&__fid=${unclaimedGuestId}#claim-heading`
 		);
-		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true);
 		await page.evaluate(() => {
 			document.getElementById('claim-heading')?.scrollIntoView();
 		});
@@ -1001,10 +1225,13 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 			guestClaimMetrics.headingTop > guestClaimMetrics.headerBottom,
 			`Expected #claim-heading top (${guestClaimMetrics.headingTop}px) below sticky header bottom (${guestClaimMetrics.headerBottom}px)`
 		);
+		await page.close();
 
 		// 2. Signed-in user on ?claim=1#claim-heading never auto-POSTs on GET; claims only on explicit POST button click
+		const signedInPage = await context.newPage();
+		watchPage(signedInPage);
 		let claimPostCount = 0;
-		await page.route('**/api/groups/madison-bikes-inc-madison-wi/claim', async (route) => {
+		await signedInPage.route('**/api/groups/madison-bikes-inc-madison-wi/claim', async (route) => {
 			if (route.request().method() === 'POST') {
 				claimPostCount += 1;
 			}
@@ -1025,15 +1252,18 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 				turnstileEnabled: false
 			}
 		});
-		await page.goto(
+		await gotoReady(
+			signedInPage,
 			`${harness.origin}/groups/madison-bikes-inc-madison-wi?claim=1&__fid=${signedInUnclaimedId}#claim-heading`
 		);
-		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true);
 		assert.equal(claimPostCount, 0, 'Expected zero POSTs on GET load');
-		await page.getByRole('button', { name: 'Claim Group' }).click();
+		await signedInPage.getByRole('button', { name: 'Claim Group' }).click();
 		assert.equal(claimPostCount, 1, 'Expected explicit click to trigger POST');
+		await signedInPage.close();
 
 		// 3. Already-claimed group on ?claim=1#claim-heading displays rectangular owner status banner
+		const ownedPage = await context.newPage();
+		watchPage(ownedPage);
 		const alreadyClaimedId = harness.registerFixture({
 			entry: 'virtual:group-page-entry',
 			includeAppHeader: true,
@@ -1045,51 +1275,66 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 				turnstileEnabled: false
 			}
 		});
-		await page.goto(
+		await gotoReady(
+			ownedPage,
 			`${harness.origin}/groups/madison-bikes-inc-madison-wi?claim=1&__fid=${alreadyClaimedId}#claim-heading`
 		);
-		await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true);
-		const ownerBannerText = await page.locator('#claim-heading').textContent();
+		const ownerBannerText = await ownedPage.locator('#claim-heading').textContent();
 		assert.match(ownerBannerText || '', /already has an owner/i);
-		const ownerBannerRadius = await page.evaluate(() => {
+		const ownerBannerRadius = await ownedPage.evaluate(() => {
 			const section = document.getElementById('claim-heading')?.closest('section');
 			return section ? getComputedStyle(section).borderTopLeftRadius : '';
 		});
 		assert.equal(ownerBannerRadius, '0px');
+		await ownedPage.close();
+
+		const confirmPage = await context.newPage();
+		watchPage(confirmPage);
 
 		// 4. /auth/confirm on HTTP 409 stops redirecting, renders role="alert" naming club, and links to /groups/[slug]
+		await confirmPage.route('**/api/groups/madison-bikes-inc-madison-wi/claim', async (route) => {
+			await route.fulfill({
+				status: 409,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: 'Group already claimed', groupName: 'Madison Bikes' })
+			});
+		});
 		const confirm409Id = harness.registerFixture({
 			entry: 'virtual:auth-confirm-entry',
 			data: {
 				turnstileEnabled: false,
+				ownerInviteTtlMinutes: 15,
 				contextGroup: { slug: 'madison-bikes-inc-madison-wi', name: 'Madison Bikes' }
 			}
 		});
 		const claimReturnTo =
 			'/groups/madison-bikes-inc-madison-wi?auto_claim_group=madison-bikes-inc-madison-wi';
-		await page.goto(
+		await gotoReady(
+			confirmPage,
 			`${harness.origin}/auth/confirm?token_hash=valid-token&type=email&return_to=${encodeURIComponent(claimReturnTo)}&__fid=${confirm409Id}`
 		);
-		await page.waitForSelector('[role="alert"]');
-		const alert409Text = await page.locator('[role="alert"]').textContent();
+		await confirmPage.waitForSelector('[role="alert"]');
+		const alert409Text = await confirmPage.locator('[role="alert"]').textContent();
 		assert.match(alert409Text || '', /Madison Bikes/);
 		assert.match(alert409Text || '', /already been claimed/i);
-		const groupLink409 = await page
+		const groupLink409 = await confirmPage
 			.getByRole('link', { name: 'View Madison Bikes' })
 			.getAttribute('href');
 		assert.equal(groupLink409, '/groups/madison-bikes-inc-madison-wi');
-		const replacedOn409 = await page.evaluate(
+		const replacedOn409 = await confirmPage.evaluate(
 			() => /** @type {any} */ (window).__REPLACED_LOCATIONS || []
 		);
 		assert.deepEqual(replacedOn409, [], 'Expected zero redirects on HTTP 409');
 
-		// 5. /auth/confirm on HTTP 403 owner invite failure stops redirecting (no ?auth=forbidden) and links to /groups/[slug]
-		await page.route('**/api/groups/madison-bikes-inc-madison-wi/owners', async (route) => {
+		// 5. /auth/confirm on non-renewable HTTP 403 owner invite failure stops redirecting (no ?auth=forbidden) and links to /groups/[slug]
+		await confirmPage.route('**/api/groups/madison-bikes-inc-madison-wi/owners', async (route) => {
 			await route.fulfill({
 				status: 403,
 				contentType: 'application/json',
 				body: JSON.stringify({
 					error: 'Invitation is invalid or expired.',
+					code: 'email_mismatch',
+					canRenew: false,
 					groupName: 'Madison Bikes'
 				})
 			});
@@ -1104,49 +1349,144 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 			secretOverride: TEST_SECRET
 		});
 		const ownerReturnTo = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(activeInvite)}`;
-		await page.goto(
+		await gotoReady(
+			confirmPage,
 			`${harness.origin}/auth/confirm?token_hash=valid-token&type=email&return_to=${encodeURIComponent(ownerReturnTo)}&__fid=${confirm409Id}`
 		);
-		await page.waitForSelector('[role="alert"]');
-		const alert403Text = await page.locator('[role="alert"]').textContent();
+		await confirmPage.waitForSelector('[role="alert"]');
+		const alert403Text = await confirmPage.locator('[role="alert"]').textContent();
 		assert.match(alert403Text || '', /Madison Bikes/);
-		assert.match(alert403Text || '', /invalid or expired/i);
-		const alert403Radius = await page.evaluate(() => {
+		assert.match(alert403Text || '', /15-minute invitation/);
+		assert.doesNotMatch(alert403Text || '', /60-minute/);
+		assert.equal(await confirmPage.locator('#resend-email').count(), 0);
+		const alert403Radius = await confirmPage.evaluate(() => {
 			const el = document.querySelector('[role="alert"]');
 			return el ? getComputedStyle(el).borderTopLeftRadius : '';
 		});
 		assert.equal(alert403Radius, '0px');
-		const replacedOn403 = await page.evaluate(
+		const replacedOn403 = await confirmPage.evaluate(
 			() => /** @type {any} */ (window).__REPLACED_LOCATIONS || []
 		);
 		assert.deepEqual(replacedOn403, [], 'Expected zero redirects on HTTP 403');
 
-		// 5b. /auth/confirm on HTTP 200 owner invite redemption (e.g. minute 30) redirects to /groups/[slug]/manage/presence
-		await page.unroute('**/api/groups/madison-bikes-inc-madison-wi/owners');
-		await page.route('**/api/groups/madison-bikes-inc-madison-wi/owners', async (route) => {
+		// 5b. /auth/confirm when hosted OTP succeeds at minute 20 after 15m HMAC expired (HTTP 403 code: 'invite_expired', canRenew: true) offers inline <24h renewal
+		/** @type {any} */
+		let capturedRenewBody = null;
+		await confirmPage.route('**/api/v1/auth/login', async (route) => {
+			capturedRenewBody = JSON.parse(route.request().postData() || '{}');
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					message: 'Magic link sent. Please check your email.',
+					inviteTtlMinutes: 15
+				})
+			});
+		});
+		await confirmPage.unroute('**/api/groups/madison-bikes-inc-madison-wi/owners');
+		await confirmPage.route('**/api/groups/madison-bikes-inc-madison-wi/owners', async (route) => {
+			await route.fulfill({
+				status: 403,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					error: 'Invitation has expired.',
+					code: 'invite_expired',
+					canRenew: true,
+					groupName: 'Madison Bikes'
+				})
+			});
+		});
+		const invite20mOld = invites.createOwnerInviteState({
+			groupId: 'grp-madison-1',
+			groupSlug: 'madison-bikes-inc-madison-wi',
+			groupName: 'Madison Bikes',
+			invitedEmail: 'coowner@madisonbikes.org',
+			inviterUserId: 'manager-1',
+			now: Date.now() - 20 * 60 * 1000,
+			secretOverride: TEST_SECRET
+		});
+		const ownerReturnTo20m = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(invite20mOld)}`;
+		await gotoReady(
+			confirmPage,
+			`${harness.origin}/auth/confirm?token_hash=valid-token&type=email&return_to=${encodeURIComponent(ownerReturnTo20m)}&__fid=${confirm409Id}`
+		);
+		await confirmPage.waitForSelector('[role="alert"]');
+		const expiredHmacAlert = await confirmPage.locator('[role="alert"]').textContent();
+		assert.match(
+			expiredHmacAlert || '',
+			/15-minute co-owner invitation window for Madison Bikes expired/
+		);
+		assert.equal(
+			await confirmPage.locator('#resend-email').inputValue(),
+			'coowner@madisonbikes.org'
+		);
+		await confirmPage.getByRole('button', { name: 'Resend Magic Link' }).click();
+		await confirmPage.waitForSelector('[role="status"]:not([data-turnstile-status])');
+		const renewedStatusText = await confirmPage
+			.locator('[role="status"]:not([data-turnstile-status])')
+			.textContent();
+		assert.match(renewedStatusText || '', /renewed 15-minute co-owner link for Madison Bikes/);
+		assert.equal(capturedRenewBody?.email, 'coowner@madisonbikes.org');
+		assert.equal(String(capturedRenewBody?.returnTo || '').includes('auto_add_owner='), true);
+		assert.equal(String(capturedRenewBody?.returnTo || '').includes('owner_invite='), true);
+
+		// 5c. /auth/confirm when OTP itself expired (<24h) shows 15-minute expiry alert and renews via Resend Magic Link
+		capturedRenewBody = null;
+		const expiredOtpUnder24hFixtureId = harness.registerFixture({
+			entry: 'virtual:auth-confirm-entry',
+			data: {
+				turnstileEnabled: false,
+				ownerInviteTtlMinutes: 15,
+				contextGroup: { slug: 'madison-bikes-inc-madison-wi', name: 'Madison Bikes' }
+			},
+			mocks: {
+				verifyOtpError: 'Email link is invalid or has expired'
+			}
+		});
+		await gotoReady(
+			confirmPage,
+			`${harness.origin}/auth/confirm?token_hash=expired-token&type=email&return_to=${encodeURIComponent(ownerReturnTo20m)}&__fid=${expiredOtpUnder24hFixtureId}`
+		);
+		await confirmPage.waitForSelector('[role="alert"]');
+		const expiredOtpAlertText = await confirmPage.locator('[role="alert"]').textContent();
+		assert.match(
+			expiredOtpAlertText || '',
+			/15-minute sign-in link for Madison Bikes may have expired/
+		);
+		await confirmPage.getByRole('button', { name: 'Resend Magic Link' }).click();
+		await confirmPage.waitForSelector('[role="status"]:not([data-turnstile-status])');
+		assert.equal(capturedRenewBody?.email, 'coowner@madisonbikes.org');
+		assert.equal(String(capturedRenewBody?.returnTo || '').includes('auto_add_owner='), true);
+		assert.equal(String(capturedRenewBody?.returnTo || '').includes('owner_invite='), true);
+		await confirmPage.unroute('**/api/v1/auth/login');
+
+		// 5d. /auth/confirm on HTTP 200 owner invite redemption within 15m (e.g. minute 10) redirects to /groups/[slug]/manage/presence
+		await confirmPage.unroute('**/api/groups/madison-bikes-inc-madison-wi/owners');
+		await confirmPage.route('**/api/groups/madison-bikes-inc-madison-wi/owners', async (route) => {
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
 				body: JSON.stringify({ ok: true, slug: 'madison-bikes-inc-madison-wi' })
 			});
 		});
-		const invite30m = invites.createOwnerInviteState({
+		const invite10m = invites.createOwnerInviteState({
 			groupId: 'grp-madison-1',
 			groupSlug: 'madison-bikes-inc-madison-wi',
 			groupName: 'Madison Bikes',
 			invitedEmail: 'coowner@madisonbikes.org',
 			inviterUserId: 'manager-1',
-			now: Date.now() - 30 * 60 * 1000,
+			now: Date.now() - 10 * 60 * 1000,
 			secretOverride: TEST_SECRET
 		});
-		const ownerReturnTo30m = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(invite30m)}`;
-		await page.goto(
-			`${harness.origin}/auth/confirm?token_hash=valid-token&type=email&return_to=${encodeURIComponent(ownerReturnTo30m)}&__fid=${confirm409Id}`
+		const ownerReturnTo10m = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(invite10m)}`;
+		await gotoReady(
+			confirmPage,
+			`${harness.origin}/auth/confirm?token_hash=valid-token&type=email&return_to=${encodeURIComponent(ownerReturnTo10m)}&__fid=${confirm409Id}`
 		);
-		await page.waitForFunction(() =>
+		await confirmPage.waitForFunction(() =>
 			Boolean(/** @type {any} */ (window).__REPLACED_LOCATIONS?.length)
 		);
-		const replacedOn200 = await page.evaluate(
+		const replacedOn200 = await confirmPage.evaluate(
 			() => /** @type {any} */ (window).__REPLACED_LOCATIONS || []
 		);
 		assert.deepEqual(replacedOn200, ['/groups/madison-bikes-inc-madison-wi/manage/presence']);
@@ -1163,7 +1503,7 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 		});
 		/** @type {any} */
 		let capturedFallbackBody = null;
-		await page.route('**/api/v1/auth/login', async (route) => {
+		await confirmPage.route('**/api/v1/auth/login', async (route) => {
 			capturedFallbackBody = JSON.parse(route.request().postData() || '{}');
 			await route.fulfill({
 				status: 200,
@@ -1176,6 +1516,7 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 			entry: 'virtual:auth-confirm-entry',
 			data: {
 				turnstileEnabled: false,
+				ownerInviteTtlMinutes: 15,
 				contextGroup: { slug: 'madison-bikes-inc-madison-wi', name: 'Madison Bikes' }
 			},
 			mocks: {
@@ -1183,17 +1524,19 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 			}
 		});
 		const over24hReturnTo = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(over24hInvite)}`;
-		await page.goto(
+		await gotoReady(
+			confirmPage,
 			`${harness.origin}/auth/confirm?token_hash=expired-token&type=email&return_to=${encodeURIComponent(over24hReturnTo)}&__fid=${over24hFixtureId}`
 		);
-		await page.waitForSelector('[role="alert"]');
-		const fallbackBtn = page.getByRole('button', { name: 'Send Standard Sign-In Link' });
+		await confirmPage.waitForSelector('[role="alert"]');
+		const fallbackBtn = confirmPage.getByRole('button', { name: 'Send Standard Sign-In Link' });
 		assert.equal(await fallbackBtn.isVisible(), true);
 		await fallbackBtn.click();
-		await page.waitForSelector('[role="status"]');
+		await confirmPage.waitForSelector('[role="status"]:not([data-turnstile-status])');
 		assert.equal(capturedFallbackBody?.email, 'coowner@madisonbikes.org');
 		assert.equal(capturedFallbackBody?.returnTo, '/groups/madison-bikes-inc-madison-wi');
 		assert.equal(String(capturedFallbackBody?.returnTo || '').includes('auto_add_owner'), false);
+		await confirmPage.close();
 	} finally {
 		await browser.close();
 	}
