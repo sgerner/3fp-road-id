@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -2726,3 +2727,879 @@ test('recoverOrRefundDomainOrder, recoverStaleDomainOrders, and POST /orders/[or
 	assert.match(managerHtml, /Reconcile \/ retry/);
 	assert.match(managerHtml, /Refund payment/);
 });
+
+test('finalizeDomainOrderByPaymentIntentId preserves registrar_reconcile_required when GetDomainDomain lacks orderId and project attachment fails transiently', async () => {
+	const t0 = new Date('2026-11-30T15:00:00.000Z');
+	let failSaveOrderIdOnce = true;
+	let failAttachOnce = true;
+	let buyCalls = 0;
+	let getDomainCalls = 0;
+	/** @type {Record<string, any> | null} */
+	let registrarDomain = null;
+
+	const supabase = createDomainSupabaseStub(
+		{
+			group_site_domain_orders: [
+				{
+					id: 'ord-attach-retry-1',
+					group_id: 'group-1',
+					requested_domain: 'sdk-no-orderid.bike',
+					status: 'checkout_pending',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_connected_main',
+					stripe_payment_intent_id: 'pi_sdk_no_orderid_1',
+					stripe_customer_id: 'cus_sdk_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_at: '2026-11-30T14:59:00.000Z'
+				}
+			]
+		},
+		{
+			onBeforeMutation({ tableName, mode, payload }) {
+				if (
+					failSaveOrderIdOnce &&
+					tableName === 'group_site_domain_orders' &&
+					mode === 'update' &&
+					payload?.vercel_order_id
+				) {
+					failSaveOrderIdOnce = false;
+					return new Error('Lost DB connection before persisting registrar order ID');
+				}
+				return null;
+			}
+		}
+	);
+
+	const makeDeps = (/** @type {Date} */ now) => ({
+		now,
+		getStripeClient: () => ({
+			paymentIntents: {
+				async retrieve(/** @type {string} */ id) {
+					return {
+						id,
+						status: 'succeeded',
+						amount: 1576,
+						amount_received: 1576,
+						currency: 'usd',
+						customer: 'cus_sdk_1',
+						payment_method: 'pm_sdk_1',
+						metadata: {
+							context: 'group_site_domain_order',
+							group_id: 'group-1',
+							domain: 'sdk-no-orderid.bike'
+						}
+					};
+				}
+			}
+		}),
+		buyDomainWithVercel: async (/** @type {{ domain: string }} */ { domain }) => {
+			buyCalls += 1;
+			// Match @vercel/sdk GetDomainDomain model (boughtAt + expiresAt, no orderId property).
+			registrarDomain = {
+				id: 'dom_sdk_no_orderid',
+				name: domain,
+				boughtAt: t0.getTime() + 250,
+				expiresAt: Date.parse('2027-11-30T15:00:00.000Z'),
+				renew: true,
+				verified: false
+			};
+			return { orderId: 'vord-ephemeral-1' };
+		},
+		getVercelDomain: async () => {
+			getDomainCalls += 1;
+			return registrarDomain;
+		},
+		getVercelDomainAvailability: async () => ({
+			domain: 'sdk-no-orderid.bike',
+			available: false
+		}),
+		addDomainToMicrositeProject: async (/** @type {string} */ domain) => {
+			if (failAttachOnce) {
+				failAttachOnce = false;
+				throw new Error('Vercel project domain attach 502 Bad Gateway');
+			}
+			return {
+				name: domain,
+				verified: true,
+				verification: []
+			};
+		},
+		getDomainConfigForProject: async () => ({ misconfigured: false }),
+		autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+		sendEmail: async () => ({ ok: true })
+	});
+
+	// 1. Purchase succeeds at registrar, then DB save of vercel_order_id fails.
+	await assert.rejects(
+		() =>
+			finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: supabase,
+				groupId: 'group-1',
+				paymentIntentId: 'pi_sdk_no_orderid_1',
+				deps: makeDeps(t0)
+			}),
+		/Lost DB connection before persisting registrar order ID/
+	);
+	assert.equal(buyCalls, 1);
+	assert.equal(supabase.tables.group_site_domain_orders[0].vercel_order_id, undefined);
+
+	// 2. Stale replay reconciles purchased_by_us via GetDomainDomain (without orderId),
+	// then hits a transient 502 attaching the domain to the microsite project.
+	const staleNow = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 5_000);
+	const attachFailed = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_sdk_no_orderid_1',
+		deps: makeDeps(staleNow)
+	});
+	assert.equal(attachFailed.ok, false);
+	assert.equal(attachFailed.reason, 'registration_failed');
+	assert.equal(buyCalls, 1);
+	assert.equal(getDomainCalls, 1);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'failed');
+	assert.equal(supabase.tables.group_site_domain_orders[0].vercel_order_id, null);
+	assert.equal(
+		supabase.tables.group_site_domain_orders[0].price_snapshot?.registrar_reconcile_required,
+		true,
+		'must keep registrar_reconcile_required=true when domain was purchased without a saved orderId'
+	);
+
+	// 3. Next webhook/return replay does NOT stop at already_terminal; it re-reconciles and finishes attachment.
+	const recovered = await finalizeDomainOrderByPaymentIntentId({
+		serviceSupabase: supabase,
+		groupId: 'group-1',
+		paymentIntentId: 'pi_sdk_no_orderid_1',
+		deps: makeDeps(new Date(staleNow.getTime() + 10_000))
+	});
+	assert.equal(recovered.ok, true);
+	assert.equal(recovered.reason, 'registered');
+	assert.equal(buyCalls, 1, 'never repurchased domain');
+	assert.equal(getDomainCalls, 2);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'registered');
+	assert.equal(supabase.tables.group_site_domains.length, 1);
+	assert.equal(supabase.tables.group_site_domains[0].status, 'active');
+});
+
+/** @type {string} */
+const accountingTestDatabaseUrl = /** @type {any} */ (process.env.ACCOUNTING_TEST_DATABASE_URL);
+
+test(
+	'PostgreSQL 17 integration: interrupted purchase reconciliation, concurrent stale-claim CAS replay, attachment retry without orderId, and refund recovery',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_reconcile_test_${process.pid}`;
+
+		/**
+		 * @param {string} connection
+		 * @param {string} sql
+		 */
+		const runSqlSync = (connection, sql) =>
+			execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		/**
+		 * @param {string} connection
+		 * @param {string} sql
+		 * @returns {Promise<string>}
+		 */
+		const runSqlAsync = (connection, sql) =>
+			new Promise((resolve, reject) => {
+				const child = spawn('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+					stdio: ['pipe', 'pipe', 'pipe']
+				});
+				let stdout = '';
+				let stderr = '';
+				child.stdout.setEncoding('utf8');
+				child.stderr.setEncoding('utf8');
+				child.stdout.on('data', (chunk) => {
+					stdout += chunk;
+				});
+				child.stderr.on('data', (chunk) => {
+					stderr += chunk;
+				});
+				child.on('error', reject);
+				child.on('close', (code) => {
+					if (code === 0) {
+						resolve(stdout.trim());
+					} else {
+						reject(new Error(stderr.trim() || `psql exited with code ${code}`));
+					}
+				});
+				child.stdin.end(sql);
+			});
+
+		/**
+		 * @param {any} value
+		 * @returns {string}
+		 */
+		const sqlLiteral = (value) => {
+			if (value === null || value === undefined) return 'NULL';
+			if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+			if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+			return `'${String(value).replace(/'/g, "''")}'`;
+		};
+
+		/**
+		 * @param {string} connection
+		 * @param {{ onBeforeMutation?: (info: { tableName: string, mode: string, payload: any }) => Error | null | undefined }} [adapterOptions]
+		 * @returns {any}
+		 */
+		const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
+			from(/** @type {string} */ tableName) {
+				assert.match(tableName, /^[a-z0-9_]+$/);
+				/** @type {Array<{ type: string, column: string, value: any }>} */
+				const filters = [];
+				/** @type {{ column: string, ascending: boolean } | null} */
+				let orderSpec = null;
+				/** @type {number | null} */
+				let limitCount = null;
+				/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
+				let mode = 'select';
+				/** @type {any} */
+				let mutationPayload = null;
+				let upsertConflictKey = 'id';
+				/** @type {Promise<{ rows: any[], error: Error | null }> | null} */
+				let pendingExecution = null;
+
+				const buildWhereClause = (/** @type {string} */ alias) => {
+					if (!filters.length) return '';
+					const parts = filters.map((filter) => {
+						assert.match(filter.column, /^[a-z0-9_]+$/);
+						const colRef = `${alias}.${filter.column}`;
+						if (filter.type === 'eq') return `${colRef} = ${sqlLiteral(filter.value)}`;
+						if (filter.type === 'is') {
+							if (filter.value === null) return `${colRef} IS NULL`;
+							return `${colRef} IS ${filter.value ? 'TRUE' : 'FALSE'}`;
+						}
+						if (filter.type === 'in') {
+							const list = Array.isArray(filter.value) ? filter.value : [];
+							if (!list.length) return 'FALSE';
+							return `${colRef} IN (${list.map((entry) => sqlLiteral(entry)).join(', ')})`;
+						}
+						if (filter.type === 'lte') return `${colRef} <= ${sqlLiteral(filter.value)}`;
+						return 'TRUE';
+					});
+					return `WHERE ${parts.join(' AND ')}`;
+				};
+
+				const execute = async () => {
+					if (mode !== 'select' && typeof adapterOptions.onBeforeMutation === 'function') {
+						const maybeErr = adapterOptions.onBeforeMutation({
+							tableName,
+							mode,
+							payload: mutationPayload
+						});
+						if (maybeErr) {
+							return { rows: [], error: maybeErr };
+						}
+					}
+
+					try {
+						let sql = '';
+						if (mode === 'select') {
+							const whereSql = buildWhereClause('t');
+							const orderSql = orderSpec
+								? `ORDER BY t.${orderSpec.column} ${orderSpec.ascending ? 'ASC' : 'DESC'}`
+								: '';
+							const limitSql = limitCount !== null ? `LIMIT ${Number(limitCount)}` : '';
+							sql = `
+								WITH selected AS (
+									SELECT t.* FROM public.${tableName} AS t
+									${whereSql}
+									${orderSql}
+									${limitSql}
+								)
+								SELECT coalesce(json_agg(row_to_json(selected)), '[]'::json)::text FROM selected;
+							`;
+						} else if (mode === 'insert' || mode === 'upsert') {
+							const items = (
+								Array.isArray(mutationPayload) ? mutationPayload : [mutationPayload]
+							).map((item) =>
+								Object.fromEntries(
+									Object.entries(item || {}).filter(([, val]) => val !== undefined)
+								)
+							);
+							const columns = Array.from(new Set(items.flatMap((item) => Object.keys(item))));
+							columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+							const jsonText = JSON.stringify(items);
+							assert.ok(!jsonText.includes('$pgjson$'));
+							const colList = columns.join(', ');
+							const conflictCols = upsertConflictKey
+								.split(',')
+								.map((part) => part.trim())
+								.filter(Boolean);
+							conflictCols.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+							const conflictSql =
+								mode === 'upsert'
+									? `ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${columns
+											.map((col) => `${col} = EXCLUDED.${col}`)
+											.join(', ')}`
+									: '';
+							sql = `
+								WITH src AS (
+									SELECT * FROM jsonb_populate_recordset(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
+								),
+								mutated AS (
+									INSERT INTO public.${tableName} (${colList})
+									SELECT ${colList} FROM src
+									${conflictSql}
+									RETURNING *
+								)
+								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+							`;
+						} else if (mode === 'update') {
+							const cleanObj = Object.fromEntries(
+								Object.entries(mutationPayload || {}).filter(([, val]) => val !== undefined)
+							);
+							const columns = Object.keys(cleanObj);
+							columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+							const jsonText = JSON.stringify(cleanObj);
+							assert.ok(!jsonText.includes('$pgjson$'));
+							const setSql = columns.map((col) => `${col} = src.${col}`).join(', ');
+							const whereSql = buildWhereClause('t');
+							sql = `
+								WITH src AS (
+									SELECT * FROM jsonb_populate_record(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
+								),
+								mutated AS (
+									UPDATE public.${tableName} AS t
+									SET ${setSql}
+									FROM src
+									${whereSql}
+									RETURNING t.*
+								)
+								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+							`;
+						} else if (mode === 'delete') {
+							const whereSql = buildWhereClause('t');
+							sql = `
+								WITH mutated AS (
+									DELETE FROM public.${tableName} AS t
+									${whereSql}
+									RETURNING t.*
+								)
+								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+							`;
+						}
+
+						const rawJson = await runSqlAsync(connection, sql);
+						/** @type {any[]} */
+						const rows = rawJson ? JSON.parse(rawJson) : [];
+						return { rows, error: null };
+					} catch (err) {
+						return {
+							rows: [],
+							error: err instanceof Error ? err : new Error(String(err))
+						};
+					}
+				};
+
+				const ensureExecuted = () => {
+					if (!pendingExecution) {
+						pendingExecution = execute();
+					}
+					return pendingExecution;
+				};
+
+				const builder = {
+					select() {
+						return builder;
+					},
+					insert(/** @type {any} */ payload) {
+						mode = 'insert';
+						mutationPayload = payload;
+						return builder;
+					},
+					update(/** @type {any} */ payload) {
+						mode = 'update';
+						mutationPayload = payload;
+						return builder;
+					},
+					upsert(/** @type {any} */ payload, /** @type {{ onConflict?: string }} */ opts = {}) {
+						mode = 'upsert';
+						mutationPayload = payload;
+						upsertConflictKey = opts.onConflict || 'id';
+						return builder;
+					},
+					delete() {
+						mode = 'delete';
+						return builder;
+					},
+					eq(/** @type {string} */ column, /** @type {any} */ value) {
+						filters.push({ type: 'eq', column, value });
+						return builder;
+					},
+					is(/** @type {string} */ column, /** @type {any} */ value) {
+						filters.push({ type: 'is', column, value });
+						return builder;
+					},
+					in(/** @type {string} */ column, /** @type {any} */ value) {
+						filters.push({ type: 'in', column, value });
+						return builder;
+					},
+					lte(/** @type {string} */ column, /** @type {any} */ value) {
+						filters.push({ type: 'lte', column, value });
+						return builder;
+					},
+					order(/** @type {string} */ column, /** @type {{ ascending?: boolean }} */ opts = {}) {
+						assert.match(column, /^[a-z0-9_]+$/);
+						orderSpec = { column, ascending: opts.ascending !== false };
+						return builder;
+					},
+					limit(/** @type {number} */ count) {
+						limitCount = count;
+						return builder;
+					},
+					async maybeSingle() {
+						const { rows, error } = await ensureExecuted();
+						if (error) return { data: null, error };
+						return { data: rows[0] ?? null, error: null };
+					},
+					async single() {
+						const { rows, error } = await ensureExecuted();
+						if (error) return { data: null, error };
+						if (!rows[0]) return { data: null, error: new Error('Row not found.') };
+						return { data: rows[0], error: null };
+					},
+					then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+						return ensureExecuted()
+							.then(({ rows, error }) => ({
+								data: error ? null : rows,
+								error
+							}))
+							.then(onFulfilled, onRejected);
+					}
+				};
+				return builder;
+			}
+		});
+
+		runSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-0000-0000-000000000101';
+		const userId = '00000000-0000-0000-0000-000000000201';
+		const orderInterruptedId = '00000000-0000-0000-0000-000000000301';
+		const orderAttachRetryId = '00000000-0000-0000-0000-000000000302';
+		const orderRefundId = '00000000-0000-0000-0000-000000000303';
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			assert.ok(domainSchemaStart > 0, 'located group_site_domains DDL in baseline schema');
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+
+			runSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct_pg_connected', true);
+				`
+			);
+
+			let failSaveOrderIdOnce = true;
+			let failAttachRetryOnce = true;
+			let buyCallsInterrupted = 0;
+			let getDomainCallsInterrupted = 0;
+			let buyCallsAttachRetry = 0;
+			/** @type {Record<string, any> | null} */
+			let pgPurchasedInterrupted = null;
+			/** @type {Record<string, any> | null} */
+			let pgPurchasedAttachRetry = null;
+			/** @type {any[]} */
+			const pgCreatedRefunds = [];
+
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl, {
+				onBeforeMutation({ tableName, mode, payload }) {
+					if (
+						failSaveOrderIdOnce &&
+						tableName === 'group_site_domain_orders' &&
+						mode === 'update' &&
+						payload?.vercel_order_id
+					) {
+						failSaveOrderIdOnce = false;
+						return new Error('Postgres connection dropped before saving vercel_order_id');
+					}
+					return null;
+				}
+			});
+
+			const t0 = new Date('2026-11-30T16:00:00.000Z');
+			const insertSeed = await pgSupabase.from('group_site_domain_orders').insert([
+				{
+					id: orderInterruptedId,
+					group_id: groupId,
+					requested_domain: 'pg-interrupted.bike',
+					status: 'checkout_pending',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_pg_connected',
+					stripe_payment_intent_id: 'pi_pg_interrupted_1',
+					stripe_customer_id: 'cus_pg_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_by_user_id: userId,
+					created_at: '2026-11-30T15:59:00.000Z',
+					updated_at: '2026-11-30T15:59:00.000Z'
+				},
+				{
+					id: orderAttachRetryId,
+					group_id: groupId,
+					requested_domain: 'pg-attach-retry.bike',
+					status: 'registering',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_pg_connected',
+					stripe_payment_intent_id: 'pi_pg_attach_retry_1',
+					stripe_customer_id: 'cus_pg_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_by_user_id: userId,
+					paid_at: '2026-11-30T15:55:00.000Z',
+					created_at: '2026-11-30T15:54:00.000Z',
+					updated_at: '2026-11-30T15:55:00.000Z'
+				},
+				{
+					id: orderRefundId,
+					group_id: groupId,
+					requested_domain: 'pg-refund-unbought.bike',
+					status: 'failed',
+					years: 1,
+					currency: 'USD',
+					base_price_cents: 1400,
+					markup_cents: 100,
+					stripe_fee_cents: 76,
+					total_cents: 1576,
+					contact_information: validContact,
+					stripe_connected_account_id: 'acct_pg_connected',
+					stripe_payment_intent_id: 'pi_pg_refund_1',
+					stripe_customer_id: 'cus_pg_1',
+					receipt_email: 'maya@desertspokes.org',
+					created_by_user_id: userId,
+					paid_at: '2026-11-30T15:50:00.000Z',
+					last_error: 'Domain unavailable during registrar purchase.',
+					created_at: '2026-11-30T15:49:00.000Z',
+					updated_at: '2026-11-30T15:50:00.000Z'
+				}
+			]);
+			assert.equal(insertSeed.error, null);
+
+			pgPurchasedAttachRetry = {
+				id: 'dom_pg_attach_retry',
+				name: 'pg-attach-retry.bike',
+				boughtAt: Date.parse('2026-11-30T15:55:01.000Z'),
+				expiresAt: Date.parse('2027-11-30T15:55:01.000Z'),
+				renew: true,
+				verified: false
+			};
+
+			const makePgDeps = (/** @type {Date} */ now) => ({
+				now,
+				getDomainPriceQuote: async () => ({
+					years: 1,
+					purchasePriceCents: 1400,
+					renewalPriceCents: 1400
+				}),
+				resolvePublicBaseUrl: () => 'https://3fp.org',
+				getStripeClient: () => ({
+					customers: {
+						async create(/** @type {any} */ params) {
+							return { id: 'cus_pg_recheckout', ...params };
+						},
+						async update(/** @type {string} */ id, /** @type {any} */ params) {
+							return { id, ...params };
+						}
+					},
+					paymentIntents: {
+						async retrieve(/** @type {string} */ id) {
+							const refundedTotal = pgCreatedRefunds
+								.filter((entry) => entry.payment_intent === id)
+								.reduce((sum, entry) => sum + entry.amount, 0);
+							return {
+								id,
+								status: 'succeeded',
+								amount: 1576,
+								amount_received: 1576,
+								amount_refunded: refundedTotal,
+								currency: 'usd',
+								customer: 'cus_pg_1',
+								payment_method: 'pm_pg_1',
+								metadata: {
+									context: 'group_site_domain_order',
+									group_id: groupId
+								}
+							};
+						},
+						async create(/** @type {any} */ params) {
+							return {
+								id: 'pi_pg_recheckout_1',
+								client_secret: 'recheckout-ref-1',
+								status: 'requires_payment_method',
+								...params
+							};
+						}
+					},
+					refunds: {
+						async list(/** @type {{ payment_intent: string }} */ { payment_intent }) {
+							return {
+								data: pgCreatedRefunds.filter((entry) => entry.payment_intent === payment_intent)
+							};
+						},
+						async create(/** @type {any} */ params, /** @type {any} */ stripeOpts) {
+							const created = {
+								id: `re_pg_${pgCreatedRefunds.length + 1}`,
+								status: 'succeeded',
+								...params,
+								stripeAccount: stripeOpts?.stripeAccount
+							};
+							pgCreatedRefunds.push(created);
+							return created;
+						}
+					}
+				}),
+				buyDomainWithVercel: async (/** @type {{ domain: string }} */ { domain }) => {
+					if (domain === 'pg-interrupted.bike') {
+						buyCallsInterrupted += 1;
+						pgPurchasedInterrupted = {
+							id: 'dom_pg_interrupted',
+							name: domain,
+							boughtAt: t0.getTime() + 300,
+							expiresAt: Date.parse('2027-11-30T16:00:00.000Z'),
+							renew: true,
+							verified: false
+						};
+						return { orderId: 'vord-pg-ephemeral-1' };
+					}
+					buyCallsAttachRetry += 1;
+					return { orderId: `vord-${domain}` };
+				},
+				getVercelDomain: async (/** @type {string} */ domain) => {
+					if (domain === 'pg-interrupted.bike') {
+						getDomainCallsInterrupted += 1;
+						await new Promise((resolve) => setTimeout(resolve, 25));
+						return pgPurchasedInterrupted;
+					}
+					if (domain === 'pg-attach-retry.bike') {
+						return pgPurchasedAttachRetry;
+					}
+					return null;
+				},
+				getVercelDomainAvailability: async () => ({ available: false }),
+				addDomainToMicrositeProject: async (/** @type {string} */ domain) => {
+					if (domain === 'pg-attach-retry.bike' && failAttachRetryOnce) {
+						failAttachRetryOnce = false;
+						throw new Error('Transient microsite project attach failure on Postgres order');
+					}
+					return {
+						name: domain,
+						verified: false,
+						verification: []
+					};
+				},
+				getDomainConfigForProject: async () => ({ misconfigured: true }),
+				autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+				sendEmail: async () => ({ ok: true })
+			});
+
+			// 1. Purchase succeeds at Vercel Registrar, then DB write of vercel_order_id drops.
+			await assert.rejects(
+				() =>
+					finalizeDomainOrderByPaymentIntentId({
+						serviceSupabase: pgSupabase,
+						groupId,
+						paymentIntentId: 'pi_pg_interrupted_1',
+						deps: makePgDeps(t0)
+					}),
+				/Postgres connection dropped before saving vercel_order_id/
+			);
+			assert.equal(buyCallsInterrupted, 1);
+
+			const interruptedRowJson = runSqlSync(
+				testDbUrl,
+				`select row_to_json(t)::text from public.group_site_domain_orders t where id = '${orderInterruptedId}';`
+			);
+			const interruptedRow = JSON.parse(interruptedRowJson);
+			assert.equal(interruptedRow.status, 'registering');
+			assert.equal(interruptedRow.vercel_order_id, null);
+
+			// 2. Fresh replay (+30s) hits active claim lease and returns already_registering.
+			const freshReplay = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: 'pi_pg_interrupted_1',
+				deps: makePgDeps(new Date(t0.getTime() + 30_000))
+			});
+			assert.equal(freshReplay.reason, 'already_registering');
+			assert.equal(getDomainCallsInterrupted, 0);
+
+			// 3. Concurrent stale-claim replays (+125s) race against real PostgreSQL MVCC row locking:
+			// exactly ONE caller wins the CAS update and attaches the domain without buying twice.
+			const staleNow = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 5_000);
+			const [pgReplayA, pgReplayB] = await Promise.all([
+				finalizeDomainOrderByPaymentIntentId({
+					serviceSupabase: pgSupabase,
+					groupId,
+					paymentIntentId: 'pi_pg_interrupted_1',
+					deps: makePgDeps(staleNow)
+				}),
+				finalizeDomainOrderByPaymentIntentId({
+					serviceSupabase: pgSupabase,
+					paymentIntentId: 'pi_pg_interrupted_1',
+					deps: makePgDeps(staleNow)
+				})
+			]);
+			assert.equal(buyCallsInterrupted, 1, 'registrar purchase never repeated under Postgres CAS');
+			assert.equal(getDomainCallsInterrupted, 1, 'only winning CAS worker queried registrar');
+			assert.deepEqual([pgReplayA.reason, pgReplayB.reason].sort(), [
+				'already_registering',
+				'registered'
+			]);
+
+			const recoveredOrder = JSON.parse(
+				runSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where id = '${orderInterruptedId}';`
+				)
+			);
+			assert.equal(recoveredOrder.status, 'registered');
+			assert.ok(recoveredOrder.domain_id);
+
+			const domainCount = Number(
+				runSqlSync(
+					testDbUrl,
+					`select count(*) from public.group_site_domains where group_id = '${groupId}' and domain = 'pg-interrupted.bike';`
+				)
+			);
+			assert.equal(domainCount, 1);
+
+			const eventTypes = JSON.parse(
+				runSqlSync(
+					testDbUrl,
+					`select coalesce(json_agg(event_type order by created_at asc), '[]'::json)::text from public.group_site_domain_events where order_id = '${orderInterruptedId}';`
+				)
+			);
+			assert.ok(eventTypes.includes('domain_order_save_id_interrupted'));
+			assert.ok(eventTypes.includes('domain_order_reconciled_from_registrar'));
+			assert.ok(eventTypes.includes('domain_order_registered'));
+
+			// 4. Stale order whose GetDomainDomain has no orderId hits transient attach error,
+			// keeps registrar_reconcile_required=true in Postgres JSONB, and succeeds on next replay.
+			const firstAttachAttempt = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: 'pi_pg_attach_retry_1',
+				deps: makePgDeps(staleNow)
+			});
+			assert.equal(firstAttachAttempt.ok, false);
+			assert.equal(buyCallsAttachRetry, 0);
+
+			const failedAttachRow = JSON.parse(
+				runSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where id = '${orderAttachRetryId}';`
+				)
+			);
+			assert.equal(failedAttachRow.status, 'failed');
+			assert.equal(failedAttachRow.vercel_order_id, null);
+			assert.equal(failedAttachRow.price_snapshot?.registrar_reconcile_required, true);
+
+			const secondAttachAttempt = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: 'pi_pg_attach_retry_1',
+				deps: makePgDeps(new Date(staleNow.getTime() + 10_000))
+			});
+			assert.equal(secondAttachAttempt.ok, true);
+			assert.equal(secondAttachAttempt.reason, 'registered');
+			assert.equal(buyCallsAttachRetry, 0);
+
+			// 5. Explicit refund on unpurchased failed order records connected-account refund in Postgres
+			// and unlocks a fresh PaymentIntent checkout for that domain.
+			const pgRefund = await recoverOrRefundDomainOrder({
+				serviceSupabase: pgSupabase,
+				groupId,
+				orderId: orderRefundId,
+				mode: 'refund',
+				initiatedByUserId: userId,
+				deps: makePgDeps(staleNow)
+			});
+			assert.equal(pgRefund.ok, true);
+			assert.equal(pgRefund.action, 'refunded');
+			assert.equal(pgCreatedRefunds.length, 1);
+			assert.equal(pgCreatedRefunds[0].stripeAccount, 'acct_pg_connected');
+
+			const refundedPgRow = JSON.parse(
+				runSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where id = '${orderRefundId}';`
+				)
+			);
+			assert.equal(refundedPgRow.status, 'refunded');
+			assert.equal(refundedPgRow.price_snapshot?.refund?.stripe_refund_id, 're_pg_1');
+
+			const freshCheckout = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group: { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' },
+				userId,
+				payload: {
+					domain: 'pg-refund-unbought.bike',
+					contactInformation: validContact
+				},
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: makePgDeps(staleNow)
+			});
+			assert.equal(freshCheckout.ok, true);
+		} finally {
+			runSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);

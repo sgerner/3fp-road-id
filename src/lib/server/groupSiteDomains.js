@@ -1745,7 +1745,7 @@ async function fulfillDomainOrderAfterPayment({
 						status: 'registering',
 						vercel_order_id: pendingVercelOrderId,
 						last_error: null,
-						updated_at: new Date().toISOString()
+						updated_at: nowIso
 					})
 					.eq('id', claimedOrder.id)
 					.select('*')
@@ -1784,7 +1784,7 @@ async function fulfillDomainOrderAfterPayment({
 						.from('group_site_domain_orders')
 						.update({
 							vercel_order_id: vercelOrderId,
-							updated_at: new Date().toISOString()
+							updated_at: nowIso
 						})
 						.eq('id', claimedOrder.id);
 					if (syncOrderIdError) throw syncOrderIdError;
@@ -1908,9 +1908,10 @@ async function fulfillDomainOrderAfterPayment({
 		const ambiguousWithoutOrderId =
 			!persistedVercelOrderId &&
 			!error?.registrarConfirmedUnpurchased &&
-			((registrarPurchaseStarted &&
-				!registrarPurchaseSucceeded &&
-				isAmbiguousRegistrarError(error)) ||
+			(domainAlreadyPurchased ||
+				(registrarPurchaseStarted &&
+					!registrarPurchaseSucceeded &&
+					isAmbiguousRegistrarError(error)) ||
 				(registrarPurchaseSucceeded && !vercelOrderId));
 		const baseSnapshot =
 			claimedOrder.price_snapshot && typeof claimedOrder.price_snapshot === 'object'
@@ -3274,7 +3275,7 @@ export async function recoverOrRefundDomainOrder({
 				status: 'registering',
 				vercel_order_id: pendingOrderId,
 				last_error: null,
-				updated_at: new Date().toISOString()
+				updated_at: nowIso
 			})
 			.eq('id', claimedOrder.id)
 			.select('*')
