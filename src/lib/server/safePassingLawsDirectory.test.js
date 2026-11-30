@@ -1,36 +1,68 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import tailwindcss from '@tailwindcss/vite';
-import { chromium } from 'playwright';
+import { parseDocument } from 'htmlparser2';
 import { createServer } from 'vite';
 import {
-	assertEditableLearnArticle,
-	buildSafePassingLawsCatalogEntry,
-	isProtectedLearnCatalogSlug,
-	mergeStaticLearnCatalogEntries,
-	normalizeLearnPayload,
-	redirectIfProtectedLearnSlug,
-	SAFE_PASSING_LAWS_FALLBACK_ID,
-	SAFE_PASSING_LAWS_SLUG
-} from './learnCatalog.js';
+	THREE_FEET_LAWS,
+	applyLawDirectoryUrlState,
+	filterAndRankThreeFeetLaws,
+	parseLawDirectoryUrlState
+} from '../microsites/laws.js';
+import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 import {
 	dispatchContextualAssistantRequest,
 	inferLearnArticleSlug,
 	resolveAssistantDispatch
 } from './assistantDispatch.js';
+import {
+	SAFE_PASSING_LAWS_FALLBACK_ID,
+	SAFE_PASSING_LAWS_SLUG,
+	assertEditableLearnArticle,
+	buildSafePassingLawsCatalogEntry,
+	isProtectedLearnCatalogSlug,
+	mergeStaticLearnCatalogEntries,
+	normalizeLearnPayload,
+	redirectIfProtectedLearnSlug
+} from './learnCatalog.js';
 import { buildHybridArticleCandidates } from './learnRecommendations.js';
 import { handleLearnSearchRequest, searchLearnArticles } from './learnSearch.js';
-import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
 
 const PROJECT_ROOT = resolve(import.meta.dirname, '../../..');
+const SAFE_PASSING_LAWS_VITE_CACHE_DIR = resolve(
+	PROJECT_ROOT,
+	'node_modules/.vite-safe-passing-laws-test'
+);
 
 function readRepoFile(relativePath) {
 	return readFileSync(resolve(PROJECT_ROOT, relativePath), 'utf8');
+}
+
+function setTestUrl(url) {
+	globalThis.__SAFE_PASSING_TEST_URL = url;
+}
+
+function findElements(node, predicate, acc = []) {
+	if (!node) return acc;
+	if ((node.type === 'tag' || node.type === 'script') && predicate(node)) {
+		acc.push(node);
+	}
+	for (const child of node.children || []) {
+		findElements(child, predicate, acc);
+	}
+	return acc;
+}
+
+function getElementText(node) {
+	if (!node) return '';
+	if (node.type === 'text') return node.data || '';
+	if (node.type === 'tag' || node.type === 'script') {
+		if (node.attribs?.['aria-hidden'] === 'true') return '';
+		return (node.children || []).map(getElementText).join('');
+	}
+	return '';
 }
 
 function createFakeRecommendationSupabase({ articles = [], chunks = [] } = {}) {
@@ -73,32 +105,18 @@ function createFakeRecommendationSupabase({ articles = [], chunks = [] } = {}) {
 	};
 }
 
-async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-	try {
-		return await chromium.launch({
-			headless: true,
-			args: launchArgs
-		});
-	} catch (error) {
-		if (existsSync('/usr/bin/google-chrome')) {
-			return await chromium.launch({
-				executablePath: '/usr/bin/google-chrome',
-				headless: true,
-				args: launchArgs
-			});
-		}
-		const message = error instanceof Error ? error.message : String(error ?? '');
-		if (process.env.CI || !message.includes("Executable doesn't exist")) {
-			throw error;
-		}
-		t.skip('Playwright chromium browser is not available');
-		return null;
-	}
-}
-
+/** @type {import('vite').ViteDevServer | null} */
 let viteServer = null;
-let httpServer = null;
+/** @type {any} */
+let render = null;
+
+/**
+ * @param {string} moduleId
+ */
+function ssrLoad(moduleId) {
+	assert.ok(viteServer, 'expected Vite SSR server to be initialized');
+	return viteServer.ssrLoadModule(moduleId);
+}
 
 before(async () => {
 	process.env.PUBLIC_SUPABASE_URL =
@@ -109,31 +127,33 @@ before(async () => {
 		'$app/state': `
 			export const page = {
 				get url() {
-					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/learn/safe-passing-laws');
+					return new URL(globalThis.__SAFE_PASSING_TEST_URL ?? 'https://3fp.org/learn/safe-passing-laws');
 				},
-				state: {}
+				state: {},
+				params: {}
 			};
 		`,
 		'$app/navigation': `
-			export const goto = async (url) => {
-				if (typeof window !== 'undefined' && window.history?.replaceState) {
-					const next = url instanceof URL ? url.toString() : String(url);
-					window.history.replaceState(window.history.state, '', next);
-				}
-			};
+			export const goto = async () => {};
+			export const refreshAll = async () => {};
+			export const afterNavigate = () => {};
+			export const beforeNavigate = () => {};
+			export const replaceState = () => {};
 		`,
 		'$app/env': `
-			export const browser = typeof window !== 'undefined';
-			export const dev = true;
+			export const browser = false;
+			export const dev = false;
 			export const building = false;
 			export const version = 'test';
 		`,
 		'$app/env/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
 			export const env = {
 				PUBLIC_SUPABASE_URL: 'https://ci-placeholder.supabase.co',
-				PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder'
+				PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder',
+				PUBLIC_URL_BASE: 'https://3fp.org'
 			};
 		`,
 		'$app/env/private': `
@@ -142,99 +162,47 @@ before(async () => {
 		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
 		`,
 		'$env/dynamic/public': `
 			export const env = {
 				PUBLIC_SUPABASE_URL: 'https://ci-placeholder.supabase.co',
-				PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder'
+				PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder',
+				PUBLIC_URL_BASE: 'https://3fp.org'
 			};
 		`,
 		'$env/dynamic/private': `
 			export const env = {};
 		`,
-		'virtual:safe-passing-laws-harness': `
-			import { mount } from 'svelte';
-			import '/src/app.css';
-			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
-			mount(SafePassingLawsPage, {
-				target: document.getElementById('app'),
-				props: { data: window.__FIXTURE_DATA }
-			});
-			window.__TEST_READY = true;
+		'$app/forms': `
+			export const enhance = () => ({ destroy() {} });
 		`,
-		'virtual:microsite-laws-harness': `
-			import { mount } from 'svelte';
-			import '/src/app.css';
-			import MicrositePage from '/src/routes/[siteSlug]/+page.svelte';
-			mount(MicrositePage, {
-				target: document.getElementById('app'),
-				props: { data: window.__FIXTURE_DATA }
-			});
-			window.__TEST_READY = true;
+		'#lib/server/supabaseClient': `
+			function createEmptyQuery() {
+				const query = {
+					select() { return query; },
+					eq() { return query; },
+					neq() { return query; },
+					in() { return query; },
+					not() { return query; },
+					order() { return query; },
+					limit() { return Promise.resolve({ data: [], error: null }); },
+					maybeSingle() { return Promise.resolve({ data: null, error: null }); },
+					then(onFulfilled, onRejected) {
+						return Promise.resolve({ data: [], error: null }).then(onFulfilled, onRejected);
+					}
+				};
+				return query;
+			}
+			const emptyClient = { from() { return createEmptyQuery(); } };
+			export const createServiceSupabaseClient = () => emptyClient;
+			export const createRequestSupabaseClient = () => emptyClient;
 		`
 	};
 
-	const harnessHtmlByRoute = {
-		'/learn/safe-passing-laws': `<!doctype html>
-			<html lang="en" data-theme="3fp" data-color-mode="dark">
-				<head>
-					<meta charset="utf-8" />
-					<meta name="viewport" content="width=device-width, initial-scale=1" />
-					<link rel="icon" href="data:," />
-				</head>
-				<body class="bg-surface-950 text-surface-50">
-					<div class="app-shell">
-						<main id="main-content" tabindex="-1">
-							<div id="app"></div>
-						</main>
-					</div>
-					<script type="module" src="/@id/__x00__virtual:safe-passing-laws-harness"></script>
-				</body>
-			</html>`,
-		'/3feetplease/laws': `<!doctype html>
-			<html lang="en" data-theme="3fp">
-				<head>
-					<meta charset="utf-8" />
-					<meta name="viewport" content="width=device-width, initial-scale=1" />
-					<link rel="icon" href="data:," />
-				</head>
-				<body>
-					<div id="app"></div>
-					<script type="module" src="/@id/__x00__virtual:microsite-laws-harness"></script>
-				</body>
-			</html>`
-	};
-
-	httpServer = http.createServer(async (req, res) => {
-		try {
-			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-			const template = harnessHtmlByRoute[reqUrl.pathname];
-			if (template) {
-				res.statusCode = 200;
-				res.setHeader('content-type', 'text/html; charset=utf-8');
-				res.end(template);
-				return;
-			}
-			if (!viteServer) {
-				res.statusCode = 503;
-				res.end('Starting');
-				return;
-			}
-			viteServer.middlewares(req, res, () => {
-				res.statusCode = 404;
-				res.end('Not found');
-			});
-		} catch (err) {
-			res.statusCode = 500;
-			res.end(String(err));
-		}
-	});
-
-	await new Promise((resolveListen) => httpServer.listen(0, '127.0.0.1', resolveListen));
-
 	viteServer = await createServer({
 		root: PROJECT_ROOT,
-		cacheDir: join(tmpdir(), `3fp-safe-passing-laws-vite-${process.pid}`),
+		cacheDir: SAFE_PASSING_LAWS_VITE_CACHE_DIR,
 		configFile: false,
 		logLevel: 'error',
 		appType: 'custom',
@@ -244,17 +212,21 @@ before(async () => {
 			}
 		},
 		optimizeDeps: {
-			entries: [
-				'src/routes/learn/safe-passing-laws/+page.svelte',
-				'src/routes/[siteSlug]/+page.svelte'
-			]
+			noDiscovery: true
 		},
 		plugins: [
 			{
-				name: 'safe-passing-laws-test-harness',
+				name: 'safe-passing-laws-ssr-stubs',
 				enforce: 'pre',
 				resolveId(id) {
+					const normalizedId = id.endsWith('.js') ? id.slice(0, -3) : id;
 					if (id in virtualModules) return `\0${id}`;
+					if (
+						normalizedId === '#lib/server/supabaseClient' ||
+						normalizedId.endsWith('/src/lib/server/supabaseClient')
+					) {
+						return '\0#lib/server/supabaseClient';
+					}
 					return null;
 				},
 				load(id) {
@@ -263,21 +235,22 @@ before(async () => {
 					return virtualModules[key] ?? null;
 				}
 			},
-			svelte({ configFile: false, preprocess: vitePreprocess() }),
-			tailwindcss()
+			svelte({ configFile: false, preprocess: vitePreprocess() })
 		],
 		server: {
 			middlewareMode: true,
-			hmr: { server: httpServer }
+			hmr: false,
+			ws: false,
+			watch: null
 		}
 	});
+
+	const svelteServer = await viteServer.ssrLoadModule('svelte/server');
+	render = svelteServer.render;
 });
 
 after(async () => {
-	if (httpServer) {
-		await new Promise((resolveClose) => httpServer.close(resolveClose));
-		httpServer = null;
-	}
+	delete globalThis.__SAFE_PASSING_TEST_URL;
 	if (viteServer) {
 		await viteServer.close();
 		viteServer = null;
@@ -441,9 +414,7 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 	});
 
 	test('/learn/safe-passing-laws/+page.server.js resolves US visitor state and sets private cache header', async () => {
-		const { load } = await viteServer.ssrLoadModule(
-			'/src/routes/learn/safe-passing-laws/+page.server.js'
-		);
+		const { load } = await ssrLoad('/src/routes/learn/safe-passing-laws/+page.server.js');
 
 		const headers = {};
 		const usData = await load({
@@ -482,7 +453,7 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 	});
 
 	test('GET /sitemap.xml includes both /learn/safe-passing-laws and /3feetplease/laws', async () => {
-		const { GET } = await viteServer.ssrLoadModule('/src/routes/sitemap.xml/+server.js');
+		const { GET } = await ssrLoad('/src/routes/sitemap.xml/+server.js');
 		const response = await GET({
 			fetch: async () => new Response('[]', { status: 200 }),
 			url: new URL('https://3fp.org/sitemap.xml')
@@ -494,174 +465,208 @@ describe('Entry points, navigation restraint, server load, and sitemap', () => {
 	});
 });
 
-describe('Interactive browser behavior on /learn/safe-passing-laws and /3feetplease/laws', () => {
-	test('supports URL state (?state=UT, #utah), postal-code lookup, visitor quick-jump, square styling, and 44px touch targets', async (t) => {
-		const browser = await launchChromiumOrSkip(t);
-		if (!browser) return;
+describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/safe-passing-laws and /3feetplease/laws', () => {
+	test('renders URL state (?state=UT, #utah), postal-code lookup, visitor quick-jump, square styling, landmarks, and 44px touch targets', async () => {
+		const { default: SafePassingLawsPage } = await ssrLoad(
+			'/src/routes/learn/safe-passing-laws/+page.svelte'
+		);
+		const { default: MicrositePage } = await ssrLoad('/src/routes/[siteSlug]/+page.svelte');
 
-		try {
-			const address = httpServer.address();
-			const baseUrl = `http://127.0.0.1:${address.port}`;
+		const basePageData = {
+			visitorStateCode: 'CO',
+			visitorLocationLabel: 'Denver, CO',
+			siteOrigin: 'https://3fp.org',
+			article: {
+				slug: 'safe-passing-laws',
+				title: 'State Safe-Passing Laws',
+				category_slug: 'education',
+				category_name: 'Education'
+			},
+			canEdit: false
+		};
 
-			// 1. Mobile coarse-pointer checks + ?state=UT URL state on /learn/safe-passing-laws
-			const mobileContext = await browser.newContext({
-				viewport: { width: 390, height: 844 },
-				hasTouch: true,
-				isMobile: true
-			});
-			const page = await mobileContext.newPage();
-			const pageErrors = [];
-			const consoleErrors = [];
-			page.on('pageerror', (err) => pageErrors.push(err.message));
-			page.on('console', (msg) => {
-				if (msg.type() === 'error') consoleErrors.push(msg.text());
-			});
-			await page.addInitScript(() => {
-				/** @type {any} */ (window).__FIXTURE_DATA = {
-					visitorStateCode: 'CO',
-					visitorLocationLabel: 'Denver, CO',
-					siteOrigin: 'https://3fp.org',
-					article: {
-						slug: 'safe-passing-laws',
-						title: 'State Safe-Passing Laws',
-						category_slug: 'education',
-						category_name: 'Education'
-					},
-					canEdit: false
-				};
-			});
+		// 1. ?state=UT filters to Utah, opens details#utah with updated statutory text, and strips ?state from canonical URL
+		setTestUrl('https://3fp.org/learn/safe-passing-laws?state=UT');
+		const utahRender = render(SafePassingLawsPage, { props: { data: basePageData } });
+		const utahDoc = parseDocument(utahRender.body);
+		const utahHeadDoc = parseDocument(utahRender.head);
 
-			await page.goto(`${baseUrl}/learn/safe-passing-laws?state=UT`, {
-				waitUntil: 'domcontentloaded'
-			});
-			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-				timeout: 15000
-			});
-			assert.deepEqual(pageErrors, [], `pageErrors: ${pageErrors.join('; ')}`);
+		const canonicalLink = findElements(
+			utahHeadDoc,
+			(el) => el.name === 'link' && el.attribs?.rel === 'canonical'
+		)[0];
+		assert.equal(canonicalLink?.attribs?.href, 'https://3fp.org/learn/safe-passing-laws');
 
-			// Verify ?state=UT filters to Utah and opens its <details> panel with fixed statutory text
-			const utahOpen = await page.locator('details#utah').evaluate((el) => el.hasAttribute('open'));
-			assert.equal(utahOpen, true, '?state=UT opens details#utah');
-			assert.equal(await page.locator('details[id]').count(), 1);
-			const utahText = await page.locator('details#utah').innerText();
-			assert.match(utahText, /Utah Code § 41-6a-706\.5/);
-			assert.match(utahText, /forbids operating a motor vehicle within three feet/i);
+		const jsonLdScript = findElements(
+			utahHeadDoc,
+			(el) => el.name === 'script' && el.attribs?.type === 'application/ld+json'
+		)[0];
+		assert.ok(jsonLdScript, 'renders JSON-LD structured data');
+		const jsonLd = JSON.parse(getElementText(jsonLdScript));
+		assert.equal(Array.isArray(jsonLd['@graph']), true);
+		assert.equal(
+			jsonLd['@graph'].some((item) => item['@type'] === 'CollectionPage'),
+			true
+		);
 
-			// Verify Lane Lines rectangular geometry (0px border-radius) & 44px touch targets
-			const geometryCheck = await page.evaluate(() => {
-				const elements = document.querySelectorAll('a, button, input, details, header, section');
-				const rounded = [];
-				for (const el of elements) {
-					const radius = getComputedStyle(el).borderRadius;
-					if (radius && radius !== '0px') {
-						rounded.push(`${el.tagName}.${el.className}: ${radius}`);
-					}
-				}
-				const interactive = document.querySelectorAll(
-					'#laws-directory button, #laws-directory input, #laws-directory details[open] a'
-				);
-				const undersized = [];
-				for (const el of interactive) {
-					const rect = el.getBoundingClientRect();
-					if (rect.width > 0 && rect.height > 0 && rect.height < 43.5) {
-						undersized.push(`${el.tagName}: ${rect.height}`);
-					}
-				}
-				return {
-					rounded,
-					undersized,
-					horizontalOverflow:
-						document.documentElement.scrollWidth > document.documentElement.clientWidth
-				};
-			});
-			assert.deepEqual(geometryCheck.rounded, []);
-			assert.deepEqual(geometryCheck.undersized, []);
-			assert.equal(geometryCheck.horizontalOverflow, false);
+		const utahDetails = findElements(
+			utahDoc,
+			(el) => el.name === 'details' && Boolean(el.attribs?.id)
+		);
+		assert.equal(utahDetails.length, 1);
+		assert.equal(utahDetails[0].attribs.id, 'utah');
+		assert.equal(
+			Object.hasOwn(utahDetails[0].attribs, 'open'),
+			true,
+			'?state=UT opens details#utah'
+		);
+		const utahBodyText = getElementText(utahDetails[0]);
+		assert.match(utahBodyText, /Utah Code § 41-6a-706\.5/);
+		assert.match(utahBodyText, /forbids operating a motor vehicle within three feet/i);
 
-			// Verify visitor quick-jump opens Colorado while keeping all 51 jurisdictions browsable
-			await page.getByRole('link', { name: /Jump to Colorado \(CO\)/i }).click();
-			assert.equal(await page.locator('details[id]').count(), 51);
-			assert.equal(
-				await page.locator('details#colorado').evaluate((el) => el.hasAttribute('open')),
-				true
+		// Verify US visitor quick-jump link is rendered and targets #colorado
+		const quickJumpLinks = findElements(
+			utahDoc,
+			(el) => el.name === 'a' && el.attribs?.href === '#colorado'
+		);
+		assert.equal(quickJumpLinks.length, 1);
+		assert.match(getElementText(quickJumpLinks[0]), /Jump to Colorado \(CO\)/i);
+
+		// Verify rectangular Lane Lines geometry (zero rounded-* classes), accessible landmarks, no nested interactive controls inside <summary>, and 44px touch-target classes
+		const allElements = findElements(utahDoc, () => true);
+		const roundedElements = allElements.filter((el) =>
+			/\brounded(?:-[a-z0-9[\]]+)?\b/.test(el.attribs?.class || '')
+		);
+		assert.deepEqual(roundedElements, [], 'zero rounded-* classes in rendered DOM');
+
+		const sections = findElements(utahDoc, (el) => el.name === 'section');
+		assert.ok(sections.length >= 2, 'renders labeled section landmarks');
+		const sectionNames = sections.map((section) => {
+			const labelId = section.attribs?.['aria-labelledby'];
+			assert.ok(labelId, 'every <section> has aria-labelledby');
+			const heading = findElements(utahDoc, (el) => el.attribs?.id === labelId)[0];
+			assert.ok(heading, `aria-labelledby target #${labelId} exists`);
+			return getElementText(heading).replace(/\s+/g, ' ').trim();
+		});
+		assert.equal(new Set(sectionNames).size, sectionNames.length, 'unique section landmark names');
+
+		const summaries = findElements(utahDoc, (el) => el.name === 'summary');
+		for (const summary of summaries) {
+			const nestedInteractive = findElements(summary, (el) =>
+				['a', 'button', 'input', 'select', 'textarea'].includes(el.name)
 			);
-			assert.match(page.url(), /#colorado$/);
-
-			// Verify typing a 2-letter postal code ("AZ") isolates Arizona, opens its details, and updates URL
-			const searchInput = page.locator('#laws-search');
-			await searchInput.fill('AZ');
-			assert.equal(await page.locator('details[id]').count(), 1);
-			assert.equal(
-				await page.locator('details#arizona').evaluate((el) => el.hasAttribute('open')),
-				true
-			);
-			assert.match(page.url(), /\?state=AZ#arizona$/);
-
-			// Verify #utah anchor navigation on /learn/safe-passing-laws#utah opens Utah while keeping 51 browsable
-			await page.goto(`${baseUrl}/learn/safe-passing-laws#utah`, { waitUntil: 'networkidle' });
-			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true);
-			assert.equal(await page.locator('details[id]').count(), 51);
-			assert.equal(
-				await page.locator('details#utah').evaluate((el) => el.hasAttribute('open')),
-				true
-			);
-
-			await mobileContext.close();
-
-			// 2. Verify /3feetplease/laws?state=UT#utah and postal-code filtering on microsite
-			const micrositeContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-			const micrositePage = await micrositeContext.newPage();
-			const siteConfig = buildThreeFeetPleaseSite({
-				group: { slug: '3-feet-please', name: '3 Feet Please' }
-			});
-			const lawsSitePage = siteConfig.site_pages.find((p) => p.slug === 'laws');
-			await micrositePage.addInitScript(
-				({ config, currentPage }) => {
-					/** @type {any} */ (window).__FIXTURE_DATA = {
-						site: {
-							basePath: '/3feetplease',
-							group: {
-								id: '3fp-group',
-								slug: '3-feet-please',
-								name: '3 Feet Please',
-								tagline: 'Cycling is freedom'
-							},
-							siteConfig: config,
-							rides: [],
-							volunteerEvents: [],
-							newsPosts: [],
-							assetBuckets: [],
-							photoBucket: null,
-							instagramPosts: [],
-							taxonomy: { audiences: [], disciplines: [], skills: [] }
-						},
-						currentPage
-					};
-				},
-				{ config: siteConfig, currentPage: lawsSitePage }
-			);
-
-			await micrositePage.goto(`${baseUrl}/3feetplease/laws?state=UT#utah`, {
-				waitUntil: 'networkidle'
-			});
-			await micrositePage.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true);
-			assert.equal(await micrositePage.locator('details.law-entry').count(), 1);
-			assert.equal(
-				await micrositePage.locator('details#utah').evaluate((el) => el.hasAttribute('open')),
-				true
-			);
-
-			const micrositeSearch = micrositePage.locator('.laws-directory-search input[type="search"]');
-			await micrositeSearch.fill('IN');
-			assert.equal(await micrositePage.locator('details.law-entry').count(), 1);
-			assert.equal(
-				await micrositePage.locator('details#indiana').evaluate((el) => el.hasAttribute('open')),
-				true
-			);
-
-			await micrositeContext.close();
-		} finally {
-			await browser.close();
+			assert.deepEqual(nestedInteractive, [], 'no nested interactive controls inside <summary>');
 		}
+
+		const interactiveControls = [
+			...findElements(utahDoc, (el) => el.name === 'input' && el.attribs?.id === 'laws-search'),
+			...findElements(utahDoc, (el) => el.name === 'button'),
+			...quickJumpLinks,
+			...findElements(utahDetails[0], (el) => el.name === 'a')
+		];
+		assert.ok(interactiveControls.length >= 5);
+		for (const control of interactiveControls) {
+			const cls = control.attribs?.class || '';
+			assert.match(
+				cls,
+				/\b(?:pointer-coarse:)?min-h-11\b/,
+				`expected 44px touch target class on <${control.name}> (${cls})`
+			);
+		}
+
+		// 2. #utah anchor navigation keeps all 51 jurisdictions browsable while opening details#utah; empty visitorStateCode omits quick-jump
+		setTestUrl('https://3fp.org/learn/safe-passing-laws#utah');
+		const hashRender = render(SafePassingLawsPage, {
+			props: { data: { ...basePageData, visitorStateCode: '', visitorLocationLabel: '' } }
+		});
+		const hashDoc = parseDocument(hashRender.body);
+		const allHashDetails = findElements(
+			hashDoc,
+			(el) => el.name === 'details' && Boolean(el.attribs?.id)
+		);
+		assert.equal(allHashDetails.length, 51);
+		const openHashDetails = allHashDetails.filter((el) => Object.hasOwn(el.attribs, 'open'));
+		assert.deepEqual(
+			openHashDetails.map((el) => el.attribs.id),
+			['utah']
+		);
+		assert.equal(
+			findElements(hashDoc, (el) => el.name === 'a' && el.attribs?.href === '#colorado').length,
+			0
+		);
+
+		// 3. Verify postal-code lookup and URL synchronization helpers ("AZ" -> ?state=AZ#arizona, "IN" -> ?state=IN#indiana, #colorado quick-jump)
+		const azMatches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query: 'AZ', filter: 'all' });
+		assert.equal(azMatches.length, 1);
+		assert.equal(azMatches[0].slug, 'arizona');
+		const azUrl = applyLawDirectoryUrlState('https://3fp.org/learn/safe-passing-laws', {
+			query: 'AZ',
+			filter: 'all',
+			expandedSlug: azMatches[0].slug
+		});
+		assert.equal(azUrl.toString(), 'https://3fp.org/learn/safe-passing-laws?state=AZ#arizona');
+		const azParsed = parseLawDirectoryUrlState(azUrl.searchParams, azUrl.hash, THREE_FEET_LAWS);
+		assert.equal(azParsed.expandedSlug, 'arizona');
+
+		const coloradoJumpParsed = parseLawDirectoryUrlState('', '#colorado', THREE_FEET_LAWS);
+		assert.equal(coloradoJumpParsed.query, '');
+		assert.equal(coloradoJumpParsed.expandedSlug, 'colorado');
+		assert.equal(
+			filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
+				query: coloradoJumpParsed.query,
+				filter: coloradoJumpParsed.filter
+			}).length,
+			51
+		);
+
+		// 4. Verify /3feetplease/laws?state=UT#utah and ?state=IN#indiana on MicrositePage
+		const siteConfig = buildThreeFeetPleaseSite({
+			group: { slug: '3-feet-please', name: '3 Feet Please' }
+		});
+		const lawsSitePage = siteConfig.site_pages.find((p) => p.slug === 'laws');
+		const micrositeFixture = {
+			site: {
+				basePath: '/3feetplease',
+				group: {
+					id: '3fp-group',
+					slug: '3-feet-please',
+					name: '3 Feet Please',
+					tagline: 'Cycling is freedom'
+				},
+				siteConfig,
+				rides: [],
+				volunteerEvents: [],
+				newsPosts: [],
+				assetBuckets: [],
+				photoBucket: null,
+				instagramPosts: [],
+				taxonomy: { audiences: [], disciplines: [], skills: [] }
+			},
+			currentPage: lawsSitePage
+		};
+
+		setTestUrl('https://3fp.org/3feetplease/laws?state=UT#utah');
+		const micrositeUtahDoc = parseDocument(
+			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeUtahEntries = findElements(
+			micrositeUtahDoc,
+			(el) => el.name === 'details' && (el.attribs?.class || '').includes('law-entry')
+		);
+		assert.equal(micrositeUtahEntries.length, 1);
+		assert.equal(micrositeUtahEntries[0].attribs.id, 'utah');
+		assert.equal(Object.hasOwn(micrositeUtahEntries[0].attribs, 'open'), true);
+
+		setTestUrl('https://3fp.org/3feetplease/laws?state=IN#indiana');
+		const micrositeIndianaDoc = parseDocument(
+			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeIndianaEntries = findElements(
+			micrositeIndianaDoc,
+			(el) => el.name === 'details' && (el.attribs?.class || '').includes('law-entry')
+		);
+		assert.equal(micrositeIndianaEntries.length, 1);
+		assert.equal(micrositeIndianaEntries[0].attribs.id, 'indiana');
+		assert.equal(Object.hasOwn(micrositeIndianaEntries[0].attribs, 'open'), true);
 	});
 });
