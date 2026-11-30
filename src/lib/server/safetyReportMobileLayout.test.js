@@ -1,0 +1,754 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+const REPORT_PAGE_PATH = resolve(
+	ROOT_DIR,
+	'src/routes/learn/safer-cycling-better-messages/+page.svelte'
+);
+const DESIGN_GALLERY_PATH = resolve(
+	ROOT_DIR,
+	'src/lib/components/safety-report/DesignGallery.svelte'
+);
+const CAMPAIGN_PLANNER_PATH = resolve(
+	ROOT_DIR,
+	'src/lib/components/safety-report/CampaignPlanner.svelte'
+);
+const EVIDENCE_EXPLORER_PATH = resolve(
+	ROOT_DIR,
+	'src/lib/components/safety-report/EvidenceExplorer.svelte'
+);
+const REPORT_DATA_PATH = resolve(ROOT_DIR, 'src/lib/content/safetyReport.json');
+
+const reportData = JSON.parse(readFileSync(REPORT_DATA_PATH, 'utf8'));
+
+async function launchChromiumOrSkip(t) {
+	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+let sharedHarness = null;
+
+before(async () => {
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/learn/safer-cycling-better-messages');
+				}
+			};
+		`,
+		'virtual:safety-report-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import SafetyReportPage from '/src/routes/learn/safer-cycling-better-messages/+page.svelte';
+			mount(SafetyReportPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__REPORT_DATA }
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	const viteCacheDir = mkdtempSync(join(tmpdir(), 'safety-report-vite-'));
+	const serializedReport = JSON.stringify({ report: reportData }).replace(/</g, '\\u003c');
+	const server = http.createServer();
+
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: viteCacheDir,
+		publicDir: resolve(ROOT_DIR, 'static'),
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: ['src/routes/learn/safer-cycling-better-messages/+page.svelte']
+		},
+		plugins: [
+			{
+				name: 'safety-report-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server } }
+	});
+
+	server.on('request', async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/__test/safety-report') {
+				const rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div class="app-shell" style="--app-header-height: 73px">
+		<header class="app-header" style="position:sticky;top:0;z-index:60;height:73px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
+			<span>3 Feet Please</span>
+		</header>
+		<main style="padding:1rem" id="app"></main>
+	</div>
+	<script>window.__REPORT_DATA = ${serializedReport};</script>
+	<script type="module" src="/@id/__x00__virtual:safety-report-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(err?.stack || err));
+		}
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+	sharedHarness = {
+		vite,
+		origin: `http://127.0.0.1:${address.port}`,
+		async close() {
+			await new Promise((resolveClose) => server.close(resolveClose));
+			await vite.close();
+			rmSync(viteCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+test('safety report source preserves 3-column mobile mode-bar, open-only flex dialog, 1rem inputs, and print rules', () => {
+	const pageSource = readFileSync(REPORT_PAGE_PATH, 'utf8');
+	const gallerySource = readFileSync(DESIGN_GALLERY_PATH, 'utf8');
+	const plannerSource = readFileSync(CAMPAIGN_PLANNER_PATH, 'utf8');
+	const explorerSource = readFileSync(EVIDENCE_EXPLORER_PATH, 'utf8');
+
+	assert.match(
+		pageSource,
+		/\.mode-bar\s*\{[\s\S]*?grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/
+	);
+	assert.equal(
+		/@media\s*\(max-width:\s*720px\)[\s\S]*?\.mode-bar\s*\{[\s\S]*?overflow-x:\s*auto/.test(
+			pageSource
+		),
+		false,
+		'Expected mobile .mode-bar not to switch to horizontal flex overflow'
+	);
+	assert.match(pageSource, /scrollActiveTabIntoView/);
+	assert.match(pageSource, /--report-sticky-offset:\s*calc\(var\(--app-header-height/);
+	assert.match(pageSource, /#panel-read\.mode-panel\.read-workspace\[hidden\]/);
+
+	// Closed <dialog> must not be forced to display: flex; only dialog[open] gets flex layout.
+	const baseDialogMatch = gallerySource.match(/(?:^|\n)\tdialog\s*\{([\s\S]*?)\n\t\}/);
+	assert.ok(baseDialogMatch, 'Expected base dialog CSS block in DesignGallery.svelte');
+	assert.equal(
+		/\bdisplay\s*:/.test(baseDialogMatch[1]),
+		false,
+		'Expected base dialog rule not to set display so closed <dialog> stays hidden'
+	);
+	assert.match(
+		gallerySource,
+		/dialog\[open\]\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column/
+	);
+	assert.match(gallerySource, /class="dialog-header"/);
+	assert.match(gallerySource, /class="dialog-body"/);
+	assert.match(gallerySource, /class="dialog-footer"/);
+	assert.match(gallerySource, /100dvh/);
+
+	assert.match(pageSource, /\.search-line input\s*\{[\s\S]*?font-size:\s*1rem/);
+	assert.match(pageSource, /\.chapter-jump select\s*\{[\s\S]*?font-size:\s*1rem/);
+	assert.match(gallerySource, /\tselect\s*\{[\s\S]*?font-size:\s*1rem/);
+	assert.match(
+		plannerSource,
+		/\.fields input,\s*\.kit-label textarea\s*\{[\s\S]*?font-size:\s*1rem/
+	);
+	assert.match(explorerSource, /\tselect\s*\{[\s\S]*?font-size:\s*1rem/);
+});
+
+test('SSR renders all three safety report tabs, panels, and closed DesignGallery modal', async () => {
+	const { render } = await sharedHarness.vite.ssrLoadModule('svelte/server');
+	const { default: SafetyReportPage } = await sharedHarness.vite.ssrLoadModule(
+		'/src/routes/learn/safer-cycling-better-messages/+page.svelte'
+	);
+
+	const rendered = render(SafetyReportPage, { props: { data: { report: reportData } } });
+	assert.match(rendered.body, /id="tab-read"/);
+	assert.match(rendered.body, /id="tab-campaign"/);
+	assert.match(rendered.body, /id="tab-evidence"/);
+	assert.match(rendered.body, /id="panel-read"/);
+	assert.match(rendered.body, /id="panel-campaign"/);
+	assert.match(rendered.body, /id="panel-evidence"/);
+	assert.equal(/<dialog[^>]*\bopen\b/.test(rendered.body), false);
+});
+
+test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 16px inputs, and 44px touch targets', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			reducedMotion: 'reduce'
+		});
+		const page = await context.newPage();
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+
+		const gotoReady = async (url) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'networkidle' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => window.__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await page.waitForFunction(() => window.__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		// 1. Verify ?mode=evidence initial render at 375x667 keeps all 3 tabs visible without horizontal scroll
+		await page.setViewportSize({ width: 375, height: 667 });
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=evidence`);
+
+		const evidenceInitial = await page.evaluate(() => {
+			const modeBar = document.querySelector('.mode-bar');
+			const tabs = [...document.querySelectorAll('.mode-tab')];
+			const dialog = document.querySelector('dialog');
+			if (!modeBar || tabs.length !== 3 || !dialog) {
+				throw new Error('Missing expected .mode-bar, tabs, or dialog');
+			}
+			const gridCols = getComputedStyle(modeBar).gridTemplateColumns.trim().split(/\s+/).length;
+			return {
+				scrollY: window.scrollY,
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				gridCols,
+				barScrollWidth: modeBar.scrollWidth,
+				barClientWidth: modeBar.clientWidth,
+				activeTabId: document.querySelector('.mode-tab[aria-selected="true"]')?.id,
+				evidencePanelHidden: document.getElementById('panel-evidence')?.hidden,
+				dialogOpen: dialog.open,
+				dialogDisplay: getComputedStyle(dialog).display,
+				tabs: tabs.map((tab) => {
+					const rect = tab.getBoundingClientRect();
+					const idxRect = tab.querySelector('.mode-index')?.getBoundingClientRect();
+					const labelRect = tab.querySelector('span:last-child')?.getBoundingClientRect();
+					return {
+						id: tab.id,
+						left: rect.left,
+						right: rect.right,
+						height: rect.height,
+						scrollWidth: tab.scrollWidth,
+						clientWidth: tab.clientWidth,
+						stacked: Boolean(idxRect && labelRect && idxRect.bottom <= labelRect.top + 2)
+					};
+				})
+			};
+		});
+
+		assert.equal(
+			evidenceInitial.scrollY,
+			0,
+			'Expected ?mode=evidence initial render not to jump window scroll'
+		);
+		assert.ok(evidenceInitial.docScrollWidth <= 375);
+		assert.equal(evidenceInitial.gridCols, 3, 'Expected 3-column .mode-bar grid on 375x667');
+		assert.ok(
+			evidenceInitial.barScrollWidth <= evidenceInitial.barClientWidth,
+			`Expected zero .mode-bar horizontal overflow (${evidenceInitial.barScrollWidth} <= ${evidenceInitial.barClientWidth})`
+		);
+		assert.equal(evidenceInitial.activeTabId, 'tab-evidence');
+		assert.equal(evidenceInitial.evidencePanelHidden, false);
+		assert.equal(evidenceInitial.dialogOpen, false);
+		assert.equal(
+			evidenceInitial.dialogDisplay,
+			'none',
+			'Expected closed <dialog> to remain hidden'
+		);
+		for (const tab of evidenceInitial.tabs) {
+			assert.ok(
+				tab.left >= -0.5 && tab.right <= 375.5,
+				`Expected ${tab.id} fully inside 375px viewport`
+			);
+			assert.ok(tab.height >= 44, `Expected ${tab.id} height >= 44px, got ${tab.height}px`);
+			assert.ok(tab.scrollWidth <= tab.clientWidth + 1, `Expected ${tab.id} label unclipped`);
+			assert.equal(tab.stacked, true, `Expected .mode-index stacked above label in ${tab.id}`);
+		}
+
+		// 2. Verify narrowest 320px viewport keeps all 3 wrapped tabs unclipped
+		await page.setViewportSize({ width: 320, height: 667 });
+		const narrow320 = await page.evaluate(() => {
+			const modeBar = document.querySelector('.mode-bar');
+			const tabs = [...document.querySelectorAll('.mode-tab')];
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				barScrollWidth: modeBar?.scrollWidth ?? 0,
+				barClientWidth: modeBar?.clientWidth ?? 0,
+				clippedTabs: tabs
+					.map((tab) => ({
+						id: tab.id,
+						left: tab.getBoundingClientRect().left,
+						right: tab.getBoundingClientRect().right,
+						scrollWidth: tab.scrollWidth,
+						clientWidth: tab.clientWidth
+					}))
+					.filter(
+						(tab) => tab.left < -0.5 || tab.right > 320.5 || tab.scrollWidth > tab.clientWidth + 1
+					)
+			};
+		});
+		assert.ok(
+			narrow320.docScrollWidth <= 320,
+			`Expected no page overflow at 320px, got ${narrow320.docScrollWidth}`
+		);
+		assert.ok(narrow320.barScrollWidth <= narrow320.barClientWidth);
+		assert.deepEqual(narrow320.clippedTabs, [], 'Expected unclipped wrapped tabs at 320px');
+
+		// 3. Verify citation jump from Read Report into Evidence Table clears sticky header + .mode-bar
+		await page.setViewportSize({ width: 375, height: 667 });
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report`);
+
+		const targetCitationHref = await page.evaluate(() => {
+			for (const details of document.querySelectorAll('.report-reading > details')) {
+				const link = details.querySelector('.chapter-copy a[href^="#ref-R"]');
+				if (link) {
+					if (details instanceof HTMLDetailsElement) details.open = true;
+					return link.getAttribute('href');
+				}
+			}
+			return null;
+		});
+		assert.ok(targetCitationHref, 'Expected an in-chapter #ref-R citation link in Read Report');
+		await page.click(`.chapter-copy a[href="${targetCitationHref}"]`);
+
+		const targetRecordId = `ref-${targetCitationHref.replace(/^#ref-/i, '').toUpperCase()}`;
+		await page.waitForFunction(
+			(expectedId) => {
+				const el = document.getElementById(expectedId);
+				const panel = document.getElementById('panel-evidence');
+				return Boolean(el && panel && !panel.hidden && el instanceof HTMLDetailsElement && el.open);
+			},
+			targetRecordId,
+			{ timeout: 5_000 }
+		);
+		await page.evaluate(
+			() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+		);
+
+		const citationJump = await page.evaluate((expectedId) => {
+			const modeBar = document.querySelector('.mode-bar');
+			const activeTab = document.getElementById('tab-evidence');
+			const recordEl = document.getElementById(expectedId);
+			if (!modeBar || !activeTab || !recordEl) {
+				throw new Error('Missing modeBar, #tab-evidence, or target record after citation jump');
+			}
+			const barRect = modeBar.getBoundingClientRect();
+			const tabRect = activeTab.getBoundingClientRect();
+			const recordRect = recordEl.getBoundingClientRect();
+			return {
+				activeSelected: activeTab.getAttribute('aria-selected'),
+				tabLeft: tabRect.left,
+				tabRight: tabRect.right,
+				barBottom: barRect.bottom,
+				recordTop: recordRect.top,
+				recordOpen: recordEl instanceof HTMLDetailsElement && recordEl.open
+			};
+		}, targetRecordId);
+
+		assert.equal(citationJump.activeSelected, 'true');
+		assert.ok(citationJump.tabLeft >= -0.5 && citationJump.tabRight <= 375.5);
+		assert.equal(citationJump.recordOpen, true);
+		assert.ok(
+			citationJump.recordTop >= citationJump.barBottom - 1 && citationJump.recordTop < 667,
+			`Expected ${targetRecordId} top (${citationJump.recordTop}px) below sticky .mode-bar bottom (${citationJump.barBottom}px)`
+		);
+
+		// 4. Verify all 10 form fields across all 3 workspaces have >=16px font-size and >=44px height,
+		// and all visible interactive controls meet >=44px touch height (and WCAG 2.5.8 >=24x24px).
+		const collectWorkspaceMetrics = async () =>
+			page.evaluate(() => {
+				const isVisible = (el) => {
+					if (!(el instanceof HTMLElement)) return false;
+					if (el.closest('[hidden]')) return false;
+					const closedDetails = el.parentElement?.closest('details:not([open])');
+					if (closedDetails && !(el.tagName === 'SUMMARY' && el.parentElement === closedDetails)) {
+						return false;
+					}
+					const style = getComputedStyle(el);
+					if (style.display === 'none' || style.visibility === 'hidden') return false;
+					const rect = el.getBoundingClientRect();
+					return rect.width > 0 && rect.height > 0;
+				};
+
+				const isInlineProseLink = (el) => {
+					if (el.tagName !== 'A') return false;
+					return Boolean(
+						el.closest(
+							'.chapter-copy p, .chapter-copy li, .chapter-copy td, .chapter-copy figcaption'
+						)
+					);
+				};
+
+				const fields = [...document.querySelectorAll('.report-page :is(input, select, textarea)')]
+					.filter(isVisible)
+					.map((el) => {
+						const rect = el.getBoundingClientRect();
+						const fontSize = parseFloat(getComputedStyle(el).fontSize);
+						return {
+							tag: el.tagName.toLowerCase(),
+							id:
+								el.id ||
+								el.getAttribute('aria-label') ||
+								el.closest('label')?.textContent?.trim()?.slice(0, 30) ||
+								'',
+							fontSize,
+							height: rect.height
+						};
+					});
+
+				const controls = [
+					...document.querySelectorAll(
+						'.report-page :is(button, a[href], select, input, textarea, summary)'
+					)
+				]
+					.filter(
+						(el) => isVisible(el) && !el.classList.contains('skip-report') && !isInlineProseLink(el)
+					)
+					.map((el) => {
+						const rect = el.getBoundingClientRect();
+						return {
+							tag: el.tagName.toLowerCase(),
+							cls: el.className,
+							text: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),
+							width: rect.width,
+							height: rect.height
+						};
+					});
+
+				return { fields, controls };
+			});
+
+		// Workspace A: Read Report (with active search query + open Chapter 4 for EncounterLab & chapter-links)
+		await page.click('#tab-read');
+		await page.fill('#report-search', 'passing');
+		await page.evaluate(() => {
+			const ch4 = document.getElementById('chapter-4');
+			if (ch4 instanceof HTMLDetailsElement) ch4.open = true;
+		});
+		const readMetrics = await collectWorkspaceMetrics();
+
+		// Workspace B: Campaign Kit and Templates (activate filter so Reset shows, open Suggested use & kit-preview)
+		await page.click('#tab-campaign');
+		await page.selectOption('#campaign-gallery select >> nth=0', { index: 1 });
+		await page.evaluate(() => {
+			const guidance = document.querySelector('.campaign-guidance');
+			if (guidance instanceof HTMLDetailsElement) guidance.open = true;
+			const kitPreview = document.querySelector('.kit-preview');
+			if (kitPreview instanceof HTMLDetailsElement) kitPreview.open = true;
+		});
+		const campaignMetrics = await collectWorkspaceMetrics();
+		// Reset filter back to All so all sets are visible for modal tests
+		await page.click('.reset-filters');
+
+		// Workspace C: Evidence Table (select filter so Show all 68 shows, open first study details)
+		await page.click('#tab-evidence');
+		await page.selectOption('#evidence-outcome', { index: 1 });
+		await page.evaluate(() => {
+			const firstStudy = document.querySelector('.evidence-explorer .records > details');
+			if (firstStudy instanceof HTMLDetailsElement) firstStudy.open = true;
+		});
+		const evidenceMetrics = await collectWorkspaceMetrics();
+
+		const allFields = [
+			...new Map(
+				[...readMetrics.fields, ...campaignMetrics.fields, ...evidenceMetrics.fields].map((f) => [
+					`${f.tag}:${f.id}`,
+					f
+				])
+			).values()
+		];
+		assert.equal(
+			allFields.length,
+			10,
+			`Expected all 10 unique form fields across the safety report, found ${allFields.length}: ${JSON.stringify(allFields)}`
+		);
+		const undersizedFields = allFields.filter((f) => f.fontSize < 16 || f.height < 43.5);
+		assert.deepEqual(
+			undersizedFields,
+			[],
+			`Expected all form fields to have >=16px font-size and >=44px height, got: ${JSON.stringify(undersizedFields)}`
+		);
+
+		const allControls = [
+			...readMetrics.controls,
+			...campaignMetrics.controls,
+			...evidenceMetrics.controls
+		];
+		const undersizedTouch = allControls.filter((c) => c.height < 43.5 || c.width < 24);
+		assert.deepEqual(
+			undersizedTouch,
+			[],
+			`Expected all interactive controls >=44px tall and >=24px wide, got: ${JSON.stringify(undersizedTouch)}`
+		);
+
+		// 5. Verify DesignGallery modal bounds and pinned controls at 375x667 (poster PDF set + social PNG set) and 667x375 landscape
+		await page.click('#tab-campaign');
+		await page.click('#campaign-gallery .image-button >> nth=0');
+		await page.waitForFunction(() => document.querySelector('dialog')?.open === true);
+
+		const inspectOpenModal = () =>
+			page.evaluate(() => {
+				const dialog = document.querySelector('dialog');
+				const closeBtn = dialog?.querySelector('.close');
+				const image = dialog?.querySelector('.full-image');
+				const primaryDownload = dialog?.querySelector('.actions .download-primary');
+				const canvaLink = dialog?.querySelector('.actions .template-link');
+				const askBtn = dialog?.querySelector('.actions button');
+				const navBtns = [...(dialog?.querySelectorAll('.navigation button') ?? [])];
+				const allModalControls = [...(dialog?.querySelectorAll('button, a[href]') ?? [])].map(
+					(el) => {
+						const r = el.getBoundingClientRect();
+						return {
+							text: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 35),
+							width: r.width,
+							height: r.height
+						};
+					}
+				);
+				if (
+					!dialog ||
+					!closeBtn ||
+					!image ||
+					!primaryDownload ||
+					!canvaLink ||
+					!askBtn ||
+					navBtns.length !== 2
+				) {
+					throw new Error('Missing expected DesignGallery modal elements');
+				}
+
+				const dRect = dialog.getBoundingClientRect();
+				const checkVisible = (el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						top: r.top,
+						bottom: r.bottom,
+						width: r.width,
+						height: r.height,
+						inViewport:
+							r.top >= dRect.top - 1 &&
+							r.bottom <= Math.min(dRect.bottom + 1, window.innerHeight + 0.5) &&
+							r.left >= dRect.left - 1 &&
+							r.right <= Math.min(dRect.right + 1, window.innerWidth + 0.5)
+					};
+				};
+
+				const beforeScrollCloseTop = closeBtn.getBoundingClientRect().top;
+				const beforeScrollFooterTop = dialog
+					.querySelector('.dialog-footer')
+					?.getBoundingClientRect().top;
+				const body = dialog.querySelector('.dialog-body');
+				if (body) body.scrollTop = 999;
+				const afterScrollCloseTop = closeBtn.getBoundingClientRect().top;
+				const afterScrollFooterTop = dialog
+					.querySelector('.dialog-footer')
+					?.getBoundingClientRect().top;
+
+				return {
+					dialogDisplay: getComputedStyle(dialog).display,
+					dialogTop: dRect.top,
+					dialogBottom: dRect.bottom,
+					dialogLeft: dRect.left,
+					dialogRight: dRect.right,
+					close: checkVisible(closeBtn),
+					image: checkVisible(image),
+					primaryDownload: checkVisible(primaryDownload),
+					canvaLink: checkVisible(canvaLink),
+					askBtn: checkVisible(askBtn),
+					prevSet: checkVisible(navBtns[0]),
+					nextSet: checkVisible(navBtns[1]),
+					headerPinned: Math.abs(beforeScrollCloseTop - afterScrollCloseTop) < 0.5,
+					footerPinned: Math.abs((beforeScrollFooterTop ?? 0) - (afterScrollFooterTop ?? 0)) < 0.5,
+					undersizedModalControls: allModalControls.filter((c) => c.height < 43.5 || c.width < 43.5)
+				};
+			});
+
+		const modal375 = await inspectOpenModal();
+
+		assert.equal(modal375.dialogDisplay, 'flex');
+		assert.ok(modal375.dialogTop >= -0.5 && modal375.dialogBottom <= 667.5);
+		assert.ok(modal375.dialogLeft >= -0.5 && modal375.dialogRight <= 375.5);
+		assert.equal(modal375.close.inViewport, true);
+		assert.ok(modal375.close.width >= 44 && modal375.close.height >= 44);
+		assert.equal(modal375.image.inViewport, true);
+		assert.ok(
+			modal375.image.height >= 80,
+			`Expected visible modal preview image, got ${modal375.image.height}px`
+		);
+		assert.equal(modal375.primaryDownload.inViewport, true);
+		assert.ok(modal375.primaryDownload.height >= 44);
+		assert.equal(modal375.canvaLink.inViewport, true);
+		assert.ok(modal375.canvaLink.height >= 44);
+		assert.equal(modal375.askBtn.inViewport, true);
+		assert.ok(modal375.askBtn.height >= 44);
+		assert.equal(modal375.prevSet.inViewport, true);
+		assert.ok(modal375.prevSet.height >= 44);
+		assert.equal(modal375.nextSet.inViewport, true);
+		assert.ok(modal375.nextSet.height >= 44);
+		assert.equal(modal375.headerPinned, true);
+		assert.equal(modal375.footerPinned, true);
+		assert.deepEqual(modal375.undersizedModalControls, []);
+
+		// Also verify social PNG set modal has visible .download-primary at 375x667
+		await page.click('dialog .close');
+		await page.waitForFunction(() => document.querySelector('dialog')?.open === false);
+		await page.selectOption('#campaign-gallery select >> nth=0', 'social');
+		await page.click('#campaign-gallery .image-button >> nth=0');
+		await page.waitForFunction(() => document.querySelector('dialog')?.open === true);
+		const socialModal375 = await inspectOpenModal();
+		assert.equal(socialModal375.primaryDownload.inViewport, true);
+		assert.equal(socialModal375.canvaLink.inViewport, true);
+		assert.deepEqual(socialModal375.undersizedModalControls, []);
+
+		// Landscape phone 667x375: modal height stays within 100dvh (375px)
+		await page.setViewportSize({ width: 667, height: 375 });
+		const modalLandscape = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog');
+			const closeBtn = dialog?.querySelector('.close');
+			const primaryDownload = dialog?.querySelector('.actions .download-primary');
+			const dRect = dialog?.getBoundingClientRect();
+			const cRect = closeBtn?.getBoundingClientRect();
+			const pRect = primaryDownload?.getBoundingClientRect();
+			return {
+				dialogHeight: dRect?.height ?? 0,
+				dialogTop: dRect?.top ?? -1,
+				dialogBottom: dRect?.bottom ?? 999,
+				closeInView: Boolean(cRect && cRect.top >= 0 && cRect.bottom <= 375.5),
+				downloadInView: Boolean(pRect && pRect.top >= 0 && pRect.bottom <= 375.5)
+			};
+		});
+		assert.ok(
+			modalLandscape.dialogHeight <= 375 &&
+				modalLandscape.dialogTop >= -0.5 &&
+				modalLandscape.dialogBottom <= 375.5,
+			`Expected landscape modal bounded by 375px dvh, got height=${modalLandscape.dialogHeight}`
+		);
+		assert.equal(modalLandscape.closeInView, true);
+		assert.equal(modalLandscape.downloadInView, true);
+
+		await page.click('dialog .close');
+		await page.waitForFunction(() => document.querySelector('dialog')?.open === false);
+		const closedDisplay = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog');
+			return dialog ? getComputedStyle(dialog).display : '';
+		});
+		assert.equal(closedDisplay, 'none');
+
+		// 6. Verify desktop 1280x800 three-column layouts and ArrowRight/ArrowLeft keyboard navigation
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.focus('#tab-campaign');
+		await page.keyboard.press('ArrowRight');
+		await page.waitForFunction(
+			() => document.getElementById('tab-evidence')?.getAttribute('aria-selected') === 'true'
+		);
+		await page.keyboard.press('ArrowLeft');
+		await page.waitForFunction(
+			() => document.getElementById('tab-campaign')?.getAttribute('aria-selected') === 'true'
+		);
+
+		const desktopCols = await page.evaluate(() => {
+			const modeBar = document.querySelector('.mode-bar');
+			const bundles = document.querySelector('.bundle-grid');
+			const gallery = document.querySelector('#campaign-gallery .grid');
+			if (!modeBar || !bundles || !gallery) {
+				throw new Error('Missing expected desktop layout containers');
+			}
+			return {
+				modeBar: getComputedStyle(modeBar).gridTemplateColumns.trim().split(/\s+/).length,
+				bundles: getComputedStyle(bundles).gridTemplateColumns.trim().split(/\s+/).length,
+				gallery: getComputedStyle(gallery).gridTemplateColumns.trim().split(/\s+/).length
+			};
+		});
+		assert.equal(desktopCols.modeBar, 3);
+		assert.equal(desktopCols.bundles, 3);
+		assert.equal(desktopCols.gallery, 3);
+	} finally {
+		await browser.close();
+	}
+});
