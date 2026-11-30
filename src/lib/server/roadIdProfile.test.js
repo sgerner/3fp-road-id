@@ -5,6 +5,7 @@ import {
 	claimBraceletForUser,
 	formatMedicationList,
 	isValidRoadIdCode,
+	reconcileAfterBraceletClaim,
 	reconcileRiderSafetyData,
 	saveUnifiedRiderSafety,
 	syncVolunteerContactToProfile,
@@ -470,6 +471,509 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 	assert.equal(orphanQrClaim.status, 404);
 
 	assert.equal(formatMedicationList('asprin,  Albuterol , '), 'Aspirin, Albuterol');
+});
+
+test('claimBraceletForUser reconciles account identity overrides, backfills blank profiles, and passes reconciled seed to RPC', async () => {
+	const overrideDb = createMockSupabase({
+		profiles: [
+			{
+				id: 1,
+				user_id: 'user-override',
+				full_name: 'Account Name',
+				phone: '+14805550101',
+				emergency_contact_name: '',
+				emergency_contact_phone: ''
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-override',
+				full_name: 'Custom Card Name',
+				phone: '+14805559999',
+				blood_type: 'O-',
+				allergies: 'Penicillin',
+				medication: 'asprin'
+			}
+		],
+		emergency_contacts: [
+			{
+				id: 5,
+				profile_id: 'user-override',
+				contact_name: 'Existing Contact',
+				contact_phone: '+14805550177',
+				contact_relationship: 'Spouse'
+			}
+		],
+		qr_codes: [{ code: 'BAND7777', profile_id: null }]
+	});
+
+	/** @type {Record<string, any>[]} */
+	const rpcCalls = [];
+	const serviceWithRpc = {
+		...overrideDb,
+		async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+			rpcCalls.push({ fn, args });
+			overrideDb.state.qr_codes[0].profile_id = args.claimant_user_id;
+			return {
+				data: [{ status: 'claimed', code: args.target_code, profile_id: args.claimant_user_id }],
+				error: null
+			};
+		}
+	};
+
+	const claimed = await claimBraceletForUser({
+		serviceSupabase: serviceWithRpc,
+		userSupabase: overrideDb,
+		userId: 'user-override',
+		code: 'BAND7777'
+	});
+	assert.deepEqual(claimed, { ok: true, code: 'BAND7777', alreadyOwned: false });
+	// Direct claim unconditionally syncs road_id_profiles with reconciled account identity while preserving medical fields
+	assert.equal(overrideDb.state.road_id_profiles[0].full_name, 'Account Name');
+	assert.equal(overrideDb.state.road_id_profiles[0].phone, '+14805550101');
+	assert.equal(overrideDb.state.road_id_profiles[0].blood_type, 'O-');
+	assert.equal(overrideDb.state.road_id_profiles[0].allergies, 'Penicillin');
+	assert.equal(overrideDb.state.road_id_profiles[0].medication, 'Aspirin');
+	assert.equal(overrideDb.state.emergency_contacts.length, 1);
+	// Backfills blank emergency contact fields on profiles from existing emergency_contacts
+	assert.equal(overrideDb.state.profiles[0].emergency_contact_name, 'Existing Contact');
+	assert.equal(overrideDb.state.profiles[0].emergency_contact_phone, '+14805550177');
+	assert.equal(rpcCalls.length, 1);
+	assert.deepEqual(rpcCalls[0], {
+		fn: 'claim_road_id_code',
+		args: {
+			target_code: 'BAND7777',
+			claimant_user_id: 'user-override',
+			seed_full_name: 'Account Name',
+			seed_phone: '+14805550101'
+		}
+	});
+
+	// When profiles identity is blank, road_id_profiles custom identity is preserved and backfilled onto profiles
+	const backfillDb = createMockSupabase({
+		profiles: [
+			{
+				id: 2,
+				user_id: 'user-card-only',
+				full_name: '',
+				phone: null,
+				emergency_contact_name: null,
+				emergency_contact_phone: ''
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-card-only',
+				full_name: 'Card Only Rider',
+				phone: '+14805550144',
+				blood_type: 'AB+',
+				allergies: 'Latex',
+				medication: 'Albuterol'
+			}
+		],
+		emergency_contacts: [
+			{
+				id: 6,
+				profile_id: 'user-card-only',
+				contact_name: 'Card Contact',
+				contact_phone: '+14805550155',
+				contact_relationship: 'Sibling'
+			}
+		],
+		qr_codes: [{ code: 'BAND8888', profile_id: null }]
+	});
+
+	const backfilledClaim = await claimBraceletForUser({
+		serviceSupabase: backfillDb,
+		userSupabase: backfillDb,
+		userId: 'user-card-only',
+		code: 'BAND8888'
+	});
+	assert.equal(backfilledClaim.ok, true);
+	assert.equal(backfillDb.state.road_id_profiles[0].full_name, 'Card Only Rider');
+	assert.equal(backfillDb.state.road_id_profiles[0].phone, '+14805550144');
+	assert.equal(backfillDb.state.profiles[0].full_name, 'Card Only Rider');
+	assert.equal(backfillDb.state.profiles[0].phone, '+14805550144');
+	assert.equal(backfillDb.state.profiles[0].emergency_contact_name, 'Card Contact');
+	assert.equal(backfillDb.state.profiles[0].emergency_contact_phone, '+14805550155');
+});
+
+test('claimBraceletForUser returns status 500 on profile load, road_id_profiles upsert, and emergency_contacts seed errors', async () => {
+	/**
+	 * @param {{
+	 *   failProfileSelect?: boolean,
+	 *   failRoadIdUpsert?: boolean,
+	 *   failContactInsert?: boolean
+	 * }} hooks
+	 */
+	function createFailingUserClient(hooks) {
+		const base = createMockSupabase({
+			profiles: [
+				{
+					id: 1,
+					user_id: 'user-err',
+					full_name: 'Casey Rider',
+					phone: '+14805550122',
+					emergency_contact_name: 'Pat Rider',
+					emergency_contact_phone: '+14805550188'
+				}
+			],
+			road_id_profiles: [],
+			emergency_contacts: [],
+			qr_codes: [{ code: 'ERRCODE1', profile_id: null }]
+		});
+		let roadIdUpsertChainedSingle = false;
+
+		const wrapped = {
+			state: base.state,
+			get roadIdUpsertChainedSingle() {
+				return roadIdUpsertChainedSingle;
+			},
+			from(/** @type {string} */ table) {
+				const builder = base.from(table);
+				if (table === 'profiles' && hooks.failProfileSelect) {
+					return {
+						...builder,
+						select() {
+							return this;
+						},
+						eq() {
+							return this;
+						},
+						async maybeSingle() {
+							return { data: null, error: { message: 'profiles select failed' } };
+						}
+					};
+				}
+				if (table === 'road_id_profiles') {
+					const origUpsert = builder.upsert.bind(builder);
+					return {
+						...builder,
+						upsert(/** @type {any} */ payload, /** @type {any} */ opts) {
+							const upserted = origUpsert(payload, opts);
+							return {
+								...upserted,
+								select() {
+									return {
+										async single() {
+											roadIdUpsertChainedSingle = true;
+											if (hooks.failRoadIdUpsert) {
+												return { data: null, error: { message: 'road_id upsert failed' } };
+											}
+											return upserted.single();
+										}
+									};
+								}
+							};
+						}
+					};
+				}
+				if (table === 'emergency_contacts' && hooks.failContactInsert) {
+					return {
+						...builder,
+						insert() {
+							return Promise.resolve({ data: null, error: { message: 'contact insert failed' } });
+						}
+					};
+				}
+				return builder;
+			}
+		};
+
+		return { base, wrapped };
+	}
+
+	const profileErrSetup = createFailingUserClient({ failProfileSelect: true });
+	const profileErrRes = await claimBraceletForUser({
+		serviceSupabase: profileErrSetup.base,
+		userSupabase: profileErrSetup.wrapped,
+		userId: 'user-err',
+		code: 'ERRCODE1'
+	});
+	assert.deepEqual(profileErrRes, {
+		ok: false,
+		status: 500,
+		reason: 'profile_error',
+		error: 'Unable to load profile.'
+	});
+	assert.equal(profileErrSetup.base.state.qr_codes[0].profile_id, null);
+
+	const upsertErrSetup = createFailingUserClient({ failRoadIdUpsert: true });
+	const upsertErrRes = await claimBraceletForUser({
+		serviceSupabase: upsertErrSetup.base,
+		userSupabase: upsertErrSetup.wrapped,
+		userId: 'user-err',
+		code: 'ERRCODE1'
+	});
+	assert.equal(upsertErrSetup.wrapped.roadIdUpsertChainedSingle, true);
+	assert.deepEqual(upsertErrRes, {
+		ok: false,
+		status: 500,
+		reason: 'road_id_upsert_error',
+		error: 'Unable to prepare safety profile.'
+	});
+	assert.equal(upsertErrSetup.base.state.qr_codes[0].profile_id, null);
+
+	const contactErrSetup = createFailingUserClient({ failContactInsert: true });
+	const contactErrRes = await claimBraceletForUser({
+		serviceSupabase: contactErrSetup.base,
+		userSupabase: contactErrSetup.wrapped,
+		userId: 'user-err',
+		code: 'ERRCODE1'
+	});
+	assert.equal(contactErrSetup.wrapped.roadIdUpsertChainedSingle, true);
+	assert.deepEqual(contactErrRes, {
+		ok: false,
+		status: 500,
+		reason: 'contact_seed_error',
+		error: 'Unable to sync emergency contact.'
+	});
+	assert.equal(contactErrSetup.base.state.qr_codes[0].profile_id, null);
+});
+
+test('reconcileAfterBraceletClaim guards missing inputs, preserves custom Road ID overrides, seeds contacts, and backfills profiles', async () => {
+	const guardDb = createMockSupabase();
+	assert.equal(await reconcileAfterBraceletClaim(null, 'user-1'), undefined);
+	assert.equal(await reconcileAfterBraceletClaim(guardDb, ''), undefined);
+	assert.equal(await reconcileAfterBraceletClaim(guardDb, null), undefined);
+	assert.equal(guardDb.operations.length, 0);
+
+	// 1. Full custom overrides on road_id_profiles are preserved without upserting road_id_profiles,
+	//    while contacts are seeded and blank profile contact fields are untouched if already set.
+	const fullOverrideDb = createMockSupabase({
+		profiles: [
+			{
+				id: 1,
+				user_id: 'user-custom',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199'
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-custom',
+				full_name: 'Maya L. Chen',
+				phone: '+14805559999',
+				blood_type: 'O+',
+				allergies: 'Bees',
+				medication: 'asprin'
+			}
+		],
+		emergency_contacts: []
+	});
+
+	const fullRes = await reconcileAfterBraceletClaim(fullOverrideDb, 'user-custom');
+	assert.equal(fullRes, undefined);
+	assert.equal(
+		fullOverrideDb.operations.some(
+			(op) => op.table === 'road_id_profiles' && op.action === 'upsert'
+		),
+		false
+	);
+	assert.equal(fullOverrideDb.state.road_id_profiles[0].full_name, 'Maya L. Chen');
+	assert.equal(fullOverrideDb.state.road_id_profiles[0].phone, '+14805559999');
+	assert.equal(fullOverrideDb.state.emergency_contacts.length, 1);
+	assert.deepEqual(fullOverrideDb.state.emergency_contacts[0], {
+		id: 1,
+		profile_id: 'user-custom',
+		contact_name: 'Jordan Chen',
+		contact_phone: '+14805550199',
+		contact_relationship: 'Emergency contact'
+	});
+
+	// 2. Partial custom override fills only the blank identity field on road_id_profiles (without .single())
+	//    and backfills blank profiles fields from road_id_profiles and emergency_contacts.
+	const partialDb = createMockSupabase({
+		profiles: [
+			{
+				id: 2,
+				user_id: 'user-partial',
+				full_name: '',
+				phone: '+14805550202',
+				emergency_contact_name: '',
+				emergency_contact_phone: null
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-partial',
+				full_name: 'Custom Alias',
+				phone: '',
+				blood_type: 'B+',
+				allergies: 'Sulfa',
+				medication: 'asprin, Insulin'
+			}
+		],
+		emergency_contacts: [
+			{
+				id: 10,
+				profile_id: 'user-partial',
+				contact_name: 'Taylor Alias',
+				contact_phone: '+14805550299',
+				contact_relationship: 'Partner'
+			}
+		]
+	});
+
+	let partialUpsertCalledSingle = false;
+	const origPartialFrom = partialDb.from.bind(partialDb);
+	const wrappedPartialDb = {
+		...partialDb,
+		from(/** @type {string} */ table) {
+			const builder = origPartialFrom(table);
+			if (table !== 'road_id_profiles') return builder;
+			const origUpsert = builder.upsert.bind(builder);
+			return {
+				...builder,
+				upsert(/** @type {any} */ payload, /** @type {any} */ opts) {
+					const upserted = origUpsert(payload, opts);
+					return {
+						...upserted,
+						single() {
+							partialUpsertCalledSingle = true;
+							return upserted.single();
+						}
+					};
+				}
+			};
+		}
+	};
+
+	await reconcileAfterBraceletClaim(wrappedPartialDb, 'user-partial');
+	assert.equal(partialUpsertCalledSingle, false);
+	assert.equal(partialDb.state.road_id_profiles[0].full_name, 'Custom Alias');
+	assert.equal(partialDb.state.road_id_profiles[0].phone, '+14805550202');
+	assert.equal(partialDb.state.road_id_profiles[0].blood_type, 'B+');
+	assert.equal(partialDb.state.road_id_profiles[0].allergies, 'Sulfa');
+	assert.equal(partialDb.state.road_id_profiles[0].medication, 'Aspirin, Insulin');
+	assert.equal(partialDb.state.emergency_contacts.length, 1);
+	assert.equal(partialDb.state.profiles[0].full_name, 'Custom Alias');
+	assert.equal(partialDb.state.profiles[0].phone, '+14805550202');
+	assert.equal(partialDb.state.profiles[0].emergency_contact_name, 'Taylor Alias');
+	assert.equal(partialDb.state.profiles[0].emergency_contact_phone, '+14805550299');
+});
+
+test('reconcileAfterBraceletClaim ignores profile read and write errors while propagating loadRiderSafetyState query errors', async () => {
+	// 1. Profile select error returns undefined without throwing or writing
+	const profileErrorDb = createMockSupabase({
+		road_id_profiles: [{ user_id: 'user-p-err', full_name: 'Alex', phone: '+14805550100' }]
+	});
+	const origProfileErrFrom = profileErrorDb.from.bind(profileErrorDb);
+	const profileErrorClient = {
+		from(/** @type {string} */ table) {
+			if (table === 'profiles') {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					async maybeSingle() {
+						return { data: null, error: { message: 'profiles read error' } };
+					}
+				};
+			}
+			return origProfileErrFrom(table);
+		}
+	};
+	assert.equal(await reconcileAfterBraceletClaim(profileErrorClient, 'user-p-err'), undefined);
+	assert.equal(
+		profileErrorDb.operations.some((op) => op.action !== 'select'),
+		false
+	);
+
+	// 2. Write errors on road_id_profiles upsert and emergency_contacts insert are ignored,
+	//    and blank profiles fields still backfill cleanly.
+	const writeErrorDb = createMockSupabase({
+		profiles: [
+			{
+				id: 1,
+				user_id: 'user-w-err',
+				full_name: '',
+				phone: '+14805550300',
+				emergency_contact_name: 'Sam Contact',
+				emergency_contact_phone: '+14805550399'
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-w-err',
+				full_name: 'Rider Name',
+				phone: '',
+				blood_type: 'A+',
+				allergies: '',
+				medication: ''
+			}
+		],
+		emergency_contacts: []
+	});
+	const origWriteErrFrom = writeErrorDb.from.bind(writeErrorDb);
+	const writeErrorClient = {
+		from(/** @type {string} */ table) {
+			const builder = origWriteErrFrom(table);
+			if (table === 'road_id_profiles') {
+				return {
+					...builder,
+					upsert() {
+						return Promise.resolve({ data: null, error: { message: 'rls write denied' } });
+					}
+				};
+			}
+			if (table === 'emergency_contacts') {
+				return {
+					...builder,
+					insert() {
+						return Promise.resolve({ data: null, error: { message: 'contact rls denied' } });
+					}
+				};
+			}
+			return builder;
+		}
+	};
+
+	assert.equal(await reconcileAfterBraceletClaim(writeErrorClient, 'user-w-err'), undefined);
+	assert.equal(writeErrorDb.state.profiles[0].full_name, 'Rider Name');
+
+	// 3. Query errors inside loadRiderSafetyState still propagate to caller try-catch blocks
+	const safetyErrClient = {
+		from(/** @type {string} */ table) {
+			if (table === 'profiles') {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					async maybeSingle() {
+						return { data: null, error: null };
+					}
+				};
+			}
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				order() {
+					return Promise.resolve({ data: [], error: null });
+				},
+				async maybeSingle() {
+					return { data: null, error: new Error('road_id_profiles query failed') };
+				}
+			};
+		}
+	};
+
+	await assert.rejects(
+		() => reconcileAfterBraceletClaim(safetyErrClient, 'user-s-err'),
+		/road_id_profiles query failed/
+	);
 });
 
 test('Road ID RLS migration scopes policies to authenticated and grants DML + sequence privileges', async () => {
