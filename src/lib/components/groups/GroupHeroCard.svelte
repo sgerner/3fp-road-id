@@ -3,6 +3,7 @@
 	import IconLink from '@lucide/svelte/icons/link';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import { CONTACT_ICON_MAP, CTA_ICON_MAP } from '#lib/groups/contactLinks.js';
+	import { buildGroupProfileHref } from '#lib/groups/groupContext.js';
 	import { optimizedImageUrl } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
@@ -11,7 +12,8 @@
 		canEdit = false,
 		primaryCta = null,
 		membershipCta = null,
-		contactLinks = []
+		contactLinks = [],
+		profileHref = undefined
 	} = $props();
 
 	const CONTACT_LABELS = {
@@ -53,7 +55,12 @@
 		const country = (group?.country || '').trim();
 		return [locality, country].filter(Boolean).join(' · ');
 	});
-	const hasCta = $derived(Boolean(canEdit || primaryCta || membershipCta));
+	const resolvedProfileHref = $derived(
+		profileHref !== undefined
+			? String(profileHref || '').trim()
+			: buildGroupProfileHref(group?.slug)
+	);
+	const hasCta = $derived(Boolean(canEdit || primaryCta || resolvedProfileHref || membershipCta));
 	const visibleContactLinks = $derived(
 		(Array.isArray(contactLinks) ? contactLinks : []).filter((link) => link?.href).slice(0, 6)
 	);
@@ -140,6 +147,20 @@
 							<IconComp class="h-5 w-5 shrink-0" />
 						{/if}
 						<span>{primaryCta.label}</span>
+					</a>
+				{/if}
+
+				{#if resolvedProfileHref}
+					<a
+						href={resolvedProfileHref}
+						class={canEdit || primaryCta
+							? 'group border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center gap-3 border-[3px] px-7 py-4 text-base font-black tracking-wide uppercase hover:no-underline motion-safe:transition'
+							: 'group bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase hover:no-underline motion-safe:transition'}
+					>
+						<span>Group Profile</span>
+						<IconArrowRight
+							class="h-5 w-5 shrink-0 motion-safe:transition motion-safe:group-hover:translate-x-1"
+						/>
 					</a>
 				{/if}
 

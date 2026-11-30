@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { parseDocument, DomUtils } from 'htmlparser2';
-const { findAll, getText, getOuterHTML } = DomUtils;
+import { render } from 'dom-serializer';
+import { findAll } from 'domutils';
+import { parseDocument } from 'htmlparser2';
 import sanitizeHtml from 'sanitize-html';
 import sharp from 'sharp';
+import { getHtmlNodeText } from '#lib/server/domText.js';
 
 // Run from the repository root. Source files are the published report and v10 campaign exports.
 const deliverables = path.join(os.homedir(), 'Downloads/3fp');
@@ -60,7 +62,7 @@ for (const node of nodes) {
 		node.name === 'h2' &&
 		/^(executive-findings|chapter-\d+|references)$/.test(node.attribs.id || '')
 	) {
-		current = { id: node.attribs.id, title: clean(getText(node)), nodes: [] };
+		current = { id: node.attribs.id, title: clean(getHtmlNodeText(node)), nodes: [] };
 		sections.push(current);
 	}
 	if (current) current.nodes.push(node);
@@ -75,7 +77,7 @@ for (const section of sections) {
 		n.name === 'figure' ? [n] : descendants(n, 'figure')
 	)) {
 		const img = descendants(fig, 'img')[0];
-		const caption = clean(getText(descendants(fig, 'figcaption')[0]));
+		const caption = clean(getHtmlNodeText(descendants(fig, 'figcaption')[0]));
 		const id = fig.attribs.id;
 		const name = path.basename(img.attribs.src, '.svg');
 		const src = `${base}/figures/${name}.webp`;
@@ -150,14 +152,14 @@ const sanitize = (html) =>
 		}
 	});
 const resultSections = sections.map((section) => {
-	const html = sanitize(section.nodes.map((node) => getOuterHTML(node)).join(''));
+	const html = sanitize(render(section.nodes));
 	const plainText = clean(
 		parseDocument(html)
-			.children.map((node) => getText(node))
+			.children.map((node) => getHtmlNodeText(node))
 			.join(' ')
 	);
 	const takeaways = section.nodes.flatMap((n) =>
-		n.attribs?.class === 'lead' ? descendants(n, 'li').map((li) => clean(getText(li))) : []
+		n.attribs?.class === 'lead' ? descendants(n, 'li').map((li) => clean(getHtmlNodeText(li))) : []
 	);
 	const sourceIds = [...new Set([...html.matchAll(/#ref-(R\d+)/g)].map((m) => m[1]))];
 	const figureIds = figures.filter((f) => f.chapterId === section.id).map((f) => f.id);
