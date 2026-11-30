@@ -7,6 +7,7 @@
 	import { fade } from 'svelte/transition';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
@@ -133,13 +134,13 @@
 />
 
 <div class="mx-auto w-full max-w-4xl pb-10">
-	<nav class="mb-4 flex flex-wrap items-center gap-2 text-sm opacity-75">
+	<BreadcrumbNav class="mb-4 flex flex-wrap items-center gap-2 text-sm opacity-75">
 		<a class="hover:opacity-100" href="/groups">Groups</a>
 		<span aria-hidden="true">/</span>
 		<a class="hover:opacity-100" href={`/groups/${data.group.slug}`}>{data.group.name}</a>
 		<span aria-hidden="true">/</span>
-		<span class="text-surface-600-400">Updates</span>
-	</nav>
+		<span aria-current="page" class="text-surface-600-400">Updates</span>
+	</BreadcrumbNav>
 
 	<!-- Hero Section -->
 	<section class="news-hero relative overflow-hidden" in:fade={{ duration: 240 }}>

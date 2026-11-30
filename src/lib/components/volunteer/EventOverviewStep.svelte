@@ -22,7 +22,7 @@
 	export let currentEventTypeDescription = '';
 	/** @type {(patch: Record<string, any>) => any} */
 	export let onEventDetailsChange = () => {};
-	/** @type {(groupId: string) => any} */
+	/** @type {(groupId: string, options?: Record<string, any>) => any} */
 	export let onHostGroupChange = () => {};
 	/** @type {(payload: { groupId: string, message: string }) => any} */
 	export let onSponsorshipChange = () => {};

@@ -11,6 +11,7 @@
 	import IconUndo from '@lucide/svelte/icons/undo-2';
 	import IconLayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import IconX from '@lucide/svelte/icons/x';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		EMAIL_BLOCK_OPTIONS,
 		MAX_EMAIL_BLOCKS,
@@ -294,11 +295,12 @@
 		? '2xl:grid-cols-[16rem_minmax(0,1fr)_19rem]'
 		: '2xl:grid-cols-[16rem_minmax(0,1fr)]'}"
 >
-	<aside
+	<LandmarkAside
+		ariaLabelledby="email-canvas-palette-title"
 		class="preset-tonal-surface preset-divider-right hidden p-3 xl:block xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto"
 	>
 		<div class="mb-3">
-			<p class="font-semibold">Add content</p>
+			<p id="email-canvas-palette-title" class="font-semibold">Add content</p>
 			<p class="text-xs opacity-65">
 				Tap a block to add it. Drag on desktop. {blocks.length}/{MAX_EMAIL_BLOCKS}
 			</p>
@@ -336,7 +338,7 @@
 				{/each}
 			</div>
 		{/if}
-	</aside>
+	</LandmarkAside>
 
 	<section class="flex min-w-0 flex-col">
 		<div
@@ -486,19 +488,24 @@
 	</section>
 
 	{#if selectedBlock}
-		<aside
-			bind:this={mobileEditorPanel}
+		<LandmarkAside
+			bind:elementRef={mobileEditorPanel}
 			class="preset-tonal-surface preset-divider-top 2xl:preset-divider-top-0 2xl:preset-divider-left grid content-start gap-4 p-4 xl:col-span-2 2xl:col-span-1 2xl:overflow-y-auto"
 			aria-live="polite"
-			aria-label={`Editing ${blockLabel(selectedBlock.type)} block ${selectedIndex + 1}`}
-			tabindex="-1"
+			ariaLabelledby="email-block-editor-eyebrow email-block-editor-title"
+			tabindex={-1}
 		>
 			<div class="flex items-start justify-between gap-3">
 				<div>
-					<p class="text-xs font-semibold tracking-wide uppercase opacity-55">
+					<p
+						id="email-block-editor-eyebrow"
+						class="text-xs font-semibold tracking-wide uppercase opacity-55"
+					>
 						Editing block {selectedIndex + 1}
 					</p>
-					<h2 class="text-lg font-bold capitalize">{selectedBlock.type}</h2>
+					<h2 id="email-block-editor-title" class="text-lg font-bold capitalize">
+						{selectedBlock.type}
+					</h2>
 				</div>
 				<button class="btn btn-sm preset-tonal-surface" type="button" onclick={closeSelectedEditor}
 					>Done</button
@@ -594,7 +601,7 @@
 					><IconTrash class="h-4 w-4" /> Remove</button
 				>
 			</div>
-		</aside>
+		</LandmarkAside>
 	{/if}
 </div>
 

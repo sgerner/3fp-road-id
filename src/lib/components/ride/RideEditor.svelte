@@ -22,7 +22,9 @@
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
@@ -984,9 +986,6 @@
 	function handleSponsorshipChange({ groupId = '', message = '' } = {}) {
 		sponsorshipGroupId = groupId || '';
 		sponsorshipMessage = message || '';
-		if (sponsorshipGroupId) {
-			form = { ...form, hostGroupId: '', isHost: true };
-		}
 	}
 
 	function handleGroupClaimed(claimedGroup) {
@@ -1235,22 +1234,16 @@
 										</p>
 									</div>
 									{#if form.imageUrls.length < 6}
-										<label
-											class="btn btn-sm preset-outlined-primary-500 min-h-11 cursor-pointer gap-2"
+										<FileUploadTrigger
+											accept="image/jpeg,image/png,image/webp,image/gif"
+											multiple
+											disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
+											resetOnSelect={true}
+											class="btn btn-sm preset-outlined-primary-500 min-h-11 gap-2"
+											onSelectFiles={uploadImages}
 										>
-											<input
-												type="file"
-												class="hidden"
-												accept="image/jpeg,image/png,image/webp,image/gif"
-												multiple
-												disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
-												onchange={(event) => {
-													void uploadImages(event.currentTarget.files);
-													event.currentTarget.value = '';
-												}}
-											/>
 											{imageUploading ? 'Uploading…' : 'Add gallery photos'}
-										</label>
+										</FileUploadTrigger>
 									{/if}
 								</div>
 
@@ -2017,7 +2010,10 @@
 		</div>
 
 		{#if !manageMode || activeManageTab === 'details'}
-			<aside class="order-2 min-w-0 space-y-5 xl:sticky xl:top-24 xl:order-2 xl:self-start">
+			<LandmarkAside
+				ariaLabel="Ride Muse and contact"
+				class="order-2 min-w-0 space-y-5 xl:sticky xl:top-24 xl:order-2 xl:self-start"
+			>
 				<!-- AI Intake -->
 				<section class="ai-panel card overflow-hidden">
 					<div class="ai-panel-header p-4 pb-3">
@@ -2089,7 +2085,7 @@
 						</label>
 					</div>
 				</section>
-			</aside>
+			</LandmarkAside>
 		{/if}
 	</div>
 </div>

@@ -1,7 +1,7 @@
 <script>
 	import { toJsonLd } from '#lib/seo';
 
-	/** @type {{ title: string, description: string, canonicalUrl: string, structuredData: unknown, image?: string, imageAlt?: string, ogType?: string, siteName?: string, noindex?: boolean, children?: import('svelte').Snippet }} */
+	/** @type {{ title: string, description: string, canonicalUrl: string, structuredData: unknown, image?: string, imageAlt?: string, ogType?: string, siteName?: string, noindex?: boolean, nofollow?: boolean, children?: import('svelte').Snippet }} */
 	let {
 		title,
 		description,
@@ -12,6 +12,7 @@
 		ogType = 'website',
 		siteName = '3 Feet Please',
 		noindex = false,
+		nofollow = false,
 		children = undefined
 	} = $props();
 </script>
@@ -21,7 +22,9 @@
 	<meta name="description" content={description} />
 	<meta
 		name="robots"
-		content={`${noindex ? 'noindex' : 'index'},follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1`}
+		content={noindex && nofollow
+			? 'noindex,nofollow'
+			: `${noindex ? 'noindex' : 'index'},${nofollow ? 'nofollow' : 'follow'},max-image-preview:large,max-snippet:-1,max-video-preview:-1`}
 	/>
 	<link rel="canonical" href={canonicalUrl} />
 	{@render children?.()}

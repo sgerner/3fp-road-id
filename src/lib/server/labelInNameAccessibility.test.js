@@ -78,7 +78,7 @@ function normalizeLabelText(value) {
 		.toLowerCase();
 }
 
-async function launchChromiumOrSkip(t) {
+async function launchChromium() {
 	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 	try {
 		return await chromium.launch({
@@ -93,16 +93,41 @@ async function launchChromiumOrSkip(t) {
 			'/usr/bin/chromium-browser'
 		];
 		const executablePath = candidates.find((candidate) => existsSync(candidate));
-		if (!executablePath) {
-			t.skip('No Chromium or Chrome executable available for Playwright accessibility test');
-			return null;
-		}
+		if (!executablePath) return null;
 		return chromium.launch({
 			headless: true,
 			executablePath,
 			args: launchArgs
 		});
 	}
+}
+
+async function gotoFixturePage(context, url, vite) {
+	let lastError = null;
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const page = await context.newPage();
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) sawOutdatedOptimizeDep = true;
+		});
+		try {
+			await page.goto(url, { waitUntil: 'domcontentloaded' });
+			if (sawOutdatedOptimizeDep) {
+				await vite?.waitForRequestsIdle?.();
+				await page.close().catch(() => {});
+				continue;
+			}
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+			return { page, pageErrors };
+		} catch (err) {
+			lastError = err;
+			await vite?.waitForRequestsIdle?.().catch?.(() => {});
+			await page.close().catch(() => {});
+		}
+	}
+	throw lastError;
 }
 
 /**
@@ -123,6 +148,8 @@ async function collectControlAccessibilitySnapshot(context, page) {
 		function isElementHidden(el) {
 			if (!(el instanceof Element)) return false;
 			if (el.closest('[hidden], [inert], [aria-hidden="true"], dialog:not([open])')) return true;
+			const openModal = document.querySelector('dialog:modal');
+			if (openModal && !openModal.contains(el)) return true;
 			const closedDetails = el.closest('details:not([open])');
 			if (closedDetails && !el.closest('summary')) return true;
 			const style = window.getComputedStyle(el);
@@ -184,20 +211,58 @@ async function collectControlAccessibilitySnapshot(context, page) {
 	const cdp = await context.newCDPSession(page);
 	await cdp.send('DOM.enable');
 	await cdp.send('Accessibility.enable');
-	const { root } = await cdp.send('DOM.getDocument', { depth: 1 });
+	const [{ root }, { nodes: fullAxNodes }] = await Promise.all([
+		cdp.send('DOM.getDocument', { depth: -1 }),
+		cdp.send('Accessibility.getFullAXTree')
+	]);
+
+	/** @type {Map<string, number>} */
+	const probeToBackendId = new Map();
+	const walkDom = (domNode) => {
+		if (!domNode || typeof domNode !== 'object') return;
+		const attrs = domNode.attributes;
+		if (Array.isArray(attrs)) {
+			for (let i = 0; i < attrs.length; i += 2) {
+				if (attrs[i] === 'data-a11y-probe-id' && attrs[i + 1]) {
+					probeToBackendId.set(attrs[i + 1], domNode.backendNodeId);
+					break;
+				}
+			}
+		}
+		if (Array.isArray(domNode.children)) {
+			for (const child of domNode.children) walkDom(child);
+		}
+	};
+	walkDom(root);
+
+	/** @type {Map<number, any>} */
+	const axByBackendId = new Map();
+	for (const axNode of fullAxNodes) {
+		const backendId = axNode.backendDOMNodeId;
+		if (backendId === undefined) continue;
+		const existing = axByBackendId.get(backendId);
+		if (!existing || (existing.ignored && !axNode.ignored && axNode.name?.value !== undefined)) {
+			axByBackendId.set(backendId, axNode);
+		}
+	}
+
 	const results = [];
 
 	for (const ctrl of domControls) {
-		const { nodeId } = await cdp.send('DOM.querySelector', {
-			nodeId: root.nodeId,
-			selector: `[data-a11y-probe-id="${ctrl.probeId}"]`
-		});
-		if (!nodeId) continue;
-		const { nodes } = await cdp.send('Accessibility.getPartialAXTree', {
-			nodeId,
-			fetchRelatives: false
-		});
-		const axNode = nodes.find((n) => !n.ignored && n.name?.value !== undefined) || nodes[0];
+		const backendId = probeToBackendId.get(ctrl.probeId);
+		let axNode = backendId !== undefined ? axByBackendId.get(backendId) : undefined;
+		if (!axNode) {
+			const { nodeId } = await cdp.send('DOM.querySelector', {
+				nodeId: root.nodeId,
+				selector: `[data-a11y-probe-id="${ctrl.probeId}"]`
+			});
+			if (!nodeId) continue;
+			const { nodes } = await cdp.send('Accessibility.getPartialAXTree', {
+				nodeId,
+				fetchRelatives: false
+			});
+			axNode = nodes.find((n) => !n.ignored && n.name?.value !== undefined) || nodes[0];
+		}
 		const axName = String(axNode?.name?.value ?? '')
 			.replace(/\s+/g, ' ')
 			.trim();
@@ -588,6 +653,7 @@ before(async () => {
 	vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: viteCacheDir,
+		publicDir: resolve(ROOT_DIR, 'static'),
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
@@ -632,12 +698,28 @@ before(async () => {
 			svelte({ preprocess: vitePreprocess() }),
 			tailwindcss()
 		],
-		server: { middlewareMode: true, hmr: { server } }
+		server: { middlewareMode: true, hmr: false, watch: null }
 	});
+	let sharedBrowser = null;
 	sharedHarness = {
+		vite,
 		origin: `http://127.0.0.1:${address.port}`,
 		registerFixture,
+		async getBrowser(t) {
+			if (!sharedBrowser) {
+				sharedBrowser = await launchChromium();
+			}
+			if (!sharedBrowser) {
+				t.skip('No Chromium or Chrome executable available for Playwright accessibility test');
+				return null;
+			}
+			return sharedBrowser;
+		},
 		async close() {
+			if (sharedBrowser) {
+				await sharedBrowser.close().catch(() => {});
+				sharedBrowser = null;
+			}
 			await new Promise((resolveClose) => server.close(resolveClose));
 			await vite.close();
 			rmSync(viteCacheDir, { recursive: true, force: true });
@@ -890,15 +972,11 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 });
 
 test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merch, /learn/safer-cycling-better-messages?mode=campaign, and /tempe-bicycle-action-group', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		const page = await context.newPage();
-		const pageErrors = [];
-		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
-
 		const baseLayoutData = {
 			user: null,
 			userProfile: null,
@@ -929,10 +1007,11 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 				}
 			}
 		});
-		await page.goto(`${sharedHarness.origin}/?fixture=${homeId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		let { page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/?fixture=${homeId}`,
+			sharedHarness.vite
+		);
 		assert.deepEqual(pageErrors, []);
 
 		const homeSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -942,6 +1021,7 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 		assert.ok(homeAssistant, 'Expected assistant trigger on /');
 		assert.equal(homeAssistant.startsWithVisibleLabel, true);
 		assert.match(homeAssistant.axName, /^AI\s*,\s*open 3FP assistant \(General discovery\)$/i);
+		await page.close();
 
 		// 2. Public merch storefront (/merch)
 		const merchId = sharedHarness.registerFixture({
@@ -977,10 +1057,11 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 				}
 			}
 		});
-		await page.goto(`${sharedHarness.origin}/merch?fixture=${merchId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		({ page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/merch?fixture=${merchId}`,
+			sharedHarness.vite
+		));
 		assert.deepEqual(pageErrors, []);
 
 		const merchSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -1006,6 +1087,7 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 			);
 			assert.match(slideBtn.axName, /High-Vis Peloton Jersey/i);
 		}
+		await page.close();
 
 		// 3. Public campaign kit route (/learn/safer-cycling-better-messages?mode=campaign)
 		const campaignId = sharedHarness.registerFixture({
@@ -1016,11 +1098,11 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 				pageData: { report }
 			}
 		});
-		await page.goto(
+		({ page, pageErrors } = await gotoFixturePage(
+			context,
 			`${sharedHarness.origin}/learn/safer-cycling-better-messages?mode=campaign&fixture=${campaignId}`,
-			{ waitUntil: 'domcontentloaded' }
-		);
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+			sharedHarness.vite
+		));
 		assert.deepEqual(pageErrors, []);
 
 		const campaignSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -1143,10 +1225,12 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 				currentPage: tbagPage
 			}
 		});
-		await page.goto(`${sharedHarness.origin}/tempe-bicycle-action-group?fixture=${tbagId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		await page.close();
+		({ page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/tempe-bicycle-action-group?fixture=${tbagId}`,
+			sharedHarness.vite
+		));
 		assert.deepEqual(pageErrors, []);
 
 		const tbagSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -1161,23 +1245,17 @@ test('Headless Chromium confirms zero WCAG 2.2 SC 2.5.3 failures across /, /merc
 		assert.equal(galleryLinks.length, 2, 'Expected 2 microsite gallery photo links');
 		assert.match(galleryLinks[0].axName, /^View photo\s*,\s*Mill Avenue Bike Valet Crew/i);
 		assert.match(galleryLinks[1].axName, /^View photo\s*,\s*Tempe Town Lake Sunset Roll/i);
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploader dynamic states preserve prefix accessible names', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		const page = await context.newPage();
-		const pageErrors = [];
-		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
-
 		const fixtureId = sharedHarness.registerFixture({
 			entry: 'virtual:components-harness',
 			bodyHtml: `
@@ -1219,10 +1297,11 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 			}
 		});
 
-		await page.goto(`${sharedHarness.origin}/__components?fixture=${fixtureId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		const { page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/__components?fixture=${fixtureId}`,
+			sharedHarness.vite
+		);
 		assert.deepEqual(pageErrors, []);
 
 		const initialSnapshot = await collectControlAccessibilitySnapshot(context, page);
@@ -1263,15 +1342,19 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		assert.equal(dropzone.startsWithVisibleLabel, true);
 		assert.match(dropzone.axName, /Cover image \(Upload image\)$/i);
 
-		// LearnMediaUploader document preview card & initial action labels
-		const docPreviewBtn = initialSnapshot.find((c) =>
-			c.visibleText.includes('Click to preview details and actions')
+		// LearnMediaUploader preview buttons & initial action labels
+		const previewButtons = initialSnapshot.filter((c) => c.visibleText === 'Preview');
+		assert.equal(previewButtons.length, 2, 'Expected Preview buttons for image and document cards');
+		for (const previewBtn of previewButtons) {
+			assert.equal(previewBtn.startsWithVisibleLabel, true);
+		}
+		assert.ok(
+			previewButtons.some((c) => /^Preview\s*,\s*safety-brief\.pdf$/i.test(c.axName)),
+			'Expected document card Preview button with trailing filename context'
 		);
-		assert.ok(docPreviewBtn, 'Expected document card preview button');
-		assert.equal(docPreviewBtn.startsWithVisibleLabel, true);
-		assert.match(
-			docPreviewBtn.axName,
-			/^application\/pdf Click to preview details and actions\s*,\s*safety-brief\.pdf$/i
+		assert.ok(
+			previewButtons.some((c) => /^Preview\s*,\s*protected-lane-dusk\.jpg$/i.test(c.axName)),
+			'Expected image card Preview button with trailing filename context'
 		);
 
 		const draftBtnInitial = initialSnapshot.find((c) => c.visibleText === 'Draft with AI');
@@ -1312,15 +1395,36 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		assert.equal(insertedBtn.startsWithVisibleLabel, true);
 		assert.match(insertedBtn.axName, /^Inserted\s*,\s*protected-lane-dusk\.jpg into article$/i);
 
-		// Dynamic state 3: "Copied" after clicking Copy
+		// Dynamic state 3: "Copy markdown" -> "Copied" inside preview modal & focus restoration on close
+		const imagePreviewTrigger = page.getByRole('button', {
+			name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i
+		});
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+
+		const modalSnapshot = await collectControlAccessibilitySnapshot(context, page);
+		const modalFailures = modalSnapshot.filter((item) => !item.containsVisibleLabel);
+		assert.deepEqual(modalFailures, [], 'Expected zero SC 2.5.3 failures inside preview dialog');
+		const copyMarkdownBtn = modalSnapshot.find((c) => c.visibleText === 'Copy markdown');
+		assert.ok(copyMarkdownBtn, 'Expected Copy markdown button in preview dialog');
+		assert.equal(copyMarkdownBtn.startsWithVisibleLabel, true);
+		assert.match(copyMarkdownBtn.axName, /^Copy markdown\s*,\s*for protected-lane-dusk\.jpg$/i);
+
 		await page
-			.getByRole('button', { name: /^Copy\s*,\s*markdown for protected-lane-dusk\.jpg$/i })
+			.getByRole('button', { name: /^Copy markdown\s*,\s*for protected-lane-dusk\.jpg$/i })
 			.click();
 		const copiedSnapshot = await collectControlAccessibilitySnapshot(context, page);
 		const copiedBtn = copiedSnapshot.find((c) => c.visibleText === 'Copied');
 		assert.ok(copiedBtn, 'Expected Copied button state');
 		assert.equal(copiedBtn.startsWithVisibleLabel, true);
 		assert.match(copiedBtn.axName, /^Copied\s*,\s*markdown for protected-lane-dusk\.jpg$/i);
+
+		await page.getByRole('button', { name: /^Close media preview$/i }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+		const restoredFocusLabel = await page.evaluate(
+			() => document.activeElement?.textContent?.replace(/\s+/g, ' ').trim() || ''
+		);
+		assert.match(restoredFocusLabel, /^Preview,\s*protected-lane-dusk\.jpg$/i);
 
 		// GlobalAssistant closed -> open icon-only toggle
 		const closedAssistant = initialSnapshot.find((c) => c.inAssistantLane);
@@ -1334,23 +1438,17 @@ test('GlobalAssistant, shared primitives, CoverMediaField, and LearnMediaUploade
 		const openToggle = openSnapshot.find((c) => /^Close 3FP assistant$/i.test(c.axName));
 		assert.ok(openToggle, 'Expected open GlobalAssistant icon-only close trigger');
 		assert.equal(openToggle.visibleText, '');
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
 test('GroupEmailCanvas and GroupSiteBlockEditor expose block headings and copy alongside edit controls and preserve keyboard/drag interactions', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await sharedHarness.getBrowser(t);
 	if (!browser) return;
 
+	const context = await browser.newContext({ viewport: { width: 1400, height: 960 } });
 	try {
-		const context = await browser.newContext({ viewport: { width: 1400, height: 960 } });
-		const page = await context.newPage();
-		const pageErrors = [];
-		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
-
 		const headingEmailBlock = {
 			...newEmailBlock('heading'),
 			text: 'Spring Bike Valet Schedule'
@@ -1420,10 +1518,11 @@ test('GroupEmailCanvas and GroupSiteBlockEditor expose block headings and copy a
 			}
 		});
 
-		await page.goto(`${sharedHarness.origin}/__editors?fixture=${fixtureId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30000 });
+		const { page, pageErrors } = await gotoFixturePage(
+			context,
+			`${sharedHarness.origin}/__editors?fixture=${fixtureId}`,
+			sharedHarness.vite
+		);
 		const bootError = await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			return win.__BOOT_ERROR || null;
@@ -1523,9 +1622,7 @@ test('GroupEmailCanvas and GroupSiteBlockEditor expose block headings and copy a
 			return (win.__REORDERED_BLOCKS || []).map((/** @type {{ type: string }} */ b) => b.type);
 		});
 		assert.deepEqual(dragResult, ['hero', 'gallery', 'story']);
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
