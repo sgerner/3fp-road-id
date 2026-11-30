@@ -9,8 +9,11 @@ import { resolveRootLayoutWrapperMode } from '../microsites/host.js';
 import {
 	DEFAULT_RIDE_WIDGET_HEIGHT,
 	DEFAULT_RIDE_WIDGET_RADIUS_MILES,
+	MAX_COMPACT_WIDGET_CONFIG_BYTES,
 	aggregateUpcomingRideOrganizations,
 	buildRideWidgetSearchParams,
+	decodeRideWidgetConfig,
+	encodeRideWidgetConfig,
 	filterRidesForWidget,
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
@@ -130,12 +133,17 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			res.setHeader(name, value);
 		}
 		if (proxyMode === 'duplicate-security-headers') {
-			// Simulate Farin host Caddyfile still having `import security_headers` before reload
-			res.setHeader('permissions-policy', [
-				String(headers.get('permissions-policy') || ''),
-				'camera=(), geolocation=(), microphone=()'
+			// Simulate Farin's actual host (security_headers) snippet before Caddy reload:
+			// duplicates x-content-type-options, referrer-policy, strict-transport-security, and forces
+			// x-frame-options: SAMEORIGIN while leaving permissions-policy at 1 copy.
+			res.setHeader('x-content-type-options', ['nosniff', 'nosniff']);
+			res.setHeader('referrer-policy', [
+				'strict-origin-when-cross-origin',
+				'strict-origin-when-cross-origin'
 			]);
-			res.setHeader('x-frame-options', 'SAMEORIGIN');
+			res.setHeader('strict-transport-security', ['max-age=31536000', 'max-age=31536000']);
+			const existingXfo = headers.get('x-frame-options');
+			res.setHeader('x-frame-options', existingXfo ? [existingXfo, 'SAMEORIGIN'] : 'SAMEORIGIN');
 		}
 		res.end(rawUrl.pathname === '/api/health' ? '{"ok":true}' : '<html></html>');
 	});
@@ -177,6 +185,10 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			'3fp.org,www.3fp.org'
 		]);
 		assert.equal(passRun.status, 0, passRun.stderr);
+		assert.match(passRun.stdout, /\[PASS\] widget-frame\s+3fp\.org\/ride\/widget\/frame\b/);
+		assert.match(passRun.stdout, /\[PASS\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\b/);
+		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/ride\/widget\/framework\b/);
+		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/ride\/widget\/framework\b/);
 		assert.match(passRun.stdout, /3fp\.org,www\.3fp\.org/);
 		assert.ok(observedHosts.includes('3fp.org/ride/widget/frame'));
 		assert.ok(observedHosts.includes('www.3fp.org/ride/widget/frame'));
@@ -191,7 +203,10 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			'3fp.org,www.3fp.org'
 		]);
 		assert.equal(failRun.status, 1);
-		assert.match(failRun.stderr, /FAIL:/);
+		assert.match(failRun.stdout, /\[FAIL\] widget-frame\s+3fp\.org\/ride\/widget\/frame\b/);
+		assert.match(failRun.stdout, /\[FAIL\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\b/);
+		assert.match(failRun.stderr, /FAIL: 3fp\.org\/ride\/widget\/frame:/);
+		assert.match(failRun.stderr, /FAIL: www\.3fp\.org\/ride\/widget\/frame:/);
 	} finally {
 		await new Promise((resolve) => server.close(() => resolve(undefined)));
 	}
@@ -355,6 +370,51 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	assert.equal(legacyCoords.latitude, 33.4255);
 	assert.equal(legacyCoords.longitude, -111.94);
 	assert.equal(legacyCoords.radiusMiles, 25);
+
+	// Coordinated #170 compact ?c= URL encoding/decoding and explicit query-param overrides
+	const compactInput = normalizeRideWidgetConfig({
+		organizationSlug: 'tempe-bicycle-action-group',
+		near: 'Tempe, AZ',
+		radiusMiles: 25,
+		latitude: 33.4255,
+		longitude: -111.94,
+		defaultTab: 'calendar',
+		theme: 'dark',
+		density: 'compact',
+		iframeHeight: 680,
+		showUserFilters: false,
+		showAddButton: false,
+		prefixCity: true,
+		difficultyColors: false,
+		excludeRideSlugs: ['night-loop']
+	});
+	const compactToken = encodeRideWidgetConfig(compactInput);
+	assert.deepEqual(decodeRideWidgetConfig(compactToken), compactInput);
+
+	const compactParams = buildRideWidgetSearchParams(compactInput, { compact: true });
+	assert.equal(compactParams.get('c'), compactToken);
+	assert.deepEqual(parseRideWidgetConfigFromSearchParams(compactParams), compactInput);
+
+	// Explicit query params override ?c= fields and clear stale coordinates when near changes
+	const overriddenCompact = parseRideWidgetConfigFromSearchParams(
+		new URLSearchParams(`c=${compactToken}&org=desert-spokes&near=Toronto,+Canada&height=760`)
+	);
+	assert.equal(overriddenCompact.organizationSlug, 'desert-spokes');
+	assert.equal(overriddenCompact.near, 'Toronto, Canada');
+	assert.equal(overriddenCompact.latitude, null);
+	assert.equal(overriddenCompact.longitude, null);
+	assert.equal(overriddenCompact.iframeHeight, 760);
+	assert.equal(overriddenCompact.theme, 'dark');
+
+	// Reject malformed or >4 KB ?c= tokens cleanly without throwing
+	assert.equal(decodeRideWidgetConfig('%%%not-base64url%%%'), null);
+	assert.equal(decodeRideWidgetConfig('a'.repeat(MAX_COMPACT_WIDGET_CONFIG_BYTES + 1)), null);
+	const oversizedParams = new URLSearchParams(
+		`c=${'a'.repeat(MAX_COMPACT_WIDGET_CONFIG_BYTES + 10)}&theme=dark`
+	);
+	const fallbackFromOversized = parseRideWidgetConfigFromSearchParams(oversizedParams);
+	assert.equal(fallbackFromOversized.theme, 'dark');
+	assert.equal(fallbackFromOversized.organizationSlug, '');
 });
 
 test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks when geocoding finds no match', async () => {
@@ -381,11 +441,17 @@ test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks wh
 		}
 	];
 
-	// Matched postal code filters within 25 miles
+	// Matched US postal code passes countryCodes: 'us' and filters within 25 miles
+	/** @type {Array<{ query: string, opts: any }>} */
+	const geocodeCalls = [];
 	const matchedConfig = normalizeRideWidgetConfig({ near: '85281' });
 	const matchedRadius = await resolveRadiusState(matchedConfig, {
-		geocode: async () => [{ label: 'Tempe, AZ 85281, USA', latitude: 33.4255, longitude: -111.94 }]
+		geocode: async (query, opts) => {
+			geocodeCalls.push({ query, opts });
+			return [{ label: 'Tempe, AZ 85281, USA', latitude: 33.4255, longitude: -111.94 }];
+		}
 	});
+	assert.equal(geocodeCalls[0]?.opts?.countryCodes, 'us');
 	assert.equal(matchedRadius.geocodeUnmatched, false);
 	assert.ok(matchedRadius.center);
 	const nearbyRides = filterRidesForWidget(sampleRides, matchedConfig, {
@@ -395,6 +461,23 @@ test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks wh
 		nearbyRides.map((r) => r.slug),
 		['tempe-ride']
 	);
+
+	// International / non-ZIP queries geocode globally without restricting countryCodes to 'us'
+	/** @type {Array<{ query: string, opts: any }>} */
+	const intlGeocodeCalls = [];
+	const intlRadius = await resolveRadiusState(
+		normalizeRideWidgetConfig({ near: 'Toronto, Canada', radiusMiles: 25 }),
+		{
+			geocode: async (query, opts) => {
+				intlGeocodeCalls.push({ query, opts });
+				return [{ label: 'Toronto, ON, Canada', latitude: 43.6532, longitude: -79.3832 }];
+			}
+		}
+	);
+	assert.equal(intlGeocodeCalls.length, 1);
+	assert.equal(intlGeocodeCalls[0]?.opts?.countryCodes, undefined);
+	assert.equal(intlRadius.geocodeUnmatched, false);
+	assert.equal(intlRadius.center?.label, 'Toronto, ON, Canada');
 
 	// Unmatched geocode sets geocodeUnmatched=true and returns 0 rides instead of all rides
 	const frameData = await loadRideWidgetFrameData({

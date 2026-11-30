@@ -10,6 +10,8 @@ export const DEFAULT_RIDE_WIDGET_RADIUS_MILES = 25;
 export const DEFAULT_RIDE_WIDGET_HEIGHT = 880;
 export const MIN_RIDE_WIDGET_HEIGHT = 400;
 export const MAX_RIDE_WIDGET_HEIGHT = 2400;
+export const MAX_COMPACT_WIDGET_CONFIG_BYTES = 4 * 1024;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+={0,2}$/;
 
 export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
 	organizationSlug: '',
@@ -129,10 +131,184 @@ export function normalizeRideWidgetConfig(input = {}) {
 	};
 }
 
-export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = false } = {}) {
+function encodeBase64Url(text) {
+	const bytes = new TextEncoder().encode(text);
+	let binary = '';
+	for (const byte of bytes) {
+		binary += String.fromCharCode(byte);
+	}
+	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+/**
+ * @param {any} token
+ * @returns {string | null}
+ */
+function decodeBase64UrlToText(token) {
+	if (typeof token !== 'string') return null;
+	const trimmed = token.trim();
+	if (!trimmed) return null;
+	if (trimmed.length > MAX_COMPACT_WIDGET_CONFIG_BYTES) return null;
+	if (new TextEncoder().encode(trimmed).byteLength > MAX_COMPACT_WIDGET_CONFIG_BYTES) return null;
+	if (!BASE64URL_RE.test(trimmed)) return null;
+
+	const unpadded = trimmed.replace(/=+$/g, '');
+	if (!unpadded || unpadded.length % 4 === 1) return null;
+	const padded =
+		unpadded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (unpadded.length % 4)) % 4);
+
+	try {
+		const binary = atob(padded);
+		if (binary.length > MAX_COMPACT_WIDGET_CONFIG_BYTES) return null;
+		const bytes = new Uint8Array(binary.length);
+		for (let index = 0; index < binary.length; index += 1) {
+			bytes[index] = binary.charCodeAt(index);
+		}
+		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Encodes a widget configuration into a compact base64url `?c=` token (coordinated with #170).
+ * @param {any} config
+ * @param {{ includeDefaults?: boolean }} [options]
+ */
+export function encodeRideWidgetConfig(config, { includeDefaults = false } = {}) {
+	const normalized = normalizeRideWidgetConfig(config);
+	/** @type {Record<string, any>} */
+	const payload = {};
+
+	/**
+	 * @param {string} key
+	 * @param {any} value
+	 * @param {any} defaultValue
+	 */
+	const setIfNeeded = (key, value, defaultValue) => {
+		if (!includeDefaults && !shouldWriteValue(value, defaultValue)) return;
+		if (value === null || value === undefined || value === '') return;
+		if (Array.isArray(value) && value.length === 0 && !includeDefaults) return;
+		payload[key] = value;
+	};
+
+	setIfNeeded('o', normalized.organizationSlug, DEFAULT_RIDE_WIDGET_CONFIG.organizationSlug);
+	setIfNeeded('l', normalized.location, DEFAULT_RIDE_WIDGET_CONFIG.location);
+	setIfNeeded('ci', normalized.city, DEFAULT_RIDE_WIDGET_CONFIG.city);
+	setIfNeeded('st', normalized.state, DEFAULT_RIDE_WIDGET_CONFIG.state);
+	setIfNeeded('n', normalized.near, DEFAULT_RIDE_WIDGET_CONFIG.near);
+	setIfNeeded('r', normalized.radiusMiles, DEFAULT_RIDE_WIDGET_CONFIG.radiusMiles);
+	setIfNeeded('la', normalized.latitude, DEFAULT_RIDE_WIDGET_CONFIG.latitude);
+	setIfNeeded('ln', normalized.longitude, DEFAULT_RIDE_WIDGET_CONFIG.longitude);
+	setIfNeeded('t', normalized.defaultTab, DEFAULT_RIDE_WIDGET_CONFIG.defaultTab);
+	setIfNeeded('th', normalized.theme, DEFAULT_RIDE_WIDGET_CONFIG.theme);
+	setIfNeeded('d', normalized.density, DEFAULT_RIDE_WIDGET_CONFIG.density);
+	setIfNeeded('h', normalized.iframeHeight, DEFAULT_RIDE_WIDGET_CONFIG.iframeHeight);
+	setIfNeeded(
+		'f',
+		normalized.showUserFilters ? 1 : 0,
+		DEFAULT_RIDE_WIDGET_CONFIG.showUserFilters ? 1 : 0
+	);
+	setIfNeeded(
+		'a',
+		normalized.showAddButton ? 1 : 0,
+		DEFAULT_RIDE_WIDGET_CONFIG.showAddButton ? 1 : 0
+	);
+	setIfNeeded('p', normalized.prefixCity ? 1 : 0, DEFAULT_RIDE_WIDGET_CONFIG.prefixCity ? 1 : 0);
+	setIfNeeded(
+		'dc',
+		normalized.difficultyColors ? 1 : 0,
+		DEFAULT_RIDE_WIDGET_CONFIG.difficultyColors ? 1 : 0
+	);
+	setIfNeeded('x', normalized.excludeRideSlugs, DEFAULT_RIDE_WIDGET_CONFIG.excludeRideSlugs);
+
+	return encodeBase64Url(JSON.stringify(payload));
+}
+
+/**
+ * Decodes a compact `?c=` widget token. Rejects malformed or >4 KB tokens by returning `null`.
+ * @param {any} token
+ * @param {{ partial?: boolean }} [options]
+ * @returns {Record<string, any> | null}
+ */
+export function decodeRideWidgetConfig(token, { partial = false } = {}) {
+	const jsonText = decodeBase64UrlToText(token);
+	if (!jsonText) return null;
+
+	/** @type {any} */
+	let raw = null;
+	try {
+		raw = JSON.parse(jsonText);
+	} catch {
+		return null;
+	}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+	/** @type {Record<string, any>} */
 	const parsed = {};
-	const has = (key) => searchParams.has(key);
-	const read = (key) => searchParams.get(key);
+	const pick = (/** @type {string[]} */ keys) => {
+		for (const key of keys) {
+			if (Object.prototype.hasOwnProperty.call(raw, key)) {
+				return { found: true, value: raw[key] };
+			}
+		}
+		return { found: false, value: undefined };
+	};
+
+	const org = pick(['o', 'organizationSlug', 'org']);
+	if (org.found) parsed.organizationSlug = org.value;
+	const loc = pick(['l', 'location', 'loc']);
+	if (loc.found) parsed.location = loc.value;
+	const city = pick(['ci', 'city']);
+	if (city.found) parsed.city = city.value;
+	const state = pick(['st', 'state']);
+	if (state.found) parsed.state = state.value;
+	const near = pick(['n', 'near']);
+	if (near.found) parsed.near = near.value;
+	const radius = pick(['r', 'radiusMiles', 'radius']);
+	if (radius.found) parsed.radiusMiles = radius.value;
+	const lat = pick(['la', 'latitude', 'lat']);
+	if (lat.found) parsed.latitude = lat.value;
+	const lng = pick(['ln', 'longitude', 'lng']);
+	if (lng.found) parsed.longitude = lng.value;
+	const tab = pick(['t', 'defaultTab', 'tab']);
+	if (tab.found) parsed.defaultTab = tab.value;
+	const theme = pick(['th', 'theme']);
+	if (theme.found) parsed.theme = theme.value;
+	const density = pick(['d', 'density']);
+	if (density.found) parsed.density = density.value;
+	const height = pick(['h', 'iframeHeight', 'height']);
+	if (height.found) parsed.iframeHeight = height.value;
+	const filters = pick(['f', 'showUserFilters', 'filters']);
+	if (filters.found) parsed.showUserFilters = filters.value;
+	const add = pick(['a', 'showAddButton', 'add']);
+	if (add.found) parsed.showAddButton = add.value;
+	const prefixCity = pick(['p', 'prefixCity']);
+	if (prefixCity.found) parsed.prefixCity = prefixCity.value;
+	const difficultyColors = pick(['dc', 'difficultyColors']);
+	if (difficultyColors.found) parsed.difficultyColors = difficultyColors.value;
+	const exclude = pick(['x', 'excludeRideSlugs', 'exclude']);
+	if (exclude.found) parsed.excludeRideSlugs = exclude.value;
+
+	if (partial) return parsed;
+	return normalizeRideWidgetConfig(parsed);
+}
+
+/**
+ * @param {{ has: (key: string) => boolean, get: (key: string) => string | null }} searchParams
+ * @param {{ partial?: boolean }} [options]
+ * @returns {Record<string, any>}
+ */
+export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = false } = {}) {
+	/** @type {Record<string, any>} */
+	const parsed = {};
+	const has = (/** @type {string} */ key) => searchParams.has(key);
+	const read = (/** @type {string} */ key) => searchParams.get(key);
+
+	const decodedCompact = has('c') ? decodeRideWidgetConfig(read('c'), { partial: true }) : null;
+	if (decodedCompact) {
+		Object.assign(parsed, decodedCompact);
+	}
 
 	if (has('org')) parsed.organizationSlug = read('org');
 	if (has('location')) parsed.location = read('location');
@@ -141,6 +317,20 @@ export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = 
 	if (has('state')) parsed.state = read('state');
 	if (has('near')) parsed.near = read('near');
 	if (has('radius')) parsed.radiusMiles = read('radius');
+	if (
+		decodedCompact &&
+		!has('lat') &&
+		!has('lng') &&
+		((has('near') && safeTrim(read('near')) !== safeTrim(decodedCompact.near)) ||
+			(!has('near') &&
+				!safeTrim(decodedCompact.near) &&
+				(has('location') || has('loc')) &&
+				safeTrim(has('loc') ? read('loc') : read('location')) !==
+					safeTrim(decodedCompact.location)))
+	) {
+		parsed.latitude = null;
+		parsed.longitude = null;
+	}
 	if (has('lat')) parsed.latitude = read('lat');
 	if (has('lng')) parsed.longitude = read('lng');
 	if (has('tab')) parsed.defaultTab = read('tab');
@@ -158,6 +348,10 @@ export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = 
 	return normalizeRideWidgetConfig(parsed);
 }
 
+/**
+ * @param {any} value
+ * @param {any} defaultValue
+ */
 function shouldWriteValue(value, defaultValue) {
 	if (Array.isArray(value) && Array.isArray(defaultValue)) {
 		return value.join(',') !== defaultValue.join(',');
@@ -165,10 +359,39 @@ function shouldWriteValue(value, defaultValue) {
 	return value !== defaultValue;
 }
 
-export function buildRideWidgetSearchParams(config, { includeDefaults = false } = {}) {
+/**
+ * @param {any} normalized
+ */
+function hasNonDefaultRideWidgetValues(normalized) {
+	for (const [key, defaultValue] of Object.entries(DEFAULT_RIDE_WIDGET_CONFIG)) {
+		if (shouldWriteValue(normalized[key], defaultValue)) return true;
+	}
+	return false;
+}
+
+/**
+ * @param {any} config
+ * @param {{ includeDefaults?: boolean, compact?: boolean }} [options]
+ */
+export function buildRideWidgetSearchParams(
+	config,
+	{ includeDefaults = false, compact = false } = {}
+) {
 	const normalized = normalizeRideWidgetConfig(config);
 	const params = new URLSearchParams();
 
+	if (compact) {
+		if (includeDefaults || hasNonDefaultRideWidgetValues(normalized)) {
+			params.set('c', encodeRideWidgetConfig(normalized, { includeDefaults }));
+		}
+		return params;
+	}
+
+	/**
+	 * @param {string} key
+	 * @param {any} value
+	 * @param {any} defaultValue
+	 */
 	const setIfNeeded = (key, value, defaultValue) => {
 		if (!includeDefaults && !shouldWriteValue(value, defaultValue)) return;
 		if (value === null || value === undefined || value === '') return;

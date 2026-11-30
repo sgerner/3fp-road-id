@@ -133,18 +133,13 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
 	let geocodeResults = await geocode(geocodeQuery, {
 		limit: 1,
 		fetchImpl,
-		countryCodes: 'us'
+		...(isUsZip ? { countryCodes: 'us' } : {})
 	}).catch(() => []);
 	if (!geocodeResults.length && isUsZip) {
 		geocodeResults = await geocode(`${geocodeQuery}, USA`, {
 			limit: 1,
 			fetchImpl,
 			countryCodes: 'us'
-		}).catch(() => []);
-	} else if (!geocodeResults.length && !isUsZip) {
-		geocodeResults = await geocode(geocodeQuery, {
-			limit: 1,
-			fetchImpl
 		}).catch(() => []);
 	}
 
