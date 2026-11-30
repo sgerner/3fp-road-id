@@ -4,6 +4,7 @@
 	import IconCircleAlert from '@lucide/svelte/icons/circle-alert';
 	import IconCopy from '@lucide/svelte/icons/copy';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { formatCopyButtonSrSuffix } from '#lib/ui/liveStatus';
 
 	type Props = {
 		value?: string | (() => string);
@@ -51,6 +52,19 @@
 	let resetTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const IdleIcon = $derived(icon === undefined ? IconCopy : icon);
+	const activeVisibleLabel = $derived(
+		copyState === 'copied' ? copiedLabel : copyState === 'error' ? errorLabel : label
+	);
+	const hasVisibleLabel = $derived(Boolean(String(activeVisibleLabel ?? '').trim()));
+	const srOnlySuffix = $derived(
+		formatCopyButtonSrSuffix({
+			copyState,
+			label,
+			copiedLabel,
+			errorLabel,
+			ariaLabel
+		})
+	);
 	const resolvedSuccessMessage = $derived.by(() => {
 		if (successMessage) return successMessage;
 		const cleanLabel = String(label || 'Text').trim();
@@ -121,7 +135,7 @@
 	type="button"
 	class={className}
 	{disabled}
-	aria-label={ariaLabel}
+	aria-label={hasVisibleLabel ? undefined : ariaLabel}
 	data-copy-state={copyState}
 	onclick={handleClick}
 >
@@ -134,12 +148,10 @@
 			<IdleIcon class={iconClass} aria-hidden="true" />
 		{/if}
 	{/if}
-	{#if copyState === 'copied'}
-		{copiedLabel}
-	{:else if copyState === 'error'}
-		{errorLabel}
-	{:else}
-		{label}
+	{#if hasVisibleLabel}
+		<span
+			>{activeVisibleLabel}{#if srOnlySuffix}<span class="sr-only">{srOnlySuffix}</span>{/if}</span
+		>
 	{/if}
 </button>
 <LiveStatusRegion as="span" message={statusMessage} announceKey={statusSeq} {debounceMs} />

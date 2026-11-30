@@ -7,6 +7,7 @@ import {
 	createLiveStatusController,
 	DEFAULT_REANNOUNCE_GAP_MS,
 	DEFAULT_STATUS_DEBOUNCE_MS,
+	formatCopyButtonSrSuffix,
 	normalizeStatusMessage
 } from '#lib/ui/liveStatus.js';
 import { formatMerchCartStatus, merchCart } from '#lib/merch/cart.js';
@@ -62,6 +63,133 @@ test('normalizeStatusMessage collapses internal whitespace and trims empty input
 	assert.equal(normalizeStatusMessage(''), '');
 	assert.equal(normalizeStatusMessage(null), '');
 	assert.equal(normalizeStatusMessage(undefined), '');
+});
+
+test('formatCopyButtonSrSuffix preserves WCAG 2.2 SC 2.5.3 prefix accessible names across idle, copied, error, and icon-only states', () => {
+	// Prefix-matching ariaLabel in idle, copied, and error states (e.g. signature & email DNS studios)
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Copy',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy signature HTML'
+		}),
+		', signature HTML'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'copied',
+			label: 'Copy',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy signature HTML'
+		}),
+		', signature HTML'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'error',
+			label: 'Copy',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy signature HTML'
+		}),
+		', signature HTML'
+	);
+
+	// Multi-word "Copy name" -> "Copied" in domain studio
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Copy name',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy name for A record @'
+		}),
+		', for A record @'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'copied',
+			label: 'Copy name',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy name for A record @'
+		}),
+		', name for A record @'
+	);
+
+	// Non-"Copy" visible labels ("Value", "Claim URL") keep visible label first in idle and "Copied" first after copy
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Value',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy value for A record @'
+		}),
+		', Copy value for A record @'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'copied',
+			label: 'Value',
+			copiedLabel: 'Copied',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy value for A record @'
+		}),
+		', value for A record @'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Claim URL',
+			copiedLabel: 'Copied!',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy Claim URL for Bike Tempe'
+		}),
+		', Copy Claim URL for Bike Tempe'
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'copied',
+			label: 'Claim URL',
+			copiedLabel: 'Copied!',
+			errorLabel: 'Copy failed',
+			ariaLabel: 'Copy Claim URL for Bike Tempe'
+		}),
+		', Claim URL for Bike Tempe'
+	);
+
+	// Empty / identical / icon-only cases omit redundant sr-only text
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Copy URL',
+			copiedLabel: 'Copied!',
+			ariaLabel: ''
+		}),
+		''
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: 'Copy URL',
+			copiedLabel: 'Copied!',
+			ariaLabel: 'Copy URL'
+		}),
+		''
+	);
+	assert.equal(
+		formatCopyButtonSrSuffix({
+			copyState: 'idle',
+			label: '',
+			copiedLabel: '',
+			ariaLabel: 'Copy link'
+		}),
+		''
+	);
 });
 
 test('createLiveStatusController suppresses initial load, debounces rapid updates by 300ms, and re-announces identical messages when announceKey changes', () => {
@@ -231,6 +359,8 @@ test('LiveStatusRegion and CopyStatusButton compile cleanly for Svelte 5 client 
 
 	const copySource = readRepoFile('src/lib/components/ui/CopyStatusButton.svelte');
 	assert.match(copySource, /<\/button>\s*<LiveStatusRegion/);
+	assert.match(copySource, /aria-label=\{hasVisibleLabel\s*\?\s*undefined\s*:\s*ariaLabel\}/);
+	assert.match(copySource, /<span class="sr-only">\{srOnlySuffix\}<\/span>/);
 });
 
 test('all directory, map, merch cart, and clipboard copy studio templates wire shared status primitives and preserve accessibility guardrails', () => {

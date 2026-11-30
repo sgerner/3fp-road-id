@@ -13,6 +13,50 @@ export function normalizeStatusMessage(value) {
 }
 
 /**
+ * Computes an optional screen-reader-only trailing context suffix for CopyStatusButton
+ * so visible button text always forms the accessible name prefix across idle, copied,
+ * and error states (WCAG 2.2 SC 2.5.3 Label in Name).
+ *
+ * @param {{
+ *   copyState?: 'idle' | 'copied' | 'error',
+ *   label?: string,
+ *   copiedLabel?: string,
+ *   errorLabel?: string,
+ *   ariaLabel?: string
+ * }} options
+ * @returns {string}
+ */
+export function formatCopyButtonSrSuffix({
+	copyState = 'idle',
+	label = '',
+	copiedLabel = '',
+	errorLabel = '',
+	ariaLabel = ''
+}) {
+	const activeLabel =
+		copyState === 'copied' ? copiedLabel : copyState === 'error' ? errorLabel : label;
+	const visible = String(activeLabel ?? '').trim();
+	const full = String(ariaLabel ?? '').trim();
+	if (!visible || !full || full.toLowerCase() === visible.toLowerCase()) {
+		return '';
+	}
+
+	if (full.toLowerCase().startsWith(visible.toLowerCase())) {
+		const rest = full.slice(visible.length);
+		if (!rest.trim()) return '';
+		return /^[,:;.\-–—]/.test(rest.trimStart()) ? rest : `, ${rest.trimStart()}`;
+	}
+
+	if (copyState !== 'idle' && /^copy\b/i.test(full)) {
+		const rest = full.replace(/^copy\s*/i, '').trim();
+		if (!rest || rest.toLowerCase() === visible.toLowerCase()) return '';
+		return /^[,:;.\-–—]/.test(rest) ? rest : `, ${rest}`;
+	}
+
+	return `, ${full}`;
+}
+
+/**
  * Creates a framework-agnostic polite live-status controller that:
  * 1. Suppresses announcements during initial page load (`arm()` captures baseline without emitting).
  * 2. Debounces rapid updates by `debounceMs` (default 300ms).
