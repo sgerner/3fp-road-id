@@ -1,6 +1,8 @@
 import { error } from '@sveltejs/kit';
 
 const ID_BATCH_SIZE = 20;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const POSITIVE_INTEGER_PATTERN = /^\d+$/;
 
 const VOLUNTEER_PROFILE_COLUMNS = [
 	'id',
@@ -43,6 +45,120 @@ function uniqueStringIds(values) {
 		seen.add(normalized);
 	}
 	return Array.from(seen);
+}
+
+/**
+ * @param {any} raw
+ * @returns {string | null}
+ */
+function normalizeLegacyProfileId(raw) {
+	if (typeof raw === 'number') {
+		return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null;
+	}
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed || !POSITIVE_INTEGER_PATTERN.test(trimmed)) return null;
+		const parsed = Number(trimmed);
+		return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : null;
+	}
+	return null;
+}
+
+/**
+ * Splits signup volunteer identifiers into UUID `user_id` values and legacy numeric `profiles.id` values.
+ *
+ * @param {any[]} signups
+ * @returns {{ userIds: string[], legacyProfileIds: string[] }}
+ */
+function partitionVolunteerProfileIds(signups) {
+	if (!Array.isArray(signups) || signups.length === 0) {
+		return { userIds: [], legacyProfileIds: [] };
+	}
+	/** @type {Set<string>} */
+	const userIds = new Set();
+	/** @type {Set<string>} */
+	const legacyProfileIds = new Set();
+
+	for (const signup of signups) {
+		if (!signup || typeof signup !== 'object') continue;
+
+		const userCandidates = [
+			signup.volunteer_user_id,
+			signup.volunteerUserId,
+			signup.user_id,
+			signup.userId
+		];
+		for (const candidate of userCandidates) {
+			if (candidate === null || candidate === undefined) continue;
+			const normalized = String(candidate).trim();
+			if (!normalized) continue;
+			if (UUID_PATTERN.test(normalized)) {
+				userIds.add(normalized);
+				continue;
+			}
+			const legacyId = normalizeLegacyProfileId(candidate);
+			if (legacyId) {
+				legacyProfileIds.add(legacyId);
+			}
+		}
+
+		const explicitProfileCandidates = [
+			signup.volunteer_profile_id,
+			signup.volunteerProfileId,
+			signup.profile_id,
+			signup.profileId
+		];
+		for (const candidate of explicitProfileCandidates) {
+			const legacyId = normalizeLegacyProfileId(candidate);
+			if (legacyId) {
+				legacyProfileIds.add(legacyId);
+			}
+		}
+	}
+
+	return {
+		userIds: Array.from(userIds),
+		legacyProfileIds: Array.from(legacyProfileIds)
+	};
+}
+
+/**
+ * @param {any[]} rows
+ * @returns {any[]}
+ */
+function dedupeProfiles(rows) {
+	if (!Array.isArray(rows) || rows.length <= 1) {
+		return Array.isArray(rows) ? rows : [];
+	}
+	/** @type {Set<string>} */
+	const seenIds = new Set();
+	/** @type {Set<string>} */
+	const seenUserIds = new Set();
+	/** @type {any[]} */
+	const deduplicated = [];
+
+	for (const row of rows) {
+		if (!row || typeof row !== 'object') continue;
+		const rawId = row.id;
+		const idKey =
+			rawId !== null && rawId !== undefined && String(rawId).trim() !== ''
+				? String(rawId).trim()
+				: null;
+		const rawUserId = row.user_id ?? row.userId;
+		const userIdKey =
+			rawUserId !== null && rawUserId !== undefined && String(rawUserId).trim() !== ''
+				? String(rawUserId).trim()
+				: null;
+
+		if ((idKey && seenIds.has(idKey)) || (userIdKey && seenUserIds.has(userIdKey))) {
+			continue;
+		}
+		if (idKey) seenIds.add(idKey);
+		if (userIdKey) seenUserIds.add(userIdKey);
+		deduplicated.push(row);
+	}
+
+	return deduplicated;
 }
 
 /**
@@ -155,6 +271,7 @@ async function fetchResourceRows(fetchImpl, resource, params, errorMode) {
  * @param {{
  *   errorMode: 'sveltekit' | 'warn' | 'throw',
  *   allowForbiddenEmpty?: boolean,
+ *   allowBadRequestEmpty?: boolean,
  *   allowAllErrorsEmpty?: boolean,
  *   warnMessage: string
  * }} config
@@ -162,7 +279,13 @@ async function fetchResourceRows(fetchImpl, resource, params, errorMode) {
  */
 async function runBundleQuery(
 	loader,
-	{ errorMode, allowForbiddenEmpty = false, allowAllErrorsEmpty = false, warnMessage }
+	{
+		errorMode,
+		allowForbiddenEmpty = false,
+		allowBadRequestEmpty = false,
+		allowAllErrorsEmpty = false,
+		warnMessage
+	}
 ) {
 	try {
 		return await loader();
@@ -175,7 +298,10 @@ async function runBundleQuery(
 		}
 
 		if (errorMode === 'sveltekit') {
-			if (allowForbiddenEmpty && err?.status === 403) {
+			if (
+				(allowForbiddenEmpty && err?.status === 403) ||
+				(allowBadRequestEmpty && err?.status === 400)
+			) {
 				return [];
 			}
 			throw err;
@@ -399,19 +525,11 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		const signupIds = uniqueStringIds(signups.map((signup) => signup?.id));
 		const signupBatches = chunkIds(signupIds, ID_BATCH_SIZE);
 
-		const volunteerUserIds = uniqueStringIds(
-			signups.map(
-				(signup) =>
-					signup?.volunteer_user_id ??
-					signup?.volunteerUserId ??
-					signup?.user_id ??
-					signup?.userId ??
-					null
-			)
-		);
-		const profileBatches = chunkIds(volunteerUserIds, ID_BATCH_SIZE);
+		const { userIds: volunteerUserIds, legacyProfileIds } = partitionVolunteerProfileIds(signups);
+		const userProfileBatches = chunkIds(volunteerUserIds, ID_BATCH_SIZE);
+		const legacyProfileBatches = chunkIds(legacyProfileIds, ID_BATCH_SIZE);
 
-		const [signupShifts, signupResponses, profiles] = await Promise.all([
+		const [signupShifts, signupResponses, userProfiles, legacyProfiles] = await Promise.all([
 			signupBatches.length > 0
 				? runBundleQuery(
 						async () => {
@@ -461,11 +579,11 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 						}
 					)
 				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
-			profileBatches.length > 0
+			userProfileBatches.length > 0
 				? runBundleQuery(
 						async () => {
 							const responses = await Promise.all(
-								profileBatches.map((batch) =>
+								userProfileBatches.map((batch) =>
 									fetchResourceRows(
 										fetch,
 										'profiles',
@@ -485,8 +603,36 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 							warnMessage: 'Unable to load volunteer profiles'
 						}
 					)
+				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
+			legacyProfileBatches.length > 0
+				? runBundleQuery(
+						async () => {
+							const responses = await Promise.all(
+								legacyProfileBatches.map((batch) =>
+									fetchResourceRows(
+										fetch,
+										'profiles',
+										{
+											id: `in.(${batch.join(',')})`,
+											select: VOLUNTEER_PROFILE_COLUMNS
+										},
+										errorMode
+									)
+								)
+							);
+							return responses.flat();
+						},
+						{
+							errorMode,
+							allowForbiddenEmpty: true,
+							allowBadRequestEmpty: true,
+							warnMessage: 'Unable to load volunteer profiles'
+						}
+					)
 				: Promise.resolve(/** @type {Record<string, any>[]} */ ([]))
 		]);
+
+		const profiles = dedupeProfiles([...userProfiles, ...legacyProfiles]);
 
 		return {
 			signups,
@@ -574,10 +720,17 @@ export function buildVolunteerSignupStats({
 	);
 
 	const userEmail = user?.email ?? profile?.email ?? null;
+	const legacyProfileId = normalizeLegacyProfileId(profile?.id);
 	const userSignups = user
 		? safeSignups.filter((signup) => {
 				if (!signup) return false;
 				if (signup.volunteer_user_id && signup.volunteer_user_id === user.id) return true;
+				if (
+					legacyProfileId &&
+					normalizeLegacyProfileId(signup.volunteer_user_id) === legacyProfileId
+				) {
+					return true;
+				}
 				return Boolean(userEmail && signup.volunteer_email && signup.volunteer_email === userEmail);
 			})
 		: [];

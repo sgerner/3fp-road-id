@@ -307,7 +307,10 @@ test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, a
 			return { body: { data: [{ id: 'sr-1', question_id: 'q-1' }] } };
 		}
 		if (url.startsWith('/api/v1/profiles?')) {
-			return { body: { data: [{ id: 'prof-1', user_id: uuidA }] } };
+			if (url.includes(uuidA)) {
+				return { body: { data: [{ id: 'prof-1', user_id: uuidA }] } };
+			}
+			return { body: { data: [{ id: 'prof-2', user_id: makeUuid(33) }] } };
 		}
 		throw new Error(`Unexpected URL: ${url}`);
 	});
@@ -361,6 +364,137 @@ test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, a
 	assert.equal(bundle.signupShifts.length, 2);
 	assert.equal(bundle.signupResponses.length, 2);
 	assert.equal(bundle.profiles.length, 2);
+});
+
+test('loadVolunteerEventBundle queries legacy numeric profile IDs via id=in.(...) alongside UUID user_id=in.(...), chunks by 20, deduplicates overlapping rows, and avoids 400s', async () => {
+	const uuid1 = makeUuid(1);
+	const uuid2 = makeUuid(2);
+
+	// 21 unique legacy numeric IDs (including number 42 and string '0042' deduplicated to '42'),
+	// 2 UUIDs (including duplicate uuid1), plus null, 0, -5, and malformed string ignored.
+	const signups = [
+		{ id: 'su-uuid-1', volunteer_user_id: uuid1 },
+		{ id: 'su-uuid-1-dup', volunteerUserId: uuid1 },
+		{ id: 'su-uuid-2', user_id: uuid2 },
+		{ id: 'su-legacy-num', volunteer_user_id: 42 },
+		{ id: 'su-legacy-str-dup', volunteer_user_id: '0042' },
+		{ id: 'su-explicit-profile', volunteer_user_id: null, volunteer_profile_id: 77 },
+		{ id: 'su-guest', volunteer_user_id: null },
+		{ id: 'su-zero', volunteer_user_id: 0 },
+		{ id: 'su-neg', volunteer_user_id: '-5' },
+		{ id: 'su-malformed', volunteer_user_id: 'not-a-uuid-or-int' },
+		...Array.from({ length: 19 }, (_, idx) => ({
+			id: `su-legacy-batch-${idx}`,
+			volunteer_user_id: String(1000 + idx)
+		}))
+	];
+
+	const { fetchImpl, calls } = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { body: { data: signups } };
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			const parsed = new URL(url, 'https://3fp.org');
+			const userIdIn = parsed.searchParams.get('user_id');
+			const idIn = parsed.searchParams.get('id');
+
+			// Enforce strict PostgREST column typing: non-UUID in user_id or non-integer in id returns 400
+			if (userIdIn) {
+				if (!/^in\.\([0-9a-f-]{36}(,[0-9a-f-]{36})*\)$/i.test(userIdIn)) {
+					return { status: 400, body: { error: 'invalid input syntax for type uuid' } };
+				}
+				return {
+					body: {
+						data: [
+							// Row 42 overlaps with legacy id=42 to verify deduplication
+							{ id: 42, user_id: uuid1, full_name: 'Bridged Legacy Volunteer' },
+							{ id: 88, user_id: uuid2, full_name: 'UUID Volunteer' }
+						]
+					}
+				};
+			}
+
+			if (idIn) {
+				if (!/^in\.\([1-9]\d*(,[1-9]\d*)*\)$/.test(idIn)) {
+					return { status: 400, body: { error: 'invalid input syntax for type bigint' } };
+				}
+				if (idIn.includes('42')) {
+					return {
+						body: {
+							data: [
+								{ id: 42, user_id: uuid1, full_name: 'Bridged Legacy Volunteer' },
+								{ id: 77, user_id: null, full_name: 'Legacy Numeric Only' }
+							]
+						}
+					};
+				}
+				return {
+					body: {
+						data: [{ id: 1018, user_id: null, full_name: 'Legacy Second Chunk' }]
+					}
+				};
+			}
+
+			return { status: 400, body: { error: 'Expected user_id or id filter' } };
+		}
+		return { body: { data: [] } };
+	});
+
+	const bundle = await loadVolunteerEventBundle(fetchImpl, 'ev-legacy', {
+		includeEmails: false,
+		includeSignups: true,
+		errorMode: 'sveltekit'
+	});
+
+	const userProfileCalls = calls.filter(
+		(url) => url.startsWith('/api/v1/profiles?') && url.includes('user_id=in.')
+	);
+	const legacyProfileCalls = calls.filter(
+		(url) =>
+			url.startsWith('/api/v1/profiles?') && url.includes('id=in.') && !url.includes('user_id=')
+	);
+
+	// 2 unique UUIDs -> 1 user_id batch; 21 unique numeric IDs (42, 77, 1000..1018) -> 2 id batches (20 + 1)
+	assert.equal(userProfileCalls.length, 1);
+	assert.equal(legacyProfileCalls.length, 2);
+	assert.ok(legacyProfileCalls[0].includes('id=in.%2842%2C77%2C1000'));
+	assert.ok(legacyProfileCalls[1].includes('id=in.%281018%29'));
+
+	// Overlapping row (id: 42, user_id: uuid1) deduplicated cleanly across user_id and id queries
+	assert.deepEqual(
+		bundle.profiles.map((/** @type {any} */ p) => p.id),
+		[42, 88, 77, 1018]
+	);
+
+	// If profiles.id is UUID-typed in a newer DB and rejects numeric id=in.(42) with 400,
+	// sveltekit mode preserves UUID profiles and returns 200 instead of throwing 400.
+	const uuidPkDbMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'su-uuid', volunteer_user_id: uuid1 },
+						{ id: 'su-legacy', volunteer_user_id: 42 }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?')) {
+			if (url.includes('user_id=in.')) {
+				return {
+					body: { data: [{ id: makeUuid(500), user_id: uuid1, full_name: 'Modern Rider' }] }
+				};
+			}
+			return { status: 400, body: { error: 'invalid input syntax for type uuid: "42"' } };
+		}
+		return { body: { data: [] } };
+	});
+
+	const fallbackBundle = await loadVolunteerEventBundle(uuidPkDbMock.fetchImpl, 'ev-uuid-pk', {
+		errorMode: 'sveltekit'
+	});
+	assert.equal(fallbackBundle.profiles.length, 1);
+	assert.equal(fallbackBundle.profiles[0].user_id, uuid1);
 });
 
 test('loadVolunteerEventBundle supports opposite email sort orders, includeSignups: false, and falls back to [] when volunteer-event-emails fails', async () => {
@@ -501,7 +635,8 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 	const signups = [
 		{ id: 'su-1', volunteer_user_id: 'user-1', volunteer_email: 'other@example.org' },
 		{ id: 'su-2', volunteer_user_id: null, volunteer_email: 'rider@example.org' },
-		{ id: 'su-3', volunteer_user_id: 'user-9', volunteer_email: 'someone@example.org' }
+		{ id: 'su-3', volunteer_user_id: 'user-9', volunteer_email: 'someone@example.org' },
+		{ id: 'su-legacy', volunteer_user_id: 42, volunteer_email: 'legacy@example.org' }
 	];
 	const signupShifts = [
 		{ shift_id: 'sh-1', status: 'approved' },
@@ -515,7 +650,7 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 		signups,
 		signupShifts,
 		user: { id: 'user-1', email: null },
-		profile: { email: 'rider@example.org' },
+		profile: { id: 42, email: 'rider@example.org' },
 		isSponsorshipPreview: false
 	});
 
@@ -529,7 +664,7 @@ test('buildVolunteerSignupStats computes shiftSignupCounts, approvalCounts, user
 	});
 	assert.deepEqual(
 		stats.userSignups.map((s) => s.id),
-		['su-1', 'su-2']
+		['su-1', 'su-2', 'su-legacy']
 	);
 
 	const previewMasked = buildVolunteerSignupStats({
@@ -932,6 +1067,11 @@ test('manage/+page.server.js enforces 303 redirects before child queries and run
 							id: 'su-host',
 							volunteer_user_id: hostUserId,
 							volunteer_email: 'host@3fp.org'
+						},
+						{
+							id: 'su-legacy',
+							volunteer_user_id: 501,
+							volunteer_email: 'legacy@3fp.org'
 						}
 					]
 				}
@@ -956,6 +1096,21 @@ test('manage/+page.server.js enforces 303 redirects before child queries and run
 					data: [
 						{ id: 'p-vol', user_id: volunteerUuid, full_name: 'Volunteer One' },
 						{ id: 'p-host', user_id: hostUserId, full_name: 'Host Rider' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('id=in.')) {
+			return {
+				body: {
+					data: [
+						{
+							id: 501,
+							user_id: null,
+							full_name: 'Legacy Roster Volunteer',
+							emergency_contact_name: 'Taylor',
+							emergency_contact_phone: '602-555-0144'
+						}
 					]
 				}
 			};
@@ -995,6 +1150,15 @@ test('manage/+page.server.js enforces 303 redirects before child queries and run
 		).length,
 		1
 	);
+	assert.equal(
+		manageMock.calls.filter(
+			(url) =>
+				url.startsWith('/api/v1/profiles?') &&
+				url.includes('id=in.%28501%29') &&
+				!url.includes('user_id=')
+		).length,
+		1
+	);
 	assert.ok(
 		manageMock.calls.includes(
 			`/api/v1/volunteer-event-emails?event_id=eq.${eventId}&order=created_at.desc`
@@ -1006,16 +1170,20 @@ test('manage/+page.server.js enforces 303 redirects before child queries and run
 		)
 	);
 
-	// Verify PageData parity including computed signup stats
+	// Verify PageData parity including computed signup stats and legacy numeric profile hydration
 	assert.equal(manageData.event.id, eventId);
 	assert.equal(manageData.opportunities.length, 3);
 	assert.equal(manageData.opportunities[0].shifts.length, 1);
 	assert.equal(manageData.customQuestions.length, 1);
 	assert.equal(manageData.eventEmails.length, 1);
-	assert.equal(manageData.signups.length, 2);
+	assert.equal(manageData.signups.length, 3);
 	assert.equal(manageData.signupShifts.length, 2);
 	assert.equal(manageData.signupResponses.length, 1);
-	assert.equal(manageData.profiles.length, 2);
+	assert.equal(manageData.profiles.length, 3);
+	assert.equal(
+		manageData.profiles.find((/** @type {any} */ p) => String(p.id) === '501')?.full_name,
+		'Legacy Roster Volunteer'
+	);
 	assert.deepEqual(manageData.shiftSignupCounts, { 'sh-1': { approved: 1, waitlisted: 0 } });
 	assert.deepEqual(manageData.approvalCounts, { confirmed: 1, pending: 1 });
 	assert.deepEqual(
