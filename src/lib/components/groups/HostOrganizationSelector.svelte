@@ -49,6 +49,11 @@
 	let sponsorshipActionSuccess = $state('');
 	/** @type {HTMLDivElement | null} */
 	let containerEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let comboboxBarEl = $state(null);
+	/** @type {number | null} */
+	let listboxMaxHeight = $state(null);
+	let openUpward = $state(false);
 
 	const listboxId = $derived(`${inputId}-listbox`);
 
@@ -169,8 +174,46 @@
 		}
 	}
 
+	function updateListboxPlacement() {
+		if (typeof window === 'undefined' || !comboboxBarEl) return;
+		const anchorRect = comboboxBarEl.getBoundingClientRect();
+		const headerEl = document.querySelector('.app-header');
+		const headerBottom = headerEl ? Math.max(0, headerEl.getBoundingClientRect().bottom) : 0;
+		const actionBarEl = document.getElementById('volunteer-form-action-bar');
+		let bottomLimit = window.innerHeight - 12;
+		if (actionBarEl) {
+			const barRect = actionBarEl.getBoundingClientRect();
+			if (barRect.height > 0 && barRect.top < window.innerHeight && barRect.bottom > 0) {
+				bottomLimit = Math.min(bottomLimit, barRect.top - 8);
+			}
+		}
+		const preferredCap = window.innerWidth < 640 ? 224 : 320;
+		const spaceBelow = bottomLimit - anchorRect.bottom - 4;
+		const spaceAbove = anchorRect.top - headerBottom - 12;
+		if (spaceBelow < 160 && spaceAbove > spaceBelow) {
+			openUpward = true;
+			listboxMaxHeight = Math.max(120, Math.min(preferredCap, Math.floor(spaceAbove)));
+		} else {
+			openUpward = false;
+			listboxMaxHeight = Math.max(96, Math.min(preferredCap, Math.floor(spaceBelow)));
+		}
+	}
+
+	$effect(() => {
+		if (!isOpen || typeof window === 'undefined') return;
+		updateListboxPlacement();
+		const handleViewportUpdate = () => updateListboxPlacement();
+		window.addEventListener('resize', handleViewportUpdate, { passive: true });
+		window.addEventListener('scroll', handleViewportUpdate, { passive: true });
+		return () => {
+			window.removeEventListener('resize', handleViewportUpdate);
+			window.removeEventListener('scroll', handleViewportUpdate);
+		};
+	});
+
 	function openDropdown() {
 		if (disabled || !directoryGroups.length) return;
+		updateListboxPlacement();
 		isOpen = true;
 		highlightedIndex = 0;
 	}
@@ -178,6 +221,7 @@
 	/** @param {Event & { currentTarget: HTMLInputElement }} event */
 	function handleSearchInput(event) {
 		searchQuery = event.currentTarget.value;
+		updateListboxPlacement();
 		isOpen = true;
 		highlightedIndex = 0;
 		claimError = '';
@@ -408,7 +452,7 @@
 
 <div class="host-org-selector flex min-w-0 flex-col gap-2" bind:this={containerEl}>
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<label class="text-surface-100 text-sm font-bold" for={inputId}>
+		<label class="text-surface-900-100 text-sm font-bold" for={inputId}>
 			{label}
 		</label>
 		<div class="flex flex-wrap items-center gap-2.5 text-[0.68rem] font-bold uppercase">
@@ -429,9 +473,10 @@
 		</div>
 	</div>
 
-	<div class="relative">
+	<div class="relative min-w-0">
 		<div
-			class="border-surface-500 bg-surface-950 focus-within:border-primary-500 flex items-stretch border-2"
+			bind:this={comboboxBarEl}
+			class="border-surface-500 bg-surface-950 focus-within:border-primary-500 flex min-w-0 items-stretch border-2"
 		>
 			<div class="text-surface-400 flex items-center pl-3">
 				<IconSearch class="h-4 w-4 shrink-0" />
@@ -447,7 +492,7 @@
 				aria-activedescendant={isOpen && visibleGroups[highlightedIndex]
 					? `${inputId}-option-${visibleGroups[highlightedIndex].id}`
 					: undefined}
-				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full rounded-none border-0 bg-transparent px-3 py-2.5 text-sm focus:ring-0 focus:outline-none disabled:opacity-60"
+				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus:outline-none disabled:opacity-60 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
 				placeholder={placeholderText}
 				value={searchQuery}
 				disabled={disabled || !directoryGroups.length}
@@ -459,7 +504,7 @@
 			{#if searchQuery}
 				<button
 					type="button"
-					class="text-surface-300 hover:text-surface-50 flex min-h-11 min-w-11 items-center justify-center px-2.5"
+					class="text-surface-300 hover:text-surface-50 flex min-h-11 min-w-11 items-center justify-center px-2.5 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					aria-label="Clear search query"
 					onclick={() => {
 						searchQuery = '';
@@ -471,7 +516,7 @@
 			{/if}
 			<button
 				type="button"
-				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 min-w-11 items-center justify-center border-l px-3 disabled:opacity-60"
+				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 min-w-11 items-center justify-center border-l px-3 disabled:opacity-60 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Toggle organization directory"
 				disabled={disabled || !directoryGroups.length}
 				onclick={() => {
@@ -487,7 +532,10 @@
 			<div
 				id={listboxId}
 				role="listbox"
-				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-50 mt-1 max-h-80 overflow-y-auto border-2"
+				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-30 max-h-56 overflow-y-auto border-2 sm:max-h-80 {openUpward
+					? 'bottom-full mb-1'
+					: 'mt-1'}"
+				style:max-height={listboxMaxHeight ? `${listboxMaxHeight}px` : undefined}
 			>
 				{#if visibleGroups.length === 0}
 					<div class="text-surface-300 px-4 py-3 text-sm">
@@ -507,25 +555,29 @@
 							type="button"
 							role="option"
 							aria-selected={isSelected}
-							class="border-surface-800 flex min-h-11 w-full items-center justify-between gap-3 border-b px-3 py-2.5 text-left transition-colors {index ===
+							class="border-surface-800 flex min-h-11 w-full min-w-0 flex-col items-start gap-1.5 border-b px-3 py-2.5 text-left transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3 pointer-coarse:min-h-11 {index ===
 							highlightedIndex
 								? 'bg-surface-800 text-surface-50'
 								: 'bg-surface-950 text-surface-100 hover:bg-surface-900'}"
 							onmouseenter={() => (highlightedIndex = index)}
 							onclick={() => selectOrganization(group)}
 						>
-							<div class="min-w-0 flex-1">
-								<div class="flex items-center gap-2">
-									<span class="truncate text-sm font-bold">{group.name}</span>
+							<div class="w-full min-w-0 sm:flex-1">
+								<div class="flex min-w-0 items-start gap-2">
+									<span class="min-w-0 text-sm leading-snug font-bold break-words whitespace-normal"
+										>{group.name}</span
+									>
 									{#if isSelected}
-										<IconCheck class="text-primary-500 h-4 w-4 shrink-0" />
+										<IconCheck class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
 									{/if}
 								</div>
 								{#if location}
-									<p class="text-surface-300 truncate text-xs">{location}</p>
+									<p class="text-surface-300 m-0 text-xs break-words">{location}</p>
 								{/if}
 							</div>
-							<div class="flex shrink-0 flex-col items-end gap-0.5">
+							<div
+								class="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5"
+							>
 								<span
 									class="text-surface-200 inline-flex items-center gap-1.5 text-[0.68rem] font-black tracking-wider uppercase"
 								>
@@ -540,7 +592,7 @@
 						</button>
 					{/each}
 					<div
-						class="border-surface-800 bg-surface-950 text-surface-300 flex items-center justify-between border-t px-3 py-2 text-xs"
+						class="border-surface-800 bg-surface-950 text-surface-300 flex flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
 					>
 						<span>
 							Showing {visibleGroups.length} of {filteredResult.totalMatches.toLocaleString()} matching
@@ -584,7 +636,7 @@
 			: pendingClaimGroup
 				? 'Unclaimed'
 				: 'Requires approval'}
-		<div class="border-surface-800 space-y-3 border-t-2 pt-3">
+		<div class="border-surface-800 min-w-0 space-y-3 border-t-2 pt-3">
 			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<div class="min-w-0 space-y-1">
 					<div class="flex flex-wrap items-center gap-2">
@@ -592,7 +644,7 @@
 						<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
 							{statusText}
 						</span>
-						<span class="text-surface-50 text-sm font-bold">{selectedGroup.name}</span>
+						<span class="text-surface-50 text-sm font-bold break-words">{selectedGroup.name}</span>
 						{#if formatHostGroupLocation(selectedGroup)}
 							<span class="text-surface-300 text-xs"
 								>· {formatHostGroupLocation(selectedGroup)}</span
@@ -624,7 +676,7 @@
 				<div class="flex shrink-0 flex-wrap items-center gap-2">
 					<button
 						type="button"
-						class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center rounded-none border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+						class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
 						disabled={claimInFlight || sponsorshipSendInFlight}
 						onclick={choosePersonalHosting}
 					>
@@ -633,7 +685,7 @@
 					{#if pendingClaimGroup || stagedSponsorshipGroup}
 						<button
 							type="button"
-							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center rounded-none border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
 							disabled={claimInFlight || sponsorshipSendInFlight}
 							onclick={cancelStaging}
 						>
@@ -652,7 +704,7 @@
 				<div>
 					<button
 						type="button"
-						class="bg-warning-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 rounded-none px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
+						class="bg-warning-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
 						disabled={claimInFlight}
 						onclick={claimSelectedGroup}
 					>
@@ -665,7 +717,7 @@
 					</button>
 				</div>
 			{:else if stagedSponsorshipGroup}
-				<div class="flex flex-col gap-1">
+				<div class="flex min-w-0 flex-col gap-1">
 					<label class="text-surface-200 text-xs font-semibold" for="{inputId}-sponsorship-note">
 						Note for {stagedSponsorshipGroup.name} managers (optional)
 					</label>
@@ -673,7 +725,7 @@
 						id="{inputId}-sponsorship-note"
 						rows="2"
 						maxlength="1000"
-						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 w-full rounded-none border-2 px-3 py-2 text-xs focus:ring-0 focus:outline-none"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2 text-base focus:ring-0 focus:outline-none sm:text-xs pointer-coarse:min-h-11"
 						placeholder="Share route details, expected turnout, or how your club can collaborate…"
 						value={sponsorshipMessage}
 						oninput={handleMessageInput}></textarea>
@@ -689,7 +741,7 @@
 					<div>
 						<button
 							type="button"
-							class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 rounded-none px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
+							class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
 							disabled={sponsorshipSendInFlight}
 							onclick={submitImmediateSponsorshipRequest}
 						>
@@ -723,7 +775,7 @@
 					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
 						Pending approval
 					</span>
-					<span class="text-surface-50 text-sm font-bold">
+					<span class="text-surface-50 text-sm font-bold break-words">
 						{activeSponsorshipRequest.groupName || 'Requested organization'}
 					</span>
 				</div>
@@ -734,7 +786,7 @@
 			</div>
 			<button
 				type="button"
-				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-none border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
+				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
 				disabled={sponsorshipCancelInFlight}
 				onclick={cancelActiveSponsorship}
 			>
@@ -760,6 +812,6 @@
 			{/if}
 		</div>
 	{:else}
-		<p class="text-surface-300 m-0 text-xs">{helperText}</p>
+		<p class="text-surface-700-300 m-0 text-xs">{helperText}</p>
 	{/if}
 </div>

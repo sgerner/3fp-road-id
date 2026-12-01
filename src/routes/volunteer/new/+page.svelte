@@ -32,7 +32,8 @@
 		mapEmailRecordToFormDetails,
 		mapEventRecordToFormDetails,
 		mapOpportunityRecordToFormDetails,
-		mapQuestionRecordToFormDetails
+		mapQuestionRecordToFormDetails,
+		normalizeConfirmationEmailBody
 	} from '#lib/components/volunteer/form-utils';
 	import {
 		FALLBACK_TIMEZONES,
@@ -802,11 +803,12 @@
 	function createEmailTemplate(partial = {}) {
 		const type = partial.emailType ?? 'reminder';
 		const defaultOffset = partial.sendOffsetMinutes ?? (type === 'thankyou' ? -720 : 2160);
+		const emailType = partial.emailType ?? type;
+		const requireConfirmation = Boolean(partial.requireConfirmation);
+		const body = normalizeConfirmationEmailBody(partial.body ?? '', emailType, requireConfirmation);
 		return {
 			id: crypto.randomUUID(),
 			subject: '',
-			body: '',
-			requireConfirmation: false,
 			surveyUrl: '',
 			lastSentAt: partial.lastSentAt ?? null,
 			aiPrompt: '',
@@ -814,7 +816,9 @@
 			aiLoading: false,
 			aiComposerOpen: false,
 			...partial,
-			emailType: partial.emailType ?? type,
+			emailType,
+			requireConfirmation,
+			body,
 			sendOffsetMinutes: partial.sendOffsetMinutes ?? defaultOffset
 		};
 	}
@@ -1695,15 +1699,15 @@
 </svelte:head>
 
 {#if currentUser?.id}
-	<div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 pt-4 pb-24">
+	<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
 		<!-- ── Page Header ── -->
-		<header class="card preset-outlined-primary-500 bg-surface-50-950/80 p-6 shadow-lg">
+		<header class="card preset-outlined-primary-500 bg-surface-50-950/80 p-5 sm:p-6">
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-				<div class="flex items-center gap-3">
-					<div class="bg-primary-500/15 text-primary-300 rounded-xl p-2.5">
+				<div class="flex min-w-0 items-center gap-3">
+					<div class="bg-primary-500/15 text-primary-300 shrink-0 p-2.5">
 						<IconSparkles class="h-5 w-5" />
 					</div>
-					<div>
+					<div class="min-w-0">
 						<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">
 							Volunteer Event <span class="builder-accent">Builder</span>
 						</h1>
@@ -1737,14 +1741,14 @@
 					<h2 class="!text-left text-base font-semibold">Clone an existing event</h2>
 					<span class="chip preset-tonal-surface text-xs">Copy your setup</span>
 				</div>
-				<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-					<label class="flex-1 space-y-1">
+				<div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end">
+					<label class="min-w-0 flex-1 space-y-1">
 						<span class="text-surface-400 text-xs font-semibold tracking-wider uppercase"
 							>Search events</span
 						>
 						<input
 							type="search"
-							class="input preset-tonal-surface w-full rounded-lg px-4 py-2"
+							class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
 							placeholder="Start typing a title or summary…"
 							bind:value={cloneSearchQuery}
 							onkeydown={() => searchCloneEvents()}
@@ -1752,7 +1756,7 @@
 					</label>
 					<button
 						type="button"
-						class="btn btn-sm preset-filled-secondary-500 shrink-0"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 shrink-0"
 						onclick={() => searchCloneEvents()}
 						disabled={cloneSearchLoading}
 					>
@@ -1810,16 +1814,16 @@
 
 		<!-- ── Volunteer Muse AI Panel ── -->
 		<section
-			class={`card ai-panel border p-6 ${aiLoading ? 'is-loading' : ''} border-secondary-500/25 bg-surface-50-950/70`}
+			class={`card ai-panel min-w-0 border p-5 sm:p-6 ${aiLoading ? 'is-loading' : ''} border-secondary-500/25 bg-surface-50-950/70`}
 			aria-busy={aiLoading}
 		>
 			<!-- Collapsible header -->
-			<div class="flex items-center justify-between">
-				<div class="flex items-center gap-3">
-					<div class="bg-secondary-500/15 text-secondary-300 rounded-full p-2">
+			<div class="flex items-center justify-between gap-3">
+				<div class="flex min-w-0 items-center gap-3">
+					<div class="bg-secondary-500/15 text-secondary-300 shrink-0 p-2">
 						<IconSparkles class="h-5 w-5" />
 					</div>
-					<div>
+					<div class="min-w-0">
 						<h2 class="!text-left text-base font-semibold sm:text-lg">
 							Volunteer Muse
 							<span class="text-secondary-400 text-sm font-normal">— AI teammate</span>
@@ -1869,7 +1873,7 @@
 
 					{#if aiLoading}
 						<div
-							class="bg-secondary-500/8 border-secondary-500/25 mt-2 mb-4 flex items-center gap-3 rounded-xl border p-3"
+							class="bg-secondary-500/8 border-secondary-500/25 mt-2 mb-4 flex items-center gap-3 border p-3"
 							role="status"
 							aria-live="polite"
 						>
@@ -1886,7 +1890,7 @@
 						{#each chatMessages as bubble (bubble.id)}
 							{#if bubble.host}
 								<div class="grid grid-cols-[1fr_auto] items-start gap-2">
-									<div class={`card rounded-tr-none p-3.5 text-sm ${bubble.color}`}>
+									<div class={`card min-w-0 p-3.5 text-sm ${bubble.color}`}>
 										<header class="mb-1.5 flex items-center justify-between gap-3">
 											<p class="text-xs font-semibold opacity-80">{bubble.name}</p>
 											<small class="text-xs opacity-50">{formatTimestamp(bubble.timestamp)}</small>
@@ -1912,7 +1916,7 @@
 										/>
 										<Avatar.Fallback>{getInitials(bubble.name)}</Avatar.Fallback>
 									</Avatar>
-									<div class={`card rounded-tl-none p-3.5 text-sm ${bubble.color}`}>
+									<div class={`card min-w-0 p-3.5 text-sm ${bubble.color}`}>
 										<header class="mb-1.5 flex items-center justify-between gap-3">
 											<p class="text-xs font-semibold opacity-80">{bubble.name}</p>
 											<small class="text-xs opacity-50">{formatTimestamp(bubble.timestamp)}</small>
@@ -1933,7 +1937,7 @@
 					</section>
 
 					{#if followUpQuestions.length}
-						<div class="bg-warning-500/8 border-warning-500/25 mt-3 rounded-xl border p-3 text-sm">
+						<div class="bg-warning-500/8 border-warning-500/25 mt-3 border p-3 text-sm">
 							<p class="text-warning-300 font-semibold">Still needs:</p>
 							<ul class="text-warning-200 mt-1.5 list-disc space-y-1 pl-4">
 								{#each followUpQuestions as question}
@@ -1944,9 +1948,7 @@
 					{/if}
 
 					{#if aiError}
-						<p
-							class="border-error-500/25 bg-error-500/8 text-error-300 mt-3 rounded-xl border p-3 text-sm"
-						>
+						<p class="border-error-500/25 bg-error-500/8 text-error-300 mt-3 border p-3 text-sm">
 							{aiError}
 						</p>
 					{/if}
@@ -1961,7 +1963,7 @@
 						>
 						<textarea
 							id="chat-prompt"
-							class="textarea preset-tonal-surface min-h-20 resize-none rounded-xl px-4 py-2"
+							class="textarea preset-tonal-surface min-h-20 w-full min-w-0 resize-none px-4 py-2"
 							bind:value={chatPrompt}
 							placeholder="We need 20 volunteers for a pop-up repair station with tune-up and greeting shifts…"
 						></textarea>
@@ -1971,7 +1973,7 @@
 							</p>
 							<button
 								type="submit"
-								class="btn btn-sm preset-filled-secondary-500 shrink-0 gap-2"
+								class="btn btn-sm preset-filled-secondary-500 min-h-11 shrink-0 gap-2"
 								disabled={aiLoading}
 							>
 								<IconSend class="h-3.5 w-3.5" />
@@ -1983,9 +1985,7 @@
 			{/if}
 
 			{#if draftAppliedAt}
-				<div
-					class="bg-secondary-500/8 border-secondary-500/25 mt-4 flex flex-col gap-2 rounded-xl border p-3"
-				>
+				<div class="bg-secondary-500/8 border-secondary-500/25 mt-4 flex flex-col gap-2 border p-3">
 					<div class="text-secondary-300 flex items-center gap-2">
 						<IconCheck class="h-4 w-4 shrink-0" />
 						<p class="text-sm font-semibold">Muse suggestions applied to the builder</p>
