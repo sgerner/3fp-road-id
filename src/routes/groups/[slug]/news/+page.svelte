@@ -197,7 +197,7 @@
 	structuredData={seoStructuredData}
 />
 
-<div class="mx-auto w-full max-w-5xl min-w-0 pb-12">
+<div class="@container mx-auto w-full max-w-5xl min-w-0 pb-12">
 	<BreadcrumbNav
 		class="mb-4 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0 text-xs font-bold tracking-[0.14em] uppercase"
 	>
@@ -221,17 +221,17 @@
 	</BreadcrumbNav>
 
 	<!-- Hero Section -->
-	<section class="news-hero" aria-labelledby="group-news-heading">
-		<div class="news-hero-main">
+	<section class="news-hero min-w-0" aria-labelledby="group-news-heading">
+		<div class="news-hero-main min-w-0">
 			<div class="flex flex-wrap items-center justify-between gap-3">
 				<p
-					class="text-primary-500 m-0 inline-flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					class="text-primary-500 m-0 inline-flex items-center gap-2 text-xs font-bold tracking-[0.22em] wrap-anywhere uppercase"
 				>
-					<IconNewspaper class="h-4 w-4" aria-hidden="true" />
+					<IconNewspaper class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span>Updates Archive</span>
 				</p>
 				<a
-					class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 inline-flex min-h-11 shrink-0 items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase"
+					class="btn border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 inline-flex min-h-11 max-w-full items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase"
 					href={`/groups/${data.group.slug}`}
 				>
 					<IconChevronLeft class="h-4 w-4 shrink-0" />
@@ -241,23 +241,25 @@
 
 			<h1
 				id="group-news-heading"
-				class="text-surface-50! m-0 mt-3 text-3xl leading-[0.94] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
+				class="text-surface-50! m-0 mt-3 min-w-0 text-2xl leading-[0.98] font-black tracking-[-0.03em] wrap-anywhere uppercase italic @[36rem]:text-4xl @[48rem]:text-5xl"
 			>
 				{data.group.name}
 			</h1>
-			<p class="text-surface-300 m-0 mt-3 max-w-2xl text-sm leading-relaxed sm:text-base">
+			<p
+				class="text-surface-300 m-0 mt-3 max-w-2xl text-sm leading-relaxed wrap-anywhere @[36rem]:text-base"
+			>
 				Announcements, route changes, event recaps, volunteer asks, and public updates, newest
 				first.
 			</p>
 		</div>
 
 		{#if data.group.cover_photo_url}
-			<div class="news-hero-media">
+			<div class="news-hero-cover overflow-hidden">
 				<div class="bg-tertiary-500 w-2 shrink-0" aria-hidden="true"></div>
 				<img
 					src={data.group.cover_photo_url}
 					alt={`${data.group.name} cover`}
-					class="h-48 w-full object-cover md:h-full"
+					class="h-48 w-full object-cover @[48rem]:h-full"
 					loading="lazy"
 				/>
 			</div>
@@ -267,9 +269,9 @@
 	<!-- Search & Count Toolbar -->
 	<section
 		aria-label="Search updates archive"
-		class="border-surface-800 bg-surface-900 flex flex-col gap-4 border-2 border-t-0 px-5 py-4 sm:px-6"
+		class="border-surface-800 bg-surface-900 flex min-w-0 flex-col gap-4 border-2 border-t-0 p-4 @[36rem]:px-6"
 	>
-		<form class="flex flex-col gap-2 sm:flex-row" method="GET" action={basePath}>
+		<form class="flex min-w-0 flex-col gap-2 @[36rem]:flex-row" method="GET" action={basePath}>
 			<label class="min-w-0 flex-1" for="group-news-search-input">
 				<span class="sr-only">Search {data.group.name} updates</span>
 				<input
@@ -302,8 +304,11 @@
 			</div>
 		</form>
 
-		<div class="flex flex-wrap items-center justify-between gap-2 text-xs" aria-live="polite">
-			<p class="text-surface-200 m-0 font-bold tracking-[0.12em] uppercase">
+		<div
+			class="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs"
+			aria-live="polite"
+		>
+			<p class="text-surface-200 m-0 font-bold tracking-[0.12em] wrap-anywhere uppercase">
 				{#if data.search}
 					{totalCount} {totalCount === 1 ? 'update' : 'updates'} matching “{data.search}”
 				{:else}
@@ -311,7 +316,7 @@
 				{/if}
 			</p>
 			{#if totalCount > 0}
-				<p class="text-surface-300 m-0 tabular-nums">
+				<p class="text-surface-300 m-0 wrap-anywhere tabular-nums">
 					Showing {rangeStart}–{rangeEnd} of {totalCount}
 					{#if totalPages > 1}
 						· Page {currentPage} of {totalPages}
@@ -329,8 +334,10 @@
 				{@const detail = open && openPost?.slug === post.slug ? openPost : null}
 				{@const toggleHref = postToggleHref(post.slug)}
 
-				<article class="news-card {open ? 'expanded' : ''}">
-					<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+				<article class="news-card min-w-0 {open ? 'expanded' : ''}">
+					<div
+						class="flex min-w-0 flex-col gap-4 @[36rem]:flex-row @[36rem]:items-start @[36rem]:justify-between"
+					>
 						<div class="min-w-0 flex-1">
 							<div
 								class="text-surface-300 flex flex-wrap items-center gap-3 text-xs font-bold tracking-[0.14em] uppercase"
@@ -355,17 +362,17 @@
 							</div>
 
 							<h2
-								class="text-surface-50! m-0 mt-2 text-xl leading-snug font-black wrap-anywhere uppercase sm:text-2xl"
+								class="text-surface-50! m-0 mt-2 min-w-0 text-xl leading-snug font-black wrap-anywhere uppercase @[36rem]:text-2xl"
 							>
 								<a
-									class="hover:text-primary-500 inline-flex min-h-11 items-center gap-2 text-inherit! no-underline"
+									class="hover:text-primary-500 inline-flex min-h-11 max-w-full min-w-0 items-center gap-2 wrap-anywhere text-inherit! no-underline"
 									href={toggleHref}
 									data-sveltekit-noscroll
 									data-sveltekit-replacestate
 									aria-expanded={open}
 									aria-controls={detail ? `news-post-body-${post.id}` : undefined}
 								>
-									<span>{post.title}</span>
+									<span class="min-w-0 wrap-anywhere">{post.title}</span>
 								</a>
 							</h2>
 
@@ -378,7 +385,7 @@
 							{/if}
 						</div>
 
-						<div class="shrink-0 sm:pt-1">
+						<div class="shrink-0 @[36rem]:pt-1">
 							<a
 								href={toggleHref}
 								data-sveltekit-noscroll
@@ -533,33 +540,33 @@
 		border-left: 4px solid var(--color-primary-500);
 	}
 
-	@media (min-width: 768px) {
-		.news-hero:has(.news-hero-media) {
+	@container (min-width: 48rem) {
+		.news-hero:has(.news-hero-cover) {
 			grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
 		}
 	}
 
 	.news-hero-main {
-		padding: 1.5rem;
+		padding: 1.25rem;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
 	}
 
-	@media (min-width: 640px) {
+	@container (min-width: 36rem) {
 		.news-hero-main {
 			padding: 2rem;
 		}
 	}
 
-	.news-hero-media {
+	.news-hero-cover {
 		display: flex;
 		min-height: 12rem;
 		border-top: 2px solid var(--color-surface-800);
 	}
 
-	@media (min-width: 768px) {
-		.news-hero-media {
+	@container (min-width: 48rem) {
+		.news-hero-cover {
 			border-top: 0;
 			border-left: 2px solid var(--color-surface-800);
 		}
@@ -604,5 +611,11 @@
 	.news-prose :global(table) {
 		max-width: 100%;
 		overflow-x: auto;
+	}
+
+	.news-prose :global(a),
+	.news-prose :global(p),
+	.news-prose :global(li) {
+		overflow-wrap: anywhere;
 	}
 </style>
