@@ -1616,6 +1616,32 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 		]);
 		harness.state.sponsorshipTableError = null;
 
+		// PUT with cancelPendingSponsorship surfaces sponsorshipWarning when cancellation fails, then cancels cleanly once available
+		harness.state.sponsorshipTableError = { message: 'Sponsorship cancellation failed' };
+		harness.log.length = 0;
+		const cancelFailedRes = await rideItemRoute.PUT(
+			createRouteEvent('192.0.2.11', {
+				params: { rideId: 'ride-existing' },
+				request: createJsonRequest(
+					{
+						title: 'Cancel Pending Sponsorship Retry Needed',
+						isHost: false,
+						hostGroupId: null,
+						cancelPendingSponsorship: true
+					},
+					'PUT'
+				)
+			})
+		);
+		assert.equal(cancelFailedRes.status, 200);
+		const cancelFailedBody = await cancelFailedRes.json();
+		assert.equal(
+			cancelFailedBody.sponsorshipWarning,
+			'Unable to cancel pending sponsorship request right now.'
+		);
+		assert.equal(harness.state.sponsorshipRequests[0].status, 'pending');
+		harness.state.sponsorshipTableError = null;
+
 		// PUT with cancelPendingSponsorship cancels pending sponsorship requests via serviceSupabase
 		harness.log.length = 0;
 		const cancelPendingRes = await rideItemRoute.PUT(

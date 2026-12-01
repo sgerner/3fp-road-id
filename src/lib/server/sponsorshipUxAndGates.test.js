@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
+import { chromium } from 'playwright';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { createServer as createViteServer } from 'vite';
 import { HOST_GROUP_STATUS, getHostGroupBadgeMeta } from '../groups/hostGroupDirectory.js';
 import {
 	createOrUpdateEventSponsorshipRequestCore,
@@ -480,4 +485,733 @@ test('route and editor contracts: POST /api/rides returns sponsorshipWarning on 
 		'utf8'
 	);
 	assert.match(volunteerNewServerSource, /if\s*\(\s*!userId\s*\)\s*\{[\s\S]*?hostGroups:\s*\[\]/);
+});
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumForSponsorshipTests(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND, MAP i.pravatar.cc ~NOTFOUND'
+	];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright regression test');
+			return null;
+		}
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+test('browser regressions: repeated Unhosted selection preserves cancellation through save, and RideEditor + Volunteer builder preserve save error/retry with sessionStorage disabled or throwing', async (t) => {
+	const browser = await launchChromiumForSponsorshipTests(t);
+	if (!browser) return;
+
+	const viteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-sponsorship-reg-'));
+	/** @type {Map<string, any>} */
+	const fixtures = new Map();
+	let nextFixtureId = 1;
+	/** @param {any} payload */
+	const registerFixture = (payload) => {
+		const id = String(nextFixtureId++);
+		fixtures.set(id, payload);
+		return id;
+	};
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'http://127.0.0.1';
+			export const PUBLIC_MAPTILER_API_KEY = '';
+		`,
+		'$app/navigation': `
+			export const goto = async (url, opts) => {
+				if (typeof window !== 'undefined' && typeof window.__TEST_GOTO === 'function') {
+					return window.__TEST_GOTO(String(url), opts);
+				}
+			};
+			export const beforeNavigate = () => {};
+			export const afterNavigate = () => {};
+			export const replaceState = () => {};
+			export const refreshAll = async () => {};
+			export const invalidateAll = async () => {};
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/');
+				},
+				params: {},
+				data: {}
+			};
+		`,
+		'virtual:ride-flow-harness': `
+			import { mount, unmount } from 'svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+
+			const target = document.getElementById('app');
+			const cfg = window.__FIXTURE_DATA;
+			let currentApp = mount(RideEditor, {
+				target,
+				props: cfg.initialProps
+			});
+			window.__NAVIGATIONS = [];
+			window.__TEST_GOTO = async (url, opts) => {
+				window.__NAVIGATIONS.push({ url, opts });
+				if (cfg.throwOnGoto) {
+					throw new Error('Simulated navigation failure');
+				}
+				if (cfg.managePropsOnRedirect && url.endsWith('/manage')) {
+					await unmount(currentApp);
+					target.innerHTML = '';
+					currentApp = mount(RideEditor, {
+						target,
+						props: cfg.managePropsOnRedirect
+					});
+				}
+			};
+			window.__TEST_READY = true;
+		`,
+		'virtual:volunteer-flow-harness': `
+			import { mount, unmount } from 'svelte';
+			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
+			import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
+
+			const target = document.getElementById('app');
+			const cfg = window.__FIXTURE_DATA;
+			let currentApp = mount(VolunteerNewPage, {
+				target,
+				props: { data: cfg.newData }
+			});
+			window.__NAVIGATIONS = [];
+			window.__TEST_GOTO = async (url, opts) => {
+				window.__NAVIGATIONS.push({ url, opts });
+				if (cfg.throwOnGoto) {
+					throw new Error('Simulated volunteer navigation failure');
+				}
+				if (cfg.editDataOnRedirect && url.endsWith('/edit')) {
+					await unmount(currentApp);
+					target.innerHTML = '';
+					currentApp = mount(VolunteerEditPage, {
+						target,
+						props: { data: cfg.editDataOnRedirect }
+					});
+				}
+			};
+			window.__TEST_READY = true;
+		`
+	};
+
+	/** @type {import('vite').ViteDevServer | null} */
+	let vite = null;
+	let currentFixtureId = '';
+
+	/**
+	 * @param {http.IncomingMessage} req
+	 * @returns {Promise<string>}
+	 */
+	const readRequestBody = (req) =>
+		new Promise((resolveBody) => {
+			/** @type {Buffer[]} */
+			const chunks = [];
+			req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+			req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
+			req.on('error', () => resolveBody(''));
+		});
+
+	/**
+	 * @param {http.ServerResponse} res
+	 * @param {number} status
+	 * @param {any} body
+	 */
+	const sendJson = (res, status, body) => {
+		res.statusCode = status;
+		res.setHeader('content-type', 'application/json; charset=utf-8');
+		res.end(JSON.stringify(body));
+	};
+
+	const server = http.createServer(async (req, res) => {
+		try {
+			if (!vite) {
+				res.statusCode = 503;
+				res.end('Vite initializing');
+				return;
+			}
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname.startsWith('/api/')) {
+				let fixtureId = currentFixtureId;
+				const referer = req.headers.referer;
+				if (typeof referer === 'string') {
+					try {
+						fixtureId = new URL(referer).searchParams.get('id') || fixtureId;
+					} catch {
+						// Ignore malformed referer
+					}
+				}
+				const fixture = fixtures.get(fixtureId);
+				if (fixture && typeof fixture.handleApi === 'function') {
+					const rawBody = await readRequestBody(req);
+					await fixture.handleApi(req, res, url, rawBody, sendJson);
+					return;
+				}
+				sendJson(res, 200, { data: {} });
+				return;
+			}
+			if (url.pathname.startsWith('/__test/')) {
+				const id = url.searchParams.get('id') || '';
+				currentFixtureId = id;
+				const fixtureData = fixtures.get(id) || {};
+				const { handleApi: _omitHandler, ...serializableFixture } = fixtureData;
+				const serialized = JSON.stringify(serializableFixture).replace(/</g, '\\u003c');
+				const entry =
+					url.pathname === '/__test/ride-flow'
+						? 'virtual:ride-flow-harness'
+						: 'virtual:volunteer-flow-harness';
+				const rawHtml = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," /></head>
+<body>
+<div id="app"></div>
+<script>window.__FIXTURE_DATA = ${serialized};</script>
+<script type="module" src="/@id/__x00__${entry}"></script>
+</body></html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+			vite.middlewares(req, res, () => {
+				res.statusCode = 404;
+				res.end('Not found');
+			});
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(err instanceof Error ? err.stack : String(err));
+		}
+	});
+
+	await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', () => resolvePromise(null)));
+	const address = server.address();
+	const port = typeof address === 'object' && address ? address.port : 0;
+	const baseUrl = `http://127.0.0.1:${port}`;
+
+	vite = await createViteServer({
+		root: repoRoot,
+		cacheDir: viteCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': path.resolve(repoRoot, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/lib/components/ride/RideEditor.svelte',
+				'src/routes/volunteer/new/+page.svelte',
+				'src/routes/volunteer/[slug]/edit/+page.svelte'
+			],
+			include: ['leaflet', 'leaflet.markercluster', 'marked', 'sanitize-html']
+		},
+		plugins: [
+			{
+				name: 'sponsorship-reg-virtuals',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() })
+		],
+		server: { middlewareMode: true, hmr: { server }, watch: null }
+	});
+
+	/**
+	 * @param {import('playwright').BrowserContext} context
+	 * @param {string} targetUrl
+	 */
+	const gotoFixturePage = async (context, targetUrl) => {
+		/** @type {unknown} */
+		let lastError = null;
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			const page = await context.newPage();
+			let sawOutdatedOptimizeDep = false;
+			page.on('response', (res) => {
+				if (res.status() === 504) sawOutdatedOptimizeDep = true;
+			});
+			try {
+				await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+				if (sawOutdatedOptimizeDep) {
+					await vite?.waitForRequestsIdle?.();
+					await page.close().catch(() => {});
+					continue;
+				}
+				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
+					timeout: 30_000
+				});
+				return page;
+			} catch (err) {
+				lastError = err;
+				await vite?.waitForRequestsIdle?.().catch?.(() => {});
+				await page.close().catch(() => {});
+			}
+		}
+		throw lastError;
+	};
+
+	t.after(async () => {
+		await browser.close();
+		if (vite) await vite.close();
+		await new Promise((resolvePromise) => server.close(() => resolvePromise(null)));
+		fs.rmSync(viteCacheDir, { recursive: true, force: true });
+	});
+
+	const hostGroups = [
+		{
+			id: 'group-managed',
+			name: 'Tempe Bicycle Action Group',
+			slug: 'tbag',
+			city: 'Tempe',
+			stateRegion: 'AZ',
+			status: HOST_GROUP_STATUS.MANAGED,
+			selection_status: HOST_GROUP_STATUS.MANAGED,
+			isClaimed: true,
+			canManage: true
+		},
+		{
+			id: 'group-external',
+			name: 'Desert Wheelmen',
+			slug: 'desert-wheelmen',
+			city: 'Phoenix',
+			stateRegion: 'AZ',
+			status: HOST_GROUP_STATUS.EXTERNAL,
+			selection_status: HOST_GROUP_STATUS.EXTERNAL,
+			isClaimed: true,
+			canManage: false
+		}
+	];
+
+	// 1. Repeatedly selecting Unhosted in mounted RideEditor preserves persisted pending request and sends cancelPendingSponsorship: true on save (including after transient cancellation warning)
+	{
+		const context = await browser.newContext();
+		/** @type {any[]} */
+		const putBodies = [];
+		let putCount = 0;
+
+		const fixtureId = registerFixture({
+			/**
+			 * @param {http.IncomingMessage} req
+			 * @param {http.ServerResponse} res
+			 * @param {URL} url
+			 * @param {string} rawBody
+			 * @param {(res: http.ServerResponse, status: number, body: any) => void} replyJson
+			 */
+			handleApi(req, res, url, rawBody, replyJson) {
+				if (url.pathname === '/api/rides/ride-manage-1' && req.method === 'PUT') {
+					putCount += 1;
+					const body = JSON.parse(rawBody || '{}');
+					putBodies.push(body);
+					if (putCount === 1) {
+						replyJson(res, 200, {
+							data: {
+								activity: {
+									id: 'ride-manage-1',
+									slug: 'sunrise-loop',
+									host_user_id: null,
+									host_group_id: null
+								}
+							},
+							sponsorshipRequest: null,
+							sponsorshipWarning: 'Unable to cancel pending sponsorship request right now.'
+						});
+						return;
+					}
+					replyJson(res, 200, {
+						data: {
+							activity: {
+								id: 'ride-manage-1',
+								slug: 'sunrise-loop',
+								host_user_id: null,
+								host_group_id: null
+							}
+						},
+						sponsorshipRequest: null
+					});
+					return;
+				}
+				replyJson(res, 200, { data: {} });
+			},
+			initialProps: {
+				pageTitle: 'Manage Ride',
+				manageMode: true,
+				hostGroups,
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' },
+				initialRide: {
+					activity: {
+						id: 'ride-manage-1',
+						title: 'Sunrise Loop',
+						slug: 'sunrise-loop',
+						status: 'published',
+						timezone: 'America/Phoenix',
+						host_user_id: 'organizer-1',
+						host_group_id: null,
+						starts_at: '2026-12-10T15:00:00.000Z',
+						ends_at: '2026-12-10T17:00:00.000Z',
+						start_location_name: 'Civic Space Park',
+						start_latitude: 33.4526,
+						start_longitude: -112.074,
+						contact_email: 'alex@example.org'
+					},
+					rideDetails: {}
+				},
+				initialSponsorshipRequest: {
+					id: 'req-pending-1',
+					status: 'pending',
+					groupId: 'group-external',
+					groupName: 'Desert Wheelmen',
+					message: 'Please sponsor'
+				}
+			}
+		});
+
+		const page = await gotoFixturePage(context, `${baseUrl}/__test/ride-flow?id=${fixtureId}`);
+
+		const unhostedBtn = page.getByRole('button', { name: 'Unhosted ride', exact: true });
+		const hostedBtn = page.getByRole('button', { name: 'Hosted ride', exact: true });
+		const saveBtn = page.getByRole('button', { name: 'Save changes', exact: true }).first();
+
+		// Select Unhosted twice, toggle Hosted (verifying persisted pending request is still visible), then select Unhosted twice more
+		await unhostedBtn.click();
+		await unhostedBtn.click();
+		await hostedBtn.click();
+		assert.equal(await page.getByText('Desert Wheelmen', { exact: true }).isVisible(), true);
+		await unhostedBtn.click();
+		await unhostedBtn.click();
+
+		// First save: cancellation fails on server -> warning banner renders and state stays preserved
+		await saveBtn.click();
+		await page.getByRole('alert').waitFor({ state: 'visible' });
+		assert.equal(putBodies.length, 1);
+		assert.equal(putBodies[0].isHost, false);
+		assert.equal(putBodies[0].hostGroupId, null);
+		assert.equal(putBodies[0].cancelPendingSponsorship, true);
+		assert.match(
+			await page.getByRole('alert').innerText(),
+			/Unable to cancel pending sponsorship request right now/i
+		);
+
+		// Second save: still sends cancelPendingSponsorship: true and succeeds cleanly
+		await saveBtn.click();
+		await page.waitForFunction(() => {
+			const win = /** @type {any} */ (window);
+			return (win.__NAVIGATIONS?.length ?? 0) === 1;
+		});
+		assert.equal(putBodies.length, 2);
+		assert.equal(putBodies[1].isHost, false);
+		assert.equal(putBodies[1].cancelPendingSponsorship, true);
+
+		await context.close();
+	}
+
+	// 2. RideEditor create -> manage redirect AND navigation-throw fallback preserve save error/retry when sessionStorage is completely disabled / throwing
+	for (const throwOnGoto of [false, true]) {
+		const context = await browser.newContext();
+		await context.addInitScript(() => {
+			Object.defineProperty(window, 'sessionStorage', {
+				configurable: true,
+				get() {
+					throw new DOMException('sessionStorage is disabled', 'SecurityError');
+				}
+			});
+		});
+		/** @type {any[]} */
+		const retryBodies = [];
+
+		const fixtureId = registerFixture({
+			throwOnGoto,
+			/**
+			 * @param {http.IncomingMessage} req
+			 * @param {http.ServerResponse} res
+			 * @param {URL} url
+			 * @param {string} rawBody
+			 * @param {(res: http.ServerResponse, status: number, body: any) => void} replyJson
+			 */
+			handleApi(req, res, url, rawBody, replyJson) {
+				if (url.pathname === '/api/rides' && req.method === 'POST') {
+					replyJson(res, 201, {
+						data: {
+							activity: {
+								id: 'ride-created-no-storage',
+								slug: 'desert-dawn-ride',
+								title: 'Desert Dawn Ride',
+								host_user_id: 'organizer-1',
+								host_group_id: null
+							}
+						},
+						sponsorshipRequest: null,
+						sponsorshipWarning: 'Sponsorship queue temporarily unavailable.'
+					});
+					return;
+				}
+				if (url.pathname === '/api/event-sponsorship-requests' && req.method === 'POST') {
+					const payload = JSON.parse(rawBody || '{}');
+					retryBodies.push(payload);
+					replyJson(res, 201, {
+						data: {
+							id: 'req-retried-ride',
+							status: 'pending',
+							groupId: payload.groupId,
+							groupName: 'Desert Wheelmen',
+							message: payload.message
+						}
+					});
+					return;
+				}
+				replyJson(res, 200, { data: {} });
+			},
+			initialProps: {
+				pageTitle: 'New Ride',
+				manageMode: false,
+				hostGroups,
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' }
+			},
+			managePropsOnRedirect: {
+				pageTitle: 'Manage Ride',
+				manageMode: true,
+				hostGroups,
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' },
+				initialRide: {
+					activity: {
+						id: 'ride-created-no-storage',
+						title: 'Desert Dawn Ride',
+						slug: 'desert-dawn-ride',
+						status: 'published',
+						timezone: 'America/Phoenix',
+						host_user_id: 'organizer-1',
+						host_group_id: null,
+						starts_at: '2026-12-12T15:00:00.000Z',
+						ends_at: '2026-12-12T17:00:00.000Z',
+						start_location_name: 'Tempe Beach Park',
+						start_latitude: 33.43,
+						start_longitude: -111.94,
+						contact_email: 'alex@example.org'
+					},
+					rideDetails: {}
+				},
+				initialSponsorshipRequest: null
+			}
+		});
+
+		const page = await gotoFixturePage(context, `${baseUrl}/__test/ride-flow?id=${fixtureId}`);
+
+		await page.locator('#ride-host-organization').click();
+		await page.getByRole('option', { name: /Desert Wheelmen/i }).click();
+		await page
+			.locator('#ride-host-organization-sponsorship-note')
+			.fill('Co-host note preserved without sessionStorage');
+		await page.getByRole('button', { name: 'Create ride', exact: true }).first().click();
+
+		const alertLocator = page.getByRole('alert');
+		await alertLocator.waitFor({ state: 'visible' });
+		assert.match(await alertLocator.innerText(), /Sponsorship queue temporarily unavailable/i);
+
+		const retryBtn = page.getByRole('button', { name: /Retry sponsorship request/i });
+		assert.equal(await retryBtn.isVisible(), true);
+		assert.equal(await retryBtn.isDisabled(), false);
+
+		await retryBtn.click();
+		await page.waitForFunction(() => document.querySelectorAll('[role="alert"]').length === 0);
+		assert.deepEqual(retryBodies, [
+			{
+				eventType: 'ride',
+				eventId: 'ride-created-no-storage',
+				groupId: 'group-external',
+				message: 'Co-host note preserved without sessionStorage'
+			}
+		]);
+
+		await context.close();
+	}
+
+	// 3. Volunteer /volunteer/new -> /volunteer/[slug]/edit redirect AND navigation-throw fallback preserve save error/retry when sessionStorage throws on setItem / access
+	for (const throwOnGoto of [false, true]) {
+		const context = await browser.newContext();
+		await context.addInitScript(() => {
+			Storage.prototype.setItem = () => {
+				throw new DOMException('Quota exceeded', 'QuotaExceededError');
+			};
+			Storage.prototype.getItem = () => {
+				throw new DOMException('Storage blocked', 'SecurityError');
+			};
+		});
+		/** @type {any[]} */
+		const sponsorshipPosts = [];
+		let attempt = 0;
+
+		const fixtureId = registerFixture({
+			throwOnGoto,
+			/**
+			 * @param {http.IncomingMessage} req
+			 * @param {http.ServerResponse} res
+			 * @param {URL} url
+			 * @param {string} rawBody
+			 * @param {(res: http.ServerResponse, status: number, body: any) => void} replyJson
+			 */
+			handleApi(req, res, url, rawBody, replyJson) {
+				if (url.pathname.startsWith('/api/v1/')) {
+					if (req.method === 'GET') {
+						replyJson(res, 200, { data: [] });
+						return;
+					}
+					if (
+						(url.pathname.endsWith('/volunteer-events') ||
+							url.pathname.endsWith('/volunteer_events')) &&
+						req.method === 'POST'
+					) {
+						const reqBody = JSON.parse(rawBody || '{}');
+						replyJson(res, 201, {
+							data: {
+								id: 'vol-created-no-storage',
+								slug: 'canal-stewards-day',
+								title: reqBody.title || 'Canal Stewards Day',
+								status: reqBody.status || 'published'
+							}
+						});
+						return;
+					}
+					replyJson(res, 201, { data: { id: 'child-row-1' } });
+					return;
+				}
+				if (url.pathname === '/api/event-sponsorship-requests' && req.method === 'POST') {
+					attempt += 1;
+					const body = JSON.parse(rawBody || '{}');
+					sponsorshipPosts.push(body);
+					if (attempt === 1) {
+						replyJson(res, 503, {
+							error: 'Event sponsorship service unavailable during create.'
+						});
+						return;
+					}
+					replyJson(res, 201, {
+						data: {
+							id: 'req-vol-retried',
+							status: 'pending',
+							groupId: body.groupId,
+							groupName: 'Desert Wheelmen',
+							message: body.message
+						}
+					});
+					return;
+				}
+				replyJson(res, 200, { data: {} });
+			},
+			newData: {
+				hostGroups,
+				ownerGroupIds: ['group-managed'],
+				eventTypes: [
+					{ slug: 'ride', event_type: 'Community Ride', description: 'Group ride support' }
+				],
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' },
+				isAdmin: false
+			},
+			editDataOnRedirect: {
+				hostGroups,
+				ownerGroupIds: ['group-managed'],
+				eventTypes: [
+					{ slug: 'ride', event_type: 'Community Ride', description: 'Group ride support' }
+				],
+				currentUser: { id: 'organizer-1', email: 'alex@example.org' },
+				isAdmin: false,
+				event: {
+					id: 'vol-created-no-storage',
+					slug: 'canal-stewards-day',
+					title: 'Canal Stewards Day',
+					summary: 'Cleanup crew',
+					description: 'Cleanup along the canal',
+					event_type_slug: 'ride',
+					host_group_id: null,
+					event_start: '2026-12-15T15:00:00.000Z',
+					event_end: '2026-12-15T18:00:00.000Z',
+					timezone: 'America/Phoenix',
+					status: 'published'
+				},
+				opportunities: [],
+				customQuestions: [],
+				eventEmails: [],
+				activeSponsorshipRequest: null
+			}
+		});
+
+		const page = await gotoFixturePage(context, `${baseUrl}/__test/volunteer-flow?id=${fixtureId}`);
+
+		await page.locator('#event-title').fill('Canal Stewards Day');
+		await page.locator('#event-start').fill('2026-12-15T08:00');
+		await page.locator('#volunteer-host-organization').click();
+		await page.getByRole('option', { name: /Desert Wheelmen/i }).click();
+		await page
+			.locator('#volunteer-host-organization-sponsorship-note')
+			.fill('Volunteer note preserved with throwing storage');
+
+		await page
+			.locator('#volunteer-form-action-bar')
+			.getByRole('button', { name: /Publish/i })
+			.click();
+
+		const alertLocator = page.getByRole('alert');
+		await alertLocator.waitFor({ state: 'visible' });
+		assert.match(
+			await alertLocator.innerText(),
+			/Event sponsorship service unavailable during create/i
+		);
+
+		const retryBtn = page.getByRole('button', { name: /Retry sponsorship request/i });
+		assert.equal(await retryBtn.isVisible(), true);
+		assert.equal(await retryBtn.isDisabled(), false);
+
+		await retryBtn.click();
+		await page.waitForFunction(() => document.querySelectorAll('[role="alert"]').length === 0);
+		assert.equal(sponsorshipPosts.length, 2);
+		assert.deepEqual(sponsorshipPosts[1], {
+			eventType: 'volunteer',
+			eventId: 'vol-created-no-storage',
+			groupId: 'group-external',
+			message: 'Volunteer note preserved with throwing storage'
+		});
+
+		await context.close();
+	}
 });

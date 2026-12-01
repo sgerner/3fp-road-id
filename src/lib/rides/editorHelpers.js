@@ -187,13 +187,15 @@ export function resolveInitialRideHostedMode(initialRide, initialSponsorshipRequ
 
 /**
  * Apply the flat RideEditor hosting toggle, clearing organization and sponsorship
- * fields when switching to unhosted community mode.
+ * fields when switching to unhosted community mode while preserving any persisted
+ * active sponsorship request until server-side cancellation succeeds.
  *
  * @param {{
  *   form: Record<string, any>,
  *   sponsorshipGroupId?: string,
  *   sponsorshipMessage?: string,
  *   activeSponsorshipRequest?: Record<string, any> | null,
+ *   cancelPendingSponsorship?: boolean,
  *   manageMode?: boolean
  * }} state
  * @param {boolean} hosted
@@ -202,10 +204,12 @@ export function resolveInitialRideHostedMode(initialRide, initialSponsorshipRequ
  *   form: Record<string, any>,
  *   sponsorshipGroupId: string,
  *   sponsorshipMessage: string,
+ *   activeSponsorshipRequest: Record<string, any> | null,
  *   cancelPendingSponsorship: boolean
  * }}
  */
 export function applyRideHostingMode(state, hosted) {
+	const persistedRequest = state.activeSponsorshipRequest ?? null;
 	if (hosted) {
 		return {
 			isHostedMode: true,
@@ -215,12 +219,13 @@ export function applyRideHostingMode(state, hosted) {
 			},
 			sponsorshipGroupId: state.sponsorshipGroupId || '',
 			sponsorshipMessage: state.sponsorshipMessage || '',
+			activeSponsorshipRequest: persistedRequest,
 			cancelPendingSponsorship: false
 		};
 	}
 
 	const hadPendingSponsorship = Boolean(
-		state.manageMode && state.activeSponsorshipRequest?.status === 'pending'
+		persistedRequest?.status === 'pending' || state.cancelPendingSponsorship
 	);
 	return {
 		isHostedMode: false,
@@ -231,6 +236,7 @@ export function applyRideHostingMode(state, hosted) {
 		},
 		sponsorshipGroupId: '',
 		sponsorshipMessage: '',
+		activeSponsorshipRequest: persistedRequest,
 		cancelPendingSponsorship: hadPendingSponsorship
 	};
 }

@@ -449,15 +449,17 @@
 		saving = true;
 		geocodeError = '';
 		try {
-			const endpoint = manageMode ? `/api/rides/${rideId}` : '/api/rides';
+			const targetRideId = rideId || createdRideId;
+			const isUpdatingExisting = manageMode || Boolean(targetRideId);
+			const endpoint = isUpdatingExisting ? `/api/rides/${targetRideId}` : '/api/rides';
 			await ensureGeocodedForm();
 			const payload = buildPayload();
-			if (manageMode && applyFromOccurrenceStart) {
+			if (isUpdatingExisting && applyFromOccurrenceStart) {
 				payload.cutoffStart = applyFromOccurrenceStart;
 			}
 
 			const response = await fetch(endpoint, {
-				method: manageMode ? 'PUT' : 'POST',
+				method: isUpdatingExisting ? 'PUT' : 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
@@ -471,7 +473,6 @@
 			if (payload.sponsorshipGroupId && form.hostGroupId) {
 				form = { ...form, hostGroupId: '' };
 			}
-			cancelPendingSponsorship = false;
 
 			const failedSponsorship = Boolean(
 				result?.sponsorshipWarning || (payload.sponsorshipGroupId && !result?.sponsorshipRequest)
@@ -480,49 +481,81 @@
 				const warningText =
 					result?.sponsorshipWarning ||
 					'Ride saved under personal hosting, but the sponsorship request could not be sent.';
+				sponsorshipWarning = warningText;
 				if (!manageMode && slug) {
-					stashSponsorshipRecoveryHandoff('ride', slug, {
-						groupId: sponsorshipGroupId,
-						message: sponsorshipMessage,
-						warning: warningText
-					});
-					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
-						replace: true
-					});
+					let stashed = false;
+					try {
+						stashed = stashSponsorshipRecoveryHandoff('ride', slug, {
+							groupId: sponsorshipGroupId,
+							message: sponsorshipMessage,
+							warning: warningText
+						});
+					} catch {
+						stashed = false;
+					}
+					if (stashed) {
+						try {
+							await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
+								replace: true
+							});
+						} catch {
+							// Keep inline sponsorshipWarning + createdRideId retry banner active on the current view.
+						}
+					}
 					return;
 				}
 				if (manageMode && slug && slug !== rideSlug) {
-					stashSponsorshipRecoveryHandoff('ride', slug, {
-						groupId: sponsorshipGroupId,
-						message: sponsorshipMessage,
-						warning: warningText
-					});
-					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
-						replace: true
-					});
+					let stashed = false;
+					try {
+						stashed = stashSponsorshipRecoveryHandoff('ride', slug, {
+							groupId: sponsorshipGroupId,
+							message: sponsorshipMessage,
+							warning: warningText
+						});
+					} catch {
+						stashed = false;
+					}
+					if (stashed) {
+						try {
+							await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}/manage`, {
+								replace: true
+							});
+						} catch {
+							// Keep inline sponsorshipWarning + retry banner active on the current view.
+						}
+					}
 					return;
 				}
-				sponsorshipWarning = warningText;
 				return;
 			}
 
+			cancelPendingSponsorship = false;
 			sponsorshipWarning = '';
 			if (result?.sponsorshipRequest) {
 				activeSponsorshipRequest = result.sponsorshipRequest;
 				sponsorshipGroupId = '';
 				sponsorshipMessage = '';
+			} else if (
+				(payload.cancelPendingSponsorship || payload.hostGroupId) &&
+				activeSponsorshipRequest?.status === 'pending'
+			) {
+				activeSponsorshipRequest = null;
 			}
 			saveSuccess = result?.sponsorshipRequest
-				? manageMode
+				? isUpdatingExisting
 					? 'Ride updated under personal hosting and sponsorship request sent.'
 					: 'Ride created under personal hosting and sponsorship request sent.'
-				: manageMode
+				: isUpdatingExisting
 					? 'Ride updated.'
 					: 'Ride created.';
 			if (slug) {
-				await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
-					replace: manageMode
-				});
+				try {
+					await navigateAfterMutation(`/ride/${encodeURIComponent(slug)}`, {
+						replace: isUpdatingExisting
+					});
+				} catch {
+					// Preserve saveSuccess on the current view if client navigation fails.
+				}
 			}
 		} catch (error) {
 			saveError = error.message || 'Unable to save ride.';
@@ -1095,6 +1128,7 @@
 	);
 
 	let initializedFromProps = $state(false);
+	let lastConsumedHandoffSlug = $state('');
 
 	$effect(() => {
 		return assistantContext.register(() => ({
@@ -1117,26 +1151,33 @@
 		if (initializedFromProps) return;
 		const nextForm = initializeForm(initialRide);
 		let nextHostedMode = resolveInitialRideHostedMode(initialRide, initialSponsorshipRequest);
+		let nextCancelPendingSponsorship = false;
 		let nextSponsorshipGroupId = '';
 		let nextSponsorshipMessage = '';
 		let nextSponsorshipWarning = '';
 
 		const currentSlug = initialRide?.activity?.slug || '';
 		if (manageMode && currentSlug) {
+			lastConsumedHandoffSlug = currentSlug;
 			const handoff = consumeSponsorshipRecoveryHandoff('ride', currentSlug);
 			if (handoff) {
 				nextSponsorshipGroupId = handoff.groupId;
 				nextSponsorshipMessage = handoff.message;
 				nextSponsorshipWarning = handoff.warning;
-				nextHostedMode = true;
-				nextForm.isHost = true;
-				nextForm.hostGroupId = '';
+				if (handoff.groupId) {
+					nextHostedMode = true;
+					nextForm.isHost = true;
+					nextForm.hostGroupId = '';
+				} else if (initialSponsorshipRequest?.status === 'pending' && !nextForm.isHost) {
+					nextHostedMode = false;
+					nextCancelPendingSponsorship = true;
+				}
 			}
 		}
 
 		form = nextForm;
 		isHostedMode = nextHostedMode;
-		cancelPendingSponsorship = false;
+		cancelPendingSponsorship = nextCancelPendingSponsorship;
 		sponsorshipGroupId = nextSponsorshipGroupId;
 		sponsorshipMessage = nextSponsorshipMessage;
 		sponsorshipWarning = nextSponsorshipWarning;
@@ -1160,6 +1201,25 @@
 		if (!initializedFromProps) return;
 		if (!localHostGroups.length && Array.isArray(hostGroups) && hostGroups.length) {
 			localHostGroups = [...hostGroups];
+		}
+	});
+
+	$effect(() => {
+		if (!initializedFromProps || !manageMode || !rideSlug) return;
+		if (rideSlug === lastConsumedHandoffSlug) return;
+		lastConsumedHandoffSlug = rideSlug;
+		const handoff = consumeSponsorshipRecoveryHandoff('ride', rideSlug);
+		if (handoff) {
+			sponsorshipGroupId = handoff.groupId;
+			sponsorshipMessage = handoff.message;
+			sponsorshipWarning = handoff.warning;
+			if (handoff.groupId) {
+				isHostedMode = true;
+				form = { ...form, isHost: true, hostGroupId: '' };
+			} else if (activeSponsorshipRequest?.status === 'pending' && !form.isHost) {
+				isHostedMode = false;
+				cancelPendingSponsorship = true;
+			}
 		}
 	});
 
@@ -1218,6 +1278,7 @@
 				sponsorshipGroupId,
 				sponsorshipMessage,
 				activeSponsorshipRequest,
+				cancelPendingSponsorship,
 				manageMode
 			},
 			hosted
@@ -1226,12 +1287,10 @@
 		form = next.form;
 		sponsorshipGroupId = next.sponsorshipGroupId;
 		sponsorshipMessage = next.sponsorshipMessage;
+		activeSponsorshipRequest = next.activeSponsorshipRequest;
 		cancelPendingSponsorship = next.cancelPendingSponsorship;
 		if (!hosted) {
 			sponsorshipWarning = '';
-			if (activeSponsorshipRequest?.status === 'pending') {
-				activeSponsorshipRequest = null;
-			}
 		}
 	}
 
@@ -1307,7 +1366,11 @@
 			>
 				<div class="min-w-0 space-y-1">
 					<p class="m-0 font-black uppercase">
-						Ride saved under personal hosting — sponsorship request not sent
+						{#if cancelPendingSponsorship}
+							Ride saved — pending sponsorship request could not be cancelled
+						{:else}
+							Ride saved under personal hosting — sponsorship request not sent
+						{/if}
 					</p>
 					<p class="m-0 text-xs font-medium">{sponsorshipWarning}</p>
 				</div>
@@ -1505,8 +1568,12 @@
 											if (nextReq) {
 												sponsorshipWarning = '';
 											}
-											if (nextReq?.status === 'pending' && form.hostGroupId) {
-												form = { ...form, hostGroupId: '' };
+											if (nextReq?.status === 'pending') {
+												cancelPendingSponsorship = false;
+												isHostedMode = true;
+												if (!form.isHost || form.hostGroupId) {
+													form = { ...form, isHost: true, hostGroupId: '' };
+												}
 											}
 										}}
 										onGroupClaimed={handleGroupClaimed}

@@ -791,6 +791,7 @@ export async function syncRideRelationsAndSchedule(
  *   sponsorshipMessage?: string,
  *   hostGroupId?: string | null,
  *   cancelPendingSponsorship?: boolean,
+ *   isUnhosted?: boolean,
  *   allowCancelPending?: boolean,
  *   includeSponsorshipWarning?: boolean,
  *   warningLabel?: string,
@@ -798,7 +799,13 @@ export async function syncRideRelationsAndSchedule(
  * }} options
  * @param {{
  *   createOrUpdateEventSponsorshipRequest?: typeof createOrUpdateEventSponsorshipRequest,
- *   cancelPendingSponsorshipRequestsForEvent?: typeof cancelPendingSponsorshipRequestsForEvent
+ *   cancelPendingSponsorshipRequestsForEvent?: (
+ *     options?: {
+ *       serviceSupabase?: any,
+ *       activityEventId?: string | null,
+ *       volunteerEventId?: string | null
+ *     }
+ *   ) => Promise<{ ok?: boolean, error?: string } | void>
  * }} [dependencies]
  * @returns {Promise<{ sponsorshipRequest: any, sponsorshipWarning: string }>}
  */
@@ -812,6 +819,7 @@ export async function dispatchRideSponsorship(
 		sponsorshipMessage = '',
 		hostGroupId = null,
 		cancelPendingSponsorship = false,
+		isUnhosted = false,
 		allowCancelPending = false,
 		includeSponsorshipWarning = false,
 		warningLabel = 'Ride saved, but sponsorship request returned error:',
@@ -854,11 +862,25 @@ export async function dispatchRideSponsorship(
 				}
 			}
 		}
-	} else if (allowCancelPending && (hostGroupId || cancelPendingSponsorship) && serviceSupabase) {
-		await cancelPendingSponsorshipsFn({
-			serviceSupabase,
-			activityEventId
-		});
+	} else if (allowCancelPending && (hostGroupId || cancelPendingSponsorship || isUnhosted)) {
+		if (!serviceSupabase) {
+			if (cancelPendingSponsorship && includeSponsorshipWarning) {
+				sponsorshipWarning = 'Sponsorship cancellation is temporarily unavailable.';
+			}
+		} else {
+			const cancelResult = await cancelPendingSponsorshipsFn({
+				serviceSupabase,
+				activityEventId
+			});
+			if (
+				(cancelPendingSponsorship || isUnhosted) &&
+				cancelResult?.ok === false &&
+				includeSponsorshipWarning
+			) {
+				sponsorshipWarning =
+					cancelResult.error || 'Unable to cancel pending sponsorship request right now.';
+			}
+		}
 	}
 
 	return {
@@ -954,7 +976,13 @@ export async function loadSavedRideResponse(
  *   ) => Promise<any>,
  *   refreshActivityNextOccurrence?: typeof refreshActivityNextOccurrence,
  *   createOrUpdateEventSponsorshipRequest?: typeof createOrUpdateEventSponsorshipRequest,
- *   cancelPendingSponsorshipRequestsForEvent?: typeof cancelPendingSponsorshipRequestsForEvent,
+ *   cancelPendingSponsorshipRequestsForEvent?: (
+ *     options?: {
+ *       serviceSupabase?: any,
+ *       activityEventId?: string | null,
+ *       volunteerEventId?: string | null
+ *     }
+ *   ) => Promise<{ ok?: boolean, error?: string } | void>,
  *   loadRideBySlug?: typeof loadRideBySlug
  * }} [dependencies]
  * @returns {Promise<Response>}
@@ -1034,6 +1062,12 @@ export async function finalizeRideMutation(
 		dependencies
 	);
 
+	const isSavedUnhosted =
+		isUpdate &&
+		!sponsorshipGroupId &&
+		!payload.activity.host_group_id &&
+		scheduleActivity?.host_user_id === null;
+
 	const { sponsorshipRequest, sponsorshipWarning } = await dispatchRideSponsorship(
 		{
 			supabase,
@@ -1044,6 +1078,7 @@ export async function finalizeRideMutation(
 			sponsorshipMessage,
 			hostGroupId: payload.activity.host_group_id,
 			cancelPendingSponsorship,
+			isUnhosted: isSavedUnhosted,
 			allowCancelPending: resolvedAllowCancelPending,
 			includeSponsorshipWarning: resolvedIncludeWarning,
 			warningLabel: resolvedWarningLabel,

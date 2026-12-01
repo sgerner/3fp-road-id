@@ -394,13 +394,17 @@ export async function loadActiveEventSponsorshipRequestCore({
  *   activityEventId?: string | null,
  *   volunteerEventId?: string | null
  * }} [options]
+ * @returns {Promise<{ ok: boolean, error?: string }>}
  */
 export async function cancelPendingSponsorshipRequestsForEventCore({
 	serviceSupabase = null,
 	activityEventId = null,
 	volunteerEventId = null
 } = {}) {
-	if (!serviceSupabase || (!activityEventId && !volunteerEventId)) return;
+	if (!activityEventId && !volunteerEventId) return { ok: true };
+	if (!serviceSupabase) {
+		return { ok: false, error: 'Sponsorship cancellation is temporarily unavailable.' };
+	}
 	const nowIso = new Date().toISOString();
 	try {
 		let query = serviceSupabase
@@ -414,13 +418,20 @@ export async function cancelPendingSponsorshipRequestsForEventCore({
 			query = query.eq('volunteer_event_id', volunteerEventId);
 		}
 		const { error } = await query;
-		if (error && !isMissingSponsorshipSchemaError(error)) {
+		if (error) {
+			if (isMissingSponsorshipSchemaError(error)) {
+				return { ok: true };
+			}
 			console.warn('Unable to cancel superseded sponsorship requests', error);
+			return { ok: false, error: 'Unable to cancel pending sponsorship request right now.' };
 		}
+		return { ok: true };
 	} catch (error) {
-		if (!isMissingSponsorshipSchemaError(error)) {
-			console.warn('Unable to cancel superseded sponsorship requests', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return { ok: true };
 		}
+		console.warn('Unable to cancel superseded sponsorship requests', error);
+		return { ok: false, error: 'Unable to cancel pending sponsorship request right now.' };
 	}
 }
 
@@ -568,13 +579,17 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		return { ok: false, status: 400, error: 'Unable to create sponsorship request.' };
 	}
 
-	if (targetEvent.host_group_id !== null) {
+	if (
+		targetEvent.host_group_id !== null ||
+		(normalizedType === 'ride' && targetEvent.host_user_id === null)
+	) {
 		const tableName = normalizedType === 'ride' ? 'activity_events' : 'volunteer_events';
+		const nextHostUserId = targetEvent.host_user_id || user.id;
 		const { error: resetHostGroupError } = await serviceSupabase
 			.from(tableName)
 			.update({
 				host_group_id: null,
-				host_user_id: targetEvent.host_user_id || user.id,
+				host_user_id: nextHostUserId,
 				updated_at: nowIso
 			})
 			.eq('id', normalizedEventId);
@@ -586,6 +601,7 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 			return { ok: false, status: 400, error: 'Unable to update event hosting state.' };
 		}
 		targetEvent.host_group_id = null;
+		targetEvent.host_user_id = nextHostUserId;
 	}
 
 	if (existingPending && String(existingPending.group_id) === String(group.id)) {
@@ -1333,6 +1349,22 @@ export async function reviewEventSponsorshipRequestCore({
 	const targetEvent = await loadTargetEvent(serviceSupabase, eventType, eventId).catch(() => null);
 	if (!targetEvent) {
 		return { ok: false, status: 404, error: 'The requested event is no longer available.' };
+	}
+	if (
+		eventType === 'ride' &&
+		normalizedDecision === 'approve' &&
+		targetEvent.host_user_id === null &&
+		!targetEvent.host_group_id
+	) {
+		await cancelPendingSponsorshipRequestsForEventCore({
+			serviceSupabase,
+			activityEventId: eventId
+		});
+		return {
+			ok: false,
+			status: 409,
+			error: 'This ride is unhosted and can no longer be attached through a sponsorship request.'
+		};
 	}
 
 	const nowIso = new Date().toISOString();

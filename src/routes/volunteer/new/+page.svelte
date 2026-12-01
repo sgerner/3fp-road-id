@@ -212,6 +212,7 @@
 	let sponsorshipWarning = $state('');
 	let sponsorshipRetrying = $state(false);
 	let createdEventIdForRetry = $state('');
+	let createdEventSlugForRetry = $state('');
 	let slugUpdateToken = 0;
 	let slugDebounce;
 	let slugCheckInFlight = $state(false);
@@ -299,6 +300,7 @@
 	async function retrySponsorshipRequest() {
 		if (!createdEventIdForRetry || !sponsorshipGroupId || sponsorshipRetrying) return;
 		sponsorshipRetrying = true;
+		saveError = '';
 		try {
 			const response = await fetch('/api/event-sponsorship-requests', {
 				method: 'POST',
@@ -314,8 +316,17 @@
 			if (!response.ok) {
 				throw new Error(result?.error || 'Unable to send sponsorship request right now.');
 			}
+			sponsorshipGroupId = '';
+			sponsorshipMessage = '';
 			sponsorshipWarning = '';
 			saveSuccess = 'Sponsorship request sent.';
+			if (createdEventSlugForRetry) {
+				const destination =
+					eventDetails.status === 'published'
+						? `/volunteer/${encodeURIComponent(createdEventSlugForRetry)}`
+						: `/volunteer/${encodeURIComponent(createdEventSlugForRetry)}/edit`;
+				await goto(destination, { replaceState: true }).catch(() => {});
+			}
 		} catch (error) {
 			sponsorshipWarning = error?.message || 'Unable to send sponsorship request right now.';
 		} finally {
@@ -1443,6 +1454,24 @@
 
 	async function handleSubmit(targetStatus = 'published') {
 		if (saving || navigatingAfterSave) return;
+		if (createdEventIdForRetry) {
+			if (sponsorshipGroupId) {
+				await retrySponsorshipRequest();
+				return;
+			}
+			if (createdEventSlugForRetry) {
+				navigatingAfterSave = true;
+				try {
+					await goto(`/volunteer/${encodeURIComponent(createdEventSlugForRetry)}/edit`, {
+						replaceState: true
+					});
+					return;
+				} catch {
+					navigatingAfterSave = false;
+				}
+			}
+			return;
+		}
 		saving = true;
 		saveError = '';
 		saveSuccess = '';
@@ -1609,24 +1638,33 @@
 
 			if (sponsorshipFailedWarning) {
 				createdEventIdForRetry = String(eventId);
+				createdEventSlugForRetry = String(createdEvent.slug || '');
 				sponsorshipWarning = sponsorshipFailedWarning;
 				isDirty = false;
 				if (createdEvent.slug) {
-					stashSponsorshipRecoveryHandoff('volunteer', createdEvent.slug, {
-						groupId: sponsorshipGroupId,
-						message: sponsorshipMessage,
-						warning: sponsorshipFailedWarning
-					});
-					navigatingAfterSave = true;
-					if (slugDebounce) clearTimeout(slugDebounce);
+					let stashed = false;
 					try {
-						await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}/edit`, {
-							replaceState: true
+						stashed = stashSponsorshipRecoveryHandoff('volunteer', createdEvent.slug, {
+							groupId: sponsorshipGroupId,
+							message: sponsorshipMessage,
+							warning: sponsorshipFailedWarning
 						});
-						return;
-					} catch (navError) {
-						navigatingAfterSave = false;
-						throw navError;
+					} catch {
+						stashed = false;
+					}
+					if (stashed) {
+						navigatingAfterSave = true;
+						if (slugDebounce) clearTimeout(slugDebounce);
+						try {
+							await goto(`/volunteer/${encodeURIComponent(createdEvent.slug)}/edit`, {
+								replaceState: true
+							});
+							return;
+						} catch {
+							// Keep inline sponsorshipWarning + retry banner active on the current view.
+						} finally {
+							navigatingAfterSave = false;
+						}
 					}
 				}
 				return;

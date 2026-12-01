@@ -208,7 +208,7 @@
 		}
 
 		const targetSlug = eventRecordInitial.slug || eventDetails.slug;
-		if (targetSlug && !activeSponsorshipRequest) {
+		if (targetSlug && activeSponsorshipRequest?.status !== 'pending') {
 			const handoff = consumeSponsorshipRecoveryHandoff('volunteer', targetSlug);
 			if (handoff) {
 				sponsorshipGroupId = handoff.groupId;
