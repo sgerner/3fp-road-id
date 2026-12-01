@@ -5,6 +5,7 @@ import {
 	isProtectedLearnCatalogArticle,
 	SAFETY_REPORT_CATEGORY_SLUG
 } from '#lib/server/learnCatalog.js';
+import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
 import { enforceRateLimit } from '#lib/server/security.js';
 
 const LEARN_SEARCH_MAX_QUERY_LENGTH = 160;
@@ -650,7 +651,7 @@ function rankLearnSearchCatalog({
 
 	const scored = [];
 	for (const article of articles) {
-		if (!article || article.is_published === false) continue;
+		if (!article || article.is_published === false || isPlaceholderLearnArticle(article)) continue;
 		if (
 			normalizedCategorySlug &&
 			normalizedCategorySlug !== 'all' &&
@@ -807,7 +808,7 @@ export async function searchLearnArticles({
 	const chunksByArticleId = new Map();
 
 	const addArticle = (row) => {
-		if (!row?.id) return;
+		if (!row?.id || isPlaceholderLearnArticle(row)) return;
 		articleMap.set(String(row.id), row);
 	};
 	const addChunk = (chunk) => {

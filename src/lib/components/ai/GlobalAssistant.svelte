@@ -15,7 +15,8 @@
 	import {
 		getAssistantTriggerSuffix,
 		matchSafetyReportTemplates,
-		normalizeReportTopicLabel
+		normalizeReportTopicLabel,
+		tokenizeReportCitations
 	} from '#lib/ai/assistantHelpers.js';
 	import {
 		normalizeAssistantHref,
@@ -598,8 +599,12 @@
 		closeAssistant();
 	}
 
-	function handleReportCitationClick(event, targetId) {
-		event.preventDefault();
+	/**
+	 * @param {string} targetId
+	 * @param {MouseEvent | null} [event]
+	 */
+	function openTarget(targetId, event = null) {
+		event?.preventDefault();
 		const cleanId = String(targetId || '')
 			.replace(/^#/, '')
 			.trim();
@@ -614,14 +619,19 @@
 				return;
 			}
 			const target = document.getElementById(cleanId);
-			if (!target) return;
+			if (!target) {
+				if (window.location.pathname !== '/learn/safer-cycling-better-messages') {
+					window.location.assign(`/learn/safer-cycling-better-messages#${cleanId}`);
+				}
+				return;
+			}
 			/** @type {HTMLElement | null} */
 			let ancestor = target;
 			while (ancestor) {
 				if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 				ancestor = ancestor.parentElement;
 			}
-			window.history.replaceState(null, '', `#${cleanId}`);
+			window.history.pushState(window.history.state, '', `#${cleanId}`);
 			target.scrollIntoView({
 				behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
 					? 'instant'
@@ -629,6 +639,31 @@
 				block: 'start'
 			});
 		});
+	}
+
+	function handleReportCitationClick(event, targetId) {
+		openTarget(targetId, event);
+	}
+
+	/**
+	 * @param {AssistantMessage} entry
+	 */
+	function getSafetyReportMessageSegments(entry) {
+		/** @type {string[]} */
+		const knownIds = [];
+		if (Array.isArray(pageConfig?.report?.sources)) {
+			for (const src of pageConfig.report.sources) {
+				const rec = String(src?.record || src?.id || '').trim();
+				if (rec) knownIds.push(rec);
+			}
+		}
+		if (Array.isArray(entry?.reportEvidence?.sources)) {
+			for (const src of entry.reportEvidence.sources) {
+				const rec = String(src?.record || '').trim();
+				if (rec) knownIds.push(rec);
+			}
+		}
+		return tokenizeReportCitations(entry?.content || '', knownIds.length ? knownIds : null);
 	}
 
 	function markRecommendationSaved(key) {
@@ -1254,6 +1289,19 @@
 							<div class="assistant-message-copy m-0 text-sm leading-relaxed break-words">
 								{#if entry.id === 'welcome' && messages.length === 1}
 									{@html renderAssistantMessageHtml(activeModeMeta?.welcome || entry.content)}
+								{:else if entry.role === 'assistant' && entry.mode === 'safety-report'}
+									<p class="m-0 whitespace-pre-line">
+										{#each getSafetyReportMessageSegments(entry) as segment}
+											{#if segment.type === 'citation'}
+												<a
+													href={`#${segment.targetId}`}
+													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mx-0.5 inline-flex items-center px-1.5 py-0.5 text-[11px] font-black uppercase no-underline transition"
+													onclick={(event) => openTarget(segment.targetId, event)}
+													>{segment.label}</a
+												>
+											{:else}{segment.value}{/if}
+										{/each}
+									</p>
 								{:else}
 									{@html renderAssistantMessageHtml(entry.content)}
 								{/if}

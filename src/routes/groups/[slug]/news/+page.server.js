@@ -1,13 +1,10 @@
 import { error } from '@sveltejs/kit';
 import {
-	buildGroupNewsView,
 	getGroupBySlug,
 	getGroupNewsClient,
-	getGroupNewsProfilesMap,
 	getGroupNewsPublicReadClient,
 	getPublicGroupBySlug,
-	listPublicGroupNewsPosts,
-	listPublishedGroupNewsPosts
+	loadGroupNewsArchive
 } from '#lib/server/groupNews';
 
 export const load = async ({ params, cookies, url }) => {
@@ -22,26 +19,22 @@ export const load = async ({ params, cookies, url }) => {
 		throw error(404, 'Group not found.');
 	}
 
-	const posts = isAuthenticated
-		? await listPublishedGroupNewsPosts(supabase, group.id)
-		: await listPublicGroupNewsPosts(readClient, group.id);
-	const profileIds = Array.from(
-		new Set(
-			posts
-				.flatMap((post) => [post.created_by_user_id, post.updated_by_user_id])
-				.filter((value) => Boolean(value))
-		)
-	);
-	const profiles = await getGroupNewsProfilesMap(readClient, profileIds);
-	const postViews = await Promise.all(posts.map((post) => buildGroupNewsView(post, { profiles })));
+	const requestedPage = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
+	const search = url.searchParams.get('q') || '';
 	const requestedSlug = (url.searchParams.get('open') || '').trim();
-	const initialOpenSlug = postViews.some((post) => post.slug === requestedSlug)
-		? requestedSlug
-		: '';
+
+	const archive = await loadGroupNewsArchive(readClient, group.id, {
+		isPublic: !isAuthenticated,
+		page: requestedPage,
+		pageSize: 24,
+		search,
+		openSlug: requestedSlug
+	});
+	const initialOpenSlug = archive.openPost?.slug || '';
 
 	return {
 		group,
-		posts: postViews,
+		...archive,
 		initialOpenSlug,
 		can_edit: false
 	};
