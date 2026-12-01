@@ -1,4 +1,5 @@
 <script>
+	import LegalClauseRow from '#lib/components/legal/LegalClauseRow.svelte';
 	import LegalDocumentShell from '#lib/components/legal/LegalDocumentShell.svelte';
 </script>
 
@@ -12,16 +13,7 @@
 	lastUpdated="September 23, 2026"
 	currentPath="/privacy"
 >
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">01</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
-			Information We Collect
-		</h2>
+	<LegalClauseRow number="01" title="Information We Collect">
 		<ul class="text-surface-200 m-0 list-disc space-y-2 pl-5 text-base leading-relaxed">
 			<li>Account details you provide, such as email and profile information.</li>
 			<li>
@@ -43,18 +35,9 @@
 				and comment data required to support publishing and engagement workflows.
 			</li>
 		</ul>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">02</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
-			How We Use Information
-		</h2>
+	<LegalClauseRow number="02" title="How We Use Information">
 		<ul class="text-surface-200 m-0 list-disc space-y-2 pl-5 text-base leading-relaxed">
 			<li>Provide and operate the 3FP platform and requested features.</li>
 			<li>Authenticate users and enforce group permission controls.</li>
@@ -67,16 +50,9 @@
 			<li>Process HELP, STOP, and START replies and maintain consent and delivery records.</li>
 			<li>Respond to support requests, prevent abuse, and comply with legal obligations.</li>
 		</ul>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">03</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">Optional SMS Program</h2>
+	<LegalClauseRow number="03" title="Optional SMS Program">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			SMS is optional and requires an authenticated user to provide a mobile number, choose a
 			message category, and provide explicit consent. You can manage categories from your Profile.
@@ -89,33 +65,17 @@
 			You can also pause categories from your profile or contact
 			<a href="mailto:hi@3fp.org" class="text-primary-500 font-bold underline">hi@3fp.org</a>.
 		</p>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">04</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
-			Facebook and Instagram Data
-		</h2>
+	<LegalClauseRow number="04" title="Facebook and Instagram Data">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			If you connect a Facebook Page or Instagram professional account, we use Meta APIs to read
 			permitted account metadata, publish posts, and fetch comments for connected assets. Access
 			tokens are stored server-side and are never exposed to clients.
 		</p>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">05</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">Sharing and Retention</h2>
+	<LegalClauseRow number="05" title="Sharing and Retention">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			We do not sell personal data. We may share data with service providers that help us operate
 			the platform (for example, hosting, infrastructure, email, database, and SignalWire SMS
@@ -124,16 +84,9 @@
 			operation, consent and delivery records, abuse prevention, compliance, and legitimate business
 			needs.
 		</p>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">06</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">Your Choices</h2>
+	<LegalClauseRow number="06" title="Your Choices">
 		<ul class="text-surface-200 m-0 list-disc space-y-2 pl-5 text-base leading-relaxed">
 			<li>You can disconnect social accounts from the group social manager at any time.</li>
 			<li>You can pause SMS categories, update your number, or opt out by replying STOP.</li>
@@ -145,19 +98,12 @@
 			</li>
 			<li>You can request account-related support by emailing us.</li>
 		</ul>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">07</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">Contact</h2>
+	<LegalClauseRow number="07" title="Contact">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			Questions about this policy can be sent to
 			<a href="mailto:hi@3fp.org" class="text-primary-500 font-bold underline">hi@3fp.org</a>.
 		</p>
-	</div>
+	</LegalClauseRow>
 </LegalDocumentShell>
