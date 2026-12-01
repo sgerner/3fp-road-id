@@ -4,9 +4,7 @@
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
 	import IconBike from '@lucide/svelte/icons/bike';
-	import IconCheck from '@lucide/svelte/icons/check';
 	import IconCode from '@lucide/svelte/icons/code-xml';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconInfo from '@lucide/svelte/icons/info';
 	import IconLayout from '@lucide/svelte/icons/layout-template';
@@ -16,6 +14,7 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import { untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import {
 		buildRideWidgetSearchParams,
 		normalizeRideWidgetConfig,
@@ -95,10 +94,6 @@
 	let geocodeAbort = null;
 
 	let showDirections = $state(false);
-	let copyUrlState = $state(false);
-	let copyBuilderState = $state(false);
-	let copyCodeState = $state(false);
-
 	const organizations = $derived(Array.isArray(data?.organizations) ? data.organizations : []);
 	const selectedOrganization = $derived(
 		organizations.find(
@@ -363,31 +358,6 @@
 	function formatOrganizationMeta(org) {
 		return [org?.city, org?.state].filter(Boolean).join(', ');
 	}
-
-	/**
-	 * @param {string} value
-	 * @param {'url' | 'builder' | 'code'} key
-	 */
-	async function copyText(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			if (key === 'url') {
-				copyUrlState = true;
-				setTimeout(() => (copyUrlState = false), 1200);
-			}
-			if (key === 'builder') {
-				copyBuilderState = true;
-				setTimeout(() => (copyBuilderState = false), 1200);
-			}
-			if (key === 'code') {
-				copyCodeState = true;
-				setTimeout(() => (copyCodeState = false), 1200);
-			}
-		} catch (error) {
-			console.error('Clipboard copy failed', error);
-		}
-	}
-
 	function resetAll() {
 		const defaults = normalizeRideWidgetConfig({});
 		geocodeAbort?.abort();
@@ -691,32 +661,23 @@
 					{shareUrl}
 				</div>
 				<div class="mt-2.5 flex flex-wrap gap-2">
-					<button
-						type="button"
+					<CopyStatusButton
 						class="btn btn-sm preset-filled-primary-500 gap-1.5"
-						onclick={() => copyText(shareUrl, 'url')}
-					>
-						{#if copyUrlState}
-							<IconCheck class="h-4 w-4" />
-							Copied!
-						{:else}
-							<IconCopy class="h-4 w-4" />
-							Copy URL
-						{/if}
-					</button>
-					<button
-						type="button"
+						value={shareUrl}
+						label="Copy URL"
+						copiedLabel="Copied!"
+						successMessage="Widget share URL copied to clipboard."
+						errorMessage="Unable to copy widget URL."
+					/>
+					<CopyStatusButton
 						class="btn btn-sm preset-tonal-secondary gap-1.5"
-						onclick={() => copyText(builderShareUrl, 'builder')}
-					>
-						{#if copyBuilderState}
-							<IconCheck class="h-4 w-4" />
-							Copied!
-						{:else}
-							<IconLink class="h-4 w-4" />
-							Copy builder link
-						{/if}
-					</button>
+						value={builderShareUrl}
+						icon={IconLink}
+						label="Copy builder link"
+						copiedLabel="Copied!"
+						successMessage="Widget builder link copied to clipboard."
+						errorMessage="Unable to copy widget builder link."
+					/>
 				</div>
 				<p class="mt-2 text-xs opacity-60">
 					Stateless compact URL — settings are encoded directly in the <code>?c=</code> parameter with
@@ -730,19 +691,14 @@
 			<div class="share-block">
 				<p class="share-block-label">iFrame embed code</p>
 				<pre class="code-display"><code>{embedCode}</code></pre>
-				<button
-					type="button"
+				<CopyStatusButton
 					class="btn btn-sm preset-filled-secondary-500 mt-2.5 gap-1.5"
-					onclick={() => copyText(embedCode, 'code')}
-				>
-					{#if copyCodeState}
-						<IconCheck class="h-4 w-4" />
-						Copied!
-					{:else}
-						<IconCopy class="h-4 w-4" />
-						Copy code
-					{/if}
-				</button>
+					value={embedCode}
+					label="Copy code"
+					copiedLabel="Copied!"
+					successMessage="Widget embed code copied to clipboard."
+					errorMessage="Unable to copy embed code."
+				/>
 			</div>
 
 			<div class="border-surface-500/15 border-t"></div>

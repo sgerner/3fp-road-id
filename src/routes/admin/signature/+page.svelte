@@ -1,8 +1,6 @@
 <script>
-	import { onDestroy } from 'svelte';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
-	import IconCheck from '@lucide/svelte/icons/check';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import {
@@ -15,10 +13,6 @@
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 
-	/** @type {any} */
-	let copied = $state(false);
-	/** @type {any} */
-	let copyTimer = null;
 	let seededProfile = false;
 
 	/**
@@ -101,29 +95,9 @@
 		}
 	}
 
-	async function copyHtml() {
-		if (!generatedHtml) return;
-		await navigator.clipboard.writeText(generatedHtml);
-		copied = true;
-		if (copyTimer) window.clearTimeout(copyTimer);
-		copyTimer = window.setTimeout(() => {
-			copied = false;
-			copyTimer = null;
-		}, 1500);
-	}
-
 	function resetForm() {
 		form = { ...DEFAULT_SIGNATURE_FORM, ...getProfileDefaults() };
-		copied = false;
-		if (copyTimer) {
-			window.clearTimeout(copyTimer);
-			copyTimer = null;
-		}
 	}
-
-	onDestroy(() => {
-		if (copyTimer) window.clearTimeout(copyTimer);
-	});
 </script>
 
 <svelte:head>
@@ -297,19 +271,17 @@
 					HTML
 				</p>
 				<div class="relative min-w-0">
-					<button
+					<CopyStatusButton
 						class="btn btn-sm preset-filled-primary-500 absolute top-3 right-3 z-10 gap-1.5"
-						type="button"
-						onclick={copyHtml}
-					>
-						{#if copied}
-							<IconCheck class="size-3.5" />
-							Copied
-						{:else}
-							<IconCopy class="size-3.5" />
-							Copy
-						{/if}
-					</button>
+						value={generatedHtml}
+						disabled={!generatedHtml}
+						label="Copy"
+						copiedLabel="Copied"
+						iconClass="size-3.5"
+						ariaLabel="Copy signature HTML"
+						successMessage="Signature HTML copied to clipboard."
+						errorMessage="Unable to copy signature HTML."
+					/>
 					<textarea
 						class="textarea min-h-[20rem] w-full pt-14 pr-4 font-mono text-xs leading-5"
 						aria-label="Signature HTML source"

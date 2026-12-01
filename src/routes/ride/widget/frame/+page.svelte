@@ -12,6 +12,7 @@
 		toEventDateKey
 	} from '#lib/calendar/monthGrid';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { getRideImage } from '#lib/rides/media';
 	import { browser } from '$app/env';
@@ -165,6 +166,19 @@
 	const pagedRides = $derived(
 		filteredRides.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE)
 	);
+	const widgetFilterKey = $derived(
+		`${search.trim().toLowerCase()}|${selectedDifficulty}|${locationFilter.trim().toLowerCase()}|${datePreset}|${customStartDate}|${customEndDate}|${pageNumber}`
+	);
+	const widgetStatusMessage = $derived.by(() => {
+		if (filteredRides.length === 0) {
+			return '0 rides matching current filters. No rides match the current filters.';
+		}
+		const countLabel = `${filteredRides.length} ${filteredRides.length === 1 ? 'ride' : 'rides'} matching current filters`;
+		if (view === 'list' && totalPages > 1) {
+			return `${countLabel}. Page ${pageNumber} of ${totalPages}.`;
+		}
+		return countLabel;
+	});
 
 	const datedRides = $derived(
 		filteredRides
@@ -528,6 +542,7 @@
 		</div>
 	{/if}
 
+	<LiveStatusRegion message={widgetStatusMessage} announceKey={widgetFilterKey} />
 	<section class="widget-body">
 		{#if view === 'list'}
 			{#if pagedRides.length}
