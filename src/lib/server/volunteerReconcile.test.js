@@ -400,6 +400,34 @@ function createStatefulMockApi() {
 		}
 	};
 
+	const filterRowsByQuery = (/** @type {Map<string, any>} */ table, /** @type {any} */ options) => {
+		const query = options?.query ?? {};
+		let rows = Array.from(table.values());
+		for (const [column, rawFilter] of Object.entries(query)) {
+			if (
+				column === 'select' ||
+				column === 'order' ||
+				column === 'limit' ||
+				column === 'offset' ||
+				rawFilter === null ||
+				rawFilter === undefined
+			) {
+				continue;
+			}
+			const expr = String(rawFilter);
+			if (expr.startsWith('eq.')) {
+				const expected = expr.slice(3);
+				rows = rows.filter((row) => String(row?.[column] ?? '') === expected);
+			} else if (expr.startsWith('in.(') && expr.endsWith(')')) {
+				const allowed = new Set(expr.slice(4, -1).split(',').filter(Boolean));
+				rows = rows.filter((row) => allowed.has(String(row?.[column] ?? '')));
+			} else {
+				rows = rows.filter((row) => String(row?.[column] ?? '') === expr);
+			}
+		}
+		return rows.map((row) => ({ ...row }));
+	};
+
 	return {
 		calls,
 		tables: {
@@ -417,9 +445,16 @@ function createStatefulMockApi() {
 				calls.push({ op: 'updateEvent', id, body });
 				return { data: { id, ...body } };
 			},
-			getOpportunity: async (id) => ({
-				data: opportunitiesTable.get(id) ?? null
-			}),
+			listOpportunities: async (options) => {
+				maybeFail('listOpportunities', { options });
+				return { data: filterRowsByQuery(opportunitiesTable, options) };
+			},
+			getOpportunity: async (id) => {
+				maybeFail('getOpportunity', { id });
+				return {
+					data: opportunitiesTable.get(id) ?? null
+				};
+			},
 			createOpportunity: async (body) => {
 				maybeFail('createOpportunity', { body });
 				const id = body?.id || `opp-db-${seq++}`;
@@ -457,9 +492,16 @@ function createStatefulMockApi() {
 				calls.push({ op: 'deleteOpportunity', id });
 				return { deleted: [{ id }] };
 			},
-			getShift: async (id) => ({
-				data: shiftsTable.get(id) ?? null
-			}),
+			listShifts: async (options) => {
+				maybeFail('listShifts', { options });
+				return { data: filterRowsByQuery(shiftsTable, options) };
+			},
+			getShift: async (id) => {
+				maybeFail('getShift', { id });
+				return {
+					data: shiftsTable.get(id) ?? null
+				};
+			},
 			createShift: async (body) => {
 				maybeFail('createShift', { body });
 				const id = body?.id || `shift-db-${seq++}`;
@@ -491,9 +533,16 @@ function createStatefulMockApi() {
 				calls.push({ op: 'deleteShift', id });
 				return { deleted: [{ id }] };
 			},
-			getQuestion: async (id) => ({
-				data: questionsTable.get(id) ?? null
-			}),
+			listQuestions: async (options) => {
+				maybeFail('listQuestions', { options });
+				return { data: filterRowsByQuery(questionsTable, options) };
+			},
+			getQuestion: async (id) => {
+				maybeFail('getQuestion', { id });
+				return {
+					data: questionsTable.get(id) ?? null
+				};
+			},
 			createQuestion: async (body) => {
 				maybeFail('createQuestion', { body });
 				const id = body?.id || `question-db-${seq++}`;
@@ -503,6 +552,19 @@ function createStatefulMockApi() {
 					);
 					err.status = 400;
 					throw err;
+				}
+				for (const existing of questionsTable.values()) {
+					if (
+						existing.event_id === body?.event_id &&
+						existing.field_key &&
+						existing.field_key === body?.field_key
+					) {
+						const dupFieldErr = /** @type {Error & { status?: number }} */ (
+							new Error('Duplicate question field_key for event.')
+						);
+						dupFieldErr.status = 409;
+						throw dupFieldErr;
+					}
 				}
 				const row = { id, ...body };
 				questionsTable.set(id, row);
@@ -525,9 +587,16 @@ function createStatefulMockApi() {
 				calls.push({ op: 'deleteQuestion', id });
 				return { deleted: [{ id }] };
 			},
-			getEmail: async (id) => ({
-				data: emailsTable.get(id) ?? null
-			}),
+			listEmails: async (options) => {
+				maybeFail('listEmails', { options });
+				return { data: filterRowsByQuery(emailsTable, options) };
+			},
+			getEmail: async (id) => {
+				maybeFail('getEmail', { id });
+				return {
+					data: emailsTable.get(id) ?? null
+				};
+			},
 			createEmail: async (body) => {
 				maybeFail('createEmail', { body });
 				const id = body?.id || `email-db-${seq++}`;
@@ -1233,4 +1302,524 @@ test('reconcileVolunteerEventGraph detaches questions when a partially created r
 		'Question detached before role delete instead of cascading'
 	);
 	assert.equal(afterRetry.customQuestions[0].opportunityId, '');
+});
+
+test('reconcileVolunteerEventGraph recovers committed child inserts after lost POST and failed recovery GET when removed before retry', async () => {
+	const { tables, api } = createStatefulMockApi();
+
+	const eventDetails = {
+		title: 'Solstice Night Ride',
+		slug: 'solstice-night-ride',
+		eventTypeSlug: 'ride',
+		status: 'draft',
+		eventStart: '2026-12-21T18:00',
+		eventEnd: '2026-12-21T22:00',
+		timezone: 'UTC',
+		locationName: 'Riverfront Park',
+		locationAddress: '200 River Rd'
+	};
+
+	const marshalRole = createDraftOpportunity(
+		eventDetails,
+		[{ value: 'marshal', label: 'Marshal' }],
+		{
+			title: 'Course Marshal',
+			shifts: [
+				createDraftShift(eventDetails, {
+					startsAt: '2026-12-21T18:00',
+					endsAt: '2026-12-21T20:00',
+					capacity: '4',
+					notes: 'Wave 1'
+				}),
+				createDraftShift(eventDetails, {
+					startsAt: '2026-12-21T20:00',
+					endsAt: '2026-12-21T22:00',
+					capacity: '4',
+					notes: 'Ambiguous Wave 2'
+				})
+			]
+		}
+	);
+	const removedShiftId = marshalRole.shifts[1].id;
+
+	const hospitalityRole = createDraftOpportunity(
+		eventDetails,
+		[{ value: 'hospitality', label: 'Hospitality' }],
+		{
+			title: 'Hot Cocoa Station',
+			shifts: [
+				createDraftShift(eventDetails, {
+					startsAt: '2026-12-21T18:30',
+					endsAt: '2026-12-21T21:30',
+					capacity: '3',
+					notes: 'Warm drinks'
+				})
+			]
+		}
+	);
+
+	const question1 = createDraftQuestion({
+		label: 'Reflective vest size',
+		fieldType: 'select',
+		optionsRaw: 'S\nM\nL',
+		opportunityId: marshalRole.id
+	});
+	const reminderEmail = createDraftEmailTemplate({
+		emailType: 'reminder',
+		sendOffsetMinutes: 720,
+		subject: 'Night ride check-in details',
+		body: 'Bring lights and layers.'
+	});
+
+	let workingOpportunities = structuredClone([marshalRole, hospitalityRole]);
+	let workingQuestions = structuredClone([question1]);
+	let workingEmails = structuredClone([reminderEmail]);
+	let snapshot = createPersistedSnapshot();
+	let sawAmbiguousCheckpoint = false;
+
+	// Phase 1: Shift 2 commits on the server, then POST response is lost AND recovery GET fails.
+	let networkOffline = false;
+	let shift2Committed = false;
+	let tempRoleCommitted = false;
+	/** @type {string} */
+	let tempRoleId = '';
+
+	const flakyApi = {
+		...api,
+		listOpportunities: async (options) => {
+			if (networkOffline) throw new Error('Offline during listOpportunities');
+			return api.listOpportunities(options);
+		},
+		getOpportunity: async (id) => {
+			if (networkOffline) throw new Error('Offline during recovery getOpportunity');
+			return api.getOpportunity(id);
+		},
+		createOpportunity: async (body) => {
+			if (tempRoleId && !tempRoleCommitted && body?.id === tempRoleId) {
+				tempRoleCommitted = true;
+				await api.createOpportunity(body);
+				networkOffline = true;
+				throw new Error('Lost POST response after committing role');
+			}
+			return api.createOpportunity(body);
+		},
+		listShifts: async (options) => {
+			if (networkOffline) throw new Error('Offline during listShifts');
+			return api.listShifts(options);
+		},
+		getShift: async (id) => {
+			if (networkOffline) throw new Error('Offline during recovery getShift');
+			return api.getShift(id);
+		},
+		createShift: async (body) => {
+			if (!shift2Committed && body?.id === removedShiftId) {
+				shift2Committed = true;
+				await api.createShift(body);
+				networkOffline = true;
+				throw new Error('Lost POST response after committing shift');
+			}
+			return api.createShift(body);
+		}
+	};
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-ambiguous-remove-retry',
+				eventDetails,
+				currentStatus: 'draft',
+				targetStatus: 'draft',
+				opportunities: workingOpportunities,
+				customQuestions: workingQuestions,
+				eventEmails: workingEmails,
+				persistedSnapshot: snapshot,
+				onCheckpoint(cp) {
+					workingOpportunities = cp.opportunities;
+					workingQuestions = cp.customQuestions;
+					workingEmails = cp.eventEmails;
+					snapshot = cp.persistedSnapshot;
+					if (cp.persistedSnapshot.ambiguousShifts?.has(removedShiftId)) {
+						sawAmbiguousCheckpoint = true;
+					}
+				},
+				api: flakyApi
+			}),
+		/Lost POST response after committing shift/
+	);
+
+	// Shift 2 IS committed in DB, even though neither POST nor recovery GET succeeded
+	assert.equal(tables.opportunities.size, 1);
+	assert.equal(tables.shifts.size, 2);
+	assert.equal(tables.shifts.has(removedShiftId), true);
+	assert.equal(sawAmbiguousCheckpoint, true, 'Ambiguous write emitted a recovery checkpoint');
+
+	// User removes the failed Shift 2, edits Shift 1 capacity, adds a replacement Shift 3, and retries
+	const replacementShift = createDraftShift(eventDetails, {
+		startsAt: '2026-12-21T20:30',
+		endsAt: '2026-12-21T22:00',
+		capacity: '5',
+		notes: 'Closing Sweep'
+	});
+	workingOpportunities = workingOpportunities.map((opp) =>
+		opp.id === marshalRole.id
+			? {
+					...opp,
+					shifts: [
+						{ ...opp.shifts[0], capacity: '6' },
+						...opp.shifts.slice(1).filter((s) => s.id !== removedShiftId),
+						replacementShift
+					]
+				}
+			: opp
+	);
+
+	networkOffline = false;
+	const afterShiftRetry = await reconcileVolunteerEventGraph({
+		eventId: 'event-ambiguous-remove-retry',
+		eventDetails,
+		currentStatus: 'draft',
+		targetStatus: 'draft',
+		opportunities: workingOpportunities,
+		customQuestions: workingQuestions,
+		eventEmails: workingEmails,
+		persistedSnapshot: snapshot,
+		onCheckpoint(cp) {
+			workingOpportunities = cp.opportunities;
+			workingQuestions = cp.customQuestions;
+			workingEmails = cp.eventEmails;
+			snapshot = cp.persistedSnapshot;
+		},
+		api: flakyApi
+	});
+
+	assert.equal(tables.shifts.has(removedShiftId), false, 'Removed ambiguous shift was deleted');
+	assert.equal(tables.opportunities.size, 2, 'Submitted 2 roles persisted with zero duplicates');
+	assert.equal(tables.shifts.size, 3, 'Submitted 3 shifts persisted with zero orphans/duplicates');
+	assert.equal(tables.shifts.get(marshalRole.shifts[0].id)?.capacity, 6);
+	assert.equal(tables.shifts.has(replacementShift.id), true);
+	assert.equal(tables.questions.size, 1);
+	assert.equal(tables.emails.size, 1);
+	assert.deepEqual(
+		afterShiftRetry.opportunities.find((o) => o.id === marshalRole.id)?.shifts.map((s) => s.id),
+		[marshalRole.shifts[0].id, replacementShift.id]
+	);
+
+	// Phase 2: User adds a 3rd role + role-scoped question; Role 3 commits, loses POST + recovery GET,
+	// then user removes Role 3 (keeping the detached question) before retrying publish.
+	const tempRole = createDraftOpportunity(eventDetails, [{ value: 'other', label: 'Other' }], {
+		title: 'Temporary Booth',
+		shifts: [
+			createDraftShift(eventDetails, {
+				startsAt: '2026-12-21T19:00',
+				endsAt: '2026-12-21T21:00',
+				capacity: '2'
+			})
+		]
+	});
+	tempRoleId = tempRole.id;
+	const questionOnTempRole = createDraftQuestion({
+		label: 'Can you bring a folding table?',
+		opportunityId: tempRole.id
+	});
+
+	workingOpportunities = [...afterShiftRetry.opportunities, tempRole];
+	workingQuestions = [...afterShiftRetry.customQuestions, questionOnTempRole];
+	workingEmails = afterShiftRetry.eventEmails;
+	snapshot = afterShiftRetry.persistedSnapshot;
+	let sawAmbiguousRoleCheckpoint = false;
+
+	await assert.rejects(
+		() =>
+			reconcileVolunteerEventGraph({
+				eventId: 'event-ambiguous-remove-retry',
+				eventDetails,
+				currentStatus: 'draft',
+				targetStatus: 'published',
+				opportunities: workingOpportunities,
+				customQuestions: workingQuestions,
+				eventEmails: workingEmails,
+				persistedSnapshot: snapshot,
+				onCheckpoint(cp) {
+					workingOpportunities = cp.opportunities;
+					workingQuestions = cp.customQuestions;
+					workingEmails = cp.eventEmails;
+					snapshot = cp.persistedSnapshot;
+					if (cp.persistedSnapshot.ambiguousOpportunities?.has(tempRole.id)) {
+						sawAmbiguousRoleCheckpoint = true;
+					}
+				},
+				api: flakyApi
+			}),
+		/Lost POST response after committing role/
+	);
+
+	assert.equal(tables.opportunities.has(tempRole.id), true, 'Ambiguous role committed in DB');
+	assert.equal(
+		sawAmbiguousRoleCheckpoint,
+		true,
+		'Ambiguous role checkpointed even when publish status update was deferred'
+	);
+
+	// User removes Temporary Booth (clearing question opportunityId like removeOpportunity in editor) and retries publish
+	workingOpportunities = workingOpportunities.filter((opp) => opp.id !== tempRole.id);
+	workingQuestions = workingQuestions.map((q) =>
+		q.opportunityId === tempRole.id ? { ...q, opportunityId: '' } : q
+	);
+	networkOffline = false;
+
+	const publishedResult = await reconcileVolunteerEventGraph({
+		eventId: 'event-ambiguous-remove-retry',
+		eventDetails,
+		currentStatus: 'draft',
+		targetStatus: 'published',
+		opportunities: workingOpportunities,
+		customQuestions: workingQuestions,
+		eventEmails: workingEmails,
+		persistedSnapshot: snapshot,
+		api: flakyApi
+	});
+
+	assert.equal(
+		tables.opportunities.has(tempRole.id),
+		false,
+		'Removed ambiguous role was deleted rather than orphaned'
+	);
+	assert.deepEqual(
+		Array.from(tables.opportunities.keys()).sort(),
+		[marshalRole.id, hospitalityRole.id].sort(),
+		'Persisted opportunities match exact submitted roster'
+	);
+	assert.deepEqual(
+		Array.from(tables.shifts.keys()).sort(),
+		[marshalRole.shifts[0].id, replacementShift.id, hospitalityRole.shifts[0].id].sort(),
+		'Persisted shifts match exact submitted roster'
+	);
+	assert.equal(tables.questions.size, 2);
+	assert.equal(tables.questions.get(questionOnTempRole.id)?.opportunity_id, null);
+	assert.equal(tables.emails.size, 1);
+	assert.equal(publishedResult.eventDetails.status, 'published');
+	assert.equal(publishedResult.opportunities.length, 2);
+	assert.equal(publishedResult.customQuestions.length, 2);
+});
+
+test('reconcileVolunteerEventGraph durably recovers removed ambiguous writes across localStorage journal, offline retries, and question/email replacements', async () => {
+	const { tables, api } = createStatefulMockApi();
+
+	// Install a mock browser localStorage to verify durable write-ahead serialization
+	/** @type {Map<string, string>} */
+	const storageBacking = new Map();
+	const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+	Object.defineProperty(globalThis, 'localStorage', {
+		configurable: true,
+		value: {
+			getItem: (/** @type {string} */ k) => storageBacking.get(k) ?? null,
+			setItem: (/** @type {string} */ k, /** @type {string} */ v) => {
+				storageBacking.set(k, String(v));
+			},
+			removeItem: (/** @type {string} */ k) => {
+				storageBacking.delete(k);
+			}
+		}
+	});
+
+	try {
+		const eventId = 'event-durable-journal-recovery';
+		const eventDetails = {
+			title: 'Durable Journal Cleanup',
+			slug: 'durable-journal-cleanup',
+			eventTypeSlug: 'cleanup',
+			status: 'draft',
+			eventStart: '2026-12-28T09:00',
+			eventEnd: '2026-12-28T12:00',
+			timezone: 'UTC'
+		};
+
+		// Seed a sent immediate broadcast in DB to verify sent history is never touched
+		tables.emails.set('sent-broadcast-1', {
+			id: 'sent-broadcast-1',
+			event_id: eventId,
+			email_type: 'immediate',
+			last_sent_at: '2026-12-20T10:00:00.000Z',
+			subject: 'Broadcast history',
+			body: 'Already sent'
+		});
+
+		const ambigQuestion = createDraftQuestion({
+			fieldKey: 'glove-size',
+			label: 'Glove size',
+			fieldType: 'text'
+		});
+		const ambigEmail = createDraftEmailTemplate({
+			emailType: 'reminder',
+			sendOffsetMinutes: 1440,
+			subject: 'Cleanup reminder',
+			body: 'Bring water bottle.'
+		});
+
+		let networkOffline = false;
+		let questionCommitted = false;
+		let emailCommitted = false;
+
+		// Omit list* methods completely so recovery relies purely on durable journal + get*
+		const getOnlyFlakyApi = {
+			updateEvent: api.updateEvent,
+			getOpportunity: api.getOpportunity,
+			createOpportunity: api.createOpportunity,
+			updateOpportunity: api.updateOpportunity,
+			deleteOpportunity: api.deleteOpportunity,
+			getShift: api.getShift,
+			createShift: api.createShift,
+			updateShift: api.updateShift,
+			deleteShift: api.deleteShift,
+			getQuestion: async (id) => {
+				if (networkOffline) throw new Error('Still offline reading question');
+				return api.getQuestion(id);
+			},
+			createQuestion: async (body) => {
+				if (!questionCommitted && body?.id === ambigQuestion.id) {
+					questionCommitted = true;
+					await api.createQuestion(body);
+					networkOffline = true;
+					throw new Error('Lost POST response after committing question');
+				}
+				return api.createQuestion(body);
+			},
+			updateQuestion: api.updateQuestion,
+			deleteQuestion: api.deleteQuestion,
+			getEmail: async (id) => {
+				if (networkOffline) throw new Error('Still offline reading email');
+				return api.getEmail(id);
+			},
+			createEmail: async (body) => {
+				if (!emailCommitted && body?.id === ambigEmail.id) {
+					emailCommitted = true;
+					await api.createEmail(body);
+					networkOffline = true;
+					throw new Error('Lost POST response after committing email');
+				}
+				return api.createEmail(body);
+			},
+			updateEmail: api.updateEmail,
+			deleteEmail: api.deleteEmail
+		};
+
+		// Attempt 1: Question commits, POST response + recovery GET fail
+		await assert.rejects(
+			() =>
+				reconcileVolunteerEventGraph({
+					eventId,
+					eventDetails,
+					targetStatus: 'draft',
+					opportunities: [],
+					customQuestions: [ambigQuestion],
+					eventEmails: [ambigEmail],
+					persistedSnapshot: createPersistedSnapshot(),
+					api: getOnlyFlakyApi
+				}),
+			/Lost POST response after committing question/
+		);
+
+		assert.equal(tables.questions.has(ambigQuestion.id), true);
+		assert.equal(
+			storageBacking.has(`3fp:volunteer-ambiguous-writes:v1:${eventId}`),
+			true,
+			'Ambiguous write persisted to localStorage journal'
+		);
+
+		// User removes ambigQuestion, adds a brand-new question with the SAME fieldKey ('glove-size'),
+		// and retries while network is STILL offline: must fail without forgetting ambigQuestion!
+		const replacementQuestion = createDraftQuestion({
+			fieldKey: 'glove-size',
+			label: 'Glove size',
+			fieldType: 'select',
+			optionsRaw: 'S\nM\nL'
+		});
+
+		await assert.rejects(
+			() =>
+				reconcileVolunteerEventGraph({
+					eventId,
+					eventDetails,
+					targetStatus: 'draft',
+					opportunities: [],
+					customQuestions: [replacementQuestion],
+					eventEmails: [ambigEmail],
+					// Fresh empty snapshot (stateless retry)
+					persistedSnapshot: createPersistedSnapshot(),
+					api: getOnlyFlakyApi
+				}),
+			/Still offline reading question/
+		);
+
+		assert.equal(
+			storageBacking.has(`3fp:volunteer-ambiguous-writes:v1:${eventId}`),
+			true,
+			'Journal entry retained when recovery read fails while still offline'
+		);
+
+		// Attempt 3: Network recovers for question cleanup + replacement, then ambigEmail commits + drops
+		networkOffline = false;
+		await assert.rejects(
+			() =>
+				reconcileVolunteerEventGraph({
+					eventId,
+					eventDetails,
+					targetStatus: 'draft',
+					opportunities: [],
+					customQuestions: [replacementQuestion],
+					eventEmails: [ambigEmail],
+					persistedSnapshot: createPersistedSnapshot(),
+					api: getOnlyFlakyApi
+				}),
+			/Lost POST response after committing email/
+		);
+
+		assert.equal(
+			tables.questions.has(ambigQuestion.id),
+			false,
+			'Ambiguous removed question deleted before inserting replacement with same field_key'
+		);
+		assert.equal(tables.questions.has(replacementQuestion.id), true);
+		assert.equal(tables.emails.has(ambigEmail.id), true);
+
+		// Attempt 4: User removes ambigEmail before final retry; network recovers
+		networkOffline = false;
+		await reconcileVolunteerEventGraph({
+			eventId,
+			eventDetails,
+			targetStatus: 'published',
+			opportunities: [],
+			customQuestions: [replacementQuestion],
+			eventEmails: [
+				{
+					id: 'sent-broadcast-1',
+					emailType: 'immediate',
+					lastSentAt: '2026-12-20T10:00:00.000Z',
+					subject: 'Broadcast history',
+					body: 'Already sent'
+				}
+			],
+			persistedSnapshot: createPersistedSnapshot(),
+			api: getOnlyFlakyApi
+		});
+
+		assert.equal(tables.emails.has(ambigEmail.id), false, 'Removed ambiguous email deleted');
+		assert.equal(
+			tables.emails.has('sent-broadcast-1'),
+			true,
+			'Sent immediate broadcast history preserved'
+		);
+		assert.equal(tables.questions.size, 1);
+		assert.equal(
+			storageBacking.has(`3fp:volunteer-ambiguous-writes:v1:${eventId}`),
+			false,
+			'Durable journal cleaned up once all ambiguous writes are reconciled'
+		);
+	} finally {
+		if (originalDescriptor) {
+			Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
+		} else {
+			Reflect.deleteProperty(globalThis, 'localStorage');
+		}
+	}
 });

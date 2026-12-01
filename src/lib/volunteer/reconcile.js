@@ -46,29 +46,67 @@ async function createOrRecoverByUuid({
 	getFn,
 	updateFn,
 	matchesParent,
+	onBeforeCreate,
+	onConfirmedAbsent,
+	onConfirmedExistingBeforeUpdate,
+	onAmbiguousFailure,
 	apiOptions
 }) {
 	const payloadToCreate = candidateUuid ? { id: candidateUuid, ...createPayload } : createPayload;
+	if (candidateUuid && typeof onBeforeCreate === 'function') {
+		onBeforeCreate(candidateUuid);
+	}
 	try {
 		return await createFn(payloadToCreate, apiOptions);
 	} catch (createError) {
-		if (!candidateUuid || isAuthError(createError)) {
+		if (isAuthError(createError)) {
+			if (candidateUuid && typeof onConfirmedAbsent === 'function') {
+				onConfirmedAbsent(candidateUuid);
+			}
+			throw createError;
+		}
+		if (!candidateUuid) {
+			if (typeof onAmbiguousFailure === 'function') {
+				onAmbiguousFailure('');
+			}
 			throw createError;
 		}
 		let confirmedExisting = isDuplicateKeyError(createError);
+		let confirmedAbsent = false;
 		if (!confirmedExisting && typeof getFn === 'function') {
-			const existingRes = await getFn(candidateUuid, apiOptions).catch(() => null);
-			const existingRow = existingRes?.data ?? existingRes ?? null;
-			if (
-				existingRow &&
-				normalizeEntityId(existingRow.id) === candidateUuid &&
-				(!matchesParent || matchesParent(existingRow))
-			) {
-				confirmedExisting = true;
+			try {
+				const existingRes = await getFn(candidateUuid, apiOptions);
+				const existingRow = existingRes?.data ?? existingRes ?? null;
+				if (
+					existingRow &&
+					normalizeEntityId(existingRow.id) === candidateUuid &&
+					(!matchesParent || matchesParent(existingRow))
+				) {
+					confirmedExisting = true;
+				} else {
+					confirmedAbsent = true;
+				}
+			} catch (getError) {
+				if (getError?.status === 404) {
+					confirmedAbsent = true;
+				} else {
+					confirmedExisting = false;
+					confirmedAbsent = false;
+				}
 			}
 		}
 		if (!confirmedExisting) {
+			if (confirmedAbsent) {
+				if (typeof onConfirmedAbsent === 'function') {
+					onConfirmedAbsent(candidateUuid);
+				}
+			} else if (typeof onAmbiguousFailure === 'function') {
+				onAmbiguousFailure(candidateUuid);
+			}
 			throw createError;
+		}
+		if (typeof onConfirmedExistingBeforeUpdate === 'function') {
+			onConfirmedExistingBeforeUpdate(candidateUuid);
 		}
 		return updateFn(candidateUuid, updatePayload, apiOptions);
 	}
@@ -76,7 +114,218 @@ async function createOrRecoverByUuid({
 
 function isSentOrImmediateEmail(email) {
 	if (!email) return false;
-	return Boolean(email.lastSentAt || email.emailType === 'immediate');
+	const emailType = String(email.emailType ?? email.email_type ?? '')
+		.trim()
+		.toLowerCase();
+	return Boolean(email.lastSentAt || email.last_sent_at || emailType === 'immediate');
+}
+
+const AMBIGUOUS_JOURNAL_PREFIX = '3fp:volunteer-ambiguous-writes:v1:';
+
+/**
+ * @typedef {{
+ *   opportunities: Map<string, { id: string, title: string }>,
+ *   shifts: Map<string, { id: string, opportunityId: string }>,
+ *   questions: Set<string>,
+ *   emails: Set<string>
+ * }} AmbiguousWriteRecord
+ */
+
+/** @type {Map<string, AmbiguousWriteRecord>} */
+const inMemoryAmbiguousJournal = new Map();
+
+function createEmptyAmbiguousRecord() {
+	return {
+		opportunities: new Map(),
+		shifts: new Map(),
+		questions: new Set(),
+		emails: new Set()
+	};
+}
+
+function getSafeBrowserStorage() {
+	try {
+		if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+			return globalThis.localStorage;
+		}
+	} catch {
+		// Ignore restricted storage environments
+	}
+	return null;
+}
+
+/**
+ * @param {string} eventId
+ * @returns {AmbiguousWriteRecord}
+ */
+function readAmbiguousJournal(eventId) {
+	const normalizedEventId = normalizeEntityId(eventId);
+	const merged = createEmptyAmbiguousRecord();
+	if (!normalizedEventId) return merged;
+
+	const memEntry = inMemoryAmbiguousJournal.get(normalizedEventId);
+	if (memEntry) {
+		for (const [id, meta] of memEntry.opportunities.entries()) {
+			if (id) merged.opportunities.set(id, { id, title: String(meta?.title ?? '') });
+		}
+		for (const [id, meta] of memEntry.shifts.entries()) {
+			if (id) {
+				merged.shifts.set(id, {
+					id,
+					opportunityId: normalizeEntityId(meta?.opportunityId)
+				});
+			}
+		}
+		for (const id of memEntry.questions) {
+			if (id) merged.questions.add(id);
+		}
+		for (const id of memEntry.emails) {
+			if (id) merged.emails.add(id);
+		}
+	}
+
+	const storage = getSafeBrowserStorage();
+	if (storage) {
+		try {
+			const raw = storage.getItem(`${AMBIGUOUS_JOURNAL_PREFIX}${normalizedEventId}`);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				for (const item of parsed?.opportunities ?? []) {
+					const id = normalizeEntityId(Array.isArray(item) ? item[0] : item?.id);
+					const meta = Array.isArray(item) ? item[1] : item;
+					if (id && !merged.opportunities.has(id)) {
+						merged.opportunities.set(id, { id, title: String(meta?.title ?? '') });
+					}
+				}
+				for (const item of parsed?.shifts ?? []) {
+					const id = normalizeEntityId(Array.isArray(item) ? item[0] : item?.id);
+					const meta = Array.isArray(item) ? item[1] : item;
+					if (id && !merged.shifts.has(id)) {
+						merged.shifts.set(id, {
+							id,
+							opportunityId: normalizeEntityId(meta?.opportunityId)
+						});
+					}
+				}
+				for (const id of parsed?.questions ?? []) {
+					const normalized = normalizeEntityId(id);
+					if (normalized) merged.questions.add(normalized);
+				}
+				for (const id of parsed?.emails ?? []) {
+					const normalized = normalizeEntityId(id);
+					if (normalized) merged.emails.add(normalized);
+				}
+			}
+		} catch {
+			// Ignore malformed storage entries
+		}
+	}
+
+	return merged;
+}
+
+/**
+ * @param {string} eventId
+ * @param {AmbiguousWriteRecord} state
+ */
+function writeAmbiguousJournal(eventId, state) {
+	const normalizedEventId = normalizeEntityId(eventId);
+	if (!normalizedEventId) return;
+
+	const isEmpty =
+		state.opportunities.size === 0 &&
+		state.shifts.size === 0 &&
+		state.questions.size === 0 &&
+		state.emails.size === 0;
+
+	const storage = getSafeBrowserStorage();
+	if (isEmpty) {
+		inMemoryAmbiguousJournal.delete(normalizedEventId);
+		if (storage) {
+			try {
+				storage.removeItem(`${AMBIGUOUS_JOURNAL_PREFIX}${normalizedEventId}`);
+			} catch {
+				// Ignore storage cleanup errors
+			}
+		}
+		return;
+	}
+
+	/** @type {AmbiguousWriteRecord} */
+	const cloned = {
+		opportunities: new Map(
+			Array.from(state.opportunities.entries(), ([id, meta]) => [
+				id,
+				{ id, title: String(meta?.title ?? '') }
+			])
+		),
+		shifts: new Map(
+			Array.from(state.shifts.entries(), ([id, meta]) => [
+				id,
+				{ id, opportunityId: normalizeEntityId(meta?.opportunityId) }
+			])
+		),
+		questions: new Set(state.questions),
+		emails: new Set(state.emails)
+	};
+	inMemoryAmbiguousJournal.set(normalizedEventId, cloned);
+
+	if (storage) {
+		try {
+			storage.setItem(
+				`${AMBIGUOUS_JOURNAL_PREFIX}${normalizedEventId}`,
+				JSON.stringify({
+					opportunities: Array.from(cloned.opportunities.values()),
+					shifts: Array.from(cloned.shifts.values()),
+					questions: Array.from(cloned.questions),
+					emails: Array.from(cloned.emails)
+				})
+			);
+		} catch {
+			// Ignore storage quota errors
+		}
+	}
+}
+
+function extractListRows(response) {
+	if (Array.isArray(response)) return response;
+	if (Array.isArray(response?.data)) return response.data;
+	return [];
+}
+
+async function safeGetMaybeSingle(getFn, id, apiOptions) {
+	try {
+		const res = await getFn(id, apiOptions);
+		return res?.data ?? res ?? null;
+	} catch (err) {
+		if (err?.status === 404) return null;
+		throw err;
+	}
+}
+
+function buildListOptions(apiOptions, queryPatch) {
+	const baseOptions = apiOptions && typeof apiOptions === 'object' ? apiOptions : {};
+	const baseQuery =
+		baseOptions.query &&
+		typeof baseOptions.query === 'object' &&
+		!(baseOptions.query instanceof URLSearchParams)
+			? baseOptions.query
+			: {};
+	return {
+		...baseOptions,
+		query: {
+			...baseQuery,
+			...queryPatch
+		}
+	};
+}
+
+function chunkValues(items, size = 20) {
+	const result = [];
+	for (let idx = 0; idx < items.length; idx += size) {
+		result.push(items.slice(idx, idx + size));
+	}
+	return result;
 }
 
 /**
@@ -149,12 +398,20 @@ export function createPersistedSnapshot({
 		opportunityIdByLocalId,
 		shiftIdByLocalId,
 		questionIdByLocalId,
-		emailIdByLocalId
+		emailIdByLocalId,
+		/** @type {Map<string, { id: string, title: string }>} */
+		ambiguousOpportunities: new Map(),
+		/** @type {Map<string, { id: string, opportunityId: string }>} */
+		ambiguousShifts: new Map(),
+		/** @type {Set<string>} */
+		ambiguousQuestions: new Set(),
+		/** @type {Set<string>} */
+		ambiguousEmails: new Set()
 	};
 }
 
 /**
- * Ensures local-to-remote ID checkpoint maps are initialized on a persistedSnapshot object.
+ * Ensures local-to-remote ID checkpoint maps and ambiguous-write sets are initialized on a persistedSnapshot object.
  *
  * @param {any} persistedSnapshot
  */
@@ -170,6 +427,18 @@ function ensureSnapshotCheckpointMaps(persistedSnapshot) {
 	}
 	if (!(persistedSnapshot.emailIdByLocalId instanceof Map)) {
 		persistedSnapshot.emailIdByLocalId = new Map();
+	}
+	if (!(persistedSnapshot.ambiguousOpportunities instanceof Map)) {
+		persistedSnapshot.ambiguousOpportunities = new Map();
+	}
+	if (!(persistedSnapshot.ambiguousShifts instanceof Map)) {
+		persistedSnapshot.ambiguousShifts = new Map();
+	}
+	if (!(persistedSnapshot.ambiguousQuestions instanceof Set)) {
+		persistedSnapshot.ambiguousQuestions = new Set();
+	}
+	if (!(persistedSnapshot.ambiguousEmails instanceof Set)) {
+		persistedSnapshot.ambiguousEmails = new Set();
 	}
 
 	for (const [oppId, oppEntry] of persistedSnapshot.opportunities?.entries?.() ?? []) {
@@ -197,7 +466,11 @@ function ensureSnapshotCheckpointMaps(persistedSnapshot) {
 		opportunityIdByLocalId: persistedSnapshot.opportunityIdByLocalId,
 		shiftIdByLocalId: persistedSnapshot.shiftIdByLocalId,
 		questionIdByLocalId: persistedSnapshot.questionIdByLocalId,
-		emailIdByLocalId: persistedSnapshot.emailIdByLocalId
+		emailIdByLocalId: persistedSnapshot.emailIdByLocalId,
+		ambiguousOpportunities: persistedSnapshot.ambiguousOpportunities,
+		ambiguousShifts: persistedSnapshot.ambiguousShifts,
+		ambiguousQuestions: persistedSnapshot.ambiguousQuestions,
+		ambiguousEmails: persistedSnapshot.ambiguousEmails
 	};
 }
 
@@ -218,6 +491,22 @@ function clonePersistedSnapshot(persistedSnapshot) {
 			shiftIds: new Set(entry.shiftIds)
 		});
 	}
+	/** @type {Map<string, { id: string, title: string }>} */
+	const ambiguousOpportunities = new Map();
+	for (const [oppId, meta] of maps.ambiguousOpportunities.entries()) {
+		ambiguousOpportunities.set(oppId, {
+			id: oppId,
+			title: String(meta?.title ?? '')
+		});
+	}
+	/** @type {Map<string, { id: string, opportunityId: string }>} */
+	const ambiguousShifts = new Map();
+	for (const [shiftId, meta] of maps.ambiguousShifts.entries()) {
+		ambiguousShifts.set(shiftId, {
+			id: shiftId,
+			opportunityId: normalizeEntityId(meta?.opportunityId)
+		});
+	}
 	return {
 		opportunities,
 		questions: new Set(persistedSnapshot.questions),
@@ -225,7 +514,11 @@ function clonePersistedSnapshot(persistedSnapshot) {
 		opportunityIdByLocalId: new Map(maps.opportunityIdByLocalId),
 		shiftIdByLocalId: new Map(maps.shiftIdByLocalId),
 		questionIdByLocalId: new Map(maps.questionIdByLocalId),
-		emailIdByLocalId: new Map(maps.emailIdByLocalId)
+		emailIdByLocalId: new Map(maps.emailIdByLocalId),
+		ambiguousOpportunities,
+		ambiguousShifts,
+		ambiguousQuestions: new Set(maps.ambiguousQuestions),
+		ambiguousEmails: new Set(maps.ambiguousEmails)
 	};
 }
 
@@ -356,18 +649,22 @@ function normalizeShiftTimes(shift, fallbackStart, fallbackEnd) {
  *   onCheckpoint?: (checkpoint: VolunteerReconcileCheckpoint) => void,
  *   api: {
  *     updateEvent: (id: string, body: any, options?: any) => Promise<any>,
+ *     listOpportunities?: (options?: any) => Promise<any>,
  *     getOpportunity?: (id: string, options?: any) => Promise<any>,
  *     createOpportunity: (body: any, options?: any) => Promise<any>,
  *     updateOpportunity: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteOpportunity: (id: string, options?: any) => Promise<any>,
+ *     listShifts?: (options?: any) => Promise<any>,
  *     getShift?: (id: string, options?: any) => Promise<any>,
  *     createShift: (body: any, options?: any) => Promise<any>,
  *     updateShift: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteShift: (id: string, options?: any) => Promise<any>,
+ *     listQuestions?: (options?: any) => Promise<any>,
  *     getQuestion?: (id: string, options?: any) => Promise<any>,
  *     createQuestion: (body: any, options?: any) => Promise<any>,
  *     updateQuestion: (id: string, body: any, options?: any) => Promise<any>,
  *     deleteQuestion: (id: string, options?: any) => Promise<any>,
+ *     listEmails?: (options?: any) => Promise<any>,
  *     getEmail?: (id: string, options?: any) => Promise<any>,
  *     createEmail: (body: any, options?: any) => Promise<any>,
  *     updateEmail: (id: string, body: any, options?: any) => Promise<any>,
@@ -414,6 +711,110 @@ export async function reconcileVolunteerEventGraph({
 	}
 
 	const maps = ensureSnapshotCheckpointMaps(persistedSnapshot);
+	const normalizedEventId = normalizeEntityId(eventId);
+	const persistAmbiguousJournal = () => {
+		writeAmbiguousJournal(normalizedEventId, {
+			opportunities: maps.ambiguousOpportunities,
+			shifts: maps.ambiguousShifts,
+			questions: maps.ambiguousQuestions,
+			emails: maps.ambiguousEmails
+		});
+	};
+
+	const priorJournal = readAmbiguousJournal(normalizedEventId);
+	for (const [oppId, meta] of priorJournal.opportunities.entries()) {
+		if (oppId && !maps.ambiguousOpportunities.has(oppId)) {
+			maps.ambiguousOpportunities.set(oppId, meta);
+		}
+	}
+	for (const [shiftId, meta] of priorJournal.shifts.entries()) {
+		if (shiftId && !maps.ambiguousShifts.has(shiftId)) {
+			maps.ambiguousShifts.set(shiftId, meta);
+		}
+	}
+	for (const qId of priorJournal.questions) {
+		if (qId) maps.ambiguousQuestions.add(qId);
+	}
+	for (const emailId of priorJournal.emails) {
+		if (emailId) maps.ambiguousEmails.add(emailId);
+	}
+	persistAmbiguousJournal();
+
+	const markOpportunityAmbiguous = (/** @type {string} */ oppId, /** @type {string} */ title) => {
+		const id = normalizeEntityId(oppId);
+		if (!id) return;
+		maps.ambiguousOpportunities.set(id, { id, title: String(title ?? '') });
+		persistAmbiguousJournal();
+	};
+	const clearOpportunityAmbiguous = (/** @type {string} */ oppId) => {
+		const id = normalizeEntityId(oppId);
+		if (!id) return;
+		if (maps.ambiguousOpportunities.delete(id)) {
+			persistAmbiguousJournal();
+		}
+	};
+	const markShiftAmbiguous = (
+		/** @type {string} */ shiftId,
+		/** @type {string} */ opportunityId
+	) => {
+		const id = normalizeEntityId(shiftId);
+		if (!id) return;
+		maps.ambiguousShifts.set(id, {
+			id,
+			opportunityId: normalizeEntityId(opportunityId)
+		});
+		persistAmbiguousJournal();
+	};
+	const clearShiftAmbiguous = (/** @type {string} */ shiftId) => {
+		const id = normalizeEntityId(shiftId);
+		if (!id) return;
+		if (maps.ambiguousShifts.delete(id)) {
+			persistAmbiguousJournal();
+		}
+	};
+	const clearAmbiguousShiftsForOpportunity = (/** @type {string} */ opportunityId) => {
+		const targetOppId = normalizeEntityId(opportunityId);
+		if (!targetOppId) return;
+		let changed = false;
+		for (const [shiftId, meta] of Array.from(maps.ambiguousShifts.entries())) {
+			const resolvedMetaOppId =
+				maps.opportunityIdByLocalId.get(meta.opportunityId) ?? meta.opportunityId;
+			if (meta.opportunityId === targetOppId || resolvedMetaOppId === targetOppId) {
+				maps.ambiguousShifts.delete(shiftId);
+				changed = true;
+			}
+		}
+		if (changed) {
+			persistAmbiguousJournal();
+		}
+	};
+	const markQuestionAmbiguous = (/** @type {string} */ questionId) => {
+		const id = normalizeEntityId(questionId);
+		if (!id) return;
+		maps.ambiguousQuestions.add(id);
+		persistAmbiguousJournal();
+	};
+	const clearQuestionAmbiguous = (/** @type {string} */ questionId) => {
+		const id = normalizeEntityId(questionId);
+		if (!id) return;
+		if (maps.ambiguousQuestions.delete(id)) {
+			persistAmbiguousJournal();
+		}
+	};
+	const markEmailAmbiguous = (/** @type {string} */ emailId) => {
+		const id = normalizeEntityId(emailId);
+		if (!id) return;
+		maps.ambiguousEmails.add(id);
+		persistAmbiguousJournal();
+	};
+	const clearEmailAmbiguous = (/** @type {string} */ emailId) => {
+		const id = normalizeEntityId(emailId);
+		if (!id) return;
+		if (maps.ambiguousEmails.delete(id)) {
+			persistAmbiguousJournal();
+		}
+	};
+
 	const normalizedTargetStatus = String(targetStatus || 'draft')
 		.trim()
 		.toLowerCase();
@@ -434,6 +835,221 @@ export async function reconcileVolunteerEventGraph({
 	const eventPayload = buildEventUpdatePayload(nextEventDetails);
 	if (!eventPayload.event_start) {
 		throw new Error('Event start date and time are invalid.');
+	}
+
+	// Hydrate live child records and resolve any ambiguous writes from prior interrupted attempts
+	// before computing working state or deletions so removed committed rows are never orphaned.
+	let hydratedSnapshotChanged = false;
+	const ensurePersistedOppEntry = (/** @type {string} */ oppId, /** @type {string} */ title) => {
+		if (!oppId) return null;
+		let entry = persistedSnapshot.opportunities.get(oppId);
+		if (!entry) {
+			entry = {
+				id: oppId,
+				title: String(title ?? ''),
+				shiftIds: new Set()
+			};
+			persistedSnapshot.opportunities.set(oppId, entry);
+			hydratedSnapshotChanged = true;
+		}
+		if (!maps.opportunityIdByLocalId.has(oppId)) {
+			maps.opportunityIdByLocalId.set(oppId, oppId);
+		}
+		return entry;
+	};
+
+	for (const [ambigOppId, meta] of Array.from(maps.ambiguousOpportunities.entries())) {
+		if (typeof api.getOpportunity === 'function') {
+			const row = await safeGetMaybeSingle(api.getOpportunity, ambigOppId, apiOptions);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (
+				row &&
+				normalizeEntityId(row.id) === ambigOppId &&
+				(!rowEventId || rowEventId === normalizedEventId)
+			) {
+				ensurePersistedOppEntry(ambigOppId, String(row.title ?? meta?.title ?? ''));
+			} else {
+				clearOpportunityAmbiguous(ambigOppId);
+				clearAmbiguousShiftsForOpportunity(ambigOppId);
+			}
+		}
+	}
+
+	if (typeof api.listOpportunities === 'function') {
+		const oppListRes = await api.listOpportunities(
+			buildListOptions(apiOptions, {
+				event_id: `eq.${normalizedEventId}`,
+				select: 'id,event_id,title'
+			})
+		);
+		const liveOppIds = new Set();
+		for (const row of extractListRows(oppListRes)) {
+			const oppId = normalizeEntityId(row?.id);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (!oppId || (rowEventId && rowEventId !== normalizedEventId)) continue;
+			liveOppIds.add(oppId);
+			ensurePersistedOppEntry(oppId, String(row?.title ?? ''));
+		}
+		for (const ambigOppId of Array.from(maps.ambiguousOpportunities.keys())) {
+			if (!liveOppIds.has(ambigOppId)) {
+				clearOpportunityAmbiguous(ambigOppId);
+				clearAmbiguousShiftsForOpportunity(ambigOppId);
+			}
+		}
+	}
+
+	for (const [ambigShiftId, meta] of Array.from(maps.ambiguousShifts.entries())) {
+		const fallbackOppId = maps.opportunityIdByLocalId.get(meta.opportunityId) ?? meta.opportunityId;
+		if (typeof api.getShift === 'function') {
+			const row = await safeGetMaybeSingle(api.getShift, ambigShiftId, apiOptions);
+			const rowOppId = normalizeEntityId(
+				row?.opportunity_id ?? row?.opportunityId ?? row?.volunteer_opportunity_id ?? fallbackOppId
+			);
+			const parentEntry = rowOppId ? persistedSnapshot.opportunities.get(rowOppId) : null;
+			if (row && normalizeEntityId(row.id) === ambigShiftId && parentEntry) {
+				if (!parentEntry.shiftIds.has(ambigShiftId)) {
+					parentEntry.shiftIds.add(ambigShiftId);
+					hydratedSnapshotChanged = true;
+				}
+				maps.shiftIdByLocalId.set(ambigShiftId, ambigShiftId);
+			} else {
+				clearShiftAmbiguous(ambigShiftId);
+			}
+		} else if (fallbackOppId && !persistedSnapshot.opportunities.has(fallbackOppId)) {
+			clearShiftAmbiguous(ambigShiftId);
+		}
+	}
+
+	if (typeof api.listShifts === 'function' && persistedSnapshot.opportunities.size > 0) {
+		const liveOppIds = Array.from(persistedSnapshot.opportunities.keys()).filter(Boolean);
+		const liveShiftIds = new Set();
+		for (const batch of chunkValues(liveOppIds, 20)) {
+			const shiftListRes = await api.listShifts(
+				buildListOptions(apiOptions, {
+					opportunity_id: `in.(${batch.join(',')})`,
+					select: 'id,opportunity_id'
+				})
+			);
+			for (const row of extractListRows(shiftListRes)) {
+				const shiftId = normalizeEntityId(row?.id);
+				const parentOppId = normalizeEntityId(
+					row?.opportunity_id ?? row?.opportunityId ?? row?.volunteer_opportunity_id
+				);
+				const parentEntry = parentOppId ? persistedSnapshot.opportunities.get(parentOppId) : null;
+				if (!shiftId || !parentEntry) continue;
+				liveShiftIds.add(shiftId);
+				if (!parentEntry.shiftIds.has(shiftId)) {
+					parentEntry.shiftIds.add(shiftId);
+					hydratedSnapshotChanged = true;
+				}
+				if (!maps.shiftIdByLocalId.has(shiftId)) {
+					maps.shiftIdByLocalId.set(shiftId, shiftId);
+				}
+			}
+		}
+		for (const ambigShiftId of Array.from(maps.ambiguousShifts.keys())) {
+			if (!liveShiftIds.has(ambigShiftId)) {
+				clearShiftAmbiguous(ambigShiftId);
+			}
+		}
+	}
+
+	for (const ambigQId of Array.from(maps.ambiguousQuestions)) {
+		if (typeof api.getQuestion === 'function') {
+			const row = await safeGetMaybeSingle(api.getQuestion, ambigQId, apiOptions);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (
+				row &&
+				normalizeEntityId(row.id) === ambigQId &&
+				(!rowEventId || rowEventId === normalizedEventId)
+			) {
+				if (!persistedSnapshot.questions.has(ambigQId)) {
+					persistedSnapshot.questions.add(ambigQId);
+					hydratedSnapshotChanged = true;
+				}
+				maps.questionIdByLocalId.set(ambigQId, ambigQId);
+			} else {
+				clearQuestionAmbiguous(ambigQId);
+			}
+		}
+	}
+
+	if (typeof api.listQuestions === 'function') {
+		const qListRes = await api.listQuestions(
+			buildListOptions(apiOptions, {
+				event_id: `eq.${normalizedEventId}`,
+				select: 'id,event_id,opportunity_id'
+			})
+		);
+		const liveQuestionIds = new Set();
+		for (const row of extractListRows(qListRes)) {
+			const qId = normalizeEntityId(row?.id);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (!qId || (rowEventId && rowEventId !== normalizedEventId)) continue;
+			liveQuestionIds.add(qId);
+			if (!persistedSnapshot.questions.has(qId)) {
+				persistedSnapshot.questions.add(qId);
+				hydratedSnapshotChanged = true;
+			}
+			if (!maps.questionIdByLocalId.has(qId)) {
+				maps.questionIdByLocalId.set(qId, qId);
+			}
+		}
+		for (const ambigQId of Array.from(maps.ambiguousQuestions)) {
+			if (!liveQuestionIds.has(ambigQId)) {
+				clearQuestionAmbiguous(ambigQId);
+			}
+		}
+	}
+
+	for (const ambigEmailId of Array.from(maps.ambiguousEmails)) {
+		if (typeof api.getEmail === 'function') {
+			const row = await safeGetMaybeSingle(api.getEmail, ambigEmailId, apiOptions);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (
+				row &&
+				normalizeEntityId(row.id) === ambigEmailId &&
+				(!rowEventId || rowEventId === normalizedEventId) &&
+				!isSentOrImmediateEmail(row)
+			) {
+				if (!persistedSnapshot.emails.has(ambigEmailId)) {
+					persistedSnapshot.emails.add(ambigEmailId);
+					hydratedSnapshotChanged = true;
+				}
+				maps.emailIdByLocalId.set(ambigEmailId, ambigEmailId);
+			} else {
+				clearEmailAmbiguous(ambigEmailId);
+			}
+		}
+	}
+
+	if (typeof api.listEmails === 'function') {
+		const emailListRes = await api.listEmails(
+			buildListOptions(apiOptions, {
+				event_id: `eq.${normalizedEventId}`,
+				select: 'id,event_id,email_type,last_sent_at'
+			})
+		);
+		const liveEditableEmailIds = new Set();
+		for (const row of extractListRows(emailListRes)) {
+			const emailId = normalizeEntityId(row?.id);
+			const rowEventId = normalizeEntityId(row?.event_id ?? row?.eventId);
+			if (!emailId || (rowEventId && rowEventId !== normalizedEventId)) continue;
+			if (isSentOrImmediateEmail(row)) continue;
+			liveEditableEmailIds.add(emailId);
+			if (!persistedSnapshot.emails.has(emailId)) {
+				persistedSnapshot.emails.add(emailId);
+				hydratedSnapshotChanged = true;
+			}
+			if (!maps.emailIdByLocalId.has(emailId)) {
+				maps.emailIdByLocalId.set(emailId, emailId);
+			}
+		}
+		for (const ambigEmailId of Array.from(maps.ambiguousEmails)) {
+			if (!liveEditableEmailIds.has(ambigEmailId)) {
+				clearEmailAmbiguous(ambigEmailId);
+			}
+		}
 	}
 
 	const oppLookupKeys = opportunities.map((opp, oppIndex) => {
@@ -531,6 +1147,8 @@ export async function reconcileVolunteerEventGraph({
 		updatedEventRecord = updatedEventRes?.data ?? updatedEventRes ?? null;
 		checkpointedStatus = normalizedTargetStatus;
 		emitCheckpoint();
+	} else if (hydratedSnapshotChanged) {
+		emitCheckpoint();
 	}
 
 	/** @type {Map<string, string>} */
@@ -564,6 +1182,7 @@ export async function reconcileVolunteerEventGraph({
 		let remoteOppId = resolvedOppId;
 		if (isPersistedOpp) {
 			await api.updateOpportunity(resolvedOppId, oppPayload, apiOptions);
+			clearOpportunityAmbiguous(resolvedOppId);
 			const existingEntry = persistedSnapshot.opportunities.get(resolvedOppId);
 			if (existingEntry) {
 				existingEntry.title = trimmedOppTitle;
@@ -601,6 +1220,22 @@ export async function reconcileVolunteerEventGraph({
 				getFn: api.getOpportunity,
 				updateFn: api.updateOpportunity,
 				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				onBeforeCreate(uuid) {
+					markOpportunityAmbiguous(uuid, trimmedOppTitle);
+				},
+				onConfirmedAbsent(uuid) {
+					clearOpportunityAmbiguous(uuid);
+				},
+				onConfirmedExistingBeforeUpdate(uuid) {
+					ensurePersistedOppEntry(uuid, trimmedOppTitle);
+					emitCheckpoint();
+				},
+				onAmbiguousFailure(uuid) {
+					if (uuid) {
+						markOpportunityAmbiguous(uuid, trimmedOppTitle);
+					}
+					emitCheckpoint();
+				},
 				apiOptions
 			});
 			const createdOpp = createdRes?.data ?? createdRes;
@@ -609,15 +1244,21 @@ export async function reconcileVolunteerEventGraph({
 				throw new Error(`Unable to save role “${opportunity.title}”.`);
 			}
 			remoteOppId = resolvedCreatedOppId;
+			clearOpportunityAmbiguous(remoteOppId);
 			if (lookupOppKey) maps.opportunityIdByLocalId.set(lookupOppKey, remoteOppId);
 			if (explicitOppId) maps.opportunityIdByLocalId.set(explicitOppId, remoteOppId);
 			if (resolvedOppId) maps.opportunityIdByLocalId.set(resolvedOppId, remoteOppId);
 			maps.opportunityIdByLocalId.set(remoteOppId, remoteOppId);
-			persistedSnapshot.opportunities.set(remoteOppId, {
-				id: remoteOppId,
-				title: trimmedOppTitle,
-				shiftIds: new Set()
-			});
+			if (!persistedSnapshot.opportunities.has(remoteOppId)) {
+				persistedSnapshot.opportunities.set(remoteOppId, {
+					id: remoteOppId,
+					title: trimmedOppTitle,
+					shiftIds: new Set()
+				});
+			} else {
+				const existingEntry = persistedSnapshot.opportunities.get(remoteOppId);
+				if (existingEntry) existingEntry.title = trimmedOppTitle;
+			}
 			keptOpportunityIds.add(remoteOppId);
 			workingOpportunities[oppIndex] = {
 				...workingOpportunities[oppIndex],
@@ -690,6 +1331,7 @@ export async function reconcileVolunteerEventGraph({
 
 			if (isPersistedShift) {
 				await api.updateShift(resolvedShiftId, shiftPayload, apiOptions);
+				clearShiftAmbiguous(resolvedShiftId);
 				if (lookupShiftKey) maps.shiftIdByLocalId.set(lookupShiftKey, resolvedShiftId);
 				if (explicitShiftId) maps.shiftIdByLocalId.set(explicitShiftId, resolvedShiftId);
 				maps.shiftIdByLocalId.set(resolvedShiftId, resolvedShiftId);
@@ -729,6 +1371,23 @@ export async function reconcileVolunteerEventGraph({
 					updateFn: api.updateShift,
 					matchesParent: (row) =>
 						String(row?.opportunity_id ?? row?.opportunityId ?? '') === String(remoteOppId),
+					onBeforeCreate(uuid) {
+						markShiftAmbiguous(uuid, remoteOppId);
+					},
+					onConfirmedAbsent(uuid) {
+						clearShiftAmbiguous(uuid);
+					},
+					onConfirmedExistingBeforeUpdate(uuid) {
+						persistedShiftIds.add(uuid);
+						maps.shiftIdByLocalId.set(uuid, uuid);
+						emitCheckpoint();
+					},
+					onAmbiguousFailure(uuid) {
+						if (uuid) {
+							markShiftAmbiguous(uuid, remoteOppId);
+						}
+						emitCheckpoint();
+					},
 					apiOptions
 				});
 				const createdShift = createdShiftRes?.data ?? createdShiftRes;
@@ -736,6 +1395,7 @@ export async function reconcileVolunteerEventGraph({
 				if (!remoteShiftId) {
 					throw new Error('Unable to save shift.');
 				}
+				clearShiftAmbiguous(remoteShiftId);
 				if (lookupShiftKey) maps.shiftIdByLocalId.set(lookupShiftKey, remoteShiftId);
 				if (explicitShiftId) maps.shiftIdByLocalId.set(explicitShiftId, remoteShiftId);
 				if (resolvedShiftId) maps.shiftIdByLocalId.set(resolvedShiftId, remoteShiftId);
@@ -759,6 +1419,7 @@ export async function reconcileVolunteerEventGraph({
 			if (!keptShiftIds.has(oldShiftId)) {
 				await api.deleteShift(oldShiftId, apiOptions);
 				persistedShiftIds.delete(oldShiftId);
+				clearShiftAmbiguous(oldShiftId);
 				emitCheckpoint();
 			}
 		}
@@ -784,6 +1445,7 @@ export async function reconcileVolunteerEventGraph({
 		if (!currentQuestionIds.has(oldQuestionId)) {
 			await api.deleteQuestion(oldQuestionId, apiOptions);
 			persistedSnapshot.questions.delete(oldQuestionId);
+			clearQuestionAmbiguous(oldQuestionId);
 			emitCheckpoint();
 		}
 	}
@@ -816,6 +1478,7 @@ export async function reconcileVolunteerEventGraph({
 
 		if (isPersistedQuestion) {
 			await api.updateQuestion(resolvedQId, questionPayload, apiOptions);
+			clearQuestionAmbiguous(resolvedQId);
 			if (lookupQKey) maps.questionIdByLocalId.set(lookupQKey, resolvedQId);
 			if (explicitQId) maps.questionIdByLocalId.set(explicitQId, resolvedQId);
 			maps.questionIdByLocalId.set(resolvedQId, resolvedQId);
@@ -853,6 +1516,23 @@ export async function reconcileVolunteerEventGraph({
 				getFn: api.getQuestion,
 				updateFn: api.updateQuestion,
 				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				onBeforeCreate(uuid) {
+					markQuestionAmbiguous(uuid);
+				},
+				onConfirmedAbsent(uuid) {
+					clearQuestionAmbiguous(uuid);
+				},
+				onConfirmedExistingBeforeUpdate(uuid) {
+					persistedSnapshot.questions.add(uuid);
+					maps.questionIdByLocalId.set(uuid, uuid);
+					emitCheckpoint();
+				},
+				onAmbiguousFailure(uuid) {
+					if (uuid) {
+						markQuestionAmbiguous(uuid);
+					}
+					emitCheckpoint();
+				},
 				apiOptions
 			});
 			const createdQ = createdQRes?.data ?? createdQRes;
@@ -860,6 +1540,7 @@ export async function reconcileVolunteerEventGraph({
 			if (!remoteQId) {
 				throw new Error(`Unable to save question “${question.label}”.`);
 			}
+			clearQuestionAmbiguous(remoteQId);
 			if (lookupQKey) maps.questionIdByLocalId.set(lookupQKey, remoteQId);
 			if (explicitQId) maps.questionIdByLocalId.set(explicitQId, remoteQId);
 			if (resolvedQId) maps.questionIdByLocalId.set(resolvedQId, remoteQId);
@@ -884,6 +1565,8 @@ export async function reconcileVolunteerEventGraph({
 		if (!keptOpportunityIds.has(oldOppId)) {
 			await api.deleteOpportunity(oldOppId, apiOptions);
 			persistedSnapshot.opportunities.delete(oldOppId);
+			clearOpportunityAmbiguous(oldOppId);
+			clearAmbiguousShiftsForOpportunity(oldOppId);
 			emitCheckpoint();
 		}
 	}
@@ -914,6 +1597,7 @@ export async function reconcileVolunteerEventGraph({
 		if (!keptEmailIds.has(oldEmailId)) {
 			await api.deleteEmail(oldEmailId, apiOptions);
 			persistedSnapshot.emails.delete(oldEmailId);
+			clearEmailAmbiguous(oldEmailId);
 			emitCheckpoint();
 		}
 	}
@@ -931,6 +1615,7 @@ export async function reconcileVolunteerEventGraph({
 		const emailPayload = buildEmailPayload(email, isPersistedEmail ? undefined : eventId);
 		if (isPersistedEmail) {
 			await api.updateEmail(resolvedEmailId, emailPayload, apiOptions);
+			clearEmailAmbiguous(resolvedEmailId);
 			if (lookupKey) maps.emailIdByLocalId.set(lookupKey, resolvedEmailId);
 			if (explicitId) maps.emailIdByLocalId.set(explicitId, resolvedEmailId);
 			maps.emailIdByLocalId.set(resolvedEmailId, resolvedEmailId);
@@ -956,6 +1641,23 @@ export async function reconcileVolunteerEventGraph({
 				getFn: api.getEmail,
 				updateFn: api.updateEmail,
 				matchesParent: (row) => String(row?.event_id ?? row?.eventId ?? '') === String(eventId),
+				onBeforeCreate(uuid) {
+					markEmailAmbiguous(uuid);
+				},
+				onConfirmedAbsent(uuid) {
+					clearEmailAmbiguous(uuid);
+				},
+				onConfirmedExistingBeforeUpdate(uuid) {
+					persistedSnapshot.emails.add(uuid);
+					maps.emailIdByLocalId.set(uuid, uuid);
+					emitCheckpoint();
+				},
+				onAmbiguousFailure(uuid) {
+					if (uuid) {
+						markEmailAmbiguous(uuid);
+					}
+					emitCheckpoint();
+				},
 				apiOptions
 			});
 			const createdEmail = createdEmailRes?.data ?? createdEmailRes;
@@ -963,6 +1665,7 @@ export async function reconcileVolunteerEventGraph({
 			if (!remoteEmailId) {
 				throw new Error('Unable to save scheduled email.');
 			}
+			clearEmailAmbiguous(remoteEmailId);
 			if (lookupKey) maps.emailIdByLocalId.set(lookupKey, remoteEmailId);
 			if (explicitId) maps.emailIdByLocalId.set(explicitId, remoteEmailId);
 			if (resolvedEmailId) maps.emailIdByLocalId.set(resolvedEmailId, remoteEmailId);
@@ -1020,6 +1723,7 @@ export async function reconcileVolunteerEventGraph({
 			nextPersistedSnapshot.emailIdByLocalId.set(localId, remoteId);
 		}
 	}
+	writeAmbiguousJournal(normalizedEventId, createEmptyAmbiguousRecord());
 
 	return {
 		eventRecord: updatedEventRecord,
