@@ -3,6 +3,7 @@
 	import SignupManagement from '#lib/components/volunteer/manage/SignupManagement.svelte';
 	import EventHostManagement from '#lib/components/volunteer/manage/EventHostManagement.svelte';
 	import CommunicationsStep from '#lib/components/volunteer/CommunicationsStep.svelte';
+	import { normalizeConfirmationEmailBody } from '#lib/components/volunteer/form-utils';
 	import SmsInlineSection from '#lib/components/sms/SmsInlineSection.svelte';
 	import {
 		SMS_INLINE_DEFAULT_CONSENT_TEXT,
@@ -1579,15 +1580,17 @@
 				: row.isActive !== undefined
 					? Boolean(row.isActive)
 					: true;
+		const requireConfirmation = !!(row.require_confirmation ?? row.requireConfirmation);
+		const body = normalizeConfirmationEmailBody(row.body ?? '', emailType, requireConfirmation);
 		return {
 			id: row.id ? String(row.id) : null,
 			eventId: row.event_id ? String(row.event_id) : event?.id ? String(event.id) : null,
 			emailType,
 			isActive,
 			subject: row.subject ?? '',
-			body: row.body ?? '',
+			body,
 			sendOffsetMinutes: Number.isFinite(sendOffsetMinutes) ? sendOffsetMinutes : defaultSendOffset,
-			requireConfirmation: !!(row.require_confirmation ?? row.requireConfirmation),
+			requireConfirmation,
 			surveyUrl: row.survey_url ?? row.surveyUrl ?? '',
 			lastSentAt: row.last_sent_at ?? row.lastSentAt ?? null,
 			createdAt: row.created_at ?? row.createdAt ?? null,
