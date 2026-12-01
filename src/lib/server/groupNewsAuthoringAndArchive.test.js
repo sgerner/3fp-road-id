@@ -971,10 +971,29 @@ test('staged campaign enqueue prevents early sends, premature finalization, stra
 	/** @type {any} */
 	let serviceSupabase = null;
 	let failSecondDeliveryBatchOnce = true;
+	let simulatePostCommitActivationTimeoutOnce = true;
 	let cronInterleavedOnFailedAttempt = false;
 	let cronInterleavedOnSucceededAttempt = false;
 
 	const postgrest = await startMaxRowsPostgrestServer(tables, {
+		onBeforePatch: ({ table, parsedBody, matchedRows }) => {
+			// On the retry's final activation PATCH (status: 'draft' -> 'scheduled'), simulate a
+			// response error AFTER the database row has already committed 'scheduled'.
+			if (
+				table === 'group_membership_emails' &&
+				parsedBody?.status === 'scheduled' &&
+				simulatePostCommitActivationTimeoutOnce &&
+				matchedRows.length === 1
+			) {
+				simulatePostCommitActivationTimeoutOnce = false;
+				Object.assign(matchedRows[0], parsedBody);
+				return {
+					status: 504,
+					body: { message: 'Gateway timeout after activation commit' }
+				};
+			}
+			return null;
+		},
 		onBeforePost: async ({ table, postIndexForTable }) => {
 			// Attempt 1 inserts Batch 1 (postIndex 1) then Batch 2 (postIndex 2): fail Batch 2!
 			if (
@@ -1283,33 +1302,75 @@ test('cursor-convergent audience selection remains complete and duplicate-free w
 		assert.equal(nonZeroOffsets.length, 0, 'audience scan must not use non-zero OFFSET');
 
 		// Also verify continuous multi-pass churn where renewals (<cursor) occur on EVERY pass
-		// (exhausting stabilization passes and exercising targeted per-user reconciliation):
+		// (exhausting stabilization passes and exercising targeted per-user + watermark reconciliation,
+		// including a brand-new <cursor join and a behind-cursor status exit mid-final-pass):
+		const finalPassJoinUserId = '00000000-0000-4000-b999-000000000001';
+		tables.profiles.push({
+			user_id: finalPassJoinUserId,
+			email: 'final-pass-join@example.org',
+			full_name: 'Final Pass Joiner'
+		});
+		let fullScanPage1Count = 0;
 		let multiPassReads = 0;
 		let continuousRenewalIndex = 1801;
 		const multiPassHooksServer = await startMaxRowsPostgrestServer(tables, {
 			onAfterGet: ({ table, url }) => {
-				if (table !== 'group_memberships' || url.searchParams.has('user_id')) return;
+				if (
+					table !== 'group_memberships' ||
+					url.searchParams.has('user_id') ||
+					url.searchParams.has('updated_at') ||
+					url.searchParams.has('created_at')
+				) {
+					return;
+				}
 				multiPassReads += 1;
 				// On Page 1 of EVERY full-group scan pass (passes 1..4), renew 10 more members ahead of cursor
 				// into a smaller UUID (<cursor) so no two consecutive passes match!
-				if (!url.searchParams.toString().includes('gt.') && continuousRenewalIndex <= 1840) {
-					for (let step = 0; step < 10 && continuousRenewalIndex <= 1840; step += 1) {
-						const idx = continuousRenewalIndex++;
-						const hex = idx.toString(16).padStart(12, '0');
-						const existingRow = tables.group_memberships.find(
-							(entry) => entry.id === `00000000-0000-4000-5000-${hex}`
+				if (!url.searchParams.toString().includes('gt.')) {
+					fullScanPage1Count += 1;
+					if (continuousRenewalIndex <= 1840) {
+						for (let step = 0; step < 10 && continuousRenewalIndex <= 1840; step += 1) {
+							const idx = continuousRenewalIndex++;
+							const hex = idx.toString(16).padStart(12, '0');
+							const existingRow = tables.group_memberships.find(
+								(entry) => entry.id === `00000000-0000-4000-5000-${hex}`
+							);
+							if (existingRow) {
+								existingRow.status = 'expired';
+								tables.group_memberships.push({
+									id: `00000000-0000-4000-0500-${hex}`,
+									group_id: groupId,
+									user_id: existingRow.user_id,
+									status: 'active',
+									started_at: '2026-08-01T00:00:00.000Z',
+									ends_at: null,
+									created_at: '2026-08-01T00:00:00.000Z'
+								});
+							}
+						}
+					}
+
+					// Right after Page 1 of the 4th (final) pass, inject a brand-new <cursor join AND
+					// expire an already-scanned Page-1 member behind the cursor!
+					if (fullScanPage1Count === 4) {
+						const liveNowIso = new Date().toISOString();
+						tables.group_memberships.push({
+							id: '00000000-0000-4000-0200-000000000001',
+							group_id: groupId,
+							user_id: finalPassJoinUserId,
+							status: 'active',
+							started_at: liveNowIso,
+							ends_at: null,
+							created_at: liveNowIso,
+							updated_at: liveNowIso
+						});
+						const behindCursorRow = tables.group_memberships.find(
+							(entry) =>
+								entry.id === `00000000-0000-4000-5000-${(501).toString(16).padStart(12, '0')}`
 						);
-						if (existingRow) {
-							existingRow.status = 'expired';
-							tables.group_memberships.push({
-								id: `00000000-0000-4000-0500-${hex}`,
-								group_id: groupId,
-								user_id: existingRow.user_id,
-								status: 'active',
-								started_at: '2026-08-01T00:00:00.000Z',
-								ends_at: null,
-								created_at: '2026-08-01T00:00:00.000Z'
-							});
+						if (behindCursorRow) {
+							behindCursorRow.status = 'expired';
+							behindCursorRow.updated_at = liveNowIso;
 						}
 					}
 				}
@@ -1329,6 +1390,16 @@ test('cursor-convergent audience selection remains complete and duplicate-free w
 			assert.equal(continuousRecipients.length, expectedCount);
 			const continuousEmails = new Set(continuousRecipients.map((r) => r.recipient_email));
 			assert.equal(continuousEmails.size, expectedCount);
+			assert.equal(
+				continuousEmails.has('final-pass-join@example.org'),
+				true,
+				'mid-final-pass <cursor join must be captured via watermark reconciliation'
+			);
+			assert.equal(
+				continuousEmails.has('initial-0501@example.org'),
+				false,
+				'mid-final-pass behind-cursor exit must be excluded via watermark reconciliation'
+			);
 			for (let idx = 1801; idx <= 1840; idx += 1) {
 				const sample = continuousRecipients.find(
 					(r) => r.recipient_email === `initial-${String(idx).padStart(4, '0')}@example.org`
@@ -1496,6 +1567,7 @@ test('overlapping cron runs and provider-success status-write failures never rep
 				const targetEmail = matchedRows[0]?.recipient_email;
 				if (
 					targetEmail === 'reconcile-2@example.org' ||
+					targetEmail === 'reconcile-3@example.org' ||
 					targetEmail === 'reconcile-4@example.org' ||
 					targetEmail === 'reconcile-6@example.org'
 				) {
@@ -1508,13 +1580,18 @@ test('overlapping cron runs and provider-success status-write failures never rep
 
 			if (table === 'group_membership_emails' && parsedBody?.audience_filters?.reconcile_sent) {
 				// Simulate total DB blackout for r2 and r6 (even campaign fallback write fails),
-				// while allowing r4's durable campaign fallback write to succeed!
+				// while allowing both r3 and r4's concurrent durable campaign fallback writes to succeed!
+				const r3Row = reconcileTables.group_membership_email_sends.find(
+					(row) => row.recipient_email === 'reconcile-3@example.org'
+				);
 				const r4Row = reconcileTables.group_membership_email_sends.find(
 					(row) => row.recipient_email === 'reconcile-4@example.org'
 				);
+				const allowedDurableIds = new Set([r3Row?.id, r4Row?.id].filter(Boolean));
 				const keys = Object.keys(parsedBody.audience_filters.reconcile_sent);
-				const includesOnlyR4 = r4Row && keys.length === 1 && keys[0] === r4Row.id;
-				if (!includesOnlyR4) {
+				const onlyAllowedDurableKeys =
+					keys.length > 0 && keys.every((key) => allowedDurableIds.has(key));
+				if (!onlyAllowedDurableKeys) {
 					return {
 						status: 503,
 						body: { message: 'Simulated total DB write outage after provider success' }
@@ -1558,28 +1635,41 @@ test('overlapping cron runs and provider-success status-write failures never rep
 
 		const baseTimeMs = Date.now() + 1000;
 		const worker1Journal = new Map();
+		const worker2Journal = new Map();
 		injectRun1WriteFailures = true;
-		const run1 = await processQueuedGroupUpdateEmails(serviceSupabase, {
-			sendEmail: trackSend,
-			batchLimit: 25,
-			now: baseTimeMs,
-			claimLeaseMs: 15 * 60 * 1000,
-			reconciliationJournal: worker1Journal
-		});
+		const [run1A, run1B] = await Promise.all([
+			processQueuedGroupUpdateEmails(serviceSupabase, {
+				sendEmail: trackSend,
+				batchLimit: 3,
+				now: baseTimeMs,
+				claimLeaseMs: 15 * 60 * 1000,
+				reconciliationJournal: worker1Journal
+			}),
+			processQueuedGroupUpdateEmails(serviceSupabase, {
+				sendEmail: trackSend,
+				batchLimit: 3,
+				now: baseTimeMs,
+				claimLeaseMs: 15 * 60 * 1000,
+				reconciliationJournal: worker2Journal
+			})
+		]);
 		injectRun1WriteFailures = false;
 
-		assert.equal(run1.sent, 6);
+		assert.equal(run1A.sent + run1B.sent, 6);
 		for (let i = 1; i <= 6; i += 1) {
 			assert.equal(providerSendCounts.get(`reconcile-${i}@example.org`), 1);
 		}
-		// Campaign must remain 'sending' because r2, r4, and r6 still have send_state='pending' with claim tokens
+		// Campaign must remain 'sending' because r2, r3, r4, and r6 still have send_state='pending' with claim tokens
 		assert.equal(reconcileTables.group_membership_emails[0].status, 'sending');
-		assert.equal(reconcileTables.group_membership_emails[0].sent_count, 3);
+		assert.equal(reconcileTables.group_membership_emails[0].sent_count, 2);
 
-		// Simulate r6's worker crashing (remove r6 from worker1Journal while keeping r2 in worker1Journal),
+		// Simulate r6's worker crashing (remove r6 from both journals while merging surviving journal for r2),
 		// and first run a separate restarted worker (fresh empty journal) at +1 minute:
-		// - r4 reconciles to 'sent' via durable audience_filters.reconcile_sent!
+		// - BOTH r3 and r4 reconcile to 'sent' via durable audience_filters.reconcile_sent!
 		// - r2 and r6 are NOT re-sent (protected by active claim tokens)!
+		for (const [k, v] of worker2Journal.entries()) {
+			worker1Journal.set(k, v);
+		}
 		const r6Row = reconcileTables.group_membership_email_sends.find(
 			(row) => row.recipient_email === 'reconcile-6@example.org'
 		);
@@ -1593,9 +1683,13 @@ test('overlapping cron runs and provider-success status-write failures never rep
 			reconciliationJournal: new Map()
 		});
 		assert.equal(restartedWorkerRun.sent, 0, 'restarted worker must not repeat any send');
+		const r3AfterRestart = reconcileTables.group_membership_email_sends.find(
+			(row) => row.recipient_email === 'reconcile-3@example.org'
+		);
 		const r4AfterRestart = reconcileTables.group_membership_email_sends.find(
 			(row) => row.recipient_email === 'reconcile-4@example.org'
 		);
+		assert.equal(r3AfterRestart?.send_state, 'sent', 'r3 reconciled from durable campaign map');
 		assert.equal(r4AfterRestart?.send_state, 'sent', 'r4 reconciled from durable campaign map');
 		assert.equal(
 			'reconcile_sent' in reconcileTables.group_membership_emails[0].audience_filters,

@@ -399,38 +399,64 @@ test('Playwright verifies no-JS fallback editing and hydrated LearnEditor toolba
 		);
 
 		const page = await context.newPage();
-		/** @type {string[]} */
-		const pageErrors = [];
-		let sawOutdatedOptimizeDep = false;
-		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
-		page.on('response', (res) => {
-			if (res.status() === 504) {
-				sawOutdatedOptimizeDep = true;
-			}
-		});
+		/**
+		 * @param {import('playwright').Page} targetPage
+		 * @param {string} url
+		 */
+		const gotoHydratedEditor = async (targetPage, url) => {
+			/** @type {string[]} */
+			const pageErrors = [];
+			let sawOutdatedOptimizeDep = false;
+			targetPage.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+			targetPage.on('response', (res) => {
+				if (res.status() === 504) {
+					sawOutdatedOptimizeDep = true;
+				}
+			});
 
-		/** @param {string} url */
-		const gotoHydratedEditor = async (url) => {
-			for (let attempt = 0; attempt < 3; attempt++) {
+			for (let attempt = 0; attempt < 4; attempt++) {
 				sawOutdatedOptimizeDep = false;
-				await page.goto(url, { waitUntil: 'load' });
+				pageErrors.length = 0;
+				try {
+					await targetPage.goto(url, { waitUntil: 'load' });
+				} catch (navError) {
+					const message = String(navError?.message || navError || '');
+					if (attempt < 3 && message.includes('ERR_ABORTED')) {
+						await sharedHarness.vite.waitForRequestsIdle?.();
+						continue;
+					}
+					throw navError;
+				}
 				if (sawOutdatedOptimizeDep) {
 					await sharedHarness.vite.waitForRequestsIdle?.();
 					continue;
 				}
-				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__EDITOR_API), null, {
-					timeout: 15_000
-				});
+				try {
+					await targetPage.waitForFunction(
+						() => Boolean(/** @type {any} */ (window).__EDITOR_API),
+						null,
+						{ timeout: 15_000 }
+					);
+				} catch (waitErr) {
+					if (attempt < 3) {
+						await sharedHarness.vite.waitForRequestsIdle?.();
+						continue;
+					}
+					throw waitErr;
+				}
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 				return;
 			}
-			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__EDITOR_API), null, {
-				timeout: 15_000
-			});
+			await targetPage.waitForFunction(
+				() => Boolean(/** @type {any} */ (window).__EDITOR_API),
+				null,
+				{ timeout: 15_000 }
+			);
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
 
 		await gotoHydratedEditor(
+			page,
 			`${sharedHarness.origin}/__test/learn-editor?id=${hydratedFixtureId}&ssr=1`
 		);
 
@@ -622,17 +648,21 @@ test('Playwright verifies no-JS fallback editing and hydrated LearnEditor toolba
 		assert.equal(markdownModeResult.latestChange, markdownModeResult.finalMarkdown);
 		assert.match(markdownModeResult.finalMarkdown, /Roll out moved to \*\*7:30 AM\*\*\./);
 
+		await page.close();
+
 		// 3. Hydrated GroupNewsEditorForm mode (empty visual label -> aria-label fallback on ProseMirror)
 		const newsModeFixtureId = sharedHarness.registerFixture({
 			label: '',
 			ariaLabel: 'Update body',
 			value: 'Evening social ride update.'
 		});
+		const newsModePage = await context.newPage();
 		await gotoHydratedEditor(
+			newsModePage,
 			`${sharedHarness.origin}/__test/learn-editor?id=${newsModeFixtureId}&ssr=1`
 		);
 
-		const newsModeA11y = await page.evaluate(() => {
+		const newsModeA11y = await newsModePage.evaluate(() => {
 			const wwTextbox = document.querySelector('.toastui-editor.ww-mode .ProseMirror');
 			return {
 				ariaLabel: wwTextbox?.getAttribute('aria-label') ?? null,
@@ -644,6 +674,7 @@ test('Playwright verifies no-JS fallback editing and hydrated LearnEditor toolba
 		assert.equal(newsModeA11y.ariaLabel, 'Update body');
 		assert.equal(newsModeA11y.ariaLabelledBy, null);
 
+		await newsModePage.close();
 		await context.close();
 	} finally {
 		await browser.close();

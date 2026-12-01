@@ -189,6 +189,7 @@ function collectChurnedUserIds(leftRows, rightRows) {
  * @param {string[]} normalizedStatuses
  */
 async function fetchStableGroupMemberships(supabase, groupId, normalizedStatuses) {
+	const watermarkIso = new Date(Date.now() - 60_000).toISOString();
 	const runPass = () =>
 		fetchKeysetRows((cursor, limit) => {
 			let query = supabase
@@ -220,6 +221,31 @@ async function fetchStableGroupMemberships(supabase, groupId, normalizedStatuses
 			churnedUserIds.add(userId);
 		}
 		previousRows = nextPass.rows;
+	}
+
+	// Capture any rows created or mutated during the final non-convergent pass (including
+	// new joins < cursor and status exits behind cursor) via timestamp watermarks.
+	for (const timestampColumn of ['updated_at', 'created_at']) {
+		try {
+			const { rows: recentRows } = await fetchKeysetRows((cursor, limit) => {
+				let query = supabase.from('group_memberships').select('id,user_id').eq('group_id', groupId);
+				if (typeof query.gte !== 'function') {
+					return Promise.resolve({ data: [], error: null });
+				}
+				query = query.gte(timestampColumn, watermarkIso);
+				if (cursor !== null) {
+					query = query.gt('id', cursor);
+				}
+				return query.order('id', { ascending: true }).limit(limit);
+			}, 'id');
+			for (const row of recentRows) {
+				if (row?.user_id) {
+					churnedUserIds.add(String(row.user_id));
+				}
+			}
+		} catch {
+			// Fall back to pass-diff churnedUserIds when watermark column is unavailable on a stub.
+		}
 	}
 
 	if (!churnedUserIds.size) {
@@ -602,8 +628,7 @@ async function abortStagedGroupUpdateCampaign(serviceSupabase, emailId) {
 		.eq('status', 'draft');
 	if (!deleteError) return;
 
-	await serviceSupabase.from('group_membership_email_sends').delete().eq('email_id', emailId);
-	await serviceSupabase
+	const { data: cancelledRows, error: cancelError } = await serviceSupabase
 		.from('group_membership_emails')
 		.update({
 			status: 'cancelled',
@@ -611,7 +636,14 @@ async function abortStagedGroupUpdateCampaign(serviceSupabase, emailId) {
 			updated_at: new Date().toISOString()
 		})
 		.eq('id', emailId)
-		.eq('status', 'draft');
+		.eq('status', 'draft')
+		.select('id');
+	const cancelled = Array.isArray(cancelledRows)
+		? (cancelledRows[0] ?? null)
+		: (cancelledRows ?? null);
+	if (!cancelError && cancelled?.id) {
+		await serviceSupabase.from('group_membership_email_sends').delete().eq('email_id', emailId);
+	}
 }
 
 export async function queueGroupUpdateEmailBatch(
@@ -706,6 +738,21 @@ export async function queueGroupUpdateEmailBatch(
 		? (activatedRows[0] ?? null)
 		: (activatedRows ?? null);
 	if (activateError || !activated?.id) {
+		const { data: existingRows, error: checkError } = await serviceSupabase
+			.from('group_membership_emails')
+			.select('id,status')
+			.eq('id', email.id)
+			.limit(1);
+		const existingCampaign = Array.isArray(existingRows)
+			? (existingRows[0] ?? null)
+			: (existingRows ?? null);
+		if (
+			!checkError &&
+			existingCampaign?.id &&
+			['scheduled', 'sending', 'sent'].includes(String(existingCampaign.status ?? ''))
+		) {
+			return { emailId: email.id, queuedCount: deliveries.length };
+		}
 		await abortStagedGroupUpdateCampaign(serviceSupabase, email.id);
 		throw activateError || new Error('Unable to activate queued group update email campaign.');
 	}
@@ -784,11 +831,16 @@ async function updateCampaignReconcileSentMap(supabase, emailId, mutateReconcile
 			delete baseFilters.reconcile_sent;
 		}
 
+		const prevUpdatedAtMs = Date.parse(safeTrim(row.updated_at));
+		const nextUpdatedAtIso = new Date(
+			Math.max(Date.now(), (Number.isFinite(prevUpdatedAtMs) ? prevUpdatedAtMs : 0) + 2)
+		).toISOString();
+
 		let updateQuery = supabase
 			.from('group_membership_emails')
 			.update({
 				audience_filters: baseFilters,
-				updated_at: new Date().toISOString()
+				updated_at: nextUpdatedAtIso
 			})
 			.eq('id', emailId);
 		if (row.updated_at) {
@@ -864,18 +916,52 @@ async function reconcileClaimedGroupUpdateSends(
 		return { reconciled: 0, failedAmbiguous: 0, touchedEmailIds: new Set() };
 	}
 
-	const { rows: claimedRows } = await fetchKeysetRows((cursor, limit) => {
-		let query = supabase
-			.from('group_membership_email_sends')
-			.select('id,email_id,send_state,error_text,updated_at')
-			.eq('send_state', 'pending')
-			.not('error_text', 'is', null)
-			.in('email_id', campaignIds);
-		if (cursor !== null) {
-			query = query.gt('id', cursor);
+	/** @type {any[]} */
+	const claimedRows = [];
+	for (let offset = 0; offset < campaignIds.length; offset += GROUP_UPDATE_PROFILE_BATCH_SIZE) {
+		const campaignBatch = campaignIds.slice(offset, offset + GROUP_UPDATE_PROFILE_BATCH_SIZE);
+		const { rows: batchClaimed } = await fetchKeysetRows((cursor, limit) => {
+			let query = supabase
+				.from('group_membership_email_sends')
+				.select('id,email_id,send_state,error_text,updated_at')
+				.eq('send_state', 'pending')
+				.not('error_text', 'is', null)
+				.in('email_id', campaignBatch);
+			if (cursor !== null) {
+				query = query.gt('id', cursor);
+			}
+			return query.order('id', { ascending: true }).limit(limit);
+		}, 'id');
+		claimedRows.push(...batchClaimed);
+	}
+
+	if (claimedRows.length > 0) {
+		const claimedCampaignIds = [
+			...new Set(claimedRows.map((row) => row?.email_id).filter(Boolean))
+		];
+		for (
+			let offset = 0;
+			offset < claimedCampaignIds.length;
+			offset += GROUP_UPDATE_PROFILE_BATCH_SIZE
+		) {
+			const idBatch = claimedCampaignIds.slice(offset, offset + GROUP_UPDATE_PROFILE_BATCH_SIZE);
+			const { data: freshCampaigns, error: freshError } = await supabase
+				.from('group_membership_emails')
+				.select('id,audience_filters')
+				.in('id', idBatch);
+			if (!freshError && Array.isArray(freshCampaigns)) {
+				for (const fresh of freshCampaigns) {
+					const current = campaignsById.get(fresh.id);
+					if (current) {
+						campaignsById.set(fresh.id, {
+							...current,
+							audience_filters: fresh.audience_filters
+						});
+					}
+				}
+			}
 		}
-		return query.order('id', { ascending: true }).limit(limit);
-	}, 'id');
+	}
 
 	let reconciled = 0;
 	let failedAmbiguous = 0;
@@ -970,6 +1056,21 @@ async function reconcileClaimedGroupUpdateSends(
 
 	for (const [sendId, confirmedEntry] of confirmedSentBySendId.entries()) {
 		if (handledConfirmedIds.has(sendId)) continue;
+		const { data: existingRows, error: existingError } = await supabase
+			.from('group_membership_email_sends')
+			.select('id,send_state')
+			.eq('id', sendId)
+			.limit(1);
+		const existing = Array.isArray(existingRows)
+			? (existingRows[0] ?? null)
+			: (existingRows ?? null);
+		if (!existingError && existing?.send_state === 'sent') {
+			reconciliationJournal.delete(sendId);
+			const pruned = prunedByCampaignId.get(confirmedEntry.emailId) ?? new Set();
+			pruned.add(sendId);
+			prunedByCampaignId.set(confirmedEntry.emailId, pruned);
+			continue;
+		}
 		const { data: updatedRows, error: lateReconcileError } = await supabase
 			.from('group_membership_email_sends')
 			.update({
@@ -1146,14 +1247,16 @@ export async function processQueuedGroupUpdateEmails(
 	const renderedByCampaignId = new Map();
 	const workerId = nextClaimWorkerId();
 
-	for (let claimPass = 0; claimPass < 3 && claimedCount < safeBatchLimit; claimPass += 1) {
+	const activeCampaignIds = campaignIds.slice(0, GROUP_UPDATE_PROFILE_BATCH_SIZE);
+
+	for (let claimPass = 0; claimPass < 8 && claimedCount < safeBatchLimit; claimPass += 1) {
 		const remainingLimit = safeBatchLimit - claimedCount;
 		const { data: sends, error: sendsError } = await supabase
 			.from('group_membership_email_sends')
 			.select('id,email_id,recipient_email,created_at')
 			.eq('send_state', 'pending')
 			.is('error_text', null)
-			.in('email_id', campaignIds)
+			.in('email_id', activeCampaignIds)
 			.order('created_at', { ascending: true })
 			.order('id', { ascending: true })
 			.limit(remainingLimit);
@@ -1163,7 +1266,7 @@ export async function processQueuedGroupUpdateEmails(
 		const candidateRows = sends ?? [];
 		if (candidateRows.length < remainingLimit) {
 			const campaignsWithUnclaimedRows = new Set(candidateRows.map((row) => row.email_id));
-			for (const campaignId of campaignIds) {
+			for (const campaignId of activeCampaignIds) {
 				if (!campaignsWithUnclaimedRows.has(campaignId)) {
 					touchedEmailIds.add(campaignId);
 				}
@@ -1228,6 +1331,15 @@ export async function processQueuedGroupUpdateEmails(
 				.select('id');
 			if (claimError) {
 				console.error('Unable to claim group update email send', claimError);
+				await supabase
+					.from('group_membership_email_sends')
+					.update({
+						error_text: null,
+						updated_at: currentStepIso()
+					})
+					.eq('id', send.id)
+					.eq('send_state', 'pending')
+					.eq('error_text', claimToken);
 				continue;
 			}
 			const claimedSend = Array.isArray(claimedRows)
