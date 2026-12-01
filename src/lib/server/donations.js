@@ -802,15 +802,22 @@ export async function updateDonationPaymentIntent({
 				stripeRevision,
 				getTrackedIntentRevision(cleanedPaymentIntentId)
 			);
-			if (parsedRevision.value !== null && parsedRevision.value <= currentRevision) {
+			if (parsedRevision.value === null) {
+				if (currentRevision > 0) {
+					return {
+						ok: false,
+						status: 400,
+						error: 'Missing payment update revision.'
+					};
+				}
+			} else if (parsedRevision.value <= currentRevision) {
 				return {
 					ok: false,
 					status: 409,
 					error: 'Stale payment intent update superseded by a newer revision.'
 				};
 			}
-			const nextRevision =
-				parsedRevision.value !== null ? parsedRevision.value : currentRevision + 1;
+			const nextRevision = parsedRevision.value !== null ? parsedRevision.value : 0;
 
 			if (signal?.aborted) {
 				return canceledResult();
@@ -1122,82 +1129,109 @@ export async function finalizeDonationBySessionId(sessionId, fetchImpl) {
 	return { ok: true, paid: true, donation: reloadedDonation ?? current };
 }
 
-export async function finalizeDonationByPaymentIntentId(paymentIntentId, fetchImpl) {
+export async function finalizeDonationByPaymentIntentId(
+	paymentIntentId,
+	fetchImpl,
+	{ supabaseClient = /** @type {any} */ (null), stripeClient = /** @type {any} */ (null) } = {}
+) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
 		return { ok: false, status: 400, error: 'Missing payment intent id.' };
 	}
 
-	const supabase = await getServiceSupabase();
-	const { data: donationRow, error: donationError } = await supabase
-		.from('donations')
-		.select('*')
-		.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
-		.maybeSingle();
-	if (donationError) return { ok: false, status: 500, error: donationError.message };
-	if (!donationRow) return { ok: false, status: 404, error: 'Donation record not found.' };
+	const lockedTransition = await withPaymentIntentUpdateLock(
+		cleanedPaymentIntentId,
+		null,
+		async () => {
+			const supabase = supabaseClient || (await getServiceSupabase());
+			const { data: donationRow, error: donationError } = await supabase
+				.from('donations')
+				.select('*')
+				.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
+				.maybeSingle();
+			if (donationError)
+				return { ok: /** @type {const} */ (false), status: 500, error: donationError.message };
+			if (!donationRow)
+				return {
+					ok: /** @type {const} */ (false),
+					status: 404,
+					error: 'Donation record not found.'
+				};
 
-	const stripe = getStripeClient();
-	let paymentIntent = null;
-	try {
-		paymentIntent = await stripe.paymentIntents.retrieve(
-			cleanedPaymentIntentId,
-			{ expand: ['latest_charge'] },
-			{ stripeAccount: donationRow.connected_account_id }
-		);
-	} catch {
-		return { ok: false, status: 502, error: 'Unable to verify Stripe payment intent.' };
+			const stripe = stripeClient || getStripeClient();
+			let paymentIntent = null;
+			try {
+				paymentIntent = await stripe.paymentIntents.retrieve(
+					cleanedPaymentIntentId,
+					{ expand: ['latest_charge'] },
+					{ stripeAccount: donationRow.connected_account_id }
+				);
+			} catch {
+				return {
+					ok: /** @type {const} */ (false),
+					status: 502,
+					error: 'Unable to verify Stripe payment intent.'
+				};
+			}
+
+			const latestCharge =
+				paymentIntent.latest_charge && typeof paymentIntent.latest_charge !== 'string'
+					? paymentIntent.latest_charge
+					: null;
+			const paid = paymentIntent.status === 'succeeded';
+			const failed =
+				paymentIntent.status === 'canceled' || paymentIntent.status === 'requires_payment_method';
+			const amountTotal = Number(
+				paymentIntent.amount_received || paymentIntent.amount || donationRow.amount_total_cents
+			);
+			const currency = cleanText(
+				paymentIntent.currency || donationRow.currency || 'usd',
+				10
+			).toLowerCase();
+			const donorEmail = normalizeEmail(
+				paymentIntent.receipt_email ||
+					latestCharge?.billing_details?.email ||
+					paymentIntent.metadata?.donor_email ||
+					donationRow.donor_email
+			);
+			const donorName = cleanText(
+				latestCharge?.billing_details?.name ||
+					paymentIntent.metadata?.donor_name ||
+					donationRow.donor_name,
+				120
+			);
+
+			const updatePayload = {
+				status: paid ? 'paid' : failed ? 'failed' : donationRow.status,
+				amount_total_cents:
+					Number.isFinite(amountTotal) && amountTotal > 0
+						? amountTotal
+						: donationRow.amount_total_cents,
+				currency: currency || 'usd',
+				donor_email: donorEmail || donationRow.donor_email || null,
+				donor_name: donorName || donationRow.donor_name || null,
+				paid_at: paid ? new Date().toISOString() : donationRow.paid_at,
+				updated_at: new Date().toISOString()
+			};
+
+			const { data: updatedRows, error: updateError } = await supabase
+				.from('donations')
+				.update(updatePayload)
+				.eq('id', donationRow.id)
+				.select('*')
+				.maybeSingle();
+			if (updateError)
+				return { ok: /** @type {const} */ (false), status: 500, error: updateError.message };
+			const current = updatedRows ?? { ...donationRow, ...updatePayload };
+
+			return { ok: /** @type {const} */ (true), paid, current, supabase };
+		}
+	);
+
+	if (!lockedTransition.ok) {
+		return lockedTransition;
 	}
-
-	const latestCharge =
-		paymentIntent.latest_charge && typeof paymentIntent.latest_charge !== 'string'
-			? paymentIntent.latest_charge
-			: null;
-	const paid = paymentIntent.status === 'succeeded';
-	const failed =
-		paymentIntent.status === 'canceled' || paymentIntent.status === 'requires_payment_method';
-	const amountTotal = Number(
-		paymentIntent.amount_received || paymentIntent.amount || donationRow.amount_total_cents
-	);
-	const currency = cleanText(
-		paymentIntent.currency || donationRow.currency || 'usd',
-		10
-	).toLowerCase();
-	const donorEmail = normalizeEmail(
-		paymentIntent.receipt_email ||
-			latestCharge?.billing_details?.email ||
-			paymentIntent.metadata?.donor_email ||
-			donationRow.donor_email
-	);
-	const donorName = cleanText(
-		latestCharge?.billing_details?.name ||
-			paymentIntent.metadata?.donor_name ||
-			donationRow.donor_name,
-		120
-	);
-
-	const updatePayload = {
-		status: paid ? 'paid' : failed ? 'failed' : donationRow.status,
-		amount_total_cents:
-			Number.isFinite(amountTotal) && amountTotal > 0
-				? amountTotal
-				: donationRow.amount_total_cents,
-		currency: currency || 'usd',
-		donor_email: donorEmail || donationRow.donor_email || null,
-		donor_name: donorName || donationRow.donor_name || null,
-		paid_at: paid ? new Date().toISOString() : donationRow.paid_at,
-		updated_at: new Date().toISOString()
-	};
-
-	const { data: updatedRows, error: updateError } = await supabase
-		.from('donations')
-		.update(updatePayload)
-		.eq('id', donationRow.id)
-		.select('*')
-		.maybeSingle();
-	if (updateError) return { ok: false, status: 500, error: updateError.message };
-	const current = updatedRows ?? { ...donationRow, ...updatePayload };
-
+	const { paid, current, supabase } = lockedTransition;
 	if (!paid) {
 		return { ok: true, paid: false, donation: current };
 	}

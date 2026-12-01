@@ -488,18 +488,37 @@ function createMockDonationPersistence({
 
 	const supabaseClient = {
 		from(table) {
+			if (table === 'profiles') {
+				return {
+					select() {
+						return {
+							async eq() {
+								return { data: [], error: null };
+							}
+						};
+					}
+				};
+			}
 			assert.equal(table, 'donations');
 			return {
 				select() {
 					return {
 						eq(col, val) {
-							assert.equal(col, 'stripe_payment_intent_id');
 							return {
 								async maybeSingle() {
-									if (val !== donationRow.stripe_payment_intent_id) {
-										return { data: null, error: null };
+									if (col === 'stripe_payment_intent_id') {
+										if (val !== donationRow.stripe_payment_intent_id) {
+											return { data: null, error: null };
+										}
+										return { data: { ...donationRow }, error: null };
 									}
-									return { data: { ...donationRow }, error: null };
+									if (col === 'id') {
+										if (val !== donationRow.id) {
+											return { data: null, error: null };
+										}
+										return { data: { ...donationRow }, error: null };
+									}
+									assert.fail(`Unexpected donations.select().eq column: ${col}`);
 								}
 							};
 						}
@@ -507,12 +526,36 @@ function createMockDonationPersistence({
 				},
 				update(patch) {
 					return {
-						async eq(col, val) {
+						eq(col, val) {
 							assert.equal(col, 'id');
 							assert.equal(val, donationRow.id);
-							Object.assign(donationRow, patch);
-							dbWrites.push({ amount_total_cents: patch.amount_total_cents });
-							return { error: null };
+							const applyUpdate = () => {
+								Object.assign(donationRow, patch);
+								if ('amount_total_cents' in patch) {
+									dbWrites.push({ amount_total_cents: patch.amount_total_cents });
+								}
+								return { data: { ...donationRow }, error: null };
+							};
+							let applied = null;
+							const ensureApplied = () => {
+								if (!applied) applied = applyUpdate();
+								return applied;
+							};
+							return {
+								then(onFulfilled, onRejected) {
+									return Promise.resolve(ensureApplied()).then(onFulfilled, onRejected);
+								},
+								is() {
+									return Promise.resolve(ensureApplied());
+								},
+								select() {
+									return {
+										async maybeSingle() {
+											return ensureApplied();
+										}
+									};
+								}
+							};
 						}
 					};
 				}
@@ -884,6 +927,186 @@ test('POST /api/donations/update-payment-intent cancels pre-write disconnects, s
 	assert.equal(store3.stripeIntent.amount, 2500);
 	assert.equal(store3.stripeIntent.metadata.update_revision, '3');
 	assert.equal(store3.donationRow.amount_total_cents, 2500);
+
+	// Case 5: Live Node HTTP socket disconnect (clientReq.destroy() via @sveltejs/kit/node getRequest + platform.req)
+	// while Stripe write #1 ($50) is in flight, followed by HTTP retry #2 ($25) and finalizeDonationByPaymentIntentId
+	const { getRequest } = await import('@sveltejs/kit/node');
+	const { finalizeDonationByPaymentIntentId } = await harness.loadSsrModule(
+		'/src/lib/server/donations.js'
+	);
+	const store4 = createMockDonationPersistence({
+		paymentIntentId: 'pi_tcp_socket_disconnect',
+		clientSecret: 'pi_tcp_socket_disconnect_secret'
+	});
+	const postHandler4 = _createUpdateDonationPaymentIntentPost({
+		supabaseClient: store4.supabaseClient,
+		stripeClient: store4.stripeClient
+	});
+	const tcpFirstWriteEntered = createDeferred();
+	const releaseTcpFirstWrite = createDeferred();
+	const tcpFirstSocketClosed = createDeferred();
+	let tcpStripeUpdateCount = 0;
+	store4.setHooks({
+		beforeStripeUpdate: async () => {
+			tcpStripeUpdateCount += 1;
+			if (tcpStripeUpdateCount === 1) {
+				tcpFirstWriteEntered.resolve(undefined);
+				await releaseTcpFirstWrite.promise;
+			}
+		}
+	});
+
+	/** @type {number[]} */
+	const observedServerStatuses = [];
+	const tcpServer = http.createServer(async (req, res) => {
+		if (observedServerStatuses.length === 0) {
+			res.once('close', () => {
+				if (!res.writableEnded) {
+					tcpFirstSocketClosed.resolve(undefined);
+				}
+			});
+		}
+		const kitReq = getRequest({
+			base: 'http://127.0.0.1',
+			request: req,
+			response: res
+		});
+		const kitRes = await postHandler4({
+			request: kitReq,
+			platform: { req },
+			getClientAddress: () => '203.0.113.74'
+		});
+		observedServerStatuses.push(kitRes.status);
+		if (!res.writableEnded && !res.destroyed) {
+			res.statusCode = kitRes.status;
+			res.setHeader('content-type', 'application/json');
+			res.end(await kitRes.text());
+		}
+	});
+	await new Promise((resolveListen) =>
+		tcpServer.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const tcpAddr = tcpServer.address();
+	assert.ok(tcpAddr && typeof tcpAddr === 'object');
+	try {
+		const abortedClientReq = http.request({
+			host: '127.0.0.1',
+			port: tcpAddr.port,
+			path: '/api/donations/update-payment-intent',
+			method: 'POST',
+			headers: { 'content-type': 'application/json' }
+		});
+		abortedClientReq.on('error', () => {});
+		abortedClientReq.end(
+			JSON.stringify({
+				paymentIntentId: 'pi_tcp_socket_disconnect',
+				clientSecret: 'pi_tcp_socket_disconnect_secret',
+				revision: 1,
+				amount: 50,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			})
+		);
+
+		await tcpFirstWriteEntered.promise;
+		abortedClientReq.destroy();
+		await tcpFirstSocketClosed.promise;
+
+		const retryTcpPromise = fetch(
+			`http://127.0.0.1:${tcpAddr.port}/api/donations/update-payment-intent`,
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json', connection: 'close' },
+				body: JSON.stringify({
+					paymentIntentId: 'pi_tcp_socket_disconnect',
+					clientSecret: 'pi_tcp_socket_disconnect_secret',
+					revision: 2,
+					amount: 25,
+					donorName: 'Taylor',
+					donorEmail: 'taylor@example.com',
+					donorMessage: '',
+					requestAnonymity: false
+				})
+			}
+		);
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		assert.equal(
+			tcpStripeUpdateCount,
+			1,
+			'TCP retry must stay queued behind disconnected request #1 while Stripe write #1 is on the wire'
+		);
+
+		releaseTcpFirstWrite.resolve(undefined);
+		const retryTcpRes = await retryTcpPromise;
+		assert.equal(retryTcpRes.status, 200);
+		assert.deepEqual(await retryTcpRes.json(), { ok: true, amountCents: 2500, revision: 2 });
+		assert.deepEqual(observedServerStatuses, [499, 200]);
+		assert.deepEqual(store4.stripeWrites, [
+			{ amount: 5000, revision: '1' },
+			{ amount: 2500, revision: '2' }
+		]);
+		assert.equal(store4.stripeIntent.amount, 2500);
+		assert.equal(store4.donationRow.amount_total_cents, 2500);
+
+		// Finalization also serializes behind any in-flight updateDonationPaymentIntent on the same per-intent lock
+		const finalizeGateEntered = createDeferred();
+		const releaseFinalizeGate = createDeferred();
+		let retrieveDuringFinalizeCount = 0;
+		store4.donationRow.donor_receipt_sent_at = '2026-11-30T00:00:00.000Z';
+		store4.donationRow.recipient_notice_sent_at = '2026-11-30T00:00:00.000Z';
+		store4.setHooks({
+			beforeRetrieve: async () => {
+				if (store4.stripeIntent.status === 'succeeded') {
+					retrieveDuringFinalizeCount += 1;
+				}
+			},
+			beforeStripeUpdate: async () => {
+				finalizeGateEntered.resolve(undefined);
+				await releaseFinalizeGate.promise;
+				store4.stripeIntent.status = 'succeeded';
+				/** @type {any} */ (store4.stripeIntent).amount_received = 3500;
+			}
+		});
+		const inFlight35Update = updateDonationPaymentIntent({
+			paymentIntentId: 'pi_tcp_socket_disconnect',
+			clientSecret: 'pi_tcp_socket_disconnect_secret',
+			revision: 3,
+			amount: 35,
+			donorName: 'Taylor',
+			donorEmail: 'taylor@example.com',
+			donorMessage: '',
+			requestAnonymity: false,
+			supabaseClient: store4.supabaseClient,
+			stripeClient: store4.stripeClient
+		});
+		await finalizeGateEntered.promise;
+		const finalizedPromise = finalizeDonationByPaymentIntentId(
+			'pi_tcp_socket_disconnect',
+			async () => Response.json({ ok: true }),
+			{
+				supabaseClient: store4.supabaseClient,
+				stripeClient: store4.stripeClient
+			}
+		);
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		assert.equal(
+			retrieveDuringFinalizeCount,
+			0,
+			'finalizeDonationByPaymentIntentId must wait for in-flight updateDonationPaymentIntent to release the per-intent lock'
+		);
+		releaseFinalizeGate.resolve(undefined);
+		const [update35Result, finalized] = await Promise.all([inFlight35Update, finalizedPromise]);
+		assert.equal(update35Result.ok, true);
+		assert.equal(finalized.ok, true);
+		assert.equal(retrieveDuringFinalizeCount, 1);
+		assert.equal(finalized.donation?.amount_total_cents, 3500);
+		assert.equal(finalized.donation?.status, 'paid');
+	} finally {
+		tcpServer.closeAllConnections?.();
+		await new Promise((resolveClose) => tcpServer.close(() => resolveClose(undefined)));
+	}
 });
 
 const ROOT_DIR = resolvePath(import.meta.dirname, '../../..');

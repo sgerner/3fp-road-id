@@ -510,6 +510,13 @@ export function createDonationIntentCoordinator({
 			}
 
 			if (!response.ok) {
+				if (
+					paymentIntentId === targetIntentId &&
+					(response.status === 404 ||
+						(response.status === 409 && /canceled/i.test(String(payload?.error || ''))))
+				) {
+					reset();
+				}
 				throw new Error(payload?.error || 'Unable to update payment details.');
 			}
 

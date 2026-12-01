@@ -21,16 +21,38 @@ function createRequestDisconnectSignal(event) {
 	}
 
 	const nodeReq = event?.platform?.req;
-	if (nodeReq?.destroyed && !nodeReq?.complete) {
+	const nodeRes = event?.platform?.res;
+	if (nodeReq?.readableAborted || (nodeReq?.destroyed && !nodeReq?.complete)) {
 		triggerAbort();
 	} else if (typeof nodeReq?.once === 'function') {
 		const onReqAborted = () => triggerAbort();
+		const onReqClose = () => {
+			if (nodeReq.readableAborted) {
+				triggerAbort();
+			}
+		};
 		nodeReq.once('aborted', onReqAborted);
-		cleanups.push(() => nodeReq.off?.('aborted', onReqAborted));
+		nodeReq.once('close', onReqClose);
+		cleanups.push(() => {
+			nodeReq.off?.('aborted', onReqAborted);
+			nodeReq.off?.('close', onReqClose);
+		});
 	}
 
-	const nodeRes = event?.platform?.res;
-	if (nodeRes?.destroyed && !nodeRes?.writableEnded) {
+	const nodeSocket = nodeReq?.socket;
+	if (nodeSocket?.destroyed && !nodeRes?.writableEnded) {
+		triggerAbort();
+	} else if (typeof nodeSocket?.once === 'function') {
+		const onSocketClose = () => {
+			if (!nodeRes?.writableEnded) {
+				triggerAbort();
+			}
+		};
+		nodeSocket.once('close', onSocketClose);
+		cleanups.push(() => nodeSocket.off?.('close', onSocketClose));
+	}
+
+	if ((nodeRes?.destroyed || nodeRes?.closed) && !nodeRes?.writableEnded) {
 		triggerAbort();
 	} else if (typeof nodeRes?.once === 'function') {
 		const onResClose = () => {
@@ -52,6 +74,30 @@ function createRequestDisconnectSignal(event) {
 	};
 }
 
+/**
+ * @param {Request} request
+ * @param {AbortSignal} signal
+ */
+function readUpdateBodyOrAbort(request, signal) {
+	if (signal.aborted) {
+		return Promise.resolve(null);
+	}
+	return new Promise((resolveBody, rejectBody) => {
+		const onAbort = () => resolveBody(null);
+		signal.addEventListener('abort', onAbort, { once: true });
+		readJsonBody(request, { maxBytes: 16 * 1024 }).then(
+			(parsed) => {
+				signal.removeEventListener('abort', onAbort);
+				resolveBody(parsed);
+			},
+			(error) => {
+				signal.removeEventListener('abort', onAbort);
+				rejectBody(error);
+			}
+		);
+	});
+}
+
 export function _createUpdateDonationPaymentIntentPost({
 	supabaseClient = /** @type {any} */ (null),
 	stripeClient = /** @type {any} */ (null)
@@ -63,15 +109,19 @@ export function _createUpdateDonationPaymentIntentPost({
 			windowMs: 10 * 60 * 1000
 		});
 		if (limited) return limited;
-		const parsedBody = await readJsonBody(event.request, { maxBytes: 16 * 1024 });
-		if (!parsedBody.ok) return json({ error: parsedBody.error }, { status: parsedBody.status });
-		const payload = parsedBody.value;
-		if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-			return json({ error: 'Invalid JSON payload.' }, { status: 400 });
-		}
 
 		const disconnect = createRequestDisconnectSignal(event);
 		try {
+			const parsedBody = await readUpdateBodyOrAbort(event.request, disconnect.signal);
+			if (!parsedBody || disconnect.signal.aborted) {
+				return json({ error: 'Payment update canceled.' }, { status: 499 });
+			}
+			if (!parsedBody.ok) return json({ error: parsedBody.error }, { status: parsedBody.status });
+			const payload = parsedBody.value;
+			if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+				return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+			}
+
 			const result = await updateDonationPaymentIntent({
 				paymentIntentId: payload?.paymentIntentId,
 				clientSecret: payload?.clientSecret,
