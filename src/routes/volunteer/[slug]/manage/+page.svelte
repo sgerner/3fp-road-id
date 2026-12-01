@@ -609,8 +609,9 @@
 			shiftIds,
 			primaryShiftId,
 			scheduledHours,
-			emergencyContactName: profile?.emergency_contact_name || '',
-			emergencyContactPhone: profile?.emergency_contact_phone || '',
+			emergencyContactName: profile?.emergency_contact_name || signup?.emergency_contact_name || '',
+			emergencyContactPhone:
+				profile?.emergency_contact_phone || signup?.emergency_contact_phone || '',
 			notes: signup?.host_notes || signup?.notes || signup?.internal_notes || '',
 			displayShifts: shiftIds.map((id) => shiftMap.get(id)?.windowLabel).filter(Boolean)
 		};
@@ -1922,6 +1923,7 @@
 		<section id="section-signups" transition:slide>
 			<SignupManagement
 				volunteers={filteredVolunteers}
+				{customQuestions}
 				{statusFilters}
 				activityFilters={activityFilterOptions}
 				shiftFilters={shiftFilterOptions}
@@ -1957,6 +1959,7 @@
 		<section id="section-roster" transition:slide>
 			<ApprovedRoster
 				{volunteers}
+				{customQuestions}
 				{event}
 				{shiftMap}
 				shifts={shiftOptions}
