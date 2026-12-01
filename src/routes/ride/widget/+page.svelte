@@ -1,10 +1,9 @@
 <script>
 	import { page } from '$app/state';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import IconBike from '@lucide/svelte/icons/bike';
-	import IconCheck from '@lucide/svelte/icons/check';
 	import IconCode from '@lucide/svelte/icons/code-xml';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconLayout from '@lucide/svelte/icons/layout-template';
 	import IconLink from '@lucide/svelte/icons/link';
@@ -80,8 +79,6 @@
 	let iframeHeight = $state(initial.config.iframeHeight);
 	let excludeRideSlugs = $state(initial.config.excludeRideSlugs);
 
-	let copyUrlState = $state(false);
-	let copyCodeState = $state(false);
 	let debouncedPreviewPath = $state(initial.framePath);
 	let immediatePreviewFlush = false;
 
@@ -209,27 +206,6 @@
 		organizationSlug = '';
 		organizationQuery = '';
 	}
-
-	/**
-	 * @param {string} value
-	 * @param {'url' | 'code'} key
-	 */
-	async function copyText(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			if (key === 'url') {
-				copyUrlState = true;
-				setTimeout(() => (copyUrlState = false), 1400);
-			}
-			if (key === 'code') {
-				copyCodeState = true;
-				setTimeout(() => (copyCodeState = false), 1400);
-			}
-		} catch (error) {
-			console.error('Clipboard copy failed', error);
-		}
-	}
-
 	function resetAll() {
 		const defaults = normalizeRideWidgetConfig({});
 		immediatePreviewFlush = true;
@@ -520,32 +496,23 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
-				<button
-					type="button"
+				<CopyStatusButton
 					class="btn btn-sm preset-filled-primary-500 gap-1.5"
-					onclick={() => copyText(embedCode, 'code')}
-				>
-					{#if copyCodeState}
-						<IconCheck class="h-4 w-4" />
-						Copied!
-					{:else}
-						<IconCopy class="h-4 w-4" />
-						Copy embed code
-					{/if}
-				</button>
-				<button
-					type="button"
+					value={embedCode}
+					label="Copy embed code"
+					copiedLabel="Copied!"
+					successMessage="Widget embed code copied to clipboard."
+					errorMessage="Unable to copy embed code."
+				/>
+				<CopyStatusButton
 					class="btn btn-sm preset-tonal-secondary gap-1.5"
-					onclick={() => copyText(shareUrl, 'url')}
-				>
-					{#if copyUrlState}
-						<IconCheck class="h-4 w-4" />
-						Copied!
-					{:else}
-						<IconLink class="h-4 w-4" />
-						Copy link
-					{/if}
-				</button>
+					value={shareUrl}
+					icon={IconLink}
+					label="Copy link"
+					copiedLabel="Copied!"
+					successMessage="Widget share URL copied to clipboard."
+					errorMessage="Unable to copy widget URL."
+				/>
 				<a
 					class="btn btn-sm preset-outlined-surface-950-50 gap-1.5"
 					href={previewPath}
