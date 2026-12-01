@@ -1,4 +1,6 @@
 <script>
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
+
 	// Shared Lane Lines shell for public legal policy routes (/privacy, /terms, /data-deletion).
 	/** @type {Record<string, any>} */
 	let {
@@ -26,23 +28,23 @@
 	<meta name="description" content={metaDescription} />
 </svelte:head>
 
-<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+<FullBleedShell class="text-surface-50">
 	<!-- HERO -->
 	<header
-		class="bg-primary-500 text-surface-950 grid lg:grid-cols-[minmax(0,1fr)_auto]"
+		class="bg-primary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto]"
 		aria-labelledby={headingId}
 	>
 		<div
-			class="flex flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			class="flex min-w-0 flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
 		>
 			<p class="m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase">
 				<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
 				<span>Legal</span>
 			</p>
-			<div class="flex flex-col gap-4">
+			<div class="flex min-w-0 flex-col gap-4">
 				<h1
 					id={headingId}
-					class="text-surface-950! m-0 {headingSizeClass} leading-[0.86] font-black tracking-[-0.04em] uppercase italic"
+					class="text-surface-950! m-0 min-w-0 {headingSizeClass} leading-[0.86] font-black tracking-[-0.04em] wrap-anywhere uppercase italic"
 				>
 					{titlePrefix} <span class="text-secondary-500">{titleAccent}</span>
 				</h1>
@@ -88,7 +90,7 @@
 
 	<!-- CLAUSES -->
 	<section class="bg-surface-950 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
-		<div class="border-surface-50 flex flex-col border-t-2">
+		<div class="border-surface-50 @container flex min-w-0 flex-col border-t-2">
 			{@render children?.()}
 		</div>
 	</section>
@@ -110,4 +112,4 @@
 			</div>
 		{/each}
 	</div>
-</div>
+</FullBleedShell>
