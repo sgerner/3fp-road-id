@@ -14,6 +14,7 @@
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
 	// Nav icons
@@ -738,6 +739,10 @@
 		<div class="min-h-dvh min-w-0">
 			{@render children()}
 		</div>
+	{:else if layoutWrapperMode === 'standalone-shell'}
+		<div class="min-h-dvh min-w-0 p-0">
+			{@render children()}
+		</div>
 	{:else if layoutWrapperMode === 'standalone-main'}
 		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 p-0">
 			{@render children()}
@@ -897,9 +902,7 @@
 												showUserMenu = false;
 												if (page.url.pathname === '/profile' && typeof document !== 'undefined') {
 													requestAnimationFrame(() => {
-														document
-															.getElementById('road-id')
-															?.scrollIntoView({ behavior: 'smooth' });
+														focusScrollTarget('road-id');
 													});
 												}
 											}}

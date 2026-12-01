@@ -61,6 +61,14 @@ let sharedHarness = null;
 
 before(async () => {
 	const virtualModules = {
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+		`,
+		'$app/navigation': `
+			export function afterNavigate() {}
+			export async function goto() {}
+			export async function refreshAll() {}
+		`,
 		'$app/state': `
 			export const page = {
 				get url() {
@@ -68,13 +76,54 @@ before(async () => {
 				}
 			};
 		`,
+		'virtual:safety-report-shell.svelte': `
+			<script>
+				import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+				import GlobalAssistant from '#lib/components/ai/GlobalAssistant.svelte';
+				import SafetyReportPage from '/src/routes/learn/safer-cycling-better-messages/+page.svelte';
+
+				let { data, includeAssistant = false } = $props();
+				const assistantContext = setAssistantContext();
+				assistantContext.setPathname('/learn/safer-cycling-better-messages');
+			</script>
+
+			{#if includeAssistant}
+				<div class="fixed top-3 right-4 z-[70]">
+					<GlobalAssistant pathname="/learn/safer-cycling-better-messages" />
+				</div>
+			{/if}
+			<SafetyReportPage {data} />
+		`,
 		'virtual:safety-report-harness': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
-			import SafetyReportPage from '/src/routes/learn/safer-cycling-better-messages/+page.svelte';
-			mount(SafetyReportPage, {
-				target: document.getElementById('app'),
-				props: { data: window.__REPORT_DATA }
+			import SafetyReportShell from 'virtual:safety-report-shell.svelte';
+			mount(SafetyReportShell, {
+				target: document.getElementById('main-content'),
+				props: {
+					data: window.__REPORT_DATA,
+					includeAssistant: Boolean(window.__INCLUDE_ASSISTANT)
+				}
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:ride-widget-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+			mount(RideWidgetFramePage, {
+				target: document.getElementById('widget-shell-mount'),
+				props: { data: window.__WIDGET_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:profile-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import ProfilePage from '/src/routes/profile/+page.svelte';
+			mount(ProfilePage, {
+				target: document.getElementById('main-content'),
+				props: { data: window.__PROFILE_DATA }
 			});
 			window.__TEST_READY = true;
 		`
@@ -103,10 +152,13 @@ before(async () => {
 			{
 				name: 'safety-report-test-virtual-entries',
 				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
+					if (id in virtualModules) return id.endsWith('.svelte') ? id : `\0${id}`;
 					return null;
 				},
 				load(id) {
+					if (id in virtualModules && id.endsWith('.svelte')) {
+						return virtualModules[id];
+					}
 					if (id.startsWith('\0')) {
 						const key = id.slice(1);
 						if (key in virtualModules) return virtualModules[key];
@@ -124,6 +176,172 @@ before(async () => {
 		try {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname === '/__test/safety-report') {
+				const includeAssistant = url.searchParams.get('assistant') === '1';
+				const rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<style>
+		.skip-link {
+			position: fixed;
+			top: 0.5rem;
+			left: 0.5rem;
+			z-index: 100;
+			transform: translateY(-200%);
+			background: #111;
+			color: #fff;
+			padding: 0.75rem 1rem;
+		}
+		.skip-link:focus {
+			transform: translateY(0);
+		}
+	</style>
+</head>
+<body style="margin:0">
+	<div class="app-shell" style="--app-header-height: 73px">
+		<a href="#main-content" class="skip-link">Skip to main content</a>
+		<header class="app-header" style="position:sticky;top:0;z-index:60;height:73px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
+			<span>3 Feet Please</span>
+		</header>
+		<main id="main-content" tabindex="-1" style="padding:1rem"></main>
+	</div>
+	<script>
+		window.__REPORT_DATA = ${serializedReport};
+		window.__INCLUDE_ASSISTANT = ${includeAssistant ? 'true' : 'false'};
+	</script>
+	<script type="module" src="/@id/__x00__virtual:safety-report-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			if (url.pathname === '/__test/ride-widget-frame') {
+				const widgetPayload = JSON.stringify({
+					center: { label: 'Tempe, AZ' },
+					config: {
+						theme: 'light',
+						density: 'comfortable',
+						defaultTab: 'list',
+						radiusMiles: 25,
+						difficultyColors: true,
+						showUserFilters: true,
+						showAddButton: true
+					},
+					rides: [
+						{
+							id: 'ride-1',
+							slug: 'tempe-tuesday-roll',
+							title: 'Tempe Tuesday Roll',
+							summary: 'Friendly neighborhood social ride.',
+							startLocationName: 'Tempe Beach Park',
+							nextOccurrenceStart: '2026-12-08T01:30:00Z',
+							timezone: 'America/Phoenix',
+							difficultyLevels: [{ name: 'Casual' }],
+							group: { name: 'Bike Tempe', city: 'Tempe', state_region: 'AZ' }
+						},
+						{
+							id: 'ride-2',
+							slug: 'desert-tempo',
+							title: 'Desert Tempo',
+							summary: 'Midweek tempo ride.',
+							startLocationName: 'Papago Park',
+							nextOccurrenceStart: '2026-12-10T01:00:00Z',
+							timezone: 'America/Phoenix',
+							difficultyLevels: [{ name: 'Intermediate' }],
+							group: { name: 'Bike Tempe', city: 'Tempe', state_region: 'AZ' }
+						}
+					]
+				}).replace(/</g, '\\u003c');
+				const rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<style>
+		.skip-link {
+			position: fixed;
+			top: 0.5rem;
+			left: 0.5rem;
+			z-index: 100;
+			transform: translateY(-200%);
+			background: #111;
+			color: #fff;
+			padding: 0.75rem 1rem;
+		}
+		.skip-link:focus {
+			transform: translateY(0);
+		}
+	</style>
+</head>
+<body style="margin:0">
+	<div class="min-h-dvh app-shell">
+		<a href="#main-content" class="skip-link">Skip to main content</a>
+		<div id="widget-shell-mount" class="min-h-dvh min-w-0 p-0"></div>
+	</div>
+	<script>window.__WIDGET_DATA = ${widgetPayload};</script>
+	<script type="module" src="/@id/__x00__virtual:ride-widget-harness"></script>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			if (url.pathname === '/__test/biketempe-calendar') {
+				const rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<main id="main-content" tabindex="-1">
+		<section id="rides-widget" class="rides-widget-section">
+			<h2>Upcoming rides</h2>
+			<iframe
+				src="/__test/ride-widget-frame"
+				title="Upcoming rides"
+				class="rides-widget-iframe"
+				style="width:100%;height:640px;border:0"
+			></iframe>
+		</section>
+	</main>
+</body>
+</html>`;
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			if (url.pathname === '/__test/profile') {
+				const profilePayload = JSON.stringify({
+					currentUser: { id: 'user-1', email: 'rider@3fp.org' },
+					profile: { full_name: 'Alex Rider', phone: '480-555-0199' },
+					roadIdProfile: {
+						full_name: 'Alex Rider',
+						phone: '480-555-0199',
+						blood_type: 'O+',
+						allergies: 'None',
+						medication: 'None'
+					},
+					emergencyContacts: [],
+					linkedCodes: [{ code: 'AZ3FP1' }],
+					recommendationOptions: [],
+					interestSuggestions: [],
+					publicOrigin: 'https://3fp.org'
+				}).replace(/</g, '\\u003c');
 				const rawHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -136,10 +354,10 @@ before(async () => {
 		<header class="app-header" style="position:sticky;top:0;z-index:60;height:73px;box-sizing:border-box;background:#111;color:#fff;display:flex;align-items:center;padding:0 1rem">
 			<span>3 Feet Please</span>
 		</header>
-		<main style="padding:1rem" id="app"></main>
+		<main id="main-content" tabindex="-1" style="padding:1rem"></main>
 	</div>
-	<script>window.__REPORT_DATA = ${serializedReport};</script>
-	<script type="module" src="/@id/__x00__virtual:safety-report-harness"></script>
+	<script>window.__PROFILE_DATA = ${profilePayload};</script>
+	<script type="module" src="/@id/__x00__virtual:profile-harness"></script>
 </body>
 </html>`;
 				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
@@ -748,6 +966,294 @@ test('Playwright 375x667 verifies mode-bar tabs, citation jumps, modal bounds, 1
 		assert.equal(desktopCols.modeBar, 3);
 		assert.equal(desktopCols.bundles, 3);
 		assert.equal(desktopCols.gallery, 3);
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright verifies keyboard skip links, zero-yank focus order across citations/search/assistant, profile #road-id jumps, and standalone + embedded ride widget skip boundaries', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({
+			viewport: { width: 1280, height: 800 },
+			reducedMotion: 'reduce'
+		});
+		const page = await context.newPage();
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+
+		const gotoReady = async (url) => {
+			await page.goto(url, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		const assertZeroBackwardScrollOnTab = async (label) => {
+			const beforeY = await page.evaluate(() => window.scrollY);
+			await page.keyboard.press('Tab');
+			const after = await page.evaluate(() => ({
+				scrollY: window.scrollY,
+				activeTag: document.activeElement?.tagName,
+				activeId: document.activeElement?.id || ''
+			}));
+			assert.notEqual(
+				after.activeTag,
+				'BODY',
+				`Expected Tab after ${label} to stay on an interactive control, not BODY`
+			);
+			assert.ok(
+				after.scrollY >= beforeY - 2,
+				`Expected 0px backward scroll on Tab after ${label} (before=${beforeY}px, after=${after.scrollY}px)`
+			);
+			return after;
+		};
+
+		// 1. .skip-report across Read, Campaign, and Evidence modes focuses #panel-* and next Tab enters the panel
+		for (const mode of ['read', 'campaign', 'evidence']) {
+			await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=${mode}`);
+			await page.focus('.skip-report');
+			await page.keyboard.press('Enter');
+			const panelId = `panel-${mode}`;
+			await page.waitForFunction(
+				(expectedId) => document.activeElement?.id === expectedId,
+				panelId
+			);
+			const nextInPanel = await page.evaluate((expectedId) => {
+				const panel = document.getElementById(expectedId);
+				return Boolean(panel && panel === document.activeElement);
+			}, panelId);
+			assert.equal(nextInPanel, true, `Expected .skip-report to focus #${panelId}`);
+
+			await assertZeroBackwardScrollOnTab(`.skip-report (${mode})`);
+			const insidePanel = await page.evaluate((expectedId) => {
+				const panel = document.getElementById(expectedId);
+				return Boolean(
+					panel && panel.contains(document.activeElement) && panel !== document.activeElement
+				);
+			}, panelId);
+			assert.equal(
+				insidePanel,
+				true,
+				`Expected next Tab after .skip-report (${mode}) to enter #${panelId}`
+			);
+		}
+
+		// 2. .skip-link (#main-content) on ?mode=campaign and ?mode=evidence keeps activeMode instead of resetting to read
+		for (const mode of ['campaign', 'evidence']) {
+			await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=${mode}`);
+			await page.focus('.skip-link');
+			await page.keyboard.press('Enter');
+			await page.waitForFunction(() => document.activeElement?.id === 'main-content');
+			const stateAfterMainSkip = await page.evaluate(() => ({
+				activeId: document.activeElement?.id,
+				selectedTabId: document.querySelector('.mode-tab[aria-selected="true"]')?.id,
+				readHidden: document.getElementById('panel-read')?.hidden
+			}));
+			assert.equal(stateAfterMainSkip.activeId, 'main-content');
+			assert.equal(
+				stateAfterMainSkip.selectedTabId,
+				`tab-${mode}`,
+				`Expected .skip-link on ?mode=${mode} to keep tab-${mode} active`
+			);
+			assert.equal(stateAfterMainSkip.readHidden, true);
+		}
+
+		// 3. In-report jumps (#chapter-4, #section-18, #r42-chart, #asset-*, .search-hit, #ref-R*) move focus with 0px backward Tab scroll
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report`);
+
+		// Jump to #chapter-4 via hero example link
+		await page.focus('a.primary-link[href="#chapter-4"]');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const ch4 = document.getElementById('chapter-4');
+			return (
+				ch4 instanceof HTMLDetailsElement &&
+				ch4.open &&
+				document.activeElement === ch4.querySelector(':scope > summary')
+			);
+		});
+		await assertZeroBackwardScrollOnTab('#chapter-4');
+
+		// Jump to #section-18 inside Chapter 4
+		await page.focus('#chapter-4 .chapter-links a[href="#section-18"]');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => document.activeElement?.id === 'section-18');
+		const section18TabIndex = await page.evaluate(() =>
+			document.getElementById('section-18')?.getAttribute('tabindex')
+		);
+		assert.equal(section18TabIndex, '-1');
+		await assertZeroBackwardScrollOnTab('#section-18');
+
+		// Jump to #r42-chart in Evidence mode (previously yanked Tab 6,565px backward)
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=evidence`);
+		await page.focus('a.chart-link[href="#r42-chart"]');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => document.activeElement?.id === 'r42-chart');
+		const afterR42Tab = await assertZeroBackwardScrollOnTab('#r42-chart');
+		assert.equal(afterR42Tab.activeId, 'interval-outcome');
+
+		// Jump from #r42-chart up to #ref-R42 study disclosure
+		await page.focus('#r42-chart a[href="#ref-R42"]');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const r42 = document.getElementById('ref-R42');
+			return (
+				r42 instanceof HTMLDetailsElement &&
+				r42.open &&
+				document.activeElement === r42.querySelector(':scope > summary')
+			);
+		});
+		await assertZeroBackwardScrollOnTab('#ref-R42');
+
+		// Jump to #asset-* from CampaignPlanner "View set in gallery ↓" button
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report?mode=campaign`);
+		await page.focus('.planner .material-links button.link-button');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => Boolean(document.activeElement?.id?.startsWith('asset-')));
+		await assertZeroBackwardScrollOnTab('#asset-*');
+
+		// Jump via .search-hit item (which unmounts search results on selection)
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report`);
+		await page.fill('#report-search', 'R42');
+		await page.waitForSelector('.search-hit');
+		await page.focus('.search-hit >> nth=0');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const r42 = document.getElementById('ref-R42');
+			return (
+				r42 instanceof HTMLDetailsElement &&
+				r42.open &&
+				document.activeElement === r42.querySelector(':scope > summary')
+			);
+		});
+		await assertZeroBackwardScrollOnTab('.search-hit -> #ref-R42');
+
+		// 4. GlobalAssistant citation click closes modal and moves activeElement to target record instead of body
+		await page.addInitScript(() => {
+			window.localStorage.setItem(
+				'3fp-assistant-chat-guest',
+				JSON.stringify([
+					{
+						id: 'welcome',
+						role: 'assistant',
+						synthetic: true,
+						mode: 'discover',
+						content: 'Welcome'
+					},
+					{
+						id: 'msg-user-1',
+						role: 'user',
+						synthetic: false,
+						mode: 'safety-report',
+						content: 'What did R42 measure?'
+					},
+					{
+						id: 'msg-assistant-1',
+						role: 'assistant',
+						synthetic: false,
+						mode: 'safety-report',
+						content: 'Bicycle light trial findings are documented in [R42] and [Chapter 4].'
+					}
+				])
+			);
+		});
+		await gotoReady(`${sharedHarness.origin}/__test/safety-report?assistant=1`);
+		await page.click('.assistant .open-btn');
+		await page.waitForSelector('[role="dialog"] a[href="#ref-R42"]');
+		await page.focus('[role="dialog"] a[href="#ref-R42"]');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
+			const r42 = document.getElementById('ref-R42');
+			return (
+				!dialogOpen &&
+				r42 instanceof HTMLDetailsElement &&
+				r42.open &&
+				document.activeElement === r42.querySelector(':scope > summary')
+			);
+		});
+		await assertZeroBackwardScrollOnTab('GlobalAssistant citation -> #ref-R42');
+
+		// 5. Profile #road-id jump opens Emergency ID panel, focuses #road-id, and places next Tab inside controls
+		await gotoReady(`${sharedHarness.origin}/__test/profile`);
+		const initialRoadIdHidden = await page.evaluate(
+			() => document.getElementById('panel-road-id')?.hidden
+		);
+		assert.equal(initialRoadIdHidden, true);
+		await page.focus('a[href="#road-id"] >> nth=0');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const panel = document.getElementById('panel-road-id');
+			return Boolean(panel && !panel.hidden && document.activeElement?.id === 'road-id');
+		});
+		await assertZeroBackwardScrollOnTab('profile #road-id');
+		const nextFocusInsideRoadId = await page.evaluate(() => {
+			const roadId = document.getElementById('road-id');
+			return Boolean(
+				roadId && roadId.contains(document.activeElement) && roadId !== document.activeElement
+			);
+		});
+		assert.equal(nextFocusInsideRoadId, true, 'Expected next Tab to enter #road-id controls');
+
+		// 6. Standalone /ride/widget/frame and embedded iframe.rides-widget-iframe skip link bypasses all toolbar, legend, and filter controls
+		await gotoReady(`${sharedHarness.origin}/__test/ride-widget-frame`);
+		const headerControlCount = await page.evaluate(
+			() =>
+				document.querySelectorAll(
+					'.widget-shell-header :is(button, a[href], input, select, textarea)'
+				).length
+		);
+		assert.ok(
+			headerControlCount >= 8,
+			`Expected >=8 widget header/legend/filter controls before main, got ${headerControlCount}`
+		);
+		await page.focus('.skip-link');
+		await page.keyboard.press('Enter');
+		await page.waitForFunction(() => {
+			const active = document.activeElement;
+			return (
+				active?.tagName === 'MAIN' &&
+				active.id === 'main-content' &&
+				active.classList.contains('widget-body')
+			);
+		});
+		await page.keyboard.press('Tab');
+		const firstControlAfterWidgetSkip = await page.evaluate(() => ({
+			inMain: Boolean(
+				document.querySelector('main#main-content.widget-body')?.contains(document.activeElement)
+			),
+			isRideCard: Boolean(document.activeElement?.classList.contains('ride-card'))
+		}));
+		assert.deepEqual(firstControlAfterWidgetSkip, { inMain: true, isRideCard: true });
+
+		// Embedded iframe on partner calendar (/biketempe/calendar equivalent)
+		await page.goto(`${sharedHarness.origin}/__test/biketempe-calendar`, {
+			waitUntil: 'networkidle'
+		});
+		const widgetFrame = page.frameLocator('iframe.rides-widget-iframe');
+		await widgetFrame.locator('.ride-card').first().waitFor({ state: 'visible', timeout: 15_000 });
+		await widgetFrame.locator('.skip-link').focus();
+		await page.keyboard.press('Enter');
+		const iframeSkipResult = await widgetFrame
+			.locator('main#main-content.widget-body')
+			.evaluate((mainEl) => document.activeElement === mainEl);
+		assert.equal(
+			iframeSkipResult,
+			true,
+			'Expected Skip to main content inside iframe.rides-widget-iframe to focus main#main-content.widget-body'
+		);
+		await page.keyboard.press('Tab');
+		const iframeNextTabOnRideCard = await widgetFrame
+			.locator('main#main-content.widget-body')
+			.evaluate((mainEl) =>
+				Boolean(
+					mainEl.contains(document.activeElement) &&
+					document.activeElement?.classList.contains('ride-card')
+				)
+			);
+		assert.equal(iframeNextTabOnRideCard, true);
 	} finally {
 		await browser.close();
 	}

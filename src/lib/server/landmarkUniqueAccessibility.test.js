@@ -404,4 +404,24 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 	assert.match(groupsNavTags[0], /\baria-label="Group pages"/);
 	assert.doesNotMatch(groupsNavTags[0], /\b(?:navigation|sidebar)\b/i);
 	assert.match(groupsPageMarkup, /\baria-current="page"/);
+
+	// Verify /ride/widget/frame places toolbar, legend, and filters inside <header> before a single <main id="main-content">.
+	const widgetFrameMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'), 'utf8')
+	);
+	const widgetMainTags = extractOpeningTags(widgetFrameMarkup, 'main');
+	assert.equal(widgetMainTags.length, 1);
+	assert.match(
+		widgetMainTags[0],
+		/<main\s+id="main-content"\s+tabindex=\{-1\}\s+class="widget-body">/
+	);
+	const headerEndIdx = widgetFrameMarkup.indexOf('</header>');
+	const mainStartIdx = widgetFrameMarkup.indexOf('<main');
+	assert.ok(headerEndIdx > 0 && mainStartIdx > headerEndIdx, 'expected <header> before <main>');
+	assert.ok(
+		widgetFrameMarkup.indexOf('class="widget-header"') < headerEndIdx &&
+			widgetFrameMarkup.indexOf('class="legend"') < headerEndIdx &&
+			widgetFrameMarkup.indexOf('class="widget-filters"') < headerEndIdx,
+		'expected .widget-header, .legend, and .widget-filters inside <header>'
+	);
 });

@@ -375,139 +375,142 @@
 </svelte:head>
 
 <div class={`ride-widget-shell theme-${resolvedTheme} density-${config.density}`}>
-	<h1 class="sr-only">Ride directory</h1>
-	<!-- ── Header: subtitle + tabs ── -->
-	<div class="widget-header">
-		<div class="widget-title-wrap">
-			{#if data?.center?.label && config?.radiusMiles}
-				<p class="widget-subtle">
-					<span class="widget-subtle-dot"></span>
-					Rides within {config.radiusMiles} mi of {data.center.label}
-				</p>
-			{/if}
-		</div>
-		<div class="widget-tabs-wrap">
-			<div class="widget-tabs">
-				<button
-					class:active={view === 'list'}
-					aria-pressed={view === 'list'}
-					onclick={() => (view = 'list')}
-				>
-					<IconList class="h-3.5 w-3.5" />
-					List
-				</button>
-				<button
-					class:active={view === 'calendar'}
-					aria-pressed={view === 'calendar'}
-					onclick={() => (view = 'calendar')}
-				>
-					<IconCalendarRange class="h-3.5 w-3.5" />
-					Calendar
-				</button>
-				<button
-					class:active={view === 'map'}
-					aria-pressed={view === 'map'}
-					onclick={() => (view = 'map')}
-				>
-					<IconMap class="h-3.5 w-3.5" />
-					Map
-				</button>
+	<header class="widget-shell-header">
+		<h1 class="sr-only">Ride directory</h1>
+		<!-- ── Header: subtitle + tabs ── -->
+		<div class="widget-header">
+			<div class="widget-title-wrap">
+				{#if data?.center?.label && config?.radiusMiles}
+					<p class="widget-subtle">
+						<span class="widget-subtle-dot"></span>
+						Rides within {config.radiusMiles} mi of {data.center.label}
+					</p>
+				{/if}
 			</div>
-			{#if config.showAddButton}
-				<a href="/ride/new" target="_blank" rel="noopener noreferrer" class="add-event-btn">
-					<IconPlus class="h-3.5 w-3.5" />
-					Add event
-				</a>
-			{/if}
+			<div class="widget-tabs-wrap">
+				<div class="widget-tabs">
+					<button
+						class:active={view === 'list'}
+						aria-pressed={view === 'list'}
+						onclick={() => (view = 'list')}
+					>
+						<IconList class="h-3.5 w-3.5" />
+						List
+					</button>
+					<button
+						class:active={view === 'calendar'}
+						aria-pressed={view === 'calendar'}
+						onclick={() => (view = 'calendar')}
+					>
+						<IconCalendarRange class="h-3.5 w-3.5" />
+						Calendar
+					</button>
+					<button
+						class:active={view === 'map'}
+						aria-pressed={view === 'map'}
+						onclick={() => (view = 'map')}
+					>
+						<IconMap class="h-3.5 w-3.5" />
+						Map
+					</button>
+				</div>
+				{#if config.showAddButton}
+					<a href="/ride/new" target="_blank" rel="noopener noreferrer" class="add-event-btn">
+						<IconPlus class="h-3.5 w-3.5" />
+						Add event
+					</a>
+				{/if}
+			</div>
 		</div>
-	</div>
 
-	<!-- ── Difficulty legend / filter chips ── -->
-	{#if config.difficultyColors && legendEntries.length}
-		<div class="legend">
-			{#if showFilters}
-				<button
-					type="button"
-					class={`legend-chip ${selectedDifficulty === 'all' ? 'active' : ''}`}
-					aria-pressed={selectedDifficulty === 'all'}
-					onclick={() => (selectedDifficulty = 'all')}
-				>
-					<i style="background: var(--widget-muted);"></i>
-					All Levels
-				</button>
-			{/if}
-			{#each legendEntries as entry}
+		<!-- ── Difficulty legend / filter chips ── -->
+		{#if config.difficultyColors && legendEntries.length}
+			<div class="legend">
 				{#if showFilters}
 					<button
 						type="button"
-						class={`legend-chip ${selectedDifficulty === entry.name ? 'active' : ''}`}
-						aria-pressed={selectedDifficulty === entry.name}
-						onclick={() => (selectedDifficulty = entry.name)}
+						class={`legend-chip ${selectedDifficulty === 'all' ? 'active' : ''}`}
+						aria-pressed={selectedDifficulty === 'all'}
+						onclick={() => (selectedDifficulty = 'all')}
 					>
-						<i style={`background:${entry.color}`}></i>
-						{entry.name}
+						<i style="background: var(--widget-muted);"></i>
+						All Levels
 					</button>
-				{:else}
-					<span class="legend-chip">
-						<i style={`background:${entry.color}`}></i>
-						{entry.name}
-					</span>
 				{/if}
-			{/each}
-		</div>
-	{/if}
-
-	<!-- ── Filters ── -->
-	{#if showFilters}
-		<div class="widget-filters" transition:slide={{ duration: 180 }}>
-			<label class="field search">
-				<span>Search</span>
-				<div class="search-input-wrap">
-					<IconSearch class="search-icon h-3.5 w-3.5" />
-					<input bind:value={search} placeholder="Title, location, host..." />
-					{#if search}
+				{#each legendEntries as entry}
+					{#if showFilters}
 						<button
-							class="search-clear"
-							aria-label="Clear search"
-							onclick={() => (search = '')}
 							type="button"
+							class={`legend-chip ${selectedDifficulty === entry.name ? 'active' : ''}`}
+							aria-pressed={selectedDifficulty === entry.name}
+							onclick={() => (selectedDifficulty = entry.name)}
 						>
-							<IconX class="h-3 w-3" />
+							<i style={`background:${entry.color}`}></i>
+							{entry.name}
 						</button>
+					{:else}
+						<span class="legend-chip">
+							<i style={`background:${entry.color}`}></i>
+							{entry.name}
+						</span>
 					{/if}
-				</div>
-			</label>
-			<label class="field">
-				<span>Date</span>
-				<select bind:value={datePreset}>
-					<option value="anytime">Anytime</option>
-					<option value="today">Today</option>
-					<option value="tomorrow">Tomorrow</option>
-					<option value="this_week">This week</option>
-					<option value="next_week">Next week</option>
-					<option value="custom">Custom range</option>
-				</select>
-			</label>
-			<label class="field">
-				<span>Location</span>
-				<input bind:value={locationFilter} placeholder="City, state, or zip" />
-			</label>
-			{#if datePreset === 'custom'}
-				<label class="field">
-					<span>Start date</span>
-					<input type="date" bind:value={customStartDate} />
+				{/each}
+			</div>
+		{/if}
+
+		<!-- ── Filters ── -->
+		{#if showFilters}
+			<div class="widget-filters" transition:slide={{ duration: 180 }}>
+				<label class="field search">
+					<span>Search</span>
+					<div class="search-input-wrap">
+						<IconSearch class="search-icon h-3.5 w-3.5" />
+						<input bind:value={search} placeholder="Title, location, host..." />
+						{#if search}
+							<button
+								class="search-clear"
+								aria-label="Clear search"
+								onclick={() => (search = '')}
+								type="button"
+							>
+								<IconX class="h-3 w-3" />
+							</button>
+						{/if}
+					</div>
 				</label>
 				<label class="field">
-					<span>End date</span>
-					<input type="date" bind:value={customEndDate} />
+					<span>Date</span>
+					<select bind:value={datePreset}>
+						<option value="anytime">Anytime</option>
+						<option value="today">Today</option>
+						<option value="tomorrow">Tomorrow</option>
+						<option value="this_week">This week</option>
+						<option value="next_week">Next week</option>
+						<option value="custom">Custom range</option>
+					</select>
 				</label>
-			{/if}
-		</div>
-	{/if}
+				<label class="field">
+					<span>Location</span>
+					<input bind:value={locationFilter} placeholder="City, state, or zip" />
+				</label>
+				{#if datePreset === 'custom'}
+					<label class="field">
+						<span>Start date</span>
+						<input type="date" bind:value={customStartDate} />
+					</label>
+					<label class="field">
+						<span>End date</span>
+						<input type="date" bind:value={customEndDate} />
+					</label>
+				{/if}
+			</div>
+		{/if}
+	</header>
 
 	<!-- ── Body ── -->
 	<LiveStatusRegion message={widgetStatusMessage} announceKey={widgetFilterKey} />
-	<section class="widget-body">
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<main id="main-content" tabindex={-1} class="widget-body">
 		{#if view === 'list'}
 			{#if pagedRides.length}
 				<div class="ride-grid">
@@ -729,7 +732,7 @@
 				/>
 			</div>
 		{/if}
-	</section>
+	</main>
 
 	<footer>
 		<a href="https://3fp.org" target="_blank" rel="noopener noreferrer">
@@ -852,6 +855,12 @@
 	/* ════════════════════════════════════════════
 	   HEADER & TABS
 	════════════════════════════════════════════ */
+	.widget-shell-header {
+		display: flex;
+		flex-direction: column;
+		gap: inherit;
+	}
+
 	.widget-header {
 		display: flex;
 		flex-wrap: wrap;
@@ -1090,6 +1099,13 @@
 	════════════════════════════════════════════ */
 	.widget-body {
 		flex: 1;
+	}
+	.widget-body:focus:not(:focus-visible) {
+		outline: none;
+	}
+	.widget-body:focus-visible {
+		outline: 2px solid var(--widget-accent);
+		outline-offset: 2px;
 	}
 	.ride-grid {
 		display: grid;
