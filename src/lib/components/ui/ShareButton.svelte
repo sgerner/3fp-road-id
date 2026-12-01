@@ -85,7 +85,7 @@
 
 <button
 	type="button"
-	class="btn preset-tonal-primary gap-2"
+	class="btn preset-tonal-primary min-h-11 min-w-11 gap-2 px-4 py-2.5"
 	onclick={open}
 	aria-haspopup="dialog"
 	aria-label={`Share this ${kind}`}
@@ -164,7 +164,7 @@
 		<label for={`${id}-link`} class="mt-6 block text-xs font-medium opacity-60">Direct link</label>
 		<input
 			id={`${id}-link`}
-			class="input mt-2 w-full text-sm"
+			class="input mt-2 min-h-11 w-full text-base"
 			readonly
 			value={permalink}
 			onclick={(event) => event.currentTarget.select()}
