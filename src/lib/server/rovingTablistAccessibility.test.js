@@ -9,12 +9,17 @@ import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import {
+	buildUniqueRovingDomTokens,
+	encodeRovingDomToken,
 	resolveAccessibleTabListName,
+	resolveEnabledTabFallback,
 	resolveRequiredId,
-	resolveRovingTabKey
+	resolveRovingTabKey,
+	resolveTabListOrientation
 } from '../components/ui/rovingTabs.js';
 import { syncSiteConfigWithCoreGroup } from '../groups/presenceStudio.js';
 import { buildDefaultGroupSiteConfig } from '../microsites/config.js';
+import { createGroupSitePage, normalizeGroupSitePages } from '../microsites/pages.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -25,9 +30,9 @@ const SVG_DATA_LOGO =
 	);
 
 /**
- * @param {{ initialView?: string }} [options]
+ * @param {{ initialView?: string, customSitePages?: any[] | null }} [options]
  */
-function buildPresenceFixture({ initialView = 'profile' } = {}) {
+function buildPresenceFixture({ initialView = 'profile', customSitePages = null } = {}) {
 	const group = {
 		id: 'group-stbc',
 		slug: 'southern-tier-bicycle-club',
@@ -59,7 +64,15 @@ function buildPresenceFixture({ initialView = 'profile' } = {}) {
 	};
 
 	const defaultSiteConfig = buildDefaultGroupSiteConfig(group);
-	const siteConfig = syncSiteConfigWithCoreGroup(defaultSiteConfig, group);
+	const baseSiteConfig = customSitePages
+		? {
+				...defaultSiteConfig,
+				site_pages: normalizeGroupSitePages(customSitePages, {
+					homeBlocks: defaultSiteConfig.page_blocks
+				})
+			}
+		: defaultSiteConfig;
+	const siteConfig = syncSiteConfigWithCoreGroup(baseSiteConfig, group);
 
 	return {
 		group,
@@ -218,6 +231,7 @@ function buildMembershipFixture() {
 async function launchChromiumOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
+		'--disable-gpu',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
 		'--disable-webgl',
@@ -329,6 +343,8 @@ before(async () => {
 				let {
 					ariaLabel = undefined,
 					ariaLabelledby = undefined,
+					orientation = undefined,
+					ariaOrientation = undefined,
 					value = 'alpha',
 					tabId = 'tab-alpha',
 					panelId = 'panel-alpha',
@@ -338,6 +354,8 @@ before(async () => {
 			<RovingTabList
 				{ariaLabel}
 				{ariaLabelledby}
+				{orientation}
+				aria-orientation={ariaOrientation}
 				{value}
 				values={['alpha', 'beta']}
 				tabindex={extraTabindex}
@@ -399,24 +417,155 @@ before(async () => {
 			</script>
 			<MembershipStudioPage {data} />
 		`,
+		'virtual:PrimitivesDynamicHarness.svelte': `
+			<script>
+				import RovingTabList from '/src/lib/components/ui/RovingTabList.svelte';
+				import RovingTab from '/src/lib/components/ui/RovingTab.svelte';
+				import TabPanelShell from '/src/lib/components/ui/TabPanelShell.svelte';
+
+				let activeHorizontal = $state('alpha');
+				let disabledMap = $state({ alpha: false, beta: false, gamma: false });
+				let activeVertical = $state('overview');
+
+				if (typeof window !== 'undefined') {
+					window.__setDynamicTabDisabled = (key, flag) => {
+						disabledMap = { ...disabledMap, [key]: flag };
+					};
+				}
+			</script>
+			<div class="space-y-6 p-4">
+				<div class="flex gap-2">
+					<button
+						id="toggle-disable-beta"
+						type="button"
+						class="btn btn-sm preset-tonal-surface"
+						onclick={() => (disabledMap = { ...disabledMap, beta: !disabledMap.beta })}
+					>
+						Toggle Beta Disabled
+					</button>
+					<button
+						id="before-dynamic-tablist"
+						type="button"
+						class="btn btn-sm preset-tonal-surface"
+					>
+						Before Dynamic Tablist
+					</button>
+				</div>
+
+				<RovingTabList
+					ariaLabel="Dynamic horizontal tabs"
+					value={activeHorizontal}
+					values={['alpha', 'beta', 'gamma']}
+					onSelect={(next) => (activeHorizontal = next)}
+					class="flex gap-2"
+				>
+					<RovingTab
+						id="dyn-tab-alpha"
+						panelId="dyn-panel-alpha"
+						value="alpha"
+						disabled={disabledMap.alpha}
+					>
+						Alpha
+					</RovingTab>
+					<RovingTab
+						id="dyn-tab-beta"
+						panelId="dyn-panel-beta"
+						value="beta"
+						disabled={disabledMap.beta}
+					>
+						Beta
+					</RovingTab>
+					<RovingTab
+						id="dyn-tab-gamma"
+						panelId="dyn-panel-gamma"
+						value="gamma"
+						disabled={disabledMap.gamma}
+					>
+						Gamma
+					</RovingTab>
+				</RovingTabList>
+
+				<TabPanelShell
+					panelId="dyn-panel-alpha"
+					tabId="dyn-tab-alpha"
+					active={activeHorizontal === 'alpha'}
+				>
+					<button id="dyn-alpha-action" type="button">Alpha action</button>
+				</TabPanelShell>
+				<TabPanelShell
+					panelId="dyn-panel-beta"
+					tabId="dyn-tab-beta"
+					active={activeHorizontal === 'beta'}
+				>
+					<button id="dyn-beta-action" type="button">Beta action</button>
+				</TabPanelShell>
+				<TabPanelShell
+					panelId="dyn-panel-gamma"
+					tabId="dyn-tab-gamma"
+					active={activeHorizontal === 'gamma'}
+				>
+					<button id="dyn-gamma-action" type="button">Gamma action</button>
+				</TabPanelShell>
+
+				<RovingTabList
+					ariaLabel="Vertical studio sections"
+					orientation="vertical"
+					value={activeVertical}
+					values={['overview', 'details', 'history']}
+					onSelect={(next) => (activeVertical = next)}
+					class="flex flex-col gap-2"
+				>
+					<RovingTab id="vert-tab-overview" panelId="vert-panel-overview" value="overview">
+						Overview
+					</RovingTab>
+					<RovingTab id="vert-tab-details" panelId="vert-panel-details" value="details">
+						Details
+					</RovingTab>
+					<RovingTab id="vert-tab-history" panelId="vert-panel-history" value="history">
+						History
+					</RovingTab>
+				</RovingTabList>
+
+				<TabPanelShell
+					panelId="vert-panel-overview"
+					tabId="vert-tab-overview"
+					active={activeVertical === 'overview'}
+				>
+					<p>Overview panel</p>
+				</TabPanelShell>
+				<TabPanelShell
+					panelId="vert-panel-details"
+					tabId="vert-tab-details"
+					active={activeVertical === 'details'}
+				>
+					<p>Details panel</p>
+				</TabPanelShell>
+				<TabPanelShell
+					panelId="vert-panel-history"
+					tabId="vert-tab-history"
+					active={activeVertical === 'history'}
+				>
+					<p>History panel</p>
+				</TabPanelShell>
+			</div>
+		`,
 		'virtual:studio-mount': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
-			import PresenceStudioHarness from 'virtual:PresenceStudioHarness.svelte';
-			import ArtworkStudioHarness from 'virtual:ArtworkStudioHarness.svelte';
-			import EmailStudioHarness from 'virtual:EmailStudioHarness.svelte';
-			import MembershipStudioHarness from 'virtual:MembershipStudioHarness.svelte';
 
 			const shell = window.__STUDIO_SHELL;
-			const Component =
+			const loader =
 				shell === 'artwork'
-					? ArtworkStudioHarness
+					? () => import('virtual:ArtworkStudioHarness.svelte')
 					: shell === 'email'
-						? EmailStudioHarness
+						? () => import('virtual:EmailStudioHarness.svelte')
 						: shell === 'membership'
-							? MembershipStudioHarness
-							: PresenceStudioHarness;
+							? () => import('virtual:MembershipStudioHarness.svelte')
+							: shell === 'primitives'
+								? () => import('virtual:PrimitivesDynamicHarness.svelte')
+								: () => import('virtual:PresenceStudioHarness.svelte');
 
+			const { default: Component } = await loader();
 			mount(Component, {
 				target: document.getElementById('app'),
 				props: { data: window.__FIXTURE_DATA }
@@ -608,12 +757,84 @@ test('rovingTabs helpers enforce accessible names, ID tokens, and ArrowLeft/Arro
 	assert.equal(resolveRovingTabKey('ArrowRight', 3, 4), 0);
 	assert.equal(resolveRovingTabKey('ArrowLeft', 0, 4), 3);
 	assert.equal(resolveRovingTabKey('ArrowLeft', 2, 4), 1);
+	assert.equal(resolveRovingTabKey('ArrowDown', 0, 4), -1);
+	assert.equal(resolveRovingTabKey('ArrowUp', 0, 4), -1);
 	assert.equal(resolveRovingTabKey('Home', 3, 4), 0);
 	assert.equal(resolveRovingTabKey('End', 0, 4), 3);
 	assert.equal(resolveRovingTabKey('Tab', 0, 4), -1);
 	assert.equal(resolveRovingTabKey('Enter', 0, 4), -1);
 	assert.equal(resolveRovingTabKey('ArrowRight', -1, 4), -1);
 	assert.equal(resolveRovingTabKey('ArrowRight', 0, 0), -1);
+
+	assert.equal(resolveTabListOrientation({}), 'horizontal');
+	assert.equal(resolveTabListOrientation({ orientation: 'vertical' }), 'vertical');
+	assert.equal(resolveTabListOrientation({ ariaOrientation: 'vertical' }), 'vertical');
+	assert.throws(
+		() => resolveTabListOrientation({ orientation: 'diagonal' }),
+		/orientation must be "horizontal" or "vertical"/
+	);
+	assert.throws(
+		() =>
+			resolveTabListOrientation({
+				orientation: 'horizontal',
+				ariaOrientation: 'vertical'
+			}),
+		/conflicting orientation and aria-orientation/
+	);
+
+	assert.equal(resolveRovingTabKey('ArrowDown', 0, 4, 'vertical'), 1);
+	assert.equal(resolveRovingTabKey('ArrowDown', 3, 4, 'vertical'), 0);
+	assert.equal(resolveRovingTabKey('ArrowUp', 0, 4, 'vertical'), 3);
+	assert.equal(resolveRovingTabKey('ArrowUp', 2, 4, 'vertical'), 1);
+	assert.equal(resolveRovingTabKey('ArrowRight', 0, 4, 'vertical'), -1);
+	assert.equal(resolveRovingTabKey('ArrowLeft', 0, 4, 'vertical'), -1);
+	assert.equal(resolveRovingTabKey('Home', 3, 4, 'vertical'), 0);
+	assert.equal(resolveRovingTabKey('End', 0, 4, 'vertical'), 3);
+
+	const trickyRawIds = ['home', 'a/b', 'a_2Fb', 'a_002fb', 'a%2Fb', '', 'page with space'];
+	const encodedTokens = buildUniqueRovingDomTokens(trickyRawIds);
+	assert.equal(new Set(encodedTokens).size, trickyRawIds.length);
+	for (const token of encodedTokens) {
+		assert.ok(token.length > 0 && !/\s/.test(token), `Expected valid DOM token, got "${token}"`);
+	}
+	assert.notEqual(encodeRovingDomToken('a/b'), encodeRovingDomToken('a_2Fb'));
+	assert.deepEqual(buildUniqueRovingDomTokens(['dup/id', 'dup/id']), [
+		'dup_002fid',
+		'dup_002fid__2'
+	]);
+
+	assert.equal(
+		resolveEnabledTabFallback(
+			[
+				{ value: 'alpha', disabled: false },
+				{ value: 'beta', disabled: true },
+				{ value: 'gamma', disabled: false }
+			],
+			'beta'
+		),
+		'gamma'
+	);
+	assert.equal(
+		resolveEnabledTabFallback(
+			[
+				{ value: 'alpha', disabled: false },
+				{ value: 'beta', disabled: true },
+				{ value: 'gamma', disabled: true }
+			],
+			'gamma'
+		),
+		'alpha'
+	);
+	assert.equal(
+		resolveEnabledTabFallback(
+			[
+				{ value: 'alpha', disabled: true },
+				{ value: 'beta', disabled: true }
+			],
+			'alpha'
+		),
+		null
+	);
 });
 
 test('SSR primitives enforce accessible tablist naming, omit tablist tabindex, validate IDs, and gate inactive TabPanelShell children', async () => {
@@ -673,6 +894,26 @@ test('SSR primitives enforce accessible tablist naming, omit tablist tabindex, v
 	assert.match(
 		renderedHarness.body,
 		/id="tab-beta"[^>]*aria-selected="false"[^>]*aria-controls="panel-beta"[^>]*tabindex="-1"/
+	);
+	assert.doesNotMatch(tablistTagMatch[0], /aria-orientation=/);
+
+	const verticalHarness = render(RovingTabListHarnessSSR, {
+		props: {
+			ariaLabel: 'Vertical tabs',
+			orientation: 'vertical',
+			value: 'alpha'
+		}
+	});
+	assert.match(
+		verticalHarness.body,
+		/<div[^>]*role="tablist"[^>]*aria-orientation="vertical"[^>]*aria-label="Vertical tabs"/
+	);
+	assert.throws(
+		() =>
+			render(RovingTabListHarnessSSR, {
+				props: { ariaLabel: 'Invalid orientation tabs', ariaOrientation: 'diagonal' }
+			}).body,
+		/orientation must be "horizontal" or "vertical"/
 	);
 
 	let inactiveChildrenEvaluated = 0;
@@ -802,11 +1043,37 @@ async function assertTabListContract(page, tablistSelector) {
 	);
 	assert.equal(zeroTabStops[0].id, selectedTabs[0].id);
 
+	const seenTabIds = new Set();
+	const seenPanelIds = new Set();
 	for (const tab of snapshot.tabs) {
 		assert.ok(tab.id && !/\s/.test(tab.id), `Expected valid tab id, got "${tab.id}"`);
+		assert.ok(!seenTabIds.has(tab.id), `Expected unique tab id, saw duplicate "${tab.id}"`);
+		seenTabIds.add(tab.id);
 		assert.ok(
 			tab.panelId && !/\s/.test(tab.panelId),
 			`Expected valid aria-controls on #${tab.id}, got "${tab.panelId}"`
+		);
+		assert.ok(
+			!seenPanelIds.has(tab.panelId),
+			`Expected unique panel id, saw duplicate "${tab.panelId}"`
+		);
+		seenPanelIds.add(tab.panelId);
+		const matchingDomCounts = await page.evaluate(
+			({ tabId, panelId }) => ({
+				tabCount: document.querySelectorAll(`[id="${CSS.escape(tabId)}"]`).length,
+				panelCount: document.querySelectorAll(`[id="${CSS.escape(panelId)}"]`).length
+			}),
+			{ tabId: tab.id, panelId: tab.panelId }
+		);
+		assert.equal(
+			matchingDomCounts.tabCount,
+			1,
+			`Expected globally unique DOM id #${tab.id}, found ${matchingDomCounts.tabCount}`
+		);
+		assert.equal(
+			matchingDomCounts.panelCount,
+			1,
+			`Expected globally unique DOM id #${tab.panelId}, found ${matchingDomCounts.panelCount}`
 		);
 		assert.equal(
 			tab.panelExists,
@@ -892,151 +1159,257 @@ async function assertRovingKeyboardNavigation(page, tablistSelector, expectedTab
 }
 
 test('Playwright verifies roving tablist keyboard navigation, persistent tabpanel shells, and lazy heavy-subtree mounting across all 5 studio tablists', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
-	if (!browser) return;
+	const probeBrowser = await launchChromiumOrSkip(t);
+	if (!probeBrowser) return;
+	await probeBrowser.close();
 
 	const saveScreenshots = process.env.SAVE_ROVING_TABLIST_SCREENSHOTS === '1';
 
-	try {
-		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
-		const page = await context.newPage();
-		/** @type {string[]} */
-		const pageErrors = [];
-		let sawOutdatedOptimizeDep = false;
-		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
-		page.on('response', (res) => {
-			if (res.status() === 504) {
-				sawOutdatedOptimizeDep = true;
-			}
-		});
+	/**
+	 * @param {string} url
+	 * @param {(page: import('playwright').Page) => Promise<void>} fn
+	 */
+	const withStudioPage = async (url, fn) => {
+		/** @type {unknown} */
+		let bootError = null;
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const browser = await launchChromiumOrSkip(t);
+			if (!browser) return;
+			const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+			await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+			const page = await context.newPage();
+			/** @type {string[]} */
+			const pageErrors = [];
+			let sawOutdatedOptimizeDep = false;
+			page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+			page.on('response', (res) => {
+				if (res.status() === 504) {
+					sawOutdatedOptimizeDep = true;
+				}
+			});
 
-		/** @param {string} url */
-		const gotoReady = async (url) => {
-			pageErrors.length = 0;
-			for (let attempt = 0; attempt < 3; attempt++) {
-				sawOutdatedOptimizeDep = false;
-				await page.goto(url, { waitUntil: 'load' });
+			try {
+				await page.goto(url, { waitUntil: 'domcontentloaded' });
 				if (sawOutdatedOptimizeDep) {
 					await sharedHarness.vite.waitForRequestsIdle?.();
+					await context.close().catch(() => {});
+					await browser.close().catch(() => {});
 					continue;
 				}
 				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-					timeout: 15_000
+					timeout: 20_000
 				});
+			} catch (err) {
+				bootError = err;
+				await sharedHarness.vite.waitForRequestsIdle?.().catch?.(() => {});
+				await context.close().catch(() => {});
+				await browser.close().catch(() => {});
+				continue;
+			}
+
+			try {
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				await fn(page);
 				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 				return;
+			} finally {
+				await context.close().catch(() => {});
+				await browser.close().catch(() => {});
 			}
-			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
-				timeout: 15_000
+		}
+		throw bootError;
+	};
+
+	const nestedPagesTablist = '[role="tablist"][aria-label="Website pages"]';
+
+	// 1 & 2. Presence Studio unified workspace views + nested `Website pages` tablist
+	const presenceFixtureId = sharedHarness.registerFixture(
+		buildPresenceFixture({ initialView: 'profile' })
+	);
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=presence&id=${presenceFixtureId}`,
+		async (page) => {
+			const presenceWorkspaceTablist =
+				'nav[aria-label="Public presence workspace"] [role="tablist"][aria-label="Public presence workspace views"]';
+			const presenceInitial = await assertTabListContract(page, presenceWorkspaceTablist);
+			assert.equal(
+				presenceInitial.presentationGroupCount,
+				3,
+				'Expected role="presentation" visual layout wrappers inside unified Presence Studio tablist'
+			);
+
+			// Verify CoordinatePinPicker is mounted in active profile panel while GroupSiteDomainManager is NOT mounted yet
+			assert.equal(await page.locator('#profile-latitude').count(), 1);
+			assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 0);
+			assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
+
+			// Verify single-stop Tab entry and exit on the unified 8-tab strip
+			const tabBeforeFirstId = await page.evaluate(() => {
+				const nav = document.querySelector('nav[aria-label="Public presence workspace"]');
+				if (!nav) return '';
+				const focusables = Array.from(
+					document.querySelectorAll(
+						'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+					)
+				).filter((el) => getComputedStyle(el).display !== 'none');
+				const firstTab = nav.querySelector('[role="tab"][tabindex="0"]');
+				const idx = firstTab ? focusables.indexOf(firstTab) : -1;
+				const prev = idx > 0 ? /** @type {HTMLElement} */ (focusables[idx - 1]) : null;
+				prev?.focus();
+				return prev?.tagName || '';
 			});
-			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
-		};
+			assert.ok(tabBeforeFirstId, 'Expected a focusable control preceding Presence Studio tablist');
+			await page.keyboard.press('Tab');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-profile');
+			await page.keyboard.press('Tab');
+			const afterTabExitRole = await page.evaluate(
+				() => document.activeElement?.getAttribute('role') || ''
+			);
+			assert.notEqual(
+				afterTabExitRole,
+				'tab',
+				'Expected Tab from active tab to exit the tablist rather than stopping on inactive tabs'
+			);
 
-		// 1. Presence Studio unified workspace views (Core Profile + 7 Website views)
-		const presenceFixtureId = sharedHarness.registerFixture(
-			buildPresenceFixture({ initialView: 'profile' })
-		);
-		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=presence&id=${presenceFixtureId}`);
+			await assertRovingKeyboardNavigation(page, presenceWorkspaceTablist, [
+				'presence-view-profile',
+				'presence-view-builder',
+				'presence-view-quick',
+				'presence-view-navigation',
+				'presence-view-appearance',
+				'presence-view-rides',
+				'presence-view-address',
+				'presence-view-more'
+			]);
 
-		const presenceWorkspaceTablist =
-			'nav[aria-label="Public presence workspace"] [role="tablist"][aria-label="Public presence workspace views"]';
-		const presenceInitial = await assertTabListContract(page, presenceWorkspaceTablist);
-		assert.equal(
-			presenceInitial.presentationGroupCount,
-			3,
-			'Expected role="presentation" visual layout wrappers inside unified Presence Studio tablist'
-		);
+			// Navigate via keyboard to Web address (`presence-view-address`, index 6) and verify lazy swap:
+			// CoordinatePinPicker unmounts from hidden profile shell, GroupSiteDomainManager mounts in address shell,
+			// and sticky publish bar remains visible.
+			await page.locator('#presence-view-profile').focus();
+			for (let step = 0; step < 6; step++) {
+				await page.keyboard.press('ArrowRight');
+			}
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-address');
+			await assertTabListContract(page, presenceWorkspaceTablist);
+			assert.equal(
+				await page.locator('#profile-latitude').count(),
+				0,
+				'Expected CoordinatePinPicker subtree to stay unmounted when profile tabpanel is hidden'
+			);
+			assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 1);
+			assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
 
-		// Verify CoordinatePinPicker is mounted in active profile panel while GroupSiteDomainManager is NOT mounted yet
-		assert.equal(await page.locator('#profile-latitude').count(), 1);
-		assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 0);
-		assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
+			if (saveScreenshots) {
+				await page.screenshot({ path: '/tmp/presence-studio-unified-tablist.png' });
+				await page.setViewportSize({ width: 375, height: 667 });
+				await page.locator('nav[aria-label="Public presence workspace"]').scrollIntoViewIfNeeded();
+				await page.screenshot({ path: '/tmp/presence-studio-mobile-375.png' });
+				await page.setViewportSize({ width: 1280, height: 900 });
+			}
 
-		// Verify single-stop Tab entry and exit on the unified 8-tab strip
-		const tabBeforeFirstId = await page.evaluate(() => {
-			const nav = document.querySelector('nav[aria-label="Public presence workspace"]');
-			if (!nav) return '';
-			const focusables = Array.from(
-				document.querySelectorAll(
-					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
-				)
-			).filter((el) => getComputedStyle(el).display !== 'none');
-			const firstTab = nav.querySelector('[role="tab"][tabindex="0"]');
-			const idx = firstTab ? focusables.indexOf(firstTab) : -1;
-			const prev = idx > 0 ? /** @type {HTMLElement} */ (focusables[idx - 1]) : null;
-			prev?.focus();
-			return prev?.tagName || '';
-		});
-		assert.ok(tabBeforeFirstId, 'Expected a focusable control preceding Presence Studio tablist');
-		await page.keyboard.press('Tab');
-		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-profile');
-		await page.keyboard.press('Tab');
-		const afterTabExitRole = await page.evaluate(
-			() => document.activeElement?.getAttribute('role') || ''
-		);
-		assert.notEqual(
-			afterTabExitRole,
-			'tab',
-			'Expected Tab from active tab to exit the tablist rather than stopping on inactive tabs'
-		);
+			// 2. Presence Studio nested `Website pages` tablist inside `builder` view
+			await page.locator('#presence-view-address').focus();
+			for (let step = 0; step < 5; step++) {
+				await page.keyboard.press('ArrowLeft');
+			}
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-builder');
 
-		await assertRovingKeyboardNavigation(page, presenceWorkspaceTablist, [
-			'presence-view-profile',
-			'presence-view-builder',
-			'presence-view-quick',
-			'presence-view-navigation',
-			'presence-view-appearance',
-			'presence-view-rides',
-			'presence-view-address',
-			'presence-view-more'
-		]);
+			await page.getByRole('button', { name: 'Add page' }).click();
+			const nestedSnapshot = await assertTabListContract(page, nestedPagesTablist);
+			const nestedTabIds = nestedSnapshot.tabs.map((tab) => tab.id);
+			assert.equal(nestedTabIds.length, 2);
+			await assertRovingKeyboardNavigation(page, nestedPagesTablist, nestedTabIds);
 
-		// Navigate via keyboard to Web address (`presence-view-address`, index 6) and verify lazy swap:
-		// CoordinatePinPicker unmounts from hidden profile shell, GroupSiteDomainManager mounts in address shell,
-		// and sticky publish bar remains visible.
-		await page.locator('#presence-view-profile').focus();
-		for (let step = 0; step < 6; step++) {
-			await page.keyboard.press('ArrowRight');
+			if (saveScreenshots) {
+				await page.screenshot({ path: '/tmp/presence-studio-nested-pages-tablist.png' });
+			}
 		}
-		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-address');
-		await assertTabListContract(page, presenceWorkspaceTablist);
-		assert.equal(
-			await page.locator('#profile-latitude').count(),
-			0,
-			'Expected CoordinatePinPicker subtree to stay unmounted when profile tabpanel is hidden'
-		);
-		assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 1);
-		assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
+	);
 
-		if (saveScreenshots) {
-			await page.screenshot({ path: '/tmp/presence-studio-unified-tablist.png' });
-			await page.setViewportSize({ width: 375, height: 667 });
-			await page.locator('nav[aria-label="Public presence workspace"]').scrollIntoViewIfNeeded();
-			await page.screenshot({ path: '/tmp/presence-studio-mobile-375.png' });
-			await page.setViewportSize({ width: 1280, height: 900 });
+	// 2b. Presence Studio Website pages collision-free IDs (`a/b` vs `a_2Fb`) before & after reordering
+	const collidingPagesFixtureId = sharedHarness.registerFixture(
+		buildPresenceFixture({
+			initialView: 'builder',
+			customSitePages: [
+				createGroupSitePage({
+					id: 'home',
+					title: 'Home',
+					nav_label: 'Home',
+					is_home: true
+				}),
+				createGroupSitePage({
+					id: 'a/b',
+					title: 'Slash Page',
+					nav_label: 'Slash Page',
+					slug: 'slash-page'
+				}),
+				createGroupSitePage({
+					id: 'a_2Fb',
+					title: 'Encoded Page',
+					nav_label: 'Encoded Page',
+					slug: 'encoded-page'
+				})
+			]
+		})
+	);
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=presence&id=${collidingPagesFixtureId}`,
+		async (page) => {
+			const beforeReorderSnapshot = await assertTabListContract(page, nestedPagesTablist);
+			const beforeReorderTabIds = beforeReorderSnapshot.tabs.map((tab) => tab.id);
+			assert.deepEqual(beforeReorderTabIds, [
+				'presence-site-page-tab-home',
+				'presence-site-page-tab-a_002fb',
+				'presence-site-page-tab-a_005f2Fb'
+			]);
+
+			// Activate `a_2Fb` (`Encoded Page`) and verify its panel renders `Encoded Page`
+			await page.locator('#presence-site-page-tab-a_005f2Fb').click();
+			await assertTabListContract(page, nestedPagesTablist);
+			assert.equal(
+				await page.locator('#presence-site-page-panel-a_005f2Fb input').first().inputValue(),
+				'Encoded Page'
+			);
+
+			// Reorder `a_2Fb` earlier (`[home, a_2Fb, a/b]`) and verify unique IDs + reciprocal ARIA wiring
+			await page
+				.locator('#presence-site-page-panel-a_005f2Fb')
+				.getByRole('button', { name: 'Earlier' })
+				.click();
+			const afterMoveEarlierSnapshot = await assertTabListContract(page, nestedPagesTablist);
+			const afterMoveEarlierTabIds = afterMoveEarlierSnapshot.tabs.map((tab) => tab.id);
+			assert.deepEqual(afterMoveEarlierTabIds, [
+				'presence-site-page-tab-home',
+				'presence-site-page-tab-a_005f2Fb',
+				'presence-site-page-tab-a_002fb'
+			]);
+			assert.equal(
+				afterMoveEarlierSnapshot.tabs[1].ariaSelected,
+				'true',
+				'Expected reordered Encoded Page tab to remain selected'
+			);
+			assert.equal(
+				await page.locator('#presence-site-page-panel-a_005f2Fb input').first().inputValue(),
+				'Encoded Page'
+			);
+			await assertRovingKeyboardNavigation(page, nestedPagesTablist, afterMoveEarlierTabIds);
+
+			// Select `a_2Fb` again and move Later (`[home, a/b, a_2Fb]`) and re-verify reciprocal ARIA wiring
+			await page.locator('#presence-site-page-tab-a_005f2Fb').click();
+			await page
+				.locator('#presence-site-page-panel-a_005f2Fb')
+				.getByRole('button', { name: 'Later' })
+				.click();
+			const afterMoveLaterSnapshot = await assertTabListContract(page, nestedPagesTablist);
+			assert.deepEqual(
+				afterMoveLaterSnapshot.tabs.map((tab) => tab.id),
+				beforeReorderTabIds
+			);
 		}
+	);
 
-		// 2. Presence Studio nested `Website pages` tablist inside `builder` view
-		await page.locator('#presence-view-address').focus();
-		for (let step = 0; step < 5; step++) {
-			await page.keyboard.press('ArrowLeft');
-		}
-		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-builder');
-
-		await page.getByRole('button', { name: 'Add page' }).click();
-		const nestedPagesTablist = '[role="tablist"][aria-label="Website pages"]';
-		const nestedSnapshot = await assertTabListContract(page, nestedPagesTablist);
-		const nestedTabIds = nestedSnapshot.tabs.map((tab) => tab.id);
-		assert.equal(nestedTabIds.length, 2);
-		await assertRovingKeyboardNavigation(page, nestedPagesTablist, nestedTabIds);
-
-		if (saveScreenshots) {
-			await page.screenshot({ path: '/tmp/presence-studio-nested-pages-tablist.png' });
-		}
-
-		// 3. ArtworkStudioModal (`Studio controls mode`)
-		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=artwork`);
+	// 3. ArtworkStudioModal (`Studio controls mode`)
+	await withStudioPage(`${sharedHarness.origin}/__test/studio?shell=artwork`, async (page) => {
 		const artworkTablist = 'dialog[open] [role="tablist"][aria-label="Studio controls mode"]';
 		await page.locator(artworkTablist).waitFor({ state: 'visible' });
 
@@ -1046,6 +1419,45 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 
 		// In Quick mode, ArtworkStyleFields mood select is not mounted
 		assert.equal(await page.locator('dialog[open] select[id$="-mood"]').count(), 0);
+
+		// Keyboard regression: activating `Customize options` inside the unmounting Quick panel moves focus
+		// into the newly mounted Advanced panel (`Style` select) instead of dropping focus to document.body
+		const customizeBtn = page.locator('dialog[open]').getByRole('button', {
+			name: 'Customize options'
+		});
+		await customizeBtn.focus();
+		await page.keyboard.press('Enter');
+		await assertTabListContract(page, artworkTablist);
+		const afterCustomizeFocus = await page.evaluate(() => {
+			const active = document.activeElement;
+			const dialog = document.querySelector('dialog[open]');
+			const advPanel = dialog?.querySelector('[id$="-panel-advanced"]');
+			return {
+				id: active?.id || '',
+				tagName: active?.tagName || '',
+				insideDialog: Boolean(dialog && active && dialog.contains(active)),
+				insideAdvancedPanel: Boolean(advPanel && active && advPanel.contains(active))
+			};
+		});
+		assert.equal(
+			afterCustomizeFocus.insideDialog,
+			true,
+			'Expected focus to remain inside ArtworkStudioModal after activating Customize options'
+		);
+		assert.equal(
+			afterCustomizeFocus.insideAdvancedPanel,
+			true,
+			'Expected focus to move into the newly mounted Advanced panel after activating Customize options'
+		);
+		assert.match(afterCustomizeFocus.id, /-adv-select$/);
+
+		// Verify Shift+Tab from the focused Advanced panel first control lands on the Advanced tab
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), artworkTabIds[1]);
+
+		// Switch back to Quick mode so roving keyboard test exercises initial Quick -> Advanced -> Quick
+		await page.keyboard.press('ArrowLeft');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), artworkTabIds[0]);
 
 		await assertRovingKeyboardNavigation(page, artworkTablist, artworkTabIds);
 
@@ -1097,64 +1509,158 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 		if (saveScreenshots) {
 			await page.screenshot({ path: '/tmp/artwork-studio-modal-tablist.png' });
 		}
+	});
 
-		// 4. Newsletter Studio (`email/+page.svelte`)
-		const emailFixtureId = sharedHarness.registerFixture(buildEmailFixture());
-		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=email&id=${emailFixtureId}`);
+	// 4. Newsletter Studio (`email/+page.svelte`)
+	const emailFixtureId = sharedHarness.registerFixture(buildEmailFixture());
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=email&id=${emailFixtureId}`,
+		async (page) => {
+			const emailTablist =
+				'nav[aria-label="Newsletter workspace"] [role="tablist"][aria-label="Newsletter workspace views"]';
+			await assertTabListContract(page, emailTablist);
 
-		const emailTablist =
-			'nav[aria-label="Newsletter workspace"] [role="tablist"][aria-label="Newsletter workspace views"]';
-		await assertTabListContract(page, emailTablist);
+			// Lazy check: neither Email preview iframe nor DomainPurchasePanel is mounted on initial `compose` view
+			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
+			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
 
-		// Lazy check: neither Email preview iframe nor DomainPurchasePanel is mounted on initial `compose` view
-		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
-		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
+			await assertRovingKeyboardNavigation(page, emailTablist, [
+				'email-view-compose',
+				'email-view-review',
+				'email-view-campaigns',
+				'email-view-subscribers',
+				'email-view-senders'
+			]);
 
-		await assertRovingKeyboardNavigation(page, emailTablist, [
-			'email-view-compose',
-			'email-view-review',
-			'email-view-campaigns',
-			'email-view-subscribers',
-			'email-view-senders'
-		]);
+			// Activate `review` via ArrowRight -> Email preview iframe mounts; DomainPurchasePanel still absent
+			await page.locator('#email-view-compose').focus();
+			await page.keyboard.press('ArrowRight');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-review');
+			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 1);
+			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
 
-		// Activate `review` via ArrowRight -> Email preview iframe mounts; DomainPurchasePanel still absent
-		await page.locator('#email-view-compose').focus();
+			// Jump to `senders` via End -> Email preview iframe unmounts; DomainPurchasePanel mounts
+			await page.keyboard.press('End');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-senders');
+			assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
+			assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 1);
+
+			if (saveScreenshots) {
+				await page.screenshot({ path: '/tmp/newsletter-studio-tablist.png' });
+			}
+		}
+	);
+
+	// 5. Membership management (`membership/+page.svelte`)
+	const membershipFixtureId = sharedHarness.registerFixture(buildMembershipFixture());
+	await withStudioPage(
+		`${sharedHarness.origin}/__test/studio?shell=membership&id=${membershipFixtureId}`,
+		async (page) => {
+			const membershipTablist = '[role="tablist"][aria-label="Membership management views"]';
+			await assertTabListContract(page, membershipTablist);
+			await assertRovingKeyboardNavigation(page, membershipTablist, [
+				'membership-tab-members',
+				'membership-tab-program'
+			]);
+
+			if (saveScreenshots) {
+				await page.waitForTimeout(250);
+				await page.screenshot({ path: '/tmp/membership-manage-tablist.png' });
+			}
+		}
+	);
+
+	// 6. Disabled selected tab fallback, Tab entry, arrow wrapping, and vertical orientation
+	await withStudioPage(`${sharedHarness.origin}/__test/studio?shell=primitives`, async (page) => {
+		const dynamicHorizontalSelector = '[role="tablist"][aria-label="Dynamic horizontal tabs"]';
+		const verticalSelector = '[role="tablist"][aria-label="Vertical studio sections"]';
+
+		await assertTabListContract(page, dynamicHorizontalSelector);
+		await assertTabListContract(page, verticalSelector);
+
+		// Horizontal tablist ignores ArrowUp/ArrowDown
+		await page.locator('#dyn-tab-alpha').focus();
+		await page.keyboard.press('ArrowDown');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-alpha');
+		await page.keyboard.press('ArrowUp');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-alpha');
+
+		// Select `beta`, then disable `beta` from external button -> selects enabled fallback `gamma`
+		// and preserves a single usable Tab stop
+		await page.locator('#dyn-tab-beta').click();
+		assert.equal(await page.locator('#dyn-tab-beta').getAttribute('aria-selected'), 'true');
+		await page.locator('#toggle-disable-beta').click();
+
+		assert.equal(await page.locator('#dyn-tab-beta').isDisabled(), true);
+		assert.equal(await page.locator('#dyn-tab-beta').getAttribute('aria-selected'), 'false');
+		assert.equal(await page.locator('#dyn-tab-beta').getAttribute('tabindex'), '-1');
+		assert.equal(await page.locator('#dyn-tab-gamma').getAttribute('aria-selected'), 'true');
+		assert.equal(await page.locator('#dyn-tab-gamma').getAttribute('tabindex'), '0');
+		assert.equal(await page.locator('#dyn-tab-alpha').getAttribute('tabindex'), '-1');
+		assert.equal(await page.locator('#dyn-panel-gamma').isVisible(), true);
+		assert.equal(await page.locator('#dyn-panel-beta').isHidden(), true);
+
+		// Verify Tab entry from before the tablist lands on the enabled fallback tab (`gamma`)
+		// and Tab again exits into the active panel
+		await page.locator('#before-dynamic-tablist').focus();
+		await page.keyboard.press('Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-gamma');
+		await page.keyboard.press('Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-gamma-action');
+
+		// Verify ArrowRight / ArrowLeft / Home / End wrap across enabled tabs (`alpha` <-> `gamma`), skipping disabled `beta`
+		await page.locator('#dyn-tab-gamma').focus();
 		await page.keyboard.press('ArrowRight');
-		assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-review');
-		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 1);
-		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
-
-		// Jump to `senders` via End -> Email preview iframe unmounts; DomainPurchasePanel mounts
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-alpha');
+		await page.keyboard.press('ArrowRight');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-gamma');
+		await page.keyboard.press('ArrowLeft');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-alpha');
+		await page.keyboard.press('ArrowLeft');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-gamma');
+		await page.keyboard.press('Home');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-alpha');
 		await page.keyboard.press('End');
-		assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-senders');
-		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
-		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 1);
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-gamma');
 
-		if (saveScreenshots) {
-			await page.screenshot({ path: '/tmp/newsletter-studio-tablist.png' });
-		}
+		// Re-enable `beta`, focus `beta` directly, and disable `beta` while focused -> DOM focus moves to `gamma`
+		await page.locator('#toggle-disable-beta').click();
+		await page.locator('#dyn-tab-beta').click();
+		await page.locator('#dyn-tab-beta').focus();
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'dyn-tab-beta');
+		await page.evaluate(() => /** @type {any} */ (window).__setDynamicTabDisabled('beta', true));
+		await page.waitForFunction(() => document.activeElement?.id === 'dyn-tab-gamma');
+		assert.equal(await page.locator('#dyn-tab-gamma').getAttribute('aria-selected'), 'true');
 
-		// 5. Membership management (`membership/+page.svelte`)
-		const membershipFixtureId = sharedHarness.registerFixture(buildMembershipFixture());
-		await gotoReady(
-			`${sharedHarness.origin}/__test/studio?shell=membership&id=${membershipFixtureId}`
-		);
+		// Verify vertical RovingTabList (`aria-orientation="vertical"`) handles ArrowDown/ArrowUp/Home/End and ignores ArrowLeft/ArrowRight
+		assert.equal(await page.locator(verticalSelector).getAttribute('aria-orientation'), 'vertical');
+		await page.locator('#vert-tab-overview').focus();
+		await page.keyboard.press('ArrowRight');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-overview');
+		await page.keyboard.press('ArrowLeft');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-overview');
 
-		const membershipTablist = '[role="tablist"][aria-label="Membership management views"]';
-		await assertTabListContract(page, membershipTablist);
-		await assertRovingKeyboardNavigation(page, membershipTablist, [
-			'membership-tab-members',
-			'membership-tab-program'
-		]);
+		await page.keyboard.press('ArrowDown');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-details');
+		await assertTabListContract(page, verticalSelector);
 
-		if (saveScreenshots) {
-			await page.waitForTimeout(250);
-			await page.screenshot({ path: '/tmp/membership-manage-tablist.png' });
-		}
+		await page.keyboard.press('ArrowDown');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-history');
+		await assertTabListContract(page, verticalSelector);
 
-		await context.close();
-	} finally {
-		await browser.close();
-	}
+		// Wrap bottom -> top via ArrowDown
+		await page.keyboard.press('ArrowDown');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-overview');
+		await assertTabListContract(page, verticalSelector);
+
+		// Wrap top -> bottom via ArrowUp
+		await page.keyboard.press('ArrowUp');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-history');
+		await assertTabListContract(page, verticalSelector);
+
+		await page.keyboard.press('Home');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-overview');
+		await page.keyboard.press('End');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'vert-tab-history');
+	});
 });

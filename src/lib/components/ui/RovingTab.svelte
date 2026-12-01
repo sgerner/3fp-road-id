@@ -7,12 +7,13 @@
 	 *   id: string,
 	 *   panelId: string,
 	 *   value: string,
+	 *   disabled?: boolean | null,
 	 *   class?: import('svelte/elements').ClassValue,
 	 *   elementRef?: HTMLButtonElement | null,
 	 *   onclick?: import('svelte/elements').MouseEventHandler<HTMLButtonElement>,
 	 *   onkeydown?: import('svelte/elements').KeyboardEventHandler<HTMLButtonElement>,
 	 *   children?: import('svelte').Snippet
-	 * } & Omit<import('svelte/elements').SvelteHTMLElements['button'], 'id' | 'role' | 'type' | 'aria-selected' | 'aria-controls' | 'tabindex' | 'class' | 'onclick' | 'onkeydown'>} RovingTabProps
+	 * } & Omit<import('svelte/elements').SvelteHTMLElements['button'], 'id' | 'role' | 'type' | 'aria-selected' | 'aria-controls' | 'tabindex' | 'disabled' | 'class' | 'onclick' | 'onkeydown'>} RovingTabProps
 	 */
 
 	/** @type {RovingTabProps} */
@@ -20,6 +21,7 @@
 		id,
 		panelId,
 		value,
+		disabled = false,
 		class: className = '',
 		elementRef = $bindable(null),
 		onclick,
@@ -35,14 +37,45 @@
 		throw new Error('RovingTab must be rendered inside a RovingTabList.');
 	}
 
+	const registrationToken = Symbol('roving-tab');
+	let hadFocusBeforeDisable = false;
+
+	const isDisabled = $derived(Boolean(disabled));
 	const resolvedTabId = $derived(
 		resolveRequiredId(id, 'RovingTab requires a non-empty whitespace-free id prop.')
 	);
 	const resolvedPanelId = $derived(
 		resolveRequiredId(panelId, 'RovingTab requires a non-empty whitespace-free panelId prop.')
 	);
-	const selected = $derived(tabList.getActiveValue() === value);
-	const isTabStop = $derived(tabList.getFocusableValue() === value);
+	const selected = $derived(!isDisabled && tabList.getActiveValue() === value);
+	const isTabStop = $derived(!isDisabled && tabList.getFocusableValue() === value);
+
+	$effect.pre(() => {
+		if (
+			isDisabled &&
+			elementRef &&
+			typeof document !== 'undefined' &&
+			document.activeElement === elementRef
+		) {
+			hadFocusBeforeDisable = true;
+		} else if (!isDisabled) {
+			hadFocusBeforeDisable = false;
+		}
+	});
+
+	$effect(() => {
+		return tabList.registerTab({
+			token: registrationToken,
+			getValue: () => value,
+			isDisabled: () => isDisabled,
+			getElement: () => elementRef,
+			consumePreDisableFocus() {
+				const consumed = hadFocusBeforeDisable;
+				hadFocusBeforeDisable = false;
+				return consumed;
+			}
+		});
+	});
 </script>
 
 <button
@@ -52,15 +85,17 @@
 	id={resolvedTabId}
 	aria-selected={selected}
 	aria-controls={resolvedPanelId}
+	disabled={isDisabled}
 	tabindex={isTabStop ? 0 : -1}
 	data-roving-value={value}
 	class={className}
 	onclick={(event) => {
+		if (isDisabled) return;
 		tabList.activateTab(value);
 		onclick?.(event);
 	}}
 	onkeydown={(event) => {
-		if (elementRef) {
+		if (!isDisabled && elementRef) {
 			tabList.handleTabKeydown(event, elementRef, value);
 		}
 		onkeydown?.(event);

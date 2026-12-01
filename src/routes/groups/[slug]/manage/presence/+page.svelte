@@ -42,6 +42,10 @@
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
+	import {
+		buildUniqueRovingDomTokens,
+		encodeRovingDomToken
+	} from '#lib/components/ui/rovingTabs.js';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import GroupSiteAiAssistant from '#lib/components/groups/GroupSiteAiAssistant.svelte';
@@ -448,6 +452,7 @@
 	);
 	const activeSitePageId = $derived(selectedSitePage?.id ?? '');
 	const sitePageIds = $derived(sitePages.map((candidate) => candidate.id));
+	const sitePageDomTokens = $derived(buildUniqueRovingDomTokens(sitePageIds));
 	const hasAnyRideCalendarBlock = $derived(
 		sitePages.some((candidate) =>
 			(candidate?.blocks || []).some((block) => block?.type === 'ride_calendar')
@@ -539,15 +544,6 @@
 		...websiteViews
 	];
 	const allStudioViewIds = allStudioViews.map((view) => view.id);
-
-	/**
-	 * @param {string} pageId
-	 * @param {number} index
-	 */
-	function getSitePageDomToken(pageId, index) {
-		const raw = String(pageId || '').trim();
-		return encodeURIComponent(raw || `page-${index}`).replace(/%/g, '_');
-	}
 
 	const heroLabels = {
 		immersive: ['Immersive', 'Big, cinematic welcome'],
@@ -3072,7 +3068,8 @@
 						class="flex gap-2 overflow-x-auto pb-1"
 					>
 						{#each sitePages as sitePage, pageIndex (sitePage.id)}
-							{@const pageDomToken = getSitePageDomToken(sitePage.id, pageIndex)}
+							{@const pageDomToken =
+								sitePageDomTokens[pageIndex] ?? encodeRovingDomToken(sitePage.id)}
 							<RovingTab
 								class="btn btn-sm shrink-0 {activeSitePageId === sitePage.id
 									? 'preset-filled-primary-500 text-surface-950 font-bold'
@@ -3087,7 +3084,8 @@
 					</RovingTabList>
 
 					{#each sitePages as sitePage, pageIndex (sitePage.id)}
-						{@const pageDomToken = getSitePageDomToken(sitePage.id, pageIndex)}
+						{@const pageDomToken =
+							sitePageDomTokens[pageIndex] ?? encodeRovingDomToken(sitePage.id)}
 						<TabPanelShell
 							panelId={`presence-site-page-panel-${pageDomToken}`}
 							tabId={`presence-site-page-tab-${pageDomToken}`}

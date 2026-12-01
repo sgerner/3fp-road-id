@@ -57,6 +57,10 @@
 	let dialogEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
 	let quickGenerateBtnEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let advancedTabEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let advancedPanelEl = $state(null);
 	let viewMode = $state('quick'); // 'quick' | 'advanced'
 	let styleId = $state('');
 	let moodId = $state('');
@@ -174,6 +178,17 @@
 		}
 	}
 
+	async function activateAdvancedMode() {
+		viewMode = 'advanced';
+		await tick();
+		const firstControl = /** @type {HTMLElement | null} */ (
+			advancedPanelEl?.querySelector(
+				'select:not([disabled]), input:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+			)
+		);
+		(firstControl ?? advancedTabEl)?.focus();
+	}
+
 	async function generateCandidate() {
 		error = '';
 		generating = true;
@@ -200,7 +215,8 @@
 			});
 			if (validationError) {
 				error = validationError;
-				viewMode = 'advanced';
+				generating = false;
+				await activateAdvancedMode();
 				return;
 			}
 
@@ -365,6 +381,7 @@
 						Quick generate
 					</RovingTab>
 					<RovingTab
+						bind:elementRef={advancedTabEl}
 						id={`${uid}-tab-advanced`}
 						panelId={`${uid}-panel-advanced`}
 						value="advanced"
@@ -446,7 +463,7 @@
 						<button
 							type="button"
 							class="btn preset-tonal-surface gap-1.5 text-xs"
-							onclick={() => (viewMode = 'advanced')}
+							onclick={activateAdvancedMode}
 						>
 							<IconSlidersHorizontal class="h-3.5 w-3.5" />
 							<span>Customize options</span>
@@ -455,6 +472,7 @@
 				</TabPanelShell>
 
 				<TabPanelShell
+					bind:elementRef={advancedPanelEl}
 					panelId={`${uid}-panel-advanced`}
 					tabId={`${uid}-tab-advanced`}
 					active={viewMode === 'advanced'}
