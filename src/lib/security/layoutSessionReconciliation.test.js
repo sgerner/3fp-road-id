@@ -226,6 +226,28 @@ let sharedHarness = null;
 /** @type {import('playwright').Browser | null} */
 let sharedBrowser = null;
 
+/** @type {string[] | null} */
+let cachedPlaywrightTestBasenames = null;
+
+function getSiblingPlaywrightTestBasenames() {
+	if (cachedPlaywrightTestBasenames) return cachedPlaywrightTestBasenames;
+	try {
+		const serverDir = resolve(ROOT_DIR, 'src/lib/server');
+		cachedPlaywrightTestBasenames = readdirSync(serverDir)
+			.filter((name) => name.endsWith('.test.js'))
+			.filter((name) => {
+				try {
+					return readFileSync(path.join(serverDir, name), 'utf8').includes("from 'playwright'");
+				} catch {
+					return false;
+				}
+			});
+	} catch {
+		cachedPlaywrightTestBasenames = [];
+	}
+	return cachedPlaywrightTestBasenames;
+}
+
 /**
  * Waits briefly if another parallel `node --test` worker is running a headless
  * Chrome/Chromium suite so multiple browsers do not contend on sandbox
@@ -234,6 +256,7 @@ let sharedBrowser = null;
 async function waitForConcurrentBrowsersToSettle() {
 	if (!existsSync('/proc')) return;
 	const selfPid = String(process.pid);
+	const playwrightBasenames = getSiblingPlaywrightTestBasenames();
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
 		let activeHeadlessBrowser = false;
@@ -249,8 +272,7 @@ async function waitForConcurrentBrowsersToSettle() {
 							cmdline.includes('headless_shell'));
 					const isSiblingPlaywrightWorker =
 						cmdline.includes('--test-isolation=process') &&
-						(cmdline.includes('MobileLayout.test.js') ||
-							cmdline.includes('labelInNameAccessibility.test.js'));
+						playwrightBasenames.some((basename) => cmdline.includes(basename));
 					if (isActiveChromium || isSiblingPlaywrightWorker) {
 						activeHeadlessBrowser = true;
 						break;

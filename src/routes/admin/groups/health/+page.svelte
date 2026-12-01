@@ -21,6 +21,7 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -64,6 +65,24 @@
 	const paginatedGroups = $derived(
 		filteredGroups.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 	);
+	const healthFilterKey = $derived(
+		`${statusFilter}|${searchTerm.trim().toLowerCase()}|${currentPage}|${pageSize}`
+	);
+	const healthStatusMessage = $derived.by(() => {
+		const filterParts = [];
+		if (statusFilter !== 'all') filterParts.push(`status ${statusFilter}`);
+		if (searchTerm.trim()) filterParts.push(`matching "${searchTerm.trim()}"`);
+		const suffix = filterParts.length ? ` (${filterParts.join(', ')})` : '';
+		if (filteredGroups.length === 0) {
+			return `Showing 0 of ${allGroups.length} groups${suffix}. No groups found.`;
+		}
+		if (totalPages > 1) {
+			const startIdx = (currentPage - 1) * pageSize + 1;
+			const endIdx = Math.min(currentPage * pageSize, filteredGroups.length);
+			return `Showing ${startIdx} to ${endIdx} of ${filteredGroups.length} matching groups${suffix}.`;
+		}
+		return `Showing ${filteredGroups.length} of ${allGroups.length} groups${suffix}.`;
+	});
 
 	// Full class names so Tailwind can see them. `field` is the solid color a status takes over.
 	/** @type {any} */
@@ -243,6 +262,8 @@
 		{/each}
 	</div>
 </section>
+
+<LiveStatusRegion message={healthStatusMessage} announceKey={healthFilterKey} />
 
 {#if statusFilter !== 'all' || searchTerm}
 	<section

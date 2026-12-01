@@ -1,6 +1,7 @@
 <script>
 	import CalendarDayOverflow from '#lib/components/calendar/CalendarDayOverflow.svelte';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import {
 		buildMonthGrid,
 		formatEventTime,
@@ -268,6 +269,14 @@
 		})
 	);
 	const totalUpcoming = $derived(filteredEvents.length);
+	const volunteerFilterKey = $derived(
+		`${normalizedSearch}|${normalizedLocation}|${selectedHostId}|${selectedEventType}`
+	);
+	const volunteerStatusMessage = $derived.by(() => {
+		const countLabel = `${totalUpcoming} upcoming ${totalUpcoming === 1 ? 'event' : 'events'}`;
+		if (totalUpcoming === 0) return `${countLabel}. No volunteer events found.`;
+		return countLabel;
+	});
 
 	const eventsByDate = $derived(
 		filteredEvents.reduce((acc, e) => {
@@ -665,6 +674,7 @@
 				<p class="text-surface-300 m-0 text-xs font-bold tracking-wide uppercase tabular-nums">
 					{totalUpcoming} upcoming event{totalUpcoming === 1 ? '' : 's'}
 				</p>
+				<LiveStatusRegion message={volunteerStatusMessage} announceKey={volunteerFilterKey} />
 				<div class="border-surface-700 flex shrink-0 border-2">
 					{#each ['list', 'calendar', 'map'] as mode (mode)}
 						<button

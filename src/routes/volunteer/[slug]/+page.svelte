@@ -11,11 +11,13 @@
 		createVolunteerSignup,
 		updateVolunteerSignup,
 		createVolunteerSignupShift,
+		updateVolunteerSignupShift,
 		deleteVolunteerSignupShift,
 		createVolunteerSignupResponse,
 		updateVolunteerSignupResponse,
 		deleteVolunteerSignupResponse
 	} from '#lib/services/volunteers';
+	import { plainTextFromHtml } from '#lib/volunteer/responses';
 	import { notifyVolunteerHosts } from '#lib/services/volunteerHostNotifications';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates.js';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
@@ -197,15 +199,6 @@
 
 	const TRUNCATE_LIMIT = 360;
 
-	const plainTextFromHtml = (html) => {
-		if (!html) return '';
-		return html
-			.replace(/<[^>]*>/g, ' ')
-			.replace(/&nbsp;/g, ' ')
-			.replace(/\s+/g, ' ')
-			.trim();
-	};
-
 	const truncateText = (text, limit = TRUNCATE_LIMIT) => {
 		if (!text) return '';
 		if (text.length <= limit) return text;
@@ -253,6 +246,17 @@
 	const contactEmail = $derived((event.contact_email || '').trim());
 	const contactPhone = $derived((event.contact_phone || '').trim());
 
+	const INACTIVE_SHIFT_STATUSES = new Set(['cancelled', 'declined', 'no_show']);
+
+	function isActiveShiftAssignment(row) {
+		if (!row) return false;
+		if (row.cancelled_at) return false;
+		const status = String(row.status || '')
+			.trim()
+			.toLowerCase();
+		return !INACTIVE_SHIFT_STATUSES.has(status);
+	}
+
 	const signupByOpportunity = $derived.by(() =>
 		userSignups.reduce((acc, signup) => {
 			if (signup?.opportunity_id) acc[signup.opportunity_id] = signup;
@@ -285,8 +289,10 @@
 		shiftMap = shiftRowsBySignup
 	) => {
 		const userSignup = signupMap[opportunity.id];
-		const userShiftRows = userSignup ? (shiftMap[userSignup.id] ?? []) : [];
-		const shiftIds = userShiftRows.map((row) => row.shift_id);
+		const userShiftRows = userSignup
+			? (shiftMap[userSignup.id] ?? []).filter(isActiveShiftAssignment)
+			: [];
+		const shiftIds = userShiftRows.map((row) => row.shift_id).filter(Boolean);
 		const descriptionHtml = renderMarkdown(opportunity.description || '');
 		return {
 			...opportunity,
@@ -317,6 +323,7 @@
 		const rawOpportunities = sourceData.opportunities ?? [];
 		const rawProfile = sourceData.profile ?? null;
 		const rawUser = sourceData.user ?? null;
+		const rawIsSponsorshipPreview = Boolean(sourceData.isSponsorshipPreview);
 
 		const signupMap = rawUserSignups.reduce((acc, signup) => {
 			if (signup?.opportunity_id) acc[signup.opportunity_id] = signup;
@@ -381,14 +388,19 @@
 				return map;
 			}, {});
 			const initialShiftIds = (() => {
-				if (rawOpportunities?.length === 1) {
-					const preset = [...(opportunity.defaultShiftIds ?? [])];
-					if (!preset.length && opportunity.shifts?.length === 1) {
-						return [opportunity.shifts[0].id];
-					}
+				const preset = [...(opportunity.defaultShiftIds ?? [])];
+				if (preset.length) {
 					return preset;
 				}
-				return [...(opportunity.defaultShiftIds ?? [])];
+				if (
+					!rawIsSponsorshipPreview &&
+					rawOpportunities?.length === 1 &&
+					!existing &&
+					opportunity.shifts?.length === 1
+				) {
+					return [opportunity.shifts[0].id];
+				}
+				return [];
 			})();
 
 			acc[opportunity.id] = {
@@ -409,9 +421,10 @@
 			return acc;
 		}, {});
 
-		const firstOpportunity = mappedOpportunities[0];
-		const initialForm = firstOpportunity
-			? (computedSignupFormDefaults[firstOpportunity.id] ?? {})
+		const firstWithSignup =
+			mappedOpportunities.find((opp) => opp.userSignup) ?? mappedOpportunities[0];
+		const initialForm = firstWithSignup
+			? (computedSignupFormDefaults[firstWithSignup.id] ?? {})
 			: null;
 		const computedSharedDetails = initialForm
 			? {
@@ -428,6 +441,14 @@
 					emergencyContactName: fallbackEmergencyName || '',
 					emergencyContactPhone: fallbackEmergencyPhone || ''
 				};
+
+		for (const opportunity of mappedOpportunities) {
+			const id = opportunity.id;
+			computedSignupFormDefaults[id] = {
+				...computedSignupFormDefaults[id],
+				...computedSharedDetails
+			};
+		}
 
 		const rawEventTitle = sourceData.event?.title;
 		const computedQuestionSubject = rawEventTitle
@@ -459,7 +480,7 @@
 		}, {})
 	);
 
-	const signupFormDefaults = $derived.by(() =>
+	const rawSignupFormDefaults = $derived.by(() =>
 		opportunities.reduce((acc, opportunity) => {
 			const existing = opportunity.userSignup;
 			const responseMap = existing?.id ? (responsesBySignup[existing.id] ?? {}) : {};
@@ -479,15 +500,19 @@
 				return map;
 			}, {});
 			const initialShiftIds = (() => {
-				if (opportunitiesRaw?.length === 1) {
-					const preset = [...(opportunity.defaultShiftIds ?? [])];
-
-					if (!preset.length && opportunity.shifts?.length === 1) {
-						return [opportunity.shifts[0].id];
-					}
+				const preset = [...(opportunity.defaultShiftIds ?? [])];
+				if (preset.length) {
 					return preset;
 				}
-				return [...(opportunity.defaultShiftIds ?? [])];
+				if (
+					!isSponsorshipPreview &&
+					opportunitiesRaw?.length === 1 &&
+					!existing &&
+					opportunity.shifts?.length === 1
+				) {
+					return [opportunity.shifts[0].id];
+				}
+				return [];
 			})();
 
 			acc[opportunity.id] = {
@@ -510,8 +535,8 @@
 	);
 
 	const sharedDetailsDefaults = $derived.by(() => {
-		const firstOpportunity = opportunities[0];
-		if (!firstOpportunity) {
+		const firstWithSignup = opportunities.find((opp) => opp.userSignup) ?? opportunities[0];
+		if (!firstWithSignup) {
 			return {
 				volunteerName: defaultName || '',
 				volunteerEmail: defaultEmail || '',
@@ -520,7 +545,7 @@
 				emergencyContactPhone: defaultEmergencyPhone || ''
 			};
 		}
-		const initialForm = signupFormDefaults[firstOpportunity.id] ?? {};
+		const initialForm = rawSignupFormDefaults[firstWithSignup.id] ?? {};
 		return {
 			volunteerName: initialForm.volunteerName ?? '',
 			volunteerEmail: initialForm.volunteerEmail ?? '',
@@ -530,21 +555,28 @@
 		};
 	});
 
-	const initialSeed = computeFormDefaultsFromPageData(initialPageData);
-	const initialSharedForms = (() => {
-		const seeded = { ...initialSeed.signupFormDefaults };
-		for (const id of Object.keys(seeded)) {
-			seeded[id] = {
-				...seeded[id],
-				...initialSeed.sharedDetailsDefaults
+	const signupFormDefaults = $derived.by(() => {
+		const shared = sharedDetailsDefaults;
+		const normalized = {};
+		for (const opportunity of opportunities) {
+			const id = opportunity.id;
+			normalized[id] = {
+				...(rawSignupFormDefaults[id] ?? {}),
+				volunteerName: shared.volunteerName ?? '',
+				volunteerEmail: shared.volunteerEmail ?? '',
+				volunteerPhone: shared.volunteerPhone ?? '',
+				emergencyContactName: shared.emergencyContactName ?? '',
+				emergencyContactPhone: shared.emergencyContactPhone ?? ''
 			};
 		}
-		return seeded;
-	})();
+		return normalized;
+	});
+
+	const initialSeed = computeFormDefaultsFromPageData(initialPageData);
 
 	let eventQuestionResponses = $state(initialSeed.eventQuestionDefaults);
 	let eventQuestionErrors = $state({});
-	let signupForms = $state(initialSharedForms);
+	let signupForms = $state(initialSeed.signupFormDefaults);
 	let sharedDetails = $state(initialSeed.sharedDetailsDefaults);
 
 	/** @type {Set<string>} */
@@ -656,10 +688,15 @@
 			delete nextErrors[questionId];
 			eventQuestionErrors = nextErrors;
 		}
+		if (bulkSubmit.error) {
+			bulkSubmit = { ...bulkSubmit, error: '' };
+		}
 	}
 
 	const selectedOpportunities = $derived(getSelectedOpportunities());
-	let bulkSubmit = $state({ loading: false, success: '', error: '' });
+	const removalOpportunities = $derived(getRemovalOpportunities());
+	const actionableOpportunities = $derived(getActionableOpportunities());
+	let bulkSubmit = $state({ loading: false, success: '', error: '', mode: 'signup' });
 
 	const defaultQuestionSubject = $derived(
 		event.title ? `Question about ${event.title}` : 'Question about your volunteer event'
@@ -694,6 +731,9 @@
 			editedOpportunityQuestionKeys = new Set();
 			editedEventQuestionIds = new Set();
 			volunteerPhoneEdited = false;
+			if (bulkSubmit.success || bulkSubmit.error) {
+				bulkSubmit = { loading: false, success: '', error: '', mode: 'signup' };
+			}
 			if (eventChanged) {
 				editedQuestionFieldKeys = new Set();
 			}
@@ -1137,6 +1177,16 @@
 			.filter(Boolean);
 	}
 
+	function getSavedActiveShiftIds(opportunity) {
+		const existingSignup = signupByOpportunity[opportunity.id];
+		if (!existingSignup?.id) return [];
+		const rows = shiftRowsBySignup[existingSignup.id] ?? [];
+		return rows
+			.filter(isActiveShiftAssignment)
+			.map((row) => row.shift_id)
+			.filter(Boolean);
+	}
+
 	function getSelectedOpportunities() {
 		return opportunities.filter((opportunity) => {
 			const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
@@ -1144,23 +1194,146 @@
 		});
 	}
 
+	function getRemovalOpportunities() {
+		return opportunities.filter((opportunity) => {
+			const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			return (
+				getSelectedShiftEntries(opportunity, form).length === 0 &&
+				getSavedActiveShiftIds(opportunity).length > 0
+			);
+		});
+	}
+
+	function getActionableOpportunities() {
+		return opportunities.filter((opportunity) => {
+			const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			return (
+				getSelectedShiftEntries(opportunity, form).length > 0 ||
+				getSavedActiveShiftIds(opportunity).length > 0
+			);
+		});
+	}
+
+	function resetRoleLoadingStates(targets = opportunities) {
+		const nextForms = { ...signupForms };
+		let changed = false;
+		for (const opportunity of targets) {
+			const current = nextForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			if (current?.loading) {
+				nextForms[opportunity.id] = { ...current, loading: false };
+				changed = true;
+			}
+		}
+		if (changed) {
+			signupForms = nextForms;
+		}
+	}
+
+	function validateOpportunitiesBeforeSubmit(targets) {
+		if (!user) {
+			const authMessage = 'Please sign in with a magic link to volunteer.';
+			for (const opportunity of targets) {
+				updateSignupForm(opportunity.id, {
+					loading: false,
+					error: authMessage,
+					success: ''
+				});
+			}
+			return { ok: false, reason: 'auth', error: authMessage, hasAnySelectedShifts: false };
+		}
+
+		for (const opportunity of targets) {
+			const form = signupForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			const volunteerName = (form.volunteerName || '').trim();
+			const volunteerEmail = (form.volunteerEmail || '').trim();
+			if (!volunteerName) {
+				const error = 'Add your name so the host can confirm you.';
+				updateSignupForm(opportunity.id, { loading: false, error, success: '' });
+				return { ok: false, reason: 'contact', error, hasAnySelectedShifts: false };
+			}
+			if (!emailPattern.test(volunteerEmail)) {
+				const error = 'Enter a valid email address.';
+				updateSignupForm(opportunity.id, { loading: false, error, success: '' });
+				return { ok: false, reason: 'contact', error, hasAnySelectedShifts: false };
+			}
+		}
+
+		let hasQuestionErrors = false;
+		let hasAnySelectedShifts = false;
+		const nextForms = { ...signupForms };
+
+		for (const opportunity of targets) {
+			const form = nextForms[opportunity.id] ?? signupFormDefaults[opportunity.id];
+			const hasSelectedShifts = getSelectedShiftEntries(opportunity, form).length > 0;
+			if (hasSelectedShifts) {
+				hasAnySelectedShifts = true;
+			}
+			const questionErrors = {};
+			if (hasSelectedShifts) {
+				const opportunityQuestions = getQuestionsForOpportunity(opportunity.id);
+				const questionResponses = form.questionResponses ?? {};
+				for (const question of opportunityQuestions) {
+					const value = questionResponses[question.id];
+					if (question.is_required && isResponseEmpty(question, value)) {
+						questionErrors[question.id] = requiredQuestionMessage(question);
+						hasQuestionErrors = true;
+					}
+				}
+			}
+			nextForms[opportunity.id] = {
+				...form,
+				loading: false,
+				error: '',
+				success: '',
+				questionErrors
+			};
+		}
+
+		const nextEventErrors = {};
+		if (hasAnySelectedShifts) {
+			for (const question of eventQuestions) {
+				const value = eventQuestionResponses[question.id];
+				if (question.is_required && isResponseEmpty(question, value)) {
+					nextEventErrors[question.id] = requiredQuestionMessage(question);
+					hasQuestionErrors = true;
+				}
+			}
+		}
+
+		signupForms = nextForms;
+		eventQuestionErrors = nextEventErrors;
+
+		if (hasQuestionErrors) {
+			return {
+				ok: false,
+				reason: 'validation',
+				error: 'Please resolve the highlighted questions before submitting.',
+				hasAnySelectedShifts
+			};
+		}
+
+		return { ok: true, reason: '', error: '', hasAnySelectedShifts };
+	}
+
 	async function handleBulkSignupSubmission() {
 		if (eventFinished) {
 			bulkSubmit = {
 				loading: false,
 				success: '',
-				error: 'Sign-ups have closed for this event.'
+				error: 'Sign-ups have closed for this event.',
+				mode: 'signup'
 			};
 			return;
 		}
 
 		if (bulkSubmit.loading) return;
-		const selected = getSelectedOpportunities();
-		if (!selected.length) {
+		const actionable = getActionableOpportunities();
+		if (!actionable.length) {
 			bulkSubmit = {
 				loading: false,
 				success: '',
-				error: 'Select at least one shift above to enable signup.'
+				error: 'Select at least one shift above to enable signup.',
+				mode: 'signup'
 			};
 			return;
 		}
@@ -1170,7 +1343,19 @@
 		volunteerSmsError = '';
 		volunteerSmsSuccess = '';
 
-		if (selectedVolunteerSmsKeys.length > 0) {
+		const preflight = validateOpportunitiesBeforeSubmit(actionable);
+		if (!preflight.ok) {
+			resetRoleLoadingStates(actionable);
+			bulkSubmit = {
+				loading: false,
+				success: '',
+				error: preflight.error || requireValidationMessage(preflight),
+				mode: preflight.hasAnySelectedShifts ? 'signup' : 'removal'
+			};
+			return;
+		}
+
+		if (preflight.hasAnySelectedShifts && selectedVolunteerSmsKeys.length > 0) {
 			const smsValidation = validateInlineSmsInput({
 				selectedKeys: selectedVolunteerSmsKeys,
 				phone: sharedDetails.volunteerPhone,
@@ -1182,29 +1367,39 @@
 				bulkSubmit = {
 					loading: false,
 					success: '',
-					error: smsValidation.error
+					error: smsValidation.error,
+					mode: 'signup'
 				};
 				return;
 			}
 		}
 
-		bulkSubmit = { loading: true, success: '', error: '' };
+		const submitMode = preflight.hasAnySelectedShifts ? 'signup' : 'removal';
+		bulkSubmit = { loading: true, success: '', error: '', mode: submitMode };
 
 		const allCreatedAssignmentIds = [];
 		const allNewlyAddedShifts = [];
 		let volunteerInfo = null;
+		let completedRoles = 0;
 
 		try {
-			for (const opportunity of selected) {
+			for (const opportunity of actionable) {
 				const result = await handleSignupSubmission(null, opportunity, { skipRefresh: true });
 				if (!result?.ok) {
+					const failureMessage = result?.error || requireValidationMessage(result);
+					const errorBanner =
+						completedRoles > 0
+							? `Saved ${completedRoles} of ${actionable.length} role updates before an error interrupted submission: ${failureMessage} Review your selections and submit again to finish.`
+							: failureMessage;
 					bulkSubmit = {
 						loading: false,
 						success: '',
-						error: result?.error || requireValidationMessage(result)
+						error: errorBanner,
+						mode: submitMode
 					};
 					return;
 				}
+				completedRoles += 1;
 				if (result.createdAssignmentIds?.length) {
 					allCreatedAssignmentIds.push(...result.createdAssignmentIds);
 				}
@@ -1220,20 +1415,19 @@
 				}
 			}
 
-			// Send grouped notifications
+			// Send grouped host notifications after all responses have been saved
 			if (allCreatedAssignmentIds.length) {
-				notifyVolunteerHosts({ assignmentIds: allCreatedAssignmentIds, type: 'register' }).catch(
-					(error) => {
-						console.warn('Failed to notify hosts about new volunteer signups', error);
-					}
-				);
+				await notifyVolunteerHosts({
+					assignmentIds: allCreatedAssignmentIds,
+					type: 'register'
+				}).catch((error) => {
+					console.warn('Failed to notify hosts about new volunteer signups', error);
+				});
 			}
 
 			if (allNewlyAddedShifts.length && volunteerInfo) {
 				const allShifts = allNewlyAddedShifts.flatMap((item) => item.shifts);
-				const status = allNewlyAddedShifts[0]?.status; // Assume status is the same for all
-				// The opportunity is ambiguous here. For the email, we can pass just the first one
-				// as the template likely uses event-level details more.
+				const status = allNewlyAddedShifts[0]?.status;
 				const firstOpportunity = allNewlyAddedShifts[0]?.opportunity;
 
 				await sendVolunteerStatusUpdateEmail({
@@ -1246,11 +1440,15 @@
 
 			bulkSubmit = {
 				loading: false,
-				success: "Thanks for volunteering! We'll be in touch soon.",
-				error: ''
+				success:
+					submitMode === 'removal'
+						? 'Your volunteer shifts have been updated.'
+						: "Thanks for volunteering! We'll be in touch soon.",
+				error: '',
+				mode: submitMode
 			};
 
-			if (selectedVolunteerSmsKeys.length > 0) {
+			if (submitMode === 'signup' && selectedVolunteerSmsKeys.length > 0) {
 				volunteerSmsSaving = true;
 				try {
 					const smsResult = await saveInlineSmsPreferences({
@@ -1285,11 +1483,18 @@
 				}
 			}
 		} catch (err) {
+			const baseMessage = err?.message || 'Unable to save signups. Please try again.';
 			bulkSubmit = {
 				loading: false,
 				success: '',
-				error: err?.message || 'Unable to save signups. Please try again.'
+				error:
+					completedRoles > 0
+						? `Saved ${completedRoles} of ${actionable.length} role updates before an error interrupted submission: ${baseMessage} Review your selections and submit again to finish.`
+						: baseMessage,
+				mode: submitMode
 			};
+		} finally {
+			resetRoleLoadingStates(actionable);
 		}
 	}
 
@@ -1524,30 +1729,36 @@
 			return { ok: false, reason: 'validation' };
 		}
 
+		const hasSelectedShifts = selectedShiftIds.length > 0;
 		const opportunityQuestions = getQuestionsForOpportunity(opportunity.id);
 		const questionResponses = form.questionResponses ?? {};
 		const questionErrors = {};
 		let hasQuestionErrors = false;
 
-		for (const question of opportunityQuestions) {
-			const value = questionResponses[question.id];
-			if (question.is_required && isResponseEmpty(question, value)) {
-				questionErrors[question.id] = requiredQuestionMessage(question);
-				hasQuestionErrors = true;
+		if (hasSelectedShifts) {
+			for (const question of opportunityQuestions) {
+				const value = questionResponses[question.id];
+				if (question.is_required && isResponseEmpty(question, value)) {
+					questionErrors[question.id] = requiredQuestionMessage(question);
+					hasQuestionErrors = true;
+				}
 			}
 		}
 
 		const eventErrors = {};
-		for (const question of eventQuestions) {
-			const value = eventQuestionResponses[question.id];
-			if (question.is_required && isResponseEmpty(question, value)) {
-				eventErrors[question.id] = requiredQuestionMessage(question);
-				hasQuestionErrors = true;
+		if (hasSelectedShifts) {
+			for (const question of eventQuestions) {
+				const value = eventQuestionResponses[question.id];
+				if (question.is_required && isResponseEmpty(question, value)) {
+					eventErrors[question.id] = requiredQuestionMessage(question);
+					hasQuestionErrors = true;
+				}
 			}
 		}
 
 		if (hasQuestionErrors) {
 			updateSignupForm(opportunity.id, {
+				loading: false,
 				questionErrors,
 				error: '',
 				success: ''
@@ -1595,9 +1806,10 @@
 				emergency_contact_phone: emergencyContactPhone
 			});
 
-			const existingShiftRows = signupRecord?.id
+			const allExistingShiftRows = signupRecord?.id
 				? signupShifts.filter((row) => row.signup_id === signupRecord.id)
 				: [];
+			const existingShiftRows = allExistingShiftRows.filter(isActiveShiftAssignment);
 			const existingShiftIds = existingShiftRows.map((row) => row.shift_id);
 			const toAdd = selectedShiftIds.filter((shiftId) => !existingShiftIds.includes(shiftId));
 			const toRemove = existingShiftIds.filter((shiftId) => !selectedShiftIds.includes(shiftId));
@@ -1608,15 +1820,37 @@
 			const createdAssignmentIds = [];
 
 			for (const shiftId of toAdd) {
-				const response = await createVolunteerSignupShift({
-					signup_id: signupRecord.id,
-					shift_id: shiftId,
-					status
-				});
-				const created = response?.data ?? response;
-				if (created?.id) {
-					createdAssignmentIds.push(created.id);
-					signupShifts = [...signupShifts, created];
+				const inactiveRow = allExistingShiftRows.find(
+					(row) => row.shift_id === shiftId && !isActiveShiftAssignment(row)
+				);
+				let savedRow;
+				if (inactiveRow?.id) {
+					const response = await updateVolunteerSignupShift(inactiveRow.id, {
+						status,
+						cancelled_at: null,
+						confirmed_at: null
+					});
+					savedRow = response?.data ??
+						response ?? {
+							...inactiveRow,
+							status,
+							cancelled_at: null,
+							confirmed_at: null
+						};
+					signupShifts = signupShifts.map((row) => (row.id === inactiveRow.id ? savedRow : row));
+				} else {
+					const response = await createVolunteerSignupShift({
+						signup_id: signupRecord.id,
+						shift_id: shiftId,
+						status
+					});
+					savedRow = response?.data ?? response;
+					if (savedRow?.id) {
+						signupShifts = [...signupShifts, savedRow];
+					}
+				}
+				if (savedRow?.id) {
+					createdAssignmentIds.push(savedRow.id);
 					const counts = ensureShiftCountEntry(shiftId);
 					const shiftDetails = findShift(opportunity, shiftId);
 					if (shiftDetails) newlyAddedShifts.push(shiftDetails);
@@ -1640,6 +1874,76 @@
 				}
 			}
 
+			for (const shiftId of toRemove) {
+				const row = signupShifts.find(
+					(existing) =>
+						existing.signup_id === signupRecord.id &&
+						existing.shift_id === shiftId &&
+						isActiveShiftAssignment(existing)
+				);
+				if (row?.id) {
+					await deleteVolunteerSignupShift(row.id);
+					signupShifts = signupShifts.filter((existing) => existing.id !== row.id);
+					const counts = ensureShiftCountEntry(shiftId);
+					if (row.status === 'approved') {
+						shiftSignupCounts = {
+							...shiftSignupCounts,
+							[shiftId]: {
+								...counts,
+								approved: Math.max(counts.approved - 1, 0)
+							}
+						};
+					} else if (row.status === 'waitlisted') {
+						shiftSignupCounts = {
+							...shiftSignupCounts,
+							[shiftId]: {
+								...counts,
+								waitlisted: Math.max(counts.waitlisted - 1, 0)
+							}
+						};
+					}
+				}
+			}
+
+			const latestForm = signupForms[opportunity.id] ?? form;
+			await syncSignupResponses(signupRecord, opportunity, latestForm);
+
+			if (!skipRefresh) {
+				if (createdAssignmentIds.length) {
+					await notifyVolunteerHosts({
+						assignmentIds: createdAssignmentIds,
+						type: 'register'
+					}).catch((error) => {
+						console.warn('Failed to notify hosts about new volunteer signup', error);
+					});
+				}
+
+				if (newlyAddedShifts.length) {
+					await sendVolunteerStatusUpdateEmail({
+						shifts: newlyAddedShifts,
+						opportunity,
+						status,
+						volunteer: { name: volunteerName, email: volunteerEmail }
+					});
+				}
+			}
+
+			updateSignupForm(opportunity.id, {
+				loading: false,
+				success: skipRefresh ? 'Signup saved!' : 'Signup saved! Refreshing...',
+				error: '',
+				questionErrors: {}
+			});
+
+			if (!skipRefresh && typeof window !== 'undefined') {
+				await new Promise((resolve) => setTimeout(resolve, 650));
+				await goto(window.location.pathname + window.location.search, {
+					replace: true,
+					reset: false,
+					refreshAll: true
+				});
+			}
+
 			return {
 				ok: true,
 				signup: signupRecord,
@@ -1657,6 +1961,11 @@
 				success: ''
 			});
 			return { ok: false, error: err?.message || 'Unable to save signup. Please try again.' };
+		} finally {
+			const current = signupForms[opportunity.id];
+			if (current?.loading) {
+				updateSignupForm(opportunity.id, { loading: false });
+			}
 		}
 	}
 
@@ -2239,10 +2548,12 @@
 					<h2
 						class="text-surface-950! m-0 text-4xl leading-[0.9] font-black uppercase italic sm:text-6xl"
 					>
-						Thank you for volunteering!
+						{bulkSubmit.mode === 'removal' ? 'Shifts updated' : 'Thank you for volunteering!'}
 					</h2>
 					<p class="m-0 text-lg font-medium">
-						We received your signup and look forward to seeing you there.
+						{bulkSubmit.mode === 'removal'
+							? 'Your unchecked shifts have been removed from your schedule.'
+							: 'We received your signup and look forward to seeing you there.'}
 					</p>
 					<div>
 						<a
@@ -2332,7 +2643,7 @@
 				{:else}
 					<div class="flex flex-col gap-6">
 						<!-- Instruction banner -->
-						{#if !isSponsorshipPreview}
+						{#if !eventFinished && !isSponsorshipPreview}
 							{#if !user}
 								<div
 									class="border-primary-500 text-primary-500 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.18em] uppercase"
@@ -2540,7 +2851,7 @@
 										{/if}
 									</div>
 
-									{#if !selectedOpportunities.length && user && !eventFinished && !isSponsorshipPreview}
+									{#if !actionableOpportunities.length && user && !eventFinished && !isSponsorshipPreview}
 										<div
 											class="border-tertiary-500 text-tertiary-400 flex items-center gap-2 border-l-4 py-1 pl-4 text-xs font-black tracking-[0.16em] uppercase lg:ml-20"
 											transition:slide
@@ -2621,12 +2932,19 @@
 													questionResponses: nextResponses,
 													questionErrors: nextErrors
 												});
+												if (bulkSubmit.error) {
+													bulkSubmit = { ...bulkSubmit, error: '' };
+												}
 											}}
 										/>
 									{/if}
 								</article>
 							{/each}
 						</div>
+					{:else if removalOpportunities.length}
+						<p class="text-primary-500 m-0 text-sm font-bold uppercase">
+							Saved shifts unchecked. Submit below to remove your shift signups.
+						</p>
 					{:else}
 						<p class="text-primary-500 m-0 text-sm font-bold uppercase">
 							Select at least one shift above to review your signup details.
@@ -2701,17 +3019,19 @@
 							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex w-full items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-40 {bulkSubmit.loading
 								? 'animate-pulse'
 								: ''}"
-							disabled={bulkSubmit.loading || selectedOpportunities.length === 0}
+							disabled={bulkSubmit.loading || actionableOpportunities.length === 0}
 							onclick={handleBulkSignupSubmission}
 						>
 							{#if bulkSubmit.loading}
 								<IconLoader class="h-5 w-5 animate-spin" />
 								Processing…
+							{:else if selectedOpportunities.length === 0 && removalOpportunities.length > 0}
+								Update my shifts
 							{:else}
 								Sign me up!
 							{/if}
 						</button>
-						{#if selectedOpportunities.length === 0 && !bulkSubmit.loading}
+						{#if actionableOpportunities.length === 0 && !bulkSubmit.loading}
 							<p class="text-primary-500 m-0 text-center text-xs font-bold uppercase">
 								Select at least one shift above to enable the button.
 							</p>
