@@ -16,6 +16,7 @@
 	import IconHeartHandshake from '@lucide/svelte/icons/heart-handshake';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconBuilding2 from '@lucide/svelte/icons/building-complex';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 
 	const { data } = $props();
 
@@ -42,6 +43,20 @@
 
 	const totalEvents = $derived(filteredGroups.reduce((sum, g) => sum + (g.events?.length ?? 0), 0));
 	const totalGroupEvents = $derived(groups.reduce((sum, g) => sum + (g.events?.length ?? 0), 0));
+	const normalizedSearchTerm = $derived(searchTerm.trim().toLowerCase());
+	const volunteerGroupsStatusMessage = $derived.by(() => {
+		const trimmed = searchTerm.trim();
+		if (filteredGroups.length === 0) {
+			return trimmed
+				? `0 groups matching "${trimmed}". No groups match "${trimmed}".`
+				: '0 groups. No upcoming volunteer events yet.';
+		}
+		const groupLabel = `${filteredGroups.length} ${filteredGroups.length === 1 ? 'group' : 'groups'}`;
+		const eventLabel = `${totalEvents} upcoming ${totalEvents === 1 ? 'event' : 'events'}`;
+		return trimmed
+			? `${groupLabel} matching "${trimmed}" · ${eventLabel}`
+			: `${groupLabel} · ${eventLabel}`;
+	});
 
 	function parseDate(value) {
 		return parseCalendarDate(value);
@@ -256,6 +271,7 @@
 						? ''
 						: 's'}{/if}
 			</p>
+			<LiveStatusRegion message={volunteerGroupsStatusMessage} announceKey={normalizedSearchTerm} />
 		</div>
 
 		<!-- Lane divider -->
