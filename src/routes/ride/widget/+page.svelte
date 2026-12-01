@@ -1,7 +1,5 @@
 <script>
 	import { page } from '$app/state';
-	import IconCheck from '@lucide/svelte/icons/check';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconInfo from '@lucide/svelte/icons/info';
 	import IconLink from '@lucide/svelte/icons/link';
@@ -11,6 +9,7 @@
 	import IconCode from '@lucide/svelte/icons/code-xml';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import { slide } from 'svelte/transition';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import {
 		buildRideWidgetSearchParams,
 		normalizeRideWidgetConfig,
@@ -38,8 +37,6 @@
 	let iframeHeight = $state(880);
 
 	let showDirections = $state(false);
-	let copyUrlState = $state(false);
-	let copyCodeState = $state(false);
 	let saveError = $state('');
 	let saveSuccess = $state('');
 	let saving = $state(false);
@@ -78,22 +75,6 @@
 		() =>
 			`<iframe\n  src="${shareUrl}"\n  title="3FP Ride Listings"\n  loading="lazy"\n  width="100%"\n  height="${iframeHeight}"\n  style="border:0; width:100%; max-width:100%;"\n></iframe>`
 	);
-
-	async function copyText(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			if (key === 'url') {
-				copyUrlState = true;
-				setTimeout(() => (copyUrlState = false), 1200);
-			}
-			if (key === 'code') {
-				copyCodeState = true;
-				setTimeout(() => (copyCodeState = false), 1200);
-			}
-		} catch (error) {
-			console.error('Clipboard copy failed', error);
-		}
-	}
 
 	function resetAll() {
 		const defaults = normalizeRideWidgetConfig({});
@@ -365,18 +346,14 @@
 					{shareUrl}
 				</div>
 				<div class="mt-2.5 flex flex-wrap gap-2">
-					<button
+					<CopyStatusButton
 						class="btn btn-sm preset-filled-primary-500 gap-1.5"
-						onclick={() => copyText(shareUrl, 'url')}
-					>
-						{#if copyUrlState}
-							<IconCheck class="h-4 w-4" />
-							Copied!
-						{:else}
-							<IconCopy class="h-4 w-4" />
-							Copy URL
-						{/if}
-					</button>
+						value={shareUrl}
+						label="Copy URL"
+						copiedLabel="Copied!"
+						successMessage="Widget share URL copied to clipboard."
+						errorMessage="Unable to copy widget URL."
+					/>
 					<button
 						class="btn btn-sm preset-tonal-secondary gap-1.5"
 						onclick={saveAsShortWidget}
@@ -405,18 +382,14 @@
 			<div class="share-block">
 				<p class="share-block-label">iFrame embed code</p>
 				<pre class="code-display"><code>{embedCode}</code></pre>
-				<button
+				<CopyStatusButton
 					class="btn btn-sm preset-filled-secondary-500 mt-2.5 gap-1.5"
-					onclick={() => copyText(embedCode, 'code')}
-				>
-					{#if copyCodeState}
-						<IconCheck class="h-4 w-4" />
-						Copied!
-					{:else}
-						<IconCopy class="h-4 w-4" />
-						Copy code
-					{/if}
-				</button>
+					value={embedCode}
+					label="Copy code"
+					copiedLabel="Copied!"
+					successMessage="Widget embed code copied to clipboard."
+					errorMessage="Unable to copy embed code."
+				/>
 			</div>
 
 			<div class="border-surface-500/15 border-t"></div>

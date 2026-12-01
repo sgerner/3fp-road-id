@@ -1,4 +1,5 @@
 <script>
+	import LegalClauseRow from '#lib/components/legal/LegalClauseRow.svelte';
 	import LegalDocumentShell from '#lib/components/legal/LegalDocumentShell.svelte';
 </script>
 
@@ -13,32 +14,14 @@
 	currentPath="/data-deletion"
 	headingSizeClass="text-[clamp(2.6rem,6.4vw,5.75rem)]"
 >
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">01</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
-			Option 1: Disconnect Connected Social Accounts
-		</h2>
+	<LegalClauseRow number="01" title="Option 1: Disconnect Connected Social Accounts">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			If you only want to stop Facebook/Instagram publishing access, disconnect your social accounts
 			from the Group Social Manager on your claimed group page.
 		</p>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">02</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">
-			Option 2: Request Full Data Deletion
-		</h2>
+	<LegalClauseRow number="02" title="Option 2: Request Full Data Deletion">
 		<ol class="text-surface-200 m-0 list-decimal space-y-2 pl-5 text-base leading-relaxed">
 			<li>
 				Email <a href="mailto:hi@3fp.org" class="text-primary-500 font-bold underline">hi@3fp.org</a
@@ -50,16 +33,9 @@
 				social accounts.
 			</li>
 		</ol>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">03</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">What We Delete</h2>
+	<LegalClauseRow number="03" title="What We Delete">
 		<ul class="text-surface-200 m-0 list-disc space-y-2 pl-5 text-base leading-relaxed">
 			<li>Stored social access tokens and account connection records for the requested scope.</li>
 			<li>Cached social comments and locally tracked replies associated with those connections.</li>
@@ -68,18 +44,11 @@
 			</li>
 			<li>Account/profile data as part of full account deletion requests.</li>
 		</ul>
-	</div>
+	</LegalClauseRow>
 
-	<div
-		class="border-surface-800 grid gap-4 border-b py-8 lg:grid-cols-[4.5rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-8"
-	>
-		<span
-			class="text-tertiary-500 text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
-			aria-hidden="true">04</span
-		>
-		<h2 class="text-surface-50! m-0 text-2xl font-black uppercase italic">Processing Time</h2>
+	<LegalClauseRow number="04" title="Processing Time">
 		<p class="text-surface-200 m-0 text-base leading-relaxed">
 			We typically process deletion requests within 30 days and will confirm completion by email.
 		</p>
-	</div>
+	</LegalClauseRow>
 </LegalDocumentShell>

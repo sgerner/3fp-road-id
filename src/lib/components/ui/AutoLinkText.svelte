@@ -90,12 +90,12 @@
 				target={/^https?:\/\//i.test(segment.href) ? '_blank' : undefined}
 				rel={/^https?:\/\//i.test(segment.href) ? 'noopener noreferrer' : undefined}
 				class={linkClass ||
-					'text-primary-600-300 decoration-primary-500/60 underline underline-offset-2'}
+					'text-primary-600-300 decoration-primary-500/60 wrap-anywhere underline underline-offset-2'}
 			>
 				{segment.text}
 			</a>
 		{:else if segment.type === 'link'}
-			<span>{segment.text}</span>
+			<span class="wrap-anywhere">{segment.text}</span>
 		{:else}
 			{segment.text}
 		{/if}
