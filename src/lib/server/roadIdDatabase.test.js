@@ -194,12 +194,14 @@ test(
 					})
 				);
 
+			const waitForQrCodeRowLockSql = `do $$ declare i int := 0; begin while i < 400 and not exists (select 1 from pg_locks where relation = 'public.qr_codes'::regclass and mode = 'RowExclusiveLock' and granted) loop perform pg_sleep(0.005); i := i + 1; end loop; end $$;`;
+
 			const [res1, res2] = await Promise.all([
 				runConcurrentSql(
 					`begin; set local role service_role; select status from public.claim_road_id_code('RACECODE', '${userA}'); select pg_sleep(0.25); commit;`
 				),
 				runConcurrentSql(
-					`select pg_sleep(0.05); begin; set local role service_role; select status from public.claim_road_id_code('RACECODE', '${userB}'); commit;`
+					`${waitForQrCodeRowLockSql} begin; set local role service_role; select status from public.claim_road_id_code('RACECODE', '${userB}'); commit;`
 				)
 			]);
 

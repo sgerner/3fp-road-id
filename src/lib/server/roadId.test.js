@@ -1270,6 +1270,10 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		updateData(/** @type {Record<string, any>} */ nextData) {
 			propsHolder.data = nextData;
 			flushEffects();
+		},
+		mutateData(/** @type {(draft: Record<string, any>) => void} */ mutator) {
+			mutator(propsHolder.data);
+			flushEffects();
 		}
 	};
 }
@@ -1659,4 +1663,31 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(wsRequests.length, 1);
 	assert.equal(wsRequests[0].body.safety.full_name, '');
 	assert.equal('phone' in wsRequests[0].body.safety, false);
+
+	// In-place reactive mutation on the same `data` reference (same currentUser.id) also preserves
+	// legacy whitespace-only explicit clears instead of submitting inherited account identity
+	wsRequests.length = 0;
+	rehydratedWhitespaceHarness.mutateData((draft) => {
+		draft.profile = { full_name: 'Alex Updated', phone: '+16025550177', avatar_url: '', bio: '' };
+		draft.roadIdProfile = {
+			user_id: 'user-ws-partial',
+			full_name: '\t  ',
+			phone: ' \r\n ',
+			blood_type: 'O-',
+			allergies: '',
+			medication: ''
+		};
+	});
+	const inPlaceRehydrated = rehydratedWhitespaceHarness.api.getState();
+	assert.equal(inPlaceRehydrated.fullName, 'Alex Updated');
+	assert.equal(inPlaceRehydrated.emergencyFullName, '');
+	assert.equal(inPlaceRehydrated.emergencyPhone, '');
+	assert.equal(inPlaceRehydrated.emergencyNameOverridden, true);
+	assert.equal(inPlaceRehydrated.emergencyPhoneOverridden, true);
+
+	await rehydratedWhitespaceHarness.api.saveProfile();
+	assert.equal(wsRequests.length, 1);
+	assert.equal(wsRequests[0].body.full_name, 'Alex Updated');
+	assert.equal(wsRequests[0].body.safety.full_name, '');
+	assert.equal(wsRequests[0].body.safety.phone, '');
 });

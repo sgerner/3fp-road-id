@@ -1477,6 +1477,14 @@ test('saveUnifiedRiderSafety honors custom and cleared emergency overrides witho
 	);
 	assert.equal(afterAccountOnly.roadIdProfile?.full_name, 'Maya Legal Restored');
 	assert.equal(afterAccountOnly.roadIdProfile?.phone, '');
+
+	// Direct raw safety object calls (without validateSafetyPayload wrapper) also apply column-scoped writes
+	const afterRawPartial = await saveUnifiedRiderSafety(db, 'user-safety-1', {
+		safety: { blood_type: 'AB-' }
+	});
+	assert.equal(afterRawPartial.roadIdProfile?.full_name, 'Maya Legal Restored');
+	assert.equal(afterRawPartial.roadIdProfile?.phone, '');
+	assert.equal(afterRawPartial.roadIdProfile?.blood_type, 'AB-');
 });
 
 test('reconcileRiderSafetyData masks @-containing full_name strings and honors intentional blank overrides on public scans', async () => {
@@ -3015,4 +3023,135 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	const scanPutPartialPhone2 = await scanAnonymously('PUTPARTP1', '203.0.113.84');
 	assert.equal(scanPutPartialPhone2.profile?.full_name, 'Taylor Updated Name');
 	assert.equal(scanPutPartialPhone2.profile?.phone, '');
+
+	// Fresh PUT -> anonymous scan for riders starting with no road_id_profiles row:
+	// 1) Full whitespace clear ("   " / "\t") persists "" and stays "" across subsequent omitted-identity PUTs
+	// 2) Partial override A (safety.full_name: "   ", safety.phone omitted) keeps full_name "" and phone null (inheriting profiles.phone)
+	// 3) Partial override B (safety.phone: "   ", safety.full_name omitted) keeps full_name null (inheriting profiles.full_name) and phone ""
+	putScanDb.state.profiles.push(
+		{
+			id: 25,
+			user_id: 'user-put-fresh-ws',
+			full_name: 'Riley Account',
+			phone: '+14805550165',
+			email: 'riley@3fp.org',
+			metadata: {}
+		},
+		{
+			id: 26,
+			user_id: 'user-put-fresh-part-a',
+			full_name: 'Quinn Account',
+			phone: '+14805550166',
+			email: 'quinn@3fp.org',
+			metadata: {}
+		},
+		{
+			id: 27,
+			user_id: 'user-put-fresh-part-b',
+			full_name: 'Morgan Account',
+			phone: '+14805550167',
+			email: 'morgan@3fp.org',
+			metadata: {}
+		}
+	);
+	putScanDb.state.qr_codes.push(
+		{ code: 'PUTFRWS1', profile_id: 'user-put-fresh-ws', created_at: '2026-11-30T02:04:00Z' },
+		{ code: 'PUTFRPA1', profile_id: 'user-put-fresh-part-a', created_at: '2026-11-30T02:05:00Z' },
+		{ code: 'PUTFRPB1', profile_id: 'user-put-fresh-part-b', created_at: '2026-11-30T02:06:00Z' }
+	);
+
+	routeCtx.session = {
+		accessToken: 'tok-put-fresh-ws',
+		user: { id: 'user-put-fresh-ws', email: 'riley@3fp.org', user_metadata: {} }
+	};
+	const freshWsSaveRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Riley Account',
+				phone: '(480) 555-0165',
+				safety: { full_name: '   ', phone: '\t  ', blood_type: 'O+' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(freshWsSaveRes.status, 200);
+	const freshWsFollowupRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Riley Renamed',
+				phone: '(480) 555-0188',
+				safety: { allergies: 'Peanuts' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(freshWsFollowupRes.status, 200);
+	const scanFreshWs = await scanAnonymously('PUTFRWS1', '203.0.113.85');
+	assert.equal(scanFreshWs.profile?.full_name, '');
+	assert.equal(scanFreshWs.profile?.phone, '');
+	assert.equal(scanFreshWs.profile?.blood_type, 'O+');
+	assert.equal(scanFreshWs.profile?.allergies, 'Peanuts');
+
+	routeCtx.session = {
+		accessToken: 'tok-put-fresh-pa',
+		user: { id: 'user-put-fresh-part-a', email: 'quinn@3fp.org', user_metadata: {} }
+	};
+	const freshPartARes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Quinn Account',
+				phone: '(480) 555-0166',
+				safety: { full_name: '   ', blood_type: 'B+' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(freshPartARes.status, 200);
+	const scanFreshPartA = await scanAnonymously('PUTFRPA1', '203.0.113.86');
+	assert.equal(scanFreshPartA.profile?.full_name, '');
+	assert.equal(scanFreshPartA.profile?.phone, '+14805550166');
+	assert.equal(scanFreshPartA.profile?.blood_type, 'B+');
+
+	routeCtx.session = {
+		accessToken: 'tok-put-fresh-pb',
+		user: { id: 'user-put-fresh-part-b', email: 'morgan@3fp.org', user_metadata: {} }
+	};
+	const freshPartBRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Morgan Account',
+				phone: '(480) 555-0167',
+				safety: { phone: '   ', blood_type: 'A-' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(freshPartBRes.status, 200);
+	const scanFreshPartB = await scanAnonymously('PUTFRPB1', '203.0.113.87');
+	assert.equal(scanFreshPartB.profile?.full_name, 'Morgan Account');
+	assert.equal(scanFreshPartB.profile?.phone, '');
+	assert.equal(scanFreshPartB.profile?.blood_type, 'A-');
+
+	const invalidSafetyArrayRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ safety: [] })
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(invalidSafetyArrayRes.status, 400);
 });

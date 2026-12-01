@@ -233,6 +233,14 @@ export function validateSafetyPayload(body) {
 		};
 	}
 
+	if (
+		body.safety !== undefined &&
+		body.safety !== null &&
+		(typeof body.safety !== 'object' || Array.isArray(body.safety))
+	) {
+		return { ok: false, error: 'Invalid safety payload.' };
+	}
+
 	const hasNestedSafety =
 		Boolean(body.safety) && typeof body.safety === 'object' && !Array.isArray(body.safety);
 	const safetySource = hasNestedSafety ? body.safety : body;
@@ -505,34 +513,69 @@ export async function saveUnifiedRiderSafety(
 	let currentRoadId = existingRoadId;
 	let currentContacts = existingContacts;
 
-	if (currentRoadId === undefined || (safety?.hasContactsList && currentContacts === undefined)) {
+	const hasSafetyObject = Boolean(safety) && typeof safety === 'object' && !Array.isArray(safety);
+	const hasContactsList =
+		typeof safety?.hasContactsList === 'boolean'
+			? safety.hasContactsList
+			: hasSafetyObject && Array.isArray(safety.emergency_contacts);
+
+	if (currentRoadId === undefined || (hasContactsList && currentContacts === undefined)) {
 		const loaded = await loadRiderSafetyState(supabase, userId);
 		if (currentRoadId === undefined) currentRoadId = loaded.roadIdProfile;
 		if (currentContacts === undefined) currentContacts = loaded.emergencyContacts;
 	}
 
-	const hasEmergencyName = Boolean(safety?.hasEmergencyName);
-	const hasEmergencyPhone = Boolean(safety?.hasEmergencyPhone);
+	const hasEmergencyName =
+		typeof safety?.hasEmergencyName === 'boolean'
+			? safety.hasEmergencyName
+			: hasSafetyObject &&
+				Object.prototype.hasOwnProperty.call(safety, 'full_name') &&
+				safety.full_name !== undefined;
+	const rawEmergencyName =
+		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_full_name')
+			? safety.emergency_full_name
+			: safety?.full_name;
+
+	const hasEmergencyPhone =
+		typeof safety?.hasEmergencyPhone === 'boolean'
+			? safety.hasEmergencyPhone
+			: hasSafetyObject &&
+				Object.prototype.hasOwnProperty.call(safety, 'phone') &&
+				safety.phone !== undefined;
+	const rawEmergencyPhone =
+		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_phone')
+			? safety.emergency_phone
+			: safety?.phone;
+
 	const hasBloodType =
 		typeof safety?.hasBloodType === 'boolean'
 			? safety.hasBloodType
-			: Boolean(safety?.hasMedicalFields);
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'blood_type') &&
+					safety.blood_type !== undefined);
 	const hasAllergies =
 		typeof safety?.hasAllergies === 'boolean'
 			? safety.hasAllergies
-			: Boolean(safety?.hasMedicalFields);
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'allergies') &&
+					safety.allergies !== undefined);
 	const hasMedication =
 		typeof safety?.hasMedication === 'boolean'
 			? safety.hasMedication
-			: Boolean(safety?.hasMedicalFields);
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'medication') &&
+					safety.medication !== undefined);
 
 	/** @type {Record<string, any>} */
 	const roadIdColumns = {};
 	if (hasEmergencyName) {
-		roadIdColumns.full_name = sanitizePublicRiderName(safety.emergency_full_name, MAX_NAME_LENGTH);
+		roadIdColumns.full_name = sanitizePublicRiderName(rawEmergencyName, MAX_NAME_LENGTH);
 	}
 	if (hasEmergencyPhone) {
-		roadIdColumns.phone = cleanText(safety.emergency_phone, MAX_PHONE_LENGTH);
+		roadIdColumns.phone = normalizeContactPhoneInput(rawEmergencyPhone);
 	}
 	if (hasBloodType) {
 		roadIdColumns.blood_type = cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH);
@@ -547,7 +590,7 @@ export async function saveUnifiedRiderSafety(
 	const hasRoadIdColumnUpdates = Object.keys(roadIdColumns).length > 0;
 	const needsParentRoadIdRow =
 		!currentRoadId &&
-		Boolean(safety?.hasContactsList) &&
+		hasContactsList &&
 		Array.isArray(safety?.emergency_contacts) &&
 		safety.emergency_contacts.length > 0;
 
@@ -584,7 +627,7 @@ export async function saveUnifiedRiderSafety(
 	}
 
 	let savedContacts = sortEmergencyContacts(currentContacts ?? []);
-	if (safety?.hasContactsList) {
+	if (hasContactsList) {
 		const ownedById = new Map(
 			(currentContacts ?? [])
 				.filter((row) => row?.id !== null && row?.id !== undefined)

@@ -198,14 +198,21 @@
 	let qrCopiesPerCode = $state(2);
 	let activeSessionUserId = initialUser?.id ?? null;
 	let activeDataRef = getPageData();
+	let activeProfileRef = existingProfile;
+	let activeRoadIdRef = existingRoadId;
 
 	$effect(() => {
 		const nextUser = currentUser;
 		const nextUserId = nextUser?.id ?? null;
-		const dataChanged = data !== activeDataRef;
+		const nextProfile = data?.profile ?? null;
+		const nextRoadId = data?.roadIdProfile ?? null;
+		const dataChanged =
+			data !== activeDataRef || nextProfile !== activeProfileRef || nextRoadId !== activeRoadIdRef;
 		if (nextUserId === activeSessionUserId && !dataChanged) return;
 		activeSessionUserId = nextUserId;
 		activeDataRef = data;
+		activeProfileRef = nextProfile;
+		activeRoadIdRef = nextRoadId;
 
 		if (!nextUserId) {
 			fullName = '';
@@ -246,8 +253,6 @@
 			return;
 		}
 
-		const nextProfile = data?.profile ?? null;
-		const nextRoadId = data?.roadIdProfile ?? null;
 		const nextContext = data?.context ?? {
 			location: '',
 			interests: [],
