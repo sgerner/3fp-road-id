@@ -44,6 +44,13 @@ function evictIpRegionCache(now) {
 	}
 }
 
+function buildIpLookupUrl(normalizedIp) {
+	const rawBase =
+		String(process.env.IPAPI_BASE_URL || 'https://ipapi.co').trim() || 'https://ipapi.co';
+	const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+	return new URL(`${encodeURIComponent(normalizedIp)}/json/`, base);
+}
+
 async function lookupRegionByIp(ipAddress, fetchImpl) {
 	const normalizedIp = normalizeIpAddress(ipAddress);
 	if (!normalizedIp || isPrivateIp(normalizedIp)) return null;
@@ -56,7 +63,7 @@ async function lookupRegionByIp(ipAddress, fetchImpl) {
 		return { country: cached.country, region: cached.region };
 	}
 
-	const url = new URL(`https://ipapi.co/${encodeURIComponent(normalizedIp)}/json/`);
+	const url = buildIpLookupUrl(normalizedIp);
 	const response = await fetchImpl(url, {
 		headers: { Accept: 'application/json' },
 		signal: AbortSignal.timeout(2500)

@@ -16,6 +16,34 @@ if (!existsSync(entrypoint)) {
 	);
 }
 
+/** @type {string[]} */
+const ipapiRequests = [];
+const mockIpapiServer = http.createServer((req, res) => {
+	const path = req.url || '/';
+	ipapiRequests.push(path);
+	res.statusCode = 200;
+	res.setHeader('content-type', 'application/json');
+	if (path === '/203.0.113.84/json/') {
+		res.end(JSON.stringify({ country_code: 'US', region_code: 'CO', region: 'Colorado' }));
+		return;
+	}
+	if (path === '/198.51.100.249/json/') {
+		res.end(JSON.stringify({ country_code: 'US', region_code: 'OR', region: 'Oregon' }));
+		return;
+	}
+	res.end(JSON.stringify({ error: true, reason: 'Unexpected IP lookup in test-node-server' }));
+});
+
+await new Promise((resolveListen, rejectListen) => {
+	mockIpapiServer.once('error', rejectListen);
+	mockIpapiServer.listen(0, '127.0.0.1', () => resolveListen(undefined));
+});
+const mockIpapiAddress = mockIpapiServer.address();
+if (!mockIpapiAddress || typeof mockIpapiAddress === 'string') {
+	throw new Error('Failed to bind local mock ipapi server.');
+}
+const mockIpapiBaseUrl = `http://127.0.0.1:${mockIpapiAddress.port}`;
+
 /** @type {NodeJS.ProcessEnv} */
 const serverEnv = {
 	...process.env,
@@ -25,6 +53,7 @@ const serverEnv = {
 	ORIGIN: 'https://3fp.org',
 	ADDRESS_HEADER: 'x-forwarded-for',
 	XFF_DEPTH: '2',
+	IPAPI_BASE_URL: mockIpapiBaseUrl,
 	PUBLIC_SUPABASE_URL: process.env.PUBLIC_SUPABASE_URL || 'https://ci-placeholder.supabase.co',
 	PUBLIC_SUPABASE_ANON_KEY: process.env.PUBLIC_SUPABASE_ANON_KEY || 'ci-placeholder',
 	PUBLIC_TURNSTILE_SITE_KEY: process.env.PUBLIC_TURNSTILE_SITE_KEY ?? '',
@@ -273,13 +302,14 @@ try {
 		assert.equal(countRawHeader(widgetFrameRes.rawHeaders, 'permissions-policy'), 1);
 	}
 
-	// 4. Region checks across loopback, US Cloudflare edge headers, non-US short-circuit, and direct-to-Caddy spoofed headers
+	// 4. Region checks across loopback, US Cloudflare edge headers, non-US short-circuit, trusted fallback, and direct-to-Caddy spoofed headers
 	const loopbackRegionRes = await fetch(`${baseUrl}/api/location/region`, {
 		headers: { accept: 'application/json', connection: 'close' },
 		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
 	});
 	assert.equal(loopbackRegionRes.status, 200);
 	assert.deepEqual(await loopbackRegionRes.json(), { stateCode: null, source: null });
+	assert.deepEqual(ipapiRequests, []);
 
 	const usEdgeRegionRes = await fetch(`${baseUrl}/api/location/region`, {
 		headers: {
@@ -297,6 +327,7 @@ try {
 		stateCode: 'AZ',
 		source: 'request_header'
 	});
+	assert.deepEqual(ipapiRequests, []);
 
 	const nonUsEdgeRegionRes = await fetch(`${baseUrl}/api/location/region`, {
 		headers: {
@@ -311,24 +342,50 @@ try {
 	});
 	assert.equal(nonUsEdgeRegionRes.status, 200);
 	assert.deepEqual(await nonUsEdgeRegionRes.json(), { stateCode: null, source: null });
+	assert.deepEqual(ipapiRequests, []);
 
-	const spoofedDirectBypassRegionRes = await fetch(`${baseUrl}/api/location/region`, {
-		headers: {
-			accept: 'application/json',
-			connection: 'close',
-			'x-forwarded-for': '203.0.113.13, 198.51.100.249',
-			'x-real-ip': '198.51.100.249',
-			'cf-ipcountry': 'US',
-			'cf-region-code': 'NY'
-		},
-		signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
-	});
-	assert.equal(spoofedDirectBypassRegionRes.status, 200);
-	assert.notEqual(
-		(await spoofedDirectBypassRegionRes.json())?.source,
-		'request_header',
-		'Direct-to-Caddy caller bypassing Cloudflare must never satisfy region via spoofed CF headers'
-	);
+	// Trusted Cloudflare US visitor without CF-Region-Code queries ipapi once for verified visitor IP and caches
+	for (let call = 0; call < 2; call += 1) {
+		const trustedIpLookupRes = await fetch(`${baseUrl}/api/location/region`, {
+			headers: {
+				accept: 'application/json',
+				connection: 'close',
+				'x-forwarded-for': '203.0.113.84, 172.70.42.10',
+				'x-real-ip': '203.0.113.84',
+				'cf-ipcountry': 'US'
+			},
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(trustedIpLookupRes.status, 200);
+		assert.deepEqual(await trustedIpLookupRes.json(), {
+			stateCode: 'CO',
+			source: 'ip_lookup'
+		});
+	}
+	assert.deepEqual(ipapiRequests, ['/203.0.113.84/json/']);
+
+	// Public direct-to-Caddy caller bypassing Cloudflare: spoofed CF headers and spoofed leftmost XFF (203.0.113.13)
+	// are rejected (0 lookups for 203.0.113.13), while verified direct peer (198.51.100.249) is looked up once and cached
+	for (let call = 0; call < 2; call += 1) {
+		const spoofedDirectBypassRegionRes = await fetch(`${baseUrl}/api/location/region`, {
+			headers: {
+				accept: 'application/json',
+				connection: 'close',
+				'x-forwarded-for': '203.0.113.13, 198.51.100.249',
+				'x-real-ip': '198.51.100.249',
+				'cf-connecting-ip': '203.0.113.13',
+				'cf-ipcountry': 'CA',
+				'cf-region-code': 'NY'
+			},
+			signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS)
+		});
+		assert.equal(spoofedDirectBypassRegionRes.status, 200);
+		assert.deepEqual(await spoofedDirectBypassRegionRes.json(), {
+			stateCode: 'OR',
+			source: 'ip_lookup'
+		});
+	}
+	assert.deepEqual(ipapiRequests, ['/203.0.113.84/json/', '/198.51.100.249/json/']);
 
 	// 5. Rate-limit & proxy hop validation on live adapter-node server (ADDRESS_HEADER=x-forwarded-for, XFF_DEPTH=2)
 	const postInvalidCreateIntent = (headers) =>
@@ -440,6 +497,8 @@ try {
 } finally {
 	process.off('SIGINT', forwardSignal);
 	process.off('SIGTERM', forwardSignal);
+	mockIpapiServer.closeAllConnections?.();
+	await new Promise((resolveClose) => mockIpapiServer.close(() => resolveClose(undefined)));
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');

@@ -434,8 +434,333 @@ test('aborted or failed syncForSubmission clears preparedSignature so reverting 
 	assert.equal(calls.at(-1)?.url, '/api/donations/update-payment-intent');
 	assert.equal(calls.at(-1)?.body.paymentIntentId, 'pi_sync_1');
 	assert.equal(calls.at(-1)?.body.amount, 25);
+	assert.equal(calls.at(-1)?.body.revision, 2);
 	assert.equal(resynced.preparedAmount, '25.00');
 	assert.equal(resynced.preparedSignature, buildPaymentSignature(state));
+});
+
+function createMockDonationPersistence({
+	id = 'don_row_1',
+	paymentIntentId = 'pi_server_order_1',
+	clientSecret = 'pi_server_order_1_secret',
+	connectedAccountId = 'acct_main',
+	initialAmountCents = 2500,
+	donorEmail = 'taylor@example.com'
+} = {}) {
+	const donationRow = {
+		id,
+		stripe_payment_intent_id: paymentIntentId,
+		recipient_type: 'organization',
+		recipient_display_name: '3 Feet Please',
+		connected_account_id: connectedAccountId,
+		amount_total_cents: initialAmountCents,
+		currency: 'usd',
+		donor_name: 'Taylor',
+		donor_email: donorEmail,
+		donor_message: null,
+		donor_requested_anonymity: false,
+		status: 'pending'
+	};
+	const stripeIntent = {
+		id: paymentIntentId,
+		client_secret: clientSecret,
+		status: 'requires_payment_method',
+		amount: initialAmountCents,
+		receipt_email: donorEmail,
+		metadata: {
+			recipient_type: 'organization',
+			recipient_name: '3 Feet Please',
+			donor_name: 'Taylor',
+			donor_email: donorEmail,
+			donor_message: '',
+			request_anonymity: '0',
+			update_revision: '0'
+		}
+	};
+	/** @type {Array<{ amount: number, revision: string }>} */
+	const stripeWrites = [];
+	/** @type {Array<{ amount_total_cents: number }>} */
+	const dbWrites = [];
+	/** @type {(() => Promise<void>) | null} */
+	let onBeforeRetrieve = null;
+	/** @type {((payload: any) => Promise<void>) | null} */
+	let onBeforeStripeUpdate = null;
+
+	const supabaseClient = {
+		from(table) {
+			assert.equal(table, 'donations');
+			return {
+				select() {
+					return {
+						eq(col, val) {
+							assert.equal(col, 'stripe_payment_intent_id');
+							return {
+								async maybeSingle() {
+									if (val !== donationRow.stripe_payment_intent_id) {
+										return { data: null, error: null };
+									}
+									return { data: { ...donationRow }, error: null };
+								}
+							};
+						}
+					};
+				},
+				update(patch) {
+					return {
+						async eq(col, val) {
+							assert.equal(col, 'id');
+							assert.equal(val, donationRow.id);
+							Object.assign(donationRow, patch);
+							dbWrites.push({ amount_total_cents: patch.amount_total_cents });
+							return { error: null };
+						}
+					};
+				}
+			};
+		}
+	};
+
+	const stripeClient = {
+		paymentIntents: {
+			async retrieve(idArg) {
+				assert.equal(idArg, stripeIntent.id);
+				if (onBeforeRetrieve) {
+					await onBeforeRetrieve();
+				}
+				return {
+					...stripeIntent,
+					metadata: { ...stripeIntent.metadata }
+				};
+			},
+			async update(idArg, payload) {
+				assert.equal(idArg, stripeIntent.id);
+				if (onBeforeStripeUpdate) {
+					await onBeforeStripeUpdate(payload);
+				}
+				stripeIntent.amount = payload.amount;
+				stripeIntent.receipt_email = payload.receipt_email;
+				stripeIntent.metadata = {
+					...stripeIntent.metadata,
+					...(payload.metadata || {})
+				};
+				stripeWrites.push({
+					amount: payload.amount,
+					revision: String(stripeIntent.metadata.update_revision || '')
+				});
+				return {
+					...stripeIntent,
+					metadata: { ...stripeIntent.metadata }
+				};
+			}
+		}
+	};
+
+	return {
+		donationRow,
+		stripeIntent,
+		stripeWrites,
+		dbWrites,
+		supabaseClient,
+		stripeClient,
+		/**
+		 * @param {{
+		 *   beforeRetrieve?: (() => Promise<void>) | null,
+		 *   beforeStripeUpdate?: ((payload: any) => Promise<void>) | null
+		 * }} [hooks]
+		 */
+		setHooks({ beforeRetrieve = null, beforeStripeUpdate = null } = {}) {
+			onBeforeRetrieve = beforeRetrieve;
+			onBeforeStripeUpdate = beforeStripeUpdate;
+		}
+	};
+}
+
+test('POST /api/donations/update-payment-intent cancels pre-write disconnects, serializes in-flight Stripe writes, and rejects stale revisions', async () => {
+	const harness = await getDonateBrowserHarness();
+	const [{ _createUpdateDonationPaymentIntentPost }, { updateDonationPaymentIntent }] =
+		await Promise.all([
+			harness.loadSsrModule('/src/routes/api/donations/update-payment-intent/+server.js'),
+			harness.loadSsrModule('/src/lib/server/donations.js')
+		]);
+
+	// Case 1: Aborted request stalled before stripe.paymentIntents.update wakes up AFTER retry completes -> 0 stale writes
+	const store1 = createMockDonationPersistence({
+		paymentIntentId: 'pi_disconnect_prewrite',
+		clientSecret: 'pi_disconnect_prewrite_secret'
+	});
+	const postHandler1 = _createUpdateDonationPaymentIntentPost({
+		supabaseClient: store1.supabaseClient,
+		stripeClient: store1.stripeClient
+	});
+
+	const firstRetrieveEntered = createDeferred();
+	const releaseFirstRetrieve = createDeferred();
+	let retrieveCalls1 = 0;
+	store1.setHooks({
+		beforeRetrieve: async () => {
+			retrieveCalls1 += 1;
+			if (retrieveCalls1 === 1) {
+				firstRetrieveEntered.resolve(undefined);
+				await releaseFirstRetrieve.promise;
+			}
+		}
+	});
+
+	const makeUpdateEvent = (body, signal, ip = '203.0.113.71') => ({
+		request: new Request('https://3fp.org/api/donations/update-payment-intent', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body),
+			signal
+		}),
+		getClientAddress: () => ip
+	});
+
+	const abortController1 = new AbortController();
+	const staleResponsePromise = postHandler1(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_disconnect_prewrite',
+				clientSecret: 'pi_disconnect_prewrite_secret',
+				revision: 1,
+				amount: 50,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			abortController1.signal
+		)
+	);
+
+	await firstRetrieveEntered.promise;
+	abortController1.abort();
+	const canceledRes = await staleResponsePromise;
+	assert.equal(canceledRes.status, 499);
+
+	// Client immediately retries at $25 (revision 2) while stalled retrieve #1 has NOT even resolved yet
+	const retryRes = await postHandler1(
+		makeUpdateEvent({
+			paymentIntentId: 'pi_disconnect_prewrite',
+			clientSecret: 'pi_disconnect_prewrite_secret',
+			revision: 2,
+			amount: 25,
+			donorName: 'Taylor',
+			donorEmail: 'taylor@example.com',
+			donorMessage: '',
+			requestAnonymity: false
+		})
+	);
+	assert.equal(retryRes.status, 200);
+	assert.deepEqual(await retryRes.json(), { ok: true, amountCents: 2500, revision: 2 });
+
+	// Now wake up the stalled retrieve from aborted request #1: must perform ZERO additional Stripe/DB writes!
+	releaseFirstRetrieve.resolve(undefined);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(store1.stripeWrites, [{ amount: 2500, revision: '2' }]);
+	assert.deepEqual(store1.dbWrites, [{ amount_total_cents: 2500 }]);
+	assert.equal(store1.stripeIntent.amount, 2500);
+	assert.equal(store1.donationRow.amount_total_cents, 2500);
+
+	// Case 2: Client disconnects AFTER stripe.paymentIntents.update($50) is already on the wire to Stripe,
+	// and immediately dispatches $25 retry -> per-intent lock serializes $25 strictly after $50 finishes!
+	const store2 = createMockDonationPersistence({
+		paymentIntentId: 'pi_disconnect_midwrite',
+		clientSecret: 'pi_disconnect_midwrite_secret'
+	});
+	const postHandler2 = _createUpdateDonationPaymentIntentPost({
+		supabaseClient: store2.supabaseClient,
+		stripeClient: store2.stripeClient
+	});
+	const midWriteEntered = createDeferred();
+	const releaseMidWrite = createDeferred();
+	let stripeUpdateCount2 = 0;
+	store2.setHooks({
+		beforeStripeUpdate: async () => {
+			stripeUpdateCount2 += 1;
+			if (stripeUpdateCount2 === 1) {
+				midWriteEntered.resolve(undefined);
+				await releaseMidWrite.promise;
+			}
+		}
+	});
+
+	const abortController2 = new AbortController();
+	const inFlight50Promise = postHandler2(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_disconnect_midwrite',
+				clientSecret: 'pi_disconnect_midwrite_secret',
+				revision: 1,
+				amount: 50,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			abortController2.signal,
+			'203.0.113.72'
+		)
+	);
+
+	await midWriteEntered.promise;
+	// Client aborts $50 request while Stripe write is in flight and immediately sends $25 retry (revision 2)
+	abortController2.abort();
+	const retry25Promise = postHandler2(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_disconnect_midwrite',
+				clientSecret: 'pi_disconnect_midwrite_secret',
+				revision: 2,
+				amount: 25,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			undefined,
+			'203.0.113.72'
+		)
+	);
+
+	// Let slow $50 Stripe write complete AFTER $25 retry was already submitted
+	await new Promise((resolve) => setTimeout(resolve, 15));
+	releaseMidWrite.resolve(undefined);
+
+	const [abortedMidWriteRes, serializedRetryRes] = await Promise.all([
+		inFlight50Promise,
+		retry25Promise
+	]);
+	assert.equal(abortedMidWriteRes.status, 499);
+	assert.equal(serializedRetryRes.status, 200);
+	assert.deepEqual(await serializedRetryRes.json(), { ok: true, amountCents: 2500, revision: 2 });
+	assert.deepEqual(store2.stripeWrites, [
+		{ amount: 5000, revision: '1' },
+		{ amount: 2500, revision: '2' }
+	]);
+	assert.deepEqual(store2.dbWrites, [{ amount_total_cents: 5000 }, { amount_total_cents: 2500 }]);
+	assert.equal(store2.stripeIntent.amount, 2500);
+	assert.equal(store2.stripeIntent.metadata.update_revision, '2');
+	assert.equal(store2.donationRow.amount_total_cents, 2500);
+
+	// Case 3: Out-of-order late arrival with lower revision (revision 1 arriving after revision 2 committed) -> 409, 0 writes
+	const staleOutOfOrderResult = await updateDonationPaymentIntent({
+		paymentIntentId: 'pi_disconnect_midwrite',
+		clientSecret: 'pi_disconnect_midwrite_secret',
+		revision: 1,
+		amount: 50,
+		donorName: 'Taylor',
+		donorEmail: 'taylor@example.com',
+		donorMessage: '',
+		requestAnonymity: false,
+		supabaseClient: store2.supabaseClient,
+		stripeClient: store2.stripeClient
+	});
+	assert.equal(staleOutOfOrderResult.ok, false);
+	assert.equal(staleOutOfOrderResult.status, 409);
+	assert.equal(store2.stripeWrites.length, 2);
+	assert.equal(store2.stripeIntent.amount, 2500);
+	assert.equal(store2.donationRow.amount_total_cents, 2500);
 });
 
 const ROOT_DIR = resolvePath(import.meta.dirname, '../../..');
@@ -557,6 +882,7 @@ async function launchChromiumBrowser() {
 /** @type {Promise<{
  *   origin: string,
  *   browser: import('playwright').Browser | null,
+ *   loadSsrModule: (moduleId: string) => Promise<Record<string, any>>,
  *   registerFixture: (data: Record<string, any>) => string,
  *   setApiHandler: (handler: ((record: { method: string, pathname: string, body: any, aborted: boolean, waitForAbort: Promise<void>, waitForAbortBounded: (ms?: number) => Promise<any> }, res: http.ServerResponse) => Promise<void> | void) | null) => void,
  *   apiRequests: Array<{ method: string, pathname: string, body: any, aborted: boolean, waitForAbort: Promise<void>, waitForAbortBounded: (ms?: number) => Promise<any> }>,
@@ -573,6 +899,21 @@ async function getDonateBrowserHarness() {
 		const viteCacheDir = fs.mkdtempSync(resolvePath(cacheParent, 'vite-donate-test-'));
 
 		const virtualModules = {
+			'$app/env': `export const browser = false; export const dev = false;`,
+			'$app/environment': `export const browser = false; export const dev = false;`,
+			'$app/env/private': `
+				export const SUPABASE_SERVICE_ROLE_KEY = '';
+				export const STRIPE_SECRET_KEY = '';
+				export const STRIPE_CONNECT_CLIENT_ID = '';
+				export const STRIPE_CONNECT_STATE_SECRET = '';
+				export const TURNSTILE_ENABLED = '';
+			`,
+			'$app/env/public': `
+				export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+				export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+				export const PUBLIC_STRIPE_PUBLISHABLE_KEY = 'pk_test_integrated_123';
+				export const PUBLIC_URL_BASE = 'https://3fp.org';
+			`,
 			'virtual:donate-harness-shell.svelte': `
 				<script>
 					import DonatePage from '/src/routes/donate/+page.svelte';
@@ -767,6 +1108,12 @@ async function getDonateBrowserHarness() {
 		return {
 			origin: `http://127.0.0.1:${address.port}`,
 			browser,
+			loadSsrModule(moduleId) {
+				if (!vite) {
+					throw new Error('Vite server is not initialized');
+				}
+				return vite.ssrLoadModule(moduleId);
+			},
 			registerFixture(data) {
 				const id = String(nextFixtureId++);
 				fixtures.set(id, data);
@@ -1320,7 +1667,30 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 	harness.apiRequests.length = 0;
 	let failFirstCreate = true;
 	const pausedUpdateEntered = createDeferred();
+	const releaseLateFirstStripeWrite = createDeferred();
 	let pauseFirstUpdate = true;
+	const retryStore = createMockDonationPersistence({
+		paymentIntentId: 'pi_retry_reuse_1',
+		clientSecret: 'pi_retry_reuse_1_secret',
+		initialAmountCents: 2500,
+		donorEmail: 'retry@example.com'
+	});
+	retryStore.setHooks({
+		beforeStripeUpdate: async () => {
+			if (pauseFirstUpdate) {
+				pauseFirstUpdate = false;
+				pausedUpdateEntered.resolve(undefined);
+				await releaseLateFirstStripeWrite.promise;
+			}
+		}
+	});
+	const { _createUpdateDonationPaymentIntentPost } = await harness.loadSsrModule(
+		'/src/routes/api/donations/update-payment-intent/+server.js'
+	);
+	const realUpdatePostHandler = _createUpdateDonationPaymentIntentPost({
+		supabaseClient: retryStore.supabaseClient,
+		stripeClient: retryStore.stripeClient
+	});
 
 	harness.setApiHandler(async (record, res) => {
 		if (record.pathname === '/api/donations/create-payment-intent') {
@@ -1347,21 +1717,27 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 		}
 
 		if (record.pathname === '/api/donations/update-payment-intent') {
-			if (pauseFirstUpdate) {
-				pauseFirstUpdate = false;
-				pausedUpdateEntered.resolve(undefined);
-				await record.waitForAbortBounded().catch(() => {});
-				if (!res.writableEnded) res.destroy();
-				return;
+			const disconnectController = new AbortController();
+			if (record.aborted) {
+				disconnectController.abort();
+			} else {
+				record.waitForAbort.then(() => disconnectController.abort());
 			}
-			res.statusCode = 200;
-			res.setHeader('content-type', 'application/json');
-			res.end(
-				JSON.stringify({
-					ok: true,
-					amountCents: Math.round(Number(record.body.amount) * 100)
-				})
-			);
+			const kitResponse = await realUpdatePostHandler({
+				request: new Request(`${harness.origin}${record.pathname}`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(record.body),
+					signal: disconnectController.signal
+				}),
+				platform: { res },
+				getClientAddress: () => '203.0.113.79'
+			});
+			if (!res.writableEnded && !res.destroyed) {
+				res.statusCode = kitResponse.status;
+				res.setHeader('content-type', 'application/json');
+				res.end(await kitResponse.text());
+			}
 		}
 	});
 
@@ -1444,8 +1820,23 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 			{ timeout: 10_000 }
 		);
 
-		// Submit at $25: must call update-payment-intent(amount: 25) on pi_retry_reuse_1 and confirm!
+		// Submit at $25: server still has the aborted $50 Stripe write in flight!
+		// Release the slow $50 Stripe write AFTER the $25 retry arrives on the server and verify
+		// per-intent serialization keeps final Stripe + donations state at $25 (revision 2).
 		await page.locator('button[type="submit"]').click();
+		await page.waitForFunction(() => true);
+		const waitForFourthRequest = async () => {
+			const deadline = Date.now() + 5_000;
+			while (harness.apiRequests.length < 4 && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+		};
+		await waitForFourthRequest();
+		assert.equal(harness.apiRequests.length, 4);
+		assert.equal(harness.apiRequests[2].body.revision, 1);
+		assert.equal(harness.apiRequests[3].body.revision, 2);
+		releaseLateFirstStripeWrite.resolve(undefined);
+
 		await page.waitForFunction(
 			() =>
 				/** @type {any} */ (window).__STRIPE_CALLS?.filter(
@@ -1454,10 +1845,16 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 			null,
 			{ timeout: 10_000 }
 		);
-		assert.equal(harness.apiRequests.length, 4);
 		assert.equal(harness.apiRequests[3].pathname, '/api/donations/update-payment-intent');
 		assert.equal(harness.apiRequests[3].body.paymentIntentId, 'pi_retry_reuse_1');
 		assert.equal(harness.apiRequests[3].body.amount, 25);
+		assert.deepEqual(retryStore.stripeWrites, [
+			{ amount: 5000, revision: '1' },
+			{ amount: 2500, revision: '2' }
+		]);
+		assert.equal(retryStore.stripeIntent.amount, 2500);
+		assert.equal(retryStore.stripeIntent.metadata.update_revision, '2');
+		assert.equal(retryStore.donationRow.amount_total_cents, 2500);
 		assert.deepEqual(pageErrors, []);
 	} finally {
 		harness.setApiHandler(null);
@@ -1606,6 +2003,7 @@ test('integrated Stripe Elements flow deduplicates overlapping submits and prote
 		assert.deepEqual(harness.apiRequests[1].body, {
 			paymentIntentId: 'pi_overlap_1',
 			clientSecret: 'pi_overlap_1_secret',
+			revision: 1,
 			amount: 50,
 			donorName: 'Grace Hopper',
 			donorEmail: 'grace@example.com',

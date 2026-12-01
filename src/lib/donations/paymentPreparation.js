@@ -249,6 +249,7 @@ export function createDonationIntentCoordinator({
 	let preparedAmount = '';
 	let preparedSignature = '';
 	let preparedRecipientKey = '';
+	let intentUpdateRevision = 0;
 	let trackedRecipientKey = buildRecipientKey(getState?.() || {});
 
 	function getInternalState() {
@@ -259,6 +260,7 @@ export function createDonationIntentCoordinator({
 			preparedAmount,
 			preparedSignature,
 			preparedRecipientKey,
+			updateRevision: intentUpdateRevision,
 			intentInFlight: inFlight !== null
 		};
 	}
@@ -291,6 +293,7 @@ export function createDonationIntentCoordinator({
 		preparedAmount = '';
 		preparedSignature = '';
 		preparedRecipientKey = '';
+		intentUpdateRevision = 0;
 		emit();
 	}
 
@@ -410,6 +413,7 @@ export function createDonationIntentCoordinator({
 			preparedRecipientKey = snapshot.recipientKey;
 			preparedSignature = snapshot.signature;
 			preparedAmount = snapshot.formattedAmount;
+			intentUpdateRevision = 0;
 			emit();
 
 			return getInternalState();
@@ -458,6 +462,7 @@ export function createDonationIntentCoordinator({
 		invalidateInFlight();
 
 		const requestId = ++generation;
+		const revision = ++intentUpdateRevision;
 		const abortController = new AbortController();
 		inFlight = {
 			id: requestId,
@@ -482,6 +487,7 @@ export function createDonationIntentCoordinator({
 				body: JSON.stringify({
 					paymentIntentId: targetIntentId,
 					clientSecret: targetClientSecret,
+					revision,
 					amount: snapshot.amount,
 					donorName: snapshot.donorName,
 					donorEmail: snapshot.donorEmail,
