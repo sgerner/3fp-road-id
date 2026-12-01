@@ -4908,6 +4908,7 @@ test(
 		const groupId = '00000000-0000-0000-0000-000000000511';
 		const userId = '00000000-0000-0000-0000-000000000611';
 		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+		const wireBaseMs = Date.now();
 
 		/** @type {Array<{ method: string, path: string, stripeAccount: string, idempotencyKey: string }>} */
 		const stripeHttpCalls = [];
@@ -5081,7 +5082,7 @@ test(
 			const buyMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/buy$/);
 			if (method === 'POST' && buyMatch) {
 				const domain = decodeURIComponent(buyMatch[1]);
-				const nowMs = Date.parse('2026-11-30T18:00:10.000Z');
+				const nowMs = wireBaseMs + 10_000;
 				wireBoughtDomains[domain] = {
 					boughtAt: nowMs,
 					expiresAt: nowMs + 365 * 24 * 60 * 60 * 1000
@@ -5271,7 +5272,7 @@ test(
 			// 2. Simulate payment success on connected account, then crash after @vercel/sdk buySingleDomain before vercel_order_id saves.
 			wireIntents[createdPi.paymentIntentId].status = 'succeeded';
 			wireIntents[createdPi.paymentIntentId].amount_received = createdPi.order.total_cents;
-			const t0 = new Date('2026-11-30T18:00:00.000Z');
+			const t0 = new Date(wireBaseMs + 5_000);
 			await assert.rejects(
 				() =>
 					finalizeDomainOrderByPaymentIntentId({
@@ -5323,9 +5324,10 @@ test(
 			if (!unpurchasedPi.ok) return;
 			wireIntents[unpurchasedPi.paymentIntentId].status = 'succeeded';
 			wireIntents[unpurchasedPi.paymentIntentId].amount_received = unpurchasedPi.order.total_cents;
+			const stalePaidIso = new Date(wireBaseMs - 10 * 60 * 1000).toISOString();
 			runPgSqlSync(
 				testDbUrl,
-				`update public.group_site_domain_orders set status = 'registering', paid_at = '2026-11-30T17:50:00Z', updated_at = '2026-11-30T17:50:00Z' where id = '${unpurchasedPi.order.id}';`
+				`update public.group_site_domain_orders set status = 'registering', paid_at = '${stalePaidIso}', updated_at = '${stalePaidIso}' where id = '${unpurchasedPi.order.id}';`
 			);
 
 			const wireRefundOutcome = await recoverOrRefundDomainOrder({
