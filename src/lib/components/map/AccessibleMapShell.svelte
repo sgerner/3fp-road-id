@@ -352,6 +352,16 @@
 					}
 				};
 
+				const handleKeyDown = (event: KeyboardEvent) => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						const dragHandler = createdMap.dragging as
+							{ moving?: () => boolean; _draggable?: { _moved?: boolean } } | undefined;
+						if (dragHandler?._draggable && !dragHandler.moving?.()) {
+							dragHandler._draggable._moved = false;
+						}
+					}
+				};
+
 				containerEl?.addEventListener('touchstart', handleTouchStart, {
 					capture: true,
 					passive: true
@@ -369,6 +379,9 @@
 					passive: true
 				});
 				containerEl?.addEventListener('mousedown', handleMouseDown, {
+					capture: true
+				});
+				containerEl?.addEventListener('keydown', handleKeyDown, {
 					capture: true
 				});
 
@@ -390,6 +403,7 @@
 					containerEl?.removeEventListener('touchend', handleTouchEnd, true);
 					containerEl?.removeEventListener('touchcancel', handleTouchEnd, true);
 					containerEl?.removeEventListener('mousedown', handleMouseDown, true);
+					containerEl?.removeEventListener('keydown', handleKeyDown, true);
 					if (typeof prevCleanup === 'function') {
 						prevCleanup();
 					}

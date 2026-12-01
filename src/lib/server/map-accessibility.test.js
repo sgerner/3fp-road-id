@@ -854,7 +854,12 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	assert.match(explorerSource, /\[22,\s*22\]/);
 	assert.match(explorerSource, /sticky bottom-0/);
 	assert.match(explorerSource, /widget-map-inspector-anchored/);
-	assert.match(explorerSource, /cooperativeGestures=\{false\}/);
+	assert.match(explorerSource, /cooperativeGestures=\{modalNeedsScroll\}/);
+	assert.match(explorerSource, /bind:this=\{modalBodyEl\}[^>]*overflow-y-auto/);
+	assert.match(
+		explorerSource,
+		/shellClass="[^"]*min-h-\[160px\][^"]*shrink-0[^"]*overflow-hidden"/
+	);
 	assert.match(explorerSource, /panBy\s*\(/);
 	assert.match(explorerSource, /prefers-reduced-motion:\s*reduce/);
 	assert.match(explorerSource, /untrack\(\(\)\s*=>\s*selectedId\)/);
@@ -1343,6 +1348,14 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				document.activeElement.blur();
 			}
 		});
+		// Clear modal selection via Clear button before testing Escape dismissal
+		await page.locator('[role="dialog"] button', { hasText: /\bclear\b/i }).tap();
+		await page.waitForTimeout(120);
+		await page.evaluate(() => {
+			if (document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur();
+			}
+		});
 		await page.keyboard.press('Escape');
 		await page.waitForTimeout(180);
 		assert.equal(await dialog.count(), 0);
@@ -1350,6 +1363,272 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 			(document.activeElement?.textContent || '').trim()
 		);
 		assert.match(restoredTrigger, /Expand Map/i);
+
+		// 6b. Short landscape (568x260) & zoomed reflow (320x256) modal regression:
+		//     canvas stays within its >=160px slot, modal body scrolls cleanly, and footer View ride & Clear actions activate
+		for (const shortVp of [
+			{ width: 568, height: 260, label: 'short landscape 568x260' },
+			{ width: 320, height: 256, label: 'zoomed reflow 320x256' }
+		]) {
+			await page.setViewportSize({ width: shortVp.width, height: shortVp.height });
+			await page.waitForTimeout(150);
+
+			await expandBtn.focus();
+			await page.keyboard.press('Enter');
+			await dialog.waitFor({ state: 'visible' });
+			await page.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
+			await page.waitForTimeout(300);
+
+			// If markers are clustered inside the 160px canvas at initial zoom, expand clusters or zoom in until an individual pin renders
+			for (let attempt = 0; attempt < 6; attempt++) {
+				const pinCount = await page.locator('[role="dialog"] .map-pin-btn').count();
+				if (pinCount > 0) break;
+				const clusterPoint = await page.evaluate(() => {
+					const dlg = document.querySelector('[role="dialog"]');
+					const shell = dlg?.querySelector('.accessible-map-shell');
+					const body = shell?.parentElement;
+					const cl = dlg?.querySelector('.map-cluster-btn');
+					if (!cl || !body || !shell) return null;
+					cl.scrollIntoView({ block: 'center' });
+					const r = cl.getBoundingClientRect();
+					const br = body.getBoundingClientRect();
+					const cx = Math.round(r.left + r.width / 2);
+					const cy = Math.round(r.top + r.height / 2);
+					if (cy >= br.top + 2 && cy <= br.bottom - 2) {
+						return { x: cx, y: cy };
+					}
+					return null;
+				});
+				if (clusterPoint) {
+					await page.touchscreen.tap(clusterPoint.x, clusterPoint.y);
+				} else {
+					const zoomInBtn = page.locator('[role="dialog"] .leaflet-control-zoom-in').first();
+					if ((await zoomInBtn.count()) > 0) {
+						await zoomInBtn.click();
+					}
+				}
+				await page.waitForTimeout(450);
+			}
+
+			// Tap a visible pin (or focus+Enter if clipped near edge) inside the constrained modal map slot
+			const shortPinPoint = await page.evaluate(() => {
+				const dlg = document.querySelector('[role="dialog"]');
+				const shell = dlg?.querySelector('.accessible-map-shell');
+				const body = shell?.parentElement;
+				const br = body?.getBoundingClientRect();
+				const sr = shell?.getBoundingClientRect();
+				if (!br || !sr) return null;
+				const visibleTop = Math.max(br.top, sr.top);
+				const visibleBottom = Math.min(br.bottom, sr.bottom);
+				const pins = Array.from(dlg?.querySelectorAll('.map-pin-btn') ?? []);
+				for (const pin of pins) {
+					const r = pin.getBoundingClientRect();
+					const cx = Math.round(r.left + r.width / 2);
+					const cy = Math.round(r.top + r.height / 2);
+					if (
+						cy >= visibleTop + 4 &&
+						cy <= visibleBottom - 4 &&
+						cx >= sr.left + 4 &&
+						cx <= sr.right - 4
+					) {
+						return { x: cx, y: cy };
+					}
+				}
+				return null;
+			});
+			if (shortPinPoint) {
+				await page.touchscreen.tap(shortPinPoint.x, shortPinPoint.y);
+			} else {
+				const modalPin = page.locator('[role="dialog"] .map-pin-btn').first();
+				await modalPin.focus();
+				await page.keyboard.press('Enter');
+			}
+			await page.waitForTimeout(250);
+
+			const shortLayout = await page.evaluate(() => {
+				const dlg = document.querySelector('[role="dialog"]');
+				const shell = dlg?.querySelector('.accessible-map-shell');
+				const canvas = shell?.querySelector('.leaflet-container');
+				const inspector = dlg?.querySelector('[data-map-inspector]');
+				const body = shell?.parentElement;
+				const viewLink = Array.from(dlg?.querySelectorAll('a') ?? []).find((a) =>
+					/view ride/i.test(a.textContent || '')
+				);
+				const clearBtn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) =>
+					/^clear$/i.test((b.textContent || '').trim())
+				);
+				const sr = shell?.getBoundingClientRect();
+				const cr = canvas?.getBoundingClientRect();
+				const ir = inspector?.getBoundingClientRect();
+				const br = body?.getBoundingClientRect();
+				const vr = viewLink?.getBoundingClientRect();
+				const clr = clearBtn?.getBoundingClientRect();
+
+				const viewHit =
+					vr &&
+					document.elementFromPoint(
+						Math.round(vr.left + vr.width / 2),
+						Math.round(vr.top + vr.height / 2)
+					);
+				const clearHit =
+					clr &&
+					document.elementFromPoint(
+						Math.round(clr.left + clr.width / 2),
+						Math.round(clr.top + clr.height / 2)
+					);
+
+				return {
+					vh: window.innerHeight,
+					overflowY: body ? window.getComputedStyle(body).overflowY : '',
+					cooperativeActive: Boolean(canvas?.classList.contains('leaflet-cooperative-touch')),
+					scrollHeight: body?.scrollHeight ?? 0,
+					clientHeight: body?.clientHeight ?? 0,
+					scrollTop: body?.scrollTop ?? 0,
+					shellHeight: sr?.height ?? 0,
+					canvasHeight: cr?.height ?? 0,
+					canvasInSlot: Boolean(sr && cr && cr.bottom <= sr.bottom + 1 && cr.top >= sr.top - 1),
+					canvasAboveFooter: Boolean(cr && ir && cr.bottom <= ir.top + 1),
+					bodyRect: br ? { top: br.top, bottom: br.bottom } : null,
+					view: vr
+						? { left: vr.left, top: vr.top, bottom: vr.bottom, width: vr.width, height: vr.height }
+						: null,
+					clear: clr
+						? {
+								left: clr.left,
+								top: clr.top,
+								bottom: clr.bottom,
+								width: clr.width,
+								height: clr.height
+							}
+						: null,
+					viewHitMatches: Boolean(
+						viewLink && viewHit && (viewHit === viewLink || viewLink.contains(viewHit))
+					),
+					clearHitMatches: Boolean(
+						clearBtn && clearHit && (clearHit === clearBtn || clearBtn.contains(clearHit))
+					)
+				};
+			});
+
+			assert.equal(
+				shortLayout.overflowY,
+				'auto',
+				`${shortVp.label}: modal body must provide overflow-y: auto fallback`
+			);
+			assert.equal(
+				shortLayout.cooperativeActive,
+				true,
+				`${shortVp.label}: overflowing modal map must enable cooperative touch scrolling`
+			);
+			assert.ok(
+				shortLayout.scrollHeight > shortLayout.clientHeight,
+				`${shortVp.label}: expected modal body scroll fallback to engage (${shortLayout.scrollHeight} > ${shortLayout.clientHeight})`
+			);
+			assert.ok(
+				shortLayout.canvasHeight >= 160 && shortLayout.shellHeight >= 160,
+				`${shortVp.label}: map canvas/shell must not shrink below 160px (got canvas=${shortLayout.canvasHeight}, shell=${shortLayout.shellHeight})`
+			);
+			assert.equal(
+				shortLayout.canvasInSlot,
+				true,
+				`${shortVp.label}: canvas must stay inside its allocated shell slot`
+			);
+			assert.equal(
+				shortLayout.canvasAboveFooter,
+				true,
+				`${shortVp.label}: canvas must not overlap modal footer`
+			);
+			assert.ok(
+				shortLayout.view &&
+					shortLayout.bodyRect &&
+					shortLayout.view.top >= shortLayout.bodyRect.top - 1 &&
+					shortLayout.view.bottom <= Math.min(shortLayout.vh, shortLayout.bodyRect.bottom + 1) &&
+					shortLayout.view.width >= 44 &&
+					shortLayout.view.height >= 44,
+				`${shortVp.label}: View ride CTA must be reachable in viewport: ${JSON.stringify(shortLayout)}`
+			);
+			assert.ok(
+				shortLayout.clear &&
+					shortLayout.bodyRect &&
+					shortLayout.clear.top >= shortLayout.bodyRect.top - 1 &&
+					shortLayout.clear.bottom <= Math.min(shortLayout.vh, shortLayout.bodyRect.bottom + 1) &&
+					shortLayout.clear.width >= 44 &&
+					shortLayout.clear.height >= 44,
+				`${shortVp.label}: Clear button must be reachable in viewport: ${JSON.stringify(shortLayout)}`
+			);
+			assert.equal(
+				shortLayout.viewHitMatches,
+				true,
+				`${shortVp.label}: View ride target must not be obscured`
+			);
+			assert.equal(
+				shortLayout.clearHitMatches,
+				true,
+				`${shortVp.label}: Clear target must not be obscured`
+			);
+
+			// Activate View ride CTA (intercepting navigation to verify real pointer activation)
+			await page.evaluate(() => {
+				/** @type {any} */ (window).__SHORT_VP_ACTIVATED_HREF = '';
+				const viewLink = Array.from(document.querySelectorAll('[role="dialog"] a')).find((a) =>
+					/view ride/i.test(a.textContent || '')
+				);
+				viewLink?.addEventListener(
+					'click',
+					(ev) => {
+						ev.preventDefault();
+						/** @type {any} */ (window).__SHORT_VP_ACTIVATED_HREF =
+							viewLink.getAttribute('href') || '';
+					},
+					{ once: true }
+				);
+			});
+			await page.touchscreen.tap(
+				Math.round(shortLayout.view.left + shortLayout.view.width / 2),
+				Math.round(shortLayout.view.top + shortLayout.view.height / 2)
+			);
+			const activatedHref = await page.evaluate(
+				() => /** @type {any} */ (window).__SHORT_VP_ACTIVATED_HREF
+			);
+			assert.match(
+				activatedHref,
+				/^\/ride\//,
+				`${shortVp.label}: tapping View ride footer action must activate ride link`
+			);
+
+			// Activate Clear footer action and verify selection clears & scroll resets to map
+			await page.touchscreen.tap(
+				Math.round(shortLayout.clear.left + shortLayout.clear.width / 2),
+				Math.round(shortLayout.clear.top + shortLayout.clear.height / 2)
+			);
+			await page.waitForTimeout(180);
+
+			const afterShortClear = await page.evaluate(() => {
+				const dlg = document.querySelector('[role="dialog"]');
+				const body = dlg?.querySelector('.accessible-map-shell')?.parentElement;
+				return {
+					selectedCount: dlg?.querySelectorAll('.map-pin-btn.is-selected').length ?? -1,
+					scrollTop: body?.scrollTop ?? -1
+				};
+			});
+			assert.equal(
+				afterShortClear.selectedCount,
+				0,
+				`${shortVp.label}: Clear action must clear selected pin`
+			);
+			assert.equal(
+				afterShortClear.scrollTop,
+				0,
+				`${shortVp.label}: Clear action must return modal body scrollTop to 0`
+			);
+
+			await page.keyboard.press('Escape');
+			await page.waitForTimeout(150);
+			assert.equal(await dialog.count(), 0);
+		}
+
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.waitForTimeout(120);
 
 		// 7. Standalone /ride/widget/frame at scrollY = 0 (outside .app-shell, overflow: clip)
 		page = await gotoReadyFixture(

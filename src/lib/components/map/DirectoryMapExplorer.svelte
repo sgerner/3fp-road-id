@@ -98,9 +98,26 @@
 	let modalCtx = $state<SurfaceContext | null>(null);
 
 	let inlineSheetEl = $state<HTMLDivElement | null>(null);
+	let modalBodyEl = $state<HTMLDivElement | null>(null);
+	let modalSheetEl = $state<HTMLDivElement | null>(null);
+	let modalNeedsScroll = $state(false);
+	let modalSingleFingerPan = $state(false);
 	let dialogEl = $state<HTMLDivElement | null>(null);
 	let modalCloseBtn = $state<HTMLButtonElement | null>(null);
 	let previousFocusEl: HTMLElement | null = null;
+
+	function syncModalOverflowState() {
+		if (!modalBodyEl) {
+			modalNeedsScroll = false;
+			modalSingleFingerPan = false;
+			return;
+		}
+		const overflows = modalBodyEl.scrollHeight > modalBodyEl.clientHeight + 2;
+		modalNeedsScroll = overflows;
+		if (!overflows) {
+			modalSingleFingerPan = false;
+		}
+	}
 
 	function prefersReducedMotion(): boolean {
 		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -156,6 +173,7 @@
 			ariaLabel: string;
 			controlsId: string;
 			accentColor?: string;
+			onActivate: () => void;
 		},
 		coarse: boolean
 	) {
@@ -184,6 +202,15 @@
 				btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
 				btn.setAttribute('aria-controls', opts.controlsId);
 				btn.dataset.mapItemId = opts.itemId;
+				btn.addEventListener('keypress', (event) => {
+					event.stopPropagation();
+				});
+				btn.addEventListener('click', (event) => {
+					if (event.detail === 0) {
+						event.stopPropagation();
+						opts.onActivate();
+					}
+				});
 				btn.innerHTML = createPinSvgMarkup();
 				return btn;
 			},
@@ -261,13 +288,17 @@
 
 			const itemId = String(item.id);
 			const ariaLabel = uniqueLabels.get(itemId) || item.title;
+			const toggleItemSelection = () => {
+				selectedId = selectedId === itemId ? null : itemId;
+			};
 			const icon = createInteractivePinIcon(
 				L,
 				{
 					itemId,
 					ariaLabel,
 					controlsId,
-					accentColor: item.accentColor
+					accentColor: item.accentColor,
+					onActivate: toggleItemSelection
 				},
 				coarse
 			);
@@ -278,9 +309,7 @@
 				riseOnHover: true
 			});
 
-			marker.on('click', () => {
-				selectedId = selectedId === itemId ? null : itemId;
-			});
+			marker.on('click', toggleItemSelection);
 
 			batch.push(marker);
 			markers.set(itemId, marker);
@@ -329,8 +358,42 @@
 		if (lat === null || lng === null) return;
 
 		surface.map.invalidateSize?.({ animate: false, pan: false });
+		syncModalOverflowState();
 		const canvasEl = surface.map.getContainer?.();
 		if (!canvasEl) return;
+
+		if (modalBodyEl && modalSheetEl) {
+			const maxScrollTop = Math.max(0, modalBodyEl.scrollHeight - modalBodyEl.clientHeight);
+			if (maxScrollTop > 0) {
+				const bodyRect = modalBodyEl.getBoundingClientRect();
+				const sheetRect = modalSheetEl.getBoundingClientRect();
+				const actionsEl = modalSheetEl.querySelector<HTMLElement>('[data-inspector-actions]');
+				const targetRect =
+					sheetRect.height <= bodyRect.height || !actionsEl
+						? sheetRect
+						: actionsEl.getBoundingClientRect();
+
+				let scrollDelta = 0;
+				if (targetRect.bottom > bodyRect.bottom) {
+					scrollDelta = Math.ceil(targetRect.bottom - bodyRect.bottom);
+					if (targetRect !== sheetRect) {
+						scrollDelta = Math.min(
+							scrollDelta + 8,
+							Math.max(0, Math.floor(targetRect.top - bodyRect.top - 4))
+						);
+					}
+				} else if (targetRect.top < bodyRect.top) {
+					scrollDelta = Math.floor(targetRect.top - bodyRect.top);
+				}
+
+				if (Math.abs(scrollDelta) >= 1) {
+					modalBodyEl.scrollTop = Math.min(
+						maxScrollTop,
+						Math.max(0, modalBodyEl.scrollTop + scrollDelta)
+					);
+				}
+			}
+		}
 
 		const canvasRect = canvasEl.getBoundingClientRect();
 		if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
@@ -339,8 +402,26 @@
 		const pad = isCoarsePointer ? 34 : 28;
 		const safeLeft = pad;
 		const safeRight = Math.max(pad, canvasRect.width - pad);
-		const safeTop = pad;
-		const safeBottom = Math.max(pad, canvasRect.height - pad);
+		let safeTop = pad;
+		let safeBottom = Math.max(pad, canvasRect.height - pad);
+
+		if (modalBodyEl) {
+			const bodyRect = modalBodyEl.getBoundingClientRect();
+			const visibleTop = Math.max(bodyRect.top, canvasRect.top);
+			const visibleBottom = Math.min(bodyRect.bottom, canvasRect.bottom);
+			if (visibleBottom > visibleTop) {
+				const localTop = visibleTop - canvasRect.top + pad;
+				const localBottom = visibleBottom - canvasRect.top - pad;
+				if (localBottom >= localTop) {
+					safeTop = localTop;
+					safeBottom = localBottom;
+				} else {
+					const midY = (visibleTop + visibleBottom) / 2 - canvasRect.top;
+					safeTop = midY;
+					safeBottom = midY;
+				}
+			}
+		}
 
 		const point = surface.map.latLngToContainerPoint([lat, lng]);
 		const dx =
@@ -494,6 +575,10 @@
 		const pinEl = activeSurface?.markers.get(prevId)?.getElement?.();
 		const fallbackEl = activeSurface?.map.getContainer?.();
 		void tick().then(() => {
+			if (surfaceMode === 'modal' && modalBodyEl) {
+				modalBodyEl.scrollTop = 0;
+				syncModalOverflowState();
+			}
 			if (pinEl instanceof HTMLElement && pinEl.isConnected) {
 				pinEl.focus({ preventScroll: true });
 			} else if (fallbackEl instanceof HTMLElement && fallbackEl.isConnected) {
@@ -523,12 +608,22 @@
 	$effect(() => {
 		const item = selectedItem;
 		const inModal = expanded;
-		if (!item) return;
+		const activeModalCtx = modalCtx;
+		const activeInlineCtx = inlineCtx;
+		if (!item) {
+			if (inModal && modalBodyEl) {
+				void tick().then(() => {
+					if (modalBodyEl) modalBodyEl.scrollTop = 0;
+					syncModalOverflowState();
+				});
+			}
+			return;
+		}
 		void tick().then(() => {
-			if (inModal && modalCtx) {
-				revealSelectionInModal(item, modalCtx);
-			} else if (!inModal && inlineCtx) {
-				revealSelectionInline(item, inlineCtx, inlineSheetEl);
+			if (inModal && activeModalCtx) {
+				revealSelectionInModal(item, activeModalCtx);
+			} else if (!inModal && activeInlineCtx) {
+				revealSelectionInline(item, activeInlineCtx, inlineSheetEl);
 			}
 		});
 	});
@@ -586,19 +681,37 @@
 			}
 			const previousOverflow = document.body.style.overflow;
 			document.body.style.overflow = 'hidden';
+			const handleModalResize = () => {
+				syncModalOverflowState();
+				modalCtx?.map?.invalidateSize?.({ animate: false, pan: false });
+				if (selectedItem && modalCtx) {
+					revealSelectionInModal(selectedItem, modalCtx);
+				}
+			};
+			let modalResizeObserver: ResizeObserver | null = null;
 			window.addEventListener('keydown', handleDialogKeydown);
+			window.addEventListener('resize', handleModalResize);
 			void tick().then(() => {
+				syncModalOverflowState();
+				if (typeof ResizeObserver !== 'undefined') {
+					modalResizeObserver = new ResizeObserver(() => {
+						syncModalOverflowState();
+					});
+					if (modalBodyEl) modalResizeObserver.observe(modalBodyEl);
+					if (modalSheetEl) modalResizeObserver.observe(modalSheetEl);
+				}
 				modalCloseBtn?.focus();
 				window.setTimeout(() => {
-					modalCtx?.map?.invalidateSize?.();
-					if (selectedItem && modalCtx) {
-						revealSelectionInModal(selectedItem, modalCtx);
-					}
+					handleModalResize();
 				}, 80);
 			});
 			return () => {
+				modalResizeObserver?.disconnect();
 				window.removeEventListener('keydown', handleDialogKeydown);
+				window.removeEventListener('resize', handleModalResize);
 				document.body.style.overflow = previousOverflow;
+				modalNeedsScroll = false;
+				modalSingleFingerPan = false;
 			};
 		} else if (previousFocusEl) {
 			const toRestore = previousFocusEl;
@@ -657,7 +770,7 @@
 				{/if}
 			</div>
 
-			<div class="flex shrink-0 flex-wrap items-center gap-2 pt-1 sm:pt-0">
+			<div data-inspector-actions class="flex shrink-0 flex-wrap items-center gap-2 pt-1 sm:pt-0">
 				<a
 					href={selectedItem.href}
 					target={selectedItem.external ? '_blank' : undefined}
@@ -723,6 +836,7 @@
 	<div
 		bind:this={inlineSheetEl}
 		id={inlineInspectorId}
+		data-map-inspector
 		aria-live="polite"
 		aria-atomic="true"
 		class={variant === 'widget'
@@ -777,14 +891,14 @@
 			aria-modal="true"
 			aria-labelledby={modalTitleId}
 			tabindex="-1"
-			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[94dvh] max-h-[94dvh] w-[min(96vw,84rem)] flex-col border-t-4 p-0"
+			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[94dvh] max-h-[94dvh] w-[min(96vw,84rem)] flex-col overflow-hidden border-t-4 p-0"
 		>
 			<div
-				class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b-2 px-5 py-3.5"
+				class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 px-4 py-2 sm:gap-3 sm:px-5 sm:py-3.5"
 			>
 				<h2
 					id={modalTitleId}
-					class="text-surface-50! m-0 text-xl leading-none font-black uppercase italic"
+					class="text-surface-50! m-0 text-base leading-tight font-black uppercase italic sm:text-xl sm:leading-none"
 				>
 					{expandedTitle}
 				</h2>
@@ -799,24 +913,27 @@
 				</button>
 			</div>
 
-			<div class="flex min-h-0 flex-1 flex-col">
+			<div bind:this={modalBodyEl} class="flex min-h-0 flex-1 flex-col overflow-y-auto">
 				<AccessibleMapShell
 					regionLabel={expandedTitle}
 					{cluster}
 					{scrollWheelZoom}
-					cooperativeGestures={false}
+					cooperativeGestures={modalNeedsScroll}
+					bind:singleFingerPan={modalSingleFingerPan}
 					center={defaultCenter}
 					zoom={defaultZoom}
-					shellClass="flex min-h-0 flex-1 flex-col"
-					canvasWrapperClass="flex min-h-0 flex-1 flex-col"
+					shellClass="flex min-h-[160px] flex-1 shrink-0 flex-col overflow-hidden"
+					canvasWrapperClass="flex min-h-0 flex-1 flex-col overflow-hidden"
 					canvasClass="min-h-[160px] w-full flex-1"
 					onReady={handleModalReady}
 				/>
 				<div
+					bind:this={modalSheetEl}
 					id={modalInspectorId}
+					data-map-inspector
 					aria-live="polite"
 					aria-atomic="true"
-					class={`max-h-[46dvh] shrink-0 overflow-y-auto ${
+					class={`relative z-10 shrink-0 ${
 						variant === 'widget'
 							? 'widget-map-inspector'
 							: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'
