@@ -7,7 +7,8 @@ import {
 } from '#lib/server/assistantDispatch.js';
 import {
 	matchAssistantDetailRoute,
-	normalizeSafeAssistantPathname
+	normalizeSafeAssistantPathname,
+	normalizeSelectedOccurrenceId
 } from '#lib/server/assistantPageContext.js';
 import { enforceRateLimit, readRequestBytes } from '#lib/server/security';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -299,6 +300,7 @@ export async function POST(event) {
 		rawPathname && isSafeInternalPath(rawPathname)
 			? normalizeSafeAssistantPathname(rawPathname)
 			: '';
+	const selectedOccurrenceId = normalizeSelectedOccurrenceId(payload?.selectedOccurrenceId);
 	const serviceSupabase =
 		safePathname && matchAssistantDetailRoute(safePathname)?.kind === 'roadid'
 			? createServiceSupabaseClient()
@@ -308,6 +310,7 @@ export async function POST(event) {
 		supabase,
 		serviceSupabase,
 		pathname: safePathname || null,
+		selectedOccurrenceId: selectedOccurrenceId || null,
 		messages,
 		user,
 		userData,

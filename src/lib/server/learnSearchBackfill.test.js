@@ -263,11 +263,12 @@ test('inferLearnArticleSearchSignals ignores title-cased and lowercase statistic
 		assert.equal(signals.geo_scope, 'global', `Expected global geo_scope for: ${prose}`);
 	}
 
-	// Real City, ST after a title-cased statistical label still resolves cleanly
+	// Real City, ST (including with 5-digit ZIP) after statistical labels still resolves cleanly
 	const mixedSignals = inferLearnArticleSearchSignals({
 		title: 'Commuter Passing Distance Study',
-		summary: 'Odds Ratio, OR, was reported in a field study of Portland, OR commuters.',
-		bodyMarkdown: '# Study\n\nOdds Ratio, OR, was reported in Portland, OR.'
+		summary:
+			'Odds Ratio (adjusted), OR, was 1.4 in a field study near 1120 SW 5th Ave, Portland, OR 97204.',
+		bodyMarkdown: '# Study\n\nOdds Ratio, OR, was reported in Portland, OR 97204.'
 	});
 	assert.equal(mixedSignals.geo_scope, 'city');
 	assert.equal(mixedSignals.geo_city, 'Portland');

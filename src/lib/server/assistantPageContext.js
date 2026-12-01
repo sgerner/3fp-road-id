@@ -270,6 +270,48 @@ function formatDateLabel(isoValue, timezone = null) {
 }
 
 /**
+ * Sanitize an optional occurrence identifier supplied by the ride detail page.
+ *
+ * @param {unknown} rawOccurrenceId
+ * @returns {string}
+ */
+export function normalizeSelectedOccurrenceId(rawOccurrenceId) {
+	if (typeof rawOccurrenceId !== 'string' && typeof rawOccurrenceId !== 'number') return '';
+	const trimmed = String(rawOccurrenceId).trim();
+	if (!trimmed || trimmed.length > 120) return '';
+	return /^[A-Za-z0-9_-]+$/.test(trimmed) ? trimmed : '';
+}
+
+/**
+ * Find a specific upcoming scheduled occurrence matching `selectedOccurrenceId`.
+ *
+ * @param {any} occurrences
+ * @param {string} selectedOccurrenceId
+ * @param {string | null} [nowIso]
+ */
+function resolveMatchingFutureOccurrence(occurrences, selectedOccurrenceId, nowIso = null) {
+	const targetId = normalizeSelectedOccurrenceId(selectedOccurrenceId);
+	if (!targetId) return null;
+	const list = Array.isArray(occurrences)
+		? occurrences
+		: occurrences && typeof occurrences === 'object'
+			? [occurrences]
+			: [];
+	const nowMs = nowIso ? Date.parse(nowIso) : Number.NaN;
+	const checkFuture = Number.isFinite(nowMs);
+	for (const occurrence of list) {
+		if (!occurrence?.starts_at) continue;
+		if (String(occurrence.id ?? '').trim() !== targetId) continue;
+		if (occurrence.status && occurrence.status !== 'scheduled') continue;
+		const startMs = Date.parse(String(occurrence.starts_at));
+		if (!Number.isFinite(startMs)) continue;
+		if (checkFuture && startMs < nowMs) continue;
+		return occurrence;
+	}
+	return null;
+}
+
+/**
  * Resolve an occurrence-level location override when present, falling back to the series location
  * only when neither occurrence name nor occurrence address was overridden.
  *
@@ -478,8 +520,9 @@ async function resolveGroupPageContext(supabase, slug, now) {
  * @param {any} supabase
  * @param {string} slug
  * @param {Date} now
+ * @param {string} [selectedOccurrenceId]
  */
-async function resolveRidePageContext(supabase, slug, now) {
+async function resolveRidePageContext(supabase, slug, now, selectedOccurrenceId = '') {
 	if (!supabase || typeof supabase.from !== 'function') return null;
 
 	let q = supabase
@@ -523,44 +566,56 @@ async function resolveRidePageContext(supabase, slug, now) {
 
 	const rideSlug = safeTrim(ride.slug) || slug;
 	const url = `/ride/${encodeURIComponent(rideSlug)}`;
+	const nowIso = now.toISOString();
 	const embeddedOccurrences = ride?.upcoming_occurrences ?? ride?.activity_occurrences;
 	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
-	const earliestFuture = hasEmbeddedOccurrences
-		? resolveEarliestFutureOccurrence(embeddedOccurrences, now.toISOString())
+	const selectedFuture = hasEmbeddedOccurrences
+		? resolveMatchingFutureOccurrence(embeddedOccurrences, selectedOccurrenceId, nowIso)
 		: null;
-	const nextStartIso = hasEmbeddedOccurrences
-		? earliestFuture?.starts_at ||
+	const earliestFuture = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, nowIso)
+		: null;
+	const activeOccurrence = selectedFuture ?? earliestFuture;
+	const isSelectedOccurrence = Boolean(selectedFuture);
+	const activeStartIso = hasEmbeddedOccurrences
+		? activeOccurrence?.starts_at ||
 			(Array.isArray(embeddedOccurrences) && embeddedOccurrences.length === 0
 				? ride.next_occurrence_start || ride.starts_at
 				: '')
 		: ride.next_occurrence_start || ride.starts_at;
-	const startWhen = formatDateLabel(nextStartIso, ride.timezone);
+	const startWhen = formatDateLabel(activeStartIso, ride.timezone);
 	const startWhere = resolveOccurrenceLocation(
-		earliestFuture?.start_location_name,
-		earliestFuture?.start_location_address,
+		activeOccurrence?.start_location_name,
+		activeOccurrence?.start_location_address,
 		ride.start_location_name,
 		ride.start_location_address
 	);
 	const endWhere = resolveOccurrenceLocation(
-		earliestFuture?.end_location_name,
-		earliestFuture?.end_location_address,
+		activeOccurrence?.end_location_name,
+		activeOccurrence?.end_location_address,
 		details?.end_location_name,
 		details?.end_location_address
 	);
-	const occurrenceTitleOverride = safeTrim(earliestFuture?.title_override);
+	const occurrenceTitleOverride = safeTrim(activeOccurrence?.title_override);
 
 	const lines = [`Active page: Published Ride (${url})`, `Ride title: ${safeTrim(ride.title)}`];
 	if (
 		occurrenceTitleOverride &&
 		occurrenceTitleOverride.toLowerCase() !== safeTrim(ride.title).toLowerCase()
 	) {
-		lines.push(`Next occurrence title: ${clipClean(occurrenceTitleOverride, 180)}`);
+		lines.push(
+			`${isSelectedOccurrence ? 'Selected occurrence title' : 'Next scheduled occurrence title'}: ${clipClean(occurrenceTitleOverride, 180)}`
+		);
 	}
 	if (hostGroup?.name && hostGroup.is_published !== false) {
 		const gSlug = safeTrim(hostGroup.slug);
 		lines.push(`Hosted by: ${safeTrim(hostGroup.name)}${gSlug ? ` (/groups/${gSlug})` : ''}`);
 	}
-	if (startWhen) lines.push(`Next start: ${startWhen}`);
+	if (startWhen) {
+		lines.push(
+			`${isSelectedOccurrence ? 'Selected ride start' : 'Next scheduled ride start'}: ${startWhen}`
+		);
+	}
 	if (startWhere) lines.push(`Start location: ${clipClean(startWhere, 220)}`);
 	if (endWhere) lines.push(`Finish location: ${clipClean(endWhere, 220)}`);
 	if (details) {
@@ -614,7 +669,9 @@ async function resolveRidePageContext(supabase, slug, now) {
 
 	const summaryPieces = [
 		safeTrim(ride.summary) || clipClean(stripMarkdown(ride.description || ''), 220),
-		startWhen ? `Starts ${startWhen}.` : '',
+		startWhen
+			? `${isSelectedOccurrence ? 'Selected ride starts' : 'Next scheduled ride starts'} ${startWhen}.`
+			: '',
 		startWhere ? `Meet at ${clipClean(startWhere, 140)}.` : ''
 	].filter(Boolean);
 
@@ -625,6 +682,10 @@ async function resolveRidePageContext(supabase, slug, now) {
 		navLabel: `View ${clipClean(ride.title, 36)}`,
 		title: safeTrim(ride.title),
 		subtitle: startWhere || null,
+		selectedOccurrenceId:
+			selectedFuture?.id !== null && selectedFuture?.id !== undefined
+				? String(selectedFuture.id)
+				: null,
 		summary: clipClean(summaryPieces.join(' '), 420) || `${safeTrim(ride.title)} group ride.`,
 		text: capCurrentPageContextText(lines.join('\n'))
 	};
@@ -905,6 +966,7 @@ async function resolveLearnPageContext(supabase, slug, user) {
  *
  * @param {{
  *   pathname?: unknown,
+ *   selectedOccurrenceId?: unknown,
  *   supabase?: any,
  *   serviceSupabase?: any,
  *   user?: any,
@@ -913,6 +975,7 @@ async function resolveLearnPageContext(supabase, slug, user) {
  */
 export async function resolveAssistantPageContext({
 	pathname = '',
+	selectedOccurrenceId = '',
 	supabase = null,
 	serviceSupabase = null,
 	user = null,
@@ -926,7 +989,12 @@ export async function resolveAssistantPageContext({
 			return await resolveGroupPageContext(supabase, matched.param, now);
 		}
 		if (matched.kind === 'ride') {
-			return await resolveRidePageContext(supabase, matched.param, now);
+			return await resolveRidePageContext(
+				supabase,
+				matched.param,
+				now,
+				normalizeSelectedOccurrenceId(selectedOccurrenceId)
+			);
 		}
 		if (matched.kind === 'volunteer') {
 			return await resolveVolunteerPageContext(supabase, matched.param);

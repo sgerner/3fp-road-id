@@ -4,6 +4,7 @@ import {
 	capCurrentPageContextText,
 	MAX_CURRENT_PAGE_CONTEXT_CHARS,
 	normalizeSafeAssistantPathname,
+	normalizeSelectedOccurrenceId,
 	resolveAssistantPageContext
 } from '#lib/server/assistantPageContext.js';
 import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
@@ -2059,7 +2060,7 @@ Tool-calling rules:
 1. Always call select_route when a destination page or creation form matches the user's goal (for example roadid, donate, volunteer, get_involved, learn, learn_new, ride, ride_new, groups, groups_new, merch).
 2. For direct page or creation requests (Road ID, donating, merch, getting involved, writing a guide, posting a ride/group/volunteer event), call select_route WITHOUT running unnecessary listing searches.
 3. For rides, groups, volunteer shifts, or safety guides across 3 Feet Please, call the matching search tool (search_rides, search_groups, search_volunteer_events, or search_guides) AND select_route.
-4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Road ID bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
+4. When <current_page_context> is present and the user asks about the open group, ride, volunteer event, Road ID bracelet, or Learn guide, ground your answer directly in <current_page_context>. On /ride/[slug], <current_page_context> reflects either the visitor's selected ride occurrence or the next scheduled ride—preserve that distinction and report its exact date and meetup. On /roadid/[code], never speculate about or request rider names, phone numbers, allergies, medications, or emergency contacts—report the claimed status and Crash Response checklist only.
 5. Maintain multi-turn context! If an earlier turn asked for rides/groups/volunteering and the latest turn supplies a city/state (such as "Phoenix, AZ"), search that entity type using city="Phoenix", state="AZ".
 6. When the user says "near me" without naming a city, use active_location_hint (from saved_profile_location or request_geo_ip_location) if available; if none is available, ask for their city and state.
 ${currentPageBlock}
@@ -2101,6 +2102,7 @@ export async function runAssistantTurn({
 	supabase,
 	serviceSupabase = null,
 	pathname = null,
+	selectedOccurrenceId = null,
 	pageContextResolver = resolveAssistantPageContext,
 	messages,
 	user = null,
@@ -2116,6 +2118,7 @@ export async function runAssistantTurn({
 		typeof pathname === 'string' && isSafeInternalPath(pathname.trim())
 			? normalizeSafeAssistantPathname(pathname)
 			: '';
+	const safeSelectedOccurrenceId = normalizeSelectedOccurrenceId(selectedOccurrenceId);
 	const pageContextBudgetMs = Math.max(250, Math.min(1200, Math.floor(turnTimeoutMs * 0.25)));
 	const pageContext =
 		safePathname && typeof pageContextResolver === 'function'
@@ -2123,6 +2126,9 @@ export async function runAssistantTurn({
 					Promise.resolve(
 						pageContextResolver({
 							pathname: safePathname,
+							...(safeSelectedOccurrenceId
+								? { selectedOccurrenceId: safeSelectedOccurrenceId }
+								: {}),
 							supabase,
 							serviceSupabase,
 							user,

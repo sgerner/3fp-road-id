@@ -498,6 +498,27 @@ test(
 						'Statewide passing law in Oregon.',
 						'Oregon requires safe passing room for riders.',
 						null, 'state', null, 'OR', 'policy'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Portland Commuter Passing Study', 'portland-commuter-passing-study',
+						'Odds Ratio, OR, was 1.4 in regression models.',
+						'Field observations in Portland, OR showed safer passing buffers.',
+						null, 'state', null, 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Portland Greenway Cohort Evaluation', 'portland-greenway-cohort-evaluation',
+						'Adjusted Odds Ratio, OR, was 0.62 across intersections.',
+						'Counts were recorded along neighborhood greenways in Portland, OR.',
+						null, 'city', 'Odds Ratio', 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Pooled Crash Regression Brief', 'pooled-crash-regression-brief',
+						'Odds Ratio, OR, was 1.3 with Standard Deviation, SD.',
+						'No geographic state or city was studied in this statistical review.',
+						null, 'city', 'Odds Ratio', 'OR', 'safety'
 					);
 
 				${migrationSql}
@@ -507,7 +528,7 @@ test(
 			const afterFirstRun = runSync(
 				testDbUrl,
 				`
-				select slug || ':' || content_type || ':' || geo_scope || ':' || coalesce(geo_state, '-')
+				select slug || ':' || content_type || ':' || geo_scope || ':' || coalesce(geo_city, '-') || ':' || coalesce(geo_state, '-')
 				from public.learn_articles
 				order by slug;
 				`
@@ -515,21 +536,24 @@ test(
 			assert.equal(
 				afterFirstRun,
 				[
-					'crash-response:safety:metro:-',
-					'event-marketing-guide:guide:city:AZ',
-					'ghost-bikes:safety:metro:-',
-					'oregon-safe-passing-guide:policy:state:OR',
-					'safer-cycling-better-messages:safety:global:-',
-					'sarahs-law:policy:global:-'
+					'crash-response:safety:metro:-:-',
+					'event-marketing-guide:guide:city:Tempe:AZ',
+					'ghost-bikes:safety:metro:-:-',
+					'oregon-safe-passing-guide:policy:state:-:OR',
+					'pooled-crash-regression-brief:safety:global:-:-',
+					'portland-commuter-passing-study:safety:state:-:OR',
+					'portland-greenway-cohort-evaluation:safety:city:Portland:OR',
+					'safer-cycling-better-messages:safety:global:-:-',
+					'sarahs-law:policy:global:-:-'
 				].join('\n')
 			);
 
-			// Backup snapshot table captured the 5 modified rows and excluded the untouched genuine Oregon row
+			// Backup snapshot table captured the 7 modified rows and excluded the 2 untouched genuine Oregon rows
 			const backupCount = runSync(
 				testDbUrl,
 				`select count(*) from public.learn_articles_metadata_backup_20261128;`
 			);
-			assert.equal(backupCount, '5');
+			assert.equal(backupCount, '7');
 
 			// Re-running migration is 100% idempotent and preserves original backup snapshot timestamps
 			runSync(testDbUrl, migrationSql);
@@ -537,7 +561,37 @@ test(
 				testDbUrl,
 				`select count(*) from public.learn_articles_metadata_backup_20261128 where updated_at = '2026-10-01T12:00:00Z'::timestamptz;`
 			);
-			assert.equal(backupCountAfterRerun, '5');
+			assert.equal(backupCountAfterRerun, '7');
+
+			// Forward-recovery check: if an earlier whole-row-exclusion run backed up portland-commuter-passing-study
+			// with OR and wiped geo_state to null, re-running idempotently restores valid Oregon metadata
+			runSync(
+				testDbUrl,
+				`
+				insert into public.learn_articles_metadata_backup_20261128 (
+					id, slug, import_source_path, content_type, geo_scope, geo_city, geo_state, updated_at
+				)
+				select id, slug, import_source_path, content_type, 'state', null, 'OR', updated_at
+				from public.learn_articles
+				where slug = 'portland-commuter-passing-study'
+				on conflict (id) do nothing;
+
+				update public.learn_articles
+				set geo_scope = 'global', geo_city = null, geo_state = null
+				where slug = 'portland-commuter-passing-study';
+
+				${migrationSql}
+				`
+			);
+			const recoveredPortlandRow = runSync(
+				testDbUrl,
+				`
+				select geo_scope || ':' || coalesce(geo_city, '-') || ':' || coalesce(geo_state, '-')
+				from public.learn_articles
+				where slug = 'portland-commuter-passing-study';
+				`
+			);
+			assert.equal(recoveredPortlandRow, 'state:-:OR');
 
 			// anon and authenticated roles cannot read backup table
 			assert.throws(() =>

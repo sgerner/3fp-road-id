@@ -122,6 +122,7 @@
 	let activeTopicOverride = $state('');
 
 	const pageConfig = $derived(assistantContext.pageConfig);
+	const discoverContext = $derived(assistantContext.discoverContext);
 	const hasPageMode = $derived(assistantContext.hasPageMode);
 	const activeMode = $derived(assistantContext.activeMode);
 	const pageModeMeta = $derived(assistantContext.pageModeMeta);
@@ -872,9 +873,14 @@
 
 	function buildModeRequestBody(conversationMessages, explicitLearnAction = '') {
 		const mode = activeMode;
+		const selectedOccurrenceId =
+			mode === 'discover' && discoverContext?.selectedOccurrenceId != null
+				? String(discoverContext.selectedOccurrenceId).trim().slice(0, 120)
+				: '';
 		const base = {
 			mode,
 			pathname,
+			...(selectedOccurrenceId ? { selectedOccurrenceId } : {}),
 			messages: conversationMessages
 				.filter((entry) => !entry.synthetic)
 				.slice(-20)

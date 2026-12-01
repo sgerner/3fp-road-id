@@ -191,7 +191,7 @@ const NON_CITY_PLACEHOLDERS = new Set([
 	'sample'
 ]);
 const STATISTICAL_LABEL_SUFFIX_PATTERN =
-	/\b(?:odds\s+ratios?|relative\s+risks?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?)\s*$/i;
+	/\b(?:odds\s+ratios?|relative\s+risks?|risk\s+ratios?|rate\s+ratios?|hazard\s+ratios?|prevalence\s+ratios?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?|margins?\s+of\s+error)(?:\s*\([^)]{1,24}\))?[*_"'`\s]*$/i;
 const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
 	.sort((a, b) => b.name.length - a.name.length)
 	.map((option) => ({
@@ -422,7 +422,7 @@ function extractLocation(text) {
 	if (!source) return { geo_scope: 'global', geo_city: null, geo_state: null };
 
 	for (const cityStateMatch of source.matchAll(
-		/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Z]{2})(?!\s+\d)\b/g
+		/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Z]{2})(?!\s+\d(?![0-9]{4}\b))\b/g
 	)) {
 		const candidateCity = cityStateMatch[1].trim();
 		const candidateState = cityStateMatch[2];
@@ -446,7 +446,7 @@ function extractLocation(text) {
 		};
 	}
 
-	for (const commaStateMatch of source.matchAll(/,\s*([A-Z]{2})(?!\s+\d)\b/g)) {
+	for (const commaStateMatch of source.matchAll(/,\s*([A-Z]{2})(?!\s+\d(?![0-9]{4}\b))\b/g)) {
 		const candidateState = commaStateMatch[1];
 		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
 		// Avoid statistical abbreviations like "Odds Ratio, OR," or "Standard Deviation, SD,"
@@ -455,6 +455,10 @@ function extractLocation(text) {
 			commaStateMatch.index ?? 0
 		);
 		if (STATISTICAL_LABEL_SUFFIX_PATTERN.test(prefix)) continue;
+		const trailingCapitalized = prefix.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*$/);
+		if (trailingCapitalized && NON_CITY_PLACEHOLDERS.has(trailingCapitalized[1].toLowerCase())) {
+			continue;
+		}
 		return {
 			geo_scope: 'state',
 			geo_city: null,

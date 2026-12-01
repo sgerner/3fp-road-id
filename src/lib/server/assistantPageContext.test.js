@@ -4,6 +4,7 @@ import {
 	capCurrentPageContextText,
 	MAX_CURRENT_PAGE_CONTEXT_CHARS,
 	normalizeSafeAssistantPathname,
+	normalizeSelectedOccurrenceId,
 	resolveAssistantPageContext
 } from './assistantPageContext.js';
 import {
@@ -1001,4 +1002,180 @@ test('recurring ride with moved meetup grounds next occurrence date and location
 	assert.ok(groupCtx);
 	assert.match(groupCtx.text, /Papago Park Ramada 1/);
 	assert.doesNotMatch(groupCtx.text, /East Valley Social Roll.*Tempe Beach Park/);
+});
+
+test('selectedOccurrenceId grounds a later selected ride occurrence in both model and fallback turns and labels unselected rides as the next scheduled ride', async () => {
+	assert.equal(normalizeSelectedOccurrenceId('occ-later-2'), 'occ-later-2');
+	assert.equal(
+		normalizeSelectedOccurrenceId('11111111-1111-4111-8111-111111111111'),
+		'11111111-1111-4111-8111-111111111111'
+	);
+	assert.equal(normalizeSelectedOccurrenceId('occ-1; drop table'), '');
+	assert.equal(normalizeSelectedOccurrenceId('../occ-1'), '');
+	assert.equal(normalizeSelectedOccurrenceId('x'.repeat(121)), '');
+
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'g-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'r-series',
+				slug: 'east-valley-social-roll',
+				title: 'East Valley Social Roll',
+				summary: 'Weekly evening community cruise.',
+				starts_at: '2026-11-20T01:30:00.000Z',
+				next_occurrence_start: '2026-12-12T01:30:00.000Z',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				host_group_id: 'g-tbag',
+				activity_type: 'ride',
+				status: 'published',
+				upcoming_occurrences: [
+					{
+						id: 'occ-past',
+						starts_at: '2026-11-28T01:30:00.000Z',
+						ends_at: '2026-11-28T03:00:00.000Z',
+						status: 'scheduled',
+						start_location_name: 'Past Park',
+						start_location_address: '100 Past Ave, Tempe, AZ'
+					},
+					{
+						id: 'occ-cancelled',
+						starts_at: '2026-12-05T01:30:00.000Z',
+						ends_at: '2026-12-05T03:00:00.000Z',
+						status: 'cancelled',
+						start_location_name: 'Cancelled Plaza',
+						start_location_address: '200 Cancelled St, Tempe, AZ'
+					},
+					{
+						id: 'occ-earliest',
+						starts_at: '2026-12-12T01:30:00.000Z',
+						ends_at: '2026-12-12T03:00:00.000Z',
+						status: 'scheduled',
+						title_override: 'Full Moon Canal Special',
+						start_location_name: 'Papago Park Ramada 1',
+						start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+						end_location_name: 'Pedal Haus Brewery',
+						end_location_address: '730 S Mill Ave, Tempe, AZ'
+					},
+					{
+						id: 'occ-later',
+						starts_at: '2026-12-19T01:30:00.000Z',
+						ends_at: '2026-12-19T03:00:00.000Z',
+						status: 'scheduled',
+						title_override: 'Holiday Lights Canal Cruise',
+						start_location_name: 'Mesa Riverview Park',
+						start_location_address: '2100 W Rio Salado Pkwy, Mesa, AZ',
+						end_location_name: 'Cider Corps',
+						end_location_address: '31 S Robson, Mesa, AZ'
+					}
+				]
+			}
+		],
+		ride_details: [
+			{
+				activity_event_id: 'r-series',
+				estimated_distance_miles: 14,
+				is_no_drop: true,
+				end_location_name: 'Tempe Beach Park',
+				end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ'
+			}
+		],
+		volunteer_events: []
+	});
+
+	const now = new Date('2026-12-01T00:00:00.000Z');
+
+	// 1. Visitor selects the later occurrence (Dec 18 local in America/Phoenix) on /ride/[slug]
+	const selectedCtx = await resolveAssistantPageContext({
+		pathname: '/ride/east-valley-social-roll',
+		selectedOccurrenceId: 'occ-later',
+		supabase,
+		now
+	});
+	assert.ok(selectedCtx);
+	assert.equal(selectedCtx.selectedOccurrenceId, 'occ-later');
+	assert.match(selectedCtx.text, /Selected occurrence title: Holiday Lights Canal Cruise/);
+	assert.match(selectedCtx.text, /Selected ride start: Dec 18, 2026/);
+	assert.match(
+		selectedCtx.text,
+		/Start location: Mesa Riverview Park, 2100 W Rio Salado Pkwy, Mesa, AZ/
+	);
+	assert.match(selectedCtx.text, /Finish location: Cider Corps, 31 S Robson, Mesa, AZ/);
+	assert.doesNotMatch(
+		selectedCtx.text,
+		/Papago Park Ramada 1|Full Moon Canal Special|Pedal Haus Brewery|Dec 11, 2026/
+	);
+	assert.match(selectedCtx.summary, /Selected ride starts Dec 18, 2026/);
+	assert.match(
+		selectedCtx.summary,
+		/Meet at Mesa Riverview Park, 2100 W Rio Salado Pkwy, Mesa, AZ/
+	);
+
+	// Model prompt and deterministic fallback both reflect the selected later occurrence
+	/** @type {string} */
+	let capturedPrompt = '';
+	await runAssistantTurn({
+		supabase,
+		pathname: '/ride/east-valley-social-roll',
+		selectedOccurrenceId: 'occ-later',
+		messages: [{ role: 'user', content: 'When and where does this ride meet?' }],
+		now,
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ contents }) {
+					capturedPrompt = JSON.stringify(contents);
+					return {
+						text: JSON.stringify({
+							reply:
+								'The selected **Holiday Lights Canal Cruise** occurrence meets on **Dec 18, 2026 at 6:30 PM MST** at **Mesa Riverview Park, 2100 W Rio Salado Pkwy, Mesa, AZ**.',
+							follow_up_question: null,
+							learned_context: null
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		}
+	});
+	assert.match(capturedPrompt, /Holiday Lights Canal Cruise/);
+	assert.match(capturedPrompt, /Mesa Riverview Park/);
+	assert.doesNotMatch(capturedPrompt, /Papago Park Ramada 1/);
+
+	const selectedFallback = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/east-valley-social-roll',
+		selectedOccurrenceId: 'occ-later',
+		messages: [{ role: 'user', content: 'When and where does this ride meet?' }],
+		aiModelOverride: null,
+		now
+	});
+	assert.match(selectedFallback.reply, /Selected ride starts Dec 18, 2026/);
+	assert.match(selectedFallback.reply, /Mesa Riverview Park/);
+	assert.doesNotMatch(selectedFallback.reply, /Papago Park Ramada 1/);
+
+	// 2. When no occurrence (or a past/cancelled/stale occurrence) is passed, fall back to earliest future and label explicitly as Next scheduled ride
+	for (const staleId of ['', 'occ-past', 'occ-cancelled', 'missing-occ']) {
+		const fallbackCtx = await resolveAssistantPageContext({
+			pathname: '/ride/east-valley-social-roll',
+			selectedOccurrenceId: staleId,
+			supabase,
+			now
+		});
+		assert.ok(fallbackCtx);
+		assert.equal(fallbackCtx.selectedOccurrenceId, null);
+		assert.match(fallbackCtx.text, /Next scheduled ride start: Dec 11, 2026/);
+		assert.match(fallbackCtx.summary, /Next scheduled ride starts Dec 11, 2026/);
+		assert.match(fallbackCtx.summary, /Papago Park Ramada 1/);
+	}
 });
