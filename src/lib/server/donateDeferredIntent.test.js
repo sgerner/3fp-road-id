@@ -780,6 +780,110 @@ test('POST /api/donations/update-payment-intent cancels pre-write disconnects, s
 	assert.equal(store2.stripeWrites.length, 2);
 	assert.equal(store2.stripeIntent.amount, 2500);
 	assert.equal(store2.donationRow.amount_total_cents, 2500);
+
+	// Case 4: Aborting a queued waiter (#2) while #1's Stripe write is still in flight must NOT evict the per-intent lock,
+	// so a subsequent retry (#3) still waits for #1's Stripe + DB writes to settle before applying #3.
+	const store3 = createMockDonationPersistence({
+		paymentIntentId: 'pi_queued_abort_lock',
+		clientSecret: 'pi_queued_abort_lock_secret'
+	});
+	const postHandler3 = _createUpdateDonationPaymentIntentPost({
+		supabaseClient: store3.supabaseClient,
+		stripeClient: store3.stripeClient
+	});
+	const firstWriteEntered3 = createDeferred();
+	const releaseFirstWrite3 = createDeferred();
+	let stripeUpdateCount3 = 0;
+	store3.setHooks({
+		beforeStripeUpdate: async () => {
+			stripeUpdateCount3 += 1;
+			if (stripeUpdateCount3 === 1) {
+				firstWriteEntered3.resolve(undefined);
+				await releaseFirstWrite3.promise;
+			}
+		}
+	});
+
+	const abortFirst3 = new AbortController();
+	const req1Promise = postHandler3(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_queued_abort_lock',
+				clientSecret: 'pi_queued_abort_lock_secret',
+				revision: 1,
+				amount: 50,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			abortFirst3.signal,
+			'203.0.113.73'
+		)
+	);
+	await firstWriteEntered3.promise;
+	abortFirst3.abort();
+
+	// Queue #2 behind #1, then abort #2 while #1 is STILL in flight on Stripe
+	const abortSecond3 = new AbortController();
+	const req2Promise = postHandler3(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_queued_abort_lock',
+				clientSecret: 'pi_queued_abort_lock_secret',
+				revision: 2,
+				amount: 75,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			abortSecond3.signal,
+			'203.0.113.73'
+		)
+	);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	abortSecond3.abort();
+	const req2Res = await req2Promise;
+	assert.equal(req2Res.status, 499);
+
+	// Now #3 arrives while #1 is STILL in flight: #3 must wait for #1, never running concurrently
+	const req3Promise = postHandler3(
+		makeUpdateEvent(
+			{
+				paymentIntentId: 'pi_queued_abort_lock',
+				clientSecret: 'pi_queued_abort_lock_secret',
+				revision: 3,
+				amount: 25,
+				donorName: 'Taylor',
+				donorEmail: 'taylor@example.com',
+				donorMessage: '',
+				requestAnonymity: false
+			},
+			undefined,
+			'203.0.113.73'
+		)
+	);
+	await new Promise((resolve) => setTimeout(resolve, 15));
+	assert.equal(
+		stripeUpdateCount3,
+		1,
+		'Retry #3 must remain queued behind in-flight #1 even after queued waiter #2 aborted'
+	);
+
+	releaseFirstWrite3.resolve(undefined);
+	const [req1Res, req3Res] = await Promise.all([req1Promise, req3Promise]);
+	assert.equal(req1Res.status, 499);
+	assert.equal(req3Res.status, 200);
+	assert.deepEqual(await req3Res.json(), { ok: true, amountCents: 2500, revision: 3 });
+	assert.deepEqual(store3.stripeWrites, [
+		{ amount: 5000, revision: '1' },
+		{ amount: 2500, revision: '3' }
+	]);
+	assert.deepEqual(store3.dbWrites, [{ amount_total_cents: 5000 }, { amount_total_cents: 2500 }]);
+	assert.equal(store3.stripeIntent.amount, 2500);
+	assert.equal(store3.stripeIntent.metadata.update_revision, '3');
+	assert.equal(store3.donationRow.amount_total_cents, 2500);
 });
 
 const ROOT_DIR = resolvePath(import.meta.dirname, '../../..');

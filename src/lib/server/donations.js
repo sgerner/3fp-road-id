@@ -542,6 +542,11 @@ async function withPaymentIntentUpdateLock(paymentIntentId, signal, task) {
 	});
 	const tail = previous.catch(() => undefined).then(() => currentGate);
 	paymentIntentUpdateLocks.set(paymentIntentId, tail);
+	void tail.finally(() => {
+		if (paymentIntentUpdateLocks.get(paymentIntentId) === tail) {
+			paymentIntentUpdateLocks.delete(paymentIntentId);
+		}
+	});
 
 	try {
 		await raceUntilAborted(
@@ -554,9 +559,6 @@ async function withPaymentIntentUpdateLock(paymentIntentId, signal, task) {
 		return await task();
 	} finally {
 		releaseLock();
-		if (paymentIntentUpdateLocks.get(paymentIntentId) === tail) {
-			paymentIntentUpdateLocks.delete(paymentIntentId);
-		}
 	}
 }
 
