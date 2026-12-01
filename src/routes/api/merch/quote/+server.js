@@ -26,11 +26,18 @@ export const POST = async (event) => {
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
 			shippingAddress: payload?.shippingAddress || {},
-			donationCents
+			donationCents,
+			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
+			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null
 		});
 		if (!result?.ok) {
 			return json(
-				{ error: result?.error || 'Unable to generate quote.' },
+				{
+					ok: false,
+					code: result?.code || null,
+					error: result?.error || 'Unable to generate quote.',
+					quote: result?.quote || null
+				},
 				{ status: result?.status || 400 }
 			);
 		}

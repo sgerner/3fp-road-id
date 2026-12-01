@@ -26,9 +26,16 @@ export const POST = async (event) => {
 		const result = await createMerchPaymentIntent({
 			requestUrl: url,
 			storeSlug: payload?.storeSlug || 'main',
+			checkoutAttemptKey: payload?.checkoutAttemptKey || '',
 			items: payload?.items ?? [],
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
+			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
+			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null,
+			quoteToken: payload?.quoteToken || '',
+			expectedQuoteVersion: payload?.expectedQuoteVersion || '',
+			expectedTotalCents: payload?.expectedTotalCents ?? null,
+			expectedCurrency: payload?.expectedCurrency || 'usd',
 			donationAmount: payload?.donationAmount || 0,
 			customer: {
 				email: payload?.customer?.email || '',
@@ -42,7 +49,12 @@ export const POST = async (event) => {
 
 		if (!result?.ok) {
 			return json(
-				{ error: result?.error || 'Unable to create payment intent.' },
+				{
+					ok: false,
+					code: result?.code || null,
+					error: result?.error || 'Unable to create payment intent.',
+					quote: result?.quote || null
+				},
 				{ status: result?.status || 400 }
 			);
 		}
@@ -52,6 +64,11 @@ export const POST = async (event) => {
 			clientSecret: result.clientSecret,
 			paymentIntentId: result.paymentIntentId,
 			connectedAccountId: result.connectedAccountId,
+			amountCents: result.amountCents,
+			currency: result.currency || 'usd',
+			quoteVersion: result.quoteVersion,
+			quoteExpiresAt: result.quoteExpiresAt,
+			quoteToken: result.quoteToken || null,
 			returnUrl: result.returnUrl,
 			orderNumber: result.orderNumber,
 			publishableKey: getStripePublishableKey()

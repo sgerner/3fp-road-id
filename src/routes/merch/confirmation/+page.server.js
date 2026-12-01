@@ -1,88 +1,79 @@
-import {
-	createMerchGuestOrderToken,
-	finalizeMerchOrderByPaymentIntentId,
-	finalizeMerchOrderBySessionId,
-	lookupGuestMerchOrder,
-	sanitizeGuestMerchOrder
-} from '#lib/server/merch';
+import { authorizeAndLoadMerchConfirmation } from '#lib/server/merch';
 import { enforceRateLimit } from '#lib/server/security';
-
-function buildOrderStatusHref({ token = '', orderNumber = '', email = '' }) {
-	if (orderNumber && email) {
-		try {
-			const signed = createMerchGuestOrderToken({ orderNumber, email });
-			if (signed) {
-				return `/merch/orders?token=${encodeURIComponent(signed)}`;
-			}
-		} catch {
-			// Fall back to existing token or /merch/orders below.
-		}
-	}
-	const existingToken = String(token || '').trim();
-	if (existingToken) {
-		return `/merch/orders?token=${encodeURIComponent(existingToken)}`;
-	}
-	return '/merch/orders';
-}
+import { resolveVerifiedSession } from '#lib/server/session';
+import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 
 export const load = async (event) => {
-	const { url, fetch, setHeaders } = event;
+	const { url, cookies, fetch, setHeaders } = event;
 	setHeaders({
 		'cache-control': 'private, no-store',
 		'referrer-policy': 'no-referrer'
 	});
 
-	const limited = enforceRateLimit(event, {
+	const ipLimited = enforceRateLimit(event, {
 		name: 'merch-confirmation-load',
-		limit: 30,
-		windowMs: 60_000
+		limit: 20,
+		windowMs: 10 * 60 * 1000
 	});
-	if (limited) {
+	if (ipLimited) {
 		return {
 			ok: false,
-			error: 'Too many confirmation checks. Please wait a moment and try again.'
+			status: 429,
+			code: 'rate_limited',
+			error: 'Too many confirmation checks. Please wait a few minutes and try again.',
+			orderStatusHref: '/merch/orders'
 		};
 	}
 
 	const sessionId = (url.searchParams.get('session_id') || '').trim();
 	const paymentIntentId = (url.searchParams.get('payment_intent') || '').trim();
+	const paymentIntentClientSecret = (
+		url.searchParams.get('payment_intent_client_secret') || ''
+	).trim();
 	const token = (url.searchParams.get('token') || '').trim();
 
-	if (!sessionId && !paymentIntentId && !token) {
-		return { ok: false, error: 'Missing payment confirmation id.' };
-	}
-
-	if (!sessionId && !paymentIntentId && token) {
-		const lookup = await lookupGuestMerchOrder({ token, storeSlug: 'main' });
-		if (!lookup.ok) {
-			return { ok: false, error: lookup.error || 'Unable to confirm your order.' };
+	const targetKey = paymentIntentId || sessionId || (token ? token.slice(0, 28) : '');
+	if (targetKey) {
+		const targetLimited = enforceRateLimit(event, {
+			name: 'merch-confirmation-target',
+			key: targetKey,
+			limit: 15,
+			windowMs: 10 * 60 * 1000
+		});
+		if (targetLimited) {
+			return {
+				ok: false,
+				status: 429,
+				code: 'rate_limited',
+				error: 'Too many confirmation checks. Please wait a few minutes and try again.',
+				orderStatusHref: '/merch/orders'
+			};
 		}
-		return {
-			ok: true,
-			paid: lookup.paid === true,
-			order: lookup.order,
-			items: lookup.order?.items ?? [],
-			orderStatusHref: buildOrderStatusHref({ token: lookup.guestToken || token })
-		};
 	}
 
-	const result = paymentIntentId
-		? await finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetch)
-		: await finalizeMerchOrderBySessionId(sessionId, fetch);
-	if (!result?.ok) {
-		return { ok: false, error: result?.error || 'Unable to confirm your order.' };
+	const { accessToken, user } = await resolveVerifiedSession(cookies);
+	let isAdmin = false;
+	if (user?.id && accessToken) {
+		try {
+			const supabase = createRequestSupabaseClient(accessToken);
+			const { data: profile } = await supabase
+				.from('profiles')
+				.select('admin')
+				.eq('user_id', user.id)
+				.maybeSingle();
+			isAdmin = profile?.admin === true;
+		} catch {
+			isAdmin = false;
+		}
 	}
 
-	const sanitizedOrder = sanitizeGuestMerchOrder(result.order, result.orderItems ?? []);
-	return {
-		ok: true,
-		paid: result.paid === true,
-		order: sanitizedOrder,
-		items: sanitizedOrder?.items ?? [],
-		orderStatusHref: buildOrderStatusHref({
-			token,
-			orderNumber: result.order?.order_number || '',
-			email: result.order?.customer_email || ''
-		})
-	};
+	return authorizeAndLoadMerchConfirmation({
+		paymentIntentId,
+		paymentIntentClientSecret,
+		sessionId,
+		token,
+		user,
+		isAdmin,
+		fetchImpl: fetch
+	});
 };

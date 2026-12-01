@@ -1,7 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { refreshPageData } from '#lib/client/navigation';
-	import { merchCart } from '#lib/merch/cart';
+	import { merchCart, resetMerchCheckoutAttemptKey } from '#lib/merch/cart';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -13,7 +13,10 @@
 		refreshing = true;
 		try {
 			await refreshPageData();
-			if (data?.ok && data?.paid) merchCart.clear();
+			if (data?.ok && data?.paid) {
+				merchCart.clear();
+				resetMerchCheckoutAttemptKey();
+			}
 		} finally {
 			refreshing = false;
 		}
@@ -22,6 +25,7 @@
 	onMount(() => {
 		if (data?.ok && data?.paid) {
 			merchCart.clear();
+			resetMerchCheckoutAttemptKey();
 		}
 	});
 </script>

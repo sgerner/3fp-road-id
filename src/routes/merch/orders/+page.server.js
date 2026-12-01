@@ -23,14 +23,22 @@ export const load = async (event) => {
 	/** @type {any} */
 	let guestOrder = null;
 	let guestLookupError = '';
+	let guestLookupStatus = 200;
 
 	if (token) {
-		const limited = enforceRateLimit(event, {
+		const ipLimited = enforceRateLimit(event, {
 			name: 'merch-guest-order-token',
 			limit: 20,
 			windowMs: 10 * 60 * 1000
 		});
-		if (limited) {
+		const targetLimited = enforceRateLimit(event, {
+			name: 'merch-guest-order-token-target',
+			key: token.slice(0, 28),
+			limit: 12,
+			windowMs: 10 * 60 * 1000
+		});
+		if (ipLimited || targetLimited) {
+			guestLookupStatus = 429;
 			guestLookupError = 'Too many order lookup attempts. Please wait a few minutes and try again.';
 		} else {
 			try {
@@ -38,9 +46,12 @@ export const load = async (event) => {
 				if (lookup.ok) {
 					guestOrder = lookup.order;
 				} else {
-					guestLookupError = lookup.error || 'Unable to look up that order.';
+					guestLookupStatus = lookup.status || 404;
+					guestLookupError =
+						lookup.error || 'No matching order could be verified with those details.';
 				}
 			} catch {
+				guestLookupStatus = 500;
 				guestLookupError = 'Unable to look up that order right now.';
 			}
 		}
@@ -53,7 +64,8 @@ export const load = async (event) => {
 			isAdmin: false,
 			orders: [],
 			guestOrder,
-			guestLookupError
+			guestLookupError,
+			guestLookupStatus
 		};
 	}
 
@@ -99,7 +111,8 @@ export const load = async (event) => {
 			isAdmin,
 			orders,
 			guestOrder,
-			guestLookupError
+			guestLookupError,
+			guestLookupStatus
 		};
 	} catch (error) {
 		return {
@@ -108,7 +121,8 @@ export const load = async (event) => {
 			error: error?.message || 'Failed to load order history.',
 			orders: [],
 			guestOrder,
-			guestLookupError
+			guestLookupError,
+			guestLookupStatus
 		};
 	}
 };
@@ -144,6 +158,22 @@ export const actions = {
 			.trim()
 			.toLowerCase();
 
+		if (orderNumber) {
+			const orderLimited = enforceRateLimit(event, {
+				name: 'merch-guest-order-lookup-order',
+				key: orderNumber,
+				limit: 8,
+				windowMs: 10 * 60 * 1000
+			});
+			if (orderLimited) {
+				return fail(429, {
+					lookupError: 'Too many order lookup attempts. Please wait a few minutes and try again.',
+					orderNumber,
+					email
+				});
+			}
+		}
+
 		if (email) {
 			const emailLimited = enforceRateLimit(event, {
 				name: 'merch-guest-order-lookup-email',
@@ -168,7 +198,7 @@ export const actions = {
 			});
 			if (!result.ok) {
 				return fail(result.status || 400, {
-					lookupError: result.error || 'No order matched that order number and email address.',
+					lookupError: result.error || 'No matching order could be verified with those details.',
 					orderNumber,
 					email
 				});

@@ -21,9 +21,16 @@ export const POST = async (event) => {
 			requestUrl: event.url,
 			paymentIntentId: payload?.paymentIntentId,
 			clientSecret: payload?.clientSecret,
+			checkoutAttemptKey: payload?.checkoutAttemptKey || '',
 			items: payload?.items ?? [],
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
+			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
+			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null,
+			quoteToken: payload?.quoteToken || '',
+			expectedQuoteVersion: payload?.expectedQuoteVersion || '',
+			expectedTotalCents: payload?.expectedTotalCents ?? null,
+			expectedCurrency: payload?.expectedCurrency || 'usd',
 			donationAmount: payload?.donationAmount || 0,
 			customer: {
 				email: payload?.customer?.email || '',
@@ -36,14 +43,25 @@ export const POST = async (event) => {
 
 		if (!result?.ok) {
 			return json(
-				{ error: result?.error || 'Unable to update payment intent.' },
+				{
+					ok: false,
+					code: result?.code || null,
+					error: result?.error || 'Unable to update payment intent.',
+					quote: result?.quote || null
+				},
 				{ status: result?.status || 400 }
 			);
 		}
 
 		return json({
 			ok: true,
+			paymentIntentId: result.paymentIntentId,
+			clientSecret: result.clientSecret,
 			amountCents: result.amountCents,
+			currency: result.currency || 'usd',
+			quoteVersion: result.quoteVersion,
+			quoteExpiresAt: result.quoteExpiresAt,
+			quoteToken: result.quoteToken || null,
 			returnUrl: result.returnUrl || null
 		});
 	} catch (error) {

@@ -25,9 +25,16 @@ export const POST = async (event) => {
 		const result = await createMerchCheckoutSession({
 			requestUrl: url,
 			storeSlug: payload?.storeSlug || 'main',
+			checkoutAttemptKey: payload?.checkoutAttemptKey || '',
 			items: payload?.items ?? [],
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
+			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
+			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null,
+			quoteToken: payload?.quoteToken || '',
+			expectedQuoteVersion: payload?.expectedQuoteVersion || '',
+			expectedTotalCents: payload?.expectedTotalCents ?? null,
+			expectedCurrency: payload?.expectedCurrency || 'usd',
 			donationAmount: payload?.donationAmount || 0,
 			customer: {
 				email: payload?.customer?.email || '',
@@ -40,7 +47,12 @@ export const POST = async (event) => {
 		});
 		if (!result?.ok) {
 			return json(
-				{ error: result?.error || 'Unable to create checkout session.' },
+				{
+					ok: false,
+					code: result?.code || null,
+					error: result?.error || 'Unable to create checkout session.',
+					quote: result?.quote || null
+				},
 				{ status: result?.status || 400 }
 			);
 		}
