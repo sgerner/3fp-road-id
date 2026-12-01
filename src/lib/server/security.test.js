@@ -466,12 +466,13 @@ test('multi-hop X-Forwarded-For validation stops at untrusted direct-to-Caddy ho
 		assert.equal(hasTrustedProxyHeaders(ipv6Event), true);
 		assert.equal(resolveClientAddress(ipv6Event), '2001:4860:4860::8888');
 
-		// Even when xffDepth=1, an untrusted rightmost X-Forwarded-For hop prevents cf-connecting-ip spoofing
+		// Even when xffDepth=1, an untrusted rightmost X-Forwarded-For hop prevents cf-connecting-ip and x-real-ip spoofing
 		const depthOneBypassEvent = {
 			request: new Request('https://3fp.org/api/donations/create-payment-intent', {
 				method: 'POST',
 				headers: {
 					'x-forwarded-for': '203.0.113.99, 198.51.100.42',
+					'x-real-ip': '203.0.113.99',
 					'cf-connecting-ip': '203.0.113.99'
 				}
 			}),
@@ -480,6 +481,7 @@ test('multi-hop X-Forwarded-For validation stops at untrusted direct-to-Caddy ho
 					socket: { remoteAddress: '172.18.0.5' },
 					headers: {
 						'x-forwarded-for': '203.0.113.99, 198.51.100.42',
+						'x-real-ip': '203.0.113.99',
 						'cf-connecting-ip': '203.0.113.99'
 					}
 				}
@@ -488,6 +490,38 @@ test('multi-hop X-Forwarded-For validation stops at untrusted direct-to-Caddy ho
 		};
 		assert.equal(hasTrustedProxyHeaders(depthOneBypassEvent), false);
 		assert.equal(resolveClientAddress(depthOneBypassEvent, { xffDepth: 1 }), '198.51.100.42');
+		assert.equal(resolveClientAddress(depthOneBypassEvent, { xffDepth: 2 }), '198.51.100.42');
+
+		// Malformed rightmost X-Forwarded-For token falls back safely to socketIp without trusting forwardedAddress or spoofed headers
+		const malformedRightmostEvent = {
+			request: new Request('https://3fp.org/api/donations/create-payment-intent', {
+				method: 'POST',
+				headers: {
+					'x-forwarded-for': '203.0.113.99, invalid-hop',
+					'x-real-ip': '203.0.113.99',
+					'cf-connecting-ip': '203.0.113.99'
+				}
+			}),
+			platform: {
+				req: {
+					socket: { remoteAddress: '172.18.0.5' },
+					headers: {
+						'x-forwarded-for': '203.0.113.99, invalid-hop',
+						'x-real-ip': '203.0.113.99',
+						'cf-connecting-ip': '203.0.113.99'
+					}
+				}
+			},
+			getClientAddress: () =>
+				forwardedAddress({
+					header: 'x-forwarded-for',
+					value: '203.0.113.99, invalid-hop',
+					depth: 2,
+					envPrefix: ''
+				})
+		};
+		assert.equal(hasTrustedProxyHeaders(malformedRightmostEvent), false);
+		assert.equal(resolveClientAddress(malformedRightmostEvent, { xffDepth: 2 }), '172.18.0.5');
 	} finally {
 		if (previousDepth === undefined) {
 			delete process.env.XFF_DEPTH;

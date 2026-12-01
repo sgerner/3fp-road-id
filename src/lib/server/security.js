@@ -315,17 +315,42 @@ export function resolveClientAddress(event, options = {}) {
 	if (socketIp) {
 		const rawXff = readEventHeader(event, 'x-forwarded-for');
 		const xffParts = splitForwardedHeader(rawXff);
-		const lastHop = xffParts.length > 0 ? normalizeIpAddress(xffParts[xffParts.length - 1]) : '';
-		const hasUntrustedLastHop = Boolean(lastHop) && !isTrustedProxyIp(lastHop, options);
-
-		if (hasUntrustedLastHop) {
+		if (xffParts.length > 0) {
+			const lastHop = normalizeIpAddress(xffParts[xffParts.length - 1]);
+			if (!lastHop) {
+				return socketIp;
+			}
+			if (!isTrustedProxyIp(lastHop, options)) {
+				return lastHop;
+			}
+			if (xffDepth >= 2) {
+				const xffResolved = extractValidatedForwardedIp(xffParts, xffDepth, options);
+				if (xffResolved) return xffResolved;
+			}
+			try {
+				const adapterAddress = cleanText(event?.getClientAddress?.());
+				const normalizedAdapterIp = adapterAddress.includes(',')
+					? extractForwardedIp(adapterAddress, xffDepth)
+					: normalizeIpAddress(adapterAddress);
+				if (
+					normalizedAdapterIp &&
+					normalizedAdapterIp !== socketIp &&
+					normalizedAdapterIp !== lastHop
+				) {
+					return normalizedAdapterIp;
+				}
+			} catch {
+				// Fall through when XFF_DEPTH exceeds hop count.
+			}
+			if (xffParts.length >= 2) {
+				const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
+				if (cfConnectingIp) return cfConnectingIp;
+			}
 			const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
-			return realIp && !isPrivateIp(realIp) ? realIp : lastHop;
-		}
-
-		if (xffDepth >= 2 && xffParts.length > 0) {
-			const xffResolved = extractValidatedForwardedIp(xffParts, xffDepth, options);
-			if (xffResolved) return xffResolved;
+			if (realIp) return realIp;
+			const forwardedIp = extractValidatedForwardedIp(xffParts, xffDepth, options);
+			if (forwardedIp) return forwardedIp;
+			return socketIp;
 		}
 
 		try {
@@ -338,22 +363,14 @@ export function resolveClientAddress(event, options = {}) {
 			}
 		} catch {
 			// Fall through to proxy-header and socket peer resolution when XFF_DEPTH
-			// exceeds the hop count (e.g. single-hop requests to Caddy or loopback).
+			// exceeds the hop count (e.g. loopback probes without X-Forwarded-For).
 		}
 
 		const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
 		if (realIp) return realIp;
 
-		const canTrustEdgeHeader =
-			xffParts.length === 0 ||
-			(xffParts.length >= 2 && Boolean(lastHop) && isTrustedProxyIp(lastHop, options));
-		if (canTrustEdgeHeader) {
-			const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
-			if (cfConnectingIp) return cfConnectingIp;
-		}
-
-		const forwardedIp = extractValidatedForwardedIp(xffParts, xffDepth, options);
-		if (forwardedIp) return forwardedIp;
+		const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
+		if (cfConnectingIp) return cfConnectingIp;
 
 		return socketIp;
 	}

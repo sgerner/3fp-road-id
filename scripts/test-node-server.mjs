@@ -364,7 +364,7 @@ try {
 	}
 	assert.deepEqual(ipapiRequests, ['/203.0.113.84/json/']);
 
-	// Public direct-to-Caddy caller bypassing Cloudflare: spoofed CF headers and spoofed leftmost XFF (203.0.113.13)
+	// Public direct-to-Caddy caller bypassing Cloudflare: spoofed CF headers, spoofed X-Real-IP, and spoofed leftmost XFF (203.0.113.13)
 	// are rejected (0 lookups for 203.0.113.13), while verified direct peer (198.51.100.249) is looked up once and cached
 	for (let call = 0; call < 2; call += 1) {
 		const spoofedDirectBypassRegionRes = await fetch(`${baseUrl}/api/location/region`, {
@@ -372,7 +372,7 @@ try {
 				accept: 'application/json',
 				connection: 'close',
 				'x-forwarded-for': '203.0.113.13, 198.51.100.249',
-				'x-real-ip': '198.51.100.249',
+				'x-real-ip': call === 0 ? '203.0.113.13' : '198.51.100.249',
 				'cf-connecting-ip': '203.0.113.13',
 				'cf-ipcountry': 'CA',
 				'cf-region-code': 'NY'
@@ -414,7 +414,8 @@ try {
 		);
 	}
 
-	// Exhaust 203.0.113.1 up to 12 requests, then verify 13th returns 429 even with spoofed leftmost XFF
+	// Exhaust 203.0.113.1 up to 12 requests, then verify 13th returns 429 even with spoofed leftmost XFF,
+	// while distinct visitor 203.0.113.2 remains unaffected (400).
 	for (let attempt = 2; attempt <= 12; attempt += 1) {
 		const res = await postInvalidCreateIntent({
 			'x-forwarded-for': '203.0.113.1, 172.70.42.10',
@@ -427,26 +428,36 @@ try {
 		'x-real-ip': '203.0.113.1'
 	});
 	assert.equal(exhaustedProxiedRes.status, 429);
+	const unaffectedSecondVisitorRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '203.0.113.2, 172.70.42.10',
+		'x-real-ip': '203.0.113.2'
+	});
+	assert.equal(unaffectedSecondVisitorRes.status, 400);
 
-	// 5b. Direct-to-Caddy caller bypassing Cloudflare with rotating spoofed X-Forwarded-For is pinned to its Caddy peer IP
+	// 5b. Direct-to-Caddy caller bypassing Cloudflare with rotating spoofed X-Forwarded-For, X-Real-IP, and CF-Connecting-IP is pinned to its Caddy peer IP
 	for (let attempt = 1; attempt <= 12; attempt += 1) {
 		const res = await postInvalidCreateIntent({
 			'x-forwarded-for': `192.0.2.${attempt}, 198.51.100.250`,
-			'x-real-ip': '198.51.100.250',
+			'x-real-ip': `192.0.2.${attempt}`,
 			'cf-connecting-ip': `192.0.2.${attempt}`
 		});
 		assert.equal(res.status, 400);
 	}
 	const blockedDirectBypassRes = await postInvalidCreateIntent({
 		'x-forwarded-for': '192.0.2.99, 198.51.100.250',
-		'x-real-ip': '198.51.100.250',
+		'x-real-ip': '192.0.2.99',
 		'cf-connecting-ip': '192.0.2.99'
 	});
 	assert.equal(
 		blockedDirectBypassRes.status,
 		429,
-		'Expected direct-to-Caddy caller bypassing Cloudflare not to evade rate limit via spoofed X-Forwarded-For'
+		'Expected direct-to-Caddy caller bypassing Cloudflare not to evade rate limit via spoofed X-Forwarded-For or X-Real-IP'
 	);
+	const distinctDirectBypassRes = await postInvalidCreateIntent({
+		'x-forwarded-for': '192.0.2.99, 198.51.100.253',
+		'x-real-ip': '198.51.100.253'
+	});
+	assert.equal(distinctDirectBypassRes.status, 400);
 
 	// 5c. Single-hop direct-to-Caddy caller (1 X-Forwarded-For entry when XFF_DEPTH=2) resolves its own peer IP cleanly
 	for (let attempt = 1; attempt <= 12; attempt += 1) {

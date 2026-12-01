@@ -212,7 +212,7 @@ test('GET /api/location/region ignores spoofed CF headers and spoofed leftmost X
 					'cf-ipcountry': 'CA',
 					'cf-region-code': 'NY',
 					'cf-connecting-ip': '203.0.113.1',
-					'x-real-ip': '198.51.100.211',
+					'x-real-ip': '203.0.113.1',
 					'x-forwarded-for': directBypassXff
 				},
 				clientAddress: () =>

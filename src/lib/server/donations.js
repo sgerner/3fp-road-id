@@ -800,7 +800,7 @@ export async function updateDonationPaymentIntent({
 				stripeRevision,
 				getTrackedIntentRevision(cleanedPaymentIntentId)
 			);
-			if (parsedRevision.value !== null && parsedRevision.value < currentRevision) {
+			if (parsedRevision.value !== null && parsedRevision.value <= currentRevision) {
 				return {
 					ok: false,
 					status: 409,

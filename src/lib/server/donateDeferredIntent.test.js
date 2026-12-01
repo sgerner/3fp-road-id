@@ -761,6 +761,25 @@ test('POST /api/donations/update-payment-intent cancels pre-write disconnects, s
 	assert.equal(store2.stripeWrites.length, 2);
 	assert.equal(store2.stripeIntent.amount, 2500);
 	assert.equal(store2.donationRow.amount_total_cents, 2500);
+
+	// Duplicate/replayed revision equal to currentRevision is also rejected with 409 and 0 writes
+	const duplicateRevisionResult = await updateDonationPaymentIntent({
+		paymentIntentId: 'pi_disconnect_midwrite',
+		clientSecret: 'pi_disconnect_midwrite_secret',
+		revision: 2,
+		amount: 50,
+		donorName: 'Taylor',
+		donorEmail: 'taylor@example.com',
+		donorMessage: '',
+		requestAnonymity: false,
+		supabaseClient: store2.supabaseClient,
+		stripeClient: store2.stripeClient
+	});
+	assert.equal(duplicateRevisionResult.ok, false);
+	assert.equal(duplicateRevisionResult.status, 409);
+	assert.equal(store2.stripeWrites.length, 2);
+	assert.equal(store2.stripeIntent.amount, 2500);
+	assert.equal(store2.donationRow.amount_total_cents, 2500);
 });
 
 const ROOT_DIR = resolvePath(import.meta.dirname, '../../..');
@@ -811,6 +830,12 @@ const MOCK_STRIPE_JS_SOURCE = `(() => {
 							focus() {
 								mountedButton?.focus();
 								calls.push({ type: 'paymentElement.focus', stripeAccount });
+							},
+							update(elementUpdate = {}) {
+								if (mountedButton && typeof elementUpdate?.readOnly === 'boolean') {
+									mountedButton.disabled = elementUpdate.readOnly;
+								}
+								calls.push({ type: 'paymentElement.update', stripeAccount, elementUpdate });
 							},
 							destroy() {
 								mountedButton?.remove();
@@ -2034,6 +2059,11 @@ test('integrated Stripe Elements flow deduplicates overlapping submits and prote
 			await page.locator('#donor_email').isDisabled(),
 			true,
 			'Donor inputs must remain locked while browser redirect to return_url is pending'
+		);
+		assert.equal(
+			await page.locator('[data-stripe-mock-account="acct_main"]').isDisabled(),
+			true,
+			'Stripe Payment Element must remain readOnly while browser redirect to return_url is pending'
 		);
 
 		// Overlapping submit during pending redirect must be ignored completely

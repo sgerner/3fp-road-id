@@ -562,6 +562,7 @@
 			}
 
 			confirmingPayment = true;
+			paymentElement?.update?.({ readOnly: true });
 			const { error: stripeError } = await stripe.confirmPayment({
 				elements,
 				clientSecret: paymentIntentClientSecret,
@@ -576,6 +577,7 @@
 
 			if (stripeError) {
 				confirmingPayment = false;
+				paymentElement?.update?.({ readOnly: false });
 				throw new Error(stripeError.message || 'Unable to confirm payment.');
 			}
 
@@ -584,6 +586,7 @@
 		} catch (err) {
 			if (currentCheckoutGeneration === checkoutGeneration && isMounted) {
 				confirmingPayment = false;
+				paymentElement?.update?.({ readOnly: false });
 				error = err?.message || 'Unable to confirm payment.';
 			}
 		} finally {
