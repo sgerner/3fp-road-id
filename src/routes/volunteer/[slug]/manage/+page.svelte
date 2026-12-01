@@ -484,7 +484,8 @@
 		const recordedHours = toNumber(
 			row?.hours_recorded ?? row?.hours_logged ?? row?.confirmed_hours ?? row?.hours
 		);
-		const confirmedAtRaw = row?.confirmed_at ?? row?.confirmedAt ?? null;
+		const confirmedAtRaw =
+			row?.confirmed_at !== undefined ? row.confirmed_at : (row?.confirmedAt ?? null);
 		return {
 			id,
 			signupId: signupId ? String(signupId) : null,
@@ -678,6 +679,89 @@
 	/** @type {any[]} */
 	let statusEmailFailures = $state([]);
 
+	/** @type {Map<string, string>} */
+	const pendingStatusIntents = new Map();
+
+	/**
+	 * @param {string} assignmentId
+	 */
+	async function loadPersistedAssignmentFromApi(assignmentId) {
+		const response = await fetch(
+			`/api/v1/volunteer-signup-shifts/${encodeURIComponent(assignmentId)}`,
+			{ cache: 'no-store' }
+		);
+		let payload = null;
+		const raw = await response.text();
+		if (raw) {
+			try {
+				payload = JSON.parse(raw);
+			} catch {
+				payload = null;
+			}
+		}
+		if (response.status === 404) {
+			return null;
+		}
+		if (!response.ok) {
+			throw new Error(
+				payload?.error || response.statusText || 'Unable to verify saved assignment status.'
+			);
+		}
+		return payload?.data ?? null;
+	}
+
+	/**
+	 * @param {string} assignmentId
+	 * @param {any} persistedRow
+	 */
+	function applyPersistedAssignmentState(assignmentId, persistedRow) {
+		const targetId = String(assignmentId);
+		const current = findCurrentAssignmentSnapshot(volunteers, targetId);
+		if (!current) {
+			return { changed: false, volunteer: null, assignment: null };
+		}
+
+		if (persistedRow === null || persistedRow === undefined) {
+			const nextAssignments = (current.volunteer.assignments ?? []).filter(
+				(/** @type {any} */ item) => String(item.id) !== targetId
+			);
+			const updatedVolunteer = updateVolunteerState(current.volunteer.id, {
+				assignments: nextAssignments,
+				signup: current.volunteer.signup
+			});
+			return { changed: true, volunteer: updatedVolunteer, assignment: null };
+		}
+
+		const normalized = normalizeAssignment({
+			...current.assignment,
+			...(typeof persistedRow === 'object' ? persistedRow : {})
+		});
+		if (!normalized) {
+			return { changed: false, volunteer: current.volunteer, assignment: current.assignment };
+		}
+
+		const statusChanged =
+			normalizeAssignmentStatus(current.assignment.status) !==
+			normalizeAssignmentStatus(normalized.status);
+		const shiftChanged =
+			String(current.assignment.shiftId ?? '') !== String(normalized.shiftId ?? '');
+
+		const nextAssignments = sortAssignmentsByStart(
+			(current.volunteer.assignments ?? []).map((/** @type {any} */ item) =>
+				String(item.id) === targetId ? normalized : item
+			)
+		);
+		const updatedVolunteer = updateVolunteerState(current.volunteer.id, {
+			assignments: nextAssignments,
+			signup: current.volunteer.signup
+		});
+		return {
+			changed: statusChanged || shiftChanged,
+			volunteer: updatedVolunteer,
+			assignment: normalized
+		};
+	}
+
 	const statusEmailCoordinator = createStatusEmailCoordinator({
 		getVolunteers: () => volunteers,
 		getFailures: () => statusEmailFailures,
@@ -685,6 +769,8 @@
 			statusEmailFailures = nextFailures;
 		},
 		sendEmail,
+		loadPersistedAssignment: loadPersistedAssignmentFromApi,
+		applyPersistedAssignment: applyPersistedAssignmentState,
 		emailStatusTriggers,
 		onSendSuccess: (details) => {
 			addActivityEntry(`Sent ${details.status} email to ${details.volunteerName}.`);
@@ -709,6 +795,9 @@
 				title: `Retry failed for ${entry.volunteerName}`,
 				description: nextError
 			});
+		},
+		onRetryDiscarded: (entry) => {
+			addActivityEntry(`Skipped outdated ${entry.status} email retry for ${entry.volunteerName}.`);
 		}
 	});
 
@@ -940,50 +1029,60 @@
 	 */
 	async function updateAssignmentStatus(assignmentId, status) {
 		if (!assignmentId) return;
-		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, assignmentId);
+		const targetId = String(assignmentId);
+		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, targetId);
 		if (!initialSnapshot) return;
 
 		const fallbackVolunteerName = initialSnapshot.volunteer.name;
-		const mutationSeq = statusEmailCoordinator.beginMutation(assignmentId);
+		pendingStatusIntents.set(targetId, status);
 
 		try {
-			const response = await updateVolunteerSignupShift(assignmentId, { status });
-			if (!statusEmailCoordinator.canCommitMutation(assignmentId, mutationSeq)) {
+			const outcome = await statusEmailCoordinator.mutateAssignment({
+				assignmentId: targetId,
+				performWrite: async ({ beforeSnapshot, preconditions }) => {
+					const response = await updateVolunteerSignupShift(
+						targetId,
+						{ status },
+						preconditions ? { query: preconditions } : undefined
+					);
+					const payload = response?.data ?? response;
+					return {
+						action: 'update',
+						row:
+							payload && typeof payload === 'object'
+								? { ...beforeSnapshot.assignment, status, ...payload }
+								: { ...beforeSnapshot.assignment, status }
+					};
+				}
+			});
+
+			if (outcome.isLatest) {
+				pendingStatusIntents.delete(targetId);
+			}
+
+			if (outcome.status === 'missing' || outcome.status === 'superseded') {
 				return;
 			}
 
-			const currentSnapshot = findCurrentAssignmentSnapshot(volunteers, assignmentId);
-			if (!currentSnapshot) return;
+			if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+				addActivityEntry(
+					`Refreshed ${fallbackVolunteerName}'s shift after another update changed it.`
+				);
+				toaster.error({
+					title: 'Shift changed before save',
+					description: `Refreshed ${fallbackVolunteerName}'s shift to match the latest saved status.`
+				});
+				return;
+			}
 
-			const previousStatus = currentSnapshot.assignment.status;
-			const payload = response?.data ?? response;
-			const updatedAssignment = normalizeAssignment(
-				payload && typeof payload === 'object'
-					? { ...currentSnapshot.assignment, status, ...payload }
-					: { ...currentSnapshot.assignment, status }
-			);
-			if (!updatedAssignment) return;
+			const updatedVolunteer = outcome.applied?.volunteer ?? outcome.snapshot?.volunteer;
+			const updatedAssignment = outcome.applied?.assignment ?? outcome.snapshot?.assignment;
+			if (!updatedVolunteer || !updatedAssignment) return;
 
-			const statusChanged =
-				normalizeAssignmentStatus(previousStatus) !==
-				normalizeAssignmentStatus(updatedAssignment.status);
-			const shiftChanged =
-				String(currentSnapshot.assignment.shiftId ?? '') !==
-				String(updatedAssignment.shiftId ?? '');
+			const volunteerName = updatedVolunteer.name || fallbackVolunteerName;
+			const statusChanged = outcome.beforeSnapshot?.status !== outcome.snapshot?.status;
 
-			const nextAssignments = currentSnapshot.volunteer.assignments.map((/** @type {any} */ a) =>
-				a.id === assignmentId ? updatedAssignment : a
-			);
-			const updatedVolunteer = updateVolunteerState(currentSnapshot.volunteer.id, {
-				assignments: nextAssignments
-			});
-
-			const nextRevision =
-				statusChanged || shiftChanged
-					? statusEmailCoordinator.advanceRevision(assignmentId)
-					: statusEmailCoordinator.getRevision(assignmentId);
-
-			addActivityEntry(`Set status to ${status} for ${currentSnapshot.volunteer.name}'s shift.`);
+			addActivityEntry(`Set status to ${status} for ${volunteerName}'s shift.`);
 
 			if (statusChanged) {
 				if (
@@ -993,18 +1092,21 @@
 					await sendShiftStatusEmailInline({
 						volunteer: updatedVolunteer,
 						assignment: updatedAssignment,
-						revision: nextRevision
+						revision: outcome.revision
 					});
 				} else {
 					statusEmailCoordinator.pruneStaleFailures();
 					toaster.success({
 						title: sendStatusNotifications
-							? `Updated shift status for ${currentSnapshot.volunteer.name}.`
-							: `Updated ${currentSnapshot.volunteer.name} (status emails muted).`
+							? `Updated shift status for ${volunteerName}.`
+							: `Updated ${volunteerName} (status emails muted).`
 					});
 				}
 			}
 		} catch (error) {
+			if (pendingStatusIntents.get(targetId) === status) {
+				pendingStatusIntents.delete(targetId);
+			}
 			const err = /** @type {any} */ (error);
 			console.error(`Failed to set status to ${status}`, err);
 			addActivityEntry(`Failed to update status for ${fallbackVolunteerName}.`);
@@ -1039,7 +1141,8 @@
 		if (!volunteer) return;
 		const assignment = volunteer.assignments.find((/** @type {any} */ a) => a.id === assignmentId);
 		if (!assignment) return;
-		const isWaitlisted = assignment.status === 'waitlisted';
+		const effectiveStatus = pendingStatusIntents.get(String(assignmentId)) ?? assignment.status;
+		const isWaitlisted = normalizeAssignmentStatus(effectiveStatus) === 'waitlisted';
 		updateAssignmentStatus(assignmentId, isWaitlisted ? 'pending' : 'waitlisted');
 	}
 
@@ -1049,47 +1152,63 @@
 	 */
 	async function setAssignmentPresent(assignmentId, status) {
 		if (!assignmentId) return;
+		const targetId = String(assignmentId);
 		const resolvedStatus =
 			typeof status === 'boolean' ? (status ? 'checked_in' : 'approved') : status;
-		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, assignmentId);
+		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, targetId);
 		if (!initialSnapshot) return;
 
 		const fallbackVolunteerName = initialSnapshot.volunteer.name;
-		const mutationSeq = statusEmailCoordinator.beginMutation(assignmentId);
+		pendingStatusIntents.set(targetId, resolvedStatus);
 
 		try {
-			const response = await updateVolunteerSignupShift(assignmentId, { status: resolvedStatus });
-			if (!statusEmailCoordinator.canCommitMutation(assignmentId, mutationSeq)) {
+			const outcome = await statusEmailCoordinator.mutateAssignment({
+				assignmentId: targetId,
+				performWrite: async ({ beforeSnapshot, preconditions }) => {
+					const response = await updateVolunteerSignupShift(
+						targetId,
+						{ status: resolvedStatus },
+						preconditions ? { query: preconditions } : undefined
+					);
+					const payload = response?.data ?? response;
+					return {
+						action: 'update',
+						row:
+							payload && typeof payload === 'object'
+								? { ...beforeSnapshot.assignment, status: resolvedStatus, ...payload }
+								: { ...beforeSnapshot.assignment, status: resolvedStatus }
+					};
+				}
+			});
+
+			if (outcome.isLatest) {
+				pendingStatusIntents.delete(targetId);
+			}
+
+			if (outcome.status === 'missing' || outcome.status === 'superseded') {
 				return;
 			}
 
-			const currentSnapshot = findCurrentAssignmentSnapshot(volunteers, assignmentId);
-			if (!currentSnapshot) return;
-
-			const previousStatus = currentSnapshot.assignment.status;
-			const payload = response?.data ?? response;
-			const updatedAssignment = normalizeAssignment(
-				payload && typeof payload === 'object'
-					? { ...currentSnapshot.assignment, status: resolvedStatus, ...payload }
-					: { ...currentSnapshot.assignment, status: resolvedStatus }
-			);
-			if (!updatedAssignment) return;
-
-			const statusChanged =
-				normalizeAssignmentStatus(previousStatus) !==
-				normalizeAssignmentStatus(updatedAssignment.status);
-
-			const nextAssignments = currentSnapshot.volunteer.assignments.map((/** @type {any} */ a) =>
-				a.id === assignmentId ? updatedAssignment : a
-			);
-			updateVolunteerState(currentSnapshot.volunteer.id, { assignments: nextAssignments });
-			if (statusChanged) {
-				statusEmailCoordinator.advanceRevision(assignmentId);
+			if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+				addActivityEntry(
+					`Refreshed ${fallbackVolunteerName}'s shift after another update changed it.`
+				);
+				toaster.error({
+					title: 'Shift changed before save',
+					description: `Refreshed ${fallbackVolunteerName}'s shift to match the latest saved status.`
+				});
+				return;
 			}
-			addActivityEntry(
-				`Set status to ${resolvedStatus} for ${currentSnapshot.volunteer.name}'s shift.`
-			);
+
+			const volunteerName =
+				outcome.applied?.volunteer?.name ??
+				outcome.snapshot?.volunteer?.name ??
+				fallbackVolunteerName;
+			addActivityEntry(`Set status to ${resolvedStatus} for ${volunteerName}'s shift.`);
 		} catch (error) {
+			if (pendingStatusIntents.get(targetId) === resolvedStatus) {
+				pendingStatusIntents.delete(targetId);
+			}
 			const err = /** @type {any} */ (error);
 			console.error(`Failed to set status to ${resolvedStatus}`, err);
 			addActivityEntry(`Failed to update status for ${fallbackVolunteerName}.`);
@@ -1133,18 +1252,30 @@
 		if (plan.action === 'delete') {
 			const targetId = plan.targetAssignment?.id ? String(plan.targetAssignment.id) : '';
 			if (!targetId) return;
-			const mutationSeq = statusEmailCoordinator.beginMutation(targetId);
+			pendingStatusIntents.delete(targetId);
 			try {
-				await deleteVolunteerSignupShift(targetId);
-				if (!statusEmailCoordinator.canCommitMutation(targetId, mutationSeq)) {
+				const outcome = await statusEmailCoordinator.mutateAssignment({
+					assignmentId: targetId,
+					performWrite: async ({ preconditions }) => {
+						await deleteVolunteerSignupShift(
+							targetId,
+							preconditions ? { query: preconditions } : undefined
+						);
+						return { action: 'delete', row: null };
+					}
+				});
+				if (outcome.status === 'missing' || outcome.status === 'superseded') {
+					return;
+				}
+				if (outcome.status === 'conflict') {
+					addActivityEntry(`Refreshed ${volunteer.name}'s shift after another update changed it.`);
+					toaster.error({
+						title: 'Shift changed before save',
+						description: `Refreshed ${volunteer.name}'s shift to match the latest saved state.`
+					});
 					return;
 				}
 				const currentVolunteer = volunteerById(id) ?? volunteer;
-				const nextAssignments = (currentVolunteer.assignments ?? []).filter(
-					(/** @type {any} */ a) => String(a.id) !== targetId
-				);
-				updateVolunteerState(id, { assignments: nextAssignments });
-				statusEmailCoordinator.advanceRevision(targetId);
 				addActivityEntry(`Removed ${currentVolunteer.name} from shift.`);
 				toaster.success({ title: `Removed ${currentVolunteer.name} from shift.` });
 			} catch (error) {
@@ -1164,38 +1295,39 @@
 
 		if (plan.action === 'update' && plan.targetAssignment?.id) {
 			const targetId = String(plan.targetAssignment.id);
-			const mutationSeq = statusEmailCoordinator.beginMutation(targetId);
 			try {
-				const response = await updateVolunteerSignupShift(targetId, {
-					shift_id: plan.targetShiftId
+				const outcome = await statusEmailCoordinator.mutateAssignment({
+					assignmentId: targetId,
+					performWrite: async ({ beforeSnapshot, preconditions }) => {
+						const response = await updateVolunteerSignupShift(
+							targetId,
+							{ shift_id: plan.targetShiftId },
+							preconditions ? { query: preconditions } : undefined
+						);
+						const payload = response?.data ??
+							response ?? { ...beforeSnapshot.assignment, shift_id: plan.targetShiftId };
+						return {
+							action: 'update',
+							row: {
+								...beforeSnapshot.assignment,
+								...(payload && typeof payload === 'object' ? payload : {}),
+								shift_id: plan.targetShiftId
+							}
+						};
+					}
 				});
-				if (!statusEmailCoordinator.canCommitMutation(targetId, mutationSeq)) {
+				if (outcome.status === 'missing' || outcome.status === 'superseded') {
 					return;
 				}
-				const currentVolunteer = volunteerById(id) ?? volunteer;
-				const currentAssignments = currentVolunteer.assignments ?? [];
-				const currentTarget =
-					currentAssignments.find((/** @type {any} */ a) => String(a.id) === targetId) ??
-					plan.targetAssignment;
-				const payload = response?.data ??
-					response ?? { ...currentTarget, shift_id: plan.targetShiftId };
-				const updatedTarget = normalizeAssignment({
-					...currentTarget,
-					...(payload && typeof payload === 'object' ? payload : {}),
-					shift_id: plan.targetShiftId
-				});
-				if (!updatedTarget) return;
-
-				const nextAssignments = sortAssignmentsByStart(
-					currentAssignments.map((/** @type {any} */ a) =>
-						String(a.id) === targetId ? updatedTarget : a
-					)
-				);
-				updateVolunteerState(id, {
-					assignments: nextAssignments,
-					signup: currentVolunteer.signup
-				});
-				statusEmailCoordinator.advanceRevision(targetId);
+				if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+					addActivityEntry(`Refreshed ${volunteer.name}'s shift after another update changed it.`);
+					toaster.error({
+						title: 'Shift changed before save',
+						description: `Refreshed ${volunteer.name}'s shift to match the latest saved state.`
+					});
+					return;
+				}
+				const currentVolunteer = outcome.applied?.volunteer ?? volunteerById(id) ?? volunteer;
 				addActivityEntry(`Moved ${currentVolunteer.name} to ${shift.optionLabel}.`);
 				toaster.success({ title: `Moved ${currentVolunteer.name} to ${shift.optionLabel}.` });
 			} catch (error) {

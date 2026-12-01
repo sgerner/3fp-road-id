@@ -498,21 +498,73 @@ export function isAssignmentRevisionCurrent(snapshot, context) {
 	return true;
 }
 
+const VALID_VOLUNTEER_SHIFT_SIGNUP_STATUSES = new Set([
+	'registered',
+	'pending',
+	'approved',
+	'waitlisted',
+	'declined',
+	'cancelled',
+	'checked_in',
+	'no_show',
+	'confirmed'
+]);
+
 /**
- * Coordinates per-assignment revisions, inline status-email sends, failure tracking,
- * and validated retries so stale completions can never surface or resend obsolete emails.
+ * Builds equality preconditions (`?status=eq.<storedStatus>&shift_id=eq.<shiftId>`) for
+ * compare-and-swap updates against `volunteer_signup_shifts` so stale delayed writes
+ * cannot overwrite newer persisted state.
+ *
+ * @param {any} assignment
+ * @returns {Record<string, string> | null}
+ */
+export function buildAssignmentWritePreconditions(assignment) {
+	if (!assignment || typeof assignment !== 'object') return null;
+
+	/** @type {Record<string, string>} */
+	const query = {};
+	const rawStatus =
+		assignment?.status !== null && assignment?.status !== undefined
+			? String(assignment.status).trim()
+			: '';
+	const normalizedStatus = normalizeAssignmentStatus(rawStatus);
+	const persistedStatus = VALID_VOLUNTEER_SHIFT_SIGNUP_STATUSES.has(rawStatus)
+		? rawStatus
+		: VALID_VOLUNTEER_SHIFT_SIGNUP_STATUSES.has(normalizedStatus)
+			? normalizedStatus
+			: '';
+	if (persistedStatus) {
+		query.status = `eq.${persistedStatus}`;
+	}
+
+	const rawShiftId =
+		assignment?.shiftId ?? assignment?.shift_id ?? assignment?.volunteer_shift_id ?? null;
+	if (rawShiftId !== null && rawShiftId !== undefined && String(rawShiftId).trim()) {
+		query.shift_id = `eq.${String(rawShiftId).trim()}`;
+	}
+
+	return Object.keys(query).length > 0 ? query : null;
+}
+
+/**
+ * Coordinates per-assignment persistence ordering, revisions, inline status-email sends,
+ * failure tracking, stored-state reconciliation, and validated retries so stale writes or
+ * stale completions can never overwrite newer rows or send obsolete emails.
  *
  * @param {{
  *   getVolunteers: () => any[],
  *   getFailures: () => any[],
  *   setFailures: (failures: any[]) => void,
  *   sendEmail: (payload: any) => Promise<any>,
+ *   loadPersistedAssignment?: (assignmentId: string) => Promise<any>,
+ *   applyPersistedAssignment?: (assignmentId: string, persistedRow: any) => any,
  *   emailStatusTriggers?: Set<string>,
  *   createFailureId?: () => string,
  *   onSendSuccess?: (details: any) => void,
  *   onSendFailure?: (failure: any, error: unknown) => void,
  *   onRetrySuccess?: (entry: any) => void,
- *   onRetryFailure?: (entry: any, errorMessage: string) => void
+ *   onRetryFailure?: (entry: any, errorMessage: string) => void,
+ *   onRetryDiscarded?: (entry: any) => void
  * }} options
  */
 export function createStatusEmailCoordinator({
@@ -520,6 +572,8 @@ export function createStatusEmailCoordinator({
 	getFailures,
 	setFailures,
 	sendEmail,
+	loadPersistedAssignment = undefined,
+	applyPersistedAssignment = undefined,
 	emailStatusTriggers = undefined,
 	createFailureId = () =>
 		globalThis?.crypto?.randomUUID?.() ??
@@ -527,12 +581,19 @@ export function createStatusEmailCoordinator({
 	onSendSuccess = undefined,
 	onSendFailure = undefined,
 	onRetrySuccess = undefined,
-	onRetryFailure = undefined
+	onRetryFailure = undefined,
+	onRetryDiscarded = undefined
 }) {
 	/** @type {Map<string, number>} */
 	const assignmentRevisions = new Map();
 	/** @type {Map<string, number>} */
+	const latestRequestedSeq = new Map();
+	/** @type {Map<string, number>} */
 	const latestCommittedSeq = new Map();
+	/** @type {Map<string, Promise<void>>} */
+	const mutationQueues = new Map();
+	/** @type {Map<string, number>} */
+	const activeMutationCount = new Map();
 	let mutationCounter = 0;
 
 	/**
@@ -568,12 +629,27 @@ export function createStatusEmailCoordinator({
 	}
 
 	/**
-	 * @param {string | null | undefined} _assignmentId
+	 * @param {string | null | undefined} assignmentId
 	 * @returns {number}
 	 */
-	function beginMutation(_assignmentId) {
+	function beginMutation(assignmentId) {
 		mutationCounter += 1;
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (id) {
+			latestRequestedSeq.set(id, mutationCounter);
+		}
 		return mutationCounter;
+	}
+
+	/**
+	 * @param {string | null | undefined} assignmentId
+	 * @param {number} seq
+	 * @returns {boolean}
+	 */
+	function isLatestMutation(assignmentId, seq) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) return false;
+		return (latestRequestedSeq.get(id) ?? 0) === seq;
 	}
 
 	/**
@@ -601,6 +677,348 @@ export function createStatusEmailCoordinator({
 		assignmentRevisions.set(id, nextRevision);
 		pruneStaleFailures();
 		return nextRevision;
+	}
+
+	/**
+	 * Serializes persistence operations for the same `assignmentId` in FIFO order so
+	 * earlier writes cannot execute or overwrite newer writes out of sequence.
+	 *
+	 * @template T
+	 * @param {string | null | undefined} assignmentId
+	 * @param {(ctx: { seq: number, isLatest: () => boolean, canCommit: () => boolean }) => Promise<T>} worker
+	 * @returns {Promise<T>}
+	 */
+	function enqueueMutation(assignmentId, worker) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		const seq = beginMutation(id);
+		if (!id) {
+			return Promise.resolve().then(() =>
+				worker({
+					seq,
+					isLatest: () => false,
+					canCommit: () => false
+				})
+			);
+		}
+
+		activeMutationCount.set(id, (activeMutationCount.get(id) ?? 0) + 1);
+		const previous = mutationQueues.get(id) ?? Promise.resolve();
+		const run = previous
+			.catch(() => {})
+			.then(() =>
+				worker({
+					seq,
+					isLatest: () => isLatestMutation(id, seq),
+					canCommit: () => canCommitMutation(id, seq)
+				})
+			);
+
+		const settled = run
+			.then(
+				() => {},
+				() => {}
+			)
+			.finally(() => {
+				const remaining = (activeMutationCount.get(id) ?? 1) - 1;
+				if (remaining <= 0) {
+					activeMutationCount.delete(id);
+					if (mutationQueues.get(id) === settled) {
+						mutationQueues.delete(id);
+					}
+				} else {
+					activeMutationCount.set(id, remaining);
+				}
+			});
+
+		mutationQueues.set(id, settled);
+		return run;
+	}
+
+	/**
+	 * Waits for all queued local persistence mutations on `assignmentId` to settle.
+	 *
+	 * @param {string | null | undefined} assignmentId
+	 * @returns {Promise<void>}
+	 */
+	async function waitForPendingMutations(assignmentId) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) return;
+		while (mutationQueues.has(id)) {
+			const pending = mutationQueues.get(id);
+			if (!pending) break;
+			await pending;
+		}
+	}
+
+	/**
+	 * Reconciles local `volunteers` state and assignment revision with the authoritative
+	 * persisted row (fetched via `loadPersistedAssignment` or supplied from a `409` conflict).
+	 *
+	 * @param {string | null | undefined} assignmentId
+	 * @param {{
+	 *   persistedRow?: any,
+	 *   hasPersistedRow?: boolean,
+	 *   mutationSeq?: number
+	 * }} [override]
+	 */
+	async function reconcileAssignment(assignmentId, override = undefined) {
+		const id = assignmentId !== null && assignmentId !== undefined ? String(assignmentId) : '';
+		if (!id) {
+			return { reconciled: false, changed: false, snapshot: null };
+		}
+
+		const inMutationLock = typeof override?.mutationSeq === 'number';
+		const seqAtStart = latestRequestedSeq.get(id) ?? 0;
+		let persistedRow = override?.persistedRow;
+		let hasRow = Boolean(override?.hasPersistedRow);
+
+		if (!hasRow) {
+			if (typeof loadPersistedAssignment !== 'function') {
+				pruneStaleFailures();
+				return {
+					reconciled: false,
+					changed: false,
+					snapshot: findCurrentAssignmentSnapshot(getVolunteers(), id)
+				};
+			}
+			persistedRow = await loadPersistedAssignment(id);
+			hasRow = true;
+		}
+
+		if (inMutationLock) {
+			const committed = latestCommittedSeq.get(id) ?? 0;
+			if (/** @type {number} */ (override?.mutationSeq) < committed) {
+				pruneStaleFailures();
+				return {
+					reconciled: false,
+					changed: false,
+					snapshot: findCurrentAssignmentSnapshot(getVolunteers(), id)
+				};
+			}
+			latestCommittedSeq.set(id, /** @type {number} */ (override?.mutationSeq));
+		} else if ((latestRequestedSeq.get(id) ?? 0) !== seqAtStart) {
+			return {
+				reconciled: false,
+				changed: false,
+				snapshot: findCurrentAssignmentSnapshot(getVolunteers(), id)
+			};
+		}
+
+		const liveBefore = findCurrentAssignmentSnapshot(getVolunteers(), id);
+		if (persistedRow === null || persistedRow === undefined) {
+			if (liveBefore && typeof applyPersistedAssignment === 'function') {
+				applyPersistedAssignment(id, null);
+				advanceRevision(id);
+				return { reconciled: true, changed: true, snapshot: null };
+			}
+			pruneStaleFailures();
+			return { reconciled: true, changed: false, snapshot: liveBefore };
+		}
+
+		const persistedStatus = normalizeAssignmentStatus(
+			persistedRow?.status ?? persistedRow?.attendance_status ?? ''
+		);
+		const rawShiftId =
+			persistedRow?.shift_id ?? persistedRow?.volunteer_shift_id ?? persistedRow?.shiftId ?? null;
+		const persistedShiftId =
+			rawShiftId !== null && rawShiftId !== undefined ? String(rawShiftId) : '';
+
+		const diverged =
+			!liveBefore ||
+			liveBefore.status !== persistedStatus ||
+			liveBefore.shiftId !== persistedShiftId;
+
+		if (diverged && typeof applyPersistedAssignment === 'function') {
+			applyPersistedAssignment(id, persistedRow);
+			advanceRevision(id);
+			return {
+				reconciled: true,
+				changed: true,
+				snapshot: findCurrentAssignmentSnapshot(getVolunteers(), id)
+			};
+		}
+
+		pruneStaleFailures();
+		return {
+			reconciled: true,
+			changed: false,
+			snapshot: findCurrentAssignmentSnapshot(getVolunteers(), id)
+		};
+	}
+
+	/**
+	 * Executes a per-assignment write inside the serialized persistence queue with
+	 * live CAS preconditions and automatic `409`/`404` stored-state reconciliation.
+	 *
+	 * @param {{
+	 *   assignmentId: string,
+	 *   performWrite: (ctx: {
+	 *     beforeSnapshot: NonNullable<ReturnType<typeof findCurrentAssignmentSnapshot>>,
+	 *     preconditions: Record<string, string> | null,
+	 *     seq: number,
+	 *     isLatest: () => boolean
+	 *   }) => Promise<{ action?: 'update' | 'delete', row?: any }>,
+	 *   applySuccess?: (ctx: {
+	 *     beforeSnapshot: NonNullable<ReturnType<typeof findCurrentAssignmentSnapshot>>,
+	 *     result: { action?: 'update' | 'delete', row?: any }
+	 *   }) => { changed?: boolean, volunteer?: any, assignment?: any } | void
+	 * }} params
+	 */
+	async function mutateAssignment({ assignmentId, performWrite, applySuccess = undefined }) {
+		const targetId = assignmentId ? String(assignmentId) : '';
+		if (!targetId) {
+			return {
+				status: 'missing',
+				seq: 0,
+				isLatest: false,
+				changed: false,
+				revision: 0,
+				beforeSnapshot: null,
+				snapshot: null
+			};
+		}
+
+		return enqueueMutation(targetId, async ({ seq, isLatest, canCommit }) => {
+			const beforeSnapshot = findCurrentAssignmentSnapshot(getVolunteers(), targetId);
+			if (!beforeSnapshot) {
+				return {
+					status: 'missing',
+					seq,
+					isLatest: isLatest(),
+					changed: false,
+					revision: getRevision(targetId),
+					beforeSnapshot: null,
+					snapshot: null
+				};
+			}
+
+			const preconditions = buildAssignmentWritePreconditions(beforeSnapshot.assignment);
+			try {
+				const result = await performWrite({
+					beforeSnapshot,
+					preconditions,
+					seq,
+					isLatest
+				});
+				if (!canCommit()) {
+					pruneStaleFailures();
+					return {
+						status: 'superseded',
+						seq,
+						isLatest: false,
+						changed: false,
+						revision: getRevision(targetId),
+						beforeSnapshot,
+						snapshot: findCurrentAssignmentSnapshot(getVolunteers(), targetId)
+					};
+				}
+
+				/** @type {any} */
+				let applied = null;
+				if (typeof applySuccess === 'function') {
+					applied = applySuccess({ beforeSnapshot, result });
+				} else if (typeof applyPersistedAssignment === 'function') {
+					if (result?.action === 'delete') {
+						applied = applyPersistedAssignment(targetId, null);
+					} else {
+						applied = applyPersistedAssignment(targetId, result?.row ?? null);
+					}
+				}
+
+				const afterSnapshot = findCurrentAssignmentSnapshot(getVolunteers(), targetId);
+				const changed =
+					Boolean(applied?.changed) ||
+					!afterSnapshot ||
+					afterSnapshot.status !== beforeSnapshot.status ||
+					afterSnapshot.shiftId !== beforeSnapshot.shiftId;
+				const nextRevision = changed ? advanceRevision(targetId) : getRevision(targetId);
+				if (!changed) {
+					pruneStaleFailures();
+				}
+
+				const latest = isLatest();
+				return {
+					status: latest ? 'committed' : 'superseded',
+					seq,
+					isLatest: latest,
+					changed,
+					revision: nextRevision,
+					beforeSnapshot,
+					snapshot: afterSnapshot,
+					applied
+				};
+			} catch (error) {
+				const err = /** @type {any} */ (error);
+				if (err?.status === 409 || err?.status === 404) {
+					const hasConflictRow =
+						err?.status === 409 &&
+						err?.payload &&
+						typeof err.payload === 'object' &&
+						Object.hasOwn(err.payload, 'data');
+					let reconciled = null;
+					try {
+						reconciled = await reconcileAssignment(targetId, {
+							persistedRow: hasConflictRow ? err.payload.data : undefined,
+							hasPersistedRow: hasConflictRow,
+							mutationSeq: seq
+						});
+					} catch {
+						pruneStaleFailures();
+					}
+					const latest = isLatest();
+					const afterSnapshot = findCurrentAssignmentSnapshot(getVolunteers(), targetId);
+					if (
+						err?.status === 404 &&
+						!reconciled?.changed &&
+						afterSnapshot &&
+						typeof loadPersistedAssignment === 'function'
+					) {
+						if (!latest) {
+							return {
+								status: 'superseded',
+								error: err,
+								seq,
+								isLatest: false,
+								changed: false,
+								revision: getRevision(targetId),
+								beforeSnapshot,
+								snapshot: afterSnapshot
+							};
+						}
+						throw error;
+					}
+					return {
+						status: !latest
+							? 'superseded'
+							: err?.status === 409 || afterSnapshot
+								? 'conflict'
+								: 'not_found',
+						error: err,
+						seq,
+						isLatest: latest,
+						changed: Boolean(reconciled?.changed),
+						revision: getRevision(targetId),
+						beforeSnapshot,
+						snapshot: afterSnapshot,
+						reconciled
+					};
+				}
+
+				if (!isLatest()) {
+					return {
+						status: 'superseded',
+						error: err,
+						seq,
+						isLatest: false,
+						changed: false,
+						revision: getRevision(targetId),
+						beforeSnapshot,
+						snapshot: findCurrentAssignmentSnapshot(getVolunteers(), targetId)
+					};
+				}
+				throw error;
+			}
+		});
 	}
 
 	/**
@@ -640,7 +1058,7 @@ export function createStatusEmailCoordinator({
 			shiftId: targetShiftId
 		};
 
-		if (!isCurrent(snapshot)) {
+		if ((activeMutationCount.get(targetId) ?? 0) > 0 || !isCurrent(snapshot)) {
 			pruneStaleFailures();
 			return { status: 'stale' };
 		}
@@ -651,7 +1069,7 @@ export function createStatusEmailCoordinator({
 
 		try {
 			await sendEmail(emailPayload);
-			if (!isCurrent(snapshot)) {
+			if ((activeMutationCount.get(targetId) ?? 0) > 0 || !isCurrent(snapshot)) {
 				pruneStaleFailures();
 				return { status: 'stale' };
 			}
@@ -664,7 +1082,7 @@ export function createStatusEmailCoordinator({
 			});
 			return { status: 'sent' };
 		} catch (error) {
-			if (!isCurrent(snapshot)) {
+			if ((activeMutationCount.get(targetId) ?? 0) > 0 || !isCurrent(snapshot)) {
 				pruneStaleFailures();
 				return { status: 'stale' };
 			}
@@ -695,6 +1113,9 @@ export function createStatusEmailCoordinator({
 	}
 
 	/**
+	 * Reconciles authoritative persisted state before retrying a failed status email,
+	 * and revalidates revision/tracking when deferred in-flight retries settle.
+	 *
 	 * @param {string} failureId
 	 */
 	async function retryStatusEmail(failureId) {
@@ -705,6 +1126,7 @@ export function createStatusEmailCoordinator({
 
 		if (!isCurrent(entry)) {
 			setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+			onRetryDiscarded?.(entry);
 			return { status: 'discarded' };
 		}
 
@@ -713,15 +1135,73 @@ export function createStatusEmailCoordinator({
 		);
 
 		try {
-			await sendEmail(entry.emailPayload);
-			setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
-			if (isCurrent(entry)) {
-				onRetrySuccess?.(entry);
+			while (true) {
+				await waitForPendingMutations(entry.assignmentId);
+				if (!getFailures().some((item) => item.id === failureId) || !isCurrent(entry)) {
+					setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+					if (!isCurrent(entry)) {
+						onRetryDiscarded?.(entry);
+					}
+					return { status: 'discarded' };
+				}
+
+				const rec = await reconcileAssignment(entry.assignmentId);
+				if (rec.reconciled || typeof loadPersistedAssignment !== 'function') {
+					break;
+				}
 			}
+
+			if (!getFailures().some((item) => item.id === failureId) || !isCurrent(entry)) {
+				setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+				if (!isCurrent(entry)) {
+					onRetryDiscarded?.(entry);
+				}
+				return { status: 'discarded' };
+			}
+		} catch (reconcileError) {
+			const stillTracked = getFailures().some((item) => item.id === failureId);
+			if (!stillTracked || !isCurrent(entry)) {
+				setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+				if (!isCurrent(entry)) {
+					onRetryDiscarded?.(entry);
+				}
+				return { status: 'discarded' };
+			}
+
+			const err = /** @type {any} */ (reconcileError);
+			const nextError = err?.message || 'Unable to verify saved assignment status before retrying.';
+			setFailures(
+				getFailures().map((item) =>
+					item.id === failureId ? { ...item, retrying: false, error: nextError } : item
+				)
+			);
+			onRetryFailure?.(entry, nextError);
+			return { status: 'failed', error: nextError };
+		}
+
+		try {
+			await sendEmail(entry.emailPayload);
+			const stillTracked = getFailures().some((item) => item.id === failureId);
+			const stillCurrent =
+				(activeMutationCount.get(entry.assignmentId) ?? 0) === 0 && isCurrent(entry);
+			setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+			if (!stillTracked || !stillCurrent) {
+				if (!stillCurrent) {
+					onRetryDiscarded?.(entry);
+				}
+				return { status: 'discarded' };
+			}
+			onRetrySuccess?.(entry);
 			return { status: 'sent' };
 		} catch (error) {
-			if (!isCurrent(entry)) {
+			const stillTracked = getFailures().some((item) => item.id === failureId);
+			const stillCurrent =
+				(activeMutationCount.get(entry.assignmentId) ?? 0) === 0 && isCurrent(entry);
+			if (!stillTracked || !stillCurrent) {
 				setFailures(getFailures().filter((item) => item.id !== failureId && isCurrent(item)));
+				if (!stillCurrent) {
+					onRetryDiscarded?.(entry);
+				}
 				return { status: 'discarded' };
 			}
 
@@ -749,8 +1229,13 @@ export function createStatusEmailCoordinator({
 		isCurrent,
 		pruneStaleFailures,
 		beginMutation,
+		isLatestMutation,
 		canCommitMutation,
 		advanceRevision,
+		enqueueMutation,
+		waitForPendingMutations,
+		reconcileAssignment,
+		mutateAssignment,
 		sendStatusEmail,
 		retryStatusEmail,
 		dismissFailure

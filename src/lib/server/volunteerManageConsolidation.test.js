@@ -1,9 +1,60 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import {
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/** @type {any} */
+globalThis.__volunteerManageApiHarness = {
+	requestSupabase: null
+};
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		const normalizedSpecifier = specifier.endsWith('.js') ? specifier.slice(0, -3) : specifier;
+		if (specifier === '$app/env') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const browser = false; export const dev = false;'
+			};
+		}
+		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const TURNSTILE_ENABLED = "false";'
+			};
+		}
+		if (normalizedSpecifier === '#lib/server/supabaseClient') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const createRequestSupabaseClient = () => globalThis.__volunteerManageApiHarness.requestSupabase;'
+			};
+		}
+		if (normalizedSpecifier === '#lib/server/session') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const resolveVerifiedSession = async () => ({ accessToken: "verified-token", tokenPayload: { exp: Math.floor(Date.now() / 1000) + 3600 }, verified: true });'
+			};
+		}
+		if (
+			!context.parentURL?.includes('/node_modules/') &&
+			specifier.startsWith('#lib/') &&
+			!path.extname(specifier)
+		) {
+			return nextResolve(
+				pathToFileURL(path.join(repoRoot, 'src/lib', `${specifier.slice(5)}.js`)).href,
+				context
+			);
+		}
+		return nextResolve(specifier, context);
+	}
+});
+
+const {
+	buildAssignmentWritePreconditions,
 	buildImmediateBroadcastHistoryPayload,
 	buildVolunteerRosterCsv,
 	computeTargetVolunteerCount,
@@ -15,13 +66,19 @@ import {
 	formatCsvValue,
 	isAssignmentRevisionCurrent,
 	matchesAssignmentStatusFilter,
+	normalizeAssignmentStatus,
 	planTargetedShiftMove,
 	sanitizeCsvCellValue,
 	volunteerMatchesTargetStatuses
-} from '../volunteer/manage-utils.js';
-import { parseCsvRows } from './groupAccountingRules.js';
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+} = await import('../volunteer/manage-utils.js');
+const { parseCsvRows } = await import('./groupAccountingRules.js');
+const {
+	DELETE: deleteTableApi,
+	GET: getTableApi,
+	PUT: putTableApi
+} = await import('../../routes/api/v1/[...table]/+server.js');
+const { deleteVolunteerSignupShift, updateVolunteerSignupShift } =
+	await import('../services/volunteers.js');
 
 test('filterVolunteerAssignments filters multi-shift signups per assignment without hiding pending rows or leaking shifts', () => {
 	const shiftMap = new Map([
@@ -730,4 +787,847 @@ test('retryStatusEmail validates current assignment status, shift, and ABA revis
 		false
 	);
 	assert.equal(findCurrentAssignmentSnapshot(volunteers, 'asgn-carlos')?.status, 'approved');
+});
+
+/**
+ * Creates a stateful in-memory Supabase table mock for `volunteer_signup_shifts`
+ * with optional per-update DB execution gates so tests can reverse DB write and response order.
+ *
+ * @param {Record<string, any>[]} initialRows
+ * @param {{
+ *   beforeUpdate?: (ctx: { patch: Record<string, any>, filters: Array<{ op: string, col: string, val: any }> }) => Promise<void> | void,
+ *   beforeDelete?: (ctx: { filters: Array<{ op: string, col: string, val: any }> }) => Promise<void> | void
+ * }} [hooks]
+ */
+function createStatefulSignupShiftsSupabase(initialRows, hooks = {}) {
+	/** @type {Map<string, Record<string, any>>} */
+	const rows = new Map(initialRows.map((row) => [String(row.id), { ...row }]));
+
+	/**
+	 * @param {Record<string, any>} row
+	 * @param {Array<{ op: string, col: string, val: any }>} filters
+	 */
+	function matchesFilters(row, filters) {
+		return filters.every((f) => {
+			if (f.op === 'is') {
+				return (row[f.col] ?? null) === f.val;
+			}
+			return String(row[f.col] ?? '') === String(f.val ?? '');
+		});
+	}
+
+	const client = {
+		/** @param {string} tableName */
+		from(tableName) {
+			assert.equal(tableName, 'volunteer_signup_shifts');
+			return {
+				select() {
+					/** @type {Array<{ op: string, col: string, val: any }>} */
+					const filters = [];
+					/** @type {any} */
+					const builder = {
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						eq(col, val) {
+							filters.push({ op: 'eq', col, val });
+							return builder;
+						},
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						is(col, val) {
+							filters.push({ op: 'is', col, val });
+							return builder;
+						},
+						async maybeSingle() {
+							const matched = [...rows.values()].filter((row) => matchesFilters(row, filters));
+							return { data: matched[0] ? { ...matched[0] } : null, error: null, count: null };
+						},
+						async single() {
+							const matched = [...rows.values()].filter((row) => matchesFilters(row, filters));
+							if (!matched[0]) {
+								return { data: null, error: { code: 'PGRST116' }, count: null };
+							}
+							return { data: { ...matched[0] }, error: null, count: null };
+						}
+					};
+					return builder;
+				},
+				/** @param {Record<string, any>} patch */
+				update(patch) {
+					/** @type {Array<{ op: string, col: string, val: any }>} */
+					const filters = [];
+					/** @type {any} */
+					const builder = {
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						eq(col, val) {
+							filters.push({ op: 'eq', col, val });
+							return builder;
+						},
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						is(col, val) {
+							filters.push({ op: 'is', col, val });
+							return builder;
+						},
+						async select() {
+							if (hooks.beforeUpdate) {
+								await hooks.beforeUpdate({ patch: { ...patch }, filters: [...filters] });
+							}
+							/** @type {Record<string, any>[]} */
+							const updated = [];
+							for (const [id, current] of rows.entries()) {
+								if (matchesFilters(current, filters)) {
+									const next = { ...current, ...patch };
+									rows.set(id, next);
+									updated.push({ ...next });
+								}
+							}
+							return { data: updated, error: null };
+						}
+					};
+					return builder;
+				},
+				delete() {
+					/** @type {Array<{ op: string, col: string, val: any }>} */
+					const filters = [];
+					/** @type {any} */
+					const builder = {
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						eq(col, val) {
+							filters.push({ op: 'eq', col, val });
+							return builder;
+						},
+						/**
+						 * @param {string} col
+						 * @param {any} val
+						 */
+						is(col, val) {
+							filters.push({ op: 'is', col, val });
+							return builder;
+						},
+						async select() {
+							if (hooks.beforeDelete) {
+								await hooks.beforeDelete({ filters: [...filters] });
+							}
+							/** @type {Record<string, any>[]} */
+							const deleted = [];
+							for (const [id, current] of [...rows.entries()]) {
+								if (matchesFilters(current, filters)) {
+									rows.delete(id);
+									deleted.push({ ...current });
+								}
+							}
+							return { data: deleted, error: null };
+						}
+					};
+					return builder;
+				}
+			};
+		}
+	};
+
+	return {
+		client,
+		/** @param {string} id */
+		getPersistedRow(id) {
+			const row = rows.get(String(id));
+			return row ? { ...row } : null;
+		},
+		/**
+		 * @param {string} id
+		 * @param {Record<string, any> | null} nextRow
+		 */
+		setPersistedRow(id, nextRow) {
+			if (!nextRow) {
+				rows.delete(String(id));
+				return;
+			}
+			rows.set(String(id), { ...nextRow });
+		}
+	};
+}
+
+/**
+ * Dispatches `fetch('/api/v1/volunteer-signup-shifts/...')` directly to the real
+ * SvelteKit `GET`/`PUT` handlers in `src/routes/api/v1/[...table]/+server.js`.
+ */
+function createApiV1Fetch() {
+	/**
+	 * @param {string | URL | Request} input
+	 * @param {RequestInit} [init]
+	 */
+	return async function apiV1Fetch(input, init = {}) {
+		const rawUrl =
+			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+		const url = new URL(rawUrl, 'https://3fp.org');
+		const match = url.pathname.match(/^\/api\/v1\/(.+)$/);
+		assert.ok(match, `Unexpected URL in test fetch: ${url.pathname}`);
+		const tableParam = decodeURIComponent(match[1]);
+		const method = (init.method || 'GET').toUpperCase();
+		const request = new Request(url.toString(), {
+			method,
+			headers: init.headers,
+			body: init.body
+		});
+		const event = {
+			request,
+			url,
+			params: { table: tableParam },
+			cookies: {}
+		};
+		if (method === 'GET') {
+			return getTableApi(event);
+		}
+		if (method === 'PUT') {
+			return putTableApi(event);
+		}
+		if (method === 'DELETE') {
+			return deleteTableApi(event);
+		}
+		throw new Error(`Unsupported method in test fetch: ${method}`);
+	};
+}
+
+test('reversed database write/response order preserves latest status across persisted DB state, rendered state, and retry eligibility, and reconciles stored state before retry', async () => {
+	const emailStatusTriggers = new Set(['approved', 'waitlisted', 'declined']);
+	const apiFetch = createApiV1Fetch();
+
+	// ── Part A: Rapid same-coordinator Approve -> Waitlist with slow older write & fast newer write ──
+	const approveWriteGate = createDeferred();
+	let interceptFirstApprovedWrite = true;
+
+	const dbStoreA = createStatefulSignupShiftsSupabase(
+		[{ id: 'asgn-order-1', signup_id: 'signup-1', shift_id: 'shift-1', status: 'pending' }],
+		{
+			beforeUpdate: async ({ patch }) => {
+				if (interceptFirstApprovedWrite && patch.status === 'approved') {
+					interceptFirstApprovedWrite = false;
+					await approveWriteGate.promise;
+				}
+			}
+		}
+	);
+	globalThis.__volunteerManageApiHarness.requestSupabase = dbStoreA.client;
+
+	/** @type {any[]} */
+	let volunteersA = [
+		{
+			id: 'vol-order-1',
+			name: 'Maya Lin',
+			email: 'maya@example.org',
+			assignments: [{ id: 'asgn-order-1', shiftId: 'shift-1', status: 'pending' }]
+		}
+	];
+	/** @type {any[]} */
+	let failuresA = [];
+	/** @type {any[]} */
+	const sentEmailsA = [];
+	/** @type {'reject' | 'resolve'} */
+	let emailModeA = 'reject';
+
+	/**
+	 * @param {any[]} list
+	 * @param {string} assignmentId
+	 * @param {any} persistedRow
+	 */
+	function applyRowToVolunteers(list, assignmentId, persistedRow) {
+		return list.map((vol) => {
+			if (!vol.assignments.some((/** @type {any} */ a) => a.id === assignmentId)) return vol;
+			if (!persistedRow) {
+				return {
+					...vol,
+					assignments: vol.assignments.filter((/** @type {any} */ a) => a.id !== assignmentId)
+				};
+			}
+			const nextShiftId = String(persistedRow.shift_id ?? persistedRow.shiftId ?? '');
+			return {
+				...vol,
+				assignments: vol.assignments.map((/** @type {any} */ a) =>
+					a.id === assignmentId
+						? {
+								...a,
+								status: persistedRow.status,
+								shiftId: nextShiftId || a.shiftId
+							}
+						: a
+				)
+			};
+		});
+	}
+
+	const coordinatorA = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersA,
+		getFailures: () => failuresA,
+		setFailures: (next) => {
+			failuresA = next;
+		},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`, {
+				cache: 'no-store'
+			});
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersA = applyRowToVolunteers(volunteersA, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async (payload) => {
+			if (emailModeA === 'reject') {
+				throw new Error(`SES error for ${payload.status}`);
+			}
+			sentEmailsA.push(payload);
+			return { ok: true };
+		}
+	});
+
+	/**
+	 * @param {ReturnType<typeof createStatusEmailCoordinator>} coord
+	 * @param {() => any[]} getVols
+	 * @param {string} assignmentId
+	 * @param {string} nextStatus
+	 */
+	async function runStatusMutation(coord, getVols, assignmentId, nextStatus) {
+		const outcome = await coord.mutateAssignment({
+			assignmentId,
+			performWrite: async ({ beforeSnapshot, preconditions }) => {
+				const response = await updateVolunteerSignupShift(
+					assignmentId,
+					{ status: nextStatus },
+					{
+						fetch: apiFetch,
+						...(preconditions ? { query: preconditions } : {})
+					}
+				);
+				const payload = response?.data ?? response;
+				return {
+					action: 'update',
+					row:
+						payload && typeof payload === 'object'
+							? { ...beforeSnapshot.assignment, status: nextStatus, ...payload }
+							: { ...beforeSnapshot.assignment, status: nextStatus }
+				};
+			}
+		});
+
+		if (outcome.status !== 'committed' || !outcome.changed) {
+			return outcome;
+		}
+		const live = findCurrentAssignmentSnapshot(getVols(), assignmentId);
+		if (live && emailStatusTriggers.has(normalizeAssignmentStatus(live.assignment.status))) {
+			await coord.sendStatusEmail({
+				assignmentId,
+				shiftId: live.shiftId,
+				status: live.assignment.status,
+				volunteerName: live.volunteer.name,
+				volunteerEmail: live.volunteer.email,
+				emailPayload: {
+					to: live.volunteer.email,
+					status: normalizeAssignmentStatus(live.assignment.status),
+					subject: `Status: ${live.assignment.status}`
+				},
+				revision: outcome.revision
+			});
+		}
+		return outcome;
+	}
+
+	// Trigger Approve first (slow DB write) and immediately trigger Waitlist second (fast DB write)
+	const approvePromise = runStatusMutation(
+		coordinatorA,
+		() => volunteersA,
+		'asgn-order-1',
+		'approved'
+	);
+	const waitlistPromise = runStatusMutation(
+		coordinatorA,
+		() => volunteersA,
+		'asgn-order-1',
+		'waitlisted'
+	);
+
+	// Release slow Approve DB write after Waitlist was already requested
+	approveWriteGate.resolve();
+	const [approveOutcome, waitlistOutcome] = await Promise.all([approvePromise, waitlistPromise]);
+
+	assert.equal(approveOutcome.status, 'superseded');
+	assert.equal(waitlistOutcome.status, 'committed');
+	assert.equal(dbStoreA.getPersistedRow('asgn-order-1')?.status, 'waitlisted');
+	assert.equal(findCurrentAssignmentSnapshot(volunteersA, 'asgn-order-1')?.status, 'waitlisted');
+	assert.equal(failuresA.length, 1);
+	assert.equal(failuresA[0].status, 'waitlisted');
+
+	// ── Part B: Concurrent out-of-order DB write & response arrival across two writers hitting PUT /api/v1/[...table] ──
+	// Request 1 (Approve from pending) enters PUT first, stalls BEFORE DB write;
+	// Request 2 (Waitlist from pending) enters PUT second, writes to DB FIRST and responds FIRST;
+	// Delayed Request 1 then hits DB SECOND -> CAS precondition rejects stale overwrite with 409 + current row!
+	const delayedApproveDbGate = createDeferred();
+	const approveEnteredPut = createDeferred();
+	let stallApproveOnce = true;
+
+	const dbStoreB = createStatefulSignupShiftsSupabase(
+		[{ id: 'asgn-order-2', signup_id: 'signup-2', shift_id: 'shift-1', status: 'pending' }],
+		{
+			beforeUpdate: async ({ patch }) => {
+				if (stallApproveOnce && patch.status === 'approved') {
+					stallApproveOnce = false;
+					approveEnteredPut.resolve();
+					await delayedApproveDbGate.promise;
+				}
+			}
+		}
+	);
+	globalThis.__volunteerManageApiHarness.requestSupabase = dbStoreB.client;
+
+	/** @type {any[]} */
+	let volunteersTab1 = [
+		{
+			id: 'vol-order-2',
+			name: 'Elena Vance',
+			email: 'elena@example.org',
+			assignments: [{ id: 'asgn-order-2', shiftId: 'shift-1', status: 'pending' }]
+		}
+	];
+	/** @type {any[]} */
+	let volunteersTab2 = structuredClone(volunteersTab1);
+	/** @type {any[]} */
+	let failuresTab1 = [];
+	/** @type {any[]} */
+	let failuresTab2 = [];
+	/** @type {any[]} */
+	const deliveredTab2 = [];
+	/** @type {'reject' | 'resolve'} */
+	let tab2EmailMode = 'reject';
+
+	const coordinatorTab1 = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersTab1,
+		getFailures: () => failuresTab1,
+		setFailures: (next) => {
+			failuresTab1 = next;
+		},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`);
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersTab1 = applyRowToVolunteers(volunteersTab1, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async () => ({ ok: true })
+	});
+
+	const coordinatorTab2 = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersTab2,
+		getFailures: () => failuresTab2,
+		setFailures: (next) => {
+			failuresTab2 = next;
+		},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`);
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersTab2 = applyRowToVolunteers(volunteersTab2, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async (payload) => {
+			if (tab2EmailMode === 'reject') {
+				throw new Error('SES transient failure');
+			}
+			deliveredTab2.push(payload);
+			return { ok: true };
+		}
+	});
+
+	assert.deepEqual(buildAssignmentWritePreconditions({ shiftId: 'shift-1', status: 'pending' }), {
+		status: 'eq.pending',
+		shift_id: 'eq.shift-1'
+	});
+
+	// Start older Approve first (enters PUT, pauses before DB write)
+	const staleApprovePromise = runStatusMutation(
+		coordinatorTab1,
+		() => volunteersTab1,
+		'asgn-order-2',
+		'approved'
+	);
+	await approveEnteredPut.promise;
+
+	// Newer Waitlist writes to DB first and responds first (email fails -> waitlisted retry eligible)
+	const newerWaitlistOutcome = await runStatusMutation(
+		coordinatorTab2,
+		() => volunteersTab2,
+		'asgn-order-2',
+		'waitlisted'
+	);
+	assert.equal(newerWaitlistOutcome.status, 'committed');
+	assert.equal(dbStoreB.getPersistedRow('asgn-order-2')?.status, 'waitlisted');
+	assert.equal(failuresTab2.length, 1);
+	assert.equal(failuresTab2[0].status, 'waitlisted');
+
+	// Now let delayed older Approve hit the DB SECOND and respond SECOND
+	delayedApproveDbGate.resolve();
+	const staleApproveOutcome = await staleApprovePromise;
+
+	assert.equal(staleApproveOutcome.status, 'conflict');
+	assert.equal(
+		dbStoreB.getPersistedRow('asgn-order-2')?.status,
+		'waitlisted',
+		'Delayed older approval must NOT overwrite newer waitlist in database'
+	);
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersTab1, 'asgn-order-2')?.status,
+		'waitlisted',
+		'Tab 1 rendered state reconciles to persisted waitlist on 409 conflict'
+	);
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersTab2, 'asgn-order-2')?.status,
+		'waitlisted',
+		'Tab 2 rendered state remains waitlisted'
+	);
+	assert.equal(failuresTab1.length, 0);
+	assert.equal(failuresTab2.length, 1);
+	assert.equal(failuresTab2[0].status, 'waitlisted');
+
+	// Verify the preserved waitlisted retry succeeds when persisted DB state matches ('waitlisted')
+	tab2EmailMode = 'resolve';
+	const validWaitlistRetry = await coordinatorTab2.retryStatusEmail(failuresTab2[0].id);
+	assert.equal(validWaitlistRetry.status, 'sent');
+	assert.equal(deliveredTab2.length, 1);
+	assert.equal(deliveredTab2[0].status, 'waitlisted');
+	assert.equal(failuresTab2.length, 0);
+
+	// ── Part C: Stored-state reconciliation BEFORE retry catches out-of-band DB divergence ──
+	// Seed a new declined failure in Tab 2, then simulate an out-of-band DB update changing persisted state to 'approved' before Retry Email is clicked
+	tab2EmailMode = 'reject';
+	const declinedOutcome = await runStatusMutation(
+		coordinatorTab2,
+		() => volunteersTab2,
+		'asgn-order-2',
+		'declined'
+	);
+	assert.equal(declinedOutcome.status, 'committed');
+	assert.equal(failuresTab2.length, 1);
+	assert.equal(failuresTab2[0].status, 'declined');
+
+	dbStoreB.setPersistedRow('asgn-order-2', {
+		id: 'asgn-order-2',
+		signup_id: 'signup-2',
+		shift_id: 'shift-1',
+		status: 'approved'
+	});
+	tab2EmailMode = 'resolve';
+
+	const reconciledRetryOutcome = await coordinatorTab2.retryStatusEmail(failuresTab2[0].id);
+	assert.equal(reconciledRetryOutcome.status, 'discarded');
+	assert.equal(
+		deliveredTab2.length,
+		1,
+		'Retry must NOT send declined email when persisted DB row is actually approved'
+	);
+	assert.equal(
+		dbStoreB.getPersistedRow('asgn-order-2')?.status,
+		'approved',
+		'Persisted DB state is approved'
+	);
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersTab2, 'asgn-order-2')?.status,
+		'approved',
+		'Rendered state reconciles to persisted approved status'
+	);
+	assert.equal(failuresTab2.length, 0, 'Stale declined retry entry is discarded');
+
+	// ── Part D: Delayed CAS DELETE after newer status update rejects stale deletion and reconciles rendered state ──
+	const delayedDeleteGate = createDeferred();
+	const deleteEnteredHandler = createDeferred();
+	let stallDeleteOnce = true;
+	const dbStoreD = createStatefulSignupShiftsSupabase(
+		[{ id: 'asgn-order-3', signup_id: 'signup-3', shift_id: 'shift-1', status: 'pending' }],
+		{
+			beforeDelete: async () => {
+				if (stallDeleteOnce) {
+					stallDeleteOnce = false;
+					deleteEnteredHandler.resolve();
+					await delayedDeleteGate.promise;
+				}
+			}
+		}
+	);
+	globalThis.__volunteerManageApiHarness.requestSupabase = dbStoreD.client;
+
+	/** @type {any[]} */
+	let volunteersDeleteTab = [
+		{
+			id: 'vol-order-3',
+			name: 'Nora Patel',
+			email: 'nora@example.org',
+			assignments: [{ id: 'asgn-order-3', shiftId: 'shift-1', status: 'pending' }]
+		}
+	];
+	const coordinatorDeleteTab = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersDeleteTab,
+		getFailures: () => [],
+		setFailures: () => {},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`);
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersDeleteTab = applyRowToVolunteers(volunteersDeleteTab, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async () => ({ ok: true })
+	});
+
+	const staleDeletePromise = coordinatorDeleteTab.mutateAssignment({
+		assignmentId: 'asgn-order-3',
+		performWrite: async ({ preconditions }) => {
+			await deleteVolunteerSignupShift('asgn-order-3', {
+				fetch: apiFetch,
+				...(preconditions ? { query: preconditions } : {})
+			});
+			return { action: 'delete', row: null };
+		}
+	});
+	await deleteEnteredHandler.promise;
+
+	// Another organizer approves the assignment before the delayed DELETE executes
+	dbStoreD.setPersistedRow('asgn-order-3', {
+		id: 'asgn-order-3',
+		signup_id: 'signup-3',
+		shift_id: 'shift-1',
+		status: 'approved'
+	});
+	delayedDeleteGate.resolve();
+
+	const staleDeleteOutcome = await staleDeletePromise;
+	assert.equal(staleDeleteOutcome.status, 'conflict');
+	assert.equal(dbStoreD.getPersistedRow('asgn-order-3')?.status, 'approved');
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersDeleteTab, 'asgn-order-3')?.status,
+		'approved'
+	);
+});
+
+test('retryStatusEmail handles deferred in-flight retry settlement across superseding updates and deferred reconciliation', async () => {
+	const emailStatusTriggers = new Set(['approved', 'waitlisted', 'declined']);
+
+	/** @type {any[]} */
+	let volunteers = [
+		{
+			id: 'vol-deferred',
+			name: 'Carlos Rivera',
+			email: 'carlos@example.org',
+			assignments: [{ id: 'asgn-deferred', shiftId: 'shift-1', status: 'pending' }]
+		}
+	];
+	/** @type {Record<string, any>} */
+	let persistedRow = {
+		id: 'asgn-deferred',
+		signup_id: 'signup-deferred',
+		shift_id: 'shift-1',
+		status: 'pending'
+	};
+	/** @type {any[]} */
+	let failures = [];
+	/** @type {any[]} */
+	const retrySuccessCalls = [];
+	/** @type {any[]} */
+	const retryFailureCalls = [];
+	/** @type {any[]} */
+	const retryDiscardedCalls = [];
+	/** @type {any[]} */
+	const sentEmailCalls = [];
+
+	/** @type {'reject-immediate' | 'deferred'} */
+	let emailMode = 'reject-immediate';
+	/** @type {Array<{ payload: any, deferred: ReturnType<typeof createDeferred> }>} */
+	const deferredRetryEmails = [];
+	/** @type {ReturnType<typeof createDeferred> | null} */
+	let deferredReconcile = null;
+	let failureSeq = 0;
+
+	const coordinator = createStatusEmailCoordinator({
+		getVolunteers: () => volunteers,
+		getFailures: () => failures,
+		setFailures: (next) => {
+			failures = next;
+		},
+		emailStatusTriggers,
+		createFailureId: () => `deferred-failure-${++failureSeq}`,
+		loadPersistedAssignment: async () => {
+			if (deferredReconcile) {
+				return deferredReconcile.promise;
+			}
+			return { ...persistedRow };
+		},
+		applyPersistedAssignment: (_assignmentId, row) => {
+			volunteers = [
+				{
+					...volunteers[0],
+					assignments: row
+						? [
+								{
+									id: 'asgn-deferred',
+									shiftId: String(row.shift_id ?? row.shiftId ?? 'shift-1'),
+									status: row.status
+								}
+							]
+						: []
+				}
+			];
+			return { changed: true };
+		},
+		sendEmail: (payload) => {
+			if (emailMode === 'reject-immediate') {
+				return Promise.reject(new Error(`Initial send failed for ${payload.subject}`));
+			}
+			const deferred = createDeferred();
+			deferredRetryEmails.push({ payload, deferred });
+			return deferred.promise.then((res) => {
+				sentEmailCalls.push(payload);
+				return res;
+			});
+		},
+		onRetrySuccess: (entry) => retrySuccessCalls.push(entry),
+		onRetryFailure: (entry, err) => retryFailureCalls.push({ entry, err }),
+		onRetryDiscarded: (entry) => retryDiscardedCalls.push(entry)
+	});
+
+	/**
+	 * @param {string} nextStatus
+	 */
+	function commitLocalAndPersistedStatus(nextStatus) {
+		persistedRow = { ...persistedRow, status: nextStatus };
+		volunteers = [
+			{
+				...volunteers[0],
+				assignments: [{ id: 'asgn-deferred', shiftId: 'shift-1', status: nextStatus }]
+			}
+		];
+		return coordinator.advanceRevision('asgn-deferred');
+	}
+
+	// 1. Seed revision 1 ('approved') failure, start in-flight retry, supersede with 'waitlisted' failure, then REJECT retry 1
+	const rev1 = commitLocalAndPersistedStatus('approved');
+	await coordinator.sendStatusEmail({
+		assignmentId: 'asgn-deferred',
+		shiftId: 'shift-1',
+		status: 'approved',
+		volunteerName: 'Carlos Rivera',
+		volunteerEmail: 'carlos@example.org',
+		emailPayload: { to: 'carlos@example.org', subject: 'Rev1 Approved' },
+		revision: rev1
+	});
+	assert.equal(failures.length, 1);
+	const failure1Id = failures[0].id;
+
+	emailMode = 'deferred';
+	const inFlightRetry1 = coordinator.retryStatusEmail(failure1Id);
+	// Allow waitForPendingMutations + reconcileAssignment microtasks to advance into sendEmail
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(deferredRetryEmails.length, 1);
+	assert.equal(failures[0].retrying, true);
+
+	// Supersede with revision 2 ('waitlisted'), whose inline send fails immediately -> creates failure 2
+	emailMode = 'reject-immediate';
+	const rev2 = commitLocalAndPersistedStatus('waitlisted');
+	await coordinator.sendStatusEmail({
+		assignmentId: 'asgn-deferred',
+		shiftId: 'shift-1',
+		status: 'waitlisted',
+		volunteerName: 'Carlos Rivera',
+		volunteerEmail: 'carlos@example.org',
+		emailPayload: { to: 'carlos@example.org', subject: 'Rev2 Waitlisted' },
+		revision: rev2
+	});
+	assert.equal(failures.length, 1);
+	assert.equal(failures[0].status, 'waitlisted');
+	const failure2Id = failures[0].id;
+
+	// Now reject the deferred in-flight retry 1 AFTER rev 2 committed
+	deferredRetryEmails[0].deferred.reject(new Error('Late retry1 network failure'));
+	const retry1Outcome = await inFlightRetry1;
+	assert.equal(retry1Outcome.status, 'discarded');
+	assert.equal(retryFailureCalls.length, 0, 'Stale in-flight retry rejection must not emit error');
+	assert.equal(failures.length, 1, 'Newer rev 2 failure must remain intact');
+	assert.equal(failures[0].id, failure2Id);
+	assert.equal(failures[0].status, 'waitlisted');
+	assert.equal(failures[0].retrying, false);
+
+	// 2. Start in-flight retry 2 ('waitlisted'), supersede with revision 3 ('declined') failure, then RESOLVE retry 2
+	emailMode = 'deferred';
+	const inFlightRetry2 = coordinator.retryStatusEmail(failure2Id);
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(deferredRetryEmails.length, 2);
+
+	emailMode = 'reject-immediate';
+	const rev3 = commitLocalAndPersistedStatus('declined');
+	await coordinator.sendStatusEmail({
+		assignmentId: 'asgn-deferred',
+		shiftId: 'shift-1',
+		status: 'declined',
+		volunteerName: 'Carlos Rivera',
+		volunteerEmail: 'carlos@example.org',
+		emailPayload: { to: 'carlos@example.org', subject: 'Rev3 Declined' },
+		revision: rev3
+	});
+	assert.equal(failures.length, 1);
+	const failure3Id = failures[0].id;
+
+	deferredRetryEmails[1].deferred.resolve({ ok: true });
+	const retry2Outcome = await inFlightRetry2;
+	assert.equal(retry2Outcome.status, 'discarded');
+	assert.equal(
+		retrySuccessCalls.length,
+		0,
+		'Stale in-flight retry resolution must not emit success callback'
+	);
+	assert.equal(failures.length, 1, 'Newer rev 3 failure must remain intact');
+	assert.equal(failures[0].id, failure3Id);
+	assert.equal(failures[0].status, 'declined');
+
+	// 3. Deferred pre-retry stored-state reconciliation resolves with diverged DB status BEFORE sendEmail runs
+	emailMode = 'deferred';
+	deferredReconcile = createDeferred();
+	const inFlightRetry3 = coordinator.retryStatusEmail(failure3Id);
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(
+		deferredRetryEmails.length,
+		2,
+		'sendEmail must not be called before deferred stored-state reconciliation settles'
+	);
+
+	persistedRow = { ...persistedRow, status: 'approved' };
+	deferredReconcile.resolve({ ...persistedRow });
+	const retry3Outcome = await inFlightRetry3;
+
+	assert.equal(retry3Outcome.status, 'discarded');
+	assert.equal(
+		deferredRetryEmails.length,
+		2,
+		'sendEmail must never be called when deferred reconciliation reveals diverged persisted status'
+	);
+	assert.equal(failures.length, 0);
+	assert.equal(findCurrentAssignmentSnapshot(volunteers, 'asgn-deferred')?.status, 'approved');
+	assert.ok(retryDiscardedCalls.length >= 1);
 });
