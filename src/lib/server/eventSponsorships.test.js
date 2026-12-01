@@ -1450,6 +1450,726 @@ test('target-event and group lookup failures (returned and thrown) preserve 5xx 
 		assert.equal(invalidUuidReviewRes.ok, false);
 		assert.equal(invalidUuidReviewRes.status, 404);
 		assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+
+		// Returned DB/transport errors on co-host permission lookups return 5xx instead of collapsing to 403.
+		const cohostPermFailClient = makeTableReadFailureClient('activity_hosts', {
+			error: { code: '57014', message: 'canceling statement due to statement timeout' },
+			responseStatus: 500
+		});
+		const cohostCreatePermRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: cohostPermFailClient,
+			serviceSupabase: cohostPermFailClient,
+			user: { id: 'cohost-1', email: 'cohost@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(cohostCreatePermRes.ok, false);
+		assert.equal(cohostCreatePermRes.status, 503);
+
+		const cohostCancelPermRes = await cancelEventSponsorshipRequestCore({
+			supabase: cohostPermFailClient,
+			serviceSupabase: cohostPermFailClient,
+			user: { id: 'cohost-1' },
+			requestId: ridePending.data.id
+		});
+		assert.equal(cohostCancelPermRes.ok, false);
+		assert.equal(cohostCancelPermRes.status, 503);
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+	} finally {
+		console.error = origError;
+	}
+});
+
+test('replacement, same-group, and new submissions plus host clearing and approval/cancel races are guarded, checked, and recoverable across returned/thrown failures', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.groups.push({
+		id: 'group-external-2',
+		name: 'Sonoran Velo',
+		slug: 'sonoran-velo',
+		city: 'Scottsdale',
+		state_region: 'AZ',
+		public_contact_email: 'board@sonoranvelo.example'
+	});
+	db.state.group_members.push({
+		group_id: 'group-external-2',
+		user_id: 'club-owner-2',
+		role: 'owner'
+	});
+	db.state.profiles.push({
+		user_id: 'club-owner-2',
+		full_name: 'Morgan Velo',
+		email: 'morgan@sonoranvelo.example',
+		admin: false
+	});
+
+	/** @type {any[]} */
+	const sentEmails = [];
+	/** @param {any} payload */
+	const sendEmailStub = async (payload) => {
+		sentEmails.push(payload);
+	};
+
+	const origError = console.error;
+	console.error = () => {};
+
+	try {
+		// --- 1. Replacement submission (group-claimed -> group-external-2) ---
+		// Seed initial pending request for group-claimed, then set host_group_id = 'group-managed' to exercise host clearing too.
+		const initialCreate = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed',
+			message: 'Initial note for Desert Wheelmen',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(initialCreate.ok, true);
+		assert.equal(initialCreate.status, 201);
+		assert.equal(sentEmails.length, 1);
+		assert.ok(initialCreate.data);
+		const pendingId = initialCreate.data.id;
+
+		db.state.activity_events[0].host_group_id = 'group-managed';
+
+		/**
+		 * @param {{
+		 *   failRequestUpdate?: { thrown?: any, error?: any, responseStatus?: number, zeroRows?: boolean } | null,
+		 *   failHostClear?: { thrown?: any, error?: any, responseStatus?: number, mutateBefore?: () => void } | null,
+		 *   failRollback?: { thrown?: any, error?: any, responseStatus?: number } | null
+		 * }} rules
+		 */
+		function makeSubmissionFaultClient(rules) {
+			let requestUpdateCount = 0;
+			return {
+				/** @param {string} table */
+				from(table) {
+					if (table === 'event_sponsorship_requests') {
+						const realTable = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realTable.select(cols, options),
+							/** @param {any} payload */
+							insert: (payload) => realTable.insert(payload),
+							delete: () => {
+								if (rules.failRollback) {
+									const settleRollback = () =>
+										rules.failRollback?.thrown
+											? Promise.reject(rules.failRollback.thrown)
+											: Promise.resolve({
+													data: null,
+													error: rules.failRollback?.error,
+													status: rules.failRollback?.responseStatus ?? 500
+												});
+									const chain = {
+										eq: () => chain,
+										select: () => chain,
+										maybeSingle: () => settleRollback(),
+										/**
+										 * @param {any} onFulfilled
+										 * @param {any} onRejected
+										 */
+										then: (onFulfilled, onRejected) =>
+											settleRollback().then(onFulfilled, onRejected)
+									};
+									return chain;
+								}
+								return realTable.delete();
+							},
+							/** @param {any} patch */
+							update: (patch) => {
+								requestUpdateCount += 1;
+								const activeRule =
+									requestUpdateCount === 1 ? rules.failRequestUpdate : rules.failRollback;
+								if (!activeRule) {
+									return realTable.update(patch);
+								}
+								const settle = () => {
+									if ('thrown' in activeRule && activeRule.thrown) {
+										return Promise.reject(activeRule.thrown);
+									}
+									if ('zeroRows' in activeRule && activeRule.zeroRows) {
+										return Promise.resolve({ data: null, error: null, status: 200 });
+									}
+									return Promise.resolve({
+										data: null,
+										error: activeRule.error,
+										...(activeRule.responseStatus !== undefined
+											? { status: activeRule.responseStatus }
+											: {})
+									});
+								};
+								const chain = {
+									eq: () => chain,
+									select: () => chain,
+									maybeSingle: () => settle(),
+									single: () => settle(),
+									/**
+									 * @param {any} onFulfilled
+									 * @param {any} onRejected
+									 */
+									then: (onFulfilled, onRejected) => settle().then(onFulfilled, onRejected)
+								};
+								return chain;
+							}
+						};
+					}
+
+					if (table === 'activity_events' && rules.failHostClear) {
+						const realTable = db.client.from(table);
+						return {
+							/**
+							 * @param {any} cols
+							 * @param {any} options
+							 */
+							select: (cols, options) => realTable.select(cols, options),
+							/** @param {any} patch */
+							update: (patch) => {
+								if (rules.failHostClear?.mutateBefore) {
+									rules.failHostClear.mutateBefore();
+									return realTable.update(patch);
+								}
+								const settleHost = () =>
+									rules.failHostClear?.thrown
+										? Promise.reject(rules.failHostClear.thrown)
+										: Promise.resolve({
+												data: null,
+												error: rules.failHostClear?.error,
+												...(rules.failHostClear?.responseStatus !== undefined
+													? { status: rules.failHostClear.responseStatus }
+													: {})
+											});
+								const chain = {
+									eq: () => chain,
+									select: () => chain,
+									maybeSingle: () => settleHost(),
+									/**
+									 * @param {any} onFulfilled
+									 * @param {any} onRejected
+									 */
+									then: (onFulfilled, onRejected) => settleHost().then(onFulfilled, onRejected)
+								};
+								return chain;
+							}
+						};
+					}
+
+					return db.client.from(table);
+				}
+			};
+		}
+
+		// 1a. Replacement update failures (returned & thrown) never cancel or overwrite existingPending and never clear host_group_id.
+		for (const [failSpec, expectedStatus] of /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ thrown: new Error('Unexpected replacement DB error') }, 500],
+			[{ error: { code: '57014', message: 'statement timeout' }, responseStatus: 500 }, 503],
+			[{ error: { code: '23514', message: 'check constraint' }, responseStatus: 400 }, 400],
+			[{ zeroRows: true }, 409]
+		])) {
+			const client = makeSubmissionFaultClient({ failRequestUpdate: failSpec });
+			const res = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: client,
+				serviceSupabase: client,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-external-2',
+				message: 'Replacement note for Sonoran Velo',
+				sendEmailFn: sendEmailStub
+			});
+			assert.equal(res.ok, false);
+			assert.equal(res.status, expectedStatus);
+			assert.equal(db.state.event_sponsorship_requests.length, 1);
+			assert.equal(db.state.event_sponsorship_requests[0].id, pendingId);
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+			assert.equal(db.state.event_sponsorship_requests[0].group_id, 'group-claimed');
+			assert.equal(
+				db.state.event_sponsorship_requests[0].message,
+				'Initial note for Desert Wheelmen'
+			);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+			assert.equal(sentEmails.length, 1);
+		}
+
+		// 1b. Replacement update succeeds, then host clearing fails (returned & thrown) -> checked restore reverts group_id and message.
+		for (const [hostFailSpec, expectedStatus] of /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ thrown: new Error('Unexpected host reset failure') }, 500],
+			[{ error: { code: '57014', message: 'statement timeout' }, responseStatus: 500 }, 503],
+			[{ error: { code: '42501', message: 'permission denied' }, responseStatus: 403 }, 403]
+		])) {
+			const client = makeSubmissionFaultClient({ failHostClear: hostFailSpec });
+			const res = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: client,
+				serviceSupabase: client,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-external-2',
+				message: 'Replacement note for Sonoran Velo',
+				sendEmailFn: sendEmailStub
+			});
+			assert.equal(res.ok, false);
+			assert.equal(res.status, expectedStatus);
+			assert.equal(db.state.event_sponsorship_requests.length, 1);
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+			assert.equal(db.state.event_sponsorship_requests[0].group_id, 'group-claimed');
+			assert.equal(
+				db.state.event_sponsorship_requests[0].message,
+				'Initial note for Desert Wheelmen'
+			);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+			assert.equal(sentEmails.length, 1);
+		}
+
+		// 1c. Double-fault on replacement: host clearing fails (e.g. 409 concurrent host change) AND restore fails (returned error)
+		//     -> escalates to retryable 503, and subsequent retry recovers cleanly (clears host_group_id & notifies target managers once).
+		const doubleFaultReplaceClient = makeSubmissionFaultClient({
+			failHostClear: {
+				mutateBefore: () => {
+					db.state.activity_events[0].host_group_id = 'group-claimed';
+				}
+			},
+			failRollback: {
+				error: { code: '57014', message: 'statement timeout during rollback' },
+				responseStatus: 500
+			}
+		});
+		const doubleFaultReplaceRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: doubleFaultReplaceClient,
+			serviceSupabase: doubleFaultReplaceClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-external-2',
+			message: 'Replacement note for Sonoran Velo',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(doubleFaultReplaceRes.ok, false);
+		assert.equal(doubleFaultReplaceRes.status, 503);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+		assert.equal(db.state.event_sponsorship_requests[0].group_id, 'group-external-2');
+		assert.equal(sentEmails.length, 1);
+
+		// Retry after double-fault finishes clearing host_group_id and sends the missed notification email to group-external-2.
+		const recoveredReplaceRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-external-2',
+			message: 'Replacement note for Sonoran Velo',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(recoveredReplaceRes.ok, true);
+		assert.equal(recoveredReplaceRes.notified, true);
+		assert.equal(db.state.activity_events[0].host_group_id, null);
+		assert.equal(db.state.event_sponsorship_requests.length, 1);
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+		assert.equal(db.state.event_sponsorship_requests[0].group_id, 'group-external-2');
+		assert.equal(sentEmails.length, 2);
+		assert.deepEqual(sentEmails[1].to, ['morgan@sonoranvelo.example']);
+
+		// Clean replacement back to group-claimed when host_group_id is already null succeeds in one guarded write (201, notified: true).
+		const cleanReplaceBackRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed',
+			message: 'Back to Desert Wheelmen',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(cleanReplaceBackRes.ok, true);
+		assert.equal(cleanReplaceBackRes.status, 201);
+		assert.equal(cleanReplaceBackRes.notified, true);
+		assert.equal(db.state.event_sponsorship_requests.length, 1);
+		assert.equal(db.state.event_sponsorship_requests[0].group_id, 'group-claimed');
+		assert.equal(db.state.event_sponsorship_requests[0].message, 'Back to Desert Wheelmen');
+		assert.equal(sentEmails.length, 3);
+
+		// --- 2. Same-group submission + guarded host clearing & compensation ---
+		db.state.activity_events[0].host_group_id = 'group-managed';
+
+		// 2a. Same-group 0-row race (request concurrently reviewed) returns 409 without clearing host_group_id.
+		const sameGroupRaceClient = makeSubmissionFaultClient({
+			failRequestUpdate: { zeroRows: true }
+		});
+		const sameGroupRaceRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: sameGroupRaceClient,
+			serviceSupabase: sameGroupRaceClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed',
+			message: 'Should conflict on 0 pending rows'
+		});
+		assert.equal(sameGroupRaceRes.ok, false);
+		assert.equal(sameGroupRaceRes.status, 409);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		assert.equal(db.state.event_sponsorship_requests[0].message, 'Back to Desert Wheelmen');
+
+		// 2b. Same-group host-clearing failures (returned error, thrown error, and concurrent host conflict) restore prior message.
+		for (const [hostFailSpec, expectedStatus] of /** @type {const} */ ([
+			[{ thrown: new TypeError('fetch failed') }, 503],
+			[{ error: { code: 'XX000', message: 'internal error' }, responseStatus: 500 }, 500],
+			[
+				{
+					mutateBefore: () => {
+						db.state.activity_events[0].host_group_id = 'group-claimed';
+					}
+				},
+				409
+			]
+		])) {
+			db.state.activity_events[0].host_group_id = 'group-managed';
+			const client = makeSubmissionFaultClient({ failHostClear: hostFailSpec });
+			const res = await createOrUpdateEventSponsorshipRequestCore({
+				supabase: client,
+				serviceSupabase: client,
+				user: { id: 'organizer-1', email: 'alex@organizer.example' },
+				eventType: 'ride',
+				eventId: 'ride-1',
+				groupId: 'group-claimed',
+				message: 'Updated note during host clear fault'
+			});
+			assert.equal(res.ok, false);
+			assert.equal(res.status, expectedStatus);
+			assert.equal(db.state.event_sponsorship_requests[0].message, 'Back to Desert Wheelmen');
+			assert.equal(db.state.event_sponsorship_requests[0].status, 'pending');
+		}
+
+		// 2c. Same-group retry succeeds, clears host_group_id, and subsequent note updates do not spam emails.
+		db.state.activity_events[0].host_group_id = 'group-managed';
+		const sameGroupRetryRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed',
+			message: 'Recovered same-group note'
+		});
+		assert.equal(sameGroupRetryRes.ok, true);
+		assert.equal(sameGroupRetryRes.status, 200);
+		assert.equal(db.state.activity_events[0].host_group_id, null);
+		assert.equal(db.state.event_sponsorship_requests[0].message, 'Recovered same-group note');
+
+		const followUpSameGroupRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed',
+			message: 'Second edit while personal hosted',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(followUpSameGroupRes.ok, true);
+		assert.equal(followUpSameGroupRes.status, 200);
+		assert.equal(followUpSameGroupRes.notified, false);
+		assert.equal(sentEmails.length, 3);
+
+		// --- 3. New submission + host clearing double-fault & cancel fallback ---
+		db.state.volunteer_events.push({
+			id: 'vol-recover-1',
+			title: 'Canal Bench Repair',
+			slug: 'canal-bench-repair',
+			status: 'published',
+			event_start: '2026-12-21T15:00:00.000Z',
+			event_end: '2026-12-21T18:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: 'group-managed',
+			contact_email: 'alex@organizer.example'
+		});
+
+		// Double-fault on new volunteer insert: volunteer_events clear fails AND delete+cancel rollback both fail -> 503, then retry recovers.
+		const volDoubleFaultClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table === 'volunteer_events') {
+					const realVol = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realVol.select(cols, options),
+						update: () => ({
+							eq: () => Promise.resolve({ data: null, error: { code: '42501', message: 'denied' } })
+						})
+					};
+				}
+				if (table === 'event_sponsorship_requests') {
+					const realReq = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realReq.select(cols, options),
+						/** @param {any} payload */
+						insert: (payload) => realReq.insert(payload),
+						delete: () => ({
+							eq: () => Promise.reject(new TypeError('fetch failed during delete'))
+						}),
+						update: () => ({
+							eq: () => Promise.reject(new TypeError('fetch failed during cancel fallback'))
+						})
+					};
+				}
+				return db.client.from(table);
+			}
+		};
+
+		const volDoubleFaultRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: volDoubleFaultClient,
+			serviceSupabase: volDoubleFaultClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'volunteer',
+			eventId: 'vol-recover-1',
+			groupId: 'group-external-2',
+			message: 'Volunteer sponsorship note',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(volDoubleFaultRes.ok, false);
+		assert.equal(volDoubleFaultRes.status, 503);
+		assert.equal(db.state.volunteer_events[0].host_group_id, 'group-managed');
+		assert.equal(sentEmails.length, 3);
+
+		const volRecoveredRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'volunteer',
+			eventId: 'vol-recover-1',
+			groupId: 'group-external-2',
+			message: 'Volunteer sponsorship note',
+			sendEmailFn: sendEmailStub
+		});
+		assert.equal(volRecoveredRes.ok, true);
+		assert.equal(volRecoveredRes.notified, true);
+		assert.equal(db.state.volunteer_events[0].host_group_id, null);
+		assert.equal(sentEmails.length, 4);
+		assert.ok(volRecoveredRes.data);
+		const volReqId = volRecoveredRes.data.id;
+
+		// --- 4. Approval/decline/cancel affected-row & double-fault races ---
+		// 4a. 0-row link update (event vanished between lookup and link) returns 404 and leaves request pending.
+		const vanishedLinkClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'volunteer_events') {
+					return db.client.from(table);
+				}
+				const realVol = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => realVol.select(cols, options),
+					update: () => {
+						const chain = {
+							eq: () => chain,
+							select: () => chain,
+							maybeSingle: () => Promise.resolve({ data: null, error: null, status: 200 })
+						};
+						return chain;
+					}
+				};
+			}
+		};
+		const vanishedApproveRes = await reviewEventSponsorshipRequestCore({
+			supabase: vanishedLinkClient,
+			serviceSupabase: vanishedLinkClient,
+			user: { id: 'club-owner-2' },
+			groupSlug: 'sonoran-velo',
+			requestId: volReqId,
+			decision: 'approve'
+		});
+		assert.equal(vanishedApproveRes.ok, false);
+		assert.equal(vanishedApproveRes.status, 404);
+		const volReqState = db.state.event_sponsorship_requests.find((r) => r.id === volReqId);
+		assert.equal(volReqState?.status, 'pending');
+		assert.equal(db.state.volunteer_events[0].host_group_id, null);
+
+		// 4b. Approval double-fault (event links group-external-2, request update fails with 409, AND rollback fails with 503):
+		//     escalates to 503, and a subsequent 'decline' cleans up the uncommitted host_group_id back to null!
+		let volUpdateCalls = 0;
+		const reviewDoubleFaultClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table === 'volunteer_events') {
+					const realVol = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realVol.select(cols, options),
+						/** @param {any} patch */
+						update: (patch) => {
+							volUpdateCalls += 1;
+							if (volUpdateCalls === 1) {
+								return realVol.update(patch);
+							}
+							const chain = {
+								eq: () => chain,
+								select: () => chain,
+								maybeSingle: () =>
+									Promise.resolve({
+										data: null,
+										error: { code: '57014', message: 'rollback timeout' },
+										status: 500
+									})
+							};
+							return chain;
+						}
+					};
+				}
+				if (table === 'event_sponsorship_requests') {
+					const realReq = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realReq.select(cols, options),
+						update: () => {
+							const chain = {
+								eq: () => chain,
+								select: () => chain,
+								maybeSingle: () =>
+									Promise.resolve({
+										data: null,
+										error: { code: '23514', message: 'check constraint' },
+										status: 400
+									})
+							};
+							return chain;
+						}
+					};
+				}
+				return db.client.from(table);
+			}
+		};
+		const reviewDoubleFaultRes = await reviewEventSponsorshipRequestCore({
+			supabase: reviewDoubleFaultClient,
+			serviceSupabase: reviewDoubleFaultClient,
+			user: { id: 'club-owner-2' },
+			groupSlug: 'sonoran-velo',
+			requestId: volReqId,
+			decision: 'approve'
+		});
+		assert.equal(reviewDoubleFaultRes.ok, false);
+		assert.equal(reviewDoubleFaultRes.status, 503);
+		assert.equal(db.state.volunteer_events[0].host_group_id, 'group-external-2');
+		assert.equal(volReqState?.status, 'pending');
+
+		const declineAfterDoubleFaultRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-2' },
+			groupSlug: 'sonoran-velo',
+			requestId: volReqId,
+			decision: 'decline',
+			decisionNote: 'Capacity full this month'
+		});
+		assert.equal(declineAfterDoubleFaultRes.ok, true);
+		assert.equal(declineAfterDoubleFaultRes.status, 200);
+		assert.equal(db.state.volunteer_events[0].host_group_id, null);
+		assert.equal(volReqState?.status, 'declined');
+
+		// 4c. Concurrent same-group double-approval race preserves winner's host_group_id instead of rolling it back,
+		//     and concurrent cancel after approval returns 409 without overwriting 'approved' status.
+		const concurrentApproveClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'event_sponsorship_requests') {
+					return db.client.from(table);
+				}
+				const realReq = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => realReq.select(cols, options),
+					update: () => {
+						// Simulate another admin of group-claimed committing 'approved' right before this update executes
+						const target = db.state.event_sponsorship_requests.find((r) => r.id === pendingId);
+						if (target) {
+							target.status = 'approved';
+						}
+						db.state.activity_events[0].host_group_id = 'group-claimed';
+						const chain = {
+							eq: () => chain,
+							select: () => chain,
+							maybeSingle: () => Promise.resolve({ data: null, error: null, status: 200 })
+						};
+						return chain;
+					}
+				};
+			}
+		};
+		const concurrentSecondApproveRes = await reviewEventSponsorshipRequestCore({
+			supabase: concurrentApproveClient,
+			serviceSupabase: concurrentApproveClient,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: pendingId,
+			decision: 'approve'
+		});
+		assert.equal(concurrentSecondApproveRes.ok, false);
+		assert.equal(concurrentSecondApproveRes.status, 409);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'approved');
+
+		// Reset to pending momentarily during lookup, then flip to approved before cancel update runs -> 409, stays 'approved'.
+		db.state.event_sponsorship_requests[0].status = 'pending';
+		const concurrentCancelClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'event_sponsorship_requests') {
+					return db.client.from(table);
+				}
+				const realReq = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => realReq.select(cols, options),
+					/** @param {any} patch */
+					update: (patch) => {
+						db.state.event_sponsorship_requests[0].status = 'approved';
+						return realReq.update(patch);
+					}
+				};
+			}
+		};
+		const concurrentCancelRes = await cancelEventSponsorshipRequestCore({
+			supabase: concurrentCancelClient,
+			serviceSupabase: concurrentCancelClient,
+			user: { id: 'organizer-1' },
+			requestId: pendingId
+		});
+		assert.equal(concurrentCancelRes.ok, false);
+		assert.equal(concurrentCancelRes.status, 409);
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'approved');
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
 	} finally {
 		console.error = origError;
 	}
