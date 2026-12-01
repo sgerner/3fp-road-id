@@ -469,6 +469,10 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 	const routeHooks = {};
 	/** @type {Array<{ pathname: string, body: any }>} */
 	const apiCalls = [];
+	/** @type {string[]} */
+	const hostedRedirectUrls = [];
+	/** @type {ReturnType<typeof createDeferred> | null} */
+	let stripeScriptGate = null;
 	let clientIpForServer = '198.51.100.120';
 
 	const virtualEntryId = 'virtual:merch-checkout-harness';
@@ -494,7 +498,8 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 		},
 		optimizeDeps: {
 			entries: ['src/routes/merch/checkout/+page.svelte'],
-			include: ['svelte', '@stripe/stripe-js', '@skeletonlabs/skeleton-svelte']
+			include: ['svelte', '@skeletonlabs/skeleton-svelte'],
+			exclude: ['@stripe/stripe-js']
 		},
 		plugins: [
 			{
@@ -515,6 +520,20 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 							});
 							window.__CHECKOUT_MOUNTED = true;
 						`;
+					}
+					return null;
+				},
+				transform(code, id) {
+					if (id.includes('@stripe/stripe-js')) {
+						return code
+							.replace(
+								"var ORIGIN = 'https://js.stripe.com';",
+								"var ORIGIN = window.location.origin + '/__test/stripe-cdn';"
+							)
+							.replaceAll(
+								'https:\\/\\/js\\.stripe\\.com',
+								'https?:\\/\\/[^/]+\\/__test\\/stripe-cdn'
+							);
 					}
 					return null;
 				}
@@ -553,6 +572,28 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 				const html = await vite.transformIndexHtml(reqUrl.pathname, rawHtml);
 				res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
 				res.end(html);
+				return;
+			}
+
+			if (reqUrl.pathname.startsWith('/__test/stripe-cdn/')) {
+				if (stripeScriptGate) {
+					await stripeScriptGate.promise;
+				}
+				if (res.writableEnded || res.destroyed) return;
+				res.writeHead(200, {
+					'Content-Type': 'application/javascript; charset=utf-8',
+					'Cache-Control': 'no-store'
+				});
+				res.end(INTEGRATED_STRIPE_JS_SOURCE);
+				return;
+			}
+
+			if (reqUrl.pathname.startsWith('/__test/hosted-stripe-checkout/')) {
+				hostedRedirectUrls.push(`${baseUrl}${reqUrl.pathname}${reqUrl.search}`);
+				res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+				res.end(
+					'<!doctype html><title>Stripe Hosted Checkout</title><h1>Hosted Checkout Ready</h1>'
+				);
 				return;
 			}
 
@@ -609,6 +650,8 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 	});
 
 	await new Promise((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen(null)));
+	await vite.warmupRequest('/src/routes/merch/checkout/+page.svelte').catch(() => {});
+	await vite.waitForRequestsIdle?.().catch(() => {});
 	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
 	const baseUrl = `http://127.0.0.1:${address.port}`;
 
@@ -662,7 +705,7 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 					sessionCounter += 1;
 					return {
 						id: `cs_live_${sessionCounter}`,
-						url: `https://checkout.stripe.com/c/pay/cs_live_${sessionCounter}`
+						url: `${baseUrl}/__test/hosted-stripe-checkout/c/pay/cs_live_${sessionCounter}`
 					};
 				}
 			}
@@ -736,22 +779,7 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 			['3fp_merch_cart_main', JSON.stringify(cartSeed)]
 		);
 
-		/** @type {ReturnType<typeof createDeferred> | null} */
-		let stripeScriptGate = createDeferred();
-		await context1.route('https://js.stripe.com/**', async (route) => {
-			if (stripeScriptGate) {
-				await stripeScriptGate.promise;
-			}
-			try {
-				await route.fulfill({
-					status: 200,
-					contentType: 'application/javascript',
-					body: INTEGRATED_STRIPE_JS_SOURCE
-				});
-			} catch {
-				// Ignore fulfillment on a pre-bundle retry page that was already closed
-			}
-		});
+		stripeScriptGate = createDeferred();
 
 		const { page: page1, pageErrors: page1Errors } = await gotoCheckoutPage(
 			context1,
@@ -817,20 +845,22 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 		);
 
 		// Scenario A: Edit during Stripe.js script loading (create-payment-intent finishes, loadStripe awaits https://js.stripe.com/endive/stripe.js)
+		const firstCreateIntentResPromise = page1.waitForResponse(
+			(res) => res.url().includes('/api/merch/create-payment-intent') && res.status() === 200
+		);
 		await page1.getByRole('button', { name: /Continue to payment/i }).click();
 		await page1
 			.getByRole('button', { name: /Setting up secure payment/i })
 			.waitFor({ state: 'visible' });
-		while (apiCalls.filter((c) => c.pathname === '/api/merch/create-payment-intent').length < 1) {
-			await new Promise((r) => setTimeout(r, 10));
-		}
+		await firstCreateIntentResPromise;
+		await page1.evaluate(() => new Promise((r) => setTimeout(r, 25)));
 		assert.equal(
 			apiCalls.filter((c) => c.pathname === '/api/merch/create-payment-intent')[0].body
 				.donationAmount,
 			0
 		);
 
-		// User edits notes and selects $25 donation while Stripe.js is still loading
+		// User edits notes and selects $25 donation while loadStripe() is suspended awaiting Stripe.js
 		await page1.fill('#notes', 'Ring bell twice');
 		await page1.getByRole('button', { name: '$25', exact: true }).click();
 		await page1.locator('#checkout-summary').getByText('$76.49').waitFor({ state: 'visible' });
@@ -839,6 +869,13 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 		stripeScriptGate = null;
 
 		await page1.getByText(STALE_PREPARATION_MESSAGE).waitFor({ state: 'visible' });
+		assert.equal(
+			await page1.evaluate(() => {
+				const win = /** @type {any} */ (window);
+				return (win.__stripeInitCalls || []).length;
+			}),
+			1
+		);
 		assert.equal(
 			await page1.locator('[data-testid="integrated-stripe-payment-element"]').count(),
 			0
@@ -1107,7 +1144,7 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 			'https://3fp.org/merch/confirmation'
 		);
 		assert.deepEqual(page1Errors, []);
-		await context1.unrouteAll({ behavior: 'ignoreErrors' });
+		await page1.close();
 		await context1.close();
 
 		// --- CONTEXT 2: Payment setup 503 latch + Edits before hosted Stripe Checkout redirect ---
@@ -1117,31 +1154,6 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 			([key, value]) => window.localStorage.setItem(key, value),
 			['3fp_merch_cart_main', JSON.stringify(cartSeed)]
 		);
-		await context2.route('https://js.stripe.com/**', async (route) => {
-			try {
-				await route.fulfill({
-					status: 200,
-					contentType: 'application/javascript',
-					body: INTEGRATED_STRIPE_JS_SOURCE
-				});
-			} catch {
-				// Ignore fulfillment on a closed page
-			}
-		});
-		/** @type {string[]} */
-		const hostedRedirectUrls = [];
-		await context2.route('https://checkout.stripe.com/**', async (route) => {
-			hostedRedirectUrls.push(route.request().url());
-			try {
-				await route.fulfill({
-					status: 200,
-					contentType: 'text/html',
-					body: '<!doctype html><title>Stripe Hosted Checkout</title><h1>Hosted Checkout Ready</h1>'
-				});
-			} catch {
-				// Ignore fulfillment on a closed page
-			}
-		});
 
 		const { page: page2, pageErrors: page2Errors } = await gotoCheckoutPage(
 			context2,
@@ -1211,7 +1223,7 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 
 		// Retry hosted checkout with settled updated details -> redirects cleanly with updated payload
 		await page2.getByRole('button', { name: /Continue with Stripe Checkout/i }).click();
-		await page2.waitForURL('https://checkout.stripe.com/c/pay/**');
+		await page2.waitForURL(`${baseUrl}/__test/hosted-stripe-checkout/c/pay/**`);
 		assert.equal(hostedRedirectUrls.length, 1);
 		const sessionCalls = apiCalls.filter(
 			(c) => c.pathname === '/api/merch/create-checkout-session'
@@ -1220,7 +1232,7 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 		assert.equal(sessionCalls.at(-1)?.body?.donationAmount, 50);
 		assert.deepEqual(page2Errors, []);
 
-		await context2.unrouteAll({ behavior: 'ignoreErrors' });
+		await page2.close();
 		await context2.close();
 	} finally {
 		await browser.close().catch(() => {});
