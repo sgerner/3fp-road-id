@@ -574,6 +574,13 @@ function parseShiftStartTimestamp(shift) {
  * @returns {number}
  */
 function compareShiftCursorIds(leftId, rightId) {
+	if (POSITIVE_INTEGER_PATTERN.test(leftId) && POSITIVE_INTEGER_PATTERN.test(rightId)) {
+		const leftNum = BigInt(leftId);
+		const rightNum = BigInt(rightId);
+		if (leftNum < rightNum) return -1;
+		if (leftNum > rightNum) return 1;
+		return 0;
+	}
 	const bothUuids = UUID_PATTERN.test(leftId) && UUID_PATTERN.test(rightId);
 	const normalizedLeft = bothUuids ? leftId.toLowerCase() : leftId;
 	const normalizedRight = bothUuids ? rightId.toLowerCase() : rightId;
