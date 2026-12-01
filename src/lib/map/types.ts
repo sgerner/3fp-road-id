@@ -29,10 +29,12 @@ export interface LeafletLayerInstance {
 	addTo: (map: LeafletMapInstance) => LeafletLayerInstance;
 	addLayer: (layer: LeafletMarkerInstance) => LeafletLayerInstance;
 	clearLayers: () => LeafletLayerInstance;
+	getVisibleParent?: (marker: LeafletMarkerInstance) => LeafletMarkerInstance | null | undefined;
 }
 
 export interface LeafletPointerEvent {
 	latlng?: LeafletLatLng;
+	originalEvent?: MouseEvent;
 }
 
 export interface LeafletPoint {
@@ -62,6 +64,7 @@ export interface LeafletMapInstance {
 		options?: { animate?: boolean }
 	) => LeafletMapInstance;
 	panTo: (coords: [number, number], options?: { animate?: boolean }) => LeafletMapInstance;
+	stop?: () => LeafletMapInstance;
 	panBy: (
 		offset: [number, number],
 		options?: { animate?: boolean; duration?: number }
@@ -73,6 +76,7 @@ export interface LeafletMapInstance {
 	addLayer: (layer: LeafletLayerInstance) => LeafletMapInstance;
 	getCenter: () => LeafletLatLng;
 	getZoom: () => number;
+	getMaxZoom?: () => number;
 	getSize: () => LeafletPoint;
 	latLngToContainerPoint: (coords: [number, number] | LeafletLatLng) => LeafletPoint;
 	getContainer: () => HTMLElement | undefined;
@@ -86,6 +90,10 @@ export interface LeafletMapInstance {
 
 export interface ClusterNode {
 	getChildCount: () => number;
+	zoomToBounds?: (options?: { padding?: [number, number] }) => void;
+	spiderfy?: () => void;
+	_zoom?: number;
+	_childClusters?: ClusterNode[];
 }
 
 export interface LeafletModule {
@@ -97,6 +105,7 @@ export interface LeafletModule {
 	marker: (coords: [number, number], options?: Record<string, unknown>) => LeafletMarkerInstance;
 	layerGroup: () => LeafletLayerInstance;
 	markerClusterGroup?: (options?: {
+		animate?: boolean;
 		chunkedLoading?: boolean;
 		chunkInterval?: number;
 		chunkDelay?: number;

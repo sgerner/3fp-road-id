@@ -1778,3 +1778,496 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 		);
 	});
 });
+
+test('Playwright 320x256 keyboard regression keeps focused pin visible and unobstructed through modal footer reveal, Shift+Tab, and Clear', async (t) => {
+	const harness = await getSharedMapHarness();
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	/**
+	 * @param {any} kbPage
+	 * @param {string} modeLabel
+	 * @param {number} minPinSize
+	 */
+	const assertModalKeyboardPinVisibilityAt320x256 = async (kbPage, modeLabel, minPinSize) => {
+		const kbExpandBtn = kbPage.getByRole('button', { name: /expand map/i });
+		await kbExpandBtn.focus();
+		await kbPage.keyboard.press('Enter');
+
+		const kbDialog = kbPage.locator('[role="dialog"]');
+		await kbDialog.waitFor({ state: 'visible' });
+		await kbPage.locator('[role="dialog"] .leaflet-container').waitFor({ state: 'visible' });
+		await kbPage.waitForTimeout(300);
+
+		// Expand clusters via keyboard if initial 160px view grouped markers into clusters
+		/** @type {any[]} */
+		const clusterSteps = [];
+		for (let attempt = 0; attempt < 6; attempt++) {
+			await kbPage
+				.waitForFunction(
+					() => !document.querySelector('[role="dialog"] .leaflet-cluster-anim'),
+					undefined,
+					{ timeout: 1500 }
+				)
+				.catch(() => {});
+			const stepSnapshot = await kbPage.evaluate(() => ({
+				pins: Array.from(document.querySelectorAll('[role="dialog"] .map-pin-btn')).map((el) =>
+					el.getAttribute('aria-label')
+				),
+				clusters: Array.from(document.querySelectorAll('[role="dialog"] .map-cluster-btn'))
+					.filter((el) => window.getComputedStyle(el).opacity !== '0')
+					.map((el) => el.getAttribute('aria-label'))
+			}));
+			clusterSteps.push({ attempt, ...stepSnapshot });
+			if (stepSnapshot.pins.length > 0) break;
+			const focusedActiveCluster = await kbPage.evaluate(() => {
+				const clusters = Array.from(
+					document.querySelectorAll('[role="dialog"] .map-cluster-btn')
+				).filter((el) => el instanceof HTMLElement && window.getComputedStyle(el).opacity !== '0');
+				const target = /** @type {HTMLElement | undefined} */ (clusters[0]);
+				if (!target) return false;
+				target.focus();
+				return document.activeElement === target;
+			});
+			if (focusedActiveCluster) {
+				await kbPage.keyboard.press('Enter');
+				const focusStayedInDialog = await kbPage.evaluate(() =>
+					Boolean(document.querySelector('[role="dialog"]')?.contains(document.activeElement))
+				);
+				assert.equal(
+					focusStayedInDialog,
+					true,
+					`${modeLabel}: cluster keyboard activation must keep focus inside role="dialog"`
+				);
+			} else {
+				const zoomInLoc = kbPage.locator('[role="dialog"] .leaflet-control-zoom-in').first();
+				await zoomInLoc.focus();
+				await kbPage.keyboard.press('Enter');
+			}
+			await kbPage.waitForTimeout(600);
+		}
+		assert.ok(
+			(await kbPage.locator('[role="dialog"] .map-pin-btn').count()) > 0,
+			`${modeLabel}: expected >=1 unclustered .map-pin-btn inside 320x256 modal (steps=${JSON.stringify(clusterSteps)})`
+		);
+
+		// Reach a .map-pin-btn via real Tab key navigation inside the modal
+		await kbPage.locator('[role="dialog"] button', { hasText: /close expanded map/i }).focus();
+		let focusedPinId = '';
+		for (let step = 0; step < 16; step++) {
+			await kbPage.keyboard.press('Tab');
+			const state = await kbPage.evaluate(() => {
+				const el = document.activeElement;
+				if (el instanceof HTMLElement && el.classList.contains('map-pin-btn')) {
+					return {
+						id: el.dataset.mapItemId || '',
+						ariaPressed: el.getAttribute('aria-pressed') || '',
+						focusVisible: el.matches(':focus-visible')
+					};
+				}
+				return null;
+			});
+			if (state && state.id) {
+				assert.equal(state.ariaPressed, 'false');
+				assert.equal(state.focusVisible, true);
+				focusedPinId = state.id;
+				break;
+			}
+		}
+		assert.ok(focusedPinId.length > 0, `${modeLabel}: expected Tab to focus a .map-pin-btn`);
+
+		/**
+		 * @param {string} phase
+		 */
+		const inspectFocusedModalPin = (phase) =>
+			kbPage.evaluate((/** @type {string} */ currentPhase) => {
+				const dlg = document.querySelector('[role="dialog"]');
+				const shell = dlg?.querySelector('.accessible-map-shell');
+				const canvas = shell?.querySelector('.leaflet-container');
+				const body = shell?.parentElement;
+				const inspector = dlg?.querySelector('[data-map-inspector]');
+				const active = document.activeElement;
+				const isPin = active instanceof HTMLElement && active.classList.contains('map-pin-btn');
+				const pr = isPin ? active.getBoundingClientRect() : null;
+				const cr = canvas?.getBoundingClientRect() ?? null;
+				const br = body?.getBoundingClientRect() ?? null;
+				const ir = inspector?.getBoundingClientRect() ?? null;
+				const cx = pr ? Math.round(pr.left + pr.width / 2) : -1;
+				const cy = pr ? Math.round(pr.top + pr.height / 2) : -1;
+				const hitEl = pr && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
+				const attrR =
+					canvas?.querySelector('.leaflet-control-attribution')?.getBoundingClientRect() ?? null;
+				return {
+					phase: currentPhase,
+					vw: window.innerWidth,
+					vh: window.innerHeight,
+					isPin,
+					itemId: isPin ? active.dataset.mapItemId || '' : '',
+					ariaPressed: isPin ? active.getAttribute('aria-pressed') || '' : '',
+					focusVisible: isPin ? active.matches(':focus-visible') : false,
+					outlineStyle: isPin ? window.getComputedStyle(active).outlineStyle : 'none',
+					scrollTop: body?.scrollTop ?? -1,
+					selectedCount: dlg?.querySelectorAll('.map-pin-btn.is-selected').length ?? -1,
+					heading: inspector?.querySelector('h3')?.textContent?.trim() ?? '',
+					pin: pr
+						? {
+								left: pr.left,
+								right: pr.right,
+								top: pr.top,
+								bottom: pr.bottom,
+								width: pr.width,
+								height: pr.height
+							}
+						: null,
+					canvas: cr ? { left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom } : null,
+					body: br ? { left: br.left, right: br.right, top: br.top, bottom: br.bottom } : null,
+					inspector: ir ? { top: ir.top, bottom: ir.bottom } : null,
+					attr: attrR
+						? { left: attrR.left, right: attrR.right, top: attrR.top, bottom: attrR.bottom }
+						: null,
+					hit: hitEl ? `${hitEl.tagName}.${hitEl.className}` : null,
+					unobstructedHit: Boolean(isPin && hitEl && (hitEl === active || active.contains(hitEl)))
+				};
+			}, phase);
+
+		// Activate selection via Enter while keeping focus on the pin
+		await kbPage.keyboard.press('Enter');
+		await kbPage.waitForTimeout(180);
+
+		const afterEnterSelect = await inspectFocusedModalPin('after-enter-select');
+		assert.equal(afterEnterSelect.isPin, true, `${modeLabel}: focus must stay on .map-pin-btn`);
+		assert.equal(afterEnterSelect.itemId, focusedPinId);
+		assert.equal(afterEnterSelect.ariaPressed, 'true');
+		assert.equal(afterEnterSelect.focusVisible, true);
+		assert.notEqual(afterEnterSelect.outlineStyle, 'none');
+		assert.ok(afterEnterSelect.heading.length > 0, `${modeLabel}: footer must render item title`);
+		assert.ok(
+			afterEnterSelect.inspector &&
+				afterEnterSelect.body &&
+				afterEnterSelect.inspector.top < afterEnterSelect.body.bottom - 8,
+			`${modeLabel}: modal footer must be visibly revealed below canvas: ${JSON.stringify(afterEnterSelect)}`
+		);
+		assert.ok(
+			afterEnterSelect.pin &&
+				afterEnterSelect.canvas &&
+				afterEnterSelect.body &&
+				afterEnterSelect.inspector &&
+				afterEnterSelect.pin.width >= minPinSize - 0.05 &&
+				afterEnterSelect.pin.height >= minPinSize - 0.05 &&
+				afterEnterSelect.pin.left >= Math.max(0, afterEnterSelect.canvas.left - 1) &&
+				afterEnterSelect.pin.right <=
+					Math.min(afterEnterSelect.vw, afterEnterSelect.canvas.right + 1) &&
+				afterEnterSelect.pin.top >=
+					Math.max(0, afterEnterSelect.body.top - 1, afterEnterSelect.canvas.top - 1) &&
+				afterEnterSelect.pin.bottom <=
+					Math.min(
+						afterEnterSelect.vh,
+						afterEnterSelect.body.bottom + 1,
+						afterEnterSelect.canvas.bottom + 1,
+						afterEnterSelect.inspector.top + 1
+					),
+			`${modeLabel}: focused pin must stay 100% inside visible modal body & canvas on selection: ${JSON.stringify(afterEnterSelect)}`
+		);
+		assert.equal(
+			afterEnterSelect.unobstructedHit,
+			true,
+			`${modeLabel}: focused pin must not be obscured after selection: ${JSON.stringify(afterEnterSelect)}`
+		);
+
+		// Tab from the focused pin to View ride and Clear inside the modal footer
+		let reachedFooterView = false;
+		for (let step = 0; step < 14; step++) {
+			await kbPage.keyboard.press('Tab');
+			const viewState = await kbPage.evaluate(() => {
+				const el = document.activeElement;
+				const dlg = document.querySelector('[role="dialog"]');
+				const body = dlg?.querySelector('.accessible-map-shell')?.parentElement;
+				const r = el?.getBoundingClientRect();
+				const br = body?.getBoundingClientRect();
+				return {
+					text: (el?.textContent || '').trim(),
+					inBody: Boolean(
+						r &&
+						br &&
+						r.top >= br.top - 2 &&
+						r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
+					)
+				};
+			});
+			if (/^view ride$/i.test(viewState.text)) {
+				assert.equal(
+					viewState.inBody,
+					true,
+					`${modeLabel}: focused View ride CTA must scroll into visible modal body`
+				);
+				reachedFooterView = true;
+				break;
+			}
+		}
+		assert.equal(reachedFooterView, true, `${modeLabel}: expected Tab to reach View ride CTA`);
+
+		// Shift+Tab back into a .map-pin-btn while footer is open and verify pin scrolls back into unobstructed view
+		let returnedToPin = false;
+		for (let step = 0; step < 10; step++) {
+			await kbPage.keyboard.press('Shift+Tab');
+			const isPin = await kbPage.evaluate(() =>
+				Boolean(document.activeElement?.classList.contains('map-pin-btn'))
+			);
+			if (isPin) {
+				const afterShiftTabPin = await inspectFocusedModalPin('after-shift-tab-pin');
+				assert.ok(
+					afterShiftTabPin.pin &&
+						afterShiftTabPin.canvas &&
+						afterShiftTabPin.body &&
+						afterShiftTabPin.pin.top >=
+							Math.max(0, afterShiftTabPin.body.top - 1, afterShiftTabPin.canvas.top - 1) &&
+						afterShiftTabPin.pin.bottom <=
+							Math.min(
+								afterShiftTabPin.vh,
+								afterShiftTabPin.body.bottom + 1,
+								afterShiftTabPin.canvas.bottom + 1
+							),
+					`${modeLabel}: Shift+Tab back to pin must scroll pin into visible modal body: ${JSON.stringify(afterShiftTabPin)}`
+				);
+				assert.equal(
+					afterShiftTabPin.unobstructedHit,
+					true,
+					`${modeLabel}: Shift+Tab back to pin must keep pin unobstructed: ${JSON.stringify(afterShiftTabPin)}`
+				);
+				returnedToPin = true;
+				break;
+			}
+		}
+		assert.equal(returnedToPin, true, `${modeLabel}: expected Shift+Tab to return to a pin`);
+
+		// Tab forward again to View ride -> Clear
+		let reReachedView = false;
+		for (let step = 0; step < 14; step++) {
+			await kbPage.keyboard.press('Tab');
+			const txt = await kbPage.evaluate(() => (document.activeElement?.textContent || '').trim());
+			if (/^view ride$/i.test(txt)) {
+				reReachedView = true;
+				break;
+			}
+		}
+		assert.equal(reReachedView, true, `${modeLabel}: expected Tab to reach View ride again`);
+
+		await kbPage.keyboard.press('Tab');
+		const clearFocusState = await kbPage.evaluate(() => {
+			const el = document.activeElement;
+			const dlg = document.querySelector('[role="dialog"]');
+			const body = dlg?.querySelector('.accessible-map-shell')?.parentElement;
+			const r = el?.getBoundingClientRect();
+			const br = body?.getBoundingClientRect();
+			return {
+				tag: el?.tagName ?? '',
+				text: (el?.textContent || '').trim(),
+				inBody: Boolean(
+					r && br && r.top >= br.top - 2 && r.bottom <= Math.min(window.innerHeight, br.bottom + 2)
+				)
+			};
+		});
+		assert.equal(clearFocusState.tag, 'BUTTON');
+		assert.equal(clearFocusState.text, 'Clear');
+		assert.equal(
+			clearFocusState.inBody,
+			true,
+			`${modeLabel}: focused Clear button must be visible inside modal body`
+		);
+
+		// Activate Clear via Enter and verify restored pin focus stays 100% visible & unobstructed
+		await kbPage.keyboard.press('Enter');
+		await kbPage.waitForTimeout(180);
+
+		const afterKeyboardClear = await inspectFocusedModalPin('after-keyboard-clear');
+		assert.equal(afterKeyboardClear.selectedCount, 0);
+		assert.equal(afterKeyboardClear.scrollTop, 0);
+		assert.equal(
+			afterKeyboardClear.isPin,
+			true,
+			`${modeLabel}: Clear must restore focus to .map-pin-btn`
+		);
+		assert.equal(afterKeyboardClear.itemId, focusedPinId);
+		assert.equal(afterKeyboardClear.ariaPressed, 'false');
+		assert.equal(afterKeyboardClear.focusVisible, true);
+		assert.ok(
+			afterKeyboardClear.pin &&
+				afterKeyboardClear.canvas &&
+				afterKeyboardClear.body &&
+				afterKeyboardClear.pin.left >= Math.max(0, afterKeyboardClear.canvas.left - 1) &&
+				afterKeyboardClear.pin.right <=
+					Math.min(afterKeyboardClear.vw, afterKeyboardClear.canvas.right + 1) &&
+				afterKeyboardClear.pin.top >=
+					Math.max(0, afterKeyboardClear.body.top - 1, afterKeyboardClear.canvas.top - 1) &&
+				afterKeyboardClear.pin.bottom <=
+					Math.min(
+						afterKeyboardClear.vh,
+						afterKeyboardClear.body.bottom + 1,
+						afterKeyboardClear.canvas.bottom + 1
+					),
+			`${modeLabel}: restored focused pin must stay 100% inside visible modal body & canvas after Clear: ${JSON.stringify(afterKeyboardClear)}`
+		);
+		assert.equal(
+			afterKeyboardClear.unobstructedHit,
+			true,
+			`${modeLabel}: restored focused pin must not be obscured after Clear: ${JSON.stringify(afterKeyboardClear)}`
+		);
+
+		// Also verify Space selection + Space direct toggle-off on the pin keeps focus visible
+		await kbPage.keyboard.press('Space');
+		await kbPage.waitForTimeout(180);
+		const afterSpaceSelect = await inspectFocusedModalPin('after-space-select');
+		assert.equal(afterSpaceSelect.isPin, true);
+		assert.equal(afterSpaceSelect.ariaPressed, 'true');
+		assert.equal(afterSpaceSelect.unobstructedHit, true);
+
+		await kbPage.keyboard.press('Space');
+		await kbPage.waitForTimeout(180);
+		const afterSpaceDeselect = await inspectFocusedModalPin('after-space-deselect');
+		assert.equal(afterSpaceDeselect.isPin, true);
+		assert.equal(afterSpaceDeselect.ariaPressed, 'false');
+		assert.equal(afterSpaceDeselect.scrollTop, 0);
+		assert.equal(afterSpaceDeselect.unobstructedHit, true);
+
+		await kbPage.keyboard.press('Escape');
+		await kbPage.waitForTimeout(150);
+		assert.equal(await kbDialog.count(), 0);
+
+		// Also verify inline map keyboard pin selection + Clear keeps the focused pin visible at 320x256
+		const inlinePinLoc = kbPage.locator('.accessible-map-shell .map-pin-btn').first();
+		if ((await inlinePinLoc.count()) > 0) {
+			await inlinePinLoc.focus();
+			await kbPage.keyboard.press('Enter');
+			await kbPage.waitForTimeout(180);
+
+			const inlineSelected = await kbPage.evaluate(() => {
+				const active = document.activeElement;
+				const isPin = active instanceof HTMLElement && active.classList.contains('map-pin-btn');
+				const pr = isPin ? active.getBoundingClientRect() : null;
+				const header = document.querySelector('.app-header');
+				const headerBottom =
+					header instanceof HTMLElement && window.getComputedStyle(header).position === 'sticky'
+						? header.getBoundingClientRect().bottom
+						: 0;
+				const cx = pr ? Math.round(pr.left + pr.width / 2) : -1;
+				const cy = pr ? Math.round(pr.top + pr.height / 2) : -1;
+				const hitEl = pr && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
+				return {
+					vw: window.innerWidth,
+					vh: window.innerHeight,
+					headerBottom,
+					isPin,
+					ariaPressed: isPin ? active.getAttribute('aria-pressed') : '',
+					pin: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+					unobstructedHit: Boolean(isPin && hitEl && (hitEl === active || active.contains(hitEl)))
+				};
+			});
+			assert.equal(inlineSelected.isPin, true);
+			assert.equal(inlineSelected.ariaPressed, 'true');
+			assert.ok(
+				inlineSelected.pin &&
+					inlineSelected.pin.top >= inlineSelected.headerBottom - 1 &&
+					inlineSelected.pin.bottom <= inlineSelected.vh + 1,
+				`${modeLabel}: inline focused pin must stay in viewport at 320x256: ${JSON.stringify(inlineSelected)}`
+			);
+			assert.equal(
+				inlineSelected.unobstructedHit,
+				true,
+				`${modeLabel}: inline focused pin must not be obscured at 320x256: ${JSON.stringify(inlineSelected)}`
+			);
+
+			let reachedInlineClear = false;
+			for (let step = 0; step < 14; step++) {
+				await kbPage.keyboard.press('Tab');
+				const txt = await kbPage.evaluate(() => (document.activeElement?.textContent || '').trim());
+				if (txt === 'Clear') {
+					reachedInlineClear = true;
+					break;
+				}
+			}
+			assert.equal(reachedInlineClear, true, `${modeLabel}: expected Tab to reach inline Clear`);
+			await kbPage.keyboard.press('Enter');
+			await kbPage.waitForTimeout(180);
+
+			const inlineRestored = await kbPage.evaluate(() => {
+				const active = document.activeElement;
+				const isPin = active instanceof HTMLElement && active.classList.contains('map-pin-btn');
+				const pr = isPin ? active.getBoundingClientRect() : null;
+				const header = document.querySelector('.app-header');
+				const headerBottom =
+					header instanceof HTMLElement && window.getComputedStyle(header).position === 'sticky'
+						? header.getBoundingClientRect().bottom
+						: 0;
+				const cx = pr ? Math.round(pr.left + pr.width / 2) : -1;
+				const cy = pr ? Math.round(pr.top + pr.height / 2) : -1;
+				const hitEl = pr && cx >= 0 && cy >= 0 ? document.elementFromPoint(cx, cy) : null;
+				return {
+					vh: window.innerHeight,
+					headerBottom,
+					isPin,
+					ariaPressed: isPin ? active.getAttribute('aria-pressed') : '',
+					pin: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+					unobstructedHit: Boolean(isPin && hitEl && (hitEl === active || active.contains(hitEl)))
+				};
+			});
+			assert.equal(inlineRestored.isPin, true);
+			assert.equal(inlineRestored.ariaPressed, 'false');
+			assert.ok(
+				inlineRestored.pin &&
+					inlineRestored.pin.top >= inlineRestored.headerBottom - 1 &&
+					inlineRestored.pin.bottom <= inlineRestored.vh + 1,
+				`${modeLabel}: restored inline focused pin must stay in viewport after Clear at 320x256: ${JSON.stringify(inlineRestored)}`
+			);
+			assert.equal(
+				inlineRestored.unobstructedHit,
+				true,
+				`${modeLabel}: restored inline focused pin must not be obscured after Clear at 320x256: ${JSON.stringify(inlineRestored)}`
+			);
+		}
+	};
+
+	try {
+		for (const mode of [
+			{
+				label: 'coarse-pointer 320x256 keyboard',
+				isMobile: true,
+				hasTouch: true,
+				minPinSize: 44
+			},
+			{
+				label: 'fine-pointer 320x256 zoomed-reflow keyboard',
+				isMobile: false,
+				hasTouch: false,
+				minPinSize: 34
+			}
+		]) {
+			const ctx = await browser.newContext({
+				viewport: { width: 320, height: 256 },
+				isMobile: mode.isMobile,
+				hasTouch: mode.hasTouch,
+				deviceScaleFactor: 1
+			});
+			try {
+				await ctx.route('**/*.tile.openstreetmap.org/**', (route) =>
+					route.fulfill({
+						status: 200,
+						contentType: 'image/svg+xml',
+						body: TILE_SVG
+					})
+				);
+				await ctx.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+				const kbPage = await gotoReadyFixture(
+					ctx,
+					null,
+					`${harness.origin}/__test/directory-map`,
+					harness.vite
+				);
+				await assertModalKeyboardPinVisibilityAt320x256(kbPage, mode.label, mode.minPinSize);
+			} finally {
+				await ctx.close().catch(() => {});
+			}
+		}
+	} finally {
+		await browser.close().catch(() => {});
+	}
+});

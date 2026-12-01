@@ -214,6 +214,14 @@
 		color 120ms ease;
 }
 
+.accessible-map-shell .leaflet-cluster-anim .map-cluster-btn {
+	transition:
+		transform 0.3s ease-out,
+		opacity 0.3s ease-in,
+		background-color 120ms ease,
+		color 120ms ease;
+}
+
 .accessible-map-shell .map-cluster-btn:hover {
 	background-color: var(--color-primary-500, #facc15);
 	color: #09090b;
