@@ -11,7 +11,8 @@ import {
 } from '#lib/server/groupSiteDomains';
 import {
 	finalizeMerchOrderByPaymentIntentId,
-	finalizeMerchOrderBySessionId
+	finalizeMerchOrderBySessionId,
+	reconcileMerchStripeRefundEvent
 } from '#lib/server/merch';
 import { handleMembershipStripeEvent } from '#lib/server/memberships';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -139,6 +140,11 @@ export const POST = async (requestEvent) => {
 			'payment_intent.succeeded',
 			'payment_intent.payment_failed',
 			'payment_intent.canceled',
+			'refund.created',
+			'refund.updated',
+			'refund.failed',
+			'charge.refund.updated',
+			'charge.refunded',
 			'invoice.paid',
 			'invoice.payment_failed',
 			'customer.subscription.updated',
@@ -226,6 +232,16 @@ export const POST = async (requestEvent) => {
 		}
 
 		if (
+			event.type === 'refund.created' ||
+			event.type === 'refund.updated' ||
+			event.type === 'refund.failed' ||
+			event.type === 'charge.refund.updated' ||
+			event.type === 'charge.refunded'
+		) {
+			await reconcileMerchStripeRefundEvent(event, { fetchImpl: fetch });
+		}
+
+		if (
 			event.type === 'invoice.paid' ||
 			event.type === 'invoice.payment_failed' ||
 			event.type === 'customer.subscription.updated' ||
@@ -246,6 +262,7 @@ export const POST = async (requestEvent) => {
 		return json({ received: true });
 	} catch (error) {
 		console.error('Stripe webhook unhandled error', error);
-		return json({ error: 'Webhook processing failed.' }, { status: 500 });
+		const status = Number(error?.status) === 503 ? 503 : 500;
+		return json({ error: error?.message || 'Webhook processing failed.' }, { status });
 	}
 };

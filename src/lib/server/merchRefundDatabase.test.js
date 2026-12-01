@@ -11,16 +11,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		if (specifier === '$env/dynamic/private' || specifier === '$env/static/private') {
+		if (
+			specifier === '$env/dynamic/private' ||
+			specifier === '$env/static/private' ||
+			specifier === '$app/env/private'
+		) {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const env = {};'
+				url: 'data:text/javascript,export const env = { EMAIL_API_SECRET: "test-pg-email-secret" }; export const EMAIL_API_SECRET = "test-pg-email-secret"; export const SUPABASE_SERVICE_ROLE_KEY = "test-pg-service-role";'
 			};
 		}
 		if (
 			specifier === '$env/static/public' ||
 			specifier === '$env/dynamic/public' ||
-			specifier === '$app/env/private' ||
 			specifier === '$app/env/public'
 		) {
 			return {
@@ -52,13 +55,17 @@ registerHooks({
 	}
 });
 
-const { refundMerchOrder } = await import('./merch.js');
+const {
+	STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS,
+	reconcileMerchStripeRefundEvent,
+	refundMerchOrder
+} = await import('./merch.js');
 
 const execFileAsync = promisify(execFile);
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
 
 test(
-	'merch refund claim RPCs serialize concurrent partial refunds, enforce remaining refundable caps, recover timed-out claims, and restrict privileges in PostgreSQL',
+	'merch refund PostgreSQL 17 RPCs, ACLs, monotonic trigger, pending-to-webhook reconciliation, >24h key expiry recovery, and crash-safe email coordination',
 	{ skip: !databaseUrl },
 	async () => {
 		if (!databaseUrl) return;
@@ -104,6 +111,10 @@ test(
 		const orderOverRaceId = '00000000-0000-0000-0000-000000000202';
 		const orderSplitRaceId = '00000000-0000-0000-0000-000000000203';
 		const orderKeylessRaceId = '00000000-0000-0000-0000-000000000204';
+		const orderE2eId = '00000000-0000-0000-0000-000000000205';
+		const orderWebhookId = '00000000-0000-0000-0000-000000000206';
+		const orderExpiryId = '00000000-0000-0000-0000-000000000207';
+		const orderEmailCrashId = '00000000-0000-0000-0000-000000000208';
 
 		try {
 			runSync(
@@ -137,6 +148,7 @@ test(
 						payment_status in ('unpaid', 'paid', 'refunded', 'failed')
 					),
 					fulfillment_status text not null default 'not_started',
+					paid_at timestamptz,
 					stripe_payment_intent_id text,
 					stripe_connected_account_id text,
 					created_at timestamptz not null default timezone('utc', now()),
@@ -163,16 +175,75 @@ test(
 				insert into public.merch_stores (id, slug) values ('${storeId}', 'main');
 				insert into public.merch_orders (
 					id, order_number, store_id, customer_email, total_cents, status, payment_status,
-					stripe_payment_intent_id, stripe_connected_account_id
+					paid_at, stripe_payment_intent_id, stripe_connected_account_id
 				) values
-					('${orderTimeoutId}', 'M-DB-201', '${storeId}', 'rider1@example.org', 3200, 'paid', 'paid', 'pi_db_201', 'acct_main'),
-					('${orderOverRaceId}', 'M-DB-202', '${storeId}', 'rider2@example.org', 3200, 'paid', 'paid', 'pi_db_202', 'acct_main'),
-					('${orderSplitRaceId}', 'M-DB-203', '${storeId}', 'rider3@example.org', 3200, 'fulfilled', 'paid', 'pi_db_203', 'acct_main'),
-					('${orderKeylessRaceId}', 'M-DB-204', '${storeId}', 'rider4@example.org', 3200, 'paid', 'paid', 'pi_db_204', 'acct_main');
+					('${orderTimeoutId}', 'M-DB-201', '${storeId}', 'rider1@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_201', 'acct_main'),
+					('${orderOverRaceId}', 'M-DB-202', '${storeId}', 'rider2@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_202', 'acct_main'),
+					('${orderSplitRaceId}', 'M-DB-203', '${storeId}', 'rider3@example.org', 3200, 'fulfilled', 'paid', '2026-11-29T01:00:00Z', 'pi_db_203', 'acct_main'),
+					('${orderKeylessRaceId}', 'M-DB-204', '${storeId}', 'rider4@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_204', 'acct_main'),
+					('${orderE2eId}', 'M-DB-205', '${storeId}', 'rider5@example.org', 3000, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_205', 'acct_main'),
+					('${orderWebhookId}', 'M-DB-206', '${storeId}', 'rider6@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_206', 'acct_main'),
+					('${orderExpiryId}', 'M-DB-207', '${storeId}', 'rider7@example.org', 2400, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_207', 'acct_main'),
+					('${orderEmailCrashId}', 'M-DB-208', '${storeId}', 'rider8@example.org', 1800, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_208', 'acct_main');
 				`
 			);
 
-			// 1. Verify anon and authenticated cannot execute any of the refund RPCs
+			// 1. Verify pg_proc ACLs, SECURITY DEFINER, and table privileges across all 8 functions and email_delivery_idempotency
+			runSync(
+				testDbUrl,
+				`
+				do $$
+				declare
+					fn_sig text;
+					fn_oid regprocedure;
+					has_public_exec boolean;
+					fn_list text[] := array[
+						'public.guard_merch_orders_monotonic_state()',
+						'public.claim_merch_order_refund(uuid,integer,text,text,text,uuid,integer,timestamptz)',
+						'public.mark_merch_refund_stripe_requested(uuid,uuid,timestamptz)',
+						'public.finalize_merch_order_refund(uuid,uuid,text,integer,text,text,timestamptz)',
+						'public.release_merch_order_refund_claim(uuid,uuid,text,text,timestamptz)',
+						'public.reconcile_merch_stripe_refund(text,text,uuid,uuid,text,text,integer,text,text,text,timestamptz)',
+						'public.claim_merch_refund_email(uuid,uuid,integer,timestamptz)',
+						'public.complete_merch_refund_email(uuid,uuid,text,text,text,timestamptz)'
+					];
+				begin
+					foreach fn_sig in array fn_list loop
+						fn_oid := fn_sig::regprocedure;
+						select exists (
+							select 1
+							from pg_proc proc,
+								aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl
+							where proc.oid = fn_oid
+								and acl.grantee = 0
+								and acl.privilege_type = 'EXECUTE'
+						) into has_public_exec;
+
+						if has_public_exec then
+							raise exception 'PUBLIC retains EXECUTE on %', fn_sig;
+						end if;
+						if has_function_privilege('anon', fn_oid, 'EXECUTE') then
+							raise exception 'anon retains EXECUTE on %', fn_sig;
+						end if;
+						if has_function_privilege('authenticated', fn_oid, 'EXECUTE') then
+							raise exception 'authenticated retains EXECUTE on %', fn_sig;
+						end if;
+						if not has_function_privilege('service_role', fn_oid, 'EXECUTE') then
+							raise exception 'service_role lacks EXECUTE on %', fn_sig;
+						end if;
+					end loop;
+
+					if has_table_privilege('anon', 'public.email_delivery_idempotency', 'SELECT')
+						or has_table_privilege('authenticated', 'public.email_delivery_idempotency', 'SELECT') then
+						raise exception 'anon/authenticated should not have SELECT on email_delivery_idempotency';
+					end if;
+					if not has_table_privilege('service_role', 'public.email_delivery_idempotency', 'INSERT') then
+						raise exception 'service_role lacks INSERT on email_delivery_idempotency';
+					end if;
+				end $$;
+				`
+			);
+
 			for (const role of ['anon', 'authenticated']) {
 				assert.throws(
 					() =>
@@ -195,7 +266,6 @@ test(
 			assert.equal(claim1.refund.amount_cents, 1200);
 			assert.equal(claim1.refund.idempotency_key, 'idem-1');
 
-			// Active lease blocks duplicate concurrent retry before release/TTL
 			assert.throws(
 				() =>
 					runSync(
@@ -205,13 +275,11 @@ test(
 				/already in progress/
 			);
 
-			// Release lease after simulated Stripe/DB timeout (recording Stripe refund id accepted prior to local timeout)
 			runSync(
 				testDbUrl,
 				`set role service_role; select public.release_merch_order_refund_claim('${claim1.refund.id}'::uuid, '${orderTimeoutId}'::uuid, 're_db_1', 'Statement timeout');`
 			);
 
-			// Retry reclaims the exact same row and preserves stripe_refund_id + idempotency_key
 			const reclaimed = JSON.parse(
 				runSync(
 					testDbUrl,
@@ -222,7 +290,6 @@ test(
 			assert.equal(reclaimed.refund.id, claim1.refund.id);
 			assert.equal(reclaimed.refund.stripe_refund_id, 're_db_1');
 
-			// Finalize partial refund ($12 of $32)
 			const finalized1 = JSON.parse(
 				runSync(
 					testDbUrl,
@@ -232,7 +299,6 @@ test(
 			assert.equal(finalized1.fully_refunded, false);
 			assert.equal(finalized1.order.payment_status, 'paid');
 
-			// Replay of idem-1 returns replayed without mutating state; mismatched amount rejects
 			const replayed1 = JSON.parse(
 				runSync(
 					testDbUrl,
@@ -283,7 +349,7 @@ test(
 			assert.equal(keylessRace.filter((r) => r.status === 'fulfilled').length, 1);
 			assert.equal(keylessRace.filter((r) => r.status === 'rejected').length, 1);
 
-			// 5. True parallel psql connections: concurrent valid split partial refunds ($20 + $12 = $32) serialize cleanly
+			// 5. True parallel psql connections: concurrent valid split partial refunds ($20 + $12 = $32) + monotonic order trigger check
 			const [splitClaimRawA, splitClaimRawB] = await Promise.all([
 				runAsync(
 					testDbUrl,
@@ -308,27 +374,22 @@ test(
 				)
 			]);
 
-			const finalSplitOrder = JSON.parse(
+			// Direct SQL payment replay attempting to overwrite `refunded` with `paid` is blocked by `guard_merch_orders_monotonic_state` trigger!
+			const afterPaymentReplay = JSON.parse(
 				runSync(
 					testDbUrl,
-					`select to_jsonb(o) from public.merch_orders o where o.id = '${orderSplitRaceId}'::uuid;`
+					`set role service_role;
+					update public.merch_orders
+					set status = 'paid', payment_status = 'paid', paid_at = '2026-12-01T12:00:00Z'
+					where id = '${orderSplitRaceId}'::uuid
+					returning to_jsonb(merch_orders.*);`
 				)
 			);
-			assert.equal(finalSplitOrder.status, 'refunded');
-			assert.equal(finalSplitOrder.payment_status, 'refunded');
+			assert.equal(afterPaymentReplay.status, 'refunded');
+			assert.equal(afterPaymentReplay.payment_status, 'refunded');
+			assert.equal(afterPaymentReplay.paid_at.startsWith('2026-11-29T01:00:00'), true);
 
-			// 6. End-to-end refundMerchOrder() through PostgreSQL 17 RPCs: timeout/replay + concurrent partial refunds
-			const orderE2eId = '00000000-0000-0000-0000-000000000205';
-			runSync(
-				testDbUrl,
-				`insert into public.merch_orders (
-					id, order_number, store_id, customer_email, total_cents, status, payment_status,
-					stripe_payment_intent_id, stripe_connected_account_id
-				) values (
-					'${orderE2eId}', 'M-DB-205', '${storeId}', 'rider5@example.org', 3000, 'paid', 'paid', 'pi_db_205', 'acct_main'
-				);`
-			);
-
+			// 6. PostgreSQL 17 RPC adapter for end-to-end JS -> PostgreSQL workflow tests
 			/** @param {any} value */
 			const sqlLiteral = (value) => {
 				if (value === null || value === undefined) return 'null';
@@ -338,6 +399,7 @@ test(
 			};
 
 			let failNextFinalizeRpc = false;
+			let failNextCompleteEmailRpc = false;
 			const pgSupabase = {
 				async rpc(/** @type {string} */ fnName, /** @type {Record<string, any>} */ params) {
 					if (fnName === 'finalize_merch_order_refund' && failNextFinalizeRpc) {
@@ -347,6 +409,14 @@ test(
 							error: { message: 'canceling statement due to statement timeout' }
 						};
 					}
+					if (fnName === 'complete_merch_refund_email' && failNextCompleteEmailRpc) {
+						failNextCompleteEmailRpc = false;
+						return {
+							data: null,
+							error: { message: 'connection terminated before email persistence' }
+						};
+					}
+
 					let callSql = '';
 					if (fnName === 'claim_merch_order_refund') {
 						callSql = `set role service_role; select public.claim_merch_order_refund(
@@ -357,6 +427,12 @@ test(
 							${sqlLiteral(params.p_idempotency_key)}::text,
 							${sqlLiteral(params.p_created_by_user_id)}::uuid,
 							${sqlLiteral(params.p_claim_ttl_seconds)}::integer,
+							${sqlLiteral(params.p_now)}::timestamptz
+						);`;
+					} else if (fnName === 'mark_merch_refund_stripe_requested') {
+						callSql = `set role service_role; select public.mark_merch_refund_stripe_requested(
+							${sqlLiteral(params.p_refund_id)}::uuid,
+							${sqlLiteral(params.p_order_id)}::uuid,
 							${sqlLiteral(params.p_now)}::timestamptz
 						);`;
 					} else if (fnName === 'finalize_merch_order_refund') {
@@ -377,6 +453,36 @@ test(
 							${sqlLiteral(params.p_error_message)}::text,
 							${sqlLiteral(params.p_now)}::timestamptz
 						);`;
+					} else if (fnName === 'reconcile_merch_stripe_refund') {
+						callSql = `set role service_role; select public.reconcile_merch_stripe_refund(
+							${sqlLiteral(params.p_payment_intent_id)}::text,
+							${sqlLiteral(params.p_stripe_refund_id)}::text,
+							${sqlLiteral(params.p_order_id)}::uuid,
+							${sqlLiteral(params.p_merch_refund_id)}::uuid,
+							${sqlLiteral(params.p_idempotency_key)}::text,
+							${sqlLiteral(params.p_connected_account_id)}::text,
+							${sqlLiteral(params.p_amount_cents)}::integer,
+							${sqlLiteral(params.p_reason)}::text,
+							${sqlLiteral(params.p_status)}::text,
+							${sqlLiteral(params.p_error_message)}::text,
+							${sqlLiteral(params.p_now)}::timestamptz
+						);`;
+					} else if (fnName === 'claim_merch_refund_email') {
+						callSql = `set role service_role; select public.claim_merch_refund_email(
+							${sqlLiteral(params.p_refund_id)}::uuid,
+							${sqlLiteral(params.p_order_id)}::uuid,
+							${sqlLiteral(params.p_claim_ttl_seconds)}::integer,
+							${sqlLiteral(params.p_now)}::timestamptz
+						);`;
+					} else if (fnName === 'complete_merch_refund_email') {
+						callSql = `set role service_role; select public.complete_merch_refund_email(
+							${sqlLiteral(params.p_refund_id)}::uuid,
+							${sqlLiteral(params.p_order_id)}::uuid,
+							${sqlLiteral(params.p_status)}::text,
+							${sqlLiteral(params.p_message_id)}::text,
+							${sqlLiteral(params.p_error_message)}::text,
+							${sqlLiteral(params.p_now)}::timestamptz
+						);`;
 					} else {
 						throw new Error(`Unexpected RPC: ${fnName}`);
 					}
@@ -391,23 +497,12 @@ test(
 						const cleaned = stderr.replace(/^ERROR:\s*/m, '').trim();
 						return { data: null, error: { message: cleaned || 'RPC failed' } };
 					}
-				},
-				from() {
-					return {
-						update() {
-							return {
-								async eq() {
-									return { data: null, error: null };
-								}
-							};
-						}
-					};
 				}
 			};
 
-			/** @type {Map<string, { id: string, amount: number, status: string }>} */
+			/** @type {Map<string, { id: string, payment_intent: string, amount: number, status: string, metadata: any }>} */
 			const stripeByIdem = new Map();
-			/** @type {Map<string, { id: string, amount: number, status: string }>} */
+			/** @type {Map<string, { id: string, payment_intent: string, amount: number, status: string, metadata: any }>} */
 			const stripeById = new Map();
 			let dropStripeOnce = true;
 			let retrieveCount = 0;
@@ -419,8 +514,10 @@ test(
 						if (prior) return prior;
 						const created = {
 							id: `re_pg_${stripeById.size + 1}`,
+							payment_intent: payload.payment_intent,
 							amount: payload.amount,
-							status: 'succeeded'
+							status: payload.payment_intent === 'pi_db_206' ? 'pending' : 'succeeded',
+							metadata: payload.metadata
 						};
 						stripeByIdem.set(options.idempotencyKey, created);
 						stripeById.set(created.id, created);
@@ -435,11 +532,19 @@ test(
 						const found = stripeById.get(refundId);
 						if (!found) throw new Error('Stripe refund not found');
 						return found;
+					},
+					async list(/** @type {any} */ params) {
+						return {
+							data: [...stripeById.values()].filter(
+								(r) => r.payment_intent === params.payment_intent
+							),
+							has_more: false
+						};
 					}
 				}
 			};
 
-			// First $10 partial refund hits Stripe timeout -> retry replays same idempotencyKey -> succeeds
+			// 6A. Same-key timeout + retrieve recovery in PostgreSQL 17
 			await assert.rejects(
 				async () =>
 					refundMerchOrder({
@@ -466,7 +571,6 @@ test(
 			assert.equal(pgRecovered1.refundId, 're_pg_1');
 			assert.equal(pgRecovered1.fullyRefunded, false);
 
-			// Second $20 partial refund succeeds on Stripe, then local finalize RPC times out -> retry uses retrieve() without creating a 3rd refund
 			failNextFinalizeRpc = true;
 			await assert.rejects(
 				async () =>
@@ -494,6 +598,189 @@ test(
 			assert.equal(retrieveCount, 1);
 			assert.equal(pgRecovered2.refundId, 're_pg_2');
 			assert.equal(pgRecovered2.fullyRefunded, true);
+
+			// 6B. Pending refund in PostgreSQL 17 (`completed_at = null`) + out-of-order webhook reconciliation
+			const pendingPg = await refundMerchOrder({
+				orderId: orderWebhookId,
+				idempotencyKey: 'pg-pending-206',
+				supabase: pgSupabase,
+				stripeClient
+			});
+			assert.equal(pendingPg.pending, true);
+			assert.equal(pendingPg.fullyRefunded, false);
+			const dbPendingCheck = JSON.parse(
+				runSync(
+					testDbUrl,
+					`select jsonb_build_object(
+						'completed_at', r.completed_at,
+						'refund_status', r.status,
+						'order_status', o.status
+					) from public.merch_refunds r join public.merch_orders o on o.id = r.order_id where o.id = '${orderWebhookId}'::uuid;`
+				)
+			);
+			assert.equal(dbPendingCheck.completed_at, null);
+			assert.equal(dbPendingCheck.refund_status, 'pending');
+			assert.equal(dbPendingCheck.order_status, 'paid');
+
+			// Reconcile `succeeded` webhook followed by out-of-order late `pending` webhook
+			await reconcileMerchStripeRefundEvent(
+				{
+					type: 'refund.updated',
+					account: 'acct_main',
+					data: {
+						object: {
+							id: pendingPg.refundId,
+							object: 'refund',
+							payment_intent: 'pi_db_206',
+							amount: 3200,
+							status: 'succeeded',
+							metadata: { order_id: orderWebhookId, merch_refund_id: pendingPg.merchRefundId }
+						}
+					}
+				},
+				{ supabase: pgSupabase }
+			);
+			await reconcileMerchStripeRefundEvent(
+				{
+					type: 'refund.created',
+					account: 'acct_main',
+					data: {
+						object: {
+							id: pendingPg.refundId,
+							object: 'refund',
+							payment_intent: 'pi_db_206',
+							amount: 3200,
+							status: 'pending',
+							metadata: { order_id: orderWebhookId, merch_refund_id: pendingPg.merchRefundId }
+						}
+					}
+				},
+				{ supabase: pgSupabase }
+			);
+
+			const dbReconciledCheck = JSON.parse(
+				runSync(
+					testDbUrl,
+					`select jsonb_build_object(
+						'completed_at', r.completed_at,
+						'refund_status', r.status,
+						'order_status', o.status,
+						'payment_status', o.payment_status
+					) from public.merch_refunds r join public.merch_orders o on o.id = r.order_id where o.id = '${orderWebhookId}'::uuid;`
+				)
+			);
+			assert.ok(dbReconciledCheck.completed_at);
+			assert.equal(dbReconciledCheck.refund_status, 'succeeded');
+			assert.equal(dbReconciledCheck.order_status, 'refunded');
+			assert.equal(dbReconciledCheck.payment_status, 'refunded');
+
+			// 6C. >24h Stripe key expiry recovery in PostgreSQL 17 without calling refunds.create a 2nd time
+			let expiryCreateCount = 0;
+			const expiryStripe = {
+				refunds: {
+					async create(/** @type {any} */ payload) {
+						expiryCreateCount += 1;
+						const created = {
+							id: `re_pg_exp_${expiryCreateCount}`,
+							payment_intent: payload.payment_intent,
+							amount: payload.amount,
+							status: 'succeeded',
+							metadata: payload.metadata
+						};
+						stripeById.set(created.id, created);
+						if (expiryCreateCount === 1) {
+							throw new Error('Lost Stripe response at t0');
+						}
+						return created;
+					},
+					async list(/** @type {any} */ params) {
+						return {
+							data: [...stripeById.values()].filter(
+								(r) => r.payment_intent === params.payment_intent
+							),
+							has_more: false
+						};
+					}
+				}
+			};
+			const t0 = new Date('2026-11-29T00:00:00.000Z');
+			const t25h = new Date(t0.getTime() + STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS + 7_200_000);
+			await assert.rejects(
+				async () =>
+					refundMerchOrder({
+						orderId: orderExpiryId,
+						idempotencyKey: 'pg-exp-207',
+						supabase: pgSupabase,
+						stripeClient: expiryStripe,
+						now: t0
+					}),
+				/Lost Stripe response at t0/
+			);
+			const pgExpiryRecovered = await refundMerchOrder({
+				orderId: orderExpiryId,
+				idempotencyKey: 'pg-exp-207',
+				supabase: pgSupabase,
+				stripeClient: expiryStripe,
+				now: t25h
+			});
+			assert.equal(expiryCreateCount, 1, 'Expected zero duplicate refunds.create calls after 25h');
+			assert.equal(pgExpiryRecovered.refundId, 're_pg_exp_1');
+			assert.equal(pgExpiryRecovered.fullyRefunded, true);
+
+			// 6D. Crash-after-delivery email recovery & parallel psql email lease race in PostgreSQL 17
+			let pgEmailSendCount = 0;
+			/** @type {typeof fetch} */
+			const pgEmailFetch = async (_input, init) => {
+				const headers = new Headers(init?.headers);
+				const idemKey = (headers.get('Idempotency-Key') || '').trim();
+				pgEmailSendCount += 1;
+				const msgId = `pg-ses-${pgEmailSendCount}`;
+				if (idemKey) {
+					await runAsync(
+						testDbUrl,
+						`set role service_role;
+						insert into public.email_delivery_idempotency (idempotency_key, context, message_id)
+						values (${sqlLiteral(idemKey)}, 'merch-refund-customer', ${sqlLiteral(msgId)})
+						on conflict (idempotency_key) do nothing;`
+					);
+				}
+				return new Response(JSON.stringify({ message: 'Accepted', messageId: msgId }), {
+					status: 202,
+					headers: { 'content-type': 'application/json' }
+				});
+			};
+
+			failNextCompleteEmailRpc = true;
+			const crashEmailRefund = await refundMerchOrder({
+				orderId: orderEmailCrashId,
+				idempotencyKey: 'pg-email-208',
+				fetchImpl: pgEmailFetch,
+				supabase: pgSupabase,
+				stripeClient
+			});
+			assert.equal(pgEmailSendCount, 1);
+
+			// Parallel psql sessions racing on `claim_merch_refund_email` after crash both heal from `email_delivery_idempotency` without granting a 2nd send lease!
+			const [emailRaceA, emailRaceB] = await Promise.all([
+				runAsync(
+					testDbUrl,
+					`set role service_role; select public.claim_merch_refund_email('${crashEmailRefund.merchRefundId}'::uuid, '${orderEmailCrashId}'::uuid);`
+				),
+				runAsync(
+					testDbUrl,
+					`set role service_role; select public.claim_merch_refund_email('${crashEmailRefund.merchRefundId}'::uuid, '${orderEmailCrashId}'::uuid);`
+				)
+			]);
+			const parsedRaceA = JSON.parse(emailRaceA.split('\n').pop() || '{}');
+			const parsedRaceB = JSON.parse(emailRaceB.split('\n').pop() || '{}');
+			assert.equal(parsedRaceA.claimed, false);
+			assert.equal(parsedRaceB.claimed, false);
+			assert.equal(parsedRaceA.status, 'sent');
+			assert.equal(parsedRaceB.status, 'sent');
+			assert.equal(
+				Boolean(parsedRaceA.recovered_from_ledger || parsedRaceB.recovered_from_ledger),
+				true
+			);
 		} finally {
 			runSync(
 				databaseUrl,

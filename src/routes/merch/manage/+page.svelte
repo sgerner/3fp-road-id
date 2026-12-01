@@ -123,6 +123,8 @@
 	let refundIdempotencyKeyByOrderId = $state(
 		untrack(() => ({ ...(data?.refundIdempotencyKeys ?? {}) }))
 	);
+	/** @type {Record<string, string>} */
+	let dismissedRecoveredRefundKeyByOrderId = $state({});
 	/** @type {Record<string, boolean>} */
 	let refundSubmittingByOrderId = $state({});
 
@@ -132,12 +134,52 @@
 	}
 
 	/** @param {string} orderId */
+	function getRecoveredRefund(orderId) {
+		if (!orderId) return null;
+		const recovered = data?.recoveredRefunds?.[orderId];
+		if (!recovered) return null;
+		if (
+			recovered.completed &&
+			dismissedRecoveredRefundKeyByOrderId[orderId] === recovered.idempotencyKey
+		) {
+			return null;
+		}
+		return recovered;
+	}
+
+	/** @param {string} orderId */
 	function rotateRefundIdempotencyKey(orderId) {
 		if (!orderId) return;
 		refundIdempotencyKeyByOrderId = {
 			...refundIdempotencyKeyByOrderId,
 			[orderId]: createRefundIdempotencyKey()
 		};
+	}
+
+	/** @param {string} orderId */
+	function startFreshRefundRequest(orderId) {
+		if (!orderId) return;
+		const recovered = data?.recoveredRefunds?.[orderId];
+		if (recovered?.completed && recovered?.idempotencyKey) {
+			dismissedRecoveredRefundKeyByOrderId = {
+				...dismissedRecoveredRefundKeyByOrderId,
+				[orderId]: recovered.idempotencyKey
+			};
+		}
+		rotateRefundIdempotencyKey(orderId);
+	}
+
+	/** @param {string} orderId */
+	function handleRefundFieldEdit(orderId) {
+		if (!orderId) return;
+		const recovered = getRecoveredRefund(orderId);
+		if (!recovered || recovered.pending) return;
+		if (
+			recovered.completed &&
+			refundIdempotencyKeyByOrderId[orderId] === recovered.idempotencyKey
+		) {
+			startFreshRefundRequest(orderId);
+		}
 	}
 
 	$effect(() => {
@@ -163,6 +205,13 @@
 		}
 		for (const order of data.orders ?? []) {
 			if (!order?.id) continue;
+			const recovered = getRecoveredRefund(order.id);
+			if (recovered?.pending && recovered?.idempotencyKey) {
+				if (refundIdempotencyKeyByOrderId[order.id] !== recovered.idempotencyKey) {
+					refundIdempotencyKeyByOrderId[order.id] = recovered.idempotencyKey;
+				}
+				continue;
+			}
 			if (!refundIdempotencyKeyByOrderId[order.id]) {
 				refundIdempotencyKeyByOrderId[order.id] =
 					cleanText(data?.refundIdempotencyKeys?.[order.id]) || createRefundIdempotencyKey();
@@ -406,9 +455,10 @@
 		return async (/** @type {any} */ { result, update }) => {
 			try {
 				const succeeded = result?.type === 'success';
-				await update({ reset: succeeded, navigate: false });
-				if (succeeded) {
-					rotateRefundIdempotencyKey(orderId);
+				const isPending = Boolean(result?.data?.pending);
+				await update({ reset: succeeded && !isPending, navigate: false });
+				if (succeeded && !isPending) {
+					startFreshRefundRequest(orderId);
 					const next = { ...refundOpenByOrderId };
 					delete next[orderId];
 					refundOpenByOrderId = next;
@@ -611,8 +661,12 @@
 
 			{#if form?.success && form?.printfulStatus !== 'disconnected'}
 				<AdminNotice
-					tone={form?.coercedToDraft ? 'warning' : 'success'}
-					title={form?.coercedToDraft ? 'Saved as Draft' : 'Saved'}
+					tone={form?.coercedToDraft || form?.pending ? 'warning' : 'success'}
+					title={form?.coercedToDraft
+						? 'Saved as Draft'
+						: form?.pending
+							? 'Refund Pending'
+							: 'Saved'}
 				>
 					{form.message || updateMessages[form.updated] || 'Changes saved.'}
 				</AdminNotice>
@@ -1922,7 +1976,10 @@
 							{#each filteredOrders as order (order.id)}
 								{@const eligibleToFulfill = canMarkOrderFulfilled(order)}
 								{@const eligibleToRefund = canRefundOrder(order)}
-								{@const isRefundExpanded = Boolean(refundOpenByOrderId[order.id])}
+								{@const recoveredRefund = getRecoveredRefund(order.id)}
+								{@const isRefundExpanded = Boolean(
+									refundOpenByOrderId[order.id] || recoveredRefund?.pending
+								)}
 								<article
 									class="bg-surface-900 border-surface-800 border-t-secondary-500 flex flex-col gap-4 border-2 border-t-4 p-5"
 								>
@@ -1955,6 +2012,11 @@
 												{#if Number(order.refunded_cents || 0) > 0 && order.payment_status === 'paid'}
 													<span class="bg-tertiary-500 text-surface-950 px-2 py-0.5">
 														Refunded: {formatCurrency(order.refunded_cents)}
+													</span>
+												{/if}
+												{#if Number(order.pending_refund_cents || 0) > 0}
+													<span class="bg-warning-500 text-surface-950 px-2 py-0.5">
+														Pending Refund: {formatCurrency(order.pending_refund_cents)}
 													</span>
 												{/if}
 											</div>
@@ -1995,6 +2057,44 @@
 													Mark Fulfilled
 												</button>
 											</form>
+										</div>
+									{/if}
+
+									{#if recoveredRefund}
+										<div
+											class="bg-surface-950 border-surface-800 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 text-xs {recoveredRefund.pending
+												? 'border-l-warning-500 border-l-4'
+												: recoveredRefund.status === 'failed'
+													? 'border-l-error-500 border-l-4'
+													: 'border-l-success-500 border-l-4'}"
+										>
+											<div class="flex flex-col gap-0.5">
+												<span class="font-black tracking-[0.14em] uppercase">
+													{#if recoveredRefund.pending}
+														Refund Pending Confirmation
+													{:else if recoveredRefund.status === 'failed'}
+														Last Refund Request Failed
+													{:else}
+														Last Refund Request Succeeded
+													{/if}
+												</span>
+												<span class="text-surface-300">
+													{formatCurrency(recoveredRefund.amountCents)}{recoveredRefund.refundId
+														? ` · ${recoveredRefund.refundId}`
+														: ''}{recoveredRefund.errorMessage
+														? ` — ${recoveredRefund.errorMessage}`
+														: ''}
+												</span>
+											</div>
+											{#if recoveredRefund.completed && eligibleToRefund}
+												<button
+													type="button"
+													class="btn btn-sm preset-outlined-surface-500"
+													onclick={() => startFreshRefundRequest(order.id)}
+												>
+													New Refund
+												</button>
+											{/if}
 										</div>
 									{/if}
 
@@ -2053,11 +2153,16 @@
 															type="number"
 															step="0.01"
 															min="0.5"
-															max={refundableCents / 100}
+															max={Math.max(
+																refundableCents,
+																recoveredRefund ? recoveredRefund.amountCents : 0
+															) / 100}
+															value={recoveredRefund?.amountDollars ?? ''}
+															readonly={Boolean(recoveredRefund?.pending)}
 															placeholder={Number(order.refunded_cents || 0) > 0
 																? formatCurrency(refundableCents)
 																: 'Full amount'}
-															oninput={() => rotateRefundIdempotencyKey(order.id)}
+															oninput={() => handleRefundFieldEdit(order.id)}
 															class="input w-36"
 														/>
 													</label>
@@ -2068,15 +2173,36 @@
 														>
 															Reason
 														</span>
+														{#if recoveredRefund?.pending}
+															<input type="hidden" name="reason" value={recoveredRefund.reason} />
+														{/if}
 														<select
 															class="select w-52"
-															name="reason"
-															onchange={() => rotateRefundIdempotencyKey(order.id)}
+															name={recoveredRefund?.pending ? undefined : 'reason'}
+															disabled={Boolean(recoveredRefund?.pending)}
+															onchange={() => handleRefundFieldEdit(order.id)}
 														>
-															<option value="">Reason (optional)</option>
-															<option value="requested_by_customer">Requested by customer</option>
-															<option value="duplicate">Duplicate</option>
-															<option value="fraudulent">Fraudulent</option>
+															<option value="" selected={!recoveredRefund?.reason}>
+																Reason (optional)
+															</option>
+															<option
+																value="requested_by_customer"
+																selected={recoveredRefund?.reason === 'requested_by_customer'}
+															>
+																Requested by customer
+															</option>
+															<option
+																value="duplicate"
+																selected={recoveredRefund?.reason === 'duplicate'}
+															>
+																Duplicate
+															</option>
+															<option
+																value="fraudulent"
+																selected={recoveredRefund?.reason === 'fraudulent'}
+															>
+																Fraudulent
+															</option>
 														</select>
 													</label>
 
@@ -2085,7 +2211,11 @@
 														type="submit"
 														disabled={isRefundSubmitting}
 													>
-														{isRefundSubmitting ? 'Refunding…' : 'Refund'}
+														{isRefundSubmitting
+															? 'Refunding…'
+															: recoveredRefund?.pending
+																? 'Retry Refund'
+																: 'Refund'}
 													</button>
 												</form>
 											{/if}
