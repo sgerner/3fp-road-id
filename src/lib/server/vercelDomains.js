@@ -33,16 +33,20 @@ function assertDomain(domain) {
 }
 
 function getVercelClient() {
-	const token = cleanText(env.VERCEL_API_TOKEN);
+	const token = cleanText(env.VERCEL_API_TOKEN || process.env.VERCEL_API_TOKEN);
 	if (!token) {
 		throw new Error('VERCEL_API_TOKEN is not configured.');
 	}
-	return new Vercel({ bearerToken: token });
+	const serverURL = cleanText(process.env.VERCEL_API_BASE_URL);
+	return new Vercel({
+		bearerToken: token,
+		...(serverURL ? { serverURL } : {})
+	});
 }
 
 function getTeamContext() {
-	const teamId = cleanText(env.VERCEL_TEAM_ID);
-	const slug = cleanText(env.VERCEL_TEAM_SLUG);
+	const teamId = cleanText(env.VERCEL_TEAM_ID || process.env.VERCEL_TEAM_ID);
+	const slug = cleanText(env.VERCEL_TEAM_SLUG || process.env.VERCEL_TEAM_SLUG);
 	return {
 		...(teamId ? { teamId } : {}),
 		...(slug ? { slug } : {})
@@ -51,7 +55,8 @@ function getTeamContext() {
 
 function getProjectIdOrName() {
 	const projectIdOrName =
-		cleanText(env.VERCEL_MICROSITE_PROJECT_ID) || cleanText(env.VERCEL_PROJECT_ID);
+		cleanText(env.VERCEL_MICROSITE_PROJECT_ID || process.env.VERCEL_MICROSITE_PROJECT_ID) ||
+		cleanText(env.VERCEL_PROJECT_ID || process.env.VERCEL_PROJECT_ID);
 	if (!projectIdOrName) {
 		throw new Error('VERCEL_MICROSITE_PROJECT_ID (or VERCEL_PROJECT_ID) is not configured.');
 	}

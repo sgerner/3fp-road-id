@@ -1,0 +1,421 @@
+-- Enforce durable single-order checkout admission, persisted Stripe idempotency
+-- keys, and uniqueness across active domain purchase checkouts (Elements
+-- PaymentIntent and Hosted Checkout Session paths).
+--
+-- Rollback instructions (service_role / postgres):
+--   drop function if exists public.admit_group_site_domain_checkout(jsonb);
+--   drop index if exists public.group_site_domain_orders_active_checkout_uidx;
+--   update public.group_site_domain_orders o
+--   set status = b.prior_status,
+--       updated_at = coalesce(b.prior_updated_at, o.updated_at)
+--   from public.group_site_domain_orders_duplicate_pending_backup_20261130 b
+--   where o.id = b.order_id
+--     and o.status = 'cancelled'
+--     and o.paid_at is null;
+--   drop table if exists public.group_site_domain_orders_duplicate_pending_backup_20261130;
+
+create table if not exists public.group_site_domain_orders_duplicate_pending_backup_20261130 (
+	order_id uuid primary key,
+	group_id uuid not null,
+	requested_domain text not null,
+	prior_status text not null,
+	prior_updated_at timestamptz,
+	backed_up_at timestamptz not null default timezone('utc', now())
+);
+
+alter table public.group_site_domain_orders_duplicate_pending_backup_20261130
+	enable row level security;
+
+revoke all on table public.group_site_domain_orders_duplicate_pending_backup_20261130
+	from public, anon, authenticated;
+grant all on table public.group_site_domain_orders_duplicate_pending_backup_20261130
+	to service_role;
+
+with ranked_open as (
+	select
+		o.id,
+		o.group_id,
+		o.requested_domain,
+		o.status,
+		o.updated_at,
+		o.paid_at,
+		row_number() over (
+			partition by o.group_id, lower(trim(o.requested_domain))
+			order by
+				case
+					when o.stripe_payment_intent_id is not null or o.stripe_checkout_session_id is not null
+						then 0
+					else 1
+				end,
+				o.updated_at desc nulls last,
+				o.created_at desc nulls last,
+				o.id desc
+		) as rn,
+		exists (
+			select 1
+			from public.group_site_domain_orders paid_row
+			where paid_row.group_id = o.group_id
+				and lower(trim(paid_row.requested_domain)) = lower(trim(o.requested_domain))
+				and (
+					paid_row.status in ('paid', 'registering', 'registered')
+					or (paid_row.status = 'failed' and paid_row.paid_at is not null)
+				)
+		) as has_paid_order
+	from public.group_site_domain_orders o
+	where o.status in ('quoted', 'checkout_pending')
+		and o.paid_at is null
+),
+demote as (
+	select id, group_id, requested_domain, status, updated_at
+	from ranked_open
+	where rn > 1 or has_paid_order
+),
+backed_up as (
+	insert into public.group_site_domain_orders_duplicate_pending_backup_20261130 (
+		order_id,
+		group_id,
+		requested_domain,
+		prior_status,
+		prior_updated_at
+	)
+	select
+		d.id,
+		d.group_id,
+		d.requested_domain,
+		d.status,
+		d.updated_at
+	from demote d
+	on conflict (order_id) do nothing
+	returning order_id
+)
+update public.group_site_domain_orders o
+set status = 'cancelled',
+	updated_at = timezone('utc', now())
+from demote d
+where o.id = d.id
+	and o.status in ('quoted', 'checkout_pending')
+	and o.paid_at is null;
+
+create unique index if not exists group_site_domain_orders_active_checkout_uidx
+	on public.group_site_domain_orders (group_id, lower(trim(requested_domain)))
+	where status in ('quoted', 'checkout_pending');
+
+create or replace function public.admit_group_site_domain_checkout(p_payload jsonb default '{}'::jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+	v_group_id uuid := nullif(trim(coalesce(p_payload->>'group_id', '')), '')::uuid;
+	v_domain text := lower(trim(coalesce(p_payload->>'domain', '')));
+	v_mode text := lower(trim(coalesce(p_payload->>'checkout_mode', '')));
+	v_params_digest text := lower(regexp_replace(coalesce(p_payload->>'params_digest', ''), '[^a-zA-Z0-9]', '', 'g'));
+	v_customer_digest text := lower(regexp_replace(coalesce(p_payload->>'customer_digest', ''), '[^a-zA-Z0-9]', '', 'g'));
+	v_years integer := greatest(1, least(10, coalesce((p_payload->>'years')::integer, 1)));
+	v_currency text := upper(coalesce(nullif(trim(p_payload->>'currency'), ''), 'USD'));
+	v_base_price_cents integer := greatest(0, coalesce((p_payload->>'base_price_cents')::integer, 0));
+	v_markup_cents integer := greatest(0, coalesce((p_payload->>'markup_cents')::integer, 0));
+	v_stripe_fee_cents integer := greatest(0, coalesce((p_payload->>'stripe_fee_cents')::integer, 0));
+	v_total_cents integer := greatest(0, coalesce((p_payload->>'total_cents')::integer, 0));
+	v_contact jsonb := coalesce(p_payload->'contact_information', '{}'::jsonb);
+	v_quote_snapshot jsonb := coalesce(p_payload->'price_snapshot', '{}'::jsonb);
+	v_connected_account_id text := nullif(trim(coalesce(p_payload->>'stripe_connected_account_id', '')), '');
+	v_receipt_email text := nullif(trim(coalesce(p_payload->>'receipt_email', '')), '');
+	v_created_by_user_id uuid := nullif(trim(coalesce(p_payload->>'created_by_user_id', '')), '')::uuid;
+	v_now timestamptz := timezone('utc', now());
+	v_attached_domain record;
+	v_scan public.group_site_domain_orders%rowtype;
+	v_existing public.group_site_domain_orders%rowtype;
+	v_has_existing boolean := false;
+	v_order public.group_site_domain_orders%rowtype;
+	v_order_id uuid;
+	v_mode_short text;
+	v_slot_key text;
+	v_cus_slot_key text;
+	v_effective_cus_digest text;
+	v_prior_pi text;
+	v_prior_cs text;
+	v_prior_cus text;
+	v_prior_acct text;
+	v_pointer_sig text;
+	v_existing_admission jsonb;
+	v_prev_epoch integer;
+	v_prev_sig text;
+	v_epoch integer;
+	v_keys jsonb;
+	v_stripe_idem_key text;
+	v_customer_idem_key text;
+	v_admission jsonb;
+	v_effective_now timestamptz;
+begin
+	if v_group_id is null or v_domain = '' then
+		return jsonb_build_object(
+			'ok', false,
+			'status', 400,
+			'reason', 'invalid_domain_or_group',
+			'error', 'Domain and group are required.'
+		);
+	end if;
+
+	if v_mode not in ('payment_intent', 'checkout_session') or v_params_digest = '' then
+		return jsonb_build_object(
+			'ok', false,
+			'status', 400,
+			'reason', 'invalid_admission_mode',
+			'error', 'Valid checkout mode and parameter digest are required.'
+		);
+	end if;
+
+	perform pg_advisory_xact_lock(hashtextextended('group_site_domain_checkout:' || v_domain, 0));
+
+	select d.id, d.group_id
+	into v_attached_domain
+	from public.group_site_domains d
+	where lower(trim(d.domain)) = v_domain
+	limit 1;
+
+	if found then
+		return jsonb_build_object(
+			'ok', false,
+			'status', 409,
+			'reason', case
+				when v_attached_domain.group_id = v_group_id then 'domain_connected_same_group'
+				else 'domain_connected_other_group'
+			end,
+			'error', case
+				when v_attached_domain.group_id = v_group_id
+					then 'This domain is already connected to this group.'
+				else 'This domain is already connected to another group.'
+			end
+		);
+	end if;
+
+	perform 1
+	from public.group_site_domain_orders o
+	where lower(trim(o.requested_domain)) = v_domain
+		and o.group_id <> v_group_id
+		and o.status in ('paid', 'registering', 'registered')
+	for update;
+
+	if found then
+		return jsonb_build_object(
+			'ok', false,
+			'status', 409,
+			'reason', 'domain_in_progress_other_group',
+			'error', 'This domain is already being registered by another group.'
+		);
+	end if;
+
+	for v_scan in
+		select *
+		from public.group_site_domain_orders o
+		where o.group_id = v_group_id
+			and lower(trim(o.requested_domain)) = v_domain
+		order by
+			case when o.status in ('checkout_pending', 'quoted') then 0 else 1 end,
+			o.updated_at desc nulls last,
+			o.created_at desc nulls last,
+			o.id desc
+		for update
+	loop
+		if v_scan.status = 'registered' then
+			return jsonb_build_object(
+				'ok', false,
+				'status', 409,
+				'reason', 'already_registered',
+				'error', 'This domain was already purchased for this group.'
+			);
+		end if;
+		if v_scan.status in ('registering', 'paid') then
+			return jsonb_build_object(
+				'ok', false,
+				'status', 409,
+				'reason', 'already_processing',
+				'error', 'Payment for this domain is already processing. Refresh to check registration status.'
+			);
+		end if;
+		if v_scan.status = 'failed' and v_scan.paid_at is not null then
+			return jsonb_build_object(
+				'ok', false,
+				'status', 409,
+				'reason', 'paid_failed_requires_recovery',
+				'error', 'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
+			);
+		end if;
+		if not v_has_existing
+			and v_scan.paid_at is null
+			and v_scan.status in ('checkout_pending', 'quoted', 'cancelled')
+		then
+			v_existing := v_scan;
+			v_has_existing := true;
+		end if;
+	end loop;
+
+	v_mode_short := case when v_mode = 'checkout_session' then 'cs' else 'pi' end;
+	v_effective_cus_digest := coalesce(nullif(v_customer_digest, ''), v_params_digest);
+	v_slot_key := v_mode || ':' || left(v_params_digest, 32);
+	v_cus_slot_key := 'customer:' || left(v_effective_cus_digest, 32);
+
+	if not v_has_existing then
+		v_order_id := extensions.uuid_generate_v4();
+		v_epoch := 1;
+		v_pointer_sig := 'none:none';
+		v_stripe_idem_key := 'domain-order-' || v_order_id::text || '-e1-' || v_mode_short || '-' || left(v_params_digest, 24);
+		v_customer_idem_key := 'domain-order-' || v_order_id::text || '-e1-cus-' || left(v_effective_cus_digest, 24);
+		v_keys := jsonb_build_object(
+			v_slot_key, v_stripe_idem_key,
+			v_cus_slot_key, v_customer_idem_key
+		);
+		v_admission := jsonb_build_object(
+			'epoch', v_epoch,
+			'pointer_signature', v_pointer_sig,
+			'prior_payment_intent_id', null,
+			'prior_checkout_session_id', null,
+			'idempotency_keys', v_keys,
+			'admitted_at', to_jsonb(v_now)
+		);
+
+		insert into public.group_site_domain_orders (
+			id,
+			group_id,
+			requested_domain,
+			status,
+			years,
+			currency,
+			base_price_cents,
+			markup_cents,
+			stripe_fee_cents,
+			total_cents,
+			contact_information,
+			price_snapshot,
+			stripe_connected_account_id,
+			stripe_checkout_session_id,
+			stripe_payment_intent_id,
+			stripe_customer_id,
+			receipt_email,
+			last_error,
+			created_by_user_id,
+			created_at,
+			updated_at
+		) values (
+			v_order_id,
+			v_group_id,
+			v_domain,
+			'checkout_pending',
+			v_years,
+			v_currency,
+			v_base_price_cents,
+			v_markup_cents,
+			v_stripe_fee_cents,
+			v_total_cents,
+			v_contact,
+			v_quote_snapshot || jsonb_build_object('checkout_admission', v_admission),
+			v_connected_account_id,
+			null,
+			null,
+			null,
+			v_receipt_email,
+			null,
+			v_created_by_user_id,
+			v_now,
+			v_now
+		)
+		returning * into v_order;
+
+		return jsonb_build_object(
+			'ok', true,
+			'reused_order', false,
+			'prior_status', null,
+			'prior_payment_intent_id', null,
+			'prior_checkout_session_id', null,
+			'prior_customer_id', null,
+			'prior_connected_account_id', null,
+			'epoch', v_epoch,
+			'stripe_idempotency_key', v_stripe_idem_key,
+			'customer_idempotency_key', v_customer_idem_key,
+			'checkout_admission', v_admission,
+			'order', to_jsonb(v_order)
+		);
+	end if;
+
+	v_prior_pi := nullif(trim(coalesce(v_existing.stripe_payment_intent_id, '')), '');
+	v_prior_cs := nullif(trim(coalesce(v_existing.stripe_checkout_session_id, '')), '');
+	v_prior_cus := nullif(trim(coalesce(v_existing.stripe_customer_id, '')), '');
+	v_prior_acct := nullif(trim(coalesce(v_existing.stripe_connected_account_id, '')), '');
+	v_pointer_sig := coalesce(v_prior_pi, 'none') || ':' || coalesce(v_prior_cs, 'none');
+
+	v_existing_admission := case
+		when jsonb_typeof(v_existing.price_snapshot->'checkout_admission') = 'object'
+			then v_existing.price_snapshot->'checkout_admission'
+		else '{}'::jsonb
+	end;
+	v_prev_epoch := greatest(coalesce((v_existing_admission->>'epoch')::integer, 0), 0);
+	v_prev_sig := coalesce(v_existing_admission->>'pointer_signature', '');
+
+	if v_prev_epoch >= 1
+		and v_prev_sig = v_pointer_sig
+		and v_existing.status in ('checkout_pending', 'quoted')
+	then
+		v_epoch := v_prev_epoch;
+		v_keys := case
+			when jsonb_typeof(v_existing_admission->'idempotency_keys') = 'object'
+				then v_existing_admission->'idempotency_keys'
+			else '{}'::jsonb
+		end;
+	else
+		v_epoch := v_prev_epoch + 1;
+		v_keys := '{}'::jsonb;
+	end if;
+
+	v_stripe_idem_key := nullif(trim(coalesce(v_keys->>v_slot_key, '')), '');
+	if v_stripe_idem_key is null then
+		v_stripe_idem_key := 'domain-order-' || v_existing.id::text || '-e' || v_epoch::text || '-' || v_mode_short || '-' || left(v_params_digest, 24);
+		v_keys := v_keys || jsonb_build_object(v_slot_key, v_stripe_idem_key);
+	end if;
+
+	v_customer_idem_key := nullif(trim(coalesce(v_keys->>v_cus_slot_key, '')), '');
+	if v_customer_idem_key is null then
+		v_customer_idem_key := 'domain-order-' || v_existing.id::text || '-e' || v_epoch::text || '-cus-' || left(v_effective_cus_digest, 24);
+		v_keys := v_keys || jsonb_build_object(v_cus_slot_key, v_customer_idem_key);
+	end if;
+
+	v_effective_now := greatest(v_now, coalesce(v_existing.updated_at + interval '1 microsecond', v_now));
+	v_admission := jsonb_build_object(
+		'epoch', v_epoch,
+		'pointer_signature', v_pointer_sig,
+		'prior_payment_intent_id', v_prior_pi,
+		'prior_checkout_session_id', v_prior_cs,
+		'idempotency_keys', v_keys,
+		'admitted_at', to_jsonb(v_effective_now)
+	);
+
+	update public.group_site_domain_orders
+	set status = 'checkout_pending',
+		price_snapshot = (coalesce(v_existing.price_snapshot, '{}'::jsonb) || v_quote_snapshot)
+			|| jsonb_build_object('checkout_admission', v_admission),
+		updated_at = v_effective_now
+	where id = v_existing.id
+	returning * into v_order;
+
+	return jsonb_build_object(
+		'ok', true,
+		'reused_order', true,
+		'prior_status', v_existing.status,
+		'prior_payment_intent_id', v_prior_pi,
+		'prior_checkout_session_id', v_prior_cs,
+		'prior_customer_id', v_prior_cus,
+		'prior_connected_account_id', v_prior_acct,
+		'epoch', v_epoch,
+		'stripe_idempotency_key', v_stripe_idem_key,
+		'customer_idempotency_key', v_customer_idem_key,
+		'checkout_admission', v_admission,
+		'order', to_jsonb(v_order)
+	);
+end;
+$function$;
+
+revoke all on function public.admit_group_site_domain_checkout(jsonb)
+	from public, anon, authenticated;
+grant execute on function public.admit_group_site_domain_checkout(jsonb)
+	to service_role;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -88,6 +89,7 @@ const {
 	DOMAIN_REGISTRATION_CLAIM_LEASE_MS,
 	attachExistingDomainToGroup,
 	createDomainBillingPortalSession,
+	createDomainCheckoutForGroup,
 	createDomainPaymentIntentForGroup,
 	finalizeDomainOrderByCheckoutSessionId,
 	finalizeDomainOrderByPaymentIntentId,
@@ -99,6 +101,8 @@ const {
 	setDomainAutoRenewForGroup,
 	verifyAttachedDomainForGroup
 } = await import('./groupSiteDomains.js');
+const { POST: postCreateDomainCheckout } =
+	await import('../../routes/api/groups/[slug]/domains/checkout/+server.js');
 const { POST: postFinalizePaymentIntent } =
 	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
 const { POST: postRecoverDomainOrder } =
@@ -1419,29 +1423,19 @@ test('GroupSiteDomainManager gates registered vs external controls, hides Verify
 	assert.equal(updateCardButtons.length, 2, 'expected Update card only on registered domains');
 });
 
-test('createDomainPaymentIntentForGroup cancels requires_action or customer-replaced intents first, isolates Hosted Checkout rows, and cleans up orphaned intents on races', async () => {
+test('createDomainPaymentIntentForGroup and createDomainCheckoutForGroup share durable admission, persisted Stripe idempotency keys, cross-path expiration/cancellation, and canonical PUBLIC_URL_BASE checks', async () => {
 	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
 	const supabase = createDomainSupabaseStub({
 		group_site_domain_orders: [
 			{
-				id: 'ord-hosted-session',
+				id: 'ord-shared-1',
 				group_id: 'group-1',
 				requested_domain: 'desertspokes.bike',
 				status: 'checkout_pending',
+				last_error: 'Previous Hosted Checkout attempt was abandoned.',
 				stripe_connected_account_id: 'acct_connected_main',
 				stripe_checkout_session_id: 'cs_hosted_1',
 				created_at: '2026-11-29T00:02:00.000Z'
-			},
-			{
-				id: 'ord-3ds-abandoned',
-				group_id: 'group-1',
-				requested_domain: 'desertspokes.bike',
-				status: 'checkout_pending',
-				last_error: 'Previous card challenge timed out.',
-				stripe_connected_account_id: 'acct_connected_main',
-				stripe_payment_intent_id: 'pi_3ds_1',
-				stripe_customer_id: 'cus_existing_1',
-				created_at: '2026-11-29T00:01:00.000Z'
 			}
 		]
 	});
@@ -1450,29 +1444,42 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 	const callLog = [];
 	/** @type {any[]} */
 	const cancelCalls = [];
+	/** @type {any[]} */
+	const expireCalls = [];
+	/** @type {any[]} */
+	const createIntentCalls = [];
+	/** @type {any[]} */
+	const createCustomerCalls = [];
+	/** @type {any[]} */
+	const createSessionCalls = [];
 	/** @type {Record<string, any>} */
-	const intents = {
-		pi_3ds_1: {
-			id: 'pi_3ds_1',
-			status: 'requires_action',
-			customer: 'cus_existing_1',
-			client_secret: 'intent-ref-old'
+	const intents = {};
+	/** @type {Record<string, any>} */
+	const sessions = {
+		cs_hosted_1: {
+			id: 'cs_hosted_1',
+			status: 'open',
+			payment_status: 'unpaid',
+			amount_total: 1576,
+			currency: 'usd',
+			customer_email: validContact.email,
+			url: 'https://checkout.stripe.com/c/pay/cs_hosted_1'
 		}
 	};
 	/** @type {Record<string, any>} */
-	const customers = {
-		cus_existing_1: { id: 'cus_existing_1' }
-	};
-	let nextIntentNumber = 2;
-	let nextCustomerNumber = 2;
+	const customers = {};
+	let nextIntentNumber = 1;
+	let nextCustomerNumber = 1;
+	let nextSessionNumber = 2;
 	/** @type {((id: string) => Promise<any>) | null} */
 	let customCancelBehavior = null;
 
 	const stripeStub = {
 		customers: {
-			async create(params) {
+			async create(params, options) {
 				const id = `cus_existing_${nextCustomerNumber++}`;
 				callLog.push(`customers.create:${id}`);
+				createCustomerCalls.push({ id, params, options });
 				customers[id] = { id, ...params };
 				return customers[id];
 			},
@@ -1487,10 +1494,39 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 				return customers[id];
 			}
 		},
+		checkout: {
+			sessions: {
+				async retrieve(id) {
+					callLog.push(`checkout.sessions.retrieve:${id}`);
+					return sessions[id] || null;
+				},
+				async expire(id, params, options) {
+					callLog.push(`checkout.sessions.expire:${id}`);
+					expireCalls.push({ id, params, options });
+					sessions[id] = { ...sessions[id], status: 'expired' };
+					return sessions[id];
+				},
+				async create(params, options) {
+					const id = `cs_hosted_${nextSessionNumber++}`;
+					callLog.push(`checkout.sessions.create:${id}`);
+					createSessionCalls.push({ id, params, options });
+					sessions[id] = {
+						id,
+						status: 'open',
+						payment_status: 'unpaid',
+						amount_total: 1576,
+						currency: 'usd',
+						customer_email: params.customer_email || '',
+						url: `https://checkout.stripe.com/c/pay/${id}`
+					};
+					return sessions[id];
+				}
+			}
+		},
 		paymentIntents: {
 			async retrieve(id) {
 				callLog.push(`paymentIntents.retrieve:${id}`);
-				return intents[id];
+				return intents[id] || null;
 			},
 			async update() {
 				throw new Error(
@@ -1506,9 +1542,10 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 				intents[id] = { ...intents[id], status: 'canceled' };
 				return intents[id];
 			},
-			async create(params) {
+			async create(params, options) {
 				const id = `pi_fresh_${nextIntentNumber++}`;
 				callLog.push(`paymentIntents.create:${id}`);
+				createIntentCalls.push({ id, params, options });
 				intents[id] = {
 					id,
 					status: 'requires_payment_method',
@@ -1530,9 +1567,9 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 		resolvePublicBaseUrl: () => 'https://3fp.org'
 	};
 
-	// 1. Hosted Checkout row is untouched; abandoned requires_action PI is canceled FIRST (without idempotencyKey)
-	// before creating replacement PI and updating ord-3ds-abandoned in place.
-	const replaced = await createDomainPaymentIntentForGroup({
+	// 1. Switching from open Hosted Checkout to Elements PaymentIntent reuses the single shared order row,
+	// expires cs_hosted_1 first (without idempotencyKey), and passes persisted Stripe idempotency keys.
+	const switchedToPi = await createDomainPaymentIntentForGroup({
 		serviceSupabase: supabase,
 		group,
 		userId: 'user-1',
@@ -1543,26 +1580,62 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
 		deps
 	});
-	assert.equal(replaced.ok, true);
-	if (!replaced.ok) return;
-	assert.equal(replaced.reused, true);
-	assert.equal(replaced.order.id, 'ord-3ds-abandoned');
-	assert.equal(replaced.order.last_error, null);
-	assert.equal(replaced.paymentIntentId, 'pi_fresh_2');
-	assert.equal(
-		supabase.tables.group_site_domain_orders.find((row) => row.id === 'ord-hosted-session')
-			?.stripe_payment_intent_id,
-		undefined
+	assert.equal(switchedToPi.ok, true);
+	if (!switchedToPi.ok) return;
+	assert.equal(switchedToPi.reused, true);
+	assert.equal(switchedToPi.order.id, 'ord-shared-1');
+	assert.equal(switchedToPi.order.last_error, null);
+	assert.equal(switchedToPi.order.stripe_checkout_session_id, null);
+	assert.equal(switchedToPi.paymentIntentId, 'pi_fresh_1');
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+	assert.equal(expireCalls.length, 1);
+	assert.equal(expireCalls[0].id, 'cs_hosted_1');
+	assert.equal(expireCalls[0].options?.idempotencyKey, undefined);
+	assert.ok(
+		callLog.indexOf('checkout.sessions.expire:cs_hosted_1') <
+			callLog.indexOf('paymentIntents.create:pi_fresh_1'),
+		'expected open Hosted Checkout session to be expired before creating PaymentIntent'
 	);
+	assert.match(
+		createCustomerCalls[0].options?.idempotencyKey || '',
+		/^domain-order-ord-shared-1-e1-cus-/
+	);
+	assert.match(
+		createIntentCalls[0].options?.idempotencyKey || '',
+		/^domain-order-ord-shared-1-e1-pi-/
+	);
+
+	// 2. Abandoned requires_action PI is canceled FIRST (without idempotencyKey) before creating replacement PI
+	// with a bumped admission epoch idempotency key.
+	intents.pi_fresh_1.status = 'requires_action';
+	const replaced3ds = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(replaced3ds.ok, true);
+	if (!replaced3ds.ok) return;
+	assert.equal(replaced3ds.order.id, 'ord-shared-1');
+	assert.equal(replaced3ds.paymentIntentId, 'pi_fresh_2');
 	assert.equal(cancelCalls.length, 1);
 	assert.equal(cancelCalls[0].options?.idempotencyKey, undefined);
 	assert.ok(
-		callLog.indexOf('paymentIntents.cancel:pi_3ds_1') <
+		callLog.indexOf('paymentIntents.cancel:pi_fresh_1') <
 			callLog.indexOf('paymentIntents.create:pi_fresh_2'),
 		'expected Stripe cancellation before replacement PaymentIntent creation'
 	);
+	assert.match(
+		createIntentCalls[1].options?.idempotencyKey || '',
+		/^domain-order-ord-shared-1-e2-pi-/
+	);
 
-	// 2. Deleted Stripe customer on requires_payment_method cancels old customer-bound PI before creating replacement.
+	// 3. Deleted Stripe customer on requires_payment_method cancels old customer-bound PI before creating replacement.
 	delete customers.cus_existing_1;
 	const customerReplaced = await createDomainPaymentIntentForGroup({
 		serviceSupabase: supabase,
@@ -1580,7 +1653,7 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 	assert.equal(customerReplaced.paymentIntentId, 'pi_fresh_3');
 	assert.equal(intents.pi_fresh_2.status, 'canceled');
 
-	// 3. If requires_action cancel fails because 3DS just succeeded concurrently, live status check returns 409
+	// 4. If requires_action cancel fails because 3DS just succeeded concurrently, live status check returns 409
 	// without clearing DB pointer or creating another PaymentIntent.
 	intents.pi_fresh_3.status = 'requires_action';
 	customCancelBehavior = async (id) => {
@@ -1608,10 +1681,139 @@ test('createDomainPaymentIntentForGroup cancels requires_action or customer-repl
 		createCallsBeforeRace
 	);
 	assert.equal(
-		supabase.tables.group_site_domain_orders.find((row) => row.id === 'ord-3ds-abandoned')
+		supabase.tables.group_site_domain_orders.find((row) => row.id === 'ord-shared-1')
 			?.stripe_payment_intent_id,
 		'pi_fresh_3'
 	);
+
+	// 5. Switching from retryable PaymentIntent back to Hosted Checkout cancels the PI first,
+	// creates a session with a persisted idempotencyKey, and updates the same order row in place.
+	customCancelBehavior = null;
+	intents.pi_fresh_3.status = 'requires_payment_method';
+	const switchedToHosted = await createDomainCheckoutForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+		deps
+	});
+	assert.equal(switchedToHosted.order.id, 'ord-shared-1');
+	assert.equal(switchedToHosted.order.stripe_checkout_session_id, 'cs_hosted_2');
+	assert.equal(switchedToHosted.order.stripe_payment_intent_id, null);
+	assert.equal(intents.pi_fresh_3.status, 'canceled');
+	assert.equal(supabase.tables.group_site_domain_orders.length, 1);
+	assert.match(
+		createSessionCalls[0].options?.idempotencyKey || '',
+		/^domain-order-ord-shared-1-e4-cs-/
+	);
+
+	// 6. Paid Hosted Checkout session blocks Elements PaymentIntent replacement with 409.
+	sessions.cs_hosted_2.payment_status = 'paid';
+	const blockedByPaidSession = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'desertspokes.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(blockedByPaidSession.ok, false);
+	assert.equal(blockedByPaidSession.status, 409);
+
+	// 7. Missing canonical PUBLIC_URL_BASE rejects with 500 instead of trusting request URL origin.
+	const missingBaseDeps = {
+		...deps,
+		resolvePublicBaseUrl: () => ''
+	};
+	const missingBasePi = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'newdomain.bike',
+			contactInformation: validContact
+		},
+		url: new URL(
+			'https://untrusted-host.example/api/groups/desert-spokes/domains/create-payment-intent'
+		),
+		deps: missingBaseDeps
+	});
+	assert.equal(missingBasePi.ok, false);
+	assert.equal(missingBasePi.status, 500);
+	assert.match(missingBasePi.error, /PUBLIC_URL_BASE is not configured/);
+
+	await assert.rejects(
+		() =>
+			createDomainCheckoutForGroup({
+				serviceSupabase: supabase,
+				group,
+				userId: 'user-1',
+				payload: {
+					domain: 'newdomain.bike',
+					contactInformation: validContact
+				},
+				url: new URL('https://untrusted-host.example/api/groups/desert-spokes/domains/checkout'),
+				deps: missingBaseDeps
+			}),
+		(/** @type {any} */ err) => err?.status === 500 && /PUBLIC_URL_BASE/.test(err?.message || '')
+	);
+
+	// 8. Missing RPC (PGRST202) falls back cleanly, while POST /domains/checkout enforces bounded JSON body (413).
+	supabase.rpc = async () => ({
+		data: null,
+		error: Object.assign(
+			new Error('Could not find the function public.admit_group_site_domain_checkout'),
+			{
+				code: 'PGRST202'
+			}
+		)
+	});
+	const fallbackPi = await createDomainPaymentIntentForGroup({
+		serviceSupabase: supabase,
+		group,
+		userId: 'user-1',
+		payload: {
+			domain: 'fallback-rollout.bike',
+			contactInformation: validContact
+		},
+		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+		deps
+	});
+	assert.equal(fallbackPi.ok, true);
+
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-1',
+		group,
+		serviceSupabase: supabase
+	});
+	const oversizedCheckoutBody = JSON.stringify({
+		domain: 'oversized.bike',
+		contactInformation: { ...validContact, companyName: 'x'.repeat(70 * 1024) }
+	});
+	const oversizedCheckoutRes = await postCreateDomainCheckout(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes' },
+			url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+			request: new Request('https://3fp.org/api/groups/desert-spokes/domains/checkout', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'Content-Length': String(Buffer.byteLength(oversizedCheckoutBody))
+				},
+				body: oversizedCheckoutBody
+			})
+		})
+	);
+	assert.equal(oversizedCheckoutRes.status, 413);
 });
 
 test('finalizeDomainOrderByPaymentIntentId propagates DB errors, marks canceled intents cancelled without clobbering replaced intents, and recovers partial registrar fulfillments without buying twice', async () => {
@@ -2899,6 +3101,320 @@ test('finalizeDomainOrderByPaymentIntentId preserves registrar_reconcile_require
 /** @type {string} */
 const accountingTestDatabaseUrl = /** @type {any} */ (process.env.ACCOUNTING_TEST_DATABASE_URL);
 
+/**
+ * @param {string} connection
+ * @param {string} sql
+ */
+const runPgSqlSync = (connection, sql) =>
+	execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+		input: sql,
+		encoding: 'utf8',
+		stdio: ['pipe', 'pipe', 'pipe']
+	}).trim();
+
+/**
+ * @param {string} connection
+ * @param {string} sql
+ * @returns {Promise<string>}
+ */
+const runPgSqlAsync = (connection, sql) =>
+	new Promise((resolve, reject) => {
+		const child = spawn('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+			stdio: ['pipe', 'pipe', 'pipe']
+		});
+		let stdout = '';
+		let stderr = '';
+		child.stdout.setEncoding('utf8');
+		child.stderr.setEncoding('utf8');
+		child.stdout.on('data', (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk;
+		});
+		child.on('error', reject);
+		child.on('close', (code) => {
+			if (code === 0) {
+				resolve(stdout.trim());
+			} else {
+				reject(new Error(stderr.trim() || `psql exited with code ${code}`));
+			}
+		});
+		child.stdin.end(sql);
+	});
+
+/**
+ * @param {any} value
+ * @returns {string}
+ */
+const pgSqlLiteral = (value) => {
+	if (value === null || value === undefined) return 'NULL';
+	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+	if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+	return `'${String(value).replace(/'/g, "''")}'`;
+};
+
+/**
+ * @param {string} connection
+ * @param {{ onBeforeMutation?: (info: { tableName: string, mode: string, payload: any }) => Error | null | undefined }} [adapterOptions]
+ * @returns {any}
+ */
+const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
+	async rpc(/** @type {string} */ fnName, /** @type {Record<string, any>} */ args = {}) {
+		assert.match(fnName, /^[a-z0-9_]+$/);
+		const payloadJson = JSON.stringify(args.p_payload ?? {});
+		assert.ok(!payloadJson.includes('$pgjson$'));
+		try {
+			const rawJson = await runPgSqlAsync(
+				connection,
+				`SELECT (public.${fnName}($pgjson$${payloadJson}$pgjson$::jsonb))::text;`
+			);
+			return { data: rawJson ? JSON.parse(rawJson) : null, error: null };
+		} catch (err) {
+			return {
+				data: null,
+				error: err instanceof Error ? err : new Error(String(err))
+			};
+		}
+	},
+	from(/** @type {string} */ tableName) {
+		assert.match(tableName, /^[a-z0-9_]+$/);
+		/** @type {Array<{ type: string, column: string, operator?: string, value: any }>} */
+		const filters = [];
+		/** @type {{ column: string, ascending: boolean } | null} */
+		let orderSpec = null;
+		/** @type {number | null} */
+		let limitCount = null;
+		/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
+		let mode = 'select';
+		/** @type {any} */
+		let mutationPayload = null;
+		let upsertConflictKey = 'id';
+		/** @type {Promise<{ rows: any[], error: Error | null }> | null} */
+		let pendingExecution = null;
+
+		const buildWhereClause = (/** @type {string} */ alias) => {
+			if (!filters.length) return '';
+			const parts = filters.map((filter) => {
+				assert.match(filter.column, /^[a-z0-9_]+$/);
+				const colRef = `${alias}.${filter.column}`;
+				if (filter.type === 'eq') return `${colRef} = ${pgSqlLiteral(filter.value)}`;
+				if (filter.type === 'is') {
+					if (filter.value === null) return `${colRef} IS NULL`;
+					return `${colRef} IS ${filter.value ? 'TRUE' : 'FALSE'}`;
+				}
+				if (filter.type === 'not') {
+					if (filter.operator === 'is' && filter.value === null) {
+						return `${colRef} IS NOT NULL`;
+					}
+					if (filter.operator === 'eq') {
+						return `${colRef} IS DISTINCT FROM ${pgSqlLiteral(filter.value)}`;
+					}
+				}
+				if (filter.type === 'in') {
+					const list = Array.isArray(filter.value) ? filter.value : [];
+					if (!list.length) return 'FALSE';
+					return `${colRef} IN (${list.map((entry) => pgSqlLiteral(entry)).join(', ')})`;
+				}
+				if (filter.type === 'lte') return `${colRef} <= ${pgSqlLiteral(filter.value)}`;
+				return 'TRUE';
+			});
+			return `WHERE ${parts.join(' AND ')}`;
+		};
+
+		const execute = async () => {
+			if (mode !== 'select' && typeof adapterOptions.onBeforeMutation === 'function') {
+				const maybeErr = adapterOptions.onBeforeMutation({
+					tableName,
+					mode,
+					payload: mutationPayload
+				});
+				if (maybeErr) {
+					return { rows: [], error: maybeErr };
+				}
+			}
+
+			try {
+				let sql = '';
+				if (mode === 'select') {
+					const whereSql = buildWhereClause('t');
+					const orderSql = orderSpec
+						? `ORDER BY t.${orderSpec.column} ${orderSpec.ascending ? 'ASC' : 'DESC'}`
+						: '';
+					const limitSql = limitCount !== null ? `LIMIT ${Number(limitCount)}` : '';
+					sql = `
+						WITH selected AS (
+							SELECT t.* FROM public.${tableName} AS t
+							${whereSql}
+							${orderSql}
+							${limitSql}
+						)
+						SELECT coalesce(json_agg(row_to_json(selected)), '[]'::json)::text FROM selected;
+					`;
+				} else if (mode === 'insert' || mode === 'upsert') {
+					const items = (Array.isArray(mutationPayload) ? mutationPayload : [mutationPayload]).map(
+						(item) =>
+							Object.fromEntries(Object.entries(item || {}).filter(([, val]) => val !== undefined))
+					);
+					const columns = Array.from(new Set(items.flatMap((item) => Object.keys(item))));
+					columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+					const jsonText = JSON.stringify(items);
+					assert.ok(!jsonText.includes('$pgjson$'));
+					const colList = columns.join(', ');
+					const conflictCols = upsertConflictKey
+						.split(',')
+						.map((part) => part.trim())
+						.filter(Boolean);
+					conflictCols.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+					const conflictSql =
+						mode === 'upsert'
+							? `ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${columns
+									.map((col) => `${col} = EXCLUDED.${col}`)
+									.join(', ')}`
+							: '';
+					sql = `
+						WITH src AS (
+							SELECT * FROM jsonb_populate_recordset(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
+						),
+						mutated AS (
+							INSERT INTO public.${tableName} (${colList})
+							SELECT ${colList} FROM src
+							${conflictSql}
+							RETURNING *
+						)
+						SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+					`;
+				} else if (mode === 'update') {
+					const cleanObj = Object.fromEntries(
+						Object.entries(mutationPayload || {}).filter(([, val]) => val !== undefined)
+					);
+					const columns = Object.keys(cleanObj);
+					columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
+					const jsonText = JSON.stringify(cleanObj);
+					assert.ok(!jsonText.includes('$pgjson$'));
+					const setSql = columns.map((col) => `${col} = src.${col}`).join(', ');
+					const whereSql = buildWhereClause('t');
+					sql = `
+						WITH src AS (
+							SELECT * FROM jsonb_populate_record(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
+						),
+						mutated AS (
+							UPDATE public.${tableName} AS t
+							SET ${setSql}
+							FROM src
+							${whereSql}
+							RETURNING t.*
+						)
+						SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+					`;
+				} else if (mode === 'delete') {
+					const whereSql = buildWhereClause('t');
+					sql = `
+						WITH mutated AS (
+							DELETE FROM public.${tableName} AS t
+							${whereSql}
+							RETURNING t.*
+						)
+						SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
+					`;
+				}
+
+				const rawJson = await runPgSqlAsync(connection, sql);
+				/** @type {any[]} */
+				const rows = rawJson ? JSON.parse(rawJson) : [];
+				return { rows, error: null };
+			} catch (err) {
+				return {
+					rows: [],
+					error: err instanceof Error ? err : new Error(String(err))
+				};
+			}
+		};
+
+		const ensureExecuted = () => {
+			if (!pendingExecution) {
+				pendingExecution = execute();
+			}
+			return pendingExecution;
+		};
+
+		const builder = {
+			select() {
+				return builder;
+			},
+			insert(/** @type {any} */ payload) {
+				mode = 'insert';
+				mutationPayload = payload;
+				return builder;
+			},
+			update(/** @type {any} */ payload) {
+				mode = 'update';
+				mutationPayload = payload;
+				return builder;
+			},
+			upsert(/** @type {any} */ payload, /** @type {{ onConflict?: string }} */ opts = {}) {
+				mode = 'upsert';
+				mutationPayload = payload;
+				upsertConflictKey = opts.onConflict || 'id';
+				return builder;
+			},
+			delete() {
+				mode = 'delete';
+				return builder;
+			},
+			eq(/** @type {string} */ column, /** @type {any} */ value) {
+				filters.push({ type: 'eq', column, value });
+				return builder;
+			},
+			is(/** @type {string} */ column, /** @type {any} */ value) {
+				filters.push({ type: 'is', column, value });
+				return builder;
+			},
+			not(/** @type {string} */ column, /** @type {string} */ operator, /** @type {any} */ value) {
+				filters.push({ type: 'not', column, operator, value });
+				return builder;
+			},
+			in(/** @type {string} */ column, /** @type {any} */ value) {
+				filters.push({ type: 'in', column, value });
+				return builder;
+			},
+			lte(/** @type {string} */ column, /** @type {any} */ value) {
+				filters.push({ type: 'lte', column, value });
+				return builder;
+			},
+			order(/** @type {string} */ column, /** @type {{ ascending?: boolean }} */ opts = {}) {
+				assert.match(column, /^[a-z0-9_]+$/);
+				orderSpec = { column, ascending: opts.ascending !== false };
+				return builder;
+			},
+			limit(/** @type {number} */ count) {
+				limitCount = count;
+				return builder;
+			},
+			async maybeSingle() {
+				const { rows, error } = await ensureExecuted();
+				if (error) return { data: null, error };
+				return { data: rows[0] ?? null, error: null };
+			},
+			async single() {
+				const { rows, error } = await ensureExecuted();
+				if (error) return { data: null, error };
+				if (!rows[0]) return { data: null, error: new Error('Row not found.') };
+				return { data: rows[0], error: null };
+			},
+			then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+				return ensureExecuted()
+					.then(({ rows, error }) => ({
+						data: error ? null : rows,
+						error
+					}))
+					.then(onFulfilled, onRejected);
+			}
+		};
+		return builder;
+	}
+});
+
 test(
 	'PostgreSQL 17 integration: interrupted purchase reconciliation, concurrent stale-claim CAS replay, attachment retry without orderId, and refund recovery',
 	{ skip: !accountingTestDatabaseUrl },
@@ -2907,294 +3423,7 @@ test(
 		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
 		const dbName = `domain_orders_reconcile_test_${process.pid}`;
-
-		/**
-		 * @param {string} connection
-		 * @param {string} sql
-		 */
-		const runSqlSync = (connection, sql) =>
-			execFileSync('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
-				input: sql,
-				encoding: 'utf8',
-				stdio: ['pipe', 'pipe', 'pipe']
-			}).trim();
-
-		/**
-		 * @param {string} connection
-		 * @param {string} sql
-		 * @returns {Promise<string>}
-		 */
-		const runSqlAsync = (connection, sql) =>
-			new Promise((resolve, reject) => {
-				const child = spawn('psql', [connection, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
-					stdio: ['pipe', 'pipe', 'pipe']
-				});
-				let stdout = '';
-				let stderr = '';
-				child.stdout.setEncoding('utf8');
-				child.stderr.setEncoding('utf8');
-				child.stdout.on('data', (chunk) => {
-					stdout += chunk;
-				});
-				child.stderr.on('data', (chunk) => {
-					stderr += chunk;
-				});
-				child.on('error', reject);
-				child.on('close', (code) => {
-					if (code === 0) {
-						resolve(stdout.trim());
-					} else {
-						reject(new Error(stderr.trim() || `psql exited with code ${code}`));
-					}
-				});
-				child.stdin.end(sql);
-			});
-
-		/**
-		 * @param {any} value
-		 * @returns {string}
-		 */
-		const sqlLiteral = (value) => {
-			if (value === null || value === undefined) return 'NULL';
-			if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
-			if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-			return `'${String(value).replace(/'/g, "''")}'`;
-		};
-
-		/**
-		 * @param {string} connection
-		 * @param {{ onBeforeMutation?: (info: { tableName: string, mode: string, payload: any }) => Error | null | undefined }} [adapterOptions]
-		 * @returns {any}
-		 */
-		const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
-			from(/** @type {string} */ tableName) {
-				assert.match(tableName, /^[a-z0-9_]+$/);
-				/** @type {Array<{ type: string, column: string, value: any }>} */
-				const filters = [];
-				/** @type {{ column: string, ascending: boolean } | null} */
-				let orderSpec = null;
-				/** @type {number | null} */
-				let limitCount = null;
-				/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
-				let mode = 'select';
-				/** @type {any} */
-				let mutationPayload = null;
-				let upsertConflictKey = 'id';
-				/** @type {Promise<{ rows: any[], error: Error | null }> | null} */
-				let pendingExecution = null;
-
-				const buildWhereClause = (/** @type {string} */ alias) => {
-					if (!filters.length) return '';
-					const parts = filters.map((filter) => {
-						assert.match(filter.column, /^[a-z0-9_]+$/);
-						const colRef = `${alias}.${filter.column}`;
-						if (filter.type === 'eq') return `${colRef} = ${sqlLiteral(filter.value)}`;
-						if (filter.type === 'is') {
-							if (filter.value === null) return `${colRef} IS NULL`;
-							return `${colRef} IS ${filter.value ? 'TRUE' : 'FALSE'}`;
-						}
-						if (filter.type === 'in') {
-							const list = Array.isArray(filter.value) ? filter.value : [];
-							if (!list.length) return 'FALSE';
-							return `${colRef} IN (${list.map((entry) => sqlLiteral(entry)).join(', ')})`;
-						}
-						if (filter.type === 'lte') return `${colRef} <= ${sqlLiteral(filter.value)}`;
-						return 'TRUE';
-					});
-					return `WHERE ${parts.join(' AND ')}`;
-				};
-
-				const execute = async () => {
-					if (mode !== 'select' && typeof adapterOptions.onBeforeMutation === 'function') {
-						const maybeErr = adapterOptions.onBeforeMutation({
-							tableName,
-							mode,
-							payload: mutationPayload
-						});
-						if (maybeErr) {
-							return { rows: [], error: maybeErr };
-						}
-					}
-
-					try {
-						let sql = '';
-						if (mode === 'select') {
-							const whereSql = buildWhereClause('t');
-							const orderSql = orderSpec
-								? `ORDER BY t.${orderSpec.column} ${orderSpec.ascending ? 'ASC' : 'DESC'}`
-								: '';
-							const limitSql = limitCount !== null ? `LIMIT ${Number(limitCount)}` : '';
-							sql = `
-								WITH selected AS (
-									SELECT t.* FROM public.${tableName} AS t
-									${whereSql}
-									${orderSql}
-									${limitSql}
-								)
-								SELECT coalesce(json_agg(row_to_json(selected)), '[]'::json)::text FROM selected;
-							`;
-						} else if (mode === 'insert' || mode === 'upsert') {
-							const items = (
-								Array.isArray(mutationPayload) ? mutationPayload : [mutationPayload]
-							).map((item) =>
-								Object.fromEntries(
-									Object.entries(item || {}).filter(([, val]) => val !== undefined)
-								)
-							);
-							const columns = Array.from(new Set(items.flatMap((item) => Object.keys(item))));
-							columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
-							const jsonText = JSON.stringify(items);
-							assert.ok(!jsonText.includes('$pgjson$'));
-							const colList = columns.join(', ');
-							const conflictCols = upsertConflictKey
-								.split(',')
-								.map((part) => part.trim())
-								.filter(Boolean);
-							conflictCols.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
-							const conflictSql =
-								mode === 'upsert'
-									? `ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${columns
-											.map((col) => `${col} = EXCLUDED.${col}`)
-											.join(', ')}`
-									: '';
-							sql = `
-								WITH src AS (
-									SELECT * FROM jsonb_populate_recordset(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
-								),
-								mutated AS (
-									INSERT INTO public.${tableName} (${colList})
-									SELECT ${colList} FROM src
-									${conflictSql}
-									RETURNING *
-								)
-								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
-							`;
-						} else if (mode === 'update') {
-							const cleanObj = Object.fromEntries(
-								Object.entries(mutationPayload || {}).filter(([, val]) => val !== undefined)
-							);
-							const columns = Object.keys(cleanObj);
-							columns.forEach((col) => assert.match(col, /^[a-z0-9_]+$/));
-							const jsonText = JSON.stringify(cleanObj);
-							assert.ok(!jsonText.includes('$pgjson$'));
-							const setSql = columns.map((col) => `${col} = src.${col}`).join(', ');
-							const whereSql = buildWhereClause('t');
-							sql = `
-								WITH src AS (
-									SELECT * FROM jsonb_populate_record(NULL::public.${tableName}, $pgjson$${jsonText}$pgjson$::jsonb)
-								),
-								mutated AS (
-									UPDATE public.${tableName} AS t
-									SET ${setSql}
-									FROM src
-									${whereSql}
-									RETURNING t.*
-								)
-								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
-							`;
-						} else if (mode === 'delete') {
-							const whereSql = buildWhereClause('t');
-							sql = `
-								WITH mutated AS (
-									DELETE FROM public.${tableName} AS t
-									${whereSql}
-									RETURNING t.*
-								)
-								SELECT coalesce(json_agg(row_to_json(mutated)), '[]'::json)::text FROM mutated;
-							`;
-						}
-
-						const rawJson = await runSqlAsync(connection, sql);
-						/** @type {any[]} */
-						const rows = rawJson ? JSON.parse(rawJson) : [];
-						return { rows, error: null };
-					} catch (err) {
-						return {
-							rows: [],
-							error: err instanceof Error ? err : new Error(String(err))
-						};
-					}
-				};
-
-				const ensureExecuted = () => {
-					if (!pendingExecution) {
-						pendingExecution = execute();
-					}
-					return pendingExecution;
-				};
-
-				const builder = {
-					select() {
-						return builder;
-					},
-					insert(/** @type {any} */ payload) {
-						mode = 'insert';
-						mutationPayload = payload;
-						return builder;
-					},
-					update(/** @type {any} */ payload) {
-						mode = 'update';
-						mutationPayload = payload;
-						return builder;
-					},
-					upsert(/** @type {any} */ payload, /** @type {{ onConflict?: string }} */ opts = {}) {
-						mode = 'upsert';
-						mutationPayload = payload;
-						upsertConflictKey = opts.onConflict || 'id';
-						return builder;
-					},
-					delete() {
-						mode = 'delete';
-						return builder;
-					},
-					eq(/** @type {string} */ column, /** @type {any} */ value) {
-						filters.push({ type: 'eq', column, value });
-						return builder;
-					},
-					is(/** @type {string} */ column, /** @type {any} */ value) {
-						filters.push({ type: 'is', column, value });
-						return builder;
-					},
-					in(/** @type {string} */ column, /** @type {any} */ value) {
-						filters.push({ type: 'in', column, value });
-						return builder;
-					},
-					lte(/** @type {string} */ column, /** @type {any} */ value) {
-						filters.push({ type: 'lte', column, value });
-						return builder;
-					},
-					order(/** @type {string} */ column, /** @type {{ ascending?: boolean }} */ opts = {}) {
-						assert.match(column, /^[a-z0-9_]+$/);
-						orderSpec = { column, ascending: opts.ascending !== false };
-						return builder;
-					},
-					limit(/** @type {number} */ count) {
-						limitCount = count;
-						return builder;
-					},
-					async maybeSingle() {
-						const { rows, error } = await ensureExecuted();
-						if (error) return { data: null, error };
-						return { data: rows[0] ?? null, error: null };
-					},
-					async single() {
-						const { rows, error } = await ensureExecuted();
-						if (error) return { data: null, error };
-						if (!rows[0]) return { data: null, error: new Error('Row not found.') };
-						return { data: rows[0], error: null };
-					},
-					then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
-						return ensureExecuted()
-							.then(({ rows, error }) => ({
-								data: error ? null : rows,
-								error
-							}))
-							.then(onFulfilled, onRejected);
-					}
-				};
-				return builder;
-			}
-		});
+		const runSqlSync = runPgSqlSync;
 
 		runSqlSync(
 			accountingTestDatabaseUrl,
@@ -3219,6 +3448,10 @@ test(
 			);
 			assert.ok(domainSchemaStart > 0, 'located group_site_domains DDL in baseline schema');
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+			const checkoutAdmissionMigrationSql = fs.readFileSync(
+				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'utf8'
+			);
 
 			runSqlSync(
 				testDbUrl,
@@ -3241,6 +3474,7 @@ test(
 					charges_enabled boolean not null default false
 				);
 				${domainDdl}
+				${checkoutAdmissionMigrationSql}
 				insert into auth.users (id) values ('${userId}');
 				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
 				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
@@ -3903,3 +4137,1249 @@ test('recoverOrRefundDomainOrder preserves retryable state on pending/partial re
 	);
 	assert.equal(oversizedRes.status, 413);
 });
+
+test(
+	'PostgreSQL 17 concurrency: shared durable admission, persisted Stripe idempotency keys, and prior-pointer CAS with loser cleanup across empty, replacement, and mixed checkout paths',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_concurrency_test_${process.pid}`;
+
+		runPgSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runPgSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-0000-0000-000000000111';
+		const userId = '00000000-0000-0000-0000-000000000211';
+		const legacyOlderDupId = '00000000-0000-0000-0000-000000000401';
+		const legacyNewerKeepId = '00000000-0000-0000-0000-000000000402';
+		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		/**
+		 * Creates a 2-party async barrier so two concurrent Stripe creations both complete
+		 * before either caller runs its post-Stripe PostgreSQL prior-pointer CAS update.
+		 * @param {number} parties
+		 */
+		const createBarrier = (parties) => {
+			let arrived = 0;
+			/** @type {(() => void) | null} */
+			let release = null;
+			const waitPromise = new Promise((resolve) => {
+				release = /** @type {() => void} */ (resolve);
+			});
+			return async () => {
+				arrived += 1;
+				if (arrived >= parties && release) {
+					release();
+				}
+				await waitPromise;
+			};
+		};
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			assert.ok(domainSchemaStart > 0);
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+			const checkoutAdmissionMigrationSql = fs.readFileSync(
+				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'utf8'
+			);
+
+			// 1. Seed legacy duplicate unpaid checkout_pending rows BEFORE applying the migration,
+			// then apply the migration and verify backup + demotion + partial unique index.
+			runPgSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct_pg_connected', true);
+				insert into public.group_site_domain_orders (
+					id, group_id, requested_domain, status, years, currency,
+					base_price_cents, markup_cents, stripe_fee_cents, total_cents,
+					stripe_connected_account_id, stripe_payment_intent_id, created_at, updated_at
+				) values
+					('${legacyOlderDupId}', '${groupId}', 'legacy-dup.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, 'acct_pg_connected', null,
+					 '2026-11-29T00:00:00Z', '2026-11-29T00:00:00Z'),
+					('${legacyNewerKeepId}', '${groupId}', 'LEGACY-DUP.BIKE', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, 'acct_pg_connected', 'pi_legacy_keep',
+					 '2026-11-29T00:05:00Z', '2026-11-29T00:05:00Z');
+				`
+			);
+
+			runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql);
+
+			const migrationCheck = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`
+					select json_build_object(
+						'older_status', (select status from public.group_site_domain_orders where id = '${legacyOlderDupId}'),
+						'newer_status', (select status from public.group_site_domain_orders where id = '${legacyNewerKeepId}'),
+						'backup_count', (select count(*) from public.group_site_domain_orders_duplicate_pending_backup_20261130 where order_id = '${legacyOlderDupId}'),
+						'backup_rls', (select relrowsecurity from pg_class where oid = 'public.group_site_domain_orders_duplicate_pending_backup_20261130'::regclass),
+						'anon_has_select', has_table_privilege('anon', 'public.group_site_domain_orders_duplicate_pending_backup_20261130', 'SELECT'),
+						'auth_has_select', has_table_privilege('authenticated', 'public.group_site_domain_orders_duplicate_pending_backup_20261130', 'SELECT'),
+						'anon_can_exec_admit', has_function_privilege('anon', 'public.admit_group_site_domain_checkout(jsonb)', 'EXECUTE'),
+						'auth_can_exec_admit', has_function_privilege('authenticated', 'public.admit_group_site_domain_checkout(jsonb)', 'EXECUTE')
+					)::text;
+					`
+				)
+			);
+			assert.equal(migrationCheck.older_status, 'cancelled');
+			assert.equal(migrationCheck.newer_status, 'checkout_pending');
+			assert.equal(migrationCheck.backup_count, 1);
+			assert.equal(migrationCheck.backup_rls, true);
+			assert.equal(migrationCheck.anon_has_select, false);
+			assert.equal(migrationCheck.auth_has_select, false);
+			assert.equal(migrationCheck.anon_can_exec_admit, false);
+			assert.equal(migrationCheck.auth_can_exec_admit, false);
+
+			assert.throws(
+				() =>
+					runPgSqlSync(
+						testDbUrl,
+						`
+						insert into public.group_site_domain_orders (
+							group_id, requested_domain, status, years, currency,
+							base_price_cents, markup_cents, stripe_fee_cents, total_cents
+						) values (
+							'${groupId}', '  legacy-dup.bike  ', 'quoted', 1, 'USD', 1400, 100, 76, 1576
+						);
+						`
+					),
+				/group_site_domain_orders_active_checkout_uidx/
+			);
+
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl);
+
+			/** @type {Record<string, any>} */
+			const stripeCustomers = {};
+			/** @type {Record<string, any>} */
+			const stripeIntents = {};
+			/** @type {Record<string, any>} */
+			const stripeSessions = {};
+			/** @type {Map<string, any>} */
+			const idempotencyCache = new Map();
+			/** @type {any[]} */
+			const recordedIntentCreates = [];
+			/** @type {any[]} */
+			const recordedCustomerCreates = [];
+			/** @type {any[]} */
+			const recordedSessionCreates = [];
+			/** @type {any[]} */
+			const recordedIntentCancels = [];
+			/** @type {any[]} */
+			const recordedSessionExpires = [];
+			let seq = 1;
+			/** @type {((kind: 'pi' | 'cs', domain: string, options: any) => Promise<void>) | null} */
+			let onStripeCreateHook = null;
+
+			const stripePgDouble = {
+				customers: {
+					async create(/** @type {any} */ params, /** @type {any} */ options = {}) {
+						recordedCustomerCreates.push({ params, options });
+						const idemKey = options?.idempotencyKey
+							? `${options.stripeAccount || 'platform'}:cus:${options.idempotencyKey}`
+							: '';
+						if (idemKey && idempotencyCache.has(idemKey)) {
+							return idempotencyCache.get(idemKey);
+						}
+						const id = `cus_pg_${seq++}`;
+						const created = { id, ...params };
+						stripeCustomers[id] = created;
+						if (idemKey) idempotencyCache.set(idemKey, created);
+						return created;
+					},
+					async update(/** @type {string} */ id, /** @type {any} */ params) {
+						if (!stripeCustomers[id]) {
+							const err = /** @type {any} */ (new Error('No such customer'));
+							err.code = 'resource_missing';
+							throw err;
+						}
+						stripeCustomers[id] = { ...stripeCustomers[id], ...params };
+						return stripeCustomers[id];
+					}
+				},
+				paymentIntents: {
+					async retrieve(/** @type {string} */ id) {
+						if (!stripeIntents[id]) {
+							const err = /** @type {any} */ (new Error('No such payment_intent'));
+							err.code = 'resource_missing';
+							throw err;
+						}
+						return stripeIntents[id];
+					},
+					async update(/** @type {string} */ id, /** @type {any} */ params) {
+						if (!stripeIntents[id] || stripeIntents[id].status !== 'requires_payment_method') {
+							throw new Error(
+								`Cannot update PaymentIntent ${id} in state ${stripeIntents[id]?.status}`
+							);
+						}
+						stripeIntents[id] = { ...stripeIntents[id], ...params };
+						return stripeIntents[id];
+					},
+					async cancel(
+						/** @type {string} */ id,
+						/** @type {any} */ params,
+						/** @type {any} */ options
+					) {
+						recordedIntentCancels.push({ id, params, options });
+						if (!stripeIntents[id]) {
+							const err = /** @type {any} */ (new Error('No such payment_intent'));
+							err.code = 'resource_missing';
+							throw err;
+						}
+						if (['succeeded', 'processing'].includes(stripeIntents[id].status)) {
+							throw new Error(
+								`Cannot cancel PaymentIntent ${id} in state ${stripeIntents[id].status}`
+							);
+						}
+						stripeIntents[id] = { ...stripeIntents[id], status: 'canceled' };
+						return stripeIntents[id];
+					},
+					async create(/** @type {any} */ params, /** @type {any} */ options = {}) {
+						const domain = params?.metadata?.domain || '';
+						recordedIntentCreates.push({ domain, params, options });
+						if (onStripeCreateHook) {
+							await onStripeCreateHook('pi', domain, options);
+						}
+						const idemKey = options?.idempotencyKey
+							? `${options.stripeAccount || 'platform'}:pi:${options.idempotencyKey}`
+							: '';
+						if (idemKey && idempotencyCache.has(idemKey)) {
+							return idempotencyCache.get(idemKey);
+						}
+						const id = `pi_pg_${seq++}`;
+						const created = {
+							id,
+							status: 'requires_payment_method',
+							client_secret: `intent-ref-${id}`,
+							...params
+						};
+						stripeIntents[id] = created;
+						if (idemKey) idempotencyCache.set(idemKey, created);
+						return created;
+					}
+				},
+				checkout: {
+					sessions: {
+						async retrieve(/** @type {string} */ id) {
+							if (!stripeSessions[id]) {
+								const err = /** @type {any} */ (new Error('No such checkout.session'));
+								err.code = 'resource_missing';
+								throw err;
+							}
+							return stripeSessions[id];
+						},
+						async expire(
+							/** @type {string} */ id,
+							/** @type {any} */ params,
+							/** @type {any} */ options
+						) {
+							recordedSessionExpires.push({ id, params, options });
+							if (!stripeSessions[id]) {
+								const err = /** @type {any} */ (new Error('No such checkout.session'));
+								err.code = 'resource_missing';
+								throw err;
+							}
+							if (stripeSessions[id].payment_status === 'paid') {
+								throw new Error(`Cannot expire paid session ${id}`);
+							}
+							stripeSessions[id] = { ...stripeSessions[id], status: 'expired' };
+							return stripeSessions[id];
+						},
+						async create(/** @type {any} */ params, /** @type {any} */ options = {}) {
+							const domain = params?.metadata?.domain || '';
+							recordedSessionCreates.push({ domain, params, options });
+							if (onStripeCreateHook) {
+								await onStripeCreateHook('cs', domain, options);
+							}
+							const idemKey = options?.idempotencyKey
+								? `${options.stripeAccount || 'platform'}:cs:${options.idempotencyKey}`
+								: '';
+							if (idemKey && idempotencyCache.has(idemKey)) {
+								return idempotencyCache.get(idemKey);
+							}
+							const id = `cs_pg_${seq++}`;
+							const created = {
+								id,
+								status: 'open',
+								payment_status: 'unpaid',
+								amount_total: 1576,
+								currency: 'usd',
+								customer_email: params?.customer_email || '',
+								url: `https://checkout.stripe.com/c/pay/${id}`
+							};
+							stripeSessions[id] = created;
+							if (idemKey) idempotencyCache.set(idemKey, created);
+							return created;
+						}
+					}
+				}
+			};
+
+			const pgDeps = {
+				getDomainPriceQuote: async () => ({
+					years: 1,
+					purchasePriceCents: 1400,
+					renewalPriceCents: 1400
+				}),
+				getStripeClient: () => stripePgDouble,
+				resolvePublicBaseUrl: () => 'https://3fp.org'
+			};
+
+			const contactAlt = {
+				...validContact,
+				email: 'alt-treasurer@desertspokes.org'
+			};
+
+			// 2. Empty-state identical concurrency: durable PostgreSQL admission happens BEFORE Stripe creation,
+			// both callers share the exact same persisted Stripe idempotency keys, and neither cancels the shared PI.
+			const sameEmptyBarrier = createBarrier(2);
+			/** @type {any[]} */
+			const durablePreStripeSnapshots = [];
+			onStripeCreateHook = async (_kind, domain) => {
+				if (domain === 'pg-empty-same.bike') {
+					const snap = JSON.parse(
+						await runPgSqlAsync(
+							testDbUrl,
+							`
+							select json_build_object(
+								'count', count(*),
+								'status', max(status),
+								'pi_before_stripe', max(stripe_payment_intent_id),
+								'admission', (array_agg(price_snapshot->'checkout_admission'))[1]
+							)::text
+							from public.group_site_domain_orders
+							where requested_domain = 'pg-empty-same.bike';
+							`
+						)
+					);
+					durablePreStripeSnapshots.push(snap);
+					await sameEmptyBarrier();
+				}
+			};
+
+			const [sameResA, sameResB] = await Promise.all([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-same.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				}),
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-same.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				})
+			]);
+			onStripeCreateHook = null;
+
+			assert.equal(durablePreStripeSnapshots.length, 2);
+			for (const snap of durablePreStripeSnapshots) {
+				assert.equal(snap.count, 1, 'durable checkout_pending row committed BEFORE Stripe call');
+				assert.equal(snap.status, 'checkout_pending');
+				assert.equal(snap.pi_before_stripe, null);
+				assert.equal(snap.admission?.epoch, 1);
+			}
+			assert.equal(sameResA.ok, true);
+			assert.equal(sameResB.ok, true);
+			if (sameResA.ok && sameResB.ok) {
+				assert.equal(sameResA.order.id, sameResB.order.id);
+				assert.equal(sameResA.paymentIntentId, sameResB.paymentIntentId);
+				assert.equal(stripeIntents[sameResA.paymentIntentId].status, 'requires_payment_method');
+			}
+			const sameDomainCreates = recordedIntentCreates.filter(
+				(entry) => entry.domain === 'pg-empty-same.bike'
+			);
+			assert.equal(sameDomainCreates.length, 2);
+			assert.equal(
+				sameDomainCreates[0].options?.idempotencyKey,
+				sameDomainCreates[1].options?.idempotencyKey,
+				'concurrent identical callers reused exact persisted Stripe idempotencyKey'
+			);
+
+			// 3. Empty-state divergent concurrency: two concurrent requests with different contacts create
+			// distinct PaymentIntents against (null, null); prior-pointer CAS elects 1 winner and cancels the loser.
+			const divergentEmptyBarrier = createBarrier(2);
+			onStripeCreateHook = async (_kind, domain) => {
+				if (domain === 'pg-empty-divergent.bike') {
+					await divergentEmptyBarrier();
+				}
+			};
+			const [divResA, divResB] = await Promise.all([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-divergent.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				}),
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-divergent.bike', contactInformation: contactAlt },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				})
+			]);
+			onStripeCreateHook = null;
+
+			const divWinners = [divResA, divResB].filter((res) => res.ok);
+			const divLosers = [divResA, divResB].filter((res) => !res.ok);
+			assert.equal(divWinners.length, 1, 'expected exactly 1 empty-state CAS winner');
+			assert.equal(divLosers.length, 1, 'expected exactly 1 empty-state CAS loser');
+			assert.equal(divLosers[0].status, 409);
+
+			const divPgRows = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select json_agg(row_to_json(t))::text from public.group_site_domain_orders t where requested_domain = 'pg-empty-divergent.bike';`
+				)
+			);
+			assert.equal(divPgRows.length, 1);
+			assert.equal(divPgRows[0].stripe_payment_intent_id, divWinners[0].paymentIntentId);
+			assert.equal(stripeIntents[divWinners[0].paymentIntentId].status, 'requires_payment_method');
+			const divCreatedIds = recordedIntentCreates
+				.filter((entry) => entry.domain === 'pg-empty-divergent.bike')
+				.map((entry) => {
+					const idem = `${entry.options.stripeAccount}:pi:${entry.options.idempotencyKey}`;
+					return idempotencyCache.get(idem)?.id;
+				});
+			assert.equal(divCreatedIds.length, 2);
+			const divLoserPiId = divCreatedIds.find((id) => id !== divWinners[0].paymentIntentId);
+			assert.ok(divLoserPiId);
+			assert.equal(
+				stripeIntents[divLoserPiId].status,
+				'canceled',
+				'loser PaymentIntent was canceled after losing prior-pointer CAS'
+			);
+
+			// 4. Replacement concurrency: seed a requires_action PaymentIntent on pg-empty-divergent.bike,
+			// then race two replacement PaymentIntent requests; verify epoch increments, prior PI is canceled,
+			// prior-pointer CAS elects 1 winner, and the loser PI is canceled without overwriting the winner.
+			const priorPiId = divWinners[0].paymentIntentId;
+			stripeIntents[priorPiId].status = 'requires_action';
+			const replaceBarrier = createBarrier(2);
+			onStripeCreateHook = async (_kind, domain) => {
+				if (domain === 'pg-empty-divergent.bike') {
+					await replaceBarrier();
+				}
+			};
+			const [repResA, repResB] = await Promise.all([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-divergent.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				}),
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-empty-divergent.bike', contactInformation: contactAlt },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				})
+			]);
+			onStripeCreateHook = null;
+
+			assert.equal(
+				stripeIntents[priorPiId].status,
+				'canceled',
+				'prior requires_action PI canceled'
+			);
+			const repWinners = [repResA, repResB].filter((res) => res.ok);
+			const repLosers = [repResA, repResB].filter((res) => !res.ok);
+			assert.equal(repWinners.length, 1, 'expected 1 replacement CAS winner');
+			assert.equal(repLosers.length, 1, 'expected 1 replacement CAS loser');
+			assert.equal(repLosers[0].status, 409);
+
+			const repPgRow = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where requested_domain = 'pg-empty-divergent.bike';`
+				)
+			);
+			assert.equal(repPgRow.stripe_payment_intent_id, repWinners[0].paymentIntentId);
+			assert.equal(repPgRow.price_snapshot?.checkout_admission?.epoch, 2);
+			assert.equal(repPgRow.price_snapshot?.checkout_admission?.prior_payment_intent_id, priorPiId);
+			const repEpoch2Ids = recordedIntentCreates
+				.filter(
+					(entry) =>
+						entry.domain === 'pg-empty-divergent.bike' &&
+						String(entry.options?.idempotencyKey || '').includes('-e2-pi-')
+				)
+				.map((entry) => {
+					const idem = `${entry.options.stripeAccount}:pi:${entry.options.idempotencyKey}`;
+					return idempotencyCache.get(idem)?.id;
+				});
+			assert.equal(repEpoch2Ids.length, 2);
+			const repLoserPiId = repEpoch2Ids.find((id) => id !== repWinners[0].paymentIntentId);
+			assert.ok(repLoserPiId);
+			assert.equal(stripeIntents[repWinners[0].paymentIntentId].status, 'requires_payment_method');
+			assert.equal(stripeIntents[repLoserPiId].status, 'canceled');
+
+			// 5a. Mixed-path empty-state concurrency: PaymentIntent + Hosted Checkout race on the same domain;
+			// shared durable admission produces 1 DB row, 1 winner, and cleans up the losing Stripe object.
+			const mixedEmptyBarrier = createBarrier(2);
+			onStripeCreateHook = async (_kind, domain) => {
+				if (domain === 'pg-mixed-empty.bike') {
+					await mixedEmptyBarrier();
+				}
+			};
+			const [mixedPiSettled, mixedCsSettled] = await Promise.allSettled([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-mixed-empty.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				}),
+				createDomainCheckoutForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-mixed-empty.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps: pgDeps
+				})
+			]);
+			onStripeCreateHook = null;
+
+			assert.equal(mixedPiSettled.status, 'fulfilled');
+			const mixedPiRes = mixedPiSettled.status === 'fulfilled' ? mixedPiSettled.value : null;
+			const piWonMixedEmpty = Boolean(mixedPiRes?.ok);
+			const csWonMixedEmpty = mixedCsSettled.status === 'fulfilled';
+			assert.notEqual(
+				piWonMixedEmpty,
+				csWonMixedEmpty,
+				'expected exactly one winner across concurrent PaymentIntent and Hosted Checkout'
+			);
+
+			const mixedEmptyRows = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select json_agg(row_to_json(t))::text from public.group_site_domain_orders t where requested_domain = 'pg-mixed-empty.bike';`
+				)
+			);
+			assert.equal(mixedEmptyRows.length, 1, 'single shared order row across mixed paths');
+			const mixedEmptyCreatedPi = recordedIntentCreates
+				.filter((entry) => entry.domain === 'pg-mixed-empty.bike')
+				.map((entry) =>
+					idempotencyCache.get(`${entry.options.stripeAccount}:pi:${entry.options.idempotencyKey}`)
+				)[0];
+			const mixedEmptyCreatedCs = recordedSessionCreates
+				.filter((entry) => entry.domain === 'pg-mixed-empty.bike')
+				.map((entry) =>
+					idempotencyCache.get(`${entry.options.stripeAccount}:cs:${entry.options.idempotencyKey}`)
+				)[0];
+			assert.ok(mixedEmptyCreatedPi?.id);
+			assert.ok(mixedEmptyCreatedCs?.id);
+
+			if (piWonMixedEmpty) {
+				assert.equal(mixedCsSettled.status, 'rejected');
+				assert.equal(/** @type {any} */ (mixedCsSettled.reason)?.status, 409);
+				assert.equal(mixedEmptyRows[0].stripe_payment_intent_id, mixedEmptyCreatedPi.id);
+				assert.equal(mixedEmptyRows[0].stripe_checkout_session_id, null);
+				assert.equal(stripeIntents[mixedEmptyCreatedPi.id].status, 'requires_payment_method');
+				assert.equal(
+					stripeSessions[mixedEmptyCreatedCs.id].status,
+					'expired',
+					'losing Hosted Checkout session expired on mixed-path CAS loss'
+				);
+			} else {
+				assert.equal(mixedPiRes?.ok, false);
+				assert.equal(mixedPiRes?.status, 409);
+				assert.equal(mixedEmptyRows[0].stripe_checkout_session_id, mixedEmptyCreatedCs.id);
+				assert.equal(mixedEmptyRows[0].stripe_payment_intent_id, null);
+				assert.equal(stripeSessions[mixedEmptyCreatedCs.id].status, 'open');
+				assert.equal(
+					stripeIntents[mixedEmptyCreatedPi.id].status,
+					'canceled',
+					'losing PaymentIntent canceled on mixed-path CAS loss'
+				);
+			}
+
+			// 5b. Mixed-path replacement concurrency from an existing open Hosted Checkout session:
+			// seed pg-mixed-replace.bike with an open Hosted Checkout session, then race PaymentIntent vs
+			// Hosted Checkout (with updated email so it replaces rather than reusing in-place).
+			const seededHostedRes = await createDomainCheckoutForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'pg-mixed-replace.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+				deps: pgDeps
+			});
+			const seededSessionId = seededHostedRes.order.stripe_checkout_session_id;
+			assert.ok(seededSessionId);
+			assert.equal(stripeSessions[seededSessionId].status, 'open');
+
+			const mixedReplaceBarrier = createBarrier(2);
+			onStripeCreateHook = async (_kind, domain) => {
+				if (domain === 'pg-mixed-replace.bike') {
+					await mixedReplaceBarrier();
+				}
+			};
+			const [mixedRepPiSettled, mixedRepCsSettled] = await Promise.allSettled([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-mixed-replace.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				}),
+				createDomainCheckoutForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-mixed-replace.bike', contactInformation: contactAlt },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps: pgDeps
+				})
+			]);
+			onStripeCreateHook = null;
+
+			assert.equal(
+				stripeSessions[seededSessionId].status,
+				'expired',
+				'prior open Hosted Checkout session expired before mixed replacement'
+			);
+			const mixedRepPiRes =
+				mixedRepPiSettled.status === 'fulfilled' ? mixedRepPiSettled.value : null;
+			const piWonMixedRep = Boolean(mixedRepPiRes?.ok);
+			const csWonMixedRep = mixedRepCsSettled.status === 'fulfilled';
+			assert.notEqual(piWonMixedRep, csWonMixedRep);
+
+			const mixedRepRow = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where requested_domain = 'pg-mixed-replace.bike';`
+				)
+			);
+			assert.equal(mixedRepRow.price_snapshot?.checkout_admission?.epoch, 2);
+
+			// 5c. Cross-path paid protection: once the winning Stripe pointer is paid/succeeded on Stripe,
+			// starting the opposite path returns 409 without canceling/expiring or creating new Stripe objects.
+			if (piWonMixedRep) {
+				stripeIntents[mixedRepRow.stripe_payment_intent_id].status = 'succeeded';
+				await assert.rejects(
+					() =>
+						createDomainCheckoutForGroup({
+							serviceSupabase: pgSupabase,
+							group,
+							userId,
+							payload: { domain: 'pg-mixed-replace.bike', contactInformation: validContact },
+							url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+							deps: pgDeps
+						}),
+					(/** @type {any} */ err) => err?.status === 409
+				);
+			} else {
+				stripeSessions[mixedRepRow.stripe_checkout_session_id].payment_status = 'paid';
+				const blockedPi = await createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-mixed-replace.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				});
+				assert.equal(blockedPi.ok, false);
+				assert.equal(blockedPi.status, 409);
+			}
+
+			// 5d. Mixed-path concurrency from an existing requires_payment_method PaymentIntent:
+			// prevents an in-place PaymentIntent update from returning 200 OK on an intent canceled by a racing Hosted Checkout.
+			const seededPiRes = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'pg-mixed-inplace-pi.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: pgDeps
+			});
+			assert.equal(seededPiRes.ok, true);
+			if (seededPiRes.ok) {
+				const seededPiId = seededPiRes.paymentIntentId;
+				assert.equal(stripeIntents[seededPiId].status, 'requires_payment_method');
+
+				const [inplacePiSettled, replaceCsSettled] = await Promise.allSettled([
+					createDomainPaymentIntentForGroup({
+						serviceSupabase: pgSupabase,
+						group,
+						userId,
+						payload: { domain: 'pg-mixed-inplace-pi.bike', contactInformation: contactAlt },
+						url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+						deps: pgDeps
+					}),
+					createDomainCheckoutForGroup({
+						serviceSupabase: pgSupabase,
+						group,
+						userId,
+						payload: { domain: 'pg-mixed-inplace-pi.bike', contactInformation: validContact },
+						url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+						deps: pgDeps
+					})
+				]);
+				const inplacePiVal =
+					inplacePiSettled.status === 'fulfilled' ? inplacePiSettled.value : null;
+				const piWonInplace = Boolean(inplacePiVal?.ok);
+				const csWonInplace = replaceCsSettled.status === 'fulfilled';
+				assert.notEqual(
+					piWonInplace,
+					csWonInplace,
+					'strictly one winner when in-place PI update races Hosted Checkout replacement'
+				);
+				if (piWonInplace && inplacePiVal?.ok) {
+					assert.equal(
+						stripeIntents[inplacePiVal.paymentIntentId].status,
+						'requires_payment_method',
+						'winning PaymentIntent must remain live on Stripe'
+					);
+				}
+			}
+		} finally {
+			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);
+
+test(
+	'PostgreSQL 17 + wire-level HTTP connected-account Stripe SDK & @vercel/sdk registrar reconciliation and refund sandbox',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_wire_sandbox_${process.pid}`;
+
+		runPgSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runPgSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-0000-0000-000000000511';
+		const userId = '00000000-0000-0000-0000-000000000611';
+		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		/** @type {Array<{ method: string, path: string, stripeAccount: string, idempotencyKey: string }>} */
+		const stripeHttpCalls = [];
+		/** @type {Array<{ method: string, path: string, auth: string }>} */
+		const vercelHttpCalls = [];
+		/** @type {Record<string, any>} */
+		const wireCustomers = {};
+		/** @type {Record<string, any>} */
+		const wireIntents = {};
+		/** @type {Array<any>} */
+		const wireRefunds = [];
+		/** @type {Map<string, any>} */
+		const wireStripeIdem = new Map();
+		/** @type {Record<string, { boughtAt: number, expiresAt: number }>} */
+		const wireBoughtDomains = {};
+		let wireSeq = 1;
+
+		const readReqBody = (/** @type {http.IncomingMessage} */ req) =>
+			new Promise((resolve) => {
+				let raw = '';
+				req.setEncoding('utf8');
+				req.on('data', (chunk) => {
+					raw += chunk;
+				});
+				req.on('end', () => resolve(raw));
+			});
+
+		const stripeServer = http.createServer(async (req, res) => {
+			const method = req.method || 'GET';
+			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+			const stripeAccount = String(req.headers['stripe-account'] || '');
+			const idempotencyKey = String(req.headers['idempotency-key'] || '');
+			stripeHttpCalls.push({
+				method,
+				path: reqUrl.pathname,
+				stripeAccount,
+				idempotencyKey
+			});
+			const bodyText = await readReqBody(req);
+			const form = new URLSearchParams(bodyText);
+
+			const sendJson = (/** @type {number} */ status, /** @type {any} */ payload) => {
+				res.writeHead(status, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify(payload));
+			};
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/customers') {
+				const cacheKey = `${stripeAccount}:cus:${idempotencyKey}`;
+				if (idempotencyKey && wireStripeIdem.has(cacheKey)) {
+					return sendJson(200, wireStripeIdem.get(cacheKey));
+				}
+				const id = `cus_wire_${wireSeq++}`;
+				const cus = {
+					id,
+					object: 'customer',
+					email: form.get('email') || '',
+					name: form.get('name') || ''
+				};
+				wireCustomers[id] = cus;
+				if (idempotencyKey) wireStripeIdem.set(cacheKey, cus);
+				return sendJson(200, cus);
+			}
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/payment_intents') {
+				const cacheKey = `${stripeAccount}:pi:${idempotencyKey}`;
+				if (idempotencyKey && wireStripeIdem.has(cacheKey)) {
+					return sendJson(200, wireStripeIdem.get(cacheKey));
+				}
+				const id = `pi_wire_${wireSeq++}`;
+				const amount = Number(form.get('amount') || 0);
+				const pi = {
+					id,
+					object: 'payment_intent',
+					status: 'requires_payment_method',
+					amount,
+					amount_received: 0,
+					amount_refunded: 0,
+					currency: form.get('currency') || 'usd',
+					customer: form.get('customer') || null,
+					payment_method: 'pm_wire_card',
+					client_secret: `intent-ref-${id}`,
+					metadata: {
+						context: form.get('metadata[context]') || '',
+						group_id: form.get('metadata[group_id]') || '',
+						group_slug: form.get('metadata[group_slug]') || '',
+						domain: form.get('metadata[domain]') || ''
+					}
+				};
+				wireIntents[id] = pi;
+				if (idempotencyKey) wireStripeIdem.set(cacheKey, pi);
+				return sendJson(200, pi);
+			}
+
+			const piMatch = reqUrl.pathname.match(/^\/v1\/payment_intents\/([^/]+)$/);
+			if (method === 'GET' && piMatch) {
+				const pi = wireIntents[piMatch[1]];
+				if (!pi) {
+					return sendJson(404, { error: { code: 'resource_missing', message: 'Not found' } });
+				}
+				const refunded = wireRefunds
+					.filter((r) => r.payment_intent === pi.id && r.status === 'succeeded')
+					.reduce((sum, r) => sum + r.amount, 0);
+				return sendJson(200, { ...pi, amount_refunded: refunded });
+			}
+
+			if (method === 'GET' && reqUrl.pathname === '/v1/refunds') {
+				const piId = reqUrl.searchParams.get('payment_intent') || '';
+				return sendJson(200, {
+					object: 'list',
+					has_more: false,
+					data: wireRefunds.filter((r) => r.payment_intent === piId)
+				});
+			}
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/refunds') {
+				const cacheKey = `${stripeAccount}:re:${idempotencyKey}`;
+				if (idempotencyKey && wireStripeIdem.has(cacheKey)) {
+					return sendJson(200, wireStripeIdem.get(cacheKey));
+				}
+				const piId = form.get('payment_intent') || '';
+				const pi = wireIntents[piId];
+				const amount = form.get('amount') ? Number(form.get('amount')) : Number(pi?.amount || 0);
+				const refund = {
+					id: `re_wire_${wireSeq++}`,
+					object: 'refund',
+					amount,
+					currency: 'usd',
+					payment_intent: piId,
+					status: 'succeeded',
+					metadata: {
+						context: form.get('metadata[context]') || '',
+						order_id: form.get('metadata[order_id]') || '',
+						domain: form.get('metadata[domain]') || ''
+					}
+				};
+				wireRefunds.push(refund);
+				if (idempotencyKey) wireStripeIdem.set(cacheKey, refund);
+				return sendJson(200, refund);
+			}
+
+			return sendJson(404, {
+				error: { message: `Unhandled Stripe route ${method} ${reqUrl.pathname}` }
+			});
+		});
+
+		const vercelServer = http.createServer(async (req, res) => {
+			const method = req.method || 'GET';
+			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+			vercelHttpCalls.push({
+				method,
+				path: reqUrl.pathname,
+				auth: String(req.headers.authorization || '')
+			});
+			await readReqBody(req);
+
+			const sendJson = (/** @type {number} */ status, /** @type {any} */ payload) => {
+				res.writeHead(status, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify(payload));
+			};
+
+			const priceMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/price$/);
+			if (method === 'GET' && priceMatch) {
+				return sendJson(200, {
+					years: 1,
+					purchasePrice: 14,
+					renewalPrice: 14,
+					transferPrice: 14
+				});
+			}
+
+			const buyMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/buy$/);
+			if (method === 'POST' && buyMatch) {
+				const domain = decodeURIComponent(buyMatch[1]);
+				const nowMs = Date.parse('2026-11-30T18:00:10.000Z');
+				wireBoughtDomains[domain] = {
+					boughtAt: nowMs,
+					expiresAt: nowMs + 365 * 24 * 60 * 60 * 1000
+				};
+				return sendJson(200, {
+					orderId: `vord-wire-${wireSeq++}`,
+					_links: {
+						self: {
+							href: `https://api.vercel.com/v1/registrar/domains/${domain}`,
+							method: 'GET'
+						}
+					}
+				});
+			}
+
+			const getDomainMatch = reqUrl.pathname.match(/^\/v5\/domains\/([^/]+)$/);
+			if (method === 'GET' && getDomainMatch) {
+				const domain = decodeURIComponent(getDomainMatch[1]);
+				const bought = wireBoughtDomains[domain];
+				if (!bought) {
+					return sendJson(404, {
+						error: { code: 'not_found', message: `Domain ${domain} not found` }
+					});
+				}
+				return sendJson(200, {
+					domain: {
+						id: `dom_${domain}`,
+						name: domain,
+						boughtAt: bought.boughtAt,
+						createdAt: bought.boughtAt,
+						expiresAt: bought.expiresAt,
+						echMode: 'auto',
+						intendedNameservers: ['ns1.vercel-dns.com', 'ns2.vercel-dns.com'],
+						nameservers: ['ns1.vercel-dns.com', 'ns2.vercel-dns.com'],
+						renew: true,
+						serviceType: 'zeit.world',
+						suffix: true,
+						teamId: 'team_wire_1',
+						userId: 'usr_wire_1',
+						verified: true,
+						creator: {
+							id: 'usr_wire_1',
+							email: 'ops@3fp.org',
+							username: '3fp'
+						}
+					}
+				});
+			}
+
+			const availMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/availability$/);
+			if (method === 'GET' && availMatch) {
+				return sendJson(200, { available: false });
+			}
+
+			const addProjectMatch = reqUrl.pathname.match(/^\/v10\/projects\/([^/]+)\/domains$/);
+			if (method === 'POST' && addProjectMatch) {
+				return sendJson(200, {
+					apexName: 'wire-recover.bike',
+					name: 'wire-recover.bike',
+					projectId: decodeURIComponent(addProjectMatch[1]),
+					verified: true,
+					verification: []
+				});
+			}
+
+			const configMatch = reqUrl.pathname.match(/^\/v6\/domains\/([^/]+)\/config$/);
+			if (method === 'GET' && configMatch) {
+				return sendJson(200, {
+					acceptedChallenges: ['http-01'],
+					configuredBy: 'CNAME',
+					recommendedCNAME: [{ rank: 1, value: 'cname.vercel-dns.com' }],
+					recommendedIPv4: [],
+					misconfigured: false
+				});
+			}
+
+			return sendJson(404, { error: { code: 'not_found', message: 'Not found' } });
+		});
+
+		await new Promise((resolve) => stripeServer.listen(0, '127.0.0.1', () => resolve(null)));
+		await new Promise((resolve) => vercelServer.listen(0, '127.0.0.1', () => resolve(null)));
+
+		const stripePort = /** @type {import('node:net').AddressInfo} */ (stripeServer.address()).port;
+		const vercelPort = /** @type {import('node:net').AddressInfo} */ (vercelServer.address()).port;
+
+		const prevVercelBaseUrl = process.env.VERCEL_API_BASE_URL;
+		const prevVercelToken = process.env.VERCEL_API_TOKEN;
+		const prevVercelProject = process.env.VERCEL_MICROSITE_PROJECT_ID;
+		const prevVercelTeam = process.env.VERCEL_TEAM_ID;
+		process.env.VERCEL_API_BASE_URL = `http://127.0.0.1:${vercelPort}`;
+		process.env.VERCEL_API_TOKEN = 'sandbox-vercel-placeholder';
+		process.env.VERCEL_MICROSITE_PROJECT_ID = 'prj_microsite_wire';
+		process.env.VERCEL_TEAM_ID = 'team_wire_1';
+
+		const wireStripeClient = new Stripe('sandbox-stripe-placeholder', {
+			host: '127.0.0.1',
+			port: stripePort,
+			protocol: 'http',
+			maxNetworkRetries: 0
+		});
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+			const checkoutAdmissionMigrationSql = fs.readFileSync(
+				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'utf8'
+			);
+
+			runPgSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				${checkoutAdmissionMigrationSql}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct-wire-main', true);
+				`
+			);
+
+			let failOrderIdSaveOnce = true;
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl, {
+				onBeforeMutation({ tableName, mode, payload }) {
+					if (
+						failOrderIdSaveOnce &&
+						tableName === 'group_site_domain_orders' &&
+						mode === 'update' &&
+						payload &&
+						typeof payload === 'object' &&
+						'vercel_order_id' in payload &&
+						payload.status === undefined
+					) {
+						failOrderIdSaveOnce = false;
+						return new Error('simulated crash after @vercel/sdk buySingleDomain before DB save');
+					}
+					return null;
+				}
+			});
+
+			// Notice: NO registrar/domain functions are stubbed in deps — exercises real @vercel/sdk + Stripe SDK over HTTP!
+			const wireDeps = {
+				getStripeClient: () => wireStripeClient,
+				autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+				sendEmail: async () => ({ ok: true })
+			};
+
+			// 1. Connected-account PaymentIntent creation over real Stripe SDK + real @vercel/sdk getDomainPrice.
+			const createdPi = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'wire-recover.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: wireDeps
+			});
+			assert.equal(createdPi.ok, true);
+			if (!createdPi.ok) return;
+
+			const piWireCall = stripeHttpCalls.find((c) => c.path === '/v1/payment_intents');
+			assert.ok(piWireCall);
+			assert.equal(piWireCall.stripeAccount, 'acct-wire-main');
+			assert.match(piWireCall.idempotencyKey, /^domain-order-.*-e1-pi-/);
+
+			// 2. Simulate payment success on connected account, then crash after @vercel/sdk buySingleDomain before vercel_order_id saves.
+			wireIntents[createdPi.paymentIntentId].status = 'succeeded';
+			wireIntents[createdPi.paymentIntentId].amount_received = createdPi.order.total_cents;
+			const t0 = new Date('2026-11-30T18:00:00.000Z');
+			await assert.rejects(
+				() =>
+					finalizeDomainOrderByPaymentIntentId({
+						serviceSupabase: pgSupabase,
+						groupId,
+						paymentIntentId: createdPi.paymentIntentId,
+						deps: { ...wireDeps, now: t0 }
+					}),
+				(/** @type {any} */ err) => err?.code === 'REGISTRAR_ORDER_ID_SAVE_FAILED'
+			);
+
+			assert.equal(
+				vercelHttpCalls.filter((c) => c.path === '/v1/registrar/domains/wire-recover.bike/buy')
+					.length,
+				1,
+				'real @vercel/sdk buySingleDomain called once'
+			);
+
+			// 3. Stale-claim recovery sweep after lease expiry reconciles via real @vercel/sdk GET /v5/domains/wire-recover.bike
+			// (where Zod strips orderId), skips /buy, attaches domain to microsite project, and marks registered!
+			const tExpired = new Date(t0.getTime() + DOMAIN_REGISTRATION_CLAIM_LEASE_MS + 5_000);
+			const sweepRes = await recoverStaleDomainOrders({
+				serviceSupabase: pgSupabase,
+				limit: 5,
+				deps: { ...wireDeps, now: tExpired }
+			});
+			assert.equal(sweepRes.recovered, 1);
+			assert.equal(
+				vercelHttpCalls.filter((c) => c.path === '/v1/registrar/domains/wire-recover.bike/buy')
+					.length,
+				1,
+				'must NOT call buySingleDomain a second time during wire recovery'
+			);
+			assert.ok(
+				vercelHttpCalls.some((c) => c.path === '/v5/domains/wire-recover.bike'),
+				'reconciled via real @vercel/sdk GET /v5/domains/{domain}'
+			);
+
+			// 4. Connected-account refund recovery over real Stripe SDK + real @vercel/sdk when domain is unpurchased (404) & unavailable.
+			const unpurchasedPi = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'wire-unpurchased.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: wireDeps
+			});
+			assert.equal(unpurchasedPi.ok, true);
+			if (!unpurchasedPi.ok) return;
+			wireIntents[unpurchasedPi.paymentIntentId].status = 'succeeded';
+			wireIntents[unpurchasedPi.paymentIntentId].amount_received = unpurchasedPi.order.total_cents;
+			runPgSqlSync(
+				testDbUrl,
+				`update public.group_site_domain_orders set status = 'registering', paid_at = '2026-11-30T17:50:00Z', updated_at = '2026-11-30T17:50:00Z' where id = '${unpurchasedPi.order.id}';`
+			);
+
+			const wireRefundOutcome = await recoverOrRefundDomainOrder({
+				serviceSupabase: pgSupabase,
+				groupId,
+				orderId: unpurchasedPi.order.id,
+				mode: 'auto',
+				deps: { ...wireDeps, now: tExpired }
+			});
+			assert.equal(wireRefundOutcome.ok, true);
+			assert.equal(wireRefundOutcome.action, 'refunded');
+			assert.equal(wireRefundOutcome.order.status, 'refunded');
+			const refundPostCall = stripeHttpCalls.find(
+				(c) => c.method === 'POST' && c.path === '/v1/refunds'
+			);
+			assert.ok(refundPostCall);
+			assert.equal(refundPostCall.stripeAccount, 'acct-wire-main');
+			assert.match(refundPostCall.idempotencyKey, /^domain-order-refund-/);
+
+			// 5. POST /billing-portal propagates 500 when canonical PUBLIC_URL_BASE is invalid/unconfigured.
+			await assert.rejects(
+				() =>
+					createDomainBillingPortalSession({
+						serviceSupabase: pgSupabase,
+						domainRow: {
+							source: 'registered',
+							stripe_customer_id: 'cus_wire_1',
+							stripe_connected_account_id: 'acct-wire-main'
+						},
+						groupSlug: 'desert-spokes',
+						url: new URL(
+							'https://untrusted-host.example/api/groups/desert-spokes/domains/wire-recover.bike/billing-portal'
+						),
+						deps: {
+							getStripeClient: () => wireStripeClient,
+							resolvePublicBaseUrl: () => ''
+						}
+					}),
+				(/** @type {any} */ err) =>
+					err?.status === 500 && /PUBLIC_URL_BASE/.test(err?.message || '')
+			);
+		} finally {
+			if (prevVercelBaseUrl === undefined) delete process.env.VERCEL_API_BASE_URL;
+			else process.env.VERCEL_API_BASE_URL = prevVercelBaseUrl;
+			if (prevVercelToken === undefined) delete process.env.VERCEL_API_TOKEN;
+			else process.env.VERCEL_API_TOKEN = prevVercelToken;
+			if (prevVercelProject === undefined) delete process.env.VERCEL_MICROSITE_PROJECT_ID;
+			else process.env.VERCEL_MICROSITE_PROJECT_ID = prevVercelProject;
+			if (prevVercelTeam === undefined) delete process.env.VERCEL_TEAM_ID;
+			else process.env.VERCEL_TEAM_ID = prevVercelTeam;
+
+			await new Promise((resolve) => stripeServer.close(() => resolve(null)));
+			await new Promise((resolve) => vercelServer.close(() => resolve(null)));
+			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);

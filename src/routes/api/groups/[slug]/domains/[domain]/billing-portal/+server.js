@@ -26,9 +26,12 @@ export async function POST({ cookies, params, url }) {
 		});
 		return json({ data: { billingPortalUrl } });
 	} catch (error) {
+		const rawStatus = Number(/** @type {any} */ (error)?.status);
+		const status =
+			Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 400;
 		return json(
 			{ error: error?.message || 'Unable to create billing portal session.' },
-			{ status: 400 }
+			{ status }
 		);
 	}
 }
