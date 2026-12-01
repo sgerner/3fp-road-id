@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
 	import IconHistory from '@lucide/svelte/icons/rotate-ccw-clock';
@@ -89,7 +90,7 @@
 {#if isResearchReport}
 	{@render children()}
 {:else}
-	<div class="text-surface-50 -m-4 flex min-h-[calc(100dvh-73px)] flex-col overflow-clip">
+	<FullBleedShell fullHeight class="text-surface-50">
 		<nav
 			aria-label="Learn secondary navigation"
 			class="bg-surface-950 border-surface-800 flex flex-col border-b-2"
@@ -119,12 +120,14 @@
 								aria-current={pathname === `/learn/category/${currentCategorySlug}`
 									? 'page'
 									: undefined}
-								class="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {pathname ===
+								class="inline-flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {pathname ===
 								`/learn/category/${currentCategorySlug}`
 									? 'bg-primary-500 text-surface-950'
 									: 'bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950'}"
 							>
-								<span class="max-w-[14rem] truncate">{currentCategoryName || 'Overview'}</span>
+								<span class="max-w-[14rem] min-w-0 truncate"
+									>{currentCategoryName || 'Overview'}</span
+								>
 							</a>
 						</li>
 					{/if}
@@ -135,14 +138,16 @@
 							{#if isEditRoute}
 								<a
 									href={`/learn/${currentArticleSlug}`}
-									class="text-surface-50 hover:bg-surface-800 inline-flex items-center px-3 py-1.5 text-xs font-bold tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
+									class="text-surface-50 hover:bg-surface-800 inline-flex min-w-0 items-center px-3 py-1.5 text-xs font-bold tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
 								>
-									<span class="max-w-[14rem] truncate sm:max-w-[20rem]">{currentArticleTitle}</span>
+									<span class="max-w-[14rem] min-w-0 truncate sm:max-w-[20rem]"
+										>{currentArticleTitle}</span
+									>
 								</a>
 							{:else}
 								<span
 									aria-current="page"
-									class="text-surface-300 max-w-[14rem] truncate px-2 py-1 text-xs font-bold tracking-[0.14em] uppercase sm:max-w-[22rem]"
+									class="text-surface-300 max-w-[14rem] min-w-0 truncate px-2 py-1 text-xs font-bold tracking-[0.14em] uppercase sm:max-w-[22rem]"
 								>
 									{currentArticleTitle}
 								</span>
@@ -251,5 +256,5 @@
 		{:else}
 			{@render children()}
 		{/if}
-	</div>
+	</FullBleedShell>
 {/if}
