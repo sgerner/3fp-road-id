@@ -5138,3 +5138,755 @@ test('paid replacement and zero-payment downgrade fall back via isMissingScopedC
 	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
 	missingContactColumns = false;
 });
+
+test('applyZeroPaymentMembership serializes zero reservation with paid claims across Stripe cancel and non-subscription billing rows without leaving untracked subscriptions', async () => {
+	// Scenario 1: Zero downgrade reserves `winner_pending` and pauses inside Stripe cancel of sub_A
+	// while a paid successor sub_B races in via webhook -> sub_B becomes `loser_pending`, cancels sub_B,
+	// and refunds sub_B while zero downgrade atomically clears billing and sets tier_free.
+	{
+		/** @type {() => void} */
+		let releaseSubACancel = () => {};
+		const subACancelEntered = new Promise((resolve) => {
+			releaseSubACancel = /** @type {() => void} */ (resolve);
+		});
+		let signalSubACancelStarted = () => {};
+		const subACancelStarted = new Promise((resolve) => {
+			signalSubACancelStarted = /** @type {() => void} */ (resolve);
+		});
+
+		const stripeSubs = new Map([
+			['sub_zero_pred', { id: 'sub_zero_pred', status: 'active', customer: 'cus_z1' }],
+			[
+				'sub_paid_challenger',
+				{
+					id: 'sub_paid_challenger',
+					status: 'active',
+					customer: 'cus_z1',
+					latest_invoice: {
+						id: 'in_paid_challenger',
+						status: 'paid',
+						paid: true,
+						amount_paid: 1500,
+						payment_intent: 'pi_paid_challenger',
+						charge: 'ch_paid_challenger'
+					}
+				}
+			]
+		]);
+		const refundCalls = [];
+
+		const { tables, serviceSupabase } = setupHarness({
+			memberships: [
+				{
+					id: 'mem_zero_race_1',
+					group_id: 'group_1',
+					user_id: 'user_1',
+					tier_id: 'tier_supporter',
+					status: 'active',
+					source: 'online',
+					started_at: '2026-01-01T00:00:00.000Z',
+					renews_at: '2026-02-01T00:00:00.000Z',
+					interval_unit: 'month',
+					contribution_amount_cents: 500,
+					created_at: '2026-01-01T00:00:00.000Z',
+					updated_at: '2026-01-01T00:00:00.000Z'
+				}
+			],
+			billing: [
+				{
+					id: 'bill_zero_race_1',
+					membership_id: 'mem_zero_race_1',
+					stripe_customer_id: 'cus_z1',
+					stripe_subscription_id: 'sub_zero_pred',
+					stripe_price_id: 'price_supporter_month',
+					last_payment_status: 'paid',
+					next_billing_at: '2026-02-01T00:00:00.000Z'
+				}
+			],
+			stripeMock: {
+				subscriptions: {
+					async retrieve(id) {
+						return structuredClone(stripeSubs.get(id));
+					},
+					async cancel(id) {
+						if (id === 'sub_zero_pred') {
+							signalSubACancelStarted();
+							await subACancelEntered;
+						}
+						const sub = stripeSubs.get(id);
+						if (sub) sub.status = 'canceled';
+						return { id, status: 'canceled' };
+					}
+				},
+				paymentIntents: {
+					async retrieve(id) {
+						return {
+							id,
+							status: 'succeeded',
+							amount: 1500,
+							amount_received: 1500,
+							latest_charge: 'ch_paid_challenger'
+						};
+					}
+				},
+				refunds: {
+					async list() {
+						return {
+							data: structuredClone(refundCalls),
+							has_more: false
+						};
+					},
+					async create(params) {
+						const created = {
+							id: `re_zrace_${refundCalls.length + 1}`,
+							status: 'succeeded',
+							amount: params.amount
+						};
+						refundCalls.push(created);
+						return created;
+					}
+				}
+			}
+		});
+
+		const freeTier = tables.group_membership_tiers.find((t) => t.id === 'tier_free');
+		const zeroPromise = applyZeroPaymentMembership({
+			serviceSupabase,
+			groupId: 'group_1',
+			userId: 'user_1',
+			tier: freeTier
+		});
+
+		await subACancelStarted;
+		assert.equal(tables.group_membership_payment_transitions.length, 1);
+		assert.equal(tables.group_membership_payment_transitions[0].billing_type, 'zero');
+		assert.equal(tables.group_membership_payment_transitions[0].resolution, 'winner_pending');
+
+		// Paid challenger arrives while zero downgrade is paused mid-Stripe-cancel
+		const challengerWebhook = await handleMembershipStripeEvent(
+			{
+				type: 'checkout.session.completed',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'cs_paid_challenger',
+						payment_status: 'paid',
+						status: 'complete',
+						customer: 'cus_z1',
+						subscription: 'sub_paid_challenger',
+						metadata: {
+							membership_flow: 'group_membership',
+							membership_group_id: 'group_1',
+							membership_tier_id: 'tier_advocate',
+							membership_user_id: 'user_1',
+							membership_billing_type: 'recurring',
+							membership_interval_unit: 'month',
+							membership_amount_cents: '1500',
+							membership_supersedes_sub_id: 'sub_zero_pred',
+							membership_predecessor_sub_id: 'sub_zero_pred',
+							membership_predecessor_seq: '0'
+						}
+					}
+				}
+			},
+			serviceSupabase
+		);
+
+		assert.equal(challengerWebhook.ok, true);
+		assert.equal(challengerWebhook.superseded_loser, true);
+		assert.equal(challengerWebhook.reconciled, true);
+		assert.equal(stripeSubs.get('sub_paid_challenger')?.status, 'canceled');
+		assert.equal(refundCalls.length, 1);
+		assert.equal(refundCalls[0].amount, 1500);
+
+		releaseSubACancel();
+		const zeroDone = await zeroPromise;
+		assert.equal(zeroDone.ok, true);
+		assert.equal(zeroDone.action, 'changed_immediately');
+		assert.equal(stripeSubs.get('sub_zero_pred')?.status, 'canceled');
+		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+		assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+		assert.equal(tables.group_memberships[0].contribution_amount_cents, 0);
+	}
+
+	// Scenario 2: Existing free/one-time billing row (`stripe_subscription_id: null`):
+	// (2a) Paid upgrade sub_new_from_free holds `winner_pending` -> concurrent applyZeroPaymentMembership
+	// rejects with 409 BEFORE running any billing upsert, so sub_new_from_free is never overwritten with null.
+	// (2b) Zero reservation holds `winner_pending` first -> concurrent paid `invoice.paid` for sub_new_from_free_2
+	// is classified as `loser_pending` (`concurrent_winner_pending`), canceled + refunded, and never published.
+	{
+		const canceledNoSubIds = [];
+		const refundedNoSubCalls = [];
+		const { tables, serviceSupabase } = setupHarness({
+			memberships: [
+				{
+					id: 'mem_free_to_paid_race',
+					group_id: 'group_1',
+					user_id: 'user_1',
+					tier_id: 'tier_custom',
+					status: 'active',
+					source: 'online',
+					started_at: '2026-01-01T00:00:00.000Z',
+					renews_at: null,
+					interval_unit: null,
+					contribution_amount_cents: 1000,
+					created_at: '2026-01-01T00:00:00.000Z',
+					updated_at: '2026-01-01T00:00:00.000Z'
+				}
+			],
+			billing: [
+				{
+					id: 'bill_free_to_paid_race',
+					membership_id: 'mem_free_to_paid_race',
+					stripe_customer_id: 'cus_f2p',
+					stripe_subscription_id: null,
+					stripe_price_id: null,
+					last_payment_status: 'paid',
+					next_billing_at: null
+				}
+			],
+			stripeMock: {
+				subscriptions: {
+					async retrieve(id) {
+						return {
+							id,
+							status: canceledNoSubIds.includes(id) ? 'canceled' : 'active',
+							customer: 'cus_f2p',
+							current_period_end: 1805000000
+						};
+					},
+					async cancel(id) {
+						canceledNoSubIds.push(id);
+						return { id, status: 'canceled' };
+					}
+				},
+				paymentIntents: {
+					async retrieve(id) {
+						return {
+							id,
+							status: 'succeeded',
+							amount: 1500,
+							amount_received: 1500,
+							latest_charge: `ch_${id}`
+						};
+					}
+				},
+				refunds: {
+					async list() {
+						return {
+							data: refundedNoSubCalls.map((call, idx) => ({
+								id: `re_nosub_${idx + 1}`,
+								amount: call.amount,
+								status: 'succeeded'
+							})),
+							has_more: false
+						};
+					},
+					async create(payload) {
+						refundedNoSubCalls.push(payload);
+						return {
+							id: `re_nosub_${refundedNoSubCalls.length}`,
+							amount: payload.amount,
+							status: 'succeeded'
+						};
+					}
+				}
+			}
+		});
+
+		// (2a) Paid claim already holds `winner_pending` while writing sub_new_from_free
+		tables.group_membership_payment_transitions = [
+			{
+				id: 'tr_paid_win_pending',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				membership_id: 'mem_free_to_paid_race',
+				payment_key: 'sub:sub_new_from_free',
+				transition_seq: 1,
+				billing_type: 'recurring',
+				stripe_subscription_id: 'sub_new_from_free',
+				expected_predecessor_sub_id: 'none',
+				expected_predecessor_seq: 0,
+				observed_predecessor_sub_id: null,
+				observed_predecessor_seq: 0,
+				resolution: 'winner_pending',
+				tier_id: 'tier_advocate',
+				interval_unit: 'month',
+				amount_cents: 1500,
+				created_at: new Date().toISOString(),
+				updated_at: new Date().toISOString()
+			}
+		];
+		tables.group_membership_billing[0].stripe_subscription_id = 'sub_new_from_free';
+
+		const freeTier = tables.group_membership_tiers.find((t) => t.id === 'tier_free');
+		const zeroBlocked = await applyZeroPaymentMembership({
+			serviceSupabase,
+			groupId: 'group_1',
+			userId: 'user_1',
+			tier: freeTier
+		});
+
+		assert.equal(zeroBlocked.ok, false);
+		assert.equal(zeroBlocked.status, 409);
+		assert.equal(
+			tables.group_membership_billing[0].stripe_subscription_id,
+			'sub_new_from_free',
+			'concurrent zero downgrade must never null out an in-flight paid successor subscription'
+		);
+		assert.equal(tables.group_memberships[0].tier_id, 'tier_custom');
+
+		// (2b) Reset to non-subscription billing row and reserve zero transition FIRST, then fire paid webhook
+		tables.group_membership_payment_transitions = [];
+		tables.group_membership_billing[0].stripe_subscription_id = null;
+
+		const { reserveZeroMembershipTransition, finalizeZeroMembershipTransition } =
+			await import('./membershipPaymentTransitions.js');
+		const zeroRes = await reserveZeroMembershipTransition(serviceSupabase, {
+			groupId: 'group_1',
+			userId: 'user_1',
+			tierId: 'tier_free'
+		});
+		assert.equal(zeroRes.ok, true);
+		assert.equal(zeroRes.transition.resolution, 'winner_pending');
+
+		const concurrentPaidRes = await handleMembershipStripeEvent(
+			{
+				id: 'evt_nosub_paid_interleave',
+				type: 'invoice.paid',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'in_nosub_paid_interleave',
+						customer: 'cus_f2p',
+						subscription: 'sub_new_from_free_2',
+						payment_intent: 'pi_new_from_free_2',
+						amount_paid: 1500,
+						subscription_details: {
+							metadata: {
+								membership_flow: 'group_membership',
+								membership_group_id: 'group_1',
+								membership_user_id: 'user_1',
+								membership_tier_id: 'tier_advocate',
+								membership_billing_type: 'recurring',
+								membership_interval_unit: 'month',
+								membership_amount_cents: '1500',
+								membership_predecessor_sub_id: 'none',
+								membership_predecessor_seq: '0'
+							}
+						}
+					}
+				}
+			},
+			{ serviceSupabase }
+		);
+		assert.equal(concurrentPaidRes.superseded_loser, true);
+		assert.equal(concurrentPaidRes.reconciled, true);
+		assert.deepEqual(canceledNoSubIds, ['sub_new_from_free_2']);
+		assert.equal(refundedNoSubCalls.length, 1);
+
+		const zeroFinal = await finalizeZeroMembershipTransition(serviceSupabase, {
+			groupId: 'group_1',
+			userId: 'user_1',
+			paymentKey: zeroRes.transition.payment_key,
+			tierId: 'tier_free',
+			source: 'online'
+		});
+		assert.equal(zeroFinal.ok, true);
+		assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+		assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+	}
+});
+
+test('finalizeZeroMembershipTransition rolls back atomically on mid-finalization failure, survives customer.subscription.deleted, and completes on retry', async () => {
+	let subStatus = 'active';
+	let failMembershipUpdateOnce = true;
+	const refundCalls = [];
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_atomic_zero',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_supporter',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				id: 'bill_atomic_zero',
+				membership_id: 'mem_atomic_zero',
+				stripe_customer_id: 'cus_atomic',
+				stripe_subscription_id: 'sub_atomic_old',
+				stripe_price_id: 'price_supporter_month',
+				last_payment_status: 'paid',
+				next_billing_at: '2026-02-01T00:00:00.000Z'
+			}
+		],
+		tierChangeRequests: [
+			{
+				id: 'req_pending_1',
+				membership_id: 'mem_atomic_zero',
+				requested_tier_id: 'tier_advocate',
+				effective_at_cycle_end: true,
+				status: 'pending',
+				created_at: '2026-01-05T00:00:00.000Z',
+				updated_at: '2026-01-05T00:00:00.000Z'
+			}
+		],
+		applications: [
+			{
+				id: 'app_approved_zero',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				selected_tier_id: 'tier_free',
+				status: 'approved',
+				created_at: '2026-01-05T00:00:00.000Z',
+				updated_at: '2026-01-05T00:00:00.000Z'
+			}
+		],
+		shouldFailOperation({ table, mode }) {
+			if (failMembershipUpdateOnce && table === 'group_memberships' && mode === 'update') {
+				return 'simulated crash after billing clear before membership update';
+			}
+			return null;
+		},
+		stripeMock: {
+			subscriptions: {
+				async cancel(id) {
+					if (id === 'sub_atomic_old') {
+						if (subStatus === 'canceled') {
+							throw new Error("A canceled subscription can't be canceled again.");
+						}
+						subStatus = 'canceled';
+					}
+					return { id, status: 'canceled' };
+				},
+				async retrieve(id) {
+					if (id === 'sub_atomic_old') {
+						return { id, status: subStatus };
+					}
+					return {
+						id,
+						status: 'active',
+						customer: 'cus_atomic',
+						latest_invoice: {
+							id: 'in_intruder',
+							status: 'paid',
+							paid: true,
+							amount_paid: 1500,
+							payment_intent: 'pi_intruder',
+							charge: 'ch_intruder'
+						}
+					};
+				}
+			},
+			paymentIntents: {
+				async retrieve(id) {
+					return {
+						id,
+						status: 'succeeded',
+						amount: 1500,
+						amount_received: 1500,
+						latest_charge: 'ch_intruder'
+					};
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: structuredClone(refundCalls), has_more: false };
+				},
+				async create(params) {
+					const r = { id: 're_intruder_1', status: 'succeeded', amount: params.amount };
+					refundCalls.push(r);
+					return r;
+				}
+			}
+		}
+	});
+
+	const freeTier = tables.group_membership_tiers.find((t) => t.id === 'tier_free');
+
+	// 1. Attempt 1 cancels sub_atomic_old in Stripe, then crashes during group_memberships.update ->
+	//    billing and tier_change_requests roll back atomically while zero winner_pending stays durable!
+	await assert.rejects(
+		() =>
+			applyZeroPaymentMembership({
+				serviceSupabase,
+				groupId: 'group_1',
+				userId: 'user_1',
+				tier: freeTier,
+				applicationId: 'app_approved_zero'
+			}),
+		/simulated crash after billing clear before membership update/
+	);
+
+	assert.equal(subStatus, 'canceled');
+	assert.equal(
+		tables.group_membership_billing[0].stripe_subscription_id,
+		'sub_atomic_old',
+		'atomic rollback restores stripe_subscription_id when membership update fails'
+	);
+	assert.equal(tables.group_membership_tier_change_requests[0].status, 'pending');
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_supporter');
+	assert.equal(tables.group_membership_payment_transitions.length, 1);
+	assert.equal(tables.group_membership_payment_transitions[0].billing_type, 'zero');
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'winner_pending');
+	assert.equal(
+		tables.group_membership_payment_transitions[0].observed_predecessor_sub_id,
+		'sub_atomic_old'
+	);
+
+	// 2. While zero winner_pending is recovering, customer.subscription.deleted for sub_atomic_old arrives ->
+	//    clears billing pointer without flipping membership status to 'cancelled'!
+	const subDelRes = await handleMembershipStripeEvent(
+		{
+			type: 'customer.subscription.deleted',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'sub_atomic_old',
+					status: 'canceled'
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(subDelRes.ok, true);
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+	assert.equal(tables.group_memberships[0].status, 'active');
+
+	// 3. Concurrent paid challenger arriving during crash window is blocked by zero winner_pending and refunded
+	const intruderRes = await handleMembershipStripeEvent(
+		{
+			type: 'checkout.session.completed',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'cs_intruder',
+					payment_status: 'paid',
+					status: 'complete',
+					customer: 'cus_atomic',
+					subscription: 'sub_intruder',
+					metadata: {
+						membership_flow: 'group_membership',
+						membership_group_id: 'group_1',
+						membership_tier_id: 'tier_advocate',
+						membership_user_id: 'user_1',
+						membership_billing_type: 'recurring',
+						membership_interval_unit: 'month',
+						membership_amount_cents: '1500',
+						membership_predecessor_sub_id: 'sub_atomic_old',
+						membership_predecessor_seq: '0'
+					}
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(intruderRes.ok, true);
+	assert.equal(intruderRes.superseded_loser, true);
+	assert.equal(refundCalls.length, 1);
+	assert.equal(refundCalls[0].amount, 1500);
+
+	// 4. Retry after DB recovers reuses zero winner_pending, sees alreadyCanceled, and finalizes atomically
+	failMembershipUpdateOnce = false;
+	const retryZero = await applyZeroPaymentMembership({
+		serviceSupabase,
+		groupId: 'group_1',
+		userId: 'user_1',
+		tier: freeTier,
+		applicationId: 'app_approved_zero'
+	});
+	assert.equal(retryZero.ok, true);
+	assert.equal(retryZero.action, 'changed_immediately');
+	assert.equal(retryZero.superseded_subscription_id, 'sub_atomic_old');
+	assert.equal(tables.group_membership_billing[0].stripe_subscription_id, null);
+	assert.equal(tables.group_memberships[0].tier_id, 'tier_free');
+	assert.equal(tables.group_memberships[0].contribution_amount_cents, 0);
+	assert.equal(tables.group_membership_tier_change_requests[0].status, 'cancelled');
+	assert.equal(tables.group_membership_applications[0].status, 'completed');
+	const zeroRow = tables.group_membership_payment_transitions.find(
+		(r) => r.billing_type === 'zero'
+	);
+	assert.equal(zeroRow?.resolution, 'winner_completed');
+});
+
+test('concurrent loser replays and charge.amount_captured precedence never finalize pending/partial refunds or double-refund', async () => {
+	const refundCreateCalls = [];
+	/** @type {Array<{ id: string, status: string, amount: number }>} */
+	let refundLedger = [];
+	let crossWorkerAlreadyRefunded = true;
+
+	const loserMeta = {
+		membership_flow: 'group_membership',
+		membership_group_id: 'group_1',
+		membership_tier_id: 'tier_custom',
+		membership_user_id: 'user_1',
+		membership_billing_type: 'one_time',
+		membership_amount_cents: '2000',
+		membership_predecessor_sub_id: 'sub_old_1',
+		membership_predecessor_seq: '0'
+	};
+
+	const { tables, serviceSupabase } = setupHarness({
+		memberships: [
+			{
+				id: 'mem_conc_replay',
+				group_id: 'group_1',
+				user_id: 'user_1',
+				tier_id: 'tier_advocate',
+				status: 'active',
+				source: 'online',
+				started_at: '2026-01-01T00:00:00.000Z',
+				renews_at: '2026-02-01T00:00:00.000Z',
+				interval_unit: 'month',
+				contribution_amount_cents: 1500,
+				created_at: '2026-01-01T00:00:00.000Z',
+				updated_at: '2026-01-01T00:00:00.000Z'
+			}
+		],
+		billing: [
+			{
+				membership_id: 'mem_conc_replay',
+				stripe_account_id: 'acct_tbag',
+				stripe_customer_id: 'cus_conc',
+				stripe_subscription_id: 'sub_winner_current',
+				last_payment_status: 'paid'
+			}
+		],
+		stripeMock: {
+			paymentIntents: {
+				async retrieve() {
+					// Nominal intent.amount is 2000 with amount_received omitted; charge.amount_captured is 1400
+					return {
+						id: 'pi_conc_loser',
+						status: 'succeeded',
+						amount: 2000,
+						customer: 'cus_conc',
+						latest_charge: 'ch_conc_loser',
+						metadata: loserMeta
+					};
+				}
+			},
+			charges: {
+				async retrieve(id) {
+					assert.equal(id, 'ch_conc_loser');
+					return {
+						id: 'ch_conc_loser',
+						status: 'succeeded',
+						paid: true,
+						captured: true,
+						amount: 2000,
+						amount_captured: 1400
+					};
+				}
+			},
+			refunds: {
+				async list() {
+					return { data: structuredClone(refundLedger), has_more: false };
+				},
+				async create(params) {
+					refundCreateCalls.push(params);
+					if (crossWorkerAlreadyRefunded) {
+						const err = /** @type {any} */ (
+							new Error('Charge ch_conc_loser has already been refunded.')
+						);
+						err.code = 'charge_already_refunded';
+						throw err;
+					}
+					await new Promise((resolve) => setTimeout(resolve, 15));
+					const created = {
+						id: `re_conc_${refundCreateCalls.length}`,
+						status: 'succeeded',
+						amount: params.amount
+					};
+					refundLedger.push(created);
+					return created;
+				}
+			}
+		}
+	});
+
+	// 1. Cross-worker race: Stripe throws charge_already_refunded while another worker's 600-cent partial + 800-cent pending refund is in flight -> stays loser_pending!
+	refundLedger = [
+		{ id: 're_ext_partial', status: 'succeeded', amount: 600 },
+		{ id: 're_ext_pending', status: 'pending', amount: 800 }
+	];
+	const pendingRaceRes = await handleMembershipStripeEvent(
+		{
+			type: 'payment_intent.succeeded',
+			account: 'acct_tbag',
+			data: {
+				object: {
+					id: 'pi_conc_loser',
+					status: 'succeeded',
+					customer: 'cus_conc',
+					latest_charge: 'ch_conc_loser',
+					metadata: loserMeta
+				}
+			}
+		},
+		serviceSupabase
+	);
+	assert.equal(pendingRaceRes.ok, false);
+	assert.equal(pendingRaceRes.retryable, true);
+	assert.equal(refundCreateCalls.length, 0);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_pending');
+
+	// 2. Pending refund fails (`status: 'failed'`); now webhook + finalizeMembershipPaymentIntent race concurrently!
+	//    Both coalesce into a single 800-cent remainder refund (600 + 800 = 1400 === charge.amount_captured) and mark loser_reconciled!
+	refundLedger = [
+		{ id: 're_ext_partial', status: 'succeeded', amount: 600 },
+		{ id: 're_ext_pending', status: 'failed', amount: 800 }
+	];
+	crossWorkerAlreadyRefunded = false;
+
+	const [webhookReplay, finalizeReplay] = await Promise.all([
+		handleMembershipStripeEvent(
+			{
+				type: 'payment_intent.succeeded',
+				account: 'acct_tbag',
+				data: {
+					object: {
+						id: 'pi_conc_loser',
+						status: 'succeeded',
+						customer: 'cus_conc',
+						latest_charge: 'ch_conc_loser',
+						metadata: loserMeta
+					}
+				}
+			},
+			serviceSupabase
+		),
+		finalizeMembershipPaymentIntent({
+			cookies: {},
+			groupSlug: 'tempe-bicycle-action-group',
+			payload: { payment_intent_id: 'pi_conc_loser' }
+		})
+	]);
+
+	assert.equal(webhookReplay.ok, true);
+	assert.equal(webhookReplay.reconciled, true);
+	assert.equal(finalizeReplay.ok, true);
+	assert.equal(finalizeReplay.data.reconciled, true);
+	assert.equal(
+		refundCreateCalls.length,
+		1,
+		'concurrent webhook + finalize coalesces duplicate refund creation'
+	);
+	assert.equal(
+		refundCreateCalls[0].amount,
+		800,
+		'uses charge.amount_captured (1400) minus succeeded (600) = 800, not nominal intent.amount (2000)'
+	);
+	assert.equal(tables.group_membership_payment_transitions[0].resolution, 'loser_reconciled');
+});

@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import {
+	insertWithScopedContactFallback,
+	isMissingScopedContactColumnError,
+	stripScopedContactColumns
+} from './membershipProgramAndContacts.js';
 
 const ACTIVE_MEMBERSHIP_STATUSES = ['active', 'past_due', 'paused'];
+const STALE_ZERO_RESERVATION_MS = 5 * 60 * 1000;
+const CONFLICTING_ZERO_TIER_WINDOW_MS = 2 * 60 * 1000;
 
 /** @type {Map<string, Promise<any>>} */
 const inProcessReplacementChains = new Map();
@@ -207,25 +214,6 @@ export async function loadLatestCompletedWinnerTransition(serviceSupabase, group
  * @param {any} serviceSupabase
  * @param {string} groupId
  * @param {string} userId
- * @returns {Promise<boolean>}
- */
-export async function hasAnyPendingWinnerTransition(serviceSupabase, groupId, userId) {
-	if (!serviceSupabase || !groupId || !userId) return false;
-	const { data: rows, error } = await serviceSupabase
-		.from('group_membership_payment_transitions')
-		.select('id')
-		.eq('group_id', groupId)
-		.eq('user_id', userId)
-		.eq('resolution', 'winner_pending')
-		.limit(1);
-	if (error) throw new Error(error.message);
-	return Boolean(rows?.length);
-}
-
-/**
- * @param {any} serviceSupabase
- * @param {string} groupId
- * @param {string} userId
  * @param {string | null} subscriptionId
  * @returns {Promise<boolean>}
  */
@@ -267,14 +255,15 @@ export async function hasActiveWinnerSupersedingSubscription(
 	if (!serviceSupabase || !groupId || !userId || !subId) return false;
 	const { data: rows, error } = await serviceSupabase
 		.from('group_membership_payment_transitions')
-		.select('id,observed_predecessor_sub_id,stripe_subscription_id')
+		.select('id,billing_type,observed_predecessor_sub_id,stripe_subscription_id')
 		.eq('group_id', groupId)
 		.eq('user_id', userId)
 		.eq('resolution', 'winner_pending');
 	if (error) throw new Error(error.message);
 	return (rows || []).some(
 		(/** @type {any} */ row) =>
-			row?.observed_predecessor_sub_id === subId || row?.stripe_subscription_id !== subId
+			row?.observed_predecessor_sub_id === subId ||
+			(row?.billing_type !== 'zero' && row?.stripe_subscription_id !== subId)
 	);
 }
 
@@ -352,7 +341,8 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 	}
 
 	return withInProcessReplacementLock(groupId, userId, async () => {
-		const nowIso = new Date().toISOString();
+		const nowMs = Date.now();
+		const nowIso = new Date(nowMs).toISOString();
 		const normalizedKey = cleanText(paymentKey, 255);
 		const subId = cleanNullableText(stripeSubscriptionId, 255);
 		const piId = cleanNullableText(stripePaymentIntentId, 255);
@@ -496,11 +486,30 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 			};
 		}
 
+		/** @type {string | null} */
+		let reclaimedZeroPredecessorSub = null;
+		if (activeWinner && activeWinner.billing_type === 'zero') {
+			const updatedMs = Date.parse(activeWinner.updated_at || activeWinner.created_at || '');
+			if (Number.isFinite(updatedMs) && updatedMs < nowMs - STALE_ZERO_RESERVATION_MS) {
+				reclaimedZeroPredecessorSub = cleanNullableText(
+					activeWinner.observed_predecessor_sub_id,
+					255
+				);
+				const { error: deleteStaleError } = await serviceSupabase
+					.from('group_membership_payment_transitions')
+					.delete()
+					.eq('id', activeWinner.id);
+				if (deleteStaleError) throw new Error(deleteStaleError.message);
+				activeWinner = null;
+			}
+		}
+
 		if (
 			subId &&
 			(winnerRows || []).some(
 				(/** @type {any} */ row) =>
-					row?.observed_predecessor_sub_id === subId || row?.expected_predecessor_sub_id === subId
+					(activeWinner || row?.resolution === 'winner_completed') &&
+					(row?.observed_predecessor_sub_id === subId || row?.expected_predecessor_sub_id === subId)
 			)
 		) {
 			return {
@@ -512,6 +521,7 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 			};
 		}
 
+		const effectiveCurrentSubId = currentSubId || reclaimedZeroPredecessorSub;
 		const isSameCurrentSub = Boolean(subId && currentSubId === subId);
 		let isLoser = false;
 		/** @type {string | null} */
@@ -528,7 +538,7 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 			loserReason = 'predecessor_seq_mismatch';
 		} else if (!isSameCurrentSub && expectedSubRaw !== null) {
 			const expectedSub = expectedSubRaw.toLowerCase() === 'none' ? null : expectedSubRaw;
-			if (expectedSub !== currentSubId) {
+			if (expectedSub !== currentSubId && expectedSub !== effectiveCurrentSubId) {
 				isLoser = true;
 				loserReason = 'predecessor_sub_mismatch';
 			}
@@ -551,7 +561,7 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 					stripe_checkout_session_id: csId,
 					expected_predecessor_sub_id: expectedSubRaw,
 					expected_predecessor_seq: expectedSeq,
-					observed_predecessor_sub_id: currentSubId,
+					observed_predecessor_sub_id: effectiveCurrentSubId,
 					observed_predecessor_seq: completedWinnerSeq,
 					resolution: 'loser_pending',
 					reconciliation_action: loserReason,
@@ -576,7 +586,7 @@ export async function claimMembershipPaymentTransition(serviceSupabase, params) 
 			};
 		}
 
-		const observedSub = currentSubId !== subId ? currentSubId : null;
+		const observedSub = effectiveCurrentSubId !== subId ? effectiveCurrentSubId : null;
 		const { data: insertedWinner, error: insertWinnerError } = await serviceSupabase
 			.from('group_membership_payment_transitions')
 			.insert({
@@ -787,43 +797,38 @@ export async function markMembershipLoserReconciled(
 }
 
 /**
+ * Reserves (or idempotently reuses) a serialized `zero` `winner_pending` transition
+ * before canceling any predecessor Stripe subscription or mutating membership state.
+ *
  * @param {any} serviceSupabase
  * @param {{
  *   groupId: string,
  *   userId: string,
- *   membershipId?: string | null,
- *   observedPredecessorSubId?: string | null,
  *   tierId?: string | null,
  *   intervalUnit?: string | null
  * }} params
  */
-export async function recordZeroMembershipTransition(
+export async function reserveZeroMembershipTransition(
 	serviceSupabase,
-	{
-		groupId,
-		userId,
-		membershipId = null,
-		observedPredecessorSubId = null,
-		tierId = null,
-		intervalUnit = null
-	}
+	{ groupId, userId, tierId = null, intervalUnit = null }
 ) {
+	const normalizedTierId = cleanNullableText(tierId, 64);
+	const normalizedInterval = cleanNullableText(intervalUnit, 16);
+
 	if (typeof serviceSupabase?.rpc === 'function') {
-		const { data, error } = await serviceSupabase.rpc('record_group_membership_zero_transition', {
+		const { data, error } = await serviceSupabase.rpc('reserve_group_membership_zero_transition', {
 			p_group_id: groupId,
 			p_user_id: userId,
-			p_membership_id: cleanNullableText(membershipId, 64),
-			p_observed_predecessor_sub_id: cleanNullableText(observedPredecessorSubId, 255),
-			p_tier_id: cleanNullableText(tierId, 64),
-			p_interval_unit: cleanNullableText(intervalUnit, 16)
+			p_tier_id: normalizedTierId,
+			p_interval_unit: normalizedInterval
 		});
 		if (error) throw new Error(error.message);
 		return data;
 	}
 
 	return withInProcessReplacementLock(groupId, userId, async () => {
-		const nowIso = new Date().toISOString();
-		const observedSub = cleanNullableText(observedPredecessorSubId, 255);
+		const nowMs = Date.now();
+		const nowIso = new Date(nowMs).toISOString();
 
 		const { data: membershipRows, error: membershipError } = await serviceSupabase
 			.from('group_memberships')
@@ -849,20 +854,320 @@ export async function recordZeroMembershipTransition(
 
 		const { data: pendingRows, error: pendingError } = await serviceSupabase
 			.from('group_membership_payment_transitions')
-			.select('id')
+			.select('*')
 			.eq('group_id', groupId)
 			.eq('user_id', userId)
 			.eq('resolution', 'winner_pending')
 			.limit(1);
 		if (pendingError) throw new Error(pendingError.message);
-		if (pendingRows?.length) {
+
+		const activeWinner = pendingRows?.[0] || null;
+		if (activeWinner) {
+			if (activeWinner.billing_type !== 'zero') {
+				return {
+					ok: false,
+					reason: 'winner_pending_conflict',
+					current_subscription_id: currentSubId
+				};
+			}
+
+			const updatedMs = Date.parse(activeWinner.updated_at || activeWinner.created_at || '');
+			const isRecentConflictingTier =
+				(activeWinner.tier_id || null) !== normalizedTierId &&
+				(!Number.isFinite(updatedMs) || updatedMs > nowMs - CONFLICTING_ZERO_TIER_WINDOW_MS);
+			if (isRecentConflictingTier) {
+				return {
+					ok: false,
+					reason: 'winner_pending_conflict',
+					current_subscription_id: currentSubId
+				};
+			}
+
+			const priorObservedSub = cleanNullableText(activeWinner.observed_predecessor_sub_id, 255);
+			if (currentSubId && priorObservedSub && currentSubId !== priorObservedSub) {
+				return {
+					ok: false,
+					reason: 'predecessor_changed',
+					current_subscription_id: currentSubId
+				};
+			}
+
+			const observedSub = priorObservedSub || currentSubId;
+			const { data: reusedRow, error: reuseError } = await serviceSupabase
+				.from('group_membership_payment_transitions')
+				.update({
+					membership_id: currentMembership?.id || activeWinner.membership_id || null,
+					observed_predecessor_sub_id: observedSub,
+					tier_id: normalizedTierId,
+					interval_unit: normalizedInterval,
+					updated_at: nowIso
+				})
+				.eq('id', activeWinner.id)
+				.select('*')
+				.single();
+			if (reuseError) throw new Error(reuseError.message);
+
 			return {
-				ok: false,
-				reason: 'winner_pending_conflict',
-				current_subscription_id: currentSubId
+				ok: true,
+				reused: true,
+				transition: reusedRow,
+				membership: currentMembership,
+				observed_predecessor_sub_id: observedSub
 			};
 		}
 
+		const { data: completedRows, error: completedError } = await serviceSupabase
+			.from('group_membership_payment_transitions')
+			.select('transition_seq')
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.eq('resolution', 'winner_completed')
+			.order('transition_seq', { ascending: false })
+			.limit(1);
+		if (completedError) throw new Error(completedError.message);
+		const completedSeq = Math.max(0, Number(completedRows?.[0]?.transition_seq) || 0);
+
+		const { data: inserted, error: insertError } = await serviceSupabase
+			.from('group_membership_payment_transitions')
+			.insert({
+				group_id: groupId,
+				user_id: userId,
+				membership_id: currentMembership?.id || null,
+				payment_key: `zero:${randomUUID()}`,
+				transition_seq: completedSeq + 1,
+				billing_type: 'zero',
+				observed_predecessor_sub_id: currentSubId,
+				observed_predecessor_seq: completedSeq,
+				resolution: 'winner_pending',
+				tier_id: normalizedTierId,
+				interval_unit: normalizedInterval,
+				amount_cents: 0,
+				created_at: nowIso,
+				updated_at: nowIso
+			})
+			.select('*')
+			.single();
+		if (insertError) throw new Error(insertError.message);
+
+		return {
+			ok: true,
+			reused: false,
+			transition: inserted,
+			membership: currentMembership,
+			observed_predecessor_sub_id: currentSubId
+		};
+	});
+}
+
+/**
+ * Releases an unfinalized `zero` `winner_pending` reservation when pre-DB Stripe
+ * cancellation fails before canceling (preserving the reservation if the stored
+ * subscription pointer was already cleared by webhook).
+ *
+ * @param {any} serviceSupabase
+ * @param {{
+ *   groupId: string,
+ *   userId: string,
+ *   paymentKey: string
+ * }} params
+ */
+export async function releaseZeroMembershipTransition(
+	serviceSupabase,
+	{ groupId, userId, paymentKey }
+) {
+	const normalizedKey = cleanNullableText(paymentKey, 255);
+	if (!normalizedKey) return { ok: true, released: false };
+
+	if (typeof serviceSupabase?.rpc === 'function') {
+		const { data, error } = await serviceSupabase.rpc('release_group_membership_zero_transition', {
+			p_group_id: groupId,
+			p_user_id: userId,
+			p_payment_key: normalizedKey
+		});
+		if (error) throw new Error(error.message);
+		return data;
+	}
+
+	return withInProcessReplacementLock(groupId, userId, async () => {
+		const { data: existing, error: existingError } = await serviceSupabase
+			.from('group_membership_payment_transitions')
+			.select('*')
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.eq('payment_key', normalizedKey)
+			.maybeSingle();
+		if (existingError) throw new Error(existingError.message);
+		if (!existing || existing.billing_type !== 'zero' || existing.resolution !== 'winner_pending') {
+			return { ok: true, released: false };
+		}
+
+		const { data: membershipRows, error: membershipError } = await serviceSupabase
+			.from('group_memberships')
+			.select('id')
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.in('status', ACTIVE_MEMBERSHIP_STATUSES)
+			.order('created_at', { ascending: false })
+			.limit(1);
+		if (membershipError) throw new Error(membershipError.message);
+
+		let currentSubId = null;
+		const membershipId = membershipRows?.[0]?.id || null;
+		if (membershipId) {
+			const { data: billingRow, error: billingError } = await serviceSupabase
+				.from('group_membership_billing')
+				.select('stripe_subscription_id')
+				.eq('membership_id', membershipId)
+				.maybeSingle();
+			if (billingError) throw new Error(billingError.message);
+			currentSubId = cleanNullableText(billingRow?.stripe_subscription_id, 255);
+		}
+
+		if (cleanNullableText(existing.observed_predecessor_sub_id, 255) && !currentSubId) {
+			return { ok: true, released: false, preserved_for_recovery: true };
+		}
+
+		const { error: deleteError } = await serviceSupabase
+			.from('group_membership_payment_transitions')
+			.delete()
+			.eq('id', existing.id);
+		if (deleteError) throw new Error(deleteError.message);
+
+		return { ok: true, released: true };
+	});
+}
+
+/**
+ * Atomically finalizes a reserved `zero` `winner_pending` transition (clearing
+ * `stripe_subscription_id`, canceling pending tier-change requests, inserting or
+ * updating `group_memberships`, completing any linked application, and marking
+ * `winner_completed`).
+ *
+ * @param {any} serviceSupabase
+ * @param {{
+ *   groupId: string,
+ *   userId: string,
+ *   paymentKey: string,
+ *   tierId: string,
+ *   isOneTime?: boolean,
+ *   intervalUnit?: string | null,
+ *   renewsAt?: string | null,
+ *   targetStatus?: string,
+ *   source?: string,
+ *   applicationId?: string | null,
+ *   contactColumns?: {
+ *     contact_full_name?: string | null,
+ *     contact_email?: string | null,
+ *     contact_phone?: string | null
+ *   } | null
+ * }} params
+ */
+export async function finalizeZeroMembershipTransition(
+	serviceSupabase,
+	{
+		groupId,
+		userId,
+		paymentKey,
+		tierId,
+		isOneTime = false,
+		intervalUnit = null,
+		renewsAt = null,
+		targetStatus = 'active',
+		source = 'online',
+		applicationId = null,
+		contactColumns = null
+	}
+) {
+	const normalizedKey = cleanText(paymentKey, 255);
+	const normalizedTierId = cleanText(tierId, 64);
+	const normalizedInterval = isOneTime ? null : cleanNullableText(intervalUnit, 16);
+	const normalizedRenewsAt = isOneTime ? null : cleanNullableText(renewsAt, 64);
+	const normalizedTargetStatus = cleanText(targetStatus || 'active', 40) || 'active';
+	const normalizedSource = cleanText(source || 'online', 40) || 'online';
+	const normalizedAppId = cleanNullableText(applicationId, 64);
+	const contactFullName = cleanNullableText(contactColumns?.contact_full_name, 200);
+	const contactEmail = cleanNullableText(contactColumns?.contact_email, 320);
+	const contactPhone = cleanNullableText(contactColumns?.contact_phone, 80);
+
+	if (typeof serviceSupabase?.rpc === 'function') {
+		const { data, error } = await serviceSupabase.rpc('finalize_group_membership_zero_transition', {
+			p_group_id: groupId,
+			p_user_id: userId,
+			p_payment_key: normalizedKey,
+			p_tier_id: normalizedTierId,
+			p_is_one_time: Boolean(isOneTime),
+			p_interval_unit: normalizedInterval,
+			p_renews_at: normalizedRenewsAt,
+			p_target_status: normalizedTargetStatus,
+			p_source: normalizedSource,
+			p_application_id: normalizedAppId,
+			p_contact_full_name: contactFullName,
+			p_contact_email: contactEmail,
+			p_contact_phone: contactPhone
+		});
+		if (error) throw new Error(error.message);
+		return data;
+	}
+
+	return withInProcessReplacementLock(groupId, userId, async () => {
+		const nowIso = new Date().toISOString();
+
+		const { data: transitionRow, error: transitionError } = await serviceSupabase
+			.from('group_membership_payment_transitions')
+			.select('*')
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.eq('payment_key', normalizedKey)
+			.maybeSingle();
+		if (transitionError) throw new Error(transitionError.message);
+		if (!transitionRow) {
+			return { ok: false, reason: 'reservation_not_found' };
+		}
+
+		const { data: membershipRows, error: membershipError } = await serviceSupabase
+			.from('group_memberships')
+			.select('*')
+			.eq('group_id', groupId)
+			.eq('user_id', userId)
+			.in('status', ACTIVE_MEMBERSHIP_STATUSES)
+			.order('created_at', { ascending: false })
+			.limit(1);
+		if (membershipError) throw new Error(membershipError.message);
+		const existingMembership = membershipRows?.[0] || null;
+		const observedSub = cleanNullableText(transitionRow.observed_predecessor_sub_id, 255);
+
+		if (transitionRow.resolution === 'winner_completed') {
+			return {
+				ok: true,
+				already_completed: true,
+				action: cleanText(transitionRow.reconciliation_action, 40) || 'changed_immediately',
+				membership: existingMembership,
+				superseded_subscription_id: observedSub,
+				transition: transitionRow
+			};
+		}
+
+		if (transitionRow.resolution !== 'winner_pending' || transitionRow.billing_type !== 'zero') {
+			return {
+				ok: false,
+				reason: 'not_zero_winner_pending',
+				transition: transitionRow
+			};
+		}
+
+		/** @type {any | null} */
+		let existingBilling = null;
+		if (existingMembership?.id) {
+			const { data: billingRow, error: billingError } = await serviceSupabase
+				.from('group_membership_billing')
+				.select('*')
+				.eq('membership_id', existingMembership.id)
+				.maybeSingle();
+			if (billingError) throw new Error(billingError.message);
+			existingBilling = billingRow || null;
+		}
+
+		const currentSubId = cleanNullableText(existingBilling?.stripe_subscription_id, 255);
 		if (currentSubId && currentSubId !== observedSub) {
 			return {
 				ok: false,
@@ -871,60 +1176,268 @@ export async function recordZeroMembershipTransition(
 			};
 		}
 
-		const { data: completedRows, error: completedError } = await serviceSupabase
-			.from('group_membership_payment_transitions')
-			.select('*')
-			.eq('group_id', groupId)
-			.eq('user_id', userId)
-			.eq('resolution', 'winner_completed')
-			.order('transition_seq', { ascending: false })
-			.limit(1);
-		if (completedError) throw new Error(completedError.message);
-
-		const lastWinner = completedRows?.[0] || null;
-		const completedSeq = Math.max(0, Number(lastWinner?.transition_seq) || 0);
-		if (
-			completedSeq > 0 &&
-			(!currentSubId || currentSubId === observedSub) &&
-			lastWinner?.billing_type === 'zero' &&
-			(lastWinner?.tier_id || null) === (cleanNullableText(tierId, 64) || null) &&
-			(lastWinner?.observed_predecessor_sub_id || null) === (observedSub || null)
-		) {
-			return {
-				ok: true,
-				already_recorded: true,
-				transition: lastWinner
-			};
+		const billingSnapshot = existingBilling ? structuredClone(existingBilling) : null;
+		const membershipSnapshot = existingMembership ? structuredClone(existingMembership) : null;
+		/** @type {any[]} */
+		let pendingRequestsSnapshot = [];
+		if (existingMembership?.id) {
+			const { data: pendingReqRows } = await serviceSupabase
+				.from('group_membership_tier_change_requests')
+				.select('*')
+				.eq('membership_id', existingMembership.id)
+				.eq('status', 'pending');
+			pendingRequestsSnapshot = Array.isArray(pendingReqRows)
+				? structuredClone(pendingReqRows)
+				: [];
+		}
+		/** @type {any | null} */
+		let applicationSnapshot = null;
+		if (normalizedAppId) {
+			const { data: appRow } = await serviceSupabase
+				.from('group_membership_applications')
+				.select('*')
+				.eq('id', normalizedAppId)
+				.maybeSingle();
+			applicationSnapshot = appRow ? structuredClone(appRow) : null;
 		}
 
-		const { data: inserted, error: insertError } = await serviceSupabase
-			.from('group_membership_payment_transitions')
-			.insert({
-				group_id: groupId,
-				user_id: userId,
-				membership_id: cleanNullableText(membershipId, 64) || currentMembership?.id || null,
-				payment_key: `zero:${randomUUID()}`,
-				transition_seq: completedSeq + 1,
-				billing_type: 'zero',
-				observed_predecessor_sub_id: observedSub,
-				observed_predecessor_seq: completedSeq,
-				resolution: 'winner_completed',
-				tier_id: cleanNullableText(tierId, 64),
-				interval_unit: cleanNullableText(intervalUnit, 16),
-				amount_cents: 0,
-				created_at: nowIso,
-				updated_at: nowIso,
-				completed_at: nowIso
-			})
-			.select('*')
-			.single();
-		if (insertError) throw new Error(insertError.message);
+		let billingMutated = false;
+		let billingCreatedForExisting = false;
+		let requestsMutated = false;
+		/** @type {string | null} */
+		let insertedMembershipId = null;
+		let membershipMutated = false;
+		let applicationMutated = false;
 
-		return {
-			ok: true,
-			already_recorded: false,
-			transition: inserted
-		};
+		try {
+			/** @type {any} */
+			let finalMembership = null;
+			let action = 'changed_immediately';
+
+			if (!existingMembership) {
+				action = 'joined';
+				const { data: inserted, error: insertError } = await insertWithScopedContactFallback(
+					serviceSupabase,
+					'group_memberships',
+					{
+						group_id: groupId,
+						user_id: userId,
+						tier_id: normalizedTierId,
+						status: normalizedTargetStatus,
+						source: normalizedSource,
+						started_at: nowIso,
+						renews_at: normalizedRenewsAt,
+						interval_unit: normalizedInterval,
+						contribution_amount_cents: 0,
+						contact_full_name: contactFullName,
+						contact_email: contactEmail,
+						contact_phone: contactPhone,
+						created_by_owner_id: null,
+						created_from_application_id: normalizedAppId,
+						created_at: nowIso,
+						updated_at: nowIso
+					}
+				);
+				if (insertError) throw new Error(insertError.message);
+				insertedMembershipId = inserted?.id || null;
+				finalMembership = inserted;
+			} else {
+				if (observedSub) {
+					const billingPayload = {
+						membership_id: existingMembership.id,
+						stripe_customer_id: existingBilling?.stripe_customer_id ?? null,
+						stripe_subscription_id: null,
+						stripe_price_id: null,
+						last_payment_status: 'canceled',
+						next_billing_at: null,
+						created_at: existingBilling?.created_at || nowIso,
+						updated_at: nowIso
+					};
+					const { error: upsertBillingError } = await serviceSupabase
+						.from('group_membership_billing')
+						.upsert(billingPayload, { onConflict: 'membership_id' })
+						.select('*')
+						.single();
+					if (upsertBillingError) throw new Error(upsertBillingError.message);
+					billingMutated = true;
+					billingCreatedForExisting = !billingSnapshot;
+				} else if (existingBilling) {
+					const billingPayload = {
+						membership_id: existingMembership.id,
+						stripe_customer_id: existingBilling.stripe_customer_id ?? null,
+						stripe_subscription_id: null,
+						stripe_price_id: null,
+						last_payment_status: existingBilling.last_payment_status ?? null,
+						next_billing_at: null,
+						created_at: existingBilling.created_at || nowIso,
+						updated_at: nowIso
+					};
+					const { error: upsertBillingError } = await serviceSupabase
+						.from('group_membership_billing')
+						.upsert(billingPayload, { onConflict: 'membership_id' })
+						.select('*')
+						.single();
+					if (upsertBillingError) throw new Error(upsertBillingError.message);
+					billingMutated = true;
+				}
+
+				const { error: cancelRequestsError } = await serviceSupabase
+					.from('group_membership_tier_change_requests')
+					.update({ status: 'cancelled', updated_at: nowIso })
+					.eq('membership_id', existingMembership.id)
+					.eq('status', 'pending');
+				if (cancelRequestsError) throw new Error(cancelRequestsError.message);
+				requestsMutated = pendingRequestsSnapshot.length > 0;
+
+				const nextRenewsAt = isOneTime
+					? null
+					: observedSub ||
+						  existingMembership.tier_id !== normalizedTierId ||
+						  existingMembership.interval_unit !== normalizedInterval ||
+						  !existingMembership.renews_at
+						? normalizedRenewsAt
+						: existingMembership.renews_at;
+
+				const nextStatus =
+					existingMembership.status === 'active'
+						? normalizedTargetStatus
+						: existingMembership.status;
+
+				/** @type {Record<string, any>} */
+				const contactUpdates = {};
+				if (contactFullName && contactFullName !== existingMembership.contact_full_name) {
+					contactUpdates.contact_full_name = contactFullName;
+				}
+				if (contactEmail && contactEmail !== existingMembership.contact_email) {
+					contactUpdates.contact_email = contactEmail;
+				}
+				if (contactPhone && contactPhone !== existingMembership.contact_phone) {
+					contactUpdates.contact_phone = contactPhone;
+				}
+
+				const membershipUpdates = {
+					...contactUpdates,
+					tier_id: normalizedTierId,
+					status: nextStatus,
+					contribution_amount_cents: 0,
+					renews_at: nextRenewsAt,
+					interval_unit: normalizedInterval,
+					cancel_at_period_end: false,
+					ends_at: null,
+					updated_at: nowIso
+				};
+
+				/** @type {Record<string, any>} */
+				let appliedUpdates = membershipUpdates;
+				let { data: updatedRows, error: updateError } = await serviceSupabase
+					.from('group_memberships')
+					.update(membershipUpdates)
+					.eq('id', existingMembership.id)
+					.select('*');
+				if (updateError && isMissingScopedContactColumnError(updateError)) {
+					appliedUpdates = stripScopedContactColumns(membershipUpdates) || {};
+					({ data: updatedRows, error: updateError } = await serviceSupabase
+						.from('group_memberships')
+						.update(appliedUpdates)
+						.eq('id', existingMembership.id)
+						.select('*'));
+				}
+				if (updateError) throw new Error(updateError.message);
+				membershipMutated = true;
+
+				finalMembership = Array.isArray(updatedRows)
+					? updatedRows[0] || { ...existingMembership, ...appliedUpdates }
+					: updatedRows || { ...existingMembership, ...appliedUpdates };
+			}
+
+			if (normalizedAppId) {
+				const { error: appUpdateError } = await serviceSupabase
+					.from('group_membership_applications')
+					.update({ status: 'completed', updated_at: nowIso })
+					.eq('id', normalizedAppId)
+					.eq('group_id', groupId)
+					.eq('user_id', userId)
+					.in('status', ['approved', 'payment_pending']);
+				if (appUpdateError) throw new Error(appUpdateError.message);
+				applicationMutated = Boolean(applicationSnapshot);
+			}
+
+			const { data: completedTransition, error: completeError } = await serviceSupabase
+				.from('group_membership_payment_transitions')
+				.update({
+					resolution: 'winner_completed',
+					reconciliation_action: action,
+					membership_id: finalMembership?.id || existingMembership?.id || null,
+					tier_id: normalizedTierId,
+					interval_unit: normalizedInterval,
+					last_error: null,
+					completed_at: nowIso,
+					updated_at: nowIso
+				})
+				.eq('id', transitionRow.id)
+				.select('*')
+				.single();
+			if (completeError) throw new Error(completeError.message);
+
+			return {
+				ok: true,
+				already_completed: false,
+				action,
+				membership: finalMembership,
+				superseded_subscription_id: observedSub,
+				transition: completedTransition
+			};
+		} catch (finalizeError) {
+			if (applicationMutated && applicationSnapshot?.id) {
+				await Promise.resolve(
+					serviceSupabase
+						.from('group_membership_applications')
+						.update(applicationSnapshot)
+						.eq('id', applicationSnapshot.id)
+				).catch(() => {});
+			}
+			if (insertedMembershipId) {
+				await Promise.resolve(
+					serviceSupabase.from('group_memberships').delete().eq('id', insertedMembershipId)
+				).catch(() => {});
+			} else if (membershipMutated && membershipSnapshot?.id) {
+				await Promise.resolve(
+					serviceSupabase
+						.from('group_memberships')
+						.update(membershipSnapshot)
+						.eq('id', membershipSnapshot.id)
+				).catch(() => {});
+			}
+			if (requestsMutated) {
+				for (const reqRow of pendingRequestsSnapshot) {
+					if (!reqRow?.id) continue;
+					await Promise.resolve(
+						serviceSupabase
+							.from('group_membership_tier_change_requests')
+							.update(reqRow)
+							.eq('id', reqRow.id)
+					).catch(() => {});
+				}
+			}
+			if (billingMutated && existingMembership?.id) {
+				if (billingCreatedForExisting) {
+					await Promise.resolve(
+						serviceSupabase
+							.from('group_membership_billing')
+							.delete()
+							.eq('membership_id', existingMembership.id)
+					).catch(() => {});
+				} else if (billingSnapshot) {
+					await Promise.resolve(
+						serviceSupabase
+							.from('group_membership_billing')
+							.update(billingSnapshot)
+							.eq('membership_id', existingMembership.id)
+					).catch(() => {});
+				}
+			}
+			throw finalizeError;
+		}
 	});
 }
 
@@ -965,12 +1478,9 @@ async function summarizeExistingStripeRefunds({
 	chargeId
 }) {
 	if (typeof stripe?.refunds?.list !== 'function') {
-		return {
-			succeededAmountCents: 0,
-			pendingAmountCents: 0,
-			succeededIds: [],
-			pendingIds: []
-		};
+		throw new Error(
+			'Stripe refunds.list API is unavailable to verify duplicate membership refund state.'
+		);
 	}
 
 	/** @type {any[]} */
@@ -996,11 +1506,17 @@ async function summarizeExistingStripeRefunds({
 			allEntries.push(item);
 			addedInPage += 1;
 		}
-		if (!page?.has_more || addedInPage === 0 || pageItems.length === 0) {
+		if (!page?.has_more) {
 			break;
 		}
-		startingAfter = extractStripeId(pageItems[pageItems.length - 1]);
-		if (!startingAfter) break;
+		const nextCursor =
+			pageItems.length > 0 ? extractStripeId(pageItems[pageItems.length - 1]) : null;
+		if (!nextCursor || addedInPage === 0 || pageIndex === maxPages - 1) {
+			throw createRefundReconciliationError(
+				'Unable to paginate full Stripe refund history; preserving loser_pending.'
+			);
+		}
+		startingAfter = nextCursor;
 	}
 
 	let succeededAmountCents = 0;
@@ -1455,6 +1971,8 @@ export async function reconcileLosingMembershipPayment({
 
 		/** @type {number | null} */
 		let capturedAmountCents = null;
+		/** @type {number | null} */
+		let intentFallbackAmountCents = null;
 		let verifiedPaidOutcome = false;
 
 		/** @type {any} */
@@ -1581,7 +2099,7 @@ export async function reconcileLosingMembershipPayment({
 					};
 				}
 				if (intentAmount > 0) {
-					capturedAmountCents = intentAmount;
+					intentFallbackAmountCents = intentAmount;
 				}
 			}
 		}
@@ -1602,6 +2120,8 @@ export async function reconcileLosingMembershipPayment({
 			chargeObj = await stripe.charges.retrieve(resolvedChargeId, {}, stripeOptions);
 		}
 
+		/** @type {number | null} */
+		let chargeFallbackAmountCents = null;
 		if (chargeObj) {
 			const chargeStatus = cleanText(chargeObj?.status, 40).toLowerCase();
 			if (chargeObj.captured === false || chargeStatus === 'pending') {
@@ -1629,7 +2149,7 @@ export async function reconcileLosingMembershipPayment({
 					if (!Number.isInteger(chargeAmount) || chargeAmount <= 0) {
 						throw new Error(`Charge ${resolvedChargeId || ''} reports non-positive amount.`);
 					}
-					capturedAmountCents = chargeAmount;
+					chargeFallbackAmountCents = chargeAmount;
 				}
 			}
 		}
@@ -1645,6 +2165,7 @@ export async function reconcileLosingMembershipPayment({
 			}
 			if (
 				capturedAmountCents === null &&
+				(invoiceStatus === 'paid' || invoiceObj.paid === true) &&
 				invoiceObj.amount_paid !== undefined &&
 				invoiceObj.amount_paid !== null
 			) {
@@ -1653,6 +2174,13 @@ export async function reconcileLosingMembershipPayment({
 					capturedAmountCents = invoicePaidAmount;
 				}
 			}
+		}
+
+		if (capturedAmountCents === null && intentFallbackAmountCents !== null) {
+			capturedAmountCents = intentFallbackAmountCents;
+		}
+		if (capturedAmountCents === null && chargeFallbackAmountCents !== null) {
+			capturedAmountCents = chargeFallbackAmountCents;
 		}
 
 		if (!verifiedPaidOutcome) {

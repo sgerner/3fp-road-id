@@ -43,15 +43,16 @@ import {
 	claimMembershipPaymentTransition,
 	completeMembershipPaymentTransition,
 	deriveMembershipPaymentKey,
+	finalizeZeroMembershipTransition,
 	hasActiveWinnerSupersedingSubscription,
-	hasAnyPendingWinnerTransition,
 	hasWinnerSupersedingSubscription,
 	loadExistingMembershipPaymentTransition,
 	loadLatestCompletedWinnerTransition,
 	loadMembershipPredecessorSnapshot,
 	parseOptionalSequence,
 	reconcileLosingMembershipPayment,
-	recordZeroMembershipTransition
+	releaseZeroMembershipTransition,
+	reserveZeroMembershipTransition
 } from '#lib/server/membershipPaymentTransitions.js';
 
 const MANAGER_ROLES = ['owner', 'admin'];
@@ -1272,20 +1273,8 @@ export async function applyZeroPaymentMembership({
 		return { ok: false, status: 400, error: 'Select a membership tier.' };
 	}
 	const contactColumns = extractScopedContactColumns(contactProfile, contactProfile);
-	const { data: existingRows, error: existingError } = await serviceSupabase
-		.from('group_memberships')
-		.select('*')
-		.eq('group_id', groupId)
-		.eq('user_id', userId)
-		.in('status', ['active', 'past_due', 'paused'])
-		.order('created_at', { ascending: false })
-		.limit(1);
-	if (existingError) throw new Error(existingError.message);
-	const existing = existingRows?.[0] || null;
-
 	const isOneTime = tier?.billing_type === 'one_time';
 	const now = new Date();
-	const nowIso = now.toISOString();
 	const normalizedInterval =
 		!isOneTime && billingInterval && INTERVAL_UNITS.has(billingInterval)
 			? billingInterval
@@ -1293,63 +1282,29 @@ export async function applyZeroPaymentMembership({
 				? tier.interval_unit
 				: null;
 	const targetStatus = MEMBERSHIP_STATUSES.has(status) ? status : 'active';
+	const candidateRenewsAt = isOneTime
+		? null
+		: normalizedInterval
+			? plusInterval(now, normalizedInterval, 1).toISOString()
+			: calculateRenewalDate(tier, now);
 
-	if (!existing) {
-		const renewsAt = isOneTime
-			? null
-			: normalizedInterval
-				? plusInterval(now, normalizedInterval, 1).toISOString()
-				: calculateRenewalDate(tier, now);
-		const { data: inserted, error: insertError } = await insertWithScopedContactFallback(
-			serviceSupabase,
-			'group_memberships',
-			{
-				group_id: groupId,
-				user_id: userId,
-				tier_id: tier.id,
-				status: targetStatus,
-				source,
-				started_at: nowIso,
-				renews_at: renewsAt,
-				interval_unit: normalizedInterval,
-				contribution_amount_cents: 0,
-				contact_full_name: contactColumns.contact_full_name,
-				contact_email: contactColumns.contact_email,
-				contact_phone: contactColumns.contact_phone,
-				created_by_owner_id: null,
-				created_from_application_id: applicationId,
-				created_at: nowIso,
-				updated_at: nowIso
-			}
-		);
-		if (insertError) throw new Error(insertError.message);
-
-		if (applicationId) {
-			await serviceSupabase
-				.from('group_membership_applications')
-				.update({ status: 'completed', updated_at: nowIso })
-				.eq('id', applicationId)
-				.in('status', ['approved', 'payment_pending']);
+	// Step 1: Reserve a serialized zero `winner_pending` transition under the per-(group, user)
+	// replacement lock before canceling in Stripe or mutating billing/membership rows.
+	const reservation = await reserveZeroMembershipTransition(serviceSupabase, {
+		groupId,
+		userId,
+		tierId: tier.id,
+		intervalUnit: normalizedInterval
+	});
+	if (!reservation?.ok) {
+		if (reservation?.reason === 'predecessor_changed') {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					'Another paid membership update completed concurrently. Refresh and review your current tier.'
+			};
 		}
-
-		await recordZeroMembershipTransition(serviceSupabase, {
-			groupId,
-			userId,
-			membershipId: inserted.id,
-			observedPredecessorSubId: null,
-			tierId: tier.id,
-			intervalUnit: normalizedInterval
-		});
-
-		return {
-			ok: true,
-			action: 'joined',
-			membership: inserted,
-			superseded_subscription_id: null
-		};
-	}
-
-	if (await hasAnyPendingWinnerTransition(serviceSupabase, groupId, userId)) {
 		return {
 			ok: false,
 			status: 409,
@@ -1357,17 +1312,22 @@ export async function applyZeroPaymentMembership({
 		};
 	}
 
-	const { data: existingBilling, error: billingError } = await serviceSupabase
-		.from('group_membership_billing')
-		.select('*')
-		.eq('membership_id', existing.id)
-		.maybeSingle();
-	if (billingError) throw new Error(billingError.message);
+	const zeroPaymentKey = reservation.transition.payment_key;
+	const previousSubscriptionId = cleanNullableText(reservation.observed_predecessor_sub_id, 255);
 
-	const previousSubscriptionId = cleanNullableText(existingBilling?.stripe_subscription_id, 255);
+	// Step 2: If a predecessor Stripe subscription is attached, cancel it in Stripe first
+	// (without an idempotency key so Stripe never caches transient 5xxs). On pre-cancel
+	// failure, release the reservation cleanly without touching billing or membership rows.
 	if (previousSubscriptionId) {
 		const donationAccount = await loadDonationAccountForGroup(serviceSupabase, groupId);
 		if (!donationAccount?.stripe_account_id) {
+			await releaseZeroMembershipTransition(serviceSupabase, {
+				groupId,
+				userId,
+				paymentKey: zeroPaymentKey
+			}).catch((releaseError) => {
+				console.error('Unable to release zero membership transition reservation', releaseError);
+			});
 			return {
 				ok: false,
 				status: 409,
@@ -1376,11 +1336,8 @@ export async function applyZeroPaymentMembership({
 			};
 		}
 
-		// Cancel in Stripe first (without an idempotency key so Stripe never caches transient 5xxs)
-		// so a crash or timeout never orphans a live subscription without its pointer.
-		let cancelResult;
 		try {
-			cancelResult = await cancelStripeSubscriptionSafely({
+			await cancelStripeSubscriptionSafely({
 				stripe: getStripeClient(),
 				subscriptionId: previousSubscriptionId,
 				stripeAccountId: donationAccount.stripe_account_id
@@ -1391,151 +1348,50 @@ export async function applyZeroPaymentMembership({
 				previousSubscriptionId,
 				cancelError
 			);
+			await releaseZeroMembershipTransition(serviceSupabase, {
+				groupId,
+				userId,
+				paymentKey: zeroPaymentKey
+			}).catch((releaseError) => {
+				console.error('Unable to release zero membership transition reservation', releaseError);
+			});
 			return {
 				ok: false,
 				status: 502,
 				error: 'Unable to cancel your existing Stripe subscription. Please try again.'
 			};
 		}
-
-		if (await hasAnyPendingWinnerTransition(serviceSupabase, groupId, userId)) {
-			return {
-				ok: false,
-				status: 409,
-				error: 'Another membership payment update is currently finishing. Please retry in a moment.'
-			};
-		}
-		const { data: refreshedBilling, error: refreshedBillingError } = await serviceSupabase
-			.from('group_membership_billing')
-			.select('stripe_subscription_id')
-			.eq('membership_id', existing.id)
-			.maybeSingle();
-		if (refreshedBillingError) throw new Error(refreshedBillingError.message);
-		const latestStoredSubId = cleanNullableText(refreshedBilling?.stripe_subscription_id, 255);
-		if (latestStoredSubId && latestStoredSubId !== previousSubscriptionId) {
-			return {
-				ok: false,
-				status: 409,
-				error:
-					'Another paid membership update completed concurrently. Refresh and review your current tier.'
-			};
-		}
-
-		if (cancelResult.canceled || cancelResult.alreadyCanceled || cancelResult.resourceMissing) {
-			await upsertBillingForMembership({
-				serviceSupabase,
-				membershipId: existing.id,
-				updates: {
-					stripe_customer_id: existingBilling?.stripe_customer_id ?? null,
-					stripe_subscription_id: null,
-					stripe_price_id: null,
-					last_payment_status: 'canceled',
-					next_billing_at: null
-				}
-			});
-		}
-	} else if (existingBilling) {
-		await upsertBillingForMembership({
-			serviceSupabase,
-			membershipId: existing.id,
-			updates: {
-				stripe_customer_id: existingBilling.stripe_customer_id ?? null,
-				stripe_subscription_id: null,
-				stripe_price_id: null,
-				last_payment_status: existingBilling.last_payment_status ?? null,
-				next_billing_at: null
-			}
-		});
 	}
 
-	const { error: cancelRequestsError } = await serviceSupabase
-		.from('group_membership_tier_change_requests')
-		.update({ status: 'cancelled', updated_at: nowIso })
-		.eq('membership_id', existing.id)
-		.eq('status', 'pending');
-	if (cancelRequestsError) throw new Error(cancelRequestsError.message);
-
-	const nextRenewsAt = isOneTime
-		? null
-		: previousSubscriptionId ||
-			  existing.tier_id !== tier.id ||
-			  existing.interval_unit !== normalizedInterval ||
-			  !existing.renews_at
-			? normalizedInterval
-				? plusInterval(now, normalizedInterval, 1).toISOString()
-				: calculateRenewalDate(tier, now)
-			: existing.renews_at;
-
-	const nextStatus = existing.status === 'active' ? targetStatus : existing.status;
-	/** @type {Record<string, any>} */
-	const contactUpdates = {};
-	if (
-		contactColumns.contact_full_name &&
-		contactColumns.contact_full_name !== existing.contact_full_name
-	) {
-		contactUpdates.contact_full_name = contactColumns.contact_full_name;
-	}
-	if (contactColumns.contact_email && contactColumns.contact_email !== existing.contact_email) {
-		contactUpdates.contact_email = contactColumns.contact_email;
-	}
-	if (contactColumns.contact_phone && contactColumns.contact_phone !== existing.contact_phone) {
-		contactUpdates.contact_phone = contactColumns.contact_phone;
-	}
-	const membershipUpdates = {
-		...contactUpdates,
-		tier_id: tier.id,
-		status: nextStatus,
-		contribution_amount_cents: 0,
-		renews_at: nextRenewsAt,
-		interval_unit: normalizedInterval,
-		cancel_at_period_end: false,
-		ends_at: null,
-		updated_at: nowIso
-	};
-
-	/** @type {Record<string, any>} */
-	let appliedUpdates = membershipUpdates;
-	let { data: updatedRows, error: updateError } = await serviceSupabase
-		.from('group_memberships')
-		.update(membershipUpdates)
-		.eq('id', existing.id)
-		.select('*');
-	if (updateError && isMissingScopedContactColumnError(updateError)) {
-		appliedUpdates = stripScopedContactColumns(membershipUpdates) || {};
-		({ data: updatedRows, error: updateError } = await serviceSupabase
-			.from('group_memberships')
-			.update(appliedUpdates)
-			.eq('id', existing.id)
-			.select('*'));
-	}
-	if (updateError) throw new Error(updateError.message);
-
-	const updatedMembership = Array.isArray(updatedRows)
-		? updatedRows[0] || { ...existing, ...appliedUpdates }
-		: updatedRows || { ...existing, ...appliedUpdates };
-
-	if (applicationId) {
-		await serviceSupabase
-			.from('group_membership_applications')
-			.update({ status: 'completed', updated_at: nowIso })
-			.eq('id', applicationId)
-			.in('status', ['approved', 'payment_pending']);
-	}
-
-	await recordZeroMembershipTransition(serviceSupabase, {
+	// Step 3: Atomically finalize billing clear, pending tier-change cancellation, membership
+	// insert/update, application completion, and `winner_completed` transition under lock.
+	const finalized = await finalizeZeroMembershipTransition(serviceSupabase, {
 		groupId,
 		userId,
-		membershipId: existing.id,
-		observedPredecessorSubId: previousSubscriptionId,
+		paymentKey: zeroPaymentKey,
 		tierId: tier.id,
-		intervalUnit: normalizedInterval
+		isOneTime,
+		intervalUnit: normalizedInterval,
+		renewsAt: candidateRenewsAt,
+		targetStatus,
+		source,
+		applicationId,
+		contactColumns
 	});
+	if (!finalized?.ok) {
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'Another paid membership update completed concurrently. Refresh and review your current tier.'
+		};
+	}
 
 	return {
 		ok: true,
-		action: 'changed_immediately',
-		membership: updatedMembership,
-		superseded_subscription_id: previousSubscriptionId
+		action: finalized.action,
+		membership: finalized.membership,
+		superseded_subscription_id: finalized.superseded_subscription_id ?? previousSubscriptionId
 	};
 }
 
