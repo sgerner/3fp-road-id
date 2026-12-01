@@ -19,7 +19,13 @@ export const LOCATION_HEADERS = {
 	]
 };
 
-export const US_STATES = Object.fromEntries(US_STATE_OPTIONS.map(({ code, name }) => [code, name]));
+export const US_STATES = {
+	...Object.fromEntries(US_STATE_OPTIONS.map(({ code, name }) => [code, name])),
+	AS: 'American Samoa',
+	GU: 'Guam',
+	MP: 'Northern Mariana Islands',
+	VI: 'U.S. Virgin Islands'
+};
 
 export const CA_PROVINCES = {
 	AB: 'Alberta',

@@ -8,6 +8,7 @@ import {
 	parseCoordinates
 } from './visitorLocation.js';
 import {
+	US_TERRITORY_COUNTRY_CODES,
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
 	inferCountryFromTimezone,
@@ -165,8 +166,13 @@ function splitCleanSegments(raw) {
 		.filter((part, idx) => idx === 0 || !/^\d{4,6}(?:-\d{4})?$/.test(part));
 }
 
+function isAmericanSamoaCoordinate(latitude, longitude) {
+	return latitude >= -15.0 && latitude <= -11.0 && longitude >= -171.15 && longitude <= -168.0;
+}
+
 export function inferRideCountry(ride) {
-	const groupCountry = normalizeCountryCode(ride?.group?.country ?? ride?.group_country);
+	const rawGroupCountry = normalizeCountryCode(ride?.group?.country ?? ride?.group_country);
+	const groupCountry = US_TERRITORY_COUNTRY_CODES.has(rawGroupCountry) ? 'US' : rawGroupCountry;
 	if (groupCountry) return groupCountry;
 
 	const tzCountry = inferCountryFromTimezone(ride?.timezone);
@@ -178,13 +184,21 @@ export function inferRideCountry(ride) {
 	let coordCountry = '';
 	if (coords.latitude !== null && coords.longitude !== null) {
 		const coordTz = resolveTimezoneFromCoordinates(coords.latitude, coords.longitude);
-		coordCountry = inferCountryFromTimezone(coordTz);
+		if (
+			coordTz === 'Pacific/Apia' &&
+			isAmericanSamoaCoordinate(coords.latitude, coords.longitude)
+		) {
+			coordCountry = 'US';
+		} else {
+			coordCountry = inferCountryFromTimezone(coordTz);
+		}
 		if (!coordCountry) {
 			if (
-				coords.latitude >= 17.5 &&
-				coords.latitude <= 72.0 &&
-				coords.longitude >= -180.0 &&
-				coords.longitude <= -64.0
+				(coords.latitude >= 17.5 &&
+					coords.latitude <= 72.0 &&
+					coords.longitude >= -180.0 &&
+					coords.longitude <= -64.0) ||
+				isAmericanSamoaCoordinate(coords.latitude, coords.longitude)
 			) {
 				coordCountry = 'US';
 			} else {

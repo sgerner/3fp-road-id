@@ -67,6 +67,7 @@ function makeActivityRow(index, overrides = {}) {
  *   groups?: Array<Record<string, any>>;
  *   rideDetailsMatches?: Array<Record<string, any>>;
  *   recurringIds?: Set<string>;
+ *   omitExactCount?: boolean;
  * }} [options]
  */
 function createRidesSupabaseMock({
@@ -78,7 +79,8 @@ function createRidesSupabaseMock({
 	disciplines = [{ id: 10, name: 'Road', slug: 'road' }],
 	groups = [],
 	rideDetailsMatches = [],
-	recurringIds = new Set()
+	recurringIds = new Set(),
+	omitExactCount = false
 } = {}) {
 	/**
 	 * @type {{
@@ -258,22 +260,41 @@ function createRidesSupabaseMock({
 								}
 								if (state.ors.length) {
 									const expr = state.ors[0];
-									const match = /title\.ilike\."%(.+?)%"/.exec(expr);
-									const term = (match?.[1] ?? '').toLowerCase();
-									filtered = filtered.filter((row) =>
-										[
-											row.title,
-											row.summary,
-											row.description,
-											row.start_location_name,
-											row.start_location_address,
-											row.group?.name
-										]
-											.filter(Boolean)
-											.join(' ')
-											.toLowerCase()
-											.includes(term)
+									const tzEqValues = Array.from(
+										expr.matchAll(/timezone\.eq\.([^,)]+)/g),
+										(m) => m[1]
 									);
+									const tzIlikePrefixes = Array.from(
+										expr.matchAll(/timezone\.ilike\.([^,)]+)/g),
+										(m) => m[1].replace(/%$/, '').toLowerCase()
+									);
+									if (tzEqValues.length || tzIlikePrefixes.length) {
+										filtered = filtered.filter((row) => {
+											const tz = String(row.timezone ?? '');
+											return (
+												tzEqValues.includes(tz) ||
+												tzIlikePrefixes.some((prefix) => tz.toLowerCase().startsWith(prefix))
+											);
+										});
+									}
+									const match = /title\.ilike\."%(.+?)%"/.exec(expr);
+									if (match) {
+										const term = match[1].toLowerCase();
+										filtered = filtered.filter((row) =>
+											[
+												row.title,
+												row.summary,
+												row.description,
+												row.start_location_name,
+												row.start_location_address,
+												row.group?.name
+											]
+												.filter(Boolean)
+												.join(' ')
+												.toLowerCase()
+												.includes(term)
+										);
+									}
 								}
 
 								filtered.sort((a, b) => a.id.localeCompare(b.id));
@@ -283,7 +304,8 @@ function createRidesSupabaseMock({
 								const sliced = filtered.slice(from, to + 1);
 								return {
 									data: sliced,
-									count: state.selectOptions?.count === 'exact' ? totalCount : null,
+									count:
+										!omitExactCount && state.selectOptions?.count === 'exact' ? totalCount : null,
 									error: null
 								};
 							}
@@ -571,4 +593,211 @@ test('queryPublishedUpcomingRides returns recurring rides with stale next_occurr
 	assert.equal(result.data[0].nextOccurrenceStart, '2026-12-03T15:00:00+00:00');
 	assert.equal(result.data[0].nextOccurrenceEnd, '2026-12-03T17:00:00+00:00');
 	assert.equal(result.data[0].recurrenceEnabled, true);
+});
+
+test('queryPublishedUpcomingRides includes Pacific/Guam, Pacific/Pago_Pago, and Pacific/Saipan US territory rides while excluding non-US Pacific zones', async () => {
+	const activities = [
+		makeActivityRow(0, {
+			id: '00000000-0000-4000-8000-000000000201',
+			title: 'Guam Southern Loop',
+			slug: 'guam-southern-loop',
+			timezone: 'Pacific/Guam',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Chamorro Village, Marine Corps Dr, Hagåtña, GU 96910',
+			start_latitude: 13.4757,
+			start_longitude: 144.7489,
+			group: null
+		}),
+		makeActivityRow(1, {
+			id: '00000000-0000-4000-8000-000000000202',
+			title: 'Tutuila Harbor Spin',
+			slug: 'tutuila-harbor-spin',
+			timezone: 'Pacific/Pago_Pago',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Utulei Beach Park, Pago Pago, AS 96799',
+			start_latitude: -14.2756,
+			start_longitude: -170.702,
+			group: null
+		}),
+		makeActivityRow(2, {
+			id: '00000000-0000-4000-8000-000000000203',
+			title: 'Saipan Coastal Roll',
+			slug: 'saipan-coastal-roll',
+			timezone: 'Pacific/Saipan',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Micro Beach, Garapan, Saipan, MP 96950',
+			start_latitude: 15.185,
+			start_longitude: 145.7467,
+			group: null
+		}),
+		makeActivityRow(3, {
+			id: '00000000-0000-4000-8000-000000000204',
+			title: 'Auckland Waterfront Peloton',
+			slug: 'auckland-waterfront',
+			timezone: 'Pacific/Auckland',
+			start_location_name: 'Viaduct Harbour',
+			start_location_address: 'Auckland, New Zealand',
+			start_latitude: -36.8426,
+			start_longitude: 174.7633,
+			group: null
+		}),
+		makeActivityRow(4, {
+			id: '00000000-0000-4000-8000-000000000205',
+			title: 'Apia Coastal Ride',
+			slug: 'apia-coastal-ride',
+			timezone: 'Pacific/Apia',
+			start_location_name: 'Apia Park',
+			start_location_address: 'Apia, Samoa',
+			start_latitude: -13.8333,
+			start_longitude: -171.7667,
+			group: null
+		})
+	];
+
+	const supabase = createRidesSupabaseMock({ activities });
+	const result = await queryPublishedUpcomingRides(supabase, new URLSearchParams(), {
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+
+	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Guam/);
+	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Pago_Pago/);
+	assert.match(supabase.recorded.activityCalls[0].ors[0], /timezone\.eq\.Pacific\/Saipan/);
+	assert.deepEqual(
+		result.data.map((row) => row.slug),
+		['guam-southern-loop', 'tutuila-harbor-spin', 'saipan-coastal-roll']
+	);
+	assert.equal(result.data[0].startLocationName, 'Chamorro Village');
+	assert.equal(result.data[1].startLocationName, 'Utulei Beach Park');
+	assert.equal(result.data[2].startLocationName, 'Micro Beach');
+	assert.equal(result.meta.truncated, false);
+});
+
+test('queryPublishedUpcomingRides bounds filtered source scans and marks filtered final-window overflow as truncated', async () => {
+	// 1. Rejected candidates cannot drive the source scan unboundedly past maxScanCeiling (2x safetyCeiling)
+	const heavyRejectedActivities = [
+		makeActivityRow(0, { title: 'Eligible Phoenix Ride 1', slug: 'eligible-phx-1' }),
+		makeActivityRow(1, { title: 'Eligible Phoenix Ride 2', slug: 'eligible-phx-2' }),
+		...Array.from({ length: 20 }, (_, idx) =>
+			makeActivityRow(idx + 2, {
+				title: `Toronto Peloton ${idx + 1}`,
+				slug: `toronto-peloton-${idx + 1}`,
+				timezone: 'America/Toronto',
+				start_location_address: 'Toronto, ON, Canada',
+				start_latitude: 43.65,
+				start_longitude: -79.38,
+				group: null
+			})
+		)
+	];
+	const boundedSupabase = createRidesSupabaseMock({
+		activities: heavyRejectedActivities,
+		omitExactCount: true
+	});
+	const boundedResult = await queryPublishedUpcomingRides(boundedSupabase, new URLSearchParams(), {
+		nowIso: '2026-11-21T00:00:00.000Z',
+		chunkSize: 4,
+		safetyCeiling: 5
+	});
+
+	// safetyCeiling=5 => maxScanCeiling=10, so scan stops at [0,3], [4,7], [8,9] (10 rows max, never scanning 10..21)
+	assert.deepEqual(boundedSupabase.recorded.activityRanges, [
+		[0, 3],
+		[4, 7],
+		[8, 9]
+	]);
+	assert.equal(boundedResult.data.length, 2);
+	assert.equal(boundedResult.meta.returned, 2);
+	assert.equal(boundedResult.meta.truncated, true);
+
+	// 2. Filtered final-window overflow: 2 rejected candidates in chunk 1 expand chunk 2 to 4 rows,
+	// producing 4 more eligible rides (6 eligible > safetyCeiling=5) while exhausting the 8-row source.
+	const overflowActivities = [
+		makeActivityRow(0, {
+			title: 'Toronto Rejected 1',
+			slug: 'toronto-rejected-1',
+			timezone: 'America/Toronto',
+			start_location_address: 'Toronto, ON, Canada',
+			start_latitude: 43.65,
+			start_longitude: -79.38,
+			group: null
+		}),
+		makeActivityRow(1, {
+			title: 'Toronto Rejected 2',
+			slug: 'toronto-rejected-2',
+			timezone: 'America/Toronto',
+			start_location_address: 'Toronto, ON, Canada',
+			start_latitude: 43.65,
+			start_longitude: -79.38,
+			group: null
+		}),
+		...Array.from({ length: 6 }, (_, idx) =>
+			makeActivityRow(idx + 2, {
+				title: `Tempe Eligible ${idx + 1}`,
+				slug: `tempe-eligible-${idx + 1}`
+			})
+		)
+	];
+
+	const overflowSupabase = createRidesSupabaseMock({ activities: overflowActivities });
+	const overflowResult = await queryPublishedUpcomingRides(
+		overflowSupabase,
+		new URLSearchParams(),
+		{
+			nowIso: '2026-11-21T00:00:00.000Z',
+			chunkSize: 4,
+			safetyCeiling: 5
+		}
+	);
+
+	assert.deepEqual(overflowSupabase.recorded.activityRanges, [
+		[0, 3],
+		[4, 7]
+	]);
+	assert.equal(overflowResult.data.length, 5);
+	assert.equal(overflowResult.meta.returned, 5);
+	assert.equal(overflowResult.meta.safetyCeiling, 5);
+	assert.equal(overflowResult.count, 6);
+	assert.equal(overflowResult.meta.total, 6);
+	assert.equal(overflowResult.meta.truncated, true);
+
+	// Also verify truncation holds when PostgREST omits exact count on final-window overflow
+	// (including when the final expanded window is shorter than windowSize so exhaustedSource=true)
+	const shortFinalBatchActivities = [
+		makeActivityRow(0, {
+			title: 'Toronto Rejected Solo',
+			slug: 'toronto-rejected-solo',
+			timezone: 'America/Toronto',
+			start_location_address: 'Toronto, ON, Canada',
+			start_latitude: 43.65,
+			start_longitude: -79.38,
+			group: null
+		}),
+		...Array.from({ length: 6 }, (_, idx) =>
+			makeActivityRow(idx + 1, {
+				title: `Mesa Eligible ${idx + 1}`,
+				slug: `mesa-eligible-${idx + 1}`
+			})
+		)
+	];
+	const noCountOverflowSupabase = createRidesSupabaseMock({
+		activities: shortFinalBatchActivities,
+		omitExactCount: true
+	});
+	const noCountOverflowResult = await queryPublishedUpcomingRides(
+		noCountOverflowSupabase,
+		new URLSearchParams(),
+		{
+			nowIso: '2026-11-21T00:00:00.000Z',
+			chunkSize: 4,
+			safetyCeiling: 5
+		}
+	);
+	assert.deepEqual(noCountOverflowSupabase.recorded.activityRanges, [
+		[0, 3],
+		[4, 7]
+	]);
+	assert.equal(noCountOverflowResult.data.length, 5);
+	assert.equal(noCountOverflowResult.count, 6);
+	assert.equal(noCountOverflowResult.meta.total, 6);
+	assert.equal(noCountOverflowResult.meta.truncated, true);
 });

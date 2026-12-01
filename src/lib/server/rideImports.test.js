@@ -552,6 +552,37 @@ test('mapGroupEventToSeedEvent and importMeetupRoadCyclingTopic filter non-US/to
 	assert.equal(meetupDryRun.mapped.length, 1);
 	assert.equal(meetupDryRun.mapped[0].activity.start_location_name, 'Tempe Beach Park');
 	assert.equal(meetupDryRun.mapped[0].ride.is_no_drop, true);
+
+	const guamSeed = mapGroupEventToSeedEvent(
+		{
+			urlname: 'guam-cycling-club',
+			name: 'Guam Cycling Club',
+			city: 'Hagåtña',
+			state: 'GU',
+			country: 'GU',
+			timezone: 'Pacific/Guam'
+		},
+		{
+			id: 'guam-ev-1',
+			title: 'Southern Island Spin',
+			eventUrl: 'https://www.meetup.com/guam-cycling-club/events/1/',
+			dateTime: '2026-12-10T06:30:00+10:00',
+			endTime: '2026-12-10T09:00:00+10:00',
+			isOnline: false,
+			venue: {
+				name: 'Chamorro Village',
+				address: 'Marine Corps Dr',
+				city: 'Hagåtña',
+				state: 'GU',
+				country: 'GU',
+				lat: 13.4757,
+				lon: 144.7489
+			}
+		}
+	);
+	assert.ok(guamSeed);
+	assert.equal(guamSeed.timezone, 'Pacific/Guam');
+	assert.equal(guamSeed.startLocationName, 'Chamorro Village');
 });
 
 test('parseWeeklyRidesRssFeed drops Touring and overseas listings and populates clean venue names when external links wrap images', () => {

@@ -275,10 +275,17 @@ function createQueryChain(resolveRows) {
 			state.filters.push({ op: 'gte', col, val });
 			return chain;
 		},
+		or(expr) {
+			state.filters.push({ op: 'or', expr });
+			return chain;
+		},
 		order() {
 			return chain;
 		},
-		limit(count) {
+		limit(count, opts) {
+			if (opts?.referencedTable) {
+				return chain;
+			}
 			state.limit = count;
 			return Promise.resolve(resolveRows(state));
 		}
@@ -669,4 +676,97 @@ test('loadHomepageDiscoveryData filters featuredRides to US timezones, verified 
 	assert.equal(homepage.localRides[0].startLocationName, 'Papago Park');
 	assert.equal(homepage.localRides[0].startLatitude, null);
 	assert.equal(homepage.localRides[0].isNoDrop, true);
+});
+
+test('inferRideCountry and loadHomepageDiscoveryData accept Pacific/Guam, Pacific/Pago_Pago, and Pacific/Saipan US territory rides', async () => {
+	const territoryRides = [
+		{
+			id: 'guam-ride',
+			title: 'Guam Fiesta Spin',
+			slug: 'guam-fiesta-spin',
+			timezone: 'Pacific/Guam',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Chamorro Village, Hagåtña, GU 96910',
+			start_latitude: 13.4757,
+			start_longitude: 144.7489,
+			next_occurrence_start: '2026-12-03T08:00:00Z',
+			next_occurrence_end: '2026-12-03T10:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		},
+		{
+			id: 'pago-pago-ride',
+			title: 'Pago Pago Harbor Cruise',
+			slug: 'pago-pago-harbor-cruise',
+			timezone: 'Pacific/Pago_Pago',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Utulei Beach Park, Pago Pago, AS 96799',
+			start_latitude: -14.2756,
+			start_longitude: -170.702,
+			next_occurrence_start: '2026-12-04T18:00:00Z',
+			next_occurrence_end: '2026-12-04T20:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		},
+		{
+			id: 'saipan-ride',
+			title: 'Saipan Lagoon Dawn Patrol',
+			slug: 'saipan-lagoon-dawn-patrol',
+			timezone: 'Pacific/Saipan',
+			status: 'published',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Micro Beach, Saipan, MP 96950',
+			start_latitude: 15.185,
+			start_longitude: 145.7467,
+			next_occurrence_start: '2026-12-05T07:00:00Z',
+			next_occurrence_end: '2026-12-05T09:00:00Z',
+			ride_details: [{ image_urls: [] }],
+			group: null
+		}
+	];
+
+	for (const ride of territoryRides) {
+		assert.equal(inferRideCountry(ride), 'US', `Expected ${ride.id} to resolve to US`);
+	}
+
+	let recordedOrExpr = '';
+	const supabase = {
+		rpc: async () => ({ data: [], error: null }),
+		from: (table) =>
+			createQueryChain((state) => {
+				if (table === 'activity_events') {
+					recordedOrExpr = state.filters.find((f) => f.op === 'or')?.expr ?? '';
+					return { data: territoryRides.slice(0, 2), error: null };
+				}
+				return { data: [], error: null };
+			})
+	};
+
+	const homepage = await loadHomepageDiscoveryData({
+		supabase,
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		},
+		siteOrigin: 'https://3fp.org',
+		nowIso: '2026-11-28T00:00:00Z'
+	});
+
+	assert.match(recordedOrExpr, /timezone\.eq\.Pacific\/Guam/);
+	assert.match(recordedOrExpr, /timezone\.eq\.Pacific\/Pago_Pago/);
+	assert.match(recordedOrExpr, /timezone\.eq\.Pacific\/Saipan/);
+	assert.deepEqual(
+		homepage.localRides.map((ride) => ride.id),
+		['guam-ride', 'pago-pago-ride']
+	);
 });

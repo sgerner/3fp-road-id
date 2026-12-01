@@ -1,7 +1,7 @@
 import { eventLocation } from '#lib/calendar/links.js';
 import { getCachedDateTimeFormat, toEventDateKey } from '#lib/calendar/monthGrid.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
-import { projectLoadedRideRecord } from '#lib/server/rideReadProjection.js';
+import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
 import {
 	createRequestSupabaseClient,
@@ -1616,6 +1616,26 @@ export function buildOccurrencePatch(occurrence, payload = {}, timezone = 'UTC')
 }
 
 export function buildOccurrenceView(activity, rideDetails, occurrence) {
+	const occStartCoords = sanitizeCoordinatePair(
+		occurrence.start_latitude,
+		occurrence.start_longitude
+	);
+	const actStartCoords = sanitizeCoordinatePair(activity.start_latitude, activity.start_longitude);
+	const startCoords =
+		occStartCoords.latitude !== null && occStartCoords.longitude !== null
+			? occStartCoords
+			: actStartCoords;
+
+	const occEndCoords = sanitizeCoordinatePair(occurrence.end_latitude, occurrence.end_longitude);
+	const detailsEndCoords = sanitizeCoordinatePair(
+		rideDetails?.end_latitude,
+		rideDetails?.end_longitude
+	);
+	const endCoords =
+		occEndCoords.latitude !== null && occEndCoords.longitude !== null
+			? occEndCoords
+			: detailsEndCoords;
+
 	return {
 		id: occurrence.id,
 		title: formatOccurrenceTitle(activity, occurrence),
@@ -1625,13 +1645,13 @@ export function buildOccurrenceView(activity, rideDetails, occurrence) {
 		startLocationName: safeTrim(occurrence.start_location_name) || activity.start_location_name,
 		startLocationAddress:
 			safeTrim(occurrence.start_location_address) || activity.start_location_address || '',
-		startLatitude: occurrence.start_latitude ?? activity.start_latitude ?? null,
-		startLongitude: occurrence.start_longitude ?? activity.start_longitude ?? null,
+		startLatitude: startCoords.latitude,
+		startLongitude: startCoords.longitude,
 		endLocationName: safeTrim(occurrence.end_location_name) || rideDetails?.end_location_name || '',
 		endLocationAddress:
 			safeTrim(occurrence.end_location_address) || rideDetails?.end_location_address || '',
-		endLatitude: occurrence.end_latitude ?? rideDetails?.end_latitude ?? null,
-		endLongitude: occurrence.end_longitude ?? rideDetails?.end_longitude ?? null
+		endLatitude: endCoords.latitude,
+		endLongitude: endCoords.longitude
 	};
 }
 

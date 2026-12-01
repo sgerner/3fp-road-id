@@ -6,8 +6,21 @@ import {
 	normalizeRegionCode
 } from './visitorLocation.js';
 
-export const US_TIMEZONE_POSTGREST_OR =
-	'timezone.ilike.America/%,timezone.eq.Pacific/Honolulu,timezone.ilike.US/%';
+export const US_TIMEZONE_POSTGREST_OR = [
+	'timezone.ilike.America/%',
+	'timezone.eq.Pacific/Guam',
+	'timezone.eq.Pacific/Honolulu',
+	'timezone.eq.Pacific/Pago_Pago',
+	'timezone.eq.Pacific/Saipan',
+	'timezone.ilike.US/%'
+].join(',');
+
+export const US_TERRITORY_COUNTRY_CODES = new Set(['AS', 'GU', 'MP', 'PR', 'VI', 'UM']);
+
+export function isUsOrTerritoryCountryCode(rawCountry) {
+	const code = normalizeCountryCode(rawCountry);
+	return code === 'US' || US_TERRITORY_COUNTRY_CODES.has(code);
+}
 
 export const NO_DROP_TEXT_RE = /\bno[\s-]+drop\b/i;
 
@@ -332,6 +345,12 @@ export function inferCountryFromTimezone(timezone) {
 	return '';
 }
 
+export function hasCoordinateAxis(value) {
+	if (value === null || value === undefined || typeof value === 'boolean') return false;
+	if (typeof value === 'string') return value.trim() !== '';
+	return true;
+}
+
 export function sanitizeCoordinatePair(rawLatitude, rawLongitude) {
 	if (
 		rawLatitude === null ||
@@ -622,10 +641,11 @@ export function projectRideReadFields(input = {}) {
 		group: groupFallback
 	});
 
-	const coords = sanitizeCoordinatePair(
-		input.startLatitude ?? input.start_latitude,
-		input.startLongitude ?? input.start_longitude
-	);
+	const hasCamelCoords =
+		hasCoordinateAxis(input.startLatitude) || hasCoordinateAxis(input.startLongitude);
+	const coords = hasCamelCoords
+		? sanitizeCoordinatePair(input.startLatitude, input.startLongitude)
+		: sanitizeCoordinatePair(input.start_latitude, input.start_longitude);
 
 	const isNoDrop = inferNoDropFlag({
 		existingIsNoDrop: Boolean(rawRideDetails?.is_no_drop ?? input.is_no_drop ?? input.isNoDrop),
@@ -713,23 +733,26 @@ export function projectLoadedRideRecord({
 						group: resolvedActivity.group
 					})
 				: occurrence.start_location_name;
-			const hasOwnCoords =
-				occurrence.start_latitude !== null &&
-				occurrence.start_latitude !== undefined &&
-				occurrence.start_longitude !== null &&
-				occurrence.start_longitude !== undefined;
-			const occCoords = hasOwnCoords
+			const hasSnakeCoords =
+				hasCoordinateAxis(occurrence.start_latitude) ||
+				hasCoordinateAxis(occurrence.start_longitude);
+			const occCoords = hasSnakeCoords
 				? sanitizeCoordinatePair(occurrence.start_latitude, occurrence.start_longitude)
-				: {
-						latitude: occurrence.start_latitude ?? null,
-						longitude: occurrence.start_longitude ?? null
-					};
+				: sanitizeCoordinatePair(occurrence.startLatitude, occurrence.startLongitude);
+			const hasCamelCoords =
+				occurrence.startLatitude !== undefined || occurrence.startLongitude !== undefined;
 
 			return {
 				...occurrence,
 				start_location_name: occLocationName,
 				start_latitude: occCoords.latitude,
 				start_longitude: occCoords.longitude,
+				...(hasCamelCoords
+					? {
+							startLatitude: occCoords.latitude,
+							startLongitude: occCoords.longitude
+						}
+					: {}),
 				title: formatOccurrenceTitle(resolvedActivity, occurrence),
 				rsvps: rsvpsByOccurrenceId.get(String(occurrence.id)) ?? []
 			};

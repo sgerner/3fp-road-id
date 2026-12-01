@@ -258,6 +258,8 @@
 	role="region"
 	aria-labelledby={trimmedLabelledBy || undefined}
 	aria-label={!trimmedLabelledBy && trimmedRegionLabel ? trimmedRegionLabel : undefined}
+	data-lat={staticMarker ? String(staticMarker.lat) : undefined}
+	data-lng={staticMarker ? String(staticMarker.lng) : undefined}
 	class={`accessible-map-shell relative isolate ${shellClass}`}
 	onfocusin={triggerLazyMount}
 >

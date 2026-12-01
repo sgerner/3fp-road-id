@@ -3,7 +3,10 @@ import test from 'node:test';
 import { buildGoogleCalendarUrl, buildIcsContent, eventLocation } from '../calendar/links.js';
 import { buildRideApiSearchParams } from '../url/directoryUrlState.js';
 import {
+	US_IANA_TIMEZONES,
+	US_TIMEZONE_POSTGREST_OR,
 	deriveVenueNameFromAddress,
+	inferCountryFromTimezone,
 	inferNoDropFlag,
 	isCommercialRideTour,
 	isCorruptedLocationName,
@@ -143,8 +146,40 @@ test('isCommercialRideTour flags multi-day and commercial tours while preserving
 	);
 	assert.equal(isUsRideTimezone('America/Boise'), true);
 	assert.equal(isUsRideTimezone('Pacific/Honolulu'), true);
+	assert.equal(isUsRideTimezone('Pacific/Guam'), true);
+	assert.equal(isUsRideTimezone('Pacific/Pago_Pago'), true);
+	assert.equal(isUsRideTimezone('Pacific/Saipan'), true);
 	assert.equal(isUsRideTimezone('America/Toronto'), false);
 	assert.equal(isUsRideTimezone('Asia/Makassar'), false);
+	assert.equal(isUsRideTimezone('Pacific/Auckland'), false);
+	assert.equal(isUsRideTimezone('Pacific/Apia'), false);
+
+	assert.equal(inferCountryFromTimezone('Pacific/Guam'), 'US');
+	assert.equal(inferCountryFromTimezone('Pacific/Pago_Pago'), 'US');
+	assert.equal(inferCountryFromTimezone('Pacific/Saipan'), 'US');
+
+	const prefilterClauses = US_TIMEZONE_POSTGREST_OR.split(',');
+	const matchesPostgrestTimezonePrefilter = (tz) =>
+		prefilterClauses.some((clause) => {
+			if (clause.startsWith('timezone.eq.')) {
+				return tz === clause.slice('timezone.eq.'.length);
+			}
+			if (clause.startsWith('timezone.ilike.')) {
+				const prefix = clause.slice('timezone.ilike.'.length, -1).toLowerCase();
+				return tz.toLowerCase().startsWith(prefix);
+			}
+			return false;
+		});
+
+	for (const tz of US_IANA_TIMEZONES) {
+		assert.equal(
+			matchesPostgrestTimezonePrefilter(tz),
+			true,
+			`Expected US_TIMEZONE_POSTGREST_OR to include US timezone ${tz}`
+		);
+	}
+	assert.equal(matchesPostgrestTimezonePrefilter('Pacific/Auckland'), false);
+	assert.equal(matchesPostgrestTimezonePrefilter('Pacific/Apia'), false);
 
 	const globalParams = buildRideApiSearchParams(new URLSearchParams('scope=global&q=coffee'));
 	assert.equal(globalParams.get('scope'), 'global');
@@ -236,4 +271,74 @@ test('projectLoadedRideRecord projects clean public fields by default and preser
 	assert.equal(rawManageRide.activity.start_longitude, 0);
 	assert.equal(rawManageRide.rideDetails?.is_no_drop, false);
 	assert.equal(rawManageRide.occurrences[0].start_location_name, 'Meetup event');
+});
+
+test('projectLoadedRideRecord treats occurrence coordinates as an atomic pair and nulls one-sided overrides', () => {
+	const projected = projectLoadedRideRecord({
+		activity: {
+			id: 'act-pair',
+			slug: 'desert-breeze-loop',
+			title: 'Desert Breeze Loop',
+			status: 'published',
+			timezone: 'America/Phoenix',
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+			start_latitude: 33.4323,
+			start_longitude: -111.9428
+		},
+		occurrenceRows: [
+			{
+				id: 'occ-lat-only',
+				status: 'scheduled',
+				starts_at: '2027-04-01T15:00:00Z',
+				ends_at: '2027-04-01T17:00:00Z',
+				start_latitude: 34.0522,
+				start_longitude: null
+			},
+			{
+				id: 'occ-lng-only',
+				status: 'scheduled',
+				starts_at: '2027-04-08T15:00:00Z',
+				ends_at: '2027-04-08T17:00:00Z',
+				start_latitude: null,
+				start_longitude: -118.2437
+			},
+			{
+				id: 'occ-invalid-axis',
+				status: 'scheduled',
+				starts_at: '2027-04-15T15:00:00Z',
+				ends_at: '2027-04-15T17:00:00Z',
+				start_latitude: 34.0522,
+				start_longitude: 999,
+				startLatitude: 34.0522,
+				startLongitude: null
+			},
+			{
+				id: 'occ-both-valid',
+				status: 'scheduled',
+				starts_at: '2027-04-22T15:00:00Z',
+				ends_at: '2027-04-22T17:00:00Z',
+				start_latitude: 33.4596,
+				start_longitude: -111.9487
+			}
+		],
+		includeTemplates: false
+	});
+
+	assert.equal(projected.activity.start_latitude, 33.4323);
+	assert.equal(projected.activity.start_longitude, -111.9428);
+
+	assert.equal(projected.occurrences[0].start_latitude, null);
+	assert.equal(projected.occurrences[0].start_longitude, null);
+
+	assert.equal(projected.occurrences[1].start_latitude, null);
+	assert.equal(projected.occurrences[1].start_longitude, null);
+
+	assert.equal(projected.occurrences[2].start_latitude, null);
+	assert.equal(projected.occurrences[2].start_longitude, null);
+	assert.equal(projected.occurrences[2].startLatitude, null);
+	assert.equal(projected.occurrences[2].startLongitude, null);
+
+	assert.equal(projected.occurrences[3].start_latitude, 33.4596);
+	assert.equal(projected.occurrences[3].start_longitude, -111.9487);
 });

@@ -7,6 +7,7 @@ import {
 import {
 	deriveVenueNameFromAddress,
 	isCommercialRideTour,
+	isUsOrTerritoryCountryCode,
 	isUsRideTimezone,
 	sanitizeCoordinatePair,
 	sanitizeRideLocationName
@@ -276,7 +277,10 @@ export function mapGroupEventToSeedEvent(group, event) {
 
 	const groupCountry = normalizeCountryCode(group?.country);
 	const venueCountry = normalizeCountryCode(event?.venue?.country);
-	if ((groupCountry && groupCountry !== 'US') || (venueCountry && venueCountry !== 'US')) {
+	if (
+		(groupCountry && !isUsOrTerritoryCountryCode(groupCountry)) ||
+		(venueCountry && !isUsOrTerritoryCountryCode(venueCountry))
+	) {
 		return null;
 	}
 
@@ -385,7 +389,7 @@ async function fetchTopicGroups(topicUrlkey, fetchHttp = fetchPublicHttp) {
 			const urlname = safeTrim(node?.urlname).toLowerCase();
 			if (!urlname) continue;
 			const groupCountry = normalizeCountryCode(node?.country);
-			if (groupCountry !== 'US') continue;
+			if (!isUsOrTerritoryCountryCode(groupCountry)) continue;
 			groupsByUrlname.set(urlname, {
 				id: safeTrim(node?.id),
 				name: safeTrim(node?.name),

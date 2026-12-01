@@ -12,6 +12,7 @@ export { compareIsoTimestamps, resolveEarliestFutureOccurrence };
 
 export const RIDES_CHUNK_SIZE = 500;
 export const RIDES_SAFETY_CEILING = 2000;
+export const RIDES_MAX_SCAN_MULTIPLIER = 2;
 export const RECURRENCE_LOOKUP_BATCH_SIZE = 150;
 const MAX_RELATED_SEARCH_IDS = RIDES_SAFETY_CEILING;
 
@@ -272,6 +273,17 @@ function emptyResult(effectiveCeiling) {
 	};
 }
 
+/**
+ * @param {any} supabase
+ * @param {any} searchParamsInput
+ * @param {{
+ *   nowIso?: string;
+ *   chunkSize?: number;
+ *   safetyCeiling?: number;
+ *   scanCeiling?: number;
+ *   recurrenceBatchSize?: number;
+ * }} [options]
+ */
 export async function queryPublishedUpcomingRides(
 	supabase,
 	searchParamsInput,
@@ -279,13 +291,22 @@ export async function queryPublishedUpcomingRides(
 		nowIso = new Date().toISOString(),
 		chunkSize = RIDES_CHUNK_SIZE,
 		safetyCeiling = RIDES_SAFETY_CEILING,
+		scanCeiling,
 		recurrenceBatchSize = RECURRENCE_LOOKUP_BATCH_SIZE
 	} = {}
 ) {
 	const params = parseRideListParams(searchParamsInput);
-	const effectiveCeiling = Math.min(Math.max(1, params.limit), safetyCeiling);
-	const scanCeiling = Math.max(1, safetyCeiling);
-	const safeChunkSize = Math.min(Math.max(1, chunkSize), scanCeiling);
+	const retentionCeiling = Math.max(1, safetyCeiling);
+	const effectiveCeiling = Math.min(Math.max(1, params.limit), retentionCeiling);
+	// Bound total PostgREST source rows scanned when JS-level tour/country filters reject candidates,
+	// while still allowing filtered scans to backfill up to a hard 2x scan cap.
+	const maxScanCeiling = Math.max(
+		retentionCeiling,
+		typeof scanCeiling === 'number' && Number.isFinite(scanCeiling) && scanCeiling > 0
+			? Math.floor(scanCeiling)
+			: retentionCeiling * RIDES_MAX_SCAN_MULTIPLIER
+	);
+	const safeChunkSize = Math.min(Math.max(1, chunkSize), retentionCeiling);
 
 	if (params.hostGroupId && params.needsHost) {
 		return emptyResult(effectiveCeiling);
@@ -369,11 +390,14 @@ export async function queryPublishedUpcomingRides(
 	let droppedInChunks = 0;
 	let exhaustedSource = false;
 
-	while (activities.length < scanCeiling) {
-		const remaining = scanCeiling - activities.length;
+	while (activities.length < retentionCeiling && from < maxScanCeiling) {
+		const remainingRetention = retentionCeiling - activities.length;
+		const remainingScan = maxScanCeiling - from;
+		const desiredWindow = droppedInChunks > 0 ? safeChunkSize : remainingRetention;
 		const windowSize = Math.min(
 			safeChunkSize,
-			Math.max(remaining, droppedInChunks ? safeChunkSize : remaining)
+			remainingScan,
+			Math.max(remainingRetention, desiredWindow)
 		);
 		const includeCount = exactTotal === null;
 		const { data, error, count } = await buildChunkQuery(from, from + windowSize - 1, includeCount);
@@ -388,7 +412,10 @@ export async function queryPublishedUpcomingRides(
 		}
 
 		for (const row of batch) {
-			if (!row?.id || seenIds.has(row.id)) continue;
+			if (!row?.id || seenIds.has(row.id)) {
+				droppedInChunks += 1;
+				continue;
+			}
 			const earliest = resolveEarliestFutureOccurrence(
 				row.upcoming_occurrences ?? row.activity_occurrences,
 				nowIso
@@ -426,9 +453,7 @@ export async function queryPublishedUpcomingRides(
 				}
 			}
 
-			if (activities.length < scanCeiling) {
-				activities.push(candidateRow);
-			}
+			activities.push(candidateRow);
 		}
 
 		from += batch.length;
@@ -442,6 +467,9 @@ export async function queryPublishedUpcomingRides(
 		}
 	}
 
+	const eligibleCount = activities.length;
+	const overflowedRetention = eligibleCount > retentionCeiling;
+
 	activities.sort((left, right) => {
 		const leftStart = left.upcoming_occurrences?.[0]?.starts_at ?? null;
 		const rightStart = right.upcoming_occurrences?.[0]?.starts_at ?? null;
@@ -450,7 +478,10 @@ export async function queryPublishedUpcomingRides(
 			safeTrim(left.id).localeCompare(safeTrim(right.id))
 		);
 	});
-	const slicedActivities = activities.slice(0, effectiveCeiling);
+	const retainedActivities = overflowedRetention
+		? activities.slice(0, retentionCeiling)
+		: activities;
+	const slicedActivities = retainedActivities.slice(0, effectiveCeiling);
 
 	const activityIds = slicedActivities.map((activity) => activity.id).filter(Boolean);
 	const recurringActivityIds = new Set();
@@ -476,10 +507,11 @@ export async function queryPublishedUpcomingRides(
 		normalizeRideListRow(activity, recurringActivityIds, { nowIso })
 	);
 	const total = exhaustedSource
-		? activities.length
+		? eligibleCount
 		: Number.isFinite(exactTotal)
-			? Math.max(activities.length, exactTotal - droppedInChunks)
-			: activities.length;
+			? Math.max(eligibleCount, exactTotal - droppedInChunks)
+			: eligibleCount;
+	const truncated = !exhaustedSource || overflowedRetention || total > rows.length;
 
 	return {
 		data: rows,
@@ -490,7 +522,7 @@ export async function queryPublishedUpcomingRides(
 			returned: rows.length,
 			limit: effectiveCeiling,
 			safetyCeiling,
-			truncated: total > rows.length
+			truncated
 		}
 	};
 }
