@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { supabase } from '#lib/supabaseClient';
 	import { replaceClientLocation } from '#lib/client/navigation';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import {
 		OWNER_INVITE_TTL_MINUTES,
@@ -410,24 +411,22 @@
 	}
 </script>
 
-<div
-	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-x-clip"
->
+<FullBleedShell fullHeight class="bg-surface-950 text-surface-50">
 	<!-- HERO -->
 	<header
-		class="bg-primary-500 text-surface-950 grid lg:grid-cols-[minmax(0,1fr)_auto]"
+		class="bg-primary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto]"
 		aria-labelledby="auth-confirm-heading"
 	>
 		<div
-			class="flex flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			class="flex min-w-0 flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
 		>
 			<p class="m-0 flex items-center gap-3 text-xs font-bold tracking-[0.22em] uppercase">
-				<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
+				<span class="bg-tertiary-500 h-3 w-3 shrink-0" aria-hidden="true"></span>
 				<span>Account Access</span>
 			</p>
 			<h1
 				id="auth-confirm-heading"
-				class="text-surface-950! m-0 text-[clamp(2.8rem,6.5vw,5.75rem)] leading-[0.86] font-black tracking-[-0.04em] uppercase italic"
+				class="text-surface-950! m-0 min-w-0 text-[clamp(2rem,6.5vw,5.75rem)] leading-[0.86] font-black tracking-[-0.04em] wrap-anywhere uppercase italic"
 			>
 				Auth <span class="text-secondary-500">Confirmation</span>
 			</h1>
@@ -450,10 +449,13 @@
 		class="bg-surface-950 border-surface-950 flex-1 border-t-[3px] px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 	>
 		{#if claimError}
-			<div class="flex max-w-2xl flex-col gap-6">
-				<div class="bg-tertiary-500 text-surface-950 flex flex-col gap-2 p-6 sm:p-8" role="alert">
+			<div class="flex max-w-2xl min-w-0 flex-col gap-6">
+				<div
+					class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col gap-2 p-6 sm:p-8"
+					role="alert"
+				>
 					<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">Bracelet Claim Issue</p>
-					<p class="m-0 text-2xl font-black uppercase italic">{claimError}</p>
+					<p class="m-0 text-2xl font-black wrap-anywhere uppercase italic">{claimError}</p>
 					<p class="m-0 text-sm font-medium">
 						Your account sign-in succeeded. You can manage your Emergency ID or claim a different
 						bracelet code on your profile.
@@ -478,9 +480,12 @@
 			{@const secondaryGroupLabel = groupOnboardingError
 				? groupOnboardingError.groupName
 				: groupContext.groupName || 'Group'}
-			<div class="flex max-w-2xl flex-col gap-8">
-				<div class="bg-tertiary-500 text-surface-950 flex flex-col gap-2 p-6 sm:p-8" role="alert">
-					<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">
+			<div class="flex max-w-2xl min-w-0 flex-col gap-8">
+				<div
+					class="bg-tertiary-500 text-surface-950 flex min-w-0 flex-col gap-2 p-6 sm:p-8"
+					role="alert"
+				>
+					<p class="m-0 text-xs font-bold tracking-[0.22em] wrap-anywhere uppercase">
 						{#if groupOnboardingError}
 							{groupOnboardingError.eyebrow}
 						{:else if groupContext.mode === 'owner_invite' && groupContext.groupName}
@@ -491,7 +496,7 @@
 							Verification Issue
 						{/if}
 					</p>
-					<p class="m-0 text-2xl font-black uppercase italic">
+					<p class="m-0 text-2xl font-black wrap-anywhere uppercase italic">
 						{groupOnboardingError ? groupOnboardingError.headline : error}
 					</p>
 					<p class="m-0 text-sm font-medium">
@@ -602,10 +607,10 @@
 				{/if}
 			</div>
 		{:else}
-			<div class="bg-secondary-500 text-surface-50 flex max-w-xl flex-col gap-3 p-8">
+			<div class="bg-secondary-500 text-surface-50 flex max-w-xl min-w-0 flex-col gap-3 p-6 sm:p-8">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">Signing In</p>
-				<p class="m-0 text-3xl font-black uppercase italic">{message}</p>
+				<p class="m-0 text-3xl font-black wrap-anywhere uppercase italic">{message}</p>
 			</div>
 		{/if}
 	</section>
-</div>
+</FullBleedShell>

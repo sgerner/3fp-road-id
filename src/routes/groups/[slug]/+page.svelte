@@ -17,6 +17,7 @@
 	import IconBadgeDollarSign from '@lucide/svelte/icons/badge-dollar-sign';
 	import IconWalletCards from '@lucide/svelte/icons/wallet-cards';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import GroupAssetShowcase from '#lib/components/groups/GroupAssetShowcase.svelte';
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import {
@@ -592,172 +593,176 @@
 />
 
 {#if group}
-	<div class="text-surface-50 -m-4 flex flex-col overflow-x-clip">
+	<FullBleedShell class="text-surface-50">
 		<!-- HERO -->
 		<section
 			bind:this={heroSentinel}
-			class="bg-primary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]"
+			class="bg-primary-500 text-surface-950 @container"
 			aria-labelledby="group-hero-heading"
 		>
-			<div
-				class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
-			>
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<p
-						class="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
-					>
-						<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
-						<IconMapPin class="h-3.5 w-3.5 shrink-0" />
-						<span>
-							{#if data.group?.city}{data.group.city},{/if}
-							{data.group?.state_region}
-							{#if data.group?.state_region && data.group?.country}·{/if}
-							{data.group?.country}
-						</span>
-					</p>
+			<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+				<div
+					class="flex min-w-0 flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+				>
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<p
+							class="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
+						>
+							<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
+							<IconMapPin class="h-3.5 w-3.5 shrink-0" />
+							<span>
+								{#if data.group?.city}{data.group.city},{/if}
+								{data.group?.state_region}
+								{#if data.group?.state_region && data.group?.country}·{/if}
+								{data.group?.country}
+							</span>
+						</p>
 
-					{#if types.length}
-						<div class="flex flex-wrap gap-1.5">
-							{#each types.slice(0, 3) as t (t)}
-								<span
-									class="bg-surface-950 text-primary-500 px-3 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
-								>
-									{t}
-								</span>
-							{/each}
-						</div>
-					{/if}
-				</div>
-
-				<div class="flex flex-col gap-5">
-					<div class="flex flex-col items-start gap-3 sm:flex-row sm:gap-5">
-						{#if logoImage}
-							<div
-								class="bg-surface-50 border-surface-950 flex h-16 w-16 shrink-0 items-center justify-center border-[3px] p-1.5 sm:h-20 sm:w-20"
-							>
-								<img
-									src={logoImage}
-									alt="{groupName} logo"
-									loading="eager"
-									class="h-full w-full object-contain"
-									width="96"
-									height="96"
-									decoding="async"
-									use:watchImageError={() => markImageFailed(logoImage)}
-								/>
+						{#if types.length}
+							<div class="flex flex-wrap gap-1.5">
+								{#each types.slice(0, 3) as t (t)}
+									<span
+										class="bg-surface-950 text-primary-500 px-3 py-1 text-[0.65rem] font-black tracking-[0.18em] uppercase"
+									>
+										{t}
+									</span>
+								{/each}
 							</div>
 						{/if}
-						<h1
-							id="group-hero-heading"
-							class="text-surface-950! m-0 min-w-0 text-[clamp(2.4rem,6vw,5.4rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
-						>
-							{groupName}
-						</h1>
 					</div>
 
-					{#if data.group?.tagline}
-						<p class="m-0 max-w-2xl text-lg leading-snug font-medium text-balance sm:text-2xl">
-							{data.group.tagline}
-						</p>
-					{/if}
-				</div>
-
-				<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-					{#if data.can_edit && data.group?.slug}
-						<a
-							href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						>
-							Manage Group
-							<IconArrowRight class="h-5 w-5" />
-						</a>
-					{:else if primaryCta}
-						<a
-							href={primaryCta.href}
-							target={primaryCta.key === 'email' || primaryCta.key === 'phone' ? '_self' : '_blank'}
-							rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
-								? undefined
-								: 'noopener noreferrer'}
-							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						>
-							{#if primaryCta.key !== 'custom'}
-								<HeroCtaIcon class="h-5 w-5" />
-							{/if}
-							<span>{primaryCta.label}</span>
-						</a>
-					{/if}
-
-					{#if headerMembershipCta}
-						<a
-							href={headerMembershipCta.href}
-							onclick={headerMembershipCta.onClick}
-							class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center gap-3 border-[3px] px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
-						>
-							{headerMembershipCta.label}
-						</a>
-					{/if}
-				</div>
-			</div>
-
-			<div class="bg-surface-950 relative min-h-[20rem] sm:min-h-[26rem]">
-				{#if coverImage}
-					<img
-						src={coverImage}
-						alt="{groupName} cover"
-						loading="eager"
-						fetchpriority="high"
-						width="1200"
-						height="576"
-						decoding="async"
-						class="absolute inset-0 h-full w-full object-cover"
-						use:watchImageError={() => markImageFailed(coverImage)}
-					/>
-				{:else}
-					<div class="bg-secondary-500 absolute inset-0 flex items-center justify-center">
-						<span
-							class="text-primary-500/25 text-[clamp(6rem,18vw,13rem)] leading-none font-black italic select-none"
-							aria-hidden="true"
-						>
-							3FT
-						</span>
-					</div>
-				{/if}
-
-				<!-- Signature: the 3-foot ruler -->
-				<div
-					class="bg-tertiary-500 text-surface-950 absolute inset-y-0 left-0 flex w-12 flex-col items-center justify-between py-4 sm:w-16"
-					aria-hidden="true"
-				>
-					<span class="text-lg leading-none font-black italic sm:text-2xl">3FT</span>
-					<span
-						class="my-4 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
-					></span>
-					<span class="text-lg leading-none font-black italic sm:text-2xl">0</span>
-				</div>
-
-				{#if contactLinks.length}
-					<div
-						class="bg-surface-950 text-surface-50 absolute right-0 bottom-0 left-12 flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:left-16"
-					>
-						<span class="text-primary-500 text-[0.65rem] font-bold tracking-[0.22em] uppercase">
-							Connect
-						</span>
-						<div class="flex flex-wrap items-center gap-1.5">
-							{#each contactLinks.slice(0, 6) as c (c.key)}
-								{@const ContactIcon = contactIconByKey[c.key] || IconLink}
-								<a
-									href={c.href}
-									title={c.key}
-									target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
-									rel={c.key === 'email' || c.key === 'phone' ? undefined : 'noopener noreferrer'}
-									class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border transition hover:no-underline"
+					<div class="flex flex-col gap-5">
+						<div class="flex flex-col items-start gap-3 sm:flex-row sm:gap-5">
+							{#if logoImage}
+								<div
+									class="bg-surface-50 border-surface-950 flex h-16 w-16 shrink-0 items-center justify-center border-[3px] p-1.5 sm:h-20 sm:w-20"
 								>
-									<ContactIcon class="h-4 w-4" />
-								</a>
-							{/each}
+									<img
+										src={logoImage}
+										alt="{groupName} logo"
+										loading="eager"
+										class="h-full w-full object-contain"
+										width="96"
+										height="96"
+										decoding="async"
+										use:watchImageError={() => markImageFailed(logoImage)}
+									/>
+								</div>
+							{/if}
+							<h1
+								id="group-hero-heading"
+								class="text-surface-950! m-0 min-w-0 text-[clamp(2.4rem,6vw,5.4rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
+							>
+								{groupName}
+							</h1>
 						</div>
+
+						{#if data.group?.tagline}
+							<p class="m-0 max-w-2xl text-lg leading-snug font-medium text-balance sm:text-2xl">
+								{data.group.tagline}
+							</p>
+						{/if}
 					</div>
-				{/if}
+
+					<div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+						{#if data.can_edit && data.group?.slug}
+							<a
+								href={`/groups/${encodeURIComponent(data.group.slug)}/manage`}
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								Manage Group
+								<IconArrowRight class="h-5 w-5" />
+							</a>
+						{:else if primaryCta}
+							<a
+								href={primaryCta.href}
+								target={primaryCta.key === 'email' || primaryCta.key === 'phone'
+									? '_self'
+									: '_blank'}
+								rel={primaryCta.key === 'email' || primaryCta.key === 'phone'
+									? undefined
+									: 'noopener noreferrer'}
+								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								{#if primaryCta.key !== 'custom'}
+									<HeroCtaIcon class="h-5 w-5" />
+								{/if}
+								<span>{primaryCta.label}</span>
+							</a>
+						{/if}
+
+						{#if headerMembershipCta}
+							<a
+								href={headerMembershipCta.href}
+								onclick={headerMembershipCta.onClick}
+								class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center justify-center gap-3 border-[3px] px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+							>
+								{headerMembershipCta.label}
+							</a>
+						{/if}
+					</div>
+				</div>
+
+				<div class="bg-surface-950 relative min-h-[20rem] sm:min-h-[26rem]">
+					{#if coverImage}
+						<img
+							src={coverImage}
+							alt="{groupName} cover"
+							loading="eager"
+							fetchpriority="high"
+							width="1200"
+							height="576"
+							decoding="async"
+							class="absolute inset-0 h-full w-full object-cover"
+							use:watchImageError={() => markImageFailed(coverImage)}
+						/>
+					{:else}
+						<div class="bg-secondary-500 absolute inset-0 flex items-center justify-center">
+							<span
+								class="text-primary-500/25 text-[clamp(6rem,18vw,13rem)] leading-none font-black italic select-none"
+								aria-hidden="true"
+							>
+								3FT
+							</span>
+						</div>
+					{/if}
+
+					<!-- Signature: the 3-foot ruler -->
+					<div
+						class="bg-tertiary-500 text-surface-950 absolute inset-y-0 left-0 flex w-12 flex-col items-center justify-between py-4 sm:w-16"
+						aria-hidden="true"
+					>
+						<span class="text-lg leading-none font-black italic sm:text-2xl">3FT</span>
+						<span
+							class="my-4 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
+						></span>
+						<span class="text-lg leading-none font-black italic sm:text-2xl">0</span>
+					</div>
+
+					{#if contactLinks.length}
+						<div
+							class="bg-surface-950 text-surface-50 absolute right-0 bottom-0 left-12 flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:left-16"
+						>
+							<span class="text-primary-500 text-[0.65rem] font-bold tracking-[0.22em] uppercase">
+								Connect
+							</span>
+							<div class="flex flex-wrap items-center gap-1.5">
+								{#each contactLinks.slice(0, 6) as c (c.key)}
+									{@const ContactIcon = contactIconByKey[c.key] || IconLink}
+									<a
+										href={c.href}
+										title={c.key}
+										target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
+										rel={c.key === 'email' || c.key === 'phone' ? undefined : 'noopener noreferrer'}
+										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border transition hover:no-underline"
+									>
+										<ContactIcon class="h-4 w-4" />
+									</a>
+								{/each}
+							</div>
+						</div>
+					{/if}
+				</div>
 			</div>
 		</section>
 
@@ -1047,382 +1052,389 @@
 		{/if}
 
 		<!-- ABOUT + DETAILS SPLIT -->
-		<section
-			class="bg-surface-950 grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"
-			aria-labelledby="about-heading"
-		>
-			<!-- Left: About & Taxonomy & Support -->
-			<div class="flex min-w-0 flex-col gap-10 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
-				<div class="flex flex-col gap-4">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							Community profile
-						</p>
-						{#if contactLinks.length}
-							<div class="flex flex-wrap items-center gap-1.5">
-								{#each contactLinks.slice(0, 6) as c (c.key)}
-									{@const ContactIcon = contactIconByKey[c.key] || IconLink}
-									<a
-										href={c.href}
-										title={c.key}
-										target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
-										rel={c.key === 'email' || c.key === 'phone' ? undefined : 'noopener noreferrer'}
-										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border-2 transition hover:no-underline"
-									>
-										<ContactIcon class="h-4 w-4" />
-									</a>
-								{/each}
-							</div>
-						{/if}
-					</div>
-					<h2
-						id="about-heading"
-						class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
-					>
-						About {groupName}
-					</h2>
-				</div>
-
-				{#if data.group?.description}
-					<div class="border-surface-50 border-t-2 pt-6">
-						<AutoLinkText
-							text={data.group.description}
-							className={'text-surface-200 text-base leading-relaxed ' +
-								(aboutExpanded ? '' : 'line-clamp-6')}
-						/>
-						{#if data.group.description?.length > 220}
-							<button
-								type="button"
-								class="text-primary-500 hover:text-surface-50 mt-3 cursor-pointer text-xs font-black tracking-[0.18em] uppercase"
-								onclick={() => (aboutExpanded = !aboutExpanded)}
-							>
-								{aboutExpanded ? 'Show less' : 'Read more'}
-							</button>
-						{/if}
-					</div>
-				{/if}
-
-				{#if types.length || audiences.length || disciplines.length || skills.length}
-					<div class="border-surface-800 flex flex-col border-t-2">
-						{#if types.length}
-							<div
-								class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<span class="text-surface-300 text-xs font-bold tracking-[0.2em] uppercase">
-									Community Types
-								</span>
-								<div class="flex flex-wrap gap-1.5">
-									{#each types as t (t)}
-										<span
-											class="bg-primary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+		<section class="bg-surface-950 @container" aria-labelledby="about-heading">
+			<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+				<!-- Left: About & Taxonomy & Support -->
+				<div class="flex min-w-0 flex-col gap-10 px-6 py-12 sm:px-10 lg:px-14 lg:py-16">
+					<div class="flex min-w-0 flex-col gap-4">
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+								Community profile
+							</p>
+							{#if contactLinks.length}
+								<div class="flex flex-wrap items-center gap-1.5">
+									{#each contactLinks.slice(0, 6) as c (c.key)}
+										{@const ContactIcon = contactIconByKey[c.key] || IconLink}
+										<a
+											href={c.href}
+											title={c.key}
+											target={c.key === 'email' || c.key === 'phone' ? '_self' : '_blank'}
+											rel={c.key === 'email' || c.key === 'phone'
+												? undefined
+												: 'noopener noreferrer'}
+											class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 flex h-9 w-9 items-center justify-center border-2 transition hover:no-underline"
 										>
-											{t}
-										</span>
+											<ContactIcon class="h-4 w-4" />
+										</a>
 									{/each}
 								</div>
-							</div>
-						{/if}
-
-						{#if audiences.length}
-							<div
-								class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<span
-									class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
-								>
-									<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
-									Audience
-								</span>
-								<div class="flex flex-wrap gap-1.5">
-									{#each audiences as a (a)}
-										<span
-											class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
-										>
-											{a}
-										</span>
-									{/each}
-								</div>
-							</div>
-						{/if}
-
-						{#if disciplines.length}
-							<div
-								class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<span
-									class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
-								>
-									<IconRepeat class="text-tertiary-500 h-4 w-4 shrink-0" />
-									Discipline
-								</span>
-								<div class="flex flex-wrap gap-1.5">
-									{#each disciplines as d (d)}
-										<span
-											class="bg-tertiary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
-										>
-											{d}
-										</span>
-									{/each}
-								</div>
-							</div>
-						{/if}
-
-						{#if skills.length}
-							<div
-								class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<span
-									class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
-								>
-									<IconDumbbell class="text-primary-500 h-4 w-4 shrink-0" />
-									Skill Levels
-								</span>
-								<div class="flex flex-wrap gap-1.5">
-									{#each skills as s (s)}
-										<span
-											class="border-surface-50 text-surface-50 border px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
-										>
-											{s}
-										</span>
-									{/each}
-								</div>
-							</div>
-						{/if}
-					</div>
-				{/if}
-
-				{#if canAcceptDonations || shouldShowDonationSetup}
-					<div class="bg-primary-500 text-surface-950 flex flex-col gap-5 p-6 sm:p-8">
-						<div class="flex items-center gap-3">
-							<span
-								class="bg-surface-950 text-primary-500 flex h-11 w-11 shrink-0 items-center justify-center"
-							>
-								<IconHandHeart class="h-5 w-5" />
-							</span>
-							<div>
-								<h3 class="text-surface-950! m-0 text-2xl font-black uppercase">
-									Support {groupName}
-								</h3>
-								<p class="m-0 text-xs font-bold tracking-[0.16em] uppercase">
-									Lend a hand or make a contribution
-								</p>
-							</div>
+							{/if}
 						</div>
-
-						{#if shouldShowDonationSetup && data.group?.slug}
-							<div class="flex flex-col gap-3">
-								<p class="m-0 text-sm leading-relaxed font-medium">
-									Connect Stripe in Public Presence to enable donations for this claimed group.
-								</p>
-								<a
-									href={`/groups/${encodeURIComponent(data.group.slug)}/manage/presence`}
-									class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 self-start px-6 py-3 text-sm font-black uppercase transition hover:no-underline"
-								>
-									Connect Stripe
-								</a>
-							</div>
-						{/if}
-
-						{#if canAcceptDonations}
-							<form method="GET" action="/donate" class="flex flex-col gap-4">
-								<input type="hidden" name="group" value={data.group?.slug || ''} />
-
-								<div class="grid grid-cols-4 gap-2">
-									{#each [10, 25, 50, 100] as preset (preset)}
-										<button
-											type="button"
-											class="cursor-pointer py-3 text-sm font-black uppercase transition {Number(
-												donationStartAmount
-											) === preset
-												? 'bg-surface-950 text-primary-500'
-												: 'border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 border-2'}"
-											onclick={() => (donationStartAmount = preset)}
-										>
-											${preset}
-										</button>
-									{/each}
-								</div>
-
-								<div class="flex items-stretch gap-2">
-									<div class="border-surface-950 bg-surface-50 relative flex-1 border-[3px]">
-										<span
-											class="text-surface-950 pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-black"
-											>$</span
-										>
-										<input
-											type="number"
-											min="1"
-											max="25000"
-											step="1"
-											name="amount"
-											class="text-surface-950 h-full w-full border-0 bg-transparent py-3 pr-3 pl-7 text-center text-base font-black focus:outline-none"
-											bind:value={donationStartAmount}
-											required
-										/>
-									</div>
-									<button
-										type="submit"
-										class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex cursor-pointer items-center gap-2 px-7 py-3 text-sm font-black uppercase transition"
-									>
-										Donate
-										<IconArrowRight class="h-4 w-4" />
-									</button>
-								</div>
-							</form>
-						{/if}
-					</div>
-				{/if}
-			</div>
-
-			<!-- Right: Details & Location -->
-			<aside
-				class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between gap-8 px-6 py-12 sm:px-10 lg:px-12 lg:py-16"
-				aria-label="Details and location"
-			>
-				<div class="flex flex-col gap-6">
-					<div>
-						<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
-							When, where & how to meet
-						</p>
-						<h2 class="text-surface-50! m-0 mt-2 text-3xl font-black uppercase italic sm:text-4xl">
-							Details & Location
+						<h2
+							id="about-heading"
+							class="text-surface-50! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-5xl"
+						>
+							About {groupName}
 						</h2>
 					</div>
 
-					{#if hasDetails}
-						<div class="border-surface-50 flex flex-col border-t-2">
-							{#if data.group?.typical_activity_day_time}
-								<div class="border-surface-50/25 border-b py-4">
-									<span
-										class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
-									>
-										Ride Schedule
+					{#if data.group?.description}
+						<div class="border-surface-50 border-t-2 pt-6">
+							<AutoLinkText
+								text={data.group.description}
+								className={'text-surface-200 text-base leading-relaxed ' +
+									(aboutExpanded ? '' : 'line-clamp-6')}
+							/>
+							{#if data.group.description?.length > 220}
+								<button
+									type="button"
+									class="text-primary-500 hover:text-surface-50 mt-3 cursor-pointer text-xs font-black tracking-[0.18em] uppercase"
+									onclick={() => (aboutExpanded = !aboutExpanded)}
+								>
+									{aboutExpanded ? 'Show less' : 'Read more'}
+								</button>
+							{/if}
+						</div>
+					{/if}
+
+					{#if types.length || audiences.length || disciplines.length || skills.length}
+						<div class="border-surface-800 flex flex-col border-t-2">
+							{#if types.length}
+								<div
+									class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
+								>
+									<span class="text-surface-300 text-xs font-bold tracking-[0.2em] uppercase">
+										Community Types
 									</span>
-									<div class="flex items-start gap-2 text-base font-bold">
-										<IconClock class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
-										<span>{data.group.typical_activity_day_time}</span>
+									<div class="flex flex-wrap gap-1.5">
+										{#each types as t (t)}
+											<span
+												class="bg-primary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												{t}
+											</span>
+										{/each}
 									</div>
 								</div>
 							{/if}
 
-							{#if data.group?.activity_frequency}
-								<div class="border-surface-50/25 border-b py-4">
+							{#if audiences.length}
+								<div
+									class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
+								>
 									<span
-										class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
 									>
-										Frequency
+										<IconUsers class="text-primary-500 h-4 w-4 shrink-0" />
+										Audience
 									</span>
-									<div class="flex items-start gap-2 text-base font-bold">
-										<IconRepeat class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
-										<span>{data.group.activity_frequency}</span>
+									<div class="flex flex-wrap gap-1.5">
+										{#each audiences as a (a)}
+											<span
+												class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												{a}
+											</span>
+										{/each}
 									</div>
 								</div>
 							{/if}
 
-							{#if data.group?.specific_meeting_point_address}
-								<div class="border-surface-50/25 border-b py-4">
+							{#if disciplines.length}
+								<div
+									class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
+								>
 									<span
-										class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
 									>
-										Meeting Point
+										<IconRepeat class="text-tertiary-500 h-4 w-4 shrink-0" />
+										Discipline
 									</span>
-									<div class="flex items-start gap-2 text-sm">
-										<IconMapPin class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
-										<AutoLinkText
-											text={data.group.specific_meeting_point_address}
-											className="font-bold"
-										/>
+									<div class="flex flex-wrap gap-1.5">
+										{#each disciplines as d (d)}
+											<span
+												class="bg-tertiary-500 text-surface-950 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												{d}
+											</span>
+										{/each}
 									</div>
 								</div>
 							{/if}
 
-							{#if data.group?.how_to_join_instructions}
-								<div class="border-surface-50/25 border-b py-4">
+							{#if skills.length}
+								<div
+									class="border-surface-800 flex flex-col gap-3 border-b py-5 sm:flex-row sm:items-center sm:justify-between"
+								>
 									<span
-										class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										class="text-surface-300 flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase"
 									>
-										How to Join
+										<IconDumbbell class="text-primary-500 h-4 w-4 shrink-0" />
+										Skill Levels
 									</span>
-									<AutoLinkText
-										text={data.group.how_to_join_instructions}
-										className="text-sm whitespace-pre-wrap leading-relaxed block"
-									/>
-								</div>
-							{/if}
-
-							{#if data.group?.preferred_contact_method_instructions}
-								<div class="border-surface-50/25 border-b py-4">
-									<span
-										class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
-									>
-										Preferred Contact
-									</span>
-									<AutoLinkText
-										text={data.group.preferred_contact_method_instructions}
-										className="text-sm block"
-									/>
-								</div>
-							{/if}
-
-							{#if data.group?.membership_info}
-								<div class="border-surface-50/25 border-b py-4">
-									<span
-										class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
-									>
-										Membership Details
-									</span>
-									<AutoLinkText
-										text={data.group.membership_info}
-										className="text-sm whitespace-pre-wrap leading-relaxed block"
-									/>
-								</div>
-							{/if}
-
-							{#if data.group?.zip_code}
-								<div class="border-surface-50/25 border-b py-4">
-									<span
-										class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
-									>
-										ZIP / Postal Code
-									</span>
-									<p class="m-0 font-mono text-sm font-black">{data.group.zip_code}</p>
-								</div>
-							{/if}
-
-							{#if data.group?.service_area_description}
-								<div class="border-surface-50/25 border-b py-4">
-									<span
-										class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
-									>
-										Service Area
-									</span>
-									<AutoLinkText
-										text={data.group.service_area_description}
-										className="text-sm whitespace-pre-wrap leading-relaxed block"
-									/>
+									<div class="flex flex-wrap gap-1.5">
+										{#each skills as s (s)}
+											<span
+												class="border-surface-50 text-surface-50 border px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												{s}
+											</span>
+										{/each}
+									</div>
 								</div>
 							{/if}
 						</div>
-					{:else}
-						<p class="m-0 text-sm opacity-85">
-							Check the group's links or reach out directly for meeting times and routes.
-						</p>
+					{/if}
+
+					{#if canAcceptDonations || shouldShowDonationSetup}
+						<div class="bg-primary-500 text-surface-950 @container flex flex-col gap-5 p-6 sm:p-8">
+							<div class="flex min-w-0 items-center gap-3">
+								<span
+									class="bg-surface-950 text-primary-500 flex h-11 w-11 shrink-0 items-center justify-center"
+								>
+									<IconHandHeart class="h-5 w-5" />
+								</span>
+								<div class="min-w-0">
+									<h3
+										class="text-surface-950! m-0 min-w-0 text-2xl font-black wrap-anywhere uppercase"
+									>
+										Support {groupName}
+									</h3>
+									<p class="m-0 text-xs font-bold tracking-[0.16em] uppercase">
+										Lend a hand or make a contribution
+									</p>
+								</div>
+							</div>
+
+							{#if shouldShowDonationSetup && data.group?.slug}
+								<div class="flex flex-col gap-3">
+									<p class="m-0 text-sm leading-relaxed font-medium">
+										Connect Stripe in Public Presence to enable donations for this claimed group.
+									</p>
+									<a
+										href={`/groups/${encodeURIComponent(data.group.slug)}/manage/presence`}
+										class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 self-start px-6 py-3 text-sm font-black uppercase transition hover:no-underline"
+									>
+										Connect Stripe
+									</a>
+								</div>
+							{/if}
+
+							{#if canAcceptDonations}
+								<form method="GET" action="/donate" class="flex flex-col gap-4">
+									<input type="hidden" name="group" value={data.group?.slug || ''} />
+
+									<div class="grid grid-cols-2 gap-2 @[20rem]:grid-cols-4">
+										{#each [10, 25, 50, 100] as preset (preset)}
+											<button
+												type="button"
+												class="cursor-pointer py-3 text-sm font-black uppercase transition {Number(
+													donationStartAmount
+												) === preset
+													? 'bg-surface-950 text-primary-500'
+													: 'border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 border-2'}"
+												onclick={() => (donationStartAmount = preset)}
+											>
+												${preset}
+											</button>
+										{/each}
+									</div>
+
+									<div class="flex flex-wrap items-stretch gap-2">
+										<div
+											class="border-surface-950 bg-surface-50 relative min-w-[8rem] flex-1 border-[3px]"
+										>
+											<span
+												class="text-surface-950 pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-black"
+												>$</span
+											>
+											<input
+												type="number"
+												min="1"
+												max="25000"
+												step="1"
+												name="amount"
+												class="text-surface-950 h-full w-full border-0 bg-transparent py-3 pr-3 pl-7 text-center text-base font-black focus:outline-none"
+												bind:value={donationStartAmount}
+												required
+											/>
+										</div>
+										<button
+											type="submit"
+											class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex cursor-pointer items-center gap-2 px-7 py-3 text-sm font-black uppercase transition"
+										>
+											Donate
+											<IconArrowRight class="h-4 w-4" />
+										</button>
+									</div>
+								</form>
+							{/if}
+						</div>
 					{/if}
 				</div>
 
-				{#if hasCoords}
-					<AccessibleMapShell
-						regionLabel={`Location map for ${groupName}`}
-						lazy
-						lazyRootMargin="600px"
-						center={[lat, lng]}
-						zoom={12}
-						staticMarker={{ lat, lng }}
-						shellClass="border-surface-950 border-[3px]"
-						canvasClass="z-10 h-60 w-full"
-					/>
-				{/if}
-			</aside>
+				<!-- Right: Details & Location -->
+				<aside
+					class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between gap-8 px-6 py-12 sm:px-10 lg:px-12 lg:py-16"
+					aria-label="Details and location"
+				>
+					<div class="flex flex-col gap-6">
+						<div>
+							<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+								When, where & how to meet
+							</p>
+							<h2
+								class="text-surface-50! m-0 mt-2 text-3xl font-black uppercase italic sm:text-4xl"
+							>
+								Details & Location
+							</h2>
+						</div>
+
+						{#if hasDetails}
+							<div class="border-surface-50 flex flex-col border-t-2">
+								{#if data.group?.typical_activity_day_time}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Ride Schedule
+										</span>
+										<div class="flex items-start gap-2 text-base font-bold">
+											<IconClock class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
+											<span>{data.group.typical_activity_day_time}</span>
+										</div>
+									</div>
+								{/if}
+
+								{#if data.group?.activity_frequency}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Frequency
+										</span>
+										<div class="flex items-start gap-2 text-base font-bold">
+											<IconRepeat class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
+											<span>{data.group.activity_frequency}</span>
+										</div>
+									</div>
+								{/if}
+
+								{#if data.group?.specific_meeting_point_address}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Meeting Point
+										</span>
+										<div class="flex min-w-0 items-start gap-2 text-sm">
+											<IconMapPin class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
+											<AutoLinkText
+												text={data.group.specific_meeting_point_address}
+												className="min-w-0 font-bold wrap-anywhere"
+											/>
+										</div>
+									</div>
+								{/if}
+
+								{#if data.group?.how_to_join_instructions}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											How to Join
+										</span>
+										<AutoLinkText
+											text={data.group.how_to_join_instructions}
+											className="block min-w-0 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"
+										/>
+									</div>
+								{/if}
+
+								{#if data.group?.preferred_contact_method_instructions}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Preferred Contact
+										</span>
+										<AutoLinkText
+											text={data.group.preferred_contact_method_instructions}
+											className="block min-w-0 text-sm wrap-anywhere"
+										/>
+									</div>
+								{/if}
+
+								{#if data.group?.membership_info}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Membership Details
+										</span>
+										<AutoLinkText
+											text={data.group.membership_info}
+											className="block min-w-0 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"
+										/>
+									</div>
+								{/if}
+
+								{#if data.group?.zip_code}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											ZIP / Postal Code
+										</span>
+										<p class="m-0 font-mono text-sm font-black">{data.group.zip_code}</p>
+									</div>
+								{/if}
+
+								{#if data.group?.service_area_description}
+									<div class="border-surface-50/25 border-b py-4">
+										<span
+											class="text-primary-500 mb-1.5 block text-[0.68rem] font-bold tracking-[0.2em] uppercase"
+										>
+											Service Area
+										</span>
+										<AutoLinkText
+											text={data.group.service_area_description}
+											className="text-sm whitespace-pre-wrap leading-relaxed block"
+										/>
+									</div>
+								{/if}
+							</div>
+						{:else}
+							<p class="m-0 text-sm opacity-85">
+								Check the group's links or reach out directly for meeting times and routes.
+							</p>
+						{/if}
+					</div>
+
+					{#if hasCoords}
+						<AccessibleMapShell
+							regionLabel={`Location map for ${groupName}`}
+							lazy
+							lazyRootMargin="600px"
+							center={[lat, lng]}
+							zoom={12}
+							staticMarker={{ lat, lng }}
+							shellClass="border-surface-950 border-[3px]"
+							canvasClass="z-10 h-60 w-full"
+						/>
+					{/if}
+				</aside>
+			</div>
 		</section>
 
 		<!-- UPCOMING RIDES -->
@@ -1434,13 +1446,13 @@
 					in:fade={{ duration: 240 }}
 				>
 					<div class="mb-8 flex flex-wrap items-end justify-between gap-4">
-						<div>
+						<div class="min-w-0">
 							<p class="m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
-								<IconCalendar class="h-4 w-4" /> Roll out together
+								<IconCalendar class="h-4 w-4 shrink-0" /> Roll out together
 							</p>
 							<h2
 								id="group-rides-heading"
-								class="text-surface-950! m-0 mt-2 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+								class="text-surface-950! m-0 mt-2 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-6xl"
 							>
 								Upcoming Rides
 							</h2>
@@ -1451,16 +1463,16 @@
 						{#each rides as event, i (event.slug ?? i)}
 							<li class="border-surface-950/25 border-b-2 py-6">
 								<div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-									<div class="flex items-start gap-5">
+									<div class="flex min-w-0 items-start gap-5">
 										<span
 											class="text-secondary-500 w-10 shrink-0 text-3xl leading-none font-black italic tabular-nums sm:w-14 sm:text-4xl"
 										>
 											{String(i + 1).padStart(2, '0')}
 										</span>
-										<div class="flex flex-col gap-2">
+										<div class="flex min-w-0 flex-col gap-2">
 											<a
 												href={`/ride/${event.slug}`}
-												class="text-surface-950 hover:text-secondary-500 text-xl leading-tight font-black uppercase sm:text-2xl"
+												class="text-surface-950 hover:text-secondary-500 min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
 											>
 												{event.title}
 											</a>
@@ -1489,7 +1501,7 @@
 											</div>
 										</div>
 									</div>
-									<div class="shrink-0 pl-15 md:pl-0">
+									<div class="shrink-0 sm:pl-15 md:pl-0">
 										<a
 											href={`/ride/${event.slug}`}
 											class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
@@ -1515,13 +1527,13 @@
 					in:fade={{ duration: 240 }}
 				>
 					<div class="mb-8 flex flex-wrap items-end justify-between gap-4">
-						<div>
+						<div class="min-w-0">
 							<p class="m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
-								<IconHandHeart class="h-4 w-4" /> Pitch in
+								<IconHandHeart class="h-4 w-4 shrink-0" /> Pitch in
 							</p>
 							<h2
 								id="group-volunteer-heading"
-								class="text-surface-950! m-0 mt-2 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+								class="text-surface-950! m-0 mt-2 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-6xl"
 							>
 								Volunteer Opportunities
 							</h2>
@@ -1540,16 +1552,16 @@
 						{#each volunteer_events as event, i (event.slug ?? i)}
 							<li class="border-surface-950/25 border-b-2 py-6">
 								<div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-									<div class="flex items-start gap-5">
+									<div class="flex min-w-0 items-start gap-5">
 										<span
 											class="text-surface-950 w-10 shrink-0 text-3xl leading-none font-black italic tabular-nums sm:w-14 sm:text-4xl"
 										>
 											{String(i + 1).padStart(2, '0')}
 										</span>
-										<div class="flex flex-col gap-2">
+										<div class="flex min-w-0 flex-col gap-2">
 											<a
 												href={`/volunteer/${event.slug}`}
-												class="text-surface-950 hover:text-secondary-500 text-xl leading-tight font-black uppercase sm:text-2xl"
+												class="text-surface-950 hover:text-secondary-500 min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
 											>
 												{event.title}
 											</a>
@@ -1579,7 +1591,7 @@
 											</div>
 										</div>
 									</div>
-									<div class="flex shrink-0 flex-wrap items-center gap-2 pl-15 md:pl-0">
+									<div class="flex shrink-0 flex-wrap items-center gap-2 sm:pl-15 md:pl-0">
 										{#if event.can_manage}
 											<a
 												href={`/volunteer/${event.slug}/edit`}
@@ -1875,20 +1887,20 @@
 		<!-- LATEST UPDATES (NEWS) -->
 		{#if groupNewsPosts.length}
 			<section
-				class="bg-secondary-500 text-surface-50 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+				class="bg-secondary-500 text-surface-50 @container px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 				aria-labelledby="news-heading"
 				in:fade={{ duration: 240 }}
 			>
 				<div class="mb-8 flex flex-wrap items-end justify-between gap-4">
-					<div>
+					<div class="min-w-0">
 						<p
 							class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 						>
-							<IconNewspaper class="h-4 w-4" /> News & announcements
+							<IconNewspaper class="h-4 w-4 shrink-0" /> News & announcements
 						</p>
 						<h2
 							id="news-heading"
-							class="text-surface-50! m-0 mt-2 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+							class="text-surface-50! m-0 mt-2 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-6xl"
 						>
 							Latest Updates
 						</h2>
@@ -1898,21 +1910,21 @@
 							href={`/groups/${encodeURIComponent(data.group.slug)}/news`}
 							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-[3px] px-6 py-3 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline"
 						>
-							View All <IconArrowRight class="h-4 w-4" />
+							View All <IconArrowRight class="h-4 w-4 shrink-0" />
 						</a>
 					{/if}
 				</div>
 
-				<div class="grid gap-6 md:grid-cols-3">
+				<div class="grid grid-cols-1 gap-6 @[44rem]:grid-cols-3">
 					{#each groupNewsPosts as post, i (post.slug ?? i)}
 						<a
-							class="group bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex flex-col justify-between gap-6 p-6 transition hover:no-underline"
+							class="group bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 flex-col justify-between gap-6 p-6 transition hover:no-underline"
 							href={data.group?.slug
 								? `/groups/${encodeURIComponent(data.group.slug)}/news?open=${encodeURIComponent(post.slug)}`
 								: undefined}
 						>
-							<div class="flex flex-col gap-3">
-								<div class="flex items-center justify-between">
+							<div class="flex min-w-0 flex-col gap-3">
+								<div class="flex flex-wrap items-center justify-between gap-2">
 									<span
 										class="text-tertiary-500 group-hover:text-secondary-500 text-2xl font-black italic tabular-nums"
 									>
@@ -1923,7 +1935,7 @@
 									</span>
 								</div>
 								<h3
-									class="text-surface-50! group-hover:text-surface-950! m-0 text-xl leading-snug font-black uppercase"
+									class="text-surface-50! group-hover:text-surface-950! m-0 min-w-0 text-xl leading-snug font-black wrap-anywhere uppercase"
 								>
 									{post.title}
 								</h3>
@@ -2104,5 +2116,5 @@
 				<GroupAssetShowcase slug={data.group?.slug} buckets={data.asset_buckets ?? []} />
 			</section>
 		{/if}
-	</div>
+	</FullBleedShell>
 {/if}
