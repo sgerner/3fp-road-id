@@ -1738,6 +1738,38 @@ test('reconcileProfileSaveResponse applies server normalization when clean and p
 		contact_phone: '(602) 555-0144',
 		contact_relationship: 'Neighbor'
 	});
+
+	// 3. Staging the already-submitted newContact into emergencyContacts mid-flight adopts its new ID without duplicating
+	const stagedMidFlightDraft = {
+		...cloneProfileWorkspaceDraft(submittedDraft),
+		emergencyContacts: [
+			...cloneProfileWorkspaceDraft(submittedDraft).emergencyContacts,
+			{
+				id: null,
+				contact_name: 'Taylor Diaz',
+				contact_phone: '(480) 555-0122',
+				contact_relationship: 'Friend'
+			}
+		],
+		newContact: {
+			contact_name: '',
+			contact_phone: '',
+			contact_relationship: ''
+		}
+	};
+	const stagedMidFlightReconciled = reconcileProfileSaveResponse({
+		submittedDraft,
+		liveDraft: stagedMidFlightDraft,
+		payload: serverPayload
+	});
+	assert.equal(stagedMidFlightReconciled.nextDraft.emergencyContacts.length, 2);
+	assert.equal(stagedMidFlightReconciled.nextDraft.emergencyContacts[0].id, 11);
+	assert.equal(
+		stagedMidFlightReconciled.nextDraft.emergencyContacts[0].contact_phone,
+		'(480) 555-0111'
+	);
+	assert.equal(stagedMidFlightReconciled.nextDraft.emergencyContacts[1].id, 25);
+	assert.equal(stagedMidFlightReconciled.hasUnsavedChanges, false);
 });
 
 test('avatar, volunteer-sync, and partial workspace saves preserve unchanged legacy invalid emergency_contact_phone values', async () => {

@@ -840,11 +840,52 @@ export function reconcileProfileSaveResponse({
 		nextEmergencyContacts = savedDraft.emergencyContacts.map((contact) => ({ ...contact }));
 		nextNewContact = { ...live.newContact };
 	} else {
-		nextEmergencyContacts = live.emergencyContacts.map((contact) => ({ ...contact }));
-		if (submittedNewContactCheck.isComplete && savedDraft.emergencyContacts.length > 0) {
-			nextEmergencyContacts.push({
-				...savedDraft.emergencyContacts[savedDraft.emergencyContacts.length - 1]
-			});
+		const contactKey = (contact) =>
+			`${String(contact?.contact_name ?? '').trim()}|${formatPhoneNumber(String(contact?.contact_phone ?? '').trim())}|${String(contact?.contact_relationship ?? '').trim()}`;
+		const submittedById = new Map(
+			submitted.emergencyContacts
+				.filter((contact) => contact.id != null)
+				.map((contact) => [contact.id, contact])
+		);
+		const savedById = new Map(
+			savedDraft.emergencyContacts
+				.filter((contact) => contact.id != null)
+				.map((contact) => [contact.id, contact])
+		);
+		const remainingNewSaved = savedDraft.emergencyContacts
+			.filter((contact) => contact.id == null || !submittedById.has(contact.id))
+			.map((contact) => ({ ...contact }));
+
+		nextEmergencyContacts = live.emergencyContacts.map((liveContact) => {
+			if (liveContact.id != null) {
+				const subContact = submittedById.get(liveContact.id);
+				const savContact = savedById.get(liveContact.id);
+				if (
+					subContact &&
+					savContact &&
+					JSON.stringify(liveContact) === JSON.stringify(subContact)
+				) {
+					return { ...savContact };
+				}
+				return { ...liveContact };
+			}
+			const key = contactKey(liveContact);
+			const matchIdx = remainingNewSaved.findIndex((candidate) => contactKey(candidate) === key);
+			if (matchIdx !== -1) {
+				const [matchedSaved] = remainingNewSaved.splice(matchIdx, 1);
+				return { ...matchedSaved };
+			}
+			return { ...liveContact };
+		});
+
+		if (submittedNewContactCheck.isComplete) {
+			const submittedNewKey = contactKey(submitted.newContact);
+			const matchIdx = remainingNewSaved.findIndex(
+				(candidate) => contactKey(candidate) === submittedNewKey
+			);
+			if (matchIdx !== -1) {
+				nextEmergencyContacts.push({ ...remainingNewSaved[matchIdx] });
+			}
 		}
 		nextNewContact = newContactUnchanged ? { ...emptyNewContact } : { ...live.newContact };
 	}
