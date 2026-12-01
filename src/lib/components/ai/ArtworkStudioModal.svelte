@@ -6,6 +6,9 @@
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconX from '@lucide/svelte/icons/x';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
+	import RovingTab from '#lib/components/ui/RovingTab.svelte';
+	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
+	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import { COVER_MOOD_OPTIONS, getImageTonePreset } from '#lib/ai/imageTones';
 	import {
 		BIKE_VIBE_OPTIONS,
@@ -48,6 +51,7 @@
 	const uid = $props.id();
 	const titleId = `${uid}-studio-title`;
 	const descId = `${uid}-studio-desc`;
+	const STUDIO_CONTROL_MODES = ['quick', 'advanced'];
 
 	/** @type {HTMLDialogElement | null} */
 	let dialogEl = $state(null);
@@ -149,7 +153,7 @@
 
 		const focusable = Array.from(
 			dialogEl.querySelectorAll(
-				'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+				'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
 			)
 		).filter(
 			/** @param {Element} el @returns {el is HTMLElement} */ (el) =>
@@ -345,151 +349,87 @@
 
 		<div class="artwork-studio-body">
 			<div class="artwork-studio-controls">
-				<div class="artwork-mode-tabs" role="tablist" aria-label="Studio controls mode">
-					<button
-						type="button"
-						role="tab"
-						aria-selected={viewMode === 'quick'}
-						class="artwork-mode-tab"
-						class:artwork-mode-tab--active={viewMode === 'quick'}
-						onclick={() => (viewMode = 'quick')}
+				<RovingTabList
+					ariaLabel="Studio controls mode"
+					value={viewMode}
+					values={STUDIO_CONTROL_MODES}
+					onSelect={(nextMode) => (viewMode = nextMode)}
+					class="artwork-mode-tabs"
+				>
+					<RovingTab
+						id={`${uid}-tab-quick`}
+						panelId={`${uid}-panel-quick`}
+						value="quick"
+						class={`artwork-mode-tab${viewMode === 'quick' ? ' artwork-mode-tab--active' : ''}`}
 					>
 						Quick generate
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={viewMode === 'advanced'}
-						class="artwork-mode-tab"
-						class:artwork-mode-tab--active={viewMode === 'advanced'}
-						onclick={() => (viewMode = 'advanced')}
+					</RovingTab>
+					<RovingTab
+						id={`${uid}-tab-advanced`}
+						panelId={`${uid}-panel-advanced`}
+						value="advanced"
+						class={`artwork-mode-tab${viewMode === 'advanced' ? ' artwork-mode-tab--active' : ''}`}
 					>
 						<IconSlidersHorizontal class="h-3.5 w-3.5" />
 						<span>Style, mood & prompt</span>
-					</button>
-				</div>
+					</RovingTab>
+				</RovingTabList>
 
-				{#if viewMode === 'quick'}
-					<div class="border-surface-700/70 bg-surface-950/70 space-y-4 rounded-xl border p-4">
-						<div class="space-y-1.5">
-							<p class="text-sm font-semibold">One-click illustration</p>
-							<p class="text-xs leading-relaxed opacity-75">
-								Uses the details already entered on the form with
-								<strong>{selectedStyle?.label || '3FP House Style'}</strong>
-								{#if selectedMood}
-									and <strong>{selectedMood.label}</strong> visual mood
-								{/if}. Nothing updates your live or draft cover until you click
-								<strong>Apply artwork</strong>.
-							</p>
-						</div>
-
-						{#if requiresState && !selectedStateCode}
-							<label class="block" for={`${uid}-quick-state`}>
-								<span class="label mb-1">State or territory</span>
-								<select
-									id={`${uid}-quick-state`}
-									class="select"
-									bind:value={selectedStateCode}
-									disabled={generating}
-								>
-									<option value="">Select a state</option>
-									{#each US_STATE_OPTIONS as option (option.code)}
-										<option value={option.code}>{option.name} ({option.code})</option>
-									{/each}
-								</select>
-							</label>
-						{/if}
-
-						{#if requiresBikeVibe && !selectedBikeVibeId}
-							<label class="block" for={`${uid}-quick-bike`}>
-								<span class="label mb-1">Bike type or vibe</span>
-								<select
-									id={`${uid}-quick-bike`}
-									class="select"
-									bind:value={selectedBikeVibeId}
-									disabled={generating}
-								>
-									<option value="">Select a bike vibe</option>
-									{#each BIKE_VIBE_OPTIONS as option (option.id)}
-										<option value={option.id}>{option.label}</option>
-									{/each}
-								</select>
-							</label>
-						{/if}
-
-						<div class="flex flex-wrap items-center gap-2.5">
-							<button
-								bind:this={quickGenerateBtnEl}
-								type="button"
-								class="btn preset-filled-primary-500 gap-2"
-								disabled={generating || applying}
-								onclick={generateCandidate}
-							>
-								{#if generating}
-									<IconLoader class="h-4 w-4 animate-spin" />
-									<span>Generating…</span>
-								{:else}
-									<IconSparkles class="h-4 w-4" />
-									<span>{candidates.length ? 'Generate another' : 'Generate candidate'}</span>
-								{/if}
-							</button>
-							<button
-								type="button"
-								class="btn preset-tonal-surface gap-1.5 text-xs"
-								onclick={() => (viewMode = 'advanced')}
-							>
-								<IconSlidersHorizontal class="h-3.5 w-3.5" />
-								<span>Customize options</span>
-							</button>
-						</div>
+				<TabPanelShell
+					panelId={`${uid}-panel-quick`}
+					tabId={`${uid}-tab-quick`}
+					active={viewMode === 'quick'}
+					class="border-surface-700/70 bg-surface-950/70 space-y-4 rounded-xl border p-4"
+				>
+					<div class="space-y-1.5">
+						<p class="text-sm font-semibold">One-click illustration</p>
+						<p class="text-xs leading-relaxed opacity-75">
+							Uses the details already entered on the form with
+							<strong>{selectedStyle?.label || '3FP House Style'}</strong>
+							{#if selectedMood}
+								and <strong>{selectedMood.label}</strong> visual mood
+							{/if}. Nothing updates your live or draft cover until you click
+							<strong>Apply artwork</strong>.
+						</p>
 					</div>
-				{:else}
-					<div class="space-y-4">
-						<ArtworkStyleFields
-							bind:styleId
-							bind:stateCode={selectedStateCode}
-							bind:bikeVibeId={selectedBikeVibeId}
-							disabled={generating || applying}
-							idPrefix={`${uid}-adv`}
-							{buildContext}
-						/>
 
-						<div class="space-y-1.5">
-							<label class="block" for={`${uid}-mood`}>
-								<span class="label mb-1">Visual mood</span>
-								<select
-									id={`${uid}-mood`}
-									class="select"
-									bind:value={moodId}
-									disabled={generating || applying}
-								>
-									<option value="">Match the style</option>
-									{#each COVER_MOOD_OPTIONS as mood (mood.id)}
-										<option value={mood.id}>{mood.label}</option>
-									{/each}
-								</select>
-							</label>
-							{#if selectedMood?.description}
-								<p class="text-xs leading-relaxed opacity-70">{selectedMood.description}</p>
-							{/if}
-						</div>
-
-						<label class="block" for={`${uid}-prompt`}>
-							<span class="label mb-1">Optional steering prompt</span>
-							<textarea
-								id={`${uid}-prompt`}
-								class="textarea min-h-24"
-								bind:value={userPrompt}
-								disabled={generating || applying}
-								placeholder="Add landmarks, rider details, lighting, props, or scene ideas."
-							></textarea>
+					{#if requiresState && !selectedStateCode}
+						<label class="block" for={`${uid}-quick-state`}>
+							<span class="label mb-1">State or territory</span>
+							<select
+								id={`${uid}-quick-state`}
+								class="select"
+								bind:value={selectedStateCode}
+								disabled={generating}
+							>
+								<option value="">Select a state</option>
+								{#each US_STATE_OPTIONS as option (option.code)}
+									<option value={option.code}>{option.name} ({option.code})</option>
+								{/each}
+							</select>
 						</label>
+					{/if}
 
-						{#if helperText}
-							<p class="text-xs opacity-65">{helperText}</p>
-						{/if}
+					{#if requiresBikeVibe && !selectedBikeVibeId}
+						<label class="block" for={`${uid}-quick-bike`}>
+							<span class="label mb-1">Bike type or vibe</span>
+							<select
+								id={`${uid}-quick-bike`}
+								class="select"
+								bind:value={selectedBikeVibeId}
+								disabled={generating}
+							>
+								<option value="">Select a bike vibe</option>
+								{#each BIKE_VIBE_OPTIONS as option (option.id)}
+									<option value={option.id}>{option.label}</option>
+								{/each}
+							</select>
+						</label>
+					{/if}
 
+					<div class="flex flex-wrap items-center gap-2.5">
 						<button
+							bind:this={quickGenerateBtnEl}
 							type="button"
 							class="btn preset-filled-primary-500 gap-2"
 							disabled={generating || applying}
@@ -503,8 +443,82 @@
 								<span>{candidates.length ? 'Generate another' : 'Generate candidate'}</span>
 							{/if}
 						</button>
+						<button
+							type="button"
+							class="btn preset-tonal-surface gap-1.5 text-xs"
+							onclick={() => (viewMode = 'advanced')}
+						>
+							<IconSlidersHorizontal class="h-3.5 w-3.5" />
+							<span>Customize options</span>
+						</button>
 					</div>
-				{/if}
+				</TabPanelShell>
+
+				<TabPanelShell
+					panelId={`${uid}-panel-advanced`}
+					tabId={`${uid}-tab-advanced`}
+					active={viewMode === 'advanced'}
+					class="space-y-4"
+				>
+					<ArtworkStyleFields
+						bind:styleId
+						bind:stateCode={selectedStateCode}
+						bind:bikeVibeId={selectedBikeVibeId}
+						disabled={generating || applying}
+						idPrefix={`${uid}-adv`}
+						{buildContext}
+					/>
+
+					<div class="space-y-1.5">
+						<label class="block" for={`${uid}-mood`}>
+							<span class="label mb-1">Visual mood</span>
+							<select
+								id={`${uid}-mood`}
+								class="select"
+								bind:value={moodId}
+								disabled={generating || applying}
+							>
+								<option value="">Match the style</option>
+								{#each COVER_MOOD_OPTIONS as mood (mood.id)}
+									<option value={mood.id}>{mood.label}</option>
+								{/each}
+							</select>
+						</label>
+						{#if selectedMood?.description}
+							<p class="text-xs leading-relaxed opacity-70">{selectedMood.description}</p>
+						{/if}
+					</div>
+
+					<label class="block" for={`${uid}-prompt`}>
+						<span class="label mb-1">Optional steering prompt</span>
+						<textarea
+							id={`${uid}-prompt`}
+							class="textarea min-h-24"
+							bind:value={userPrompt}
+							disabled={generating || applying}
+							placeholder="Add landmarks, rider details, lighting, props, or scene ideas."
+						></textarea>
+					</label>
+
+					{#if helperText}
+						<p class="text-xs opacity-65">{helperText}</p>
+					{/if}
+
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 gap-2"
+						disabled={generating || applying}
+						onclick={generateCandidate}
+					>
+						{#if generating}
+							<IconLoader class="h-4 w-4 animate-spin" />
+							<span>Generating…</span>
+						{:else}
+							<IconSparkles class="h-4 w-4" />
+							<span>{candidates.length ? 'Generate another' : 'Generate candidate'}</span>
+						{/if}
+					</button>
+				</TabPanelShell>
 
 				{#if error}
 					<div class="card preset-tonal-warning p-3 text-sm" role="alert">{error}</div>
@@ -752,7 +766,7 @@
 		gap: 0.75rem;
 	}
 
-	.artwork-mode-tabs {
+	.artwork-studio-controls :global(.artwork-mode-tabs) {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.25rem;
@@ -762,7 +776,7 @@
 		border: 1px solid color-mix(in oklab, var(--color-surface-700) 70%, transparent);
 	}
 
-	.artwork-mode-tab {
+	.artwork-studio-controls :global(.artwork-mode-tab) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -778,7 +792,7 @@
 			color 150ms ease;
 	}
 
-	.artwork-mode-tab--active {
+	.artwork-studio-controls :global(.artwork-mode-tab--active) {
 		background: color-mix(in oklab, var(--color-primary-500) 20%, var(--color-surface-800));
 		color: var(--color-surface-50);
 	}

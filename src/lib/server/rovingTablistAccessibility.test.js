@@ -1,0 +1,1160 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import {
+	resolveAccessibleTabListName,
+	resolveRequiredId,
+	resolveRovingTabKey
+} from '../components/ui/rovingTabs.js';
+import { syncSiteConfigWithCoreGroup } from '../groups/presenceStudio.js';
+import { buildDefaultGroupSiteConfig } from '../microsites/config.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+const SVG_DATA_LOGO =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#d7f205"/><circle cx="64" cy="64" r="34" fill="#0b2533"/></svg>'
+	);
+
+/**
+ * @param {{ initialView?: string }} [options]
+ */
+function buildPresenceFixture({ initialView = 'profile' } = {}) {
+	const group = {
+		id: 'group-stbc',
+		slug: 'southern-tier-bicycle-club',
+		microsite_slug: 'southerntierbike',
+		name: 'Southern Tier Bicycle Club',
+		tagline: 'Friendly road and gravel rides across Binghamton and Endicott.',
+		description:
+			'Weekly no-drop rides, century prep, and welcoming group rollouts across the Southern Tier.',
+		city: 'Binghamton',
+		state_region: 'NY',
+		country: 'US',
+		zip_code: '13901',
+		latitude: 42.0987,
+		longitude: -75.918,
+		logo_url: SVG_DATA_LOGO,
+		cover_photo_url: '',
+		website_url: 'https://southerntierbicycleclub.example.org',
+		public_contact_email: 'rides@southerntierbicycleclub.example.org',
+		public_phone_number: '607-555-0142',
+		preferred_contact_method_instructions: 'Email or message us before your first Saturday ride.',
+		how_to_join_instructions: 'Meet 15 minutes early with a helmet, water, and rear light.',
+		membership_info: 'Annual club membership supports ride insurance and route markings.',
+		activity_frequency: 'Weekly on Tuesdays and Saturdays',
+		typical_activity_day_time: 'Saturdays at 8:00 AM',
+		preferred_cta_kind: 'auto',
+		preferred_cta_label: '',
+		preferred_cta_url: '',
+		social_links: { instagram: 'southerntierbike' }
+	};
+
+	const defaultSiteConfig = buildDefaultGroupSiteConfig(group);
+	const siteConfig = syncSiteConfigWithCoreGroup(defaultSiteConfig, group);
+
+	return {
+		group,
+		is_admin: false,
+		can_manage_social: true,
+		sponsorship_requests: [],
+		group_types: [{ id: 1, name: 'Riding Club' }],
+		audience_focuses: [{ id: 1, name: 'All Riders' }],
+		riding_disciplines: [{ id: 1, name: 'Road' }],
+		skill_levels: [{ id: 1, name: 'Casual / No-Drop' }],
+		selected: {
+			group_type_ids: [1],
+			audience_focus_ids: [1],
+			riding_discipline_ids: [1],
+			skill_level_ids: [1]
+		},
+		owners: [{ user_id: 'owner-1', email: 'organizer@southerntierbicycleclub.example.org' }],
+		donation_account: null,
+		membership_billing_guard: { active_tier_count: 0 },
+		stripe_status: '',
+		stripe_reason: '',
+		current_user_id: 'owner-1',
+		current_profile: {
+			user_id: 'owner-1',
+			email: 'organizer@southerntierbicycleclub.example.org',
+			admin: false
+		},
+		turnstileEnabled: false,
+		micrositeSlug: 'southerntierbike',
+		availableGroups: [
+			{
+				id: group.id,
+				slug: group.slug,
+				name: group.name,
+				city: group.city,
+				state_region: group.state_region
+			}
+		],
+		groupTypeNames: ['Riding Club'],
+		recommendedSiteTemplateId: 'community',
+		siteConfig,
+		defaultSiteConfig,
+		previewPath: '/southerntierbike',
+		directoryPreviewPath: `/groups/${group.slug}`,
+		liveUrl: 'https://3fp.org/southerntierbike',
+		directoryUrl: `https://3fp.org/groups/${group.slug}`,
+		initialView,
+		saved: '',
+		generated: '',
+		reset: ''
+	};
+}
+
+function buildEmailFixture() {
+	return {
+		group: {
+			id: 'group-stbc',
+			slug: 'southern-tier-bicycle-club',
+			name: 'Southern Tier Bicycle Club',
+			tagline: 'Friendly road and gravel rides across Binghamton.',
+			website_url: 'https://southerntierbicycleclub.example.org',
+			logo_url: SVG_DATA_LOGO
+		},
+		defaultActionUrl: 'https://3fp.org/groups/southern-tier-bicycle-club',
+		audienceSummary: {
+			active: 42,
+			past_due: 3,
+			cancelled: 5,
+			newsletter: 18
+		},
+		senderDomains: [
+			{
+				id: 'sender-1',
+				domain: 'southerntierbicycleclub.example.org',
+				from_name: 'Southern Tier Bicycle Club',
+				from_local_part: 'rides',
+				sender_email: 'rides@southerntierbicycleclub.example.org',
+				reply_to_email: 'rides@southerntierbicycleclub.example.org',
+				is_default: true,
+				ses_verified_for_sending: true,
+				dns_records: []
+			}
+		],
+		siteDomains: [],
+		emailHistory: [
+			{
+				id: 'camp-1',
+				campaign_name: 'Spring Kickoff Rollout',
+				subject_template: 'Saturday rollout starts at 8 AM',
+				status: 'draft',
+				updated_at: '2026-04-01T12:00:00Z',
+				audience_filters: {
+					statuses: ['active'],
+					subscribers: true,
+					sender_domain_id: 'sender-1'
+				}
+			}
+		],
+		welcomeFailures: []
+	};
+}
+
+function buildMembershipFixture() {
+	return {
+		slug: 'southern-tier-bicycle-club',
+		initial_view: 'members',
+		program_data: {
+			group: {
+				id: 'group-stbc',
+				slug: 'southern-tier-bicycle-club',
+				name: 'Southern Tier Bicycle Club'
+			},
+			program: {
+				enabled: true,
+				access_mode: 'public',
+				cta_label: 'Join Club',
+				contribution_mode: 'donation',
+				default_tier_id: 'tier-1',
+				policy_markdown: 'Cancel anytime.',
+				policy_version: 1
+			},
+			tiers: [
+				{
+					id: 'tier-1',
+					name: 'Club Supporter',
+					description: 'Annual club membership',
+					monthly_amount_cents: 0,
+					annual_amount_cents: 0,
+					is_default: true,
+					is_active: true
+				}
+			],
+			stripe_connection: null,
+			form_fields: []
+		},
+		applications: [],
+		members: [
+			{
+				id: 'member-1',
+				status: 'active',
+				created_at: '2026-03-15T12:00:00Z',
+				tier: { id: 'tier-1', name: 'Club Supporter' },
+				profile: {
+					full_name: 'Alex Rider',
+					email: 'alex@example.org',
+					phone: '607-555-0199'
+				}
+			}
+		]
+	};
+}
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+/** @type {any} */
+let sharedHarness = null;
+
+before(async () => {
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/groups/southern-tier-bicycle-club/manage/presence');
+				},
+				state: {},
+				data: {
+					turnstileEnabled: false
+				}
+			};
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'$app/navigation': `
+			export function beforeNavigate() {}
+			export function afterNavigate() {}
+			export async function refreshAll() {}
+			export function replaceState(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+			export async function goto(url) {
+				if (typeof history !== 'undefined' && url) {
+					history.replaceState(history.state, '', String(url));
+				}
+			}
+		`,
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'virtual:RovingTabOrphanSSR.svelte': `
+			<script>
+				import RovingTab from '/src/lib/components/ui/RovingTab.svelte';
+			</script>
+			<RovingTab id="orphan-tab" panelId="orphan-panel" value="orphan">Orphan</RovingTab>
+		`,
+		'virtual:HeavyProbeChildSSR.svelte': `
+			<script>
+				let { onInit } = $props();
+				onInit?.();
+			</script>
+			<div data-heavy-child="true">Heavy subtree</div>
+		`,
+		'virtual:LazyTabPanelSSR.svelte': `
+			<script>
+				import TabPanelShell from '/src/lib/components/ui/TabPanelShell.svelte';
+				import HeavyProbeChildSSR from 'virtual:HeavyProbeChildSSR.svelte';
+				let { panelId, tabId, active, onRenderChild } = $props();
+			</script>
+			<TabPanelShell {panelId} {tabId} {active}>
+				<HeavyProbeChildSSR onInit={onRenderChild} />
+			</TabPanelShell>
+		`,
+		'virtual:RovingTabListHarnessSSR.svelte': `
+			<script>
+				import RovingTabList from '/src/lib/components/ui/RovingTabList.svelte';
+				import RovingTab from '/src/lib/components/ui/RovingTab.svelte';
+				import TabPanelShell from '/src/lib/components/ui/TabPanelShell.svelte';
+				let {
+					ariaLabel = undefined,
+					ariaLabelledby = undefined,
+					value = 'alpha',
+					tabId = 'tab-alpha',
+					panelId = 'panel-alpha',
+					extraTabindex = undefined
+				} = $props();
+			</script>
+			<RovingTabList
+				{ariaLabel}
+				{ariaLabelledby}
+				{value}
+				values={['alpha', 'beta']}
+				tabindex={extraTabindex}
+			>
+				<RovingTab id={tabId} {panelId} value="alpha">Alpha</RovingTab>
+				<RovingTab id="tab-beta" panelId="panel-beta" value="beta">Beta</RovingTab>
+			</RovingTabList>
+			<TabPanelShell {panelId} {tabId} active={value === 'alpha'}>
+				<p>Alpha body</p>
+			</TabPanelShell>
+			<TabPanelShell panelId="panel-beta" tabId="tab-beta" active={value === 'beta'}>
+				<p>Beta body</p>
+			</TabPanelShell>
+		`,
+		'virtual:PresenceStudioHarness.svelte': `
+			<script>
+				import ManageLayout from '/src/routes/groups/[slug]/manage/+layout.svelte';
+				import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+				let { data } = $props();
+			</script>
+			<ManageLayout {data}>
+				<PresenceStudioPage {data} form={null} />
+			</ManageLayout>
+		`,
+		'virtual:ArtworkStudioHarness.svelte': `
+			<script>
+				import ArtworkStudioModal from '/src/lib/components/ai/ArtworkStudioModal.svelte';
+				let open = $state(true);
+				let candidates = $state([]);
+			</script>
+			<div class="p-6">
+				<button id="artwork-opener" class="btn preset-tonal-surface" type="button" onclick={() => (open = true)}>
+					Open cover art studio
+				</button>
+				<ArtworkStudioModal
+					bind:open
+					bind:candidates
+					target="group"
+					heading="Create cover art"
+					buildContext={() => ({
+						name: 'Southern Tier Bicycle Club',
+						city: 'Binghamton',
+						state_region: 'NY'
+					})}
+				/>
+			</div>
+		`,
+		'virtual:EmailStudioHarness.svelte': `
+			<script>
+				import EmailStudioPage from '/src/routes/groups/[slug]/manage/email/+page.svelte';
+				let { data } = $props();
+			</script>
+			<EmailStudioPage {data} />
+		`,
+		'virtual:MembershipStudioHarness.svelte': `
+			<script>
+				import MembershipStudioPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
+				let { data } = $props();
+			</script>
+			<MembershipStudioPage {data} />
+		`,
+		'virtual:studio-mount': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import PresenceStudioHarness from 'virtual:PresenceStudioHarness.svelte';
+			import ArtworkStudioHarness from 'virtual:ArtworkStudioHarness.svelte';
+			import EmailStudioHarness from 'virtual:EmailStudioHarness.svelte';
+			import MembershipStudioHarness from 'virtual:MembershipStudioHarness.svelte';
+
+			const shell = window.__STUDIO_SHELL;
+			const Component =
+				shell === 'artwork'
+					? ArtworkStudioHarness
+					: shell === 'email'
+						? EmailStudioHarness
+						: shell === 'membership'
+							? MembershipStudioHarness
+							: PresenceStudioHarness;
+
+			mount(Component, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
+	let handleRequest = (_req, res) => {
+		res.statusCode = 503;
+		res.end('Starting');
+	};
+	const server = http.createServer((req, res) => handleRequest(req, res));
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
+	const tempCacheDir = mkdtempSync(join(tmpdir(), 'vite-roving-tablist-test-'));
+	const vite = await createViteServer({
+		root: ROOT_DIR,
+		cacheDir: tempCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/routes/groups/[slug]/manage/+layout.svelte',
+				'src/routes/groups/[slug]/manage/presence/+page.svelte',
+				'src/routes/groups/[slug]/manage/email/+page.svelte',
+				'src/routes/groups/[slug]/manage/membership/+page.svelte',
+				'src/lib/components/ai/ArtworkStudioModal.svelte'
+			]
+		},
+		plugins: [
+			{
+				name: 'roving-tablist-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server } }
+	});
+
+	const fixtures = new Map();
+	let nextFixtureId = 1;
+	/** @param {Record<string, any>} payload */
+	const registerFixture = (payload) => {
+		const id = String(nextFixtureId++);
+		fixtures.set(id, payload);
+		return id;
+	};
+
+	handleRequest = async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+			if (url.pathname === '/api/groups/check-microsite-slug') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/json');
+				res.end(JSON.stringify({ available: true, reason: 'current' }));
+				return;
+			}
+
+			if (url.pathname.endsWith('/domains') && req.method === 'GET') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/json');
+				res.end(JSON.stringify({ data: { domains: [] } }));
+				return;
+			}
+
+			if (url.pathname.endsWith('/domains/search') && req.method === 'POST') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/json');
+				res.end(JSON.stringify({ data: { results: [] } }));
+				return;
+			}
+
+			if (url.pathname.startsWith('/__test/studio')) {
+				const shell = url.searchParams.get('shell') || 'presence';
+				const id = url.searchParams.get('id') || '';
+				const fixtureData = fixtures.get(id) || {};
+				const serializedData = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+				const serializedShell = JSON.stringify(shell);
+				const rawHtml = `<!doctype html>
+<html lang="en" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div class="app-shell">
+		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			<button id="before-workspace-probe" type="button" class="sr-only">Focus before workspace</button>
+			<div id="app"></div>
+		</main>
+	</div>
+	<script>
+		window.__STUDIO_SHELL = ${serializedShell};
+		window.__FIXTURE_DATA = ${serializedData};
+	</script>
+	<script type="module" src="/@id/__x00__virtual:studio-mount"></script>
+</body>
+</html>`;
+
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(/** @type {any} */ (err)?.stack || err));
+		}
+	};
+
+	sharedHarness = {
+		vite,
+		origin: `http://127.0.0.1:${address.port}`,
+		registerFixture,
+		async close() {
+			await vite.close();
+			await new Promise((resolveClose) => server.close(resolveClose));
+			rmSync(tempCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+test('rovingTabs helpers enforce accessible names, ID tokens, and ArrowLeft/ArrowRight/Home/End wrap-around', () => {
+	assert.deepEqual(resolveAccessibleTabListName({ ariaLabel: '  Studio views  ' }), {
+		'aria-label': 'Studio views',
+		'aria-labelledby': undefined
+	});
+	assert.deepEqual(
+		resolveAccessibleTabListName({
+			ariaLabel: 'Fallback label',
+			ariaLabelledby: ' heading-id '
+		}),
+		{
+			'aria-label': undefined,
+			'aria-labelledby': 'heading-id'
+		}
+	);
+	assert.throws(
+		() => resolveAccessibleTabListName({}),
+		/RovingTabList requires a non-empty ariaLabel or ariaLabelledby prop/
+	);
+	assert.throws(
+		() => resolveAccessibleTabListName({ ariaLabel: '   ', ariaLabelledby: '' }),
+		/RovingTabList requires a non-empty ariaLabel or ariaLabelledby prop/
+	);
+
+	assert.equal(resolveRequiredId(' presence-tab-profile ', 'Bad id'), 'presence-tab-profile');
+	assert.throws(() => resolveRequiredId('', 'Bad id'), /Bad id/);
+	assert.throws(() => resolveRequiredId('has space', 'Bad id'), /Bad id/);
+
+	assert.equal(resolveRovingTabKey('ArrowRight', 0, 4), 1);
+	assert.equal(resolveRovingTabKey('ArrowRight', 3, 4), 0);
+	assert.equal(resolveRovingTabKey('ArrowLeft', 0, 4), 3);
+	assert.equal(resolveRovingTabKey('ArrowLeft', 2, 4), 1);
+	assert.equal(resolveRovingTabKey('Home', 3, 4), 0);
+	assert.equal(resolveRovingTabKey('End', 0, 4), 3);
+	assert.equal(resolveRovingTabKey('Tab', 0, 4), -1);
+	assert.equal(resolveRovingTabKey('Enter', 0, 4), -1);
+	assert.equal(resolveRovingTabKey('ArrowRight', -1, 4), -1);
+	assert.equal(resolveRovingTabKey('ArrowRight', 0, 0), -1);
+});
+
+test('SSR primitives enforce accessible tablist naming, omit tablist tabindex, validate IDs, and gate inactive TabPanelShell children', async () => {
+	const { render } = await sharedHarness.vite.ssrLoadModule('svelte/server');
+	const { default: RovingTabListHarnessSSR } = await sharedHarness.vite.ssrLoadModule(
+		'virtual:RovingTabListHarnessSSR.svelte'
+	);
+	const { default: RovingTabOrphanSSR } = await sharedHarness.vite.ssrLoadModule(
+		'virtual:RovingTabOrphanSSR.svelte'
+	);
+	const { default: LazyTabPanelSSR } = await sharedHarness.vite.ssrLoadModule(
+		'virtual:LazyTabPanelSSR.svelte'
+	);
+
+	assert.throws(
+		() => render(RovingTabListHarnessSSR, { props: {} }).body,
+		/RovingTabList requires a non-empty ariaLabel or ariaLabelledby prop/
+	);
+	assert.throws(
+		() => render(RovingTabOrphanSSR, { props: {} }).body,
+		/RovingTab must be rendered inside a RovingTabList/
+	);
+	assert.throws(
+		() =>
+			render(RovingTabListHarnessSSR, {
+				props: { ariaLabel: 'Test tabs', tabId: 'invalid id' }
+			}).body,
+		/RovingTab requires a non-empty whitespace-free id prop/
+	);
+	assert.throws(
+		() =>
+			render(RovingTabListHarnessSSR, {
+				props: { ariaLabel: 'Test tabs', panelId: '   ' }
+			}).body,
+		/RovingTab requires a non-empty whitespace-free panelId prop/
+	);
+
+	const renderedHarness = render(RovingTabListHarnessSSR, {
+		props: {
+			ariaLabel: 'Workspace tabs',
+			value: 'alpha',
+			extraTabindex: -1
+		}
+	});
+	assert.match(renderedHarness.body, /role="tablist"[^>]*aria-label="Workspace tabs"/);
+	const tablistTagMatch = renderedHarness.body.match(/<div[^>]*role="tablist"[^>]*>/);
+	assert.ok(tablistTagMatch, 'Expected rendered role="tablist" container');
+	assert.doesNotMatch(
+		tablistTagMatch[0],
+		/tabindex=/,
+		'Expected RovingTabList never to render tabindex on role="tablist"'
+	);
+	assert.match(
+		renderedHarness.body,
+		/id="tab-alpha"[^>]*aria-selected="true"[^>]*aria-controls="panel-alpha"[^>]*tabindex="0"/
+	);
+	assert.match(
+		renderedHarness.body,
+		/id="tab-beta"[^>]*aria-selected="false"[^>]*aria-controls="panel-beta"[^>]*tabindex="-1"/
+	);
+
+	let inactiveChildrenEvaluated = 0;
+	const onRenderChild = () => {
+		inactiveChildrenEvaluated += 1;
+		return '';
+	};
+
+	const inactiveShell = render(LazyTabPanelSSR, {
+		props: {
+			panelId: 'lazy-panel',
+			tabId: 'lazy-tab',
+			active: false,
+			onRenderChild
+		}
+	});
+	const inactiveBody = inactiveShell.body;
+	assert.equal(
+		inactiveChildrenEvaluated,
+		0,
+		'Expected inactive TabPanelShell not to evaluate or mount children snippet'
+	);
+	assert.match(
+		inactiveBody,
+		/<div[^>]*id="lazy-panel"[^>]*role="tabpanel"[^>]*aria-labelledby="lazy-tab"[^>]*hidden/
+	);
+	assert.doesNotMatch(inactiveBody, /Heavy subtree/);
+
+	const activeShell = render(LazyTabPanelSSR, {
+		props: {
+			panelId: 'lazy-panel',
+			tabId: 'lazy-tab',
+			active: true,
+			onRenderChild
+		}
+	});
+	const activeBody = activeShell.body;
+	assert.equal(inactiveChildrenEvaluated, 1);
+	assert.doesNotMatch(activeBody, /\bhidden\b/);
+	assert.match(activeBody, /Heavy subtree/);
+});
+
+/**
+ * Inspects a live DOM `role="tablist"` and asserts WCAG / WAI-ARIA Tabs contracts:
+ * - non-empty accessible name (`aria-label` or `aria-labelledby`)
+ * - no `tabindex` attribute on the `role="tablist"` container
+ * - exactly 1 `tabindex="0"` + `aria-selected="true"` tab and `tabindex="-1"` on inactive tabs
+ * - every `role="tab"` has `aria-controls` pointing to a mounted `role="tabpanel"` shell
+ *   whose `aria-labelledby` points back to the tab's `id` and whose `hidden` state matches
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} tablistSelector
+ */
+async function assertTabListContract(page, tablistSelector) {
+	const snapshot = await page.evaluate((selector) => {
+		const tablist = document.querySelector(selector);
+		if (!tablist) {
+			return null;
+		}
+		const ariaLabel = (tablist.getAttribute('aria-label') || '').trim();
+		const ariaLabelledby = (tablist.getAttribute('aria-labelledby') || '').trim();
+		const labelledbyText = ariaLabelledby
+			? ariaLabelledby
+					.split(/\s+/)
+					.map((id) => document.getElementById(id)?.textContent?.trim() || '')
+					.filter(Boolean)
+					.join(' ')
+			: '';
+
+		const tabs = Array.from(tablist.querySelectorAll('[role="tab"]')).filter(
+			(el) => el.closest('[role="tablist"]') === tablist
+		);
+
+		const tabDetails = tabs.map((tab) => {
+			const id = tab.getAttribute('id') || '';
+			const panelId = tab.getAttribute('aria-controls') || '';
+			const panel = panelId ? document.getElementById(panelId) : null;
+			return {
+				id,
+				ariaSelected: tab.getAttribute('aria-selected'),
+				tabIndexAttr: tab.getAttribute('tabindex'),
+				panelId,
+				panelExists: Boolean(panel),
+				panelRole: panel?.getAttribute('role') || null,
+				panelLabelledby: panel?.getAttribute('aria-labelledby') || null,
+				panelHidden: panel ? panel.hidden : null,
+				panelDisplay: panel ? getComputedStyle(panel).display : null,
+				panelChildCount: panel ? panel.childElementCount : -1
+			};
+		});
+
+		return {
+			role: tablist.getAttribute('role'),
+			tablistTabindex: tablist.getAttribute('tabindex'),
+			accessibleName: labelledbyText || ariaLabel,
+			presentationGroupCount: Array.from(tablist.querySelectorAll('[role="presentation"]')).filter(
+				(el) => el.closest('[role="tablist"]') === tablist
+			).length,
+			tabs: tabDetails
+		};
+	}, tablistSelector);
+
+	assert.ok(snapshot, `Expected tablist ${tablistSelector} to exist`);
+	assert.equal(snapshot.role, 'tablist');
+	assert.equal(
+		snapshot.tablistTabindex,
+		null,
+		`Expected ${tablistSelector} to omit tabindex attribute`
+	);
+	assert.ok(
+		snapshot.accessibleName.length > 0,
+		`Expected ${tablistSelector} to expose a non-empty accessible name`
+	);
+	assert.ok(snapshot.tabs.length >= 2, `Expected >= 2 tabs in ${tablistSelector}`);
+
+	const zeroTabStops = snapshot.tabs.filter((tab) => tab.tabIndexAttr === '0');
+	const selectedTabs = snapshot.tabs.filter((tab) => tab.ariaSelected === 'true');
+	assert.equal(
+		zeroTabStops.length,
+		1,
+		`Expected exactly 1 tabindex="0" tab in ${tablistSelector}, got ${JSON.stringify(snapshot.tabs)}`
+	);
+	assert.equal(
+		selectedTabs.length,
+		1,
+		`Expected exactly 1 aria-selected="true" tab in ${tablistSelector}`
+	);
+	assert.equal(zeroTabStops[0].id, selectedTabs[0].id);
+
+	for (const tab of snapshot.tabs) {
+		assert.ok(tab.id && !/\s/.test(tab.id), `Expected valid tab id, got "${tab.id}"`);
+		assert.ok(
+			tab.panelId && !/\s/.test(tab.panelId),
+			`Expected valid aria-controls on #${tab.id}, got "${tab.panelId}"`
+		);
+		assert.equal(
+			tab.panelExists,
+			true,
+			`Expected #${tab.id} aria-controls="#${tab.panelId}" to resolve to a mounted DOM element`
+		);
+		assert.equal(tab.panelRole, 'tabpanel');
+		assert.equal(tab.panelLabelledby, tab.id);
+		if (tab.ariaSelected === 'true') {
+			assert.equal(tab.tabIndexAttr, '0');
+			assert.equal(
+				tab.panelHidden,
+				false,
+				`Expected active panel #${tab.panelId} not to be hidden`
+			);
+			assert.notEqual(tab.panelDisplay, 'none');
+		} else {
+			assert.equal(tab.tabIndexAttr, '-1');
+			assert.equal(tab.panelHidden, true, `Expected inactive panel #${tab.panelId} to have hidden`);
+			assert.equal(
+				tab.panelDisplay,
+				'none',
+				`Expected inactive panel #${tab.panelId} computed display to be none`
+			);
+			assert.equal(
+				tab.panelChildCount,
+				0,
+				`Expected inactive panel #${tab.panelId} not to mount child subtrees while hidden`
+			);
+		}
+	}
+
+	return snapshot;
+}
+
+/**
+ * Exercises `ArrowRight`, `ArrowLeft`, `Home`, and `End` on a live `role="tablist"`
+ * and asserts both DOM focus (`document.activeElement`) and `aria-selected` / `tabindex`
+ * rove together with wrap-around.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} tablistSelector
+ * @param {string[]} expectedTabIds
+ */
+async function assertRovingKeyboardNavigation(page, tablistSelector, expectedTabIds) {
+	const initial = await assertTabListContract(page, tablistSelector);
+	assert.deepEqual(
+		initial.tabs.map((tab) => tab.id),
+		expectedTabIds
+	);
+
+	const activeStart = initial.tabs.find((tab) => tab.ariaSelected === 'true');
+	assert.ok(activeStart);
+	await page.locator(`[id="${activeStart.id}"]`).focus();
+
+	await page.keyboard.press('Home');
+	assert.equal(await page.evaluate(() => document.activeElement?.id), expectedTabIds[0]);
+	await assertTabListContract(page, tablistSelector);
+
+	await page.keyboard.press('ArrowRight');
+	assert.equal(await page.evaluate(() => document.activeElement?.id), expectedTabIds[1]);
+	await assertTabListContract(page, tablistSelector);
+
+	await page.keyboard.press('End');
+	const lastTabId = expectedTabIds[expectedTabIds.length - 1];
+	assert.equal(await page.evaluate(() => document.activeElement?.id), lastTabId);
+	await assertTabListContract(page, tablistSelector);
+
+	// Wrap from last -> first via ArrowRight
+	await page.keyboard.press('ArrowRight');
+	assert.equal(await page.evaluate(() => document.activeElement?.id), expectedTabIds[0]);
+	await assertTabListContract(page, tablistSelector);
+
+	// Wrap from first -> last via ArrowLeft
+	await page.keyboard.press('ArrowLeft');
+	assert.equal(await page.evaluate(() => document.activeElement?.id), lastTabId);
+	await assertTabListContract(page, tablistSelector);
+
+	// Return to first via Home
+	await page.keyboard.press('Home');
+	assert.equal(await page.evaluate(() => document.activeElement?.id), expectedTabIds[0]);
+	await assertTabListContract(page, tablistSelector);
+}
+
+test('Playwright verifies roving tablist keyboard navigation, persistent tabpanel shells, and lazy heavy-subtree mounting across all 5 studio tablists', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const saveScreenshots = process.env.SAVE_ROVING_TABLIST_SCREENSHOTS === '1';
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		let sawOutdatedOptimizeDep = false;
+		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
+		page.on('response', (res) => {
+			if (res.status() === 504) {
+				sawOutdatedOptimizeDep = true;
+			}
+		});
+
+		/** @param {string} url */
+		const gotoReady = async (url) => {
+			pageErrors.length = 0;
+			for (let attempt = 0; attempt < 3; attempt++) {
+				sawOutdatedOptimizeDep = false;
+				await page.goto(url, { waitUntil: 'load' });
+				if (sawOutdatedOptimizeDep) {
+					await sharedHarness.vite.waitForRequestsIdle?.();
+					continue;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+				return;
+			}
+			await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+				timeout: 15_000
+			});
+			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		};
+
+		// 1. Presence Studio unified workspace views (Core Profile + 7 Website views)
+		const presenceFixtureId = sharedHarness.registerFixture(
+			buildPresenceFixture({ initialView: 'profile' })
+		);
+		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=presence&id=${presenceFixtureId}`);
+
+		const presenceWorkspaceTablist =
+			'nav[aria-label="Public presence workspace"] [role="tablist"][aria-label="Public presence workspace views"]';
+		const presenceInitial = await assertTabListContract(page, presenceWorkspaceTablist);
+		assert.equal(
+			presenceInitial.presentationGroupCount,
+			3,
+			'Expected role="presentation" visual layout wrappers inside unified Presence Studio tablist'
+		);
+
+		// Verify CoordinatePinPicker is mounted in active profile panel while GroupSiteDomainManager is NOT mounted yet
+		assert.equal(await page.locator('#profile-latitude').count(), 1);
+		assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 0);
+		assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
+
+		// Verify single-stop Tab entry and exit on the unified 8-tab strip
+		const tabBeforeFirstId = await page.evaluate(() => {
+			const nav = document.querySelector('nav[aria-label="Public presence workspace"]');
+			if (!nav) return '';
+			const focusables = Array.from(
+				document.querySelectorAll(
+					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+				)
+			).filter((el) => getComputedStyle(el).display !== 'none');
+			const firstTab = nav.querySelector('[role="tab"][tabindex="0"]');
+			const idx = firstTab ? focusables.indexOf(firstTab) : -1;
+			const prev = idx > 0 ? /** @type {HTMLElement} */ (focusables[idx - 1]) : null;
+			prev?.focus();
+			return prev?.tagName || '';
+		});
+		assert.ok(tabBeforeFirstId, 'Expected a focusable control preceding Presence Studio tablist');
+		await page.keyboard.press('Tab');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-profile');
+		await page.keyboard.press('Tab');
+		const afterTabExitRole = await page.evaluate(
+			() => document.activeElement?.getAttribute('role') || ''
+		);
+		assert.notEqual(
+			afterTabExitRole,
+			'tab',
+			'Expected Tab from active tab to exit the tablist rather than stopping on inactive tabs'
+		);
+
+		await assertRovingKeyboardNavigation(page, presenceWorkspaceTablist, [
+			'presence-view-profile',
+			'presence-view-builder',
+			'presence-view-quick',
+			'presence-view-navigation',
+			'presence-view-appearance',
+			'presence-view-rides',
+			'presence-view-address',
+			'presence-view-more'
+		]);
+
+		// Navigate via keyboard to Web address (`presence-view-address`, index 6) and verify lazy swap:
+		// CoordinatePinPicker unmounts from hidden profile shell, GroupSiteDomainManager mounts in address shell,
+		// and sticky publish bar remains visible.
+		await page.locator('#presence-view-profile').focus();
+		for (let step = 0; step < 6; step++) {
+			await page.keyboard.press('ArrowRight');
+		}
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-address');
+		await assertTabListContract(page, presenceWorkspaceTablist);
+		assert.equal(
+			await page.locator('#profile-latitude').count(),
+			0,
+			'Expected CoordinatePinPicker subtree to stay unmounted when profile tabpanel is hidden'
+		);
+		assert.equal(await page.locator('#presence-panel-address .domain-purchase-panel').count(), 1);
+		assert.equal(await page.locator('[data-testid="presence-publish-bar"]').isVisible(), true);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/presence-studio-unified-tablist.png' });
+			await page.setViewportSize({ width: 375, height: 667 });
+			await page.locator('nav[aria-label="Public presence workspace"]').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: '/tmp/presence-studio-mobile-375.png' });
+			await page.setViewportSize({ width: 1280, height: 900 });
+		}
+
+		// 2. Presence Studio nested `Website pages` tablist inside `builder` view
+		await page.locator('#presence-view-address').focus();
+		for (let step = 0; step < 5; step++) {
+			await page.keyboard.press('ArrowLeft');
+		}
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'presence-view-builder');
+
+		await page.getByRole('button', { name: 'Add page' }).click();
+		const nestedPagesTablist = '[role="tablist"][aria-label="Website pages"]';
+		const nestedSnapshot = await assertTabListContract(page, nestedPagesTablist);
+		const nestedTabIds = nestedSnapshot.tabs.map((tab) => tab.id);
+		assert.equal(nestedTabIds.length, 2);
+		await assertRovingKeyboardNavigation(page, nestedPagesTablist, nestedTabIds);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/presence-studio-nested-pages-tablist.png' });
+		}
+
+		// 3. ArtworkStudioModal (`Studio controls mode`)
+		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=artwork`);
+		const artworkTablist = 'dialog[open] [role="tablist"][aria-label="Studio controls mode"]';
+		await page.locator(artworkTablist).waitFor({ state: 'visible' });
+
+		const artworkSnapshot = await assertTabListContract(page, artworkTablist);
+		const artworkTabIds = artworkSnapshot.tabs.map((tab) => tab.id);
+		assert.equal(artworkTabIds.length, 2);
+
+		// In Quick mode, ArtworkStyleFields mood select is not mounted
+		assert.equal(await page.locator('dialog[open] select[id$="-mood"]').count(), 0);
+
+		await assertRovingKeyboardNavigation(page, artworkTablist, artworkTabIds);
+
+		// Switch to Advanced mode via ArrowRight and confirm ArtworkStyleFields mounts
+		await page.locator(`[id="${artworkTabIds[0]}"]`).focus();
+		await page.keyboard.press('ArrowRight');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), artworkTabIds[1]);
+		await assertTabListContract(page, artworkTablist);
+		assert.equal(await page.locator('dialog[open] select[id$="-mood"]').count(), 1);
+
+		// Verify modal Tab / Shift+Tab focus trap wraps cleanly without landing on tabindex="-1" tabs
+		const trapEnds = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			if (!dialog) return null;
+			const focusables = Array.from(
+				dialog.querySelectorAll(
+					'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
+				)
+			).filter(
+				(el) =>
+					el instanceof HTMLElement &&
+					!el.closest('[hidden]') &&
+					(el.offsetParent !== null || el === document.activeElement)
+			);
+			const first = /** @type {HTMLElement | undefined} */ (focusables[0]);
+			const last = /** @type {HTMLElement | undefined} */ (focusables[focusables.length - 1]);
+			if (!first || !last) return null;
+			first.dataset.trapBoundary = 'first';
+			last.dataset.trapBoundary = 'last';
+			last.focus();
+			return { count: focusables.length };
+		});
+		assert.ok(trapEnds && trapEnds.count >= 3, 'Expected focusable elements inside open modal');
+		await page.keyboard.press('Tab');
+		assert.equal(
+			await page.evaluate(
+				() => /** @type {HTMLElement | null} */ (document.activeElement)?.dataset.trapBoundary
+			),
+			'first'
+		);
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(
+			await page.evaluate(
+				() => /** @type {HTMLElement | null} */ (document.activeElement)?.dataset.trapBoundary
+			),
+			'last'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/artwork-studio-modal-tablist.png' });
+		}
+
+		// 4. Newsletter Studio (`email/+page.svelte`)
+		const emailFixtureId = sharedHarness.registerFixture(buildEmailFixture());
+		await gotoReady(`${sharedHarness.origin}/__test/studio?shell=email&id=${emailFixtureId}`);
+
+		const emailTablist =
+			'nav[aria-label="Newsletter workspace"] [role="tablist"][aria-label="Newsletter workspace views"]';
+		await assertTabListContract(page, emailTablist);
+
+		// Lazy check: neither Email preview iframe nor DomainPurchasePanel is mounted on initial `compose` view
+		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
+		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
+
+		await assertRovingKeyboardNavigation(page, emailTablist, [
+			'email-view-compose',
+			'email-view-review',
+			'email-view-campaigns',
+			'email-view-subscribers',
+			'email-view-senders'
+		]);
+
+		// Activate `review` via ArrowRight -> Email preview iframe mounts; DomainPurchasePanel still absent
+		await page.locator('#email-view-compose').focus();
+		await page.keyboard.press('ArrowRight');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-review');
+		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 1);
+		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 0);
+
+		// Jump to `senders` via End -> Email preview iframe unmounts; DomainPurchasePanel mounts
+		await page.keyboard.press('End');
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-view-senders');
+		assert.equal(await page.locator('iframe[title="Email preview"]').count(), 0);
+		assert.equal(await page.locator('#email-panel-senders .domain-purchase-panel').count(), 1);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/newsletter-studio-tablist.png' });
+		}
+
+		// 5. Membership management (`membership/+page.svelte`)
+		const membershipFixtureId = sharedHarness.registerFixture(buildMembershipFixture());
+		await gotoReady(
+			`${sharedHarness.origin}/__test/studio?shell=membership&id=${membershipFixtureId}`
+		);
+
+		const membershipTablist = '[role="tablist"][aria-label="Membership management views"]';
+		await assertTabListContract(page, membershipTablist);
+		await assertRovingKeyboardNavigation(page, membershipTablist, [
+			'membership-tab-members',
+			'membership-tab-program'
+		]);
+
+		if (saveScreenshots) {
+			await page.waitForTimeout(250);
+			await page.screenshot({ path: '/tmp/membership-manage-tablist.png' });
+		}
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
