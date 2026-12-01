@@ -951,7 +951,7 @@ async function admitDomainCheckoutOrderFallback({
 	const slotKey = `${checkoutMode}:${paramsDigest.slice(0, 32)}`;
 	const cusSlotKey = `customer:${effectiveCusDigest.slice(0, 32)}`;
 
-	for (let attempt = 0; attempt < 3; attempt += 1) {
+	for (let attempt = 0; attempt < 5; attempt += 1) {
 		const { data: attachedDomain, error: attachedDomainError } = await serviceSupabase
 			.from('group_site_domains')
 			.select('id,group_id')
@@ -991,9 +991,15 @@ async function admitDomainCheckoutOrderFallback({
 
 		const allDomainOrders = Array.isArray(domainOrders) ? domainOrders : [];
 		for (const row of allDomainOrders) {
+			const otherStatus = cleanLower(row?.status);
+			const isOtherAmbiguousPaidFailure =
+				otherStatus === 'failed' &&
+				Boolean(cleanText(row?.paid_at)) &&
+				(Boolean(cleanText(row?.vercel_order_id)) ||
+					row?.price_snapshot?.registrar_reconcile_required === true);
 			if (
 				cleanText(row?.group_id) !== cleanText(groupId) &&
-				['paid', 'registering', 'registered'].includes(cleanLower(row?.status))
+				(['paid', 'registering', 'registered'].includes(otherStatus) || isOtherAmbiguousPaidFailure)
 			) {
 				return {
 					ok: false,
@@ -1058,6 +1064,8 @@ async function admitDomainCheckoutOrderFallback({
 				pointer_signature: 'none:none',
 				prior_payment_intent_id: null,
 				prior_checkout_session_id: null,
+				in_flight: true,
+				concurrent_in_flight: false,
 				idempotency_keys: {
 					[slotKey]: initialStripeKey,
 					[cusSlotKey]: initialCusKey
@@ -1105,6 +1113,7 @@ async function admitDomainCheckoutOrderFallback({
 			return {
 				ok: true,
 				reusedOrder: false,
+				concurrentInFlight: false,
 				priorStatus: null,
 				priorPaymentIntentId: null,
 				priorCheckoutSessionId: null,
@@ -1131,10 +1140,15 @@ async function admitDomainCheckoutOrderFallback({
 				: {};
 		const prevEpoch = Math.max(0, Number(prevAdmission.epoch) || 0);
 		const prevSig = cleanText(prevAdmission.pointer_signature);
+		const prevAdmittedMs = Date.parse(cleanText(prevAdmission.admitted_at));
+		const prevInFlightFresh =
+			prevAdmission.in_flight === true &&
+			(!Number.isFinite(prevAdmittedMs) || Date.parse(nowIso) - prevAdmittedMs < 5 * 60 * 1000);
 		const keepEpoch =
 			prevEpoch >= 1 &&
 			prevSig === pointerSig &&
-			['checkout_pending', 'quoted'].includes(priorStatus || '');
+			['checkout_pending', 'quoted'].includes(priorStatus || '') &&
+			prevInFlightFresh;
 		const epoch = keepEpoch ? prevEpoch : prevEpoch + 1;
 		const existingKeys =
 			keepEpoch &&
@@ -1142,6 +1156,11 @@ async function admitDomainCheckoutOrderFallback({
 			typeof prevAdmission.idempotency_keys === 'object'
 				? { ...prevAdmission.idempotency_keys }
 				: {};
+		const concurrentInFlight = Boolean(
+			keepEpoch &&
+			(prevAdmission.concurrent_in_flight === true ||
+				!Object.prototype.hasOwnProperty.call(existingKeys, slotKey))
+		);
 		const orderIdText = cleanText(existing.id);
 		const stripeIdempotencyKey =
 			cleanText(existingKeys[slotKey]) ||
@@ -1157,6 +1176,8 @@ async function admitDomainCheckoutOrderFallback({
 			pointer_signature: pointerSig,
 			prior_payment_intent_id: priorPaymentIntentId,
 			prior_checkout_session_id: priorCheckoutSessionId,
+			in_flight: true,
+			concurrent_in_flight: concurrentInFlight,
 			idempotency_keys: existingKeys,
 			admitted_at: nowIso
 		};
@@ -1164,22 +1185,32 @@ async function admitDomainCheckoutOrderFallback({
 			existing.price_snapshot && typeof existing.price_snapshot === 'object'
 				? existing.price_snapshot
 				: {};
+		const hasPriorStripePointer = Boolean(priorPaymentIntentId || priorCheckoutSessionId);
+		const nextSnapshot = hasPriorStripePointer
+			? {
+					...baseSnapshot,
+					checkout_admission: checkoutAdmission
+				}
+			: {
+					...baseSnapshot,
+					quote,
+					fees,
+					checkout_admission: checkoutAdmission
+				};
 
 		let admitUpdate = serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
 				status: 'checkout_pending',
-				price_snapshot: {
-					...baseSnapshot,
-					quote,
-					fees,
-					checkout_admission: checkoutAdmission
-				},
+				price_snapshot: nextSnapshot,
 				updated_at: nowIso
 			})
 			.eq('id', existing.id)
 			.eq('status', existing.status)
 			.is('paid_at', null);
+		admitUpdate = cleanText(existing.updated_at)
+			? admitUpdate.eq('updated_at', cleanText(existing.updated_at))
+			: admitUpdate.is('updated_at', null);
 		admitUpdate = priorPaymentIntentId
 			? admitUpdate.eq('stripe_payment_intent_id', priorPaymentIntentId)
 			: admitUpdate.is('stripe_payment_intent_id', null);
@@ -1204,6 +1235,7 @@ async function admitDomainCheckoutOrderFallback({
 		return {
 			ok: true,
 			reusedOrder: true,
+			concurrentInFlight,
 			priorStatus,
 			priorPaymentIntentId,
 			priorCheckoutSessionId,
@@ -1300,6 +1332,9 @@ async function admitDomainCheckoutOrder(options) {
 			return {
 				ok: true,
 				reusedOrder: rpcData.reused_order === true,
+				concurrentInFlight:
+					rpcData.concurrent_in_flight === true ||
+					rpcData.checkout_admission?.concurrent_in_flight === true,
 				priorStatus: cleanLower(rpcData.prior_status) || null,
 				priorPaymentIntentId: cleanText(rpcData.prior_payment_intent_id) || null,
 				priorCheckoutSessionId: cleanText(rpcData.prior_checkout_session_id) || null,
@@ -1558,7 +1593,8 @@ export async function createDomainCheckoutForGroup({
 		stripe,
 		priorCheckoutSessionId: admission.priorCheckoutSessionId,
 		priorStripeOptions,
-		allowInPlaceSessionReuse: sameConnectedAccount && !hasCrossModeSessionRace,
+		allowInPlaceSessionReuse:
+			sameConnectedAccount && !hasCrossModeSessionRace && !admission.concurrentInFlight,
 		expectedTotalCents: fees.purchase.totalCents,
 		expectedEmail: contactInformation.email || ''
 	});
@@ -1660,6 +1696,12 @@ export async function createDomainCheckoutForGroup({
 		admission.order?.price_snapshot && typeof admission.order.price_snapshot === 'object'
 			? admission.order.price_snapshot
 			: {};
+	const admittedSessionUpdatedMs = Date.parse(cleanText(admission.order?.updated_at));
+	const settledSessionUpdatedAtIso = new Date(
+		Number.isFinite(admittedSessionUpdatedMs)
+			? Math.max(Date.now(), admittedSessionUpdatedMs + 1)
+			: Date.now()
+	).toISOString();
 	const rowPayload = {
 		group_id: group.id,
 		requested_domain: domain,
@@ -1675,7 +1717,12 @@ export async function createDomainCheckoutForGroup({
 			...baseSnapshot,
 			quote,
 			fees,
-			checkout_admission: admission.checkoutAdmission
+			checkout_admission: {
+				...admission.checkoutAdmission,
+				in_flight: false,
+				concurrent_in_flight: false,
+				settled_at: settledSessionUpdatedAtIso
+			}
 		},
 		stripe_connected_account_id: stripeConnectedAccountId,
 		stripe_checkout_session_id: session.id,
@@ -1684,7 +1731,7 @@ export async function createDomainCheckoutForGroup({
 		receipt_email: contactInformation.email || null,
 		last_error: null,
 		created_by_user_id: userId || admission.order?.created_by_user_id || null,
-		updated_at: new Date().toISOString()
+		updated_at: settledSessionUpdatedAtIso
 	};
 
 	let updateQuery = applyPriorPointerFilters(
@@ -1898,7 +1945,7 @@ export async function createDomainPaymentIntentForGroup({
 
 	/** @type {any} */
 	let customer = null;
-	if (sameConnectedAccount && admission.priorCustomerId) {
+	if (sameConnectedAccount && admission.priorCustomerId && !admission.concurrentInFlight) {
 		try {
 			const updatedCustomer = await stripe.customers.update(
 				admission.priorCustomerId,
@@ -1941,6 +1988,7 @@ export async function createDomainPaymentIntentForGroup({
 	const canUpdateExistingIntentInPlace = Boolean(
 		sameConnectedAccount &&
 		!hasCrossModeIntentRace &&
+		!admission.concurrentInFlight &&
 		existingIntent &&
 		UPDATABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) &&
 		(!existingIntentCustomerId || existingIntentCustomerId === cleanText(customer.id))
@@ -1976,7 +2024,11 @@ export async function createDomainPaymentIntentForGroup({
 						'Payment for this domain is already processing. Refresh to check registration status.'
 				};
 			}
-			if (refreshedStatus === 'canceled' || refreshedStatus === 'requires_action') {
+			if (
+				refreshedStatus === 'canceled' ||
+				refreshedStatus === 'requires_action' ||
+				refreshedStatus === 'requires_confirmation'
+			) {
 				return {
 					ok: false,
 					status: 409,
@@ -2064,6 +2116,12 @@ export async function createDomainPaymentIntentForGroup({
 		admission.order?.price_snapshot && typeof admission.order.price_snapshot === 'object'
 			? admission.order.price_snapshot
 			: {};
+	const admittedIntentUpdatedMs = Date.parse(cleanText(admission.order?.updated_at));
+	const settledIntentUpdatedAtIso = new Date(
+		Number.isFinite(admittedIntentUpdatedMs)
+			? Math.max(Date.now(), admittedIntentUpdatedMs + 1)
+			: Date.now()
+	).toISOString();
 	const rowPayload = {
 		group_id: group.id,
 		requested_domain: domain,
@@ -2079,7 +2137,12 @@ export async function createDomainPaymentIntentForGroup({
 			...baseSnapshot,
 			quote,
 			fees,
-			checkout_admission: admission.checkoutAdmission
+			checkout_admission: {
+				...admission.checkoutAdmission,
+				in_flight: false,
+				concurrent_in_flight: false,
+				settled_at: settledIntentUpdatedAtIso
+			}
 		},
 		stripe_connected_account_id: stripeConnectedAccountId,
 		stripe_payment_intent_id: paymentIntent.id,
@@ -2088,7 +2151,7 @@ export async function createDomainPaymentIntentForGroup({
 		receipt_email: contactInformation.email || null,
 		last_error: null,
 		created_by_user_id: userId || admission.order?.created_by_user_id || null,
-		updated_at: new Date().toISOString()
+		updated_at: settledIntentUpdatedAtIso
 	};
 
 	let updateQuery = applyPriorPointerFilters(
@@ -3703,6 +3766,9 @@ async function executeVerifiedDomainOrderRefund({
 		: new Date();
 	const refundedAtIso = nowDate.toISOString();
 
+	const hadPriorPendingRefund = claimedOrder?.price_snapshot?.refund_pending === true;
+	const priorRecordedSucceededCents = toCents(claimedOrder?.price_snapshot?.refund?.refunded_cents);
+
 	/**
 	 * @param {any} intentObj
 	 * @param {any[] | null} listedItems
@@ -3710,8 +3776,23 @@ async function executeVerifiedDomainOrderRefund({
 	const summarizeRefundTotals = (intentObj, listedItems) => {
 		const intentRefunded = toCents(intentObj?.amount_refunded);
 		if (!Array.isArray(listedItems)) {
+			if (hadPriorPendingRefund) {
+				const safeSucceeded = Math.min(intentRefunded, priorRecordedSucceededCents);
+				return {
+					succeededCents: safeSucceeded,
+					inFlightCents: Math.max(0, intentRefunded - safeSucceeded),
+					latestRefund: null
+				};
+			}
 			return {
 				succeededCents: intentRefunded,
+				inFlightCents: 0,
+				latestRefund: null
+			};
+		}
+		if (listedItems.length === 0) {
+			return {
+				succeededCents: hadPriorPendingRefund ? 0 : intentRefunded,
 				inFlightCents: 0,
 				latestRefund: null
 			};
@@ -3734,7 +3815,7 @@ async function executeVerifiedDomainOrderRefund({
 			}
 		}
 		return {
-			succeededCents: Math.max(succeededFromList, Math.max(0, intentRefunded - inFlightFromList)),
+			succeededCents: succeededFromList,
 			inFlightCents: inFlightFromList,
 			latestRefund: newestInFlight || newestSucceeded || null
 		};
@@ -3743,9 +3824,10 @@ async function executeVerifiedDomainOrderRefund({
 	/** @type {any[] | null} */
 	let listedRefundItems = null;
 	if (typeof stripe?.refunds?.list === 'function') {
-		const existingRefunds = await stripe.refunds
-			.list({ payment_intent: paymentIntentId, limit: 100 }, stripeOptions)
-			.catch(() => null);
+		const existingRefunds = await stripe.refunds.list(
+			{ payment_intent: paymentIntentId, limit: 100 },
+			stripeOptions
+		);
 		if (existingRefunds && Array.isArray(existingRefunds.data)) {
 			listedRefundItems = existingRefunds.data;
 		}
@@ -3815,9 +3897,10 @@ async function executeVerifiedDomainOrderRefund({
 			/** @type {any[] | null} */
 			let refreshedListItems = null;
 			if (typeof stripe?.refunds?.list === 'function') {
-				const refreshedList = await stripe.refunds
-					.list({ payment_intent: paymentIntentId, limit: 100 }, stripeOptions)
-					.catch(() => null);
+				const refreshedList = await stripe.refunds.list(
+					{ payment_intent: paymentIntentId, limit: 100 },
+					stripeOptions
+				);
 				if (refreshedList && Array.isArray(refreshedList.data)) {
 					refreshedListItems = refreshedList.data;
 				}

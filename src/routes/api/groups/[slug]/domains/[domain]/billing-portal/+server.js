@@ -10,12 +10,13 @@ export async function POST({ cookies, params, url }) {
 		.trim()
 		.toLowerCase();
 	try {
-		const { data: domainRow } = await auth.serviceSupabase
+		const { data: domainRow, error: domainError } = await auth.serviceSupabase
 			.from('group_site_domains')
 			.select('*')
 			.eq('group_id', auth.group.id)
 			.eq('domain', domainName)
 			.maybeSingle();
+		if (domainError) throw Object.assign(domainError, { status: 500 });
 		if (!domainRow) return json({ error: 'Domain not found.' }, { status: 404 });
 
 		const billingPortalUrl = await createDomainBillingPortalSession({

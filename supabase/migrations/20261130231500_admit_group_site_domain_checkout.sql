@@ -142,11 +142,16 @@ declare
 	v_existing_admission jsonb;
 	v_prev_epoch integer;
 	v_prev_sig text;
+	v_prev_in_flight boolean := false;
+	v_prev_admitted_at timestamptz := null;
+	v_keep_epoch boolean := false;
+	v_concurrent_in_flight boolean := false;
 	v_epoch integer;
 	v_keys jsonb;
 	v_stripe_idem_key text;
 	v_customer_idem_key text;
 	v_admission jsonb;
+	v_next_snapshot jsonb;
 	v_effective_now timestamptz;
 begin
 	if v_group_id is null or v_domain = '' then
@@ -195,7 +200,17 @@ begin
 	from public.group_site_domain_orders o
 	where lower(trim(o.requested_domain)) = v_domain
 		and o.group_id <> v_group_id
-		and o.status in ('paid', 'registering', 'registered')
+		and (
+			o.status in ('paid', 'registering', 'registered')
+			or (
+				o.status = 'failed'
+				and o.paid_at is not null
+				and (
+					o.vercel_order_id is not null
+					or o.price_snapshot->'registrar_reconcile_required' = 'true'::jsonb
+				)
+			)
+		)
 	for update;
 
 	if found then
@@ -272,6 +287,8 @@ begin
 			'pointer_signature', v_pointer_sig,
 			'prior_payment_intent_id', null,
 			'prior_checkout_session_id', null,
+			'in_flight', true,
+			'concurrent_in_flight', false,
 			'idempotency_keys', v_keys,
 			'admitted_at', to_jsonb(v_now)
 		);
@@ -326,6 +343,7 @@ begin
 		return jsonb_build_object(
 			'ok', true,
 			'reused_order', false,
+			'concurrent_in_flight', false,
 			'prior_status', null,
 			'prior_payment_intent_id', null,
 			'prior_checkout_session_id', null,
@@ -352,19 +370,40 @@ begin
 	end;
 	v_prev_epoch := greatest(coalesce((v_existing_admission->>'epoch')::integer, 0), 0);
 	v_prev_sig := coalesce(v_existing_admission->>'pointer_signature', '');
+	v_prev_in_flight := case
+		when jsonb_typeof(v_existing_admission->'in_flight') = 'boolean'
+			then (v_existing_admission->>'in_flight')::boolean
+		else false
+	end;
+	begin
+		v_prev_admitted_at := nullif(trim(coalesce(v_existing_admission->>'admitted_at', '')), '')::timestamptz;
+	exception when others then
+		v_prev_admitted_at := null;
+	end;
 
-	if v_prev_epoch >= 1
+	v_keep_epoch := v_prev_epoch >= 1
 		and v_prev_sig = v_pointer_sig
 		and v_existing.status in ('checkout_pending', 'quoted')
-	then
+		and v_prev_in_flight
+		and (v_prev_admitted_at is null or v_prev_admitted_at > v_now - interval '5 minutes');
+
+	if v_keep_epoch then
 		v_epoch := v_prev_epoch;
 		v_keys := case
 			when jsonb_typeof(v_existing_admission->'idempotency_keys') = 'object'
 				then v_existing_admission->'idempotency_keys'
 			else '{}'::jsonb
 		end;
+		v_concurrent_in_flight := (
+			case
+				when jsonb_typeof(v_existing_admission->'concurrent_in_flight') = 'boolean'
+					then (v_existing_admission->>'concurrent_in_flight')::boolean
+				else false
+			end
+		) or not (v_keys ? v_slot_key);
 	else
 		v_epoch := v_prev_epoch + 1;
+		v_concurrent_in_flight := false;
 		v_keys := '{}'::jsonb;
 	end if;
 
@@ -380,20 +419,29 @@ begin
 		v_keys := v_keys || jsonb_build_object(v_cus_slot_key, v_customer_idem_key);
 	end if;
 
-	v_effective_now := greatest(v_now, coalesce(v_existing.updated_at + interval '1 microsecond', v_now));
+	v_effective_now := greatest(v_now, coalesce(v_existing.updated_at + interval '1 millisecond', v_now));
 	v_admission := jsonb_build_object(
 		'epoch', v_epoch,
 		'pointer_signature', v_pointer_sig,
 		'prior_payment_intent_id', v_prior_pi,
 		'prior_checkout_session_id', v_prior_cs,
+		'in_flight', true,
+		'concurrent_in_flight', v_concurrent_in_flight,
 		'idempotency_keys', v_keys,
 		'admitted_at', to_jsonb(v_effective_now)
 	);
 
+	if v_prior_pi is null and v_prior_cs is null then
+		v_next_snapshot := (coalesce(v_existing.price_snapshot, '{}'::jsonb) || v_quote_snapshot)
+			|| jsonb_build_object('checkout_admission', v_admission);
+	else
+		v_next_snapshot := coalesce(v_existing.price_snapshot, '{}'::jsonb)
+			|| jsonb_build_object('checkout_admission', v_admission);
+	end if;
+
 	update public.group_site_domain_orders
 	set status = 'checkout_pending',
-		price_snapshot = (coalesce(v_existing.price_snapshot, '{}'::jsonb) || v_quote_snapshot)
-			|| jsonb_build_object('checkout_admission', v_admission),
+		price_snapshot = v_next_snapshot,
 		updated_at = v_effective_now
 	where id = v_existing.id
 	returning * into v_order;
@@ -401,6 +449,7 @@ begin
 	return jsonb_build_object(
 		'ok', true,
 		'reused_order', true,
+		'concurrent_in_flight', v_concurrent_in_flight,
 		'prior_status', v_existing.status,
 		'prior_payment_intent_id', v_prior_pi,
 		'prior_checkout_session_id', v_prior_cs,

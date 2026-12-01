@@ -3932,15 +3932,24 @@ test('recoverOrRefundDomainOrder preserves retryable state on pending/partial re
 		]
 	});
 
+	/** @type {string | null} */
+	let failListOnceMessage = null;
+	/** @type {number | null} */
+	let forceIntentAmountRefundedOnce = null;
+
 	const stripeStub = {
 		paymentIntents: {
 			async retrieve(/** @type {string} */ id) {
-				const activeRefunded = stripeRefundRows
+				let activeRefunded = stripeRefundRows
 					.filter(
 						(entry) =>
 							entry.payment_intent === id && ['succeeded', 'pending'].includes(entry.status)
 					)
 					.reduce((sum, entry) => sum + entry.amount, 0);
+				if (forceIntentAmountRefundedOnce !== null) {
+					activeRefunded = forceIntentAmountRefundedOnce;
+					forceIntentAmountRefundedOnce = null;
+				}
 				return {
 					id,
 					status: 'succeeded',
@@ -3959,6 +3968,13 @@ test('recoverOrRefundDomainOrder preserves retryable state on pending/partial re
 		},
 		refunds: {
 			async list(/** @type {{ payment_intent: string }} */ { payment_intent }) {
+				if (failListOnceMessage) {
+					const msg = failListOnceMessage;
+					failListOnceMessage = null;
+					const err = /** @type {any} */ (new Error(msg));
+					err.statusCode = 503;
+					throw err;
+				}
 				return {
 					data: stripeRefundRows.filter((entry) => entry.payment_intent === payment_intent)
 				};
@@ -4048,13 +4064,36 @@ test('recoverOrRefundDomainOrder preserves retryable state on pending/partial re
 	assert.equal(finalizeBlockedAfterRefund.reason, 'already_terminal');
 	assert.equal(buyCalls, 0);
 
-	// 3. If the pending refund later fails at Stripe, the next recovery issues a replacement refund;
-	// once succeeded covers the full 1576 cents, status transitions to 'refunded' with escaped HTML email.
+	// 2b. Transient stripe.refunds.list 503 failure while refund_pending=true and paymentIntent.amount_refunded=1576
+	// must propagate and preserve retryable status='failed' (refund_pending=true) instead of trusting amount_refunded.
+	failListOnceMessage = 'Stripe refunds.list temporarily unavailable (503)';
+	await assert.rejects(
+		() =>
+			recoverOrRefundDomainOrder({
+				serviceSupabase: supabase,
+				groupId: group.id,
+				orderId: 'ord-pending-ref-1',
+				mode: 'auto',
+				deps
+			}),
+		/temporarily unavailable/
+	);
+	const stillPendingAfterListError = supabase.tables.group_site_domain_orders.find(
+		(row) => row.id === 'ord-pending-ref-1'
+	);
+	assert.equal(stillPendingAfterListError.status, 'failed');
+	assert.equal(stillPendingAfterListError.price_snapshot.refund_pending, true);
+	assert.equal(sentEmails.length, 0);
+
+	// 3. If the pending refund later fails at Stripe (even if paymentIntents.retrieve briefly saw stale
+	// amount_refunded=1576 milliseconds before refunds.list saw status='failed'), the next recovery issues
+	// a replacement refund; once succeeded covers the full 1576 cents, status transitions to 'refunded'.
 	const pendingStripeRefund = stripeRefundRows.find(
 		(row) => row.payment_intent === 'intent-pending-1'
 	);
 	assert.ok(pendingStripeRefund);
 	pendingStripeRefund.status = 'failed';
+	forceIntentAmountRefundedOnce = 1576;
 	nextCreateStatus = 'succeeded';
 	const settledAfterFailure = await recoverOrRefundDomainOrder({
 		serviceSupabase: supabase,
@@ -4304,6 +4343,8 @@ test(
 			let seq = 1;
 			/** @type {((kind: 'pi' | 'cs', domain: string, options: any) => Promise<void>) | null} */
 			let onStripeCreateHook = null;
+			/** @type {((kind: 'pi' | 'cs', id: string) => Promise<void>) | null} */
+			let onStripeRetrieveHook = null;
 
 			const stripePgDouble = {
 				customers: {
@@ -4333,6 +4374,9 @@ test(
 				},
 				paymentIntents: {
 					async retrieve(/** @type {string} */ id) {
+						if (onStripeRetrieveHook) {
+							await onStripeRetrieveHook('pi', id);
+						}
 						if (!stripeIntents[id]) {
 							const err = /** @type {any} */ (new Error('No such payment_intent'));
 							err.code = 'resource_missing';
@@ -4395,6 +4439,9 @@ test(
 				checkout: {
 					sessions: {
 						async retrieve(/** @type {string} */ id) {
+							if (onStripeRetrieveHook) {
+								await onStripeRetrieveHook('cs', id);
+							}
 							if (!stripeSessions[id]) {
 								const err = /** @type {any} */ (new Error('No such checkout.session'));
 								err.code = 'resource_missing';
@@ -4847,6 +4894,12 @@ test(
 				const seededPiId = seededPiRes.paymentIntentId;
 				assert.equal(stripeIntents[seededPiId].status, 'requires_payment_method');
 
+				const mixedInplaceBarrier = createBarrier(2);
+				onStripeRetrieveHook = async (kind, id) => {
+					if (kind === 'pi' && id === seededPiId) {
+						await mixedInplaceBarrier();
+					}
+				};
 				const [inplacePiSettled, replaceCsSettled] = await Promise.allSettled([
 					createDomainPaymentIntentForGroup({
 						serviceSupabase: pgSupabase,
@@ -4865,6 +4918,7 @@ test(
 						deps: pgDeps
 					})
 				]);
+				onStripeRetrieveHook = null;
 				const inplacePiVal =
 					inplacePiSettled.status === 'fulfilled' ? inplacePiSettled.value : null;
 				const piWonInplace = Boolean(inplacePiVal?.ok);
@@ -4882,6 +4936,159 @@ test(
 					);
 				}
 			}
+
+			// 5e. Same-mode divergent race on an existing requires_payment_method PaymentIntent:
+			// prevents a losing request from mutating the winner's Stripe Customer / PaymentIntent in place,
+			// while still allowing clean sequential in-place edits once the flight settles.
+			const contactThird = {
+				...validContact,
+				firstName: 'Jordan',
+				email: 'jordan-chair@desertspokes.org'
+			};
+			const seededSameModePi = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'pg-inplace-pi-race.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: pgDeps
+			});
+			assert.equal(seededSameModePi.ok, true);
+			if (seededSameModePi.ok) {
+				const seededSameModePiId = seededSameModePi.paymentIntentId;
+				const sameModePiBarrier = createBarrier(2);
+				onStripeRetrieveHook = async (kind, id) => {
+					if (kind === 'pi' && id === seededSameModePiId) {
+						await sameModePiBarrier();
+					}
+				};
+				const [racePiAlt, racePiThird] = await Promise.all([
+					createDomainPaymentIntentForGroup({
+						serviceSupabase: pgSupabase,
+						group,
+						userId,
+						payload: { domain: 'pg-inplace-pi-race.bike', contactInformation: contactAlt },
+						url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+						deps: pgDeps
+					}),
+					createDomainPaymentIntentForGroup({
+						serviceSupabase: pgSupabase,
+						group,
+						userId,
+						payload: { domain: 'pg-inplace-pi-race.bike', contactInformation: contactThird },
+						url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+						deps: pgDeps
+					})
+				]);
+				onStripeRetrieveHook = null;
+				const sameModePiWinners = [racePiAlt, racePiThird].filter((res) => res.ok);
+				const sameModePiLosers = [racePiAlt, racePiThird].filter((res) => !res.ok);
+				assert.equal(sameModePiWinners.length, 1, 'expected 1 winner on concurrent PI edit race');
+				assert.equal(sameModePiLosers.length, 1, 'expected 1 loser on concurrent PI edit race');
+				assert.equal(sameModePiLosers[0].status, 409);
+
+				const sameModePiRow = JSON.parse(
+					runPgSqlSync(
+						testDbUrl,
+						`select row_to_json(t)::text from public.group_site_domain_orders t where requested_domain = 'pg-inplace-pi-race.bike';`
+					)
+				);
+				assert.equal(sameModePiRow.stripe_payment_intent_id, sameModePiWinners[0].paymentIntentId);
+				assert.equal(sameModePiRow.price_snapshot?.checkout_admission?.in_flight, false);
+				const winningStripePi = stripeIntents[sameModePiRow.stripe_payment_intent_id];
+				const winningStripeCustomer = stripeCustomers[sameModePiRow.stripe_customer_id];
+				assert.equal(winningStripePi?.status, 'requires_payment_method');
+				assert.equal(winningStripePi?.customer, sameModePiRow.stripe_customer_id);
+				assert.equal(winningStripePi?.receipt_email, sameModePiRow.receipt_email);
+				assert.equal(winningStripeCustomer?.email, sameModePiRow.receipt_email);
+
+				// Sequential follow-up edit after settlement updates in-place cleanly and advances epoch.
+				const prevEpochAfterRace = sameModePiRow.price_snapshot?.checkout_admission?.epoch;
+				const sequentialFollowup = await createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-inplace-pi-race.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: pgDeps
+				});
+				assert.equal(sequentialFollowup.ok, true);
+				if (sequentialFollowup.ok) {
+					assert.equal(
+						sequentialFollowup.paymentIntentId,
+						sameModePiWinners[0].paymentIntentId,
+						'sequential edit after settlement reuses live PaymentIntent in place'
+					);
+					assert.equal(
+						sequentialFollowup.order.price_snapshot?.checkout_admission?.epoch,
+						prevEpochAfterRace + 1
+					);
+				}
+			}
+
+			// 5f. Hosted Checkout ABA race on an existing open Checkout.Session:
+			// racing a same-email reuse against an email-change replacement elects strictly 1 winner with an open session.
+			const seededAbaCs = await createDomainCheckoutForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'pg-inplace-cs-race.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+				deps: pgDeps
+			});
+			const seededAbaCsId = seededAbaCs.order.stripe_checkout_session_id;
+			assert.ok(seededAbaCsId);
+			const abaCsBarrier = createBarrier(2);
+			onStripeRetrieveHook = async (kind, id) => {
+				if (kind === 'cs' && id === seededAbaCsId) {
+					await abaCsBarrier();
+				}
+			};
+			const [abaCsReuseSettled, abaCsReplaceSettled] = await Promise.allSettled([
+				createDomainCheckoutForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-inplace-cs-race.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps: pgDeps
+				}),
+				createDomainCheckoutForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'pg-inplace-cs-race.bike', contactInformation: contactAlt },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps: pgDeps
+				})
+			]);
+			onStripeRetrieveHook = null;
+			const abaCsWinners = [abaCsReuseSettled, abaCsReplaceSettled].filter(
+				(res) => res.status === 'fulfilled'
+			);
+			const abaCsLosers = [abaCsReuseSettled, abaCsReplaceSettled].filter(
+				(res) => res.status === 'rejected'
+			);
+			assert.equal(abaCsWinners.length, 1, 'strictly 1 winner on Hosted Checkout ABA race');
+			assert.equal(abaCsLosers.length, 1, 'strictly 1 loser on Hosted Checkout ABA race');
+			assert.equal(
+				/** @type {any} */ (/** @type {PromiseRejectedResult} */ (abaCsLosers[0]).reason)?.status,
+				409
+			);
+			const abaWinnerOrder = /** @type {PromiseFulfilledResult<any>} */ (abaCsWinners[0]).value
+				.order;
+			const abaPgRow = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where requested_domain = 'pg-inplace-cs-race.bike';`
+				)
+			);
+			assert.equal(abaPgRow.stripe_checkout_session_id, abaWinnerOrder.stripe_checkout_session_id);
+			assert.equal(
+				stripeSessions[abaPgRow.stripe_checkout_session_id]?.status,
+				'open',
+				'winning Hosted Checkout session must remain open (never expired)'
+			);
 		} finally {
 			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
 		}
