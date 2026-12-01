@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
 import { reconcileRiderSafetyData } from './roadIdProfile.js';
 import { buildVolunteerSignupStats, loadVolunteerEventBundle } from './volunteerEventBundle.js';
 
@@ -43,11 +46,15 @@ function createDefaultRouteState() {
 	};
 }
 
-/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData, supabaseFactory: ((token: string | null) => any) | null }} */
+/** @type {{ state: RouteTestState, reconcileRiderSafetyData: typeof reconcileRiderSafetyData, supabaseFactory: ((token: string | null) => any) | null, errorPageState: { status: number, error: { message: string } | null } }} */
 const routeMocks = {
 	state: createDefaultRouteState(),
 	reconcileRiderSafetyData,
-	supabaseFactory: null
+	supabaseFactory: null,
+	errorPageState: {
+		status: 500,
+		error: null
+	}
 };
 
 /** @type {Record<string, any>} */ (globalThis).__VOLUNTEER_BUNDLE_TEST_MOCKS__ = routeMocks;
@@ -57,9 +64,13 @@ const VIRTUAL_SPONSORSHIPS_URL = 'virtual:volunteer-bundle-test-sponsorships';
 const VIRTUAL_ROAD_ID_URL = 'virtual:volunteer-bundle-test-road-id';
 const VIRTUAL_HOST_DIR_URL = 'virtual:volunteer-bundle-test-host-dir';
 const VIRTUAL_SUPABASE_URL = 'virtual:volunteer-bundle-test-supabase';
+const VIRTUAL_APP_STATE_URL = 'virtual:volunteer-bundle-test-app-state';
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
+		if (specifier === '$app/state') {
+			return { shortCircuit: true, url: VIRTUAL_APP_STATE_URL };
+		}
 		if (context.parentURL?.includes('/node_modules/')) {
 			return nextResolve(specifier, context);
 		}
@@ -155,6 +166,24 @@ registerHooks({
 				].join('\n')
 			};
 		}
+		if (url === VIRTUAL_APP_STATE_URL) {
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source:
+					'export const page = { get status() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.errorPageState.status; }, get error() { return globalThis.__VOLUNTEER_BUNDLE_TEST_MOCKS__.errorPageState.error; } };'
+			};
+		}
+		if (url.startsWith('file://') && url.endsWith('.svelte')) {
+			const filename = fileURLToPath(url);
+			const source = readFileSync(filename, 'utf8');
+			const compiled = compile(source, { filename, generate: 'server' });
+			return {
+				format: 'module',
+				shortCircuit: true,
+				source: compiled.js.code
+			};
+		}
 		return nextLoad(url, context);
 	}
 });
@@ -164,6 +193,7 @@ const { load: loadDetail, _loadVolunteerEvent } =
 const { load: loadManage } = await import('../../routes/volunteer/[slug]/manage/+page.server.js');
 const { load: loadEdit } = await import('../../routes/volunteer/[slug]/edit/+page.server.js');
 const { GET: getApiV1 } = await import('../../routes/api/v1/[...table]/+server.js');
+const { default: ErrorBoundaryPage } = await import('../../routes/+error.svelte');
 
 /**
  * @param {(url: string) => { status?: number, ok?: boolean, body?: any } | undefined} responder
@@ -221,6 +251,43 @@ async function captureConsoleWarn(fn) {
 	} finally {
 		console.warn = origWarn;
 	}
+}
+
+/**
+ * @param {() => Promise<any>} fn
+ */
+async function captureConsoleWarnRejection(fn) {
+	/** @type {any[][]} */
+	const warnings = [];
+	const origWarn = console.warn;
+	console.warn = (...args) => {
+		warnings.push(args);
+	};
+	try {
+		await fn();
+	} catch (err) {
+		return { error: /** @type {any} */ (err), warnings };
+	} finally {
+		console.warn = origWarn;
+	}
+	throw new Error('Expected promise to reject, but it resolved');
+}
+
+/**
+ * Renders SvelteKit's `+error.svelte` boundary for a thrown `HttpError` to verify manager-visible HTML.
+ *
+ * @param {any} httpError
+ * @returns {string}
+ */
+function renderErrorBoundaryHtml(httpError) {
+	routeMocks.errorPageState = {
+		status: Number(httpError?.status) || 500,
+		error:
+			httpError?.body && typeof httpError.body === 'object'
+				? httpError.body
+				: { message: String(httpError?.message ?? '') }
+	};
+	return render(ErrorBoundaryPage).body;
 }
 
 /**
@@ -329,9 +396,10 @@ test('loadVolunteerEventBundle chunks shifts, signup shifts, signup responses, a
 	assert.equal(shiftCalls.length, 2);
 	for (const url of shiftCalls) {
 		const parsed = new URL(url, 'https://3fp.org');
-		assert.deepEqual(parsed.searchParams.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.deepEqual(parsed.searchParams.getAll('order'), ['id.asc']);
 		assert.equal(parsed.searchParams.get('limit'), '500');
 		assert.equal(parsed.searchParams.get('offset'), '0');
+		assert.equal(parsed.searchParams.get('count'), 'exact');
 	}
 
 	const signupShiftCalls = calls.filter((url) =>
@@ -455,10 +523,14 @@ function compareColumnValues(col, left, right) {
 			return leftTime < rightTime ? -1 : 1;
 		}
 	}
+	const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const leftStr = String(left ?? '');
 	const rightStr = String(right ?? '');
-	if (leftStr < rightStr) return -1;
-	if (leftStr > rightStr) return 1;
+	const bothUuids = col === 'id' && uuidRe.test(leftStr) && uuidRe.test(rightStr);
+	const normLeft = bothUuids ? leftStr.toLowerCase() : leftStr;
+	const normRight = bothUuids ? rightStr.toLowerCase() : rightStr;
+	if (normLeft < normRight) return -1;
+	if (normLeft > normRight) return 1;
 	return 0;
 }
 
@@ -502,11 +574,11 @@ function evaluatePostgrestCompoundFilter(row, expr, combinator = 'or') {
 
 /**
  * Minimal in-memory Supabase table mock wired into the real `/api/v1/[...table]/+server.js`
- * GET handler so MAX_RESULT_ROWS=500, MAX_OFFSET=10_000 clamping, `query.or(...)`, and
- * `searchParams.getAll('order')` are verified end-to-end.
+ * GET handler so MAX_RESULT_ROWS=500, MAX_OFFSET=10_000 clamping, `query.gt(...)`, `count=exact`,
+ * `query.or(...)`, and `searchParams.getAll('order')` are verified end-to-end.
  *
  * @param {Record<string, Record<string, any>[]>} tables
- * @param {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[] }>} queryLog
+ * @param {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} queryLog
  */
 function createInMemorySupabase(tables, queryLog) {
 	return {
@@ -515,18 +587,40 @@ function createInMemorySupabase(tables, queryLog) {
 			const filters = [];
 			/** @type {string[]} */
 			const orFilters = [];
+			/** @type {Array<[string, string]>} */
+			const gtFilters = [];
 			/** @type {Array<[string, boolean]>} */
 			const orders = [];
 			/** @type {[number, number] | null} */
 			let rangeBounds = null;
+			/** @type {string | null} */
+			let countMode = null;
 			let mode = 'many';
 
 			const builder = {
-				select() {
+				select(/** @type {string} */ _cols, /** @type {{ count?: string } | undefined} */ opts) {
+					countMode = opts?.count ?? null;
 					return builder;
 				},
 				eq(/** @type {string} */ col, /** @type {any} */ val) {
 					filters.push((row) => String(row[col]) === String(val));
+					return builder;
+				},
+				gt(/** @type {string} */ col, /** @type {any} */ val) {
+					gtFilters.push([col, String(val)]);
+					filters.push((row) => compareColumnValues(col, row[col], val) > 0);
+					return builder;
+				},
+				gte(/** @type {string} */ col, /** @type {any} */ val) {
+					filters.push((row) => compareColumnValues(col, row[col], val) >= 0);
+					return builder;
+				},
+				lt(/** @type {string} */ col, /** @type {any} */ val) {
+					filters.push((row) => compareColumnValues(col, row[col], val) < 0);
+					return builder;
+				},
+				lte(/** @type {string} */ col, /** @type {any} */ val) {
+					filters.push((row) => compareColumnValues(col, row[col], val) <= 0);
 					return builder;
 				},
 				in(/** @type {string} */ col, /** @type {any[]} */ vals) {
@@ -568,7 +662,9 @@ function createInMemorySupabase(tables, queryLog) {
 							table,
 							orders: [...orders],
 							range: rangeBounds,
-							orFilters: [...orFilters]
+							orFilters: [...orFilters],
+							gtFilters: [...gtFilters],
+							countMode
 						});
 						const source = tables[table];
 						if (!source) {
@@ -587,6 +683,7 @@ function createInMemorySupabase(tables, queryLog) {
 						}
 
 						let rows = source.filter((row) => filters.every((fn) => fn(row)));
+						const exactCount = countMode ? rows.length : null;
 						if (orders.length > 0) {
 							rows = [...rows].sort((a, b) => {
 								for (const [col, asc] of orders) {
@@ -604,18 +701,26 @@ function createInMemorySupabase(tables, queryLog) {
 							if (rows.length !== 1) {
 								return Promise.resolve({
 									data: null,
+									count: null,
 									error: { code: 'PGRST116', message: 'Not single' }
 								}).then(onFulfilled, onRejected);
 							}
-							return Promise.resolve({ data: rows[0], error: null }).then(onFulfilled, onRejected);
-						}
-						if (mode === 'maybeSingle') {
-							return Promise.resolve({ data: rows[0] ?? null, error: null }).then(
+							return Promise.resolve({ data: rows[0], count: exactCount, error: null }).then(
 								onFulfilled,
 								onRejected
 							);
 						}
-						return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+						if (mode === 'maybeSingle') {
+							return Promise.resolve({
+								data: rows[0] ?? null,
+								count: exactCount,
+								error: null
+							}).then(onFulfilled, onRejected);
+						}
+						return Promise.resolve({ data: rows, count: exactCount, error: null }).then(
+							onFulfilled,
+							onRejected
+						);
 					} catch (err) {
 						return Promise.reject(err).then(onFulfilled, onRejected);
 					}
@@ -661,7 +766,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 	}
 	const shuffledDbShifts = [...canonicalShifts].reverse();
 
-	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[] }>} */
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} */
 	const queryLog = [];
 	/** @type {string[]} */
 	const apiCalls = [];
@@ -731,32 +836,27 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 
 		const page0Params = new URL(shiftUrls[0], 'https://3fp.org').searchParams;
 		const page1Params = new URL(shiftUrls[1], 'https://3fp.org').searchParams;
-		assert.deepEqual(page0Params.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.deepEqual(page0Params.getAll('order'), ['id.asc']);
 		assert.equal(page0Params.get('limit'), '500');
 		assert.equal(page0Params.get('offset'), '0');
-		assert.equal(page0Params.get('or'), null);
-		assert.deepEqual(page1Params.getAll('order'), ['starts_at.asc', 'id.asc']);
+		assert.equal(page0Params.get('count'), 'exact');
+		assert.equal(page0Params.get('id'), null);
+		assert.deepEqual(page1Params.getAll('order'), ['id.asc']);
 		assert.equal(page1Params.get('limit'), '500');
 		assert.equal(page1Params.get('offset'), '0');
-		assert.equal(
-			page1Params.get('or'),
-			`(starts_at.gt."${sharedBoundaryIso}",and(starts_at.eq."${sharedBoundaryIso}",id.gt."${canonicalShifts[499].id}"))`
-		);
+		assert.equal(page1Params.get('count'), 'exact');
+		assert.equal(page1Params.get('id'), `gt.${canonicalShifts[499].id}`);
 
 		const shiftDbQueries = queryLog.filter((q) => q.table === 'volunteer_opportunity_shifts');
 		assert.equal(shiftDbQueries.length, 2);
-		assert.deepEqual(shiftDbQueries[0].orders, [
-			['starts_at', true],
-			['id', true]
-		]);
+		assert.deepEqual(shiftDbQueries[0].orders, [['id', true]]);
 		assert.deepEqual(shiftDbQueries[0].range, [0, 499]);
-		assert.deepEqual(shiftDbQueries[0].orFilters, []);
-		assert.deepEqual(shiftDbQueries[1].orders, [
-			['starts_at', true],
-			['id', true]
-		]);
+		assert.deepEqual(shiftDbQueries[0].gtFilters, []);
+		assert.equal(shiftDbQueries[0].countMode, 'exact');
+		assert.deepEqual(shiftDbQueries[1].orders, [['id', true]]);
 		assert.deepEqual(shiftDbQueries[1].range, [0, 499]);
-		assert.equal(shiftDbQueries[1].orFilters.length, 1);
+		assert.deepEqual(shiftDbQueries[1].gtFilters, [['id', canonicalShifts[499].id]]);
+		assert.equal(shiftDbQueries[1].countMode, 'exact');
 
 		assert.equal(detailData.opportunities.length, 3);
 		for (let oppIdx = 0; oppIdx < oppIds.length; oppIdx += 1) {
@@ -878,7 +978,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 	}
 	const reversedDbShifts = [...canonicalShifts].reverse();
 
-	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[] }>} */
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} */
 	const queryLog = [];
 	/** @type {string[]} */
 	const apiCalls = [];
@@ -950,10 +1050,12 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 			const params = new URL(shiftUrls[pageIdx], 'https://3fp.org').searchParams;
 			assert.equal(params.get('offset'), '0');
 			assert.equal(params.get('limit'), '500');
+			assert.equal(params.get('count'), 'exact');
+			assert.deepEqual(params.getAll('order'), ['id.asc']);
 			if (pageIdx === 0) {
-				assert.equal(params.get('or'), null);
+				assert.equal(params.get('id'), null);
 			} else {
-				assert.ok(params.get('or')?.startsWith('(starts_at.gt."'));
+				assert.ok(params.get('id')?.startsWith('gt.00000000-'));
 			}
 		}
 
@@ -1038,7 +1140,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 				typeof err?.body?.message === 'string' &&
 				err.body.message.includes('incomplete')
 		);
-		const warnCapped = await captureConsoleWarn(() =>
+		const warnCapped = await captureConsoleWarnRejection(() =>
 			loadVolunteerEventBundle(apiV1Fetch, eventId, {
 				includeEmails: false,
 				includeSignups: false,
@@ -1049,9 +1151,8 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 		assert.equal(warnCapped.warnings.length, 1);
 		assert.equal(warnCapped.warnings[0][0], 'Unable to load volunteer opportunity shifts');
 		assert.equal(warnCapped.warnings[0][1]?.incomplete, true);
-		assert.ok(
-			warnCapped.result.opportunities.every((/** @type {any} */ o) => o.shifts.length === 0)
-		);
+		assert.equal(warnCapped.error?.status, 502);
+		assert.equal(warnCapped.error?.incomplete, true);
 	} finally {
 		routeMocks.supabaseFactory = null;
 	}
@@ -1082,16 +1183,17 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 			/** @type {any} */ (err).status === 502 &&
 			/** @type {any} */ (err).incomplete === true
 	);
-	const warnRepeated = await captureConsoleWarn(() =>
+	const warnRepeated = await captureConsoleWarnRejection(() =>
 		loadVolunteerEventBundle(repeatingMock.fetchImpl, 'ev-repeat', {
 			includeSignups: false,
 			errorMode: 'warn'
 		})
 	);
 	assert.equal(warnRepeated.warnings.length, 1);
-	assert.deepEqual(warnRepeated.result.opportunities[0].shifts, []);
+	assert.equal(warnRepeated.error?.status, 502);
+	assert.equal(warnRepeated.error?.incomplete, true);
 
-	// Explicit incomplete error if mock rows omit cursor fields and exceed MAX_SHIFT_OFFSET=10_000 (>10,500 rows)
+	// Explicit incomplete error if mock rows omit id cursor fields and exceed MAX_SHIFT_OFFSET=10_000 (>10,500 rows)
 	const cursorlessMock = createFetchMock((url) => {
 		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
 			return { body: { data: [{ id: 'opp-nocursor', title: 'Cursorless Station' }] } };
@@ -1101,9 +1203,11 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 			return {
 				body: {
 					data: Array.from({ length: 500 }, (_, idx) => ({
-						id: `row-${offset + idx}`,
-						opportunity_id: 'opp-nocursor'
-						// starts_at omitted so keyset cursor cannot be constructed
+						opportunity_id: 'opp-nocursor',
+						starts_at: new Date(
+							Date.UTC(2027, 8, 1, 8, 0, 0) + (offset + idx) * 60_000
+						).toISOString()
+						// id omitted so primary-key keyset cursor cannot be constructed
 					}))
 				}
 			};
@@ -1140,8 +1244,8 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 	}));
 
 	for (const laterStatus of [403, 404]) {
-		// 1. Manage `warn` mode: later-page 403/404 logs console.warn and discards partial page-0 shifts
-		// instead of treating page-1 403/404 as [] and presenting 500 partial shifts as complete.
+		// 1. Manage `warn` mode: later-page 403/404 logs console.warn AND surfaces a manager-visible
+		// SvelteKit HttpError(502) instead of returning empty shifts and an incomplete roster.
 		routeMocks.state.session = {
 			accessToken: 'test-token',
 			user: { id: hostUserId, email: 'host@3fp.org' },
@@ -1149,6 +1253,7 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 			tokenPayload: null
 		};
 		let shiftPageCalls = 0;
+		const expectedDetailMsg = laterStatus === 403 ? 'Session expired' : 'Not found on page 2';
 		const manageLaterFailMock = createFetchMock((url) => {
 			if (url.startsWith('/api/v1/volunteer-events?')) {
 				return {
@@ -1187,13 +1292,13 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 				}
 				return {
 					status: laterStatus,
-					body: { error: laterStatus === 403 ? 'Session expired' : 'Not found on page 2' }
+					body: { error: expectedDetailMsg }
 				};
 			}
 			return { body: { data: [] } };
 		});
 
-		const warnManageOutcome = await captureConsoleWarn(() =>
+		const warnManageOutcome = await captureConsoleWarnRejection(() =>
 			loadManage(
 				/** @type {any} */ ({
 					params: { slug: 'paged-auth-loss' },
@@ -1209,8 +1314,19 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 		assert.equal(warnManageOutcome.warnings[0][0], 'Unable to load volunteer opportunity shifts');
 		assert.equal(warnManageOutcome.warnings[0][1]?.status, laterStatus);
 		assert.equal(warnManageOutcome.warnings[0][1]?.isLaterPageFailure, true);
-		assert.equal(warnManageOutcome.result.opportunities.length, 1);
-		assert.deepEqual(warnManageOutcome.result.opportunities[0].shifts, []);
+		assert.equal(warnManageOutcome.error?.status, 502);
+		assert.equal(
+			warnManageOutcome.error?.body?.message,
+			`Unable to load complete volunteer roster: ${expectedDetailMsg}`
+		);
+		const manageErrorHtml = renderErrorBoundaryHtml(warnManageOutcome.error);
+		assert.match(manageErrorHtml, /Something went\s*<span[^>]*>wrong<\/span>/);
+		assert.ok(
+			manageErrorHtml.includes(
+				`Error details: Unable to load complete volunteer roster: ${expectedDetailMsg}`
+			)
+		);
+		assert.doesNotMatch(manageErrorHtml, /Page Not\s*<span[^>]*>Found<\/span>/);
 
 		// 2. Detail `sveltekit` mode: later-page 403/404 rejects with SvelteKit HttpError(403/404)
 		let detailShiftCalls = 0;
@@ -1340,14 +1456,548 @@ test('loadVolunteerEventBundle and route loaders distinguish later-page and part
 	);
 
 	signupShiftBatchCall = 0;
-	const warnPartialBatch403 = await captureConsoleWarn(() =>
+	const warnPartialBatch403 = await captureConsoleWarnRejection(() =>
 		loadVolunteerEventBundle(partialBatch403Mock.fetchImpl, 'ev-partial-batch', {
 			errorMode: 'warn'
 		})
 	);
 	assert.equal(warnPartialBatch403.warnings.length, 1);
 	assert.equal(warnPartialBatch403.warnings[0][0], 'Unable to load volunteer signup shifts');
-	assert.deepEqual(warnPartialBatch403.result.signupShifts, []);
+	assert.equal(warnPartialBatch403.error?.status, 403);
+	assert.equal(warnPartialBatch403.error?.isLaterPageFailure, true);
+});
+
+test('runBatchedQueries preserves substantive incomplete or 500 errors when an earlier chunk rejects with an optional 403 or 400', async () => {
+	const twentyFiveSignups = Array.from({ length: 25 }, (_, idx) => ({
+		id: `su-all-fail-${idx + 1}`,
+		volunteer_user_id: makeUuid(9_000 + idx),
+		volunteer_profile_id: 9_000 + idx
+	}));
+
+	// 1. Optional allowForbiddenEmpty resource (`volunteer-signup-shifts`):
+	// Chunk 0 rejects with initial 403, Chunk 1 rejects with 500 -> 500 must NOT be masked as []
+	let signupShiftChunkIndex = 0;
+	const initial403Then500Mock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { body: { data: twentyFiveSignups } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+			signupShiftChunkIndex += 1;
+			if (signupShiftChunkIndex === 1) {
+				return { status: 403, body: { error: 'Forbidden chunk 1' } };
+			}
+			return { status: 500, body: { error: 'Database timeout on chunk 2' } };
+		}
+		return { body: { data: [] } };
+	});
+
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(initial403Then500Mock.fetchImpl, 'ev-403-500', {
+				errorMode: 'sveltekit'
+			}),
+		/** @param {any} err */ (err) =>
+			err?.status === 500 && err?.body?.message === 'Database timeout on chunk 2'
+	);
+
+	signupShiftChunkIndex = 0;
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(initial403Then500Mock.fetchImpl, 'ev-403-500', {
+				errorMode: 'throw'
+			}),
+		/** @param {any} err */ (err) =>
+			err instanceof Error &&
+			/** @type {any} */ (err).status === 500 &&
+			err.message === 'Database timeout on chunk 2'
+	);
+
+	signupShiftChunkIndex = 0;
+	const warn403Then500SignupShifts = await captureConsoleWarn(() =>
+		loadVolunteerEventBundle(initial403Then500Mock.fetchImpl, 'ev-403-500', {
+			errorMode: 'warn'
+		})
+	);
+	assert.equal(warn403Then500SignupShifts.warnings.length, 1);
+	assert.equal(warn403Then500SignupShifts.warnings[0][0], 'Unable to load volunteer signup shifts');
+	assert.equal(warn403Then500SignupShifts.warnings[0][1]?.status, 500);
+	assert.equal(warn403Then500SignupShifts.warnings[0][1]?.message, 'Database timeout on chunk 2');
+
+	// 2. Legacy `profiles` (`allowForbiddenEmpty: true, allowBadRequestEmpty: true`):
+	// Chunk 0 rejects with 400, Chunk 1 rejects with 500 -> 500 remains visible
+	let legacyProfileChunkIndex = 0;
+	const initial400Then500ProfilesMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return { body: { data: twentyFiveSignups } };
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('id=in.')) {
+			legacyProfileChunkIndex += 1;
+			if (legacyProfileChunkIndex === 1) {
+				return { status: 400, body: { error: 'UUID syntax error on chunk 1' } };
+			}
+			return { status: 503, body: { error: 'Profiles upstream unavailable on chunk 2' } };
+		}
+		return { body: { data: [] } };
+	});
+
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(initial400Then500ProfilesMock.fetchImpl, 'ev-400-503', {
+				errorMode: 'sveltekit'
+			}),
+		/** @param {any} err */ (err) =>
+			err?.status === 503 && err?.body?.message === 'Profiles upstream unavailable on chunk 2'
+	);
+
+	// 3. Multi-chunk `volunteer-opportunity-shifts`:
+	// Chunk 0 rejects immediately with 403 on page 0, while Chunk 1 succeeds on page 0 (500 rows)
+	// and fails on page 1 with an incomplete-pagination error (both later-page 403 and cap 502).
+	const twentyFiveOpportunities = Array.from({ length: 25 }, (_, idx) => ({
+		id: `opp-chunk-${idx + 1}`,
+		title: `Chunked Opportunity ${String(idx + 1).padStart(2, '0')}`
+	}));
+	const chunk1Page0Shifts = Array.from({ length: 500 }, (_, idx) => ({
+		id: makeUuid(500_000 + idx),
+		opportunity_id: 'opp-chunk-21',
+		starts_at: new Date(Date.UTC(2027, 10, 1, 8, 0, 0) + idx * 60_000).toISOString()
+	}));
+
+	const makeChunk0ForbiddenChunk1IncompleteMock = (/** @type {'cap' | 'later403'} */ mode) => {
+		let chunk1Calls = 0;
+		return createFetchMock((url) => {
+			if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+				return { body: { data: twentyFiveOpportunities } };
+			}
+			if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+				if (url.includes('opp-chunk-1%2C')) {
+					return { status: 403, body: { error: 'Initial chunk 0 forbidden' } };
+				}
+				chunk1Calls += 1;
+				if (chunk1Calls === 1) {
+					return { body: { data: chunk1Page0Shifts, count: 650 } };
+				}
+				if (mode === 'later403') {
+					return { status: 403, body: { error: 'Chunk 1 page 2 expired session' } };
+				}
+				return { body: { data: chunk1Page0Shifts, count: 650 } };
+			}
+			return { body: { data: [] } };
+		});
+	};
+
+	const capMock = makeChunk0ForbiddenChunk1IncompleteMock('cap');
+	await assert.rejects(
+		() =>
+			loadVolunteerEventBundle(capMock.fetchImpl, 'ev-403-incomplete', {
+				includeSignups: false,
+				errorMode: 'sveltekit',
+				maxShiftPages: 1
+			}),
+		/** @param {any} err */ (err) =>
+			err?.status === 502 &&
+			err?.incomplete === true &&
+			typeof err?.body?.message === 'string' &&
+			err.body.message.includes('1-page safety cap')
+	);
+
+	const warnCapMock = makeChunk0ForbiddenChunk1IncompleteMock('cap');
+	const warnCapOutcome = await captureConsoleWarnRejection(() =>
+		loadVolunteerEventBundle(warnCapMock.fetchImpl, 'ev-403-incomplete', {
+			includeSignups: false,
+			errorMode: 'warn',
+			maxShiftPages: 1
+		})
+	);
+	assert.equal(warnCapOutcome.error?.status, 502);
+	assert.equal(warnCapOutcome.error?.incomplete, true);
+
+	const later403Mock = makeChunk0ForbiddenChunk1IncompleteMock('later403');
+	const warnLater403Outcome = await captureConsoleWarnRejection(() =>
+		loadVolunteerEventBundle(later403Mock.fetchImpl, 'ev-403-later403', {
+			includeSignups: false,
+			errorMode: 'warn'
+		})
+	);
+	assert.equal(warnLater403Outcome.error?.status, 403);
+	assert.equal(warnLater403Outcome.error?.isLaterPageFailure, true);
+	assert.equal(warnLater403Outcome.error?.message, 'Chunk 1 page 2 expired session');
+});
+
+test('manage/+page.server.js surfaces explicit manager-visible HttpError instead of an incomplete roster when shift hydration is capped or fails', async () => {
+	routeMocks.state = createDefaultRouteState();
+	const eventId = makeUuid(850);
+	const hostUserId = makeUuid(851);
+	const volunteerUuid = makeUuid(852);
+	routeMocks.state.session = {
+		accessToken: 'test-token',
+		user: { id: hostUserId, email: 'host@3fp.org' },
+		verified: true,
+		tokenPayload: null
+	};
+
+	// 1. Repeated/stalled pagination on `/manage` surfaces 502 HttpError + visible `+error.svelte` details
+	const stalledPageRows = Array.from({ length: 500 }, (_, idx) => ({
+		id: makeUuid(600_000 + idx),
+		opportunity_id: 'opp-roster',
+		starts_at: new Date(Date.UTC(2027, 11, 1, 8, 0, 0) + idx * 60_000).toISOString()
+	}));
+	const stalledManageMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'incomplete-roster-event',
+						title: 'Incomplete Roster Event',
+						status: 'published',
+						contact_email: 'host@3fp.org',
+						host_user_id: hostUserId,
+						host_group_id: null
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('single=true')) {
+			return {
+				body: {
+					data: { user_id: hostUserId, full_name: 'Host', email: 'host@3fp.org', admin: false }
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return { body: { data: [{ id: 'opp-roster', title: 'Registration Desk' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			return { body: { data: stalledPageRows } };
+		}
+		if (url.startsWith('/api/v1/volunteer-signups?')) {
+			return {
+				body: {
+					data: [
+						{ id: 'su-roster-1', volunteer_user_id: volunteerUuid, volunteer_email: 'v@3fp.org' }
+					]
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-signup-shifts?')) {
+			return {
+				body: {
+					data: [
+						{
+							id: 'ss-roster-1',
+							signup_id: 'su-roster-1',
+							shift_id: stalledPageRows[0].id,
+							status: 'approved'
+						}
+					]
+				}
+			};
+		}
+		return { body: { data: [] } };
+	});
+
+	const stalledManageOutcome = await captureConsoleWarnRejection(() =>
+		loadManage(
+			/** @type {any} */ ({
+				params: { slug: 'incomplete-roster-event' },
+				fetch: stalledManageMock.fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/incomplete-roster-event/manage'),
+				setHeaders: () => {}
+			})
+		)
+	);
+	assert.equal(stalledManageOutcome.error?.status, 502);
+	assert.match(
+		String(stalledManageOutcome.error?.body?.message ?? ''),
+		/Unable to load complete volunteer roster:.*incomplete/i
+	);
+	const stalledHtml = renderErrorBoundaryHtml(stalledManageOutcome.error);
+	assert.ok(stalledHtml.includes('Error details: Unable to load complete volunteer roster:'));
+	assert.ok(stalledHtml.includes('results are incomplete'));
+
+	// 2. Page-0 500 on `volunteer-opportunity-shifts` when opportunities exist also surfaces 500 HttpError
+	const shift500ManageMock = createFetchMock((url) => {
+		if (url.startsWith('/api/v1/volunteer-events?')) {
+			return {
+				body: {
+					data: {
+						id: eventId,
+						slug: 'shift-500-event',
+						title: 'Shift 500 Event',
+						status: 'published',
+						contact_email: 'host@3fp.org',
+						host_user_id: hostUserId,
+						host_group_id: null
+					}
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/profiles?') && url.includes('single=true')) {
+			return {
+				body: {
+					data: { user_id: hostUserId, full_name: 'Host', email: 'host@3fp.org', admin: false }
+				}
+			};
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunities?')) {
+			return { body: { data: [{ id: 'opp-roster', title: 'Registration Desk' }] } };
+		}
+		if (url.startsWith('/api/v1/volunteer-opportunity-shifts?')) {
+			return { status: 500, body: { error: 'Shift table read failed' } };
+		}
+		return { body: { data: [] } };
+	});
+
+	const shift500Outcome = await captureConsoleWarnRejection(() =>
+		loadManage(
+			/** @type {any} */ ({
+				params: { slug: 'shift-500-event' },
+				fetch: shift500ManageMock.fetchImpl,
+				cookies: { get: () => null },
+				url: new URL('https://3fp.org/volunteer/shift-500-event/manage'),
+				setHeaders: () => {}
+			})
+		)
+	);
+	assert.equal(shift500Outcome.error?.status, 500);
+	assert.equal(
+		shift500Outcome.error?.body?.message,
+		'Unable to load complete volunteer roster: Shift table read failed'
+	);
+	const shift500Html = renderErrorBoundaryHtml(shift500Outcome.error);
+	assert.ok(
+		shift500Html.includes(
+			'Error details: Unable to load complete volunteer roster: Shift table read failed'
+		)
+	);
+});
+
+test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or moved behind the cursor between pages', async () => {
+	routeMocks.state = createDefaultRouteState();
+	const eventId = makeUuid(880);
+	const hostUserId = makeUuid(881);
+	const oppIds = ['opp-move-a', 'opp-move-b', 'opp-move-c'];
+	const shiftsPerOpp = 220; // 660 shifts across 2 pages (500 + 160)
+	const totalShifts = oppIds.length * shiftsPerOpp;
+
+	const opportunities = oppIds.map((id, idx) => ({
+		id,
+		event_id: eventId,
+		title: `Station ${idx + 1}`
+	}));
+
+	const buildInitialShifts = () =>
+		Array.from({ length: totalShifts }, (_, index) => ({
+			id: makeUuid(700_000 + index),
+			opportunity_id: oppIds[index % oppIds.length],
+			starts_at: new Date(Date.UTC(2027, 6, 10, 9, 0, 0) + index * 60_000).toISOString()
+		}));
+
+	/** @type {Array<{ table: string, orders: Array<[string, boolean]>, range: [number, number] | null, orFilters: string[], gtFilters?: Array<[string, string]>, countMode?: string | null }>} */
+	const queryLog = [];
+	const tables = {
+		volunteer_events: [
+			{
+				id: eventId,
+				slug: 'live-reschedule-rodeo',
+				title: 'Live Reschedule Rodeo',
+				status: 'published',
+				event_start: '2027-07-10T06:00:00.000Z',
+				event_end: '2027-07-12T20:00:00.000Z',
+				contact_email: 'rodeo@3fp.org',
+				host_user_id: hostUserId,
+				created_by_user_id: hostUserId,
+				host_group_id: null,
+				event_type_slug: null
+			}
+		],
+		volunteer_opportunities: opportunities,
+		volunteer_opportunity_shifts: buildInitialShifts(),
+		volunteer_custom_questions: [],
+		volunteer_event_emails: [],
+		volunteer_signups: [],
+		volunteer_event_types: [],
+		v_volunteer_event_hosts_with_profiles: [],
+		profiles: [
+			{
+				id: 'prof-move-host',
+				user_id: hostUserId,
+				full_name: 'Move Host',
+				email: 'rodeo@3fp.org',
+				admin: false
+			}
+		]
+	};
+
+	try {
+		routeMocks.supabaseFactory = () => createInMemorySupabase(tables, queryLog);
+		routeMocks.state.session = {
+			accessToken: 'test-token',
+			user: { id: hostUserId, email: 'rodeo@3fp.org' },
+			verified: true,
+			tokenPayload: null
+		};
+
+		// 1. Rescheduling `starts_at` of an unfetched Page-1 shift (`index = 550`) earlier than all
+		// Page-0 shifts between Page 0 and Page 1: primary-key `id.asc` keyset paging keeps the read
+		// stable, returning all 660 shifts with the rescheduled shift sorted first!
+		const earlyRescheduledIso = '2027-07-10T06:00:00.000Z';
+		for (const runRouteLoad of [
+			() =>
+				loadDetail(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: rescheduleFetch,
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo'),
+						setHeaders: () => {}
+					})
+				),
+			() =>
+				loadManage(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: rescheduleFetch,
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo/manage'),
+						setHeaders: () => {}
+					})
+				),
+			() =>
+				loadEdit(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: rescheduleFetch,
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo/edit')
+					})
+				)
+		]) {
+			tables.volunteer_opportunity_shifts = buildInitialShifts();
+			const targetShift = tables.volunteer_opportunity_shifts[550];
+			const targetShiftId = targetShift.id;
+			const targetOppIndex = 550 % oppIds.length;
+			let shiftPageFetches = 0;
+
+			/** @type {typeof globalThis.fetch} */
+			var rescheduleFetch = async (input) => {
+				const rawUrl = String(input);
+				const parsedUrl = new URL(rawUrl, 'https://3fp.org');
+				const tableParam = parsedUrl.pathname.replace(/^\/api\/v1\//, '');
+				const response = await getApiV1({
+					params: { table: tableParam },
+					url: parsedUrl,
+					cookies: { get: () => null }
+				});
+				if (tableParam === 'volunteer-opportunity-shifts') {
+					shiftPageFetches += 1;
+					if (shiftPageFetches === 1) {
+						// Move unfetched second-page shift earlier than every shift on page 0
+						targetShift.starts_at = earlyRescheduledIso;
+					}
+				}
+				return response;
+			};
+
+			const loaded = await runRouteLoad();
+			assert.equal(shiftPageFetches, 2);
+			const loadedTotal = loaded.opportunities.reduce(
+				(/** @type {number} */ sum, /** @type {any} */ opp) => sum + opp.shifts.length,
+				0
+			);
+			assert.equal(loadedTotal, totalShifts);
+			assert.equal(loaded.opportunities[targetOppIndex].shifts[0].id, targetShiftId);
+			assert.equal(loaded.opportunities[targetOppIndex].shifts[0].starts_at, earlyRescheduledIso);
+		}
+
+		// 2. Moving an unfetched Page-1 shift behind the active `id` cursor (`id < page0CursorId`)
+		// between Page 0 and Page 1: `count=exact` detects concurrent movement and reports incomplete
+		// results (502) across bundle, detail, manage (with visible +error.svelte UI), and edit!
+		const createBehindIdCursorFetch = () => {
+			tables.volunteer_opportunity_shifts = buildInitialShifts();
+			let shiftPageFetches = 0;
+			/** @type {typeof globalThis.fetch} */
+			const fetchWithIdMove = async (input) => {
+				const rawUrl = String(input);
+				const parsedUrl = new URL(rawUrl, 'https://3fp.org');
+				const tableParam = parsedUrl.pathname.replace(/^\/api\/v1\//, '');
+				const response = await getApiV1({
+					params: { table: tableParam },
+					url: parsedUrl,
+					cookies: { get: () => null }
+				});
+				if (tableParam === 'volunteer-opportunity-shifts') {
+					shiftPageFetches += 1;
+					if (shiftPageFetches === 1) {
+						// Move an unfetched Page-1 shift's id behind Page 0's cursor while keeping 660 total rows
+						tables.volunteer_opportunity_shifts[550] = {
+							...tables.volunteer_opportunity_shifts[550],
+							id: makeUuid(1),
+							starts_at: earlyRescheduledIso
+						};
+					}
+				}
+				return response;
+			};
+			return fetchWithIdMove;
+		};
+
+		await assert.rejects(
+			() =>
+				loadDetail(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: createBehindIdCursorFetch(),
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo'),
+						setHeaders: () => {}
+					})
+				),
+			/** @param {any} err */ (err) =>
+				err?.status === 502 &&
+				err?.incomplete === true &&
+				typeof err?.body?.message === 'string' &&
+				err.body.message.includes('concurrent shift movement')
+		);
+
+		const manageMovedOutcome = await captureConsoleWarnRejection(() =>
+			loadManage(
+				/** @type {any} */ ({
+					params: { slug: 'live-reschedule-rodeo' },
+					fetch: createBehindIdCursorFetch(),
+					cookies: { get: () => null },
+					url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo/manage'),
+					setHeaders: () => {}
+				})
+			)
+		);
+		assert.equal(manageMovedOutcome.error?.status, 502);
+		assert.match(
+			String(manageMovedOutcome.error?.body?.message ?? ''),
+			/Unable to load complete volunteer roster:.*concurrent shift movement/
+		);
+		const movedErrorHtml = renderErrorBoundaryHtml(manageMovedOutcome.error);
+		assert.ok(movedErrorHtml.includes('concurrent shift movement'));
+
+		await assert.rejects(
+			() =>
+				loadEdit(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: createBehindIdCursorFetch(),
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo/edit')
+					})
+				),
+			/** @param {any} err */ (err) =>
+				err instanceof Error &&
+				/** @type {any} */ (err).status === 502 &&
+				/** @type {any} */ (err).incomplete === true
+		);
+	} finally {
+		routeMocks.supabaseFactory = null;
+	}
 });
 
 test('loadVolunteerEventBundle queries legacy numeric profile IDs via id=in.(...) alongside UUID user_id=in.(...), chunks by 20, deduplicates overlapping rows, and avoids 400s', async () => {

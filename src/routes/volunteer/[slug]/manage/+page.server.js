@@ -3,7 +3,7 @@ import {
 	buildVolunteerSignupStats,
 	loadVolunteerEventBundle
 } from '#lib/server/volunteerEventBundle.js';
-import { redirect } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import { _loadVolunteerEvent } from '../+page.server.js';
 
 /**
@@ -73,6 +73,33 @@ export const load = async (event) => {
 		});
 	}
 
+	let bundle;
+	try {
+		bundle = await loadVolunteerEventBundle(event.fetch, eventId ?? eventDetails?.id, {
+			includeEmails: true,
+			emailOrder: 'created_at.desc',
+			includeSignups: true,
+			signupsOrder: 'created_at.asc',
+			signupResponsesOrder: 'created_at.asc',
+			errorMode: 'warn'
+		});
+	} catch (err) {
+		const rawStatus = Number(/** @type {any} */ (err)?.status);
+		const status =
+			Number.isInteger(rawStatus) && rawStatus >= 500 && rawStatus <= 599 ? rawStatus : 502;
+		const detail =
+			(typeof (/** @type {any} */ (err)?.body?.message) === 'string' &&
+				/** @type {any} */ (err).body.message) ||
+			(err instanceof Error && err.message) ||
+			'';
+		throw error(
+			status,
+			detail
+				? `Unable to load complete volunteer roster: ${detail}`
+				: 'Unable to load complete volunteer roster.'
+		);
+	}
+
 	const {
 		opportunities,
 		customQuestions,
@@ -81,14 +108,7 @@ export const load = async (event) => {
 		signupShifts,
 		signupResponses,
 		profiles: volunteerProfiles
-	} = await loadVolunteerEventBundle(event.fetch, eventId ?? eventDetails?.id, {
-		includeEmails: true,
-		emailOrder: 'created_at.desc',
-		includeSignups: true,
-		signupsOrder: 'created_at.asc',
-		signupResponsesOrder: 'created_at.asc',
-		errorMode: 'warn'
-	});
+	} = bundle;
 
 	const { shiftSignupCounts, approvalCounts, userSignups } = buildVolunteerSignupStats({
 		signups,
