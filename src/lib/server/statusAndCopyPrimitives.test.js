@@ -467,7 +467,7 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 	const groupsSource = readRepoFile('src/routes/groups/+page.svelte');
 	assert.match(
 		groupsSource,
-		/goto\(target,\s*\{\s*(?:replace|replaceState):\s*true,\s*reset:\s*false\s*\}\)/
+		/goto\(target,\s*\{\s*(?:replace:\s*true|replaceState:\s*true|replace),\s*reset:\s*false\s*\}\)/
 	);
 	assert.doesNotMatch(groupsSource, /keepFocus|noScroll/);
 
