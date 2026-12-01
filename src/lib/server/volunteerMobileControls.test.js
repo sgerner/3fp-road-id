@@ -70,6 +70,8 @@ test('volunteer event page mounts mobile sticky bar with 44px actions, reduced-m
 	assert.match(stickyMarkup, /md:hidden/);
 	assert.match(stickyMarkup, /min-h-11/);
 	assert.match(stickyMarkup, /onclick=\{scrollToCompleteSignup\}/);
+	assert.match(stickyMarkup, /Saved shifts unchecked/);
+	assert.match(stickyMarkup, /Update my shifts/);
 	assert.match(stickyMarkup, /open-login/);
 
 	assert.equal(source.includes('<dialog'), false);

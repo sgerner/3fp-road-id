@@ -185,8 +185,8 @@
 {#if buckets.length}
 	<section class="flex flex-col gap-6">
 		<!-- Search Bar -->
-		<div class="border-surface-50 flex border-[3px]">
-			<div class="relative flex-1">
+		<div class="border-surface-50 flex flex-wrap border-[3px] sm:flex-nowrap">
+			<div class="relative min-w-0 flex-1 basis-40">
 				<IconSearch
 					class="text-surface-400 pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2"
 				/>

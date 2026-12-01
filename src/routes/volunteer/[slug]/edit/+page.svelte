@@ -1,5 +1,6 @@
 <script>
-	import { onMount } from 'svelte';
+	import { browser } from '$app/env';
+	import { onDestroy, onMount } from 'svelte';
 	import IconClipboardList from '@lucide/svelte/icons/clipboard-list';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
@@ -69,6 +70,10 @@
 			.replace(/-+/g, '-');
 	}
 
+	function isInteractiveBrowserSession() {
+		return browser && typeof window !== 'undefined';
+	}
+
 	/**
 	 * @param {{
 	 *   delay?: number,
@@ -91,7 +96,19 @@
 		let pending = {};
 		let saving = false;
 
+		function cancel() {
+			if (timer) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			pending = {};
+		}
+
 		async function run() {
+			if (!isInteractiveBrowserSession()) {
+				cancel();
+				return false;
+			}
 			if (!Object.keys(pending).length) return false;
 			const payload = pending;
 			pending = {};
@@ -120,6 +137,7 @@
 		}
 
 		function queue(patch) {
+			if (!isInteractiveBrowserSession()) return;
 			pending = { ...pending, ...patch };
 			if (timer) clearTimeout(timer);
 			timer = setTimeout(run, delay);
@@ -140,6 +158,7 @@
 			queue,
 			clearKeys,
 			flush: run,
+			cancel,
 			get isSaving() {
 				return saving;
 			}
@@ -614,6 +633,14 @@
 		getEmailAutosave(id).queue(patch);
 	}
 
+	onDestroy(() => {
+		eventAutosave.cancel();
+		for (const entry of opportunityAutosaves.values()) entry.cancel();
+		for (const entry of shiftAutosaves.values()) entry.cancel();
+		for (const entry of questionAutosaves.values()) entry.cancel();
+		for (const entry of emailAutosaves.values()) entry.cancel();
+	});
+
 	async function flushAllAutosaves() {
 		const results = await Promise.all([
 			eventAutosave.flush(),
@@ -752,8 +779,8 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<div class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pt-4 pb-24">
-	<header class="card border-surface-300-700 bg-surface-50-950/80 p-6 shadow-sm">
+<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
+	<header class="card border-surface-300-700 bg-surface-50-950/80 border p-5 sm:p-6">
 		<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 			<div class="space-y-1">
 				<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">
