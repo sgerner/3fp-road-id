@@ -3,8 +3,12 @@ import { error } from '@sveltejs/kit';
 const ID_BATCH_SIZE = 20;
 const SHIFT_PAGE_SIZE = 500;
 const MAX_SHIFT_OFFSET = 10_000;
+const DEFAULT_MAX_SHIFT_PAGES = 200;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POSITIVE_INTEGER_PATTERN = /^\d+$/;
+
+/** @type {WeakSet<object>} */
+const INCOMPLETE_PAGINATION_ERRORS = new WeakSet();
 
 const VOLUNTEER_PROFILE_COLUMNS = [
 	'id',
@@ -230,6 +234,109 @@ function normalizeRows(payload) {
 }
 
 /**
+ * Marks an error as a later-page, partial-batch, or capped-pagination failure so callers
+ * never treat it as an empty optional resource or return partial rows as complete.
+ *
+ * @param {unknown} err
+ * @returns {unknown}
+ */
+function markIncompletePaginationError(err) {
+	if (err && typeof err === 'object') {
+		INCOMPLETE_PAGINATION_ERRORS.add(err);
+		if (Object.isExtensible(err)) {
+			try {
+				const mutable = /** @type {Record<string, any>} */ (err);
+				mutable.incomplete = true;
+				mutable.isLaterPageFailure = true;
+			} catch {
+				// Ignore non-writable error fields; WeakSet tracking remains authoritative.
+			}
+		}
+	}
+	return err;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isIncompletePaginationError(err) {
+	if (!err || typeof err !== 'object') return false;
+	if (INCOMPLETE_PAGINATION_ERRORS.has(err)) return true;
+	const candidate = /** @type {Record<string, any>} */ (err);
+	return candidate.incomplete === true || candidate.isLaterPageFailure === true;
+}
+
+/**
+ * @param {'sveltekit' | 'warn' | 'throw'} errorMode
+ * @param {string} message
+ * @param {number} [status]
+ * @returns {never}
+ */
+function throwIncompletePaginationError(errorMode, message, status = 502) {
+	if (errorMode === 'sveltekit') {
+		let httpErr;
+		try {
+			throw error(status, message);
+		} catch (caught) {
+			httpErr = caught;
+		}
+		throw markIncompletePaginationError(httpErr);
+	}
+	/** @type {Error & { status?: number, incomplete?: boolean, isLaterPageFailure?: boolean }} */
+	const paginationError = new Error(message);
+	paginationError.status = status;
+	throw markIncompletePaginationError(paginationError);
+}
+
+/**
+ * Quotes a scalar value for use inside a PostgREST `or=(...)` / `and(...)` filter expression.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+function quotePostgrestFilterValue(raw) {
+	return `"${String(raw).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Builds a PostgREST `or` filter advancing strictly past `(startsAt, id)` under
+ * `order=starts_at.asc&order=id.asc`.
+ *
+ * @param {string} startsAt
+ * @param {string} id
+ * @returns {string}
+ */
+function buildShiftKeysetCursorFilter(startsAt, id) {
+	const quotedStartsAt = quotePostgrestFilterValue(startsAt);
+	const quotedId = quotePostgrestFilterValue(id);
+	return `(starts_at.gt.${quotedStartsAt},and(starts_at.eq.${quotedStartsAt},id.gt.${quotedId}))`;
+}
+
+/**
+ * Executes chunked batch loaders and ensures a partial failure (where at least one batch
+ * succeeded while another failed) is marked as incomplete rather than treated as an empty
+ * optional resource.
+ *
+ * @template T
+ * @param {T[][]} batches
+ * @param {(batch: T[], index: number) => Promise<any[]>} runBatch
+ * @returns {Promise<any[]>}
+ */
+async function runBatchedQueries(batches, runBatch) {
+	const settled = await Promise.allSettled(batches.map((batch, index) => runBatch(batch, index)));
+	const anyFulfilled = settled.some((entry) => entry.status === 'fulfilled');
+	const rejected = settled.find((entry) => entry.status === 'rejected');
+	if (rejected) {
+		if (anyFulfilled && batches.length > 1) {
+			throw markIncompletePaginationError(rejected.reason);
+		}
+		throw rejected.reason;
+	}
+	return settled.flatMap((entry) => (entry.status === 'fulfilled' ? entry.value : []));
+}
+
+/**
  * @param {typeof globalThis.fetch} fetchImpl
  * @param {string} resource
  * @param {Record<string, any>} params
@@ -243,10 +350,6 @@ async function fetchResourceRows(fetchImpl, resource, params, errorMode) {
 
 	if (!response.ok) {
 		const status = response.status || 500;
-		if (errorMode === 'warn' && (status === 403 || status === 404)) {
-			return [];
-		}
-
 		const payloadError =
 			payload && typeof payload === 'object' ? payload.error || payload.message : null;
 		const message =
@@ -292,8 +395,11 @@ async function runBundleQuery(
 	try {
 		return await loader();
 	} catch (err) {
-		if (allowAllErrorsEmpty) {
-			if (errorMode === 'warn' && err?.status !== 403 && err?.status !== 404) {
+		const incompleteFailure = isIncompletePaginationError(err);
+		const errStatus = /** @type {any} */ (err)?.status;
+
+		if (allowAllErrorsEmpty && !incompleteFailure) {
+			if (errorMode === 'warn' && errStatus !== 403 && errStatus !== 404) {
 				console.warn(warnMessage, err);
 			}
 			return [];
@@ -301,8 +407,8 @@ async function runBundleQuery(
 
 		if (errorMode === 'sveltekit') {
 			if (
-				(allowForbiddenEmpty && err?.status === 403) ||
-				(allowBadRequestEmpty && err?.status === 400)
+				!incompleteFailure &&
+				((allowForbiddenEmpty && errStatus === 403) || (allowBadRequestEmpty && errStatus === 400))
 			) {
 				return [];
 			}
@@ -310,7 +416,7 @@ async function runBundleQuery(
 		}
 
 		if (errorMode === 'warn') {
-			if (err?.status === 403 || err?.status === 404) {
+			if (!incompleteFailure && (errStatus === 403 || errStatus === 404)) {
 				return [];
 			}
 			console.warn(warnMessage, err);
@@ -348,32 +454,48 @@ function compareOpportunityShifts(a, b) {
 
 /**
  * Pages through `/api/v1/volunteer-opportunity-shifts` for a single opportunity ID batch
- * using stable `(starts_at, id)` ordering so `/api/v1`'s `MAX_RESULT_ROWS = 500` limit
- * never drops shifts when combined rows across batched opportunities exceed 500.
+ * using stable `(starts_at, id)` keyset cursors (with bounded offset fallback when mock rows
+ * omit cursor fields) so `/api/v1`'s `MAX_RESULT_ROWS = 500` and `MAX_OFFSET = 10_000` caps
+ * never truncate or repeat shift pages, and raises an explicit incomplete error if pagination
+ * ever stalls or hits a hard cap.
  *
  * @param {typeof globalThis.fetch} fetchImpl
  * @param {string[]} batch
  * @param {'sveltekit' | 'warn' | 'throw'} errorMode
+ * @param {number} maxShiftPages
  * @returns {Promise<Record<string, any>[]>}
  */
-async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode) {
+async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode, maxShiftPages) {
 	/** @type {Record<string, any>[]} */
 	const collected = [];
 	/** @type {Set<string>} */
 	const seenShiftIds = new Set();
+	/** @type {string | null} */
+	let cursorOrFilter = null;
+	let fallbackOffset = 0;
 
-	for (let offset = 0; offset <= MAX_SHIFT_OFFSET; offset += SHIFT_PAGE_SIZE) {
-		const pageRows = await fetchResourceRows(
-			fetchImpl,
-			'volunteer-opportunity-shifts',
-			{
-				opportunity_id: `in.(${batch.join(',')})`,
-				order: ['starts_at.asc', 'id.asc'],
-				limit: SHIFT_PAGE_SIZE,
-				offset
-			},
-			errorMode
-		);
+	for (let pageIndex = 0; pageIndex < maxShiftPages; pageIndex += 1) {
+		/** @type {any[]} */
+		let pageRows;
+		try {
+			pageRows = await fetchResourceRows(
+				fetchImpl,
+				'volunteer-opportunity-shifts',
+				{
+					opportunity_id: `in.(${batch.join(',')})`,
+					...(cursorOrFilter ? { or: cursorOrFilter } : {}),
+					order: ['starts_at.asc', 'id.asc'],
+					limit: SHIFT_PAGE_SIZE,
+					offset: cursorOrFilter ? 0 : fallbackOffset
+				},
+				errorMode
+			);
+		} catch (err) {
+			if (pageIndex > 0) {
+				throw markIncompletePaginationError(err);
+			}
+			throw err;
+		}
 
 		let addedInPage = 0;
 		for (const row of pageRows) {
@@ -391,9 +513,45 @@ async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode) {
 			addedInPage += 1;
 		}
 
-		if (pageRows.length < SHIFT_PAGE_SIZE || addedInPage === 0) {
-			break;
+		if (pageRows.length < SHIFT_PAGE_SIZE) {
+			return collected;
 		}
+
+		if (addedInPage === 0) {
+			throwIncompletePaginationError(
+				errorMode,
+				'Volunteer opportunity shift pagination stalled on a repeated page; results are incomplete.'
+			);
+		}
+
+		if (pageIndex + 1 >= maxShiftPages) {
+			throwIncompletePaginationError(
+				errorMode,
+				`Volunteer opportunity shift pagination exceeded the ${maxShiftPages}-page safety cap; results are incomplete.`
+			);
+		}
+
+		const lastRow = pageRows[pageRows.length - 1];
+		const rawStartsAt = lastRow?.starts_at ?? lastRow?.startsAt;
+		const rawLastId = lastRow?.id;
+		const cursorStartsAt =
+			rawStartsAt !== null && rawStartsAt !== undefined ? String(rawStartsAt).trim() : '';
+		const cursorId = rawLastId !== null && rawLastId !== undefined ? String(rawLastId).trim() : '';
+
+		if (cursorStartsAt && cursorId) {
+			cursorOrFilter = buildShiftKeysetCursorFilter(cursorStartsAt, cursorId);
+			fallbackOffset = 0;
+			continue;
+		}
+
+		if (cursorOrFilter !== null || fallbackOffset + SHIFT_PAGE_SIZE > MAX_SHIFT_OFFSET) {
+			throwIncompletePaginationError(
+				errorMode,
+				`Volunteer opportunity shift pagination cannot advance past offset ${MAX_SHIFT_OFFSET} without starts_at and id cursor fields; results are incomplete.`
+			);
+		}
+
+		fallbackOffset += SHIFT_PAGE_SIZE;
 	}
 
 	return collected;
@@ -410,7 +568,8 @@ async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode) {
  *   includeSignups?: boolean,
  *   signupsOrder?: string | null,
  *   signupResponsesOrder?: string | null,
- *   errorMode?: 'sveltekit' | 'warn' | 'throw'
+ *   errorMode?: 'sveltekit' | 'warn' | 'throw',
+ *   maxShiftPages?: number
  * }} [options]
  * @returns {Promise<{
  *   opportunities: any[],
@@ -431,6 +590,10 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		signupResponsesOrder = null,
 		errorMode = 'sveltekit'
 	} = options;
+	const maxShiftPages =
+		Number.isInteger(options.maxShiftPages) && /** @type {number} */ (options.maxShiftPages) > 0
+			? /** @type {number} */ (options.maxShiftPages)
+			: DEFAULT_MAX_SHIFT_PAGES;
 
 	if (eventId === null || eventId === undefined || eventId === '') {
 		return {
@@ -469,12 +632,10 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		if (opportunityIds.length > 0) {
 			const batches = chunkIds(opportunityIds, ID_BATCH_SIZE);
 			shiftRows = await runBundleQuery(
-				async () => {
-					const responses = await Promise.all(
-						batches.map((batch) => fetchOpportunityShiftBatch(fetch, batch, errorMode))
-					);
-					return responses.flat();
-				},
+				() =>
+					runBatchedQueries(batches, (batch) =>
+						fetchOpportunityShiftBatch(fetch, batch, errorMode, maxShiftPages)
+					),
 				{
 					errorMode,
 					warnMessage: 'Unable to load volunteer opportunity shifts'
@@ -592,21 +753,17 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 		const [signupShifts, signupResponses, userProfiles, legacyProfiles] = await Promise.all([
 			signupBatches.length > 0
 				? runBundleQuery(
-						async () => {
-							const responses = await Promise.all(
-								signupBatches.map((batch) =>
-									fetchResourceRows(
-										fetch,
-										'volunteer-signup-shifts',
-										{
-											signup_id: `in.(${batch.join(',')})`
-										},
-										errorMode
-									)
+						() =>
+							runBatchedQueries(signupBatches, (batch) =>
+								fetchResourceRows(
+									fetch,
+									'volunteer-signup-shifts',
+									{
+										signup_id: `in.(${batch.join(',')})`
+									},
+									errorMode
 								)
-							);
-							return responses.flat();
-						},
+							),
 						{
 							errorMode,
 							allowForbiddenEmpty: true,
@@ -616,22 +773,18 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
 			signupBatches.length > 0
 				? runBundleQuery(
-						async () => {
-							const responses = await Promise.all(
-								signupBatches.map((batch) =>
-									fetchResourceRows(
-										fetch,
-										'volunteer-signup-responses',
-										{
-											signup_id: `in.(${batch.join(',')})`,
-											...(signupResponsesOrder ? { order: signupResponsesOrder } : {})
-										},
-										errorMode
-									)
+						() =>
+							runBatchedQueries(signupBatches, (batch) =>
+								fetchResourceRows(
+									fetch,
+									'volunteer-signup-responses',
+									{
+										signup_id: `in.(${batch.join(',')})`,
+										...(signupResponsesOrder ? { order: signupResponsesOrder } : {})
+									},
+									errorMode
 								)
-							);
-							return responses.flat();
-						},
+							),
 						{
 							errorMode,
 							allowForbiddenEmpty: true,
@@ -641,22 +794,18 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
 			userProfileBatches.length > 0
 				? runBundleQuery(
-						async () => {
-							const responses = await Promise.all(
-								userProfileBatches.map((batch) =>
-									fetchResourceRows(
-										fetch,
-										'profiles',
-										{
-											user_id: `in.(${batch.join(',')})`,
-											select: VOLUNTEER_PROFILE_COLUMNS
-										},
-										errorMode
-									)
+						() =>
+							runBatchedQueries(userProfileBatches, (batch) =>
+								fetchResourceRows(
+									fetch,
+									'profiles',
+									{
+										user_id: `in.(${batch.join(',')})`,
+										select: VOLUNTEER_PROFILE_COLUMNS
+									},
+									errorMode
 								)
-							);
-							return responses.flat();
-						},
+							),
 						{
 							errorMode,
 							allowForbiddenEmpty: true,
@@ -666,22 +815,18 @@ export async function loadVolunteerEventBundle(fetch, eventId, options = {}) {
 				: Promise.resolve(/** @type {Record<string, any>[]} */ ([])),
 			legacyProfileBatches.length > 0
 				? runBundleQuery(
-						async () => {
-							const responses = await Promise.all(
-								legacyProfileBatches.map((batch) =>
-									fetchResourceRows(
-										fetch,
-										'profiles',
-										{
-											id: `in.(${batch.join(',')})`,
-											select: VOLUNTEER_PROFILE_COLUMNS
-										},
-										errorMode
-									)
+						() =>
+							runBatchedQueries(legacyProfileBatches, (batch) =>
+								fetchResourceRows(
+									fetch,
+									'profiles',
+									{
+										id: `in.(${batch.join(',')})`,
+										select: VOLUNTEER_PROFILE_COLUMNS
+									},
+									errorMode
 								)
-							);
-							return responses.flat();
-						},
+							),
 						{
 							errorMode,
 							allowForbiddenEmpty: true,
