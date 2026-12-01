@@ -13,6 +13,7 @@
 	} from '#lib/calendar/monthGrid';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { getRideImage } from '#lib/rides/media';
 	import { browser } from '$app/env';
@@ -26,8 +27,8 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { onMount, tick } from 'svelte';
-	import { slide, fade } from 'svelte/transition';
+	import { flushSync, onMount, tick } from 'svelte';
+	import { slide } from 'svelte/transition';
 	import {
 		extractRideCity,
 		extractRideState,
@@ -79,6 +80,8 @@
 	let dayModalTrigger = null;
 	/** @type {HTMLButtonElement | null} */
 	let dayModalCloseButton = $state(null);
+	/** @type {HTMLElement | null} */
+	let calendarViewEl = $state(null);
 
 	const PAGE_SIZE = 8;
 	/** @type {Record<string, any>} */
@@ -267,20 +270,23 @@
 		calendarReference = startOfMonth(next);
 	}
 
-	async function openDayModal(day, trigger) {
+	function openDayModal(day, trigger) {
 		if (!day?.items?.length) return;
 		dayModalTrigger = trigger;
-		dayModal = {
-			open: true,
-			dateLabel: new Intl.DateTimeFormat(undefined, {
-				weekday: 'long',
-				month: 'long',
-				day: 'numeric'
-			}).format(day.date),
-			rides: day.items
-		};
-		await tick();
-		dayDialog?.showModal();
+		flushSync(() => {
+			dayModal = {
+				open: true,
+				dateLabel: new Intl.DateTimeFormat(undefined, {
+					weekday: 'long',
+					month: 'long',
+					day: 'numeric'
+				}).format(day.date),
+				rides: day.items
+			};
+		});
+		if (dayDialog && !dayDialog.open) {
+			dayDialog.showModal();
+		}
 		dayModalCloseButton?.focus();
 	}
 
@@ -293,10 +299,21 @@
 	}
 
 	function handleDayModalClose() {
+		if (!dayModal.open && !dayModalTrigger) return;
 		const trigger = dayModalTrigger;
 		dayModalTrigger = null;
 		dayModal = { open: false, dateLabel: '', rides: [] };
-		void tick().then(() => trigger?.focus());
+		void tick().then(() => {
+			if (isElementVisibleAndFocusable(trigger)) {
+				focusScrollTarget(trigger, { block: 'nearest', behavior: 'instant' });
+				return;
+			}
+			const fallbackTarget =
+				view === 'calendar' && isElementVisibleAndFocusable(calendarViewEl)
+					? calendarViewEl
+					: '#main-content';
+			focusScrollTarget(fallbackTarget, { block: 'start', behavior: 'instant' });
+		});
 	}
 
 	function handleBackdropClick(event) {
@@ -390,6 +407,7 @@
 			<div class="widget-tabs-wrap">
 				<div class="widget-tabs">
 					<button
+						type="button"
 						class:active={view === 'list'}
 						aria-pressed={view === 'list'}
 						onclick={() => (view = 'list')}
@@ -398,6 +416,7 @@
 						List
 					</button>
 					<button
+						type="button"
 						class:active={view === 'calendar'}
 						aria-pressed={view === 'calendar'}
 						onclick={() => (view = 'calendar')}
@@ -406,6 +425,7 @@
 						Calendar
 					</button>
 					<button
+						type="button"
 						class:active={view === 'map'}
 						aria-pressed={view === 'map'}
 						onclick={() => (view = 'map')}
@@ -603,15 +623,24 @@
 				</div>
 			{/if}
 		{:else if view === 'calendar'}
-			<div class="calendar-wrap">
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div
+				bind:this={calendarViewEl}
+				class="calendar-wrap"
+				role="region"
+				aria-labelledby="widget-calendar-heading"
+				tabindex={-1}
+			>
 				<div class="calendar-head">
-					<h2>{calendarHeader}</h2>
+					<h2 id="widget-calendar-heading">{calendarHeader}</h2>
 					<div class="calendar-nav">
-						<button onclick={() => changeMonth(-1)} aria-label="Previous month">
+						<button type="button" onclick={() => changeMonth(-1)} aria-label="Previous month">
 							<IconChevronLeft class="h-4 w-4" />
 						</button>
-						<button onclick={() => (calendarReference = startOfMonth(new Date()))}>Today</button>
-						<button onclick={() => changeMonth(1)} aria-label="Next month">
+						<button type="button" onclick={() => (calendarReference = startOfMonth(new Date()))}>
+							Today
+						</button>
+						<button type="button" onclick={() => changeMonth(1)} aria-label="Next month">
 							<IconChevronRight class="h-4 w-4" />
 						</button>
 					</div>
@@ -742,16 +771,15 @@
 	</footer>
 
 	<!-- ── Day modal ── -->
-	{#if dayModal.open}
-		<dialog
-			bind:this={dayDialog}
-			class="modal-backdrop"
-			aria-labelledby="day-modal-title"
-			onclick={handleBackdropClick}
-			onclose={handleDayModalClose}
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="modal" transition:slide={{ duration: 200 }}>
+	<dialog
+		bind:this={dayDialog}
+		class="modal-backdrop"
+		aria-labelledby={dayModal.open ? 'day-modal-title' : undefined}
+		onclick={handleBackdropClick}
+		onclose={handleDayModalClose}
+	>
+		{#if dayModal.open}
+			<div class="modal">
 				<div class="modal-head">
 					<h3 id="day-modal-title">{dayModal.dateLabel}</h3>
 					<button
@@ -786,8 +814,8 @@
 					{/each}
 				</div>
 			</div>
-		</dialog>
-	{/if}
+		{/if}
+	</dialog>
 </div>
 
 <style>
@@ -1097,8 +1125,15 @@
 	/* ════════════════════════════════════════════
 	   RIDE LIST & CARDS
 	════════════════════════════════════════════ */
+	.ride-widget-shell :is(button, a[href], [tabindex='-1']):focus-visible {
+		outline: 2px solid var(--widget-accent);
+		outline-offset: 2px;
+	}
+
 	.widget-body {
 		flex: 1;
+		min-height: 1px;
+		scroll-margin-top: 0.75rem;
 	}
 	.widget-body:focus:not(:focus-visible) {
 		outline: none;
@@ -1378,15 +1413,20 @@
 	   CALENDAR
 	════════════════════════════════════════════ */
 	.calendar-wrap {
+		container-type: inline-size;
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;
+		scroll-margin-top: 0.75rem;
+	}
+	.calendar-wrap:focus:not(:focus-visible) {
+		outline: none;
 	}
 	.calendar-agenda {
 		display: none;
 	}
 
-	@media (max-width: 599px) {
+	@media (max-width: 599px), (max-width: 37.4375rem) {
 		.calendar-wrap .calendar-table {
 			display: none;
 		}
@@ -1410,6 +1450,31 @@
 		}
 
 		.calendar-agenda .day-rides a {
+			padding: 0.5rem;
+			font-size: 0.875rem;
+			white-space: normal;
+		}
+	}
+
+	@container (max-width: 35.625rem) {
+		.ride-widget-shell .calendar-table {
+			display: none;
+		}
+
+		.ride-widget-shell .calendar-agenda {
+			display: block;
+		}
+
+		.ride-widget-shell .calendar-head {
+			flex-wrap: wrap;
+		}
+
+		.ride-widget-shell .calendar-nav button {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.ride-widget-shell .calendar-agenda .day-rides a {
 			padding: 0.5rem;
 			font-size: 0.875rem;
 			white-space: normal;
@@ -1607,11 +1672,17 @@
 		margin: auto;
 		border: 0;
 		background: transparent;
+		display: none;
+		padding: 1rem;
+		overflow: hidden;
+	}
+	.modal-backdrop[open] {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		padding: 1rem;
-		overflow: hidden;
+	}
+	.modal-backdrop:not([open]) {
+		pointer-events: none;
 	}
 	.modal-backdrop::backdrop {
 		background: rgba(2, 8, 23, 0.55);
@@ -1620,7 +1691,7 @@
 	}
 	.modal {
 		width: min(620px, 100%);
-		max-height: 80vh;
+		max-height: min(80vh, calc(100dvh - 1rem));
 		overflow: auto;
 		background: var(--widget-surface);
 		border: 1px solid var(--widget-line);
@@ -1628,6 +1699,14 @@
 		box-shadow:
 			0 24px 64px rgba(0, 0, 0, 0.3),
 			0 8px 24px rgba(0, 0, 0, 0.2);
+	}
+	@media (max-height: 420px) {
+		.modal-backdrop {
+			padding: 0.5rem;
+		}
+		.modal {
+			max-height: calc(100dvh - 1rem);
+		}
 	}
 	.modal-head {
 		position: sticky;

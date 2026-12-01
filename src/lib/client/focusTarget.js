@@ -93,6 +93,128 @@ function hasExplicitTabIndex(element) {
 }
 
 /**
+ * @param {any} element
+ * @param {{ win?: Window | any }} [options]
+ * @returns {boolean}
+ */
+export function isElementVisibleAndFocusable(element, { win = globalThis.window } = {}) {
+	if (!element || typeof element !== 'object') return false;
+	if ('isConnected' in element && element.isConnected === false) return false;
+	if (!isNativelyFocusable(element) && !hasExplicitTabIndex(element)) return false;
+	if (
+		Boolean(element.disabled) ||
+		(typeof element.hasAttribute === 'function' && element.hasAttribute('disabled'))
+	) {
+		return false;
+	}
+
+	let cur = element;
+	while (cur && typeof cur === 'object') {
+		if (
+			cur.hidden === true ||
+			(typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden'))
+		) {
+			return false;
+		}
+		if (
+			cur.inert === true ||
+			(typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert'))
+		) {
+			return false;
+		}
+		if (typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
+			return false;
+		}
+		if (
+			cur !== element &&
+			isDetailsElement(cur) &&
+			!cur.open &&
+			!(typeof cur.hasAttribute === 'function' && cur.hasAttribute('open')) &&
+			element !== findDirectSummary(cur)
+		) {
+			return false;
+		}
+		if (typeof win?.getComputedStyle === 'function') {
+			const style = win.getComputedStyle(cur);
+			if (style) {
+				if (
+					style.display === 'none' ||
+					style.visibility === 'hidden' ||
+					style.visibility === 'collapse'
+				) {
+					return false;
+				}
+				const opacity = parseFloat(style.opacity);
+				if (Number.isFinite(opacity) && opacity <= 0) {
+					return false;
+				}
+			}
+		}
+		cur = cur.parentElement ?? null;
+	}
+
+	if (
+		typeof element.checkVisibility === 'function' &&
+		element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === false
+	) {
+		return false;
+	}
+
+	if (typeof element.getClientRects === 'function') {
+		const rects = element.getClientRects();
+		if (!rects || rects.length === 0) return false;
+	}
+
+	if (typeof element.getBoundingClientRect === 'function') {
+		const rect = element.getBoundingClientRect();
+		const width = Number(rect?.width ?? 0);
+		const height = Number(rect?.height ?? 0);
+		if (!(width > 0 && height > 0)) return false;
+
+		let left = Number(rect?.left ?? 0);
+		let right = Number(rect?.right ?? left + width);
+		let top = Number(rect?.top ?? 0);
+		let bottom = Number(rect?.bottom ?? top + height);
+
+		let parent = element.parentElement ?? null;
+		while (parent && typeof parent === 'object') {
+			const parentTag = getUpperTagName(parent);
+			if (parentTag === 'HTML' || parentTag === 'BODY') break;
+			if (
+				typeof win?.getComputedStyle === 'function' &&
+				typeof parent.getBoundingClientRect === 'function'
+			) {
+				const pStyle = win.getComputedStyle(parent);
+				const clipsX = pStyle?.overflowX === 'hidden' || pStyle?.overflowX === 'clip';
+				const clipsY = pStyle?.overflowY === 'hidden' || pStyle?.overflowY === 'clip';
+				if (clipsX || clipsY) {
+					const pRect = parent.getBoundingClientRect();
+					if (pRect) {
+						if (clipsX) {
+							left = Math.max(left, Number(pRect.left ?? left));
+							right = Math.min(right, Number(pRect.right ?? right));
+						}
+						if (clipsY) {
+							top = Math.max(top, Number(pRect.top ?? top));
+							bottom = Math.min(bottom, Number(pRect.bottom ?? bottom));
+						}
+						if (
+							right - left < Math.min(4, width * 0.5) ||
+							bottom - top < Math.min(4, height * 0.5)
+						) {
+							return false;
+						}
+					}
+				}
+			}
+			parent = parent.parentElement ?? null;
+		}
+	}
+
+	return true;
+}
+
+/**
  * Opens all `<details>` elements along the target's ancestor chain (including the target itself).
  *
  * @param {any} target
@@ -130,7 +252,7 @@ function resolveStickyHeaderOffset(target, doc, win) {
 	}
 	const maxAnchorTop = Math.max(200, ((Number(win.innerHeight) || 800) * 0.45) | 0);
 	let stickyBottom = 0;
-	const candidates = doc.querySelectorAll('.app-header, .mode-bar, header');
+	const candidates = doc.querySelectorAll('.app-header, .mode-bar, .microsite-nav-shell, header');
 	for (const bar of candidates) {
 		if (!bar || bar === target || (typeof bar.contains === 'function' && bar.contains(target))) {
 			continue;
@@ -171,6 +293,54 @@ function ensureStickyHeaderScrollMargin(target, doc, win) {
 	const computedMargin = parseFloat(win.getComputedStyle(target)?.scrollMarginTop || '0');
 	if (!Number.isFinite(computedMargin) || computedMargin < stickyOffset) {
 		target.style.scrollMarginTop = `${Math.ceil(stickyOffset + 12)}px`;
+	}
+}
+
+/**
+ * When `target` is inside a same-origin `<iframe>`, `scrollIntoView` aligns `target` with the
+ * top edge of the parent window without accounting for fixed/sticky parent headers (such as
+ * `.microsite-nav-shell`). Nudge the parent scroll position so `target` clears parent headers.
+ *
+ * @param {any} target
+ * @param {any} win
+ * @param {ScrollBehavior} behavior
+ */
+function ensureParentFrameClearance(target, win, behavior) {
+	try {
+		const frameEl = win?.frameElement;
+		const parentWin = win?.parent;
+		const parentDoc = parentWin?.document;
+		if (!frameEl || !parentWin || parentWin === win || !parentDoc) return;
+		if (
+			typeof frameEl.getBoundingClientRect !== 'function' ||
+			typeof target.getBoundingClientRect !== 'function' ||
+			typeof parentWin.scrollBy !== 'function'
+		) {
+			return;
+		}
+		const parentStickyOffset = resolveStickyHeaderOffset(frameEl, parentDoc, parentWin);
+		if (parentStickyOffset <= 0) return;
+		const parentViewportHeight = Number(parentWin.innerHeight) || 0;
+		if (parentViewportHeight > 0 && parentStickyOffset > parentViewportHeight - 80) return;
+
+		const frameRect = frameEl.getBoundingClientRect();
+		const targetRect = target.getBoundingClientRect();
+		const frameClientWidth = Number(frameEl.clientWidth) || 0;
+		const frameScale =
+			frameClientWidth > 0 && Number(frameRect?.width) > 0
+				? Number(frameRect.width) / frameClientWidth
+				: 1;
+		const targetTopInParent =
+			Number(frameRect?.top ?? 0) + Math.max(0, Number(targetRect?.top ?? 0)) * frameScale;
+		const desiredMinTop = Math.ceil(parentStickyOffset + 12);
+		if (targetTopInParent < desiredMinTop) {
+			parentWin.scrollBy({
+				top: targetTopInParent - desiredMinTop,
+				behavior
+			});
+		}
+	} catch {
+		// Cross-origin parent frames deny access to win.frameElement / win.parent.document; ignore safely.
 	}
 }
 
@@ -241,6 +411,7 @@ export function focusScrollTarget(
 			behavior: resolvedBehavior,
 			block
 		});
+		ensureParentFrameClearance(target, win, resolvedBehavior);
 	}
 
 	return focusElement ?? target;

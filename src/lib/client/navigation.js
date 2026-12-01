@@ -1,5 +1,5 @@
 import { goto, refreshAll } from '$app/navigation';
-import { focusScrollTarget } from '#lib/client/focusTarget.js';
+import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 import {
 	buildClientGotoOptions,
 	buildDeferredFormUpdateOptions,
@@ -31,5 +31,6 @@ export {
 	createClientNavigationHelpers,
 	focusScrollTarget,
 	guardUnsavedNavigation,
+	isElementVisibleAndFocusable,
 	isNonShallowNavigation
 };

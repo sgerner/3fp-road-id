@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { focusScrollTarget } from '#lib/client/focusTarget.js';
+import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -82,9 +82,10 @@ test('focusTarget.js stays free of $app/* imports and is re-exported from naviga
 	);
 	assert.match(
 		navigationSource,
-		/import\s*\{\s*focusScrollTarget\s*\}\s*from\s*['"]#lib\/client\/focusTarget\.js['"]/
+		/import\s*\{[^}]*\bfocusScrollTarget\b[^}]*\}\s*from\s*['"]#lib\/client\/focusTarget\.js['"]/
 	);
 	assert.match(navigationSource, /\bfocusScrollTarget\b/);
+	assert.match(navigationSource, /\bisElementVisibleAndFocusable\b/);
 });
 
 test('focusScrollTarget opens ancestor <details> and focuses child <summary> when target is <details>', () => {
@@ -198,4 +199,162 @@ test('focusScrollTarget raises scroll-margin-top when target lacks clearance for
 	assert.equal(focusScrollTarget('does-not-exist', { doc, win }), null);
 	assert.equal(focusScrollTarget('', { doc, win }), null);
 	assert.equal(focusScrollTarget('#road-id', { doc: undefined, win: undefined }), null);
+});
+
+test('isElementVisibleAndFocusable rejects hidden, inert, disabled, detached, and overflow-clipped triggers', () => {
+	const calendarTable = createMockElement('div');
+	const dayCell = createMockElement('div');
+	const triggerBtn = createMockElement('button');
+	dayCell.appendChild(triggerBtn);
+	calendarTable.appendChild(dayCell);
+
+	const styles = new Map([
+		[calendarTable, { display: 'flex', visibility: 'visible', opacity: '1' }],
+		[
+			dayCell,
+			{
+				display: 'flex',
+				visibility: 'visible',
+				opacity: '1',
+				overflowX: 'hidden',
+				overflowY: 'hidden'
+			}
+		],
+		[triggerBtn, { display: 'inline-flex', visibility: 'visible', opacity: '1' }]
+	]);
+	const win = {
+		getComputedStyle: (el) => styles.get(el) ?? null
+	};
+
+	dayCell.getBoundingClientRect = () => ({
+		top: 0,
+		bottom: 96,
+		left: 0,
+		right: 88,
+		width: 88,
+		height: 96
+	});
+	triggerBtn.getBoundingClientRect = () => ({
+		top: 70,
+		bottom: 92,
+		left: 4,
+		right: 84,
+		width: 80,
+		height: 22
+	});
+
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), true);
+
+	// 1. Ancestor hidden via @media (max-width: 599px) display: none
+	styles.set(calendarTable, { display: 'none', visibility: 'visible', opacity: '1' });
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
+	styles.set(calendarTable, { display: 'flex', visibility: 'visible', opacity: '1' });
+
+	// 2. Clipped out of .day-cell overflow: hidden under text zoom
+	triggerBtn.getBoundingClientRect = () => ({
+		top: 95,
+		bottom: 125,
+		left: 4,
+		right: 84,
+		width: 80,
+		height: 30
+	});
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
+	triggerBtn.getBoundingClientRect = () => ({
+		top: 70,
+		bottom: 92,
+		left: 4,
+		right: 84,
+		width: 80,
+		height: 22
+	});
+
+	// 3. Disabled, inert ancestor, detached element, and non-focusable div without tabindex
+	triggerBtn.disabled = true;
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
+	triggerBtn.disabled = false;
+
+	calendarTable.inert = true;
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
+	calendarTable.inert = false;
+
+	triggerBtn.isConnected = false;
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
+	triggerBtn.isConnected = true;
+
+	const plainDiv = createMockElement('div');
+	assert.equal(isElementVisibleAndFocusable(plainDiv, { win }), false);
+	plainDiv.setAttribute('tabindex', '-1');
+	assert.equal(isElementVisibleAndFocusable(plainDiv, { win }), true);
+});
+
+test('focusScrollTarget clears fixed parent microsite headers for same-origin iframes and ignores cross-origin errors', () => {
+	const micrositeNav = createMockElement('header', { rectHeight: 76 });
+	const iframeEl = createMockElement('iframe', { rectHeight: 580 });
+	iframeEl.getBoundingClientRect = () => ({
+		top: 4,
+		bottom: 584,
+		left: 0,
+		right: 360,
+		width: 360,
+		height: 580
+	});
+
+	const parentScrollCalls = [];
+	const parentStyles = new Map([
+		[micrositeNav, { display: 'block', visibility: 'visible', position: 'fixed', top: '0px' }]
+	]);
+	const parentWin = {
+		innerHeight: 300,
+		getComputedStyle: (el) => parentStyles.get(el) ?? null,
+		scrollBy(opts) {
+			parentScrollCalls.push(opts);
+		}
+	};
+	parentWin.document = {
+		querySelectorAll: () => [micrositeNav]
+	};
+
+	const calendarWrap = createMockElement('div', {
+		id: 'calendar-wrap',
+		attrs: { tabindex: '-1' },
+		rectHeight: 320
+	});
+	calendarWrap.getBoundingClientRect = () => ({
+		top: 12,
+		bottom: 332,
+		left: 12,
+		right: 348,
+		width: 336,
+		height: 320
+	});
+
+	const childDoc = {
+		querySelectorAll: () => [],
+		getElementById: () => calendarWrap
+	};
+	const childWin = {
+		innerHeight: 580,
+		frameElement: iframeEl,
+		parent: parentWin,
+		getComputedStyle: () => ({ scrollMarginTop: '12px' }),
+		matchMedia: () => ({ matches: false })
+	};
+
+	focusScrollTarget(calendarWrap, { doc: childDoc, win: childWin, behavior: 'instant' });
+	// targetTopInParent = 4 + 12 = 16; desiredMinTop = 76 + 12 = 88 -> scrollBy -72px
+	assert.deepEqual(parentScrollCalls, [{ top: -72, behavior: 'instant' }]);
+
+	// Cross-origin parent access throwing SecurityError must not throw
+	const crossOriginWin = {
+		innerHeight: 580,
+		get frameElement() {
+			throw new Error('SecurityError: Blocked a frame from accessing a cross-origin frame.');
+		},
+		getComputedStyle: () => ({ scrollMarginTop: '12px' }),
+		matchMedia: () => ({ matches: true })
+	};
+	assert.doesNotThrow(() => {
+		focusScrollTarget(calendarWrap, { doc: childDoc, win: crossOriginWin });
+	});
 });
