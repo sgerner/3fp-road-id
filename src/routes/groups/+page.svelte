@@ -2,6 +2,7 @@
 	let { data } = $props();
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import {
 		applyGroupsUrlState,
@@ -407,6 +408,14 @@
 	const showSortControls = $derived(
 		Boolean(data.proximityActive || appPage.url.searchParams.get('sort') === 'name')
 	);
+	const totalGroupsCount = $derived(data.totalGroups ?? 0);
+	const groupsFilterKey = $derived(appPage.url.search);
+	const groupsStatusMessage = $derived.by(() => {
+		if (data.error) return data.error;
+		const countLabel = `${totalGroupsCount} ${totalGroupsCount === 1 ? 'group' : 'groups'}`;
+		if (totalGroupsCount === 0) return `${countLabel}. No groups match that filter yet.`;
+		return countLabel;
+	});
 
 	function filterChipClass(active) {
 		const base =
@@ -954,6 +963,11 @@
 						{data.totalGroups === 1 ? 'group' : 'groups'}
 					</p>
 				{/if}
+				<LiveStatusRegion
+					message={groupsStatusMessage}
+					announceKey={groupsFilterKey}
+					busy={navigating.to !== null}
+				/>
 			</div>
 
 			<div class="ml-auto flex items-center gap-2">
