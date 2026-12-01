@@ -321,6 +321,24 @@ export function rankLearnNavigationCandidates(candidates, queries = [], options 
 		Number(entry?.navigationPassageScore || 0) * 0.45 +
 		Number(entry?.navigationCategoryScore || 0) * 0.35;
 
+	const compareDeterministicTieBreak = (left, right) => {
+		const leftTs = left?.article?.updated_at ? Date.parse(String(left.article.updated_at)) : NaN;
+		const rightTs = right?.article?.updated_at ? Date.parse(String(right.article.updated_at)) : NaN;
+		const normLeftTs = Number.isFinite(leftTs) ? leftTs : Number.NEGATIVE_INFINITY;
+		const normRightTs = Number.isFinite(rightTs) ? rightTs : Number.NEGATIVE_INFINITY;
+		if (normRightTs !== normLeftTs) {
+			return normRightTs - normLeftTs;
+		}
+		const leftSlug = cleanLearnAiString(left?.article?.slug || '', 180).toLowerCase();
+		const rightSlug = cleanLearnAiString(right?.article?.slug || '', 180).toLowerCase();
+		if (leftSlug !== rightSlug) {
+			return leftSlug < rightSlug ? -1 : 1;
+		}
+		const leftId = String(left?.article?.id || '');
+		const rightId = String(right?.article?.id || '');
+		return leftId === rightId ? 0 : leftId < rightId ? -1 : 1;
+	};
+
 	for (const candidate of Array.isArray(candidates) ? candidates : []) {
 		const article = candidate?.article;
 		if (!article?.id || isPlaceholderNavigationArticle(article)) continue;
@@ -367,6 +385,7 @@ export function rankLearnNavigationCandidates(candidates, queries = [], options 
 		};
 		const key = String(article.id);
 		const previous = unique.get(key);
+		const scoreDiff = previous ? computeCombinedScore(ranked) - computeCombinedScore(previous) : 1;
 		const isBetterThanPrevious =
 			!previous ||
 			(ranked.categoryMatch && !previous.categoryMatch) ||
@@ -375,7 +394,7 @@ export function rankLearnNavigationCandidates(candidates, queries = [], options 
 				!previous.confidentMatch) ||
 			(ranked.categoryMatch === previous.categoryMatch &&
 				ranked.confidentMatch === previous.confidentMatch &&
-				computeCombinedScore(ranked) > computeCombinedScore(previous));
+				(scoreDiff > 0 || (scoreDiff === 0 && compareDeterministicTieBreak(ranked, previous) < 0)));
 		if (isBetterThanPrevious) {
 			unique.set(key, ranked);
 		}
@@ -388,7 +407,11 @@ export function rankLearnNavigationCandidates(candidates, queries = [], options 
 		if (a.confidentMatch !== b.confidentMatch) {
 			return a.confidentMatch ? -1 : 1;
 		}
-		return computeCombinedScore(b) - computeCombinedScore(a);
+		const scoreDiff = computeCombinedScore(b) - computeCombinedScore(a);
+		if (scoreDiff !== 0) {
+			return scoreDiff;
+		}
+		return compareDeterministicTieBreak(a, b);
 	});
 
 	if (!hasCategoryScope) {
