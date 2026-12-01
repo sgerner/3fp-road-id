@@ -11,13 +11,11 @@
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconBookOpen from '@lucide/svelte/icons/book-open';
 	import IconClock3 from '@lucide/svelte/icons/clock-3';
-	import IconPlus from '@lucide/svelte/icons/plus';
+	import IconLayersThree from '@lucide/svelte/icons/layers';
 	import IconSearch from '@lucide/svelte/icons/search';
 
 	const { data } = $props();
-	const authRequired = $derived(
-		!data.currentUser?.id && page.url.searchParams.get('auth') === 'required'
-	);
+	const report = $derived(data.featuredReport);
 
 	const pageSize = 12;
 	const articles = $derived(data?.articles ?? []);
@@ -278,119 +276,177 @@
 	/>
 </svelte:head>
 
-<div class="flex flex-col">
-	{#if authRequired}
-		<section
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-5 sm:px-10"
-			aria-labelledby="learn-auth-heading"
-		>
-			<div class="flex flex-col gap-1">
-				<h2 id="learn-auth-heading" class="m-0 text-xl font-black uppercase">
-					Sign in to contribute a guide
-				</h2>
-				<p class="m-0 text-sm font-medium">After signing in, choose “Write a guide” to continue.</p>
-			</div>
-			<button
-				type="button"
-				class="bg-surface-950 text-primary-500 hover:bg-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black uppercase transition"
-				onclick={() => window.dispatchEvent(new Event('open-login'))}
-			>
-				Log in / Register
-			</button>
-		</section>
-	{/if}
+<div class="flex min-w-0 flex-col">
 	<!-- HERO -->
-	<header
-		class="bg-surface-950 text-surface-50 border-surface-800 grid border-b-2 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]"
-	>
-		<div
-			class="border-primary-500 flex flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
-		>
-			<div class="flex flex-col gap-3">
-				<p
-					class="text-primary-500 m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
-				>
-					<span class="bg-tertiary-500 h-2.5 w-2.5" aria-hidden="true"></span>
-					<IconBookOpen class="h-4 w-4" />
-					<span>The shared field guide</span>
-				</p>
-
-				<h1
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance uppercase italic sm:text-5xl"
-				>
-					A little knowledge. <span class="text-primary-500">A better ride.</span>
-				</h1>
-				<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
-					Practical guides for safer cycling and stronger communities. Find an answer, learn
-					something new, or share what you know.
-				</p>
-			</div>
-
+	<header class="bg-surface-950 text-surface-50 border-surface-800 @container border-b-2">
+		<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
 			<div
-				class="border-surface-800 flex flex-wrap items-center justify-between gap-4 border-t pt-5"
+				class="border-primary-500 flex min-w-0 flex-col justify-between gap-6 border-l-4 px-6 py-8 sm:px-10 lg:px-12 lg:py-10"
 			>
-				<div class="flex flex-wrap gap-3">
+				<div class="flex min-w-0 flex-col gap-3">
+					<p
+						class="text-primary-500 m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold tracking-[0.22em] uppercase"
+					>
+						<span class="bg-tertiary-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+						<IconBookOpen class="h-4 w-4 shrink-0" />
+						<span>The shared field guide</span>
+					</p>
+
+					<h1
+						class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-5xl"
+					>
+						A little knowledge. <span class="text-primary-500">A better ride.</span>
+					</h1>
+					<p class="text-surface-300 m-0 max-w-xl text-base leading-snug font-medium text-balance">
+						Practical guides for safer cycling and stronger communities. Find an answer, learn
+						something new, or share what you know.
+					</p>
+				</div>
+
+				<div
+					class="border-surface-800 flex flex-wrap items-center justify-between gap-4 border-t pt-5"
+				>
 					<a
 						href="#library"
-						class="bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-						>Browse {articles.length} guides <IconArrowRight class="h-4 w-4" /></a
-					>
-					<a
-						href="/learn/new"
-						class="border-surface-600 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center gap-2 border-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
-						><IconPlus class="h-4 w-4" /> Write a guide</a
+						class="bg-surface-800 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-black tracking-wide uppercase transition hover:no-underline pointer-coarse:min-h-11"
+						>Browse {articles.length} guides <IconArrowRight class="h-4 w-4 shrink-0" /></a
 					>
 				</div>
 			</div>
-		</div>
 
-		<div
-			class="bg-surface-900 text-surface-50 border-surface-800 border-t-tertiary-500 relative flex flex-col justify-between gap-5 border-t-4 px-6 py-7 sm:px-10 lg:border-l-2 lg:px-10 lg:py-8"
-		>
-			<div class="flex items-baseline justify-between gap-4">
-				<span class="text-tertiary-500 text-xs font-black tracking-[0.22em] uppercase">
-					Field index · Browse by topic
-				</span>
-				<span
-					class="text-primary-500 text-3xl leading-none font-black tracking-tighter italic tabular-nums sm:text-4xl"
-				>
-					{String(articles.length).padStart(2, '0')}
-				</span>
-			</div>
-
-			<div class="border-surface-800 flex flex-col border-t-2">
-				{#each categoryPairs as [catName, catSlug], idx (catSlug)}
-					<a
-						href={`/learn/category/${catSlug}`}
-						class="group border-surface-800 hover:bg-surface-950 flex items-center justify-between gap-3 border-b py-2.5 pr-2 transition hover:px-2 hover:no-underline pointer-coarse:min-h-11"
-					>
-						<span class="flex min-w-0 items-center gap-3">
-							<span class="text-tertiary-500 text-xs font-black italic tabular-nums">
-								{String(idx + 1).padStart(2, '0')}
-							</span>
-							<span class="group-hover:text-primary-500 truncate text-sm font-black uppercase">
-								{catName}
-							</span>
+			<div
+				class="bg-surface-900 text-surface-50 border-surface-800 border-t-tertiary-500 relative flex min-w-0 flex-col justify-between gap-6 border-t-4 px-6 py-7 sm:px-10 lg:px-10 lg:py-8 @[52rem]:border-l-2"
+			>
+				<div class="border-surface-800 grid grid-cols-1 border-2 @[18rem]:grid-cols-2">
+					<div class="border-surface-800 flex min-w-0 flex-col justify-between gap-3 p-4">
+						<span
+							class="text-tertiary-500 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
+						>
+							<IconBookOpen class="h-4 w-4 shrink-0" />
+							<span>Guides</span>
 						</span>
-						<IconArrowUpRight
-							class="text-primary-500 h-4 w-4 shrink-0 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-						/>
-					</a>
-				{/each}
+						<span
+							class="text-primary-500 text-4xl leading-none font-black tracking-tighter italic tabular-nums sm:text-5xl"
+						>
+							{String(articles.length).padStart(2, '0')}
+						</span>
+					</div>
+					<div
+						class="border-surface-800 flex min-w-0 flex-col justify-between gap-3 border-t-2 p-4 @[18rem]:border-t-0 @[18rem]:border-l-2"
+					>
+						<span
+							class="text-tertiary-500 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
+						>
+							<IconLayersThree class="h-4 w-4 shrink-0" />
+							<span>Topics</span>
+						</span>
+						<span
+							class="text-surface-50 text-4xl leading-none font-black tracking-tighter italic tabular-nums sm:text-5xl"
+						>
+							{String(categoryPairs.length).padStart(2, '0')}
+						</span>
+					</div>
+				</div>
+				<p class="text-surface-300 m-0 text-sm leading-relaxed">
+					Filter guides in place or open a dedicated topic collection from the toolbar below.
+				</p>
 			</div>
 		</div>
 	</header>
 
-	<!-- SEARCH & FILTER BAND -->
+	<!-- FEATURED RESEARCH -->
+	<section
+		class="bg-primary-500 text-surface-950 border-surface-950 @container border-b-4 px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
+		aria-labelledby="featured-report-heading"
+	>
+		<div
+			class="grid grid-cols-1 items-center gap-8 @[52rem]:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]"
+		>
+			<div class="flex min-w-0 flex-col gap-5">
+				<p
+					class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-black tracking-[0.22em] uppercase"
+				>
+					<span class="bg-surface-950 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
+					<span>Featured research · Free toolkit</span>
+				</p>
+				<h2
+					id="featured-report-heading"
+					class="text-surface-950! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-6xl"
+				>
+					Safer cycling.<br />Better messages.
+				</h2>
+				<p class="m-0 max-w-xl text-base leading-snug font-semibold sm:text-lg">
+					What actually makes a road-safety message work? We reviewed {report.sourceCount} studies and
+					guidance documents, then turned them into seven decisions, a campaign planner, and free templates
+					your group can customize in Canva.
+				</p>
+				<ul
+					class="m-0 grid max-w-lg min-w-0 list-none grid-cols-1 gap-3 p-0 @[18rem]:grid-cols-3"
+					aria-label="In the toolkit"
+				>
+					{#each [[report.sourceCount, 'sources reviewed'], [report.stepCount, 'key decisions'], [report.templateCount, 'free templates']] as [n, label] (label)}
+						<li class="border-surface-950 min-w-0 border-t-4 pt-2">
+							<span class="block text-3xl leading-none font-black italic tabular-nums sm:text-4xl"
+								>{n}</span
+							>
+							<span class="block text-xs font-bold wrap-anywhere uppercase">{label}</span>
+						</li>
+					{/each}
+				</ul>
+				<div class="flex flex-wrap gap-3">
+					<a
+						href="/learn/safer-cycling-better-messages"
+						class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>Explore the report <IconArrowRight class="h-4 w-4 shrink-0" /></a
+					>
+					<a
+						href="/learn/safer-cycling-better-messages?mode=campaign#campaign-gallery"
+						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+						>Get the templates</a
+					>
+					<a
+						href={report.quickPdfUrl}
+						target="_blank"
+						rel="noopener"
+						class="text-surface-950 inline-flex items-center gap-1 px-2 py-3 text-sm font-bold underline"
+						>One-page guide (PDF) <IconArrowUpRight class="h-4 w-4 shrink-0" /></a
+					>
+				</div>
+			</div>
+			<div class="min-w-0 overflow-hidden px-3 py-2">
+				<a
+					href="/learn/safer-cycling-better-messages?mode=campaign#campaign-gallery"
+					class="relative mx-auto block h-72 w-full max-w-md sm:h-96"
+					aria-label="See the campaign templates"
+				>
+					{#each report.posters as poster, i (poster.id)}
+						<img
+							src={poster.src}
+							alt={poster.alt}
+							loading="lazy"
+							decoding="async"
+							class={`border-surface-50 absolute aspect-[8.5/11] w-[46%] border-4 object-cover shadow-2xl transition hover:z-10 hover:rotate-0 ${
+								i === 0
+									? 'top-6 left-0 z-[2] -rotate-6'
+									: i === 1
+										? 'top-0 right-0 z-[1] rotate-6'
+										: 'right-[22%] bottom-0 z-[3] w-[40%] rotate-2'
+							}`}
+						/>
+					{/each}
+				</a>
+			</div>
+		</div>
+	</section>
+
+	<!-- COMBINED SEARCH & TOPIC TOOLBAR -->
 	<div
 		id="library"
-		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 scroll-mt-[var(--app-header-height)] border-b-2 px-4 py-2 sm:px-10 lg:px-12"
+		class="bg-surface-900 text-surface-50 border-surface-800 sticky top-[var(--app-header-height)] z-10 scroll-mt-[var(--app-header-height)] border-b-2 px-4 py-3 sm:px-10 lg:px-12"
 	>
-		<div class="flex flex-col gap-4">
-			<div
-				class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_14rem_auto]"
-			>
-				<label class="relative col-span-2 block min-w-0 sm:col-span-1">
+		<div class="flex min-w-0 flex-col gap-3">
+			<div class="flex flex-wrap items-center gap-2">
+				<label class="relative block min-w-0 flex-1">
 					<span
 						class="text-surface-400 pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
 					>
@@ -405,25 +461,65 @@
 						placeholder="Search the field guide…"
 					/>
 				</label>
-				<select
-					value={category}
-					onchange={(event) => handleCategoryChange(event.currentTarget.value)}
-					class="bg-surface-950 text-surface-50 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 h-11 min-w-0 border-2 px-3.5 text-xs font-black tracking-wide uppercase focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-					aria-label="Filter by category"
-				>
-					<option value="all">All topics</option>
-					{#each categories as option}<option value={option}>{option}</option>{/each}
-				</select>
 				{#if search || category !== 'all'}
 					<button
 						type="button"
-						class="bg-primary-500 text-surface-950 h-11 px-4 text-xs font-black tracking-wide uppercase"
+						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 h-11 shrink-0 px-4 text-xs font-black tracking-wide uppercase transition"
 						onclick={clearLearnFilters}
 					>
 						Reset
 					</button>
 				{/if}
 			</div>
+
+			<div
+				class="flex flex-wrap items-center gap-1.5"
+				role="group"
+				aria-label="Topic filters and category pages"
+			>
+				<button
+					type="button"
+					aria-pressed={category === 'all'}
+					class="min-h-9 border-2 px-3 py-1.5 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 {category ===
+					'all'
+						? 'bg-primary-500 border-primary-500 text-surface-950'
+						: 'bg-surface-950 border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
+					onclick={() => handleCategoryChange('all')}
+				>
+					All topics
+				</button>
+
+				{#each categoryPairs as [catName, catSlug] (catSlug)}
+					{@const isSelected = category.toLowerCase() === catName.toLowerCase()}
+					<div
+						class="inline-flex max-w-full min-w-0 items-stretch border-2 {isSelected
+							? 'border-primary-500'
+							: 'border-surface-700'}"
+					>
+						<button
+							type="button"
+							aria-pressed={isSelected}
+							class="min-h-9 min-w-0 px-3 py-1.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 {isSelected
+								? 'bg-primary-500 text-surface-950'
+								: 'bg-surface-950 text-surface-50 hover:bg-surface-800'}"
+							onclick={() => handleCategoryChange(isSelected ? 'all' : catName)}
+						>
+							{catName}
+						</button>
+						<a
+							href={`/learn/category/${catSlug}`}
+							aria-label={`Open ${catName} category page`}
+							title={`Open ${catName} category page`}
+							class="inline-flex min-h-9 shrink-0 items-center justify-center border-l-2 px-2.5 transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {isSelected
+								? 'bg-tertiary-500 border-surface-950 text-surface-950 hover:bg-secondary-500 hover:text-surface-50'
+								: 'bg-surface-950 border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950'}"
+						>
+							<IconArrowUpRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						</a>
+					</div>
+				{/each}
+			</div>
+
 			{#if searchError}
 				<p class="bg-tertiary-500 text-surface-950 m-0 px-4 py-2 text-xs font-bold" role="alert">
 					{searchError}
@@ -435,26 +531,19 @@
 		<LearnNavigator />
 	</div>
 
-	<div class="bg-surface-950 border-surface-800 border-b px-6 py-4 sm:px-10 lg:px-12">
-		<a
-			href="/learn/safer-cycling-better-messages"
-			class="text-primary-500 inline-flex min-h-6 items-center py-1 font-bold underline pointer-coarse:min-h-11"
-			>Safer Cycling, Better Messages research report</a
-		>
-	</div>
 	<!-- ARTICLES DIRECTORY -->
 	<section
-		class="bg-surface-950 px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
+		class="bg-surface-950 @container px-6 py-10 sm:px-10 lg:px-12 lg:py-12"
 		aria-labelledby="library-heading"
 	>
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-			<div class="flex flex-col gap-2">
+			<div class="flex min-w-0 flex-col gap-2">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 					The library
 				</p>
 				<h2
 					id="library-heading"
-					class="text-surface-50! m-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] uppercase italic sm:text-4xl"
+					class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.94] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-4xl"
 				>
 					Find your next read
 				</h2>
@@ -476,10 +565,12 @@
 		></div>
 
 		{#if filteredArticles.length}
-			<div class="border-surface-800 grid border-t-2 border-l-2 md:grid-cols-2 xl:grid-cols-3">
+			<div
+				class="border-surface-800 grid grid-cols-1 border-t-2 border-l-2 @[38rem]:grid-cols-2 @[60rem]:grid-cols-3"
+			>
 				{#each filteredArticles.slice(0, visibleCount) as article, index (article.id ?? article.slug)}
 					<a
-						class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 flex h-full flex-col justify-between border-r-2 border-b-2 transition hover:no-underline"
+						class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 flex h-full min-w-0 flex-col justify-between border-r-2 border-b-2 transition hover:no-underline"
 						href={`/learn/${article.slug}`}
 					>
 						{#if article.cover_image_url}
@@ -506,9 +597,9 @@
 								</span>
 							</div>
 						{/if}
-						<div class="flex flex-1 flex-col justify-between gap-5 p-6">
-							<div class="flex flex-col gap-3">
-								<div class="flex items-baseline justify-between gap-3">
+						<div class="flex min-w-0 flex-1 flex-col justify-between gap-5 p-6">
+							<div class="flex min-w-0 flex-col gap-3">
+								<div class="flex flex-wrap items-baseline justify-between gap-3">
 									<span
 										class="text-tertiary-500 group-hover:text-primary-500 text-2xl leading-none font-black italic tabular-nums"
 									>
@@ -516,14 +607,14 @@
 									</span>
 									{#if !article.cover_image_url}
 										<span
-											class="bg-secondary-500 text-surface-50 px-2.5 py-1 text-xs font-black tracking-[0.18em] uppercase"
+											class="bg-secondary-500 text-surface-50 px-2.5 py-1 text-xs font-black tracking-[0.18em] wrap-anywhere uppercase"
 										>
 											{article.category_name}
 										</span>
 									{/if}
 								</div>
 								<h3
-									class="text-surface-50! group-hover:text-primary-500! m-0 text-xl leading-tight font-black uppercase sm:text-2xl"
+									class="text-surface-50! group-hover:text-primary-500! m-0 min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase sm:text-2xl"
 								>
 									{article.title}
 								</h3>
@@ -543,15 +634,15 @@
 								{/if}
 							</div>
 							<div
-								class="border-surface-800 flex items-center justify-between gap-3 border-t pt-4 text-xs font-bold tracking-wider uppercase"
+								class="border-surface-800 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-xs font-bold tracking-wider uppercase"
 							>
 								<span class="text-surface-400 flex items-center gap-2">
-									<IconClock3 class="h-4 w-4" />
+									<IconClock3 class="h-4 w-4 shrink-0" />
 									{formatDate(article.updated_at)}
 								</span>
 								<span class="text-primary-500 flex items-center gap-1.5 font-black">
 									Read
-									<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+									<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
 								</span>
 							</div>
 						</div>
@@ -561,7 +652,7 @@
 			{#if visibleCount < filteredArticles.length}
 				<button
 					type="button"
-					class="btn preset-tonal-primary mt-4 min-h-11"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mt-6 min-h-11 px-6 py-3 text-xs font-black tracking-[0.18em] uppercase transition"
 					onclick={showMoreArticles}>Show more articles</button
 				>
 			{/if}

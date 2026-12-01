@@ -78,12 +78,44 @@
 	let query = $state('');
 	let searchOpen = $state(false);
 	let currentChapterTopic = $state('');
+	let originChapterId = $state('');
 	let selectedPathway = $state('passing');
 	let galleryType = $state('All');
 	let galleryTopic = $state('All');
 	let evidenceOutcome = $state('All');
 	let motionReady = $state(false);
+	/** @type {Record<string, { chapter: string, campaign: string }>} */
+	const exampleLinks = {
+		PASSING: { chapter: 'chapter-4', campaign: '01-give-people-space' },
+		DOORS: { chapter: 'chapter-5', campaign: '06-before-the-door' },
+		TURNING: { chapter: 'chapter-5', campaign: '07-check-before-you-turn' }
+	};
+	let exampleIndex = $state(0);
+	const activeExample = $derived(report.quickGuide.examples[exampleIndex]);
+	const activeExampleLink = $derived(exampleLinks[activeExample?.label] ?? exampleLinks.PASSING);
+	const activeExampleTemplate = $derived(
+		report.campaignGallery.find(
+			(item) => item.campaign === activeExampleLink.campaign && item.kind === 'poster'
+		)
+	);
+	let pretestCopied = $state(false);
+	async function copyPretest() {
+		const text = [
+			'Show the draft to a few people from your audience. Ask:',
+			...report.quickGuide.questions.map((question, index) => `${index + 1}. ${question}`),
+			'',
+			report.quickGuide.test_tip
+		].join('\n');
+		try {
+			await navigator.clipboard.writeText(text);
+			pretestCopied = true;
+			setTimeout(() => (pretestCopied = false), 2000);
+		} catch {
+			/* Clipboard unavailable; the questions stay visible on the page. */
+		}
+	}
 	let isPrinting = $state(false);
+	let modeBarHeight = $state(59);
 	/** @type {HTMLDivElement | undefined} */
 	let modeBarEl;
 	/** @type {any} */
@@ -232,17 +264,43 @@
 			.slice(0, 12);
 	});
 
-	function syncUrl(mode, hashId = '') {
+	function syncUrl(mode, hashId = '', { push = true } = {}) {
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
 		url.searchParams.set('mode', mode);
 		url.searchParams.delete('view');
 		url.hash = hashId ? `#${hashId}` : '';
-		window.history.replaceState(
-			window.history.state,
-			'',
-			`${url.pathname}${url.search}${url.hash}`
+		const nextHref = `${url.pathname}${url.search}${url.hash}`;
+		const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+		if (nextHref === currentHref) return;
+		if (push) {
+			window.history.pushState(window.history.state, '', nextHref);
+		} else {
+			window.history.replaceState(window.history.state, '', nextHref);
+		}
+	}
+
+	/**
+	 * @param {string} rawId
+	 * @returns {string}
+	 */
+	function resolveChapterSectionId(rawId) {
+		const cleanId = String(rawId || '')
+			.trim()
+			.replace(/^#/, '');
+		if (!cleanId) return '';
+		const directSection = report.sections.find(
+			(section) => section.id === cleanId && section.id !== 'references'
 		);
+		if (directSection) return directSection.id;
+		if (typeof document !== 'undefined') {
+			const el = document.getElementById(cleanId);
+			const chapterDetails = el?.closest('.report-reading > details[id]');
+			if (chapterDetails?.id && chapterDetails.id !== 'references') {
+				return chapterDetails.id;
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -325,9 +383,25 @@
 		return { mode: 'read', targetId: id };
 	}
 
-	async function reveal(rawId, { scroll = true, updateUrl = false } = {}) {
+	function scrollActiveTabIntoView(modeId = activeMode) {
+		const tab = tabButtons[modeId];
+		if (!modeBarEl || !tab) return;
+		if (modeBarEl.scrollWidth > modeBarEl.clientWidth) {
+			const targetLeft = tab.offsetLeft - (modeBarEl.clientWidth - tab.offsetWidth) / 2;
+			modeBarEl.scrollTo({ left: Math.max(0, targetLeft), behavior: 'instant' });
+		}
+	}
+
+	async function reveal(rawId, { scroll = true, updateUrl = false, pushHistory = true } = {}) {
 		const resolved = resolveTarget(rawId);
 		if (!resolved) return;
+
+		if (activeMode === 'read' && resolved.mode !== 'read' && typeof window !== 'undefined') {
+			const hashChapterId = resolveChapterSectionId(window.location.hash);
+			if (hashChapterId) {
+				originChapterId = hashChapterId;
+			}
+		}
 
 		if (resolved.pathway) selectedPathway = resolved.pathway;
 		if (resolved.resetGallery) {
@@ -341,10 +415,11 @@
 			activeMode = resolved.mode;
 		}
 		if (updateUrl) {
-			syncUrl(resolved.mode, resolved.targetId);
+			syncUrl(resolved.mode, resolved.targetId, { push: pushHistory });
 		}
 
 		await tick();
+		scrollActiveTabIntoView(activeMode);
 
 		const target = document.getElementById(resolved.targetId);
 		if (!target) return;
@@ -354,6 +429,13 @@
 		while (ancestor) {
 			if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 			ancestor = ancestor.parentElement;
+		}
+
+		if (resolved.mode === 'read') {
+			const targetChapterId = resolveChapterSectionId(resolved.targetId);
+			if (targetChapterId) {
+				originChapterId = targetChapterId;
+			}
 		}
 
 		if (scroll) {
@@ -370,19 +452,21 @@
 	async function navigateTo(id) {
 		if (!id) return;
 		searchOpen = false;
-		await reveal(id, { scroll: true, updateUrl: true });
+		await reveal(id, { scroll: true, updateUrl: true, pushHistory: true });
 	}
 
 	async function selectMode(modeId, focusTab = false) {
 		if (!modeId) return;
 		searchOpen = false;
 		const barRect = modeBarEl?.getBoundingClientRect();
-		const wasScrolledPastHeader = barRect ? barRect.top <= 78 : false;
+		const stickyTop = modeBarEl ? parseFloat(getComputedStyle(modeBarEl).top) || 0 : 73;
+		const wasScrolledPastHeader = barRect ? barRect.top <= stickyTop + 5 : false;
 		activeMode = modeId;
-		syncUrl(modeId, '');
+		syncUrl(modeId, '', { push: true });
 		await tick();
+		scrollActiveTabIntoView(modeId);
 		if (focusTab) {
-			tabButtons[modeId]?.focus();
+			tabButtons[modeId]?.focus({ preventScroll: wasScrolledPastHeader });
 		}
 		if (wasScrolledPastHeader) {
 			document.getElementById(`panel-${modeId}`)?.scrollIntoView({
@@ -413,15 +497,18 @@
 		if (rawHash) {
 			try {
 				const decoded = decodeURIComponent(rawHash);
-				await reveal(decoded, { scroll: true, updateUrl: true });
+				await reveal(decoded, { scroll: true, updateUrl: false });
 				return;
 			} catch {
 				/* Ignore malformed hash fragments. */
 			}
 		}
-		if (modeFromQuery && modeFromQuery !== activeMode) {
-			activeMode = modeFromQuery;
+		const nextMode = modeFromQuery || 'read';
+		if (nextMode !== activeMode) {
+			activeMode = nextMode;
 		}
+		await tick();
+		scrollActiveTabIntoView(activeMode);
 	}
 
 	function handleContainerClick(event) {
@@ -432,7 +519,24 @@
 		const href = target.getAttribute('href');
 		if (!href || href === '#') return;
 		event.preventDefault();
-		navigateTo(href.slice(1));
+
+		const destinationId = href.slice(1);
+		const sourceChapter = target.closest('.report-reading > details[id]');
+		if (sourceChapter?.id && sourceChapter.id !== 'references') {
+			originChapterId = sourceChapter.id;
+			const resolved = resolveTarget(destinationId);
+			if (
+				activeMode === 'read' &&
+				resolved &&
+				resolved.mode !== 'read' &&
+				typeof window !== 'undefined' &&
+				!window.location.hash
+			) {
+				syncUrl('read', sourceChapter.id, { push: false });
+			}
+		}
+
+		navigateTo(destinationId);
 	}
 
 	function openChapters(open) {
@@ -541,7 +645,11 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="report-page" onclick={handleContainerClick}>
+<div
+	class="report-page"
+	style:--mode-bar-height={`${modeBarHeight}px`}
+	onclick={handleContainerClick}
+>
 	<a class="skip-report" href={`#panel-${activeMode}`}>Skip to active workspace</a>
 
 	<header class="report-header" class:motion-ready={motionReady}>
@@ -662,7 +770,13 @@
 		</div>
 	</header>
 
-	<div class="mode-bar" bind:this={modeBarEl} role="tablist" aria-label="Safety report views">
+	<div
+		class="mode-bar"
+		bind:this={modeBarEl}
+		bind:offsetHeight={modeBarHeight}
+		role="tablist"
+		aria-label="Safety report views"
+	>
 		{#each modeTabs as tab, index (tab.id)}
 			<button
 				type="button"
@@ -691,6 +805,7 @@
 		hidden={!isPrinting && activeMode !== 'read'}
 	>
 		<section id="start" class="start-section section-pad">
+			<p class="first-principle"><strong>First principle.</strong> {report.quickGuide.banner}</p>
 			<div class="takeaways-intro">
 				<p class="kicker"><span></span> THE RESEARCH / PUT IT TO WORK</p>
 				<h2>Make a safety message<br /><em>people can use.</em></h2>
@@ -717,20 +832,70 @@
 
 			<div class="takeaway-example">
 				<div>
-					<p class="kicker">EXAMPLE / A DRIVER PASSING A RIDER</p>
-					<blockquote>“{report.quickGuide.examples[0].text}”</blockquote>
+					<div class="example-tabs" role="group" aria-label="Choose an example message">
+						{#each report.quickGuide.examples as example, i (example.label)}
+							<button
+								type="button"
+								aria-pressed={exampleIndex === i}
+								onclick={() => (exampleIndex = i)}>{example.label}</button
+							>
+						{/each}
+					</div>
+					<blockquote aria-live="polite">“{activeExample.text}”</blockquote>
 					<p>
-						Show a driver waiting behind the rider. Ask a few drivers to explain when to wait before
-						you print a large batch.
+						One situation, one action, one moment. Show the safe behavior, not the crash, and ask a
+						few drivers to explain it back before you print a large batch.
 					</p>
+					<div class="takeaway-actions">
+						<a class="primary-link" href={`#${activeExampleLink.chapter}`}
+							>Explore this road encounter <span aria-hidden="true">↓</span></a
+						>
+						{#if activeExampleTemplate?.canvaTemplateUrl}
+							<a
+								class="secondary-mode-link"
+								href={activeExampleTemplate.canvaTemplateUrl}
+								target="_blank"
+								rel="noopener noreferrer">Customize the matching poster in Canva ↗</a
+							>
+						{/if}
+						<button
+							type="button"
+							class="secondary-mode-link"
+							onclick={() => selectMode('campaign')}
+						>
+							Open Campaign Kit and Templates →
+						</button>
+					</div>
 				</div>
-				<div class="takeaway-actions">
-					<a class="primary-link" href="#chapter-4"
-						>Explore this road encounter <span aria-hidden="true">↓</span></a
+				{#if activeExampleTemplate}
+					<img
+						class="example-poster"
+						src={activeExampleTemplate.src}
+						alt={activeExampleTemplate.alt}
+						loading="lazy"
+						decoding="async"
+					/>
+				{/if}
+			</div>
+			<div class="pretest">
+				<div>
+					<p class="kicker">BEFORE YOU PRINT / A 15-MINUTE TEST</p>
+					<h3>Show your draft to five people. Ask:</h3>
+					<ol>
+						{#each report.quickGuide.questions as question (question)}<li>{question}</li>{/each}
+					</ol>
+					<p>{report.quickGuide.test_tip}</p>
+				</div>
+				<div class="pretest-actions">
+					<button type="button" class="primary-link" onclick={copyPretest}
+						>{pretestCopied ? 'Copied ✓' : 'Copy these questions'}</button
 					>
-					<button type="button" class="secondary-mode-link" onclick={() => selectMode('campaign')}>
-						Open Campaign Kit and Templates →
-					</button>
+					<a
+						class="secondary-mode-link"
+						href={report.meta.quickPdfUrl}
+						target="_blank"
+						rel="noopener noreferrer">Keep the one-page guide · PDF ↗</a
+					>
 				</div>
 			</div>
 		</section>
@@ -804,6 +969,10 @@
 							<div class="chapter-interactive">
 								<EncounterLab
 									instanceId={section.id}
+									contextLabel={section.title
+										.replace(/^\d+\.\s*/, '')
+										.split(':')[0]
+										.trim()}
 									initialMode={section.id === 'chapter-5' ? 'door' : 'passing'}
 									onAsk={askReport}
 								/>
@@ -874,6 +1043,7 @@
 			<EvidenceExplorer
 				{report}
 				bind:outcome={evidenceOutcome}
+				{originChapterId}
 				onNavigate={navigateTo}
 				onAsk={askReport}
 			/>
@@ -930,6 +1100,8 @@
 		--cream: var(--report-soft);
 		--muted: light-dark(var(--color-surface-700), var(--color-surface-200));
 		--line: light-dark(var(--color-secondary-200), var(--color-surface-700));
+		--report-sticky-offset: calc(var(--app-header-height, 73px) + var(--mode-bar-height, 59px));
+		--report-scroll-margin: calc(var(--report-sticky-offset) + 12px);
 		margin: -1rem;
 		background: var(--report-paper);
 		color: var(--ink);
@@ -1012,8 +1184,8 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 1rem;
-		padding: 0.95rem clamp(1.25rem, 4vw, 4rem);
+		gap: 0.5rem 1rem;
+		padding: 0.45rem clamp(1.25rem, 4vw, 4rem);
 		border-bottom: 1px solid var(--line);
 		font-size: 0.82rem;
 		font-weight: 700;
@@ -1021,19 +1193,25 @@
 	}
 
 	.back-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		color: var(--purple);
 	}
 
 	.download-links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 1.5rem;
+		gap: 0.25rem 1.5rem;
 	}
 
 	.download-links a {
 		color: var(--ink);
 		display: inline-flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 0.55rem;
 	}
 
@@ -1135,6 +1313,10 @@
 	}
 
 	.text-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		color: var(--ink);
 		font-size: 0.82rem;
 		font-weight: 800;
@@ -1171,24 +1353,32 @@
 	}
 
 	.search-line input {
+		box-sizing: border-box;
 		background: transparent;
 		border: 0;
 		outline: 0;
 		box-shadow: none;
 		flex: 1;
 		min-width: 0;
+		min-height: 44px;
 		padding: 0.65rem 0;
 		color: var(--ink);
-		font-size: 0.95rem;
+		font-size: 1rem;
 	}
 
 	.search-line button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 44px;
+		min-height: 44px;
 		border: 1px solid var(--line);
 		background: var(--report-soft);
 		color: var(--ink);
 		font-size: 0.75rem;
 		font-weight: 700;
-		padding: 0.35rem 0.65rem;
+		padding: 0.5rem 0.75rem;
 		cursor: pointer;
 	}
 
@@ -1207,10 +1397,14 @@
 	}
 
 	.search-chips button {
-		padding: 0.35rem 0.65rem;
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
+		padding: 0.5rem 0.75rem;
 		border: 1px solid var(--report-border);
 		color: var(--purple);
-		font-size: 0.72rem;
+		font-size: 0.78rem;
 		font-weight: 700;
 		background: var(--report-soft);
 		cursor: pointer;
@@ -1234,7 +1428,7 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 1rem;
-		padding: 0.65rem 0;
+		padding: 0.35rem 0;
 		border-bottom: 1px solid var(--line);
 	}
 
@@ -1245,14 +1439,18 @@
 	}
 
 	.search-results-bar button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		border: 0;
 		background: none;
 		color: var(--purple);
-		font-size: 0.74rem;
+		font-size: 0.78rem;
 		font-weight: 700;
 		text-decoration: underline;
 		cursor: pointer;
-		padding: 0.2rem 0;
+		padding: 0.4rem 0.35rem;
 	}
 
 	.search-hit {
@@ -1262,6 +1460,8 @@
 		gap: 0.85rem;
 		text-align: left;
 		width: 100%;
+		min-height: 44px;
+		box-sizing: border-box;
 		border: 0;
 		border-bottom: 1px solid var(--line);
 		padding: 0.85rem 0.35rem;
@@ -1336,6 +1536,9 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.6rem;
+		min-width: 0;
+		min-height: 44px;
+		box-sizing: border-box;
 		padding: 0.9rem 1rem;
 		border: 0;
 		border-right: 1px solid var(--ink);
@@ -1371,7 +1574,7 @@
 	}
 
 	.mode-panel {
-		scroll-margin-top: 132px;
+		scroll-margin-top: var(--report-sticky-offset, 132px);
 	}
 
 	.mode-panel[hidden] {
@@ -1380,7 +1583,7 @@
 
 	.section-pad {
 		padding: clamp(2.25rem, 5vw, 4.5rem) clamp(1.25rem, 4vw, 4rem);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.planner-section {
@@ -1479,10 +1682,6 @@
 		margin-top: 1.5rem;
 	}
 
-	.takeaway-example .kicker {
-		font-size: 0.62rem;
-	}
-
 	.takeaway-example blockquote {
 		font-size: clamp(1.35rem, 2.3vw, 1.85rem);
 		font-weight: 800;
@@ -1491,13 +1690,96 @@
 		letter-spacing: -0.03em;
 	}
 
-	.takeaway-example p:last-child {
+	.takeaway-example blockquote + p {
 		font-size: 0.88rem;
 		line-height: 1.6;
 		color: var(--muted);
 	}
 
+	.first-principle {
+		padding: 1rem 1.25rem;
+		border-left: 4px solid var(--pink);
+		background: var(--report-soft);
+		line-height: 1.6;
+		margin-bottom: 2rem !important;
+	}
+
+	.example-tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.example-tabs button {
+		border: 1px solid var(--line);
+		background: var(--report-paper);
+		color: var(--purple);
+		font-size: 0.7rem;
+		font-weight: 800;
+		letter-spacing: 0.12em;
+		padding: 0.45rem 0.8rem;
+		min-height: 2.75rem;
+		cursor: pointer;
+	}
+
+	.example-tabs button[aria-pressed='true'] {
+		background: var(--purple);
+		border-color: var(--purple);
+		color: var(--report-paper);
+	}
+
+	.example-poster {
+		width: 100%;
+		max-width: 260px;
+		justify-self: center;
+		aspect-ratio: 8.5 / 11;
+		object-fit: cover;
+		box-shadow: 0 18px 40px color-mix(in srgb, var(--color-surface-950) 30%, transparent);
+		transform: rotate(2deg);
+	}
+
+	.pretest {
+		display: grid;
+		grid-template-columns: 1.4fr 1fr;
+		gap: 2rem;
+		align-items: end;
+		padding: clamp(1.4rem, 3vw, 2.25rem);
+		border: 2px solid var(--purple);
+		margin-top: 1.5rem;
+	}
+
+	.pretest .kicker {
+		color: var(--purple);
+		margin-bottom: 0.8rem;
+	}
+
+	.pretest h3 {
+		font-size: 1.35rem;
+	}
+
+	.pretest ol {
+		margin: 1rem 0;
+		padding-left: 1.4rem;
+		list-style: decimal;
+		line-height: 1.8;
+		font-weight: 700;
+	}
+
+	.pretest p:last-child {
+		color: var(--muted);
+		font-size: 0.9rem;
+		line-height: 1.6;
+	}
+
+	.pretest-actions {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.85rem;
+	}
+
 	.takeaway-actions {
+		margin-top: 1.25rem;
 		display: flex;
 		flex-direction: column;
 		gap: 0.85rem;
@@ -1507,6 +1789,8 @@
 	.primary-link {
 		display: inline-flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 1.25rem;
 		background: light-dark(var(--color-primary-100), var(--color-primary-500));
 		color: var(--color-secondary-950);
@@ -1523,12 +1807,17 @@
 	}
 
 	.secondary-mode-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		border: 0;
 		background: none;
-		padding: 0;
+		padding: 0.5rem 0;
 		color: var(--purple);
 		font-size: 0.82rem;
 		font-weight: 800;
+		text-align: left;
 		text-decoration: underline;
 		text-underline-offset: 3px;
 		cursor: pointer;
@@ -1562,12 +1851,12 @@
 		position: static;
 		background: var(--report-soft);
 		display: flex;
-		gap: 1.25rem;
+		gap: 0.5rem 1.25rem;
 		align-items: center;
 		flex-wrap: wrap;
 		border-top: 2px solid var(--ink);
 		border-bottom: 1px solid var(--line);
-		padding: 0.95rem 1.1rem;
+		padding: 0.65rem 1.1rem;
 		margin-bottom: 0.5rem;
 	}
 
@@ -1581,21 +1870,27 @@
 	}
 
 	.chapter-jump select {
+		box-sizing: border-box;
+		min-height: 44px;
 		color: var(--ink);
 		background: var(--report-paper);
 		border: 1px solid var(--report-border);
 		border-radius: 0;
-		padding: 0.45rem 2rem 0.45rem 0.7rem;
+		padding: 0.55rem 2rem 0.55rem 0.7rem;
 		max-width: 24rem;
-		font-size: 0.8rem;
+		font-size: 1rem;
 	}
 
 	.reading-toolbar button {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		background: none;
 		color: var(--purple);
 		border: 0;
-		padding: 0;
-		font-size: 0.78rem;
+		padding: 0.5rem 0.25rem;
+		font-size: 0.82rem;
 		font-weight: 800;
 		cursor: pointer;
 	}
@@ -1607,7 +1902,12 @@
 	}
 
 	.reading-toolbar a {
-		font-size: 0.78rem;
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		padding: 0.5rem 0.25rem;
+		font-size: 0.82rem;
 		margin-left: auto;
 		color: var(--purple);
 		font-weight: 800;
@@ -1615,12 +1915,14 @@
 
 	.report-reading > details {
 		border-bottom: 1px solid var(--line);
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.report-reading > details > summary {
 		display: flex;
 		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		gap: 1rem;
 		padding: 1.35rem 0;
 		cursor: pointer;
@@ -1659,10 +1961,10 @@
 	.chapter-links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.6rem 1.2rem;
+		gap: 0.15rem 1.2rem;
 		margin: 0 0 1.6rem 3.5rem;
 		max-width: 70ch;
-		padding: 0.95rem 1.1rem;
+		padding: 0.8rem 1.1rem;
 		background: var(--report-soft);
 		border-left: 4px solid var(--purple);
 		border-radius: 0;
@@ -1677,6 +1979,11 @@
 	}
 
 	.chapter-links a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		padding: 0.35rem 0;
 		font-size: 0.88rem;
 		text-decoration: underline;
 		text-underline-offset: 3px;
@@ -1740,7 +2047,7 @@
 
 	.chapter-copy :global(figure) {
 		margin: 2rem 0;
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.chapter-copy :global(img) {
@@ -1785,7 +2092,7 @@
 	}
 
 	.chapter-copy :global([id]) {
-		scroll-margin-top: 140px;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 
 	.chapter-interactive {
@@ -1858,6 +2165,10 @@
 	}
 
 	.report-footer > a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
 		margin-left: auto;
 		color: var(--purple);
 		font-size: 0.82rem;
@@ -1875,30 +2186,32 @@
 		.download-bar {
 			align-items: flex-start;
 			flex-direction: column;
-			gap: 0.65rem;
+			gap: 0.1rem;
 		}
 
 		.download-links {
-			gap: 1rem;
+			gap: 0.1rem 1rem;
 			font-size: 0.76rem;
-		}
-
-		.mode-bar {
-			display: flex;
-			overflow-x: auto;
-			scrollbar-width: thin;
 		}
 
 		.mode-tab {
-			flex: 1 0 auto;
-			white-space: nowrap;
-			padding: 0.8rem 0.85rem;
-			font-size: 0.76rem;
+			flex-direction: column;
+			gap: 0.2rem;
+			padding: 0.55rem 0.35rem;
+			font-size: 0.75rem;
+			line-height: 1.2;
+			white-space: normal;
+			overflow-wrap: break-word;
 		}
 
 		.quick-takeaways,
-		.takeaway-example {
+		.takeaway-example,
+		.pretest {
 			grid-template-columns: 1fr;
+		}
+
+		.example-poster {
+			max-width: 200px;
 		}
 
 		.section-heading {

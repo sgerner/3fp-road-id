@@ -273,14 +273,9 @@
 
 	onMount(() => {
 		const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-		/** @type {any} */
 		const handleMotionPreferenceChange = () => (prefersReducedMotion = motionQuery.matches);
 		handleMotionPreferenceChange();
-		if (typeof motionQuery.addEventListener === 'function') {
-			motionQuery.addEventListener('change', handleMotionPreferenceChange);
-		} else {
-			motionQuery.addListener(handleMotionPreferenceChange);
-		}
+		motionQuery.addEventListener('change', handleMotionPreferenceChange);
 
 		try {
 			const stored = window.localStorage.getItem(micrositeColorModeStorageKey);
@@ -291,11 +286,7 @@
 		hasMounted = true;
 
 		return () => {
-			if (typeof motionQuery.removeEventListener === 'function') {
-				motionQuery.removeEventListener('change', handleMotionPreferenceChange);
-			} else {
-				motionQuery.removeListener(handleMotionPreferenceChange);
-			}
+			motionQuery.removeEventListener('change', handleMotionPreferenceChange);
 		};
 	});
 
@@ -422,7 +413,7 @@
 					</p>
 				</a>
 
-				<nav class="hidden min-w-0 items-center gap-1 lg:flex">
+				<nav aria-label="Primary" class="hidden min-w-0 items-center gap-1 lg:flex">
 					{#each primaryNavItems as item}
 						<a href={item.href} class="microsite-nav-link {isActive(item.href) ? 'is-active' : ''}">
 							{item.label}
@@ -1080,15 +1071,24 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	:global(.microsite-shell .microsite-scroll-reveal) {
 		opacity: 0;
 		transform: translate3d(0, 1rem, 0);
-		transition:
-			opacity 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms),
-			transform 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms);
+		transition: none;
 		will-change: opacity, transform;
 	}
 
 	:global(.microsite-shell .microsite-scroll-reveal.is-visible) {
 		opacity: 1;
 		transform: none;
+		transition:
+			opacity 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms),
+			transform 560ms cubic-bezier(0.22, 0.8, 0.24, 1) var(--microsite-reveal-delay, 0ms);
+		will-change: auto;
+	}
+
+	:global(.microsite-shell .microsite-scroll-reveal.is-instant),
+	:global(.microsite-shell .microsite-scroll-reveal:focus-within) {
+		opacity: 1;
+		transform: none;
+		transition: none;
 		will-change: auto;
 	}
 

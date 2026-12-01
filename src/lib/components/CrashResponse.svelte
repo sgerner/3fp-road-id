@@ -67,21 +67,23 @@
 		</h2>
 	</div>
 
-	<div class="border-surface-950-50 flex flex-col border-t-2">
+	<div class="border-surface-950-50 @container flex min-w-0 flex-col border-t-2">
 		{#each CRASH_STEPS as step (step.number)}
 			<div
-				class="border-surface-200-800 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 border-b py-4 sm:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)] sm:gap-6 sm:py-6"
+				class="border-surface-200-800 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 border-b py-4 @[42rem]:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)] @[42rem]:gap-6 @[42rem]:py-6"
 			>
 				<span
 					class="bg-tertiary-500 text-surface-950 flex h-9 w-9 items-center justify-center text-2xl leading-none font-black italic tabular-nums sm:h-12 sm:w-12"
 				>
 					{String(step.number).padStart(2, '0')}
 				</span>
-				<div class="text-surface-950-50 flex items-center text-xl font-black uppercase">
+				<div
+					class="text-surface-950-50 flex min-w-0 items-center text-xl font-black wrap-anywhere uppercase"
+				>
 					{step.title}
 				</div>
 				<ul
-					class="text-surface-800-200 col-span-2 m-0 list-disc space-y-1 pl-5 text-base leading-snug sm:col-span-1 sm:space-y-1.5 sm:leading-relaxed"
+					class="text-surface-800-200 col-span-2 m-0 min-w-0 list-disc space-y-1 pl-5 text-base leading-snug wrap-anywhere @[42rem]:col-span-1 @[42rem]:space-y-1.5 @[42rem]:leading-relaxed"
 				>
 					{#each step.points as point (point)}
 						<li>{point}</li>

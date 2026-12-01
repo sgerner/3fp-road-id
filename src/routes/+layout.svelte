@@ -735,11 +735,11 @@
 	<a href="#main-content" class="skip-link">Skip to main content</a>
 	<Toast.Group {toaster} />
 	{#if layoutWrapperMode === 'microsite'}
-		<div class="min-h-dvh min-w-0 overflow-x-clip">
+		<div class="min-h-dvh min-w-0">
 			{@render children()}
 		</div>
 	{:else if layoutWrapperMode === 'standalone-main'}
-		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 overflow-x-clip p-0">
+		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 p-0">
 			{@render children()}
 		</main>
 	{:else}
@@ -1128,7 +1128,7 @@
 		<div
 			class="grid min-h-[calc(100dvh-var(--app-header-height))] grid-cols-1 md:grid-cols-[6.5rem_minmax(0,1fr)]"
 		>
-			<aside class="app-rail hidden md:block">
+			<div class="app-rail hidden md:block">
 				<div
 					class="app-rail__scroll sticky top-[var(--app-header-height)] flex h-[calc(100dvh-var(--app-header-height))] flex-col overflow-y-auto"
 				>
@@ -1202,9 +1202,9 @@
 						</div>
 					</div>
 				</div>
-			</aside>
+			</div>
 
-			<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			<main id="main-content" tabindex="-1" class="min-w-0 p-4">
 				{@render children()}
 			</main>
 		</div>

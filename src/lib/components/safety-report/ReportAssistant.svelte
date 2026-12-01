@@ -1,13 +1,18 @@
 <script>
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
-	import { buildSafetyReportPrompts, normalizeReportTopicLabel } from '#lib/ai/assistantHelpers.js';
+	import {
+		buildSafetyReportPrompts,
+		normalizeReportTopicLabel,
+		tokenizeReportCitations
+	} from '#lib/ai/assistantHelpers.js';
 
-	/** @type {{ report: Record<string, any>, initialQuestion?: string, activeView?: string, currentTopic?: string, onNavigate?: (target: string) => void, onCitationSelect?: ((target: string) => void) | null }} */
+	/** @type {{ report: Record<string, any>, initialQuestion?: string, activeView?: string, currentTopic?: string, answer?: string, onNavigate?: (target: string) => void, onCitationSelect?: ((target: string) => void) | null }} */
 	let {
 		report,
 		initialQuestion = '',
 		activeView = 'Read Report',
 		currentTopic = '',
+		answer = '',
 		onNavigate = undefined,
 		onCitationSelect = null
 	} = $props();
@@ -15,6 +20,29 @@
 	const assistantContext = getAssistantContext();
 	/** @type {HTMLButtonElement | null} */
 	let openBtnEl = $state(null);
+
+	const validRecordIds = $derived(
+		(report?.sources ?? [])
+			.map((source) => String(source?.record || source?.id || ''))
+			.filter(Boolean)
+	);
+	const answerSegments = $derived(tokenizeReportCitations(answer, validRecordIds));
+
+	/**
+	 * @param {string} targetId
+	 * @param {MouseEvent | null} [event]
+	 */
+	export function openTarget(targetId, event = null) {
+		event?.preventDefault();
+		const cleanId = String(targetId || '')
+			.replace(/^#/, '')
+			.trim();
+		if (!cleanId) return;
+		const handler = onCitationSelect ?? onNavigate;
+		if (typeof handler === 'function') {
+			handler(cleanId);
+		}
+	}
 
 	const topicLabel = $derived(normalizeReportTopicLabel(currentTopic));
 	const prompts = $derived(buildSafetyReportPrompts(topicLabel, activeView));
@@ -36,7 +64,7 @@
 			subtitle: contextSubtitle,
 			starterPrompts: prompts,
 			report,
-			onCitationSelect: onCitationSelect ?? onNavigate ?? null
+			onCitationSelect: (targetId) => openTarget(targetId)
 		}));
 	});
 
@@ -94,6 +122,19 @@
 			<button type="button" onclick={(event) => ask(prompt, event.currentTarget)}>{prompt}</button>
 		{/each}
 	</div>
+	{#if answerSegments.length}
+		<p class="answer-preview">
+			{#each answerSegments as segment}
+				{#if segment.type === 'citation'}
+					<a
+						href={`#${segment.targetId}`}
+						class="citation-chip"
+						onclick={(event) => openTarget(segment.targetId, event)}>{segment.label}</a
+					>
+				{:else}{segment.value}{/if}
+			{/each}
+		</p>
+	{/if}
 </div>
 
 <style>
@@ -150,6 +191,11 @@
 		text-transform: uppercase;
 	}
 	.open-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		background: var(--color-secondary-950);
 		border: 2px solid var(--ra-ink);
 		border-radius: 0;
@@ -174,6 +220,10 @@
 		margin-top: 1.25rem;
 	}
 	.suggestions button {
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 44px;
 		background: var(--ra-soft);
 		border: 2px solid var(--ra-border);
 		border-radius: 0;
@@ -190,7 +240,32 @@
 		border-color: var(--ra-ink);
 		color: var(--color-primary-contrast-500);
 	}
-	button:focus-visible {
+	.answer-preview {
+		border-top: 2px solid var(--ra-border);
+		line-height: 1.65;
+		margin: 1.25rem 0 0;
+		padding-top: 1rem;
+		white-space: pre-line;
+	}
+	.citation-chip {
+		background: var(--color-primary-500);
+		border: 1px solid var(--ra-ink);
+		color: var(--color-secondary-950);
+		display: inline-flex;
+		font-size: 0.75rem;
+		font-weight: 900;
+		line-height: 1.2;
+		margin: 0 0.15rem;
+		padding: 0.1rem 0.4rem;
+		text-decoration: none;
+		text-transform: uppercase;
+	}
+	.citation-chip:hover {
+		background: var(--ra-pink);
+		color: var(--color-surface-50);
+	}
+	button:focus-visible,
+	.citation-chip:focus-visible {
 		outline: 3px solid var(--ra-pink);
 		outline-offset: 3px;
 	}

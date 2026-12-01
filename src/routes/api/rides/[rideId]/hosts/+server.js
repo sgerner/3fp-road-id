@@ -1,15 +1,21 @@
 import { json } from '@sveltejs/kit';
-import { canManageActivity, getActivityClient, loadRideById } from '#lib/server/activities';
+import {
+	canManageActivity,
+	getActivityClient,
+	getActivityServiceClient,
+	loadRideById
+} from '#lib/server/activities';
 
 function invalid(message, status = 400) {
 	return json({ error: message }, { status });
 }
 
 export async function GET({ params, cookies }) {
-	const { supabase } = await getActivityClient(cookies);
-	const ride = await loadRideById(supabase, params.rideId, { includeTemplates: false }).catch(
-		() => null
-	);
+	const { supabase, user } = await getActivityClient(cookies);
+	const ride = await loadRideById(supabase, params.rideId, {
+		includeTemplates: false,
+		rsvpViewerId: user?.id ?? null
+	}).catch(() => null);
 	if (!ride) return invalid('Ride not found.', 404);
 	return json({
 		data: {
@@ -36,12 +42,14 @@ export async function POST({ params, request, cookies }) {
 		.toLowerCase();
 	if (!email) return invalid('Email is required.');
 
-	const ride = await loadRideById(supabase, params.rideId, { includeTemplates: false }).catch(
-		() => null
-	);
+	const ride = await loadRideById(supabase, params.rideId, {
+		includeTemplates: false,
+		rsvpViewerId: user.id
+	}).catch(() => null);
 	if (!ride) return invalid('Ride not found or unavailable.', 404);
 
-	const { data: profile, error: profileError } = await supabase
+	const lookupClient = getActivityServiceClient() || supabase;
+	const { data: profile, error: profileError } = await lookupClient
 		.from('profiles')
 		.select('user_id,full_name,email')
 		.eq('email', email)

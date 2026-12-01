@@ -34,6 +34,46 @@ test('TBAG importer drops unsafe protocols from archived post markup', () => {
 	assert.match(post.body_markdown, /\[Safe link\]\(\/assets\)/);
 });
 
+test('TBAG importer renders entry-content inner HTML without outer wrapper or comments', () => {
+	const post = parsePost(
+		'https://www.biketempe.org/2026/02/spring-bike-count/',
+		`<article class="type-post status-publish">
+			<h1 class="entry-title">Spring Bike Count</h1>
+			<span class="posts-date">February 14, 2026</span>
+			<span class="posts-author">Bike Tempe</span>
+			<div class="entry-content">
+				<!-- WordPress block comment -->
+				<h2>Volunteer shifts</h2>
+				<p>Volunteers count riders at intersections across Tempe to track safety trends.</p>
+				<p>Morning shift<br>Evening shift</p>
+				<ul>
+					<li><strong>Tuesday:</strong> 7am to 9am</li>
+					<li><em>Thursday:</em> 4pm to 6pm</li>
+				</ul>
+			</div>
+		</article>`
+	);
+
+	assert.ok(post);
+	assert.equal(post.title, 'Spring Bike Count');
+	assert.equal(post.slug, 'spring-bike-count');
+	assert.equal(post.author, 'Bike Tempe');
+	assert.doesNotMatch(post.body_markdown, /entry-content|WordPress block comment/i);
+	assert.match(post.body_markdown, /^## Volunteer shifts/m);
+	assert.match(post.body_markdown, /Morning shift\s*\nEvening shift/);
+	assert.match(post.body_markdown, /-\s+\*\*Tuesday:\*\* 7am to 9am/);
+	assert.match(post.body_markdown, /-\s+_Thursday:_ 4pm to 6pm/);
+
+	const emptyContentPost = parsePost(
+		'https://www.biketempe.org/2026/02/empty-post/',
+		`<article class="type-post status-publish">
+			<h1 class="entry-title">Empty Post</h1>
+			<div class="entry-content"><!-- empty --></div>
+		</article>`
+	);
+	assert.equal(emptyContentPost, null);
+});
+
 test('TBAG legacy public links resolve to routes on the replacement site', () => {
 	assert.equal(mapTbagLegacyUrl('https://www.biketempe.org/calendar'), '/calendar');
 	assert.equal(mapTbagLegacyUrl('https://www.biketempe.org/current-board'), '/board');

@@ -11,6 +11,7 @@
 	import { tick, onMount } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
+	import { ensureConfirmationBlock, removeConfirmationBlock } from './form-utils';
 	import {
 		buildVolunteerCommunicationsContextSnapshot,
 		createVolunteerEmailComposer
@@ -104,13 +105,6 @@
 			console.warn('Unable to format sent timestamp', error);
 			return String(timestamp);
 		}
-	}
-
-	function parseOptions(raw) {
-		return (raw || '')
-			.split(/\r?\n/)
-			.map((value) => value.trim())
-			.filter(Boolean);
 	}
 
 	function getEmailTiming(minutes) {
@@ -231,21 +225,6 @@
 	const markdownHints = ['**bold**', '_italic_', '`inline code`', '[links](https://example.org)'];
 	const BEFORE_UNLOAD_MESSAGE =
 		'You drafted an immediate email that has not been sent. Are you sure you want to leave?';
-	const CONFIRMATION_TOKEN = '{{shift_confirmation_block}}';
-	const CONFIRMATION_PATTERN = /\s*\{\{shift_confirmation_block\}\}\s*/gi;
-
-	function removeConfirmationBlock(content = '') {
-		return content
-			.replace(CONFIRMATION_PATTERN, '\n\n')
-			.replace(/\n{3,}/g, '\n\n')
-			.trim();
-	}
-
-	function ensureConfirmationBlock(content = '') {
-		const base = removeConfirmationBlock(content);
-		if (!base) return CONFIRMATION_TOKEN;
-		return `${base}\n\n${CONFIRMATION_TOKEN}`;
-	}
 
 	$: previewContext = createPreviewContext({ eventDetails, opportunities, origin: previewOrigin });
 	$: mergeTagPreviews = VOLUNTEER_MERGE_TAGS.map((tag) => ({
@@ -309,11 +288,6 @@
 		if (!key) return;
 		openSentEmails[key] = !openSentEmails[key];
 		openSentEmails = openSentEmails;
-	}
-
-	function isSentEmailOpen(key) {
-		if (!key) return false;
-		return !!openSentEmails[key];
 	}
 
 	function setActiveEditor(emailId, field, element) {
@@ -541,9 +515,6 @@
 		openMergePreviews[key] = !openMergePreviews[key];
 		openMergePreviews = openMergePreviews;
 	}
-	function isMergePreviewOpen(scope, token) {
-		return !!openMergePreviews[getMergePreviewKey(scope, token)];
-	}
 
 	$: scheduledEmails = Array.isArray(eventEmails)
 		? eventEmails.filter((email) => isScheduledEmail(email))
@@ -552,18 +523,6 @@
 	$: sentEmailHistory = Array.isArray(eventEmails)
 		? [...eventEmails].filter((email) => email?.lastSentAt).sort(compareSentEmail)
 		: [];
-
-	$: {
-		if (Array.isArray(eventEmails)) {
-			for (const email of eventEmails) {
-				if (!email?.id) continue;
-				if (email.emailType !== 'reminder') continue;
-				if (!email.requireConfirmation) continue;
-				if (email.body?.includes(CONFIRMATION_TOKEN)) continue;
-				onUpdateEmail(email.id, { body: ensureConfirmationBlock(email.body ?? '') });
-			}
-		}
-	}
 
 	$: immediateDraftDirty =
 		showImmediateEmailOption &&
@@ -591,7 +550,7 @@
 	});
 </script>
 
-<div class="space-y-10">
+<div class="min-w-0 space-y-10">
 	<!-- ── Host Notifications ── -->
 	{#if showHostNotifications}
 		<section class="space-y-3">
@@ -635,7 +594,7 @@
 					{@const historySubject = buildSubjectPreview(historyEmail)}
 					{@const historyBody = buildBodyPreview(historyEmail)}
 					<li
-						class="even:bg-secondary-500/10 border-primary-500/30 odd:bg-surface-50-950/70 rounded-lg border"
+						class="even:bg-secondary-500/10 border-primary-500/30 odd:bg-surface-50-950/70 border"
 					>
 						<button
 							type="button"
@@ -696,8 +655,8 @@
 
 	<!-- ── Immediate Emails ── -->
 	{#if showImmediateEmailOption}
-		<section class="space-y-4">
-			<div class="card preset-tonal-surface space-y-4 rounded-xl p-4">
+		<section class="min-w-0 space-y-4">
+			<div class="card preset-tonal-surface min-w-0 space-y-4 p-4">
 				<div class="flex flex-wrap items-start justify-between gap-3">
 					<div class="space-y-1">
 						<div class="flex items-center gap-2">
@@ -724,13 +683,13 @@
 							</button>
 						{/if}
 						<span
-							class="bg-surface-50-950/60 text-surface-700-300 border-surface-300-700 inline-flex items-center gap-2 rounded-full border px-3 py-1 font-semibold tracking-wide uppercase"
+							class="bg-surface-50-950/60 text-surface-700-300 border-surface-300-700 inline-flex items-center gap-2 border px-3 py-1 font-semibold tracking-wide uppercase"
 						>
 							Target: {targetVolunteerCount} recipient{targetVolunteerCount === 1 ? '' : 's'}
 						</span>
 						<span class="text-surface-600-400 flex items-center gap-2">
 							<span
-								class="border-primary-500/30 bg-primary-500/10 text-primary-800-200 rounded-full border px-2 py-0.5 font-semibold tracking-wide uppercase"
+								class="border-primary-500/30 bg-primary-500/10 text-primary-800-200 border px-2 py-0.5 font-semibold tracking-wide uppercase"
 							>
 								Send timing: Now
 							</span>
@@ -740,7 +699,7 @@
 
 				{#if showAiComposer && immediateAiOpen}
 					<div
-						class="border-primary-600-400/30 bg-primary-600-400/10 space-y-3 rounded border p-4"
+						class="border-primary-600-400/30 bg-primary-600-400/10 space-y-3 border p-4"
 						transition:slide
 					>
 						<label class="text-surface-800-200 text-sm font-medium" for="immediate-email-ai-prompt">
@@ -748,7 +707,7 @@
 						</label>
 						<textarea
 							id="immediate-email-ai-prompt"
-							class="textarea preset-tonal-surface min-h-20 w-full rounded-lg px-4 py-2"
+							class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
 							bind:value={immediateAiPrompt}
 							placeholder="Share last-minute weather notes, meetup changes, or day-of instructions."
 							disabled={immediateAiLoading}></textarea>
@@ -794,7 +753,7 @@
 					<div class="flex flex-wrap gap-2">
 						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500/15 text-warning-600 border-warning-500/30' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-500/15 text-surface-600 border-surface-500/30' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500/15 text-error-600 border-error-500/30' }] as status (status.value)}
 							<label
-								class="flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors select-none
+								class="flex min-h-11 cursor-pointer items-center gap-1.5 border px-3 py-1 text-xs font-medium transition-colors select-none
 								{targetStatuses.includes(status.value)
 									? status.activeColor
 									: 'border-surface-300-700 bg-surface-50-950/60 text-surface-400 hover:text-surface-200 hover:border-surface-500'}"
@@ -820,19 +779,19 @@
 
 				{#if !targetVolunteerCount}
 					<div
-						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-3 rounded-md border p-3 text-xs"
+						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-3 border p-3 text-xs"
 					>
 						<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
 						<p>No volunteers match the selected statuses. Adjust filters to enable sending.</p>
 					</div>
 				{/if}
 
-				<div class="grid gap-4 md:grid-cols-2">
-					<label class="label flex flex-col gap-2">
+				<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+					<label class="label flex min-w-0 flex-col gap-2">
 						<span>Subject *</span>
 						<input
 							id="immediate-email-subject"
-							class="input bg-surface-50-950/60"
+							class="input bg-surface-50-950/60 min-h-11 w-full min-w-0"
 							bind:value={immediateEmail.subject}
 							on:focus={(event) =>
 								setActiveEditor('immediate', 'immediate-subject', event.currentTarget)}
@@ -842,7 +801,7 @@
 							disabled={immediateEmailSending}
 						/>
 						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 rounded-md border p-2 text-xs"
+							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 border p-2 text-xs"
 						>
 							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 								Subject preview
@@ -854,7 +813,7 @@
 						</div>
 					</label>
 					<div
-						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 rounded-md border p-2 text-xs"
+						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 min-w-0 border p-2 text-xs"
 					>
 						<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 							Markdown & merge tips
@@ -868,11 +827,11 @@
 					</div>
 				</div>
 
-				<label class="label flex flex-col gap-2">
+				<label class="label flex min-w-0 flex-col gap-2">
 					<span>Body *</span>
 					<textarea
 						id="immediate-email-body"
-						class="textarea bg-surface-50-950/60 min-h-32"
+						class="textarea bg-surface-50-950/60 min-h-32 w-full min-w-0"
 						bind:value={immediateEmail.body}
 						on:focus={(event) =>
 							setActiveEditor('immediate', 'immediate-body', event.currentTarget)}
@@ -881,7 +840,7 @@
 						placeholder="Share meetup adjustments, last-minute needs, or celebration notes."
 						disabled={immediateEmailSending}></textarea>
 					<div
-						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 rounded-md border p-3 text-xs"
+						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
 					>
 						<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 							Body preview
@@ -911,14 +870,14 @@
 										<div class="flex items-center gap-1">
 											<button
 												type="button"
-												class="bg-surface-50-950/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold"
+												class="bg-surface-50-950/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 py-1 text-xs font-semibold"
 												on:click={() => insertBodyTag('immediate', tag.token, true)}
 											>
 												{tag.label}
 											</button>
 											<button
 												type="button"
-												class="text-surface-600-400 hover:text-surface-800-200 rounded-full p-1"
+												class="text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center p-1"
 												aria-label={`Toggle preview for ${tag.label}`}
 												aria-expanded={!!openMergePreviews[
 													getMergePreviewKey('immediate', tag.token)
@@ -934,7 +893,7 @@
 										</div>
 										{#if !!openMergePreviews[getMergePreviewKey('immediate', tag.token)]}
 											<div
-												class="border-surface-300-700/60 bg-surface-50-950/70 text-surface-800-200 space-y-2 rounded-md border p-3 text-xs"
+												class="border-surface-300-700/60 bg-surface-50-950/70 text-surface-800-200 space-y-2 border p-3 text-xs"
 											>
 												<div class="flex items-center justify-between gap-2">
 													<code class="text-primary-800-200 text-xs">{tag.token}</code>
@@ -979,7 +938,7 @@
 				{#if immediateEmailWarning}
 					<div
 						role="status"
-						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 rounded-md border p-3 text-xs"
+						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 border p-3 text-xs"
 					>
 						<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
 						<p>{immediateEmailWarning}</p>
@@ -1019,7 +978,7 @@
 
 	<!-- ── Scheduled Emails ── -->
 	{#if showScheduledEmailsSection}
-		<section class="space-y-4">
+		<section class="min-w-0 space-y-4">
 			{#if showSectionHeaders}
 				<div class="card preset-tonal-tertiary flex items-center justify-between px-4 py-2">
 					<h2 class="text-lg font-bold">Scheduled Emails</h2>
@@ -1052,15 +1011,12 @@
 					warning: ''
 				}}
 				{@const emailSent = !!email.lastSentAt}
-				<div
-					id={`email-card-${email.id}`}
-					class="card preset-tonal-surface space-y-4 rounded-xl p-4"
-				>
+				<div id={`email-card-${email.id}`} class="card preset-tonal-surface min-w-0 space-y-4 p-4">
 					<div class="flex flex-wrap items-start justify-between gap-3">
-						<div class="space-y-1">
+						<div class="min-w-0 space-y-1">
 							<h3 class="text-lg font-bold">
 								{formatEmailType(email.emailType)}
-								<span class="text-tertiary-500 ml-4 text-sm italic">
+								<span class="text-tertiary-500 block text-sm italic sm:ml-4 sm:inline">
 									Scheduled {getEmailTiming(email.sendOffsetMinutes).hours} hrs {getEmailTiming(
 										email.sendOffsetMinutes
 									).direction}
@@ -1079,13 +1035,13 @@
 						{/if}
 					</div>
 
-					<div class="mt-4 flex flex-wrap items-end justify-between gap-2">
-						<div class="flex grow flex-col gap-2">
+					<div class="mt-4 flex min-w-0 flex-wrap items-end justify-between gap-2">
+						<div class="flex min-w-0 grow flex-col gap-2">
 							<label class="label" for={`email-type-${email.id}`}>Email type</label>
 							<select
 								id={`email-type-${email.id}`}
 								name={`email-type-${email.id}`}
-								class="select preset-tonal-surface min-h-11 w-full rounded-lg px-4 py-2"
+								class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
 								value={email.emailType}
 								on:change={(e) => handleEmailTypeChange(email, e.currentTarget.value)}
 							>
@@ -1110,7 +1066,7 @@
 
 					{#if showAiComposer && email.aiComposerOpen}
 						<div
-							class="border-primary-600-400/30 bg-primary-600-400/10 mt-4 space-y-3 rounded border p-4"
+							class="border-primary-600-400/30 bg-primary-600-400/10 mt-4 space-y-3 border p-4"
 							transition:slide
 						>
 							<label
@@ -1121,7 +1077,7 @@
 							</label>
 							<textarea
 								id={`email-ai-prompt-${email.id}`}
-								class="textarea preset-tonal-surface min-h-20 w-full rounded-lg px-4 py-2"
+								class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
 								value={email.aiPrompt}
 								on:input={(e) => onUpdateEmail(email.id, { aiPrompt: e.currentTarget.value })}
 								placeholder="Share the tone, reminders, or updates you'd like this email to cover."
@@ -1156,21 +1112,21 @@
 						</div>
 					{/if}
 
-					<div class="mt-4 grid gap-4 md:grid-cols-2">
-						<div class="border-surface-500/15 flex flex-col gap-1.5 md:border-r md:pr-4">
+					<div class="mt-4 grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+						<div class="border-surface-500/15 flex min-w-0 flex-col gap-1.5 md:border-r md:pr-4">
 							<label
 								class="text-surface-800-200 text-sm font-medium"
 								for={`email-timing-hours-${email.id}`}>Send timing</label
 							>
-							<div class="flex flex-col gap-2">
+							<div class="flex min-w-0 flex-col gap-2">
 								{#if timingMode !== 'now'}
-									<div class="flex flex-col gap-2 py-1 md:flex-row md:items-center">
+									<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
 										<input
 											id={`email-timing-hours-${email.id}`}
 											type="number"
 											min="0"
 											step="1"
-											class="input preset-tonal-surface min-h-11 rounded-lg px-4 py-2 md:w-28"
+											class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
 											value={getEmailTiming(email.sendOffsetMinutes).hours}
 											on:input={(e) => {
 												handleTimingChange(email.id, {
@@ -1182,7 +1138,7 @@
 										<select
 											id={`email-timing-direction-${email.id}`}
 											aria-label="Send timing direction"
-											class="select preset-tonal-surface min-h-11 rounded-lg px-4 py-2"
+											class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
 											value={getEmailTiming(email.sendOffsetMinutes).direction}
 											on:change={(e) => {
 												handleTimingChange(email.id, {
@@ -1204,7 +1160,7 @@
 							</div>
 						</div>
 						{#if email.emailType === 'reminder'}
-							<div class="flex flex-col gap-1.5 md:pl-4">
+							<div class="flex min-w-0 flex-col gap-1.5 md:pl-4">
 								<span
 									class="text-surface-800-200 text-sm font-medium"
 									id={`email-confirm-${email.id}`}
@@ -1225,14 +1181,14 @@
 						{/if}
 					</div>
 
-					<div class="flex flex-col gap-1.5">
+					<div class="flex min-w-0 flex-col gap-1.5">
 						<label
 							class="text-surface-800-200 text-sm font-medium"
 							for={`email-subject-${email.id}`}>Subject *</label
 						>
 						<input
 							id={`email-subject-${email.id}`}
-							class="input preset-tonal-surface min-h-11 rounded-lg px-4 py-2"
+							class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
 							value={email.subject}
 							on:focus={(event) => setActiveEditor(email.id, 'subject', event.currentTarget)}
 							on:blur={(event) => clearActiveEditor(event.currentTarget)}
@@ -1240,7 +1196,7 @@
 							placeholder="Reminder: {eventDetails.title} starts soon"
 						/>
 						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 rounded-md border p-2 text-xs"
+							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 border p-2 text-xs"
 						>
 							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 								Subject preview
@@ -1252,13 +1208,13 @@
 						</div>
 					</div>
 
-					<div class="flex flex-col gap-1.5">
+					<div class="flex min-w-0 flex-col gap-1.5">
 						<label class="text-surface-800-200 text-sm font-medium" for={`email-body-${email.id}`}
 							>Body *</label
 						>
 						<textarea
 							id={`email-body-${email.id}`}
-							class="textarea preset-tonal-surface min-h-32 w-full rounded-lg px-4 py-2"
+							class="textarea preset-tonal-surface min-h-32 w-full min-w-0 px-4 py-2"
 							value={email.body}
 							on:focus={(event) => setActiveEditor(email.id, 'body', event.currentTarget)}
 							on:blur={(event) => clearActiveEditor(event.currentTarget)}
@@ -1279,14 +1235,14 @@
 											<div class="flex items-center gap-1">
 												<button
 													type="button"
-													class="bg-surface-100-900/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold"
+													class="bg-surface-100-900/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 py-1.5 text-xs font-semibold"
 													on:click={() => insertBodyTag(email.id, tag.token)}
 												>
 													{tag.label}
 												</button>
 												<button
 													type="button"
-													class="text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center rounded-full"
+													class="text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center"
 													aria-label={`Toggle preview for ${tag.label}`}
 													aria-expanded={!!openMergePreviews[
 														getMergePreviewKey(`email-${email.id}`, tag.token)
@@ -1302,7 +1258,7 @@
 											</div>
 											{#if !!openMergePreviews[getMergePreviewKey(`email-${email.id}`, tag.token)]}
 												<div
-													class="border-surface-300-700/60 bg-surface-100-900/70 text-surface-800-200 space-y-2 rounded-md border p-3 text-xs"
+													class="border-surface-300-700/60 bg-surface-100-900/70 text-surface-800-200 space-y-2 border p-3 text-xs"
 												>
 													<div class="flex items-center justify-between gap-2">
 														<code class="text-primary-800-200 text-xs">{tag.token}</code>
@@ -1337,7 +1293,7 @@
 							</div>
 						{/if}
 						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 rounded-md border p-3 text-xs"
+							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
 						>
 							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
 								Body preview
@@ -1393,7 +1349,7 @@
 							{#if feedback.warning}
 								<div
 									role="status"
-									class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 rounded-md border p-3 text-xs"
+									class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 border p-3 text-xs"
 								>
 									<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
 									<p>{feedback.warning}</p>

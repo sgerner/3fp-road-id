@@ -215,6 +215,31 @@ export async function cancelSmsOutboxForPhone(
 	return asArray(result.data).length;
 }
 
+export async function cancelQueuedSmsOutboxForKind(
+	supabase,
+	phoneE164,
+	kind,
+	reason = 'SMS category disabled.'
+) {
+	const normalizedPhone = normalizeSmsPhone(phoneE164);
+	const normalizedKind = cleanText(kind, 80);
+	if (!normalizedPhone || !normalizedKind) return 0;
+	const result = await supabase
+		.from('sms_outbox')
+		.update({
+			status: 'cancelled',
+			locked_at: null,
+			last_error: cleanText(reason, 500),
+			updated_at: new Date().toISOString()
+		})
+		.eq('phone_e164', normalizedPhone)
+		.eq('kind', normalizedKind)
+		.eq('status', 'queued')
+		.select('id');
+	if (result.error) throw result.error;
+	return asArray(result.data).length;
+}
+
 export async function cancelSmsVerificationOutboxForPhone(
 	supabase,
 	phoneE164,
@@ -608,7 +633,7 @@ async function resolveInboundContext(supabase, userId) {
 				.maybeSingle(),
 			supabase
 				.from('activity_occurrences')
-				.select('id,starts_at,status')
+				.select('id,starts_at,status,title_override')
 				.eq('id', rsvp.activity_occurrence_id)
 				.maybeSingle()
 		]);
@@ -622,7 +647,7 @@ async function resolveInboundContext(supabase, userId) {
 			return {
 				activityEventId: activityResult.data.id,
 				activityOccurrenceId: occurrenceResult.data.id,
-				subject: `Ride: ${cleanText(activityResult.data.title, 120)}`
+				subject: `Ride: ${cleanText(occurrenceResult.data.title_override || activityResult.data.title, 120)}`
 			};
 		}
 	}

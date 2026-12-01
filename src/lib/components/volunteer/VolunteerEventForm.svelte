@@ -42,7 +42,7 @@
 	 *   remindersOpen?: boolean,
 	 *   onFocusIn?: ((event: any) => any) | undefined,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
-	 *   onHostGroupChange?: (groupId: string) => any,
+	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
 	 *   onGroupClaimed?: (group: any) => any,
@@ -59,7 +59,8 @@
 	 *   onRemoveEmail?: (id: any) => any,
 	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
 	 *   onSubmit?: () => any,
-	 *   onSaveDraft?: () => any
+	 *   onSaveDraft?: () => any,
+	 *   onSaveChanges?: (() => any) | undefined
 	 * }}
 	 */
 	let {
@@ -110,10 +111,12 @@
 		onRemoveEmail = () => {},
 		onUpdateEmail = () => {},
 		onSubmit = () => {},
-		onSaveDraft = () => {}
+		onSaveDraft = () => {},
+		onSaveChanges = undefined
 	} = $props();
 
 	const isEditMode = $derived(mode === 'edit');
+	const isDraftStatus = $derived(!eventDetails?.status || eventDetails.status === 'draft');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
 	);
@@ -154,13 +157,13 @@
 	});
 </script>
 
-<div {id} class="space-y-6" onfocusin={onFocusIn}>
+<div {id} class="min-w-0 space-y-6" onfocusin={onFocusIn}>
 	<!-- ── 1. Required & Core Event Details (Upfront) ── -->
 	<section
 		id="section-event-details"
-		class="card border-surface-300-700 bg-surface-50-950/70 space-y-6 rounded-xl border p-5 shadow-sm sm:p-6"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 space-y-6 border p-4 sm:p-6"
 	>
-		<div class="space-y-1">
+		<div class="min-w-0 space-y-1">
 			<h2 class="!text-left text-xl font-semibold">Event details</h2>
 			<p class="text-surface-600-400 text-sm">
 				Required details to publish your event, plus a public summary and description.
@@ -192,9 +195,9 @@
 	<!-- ── 2. Location & Contact (Upfront) ── -->
 	<section
 		id="section-location-contact"
-		class="card border-surface-300-700 bg-surface-50-950/70 space-y-6 rounded-xl border p-5 shadow-sm sm:p-6"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 space-y-6 border p-4 sm:p-6"
 	>
-		<div class="space-y-1">
+		<div class="min-w-0 space-y-1">
 			<h2 class="!text-left text-xl font-semibold">Location &amp; contact</h2>
 			<p class="text-surface-600-400 text-sm">
 				Where volunteers meet and how they can reach the organizing crew.
@@ -213,10 +216,10 @@
 	<details
 		id="section-capacity-rules"
 		bind:open={capacityOpen}
-		class="card border-surface-300-700 bg-surface-50-950/70 overflow-hidden rounded-xl border shadow-sm"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Capacity &amp; signup rules</h2>
@@ -236,14 +239,16 @@
 			</div>
 		</summary>
 
-		<div class="border-surface-500/15 grid gap-4 border-t p-5 sm:p-6 md:grid-cols-2">
-			<div class="flex flex-col gap-1.5 md:col-span-2">
+		<div
+			class="border-surface-500/15 grid min-w-0 grid-cols-1 gap-4 border-t p-4 sm:p-6 md:grid-cols-2"
+		>
+			<div class="flex min-w-0 flex-col gap-1.5 md:col-span-2">
 				<label class="text-surface-800-200 text-sm font-medium" for="event-max-volunteers"
 					>Max volunteers</label
 				>
 				<input
 					id="event-max-volunteers"
-					class="input preset-tonal-surface min-h-11 w-full rounded-lg px-4 py-2 md:max-w-sm"
+					class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2 md:max-w-sm"
 					type="number"
 					value={eventDetails.maxVolunteers}
 					oninput={(e) => onEventDetailsChange({ maxVolunteers: e.currentTarget.value })}
@@ -251,7 +256,7 @@
 					placeholder="Leave blank for open capacity"
 				/>
 			</div>
-			<div class="flex flex-col gap-1">
+			<div class="flex min-w-0 flex-col gap-1">
 				<span class="text-surface-800-200 text-sm font-medium">Signup approval</span>
 				<label
 					for="event-require-approval"
@@ -267,7 +272,7 @@
 					<span class="text-surface-700-300">Hold signups for host approval</span>
 				</label>
 			</div>
-			<div class="flex flex-col gap-1">
+			<div class="flex min-w-0 flex-col gap-1">
 				<span class="text-surface-800-200 text-sm font-medium">Waitlist</span>
 				<label for="event-waitlist" class="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
 					<input
@@ -286,10 +291,10 @@
 	<details
 		id="section-roles-shifts"
 		bind:open={rolesOpen}
-		class="card border-surface-300-700 bg-surface-50-950/70 overflow-hidden rounded-xl border shadow-sm"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Roles &amp; shifts</h2>
@@ -307,7 +312,7 @@
 			</div>
 		</summary>
 
-		<div class="border-surface-500/15 border-t p-5 sm:p-6">
+		<div class="border-surface-500/15 min-w-0 border-t p-4 sm:p-6">
 			<RolesStep
 				{opportunities}
 				{opportunityTypeOptions}
@@ -325,10 +330,10 @@
 	<details
 		id="section-signup-questions"
 		bind:open={questionsOpen}
-		class="card border-surface-300-700 bg-surface-50-950/70 overflow-hidden rounded-xl border shadow-sm"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Signup questions</h2>
@@ -346,7 +351,7 @@
 			</div>
 		</summary>
 
-		<div class="border-surface-500/15 border-t p-5 sm:p-6">
+		<div class="border-surface-500/15 min-w-0 border-t p-4 sm:p-6">
 			<SignupQuestionsSection
 				{customQuestions}
 				{opportunities}
@@ -363,10 +368,10 @@
 	<details
 		id="section-scheduled-reminders"
 		bind:open={remindersOpen}
-		class="card border-surface-300-700 bg-surface-50-950/70 overflow-hidden rounded-xl border shadow-sm"
+		class="card border-surface-300-700 bg-surface-50-950/70 min-w-0 overflow-hidden border"
 	>
 		<summary
-			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
+			class="hover:bg-surface-500/5 focus-visible:ring-primary-400 flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 px-4 py-4 transition-colors focus-visible:ring-2 focus-visible:outline-none sm:px-6 [&::-webkit-details-marker]:hidden"
 		>
 			<div class="min-w-0 space-y-0.5">
 				<h2 class="!text-left text-lg font-semibold sm:text-xl">Scheduled reminders</h2>
@@ -384,7 +389,7 @@
 			</div>
 		</summary>
 
-		<div class="border-surface-500/15 border-t p-5 sm:p-6">
+		<div class="border-surface-500/15 min-w-0 border-t p-4 sm:p-6">
 			<CommunicationsStep
 				showCustomQuestionsSection={false}
 				showScheduledEmailsSection={true}
@@ -405,94 +410,149 @@
 		</div>
 	</details>
 
-	<!-- ── Persistent Action Bar ── -->
+	<!-- ── Normal-Flow Save Feedback & Mobile Helper Copy ── -->
+	{#if saveError}
+		<p
+			role="alert"
+			class="border-error-500 bg-error-500/10 text-error-800-200 m-0 border-l-4 p-3 text-sm"
+		>
+			{saveError}
+		</p>
+	{/if}
+	{#if saveSuccess}
+		<p
+			role="status"
+			class="border-success-500 bg-success-500/10 text-success-800-200 m-0 border-l-4 p-3 text-sm"
+		>
+			{saveSuccess}
+		</p>
+	{/if}
+
+	<div
+		id="volunteer-form-status-note"
+		class="border-surface-300-700 bg-surface-50-950/70 min-w-0 space-y-0.5 border p-3 text-sm sm:hidden"
+	>
+		{#if isEditMode}
+			<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
+				{#if saving}
+					<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
+					<span>Saving changes…</span>
+				{:else}
+					<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
+					<span>Changes save automatically</span>
+				{/if}
+			</p>
+			<p class="text-surface-600-400 m-0 text-xs">
+				Current status: <strong class="text-surface-800-200 capitalize"
+					>{eventDetails.status}</strong
+				>
+			</p>
+		{:else if isFormValid}
+			<p class="text-surface-800-200 m-0 font-medium">Ready to publish</p>
+			<p class="text-surface-600-400 m-0 text-xs">
+				Publish immediately or save a draft — optional sections can be updated anytime.
+			</p>
+		{:else}
+			<p class="text-surface-800-200 m-0 font-medium">Complete required fields to publish</p>
+			<p class="text-surface-600-400 m-0 text-xs">
+				Enter an event title and start date/time at the top of the form.
+			</p>
+		{/if}
+	</div>
+
+	<!-- ── Compact Persistent Action Bar ── -->
 	<div
 		id="volunteer-form-action-bar"
-		class="card border-primary-500/40 bg-surface-50-950/95 sticky bottom-3 z-20 space-y-3 rounded-xl border p-4 shadow-xl backdrop-blur"
+		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4"
 	>
-		{#if saveError}
-			<p
-				role="alert"
-				class="border-error-500/40 bg-error-500/10 text-error-800-200 rounded-lg border p-3 text-sm"
-			>
-				{saveError}
-			</p>
-		{/if}
-		{#if saveSuccess}
-			<p
-				role="status"
-				class="border-success-500/40 bg-success-500/10 text-success-800-200 rounded-lg border p-3 text-sm"
-			>
-				{saveSuccess}
-			</p>
-		{/if}
-
-		<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-			<div class="min-w-0 space-y-0.5 text-sm">
+		<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
+			<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">
 				{#if isEditMode}
-					<p class="text-surface-800-200 flex items-center gap-2 font-medium">
+					<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
 						{#if saving}
-							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 animate-spin" />
+							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
 							<span>Saving changes…</span>
 						{:else}
 							<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
 							<span>Changes save automatically</span>
 						{/if}
 					</p>
-					<p class="text-surface-600-400 text-xs">
+					<p class="text-surface-600-400 m-0 text-xs">
 						Current status: <strong class="text-surface-800-200 capitalize"
 							>{eventDetails.status}</strong
 						>
 					</p>
 				{:else if isFormValid}
-					<p class="text-surface-800-200 font-medium">Ready to publish</p>
-					<p class="text-surface-600-400 text-xs">
+					<p class="text-surface-800-200 m-0 font-medium">Ready to publish</p>
+					<p class="text-surface-600-400 m-0 text-xs">
 						Publish immediately or save a draft — optional sections can be updated anytime.
 					</p>
 				{:else}
-					<p class="text-surface-800-200 font-medium">Complete required fields to publish</p>
-					<p class="text-surface-600-400 text-xs">
+					<p class="text-surface-800-200 m-0 font-medium">Complete required fields to publish</p>
+					<p class="text-surface-600-400 m-0 text-xs">
 						Enter an event title and start date/time at the top of the form.
 					</p>
 				{/if}
 			</div>
 
-			<div class="flex flex-wrap items-center gap-2 sm:justify-end">
+			<div
+				class="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-wrap sm:justify-end sm:gap-2"
+			>
 				{#if isEditMode && eventDetails?.slug}
 					<a
 						href={`/volunteer/${encodeURIComponent(eventDetails.slug)}`}
-						class="btn preset-outlined-surface-500 flex min-h-11 items-center gap-2"
+						class="btn preset-outlined-surface-500 flex min-h-11 shrink-0 items-center justify-center px-2.5 py-2 text-xs whitespace-nowrap sm:px-4 sm:text-sm"
 					>
-						<span>View event</span>
+						<span class="sm:hidden">View</span>
+						<span class="hidden sm:inline">View event</span>
 					</a>
 				{/if}
-				<button
-					type="button"
-					class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-					onclick={onSaveDraft}
-					disabled={saving || (!isEditMode && !isFormValid)}
-				>
-					{#if saving && saveIntent === 'draft'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Saving draft…</span>
-					{:else}
-						<IconSave class="h-4 w-4" />
-						<span>Save draft</span>
-					{/if}
-				</button>
-				<button
-					type="button"
-					class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-					onclick={onSubmit}
-					disabled={saving || !isFormValid}
-				>
-					{#if saving && saveIntent === 'publish'}
-						<IconLoader class="h-4 w-4 animate-spin" />
-						<span>Publishing…</span>
-					{:else}
-						<span>Publish volunteer event</span>
-					{/if}
-				</button>
+				{#if !isEditMode || isDraftStatus}
+					<button
+						type="button"
+						class="btn preset-tonal-surface flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveDraft}
+						disabled={saving || (!isEditMode && !isFormValid)}
+					>
+						{#if saving && saveIntent === 'draft'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span class="sm:hidden">Saving…</span>
+							<span class="hidden sm:inline">Saving draft…</span>
+						{:else}
+							<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
+							<span>Save draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSubmit}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span class="sm:hidden">Publish</span>
+							<span class="hidden sm:inline">Publish volunteer event</span>
+						{/if}
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveChanges ?? onSaveDraft}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent !== 'draft'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="h-4 w-4 shrink-0" />
+							<span>Save changes</span>
+						{/if}
+					</button>
+				{/if}
 			</div>
 		</div>
 	</div>

@@ -22,6 +22,8 @@
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		EMAIL_BRAND_PRESETS,
 		EMAIL_PURPOSES,
@@ -150,8 +152,6 @@
 	let senderNotice = $state('');
 	/** @type {any} */
 	let senderError = $state('');
-	/** @type {any} */
-	let copiedDns = $state('');
 	/** @type {any} */
 	let retryingWelcomeId = $state('');
 	/** @type {any} */
@@ -558,22 +558,6 @@
 		}
 	}
 
-	/**
-	 * @param {any} value
-	 * @param {any} key
-	 */
-	async function copyDns(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			copiedDns = key;
-			setTimeout(() => {
-				if (copiedDns === key) copiedDns = '';
-			}, 1200);
-		} catch {
-			senderError = 'Unable to copy that DNS value.';
-		}
-	}
-
 	beforeNavigate((navigation) => {
 		guardUnsavedNavigation(navigation, {
 			shouldWarn: dirty && !busy,
@@ -863,10 +847,11 @@
 				<iframe class="min-h-[48rem] w-full" title="Email preview" sandbox="" srcdoc={previewHtml}
 				></iframe>
 			</div>
-			<aside class="grid content-start gap-4">
+			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-send-review-title">
 				<div class="card preset-tonal-surface p-4">
 					<ManageCardHeader
 						as="div"
+						titleId="email-send-review-title"
 						title="Send review"
 						titleClass="font-semibold"
 						subtitle="Only real blockers stop a send."
@@ -923,7 +908,7 @@
 				<button class="btn preset-tonal-surface" type="button" onclick={() => selectView('compose')}
 					>Back to design</button
 				>
-			</aside>
+			</LandmarkAside>
 		</div>
 	{:else if activeView === 'campaigns'}
 		<div
@@ -1201,14 +1186,16 @@
 													<p class="font-mono break-all opacity-60">{record.value}</p>
 												</div>
 												<ManageActionRow>
-													<button
+													<CopyStatusButton
 														class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
-														type="button"
-														onclick={() => copyDns(record.value, `${sender.id}-${record.id}`)}
-														>{#if copiedDns === `${sender.id}-${record.id}`}<IconCheck
-																class="h-4 w-4"
-															/> Copied{:else}<IconCopy class="h-4 w-4" /> Copy{/if}</button
-													>
+														value={record.value}
+														label="Copy"
+														copiedLabel="Copied"
+														ariaLabel={`Copy ${record.type} DNS value for ${record.name}`}
+														successMessage={`Copied ${record.type} DNS value for ${record.name}.`}
+														errorMessage="Unable to copy that DNS value."
+														onError={() => (senderError = 'Unable to copy that DNS value.')}
+													/>
 												</ManageActionRow>
 											</div>{/each}
 									</div>
@@ -1216,9 +1203,9 @@
 						</article>{/each}
 				</div>
 			</div>
-			<aside class="grid content-start gap-4">
+			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-sender-setup-title">
 				<div class="card preset-tonal-primary p-4">
-					<p class="font-semibold">What happens next?</p>
+					<p id="email-sender-setup-title" class="font-semibold">What happens next?</p>
 					<ol class="mt-3 grid gap-2 text-sm">
 						<li>1. Add the address members should see.</li>
 						<li>2. Copy any DNS records to your domain provider.</li>
@@ -1247,7 +1234,7 @@
 					href={`/groups/${group.slug}/manage/presence?view=address`}
 					><IconExternalLink class="h-4 w-4" /> Website domains</a
 				>
-			</aside>
+			</LandmarkAside>
 		</div>
 	{/if}
 </div>
