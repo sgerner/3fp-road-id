@@ -125,7 +125,9 @@
 			</label>
 
 			{#if question.help_text}
-				<div class="text-xs opacity-85">
+				<div
+					class="text-xs opacity-85 [&_a]:inline-block [&_a]:min-h-6 [&_a]:min-w-6 [&_a]:py-0.5 [&_a]:wrap-anywhere"
+				>
 					{@html renderMarkdown(question.help_text)}
 				</div>
 			{/if}
@@ -133,13 +135,13 @@
 			{#if question.field_type === 'textarea'}
 				<textarea
 					id={questionInputId}
-					class="border-surface-950 bg-surface-950 text-surface-50 min-h-[120px] border-[3px] px-4 py-3 text-sm font-medium focus:outline-none"
+					class="border-surface-950 bg-surface-950 text-surface-50 min-h-[120px] border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
 					value={getValue(question.id) ?? ''}
 					oninput={(event) => handleTextChange(question, event)}></textarea>
 			{:else if question.field_type === 'select'}
 				<select
 					id={questionInputId}
-					class="border-surface-950 bg-surface-950 text-surface-50 border-[3px] px-4 py-3 text-sm font-medium focus:outline-none"
+					class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 w-full max-w-full min-w-0 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
 					onchange={(event) => handleSelectChange(question, event)}
 					value={getValue(question.id) ?? ''}
 				>
@@ -151,37 +153,41 @@
 			{:else if question.field_type === 'multiselect'}
 				<div
 					id={questionInputId}
-					class="border-surface-950 bg-surface-950 text-surface-50 flex flex-col gap-2 border-[3px] p-4"
+					class="border-surface-950 bg-surface-950 text-surface-50 flex flex-col gap-3 border-[3px] p-4"
 				>
 					{#each optionsFor(question) as option (option)}
-						<label class="flex items-center gap-2 text-sm font-medium">
+						<label
+							class="flex min-h-11 cursor-pointer items-center gap-3 py-2.5 text-base font-medium"
+						>
 							<input
 								type="checkbox"
-								class="checkbox"
+								class="checkbox h-6 w-6 shrink-0"
 								checked={Array.isArray(getValue(question.id)) &&
 									getValue(question.id).includes(option)}
 								onchange={(event) => handleMultiSelectChange(question, option, event)}
 							/>
-							<span>{option}</span>
+							<span class="min-w-0 wrap-anywhere">{option}</span>
 						</label>
 					{/each}
 				</div>
 			{:else if question.field_type === 'checkbox'}
-				<label class="flex items-center gap-2 text-sm font-medium">
+				<label
+					class="border-surface-950 bg-surface-950 text-surface-50 flex min-h-11 cursor-pointer items-center gap-3 border-[3px] px-4 py-2.5 text-base font-medium"
+				>
 					<input
 						id={questionInputId}
 						type="checkbox"
-						class="checkbox"
+						class="checkbox h-6 w-6 shrink-0"
 						checked={Boolean(getValue(question.id))}
 						onchange={(event) => handleCheckboxChange(question, event)}
 					/>
-					<span>{question.help_text ? 'I agree' : 'Yes'}</span>
+					<span class="min-w-0 wrap-anywhere">{question.help_text ? 'I agree' : 'Yes'}</span>
 				</label>
 			{:else if question.field_type === 'number'}
 				<input
 					id={questionInputId}
 					type="number"
-					class="border-surface-950 bg-surface-950 text-surface-50 border-[3px] px-4 py-3 text-sm font-medium focus:outline-none"
+					class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
 					value={getValue(question.id) ?? ''}
 					oninput={(event) => handleNumberChange(question, event)}
 				/>
@@ -189,7 +195,7 @@
 				<input
 					id={questionInputId}
 					type={inputType(question)}
-					class="border-surface-950 bg-surface-950 text-surface-50 border-[3px] px-4 py-3 text-sm font-medium focus:outline-none"
+					class="border-surface-950 bg-surface-950 text-surface-50 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none"
 					value={getValue(question.id) ?? ''}
 					oninput={(event) => handleTextChange(question, event)}
 				/>

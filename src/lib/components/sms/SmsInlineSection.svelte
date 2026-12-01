@@ -84,22 +84,22 @@
 
 	const linkClass = $derived(
 		tone === 'violet'
-			? 'text-primary-500 font-bold underline underline-offset-4'
-			: 'font-bold underline underline-offset-4'
+			? 'text-primary-500 inline-flex min-h-6 min-w-6 items-center py-0.5 font-bold underline underline-offset-4'
+			: 'inline-flex min-h-6 min-w-6 items-center py-0.5 font-bold underline underline-offset-4'
 	);
 
 	const checkboxClass = $derived(
 		tone === 'violet'
-			? 'border-surface-950 bg-surface-50 text-surface-950 focus:ring-primary-500 mt-0.5 h-5 w-5 shrink-0 border-2'
+			? 'border-surface-950 bg-surface-50 text-surface-950 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2'
 			: tone === 'lemon'
-				? 'border-surface-950 bg-surface-50 text-secondary-500 focus:ring-surface-950 mt-0.5 h-5 w-5 shrink-0 border-2'
-				: 'border-surface-500 bg-surface-50 text-secondary-500 focus:ring-primary-500 mt-0.5 h-5 w-5 shrink-0 border-2'
+				? 'border-surface-950 bg-surface-50 text-secondary-500 focus:ring-surface-950 mt-0.5 h-6 w-6 shrink-0 border-2'
+				: 'border-surface-500 bg-surface-50 text-secondary-500 focus:ring-primary-500 mt-0.5 h-6 w-6 shrink-0 border-2'
 	);
 
 	const phoneInputClass = $derived(
 		tone === 'surface'
-			? 'border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 border-2 px-4 py-3 text-sm font-medium focus:outline-none'
-			: 'border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 border-[3px] px-4 py-3 text-sm font-medium focus:outline-none'
+			? 'border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 border-2 px-4 py-3 text-base font-medium focus:outline-none'
+			: 'border-surface-950 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 border-[3px] px-4 py-3 text-base font-medium focus:outline-none'
 	);
 
 	const requiredBadgeClass = $derived(
@@ -188,7 +188,7 @@
 		<div class={`${ruleClass} flex flex-col divide-y border-t border-b`}>
 			{#each smsState.availableCategories as option (option.key)}
 				{@const checked = selected?.[option.key] === true}
-				<label class="flex cursor-pointer items-start gap-3 py-3">
+				<label class="flex min-h-11 cursor-pointer items-start gap-3 py-3">
 					<input
 						type="checkbox"
 						class={checkboxClass}
@@ -240,7 +240,7 @@
 		{/if}
 
 		<div class="flex flex-col gap-2">
-			<label class="flex cursor-pointer items-start gap-3">
+			<label class="flex min-h-11 cursor-pointer items-start gap-3 py-2">
 				<input
 					type="checkbox"
 					class={checkboxClass}
@@ -273,7 +273,7 @@
 			<div>
 				<button
 					type="button"
-					class="btn preset-filled-primary-500 rounded-none px-6 py-3 text-xs font-black tracking-wide uppercase"
+					class="btn preset-filled-primary-500 min-h-11 min-w-11 px-6 py-3 text-xs font-black tracking-wide uppercase"
 					disabled={saving || selectedKeys.length === 0}
 					onclick={onSubmit}
 				>
