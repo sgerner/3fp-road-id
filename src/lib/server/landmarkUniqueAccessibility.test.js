@@ -298,7 +298,18 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 	);
 	assert.match(footerSource, /--panel-border:/);
 	assert.match(footerSource, /--advocacy-lime:/);
+	assert.match(
+		footerSource,
+		/\.site-footer\s+:global\(\.footer-blurb\)\s*\{[\s\S]*?overflow-wrap:\s*anywhere/
+	);
+	assert.match(
+		footerSource,
+		/\.site-footer\s+:global\(\.footer-link\)\s*\{[\s\S]*?overflow-wrap:\s*anywhere/
+	);
+	assert.match(footerSource, /\.footer-powered\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
 
+	const longFooterUrl =
+		'https://biketempe.example.org/archive/corridorsafetyauditandneighborhoodbikecountarchivereportsummary';
 	const tbagRendered = render(MicrositeFooter, {
 		props: {
 			site: {
@@ -306,7 +317,7 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 				siteConfig: {
 					site_title: 'Bike Tempe',
 					site_variant: 'tbag',
-					footer_blurb: 'Advocating for safer streets in Tempe at https://biketempe.org.'
+					footer_blurb: `Advocating for safer streets in Tempe at ${longFooterUrl}.`
 				}
 			}
 		}
@@ -315,13 +326,27 @@ test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped 
 	const tbagFooters = findElements(tbagDoc, (el) => el.name === 'footer');
 	assert.equal(tbagFooters.length, 1);
 	assert.equal(tbagFooters[0].attribs.class?.includes('site-footer'), true);
+	const tbagBlurbSpan = findElements(
+		tbagDoc,
+		(el) => el.name === 'span' && Boolean(el.attribs?.class?.includes('footer-blurb'))
+	);
+	assert.equal(tbagBlurbSpan.length, 1);
+	assert.match(tbagBlurbSpan[0].attribs.class, /\bwrap-anywhere\b/);
+	const tbagBlurbLink = findElements(
+		tbagDoc,
+		(el) => el.name === 'a' && Boolean(el.attribs?.class?.includes('footer-link'))
+	);
+	assert.equal(tbagBlurbLink.length, 1);
+	assert.equal(tbagBlurbLink[0].attribs.href, longFooterUrl);
+	assert.match(tbagBlurbLink[0].attribs.class, /\bwrap-anywhere\b/);
 	assert.match(
 		getAccessibleText(tbagFooters[0]),
 		/Part of a bigger movement[\s\S]*Bring local action into the 3fp\.org community\./
 	);
-	assert.match(
-		getAccessibleText(tbagFooters[0]),
-		/Advocating for safer streets in Tempe at https:\/\/biketempe\.org\./
+	assert.ok(
+		getAccessibleText(tbagFooters[0]).includes(
+			`Advocating for safer streets in Tempe at ${longFooterUrl}.`
+		)
 	);
 	assert.match(
 		getAccessibleText(tbagFooters[0]),

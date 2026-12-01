@@ -47,7 +47,11 @@
 		</div>
 	{/if}
 	{#if config?.footer_blurb}
-		<AutoLinkText text={config.footer_blurb} className="footer-blurb" linkClass="footer-link" />
+		<AutoLinkText
+			text={config.footer_blurb}
+			className="footer-blurb wrap-anywhere"
+			linkClass="footer-link wrap-anywhere"
+		/>
 	{/if}
 	<p class="footer-powered">
 		{config?.site_title || group?.name || 'This organization'} is part of the 3fp.org community.
@@ -63,6 +67,7 @@
 		--advocacy-lime: #c4d32d;
 		box-sizing: border-box;
 		width: 100%;
+		min-width: 0;
 		max-width: 80rem;
 		margin: 1rem auto 0;
 		padding: 2rem 1rem 3rem;
@@ -93,6 +98,7 @@
 	}
 
 	.footer-community-copy {
+		min-width: 0;
 		max-width: 42rem;
 	}
 
@@ -152,11 +158,13 @@
 
 	.site-footer :global(.footer-blurb) {
 		display: block;
+		min-width: 0;
 		max-width: 36rem;
 		margin: 0 auto 0.75rem;
 		color: #425664;
 		font-size: 0.875rem;
 		line-height: 1.6;
+		overflow-wrap: anywhere;
 	}
 
 	:global([data-color-mode='dark']) .site-footer :global(.footer-blurb) {
@@ -166,6 +174,7 @@
 	.site-footer :global(.footer-link) {
 		color: color-mix(in oklab, var(--color-primary-700, #155e75) 38%, #0b2533 62%);
 		font-weight: 600;
+		overflow-wrap: anywhere;
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
@@ -175,11 +184,13 @@
 	}
 
 	.footer-powered {
+		min-width: 0;
 		margin: 0;
 		color: #425664;
 		font-size: 0.75rem;
 		font-weight: 600;
 		line-height: 1.5;
+		overflow-wrap: anywhere;
 	}
 
 	:global([data-color-mode='dark']) .footer-powered {
