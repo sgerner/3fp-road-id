@@ -394,4 +394,14 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/+layout.svelte'), 'utf8')
 	);
 	assert.match(micrositeLayoutMarkup, /<nav\s+aria-label="Primary"\s+class="hidden min-w-0/);
+
+	// Verify /groups pagination renders <nav aria-label="Group pages"> distinctly alongside root <nav aria-label="Primary">.
+	const groupsPageMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/groups/+page.svelte'), 'utf8')
+	);
+	const groupsNavTags = extractOpeningTags(groupsPageMarkup, 'nav');
+	assert.equal(groupsNavTags.length, 1);
+	assert.match(groupsNavTags[0], /\baria-label="Group pages"/);
+	assert.doesNotMatch(groupsNavTags[0], /\b(?:navigation|sidebar)\b/i);
+	assert.match(groupsPageMarkup, /\baria-current="page"/);
 });

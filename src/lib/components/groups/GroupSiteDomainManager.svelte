@@ -1,10 +1,9 @@
 <script>
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { replaceShallowState } from '#lib/client/navigation';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconCircleAlert from '@lucide/svelte/icons/circle-alert';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconCreditCard from '@lucide/svelte/icons/credit-card';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconGlobe from '@lucide/svelte/icons/earth';
@@ -12,6 +11,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		deriveDomainReturnBanner,
@@ -68,9 +68,6 @@
 	let deleting = $state('');
 	let notice = $state('');
 	let error = $state('');
-	let copied = $state('');
-	/** @type {any} */
-	let copyTimer;
 
 	const normalizedSlug = $derived(normalizeSlug(slug));
 	const normalizedCurrentSlug = $derived(normalizeMicrositeSlug(currentSlug));
@@ -461,21 +458,9 @@
 		return records;
 	}
 
-	async function copyValue(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			copied = key;
-			clearTimeout(copyTimer);
-			copyTimer = setTimeout(() => (copied = ''), 1300);
-		} catch {
-			error = 'Unable to copy that value.';
-		}
-	}
-
 	onMount(() => {
 		void reconcileReturnIfNeeded();
 	});
-	onDestroy(() => clearTimeout(copyTimer));
 </script>
 
 <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,0.7fr)]">
@@ -681,25 +666,26 @@
 										{/if}
 									</div>
 									<div class="flex gap-1.5">
-										<button
+										<CopyStatusButton
 											class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-											type="button"
-											onclick={() => copyValue(record.host, `${record.type}-${record.host}-host`)}
-										>
-											{copied === `${record.type}-${record.host}-host` ? 'Copied' : 'Copy name'}
-										</button>
-										<button
+											value={record.host}
+											label="Copy name"
+											copiedLabel="Copied"
+											showIcon={false}
+											ariaLabel={`Copy name for ${record.type} record ${record.host}`}
+											successMessage={`Copied ${record.type} record name ${record.host}.`}
+											errorMessage="Unable to copy that value."
+											onError={() => (error = 'Unable to copy that value.')}
+										/><CopyStatusButton
 											class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-											type="button"
-											onclick={() => copyValue(record.value, `${record.type}-${record.host}-value`)}
-										>
-											{#if copied === `${record.type}-${record.host}-value`}
-												<IconCheck class="h-4 w-4" />
-											{:else}
-												<IconCopy class="h-4 w-4" />
-											{/if}
-											Value
-										</button>
+											value={record.value}
+											label="Value"
+											copiedLabel="Copied"
+											ariaLabel={`Copy value for ${record.type} record ${record.host}`}
+											successMessage={`Copied ${record.type} record value for ${record.host}.`}
+											errorMessage="Unable to copy that value."
+											onError={() => (error = 'Unable to copy that value.')}
+										/>
 									</div>
 								</div>
 							{/each}
