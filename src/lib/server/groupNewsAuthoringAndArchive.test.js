@@ -125,12 +125,15 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 	/** @type {any[]} */
 	const insertedCampaigns = [];
 	/** @type {any[]} */
+	const activatedCampaignUpdates = [];
+	/** @type {any[]} */
 	const insertedSends = [];
 
 	const serviceStub = {
 		from(table) {
 			if (table === 'group_memberships') {
 				let selectedStatuses = [];
+				let afterId = null;
 				return {
 					select() {
 						return this;
@@ -143,10 +146,14 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 						statusFiltersQueried.push(values);
 						return this;
 					},
+					gt(_col, val) {
+						afterId = val;
+						return this;
+					},
 					order() {
 						return this;
 					},
-					range(from, to) {
+					limit(maxCount) {
 						const allMemberships = [
 							{
 								id: 'mem_active',
@@ -156,23 +163,27 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 								ends_at: null
 							},
 							{
-								id: 'mem_past_due',
-								user_id: 'u_past_due',
-								status: 'past_due',
-								started_at: '2026-01-02T00:00:00Z',
-								ends_at: null
-							},
-							{
 								id: 'mem_cancelled',
 								user_id: 'u_cancelled',
 								status: 'cancelled',
 								started_at: '2026-01-03T00:00:00Z',
 								ends_at: null
+							},
+							{
+								id: 'mem_past_due',
+								user_id: 'u_past_due',
+								status: 'past_due',
+								started_at: '2026-01-02T00:00:00Z',
+								ends_at: null
 							}
 						];
-						const filtered = allMemberships.filter((row) => selectedStatuses.includes(row.status));
+						const filtered = allMemberships.filter(
+							(row) =>
+								selectedStatuses.includes(row.status) &&
+								(afterId === null || row.id > String(afterId))
+						);
 						return Promise.resolve({
-							data: filtered.slice(from, to + 1),
+							data: filtered.slice(0, maxCount),
 							error: null
 						});
 					}
@@ -180,6 +191,7 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 			}
 			if (table === 'profiles') {
 				let selectedUserIds = [];
+				let afterUserId = null;
 				return {
 					select() {
 						return this;
@@ -188,22 +200,30 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 						selectedUserIds = userIds;
 						return this;
 					},
+					gt(_col, val) {
+						afterUserId = val;
+						return this;
+					},
 					order() {
 						return this;
 					},
-					range(from, to) {
+					limit(maxCount) {
 						const allProfiles = [
 							{ user_id: 'u_active', email: 'active@example.org', full_name: 'Active Member' },
-							{ user_id: 'u_past_due', email: 'pastdue@example.org', full_name: 'Past Due Member' },
 							{
 								user_id: 'u_cancelled',
 								email: 'cancelled@example.org',
 								full_name: 'Cancelled Member'
-							}
+							},
+							{ user_id: 'u_past_due', email: 'pastdue@example.org', full_name: 'Past Due Member' }
 						];
-						const filtered = allProfiles.filter((row) => selectedUserIds.includes(row.user_id));
+						const filtered = allProfiles.filter(
+							(row) =>
+								selectedUserIds.includes(row.user_id) &&
+								(afterUserId === null || row.user_id > String(afterUserId))
+						);
 						return Promise.resolve({
-							data: filtered.slice(from, to + 1),
+							data: filtered.slice(0, maxCount),
 							error: null
 						});
 					}
@@ -220,6 +240,22 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 										return Promise.resolve({ data: { id: 'email_batch_1' }, error: null });
 									}
 								};
+							}
+						};
+					},
+					update(payload) {
+						assert.equal(
+							insertedSends.length,
+							2,
+							'campaign must only become runnable after all delivery rows are inserted'
+						);
+						activatedCampaignUpdates.push(payload);
+						return {
+							eq() {
+								return this;
+							},
+							select() {
+								return Promise.resolve({ data: [{ id: 'email_batch_1' }], error: null });
 							}
 						};
 					}
@@ -254,8 +290,14 @@ test('email snapshot and batch queue persist exact active, past_due, and cancell
 
 	assert.equal(queued.queuedCount, 2);
 	assert.deepEqual(statusFiltersQueried, [['past_due', 'cancelled']]);
+	assert.equal(insertedCampaigns[0].status, 'draft');
+	assert.equal(insertedCampaigns[0].scheduled_at, null);
+	assert.equal(insertedCampaigns[0].audience_filters.queue_state, 'staging');
 	assert.deepEqual(insertedCampaigns[0].audience_filters.statuses, ['past_due', 'cancelled']);
 	assert.equal('action_url' in insertedCampaigns[0].audience_filters, false);
+	assert.equal(activatedCampaignUpdates.length, 1);
+	assert.equal(activatedCampaignUpdates[0].status, 'scheduled');
+	assert.equal(activatedCampaignUpdates[0].audience_filters.queue_state, 'ready');
 	assert.deepEqual(insertedSends.map((row) => row.recipient_email).sort(), [
 		'cancelled@example.org',
 		'pastdue@example.org'
@@ -403,13 +445,45 @@ function parsePostgrestInFilter(rawFilter) {
  *   group_membership_emails: any[],
  *   group_membership_email_sends: any[]
  * }} tables
+ * @param {{
+ *   onAfterGet?: (ctx: { table: string, url: URL, returnedRows: any[] }) => Promise<void> | void,
+ *   onBeforePost?: (ctx: { table: string, rows: any[], postIndexForTable: number }) => Promise<{ status: number, body: any } | null> | { status: number, body: any } | null,
+ *   onAfterPost?: (ctx: { table: string, insertedRows: any[], postIndexForTable: number }) => Promise<void> | void,
+ *   onBeforePatch?: (ctx: { table: string, url: URL, parsedBody: any, matchedRows: any[] }) => Promise<{ status: number, body: any } | null> | { status: number, body: any } | null
+ * }} [hooks]
  */
-function startMaxRowsPostgrestServer(tables) {
+function startMaxRowsPostgrestServer(tables, hooks = {}) {
 	const MAX_ROWS = 1000;
 	const MAX_URI_BYTES = 8192;
-	/** @type {{ method: string, path: string, offset: number, limit: number, returned: number }[]} */
+	/** @type {{ method: string, path: string, offset: number, cursor: string | null, limit: number, returned: number }[]} */
 	const requestLog = [];
+	/** @type {Record<string, number>} */
+	const postCountsByTable = {};
+	let emailSeq = 1;
 	let sendSeq = 1;
+
+	const respondJson = (req, res, statusCode, rows) => {
+		const accept = req.headers.accept || '';
+		if (accept.includes('application/vnd.pgrst.object+json')) {
+			if (!rows.length) {
+				res.writeHead(406, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(
+					JSON.stringify({
+						code: 'PGRST116',
+						details: 'The result contains 0 rows',
+						hint: null,
+						message: 'JSON object requested, multiple (or no) rows returned'
+					})
+				);
+				return;
+			}
+			res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
+			res.end(JSON.stringify(rows[0]));
+			return;
+		}
+		res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
+		res.end(JSON.stringify(rows));
+	};
 
 	const server = http.createServer(async (req, res) => {
 		const rawUrl = req.url ?? '/';
@@ -433,11 +507,32 @@ function startMaxRowsPostgrestServer(tables) {
 				if (value.startsWith('eq.')) {
 					const expected = value.slice(3);
 					filtered = filtered.filter((row) => String(row[key] ?? '') === expected);
+				} else if (value.startsWith('gt.')) {
+					const lower = value.slice(3);
+					filtered = filtered.filter(
+						(row) => row[key] !== null && row[key] !== undefined && String(row[key]) > String(lower)
+					);
+				} else if (value.startsWith('gte.')) {
+					const lower = value.slice(4);
+					filtered = filtered.filter(
+						(row) =>
+							row[key] !== null && row[key] !== undefined && String(row[key]) >= String(lower)
+					);
+				} else if (value.startsWith('lt.')) {
+					const upper = value.slice(3);
+					filtered = filtered.filter(
+						(row) => row[key] !== null && row[key] !== undefined && String(row[key]) < String(upper)
+					);
 				} else if (value.startsWith('lte.')) {
 					const upper = value.slice(4);
 					filtered = filtered.filter(
-						(row) => row[key] !== null && String(row[key]) <= String(upper)
+						(row) =>
+							row[key] !== null && row[key] !== undefined && String(row[key]) <= String(upper)
 					);
+				} else if (value === 'is.null') {
+					filtered = filtered.filter((row) => row[key] === null || row[key] === undefined);
+				} else if (value === 'not.is.null') {
+					filtered = filtered.filter((row) => row[key] !== null && row[key] !== undefined);
 				} else if (value.startsWith('in.(')) {
 					const allowed = new Set(parsePostgrestInFilter(value) ?? []);
 					filtered = filtered.filter((row) => allowed.has(String(row[key] ?? '')));
@@ -486,16 +581,24 @@ function startMaxRowsPostgrestServer(tables) {
 				? Number.parseInt(url.searchParams.get('limit') ?? `${MAX_ROWS}`, 10)
 				: MAX_ROWS;
 			const effectiveLimit = Math.min(requestedLimit, MAX_ROWS);
-			const sliced = filtered.slice(offset, offset + effectiveLimit);
+			const sliced = filtered.slice(offset, offset + effectiveLimit).map((row) => ({ ...row }));
+			let cursor = null;
+			for (const [, val] of url.searchParams.entries()) {
+				if (val.startsWith('gt.')) {
+					cursor = val.slice(3);
+					break;
+				}
+			}
 			requestLog.push({
 				method: 'GET',
 				path: table,
 				offset,
+				cursor,
 				limit: effectiveLimit,
 				returned: sliced.length
 			});
-			res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-			res.end(JSON.stringify(sliced));
+			await hooks.onAfterGet?.({ table, url, returnedRows: sliced });
+			respondJson(req, res, 200, sliced);
 			return;
 		}
 
@@ -506,12 +609,21 @@ function startMaxRowsPostgrestServer(tables) {
 				res.end(JSON.stringify({ message: `Batch size ${rows.length} exceeds ${MAX_ROWS}` }));
 				return;
 			}
-			const inserted = rows.map((row, idx) => {
+			postCountsByTable[table] = (postCountsByTable[table] ?? 0) + 1;
+			const postIndexForTable = postCountsByTable[table];
+			const intercepted = await hooks.onBeforePost?.({ table, rows, postIndexForTable });
+			if (intercepted) {
+				res.writeHead(intercepted.status, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(JSON.stringify(intercepted.body));
+				return;
+			}
+
+			const inserted = rows.map((row) => {
 				const record = {
 					id:
 						row.id ??
 						(table === 'group_membership_emails'
-							? `00000000-0000-4000-8888-${String(tables[table].length + idx + 1).padStart(12, '0')}`
+							? `00000000-0000-4000-8888-${String(emailSeq++).padStart(12, '0')}`
 							: `00000000-0000-4000-7777-${String(sendSeq++).padStart(12, '0')}`),
 					created_at: row.created_at ?? '2026-11-30T12:00:00.000Z',
 					...row
@@ -523,28 +635,39 @@ function startMaxRowsPostgrestServer(tables) {
 				method: 'POST',
 				path: table,
 				offset: 0,
+				cursor: null,
 				limit: rows.length,
 				returned: inserted.length
 			});
-			const accept = req.headers.accept || '';
-			const payload = accept.includes('application/vnd.pgrst.object+json') ? inserted[0] : inserted;
-			res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
-			res.end(JSON.stringify(payload));
+			await hooks.onAfterPost?.({ table, insertedRows: inserted, postIndexForTable });
+			respondJson(req, res, 201, inserted);
 			return;
 		}
 
 		if (req.method === 'PATCH') {
 			const source = tables[table];
-			const matched = new Set(applyFilters(source));
+			const matchedRows = applyFilters(source);
+			const intercepted = await hooks.onBeforePatch?.({
+				table,
+				url,
+				parsedBody,
+				matchedRows
+			});
+			if (intercepted) {
+				res.writeHead(intercepted.status, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(JSON.stringify(intercepted.body));
+				return;
+			}
+
+			const matched = new Set(matchedRows);
 			const updated = [];
 			for (const row of source) {
 				if (matched.has(row)) {
 					Object.assign(row, parsedBody);
-					updated.push(row);
+					updated.push({ ...row });
 				}
 			}
-			res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-			res.end(JSON.stringify(updated));
+			respondJson(req, res, 200, updated);
 			return;
 		}
 
@@ -727,11 +850,18 @@ test('audience over 1,000 paginates group_memberships and profiles past PostgRES
 		const lastMember = recipients.find((r) => r.recipient_email === 'member-1065@example.org');
 		assert.ok(lastMember, 'member beyond 1,000 limit must be included');
 
-		// Confirm both group_memberships and profiles reads were paginated/batched
-		const membershipReads = postgrest.requestLog.filter(
-			(entry) => entry.method === 'GET' && entry.path === 'group_memberships' && entry.offset > 0
+		// Confirm group_memberships used keyset cursor pagination (zero non-zero offsets) and profiles used bounded batches
+		const cursorMembershipReads = postgrest.requestLog.filter(
+			(entry) => entry.method === 'GET' && entry.path === 'group_memberships' && entry.cursor
 		);
-		assert.ok(membershipReads.length >= 1, 'expected second page read on group_memberships');
+		assert.ok(
+			cursorMembershipReads.length >= 1,
+			'expected keyset cursor read on group_memberships'
+		);
+		const offsetReads = postgrest.requestLog.filter(
+			(entry) => entry.method === 'GET' && entry.offset > 0
+		);
+		assert.equal(offsetReads.length, 0, 'expected zero non-zero OFFSET queries');
 		const profileReads = postgrest.requestLog.filter(
 			(entry) => entry.method === 'GET' && entry.path === 'profiles'
 		);
@@ -791,6 +921,732 @@ test('audience over 1,000 paginates group_memberships and profiles past PostgRES
 		assert.equal(tables.group_membership_emails[0].failed_count, 0);
 	} finally {
 		await postgrest.close();
+	}
+});
+
+test('staged campaign enqueue prevents early sends, premature finalization, stranded rows, and retry duplicates across second-batch failure and cron interleaving', async () => {
+	const groupId = '11111111-2222-4333-8444-555555555555';
+	const eligibleCount = 1350;
+	/** @type {any[]} */
+	const memberships = [];
+	/** @type {any[]} */
+	const profiles = [];
+	const expectedEmails = new Set();
+
+	for (let i = 1; i <= eligibleCount; i += 1) {
+		const hex = i.toString(16).padStart(12, '0');
+		const userId = `00000000-0000-4000-9100-${hex}`;
+		const email = `staged-${String(i).padStart(4, '0')}@example.org`;
+		expectedEmails.add(email);
+		memberships.push({
+			id: `00000000-0000-4000-9200-${hex}`,
+			group_id: groupId,
+			user_id: userId,
+			status: 'active',
+			started_at: '2026-03-01T00:00:00.000Z',
+			ends_at: null,
+			created_at: '2026-03-01T00:00:00.000Z'
+		});
+		profiles.push({
+			user_id: userId,
+			email,
+			full_name: `Staged Rider ${i}`
+		});
+	}
+
+	/** @type {{ group_memberships: any[], profiles: any[], group_membership_emails: any[], group_membership_email_sends: any[] }} */
+	const tables = {
+		group_memberships: memberships,
+		profiles,
+		group_membership_emails: [],
+		group_membership_email_sends: []
+	};
+
+	/** @type {Map<string, number>} */
+	const sendCountsByRecipient = new Map();
+	const recordSend = async (payload) => {
+		sendCountsByRecipient.set(payload.to, (sendCountsByRecipient.get(payload.to) ?? 0) + 1);
+	};
+
+	/** @type {any} */
+	let serviceSupabase = null;
+	let failSecondDeliveryBatchOnce = true;
+	let cronInterleavedOnFailedAttempt = false;
+	let cronInterleavedOnSucceededAttempt = false;
+
+	const postgrest = await startMaxRowsPostgrestServer(tables, {
+		onBeforePost: async ({ table, postIndexForTable }) => {
+			// Attempt 1 inserts Batch 1 (postIndex 1) then Batch 2 (postIndex 2): fail Batch 2!
+			if (
+				table === 'group_membership_email_sends' &&
+				failSecondDeliveryBatchOnce &&
+				postIndexForTable === 2
+			) {
+				failSecondDeliveryBatchOnce = false;
+				return {
+					status: 500,
+					body: { message: 'Simulated database error on second delivery batch insert' }
+				};
+			}
+			return null;
+		},
+		onAfterPost: async ({ table, postIndexForTable }) => {
+			if (table !== 'group_membership_email_sends') return;
+
+			// Interleave cron right after Batch 1 (1,000 rows) is durable, BEFORE Batch 2 (350 rows) runs!
+			if (postIndexForTable === 1) {
+				const interleaved = await processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: recordSend,
+					batchLimit: 1000
+				});
+				assert.equal(interleaved.processed, 0, 'cron must not process a staged campaign early');
+				assert.equal(interleaved.sent, 0);
+				assert.equal(sendCountsByRecipient.size, 0, 'zero early sends allowed during staging');
+				cronInterleavedOnFailedAttempt = true;
+			}
+
+			// On manager retry (postIndex 3 is retry Batch 1 of 1,000 rows, before postIndex 4's 350 rows),
+			// interleave cron with batchLimit=1000 to verify cron cannot send Batch 1, finalize early,
+			// and strand Batch 2!
+			if (postIndexForTable === 3) {
+				const interleaved = await processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: recordSend,
+					batchLimit: 1000
+				});
+				assert.equal(interleaved.processed, 0, 'cron must not finalize incomplete staged batch');
+				assert.equal(interleaved.sent, 0);
+				assert.equal(tables.group_membership_emails[0]?.status, 'draft');
+				cronInterleavedOnSucceededAttempt = true;
+			}
+		}
+	});
+
+	try {
+		serviceSupabase = createClient(postgrest.origin, 'test-service-key', {
+			auth: { persistSession: false, autoRefreshToken: false }
+		});
+
+		const group = {
+			id: groupId,
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group'
+		};
+		const post = {
+			id: '33333333-3333-4333-8333-333333333333',
+			slug: 'atomic-staging-check',
+			title: 'Atomic Staging Check',
+			summary: 'No partial campaign leaks.',
+			body_markdown: 'All recipients become runnable together.',
+			is_private: false,
+			published_at: '2026-11-30T12:00:00.000Z'
+		};
+
+		// Attempt 1: Batch 1 inserts, cron interleaves (sends 0), Batch 2 fails -> clean rollback!
+		await assert.rejects(
+			() =>
+				queueGroupUpdateEmailBatch(serviceSupabase, {
+					group,
+					post,
+					requestedByUserId: '00000000-0000-4000-9100-000000000001',
+					origin: 'https://3fp.org',
+					audienceStatuses: ['active']
+				}),
+			/** @param {any} err */
+			(err) =>
+				/Simulated database error on second delivery batch insert/.test(
+					String(err?.message ?? err ?? '')
+				)
+		);
+		assert.equal(cronInterleavedOnFailedAttempt, true);
+		assert.equal(sendCountsByRecipient.size, 0, 'no early sends before rollback');
+		assert.equal(tables.group_membership_emails.length, 0, 'failed staged campaign cleaned up');
+		assert.equal(tables.group_membership_email_sends.length, 0, 'no orphaned delivery rows left');
+
+		// Attempt 2 (manager retry): cron interleaves between Batch 1 and Batch 2 without premature
+		// send/finalization, then Batch 2 completes and campaign activates to 'scheduled'.
+		const retried = await queueGroupUpdateEmailBatch(serviceSupabase, {
+			group,
+			post,
+			requestedByUserId: '00000000-0000-4000-9100-000000000001',
+			origin: 'https://3fp.org',
+			audienceStatuses: ['active']
+		});
+		assert.equal(cronInterleavedOnSucceededAttempt, true);
+		assert.equal(retried.queuedCount, eligibleCount);
+		assert.equal(tables.group_membership_emails.length, 1);
+		assert.equal(tables.group_membership_emails[0].status, 'scheduled');
+		assert.equal(tables.group_membership_email_sends.length, eligibleCount);
+		assert.equal(sendCountsByRecipient.size, 0, 'still zero sends prior to post-activation cron');
+
+		// Drain queue via cron: every recipient receives exactly 1 email, zero stranded rows.
+		let ticks = 0;
+		while (ticks < 50) {
+			ticks += 1;
+			const result = await processQueuedGroupUpdateEmails(serviceSupabase, {
+				sendEmail: recordSend,
+				batchLimit: 300
+			});
+			if (result.processed === 0) break;
+		}
+
+		assert.equal(sendCountsByRecipient.size, eligibleCount, 'zero omissions');
+		for (const email of expectedEmails) {
+			assert.equal(sendCountsByRecipient.get(email), 1, `expected exactly 1 send for ${email}`);
+		}
+		const strandedPending = tables.group_membership_email_sends.filter(
+			(row) => row.send_state !== 'sent'
+		);
+		assert.equal(strandedPending.length, 0, 'zero stranded delivery rows');
+		assert.equal(tables.group_membership_emails[0].status, 'sent');
+		assert.equal(tables.group_membership_emails[0].sent_count, eligibleCount);
+		assert.equal(tables.group_membership_emails[0].failed_count, 0);
+	} finally {
+		await postgrest.close();
+	}
+});
+
+test('cursor-convergent audience selection remains complete and duplicate-free when more than 1,000 memberships change during the scan', async () => {
+	const groupId = '44444444-4444-4444-8444-444444444444';
+	const initialCount = 2200;
+	/** @type {any[]} */
+	const memberships = [];
+	/** @type {any[]} */
+	const profiles = [];
+
+	// Initial 2,200 active members with IDs in 0x5000 block so we can insert both < cursor (0x1000) and > cursor (0x9000)
+	for (let i = 1; i <= initialCount; i += 1) {
+		const hex = i.toString(16).padStart(12, '0');
+		const userId = `00000000-0000-4000-a100-${hex}`;
+		memberships.push({
+			id: `00000000-0000-4000-5000-${hex}`,
+			group_id: groupId,
+			user_id: userId,
+			status: 'active',
+			started_at: '2026-01-15T00:00:00.000Z',
+			ends_at: null,
+			created_at: '2026-01-15T00:00:00.000Z'
+		});
+		profiles.push({
+			user_id: userId,
+			email: `initial-${String(i).padStart(4, '0')}@example.org`,
+			full_name: `Initial Member ${i}`
+		});
+	}
+
+	// Pre-seed profiles for 600 brand-new members who will join mid-scan
+	for (let n = 1; n <= 600; n += 1) {
+		const hex = n.toString(16).padStart(12, '0');
+		profiles.push({
+			user_id: `00000000-0000-4000-b100-${hex}`,
+			email: `joined-${String(n).padStart(4, '0')}@example.org`,
+			full_name: `Joined Mid-Scan ${n}`
+		});
+	}
+
+	/** @type {{ group_memberships: any[], profiles: any[], group_membership_emails: any[], group_membership_email_sends: any[] }} */
+	const tables = {
+		group_memberships: memberships,
+		profiles,
+		group_membership_emails: [],
+		group_membership_email_sends: []
+	};
+
+	let membershipPageReads = 0;
+	let totalMutatedMemberships = 0;
+
+	const postgrest = await startMaxRowsPostgrestServer(tables, {
+		onAfterGet: ({ table, url }) => {
+			if (table !== 'group_memberships') return;
+			// Only count full-group page scans (not targeted per-user reconciliation batches)
+			if (url.searchParams.has('user_id')) return;
+			membershipPageReads += 1;
+
+			// Right after Pass 1 Page 1 (1,000 rows: initial-0001..initial-1000) returns,
+			// mutate 1,250 memberships before Page 2 executes!
+			if (membershipPageReads === 1) {
+				// 1. 500 already-scanned Page-1 members (1..500) cancel/expire or are deleted
+				// (OFFSET pagination would shift 1001..1500 backward by 500 and skip all 500 of them!)
+				const deletedIds = new Set();
+				for (let i = 1; i <= 250; i += 1) {
+					deletedIds.add(`00000000-0000-4000-5000-${i.toString(16).padStart(12, '0')}`);
+				}
+				tables.group_memberships = tables.group_memberships.filter(
+					(row) => !deletedIds.has(row.id)
+				);
+				totalMutatedMemberships += 250;
+
+				for (let i = 251; i <= 500; i += 1) {
+					const targetId = `00000000-0000-4000-5000-${i.toString(16).padStart(12, '0')}`;
+					const row = tables.group_memberships.find((entry) => entry.id === targetId);
+					if (row) {
+						row.status = i <= 375 ? 'paused' : 'expired';
+						totalMutatedMemberships += 1;
+					}
+				}
+
+				// 2. 350 new members insert with UUIDs BEFORE Page 1's cursor (0x1000 < 0x5000)
+				// and 250 new members insert with UUIDs AFTER Page 1's cursor (0x9000 > 0x5000)
+				for (let n = 1; n <= 600; n += 1) {
+					const hex = n.toString(16).padStart(12, '0');
+					const block = n <= 350 ? '1000' : '9000';
+					tables.group_memberships.push({
+						id: `00000000-0000-4000-${block}-${hex}`,
+						group_id: groupId,
+						user_id: `00000000-0000-4000-b100-${hex}`,
+						status: n % 3 === 0 ? 'past_due' : 'active',
+						started_at: '2026-06-01T00:00:00.000Z',
+						ends_at: null,
+						created_at: '2026-06-01T00:00:00.000Z'
+					});
+					totalMutatedMemberships += 1;
+				}
+
+				// 3. 150 existing eligible members ahead of Page 1's cursor (1601..1750) renew mid-scan:
+				// their >cursor 0x5000 row becomes 'expired' while a new 'active' 0x2000 row (<cursor!) is inserted!
+				for (let r = 1601; r <= 1750; r += 1) {
+					const hex = r.toString(16).padStart(12, '0');
+					const oldRow = tables.group_memberships.find(
+						(entry) => entry.id === `00000000-0000-4000-5000-${hex}`
+					);
+					if (oldRow) {
+						oldRow.status = 'expired';
+						tables.group_memberships.push({
+							id: `00000000-0000-4000-2000-${hex}`,
+							group_id: groupId,
+							user_id: oldRow.user_id,
+							status: 'active',
+							started_at: '2026-07-01T00:00:00.000Z',
+							ends_at: null,
+							created_at: '2026-07-01T00:00:00.000Z'
+						});
+						totalMutatedMemberships += 1;
+					}
+				}
+			}
+		}
+	});
+
+	try {
+		const serviceSupabase = createClient(postgrest.origin, 'test-service-key', {
+			auth: { persistSession: false, autoRefreshToken: false }
+		});
+
+		const recipients = await listGroupUpdateEmailRecipients(serviceSupabase, groupId, {
+			statuses: ['active', 'past_due', 'cancelled']
+		});
+
+		assert.equal(totalMutatedMemberships, 1250, 'expected >1,000 memberships mutating mid-scan');
+
+		// Expected exact post-churn audience:
+		// - initial 501..2200 (1,700 members, including 1001..1500 that OFFSET skips and 1601..1750 whose IDs moved <cursor)
+		// - joined 1..600 (600 members, both <cursor and >cursor)
+		// - 0 exited members (initial 1..500)
+		const expectedCount = 1700 + 600;
+		assert.equal(recipients.length, expectedCount);
+
+		const recipientEmails = recipients.map((r) => r.recipient_email);
+		const uniqueRecipientEmails = new Set(recipientEmails);
+		assert.equal(uniqueRecipientEmails.size, expectedCount, 'expected zero duplicate recipients');
+
+		for (let exited = 1; exited <= 500; exited += 1) {
+			assert.equal(
+				uniqueRecipientEmails.has(`initial-${String(exited).padStart(4, '0')}@example.org`),
+				false,
+				`exited member initial-${exited} should not receive update`
+			);
+		}
+		for (let kept = 501; kept <= 2200; kept += 1) {
+			assert.equal(
+				uniqueRecipientEmails.has(`initial-${String(kept).padStart(4, '0')}@example.org`),
+				true,
+				`untouched/renewed eligible member initial-${kept} must not be skipped`
+			);
+		}
+		for (let joined = 1; joined <= 600; joined += 1) {
+			assert.equal(
+				uniqueRecipientEmails.has(`joined-${String(joined).padStart(4, '0')}@example.org`),
+				true,
+				`mid-scan joined member joined-${joined} must be included`
+			);
+		}
+
+		// Verify renewed member 1650 references the new 0x2000 active membership ID
+		const renewedSample = recipients.find((r) => r.recipient_email === 'initial-1650@example.org');
+		assert.equal(
+			renewedSample?.membership_id,
+			`00000000-0000-4000-2000-${(1650).toString(16).padStart(12, '0')}`
+		);
+
+		const nonZeroOffsets = postgrest.requestLog.filter(
+			(entry) => entry.method === 'GET' && entry.offset > 0
+		);
+		assert.equal(nonZeroOffsets.length, 0, 'audience scan must not use non-zero OFFSET');
+
+		// Also verify continuous multi-pass churn where renewals (<cursor) occur on EVERY pass
+		// (exhausting stabilization passes and exercising targeted per-user reconciliation):
+		let multiPassReads = 0;
+		let continuousRenewalIndex = 1801;
+		const multiPassHooksServer = await startMaxRowsPostgrestServer(tables, {
+			onAfterGet: ({ table, url }) => {
+				if (table !== 'group_memberships' || url.searchParams.has('user_id')) return;
+				multiPassReads += 1;
+				// On Page 1 of EVERY full-group scan pass (passes 1..4), renew 10 more members ahead of cursor
+				// into a smaller UUID (<cursor) so no two consecutive passes match!
+				if (!url.searchParams.toString().includes('gt.') && continuousRenewalIndex <= 1840) {
+					for (let step = 0; step < 10 && continuousRenewalIndex <= 1840; step += 1) {
+						const idx = continuousRenewalIndex++;
+						const hex = idx.toString(16).padStart(12, '0');
+						const existingRow = tables.group_memberships.find(
+							(entry) => entry.id === `00000000-0000-4000-5000-${hex}`
+						);
+						if (existingRow) {
+							existingRow.status = 'expired';
+							tables.group_memberships.push({
+								id: `00000000-0000-4000-0500-${hex}`,
+								group_id: groupId,
+								user_id: existingRow.user_id,
+								status: 'active',
+								started_at: '2026-08-01T00:00:00.000Z',
+								ends_at: null,
+								created_at: '2026-08-01T00:00:00.000Z'
+							});
+						}
+					}
+				}
+			}
+		});
+		try {
+			const continuousClient = createClient(multiPassHooksServer.origin, 'test-service-key', {
+				auth: { persistSession: false, autoRefreshToken: false }
+			});
+			const continuousRecipients = await listGroupUpdateEmailRecipients(continuousClient, groupId, {
+				statuses: ['active', 'past_due', 'cancelled']
+			});
+			assert.ok(
+				multiPassReads >= 8,
+				'expected multiple stabilization passes under continuous churn'
+			);
+			assert.equal(continuousRecipients.length, expectedCount);
+			const continuousEmails = new Set(continuousRecipients.map((r) => r.recipient_email));
+			assert.equal(continuousEmails.size, expectedCount);
+			for (let idx = 1801; idx <= 1840; idx += 1) {
+				const sample = continuousRecipients.find(
+					(r) => r.recipient_email === `initial-${String(idx).padStart(4, '0')}@example.org`
+				);
+				assert.equal(
+					sample?.membership_id,
+					`00000000-0000-4000-0500-${idx.toString(16).padStart(12, '0')}`
+				);
+			}
+		} finally {
+			await multiPassHooksServer.close();
+		}
+	} finally {
+		await postgrest.close();
+	}
+});
+
+test('overlapping cron runs and provider-success status-write failures never repeat a successful send', async () => {
+	const groupId = '55555555-5555-4555-8555-555555555555';
+	const overlapRecipientCount = 60;
+	/** @type {any[]} */
+	const memberships = [];
+	/** @type {any[]} */
+	const profiles = [];
+
+	for (let i = 1; i <= overlapRecipientCount; i += 1) {
+		const hex = i.toString(16).padStart(12, '0');
+		const userId = `00000000-0000-4000-c100-${hex}`;
+		memberships.push({
+			id: `00000000-0000-4000-c200-${hex}`,
+			group_id: groupId,
+			user_id: userId,
+			status: 'active',
+			started_at: '2026-04-01T00:00:00.000Z',
+			ends_at: null,
+			created_at: '2026-04-01T00:00:00.000Z'
+		});
+		profiles.push({
+			user_id: userId,
+			email: `overlap-${String(i).padStart(3, '0')}@example.org`,
+			full_name: `Overlap Rider ${i}`
+		});
+	}
+
+	/** @type {{ group_memberships: any[], profiles: any[], group_membership_emails: any[], group_membership_email_sends: any[] }} */
+	const overlapTables = {
+		group_memberships: memberships,
+		profiles,
+		group_membership_emails: [],
+		group_membership_email_sends: []
+	};
+
+	const overlapServer = await startMaxRowsPostgrestServer(overlapTables);
+	try {
+		const serviceSupabase = createClient(overlapServer.origin, 'test-service-key', {
+			auth: { persistSession: false, autoRefreshToken: false }
+		});
+		const group = {
+			id: groupId,
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group'
+		};
+
+		const queued = await queueGroupUpdateEmailBatch(serviceSupabase, {
+			group,
+			post: {
+				id: '66666666-6666-4666-8666-666666666666',
+				slug: 'overlap-safety-bulletin',
+				title: 'Overlap Safety Bulletin',
+				summary: 'Concurrent cron test.',
+				body_markdown: 'Idempotent claiming prevents duplicate emails.',
+				is_private: false
+			},
+			requestedByUserId: '00000000-0000-4000-c100-000000000001',
+			origin: 'https://3fp.org',
+			audienceStatuses: ['active']
+		});
+		assert.equal(queued.queuedCount, overlapRecipientCount);
+
+		/** @type {Map<string, number>} */
+		const overlapDeliveries = new Map();
+		const slowSendEmail = async (payload) => {
+			await new Promise((resolve) => setTimeout(resolve, 4));
+			overlapDeliveries.set(payload.to, (overlapDeliveries.get(payload.to) ?? 0) + 1);
+		};
+
+		// Run 4 overlapping cron workers concurrently in waves until drained
+		for (let wave = 0; wave < 10; wave += 1) {
+			const waveResults = await Promise.all([
+				processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: slowSendEmail,
+					batchLimit: 20
+				}),
+				processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: slowSendEmail,
+					batchLimit: 20
+				}),
+				processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: slowSendEmail,
+					batchLimit: 20
+				}),
+				processQueuedGroupUpdateEmails(serviceSupabase, {
+					sendEmail: slowSendEmail,
+					batchLimit: 20
+				})
+			]);
+			const waveProcessed = waveResults.reduce((sum, item) => sum + item.processed, 0);
+			if (waveProcessed === 0) break;
+		}
+
+		assert.equal(overlapDeliveries.size, overlapRecipientCount);
+		for (let i = 1; i <= overlapRecipientCount; i += 1) {
+			const email = `overlap-${String(i).padStart(3, '0')}@example.org`;
+			assert.equal(overlapDeliveries.get(email), 1, `duplicate delivery detected for ${email}`);
+		}
+		assert.equal(overlapTables.group_membership_emails[0].status, 'sent');
+		assert.equal(overlapTables.group_membership_emails[0].sent_count, overlapRecipientCount);
+		assert.equal(overlapTables.group_membership_emails[0].failed_count, 0);
+	} finally {
+		await overlapServer.close();
+	}
+
+	// Part 2: Provider-success / database-status-write failures + reconciliation
+	// Covers:
+	// - r2: status writes to BOTH group_membership_email_sends and group_membership_emails fail in Run 1 -> reconciled in-memory on Run 2 without re-send
+	// - r4: status write to group_membership_email_sends fails in Run 1 (reconcile_sent saved on campaign), worker restarts (fresh journal) -> reconciled durably to 'sent' on Run 2 without re-send
+	// - r6: total DB blackout after sendEmail succeeds + worker crash/restart (fresh journal) -> never re-sent before lease expiry, then fails closed after lease expiry with 0 duplicate sends
+	/** @type {any[]} */
+	const reconcileMemberships = [];
+	/** @type {any[]} */
+	const reconcileProfiles = [];
+	for (let i = 1; i <= 6; i += 1) {
+		const hex = i.toString(16).padStart(12, '0');
+		const userId = `00000000-0000-4000-d100-${hex}`;
+		reconcileMemberships.push({
+			id: `00000000-0000-4000-d200-${hex}`,
+			group_id: groupId,
+			user_id: userId,
+			status: 'active',
+			started_at: '2026-05-01T00:00:00.000Z',
+			ends_at: null,
+			created_at: '2026-05-01T00:00:00.000Z'
+		});
+		reconcileProfiles.push({
+			user_id: userId,
+			email: `reconcile-${i}@example.org`,
+			full_name: `Reconcile Rider ${i}`
+		});
+	}
+
+	/** @type {{ group_memberships: any[], profiles: any[], group_membership_emails: any[], group_membership_email_sends: any[] }} */
+	const reconcileTables = {
+		group_memberships: reconcileMemberships,
+		profiles: reconcileProfiles,
+		group_membership_emails: [],
+		group_membership_email_sends: []
+	};
+
+	let injectRun1WriteFailures = false;
+	const reconcileServer = await startMaxRowsPostgrestServer(reconcileTables, {
+		onBeforePatch: ({ table, parsedBody, matchedRows }) => {
+			if (!injectRun1WriteFailures) return null;
+
+			if (table === 'group_membership_email_sends' && parsedBody?.send_state === 'sent') {
+				const targetEmail = matchedRows[0]?.recipient_email;
+				if (
+					targetEmail === 'reconcile-2@example.org' ||
+					targetEmail === 'reconcile-4@example.org' ||
+					targetEmail === 'reconcile-6@example.org'
+				) {
+					return {
+						status: 503,
+						body: { message: `Simulated status write failure after send for ${targetEmail}` }
+					};
+				}
+			}
+
+			if (table === 'group_membership_emails' && parsedBody?.audience_filters?.reconcile_sent) {
+				// Simulate total DB blackout for r2 and r6 (even campaign fallback write fails),
+				// while allowing r4's durable campaign fallback write to succeed!
+				const r4Row = reconcileTables.group_membership_email_sends.find(
+					(row) => row.recipient_email === 'reconcile-4@example.org'
+				);
+				const keys = Object.keys(parsedBody.audience_filters.reconcile_sent);
+				const includesOnlyR4 = r4Row && keys.length === 1 && keys[0] === r4Row.id;
+				if (!includesOnlyR4) {
+					return {
+						status: 503,
+						body: { message: 'Simulated total DB write outage after provider success' }
+					};
+				}
+			}
+			return null;
+		}
+	});
+
+	try {
+		const serviceSupabase = createClient(reconcileServer.origin, 'test-service-key', {
+			auth: { persistSession: false, autoRefreshToken: false }
+		});
+
+		const queued = await queueGroupUpdateEmailBatch(serviceSupabase, {
+			group: {
+				id: groupId,
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group'
+			},
+			post: {
+				id: '77777777-7777-4777-8777-777777777777',
+				slug: 'status-write-failure-bulletin',
+				title: 'Status Write Failure Bulletin',
+				summary: 'Idempotent reconciliation test.',
+				body_markdown: 'Provider-accepted sends are never repeated.',
+				is_private: false
+			},
+			requestedByUserId: '00000000-0000-4000-d100-000000000001',
+			origin: 'https://3fp.org',
+			audienceStatuses: ['active']
+		});
+		assert.equal(queued.queuedCount, 6);
+
+		/** @type {Map<string, number>} */
+		const providerSendCounts = new Map();
+		const trackSend = async (payload) => {
+			providerSendCounts.set(payload.to, (providerSendCounts.get(payload.to) ?? 0) + 1);
+		};
+
+		const baseTimeMs = Date.now() + 1000;
+		const worker1Journal = new Map();
+		injectRun1WriteFailures = true;
+		const run1 = await processQueuedGroupUpdateEmails(serviceSupabase, {
+			sendEmail: trackSend,
+			batchLimit: 25,
+			now: baseTimeMs,
+			claimLeaseMs: 15 * 60 * 1000,
+			reconciliationJournal: worker1Journal
+		});
+		injectRun1WriteFailures = false;
+
+		assert.equal(run1.sent, 6);
+		for (let i = 1; i <= 6; i += 1) {
+			assert.equal(providerSendCounts.get(`reconcile-${i}@example.org`), 1);
+		}
+		// Campaign must remain 'sending' because r2, r4, and r6 still have send_state='pending' with claim tokens
+		assert.equal(reconcileTables.group_membership_emails[0].status, 'sending');
+		assert.equal(reconcileTables.group_membership_emails[0].sent_count, 3);
+
+		// Simulate r6's worker crashing (remove r6 from worker1Journal while keeping r2 in worker1Journal),
+		// and first run a separate restarted worker (fresh empty journal) at +1 minute:
+		// - r4 reconciles to 'sent' via durable audience_filters.reconcile_sent!
+		// - r2 and r6 are NOT re-sent (protected by active claim tokens)!
+		const r6Row = reconcileTables.group_membership_email_sends.find(
+			(row) => row.recipient_email === 'reconcile-6@example.org'
+		);
+		worker1Journal.delete(r6Row.id);
+
+		const restartedWorkerRun = await processQueuedGroupUpdateEmails(serviceSupabase, {
+			sendEmail: trackSend,
+			batchLimit: 25,
+			now: baseTimeMs + 60 * 1000,
+			claimLeaseMs: 15 * 60 * 1000,
+			reconciliationJournal: new Map()
+		});
+		assert.equal(restartedWorkerRun.sent, 0, 'restarted worker must not repeat any send');
+		const r4AfterRestart = reconcileTables.group_membership_email_sends.find(
+			(row) => row.recipient_email === 'reconcile-4@example.org'
+		);
+		assert.equal(r4AfterRestart?.send_state, 'sent', 'r4 reconciled from durable campaign map');
+		assert.equal(
+			'reconcile_sent' in reconcileTables.group_membership_emails[0].audience_filters,
+			false,
+			'reconcile_sent pruned after durable reconciliation'
+		);
+
+		// Now worker 1 runs at +2 minutes and reconciles r2 from its in-memory journal without re-sending!
+		const worker1RecoveryRun = await processQueuedGroupUpdateEmails(serviceSupabase, {
+			sendEmail: trackSend,
+			batchLimit: 25,
+			now: baseTimeMs + 2 * 60 * 1000,
+			claimLeaseMs: 15 * 60 * 1000,
+			reconciliationJournal: worker1Journal
+		});
+		assert.equal(worker1RecoveryRun.sent, 0, 'in-memory reconciliation must not repeat any send');
+		const r2AfterRecovery = reconcileTables.group_membership_email_sends.find(
+			(row) => row.recipient_email === 'reconcile-2@example.org'
+		);
+		assert.equal(r2AfterRecovery?.send_state, 'sent');
+		assert.equal(reconcileTables.group_membership_emails[0].status, 'sending');
+		assert.equal(reconcileTables.group_membership_emails[0].sent_count, 5);
+
+		// Finally, at +20 minutes (past the 15-minute claim lease), r6's unconfirmed claim from the
+		// simulated total-DB-blackout + worker crash fails closed WITHOUT repeating sendEmail!
+		const postExpiryRun = await processQueuedGroupUpdateEmails(serviceSupabase, {
+			sendEmail: trackSend,
+			batchLimit: 25,
+			now: baseTimeMs + 20 * 60 * 1000,
+			claimLeaseMs: 15 * 60 * 1000,
+			reconciliationJournal: new Map()
+		});
+		assert.equal(postExpiryRun.sent, 0);
+		assert.equal(postExpiryRun.failed, 1);
+
+		for (let i = 1; i <= 6; i += 1) {
+			assert.equal(
+				providerSendCounts.get(`reconcile-${i}@example.org`),
+				1,
+				`recipient reconcile-${i} must never receive a duplicate send`
+			);
+		}
+		const r6Final = reconcileTables.group_membership_email_sends.find(
+			(row) => row.recipient_email === 'reconcile-6@example.org'
+		);
+		assert.equal(r6Final?.send_state, 'failed');
+		assert.equal(reconcileTables.group_membership_emails[0].status, 'failed');
+		assert.equal(reconcileTables.group_membership_emails[0].sent_count, 5);
+		assert.equal(reconcileTables.group_membership_emails[0].failed_count, 1);
+	} finally {
+		await reconcileServer.close();
 	}
 });
 
@@ -972,25 +1828,42 @@ test(
 			assert.equal(queued.queuedCount, eligibleCount);
 			assert.ok(queued.emailId);
 
-			/** @type {Set<string>} */
-			const deliveredRecipients = new Set();
+			/** @type {Map<string, number>} */
+			const deliveredCounts = new Map();
 			let safetyTicks = 0;
 			while (safetyTicks < 60) {
 				safetyTicks += 1;
-				const batchSummary = await processQueuedGroupUpdateEmails(serviceSupabase, {
-					sendEmail: async (payload) => {
-						deliveredRecipients.add(payload.to);
-					},
-					batchLimit: 250
-				});
-				if (batchSummary.processed === 0) break;
+				const [workerA, workerB, workerC] = await Promise.all([
+					processQueuedGroupUpdateEmails(serviceSupabase, {
+						sendEmail: async (payload) => {
+							deliveredCounts.set(payload.to, (deliveredCounts.get(payload.to) ?? 0) + 1);
+						},
+						batchLimit: 150
+					}),
+					processQueuedGroupUpdateEmails(serviceSupabase, {
+						sendEmail: async (payload) => {
+							deliveredCounts.set(payload.to, (deliveredCounts.get(payload.to) ?? 0) + 1);
+						},
+						batchLimit: 150
+					}),
+					processQueuedGroupUpdateEmails(serviceSupabase, {
+						sendEmail: async (payload) => {
+							deliveredCounts.set(payload.to, (deliveredCounts.get(payload.to) ?? 0) + 1);
+						},
+						batchLimit: 150
+					})
+				]);
+				if (workerA.processed + workerB.processed + workerC.processed === 0) break;
 			}
 
-			assert.equal(deliveredRecipients.size, eligibleCount);
-			assert.equal(deliveredRecipients.has(`rider-0001@${emailDomain}`), true);
-			assert.equal(deliveredRecipients.has(`rider-1000@${emailDomain}`), true);
-			assert.equal(deliveredRecipients.has(`rider-1045@${emailDomain}`), true);
-			assert.equal(deliveredRecipients.has(`rider-1046@${emailDomain}`), false);
+			assert.equal(deliveredCounts.size, eligibleCount);
+			for (const [email, count] of deliveredCounts.entries()) {
+				assert.equal(count, 1, `expected exactly 1 live Postgres delivery for ${email}`);
+			}
+			assert.equal(deliveredCounts.get(`rider-0001@${emailDomain}`), 1);
+			assert.equal(deliveredCounts.get(`rider-1000@${emailDomain}`), 1);
+			assert.equal(deliveredCounts.get(`rider-1045@${emailDomain}`), 1);
+			assert.equal(deliveredCounts.has(`rider-1046@${emailDomain}`), false);
 
 			const { data: finalCampaign, error: campaignErr } = await serviceSupabase
 				.from('group_membership_emails')
