@@ -536,6 +536,7 @@ before(async () => {
 	if (!harnessJs || !harnessCss) {
 		throw new Error('Expected in-memory harness.js and harness.css build outputs');
 	}
+	clientBuildResult = null;
 
 	const biketempeCalendarData = buildBiketempeCalendarData(rides, {
 		buildTempeBicycleActionGroupSite,
