@@ -76,7 +76,7 @@ async function createOrRecoverByUuid({
 		if (!confirmedExisting && typeof getFn === 'function') {
 			try {
 				const existingRes = await getFn(candidateUuid, apiOptions);
-				const existingRow = existingRes?.data ?? existingRes ?? null;
+				const existingRow = unwrapSingleRow(existingRes);
 				if (
 					existingRow &&
 					normalizeEntityId(existingRow.id) === candidateUuid &&
@@ -293,10 +293,18 @@ function extractListRows(response) {
 	return [];
 }
 
+function unwrapSingleRow(response) {
+	if (response === null || response === undefined) return null;
+	if (typeof response === 'object' && 'data' in response) {
+		return response.data ?? null;
+	}
+	return response;
+}
+
 async function safeGetMaybeSingle(getFn, id, apiOptions) {
 	try {
 		const res = await getFn(id, apiOptions);
-		return res?.data ?? res ?? null;
+		return unwrapSingleRow(res);
 	} catch (err) {
 		if (err?.status === 404) return null;
 		throw err;
@@ -905,7 +913,30 @@ export async function reconcileVolunteerEventGraph({
 			const rowOppId = normalizeEntityId(
 				row?.opportunity_id ?? row?.opportunityId ?? row?.volunteer_opportunity_id ?? fallbackOppId
 			);
-			const parentEntry = rowOppId ? persistedSnapshot.opportunities.get(rowOppId) : null;
+			let parentEntry = rowOppId ? (persistedSnapshot.opportunities.get(rowOppId) ?? null) : null;
+			if (!parentEntry && row && normalizeEntityId(row.id) === ambigShiftId && rowOppId) {
+				if (typeof api.getOpportunity === 'function') {
+					const oppRow = await safeGetMaybeSingle(api.getOpportunity, rowOppId, apiOptions);
+					const oppEventId = normalizeEntityId(oppRow?.event_id ?? oppRow?.eventId);
+					if (
+						oppRow &&
+						normalizeEntityId(oppRow.id) === rowOppId &&
+						(!oppEventId || oppEventId === normalizedEventId)
+					) {
+						parentEntry = ensurePersistedOppEntry(rowOppId, String(oppRow.title ?? ''));
+					}
+				} else {
+					const matchingSubmittedOpp = opportunities.find(
+						(opp) => normalizeEntityId(opp?.id) === rowOppId
+					);
+					if (matchingSubmittedOpp) {
+						parentEntry = ensurePersistedOppEntry(
+							rowOppId,
+							String(matchingSubmittedOpp.title ?? '')
+						);
+					}
+				}
+			}
 			if (row && normalizeEntityId(row.id) === ambigShiftId && parentEntry) {
 				if (!parentEntry.shiftIds.has(ambigShiftId)) {
 					parentEntry.shiftIds.add(ambigShiftId);

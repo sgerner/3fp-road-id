@@ -1815,6 +1815,97 @@ test('reconcileVolunteerEventGraph durably recovers removed ambiguous writes acr
 			false,
 			'Durable journal cleaned up once all ambiguous writes are reconciled'
 		);
+
+		// Attempt 5 & 6: Pre-existing role gets an ambiguous shift (commit + lost POST + failed GET),
+		// then user removes that shift and retries with a stateless empty snapshot and get*-only API
+		const persistedRole = createDraftOpportunity(
+			eventDetails,
+			[{ value: 'cleanup', label: 'Cleanup' }],
+			{
+				title: 'Trail Sweep',
+				shifts: [
+					createDraftShift(eventDetails, {
+						startsAt: '2026-12-28T09:00',
+						endsAt: '2026-12-28T10:30',
+						capacity: '4'
+					})
+				]
+			}
+		);
+		const ambigExtraShift = createDraftShift(eventDetails, {
+			startsAt: '2026-12-28T10:30',
+			endsAt: '2026-12-28T12:00',
+			capacity: '4'
+		});
+		const initialRoleRes = await reconcileVolunteerEventGraph({
+			eventId,
+			eventDetails,
+			targetStatus: 'published',
+			opportunities: [persistedRole],
+			customQuestions: [replacementQuestion],
+			eventEmails: [],
+			persistedSnapshot: createPersistedSnapshot(),
+			api: getOnlyFlakyApi
+		});
+
+		let shiftCommittedOnce = false;
+		const shiftFlakyGetOnlyApi = {
+			...getOnlyFlakyApi,
+			getShift: async (id) => {
+				if (networkOffline) throw new Error('Still offline reading shift');
+				return api.getShift(id);
+			},
+			createShift: async (body) => {
+				if (!shiftCommittedOnce && body?.id === ambigExtraShift.id) {
+					shiftCommittedOnce = true;
+					await api.createShift(body);
+					networkOffline = true;
+					throw new Error('Lost POST response after committing shift');
+				}
+				return api.createShift(body);
+			}
+		};
+
+		await assert.rejects(
+			() =>
+				reconcileVolunteerEventGraph({
+					eventId,
+					eventDetails,
+					targetStatus: 'published',
+					opportunities: [
+						{
+							...persistedRole,
+							shifts: [...persistedRole.shifts, ambigExtraShift]
+						}
+					],
+					customQuestions: [replacementQuestion],
+					eventEmails: [],
+					persistedSnapshot: initialRoleRes.persistedSnapshot,
+					api: shiftFlakyGetOnlyApi
+				}),
+			/Lost POST response after committing shift/
+		);
+		assert.equal(tables.shifts.has(ambigExtraShift.id), true);
+
+		networkOffline = false;
+		await reconcileVolunteerEventGraph({
+			eventId,
+			eventDetails,
+			targetStatus: 'published',
+			opportunities: [persistedRole],
+			customQuestions: [replacementQuestion],
+			eventEmails: [],
+			// Stateless empty snapshot — parent role must be hydrated via getOpportunity so ambigExtraShift is deleted
+			persistedSnapshot: createPersistedSnapshot(),
+			api: shiftFlakyGetOnlyApi
+		});
+		assert.equal(
+			tables.shifts.has(ambigExtraShift.id),
+			false,
+			'Stateless get*-only retry deleted removed ambiguous shift on pre-existing role'
+		);
+		assert.deepEqual(Array.from(tables.shifts.keys()), [persistedRole.shifts[0].id]);
+		assert.equal(storageBacking.has(`3fp:volunteer-ambiguous-writes:v1:${eventId}`), false);
 	} finally {
 		if (originalDescriptor) {
 			Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
