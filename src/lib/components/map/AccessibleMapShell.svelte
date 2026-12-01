@@ -258,7 +258,7 @@
 	role="region"
 	aria-labelledby={trimmedLabelledBy || undefined}
 	aria-label={!trimmedLabelledBy && trimmedRegionLabel ? trimmedRegionLabel : undefined}
-	class={`accessible-map-shell relative ${shellClass}`}
+	class={`accessible-map-shell relative isolate ${shellClass}`}
 	onfocusin={triggerLazyMount}
 >
 	<a
