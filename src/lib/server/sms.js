@@ -633,7 +633,7 @@ async function resolveInboundContext(supabase, userId) {
 				.maybeSingle(),
 			supabase
 				.from('activity_occurrences')
-				.select('id,starts_at,status')
+				.select('id,starts_at,status,title_override')
 				.eq('id', rsvp.activity_occurrence_id)
 				.maybeSingle()
 		]);
@@ -647,7 +647,7 @@ async function resolveInboundContext(supabase, userId) {
 			return {
 				activityEventId: activityResult.data.id,
 				activityOccurrenceId: occurrenceResult.data.id,
-				subject: `Ride: ${cleanText(activityResult.data.title, 120)}`
+				subject: `Ride: ${cleanText(occurrenceResult.data.title_override || activityResult.data.title, 120)}`
 			};
 		}
 	}
