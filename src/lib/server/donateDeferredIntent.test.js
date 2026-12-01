@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import { resolve as resolvePath } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve as resolvePath } from 'node:path';
 import { after, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { compile, parse } from 'svelte/compiler';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 import {
 	buildDonationIntentUrl,
 	buildPaymentSignature,
@@ -1215,7 +1216,14 @@ const MOCK_STRIPE_JS_SOURCE = `(() => {
 })();`;
 
 async function launchChromiumBrowser() {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
 	try {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
@@ -1246,13 +1254,7 @@ async function getDonateBrowserHarness() {
 	if (donateBrowserHarnessPromise) return donateBrowserHarnessPromise;
 
 	donateBrowserHarnessPromise = (async () => {
-		const cacheParent = resolvePath(ROOT_DIR, '.cache');
-		fs.mkdirSync(cacheParent, { recursive: true });
-		const viteCacheDir = fs.mkdtempSync(resolvePath(cacheParent, 'vite-donate-test-'));
-
-		const virtualModules = {
-			'$app/env': `export const browser = false; export const dev = false;`,
-			'$app/environment': `export const browser = false; export const dev = false;`,
+		const sharedEnvModules = {
 			'$app/env/private': `
 				export const SUPABASE_SERVICE_ROLE_KEY = '';
 				export const STRIPE_SECRET_KEY = '';
@@ -1265,7 +1267,13 @@ async function getDonateBrowserHarness() {
 				export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
 				export const PUBLIC_STRIPE_PUBLISHABLE_KEY = 'pk_test_integrated_123';
 				export const PUBLIC_URL_BASE = 'https://3fp.org';
-			`,
+			`
+		};
+
+		const clientVirtualModules = {
+			...sharedEnvModules,
+			'$app/env': `export const browser = true; export const dev = false;`,
+			'$app/environment': `export const browser = true; export const dev = false;`,
 			'virtual:donate-harness-shell.svelte': `
 				<script>
 					import DonatePage from '/src/routes/donate/+page.svelte';
@@ -1299,14 +1307,120 @@ async function getDonateBrowserHarness() {
 			`
 		};
 
+		const ssrVirtualModules = {
+			...sharedEnvModules,
+			'$app/env': `export const browser = false; export const dev = false;`,
+			'$app/environment': `export const browser = false; export const dev = false;`
+		};
+
+		const buildCacheDir = fs.mkdtempSync(join(tmpdir(), 'vite-donate-build-test-'));
+		const ssrCacheDir = fs.mkdtempSync(join(tmpdir(), 'vite-donate-ssr-test-'));
+
+		const [buildResult, ssrVite, browser] = await Promise.all([
+			buildVite({
+				root: ROOT_DIR,
+				cacheDir: buildCacheDir,
+				configFile: false,
+				logLevel: 'error',
+				resolve: {
+					alias: {
+						'#lib': resolvePath(ROOT_DIR, 'src/lib')
+					}
+				},
+				plugins: [
+					{
+						name: 'donate-virtual-client-harness',
+						resolveId(id) {
+							if (id in clientVirtualModules) return `\0${id}`;
+							return null;
+						},
+						load(id) {
+							if (id.startsWith('\0')) {
+								const key = id.slice(1);
+								if (key in clientVirtualModules) return clientVirtualModules[key];
+							}
+							return null;
+						}
+					},
+					svelte({ preprocess: vitePreprocess() }),
+					tailwindcss()
+				],
+				build: {
+					write: false,
+					minify: false,
+					cssCodeSplit: false,
+					rollupOptions: {
+						input: 'virtual:donate-harness-entry',
+						output: {
+							codeSplitting: false,
+							entryFileNames: 'donate-harness.js',
+							assetFileNames: 'donate-harness.[ext]'
+						}
+					}
+				}
+			}),
+			createViteServer({
+				root: ROOT_DIR,
+				cacheDir: ssrCacheDir,
+				configFile: false,
+				appType: 'custom',
+				logLevel: 'error',
+				resolve: {
+					alias: {
+						'#lib': resolvePath(ROOT_DIR, 'src/lib')
+					}
+				},
+				optimizeDeps: {
+					noDiscovery: true
+				},
+				plugins: [
+					{
+						name: 'donate-virtual-ssr-harness',
+						resolveId(id) {
+							if (id in ssrVirtualModules) return `\0${id}`;
+							return null;
+						},
+						load(id) {
+							if (id.startsWith('\0')) {
+								const key = id.slice(1);
+								if (key in ssrVirtualModules) return ssrVirtualModules[key];
+							}
+							return null;
+						}
+					},
+					svelte({ preprocess: vitePreprocess() })
+				],
+				server: { middlewareMode: true, hmr: false, ws: false, watch: null }
+			}),
+			launchChromiumBrowser()
+		]);
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult[0].output
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+
+		let harnessJs = '';
+		let harnessCss = '';
+		for (const item of outputs) {
+			if (item.type === 'chunk' && item.fileName === 'donate-harness.js') {
+				harnessJs = item.code;
+			} else if (item.type === 'asset' && item.fileName === 'donate-harness.css') {
+				harnessCss =
+					typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+			}
+		}
+		if (!harnessJs || !harnessCss) {
+			throw new Error('Expected in-memory donate-harness.js and donate-harness.css build outputs');
+		}
+
 		const fixtures = new Map();
 		let nextFixtureId = 1;
 		/** @type {Array<{ method: string, pathname: string, body: any, aborted: boolean, waitForAbort: Promise<void>, waitForAbortBounded: (ms?: number) => Promise<any> }>} */
 		const apiRequests = [];
 		/** @type {((record: any, res: http.ServerResponse) => Promise<void> | void) | null} */
 		let activeApiHandler = null;
-		/** @type {import('vite').ViteDevServer | null} */
-		let vite = null;
 
 		const server = http.createServer(async (req, res) => {
 			try {
@@ -1372,9 +1486,28 @@ async function getDonateBrowserHarness() {
 					return;
 				}
 
-				if (!vite) {
-					res.statusCode = 503;
-					res.end('Vite not ready');
+				if (url.pathname === '/__donate-harness.js') {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'application/javascript; charset=utf-8');
+					res.end(harnessJs);
+					return;
+				}
+
+				if (url.pathname === '/__donate-harness.css') {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'text/css; charset=utf-8');
+					res.end(harnessCss);
+					return;
+				}
+
+				if (
+					url.pathname === '/3fp-64.webp' ||
+					url.pathname === '/3fp.png' ||
+					url.pathname === '/logo.png'
+				) {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'image/svg+xml');
+					res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
 					return;
 				}
 
@@ -1382,27 +1515,28 @@ async function getDonateBrowserHarness() {
 				if (fixtureId && fixtures.has(fixtureId)) {
 					const initialData = fixtures.get(fixtureId);
 					const serialized = JSON.stringify(initialData).replace(/</g, '\\u003c');
-					const rawHtml = `<!doctype html>
+					const html = `<!doctype html>
 <html lang="en" data-theme="3fp" data-mode="dark">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__donate-harness.css" />
 </head>
 <body>
 	<div id="app"></div>
 	<script>window.__INITIAL_DONATE_DATA = ${serialized};</script>
-	<script type="module" src="/@id/__x00__virtual:donate-harness-entry"></script>
+	<script type="module" src="/__donate-harness.js"></script>
 </body>
 </html>`;
-					const html = await vite.transformIndexHtml(url.pathname, rawHtml);
 					res.statusCode = 200;
 					res.setHeader('content-type', 'text/html; charset=utf-8');
 					res.end(html);
 					return;
 				}
 
-				vite.middlewares(req, res);
+				res.statusCode = 404;
+				res.end('Not found');
 			} catch (err) {
 				if (!res.writableEnded) {
 					res.statusCode = 500;
@@ -1419,52 +1553,11 @@ async function getDonateBrowserHarness() {
 			throw new Error('Expected TCP port for donate test server');
 		}
 
-		vite = await createViteServer({
-			root: ROOT_DIR,
-			cacheDir: viteCacheDir,
-			publicDir: resolvePath(ROOT_DIR, 'static'),
-			configFile: false,
-			appType: 'custom',
-			logLevel: 'error',
-			resolve: {
-				alias: {
-					'#lib': resolvePath(ROOT_DIR, 'src/lib')
-				}
-			},
-			optimizeDeps: {
-				entries: ['src/routes/donate/+page.svelte']
-			},
-			plugins: [
-				{
-					name: 'donate-virtual-harness',
-					resolveId(id) {
-						if (id in virtualModules) return `\0${id}`;
-						return null;
-					},
-					load(id) {
-						if (id.startsWith('\0')) {
-							const key = id.slice(1);
-							if (key in virtualModules) return virtualModules[key];
-						}
-						return null;
-					}
-				},
-				svelte({ preprocess: vitePreprocess() }),
-				tailwindcss()
-			],
-			server: { middlewareMode: true, hmr: { server }, watch: null }
-		});
-
-		const browser = await launchChromiumBrowser();
-
 		return {
 			origin: `http://127.0.0.1:${address.port}`,
 			browser,
 			loadSsrModule(moduleId) {
-				if (!vite) {
-					throw new Error('Vite server is not initialized');
-				}
-				return vite.ssrLoadModule(moduleId);
+				return ssrVite.ssrLoadModule(moduleId);
 			},
 			registerFixture(data) {
 				const id = String(nextFixtureId++);
@@ -1479,12 +1572,11 @@ async function getDonateBrowserHarness() {
 				if (browser) {
 					await browser.close().catch(() => {});
 				}
-				if (vite) {
-					await vite.close().catch(() => {});
-				}
+				await ssrVite.close().catch(() => {});
 				server.closeAllConnections?.();
 				await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
-				fs.rmSync(viteCacheDir, { recursive: true, force: true });
+				fs.rmSync(buildCacheDir, { recursive: true, force: true });
+				fs.rmSync(ssrCacheDir, { recursive: true, force: true });
 			}
 		};
 	})();
@@ -1555,30 +1647,20 @@ async function openDonateFixturePage(harness, initialData, setupRoutes) {
 	}
 
 	const fixtureId = harness.registerFixture(initialData);
-	for (let attempt = 0; attempt < 3; attempt += 1) {
-		let saw504 = false;
-		const onResponse = (res) => {
-			if (res.status() === 504) saw504 = true;
-		};
-		page.on('response', onResponse);
-		await page.goto(`${harness.origin}/donate?fixture=${fixtureId}`, {
-			waitUntil: 'domcontentloaded'
-		});
-		page.off('response', onResponse);
-		if (saw504) continue;
-		await page.waitForFunction(
-			() => /** @type {any} */ (window).__DONATE_HARNESS_READY === true,
-			null,
-			{
-				timeout: 30_000
-			}
-		);
-		const bootError = await page.evaluate(
-			() => /** @type {any} */ (window).__DONATE_BOOT_ERROR || ''
-		);
-		assert.equal(bootError, '');
-		break;
-	}
+	await page.goto(`${harness.origin}/donate?fixture=${fixtureId}`, {
+		waitUntil: 'domcontentloaded'
+	});
+	await page.waitForFunction(
+		() => /** @type {any} */ (window).__DONATE_HARNESS_READY === true,
+		null,
+		{
+			timeout: 30_000
+		}
+	);
+	const bootError = await page.evaluate(
+		() => /** @type {any} */ (window).__DONATE_BOOT_ERROR || ''
+	);
+	assert.equal(bootError, '');
 
 	return { context, page, pageErrors };
 }
