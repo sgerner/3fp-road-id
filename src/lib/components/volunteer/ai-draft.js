@@ -1,4 +1,4 @@
-import { toLocalDatetime, numberOrNull } from './form-utils.js';
+import { normalizeConfirmationEmailBody, numberOrNull, toLocalDatetime } from './form-utils.js';
 
 function slugifyValue(text) {
 	return String(text || '')
@@ -124,11 +124,11 @@ function normalizeEmailType(rawType) {
 export function createDraftEmailTemplate(partial = {}) {
 	const type = normalizeEmailType(partial.emailType ?? 'reminder');
 	const defaultOffset = partial.sendOffsetMinutes ?? (type === 'thank_you' ? -720 : 2160);
+	const requireConfirmation = Boolean(partial.requireConfirmation);
+	const body = normalizeConfirmationEmailBody(partial.body ?? '', type, requireConfirmation);
 	return {
 		id: crypto.randomUUID(),
 		subject: '',
-		body: '',
-		requireConfirmation: false,
 		surveyUrl: '',
 		lastSentAt: partial.lastSentAt ?? null,
 		aiPrompt: '',
@@ -137,6 +137,8 @@ export function createDraftEmailTemplate(partial = {}) {
 		aiComposerOpen: false,
 		...partial,
 		emailType: type,
+		requireConfirmation,
+		body,
 		sendOffsetMinutes: partial.sendOffsetMinutes ?? defaultOffset
 	};
 }

@@ -661,10 +661,10 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<div class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pt-4 pb-24">
-	<header class="card border-surface-300-700 bg-surface-50-950 rounded-none border p-6">
+<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
+	<header class="card border-surface-300-700 bg-surface-50-950/80 border p-5 sm:p-6">
 		<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-			<div class="space-y-1">
+			<div class="min-w-0 space-y-1">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 					Volunteer Event Editor
 				</p>
@@ -680,7 +680,7 @@
 				<button
 					bind:this={volunteerMuseBtnEl}
 					type="button"
-					class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2 rounded-none"
+					class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2"
 					onclick={() => openVolunteerMuse()}
 				>
 					<IconSparkles class="h-4 w-4" />
@@ -748,7 +748,7 @@
 		bind:this={deletionDialogEl}
 		onclose={handleDeletionDialogClose}
 		aria-labelledby="confirm-published-deletions-title"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 rounded-none border-2 border-t-4 p-6 open:flex"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto w-[calc(100%-2rem)] max-w-lg flex-col gap-5 border-2 border-t-4 p-6 open:flex"
 	>
 		<div class="space-y-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
@@ -785,7 +785,7 @@
 		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button
 				type="button"
-				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 min-h-11 rounded-none border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+				class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 min-h-11 border-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
 				onclick={closeDeletionDialog}
 				disabled={saving}
 			>
@@ -793,7 +793,7 @@
 			</button>
 			<button
 				type="button"
-				class="bg-error-500 text-surface-950 hover:bg-error-400 inline-flex min-h-11 items-center gap-2 rounded-none px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
+				class="bg-error-500 text-surface-950 hover:bg-error-400 inline-flex min-h-11 items-center gap-2 px-5 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"
 				onclick={confirmPublishedDeletions}
 				disabled={saving}
 			>

@@ -199,8 +199,8 @@
 	</BreadcrumbNav>
 
 	<!-- Hero Section -->
-	<section class="news-hero relative overflow-hidden">
-		<div class="news-hero-cover">
+	<section class="news-hero relative min-w-0">
+		<div class="news-hero-cover overflow-hidden">
 			{#if data.group.cover_photo_url}
 				<img
 					src={data.group.cover_photo_url}
@@ -219,7 +219,7 @@
 		>
 			<div class="flex flex-wrap items-center justify-between gap-3">
 				<div class="news-hero-pill">
-					<IconNewspaper class="h-4 w-4 text-white" />
+					<IconNewspaper class="h-4 w-4 shrink-0 text-white" />
 					<span>Updates archive</span>
 				</div>
 				<a
@@ -230,15 +230,17 @@
 					<span>Back to group</span>
 				</a>
 			</div>
-			<div>
-				<h1 class="text-2xl font-black wrap-anywhere text-white! md:text-3xl">
+			<div class="min-w-0">
+				<h1 class="min-w-0 text-2xl font-black wrap-anywhere text-white! md:text-3xl">
 					{data.group.name}
 				</h1>
-				<p class="mt-2 max-w-2xl text-sm leading-6 text-white/85">
+				<p class="mt-2 max-w-2xl text-sm leading-6 wrap-anywhere text-white/85">
 					Announcements, route changes, event recaps, volunteer asks, and other updates from the
 					group, newest first.
 				</p>
-				<p class="text-primary-400 m-0 mt-2 text-xs font-bold tracking-[0.16em] uppercase">
+				<p
+					class="text-primary-400 m-0 mt-2 text-xs font-bold tracking-[0.16em] wrap-anywhere uppercase"
+				>
 					{totalCount} archived {totalCount === 1 ? 'update' : 'updates'}{data.search
 						? ` matching “${data.search}”`
 						: ''}
@@ -293,14 +295,12 @@
 				{@const open = openSlug === post.slug}
 				{@const detail = open && openPost?.slug === post.slug ? openPost : null}
 				<article
-					class="news-card group relative overflow-hidden border p-5 {i < 4
-						? 'news-card-enter'
-						: ''}"
+					class="news-card group relative min-w-0 border p-5 {i < 4 ? 'news-card-enter' : ''}"
 					style={i < 4 ? `--stagger: ${i}` : undefined}
 				>
 					<button
 						type="button"
-						class="flex min-h-11 w-full cursor-pointer flex-col gap-4 text-left sm:flex-row sm:items-start sm:justify-between"
+						class="flex min-h-11 w-full min-w-0 cursor-pointer flex-col gap-4 text-left sm:flex-row sm:items-start sm:justify-between"
 						onclick={() => togglePost(post)}
 						disabled={pendingSlug === post.slug}
 						aria-expanded={open}
@@ -325,7 +325,7 @@
 
 							<!-- Title -->
 							<h2
-								class="group-hover:text-primary-400 mt-2 text-xl leading-snug font-bold wrap-anywhere transition-colors"
+								class="group-hover:text-primary-400 mt-2 min-w-0 text-xl leading-snug font-bold wrap-anywhere transition-colors"
 							>
 								{post.title}
 							</h2>
@@ -566,5 +566,11 @@
 	.news-prose :global(table) {
 		max-width: 100%;
 		overflow-x: auto;
+	}
+
+	.news-prose :global(a),
+	.news-prose :global(p),
+	.news-prose :global(li) {
+		overflow-wrap: anywhere;
 	}
 </style>

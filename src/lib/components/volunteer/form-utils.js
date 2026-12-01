@@ -212,18 +212,69 @@ export function buildQuestionPayload(patch, eventId) {
 		payload.position = Number.isFinite(Number(patch.position)) ? Number(patch.position) : 0;
 	return payload;
 }
-export function mapEmailRecordToFormDetails(record) {
+export const CONFIRMATION_TOKEN = '{{shift_confirmation_block}}';
+const CONFIRMATION_PATTERN = /\s*\{\{shift_confirmation_block\}\}\s*/gi;
+
+export function removeConfirmationBlock(content = '') {
+	return String(content ?? '')
+		.replace(CONFIRMATION_PATTERN, '\n\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+export function ensureConfirmationBlock(content = '') {
+	const base = removeConfirmationBlock(content);
+	if (!base) return CONFIRMATION_TOKEN;
+	return `${base}\n\n${CONFIRMATION_TOKEN}`;
+}
+
+/**
+ * @param {string | null | undefined} [content]
+ * @param {string | { emailType?: string | null, requireConfirmation?: boolean | null } | null} [emailTypeOrOptions]
+ * @param {boolean | null} [requireConfirmation]
+ */
+export function normalizeConfirmationEmailBody(
+	content = '',
+	emailTypeOrOptions = 'reminder',
+	requireConfirmation = false
+) {
+	const rawBody = nullableString(content);
+	const resolvedType =
+		emailTypeOrOptions && typeof emailTypeOrOptions === 'object'
+			? emailTypeOrOptions.emailType
+			: emailTypeOrOptions;
+	const resolvedConfirmation =
+		emailTypeOrOptions && typeof emailTypeOrOptions === 'object'
+			? emailTypeOrOptions.requireConfirmation
+			: requireConfirmation;
+	const normalizedType = nullableString(resolvedType).trim().toLowerCase() || 'reminder';
+	if (
+		normalizedType === 'reminder' &&
+		ensureBoolean(resolvedConfirmation) &&
+		!/\{\{shift_confirmation_block\}\}/i.test(rawBody)
+	) {
+		return ensureConfirmationBlock(rawBody);
+	}
+	return rawBody;
+}
+
+export function mapEmailRecordToFormDetails(record = {}) {
+	const safeRecord = record ?? {};
+	const emailType = nullableString(safeRecord.email_type ?? safeRecord.emailType) || 'reminder';
+	const requireConfirmation = ensureBoolean(
+		safeRecord.require_confirmation ?? safeRecord.requireConfirmation ?? false
+	);
+	const body = normalizeConfirmationEmailBody(safeRecord.body, emailType, requireConfirmation);
 	return {
-		id: record.id ?? '',
-		emailType: nullableString(record.email_type ?? record.emailType) || 'reminder',
-		sendOffsetMinutes: Number(record.send_offset_minutes ?? record.sendOffsetMinutes ?? 0) || 0,
-		subject: nullableString(record.subject),
-		body: nullableString(record.body),
-		requireConfirmation: ensureBoolean(
-			record.require_confirmation ?? record.requireConfirmation ?? false
-		),
-		surveyUrl: nullableString(record.survey_url ?? record.surveyUrl),
-		lastSentAt: nullableString(record.last_sent_at ?? record.lastSentAt),
+		id: safeRecord.id ?? '',
+		emailType,
+		sendOffsetMinutes:
+			Number(safeRecord.send_offset_minutes ?? safeRecord.sendOffsetMinutes ?? 0) || 0,
+		subject: nullableString(safeRecord.subject),
+		body,
+		requireConfirmation,
+		surveyUrl: nullableString(safeRecord.survey_url ?? safeRecord.surveyUrl),
+		lastSentAt: nullableString(safeRecord.last_sent_at ?? safeRecord.lastSentAt),
 		aiComposerOpen: false,
 		aiPrompt: '',
 		aiLoading: false,

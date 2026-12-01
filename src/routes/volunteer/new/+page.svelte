@@ -1321,11 +1321,11 @@
 </svelte:head>
 
 {#if currentUser?.id}
-	<div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 pt-4 pb-24">
+	<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
 		<!-- ── Page Header ── -->
-		<header class="card preset-outlined-primary-500 bg-surface-50-950 rounded-none border p-6">
+		<header class="card preset-outlined-primary-500 bg-surface-50-950/80 border p-5 sm:p-6">
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-				<div class="space-y-1">
+				<div class="min-w-0 space-y-1">
 					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 						Volunteer Event Builder
 					</p>
@@ -1347,14 +1347,14 @@
 					<button
 						bind:this={volunteerMuseBtnEl}
 						type="button"
-						class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2 rounded-none"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 gap-2"
 						onclick={() => openVolunteerMuse()}
 					>
 						<IconSparkles class="h-4 w-4" />
 						<span>Volunteer Muse</span>
 					</button>
 					<button
-						class="btn btn-sm preset-outlined-secondary-500 min-h-11 gap-2 rounded-none"
+						class="btn btn-sm preset-outlined-secondary-500 min-h-11 gap-2"
 						type="button"
 						onclick={() => (cloneSearchOpen = !cloneSearchOpen)}
 					>
@@ -1367,21 +1367,21 @@
 		<!-- ── Clone Search Panel ── -->
 		{#if cloneSearchOpen}
 			<section
-				class="card preset-outlined-surface-500 bg-surface-50-950 rounded-none border p-5"
+				class="card preset-outlined-surface-500 bg-surface-50-950 min-w-0 border p-5"
 				transition:slide
 			>
 				<div class="mb-4 flex items-center gap-2">
 					<h2 class="!text-left text-base font-semibold">Clone an existing event</h2>
-					<span class="chip preset-tonal-surface rounded-none text-xs">Copy your setup</span>
+					<span class="chip preset-tonal-surface text-xs">Copy your setup</span>
 				</div>
-				<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-					<label class="flex-1 space-y-1">
+				<div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end">
+					<label class="min-w-0 flex-1 space-y-1">
 						<span class="text-surface-600-400 text-xs font-semibold tracking-wider uppercase"
 							>Search events</span
 						>
 						<input
 							type="search"
-							class="input preset-tonal-surface min-h-11 w-full rounded-none px-4 py-2"
+							class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 							placeholder="Start typing a title or summary…"
 							value={cloneSearchQuery}
 							oninput={handleCloneSearchInput}
@@ -1389,7 +1389,7 @@
 					</label>
 					<button
 						type="button"
-						class="btn btn-sm preset-filled-secondary-500 min-h-11 shrink-0 rounded-none"
+						class="btn btn-sm preset-filled-secondary-500 min-h-11 shrink-0"
 						onclick={() => searchCloneEvents()}
 						disabled={cloneSearchLoading}
 					>
@@ -1405,7 +1405,7 @@
 					<ul class="mt-3 space-y-2" transition:slide>
 						{#each cloneSearchResults as result (result.id)}
 							<li
-								class="card preset-outlined-secondary-500 flex flex-col gap-3 rounded-none p-3 sm:flex-row sm:items-center sm:justify-between"
+								class="card preset-outlined-secondary-500 flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between"
 								transition:slide
 							>
 								<div class="min-w-0 space-y-0.5">
@@ -1422,14 +1422,14 @@
 								<div class="flex flex-wrap gap-2">
 									{#if result.slug}
 										<a
-											class="btn btn-sm preset-outlined-secondary-500 rounded-none"
+											class="btn btn-sm preset-outlined-secondary-500 min-h-11"
 											href={`/volunteer/${result.slug}`}
 											target="_blank">View</a
 										>
 									{/if}
 									<button
 										type="button"
-										class="btn btn-sm preset-filled-secondary-500 rounded-none"
+										class="btn btn-sm preset-filled-secondary-500 min-h-11"
 										onclick={() => loadClone(result.slug || result.id)}
 										disabled={cloneApplying}
 									>
