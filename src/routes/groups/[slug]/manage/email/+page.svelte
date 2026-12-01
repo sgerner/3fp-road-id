@@ -27,6 +27,7 @@
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
 		deriveDomainReturnBanner,
@@ -180,7 +181,6 @@
 	/** @type {any} */
 	let senderError = $state('');
 	/** @type {any} */
-	let copiedDns = $state('');
 	let domainOrderRecoveryBusy = $state('');
 	/** @type {any} */
 	let retryingWelcomeId = $state('');
@@ -715,22 +715,6 @@
 			senderError = cause?.message || 'Unable to verify this sender.';
 		} finally {
 			verifyingSenderId = '';
-		}
-	}
-
-	/**
-	 * @param {any} value
-	 * @param {any} key
-	 */
-	async function copyDns(value, key) {
-		try {
-			await navigator.clipboard.writeText(value);
-			copiedDns = key;
-			setTimeout(() => {
-				if (copiedDns === key) copiedDns = '';
-			}, 1200);
-		} catch {
-			senderError = 'Unable to copy that DNS value.';
 		}
 	}
 
@@ -1369,14 +1353,16 @@
 													<p class="font-mono break-all opacity-60">{record.value}</p>
 												</div>
 												<ManageActionRow>
-													<button
+													<CopyStatusButton
 														class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
-														type="button"
-														onclick={() => copyDns(record.value, `${sender.id}-${record.id}`)}
-														>{#if copiedDns === `${sender.id}-${record.id}`}<IconCheck
-																class="h-4 w-4"
-															/> Copied{:else}<IconCopy class="h-4 w-4" /> Copy{/if}</button
-													>
+														value={record.value}
+														label="Copy"
+														copiedLabel="Copied"
+														ariaLabel={`Copy ${record.type} DNS value for ${record.name}`}
+														successMessage={`Copied ${record.type} DNS value for ${record.name}.`}
+														errorMessage="Unable to copy that DNS value."
+														onError={() => (senderError = 'Unable to copy that DNS value.')}
+													/>
 												</ManageActionRow>
 											</div>{/each}
 									</div>
