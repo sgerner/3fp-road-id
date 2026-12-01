@@ -2027,6 +2027,7 @@
 			<SignupManagement
 				volunteers={filteredVolunteers}
 				allVolunteers={volunteers}
+				{customQuestions}
 				{event}
 				{statusFilters}
 				activityFilters={activityFilterOptions}

@@ -406,76 +406,12 @@ export function buildImmediateBroadcastHistoryPayload({
 	};
 }
 
-// eslint-disable-next-line no-control-regex -- Hidden leading controls/whitespace must not bypass CSV formula protection.
-const CSV_FORMULA_LEADING_RE = /^[\s\u0000-\u001f\u007f-\u009f\p{Cf}]*[=+\-@]/u;
-
-/**
- * Prefixes spreadsheet formula-leading values (including values preceded by
- * whitespace or control/format characters) with a literal single quote (`'`).
- *
- * @param {unknown} value
- * @returns {string}
- */
-export function sanitizeCsvCellValue(value) {
-	if (value === null || value === undefined) return '';
-	const text = String(value);
-	return CSV_FORMULA_LEADING_RE.test(text) ? `'${text}` : text;
-}
-
-/**
- * Formats a value as a double-quoted CSV field with embedded quotes doubled and
- * formula-leading values prefixed with a literal single quote (`'`).
- *
- * @param {unknown} value
- * @returns {string}
- */
-export function formatCsvValue(value) {
-	const sanitized = sanitizeCsvCellValue(value);
-	return `"${sanitized.replace(/"/g, '""')}"`;
-}
-
-/**
- * Builds the `approved_volunteers.csv` payload from grouped shift roster entries
- * with every cell escaped and hardened against spreadsheet formula injection.
- *
- * @param {any[]} [groups]
- * @returns {string}
- */
-export function buildVolunteerRosterCsv(groups = []) {
-	const lines = [
-		[
-			'Volunteer Name',
-			'Email',
-			'Phone',
-			'Emergency Contact Name',
-			'Emergency Contact Phone',
-			'Shift',
-			'Shift Time',
-			'Status'
-		].join(',')
-	];
-
-	for (const group of groups ?? []) {
-		const opportunityTitle = group?.shift?.opportunityTitle ?? '';
-		const shiftLabel = group?.shift?.optionLabel ?? group?.shift?.windowLabel ?? '';
-		for (const v of group?.volunteers ?? []) {
-			lines.push(
-				[
-					formatCsvValue(v?.name),
-					formatCsvValue(v?.email),
-					formatCsvValue(v?.phone),
-					formatCsvValue(v?.emergencyContactName),
-					formatCsvValue(v?.emergencyContactPhone),
-					formatCsvValue(opportunityTitle),
-					formatCsvValue(shiftLabel),
-					formatCsvValue(v?.status)
-				].join(',')
-			);
-		}
-	}
-
-	return `${lines.join('\n')}\n`;
-}
+export {
+	buildVolunteerRosterCsv,
+	formatCsvCell,
+	formatCsvValue,
+	sanitizeCsvCellValue
+} from './responses.js';
 
 /**
  * @typedef {{

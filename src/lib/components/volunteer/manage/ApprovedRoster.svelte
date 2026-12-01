@@ -5,12 +5,18 @@
 	import IconBrush from '@lucide/svelte/icons/brush-cleaning';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { buildVolunteerRosterCsv } from '#lib/volunteer/manage-utils.js';
 	import ManageActionButton from './ManageActionButton.svelte';
 	import ManageActionGrid from './ManageActionGrid.svelte';
 	import ManageContactRow from './ManageContactRow.svelte';
 	import ManageFilterToolbar, { type ToolbarSelectFilter } from './ManageFilterToolbar.svelte';
 	import ManageShiftHeader, { type ShiftHeaderBadge } from './ManageShiftHeader.svelte';
+	import {
+		buildVolunteerQuestionCsvColumns,
+		buildVolunteerRosterCsv,
+		resolveVolunteerResponseEntries,
+		type VolunteerCustomQuestion,
+		type VolunteerResponseRecord
+	} from '#lib/volunteer/responses';
 
 	type RosterAssignment = {
 		id: string | null;
@@ -27,6 +33,7 @@
 		emergencyContactName?: string;
 		emergencyContactPhone?: string;
 		assignments: RosterAssignment[];
+		responses?: VolunteerResponseRecord[];
 	};
 
 	type RosterVolunteerEntry = RosterVolunteer & {
@@ -54,6 +61,7 @@
 
 	type Props = {
 		volunteers?: RosterVolunteer[];
+		customQuestions?: VolunteerCustomQuestion[];
 		event?: RosterEventRecord;
 		shiftMap?: SvelteMap<string, ShiftRecord> | Map<string, ShiftRecord>;
 		shifts?: ShiftRecord[];
@@ -69,6 +77,7 @@
 
 	let {
 		volunteers = [],
+		customQuestions = [],
 		event = {},
 		shiftMap = new SvelteMap(),
 		shifts = [],
@@ -267,17 +276,17 @@
 		return `${area}-${prefix}-${line}`;
 	}
 
+	const orderedCustomQuestions = $derived(buildVolunteerQuestionCsvColumns(customQuestions));
+
 	function exportCsv() {
-		const csvBody = buildVolunteerRosterCsv(allShiftsWithVolunteers);
-		const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
-		const url = URL.createObjectURL(blob);
+		const csvBody = buildVolunteerRosterCsv(allShiftsWithVolunteers, customQuestions);
+		const encodedUri = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvBody);
 		const link = document.createElement('a');
-		link.setAttribute('href', url);
+		link.setAttribute('href', encodedUri);
 		link.setAttribute('download', 'approved_volunteers.csv');
 		document.body.appendChild(link);
 		link.click();
 		document.body.removeChild(link);
-		URL.revokeObjectURL(url);
 	}
 
 	function printRoster() {
@@ -491,6 +500,10 @@
 						{#each group.volunteers as volunteer (volunteer.assignmentId ?? volunteer.id ?? volunteer.email)}
 							{@const checkInSelected = volunteer.status === 'checked_in'}
 							{@const noShowSelected = volunteer.status === 'no_show'}
+							{@const volunteerResponses = resolveVolunteerResponseEntries(
+								volunteer.responses,
+								customQuestions
+							)}
 							<article
 								class={`border-surface-700 bg-surface-950 flex min-w-0 flex-col gap-3 border-2 border-t-4 p-3 sm:p-4 ${cardTopBorderClass(volunteer.status)}`}
 							>
@@ -553,6 +566,32 @@
 									onToggleEmergency={() => toggleEmergencyVisibility(volunteer.assignmentId)}
 									class="no-print"
 								/>
+
+								{#if volunteerResponses.length > 0}
+									<div
+										class="border-primary-500 bg-surface-900 flex min-w-0 flex-col gap-2 rounded-none border-l-4 p-3"
+									>
+										<span class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase">
+											Signup Responses
+										</span>
+										<dl class="m-0 flex flex-col gap-2">
+											{#each volunteerResponses as entry (entry.key)}
+												<div class="min-w-0">
+													<dt
+														class="text-surface-300 text-[11px] font-bold tracking-wide break-words uppercase"
+													>
+														{entry.label}
+													</dt>
+													<dd
+														class="text-surface-50 m-0 mt-0.5 text-sm font-medium break-words whitespace-pre-line"
+													>
+														{entry.value}
+													</dd>
+												</div>
+											{/each}
+										</dl>
+									</div>
+								{/if}
 							</article>
 						{/each}
 					</div>
@@ -571,12 +610,16 @@
 				<th>Name</th>
 				<th>Phone</th>
 				<th>Emergency Contact</th>
+				{#if orderedCustomQuestions.questions.length > 0}
+					<th>Responses</th>
+				{/if}
 				<th>Check In</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#each allShiftsWithVolunteers as group}
 				{#each group.volunteers as v}
+					{@const printResponses = resolveVolunteerResponseEntries(v.responses, customQuestions)}
 					<tr>
 						<td
 							>{group.shift?.opportunityTitle ?? ''} | {group.shift?.optionLabel ??
@@ -592,6 +635,11 @@
 								v.emergencyContactPhone ||
 								''}</td
 						>
+						{#if orderedCustomQuestions.questions.length > 0}
+							<td>
+								{printResponses.map((entry) => `${entry.label}: ${entry.value}`).join(' • ')}
+							</td>
+						{/if}
 						<td>__________</td>
 					</tr>
 				{/each}

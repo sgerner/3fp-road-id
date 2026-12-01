@@ -14,7 +14,6 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
 	import {
-		buildVolunteerRosterCsv,
 		countApprovedVolunteers,
 		isRosterAssignmentStatus,
 		matchesAssignmentStatusFilter,
@@ -29,6 +28,13 @@
 		type ToolbarSelectFilter
 	} from './ManageFilterToolbar.svelte';
 	import ManageShiftHeader, { type ShiftHeaderBadge } from './ManageShiftHeader.svelte';
+	import {
+		buildVolunteerQuestionCsvColumns,
+		buildVolunteerRosterCsv,
+		resolveVolunteerResponseEntries,
+		type VolunteerCustomQuestion,
+		type VolunteerResponseRecord
+	} from '#lib/volunteer/responses';
 
 	type FilterOption = {
 		value: string | number;
@@ -70,8 +76,10 @@
 		emergencyContactPhone?: string;
 		signup?: {
 			created_at?: string | Date | null;
+			opportunity_id?: string | number | null;
 		} | null;
 		assignments?: SignupAssignmentRecord[];
+		responses?: VolunteerResponseRecord[];
 	};
 
 	type ProfileRowInput = {
@@ -126,6 +134,7 @@
 	type Props = {
 		volunteers?: VolunteerRecord[];
 		allVolunteers?: VolunteerRecord[];
+		customQuestions?: VolunteerCustomQuestion[];
 		event?: RosterEventRecord;
 		statusFilters?: FilterOption[];
 		activityFilters?: FilterOption[];
@@ -168,6 +177,7 @@
 	let {
 		volunteers = [],
 		allVolunteers = undefined,
+		customQuestions = [],
 		event = {},
 		statusFilters: _statusFilters = [],
 		activityFilters = [],
@@ -374,6 +384,7 @@
 			emergencyContactName: string;
 			emergencyContactPhone: string;
 			status: string;
+			responses?: VolunteerResponseRecord[];
 		}[];
 	};
 
@@ -402,7 +413,8 @@
 					phone: volunteer.phone ?? '',
 					emergencyContactName: volunteer.emergencyContactName ?? '',
 					emergencyContactPhone: volunteer.emergencyContactPhone ?? '',
-					status: assignment.status ?? 'approved'
+					status: assignment.status ?? 'approved',
+					responses: volunteer.responses
 				});
 			}
 		}
@@ -427,8 +439,10 @@
 		return `${area}-${prefix}-${line}`;
 	}
 
+	const orderedCustomQuestions = $derived(buildVolunteerQuestionCsvColumns(customQuestions));
+
 	function exportCsv() {
-		const csvBody = buildVolunteerRosterCsv(allRosterGroups);
+		const csvBody = buildVolunteerRosterCsv(allRosterGroups, customQuestions);
 		const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
 		const url = URL.createObjectURL(blob);
 		const link = document.createElement('a');
@@ -1644,6 +1658,16 @@
 					{@const moveSelectId = `${uid}-move-shift-${groupIdx}-${itemIdx}`}
 					{@const volunteerLabel = item.volunteer.name || 'volunteer'}
 					{@const normalizedRowStatus = normalizeAssignmentStatus(item.assignment.status)}
+					{@const volunteerResponses = resolveVolunteerResponseEntries(
+						item.volunteer.responses,
+						customQuestions
+					)}
+					{@const hasContactDetails = Boolean(
+						item.volunteer.email ||
+						item.volunteer.phone ||
+						item.volunteer.emergencyContactName ||
+						item.volunteer.emergencyContactPhone
+					)}
 					{@const detailsAriaLabel =
 						item.hasMultipleShifts && group.timeLabel
 							? `${volunteerLabel} (${statusLabel(item.assignment.status)}), ${group.timeLabel} — ${isExpanded ? 'hide' : 'show'} contact details`
@@ -1738,6 +1762,14 @@
 											{/if}
 											{#if item.signup?.relative && item.signup.relative !== '—'}
 												<span class="text-surface-300">{item.signup.relative}</span>
+											{/if}
+											{#if volunteerResponses.length > 0}
+												<span
+													class="border-primary-500 bg-surface-950 text-primary-500 inline-flex border px-1.5 py-0.5 text-[10px] font-black tracking-wide uppercase"
+												>
+													{volunteerResponses.length}
+													{volunteerResponses.length === 1 ? 'answer' : 'answers'}
+												</span>
 											{/if}
 										</span>
 									</span>
@@ -1912,15 +1944,46 @@
 								class="no-print border-surface-800 bg-surface-950 border-t px-3 py-3 sm:px-4"
 								transition:slide
 							>
-								{#if item.volunteer.email || item.volunteer.phone || item.volunteer.emergencyContactName || item.volunteer.emergencyContactPhone}
-									<ManageContactRow
-										name={item.volunteer.name}
-										email={item.volunteer.email}
-										phone={item.volunteer.phone}
-										emergencyContactName={item.volunteer.emergencyContactName}
-										emergencyContactPhone={item.volunteer.emergencyContactPhone}
-										collapsibleEmergency={false}
-									/>
+								{#if hasContactDetails || volunteerResponses.length > 0}
+									<div class="flex w-full min-w-0 flex-col gap-3">
+										{#if hasContactDetails}
+											<ManageContactRow
+												name={item.volunteer.name}
+												email={item.volunteer.email}
+												phone={item.volunteer.phone}
+												emergencyContactName={item.volunteer.emergencyContactName}
+												emergencyContactPhone={item.volunteer.emergencyContactPhone}
+												collapsibleEmergency={false}
+											/>
+										{/if}
+										{#if volunteerResponses.length > 0}
+											<div
+												class="border-primary-500 bg-surface-900 flex min-w-0 flex-col gap-2 rounded-none border-l-4 p-3"
+											>
+												<span
+													class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Signup Responses
+												</span>
+												<dl class="m-0 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+													{#each volunteerResponses as entry (entry.key)}
+														<div class="min-w-0">
+															<dt
+																class="text-surface-300 text-[11px] font-bold tracking-wide break-words uppercase"
+															>
+																{entry.label}
+															</dt>
+															<dd
+																class="text-surface-50 m-0 mt-0.5 text-sm font-medium break-words whitespace-pre-line"
+															>
+																{entry.value}
+															</dd>
+														</div>
+													{/each}
+												</dl>
+											</div>
+										{/if}
+									</div>
 								{:else}
 									<p class="text-surface-300 m-0 text-xs">No contact details provided.</p>
 								{/if}
@@ -1943,12 +2006,16 @@
 				<th>Name</th>
 				<th>Phone</th>
 				<th>Emergency Contact</th>
+				{#if orderedCustomQuestions.questions.length > 0}
+					<th>Responses</th>
+				{/if}
 				<th>Check In</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#each allRosterGroups as group (group.shift.id)}
 				{#each group.volunteers as v (v.assignmentId ?? `${group.shift.id}-${v.email}-${v.name}`)}
+					{@const printResponses = resolveVolunteerResponseEntries(v.responses, customQuestions)}
 					<tr>
 						<td>
 							{group.shift?.opportunityTitle ?? ''} | {group.shift?.optionLabel ??
@@ -1962,6 +2029,11 @@
 								? ' @ '
 								: ''}{formatPhoneNumber(v.emergencyContactPhone) || v.emergencyContactPhone || ''}
 						</td>
+						{#if orderedCustomQuestions.questions.length > 0}
+							<td>
+								{printResponses.map((entry) => `${entry.label}: ${entry.value}`).join(' • ')}
+							</td>
+						{/if}
 						<td>{normalizeAssignmentStatus(v.status) === 'checked_in' ? '✓' : '__________'}</td>
 					</tr>
 				{/each}
