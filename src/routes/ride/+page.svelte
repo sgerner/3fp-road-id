@@ -1,6 +1,7 @@
 <script>
 	import CalendarDayOverflow from '#lib/components/calendar/CalendarDayOverflow.svelte';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import {
 		buildMonthGrid,
 		formatEventTime,
@@ -176,6 +177,21 @@
 	const paginatedRides = $derived(
 		filteredRides.slice((currentPage - 1) * ridesPerPage, currentPage * ridesPerPage)
 	);
+	const rideFilterKey = $derived(
+		`${search.trim().toLowerCase()}|${selectedDifficulty.toLowerCase()}|${needsHost ? '1' : '0'}|${currentPage}`
+	);
+	const rideStatusMessage = $derived.by(() => {
+		if (filteredRides.length === 0) {
+			return '0 upcoming rides. No rides match that filter yet.';
+		}
+		const countLabel = `${formatStatNumber(totalUpcoming)} upcoming ${totalUpcoming === 1 ? 'ride' : 'rides'}`;
+		if (view === 'list' && totalPages > 1) {
+			const startIdx = (currentPage - 1) * ridesPerPage + 1;
+			const endIdx = Math.min(currentPage * ridesPerPage, loadedUpcomingCount);
+			return `${countLabel}. Showing ${startIdx} to ${endIdx}, page ${currentPage} of ${totalPages}.`;
+		}
+		return countLabel;
+	});
 
 	const datedRides = $derived(
 		filteredRides
@@ -705,6 +721,7 @@
 				<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.22em] uppercase tabular-nums">
 					{formatStatNumber(totalUpcoming)} upcoming ride{totalUpcoming === 1 ? '' : 's'}
 				</p>
+				<LiveStatusRegion message={rideStatusMessage} announceKey={rideFilterKey} />
 				<div class="border-surface-700 flex shrink-0 border-2">
 					<button
 						type="button"
