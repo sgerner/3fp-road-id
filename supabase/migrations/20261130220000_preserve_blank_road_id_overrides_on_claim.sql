@@ -15,7 +15,8 @@ security definer
 set search_path = public, pg_temp
 as $function$
 declare
-  v_code text := btrim(coalesce(target_code, ''));
+  v_ws constant text := E' \t\n\r\f\v';
+  v_code text := btrim(coalesce(target_code, ''), v_ws);
   v_qr record;
   v_profile_name text;
   v_profile_phone text;
@@ -44,9 +45,9 @@ begin
   select
     case
       when position('@' in coalesce(p.full_name, '')) > 0 then null
-      else nullif(btrim(p.full_name), '')
+      else nullif(btrim(p.full_name, v_ws), '')
     end,
-    nullif(btrim(p.phone), '')
+    nullif(btrim(p.phone, v_ws), '')
   into v_profile_name, v_profile_phone
   from public.profiles p
   where p.user_id = claimant_user_id;
@@ -54,11 +55,11 @@ begin
   v_profile_name := coalesce(
     case
       when position('@' in coalesce(seed_full_name, '')) > 0 then null
-      else nullif(btrim(seed_full_name), '')
+      else nullif(btrim(seed_full_name, v_ws), '')
     end,
     v_profile_name
   );
-  v_profile_phone := coalesce(nullif(btrim(seed_phone), ''), v_profile_phone);
+  v_profile_phone := coalesce(nullif(btrim(seed_phone, v_ws), ''), v_profile_phone);
 
   insert into public.road_id_profiles (user_id, full_name, phone)
   values (claimant_user_id, v_profile_name, v_profile_phone)
@@ -67,12 +68,12 @@ begin
     full_name = case
       when public.road_id_profiles.full_name is null then excluded.full_name
       when position('@' in public.road_id_profiles.full_name) > 0 then coalesce(excluded.full_name, '')
-      when btrim(public.road_id_profiles.full_name) = '' then ''
+      when btrim(public.road_id_profiles.full_name, v_ws) = '' then ''
       else public.road_id_profiles.full_name
     end,
     phone = case
       when public.road_id_profiles.phone is null then excluded.phone
-      when btrim(public.road_id_profiles.phone) = '' then ''
+      when btrim(public.road_id_profiles.phone, v_ws) = '' then ''
       else public.road_id_profiles.phone
     end;
 

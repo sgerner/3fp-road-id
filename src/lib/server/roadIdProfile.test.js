@@ -86,7 +86,17 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 						}
 					}
 					const inserted = items.map((item) => {
-						const copy = { ...item };
+						const copy =
+							ctx.table === 'road_id_profiles'
+								? {
+										full_name: null,
+										phone: null,
+										blood_type: null,
+										allergies: null,
+										medication: null,
+										...item
+									}
+								: { ...item };
 						if (ctx.table === 'emergency_contacts' && (copy.id === undefined || copy.id === null)) {
 							copy.id = nextContactId++;
 						}
@@ -120,7 +130,17 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 						rows[existingIdx] = { ...rows[existingIdx], ...ctx.payload };
 						saved = { ...rows[existingIdx] };
 					} else {
-						saved = { ...ctx.payload };
+						saved =
+							ctx.table === 'road_id_profiles'
+								? {
+										full_name: null,
+										phone: null,
+										blood_type: null,
+										allergies: null,
+										medication: null,
+										...ctx.payload
+									}
+								: { ...ctx.payload };
 						rows.push(saved);
 					}
 					return {
@@ -458,7 +478,8 @@ test('saveUnifiedRiderSafety upserts road_id_profiles before emergency_contacts 
 	assert.equal(saved.emergencyContacts[0].contact_name, 'Casey Rider');
 	assert.equal(db.state.qr_codes.length, 0);
 
-	// Partial update omitting medical fields must preserve blood_type, allergies, medication
+	// Partial update omitting nested safety identity and medical fields must preserve unset (null)
+	// responder identity as well as blood_type, allergies, and medication via column-scoped writes
 	const partial = validateSafetyPayload({});
 	if (!partial.ok) throw new Error(partial.error);
 	const afterPartial = await saveUnifiedRiderSafety(db, 'user-1', {
@@ -468,8 +489,8 @@ test('saveUnifiedRiderSafety upserts road_id_profiles before emergency_contacts 
 		allowBlankIdentity: false
 	});
 	assert.ok(afterPartial.roadIdProfile);
-	assert.equal(afterPartial.roadIdProfile.full_name, 'Alex Updated');
-	assert.equal(afterPartial.roadIdProfile.phone, '+14805550111');
+	assert.equal(afterPartial.roadIdProfile.full_name, null);
+	assert.equal(afterPartial.roadIdProfile.phone, null);
 	assert.equal(afterPartial.roadIdProfile.blood_type, 'O+');
 	assert.equal(afterPartial.roadIdProfile.allergies, 'Sulfa');
 	assert.equal(afterPartial.roadIdProfile.medication, 'Albuterol');
@@ -1406,6 +1427,56 @@ test('saveUnifiedRiderSafety honors custom and cleared emergency overrides witho
 	});
 	assert.equal(savedCleared.roadIdProfile?.full_name, '');
 	assert.equal(savedCleared.roadIdProfile?.phone, '');
+
+	// Omitting nested identity fields or individual medical fields performs column-scoped writes
+	// that never overwrite saved custom or blank responder identity
+	const medicalOnlySafety = validateSafetyPayload({
+		safety: {
+			blood_type: 'O-'
+		}
+	});
+	assert.equal(medicalOnlySafety.ok, true);
+	const afterMedicalOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
+		fullName: 'Maya Nickname',
+		phone: '+14805550111',
+		safety: medicalOnlySafety.value
+	});
+	assert.equal(afterMedicalOnly.roadIdProfile?.full_name, '');
+	assert.equal(afterMedicalOnly.roadIdProfile?.phone, '');
+	assert.equal(afterMedicalOnly.roadIdProfile?.blood_type, 'O-');
+	assert.equal(afterMedicalOnly.roadIdProfile?.allergies, 'Latex');
+	assert.equal(afterMedicalOnly.roadIdProfile?.medication, 'Albuterol');
+
+	const nameOnlySafety = validateSafetyPayload({
+		safety: {
+			full_name: 'Maya Legal Restored'
+		}
+	});
+	assert.equal(nameOnlySafety.ok, true);
+	const afterNameOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
+		fullName: 'Maya Nickname',
+		phone: '+14805550111',
+		safety: nameOnlySafety.value
+	});
+	assert.equal(afterNameOnly.roadIdProfile?.full_name, 'Maya Legal Restored');
+	assert.equal(afterNameOnly.roadIdProfile?.phone, '');
+
+	const accountOnlySafety = validateSafetyPayload({
+		full_name: 'Maya Nickname Updated',
+		phone: '(480) 555-0222'
+	});
+	assert.equal(accountOnlySafety.ok, true);
+	db.operations.length = 0;
+	const afterAccountOnly = await saveUnifiedRiderSafety(db, 'user-safety-1', {
+		safety: accountOnlySafety.value,
+		existingRoadId: db.state.road_id_profiles[0]
+	});
+	assert.equal(
+		db.operations.some((op) => op.table === 'road_id_profiles' && op.action === 'upsert'),
+		false
+	);
+	assert.equal(afterAccountOnly.roadIdProfile?.full_name, 'Maya Legal Restored');
+	assert.equal(afterAccountOnly.roadIdProfile?.phone, '');
 });
 
 test('reconcileRiderSafetyData masks @-containing full_name strings and honors intentional blank overrides on public scans', async () => {
@@ -2703,4 +2774,245 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 	assert.equal(interruptedDirectScan.profile?.claimed, true);
 	assert.equal(interruptedDirectScan.profile?.full_name, '');
 	assert.equal(interruptedDirectScan.profile?.phone, '');
+
+	// 5h. PUT-to-anonymous-scan regressions: PUT /api/profile omitting safety or omitting nested
+	//     safety.full_name / safety.phone preserves full custom overrides, full blank/whitespace
+	//     overrides, and partial custom/blank overrides on unauthenticated GET /api/v1/code/[code] scans.
+	const putScanDb = createMockSupabase({
+		profiles: [
+			{
+				id: 21,
+				user_id: 'user-put-full-custom',
+				full_name: 'Maya Nickname',
+				phone: '+14805550101',
+				email: 'maya@3fp.org',
+				metadata: {}
+			},
+			{
+				id: 22,
+				user_id: 'user-put-full-blank',
+				full_name: 'Jordan Nickname',
+				phone: '+16025550102',
+				email: 'jordan@3fp.org',
+				metadata: {}
+			},
+			{
+				id: 23,
+				user_id: 'user-put-partial-name',
+				full_name: 'Alex Nickname',
+				phone: '+16025550103',
+				email: 'alex@3fp.org',
+				metadata: {}
+			},
+			{
+				id: 24,
+				user_id: 'user-put-partial-phone',
+				full_name: 'Taylor Nickname',
+				phone: '+16025550104',
+				email: 'taylor@3fp.org',
+				metadata: {}
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'user-put-full-custom',
+				full_name: 'Maya Legal',
+				phone: '+14805559999',
+				blood_type: 'O+',
+				allergies: 'Latex',
+				medication: 'Aspirin'
+			},
+			{
+				user_id: 'user-put-full-blank',
+				full_name: '   ',
+				phone: ' \t ',
+				blood_type: 'A-',
+				allergies: 'Penicillin',
+				medication: 'Eliquis'
+			},
+			{
+				user_id: 'user-put-partial-name',
+				full_name: '   ',
+				phone: null,
+				blood_type: 'B+',
+				allergies: 'Sulfa',
+				medication: ''
+			},
+			{
+				user_id: 'user-put-partial-phone',
+				full_name: null,
+				phone: '+14805558888',
+				blood_type: 'AB-',
+				allergies: '',
+				medication: 'Insulin'
+			}
+		],
+		emergency_contacts: [],
+		qr_codes: [
+			{ code: 'PUTCUSTM1', profile_id: 'user-put-full-custom', created_at: '2026-11-30T02:00:00Z' },
+			{ code: 'PUTBLANK1', profile_id: 'user-put-full-blank', created_at: '2026-11-30T02:01:00Z' },
+			{
+				code: 'PUTPARTN1',
+				profile_id: 'user-put-partial-name',
+				created_at: '2026-11-30T02:02:00Z'
+			},
+			{
+				code: 'PUTPARTP1',
+				profile_id: 'user-put-partial-phone',
+				created_at: '2026-11-30T02:03:00Z'
+			}
+		]
+	});
+
+	const scanAnonymously = async (/** @type {string} */ code, /** @type {string} */ ip) => {
+		const prevSession = routeCtx.session;
+		routeCtx.currentDb = putScanDb;
+		routeCtx.session = { accessToken: null, user: null };
+		try {
+			const res = await publicScanRoute.GET({
+				params: { code },
+				cookies: {},
+				getClientAddress: () => ip,
+				request: new Request(`https://3fp.org/api/v1/code/${code}`)
+			});
+			assert.equal(res.status, 200);
+			return await res.json();
+		} finally {
+			routeCtx.session = prevSession;
+		}
+	};
+
+	// Full custom override: account-only PUT and medical-only PUT both preserve custom responder name/phone
+	routeCtx.currentDb = putScanDb;
+	routeCtx.session = {
+		accessToken: 'tok-put-custom',
+		user: { id: 'user-put-full-custom', email: 'maya@3fp.org', user_metadata: {} }
+	};
+	const putCustomAccountRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Maya Trail Alias',
+				phone: '(480) 555-0199',
+				bio: 'Gravel rider',
+				safety: { blood_type: 'AB+' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(putCustomAccountRes.status, 200);
+	const scanPutCustom = await scanAnonymously('PUTCUSTM1', '203.0.113.80');
+	assert.equal(scanPutCustom.profile?.full_name, 'Maya Legal');
+	assert.equal(scanPutCustom.profile?.phone, '+14805559999');
+	assert.equal(scanPutCustom.profile?.blood_type, 'AB+');
+	assert.equal(scanPutCustom.profile?.allergies, 'Latex');
+	assert.equal(scanPutCustom.profile?.medication, 'Aspirin');
+
+	// Full legacy whitespace/blank override: account-only PUT and contact/medical PUT keep "" on anonymous scan
+	routeCtx.session = {
+		accessToken: 'tok-put-blank',
+		user: { id: 'user-put-full-blank', email: 'jordan@3fp.org', user_metadata: {} }
+	};
+	const putBlankAccountRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Jordan Updated',
+				phone: '(602) 555-0199',
+				safety: {
+					allergies: 'Bees',
+					emergency_contacts: [
+						{
+							contact_name: 'Casey',
+							contact_phone: '(602) 555-0144',
+							contact_relationship: 'Partner'
+						}
+					]
+				}
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(putBlankAccountRes.status, 200);
+	const putBlankBody = await putBlankAccountRes.json();
+	assert.equal(putBlankBody.roadIdProfile?.full_name, '');
+	assert.equal(putBlankBody.roadIdProfile?.phone, '');
+	assert.equal(putBlankBody.roadIdProfile?.has_explicit_name, true);
+	assert.equal(putBlankBody.roadIdProfile?.has_explicit_phone, true);
+
+	const scanPutBlank = await scanAnonymously('PUTBLANK1', '203.0.113.81');
+	assert.equal(scanPutBlank.profile?.full_name, '');
+	assert.equal(scanPutBlank.profile?.phone, '');
+	assert.equal(scanPutBlank.profile?.allergies, 'Bees');
+	assert.equal(scanPutBlank.profile?.medication, 'Eliquis');
+	assert.equal(scanPutBlank.profile?.emergency_contacts?.[0]?.contact_name, 'Casey');
+
+	// Partial override A (whitespace-cleared name + unset null phone): PUT updating account phone
+	// updates inherited responder phone while keeping responder full_name blank ("")
+	routeCtx.session = {
+		accessToken: 'tok-put-partial-name',
+		user: { id: 'user-put-partial-name', email: 'alex@3fp.org', user_metadata: {} }
+	};
+	const putPartialNameRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Alex Updated Name',
+				phone: '(602) 555-0177',
+				safety: { medication: 'asprin' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(putPartialNameRes.status, 200);
+	const scanPutPartialName = await scanAnonymously('PUTPARTN1', '203.0.113.82');
+	assert.equal(scanPutPartialName.profile?.full_name, '');
+	assert.equal(scanPutPartialName.profile?.phone, '+16025550177');
+	assert.equal(scanPutPartialName.profile?.medication, 'Aspirin');
+
+	// Partial override B (unset null name + custom phone) AND safety-only partial nested identity update:
+	// 1) Updating account full_name (omitting safety.full_name and safety.phone) updates inherited name and keeps custom phone
+	// 2) Updating safety.phone to "" (omitting top-level full_name and safety.full_name) preserves profiles.full_name for inheritance
+	routeCtx.session = {
+		accessToken: 'tok-put-partial-phone',
+		user: { id: 'user-put-partial-phone', email: 'taylor@3fp.org', user_metadata: {} }
+	};
+	const putPartialPhoneRes = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				full_name: 'Taylor Updated Name',
+				phone: '(602) 555-0155'
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(putPartialPhoneRes.status, 200);
+	const scanPutPartialPhone1 = await scanAnonymously('PUTPARTP1', '203.0.113.83');
+	assert.equal(scanPutPartialPhone1.profile?.full_name, 'Taylor Updated Name');
+	assert.equal(scanPutPartialPhone1.profile?.phone, '+14805558888');
+
+	const putSafetyOnlyPhoneClear = await apiProfileRoute.PUT({
+		request: new Request('https://3fp.org/api/profile', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				safety: { phone: '   ' }
+			})
+		}),
+		cookies: {},
+		fetch
+	});
+	assert.equal(putSafetyOnlyPhoneClear.status, 200);
+	const scanPutPartialPhone2 = await scanAnonymously('PUTPARTP1', '203.0.113.84');
+	assert.equal(scanPutPartialPhone2.profile?.full_name, 'Taylor Updated Name');
+	assert.equal(scanPutPartialPhone2.profile?.phone, '');
 });

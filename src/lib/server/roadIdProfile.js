@@ -196,6 +196,9 @@ export function reconcileRiderSafetyData({
  *     emergency_full_name: string,
  *     hasEmergencyPhone: boolean,
  *     emergency_phone: string,
+ *     hasBloodType: boolean,
+ *     hasAllergies: boolean,
+ *     hasMedication: boolean,
  *     hasMedicalFields: boolean,
  *     blood_type: string,
  *     allergies: string,
@@ -217,6 +220,9 @@ export function validateSafetyPayload(body) {
 				emergency_full_name: '',
 				hasEmergencyPhone: false,
 				emergency_phone: '',
+				hasBloodType: false,
+				hasAllergies: false,
+				hasMedication: false,
 				hasMedicalFields: false,
 				blood_type: '',
 				allergies: '',
@@ -232,9 +238,13 @@ export function validateSafetyPayload(body) {
 	const safetySource = hasNestedSafety ? body.safety : body;
 
 	const hasEmergencyName =
-		hasNestedSafety && Object.prototype.hasOwnProperty.call(safetySource, 'full_name');
+		hasNestedSafety &&
+		Object.prototype.hasOwnProperty.call(safetySource, 'full_name') &&
+		safetySource.full_name !== undefined;
 	const hasEmergencyPhone =
-		hasNestedSafety && Object.prototype.hasOwnProperty.call(safetySource, 'phone');
+		hasNestedSafety &&
+		Object.prototype.hasOwnProperty.call(safetySource, 'phone') &&
+		safetySource.phone !== undefined;
 
 	let emergencyFullName = '';
 	if (hasEmergencyName) {
@@ -263,9 +273,15 @@ export function validateSafetyPayload(body) {
 		emergencyPhone = rawEmergencyPhone ? normalizeContactPhoneInput(rawEmergencyPhone) : '';
 	}
 
-	const hasBloodType = Object.prototype.hasOwnProperty.call(safetySource, 'blood_type');
-	const hasAllergies = Object.prototype.hasOwnProperty.call(safetySource, 'allergies');
-	const hasMedication = Object.prototype.hasOwnProperty.call(safetySource, 'medication');
+	const hasBloodType =
+		Object.prototype.hasOwnProperty.call(safetySource, 'blood_type') &&
+		safetySource.blood_type !== undefined;
+	const hasAllergies =
+		Object.prototype.hasOwnProperty.call(safetySource, 'allergies') &&
+		safetySource.allergies !== undefined;
+	const hasMedication =
+		Object.prototype.hasOwnProperty.call(safetySource, 'medication') &&
+		safetySource.medication !== undefined;
 	const hasMedicalFields = hasBloodType || hasAllergies || hasMedication;
 
 	let bloodType = '';
@@ -357,6 +373,9 @@ export function validateSafetyPayload(body) {
 			emergency_full_name: emergencyFullName,
 			hasEmergencyPhone,
 			emergency_phone: emergencyPhone,
+			hasBloodType,
+			hasAllergies,
+			hasMedication,
 			hasMedicalFields,
 			blood_type: bloodType,
 			allergies,
@@ -481,14 +500,7 @@ export async function upsertOwnProfileRow(
 export async function saveUnifiedRiderSafety(
 	supabase,
 	userId,
-	{
-		fullName,
-		phone,
-		safety,
-		existingRoadId = undefined,
-		existingContacts = undefined,
-		allowBlankIdentity = false
-	} = {}
+	{ safety, existingRoadId = undefined, existingContacts = undefined } = {}
 ) {
 	let currentRoadId = existingRoadId;
 	let currentContacts = existingContacts;
@@ -499,56 +511,76 @@ export async function saveUnifiedRiderSafety(
 		if (currentContacts === undefined) currentContacts = loaded.emergencyContacts;
 	}
 
-	const cleanedName = sanitizePublicRiderName(fullName, MAX_NAME_LENGTH);
-	const cleanedPhone = cleanText(phone, MAX_PHONE_LENGTH);
+	const hasEmergencyName = Boolean(safety?.hasEmergencyName);
+	const hasEmergencyPhone = Boolean(safety?.hasEmergencyPhone);
+	const hasBloodType =
+		typeof safety?.hasBloodType === 'boolean'
+			? safety.hasBloodType
+			: Boolean(safety?.hasMedicalFields);
+	const hasAllergies =
+		typeof safety?.hasAllergies === 'boolean'
+			? safety.hasAllergies
+			: Boolean(safety?.hasMedicalFields);
+	const hasMedication =
+		typeof safety?.hasMedication === 'boolean'
+			? safety.hasMedication
+			: Boolean(safety?.hasMedicalFields);
 
-	const nextFullName = safety?.hasEmergencyName
-		? sanitizePublicRiderName(safety.emergency_full_name, MAX_NAME_LENGTH)
-		: allowBlankIdentity
-			? cleanedName
-			: cleanedName || sanitizePublicRiderName(currentRoadId?.full_name, MAX_NAME_LENGTH);
-	const nextPhone = safety?.hasEmergencyPhone
-		? cleanText(safety.emergency_phone, MAX_PHONE_LENGTH)
-		: allowBlankIdentity
-			? cleanedPhone
-			: cleanedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH);
+	/** @type {Record<string, any>} */
+	const roadIdColumns = {};
+	if (hasEmergencyName) {
+		roadIdColumns.full_name = sanitizePublicRiderName(safety.emergency_full_name, MAX_NAME_LENGTH);
+	}
+	if (hasEmergencyPhone) {
+		roadIdColumns.phone = cleanText(safety.emergency_phone, MAX_PHONE_LENGTH);
+	}
+	if (hasBloodType) {
+		roadIdColumns.blood_type = cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH);
+	}
+	if (hasAllergies) {
+		roadIdColumns.allergies = cleanText(safety.allergies, MAX_MEDICAL_TEXT_LENGTH);
+	}
+	if (hasMedication) {
+		roadIdColumns.medication = formatMedicationList(safety.medication);
+	}
 
-	const nextBloodType = safety?.hasMedicalFields
-		? cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH)
-		: cleanText(currentRoadId?.blood_type, MAX_BLOOD_TYPE_LENGTH);
-	const nextAllergies = safety?.hasMedicalFields
-		? cleanText(safety.allergies, MAX_MEDICAL_TEXT_LENGTH)
-		: cleanText(currentRoadId?.allergies, MAX_MEDICAL_TEXT_LENGTH);
-	const nextMedication = safety?.hasMedicalFields
-		? formatMedicationList(safety.medication)
-		: formatMedicationList(currentRoadId?.medication);
-
-	const shouldWriteRoadId =
-		Boolean(currentRoadId) ||
-		Boolean(safety?.hasEmergencyName) ||
-		Boolean(safety?.hasEmergencyPhone) ||
-		Boolean(safety?.hasMedicalFields) ||
-		Boolean(safety?.hasContactsList) ||
-		Boolean(nextFullName) ||
-		Boolean(nextPhone);
+	const hasRoadIdColumnUpdates = Object.keys(roadIdColumns).length > 0;
+	const needsParentRoadIdRow =
+		!currentRoadId &&
+		Boolean(safety?.hasContactsList) &&
+		Array.isArray(safety?.emergency_contacts) &&
+		safety.emergency_contacts.length > 0;
 
 	let savedRoadId = currentRoadId ?? null;
-	if (shouldWriteRoadId) {
-		const roadIdPayload = {
-			user_id: userId,
-			full_name: nextFullName,
-			phone: nextPhone,
-			blood_type: nextBloodType,
-			allergies: nextAllergies,
-			medication: nextMedication
-		};
+	if (hasRoadIdColumnUpdates) {
 		const roadIdResult = await supabase
 			.from('road_id_profiles')
-			.upsert(roadIdPayload, { onConflict: 'user_id' })
+			.upsert({ user_id: userId, ...roadIdColumns }, { onConflict: 'user_id' })
 			.select('user_id,full_name,phone,blood_type,allergies,medication')
 			.single();
 		if (roadIdResult.error) throw roadIdResult.error;
 		savedRoadId = roadIdResult.data;
+	} else if (needsParentRoadIdRow) {
+		const initResult = await supabase
+			.from('road_id_profiles')
+			.upsert({ user_id: userId }, { onConflict: 'user_id', ignoreDuplicates: true })
+			.select('user_id,full_name,phone,blood_type,allergies,medication')
+			.single();
+		if (initResult.error) {
+			if (initResult.error.code === 'PGRST116') {
+				const existingRes = await supabase
+					.from('road_id_profiles')
+					.select('user_id,full_name,phone,blood_type,allergies,medication')
+					.eq('user_id', userId)
+					.maybeSingle();
+				if (existingRes.error) throw existingRes.error;
+				savedRoadId = existingRes.data ?? null;
+			} else {
+				throw initResult.error;
+			}
+		} else {
+			savedRoadId = initResult.data;
+		}
 	}
 
 	let savedContacts = sortEmergencyContacts(currentContacts ?? []);

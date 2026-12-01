@@ -98,29 +98,66 @@
 	/** @type {any} */
 	let fileInputEl = $state(null);
 
+	/**
+	 * Resolves Emergency ID responder name/phone values and override flags from account
+	 * and Road ID records, keeping custom overrides and empty/whitespace-only explicit
+	 * clears intact while letting unset (null) fields inherit from the account profile.
+	 * @param {Record<string, any> | null | undefined} roadId
+	 * @param {Record<string, any> | null | undefined} accountProfile
+	 * @param {Record<string, any> | null | undefined} userObj
+	 */
+	function resolveEmergencyIdentityState(roadId, accountProfile, userObj) {
+		const accountName = sanitizeAccountDisplayName(
+			accountProfile?.full_name ?? userObj?.user_metadata?.full_name ?? '',
+			userObj?.email
+		);
+		const rawRoadName = roadId?.full_name;
+		const hasExplicitName =
+			roadId != null &&
+			(typeof roadId.has_explicit_name === 'boolean'
+				? roadId.has_explicit_name
+				: typeof rawRoadName === 'string' && !rawRoadName.includes('@'));
+		const sanitizedRoadName = sanitizeAccountDisplayName(rawRoadName, userObj?.email);
+		const isExplicitBlankName =
+			hasExplicitName && typeof rawRoadName === 'string' && rawRoadName.trim() === '';
+		const nameOverridden = Boolean(sanitizedRoadName) || isExplicitBlankName;
+		const resolvedName = isExplicitBlankName ? '' : sanitizedRoadName || accountName;
+
+		const rawRoadPhone = roadId?.phone;
+		const trimmedRoadPhone = typeof rawRoadPhone === 'string' ? rawRoadPhone.trim() : '';
+		const hasExplicitPhone =
+			roadId != null &&
+			(typeof roadId.has_explicit_phone === 'boolean'
+				? roadId.has_explicit_phone
+				: typeof rawRoadPhone === 'string');
+		const isExplicitBlankPhone = hasExplicitPhone && trimmedRoadPhone === '';
+		const phoneOverridden = Boolean(trimmedRoadPhone) || isExplicitBlankPhone;
+		const resolvedPhone = isExplicitBlankPhone
+			? ''
+			: formatPhoneNumber(trimmedRoadPhone || accountProfile?.phone || '');
+
+		return {
+			accountName,
+			emergencyFullName: resolvedName,
+			emergencyPhone: resolvedPhone,
+			emergencyNameOverridden: nameOverridden,
+			emergencyPhoneOverridden: phoneOverridden
+		};
+	}
+
 	// ---------------------------
 	// Emergency ID / Safety & Road ID State (decoupled from SMS opt-ins)
 	// ---------------------------
-	const initialRoadOnlyName = sanitizeAccountDisplayName(
-		existingRoadId?.full_name,
-		initialUser?.email
+	const initialEmergencyIdentity = resolveEmergencyIdentityState(
+		existingRoadId,
+		existingProfile,
+		initialUser
 	);
-	const initialEmergencyName = initialRoadOnlyName || defaultAccountName;
-	const hasClearedRoadIdName =
-		existingRoadId?.has_explicit_name === true && existingRoadId?.full_name === '';
-	const hasClearedRoadIdPhone =
-		existingRoadId?.has_explicit_phone === true && existingRoadId?.phone === '';
 
-	let emergencyFullName = $state(hasClearedRoadIdName ? '' : initialEmergencyName);
-	let emergencyPhone = $state(
-		hasClearedRoadIdPhone
-			? ''
-			: formatPhoneNumber(existingRoadId?.phone || existingProfile?.phone || '')
-	);
-	let emergencyNameOverridden = $state(Boolean(initialRoadOnlyName) || hasClearedRoadIdName);
-	let emergencyPhoneOverridden = $state(
-		Boolean(String(existingRoadId?.phone ?? '').trim()) || hasClearedRoadIdPhone
-	);
+	let emergencyFullName = $state(initialEmergencyIdentity.emergencyFullName);
+	let emergencyPhone = $state(initialEmergencyIdentity.emergencyPhone);
+	let emergencyNameOverridden = $state(initialEmergencyIdentity.emergencyNameOverridden);
+	let emergencyPhoneOverridden = $state(initialEmergencyIdentity.emergencyPhoneOverridden);
 	let emergencyBloodType = $state(existingRoadId?.blood_type ?? '');
 	let emergencyAllergies = $state(existingRoadId?.allergies ?? '');
 	let emergencyMedication = $state(existingRoadId?.medication ?? '');
@@ -160,12 +197,15 @@
 	let qrScope = $state('all');
 	let qrCopiesPerCode = $state(2);
 	let activeSessionUserId = initialUser?.id ?? null;
+	let activeDataRef = getPageData();
 
 	$effect(() => {
 		const nextUser = currentUser;
 		const nextUserId = nextUser?.id ?? null;
-		if (nextUserId === activeSessionUserId) return;
+		const dataChanged = data !== activeDataRef;
+		if (nextUserId === activeSessionUserId && !dataChanged) return;
 		activeSessionUserId = nextUserId;
+		activeDataRef = data;
 
 		if (!nextUserId) {
 			fullName = '';
@@ -213,17 +253,10 @@
 			interests: [],
 			recommendation_focus: []
 		};
-		const nextAccountName = sanitizeAccountDisplayName(
-			nextProfile?.full_name ?? nextUser?.user_metadata?.full_name ?? '',
-			nextUser?.email
-		);
+		const nextEmergencyIdentity = resolveEmergencyIdentityState(nextRoadId, nextProfile, nextUser);
 		const nextAccountPhone = formatPhoneNumber(nextProfile?.phone ?? '');
-		const nextRoadOnlyName = sanitizeAccountDisplayName(nextRoadId?.full_name, nextUser?.email);
-		const nextEmergencyName = nextRoadOnlyName || nextAccountName;
-		const nextClearedName = nextRoadId?.has_explicit_name === true && nextRoadId?.full_name === '';
-		const nextClearedPhone = nextRoadId?.has_explicit_phone === true && nextRoadId?.phone === '';
 
-		fullName = nextAccountName;
+		fullName = nextEmergencyIdentity.accountName;
 		phone = nextAccountPhone;
 		avatarUrl = nextProfile?.avatar_url ?? '';
 		bio = nextProfile?.bio ?? '';
@@ -238,12 +271,10 @@
 		locationConfirmation = nextContext?.home_location?.label ?? '';
 		interests = [...(nextContext?.interests ?? [])];
 		recommendationFocus = [...(nextContext?.recommendation_focus ?? [])];
-		emergencyFullName = nextClearedName ? '' : nextEmergencyName;
-		emergencyPhone = nextClearedPhone
-			? ''
-			: formatPhoneNumber(nextRoadId?.phone || nextProfile?.phone || '');
-		emergencyNameOverridden = Boolean(nextRoadOnlyName) || nextClearedName;
-		emergencyPhoneOverridden = Boolean(String(nextRoadId?.phone ?? '').trim()) || nextClearedPhone;
+		emergencyFullName = nextEmergencyIdentity.emergencyFullName;
+		emergencyPhone = nextEmergencyIdentity.emergencyPhone;
+		emergencyNameOverridden = nextEmergencyIdentity.emergencyNameOverridden;
+		emergencyPhoneOverridden = nextEmergencyIdentity.emergencyPhoneOverridden;
 		emergencyBloodType = nextRoadId?.blood_type ?? '';
 		emergencyAllergies = nextRoadId?.allergies ?? '';
 		emergencyMedication = nextRoadId?.medication ?? '';
@@ -718,8 +749,8 @@
 					interests,
 					recommendation_focus: recommendationFocus,
 					safety: {
-						full_name: emergencyNameOverridden ? emergencyFullName : fullName,
-						phone: emergencyPhoneOverridden ? emergencyPhone : phone,
+						...(emergencyNameOverridden ? { full_name: emergencyFullName } : {}),
+						...(emergencyPhoneOverridden ? { phone: emergencyPhone } : {}),
 						blood_type: emergencyBloodType,
 						allergies: splitCommaItems(emergencyAllergies).join(', '),
 						medication: splitCommaItems(emergencyMedication, normalizeMedicationItem).join(', '),
@@ -745,35 +776,34 @@
 					payload.roadIdProfile.full_name ?? '',
 					currentUser?.email
 				);
-				emergencyFullName = emergencyNameOverridden ? nextRoadName : nextRoadName || fullName;
-				emergencyPhone = formatPhoneNumber(
-					emergencyPhoneOverridden
-						? (payload.roadIdProfile.phone ?? '')
-						: payload.roadIdProfile.phone || savedProfile?.phone || ''
-				);
+				const hasExplicitSavedName =
+					typeof payload.roadIdProfile.has_explicit_name === 'boolean'
+						? payload.roadIdProfile.has_explicit_name
+						: typeof payload.roadIdProfile.full_name === 'string' &&
+							!payload.roadIdProfile.full_name.includes('@');
+				const hasExplicitSavedPhone =
+					typeof payload.roadIdProfile.has_explicit_phone === 'boolean'
+						? payload.roadIdProfile.has_explicit_phone
+						: typeof payload.roadIdProfile.phone === 'string';
 				emergencyNameOverridden =
-					emergencyNameOverridden ||
-					Boolean(nextRoadName) ||
-					nextRoadName !== String(fullName || '').trim();
+					emergencyNameOverridden || Boolean(nextRoadName) || hasExplicitSavedName;
 				emergencyPhoneOverridden =
 					emergencyPhoneOverridden ||
 					Boolean(String(payload.roadIdProfile.phone ?? '').trim()) ||
-					normalizePhoneNumber(payload.roadIdProfile.phone ?? '') !==
-						normalizePhoneNumber(savedProfile?.phone ?? '');
+					hasExplicitSavedPhone;
+				emergencyFullName = emergencyNameOverridden ? nextRoadName : nextRoadName || fullName;
+				emergencyPhone = formatPhoneNumber(
+					emergencyPhoneOverridden
+						? String(payload.roadIdProfile.phone ?? '').trim()
+						: String(payload.roadIdProfile.phone ?? '').trim() || savedProfile?.phone || ''
+				);
 			} else {
-				if (!emergencyNameOverridden && savedProfile?.full_name) {
-					emergencyFullName = sanitizeAccountDisplayName(
-						savedProfile.full_name,
-						currentUser?.email
-					);
+				if (!emergencyNameOverridden) {
+					emergencyFullName = fullName;
 				}
 				if (!emergencyPhoneOverridden) {
 					emergencyPhone = formatPhoneNumber(savedProfile?.phone ?? '');
 				}
-				emergencyNameOverridden =
-					emergencyNameOverridden || Boolean(String(emergencyFullName || '').trim());
-				emergencyPhoneOverridden =
-					emergencyPhoneOverridden || Boolean(String(emergencyPhone || '').trim());
 			}
 			if (payload?.safetyProfile) {
 				emergencyBloodType = payload.safetyProfile.blood_type ?? '';

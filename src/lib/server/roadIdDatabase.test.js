@@ -471,6 +471,42 @@ test(
 			);
 			assert.equal(userBCrud.split('\n').at(-1), 'O+|Sam Diaz:+16025550188');
 
+			// Column-scoped authenticated upsert omitting full_name/phone and claim_road_id_code on
+			// legacy whitespace-only overrides preserve responder overrides without clobbering
+			runSync(
+				testDbUrl,
+				`
+				insert into public.qr_codes (code) values ('WSPACE01');
+				begin;
+				set local role authenticated;
+				select set_config('request.jwt.claim.sub', '${userB}', true);
+				update public.road_id_profiles set full_name = '   ', phone = '  \t ' where user_id = '${userB}';
+				insert into public.road_id_profiles (user_id, blood_type)
+				values ('${userB}', 'AB+')
+				on conflict (user_id) do update
+				set blood_type = excluded.blood_type;
+				commit;
+				`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('WSPACE01', '${userB}', 'Jordan Seed', '+16025550102');`
+				),
+				'claimed'
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>') || '|' || coalesce(blood_type, '') from public.road_id_profiles where user_id = '${userB}';`
+				),
+				'||AB+'
+			);
+			runSync(
+				testDbUrl,
+				`set role service_role; select public.unlink_road_id_code('WSPACE01', '${userB}');`
+			);
+
 			// User A cannot see or insert contacts for User B
 			const crossUserVisible = runSync(
 				testDbUrl,

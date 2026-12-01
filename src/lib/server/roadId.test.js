@@ -1034,6 +1034,70 @@ test('/profile/+page.server.js sets claimedCode to null when ?claimed= is unowne
 		url: new URL('https://3fp.org/profile?claimed=OWNED123')
 	});
 	assert.equal(ownedLoad.claimedCode, 'OWNED123');
+	assert.equal(ownedLoad.roadIdProfile?.has_explicit_name, false);
+	assert.equal(ownedLoad.roadIdProfile?.has_explicit_phone, false);
+
+	// Legacy whitespace-only overrides on road_id_profiles trim to "" while retaining has_explicit_* = true
+	globalThis.__profileLoadTestCtx = {
+		user: { id: 'user-ws', email: 'maya@3fp.org', user_metadata: { full_name: 'Maya Chen' } },
+		supabase: {
+			from(/** @type {string} */ table) {
+				return {
+					select() {
+						return this;
+					},
+					eq() {
+						return this;
+					},
+					order() {
+						return this;
+					},
+					maybeSingle() {
+						if (table === 'profiles') {
+							return Promise.resolve({
+								data: {
+									id: 2,
+									user_id: 'user-ws',
+									full_name: 'Maya Chen',
+									email: 'maya@3fp.org',
+									phone: '+14805550101',
+									metadata: {}
+								},
+								error: null
+							});
+						}
+						if (table === 'road_id_profiles') {
+							return Promise.resolve({
+								data: {
+									user_id: 'user-ws',
+									full_name: '   ',
+									phone: ' \t ',
+									blood_type: 'O+',
+									allergies: 'Latex',
+									medication: ''
+								},
+								error: null
+							});
+						}
+						return Promise.resolve({ data: null, error: null });
+					},
+					then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+						return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+					}
+				};
+			}
+		}
+	};
+	const whitespaceLoad = await profileServer.load({
+		cookies: {},
+		url: new URL('https://3fp.org/profile')
+	});
+	assert.equal(whitespaceLoad.profile?.full_name, 'Maya Chen');
+	assert.equal(whitespaceLoad.profile?.phone, '+14805550101');
+	assert.equal(whitespaceLoad.roadIdProfile?.full_name, '');
+	assert.equal(whitespaceLoad.roadIdProfile?.phone, '');
+	assert.equal(whitespaceLoad.roadIdProfile?.has_explicit_name, true);
+	assert.equal(whitespaceLoad.roadIdProfile?.has_explicit_phone, true);
 });
 
 /**
@@ -1443,4 +1507,156 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(afterLogout.emergencyContacts.length, 0);
 	assert.equal(afterLogout.linkedCodes.length, 0);
 	assert.equal(afterLogout.claimedNoticeCode, null);
+
+	// 4. Legacy whitespace-only overrides ("   ", "\t") stay explicit clears through initial load,
+	//    session rehydration (null -> user), and unified saveProfile without submitting inherited identity
+	/** @type {{ method: string, url: string, body: any }[]} */
+	const wsRequests = [];
+	const wsFetch = async (/** @type {string} */ url, /** @type {RequestInit} */ options = {}) => {
+		const method = options.method || 'GET';
+		const parsed = options.body ? JSON.parse(String(options.body)) : null;
+		wsRequests.push({ method, url: String(url), body: parsed });
+		return new Response(
+			JSON.stringify({
+				profile: {
+					user_id: 'user-ws',
+					full_name: parsed?.full_name ?? 'Maya Chen',
+					phone: '+14805550101'
+				},
+				roadIdProfile: {
+					user_id: 'user-ws',
+					full_name: '',
+					phone: '',
+					has_explicit_name: true,
+					has_explicit_phone: true,
+					blood_type: 'A+',
+					allergies: '',
+					medication: ''
+				},
+				safetyProfile: { blood_type: 'A+', allergies: '', medication: '' },
+				emergencyContacts: []
+			}),
+			{ status: 200 }
+		);
+	};
+
+	const initialWhitespaceHarness = createProfilePageHarness(
+		{
+			currentUser: {
+				id: 'user-ws',
+				email: 'maya@3fp.org',
+				user_metadata: { full_name: 'Maya Chen' }
+			},
+			profile: { full_name: 'Maya Chen', phone: '+14805550101', avatar_url: '', bio: '' },
+			roadIdProfile: {
+				user_id: 'user-ws',
+				full_name: '   ',
+				phone: ' \t\n ',
+				has_explicit_name: true,
+				has_explicit_phone: true,
+				blood_type: 'A+',
+				allergies: '',
+				medication: ''
+			},
+			emergencyContacts: [],
+			claimedCodes: ['WSBAND01'],
+			linkedCodes: [{ code: 'WSBAND01', created_at: null }],
+			claimedCode: null
+		},
+		wsFetch
+	);
+	assert.equal(initialWhitespaceHarness.api.getState().fullName, 'Maya Chen');
+	assert.equal(initialWhitespaceHarness.api.getState().emergencyFullName, '');
+	assert.equal(initialWhitespaceHarness.api.getState().emergencyPhone, '');
+	assert.equal(initialWhitespaceHarness.api.getState().emergencyNameOverridden, true);
+	assert.equal(initialWhitespaceHarness.api.getState().emergencyPhoneOverridden, true);
+
+	await initialWhitespaceHarness.api.saveProfile();
+	assert.equal(wsRequests.length, 1);
+	assert.equal(wsRequests[0].body.full_name, 'Maya Chen');
+	assert.equal(wsRequests[0].body.safety.full_name, '');
+	assert.equal(wsRequests[0].body.safety.phone, '');
+
+	// Session rehydration from signed-out initial state -> signed-in with raw legacy whitespace-only overrides
+	// (plus partial whitespace-only name override + unset null phone)
+	wsRequests.length = 0;
+	const rehydratedWhitespaceHarness = createProfilePageHarness(
+		{
+			currentUser: null,
+			profile: null,
+			roadIdProfile: null,
+			emergencyContacts: [],
+			claimedCodes: [],
+			linkedCodes: [],
+			claimedCode: null
+		},
+		wsFetch
+	);
+	rehydratedWhitespaceHarness.updateData({
+		currentUser: {
+			id: 'user-ws',
+			email: 'maya@3fp.org',
+			user_metadata: { full_name: 'Maya Chen' }
+		},
+		profile: { full_name: 'Maya Chen', phone: '+14805550101', avatar_url: '', bio: '' },
+		roadIdProfile: {
+			user_id: 'user-ws',
+			full_name: '   ',
+			phone: '   ',
+			blood_type: 'A+',
+			allergies: '',
+			medication: ''
+		},
+		emergencyContacts: [],
+		claimedCodes: ['WSBAND01'],
+		linkedCodes: [{ code: 'WSBAND01', created_at: null }],
+		claimedCode: null
+	});
+	const rehydratedState = rehydratedWhitespaceHarness.api.getState();
+	assert.equal(rehydratedState.fullName, 'Maya Chen');
+	assert.equal(rehydratedState.emergencyFullName, '');
+	assert.equal(rehydratedState.emergencyPhone, '');
+	assert.equal(rehydratedState.emergencyNameOverridden, true);
+	assert.equal(rehydratedState.emergencyPhoneOverridden, true);
+
+	await rehydratedWhitespaceHarness.api.saveProfile();
+	assert.equal(wsRequests.length, 1);
+	assert.equal(wsRequests[0].body.safety.full_name, '');
+	assert.equal(wsRequests[0].body.safety.phone, '');
+
+	// Partial legacy whitespace override (full_name: '   ', phone: null) rehydrates with name overridden ("")
+	// and phone unset (inheriting account phone and omitting safety.phone on saveProfile)
+	wsRequests.length = 0;
+	rehydratedWhitespaceHarness.updateData({
+		currentUser: {
+			id: 'user-ws-partial',
+			email: 'alex@3fp.org',
+			user_metadata: { full_name: 'Alex Diaz' }
+		},
+		profile: { full_name: 'Alex Diaz', phone: '+16025550177', avatar_url: '', bio: '' },
+		roadIdProfile: {
+			user_id: 'user-ws-partial',
+			full_name: '   ',
+			phone: null,
+			has_explicit_name: true,
+			has_explicit_phone: false,
+			blood_type: 'B+',
+			allergies: '',
+			medication: ''
+		},
+		emergencyContacts: [],
+		claimedCodes: [],
+		linkedCodes: [],
+		claimedCode: null
+	});
+	const partialRehydrated = rehydratedWhitespaceHarness.api.getState();
+	assert.equal(partialRehydrated.emergencyFullName, '');
+	assert.equal(partialRehydrated.emergencyNameOverridden, true);
+	assert.equal(partialRehydrated.emergencyPhone, '(602) 555-0177');
+	assert.equal(partialRehydrated.emergencyPhoneOverridden, false);
+
+	await rehydratedWhitespaceHarness.api.saveProfile();
+	assert.equal(wsRequests.length, 1);
+	assert.equal(wsRequests[0].body.safety.full_name, '');
+	assert.equal('phone' in wsRequests[0].body.safety, false);
 });

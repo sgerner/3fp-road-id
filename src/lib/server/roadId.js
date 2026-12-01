@@ -44,7 +44,7 @@ export function formatPublicResponderProfile(profile, isOwner = false) {
 	if (!profile || typeof profile !== 'object') return null;
 	return {
 		full_name: maskEmailFullName(profile.full_name),
-		phone: profile.phone ?? '',
+		phone: String(profile.phone ?? '').trim(),
 		blood_type: profile.blood_type ?? '',
 		allergies: profile.allergies ?? '',
 		medication: profile.medication ?? '',
@@ -94,7 +94,7 @@ export async function loadUserRoadIdBundle(supabase, userId) {
 			? {
 					user_id: profileRes.data.user_id,
 					full_name: maskEmailFullName(profileRes.data.full_name),
-					phone: profileRes.data.phone ?? '',
+					phone: String(profileRes.data.phone ?? '').trim(),
 					blood_type: profileRes.data.blood_type ?? '',
 					allergies: profileRes.data.allergies ?? '',
 					medication: profileRes.data.medication ?? '',
