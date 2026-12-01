@@ -20,17 +20,26 @@
 
 .accessible-map-shell .leaflet-bar a,
 .accessible-map-shell .leaflet-touch .leaflet-bar a {
-	min-width: 32px;
-	min-height: 32px;
-	width: 32px;
-	height: 32px;
-	line-height: 28px;
+	min-width: 44px;
+	min-height: 44px;
+	width: 44px;
+	height: 44px;
+	line-height: 40px;
 	border-radius: 0;
 	background-color: #ffffff;
 	color: #09090b;
 	font-weight: 900;
 	border-bottom: 2px solid #09090b;
 	text-decoration: none;
+}
+
+.accessible-map-shell.is-widget-map .leaflet-bar a,
+.accessible-map-shell.is-widget-map .leaflet-touch .leaflet-bar a {
+	min-width: 32px;
+	min-height: 32px;
+	width: 32px;
+	height: 32px;
+	line-height: 28px;
 }
 
 .accessible-map-shell .leaflet-bar a:last-child,
@@ -67,10 +76,10 @@
 
 /* Interactive HTML button pins */
 .accessible-map-shell .map-pin-btn {
-	min-width: 34px;
-	min-height: 34px;
-	width: 34px;
-	height: 34px;
+	min-width: 44px;
+	min-height: 44px;
+	width: 44px;
+	height: 44px;
 	padding: 0;
 	border-radius: 0;
 	border: 2px solid #09090b;
@@ -84,6 +93,13 @@
 	transition:
 		background-color 120ms ease,
 		color 120ms ease;
+}
+
+.accessible-map-shell .map-pin-btn.map-pin-btn-widget {
+	min-width: 32px;
+	min-height: 32px;
+	width: 32px;
+	height: 32px;
 }
 
 .accessible-map-shell .map-pin-btn.has-custom-accent {
@@ -115,10 +131,10 @@
 
 /* Interactive HTML cluster buttons */
 .accessible-map-shell .map-cluster-btn {
-	min-width: 40px;
-	min-height: 40px;
-	width: 40px;
-	height: 40px;
+	min-width: 44px;
+	min-height: 44px;
+	width: 44px;
+	height: 44px;
 	padding: 0 4px;
 	border-radius: 0;
 	border: 3px solid #09090b;
@@ -136,6 +152,13 @@
 	transition:
 		background-color 120ms ease,
 		color 120ms ease;
+}
+
+.accessible-map-shell .map-cluster-btn.map-cluster-btn-widget {
+	min-width: 36px;
+	min-height: 36px;
+	width: 36px;
+	height: 36px;
 }
 
 .accessible-map-shell .map-cluster-btn:hover {

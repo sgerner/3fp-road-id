@@ -161,9 +161,9 @@
 	) {
 		const PinIcon = L.Icon.extend({
 			options: {
-				className: 'map-pin-btn',
-				iconSize: variant === 'widget' ? [32, 32] : [36, 36],
-				iconAnchor: variant === 'widget' ? [16, 16] : [18, 18]
+				className: variant === 'widget' ? 'map-pin-btn map-pin-btn-widget' : 'map-pin-btn',
+				iconSize: variant === 'widget' ? [32, 32] : [44, 44],
+				iconAnchor: variant === 'widget' ? [16, 16] : [22, 22]
 			},
 			createIcon(this: { _setIconStyles: (el: HTMLElement, name: string) => void }) {
 				const btn = document.createElement('button');
@@ -171,6 +171,9 @@
 				const isSelected = selectedId === opts.itemId;
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-pin-btn');
+				if (variant === 'widget') {
+					btn.classList.add('map-pin-btn-widget');
+				}
 				if (opts.accentColor) {
 					btn.classList.add('has-custom-accent');
 					btn.style.setProperty('--pin-accent', opts.accentColor);
@@ -196,15 +199,19 @@
 		const label = formatClusterAriaLabel(count, itemNounSingular, itemNounPlural);
 		const ClusterIcon = L.Icon.extend({
 			options: {
-				className: 'map-cluster-btn',
-				iconSize: [40, 40],
-				iconAnchor: [20, 20]
+				className:
+					variant === 'widget' ? 'map-cluster-btn map-cluster-btn-widget' : 'map-cluster-btn',
+				iconSize: variant === 'widget' ? [36, 36] : [44, 44],
+				iconAnchor: variant === 'widget' ? [18, 18] : [22, 22]
 			},
 			createIcon(this: { _setIconStyles: (el: HTMLElement, name: string) => void }) {
 				const btn = document.createElement('button');
 				btn.type = 'button';
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-cluster-btn');
+				if (variant === 'widget') {
+					btn.classList.add('map-cluster-btn-widget');
+				}
 				btn.setAttribute('aria-label', label);
 				// Prevent duplicate activation on Enter when native button dispatches click
 				btn.addEventListener('keypress', (event) => {
@@ -478,7 +485,7 @@
 						rel={selectedItem.external ? 'noopener noreferrer' : undefined}
 						class={variant === 'widget'
 							? 'widget-inspector-cta'
-							: 'bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-9 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline'}
+							: 'bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline'}
 					>
 						<span>{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
 						{#if selectedItem.external}
@@ -491,7 +498,7 @@
 						type="button"
 						class={variant === 'widget'
 							? 'widget-inspector-clear'
-							: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition'}
+							: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition'}
 						aria-label={`Clear selected ${itemNounSingular}: ${selectedItem.title}`}
 						onclick={() => (selectedId = null)}
 					>
@@ -542,7 +549,7 @@
 		{scrollWheelZoom}
 		center={defaultCenter}
 		zoom={defaultZoom}
-		{shellClass}
+		shellClass={`${variant === 'widget' ? 'is-widget-map ' : ''}${shellClass}`.trim()}
 		{canvasClass}
 		onReady={handleInlineReady}
 	>
@@ -557,7 +564,7 @@
 		{scrollWheelZoom}
 		center={defaultCenter}
 		zoom={defaultZoom}
-		{shellClass}
+		shellClass={`${variant === 'widget' ? 'is-widget-map ' : ''}${shellClass}`.trim()}
 		{canvasClass}
 		onReady={handleInlineReady}
 	>
@@ -591,7 +598,7 @@
 				<button
 					bind:this={modalCloseBtn}
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 cursor-pointer items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition"
 					onclick={closeExpandedModal}
 				>
 					<IconMinimize2 class="h-4 w-4" aria-hidden="true" />

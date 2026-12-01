@@ -78,10 +78,15 @@ async function getGroupsHarness() {
 					let currentUrl = $state(new URL(globalThis.location?.href ?? 'http://127.0.0.1/groups'));
 					/** @type {any} */
 					let currentNavigatingTo = $state(null);
+					/** @type {Record<string, any>} */
+					let currentPageData = $state({});
 
 					export const page = {
 						get url() {
 							return currentUrl;
+						},
+						get data() {
+							return currentPageData;
 						}
 					};
 
@@ -94,6 +99,11 @@ async function getGroupsHarness() {
 					/** @param {string | URL} nextUrl */
 					export function __setCurrentUrl(nextUrl) {
 						currentUrl = new URL(String(nextUrl), globalThis.location?.origin ?? 'http://127.0.0.1');
+					}
+
+					/** @param {Record<string, any>} nextData */
+					export function __setCurrentPageData(nextData) {
+						currentPageData = nextData ?? {};
 					}
 
 					/** @param {any} target */
@@ -139,6 +149,7 @@ async function getGroupsHarness() {
 						for (const cb of beforeCbs) cb(nav);
 						__setCurrentUrl(window.location.href);
 						window.__SYNC_GROUPS_DATA?.(new URL(window.location.href));
+						window.__SYNC_RIDE_DATA?.(new URL(window.location.href));
 						for (const cb of afterCbs) cb(nav);
 					});
 				}
@@ -163,6 +174,7 @@ async function getGroupsHarness() {
 					}
 					__setCurrentUrl(nextUrl);
 					window.__SYNC_GROUPS_DATA?.(nextUrl);
+					window.__SYNC_RIDE_DATA?.(nextUrl);
 					__setNavigatingTo(null);
 					for (const cb of afterCbs) cb(nav);
 				}
@@ -242,6 +254,279 @@ async function getGroupsHarness() {
 					target: document.getElementById('app')
 				});
 				window.__TEST_READY = true;
+			`,
+			'virtual:RideHarnessShell.svelte': `
+				<script>
+					import RideLayout from '/src/routes/ride/+layout.svelte';
+					import RidePage from '/src/routes/ride/+page.svelte';
+					import { parseRideUrlState } from '/src/lib/url/directoryUrlState.js';
+					import { __setCurrentPageData, __setCurrentUrl } from 'virtual:KitState.svelte';
+
+					let { ssrUrl = '' } = $props();
+
+					const LIMIT = 24;
+					const DIFFICULTY_OPTIONS = [
+						'Beginner',
+						'Casual',
+						'Challenging',
+						'Expert',
+						'Uncategorized'
+					];
+					const CUSTOM_PHOTO_CHALLENGING =
+						'data:image/svg+xml;utf8,' +
+						encodeURIComponent(
+							'<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#171717"/><rect x="0" y="380" width="800" height="120" fill="#ffd600"/><text x="48" y="210" fill="#fafafa" font-family="sans-serif" font-size="44" font-weight="900">SONORAN DAWN CLIMB</text></svg>'
+						);
+					const CUSTOM_PHOTO_CASUAL =
+						'data:image/svg+xml;utf8,' +
+						encodeURIComponent(
+							'<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#1f1638"/><rect x="0" y="380" width="800" height="120" fill="#f50057"/><text x="48" y="210" fill="#fafafa" font-family="sans-serif" font-size="44" font-weight="900">CANAL COFFEE ROLL</text></svg>'
+						);
+
+					const ALL_RIDES = Array.from({ length: 964 }, (_, idx) => {
+						const num = idx + 1;
+						const isCasual = idx === 1 || idx === 4;
+						const diffName = isCasual
+							? 'Casual'
+							: idx % 5 === 0
+								? 'Uncategorized'
+								: idx % 2 === 0
+									? 'Challenging'
+									: 'Beginner';
+						const discName = idx % 4 === 0 ? 'Uncategorized' : idx % 3 === 0 ? 'Gravel' : 'Road';
+						const isClub1 = idx % 3 === 0;
+						const start = new Date(Date.UTC(2026, 11, (idx % 20) + 2, 15, 30, 0));
+						const end = new Date(start.getTime() + 2 * 3600_000);
+						const customImg =
+							idx === 2
+								? [CUSTOM_PHOTO_CHALLENGING]
+								: idx === 4
+									? [CUSTOM_PHOTO_CASUAL]
+									: [];
+						return {
+							id: \`ride-\${num}\`,
+							slug: \`desert-ride-\${num}\`,
+							title:
+								idx === 1
+									? 'Tempe Gravel Social'
+									: idx === 2
+										? 'Sonoran Dawn Climb'
+										: idx === 4
+											? 'Canal Coffee Roll'
+											: \`Community Peloton \${String(num).padStart(3, '0')}\`,
+							summary: 'Steady group ride welcoming local riders with mid-route water regroup.',
+							timezone: 'America/Phoenix',
+							hostUserId: idx === 5 ? null : \`user-\${num}\`,
+							hostGroupId: isClub1 ? 'group-1' : null,
+							startLocationName: isClub1 ? 'Tempe Beach Park' : 'Papago Park Ramada',
+							startLocationAddress: isClub1
+								? '80 W Rio Salado Pkwy, Tempe, AZ'
+								: '625 N Galvin Pkwy, Phoenix, AZ',
+							country: 'US',
+							state_region: 'AZ',
+							city: isClub1 ? 'Tempe' : 'Phoenix',
+							lat: 33.4255 + (idx % 8) * 0.012,
+							lng: -111.94 - (idx % 8) * 0.012,
+							nextOccurrenceStart: start.toISOString(),
+							nextOccurrenceEnd: end.toISOString(),
+							recurrenceEnabled: idx % 4 === 0,
+							group: isClub1
+								? {
+										id: 'group-1',
+										slug: 'spokes-club-1',
+										name: 'Spokes Club 1',
+										city: 'Tempe',
+										state_region: 'AZ',
+										country: 'US'
+									}
+								: null,
+							imageUrls: customImg,
+							hasDefaultOnly: idx === 0,
+							rideDetails: {
+								participant_visibility: idx === 3 ? 'private' : 'public',
+								estimated_distance_miles: 24,
+								estimated_duration_minutes: 95,
+								elevation_gain_feet: idx % 2 === 0 ? 640 : null
+							},
+							difficultyLevels: [{ id: idx + 1, name: diffName, slug: diffName.toLowerCase() }],
+							ridingDisciplines: [{ id: idx + 1, name: discName, slug: discName.toLowerCase() }]
+						};
+					});
+
+					function buildRideDataForUrl(urlInput) {
+						const fallbackOrigin =
+							typeof window !== 'undefined' ? window.location.origin : 'https://3fp.org';
+						const urlObj = new URL(urlInput || 'https://3fp.org/ride', fallbackOrigin);
+						const parsed = parseRideUrlState(urlObj.searchParams, {
+							difficultyOptions: DIFFICULTY_OPTIONS
+						});
+						const filtered = ALL_RIDES.filter((r) => {
+							if (
+								parsed.difficulty !== 'all' &&
+								r.difficultyLevels[0]?.name.toLowerCase() !== parsed.difficulty.toLowerCase()
+							) {
+								return false;
+							}
+							if (parsed.needsHost && (r.hostUserId || r.hostGroupId)) return false;
+							if (parsed.host_group_id && r.hostGroupId !== parsed.host_group_id) return false;
+							if (parsed.country && r.country !== parsed.country) return false;
+							if (
+								parsed.state_region &&
+								r.state_region.toLowerCase() !== parsed.state_region.toLowerCase()
+							) {
+								return false;
+							}
+							if (parsed.city && r.city.toLowerCase() !== parsed.city.toLowerCase()) {
+								return false;
+							}
+							if (parsed.q) {
+								const hay = \`\${r.title} \${r.summary} \${r.startLocationName} \${r.ridingDisciplines[0]?.name ?? ''}\`.toLowerCase();
+								if (!hay.includes(parsed.q.toLowerCase())) return false;
+							}
+							return true;
+						});
+
+						const defaultMonth = '2026-12';
+						const activeMonth = parsed.month || defaultMonth;
+						const totalPages = Math.max(1, Math.ceil(filtered.length / LIMIT));
+						const clampedPage = Math.min(Math.max(1, parsed.page), totalPages);
+						const offset = (clampedPage - 1) * LIMIT;
+
+						const featuredCandidate = filtered.find((r) => r.imageUrls.length > 0) ?? null;
+						const featuredRide = featuredCandidate
+							? {
+									id: featuredCandidate.id,
+									title: featuredCandidate.title,
+									slug: featuredCandidate.slug,
+									timezone: featuredCandidate.timezone,
+									startLocationName: featuredCandidate.startLocationName,
+									nextOccurrenceStart: featuredCandidate.nextOccurrenceStart,
+									nextOccurrenceEnd: featuredCandidate.nextOccurrenceEnd,
+									imageUrls: featuredCandidate.imageUrls,
+									group: featuredCandidate.group
+								}
+							: null;
+
+						const pageRides =
+							parsed.view === 'list'
+								? filtered.slice(offset, offset + LIMIT).map(({ lat, lng, country, state_region, city, hasDefaultOnly, ...card }) => card)
+								: [];
+
+						const calendarEvents =
+							parsed.view === 'calendar'
+								? activeMonth === '2026-12'
+									? filtered.slice(0, 18).map((r) => ({
+											id: r.id,
+											occurrenceId: \`\${r.id}-dec\`,
+											slug: r.slug,
+											title: r.title,
+											timezone: r.timezone,
+											nextOccurrenceStart: r.nextOccurrenceStart,
+											nextOccurrenceEnd: r.nextOccurrenceEnd
+										}))
+									: activeMonth === '2027-01'
+										? filtered.slice(0, 4).map((r, i) => ({
+												id: r.id,
+												occurrenceId: \`\${r.id}-jan\`,
+												slug: r.slug,
+												title: \`January Series: \${r.title}\`,
+												timezone: r.timezone,
+												nextOccurrenceStart: new Date(Date.UTC(2027, 0, 10 + i, 16, 0, 0)).toISOString(),
+												nextOccurrenceEnd: new Date(Date.UTC(2027, 0, 10 + i, 18, 0, 0)).toISOString()
+											}))
+										: []
+								: [];
+
+						const mapPoints =
+							parsed.view === 'map'
+								? filtered.slice(0, 30).map((r) => ({
+										id: r.id,
+										slug: r.slug,
+										title: r.title,
+										timezone: r.timezone,
+										startLocationName: r.startLocationName,
+										startLatitude: r.lat,
+										startLongitude: r.lng,
+										nextOccurrenceStart: r.nextOccurrenceStart,
+										nextOccurrenceEnd: r.nextOccurrenceEnd,
+										groupName: r.group?.name ?? '',
+										badge:
+											r.difficultyLevels[0]?.name !== 'Uncategorized'
+												? r.difficultyLevels[0]?.name ?? ''
+												: ''
+									}))
+								: [];
+
+						const nextData = {
+							rides: pageRides,
+							calendarEvents,
+							mapPoints,
+							featuredRide,
+							difficultyOptions: DIFFICULTY_OPTIONS,
+							activeHostGroup:
+								parsed.host_group_id === 'group-1'
+									? {
+											id: 'group-1',
+											slug: 'spokes-club-1',
+											name: 'Spokes Club 1',
+											city: 'Tempe',
+											state_region: 'AZ',
+											country: 'US'
+										}
+									: null,
+							totalRides: filtered.length,
+							filters: {
+								q: parsed.q,
+								difficulty: parsed.difficulty,
+								needsHost: parsed.needsHost,
+								host_group_id: parsed.host_group_id,
+								country: parsed.country,
+								state_region: parsed.state_region,
+								city: parsed.city,
+								sort: parsed.sort || 'date',
+								view: parsed.view,
+								page: clampedPage,
+								limit: LIMIT,
+								month: activeMonth
+							},
+							activeMonth,
+							defaultMonth,
+							proximityActive: false,
+							proximityFallback: false,
+							proximityLabel: '',
+							proximitySource: null,
+							visitorHasLocalScope: true,
+							currentUser: { id: 'rider-test-1' }
+						};
+						__setCurrentUrl(urlObj);
+						__setCurrentPageData(nextData);
+						return nextData;
+					}
+
+					const initialHref =
+						ssrUrl || (typeof window !== 'undefined' ? window.location.href : 'https://3fp.org/ride');
+					let data = $state(buildRideDataForUrl(initialHref));
+					if (typeof window !== 'undefined') {
+						window.__SYNC_RIDE_DATA = (nextUrl) => {
+							data = buildRideDataForUrl(nextUrl);
+						};
+						window.__GET_RIDE_DATA = () => data;
+					}
+				</script>
+
+				<RideLayout>
+					<RidePage {data} />
+				</RideLayout>
+			`,
+			'virtual:ride-page-entry': `
+				import { mount } from 'svelte';
+				import '/src/app.css';
+				import RideHarnessShell from 'virtual:RideHarnessShell.svelte';
+
+				mount(RideHarnessShell, {
+					target: document.getElementById('app')
+				});
+				window.__TEST_READY = true;
 			`
 		};
 
@@ -272,7 +557,11 @@ async function getGroupsHarness() {
 				}
 			},
 			optimizeDeps: {
-				entries: ['src/routes/groups/+page.svelte']
+				entries: [
+					'src/routes/groups/+page.svelte',
+					'src/routes/ride/+layout.svelte',
+					'src/routes/ride/+page.svelte'
+				]
 			},
 			plugins: [
 				{
@@ -298,7 +587,41 @@ async function getGroupsHarness() {
 		handleRequest = async (req, res) => {
 			try {
 				const url = new URL(req.url || '/', 'http://127.0.0.1');
-				if (url.pathname === '/groups') {
+				if (url.pathname === '/ride/ssr') {
+					const [{ render }, { default: RideHarnessShell }, kitState] = await Promise.all([
+						vite.ssrLoadModule('svelte/server'),
+						vite.ssrLoadModule('virtual:RideHarnessShell.svelte'),
+						vite.ssrLoadModule('virtual:KitState.svelte')
+					]);
+					const ssrTargetUrl = new URL(`/ride${url.search}`, 'https://3fp.org');
+					kitState.__setCurrentUrl(ssrTargetUrl);
+					const rendered = render(RideHarnessShell, {
+						props: { ssrUrl: ssrTargetUrl.toString() }
+					});
+					const pageDataPayload = kitState.page.data;
+					const ssrHtml = `<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="stylesheet" href="/_app/immutable/assets/0.css" />
+	${rendered.head}
+</head>
+<body>
+	<div class="min-h-dvh app-shell">
+		<main id="app">${rendered.body}</main>
+	</div>
+	<script>window.__SVELTEKIT_DATA__ = ${JSON.stringify(pageDataPayload)};</script>
+</body>
+</html>`;
+					res.statusCode = 200;
+					res.setHeader('content-type', 'text/html; charset=utf-8');
+					res.end(ssrHtml);
+					return;
+				}
+				if (url.pathname === '/groups' || url.pathname === '/ride') {
+					const entryModule =
+						url.pathname === '/ride' ? 'virtual:ride-page-entry' : 'virtual:groups-page-entry';
 					const rawHtml = `<!doctype html>
 <html lang="en" data-theme="3fp" class="dark">
 <head>
@@ -311,7 +634,7 @@ async function getGroupsHarness() {
 		<header style="position:sticky;top:0;z-index:60;height:64px;background:#0a0a0a"></header>
 		<main style="padding:1rem" id="app"></main>
 	</div>
-	<script type="module" src="/@id/__x00__virtual:groups-page-entry"></script>
+	<script type="module" src="/@id/__x00__${entryModule}"></script>
 </body>
 </html>`;
 					const html = await vite.transformIndexHtml(url.pathname, rawHtml);
@@ -387,6 +710,41 @@ test('parseRideUrlState and applyRideUrlState round-trip state and omit defaults
 	assert.equal(parsed.page, 3);
 	assert.equal(parsed.month, '2027-02');
 	assert.equal(formatMonthParam(parsed.monthDate), '2027-02');
+
+	// Preserves host_group_id, country, state_region, city, sort, and view during search updates
+	const clubShareUrl =
+		'https://3fp.org/ride?host_group_id=club-1&country=us&state_region=AZ&city=Tempe&sort=name&view=map';
+	const clubState = parseRideUrlState(new URL(clubShareUrl).searchParams);
+	assert.equal(clubState.host_group_id, 'club-1');
+	assert.equal(clubState.country, 'US');
+	assert.equal(clubState.state_region, 'AZ');
+	assert.equal(clubState.city, 'Tempe');
+	assert.equal(clubState.sort, 'name');
+	assert.equal(clubState.view, 'map');
+
+	const refinedClubUrl = applyRideUrlState(clubShareUrl, {
+		...clubState,
+		q: 'gravel',
+		page: 1
+	});
+	assert.equal(
+		refinedClubUrl.toString(),
+		'https://3fp.org/ride?host_group_id=club-1&country=US&state_region=AZ&city=Tempe&sort=name&view=map&q=gravel'
+	);
+
+	// Resetting filters clears host_group_id, location, and search while keeping view=map or view=calendar
+	const resetMapUrl = applyRideUrlState(refinedClubUrl, {
+		view: clubState.view
+	});
+	assert.equal(resetMapUrl.toString(), 'https://3fp.org/ride?view=map');
+
+	const resetCalendarUrl = applyRideUrlState(
+		'https://3fp.org/ride?q=climb&difficulty=Casual&host_group_id=club-1&country=US&view=calendar',
+		{
+			view: 'calendar'
+		}
+	);
+	assert.equal(resetCalendarUrl.toString(), 'https://3fp.org/ride?view=calendar');
 });
 
 test('buildRideApiSearchParams forwards filter params while ignoring UI-only params', () => {
@@ -401,6 +759,15 @@ test('buildRideApiSearchParams forwards filter params while ignoring UI-only par
 	assert.equal(
 		buildRideApiSearchParams(withFilters).toString(),
 		'search=desert+loop&difficulty=Casual&needs_host=1'
+	);
+
+	const withClubAndLocation = new URLSearchParams(
+		'host_group_id=club-9&country=us&state_region=CO&city=Boulder&view=map'
+	);
+	assert.equal(hasServerRideFilterParams(withClubAndLocation), true);
+	assert.equal(
+		buildRideApiSearchParams(withClubAndLocation).toString(),
+		'host_group_id=club-9&country=US&state_region=CO&city=Boulder'
 	);
 });
 
@@ -941,4 +1308,255 @@ test('mapGroupPointWithBadge and resolveGroupMapBadge populate badge from embedd
 		'Advocacy Organization'
 	);
 	assert.equal(resolveGroupMapBadge(fallbackPoint, groupTypes, {}), '');
+});
+
+test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Casual, preserves host_group_id and calendar/map views on Clear filters, and enforces single CTA, single count, and 44px map targets with zero /api/rides fetches', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const harness = await getGroupsHarness();
+		const context = await browser.newContext({
+			viewport: { width: 1280, height: 800 }
+		});
+		const page = await context.newPage();
+
+		/** @type {string[]} */
+		const apiRideRequests = [];
+		await page.route('**/*', async (route) => {
+			const reqUrl = route.request().url();
+			if (reqUrl.includes('/api/rides')) {
+				apiRideRequests.push(reqUrl);
+				await route.fulfill({ status: 500, body: 'Unexpected /api/rides client refetch' });
+				return;
+			}
+			if (
+				reqUrl.startsWith(harness.baseUrl) ||
+				reqUrl.startsWith('data:') ||
+				reqUrl.startsWith('blob:')
+			) {
+				await route.continue();
+				return;
+			}
+			await route.abort();
+		});
+
+		// 1. Verify true SSR HTML document + serialized page data for /ride (964 total rides, 24 summary cards) is well under 180 KB
+		const ssrRes = await fetch(`${harness.baseUrl}/ride/ssr`);
+		assert.equal(ssrRes.status, 200);
+		const ssrHtmlText = await ssrRes.text();
+		const ssrHtmlBytes = Buffer.byteLength(ssrHtmlText, 'utf8');
+		assert.ok(
+			ssrHtmlBytes < 180_000,
+			`expected SSR /ride HTML document + serialized data under 180 KB, got ${ssrHtmlBytes} bytes`
+		);
+
+		// Hydrate /ride in Chromium and verify single CTA, single count, zero default tags, custom-photo Next up
+		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		const initialAudit = await page.evaluate(() => {
+			const appMarkupBytes = new TextEncoder().encode(
+				document.getElementById('app')?.innerHTML ?? ''
+			).length;
+			const createLinks = Array.from(document.querySelectorAll('a[href="/ride/new"]')).map((el) =>
+				(el.textContent || '').trim()
+			);
+			const browseLinks = Array.from(
+				document.querySelectorAll('a[href="/ride"], a[href="#ride-list"]')
+			).map((el) => (el.textContent || '').trim());
+			const bodyText = document.body.innerText || '';
+			const cards = Array.from(document.querySelectorAll('#ride-list article'));
+			const heroLink = /** @type {HTMLAnchorElement | null} */ (
+				document.querySelector(
+					'section[aria-labelledby="ride-hero-heading"] a[href^="/ride/desert-ride-"]'
+				)
+			);
+			const heroImg = /** @type {HTMLImageElement | null} */ (
+				document.querySelector('section[aria-labelledby="ride-hero-heading"] img')
+			);
+			const countMatches = bodyText.match(/upcoming rides?/gi) ?? [];
+			const privateCardHasBadge = cards.some((card) =>
+				(card.textContent || '').includes('Private RSVP list')
+			);
+			const anyPublicRsvpBadge = cards.some((card) =>
+				(card.textContent || '').includes('Public RSVP list')
+			);
+			const anyUncategorizedOnCards = cards.some((card) =>
+				(card.textContent || '').toLowerCase().includes('uncategorized')
+			);
+			const anyDefaultRideImg = Array.from(document.querySelectorAll('img')).some((img) =>
+				(img.getAttribute('src') || '').includes('default-ride.webp')
+			);
+			return {
+				appMarkupBytes,
+				cardCount: cards.length,
+				createLinks,
+				browseLinks,
+				heroTitle: heroLink?.innerText ?? '',
+				heroHasCustomImg: Boolean(heroImg && !heroImg.src.includes('default-ride.webp')),
+				countMatchesCount: countMatches.length,
+				privateCardHasBadge,
+				anyPublicRsvpBadge,
+				anyUncategorizedOnCards,
+				anyDefaultRideImg
+			};
+		});
+
+		assert.ok(
+			initialAudit.appMarkupBytes < 180_000,
+			`expected hydrated #app markup under 180 KB, got ${initialAudit.appMarkupBytes} bytes`
+		);
+		assert.equal(initialAudit.cardCount, 24);
+		assert.deepEqual(initialAudit.createLinks, ['Create ride']);
+		assert.deepEqual(initialAudit.browseLinks, []);
+		assert.match(initialAudit.heroTitle, /Sonoran Dawn Climb/i);
+		assert.equal(initialAudit.heroHasCustomImg, true);
+		assert.equal(initialAudit.countMatchesCount, 1);
+		assert.equal(initialAudit.privateCardHasBadge, true);
+		assert.equal(initialAudit.anyPublicRsvpBadge, false);
+		assert.equal(initialAudit.anyUncategorizedOnCards, false);
+		assert.equal(initialAudit.anyDefaultRideImg, false);
+
+		// 2. Open /ride?difficulty=Casual directly -> all 5 canonical difficulty chips visible immediately + Next up scopes to Casual custom-photo ride
+		await page.goto(`${harness.baseUrl}/ride?difficulty=Casual`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		const casualAudit = await page.evaluate(() => {
+			const toolbar = document.querySelector('section[aria-label="Search and filter rides"]');
+			const chipLabels = Array.from(toolbar?.querySelectorAll('button') ?? []).map((b) =>
+				(b.textContent || '').trim()
+			);
+			const heroText =
+				document.querySelector('section[aria-labelledby="ride-hero-heading"]')?.textContent ?? '';
+			const cards = document.querySelectorAll('#ride-list article').length;
+			return { chipLabels, heroText, cards };
+		});
+		for (const level of [
+			'All levels',
+			'Beginner',
+			'Casual',
+			'Challenging',
+			'Expert',
+			'Uncategorized'
+		]) {
+			assert.ok(
+				casualAudit.chipLabels.includes(level),
+				`expected difficulty chip "${level}" on /ride?difficulty=Casual, got ${casualAudit.chipLabels.join(', ')}`
+			);
+		}
+		assert.equal(casualAudit.cards, 2);
+		assert.match(casualAudit.heroText, /Canal Coffee Roll/);
+		assert.equal(casualAudit.heroText.includes('Sonoran Dawn Climb'), false);
+
+		// 3. Visitor opens club ride link (/ride?host_group_id=group-1), refines by keyword, and clears filters in Calendar and Map views
+		await page.goto(`${harness.baseUrl}/ride?host_group_id=group-1`, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		const clubBannerText = await page.textContent('[aria-label="Active club filter"]');
+		assert.match(clubBannerText ?? '', /Riding with\s+Spokes Club 1/i);
+
+		await page.fill('input[aria-label="Search rides"]', 'Peloton');
+		await page.press('input[aria-label="Search rides"]', 'Enter');
+		await page.waitForFunction(() => window.location.search.includes('q=Peloton'));
+		assert.match(await page.evaluate(() => window.location.search), /host_group_id=group-1/);
+
+		// Switch to Calendar view, advance month, then Clear filters -> stays in Calendar view and clears club + search
+		await page.click('[aria-label="View mode"] button:has-text("Calendar")');
+		await page.waitForFunction(() => window.location.search.includes('view=calendar'));
+		await page.click('#ride-list button:has-text("Next")');
+		await page.waitForFunction(() => window.location.search.includes('month=2027-01'));
+		assert.match((await page.textContent('#ride-list')) ?? '', /January Series:/);
+
+		await page.click(
+			'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
+		);
+		await page.waitForFunction(() => window.location.search === '?view=calendar');
+		assert.equal(await page.locator('[aria-label="Active club filter"]').count(), 0);
+		assert.equal(
+			await page.getAttribute(
+				'[aria-label="View mode"] button:has-text("Calendar")',
+				'aria-pressed'
+			),
+			'true'
+		);
+
+		// Switch to Map view with a difficulty filter, verify 44x44px touch targets, then Clear filters -> stays in Map view
+		await page.click('[aria-label="View mode"] button:has-text("Map")');
+		await page.waitForFunction(() => window.location.search.includes('view=map'));
+		await page.click('section[aria-label="Search and filter rides"] button:has-text("Casual")');
+		await page.waitForFunction(
+			() =>
+				window.location.search.includes('view=map') &&
+				window.location.search.includes('difficulty=Casual')
+		);
+		await page.waitForSelector('.map-pin-btn, .map-cluster-btn');
+
+		const mapTouchAudit = await page.evaluate(() => {
+			const targets = Array.from(
+				document.querySelectorAll('.map-pin-btn, .map-cluster-btn, .leaflet-control-zoom a')
+			);
+			return targets.map((el) => {
+				const rect = el.getBoundingClientRect();
+				return {
+					label: el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName,
+					width: Math.round(rect.width),
+					height: Math.round(rect.height)
+				};
+			});
+		});
+		assert.ok(mapTouchAudit.length >= 3, 'expected map pins and zoom controls to mount');
+		for (const target of mapTouchAudit) {
+			assert.ok(
+				target.width >= 44 && target.height >= 44,
+				`expected >=44x44px map touch target for "${target.label}", got ${target.width}x${target.height}`
+			);
+		}
+
+		await page.click(
+			'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
+		);
+		await page.waitForFunction(() => window.location.search === '?view=map');
+		assert.equal(
+			await page.getAttribute('[aria-label="View mode"] button:has-text("Map")', 'aria-pressed'),
+			'true'
+		);
+
+		// 4. Mobile 375x667 viewport renders 16px+ filter inputs and zero /api/rides requests occurred throughout
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.click('[aria-label="View mode"] button:has-text("List")');
+		await page.waitForFunction(() => window.location.search === '');
+		const mobileInputs = await page.evaluate(() => {
+			const selectors = [
+				'input[aria-label="Search rides"]',
+				'select[aria-label="Country"]',
+				'input[aria-label="State or region"], select[aria-label="State or region"]',
+				'input[aria-label="City"]'
+			];
+			return selectors.map((sel) => {
+				const el = /** @type {HTMLElement} */ (document.querySelector(sel));
+				const rect = el.getBoundingClientRect();
+				return {
+					sel,
+					fontSize: parseFloat(getComputedStyle(el).fontSize),
+					height: Math.round(rect.height)
+				};
+			});
+		});
+		for (const item of mobileInputs) {
+			assert.ok(
+				item.fontSize >= 16,
+				`expected >=16px mobile input font on ${item.sel}, got ${item.fontSize}`
+			);
+			assert.ok(
+				item.height >= 44,
+				`expected >=44px mobile input height on ${item.sel}, got ${item.height}`
+			);
+		}
+
+		assert.deepEqual(apiRideRequests, []);
+		await context.close();
+	} finally {
+		await browser.close();
+	}
 });

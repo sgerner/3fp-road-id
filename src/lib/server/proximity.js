@@ -277,3 +277,57 @@ export function resolveGroupsDirectoryScope({ url, visitorLocation }) {
 		shouldSetPrivateNoStore
 	};
 }
+
+export function resolveRideDirectoryScope({ url, visitorLocation }) {
+	const searchParams = url?.searchParams;
+	const country = safeTrim(searchParams?.get('country')).toUpperCase();
+	const state_region = safeTrim(searchParams?.get('state_region') ?? searchParams?.get('region'));
+	const city = safeTrim(searchParams?.get('city'));
+	const host_group_id = safeTrim(
+		searchParams?.get('host_group_id') ?? searchParams?.get('hostGroupId')
+	);
+	const explicitSortRaw = safeTrim(searchParams?.get('sort')).toLowerCase();
+	const hasExplicitLocationParams = Boolean(
+		searchParams?.has('country') ||
+		searchParams?.has('state_region') ||
+		searchParams?.has('region') ||
+		searchParams?.has('city')
+	);
+	const hasLocalVisitor = Boolean(visitorLocation?.hasLocalScope);
+
+	const explicitSort =
+		explicitSortRaw === 'proximity' ||
+		explicitSortRaw === 'date' ||
+		explicitSortRaw === 'soonest' ||
+		explicitSortRaw === 'name'
+			? explicitSortRaw
+			: '';
+
+	const explicitNonProximitySort =
+		explicitSort === 'date' || explicitSort === 'soonest' || explicitSort === 'name';
+
+	const proximityActive =
+		hasLocalVisitor &&
+		!country &&
+		!state_region &&
+		!city &&
+		!host_group_id &&
+		!hasExplicitLocationParams &&
+		!explicitNonProximitySort;
+
+	const sort = proximityActive ? 'proximity' : explicitNonProximitySort ? explicitSort : 'date';
+	const shouldSetPrivateNoStore = proximityActive;
+
+	return {
+		country,
+		state_region,
+		city,
+		host_group_id,
+		sort,
+		proximityActive,
+		proximityLabel: proximityActive ? safeTrim(visitorLocation?.label) : '',
+		proximitySource: proximityActive ? (visitorLocation?.source ?? null) : null,
+		shouldSetPrivateNoStore,
+		visitorHasLocalScope: hasLocalVisitor
+	};
+}

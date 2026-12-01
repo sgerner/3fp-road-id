@@ -1,4 +1,5 @@
 const VALID_DIRECTORY_VIEWS = new Set(['list', 'calendar', 'map']);
+const VALID_RIDE_SORTS = new Set(['proximity', 'date', 'soonest', 'name']);
 const TRUTHY_PARAM_VALUES = new Set(['1', 'true', 'yes', 'on']);
 
 function safeTrim(value) {
@@ -113,10 +114,23 @@ export function hasServerRideFilterParams(searchParamsInput) {
 	const sp = asSearchParams(searchParamsInput);
 	const q = safeTrim(sp.get('q') ?? sp.get('search'));
 	const difficulty = safeTrim(sp.get('difficulty'));
-	const needsHost = coerceTruthyParam(sp.get('needsHost') ?? sp.get('needs_host'));
+	const hostParam = safeTrim(sp.get('host')).toLowerCase();
+	const needsHost =
+		coerceTruthyParam(sp.get('needsHost') ?? sp.get('needs_host')) ||
+		hostParam === 'unclaimed' ||
+		hostParam === 'needed';
 	const hostGroupId = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
+	const country = safeTrim(sp.get('country'));
+	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
+	const city = safeTrim(sp.get('city'));
 	return Boolean(
-		q || (difficulty && difficulty.toLowerCase() !== 'all') || needsHost || hostGroupId
+		q ||
+		(difficulty && difficulty.toLowerCase() !== 'all') ||
+		needsHost ||
+		hostGroupId ||
+		country ||
+		stateRegion ||
+		city
 	);
 }
 
@@ -128,13 +142,23 @@ export function buildRideApiSearchParams(searchParamsInput) {
 	const out = new URLSearchParams();
 	const q = safeTrim(sp.get('search') ?? sp.get('q'));
 	const difficulty = safeTrim(sp.get('difficulty'));
-	const needsHost = coerceTruthyParam(sp.get('needs_host') ?? sp.get('needsHost'));
+	const hostParam = safeTrim(sp.get('host')).toLowerCase();
+	const needsHost =
+		coerceTruthyParam(sp.get('needs_host') ?? sp.get('needsHost')) ||
+		hostParam === 'unclaimed' ||
+		hostParam === 'needed';
 	const hostGroupId = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
+	const country = safeTrim(sp.get('country')).toUpperCase();
+	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
+	const city = safeTrim(sp.get('city'));
 
 	if (q) out.set('search', q);
 	if (difficulty && difficulty.toLowerCase() !== 'all') out.set('difficulty', difficulty);
 	if (needsHost) out.set('needs_host', '1');
 	if (hostGroupId) out.set('host_group_id', hostGroupId);
+	if (country) out.set('country', country);
+	if (stateRegion) out.set('state_region', stateRegion);
+	if (city) out.set('city', city);
 	return out;
 }
 
@@ -144,7 +168,7 @@ export function buildRideApiSearchParams(searchParamsInput) {
  */
 export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } = {}) {
 	const sp = asSearchParams(searchParamsInput);
-	const q = sp.get('q') ?? sp.get('search') ?? '';
+	const q = safeTrim(sp.get('q') ?? sp.get('search'));
 	const rawDifficulty = safeTrim(sp.get('difficulty'));
 	let difficulty = 'all';
 	if (rawDifficulty && rawDifficulty.toLowerCase() !== 'all') {
@@ -154,7 +178,17 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
 		difficulty = matched ?? rawDifficulty;
 	}
 
-	const needsHost = coerceTruthyParam(sp.get('needsHost') ?? sp.get('needs_host'));
+	const hostParam = safeTrim(sp.get('host')).toLowerCase();
+	const needsHost =
+		coerceTruthyParam(sp.get('needsHost') ?? sp.get('needs_host')) ||
+		hostParam === 'unclaimed' ||
+		hostParam === 'needed';
+	const host_group_id = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
+	const country = safeTrim(sp.get('country')).toUpperCase();
+	const state_region = safeTrim(sp.get('state_region') ?? sp.get('region'));
+	const city = safeTrim(sp.get('city'));
+	const rawSort = safeTrim(sp.get('sort')).toLowerCase();
+	const sort = VALID_RIDE_SORTS.has(rawSort) ? rawSort : '';
 	const view = normalizeDirectoryView(sp.get('view'), 'list');
 	const page = parsePositiveIntParam(sp.get('page'), 1);
 	const monthDate = parseMonthParam(sp.get('month'));
@@ -163,6 +197,11 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
 		q,
 		difficulty,
 		needsHost,
+		host_group_id,
+		country,
+		state_region,
+		city,
+		sort,
 		view,
 		page,
 		monthDate,
@@ -176,6 +215,13 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
  *   q?: string;
  *   difficulty?: string;
  *   needsHost?: boolean;
+ *   host_group_id?: string;
+ *   hostGroupId?: string;
+ *   country?: string;
+ *   state_region?: string;
+ *   stateRegion?: string;
+ *   city?: string;
+ *   sort?: string;
  *   view?: string;
  *   page?: number;
  *   monthDate?: Date | null;
@@ -189,6 +235,13 @@ export function applyRideUrlState(
 		q = '',
 		difficulty = 'all',
 		needsHost = false,
+		host_group_id = '',
+		hostGroupId = '',
+		country = '',
+		state_region = '',
+		stateRegion = '',
+		city = '',
+		sort = '',
 		view = 'list',
 		page = 1,
 		monthDate = null,
@@ -201,6 +254,9 @@ export function applyRideUrlState(
 
 	sp.delete('search');
 	sp.delete('needs_host');
+	sp.delete('host');
+	sp.delete('hostGroupId');
+	sp.delete('region');
 
 	const trimmedQ = safeTrim(q);
 	if (trimmedQ) sp.set('q', trimmedQ);
@@ -215,6 +271,29 @@ export function applyRideUrlState(
 
 	if (needsHost) sp.set('needsHost', '1');
 	else sp.delete('needsHost');
+
+	const trimmedHostGroupId = safeTrim(host_group_id || hostGroupId);
+	if (trimmedHostGroupId) sp.set('host_group_id', trimmedHostGroupId);
+	else sp.delete('host_group_id');
+
+	const trimmedCountry = safeTrim(country).toUpperCase();
+	if (trimmedCountry) sp.set('country', trimmedCountry);
+	else sp.delete('country');
+
+	const trimmedRegion = safeTrim(state_region || stateRegion);
+	if (trimmedRegion) sp.set('state_region', trimmedRegion);
+	else sp.delete('state_region');
+
+	const trimmedCity = safeTrim(city);
+	if (trimmedCity) sp.set('city', trimmedCity);
+	else sp.delete('city');
+
+	const normalizedSort = safeTrim(sort).toLowerCase();
+	if (normalizedSort && normalizedSort !== 'proximity' && VALID_RIDE_SORTS.has(normalizedSort)) {
+		sp.set('sort', normalizedSort);
+	} else {
+		sp.delete('sort');
+	}
 
 	const normalizedView = normalizeDirectoryView(view, 'list');
 	if (normalizedView !== 'list') sp.set('view', normalizedView);

@@ -263,7 +263,7 @@
 >
 	<a
 		href={`#${resolvedSkipTargetId}`}
-		class="skip-map-controls focus:bg-primary-500 focus:text-surface-950 focus:border-surface-950 sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[1100] focus:inline-flex focus:min-h-8 focus:items-center focus:border-2 focus:px-3 focus:py-1.5 focus:text-xs focus:font-black focus:tracking-wider focus:uppercase focus:no-underline focus:outline-none"
+		class="skip-map-controls focus:bg-primary-500 focus:text-surface-950 focus:border-surface-950 sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[1100] focus:inline-flex focus:min-h-11 focus:items-center focus:border-2 focus:px-3 focus:py-1.5 focus:text-xs focus:font-black focus:tracking-wider focus:uppercase focus:no-underline focus:outline-none"
 		onclick={handleSkipClick}
 	>
 		{skipLabel}
