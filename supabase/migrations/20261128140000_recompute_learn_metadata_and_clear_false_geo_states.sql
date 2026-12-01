@@ -66,7 +66,13 @@ with target_articles as (
 			when lower(coalesce(la.slug, '')) = 'safer-cycling-better-messages'
 				or coalesce(la.import_source_path, '') = 'src/lib/content/safetyReport.json'
 			then true
-			when la.geo_city is not null then false
+			when la.geo_city is not null
+				and not (
+					la.geo_city ~* '\m(odds\s+ratios?|relative\s+risks?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?)\s*$'
+				)
+			then false
+			when la.geo_city ~* '\m(odds\s+ratios?|relative\s+risks?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?)\s*$'
+			then true
 			when la.geo_state = 'OR'
 				and not (
 					(coalesce(la.title, '') || ' ' || coalesce(la.summary, '') || ' ' || coalesce(la.body_markdown, '')) ~* '\mOregon\M'

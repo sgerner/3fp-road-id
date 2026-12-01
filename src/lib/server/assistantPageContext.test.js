@@ -737,3 +737,268 @@ test('Round 2 timeout after Round 1 search_guides preserves navigationTarget.url
 	assert.equal(shouldSkipArticleFeedbackInsert(''), true);
 	assert.equal(shouldSkipArticleFeedbackInsert('11111111-1111-4111-8111-111111111111'), false);
 });
+
+test('detail-page deterministic fallback preserves explicit navigation actions and empty searches instead of replacing with pageContext.summary', async () => {
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'g-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				tagline: 'Safer biking and community rides in Tempe, AZ.',
+				description: 'Advocating for safer streets in Tempe.',
+				city: 'Tempe',
+				state_region: 'AZ',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'r-loop',
+				slug: 'tempe-town-lake-social-roll',
+				title: 'Tempe Town Lake Social Roll',
+				summary: 'Casual 12-mile no-drop evening loop.',
+				starts_at: '2026-12-05T01:30:00.000Z',
+				next_occurrence_start: '2026-12-05T01:30:00.000Z',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				host_group_id: 'g-tbag',
+				activity_type: 'ride',
+				status: 'published'
+			}
+		],
+		ride_details: [],
+		volunteer_events: [],
+		learn_articles: [
+			{
+				id: 'art-crash',
+				slug: 'crash-response',
+				title: 'Crash Response',
+				summary: 'Immediate steps to stay safe after a bike crash.',
+				body_markdown: '## 1. Stay Safe\nMove out of active lanes.',
+				is_published: true
+			}
+		],
+		qr_codes: [{ code: 'AB23CD45', profile_id: 'rider-owner-uuid' }]
+	});
+
+	for (const detailPathname of [
+		'/groups/tempe-bicycle-action-group',
+		'/ride/tempe-town-lake-social-roll',
+		'/learn/crash-response',
+		'/roadid/AB23CD45'
+	]) {
+		const donateTurn = await runAssistantTurn({
+			supabase,
+			serviceSupabase: supabase,
+			pathname: detailPathname,
+			messages: [{ role: 'user', content: 'Where can I donate?' }],
+			aiModelOverride: null,
+			now: new Date('2026-12-01T00:00:00.000Z')
+		});
+		assert.equal(
+			donateTurn.navigationTarget?.url,
+			'/donate',
+			`Expected /donate navigationTarget on ${detailPathname}`
+		);
+		assert.match(donateTurn.reply, /3fp\.org\/donate|\/donate/);
+		assert.doesNotMatch(
+			donateTurn.reply,
+			/Safer biking and community rides in Tempe|Casual 12-mile no-drop|Immediate steps to stay safe|Road ID bracelet AB23CD45/
+		);
+	}
+
+	// Explicit merch, get-involved, creation routes, and "donate to this group" also keep explicit actions
+	const donateGroupTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/groups/tempe-bicycle-action-group',
+		messages: [{ role: 'user', content: 'How can I donate to this group?' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.equal(donateGroupTurn.navigationTarget?.url, '/donate');
+	assert.match(donateGroupTurn.reply, /\/donate/);
+
+	const merchTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/tempe-town-lake-social-roll',
+		messages: [{ role: 'user', content: 'Where can I buy a 3FP jersey?' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.equal(merchTurn.navigationTarget?.url, '/merch');
+	assert.match(merchTurn.reply, /\/merch/);
+
+	const getInvolvedTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/groups/tempe-bicycle-action-group',
+		messages: [{ role: 'user', content: 'How can I get involved?' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.equal(getInvolvedTurn.navigationTarget?.url, '/get-involved');
+	assert.match(getInvolvedTurn.reply, /\/get-involved/);
+
+	// Empty search result on an open detail page reports no matches for that search instead of dumping page summary
+	const emptyRideSearchTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/groups/tempe-bicycle-action-group',
+		messages: [{ role: 'user', content: 'Are there rides in Madison, WI?' }],
+		aiModelOverride: null,
+		now: new Date('2026-12-01T00:00:00.000Z')
+	});
+	assert.equal(emptyRideSearchTurn.navigationTarget?.url, '/ride');
+	assert.equal(emptyRideSearchTurn.recommendations.length, 0);
+	assert.match(emptyRideSearchTurn.reply, /Madison, WI/);
+	assert.doesNotMatch(emptyRideSearchTurn.reply, /Safer biking and community rides in Tempe/);
+});
+
+test('recurring ride with moved meetup grounds next occurrence date and location override from the same occurrence', async () => {
+	const supabase = createTableSupabase({
+		groups: [
+			{
+				id: 'g-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ',
+				is_published: true
+			}
+		],
+		activity_events: [
+			{
+				id: 'r-recurring',
+				slug: 'east-valley-social-roll',
+				title: 'East Valley Social Roll',
+				summary: 'Weekly evening community cruise.',
+				starts_at: '2026-11-20T01:30:00.000Z',
+				next_occurrence_start: '2026-12-12T01:30:00.000Z',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				host_group_id: 'g-tbag',
+				activity_type: 'ride',
+				status: 'published',
+				upcoming_occurrences: [
+					{
+						id: 'occ-past',
+						starts_at: '2026-11-28T01:30:00.000Z',
+						ends_at: '2026-11-28T03:00:00.000Z',
+						status: 'scheduled',
+						start_location_name: 'Old Past Park',
+						start_location_address: '100 Past Ave, Tempe, AZ'
+					},
+					{
+						id: 'occ-cancelled',
+						starts_at: '2026-12-05T01:30:00.000Z',
+						ends_at: '2026-12-05T03:00:00.000Z',
+						status: 'cancelled',
+						start_location_name: 'Cancelled Meetup Spot',
+						start_location_address: '200 Cancelled St, Tempe, AZ'
+					},
+					{
+						id: 'occ-moved',
+						starts_at: '2026-12-12T01:30:00.000Z',
+						ends_at: '2026-12-12T03:00:00.000Z',
+						status: 'scheduled',
+						title_override: 'Full Moon Canal Special',
+						start_location_name: 'Papago Park Ramada 1',
+						start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+						end_location_name: 'Pedal Haus Brewery',
+						end_location_address: '730 S Mill Ave, Tempe, AZ'
+					},
+					{
+						id: 'occ-later',
+						starts_at: '2026-12-19T01:30:00.000Z',
+						ends_at: '2026-12-19T03:00:00.000Z',
+						status: 'scheduled',
+						start_location_name: null,
+						start_location_address: null
+					}
+				]
+			},
+			{
+				id: 'r-name-only-override',
+				slug: 'canal-coffee-spin',
+				title: 'Canal Coffee Spin',
+				summary: 'Morning coffee ride.',
+				starts_at: '2026-11-20T14:00:00.000Z',
+				next_occurrence_start: '2026-12-13T14:00:00.000Z',
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				activity_type: 'ride',
+				status: 'published',
+				upcoming_occurrences: [
+					{
+						id: 'occ-name-only',
+						starts_at: '2026-12-13T14:00:00.000Z',
+						ends_at: '2026-12-13T16:00:00.000Z',
+						status: 'scheduled',
+						start_location_name: 'Kiwanis Park Boat Ramp',
+						start_location_address: null
+					}
+				]
+			}
+		],
+		ride_details: [
+			{
+				activity_event_id: 'r-recurring',
+				estimated_distance_miles: 14,
+				is_no_drop: true,
+				end_location_name: 'Tempe Beach Park',
+				end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ'
+			}
+		],
+		volunteer_events: []
+	});
+
+	const now = new Date('2026-12-01T00:00:00.000Z');
+	const rideCtx = await resolveAssistantPageContext({
+		pathname: '/ride/east-valley-social-roll',
+		supabase,
+		now
+	});
+	assert.ok(rideCtx);
+	assert.match(rideCtx.text, /Dec 11, 2026/);
+	assert.match(rideCtx.text, /Papago Park Ramada 1, 625 N Galvin Pkwy, Phoenix, AZ/);
+	assert.match(rideCtx.text, /Full Moon Canal Special/);
+	assert.match(rideCtx.text, /Finish location: Pedal Haus Brewery, 730 S Mill Ave, Tempe, AZ/);
+	assert.doesNotMatch(
+		rideCtx.text,
+		/Tempe Beach Park|80 W Rio Salado Pkwy|Old Past Park|Cancelled Meetup/
+	);
+	assert.equal(rideCtx.subtitle, 'Papago Park Ramada 1, 625 N Galvin Pkwy, Phoenix, AZ');
+	assert.match(rideCtx.summary, /Meet at Papago Park Ramada 1, 625 N Galvin Pkwy, Phoenix, AZ/);
+
+	const fallbackTurn = await runAssistantTurn({
+		supabase,
+		pathname: '/ride/east-valley-social-roll',
+		messages: [{ role: 'user', content: 'When and where does this ride meet?' }],
+		aiModelOverride: null,
+		now
+	});
+	assert.match(fallbackTurn.reply, /Papago Park Ramada 1/);
+	assert.doesNotMatch(fallbackTurn.reply, /Tempe Beach Park/);
+
+	// Name-only occurrence override does not splice in the stale series street address
+	const nameOnlyCtx = await resolveAssistantPageContext({
+		pathname: '/ride/canal-coffee-spin',
+		supabase,
+		now
+	});
+	assert.ok(nameOnlyCtx);
+	assert.equal(nameOnlyCtx.subtitle, 'Kiwanis Park Boat Ramp');
+	assert.doesNotMatch(nameOnlyCtx.text, /Tempe Beach Park|80 W Rio Salado Pkwy/);
+
+	// Host group page context also grounds the moved meetup on upcoming hosted rides
+	const groupCtx = await resolveAssistantPageContext({
+		pathname: '/groups/tempe-bicycle-action-group',
+		supabase,
+		now
+	});
+	assert.ok(groupCtx);
+	assert.match(groupCtx.text, /Papago Park Ramada 1/);
+	assert.doesNotMatch(groupCtx.text, /East Valley Social Roll.*Tempe Beach Park/);
+});

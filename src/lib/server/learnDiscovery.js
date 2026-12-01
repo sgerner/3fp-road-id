@@ -190,6 +190,8 @@ const NON_CITY_PLACEHOLDERS = new Set([
 	'example',
 	'sample'
 ]);
+const STATISTICAL_LABEL_SUFFIX_PATTERN =
+	/\b(?:odds\s+ratios?|relative\s+risks?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?)\s*$/i;
 const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
 	.sort((a, b) => b.name.length - a.name.length)
 	.map((option) => ({
@@ -426,6 +428,17 @@ function extractLocation(text) {
 		const candidateState = cityStateMatch[2];
 		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
 		if (NON_CITY_PLACEHOLDERS.has(candidateCity.toLowerCase())) continue;
+		const matchStart = cityStateMatch.index ?? 0;
+		const prefixThroughCity = source.slice(
+			Math.max(0, matchStart - 24),
+			matchStart + cityStateMatch[1].length
+		);
+		if (
+			STATISTICAL_LABEL_SUFFIX_PATTERN.test(candidateCity) ||
+			STATISTICAL_LABEL_SUFFIX_PATTERN.test(prefixThroughCity)
+		) {
+			continue;
+		}
 		return {
 			geo_scope: 'city',
 			geo_city: candidateCity,
@@ -436,12 +449,12 @@ function extractLocation(text) {
 	for (const commaStateMatch of source.matchAll(/,\s*([A-Z]{2})(?!\s+\d)\b/g)) {
 		const candidateState = commaStateMatch[1];
 		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
-		// Avoid statistical abbreviations like "odds ratio, OR," or "confidence interval, CI"
+		// Avoid statistical abbreviations like "Odds Ratio, OR," or "Standard Deviation, SD,"
 		const prefix = source.slice(
-			Math.max(0, (commaStateMatch.index ?? 0) - 24),
+			Math.max(0, (commaStateMatch.index ?? 0) - 40),
 			commaStateMatch.index ?? 0
 		);
-		if (/\b(?:odds\s+ratio|relative\s+risk)\s*$/i.test(prefix)) continue;
+		if (STATISTICAL_LABEL_SUFFIX_PATTERN.test(prefix)) continue;
 		return {
 			geo_scope: 'state',
 			geo_city: null,

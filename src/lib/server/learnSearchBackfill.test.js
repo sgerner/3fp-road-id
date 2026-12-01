@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { inferLearnArticleSearchSignals } from './learnDiscovery.js';
 import {
 	buildLearnArticleBackfillUpdate,
 	runLearnSearchIndexBackfill
@@ -242,4 +243,33 @@ test('runLearnSearchIndexBackfill without --index-only clears false OR/CO geo_st
 	assert.equal(safetyReportUpdates[0].geo_state, null);
 	assert.equal(safetyReportUpdates[0].geo_scope, 'global');
 	assert.equal(safetyReportUpdates[0].content_type, 'safety');
+});
+
+test('inferLearnArticleSearchSignals ignores title-cased and lowercase statistical labels like "Odds Ratio, OR, was reported" while keeping real City, ST matches', () => {
+	for (const prose of [
+		'Odds Ratio, OR, was reported across all crash severity models.',
+		'An Adjusted Odds Ratio, OR, was reported for protected bike lanes.',
+		'The Odds Ratio, OR, was 1.4 in the multivariable regression.',
+		'Odds ratio, OR, was reported alongside Relative Risk, RR.',
+		'Standard Deviation, SD, was reported with Mean Difference, MD, across cohorts.'
+	]) {
+		const signals = inferLearnArticleSearchSignals({
+			title: 'Cycling Safety Statistical Review',
+			summary: prose,
+			bodyMarkdown: `# Statistical Review\n\n${prose}`
+		});
+		assert.equal(signals.geo_state, null, `Expected null geo_state for: ${prose}`);
+		assert.equal(signals.geo_city, null, `Expected null geo_city for: ${prose}`);
+		assert.equal(signals.geo_scope, 'global', `Expected global geo_scope for: ${prose}`);
+	}
+
+	// Real City, ST after a title-cased statistical label still resolves cleanly
+	const mixedSignals = inferLearnArticleSearchSignals({
+		title: 'Commuter Passing Distance Study',
+		summary: 'Odds Ratio, OR, was reported in a field study of Portland, OR commuters.',
+		bodyMarkdown: '# Study\n\nOdds Ratio, OR, was reported in Portland, OR.'
+	});
+	assert.equal(mixedSignals.geo_scope, 'city');
+	assert.equal(mixedSignals.geo_city, 'Portland');
+	assert.equal(mixedSignals.geo_state, 'OR');
 });

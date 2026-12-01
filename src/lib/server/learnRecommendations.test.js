@@ -438,6 +438,15 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 		policyUrls.includes('/learn/sarahs-law'),
 		`Expected /learn/sarahs-law in top results, got: ${policyUrls.join(', ')}`
 	);
+	assert.ok(
+		policyUrls.includes('/learn/safer-cycling-better-messages'),
+		`Expected /learn/safer-cycling-better-messages in top results, got: ${policyUrls.join(', ')}`
+	);
+	const reportRec = policyRes.recommendations.find(
+		(r) => r.url === '/learn/safer-cycling-better-messages'
+	);
+	assert.equal(reportRec?.title, 'Safer Cycling, Better Messages');
+	assert.equal(reportRec?.articleId, null);
 
 	// 3. Toolkit query returns /learn/victim-resource-template even though its content_type is 'safety'
 	const toolkitRes = await searchGuidesSql(supabase, {

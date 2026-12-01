@@ -270,6 +270,30 @@ function formatDateLabel(isoValue, timezone = null) {
 }
 
 /**
+ * Resolve an occurrence-level location override when present, falling back to the series location
+ * only when neither occurrence name nor occurrence address was overridden.
+ *
+ * @param {unknown} occurrenceName
+ * @param {unknown} occurrenceAddress
+ * @param {unknown} fallbackName
+ * @param {unknown} fallbackAddress
+ * @returns {string}
+ */
+function resolveOccurrenceLocation(
+	occurrenceName,
+	occurrenceAddress,
+	fallbackName,
+	fallbackAddress
+) {
+	const occName = safeTrim(occurrenceName);
+	const occAddress = safeTrim(occurrenceAddress);
+	if (occName || occAddress) {
+		return [occName, occAddress].filter(Boolean).join(', ');
+	}
+	return [safeTrim(fallbackName), safeTrim(fallbackAddress)].filter(Boolean).join(', ');
+}
+
+/**
  * @param {any} supabase
  * @param {string} slug
  * @param {Date} now
@@ -295,7 +319,7 @@ async function resolveGroupPageContext(supabase, slug, now) {
 	let ridesQuery = supabase
 		.from('activity_events')
 		.select(
-			'slug,title,next_occurrence_start,start_location_name,timezone,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status)'
+			'slug,title,next_occurrence_start,start_location_name,start_location_address,timezone,upcoming_occurrences:activity_occurrences!inner(starts_at,ends_at,status,title_override,start_location_name,start_location_address)'
 		);
 	if (typeof ridesQuery?.eq === 'function') {
 		ridesQuery = ridesQuery
@@ -348,8 +372,17 @@ async function resolveGroupPageContext(supabase, slug, now) {
 				? (earliest?.starts_at ?? null)
 				: (ride?.next_occurrence_start ?? null);
 			if (!resolvedStart) return null;
+			const resolvedTitle = safeTrim(earliest?.title_override) || safeTrim(ride?.title);
+			const resolvedStartLocation = earliest
+				? safeTrim(earliest.start_location_name) ||
+					safeTrim(earliest.start_location_address) ||
+					safeTrim(ride?.start_location_name) ||
+					safeTrim(ride?.start_location_address)
+				: safeTrim(ride?.start_location_name) || safeTrim(ride?.start_location_address);
 			return {
 				...ride,
+				title: resolvedTitle,
+				start_location_name: resolvedStartLocation,
 				next_occurrence_start: resolvedStart
 			};
 		})
@@ -452,7 +485,7 @@ async function resolveRidePageContext(supabase, slug, now) {
 	let q = supabase
 		.from('activity_events')
 		.select(
-			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,timezone,start_location_name,start_location_address,host_group_id,activity_type,status,upcoming_occurrences:activity_occurrences(starts_at,ends_at,status)'
+			'id,slug,title,summary,description,starts_at,ends_at,next_occurrence_start,next_occurrence_end,timezone,start_location_name,start_location_address,host_group_id,activity_type,status,upcoming_occurrences:activity_occurrences(id,starts_at,ends_at,status,title_override,start_location_name,start_location_address,end_location_name,end_location_address)'
 		);
 	if (typeof q.eq === 'function') {
 		q = q.eq('slug', slug).eq('activity_type', 'ride').eq('status', 'published');
@@ -470,7 +503,7 @@ async function resolveRidePageContext(supabase, slug, now) {
 	let detailsQuery = supabase
 		.from('ride_details')
 		.select(
-			'estimated_distance_miles,estimated_duration_minutes,elevation_gain_feet,pace_notes,is_no_drop,surface_types,bike_suitability,accessibility_notes,waiver_required,end_location_name'
+			'estimated_distance_miles,estimated_duration_minutes,elevation_gain_feet,pace_notes,is_no_drop,surface_types,bike_suitability,accessibility_notes,waiver_required,end_location_name,end_location_address'
 		);
 	if (typeof detailsQuery?.eq === 'function') {
 		detailsQuery = detailsQuery.eq('activity_event_id', ride.id);
@@ -491,25 +524,45 @@ async function resolveRidePageContext(supabase, slug, now) {
 	const rideSlug = safeTrim(ride.slug) || slug;
 	const url = `/ride/${encodeURIComponent(rideSlug)}`;
 	const embeddedOccurrences = ride?.upcoming_occurrences ?? ride?.activity_occurrences;
-	const earliestFuture =
-		embeddedOccurrences !== undefined
-			? resolveEarliestFutureOccurrence(embeddedOccurrences, now.toISOString())
-			: null;
-	const startWhen = formatDateLabel(
-		earliestFuture?.starts_at || ride.next_occurrence_start || ride.starts_at,
-		ride.timezone
+	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
+	const earliestFuture = hasEmbeddedOccurrences
+		? resolveEarliestFutureOccurrence(embeddedOccurrences, now.toISOString())
+		: null;
+	const nextStartIso = hasEmbeddedOccurrences
+		? earliestFuture?.starts_at ||
+			(Array.isArray(embeddedOccurrences) && embeddedOccurrences.length === 0
+				? ride.next_occurrence_start || ride.starts_at
+				: '')
+		: ride.next_occurrence_start || ride.starts_at;
+	const startWhen = formatDateLabel(nextStartIso, ride.timezone);
+	const startWhere = resolveOccurrenceLocation(
+		earliestFuture?.start_location_name,
+		earliestFuture?.start_location_address,
+		ride.start_location_name,
+		ride.start_location_address
 	);
-	const startWhere = [safeTrim(ride.start_location_name), safeTrim(ride.start_location_address)]
-		.filter(Boolean)
-		.join(', ');
+	const endWhere = resolveOccurrenceLocation(
+		earliestFuture?.end_location_name,
+		earliestFuture?.end_location_address,
+		details?.end_location_name,
+		details?.end_location_address
+	);
+	const occurrenceTitleOverride = safeTrim(earliestFuture?.title_override);
 
 	const lines = [`Active page: Published Ride (${url})`, `Ride title: ${safeTrim(ride.title)}`];
+	if (
+		occurrenceTitleOverride &&
+		occurrenceTitleOverride.toLowerCase() !== safeTrim(ride.title).toLowerCase()
+	) {
+		lines.push(`Next occurrence title: ${clipClean(occurrenceTitleOverride, 180)}`);
+	}
 	if (hostGroup?.name && hostGroup.is_published !== false) {
 		const gSlug = safeTrim(hostGroup.slug);
 		lines.push(`Hosted by: ${safeTrim(hostGroup.name)}${gSlug ? ` (/groups/${gSlug})` : ''}`);
 	}
 	if (startWhen) lines.push(`Next start: ${startWhen}`);
 	if (startWhere) lines.push(`Start location: ${clipClean(startWhere, 220)}`);
+	if (endWhere) lines.push(`Finish location: ${clipClean(endWhere, 220)}`);
 	if (details) {
 		const specParts = [];
 		if (

@@ -1636,9 +1636,15 @@ export async function searchGuidesSql(
 	};
 }
 
-export function inferDeterministicPlan(messages = []) {
+const OPEN_PAGE_QUESTION_PATTERN =
+	/\b(this\s+(?:group|club|ride|event|shift|bracelet|wristband|code|page|guide|article|report)|claimed|unclaimed|who\s+hosts|when\s+does|where\s+does|what\s+is\s+this|tell\s+me\s+about\s+this|summarize\s+this)\b/i;
+
+function isOpenPageQuestion(value) {
+	return OPEN_PAGE_QUESTION_PATTERN.test(safeTrim(value));
+}
+
+function classifyDeterministicPlan(messages = []) {
 	const latest = safeTrim(extractLatestUserMessage(messages));
-	const lower = latest.toLowerCase();
 
 	const classifySingleMessage = (msg) => {
 		const text = safeTrim(msg).toLowerCase();
@@ -1649,19 +1655,19 @@ export function inferDeterministicPlan(messages = []) {
 				text
 			)
 		) {
-			return { routeKey: 'roadid', searchTools: [] };
+			return { routeKey: 'roadid', searchTools: [], isDirectAction: true };
 		}
 
 		if (
 			/\b(donate|donation|donations|contribute\s+money|give\s+money|tax[- ]deductible)\b/.test(text)
 		) {
-			return { routeKey: 'donate', searchTools: [] };
+			return { routeKey: 'donate', searchTools: [], isDirectAction: true };
 		}
 
 		if (
 			/\b(merch|merchandise|shirt|t-shirt|tee|jersey|apparel|gear\s+shop|swag|store)\b/.test(text)
 		) {
-			return { routeKey: 'merch', searchTools: [] };
+			return { routeKey: 'merch', searchTools: [], isDirectAction: true };
 		}
 
 		const wantsAuthorOrCreate =
@@ -1670,19 +1676,19 @@ export function inferDeterministicPlan(messages = []) {
 			);
 		if (wantsAuthorOrCreate) {
 			if (/\b(article|learn|guide|safety\s+guide|resource|blog|story)\b/.test(text)) {
-				return { routeKey: 'learn_new', searchTools: [] };
+				return { routeKey: 'learn_new', searchTools: [], isDirectAction: true };
 			}
 			if (/\b(ride|bike\s+ride|group\s+ride|route)\b/.test(text)) {
-				return { routeKey: 'ride_new', searchTools: [] };
+				return { routeKey: 'ride_new', searchTools: [], isDirectAction: true };
 			}
 			if (/\b(group|club|team|chapter)\b/.test(text)) {
-				return { routeKey: 'groups_new', searchTools: [] };
+				return { routeKey: 'groups_new', searchTools: [], isDirectAction: true };
 			}
 			if (
 				/\b(volunteer|shift|event)\b/.test(text) &&
 				/\b(host|create|post|start|add)\b/.test(text)
 			) {
-				return { routeKey: 'volunteer_new', searchTools: [] };
+				return { routeKey: 'volunteer_new', searchTools: [], isDirectAction: true };
 			}
 		}
 
@@ -1691,7 +1697,7 @@ export function inferDeterministicPlan(messages = []) {
 				text
 			)
 		) {
-			return { routeKey: 'get_involved', searchTools: [] };
+			return { routeKey: 'get_involved', searchTools: [], isDirectAction: true };
 		}
 
 		const searches = [];
@@ -1725,7 +1731,8 @@ export function inferDeterministicPlan(messages = []) {
 			};
 			return {
 				routeKey: primaryRouteByTool[searches[0]] || 'get_involved',
-				searchTools: searches
+				searchTools: searches,
+				isDirectAction: false
 			};
 		}
 
@@ -1744,9 +1751,20 @@ export function inferDeterministicPlan(messages = []) {
 	}
 
 	if (inferArticleIntent(latest) !== 'general') {
-		return { routeKey: 'learn', searchTools: ['search_guides'] };
+		return { routeKey: 'learn', searchTools: ['search_guides'], isDirectAction: false };
 	}
 
+	return null;
+}
+
+export function inferDeterministicPlan(messages = []) {
+	const matched = classifyDeterministicPlan(messages);
+	if (matched) {
+		return {
+			routeKey: matched.routeKey,
+			searchTools: matched.searchTools
+		};
+	}
 	return {
 		routeKey: 'get_involved',
 		searchTools: []
@@ -1812,12 +1830,28 @@ export function buildDeterministicReply({
 } = {}) {
 	const routeUrl = navigationTarget?.url || '';
 	const lowerQuestion = safeTrim(latestUserMessage).toLowerCase();
+	const matchedDirectPlan = classifyDeterministicPlan([
+		{ role: 'user', content: latestUserMessage }
+	]);
+	const explicitOpenPageQuestion = isOpenPageQuestion(lowerQuestion);
+	const hasExplicitDirectAction =
+		Boolean(matchedDirectPlan?.isDirectAction) &&
+		!(
+			pageContext?.kind === 'roadid' &&
+			matchedDirectPlan?.routeKey === 'roadid' &&
+			explicitOpenPageQuestion
+		);
+	const targetsOpenPageRoute =
+		Boolean(pageContext?.url) &&
+		(routeUrl === pageContext.url ||
+			(pageContext.kind === 'roadid' && routeUrl === '/roadid' && !hasExplicitDirectAction));
+	const hasOtherNavigationTarget = Boolean(routeUrl) && !targetsOpenPageRoute;
 	const asksAboutCurrentPage =
 		Boolean(pageContext?.summary) &&
-		(recommendations.length === 0 ||
-			/\b(this\s+(?:group|club|ride|event|shift|bracelet|wristband|code|page|guide|article|report)|here|claimed|unclaimed|who\s+hosts|when\s+does|where\s+does|what\s+is\s+this)\b/.test(
-				lowerQuestion
-			));
+		recommendations.length === 0 &&
+		!hasOtherNavigationTarget &&
+		!hasExplicitDirectAction &&
+		(targetsOpenPageRoute || explicitOpenPageQuestion);
 
 	if (pageContext?.summary && asksAboutCurrentPage) {
 		const followUpByKind = {
@@ -2324,25 +2358,25 @@ export async function runAssistantTurn({
 		} else if (invokedSearchTools.has('search_guides')) {
 			selectedNavigationTarget = resolveRouteTarget('learn');
 		} else if (allowFallbackRoute) {
-			if (pageContext?.url && pageContext?.kind === 'roadid') {
-				selectedNavigationTarget = resolveRouteTarget('roadid');
+			const matchedPlan = classifyDeterministicPlan(normalizedMessages);
+			const asksExplicitlyAboutOpenPage =
+				Boolean(pageContext?.url) &&
+				isOpenPageQuestion(latestUserMessage) &&
+				(!matchedPlan?.isDirectAction ||
+					(pageContext?.kind === 'roadid' && matchedPlan?.routeKey === 'roadid'));
+			if (pageContext?.url && (asksExplicitlyAboutOpenPage || !matchedPlan)) {
+				selectedNavigationTarget =
+					pageContext.kind === 'roadid'
+						? resolveRouteTarget('roadid')
+						: {
+								url: pageContext.url,
+								label: pageContext.navLabel || `View ${pageContext.title || 'Page'}`,
+								reason: 'Currently open page.'
+							};
 				return;
 			}
-			const plan = inferDeterministicPlan(normalizedMessages);
-			if (
-				pageContext?.url &&
-				(!plan?.routeKey || (plan.routeKey === 'get_involved' && plan.searchTools.length === 0))
-			) {
-				selectedNavigationTarget = {
-					url: pageContext.url,
-					label: pageContext.navLabel || `View ${pageContext.title || 'Page'}`,
-					reason: 'Currently open page.'
-				};
-				return;
-			}
-			if (plan?.routeKey) {
-				selectedNavigationTarget = resolveRouteTarget(plan.routeKey);
-			}
+			const fallbackRouteKey = matchedPlan?.routeKey || 'get_involved';
+			selectedNavigationTarget = resolveRouteTarget(fallbackRouteKey);
 		}
 	};
 
@@ -2350,12 +2384,17 @@ export async function runAssistantTurn({
 		// Preserve any search-derived target (e.g. Round 1 search_guides before a Round 2 timeout)
 		// BEFORE applying default plan routes.
 		ensureNavigationTargetFromSearch({ allowFallbackRoute: false });
-		const plan = inferDeterministicPlan(normalizedMessages);
+		const matchedPlan = classifyDeterministicPlan(normalizedMessages);
+		const plan = matchedPlan || {
+			routeKey: 'get_involved',
+			searchTools: [],
+			isDirectAction: false
+		};
 		const asksExplicitlyAboutOpenPage =
 			Boolean(pageContext?.url) &&
-			/\b(this\s+(?:group|club|ride|event|shift|bracelet|wristband|code|page|guide|article|report)|claimed|unclaimed|who\s+hosts|when\s+does|where\s+does|what\s+is\s+this|tell\s+me\s+about\s+this|summarize\s+this)\b/i.test(
-				latestUserMessage
-			);
+			isOpenPageQuestion(latestUserMessage) &&
+			(!matchedPlan?.isDirectAction ||
+				(pageContext?.kind === 'roadid' && matchedPlan?.routeKey === 'roadid'));
 		if (
 			invokedSearchTools.size === 0 &&
 			plan.searchTools.length > 0 &&
@@ -2388,9 +2427,7 @@ export async function runAssistantTurn({
 			if (
 				pageContext?.url &&
 				invokedSearchTools.size === 0 &&
-				(asksExplicitlyAboutOpenPage ||
-					!plan.routeKey ||
-					(plan.routeKey === 'get_involved' && plan.searchTools.length === 0))
+				(asksExplicitlyAboutOpenPage || !matchedPlan)
 			) {
 				selectedNavigationTarget =
 					pageContext.kind === 'roadid'
