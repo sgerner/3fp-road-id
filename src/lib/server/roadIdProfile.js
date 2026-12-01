@@ -705,25 +705,33 @@ export async function syncVolunteerContactToProfile(
 
 	let updatedProfile = currentProfile;
 	if (!currentProfile || Object.keys(profileUpdates).length > 0) {
-		const upserted = await upsertOwnProfileRow(supabase, userId, {
-			full_name: nextFullName || null,
-			phone: normalizedPhone || null,
-			emergency_contact_name:
-				emergencyContactName !== undefined
-					? nextEmergencyName || null
-					: (currentProfile?.emergency_contact_name ?? null),
-			emergency_contact_phone:
-				emergencyContactPhone !== undefined
-					? nextEmergencyPhone || null
-					: (currentProfile?.emergency_contact_phone ?? null)
-		});
+		const upserted = await upsertOwnProfileRow(
+			supabase,
+			userId,
+			currentProfile
+				? profileUpdates
+				: {
+						full_name: nextFullName || null,
+						phone: normalizedPhone || null,
+						emergency_contact_name:
+							emergencyContactName !== undefined ? nextEmergencyName || null : null,
+						emergency_contact_phone:
+							emergencyContactPhone !== undefined ? nextEmergencyPhone || null : null
+					}
+		);
 		if (upserted.error) throw upserted.error;
 		updatedProfile = upserted.data;
 	}
 
-	const hasEmergencyData = Boolean(nextEmergencyName && nextEmergencyPhone);
+	const safeEmergencyContactPhone = isValidSafetyPhoneInput(nextEmergencyPhone)
+		? normalizeContactPhoneInput(nextEmergencyPhone)
+		: '';
+	const safeRoadIdPhone = isValidSafetyPhoneInput(normalizedPhone)
+		? normalizeContactPhoneInput(normalizedPhone)
+		: cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH);
+	const hasEmergencyData = Boolean(nextEmergencyName && safeEmergencyContactPhone);
 	const shouldEnsureRoadId =
-		Boolean(currentRoadId) || hasEmergencyData || Boolean(nextFullName) || Boolean(normalizedPhone);
+		Boolean(currentRoadId) || hasEmergencyData || Boolean(nextFullName) || Boolean(safeRoadIdPhone);
 
 	let updatedRoadId = currentRoadId;
 	if (shouldEnsureRoadId) {
@@ -733,7 +741,7 @@ export async function syncVolunteerContactToProfile(
 				{
 					user_id: userId,
 					full_name: nextFullName || cleanText(currentRoadId?.full_name, MAX_NAME_LENGTH),
-					phone: normalizedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH),
+					phone: safeRoadIdPhone,
 					blood_type: cleanText(currentRoadId?.blood_type, MAX_BLOOD_TYPE_LENGTH),
 					allergies: cleanText(currentRoadId?.allergies, MAX_MEDICAL_TEXT_LENGTH),
 					medication: formatMedicationList(currentRoadId?.medication)
@@ -752,13 +760,13 @@ export async function syncVolunteerContactToProfile(
 			const primary = currentContacts[0];
 			if (
 				primary.contact_name !== nextEmergencyName ||
-				primary.contact_phone !== nextEmergencyPhone
+				primary.contact_phone !== safeEmergencyContactPhone
 			) {
 				const contactUpdate = await supabase
 					.from('emergency_contacts')
 					.update({
 						contact_name: nextEmergencyName,
-						contact_phone: nextEmergencyPhone,
+						contact_phone: safeEmergencyContactPhone,
 						contact_relationship: primary.contact_relationship || 'Emergency contact'
 					})
 					.eq('id', primary.id)
@@ -774,7 +782,7 @@ export async function syncVolunteerContactToProfile(
 				.insert({
 					profile_id: userId,
 					contact_name: nextEmergencyName,
-					contact_phone: nextEmergencyPhone,
+					contact_phone: safeEmergencyContactPhone,
 					contact_relationship: 'Emergency contact'
 				})
 				.select('id,profile_id,contact_name,contact_phone,contact_relationship')
@@ -844,6 +852,9 @@ async function reconcileClaimSafetyProfile(
 		: true;
 
 	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
+	const safeReconciledPhone = isValidSafetyPhoneInput(reconciled.phone)
+		? normalizeContactPhoneInput(reconciled.phone)
+		: '';
 	if (shouldUpsertRoadId) {
 		const roadIdQuery = userSupabase.from('road_id_profiles').upsert(
 			{
@@ -851,7 +862,11 @@ async function reconcileClaimSafetyProfile(
 				full_name: preserveRoadIdIdentity
 					? existingRoadName || reconciled.full_name
 					: reconciled.full_name,
-				phone: preserveRoadIdIdentity ? existingRoadPhone || reconciled.phone : reconciled.phone,
+				phone: preserveRoadIdIdentity
+					? existingRoadPhone || safeReconciledPhone
+					: existingRoadPhone && reconciled.phone === existingRoadPhone
+						? existingRoadPhone
+						: safeReconciledPhone,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
@@ -876,12 +891,13 @@ async function reconcileClaimSafetyProfile(
 	if (
 		contacts.length === 0 &&
 		reconciled.primary_emergency_contact?.contact_name &&
-		reconciled.primary_emergency_contact?.contact_phone
+		reconciled.primary_emergency_contact?.contact_phone &&
+		isValidSafetyPhoneInput(reconciled.primary_emergency_contact.contact_phone)
 	) {
 		const seedContact = await userSupabase.from('emergency_contacts').insert({
 			profile_id: userId,
 			contact_name: reconciled.primary_emergency_contact.contact_name,
-			contact_phone: reconciled.primary_emergency_contact.contact_phone,
+			contact_phone: normalizeContactPhoneInput(reconciled.primary_emergency_contact.contact_phone),
 			contact_relationship:
 				reconciled.primary_emergency_contact.contact_relationship || 'Emergency contact'
 		});
@@ -979,7 +995,7 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 			target_code: code,
 			claimant_user_id: userId,
 			seed_full_name: reconciled.full_name || null,
-			seed_phone: reconciled.phone || null
+			seed_phone: isValidSafetyPhoneInput(reconciled.phone) ? reconciled.phone : null
 		});
 		if (!rpcRes.error) {
 			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;

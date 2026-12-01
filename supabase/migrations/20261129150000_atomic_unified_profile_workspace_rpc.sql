@@ -1248,7 +1248,21 @@ begin
 		v_effective_phone := left(
 			btrim(
 				coalesce(
-					nullif(btrim(coalesce(v_current_profile.phone, '')), ''),
+					case
+						when v_current_profile.phone is not null
+							and btrim(v_current_profile.phone) <> ''
+							and (
+								v_has_current_road_id
+								or (
+									char_length(btrim(v_current_profile.phone)) <= 64
+									and btrim(v_current_profile.phone) ~ '^[+0-9().\-\s]+$'
+									and position('+' in substr(btrim(v_current_profile.phone), 2)) = 0
+									and char_length(regexp_replace(v_current_profile.phone, '\D', '', 'g')) between 7 and 15
+								)
+							)
+							then btrim(v_current_profile.phone)
+						else null
+					end,
 					nullif(btrim(coalesce(v_current_road_id.phone, '')), ''),
 					''
 				)
@@ -1599,7 +1613,16 @@ begin
 
 	select
 		nullif(left(btrim(p.full_name), 200), ''),
-		nullif(left(btrim(p.phone), 64), '')
+		case
+			when p.phone is not null
+				and btrim(p.phone) <> ''
+				and char_length(btrim(p.phone)) <= 64
+				and btrim(p.phone) ~ '^[+0-9().\-\s]+$'
+				and position('+' in substr(btrim(p.phone), 2)) = 0
+				and char_length(regexp_replace(p.phone, '\D', '', 'g')) between 7 and 15
+				then btrim(p.phone)
+			else null
+		end
 	into v_profile_name, v_profile_phone
 	from public.profiles p
 	where p.user_id = claimant_user_id;
@@ -1680,82 +1703,157 @@ revoke all on function public.unlink_road_id_code(text, uuid)
 grant execute on function public.unlink_road_id_code(text, uuid)
 	to service_role;
 
--- Enforce database-level CHECK constraints across remaining service_role-writable
--- profile, Road ID, emergency contact, and SMS tables (`NOT VALID` avoids locking
--- or failing on historical rows while immediately enforcing on every INSERT/UPDATE).
+-- Enforce database-level validation across service_role-writable profile, Road ID,
+-- emergency contact, and SMS tables. For `profiles` and `road_id_profiles`, validate
+-- each field on INSERT or when its value changes (`NEW.<col> IS DISTINCT FROM OLD.<col>`)
+-- so pre-existing legacy rows (e.g. a legacy nonconforming `emergency_contact_phone`)
+-- never block unrelated updates such as avatar uploads or bio saves, while any newly
+-- inserted or modified invalid value fails with SQLSTATE `23514` (`check_violation`).
 alter table public.profiles
 	drop constraint if exists profiles_avatar_url_http_check;
 alter table public.profiles
-	add constraint profiles_avatar_url_http_check
-	check (
-		avatar_url is null
-		or btrim(avatar_url) = ''
-		or (char_length(avatar_url) <= 2000 and avatar_url ~* '^https?://')
-	) not valid;
-
-alter table public.profiles
 	drop constraint if exists profiles_phone_format_check;
 alter table public.profiles
-	add constraint profiles_phone_format_check
-	check (
-		phone is null
-		or btrim(phone) = ''
-		or (
-			char_length(phone) <= 64
-			and phone ~ '^[+0-9().\-\s]+$'
-			and position('+' in substr(btrim(phone), 2)) = 0
-			and char_length(regexp_replace(phone, '\D', '', 'g')) between 7 and 15
-		)
-	) not valid;
-
-alter table public.profiles
 	drop constraint if exists profiles_emergency_phone_format_check;
-alter table public.profiles
-	add constraint profiles_emergency_phone_format_check
-	check (
-		emergency_contact_phone is null
-		or btrim(emergency_contact_phone) = ''
-		or (
-			char_length(emergency_contact_phone) <= 64
-			and emergency_contact_phone ~ '^[+0-9().\-\s]+$'
-			and position('+' in substr(btrim(emergency_contact_phone), 2)) = 0
-			and char_length(regexp_replace(emergency_contact_phone, '\D', '', 'g')) between 7 and 15
-		)
-	) not valid;
+
+create or replace function public.validate_profile_field_formats()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+begin
+	if tg_op = 'INSERT' or new.avatar_url is distinct from old.avatar_url then
+		if new.avatar_url is not null
+			and btrim(new.avatar_url) <> ''
+			and not (char_length(new.avatar_url) <= 2000 and new.avatar_url ~* '^https?://') then
+			raise exception 'new row for relation "profiles" violates check constraint "profiles_avatar_url_http_check"'
+				using errcode = '23514',
+					constraint = 'profiles_avatar_url_http_check',
+					table = 'profiles',
+					schema = 'public';
+		end if;
+	end if;
+
+	if tg_op = 'INSERT' or new.phone is distinct from old.phone then
+		if new.phone is not null
+			and btrim(new.phone) <> ''
+			and not (
+				char_length(new.phone) <= 64
+				and new.phone ~ '^[+0-9().\-\s]+$'
+				and position('+' in substr(btrim(new.phone), 2)) = 0
+				and char_length(regexp_replace(new.phone, '\D', '', 'g')) between 7 and 15
+			) then
+			raise exception 'new row for relation "profiles" violates check constraint "profiles_phone_format_check"'
+				using errcode = '23514',
+					constraint = 'profiles_phone_format_check',
+					table = 'profiles',
+					schema = 'public';
+		end if;
+	end if;
+
+	if tg_op = 'INSERT' or new.emergency_contact_phone is distinct from old.emergency_contact_phone then
+		if new.emergency_contact_phone is not null
+			and btrim(new.emergency_contact_phone) <> ''
+			and not (
+				char_length(new.emergency_contact_phone) <= 64
+				and new.emergency_contact_phone ~ '^[+0-9().\-\s]+$'
+				and position('+' in substr(btrim(new.emergency_contact_phone), 2)) = 0
+				and char_length(regexp_replace(new.emergency_contact_phone, '\D', '', 'g')) between 7 and 15
+			) then
+			raise exception 'new row for relation "profiles" violates check constraint "profiles_emergency_phone_format_check"'
+				using errcode = '23514',
+					constraint = 'profiles_emergency_phone_format_check',
+					table = 'profiles',
+					schema = 'public';
+		end if;
+	end if;
+
+	return new;
+end;
+$function$;
+
+revoke all on function public.validate_profile_field_formats()
+	from public, anon, authenticated, service_role;
+
+drop trigger if exists validate_profile_field_formats on public.profiles;
+create trigger validate_profile_field_formats
+	before insert or update on public.profiles
+	for each row execute function public.validate_profile_field_formats();
 
 alter table public.road_id_profiles
 	drop constraint if exists road_id_profiles_blood_type_check;
 alter table public.road_id_profiles
-	add constraint road_id_profiles_blood_type_check
-	check (
-		blood_type is null
-		or btrim(blood_type) in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-')
-	) not valid;
-
-alter table public.road_id_profiles
 	drop constraint if exists road_id_profiles_phone_format_check;
 alter table public.road_id_profiles
-	add constraint road_id_profiles_phone_format_check
-	check (
-		phone is null
-		or btrim(phone) = ''
-		or (
-			char_length(phone) <= 64
-			and phone ~ '^[+0-9().\-\s]+$'
-			and position('+' in substr(btrim(phone), 2)) = 0
-			and char_length(regexp_replace(phone, '\D', '', 'g')) between 7 and 15
-		)
-	) not valid;
-
-alter table public.road_id_profiles
 	drop constraint if exists road_id_profiles_length_check;
-alter table public.road_id_profiles
-	add constraint road_id_profiles_length_check
-	check (
-		(full_name is null or char_length(full_name) <= 200)
-		and (allergies is null or char_length(allergies) <= 2000)
-		and (medication is null or char_length(medication) <= 2000)
-	) not valid;
+
+create or replace function public.validate_road_id_profile_formats()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+begin
+	if tg_op = 'INSERT' or new.blood_type is distinct from old.blood_type then
+		if new.blood_type is not null
+			and btrim(new.blood_type) not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
+			raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_blood_type_check"'
+				using errcode = '23514',
+					constraint = 'road_id_profiles_blood_type_check',
+					table = 'road_id_profiles',
+					schema = 'public';
+		end if;
+	end if;
+
+	if tg_op = 'INSERT' or new.phone is distinct from old.phone then
+		if new.phone is not null
+			and btrim(new.phone) <> ''
+			and not (
+				char_length(new.phone) <= 64
+				and new.phone ~ '^[+0-9().\-\s]+$'
+				and position('+' in substr(btrim(new.phone), 2)) = 0
+				and char_length(regexp_replace(new.phone, '\D', '', 'g')) between 7 and 15
+			) then
+			raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_phone_format_check"'
+				using errcode = '23514',
+					constraint = 'road_id_profiles_phone_format_check',
+					table = 'road_id_profiles',
+					schema = 'public';
+		end if;
+	end if;
+
+	if (
+		(tg_op = 'INSERT' or new.full_name is distinct from old.full_name)
+		and new.full_name is not null
+		and char_length(new.full_name) > 200
+	) or (
+		(tg_op = 'INSERT' or new.allergies is distinct from old.allergies)
+		and new.allergies is not null
+		and char_length(new.allergies) > 2000
+	) or (
+		(tg_op = 'INSERT' or new.medication is distinct from old.medication)
+		and new.medication is not null
+		and char_length(new.medication) > 2000
+	) then
+		raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_length_check"'
+			using errcode = '23514',
+				constraint = 'road_id_profiles_length_check',
+				table = 'road_id_profiles',
+				schema = 'public';
+	end if;
+
+	return new;
+end;
+$function$;
+
+revoke all on function public.validate_road_id_profile_formats()
+	from public, anon, authenticated, service_role;
+
+drop trigger if exists validate_road_id_profile_formats on public.road_id_profiles;
+create trigger validate_road_id_profile_formats
+	before insert or update on public.road_id_profiles
+	for each row execute function public.validate_road_id_profile_formats();
 
 alter table public.emergency_contacts
 	drop constraint if exists emergency_contacts_fields_check;

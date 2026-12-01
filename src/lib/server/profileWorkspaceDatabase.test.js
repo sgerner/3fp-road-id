@@ -181,14 +181,16 @@ test(
 				insert into auth.users (id, email) values
 					('${userA}', 'maya@example.com'),
 					('${userB}', 'jordan@example.com'),
-					('${adminUser}', 'admin@example.com');
+					('${adminUser}', 'admin@example.com'),
+					('00000000-0000-4000-8000-000000000cc4', 'legacy@example.com');
 
 				insert into public.profiles (
 					user_id, full_name, email, phone, bio,
 					emergency_contact_name, emergency_contact_phone, metadata, admin
 				) values
 					('${userA}', 'Original Maya', 'maya@example.com', '+14805550101', 'Original Bio', 'Original Spouse', '+14805550111', '{"custom_key":"keep"}'::jsonb, false),
-					('${adminUser}', 'Admin Rider', 'admin@example.com', '+14805550999', null, null, null, '{}'::jsonb, true);
+					('${adminUser}', 'Admin Rider', 'admin@example.com', '+14805550999', null, null, null, '{}'::jsonb, true),
+					('00000000-0000-4000-8000-000000000cc4', 'Legacy Rider', 'legacy@example.com', '555-legacy', 'Legacy Bio', 'Legacy Desk', 'ext 404 / call desk', '{}'::jsonb, false);
 
 				insert into public.road_id_profiles (user_id, full_name, phone, blood_type, allergies, medication)
 				values ('${userA}', 'Original Maya', '+14805550101', 'A+', 'Latex', 'Aspirin');
@@ -609,6 +611,7 @@ test(
 			for (const badServiceWrite of [
 				`set role service_role; update public.profiles set avatar_url = 'javascript:alert(1)' where user_id = '${userA}';`,
 				`set role service_role; update public.profiles set phone = 'not-a-phone' where user_id = '${userA}';`,
+				`set role service_role; update public.profiles set emergency_contact_phone = '123' where user_id = '${userA}';`,
 				`set role service_role; update public.road_id_profiles set blood_type = 'BAD' where user_id = '${userA}';`,
 				`set role service_role; insert into public.emergency_contacts (profile_id, contact_name, contact_phone) values ('${userA}', 'Bad', '4805550101<script>');`,
 				`set role service_role; update public.sms_subscriptions set consent_source = 'bogus-source' where user_id = '${userA}';`,
@@ -616,6 +619,82 @@ test(
 			]) {
 				assert.throws(() => runSync(testDbUrl, badServiceWrite), /violates check constraint/i);
 			}
+
+			// 7. Legacy nonconforming emergency_contact_phone / phone values do NOT block unrelated avatar_url or bio updates
+			//    (either via direct UPDATE or via save_unified_profile_workspace with has_contacts_list = false),
+			//    while setting a NEW invalid emergency_contact_phone is still rejected with 23514.
+			const legacyUserId = '00000000-0000-4000-8000-000000000cc4';
+			runSync(
+				testDbUrl,
+				`
+				set role service_role;
+				update public.profiles
+				set avatar_url = 'https://example.supabase.co/storage/v1/object/public/storage/profiles/legacy/avatar.webp',
+					bio = 'Updated bio via direct profile write'
+				where user_id = '${legacyUserId}';
+				`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select avatar_url || '|' || bio || '|' || emergency_contact_phone || '|' || phone from public.profiles where user_id = '${legacyUserId}';`
+				),
+				'https://example.supabase.co/storage/v1/object/public/storage/profiles/legacy/avatar.webp|Updated bio via direct profile write|ext 404 / call desk|555-legacy'
+			);
+
+			const legacyPartialRpcPayload = JSON.stringify({
+				profile: {
+					full_name: 'Legacy Rider RPC',
+					avatar_url:
+						'https://example.supabase.co/storage/v1/object/public/storage/profiles/legacy/avatar2.webp',
+					bio: 'Updated bio via RPC without contacts list'
+				}
+			}).replaceAll("'", "''");
+			runSync(
+				testDbUrl,
+				`set role service_role; select public.save_unified_profile_workspace('${legacyUserId}', '${legacyPartialRpcPayload}'::jsonb);`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select full_name || '|' || avatar_url || '|' || bio || '|' || emergency_contact_phone || '|' || phone from public.profiles where user_id = '${legacyUserId}';`
+				),
+				'Legacy Rider RPC|https://example.supabase.co/storage/v1/object/public/storage/profiles/legacy/avatar2.webp|Updated bio via RPC without contacts list|ext 404 / call desk|555-legacy'
+			);
+
+			// Claiming a bracelet when profiles.phone holds a legacy malformed phone also succeeds cleanly
+			runSync(testDbUrl, `insert into public.qr_codes (code) values ('LEGACYBAND1');`);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`set role service_role; select status from public.claim_road_id_code('LEGACYBAND1', '${legacyUserId}', null, null);`
+				),
+				'claimed'
+			);
+
+			// Attempting to write a NEW invalid emergency_contact_phone (either UPDATE to a distinct bad value or INSERT) fails
+			for (const badLegacyPhoneWrite of [
+				`set role service_role; update public.profiles set emergency_contact_phone = 'new-invalid-phone' where user_id = '${legacyUserId}';`,
+				`insert into auth.users (id, email) values ('00000000-0000-4000-8000-000000000dd5', 'newbad@example.com'); set role service_role; insert into public.profiles (user_id, full_name, emergency_contact_phone) values ('00000000-0000-4000-8000-000000000dd5', 'Bad Insert', 'invalid-phone');`
+			]) {
+				assert.throws(
+					() => runSync(testDbUrl, badLegacyPhoneWrite),
+					/profiles_emergency_phone_format_check/i
+				);
+			}
+
+			// Updating the legacy invalid emergency_contact_phone to a valid phone succeeds
+			runSync(
+				testDbUrl,
+				`set role service_role; update public.profiles set emergency_contact_phone = '+14805550166' where user_id = '${legacyUserId}';`
+			);
+			assert.equal(
+				runSync(
+					testDbUrl,
+					`select emergency_contact_phone from public.profiles where user_id = '${legacyUserId}';`
+				),
+				'+14805550166'
+			);
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

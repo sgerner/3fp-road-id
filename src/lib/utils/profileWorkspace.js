@@ -583,3 +583,361 @@ export function serializeProfileWorkspaceDraft(state = {}) {
 		newContact: draft
 	});
 }
+
+/**
+ * Deep-clones the editable `/profile` workspace state so mutations made while a
+ * save request is in flight cannot mutate the submitted snapshot.
+ * @param {Record<string, any>} [state]
+ */
+export function cloneProfileWorkspaceDraft(state = {}) {
+	return {
+		fullName: String(state.fullName ?? ''),
+		phone: String(state.phone ?? ''),
+		avatarUrl: String(state.avatarUrl ?? ''),
+		bio: String(state.bio ?? ''),
+		location: String(state.location ?? ''),
+		locationConfirmation: String(state.locationConfirmation ?? ''),
+		interests: Array.isArray(state.interests) ? [...state.interests] : [],
+		recommendationFocus: Array.isArray(state.recommendationFocus)
+			? [...state.recommendationFocus]
+			: [],
+		hasSmsSubscription: Boolean(state.hasSmsSubscription),
+		smsStatus: String(state.smsStatus ?? 'paused'),
+		smsPhoneOverridden: Boolean(state.smsPhoneOverridden),
+		customSmsPhone: String(state.customSmsPhone ?? ''),
+		smsConsent: Boolean(state.smsConsent),
+		smsRideReminders: Boolean(state.smsRideReminders),
+		smsVolunteerReminders: Boolean(state.smsVolunteerReminders),
+		smsAdminMessages: Boolean(state.smsAdminMessages),
+		smsBikeValetMessages: Boolean(state.smsBikeValetMessages),
+		baselineSmsCategories: {
+			ride_reminders: Boolean(state.baselineSmsCategories?.ride_reminders),
+			volunteer_reminders: Boolean(state.baselineSmsCategories?.volunteer_reminders),
+			admin_messages: Boolean(state.baselineSmsCategories?.admin_messages),
+			bike_valet_messages: Boolean(state.baselineSmsCategories?.bike_valet_messages)
+		},
+		emergencyIdentityOverridden: Boolean(state.emergencyIdentityOverridden),
+		overrideEmergencyName: String(state.overrideEmergencyName ?? ''),
+		overrideEmergencyPhone: String(state.overrideEmergencyPhone ?? ''),
+		emergencyBloodType: String(state.emergencyBloodType ?? ''),
+		emergencyAllergies: String(state.emergencyAllergies ?? ''),
+		emergencyMedication: String(state.emergencyMedication ?? ''),
+		customInterest: String(state.customInterest ?? ''),
+		customAllergyInput: String(state.customAllergyInput ?? ''),
+		customMedicationInput: String(state.customMedicationInput ?? ''),
+		emergencyContacts: Array.isArray(state.emergencyContacts)
+			? state.emergencyContacts.map((contact) => ({
+					id: contact?.id ?? null,
+					contact_name: String(contact?.contact_name ?? ''),
+					contact_phone: String(contact?.contact_phone ?? ''),
+					contact_relationship: String(contact?.contact_relationship ?? '')
+				}))
+			: [],
+		newContact: {
+			contact_name: String(state.newContact?.contact_name ?? ''),
+			contact_phone: String(state.newContact?.contact_phone ?? ''),
+			contact_relationship: String(state.newContact?.contact_relationship ?? '')
+		},
+		linkedCodes: Array.isArray(state.linkedCodes)
+			? state.linkedCodes.map((code) => ({ ...code }))
+			: []
+	};
+}
+
+/**
+ * Reconciles the `/api/profile` PUT response against both the snapshot sent at submit
+ * time (`submittedDraft`) and the current live form state (`liveDraft`) so edits typed
+ * while the request was in flight are preserved and remain marked dirty.
+ * @param {{
+ *   submittedDraft?: Record<string, any>,
+ *   liveDraft?: Record<string, any>,
+ *   payload?: Record<string, any> | null
+ * }} [params]
+ */
+export function reconcileProfileSaveResponse({
+	submittedDraft = {},
+	liveDraft = {},
+	payload = null
+} = {}) {
+	const submitted = cloneProfileWorkspaceDraft(submittedDraft);
+	const live = cloneProfileWorkspaceDraft(liveDraft);
+	const savedProfile = payload?.profile ?? null;
+
+	const savedFullName = savedProfile?.full_name ?? submitted.fullName;
+	const savedPhone = savedProfile
+		? formatPhoneNumber(savedProfile.phone ?? '')
+		: formatPhoneNumber(submitted.phone);
+	const savedAvatarUrl = savedProfile?.avatar_url ?? submitted.avatarUrl;
+	const savedBio = savedProfile?.bio ?? submitted.bio;
+
+	const hasRoadIdKey =
+		Boolean(payload) && Object.prototype.hasOwnProperty.call(payload, 'roadIdProfile');
+	let savedEmergencyOverridden = submitted.emergencyIdentityOverridden;
+	let savedOverrideEmergencyName = submitted.overrideEmergencyName;
+	let savedOverrideEmergencyPhone = submitted.overrideEmergencyPhone;
+	if (payload?.roadIdProfile) {
+		savedEmergencyOverridden = shouldEnableEmergencyIdentityOverride({
+			primaryName: savedFullName,
+			primaryPhone: savedPhone,
+			roadIdName: payload.roadIdProfile.full_name ?? '',
+			roadIdPhone: payload.roadIdProfile.phone ?? ''
+		});
+		savedOverrideEmergencyName = savedEmergencyOverridden
+			? String(payload.roadIdProfile.full_name || savedFullName).trim()
+			: '';
+		savedOverrideEmergencyPhone = savedEmergencyOverridden
+			? formatPhoneNumber(payload.roadIdProfile.phone || savedPhone)
+			: '';
+	} else if (hasRoadIdKey) {
+		savedEmergencyOverridden = false;
+		savedOverrideEmergencyName = '';
+		savedOverrideEmergencyPhone = '';
+	}
+
+	const savedBloodType = payload?.safetyProfile
+		? String(payload.safetyProfile.blood_type ?? '')
+		: submitted.emergencyBloodType;
+	const savedAllergies = payload?.safetyProfile
+		? String(payload.safetyProfile.allergies ?? '')
+		: submitted.emergencyAllergies;
+	const savedMedication = payload?.safetyProfile
+		? String(payload.safetyProfile.medication ?? '')
+		: submitted.emergencyMedication;
+
+	const submittedNewContactCheck = inspectContactDraft(submitted.newContact);
+	const fallbackSavedContacts = [
+		...submitted.emergencyContacts.map((contact) => ({
+			id: contact.id ?? null,
+			contact_name: contact.contact_name ?? '',
+			contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
+			contact_relationship: contact.contact_relationship ?? ''
+		})),
+		...(submittedNewContactCheck.isComplete
+			? [
+					{
+						id: null,
+						contact_name: submitted.newContact.contact_name.trim(),
+						contact_phone: formatPhoneNumber(submitted.newContact.contact_phone.trim()),
+						contact_relationship: submitted.newContact.contact_relationship.trim()
+					}
+				]
+			: [])
+	];
+	const savedEmergencyContacts = Array.isArray(payload?.emergencyContacts)
+		? payload.emergencyContacts.map((contact) => ({
+				id: contact.id ?? null,
+				contact_name: contact.contact_name ?? '',
+				contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
+				contact_relationship: contact.contact_relationship ?? ''
+			}))
+		: fallbackSavedContacts;
+	const emptyNewContact = {
+		contact_name: '',
+		contact_phone: '',
+		contact_relationship: ''
+	};
+	const savedLinkedCodes = Array.isArray(payload?.linkedCodes)
+		? payload.linkedCodes.map((code) => ({ ...code }))
+		: submitted.linkedCodes;
+
+	const savedLocation = payload?.context?.location ?? submitted.location;
+	const savedLocationConfirmation = payload?.context?.home_location?.label ?? savedLocation;
+	const savedInterests = Array.isArray(payload?.context?.interests)
+		? [...payload.context.interests]
+		: [...submitted.interests];
+	const savedRecommendationFocus = Array.isArray(payload?.context?.recommendation_focus)
+		? [...payload.context.recommendation_focus]
+		: [...submitted.recommendationFocus];
+
+	let savedSmsPhoneOverridden = submitted.smsPhoneOverridden;
+	let savedCustomSmsPhone = submitted.customSmsPhone;
+	let savedSmsStatus = submitted.smsStatus;
+	let savedSmsConsent = submitted.smsConsent;
+	let savedSmsRideReminders = submitted.smsRideReminders;
+	let savedSmsVolunteerReminders = submitted.smsVolunteerReminders;
+	let savedSmsAdminMessages = submitted.smsAdminMessages;
+	let savedSmsBikeValetMessages = submitted.smsBikeValetMessages;
+	let savedBaselineSmsCategories = { ...submitted.baselineSmsCategories };
+	let savedHasSmsSubscription = submitted.hasSmsSubscription;
+
+	if (payload?.smsPreferences) {
+		const savedSms = payload.smsPreferences;
+		const formattedSavedSmsPhone = formatPhoneNumber(savedSms.phone ?? '');
+		savedSmsPhoneOverridden = shouldEnableSeparateSmsPhone({
+			primaryPhone: savedPhone,
+			smsPhone: formattedSavedSmsPhone
+		});
+		savedCustomSmsPhone = savedSmsPhoneOverridden ? formattedSavedSmsPhone : '';
+		savedSmsStatus = savedSms.status ?? 'paused';
+		savedSmsConsent = savedSmsStatus === 'active';
+		savedSmsRideReminders = savedSms.ride_reminders === true;
+		savedSmsVolunteerReminders = savedSms.volunteer_reminders === true;
+		savedSmsAdminMessages = savedSms.admin_messages === true;
+		savedSmsBikeValetMessages = savedSms.bike_valet_messages === true;
+		savedBaselineSmsCategories = {
+			ride_reminders: savedSmsRideReminders,
+			volunteer_reminders: savedSmsVolunteerReminders,
+			admin_messages: savedSmsAdminMessages,
+			bike_valet_messages: savedSmsBikeValetMessages
+		};
+		savedHasSmsSubscription =
+			typeof payload.hasSmsSubscription === 'boolean'
+				? payload.hasSmsSubscription
+				: Boolean(savedSms.phone);
+	}
+
+	const savedDraft = {
+		fullName: savedFullName,
+		phone: savedPhone,
+		avatarUrl: savedAvatarUrl,
+		bio: savedBio,
+		location: savedLocation,
+		locationConfirmation: savedLocationConfirmation,
+		interests: savedInterests,
+		recommendationFocus: savedRecommendationFocus,
+		hasSmsSubscription: savedHasSmsSubscription,
+		smsStatus: savedSmsStatus,
+		smsPhoneOverridden: savedSmsPhoneOverridden,
+		customSmsPhone: savedCustomSmsPhone,
+		smsConsent: savedSmsConsent,
+		smsRideReminders: savedSmsRideReminders,
+		smsVolunteerReminders: savedSmsVolunteerReminders,
+		smsAdminMessages: savedSmsAdminMessages,
+		smsBikeValetMessages: savedSmsBikeValetMessages,
+		baselineSmsCategories: savedBaselineSmsCategories,
+		emergencyIdentityOverridden: savedEmergencyOverridden,
+		overrideEmergencyName: savedOverrideEmergencyName,
+		overrideEmergencyPhone: savedOverrideEmergencyPhone,
+		emergencyBloodType: savedBloodType,
+		emergencyAllergies: savedAllergies,
+		emergencyMedication: savedMedication,
+		customInterest: submitted.customInterest,
+		customAllergyInput: submitted.customAllergyInput,
+		customMedicationInput: submitted.customMedicationInput,
+		emergencyContacts: savedEmergencyContacts,
+		newContact: emptyNewContact,
+		linkedCodes: savedLinkedCodes
+	};
+
+	const emergencyIdentityUnchanged =
+		live.emergencyIdentityOverridden === submitted.emergencyIdentityOverridden &&
+		live.overrideEmergencyName === submitted.overrideEmergencyName &&
+		live.overrideEmergencyPhone === submitted.overrideEmergencyPhone;
+	const smsPhoneUnchanged =
+		live.smsPhoneOverridden === submitted.smsPhoneOverridden &&
+		live.customSmsPhone === submitted.customSmsPhone;
+	const contactsUnchanged =
+		JSON.stringify(live.emergencyContacts) === JSON.stringify(submitted.emergencyContacts);
+	const newContactUnchanged =
+		JSON.stringify(live.newContact) === JSON.stringify(submitted.newContact);
+
+	let nextEmergencyContacts;
+	let nextNewContact;
+	if (contactsUnchanged && newContactUnchanged) {
+		nextEmergencyContacts = savedDraft.emergencyContacts.map((contact) => ({ ...contact }));
+		nextNewContact = { ...emptyNewContact };
+	} else if (contactsUnchanged && !newContactUnchanged) {
+		nextEmergencyContacts = savedDraft.emergencyContacts.map((contact) => ({ ...contact }));
+		nextNewContact = { ...live.newContact };
+	} else {
+		nextEmergencyContacts = live.emergencyContacts.map((contact) => ({ ...contact }));
+		if (submittedNewContactCheck.isComplete && savedDraft.emergencyContacts.length > 0) {
+			nextEmergencyContacts.push({
+				...savedDraft.emergencyContacts[savedDraft.emergencyContacts.length - 1]
+			});
+		}
+		nextNewContact = newContactUnchanged ? { ...emptyNewContact } : { ...live.newContact };
+	}
+
+	const nextDraft = {
+		fullName: live.fullName === submitted.fullName ? savedDraft.fullName : live.fullName,
+		phone: live.phone === submitted.phone ? savedDraft.phone : live.phone,
+		avatarUrl: live.avatarUrl === submitted.avatarUrl ? savedDraft.avatarUrl : live.avatarUrl,
+		bio: live.bio === submitted.bio ? savedDraft.bio : live.bio,
+		location: live.location === submitted.location ? savedDraft.location : live.location,
+		locationConfirmation:
+			live.location === submitted.location
+				? savedDraft.locationConfirmation
+				: live.locationConfirmation,
+		interests:
+			JSON.stringify(live.interests) === JSON.stringify(submitted.interests)
+				? [...savedDraft.interests]
+				: [...live.interests],
+		recommendationFocus:
+			JSON.stringify(live.recommendationFocus) === JSON.stringify(submitted.recommendationFocus)
+				? [...savedDraft.recommendationFocus]
+				: [...live.recommendationFocus],
+		hasSmsSubscription: savedDraft.hasSmsSubscription,
+		smsStatus: savedDraft.smsStatus,
+		smsPhoneOverridden: smsPhoneUnchanged ? savedDraft.smsPhoneOverridden : live.smsPhoneOverridden,
+		customSmsPhone: smsPhoneUnchanged ? savedDraft.customSmsPhone : live.customSmsPhone,
+		smsConsent: live.smsConsent === submitted.smsConsent ? savedDraft.smsConsent : live.smsConsent,
+		smsRideReminders:
+			live.smsRideReminders === submitted.smsRideReminders
+				? savedDraft.smsRideReminders
+				: live.smsRideReminders,
+		smsVolunteerReminders:
+			live.smsVolunteerReminders === submitted.smsVolunteerReminders
+				? savedDraft.smsVolunteerReminders
+				: live.smsVolunteerReminders,
+		smsAdminMessages:
+			live.smsAdminMessages === submitted.smsAdminMessages
+				? savedDraft.smsAdminMessages
+				: live.smsAdminMessages,
+		smsBikeValetMessages:
+			live.smsBikeValetMessages === submitted.smsBikeValetMessages
+				? savedDraft.smsBikeValetMessages
+				: live.smsBikeValetMessages,
+		baselineSmsCategories: { ...savedDraft.baselineSmsCategories },
+		emergencyIdentityOverridden: emergencyIdentityUnchanged
+			? savedDraft.emergencyIdentityOverridden
+			: live.emergencyIdentityOverridden,
+		overrideEmergencyName: emergencyIdentityUnchanged
+			? savedDraft.overrideEmergencyName
+			: live.overrideEmergencyName,
+		overrideEmergencyPhone: emergencyIdentityUnchanged
+			? savedDraft.overrideEmergencyPhone
+			: live.overrideEmergencyPhone,
+		emergencyBloodType:
+			live.emergencyBloodType === submitted.emergencyBloodType
+				? savedDraft.emergencyBloodType
+				: live.emergencyBloodType,
+		emergencyAllergies:
+			live.emergencyAllergies === submitted.emergencyAllergies
+				? savedDraft.emergencyAllergies
+				: live.emergencyAllergies,
+		emergencyMedication:
+			live.emergencyMedication === submitted.emergencyMedication
+				? savedDraft.emergencyMedication
+				: live.emergencyMedication,
+		customInterest:
+			live.customInterest === submitted.customInterest
+				? savedDraft.customInterest
+				: live.customInterest,
+		customAllergyInput:
+			live.customAllergyInput === submitted.customAllergyInput
+				? savedDraft.customAllergyInput
+				: live.customAllergyInput,
+		customMedicationInput:
+			live.customMedicationInput === submitted.customMedicationInput
+				? savedDraft.customMedicationInput
+				: live.customMedicationInput,
+		emergencyContacts: nextEmergencyContacts,
+		newContact: nextNewContact,
+		linkedCodes:
+			JSON.stringify(live.linkedCodes) === JSON.stringify(submitted.linkedCodes)
+				? savedDraft.linkedCodes.map((code) => ({ ...code }))
+				: live.linkedCodes.map((code) => ({ ...code }))
+	};
+
+	const savedSnapshot = serializeProfileWorkspaceDraft(savedDraft);
+	const liveSnapshot = serializeProfileWorkspaceDraft(nextDraft);
+
+	return {
+		savedDraft,
+		nextDraft,
+		savedSnapshot,
+		liveSnapshot,
+		hasUnsavedChanges: liveSnapshot !== savedSnapshot
+	};
+}

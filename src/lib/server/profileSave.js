@@ -271,9 +271,11 @@ export async function saveUnifiedProfileWorkspace({
 	}
 
 	const existingSms = existingSmsResult?.data ?? null;
-	const effectivePhone = hasPhoneInput
-		? phone || ''
-		: (existingResult.data?.phone ?? safetyState.roadIdProfile?.phone ?? '');
+	const fallbackExistingPhone =
+		normalizeE164PhoneNumber(existingResult.data?.phone ?? '') ||
+		normalizeE164PhoneNumber(safetyState.roadIdProfile?.phone ?? '') ||
+		'';
+	const effectivePhone = hasPhoneInput ? phone || '' : fallbackExistingPhone;
 
 	const shouldProcessSms =
 		hasSmsObject &&

@@ -8,9 +8,11 @@ import { parse } from 'svelte/compiler';
 import {
 	NONE_KNOWN_LABEL,
 	addCustomMedicalItems,
+	cloneProfileWorkspaceDraft,
 	computeProfileReadiness,
 	inspectContactDraft,
 	partitionPresetAndCustomItems,
+	reconcileProfileSaveResponse,
 	removeMedicalItem,
 	serializeProfileWorkspaceDraft,
 	shouldEnableEmergencyIdentityOverride,
@@ -41,7 +43,7 @@ registerHooks({
 
 const { saveUnifiedProfileWorkspace } = await import('./profileSave.js');
 const { removePersistedAvatar, uploadAndPersistAvatar } = await import('./profileAvatar.js');
-const { validateSafetyPayload } = await import('./roadIdProfile.js');
+const { syncVolunteerContactToProfile, validateSafetyPayload } = await import('./roadIdProfile.js');
 const { validateSmsPreferencesMutation } = await import('./smsPreferences.js');
 const { PUT: putProfileEndpoint } = await import('../../routes/api/profile/+server.js');
 const { PUT: putSmsPreferencesEndpoint } =
@@ -1559,4 +1561,267 @@ test('remaining service_role server paths validate standalone SMS preferences, a
 	assert.equal(nonHttpUpload.ok, false);
 	assert.equal(nonHttpUpload.status, 500);
 	assert.equal(dbSms.storedObjects.has('profiles/user-1/avatar.webp'), false);
+});
+
+test('reconcileProfileSaveResponse applies server normalization when clean and preserves post-submit edits + dirty state when modified mid-request', () => {
+	const submittedDraft = cloneProfileWorkspaceDraft({
+		fullName: 'Maya Chen',
+		phone: '4805550101',
+		avatarUrl: 'https://example.supabase.co/storage/v1/object/public/storage/profiles/u1/a.webp',
+		bio: 'Submitted commuter bio',
+		location: 'Tempe, AZ',
+		locationConfirmation: '',
+		interests: ['Road riding'],
+		recommendationFocus: ['rides'],
+		hasSmsSubscription: false,
+		smsStatus: 'paused',
+		smsPhoneOverridden: false,
+		customSmsPhone: '',
+		smsConsent: true,
+		smsRideReminders: true,
+		smsVolunteerReminders: false,
+		smsAdminMessages: false,
+		smsBikeValetMessages: false,
+		baselineSmsCategories: {
+			ride_reminders: false,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		},
+		emergencyIdentityOverridden: false,
+		overrideEmergencyName: '',
+		overrideEmergencyPhone: '',
+		emergencyBloodType: 'O+',
+		emergencyAllergies: 'Penicillin',
+		emergencyMedication: 'asprin',
+		customInterest: '',
+		customAllergyInput: '',
+		customMedicationInput: '',
+		emergencyContacts: [
+			{
+				id: 11,
+				contact_name: 'Jordan Chen',
+				contact_phone: '4805550111',
+				contact_relationship: 'Spouse'
+			}
+		],
+		newContact: {
+			contact_name: 'Taylor Diaz',
+			contact_phone: '4805550122',
+			contact_relationship: 'Friend'
+		},
+		linkedCodes: [{ code: 'BAND01' }]
+	});
+
+	const serverPayload = {
+		profile: {
+			full_name: 'Maya Chen',
+			phone: '+14805550101',
+			avatar_url: 'https://example.supabase.co/storage/v1/object/public/storage/profiles/u1/a.webp',
+			bio: 'Submitted commuter bio'
+		},
+		context: {
+			location: 'Tempe, AZ',
+			home_location: { label: 'Tempe, Maricopa County, AZ', latitude: 33.4255, longitude: -111.94 },
+			interests: ['Road riding'],
+			recommendation_focus: ['rides']
+		},
+		roadIdProfile: {
+			full_name: 'Maya Chen',
+			phone: '+14805550101'
+		},
+		safetyProfile: {
+			blood_type: 'O+',
+			allergies: 'Penicillin',
+			medication: 'Aspirin'
+		},
+		emergencyContacts: [
+			{
+				id: 11,
+				contact_name: 'Jordan Chen',
+				contact_phone: '+14805550111',
+				contact_relationship: 'Spouse'
+			},
+			{
+				id: 25,
+				contact_name: 'Taylor Diaz',
+				contact_phone: '+14805550122',
+				contact_relationship: 'Friend'
+			}
+		],
+		linkedCodes: [{ code: 'BAND01' }],
+		smsPreferences: {
+			phone: '+14805550101',
+			status: 'active',
+			ride_reminders: true,
+			volunteer_reminders: false,
+			admin_messages: false,
+			bike_valet_messages: false
+		},
+		hasSmsSubscription: true
+	};
+
+	// 1. No edits made after submit -> server-normalized fields apply cleanly and workspace is clean
+	const cleanReconciled = reconcileProfileSaveResponse({
+		submittedDraft,
+		liveDraft: submittedDraft,
+		payload: serverPayload
+	});
+	assert.equal(cleanReconciled.hasUnsavedChanges, false);
+	assert.equal(cleanReconciled.liveSnapshot, cleanReconciled.savedSnapshot);
+	assert.equal(cleanReconciled.nextDraft.phone, '(480) 555-0101');
+	assert.equal(cleanReconciled.nextDraft.emergencyMedication, 'Aspirin');
+	assert.equal(cleanReconciled.nextDraft.locationConfirmation, 'Tempe, Maricopa County, AZ');
+	assert.equal(cleanReconciled.nextDraft.emergencyIdentityOverridden, false);
+	assert.equal(cleanReconciled.nextDraft.emergencyContacts.length, 2);
+	assert.equal(cleanReconciled.nextDraft.emergencyContacts[1].id, 25);
+	assert.deepEqual(cleanReconciled.nextDraft.newContact, {
+		contact_name: '',
+		contact_phone: '',
+		contact_relationship: ''
+	});
+
+	// 2. Edits made while request is in flight -> live edits survive, untouched fields normalize,
+	//    Emergency ID override does NOT falsely enable when fullName changed mid-flight, and dirty state survives
+	const midFlightLiveDraft = {
+		...cloneProfileWorkspaceDraft(submittedDraft),
+		fullName: 'Maya Chen-Rivera',
+		bio: 'Edited while save was still in flight',
+		interests: ['Road riding', 'Gravel'],
+		customInterest: 'Night photography',
+		smsVolunteerReminders: true,
+		emergencyAllergies: 'Penicillin, Latex',
+		emergencyContacts: [
+			{
+				id: 11,
+				contact_name: 'Jordan Chen',
+				contact_phone: '(480) 555-0199',
+				contact_relationship: 'Spouse'
+			}
+		],
+		newContact: {
+			contact_name: 'Sam Patel',
+			contact_phone: '(602) 555-0144',
+			contact_relationship: 'Neighbor'
+		}
+	};
+
+	const dirtyReconciled = reconcileProfileSaveResponse({
+		submittedDraft,
+		liveDraft: midFlightLiveDraft,
+		payload: serverPayload
+	});
+
+	assert.equal(dirtyReconciled.hasUnsavedChanges, true);
+	assert.notEqual(dirtyReconciled.liveSnapshot, dirtyReconciled.savedSnapshot);
+	assert.equal(
+		dirtyReconciled.savedSnapshot,
+		serializeProfileWorkspaceDraft(dirtyReconciled.savedDraft)
+	);
+	assert.equal(dirtyReconciled.nextDraft.bio, 'Edited while save was still in flight');
+	assert.equal(dirtyReconciled.nextDraft.fullName, 'Maya Chen-Rivera');
+	assert.equal(dirtyReconciled.nextDraft.emergencyIdentityOverridden, false);
+	assert.deepEqual(dirtyReconciled.nextDraft.interests, ['Road riding', 'Gravel']);
+	assert.equal(dirtyReconciled.nextDraft.customInterest, 'Night photography');
+	assert.equal(dirtyReconciled.nextDraft.smsVolunteerReminders, true);
+	assert.equal(dirtyReconciled.nextDraft.emergencyAllergies, 'Penicillin, Latex');
+	// Untouched fields still receive server normalization
+	assert.equal(dirtyReconciled.nextDraft.phone, '(480) 555-0101');
+	assert.equal(dirtyReconciled.nextDraft.emergencyMedication, 'Aspirin');
+	// Both the mid-flight contact edit AND the previously submitted newContact (id: 25) survive, plus the new mid-flight draft
+	assert.equal(dirtyReconciled.nextDraft.emergencyContacts.length, 2);
+	assert.equal(dirtyReconciled.nextDraft.emergencyContacts[0].contact_phone, '(480) 555-0199');
+	assert.equal(dirtyReconciled.nextDraft.emergencyContacts[1].id, 25);
+	assert.equal(dirtyReconciled.nextDraft.emergencyContacts[1].contact_name, 'Taylor Diaz');
+	assert.deepEqual(dirtyReconciled.nextDraft.newContact, {
+		contact_name: 'Sam Patel',
+		contact_phone: '(602) 555-0144',
+		contact_relationship: 'Neighbor'
+	});
+});
+
+test('avatar, volunteer-sync, and partial workspace saves preserve unchanged legacy invalid emergency_contact_phone values', async () => {
+	const legacyUserId = '11111111-2222-4333-8444-555555555555';
+	const legacyDb = createWorkspaceMockSupabase({
+		tables: {
+			profiles: [
+				{
+					id: 'prof-legacy-1',
+					user_id: legacyUserId,
+					full_name: 'Legacy Rider',
+					email: 'legacy@example.com',
+					phone: '555-legacy',
+					bio: 'Original bio',
+					avatar_url: null,
+					emergency_contact_name: 'Front Desk',
+					emergency_contact_phone: 'ext 404 / call desk',
+					metadata: {}
+				}
+			]
+		}
+	});
+
+	// Wrap `from('profiles').update(...)` to mimic change-gated PostgreSQL trigger validation:
+	// fail if a caller explicitly sends an invalid emergency_contact_phone that differs from OLD.
+	const baseFrom = legacyDb.from.bind(legacyDb);
+	legacyDb.from = (table) => {
+		const builder = baseFrom(table);
+		if (table !== 'profiles') return builder;
+		const origUpdate = builder.update.bind(builder);
+		builder.update = (payload) => {
+			if (
+				payload &&
+				Object.prototype.hasOwnProperty.call(payload, 'emergency_contact_phone') &&
+				payload.emergency_contact_phone !== 'ext 404 / call desk' &&
+				payload.emergency_contact_phone !== null &&
+				!/^\+[1-9][0-9]{6,14}$/.test(String(payload.emergency_contact_phone))
+			) {
+				throw new Error('violates check constraint "profiles_emergency_phone_format_check"');
+			}
+			return origUpdate(payload);
+		};
+		return builder;
+	};
+
+	const avatarUploadResult = await uploadAndPersistAvatar({
+		userId: legacyUserId,
+		profileClient: legacyDb,
+		storageClient: legacyDb,
+		optimized: { buffer: Buffer.from('webp-bytes'), contentType: 'image/webp', extension: 'webp' }
+	});
+	assert.equal(avatarUploadResult.ok, true);
+	if (!avatarUploadResult.ok) throw new Error('Expected avatar upload to succeed');
+	assert.equal(legacyDb.state.profiles[0].emergency_contact_phone, 'ext 404 / call desk');
+
+	const partialSaveResult = await saveUnifiedProfileWorkspace({
+		userId: legacyUserId,
+		supabase: legacyDb,
+		serviceSupabase: legacyDb,
+		geocodeFn: async () => [],
+		body: {
+			full_name: 'Legacy Rider Updated',
+			bio: 'Bio updated without touching contacts',
+			avatar_url: avatarUploadResult.url
+		}
+	});
+	assert.equal(partialSaveResult.ok, true);
+	assert.equal(legacyDb.state.profiles[0].bio, 'Bio updated without touching contacts');
+	assert.equal(legacyDb.state.profiles[0].emergency_contact_phone, 'ext 404 / call desk');
+
+	const syncResult = await syncVolunteerContactToProfile(legacyDb, legacyUserId, {
+		fullName: 'Legacy Volunteer Synced'
+	});
+	assert.equal(syncResult.profile?.full_name, 'Legacy Volunteer Synced');
+	assert.equal(legacyDb.state.profiles[0].full_name, 'Legacy Volunteer Synced');
+	assert.equal(legacyDb.state.profiles[0].emergency_contact_phone, 'ext 404 / call desk');
+	assert.equal(legacyDb.state.emergency_contacts.length, 0);
+
+	const avatarRemoveResult = await removePersistedAvatar({
+		userId: legacyUserId,
+		profileClient: legacyDb,
+		storageClient: legacyDb
+	});
+	assert.equal(avatarRemoveResult.ok, true);
+	assert.equal(legacyDb.state.profiles[0].avatar_url, null);
+	assert.equal(legacyDb.state.profiles[0].emergency_contact_phone, 'ext 404 / call desk');
 });

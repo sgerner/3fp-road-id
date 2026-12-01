@@ -11,6 +11,8 @@ declare
 	v_ins_helper_oid constant regprocedure := 'public.can_insert_volunteer_managed_profile(uuid)'::regprocedure;
 	v_upd_helper_oid constant regprocedure := 'public.can_update_volunteer_managed_profile(uuid)'::regprocedure;
 	v_trig_fn_oid constant regprocedure := 'public.protect_profile_privileged_fields()'::regprocedure;
+	v_prof_fmt_trig_oid constant regprocedure := 'public.validate_profile_field_formats()'::regprocedure;
+	v_road_fmt_trig_oid constant regprocedure := 'public.validate_road_id_profile_formats()'::regprocedure;
 	v_srv_fn regprocedure;
 	v_public_execute boolean;
 	v_fn_config text[];
@@ -112,11 +114,17 @@ begin
 		end if;
 	end loop;
 
-	if has_function_privilege('anon', v_trig_fn_oid, 'EXECUTE')
-		or has_function_privilege('authenticated', v_trig_fn_oid, 'EXECUTE')
-		or has_function_privilege('service_role', v_trig_fn_oid, 'EXECUTE') then
-		raise exception 'protect_profile_privileged_fields trigger function must not be directly callable';
-	end if;
+	foreach v_srv_fn in array array[
+		v_trig_fn_oid,
+		v_prof_fmt_trig_oid,
+		v_road_fmt_trig_oid
+	] loop
+		if has_function_privilege('anon', v_srv_fn, 'EXECUTE')
+			or has_function_privilege('authenticated', v_srv_fn, 'EXECUTE')
+			or has_function_privilege('service_role', v_srv_fn, 'EXECUTE') then
+			raise exception 'Trigger function % must not be directly callable by client/service roles', v_srv_fn;
+		end if;
+	end loop;
 
 	foreach v_tbl in array array[
 		'public.sms_subscriptions',
@@ -1034,6 +1042,111 @@ begin
 			when check_violation then null;
 		end;
 	end loop;
+end $$;
+
+-- 7. Legacy nonconforming emergency_contact_phone / phone values do NOT block unrelated profile
+--    updates (authenticated avatar_url / bio writes, volunteer-host full_name updates, or
+--    service_role save_unified_profile_workspace when has_contacts_list = false), while still
+--    rejecting any newly inserted or changed invalid emergency_contact_phone (23514).
+reset role;
+alter table public.profiles disable trigger validate_profile_field_formats;
+insert into auth.users (id, email)
+values
+	('00000000-0000-4000-8000-000000000991', 'legacy991@example.com'),
+	('00000000-0000-4000-8000-000000000992', 'legacy992@example.com');
+delete from public.profiles where user_id = '00000000-0000-4000-8000-000000000992';
+update public.profiles
+set full_name = 'Legacy Phone Rider',
+	email = 'legacy991@example.com',
+	phone = '555-legacy-ext',
+	bio = 'Legacy initial bio',
+	emergency_contact_name = 'Front Desk',
+	emergency_contact_phone = 'ext 404 / call desk'
+where user_id = '00000000-0000-4000-8000-000000000991';
+alter table public.profiles enable trigger validate_profile_field_formats;
+
+set local role authenticated;
+select set_config('request.jwt.claim.role', 'authenticated', true);
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000991', true);
+
+do $$
+declare
+	v_legacy_id constant uuid := '00000000-0000-4000-8000-000000000991';
+	v_new_id constant uuid := '00000000-0000-4000-8000-000000000992';
+	v_rows integer;
+begin
+	-- 7a. Authenticated owner updating avatar_url and bio (profileAvatar.js / upsertOwnProfileRow)
+	--     succeeds even though emergency_contact_phone holds a legacy nonconforming string.
+	update public.profiles
+	set avatar_url = 'https://example.supabase.co/storage/v1/object/public/storage/profiles/u991/avatar.webp',
+		bio = 'Authenticated bio & avatar update with legacy emergency phone'
+	where user_id = v_legacy_id;
+	get diagnostics v_rows = row_count;
+	if v_rows <> 1 then
+		raise exception 'Expected authenticated owner update on legacy emergency_contact_phone row to succeed';
+	end if;
+
+	if (select emergency_contact_phone from public.profiles where user_id = v_legacy_id) <> 'ext 404 / call desk' then
+		raise exception 'Unchanged legacy emergency_contact_phone must remain intact';
+	end if;
+
+	-- 7b. Changing emergency_contact_phone to a new invalid value OR inserting a new row with an
+	--     invalid emergency_contact_phone is rejected with check_violation (23514).
+	begin
+		update public.profiles
+		set emergency_contact_phone = 'still-invalid-new'
+		where user_id = v_legacy_id;
+		raise exception 'Expected new invalid emergency_contact_phone UPDATE to fail';
+	exception
+		when check_violation then null;
+	end;
+
+	perform set_config('request.jwt.claim.sub', v_new_id::text, true);
+	begin
+		insert into public.profiles (user_id, full_name, emergency_contact_phone)
+		values (v_new_id, 'New Invalid Insert', 'invalid-phone');
+		raise exception 'Expected new invalid emergency_contact_phone INSERT to fail';
+	exception
+		when check_violation then null;
+	end;
+end $$;
+
+reset role;
+set local role service_role;
+select set_config('request.jwt.claim.role', 'service_role', true);
+
+do $$
+declare
+	v_legacy_id constant uuid := '00000000-0000-4000-8000-000000000991';
+	v_rpc_out jsonb;
+begin
+	-- 7c. save_unified_profile_workspace with has_contacts_list = false preserves legacy emergency_contact_phone
+	--     and updates avatar_url / bio cleanly without failing on unchanged legacy phone fields.
+	v_rpc_out := public.save_unified_profile_workspace(
+		v_legacy_id,
+		jsonb_build_object(
+			'profile', jsonb_build_object(
+				'full_name', 'Legacy Rider RPC Updated',
+				'avatar_url', 'https://example.supabase.co/storage/v1/object/public/storage/profiles/u991/rpc.webp',
+				'bio', 'RPC bio update preserving legacy emergency phone'
+			)
+		)
+	);
+
+	if (v_rpc_out -> 'profile' ->> 'bio') <> 'RPC bio update preserving legacy emergency phone'
+		or (v_rpc_out -> 'profile' ->> 'emergency_contact_phone') <> 'ext 404 / call desk'
+		or (v_rpc_out -> 'profile' ->> 'phone') <> '555-legacy-ext' then
+		raise exception 'Unexpected RPC result for legacy emergency_contact_phone profile: %', v_rpc_out;
+	end if;
+
+	-- Replacing the legacy phone with a valid phone succeeds
+	update public.profiles
+	set emergency_contact_phone = '+14805550199'
+	where user_id = v_legacy_id;
+
+	if (select emergency_contact_phone from public.profiles where user_id = v_legacy_id) <> '+14805550199' then
+		raise exception 'Expected valid replacement emergency_contact_phone to save';
+	end if;
 end $$;
 
 rollback;

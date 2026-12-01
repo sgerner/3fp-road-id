@@ -24,9 +24,11 @@
 	import {
 		NONE_KNOWN_LABEL,
 		addCustomMedicalItems,
+		cloneProfileWorkspaceDraft,
 		computeProfileReadiness,
 		inspectContactDraft,
 		partitionPresetAndCustomItems,
+		reconcileProfileSaveResponse,
 		removeMedicalItem,
 		serializeProfileWorkspaceDraft,
 		shouldEnableEmergencyIdentityOverride,
@@ -306,14 +308,18 @@
 		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
 	});
 
-	function currentWorkspaceSnapshot() {
-		return serializeProfileWorkspaceDraft({
+	function currentWorkspaceStateObject() {
+		return cloneProfileWorkspaceDraft({
 			fullName,
 			phone,
-			location,
+			avatarUrl,
 			bio,
+			location,
+			locationConfirmation,
 			interests,
 			recommendationFocus,
+			hasSmsSubscription,
+			smsStatus,
 			smsPhoneOverridden,
 			customSmsPhone,
 			smsConsent,
@@ -321,6 +327,7 @@
 			smsVolunteerReminders,
 			smsAdminMessages,
 			smsBikeValetMessages,
+			baselineSmsCategories,
 			emergencyIdentityOverridden,
 			overrideEmergencyName,
 			overrideEmergencyPhone,
@@ -331,8 +338,13 @@
 			customAllergyInput,
 			customMedicationInput,
 			emergencyContacts,
-			newContact
+			newContact,
+			linkedCodes
 		});
+	}
+
+	function currentWorkspaceSnapshot() {
+		return serializeProfileWorkspaceDraft(currentWorkspaceStateObject());
 	}
 
 	let savedSnapshot = $state(currentWorkspaceSnapshot());
@@ -781,19 +793,20 @@
 		saving = true;
 
 		try {
-			const contactsPayload = emergencyContacts.map((contact) => ({
+			const submittedDraft = currentWorkspaceStateObject();
+			const contactsPayload = submittedDraft.emergencyContacts.map((contact) => ({
 				id: contact.id,
 				contact_name: contact.contact_name,
 				contact_relationship: contact.contact_relationship,
 				contact_phone: contact.contact_phone
 			}));
-			const draftCheck = inspectContactDraft(newContact);
+			const draftCheck = inspectContactDraft(submittedDraft.newContact);
 			if (draftCheck.isComplete) {
 				contactsPayload.push({
 					id: null,
-					contact_name: newContact.contact_name.trim(),
-					contact_relationship: newContact.contact_relationship.trim(),
-					contact_phone: newContact.contact_phone.trim()
+					contact_name: submittedDraft.newContact.contact_name.trim(),
+					contact_relationship: submittedDraft.newContact.contact_relationship.trim(),
+					contact_phone: submittedDraft.newContact.contact_phone.trim()
 				});
 			}
 
@@ -801,29 +814,38 @@
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					full_name: fullName,
-					phone,
-					avatar_url: avatarUrl,
-					bio,
-					location,
-					interests,
-					recommendation_focus: recommendationFocus,
+					full_name: submittedDraft.fullName,
+					phone: submittedDraft.phone,
+					avatar_url: submittedDraft.avatarUrl,
+					bio: submittedDraft.bio,
+					location: submittedDraft.location,
+					interests: submittedDraft.interests,
+					recommendation_focus: submittedDraft.recommendationFocus,
 					safety: {
-						full_name: emergencyIdentityOverridden ? overrideEmergencyName : fullName,
-						phone: emergencyIdentityOverridden ? overrideEmergencyPhone : phone,
-						blood_type: emergencyBloodType,
-						allergies: splitCommaItems(emergencyAllergies).join(', '),
-						medication: splitCommaItems(emergencyMedication, normalizeMedicationItem).join(', '),
+						full_name: submittedDraft.emergencyIdentityOverridden
+							? submittedDraft.overrideEmergencyName
+							: submittedDraft.fullName,
+						phone: submittedDraft.emergencyIdentityOverridden
+							? submittedDraft.overrideEmergencyPhone
+							: submittedDraft.phone,
+						blood_type: submittedDraft.emergencyBloodType,
+						allergies: splitCommaItems(submittedDraft.emergencyAllergies).join(', '),
+						medication: splitCommaItems(
+							submittedDraft.emergencyMedication,
+							normalizeMedicationItem
+						).join(', '),
 						emergency_contacts: contactsPayload
 					},
 					sms: {
-						use_separate_phone: smsPhoneOverridden,
-						phone: smsPhoneOverridden ? customSmsPhone : phone,
-						sms_consent: smsConsent,
-						ride_reminders: smsRideReminders,
-						volunteer_reminders: smsVolunteerReminders,
-						admin_messages: smsAdminMessages,
-						bike_valet_messages: smsBikeValetMessages,
+						use_separate_phone: submittedDraft.smsPhoneOverridden,
+						phone: submittedDraft.smsPhoneOverridden
+							? submittedDraft.customSmsPhone
+							: submittedDraft.phone,
+						sms_consent: submittedDraft.smsConsent,
+						ride_reminders: submittedDraft.smsRideReminders,
+						volunteer_reminders: submittedDraft.smsVolunteerReminders,
+						admin_messages: submittedDraft.smsAdminMessages,
+						bike_valet_messages: submittedDraft.smsBikeValetMessages,
 						source: 'profile'
 					}
 				})
@@ -836,89 +858,55 @@
 				throw new Error(payload?.error || 'Unable to save profile.');
 			}
 
+			const reconciled = reconcileProfileSaveResponse({
+				submittedDraft,
+				liveDraft: currentWorkspaceStateObject(),
+				payload
+			});
+			const next = reconciled.nextDraft;
+
+			fullName = next.fullName;
+			phone = next.phone;
+			avatarUrl = next.avatarUrl;
+			bio = next.bio;
+			location = next.location;
+			locationConfirmation = next.locationConfirmation;
+			interests = next.interests;
+			recommendationFocus = next.recommendationFocus;
+			hasSmsSubscription = next.hasSmsSubscription;
+			smsStatus = next.smsStatus;
+			smsPhoneOverridden = next.smsPhoneOverridden;
+			customSmsPhone = next.customSmsPhone;
+			smsConsent = next.smsConsent;
+			smsRideReminders = next.smsRideReminders;
+			smsVolunteerReminders = next.smsVolunteerReminders;
+			smsAdminMessages = next.smsAdminMessages;
+			smsBikeValetMessages = next.smsBikeValetMessages;
+			baselineSmsCategories = next.baselineSmsCategories;
+			emergencyIdentityOverridden = next.emergencyIdentityOverridden;
+			overrideEmergencyName = next.overrideEmergencyName;
+			overrideEmergencyPhone = next.overrideEmergencyPhone;
+			emergencyBloodType = next.emergencyBloodType;
+			emergencyAllergies = next.emergencyAllergies;
+			emergencyMedication = next.emergencyMedication;
+			customInterest = next.customInterest;
+			customAllergyInput = next.customAllergyInput;
+			customMedicationInput = next.customMedicationInput;
+			emergencyContacts = next.emergencyContacts;
+			newContact = next.newContact;
+			linkedCodes = next.linkedCodes;
+
+			savedSnapshot = reconciled.savedSnapshot;
+			saveSuccess = reconciled.hasUnsavedChanges
+				? ''
+				: 'Profile, SMS preferences, and Emergency ID saved.';
 			const savedProfile = payload?.profile ?? null;
-			fullName = savedProfile?.full_name ?? fullName;
-			phone = formatPhoneNumber(savedProfile?.phone ?? '');
-			avatarUrl = savedProfile?.avatar_url ?? avatarUrl;
-			bio = savedProfile?.bio ?? bio;
-
-			if (payload?.roadIdProfile) {
-				const nextEmergencyOverridden = shouldEnableEmergencyIdentityOverride({
-					primaryName: fullName,
-					primaryPhone: phone,
-					roadIdName: payload.roadIdProfile.full_name ?? '',
-					roadIdPhone: payload.roadIdProfile.phone ?? ''
-				});
-				emergencyIdentityOverridden = nextEmergencyOverridden;
-				overrideEmergencyName = nextEmergencyOverridden
-					? String(payload.roadIdProfile.full_name || fullName).trim()
-					: '';
-				overrideEmergencyPhone = nextEmergencyOverridden
-					? formatPhoneNumber(payload.roadIdProfile.phone || phone)
-					: '';
-			} else {
-				emergencyIdentityOverridden = false;
-				overrideEmergencyName = '';
-				overrideEmergencyPhone = '';
-			}
-
-			if (payload?.safetyProfile) {
-				emergencyBloodType = payload.safetyProfile.blood_type ?? '';
-				emergencyAllergies = payload.safetyProfile.allergies ?? '';
-				emergencyMedication = payload.safetyProfile.medication ?? '';
-			}
-			if (Array.isArray(payload?.emergencyContacts)) {
-				emergencyContacts = payload.emergencyContacts.map((contact) => ({
-					id: contact.id ?? null,
-					contact_name: contact.contact_name ?? '',
-					contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
-					contact_relationship: contact.contact_relationship ?? ''
-				}));
-			}
-			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-			if (Array.isArray(payload?.linkedCodes)) {
-				linkedCodes = payload.linkedCodes;
-			}
-
-			location = payload?.context?.location ?? location;
-			locationConfirmation = payload?.context?.home_location?.label ?? location;
-			interests = Array.isArray(payload?.context?.interests)
-				? payload.context.interests
-				: interests;
-			recommendationFocus = Array.isArray(payload?.context?.recommendation_focus)
-				? payload.context.recommendation_focus
-				: recommendationFocus;
-
-			if (payload?.smsPreferences) {
-				const savedSms = payload.smsPreferences;
-				const formattedSavedSmsPhone = formatPhoneNumber(savedSms.phone ?? '');
-				const nextSmsOverridden = shouldEnableSeparateSmsPhone({
-					primaryPhone: phone,
-					smsPhone: formattedSavedSmsPhone
-				});
-				smsPhoneOverridden = nextSmsOverridden;
-				customSmsPhone = nextSmsOverridden ? formattedSavedSmsPhone : '';
-				smsStatus = savedSms.status ?? 'paused';
-				smsConsent = savedSms.status === 'active';
-				smsRideReminders = savedSms.ride_reminders === true;
-				smsVolunteerReminders = savedSms.volunteer_reminders === true;
-				smsAdminMessages = savedSms.admin_messages === true;
-				smsBikeValetMessages = savedSms.bike_valet_messages === true;
-				baselineSmsCategories = {
-					ride_reminders: smsRideReminders,
-					volunteer_reminders: smsVolunteerReminders,
-					admin_messages: smsAdminMessages,
-					bike_valet_messages: smsBikeValetMessages
-				};
-				hasSmsSubscription =
-					typeof payload.hasSmsSubscription === 'boolean'
-						? payload.hasSmsSubscription
-						: Boolean(savedSms.phone);
-			}
-
-			savedSnapshot = currentWorkspaceSnapshot();
-			saveSuccess = 'Profile, SMS preferences, and Emergency ID saved.';
-			dispatchProfileUpdated(savedProfile, payload?.canManageSms);
+			dispatchProfileUpdated(
+				savedProfile && next.avatarUrl !== submittedDraft.avatarUrl
+					? { ...savedProfile, avatar_url: next.avatarUrl || null }
+					: savedProfile,
+				payload?.canManageSms
+			);
 		} catch (error) {
 			saveError = error?.message || 'Unable to save profile.';
 		} finally {
@@ -1532,6 +1520,7 @@
 							<input
 								class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 								bind:value={customInterest}
+								oninput={clearSaveConfirmation}
 								placeholder="Add custom interest"
 								maxlength="40"
 								aria-label="Custom interest"
@@ -2042,6 +2031,7 @@
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 										bind:value={customAllergyInput}
+										oninput={clearSaveConfirmation}
 										maxlength="120"
 										placeholder="Add custom allergy (e.g. Bee stings)"
 										aria-label="Custom allergy"
@@ -2132,6 +2122,7 @@
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 										bind:value={customMedicationInput}
+										oninput={clearSaveConfirmation}
 										maxlength="120"
 										placeholder="Add custom medication (e.g. Eliquis 5mg)"
 										aria-label="Custom medication"
@@ -2623,19 +2614,19 @@
 					>
 						{saveError}
 					</p>
-				{:else if saveSuccess}
-					<p
-						class="bg-primary-500 text-surface-950 m-0 px-4 py-2.5 text-xs font-black uppercase sm:text-sm"
-						role="status"
-					>
-						{saveSuccess}
-					</p>
 				{:else if hasUnsavedChanges}
 					<p
 						class="text-surface-50 m-0 flex items-center gap-2.5 text-xs font-black tracking-[0.18em] uppercase"
 					>
 						<span class="bg-warning-500 h-2.5 w-2.5 shrink-0" aria-hidden="true"></span>
 						<span>Unsaved edits across profile &amp; Emergency ID</span>
+					</p>
+				{:else if saveSuccess}
+					<p
+						class="bg-primary-500 text-surface-950 m-0 px-4 py-2.5 text-xs font-black uppercase sm:text-sm"
+						role="status"
+					>
+						{saveSuccess}
 					</p>
 				{:else}
 					<p
