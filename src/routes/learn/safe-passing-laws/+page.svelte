@@ -30,9 +30,22 @@
 		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)
 	);
 
+	/**
+	 * @param {{ query?: string, filter?: string, expandedSlug?: string }} state
+	 */
+	function computeDefaultOpenSlugs({ query = '', filter = 'all', expandedSlug = '' } = {}) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query, filter });
+		if (matches.length === 1) return [matches[0].slug];
+		if (expandedSlug && matches.some((law) => law.slug === expandedSlug)) return [expandedSlug];
+		if (!String(query ?? '').trim() && matches[0]) return [matches[0].slug];
+		return [];
+	}
+
 	let lawQuery = $state(initialUrlState.query);
 	let lawFilter = $state(initialUrlState.filter);
 	let expandedSlug = $state(initialUrlState.expandedSlug);
+	/** @type {string[]} */
+	let openSlugs = $state(computeDefaultOpenSlugs(initialUrlState));
 
 	const filteredLaws = $derived.by(() =>
 		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
@@ -135,12 +148,10 @@
 
 	/**
 	 * @param {Record<string, any>} law
-	 * @param {number} index
 	 */
-	function isLawOpen(law, index) {
+	function isLawOpen(law) {
 		if (filteredLaws.length === 1) return true;
-		if (activeExpandedSlug) return law.slug === activeExpandedSlug;
-		return !lawQuery.trim() && index === 0;
+		return openSlugs.includes(law.slug);
 	}
 
 	function syncUrlState({ query = lawQuery, filter = lawFilter, slug = activeExpandedSlug } = {}) {
@@ -191,6 +202,11 @@
 		});
 		const nextSlug = matches.length === 1 ? matches[0].slug : '';
 		expandedSlug = nextSlug;
+		openSlugs = computeDefaultOpenSlugs({
+			query: nextQuery,
+			filter: lawFilter,
+			expandedSlug: nextSlug
+		});
 		syncUrlState({ query: nextQuery, filter: lawFilter, slug: nextSlug });
 	}
 
@@ -210,6 +226,11 @@
 					? expandedSlug
 					: '';
 		expandedSlug = nextSlug;
+		openSlugs = computeDefaultOpenSlugs({
+			query: lawQuery,
+			filter: nextFilter,
+			expandedSlug: nextSlug
+		});
 		syncUrlState({ query: lawQuery, filter: nextFilter, slug: nextSlug });
 	}
 
@@ -217,6 +238,7 @@
 		lawQuery = '';
 		lawFilter = 'all';
 		expandedSlug = '';
+		openSlugs = computeDefaultOpenSlugs({ query: '', filter: 'all', expandedSlug: '' });
 		syncUrlState({ query: '', filter: 'all', slug: '' });
 	}
 
@@ -227,11 +249,17 @@
 	function handleDetailsToggle(law, event) {
 		if (filteredLaws.length === 1) return;
 		if (event.currentTarget.open) {
-			expandedSlug = law.slug;
-			syncUrlState({ query: lawQuery, filter: lawFilter, slug: law.slug });
-		} else if (expandedSlug === law.slug) {
-			expandedSlug = '';
-			syncUrlState({ query: lawQuery, filter: lawFilter, slug: '' });
+			if (!openSlugs.includes(law.slug)) {
+				openSlugs = [...openSlugs, law.slug];
+				expandedSlug = law.slug;
+				syncUrlState({ query: lawQuery, filter: lawFilter, slug: law.slug });
+			}
+		} else if (openSlugs.includes(law.slug)) {
+			openSlugs = openSlugs.filter((slug) => slug !== law.slug);
+			if (expandedSlug === law.slug) {
+				expandedSlug = '';
+				syncUrlState({ query: lawQuery, filter: lawFilter, slug: '' });
+			}
 		}
 	}
 
@@ -246,6 +274,7 @@
 		lawQuery = '';
 		lawFilter = 'all';
 		expandedSlug = law.slug;
+		openSlugs = [law.slug];
 		syncUrlState({ query: '', filter: 'all', slug: law.slug });
 		await scrollJurisdictionIntoView(law.slug, { focusSummary: true });
 	}
@@ -261,6 +290,7 @@
 		lawQuery = law.stateCode;
 		lawFilter = 'all';
 		expandedSlug = law.slug;
+		openSlugs = [law.slug];
 		syncUrlState({ query: law.stateCode, filter: 'all', slug: law.slug });
 		await scrollJurisdictionIntoView(law.slug, { focusSummary: true });
 	}
@@ -275,6 +305,7 @@
 		lawQuery = parsed.query;
 		lawFilter = parsed.filter;
 		expandedSlug = parsed.expandedSlug;
+		openSlugs = computeDefaultOpenSlugs(parsed);
 		if (parsed.scrollTargetSlug) {
 			await scrollJurisdictionIntoView(parsed.scrollTargetSlug);
 		}
@@ -598,10 +629,10 @@
 			<!-- JURISDICTION ROWS -->
 			{#if filteredLaws.length}
 				<div class="border-surface-800 border-t-2">
-					{#each filteredLaws as law, index (law.stateCode)}
+					{#each filteredLaws as law (law.stateCode)}
 						<details
 							id={law.slug}
-							open={isLawOpen(law, index)}
+							open={isLawOpen(law)}
 							ontoggle={(event) => handleDetailsToggle(law, event)}
 							class="group border-surface-800 bg-surface-950 open:bg-surface-900 scroll-mt-24 border-b transition-colors"
 						>

@@ -329,6 +329,19 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			utahMatch.matched_snippet,
 			/forbids operating a motor vehicle within three feet|requiring drivers to leave at least three feet/i
 		);
+
+		const coloradoResult = await searchLearnArticles({
+			supabase: null,
+			query: 'Colorado 3 feet law'
+		});
+		const coloradoMatch = coloradoResult.articles.find(
+			(article) => article.slug === 'safe-passing-laws'
+		);
+		assert.ok(coloradoMatch, 'returns safe-passing-laws for "Colorado 3 feet law"');
+		assert.equal(coloradoMatch.matched_heading, 'Colorado (CO)');
+		assert.match(coloradoMatch.matched_snippet, /42-4-1003\(1\)\(b\)/);
+		assert.match(coloradoMatch.matched_snippet, /at least a three-foot separation/i);
+		assert.doesNotMatch(coloradoMatch.matched_snippet, /safe clearance/i);
 	});
 
 	test('Learn recommendations and AI assistant dispatch index and reserve safe-passing-laws', async () => {
@@ -703,5 +716,46 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		assert.equal(micrositeIndianaEntries.length, 1);
 		assert.equal(micrositeIndianaEntries[0].attribs.id, 'indiana');
 		assert.equal(Object.hasOwn(micrositeIndianaEntries[0].attribs, 'open'), true);
+
+		// 5. Verify Colorado C.R.S. § 42-4-1003(1)(b) primary-source rendering on both /learn/safe-passing-laws?state=CO and /3feetplease/laws?state=CO#colorado
+		setTestUrl('https://3fp.org/learn/safe-passing-laws?state=CO');
+		const coloradoDoc = parseDocument(
+			render(SafePassingLawsPage, { props: { data: basePageData } }).body
+		);
+		const coloradoDetails = findElements(
+			coloradoDoc,
+			(el) => el.name === 'details' && Boolean(el.attribs?.id)
+		);
+		assert.equal(coloradoDetails.length, 1);
+		assert.equal(coloradoDetails[0].attribs.id, 'colorado');
+		assert.equal(Object.hasOwn(coloradoDetails[0].attribs, 'open'), true);
+		const coloradoText = getElementText(coloradoDetails[0]);
+		assert.match(coloradoText, /Colorado Revised Statutes § 42-4-1003\(1\)\(b\)/);
+		assert.match(coloradoText, /at least a three-foot separation/i);
+		assert.doesNotMatch(coloradoText, /Safe clearance/i);
+		const coloradoSourceLink = findElements(
+			coloradoDetails[0],
+			(el) =>
+				el.name === 'a' &&
+				el.attribs?.href ===
+					'https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-42.pdf#page=525'
+		);
+		assert.equal(coloradoSourceLink.length, 1);
+
+		setTestUrl('https://3fp.org/3feetplease/laws?state=CO#colorado');
+		const micrositeColoradoDoc = parseDocument(
+			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeColoradoEntries = findElements(
+			micrositeColoradoDoc,
+			(el) => el.name === 'details' && (el.attribs?.class || '').includes('law-entry')
+		);
+		assert.equal(micrositeColoradoEntries.length, 1);
+		assert.equal(micrositeColoradoEntries[0].attribs.id, 'colorado');
+		assert.equal(Object.hasOwn(micrositeColoradoEntries[0].attribs, 'open'), true);
+		assert.match(
+			getElementText(micrositeColoradoEntries[0]),
+			/Colorado Revised Statutes § 42-4-1003\(1\)\(b\)/
+		);
 	});
 });

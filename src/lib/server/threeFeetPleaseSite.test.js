@@ -85,12 +85,12 @@ test('THREE_FEET_LAWS updates Utah, D.C., and all 6 broken statutory links', () 
 	);
 
 	const expectedUrls = new Map([
-		['AK', 'https://www.law.cornell.edu/regulations/alaska/13-AAC-02.065'],
+		['AK', 'https://www.akleg.gov/basis/aac.asp#13.02.065'],
 		['IA', 'https://www.legis.iowa.gov/docs/code/321.299.pdf'],
 		['ME', 'https://legislature.maine.gov/statutes/29-A/title29-Asec2070.html'],
 		['MA', 'https://malegislature.gov/Laws/GeneralLaws/PartI/TitleXIV/Chapter90/Section14'],
 		['OH', 'https://codes.ohio.gov/ohio-revised-code/section-4511.27'],
-		['SC', 'https://www.scstatehouse.gov/code/t56c005']
+		['SC', 'https://www.scstatehouse.gov/code/t56c005.php']
 	]);
 
 	for (const [code, expectedUrl] of expectedUrls) {
@@ -107,6 +107,149 @@ test('THREE_FEET_LAWS updates Utah, D.C., and all 6 broken statutory links', () 
 				law.sourceUrl.includes('50-2201.04')
 		),
 		false
+	);
+});
+
+test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link audit', () => {
+	/**
+	 * Evaluates whether a Colorado entry cites the primary three-foot overtaking
+	 * statute C.R.S. § 42-4-1003(1)(b) rather than right-side overtaking § 42-4-1004.
+	 *
+	 * @param {Record<string, any>} entry
+	 */
+	function evaluateColoradoEntry(entry) {
+		return {
+			citesPrimaryThreeFootStatute:
+				entry.status === 'specific' &&
+				entry.distance === '3 feet' &&
+				/42-4-1003\(1\)\(b\)/.test(entry.statute) &&
+				/42-4-1003\(1\)\(b\)/.test(entry.sourceLabel) &&
+				entry.sourceUrl ===
+					'https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-42.pdf#page=525',
+			describesThreeFootSeparation:
+				/42-4-1003\(1\)\(b\)/.test(entry.summary) &&
+				/at least a three-foot separation/i.test(entry.summary) &&
+				/mirrors or other projections/i.test(entry.summary) &&
+				!/\bsafe clearance\b/i.test(entry.distance) &&
+				!/\bsafe clearance\b/i.test(entry.summary)
+		};
+	}
+
+	const colorado = resolveLawJurisdiction('CO');
+	assert.ok(colorado);
+	assert.deepEqual(evaluateColoradoEntry(colorado), {
+		citesPrimaryThreeFootStatute: true,
+		describesThreeFootSeparation: true
+	});
+
+	// Reject the pre-fix Colorado entry that said "Safe clearance" and cited § 42-4-1004
+	assert.deepEqual(
+		evaluateColoradoEntry({
+			status: 'variable-standard',
+			distance: 'Safe clearance',
+			statute: 'Colorado Title 42-4-1004',
+			sourceLabel: 'Colorado Revised Statutes 42-4-1004',
+			sourceUrl:
+				'https://law.justia.com/codes/colorado/2021/title-42/article-4/part-10/section-42-4-1004/',
+			summary:
+				'Colorado addresses passing cyclists through multiple traffic statutes covering oncoming vehicles and passing on the left or right.'
+		}),
+		{
+			citesPrimaryThreeFootStatute: false,
+			describesThreeFootSeparation: false
+		}
+	);
+
+	// Every jurisdiction must link directly to an official primary source over HTTPS (zero third-party aggregators)
+	const officialNonGovStateHosts = new Set(['nmonesource.com', 'publications.tnsosfiles.com']);
+	for (const law of THREE_FEET_LAWS) {
+		const parsed = new URL(law.sourceUrl);
+		assert.equal(parsed.protocol, 'https:', `${law.stateCode} uses https`);
+		assert.equal(
+			/findlaw\.com|justia\.com|cornell\.edu|leg\.state\.fl\.us|Codified_Laws\/2055018/i.test(
+				law.sourceUrl
+			),
+			false,
+			`${law.stateCode} avoids third-party aggregators and broken legacy statutory URLs (${law.sourceUrl})`
+		);
+		assert.equal(
+			parsed.hostname.endsWith('.gov') ||
+				parsed.hostname.endsWith('.us') ||
+				officialNonGovStateHosts.has(parsed.hostname),
+			true,
+			`${law.stateCode} uses official state primary-source host (${parsed.hostname})`
+		);
+	}
+
+	// Verify key statutory fixes uncovered in the 51-jurisdiction primary-source audit
+	const vermont = resolveLawJurisdiction('VT');
+	assert.ok(vermont);
+	assert.equal(vermont.passed, 2024);
+	assert.equal(vermont.status, 'higher-standard');
+	assert.equal(vermont.distance, '4 feet');
+	assert.equal(vermont.statute, '23 V.S.A. § 1033(b)');
+	assert.equal(vermont.sourceUrl, 'https://legislature.vermont.gov/statutes/section/23/013/01033');
+	assert.match(vermont.summary, /at least four feet/i);
+	assert.doesNotMatch(vermont.summary, /recommendation rather than an enforceable minimum/i);
+
+	const northDakota = resolveLawJurisdiction('ND');
+	assert.ok(northDakota);
+	assert.equal(northDakota.passed, 2009);
+	assert.equal(northDakota.statute, 'North Dakota Century Code § 39-10-11.1');
+	assert.equal(
+		northDakota.sourceUrl,
+		'https://ndlegis.gov/cencode/t39c10.pdf#nameddest=39-10-11p1'
+	);
+
+	const newJersey = resolveLawJurisdiction('NJ');
+	assert.ok(newJersey);
+	assert.equal(newJersey.sourceUrl, 'https://pub.njleg.state.nj.us/Bills/2020/PL21/194_.HTM');
+	assert.match(newJersey.distance, /4 feet/);
+	assert.match(
+		newJersey.summary,
+		/only if changing lanes and leaving four feet are impossible, prohibited, or unsafe, reduce speed to 25 mph/i
+	);
+
+	const georgia = resolveLawJurisdiction('GA');
+	assert.ok(georgia);
+	assert.equal(georgia.sourceUrl, 'https://www.legis.ga.gov/legislation/59425');
+	assert.match(georgia.summary, /change into a lane not adjacent/i);
+	assert.match(georgia.summary, /10 mph below the posted speed limit/i);
+
+	const minnesota = resolveLawJurisdiction('MN');
+	assert.ok(minnesota);
+	assert.equal(minnesota.sourceUrl, 'https://www.revisor.mn.gov/statutes/cite/169.18');
+	assert.doesNotMatch(minnesota.summary, /peace officers/i);
+
+	const northCarolina = resolveLawJurisdiction('NC');
+	assert.ok(northCarolina);
+	assert.match(northCarolina.statute, /20-150\(e\)/);
+	assert.match(northCarolina.summary, /four feet of clearance or completely enters the left lane/i);
+
+	const oregon = resolveLawJurisdiction('OR');
+	assert.ok(oregon);
+	assert.match(oregon.summary, /greater than 35 mph/i);
+	assert.match(oregon.summary, /35 mph or less/i);
+
+	const rhodeIsland = resolveLawJurisdiction('RI');
+	assert.ok(rhodeIsland);
+	assert.equal(rhodeIsland.passed, 2010);
+	assert.match(rhodeIsland.summary, /greater than 15 mph/i);
+	assert.match(rhodeIsland.summary, /15 mph or less/i);
+
+	const missouri = resolveLawJurisdiction('MO');
+	assert.ok(missouri);
+	assert.equal(missouri.statute, 'Missouri Revised Statutes § 304.678');
+
+	const southCarolina = resolveLawJurisdiction('SC');
+	assert.ok(southCarolina);
+	assert.equal(southCarolina.statute, 'South Carolina Code § 56-5-3435');
+
+	const pennsylvania = resolveLawJurisdiction('PA');
+	assert.ok(pennsylvania);
+	assert.equal(
+		pennsylvania.sourceUrl,
+		'https://www.palegis.us/statutes/consolidated/view-statute?txtType=HTM&ttl=75&div=0&chpt=33&sctn=3&subsctn=0'
 	);
 });
 

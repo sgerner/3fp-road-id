@@ -28,12 +28,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 44,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Alabama Code 32-5A-82',
+		statute: 'Alabama Code § 32-5A-82',
 		summary:
-			'Alabama requires at least three feet when passing a cyclist. The law has exceptions tied to vehicle speed, roadway markings, and riding near the right shoulder, so the rule can be difficult to apply in practice.',
-		sourceLabel: 'Alabama Code 32-5A-82',
-		sourceUrl:
-			'https://codes.findlaw.com/al/title-32-motor-vehicles-and-traffic/al-code-sect-32-5a-82.html'
+			'Alabama defines a safe passing distance as not less than three feet only on roadways with a marked bike lane or roadways without a marked bike lane that have a marked speed limit of 45 mph or less and no double yellow centerline, when the cyclist is riding within two feet of the right shoulder; otherwise the general safe-distance rule applies.',
+		sourceLabel: 'Alabama Code § 32-5A-82',
+		sourceUrl: 'https://alison.legislature.state.al.us/code-of-alabama?section=32-5A-82'
 	},
 	{
 		state: 'Alaska',
@@ -43,9 +42,9 @@ const RAW_THREE_FEET_LAWS = [
 		distance: 'Safe distance',
 		statute: '13 AAC 02.065',
 		summary:
-			'Alaska is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general vehicle-passing rules that require a safe distance.',
+			'Alaska does not set a specific statewide footage minimum for passing cyclists; under 13 AAC 02.065, an overtaking driver must pass to the left at a safe distance and may not return to the right side of the roadway until safely clear.',
 		sourceLabel: 'Alaska Admin. Code 13 AAC 02.065',
-		sourceUrl: 'https://www.law.cornell.edu/regulations/alaska/13-AAC-02.065'
+		sourceUrl: 'https://www.akleg.gov/basis/aac.asp#13.02.065'
 	},
 	{
 		state: 'Arizona',
@@ -53,10 +52,10 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 31,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Arizona Revised Statutes 28-735',
+		statute: 'Arizona Revised Statutes § 28-735',
 		summary:
-			'Arizona requires at least three feet when passing a bicycle. The workbook notes questions around civil penalties and how the rule interacts with a present and passable bike lane.',
-		sourceLabel: 'Arizona Revised Statutes 28-735',
+			'Arizona requires a driver overtaking and passing a bicycle proceeding in the same direction to leave a safe distance of not less than three feet until safely past, with civil penalties up to $500 for serious physical injury or $1,000 for death (inapplicable if the cyclist is injured in a vehicular traffic lane while a designated bike lane or path is present and passable).',
+		sourceLabel: 'Arizona Revised Statutes § 28-735',
 		sourceUrl: 'https://www.azleg.gov/ars/28/00735.htm'
 	},
 	{
@@ -65,38 +64,38 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 39,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Arkansas Code 27-51-311',
+		statute: 'Arkansas Code § 27-51-311',
 		summary:
-			'Arkansas requires at least three feet when passing a bicycle and does not add the bike-lane or vehicle-speed restrictions found in some other states. The workbook lists fines up to $100, or up to $1,000 for serious injury or death.',
-		sourceLabel: 'Arkansas Code 27-51-311',
+			'Arkansas requires a motor vehicle operator overtaking and passing a bicycle proceeding in the same direction on a roadway to exercise due care and pass to the left at a safe distance of not less than three feet, with fines up to $100 or up to $1,000 if a violation results in a collision causing serious physical injury or death.',
+		sourceLabel: 'Arkansas Code § 27-51-311 (Act 310 of 2007)',
 		sourceUrl:
-			'https://law.justia.com/codes/arkansas/2020/title-27/subtitle-4/chapter-51/subchapter-3/section-27-51-311/'
+			'https://www.arkleg.state.ar.us/Home/FTPDocument?path=%2FACTS%2F2007%2FPublic%2FACT310.pdf'
 	},
 	{
 		state: 'California',
 		passed: 2014,
 		ranking: 4,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'California Vehicle Code 21760',
+		distance: '3 feet + lane change when available',
+		statute: 'California Vehicle Code § 21760',
 		summary:
-			'California requires at least three feet when passing a bicycle. A driver may pass with less only when it is reasonable and prudent and does not endanger the person riding.',
-		sourceLabel: 'California Vehicle Code 21760',
+			'California requires at least three feet between any part of the motor vehicle and any part of the bicycle or its operator, and requires changing into another available same-direction lane before passing when practicable and lawful; if traffic or roadway conditions prevent doing so, the driver must slow to a reasonable and prudent speed and pass only when it does not endanger the bicyclist.',
+		sourceLabel: 'California Vehicle Code § 21760',
 		sourceUrl:
-			'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?sectionNum=21760.&lawCode=VEH'
+			'https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=VEH&sectionNum=21760.'
 	},
 	{
 		state: 'Colorado',
 		passed: 2009,
 		ranking: 7,
-		status: 'variable-standard',
-		distance: 'Safe clearance',
-		statute: 'Colorado Title 42-4-1004',
+		status: 'specific',
+		distance: '3 feet',
+		statute: 'Colorado Revised Statutes § 42-4-1003(1)(b)',
 		summary:
-			'Colorado addresses passing cyclists through multiple traffic statutes covering oncoming vehicles and passing on the left or right. The law also explains how to measure the clearance between the vehicle and cyclist.',
-		sourceLabel: 'Colorado Revised Statutes 42-4-1004',
+			'Colorado requires an overtaking motor vehicle driver to allow at least a three-foot separation between the right side of the driver’s vehicle, including all mirrors or other projections, and the left side of a same-direction bicyclist at all times (§ 42-4-1003(1)(b)). Companion provisions apply the same three-foot separation when passing with oncoming traffic (§ 42-4-1002) or passing on the right where permitted (§ 42-4-1004), and allow crossing into the left lane or a no-passing zone to overtake a bicyclist when safe (§ 42-4-1005).',
+		sourceLabel: 'Colorado Revised Statutes § 42-4-1003(1)(b)',
 		sourceUrl:
-			'https://law.justia.com/codes/colorado/2021/title-42/article-4/part-10/section-42-4-1004/'
+			'https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-42.pdf#page=525'
 	},
 	{
 		state: 'Connecticut',
@@ -104,12 +103,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 20,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Connecticut General Statutes 14-232',
+		statute: 'Connecticut General Statutes § 14-232',
 		summary:
-			'Connecticut requires at least three feet when passing a bicycle. Breaking the rule is listed as an infraction.',
-		sourceLabel: 'Connecticut General Statutes 14-232',
-		sourceUrl:
-			'https://codes.findlaw.com/ct/title-14-motor-vehicles-use-of-the-highway-by-vehicles-gasoline/ct-gen-st-sect-14-232.html'
+			'Connecticut defines a safe passing distance as not less than three feet when the driver of a vehicle overtakes and passes a person riding a bicycle, an electric bicycle, or an electric foot scooter; violation is an infraction.',
+		sourceLabel: 'Connecticut General Statutes § 14-232',
+		sourceUrl: 'https://www.cga.ct.gov/current/pub/chap_248.htm#sec_14-232'
 	},
 	{
 		state: 'Delaware',
@@ -119,19 +117,19 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet + lane change when available',
 		statute: 'Delaware Code Title 21, § 4116',
 		summary:
-			'Delaware requires at least three feet and asks drivers to change lanes when a same-direction lane is available. When no extra lane exists, the three-foot minimum still applies.',
+			'Delaware requires an approaching operator to move completely into an available same-direction left lane when reasonable and safe, or into the oncoming left lane on a narrow single-lane roadway subject to §§ 4118–4120; when a single lane is wide enough to pass safely alongside a bicycle in the right portion of the lane, the operator must reduce speed and leave at least three feet of clearance.',
 		sourceLabel: 'Delaware Code Title 21, § 4116',
-		sourceUrl: 'https://codes.findlaw.com/de/title-21-motor-vehicles/de-code-sect-21-4116.html'
+		sourceUrl: 'https://delcode.delaware.gov/title21/c041/sc03/index.html#4116'
 	},
 	{
 		state: 'District of Columbia',
-		passed: null,
+		passed: 2009,
 		ranking: null,
 		status: 'specific',
 		distance: '3 feet',
 		statute: '18 DCMR § 2202.10',
 		summary:
-			'Under 18 DCMR § 2202.10, D.C. requires a driver to exercise due care and leave a safe distance, in no case less than three feet, when overtaking and passing a bicycle.',
+			'Under 18 DCMR § 2202.10, D.C. requires a driver overtaking and passing a bicycle proceeding in the same direction to exercise due care and leave a safe distance, in no case less than three feet, while § 2202.9 bars driving within a signed full-use right-hand bicycle lane while passing.',
 		sourceLabel: '18 DCMR § 2202.10',
 		sourceUrl: 'https://dcregs.dc.gov/Common/DCMR/SectionList.aspx?SectionNumber=18-2202'
 	},
@@ -141,24 +139,23 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 8,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Florida Statute 316.083',
+		statute: 'Florida Statutes § 316.083',
 		summary:
-			'Florida requires at least three feet when passing a bicycle and applies the passing protection to other nonmotorized vehicles as well.',
-		sourceLabel: 'Florida Statute 316.083',
-		sourceUrl:
-			'https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0300-0399/0316/Sections/0316.083.html'
+			'Florida requires the driver of a vehicle overtaking a bicycle, other nonmotorized vehicle, or electric bicycle occupying the same travel lane or a bicycle lane to pass at a safe distance of not less than three feet, or remain at a safe distance behind until at least three feet of clearance can be provided.',
+		sourceLabel: 'Florida Statutes § 316.083',
+		sourceUrl: 'https://www.flsenate.gov/Laws/Statutes/2024/316.083'
 	},
 	{
 		state: 'Georgia',
 		passed: 2011,
 		ranking: 24,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'Georgia Code 40-6-56',
-		summary: 'Georgia requires at least three feet when passing a bicycle.',
-		sourceLabel: 'Georgia Code 40-6-56',
-		sourceUrl:
-			'https://law.justia.com/codes/georgia/2021/title-40/chapter-6/article-3/section-40-6-56/'
+		distance: 'Lane change or 3 feet at reduced speed',
+		statute: 'Georgia Code § 40-6-56',
+		summary:
+			'Georgia requires a motor vehicle operator approaching a bicycle to change into a lane not adjacent to the bicycle if possible under existing road and traffic conditions, or if a lane change is impossible, prohibited, or unsafe, to reduce speed to at least 10 mph below the posted speed limit (or 25 mph, whichever is more) and maintain at least three feet of clearance at all times.',
+		sourceLabel: 'Georgia Code § 40-6-56 (HB 353)',
+		sourceUrl: 'https://www.legis.ga.gov/legislation/59425'
 	},
 	{
 		state: 'Hawaii',
@@ -166,11 +163,12 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 27,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Hawaii Revised Statutes 291C-43',
+		statute: 'Hawaii Revised Statutes § 291C-43',
 		summary:
-			'Hawaii requires at least three feet of separation between the right side of the driver vehicle, including mirrors or projections, and the left side of the bicyclist.',
-		sourceLabel: 'Hawaii Revised Statutes 291C-43',
-		sourceUrl: 'https://codes.findlaw.com/hi/division-1-government/hi-rev-st-sect-291c-43.html'
+			'Hawaii requires the driver of a vehicle overtaking a bicyclist proceeding in the same direction to allow at least a three-foot separation between the right side of the driver’s vehicle, including all mirrors or other protuberances, and the left side of the bicyclist, and not return to the right until safely clear.',
+		sourceLabel: 'Hawaii Revised Statutes § 291C-43',
+		sourceUrl:
+			'https://www.capitol.hawaii.gov/hrscurrent/Vol05_Ch0261-0319/HRS0291C/HRS_0291C-0043.htm'
 	},
 	{
 		state: 'Idaho',
@@ -178,22 +176,23 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 40,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'Idaho Code 49-632',
+		statute: 'Idaho Code § 49-632',
 		summary:
-			'Idaho is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general vehicle-passing rules requiring a safe distance.',
-		sourceLabel: 'Idaho Code 49-632',
-		sourceUrl: 'https://codes.findlaw.com/id/title-49-motor-vehicles/id-st-sect-49-632/'
+			'Idaho does not establish a specific statewide footage minimum for passing cyclists; under Idaho Code § 49-632, a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and stay left until safely clear.',
+		sourceLabel: 'Idaho Code § 49-632',
+		sourceUrl: 'https://legislature.idaho.gov/statutesrules/idstat/Title49/T49CH6/SECT49-632/'
 	},
 	{
 		state: 'Illinois',
 		passed: 2007,
 		ranking: 16,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'Illinois Compiled Statutes 625 ILCS 5/11-703',
-		summary: 'Illinois requires at least three feet when passing a bicycle or individual.',
+		distance: '3 feet + lane change when available',
+		statute: '625 ILCS 5/11-703',
+		summary:
+			'Illinois requires a motor vehicle operator overtaking a bicycle or individual proceeding in the same direction to change into another available same-direction lane when practicable and lawful and leave a safe distance of not less than three feet until safely past, and permits passing a slow-moving bicycle in a no-passing zone when unobstructed and below the posted speed limit.',
 		sourceLabel: 'Illinois Compiled Statutes 625 ILCS 5/11-703',
-		sourceUrl: 'https://codes.findlaw.com/il/chapter-625-vehicles/il-st-sect-625-5-11-703/'
+		sourceUrl: 'https://www.ilga.gov/Documents/legislation/ilcs/documents/062500050K11-703.htm'
 	},
 	{
 		state: 'Indiana',
@@ -201,11 +200,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 24,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Indiana Code 9-21-8-5',
+		statute: 'Indiana Code § 9-21-8-5',
 		summary:
-			'Indiana requires at least three feet when a vehicle overtakes a bicycle or electric bicycle. The workbook notes that the rule is difficult to find and was introduced through HB 1236.',
-		sourceLabel: 'Indiana Code 9-21-8-5',
-		sourceUrl: 'https://codes.findlaw.com/in/title-9-motor-vehicles/in-code-sect-9-21-8-5/'
+			'Indiana requires the operator of a vehicle overtaking a bicycle or electric bicycle to allow at least three feet of clearance between the vehicle and the bicycle or electric bicycle and not return to the original lane until safely clear, permitting passing in a no-passing zone when safe.',
+		sourceLabel: 'Indiana Code § 9-21-8-5',
+		sourceUrl: 'https://iga.in.gov/laws/2024/ic/titles/9#9-21-8-5'
 	},
 	{
 		state: 'Iowa',
@@ -215,7 +214,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: 'Safe distance',
 		statute: 'Iowa Code § 321.299',
 		summary:
-			'Iowa is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general passing rules requiring a safe distance; the workbook points advocates toward the Iowa Bicycle Coalition.',
+			'Iowa does not set a specific statewide footage minimum for overtaking cyclists; under Iowa Code § 321.299, the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear.',
 		sourceLabel: 'Iowa Code § 321.299',
 		sourceUrl: 'https://www.legis.iowa.gov/docs/code/321.299.pdf'
 	},
@@ -225,24 +224,23 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 30,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Kansas Statutes 8-1516',
+		statute: 'Kansas Statutes § 8-1516',
 		summary:
-			'Kansas requires at least three feet when passing a bicycle. The law permits passing in a no-passing zone only when it is safe to do so.',
-		sourceLabel: 'Kansas Statutes 8-1516',
-		sourceUrl:
-			'https://codes.findlaw.com/ks/chapter-8-automobiles-and-other-vehicles/ks-st-sect-8-1516.html'
+			'Kansas requires the driver of a vehicle overtaking a bicycle proceeding in the same direction to pass to the left at a distance of not less than three feet and not return to the right side of the roadway until safely clear, allowing passing a bicycle in a no-passing zone only when safe.',
+		sourceLabel: 'Kansas Statutes § 8-1516',
+		sourceUrl: 'https://ksrevisor.gov/statutes/chapters/ch08/008_015_0016.html'
 	},
 	{
 		state: 'Kentucky',
 		passed: 2018,
 		ranking: 37,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'Kentucky Revised Statute 189.340',
+		distance: '3 feet + move left when available',
+		statute: 'Kentucky Revised Statutes § 189.340(2)',
 		summary:
-			'Kentucky requires a minimum of three feet when passing a bicycle and also applies the legislation to electric low-speed scooters. Where three feet is unavailable, the driver must use reasonable caution.',
-		sourceLabel: 'Kentucky Revised Statute 189.340',
-		sourceUrl: 'https://law.justia.com/codes/kentucky/2022/chapter-189/section-189-340/'
+			'Kentucky requires an overtaking vehicle to move to the immediate left lane when more than one same-direction lane is available and reasonably safe; on a single same-direction lane, the operator must pass to the left of a bicycle or electric low-speed scooter at a distance of not less than three feet (or use reasonable caution if space for three feet is unavailable), and may cross left of center or in a marked no-passing zone when unobstructed and safe.',
+		sourceLabel: 'Kentucky Revised Statutes § 189.340',
+		sourceUrl: 'https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=55539'
 	},
 	{
 		state: 'Louisiana',
@@ -250,11 +248,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 33,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Louisiana Revised Statutes 32:76.1',
+		statute: 'Louisiana Revised Statutes § 32:76.1',
 		summary:
-			'Louisiana requires a minimum of three feet when passing a bicycle. Passing in a no-passing zone is allowed only when it is safe to do so.',
-		sourceLabel: 'Louisiana Revised Statutes 32:76.1',
-		sourceUrl: 'https://codes.findlaw.com/la/revised-statutes/la-rev-stat-tit-32-sect-76-1.html'
+			'Louisiana requires the operator of a motor vehicle overtaking and passing a bicycle proceeding in the same direction on a highway to exercise due care and pass to the left at a safe distance of not less than three feet, maintaining clearance until safely past and allowing passing in a no-passing zone only when safe.',
+		sourceLabel: 'Louisiana Revised Statutes § 32:76.1',
+		sourceUrl: 'https://www.legis.la.gov/legis/Law.aspx?d=670621'
 	},
 	{
 		state: 'Maine',
@@ -264,7 +262,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet',
 		statute: 'Maine Revised Statutes, Title 29-A, § 2070',
 		summary:
-			'Maine requires at least three feet when passing a bicycle and expressly allows a vehicle to cross the centerline in a no-passing zone to pass when it is safe.',
+			'Maine requires a motor vehicle operator passing a bicycle or roller skier proceeding in the same direction to exercise due care by leaving a distance of not less than three feet while passing, and allows crossing the centerline in a no-passing zone to pass when safe.',
 		sourceLabel: 'Maine Revised Statutes, Title 29-A, § 2070',
 		sourceUrl: 'https://legislature.maine.gov/statutes/29-A/title29-Asec2070.html'
 	},
@@ -274,11 +272,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 14,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Maryland Transportation Code 21-1209',
+		statute: 'Maryland Transportation Code § 21-1209',
 		summary:
-			'Maryland requires at least three feet when passing a bicycle, with exceptions related to road width, the rider position, and whether the rider alone caused the clearance to be smaller.',
-		sourceLabel: 'Maryland Transportation Code 21-1209',
-		sourceUrl: 'https://codes.findlaw.com/md/transportation/md-code-transp-sect-21-1209.html'
+			'Maryland requires the driver of a vehicle overtaking a bicycle, EPAMD, or motor scooter to pass safely at a distance of not less than three feet, unless the rider fails to ride to the right or in a required bike lane, the smaller clearance is caused solely by the rider failing to maintain a steady course, or the highway is not wide enough to lawfully pass at three feet.',
+		sourceLabel: 'Maryland Transportation Code § 21-1209',
+		sourceUrl: 'https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gtr&section=21-1209'
 	},
 	{
 		state: 'Massachusetts',
@@ -288,7 +286,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '4 feet',
 		statute: 'Massachusetts General Laws, Chapter 90, § 14',
 		summary:
-			'Massachusetts is listed as a four-foot passing state. The workbook identifies it as the third state to adopt a four-foot law, alongside Pennsylvania and New Jersey.',
+			'Massachusetts requires a motor vehicle operator passing a vulnerable user — including a person riding a bicycle — to pass at a safe distance of not less than four feet and at a reasonable and proper speed, and authorizes crossing centerline markings when safe and unobstructed.',
 		sourceLabel: 'Massachusetts General Laws, Chapter 90, § 14',
 		sourceUrl: 'https://malegislature.gov/Laws/GeneralLaws/PartI/TitleXIV/Chapter90/Section14'
 	},
@@ -298,11 +296,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 11,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Michigan Compiled Laws 257.636',
+		statute: 'Michigan Compiled Laws § 257.636',
 		summary:
-			'Michigan requires at least three feet when passing a bicycle. Passing in a no-passing zone is allowed when it is safe to do so.',
-		sourceLabel: 'Michigan Compiled Laws 257.636',
-		sourceUrl: 'https://codes.findlaw.com/mi/chapter-257-motor-vehicles/mi-comp-laws-257-636/'
+			'Michigan requires the driver of a motor vehicle overtaking a bicycle proceeding in the same direction to pass at a distance of at least three feet to the left of that bicycle — or, if impracticable to pass at three feet, at a safe distance to the left at a safe speed — and permits passing in a no-passing zone if safe.',
+		sourceLabel: 'Michigan Compiled Laws § 257.636',
+		sourceUrl: 'https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-257-636'
 	},
 	{
 		state: 'Minnesota',
@@ -310,11 +308,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 5,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Minnesota Statutes 169.18',
+		statute: 'Minnesota Statutes § 169.18, subd. 3(3)',
 		summary:
-			'Minnesota requires no less than three feet of clearance when passing a bicycle. The workbook notes a narrow exception for peace officers riding bicycles while performing their duties.',
-		sourceLabel: 'Minnesota Statutes 169.18',
-		sourceUrl: 'https://codes.findlaw.com/mn/transportation-ch-160-174a/mn-st-sect-169-18.html'
+			'Minnesota requires the operator of a motor vehicle overtaking a bicycle or individual proceeding in the same direction on any highway to leave a safe distance, in no case less than three feet of clearance, when passing and to maintain clearance until safely past.',
+		sourceLabel: 'Minnesota Statutes § 169.18',
+		sourceUrl: 'https://www.revisor.mn.gov/statutes/cite/169.18'
 	},
 	{
 		state: 'Mississippi',
@@ -322,12 +320,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 48,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Mississippi Code 63-3-1309',
+		statute: 'Mississippi Code § 63-3-1309',
 		summary:
-			'Mississippi requires at least three feet when passing a bicycle. Passing in a no-passing zone is allowed only when it is safe to do so.',
-		sourceLabel: 'Mississippi Code 63-3-1309',
-		sourceUrl:
-			'https://codes.findlaw.com/ms/title-63-motor-vehicles-traffic-regulations/ms-code-sect-63-3-1309.html'
+			'Mississippi requires a motor vehicle operator overtaking a bicycle or cyclist proceeding in the same direction on a highway to leave a safe distance of not less than three feet while passing and maintain clearance until safely past, allowing passing in a nonpassing zone only when safe and barring unsafe right turns in front of a cyclist.',
+		sourceLabel: 'Mississippi Code § 63-3-1309 (2010 SB 3014)',
+		sourceUrl: 'https://billstatus.ls.state.ms.us/documents/2010/html/SB/3000-3099/SB3014SG.htm'
 	},
 	{
 		state: 'Missouri',
@@ -335,12 +332,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 45,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'Missouri Revised Statute 300.411',
+		statute: 'Missouri Revised Statutes § 304.678',
 		summary:
-			'Missouri is listed without a specific statewide passing-distance requirement for cyclists. General rules require a safe distance and the highest degree of care to avoid collisions.',
-		sourceLabel: 'Missouri Revised Statute 300.411',
-		sourceUrl:
-			'https://codes.findlaw.com/mo/title-xix-motor-vehicles-watercraft-and-aviation/mo-rev-st-300-411.html'
+			'Missouri does not establish a fixed statewide footage minimum; under Mo. Rev. Stat. § 304.678 (and companion model ordinance § 300.411), the operator of a motor vehicle overtaking a bicycle proceeding in the same direction on a roadway must leave a safe distance when passing and maintain clearance until safely past.',
+		sourceLabel: 'Missouri Revised Statutes § 304.678',
+		sourceUrl: 'https://revisor.mo.gov/main/OneSection.aspx?section=304.678'
 	},
 	{
 		state: 'Montana',
@@ -348,11 +344,12 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 42,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'Montana Code 61-8-320',
+		statute: 'Montana Code Annotated § 61-8-320',
 		summary:
-			'Montana is listed without a specific statewide passing-distance requirement for cyclists. The statute still bars intentional interference and passing unless it can be done safely without endangering the person riding.',
-		sourceLabel: 'Montana Code 61-8-320',
-		sourceUrl: 'https://codes.findlaw.com/mt/title-61-motor-vehicles/mt-code-ann-sect-61-8-320.html'
+			'Montana does not set a fixed statewide footage minimum for passing cyclists; Mont. Code Ann. § 61-8-320 prohibits intentional interference with a person lawfully riding a bicycle and forbids overtaking and passing a person operating a bicycle unless the driver can do so safely without endangering the cyclist.',
+		sourceLabel: 'Montana Code Annotated § 61-8-320',
+		sourceUrl:
+			'https://mca.legmt.gov/bills/mca/title_0610/chapter_0080/part_0030/section_0200/0610-0080-0030-0200.html'
 	},
 	{
 		state: 'Nebraska',
@@ -360,10 +357,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 49,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Nebraska Revised Statute 60-6,133',
-		summary: 'Nebraska requires no less than three feet when passing a bicycle.',
-		sourceLabel: 'Nebraska Revised Statute 60-6,133',
-		sourceUrl: 'https://codes.findlaw.com/ne/chapter-60-motor-vehicles/ne-rev-st-sect-60-6-133.html'
+		statute: 'Nebraska Revised Statutes § 60-6,133',
+		summary:
+			'Nebraska requires the operator of a motor vehicle overtaking a bicycle or electric personal assistive mobility device proceeding in the same direction on a roadway to exercise due care, including leaving a safe distance of no less than three feet of clearance when applicable, and maintain clearance until safely past.',
+		sourceLabel: 'Nebraska Revised Statutes § 60-6,133',
+		sourceUrl: 'https://nebraskalegislature.gov/laws/statutes.php?statute=60-6,133'
 	},
 	{
 		state: 'Nevada',
@@ -371,12 +369,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 34,
 		status: 'specific',
 		distance: '3 feet + move left when available',
-		statute: 'Nevada Revised Statute 484B.270',
+		statute: 'Nevada Revised Statutes § 484B.270',
 		summary:
-			'Nevada requires at least three feet and asks drivers to move to the lane immediately left when there is more than one same-direction lane and it is reasonably safe.',
-		sourceLabel: 'Nevada Revised Statute 484B.270',
-		sourceUrl:
-			'https://codes.findlaw.com/nv/title-43-public-safety-vehicles-watercraft/nv-rev-st-484b-270/'
+			'Nevada requires a driver overtaking a bicycle, electric bicycle, or electric scooter to move to the immediate left lane if more than one same-direction lane is available and reasonably safe, or on a single same-direction lane to pass to the left at a safe distance of not less than three feet between any portion of the vehicle and the rider.',
+		sourceLabel: 'Nevada Revised Statutes § 484B.270',
+		sourceUrl: 'https://www.leg.state.nv.us/NRS/NRS-484B.html#NRS484BSec270'
 	},
 	{
 		state: 'New Hampshire',
@@ -384,24 +381,23 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 36,
 		status: 'variable-standard',
 		distance: '3 feet at 30 mph; +1 foot per 10 mph',
-		statute: 'New Hampshire Revised Statutes 265:143-a',
+		statute: 'New Hampshire Revised Statutes § 265:143-a',
 		summary:
-			'New Hampshire starts at three feet and adds one foot for every 10 mph over 30 mph: at least four feet at 40 mph, five feet at 50 mph, and so on.',
-		sourceLabel: 'New Hampshire Revised Statutes 265:143-a',
-		sourceUrl:
-			'https://law.justia.com/codes/new-hampshire/2021/title-xxi/title-265/section-265-143-a/'
+			'New Hampshire requires every motor vehicle driver to exercise due care by leaving a reasonable and prudent distance when approaching a bicycle, presumed to be met if the driver leaves at least three feet when traveling 30 mph or less plus one additional foot of clearance for every 10 mph above 30 mph.',
+		sourceLabel: 'New Hampshire Revised Statutes § 265:143-a',
+		sourceUrl: 'https://gc.nh.gov/rsa/html/XXI/265/265-143-a.htm'
 	},
 	{
 		state: 'New Jersey',
 		passed: 2021,
 		ranking: 16,
 		status: 'higher-standard',
-		distance: '4 feet + no more than 25 mph',
-		statute: 'New Jersey Statute 39:4-92.4',
+		distance: 'Lane change, 4 feet, or 25 mph',
+		statute: 'New Jersey Statutes § 39:4-92.4',
 		summary:
-			'New Jersey requires at least four feet when passing a bicycle and limits the passing vehicle to no more than 25 mph.',
-		sourceLabel: 'New Jersey Statute 39:4-92.4',
-		sourceUrl: 'https://law.justia.com/codes/new-jersey/2021/title-39/section-39-4-92-4/'
+			'New Jersey establishes a three-tier rule when approaching a pedestrian, bicycle, low-speed electric bicycle, or low-speed electric scooter: change into a lane not adjacent to the rider when possible; if a lane change cannot be made, leave at least four feet of clearance until safely past; or, only if changing lanes and leaving four feet are impossible, prohibited, or unsafe, reduce speed to 25 mph (or a lower posted speed) and be prepared to stop.',
+		sourceLabel: 'New Jersey Statutes § 39:4-92.4 (P.L. 2021, c. 194)',
+		sourceUrl: 'https://pub.njleg.state.nj.us/Bills/2020/PL21/194_.HTM'
 	},
 	{
 		state: 'New Mexico',
@@ -409,11 +405,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 44,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'New Mexico Statutes 66-7-310',
+		statute: 'New Mexico Statutes § 66-7-310',
 		summary:
-			'New Mexico is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general vehicle-passing rules requiring a safe distance.',
-		sourceLabel: 'New Mexico Statutes 66-7-310',
-		sourceUrl: 'https://codes.findlaw.com/nm/chapter-66-motor-vehicles/nm-st-sect-66-7-310.html'
+			'New Mexico does not set a specific statewide footage minimum for overtaking cyclists; under N.M. Stat. Ann. § 66-7-310, the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear.',
+		sourceLabel: 'New Mexico Statutes § 66-7-310',
+		sourceUrl: 'https://nmonesource.com/nmos/nmsa/en/nav_date.do'
 	},
 	{
 		state: 'New York',
@@ -421,35 +417,36 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 13,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'New York Vehicle and Traffic Law 1122-a',
+		statute: 'New York Vehicle and Traffic Law § 1122-a',
 		summary:
-			'New York is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general vehicle-passing rules requiring a safe distance.',
-		sourceLabel: 'New York Vehicle and Traffic Law 1122-a',
-		sourceUrl: 'https://codes.findlaw.com/ny/vehicle-and-traffic-law/vat-sect-1122-a.html'
+			'New York does not set a specific statewide footage minimum; under N.Y. Vehicle and Traffic Law § 1122-a, the operator of a vehicle overtaking a bicycle proceeding on the same side of a roadway from behind must pass to the left of the bicycle at a safe distance until safely clear.',
+		sourceLabel: 'New York Vehicle and Traffic Law § 1122-a',
+		sourceUrl: 'https://www.nysenate.gov/legislation/laws/VAT/1122-A'
 	},
 	{
 		state: 'North Carolina',
 		passed: 1995,
 		ranking: 18,
 		status: 'limited-standard',
-		distance: '2 feet',
-		statute: 'North Carolina General Statutes 20-149',
+		distance: '2 feet (4 feet or full left lane in no-passing zones)',
+		statute: 'North Carolina General Statutes §§ 20-149, 20-150(e)',
 		summary:
-			'North Carolina is listed with a two-foot passing rule, but the rule applies to a vehicle passing another vehicle rather than specifically to a vehicle passing a bicycle.',
-		sourceLabel: 'North Carolina General Statutes 20-149',
-		sourceUrl: 'https://codes.findlaw.com/nc/chapter-20-motor-vehicles/nc-gen-st-sect-20-149.html'
+			'North Carolina generally requires at least two feet of clearance when one vehicle overtakes another (§ 20-149(a)), while § 20-150(e) allows overtaking a slower-moving bicycle or moped in a marked no-passing zone only if the driver provides at least four feet of clearance or completely enters the left lane of the highway.',
+		sourceLabel: 'North Carolina General Statutes § 20-149',
+		sourceUrl:
+			'https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_20/GS_20-149.html'
 	},
 	{
 		state: 'North Dakota',
-		passed: 2021,
+		passed: 2009,
 		ranking: 38,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'North Dakota Century Code 39-10-11',
-		summary: 'North Dakota requires no less than three feet when passing a bicycle.',
-		sourceLabel: 'North Dakota Century Code 39-10-11',
-		sourceUrl:
-			'https://codes.findlaw.com/nd/title-39-motor-vehicles/nd-cent-code-sect-39-10-11.html'
+		statute: 'North Dakota Century Code § 39-10-11.1',
+		summary:
+			'Under N.D.C.C. § 39-10-11.1, the driver of a vehicle overtaking and passing a bicycle proceeding in the same direction on a roadway must leave a safe distance — defined as no less than three feet (0.91 meters) of clearance — when passing the bicycle and maintain clearance until safely past.',
+		sourceLabel: 'North Dakota Century Code § 39-10-11.1',
+		sourceUrl: 'https://ndlegis.gov/cencode/t39c10.pdf#nameddest=39-10-11p1'
 	},
 	{
 		state: 'Ohio',
@@ -459,7 +456,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet',
 		statute: 'Ohio Revised Code § 4511.27',
 		summary:
-			'Ohio requires three feet or greater when passing a bicycle. The workbook notes an additional fine when distracted driving contributes to the violation.',
+			'Ohio provides that when a motor vehicle overtakes and passes a bicycle or electric bicycle, three feet or greater is considered a safe passing distance, and imposes an additional fine under § 4511.991 when distracted driving contributes to the violation.',
 		sourceLabel: 'Ohio Revised Code § 4511.27',
 		sourceUrl: 'https://codes.ohio.gov/ohio-revised-code/section-4511.27'
 	},
@@ -468,24 +465,24 @@ const RAW_THREE_FEET_LAWS = [
 		passed: 2006,
 		ranking: 47,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'Oklahoma Statute 47-11-1208',
-		summary: 'Oklahoma requires at least three feet when passing a bicycle.',
-		sourceLabel: 'Oklahoma Statute 47-11-1208',
-		sourceUrl: 'https://law.justia.com/codes/oklahoma/2022/title-47/section-47-11-1208/'
+		distance: '3 feet + move left when available',
+		statute: 'Oklahoma Statutes Title 47, § 11-1208',
+		summary:
+			'Oklahoma requires an overtaking driver to move to the immediate left lane when more than one same-direction lane is available and reasonably safe, or on a single same-direction lane to pass at a safe distance of not less than three feet between any part of the motor vehicle and any part of the bicycle or its operator, permitting crossing left of center or in a no-passing zone when unobstructed and safe.',
+		sourceLabel: 'Oklahoma Statutes Title 47, § 11-1208',
+		sourceUrl: 'https://www.oklegislature.gov/OK_Statutes/CompleteTitles/os47.pdf#page=541'
 	},
 	{
 		state: 'Oregon',
 		passed: 2007,
 		ranking: 2,
 		status: 'variable-standard',
-		distance: 'Enough room to avoid contact if rider falls',
-		statute: 'Oregon Revised Statute 811.065',
+		distance: 'Fall clearance above 35 mph',
+		statute: 'Oregon Revised Statutes § 811.065',
 		summary:
-			'Oregon requires a distance sufficient to prevent contact if the person operating the bicycle were to fall into the driver lane. The workbook notes that applying this flexible standard can be difficult.',
-		sourceLabel: 'Oregon Revised Statute 811.065',
-		sourceUrl:
-			'https://codes.findlaw.com/or/title-59-oregon-vehicle-code/or-rev-st-sect-811-065.html'
+			'When operating a motor vehicle at a speed greater than 35 mph, Oregon requires passing a bicycle at a safe distance sufficient to prevent contact with the rider if the rider were to fall into the driver’s lane of traffic; the rule does not apply at 35 mph or less, in a separate lane adjacent to a designated bicycle lane, or when passing on the right of a left-turning cyclist.',
+		sourceLabel: 'Oregon Revised Statutes § 811.065',
+		sourceUrl: 'https://www.oregonlegislature.gov/bills_laws/ors/ors811.html'
 	},
 	{
 		state: 'Pennsylvania',
@@ -493,24 +490,24 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 11,
 		status: 'higher-standard',
 		distance: '4 feet',
-		statute: 'Pennsylvania Consolidated Statutes Title 75, § 3303',
+		statute: 'Pennsylvania Consolidated Statutes Title 75, § 3303(a)(3)',
 		summary:
-			'Pennsylvania requires at least four feet when passing a bicycle, the largest fixed minimum identified in the workbook.',
+			'Pennsylvania requires the driver of a motor vehicle overtaking a pedalcycle proceeding in the same direction to pass to the left of the pedalcycle within not less than four feet at a careful and prudent reduced speed.',
 		sourceLabel: 'Pennsylvania Consolidated Statutes Title 75, § 3303',
-		sourceUrl: 'https://codes.findlaw.com/pa/title-75-pacsa-vehicles/pa-csa-sect-75-3303.html'
+		sourceUrl:
+			'https://www.palegis.us/statutes/consolidated/view-statute?txtType=HTM&ttl=75&div=0&chpt=33&sctn=3&subsctn=0'
 	},
 	{
 		state: 'Rhode Island',
-		passed: 2021,
+		passed: 2010,
 		ranking: 21,
 		status: 'variable-standard',
-		distance: 'Enough room to avoid contact if rider falls',
-		statute: 'Rhode Island General Laws 31-15-18',
+		distance: 'Fall clearance above 15 mph',
+		statute: 'Rhode Island General Laws § 31-15-18',
 		summary:
-			'Rhode Island requires a distance sufficient to prevent contact if the person operating the bicycle were to fall into the driver lane. The workbook notes that this flexible standard can be difficult to apply.',
-		sourceLabel: 'Rhode Island General Laws 31-15-18',
-		sourceUrl:
-			'https://codes.findlaw.com/ri/title-31-motor-and-other-vehicles/ri-gen-laws-sect-31-15-18.html'
+			'When operating a motor vehicle at a speed greater than 15 mph, Rhode Island requires passing a bicycle at a safe distance sufficient to prevent contact with the rider if the rider were to fall into the driver’s lane of traffic; the rule does not apply at 15 mph or less, in a separate lane adjacent to a designated bicycle lane, or when passing on the right of a left-turning cyclist.',
+		sourceLabel: 'Rhode Island General Laws § 31-15-18',
+		sourceUrl: 'https://webserver.rilegislature.gov/Statutes/TITLE31/31-15/31-15-18.htm'
 	},
 	{
 		state: 'South Carolina',
@@ -518,11 +515,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 43,
 		status: 'no-specific-law',
 		distance: 'Safe operating distance',
-		statute: 'South Carolina Code Title 56, Chapter 5, Article 27',
+		statute: 'South Carolina Code § 56-5-3435',
 		summary:
-			'South Carolina is listed without a specific statewide passing-distance requirement for cyclists. People riding rely on general vehicle-passing rules requiring a safe operating distance.',
-		sourceLabel: 'South Carolina Code Title 56, Chapter 5',
-		sourceUrl: 'https://www.scstatehouse.gov/code/t56c005'
+			'South Carolina does not set a fixed statewide footage minimum for overtaking cyclists; under S.C. Code § 56-5-3435, the driver of a motor vehicle must at all times maintain a safe operating distance between the motor vehicle and a bicycle.',
+		sourceLabel: 'South Carolina Code § 56-5-3435',
+		sourceUrl: 'https://www.scstatehouse.gov/code/t56c005.php'
 	},
 	{
 		state: 'South Dakota',
@@ -530,11 +527,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 46,
 		status: 'higher-standard',
 		distance: '3 feet at 35 mph or less; 6 feet above 35 mph',
-		statute: 'South Dakota Codified Laws 32-26-26.1',
+		statute: 'South Dakota Codified Laws § 32-26-26.1',
 		summary:
-			'South Dakota requires three feet when the posted speed limit is 35 mph or less and six feet when the posted speed limit is greater than 35 mph.',
-		sourceLabel: 'South Dakota Codified Laws 32-26-26.1',
-		sourceUrl: 'https://sdlegislature.gov/Statutes/Codified_Laws/2055018'
+			'South Dakota requires a motor vehicle driver overtaking a bicycle proceeding in the same direction to allow at least a three-foot separation when the posted speed limit is 35 mph or less and at least a six-foot separation when the posted speed limit is greater than 35 mph, measured from the right side of the vehicle including mirrors or projections, and allows partially crossing the highway centerline or lane dividing line when safe.',
+		sourceLabel: 'South Dakota Codified Laws § 32-26-26.1',
+		sourceUrl: 'https://sdlegislature.gov/Statutes/32-26-26.1'
 	},
 	{
 		state: 'Tennessee',
@@ -542,11 +539,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 19,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Tennessee Code 55-8-175(c)',
-		summary: 'Tennessee requires at least three feet when passing a bicycle.',
-		sourceLabel: 'Tennessee Code 55-8-175(c)',
-		sourceUrl:
-			'https://codes.findlaw.com/tn/title-55-motor-and-other-vehicles/tn-code-sect-55-8-175.html'
+		statute: 'Tennessee Code § 55-8-175(c)',
+		summary:
+			'Tennessee requires the operator of a motor vehicle overtaking and passing a bicycle proceeding in the same direction on a roadway to leave a safe distance between the motor vehicle and the bicycle of not less than three feet and maintain clearance until safely past.',
+		sourceLabel: 'Tennessee Code § 55-8-175(c) (2007 Pub. Acts ch. 81)',
+		sourceUrl: 'https://publications.tnsosfiles.com/acts/105/pub/pc0081.pdf'
 	},
 	{
 		state: 'Texas',
@@ -554,11 +551,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 32,
 		status: 'no-specific-law',
 		distance: 'Safe operating distance',
-		statute: 'Texas Transportation Code 545.053',
+		statute: 'Texas Transportation Code § 545.053',
 		summary:
-			'Texas is listed without a statewide passing-distance requirement specific to cyclists. General rules require a safe operating distance, while some cities have adopted their own protections.',
-		sourceLabel: 'Texas Transportation Code 545.053',
-		sourceUrl: 'https://codes.findlaw.com/tx/transportation-code/transp-sect-545-053.html'
+			'Texas does not establish a fixed statewide footage minimum specific to cyclists; Tex. Transp. Code § 545.053 requires passing to the left at a safe distance and returning to the right only when safely clear, while several Texas municipalities enforce local safe-passing ordinances.',
+		sourceLabel: 'Texas Transportation Code § 545.053',
+		sourceUrl: 'https://statutes.capitol.texas.gov/?tab=1&code=TN&chapter=TN.545&artSec=545.053'
 	},
 	{
 		state: 'Utah',
@@ -574,27 +571,27 @@ const RAW_THREE_FEET_LAWS = [
 	},
 	{
 		state: 'Vermont',
-		passed: null,
+		passed: 2024,
 		ranking: 23,
-		status: 'recommended-standard',
-		distance: 'Recommended 4 feet',
-		statute: 'Vermont Title 23, § 1033',
+		status: 'higher-standard',
+		distance: '4 feet',
+		statute: '23 V.S.A. § 1033(b)',
 		summary:
-			'Vermont directs drivers to use due care, reduce speed, and increase clearance to a recommended four feet. The workbook notes that the wording makes the four-foot distance a recommendation rather than an enforceable minimum.',
-		sourceLabel: 'Vermont Title 23, § 1033',
-		sourceUrl: 'https://law.justia.com/codes/vermont/2021/title-23/chapter-13/section-1033/'
+			'Under 23 V.S.A. § 1033(b) (as amended effective July 1, 2024 by Act 165), an operator of a motor vehicle approaching or passing a vulnerable user — including a bicyclist — must exercise due care, which includes reducing speed and increasing clearance to a distance of at least four feet to pass safely, and may cross the center of the highway as provided in § 1035.',
+		sourceLabel: 'Vermont Statutes Title 23, § 1033',
+		sourceUrl: 'https://legislature.vermont.gov/statutes/section/23/013/01033'
 	},
 	{
 		state: 'Virginia',
 		passed: 2014,
 		ranking: 7,
 		status: 'specific',
-		distance: '3 feet',
-		statute: 'Virginia Code 46.2-839',
+		distance: '3 feet + lane change when lane is too narrow',
+		statute: 'Virginia Code § 46.2-839',
 		summary:
-			'Virginia requires at least three feet when passing a bicycle and extends the protection to several other vulnerable road users, including electric bicycles and mopeds.',
-		sourceLabel: 'Virginia Code 46.2-839',
-		sourceUrl: 'https://codes.findlaw.com/va/title-46-2-motor-vehicles/va-code-sect-46-2-839.html'
+			'Virginia requires any driver overtaking a bicycle, electric personal assistive mobility device, electric power-assisted bicycle, moped, animal, or animal-drawn vehicle proceeding in the same direction to pass at a reasonable speed at least three feet to the left, and to change lanes if the lane of travel is not wide enough to pass with at least three feet of clearance in the same lane.',
+		sourceLabel: 'Virginia Code § 46.2-839',
+		sourceUrl: 'https://law.lis.virginia.gov/vacode/title46.2/chapter8/section46.2-839/'
 	},
 	{
 		state: 'Washington',
@@ -602,11 +599,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 3,
 		status: 'specific',
 		distance: '3 feet + full lane when needed',
-		statute: 'Washington Revised Code 46.61.110',
+		statute: 'Revised Code of Washington § 46.61.110(2)',
 		summary:
-			'Washington requires at least three feet, a speed reduction relative to the person riding, and a complete move into the opposing lane when there is not enough room in the travel lane and it is safe.',
-		sourceLabel: 'Washington Revised Code 46.61.110',
-		sourceUrl: 'https://codes.findlaw.com/wa/title-46-motor-vehicles/wa-rev-code-46-61-110.html'
+			'When approaching a pedestrian, bicyclist, animal rider, or unenclosed farm tractor or implement of husbandry in the right lane, right shoulder, or bicycle lane, Washington requires moving completely into a left lane on multi-lane same-direction roadways, or on a single same-direction lane reducing speed and passing at a safe distance — where practicable of at least three feet — or moving completely into the opposing lane when room is insufficient and doing so is safe.',
+		sourceLabel: 'Revised Code of Washington § 46.61.110',
+		sourceUrl: 'https://app.leg.wa.gov/RCW/default.aspx?cite=46.61.110'
 	},
 	{
 		state: 'West Virginia',
@@ -614,12 +611,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 28,
 		status: 'specific',
 		distance: '3 feet at a careful, reduced speed',
-		statute: 'West Virginia Code 17C-7-3',
+		statute: 'West Virginia Code § 17C-7-3(a)(2)',
 		summary:
-			'West Virginia requires at least three feet at a careful and reduced speed when passing a bicycle.',
-		sourceLabel: 'West Virginia Code 17C-7-3',
-		sourceUrl:
-			'https://codes.findlaw.com/wv/chapter-17c-traffic-regulations-and-laws-of-the-road/wv-code-sect-17c-7-3.html'
+			'West Virginia requires the driver of a vehicle overtaking a bicycle proceeding in the same direction to pass to the left of the bicycle at a distance of not less than three feet at a careful and reduced speed, and not return to the right side of the roadway until safely clear.',
+		sourceLabel: 'West Virginia Code § 17C-7-3',
+		sourceUrl: 'https://code.wvlegislature.gov/17C-7-3/'
 	},
 	{
 		state: 'Wisconsin',
@@ -627,10 +623,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 29,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Wisconsin Statutes 346.075',
-		summary: 'Wisconsin requires no less than three feet of clearance when passing a bicycle.',
-		sourceLabel: 'Wisconsin Statutes 346.075',
-		sourceUrl: 'https://law.justia.com/codes/wisconsin/2022/chapter-346/section-346-075/'
+		statute: 'Wisconsin Statutes § 346.075(1)',
+		summary:
+			'Wisconsin requires the operator of a motor vehicle overtaking a bicycle, electric scooter, or electric personal assistive mobility device proceeding in the same direction to exercise due care, leaving a safe distance — in no case less than three feet of clearance — when passing and maintaining clearance until safely past.',
+		sourceLabel: 'Wisconsin Statutes § 346.075',
+		sourceUrl: 'https://docs.legis.wisconsin.gov/statutes/statutes/346/ii/075'
 	},
 	{
 		state: 'Wyoming',
@@ -638,10 +635,11 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 50,
 		status: 'specific',
 		distance: '3 feet',
-		statute: 'Wyoming Statutes 31-5-203',
-		summary: 'Wyoming requires at least a three-foot separation when passing a bicycle.',
-		sourceLabel: 'Wyoming Statutes 31-5-203',
-		sourceUrl: 'https://codes.findlaw.com/wy/title-31-motor-vehicles/wy-st-sect-31-5-203.html'
+		statute: 'Wyoming Statutes § 31-5-203(c)',
+		summary:
+			'Wyoming requires the driver of a motor vehicle overtaking and passing a lawfully operating bicycle or electric bicycle proceeding in the same direction to maintain, when space allows, at least a three-foot separation between the right side of the motor vehicle — including all mirrors and other projections — and the bicycle or electric bicycle.',
+		sourceLabel: 'Wyoming Statutes § 31-5-203',
+		sourceUrl: 'https://wyoleg.gov/statutes/compress/title31.pdf'
 	}
 ];
 

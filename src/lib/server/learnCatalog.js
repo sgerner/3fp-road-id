@@ -614,9 +614,9 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 	const ruleCount = laws.filter((law) => law.status !== 'no-specific-law').length;
 	const noSpecificCount = laws.filter((law) => law.status === 'no-specific-law').length;
 	const keyTakeaways = [
-		`${ruleCount} of ${laws.length} US jurisdictions establish a specific, higher, flexible, or recommended bicycle passing-clearance rule.`,
+		`${ruleCount} of ${laws.length} US jurisdictions establish a specific, higher, or flexible bicycle passing-clearance rule.`,
 		`${noSpecificCount} states rely on general safe-distance overtaking laws without a fixed statewide footage minimum.`,
-		'Higher and graduated standards include 4-foot minimums (MA, NJ, PA), speed-scaled buffers (NH, SD), and lane-change provisions (DE, NV, WA).',
+		'Higher and graduated standards include 4-foot rules (MA, NJ, PA, VT), speed-scaled buffers (NH, SD), and lane-change mandates (CA, DE, GA, IL, KY, NJ, NV, OK, VA, WA).',
 		'Always verify current legislative text via the linked official code before relying on a summary for advocacy, enforcement, or legal decisions.'
 	];
 

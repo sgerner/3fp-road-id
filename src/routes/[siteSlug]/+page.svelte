@@ -389,12 +389,24 @@
 	const initialLawsUrlState = untrack(() =>
 		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)
 	);
+	/**
+	 * @param {{ query?: string, filter?: string, expandedSlug?: string }} state
+	 */
+	function computeDefaultOpenLawSlugs({ query = '', filter = 'all', expandedSlug = '' } = {}) {
+		const matches = filterAndRankThreeFeetLaws(THREE_FEET_LAWS, { query, filter });
+		if (matches.length === 1) return [matches[0].slug];
+		if (expandedSlug && matches.some((law) => law.slug === expandedSlug)) return [expandedSlug];
+		if (!String(query ?? '').trim() && matches[0]) return [matches[0].slug];
+		return [];
+	}
 	/** @type {any} */
 	let lawsQuery = $state(initialLawsUrlState.query);
 	/** @type {any} */
 	let lawsFilter = $state(initialLawsUrlState.filter);
 	/** @type {any} */
 	let expandedLawSlug = $state(initialLawsUrlState.expandedSlug);
+	/** @type {string[]} */
+	let openLawSlugs = $state(computeDefaultOpenLawSlugs(initialLawsUrlState));
 	/** @type {any} */
 	const filteredLaws = $derived.by(() =>
 		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
@@ -412,12 +424,10 @@
 	});
 	/**
 	 * @param {any} law
-	 * @param {number} index
 	 */
-	function isMicrositeLawOpen(law, index) {
+	function isMicrositeLawOpen(law) {
 		if (filteredLaws.length === 1) return true;
-		if (activeExpandedLawSlug) return law.slug === activeExpandedLawSlug;
-		return !lawsQuery.trim() && index === 0;
+		return openLawSlugs.includes(law.slug);
 	}
 	/**
 	 * @param {{ query?: string, filter?: string, slug?: string }} [next]
@@ -467,6 +477,11 @@
 		});
 		const nextSlug = matches.length === 1 ? matches[0].slug : '';
 		expandedLawSlug = nextSlug;
+		openLawSlugs = computeDefaultOpenLawSlugs({
+			query: nextQuery,
+			filter: lawsFilter,
+			expandedSlug: nextSlug
+		});
 		syncMicrositeLawUrl({ query: nextQuery, filter: lawsFilter, slug: nextSlug });
 	}
 	/**
@@ -485,6 +500,11 @@
 					? expandedLawSlug
 					: '';
 		expandedLawSlug = nextSlug;
+		openLawSlugs = computeDefaultOpenLawSlugs({
+			query: lawsQuery,
+			filter: nextFilter,
+			expandedSlug: nextSlug
+		});
 		syncMicrositeLawUrl({ query: lawsQuery, filter: nextFilter, slug: nextSlug });
 	}
 	/**
@@ -494,11 +514,17 @@
 	function handleMicrositeLawToggle(law, event) {
 		if (filteredLaws.length === 1) return;
 		if (event.currentTarget.open) {
-			expandedLawSlug = law.slug;
-			syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: law.slug });
-		} else if (expandedLawSlug === law.slug) {
-			expandedLawSlug = '';
-			syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: '' });
+			if (!openLawSlugs.includes(law.slug)) {
+				openLawSlugs = [...openLawSlugs, law.slug];
+				expandedLawSlug = law.slug;
+				syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: law.slug });
+			}
+		} else if (openLawSlugs.includes(law.slug)) {
+			openLawSlugs = openLawSlugs.filter((slug) => slug !== law.slug);
+			if (expandedLawSlug === law.slug) {
+				expandedLawSlug = '';
+				syncMicrositeLawUrl({ query: lawsQuery, filter: lawsFilter, slug: '' });
+			}
 		}
 	}
 	onMount(() => {
@@ -512,6 +538,7 @@
 			lawsQuery = parsed.query;
 			lawsFilter = parsed.filter;
 			expandedLawSlug = parsed.expandedSlug;
+			openLawSlugs = computeDefaultOpenLawSlugs(parsed);
 			if (parsed.scrollTargetSlug) {
 				await scrollMicrositeLawIntoView(parsed.scrollTargetSlug);
 			}
@@ -1099,11 +1126,11 @@ HERO — cinematic cover with integrated CTAs
 
 					{#if filteredLaws.length}
 						<div class="laws-directory-list">
-							{#each filteredLaws as law, index (law.stateCode)}
+							{#each filteredLaws as law (law.stateCode)}
 								<details
 									id={law.slug}
 									class="law-entry"
-									open={isMicrositeLawOpen(law, index)}
+									open={isMicrositeLawOpen(law)}
 									ontoggle={(event) => handleMicrositeLawToggle(law, event)}
 								>
 									<summary class="law-entry-summary">
