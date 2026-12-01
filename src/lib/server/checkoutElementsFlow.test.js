@@ -869,8 +869,26 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 			0
 		);
 
-		// Clean Continue to payment mounts inline Stripe Payment Element with sharp 0px corners
+		// Provider 503 timeout on create-payment-intent latches Retry payment setup + hosted fallback, and Retry payment setup mounts inline Payment Element
+		routeHooks['/api/merch/create-payment-intent'] = async () =>
+			new Response(
+				JSON.stringify({
+					ok: false,
+					code: 'service_unavailable',
+					retryable: true,
+					error: 'Payment setup timed out talking to Printful.'
+				}),
+				{ status: 503, headers: { 'Content-Type': 'application/json' } }
+			);
 		await page1.getByRole('button', { name: /Continue to payment/i }).click();
+		await page1.getByRole('button', { name: /Retry payment setup/i }).waitFor({ state: 'visible' });
+		await page1
+			.getByRole('button', { name: /Continue with Stripe Checkout/i })
+			.waitFor({ state: 'visible' });
+		delete routeHooks['/api/merch/create-payment-intent'];
+
+		// Clean Retry payment setup mounts inline Stripe Payment Element with sharp 0px corners
+		await page1.getByRole('button', { name: /Retry payment setup/i }).click();
 		await page1
 			.locator('[data-testid="integrated-stripe-payment-element"]')
 			.waitFor({ state: 'visible' });
@@ -885,6 +903,36 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 		await page1
 			.getByRole('button', { name: /Pay \$121\.49 — Ride Loud/i })
 			.waitFor({ state: 'visible' });
+
+		// Scenario C0: Edit while /api/merch/update-payment-intent is in-flight aborts before elements.fetchUpdates() and stripe.confirmPayment() redirect
+		const updateRaceStarted = createDeferred();
+		const updateRaceRelease = createDeferred();
+		routeHooks['/api/merch/update-payment-intent'] = async () => {
+			updateRaceStarted.resolve(undefined);
+			await updateRaceRelease.promise;
+			return null;
+		};
+		await page1.getByRole('button', { name: /Pay \$121\.49 — Ride Loud/i }).click();
+		await updateRaceStarted.promise;
+		await page1.fill('#notes', 'Edited during update-payment-intent');
+		delete routeHooks['/api/merch/update-payment-intent'];
+		updateRaceRelease.resolve(undefined);
+
+		await page1.getByText(STALE_SUBMISSION_MESSAGE).waitFor({ state: 'visible' });
+		assert.equal(
+			await page1.evaluate(() => {
+				const win = /** @type {any} */ (window);
+				return win.__stripeFetchUpdatesCount || 0;
+			}),
+			0
+		);
+		assert.equal(
+			await page1.evaluate(() => {
+				const win = /** @type {any} */ (window);
+				return (win.__stripeConfirmCalls || []).length;
+			}),
+			0
+		);
 
 		// Scenario C: Edit during elements.fetchUpdates() aborts before stripe.confirmPayment()
 		await page1.evaluate(() => {
@@ -1050,6 +1098,13 @@ test('integrated /merch/checkout Svelte + Stripe Elements flow handles edits acr
 				return (win.__stripeConfirmCalls || []).length;
 			}),
 			1
+		);
+		assert.equal(
+			await page1.evaluate(() => {
+				const win = /** @type {any} */ (window);
+				return win.__stripeConfirmCalls?.[0]?.returnUrl;
+			}),
+			'https://3fp.org/merch/confirmation'
 		);
 		assert.deepEqual(page1Errors, []);
 		await context1.unrouteAll({ behavior: 'ignoreErrors' });

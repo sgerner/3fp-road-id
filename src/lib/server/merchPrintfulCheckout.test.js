@@ -1699,4 +1699,144 @@ test('hooks.server.js + /api/health and /api/merch/create-payment-intent honor t
 		makeProxiedMerchEvent('198.51.100.82, 172.18.0.5')
 	);
 	assert.equal(visitor82Allowed.status, 200);
+
+	// 4. Real HTTP socket server exercises direct (socket remoteAddress) vs proxied (XFF_DEPTH=1 & XFF_DEPTH=2) across /api/health and /api/location/region
+	const httpMod = await import('node:http');
+	/** @type {'direct' | 'xff_1' | 'xff_2'} */
+	let ingressMode = 'direct';
+	/** @type {string[]} */
+	const regionIpLookups = [];
+
+	const liveIngressServer = httpMod.createServer(async (req, res) => {
+		const isHttpsProxy = Boolean(req.headers['x-forwarded-proto'] === 'https');
+		const origin = isHttpsProxy ? 'https://3fp.org' : 'http://127.0.0.1:3000';
+		const reqUrl = new URL(req.url || '/', origin);
+		const headers = new Headers();
+		for (const [k, v] of Object.entries(req.headers)) {
+			if (Array.isArray(v)) headers.set(k, v.join(', '));
+			else if (typeof v === 'string') headers.set(k, v);
+		}
+		const event = /** @type {any} */ ({
+			request: new Request(reqUrl.href, { method: req.method || 'GET', headers }),
+			url: reqUrl,
+			locals: {},
+			route: { id: reqUrl.pathname },
+			cookies: { get: () => undefined },
+			fetch: async (/** @type {any} */ lookupUrl) => {
+				regionIpLookups.push(String(lookupUrl));
+				return new Response(JSON.stringify({ country_code: 'US', region_code: 'CO' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			},
+			getClientAddress: () => {
+				if (ingressMode === 'direct') {
+					return req.socket.remoteAddress || '127.0.0.1';
+				}
+				return forwardedAddress({
+					header: 'x-forwarded-for',
+					value:
+						typeof req.headers['x-forwarded-for'] === 'string'
+							? req.headers['x-forwarded-for']
+							: undefined,
+					depth: ingressMode === 'xff_1' ? 1 : 2,
+					envPrefix: ''
+				});
+			}
+		});
+
+		const webRes = await serverHandle({
+			event,
+			resolve: async (ev) => {
+				if (reqUrl.pathname === '/api/health') return getHealth(/** @type {any} */ (ev));
+				if (reqUrl.pathname === '/api/location/region') {
+					return getLocationRegion(/** @type {any} */ (ev));
+				}
+				return new Response('Not found', { status: 404 });
+			}
+		});
+
+		/** @type {Record<string, string>} */
+		const outHeaders = {};
+		webRes.headers.forEach((value, key) => {
+			outHeaders[key] = value;
+		});
+		res.writeHead(webRes.status, outHeaders);
+		res.end(await webRes.text());
+	});
+
+	await new Promise((resolveListen) =>
+		liveIngressServer.listen(0, '127.0.0.1', () => resolveListen(null))
+	);
+	const livePort = /** @type {import('node:net').AddressInfo} */ (liveIngressServer.address()).port;
+	const liveBase = `http://127.0.0.1:${livePort}`;
+
+	try {
+		// Direct mode: ignores spoofed X-Forwarded-For and enforces 30-req region limit on direct socket IP
+		ingressMode = 'direct';
+		const directHealth = await originalFetch(`${liveBase}/api/health`);
+		assert.equal(directHealth.status, 200);
+		assert.equal((await directHealth.json()).ok, true);
+
+		for (let i = 0; i < 30; i += 1) {
+			const res = await originalFetch(`${liveBase}/api/location/region`, {
+				headers: {
+					'x-forwarded-for': `203.0.113.${i + 1}`,
+					'cf-ipcountry': 'US',
+					'cf-region-code': 'OR'
+				}
+			});
+			assert.equal(res.status, 200);
+		}
+		const directSocketLimited = await originalFetch(`${liveBase}/api/location/region`, {
+			headers: {
+				'x-forwarded-for': '203.0.113.250',
+				'cf-ipcountry': 'US',
+				'cf-region-code': 'OR'
+			}
+		});
+		assert.equal(directSocketLimited.status, 429);
+
+		// Proxied XFF_DEPTH=1: extracts rightmost hop and resolves IP lookup when edge region headers are absent
+		ingressMode = 'xff_1';
+		regionIpLookups.length = 0;
+		const xff1Region = await originalFetch(`${liveBase}/api/location/region`, {
+			headers: {
+				'x-forwarded-for': '203.0.113.77, 198.51.100.91',
+				'x-forwarded-proto': 'https'
+			}
+		});
+		assert.equal(xff1Region.status, 200);
+		assert.deepEqual(await xff1Region.json(), { stateCode: 'CO', source: 'ip_lookup' });
+		assert.deepEqual(regionIpLookups, ['https://ipapi.co/198.51.100.91/json/']);
+
+		// Proxied XFF_DEPTH=2 (Cloudflare -> Caddy -> web): unproxied loopback /api/health & proxied /api/health both return 200
+		ingressMode = 'xff_2';
+		const loopbackHealthUnderProxy = await originalFetch(`${liveBase}/api/health`);
+		assert.equal(loopbackHealthUnderProxy.status, 200);
+		assert.equal((await loopbackHealthUnderProxy.json()).ok, true);
+
+		const proxiedHealth = await originalFetch(`${liveBase}/api/health`, {
+			headers: {
+				'x-forwarded-for': '203.0.113.9, 198.51.100.92, 172.18.0.5',
+				'x-forwarded-proto': 'https'
+			}
+		});
+		assert.equal(proxiedHealth.status, 200);
+		assert.ok(proxiedHealth.headers.get('strict-transport-security'));
+		assert.ok(proxiedHealth.headers.get('permissions-policy'));
+
+		// Under-hop / unproxied /api/location/region degrades gracefully (200) instead of throwing 500
+		const underHopRegion = await originalFetch(`${liveBase}/api/location/region`, {
+			headers: {
+				'x-forwarded-for': '127.0.0.1',
+				'cf-ipcountry': 'US',
+				'cf-region-code': 'WA'
+			}
+		});
+		assert.equal(underHopRegion.status, 200);
+		assert.deepEqual(await underHopRegion.json(), { stateCode: 'WA', source: 'request_header' });
+	} finally {
+		await new Promise((resolveClose) => liveIngressServer.close(() => resolveClose(null)));
+	}
 });
