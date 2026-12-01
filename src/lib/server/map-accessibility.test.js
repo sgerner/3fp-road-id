@@ -898,9 +898,10 @@ test('mobile selection sheets, cooperative touch controls, 44px coarse targets, 
 	);
 	assert.doesNotMatch(
 		pickerSource,
-		/<input[\s\S]*?\btext-sm\b/,
-		'CoordinatePinPicker inputs must not use sub-16px text-sm'
+		/<input[\s\S]*?(?<![:\w-])text-sm\b/,
+		'CoordinatePinPicker inputs must not use unprefixed sub-16px text-sm on mobile'
 	);
+	assert.match(pickerSource, /<input[\s\S]*?\btext-base\b/);
 	assert.match(pickerSource, /bind:singleFingerPan/);
 });
 
@@ -1092,7 +1093,7 @@ test('Playwright 375x667 verifies coarse-pointer pan/zoom, one-finger Pan map to
 				(b) => /^clear$/i.test((b.textContent || '').trim())
 			);
 			const selectedPin = document.querySelector('.map-pin-btn.is-selected');
-			const sheet = viewLink?.closest('[aria-live="polite"]');
+			const sheet = viewLink?.closest('[data-map-inspector]');
 			const vr = viewLink?.getBoundingClientRect();
 			const cr = clearBtn?.getBoundingClientRect();
 			const pr = selectedPin?.getBoundingClientRect();

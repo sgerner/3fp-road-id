@@ -19,31 +19,31 @@
 
 <div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
 	{#if showDateTimeFields}
-		<div class="flex flex-col gap-1.5">
+		<div class="flex min-w-0 flex-col gap-1.5">
 			<label class="text-surface-800-200 text-sm font-medium" for="event-start">Start *</label>
 			<input
 				id="event-start"
 				type="datetime-local"
-				class="input preset-tonal-surface min-h-11 w-full px-4 py-2"
+				class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 				value={eventDetails.eventStart}
 				oninput={(e) => onEventDetailsChange({ eventStart: e.currentTarget.value })}
 			/>
 		</div>
-		<div class="flex flex-col gap-1.5">
+		<div class="flex min-w-0 flex-col gap-1.5">
 			<label class="text-surface-800-200 text-sm font-medium" for="event-end">End</label>
 			<input
 				id="event-end"
 				type="datetime-local"
-				class="input preset-tonal-surface min-h-11 w-full px-4 py-2"
+				class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 				value={eventDetails.eventEnd}
 				oninput={(e) => onEventDetailsChange({ eventEnd: e.currentTarget.value })}
 			/>
 		</div>
-		<div class="flex flex-col gap-1.5">
+		<div class="flex min-w-0 flex-col gap-1.5">
 			<label class="text-surface-800-200 text-sm font-medium" for="event-timezone">Timezone</label>
 			<select
 				id="event-timezone"
-				class="select preset-tonal-surface min-h-11 w-full px-4 py-2"
+				class="select preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 				value={eventDetails.timezone}
 				onchange={(e) => onEventDetailsChange({ timezone: e.currentTarget.value })}
 			>
@@ -53,25 +53,25 @@
 			</select>
 		</div>
 	{/if}
-	<div class="flex flex-col gap-1.5 md:col-span-2">
+	<div class="flex min-w-0 flex-col gap-1.5 md:col-span-2">
 		<label class="text-surface-800-200 text-sm font-medium" for="event-location-name">Address</label
 		>
 		<input
 			id="event-location-name"
-			class="input preset-tonal-surface min-h-11 w-full px-4 py-2"
+			class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 			value={eventDetails.locationName}
 			oninput={(e) => onEventDetailsChange({ locationName: e.currentTarget.value })}
 			onblur={handleAddressBlur}
 			placeholder="123 River Rd, Tempe, AZ 85281"
 		/>
 	</div>
-	<div class="flex flex-col gap-1.5 md:col-span-2">
+	<div class="flex min-w-0 flex-col gap-1.5 md:col-span-2">
 		<label class="text-surface-800-200 text-sm font-medium" for="event-location-address"
 			>Location notes</label
 		>
 		<textarea
 			id="event-location-address"
-			class="textarea preset-tonal-surface min-h-24 w-full px-4 py-2"
+			class="textarea preset-tonal-surface min-h-24 w-full max-w-full min-w-0 px-4 py-2"
 			value={eventDetails.locationAddress}
 			oninput={(e) => onEventDetailsChange({ locationAddress: e.currentTarget.value })}
 			placeholder="Look for the bike repair tent near the main entrance. Parking is limited — roll or carpool if you can."
@@ -80,6 +80,9 @@
 	<div class="flex min-w-0 flex-col gap-2 md:col-span-2">
 		<CoordinatePinPicker
 			regionLabel="Volunteer event meeting point map"
+			searchInputId="volunteer-location-map-search"
+			latitudeInputId="volunteer-location-latitude"
+			longitudeInputId="volunteer-location-longitude"
 			latitude={eventDetails.latitude}
 			longitude={eventDetails.longitude}
 			searchLabel="Pin on map"
@@ -99,26 +102,26 @@
 			}}
 		/>
 	</div>
-	<div class="flex flex-col gap-1.5">
+	<div class="flex min-w-0 flex-col gap-1.5">
 		<label class="text-surface-800-200 text-sm font-medium" for="event-contact-email"
 			>Contact email</label
 		>
 		<input
 			id="event-contact-email"
-			class="input preset-tonal-surface min-h-11 w-full px-4 py-2"
+			class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 			type="email"
 			value={eventDetails.contactEmail}
 			oninput={(e) => onEventDetailsChange({ contactEmail: e.currentTarget.value })}
 			placeholder="volunteers@yourgroup.org"
 		/>
 	</div>
-	<div class="flex flex-col gap-1.5">
+	<div class="flex min-w-0 flex-col gap-1.5">
 		<label class="text-surface-800-200 text-sm font-medium" for="event-contact-phone"
 			>Contact phone</label
 		>
 		<input
 			id="event-contact-phone"
-			class="input preset-tonal-surface min-h-11 w-full px-4 py-2"
+			class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2"
 			type="tel"
 			value={eventDetails.contactPhone}
 			oninput={(e) => onEventDetailsChange({ contactPhone: e.currentTarget.value })}

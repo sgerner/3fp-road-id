@@ -49,6 +49,7 @@
 		externalGeocodeQuery?: string;
 		countryCode?: string;
 		geocodeRevision?: number;
+		searchInputId?: string;
 		latitudeInputId?: string;
 		longitudeInputId?: string;
 		latitudeName?: string;
@@ -73,6 +74,7 @@
 		externalGeocodeQuery = '',
 		countryCode = '',
 		geocodeRevision = 0,
+		searchInputId,
 		latitudeInputId,
 		longitudeInputId,
 		latitudeName,
@@ -87,7 +89,7 @@
 	}: Props = $props();
 
 	const uid = $props.id();
-	const searchInputId = `${uid}-place-search`;
+	const resolvedSearchId = $derived(searchInputId || `${uid}-place-search`);
 	const resolvedLatId = $derived(latitudeInputId || `${uid}-latitude`);
 	const resolvedLngId = $derived(longitudeInputId || `${uid}-longitude`);
 	const instructionsId = `${uid}-picker-instructions`;
@@ -518,22 +520,22 @@
 </script>
 
 <div
-	class="bg-surface-950 border-surface-700 flex w-full max-w-full min-w-0 flex-col gap-3 border-2 p-4"
+	class="bg-surface-950 border-surface-700 flex w-full max-w-full min-w-0 flex-col gap-3 border-2 p-3 sm:p-4"
 >
 	<!-- Labeled Google Places / Address Search -->
-	<div class="flex flex-col gap-1.5">
+	<div class="flex min-w-0 flex-col gap-1.5">
 		<label
-			for={searchInputId}
+			for={resolvedSearchId}
 			class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
 		>
 			{searchLabel}
 		</label>
-		<div class="flex w-full">
+		<div class="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:gap-0">
 			<input
 				bind:this={searchInputEl}
-				id={searchInputId}
+				id={resolvedSearchId}
 				type="search"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus:outline-none"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				placeholder={searchPlaceholder}
 				bind:value={searchQuery}
 				aria-describedby={instructionsId}
@@ -546,10 +548,10 @@
 			/>
 			<button
 				type="button"
-				class="bg-primary-500 text-surface-950 hover:bg-surface-50 border-surface-500 inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 border-2 border-l-0 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+				class="bg-primary-500 text-surface-950 hover:bg-surface-50 border-surface-500 inline-flex min-h-11 w-full shrink-0 cursor-pointer items-center justify-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition sm:min-h-10 sm:w-auto sm:border-l-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				onclick={() => void handleManualSearch()}
 			>
-				<IconSearch class="h-4 w-4" aria-hidden="true" />
+				<IconSearch class="h-4 w-4 shrink-0" aria-hidden="true" />
 				<span>Find</span>
 			</button>
 		</div>
@@ -561,7 +563,7 @@
 		{/if}
 	</div>
 
-	<p id={instructionsId} class="text-surface-300 m-0 text-xs leading-relaxed">
+	<p id={instructionsId} class="text-surface-300 m-0 min-w-0 text-xs leading-relaxed break-words">
 		Pan the map with arrow keys, two fingers, or <strong class="text-surface-50">Pan map</strong> to
 		align the center reticle, then activate
 		<strong class="text-surface-50">Set pin at map center</strong>. Hold
@@ -577,7 +579,7 @@
 			bind:singleFingerPan
 			center={initialCoords}
 			zoom={initialZoom}
-			shellClass="border-surface-500 border-2"
+			shellClass="border-surface-500 w-full max-w-full min-w-0 overflow-hidden border-2"
 			{canvasClass}
 			onReady={handleMapReady}
 		>
@@ -600,7 +602,7 @@
 			bind:singleFingerPan
 			center={initialCoords}
 			zoom={initialZoom}
-			shellClass="border-surface-500 border-2"
+			shellClass="border-surface-500 w-full max-w-full min-w-0 overflow-hidden border-2"
 			{canvasClass}
 			onReady={handleMapReady}
 		>
@@ -621,32 +623,39 @@
 
 	<!-- Reticle Action Toolbar -->
 	<div
-		class="bg-surface-900 border-surface-700 flex flex-wrap items-center justify-between gap-3 border px-3.5 py-2.5"
+		class="bg-surface-900 border-surface-700 flex min-w-0 flex-col items-stretch justify-between gap-2.5 border px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:px-3.5"
 	>
-		<div class="flex flex-wrap items-center gap-2" role="group" aria-label="Pin placement actions">
+		<div
+			class="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+			role="group"
+			aria-label="Pin placement actions"
+		>
 			<button
 				type="button"
-				class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-9 cursor-pointer items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+				class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto sm:px-4 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				onclick={handleSetPinAtCenter}
 				onkeydown={handleMapKeydown}
 			>
-				<IconCrosshair class="h-4 w-4" aria-hidden="true" />
+				<IconCrosshair class="h-4 w-4 shrink-0" aria-hidden="true" />
 				<span>Set pin at map center</span>
 			</button>
 
 			{#if allowClear && hasValidPin}
 				<button
 					type="button"
-					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={clearCoordinates}
 				>
-					<IconX class="h-3.5 w-3.5" aria-hidden="true" />
+					<IconX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					<span>Clear pin</span>
 				</button>
 			{/if}
 		</div>
 
-		<p class="text-surface-300 m-0 text-xs font-medium tabular-nums" aria-live="polite">
+		<p
+			class="text-surface-300 m-0 min-w-0 text-xs font-medium break-words tabular-nums"
+			aria-live="polite"
+		>
 			{#if validationMessage}
 				<span class="text-tertiary-400 font-bold">{validationMessage}</span>
 			{:else if hasValidPin}
@@ -660,8 +669,8 @@
 	</div>
 
 	<!-- Labeled Numeric Coordinate Inputs (WCAG H44 / G202) -->
-	<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-		<div class="flex flex-col gap-1">
+	<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+		<div class="flex min-w-0 flex-col gap-1">
 			<label
 				for={resolvedLatId}
 				class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
@@ -677,7 +686,7 @@
 				min="-90"
 				max="90"
 				placeholder="e.g. 33.425500"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={latText}
 				oninput={(event) => {
 					latText = event.currentTarget.value;
@@ -685,7 +694,7 @@
 				}}
 			/>
 		</div>
-		<div class="flex flex-col gap-1">
+		<div class="flex min-w-0 flex-col gap-1">
 			<label
 				for={resolvedLngId}
 				class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
@@ -701,7 +710,7 @@
 				min="-180"
 				max="180"
 				placeholder="e.g. -111.940000"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={lngText}
 				oninput={(event) => {
 					lngText = event.currentTarget.value;
