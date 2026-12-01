@@ -170,6 +170,10 @@ function createInMemorySponsorshipDb() {
 				filters.push((row) => String(row[col] ?? '') === String(val ?? ''));
 				return this;
 			},
+			is(col, val) {
+				filters.push((row) => (row[col] ?? null) === val);
+				return this;
+			},
 			in(col, vals) {
 				const allowed = new Set((vals ?? []).map((v) => String(v)));
 				filters.push((row) => allowed.has(String(row[col] ?? '')));
@@ -2170,6 +2174,490 @@ test('replacement, same-group, and new submissions plus host clearing and approv
 		assert.equal(concurrentCancelRes.status, 409);
 		assert.equal(db.state.event_sponsorship_requests[0].status, 'approved');
 		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+	} finally {
+		console.error = origError;
+	}
+});
+
+test('claim-status/group-management fail-closed checks, guarded approval host-race checks, 0-row re-read outages, thrown delete rollback fallbacks, and post-double-fault cancel/approve/decline recovery preserve state invariants', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.groups.push({
+		id: 'group-external-3',
+		name: 'Canyon Cranks',
+		slug: 'canyon-cranks',
+		city: 'Flagstaff',
+		state_region: 'AZ',
+		public_contact_email: 'owners@canyoncranks.example'
+	});
+	db.state.group_members.push({
+		group_id: 'group-external-3',
+		user_id: 'club-owner-3',
+		role: 'owner'
+	});
+	db.state.profiles.push({
+		user_id: 'club-owner-3',
+		full_name: 'Riley Cranks',
+		email: 'riley@canyoncranks.example',
+		admin: false
+	});
+
+	const origError = console.error;
+	console.error = () => {};
+
+	try {
+		// 1. Claim-status and group-management lookup errors fail closed (503 on transient DB code 08006,
+		//    403 on RLS 42501) instead of stripping SQLSTATE codes or bypassing GROUP_ALREADY_MANAGED.
+		const transientClaimFailClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'group_members') {
+					return db.client.from(table);
+				}
+				const chain = {
+					select: () => chain,
+					eq: () => chain,
+					in: () => chain,
+					/**
+					 * @param {any} onFulfilled
+					 * @param {any} onRejected
+					 */
+					then: (onFulfilled, onRejected) =>
+						Promise.resolve({
+							data: null,
+							count: null,
+							error: { code: '08006', message: 'server closed the connection unexpectedly' },
+							status: 500
+						}).then(onFulfilled, onRejected)
+				};
+				return chain;
+			}
+		};
+		const claimFailRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: transientClaimFailClient,
+			serviceSupabase: transientClaimFailClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-managed'
+		});
+		assert.equal(claimFailRes.ok, false);
+		assert.equal(claimFailRes.status, 503);
+		assert.equal(db.state.event_sponsorship_requests.length, 0);
+
+		let groupMemberCallCount = 0;
+		const groupAccess403Client = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'group_members') {
+					return db.client.from(table);
+				}
+				groupMemberCallCount += 1;
+				// Let claim-status head count succeed (call 1), then fail groupAccess check (call 2) with 42501
+				if (groupMemberCallCount === 1) {
+					return db.client.from(table);
+				}
+				const chain = {
+					select: () => chain,
+					eq: () => chain,
+					in: () => chain,
+					/**
+					 * @param {any} onFulfilled
+					 * @param {any} onRejected
+					 */
+					then: (onFulfilled, onRejected) =>
+						Promise.resolve({
+							data: null,
+							error: { code: '42501', message: 'permission denied for table group_members' },
+							status: 403
+						}).then(onFulfilled, onRejected)
+				};
+				return chain;
+			}
+		};
+		const groupAccess403Res = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: groupAccess403Client,
+			serviceSupabase: groupAccess403Client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-managed'
+		});
+		assert.equal(groupAccess403Res.ok, false);
+		assert.equal(groupAccess403Res.status, 403);
+		assert.equal(db.state.event_sponsorship_requests.length, 0);
+
+		// 2. Thrown delete() failure during rollbackInsertedSponsorshipRequest falls back to status = 'cancelled',
+		//    and cascade-deleted event (404) during clearEventHostGroupForSponsorship preserves 404 instead of 503.
+		db.state.activity_events[0].host_group_id = 'group-managed';
+		const thrownDeleteCancelFallbackClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table === 'activity_events') {
+					const realEvents = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realEvents.select(cols, options),
+						update: () => ({
+							eq: () =>
+								Promise.resolve({
+									data: null,
+									error: { code: '42501', message: 'denied' },
+									status: 403
+								})
+						})
+					};
+				}
+				if (table === 'event_sponsorship_requests') {
+					const realReq = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realReq.select(cols, options),
+						/** @param {any} payload */
+						insert: (payload) => realReq.insert(payload),
+						delete: () => ({
+							eq: () => Promise.reject(new Error('DELETE privileges unavailable'))
+						}),
+						/** @param {any} patch */
+						update: (patch) => realReq.update(patch)
+					};
+				}
+				return db.client.from(table);
+			}
+		};
+		const fallbackRollbackRes = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: thrownDeleteCancelFallbackClient,
+			serviceSupabase: thrownDeleteCancelFallbackClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(fallbackRollbackRes.ok, false);
+		assert.equal(fallbackRollbackRes.status, 403);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		assert.equal(db.state.event_sponsorship_requests.length, 1);
+		assert.equal(db.state.event_sponsorship_requests[0].status, 'cancelled');
+
+		// Cascade-deleted event during clearEventHostGroupForSponsorship on replacement preserves 404 (not false 503).
+		db.state.activity_events.push({
+			id: 'ride-cascade-1',
+			activity_type: 'ride',
+			title: 'Ephemeral Ride',
+			slug: 'ephemeral-ride',
+			status: 'draft',
+			starts_at: '2026-12-22T14:00:00.000Z',
+			ends_at: '2026-12-22T16:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		});
+		const cascadeSeed = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-cascade-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(cascadeSeed.ok, true);
+		const ephemRide = db.state.activity_events.find((r) => r.id === 'ride-cascade-1');
+		assert.ok(ephemRide);
+		ephemRide.host_group_id = 'group-managed';
+
+		const cascadeDeleteDuringClearClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'activity_events') {
+					return db.client.from(table);
+				}
+				const realEvents = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => realEvents.select(cols, options),
+					/** @param {any} patch */
+					update: (patch) => {
+						// Simulate ON DELETE CASCADE removing both the ride and its pending sponsorship request
+						db.state.activity_events = db.state.activity_events.filter(
+							(r) => r.id !== 'ride-cascade-1'
+						);
+						db.state.event_sponsorship_requests = db.state.event_sponsorship_requests.filter(
+							(r) => r.activity_event_id !== 'ride-cascade-1'
+						);
+						return realEvents.update(patch);
+					}
+				};
+			}
+		};
+		const cascade404Res = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: cascadeDeleteDuringClearClient,
+			serviceSupabase: cascadeDeleteDuringClearClient,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-cascade-1',
+			groupId: 'group-external-3'
+		});
+		assert.equal(cascade404Res.ok, false);
+		assert.equal(cascade404Res.status, 404);
+
+		// 3. Concurrent host_group_id change right before attachApprovedHostGroupToEvent returns 409
+		//    without clobbering the concurrent host_group_id or marking the request approved.
+		db.state.activity_events[0].host_group_id = null;
+		const ridePending = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType: 'ride',
+			eventId: 'ride-1',
+			groupId: 'group-claimed'
+		});
+		assert.equal(ridePending.ok, true);
+		assert.ok(ridePending.data);
+		const rideReqId = ridePending.data.id;
+
+		const concurrentHostChangeOnApproveClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table !== 'activity_events') {
+					return db.client.from(table);
+				}
+				const realEvents = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => realEvents.select(cols, options),
+					/** @param {any} patch */
+					update: (patch) => {
+						// Organizer attaches group-managed right before club-owner-1's link update runs
+						db.state.activity_events[0].host_group_id = 'group-managed';
+						return realEvents.update(patch);
+					}
+				};
+			}
+		};
+		const hostRaceApproveRes = await reviewEventSponsorshipRequestCore({
+			supabase: concurrentHostChangeOnApproveClient,
+			serviceSupabase: concurrentHostChangeOnApproveClient,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: rideReqId,
+			decision: 'approve'
+		});
+		assert.equal(hostRaceApproveRes.ok, false);
+		assert.equal(hostRaceApproveRes.status, 409);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		assert.equal(
+			db.state.event_sponsorship_requests.find((r) => r.id === rideReqId)?.status,
+			'pending'
+		);
+
+		// 4. Re-read failure (returned error & thrown error) on 0-row concurrent race in reviewEventSponsorshipRequestCore
+		//    returns 503 WITHOUT rolling back a committed concurrent approval's host_group_id!
+		db.state.activity_events[0].host_group_id = null;
+		for (const recheckFailure of [
+			{ error: { code: '57014', message: 'statement timeout' }, status: 500 },
+			{ thrown: new TypeError('fetch failed') }
+		]) {
+			const reqRecord = db.state.event_sponsorship_requests.find((r) => r.id === rideReqId);
+			assert.ok(reqRecord);
+			reqRecord.status = 'pending';
+			db.state.activity_events[0].host_group_id = null;
+
+			let reqSelectCalls = 0;
+			const blindRereadOutageClient = {
+				/** @param {string} table */
+				from(table) {
+					if (table !== 'event_sponsorship_requests') {
+						return db.client.from(table);
+					}
+					const realReq = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => {
+							reqSelectCalls += 1;
+							if (reqSelectCalls === 1) {
+								return realReq.select(cols, options);
+							}
+							const chain = {
+								eq: () => chain,
+								maybeSingle: () =>
+									'thrown' in recheckFailure && recheckFailure.thrown
+										? Promise.reject(recheckFailure.thrown)
+										: Promise.resolve({
+												data: null,
+												error: recheckFailure.error,
+												status: recheckFailure.status
+											})
+							};
+							return chain;
+						},
+						update: () => {
+							// Another manager already committed 'approved' & linked group-claimed
+							reqRecord.status = 'approved';
+							db.state.activity_events[0].host_group_id = 'group-claimed';
+							const chain = {
+								eq: () => chain,
+								select: () => chain,
+								maybeSingle: () => Promise.resolve({ data: null, error: null, status: 200 })
+							};
+							return chain;
+						}
+					};
+				}
+			};
+
+			const blindRereadRes = await reviewEventSponsorshipRequestCore({
+				supabase: blindRereadOutageClient,
+				serviceSupabase: blindRereadOutageClient,
+				user: { id: 'club-owner-1' },
+				groupSlug: 'desert-wheelmen',
+				requestId: rideReqId,
+				decision: 'approve'
+			});
+			assert.equal(blindRereadRes.ok, false);
+			assert.equal(blindRereadRes.status, 503);
+			assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+			assert.equal(reqRecord.status, 'approved');
+		}
+
+		// Cancelling an already-approved requestId deterministically returns 409 (even before update).
+		const cancelApprovedRes = await cancelEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1' },
+			requestId: rideReqId
+		});
+		assert.equal(cancelApprovedRes.ok, false);
+		assert.equal(cancelApprovedRes.status, 409);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-claimed');
+
+		// 5. Post-approval-double-fault recovery via retry of 'approve', retry of cancel (after cancel-cleanup fault),
+		//    and preservation of legitimate direct group hosting on 'decline'.
+		const reqRecord = db.state.event_sponsorship_requests.find((r) => r.id === rideReqId);
+		assert.ok(reqRecord);
+		reqRecord.status = 'pending';
+		reqRecord.group_id = 'group-external-3';
+		// Simulate uncommitted orphan host_group_id = 'group-external-3' from a prior double-faulted approval
+		db.state.activity_events[0].host_group_id = 'group-external-3';
+
+		// 5a. Retry of 'approve' after double-fault commits status = 'approved' and keeps host_group_id = 'group-external-3'.
+		const retryApproveAfterDoubleFault = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-3' },
+			groupSlug: 'canyon-cranks',
+			requestId: rideReqId,
+			decision: 'approve'
+		});
+		assert.equal(retryApproveAfterDoubleFault.ok, true);
+		assert.equal(retryApproveAfterDoubleFault.status, 200);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-external-3');
+		assert.equal(reqRecord.status, 'approved');
+
+		// 5b. Reset to double-faulted state (pending + orphaned host_group_id = 'group-external-3');
+		//     simulate cancel succeeding on status = 'cancelled' while orphan cleanup + pending restore BOTH fail (503),
+		//     then verify retrying cancel by requestId finishes cleaning host_group_id back to null!
+		reqRecord.status = 'pending';
+		db.state.activity_events[0].host_group_id = 'group-external-3';
+		let cancelReqUpdateCalls = 0;
+		const cancelCleanupDoubleFaultClient = {
+			/** @param {string} table */
+			from(table) {
+				if (table === 'activity_events') {
+					return {
+						select: () => ({
+							eq: () => ({
+								eq: () => ({
+									maybeSingle: () => Promise.reject(new TypeError('fetch failed'))
+								})
+							})
+						})
+					};
+				}
+				if (table === 'event_sponsorship_requests') {
+					const realReq = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realReq.select(cols, options),
+						/** @param {any} patch */
+						update: (patch) => {
+							cancelReqUpdateCalls += 1;
+							if (cancelReqUpdateCalls === 1) {
+								return realReq.update(patch);
+							}
+							return {
+								eq: () => ({
+									eq: () => Promise.reject(new TypeError('fetch failed during restore'))
+								})
+							};
+						}
+					};
+				}
+				return db.client.from(table);
+			}
+		};
+		const cancelDoubleFaultRes = await cancelEventSponsorshipRequestCore({
+			supabase: cancelCleanupDoubleFaultClient,
+			serviceSupabase: cancelCleanupDoubleFaultClient,
+			user: { id: 'organizer-1' },
+			requestId: rideReqId
+		});
+		assert.equal(cancelDoubleFaultRes.ok, false);
+		assert.equal(cancelDoubleFaultRes.status, 503);
+		assert.equal(reqRecord.status, 'cancelled');
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-external-3');
+
+		// Retry of cancel on the already-'cancelled' requestId cleans up the orphaned host_group_id!
+		const cancelRetryRes = await cancelEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1' },
+			requestId: rideReqId
+		});
+		assert.equal(cancelRetryRes.ok, true);
+		assert.equal(cancelRetryRes.status, 200);
+		assert.equal(db.state.activity_events[0].host_group_id, null);
+
+		// 5c. Legitimate direct host-group management (host_user_id manages group-managed) is NOT wiped out on 'decline'.
+		db.state.activity_events[0].host_user_id = 'organizer-1';
+		db.state.activity_events[0].host_group_id = 'group-managed';
+		db.state.group_members.push({
+			group_id: 'group-managed',
+			user_id: 'club-owner-3',
+			role: 'owner'
+		});
+		reqRecord.status = 'pending';
+		reqRecord.group_id = 'group-managed';
+		const declineLegitManagedRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-3' },
+			groupSlug: 'organizer-own-club',
+			requestId: rideReqId,
+			decision: 'decline'
+		});
+		assert.equal(declineLegitManagedRes.ok, true);
+		assert.equal(declineLegitManagedRes.status, 200);
+		assert.equal(db.state.activity_events[0].host_group_id, 'group-managed');
+		assert.equal(reqRecord.status, 'declined');
 	} finally {
 		console.error = origError;
 	}

@@ -1,4 +1,3 @@
-import { getGroupClaimStatus } from '#lib/server/groupClaimStatus.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots.js';
 
 const VALID_EVENT_TYPES = new Set(['ride', 'volunteer']);
@@ -143,11 +142,14 @@ function resolveSponsorshipErrorStatus(
 
 /**
  * @param {number} primaryStatus
- * @param {{ ok: boolean, status: number }} compensationResult
+ * @param {{ ok: boolean, status: number, concurrentConflict?: boolean }} compensationResult
  */
 function resolveCompensatedFailureStatus(primaryStatus, compensationResult) {
 	if (compensationResult.ok || primaryStatus >= 500) {
 		return primaryStatus;
+	}
+	if (compensationResult.concurrentConflict) {
+		return 409;
 	}
 	return compensationResult.status >= 500 ? compensationResult.status : 503;
 }
@@ -168,11 +170,12 @@ async function clearEventHostGroupForSponsorship({
 	normalizedType,
 	normalizedEventId,
 	targetEvent,
-	previousHostGroupId = targetEvent.host_group_id ?? null,
+	previousHostGroupId = safeTrim(targetEvent.host_group_id) || null,
 	userId,
 	nowIso
 }) {
-	if (previousHostGroupId === null) {
+	const normalizedPrevHostGroupId = safeTrim(previousHostGroupId) || null;
+	if (normalizedPrevHostGroupId === null) {
 		return { ok: true, status: 200, error: '' };
 	}
 	const tableName = normalizedType === 'ride' ? 'activity_events' : 'volunteer_events';
@@ -187,7 +190,7 @@ async function clearEventHostGroupForSponsorship({
 			})
 			.eq('id', normalizedEventId);
 		if (typeof updateQuery?.eq === 'function') {
-			updateQuery = updateQuery.eq('host_group_id', previousHostGroupId);
+			updateQuery = updateQuery.eq('host_group_id', normalizedPrevHostGroupId);
 			if (normalizedType === 'ride') {
 				updateQuery = updateQuery.eq('activity_type', 'ride');
 			}
@@ -261,7 +264,7 @@ async function clearEventHostGroupForSponsorship({
 			if (!reloaded.event) {
 				return { ok: false, status: 404, error: 'Event not found.' };
 			}
-			if (reloaded.event.host_group_id === null) {
+			if (!safeTrim(reloaded.event.host_group_id)) {
 				targetEvent.host_group_id = null;
 				targetEvent.host_user_id = reloaded.event.host_user_id || nextHostUserId;
 				return { ok: true, status: 200, error: '' };
@@ -304,15 +307,51 @@ async function rollbackInsertedSponsorshipRequest(serviceSupabase, createdId, no
 	try {
 		const table = serviceSupabase.from('event_sponsorship_requests');
 		if (typeof table?.delete === 'function') {
-			let deleteQuery = table.delete().eq('id', createdId);
-			if (typeof deleteQuery?.eq === 'function') {
-				deleteQuery = deleteQuery.eq('status', 'pending');
-			}
-			if (typeof deleteQuery?.select === 'function') {
-				const selectedDelete = deleteQuery.select('id');
-				if (typeof selectedDelete?.maybeSingle === 'function') {
-					const { data: deletedRow, error: deleteError } = await selectedDelete.maybeSingle();
-					if (!deleteError && deletedRow) {
+			try {
+				let deleteQuery = table.delete().eq('id', createdId);
+				if (typeof deleteQuery?.eq === 'function') {
+					deleteQuery = deleteQuery.eq('status', 'pending');
+				}
+				if (typeof deleteQuery?.select === 'function') {
+					const selectedDelete = deleteQuery.select('id');
+					if (typeof selectedDelete?.maybeSingle === 'function') {
+						const { data: deletedRow, error: deleteError } = await selectedDelete.maybeSingle();
+						if (!deleteError && deletedRow) {
+							return { ok: true, status: 200 };
+						}
+						if (deleteError) {
+							console.error(
+								'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
+								deleteError
+							);
+						}
+					} else {
+						const {
+							data: deletedData,
+							count: deletedCount,
+							error: deleteError
+						} = await deleteQuery;
+						if (
+							!deleteError &&
+							deletedCount !== 0 &&
+							!(Array.isArray(deletedData) && deletedData.length === 0)
+						) {
+							return { ok: true, status: 200 };
+						}
+						if (deleteError) {
+							console.error(
+								'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
+								deleteError
+							);
+						}
+					}
+				} else {
+					const { data: deletedData, count: deletedCount, error: deleteError } = await deleteQuery;
+					if (
+						!deleteError &&
+						deletedCount !== 0 &&
+						!(Array.isArray(deletedData) && deletedData.length === 0)
+					) {
 						return { ok: true, status: 200 };
 					}
 					if (deleteError) {
@@ -321,17 +360,12 @@ async function rollbackInsertedSponsorshipRequest(serviceSupabase, createdId, no
 							deleteError
 						);
 					}
-				} else {
-					const { error: deleteError } = await deleteQuery;
-					if (!deleteError) {
-						return { ok: true, status: 200 };
-					}
 				}
-			} else {
-				const { error: deleteError } = await deleteQuery;
-				if (!deleteError) {
-					return { ok: true, status: 200 };
-				}
+			} catch (deleteError) {
+				console.error(
+					'Unable to delete inserted sponsorship request during host rollback; attempting cancel fallback',
+					deleteError
+				);
 			}
 		}
 
@@ -390,8 +424,11 @@ async function rollbackInsertedSponsorshipRequest(serviceSupabase, createdId, no
 						})
 					};
 				}
-				if (!remaining || remaining.status !== 'pending') {
+				if (!remaining || remaining.status === 'cancelled') {
 					return { ok: true, status: 200 };
+				}
+				if (remaining.status !== 'pending') {
+					return { ok: false, status: 409, concurrentConflict: true };
 				}
 				return { ok: false, status: 503 };
 			}
@@ -433,12 +470,14 @@ async function rollbackInsertedSponsorshipRequest(serviceSupabase, createdId, no
  * @param {Record<string, any>} previousRow
  * @param {string} attemptedGroupId
  * @param {Record<string, any>} patch
+ * @param {{ allowMissingRow?: boolean }} [options]
  */
 async function restorePendingSponsorshipRequestState(
 	serviceSupabase,
 	previousRow,
 	attemptedGroupId,
-	patch
+	patch,
+	{ allowMissingRow = false } = {}
 ) {
 	try {
 		let restoreQuery = serviceSupabase
@@ -471,11 +510,46 @@ async function restorePendingSponsorshipRequestState(
 					};
 				}
 				if (!restoredRow) {
-					console.error(
-						'Pending sponsorship request state changed before rollback could complete',
-						{ requestId: previousRow.id }
-					);
-					return { ok: false, status: 409 };
+					const {
+						data: remaining,
+						error: checkError,
+						status: checkStatus
+					} = await serviceSupabase
+						.from('event_sponsorship_requests')
+						.select('id, status, group_id')
+						.eq('id', previousRow.id)
+						.maybeSingle();
+					if (checkError) {
+						console.error(
+							'Unable to verify sponsorship request state after failed host group update',
+							checkError
+						);
+						return {
+							ok: false,
+							status: resolveSponsorshipErrorStatus(checkError, {
+								validationStatus: 500,
+								conflictStatus: 409,
+								responseStatus: checkStatus
+							})
+						};
+					}
+					if (!remaining) {
+						if (allowMissingRow) {
+							return { ok: true, status: 200 };
+						}
+						return { ok: false, status: 409, concurrentConflict: true };
+					}
+					if (
+						remaining.status !== 'pending' ||
+						String(remaining.group_id || '') !== String(attemptedGroupId)
+					) {
+						console.error(
+							'Pending sponsorship request state changed before rollback could complete',
+							{ requestId: previousRow.id }
+						);
+						return { ok: false, status: 409, concurrentConflict: true };
+					}
+					return { ok: false, status: 503 };
 				}
 				return { ok: true, status: 200 };
 			}
@@ -550,10 +624,17 @@ function mapLookupFailureResponse(
 			error: forbiddenError
 		};
 	}
+	if (status === 404) {
+		return {
+			ok: false,
+			status: 404,
+			error: notFoundError
+		};
+	}
 	return {
 		ok: false,
 		status,
-		error: notFoundError
+		error: serverError
 	};
 }
 
@@ -563,6 +644,7 @@ function mapLookupFailureResponse(
  *   eventType: string,
  *   eventId: string,
  *   groupId: string,
+ *   expectedHostGroupId?: string | null,
  *   nowIso: string
  * }} options
  */
@@ -571,9 +653,12 @@ async function attachApprovedHostGroupToEvent({
 	eventType,
 	eventId,
 	groupId,
+	expectedHostGroupId = undefined,
 	nowIso
 }) {
 	const tableName = eventType === 'ride' ? 'activity_events' : 'volunteer_events';
+	const normalizedExpectedHostGroupId =
+		expectedHostGroupId === undefined ? undefined : safeTrim(expectedHostGroupId) || null;
 	try {
 		let eqQuery = serviceSupabase
 			.from(tableName)
@@ -585,6 +670,58 @@ async function attachApprovedHostGroupToEvent({
 		if (eventType === 'ride' && typeof eqQuery?.eq === 'function') {
 			eqQuery = eqQuery.eq('activity_type', 'ride');
 		}
+		let usedHostGuard = false;
+		if (normalizedExpectedHostGroupId !== undefined) {
+			if (normalizedExpectedHostGroupId === null) {
+				if (typeof eqQuery?.is === 'function') {
+					eqQuery = eqQuery.is('host_group_id', null);
+					usedHostGuard = true;
+				}
+			} else if (typeof eqQuery?.eq === 'function') {
+				eqQuery = eqQuery.eq('host_group_id', normalizedExpectedHostGroupId);
+				usedHostGuard = true;
+			}
+		}
+
+		const resolveZeroLinkedRows = async () => {
+			if (!usedHostGuard) {
+				return {
+					ok: false,
+					status: 404,
+					error: 'The requested event is no longer available.'
+				};
+			}
+			const reloaded = await loadTargetEventResult(serviceSupabase, eventType, eventId);
+			if (reloaded.error) {
+				return mapLookupFailureResponse(reloaded, {
+					logLabel: 'Unable to verify target event state during sponsorship approval',
+					notFoundError: 'The requested event is no longer available.',
+					forbiddenError:
+						'You do not have permission to review sponsorship requests for this organization.',
+					serverError: 'Unable to attach organization to event. Please try again.'
+				});
+			}
+			if (!reloaded.event) {
+				return {
+					ok: false,
+					status: 404,
+					error: 'The requested event is no longer available.'
+				};
+			}
+			const reloadedHostGroupId = safeTrim(reloaded.event.host_group_id) || null;
+			if (reloadedHostGroupId !== normalizedExpectedHostGroupId) {
+				return {
+					ok: false,
+					status: 409,
+					error: 'Event hosting state changed. Refresh and try again.'
+				};
+			}
+			return {
+				ok: false,
+				status: 404,
+				error: 'The requested event is no longer available.'
+			};
+		};
 
 		if (typeof eqQuery?.select === 'function') {
 			const selectedQuery = eqQuery.select('id');
@@ -610,11 +747,7 @@ async function attachApprovedHostGroupToEvent({
 					};
 				}
 				if (!linkedRow) {
-					return {
-						ok: false,
-						status: 404,
-						error: 'The requested event is no longer available.'
-					};
+					return await resolveZeroLinkedRows();
 				}
 				return { ok: true, status: 200, error: '' };
 			}
@@ -642,11 +775,7 @@ async function attachApprovedHostGroupToEvent({
 			};
 		}
 		if (linkCount === 0 || (Array.isArray(linkData) && linkData.length === 0)) {
-			return {
-				ok: false,
-				status: 404,
-				error: 'The requested event is no longer available.'
-			};
+			return await resolveZeroLinkedRows();
 		}
 		return { ok: true, status: 200, error: '' };
 	} catch (error) {
@@ -870,6 +999,30 @@ export function resolveUpdatedRideHostUserId({
 		return existing;
 	}
 	return null;
+}
+
+/**
+ * @param {any} serviceSupabase
+ * @param {string | null | undefined} groupId
+ */
+async function resolveGroupClaimStatusResult(serviceSupabase, groupId) {
+	if (!serviceSupabase || !groupId) {
+		return { claimed: null, error: null, responseStatus: null };
+	}
+	try {
+		const { count, data, error, status } = await serviceSupabase
+			.from('group_members')
+			.select('user_id', { count: 'exact', head: true })
+			.eq('group_id', groupId)
+			.eq('role', 'owner');
+		if (error) {
+			return { claimed: null, error, responseStatus: status ?? null };
+		}
+		const resolvedCount = typeof count === 'number' ? count : Array.isArray(data) ? data.length : 0;
+		return { claimed: resolvedCount > 0, error: null, responseStatus: status ?? 200 };
+	} catch (error) {
+		return { claimed: null, error, responseStatus: null };
+	}
 }
 
 /**
@@ -1373,11 +1526,22 @@ export async function loadActiveEventSponsorshipRequestCore({
 	const row = rows?.[0];
 	if (!row) return null;
 
-	const { data: group } = await serviceSupabase
-		.from('groups')
-		.select('id, name, slug, city, state_region')
-		.eq('id', row.group_id)
-		.maybeSingle();
+	/** @type {Record<string, any> | null} */
+	let group = null;
+	try {
+		const { data: groupData, error: groupError } = await serviceSupabase
+			.from('groups')
+			.select('id, name, slug, city, state_region')
+			.eq('id', row.group_id)
+			.maybeSingle();
+		if (groupError) {
+			console.warn('Unable to load group for active sponsorship request', groupError);
+		} else {
+			group = groupData ?? null;
+		}
+	} catch (error) {
+		console.warn('Unable to load group for active sponsorship request', error);
+	}
 
 	return hydrateRequestSummary(row, { group });
 }
@@ -1522,11 +1686,13 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 			conflictStatus: 409,
 			responseStatus: eventAccess.responseStatus
 		});
-		if (status >= 500) {
-			console.error(
-				'Unable to verify event management permission for sponsorship request',
-				eventAccess.error
-			);
+		if (status !== 403) {
+			if (status >= 500) {
+				console.error(
+					'Unable to verify event management permission for sponsorship request',
+					eventAccess.error
+				);
+			}
 			return {
 				ok: false,
 				status,
@@ -1543,25 +1709,26 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	/** @type {boolean | null} */
-	let isClaimed = null;
-	try {
-		isClaimed = await getGroupClaimStatus(serviceSupabase, group.id);
-	} catch (error) {
-		console.error('Unable to verify organization claim status for sponsorship request', error);
-		if (isMissingSponsorshipSchemaError(error)) {
+	const claimLookup = await resolveGroupClaimStatusResult(serviceSupabase, group.id);
+	if (claimLookup.error) {
+		console.error(
+			'Unable to verify organization claim status for sponsorship request',
+			claimLookup.error
+		);
+		if (isMissingSponsorshipSchemaError(claimLookup.error)) {
 			return sponsorshipSchemaUnavailableResponse();
 		}
 		return {
 			ok: false,
-			status: resolveSponsorshipErrorStatus(error, {
+			status: resolveSponsorshipErrorStatus(claimLookup.error, {
 				validationStatus: 400,
-				conflictStatus: 409
+				conflictStatus: 409,
+				responseStatus: claimLookup.responseStatus
 			}),
 			error: 'Unable to create sponsorship request.'
 		};
 	}
-	if (isClaimed === false) {
+	if (claimLookup.claimed === false) {
 		return {
 			ok: false,
 			status: 409,
@@ -1595,12 +1762,15 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 				'Unable to check group management status for sponsorship request',
 				groupAccess.error
 			);
-			return {
-				ok: false,
-				status,
-				error: 'Unable to create sponsorship request.'
-			};
 		}
+		return {
+			ok: false,
+			status,
+			error:
+				status === 403
+					? 'You do not have permission to request sponsorship for this event.'
+					: 'Unable to create sponsorship request.'
+		};
 	}
 	if (groupAccess.allowed) {
 		return {
@@ -1657,7 +1827,7 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 		};
 	}
 
-	const previousHostGroupId = targetEvent.host_group_id ?? null;
+	const previousHostGroupId = safeTrim(targetEvent.host_group_id) || null;
 
 	if (existingPending && String(existingPending.group_id) === String(group.id)) {
 		/** @type {Record<string, any> | null} */
@@ -1738,7 +1908,8 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 				{
 					message: existingPending.message ?? null,
 					updated_at: existingPending.updated_at ?? nowIso
-				}
+				},
+				{ allowMissingRow: resetResult.status === 404 }
 			);
 			const failureStatus = resolveCompensatedFailureStatus(resetResult.status, restoreResult);
 			return {
@@ -1867,7 +2038,8 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 					message: existingPending.message ?? null,
 					created_at: existingPending.created_at ?? nowIso,
 					updated_at: existingPending.updated_at ?? nowIso
-				}
+				},
+				{ allowMissingRow: resetResult.status === 404 }
 			);
 			const failureStatus = resolveCompensatedFailureStatus(resetResult.status, restoreResult);
 			return {
@@ -1916,15 +2088,17 @@ export async function createOrUpdateEventSponsorshipRequestCore({
 	/** @type {Record<string, any> | null} */
 	let createdRow = null;
 	try {
+		const selectedInsert = serviceSupabase
+			.from('event_sponsorship_requests')
+			.insert(insertPayload)
+			.select('*');
 		const {
 			data: insertedRow,
 			error: insertError,
 			status: insertStatus
-		} = await serviceSupabase
-			.from('event_sponsorship_requests')
-			.insert(insertPayload)
-			.select('*')
-			.single();
+		} = typeof selectedInsert?.maybeSingle === 'function'
+			? await selectedInsert.maybeSingle()
+			: await selectedInsert.single();
 
 		if (insertError) {
 			console.error('Unable to create sponsorship request', insertError);
@@ -2040,17 +2214,17 @@ export async function cancelEventSponsorshipRequestCore({
 		return { ok: false, status: 503, error: 'Sponsorship requests are temporarily unavailable.' };
 	}
 
-	let query = serviceSupabase
-		.from('event_sponsorship_requests')
-		.select('*')
-		.eq('status', 'pending');
+	const normalizedRequestId = safeTrim(requestId);
+	const normalizedCancelType = safeTrim(eventType).toLowerCase();
+	const normalizedCancelEventId = safeTrim(eventId);
+	const cancelEventCol =
+		normalizedCancelType === 'ride' ? 'activity_event_id' : 'volunteer_event_id';
 
-	if (safeTrim(requestId)) {
-		query = query.eq('id', safeTrim(requestId));
-	} else if (VALID_EVENT_TYPES.has(safeTrim(eventType).toLowerCase()) && safeTrim(eventId)) {
-		const col =
-			safeTrim(eventType).toLowerCase() === 'ride' ? 'activity_event_id' : 'volunteer_event_id';
-		query = query.eq(col, safeTrim(eventId));
+	let query = serviceSupabase.from('event_sponsorship_requests').select('*');
+	if (normalizedRequestId) {
+		query = query.eq('id', normalizedRequestId);
+	} else if (VALID_EVENT_TYPES.has(normalizedCancelType) && normalizedCancelEventId) {
+		query = query.eq('status', 'pending').eq(cancelEventCol, normalizedCancelEventId);
 	} else {
 		return { ok: false, status: 400, error: 'Request ID or event target is required.' };
 	}
@@ -2075,6 +2249,37 @@ export async function cancelEventSponsorshipRequestCore({
 			};
 		}
 		row = fetchedRow;
+		if (!row && !normalizedRequestId) {
+			const {
+				data: cancelledRows,
+				error: cancelledErr,
+				status: cancelledStatus
+			} = await serviceSupabase
+				.from('event_sponsorship_requests')
+				.select('*')
+				.eq('status', 'cancelled')
+				.eq(cancelEventCol, normalizedCancelEventId)
+				.order('updated_at', { ascending: false })
+				.limit(1);
+			if (cancelledErr) {
+				console.error('Unable to look up sponsorship request to cancel', cancelledErr);
+				if (isMissingSponsorshipSchemaError(cancelledErr)) {
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				return {
+					ok: false,
+					status: resolveSponsorshipErrorStatus(cancelledErr, {
+						validationStatus: 400,
+						conflictStatus: 409,
+						responseStatus: cancelledStatus
+					}),
+					error: 'Unable to cancel sponsorship request.'
+				};
+			}
+			if (Array.isArray(cancelledRows) && cancelledRows[0]) {
+				row = cancelledRows[0];
+			}
+		}
 	} catch (error) {
 		console.error('Unable to look up sponsorship request to cancel', error);
 		if (isMissingSponsorshipSchemaError(error)) {
@@ -2093,15 +2298,20 @@ export async function cancelEventSponsorshipRequestCore({
 		return { ok: true, status: 200, data: { cancelled: false } };
 	}
 
+	const rowEventType = row.activity_event_id ? 'ride' : 'volunteer';
+	const rowEventId = row.activity_event_id || row.volunteer_event_id;
+	/** @type {Record<string, any> | null} */
+	let loadedTargetEvent = null;
+	let loadedTargetEventDone = false;
+
 	let authorized = String(row.requester_user_id) === String(user.id);
 	if (!authorized) {
-		const rowEventType = row.activity_event_id ? 'ride' : 'volunteer';
-		const rowEventId = row.activity_event_id || row.volunteer_event_id;
 		const targetEventLookup = await loadTargetEventResult(
 			serviceSupabase,
 			rowEventType,
 			rowEventId
 		);
+		loadedTargetEventDone = true;
 		if (targetEventLookup.error) {
 			if (isMissingSponsorshipSchemaError(targetEventLookup.error)) {
 				console.error(
@@ -2115,11 +2325,13 @@ export async function cancelEventSponsorshipRequestCore({
 				conflictStatus: 409,
 				responseStatus: targetEventLookup.responseStatus
 			});
-			if (status >= 500) {
-				console.error(
-					'Unable to load event while authorizing sponsorship cancellation',
-					targetEventLookup.error
-				);
+			if (status >= 500 || status === 409) {
+				if (status >= 500) {
+					console.error(
+						'Unable to load event while authorizing sponsorship cancellation',
+						targetEventLookup.error
+					);
+				}
 				return {
 					ok: false,
 					status,
@@ -2127,15 +2339,15 @@ export async function cancelEventSponsorshipRequestCore({
 				};
 			}
 		}
-		const targetEvent = targetEventLookup.event;
-		if (targetEvent) {
+		loadedTargetEvent = targetEventLookup.event;
+		if (loadedTargetEvent) {
 			const eventAccess = await resolveEventManagementAccess({
 				supabase,
 				serviceSupabase,
 				userId: user.id,
 				eventType: rowEventType,
 				eventId: rowEventId,
-				eventRecord: targetEvent,
+				eventRecord: loadedTargetEvent,
 				canManageRideFn
 			});
 			if (eventAccess.error) {
@@ -2151,11 +2363,13 @@ export async function cancelEventSponsorshipRequestCore({
 					conflictStatus: 409,
 					responseStatus: eventAccess.responseStatus
 				});
-				if (status >= 500) {
-					console.error(
-						'Unable to verify permission to cancel sponsorship request',
-						eventAccess.error
-					);
+				if (status !== 403) {
+					if (status >= 500) {
+						console.error(
+							'Unable to verify permission to cancel sponsorship request',
+							eventAccess.error
+						);
+					}
 					return {
 						ok: false,
 						status,
@@ -2172,6 +2386,37 @@ export async function cancelEventSponsorshipRequestCore({
 	}
 
 	const nowIso = new Date().toISOString();
+	if (row.status === 'cancelled') {
+		if (rowEventId && row.group_id) {
+			const orphanCleanup = await cleanupOrphanedUncommittedHostGroup({
+				supabase,
+				serviceSupabase,
+				eventType: rowEventType,
+				eventId: rowEventId,
+				groupId: row.group_id,
+				targetEvent: loadedTargetEventDone ? loadedTargetEvent : undefined,
+				nowIso
+			});
+			if (!orphanCleanup.ok) {
+				if ('code' in orphanCleanup && orphanCleanup.code === 'SPONSORSHIP_SCHEMA_UNAVAILABLE') {
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				return {
+					ok: false,
+					status: orphanCleanup.status >= 500 ? orphanCleanup.status : 503,
+					error: 'Unable to cancel sponsorship request.'
+				};
+			}
+		}
+		return { ok: true, status: 200, data: { cancelled: false } };
+	}
+	if (row.status !== 'pending') {
+		return {
+			ok: false,
+			status: 409,
+			error: `This sponsorship request was already ${row.status}.`
+		};
+	}
 	try {
 		let cancelQuery = serviceSupabase
 			.from('event_sponsorship_requests')
@@ -2278,6 +2523,46 @@ export async function cancelEventSponsorshipRequestCore({
 		};
 	}
 
+	if (rowEventId && row.group_id) {
+		const orphanCleanup = await cleanupOrphanedUncommittedHostGroup({
+			supabase,
+			serviceSupabase,
+			eventType: rowEventType,
+			eventId: rowEventId,
+			groupId: row.group_id,
+			targetEvent: loadedTargetEventDone ? loadedTargetEvent : undefined,
+			nowIso
+		});
+		if (!orphanCleanup.ok) {
+			try {
+				const { error: restoreErr } = await serviceSupabase
+					.from('event_sponsorship_requests')
+					.update({ status: 'pending', updated_at: row.updated_at ?? nowIso })
+					.eq('id', row.id)
+					.eq('status', 'cancelled');
+				if (restoreErr && safeTrim(restoreErr.code) !== '23505') {
+					console.error(
+						'Unable to restore cancelled sponsorship request after host cleanup failure',
+						restoreErr
+					);
+				}
+			} catch (restoreErr) {
+				console.error(
+					'Unable to restore cancelled sponsorship request after host cleanup failure',
+					restoreErr
+				);
+			}
+			if ('code' in orphanCleanup && orphanCleanup.code === 'SPONSORSHIP_SCHEMA_UNAVAILABLE') {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			return {
+				ok: false,
+				status: orphanCleanup.status >= 500 ? orphanCleanup.status : 503,
+				error: 'Unable to cancel sponsorship request.'
+			};
+		}
+	}
+
 	return { ok: true, status: 200, data: { cancelled: true, id: row.id } };
 }
 
@@ -2323,26 +2608,40 @@ export async function listGroupSponsorshipRequestsCore({
 	const volunteerIds = Array.from(new Set(rows.map((r) => r.volunteer_event_id).filter(Boolean)));
 	const requesterIds = Array.from(new Set(rows.map((r) => r.requester_user_id).filter(Boolean)));
 
-	const [activityRes, volunteerRes, profilesRes] = await Promise.all([
-		activityIds.length
-			? serviceSupabase
-					.from('activity_events')
-					.select('id, title, slug, status, starts_at, timezone')
-					.in('id', activityIds)
-			: Promise.resolve({ data: [] }),
-		volunteerIds.length
-			? serviceSupabase
-					.from('volunteer_events')
-					.select('id, title, slug, status, event_start, timezone')
-					.in('id', volunteerIds)
-			: Promise.resolve({ data: [] }),
-		requesterIds.length
-			? serviceSupabase
-					.from('profiles')
-					.select('user_id, full_name, email')
-					.in('user_id', requesterIds)
-			: Promise.resolve({ data: [] })
-	]);
+	/** @type {{ data?: any[] | null, error?: any }} */
+	let activityRes = { data: [] };
+	/** @type {{ data?: any[] | null, error?: any }} */
+	let volunteerRes = { data: [] };
+	/** @type {{ data?: any[] | null, error?: any }} */
+	let profilesRes = { data: [] };
+	try {
+		[activityRes, volunteerRes, profilesRes] = await Promise.all([
+			activityIds.length
+				? serviceSupabase
+						.from('activity_events')
+						.select('id, title, slug, status, starts_at, timezone')
+						.in('id', activityIds)
+				: Promise.resolve({ data: [] }),
+			volunteerIds.length
+				? serviceSupabase
+						.from('volunteer_events')
+						.select('id, title, slug, status, event_start, timezone')
+						.in('id', volunteerIds)
+				: Promise.resolve({ data: [] }),
+			requesterIds.length
+				? serviceSupabase
+						.from('profiles')
+						.select('user_id, full_name, email')
+						.in('user_id', requesterIds)
+				: Promise.resolve({ data: [] })
+		]);
+		const hydrationError = activityRes?.error || volunteerRes?.error || profilesRes?.error;
+		if (hydrationError) {
+			console.warn('Unable to hydrate group sponsorship request details', hydrationError);
+		}
+	} catch (error) {
+		console.warn('Unable to hydrate group sponsorship request details', error);
+	}
 
 	const activitiesById = new Map(
 		(activityRes.data ?? []).map((/** @type {any} */ item) => [
@@ -2489,15 +2788,26 @@ export async function verifyPendingSponsorshipPreviewCore({
 		);
 		if (!canManageGroup) continue;
 
-		const { data: group } = await serviceSupabase
-			.from('groups')
-			.select('id, name, slug, city, state_region')
-			.eq('id', row.group_id)
-			.maybeSingle();
+		/** @type {Record<string, any> | null} */
+		let group = null;
+		try {
+			const { data: groupData, error: groupError } = await serviceSupabase
+				.from('groups')
+				.select('id, name, slug, city, state_region')
+				.eq('id', row.group_id)
+				.maybeSingle();
+			if (groupError) {
+				console.warn('Unable to load group for pending sponsorship preview', groupError);
+			} else {
+				group = groupData ?? null;
+			}
+		} catch (error) {
+			console.warn('Unable to load group for pending sponsorship preview', error);
+		}
 
 		return {
 			event: targetEvent,
-			group: group ?? null,
+			group,
 			request: hydrateRequestSummary(row, { group, event: targetEvent })
 		};
 	}
@@ -2669,6 +2979,147 @@ export async function loadVolunteerSponsorshipPreviewCore({
 }
 
 /**
+ * Detach an uncommitted `host_group_id === groupId` left behind on an event by a
+ * double-faulted approval attempt once no approved sponsorship or direct host-group
+ * management authorizes that organization on the event.
+ *
+ * @param {{
+ *   supabase?: any,
+ *   serviceSupabase: any,
+ *   eventType: string,
+ *   eventId: string,
+ *   groupId: string,
+ *   targetEvent?: Record<string, any> | null,
+ *   nowIso: string
+ * }} options
+ */
+async function cleanupOrphanedUncommittedHostGroup({
+	supabase = null,
+	serviceSupabase,
+	eventType,
+	eventId,
+	groupId,
+	targetEvent = undefined,
+	nowIso
+}) {
+	/** @type {Record<string, any> | null} */
+	let resolvedEvent = targetEvent ?? null;
+	if (targetEvent === undefined) {
+		const lookup = await loadTargetEventResult(serviceSupabase, eventType, eventId);
+		if (lookup.error) {
+			if (isMissingSponsorshipSchemaError(lookup.error)) {
+				console.error(
+					'Unable to verify event host state while cleaning up sponsorship request',
+					lookup.error
+				);
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			const status = resolveSponsorshipErrorStatus(lookup.error, {
+				validationStatus: 404,
+				conflictStatus: 409,
+				responseStatus: lookup.responseStatus
+			});
+			if (status === 404) {
+				return { ok: true, status: 200 };
+			}
+			console.error(
+				'Unable to verify event host state while cleaning up sponsorship request',
+				lookup.error
+			);
+			return { ok: false, status: status >= 500 ? status : 503 };
+		}
+		resolvedEvent = lookup.event;
+	}
+	if (!resolvedEvent || String(safeTrim(resolvedEvent.host_group_id)) !== String(groupId)) {
+		return { ok: true, status: 200 };
+	}
+
+	const eventColumn = eventType === 'ride' ? 'activity_event_id' : 'volunteer_event_id';
+	try {
+		const {
+			data: approvedRows,
+			error: approvedError,
+			status: approvedStatus
+		} = await serviceSupabase
+			.from('event_sponsorship_requests')
+			.select('id')
+			.eq(eventColumn, eventId)
+			.eq('group_id', groupId)
+			.eq('status', 'approved')
+			.limit(1);
+		if (approvedError) {
+			console.error(
+				'Unable to check approved sponsorship state while cleaning up event host',
+				approvedError
+			);
+			if (isMissingSponsorshipSchemaError(approvedError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			const status = resolveSponsorshipErrorStatus(approvedError, {
+				validationStatus: 500,
+				conflictStatus: 409,
+				responseStatus: approvedStatus
+			});
+			return { ok: false, status: status >= 500 ? status : 503 };
+		}
+		if (Array.isArray(approvedRows) && approvedRows.length > 0) {
+			return { ok: true, status: 200 };
+		}
+	} catch (error) {
+		console.error('Unable to check approved sponsorship state while cleaning up event host', error);
+		if (isMissingSponsorshipSchemaError(error)) {
+			return sponsorshipSchemaUnavailableResponse();
+		}
+		const status = resolveSponsorshipErrorStatus(error, {
+			validationStatus: 500,
+			conflictStatus: 409
+		});
+		return { ok: false, status: status >= 500 ? status : 503 };
+	}
+
+	const hostUserIds = Array.from(
+		new Set([safeTrim(resolvedEvent.host_user_id), safeTrim(resolvedEvent.created_by_user_id)])
+	).filter(Boolean);
+	for (const candidateUserId of hostUserIds) {
+		const access = await resolveGroupManagementAccess(
+			supabase,
+			serviceSupabase,
+			candidateUserId,
+			groupId
+		);
+		if (access.error) {
+			console.error(
+				'Unable to verify host group management while cleaning up event host',
+				access.error
+			);
+			const status = resolveSponsorshipErrorStatus(access.error, {
+				validationStatus: 500,
+				conflictStatus: 409,
+				responseStatus: access.responseStatus
+			});
+			return { ok: false, status: status >= 500 ? status : 503 };
+		}
+		if (access.allowed) {
+			return { ok: true, status: 200 };
+		}
+	}
+
+	const detachResult = await rollbackApprovedEventHostGroup({
+		serviceSupabase,
+		eventType,
+		eventId,
+		groupId,
+		previousHostGroupId: null,
+		nowIso
+	});
+	if (!detachResult.ok) {
+		return { ok: false, status: detachResult.status >= 500 ? detachResult.status : 503 };
+	}
+	resolvedEvent.host_group_id = null;
+	return { ok: true, status: 200 };
+}
+
+/**
  * @param {{
  *   supabase?: any,
  *   serviceSupabase?: any,
@@ -2747,11 +3198,13 @@ export async function reviewEventSponsorshipRequestCore({
 			conflictStatus: 409,
 			responseStatus: groupAccess.responseStatus
 		});
-		if (status >= 500) {
-			console.error(
-				'Unable to verify organization management for sponsorship review',
-				groupAccess.error
-			);
+		if (status !== 403) {
+			if (status >= 500) {
+				console.error(
+					'Unable to verify organization management for sponsorship review',
+					groupAccess.error
+				);
+			}
 			return {
 				ok: false,
 				status,
@@ -2805,7 +3258,9 @@ export async function reviewEventSponsorshipRequestCore({
 				error:
 					status === 403
 						? 'You do not have permission to review sponsorship requests for this organization.'
-						: 'Sponsorship request not found.'
+						: status === 404
+							? 'Sponsorship request not found.'
+							: 'Unable to review sponsorship request. Please try again.'
 			};
 		}
 		existing = existingRow;
@@ -2832,14 +3287,40 @@ export async function reviewEventSponsorshipRequestCore({
 			error:
 				status === 403
 					? 'You do not have permission to review sponsorship requests for this organization.'
-					: 'Sponsorship request not found.'
+					: status === 404
+						? 'Sponsorship request not found.'
+						: 'Unable to review sponsorship request. Please try again.'
 		};
 	}
 
 	if (!existing) {
 		return { ok: false, status: 404, error: 'Sponsorship request not found.' };
 	}
+	const eventType = existing.activity_event_id ? 'ride' : 'volunteer';
+	const eventId = existing.activity_event_id || existing.volunteer_event_id;
+	const nowIso = new Date().toISOString();
+
 	if (existing.status !== 'pending') {
+		if (existing.status === 'cancelled' && eventId) {
+			const orphanCleanup = await cleanupOrphanedUncommittedHostGroup({
+				supabase,
+				serviceSupabase,
+				eventType,
+				eventId,
+				groupId: group.id,
+				nowIso
+			});
+			if (!orphanCleanup.ok) {
+				if ('code' in orphanCleanup && orphanCleanup.code === 'SPONSORSHIP_SCHEMA_UNAVAILABLE') {
+					return sponsorshipSchemaUnavailableResponse();
+				}
+				return {
+					ok: false,
+					status: orphanCleanup.status >= 500 ? orphanCleanup.status : 503,
+					error: 'Unable to review sponsorship request. Please try again.'
+				};
+			}
+		}
 		return {
 			ok: false,
 			status: 409,
@@ -2847,8 +3328,6 @@ export async function reviewEventSponsorshipRequestCore({
 		};
 	}
 
-	const eventType = existing.activity_event_id ? 'ride' : 'volunteer';
-	const eventId = existing.activity_event_id || existing.volunteer_event_id;
 	const targetEventLookup = await loadTargetEventResult(serviceSupabase, eventType, eventId);
 	if (targetEventLookup.error) {
 		return mapLookupFailureResponse(targetEventLookup, {
@@ -2864,13 +3343,31 @@ export async function reviewEventSponsorshipRequestCore({
 		return { ok: false, status: 404, error: 'The requested event is no longer available.' };
 	}
 
-	const nowIso = new Date().toISOString();
 	const nextStatus = normalizedDecision === 'approve' ? 'approved' : 'declined';
 	const cleanNote = safeTrim(decisionNote).slice(0, MAX_MESSAGE_LENGTH) || null;
-	const hadUncommittedSameGroupLink = String(targetEvent.host_group_id || '') === String(group.id);
-	const previousHostGroupId = hadUncommittedSameGroupLink
-		? null
-		: (targetEvent.host_group_id ?? null);
+	const observedHostGroupId = safeTrim(targetEvent.host_group_id) || null;
+	const hadUncommittedSameGroupLink = observedHostGroupId === String(group.id);
+	const previousHostGroupId = hadUncommittedSameGroupLink ? null : observedHostGroupId;
+
+	const rollbackOrCleanupApprovedHostLink = () =>
+		hadUncommittedSameGroupLink
+			? cleanupOrphanedUncommittedHostGroup({
+					supabase,
+					serviceSupabase,
+					eventType,
+					eventId,
+					groupId: group.id,
+					targetEvent,
+					nowIso
+				})
+			: rollbackApprovedEventHostGroup({
+					serviceSupabase,
+					eventType,
+					eventId,
+					groupId: group.id,
+					previousHostGroupId,
+					nowIso
+				});
 
 	if (normalizedDecision === 'approve') {
 		const linkResult = await attachApprovedHostGroupToEvent({
@@ -2878,28 +3375,32 @@ export async function reviewEventSponsorshipRequestCore({
 			eventType,
 			eventId,
 			groupId: group.id,
+			expectedHostGroupId: observedHostGroupId,
 			nowIso
 		});
 		if (!linkResult.ok) {
 			return linkResult;
 		}
 	} else if (hadUncommittedSameGroupLink) {
-		const detachResult = await rollbackApprovedEventHostGroup({
+		const detachResult = await cleanupOrphanedUncommittedHostGroup({
+			supabase,
 			serviceSupabase,
 			eventType,
 			eventId,
 			groupId: group.id,
-			previousHostGroupId: null,
+			targetEvent,
 			nowIso
 		});
 		if (!detachResult.ok) {
+			if ('code' in detachResult && detachResult.code === 'SPONSORSHIP_SCHEMA_UNAVAILABLE') {
+				return sponsorshipSchemaUnavailableResponse();
+			}
 			return {
 				ok: false,
 				status: detachResult.status >= 500 ? detachResult.status : 503,
 				error: 'Unable to review sponsorship request. Please try again.'
 			};
 		}
-		targetEvent.host_group_id = null;
 	}
 
 	/** @type {Record<string, any> | null} */
@@ -2919,24 +3420,20 @@ export async function reviewEventSponsorshipRequestCore({
 		if (typeof reviewUpdateQuery?.eq === 'function') {
 			reviewUpdateQuery = reviewUpdateQuery.eq('group_id', group.id);
 		}
+		const selectedReview = reviewUpdateQuery.select('*');
 		const {
 			data: updatedRow,
 			error: updateError,
 			status: updateStatus
-		} = await reviewUpdateQuery.select('*').maybeSingle();
+		} = typeof selectedReview?.maybeSingle === 'function'
+			? await selectedReview.maybeSingle()
+			: await selectedReview.single();
 
 		if (updateError) {
 			/** @type {{ ok: boolean, status: number }} */
 			let rollbackResult = { ok: true, status: 200 };
 			if (normalizedDecision === 'approve') {
-				rollbackResult = await rollbackApprovedEventHostGroup({
-					serviceSupabase,
-					eventType,
-					eventId,
-					groupId: group.id,
-					previousHostGroupId,
-					nowIso
-				});
+				rollbackResult = await rollbackOrCleanupApprovedHostLink();
 			}
 			if (isMissingSponsorshipSchemaError(updateError)) {
 				console.error('Unable to update sponsorship request during review', updateError);
@@ -2963,14 +3460,7 @@ export async function reviewEventSponsorshipRequestCore({
 		/** @type {{ ok: boolean, status: number }} */
 		let rollbackResult = { ok: true, status: 200 };
 		if (normalizedDecision === 'approve') {
-			rollbackResult = await rollbackApprovedEventHostGroup({
-				serviceSupabase,
-				eventType,
-				eventId,
-				groupId: group.id,
-				previousHostGroupId,
-				nowIso
-			});
+			rollbackResult = await rollbackOrCleanupApprovedHostLink();
 		}
 		if (isMissingSponsorshipSchemaError(error)) {
 			console.error('Unable to update sponsorship request during review', error);
@@ -2995,15 +3485,48 @@ export async function reviewEventSponsorshipRequestCore({
 	if (!updatedRequest) {
 		/** @type {Record<string, any> | null} */
 		let concurrentRow = null;
+		/** @type {any} */
+		let concurrentLookupError = null;
+		/** @type {number | null} */
+		let concurrentLookupStatus = null;
 		try {
-			const { data } = await serviceSupabase
+			const {
+				data,
+				error: lookupError,
+				status: lookupStatus
+			} = await serviceSupabase
 				.from('event_sponsorship_requests')
 				.select('id, status, group_id')
 				.eq('id', existing.id)
 				.maybeSingle();
-			concurrentRow = data ?? null;
-		} catch {
-			concurrentRow = null;
+			if (lookupError) {
+				concurrentLookupError = lookupError;
+				concurrentLookupStatus = lookupStatus ?? null;
+			} else {
+				concurrentRow = data ?? null;
+			}
+		} catch (lookupError) {
+			concurrentLookupError = lookupError;
+		}
+
+		if (concurrentLookupError) {
+			console.error(
+				'Unable to verify sponsorship request state after concurrent review update',
+				concurrentLookupError
+			);
+			if (isMissingSponsorshipSchemaError(concurrentLookupError)) {
+				return sponsorshipSchemaUnavailableResponse();
+			}
+			const recheckStatus = resolveSponsorshipErrorStatus(concurrentLookupError, {
+				validationStatus: 500,
+				conflictStatus: 409,
+				responseStatus: concurrentLookupStatus
+			});
+			return {
+				ok: false,
+				status: recheckStatus >= 500 ? recheckStatus : 503,
+				error: 'Unable to update sponsorship request. Refresh and try again.'
+			};
 		}
 
 		const concurrentlyApprovedSameGroup =
@@ -3011,15 +3534,11 @@ export async function reviewEventSponsorshipRequestCore({
 			String(concurrentRow.group_id || '') === String(group.id);
 
 		if (normalizedDecision === 'approve' && !concurrentlyApprovedSameGroup) {
-			const rollbackResult = await rollbackApprovedEventHostGroup({
-				serviceSupabase,
-				eventType,
-				eventId,
-				groupId: group.id,
-				previousHostGroupId,
-				nowIso
-			});
+			const rollbackResult = await rollbackOrCleanupApprovedHostLink();
 			if (!rollbackResult.ok) {
+				if ('code' in rollbackResult && rollbackResult.code === 'SPONSORSHIP_SCHEMA_UNAVAILABLE') {
+					return sponsorshipSchemaUnavailableResponse();
+				}
 				return {
 					ok: false,
 					status: rollbackResult.status >= 500 ? rollbackResult.status : 503,
