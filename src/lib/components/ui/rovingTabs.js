@@ -16,10 +16,11 @@ export const ROVING_TABLIST_CONTEXT_KEY = Symbol('roving-tablist');
 
 /**
  * @typedef {{
- *   getActiveValue: () => string,
- *   getFocusableValue: () => string,
+ *   getActiveValue: () => string | null,
+ *   getFocusableValue: () => string | null,
  *   activateTab: (nextValue: string) => void,
  *   registerTab: (entry: RegisteredRovingTab) => () => void,
+ *   recordSsrTab: (getValue: () => string, isDisabled: () => boolean) => void,
  *   handleTabKeydown: (event: KeyboardEvent, currentTabEl: HTMLButtonElement, tabValue: string) => void
  * }} RovingTabListContext
  */

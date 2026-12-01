@@ -41,6 +41,12 @@
 	let hadFocusBeforeDisable = false;
 
 	const isDisabled = $derived(Boolean(disabled));
+	if (typeof window === 'undefined') {
+		tabList.recordSsrTab(
+			() => value,
+			() => isDisabled
+		);
+	}
 	const resolvedTabId = $derived(
 		resolveRequiredId(id, 'RovingTab requires a non-empty whitespace-free id prop.')
 	);

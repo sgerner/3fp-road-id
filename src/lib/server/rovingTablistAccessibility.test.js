@@ -348,6 +348,7 @@ before(async () => {
 					value = 'alpha',
 					tabId = 'tab-alpha',
 					panelId = 'panel-alpha',
+					disabledAlpha = false,
 					extraTabindex = undefined
 				} = $props();
 			</script>
@@ -360,7 +361,7 @@ before(async () => {
 				values={['alpha', 'beta']}
 				tabindex={extraTabindex}
 			>
-				<RovingTab id={tabId} {panelId} value="alpha">Alpha</RovingTab>
+				<RovingTab id={tabId} {panelId} value="alpha" disabled={disabledAlpha}>Alpha</RovingTab>
 				<RovingTab id="tab-beta" panelId="panel-beta" value="beta">Beta</RovingTab>
 			</RovingTabList>
 			<TabPanelShell {panelId} {tabId} active={value === 'alpha'}>
@@ -915,6 +916,19 @@ test('SSR primitives enforce accessible tablist naming, omit tablist tabindex, v
 			}).body,
 		/orientation must be "horizontal" or "vertical"/
 	);
+
+	const disabledSelectedSsr = render(RovingTabListHarnessSSR, {
+		props: {
+			ariaLabel: 'Disabled initial tab',
+			value: 'alpha',
+			disabledAlpha: true
+		}
+	});
+	assert.match(
+		disabledSelectedSsr.body,
+		/id="tab-alpha"[^>]*aria-selected="false"[^>]*disabled[^>]*tabindex="-1"/
+	);
+	assert.match(disabledSelectedSsr.body, /id="tab-beta"[^>]*aria-selected="true"[^>]*tabindex="0"/);
 
 	let inactiveChildrenEvaluated = 0;
 	const onRenderChild = () => {

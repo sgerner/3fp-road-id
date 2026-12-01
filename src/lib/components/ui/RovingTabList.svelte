@@ -49,6 +49,8 @@
 
 	/** @type {import('./rovingTabs.js').RegisteredRovingTab[]} */
 	let registeredTabs = $state([]);
+	/** @type {Map<string, boolean>} */
+	const ssrDisabledByValue = new Map();
 
 	const accessibleNameAttrs = $derived.by(() =>
 		resolveAccessibleTabListName({ ariaLabel, ariaLabelledby })
@@ -78,8 +80,8 @@
 			snapshots.sort((left, right) => {
 				if (left.el && right.el && left.el !== right.el) {
 					const position = left.el.compareDocumentPosition(right.el);
-					if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
-					if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+					if (position & 4) return -1;
+					if (position & 2) return 1;
 				}
 				const leftIdx = knownOrder.indexOf(left.value);
 				const rightIdx = knownOrder.indexOf(right.value);
@@ -93,7 +95,7 @@
 		return knownOrder.map((tabValue) => ({
 			entry: null,
 			value: tabValue,
-			disabled: false,
+			disabled: ssrDisabledByValue.get(tabValue) ?? false,
 			el: null
 		}));
 	});
@@ -102,14 +104,14 @@
 		if (orderedTabStates.length === 0) {
 			return value;
 		}
-		return resolveEnabledTabFallback(orderedTabStates, value) ?? '';
+		return resolveEnabledTabFallback(orderedTabStates, value);
 	});
 
 	const focusableValue = $derived(resolvedActiveValue);
 
 	$effect(() => {
 		if (registeredTabs.length === 0) return;
-		if (!resolvedActiveValue || resolvedActiveValue === value) return;
+		if (resolvedActiveValue === null || resolvedActiveValue === value) return;
 
 		let disabledTabHeldFocus = Boolean(
 			elementRef &&
@@ -163,6 +165,9 @@
 					registeredTabs = registeredTabs.filter((item) => item.token !== entry.token);
 				});
 			};
+		},
+		recordSsrTab(getValue, isDisabled) {
+			ssrDisabledByValue.set(getValue(), isDisabled());
 		},
 		handleTabKeydown(event, currentTabEl, tabValue) {
 			if (currentTabEl.disabled) return;

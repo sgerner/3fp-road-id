@@ -112,7 +112,7 @@
 			error = '';
 			dialogEl.showModal();
 			void tick().then(() => {
-				quickGenerateBtnEl?.focus?.();
+				(quickGenerateBtnEl ?? advancedTabEl)?.focus?.();
 			});
 		} else if (!open && dialogEl.open) {
 			dialogEl.close();
