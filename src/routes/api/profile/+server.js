@@ -7,6 +7,7 @@ import {
 	saveUnifiedRiderSafety,
 	syncVolunteerContactToProfile,
 	upsertOwnProfileRow,
+	validateDialablePhoneInput,
 	validateSafetyPayload
 } from '#lib/server/roadIdProfile';
 import { getSmsServiceClient, hasSmsInboxAccess } from '#lib/server/sms';
@@ -79,16 +80,66 @@ function extractRecommendationContext(metadata) {
 	};
 }
 
+function maskEmailName(value) {
+	const cleaned = safeText(value, MAX_FULL_NAME_LENGTH);
+	if (!cleaned || cleaned.includes('@')) return '';
+	return cleaned;
+}
+
+function formatRoadIdProfileResponse(roadIdProfile, userId) {
+	if (!roadIdProfile) return null;
+	const hasExplicitName =
+		typeof roadIdProfile.full_name === 'string' && !roadIdProfile.full_name.includes('@');
+	const hasExplicitPhone = typeof roadIdProfile.phone === 'string';
+	return {
+		...roadIdProfile,
+		user_id: roadIdProfile.user_id ?? userId,
+		full_name: hasExplicitName ? safeText(roadIdProfile.full_name, 200) : '',
+		phone: hasExplicitPhone ? safeText(roadIdProfile.phone, 64) : '',
+		has_explicit_name: hasExplicitName,
+		has_explicit_phone: hasExplicitPhone
+	};
+}
+
+function hasForeignUserTarget(body, userId) {
+	if (!body || typeof body !== 'object') return false;
+	if (body.user_id && body.user_id !== userId) return true;
+	if (body.profile_id && body.profile_id !== userId) return true;
+	if (
+		body.safety &&
+		typeof body.safety === 'object' &&
+		!Array.isArray(body.safety) &&
+		body.safety.user_id &&
+		body.safety.user_id !== userId
+	) {
+		return true;
+	}
+	const contactsList = Array.isArray(body.safety?.emergency_contacts)
+		? body.safety.emergency_contacts
+		: Array.isArray(body.emergency_contacts)
+			? body.emergency_contacts
+			: [];
+	for (const entry of contactsList) {
+		if (entry && typeof entry === 'object' && entry.profile_id && entry.profile_id !== userId) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * @param {Record<string, any> | null | undefined} profileRow
  * @param {Record<string, any> | null} [reconciled]
  */
 function normalizeProfileShape(profileRow, reconciled = null) {
 	if (!profileRow && !reconciled) return null;
+	const safeFullName = reconciled
+		? reconciled.full_name || null
+		: maskEmailName(profileRow?.full_name) || null;
 	return {
 		id: profileRow?.id ?? null,
 		user_id: profileRow?.user_id ?? null,
-		full_name: (reconciled?.full_name || profileRow?.full_name) ?? null,
+		full_name: safeFullName,
 		avatar_url: profileRow?.avatar_url ?? null,
 		bio: profileRow?.bio ?? null,
 		email: profileRow?.email ?? null,
@@ -149,7 +200,7 @@ export async function GET({ cookies }) {
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
 		canManageSms,
-		roadIdProfile: safetyState.roadIdProfile,
+		roadIdProfile: formatRoadIdProfileResponse(safetyState.roadIdProfile, user.id),
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,
@@ -173,8 +224,30 @@ export async function PUT({ cookies, fetch, request }) {
 	} catch {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
+	if (!body || typeof body !== 'object' || Array.isArray(body)) {
+		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+	}
+	if (hasForeignUserTarget(body, user.id)) {
+		return json({ error: 'You can only update your own profile.' }, { status: 403 });
+	}
 
-	const fullName = safeText(body?.full_name ?? body?.fullName, MAX_FULL_NAME_LENGTH);
+	const hasFullNameInput =
+		Object.prototype.hasOwnProperty.call(body, 'full_name') ||
+		Object.prototype.hasOwnProperty.call(body, 'fullName');
+	const hasBioInput = Object.prototype.hasOwnProperty.call(body, 'bio');
+	const hasAvatarInput =
+		Object.prototype.hasOwnProperty.call(body, 'avatar_url') ||
+		Object.prototype.hasOwnProperty.call(body, 'avatarUrl');
+	const hasLocationInput =
+		Object.prototype.hasOwnProperty.call(body, 'location') ||
+		Object.prototype.hasOwnProperty.call(body, 'homeLocation');
+	const hasInterestsInput = Object.prototype.hasOwnProperty.call(body, 'interests');
+	const hasFocusInput =
+		Object.prototype.hasOwnProperty.call(body, 'recommendation_focus') ||
+		Object.prototype.hasOwnProperty.call(body, 'recommendationFocus');
+	const hasRecommendationInput = hasLocationInput || hasInterestsInput || hasFocusInput;
+
+	const fullName = maskEmailName(body?.full_name ?? body?.fullName);
 	const bio = safeText(body?.bio, MAX_BIO_LENGTH);
 	const avatarUrl = safeUrl(body?.avatar_url ?? body?.avatarUrl);
 	const location = safeText(body?.location ?? body?.homeLocation, MAX_LOCATION_LENGTH);
@@ -198,11 +271,7 @@ export async function PUT({ cookies, fetch, request }) {
 	let safetyState;
 	try {
 		[existingResult, safetyState] = await Promise.all([
-			supabase
-				.from('profiles')
-				.select('id,email,phone,emergency_contact_name,emergency_contact_phone,metadata')
-				.eq('user_id', user.id)
-				.maybeSingle(),
+			supabase.from('profiles').select(PROFILE_SELECT_COLUMNS).eq('user_id', user.id).maybeSingle(),
 			loadRiderSafetyState(supabase, user.id)
 		]);
 	} catch (err) {
@@ -217,21 +286,30 @@ export async function PUT({ cookies, fetch, request }) {
 	}
 
 	const existingMetadata = normalizeMetadataObject(existingResult.data?.metadata);
-	const geocoded = location
-		? await searchGeocode(location, { limit: 1, fetchImpl: fetch }).catch(() => [])
-		: [];
+	const existingContext = extractRecommendationContext(existingMetadata);
+	const nextLocation = hasLocationInput ? location : existingContext.location;
+	const geocoded =
+		hasLocationInput && nextLocation
+			? await searchGeocode(nextLocation, { limit: 1, fetchImpl: fetch }).catch(() => [])
+			: [];
 	const match = geocoded[0] ?? null;
 	const recommendationContext = {
-		location,
-		home_location: location
-			? {
-					label: match?.label || location,
-					latitude: Number.isFinite(match?.latitude) ? match.latitude : null,
-					longitude: Number.isFinite(match?.longitude) ? match.longitude : null
-				}
-			: null,
-		interests,
-		recommendation_focus: recommendationFocus,
+		location: nextLocation,
+		home_location: hasLocationInput
+			? nextLocation
+				? {
+						label: match?.label || nextLocation,
+						latitude: Number.isFinite(match?.latitude) ? match.latitude : null,
+						longitude: Number.isFinite(match?.longitude) ? match.longitude : null
+					}
+				: null
+			: nextLocation
+				? existingContext.home_location
+				: null,
+		interests: hasInterestsInput ? interests : existingContext.interests,
+		recommendation_focus: hasFocusInput
+			? recommendationFocus
+			: existingContext.recommendation_focus,
 		updated_at: new Date().toISOString()
 	};
 
@@ -240,21 +318,12 @@ export async function PUT({ cookies, fetch, request }) {
 		recommendation_context: recommendationContext
 	};
 
-	const isUnifiedSafetySubmit =
-		validatedSafety.value.hasMedicalFields || validatedSafety.value.hasContactsList;
-	const effectivePhone = hasPhoneInput
-		? phone || ''
-		: (existingResult.data?.phone ?? safetyState.roadIdProfile?.phone ?? '');
-
 	let savedSafety;
 	try {
 		savedSafety = await saveUnifiedRiderSafety(supabase, user.id, {
-			fullName,
-			phone: effectivePhone,
 			safety: validatedSafety.value,
 			existingRoadId: safetyState.roadIdProfile,
-			existingContacts: safetyState.emergencyContacts,
-			allowBlankIdentity: isUnifiedSafetySubmit
+			existingContacts: safetyState.emergencyContacts
 		});
 	} catch (err) {
 		return json({ error: err?.message || 'Unable to save safety details.' }, { status: 500 });
@@ -262,12 +331,19 @@ export async function PUT({ cookies, fetch, request }) {
 
 	const primaryContact = savedSafety.emergencyContacts[0] ?? null;
 	/** @type {Record<string, any>} */
-	const mutableProfilePayload = {
-		full_name: fullName || null,
-		avatar_url: avatarUrl || null,
-		bio: bio || null,
-		metadata
-	};
+	const mutableProfilePayload = {};
+	if (hasFullNameInput) {
+		mutableProfilePayload.full_name = fullName || null;
+	}
+	if (hasAvatarInput) {
+		mutableProfilePayload.avatar_url = avatarUrl || null;
+	}
+	if (hasBioInput) {
+		mutableProfilePayload.bio = bio || null;
+	}
+	if (hasRecommendationInput || !existingResult.data) {
+		mutableProfilePayload.metadata = metadata;
+	}
 	if (hasPhoneInput) {
 		mutableProfilePayload.phone = phone || null;
 	}
@@ -276,15 +352,18 @@ export async function PUT({ cookies, fetch, request }) {
 		mutableProfilePayload.emergency_contact_phone = primaryContact?.contact_phone || null;
 	}
 
-	const { data, error } = await upsertOwnProfileRow(
-		supabase,
-		user.id,
-		mutableProfilePayload,
-		PROFILE_SELECT_COLUMNS
-	);
-
-	if (error) {
-		return json({ error: error.message || 'Unable to save profile.' }, { status: 500 });
+	let data = existingResult.data ?? null;
+	if (!existingResult.data || Object.keys(mutableProfilePayload).length > 0) {
+		const upserted = await upsertOwnProfileRow(
+			supabase,
+			user.id,
+			mutableProfilePayload,
+			PROFILE_SELECT_COLUMNS
+		);
+		if (upserted.error) {
+			return json({ error: upserted.error.message || 'Unable to save profile.' }, { status: 500 });
+		}
+		data = upserted.data;
 	}
 
 	const reconciled = reconcileRiderSafetyData({
@@ -305,7 +384,7 @@ export async function PUT({ cookies, fetch, request }) {
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
 		canManageSms,
-		roadIdProfile: savedSafety.roadIdProfile,
+		roadIdProfile: formatRoadIdProfileResponse(savedSafety.roadIdProfile, user.id),
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,
@@ -329,13 +408,39 @@ export async function PATCH({ cookies, request }) {
 	} catch {
 		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
 	}
+	if (!body || typeof body !== 'object' || Array.isArray(body)) {
+		return json({ error: 'Invalid JSON payload.' }, { status: 400 });
+	}
+	if (hasForeignUserTarget(body, user.id)) {
+		return json({ error: 'You can only update your own profile.' }, { status: 403 });
+	}
+
+	if (Object.prototype.hasOwnProperty.call(body, 'phone') && body.phone !== undefined) {
+		const phoneCheck = validateDialablePhoneInput(body.phone, {
+			allowEmpty: true,
+			errorMessage: 'Enter a valid phone number.'
+		});
+		if (!phoneCheck.ok) {
+			return json({ error: phoneCheck.error }, { status: 400 });
+		}
+	}
+	const rawContactPhone = body?.emergency_contact_phone ?? body?.emergencyContactPhone;
+	if (rawContactPhone !== undefined) {
+		const contactPhoneCheck = validateDialablePhoneInput(rawContactPhone, {
+			allowEmpty: true,
+			errorMessage: 'Enter a valid phone number for each emergency contact.'
+		});
+		if (!contactPhoneCheck.ok) {
+			return json({ error: contactPhoneCheck.error }, { status: 400 });
+		}
+	}
 
 	try {
 		const synced = await syncVolunteerContactToProfile(supabase, user.id, {
 			fullName: body?.full_name ?? body?.fullName,
 			phone: body?.phone,
 			emergencyContactName: body?.emergency_contact_name ?? body?.emergencyContactName,
-			emergencyContactPhone: body?.emergency_contact_phone ?? body?.emergencyContactPhone
+			emergencyContactPhone: rawContactPhone
 		});
 		const reconciled = reconcileRiderSafetyData({
 			profileRow: synced.profile,
@@ -344,7 +449,7 @@ export async function PATCH({ cookies, request }) {
 		});
 		return json({
 			profile: normalizeProfileShape(synced.profile, reconciled),
-			roadIdProfile: synced.roadIdProfile,
+			roadIdProfile: formatRoadIdProfileResponse(synced.roadIdProfile, user.id),
 			safetyProfile: {
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
