@@ -1,0 +1,222 @@
+<script>
+	import IconExternalLink from '@lucide/svelte/icons/external-link';
+	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
+
+	/** @type {{ site?: Record<string, any> | null }} */
+	let { site = null } = $props();
+
+	/** @type {any} */
+	const group = $derived(site?.group ?? null);
+	/** @type {any} */
+	const config = $derived(site?.siteConfig ?? null);
+	/** @type {boolean} */
+	const isAdvocacySite = $derived(group?.slug === '3-feet-please');
+	/** @type {boolean} */
+	const isTbagSite = $derived(config?.site_variant === 'tbag');
+</script>
+
+<footer class="site-footer">
+	{#if isAdvocacySite || isTbagSite}
+		<div class="footer-community-bridge">
+			<div class="footer-community-copy">
+				{#if isAdvocacySite}
+					<p class="footer-community-label">The community hub</p>
+					<h2>Find your people, rides, and practical support on 3fp.org.</h2>
+					<p>
+						The day-to-day community lives there: discover groups, browse rides, learn safer-road
+						habits, and find ways to help.
+					</p>
+				{:else}
+					<p class="footer-community-label">Part of a bigger movement</p>
+					<h2>Bring local action into the 3fp.org community.</h2>
+					<p>
+						Connect with groups, rides, resources, and practical support for safer, more welcoming
+						streets across the cycling community.
+					</p>
+				{/if}
+			</div>
+			<a
+				href="https://3fp.org"
+				target="_blank"
+				rel="noopener noreferrer"
+				class="footer-community-button"
+			>
+				Visit 3fp.org
+				<IconExternalLink class="h-4 w-4" />
+			</a>
+		</div>
+	{/if}
+	{#if config?.footer_blurb}
+		<AutoLinkText text={config.footer_blurb} className="footer-blurb" linkClass="footer-link" />
+	{/if}
+	<p class="footer-powered">
+		{config?.site_title || group?.name || 'This organization'} is part of the 3fp.org community.
+		<a href="https://3fp.org" target="_blank" rel="noopener noreferrer" class="footer-brand"
+			>Explore the community</a
+		>
+	</p>
+</footer>
+
+<style>
+	.site-footer {
+		--panel-border: color-mix(in oklab, var(--color-surface-500) 16%, transparent);
+		--advocacy-lime: #c4d32d;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 80rem;
+		margin: 1rem auto 0;
+		padding: 2rem 1rem 3rem;
+		border-top: 1px solid var(--panel-border);
+		text-align: center;
+	}
+
+	@media (min-width: 768px) {
+		.site-footer {
+			padding-inline: 1.5rem;
+		}
+	}
+
+	.footer-community-bridge {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 2rem;
+		max-width: 72rem;
+		margin: 0 auto 2rem;
+		padding: clamp(1.25rem, 3vw, 2rem);
+		border: 1px solid rgb(196 211 45 / 0.3);
+		border-radius: 1.25rem;
+		background: #1d536b;
+		color: #ffffff;
+		text-align: left;
+		box-shadow: 0 18px 42px -32px rgb(16 32 46 / 0.7);
+	}
+
+	.footer-community-copy {
+		max-width: 42rem;
+	}
+
+	.footer-community-label {
+		margin: 0 0 0.4rem;
+		color: var(--advocacy-lime);
+		font-size: 0.72rem;
+		font-weight: 850;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+
+	.footer-community-copy h2 {
+		margin: 0;
+		font-size: clamp(1.35rem, 3vw, 2.2rem);
+		font-weight: 850;
+		line-height: 1.05;
+		letter-spacing: -0.04em;
+	}
+
+	.footer-community-copy > p:last-child {
+		max-width: 38rem;
+		margin: 0.7rem 0 0;
+		color: rgb(255 255 255 / 0.84);
+		font-size: 0.95rem;
+		line-height: 1.6;
+	}
+
+	.footer-community-button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		gap: 0.5rem;
+		min-height: 2.75rem;
+		padding: 0.7rem 1rem;
+		border-radius: 0.45rem;
+		background: var(--advocacy-lime);
+		color: #0b2533;
+		font-size: 0.9rem;
+		font-weight: 850;
+		text-decoration: none;
+		transition:
+			background-color 160ms ease,
+			transform 160ms ease;
+	}
+
+	.footer-community-button:hover {
+		background: #d6df72;
+		transform: translateY(-1px);
+	}
+
+	:global([data-color-mode='dark']) .footer-community-bridge {
+		border-color: rgb(196 211 45 / 0.34);
+		background: #103341;
+	}
+
+	.site-footer :global(.footer-blurb) {
+		display: block;
+		max-width: 36rem;
+		margin: 0 auto 0.75rem;
+		color: #425664;
+		font-size: 0.875rem;
+		line-height: 1.6;
+	}
+
+	:global([data-color-mode='dark']) .site-footer :global(.footer-blurb) {
+		color: #c2d1d9;
+	}
+
+	.site-footer :global(.footer-link) {
+		color: color-mix(in oklab, var(--color-primary-700, #155e75) 38%, #0b2533 62%);
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	:global([data-color-mode='dark']) .site-footer :global(.footer-link) {
+		color: var(--advocacy-lime);
+	}
+
+	.footer-powered {
+		margin: 0;
+		color: #425664;
+		font-size: 0.75rem;
+		font-weight: 600;
+		line-height: 1.5;
+	}
+
+	:global([data-color-mode='dark']) .footer-powered {
+		color: #c2d1d9;
+	}
+
+	.footer-brand {
+		color: color-mix(in oklab, var(--color-primary-700, #155e75) 38%, #0b2533 62%);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	:global([data-color-mode='dark']) .footer-brand {
+		color: color-mix(in oklab, var(--color-primary-300, #cbd77d) 76%, #ffffff 24%);
+	}
+
+	:global(.microsite-shell.site-advocacy[data-color-mode='light'])
+		.site-footer
+		:global(.footer-link),
+	:global(.microsite-shell.site-advocacy[data-color-mode='light']) .footer-brand {
+		color: #1d536b;
+	}
+
+	:global(.microsite-shell.site-tbag[data-color-mode='light']) .site-footer :global(.footer-link),
+	:global(.microsite-shell.site-tbag[data-color-mode='light']) .footer-brand {
+		color: #155e75;
+	}
+
+	@media (max-width: 640px) {
+		.footer-community-bridge {
+			align-items: stretch;
+			flex-direction: column;
+			gap: 1rem;
+		}
+
+		.footer-community-button {
+			align-self: flex-start;
+		}
+	}
+</style>
