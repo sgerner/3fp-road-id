@@ -1,8 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto';
 import * as env from '$app/env/private';
+import { PUBLIC_URL_BASE } from '$app/env/public';
 import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { autoProvisionEmailSenderForRegisteredDomain } from '#lib/server/groupEmailDomains';
-import { getStripeClient, resolvePublicBaseUrl } from '#lib/server/stripe';
+import { getStripeClient } from '#lib/server/stripe';
 import {
 	addDomainToMicrositeProject,
 	buyDomainWithVercel,
@@ -67,6 +69,93 @@ function isStripeAlreadyRefundedError(error) {
 	const code = cleanLower(error?.code || error?.raw?.code);
 	const message = cleanLower(error?.message);
 	return code === 'charge_already_refunded' || message.includes('already been refunded');
+}
+
+function isStripeIdempotencyInUseError(error) {
+	const code = cleanLower(error?.code || error?.raw?.code);
+	const type = cleanLower(error?.type || error?.raw?.type);
+	const statusCode = Number(error?.statusCode || error?.status || 0);
+	const message = cleanLower(error?.message);
+	return (
+		code === 'idempotency_key_in_use' ||
+		(type === 'stripeidempotencyerror' && statusCode === 409) ||
+		message.includes('in-progress request using this idempotency key')
+	);
+}
+
+function isMissingAdmitRpcError(error) {
+	const code = cleanText(error?.code).toUpperCase();
+	if (code === 'PGRST202' || code === '42883') return true;
+	const message = cleanLower(error?.message);
+	return (
+		message.includes('admit_group_site_domain_checkout') &&
+		(message.includes('could not find the function') || message.includes('does not exist'))
+	);
+}
+
+/**
+ * @param {string} message
+ * @param {number} status
+ */
+function createHttpError(message, status) {
+	const err = /** @type {Error & { status?: number }} */ (new Error(message));
+	err.status = status;
+	return err;
+}
+
+function isLocalCheckoutHostname(hostname) {
+	const normalized = cleanLower(hostname).replace(/^\[|\]$/g, '');
+	return (
+		normalized === 'localhost' ||
+		normalized.endsWith('.localhost') ||
+		normalized === '127.0.0.1' ||
+		normalized === '::1'
+	);
+}
+
+/**
+ * Resolves the canonical public base URL for Stripe return/redirect URLs.
+ * Never trusts a non-local request `url.origin` when `PUBLIC_URL_BASE` is unset.
+ *
+ * @param {((url: any) => string) | undefined} overrideBaseUrlFn
+ * @param {any} url
+ */
+function resolveCanonicalCheckoutBaseUrl(overrideBaseUrlFn, url) {
+	let candidate = '';
+	if (typeof overrideBaseUrlFn === 'function') {
+		candidate = cleanText(overrideBaseUrlFn(url));
+	} else {
+		const configured = cleanText(PUBLIC_URL_BASE || process.env.PUBLIC_URL_BASE);
+		if (configured) {
+			candidate = configured;
+		} else if (url?.origin && isLocalCheckoutHostname(url?.hostname)) {
+			candidate = cleanText(url.origin);
+		}
+	}
+	if (!candidate) return '';
+	try {
+		const parsed = new URL(candidate);
+		if (
+			!['http:', 'https:'].includes(parsed.protocol) ||
+			parsed.username ||
+			parsed.password ||
+			parsed.search ||
+			parsed.hash ||
+			(parsed.protocol === 'http:' && !isLocalCheckoutHostname(parsed.hostname))
+		) {
+			return '';
+		}
+		return parsed.origin;
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * @param {any} value
+ */
+function computeStableDigestHex(value) {
+	return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 }
 
 /**
@@ -206,7 +295,7 @@ export async function reconcileRegistrarDomainState({
 	const orderCreatedMs = cleanText(orderCreatedAt)
 		? Date.parse(cleanText(orderCreatedAt))
 		: Number.NaN;
-	const hasVercelToken = Boolean(cleanText(env.VERCEL_API_TOKEN));
+	const hasVercelToken = Boolean(cleanText(env.VERCEL_API_TOKEN || process.env.VERCEL_API_TOKEN));
 
 	if (cleanedOrderId) {
 		const hasOrderLookup = Boolean(deps.getVercelDomainOrder || hasVercelToken);
@@ -808,69 +897,683 @@ function rankDomainResults(query, group, domains = []) {
 	return scored.sort((a, b) => b.score - a.score).map((item) => item.domain);
 }
 
+/**
+ * @param {any} query
+ * @param {{
+ *   priorPaymentIntentId?: string | null,
+ *   priorCheckoutSessionId?: string | null
+ * }} pointers
+ */
+function applyPriorPointerFilters(query, { priorPaymentIntentId, priorCheckoutSessionId }) {
+	let next = query.in('status', ['quoted', 'checkout_pending', 'cancelled']).is('paid_at', null);
+	next = priorPaymentIntentId
+		? next.eq('stripe_payment_intent_id', priorPaymentIntentId)
+		: next.is('stripe_payment_intent_id', null);
+	next = priorCheckoutSessionId
+		? next.eq('stripe_checkout_session_id', priorCheckoutSessionId)
+		: next.is('stripe_checkout_session_id', null);
+	return next;
+}
+
+/**
+ * Fallback admission path used when `public.admit_group_site_domain_checkout` is not yet
+ * deployed (e.g., during Farin rollouts before `supabase db push` or in lightweight mocks).
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId: string,
+ *   domain: string,
+ *   checkoutMode: 'payment_intent' | 'checkout_session',
+ *   paramsDigest: string,
+ *   customerDigest: string,
+ *   fees: ReturnType<typeof computeDomainFees>,
+ *   quote: any,
+ *   contactInformation: ReturnType<typeof normalizeContactInformation>,
+ *   stripeConnectedAccountId: string,
+ *   userId?: string | null
+ * }} options
+ */
+async function admitDomainCheckoutOrderFallback({
+	serviceSupabase,
+	groupId,
+	domain,
+	checkoutMode,
+	paramsDigest,
+	customerDigest,
+	fees,
+	quote,
+	contactInformation,
+	stripeConnectedAccountId,
+	userId
+}) {
+	const modeShort = checkoutMode === 'checkout_session' ? 'cs' : 'pi';
+	const effectiveCusDigest = cleanText(customerDigest) || paramsDigest;
+	const slotKey = `${checkoutMode}:${paramsDigest.slice(0, 32)}`;
+	const cusSlotKey = `customer:${effectiveCusDigest.slice(0, 32)}`;
+
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const { data: attachedDomain, error: attachedDomainError } = await serviceSupabase
+			.from('group_site_domains')
+			.select('id,group_id')
+			.eq('domain', domain)
+			.maybeSingle();
+		if (attachedDomainError) {
+			return {
+				ok: false,
+				status: 500,
+				error: attachedDomainError.message || 'Unable to inspect connected domains.'
+			};
+		}
+		if (attachedDomain?.id) {
+			return {
+				ok: false,
+				status: 409,
+				error:
+					cleanText(attachedDomain.group_id) === cleanText(groupId)
+						? 'This domain is already connected to this group.'
+						: 'This domain is already connected to another group.'
+			};
+		}
+
+		const { data: domainOrders, error: domainOrdersError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('requested_domain', domain)
+			.order('created_at', { ascending: false })
+			.limit(25);
+		if (domainOrdersError) {
+			return {
+				ok: false,
+				status: 500,
+				error: domainOrdersError.message || 'Unable to inspect pending domain orders.'
+			};
+		}
+
+		const allDomainOrders = Array.isArray(domainOrders) ? domainOrders : [];
+		for (const row of allDomainOrders) {
+			if (
+				cleanText(row?.group_id) !== cleanText(groupId) &&
+				['paid', 'registering', 'registered'].includes(cleanLower(row?.status))
+			) {
+				return {
+					ok: false,
+					status: 409,
+					error: 'This domain is already being registered by another group.'
+				};
+			}
+		}
+
+		const groupOrders = allDomainOrders.filter(
+			(row) => cleanText(row?.group_id) === cleanText(groupId)
+		);
+		for (const row of groupOrders) {
+			const rowStatus = cleanLower(row?.status);
+			if (rowStatus === 'registered') {
+				return {
+					ok: false,
+					status: 409,
+					error: 'This domain was already purchased for this group.'
+				};
+			}
+			if (rowStatus === 'registering' || rowStatus === 'paid') {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Payment for this domain is already processing. Refresh to check registration status.'
+				};
+			}
+			if (rowStatus === 'failed' && cleanText(row?.paid_at)) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
+				};
+			}
+		}
+
+		const reusableCandidates = groupOrders.filter(
+			(row) =>
+				['checkout_pending', 'quoted', 'cancelled'].includes(cleanLower(row?.status)) &&
+				!cleanText(row?.paid_at)
+		);
+		const existing =
+			reusableCandidates.find((row) =>
+				['checkout_pending', 'quoted'].includes(cleanLower(row?.status))
+			) ||
+			reusableCandidates[0] ||
+			null;
+
+		const prevUpdatedMs = existing ? Date.parse(cleanText(existing.updated_at)) : Number.NaN;
+		const nowIso = new Date(
+			Number.isFinite(prevUpdatedMs) ? Math.max(Date.now(), prevUpdatedMs + 1) : Date.now()
+		).toISOString();
+		if (!existing) {
+			const provisionalKeySeed = randomUUID();
+			const initialStripeKey = `domain-order-${provisionalKeySeed}-e1-${modeShort}-${paramsDigest.slice(0, 24)}`;
+			const initialCusKey = `domain-order-${provisionalKeySeed}-e1-cus-${effectiveCusDigest.slice(0, 24)}`;
+			const initialAdmission = {
+				epoch: 1,
+				pointer_signature: 'none:none',
+				prior_payment_intent_id: null,
+				prior_checkout_session_id: null,
+				idempotency_keys: {
+					[slotKey]: initialStripeKey,
+					[cusSlotKey]: initialCusKey
+				},
+				admitted_at: nowIso
+			};
+			const insertPayload = {
+				group_id: groupId,
+				requested_domain: domain,
+				status: 'checkout_pending',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: fees.purchase.baseCents,
+				markup_cents: fees.purchase.markupCents,
+				stripe_fee_cents: fees.purchase.stripeFeeCents,
+				total_cents: fees.purchase.totalCents,
+				contact_information: contactInformation,
+				price_snapshot: {
+					quote,
+					fees,
+					checkout_admission: initialAdmission
+				},
+				stripe_connected_account_id: stripeConnectedAccountId,
+				stripe_checkout_session_id: null,
+				stripe_payment_intent_id: null,
+				stripe_customer_id: null,
+				receipt_email: contactInformation.email || null,
+				last_error: null,
+				created_by_user_id: userId || null,
+				updated_at: nowIso
+			};
+			const { data: insertedOrder, error: insertError } = await serviceSupabase
+				.from('group_site_domain_orders')
+				.insert(insertPayload)
+				.select('*')
+				.single();
+			if (insertError) {
+				if (cleanText(insertError?.code) === '23505') continue;
+				return {
+					ok: false,
+					status: 500,
+					error: insertError.message || 'Unable to create domain order.'
+				};
+			}
+			return {
+				ok: true,
+				reusedOrder: false,
+				priorStatus: null,
+				priorPaymentIntentId: null,
+				priorCheckoutSessionId: null,
+				priorCustomerId: null,
+				priorConnectedAccountId: null,
+				epoch: 1,
+				stripeIdempotencyKey: initialStripeKey,
+				customerIdempotencyKey: initialCusKey,
+				checkoutAdmission: initialAdmission,
+				order: insertedOrder
+			};
+		}
+
+		const priorPaymentIntentId = cleanText(existing.stripe_payment_intent_id) || null;
+		const priorCheckoutSessionId = cleanText(existing.stripe_checkout_session_id) || null;
+		const priorCustomerId = cleanText(existing.stripe_customer_id) || null;
+		const priorConnectedAccountId = cleanText(existing.stripe_connected_account_id) || null;
+		const priorStatus = cleanLower(existing.status) || null;
+		const pointerSig = `${priorPaymentIntentId || 'none'}:${priorCheckoutSessionId || 'none'}`;
+		const prevAdmission =
+			existing.price_snapshot?.checkout_admission &&
+			typeof existing.price_snapshot.checkout_admission === 'object'
+				? existing.price_snapshot.checkout_admission
+				: {};
+		const prevEpoch = Math.max(0, Number(prevAdmission.epoch) || 0);
+		const prevSig = cleanText(prevAdmission.pointer_signature);
+		const keepEpoch =
+			prevEpoch >= 1 &&
+			prevSig === pointerSig &&
+			['checkout_pending', 'quoted'].includes(priorStatus || '');
+		const epoch = keepEpoch ? prevEpoch : prevEpoch + 1;
+		const existingKeys =
+			keepEpoch &&
+			prevAdmission.idempotency_keys &&
+			typeof prevAdmission.idempotency_keys === 'object'
+				? { ...prevAdmission.idempotency_keys }
+				: {};
+		const orderIdText = cleanText(existing.id);
+		const stripeIdempotencyKey =
+			cleanText(existingKeys[slotKey]) ||
+			`domain-order-${orderIdText}-e${epoch}-${modeShort}-${paramsDigest.slice(0, 24)}`;
+		existingKeys[slotKey] = stripeIdempotencyKey;
+		const customerIdempotencyKey =
+			cleanText(existingKeys[cusSlotKey]) ||
+			`domain-order-${orderIdText}-e${epoch}-cus-${effectiveCusDigest.slice(0, 24)}`;
+		existingKeys[cusSlotKey] = customerIdempotencyKey;
+
+		const checkoutAdmission = {
+			epoch,
+			pointer_signature: pointerSig,
+			prior_payment_intent_id: priorPaymentIntentId,
+			prior_checkout_session_id: priorCheckoutSessionId,
+			idempotency_keys: existingKeys,
+			admitted_at: nowIso
+		};
+		const baseSnapshot =
+			existing.price_snapshot && typeof existing.price_snapshot === 'object'
+				? existing.price_snapshot
+				: {};
+
+		let admitUpdate = serviceSupabase
+			.from('group_site_domain_orders')
+			.update({
+				status: 'checkout_pending',
+				price_snapshot: {
+					...baseSnapshot,
+					quote,
+					fees,
+					checkout_admission: checkoutAdmission
+				},
+				updated_at: nowIso
+			})
+			.eq('id', existing.id)
+			.eq('status', existing.status)
+			.is('paid_at', null);
+		admitUpdate = priorPaymentIntentId
+			? admitUpdate.eq('stripe_payment_intent_id', priorPaymentIntentId)
+			: admitUpdate.is('stripe_payment_intent_id', null);
+		admitUpdate = priorCheckoutSessionId
+			? admitUpdate.eq('stripe_checkout_session_id', priorCheckoutSessionId)
+			: admitUpdate.is('stripe_checkout_session_id', null);
+
+		const { data: updatedExisting, error: admitUpdateError } = await admitUpdate
+			.select('*')
+			.maybeSingle();
+		if (admitUpdateError) {
+			if (cleanText(admitUpdateError?.code) === '23505') continue;
+			return {
+				ok: false,
+				status: 500,
+				error: admitUpdateError.message || 'Unable to admit domain order checkout.'
+			};
+		}
+		if (!updatedExisting) {
+			continue;
+		}
+		return {
+			ok: true,
+			reusedOrder: true,
+			priorStatus,
+			priorPaymentIntentId,
+			priorCheckoutSessionId,
+			priorCustomerId,
+			priorConnectedAccountId,
+			epoch,
+			stripeIdempotencyKey,
+			customerIdempotencyKey,
+			checkoutAdmission,
+			order: updatedExisting
+		};
+	}
+
+	return {
+		ok: false,
+		status: 409,
+		error: 'Checkout for this domain is already being updated. Refresh and try again.'
+	};
+}
+
+/**
+ * Shared durable checkout admission across Elements PaymentIntent and Hosted Checkout Session
+ * paths. Persists the single open `checkout_pending` row and epoch-scoped Stripe idempotency keys
+ * BEFORE any Stripe write is executed.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId: string,
+ *   domain: string,
+ *   checkoutMode: 'payment_intent' | 'checkout_session',
+ *   paramsDigest: string,
+ *   customerDigest: string,
+ *   fees: ReturnType<typeof computeDomainFees>,
+ *   quote: any,
+ *   contactInformation: ReturnType<typeof normalizeContactInformation>,
+ *   stripeConnectedAccountId: string,
+ *   userId?: string | null
+ * }} options
+ */
+async function admitDomainCheckoutOrder(options) {
+	const {
+		serviceSupabase,
+		groupId,
+		domain,
+		checkoutMode,
+		paramsDigest,
+		customerDigest,
+		fees,
+		quote,
+		contactInformation,
+		stripeConnectedAccountId,
+		userId
+	} = options;
+
+	if (typeof serviceSupabase?.rpc === 'function') {
+		const rpcPayload = {
+			group_id: groupId,
+			domain,
+			checkout_mode: checkoutMode,
+			params_digest: paramsDigest,
+			customer_digest: customerDigest,
+			years: 1,
+			currency: 'USD',
+			base_price_cents: fees.purchase.baseCents,
+			markup_cents: fees.purchase.markupCents,
+			stripe_fee_cents: fees.purchase.stripeFeeCents,
+			total_cents: fees.purchase.totalCents,
+			contact_information: contactInformation,
+			price_snapshot: { quote, fees },
+			stripe_connected_account_id: stripeConnectedAccountId,
+			receipt_email: contactInformation.email || null,
+			created_by_user_id: userId || null
+		};
+		const { data: rpcData, error: rpcError } = await serviceSupabase.rpc(
+			'admit_group_site_domain_checkout',
+			{ p_payload: rpcPayload }
+		);
+		if (rpcError) {
+			if (!isMissingAdmitRpcError(rpcError)) {
+				return {
+					ok: false,
+					status: 500,
+					error: rpcError.message || 'Unable to admit domain order checkout.'
+				};
+			}
+		} else if (rpcData && typeof rpcData === 'object') {
+			if (rpcData.ok !== true) {
+				return {
+					ok: false,
+					status: Number(rpcData.status) || 409,
+					error: cleanText(rpcData.error) || 'Unable to start domain checkout.'
+				};
+			}
+			return {
+				ok: true,
+				reusedOrder: rpcData.reused_order === true,
+				priorStatus: cleanLower(rpcData.prior_status) || null,
+				priorPaymentIntentId: cleanText(rpcData.prior_payment_intent_id) || null,
+				priorCheckoutSessionId: cleanText(rpcData.prior_checkout_session_id) || null,
+				priorCustomerId: cleanText(rpcData.prior_customer_id) || null,
+				priorConnectedAccountId: cleanText(rpcData.prior_connected_account_id) || null,
+				epoch: Number(rpcData.epoch) || 1,
+				stripeIdempotencyKey: cleanText(rpcData.stripe_idempotency_key),
+				customerIdempotencyKey: cleanText(rpcData.customer_idempotency_key),
+				checkoutAdmission:
+					rpcData.checkout_admission && typeof rpcData.checkout_admission === 'object'
+						? rpcData.checkout_admission
+						: {},
+				order: rpcData.order
+			};
+		}
+	}
+
+	return admitDomainCheckoutOrderFallback(options);
+}
+
+/**
+ * Inspects and cancels/expires any prior open Checkout Session on an admitted order before
+ * creating a replacement Checkout Session or switching to a PaymentIntent.
+ *
+ * @param {{
+ *   stripe: any,
+ *   priorCheckoutSessionId?: string | null,
+ *   priorStripeOptions: Record<string, any>,
+ *   allowInPlaceSessionReuse?: boolean,
+ *   expectedTotalCents?: number,
+ *   expectedEmail?: string
+ * }} options
+ * @returns {Promise<{ ok: true, reusableSession: any } | { ok: false, status: number, error: string }>}
+ */
+async function inspectOrExpirePriorCheckoutSession({
+	stripe,
+	priorCheckoutSessionId,
+	priorStripeOptions,
+	allowInPlaceSessionReuse = false,
+	expectedTotalCents = 0,
+	expectedEmail = ''
+}) {
+	if (!priorCheckoutSessionId || typeof stripe?.checkout?.sessions?.retrieve !== 'function') {
+		return { ok: true, reusableSession: null };
+	}
+
+	/** @type {any} */
+	let existingSession = null;
+	try {
+		existingSession = await stripe.checkout.sessions.retrieve(
+			priorCheckoutSessionId,
+			{ expand: ['payment_intent'] },
+			priorStripeOptions
+		);
+	} catch (retrieveError) {
+		if (!isStripeResourceMissingError(retrieveError)) throw retrieveError;
+		existingSession = null;
+	}
+	if (!existingSession) return { ok: true, reusableSession: null };
+
+	const sessionPaymentStatus = cleanLower(existingSession.payment_status);
+	const expandedPiStatus =
+		existingSession.payment_intent && typeof existingSession.payment_intent === 'object'
+			? cleanLower(existingSession.payment_intent.status)
+			: '';
+	if (
+		sessionPaymentStatus === 'paid' ||
+		NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(expandedPiStatus)
+	) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Payment for this domain is already processing. Refresh to check registration status.'
+		};
+	}
+
+	const sessionStatus = cleanLower(existingSession.status);
+	if (
+		allowInPlaceSessionReuse &&
+		sessionStatus === 'open' &&
+		cleanText(existingSession.url) &&
+		Number(existingSession.amount_total) === expectedTotalCents &&
+		cleanLower(existingSession.currency || 'usd') === 'usd' &&
+		cleanLower(existingSession.customer_email) === cleanLower(expectedEmail)
+	) {
+		return { ok: true, reusableSession: existingSession };
+	}
+
+	if (sessionStatus === 'open' && typeof stripe.checkout?.sessions?.expire === 'function') {
+		try {
+			await stripe.checkout.sessions.expire(existingSession.id, {}, priorStripeOptions);
+		} catch (expireError) {
+			const refreshedSession = await stripe.checkout.sessions
+				.retrieve(existingSession.id, { expand: ['payment_intent'] }, priorStripeOptions)
+				.catch(() => null);
+			const refreshedPaymentStatus = cleanLower(refreshedSession?.payment_status);
+			const refreshedPiStatus =
+				refreshedSession?.payment_intent && typeof refreshedSession.payment_intent === 'object'
+					? cleanLower(refreshedSession.payment_intent.status)
+					: '';
+			if (
+				refreshedPaymentStatus === 'paid' ||
+				NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedPiStatus)
+			) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Payment for this domain is already processing. Refresh to check registration status.'
+				};
+			}
+			if (
+				cleanLower(refreshedSession?.status) !== 'expired' &&
+				!isStripeResourceMissingError(expireError)
+			) {
+				throw expireError;
+			}
+		}
+	}
+
+	return { ok: true, reusableSession: null };
+}
+
+/**
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: any,
+ *   userId?: string | null,
+ *   payload: any,
+ *   url: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
 export async function createDomainCheckoutForGroup({
 	serviceSupabase,
 	group,
 	userId,
 	payload,
-	url
+	url,
+	deps = {}
 }) {
 	const domain = normalizeDomain(payload?.domain);
-	if (!domain) throw new Error('Domain is required.');
+	if (!domain) throw createHttpError('Domain is required.', 400);
 	const contactInformation = normalizeContactInformation(payload?.contactInformation || {});
 	validateContactInformation(contactInformation);
 
-	const { data: attachedCheckoutDomain, error: attachedCheckoutDomainError } = await serviceSupabase
-		.from('group_site_domains')
-		.select('id,group_id')
-		.eq('domain', domain)
-		.maybeSingle();
-	if (attachedCheckoutDomainError) throw attachedCheckoutDomainError;
-	if (attachedCheckoutDomain?.id) {
-		throw new Error(
-			cleanText(attachedCheckoutDomain.group_id) === cleanText(group?.id)
-				? 'This domain is already connected to this group.'
-				: 'This domain is already connected to another group.'
-		);
+	const getQuoteFn = deps.getDomainPriceQuote || getDomainPriceQuote;
+	const getStripeFn = deps.getStripeClient || getStripeClient;
+	const baseUrl = resolveCanonicalCheckoutBaseUrl(deps.resolvePublicBaseUrl, url);
+	if (!baseUrl) {
+		throw createHttpError('PUBLIC_URL_BASE is not configured.', 500);
 	}
 
-	const { data: existingCheckoutOrders, error: existingCheckoutOrdersError } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.select('id,status,paid_at')
-		.eq('group_id', group.id)
-		.eq('requested_domain', domain)
-		.order('created_at', { ascending: false })
-		.limit(10);
-	if (existingCheckoutOrdersError) throw existingCheckoutOrdersError;
-	for (const existingRow of Array.isArray(existingCheckoutOrders) ? existingCheckoutOrders : []) {
-		const rowStatus = cleanLower(existingRow?.status);
-		if (rowStatus === 'registered') {
-			throw new Error('This domain was already purchased for this group.');
-		}
-		if (rowStatus === 'registering' || rowStatus === 'paid') {
-			throw new Error(
-				'Payment for this domain is already processing. Refresh to check registration status.'
-			);
-		}
-		if (rowStatus === 'failed' && cleanText(existingRow?.paid_at)) {
-			throw new Error(
-				'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
-			);
-		}
-	}
-
-	const quote = await getDomainPriceQuote(domain, 1);
+	const quote = await getQuoteFn(domain, 1);
 	const fees = computeDomainFees({
 		basePurchasePriceCents: quote.purchasePriceCents,
 		baseRenewalPriceCents: quote.renewalPriceCents
 	});
 	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
-	const stripe = getStripeClient();
-	const successUrl = `${resolvePublicBaseUrl(url)}/groups/${group.slug}/manage/presence?view=address&domain_checkout=success&session_id={CHECKOUT_SESSION_ID}`;
-	const cancelUrl = `${resolvePublicBaseUrl(url)}/groups/${group.slug}/manage/presence?view=address&domain_checkout=cancel`;
+	const stripe = getStripeFn();
+	const stripeOptions = { stripeAccount: stripeConnectedAccountId };
+	const successUrl = `${baseUrl}/groups/${group.slug}/manage/presence?view=address&domain_checkout=success&session_id={CHECKOUT_SESSION_ID}`;
+	const cancelUrl = `${baseUrl}/groups/${group.slug}/manage/presence?view=address&domain_checkout=cancel`;
 
-	const session = await stripe.checkout.sessions.create(
-		{
+	const sessionParamsDigest = computeStableDigestHex({
+		mode: 'checkout_session',
+		stripeConnectedAccountId,
+		domain,
+		groupId: cleanText(group.id),
+		groupSlug: cleanText(group.slug),
+		baseCents: fees.purchase.baseCents,
+		serviceFeeCents: fees.purchase.markupCents + fees.purchase.stripeFeeCents,
+		totalCents: fees.purchase.totalCents,
+		currency: 'usd',
+		contactInformation,
+		successUrl,
+		cancelUrl
+	});
+
+	const admission = await admitDomainCheckoutOrder({
+		serviceSupabase,
+		groupId: group.id,
+		domain,
+		checkoutMode: 'checkout_session',
+		paramsDigest: sessionParamsDigest,
+		customerDigest: sessionParamsDigest,
+		fees,
+		quote,
+		contactInformation,
+		stripeConnectedAccountId,
+		userId
+	});
+	if (!admission.ok) {
+		throw createHttpError(
+			admission.error || 'Unable to start domain checkout.',
+			admission.status || 409
+		);
+	}
+
+	const sameConnectedAccount =
+		!admission.priorConnectedAccountId ||
+		admission.priorConnectedAccountId === stripeConnectedAccountId;
+	const priorStripeOptions = admission.priorConnectedAccountId
+		? { stripeAccount: admission.priorConnectedAccountId }
+		: stripeOptions;
+
+	if (admission.priorPaymentIntentId && typeof stripe?.paymentIntents?.retrieve === 'function') {
+		/** @type {any} */
+		let priorIntent = null;
+		try {
+			priorIntent = await stripe.paymentIntents.retrieve(
+				admission.priorPaymentIntentId,
+				{},
+				priorStripeOptions
+			);
+		} catch (retrieveError) {
+			if (!isStripeResourceMissingError(retrieveError)) throw retrieveError;
+			priorIntent = null;
+		}
+		const priorIntentStatus = cleanLower(priorIntent?.status);
+		if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(priorIntentStatus)) {
+			throw createHttpError(
+				'Payment for this domain is already processing. Refresh to check registration status.',
+				409
+			);
+		}
+		if (
+			priorIntent &&
+			OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(priorIntentStatus) &&
+			typeof stripe.paymentIntents.cancel === 'function'
+		) {
+			try {
+				await stripe.paymentIntents.cancel(priorIntent.id, {}, priorStripeOptions);
+			} catch (cancelError) {
+				const refreshedIntent = await stripe.paymentIntents
+					.retrieve(priorIntent.id, {}, priorStripeOptions)
+					.catch(() => null);
+				const refreshedStatus = cleanLower(refreshedIntent?.status);
+				if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
+					throw createHttpError(
+						'Payment for this domain is already processing. Refresh to check registration status.',
+						409
+					);
+				}
+				if (refreshedStatus !== 'canceled' && !isStripeResourceMissingError(cancelError)) {
+					throw cancelError;
+				}
+			}
+		}
+	}
+
+	const hasCrossModeSessionRace = Object.keys(
+		admission.checkoutAdmission?.idempotency_keys || {}
+	).some((key) => key.startsWith('payment_intent:'));
+	const priorSessionCheck = await inspectOrExpirePriorCheckoutSession({
+		stripe,
+		priorCheckoutSessionId: admission.priorCheckoutSessionId,
+		priorStripeOptions,
+		allowInPlaceSessionReuse: sameConnectedAccount && !hasCrossModeSessionRace,
+		expectedTotalCents: fees.purchase.totalCents,
+		expectedEmail: contactInformation.email || ''
+	});
+	if (!priorSessionCheck.ok) {
+		throw createHttpError(
+			priorSessionCheck.error || 'Payment for this domain is already processing.',
+			priorSessionCheck.status || 409
+		);
+	}
+
+	/** @type {any} */
+	let session = priorSessionCheck.reusableSession;
+	const reusedExistingSession = Boolean(session);
+	if (!session) {
+		const sessionCreateParams = {
 			mode: 'payment',
 			customer_creation: 'always',
 			success_url: successUrl,
@@ -916,10 +1619,47 @@ export async function createDomainCheckoutForGroup({
 				group_slug: group.slug,
 				domain
 			}
-		},
-		{ stripeAccount: stripeConnectedAccountId }
-	);
+		};
+		try {
+			session = await stripe.checkout.sessions.create(/** @type {any} */ (sessionCreateParams), {
+				...stripeOptions,
+				idempotencyKey: admission.stripeIdempotencyKey
+			});
+			if (cleanLower(session?.status) === 'expired') {
+				session = await stripe.checkout.sessions.create(/** @type {any} */ (sessionCreateParams), {
+					...stripeOptions,
+					idempotencyKey: `${admission.stripeIdempotencyKey}-r1`
+				});
+			}
+		} catch (createSessionError) {
+			if (isStripeIdempotencyInUseError(createSessionError)) {
+				throw createHttpError(
+					'Checkout for this domain is already being prepared. Please wait a moment and try again.',
+					409
+				);
+			}
+			throw createSessionError;
+		}
+	}
 
+	if (!cleanText(session?.id) || !cleanText(session?.url)) {
+		throw createHttpError('Stripe did not return a checkout session.', 502);
+	}
+
+	const expireLoserSession = async () => {
+		if (
+			!reusedExistingSession &&
+			cleanText(session?.id) &&
+			typeof stripe?.checkout?.sessions?.expire === 'function'
+		) {
+			await stripe.checkout.sessions.expire(session.id, {}, stripeOptions).catch(() => null);
+		}
+	};
+
+	const baseSnapshot =
+		admission.order?.price_snapshot && typeof admission.order.price_snapshot === 'object'
+			? admission.order.price_snapshot
+			: {};
 	const rowPayload = {
 		group_id: group.id,
 		requested_domain: domain,
@@ -932,25 +1672,73 @@ export async function createDomainCheckoutForGroup({
 		total_cents: fees.purchase.totalCents,
 		contact_information: contactInformation,
 		price_snapshot: {
+			...baseSnapshot,
 			quote,
-			fees
+			fees,
+			checkout_admission: admission.checkoutAdmission
 		},
 		stripe_connected_account_id: stripeConnectedAccountId,
 		stripe_checkout_session_id: session.id,
+		stripe_payment_intent_id: null,
+		stripe_customer_id: sameConnectedAccount ? admission.priorCustomerId || null : null,
 		receipt_email: contactInformation.email || null,
-		created_by_user_id: userId || null,
+		last_error: null,
+		created_by_user_id: userId || admission.order?.created_by_user_id || null,
 		updated_at: new Date().toISOString()
 	};
 
-	const { data, error } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.insert(rowPayload)
-		.select('*')
-		.single();
-	if (error) throw error;
+	let updateQuery = applyPriorPointerFilters(
+		serviceSupabase
+			.from('group_site_domain_orders')
+			.update(rowPayload)
+			.eq('id', admission.order.id),
+		{
+			priorPaymentIntentId: admission.priorPaymentIntentId,
+			priorCheckoutSessionId: admission.priorCheckoutSessionId
+		}
+	);
+	if (reusedExistingSession && cleanText(admission.order?.updated_at)) {
+		updateQuery = updateQuery.eq('updated_at', cleanText(admission.order.updated_at));
+	}
+	const { data: updatedOrder, error: updateError } = await updateQuery.select('*').maybeSingle();
+	if (updateError) {
+		const { data: latestAfterError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('stripe_checkout_session_id')
+			.eq('id', admission.order.id)
+			.maybeSingle();
+		if (cleanText(latestAfterError?.stripe_checkout_session_id) !== cleanText(session.id)) {
+			await expireLoserSession();
+		}
+		throw createHttpError(updateError.message || 'Unable to update domain order.', 500);
+	}
+
+	if (!updatedOrder) {
+		const { data: latestOrder } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('id', admission.order.id)
+			.maybeSingle();
+		if (
+			!reusedExistingSession &&
+			cleanText(latestOrder?.stripe_checkout_session_id) === cleanText(session.id) &&
+			['quoted', 'checkout_pending'].includes(cleanLower(latestOrder?.status)) &&
+			!cleanText(latestOrder?.paid_at)
+		) {
+			return {
+				order: latestOrder,
+				checkoutUrl: cleanText(session.url)
+			};
+		}
+		await expireLoserSession();
+		throw createHttpError(
+			'Payment for this domain is already processing or was updated by another request. Refresh to check status.',
+			409
+		);
+	}
 
 	return {
-		order: data,
+		order: updatedOrder,
 		checkoutUrl: cleanText(session.url)
 	};
 }
@@ -986,32 +1774,12 @@ export async function createDomainPaymentIntentForGroup({
 		};
 	}
 
-	const { data: attachedDomain, error: attachedDomainError } = await serviceSupabase
-		.from('group_site_domains')
-		.select('id,group_id')
-		.eq('domain', domain)
-		.maybeSingle();
-	if (attachedDomainError) {
-		return {
-			ok: false,
-			status: 500,
-			error: attachedDomainError.message || 'Unable to inspect connected domains.'
-		};
-	}
-	if (attachedDomain?.id) {
-		return {
-			ok: false,
-			status: 409,
-			error:
-				cleanText(attachedDomain.group_id) === cleanText(group?.id)
-					? 'This domain is already connected to this group.'
-					: 'This domain is already connected to another group.'
-		};
-	}
-
 	const getQuoteFn = deps.getDomainPriceQuote || getDomainPriceQuote;
 	const getStripeFn = deps.getStripeClient || getStripeClient;
-	const resolveBaseUrlFn = deps.resolvePublicBaseUrl || resolvePublicBaseUrl;
+	const baseUrl = resolveCanonicalCheckoutBaseUrl(deps.resolvePublicBaseUrl, url);
+	if (!baseUrl) {
+		return { ok: false, status: 500, error: 'PUBLIC_URL_BASE is not configured.' };
+	}
 
 	const quote = await getQuoteFn(domain, 1);
 	const fees = computeDomainFees({
@@ -1021,7 +1789,7 @@ export async function createDomainPaymentIntentForGroup({
 	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
 	const stripe = getStripeFn();
 	const returnPath = resolveDomainPaymentReturnPath(group.slug, payload?.returnPath);
-	const returnUrl = `${resolveBaseUrlFn(url)}${returnPath}`;
+	const returnUrl = `${baseUrl}${returnPath}`;
 	const stripeOptions = { stripeAccount: stripeConnectedAccountId };
 
 	const metadata = {
@@ -1045,74 +1813,73 @@ export async function createDomainPaymentIntentForGroup({
 		metadata
 	};
 
-	const { data: candidateOrders, error: existingOrderError } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.select('*')
-		.eq('group_id', group.id)
-		.eq('requested_domain', domain)
-		.order('created_at', { ascending: false })
-		.limit(10);
-	if (existingOrderError) {
+	const customerDigest = computeStableDigestHex({
+		stripeConnectedAccountId,
+		customerParams
+	});
+	const intentParamsDigest = computeStableDigestHex({
+		mode: 'payment_intent',
+		stripeConnectedAccountId,
+		domain,
+		groupId: cleanText(group.id),
+		totalCents: fees.purchase.totalCents,
+		currency: 'usd',
+		receiptEmail: contactInformation.email || '',
+		companyName: contactInformation.companyName || '',
+		customerDigest
+	});
+
+	const admission = await admitDomainCheckoutOrder({
+		serviceSupabase,
+		groupId: group.id,
+		domain,
+		checkoutMode: 'payment_intent',
+		paramsDigest: intentParamsDigest,
+		customerDigest,
+		fees,
+		quote,
+		contactInformation,
+		stripeConnectedAccountId,
+		userId
+	});
+	if (!admission.ok) {
 		return {
 			ok: false,
-			status: 500,
-			error: existingOrderError.message || 'Unable to inspect pending domain orders.'
+			status: admission.status || 409,
+			error: admission.error || 'Unable to start domain checkout.'
 		};
 	}
 
-	const recentOrders = Array.isArray(candidateOrders) ? candidateOrders : [];
-	for (const row of recentOrders) {
-		const rowStatus = cleanLower(row?.status);
-		if (rowStatus === 'registered') {
-			return {
-				ok: false,
-				status: 409,
-				error: 'This domain was already purchased for this group.'
-			};
-		}
-		if (rowStatus === 'registering' || rowStatus === 'paid') {
-			return {
-				ok: false,
-				status: 409,
-				error:
-					'Payment for this domain is already processing. Refresh to check registration status.'
-			};
-		}
-		if (rowStatus === 'failed' && cleanText(row?.paid_at)) {
-			return {
-				ok: false,
-				status: 409,
-				error:
-					'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
-			};
-		}
-	}
-
-	const reusableCandidates = recentOrders.filter(
-		(row) =>
-			['checkout_pending', 'cancelled'].includes(cleanLower(row?.status)) &&
-			!cleanText(row?.stripe_checkout_session_id) &&
-			!cleanText(row?.paid_at)
-	);
-	const existingOrder =
-		reusableCandidates.find((row) => cleanLower(row.status) === 'checkout_pending') ||
-		reusableCandidates[0] ||
-		null;
-
 	const sameConnectedAccount =
-		existingOrder &&
-		(!cleanText(existingOrder.stripe_connected_account_id) ||
-			cleanText(existingOrder.stripe_connected_account_id) === stripeConnectedAccountId);
+		!admission.priorConnectedAccountId ||
+		admission.priorConnectedAccountId === stripeConnectedAccountId;
+	const priorStripeOptions = admission.priorConnectedAccountId
+		? { stripeAccount: admission.priorConnectedAccountId }
+		: stripeOptions;
+
+	const priorSessionCheck = await inspectOrExpirePriorCheckoutSession({
+		stripe,
+		priorCheckoutSessionId: admission.priorCheckoutSessionId,
+		priorStripeOptions,
+		allowInPlaceSessionReuse: false
+	});
+	if (!priorSessionCheck.ok) {
+		return {
+			ok: false,
+			status: priorSessionCheck.status || 409,
+			error: priorSessionCheck.error
+		};
+	}
 
 	/** @type {any} */
 	let existingIntent = null;
 	let existingIntentStatus = '';
-	if (sameConnectedAccount && cleanText(existingOrder.stripe_payment_intent_id)) {
+	if (admission.priorPaymentIntentId) {
 		try {
 			existingIntent = await stripe.paymentIntents.retrieve(
-				cleanText(existingOrder.stripe_payment_intent_id),
+				admission.priorPaymentIntentId,
 				{},
-				stripeOptions
+				priorStripeOptions
 			);
 		} catch (retrieveError) {
 			if (!isStripeResourceMissingError(retrieveError)) throw retrieveError;
@@ -1131,10 +1898,10 @@ export async function createDomainPaymentIntentForGroup({
 
 	/** @type {any} */
 	let customer = null;
-	if (sameConnectedAccount && cleanText(existingOrder.stripe_customer_id)) {
+	if (sameConnectedAccount && admission.priorCustomerId) {
 		try {
 			const updatedCustomer = await stripe.customers.update(
-				cleanText(existingOrder.stripe_customer_id),
+				admission.priorCustomerId,
 				customerParams,
 				stripeOptions
 			);
@@ -1146,14 +1913,34 @@ export async function createDomainPaymentIntentForGroup({
 		}
 	}
 	if (!customer) {
-		customer = await stripe.customers.create(customerParams, stripeOptions);
+		try {
+			customer = await stripe.customers.create(customerParams, {
+				...stripeOptions,
+				idempotencyKey: admission.customerIdempotencyKey
+			});
+		} catch (customerCreateError) {
+			if (isStripeIdempotencyInUseError(customerCreateError)) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Checkout for this domain is already being prepared. Please wait a moment and try again.'
+				};
+			}
+			throw customerCreateError;
+		}
 	}
 
 	const existingIntentCustomerId =
 		typeof existingIntent?.customer === 'string'
 			? cleanText(existingIntent.customer)
 			: cleanText(existingIntent?.customer?.id);
+	const hasCrossModeIntentRace = Object.keys(
+		admission.checkoutAdmission?.idempotency_keys || {}
+	).some((key) => key.startsWith('checkout_session:'));
 	const canUpdateExistingIntentInPlace = Boolean(
+		sameConnectedAccount &&
+		!hasCrossModeIntentRace &&
 		existingIntent &&
 		UPDATABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) &&
 		(!existingIntentCustomerId || existingIntentCustomerId === cleanText(customer.id))
@@ -1163,26 +1950,50 @@ export async function createDomainPaymentIntentForGroup({
 	let paymentIntent = null;
 	let reusedExistingIntent = false;
 	if (canUpdateExistingIntentInPlace) {
-		paymentIntent = await stripe.paymentIntents.update(
-			existingIntent.id,
-			{
-				amount: fees.purchase.totalCents,
-				...(existingIntentCustomerId ? {} : { customer: customer.id }),
-				receipt_email: contactInformation.email || undefined,
-				setup_future_usage: 'off_session',
-				metadata
-			},
-			stripeOptions
-		);
-		reusedExistingIntent = true;
+		try {
+			paymentIntent = await stripe.paymentIntents.update(
+				existingIntent.id,
+				{
+					amount: fees.purchase.totalCents,
+					...(existingIntentCustomerId ? {} : { customer: customer.id }),
+					receipt_email: contactInformation.email || undefined,
+					setup_future_usage: 'off_session',
+					metadata
+				},
+				stripeOptions
+			);
+			reusedExistingIntent = true;
+		} catch (updateIntentError) {
+			const refreshedIntent = await stripe.paymentIntents
+				.retrieve(existingIntent.id, {}, priorStripeOptions)
+				.catch(() => null);
+			const refreshedStatus = cleanLower(refreshedIntent?.status);
+			if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Payment for this domain is already processing. Refresh to check registration status.'
+				};
+			}
+			if (refreshedStatus === 'canceled' || refreshedStatus === 'requires_action') {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Payment for this domain is already processing or was updated by another request. Refresh to check status.'
+				};
+			}
+			throw updateIntentError;
+		}
 	} else {
 		if (existingIntent && OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus)) {
 			if (typeof stripe.paymentIntents.cancel === 'function') {
 				try {
-					await stripe.paymentIntents.cancel(existingIntent.id, {}, stripeOptions);
+					await stripe.paymentIntents.cancel(existingIntent.id, {}, priorStripeOptions);
 				} catch (cancelError) {
 					const refreshedIntent = await stripe.paymentIntents
-						.retrieve(existingIntent.id, {}, stripeOptions)
+						.retrieve(existingIntent.id, {}, priorStripeOptions)
 						.catch(() => null);
 					const refreshedStatus = cleanLower(refreshedIntent?.status);
 					if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
@@ -1200,20 +2011,39 @@ export async function createDomainPaymentIntentForGroup({
 			}
 		}
 
-		paymentIntent = await stripe.paymentIntents.create(
-			{
-				amount: fees.purchase.totalCents,
-				currency: 'usd',
-				customer: customer.id,
-				receipt_email: contactInformation.email || undefined,
-				automatic_payment_methods: {
-					enabled: true
-				},
-				setup_future_usage: 'off_session',
-				metadata
+		const intentCreateParams = {
+			amount: fees.purchase.totalCents,
+			currency: 'usd',
+			customer: customer.id,
+			receipt_email: contactInformation.email || undefined,
+			automatic_payment_methods: {
+				enabled: true
 			},
-			stripeOptions
-		);
+			setup_future_usage: 'off_session',
+			metadata
+		};
+		try {
+			paymentIntent = await stripe.paymentIntents.create(intentCreateParams, {
+				...stripeOptions,
+				idempotencyKey: admission.stripeIdempotencyKey
+			});
+			if (cleanLower(paymentIntent?.status) === 'canceled') {
+				paymentIntent = await stripe.paymentIntents.create(intentCreateParams, {
+					...stripeOptions,
+					idempotencyKey: `${admission.stripeIdempotencyKey}-r1`
+				});
+			}
+		} catch (intentCreateError) {
+			if (isStripeIdempotencyInUseError(intentCreateError)) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Checkout for this domain is already being prepared. Please wait a moment and try again.'
+				};
+			}
+			throw intentCreateError;
+		}
 	}
 
 	if (!paymentIntent?.id || !paymentIntent?.client_secret) {
@@ -1230,6 +2060,10 @@ export async function createDomainPaymentIntentForGroup({
 		}
 	};
 
+	const baseSnapshot =
+		admission.order?.price_snapshot && typeof admission.order.price_snapshot === 'object'
+			? admission.order.price_snapshot
+			: {};
 	const rowPayload = {
 		group_id: group.id,
 		requested_domain: domain,
@@ -1242,76 +2076,97 @@ export async function createDomainPaymentIntentForGroup({
 		total_cents: fees.purchase.totalCents,
 		contact_information: contactInformation,
 		price_snapshot: {
+			...baseSnapshot,
 			quote,
-			fees
+			fees,
+			checkout_admission: admission.checkoutAdmission
 		},
 		stripe_connected_account_id: stripeConnectedAccountId,
 		stripe_payment_intent_id: paymentIntent.id,
+		stripe_checkout_session_id: null,
 		stripe_customer_id: customer.id,
 		receipt_email: contactInformation.email || null,
 		last_error: null,
-		created_by_user_id: userId || existingOrder?.created_by_user_id || null,
+		created_by_user_id: userId || admission.order?.created_by_user_id || null,
 		updated_at: new Date().toISOString()
 	};
 
-	if (existingOrder?.id) {
-		const { data: updatedOrder, error: updateError } = await serviceSupabase
+	let updateQuery = applyPriorPointerFilters(
+		serviceSupabase
 			.from('group_site_domain_orders')
 			.update(rowPayload)
-			.eq('id', existingOrder.id)
-			.in('status', ['checkout_pending', 'cancelled'])
-			.select('*')
-			.maybeSingle();
-		if (updateError) {
-			await cancelOrphanedNewIntent();
-			return {
-				ok: false,
-				status: 500,
-				error: updateError.message || 'Unable to update domain order.'
-			};
+			.eq('id', admission.order.id),
+		{
+			priorPaymentIntentId: admission.priorPaymentIntentId,
+			priorCheckoutSessionId: admission.priorCheckoutSessionId
 		}
-		if (!updatedOrder) {
-			await cancelOrphanedNewIntent();
-			return {
-				ok: false,
-				status: 409,
-				error:
-					'Payment for this domain is already processing. Refresh to check registration status.'
-			};
-		}
-		return {
-			ok: true,
-			reused: true,
-			clientSecret: paymentIntent.client_secret,
-			paymentIntentId: paymentIntent.id,
-			connectedAccountId: stripeConnectedAccountId,
-			returnUrl,
-			order: updatedOrder
-		};
+	);
+	if (reusedExistingIntent && cleanText(admission.order?.updated_at)) {
+		updateQuery = updateQuery.eq('updated_at', cleanText(admission.order.updated_at));
 	}
-
-	const { data: order, error: orderError } = await serviceSupabase
-		.from('group_site_domain_orders')
-		.insert(rowPayload)
-		.select('*')
-		.single();
-	if (orderError) {
-		await cancelOrphanedNewIntent();
+	const { data: updatedOrder, error: updateError } = await updateQuery.select('*').maybeSingle();
+	if (updateError) {
+		const { data: latestAfterError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('stripe_payment_intent_id')
+			.eq('id', admission.order.id)
+			.maybeSingle();
+		if (cleanText(latestAfterError?.stripe_payment_intent_id) !== cleanText(paymentIntent.id)) {
+			await cancelOrphanedNewIntent();
+		}
 		return {
 			ok: false,
 			status: 500,
-			error: orderError.message || 'Unable to create domain order.'
+			error: updateError.message || 'Unable to update domain order.'
 		};
 	}
 
+	if (!updatedOrder) {
+		const { data: latestOrder } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('id', admission.order.id)
+			.maybeSingle();
+		if (
+			!reusedExistingIntent &&
+			cleanText(latestOrder?.stripe_payment_intent_id) === cleanText(paymentIntent.id) &&
+			['quoted', 'checkout_pending'].includes(cleanLower(latestOrder?.status)) &&
+			!cleanText(latestOrder?.paid_at)
+		) {
+			return {
+				ok: true,
+				reused: true,
+				clientSecret: paymentIntent.client_secret,
+				paymentIntentId: paymentIntent.id,
+				connectedAccountId: stripeConnectedAccountId,
+				returnUrl,
+				order: latestOrder
+			};
+		}
+		await cancelOrphanedNewIntent();
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'Payment for this domain is already processing or was updated by another request. Refresh to check status.'
+		};
+	}
+
+	const wasReusedCheckout = Boolean(
+		admission.reusedOrder &&
+		(admission.priorPaymentIntentId ||
+			admission.priorCheckoutSessionId ||
+			admission.priorStatus === 'cancelled')
+	);
+
 	return {
 		ok: true,
-		reused: false,
+		reused: wasReusedCheckout,
 		clientSecret: paymentIntent.client_secret,
 		paymentIntentId: paymentIntent.id,
 		connectedAccountId: stripeConnectedAccountId,
 		returnUrl,
-		order
+		order: updatedOrder
 	};
 }
 
@@ -1641,9 +2496,21 @@ async function fulfillDomainOrderAfterPayment({
 			: claimQuery.is('updated_at', null);
 	} else {
 		const claimableStatuses = canClaimFailedOrder
-			? ['checkout_pending', 'paid', 'cancelled', 'failed']
-			: ['checkout_pending', 'paid'];
+			? ['quoted', 'checkout_pending', 'paid', 'cancelled', 'failed']
+			: ['quoted', 'checkout_pending', 'paid'];
 		claimQuery = claimQuery.in('status', claimableStatuses);
+		if (
+			checkoutSessionId &&
+			cleanText(order.stripe_checkout_session_id) === cleanText(checkoutSessionId)
+		) {
+			claimQuery = claimQuery.eq('stripe_checkout_session_id', cleanText(checkoutSessionId));
+		} else if (
+			paymentIntentId &&
+			!checkoutSessionId &&
+			cleanText(order.stripe_payment_intent_id) === cleanText(paymentIntentId)
+		) {
+			claimQuery = claimQuery.eq('stripe_payment_intent_id', cleanText(paymentIntentId));
+		}
 	}
 
 	const { data: claimedOrder, error: claimError } = await claimQuery.select('*').maybeSingle();
@@ -2900,6 +3767,12 @@ async function executeVerifiedDomainOrderRefund({
 		)
 			? cleanLower(refundReason)
 			: 'requested_by_customer';
+		const priorFailedOrCanceledCount = Array.isArray(listedRefundItems)
+			? listedRefundItems.filter((entry) =>
+					['failed', 'canceled'].includes(cleanLower(entry?.status))
+				).length
+			: 0;
+		const refundIdempotencyKey = `domain-order-refund-${cleanText(claimedOrder.id)}-${succeededCents + inFlightCents}-${remainingRefundCents}-a${priorFailedOrCanceledCount + 1}`;
 		try {
 			const createdRefund = await stripe.refunds.create(
 				{
@@ -2913,7 +3786,10 @@ async function executeVerifiedDomainOrderRefund({
 						domain
 					}
 				},
-				stripeOptions
+				{
+					...(stripeOptions || {}),
+					idempotencyKey: refundIdempotencyKey
+				}
 			);
 			const createdStatus = cleanLower(createdRefund?.status) || 'succeeded';
 			if (createdStatus === 'failed' || createdStatus === 'canceled') {
@@ -3936,9 +4812,12 @@ export async function createDomainBillingPortalSession({
 		throw new Error('No Stripe connected account is configured for this domain.');
 	}
 	const getStripeFn = deps.getStripeClient || getStripeClient;
-	const resolveBaseUrlFn = deps.resolvePublicBaseUrl || resolvePublicBaseUrl;
+	const baseUrl = resolveCanonicalCheckoutBaseUrl(deps.resolvePublicBaseUrl, url);
+	if (!baseUrl) {
+		throw createHttpError('PUBLIC_URL_BASE is not configured.', 500);
+	}
 	const stripe = getStripeFn();
-	const returnUrl = `${resolveBaseUrlFn(url)}/groups/${groupSlug}/manage/presence?view=address`;
+	const returnUrl = `${baseUrl}/groups/${groupSlug}/manage/presence?view=address`;
 	const session = await stripe.billingPortal.sessions.create(
 		{
 			customer: customerId,
