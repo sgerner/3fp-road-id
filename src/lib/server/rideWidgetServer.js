@@ -21,6 +21,23 @@ function toFiniteNumber(value) {
 }
 
 /**
+ * @param {unknown} value
+ */
+function safeString(value) {
+	return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
+function isPlainRecord(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+/**
  * @param {string} widgetId
  * @param {typeof fetch} fetchImpl
  */
@@ -29,7 +46,8 @@ export async function loadSavedWidgetConfig(widgetId, fetchImpl) {
 	const response = await fetchImpl(`/api/ride-widgets/${widgetId}`).catch(() => null);
 	if (!response?.ok) return null;
 	const payload = await response.json().catch(() => null);
-	return payload?.data?.config ?? null;
+	const config = payload?.data?.config;
+	return isPlainRecord(config) ? normalizeRideWidgetConfig(config) : null;
 }
 
 /**
@@ -44,21 +62,24 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
 
 	const lat = toFiniteNumber(config.latitude);
 	const lng = toFiniteNumber(config.longitude);
+	const nearLabel = safeString(config.near);
 	if (lat !== null && lng !== null) {
 		return {
 			center: {
 				latitude: lat,
 				longitude: lng,
-				label: config.near || `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+				label: nearLabel || `${lat.toFixed(4)}, ${lng.toFixed(4)}`
 			},
 			geocodeUnmatched: false,
 			geocodeQuery: ''
 		};
 	}
 
-	const geocodeQuery = String(
-		config.near || config.location || [config.city, config.state].filter(Boolean).join(', ')
-	).trim();
+	const locationLabel = safeString(config.location);
+	const cityStateLabel = [safeString(config.city), safeString(config.state)]
+		.filter(Boolean)
+		.join(', ');
+	const geocodeQuery = (nearLabel || locationLabel || cityStateLabel).trim();
 	if (!geocodeQuery) {
 		return { center: null, geocodeUnmatched: false, geocodeQuery: '' };
 	}
@@ -140,11 +161,7 @@ export async function loadRideWidgetFrameData({ url, fetchImpl, geocode }) {
 		} else {
 			const allowed = new Set(groupIds);
 			filteredRides = filteredRides.filter((ride) =>
-				allowed.has(
-					String(ride?.group?.id || '')
-						.trim()
-						.toLowerCase()
-				)
+				allowed.has(safeString(ride?.group?.id).toLowerCase())
 			);
 		}
 	}
@@ -194,12 +211,13 @@ export async function loadRideWidgetBuilderData({ url, fetchImpl, lookupPreselec
 			const groupRow = lookupPreselectedGroup
 				? await lookupPreselectedGroup(initialConfig.organizationSlug).catch(() => null)
 				: null;
-			preselectedOrganization = groupRow?.slug
+			const resolvedGroupSlug = safeString(groupRow?.slug).toLowerCase();
+			preselectedOrganization = resolvedGroupSlug
 				? {
-						slug: String(groupRow.slug).trim().toLowerCase(),
-						name: String(groupRow.name || groupRow.slug).trim(),
-						city: String(groupRow.city || '').trim(),
-						state: String(groupRow.state_region || '').trim(),
+						slug: resolvedGroupSlug,
+						name: safeString(groupRow?.name) || resolvedGroupSlug,
+						city: safeString(groupRow?.city),
+						state: safeString(groupRow?.state_region),
 						rideCount: 0
 					}
 				: {

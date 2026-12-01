@@ -10,7 +10,7 @@ export const DEFAULT_RIDE_WIDGET_RADIUS_MILES = 25;
 export const DEFAULT_RIDE_WIDGET_HEIGHT = 880;
 export const MIN_RIDE_WIDGET_HEIGHT = 400;
 export const MAX_RIDE_WIDGET_HEIGHT = 2400;
-export const MAX_COMPACT_WIDGET_CONFIG_BYTES = 4 * 1024;
+export const MAX_COMPACT_WIDGET_CONFIG_BYTES = 12 * 1024;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+={0,2}$/;
 
 export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
@@ -33,9 +33,19 @@ export const DEFAULT_RIDE_WIDGET_CONFIG = Object.freeze({
 	excludeRideSlugs: []
 });
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
+function isPlainRecord(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
 function safeTrim(value, maxLength = MAX_TEXT_LENGTH) {
-	if (value === null || value === undefined) return '';
-	return String(value).trim().slice(0, maxLength);
+	if (typeof value !== 'string') return '';
+	return value.trim().slice(0, maxLength);
 }
 
 function toFiniteNumber(value) {
@@ -51,6 +61,23 @@ function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
 }
 
+function isCompactBooleanValue(value) {
+	if (typeof value === 'boolean') return true;
+	if (typeof value === 'number') return value === 0 || value === 1;
+	if (typeof value === 'string') {
+		const normalized = value.trim().toLowerCase();
+		return ['1', 'true', 'yes', 'on', '0', 'false', 'no', 'off'].includes(normalized);
+	}
+	return false;
+}
+
+function isCompactSlugListValue(value) {
+	return (
+		typeof value === 'string' ||
+		(Array.isArray(value) && value.every((entry) => typeof entry === 'string'))
+	);
+}
+
 function normalizeBoolean(value, fallback = false) {
 	if (typeof value === 'boolean') return value;
 	if (typeof value === 'number') return value !== 0;
@@ -63,14 +90,28 @@ function normalizeBoolean(value, fallback = false) {
 }
 
 function normalizeSlugList(value) {
-	const source = Array.isArray(value)
-		? value.slice(0, MAX_EXCLUDED_RIDES)
-		: safeTrim(value, MAX_EXCLUDED_RIDES * (MAX_EXCLUDED_SLUG_LENGTH + 1)).split(',');
-	return Array.from(
-		new Set(
-			source.map((entry) => safeTrim(entry, MAX_EXCLUDED_SLUG_LENGTH).toLowerCase()).filter(Boolean)
-		)
-	).slice(0, MAX_EXCLUDED_RIDES);
+	/** @type {unknown[]} */
+	let rawEntries;
+	if (Array.isArray(value)) {
+		rawEntries = value;
+	} else if (typeof value === 'string') {
+		rawEntries = value.slice(0, MAX_EXCLUDED_RIDES * (MAX_EXCLUDED_SLUG_LENGTH + 1)).split(',');
+	} else {
+		return [];
+	}
+
+	/** @type {string[]} */
+	const slugs = [];
+	const seen = new Set();
+	for (const entry of rawEntries) {
+		if (typeof entry !== 'string') continue;
+		const normalizedSlug = safeTrim(entry, MAX_EXCLUDED_SLUG_LENGTH).toLowerCase();
+		if (!normalizedSlug || seen.has(normalizedSlug)) continue;
+		seen.add(normalizedSlug);
+		slugs.push(normalizedSlug);
+		if (slugs.length >= MAX_EXCLUDED_RIDES) break;
+	}
+	return slugs;
 }
 
 function normalizeChoice(value, allowed, fallback) {
@@ -90,54 +131,79 @@ function normalizeIframeHeight(value) {
 	return clamp(Math.round(numeric), MIN_RIDE_WIDGET_HEIGHT, MAX_RIDE_WIDGET_HEIGHT);
 }
 
+/**
+ * @param {any} [input]
+ */
 export function normalizeRideWidgetConfig(input = {}) {
-	const near = safeTrim(input.near);
-	const latitude = normalizeLatLng(input.latitude, -90, 90);
-	const longitude = normalizeLatLng(input.longitude, -180, 180);
+	const source = isPlainRecord(input) ? input : {};
+	const near = safeTrim(source.near);
+	const latitude = normalizeLatLng(source.latitude, -90, 90);
+	const longitude = normalizeLatLng(source.longitude, -180, 180);
 	const hasCoordinates = latitude !== null && longitude !== null;
-	const radius = toFiniteNumber(input.radiusMiles);
+	const radius = toFiniteNumber(source.radiusMiles);
 	const radiusMiles =
 		radius === null || radius <= 0
 			? near || hasCoordinates
 				? DEFAULT_RIDE_WIDGET_RADIUS_MILES
 				: null
 			: clamp(Math.round(radius * 10) / 10, 1, 500);
-	const locationFallback = [safeTrim(input.city), safeTrim(input.state)].filter(Boolean).join(' ');
+	const explicitLocation = safeTrim(source.location);
+	const locationFallback = [safeTrim(source.city), safeTrim(source.state)]
+		.filter(Boolean)
+		.join(' ');
 
 	return {
-		organizationSlug: safeTrim(input.organizationSlug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase(),
-		location: safeTrim(input.location || locationFallback),
-		city: safeTrim(input.city),
-		state: safeTrim(input.state, 80),
+		organizationSlug: safeTrim(source.organizationSlug, MAX_ORGANIZATION_SLUG_LENGTH).toLowerCase(),
+		location: safeTrim(explicitLocation || locationFallback),
+		city: safeTrim(source.city),
+		state: safeTrim(source.state, 80),
 		near,
 		radiusMiles,
 		latitude: hasCoordinates ? latitude : null,
 		longitude: hasCoordinates ? longitude : null,
-		defaultTab: normalizeChoice(safeTrim(input.defaultTab).toLowerCase(), VIEW_OPTIONS, 'list'),
-		theme: normalizeChoice(safeTrim(input.theme).toLowerCase(), THEME_OPTIONS, 'auto'),
-		density: normalizeChoice(safeTrim(input.density).toLowerCase(), DENSITY_OPTIONS, 'comfortable'),
-		iframeHeight: normalizeIframeHeight(input.iframeHeight),
+		defaultTab: normalizeChoice(safeTrim(source.defaultTab).toLowerCase(), VIEW_OPTIONS, 'list'),
+		theme: normalizeChoice(safeTrim(source.theme).toLowerCase(), THEME_OPTIONS, 'auto'),
+		density: normalizeChoice(
+			safeTrim(source.density).toLowerCase(),
+			DENSITY_OPTIONS,
+			'comfortable'
+		),
+		iframeHeight: normalizeIframeHeight(source.iframeHeight),
 		showUserFilters: normalizeBoolean(
-			input.showUserFilters,
+			source.showUserFilters,
 			DEFAULT_RIDE_WIDGET_CONFIG.showUserFilters
 		),
-		showAddButton: normalizeBoolean(input.showAddButton, DEFAULT_RIDE_WIDGET_CONFIG.showAddButton),
-		prefixCity: normalizeBoolean(input.prefixCity, DEFAULT_RIDE_WIDGET_CONFIG.prefixCity),
+		showAddButton: normalizeBoolean(source.showAddButton, DEFAULT_RIDE_WIDGET_CONFIG.showAddButton),
+		prefixCity: normalizeBoolean(source.prefixCity, DEFAULT_RIDE_WIDGET_CONFIG.prefixCity),
 		difficultyColors: normalizeBoolean(
-			input.difficultyColors,
+			source.difficultyColors,
 			DEFAULT_RIDE_WIDGET_CONFIG.difficultyColors
 		),
-		excludeRideSlugs: normalizeSlugList(input.excludeRideSlugs)
+		excludeRideSlugs: normalizeSlugList(source.excludeRideSlugs)
 	};
 }
 
+/**
+ * @param {string} text
+ */
 function encodeBase64Url(text) {
 	const bytes = new TextEncoder().encode(text);
+	if (bytes.byteLength > MAX_COMPACT_WIDGET_CONFIG_BYTES) {
+		throw new RangeError(
+			`Compact ride widget payload (${bytes.byteLength} bytes) exceeds maximum of ${MAX_COMPACT_WIDGET_CONFIG_BYTES} bytes.`
+		);
+	}
 	let binary = '';
 	for (const byte of bytes) {
 		binary += String.fromCharCode(byte);
 	}
-	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+	const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+	if (encoded.length > MAX_COMPACT_WIDGET_CONFIG_BYTES) {
+		throw new RangeError(
+			`Compact ride widget token (${encoded.length} characters) exceeds maximum of ${MAX_COMPACT_WIDGET_CONFIG_BYTES} characters.`
+		);
+	}
+	return encoded;
 }
 
 /**
@@ -149,7 +215,6 @@ function decodeBase64UrlToText(token) {
 	const trimmed = token.trim();
 	if (!trimmed) return null;
 	if (trimmed.length > MAX_COMPACT_WIDGET_CONFIG_BYTES) return null;
-	if (new TextEncoder().encode(trimmed).byteLength > MAX_COMPACT_WIDGET_CONFIG_BYTES) return null;
 	if (!BASE64URL_RE.test(trimmed)) return null;
 
 	const unpadded = trimmed.replace(/=+$/g, '');
@@ -172,6 +237,7 @@ function decodeBase64UrlToText(token) {
 
 /**
  * Encodes a widget configuration into a compact base64url `?c=` token (coordinated with #170).
+ * Throws `RangeError` if the encoded token exceeds `MAX_COMPACT_WIDGET_CONFIG_BYTES`.
  * @param {any} config
  * @param {{ includeDefaults?: boolean }} [options]
  */
@@ -226,7 +292,7 @@ export function encodeRideWidgetConfig(config, { includeDefaults = false } = {})
 }
 
 /**
- * Decodes a compact `?c=` widget token. Rejects malformed or >4 KB tokens by returning `null`.
+ * Decodes a compact `?c=` widget token. Rejects malformed, type-invalid, or >12 KB tokens by returning `null`.
  * @param {any} token
  * @param {{ partial?: boolean }} [options]
  * @returns {Record<string, any> | null}
@@ -242,53 +308,75 @@ export function decodeRideWidgetConfig(token, { partial = false } = {}) {
 	} catch {
 		return null;
 	}
-	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	if (!isPlainRecord(raw)) return null;
 
 	/** @type {Record<string, any>} */
 	const parsed = {};
-	const pick = (/** @type {string[]} */ keys) => {
+	let hasInvalidFieldType = false;
+	const isString = (/** @type {unknown} */ value) => typeof value === 'string';
+	const isNullableNumber = (/** @type {unknown} */ value) =>
+		value === null || toFiniteNumber(value) !== null;
+	const isNumber = (/** @type {unknown} */ value) => toFiniteNumber(value) !== null;
+
+	const pick = (
+		/** @type {string[]} */ keys,
+		/** @type {(value: unknown) => boolean} */ validate
+	) => {
+		let matched = false;
+		/** @type {any} */
+		let matchedValue = undefined;
 		for (const key of keys) {
 			if (Object.prototype.hasOwnProperty.call(raw, key)) {
-				return { found: true, value: raw[key] };
+				const candidate = raw[key];
+				if (!validate(candidate)) {
+					hasInvalidFieldType = true;
+					return { found: false, value: undefined };
+				}
+				if (!matched) {
+					matched = true;
+					matchedValue = candidate;
+				}
 			}
 		}
-		return { found: false, value: undefined };
+		return { found: matched, value: matchedValue };
 	};
 
-	const org = pick(['o', 'organizationSlug', 'org']);
+	const org = pick(['o', 'organizationSlug', 'org'], isString);
 	if (org.found) parsed.organizationSlug = org.value;
-	const loc = pick(['l', 'location', 'loc']);
+	const loc = pick(['l', 'location', 'loc'], isString);
 	if (loc.found) parsed.location = loc.value;
-	const city = pick(['ci', 'city']);
+	const city = pick(['ci', 'city'], isString);
 	if (city.found) parsed.city = city.value;
-	const state = pick(['st', 'state']);
+	const state = pick(['st', 'state'], isString);
 	if (state.found) parsed.state = state.value;
-	const near = pick(['n', 'near']);
+	const near = pick(['n', 'near'], isString);
 	if (near.found) parsed.near = near.value;
-	const radius = pick(['r', 'radiusMiles', 'radius']);
+	const radius = pick(['r', 'radiusMiles', 'radius'], isNullableNumber);
 	if (radius.found) parsed.radiusMiles = radius.value;
-	const lat = pick(['la', 'latitude', 'lat']);
+	const lat = pick(['la', 'latitude', 'lat'], isNullableNumber);
 	if (lat.found) parsed.latitude = lat.value;
-	const lng = pick(['ln', 'longitude', 'lng']);
+	const lng = pick(['ln', 'longitude', 'lng'], isNullableNumber);
 	if (lng.found) parsed.longitude = lng.value;
-	const tab = pick(['t', 'defaultTab', 'tab']);
+	const tab = pick(['t', 'defaultTab', 'tab'], isString);
 	if (tab.found) parsed.defaultTab = tab.value;
-	const theme = pick(['th', 'theme']);
+	const theme = pick(['th', 'theme'], isString);
 	if (theme.found) parsed.theme = theme.value;
-	const density = pick(['d', 'density']);
+	const density = pick(['d', 'density'], isString);
 	if (density.found) parsed.density = density.value;
-	const height = pick(['h', 'iframeHeight', 'height']);
+	const height = pick(['h', 'iframeHeight', 'height'], isNumber);
 	if (height.found) parsed.iframeHeight = height.value;
-	const filters = pick(['f', 'showUserFilters', 'filters']);
+	const filters = pick(['f', 'showUserFilters', 'filters'], isCompactBooleanValue);
 	if (filters.found) parsed.showUserFilters = filters.value;
-	const add = pick(['a', 'showAddButton', 'add']);
+	const add = pick(['a', 'showAddButton', 'add'], isCompactBooleanValue);
 	if (add.found) parsed.showAddButton = add.value;
-	const prefixCity = pick(['p', 'prefixCity']);
+	const prefixCity = pick(['p', 'prefixCity'], isCompactBooleanValue);
 	if (prefixCity.found) parsed.prefixCity = prefixCity.value;
-	const difficultyColors = pick(['dc', 'difficultyColors']);
+	const difficultyColors = pick(['dc', 'difficultyColors'], isCompactBooleanValue);
 	if (difficultyColors.found) parsed.difficultyColors = difficultyColors.value;
-	const exclude = pick(['x', 'excludeRideSlugs', 'exclude']);
+	const exclude = pick(['x', 'excludeRideSlugs', 'exclude'], isCompactSlugListValue);
 	if (exclude.found) parsed.excludeRideSlugs = exclude.value;
+
+	if (hasInvalidFieldType) return null;
 
 	if (partial) return parsed;
 	return normalizeRideWidgetConfig(parsed);
@@ -300,10 +388,21 @@ export function decodeRideWidgetConfig(token, { partial = false } = {}) {
  * @returns {Record<string, any>}
  */
 export function parseRideWidgetConfigFromSearchParams(searchParams, { partial = false } = {}) {
+	if (
+		!searchParams ||
+		typeof searchParams.has !== 'function' ||
+		typeof searchParams.get !== 'function'
+	) {
+		return partial ? {} : normalizeRideWidgetConfig({});
+	}
+
 	/** @type {Record<string, any>} */
 	const parsed = {};
-	const has = (/** @type {string} */ key) => searchParams.has(key);
-	const read = (/** @type {string} */ key) => searchParams.get(key);
+	const has = (/** @type {string} */ key) => Boolean(searchParams.has(key));
+	const read = (/** @type {string} */ key) => {
+		const value = searchParams.get(key);
+		return typeof value === 'string' ? value : null;
+	};
 
 	const decodedCompact = has('c') ? decodeRideWidgetConfig(read('c'), { partial: true }) : null;
 	if (decodedCompact) {
@@ -558,7 +657,11 @@ function matchesLocation(ride, locationQuery) {
 		extractRideCity(ride),
 		extractRideState(ride)
 	]
-		.filter(Boolean)
+		.filter(
+			(part) =>
+				(typeof part === 'string' && part.length > 0) ||
+				(typeof part === 'number' && Number.isFinite(part))
+		)
 		.join(' ')
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, ' ');

@@ -4,15 +4,17 @@ set -Eeuo pipefail
 usage() {
 	cat >&2 <<'EOF'
 Usage:
-  verify-host-headers.sh [https://3fp.org https://www.3fp.org]
+  verify-host-headers.sh [https://3fp.org https://www.3fp.org] [--resolve-ip <ip>] [--cacert <pem>]
   verify-host-headers.sh --connect-url http://127.0.0.1:3000 [--hosts 3fp.org,www.3fp.org] [--forwarded-proto https]
 
 Verifies across every target host (defaulting to both https://3fp.org and https://www.3fp.org) that:
-  1. Widget-frame paths (/ride/widget/frame, /ride/widget/frame?near=85281&radius=25,
-     /ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ, /ride/widget/frame/subpath-check)
-     omit X-Frame-Options and emit Content-Security-Policy: frame-ancestors *.
-  2. Ordinary, sibling, and redirect routes (/api/health, /, /ride/widget, /ride/widget/framework, /3feetpls)
-     retain X-Frame-Options: SAMEORIGIN and Content-Security-Policy: frame-ancestors 'self'.
+  1. Widget-frame paths (/ride/widget/frame [200], /ride/widget/frame?near=85281&radius=25 [200],
+     /ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ [200], /ride/widget/frame/subpath-check [404])
+     return their exact expected status, omit X-Frame-Options, and emit Content-Security-Policy: frame-ancestors *.
+  2. Ordinary, sibling, and redirect routes (/api/health [200], / [200], /ride/widget [200],
+     /ride/widget/framework [404], /3feetpls [301 -> Location: /roadid/3feetpls])
+     return their exact expected status (and redirect Location) while retaining
+     X-Frame-Options: SAMEORIGIN and Content-Security-Policy: frame-ancestors 'self'.
   3. Shared security headers (Permissions-Policy, X-Content-Type-Options, Referrer-Policy,
      and Strict-Transport-Security over HTTPS) are emitted once without Caddy proxy duplication.
 EOF
@@ -22,6 +24,8 @@ EOF
 connect_url=''
 hosts_csv='3fp.org,www.3fp.org'
 forwarded_proto='https'
+resolve_ip=''
+cacert_path=''
 declare -a target_urls=()
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +43,16 @@ while [[ $# -gt 0 ]]; do
 		--forwarded-proto)
 			[[ $# -ge 2 ]] || usage
 			forwarded_proto="$2"
+			shift 2
+			;;
+		--resolve-ip)
+			[[ $# -ge 2 ]] || usage
+			resolve_ip="$2"
+			shift 2
+			;;
+		--cacert)
+			[[ $# -ge 2 ]] || usage
+			cacert_path="$2"
 			shift 2
 			;;
 		-h | --help)
@@ -112,9 +126,34 @@ http_status() {
 	' "$file"
 }
 
+extract_final_header_block() {
+	local raw_file="$1"
+	local out_file="$2"
+	awk '
+		/^HTTP\// {
+			block = $0 "\n"
+			in_block = 1
+			next
+		}
+		in_block {
+			line = $0
+			sub(/\r$/, "", line)
+			if (line == "") {
+				in_block = 0
+			} else {
+				block = block line "\n"
+			}
+		}
+		END {
+			printf "%s", block
+		}
+	' "$raw_file" > "$out_file"
+}
+
+headers_raw_tmp="$(mktemp)"
 headers_tmp="$(mktemp)"
 cleanup() {
-	rm -f -- "$headers_tmp"
+	rm -f -- "$headers_raw_tmp" "$headers_tmp"
 }
 trap cleanup EXIT
 
@@ -123,15 +162,19 @@ fetch_headers() {
 	local base_url="$2"
 	local route_path="$3"
 	local use_host_override="$4"
+	: > "$headers_raw_tmp"
 	: > "$headers_tmp"
 
 	local -a curl_args=(
 		--silent
 		--show-error
 		--max-time 15
-		--dump-header "$headers_tmp"
+		--dump-header "$headers_raw_tmp"
 		--output /dev/null
 	)
+	if [[ -n "$cacert_path" ]]; then
+		curl_args+=(--cacert "$cacert_path")
+	fi
 	if [[ "$use_host_override" == 'true' ]]; then
 		curl_args+=(
 			--header "Host: ${host_label}"
@@ -140,12 +183,23 @@ fetch_headers() {
 		if [[ -n "$forwarded_proto" ]]; then
 			curl_args+=(--header "X-Forwarded-Proto: ${forwarded_proto}")
 		fi
+	elif [[ -n "$resolve_ip" ]]; then
+		local host_only="${host_label%%:*}"
+		local port_only='443'
+		if [[ "$host_label" == *:* ]]; then
+			port_only="${host_label##*:}"
+		elif [[ "$base_url" == http://* ]]; then
+			port_only='80'
+		fi
+		curl_args+=(--resolve "${host_only}:${port_only}:${resolve_ip}")
 	fi
 
 	if ! curl "${curl_args[@]}" "${base_url}${route_path}"; then
 		record_failure "${host_label}${route_path}: curl request failed against ${base_url}${route_path}"
 		return 1
 	fi
+
+	extract_final_header_block "$headers_raw_tmp" "$headers_tmp"
 
 	local status_code
 	status_code="$(http_status "$headers_tmp")"
@@ -210,8 +264,14 @@ emit_route_evidence() {
 	local outcome="$1"
 	local kind="$2"
 	local label="$3"
-	local status_code xfo_count xfo_vals csp_count csp_vals xcto_count rp_count pp_count hsts_count
+	local status_code loc_count loc_vals loc_suffix xfo_count xfo_vals csp_count csp_vals xcto_count rp_count pp_count hsts_count
 	status_code="$(http_status "$headers_tmp")"
+	loc_count="$(header_count "$headers_tmp" 'location')"
+	loc_suffix=''
+	if [[ "$loc_count" -gt 0 ]]; then
+		loc_vals="$(header_values_joined "$headers_tmp" 'location')"
+		loc_suffix=" loc=${loc_count}(${loc_vals})"
+	fi
 	xfo_count="$(header_count "$headers_tmp" 'x-frame-options')"
 	xfo_vals="$(header_values_joined "$headers_tmp" 'x-frame-options')"
 	csp_count="$(header_count "$headers_tmp" 'content-security-policy')"
@@ -221,8 +281,8 @@ emit_route_evidence() {
 	pp_count="$(header_count "$headers_tmp" 'permissions-policy')"
 	hsts_count="$(header_count "$headers_tmp" 'strict-transport-security')"
 
-	printf '[%s] %-12s %-46s status=%s xfo=%s(%s) csp=%s(%s) shared[xcto=%s,rp=%s,pp=%s,hsts=%s]\n' \
-		"$outcome" "$kind" "$label" "$status_code" \
+	printf '[%s] %-12s %-46s status=%s%s xfo=%s(%s) csp=%s(%s) shared[xcto=%s,rp=%s,pp=%s,hsts=%s]\n' \
+		"$outcome" "$kind" "$label" "$status_code" "$loc_suffix" \
 		"$xfo_count" "$xfo_vals" "$csp_count" "$csp_vals" \
 		"$xcto_count" "$rp_count" "$pp_count" "$hsts_count"
 }
@@ -233,7 +293,7 @@ verify_widget_frame_route() {
 	local route_path="$3"
 	local use_host_override="$4"
 	local expect_hsts="$5"
-	local require_200="$6"
+	local expected_status="$6"
 	local label="${host_label}${route_path}"
 	local route_failed=0
 
@@ -242,10 +302,15 @@ verify_widget_frame_route() {
 		return 0
 	fi
 
-	local status_code
+	local status_code loc_count
 	status_code="$(http_status "$headers_tmp")"
-	if [[ "$require_200" == 'true' && "$status_code" != '200' ]]; then
-		record_failure "${label}: expected HTTP 200, got ${status_code}"
+	if [[ "$status_code" != "$expected_status" ]]; then
+		record_failure "${label}: expected HTTP ${expected_status}, got ${status_code}"
+		route_failed=1
+	fi
+	loc_count="$(header_count "$headers_tmp" 'location')"
+	if [[ "$loc_count" -ne 0 ]]; then
+		record_failure "${label}: expected 0 location headers on widget frame route, got ${loc_count} ($(header_values_joined "$headers_tmp" 'location'))"
 		route_failed=1
 	fi
 
@@ -289,7 +354,8 @@ verify_ordinary_route() {
 	local route_path="$3"
 	local use_host_override="$4"
 	local expect_hsts="$5"
-	local require_200="$6"
+	local expected_status="$6"
+	local expected_location="${7:-}"
 	local label="${host_label}${route_path}"
 	local route_failed=0
 
@@ -298,10 +364,25 @@ verify_ordinary_route() {
 		return 0
 	fi
 
-	local status_code
+	local status_code loc_count loc_val
 	status_code="$(http_status "$headers_tmp")"
-	if [[ "$require_200" == 'true' && "$status_code" != '200' ]]; then
-		record_failure "${label}: expected HTTP 200, got ${status_code}"
+	if [[ "$status_code" != "$expected_status" ]]; then
+		record_failure "${label}: expected HTTP ${expected_status}, got ${status_code}"
+		route_failed=1
+	fi
+
+	loc_count="$(header_count "$headers_tmp" 'location')"
+	if [[ -n "$expected_location" ]]; then
+		loc_val="$(header_value "$headers_tmp" 'location' | head -n 1)"
+		if [[ "$loc_count" -ne 1 ]]; then
+			record_failure "${label}: expected 1 location header (${expected_location}), got ${loc_count} ($(header_values_joined "$headers_tmp" 'location'))"
+			route_failed=1
+		elif [[ "$loc_val" != "$expected_location" ]]; then
+			record_failure "${label}: expected location: ${expected_location}, got '${loc_val}'"
+			route_failed=1
+		fi
+	elif [[ "$loc_count" -ne 0 ]]; then
+		record_failure "${label}: expected 0 location headers, got ${loc_count} ($(header_values_joined "$headers_tmp" 'location'))"
 		route_failed=1
 	fi
 
@@ -349,16 +430,16 @@ verify_host_target() {
 	local use_host_override="$3"
 	local expect_hsts="$4"
 
-	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame' "$use_host_override" "$expect_hsts" 'true'
-	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?near=85281&radius=25' "$use_host_override" "$expect_hsts" 'true'
-	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ' "$use_host_override" "$expect_hsts" 'true'
-	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame/subpath-check' "$use_host_override" "$expect_hsts" 'false'
+	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame' "$use_host_override" "$expect_hsts" '200'
+	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?near=85281&radius=25' "$use_host_override" "$expect_hsts" '200'
+	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame?c=eyJ0aCI6ImRhcmsifQ' "$use_host_override" "$expect_hsts" '200'
+	verify_widget_frame_route "$host_label" "$base_url" '/ride/widget/frame/subpath-check' "$use_host_override" "$expect_hsts" '404'
 
-	verify_ordinary_route "$host_label" "$base_url" '/api/health' "$use_host_override" "$expect_hsts" 'true'
-	verify_ordinary_route "$host_label" "$base_url" '/' "$use_host_override" "$expect_hsts" 'false'
-	verify_ordinary_route "$host_label" "$base_url" '/ride/widget' "$use_host_override" "$expect_hsts" 'false'
-	verify_ordinary_route "$host_label" "$base_url" '/ride/widget/framework' "$use_host_override" "$expect_hsts" 'false'
-	verify_ordinary_route "$host_label" "$base_url" '/3feetpls' "$use_host_override" "$expect_hsts" 'false'
+	verify_ordinary_route "$host_label" "$base_url" '/api/health' "$use_host_override" "$expect_hsts" '200' ''
+	verify_ordinary_route "$host_label" "$base_url" '/' "$use_host_override" "$expect_hsts" '200' ''
+	verify_ordinary_route "$host_label" "$base_url" '/ride/widget' "$use_host_override" "$expect_hsts" '200' ''
+	verify_ordinary_route "$host_label" "$base_url" '/ride/widget/framework' "$use_host_override" "$expect_hsts" '404' ''
+	verify_ordinary_route "$host_label" "$base_url" '/3feetpls' "$use_host_override" "$expect_hsts" '301' '/roadid/3feetpls'
 }
 
 if [[ -n "$connect_url" ]]; then

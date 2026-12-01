@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,43 @@ import {
 import { applySecurityAndFramingHeaders, isEmbeddableWidgetFramePath } from './securityHeaders.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (
+			specifier === '$app/env/public' ||
+			specifier === '$env/static/public' ||
+			specifier === '$env/dynamic/public'
+		) {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const PUBLIC_GOOGLE_MAPS_API_KEY = ""; export const PUBLIC_SUPABASE_URL = "https://ci-placeholder.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "ci-placeholder"; export const PUBLIC_URL_BASE = "https://3fp.org"; export const env = {};'
+			};
+		}
+		if (
+			specifier === '$app/env/private' ||
+			specifier === '$env/static/private' ||
+			specifier === '$env/dynamic/private'
+		) {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const SUPABASE_SERVICE_ROLE_KEY = ""; export const env = {};'
+			};
+		}
+		if (
+			(specifier.startsWith('#lib/') ||
+				specifier.startsWith('./') ||
+				specifier.startsWith('../')) &&
+			!path.extname(specifier)
+		) {
+			return nextResolve(`${specifier}.js`, context);
+		}
+		return nextResolve(specifier, context);
+	}
+});
+
+const widgetBuilderRoute = await import('../../routes/ride/widget/+page.server.js');
+const widgetFrameRoute = await import('../../routes/ride/widget/frame/+page.server.js');
 
 test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #170 coordination, Caddy validate/reload, and dual-host checks', () => {
 	const caddyfile = fs.readFileSync(path.join(repoRoot, 'ops/farin/Caddyfile.fragment'), 'utf8');
@@ -117,7 +155,7 @@ test('applySecurityAndFramingHeaders grants frame-ancestors * only on /ride/widg
 
 test('verify-host-headers.sh validates widget-frame exception and ordinary protections across both 3fp.org and www.3fp.org and rejects unsynchronized proxy headers', async () => {
 	const verifyScript = path.join(repoRoot, 'ops/farin/verify-host-headers.sh');
-	/** @type {'clean' | 'duplicate-security-headers'} */
+	/** @type {'clean' | 'duplicate-security-headers' | 'http-500' | 'wrong-redirect-location' | 'missing-redirect-location'} */
 	let proxyMode = 'clean';
 	/** @type {string[]} */
 	const observedHosts = [];
@@ -134,15 +172,20 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 		});
 
 		const status =
-			rawUrl.pathname === '/3feetpls'
-				? 301
-				: rawUrl.pathname === '/ride/widget/frame/subpath-check' ||
-					  rawUrl.pathname === '/ride/widget/framework'
-					? 404
-					: 200;
+			proxyMode === 'http-500'
+				? 500
+				: rawUrl.pathname === '/3feetpls'
+					? 301
+					: rawUrl.pathname === '/ride/widget/frame/subpath-check' ||
+						  rawUrl.pathname === '/ride/widget/framework'
+						? 404
+						: 200;
 		res.statusCode = status;
-		if (status === 301) {
-			res.setHeader('location', '/roadid/3feetpls');
+		if (status === 301 && proxyMode !== 'missing-redirect-location') {
+			res.setHeader(
+				'location',
+				proxyMode === 'wrong-redirect-location' ? '/roadid/wrong' : '/roadid/3feetpls'
+			);
 		}
 		for (const [name, value] of headers.entries()) {
 			res.setHeader(name, value);
@@ -212,8 +255,14 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 		);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/ride\/widget\/framework\b/);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/ride\/widget\/framework\b/);
-		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/3feetpls\b/);
-		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/3feetpls\b/);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\] ordinary\s+3fp\.org\/3feetpls\s+status=301 loc=1\(\/roadid\/3feetpls\)/
+		);
+		assert.match(
+			passRun.stdout,
+			/\[PASS\] ordinary\s+www\.3fp\.org\/3feetpls\s+status=301 loc=1\(\/roadid\/3feetpls\)/
+		);
 		assert.match(passRun.stdout, /3fp\.org,www\.3fp\.org/);
 		assert.ok(observedHosts.includes('3fp.org/ride/widget/frame'));
 		assert.ok(observedHosts.includes('www.3fp.org/ride/widget/frame'));
@@ -234,6 +283,75 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 		assert.match(failRun.stdout, /\[FAIL\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\b/);
 		assert.match(failRun.stderr, /FAIL: 3fp\.org\/ride\/widget\/frame:/);
 		assert.match(failRun.stderr, /FAIL: www\.3fp\.org\/ride\/widget\/frame:/);
+
+		proxyMode = 'http-500';
+		const http500Run = await runVerifyScript([
+			'--connect-url',
+			connectUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		]);
+		assert.equal(http500Run.status, 1);
+		assert.doesNotMatch(http500Run.stdout, /\[PASS\]/);
+		assert.match(
+			http500Run.stdout,
+			/\[FAIL\] widget-frame\s+3fp\.org\/ride\/widget\/frame\s+status=500\b/
+		);
+		assert.match(
+			http500Run.stdout,
+			/\[FAIL\] widget-frame\s+3fp\.org\/ride\/widget\/frame\/subpath-check\s+status=500\b/
+		);
+		assert.match(http500Run.stdout, /\[FAIL\] ordinary\s+3fp\.org\/\s+status=500\b/);
+		assert.match(http500Run.stdout, /\[FAIL\] ordinary\s+3fp\.org\/ride\/widget\s+status=500\b/);
+		assert.match(
+			http500Run.stdout,
+			/\[FAIL\] ordinary\s+3fp\.org\/ride\/widget\/framework\s+status=500\b/
+		);
+		assert.match(http500Run.stdout, /\[FAIL\] ordinary\s+3fp\.org\/3feetpls\s+status=500\b/);
+		assert.match(http500Run.stderr, /FAIL: 3fp\.org\/: expected HTTP 200, got 500/);
+		assert.match(http500Run.stderr, /FAIL: 3fp\.org\/ride\/widget: expected HTTP 200, got 500/);
+		assert.match(
+			http500Run.stderr,
+			/FAIL: 3fp\.org\/ride\/widget\/frame\/subpath-check: expected HTTP 404, got 500/
+		);
+		assert.match(
+			http500Run.stderr,
+			/FAIL: 3fp\.org\/ride\/widget\/framework: expected HTTP 404, got 500/
+		);
+		assert.match(http500Run.stderr, /FAIL: 3fp\.org\/3feetpls: expected HTTP 301, got 500/);
+		assert.match(http500Run.stderr, /FAIL: www\.3fp\.org\/3feetpls: expected HTTP 301, got 500/);
+
+		proxyMode = 'wrong-redirect-location';
+		const wrongLocationRun = await runVerifyScript([
+			'--connect-url',
+			connectUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		]);
+		assert.equal(wrongLocationRun.status, 1);
+		assert.match(wrongLocationRun.stdout, /\[FAIL\] ordinary\s+3fp\.org\/3feetpls\b/);
+		assert.match(
+			wrongLocationRun.stderr,
+			/FAIL: 3fp\.org\/3feetpls: expected location: \/roadid\/3feetpls, got '\/roadid\/wrong'/
+		);
+		assert.match(
+			wrongLocationRun.stderr,
+			/FAIL: www\.3fp\.org\/3feetpls: expected location: \/roadid\/3feetpls, got '\/roadid\/wrong'/
+		);
+
+		proxyMode = 'missing-redirect-location';
+		const missingLocationRun = await runVerifyScript([
+			'--connect-url',
+			connectUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		]);
+		assert.equal(missingLocationRun.status, 1);
+		assert.match(missingLocationRun.stdout, /\[FAIL\] ordinary\s+3fp\.org\/3feetpls\b/);
+		assert.match(
+			missingLocationRun.stderr,
+			/FAIL: 3fp\.org\/3feetpls: expected 1 location header \(\/roadid\/3feetpls\), got 0/
+		);
 	} finally {
 		await new Promise((resolve) => server.close(() => resolve(undefined)));
 	}
@@ -433,7 +551,7 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	assert.equal(overriddenCompact.iframeHeight, 760);
 	assert.equal(overriddenCompact.theme, 'dark');
 
-	// Reject malformed or >4 KB ?c= tokens cleanly without throwing
+	// Reject malformed or >12 KB ?c= tokens cleanly without throwing
 	assert.equal(decodeRideWidgetConfig('%%%not-base64url%%%'), null);
 	assert.equal(decodeRideWidgetConfig('a'.repeat(MAX_COMPACT_WIDGET_CONFIG_BYTES + 1)), null);
 	const oversizedParams = new URLSearchParams(
@@ -442,6 +560,278 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	const fallbackFromOversized = parseRideWidgetConfigFromSearchParams(oversizedParams);
 	assert.equal(fallbackFromOversized.theme, 'dark');
 	assert.equal(fallbackFromOversized.organizationSlug, '');
+
+	// Preserve 50 excluded ride slugs at the 120-char boundary (and full max-length fields) losslessly in compact ?c= tokens
+	const maxExcludedSlugs = Array.from(
+		{ length: 50 },
+		(_, index) => `ride-${String(index).padStart(2, '0')}-${'s'.repeat(112)}`
+	);
+	assert.equal(maxExcludedSlugs.length, 50);
+	assert.equal(maxExcludedSlugs[0].length, 120);
+
+	const fiftySlugConfig = normalizeRideWidgetConfig({
+		organizationSlug: `org-${'o'.repeat(116)}`,
+		location: 'L'.repeat(240),
+		city: 'C'.repeat(240),
+		state: 'S'.repeat(80),
+		near: 'N'.repeat(240),
+		radiusMiles: 250,
+		latitude: 33.4255,
+		longitude: -111.94,
+		defaultTab: 'calendar',
+		theme: 'dark',
+		density: 'compact',
+		iframeHeight: 1200,
+		showUserFilters: false,
+		showAddButton: false,
+		prefixCity: true,
+		difficultyColors: false,
+		excludeRideSlugs: maxExcludedSlugs
+	});
+	const fiftySlugOnlyToken = encodeRideWidgetConfig({ excludeRideSlugs: maxExcludedSlugs });
+	assert.equal(fiftySlugOnlyToken.length, 8210);
+	assert.deepEqual(decodeRideWidgetConfig(fiftySlugOnlyToken)?.excludeRideSlugs, maxExcludedSlugs);
+
+	const boundaryToken = encodeRideWidgetConfig(fiftySlugConfig, { includeDefaults: true });
+	assert.ok(
+		boundaryToken.length > 8210 && boundaryToken.length <= MAX_COMPACT_WIDGET_CONFIG_BYTES,
+		`Expected max-boundary token length (${boundaryToken.length}) within ${MAX_COMPACT_WIDGET_CONFIG_BYTES}`
+	);
+	assert.deepEqual(decodeRideWidgetConfig(boundaryToken), fiftySlugConfig);
+
+	const boundaryCompactParams = buildRideWidgetSearchParams(fiftySlugConfig, { compact: true });
+	const decodedBoundaryFromParams = parseRideWidgetConfigFromSearchParams(boundaryCompactParams);
+	assert.deepEqual(decodedBoundaryFromParams, fiftySlugConfig);
+
+	// Verify decoded boundary config actively enforces organizationSlug and 50th excluded slug
+	const restrictedRides = filterRidesForWidget(
+		[
+			{
+				slug: maxExcludedSlugs[49],
+				startLatitude: 33.4255,
+				startLongitude: -111.94,
+				startLocationAddress: `${'L'.repeat(240)}`,
+				group: { slug: fiftySlugConfig.organizationSlug, name: 'Boundary Org' }
+			},
+			{
+				slug: 'allowed-club-ride',
+				startLatitude: 33.4255,
+				startLongitude: -111.94,
+				startLocationAddress: `${'L'.repeat(240)}`,
+				group: { slug: fiftySlugConfig.organizationSlug, name: 'Boundary Org' }
+			},
+			{
+				slug: 'other-org-ride',
+				startLatitude: 33.4255,
+				startLongitude: -111.94,
+				startLocationAddress: `${'L'.repeat(240)}`,
+				group: { slug: 'different-org', name: 'Different Org' }
+			}
+		],
+		decodedBoundaryFromParams
+	);
+	assert.deepEqual(
+		restrictedRides.map((ride) => ride.slug),
+		['allowed-club-ride']
+	);
+
+	// Exact decoder token-length boundary: MAX_COMPACT_WIDGET_CONFIG_BYTES decodes; +1 returns null
+	const baseJsonPrefix = '{"o":"tbag","l":"';
+	const baseJsonSuffix = '"}';
+	// 12288 base64url chars = 9216 UTF-8 bytes
+	const exactTargetBytes = (MAX_COMPACT_WIDGET_CONFIG_BYTES / 4) * 3;
+	const fillerLen = exactTargetBytes - baseJsonPrefix.length - baseJsonSuffix.length;
+	const exactBoundaryToken = Buffer.from(
+		`${baseJsonPrefix}${'x'.repeat(fillerLen)}${baseJsonSuffix}`,
+		'utf8'
+	).toString('base64url');
+	assert.equal(exactBoundaryToken.length, MAX_COMPACT_WIDGET_CONFIG_BYTES);
+	const exactBoundaryDecoded = decodeRideWidgetConfig(exactBoundaryToken);
+	assert.equal(exactBoundaryDecoded?.organizationSlug, 'tbag');
+	assert.equal(exactBoundaryDecoded?.location.length, 240);
+
+	// Fail explicitly (RangeError) if extreme JSON-escaped/multibyte slugs exceed MAX_COMPACT_WIDGET_CONFIG_BYTES
+	const pathologicalEscapedSlugs = Array.from(
+		{ length: 50 },
+		(_, index) => `${'\\'.repeat(117)}${String(index).padStart(3, '0')}`
+	);
+	assert.throws(() => encodeRideWidgetConfig({ excludeRideSlugs: pathologicalEscapedSlugs }), {
+		name: 'RangeError'
+	});
+	assert.throws(
+		() =>
+			buildRideWidgetSearchParams(
+				{ excludeRideSlugs: pathologicalEscapedSlugs },
+				{ compact: true }
+			),
+		{ name: 'RangeError' }
+	);
+});
+
+test('widgetConfig and both SSR loaders reject type-invalid compact JSON and malformed saved configs without throwing', async () => {
+	/** @type {any[]} */
+	const malformedCompactPayloads = [
+		{ o: { toString: 1 } },
+		{ n: { toString: null, valueOf: null } },
+		{ l: { toString: [] } },
+		{ ci: { toString: 1 } },
+		{ st: true },
+		{ r: { toString: 1 } },
+		{ la: ['bad'] },
+		{ ln: {} },
+		{ t: 123 },
+		{ th: { toString: 1 } },
+		{ d: false },
+		{ h: 'not-numeric' },
+		{ f: { toString: 1 } },
+		{ a: 99 },
+		{ p: ['1'] },
+		{ dc: null },
+		{ x: [{ toString: 1 }] },
+		{ x: [123] },
+		{ x: { slug: 'bad' } },
+		{ hasOwnProperty: 1, o: { toString: 1 } }
+	];
+
+	for (const rawPayload of malformedCompactPayloads) {
+		const token = Buffer.from(JSON.stringify(rawPayload), 'utf8').toString('base64url');
+		assert.equal(decodeRideWidgetConfig(token), null);
+		assert.equal(decodeRideWidgetConfig(token, { partial: true }), null);
+
+		const builderUrl = new URL(`https://3fp.org/ride/widget?c=${token}&theme=dark`);
+		const builderData = await loadRideWidgetBuilderData({
+			url: builderUrl,
+			fetchImpl: /** @type {any} */ (
+				async () =>
+					new Response(
+						JSON.stringify({
+							data: [
+								{
+									id: 'r1',
+									slug: 'tempe-loop',
+									group: {
+										slug: 'tbag',
+										name: 'Tempe Bicycle Action Group',
+										city: 'Tempe',
+										state_region: 'AZ'
+									}
+								}
+							]
+						}),
+						{ status: 200 }
+					)
+			)
+		});
+		assert.equal(builderData.organizations.length, 1);
+		assert.equal(builderData.preselectedOrganization, null);
+
+		const frameUrl = new URL(`https://3fp.org/ride/widget/frame?c=${token}&theme=dark`);
+		const frameData = await loadRideWidgetFrameData({
+			url: frameUrl,
+			fetchImpl: /** @type {any} */ (
+				async () =>
+					new Response(
+						JSON.stringify({
+							data: [{ id: 'r1', slug: 'tempe-loop', title: 'Tempe Loop', group: null }]
+						}),
+						{ status: 200 }
+					)
+			),
+			geocode: async () => []
+		});
+		assert.equal(frameData.config.theme, 'dark');
+		assert.equal(frameData.config.organizationSlug, '');
+		assert.equal(frameData.rides.length, 1);
+	}
+
+	// Direct normalizeRideWidgetConfig and savedConfig resilience against uncoercible objects
+	const uncoercible = Object.create(null);
+	assert.deepEqual(normalizeRideWidgetConfig(null), normalizeRideWidgetConfig({}));
+	assert.deepEqual(normalizeRideWidgetConfig(['bad']), normalizeRideWidgetConfig({}));
+	const normalizedDirty = normalizeRideWidgetConfig({
+		organizationSlug: { toString: 1 },
+		location: uncoercible,
+		city: 'Tempe',
+		state: { toString: 1 },
+		near: { valueOf: null, toString: null },
+		excludeRideSlugs: [{ toString: 1 }, 42, ' Night-Ride ', '']
+	});
+	assert.equal(normalizedDirty.organizationSlug, '');
+	assert.equal(normalizedDirty.location, 'Tempe');
+	assert.equal(normalizedDirty.near, '');
+	assert.deepEqual(normalizedDirty.excludeRideSlugs, ['night-ride']);
+
+	// Malformed savedConfig via ?wid= on both routes must not throw or clobber valid fields
+	const wid = '33333333-3333-4333-8333-333333333333';
+	const malformedSavedFetch = /** @type {any} */ (
+		async (input) => {
+			if (String(input) === `/api/ride-widgets/${wid}`) {
+				return new Response(
+					JSON.stringify({
+						data: {
+							id: wid,
+							config: {
+								organizationSlug: { toString: 1 },
+								near: { toString: 1 },
+								excludeRideSlugs: [{ toString: 1 }]
+							}
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response(JSON.stringify({ data: [] }), { status: 200 });
+		}
+	);
+
+	const savedBuilderData = await loadRideWidgetBuilderData({
+		url: new URL(`https://3fp.org/ride/widget?wid=${wid}`),
+		fetchImpl: malformedSavedFetch
+	});
+	assert.equal(savedBuilderData.preselectedOrganization, null);
+
+	const savedFrameData = await loadRideWidgetFrameData({
+		url: new URL(`https://3fp.org/ride/widget/frame?wid=${wid}`),
+		fetchImpl: malformedSavedFetch,
+		geocode: async () => []
+	});
+	assert.equal(savedFrameData.config.organizationSlug, '');
+	assert.deepEqual(savedFrameData.config.excludeRideSlugs, []);
+
+	// Exercise the actual SvelteKit route +page.server.js load handlers directly for both routes
+	const crashToken = Buffer.from(
+		JSON.stringify({ o: { toString: 1 }, n: { toString: 1 }, x: [{ toString: 1 }] }),
+		'utf8'
+	).toString('base64url');
+	const routeFetch = /** @type {any} */ (
+		async () =>
+			new Response(
+				JSON.stringify({
+					data: [{ id: 'r1', slug: 'tempe-loop', title: 'Tempe Loop', group: null }]
+				}),
+				{ status: 200 }
+			)
+	);
+	const builderRouteResult = await widgetBuilderRoute.load(
+		/** @type {any} */ ({
+			url: new URL(`https://3fp.org/ride/widget?c=${crashToken}&theme=dark`),
+			fetch: routeFetch,
+			cookies: { get: () => undefined, getAll: () => [] }
+		})
+	);
+	assert.equal(builderRouteResult.preselectedOrganization, null);
+	assert.equal(builderRouteResult.totalUpcomingRides, 1);
+
+	const frameRouteResult = await widgetFrameRoute.load(
+		/** @type {any} */ ({
+			url: new URL(`https://3fp.org/ride/widget/frame?c=${crashToken}&theme=dark`),
+			fetch: routeFetch
+		})
+	);
+	assert.equal(frameRouteResult.config.theme, 'dark');
+	assert.equal(frameRouteResult.config.organizationSlug, '');
+	assert.deepEqual(frameRouteResult.config.excludeRideSlugs, []);
+	assert.equal(frameRouteResult.rides.length, 1);
 });
 
 test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks when geocoding finds no match', async () => {
