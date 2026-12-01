@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { verifyAttachedDomainForGroup } from '#lib/server/groupSiteDomains';
+import {
+	resolveDomainRouteErrorStatus,
+	verifyAttachedDomainForGroup
+} from '#lib/server/groupSiteDomains';
 
 export async function POST({ cookies, params }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
@@ -14,6 +17,9 @@ export async function POST({ cookies, params }) {
 		});
 		return json({ data: { domain } });
 	} catch (error) {
-		return json({ error: error?.message || 'Unable to verify domain.' }, { status: 400 });
+		return json(
+			{ error: error?.message || 'Unable to verify domain.' },
+			{ status: resolveDomainRouteErrorStatus(error, 400) }
+		);
 	}
 }

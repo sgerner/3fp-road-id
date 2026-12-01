@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { finalizeDomainOrderByPaymentIntentId } from '#lib/server/groupSiteDomains';
+import {
+	finalizeDomainOrderByPaymentIntentId,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 import { readJsonBody } from '#lib/server/security';
 
 export async function POST({ cookies, params, request, fetch }) {
@@ -40,6 +43,12 @@ export async function POST({ cookies, params, request, fetch }) {
 				{ status: 400 }
 			);
 		}
+		if (result?.reason === 'order_cancelled') {
+			return json(
+				{ error: result.error || 'This domain checkout order was cancelled.', data: result },
+				{ status: 409 }
+			);
+		}
 		if (!result?.matched) {
 			return json({ error: 'Domain order not found.' }, { status: 404 });
 		}
@@ -48,7 +57,7 @@ export async function POST({ cookies, params, request, fetch }) {
 	} catch (error) {
 		return json(
 			{ error: error?.message || 'Unable to finalize domain payment intent.' },
-			{ status: 500 }
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
 		);
 	}
 }

@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { createDomainPaymentIntentForGroup } from '#lib/server/groupSiteDomains';
+import {
+	createDomainPaymentIntentForGroup,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 import { readJsonBody } from '#lib/server/security';
 import { getStripePublishableKey } from '#lib/server/stripe';
 
@@ -37,7 +40,7 @@ export async function POST({ cookies, params, request, url }) {
 	} catch (error) {
 		return json(
 			{ error: error?.message || 'Unable to create domain payment intent.' },
-			{ status: 500 }
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
 		);
 	}
 }

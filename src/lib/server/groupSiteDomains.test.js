@@ -95,6 +95,7 @@ const {
 	finalizeDomainOrderByPaymentIntentId,
 	isStaleDomainRegistrationClaim,
 	reconcileDomainPaymentReturn,
+	reconcileLegacyDuplicateDomainCheckoutOrders,
 	reconcileRegistrarDomainState,
 	recoverOrRefundDomainOrder,
 	recoverStaleDomainOrders,
@@ -103,6 +104,8 @@ const {
 } = await import('./groupSiteDomains.js');
 const { POST: postCreateDomainCheckout } =
 	await import('../../routes/api/groups/[slug]/domains/checkout/+server.js');
+const { POST: postCreatePaymentIntent } =
+	await import('../../routes/api/groups/[slug]/domains/create-payment-intent/+server.js');
 const { POST: postFinalizePaymentIntent } =
 	await import('../../routes/api/groups/[slug]/domains/finalize-payment-intent/+server.js');
 const { POST: postRecoverDomainOrder } =
@@ -162,6 +165,440 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 
 	return {
 		tables,
+		async rpc(fnName, rpcArgs = {}) {
+			if (fnName !== 'admit_group_site_domain_checkout') {
+				const err = /** @type {any} */ (new Error(`Could not find the function public.${fnName}`));
+				err.code = 'PGRST202';
+				return { data: null, error: err };
+			}
+
+			const payload = rpcArgs?.p_payload;
+			if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+				return {
+					data: {
+						ok: false,
+						status: 400,
+						reason: 'invalid_payload',
+						error: 'Checkout admission payload must be a JSON object.'
+					},
+					error: null
+				};
+			}
+
+			const vGroupId = String(payload.group_id ?? '').trim();
+			const vDomain = String(payload.domain ?? '')
+				.trim()
+				.toLowerCase();
+			const vMode = String(payload.checkout_mode ?? '')
+				.trim()
+				.toLowerCase();
+			const vParamsDigest = String(payload.params_digest ?? '')
+				.replace(/[^a-zA-Z0-9]/g, '')
+				.toLowerCase();
+			const vCustomerDigest = String(payload.customer_digest ?? '')
+				.replace(/[^a-zA-Z0-9]/g, '')
+				.toLowerCase();
+
+			if (!vGroupId || !vDomain) {
+				return {
+					data: {
+						ok: false,
+						status: 400,
+						reason: 'invalid_domain_or_group',
+						error: 'Domain and group are required.'
+					},
+					error: null
+				};
+			}
+			if (!['payment_intent', 'checkout_session'].includes(vMode) || !vParamsDigest) {
+				return {
+					data: {
+						ok: false,
+						status: 400,
+						reason: 'invalid_admission_mode',
+						error: 'Valid checkout mode and parameter digest are required.'
+					},
+					error: null
+				};
+			}
+
+			const vYears = Math.max(
+				1,
+				Math.min(10, Number.parseInt(String(payload.years ?? 1), 10) || 1)
+			);
+			const vBasePriceCents = Math.max(
+				0,
+				Number.parseInt(String(payload.base_price_cents ?? 0), 10) || 0
+			);
+			const vMarkupCents = Math.max(0, Number.parseInt(String(payload.markup_cents ?? 0), 10) || 0);
+			const vStripeFeeCents = Math.max(
+				0,
+				Number.parseInt(String(payload.stripe_fee_cents ?? 0), 10) || 0
+			);
+			const vTotalCents = Math.max(0, Number.parseInt(String(payload.total_cents ?? 0), 10) || 0);
+			const vCurrency = String(payload.currency || 'USD')
+				.trim()
+				.toUpperCase();
+			const vConnectedAccountId = String(payload.stripe_connected_account_id ?? '').trim() || null;
+			const vReceiptEmail = String(payload.receipt_email ?? '').trim() || null;
+			const vCreatedByUserId = String(payload.created_by_user_id ?? '').trim() || null;
+			const vContact =
+				payload.contact_information &&
+				typeof payload.contact_information === 'object' &&
+				!Array.isArray(payload.contact_information)
+					? { ...payload.contact_information }
+					: {};
+			const vQuoteSnapshot =
+				payload.price_snapshot &&
+				typeof payload.price_snapshot === 'object' &&
+				!Array.isArray(payload.price_snapshot)
+					? { ...payload.price_snapshot }
+					: {};
+
+			if (vTotalCents <= 0 || !vConnectedAccountId) {
+				return {
+					data: {
+						ok: false,
+						status: 400,
+						reason: 'invalid_checkout_pricing_or_account',
+						error: 'Positive total amount and connected Stripe account are required.'
+					},
+					error: null
+				};
+			}
+
+			if (!tables.group_site_domains) tables.group_site_domains = [];
+			if (!tables.group_site_domain_orders) tables.group_site_domain_orders = [];
+
+			const attached = tables.group_site_domains.find(
+				(d) =>
+					String(d?.domain ?? '')
+						.trim()
+						.toLowerCase() === vDomain
+			);
+			if (attached) {
+				const sameGroup = attached.group_id === vGroupId;
+				return {
+					data: {
+						ok: false,
+						status: 409,
+						reason: sameGroup ? 'domain_connected_same_group' : 'domain_connected_other_group',
+						error: sameGroup
+							? 'This domain is already connected to this group.'
+							: 'This domain is already connected to another group.'
+					},
+					error: null
+				};
+			}
+
+			const otherGroupActive = tables.group_site_domain_orders.find((o) => {
+				const rowDomain = String(o?.requested_domain ?? '')
+					.trim()
+					.toLowerCase();
+				if (rowDomain !== vDomain || o?.group_id === vGroupId) return false;
+				const status = String(o?.status ?? '').toLowerCase();
+				if (['paid', 'registering', 'registered'].includes(status)) return true;
+				return (
+					status === 'failed' &&
+					Boolean(o?.paid_at) &&
+					(Boolean(o?.vercel_order_id) || o?.price_snapshot?.registrar_reconcile_required === true)
+				);
+			});
+			if (otherGroupActive) {
+				return {
+					data: {
+						ok: false,
+						status: 409,
+						reason: 'domain_in_progress_other_group',
+						error: 'This domain is already being registered by another group.'
+					},
+					error: null
+				};
+			}
+
+			const sameGroupOrders = tables.group_site_domain_orders
+				.filter(
+					(o) =>
+						o?.group_id === vGroupId &&
+						String(o?.requested_domain ?? '')
+							.trim()
+							.toLowerCase() === vDomain
+				)
+				.sort((a, b) => {
+					const rankA = ['checkout_pending', 'quoted'].includes(String(a?.status ?? '')) ? 0 : 1;
+					const rankB = ['checkout_pending', 'quoted'].includes(String(b?.status ?? '')) ? 0 : 1;
+					if (rankA !== rankB) return rankA - rankB;
+					const updCmp = String(b?.updated_at ?? '').localeCompare(String(a?.updated_at ?? ''));
+					if (updCmp !== 0) return updCmp;
+					const crtCmp = String(b?.created_at ?? '').localeCompare(String(a?.created_at ?? ''));
+					if (crtCmp !== 0) return crtCmp;
+					return String(b?.id ?? '').localeCompare(String(a?.id ?? ''));
+				});
+
+			/** @type {any} */
+			let existing = null;
+			for (const scan of sameGroupOrders) {
+				const status = String(scan?.status ?? '').toLowerCase();
+				if (status === 'registered') {
+					return {
+						data: {
+							ok: false,
+							status: 409,
+							reason: 'already_registered',
+							error: 'This domain was already purchased for this group.'
+						},
+						error: null
+					};
+				}
+				if (status === 'registering' || status === 'paid') {
+					return {
+						data: {
+							ok: false,
+							status: 409,
+							reason: 'already_processing',
+							error:
+								'Payment for this domain is already processing. Refresh to check registration status.'
+						},
+						error: null
+					};
+				}
+				if (status === 'failed' && scan?.paid_at) {
+					return {
+						data: {
+							ok: false,
+							status: 409,
+							reason: 'paid_failed_requires_recovery',
+							error:
+								'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
+						},
+						error: null
+					};
+				}
+				if (!existing && !scan?.paid_at && ['checkout_pending', 'quoted'].includes(status)) {
+					existing = scan;
+				}
+			}
+
+			const modeShort = vMode === 'checkout_session' ? 'cs' : 'pi';
+			const effectiveCusDigest = vCustomerDigest || vParamsDigest;
+			const slotKey = `${vMode}:${vParamsDigest.slice(0, 32)}`;
+			const cusSlotKey = `customer:${effectiveCusDigest.slice(0, 32)}`;
+			const nowMs = Date.now();
+			const nowIso = new Date(nowMs).toISOString();
+
+			if (!existing) {
+				const orderId = `group_site_domain_orders-${autoId++}`;
+				const epoch = 1;
+				const pointerSig = 'none:none';
+				const stripeIdemKey = `domain-order-${orderId}-e1-${modeShort}-${vParamsDigest.slice(0, 24)}`;
+				const customerIdemKey = `domain-order-${orderId}-e1-cus-${effectiveCusDigest.slice(0, 24)}`;
+				const keys = {
+					[slotKey]: stripeIdemKey,
+					[cusSlotKey]: customerIdemKey
+				};
+				const admission = {
+					epoch,
+					pointer_signature: pointerSig,
+					prior_payment_intent_id: null,
+					prior_checkout_session_id: null,
+					in_flight: true,
+					concurrent_in_flight: false,
+					idempotency_keys: keys,
+					admitted_at: nowIso
+				};
+				const createdOrder = {
+					id: orderId,
+					group_id: vGroupId,
+					requested_domain: vDomain,
+					status: 'checkout_pending',
+					years: vYears,
+					currency: vCurrency,
+					base_price_cents: vBasePriceCents,
+					markup_cents: vMarkupCents,
+					stripe_fee_cents: vStripeFeeCents,
+					total_cents: vTotalCents,
+					contact_information: vContact,
+					price_snapshot: {
+						...vQuoteSnapshot,
+						checkout_admission: admission
+					},
+					stripe_connected_account_id: vConnectedAccountId,
+					stripe_checkout_session_id: null,
+					stripe_payment_intent_id: null,
+					stripe_customer_id: null,
+					receipt_email: vReceiptEmail,
+					last_error: null,
+					created_by_user_id: vCreatedByUserId,
+					created_at: nowIso,
+					updated_at: nowIso
+				};
+				if (typeof options.onBeforeMutation === 'function') {
+					const maybeError = options.onBeforeMutation({
+						tableName: 'group_site_domain_orders',
+						mode: 'insert',
+						payload: createdOrder,
+						filters: []
+					});
+					if (maybeError) {
+						return { data: null, error: maybeError };
+					}
+				}
+				tables.group_site_domain_orders.push(createdOrder);
+				return {
+					data: {
+						ok: true,
+						reused_order: false,
+						concurrent_in_flight: false,
+						prior_status: null,
+						prior_payment_intent_id: null,
+						prior_checkout_session_id: null,
+						prior_customer_id: null,
+						prior_connected_account_id: null,
+						epoch,
+						stripe_idempotency_key: stripeIdemKey,
+						customer_idempotency_key: customerIdemKey,
+						checkout_admission: admission,
+						order: { ...createdOrder }
+					},
+					error: null
+				};
+			}
+
+			const priorPi = String(existing.stripe_payment_intent_id ?? '').trim() || null;
+			const priorCs = String(existing.stripe_checkout_session_id ?? '').trim() || null;
+			const priorCus = String(existing.stripe_customer_id ?? '').trim() || null;
+			const priorAcct = String(existing.stripe_connected_account_id ?? '').trim() || null;
+			const pointerSig = `${priorPi || 'none'}:${priorCs || 'none'}`;
+			const existingAdmission =
+				existing.price_snapshot?.checkout_admission &&
+				typeof existing.price_snapshot.checkout_admission === 'object'
+					? existing.price_snapshot.checkout_admission
+					: {};
+			const prevEpoch = Math.max(0, Number.parseInt(String(existingAdmission.epoch ?? 0), 10) || 0);
+			const prevSig = String(existingAdmission.pointer_signature ?? '');
+			const prevInFlight = existingAdmission.in_flight === true;
+			const prevAdmittedAtMs = existingAdmission.admitted_at
+				? Date.parse(String(existingAdmission.admitted_at))
+				: NaN;
+
+			const keepEpoch =
+				prevEpoch >= 1 &&
+				prevSig === pointerSig &&
+				['checkout_pending', 'quoted'].includes(String(existing.status ?? '').toLowerCase()) &&
+				prevInFlight &&
+				(!Number.isFinite(prevAdmittedAtMs) || prevAdmittedAtMs > nowMs - 5 * 60 * 1000);
+
+			/** @type {Record<string, string>} */
+			let keys = {};
+			let epoch = prevEpoch + 1;
+			let concurrentInFlight = false;
+			if (keepEpoch) {
+				epoch = prevEpoch;
+				keys =
+					existingAdmission.idempotency_keys &&
+					typeof existingAdmission.idempotency_keys === 'object'
+						? { ...existingAdmission.idempotency_keys }
+						: {};
+				concurrentInFlight =
+					existingAdmission.concurrent_in_flight === true ||
+					!Object.prototype.hasOwnProperty.call(keys, slotKey);
+			}
+
+			let stripeIdemKey = String(keys[slotKey] ?? '').trim();
+			if (!stripeIdemKey) {
+				stripeIdemKey = `domain-order-${existing.id}-e${epoch}-${modeShort}-${vParamsDigest.slice(0, 24)}`;
+				keys = { ...keys, [slotKey]: stripeIdemKey };
+			}
+			let customerIdemKey = String(keys[cusSlotKey] ?? '').trim();
+			if (!customerIdemKey) {
+				customerIdemKey = `domain-order-${existing.id}-e${epoch}-cus-${effectiveCusDigest.slice(0, 24)}`;
+				keys = { ...keys, [cusSlotKey]: customerIdemKey };
+			}
+
+			const existingUpdatedMs = existing.updated_at ? Date.parse(String(existing.updated_at)) : NaN;
+			const effectiveNowIso = new Date(
+				Number.isFinite(existingUpdatedMs) ? Math.max(nowMs, existingUpdatedMs + 1) : nowMs
+			).toISOString();
+			const admission = {
+				epoch,
+				pointer_signature: pointerSig,
+				prior_payment_intent_id: priorPi,
+				prior_checkout_session_id: priorCs,
+				in_flight: true,
+				concurrent_in_flight: concurrentInFlight,
+				idempotency_keys: keys,
+				admitted_at: effectiveNowIso
+			};
+			const prevSnapshot =
+				existing.price_snapshot && typeof existing.price_snapshot === 'object'
+					? existing.price_snapshot
+					: {};
+			const nextSnapshot =
+				!priorPi && !priorCs && !keepEpoch
+					? { ...prevSnapshot, ...vQuoteSnapshot, checkout_admission: admission }
+					: { ...prevSnapshot, checkout_admission: admission };
+
+			const updatedRow =
+				!priorPi && !priorCs && !keepEpoch
+					? {
+							...existing,
+							status: 'checkout_pending',
+							years: vYears,
+							currency: vCurrency,
+							base_price_cents: vBasePriceCents,
+							markup_cents: vMarkupCents,
+							stripe_fee_cents: vStripeFeeCents,
+							total_cents: vTotalCents,
+							contact_information: vContact,
+							price_snapshot: nextSnapshot,
+							stripe_connected_account_id: vConnectedAccountId,
+							receipt_email: vReceiptEmail,
+							last_error: null,
+							updated_at: effectiveNowIso
+						}
+					: {
+							...existing,
+							status: 'checkout_pending',
+							price_snapshot: nextSnapshot,
+							updated_at: effectiveNowIso
+						};
+			if (typeof options.onBeforeMutation === 'function') {
+				const maybeError = options.onBeforeMutation({
+					tableName: 'group_site_domain_orders',
+					mode: 'update',
+					payload: updatedRow,
+					filters: [{ type: 'eq', column: 'id', value: existing.id }]
+				});
+				if (maybeError) {
+					return { data: null, error: maybeError };
+				}
+			}
+			const existingIndex = tables.group_site_domain_orders.findIndex(
+				(row) => row.id === existing.id
+			);
+			if (existingIndex >= 0) {
+				tables.group_site_domain_orders[existingIndex] = updatedRow;
+			}
+
+			return {
+				data: {
+					ok: true,
+					reused_order: true,
+					concurrent_in_flight: concurrentInFlight,
+					prior_status: existing.status,
+					prior_payment_intent_id: priorPi,
+					prior_checkout_session_id: priorCs,
+					prior_customer_id: priorCus,
+					prior_connected_account_id: priorAcct,
+					epoch,
+					stripe_idempotency_key: stripeIdemKey,
+					customer_idempotency_key: customerIdemKey,
+					checkout_admission: admission,
+					order: { ...updatedRow }
+				},
+				error: null
+			};
+		},
 		from(tableName) {
 			if (!tables[tableName]) tables[tableName] = [];
 			/** @type {Array<{ type: string, column: string, value: any, operator?: string }>} */
@@ -170,6 +607,8 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 			let orderSpec = null;
 			/** @type {number | null} */
 			let limitCount = null;
+			/** @type {{ from: number, to: number } | null} */
+			let rangeSpec = null;
 			/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
 			let mode = 'select';
 			/** @type {any} */
@@ -182,6 +621,15 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 			const matchesFilters = (/** @type {Record<string, any>} */ row) =>
 				filters.every((filter) => {
 					if (filter.type === 'eq') return row?.[filter.column] === filter.value;
+					if (filter.type === 'ilike') {
+						const needle = String(filter.value ?? '')
+							.replace(/^%|%$/g, '')
+							.replace(/\\([%\\])/g, '$1')
+							.toLowerCase();
+						return String(row?.[filter.column] ?? '')
+							.toLowerCase()
+							.includes(needle);
+					}
 					if (filter.type === 'is') {
 						if (filter.value === null) {
 							return row?.[filter.column] === null || row?.[filter.column] === undefined;
@@ -303,7 +751,9 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 						return ascending ? left.localeCompare(right) : right.localeCompare(left);
 					});
 				}
-				if (limitCount !== null) {
+				if (rangeSpec !== null) {
+					rows = rows.slice(rangeSpec.from, rangeSpec.to + 1);
+				} else if (limitCount !== null) {
 					rows = rows.slice(0, limitCount);
 				}
 				executedRows = rows;
@@ -338,6 +788,10 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 					filters.push({ type: 'eq', column, value });
 					return builder;
 				},
+				ilike(column, value) {
+					filters.push({ type: 'ilike', column, value });
+					return builder;
+				},
 				is(column, value) {
 					filters.push({ type: 'is', column, value });
 					return builder;
@@ -360,6 +814,10 @@ function createDomainSupabaseStub(initialTables = {}, options = {}) {
 				},
 				limit(count) {
 					limitCount = count;
+					return builder;
+				},
+				range(from, to) {
+					rangeSpec = { from, to };
 					return builder;
 				},
 				maybeSingle() {
@@ -1765,28 +2223,172 @@ test('createDomainPaymentIntentForGroup and createDomainCheckoutForGroup share d
 		(/** @type {any} */ err) => err?.status === 500 && /PUBLIC_URL_BASE/.test(err?.message || '')
 	);
 
-	// 8. Missing RPC (PGRST202) falls back cleanly, while POST /domains/checkout enforces bounded JSON body (413).
-	supabase.rpc = async () => ({
-		data: null,
-		error: Object.assign(
-			new Error('Could not find the function public.admit_group_site_domain_checkout'),
-			{
-				code: 'PGRST202'
-			}
-		)
+	// 8. Missing RPC (PGRST202 / 42883) or missing schema (42P01 / PGRST205) fails closed with HTTP 503
+	// before creating any Stripe Customer, PaymentIntent, or Hosted Checkout Session, while checkout routes enforce bounded JSON body (413).
+	const stripeCallsBeforeSkew = callLog.length;
+	for (const missingCode of ['PGRST202', '42883', '42P01', 'PGRST205']) {
+		supabase.rpc = async () => ({
+			data: null,
+			error: Object.assign(new Error(`Database schema/RPC unavailable (${missingCode})`), {
+				code: missingCode
+			})
+		});
+		const skewPi = await createDomainPaymentIntentForGroup({
+			serviceSupabase: supabase,
+			group,
+			userId: 'user-1',
+			payload: {
+				domain: 'deploy-skew.bike',
+				contactInformation: validContact
+			},
+			url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+			deps
+		});
+		assert.equal(skewPi.ok, false);
+		assert.equal(skewPi.status, 503);
+		assert.match(skewPi.error, /temporarily unavailable while a database update finishes/i);
+
+		await assert.rejects(
+			() =>
+				createDomainCheckoutForGroup({
+					serviceSupabase: supabase,
+					group,
+					userId: 'user-1',
+					payload: {
+						domain: 'deploy-skew.bike',
+						contactInformation: validContact
+					},
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps
+				}),
+			(/** @type {any} */ err) =>
+				err?.status === 503 &&
+				/temporarily unavailable while a database update finishes/i.test(err?.message || '')
+		);
+	}
+	assert.equal(
+		callLog.length,
+		stripeCallsBeforeSkew,
+		'expected zero Stripe API calls when checkout admission RPC fails closed with 503'
+	);
+
+	// Route-level 503 on both checkout endpoints when RPC is missing (PGRST202).
+	const quoteStubServer = http.createServer((req, res) => {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(
+			JSON.stringify({
+				years: 1,
+				purchasePrice: 14,
+				renewalPrice: 14,
+				transferPrice: 14
+			})
+		);
 	});
-	const fallbackPi = await createDomainPaymentIntentForGroup({
-		serviceSupabase: supabase,
-		group,
-		userId: 'user-1',
-		payload: {
-			domain: 'fallback-rollout.bike',
+	await new Promise((resolve) => quoteStubServer.listen(0, '127.0.0.1', () => resolve(null)));
+	const quoteStubAddress = /** @type {import('node:net').AddressInfo} */ (
+		quoteStubServer.address()
+	);
+	const prevVercelToken = process.env.VERCEL_API_TOKEN;
+	const prevVercelBase = process.env.VERCEL_API_BASE_URL;
+	process.env.VERCEL_API_TOKEN = 'vercel-placeholder';
+	process.env.VERCEL_API_BASE_URL = `http://127.0.0.1:${quoteStubAddress.port}`;
+	try {
+		__setMockGroupSiteAuth({
+			ok: true,
+			userId: 'user-1',
+			group,
+			serviceSupabase: supabase
+		});
+		supabase.rpc = async () => ({
+			data: null,
+			error: Object.assign(
+				new Error('Could not find the function public.admit_group_site_domain_checkout'),
+				{ code: 'PGRST202' }
+			)
+		});
+		const validCheckoutBody = JSON.stringify({
+			domain: 'deploy-skew.bike',
 			contactInformation: validContact
-		},
-		url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
-		deps
+		});
+		const checkoutSkewRouteRes = await postCreateDomainCheckout(
+			/** @type {any} */ ({
+				cookies: {},
+				params: { slug: 'desert-spokes' },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+				request: new Request('https://3fp.org/api/groups/desert-spokes/domains/checkout', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: validCheckoutBody
+				})
+			})
+		);
+		assert.equal(checkoutSkewRouteRes.status, 503);
+		const piSkewRouteRes = await postCreatePaymentIntent(
+			/** @type {any} */ ({
+				cookies: {},
+				params: { slug: 'desert-spokes' },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				request: new Request(
+					'https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: validCheckoutBody
+					}
+				)
+			})
+		);
+		assert.equal(piSkewRouteRes.status, 503);
+		assert.equal(callLog.length, stripeCallsBeforeSkew);
+	} finally {
+		if (prevVercelToken === undefined) delete process.env.VERCEL_API_TOKEN;
+		else process.env.VERCEL_API_TOKEN = prevVercelToken;
+		if (prevVercelBase === undefined) delete process.env.VERCEL_API_BASE_URL;
+		else process.env.VERCEL_API_BASE_URL = prevVercelBase;
+		await new Promise((resolve) => quoteStubServer.close(() => resolve(null)));
+	}
+
+	// Route-level 503 mapping when table schema is not yet applied (42P01 / PGRST205).
+	const missingSchemaSupabase = {
+		from() {
+			const missingErr = Object.assign(new Error('relation "group_site_domains" does not exist'), {
+				code: '42P01'
+			});
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				maybeSingle: async () => ({ data: null, error: missingErr })
+			};
+		}
+	};
+	__setMockGroupSiteAuth({
+		ok: true,
+		userId: 'user-1',
+		group,
+		serviceSupabase: missingSchemaSupabase
 	});
-	assert.equal(fallbackPi.ok, true);
+	const billingPortalSkewRes = await postBillingPortal(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes', domain: 'desertspokes.bike' },
+			url: new URL(
+				'https://3fp.org/api/groups/desert-spokes/domains/desertspokes.bike/billing-portal'
+			),
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/desertspokes.bike/billing-portal',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: '{}'
+				}
+			)
+		})
+	);
+	assert.equal(billingPortalSkewRes.status, 503);
 
 	__setMockGroupSiteAuth({
 		ok: true,
@@ -1814,6 +2416,26 @@ test('createDomainPaymentIntentForGroup and createDomainCheckoutForGroup share d
 		})
 	);
 	assert.equal(oversizedCheckoutRes.status, 413);
+
+	const oversizedPiRes = await postCreatePaymentIntent(
+		/** @type {any} */ ({
+			cookies: {},
+			params: { slug: 'desert-spokes' },
+			url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+			request: new Request(
+				'https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent',
+				{
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'Content-Length': String(Buffer.byteLength(oversizedCheckoutBody))
+					},
+					body: oversizedCheckoutBody
+				}
+			)
+		})
+	);
+	assert.equal(oversizedPiRes.status, 413);
 });
 
 test('finalizeDomainOrderByPaymentIntentId propagates DB errors, marks canceled intents cancelled without clobbering replaced intents, and recovers partial registrar fulfillments without buying twice', async () => {
@@ -3185,6 +3807,8 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 		let orderSpec = null;
 		/** @type {number | null} */
 		let limitCount = null;
+		/** @type {{ from: number, to: number } | null} */
+		let rangeSpec = null;
 		/** @type {'select' | 'insert' | 'update' | 'upsert' | 'delete'} */
 		let mode = 'select';
 		/** @type {any} */
@@ -3199,6 +3823,7 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 				assert.match(filter.column, /^[a-z0-9_]+$/);
 				const colRef = `${alias}.${filter.column}`;
 				if (filter.type === 'eq') return `${colRef} = ${pgSqlLiteral(filter.value)}`;
+				if (filter.type === 'ilike') return `${colRef} ILIKE ${pgSqlLiteral(filter.value)}`;
 				if (filter.type === 'is') {
 					if (filter.value === null) return `${colRef} IS NULL`;
 					return `${colRef} IS ${filter.value ? 'TRUE' : 'FALSE'}`;
@@ -3241,7 +3866,12 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 					const orderSql = orderSpec
 						? `ORDER BY t.${orderSpec.column} ${orderSpec.ascending ? 'ASC' : 'DESC'}`
 						: '';
-					const limitSql = limitCount !== null ? `LIMIT ${Number(limitCount)}` : '';
+					const limitSql =
+						rangeSpec !== null
+							? `LIMIT ${Math.max(0, Number(rangeSpec.to) - Number(rangeSpec.from) + 1)} OFFSET ${Math.max(0, Number(rangeSpec.from))}`
+							: limitCount !== null
+								? `LIMIT ${Number(limitCount)}`
+								: '';
 					sql = `
 						WITH selected AS (
 							SELECT t.* FROM public.${tableName} AS t
@@ -3366,6 +3996,10 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 				filters.push({ type: 'eq', column, value });
 				return builder;
 			},
+			ilike(/** @type {string} */ column, /** @type {any} */ value) {
+				filters.push({ type: 'ilike', column, value });
+				return builder;
+			},
 			is(/** @type {string} */ column, /** @type {any} */ value) {
 				filters.push({ type: 'is', column, value });
 				return builder;
@@ -3389,6 +4023,10 @@ const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 			},
 			limit(/** @type {number} */ count) {
 				limitCount = count;
+				return builder;
+			},
+			range(/** @type {number} */ from, /** @type {number} */ to) {
+				rangeSpec = { from, to };
 				return builder;
 			},
 			async maybeSingle() {
@@ -5288,7 +5926,7 @@ test(
 			const buyMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/buy$/);
 			if (method === 'POST' && buyMatch) {
 				const domain = decodeURIComponent(buyMatch[1]);
-				const nowMs = Date.parse('2026-11-30T18:00:10.000Z');
+				const nowMs = Date.now() + 2_000;
 				wireBoughtDomains[domain] = {
 					boughtAt: nowMs,
 					expiresAt: nowMs + 365 * 24 * 60 * 60 * 1000
@@ -5478,7 +6116,8 @@ test(
 			// 2. Simulate payment success on connected account, then crash after @vercel/sdk buySingleDomain before vercel_order_id saves.
 			wireIntents[createdPi.paymentIntentId].status = 'succeeded';
 			wireIntents[createdPi.paymentIntentId].amount_received = createdPi.order.total_cents;
-			const t0 = new Date('2026-11-30T18:00:00.000Z');
+			const createdAtMs = Date.parse(String(createdPi.order.created_at || ''));
+			const t0 = new Date((Number.isFinite(createdAtMs) ? createdAtMs : Date.now()) + 1_000);
 			await assert.rejects(
 				() =>
 					finalizeDomainOrderByPaymentIntentId({
@@ -5530,9 +6169,10 @@ test(
 			if (!unpurchasedPi.ok) return;
 			wireIntents[unpurchasedPi.paymentIntentId].status = 'succeeded';
 			wireIntents[unpurchasedPi.paymentIntentId].amount_received = unpurchasedPi.order.total_cents;
+			const staleWireIso = new Date(t0.getTime() - 10 * 60 * 1000).toISOString();
 			runPgSqlSync(
 				testDbUrl,
-				`update public.group_site_domain_orders set status = 'registering', paid_at = '2026-11-30T17:50:00Z', updated_at = '2026-11-30T17:50:00Z' where id = '${unpurchasedPi.order.id}';`
+				`update public.group_site_domain_orders set status = 'registering', paid_at = '${staleWireIso}', updated_at = '${staleWireIso}' where id = '${unpurchasedPi.order.id}';`
 			);
 
 			const wireRefundOutcome = await recoverOrRefundDomainOrder({
@@ -5590,3 +6230,1516 @@ test(
 		}
 	}
 );
+
+test(
+	'PostgreSQL 17 pre-migration fail-closed concurrency: simultaneous first checkout requests fail closed (503) with zero rows or Stripe writes when RPC and unique index are absent',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_premig_skew_${process.pid}`;
+
+		runPgSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runPgSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-4000-8000-000000000701';
+		const userId = '00000000-0000-4000-8000-000000000702';
+		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+
+			runPgSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct-premig-main', true);
+				`
+			);
+
+			const preState = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`
+					select json_build_object(
+						'has_rpc', to_regprocedure('public.admit_group_site_domain_checkout(jsonb)') is not null,
+						'has_uidx', exists (
+							select 1
+							from pg_indexes
+							where schemaname = 'public'
+								and tablename = 'group_site_domain_orders'
+								and indexname = 'group_site_domain_orders_active_checkout_uidx'
+						)
+					)::text;
+					`
+				)
+			);
+			assert.equal(preState.has_rpc, false, 'admit_group_site_domain_checkout RPC must be absent');
+			assert.equal(preState.has_uidx, false, 'active checkout unique index must be absent');
+
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl);
+			let stripeCalls = 0;
+			const skewDeps = {
+				getDomainPriceQuote: async () => ({
+					years: 1,
+					purchasePriceCents: 1400,
+					renewalPriceCents: 1400
+				}),
+				resolvePublicBaseUrl: () => 'https://3fp.org',
+				getStripeClient: () => ({
+					customers: {
+						async create() {
+							stripeCalls += 1;
+							return { id: 'cus-unexpected' };
+						}
+					},
+					paymentIntents: {
+						async create() {
+							stripeCalls += 1;
+							return { id: 'pi-unexpected', client_secret: 'intent-ref-unexpected' };
+						}
+					},
+					checkout: {
+						sessions: {
+							async create() {
+								stripeCalls += 1;
+								return { id: 'cs-unexpected', url: 'https://checkout.stripe.com/pay/unexpected' };
+							}
+						}
+					}
+				})
+			};
+
+			const contactAlt = { ...validContact, email: 'second@desertspokes.org' };
+			const [piA, piB, csC] = await Promise.allSettled([
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'premig-race.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: skewDeps
+				}),
+				createDomainPaymentIntentForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'premig-race.bike', contactInformation: contactAlt },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+					deps: skewDeps
+				}),
+				createDomainCheckoutForGroup({
+					serviceSupabase: pgSupabase,
+					group,
+					userId,
+					payload: { domain: 'premig-race.bike', contactInformation: validContact },
+					url: new URL('https://3fp.org/api/groups/desert-spokes/domains/checkout'),
+					deps: skewDeps
+				})
+			]);
+
+			assert.equal(piA.status, 'fulfilled');
+			assert.equal(piB.status, 'fulfilled');
+			if (piA.status === 'fulfilled') {
+				assert.equal(piA.value.ok, false);
+				assert.equal(piA.value.status, 503);
+			}
+			if (piB.status === 'fulfilled') {
+				assert.equal(piB.value.ok, false);
+				assert.equal(piB.value.status, 503);
+			}
+			assert.equal(csC.status, 'rejected');
+			if (csC.status === 'rejected') {
+				assert.equal(/** @type {any} */ (csC.reason)?.status, 503);
+			}
+			assert.equal(stripeCalls, 0, 'expected zero Stripe writes on fail-closed pre-migration skew');
+
+			const orderRowCount = Number(
+				runPgSqlSync(testDbUrl, `select count(*) from public.group_site_domain_orders;`)
+			);
+			assert.equal(
+				orderRowCount,
+				0,
+				'concurrent first requests must never insert payable rows when RPC and unique index are absent'
+			);
+		} finally {
+			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);
+
+test(
+	'PostgreSQL 17 quote-stability & webhook retry: aborted competing admissions never reprice issued intents in place, old client secret confirms at original quote, and exact amount mismatch rejects both undercharges and overcharges',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_quote_stability_${process.pid}`;
+
+		runPgSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runPgSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-4000-8000-000000000711';
+		const userId = '00000000-0000-4000-8000-000000000712';
+		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+			const checkoutAdmissionMigrationSql = fs.readFileSync(
+				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'utf8'
+			);
+
+			runPgSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				${checkoutAdmissionMigrationSql}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct-quote-main', true);
+				`
+			);
+
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl);
+
+			let currentBasePriceCents = 1400;
+			/** @type {string | null} */
+			let abortRetrieveOnceError = null;
+			let confirmOldSecretDuringCancelOnce = false;
+			let failFirstAttachForWebhookRetry = true;
+			let buyCount = 0;
+			/** @type {any[]} */
+			const updateIntentCalls = [];
+			/** @type {Record<string, any>} */
+			const intents = {};
+			/** @type {Record<string, any>} */
+			const customers = {};
+			let seq = 1;
+
+			const stripeDouble = {
+				customers: {
+					async create(/** @type {any} */ params) {
+						const id = `cus_q_${seq++}`;
+						customers[id] = { id, ...params };
+						return customers[id];
+					},
+					async update(/** @type {string} */ id, /** @type {any} */ params) {
+						customers[id] = { ...(customers[id] || { id }), ...params };
+						return customers[id];
+					}
+				},
+				paymentIntents: {
+					async create(/** @type {any} */ params) {
+						const id = `pi_q_${seq++}`;
+						intents[id] = {
+							id,
+							status: 'requires_payment_method',
+							amount: params.amount,
+							amount_received: 0,
+							amount_refunded: 0,
+							currency: params.currency || 'usd',
+							customer: params.customer,
+							payment_method: 'pm_q_card',
+							client_secret: `intent-ref-${id}`,
+							metadata: params.metadata
+						};
+						return intents[id];
+					},
+					async retrieve(/** @type {string} */ id) {
+						if (abortRetrieveOnceError) {
+							const msg = abortRetrieveOnceError;
+							abortRetrieveOnceError = null;
+							const err = /** @type {any} */ (new Error(msg));
+							err.statusCode = 503;
+							throw err;
+						}
+						return intents[id];
+					},
+					async update(/** @type {string} */ id, /** @type {any} */ params) {
+						updateIntentCalls.push({ id, params });
+						intents[id] = { ...intents[id], ...params };
+						return intents[id];
+					},
+					async cancel(/** @type {string} */ id) {
+						if (confirmOldSecretDuringCancelOnce) {
+							confirmOldSecretDuringCancelOnce = false;
+							intents[id] = {
+								...intents[id],
+								status: 'succeeded',
+								amount_received: intents[id].amount
+							};
+							throw new Error('Cannot cancel a succeeded PaymentIntent');
+						}
+						if (intents[id]?.status === 'succeeded') {
+							throw new Error('Cannot cancel a succeeded PaymentIntent');
+						}
+						intents[id] = { ...intents[id], status: 'canceled' };
+						return intents[id];
+					}
+				},
+				checkout: {
+					sessions: {
+						async retrieve(/** @type {string} */ id) {
+							return {
+								id,
+								status: 'complete',
+								payment_status: 'paid',
+								amount_total: 2999,
+								currency: 'usd',
+								metadata: {
+									context: 'group_site_domain_order',
+									group_id: groupId,
+									domain: 'quote-race.bike'
+								}
+							};
+						}
+					}
+				}
+			};
+
+			/** @type {Record<string, any> | null} */
+			let boughtRegistrarDomain = null;
+			const deps = {
+				getDomainPriceQuote: async () => ({
+					years: 1,
+					purchasePriceCents: currentBasePriceCents,
+					renewalPriceCents: currentBasePriceCents
+				}),
+				resolvePublicBaseUrl: () => 'https://3fp.org',
+				getStripeClient: () => stripeDouble,
+				buyDomainWithVercel: async (/** @type {{ domain: string }} */ { domain }) => {
+					buyCount += 1;
+					const nowMs = Date.now();
+					boughtRegistrarDomain = {
+						id: `dom_${domain}`,
+						name: domain,
+						boughtAt: nowMs,
+						expiresAt: nowMs + 365 * 24 * 60 * 60 * 1000,
+						renew: true,
+						verified: true
+					};
+					return { orderId: 'vord-quote-1' };
+				},
+				getVercelDomainOrder: async () => ({ status: 'completed' }),
+				getVercelDomain: async () => boughtRegistrarDomain,
+				getVercelDomainAvailability: async () => ({ available: !boughtRegistrarDomain }),
+				addDomainToMicrositeProject: async (/** @type {string} */ domain) => {
+					if (failFirstAttachForWebhookRetry) {
+						failFirstAttachForWebhookRetry = false;
+						throw new Error('Transient microsite attach timeout on initial webhook');
+					}
+					return { name: domain, verified: true, verification: [] };
+				},
+				getDomainConfigForProject: async () => ({ misconfigured: false }),
+				autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+				sendEmail: async () => ({ ok: true })
+			};
+
+			// 1. Issue initial PaymentIntent at $14 base quote (1565 total cents).
+			const issued = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'quote-race.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps
+			});
+			assert.equal(issued.ok, true);
+			if (!issued.ok) return;
+			const initialPiId = issued.paymentIntentId;
+			const initialClientSecret = issued.clientSecret;
+			assert.equal(initialClientSecret, `intent-ref-${initialPiId}`);
+			assert.equal(intents[initialPiId].amount, 1565);
+			assert.equal(issued.order.total_cents, 1565);
+
+			// 2. Competing admission arrives with a higher quote ($24 base) and aborts after DB admission
+			// (before Stripe replacement completes): neither PostgreSQL total_cents nor Stripe PI amount changes.
+			currentBasePriceCents = 2400;
+			abortRetrieveOnceError = 'Stripe retrieve timeout after competing admission';
+			await assert.rejects(
+				() =>
+					createDomainPaymentIntentForGroup({
+						serviceSupabase: pgSupabase,
+						group,
+						userId,
+						payload: {
+							domain: 'quote-race.bike',
+							contactInformation: { ...validContact, email: 'competing@desertspokes.org' }
+						},
+						url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+						deps
+					}),
+				/Stripe retrieve timeout/
+			);
+			assert.equal(updateIntentCalls.length, 0, 'must never reprice an issued intent in place');
+			assert.equal(intents[initialPiId].amount, 1565, 'Stripe intent retains original 1565 amount');
+
+			const rowAfterAbort1 = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select row_to_json(t)::text from public.group_site_domain_orders t where id = '${issued.order.id}';`
+				)
+			);
+			assert.equal(rowAfterAbort1.total_cents, 1565, 'DB order retains original 1565 quote');
+			assert.equal(rowAfterAbort1.base_price_cents, 1400);
+			assert.equal(rowAfterAbort1.stripe_payment_intent_id, initialPiId);
+
+			// 3. Another competing admission arrives with a lower quote ($10 base) right as the user confirms
+			// the old client secret at 1565 cents: competing admission aborts with 409 without mutating amount or DB quote.
+			currentBasePriceCents = 1000;
+			confirmOldSecretDuringCancelOnce = true;
+			const abortedOnConfirmRace = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'quote-race.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps
+			});
+			assert.equal(abortedOnConfirmRace.ok, false);
+			assert.equal(abortedOnConfirmRace.status, 409);
+			assert.equal(updateIntentCalls.length, 0);
+			assert.equal(intents[initialPiId].status, 'succeeded');
+			assert.equal(intents[initialPiId].amount, 1565);
+			assert.equal(intents[initialPiId].amount_received, 1565);
+
+			// 4. First finalization attempt buys domain (`vord-quote-1`) and fails transiently during attach;
+			// subsequent Stripe webhook retry completes registration cleanly without buying twice!
+			const firstFinalize = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: initialPiId,
+				deps
+			});
+			assert.equal(firstFinalize.ok, false);
+			assert.equal(buyCount, 1);
+
+			const webhookRetry = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				paymentIntentId: initialPiId,
+				deps
+			});
+			assert.equal(webhookRetry.ok, true);
+			assert.equal(webhookRetry.reason, 'registered');
+			assert.equal(buyCount, 1, 'webhook retry must not purchase domain a second time');
+			assert.equal(webhookRetry.order.status, 'registered');
+			assert.equal(webhookRetry.order.total_cents, 1565);
+
+			// 5. Verify exact amount check rejects BOTH overcharges (> total_cents) and undercharges (< total_cents)
+			// across PaymentIntent finalization, Checkout Session finalization, and recovery payment verification.
+			currentBasePriceCents = 1400;
+			const mismatchOrder = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'amount-guard.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps
+			});
+			assert.equal(mismatchOrder.ok, true);
+			if (!mismatchOrder.ok) return;
+			const mismatchPiId = mismatchOrder.paymentIntentId;
+
+			// Overcharge on PaymentIntent (2500 > 1576) -> rejected with 400 intent_amount_mismatch.
+			intents[mismatchPiId].status = 'succeeded';
+			intents[mismatchPiId].amount = 2500;
+			intents[mismatchPiId].amount_received = 2500;
+			const overchargePiRes = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: mismatchPiId,
+				deps
+			});
+			assert.equal(overchargePiRes.ok, false);
+			assert.equal(overchargePiRes.status, 400);
+			assert.equal(overchargePiRes.reason, 'intent_amount_mismatch');
+
+			// Undercharge on PaymentIntent (1200 < 1576) -> rejected with 400 intent_amount_mismatch.
+			intents[mismatchPiId].amount = 1200;
+			intents[mismatchPiId].amount_received = 1200;
+			const underchargePiRes = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				paymentIntentId: mismatchPiId,
+				deps
+			});
+			assert.equal(underchargePiRes.ok, false);
+			assert.equal(underchargePiRes.status, 400);
+			assert.equal(underchargePiRes.reason, 'intent_amount_mismatch');
+
+			// Overcharge on Checkout Session (2999 > 1576) -> rejected with 400 intent_amount_mismatch.
+			runPgSqlSync(
+				testDbUrl,
+				`update public.group_site_domain_orders set stripe_checkout_session_id = 'cs_overcharge_1', stripe_payment_intent_id = null where id = '${mismatchOrder.order.id}';`
+			);
+			const overchargeCsRes = await finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: pgSupabase,
+				groupId,
+				sessionId: 'cs_overcharge_1',
+				deps: {
+					...deps,
+					getStripeClient: () => ({
+						...stripeDouble,
+						checkout: {
+							sessions: {
+								async retrieve(/** @type {string} */ id) {
+									return {
+										id,
+										status: 'complete',
+										payment_status: 'paid',
+										amount_total: 2999,
+										currency: 'usd',
+										metadata: {
+											context: 'group_site_domain_order',
+											group_id: groupId,
+											domain: 'amount-guard.bike'
+										}
+									};
+								}
+							}
+						}
+					})
+				}
+			});
+			assert.equal(overchargeCsRes.ok, false);
+			assert.equal(overchargeCsRes.status, 400);
+			assert.equal(overchargeCsRes.reason, 'intent_amount_mismatch');
+		} finally {
+			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);
+
+test(
+	'PostgreSQL 17 legacy duplicate rollout, fail-closed migration, cancelled-row webhook rejection with auto-refund, activity, and rollback',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+		const dbName = `domain_orders_legacy_rollout_${process.pid}`;
+
+		runPgSqlSync(
+			accountingTestDatabaseUrl,
+			fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+		);
+		runPgSqlSync(accountingTestDatabaseUrl, `create database ${dbName}`);
+		parsedDbUrl.pathname = `/${dbName}`;
+		const testDbUrl = parsedDbUrl.toString();
+
+		const groupId = '00000000-0000-4000-8000-000000000721';
+		const userId = '00000000-0000-4000-8000-000000000722';
+		const group = { id: groupId, slug: 'desert-spokes', name: 'Desert Spokes' };
+
+		// Domain 1: open duplicate legacy rows (live PI + live PI + live CS + 2 pointerless quoted rows)
+		const openKeepId = '00000000-0000-4000-8000-000000000801';
+		const openDupPiId = '00000000-0000-4000-8000-000000000802';
+		const openDupCsId = '00000000-0000-4000-8000-000000000803';
+		const openQuotedOldId = '00000000-0000-4000-8000-000000000804';
+		const openQuotedNewId = '00000000-0000-4000-8000-000000000805';
+
+		// Domain 2: payment-during-rollout (two duplicate payable rows both get paid on Stripe!)
+		const rolloutPaidWinnerId = '00000000-0000-4000-8000-000000000811';
+		const rolloutPaidRaceLoserId = '00000000-0000-4000-8000-000000000812';
+
+		// Domain 3: demoted cancelled duplicate rows that later receive late Stripe webhooks
+		const lateKeepId = '00000000-0000-4000-8000-000000000821';
+		const lateCancelledPiRowId = '00000000-0000-4000-8000-000000000822';
+		const lateCancelledCsRowId = '00000000-0000-4000-8000-000000000823';
+
+		// Domain 4: in-flight processing duplicate row during rollout
+		const inflightProcRowId = '00000000-0000-4000-8000-000000000831';
+		const inflightOtherRowId = '00000000-0000-4000-8000-000000000832';
+
+		try {
+			const baselineLines = fs
+				.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+				.split('\n');
+			const domainSchemaStart = baselineLines.findIndex((line) =>
+				line.startsWith('create table if not exists public.group_site_domains (')
+			);
+			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+			const checkoutAdmissionMigrationSql = fs.readFileSync(
+				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'utf8'
+			);
+
+			runPgSqlSync(
+				testDbUrl,
+				`
+				create schema if not exists extensions;
+				create extension if not exists pgcrypto with schema extensions;
+				create extension if not exists "uuid-ossp" with schema extensions;
+				create schema if not exists auth;
+				create table auth.users (id uuid primary key);
+				create table public.groups (
+					id uuid primary key default extensions.uuid_generate_v4(),
+					name text not null,
+					slug text not null unique,
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now())
+				);
+				create table public.donation_accounts (
+					id text primary key,
+					stripe_account_id text,
+					charges_enabled boolean not null default false
+				);
+				${domainDdl}
+				insert into auth.users (id) values ('${userId}');
+				insert into public.groups (id, name, slug) values ('${groupId}', 'Desert Spokes', 'desert-spokes');
+				insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+					values ('main', 'acct-rollout-main', true);
+
+				insert into public.group_site_domain_orders (
+					id, group_id, requested_domain, status, years, currency,
+					base_price_cents, markup_cents, stripe_fee_cents, total_cents,
+					contact_information, stripe_connected_account_id,
+					stripe_payment_intent_id, stripe_checkout_session_id,
+					receipt_email, created_at, updated_at
+				) values
+					('${openKeepId}', '${groupId}', 'dup-open.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_open_keep', null, 'maya@desertspokes.org', '2026-11-30T10:05:00Z', '2026-11-30T10:05:00Z'),
+					('${openDupPiId}', '${groupId}', 'DUP-OPEN.BIKE', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_open_dup', null, 'maya@desertspokes.org', '2026-11-30T10:02:00Z', '2026-11-30T10:02:00Z'),
+					('${openDupCsId}', '${groupId}', 'dup-open.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 null, 'cs_open_dup', 'maya@desertspokes.org', '2026-11-30T10:01:00Z', '2026-11-30T10:01:00Z'),
+					('${openQuotedOldId}', '${groupId}', 'dup-open.bike', 'quoted', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 null, null, 'maya@desertspokes.org', '2026-11-30T09:50:00Z', '2026-11-30T09:50:00Z'),
+					('${openQuotedNewId}', '${groupId}', 'dup-open.bike', 'quoted', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 null, null, 'maya@desertspokes.org', '2026-11-30T09:55:00Z', '2026-11-30T09:55:00Z'),
+
+					('${rolloutPaidWinnerId}', '${groupId}', '  DUP-PAID-ROLLOUT.BIKE  ', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_rollout_winner', null, 'maya@desertspokes.org', '2026-11-30T10:10:00Z', '2026-11-30T10:10:00Z'),
+					('${rolloutPaidRaceLoserId}', '${groupId}', 'dup-paid-rollout.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_rollout_race_loser', null, 'maya@desertspokes.org', '2026-11-30T10:11:00Z', '2026-11-30T10:11:00Z'),
+
+					('${lateKeepId}', '${groupId}', 'dup-late-webhook.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_late_keep', null, 'maya@desertspokes.org', '2026-11-30T10:25:00Z', '2026-11-30T10:25:00Z'),
+					('${lateCancelledPiRowId}', '${groupId}', 'dup-late-webhook.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_late_demoted', null, 'maya@desertspokes.org', '2026-11-30T10:20:00Z', '2026-11-30T10:20:00Z'),
+					('${lateCancelledCsRowId}', '${groupId}', 'dup-late-webhook.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 null, 'cs_late_demoted', 'maya@desertspokes.org', '2026-11-30T10:19:00Z', '2026-11-30T10:19:00Z'),
+
+					('${inflightProcRowId}', '${groupId}', 'dup-inflight.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_inflight_proc', null, 'maya@desertspokes.org', '2026-11-30T10:30:00Z', '2026-11-30T10:30:00Z'),
+					('${inflightOtherRowId}', '${groupId}', 'dup-inflight.bike', 'checkout_pending', 1, 'USD',
+					 1400, 100, 76, 1576, '${JSON.stringify(validContact)}'::jsonb, 'acct-rollout-main',
+					 'pi_inflight_other', null, 'maya@desertspokes.org', '2026-11-30T10:31:00Z', '2026-11-30T10:31:00Z');
+				`
+			);
+
+			// 1. Fail-closed SQL migration check: running 20261130231500 BEFORE reconciling live Stripe pointers
+			// raises an exception and leaves all rows untouched (zero uncancelled live Stripe objects demoted).
+			assert.throws(
+				() => runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql),
+				/Cannot demote .* duplicate open group_site_domain_orders row\(s\) with unreconciled Stripe pointers/
+			);
+			const preReconcilePendingCount = Number(
+				runPgSqlSync(
+					testDbUrl,
+					`select count(*) from public.group_site_domain_orders where status in ('quoted', 'checkout_pending');`
+				)
+			);
+			assert.equal(preReconcilePendingCount, 12);
+
+			// 2. Reconcile legacy duplicate rows against Stripe, including payment-during-rollout and in-flight skip.
+			const pgSupabase = createPostgresDomainAdapter(testDbUrl);
+			/** @type {Record<string, any>} */
+			const stripePis = {
+				pi_open_keep: {
+					id: 'pi_open_keep',
+					status: 'requires_payment_method',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-open.bike'
+					}
+				},
+				pi_open_dup: {
+					id: 'pi_open_dup',
+					status: 'requires_action',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-open.bike'
+					}
+				},
+				pi_rollout_winner: {
+					id: 'pi_rollout_winner',
+					status: 'succeeded',
+					amount: 1576,
+					amount_received: 1576,
+					currency: 'usd',
+					customer: 'cus_roll_1',
+					payment_method: 'pm_roll_1',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-paid-rollout.bike'
+					}
+				},
+				// Starts requires_action on initial retrieve, then races to succeeded right when cancel() is called!
+				pi_rollout_race_loser: {
+					id: 'pi_rollout_race_loser',
+					status: 'requires_action',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					customer: 'cus_roll_2',
+					payment_method: 'pm_roll_2',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-paid-rollout.bike'
+					}
+				},
+				pi_late_keep: {
+					id: 'pi_late_keep',
+					status: 'requires_payment_method',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-late-webhook.bike'
+					}
+				},
+				pi_late_demoted: {
+					id: 'pi_late_demoted',
+					status: 'requires_payment_method',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					customer: 'cus_late_1',
+					payment_method: 'pm_late_1',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-late-webhook.bike'
+					}
+				},
+				pi_late_cs_intent: {
+					id: 'pi_late_cs_intent',
+					status: 'succeeded',
+					amount: 1576,
+					amount_received: 1576,
+					currency: 'usd',
+					customer: 'cus_late_2',
+					payment_method: 'pm_late_2',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-late-webhook.bike'
+					}
+				},
+				pi_inflight_proc: {
+					id: 'pi_inflight_proc',
+					status: 'processing',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-inflight.bike'
+					}
+				},
+				pi_inflight_other: {
+					id: 'pi_inflight_other',
+					status: 'requires_payment_method',
+					amount: 1576,
+					amount_received: 0,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-inflight.bike'
+					}
+				}
+			};
+
+			/** @type {Record<string, any>} */
+			const stripeCss = {
+				cs_open_dup: {
+					id: 'cs_open_dup',
+					status: 'open',
+					payment_status: 'unpaid',
+					amount_total: 1576,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-open.bike'
+					}
+				},
+				cs_late_demoted: {
+					id: 'cs_late_demoted',
+					status: 'open',
+					payment_status: 'unpaid',
+					amount_total: 1576,
+					currency: 'usd',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: groupId,
+						domain: 'dup-late-webhook.bike'
+					}
+				}
+			};
+
+			/** @type {any[]} */
+			const rolloutRefunds = [];
+			/** @type {string[]} */
+			const cancelledIntentIds = [];
+			/** @type {string[]} */
+			const expiredSessionIds = [];
+			/** @type {Record<string, any>} */
+			const boughtDomains = {};
+			let rolloutBuyCount = 0;
+			let failLateRefundOnce = false;
+			let nextNewSeq = 1;
+
+			const rolloutDeps = {
+				now: new Date('2026-11-30T10:40:00.000Z'),
+				getDomainPriceQuote: async () => ({
+					years: 1,
+					purchasePriceCents: 1400,
+					renewalPriceCents: 1400
+				}),
+				resolvePublicBaseUrl: () => 'https://3fp.org',
+				getStripeClient: () => ({
+					customers: {
+						async create(/** @type {any} */ params) {
+							return { id: `cus_new_${nextNewSeq++}`, ...params };
+						},
+						async update(/** @type {string} */ id, /** @type {any} */ params) {
+							return { id, ...params };
+						}
+					},
+					paymentIntents: {
+						async create(/** @type {any} */ params) {
+							const id = `pi_new_${nextNewSeq++}`;
+							stripePis[id] = {
+								id,
+								status: 'requires_payment_method',
+								client_secret: `intent-ref-${id}`,
+								...params
+							};
+							return stripePis[id];
+						},
+						async retrieve(/** @type {string} */ id) {
+							const pi = stripePis[id];
+							if (!pi) {
+								const err = /** @type {any} */ (new Error('No such payment_intent'));
+								err.code = 'resource_missing';
+								throw err;
+							}
+							const refunded = rolloutRefunds
+								.filter((r) => r.payment_intent === id && r.status === 'succeeded')
+								.reduce((sum, r) => sum + r.amount, 0);
+							return { ...pi, amount_refunded: refunded };
+						},
+						async cancel(
+							/** @type {string} */ id,
+							/** @type {any} */ _params,
+							/** @type {any} */ opts
+						) {
+							assert.equal(opts?.stripeAccount, 'acct-rollout-main');
+							if (id === 'pi_rollout_race_loser') {
+								stripePis[id] = {
+									...stripePis[id],
+									status: 'succeeded',
+									amount_received: 1576
+								};
+								throw new Error('PaymentIntent succeeded concurrently during cancel');
+							}
+							if (['succeeded', 'processing'].includes(stripePis[id]?.status)) {
+								throw new Error(`Cannot cancel ${id} in ${stripePis[id]?.status}`);
+							}
+							cancelledIntentIds.push(id);
+							stripePis[id] = { ...stripePis[id], status: 'canceled' };
+							return stripePis[id];
+						}
+					},
+					checkout: {
+						sessions: {
+							async retrieve(/** @type {string} */ id) {
+								const cs = stripeCss[id];
+								if (!cs) {
+									const err = /** @type {any} */ (new Error('No such checkout.session'));
+									err.code = 'resource_missing';
+									throw err;
+								}
+								return cs;
+							},
+							async expire(
+								/** @type {string} */ id,
+								/** @type {any} */ _params,
+								/** @type {any} */ opts
+							) {
+								assert.equal(opts?.stripeAccount, 'acct-rollout-main');
+								expiredSessionIds.push(id);
+								stripeCss[id] = { ...stripeCss[id], status: 'expired' };
+								return stripeCss[id];
+							}
+						}
+					},
+					refunds: {
+						async list(/** @type {{ payment_intent: string }} */ { payment_intent }) {
+							if (failLateRefundOnce) {
+								failLateRefundOnce = false;
+								const err = /** @type {any} */ (
+									new Error('Stripe refunds.list 503 during late webhook')
+								);
+								err.statusCode = 503;
+								throw err;
+							}
+							return {
+								has_more: false,
+								data: rolloutRefunds.filter((r) => r.payment_intent === payment_intent)
+							};
+						},
+						async create(/** @type {any} */ params, /** @type {any} */ opts) {
+							const created = {
+								id: `re_rollout_${rolloutRefunds.length + 1}`,
+								status: 'succeeded',
+								payment_intent: params.payment_intent,
+								amount: params.amount,
+								reason: params.reason,
+								stripeAccount: opts?.stripeAccount
+							};
+							rolloutRefunds.push(created);
+							return created;
+						}
+					}
+				}),
+				buyDomainWithVercel: async (/** @type {{ domain: string }} */ { domain }) => {
+					rolloutBuyCount += 1;
+					const boughtMs = Date.parse('2026-11-30T10:40:01.000Z');
+					boughtDomains[domain] = {
+						id: `dom_${domain}`,
+						name: domain,
+						boughtAt: boughtMs,
+						expiresAt: boughtMs + 365 * 24 * 60 * 60 * 1000,
+						renew: true,
+						verified: true
+					};
+					return { orderId: `vord-rollout-${rolloutBuyCount}` };
+				},
+				getVercelDomainOrder: async () => ({ status: 'completed' }),
+				getVercelDomain: async (/** @type {string} */ domain) => boughtDomains[domain] || null,
+				getVercelDomainAvailability: async (/** @type {string} */ domain) => ({
+					available: !boughtDomains[domain]
+				}),
+				addDomainToMicrositeProject: async (/** @type {string} */ domain) => ({
+					name: domain,
+					verified: true,
+					verification: []
+				}),
+				getDomainConfigForProject: async () => ({ misconfigured: false }),
+				autoProvisionEmailSenderForRegisteredDomain: async () => ({ ok: true }),
+				sendEmail: async () => ({ ok: true })
+			};
+
+			// First reconciliation sweep (pageSize=3 exercises multi-page .range() pagination!):
+			// - dup-open.bike: cancels pi_open_dup + expires cs_open_dup + demotes both quoted rows, keeps pi_open_keep
+			// - dup-paid-rollout.bike: finalizes pi_rollout_winner -> registered, catches pi_rollout_race_loser succeeding during cancel -> refunds duplicate!
+			// - dup-late-webhook.bike: cancels pi_late_demoted + expires cs_late_demoted, keeps pi_late_keep
+			// - dup-inflight.bike: skips pi_inflight_proc (processing) and cancels pi_inflight_other
+			const sweep1 = await reconcileLegacyDuplicateDomainCheckoutOrders({
+				serviceSupabase: pgSupabase,
+				pageSize: 3,
+				deps: rolloutDeps
+			});
+			assert.equal(sweep1.scanned, 12);
+			assert.equal(sweep1.failed, 0);
+			assert.equal(sweep1.skippedInFlight, 1);
+			assert.equal(sweep1.paidFinalized, 2);
+			assert.equal(
+				sweep1.refunded,
+				1,
+				'duplicate paid-during-rollout order refunded automatically'
+			);
+			assert.equal(rolloutBuyCount, 1, 'dup-paid-rollout.bike purchased exactly once');
+			assert.ok(cancelledIntentIds.includes('pi_open_dup'));
+			assert.ok(cancelledIntentIds.includes('pi_late_demoted'));
+			assert.ok(cancelledIntentIds.includes('pi_inflight_other'));
+			assert.ok(!cancelledIntentIds.includes('pi_open_keep'));
+			assert.ok(!cancelledIntentIds.includes('pi_inflight_proc'));
+			assert.ok(expiredSessionIds.includes('cs_open_dup'));
+			assert.ok(expiredSessionIds.includes('cs_late_demoted'));
+
+			// Once pi_inflight_proc finishes processing -> canceled on Stripe, only <= 1 open row per (group, domain) remains,
+			// so migration 20261130231500 now applies cleanly!
+			stripePis.pi_inflight_proc.status = 'canceled';
+			runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql);
+
+			const postMigState = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`
+					select json_build_object(
+						'open_keep_status', (select status from public.group_site_domain_orders where id = '${openKeepId}'),
+						'open_dup_pi_status', (select status from public.group_site_domain_orders where id = '${openDupPiId}'),
+						'open_dup_cs_status', (select status from public.group_site_domain_orders where id = '${openDupCsId}'),
+						'rollout_winner_status', (select status from public.group_site_domain_orders where id = '${rolloutPaidWinnerId}'),
+						'rollout_loser_status', (select status from public.group_site_domain_orders where id = '${rolloutPaidRaceLoserId}'),
+						'backup_rows', (select count(*) from public.group_site_domain_orders_duplicate_pending_backup_20261130),
+						'registered_events', (select count(*) from public.group_site_domain_events where event_type = 'domain_order_registered'),
+						'refunded_events', (select count(*) from public.group_site_domain_events where event_type = 'domain_order_refunded')
+					)::text;
+					`
+				)
+			);
+			assert.equal(postMigState.open_keep_status, 'checkout_pending');
+			assert.equal(postMigState.open_dup_pi_status, 'cancelled');
+			assert.equal(postMigState.open_dup_cs_status, 'cancelled');
+			assert.equal(postMigState.rollout_winner_status, 'registered');
+			assert.equal(postMigState.rollout_loser_status, 'refunded');
+			assert.equal(postMigState.backup_rows, 7);
+			assert.equal(postMigState.registered_events, 1);
+			assert.equal(postMigState.refunded_events, 1);
+
+			// 3. Late payment webhooks arriving on demoted status='cancelled' rows NEVER claim registrar fulfillment:
+			//    - First webhook hits transient 503 on refunds.list -> persists cancelled_checkout_auto_refund + refund_pending and throws for webhook 500 retry.
+			//    - Webhook retry + POST /finalize-payment-intent returns 409 order_cancelled and refunds the payment on the connected account!
+			stripePis.pi_late_demoted.status = 'succeeded';
+			stripePis.pi_late_demoted.amount_received = 1576;
+			failLateRefundOnce = true;
+			await assert.rejects(
+				() =>
+					finalizeDomainOrderByPaymentIntentId({
+						serviceSupabase: pgSupabase,
+						paymentIntentId: 'pi_late_demoted',
+						deps: rolloutDeps
+					}),
+				/503 during late webhook/
+			);
+			assert.equal(rolloutBuyCount, 1, 'cancelled row must never purchase domain');
+
+			const lateRetryRes = await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				paymentIntentId: 'pi_late_demoted',
+				deps: rolloutDeps
+			});
+			assert.equal(lateRetryRes.ok, false);
+			assert.equal(lateRetryRes.status, 409);
+			assert.equal(lateRetryRes.reason, 'order_cancelled');
+			assert.equal(lateRetryRes.action, 'refunded');
+			assert.equal(lateRetryRes.order.status, 'refunded');
+			assert.equal(rolloutBuyCount, 1);
+
+			// Route-level POST /finalize-payment-intent also surfaces 409 on cancelled order.
+			__setMockGroupSiteAuth({
+				ok: true,
+				userId,
+				group,
+				serviceSupabase: pgSupabase
+			});
+			const finalizeCancelledRouteRes = await postFinalizePaymentIntent(
+				/** @type {any} */ ({
+					cookies: {},
+					params: { slug: 'desert-spokes' },
+					fetch: globalThis.fetch,
+					request: new Request(
+						'https://3fp.org/api/groups/desert-spokes/domains/finalize-payment-intent',
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ paymentIntentId: 'pi_late_demoted' })
+						}
+					)
+				})
+			);
+			assert.equal(finalizeCancelledRouteRes.status, 409);
+
+			// Late async payment on demoted Checkout Session (cs_late_demoted) is also rejected and refunded!
+			stripeCss.cs_late_demoted = {
+				...stripeCss.cs_late_demoted,
+				status: 'complete',
+				payment_status: 'paid',
+				payment_intent: stripePis.pi_late_cs_intent
+			};
+			const lateCsRes = await finalizeDomainOrderByCheckoutSessionId({
+				serviceSupabase: pgSupabase,
+				sessionId: 'cs_late_demoted',
+				deps: rolloutDeps
+			});
+			assert.equal(lateCsRes.ok, false);
+			assert.equal(lateCsRes.status, 409);
+			assert.equal(lateCsRes.reason, 'order_cancelled');
+			assert.equal(lateCsRes.action, 'refunded');
+			assert.equal(lateCsRes.order.status, 'refunded');
+			assert.equal(rolloutBuyCount, 1);
+			assert.equal(rolloutRefunds.length, 3);
+
+			// 4. Live post-migration checkout activity: cancelling the last open row on dup-inflight.bike and starting a
+			// fresh checkout inserts a brand-new checkout_pending row without resurrecting any cancelled legacy row.
+			await finalizeDomainOrderByPaymentIntentId({
+				serviceSupabase: pgSupabase,
+				paymentIntentId: 'pi_inflight_proc',
+				deps: rolloutDeps
+			});
+			const freshAfterCancelled = await createDomainPaymentIntentForGroup({
+				serviceSupabase: pgSupabase,
+				group,
+				userId,
+				payload: { domain: 'dup-inflight.bike', contactInformation: validContact },
+				url: new URL('https://3fp.org/api/groups/desert-spokes/domains/create-payment-intent'),
+				deps: rolloutDeps
+			});
+			assert.equal(freshAfterCancelled.ok, true);
+			if (freshAfterCancelled.ok) {
+				assert.notEqual(freshAfterCancelled.order.id, inflightProcRowId);
+				assert.notEqual(freshAfterCancelled.order.id, inflightOtherRowId);
+			}
+			const inflightOldStatuses = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`select json_agg(status order by id)::text from public.group_site_domain_orders where id in ('${inflightProcRowId}', '${inflightOtherRowId}');`
+				)
+			);
+			assert.deepEqual(inflightOldStatuses, ['cancelled', 'cancelled']);
+
+			// 5. Rollback SQL verification:
+			//    - While openKeepId is still checkout_pending on dup-open.bike, rollback restores 0 rows on dup-open.bike.
+			//    - Once openKeepId is cancelled (so dup-open.bike has no active/paid row), rollback restores AT MOST ONE
+			//      pointerless quoted row (openQuotedNewId) while keeping canceled-pointer rows (openDupPiId, openDupCsId) cancelled!
+			runPgSqlSync(
+				testDbUrl,
+				`update public.group_site_domain_orders set status = 'cancelled' where id = '${openKeepId}';`
+			);
+			const rollbackSection =
+				checkoutAdmissionMigrationSql
+					.split('-- Rollback instructions (service_role / postgres):\n')[1]
+					?.split('\n\n')[0] || '';
+			const rollbackCommentLines = rollbackSection
+				.split('\n')
+				.filter((line) => line.startsWith('--   '))
+				.map((line) => line.slice(5));
+			const rollbackSql = rollbackCommentLines.join('\n');
+			assert.match(rollbackSql, /drop function if exists public\.admit_group_site_domain_checkout/);
+			runPgSqlSync(testDbUrl, rollbackSql);
+
+			const postRollback = JSON.parse(
+				runPgSqlSync(
+					testDbUrl,
+					`
+					select json_build_object(
+						'open_dup_pi_status', (select status from public.group_site_domain_orders where id = '${openDupPiId}'),
+						'open_dup_cs_status', (select status from public.group_site_domain_orders where id = '${openDupCsId}'),
+						'quoted_new_status', (select status from public.group_site_domain_orders where id = '${openQuotedNewId}'),
+						'quoted_old_status', (select status from public.group_site_domain_orders where id = '${openQuotedOldId}'),
+						'dup_open_active_count', (select count(*) from public.group_site_domain_orders where lower(trim(requested_domain)) = 'dup-open.bike' and status in ('quoted', 'checkout_pending'))
+					)::text;
+					`
+				)
+			);
+			assert.equal(
+				postRollback.open_dup_pi_status,
+				'cancelled',
+				'canceled Stripe PI row must stay cancelled after rollback'
+			);
+			assert.equal(
+				postRollback.open_dup_cs_status,
+				'cancelled',
+				'expired Stripe CS row must stay cancelled after rollback'
+			);
+			assert.equal(
+				postRollback.quoted_new_status,
+				'quoted',
+				'newest pointerless quoted row restored on rollback'
+			);
+			assert.equal(
+				postRollback.quoted_old_status,
+				'cancelled',
+				'older duplicate pointerless row stays cancelled so duplicates are not reintroduced'
+			);
+			assert.equal(postRollback.dup_open_active_count, 1);
+		} finally {
+			runPgSqlSync(accountingTestDatabaseUrl, `drop database ${dbName} with (force)`);
+		}
+	}
+);
+
+test('executeVerifiedDomainOrderRefund paginates all stripe.refunds.list pages (>100 items) across multi-page partial, pending, cursor/list failures, and already_refunded refreshes', async () => {
+	const t0 = new Date('2026-11-30T19:00:00.000Z');
+	const group = { id: 'group-1', slug: 'desert-spokes', name: 'Desert Spokes' };
+
+	/** @type {Array<{ id: string, payment_intent: string, amount: number, status: string }>} */
+	const pagedRefunds = [];
+	// Page 1 (items 1..100): 98 failed attempts + 2 partial succeeded refunds (200 + 200 = 400 cents)
+	for (let i = 1; i <= 98; i += 1) {
+		pagedRefunds.push({
+			id: `ref-p1-${String(i).padStart(3, '0')}`,
+			payment_intent: 'intent-multipage-1',
+			amount: 10,
+			status: i % 2 === 0 ? 'failed' : 'canceled'
+		});
+	}
+	pagedRefunds.push(
+		{
+			id: 'ref-p1-099',
+			payment_intent: 'intent-multipage-1',
+			amount: 200,
+			status: 'succeeded'
+		},
+		{
+			id: 'ref-p1-100',
+			payment_intent: 'intent-multipage-1',
+			amount: 200,
+			status: 'succeeded'
+		}
+	);
+	// Page 2 (items 101..200): 99 failed attempts + 1 pending refund (276 cents)
+	for (let i = 101; i <= 199; i += 1) {
+		pagedRefunds.push({
+			id: `ref-p2-${String(i).padStart(3, '0')}`,
+			payment_intent: 'intent-multipage-1',
+			amount: 10,
+			status: 'failed'
+		});
+	}
+	const page2PendingEntry = {
+		id: 'ref-p2-200',
+		payment_intent: 'intent-multipage-1',
+		amount: 276,
+		status: 'pending'
+	};
+	pagedRefunds.push(page2PendingEntry);
+
+	// Page 3 (items 201..215): 14 canceled attempts + 1 succeeded refund (300 cents) -> hidden beyond first 100 & 200!
+	for (let i = 201; i <= 214; i += 1) {
+		pagedRefunds.push({
+			id: `ref-p3-${String(i).padStart(3, '0')}`,
+			payment_intent: 'intent-multipage-1',
+			amount: 10,
+			status: 'canceled'
+		});
+	}
+	pagedRefunds.push({
+		id: 'ref-p3-215',
+		payment_intent: 'intent-multipage-1',
+		amount: 300,
+		status: 'succeeded'
+	});
+
+	const supabase = createDomainSupabaseStub({
+		group_site_domain_orders: [
+			{
+				id: 'ord-multipage-1',
+				group_id: group.id,
+				requested_domain: 'multipage-refund.bike',
+				status: 'failed',
+				years: 1,
+				currency: 'USD',
+				base_price_cents: 1400,
+				markup_cents: 100,
+				stripe_fee_cents: 76,
+				total_cents: 1576,
+				contact_information: validContact,
+				stripe_connected_account_id: 'acct-main-1',
+				stripe_payment_intent_id: 'intent-multipage-1',
+				stripe_customer_id: 'cust-mp-1',
+				receipt_email: 'maya@desertspokes.org',
+				paid_at: '2026-11-30T18:50:00.000Z',
+				updated_at: '2026-11-30T18:50:00.000Z',
+				created_at: '2026-11-30T18:49:00.000Z',
+				price_snapshot: {
+					refund_pending: true,
+					refund: {
+						refunded_cents: 700,
+						pending_cents: 276,
+						expected_cents: 1576,
+						status: 'pending'
+					}
+				},
+				last_error: 'Domain unavailable at registrar.'
+			}
+		]
+	});
+
+	/** @type {Array<{ limit: number, starting_after: string | undefined, stripeAccount: string | undefined }>} */
+	const listCalls = [];
+	/** @type {any[]} */
+	const createCalls = [];
+	/** @type {any[]} */
+	const sentEmails = [];
+	let failOnSecondPageOnce = false;
+	let returnStuckCursorOnce = false;
+	let throwAlreadyRefundedOnce = false;
+
+	const stripeStub = {
+		paymentIntents: {
+			async retrieve(/** @type {string} */ id) {
+				const activeTotal = pagedRefunds
+					.filter(
+						(entry) =>
+							entry.payment_intent === id && ['succeeded', 'pending'].includes(entry.status)
+					)
+					.reduce((sum, entry) => sum + entry.amount, 0);
+				return {
+					id,
+					status: 'succeeded',
+					amount: 1576,
+					amount_received: 1576,
+					amount_refunded: activeTotal,
+					currency: 'usd',
+					customer: 'cust-mp-1',
+					payment_method: 'pm-mp-1',
+					metadata: {
+						context: 'group_site_domain_order',
+						group_id: group.id,
+						domain: 'multipage-refund.bike'
+					}
+				};
+			}
+		},
+		refunds: {
+			async list(
+				/** @type {{ payment_intent: string, limit?: number, starting_after?: string }} */ params,
+				/** @type {any} */ opts
+			) {
+				const limit = params.limit || 100;
+				listCalls.push({
+					limit,
+					starting_after: params.starting_after,
+					stripeAccount: opts?.stripeAccount
+				});
+				if (params.starting_after && failOnSecondPageOnce) {
+					failOnSecondPageOnce = false;
+					const err = /** @type {any} */ (
+						new Error('Stripe refunds.list 503 on page 2 pagination')
+					);
+					err.statusCode = 503;
+					throw err;
+				}
+				if (!params.starting_after && returnStuckCursorOnce) {
+					returnStuckCursorOnce = false;
+					return {
+						object: 'list',
+						has_more: true,
+						data: []
+					};
+				}
+				const matching = pagedRefunds.filter(
+					(entry) => entry.payment_intent === params.payment_intent
+				);
+				let startIndex = 0;
+				if (params.starting_after) {
+					const cursorIdx = matching.findIndex((entry) => entry.id === params.starting_after);
+					startIndex = cursorIdx >= 0 ? cursorIdx + 1 : matching.length;
+				}
+				const slice = matching.slice(startIndex, startIndex + limit);
+				return {
+					object: 'list',
+					has_more: startIndex + limit < matching.length,
+					data: slice
+				};
+			},
+			async create(/** @type {any} */ params, /** @type {any} */ opts) {
+				createCalls.push({ params, opts });
+				if (throwAlreadyRefundedOnce) {
+					throwAlreadyRefundedOnce = false;
+					const createdHidden = {
+						id: `ref-p3-extra-${pagedRefunds.length + 1}`,
+						payment_intent: params.payment_intent,
+						amount: params.amount,
+						status: 'succeeded'
+					};
+					pagedRefunds.push(createdHidden);
+					const err = /** @type {any} */ (new Error('Charge has already been refunded.'));
+					err.code = 'charge_already_refunded';
+					throw err;
+				}
+				const created = {
+					id: `ref-created-${pagedRefunds.length + 1}`,
+					payment_intent: params.payment_intent,
+					amount: params.amount,
+					status: 'succeeded'
+				};
+				pagedRefunds.push(created);
+				return created;
+			}
+		}
+	};
+
+	const deps = {
+		now: t0,
+		getStripeClient: () => stripeStub,
+		getVercelDomain: async () => null,
+		getVercelDomainAvailability: async () => ({ available: false }),
+		sendEmail: async (/** @type {any} */ email) => {
+			sentEmails.push(email);
+			return { ok: true };
+		}
+	};
+
+	// 1. Failure on page 2 of stripe.refunds.list propagates cleanly without creating duplicate refunds or marking refunded.
+	failOnSecondPageOnce = true;
+	await assert.rejects(
+		() =>
+			recoverOrRefundDomainOrder({
+				serviceSupabase: supabase,
+				groupId: group.id,
+				orderId: 'ord-multipage-1',
+				mode: 'refund',
+				deps
+			}),
+		/503 on page 2 pagination/
+	);
+	assert.equal(createCalls.length, 0);
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'failed');
+	assert.equal(supabase.tables.group_site_domain_orders[0].price_snapshot.refund_pending, true);
+
+	// 2. Malformed has_more=true without advancing cursor fails closed with 502 instead of looping or truncating.
+	returnStuckCursorOnce = true;
+	await assert.rejects(
+		() =>
+			recoverOrRefundDomainOrder({
+				serviceSupabase: supabase,
+				groupId: group.id,
+				orderId: 'ord-multipage-1',
+				mode: 'refund',
+				deps
+			}),
+		(/** @type {any} */ err) =>
+			err?.status === 502 && /without advancing pagination cursor/i.test(err?.message || '')
+	);
+	assert.equal(createCalls.length, 0);
+
+	// 3. Healthy 3-page pagination discovers 400 (page 1) + 276 pending (page 2) + 300 (page 3) = 976 cents,
+	// creates a refund for ONLY the remaining 600 cents, and preserves status='failed' (refund_pending=true)
+	// because page 2's 276-cent refund is still pending!
+	listCalls.length = 0;
+	const pendingMultiRes = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-multipage-1',
+		mode: 'refund',
+		deps
+	});
+	assert.equal(pendingMultiRes.ok, true);
+	assert.equal(pendingMultiRes.action, 'refund_pending');
+	assert.equal(listCalls.length, 3, 'inspected all 3 pages of stripe.refunds.list');
+	assert.deepEqual(
+		listCalls.map((call) => call.starting_after),
+		[undefined, 'ref-p1-100', 'ref-p2-200']
+	);
+	for (const call of listCalls) {
+		assert.equal(call.stripeAccount, 'acct-main-1');
+	}
+	assert.equal(createCalls.length, 1);
+	assert.equal(
+		createCalls[0].params.amount,
+		600,
+		'refunded exact 600-cent remainder across 3 pages'
+	);
+	assert.equal(sentEmails.length, 0, 'no refund confirmation email while page 2 refund is pending');
+	assert.equal(supabase.tables.group_site_domain_orders[0].status, 'failed');
+
+	// 4. Page 2's pending refund fails -> next pass walks all 3 pages, hits charge_already_refunded after concurrent settlement,
+	// refreshes all 3 pages via listAllStripeRefundsForPaymentIntent, confirms 1576 succeeded cents, and marks status='refunded'!
+	page2PendingEntry.status = 'failed';
+	throwAlreadyRefundedOnce = true;
+	listCalls.length = 0;
+	const settledMultiRes = await recoverOrRefundDomainOrder({
+		serviceSupabase: supabase,
+		groupId: group.id,
+		orderId: 'ord-multipage-1',
+		mode: 'auto',
+		deps
+	});
+	assert.equal(settledMultiRes.ok, true);
+	assert.equal(settledMultiRes.action, 'refunded');
+	assert.equal(settledMultiRes.order.status, 'refunded');
+	assert.equal(settledMultiRes.order.price_snapshot.refund_pending, false);
+	assert.equal(
+		listCalls.length,
+		6,
+		'3 pages before create + 3 pages during charge_already_refunded refresh'
+	);
+	assert.equal(createCalls.length, 2);
+	assert.equal(createCalls[1].params.amount, 276);
+	assert.equal(sentEmails.length, 1);
+});

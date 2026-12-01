@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { recoverOrRefundDomainOrder } from '#lib/server/groupSiteDomains';
+import {
+	recoverOrRefundDomainOrder,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 import { readJsonBody } from '#lib/server/security';
 
 export async function POST({ cookies, params, request, fetch }) {
@@ -55,7 +58,7 @@ export async function POST({ cookies, params, request, fetch }) {
 	} catch (error) {
 		return json(
 			{ error: error?.message || 'Unable to recover or refund domain order.' },
-			{ status: 500 }
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
 		);
 	}
 }

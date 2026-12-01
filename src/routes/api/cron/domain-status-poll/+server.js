@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { getCronSecretVerifier } from '#lib/server/activities';
-import { recoverStaleDomainOrders } from '#lib/server/groupSiteDomains';
+import {
+	reconcileLegacyDuplicateDomainCheckoutOrders,
+	recoverStaleDomainOrders
+} from '#lib/server/groupSiteDomains';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { getDomainConfigForProject, verifyMicrositeProjectDomain } from '#lib/server/vercelDomains';
 
@@ -141,6 +144,21 @@ async function handleCron(event) {
 		return json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured.' }, { status: 500 });
 	}
 
+	const legacyDuplicateReconciliation = await reconcileLegacyDuplicateDomainCheckoutOrders({
+		serviceSupabase,
+		fetch: event.fetch
+	}).catch((error) => ({
+		scanned: 0,
+		groupsInspected: 0,
+		paidFinalized: 0,
+		refunded: 0,
+		cancelled: 0,
+		skippedInFlight: 0,
+		failed: 1,
+		error: cleanText(error?.message) || 'Unable to reconcile duplicate domain checkout orders.',
+		results: []
+	}));
+
 	const orderRecovery = await recoverStaleDomainOrders({
 		serviceSupabase,
 		fetch: event.fetch
@@ -163,6 +181,7 @@ async function handleCron(event) {
 		return json(
 			{
 				error: fetchError.message || 'Unable to load domains for polling.',
+				legacyDuplicateReconciliation,
 				orderRecovery
 			},
 			{ status: 500 }
@@ -177,6 +196,7 @@ async function handleCron(event) {
 		pending_dns: 0,
 		failed: 0,
 		results: [],
+		legacyDuplicateReconciliation,
 		orderRecovery
 	};
 

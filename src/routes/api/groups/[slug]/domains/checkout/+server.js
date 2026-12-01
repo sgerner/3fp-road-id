@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { createDomainCheckoutForGroup } from '#lib/server/groupSiteDomains';
+import {
+	createDomainCheckoutForGroup,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
 import { readJsonBody } from '#lib/server/security';
 
 export async function POST({ cookies, params, request, url }) {
@@ -20,9 +23,9 @@ export async function POST({ cookies, params, request, url }) {
 		});
 		return json({ data: result });
 	} catch (error) {
-		const rawStatus = Number(/** @type {any} */ (error)?.status);
-		const status =
-			Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 400;
-		return json({ error: error?.message || 'Unable to create domain checkout.' }, { status });
+		return json(
+			{ error: error?.message || 'Unable to create domain checkout.' },
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
+		);
 	}
 }

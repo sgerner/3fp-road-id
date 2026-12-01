@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as env from '$app/env/private';
 import { PUBLIC_URL_BASE } from '$app/env/public';
 import { parseDomainReturnParams } from '#lib/groups/domainOrderStatus';
@@ -83,14 +83,42 @@ function isStripeIdempotencyInUseError(error) {
 	);
 }
 
-function isMissingAdmitRpcError(error) {
+function isMissingDomainSchemaOrRpcError(error) {
 	const code = cleanText(error?.code).toUpperCase();
-	if (code === 'PGRST202' || code === '42883') return true;
+	if (code === 'PGRST202' || code === '42883' || code === '42P01' || code === 'PGRST205') {
+		return true;
+	}
 	const message = cleanLower(error?.message);
-	return (
+	if (
 		message.includes('admit_group_site_domain_checkout') &&
 		(message.includes('could not find the function') || message.includes('does not exist'))
+	) {
+		return true;
+	}
+	return (
+		(message.includes('group_site_domain') || message.includes('donation_accounts')) &&
+		(message.includes('does not exist') || message.includes('could not find the table'))
 	);
+}
+
+/**
+ * Maps domain service / database / provider errors to HTTP status codes, failing closed with
+ * `503` on missing schema/RPC deploy skew and `500` on unexpected server/provider errors.
+ *
+ * @param {any} error
+ * @param {number} [fallbackStatus]
+ */
+export function resolveDomainRouteErrorStatus(error, fallbackStatus = 500) {
+	if (isMissingDomainSchemaOrRpcError(error)) return 503;
+	const explicitStatus = Number(error?.status);
+	if (Number.isInteger(explicitStatus) && explicitStatus >= 400 && explicitStatus < 600) {
+		return explicitStatus;
+	}
+	const providerStatus = Number(error?.statusCode);
+	if (Number.isInteger(providerStatus) && providerStatus >= 400 && providerStatus < 600) {
+		return providerStatus;
+	}
+	return fallbackStatus;
 }
 
 /**
@@ -612,18 +640,18 @@ function validateContactInformation(contactInfo) {
 	];
 	for (const [field, label] of requiredFields) {
 		if (!cleanText(contactInfo[field])) {
-			throw new Error(`${label} is required to register a domain.`);
+			throw createHttpError(`${label} is required to register a domain.`, 400);
 		}
 	}
 	if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contactInfo.email)) {
-		throw new Error('Please provide a valid email for domain registration.');
+		throw createHttpError('Please provide a valid email for domain registration.', 400);
 	}
 	const phoneDigits = digitsOnly(contactInfo.phone);
 	if (phoneDigits.length < 8) {
-		throw new Error('Please provide a valid phone number for domain registration.');
+		throw createHttpError('Please provide a valid phone number for domain registration.', 400);
 	}
 	if (!/^[A-Z]{2}$/.test(contactInfo.country)) {
-		throw new Error('Country must be a 2-letter ISO country code (for example: US).');
+		throw createHttpError('Country must be a 2-letter ISO country code (for example: US).', 400);
 	}
 }
 
@@ -683,7 +711,7 @@ export async function attachExistingDomainToGroup({
 	deps = {}
 }) {
 	const normalizedDomain = normalizeDomain(domain);
-	if (!normalizedDomain) throw new Error('Domain is required.');
+	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 
 	const { data: existingDomainRow, error: existingDomainError } = await serviceSupabase
 		.from('group_site_domains')
@@ -693,10 +721,10 @@ export async function attachExistingDomainToGroup({
 	if (existingDomainError) throw existingDomainError;
 	if (existingDomainRow?.id) {
 		if (cleanText(existingDomainRow.group_id) !== cleanText(group?.id)) {
-			throw new Error('This domain is already connected to another group.');
+			throw createHttpError('This domain is already connected to another group.', 409);
 		}
 		if (cleanLower(existingDomainRow.source) === 'registered') {
-			throw new Error('This domain was already purchased for this group.');
+			throw createHttpError('This domain was already purchased for this group.', 409);
 		}
 	}
 
@@ -772,7 +800,7 @@ export async function verifyAttachedDomainForGroup({
 	deps = {}
 }) {
 	const normalizedDomain = normalizeDomain(domain);
-	if (!normalizedDomain) throw new Error('Domain is required.');
+	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 	let existingDomainQuery = serviceSupabase
 		.from('group_site_domains')
 		.select('id,group_id,source')
@@ -783,7 +811,9 @@ export async function verifyAttachedDomainForGroup({
 	const { data: existingDomain, error: existingDomainError } =
 		await existingDomainQuery.maybeSingle();
 	if (existingDomainError) throw existingDomainError;
-	if (!existingDomain?.id) throw new Error('Domain is not attached to this group yet.');
+	if (!existingDomain?.id) {
+		throw createHttpError('Domain is not attached to this group yet.', 400);
+	}
 
 	const verifyDomainFn = deps.verifyMicrositeProjectDomain || verifyMicrositeProjectDomain;
 	const getProjectDomainFn = deps.getMicrositeProjectDomain || getMicrositeProjectDomain;
@@ -816,7 +846,7 @@ export async function verifyAttachedDomainForGroup({
 
 export async function deleteAttachedDomainForGroup({ serviceSupabase, groupId, domain }) {
 	const normalizedDomain = normalizeDomain(domain);
-	if (!normalizedDomain) throw new Error('Domain is required.');
+	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
 		.from('group_site_domains')
 		.select('id,group_id,domain')
@@ -824,7 +854,9 @@ export async function deleteAttachedDomainForGroup({ serviceSupabase, groupId, d
 		.eq('domain', normalizedDomain)
 		.maybeSingle();
 	if (existingDomainError) throw existingDomainError;
-	if (!existingDomain?.id) throw new Error('Domain is not attached to this group.');
+	if (!existingDomain?.id) {
+		throw createHttpError('Domain is not attached to this group.', 404);
+	}
 
 	await removeDomainFromMicrositeProject(normalizedDomain).catch(() => null);
 
@@ -901,11 +933,18 @@ function rankDomainResults(query, group, domains = []) {
  * @param {any} query
  * @param {{
  *   priorPaymentIntentId?: string | null,
- *   priorCheckoutSessionId?: string | null
+ *   priorCheckoutSessionId?: string | null,
+ *   allowCancelledTransition?: boolean
  * }} pointers
  */
-function applyPriorPointerFilters(query, { priorPaymentIntentId, priorCheckoutSessionId }) {
-	let next = query.in('status', ['quoted', 'checkout_pending', 'cancelled']).is('paid_at', null);
+function applyPriorPointerFilters(
+	query,
+	{ priorPaymentIntentId, priorCheckoutSessionId, allowCancelledTransition = false }
+) {
+	const allowedStatuses = allowCancelledTransition
+		? ['quoted', 'checkout_pending', 'cancelled']
+		: ['quoted', 'checkout_pending'];
+	let next = query.in('status', allowedStatuses).is('paid_at', null);
 	next = priorPaymentIntentId
 		? next.eq('stripe_payment_intent_id', priorPaymentIntentId)
 		: next.is('stripe_payment_intent_id', null);
@@ -916,8 +955,10 @@ function applyPriorPointerFilters(query, { priorPaymentIntentId, priorCheckoutSe
 }
 
 /**
- * Fallback admission path used when `public.admit_group_site_domain_checkout` is not yet
- * deployed (e.g., during Farin rollouts before `supabase db push` or in lightweight mocks).
+ * Shared durable checkout admission across Elements PaymentIntent and Hosted Checkout Session
+ * paths. Requires `public.admit_group_site_domain_checkout` (`SECURITY DEFINER`, advisory-locked)
+ * so the single open `checkout_pending` row and epoch-scoped Stripe idempotency keys are durably
+ * committed BEFORE any Stripe write is executed, failing closed (`503`) during migration skew.
  *
  * @param {{
  *   serviceSupabase: any,
@@ -933,7 +974,7 @@ function applyPriorPointerFilters(query, { priorPaymentIntentId, priorCheckoutSe
  *   userId?: string | null
  * }} options
  */
-async function admitDomainCheckoutOrderFallback({
+async function admitDomainCheckoutOrder({
 	serviceSupabase,
 	groupId,
 	domain,
@@ -946,413 +987,88 @@ async function admitDomainCheckoutOrderFallback({
 	stripeConnectedAccountId,
 	userId
 }) {
-	const modeShort = checkoutMode === 'checkout_session' ? 'cs' : 'pi';
-	const effectiveCusDigest = cleanText(customerDigest) || paramsDigest;
-	const slotKey = `${checkoutMode}:${paramsDigest.slice(0, 32)}`;
-	const cusSlotKey = `customer:${effectiveCusDigest.slice(0, 32)}`;
-
-	for (let attempt = 0; attempt < 5; attempt += 1) {
-		const { data: attachedDomain, error: attachedDomainError } = await serviceSupabase
-			.from('group_site_domains')
-			.select('id,group_id')
-			.eq('domain', domain)
-			.maybeSingle();
-		if (attachedDomainError) {
-			return {
-				ok: false,
-				status: 500,
-				error: attachedDomainError.message || 'Unable to inspect connected domains.'
-			};
-		}
-		if (attachedDomain?.id) {
-			return {
-				ok: false,
-				status: 409,
-				error:
-					cleanText(attachedDomain.group_id) === cleanText(groupId)
-						? 'This domain is already connected to this group.'
-						: 'This domain is already connected to another group.'
-			};
-		}
-
-		const { data: domainOrders, error: domainOrdersError } = await serviceSupabase
-			.from('group_site_domain_orders')
-			.select('*')
-			.eq('requested_domain', domain)
-			.order('created_at', { ascending: false })
-			.limit(25);
-		if (domainOrdersError) {
-			return {
-				ok: false,
-				status: 500,
-				error: domainOrdersError.message || 'Unable to inspect pending domain orders.'
-			};
-		}
-
-		const allDomainOrders = Array.isArray(domainOrders) ? domainOrders : [];
-		for (const row of allDomainOrders) {
-			const otherStatus = cleanLower(row?.status);
-			const isOtherAmbiguousPaidFailure =
-				otherStatus === 'failed' &&
-				Boolean(cleanText(row?.paid_at)) &&
-				(Boolean(cleanText(row?.vercel_order_id)) ||
-					row?.price_snapshot?.registrar_reconcile_required === true);
-			if (
-				cleanText(row?.group_id) !== cleanText(groupId) &&
-				(['paid', 'registering', 'registered'].includes(otherStatus) || isOtherAmbiguousPaidFailure)
-			) {
-				return {
-					ok: false,
-					status: 409,
-					error: 'This domain is already being registered by another group.'
-				};
-			}
-		}
-
-		const groupOrders = allDomainOrders.filter(
-			(row) => cleanText(row?.group_id) === cleanText(groupId)
-		);
-		for (const row of groupOrders) {
-			const rowStatus = cleanLower(row?.status);
-			if (rowStatus === 'registered') {
-				return {
-					ok: false,
-					status: 409,
-					error: 'This domain was already purchased for this group.'
-				};
-			}
-			if (rowStatus === 'registering' || rowStatus === 'paid') {
-				return {
-					ok: false,
-					status: 409,
-					error:
-						'Payment for this domain is already processing. Refresh to check registration status.'
-				};
-			}
-			if (rowStatus === 'failed' && cleanText(row?.paid_at)) {
-				return {
-					ok: false,
-					status: 409,
-					error:
-						'A paid order for this domain requires reconciliation or refund before starting a new checkout.'
-				};
-			}
-		}
-
-		const reusableCandidates = groupOrders.filter(
-			(row) =>
-				['checkout_pending', 'quoted', 'cancelled'].includes(cleanLower(row?.status)) &&
-				!cleanText(row?.paid_at)
-		);
-		const existing =
-			reusableCandidates.find((row) =>
-				['checkout_pending', 'quoted'].includes(cleanLower(row?.status))
-			) ||
-			reusableCandidates[0] ||
-			null;
-
-		const prevUpdatedMs = existing ? Date.parse(cleanText(existing.updated_at)) : Number.NaN;
-		const nowIso = new Date(
-			Number.isFinite(prevUpdatedMs) ? Math.max(Date.now(), prevUpdatedMs + 1) : Date.now()
-		).toISOString();
-		if (!existing) {
-			const provisionalKeySeed = randomUUID();
-			const initialStripeKey = `domain-order-${provisionalKeySeed}-e1-${modeShort}-${paramsDigest.slice(0, 24)}`;
-			const initialCusKey = `domain-order-${provisionalKeySeed}-e1-cus-${effectiveCusDigest.slice(0, 24)}`;
-			const initialAdmission = {
-				epoch: 1,
-				pointer_signature: 'none:none',
-				prior_payment_intent_id: null,
-				prior_checkout_session_id: null,
-				in_flight: true,
-				concurrent_in_flight: false,
-				idempotency_keys: {
-					[slotKey]: initialStripeKey,
-					[cusSlotKey]: initialCusKey
-				},
-				admitted_at: nowIso
-			};
-			const insertPayload = {
-				group_id: groupId,
-				requested_domain: domain,
-				status: 'checkout_pending',
-				years: 1,
-				currency: 'USD',
-				base_price_cents: fees.purchase.baseCents,
-				markup_cents: fees.purchase.markupCents,
-				stripe_fee_cents: fees.purchase.stripeFeeCents,
-				total_cents: fees.purchase.totalCents,
-				contact_information: contactInformation,
-				price_snapshot: {
-					quote,
-					fees,
-					checkout_admission: initialAdmission
-				},
-				stripe_connected_account_id: stripeConnectedAccountId,
-				stripe_checkout_session_id: null,
-				stripe_payment_intent_id: null,
-				stripe_customer_id: null,
-				receipt_email: contactInformation.email || null,
-				last_error: null,
-				created_by_user_id: userId || null,
-				updated_at: nowIso
-			};
-			const { data: insertedOrder, error: insertError } = await serviceSupabase
-				.from('group_site_domain_orders')
-				.insert(insertPayload)
-				.select('*')
-				.single();
-			if (insertError) {
-				if (cleanText(insertError?.code) === '23505') continue;
-				return {
-					ok: false,
-					status: 500,
-					error: insertError.message || 'Unable to create domain order.'
-				};
-			}
-			return {
-				ok: true,
-				reusedOrder: false,
-				concurrentInFlight: false,
-				priorStatus: null,
-				priorPaymentIntentId: null,
-				priorCheckoutSessionId: null,
-				priorCustomerId: null,
-				priorConnectedAccountId: null,
-				epoch: 1,
-				stripeIdempotencyKey: initialStripeKey,
-				customerIdempotencyKey: initialCusKey,
-				checkoutAdmission: initialAdmission,
-				order: insertedOrder
-			};
-		}
-
-		const priorPaymentIntentId = cleanText(existing.stripe_payment_intent_id) || null;
-		const priorCheckoutSessionId = cleanText(existing.stripe_checkout_session_id) || null;
-		const priorCustomerId = cleanText(existing.stripe_customer_id) || null;
-		const priorConnectedAccountId = cleanText(existing.stripe_connected_account_id) || null;
-		const priorStatus = cleanLower(existing.status) || null;
-		const pointerSig = `${priorPaymentIntentId || 'none'}:${priorCheckoutSessionId || 'none'}`;
-		const prevAdmission =
-			existing.price_snapshot?.checkout_admission &&
-			typeof existing.price_snapshot.checkout_admission === 'object'
-				? existing.price_snapshot.checkout_admission
-				: {};
-		const prevEpoch = Math.max(0, Number(prevAdmission.epoch) || 0);
-		const prevSig = cleanText(prevAdmission.pointer_signature);
-		const prevAdmittedMs = Date.parse(cleanText(prevAdmission.admitted_at));
-		const prevInFlightFresh =
-			prevAdmission.in_flight === true &&
-			(!Number.isFinite(prevAdmittedMs) || Date.parse(nowIso) - prevAdmittedMs < 5 * 60 * 1000);
-		const keepEpoch =
-			prevEpoch >= 1 &&
-			prevSig === pointerSig &&
-			['checkout_pending', 'quoted'].includes(priorStatus || '') &&
-			prevInFlightFresh;
-		const epoch = keepEpoch ? prevEpoch : prevEpoch + 1;
-		const existingKeys =
-			keepEpoch &&
-			prevAdmission.idempotency_keys &&
-			typeof prevAdmission.idempotency_keys === 'object'
-				? { ...prevAdmission.idempotency_keys }
-				: {};
-		const concurrentInFlight = Boolean(
-			keepEpoch &&
-			(prevAdmission.concurrent_in_flight === true ||
-				!Object.prototype.hasOwnProperty.call(existingKeys, slotKey))
-		);
-		const orderIdText = cleanText(existing.id);
-		const stripeIdempotencyKey =
-			cleanText(existingKeys[slotKey]) ||
-			`domain-order-${orderIdText}-e${epoch}-${modeShort}-${paramsDigest.slice(0, 24)}`;
-		existingKeys[slotKey] = stripeIdempotencyKey;
-		const customerIdempotencyKey =
-			cleanText(existingKeys[cusSlotKey]) ||
-			`domain-order-${orderIdText}-e${epoch}-cus-${effectiveCusDigest.slice(0, 24)}`;
-		existingKeys[cusSlotKey] = customerIdempotencyKey;
-
-		const checkoutAdmission = {
-			epoch,
-			pointer_signature: pointerSig,
-			prior_payment_intent_id: priorPaymentIntentId,
-			prior_checkout_session_id: priorCheckoutSessionId,
-			in_flight: true,
-			concurrent_in_flight: concurrentInFlight,
-			idempotency_keys: existingKeys,
-			admitted_at: nowIso
+	if (typeof serviceSupabase?.rpc !== 'function') {
+		return {
+			ok: false,
+			status: 503,
+			code: 'DOMAIN_CHECKOUT_ADMISSION_UNAVAILABLE',
+			error:
+				'Domain checkout is temporarily unavailable while a database update finishes. Please try again shortly.'
 		};
-		const baseSnapshot =
-			existing.price_snapshot && typeof existing.price_snapshot === 'object'
-				? existing.price_snapshot
-				: {};
-		const hasPriorStripePointer = Boolean(priorPaymentIntentId || priorCheckoutSessionId);
-		const nextSnapshot = hasPriorStripePointer
-			? {
-					...baseSnapshot,
-					checkout_admission: checkoutAdmission
-				}
-			: {
-					...baseSnapshot,
-					quote,
-					fees,
-					checkout_admission: checkoutAdmission
-				};
+	}
 
-		let admitUpdate = serviceSupabase
-			.from('group_site_domain_orders')
-			.update({
-				status: 'checkout_pending',
-				price_snapshot: nextSnapshot,
-				updated_at: nowIso
-			})
-			.eq('id', existing.id)
-			.eq('status', existing.status)
-			.is('paid_at', null);
-		admitUpdate = cleanText(existing.updated_at)
-			? admitUpdate.eq('updated_at', cleanText(existing.updated_at))
-			: admitUpdate.is('updated_at', null);
-		admitUpdate = priorPaymentIntentId
-			? admitUpdate.eq('stripe_payment_intent_id', priorPaymentIntentId)
-			: admitUpdate.is('stripe_payment_intent_id', null);
-		admitUpdate = priorCheckoutSessionId
-			? admitUpdate.eq('stripe_checkout_session_id', priorCheckoutSessionId)
-			: admitUpdate.is('stripe_checkout_session_id', null);
-
-		const { data: updatedExisting, error: admitUpdateError } = await admitUpdate
-			.select('*')
-			.maybeSingle();
-		if (admitUpdateError) {
-			if (cleanText(admitUpdateError?.code) === '23505') continue;
+	const rpcPayload = {
+		group_id: groupId,
+		domain,
+		checkout_mode: checkoutMode,
+		params_digest: paramsDigest,
+		customer_digest: customerDigest,
+		years: 1,
+		currency: 'USD',
+		base_price_cents: fees.purchase.baseCents,
+		markup_cents: fees.purchase.markupCents,
+		stripe_fee_cents: fees.purchase.stripeFeeCents,
+		total_cents: fees.purchase.totalCents,
+		contact_information: contactInformation,
+		price_snapshot: { quote, fees },
+		stripe_connected_account_id: stripeConnectedAccountId,
+		receipt_email: contactInformation.email || null,
+		created_by_user_id: userId || null
+	};
+	const { data: rpcData, error: rpcError } = await serviceSupabase.rpc(
+		'admit_group_site_domain_checkout',
+		{ p_payload: rpcPayload }
+	);
+	if (rpcError) {
+		if (isMissingDomainSchemaOrRpcError(rpcError)) {
 			return {
 				ok: false,
-				status: 500,
-				error: admitUpdateError.message || 'Unable to admit domain order checkout.'
+				status: 503,
+				code: 'DOMAIN_CHECKOUT_ADMISSION_UNAVAILABLE',
+				error:
+					'Domain checkout is temporarily unavailable while a database update finishes. Please try again shortly.'
 			};
-		}
-		if (!updatedExisting) {
-			continue;
 		}
 		return {
-			ok: true,
-			reusedOrder: true,
-			concurrentInFlight,
-			priorStatus,
-			priorPaymentIntentId,
-			priorCheckoutSessionId,
-			priorCustomerId,
-			priorConnectedAccountId,
-			epoch,
-			stripeIdempotencyKey,
-			customerIdempotencyKey,
-			checkoutAdmission,
-			order: updatedExisting
+			ok: false,
+			status: 500,
+			error: rpcError.message || 'Unable to admit domain order checkout.'
 		};
 	}
-
+	if (!rpcData || typeof rpcData !== 'object') {
+		return {
+			ok: false,
+			status: 500,
+			error: 'Unable to admit domain order checkout.'
+		};
+	}
+	if (rpcData.ok !== true) {
+		return {
+			ok: false,
+			status: Number(rpcData.status) || 409,
+			error: cleanText(rpcData.error) || 'Unable to start domain checkout.'
+		};
+	}
 	return {
-		ok: false,
-		status: 409,
-		error: 'Checkout for this domain is already being updated. Refresh and try again.'
+		ok: true,
+		reusedOrder: rpcData.reused_order === true,
+		concurrentInFlight:
+			rpcData.concurrent_in_flight === true ||
+			rpcData.checkout_admission?.concurrent_in_flight === true,
+		priorStatus: cleanLower(rpcData.prior_status) || null,
+		priorPaymentIntentId: cleanText(rpcData.prior_payment_intent_id) || null,
+		priorCheckoutSessionId: cleanText(rpcData.prior_checkout_session_id) || null,
+		priorCustomerId: cleanText(rpcData.prior_customer_id) || null,
+		priorConnectedAccountId: cleanText(rpcData.prior_connected_account_id) || null,
+		epoch: Number(rpcData.epoch) || 1,
+		stripeIdempotencyKey: cleanText(rpcData.stripe_idempotency_key),
+		customerIdempotencyKey: cleanText(rpcData.customer_idempotency_key),
+		checkoutAdmission:
+			rpcData.checkout_admission && typeof rpcData.checkout_admission === 'object'
+				? rpcData.checkout_admission
+				: {},
+		order: rpcData.order
 	};
-}
-
-/**
- * Shared durable checkout admission across Elements PaymentIntent and Hosted Checkout Session
- * paths. Persists the single open `checkout_pending` row and epoch-scoped Stripe idempotency keys
- * BEFORE any Stripe write is executed.
- *
- * @param {{
- *   serviceSupabase: any,
- *   groupId: string,
- *   domain: string,
- *   checkoutMode: 'payment_intent' | 'checkout_session',
- *   paramsDigest: string,
- *   customerDigest: string,
- *   fees: ReturnType<typeof computeDomainFees>,
- *   quote: any,
- *   contactInformation: ReturnType<typeof normalizeContactInformation>,
- *   stripeConnectedAccountId: string,
- *   userId?: string | null
- * }} options
- */
-async function admitDomainCheckoutOrder(options) {
-	const {
-		serviceSupabase,
-		groupId,
-		domain,
-		checkoutMode,
-		paramsDigest,
-		customerDigest,
-		fees,
-		quote,
-		contactInformation,
-		stripeConnectedAccountId,
-		userId
-	} = options;
-
-	if (typeof serviceSupabase?.rpc === 'function') {
-		const rpcPayload = {
-			group_id: groupId,
-			domain,
-			checkout_mode: checkoutMode,
-			params_digest: paramsDigest,
-			customer_digest: customerDigest,
-			years: 1,
-			currency: 'USD',
-			base_price_cents: fees.purchase.baseCents,
-			markup_cents: fees.purchase.markupCents,
-			stripe_fee_cents: fees.purchase.stripeFeeCents,
-			total_cents: fees.purchase.totalCents,
-			contact_information: contactInformation,
-			price_snapshot: { quote, fees },
-			stripe_connected_account_id: stripeConnectedAccountId,
-			receipt_email: contactInformation.email || null,
-			created_by_user_id: userId || null
-		};
-		const { data: rpcData, error: rpcError } = await serviceSupabase.rpc(
-			'admit_group_site_domain_checkout',
-			{ p_payload: rpcPayload }
-		);
-		if (rpcError) {
-			if (!isMissingAdmitRpcError(rpcError)) {
-				return {
-					ok: false,
-					status: 500,
-					error: rpcError.message || 'Unable to admit domain order checkout.'
-				};
-			}
-		} else if (rpcData && typeof rpcData === 'object') {
-			if (rpcData.ok !== true) {
-				return {
-					ok: false,
-					status: Number(rpcData.status) || 409,
-					error: cleanText(rpcData.error) || 'Unable to start domain checkout.'
-				};
-			}
-			return {
-				ok: true,
-				reusedOrder: rpcData.reused_order === true,
-				concurrentInFlight:
-					rpcData.concurrent_in_flight === true ||
-					rpcData.checkout_admission?.concurrent_in_flight === true,
-				priorStatus: cleanLower(rpcData.prior_status) || null,
-				priorPaymentIntentId: cleanText(rpcData.prior_payment_intent_id) || null,
-				priorCheckoutSessionId: cleanText(rpcData.prior_checkout_session_id) || null,
-				priorCustomerId: cleanText(rpcData.prior_customer_id) || null,
-				priorConnectedAccountId: cleanText(rpcData.prior_connected_account_id) || null,
-				epoch: Number(rpcData.epoch) || 1,
-				stripeIdempotencyKey: cleanText(rpcData.stripe_idempotency_key),
-				customerIdempotencyKey: cleanText(rpcData.customer_idempotency_key),
-				checkoutAdmission:
-					rpcData.checkout_admission && typeof rpcData.checkout_admission === 'object'
-						? rpcData.checkout_admission
-						: {},
-				order: rpcData.order
-			};
-		}
-	}
-
-	return admitDomainCheckoutOrderFallback(options);
 }
 
 /**
@@ -1488,13 +1204,12 @@ export async function createDomainCheckoutForGroup({
 		throw createHttpError('PUBLIC_URL_BASE is not configured.', 500);
 	}
 
+	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
 	const quote = await getQuoteFn(domain, 1);
 	const fees = computeDomainFees({
 		basePurchasePriceCents: quote.purchasePriceCents,
 		baseRenewalPriceCents: quote.renewalPriceCents
 	});
-	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
-	const stripe = getStripeFn();
 	const stripeOptions = { stripeAccount: stripeConnectedAccountId };
 	const successUrl = `${baseUrl}/groups/${group.slug}/manage/presence?view=address&domain_checkout=success&session_id={CHECKOUT_SESSION_ID}`;
 	const cancelUrl = `${baseUrl}/groups/${group.slug}/manage/presence?view=address&domain_checkout=cancel`;
@@ -1533,6 +1248,8 @@ export async function createDomainCheckoutForGroup({
 			admission.status || 409
 		);
 	}
+
+	const stripe = getStripeFn();
 
 	const sameConnectedAccount =
 		!admission.priorConnectedAccountId ||
@@ -1589,12 +1306,22 @@ export async function createDomainCheckoutForGroup({
 	const hasCrossModeSessionRace = Object.keys(
 		admission.checkoutAdmission?.idempotency_keys || {}
 	).some((key) => key.startsWith('payment_intent:'));
+	const hasMatchingSessionOrderPricing = Boolean(
+		toCents(admission.order?.total_cents) === fees.purchase.totalCents &&
+		toCents(admission.order?.base_price_cents) === fees.purchase.baseCents &&
+		toCents(admission.order?.markup_cents) === fees.purchase.markupCents &&
+		toCents(admission.order?.stripe_fee_cents) === fees.purchase.stripeFeeCents &&
+		cleanLower(admission.order?.currency || 'usd') === 'usd'
+	);
 	const priorSessionCheck = await inspectOrExpirePriorCheckoutSession({
 		stripe,
 		priorCheckoutSessionId: admission.priorCheckoutSessionId,
 		priorStripeOptions,
 		allowInPlaceSessionReuse:
-			sameConnectedAccount && !hasCrossModeSessionRace && !admission.concurrentInFlight,
+			sameConnectedAccount &&
+			hasMatchingSessionOrderPricing &&
+			!hasCrossModeSessionRace &&
+			!admission.concurrentInFlight,
 		expectedTotalCents: fees.purchase.totalCents,
 		expectedEmail: contactInformation.email || ''
 	});
@@ -1741,7 +1468,10 @@ export async function createDomainCheckoutForGroup({
 			.eq('id', admission.order.id),
 		{
 			priorPaymentIntentId: admission.priorPaymentIntentId,
-			priorCheckoutSessionId: admission.priorCheckoutSessionId
+			priorCheckoutSessionId: admission.priorCheckoutSessionId,
+			allowCancelledTransition:
+				!reusedExistingSession &&
+				Boolean(admission.priorPaymentIntentId || admission.priorCheckoutSessionId)
 		}
 	);
 	if (reusedExistingSession && cleanText(admission.order?.updated_at)) {
@@ -1828,13 +1558,12 @@ export async function createDomainPaymentIntentForGroup({
 		return { ok: false, status: 500, error: 'PUBLIC_URL_BASE is not configured.' };
 	}
 
+	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
 	const quote = await getQuoteFn(domain, 1);
 	const fees = computeDomainFees({
 		basePurchasePriceCents: quote.purchasePriceCents,
 		baseRenewalPriceCents: quote.renewalPriceCents
 	});
-	const stripeConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase);
-	const stripe = getStripeFn();
 	const returnPath = resolveDomainPaymentReturnPath(group.slug, payload?.returnPath);
 	const returnUrl = `${baseUrl}${returnPath}`;
 	const stripeOptions = { stripeAccount: stripeConnectedAccountId };
@@ -1897,6 +1626,8 @@ export async function createDomainPaymentIntentForGroup({
 		};
 	}
 
+	const stripe = getStripeFn();
+
 	const sameConnectedAccount =
 		!admission.priorConnectedAccountId ||
 		admission.priorConnectedAccountId === stripeConnectedAccountId;
@@ -1943,6 +1674,77 @@ export async function createDomainPaymentIntentForGroup({
 		}
 	}
 
+	const existingIntentCustomerId =
+		typeof existingIntent?.customer === 'string'
+			? cleanText(existingIntent.customer)
+			: cleanText(existingIntent?.customer?.id);
+	const hasMatchingIntentPricing = Boolean(
+		existingIntent &&
+		toCents(existingIntent.amount) === fees.purchase.totalCents &&
+		cleanLower(existingIntent.currency || 'usd') === 'usd' &&
+		toCents(admission.order?.total_cents) === fees.purchase.totalCents &&
+		toCents(admission.order?.base_price_cents) === fees.purchase.baseCents &&
+		toCents(admission.order?.markup_cents) === fees.purchase.markupCents &&
+		toCents(admission.order?.stripe_fee_cents) === fees.purchase.stripeFeeCents &&
+		cleanLower(admission.order?.currency || 'usd') === 'usd'
+	);
+	const hasCrossModeIntentRace = Object.keys(
+		admission.checkoutAdmission?.idempotency_keys || {}
+	).some((key) => key.startsWith('checkout_session:'));
+	const eligibleForInPlaceIntentUpdate = Boolean(
+		sameConnectedAccount &&
+		hasMatchingIntentPricing &&
+		!hasCrossModeIntentRace &&
+		!admission.concurrentInFlight &&
+		existingIntent &&
+		UPDATABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) &&
+		(!existingIntentCustomerId ||
+			!admission.priorCustomerId ||
+			existingIntentCustomerId === admission.priorCustomerId)
+	);
+
+	let priorIntentCancelled = false;
+	const cancelPriorOpenIntent = async () => {
+		if (
+			priorIntentCancelled ||
+			!existingIntent ||
+			!OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) ||
+			typeof stripe.paymentIntents.cancel !== 'function'
+		) {
+			return { ok: true };
+		}
+		try {
+			await stripe.paymentIntents.cancel(existingIntent.id, {}, priorStripeOptions);
+			priorIntentCancelled = true;
+			return { ok: true };
+		} catch (cancelError) {
+			const refreshedIntent = await stripe.paymentIntents
+				.retrieve(existingIntent.id, {}, priorStripeOptions)
+				.catch(() => null);
+			const refreshedStatus = cleanLower(refreshedIntent?.status);
+			if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
+				return {
+					ok: false,
+					status: 409,
+					error:
+						'Payment for this domain is already processing. Refresh to check registration status.'
+				};
+			}
+			if (refreshedStatus !== 'canceled' && !isStripeResourceMissingError(cancelError)) {
+				throw cancelError;
+			}
+			priorIntentCancelled = true;
+			return { ok: true };
+		}
+	};
+
+	if (!eligibleForInPlaceIntentUpdate) {
+		const cancelPriorResult = await cancelPriorOpenIntent();
+		if (!cancelPriorResult.ok) {
+			return cancelPriorResult;
+		}
+	}
+
 	/** @type {any} */
 	let customer = null;
 	if (sameConnectedAccount && admission.priorCustomerId && !admission.concurrentInFlight) {
@@ -1978,19 +1780,8 @@ export async function createDomainPaymentIntentForGroup({
 		}
 	}
 
-	const existingIntentCustomerId =
-		typeof existingIntent?.customer === 'string'
-			? cleanText(existingIntent.customer)
-			: cleanText(existingIntent?.customer?.id);
-	const hasCrossModeIntentRace = Object.keys(
-		admission.checkoutAdmission?.idempotency_keys || {}
-	).some((key) => key.startsWith('checkout_session:'));
 	const canUpdateExistingIntentInPlace = Boolean(
-		sameConnectedAccount &&
-		!hasCrossModeIntentRace &&
-		!admission.concurrentInFlight &&
-		existingIntent &&
-		UPDATABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus) &&
+		eligibleForInPlaceIntentUpdate &&
 		(!existingIntentCustomerId || existingIntentCustomerId === cleanText(customer.id))
 	);
 
@@ -2002,7 +1793,6 @@ export async function createDomainPaymentIntentForGroup({
 			paymentIntent = await stripe.paymentIntents.update(
 				existingIntent.id,
 				{
-					amount: fees.purchase.totalCents,
 					...(existingIntentCustomerId ? {} : { customer: customer.id }),
 					receipt_email: contactInformation.email || undefined,
 					setup_future_usage: 'off_session',
@@ -2039,28 +1829,9 @@ export async function createDomainPaymentIntentForGroup({
 			throw updateIntentError;
 		}
 	} else {
-		if (existingIntent && OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(existingIntentStatus)) {
-			if (typeof stripe.paymentIntents.cancel === 'function') {
-				try {
-					await stripe.paymentIntents.cancel(existingIntent.id, {}, priorStripeOptions);
-				} catch (cancelError) {
-					const refreshedIntent = await stripe.paymentIntents
-						.retrieve(existingIntent.id, {}, priorStripeOptions)
-						.catch(() => null);
-					const refreshedStatus = cleanLower(refreshedIntent?.status);
-					if (NON_MODIFIABLE_IN_FLIGHT_INTENT_STATUSES.has(refreshedStatus)) {
-						return {
-							ok: false,
-							status: 409,
-							error:
-								'Payment for this domain is already processing. Refresh to check registration status.'
-						};
-					}
-					if (refreshedStatus !== 'canceled' && !isStripeResourceMissingError(cancelError)) {
-						throw cancelError;
-					}
-				}
-			}
+		const cancelPriorResult = await cancelPriorOpenIntent();
+		if (!cancelPriorResult.ok) {
+			return cancelPriorResult;
 		}
 
 		const intentCreateParams = {
@@ -2154,6 +1925,11 @@ export async function createDomainPaymentIntentForGroup({
 		updated_at: settledIntentUpdatedAtIso
 	};
 
+	const priorIntentConfirmedClosed =
+		priorIntentCancelled ||
+		(Boolean(admission.priorPaymentIntentId) &&
+			(!existingIntent || existingIntentStatus === 'canceled'));
+
 	let updateQuery = applyPriorPointerFilters(
 		serviceSupabase
 			.from('group_site_domain_orders')
@@ -2161,7 +1937,10 @@ export async function createDomainPaymentIntentForGroup({
 			.eq('id', admission.order.id),
 		{
 			priorPaymentIntentId: admission.priorPaymentIntentId,
-			priorCheckoutSessionId: admission.priorCheckoutSessionId
+			priorCheckoutSessionId: admission.priorCheckoutSessionId,
+			allowCancelledTransition:
+				!reusedExistingIntent &&
+				Boolean(priorIntentConfirmedClosed || admission.priorCheckoutSessionId)
 		}
 	);
 	if (reusedExistingIntent && cleanText(admission.order?.updated_at)) {
@@ -2216,10 +1995,7 @@ export async function createDomainPaymentIntentForGroup({
 	}
 
 	const wasReusedCheckout = Boolean(
-		admission.reusedOrder &&
-		(admission.priorPaymentIntentId ||
-			admission.priorCheckoutSessionId ||
-			admission.priorStatus === 'cancelled')
+		admission.reusedOrder && (admission.priorPaymentIntentId || admission.priorCheckoutSessionId)
 	);
 
 	return {
@@ -2251,34 +2027,72 @@ async function findConflictingDomainOwner({
 	orderId,
 	vercelOrderId = null
 }) {
-	const { data: existingDomain, error: existingDomainError } = await serviceSupabase
+	const escapedIlikeDomain = `%${domain.replace(/[\\%_]/g, '\\$&')}%`;
+	let existingDomainQuery = serviceSupabase
 		.from('group_site_domains')
-		.select('id,group_id')
-		.eq('domain', domain)
-		.maybeSingle();
+		.select('id,group_id,domain,source,vercel_order_id');
+	existingDomainQuery =
+		typeof existingDomainQuery.ilike === 'function'
+			? existingDomainQuery.ilike('domain', escapedIlikeDomain).limit(10)
+			: existingDomainQuery.eq('domain', domain).limit(10);
+	const { data: existingDomains, error: existingDomainError } = await existingDomainQuery;
 	if (existingDomainError) throw existingDomainError;
-	if (existingDomain?.id && cleanText(existingDomain.group_id) !== cleanText(groupId)) {
-		return 'Domain is already connected to another group.';
+	const existingDomain = (Array.isArray(existingDomains) ? existingDomains : []).find(
+		(candidate) => normalizeDomain(candidate?.domain) === domain
+	);
+	const cleanedVercelOrderId = cleanText(vercelOrderId);
+	if (existingDomain?.id) {
+		if (cleanText(existingDomain.group_id) !== cleanText(groupId)) {
+			return 'Domain is already connected to another group.';
+		}
+		if (cleanLower(existingDomain.source) === 'existing') {
+			return 'Domain is already connected to this group.';
+		}
+		if (
+			cleanedVercelOrderId &&
+			cleanText(existingDomain.vercel_order_id) &&
+			cleanText(existingDomain.vercel_order_id) !== cleanedVercelOrderId
+		) {
+			return 'Domain was already purchased by another order for this group.';
+		}
 	}
 
-	const { data: domainOrders, error: domainOrdersError } = await serviceSupabase
+	if (cleanedVercelOrderId) {
+		const { data: orderIdMatches, error: orderIdMatchesError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('id,group_id,status,vercel_order_id')
+			.eq('vercel_order_id', cleanedVercelOrderId)
+			.limit(10);
+		if (orderIdMatchesError) throw orderIdMatchesError;
+		for (const match of Array.isArray(orderIdMatches) ? orderIdMatches : []) {
+			if (cleanText(match?.id) !== cleanText(orderId)) {
+				return 'Registrar order already belongs to another domain order.';
+			}
+		}
+	}
+
+	let domainOrdersQuery = serviceSupabase
 		.from('group_site_domain_orders')
-		.select('id,group_id,status,vercel_order_id')
-		.eq('requested_domain', domain)
+		.select('id,group_id,requested_domain,status,vercel_order_id');
+	domainOrdersQuery =
+		typeof domainOrdersQuery.ilike === 'function'
+			? domainOrdersQuery.ilike('requested_domain', escapedIlikeDomain)
+			: domainOrdersQuery.eq('requested_domain', domain);
+	const { data: domainOrders, error: domainOrdersError } = await domainOrdersQuery
+		.in('status', ['registered', 'registering'])
 		.order('created_at', { ascending: false })
 		.limit(20);
 	if (domainOrdersError) throw domainOrdersError;
-	const cleanedVercelOrderId = cleanText(vercelOrderId);
 	for (const candidate of Array.isArray(domainOrders) ? domainOrders : []) {
+		if (normalizeDomain(candidate?.requested_domain) !== domain) continue;
 		if (cleanText(candidate?.id) === cleanText(orderId)) continue;
 		if (cleanedVercelOrderId && cleanText(candidate?.vercel_order_id) === cleanedVercelOrderId) {
 			return 'Registrar order already belongs to another domain order.';
 		}
-		if (
-			cleanText(candidate?.group_id) !== cleanText(groupId) &&
-			['registered', 'registering'].includes(cleanLower(candidate?.status))
-		) {
-			return 'Domain is already registered by another group.';
+		if (['registered', 'registering'].includes(cleanLower(candidate?.status))) {
+			return cleanText(candidate?.group_id) === cleanText(groupId)
+				? 'Another domain order for this group is already registering or has already registered this domain.'
+				: 'Domain is already registered by another group.';
 		}
 	}
 	return '';
@@ -2517,6 +2331,18 @@ async function fulfillDomainOrderAfterPayment({
 		isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs });
 	const domain = normalizeDomain(order.requested_domain);
 
+	if (priorStatus === 'cancelled') {
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			domain,
+			order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
+
 	if (priorStatus === 'registering' && !wasStaleRegistering) {
 		return {
 			ok: true,
@@ -2559,19 +2385,12 @@ async function fulfillDomainOrderAfterPayment({
 			: claimQuery.is('updated_at', null);
 	} else {
 		const claimableStatuses = canClaimFailedOrder
-			? ['quoted', 'checkout_pending', 'paid', 'cancelled', 'failed']
+			? ['quoted', 'checkout_pending', 'paid', 'failed']
 			: ['quoted', 'checkout_pending', 'paid'];
 		claimQuery = claimQuery.in('status', claimableStatuses);
-		if (
-			checkoutSessionId &&
-			cleanText(order.stripe_checkout_session_id) === cleanText(checkoutSessionId)
-		) {
+		if (checkoutSessionId) {
 			claimQuery = claimQuery.eq('stripe_checkout_session_id', cleanText(checkoutSessionId));
-		} else if (
-			paymentIntentId &&
-			!checkoutSessionId &&
-			cleanText(order.stripe_payment_intent_id) === cleanText(paymentIntentId)
-		) {
+		} else if (paymentIntentId) {
 			claimQuery = claimQuery.eq('stripe_payment_intent_id', cleanText(paymentIntentId));
 		}
 	}
@@ -2588,6 +2407,17 @@ async function fulfillDomainOrderAfterPayment({
 		if (latestOrderError) throw latestOrderError;
 		const resolvedOrder = latestOrder || order;
 		const resolvedStatus = cleanLower(resolvedOrder?.status);
+		if (resolvedStatus === 'cancelled') {
+			return {
+				ok: false,
+				matched: true,
+				status: 409,
+				reason: 'order_cancelled',
+				domain,
+				order: resolvedOrder,
+				error: 'This domain checkout order was cancelled.'
+			};
+		}
 		return {
 			ok: resolvedStatus !== 'failed',
 			matched: true,
@@ -2896,6 +2726,170 @@ async function fulfillDomainOrderAfterPayment({
 }
 
 /**
+ * Rejects registrar claim on a cancelled order while automatically refunding any late succeeded
+ * payment on the connected Stripe account so a cancelled duplicate pointer never strands funds.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   order: any,
+ *   domain: string,
+ *   stripe: any,
+ *   stripeOptions: any,
+ *   paymentIntent: any,
+ *   paymentIntentId?: string | null,
+ *   checkoutSessionId?: string | null,
+ *   nowDate: Date,
+ *   fetchImpl?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+async function rejectOrRefundPaidCancelledDomainOrder({
+	serviceSupabase,
+	order,
+	domain,
+	stripe,
+	stripeOptions,
+	paymentIntent,
+	paymentIntentId = null,
+	checkoutSessionId = null,
+	nowDate,
+	fetchImpl,
+	deps = {}
+}) {
+	const resolvedPiId = cleanText(paymentIntentId) || cleanText(order.stripe_payment_intent_id);
+	if (!resolvedPiId || typeof stripe?.refunds?.create !== 'function') {
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			domain,
+			order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
+
+	if (
+		cleanText(order.vercel_order_id) ||
+		order?.price_snapshot?.registrar_reconcile_required === true
+	) {
+		const reconciledOutcome = await recoverOrRefundDomainOrder({
+			serviceSupabase,
+			orderId: order.id,
+			groupId: order.group_id,
+			mode: 'refund',
+			refundReason: 'duplicate',
+			fetch: fetchImpl,
+			deps
+		});
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			action: reconciledOutcome.action,
+			refundId: reconciledOutcome.refundId || null,
+			domain,
+			order: reconciledOutcome.order || order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
+
+	const nowIso = nowDate.toISOString();
+	const baseSnapshot =
+		order.price_snapshot && typeof order.price_snapshot === 'object' ? order.price_snapshot : {};
+	let claimCancelledQuery = serviceSupabase
+		.from('group_site_domain_orders')
+		.update({
+			status: 'failed',
+			stripe_payment_intent_id: resolvedPiId,
+			paid_at: cleanText(order.paid_at) || nowIso,
+			last_error: 'Payment arrived after domain checkout order was cancelled; refunding payment.',
+			price_snapshot: {
+				...baseSnapshot,
+				registrar_reconcile_required: false,
+				registrar_confirmed_unpurchased: true,
+				cancelled_checkout_auto_refund: true,
+				refund_pending: true
+			},
+			updated_at: nowIso
+		})
+		.eq('id', order.id)
+		.in('status', ['cancelled', 'failed']);
+	if (checkoutSessionId) {
+		claimCancelledQuery = claimCancelledQuery.eq(
+			'stripe_checkout_session_id',
+			cleanText(checkoutSessionId)
+		);
+	} else {
+		claimCancelledQuery = claimCancelledQuery.eq('stripe_payment_intent_id', resolvedPiId);
+	}
+
+	const { data: claimedCancelledOrder, error: claimCancelledError } = await claimCancelledQuery
+		.select('*')
+		.maybeSingle();
+	if (claimCancelledError) throw claimCancelledError;
+
+	if (!claimedCancelledOrder) {
+		const { data: latestOrder, error: latestError } = await serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.eq('id', order.id)
+			.maybeSingle();
+		if (latestError) throw latestError;
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			domain,
+			order: latestOrder || order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
+
+	const resolvedIntent =
+		paymentIntent || (await stripe.paymentIntents.retrieve(resolvedPiId, {}, stripeOptions));
+	const refundOutcome = await executeVerifiedDomainOrderRefund({
+		serviceSupabase,
+		claimedOrder: claimedCancelledOrder,
+		domain,
+		stripe,
+		stripeOptions,
+		paymentIntent: resolvedIntent,
+		paymentIntentId: resolvedPiId,
+		checkoutSessionId: checkoutSessionId || cleanText(order.stripe_checkout_session_id) || null,
+		refundReason: 'duplicate',
+		failureNote: 'Payment arrived after domain checkout order was cancelled.',
+		fetchImpl,
+		deps
+	});
+
+	if (!refundOutcome.ok && refundOutcome.action === 'refund_incomplete') {
+		const incompleteErr = /** @type {any} */ (
+			new Error(
+				refundOutcome.error ||
+					'Incomplete Stripe refund for cancelled domain checkout order; retry required.'
+			)
+		);
+		incompleteErr.status = refundOutcome.status || 502;
+		throw incompleteErr;
+	}
+
+	return {
+		ok: false,
+		matched: true,
+		status: 409,
+		reason: 'order_cancelled',
+		action: refundOutcome.action,
+		refundId: refundOutcome.refundId || null,
+		domain,
+		order: refundOutcome.order || claimedCancelledOrder,
+		error: 'This domain checkout order was cancelled.'
+	};
+}
+
+/**
  * @param {{
  *   serviceSupabase: any,
  *   groupId?: string | null,
@@ -2940,6 +2934,25 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
 	const orderStatus = cleanLower(order.status);
 	const domain = normalizeDomain(order.requested_domain);
+	const isPendingCancelledAutoRefund =
+		orderStatus === 'failed' &&
+		order?.price_snapshot?.cancelled_checkout_auto_refund === true &&
+		order?.price_snapshot?.refund_pending === true;
+	if (
+		orderStatus === 'refunded' &&
+		order?.price_snapshot?.cancelled_checkout_auto_refund === true
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			action: 'already_refunded',
+			domain,
+			order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
 	if (
 		orderStatus === 'registering' &&
 		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
@@ -2947,6 +2960,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
 	const isUnrecoverableSessionFailure =
+		!isPendingCancelledAutoRefund &&
 		orderStatus === 'failed' &&
 		Boolean(cleanText(order.paid_at)) &&
 		!cleanText(order.vercel_order_id) &&
@@ -3048,28 +3062,6 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 		};
 	}
 
-	const expectedSessionTotalCents = toCents(order.total_cents);
-	const sessionAmountTotal = Number(session?.amount_total);
-	const sessionCurrency = cleanLower(session?.currency);
-	if (
-		(sessionCurrency && sessionCurrency !== cleanLower(order.currency || 'usd')) ||
-		(expectedSessionTotalCents > 0 &&
-			session?.amount_total !== undefined &&
-			session?.amount_total !== null &&
-			Number.isFinite(sessionAmountTotal) &&
-			sessionAmountTotal < expectedSessionTotalCents)
-	) {
-		return {
-			ok: false,
-			matched: true,
-			status: 400,
-			reason: 'intent_amount_mismatch',
-			domain,
-			order,
-			error: 'Checkout session amount or currency does not match the domain order.'
-		};
-	}
-
 	const expandedPaymentIntent =
 		session?.payment_intent && typeof session.payment_intent === 'object'
 			? session.payment_intent
@@ -3093,6 +3085,43 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 			typeof resolvedSessionIntent?.payment_method === 'string'
 				? resolvedSessionIntent.payment_method
 				: cleanText(resolvedSessionIntent?.payment_method?.id);
+	}
+	if (orderStatus === 'cancelled' || isPendingCancelledAutoRefund) {
+		return rejectOrRefundPaidCancelledDomainOrder({
+			serviceSupabase,
+			order,
+			domain,
+			stripe,
+			stripeOptions,
+			paymentIntent: resolvedSessionIntent,
+			paymentIntentId: paymentIntentId || null,
+			checkoutSessionId,
+			nowDate,
+			fetchImpl,
+			deps
+		});
+	}
+
+	const expectedSessionTotalCents = toCents(order.total_cents);
+	const hasSessionAmountTotal =
+		session?.amount_total !== undefined && session?.amount_total !== null;
+	const sessionAmountTotal = Number(session?.amount_total);
+	const sessionCurrency = cleanLower(session?.currency);
+	if (
+		(sessionCurrency && sessionCurrency !== cleanLower(order.currency || 'usd')) ||
+		(expectedSessionTotalCents > 0 &&
+			hasSessionAmountTotal &&
+			(!Number.isFinite(sessionAmountTotal) || sessionAmountTotal !== expectedSessionTotalCents))
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 400,
+			reason: 'intent_amount_mismatch',
+			domain,
+			order,
+			error: 'Checkout session amount or currency does not match the domain order.'
+		};
 	}
 	if (
 		order?.price_snapshot?.refund_pending === true ||
@@ -3173,6 +3202,25 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
 	const orderStatus = cleanLower(order.status);
 	const domain = normalizeDomain(order.requested_domain);
+	const isPendingCancelledAutoRefund =
+		orderStatus === 'failed' &&
+		order?.price_snapshot?.cancelled_checkout_auto_refund === true &&
+		order?.price_snapshot?.refund_pending === true;
+	if (
+		orderStatus === 'refunded' &&
+		order?.price_snapshot?.cancelled_checkout_auto_refund === true
+	) {
+		return {
+			ok: false,
+			matched: true,
+			status: 409,
+			reason: 'order_cancelled',
+			action: 'already_refunded',
+			domain,
+			order,
+			error: 'This domain checkout order was cancelled.'
+		};
+	}
 	if (
 		orderStatus === 'registering' &&
 		!isStaleDomainRegistrationClaim(order, { now: nowDate, leaseMs })
@@ -3180,6 +3228,7 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		return { ok: true, matched: true, reason: 'already_registering', domain, order };
 	}
 	const isUnrecoverableFailure =
+		!isPendingCancelledAutoRefund &&
 		orderStatus === 'failed' &&
 		Boolean(cleanText(order.paid_at)) &&
 		!cleanText(order.vercel_order_id) &&
@@ -3342,7 +3391,24 @@ export async function finalizeDomainOrderByPaymentIntentId({
 		};
 	}
 
+	if (orderStatus === 'cancelled' || isPendingCancelledAutoRefund) {
+		return rejectOrRefundPaidCancelledDomainOrder({
+			serviceSupabase,
+			order,
+			domain,
+			stripe,
+			stripeOptions,
+			paymentIntent,
+			paymentIntentId: normalizedPaymentIntentId,
+			checkoutSessionId: null,
+			nowDate,
+			fetchImpl,
+			deps
+		});
+	}
+
 	const expectedTotalCents = toCents(order.total_cents);
+	const hasIntentAmount = paymentIntent?.amount !== undefined && paymentIntent?.amount !== null;
 	const intentAmount = Number(paymentIntent?.amount);
 	const hasAmountReceived =
 		paymentIntent?.amount_received !== undefined && paymentIntent?.amount_received !== null;
@@ -3351,12 +3417,11 @@ export async function finalizeDomainOrderByPaymentIntentId({
 	if (
 		(intentCurrency && intentCurrency !== cleanLower(order.currency || 'usd')) ||
 		(expectedTotalCents > 0 &&
-			Number.isFinite(intentAmount) &&
-			intentAmount < expectedTotalCents) ||
+			hasIntentAmount &&
+			(!Number.isFinite(intentAmount) || intentAmount !== expectedTotalCents)) ||
 		(expectedTotalCents > 0 &&
 			hasAmountReceived &&
-			Number.isFinite(intentAmountReceived) &&
-			intentAmountReceived < expectedTotalCents)
+			(!Number.isFinite(intentAmountReceived) || intentAmountReceived !== expectedTotalCents))
 	) {
 		return {
 			ok: false,
@@ -3658,29 +3723,32 @@ async function resolveVerifiedStripePaymentForOrder({ serviceSupabase, order, do
 		};
 	}
 
+	const isCancelledAutoRefundOrder =
+		cleanLower(order?.status) === 'cancelled' ||
+		order?.price_snapshot?.cancelled_checkout_auto_refund === true;
 	const expectedTotalCents = toCents(order.total_cents);
 	const intentCurrency = cleanLower(paymentIntent?.currency || checkoutSession?.currency);
+	const hasIntentAmount = paymentIntent?.amount !== undefined && paymentIntent?.amount !== null;
 	const intentAmount = Number(paymentIntent?.amount);
 	const hasAmountReceived =
 		paymentIntent?.amount_received !== undefined && paymentIntent?.amount_received !== null;
 	const intentAmountReceived = Number(paymentIntent?.amount_received);
+	const hasSessionAmountTotal =
+		checkoutSession?.amount_total !== undefined && checkoutSession?.amount_total !== null;
 	const sessionAmountTotal = Number(checkoutSession?.amount_total);
 	if (
 		(intentCurrency && intentCurrency !== cleanLower(order.currency || 'usd')) ||
-		(expectedTotalCents > 0 &&
-			paymentIntent?.amount !== undefined &&
-			paymentIntent?.amount !== null &&
-			Number.isFinite(intentAmount) &&
-			intentAmount < expectedTotalCents) ||
-		(expectedTotalCents > 0 &&
-			hasAmountReceived &&
-			Number.isFinite(intentAmountReceived) &&
-			intentAmountReceived < expectedTotalCents) ||
-		(expectedTotalCents > 0 &&
-			checkoutSession?.amount_total !== undefined &&
-			checkoutSession?.amount_total !== null &&
-			Number.isFinite(sessionAmountTotal) &&
-			sessionAmountTotal < expectedTotalCents)
+		(!isCancelledAutoRefundOrder &&
+			((expectedTotalCents > 0 &&
+				hasIntentAmount &&
+				(!Number.isFinite(intentAmount) || intentAmount !== expectedTotalCents)) ||
+				(expectedTotalCents > 0 &&
+					hasAmountReceived &&
+					(!Number.isFinite(intentAmountReceived) ||
+						intentAmountReceived !== expectedTotalCents)) ||
+				(expectedTotalCents > 0 &&
+					hasSessionAmountTotal &&
+					(!Number.isFinite(sessionAmountTotal) || sessionAmountTotal !== expectedTotalCents))))
 	) {
 		return {
 			ok: false,
@@ -3713,6 +3781,76 @@ async function resolveVerifiedStripePaymentForOrder({ serviceSupabase, order, do
 		paymentMethodId: paymentMethodId || cleanText(order.stripe_payment_method_id) || null,
 		stripeCustomerId: stripeCustomerId || cleanText(order.stripe_customer_id) || null
 	};
+}
+
+const STRIPE_REFUNDS_PAGE_LIMIT = 100;
+const MAX_STRIPE_REFUNDS_PAGES = 100;
+
+/**
+ * Lists all Stripe refunds for a PaymentIntent across every pagination page using `starting_after`.
+ *
+ * @param {any} stripe
+ * @param {string} paymentIntentId
+ * @param {any} stripeOptions
+ * @returns {Promise<any[] | null>}
+ */
+async function listAllStripeRefundsForPaymentIntent(stripe, paymentIntentId, stripeOptions) {
+	if (typeof stripe?.refunds?.list !== 'function') {
+		return null;
+	}
+
+	/** @type {any[]} */
+	const allRefunds = [];
+	const seenRefundIds = new Set();
+	/** @type {string | undefined} */
+	let startingAfter;
+
+	for (let pageIndex = 0; pageIndex < MAX_STRIPE_REFUNDS_PAGES; pageIndex += 1) {
+		const page = await stripe.refunds.list(
+			{
+				payment_intent: paymentIntentId,
+				limit: STRIPE_REFUNDS_PAGE_LIMIT,
+				...(startingAfter ? { starting_after: startingAfter } : {})
+			},
+			stripeOptions
+		);
+		if (!page || !Array.isArray(page.data)) {
+			const malformedError = /** @type {any} */ (
+				new Error('Stripe refunds.list returned an invalid response payload.')
+			);
+			malformedError.status = 502;
+			throw malformedError;
+		}
+		for (const item of page.data) {
+			const itemId = cleanText(item?.id);
+			if (itemId) {
+				if (seenRefundIds.has(itemId)) continue;
+				seenRefundIds.add(itemId);
+			}
+			allRefunds.push(item);
+		}
+		if (page.has_more !== true) {
+			return allRefunds;
+		}
+		const lastItem = page.data[page.data.length - 1];
+		const nextCursor = cleanText(lastItem?.id);
+		if (!nextCursor || nextCursor === startingAfter) {
+			const cursorError = /** @type {any} */ (
+				new Error('Stripe refunds.list indicated has_more without advancing pagination cursor.')
+			);
+			cursorError.status = 502;
+			throw cursorError;
+		}
+		startingAfter = nextCursor;
+	}
+
+	const overflowError = /** @type {any} */ (
+		new Error(
+			`Stripe refunds.list exceeded ${MAX_STRIPE_REFUNDS_PAGES} pages for payment_intent ${paymentIntentId}.`
+		)
+	);
+	overflowError.status = 502;
+	throw overflowError;
 }
 
 /**
@@ -3753,7 +3891,11 @@ async function executeVerifiedDomainOrderRefund({
 	if (!cleanText(paymentIntentId)) {
 		throw new Error('Domain order is missing a Stripe PaymentIntent ID for refund.');
 	}
-	const expectedRefundCents = toCents(claimedOrder.total_cents);
+	const capturedIntentCents = toCents(paymentIntent?.amount_received ?? paymentIntent?.amount);
+	const expectedRefundCents =
+		claimedOrder?.price_snapshot?.cancelled_checkout_auto_refund === true && capturedIntentCents > 0
+			? capturedIntentCents
+			: toCents(claimedOrder.total_cents);
 	if (!(expectedRefundCents > 0)) {
 		throw new Error('Domain order refund amount must be greater than zero.');
 	}
@@ -3821,17 +3963,11 @@ async function executeVerifiedDomainOrderRefund({
 		};
 	};
 
-	/** @type {any[] | null} */
-	let listedRefundItems = null;
-	if (typeof stripe?.refunds?.list === 'function') {
-		const existingRefunds = await stripe.refunds.list(
-			{ payment_intent: paymentIntentId, limit: 100 },
-			stripeOptions
-		);
-		if (existingRefunds && Array.isArray(existingRefunds.data)) {
-			listedRefundItems = existingRefunds.data;
-		}
-	}
+	const listedRefundItems = await listAllStripeRefundsForPaymentIntent(
+		stripe,
+		paymentIntentId,
+		stripeOptions
+	);
 
 	let {
 		succeededCents,
@@ -3894,17 +4030,11 @@ async function executeVerifiedDomainOrderRefund({
 				{},
 				stripeOptions
 			);
-			/** @type {any[] | null} */
-			let refreshedListItems = null;
-			if (typeof stripe?.refunds?.list === 'function') {
-				const refreshedList = await stripe.refunds.list(
-					{ payment_intent: paymentIntentId, limit: 100 },
-					stripeOptions
-				);
-				if (refreshedList && Array.isArray(refreshedList.data)) {
-					refreshedListItems = refreshedList.data;
-				}
-			}
+			const refreshedListItems = await listAllStripeRefundsForPaymentIntent(
+				stripe,
+				paymentIntentId,
+				stripeOptions
+			);
 			const refreshedTotals = summarizeRefundTotals(refreshedIntent, refreshedListItems);
 			succeededCents = refreshedTotals.succeededCents;
 			inFlightCents = refreshedTotals.inFlightCents;
@@ -4129,6 +4259,10 @@ export async function recoverOrRefundDomainOrder({
 		: DOMAIN_REGISTRATION_CLAIM_LEASE_MS;
 	const staleBeforeIso = staleDomainRegistrationCutoff(nowDate, leaseMs);
 	const orderStatus = cleanLower(order.status);
+	const effectiveMode =
+		orderStatus === 'cancelled' || order?.price_snapshot?.cancelled_checkout_auto_refund === true
+			? 'refund'
+			: mode;
 	const priorUpdatedAt = cleanText(order.updated_at);
 	const domain = normalizeDomain(order.requested_domain);
 
@@ -4280,27 +4414,43 @@ export async function recoverOrRefundDomainOrder({
 	/** @type {Awaited<ReturnType<typeof reconcileRegistrarDomainState>>} */
 	let reconciled;
 	try {
-		reconciled = await reconcileRegistrarDomainState({
-			domain,
-			vercelOrderId: claimedOrder.vercel_order_id,
-			orderCreatedAt: claimedOrder.created_at,
-			deps
-		});
-		if (reconciled.state === 'purchased_by_us') {
-			const candidateOrderId =
-				cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
-			const ownerConflict = await findConflictingDomainOwner({
-				serviceSupabase,
+		const preReconcileConflict = !cleanText(claimedOrder.vercel_order_id)
+			? await findConflictingDomainOwner({
+					serviceSupabase,
+					domain,
+					groupId: claimedOrder.group_id,
+					orderId: claimedOrder.id,
+					vercelOrderId: null
+				})
+			: '';
+		if (preReconcileConflict) {
+			reconciled = {
+				state: 'not_purchased_unavailable',
+				error: preReconcileConflict
+			};
+		} else {
+			reconciled = await reconcileRegistrarDomainState({
 				domain,
-				groupId: claimedOrder.group_id,
-				orderId: claimedOrder.id,
-				vercelOrderId: candidateOrderId
+				vercelOrderId: claimedOrder.vercel_order_id,
+				orderCreatedAt: claimedOrder.created_at,
+				deps
 			});
-			if (ownerConflict) {
-				reconciled = {
-					state: 'not_purchased_unavailable',
-					error: ownerConflict
-				};
+			if (reconciled.state === 'purchased_by_us') {
+				const candidateOrderId =
+					cleanText(reconciled.vercelOrderId) || cleanText(claimedOrder.vercel_order_id) || null;
+				const ownerConflict = await findConflictingDomainOwner({
+					serviceSupabase,
+					domain,
+					groupId: claimedOrder.group_id,
+					orderId: claimedOrder.id,
+					vercelOrderId: candidateOrderId
+				});
+				if (ownerConflict) {
+					reconciled = {
+						state: 'not_purchased_unavailable',
+						error: ownerConflict
+					};
+				}
 			}
 		}
 	} catch (reconcileError) {
@@ -4410,7 +4560,7 @@ export async function recoverOrRefundDomainOrder({
 			.select('*')
 			.maybeSingle();
 		if (pendingError) throw pendingError;
-		if (mode === 'refund') {
+		if (effectiveMode === 'refund') {
 			return {
 				ok: false,
 				matched: true,
@@ -4439,7 +4589,7 @@ export async function recoverOrRefundDomainOrder({
 
 	if (
 		reconciled.state === 'not_purchased_available' &&
-		mode !== 'refund' &&
+		effectiveMode !== 'refund' &&
 		!hasExistingOrPendingRefund
 	) {
 		let retryPurchased = false;
@@ -4563,7 +4713,7 @@ export async function recoverOrRefundDomainOrder({
 				};
 			}
 
-			if (mode === 'retry') {
+			if (effectiveMode === 'retry') {
 				const { data: retryFailedOrder, error: retryFailedOrderError } = await serviceSupabase
 					.from('group_site_domain_orders')
 					.update({
@@ -4626,7 +4776,7 @@ export async function recoverOrRefundDomainOrder({
 			: cleanText(claimedOrder.last_error) ||
 				`Domain order for ${domain} was cancelled and refunded.`;
 
-	if (mode === 'retry') {
+	if (effectiveMode === 'retry') {
 		const { data: unavailableOrder, error: unavailableUpdateError } = await serviceSupabase
 			.from('group_site_domain_orders')
 			.update({
@@ -4677,6 +4827,583 @@ export async function recoverOrRefundDomainOrder({
 		await restorePreClaimOrderState(refundError?.message || unavailableMessage);
 		throw refundError;
 	}
+}
+
+/**
+ * Reconciles duplicate or superseded open (`quoted`, `checkout_pending`) domain checkout rows
+ * against live Stripe state BEFORE demoting duplicate rows to `cancelled`:
+ * - Paid-during-rollout pointers are finalized first (and duplicate payments are refunded).
+ * - In-flight (`processing`, `requires_capture`, async complete-unpaid) pointers are left open.
+ * - Duplicate open unpaid Stripe PaymentIntents / Checkout Sessions are canceled or expired on
+ *   the connected Stripe account BEFORE updating PostgreSQL `status = 'cancelled'`.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   groupId?: string | null,
+ *   domain?: string | null,
+ *   pageSize?: number,
+ *   fetch?: any,
+ *   deps?: Record<string, any>
+ * }} options
+ */
+export async function reconcileLegacyDuplicateDomainCheckoutOrders({
+	serviceSupabase,
+	groupId = null,
+	domain: filterDomain = null,
+	pageSize = 250,
+	fetch: fetchImpl,
+	deps = {}
+}) {
+	const normalizedGroupId = cleanText(groupId);
+	const normalizedFilterDomain = filterDomain ? normalizeDomain(filterDomain) : '';
+	const effectivePageSize = Math.max(1, Math.min(500, Number(pageSize) || 250));
+
+	/** @type {any[]} */
+	const openOrders = [];
+	const seenIds = new Set();
+	for (let offset = 0; offset < 25_000; offset += effectivePageSize) {
+		let query = serviceSupabase
+			.from('group_site_domain_orders')
+			.select('*')
+			.in('status', ['quoted', 'checkout_pending'])
+			.is('paid_at', null)
+			.order('created_at', { ascending: true });
+		if (normalizedGroupId) {
+			query = query.eq('group_id', normalizedGroupId);
+		}
+		if (normalizedFilterDomain && typeof query.ilike === 'function') {
+			query = query.ilike(
+				'requested_domain',
+				`%${normalizedFilterDomain.replace(/[\\%_]/g, '\\$&')}%`
+			);
+		}
+		if (typeof query.range === 'function') {
+			query = query.range(offset, offset + effectivePageSize - 1);
+		} else {
+			query = query.limit(effectivePageSize);
+		}
+		const { data: batch, error: batchError } = await query;
+		if (batchError) throw batchError;
+		const rows = Array.isArray(batch) ? batch : [];
+		for (const row of rows) {
+			const rowId = cleanText(row?.id);
+			if (!rowId || seenIds.has(rowId)) continue;
+			seenIds.add(rowId);
+			if (
+				normalizedFilterDomain &&
+				normalizeDomain(row?.requested_domain) !== normalizedFilterDomain
+			) {
+				continue;
+			}
+			openOrders.push(row);
+		}
+		if (rows.length < effectivePageSize || typeof query.range !== 'function') {
+			break;
+		}
+	}
+
+	if (openOrders.length === 0) {
+		return {
+			scanned: 0,
+			groupsInspected: 0,
+			paidFinalized: 0,
+			refunded: 0,
+			cancelled: 0,
+			skippedInFlight: 0,
+			failed: 0,
+			results: []
+		};
+	}
+
+	const distinctDomainLookup = new Set(
+		openOrders.map((row) => normalizeDomain(row?.requested_domain)).filter(Boolean)
+	);
+
+	/** @type {Set<string>} */
+	const attachedDomainSet = new Set();
+	for (let offset = 0; offset < 25_000; offset += effectivePageSize) {
+		let domainQuery = serviceSupabase
+			.from('group_site_domains')
+			.select('id,group_id,domain')
+			.order('created_at', { ascending: true });
+		if (typeof domainQuery.range === 'function') {
+			domainQuery = domainQuery.range(offset, offset + effectivePageSize - 1);
+		} else {
+			domainQuery = domainQuery.limit(effectivePageSize);
+		}
+		const { data: domainRows, error: domainRowsError } = await domainQuery;
+		if (domainRowsError) throw domainRowsError;
+		const batchDomains = Array.isArray(domainRows) ? domainRows : [];
+		for (const dRow of batchDomains) {
+			const dName = normalizeDomain(dRow?.domain);
+			if (dName && distinctDomainLookup.has(dName)) {
+				attachedDomainSet.add(dName);
+			}
+		}
+		if (batchDomains.length < effectivePageSize || typeof domainQuery.range !== 'function') {
+			break;
+		}
+	}
+
+	/** @type {any[]} */
+	const blockingOrders = [];
+	const seenBlockingIds = new Set();
+	for (let offset = 0; offset < 25_000; offset += effectivePageSize) {
+		let activeQuery = serviceSupabase
+			.from('group_site_domain_orders')
+			.select('id,group_id,requested_domain,status,paid_at,vercel_order_id,price_snapshot')
+			.in('status', ['paid', 'registering', 'registered', 'failed'])
+			.order('created_at', { ascending: true });
+		if (typeof activeQuery.range === 'function') {
+			activeQuery = activeQuery.range(offset, offset + effectivePageSize - 1);
+		} else {
+			activeQuery = activeQuery.limit(effectivePageSize);
+		}
+		const { data: activeOrderRows, error: activeOrderError } = await activeQuery;
+		if (activeOrderError) throw activeOrderError;
+		const batchActive = Array.isArray(activeOrderRows) ? activeOrderRows : [];
+		for (const aRow of batchActive) {
+			const aId = cleanText(aRow?.id);
+			if (aId && seenBlockingIds.has(aId)) continue;
+			if (aId) seenBlockingIds.add(aId);
+			const aDom = normalizeDomain(aRow?.requested_domain);
+			if (aDom && distinctDomainLookup.has(aDom)) {
+				blockingOrders.push(aRow);
+			}
+		}
+		if (batchActive.length < effectivePageSize || typeof activeQuery.range !== 'function') {
+			break;
+		}
+	}
+
+	const hasBlockingStateForGroupDomain = (
+		/** @type {string} */ targetGroupId,
+		/** @type {string} */ targetDomain
+	) => {
+		if (attachedDomainSet.has(targetDomain)) return true;
+		return blockingOrders.some((candidate) => {
+			if (normalizeDomain(candidate?.requested_domain) !== targetDomain) return false;
+			const st = cleanLower(candidate?.status);
+			if (['paid', 'registering', 'registered'].includes(st)) return true;
+			return (
+				st === 'failed' &&
+				Boolean(cleanText(candidate?.paid_at)) &&
+				(cleanText(candidate?.group_id) === targetGroupId ||
+					Boolean(cleanText(candidate?.vercel_order_id)) ||
+					candidate?.price_snapshot?.registrar_reconcile_required === true)
+			);
+		});
+	};
+
+	/** @type {Map<string, any[]>} */
+	const buckets = new Map();
+	for (const row of openOrders) {
+		const gId = cleanText(row?.group_id);
+		const dom = normalizeDomain(row?.requested_domain);
+		if (!gId || !dom) continue;
+		const key = `${gId}::${dom}`;
+		const list = buckets.get(key) || [];
+		list.push(row);
+		buckets.set(key, list);
+	}
+
+	let fallbackConnectedAccountId = '';
+	let stripeClient = null;
+	const ensureStripe = async () => {
+		if (!stripeClient) {
+			const getStripeFn = deps.getStripeClient || getStripeClient;
+			stripeClient = getStripeFn();
+			fallbackConnectedAccountId = await getMainStripeConnectedAccount(serviceSupabase).catch(
+				() => ''
+			);
+		}
+		return stripeClient;
+	};
+
+	let groupsInspected = 0;
+	let paidFinalized = 0;
+	let refunded = 0;
+	let cancelled = 0;
+	let skippedInFlight = 0;
+	let failed = 0;
+	/** @type {any[]} */
+	const results = [];
+
+	const finalizeAndMaybeRefundPaidDuplicate = async (
+		/** @type {any} */ row,
+		/** @type {'payment_intent' | 'checkout_session'} */ kind
+	) => {
+		const dom = normalizeDomain(row.requested_domain);
+		/** @type {Record<string, any>} */
+		const finalizeRes =
+			kind === 'payment_intent'
+				? await finalizeDomainOrderByPaymentIntentId({
+						serviceSupabase,
+						groupId: row.group_id,
+						paymentIntentId: row.stripe_payment_intent_id,
+						fetch: fetchImpl,
+						deps
+					})
+				: await finalizeDomainOrderByCheckoutSessionId({
+						serviceSupabase,
+						groupId: row.group_id,
+						sessionId: row.stripe_checkout_session_id,
+						fetch: fetchImpl,
+						deps
+					});
+		paidFinalized += 1;
+		const nextOrder = finalizeRes?.order || row;
+		const nextStatus = cleanLower(nextOrder?.status);
+		if (['registered', 'registering', 'paid'].includes(nextStatus)) {
+			if (nextStatus === 'registered') {
+				attachedDomainSet.add(dom);
+			}
+			blockingOrders.push(nextOrder);
+			results.push({
+				orderId: row.id,
+				domain: dom,
+				action: 'paid_finalized',
+				reason: finalizeRes?.reason || nextStatus
+			});
+			return;
+		}
+		if (nextStatus === 'failed' && cleanText(nextOrder?.paid_at)) {
+			const recoverRes = await recoverOrRefundDomainOrder({
+				serviceSupabase,
+				orderId: row.id,
+				groupId: row.group_id,
+				mode: 'auto',
+				refundReason: 'duplicate',
+				fetch: fetchImpl,
+				deps
+			});
+			if (recoverRes.reason === 'registered' || recoverRes.reason === 'already_registered') {
+				attachedDomainSet.add(dom);
+				blockingOrders.push(recoverRes.order || nextOrder);
+			} else if (
+				recoverRes.reason === 'order_refunded' ||
+				recoverRes.reason === 'already_refunded'
+			) {
+				refunded += 1;
+			} else {
+				blockingOrders.push(recoverRes.order || nextOrder);
+			}
+			results.push({
+				orderId: row.id,
+				domain: dom,
+				action: recoverRes.action || 'paid_recovered',
+				reason: recoverRes.reason
+			});
+			return;
+		}
+		if (finalizeRes?.action === 'refunded' || cleanLower(nextOrder?.status) === 'refunded') {
+			refunded += 1;
+		}
+		results.push({
+			orderId: row.id,
+			domain: dom,
+			action: finalizeRes?.action || 'paid_finalized',
+			reason: finalizeRes?.reason || nextStatus
+		});
+	};
+
+	for (const [bucketKey, rows] of buckets.entries()) {
+		const [bucketGroupId, bucketDomain] = bucketKey.split('::');
+		const initialBlocking = hasBlockingStateForGroupDomain(bucketGroupId, bucketDomain);
+		if (rows.length <= 1 && !initialBlocking) {
+			continue;
+		}
+		groupsInspected += 1;
+
+		/** @type {Array<{ row: any, piId: string, csId: string, stripeOptions: any, livePayable: boolean, alreadyClosedOnStripe: boolean }>} */
+		const unpaidCandidates = [];
+		let bucketHasInFlight = false;
+
+		for (const row of rows) {
+			const piId = cleanText(row.stripe_payment_intent_id);
+			const csId = cleanText(row.stripe_checkout_session_id);
+			if (!piId && !csId) {
+				unpaidCandidates.push({
+					row,
+					piId: '',
+					csId: '',
+					stripeOptions: undefined,
+					livePayable: false,
+					alreadyClosedOnStripe: true
+				});
+				continue;
+			}
+
+			try {
+				const stripe = await ensureStripe();
+				const acct = cleanText(row.stripe_connected_account_id) || fallbackConnectedAccountId;
+				const rowStripeOptions = acct ? { stripeAccount: acct } : undefined;
+
+				if (piId) {
+					/** @type {any} */
+					let pi = null;
+					let missing = false;
+					try {
+						pi = await stripe.paymentIntents.retrieve(piId, {}, rowStripeOptions);
+					} catch (retrieveErr) {
+						if (!isStripeResourceMissingError(retrieveErr)) throw retrieveErr;
+						missing = true;
+					}
+					const piStatus = cleanLower(pi?.status);
+					if (piStatus === 'succeeded') {
+						await finalizeAndMaybeRefundPaidDuplicate(row, 'payment_intent');
+						continue;
+					}
+					if (piStatus === 'processing' || piStatus === 'requires_capture') {
+						bucketHasInFlight = true;
+						skippedInFlight += 1;
+						results.push({
+							orderId: row.id,
+							domain: bucketDomain,
+							action: 'skipped_in_flight',
+							reason: piStatus
+						});
+						continue;
+					}
+					unpaidCandidates.push({
+						row,
+						piId,
+						csId: '',
+						stripeOptions: rowStripeOptions,
+						livePayable: OPEN_RETRYABLE_PAYMENT_INTENT_STATUSES.has(piStatus),
+						alreadyClosedOnStripe: missing || piStatus === 'canceled'
+					});
+					continue;
+				}
+
+				/** @type {any} */
+				let session = null;
+				let missingSession = false;
+				try {
+					session = await stripe.checkout.sessions.retrieve(
+						csId,
+						{ expand: ['payment_intent'] },
+						rowStripeOptions
+					);
+				} catch (retrieveSessionErr) {
+					if (!isStripeResourceMissingError(retrieveSessionErr)) throw retrieveSessionErr;
+					missingSession = true;
+				}
+				const sessionPaymentStatus = cleanLower(session?.payment_status);
+				const sessionStatus = cleanLower(session?.status);
+				if (sessionPaymentStatus === 'paid') {
+					await finalizeAndMaybeRefundPaidDuplicate(row, 'checkout_session');
+					continue;
+				}
+				if (sessionStatus === 'complete' && sessionPaymentStatus === 'unpaid') {
+					bucketHasInFlight = true;
+					skippedInFlight += 1;
+					results.push({
+						orderId: row.id,
+						domain: bucketDomain,
+						action: 'skipped_in_flight',
+						reason: 'async_payment_pending'
+					});
+					continue;
+				}
+				unpaidCandidates.push({
+					row,
+					piId: '',
+					csId,
+					stripeOptions: rowStripeOptions,
+					livePayable: sessionStatus === 'open',
+					alreadyClosedOnStripe: missingSession || sessionStatus === 'expired'
+				});
+			} catch (inspectErr) {
+				failed += 1;
+				results.push({
+					orderId: row.id,
+					domain: bucketDomain,
+					action: 'error',
+					error: inspectErr?.message || 'Unable to inspect duplicate checkout Stripe pointer.'
+				});
+			}
+		}
+
+		unpaidCandidates.sort((left, right) => {
+			const rankLeft = left.livePayable ? 0 : left.piId || left.csId ? 1 : 2;
+			const rankRight = right.livePayable ? 0 : right.piId || right.csId ? 1 : 2;
+			if (rankLeft !== rankRight) return rankLeft - rankRight;
+			const updCmp = cleanText(right.row.updated_at).localeCompare(cleanText(left.row.updated_at));
+			if (updCmp !== 0) return updCmp;
+			const crtCmp = cleanText(right.row.created_at).localeCompare(cleanText(left.row.created_at));
+			if (crtCmp !== 0) return crtCmp;
+			return cleanText(right.row.id).localeCompare(cleanText(left.row.id));
+		});
+
+		const blockingNow =
+			bucketHasInFlight || hasBlockingStateForGroupDomain(bucketGroupId, bucketDomain);
+		const losers = blockingNow ? unpaidCandidates : unpaidCandidates.slice(1);
+
+		for (const candidate of losers) {
+			const { row, piId, csId, stripeOptions: rowStripeOptions } = candidate;
+			try {
+				let pointerCancelled = Boolean(piId || csId) && candidate.alreadyClosedOnStripe;
+				if (piId && !candidate.alreadyClosedOnStripe) {
+					const stripe = await ensureStripe();
+					if (typeof stripe?.paymentIntents?.cancel !== 'function') {
+						throw new Error(
+							'Stripe paymentIntents.cancel is required before demoting duplicate row.'
+						);
+					}
+					try {
+						await stripe.paymentIntents.cancel(piId, {}, rowStripeOptions);
+						pointerCancelled = true;
+					} catch (cancelErr) {
+						const refreshedPi = await stripe.paymentIntents
+							.retrieve(piId, {}, rowStripeOptions)
+							.catch(() => null);
+						const refreshedStatus = cleanLower(refreshedPi?.status);
+						if (refreshedStatus === 'succeeded') {
+							await finalizeAndMaybeRefundPaidDuplicate(row, 'payment_intent');
+							continue;
+						}
+						if (refreshedStatus === 'processing' || refreshedStatus === 'requires_capture') {
+							skippedInFlight += 1;
+							results.push({
+								orderId: row.id,
+								domain: bucketDomain,
+								action: 'skipped_in_flight',
+								reason: refreshedStatus
+							});
+							continue;
+						}
+						if (refreshedStatus !== 'canceled' && !isStripeResourceMissingError(cancelErr)) {
+							throw cancelErr;
+						}
+						pointerCancelled = true;
+					}
+				} else if (csId && !candidate.alreadyClosedOnStripe) {
+					const stripe = await ensureStripe();
+					if (typeof stripe?.checkout?.sessions?.expire !== 'function') {
+						throw new Error(
+							'Stripe checkout.sessions.expire is required before demoting duplicate row.'
+						);
+					}
+					try {
+						await stripe.checkout.sessions.expire(csId, {}, rowStripeOptions);
+						pointerCancelled = true;
+					} catch (expireErr) {
+						const refreshedSession = await stripe.checkout.sessions
+							.retrieve(csId, { expand: ['payment_intent'] }, rowStripeOptions)
+							.catch(() => null);
+						const refreshedPaymentStatus = cleanLower(refreshedSession?.payment_status);
+						const refreshedSessionStatus = cleanLower(refreshedSession?.status);
+						if (refreshedPaymentStatus === 'paid') {
+							await finalizeAndMaybeRefundPaidDuplicate(row, 'checkout_session');
+							continue;
+						}
+						if (refreshedSessionStatus === 'complete' && refreshedPaymentStatus === 'unpaid') {
+							skippedInFlight += 1;
+							results.push({
+								orderId: row.id,
+								domain: bucketDomain,
+								action: 'skipped_in_flight',
+								reason: 'async_payment_pending'
+							});
+							continue;
+						}
+						if (refreshedSessionStatus !== 'expired' && !isStripeResourceMissingError(expireErr)) {
+							throw expireErr;
+						}
+						pointerCancelled = true;
+					}
+				}
+
+				const nowDate = deps.now
+					? deps.now instanceof Date
+						? deps.now
+						: new Date(deps.now)
+					: new Date();
+				const reconciledAtIso = nowDate.toISOString();
+				const baseSnapshot =
+					row.price_snapshot && typeof row.price_snapshot === 'object' ? row.price_snapshot : {};
+				const reconciliationMeta = {
+					prior_status: cleanLower(row.status) || 'checkout_pending',
+					prior_updated_at: cleanText(row.updated_at) || null,
+					stripe_payment_intent_id: piId || null,
+					stripe_checkout_session_id: csId || null,
+					stripe_pointer_cancelled: Boolean(piId || csId) && pointerCancelled,
+					reconciled_at: reconciledAtIso
+				};
+
+				const demoteQuery = applyPriorPointerFilters(
+					serviceSupabase
+						.from('group_site_domain_orders')
+						.update({
+							status: 'cancelled',
+							last_error: null,
+							price_snapshot: {
+								...baseSnapshot,
+								legacy_duplicate_reconciliation: reconciliationMeta
+							},
+							updated_at: reconciledAtIso
+						})
+						.eq('id', row.id)
+						.in('status', ['quoted', 'checkout_pending'])
+						.is('paid_at', null),
+					{
+						priorPaymentIntentId: piId || null,
+						priorCheckoutSessionId: csId || null
+					}
+				);
+
+				const { data: demotedRow, error: demoteError } = await demoteQuery
+					.select('*')
+					.maybeSingle();
+				if (demoteError) throw demoteError;
+				if (!demotedRow) continue;
+
+				await Promise.resolve(
+					serviceSupabase.from('group_site_domain_orders_duplicate_pending_backup_20261130').upsert(
+						{
+							order_id: row.id,
+							group_id: row.group_id,
+							requested_domain: row.requested_domain,
+							prior_status: reconciliationMeta.prior_status,
+							prior_updated_at: reconciliationMeta.prior_updated_at,
+							stripe_payment_intent_id: reconciliationMeta.stripe_payment_intent_id,
+							stripe_checkout_session_id: reconciliationMeta.stripe_checkout_session_id,
+							stripe_pointer_cancelled: reconciliationMeta.stripe_pointer_cancelled
+						},
+						{ onConflict: 'order_id' }
+					)
+				).catch(() => null);
+
+				cancelled += 1;
+				results.push({
+					orderId: row.id,
+					domain: bucketDomain,
+					action: 'cancelled',
+					stripePointerCancelled: reconciliationMeta.stripe_pointer_cancelled
+				});
+			} catch (demoteErr) {
+				failed += 1;
+				results.push({
+					orderId: row.id,
+					domain: bucketDomain,
+					action: 'error',
+					error: demoteErr?.message || 'Unable to cancel duplicate domain checkout row.'
+				});
+			}
+		}
+	}
+
+	return {
+		scanned: openOrders.length,
+		groupsInspected,
+		paidFinalized,
+		refunded,
+		cancelled,
+		skippedInFlight,
+		failed,
+		results
+	};
 }
 
 /**
@@ -4828,7 +5555,7 @@ export async function setDomainAutoRenewForGroup({
 	deps = {}
 }) {
 	const normalizedDomain = normalizeDomain(domain);
-	if (!normalizedDomain) throw new Error('Domain is required.');
+	if (!normalizedDomain) throw createHttpError('Domain is required.', 400);
 
 	const { data: existingDomain, error: existingError } = await serviceSupabase
 		.from('group_site_domains')
@@ -4838,10 +5565,10 @@ export async function setDomainAutoRenewForGroup({
 		.maybeSingle();
 	if (existingError) throw existingError;
 	if (!existingDomain?.id) {
-		throw new Error('Domain is not attached to this group.');
+		throw createHttpError('Domain is not attached to this group.', 404);
 	}
 	if (cleanLower(existingDomain.source) !== 'registered') {
-		throw new Error('Automatic renewal is only available for domains purchased here.');
+		throw createHttpError('Automatic renewal is only available for domains purchased here.', 400);
 	}
 
 	const updateAutoRenewFn = deps.updateVercelDomainAutoRenew || updateVercelDomainAutoRenew;
@@ -4880,11 +5607,11 @@ export async function createDomainBillingPortalSession({
 	deps = {}
 }) {
 	if (cleanLower(domainRow?.source) !== 'registered') {
-		throw new Error('Billing portal is only available for domains purchased here.');
+		throw createHttpError('Billing portal is only available for domains purchased here.', 400);
 	}
 	const customerId = cleanText(domainRow?.stripe_customer_id);
 	if (!customerId) {
-		throw new Error('No Stripe customer found for this domain yet.');
+		throw createHttpError('No Stripe customer found for this domain yet.', 400);
 	}
 	const fallbackConnectedAccountId = serviceSupabase
 		? await getMainStripeConnectedAccount(serviceSupabase).catch(() => '')
@@ -4892,7 +5619,7 @@ export async function createDomainBillingPortalSession({
 	const stripeConnectedAccountId =
 		cleanText(domainRow?.stripe_connected_account_id) || fallbackConnectedAccountId;
 	if (!stripeConnectedAccountId) {
-		throw new Error('No Stripe connected account is configured for this domain.');
+		throw createHttpError('No Stripe connected account is configured for this domain.', 503);
 	}
 	const getStripeFn = deps.getStripeClient || getStripeClient;
 	const baseUrl = resolveCanonicalCheckoutBaseUrl(deps.resolvePublicBaseUrl, url);
