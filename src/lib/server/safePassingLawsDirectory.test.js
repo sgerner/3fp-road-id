@@ -732,7 +732,16 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		const coloradoText = getElementText(coloradoDetails[0]);
 		assert.match(coloradoText, /Colorado Revised Statutes § 42-4-1003\(1\)\(b\)/);
 		assert.match(coloradoText, /at least a three-foot separation/i);
+		assert.match(
+			coloradoText,
+			/one-way roadway with two or more marked traffic lanes when the bicyclist rides on the left-hand side of the road \(§ 42-4-1004\(1\.5\)\)/i
+		);
+		assert.match(
+			coloradoText,
+			/moving in the same direction and in the same lane[\s\S]*without interfering with, impeding, or endangering oncoming or other traffic lawfully using the highway \(§ 42-4-1005\(4\)\(d\)\)/i
+		);
 		assert.doesNotMatch(coloradoText, /Safe clearance/i);
+		assert.doesNotMatch(coloradoText, /passing on the right where permitted/i);
 		const coloradoSourceLink = findElements(
 			coloradoDetails[0],
 			(el) =>
@@ -753,9 +762,44 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		assert.equal(micrositeColoradoEntries.length, 1);
 		assert.equal(micrositeColoradoEntries[0].attribs.id, 'colorado');
 		assert.equal(Object.hasOwn(micrositeColoradoEntries[0].attribs, 'open'), true);
+		const micrositeColoradoText = getElementText(micrositeColoradoEntries[0]);
+		assert.match(micrositeColoradoText, /Colorado Revised Statutes § 42-4-1003\(1\)\(b\)/);
 		assert.match(
-			getElementText(micrositeColoradoEntries[0]),
-			/Colorado Revised Statutes § 42-4-1003\(1\)\(b\)/
+			micrositeColoradoText,
+			/one-way roadway with two or more marked traffic lanes when the bicyclist rides on the left-hand side of the road/i
 		);
+		assert.doesNotMatch(micrositeColoradoText, /passing on the right where permitted/i);
+
+		// 6. Verify New Mexico § 66-7-310 direct official link rendering on both /learn/safe-passing-laws?state=NM and /3feetplease/laws?state=NM#new-mexico
+		setTestUrl('https://3fp.org/learn/safe-passing-laws?state=NM');
+		const newMexicoDoc = parseDocument(
+			render(SafePassingLawsPage, { props: { data: basePageData } }).body
+		);
+		const newMexicoDetails = findElements(
+			newMexicoDoc,
+			(el) => el.name === 'details' && Boolean(el.attribs?.id)
+		);
+		assert.equal(newMexicoDetails.length, 1);
+		assert.equal(newMexicoDetails[0].attribs.id, 'new-mexico');
+		assert.equal(Object.hasOwn(newMexicoDetails[0].attribs, 'open'), true);
+		const newMexicoSourceLink = findElements(
+			newMexicoDetails[0],
+			(el) =>
+				el.name === 'a' &&
+				el.attribs?.href === 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
+		);
+		assert.equal(newMexicoSourceLink.length, 1);
+
+		setTestUrl('https://3fp.org/3feetplease/laws?state=NM#new-mexico');
+		const micrositeNewMexicoDoc = parseDocument(
+			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeNewMexicoLink = findElements(
+			micrositeNewMexicoDoc,
+			(el) =>
+				el.name === 'a' &&
+				el.attribs?.href === 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
+		);
+		assert.equal(micrositeNewMexicoLink.length, 1);
 	});
 });

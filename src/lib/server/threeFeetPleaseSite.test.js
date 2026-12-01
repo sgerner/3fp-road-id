@@ -118,6 +118,7 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 	 * @param {Record<string, any>} entry
 	 */
 	function evaluateColoradoEntry(entry) {
+		const summary = String(entry.summary ?? '');
 		return {
 			citesPrimaryThreeFootStatute:
 				entry.status === 'specific' &&
@@ -127,11 +128,25 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 				entry.sourceUrl ===
 					'https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-42.pdf#page=525',
 			describesThreeFootSeparation:
-				/42-4-1003\(1\)\(b\)/.test(entry.summary) &&
-				/at least a three-foot separation/i.test(entry.summary) &&
-				/mirrors or other projections/i.test(entry.summary) &&
+				/42-4-1003\(1\)\(b\)/.test(summary) &&
+				/at least a three-foot separation/i.test(summary) &&
+				/mirrors or other projections/i.test(summary) &&
 				!/\bsafe clearance\b/i.test(entry.distance) &&
-				!/\bsafe clearance\b/i.test(entry.summary)
+				!/\bsafe clearance\b/i.test(summary),
+			preservesRightPassConditions:
+				/42-4-1004\(1\.5\)/.test(summary) &&
+				/\bone-way roadway\b/i.test(summary) &&
+				/\b(?:two or more|at least two) marked (?:traffic )?lanes\b/i.test(summary) &&
+				/\brides on the left(?:-hand side)?\b/i.test(summary) &&
+				!/\bpassing on the right where permitted\b/i.test(summary),
+			preservesLeftOfCenterConditions:
+				/42-4-1005\(4\)\(d\)/.test(summary) &&
+				/\bin the same lane\b/i.test(summary) &&
+				/\bsafely\b/i.test(summary) &&
+				/\bwithout interfering with\b[^.;]*\boncoming\b/i.test(summary) &&
+				!/\ballow crossing into the left lane or a no-passing zone to overtake a bicyclist when safe\b/i.test(
+					summary
+				)
 		};
 	}
 
@@ -139,7 +154,9 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 	assert.ok(colorado);
 	assert.deepEqual(evaluateColoradoEntry(colorado), {
 		citesPrimaryThreeFootStatute: true,
-		describesThreeFootSeparation: true
+		describesThreeFootSeparation: true,
+		preservesRightPassConditions: true,
+		preservesLeftOfCenterConditions: true
 	});
 
 	// Reject the pre-fix Colorado entry that said "Safe clearance" and cited § 42-4-1004
@@ -156,21 +173,38 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 		}),
 		{
 			citesPrimaryThreeFootStatute: false,
-			describesThreeFootSeparation: false
+			describesThreeFootSeparation: false,
+			preservesRightPassConditions: false,
+			preservesLeftOfCenterConditions: false
 		}
 	);
 
-	// Every jurisdiction must link directly to an official primary source over HTTPS (zero third-party aggregators)
+	// Reject overstated companion-provision summary that implied a general right-side passing rule or omitted same-lane / oncoming-traffic conditions
+	assert.deepEqual(
+		evaluateColoradoEntry({
+			...colorado,
+			summary:
+				'Colorado requires an overtaking motor vehicle driver to allow at least a three-foot separation between the right side of the driver’s vehicle, including all mirrors or other projections, and the left side of a same-direction bicyclist at all times (§ 42-4-1003(1)(b)). Companion provisions apply the same three-foot separation when passing with oncoming traffic (§ 42-4-1002) or passing on the right where permitted (§ 42-4-1004), and allow crossing into the left lane or a no-passing zone to overtake a bicyclist when safe (§ 42-4-1005).'
+		}),
+		{
+			citesPrimaryThreeFootStatute: true,
+			describesThreeFootSeparation: true,
+			preservesRightPassConditions: false,
+			preservesLeftOfCenterConditions: false
+		}
+	);
+
+	// Every jurisdiction must link directly to an official primary source over HTTPS (zero third-party aggregators or generic code indexes)
 	const officialNonGovStateHosts = new Set(['nmonesource.com', 'publications.tnsosfiles.com']);
 	for (const law of THREE_FEET_LAWS) {
 		const parsed = new URL(law.sourceUrl);
 		assert.equal(parsed.protocol, 'https:', `${law.stateCode} uses https`);
 		assert.equal(
-			/findlaw\.com|justia\.com|cornell\.edu|leg\.state\.fl\.us|Codified_Laws\/2055018/i.test(
+			/findlaw\.com|justia\.com|cornell\.edu|leg\.state\.fl\.us|Codified_Laws\/2055018|\/nav_date\.do\b/i.test(
 				law.sourceUrl
 			),
 			false,
-			`${law.stateCode} avoids third-party aggregators and broken legacy statutory URLs (${law.sourceUrl})`
+			`${law.stateCode} avoids third-party aggregators, generic code indexes, and broken legacy statutory URLs (${law.sourceUrl})`
 		);
 		assert.equal(
 			parsed.hostname.endsWith('.gov') ||
@@ -180,6 +214,14 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 			`${law.stateCode} uses official state primary-source host (${parsed.hostname})`
 		);
 	}
+
+	const newMexico = resolveLawJurisdiction('NM');
+	assert.ok(newMexico);
+	assert.equal(newMexico.statute, 'New Mexico Statutes § 66-7-310');
+	assert.equal(
+		newMexico.sourceUrl,
+		'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
+	);
 
 	// Verify key statutory fixes uncovered in the 51-jurisdiction primary-source audit
 	const vermont = resolveLawJurisdiction('VT');

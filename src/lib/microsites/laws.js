@@ -92,7 +92,7 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet',
 		statute: 'Colorado Revised Statutes § 42-4-1003(1)(b)',
 		summary:
-			'Colorado requires an overtaking motor vehicle driver to allow at least a three-foot separation between the right side of the driver’s vehicle, including all mirrors or other projections, and the left side of a same-direction bicyclist at all times (§ 42-4-1003(1)(b)). Companion provisions apply the same three-foot separation when passing with oncoming traffic (§ 42-4-1002) or passing on the right where permitted (§ 42-4-1004), and allow crossing into the left lane or a no-passing zone to overtake a bicyclist when safe (§ 42-4-1005).',
+			'Colorado requires an overtaking motor vehicle driver to allow at least a three-foot separation between the right side of the driver’s vehicle, including all mirrors or other projections, and the left side of a same-direction bicyclist at all times (§ 42-4-1003(1)(b)). Companion provisions prohibit passing a same-direction, same-lane bicyclist with oncoming traffic unless the driver can simultaneously give oncoming vehicles at least half the main-traveled roadway and maintain that three-foot separation (§ 42-4-1002(2)); apply a three-foot separation between the left side of a motor vehicle, including all mirrors or other projections, and the right side of a same-direction bicyclist only on a one-way roadway with two or more marked traffic lanes when the bicyclist rides on the left-hand side of the road (§ 42-4-1004(1.5)); and exempt the driver of a vehicle passing a bicyclist moving in the same direction and in the same lane from left-of-center and no-passing-zone restrictions only when the maneuver can be made safely and without interfering with, impeding, or endangering oncoming or other traffic lawfully using the highway (§ 42-4-1005(4)(d)).',
 		sourceLabel: 'Colorado Revised Statutes § 42-4-1003(1)(b)',
 		sourceUrl:
 			'https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-42.pdf#page=525'
@@ -409,7 +409,7 @@ const RAW_THREE_FEET_LAWS = [
 		summary:
 			'New Mexico does not set a specific statewide footage minimum for overtaking cyclists; under N.M. Stat. Ann. § 66-7-310, the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear.',
 		sourceLabel: 'New Mexico Statutes § 66-7-310',
-		sourceUrl: 'https://nmonesource.com/nmos/nmsa/en/nav_date.do'
+		sourceUrl: 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
 	},
 	{
 		state: 'New York',
