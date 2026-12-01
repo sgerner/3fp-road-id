@@ -90,11 +90,11 @@
 
 <div class="mx-auto max-w-6xl space-y-6 px-3 py-4 md:px-4 lg:px-6 lg:py-6">
 	<!-- Hero Section -->
-	<section class="asset-hero relative overflow-hidden" in:fade={{ duration: 300 }}>
+	<section class="asset-hero @container relative min-w-0" in:fade={{ duration: 300 }}>
 		<div
-			class="relative z-10 flex flex-col gap-6 p-6 lg:flex-row lg:items-start lg:justify-between lg:p-6"
+			class="relative z-10 flex flex-col gap-6 p-6 @[48rem]:flex-row @[48rem]:items-start @[48rem]:justify-between"
 		>
-			<div class="flex items-start gap-4">
+			<div class="flex min-w-0 flex-wrap items-start gap-4 sm:flex-nowrap">
 				{#if data.group?.logo_url}
 					<img
 						src={data.group.logo_url}
@@ -109,7 +109,7 @@
 					</div>
 				{/if}
 
-				<div class="min-w-0 space-y-1">
+				<div class="min-w-0 flex-1 basis-40 space-y-1">
 					<div class="flex flex-wrap items-center gap-2">
 						<span
 							class="chip preset-filled-secondary-500 text-[0.65rem] font-semibold tracking-[0.2em] uppercase"
@@ -118,19 +118,21 @@
 						</span>
 						<span class="text-surface-400 text-xs">{totalCount} items</span>
 					</div>
-					<h1 class="text-2xl font-extrabold tracking-tight text-white lg:text-3xl">
+					<h1
+						class="min-w-0 text-2xl font-extrabold tracking-tight wrap-anywhere text-white lg:text-3xl"
+					>
 						{data.group.name}
 					</h1>
 				</div>
 			</div>
 
-			<div class="flex flex-wrap items-center gap-3 lg:flex-col lg:items-end">
+			<div class="flex shrink-0 flex-wrap items-center gap-3 @[48rem]:flex-col @[48rem]:items-end">
 				{#if data.can_edit}
 					<a
 						href="/groups/{data.group.slug}/manage/assets"
 						class="btn preset-filled-surface-50-950 flex items-center gap-2"
 					>
-						<IconFolderOpen class="h-4 w-4" />
+						<IconFolderOpen class="h-4 w-4 shrink-0" />
 						Manage assets
 					</a>
 				{/if}
@@ -138,7 +140,7 @@
 					href="/groups/{data.group.slug}"
 					class="btn preset-tonal-surface flex items-center gap-2"
 				>
-					<IconArrowLeft class="h-4 w-4" />
+					<IconArrowLeft class="h-4 w-4 shrink-0" />
 					Back to group
 				</a>
 			</div>
@@ -254,15 +256,17 @@
 									{/if}
 								</div>
 								<div class="min-w-0 flex-1">
-									<h2 class="truncate text-base font-semibold">{asset.title}</h2>
+									<h2 class="min-w-0 text-base font-semibold wrap-anywhere">{asset.title}</h2>
 									{#if asset.description}
-										<p class="text-surface-400 mt-1 line-clamp-2 text-sm">{asset.description}</p>
+										<p class="text-surface-400 mt-1 line-clamp-2 text-sm wrap-anywhere">
+											{asset.description}
+										</p>
 									{/if}
 									<div
 										class="text-surface-500 mt-2 flex flex-wrap gap-3 text-xs tracking-wide uppercase"
 									>
 										{#if asset.file_name}
-											<span>{asset.file_name}</span>
+											<span class="wrap-anywhere">{asset.file_name}</span>
 										{/if}
 										{#if asset.sizeLabel}
 											<span>{asset.sizeLabel}</span>
@@ -446,20 +450,20 @@
 	/* Photo Grid */
 	.photo-grid {
 		display: grid;
-		grid-template-columns: repeat(2, 1fr);
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.75rem;
 	}
 
 	@media (min-width: 640px) {
 		.photo-grid {
-			grid-template-columns: repeat(3, 1fr);
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 			gap: 1rem;
 		}
 	}
 
 	@media (min-width: 1024px) {
 		.photo-grid {
-			grid-template-columns: repeat(4, 1fr);
+			grid-template-columns: repeat(4, minmax(0, 1fr));
 		}
 	}
 

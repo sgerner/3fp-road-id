@@ -2,6 +2,7 @@
 	let { data } = $props();
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import {
@@ -93,6 +94,7 @@
 	);
 	let page = $state(initialFilters.page || initialUrlState.page || 1);
 	const limit = $derived(data.filters?.limit || 24);
+	const totalPages = $derived(Math.max(1, Math.ceil((data.totalGroups ?? 0) / limit)));
 
 	// Advanced filters collapse state
 	let showAdvanced = $state(getInitialShowAdvanced());
@@ -101,6 +103,7 @@
 	/** @type {HTMLElement | undefined} */
 	let groupCardsEl = $state();
 	let scrollToCardsAfterSearch = $state(false);
+	let scrollNavigationToken = 0;
 
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let applyTimer;
@@ -145,12 +148,16 @@
 
 	beforeNavigate((navigation) => {
 		if (navigation.type !== 'goto') {
+			scrollNavigationToken += 1;
+			scrollToCardsAfterSearch = false;
 			cancelPendingApply();
 		}
 	});
 
 	afterNavigate((navigation) => {
 		if (navigation.type !== 'goto') {
+			scrollNavigationToken += 1;
+			scrollToCardsAfterSearch = false;
 			cancelPendingApply();
 			syncStateFromServer();
 		}
@@ -182,24 +189,38 @@
 	 * @param {number} p
 	 */
 	function setPage(p) {
+		if (!Number.isFinite(p)) return;
 		cancelPendingApply();
-		page = p;
-		applyFilters(false);
+		const nextPage = Math.min(Math.max(Math.trunc(p), 1), totalPages);
+		if (nextPage === page) {
+			const currentUrlPage = parseGroupsUrlState(new URL(window.location.href).searchParams).page;
+			if (currentUrlPage === nextPage) return;
+		}
+		page = nextPage;
+		applyFilters(false, { replace: false, scrollToCards: true });
 	}
 
 	/**
 	 * @param {boolean} [resetPage]
-	 * @param {{ sortOverride?: string; viewOverride?: string }} [options]
+	 * @param {{
+	 *   sortOverride?: string;
+	 *   viewOverride?: string;
+	 *   replace?: boolean;
+	 *   scrollToCards?: boolean;
+	 * }} [options]
 	 */
 	function applyFilters(resetPage = true, options = {}) {
 		try {
+			const { sortOverride, viewOverride, replace = true, scrollToCards = false } = options;
 			cancelPendingApply();
+			const token = ++scrollNavigationToken;
+			scrollToCardsAfterSearch = false;
 			if (resetPage) page = 1;
 
-			const nextView = options.viewOverride !== undefined ? options.viewOverride : view;
+			const nextView = viewOverride !== undefined ? viewOverride : view;
 			let nextSort = '';
-			if (options.sortOverride !== undefined) {
-				nextSort = options.sortOverride;
+			if (sortOverride !== undefined) {
+				nextSort = sortOverride;
 			} else if ((country || '').trim() || (state_region || '').trim()) {
 				nextSort = '';
 			} else if (sort === 'name' && appPage.url.searchParams.get('sort') === 'name') {
@@ -220,9 +241,21 @@
 				page
 			});
 
+			const currentTarget = `${currentUrl.pathname}${currentUrl.search}`;
 			const target = `${nextUrl.pathname}${nextUrl.search}`;
-			void goto(target, { replace: true, reset: false });
-		} catch {}
+			if (target === currentTarget) return false;
+			void Promise.resolve(goto(target, { replace, reset: false })).then(
+				() => {
+					if (scrollToCards && token === scrollNavigationToken) {
+						scrollToCardsAfterSearch = true;
+					}
+				},
+				() => {}
+			);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	/**
@@ -257,13 +290,18 @@
 
 	function scrollToGroupCards() {
 		if (!groupCardsEl) return;
-		groupCardsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+		groupCardsEl.scrollIntoView({
+			behavior: reduceMotion ? 'instant' : 'smooth',
+			block: 'start'
+		});
 	}
 
 	function handleSearchButtonClick() {
 		cancelPendingApply();
-		scrollToCardsAfterSearch = true;
-		applyFilters(true);
+		if (!applyFilters(true, { scrollToCards: true })) {
+			scrollToCardsAfterSearch = true;
+		}
 	}
 
 	function toggleMapView() {
@@ -371,6 +409,14 @@
 	const showSortControls = $derived(
 		Boolean(data.proximityActive || appPage.url.searchParams.get('sort') === 'name')
 	);
+	const totalGroupsCount = $derived(data.totalGroups ?? 0);
+	const groupsFilterKey = $derived(appPage.url.search);
+	const groupsStatusMessage = $derived.by(() => {
+		if (data.error) return data.error;
+		const countLabel = `${totalGroupsCount} ${totalGroupsCount === 1 ? 'group' : 'groups'}`;
+		if (totalGroupsCount === 0) return `${countLabel}. No groups match that filter yet.`;
+		return countLabel;
+	});
 
 	function filterChipClass(active) {
 		const base =
@@ -620,7 +666,7 @@
 				>
 					<input
 						type="text"
-						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-sm font-medium focus:ring-0 focus:outline-none pointer-coarse:min-h-11"
+						class="text-surface-50 placeholder:text-surface-400 min-w-0 flex-1 border-0 bg-transparent px-4 py-2.5 text-base font-medium focus:ring-0 focus:outline-none sm:text-sm pointer-coarse:min-h-11"
 						aria-label="Search groups"
 						bind:value={q}
 						placeholder="Search by group name, city, or description…"
@@ -655,7 +701,7 @@
 
 				<div class="grid grid-cols-2 gap-3">
 					<select
-						class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 border-2 px-3 py-2.5 text-xs font-bold uppercase focus:outline-none pointer-coarse:min-h-11"
+						class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 						aria-label="Country"
 						bind:value={country}
 						onchange={handleCountryChange}
@@ -675,7 +721,7 @@
 
 					{#if hasStateList}
 						<select
-							class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 border-2 px-3 py-2.5 text-xs font-bold uppercase focus:outline-none pointer-coarse:min-h-11"
+							class="bg-surface-950 text-surface-50 border-surface-700 focus:border-primary-500 min-w-0 border-2 bg-[length:1.125rem_1.125rem] bg-[position:right_0.25rem_center] py-2.5 pr-6 pl-2 text-base font-bold uppercase focus:outline-none sm:bg-[length:1.5em_1.5em] sm:bg-[position:right_0.5rem_center] sm:pr-8 sm:pl-3 sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:value={state_region}
 							onchange={handleRegionSelectChange}
@@ -690,7 +736,8 @@
 						</select>
 					{:else}
 						<input
-							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-700 focus:border-primary-500 border-2 px-3 py-2.5 text-xs font-bold uppercase focus:outline-none pointer-coarse:min-h-11"
+							type="text"
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-700 focus:border-primary-500 min-w-0 border-2 px-3 py-2.5 text-base font-bold uppercase focus:outline-none sm:text-xs pointer-coarse:min-h-11"
 							aria-label="State or region"
 							bind:value={state_region}
 							oninput={scheduleApply}
@@ -900,7 +947,7 @@
 	<!-- RESULTS + MAP -->
 	<section
 		id="group-list"
-		class="bg-surface-950 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10"
+		class="bg-surface-950 text-surface-50 scroll-mt-[var(--app-header-height)] px-6 py-8 sm:px-10 lg:px-14 lg:py-10"
 		aria-labelledby="listings-heading"
 	>
 		{#if data.error}
@@ -922,6 +969,11 @@
 						{data.totalGroups === 1 ? 'group' : 'groups'}
 					</p>
 				{/if}
+				<LiveStatusRegion
+					message={groupsStatusMessage}
+					announceKey={groupsFilterKey}
+					busy={navigating.to !== null}
+				/>
 			</div>
 
 			<div class="ml-auto flex items-center gap-2">
@@ -969,7 +1021,7 @@
 		{/if}
 
 		<!-- Groups grid -->
-		<div bind:this={groupCardsEl}>
+		<div bind:this={groupCardsEl} class="scroll-mt-[var(--app-header-height)]">
 			{#if !data.groups?.length}
 				<!-- Empty state -->
 				<div class="border-surface-800 flex flex-col gap-6 border-t-2 pt-10">
@@ -1140,35 +1192,50 @@
 
 		<!-- Pagination Controls -->
 		{#if data.totalGroups > limit}
-			{@const totalPages = Math.ceil(data.totalGroups / limit)}
-			<div
-				class="border-surface-800 mt-12 flex flex-wrap items-center justify-between gap-4 border-t-2 pt-8"
+			{@const rangeStart = data.groups?.length ? (page - 1) * limit + 1 : 0}
+			{@const rangeEnd = data.groups?.length
+				? Math.min(rangeStart + data.groups.length - 1, data.totalGroups)
+				: 0}
+			<nav
+				class="border-surface-800 mt-12 flex flex-col items-center justify-between gap-4 border-t-2 pt-6 sm:flex-row"
+				aria-label="Group pages"
 			>
-				<button
-					type="button"
-					class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 cursor-pointer border-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
-					disabled={page <= 1 || navigating.to !== null}
-					onclick={() => setPage(page - 1)}
-				>
-					Previous
-				</button>
-				<span
-					class="flex items-center justify-center gap-2 px-4 text-sm font-black tracking-[0.2em] uppercase tabular-nums"
-				>
-					{#if navigating.to !== null}
-						<IconLoader2 class="text-primary-500 h-4 w-4 motion-safe:animate-spin" />
-					{/if}
-					Page {page} of {totalPages}
-				</span>
-				<button
-					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 cursor-pointer px-6 py-3 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
-					disabled={page >= totalPages || navigating.to !== null}
-					onclick={() => setPage(page + 1)}
-				>
-					Next
-				</button>
-			</div>
+				<p class="text-surface-300 m-0 text-sm font-bold uppercase tabular-nums">
+					Showing {rangeStart ? `${rangeStart}–${rangeEnd}` : '0'} of {new Intl.NumberFormat().format(
+						data.totalGroups
+					)}
+				</p>
+				<div class="border-surface-50 flex max-w-full items-stretch border-[3px]">
+					<button
+						type="button"
+						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						disabled={page <= 1 || navigating.to !== null}
+						onclick={() => setPage(page - 1)}
+					>
+						Previous
+					</button>
+					<span
+						class="border-surface-50 bg-surface-900 text-primary-500 inline-flex items-center justify-center gap-1.5 border-x-[3px] px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase tabular-nums sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11"
+						aria-current="page"
+					>
+						{#if navigating.to !== null}
+							<IconLoader2
+								class="text-primary-500 h-4 w-4 shrink-0 motion-safe:animate-spin"
+								aria-hidden="true"
+							/>
+						{/if}
+						Page {page} of {totalPages}
+					</span>
+					<button
+						type="button"
+						class="bg-surface-950 text-surface-50 hover:bg-primary-500 hover:text-surface-950 cursor-pointer px-2.5 py-2.5 text-xs font-black tracking-[0.1em] whitespace-nowrap uppercase transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-5 sm:tracking-[0.16em] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						disabled={page >= totalPages || navigating.to !== null}
+						onclick={() => setPage(page + 1)}
+					>
+						Next
+					</button>
+				</div>
+			</nav>
 		{/if}
 	</section>
 </div>
