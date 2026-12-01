@@ -18,6 +18,7 @@ export const POST = async (event) => {
 
 	try {
 		const result = await updateMerchPaymentIntent({
+			requestUrl: event.url,
 			paymentIntentId: payload?.paymentIntentId,
 			clientSecret: payload?.clientSecret,
 			items: payload?.items ?? [],
@@ -40,7 +41,11 @@ export const POST = async (event) => {
 			);
 		}
 
-		return json({ ok: true, amountCents: result.amountCents });
+		return json({
+			ok: true,
+			amountCents: result.amountCents,
+			returnUrl: result.returnUrl || null
+		});
 	} catch (error) {
 		console.error('Merch payment intent update error', error);
 		return json({ error: 'Unable to update payment intent.' }, { status: 500 });

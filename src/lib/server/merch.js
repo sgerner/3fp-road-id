@@ -1,10 +1,14 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import * as env from '$app/env/private';
+import { normalizeUsStateCode } from '#lib/geo/usStates.js';
+import { summarizeMerchOrderStatus } from '#lib/merch/status.js';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import {
 	calculatePrintfulShippingRatesV2,
 	listPrintfulProductsWithVariantsV2,
 	listPrintfulStoresV2,
 	refreshPrintfulAccessToken,
+	resolvePrintfulErrorMessage,
 	sendPrintfulRequest
 } from '#lib/server/printful';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -20,6 +24,12 @@ const ALLOWED_PRODUCT_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/w
 const PRINTFUL_PROVIDER = 'printful';
 const PRINTFUL_ACCESS_TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const PRINTFUL_REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const GUEST_ORDER_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const US_FALLBACK_SHIPPING_OPTION_ID = 'STANDARD';
+const US_FALLBACK_SHIPPING_BASE_CENTS = 599;
+const US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS = 200;
+const US_FALLBACK_RATE_WARNING =
+	'Live carrier rates are temporarily unavailable. Standard US shipping is applied so you can complete checkout, or retry live rates.';
 
 function normalizeEmail(value) {
 	if (!value || typeof value !== 'string') return '';
@@ -84,13 +94,20 @@ function createOrderNumber() {
 
 /** @param {Record<string, any>} [address] */
 function sanitizeAddress(address = {}) {
+	const rawCountry = cleanText(address?.country || 'US', 32).toUpperCase();
+	const country =
+		rawCountry === 'US' || rawCountry === 'USA' || rawCountry === 'UNITED STATES'
+			? 'US'
+			: rawCountry.slice(0, 2);
+	const rawState = cleanText(address?.state, 80);
+	const normalizedUsState = country === 'US' ? normalizeUsStateCode(rawState) : '';
 	return {
 		line1: cleanText(address?.line1, 120),
 		line2: cleanText(address?.line2, 120),
 		city: cleanText(address?.city, 80),
-		state: cleanText(address?.state, 80),
+		state: normalizedUsState || rawState,
 		postal_code: cleanText(address?.postal_code, 20),
-		country: cleanText(address?.country || 'US', 2).toUpperCase()
+		country
 	};
 }
 
@@ -396,6 +413,27 @@ async function getValidPrintfulAccessToken(supabase, store, { forceRefresh = fal
 	}
 }
 
+/**
+ * @template T
+ * @param {any} supabase
+ * @param {any} store
+ * @param {(accessToken: string) => Promise<T>} operation
+ * @returns {Promise<T>}
+ */
+async function withPrintfulTokenRefreshRetry(supabase, store, operation) {
+	let accessToken = await getValidPrintfulAccessToken(supabase, store);
+	try {
+		return await operation(accessToken);
+	} catch (error) {
+		const status = Number(/** @type {any} */ (error)?.status || 0);
+		if (status === 401 || status === 403) {
+			accessToken = await getValidPrintfulAccessToken(supabase, store, { forceRefresh: true });
+			return await operation(accessToken);
+		}
+		throw error;
+	}
+}
+
 function normalizePrintfulStoreSummary(rawStore) {
 	if (!rawStore || typeof rawStore !== 'object') return null;
 	const id = cleanText(rawStore?.id || rawStore?.store_id, 120);
@@ -615,40 +653,77 @@ function buildPrintfulRecipient(address, order = {}) {
 	};
 }
 
-function buildPrintfulShippingItemPayload(item) {
-	const printfulRef = parsePrintfulPartnerRef(item.partner_variant_ref || '');
-	if (!printfulRef) {
-		throw new Error('Printful item reference is missing or invalid.');
-	}
+function buildPrintfulShippingRecipient(address) {
+	/** @type {Record<string, any>} */
+	const recipient = {
+		address1: address.line1,
+		city: address.city,
+		state_code: normalizeUsStateCode(address.state) || address.state,
+		country_code: 'US',
+		zip: address.postal_code
+	};
+	if (address.line2) recipient.address2 = address.line2;
+	return recipient;
+}
 
-	const catalogVariantId = normalizePositiveInt(printfulRef.catalogVariantId, null);
+export function buildUsFallbackPrintfulShippingOptions(printfulLines) {
+	const totalQuantity = (Array.isArray(printfulLines) ? printfulLines : []).reduce(
+		(sum, line) => sum + Math.max(1, toCents(line?.quantity, 1)),
+		0
+	);
+	const amountCents =
+		US_FALLBACK_SHIPPING_BASE_CENTS +
+		Math.max(0, totalQuantity - 1) * US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS;
+	return [
+		{
+			id: US_FALLBACK_SHIPPING_OPTION_ID,
+			name: 'Standard US Shipping (Estimated)',
+			amountCents,
+			currency: 'USD',
+			minDeliveryDays: 5,
+			maxDeliveryDays: 8,
+			isFallback: true
+		}
+	];
+}
+
+function buildPrintfulShippingItemPayload(item) {
+	const directCatalogVariantId = normalizePositiveInt(
+		item?.catalog_variant_id ?? item?.catalogVariantId,
+		null
+	);
+	const printfulRef = parsePrintfulPartnerRef(item?.partner_variant_ref || '');
+	const placements = normalizePrintfulPlacements(printfulRef?.placements);
+
+	const catalogVariantId =
+		directCatalogVariantId || normalizePositiveInt(printfulRef?.catalogVariantId, null);
 	if (catalogVariantId) {
-		return {
+		/** @type {Record<string, any>} */
+		const payload = {
 			source: 'catalog',
 			catalog_variant_id: catalogVariantId,
 			quantity: item.quantity
 		};
+		if (placements.length) payload.placements = placements;
+		return payload;
 	}
 
-	const productTemplateId = normalizePositiveInt(printfulRef.productId, null);
-	const templateVariantId = normalizePositiveInt(printfulRef.variantId, null);
-	if (productTemplateId && templateVariantId) {
-		return {
-			source: 'product_template',
-			product_template_id: productTemplateId,
-			variant_id: templateVariantId,
-			quantity: item.quantity
-		};
+	if (!printfulRef) {
+		throw new Error('Printful item reference is missing or invalid.');
 	}
 
 	const fallbackCatalogVariantId = normalizePositiveInt(printfulRef.variantId, null);
 	if (fallbackCatalogVariantId) {
-		return {
+		/** @type {Record<string, any>} */
+		const payload = {
 			source: 'catalog',
 			catalog_variant_id: fallbackCatalogVariantId,
 			quantity: item.quantity
 		};
+		if (placements.length) payload.placements = placements;
+		return payload;
 	}
+
 	throw new Error(
 		'Printful shipping item is missing a numeric catalog variant id. Re-sync the catalog and try again.'
 	);
@@ -785,9 +860,10 @@ async function updateMerchStorePrintfulSettings(supabase, storeId, changes) {
 
 async function listPrintfulStoresForStore(supabase, store) {
 	if (!store?.id) return [];
-	const accessToken = await getValidPrintfulAccessToken(supabase, store);
-	const stores = await listPrintfulStoresV2({ accessToken });
-	return stores.map(normalizePrintfulStoreSummary).filter(Boolean);
+	const stores = await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
+		listPrintfulStoresV2({ accessToken })
+	);
+	return stores.map(normalizePrintfulStoreSummary).filter((entry) => entry !== null);
 }
 
 function buildImportedProductSlug(name, externalProductId) {
@@ -1006,11 +1082,12 @@ export async function syncPrintfulCatalogForStore({
 	if (printfulStoreId <= 0) throw new Error('Choose a Printful store before importing products.');
 
 	try {
-		const accessToken = await getValidPrintfulAccessToken(supabase, store);
-		return await syncPrintfulCatalogForStoreInternal(supabase, store, {
-			accessToken,
-			printfulStoreId
-		});
+		return await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
+			syncPrintfulCatalogForStoreInternal(supabase, store, {
+				accessToken,
+				printfulStoreId
+			})
+		);
 	} catch (error) {
 		await updateMerchStorePrintfulSettings(supabase, store.id, {
 			printfulLastSyncError: error?.message || 'Printful sync failed.'
@@ -1134,6 +1211,37 @@ async function getStoreFulfillmentMethods(supabase, storeId, includeInactive = f
 	}));
 }
 
+export function sanitizePublicMerchProduct(product) {
+	if (!product || typeof product !== 'object') return product;
+	const rawMetadata =
+		product.metadata && typeof product.metadata === 'object' && !Array.isArray(product.metadata)
+			? product.metadata
+			: {};
+	const {
+		printful_product: _omitPrintfulProduct,
+		printful_image_details: _omitPrintfulImageDetails,
+		...publicMetadata
+	} = rawMetadata;
+
+	const publicVariants = Array.isArray(product.variants)
+		? product.variants.map((variant) => {
+				if (!variant || typeof variant !== 'object') return variant;
+				const {
+					cost_cents: _omitCostCents,
+					partner_variant_ref: _omitPartnerVariantRef,
+					...publicVariant
+				} = variant;
+				return publicVariant;
+			})
+		: [];
+
+	return {
+		...product,
+		metadata: publicMetadata,
+		variants: publicVariants
+	};
+}
+
 export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG) {
 	const supabase = await getServiceSupabase();
 	const store = await getMerchStoreBySlug(storeSlug);
@@ -1143,11 +1251,12 @@ export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG) {
 		getStoreFulfillmentMethods(supabase, store.id, false),
 		getStoreStripeAccount(supabase, store)
 	]);
+	const sanitizedProducts = (products ?? []).map(sanitizePublicMerchProduct);
 	return {
 		store,
 		taxSettings,
 		fulfillmentMethods,
-		products,
+		products: sanitizedProducts,
 		canCheckout: Boolean(stripeAccount?.stripe_account_id && stripeAccount?.charges_enabled),
 		stripeAccount
 	};
@@ -1171,12 +1280,22 @@ function validateAddress(address) {
 }
 
 function isUnitedStatesCountry(value) {
-	const country = cleanText(value || 'US', 8).toUpperCase();
+	const country = cleanText(value || 'US', 32).toUpperCase();
 	return country === 'US' || country === 'USA' || country === 'UNITED STATES';
 }
 
-function validateUsShippingAddress(address) {
-	return validateAddress(address) && isUnitedStatesCountry(address.country);
+export function isValidUsPostalCode(value) {
+	return /^\d{5}(?:-\d{4})?$/.test(cleanText(value, 20));
+}
+
+export function validateUsShippingAddress(address) {
+	if (!address || typeof address !== 'object') return false;
+	return Boolean(
+		validateAddress(address) &&
+		isUnitedStatesCountry(address.country) &&
+		normalizeUsStateCode(address.state) &&
+		isValidUsPostalCode(address.postal_code)
+	);
 }
 
 function calculateManualFulfillmentFee(method, lines) {
@@ -1284,6 +1403,7 @@ export async function calculateMerchQuote({
 			partnerProvider:
 				variant.partner_provider === PRINTFUL_PROVIDER ? PRINTFUL_PROVIDER : 'manual',
 			partnerVariantRef: variant.partner_variant_ref || '',
+			catalogVariantId: normalizePositiveInt(variant.catalog_variant_id, null),
 			quantity: cartLine.quantity,
 			unitPriceCents,
 			lineTotalCents
@@ -1329,61 +1449,67 @@ export async function calculateMerchQuote({
 		};
 	}
 
+	/** @type {any[]} */
 	let printfulShippingOptions = [];
+	/** @type {any} */
 	let selectedPrintfulOption = null;
 	let printfulShippingFeeCents = 0;
+	let usingFallbackRates = false;
+	let printfulRateWarning = '';
 	const shippingAddressReady = validateUsShippingAddress(address);
 
-	if (printfulLines.length) {
+	if (printfulLines.length && shippingAddressReady) {
 		const printfulStoreId = normalizePositiveInt(store.printful_store_id, 0);
-		if (printfulStoreId <= 0) {
-			return { ok: false, status: 409, error: 'Printful is not configured for this merch store.' };
-		}
-
-		if (shippingAddressReady) {
+		if (printfulStoreId > 0) {
 			try {
-				const accessToken = await getValidPrintfulAccessToken(supabase, store);
-				const recipient = buildPrintfulRecipient(address);
-				const rates = await calculatePrintfulShippingRatesV2({
-					accessToken,
-					storeId: printfulStoreId,
-					recipient,
-					orderItems: printfulLines.map((line) =>
-						buildPrintfulShippingItemPayload({
-							partner_variant_ref: line.partnerVariantRef,
-							quantity: line.quantity
-						})
-					)
-				});
-				printfulShippingOptions = rates.map(normalizePrintfulShippingOption).filter(Boolean);
+				const recipient = buildPrintfulShippingRecipient(address);
+				const orderItems = printfulLines.map((line) =>
+					buildPrintfulShippingItemPayload({
+						partner_variant_ref: line.partnerVariantRef,
+						catalog_variant_id: line.catalogVariantId,
+						quantity: line.quantity
+					})
+				);
+				const rates = await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
+					calculatePrintfulShippingRatesV2({
+						accessToken,
+						storeId: printfulStoreId,
+						recipient,
+						orderItems
+					})
+				);
+				printfulShippingOptions = rates
+					.map(normalizePrintfulShippingOption)
+					.filter((option) => option !== null);
 			} catch (error) {
-				return {
-					ok: false,
-					status: 502,
-					error: error?.message || 'Unable to retrieve Printful shipping rates.'
-				};
+				await setPrintfulPartnerError(
+					supabase,
+					store.id,
+					error?.message || 'Unable to retrieve Printful shipping rates.'
+				).catch(() => {});
 			}
-
-			if (!printfulShippingOptions.length) {
-				return {
-					ok: false,
-					status: 400,
-					error: 'No Printful shipping options are available for this address.'
-				};
-			}
-
-			selectedPrintfulOption = printfulShippingOptionId
-				? printfulShippingOptions.find((option) => option.id === printfulShippingOptionId) || null
-				: printfulShippingOptions[0];
-			if (!selectedPrintfulOption) {
-				return {
-					ok: false,
-					status: 400,
-					error: 'Selected Printful shipping option is no longer available.'
-				};
-			}
-			printfulShippingFeeCents = selectedPrintfulOption.amountCents;
 		}
+
+		if (!printfulShippingOptions.length) {
+			printfulShippingOptions = buildUsFallbackPrintfulShippingOptions(printfulLines);
+			usingFallbackRates = true;
+			printfulRateWarning = US_FALLBACK_RATE_WARNING;
+		}
+
+		selectedPrintfulOption = printfulShippingOptionId
+			? printfulShippingOptions.find((option) => option.id === printfulShippingOptionId) || null
+			: printfulShippingOptions[0];
+		if (!selectedPrintfulOption && usingFallbackRates) {
+			selectedPrintfulOption = printfulShippingOptions[0] || null;
+		}
+		if (!selectedPrintfulOption) {
+			return {
+				ok: false,
+				status: 400,
+				error: 'Selected Printful shipping option is no longer available.'
+			};
+		}
+		printfulShippingFeeCents = selectedPrintfulOption.amountCents;
 	}
 
 	const normalizedDonationCents = Math.max(0, toCents(donationCents, 0));
@@ -1425,7 +1551,9 @@ export async function calculateMerchQuote({
 					options: printfulShippingOptions,
 					selectedOption: selectedPrintfulOption,
 					feeCents: printfulShippingFeeCents,
-					requiresAddress: true
+					requiresAddress: true,
+					usingFallbackRates,
+					rateWarning: printfulRateWarning || null
 				}
 			: {
 					present: false,
@@ -1435,7 +1563,9 @@ export async function calculateMerchQuote({
 					options: [],
 					selectedOption: null,
 					feeCents: 0,
-					requiresAddress: false
+					requiresAddress: false,
+					usingFallbackRates: false,
+					rateWarning: null
 				};
 
 	return {
@@ -1452,6 +1582,7 @@ export async function calculateMerchQuote({
 			taxSettings,
 			requiresShippingAddress: needsShippingAddress,
 			shippingAddressReady,
+			rateWarning: printfulRateWarning || null,
 			manual: manualBreakdown,
 			printful: printfulBreakdown,
 			shippingBreakdown: {
@@ -1466,7 +1597,8 @@ export async function calculateMerchQuote({
 					storeId: normalizePositiveInt(store.printful_store_id, 0) || null,
 					optionId: selectedPrintfulOption?.id || null,
 					optionName: selectedPrintfulOption?.name || null,
-					feeCents: printfulShippingFeeCents
+					feeCents: printfulShippingFeeCents,
+					isFallback: Boolean(selectedPrintfulOption?.isFallback)
 				}
 			}
 		}
@@ -1673,6 +1805,13 @@ export async function createMerchCheckoutSession({
 
 	const baseUrl = resolvePublicBaseUrl(requestUrl);
 	if (!baseUrl) return { ok: false, status: 500, error: 'PUBLIC_URL_BASE is not configured.' };
+	const guestOrderToken = tryCreateMerchGuestOrderToken({
+		orderNumber: order.order_number,
+		email: customerEmail
+	});
+	const sessionSuccessUrl = guestOrderToken
+		? `${baseUrl}/merch/confirmation?session_id={CHECKOUT_SESSION_ID}&token=${encodeURIComponent(guestOrderToken)}`
+		: `${baseUrl}/merch/confirmation?session_id={CHECKOUT_SESSION_ID}`;
 
 	const stripe = getStripeClient();
 	let session = null;
@@ -1682,7 +1821,7 @@ export async function createMerchCheckoutSession({
 				mode: 'payment',
 				submit_type: 'pay',
 				customer_email: customerEmail,
-				success_url: `${baseUrl}/merch/confirmation?session_id={CHECKOUT_SESSION_ID}`,
+				success_url: sessionSuccessUrl,
 				cancel_url: `${baseUrl}/merch/checkout?canceled=1`,
 				line_items: lineItems,
 				metadata: {
@@ -1903,18 +2042,28 @@ export async function createMerchPaymentIntent({
 		return { ok: false, status: 500, error: orderUpdateError.message };
 	}
 
+	const guestOrderToken = tryCreateMerchGuestOrderToken({
+		orderNumber: order.order_number,
+		email: customerEmail
+	});
+	const returnUrl = guestOrderToken
+		? `${baseUrl}/merch/confirmation?token=${encodeURIComponent(guestOrderToken)}`
+		: `${baseUrl}/merch/confirmation`;
+
 	return {
 		ok: true,
 		clientSecret: paymentIntent.client_secret,
 		paymentIntentId: paymentIntent.id,
 		connectedAccountId: stripeAccount.stripe_account_id,
-		returnUrl: `${baseUrl}/merch/confirmation`,
-		orderNumber: order.order_number
+		returnUrl,
+		orderNumber: order.order_number,
+		guestOrderToken: guestOrderToken || null
 	};
 }
 
 /** @returns {Promise<{ ok: false, status: number, error: string } | { ok: true, [key: string]: any }>} */
 export async function updateMerchPaymentIntent({
+	requestUrl,
 	paymentIntentId,
 	clientSecret,
 	items,
@@ -2071,7 +2220,23 @@ export async function updateMerchPaymentIntent({
 		if (insertItemsError) return { ok: false, status: 500, error: insertItemsError.message };
 	}
 
-	return { ok: true, amountCents: quote.totalCents };
+	const baseUrl = resolvePublicBaseUrl(requestUrl);
+	const guestOrderToken = tryCreateMerchGuestOrderToken({
+		orderNumber: order.order_number,
+		email: customerEmail
+	});
+	const returnUrl = baseUrl
+		? guestOrderToken
+			? `${baseUrl}/merch/confirmation?token=${encodeURIComponent(guestOrderToken)}`
+			: `${baseUrl}/merch/confirmation`
+		: null;
+
+	return {
+		ok: true,
+		amountCents: quote.totalCents,
+		returnUrl,
+		guestOrderToken: guestOrderToken || null
+	};
 }
 
 async function getAdminEmails(supabase) {
@@ -2116,21 +2281,302 @@ function buildOrderSummaryLines(order, orderItems) {
 	return lines;
 }
 
+function getMerchGuestOrderTokenSecret(explicitSecret = '') {
+	return (
+		cleanText(explicitSecret, 400) ||
+		cleanText(env.STRIPE_CONNECT_STATE_SECRET, 400) ||
+		cleanText(env.STRIPE_SECRET_KEY, 400) ||
+		cleanText(env.SUPABASE_SERVICE_ROLE_KEY, 400)
+	);
+}
+
+/**
+ * Signs a guest order status lookup token with HMAC-SHA256.
+ *
+ * @param {{
+ *   orderNumber?: string,
+ *   email?: string,
+ *   ttlMs?: number,
+ *   now?: number,
+ *   secret?: string
+ * }} [options]
+ */
+export function createMerchGuestOrderToken({
+	orderNumber = '',
+	email = '',
+	ttlMs = GUEST_ORDER_TOKEN_TTL_MS,
+	now = Date.now(),
+	secret = ''
+} = {}) {
+	const signingSecret = getMerchGuestOrderTokenSecret(secret);
+	if (!signingSecret) {
+		throw new Error('Merch guest order signing secret is not configured.');
+	}
+	const cleanOrderNumber = cleanText(orderNumber, 80).toUpperCase();
+	const cleanEmail = normalizeEmail(email);
+	if (!cleanOrderNumber || !cleanEmail) {
+		throw new Error('Order number and valid email are required to sign a guest token.');
+	}
+	const issuedAt = Number.isFinite(now) ? Math.floor(now) : Date.now();
+	const expiresAt =
+		issuedAt + Math.max(60_000, Math.floor(Number(ttlMs) || GUEST_ORDER_TOKEN_TTL_MS));
+	const body = {
+		v: 1,
+		purpose: 'merch_guest_order',
+		orderNumber: cleanOrderNumber,
+		email: cleanEmail,
+		iat: issuedAt,
+		exp: expiresAt
+	};
+	const encoded = Buffer.from(JSON.stringify(body)).toString('base64url');
+	const signature = createHmac('sha256', signingSecret).update(encoded).digest('base64url');
+	return `${encoded}.${signature}`;
+}
+
+function tryCreateMerchGuestOrderToken(options) {
+	try {
+		return createMerchGuestOrderToken(options);
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Verifies an HMAC-SHA256 guest order status token.
+ *
+ * @param {string | null | undefined} token
+ * @param {{ secret?: string, now?: number }} [options]
+ */
+export function verifyMerchGuestOrderToken(token, { secret = '', now = Date.now() } = {}) {
+	if (!token || typeof token !== 'string') return null;
+	const parts = token.trim().split('.');
+	if (parts.length !== 2) return null;
+	const [encoded, receivedSignature] = parts;
+	if (!encoded || !receivedSignature) return null;
+
+	const signingSecret = getMerchGuestOrderTokenSecret(secret);
+	if (!signingSecret) return null;
+
+	const expectedSignature = createHmac('sha256', signingSecret).update(encoded).digest('base64url');
+	const received = Buffer.from(receivedSignature);
+	const expected = Buffer.from(expectedSignature);
+	if (received.length !== expected.length) return null;
+	if (!timingSafeEqual(received, expected)) return null;
+
+	/** @type {any} */
+	let parsed = null;
+	try {
+		parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+	} catch {
+		return null;
+	}
+
+	if (!parsed || parsed.v !== 1 || parsed.purpose !== 'merch_guest_order') return null;
+	const orderNumber = cleanText(parsed.orderNumber, 80).toUpperCase();
+	const email = normalizeEmail(parsed.email);
+	if (!orderNumber || !email) return null;
+	if (!Number.isFinite(parsed.exp) || parsed.exp < now) return null;
+
+	return {
+		orderNumber,
+		email,
+		iat: Number(parsed.iat || 0),
+		exp: Number(parsed.exp)
+	};
+}
+
+/**
+ * Sanitizes an order for guest status views, omitting street address, postal code,
+ * phone number, customer email, notes, and internal Stripe/partner identifiers.
+ *
+ * @param {any} order
+ * @param {any[]} [orderItems]
+ */
+export function sanitizeGuestMerchOrder(order, orderItems = []) {
+	if (!order || typeof order !== 'object') return null;
+	const currency = cleanText(order.currency, 12) || 'usd';
+	const city = cleanText(order.shipping_address?.city, 80) || null;
+	const state =
+		normalizeUsStateCode(order.shipping_address?.state) ||
+		cleanText(order.shipping_address?.state, 40) ||
+		null;
+	const country = cleanText(order.shipping_address?.country, 8) || null;
+	const shippingMethod =
+		cleanText(order?.printful_shipping_snapshot?.name, 160) ||
+		cleanText(order?.manual_shipping_snapshot?.name, 160) ||
+		cleanText(order?.shipping_breakdown?.printful?.optionName, 160) ||
+		cleanText(order?.shipping_breakdown?.manual?.methodName, 160) ||
+		null;
+
+	return {
+		id: order.id,
+		orderNumber: order.order_number,
+		status: order.status,
+		paymentStatus: order.payment_status,
+		fulfillmentStatus: order.fulfillment_status,
+		statusSummary: summarizeMerchOrderStatus(order),
+		currency,
+		subtotalCents: toCents(order.subtotal_cents, 0),
+		taxCents: toCents(order.tax_cents, 0),
+		fulfillmentFeeCents: toCents(order.fulfillment_fee_cents, 0),
+		donationCents: toCents(order.donation_cents, 0),
+		totalCents: toCents(order.total_cents, 0),
+		total: formatCurrency(order.total_cents, currency),
+		createdAt: order.created_at || null,
+		paidAt: order.paid_at || null,
+		shippingMethod,
+		shippingDestination:
+			city || state
+				? {
+						city,
+						state,
+						country
+					}
+				: null,
+		items: (Array.isArray(orderItems) ? orderItems : []).map((item) => ({
+			id: item.id,
+			productName: item.product_name,
+			variantName: item.variant_name,
+			quantity: toCents(item.quantity, 1),
+			lineTotalCents: toCents(item.line_total_cents, 0),
+			lineTotal: formatCurrency(item.line_total_cents, currency)
+		}))
+	};
+}
+
+/**
+ * Looks up a sanitized guest merch order via signed HMAC token or (orderNumber + email).
+ *
+ * @param {{
+ *   orderNumber?: string,
+ *   email?: string,
+ *   token?: string,
+ *   storeSlug?: string,
+ *   secret?: string
+ * }} [options]
+ * @returns {Promise<{ ok: false, status: number, error: string } | { ok: true, paid: boolean, order: any, guestToken: string }>}
+ */
+export async function lookupGuestMerchOrder({
+	orderNumber = '',
+	email = '',
+	token = '',
+	storeSlug = MAIN_STORE_SLUG,
+	secret = ''
+} = {}) {
+	const cleanedToken = cleanText(token, 2000);
+	let resolvedOrderNumber = '';
+	let resolvedEmail = '';
+	let viaSignedToken = false;
+
+	if (cleanedToken) {
+		const verified = verifyMerchGuestOrderToken(cleanedToken, { secret });
+		if (!verified) {
+			return {
+				ok: false,
+				status: 403,
+				error:
+					'This order status link is invalid or has expired. Enter your order number and email below.'
+			};
+		}
+		resolvedOrderNumber = verified.orderNumber;
+		resolvedEmail = verified.email;
+		viaSignedToken = true;
+	} else {
+		resolvedOrderNumber = cleanText(orderNumber, 80).toUpperCase();
+		resolvedEmail = normalizeEmail(email);
+		if (!resolvedOrderNumber || !resolvedEmail) {
+			return {
+				ok: false,
+				status: 400,
+				error: 'Enter both your order number and checkout email address.'
+			};
+		}
+	}
+
+	const supabase = await getServiceSupabase();
+	const store = await getMerchStoreBySlug(storeSlug);
+	let query = supabase
+		.from('merch_orders')
+		.select('*')
+		.eq('store_id', store.id)
+		.eq('order_number', resolvedOrderNumber);
+	if (!viaSignedToken) {
+		query = query.neq('payment_status', 'unpaid');
+	}
+	const { data: order, error: orderError } = await query.maybeSingle();
+	if (orderError) return { ok: false, status: 500, error: orderError.message };
+
+	const storedEmail = normalizeEmail(order?.customer_email);
+	const isUnpaid = cleanText(order?.payment_status, 40).toLowerCase() === 'unpaid';
+	if (
+		!order ||
+		(!viaSignedToken && isUnpaid) ||
+		!storedEmail ||
+		!timingSafeStringEqual(storedEmail, resolvedEmail)
+	) {
+		return {
+			ok: false,
+			status: 404,
+			error: 'No order matched that order number and email address.'
+		};
+	}
+
+	const { data: orderItems, error: itemsError } = await supabase
+		.from('merch_order_items')
+		.select('*')
+		.eq('order_id', order.id)
+		.order('created_at', { ascending: true });
+	if (itemsError) return { ok: false, status: 500, error: itemsError.message };
+
+	const paid =
+		cleanText(order.payment_status, 40).toLowerCase() === 'paid' ||
+		['paid', 'processing', 'fulfilled'].includes(cleanText(order.status, 40).toLowerCase());
+	const guestToken =
+		cleanedToken ||
+		tryCreateMerchGuestOrderToken({
+			orderNumber: order.order_number,
+			email: storedEmail,
+			secret
+		});
+
+	return {
+		ok: true,
+		paid,
+		order: sanitizeGuestMerchOrder(order, orderItems ?? []),
+		guestToken
+	};
+}
+
+function buildGuestOrderStatusUrl(order, requestUrl = null) {
+	const baseUrl = resolvePublicBaseUrl(requestUrl) || 'https://3fp.org';
+	const token = tryCreateMerchGuestOrderToken({
+		orderNumber: order?.order_number,
+		email: order?.customer_email
+	});
+	return token
+		? `${baseUrl}/merch/orders?token=${encodeURIComponent(token)}`
+		: `${baseUrl}/merch/orders`;
+}
+
 async function sendOrderEmails({ supabase, order, orderItems, fetchImpl }) {
 	const summaryLines = buildOrderSummaryLines(order, orderItems);
 	const summaryHtml = summaryLines.map((line) => `<li>${line}</li>`).join('');
+	const statusUrl = buildGuestOrderStatusUrl(order);
 
 	if (!order.email_customer_sent_at && normalizeEmail(order.customer_email)) {
 		const customerHtml = [
 			`<p>Thanks for your order <strong>${order.order_number}</strong> with 3 Feet Please.</p>`,
 			`<p>We received your payment and started processing your order.</p>`,
-			`<ul>${summaryHtml}</ul>`
+			`<ul>${summaryHtml}</ul>`,
+			`<p><a href="${statusUrl}">Check your order and fulfillment status</a></p>`
 		].join('');
 		const customerText = [
 			`Thanks for your order ${order.order_number} with 3 Feet Please.`,
 			'We received your payment and started processing your order.',
 			'',
-			...summaryLines
+			...summaryLines,
+			'',
+			`Check your order and fulfillment status: ${statusUrl}`
 		].join('\n');
 		try {
 			await sendEmail(
@@ -2305,14 +2751,19 @@ async function dispatchPrintfulItems(supabase, order, items) {
 		(entry) => cleanText(entry?.source, 24) === 'product'
 	);
 
+	const usesFallbackShipping = Boolean(
+		order?.printful_shipping_snapshot?.isFallback || order?.shipping_breakdown?.printful?.isFallback
+	);
+
 	/** @type {Record<string, any>} */
 	const requestPayload = {
 		external_id: order.order_number,
 		status: 'draft',
-		shipping:
-			cleanText(order.printful_shipping_option_id, 120) ||
-			cleanText(order?.shipping_breakdown?.printful?.optionId, 120) ||
-			undefined,
+		shipping: usesFallbackShipping
+			? undefined
+			: cleanText(order.printful_shipping_option_id, 120) ||
+				cleanText(order?.shipping_breakdown?.printful?.optionId, 120) ||
+				undefined,
 		recipient: buildPrintfulRecipient(address, order)
 	};
 	if (usesProductSource) requestPayload.items = printfulItems;
@@ -2332,7 +2783,7 @@ async function dispatchPrintfulItems(supabase, order, items) {
 			storeId: store.printful_store_id,
 			body: requestPayload
 		});
-		if (createOrderResult.status === 401) {
+		if (createOrderResult.status === 401 || createOrderResult.status === 403) {
 			accessToken = await getValidPrintfulAccessToken(supabase, store, { forceRefresh: true });
 			createOrderResult = await sendPrintfulRequest({
 				path: '/v2/orders',
@@ -2348,7 +2799,11 @@ async function dispatchPrintfulItems(supabase, order, items) {
 		};
 
 		if (!createOrderResult.ok) {
-			errorMessage = `Printful v2 order create failed (${createOrderResult.status})`;
+			const detail = resolvePrintfulErrorMessage(
+				createOrderResult.payload,
+				createOrderResult.status
+			);
+			errorMessage = `Printful v2 order create failed (${createOrderResult.status}): ${detail}`;
 		} else {
 			const orderId = String(
 				createOrderResult?.payload?.result?.id ??
@@ -2365,7 +2820,7 @@ async function dispatchPrintfulItems(supabase, order, items) {
 					accessToken,
 					storeId: store.printful_store_id
 				});
-				if (confirmOrderResult.status === 401) {
+				if (confirmOrderResult.status === 401 || confirmOrderResult.status === 403) {
 					accessToken = await getValidPrintfulAccessToken(supabase, store, {
 						forceRefresh: true
 					});
@@ -2378,7 +2833,11 @@ async function dispatchPrintfulItems(supabase, order, items) {
 				}
 				responsePayload.confirm_order = confirmOrderResult.payload;
 				if (!confirmOrderResult.ok) {
-					errorMessage = `Printful v2 order confirmation failed (${confirmOrderResult.status})`;
+					const detail = resolvePrintfulErrorMessage(
+						confirmOrderResult.payload,
+						confirmOrderResult.status
+					);
+					errorMessage = `Printful v2 order confirmation failed (${confirmOrderResult.status}): ${detail}`;
 				} else {
 					status = 'sent';
 					externalReference = orderId;
@@ -2622,12 +3081,19 @@ export async function finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetch
 }
 
 /**
- * @param {{ userId?: string | null, userEmail?: string | null, isAdmin?: boolean, storeSlug?: string }} [options]
+ * @param {{
+ *   userId?: string | null,
+ *   userEmail?: string | null,
+ *   isAdmin?: boolean,
+ *   includeUnpaid?: boolean,
+ *   storeSlug?: string
+ * }} [options]
  */
 export async function listMerchOrdersForUser({
 	userId,
 	userEmail,
 	isAdmin = false,
+	includeUnpaid = false,
 	storeSlug = MAIN_STORE_SLUG
 } = {}) {
 	const supabase = await getServiceSupabase();
@@ -2639,6 +3105,9 @@ export async function listMerchOrdersForUser({
 		.eq('store_id', store.id)
 		.order('created_at', { ascending: false })
 		.limit(100);
+	if (!includeUnpaid) {
+		orderQuery = orderQuery.neq('payment_status', 'unpaid');
+	}
 	if (!isAdmin) {
 		const email = normalizeEmail(userEmail);
 		if (!userId && !email) return { store, orders: [], orderItemsByOrderId: new Map() };
@@ -2650,10 +3119,13 @@ export async function listMerchOrdersForUser({
 			orderQuery = orderQuery.eq('customer_email', email);
 		}
 	}
-	const { data: orders, error } = await orderQuery;
+	const { data: rawOrders, error } = await orderQuery;
 	if (error) throw new Error(error.message);
 
-	const orderIds = (orders ?? []).map((order) => order.id);
+	const orders = (rawOrders ?? []).filter(
+		(order) => includeUnpaid || cleanText(order?.payment_status, 40).toLowerCase() !== 'unpaid'
+	);
+	const orderIds = orders.map((order) => order.id);
 	if (!orderIds.length) return { store, orders: [], orderItemsByOrderId: new Map() };
 	const { data: orderItems, error: itemError } = await supabase
 		.from('merch_order_items')
@@ -2668,7 +3140,7 @@ export async function listMerchOrdersForUser({
 		list.push(item);
 		orderItemsByOrderId.set(item.order_id, list);
 	}
-	return { store, orders: orders ?? [], orderItemsByOrderId };
+	return { store, orders, orderItemsByOrderId };
 }
 
 export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG) {
