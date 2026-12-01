@@ -373,7 +373,7 @@
 		width: 100%;
 		max-height: 15rem;
 		padding: 1.5rem;
-		border: 2px dashed var(--color-surface-500);
+		border: 2px dashed var(--color-surface-400);
 		background: color-mix(in oklab, var(--color-surface-950) 75%, transparent);
 		color: var(--color-surface-50);
 		text-align: center;

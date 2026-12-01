@@ -65,6 +65,8 @@
 	let candidateAltInputEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
 	let applyBtnEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let errorAlertEl = $state(null);
 	let viewMode = $state('quick'); // 'quick' | 'advanced'
 	let styleId = $state('');
 	let moodId = $state('');
@@ -74,6 +76,8 @@
 	let generating = $state(false);
 	let applying = $state(false);
 	let error = $state('');
+	/** @type {'validation' | 'generate' | 'apply'} */
+	let errorSource = $state('generate');
 	let selectedCandidateId = $state('');
 	let statusAnnouncement = $state('');
 
@@ -111,12 +115,34 @@
 	});
 
 	$effect(() => {
+		if (
+			error &&
+			errorSource === 'validation' &&
+			!validateArtworkStyleSelection({
+				styleId,
+				stateCode: selectedStateCode,
+				bikeVibeId: selectedBikeVibeId
+			})
+		) {
+			error = '';
+		}
+	});
+
+	let suppressNextCloseEvent = false;
+
+	$effect(() => {
 		if (!dialogEl) return;
 		if (open && !dialogEl.open) {
 			error = '';
+			errorSource = 'generate';
 			dialogEl.showModal();
 			void tick().then(() => {
-				quickGenerateBtnEl?.focus?.();
+				if (bodyEl) {
+					bodyEl.scrollTop = 0;
+				}
+				const initialBtn = viewMode === 'quick' ? quickGenerateBtnEl : advancedGenerateBtnEl;
+				revealElementInBody(initialBtn);
+				initialBtn?.focus?.({ preventScroll: true });
 			});
 		} else if (!open && dialogEl.open) {
 			dialogEl.close();
@@ -133,6 +159,7 @@
 	function dismissModal() {
 		error = '';
 		if (dialogEl?.open) {
+			suppressNextCloseEvent = true;
 			dialogEl.close();
 		}
 		if (open) {
@@ -143,6 +170,11 @@
 	}
 
 	function handleDialogClose() {
+		if (suppressNextCloseEvent) {
+			suppressNextCloseEvent = false;
+			return;
+		}
+		if (dialogEl?.open) return;
 		if (open) {
 			open = false;
 		}
@@ -192,16 +224,90 @@
 		return typeof window !== 'undefined' && !window.matchMedia('(min-width: 900px)').matches;
 	}
 
-	async function revealStageAndFocusAlt() {
-		await tick();
-		if (isCompactStudioViewport() && bodyEl && stageEl) {
-			const stageOffsetTop =
-				bodyEl.scrollTop + stageEl.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top;
+	/**
+	 * Scrolls `.artwork-studio-body` when needed so `targetEl` is completely visible
+	 * inside the scrollport, while keeping `preferTopEl` / `companionEl` in view when space allows.
+	 *
+	 * @param {HTMLElement | null} targetEl
+	 * @param {{ preferTopEl?: HTMLElement | null; companionEl?: HTMLElement | null }} [options]
+	 */
+	function revealElementInBody(targetEl, options = {}) {
+		if (!bodyEl || !targetEl || !bodyEl.contains(targetEl)) return;
+		const bodyRect = bodyEl.getBoundingClientRect();
+		const viewHeight = bodyEl.clientHeight || bodyRect.height;
+		if (viewHeight <= 0) return;
+
+		const pad = 8;
+		const toContentY = (/** @type {number} */ clientY) =>
+			bodyEl ? bodyEl.scrollTop + (clientY - bodyRect.top) : 0;
+
+		const targetRect = targetEl.getBoundingClientRect();
+		const targetTop = toContentY(targetRect.top);
+		const targetBottom = toContentY(targetRect.bottom);
+		let regionTop = targetTop;
+		let regionBottom = targetBottom;
+
+		if (options.companionEl && bodyEl.contains(options.companionEl)) {
+			const compRect = options.companionEl.getBoundingClientRect();
+			regionTop = Math.min(regionTop, toContentY(compRect.top));
+			regionBottom = Math.max(regionBottom, toContentY(compRect.bottom));
+		}
+
+		let nextTop = bodyEl.scrollTop;
+
+		if (options.preferTopEl && bodyEl.contains(options.preferTopEl)) {
+			nextTop = toContentY(options.preferTopEl.getBoundingClientRect().top) - pad;
+		} else if (regionTop - pad < nextTop) {
+			nextTop = regionTop - pad;
+		} else if (regionBottom + pad > nextTop + viewHeight) {
+			nextTop = regionBottom + pad - viewHeight;
+		}
+
+		if (regionBottom - regionTop + pad * 2 <= viewHeight) {
+			if (nextTop > regionTop - pad) {
+				nextTop = regionTop - pad;
+			}
+			if (nextTop + viewHeight < regionBottom + pad) {
+				nextTop = regionBottom + pad - viewHeight;
+			}
+		}
+
+		const minTopForTarget = targetBottom + pad - viewHeight;
+		const maxTopForTarget = targetTop - pad;
+		if (minTopForTarget <= maxTopForTarget) {
+			nextTop = Math.min(Math.max(nextTop, minTopForTarget), maxTopForTarget);
+		} else {
+			nextTop = maxTopForTarget;
+		}
+
+		const maxScrollTop = Math.max(0, bodyEl.scrollHeight - viewHeight);
+		const clampedTop = Math.min(Math.max(0, nextTop), maxScrollTop);
+
+		if (Math.abs(clampedTop - bodyEl.scrollTop) > 1) {
 			bodyEl.scrollTo({
-				top: Math.max(0, stageOffsetTop - 8),
+				top: clampedTop,
 				behavior: prefersReducedMotion() ? 'auto' : 'smooth'
 			});
 		}
+	}
+
+	async function switchToAdvancedMode() {
+		viewMode = 'advanced';
+		await tick();
+		const styleSelect = controlsEl?.querySelector('[id$="-adv-select"]:not([disabled])');
+		const nextFocus = styleSelect instanceof HTMLElement ? styleSelect : advancedGenerateBtnEl;
+		if (nextFocus) {
+			revealElementInBody(nextFocus);
+			nextFocus.focus({ preventScroll: true });
+		}
+	}
+
+	async function revealStageAndFocusAlt() {
+		await tick();
+		revealElementInBody(candidateAltInputEl ?? stageEl, {
+			preferTopEl: isCompactStudioViewport() ? stageEl : null,
+			companionEl: stageEl
+		});
 		candidateAltInputEl?.focus?.({ preventScroll: true });
 	}
 
@@ -214,17 +320,8 @@
 		preferValidationSelect = false
 	) {
 		await tick();
-		if (isCompactStudioViewport() && bodyEl && controlsEl) {
-			const controlsRect = controlsEl.getBoundingClientRect();
-			const bodyRect = bodyEl.getBoundingClientRect();
-			if (controlsRect.top < bodyRect.top || controlsRect.bottom > bodyRect.bottom) {
-				const controlsOffsetTop = bodyEl.scrollTop + controlsRect.top - bodyRect.top;
-				bodyEl.scrollTo({
-					top: Math.max(0, controlsOffsetTop - 8),
-					behavior: prefersReducedMotion() ? 'auto' : 'smooth'
-				});
-			}
-		}
+		/** @type {HTMLElement | null} */
+		let focusTarget = null;
 		if (preferValidationSelect && controlsEl) {
 			const validationControls = Array.from(
 				controlsEl.querySelectorAll(
@@ -234,23 +331,25 @@
 				/** @param {Element} el @returns {el is HTMLSelectElement} */ (el) =>
 					el instanceof HTMLSelectElement
 			);
-			const missingControl =
-				validationControls.find((el) => !el.value) ?? validationControls[0] ?? null;
-			if (missingControl) {
-				missingControl.focus({ preventScroll: true });
-				return;
-			}
+			focusTarget = validationControls.find((el) => !el.value) ?? validationControls[0] ?? null;
 		}
 		if (
+			!focusTarget &&
 			previousTriggerEl instanceof HTMLElement &&
 			previousTriggerEl.isConnected &&
 			!previousTriggerEl.hasAttribute('disabled')
 		) {
-			previousTriggerEl.focus({ preventScroll: true });
-			return;
+			focusTarget = previousTriggerEl;
 		}
-		const fallbackBtn = viewMode === 'quick' ? quickGenerateBtnEl : advancedGenerateBtnEl;
-		fallbackBtn?.focus?.({ preventScroll: true });
+		if (!focusTarget) {
+			focusTarget = viewMode === 'quick' ? quickGenerateBtnEl : advancedGenerateBtnEl;
+		}
+		if (focusTarget) {
+			revealElementInBody(focusTarget, { companionEl: errorAlertEl });
+			focusTarget.focus({ preventScroll: true });
+		} else if (errorAlertEl) {
+			revealElementInBody(errorAlertEl);
+		}
 	}
 
 	async function generateCandidate() {
@@ -260,6 +359,7 @@
 		let generatedCandidate = false;
 		let validationFailed = false;
 		error = '';
+		errorSource = 'generate';
 		generating = true;
 
 		try {
@@ -284,6 +384,7 @@
 			});
 			if (validationError) {
 				error = validationError;
+				errorSource = 'validation';
 				viewMode = 'advanced';
 				validationFailed = true;
 			} else {
@@ -351,6 +452,7 @@
 			}
 		} catch (generationError) {
 			error = generationError?.message || 'Unable to generate artwork.';
+			errorSource = 'generate';
 		} finally {
 			generating = false;
 		}
@@ -370,10 +472,26 @@
 		);
 	}
 
+	/**
+	 * @param {any} candidate
+	 * @param {number} index
+	 * @param {MouseEvent} event
+	 */
+	async function selectSessionCandidate(candidate, index, event) {
+		selectedCandidateId = candidate.id;
+		statusAnnouncement = `Selected candidate ${index + 1}: ${candidate.styleLabel}.`;
+		const trigger = event.currentTarget;
+		await tick();
+		if (trigger instanceof HTMLElement && trigger.isConnected) {
+			revealElementInBody(trigger);
+		}
+	}
+
 	async function confirmSelectedCandidate() {
 		if (!selectedCandidate?.result || applying || generating) return;
 		let applied = false;
 		error = '';
+		errorSource = 'apply';
 		applying = true;
 		try {
 			const resolvedAlt =
@@ -392,6 +510,7 @@
 			dismissModal();
 		} catch (applyError) {
 			error = applyError?.message || 'Unable to apply selected artwork.';
+			errorSource = 'apply';
 		} finally {
 			applying = false;
 		}
@@ -550,7 +669,7 @@
 							<button
 								type="button"
 								class="btn preset-tonal-surface gap-1.5 text-xs"
-								onclick={() => (viewMode = 'advanced')}
+								onclick={switchToAdvancedMode}
 							>
 								<IconSlidersHorizontal class="h-3.5 w-3.5" />
 								<span>Customize options</span>
@@ -567,6 +686,16 @@
 							idPrefix={`${uid}-adv`}
 							{buildContext}
 						/>
+
+						{#if error && errorSource === 'validation'}
+							<div
+								bind:this={errorAlertEl}
+								class="card preset-tonal-warning p-3 text-sm"
+								role="alert"
+							>
+								{error}
+							</div>
+						{/if}
 
 						<div class="space-y-1.5">
 							<label class="block" for={`${uid}-mood`}>
@@ -623,8 +752,10 @@
 					</div>
 				{/if}
 
-				{#if error}
-					<div class="card preset-tonal-warning p-3 text-sm" role="alert">{error}</div>
+				{#if error && (errorSource === 'generate' || (errorSource === 'validation' && viewMode === 'quick'))}
+					<div bind:this={errorAlertEl} class="card preset-tonal-warning p-3 text-sm" role="alert">
+						{error}
+					</div>
 				{/if}
 			</div>
 
@@ -655,7 +786,7 @@
 							src={selectedCandidate.url}
 							alt={selectedCandidate.altText ||
 								`Generated ${selectedCandidate.styleLabel} candidate`}
-							class={`${stageAspectClass} w-full object-cover`}
+							class={`${stageAspectClass} artwork-studio-preview-media w-full object-contain`}
 						/>
 					</div>
 					<div class="space-y-1.5">
@@ -691,7 +822,7 @@
 						<img
 							src={currentImageUrl}
 							alt={currentImageAlt || 'Current cover preview'}
-							class={`${stageAspectClass} w-full object-cover opacity-80`}
+							class={`${stageAspectClass} artwork-studio-preview-media w-full object-contain opacity-80`}
 						/>
 						<div class="bg-surface-950/90 absolute bottom-2 left-2 rounded px-2.5 py-1 text-xs">
 							Current cover — generate a candidate to compare
@@ -699,7 +830,7 @@
 					</div>
 				{:else}
 					<div
-						class={`artwork-studio-muted border-surface-600/40 bg-surface-950/60 flex ${stageAspectClass} items-center justify-center rounded-xl border border-dashed p-6 text-center text-sm`}
+						class={`artwork-studio-muted artwork-studio-preview-placeholder border-surface-400 bg-surface-950/60 flex ${stageAspectClass} items-center justify-center rounded-xl border-2 border-dashed p-6 text-center text-sm`}
 					>
 						Generated candidates will appear here so you can compare them before applying.
 					</div>
@@ -722,7 +853,7 @@
 									class:artwork-candidate-thumb--selected={isSelected}
 									aria-pressed={isSelected}
 									aria-label={`Select candidate ${index + 1}: ${candidate.styleLabel}`}
-									onclick={() => (selectedCandidateId = candidate.id)}
+									onclick={(event) => selectSessionCandidate(candidate, index, event)}
 								>
 									<img src={candidate.url} alt="" class="aspect-[16/9] w-full object-cover" />
 									<span class="artwork-candidate-caption">
@@ -742,6 +873,15 @@
 		<p class="sr-only" role="status" aria-live="polite">{statusAnnouncement}</p>
 
 		<footer class="artwork-studio-footer">
+			{#if error && errorSource === 'apply'}
+				<div
+					bind:this={errorAlertEl}
+					class="card preset-tonal-warning artwork-studio-footer-alert w-full text-xs sm:text-sm"
+					role="alert"
+				>
+					{error}
+				</div>
+			{/if}
 			<p class="artwork-studio-muted m-0 hidden text-xs sm:block">
 				{#if selectedCandidate}
 					Ready to apply the selected candidate to your form.
@@ -875,6 +1015,18 @@
 		padding: 0.75rem;
 	}
 
+	.artwork-studio-dialog .artwork-studio-footer-alert {
+		padding: 0.5rem 0.75rem;
+	}
+
+	.artwork-studio-dialog
+		:global(
+			:is(button, .input, .select, .textarea, [tabindex]:not([tabindex='-1'])):focus-visible
+		) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
+
 	.artwork-studio-panel {
 		display: flex;
 		flex-direction: column;
@@ -925,6 +1077,7 @@
 		display: grid;
 		gap: 1rem;
 		padding: 0.875rem;
+		min-height: 0;
 		overflow-y: auto;
 		flex: 1 1 auto;
 	}
@@ -959,6 +1112,21 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
+	}
+
+	.artwork-studio-preview-media {
+		display: block;
+		max-height: clamp(6.5rem, 34dvh, 22rem);
+	}
+
+	.artwork-studio-preview-placeholder {
+		max-height: clamp(6.5rem, 28dvh, 16rem);
+	}
+
+	@media (min-width: 900px) {
+		.artwork-studio-preview-media {
+			max-height: clamp(7.5rem, 42dvh, 24rem);
+		}
 	}
 
 	.artwork-mode-tabs {
