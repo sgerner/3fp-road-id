@@ -305,7 +305,7 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 		path.join(repoRoot, 'src/routes/groups/[slug]/+page.svelte'),
 		'utf8'
 	);
-	assert.match(groupProfileSource, /class="text-surface-50 -m-4 flex flex-col overflow-x-clip"/);
+	assert.match(groupProfileSource, /<FullBleedShell class="text-surface-50">/);
 	assert.doesNotMatch(
 		groupProfileSource,
 		/class="text-surface-50 -m-4 flex flex-col overflow-hidden"/

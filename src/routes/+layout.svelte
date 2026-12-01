@@ -735,11 +735,11 @@
 	<a href="#main-content" class="skip-link">Skip to main content</a>
 	<Toast.Group {toaster} />
 	{#if layoutWrapperMode === 'microsite'}
-		<div class="min-h-dvh min-w-0 overflow-x-clip">
+		<div class="min-h-dvh min-w-0">
 			{@render children()}
 		</div>
 	{:else if layoutWrapperMode === 'standalone-main'}
-		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 overflow-x-clip p-0">
+		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 p-0">
 			{@render children()}
 		</main>
 	{:else}
@@ -1204,7 +1204,7 @@
 				</div>
 			</div>
 
-			<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			<main id="main-content" tabindex="-1" class="min-w-0 p-4">
 				{@render children()}
 			</main>
 		</div>
