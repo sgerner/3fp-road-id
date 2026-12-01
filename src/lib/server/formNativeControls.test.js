@@ -7,6 +7,7 @@ import {
 	computeBoundedImageFrame,
 	getImageOutputDimensions,
 	IMAGE_FRAME_PRESETS,
+	isImageFramePresetUnlocked,
 	reassignAndOrderLearnArticles,
 	reorderListItem
 } from '#lib/ui/formControlHelpers.js';
@@ -144,6 +145,192 @@ test('getImageOutputDimensions and computeBoundedImageFrame preserve 800x800 log
 	assert.ok(clampedLogo.drawX + clampedLogo.drawWidth >= logoDims.width);
 	assert.ok(clampedLogo.drawY <= 0);
 	assert.ok(clampedLogo.drawY + clampedLogo.drawHeight >= logoDims.height);
+});
+
+test('computeBoundedImageFrame and isImageFramePresetUnlocked gate locked axes at 100% zoom and unlock above 100%', () => {
+	const logoDims = getImageOutputDimensions('logo');
+	const coverDims = getImageOutputDimensions('cover');
+
+	// 1:1 image in 1:1 logo frame at 100% zoom locks both pan axes and zeroes effective pan
+	const lockedSquareLogo = computeBoundedImageFrame({
+		naturalWidth: 800,
+		naturalHeight: 800,
+		frameWidth: logoDims.width,
+		frameHeight: logoDims.height,
+		zoom: 1,
+		panX: -100,
+		panY: 100
+	});
+	assert.equal(lockedSquareLogo.canPanX, false);
+	assert.equal(lockedSquareLogo.canPanY, false);
+	assert.equal(lockedSquareLogo.maxOffsetX, 0);
+	assert.equal(lockedSquareLogo.maxOffsetY, 0);
+	assert.equal(lockedSquareLogo.effectivePanX, 0);
+	assert.equal(lockedSquareLogo.effectivePanY, 0);
+	assert.equal(lockedSquareLogo.drawX, 0);
+	assert.equal(lockedSquareLogo.drawY, 0);
+	assert.deepEqual(
+		IMAGE_FRAME_PRESETS.filter((preset) => isImageFramePresetUnlocked(preset, lockedSquareLogo)),
+		[]
+	);
+
+	// Increasing zoom above 100% unlocks both axes and all nine presets immediately
+	const zoomedSquareLogo = computeBoundedImageFrame({
+		naturalWidth: 800,
+		naturalHeight: 800,
+		frameWidth: logoDims.width,
+		frameHeight: logoDims.height,
+		zoom: 1.2,
+		panX: -50,
+		panY: 75
+	});
+	assert.equal(zoomedSquareLogo.canPanX, true);
+	assert.equal(zoomedSquareLogo.canPanY, true);
+	assert.equal(zoomedSquareLogo.effectivePanX, -50);
+	assert.equal(zoomedSquareLogo.effectivePanY, 75);
+	assert.equal(
+		IMAGE_FRAME_PRESETS.filter((preset) => isImageFramePresetUnlocked(preset, zoomedSquareLogo))
+			.length,
+		9
+	);
+
+	// 4:3 image in 16:9 cover frame at 100% zoom locks X and unlocks Y (Top, Center, Bottom)
+	const verticalOnlyCover = computeBoundedImageFrame({
+		naturalWidth: 1600,
+		naturalHeight: 1200,
+		frameWidth: coverDims.width,
+		frameHeight: coverDims.height,
+		zoom: 1,
+		panX: 80,
+		panY: -100
+	});
+	assert.equal(verticalOnlyCover.canPanX, false);
+	assert.equal(verticalOnlyCover.canPanY, true);
+	assert.equal(verticalOnlyCover.effectivePanX, 0);
+	assert.equal(verticalOnlyCover.effectivePanY, -100);
+	assert.deepEqual(
+		IMAGE_FRAME_PRESETS.filter((preset) =>
+			isImageFramePresetUnlocked(preset, verticalOnlyCover)
+		).map((preset) => preset.id),
+		['top', 'center', 'bottom']
+	);
+
+	// 3:2 image in 1:1 logo frame at 100% zoom unlocks X and locks Y (Left, Center, Right)
+	const horizontalOnlyLogo = computeBoundedImageFrame({
+		naturalWidth: 1200,
+		naturalHeight: 800,
+		frameWidth: logoDims.width,
+		frameHeight: logoDims.height,
+		zoom: 1,
+		panX: 100,
+		panY: -80
+	});
+	assert.equal(horizontalOnlyLogo.canPanX, true);
+	assert.equal(horizontalOnlyLogo.canPanY, false);
+	assert.equal(horizontalOnlyLogo.effectivePanX, 100);
+	assert.equal(horizontalOnlyLogo.effectivePanY, 0);
+	assert.deepEqual(
+		IMAGE_FRAME_PRESETS.filter((preset) =>
+			isImageFramePresetUnlocked(preset, horizontalOnlyLogo)
+		).map((preset) => preset.id),
+		['left', 'center', 'right']
+	);
+
+	// Missing/unloaded dimensions lock both axes safely
+	const emptyFrame = computeBoundedImageFrame({
+		naturalWidth: 0,
+		naturalHeight: 0,
+		frameWidth: logoDims.width,
+		frameHeight: logoDims.height,
+		zoom: 1,
+		panX: 50,
+		panY: -50
+	});
+	assert.equal(emptyFrame.canPanX, false);
+	assert.equal(emptyFrame.canPanY, false);
+	assert.equal(emptyFrame.effectivePanX, 0);
+	assert.equal(emptyFrame.effectivePanY, 0);
+});
+
+test('SliderImageFramer and modal consumers pin preview above scrollable controls and enforce 44px coarse-pointer targets', () => {
+	const framerMarkup = readFileSync('src/lib/components/ui/SliderImageFramer.svelte', 'utf8');
+	const presenceMarkup = readFileSync(
+		'src/routes/groups/[slug]/manage/presence/+page.svelte',
+		'utf8'
+	);
+	const outreachMarkup = readFileSync('src/routes/admin/groups/outreach/+page.svelte', 'utf8');
+
+	// Pinned shrink-0 preview stage precedes overflow-y-auto controls pane, and sliders precede presets
+	const framerTemplate = framerMarkup.slice(framerMarkup.indexOf('</script>'));
+	const previewIdx = framerTemplate.indexOf('shrink-0 border-2');
+	const scrollPaneIdx = framerTemplate.indexOf('overflow-y-auto');
+	const horizontalLabelIdx = framerTemplate.indexOf('Horizontal');
+	const presetsLabelIdx = framerTemplate.indexOf('Alignment presets');
+	const childrenRenderIdx = framerTemplate.indexOf('{@render children()}');
+	assert.ok(
+		previewIdx !== -1 && scrollPaneIdx > previewIdx,
+		'Expected shrink-0 preview above overflow-y-auto pane'
+	);
+	assert.ok(
+		horizontalLabelIdx > scrollPaneIdx && presetsLabelIdx > horizontalLabelIdx,
+		'Expected sliders inside scroll pane before alignment presets'
+	);
+	assert.ok(
+		childrenRenderIdx > presetsLabelIdx,
+		'Expected optional children snippet after presets inside scroll pane'
+	);
+	assert.ok(framerMarkup.includes('grid-cols-3 gap-2'), 'Expected gap-2 preset spacing');
+	assert.ok(
+		framerMarkup.includes('max-w-36') && framerMarkup.includes('max-w-64'),
+		'Expected mobile preview bound below sm'
+	);
+	assert.ok(
+		framerMarkup.includes('pointer-coarse:h-11') &&
+			framerMarkup.includes('pointer-coarse:min-h-11') &&
+			framerMarkup.includes('pointer-coarse:min-w-11'),
+		'Expected 44px pointer-coarse target classes in SliderImageFramer'
+	);
+
+	// Presence crop dialog delegates scrolling to SliderImageFramer and enforces 44px coarse-pointer buttons
+	const presenceDialogSlice = presenceMarkup.slice(
+		presenceMarkup.indexOf('id="presence-crop-heading"') - 300
+	);
+	assert.ok(
+		presenceDialogSlice.includes('min-h-0 flex-1 flex-col overflow-hidden') &&
+			!presenceDialogSlice.includes('overflow-y-auto'),
+		'Expected presence crop modal to replace outer overflow-y-auto with overflow-hidden containment'
+	);
+	assert.ok(
+		presenceDialogSlice.includes('pointer-coarse:min-h-11') &&
+			presenceDialogSlice.includes('pointer-coarse:min-w-11'),
+		'Expected 44px pointer-coarse buttons in presence crop modal'
+	);
+
+	// Outreach image dialog uses max-h-[92dvh], nests source inputs inside SliderImageFramer, and enforces 44px coarse-pointer controls
+	const outreachDialogSlice = outreachMarkup.slice(
+		outreachMarkup.indexOf('bind:this={imageDialogEl}') - 30
+	);
+	assert.ok(
+		outreachDialogSlice.includes('max-h-[92dvh]'),
+		'Expected outreach image modal to use max-h-[92dvh]'
+	);
+	assert.ok(
+		outreachDialogSlice.includes('min-h-0 flex-1 flex-col overflow-hidden') &&
+			!outreachDialogSlice.includes('overflow-y-auto'),
+		'Expected outreach image modal to delegate scrolling to SliderImageFramer'
+	);
+	const framerOpenIdx = outreachDialogSlice.indexOf('<SliderImageFramer');
+	const imageSourceIdx = outreachDialogSlice.indexOf('aria-label="Image source"');
+	const framerCloseIdx = outreachDialogSlice.indexOf('</SliderImageFramer>');
+	assert.ok(
+		framerOpenIdx !== -1 && imageSourceIdx > framerOpenIdx && framerCloseIdx > imageSourceIdx,
+		'Expected URL and upload controls rendered inside SliderImageFramer'
+	);
+	assert.ok(
+		outreachDialogSlice.includes('pointer-coarse:min-h-11') &&
+			outreachDialogSlice.includes('pointer-coarse:min-w-11'),
+		'Expected 44px pointer-coarse controls in outreach image modal'
+	);
 });
 
 test('repository removes svelte-dnd-action, setPointerCapture drag handlers, and rounded/blur classes in shared controls', () => {

@@ -1,4 +1,6 @@
 <script>
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import { getRideImages } from '#lib/rides/media';
 	import { optimizedImageUrl } from '#lib/media/optimized';
@@ -60,12 +62,61 @@
 	const upcomingOccurrences = $derived(
 		occurrences.filter((occurrence) => isUpcomingOccurrence(occurrence))
 	);
+	function safeTrimText(value) {
+		return value == null ? '' : String(value).trim();
+	}
+
 	const selectedOccurrence = $derived(
 		upcomingOccurrences.find(
 			(occurrence) => String(occurrence.id) === String(selectedOccurrenceId)
 		) ??
 			upcomingOccurrences[0] ??
 			null
+	);
+	const selectedTitle = $derived(
+		safeTrimText(selectedOccurrence?.title_override) || safeTrimText(activity?.title) || 'Ride'
+	);
+	const hasSelectedTitleOverride = $derived(
+		Boolean(
+			safeTrimText(selectedOccurrence?.title_override) &&
+			safeTrimText(selectedOccurrence?.title_override) !== safeTrimText(activity?.title)
+		)
+	);
+	const selectedStartLocationName = $derived(
+		safeTrimText(selectedOccurrence?.start_location_name) ||
+			safeTrimText(activity?.start_location_name)
+	);
+	const selectedStartLocationAddress = $derived(
+		safeTrimText(selectedOccurrence?.start_location_address) ||
+			safeTrimText(activity?.start_location_address)
+	);
+	const hasSelectedStartOverride = $derived(
+		Boolean(
+			(safeTrimText(selectedOccurrence?.start_location_name) &&
+				safeTrimText(selectedOccurrence?.start_location_name) !==
+					safeTrimText(activity?.start_location_name)) ||
+			(safeTrimText(selectedOccurrence?.start_location_address) &&
+				safeTrimText(selectedOccurrence?.start_location_address) !==
+					safeTrimText(activity?.start_location_address))
+		)
+	);
+	const selectedEndLocationName = $derived(
+		safeTrimText(selectedOccurrence?.end_location_name) ||
+			safeTrimText(rideDetails?.end_location_name)
+	);
+	const selectedEndLocationAddress = $derived(
+		safeTrimText(selectedOccurrence?.end_location_address) ||
+			safeTrimText(rideDetails?.end_location_address)
+	);
+	const hasSelectedEndOverride = $derived(
+		Boolean(
+			(safeTrimText(selectedOccurrence?.end_location_name) &&
+				safeTrimText(selectedOccurrence?.end_location_name) !==
+					safeTrimText(rideDetails?.end_location_name)) ||
+			(safeTrimText(selectedOccurrence?.end_location_address) &&
+				safeTrimText(selectedOccurrence?.end_location_address) !==
+					safeTrimText(rideDetails?.end_location_address))
+		)
 	);
 	const participantListVisible = $derived(
 		canManage || rideDetails?.participant_visibility !== 'private'
@@ -112,7 +163,7 @@
 		const rideEvent = {
 			'@context': 'https://schema.org',
 			'@type': 'Event',
-			name: seoTitle,
+			name: selectedTitle || seoTitle,
 			description: seoDescription,
 			url: seoCanonical,
 			image: seoImage || undefined,
@@ -120,11 +171,11 @@
 			endDate: selectedOccurrence?.ends_at || activity?.ends_at || undefined,
 			eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
 			location:
-				activity?.start_location_name || activity?.start_location_address
+				selectedStartLocationName || selectedStartLocationAddress
 					? {
 							'@type': 'Place',
-							name: activity?.start_location_name || undefined,
-							address: activity?.start_location_address || undefined
+							name: selectedStartLocationName || undefined,
+							address: selectedStartLocationAddress || undefined
 						}
 					: undefined
 		};
@@ -320,15 +371,19 @@
 			origin && slug && selectedOccurrence?.id
 				? `${origin}/api/calendar/rides/${encodeURIComponent(slug)}?occurrenceId=${encodeURIComponent(selectedOccurrence.id)}`
 				: '';
+		const finishLocation = eventLocation(selectedEndLocationName, selectedEndLocationAddress);
+		const calendarDescription = [
+			safeTrimText(activity?.summary || activity?.description),
+			finishLocation ? `Finish: ${finishLocation}` : ''
+		]
+			.filter(Boolean)
+			.join('\n\n');
 		const googleUrl = buildGoogleCalendarUrl({
-			title: activity?.title || 'Ride',
+			title: selectedTitle,
 			start: selectedOccurrence.starts_at,
 			end: selectedOccurrence.ends_at,
-			description: activity?.summary || activity?.description || '',
-			location: eventLocation(
-				selectedOccurrence?.start_location_name || activity?.start_location_name,
-				selectedOccurrence?.start_location_address || activity?.start_location_address
-			),
+			description: calendarDescription,
+			location: eventLocation(selectedStartLocationName, selectedStartLocationAddress),
 			url: rideUrl
 		});
 		return { googleUrl, icsUrl };
@@ -396,15 +451,17 @@
 
 	const mapLatitude = $derived(
 		selectedOccurrence?.start_latitude ??
-			activity?.start_latitude ??
-			activity?.startLatitude ??
-			null
+			selectedOccurrence?.startLatitude ??
+			(hasSelectedStartOverride
+				? null
+				: (activity?.start_latitude ?? activity?.startLatitude ?? null))
 	);
 	const mapLongitude = $derived(
 		selectedOccurrence?.start_longitude ??
-			activity?.start_longitude ??
-			activity?.startLongitude ??
-			null
+			selectedOccurrence?.startLongitude ??
+			(hasSelectedStartOverride
+				? null
+				: (activity?.start_longitude ?? activity?.startLongitude ?? null))
 	);
 	const hasMapCoords = $derived(isValidLatLng(mapLatitude, mapLongitude));
 </script>
@@ -466,8 +523,7 @@
 			class="flex flex-col justify-between gap-8 px-6 pt-8 pb-12 sm:px-10 lg:px-14 lg:pt-12 lg:pb-16"
 		>
 			<div class="flex flex-col gap-4">
-				<nav
-					aria-label="Breadcrumb"
+				<BreadcrumbNav
 					class="flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
 					<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
@@ -479,7 +535,7 @@
 					</a>
 					<span aria-hidden="true">/</span>
 					<span class="min-w-0 truncate">{seoTitle}</span>
-				</nav>
+				</BreadcrumbNav>
 
 				{#if (ride?.difficultyLevels ?? []).length || (ride?.ridingDisciplines ?? []).length}
 					<div class="flex flex-wrap gap-2">
@@ -506,8 +562,16 @@
 					id="ride-title"
 					class="text-surface-950! m-0 text-[clamp(2.5rem,6vw,5.6rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
 				>
-					{activity?.title}
+					{selectedTitle}
 				</h1>
+				{#if hasSelectedTitleOverride && activity?.title}
+					<p
+						class="m-0 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.16em] uppercase"
+					>
+						<span class="bg-surface-950 text-primary-500 px-2.5 py-1">Special edition</span>
+						<span>Series: {activity.title}</span>
+					</p>
+				{/if}
 				{#if activity?.summary}
 					<p class="m-0 max-w-2xl text-lg leading-snug font-medium sm:text-xl">
 						{@html renderLinkifiedText(activity.summary)}
@@ -519,9 +583,9 @@
 						class="border-surface-950 m-0 inline-flex flex-wrap items-center gap-2 border-l-[4px] pl-3 text-sm font-black tracking-wide uppercase"
 					>
 						<span
-							>{activity?.start_location_name
-								? `${activity.start_location_name} · `
-								: ''}{occurrenceLabel(selectedOccurrence)}</span
+							>{selectedStartLocationName ? `${selectedStartLocationName} · ` : ''}{occurrenceLabel(
+								selectedOccurrence
+							)}</span
 						>
 						{#if heroOccBadge}
 							<span
@@ -758,7 +822,18 @@
 
 				<div class="border-surface-50 grid border-t-2 sm:grid-cols-2">
 					<div class="border-surface-800 border-b py-5 sm:border-r sm:pr-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Meet</div>
+						<div class="flex flex-wrap items-center gap-2">
+							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
+								>Meet</span
+							>
+							{#if hasSelectedStartOverride}
+								<span
+									class="bg-warning-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase"
+								>
+									Date override
+								</span>
+							{/if}
+						</div>
 						<div class="text-surface-50 mt-1 text-lg font-black">
 							{@html renderLinkifiedText(
 								selectedOccurrence?.start_location_name || activity?.start_location_name
@@ -774,19 +849,34 @@
 					</div>
 
 					<div class="border-surface-800 border-b py-5 sm:pl-6">
-						<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Finish</div>
-						{#if rideDetails?.end_location_name}
+						<div class="flex flex-wrap items-center gap-2">
+							<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase"
+								>Finish</span
+							>
+							{#if hasSelectedEndOverride}
+								<span
+									class="bg-warning-500 text-surface-950 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.16em] uppercase"
+								>
+									Date override
+								</span>
+							{/if}
+						</div>
+						{#if selectedOccurrence?.end_location_name || rideDetails?.end_location_name}
 							<div class="text-surface-50 mt-1 text-lg font-black">
-								{@html renderLinkifiedText(rideDetails.end_location_name)}
+								{@html renderLinkifiedText(
+									selectedOccurrence?.end_location_name || rideDetails?.end_location_name
+								)}
 							</div>
-						{:else}
+						{:else if !(selectedOccurrence?.end_location_address || rideDetails?.end_location_address)}
 							<div class="text-surface-50 mt-1 text-lg font-black">
 								Same as start or route-dependent
 							</div>
 						{/if}
-						{#if rideDetails?.end_location_address}
+						{#if selectedOccurrence?.end_location_address || rideDetails?.end_location_address}
 							<div class="text-surface-300 mt-0.5 text-sm">
-								{@html renderLinkifiedText(rideDetails.end_location_address)}
+								{@html renderLinkifiedText(
+									selectedOccurrence?.end_location_address || rideDetails?.end_location_address
+								)}
 							</div>
 						{/if}
 					</div>
@@ -961,8 +1051,24 @@
 										<div class="mt-0.5 text-sm whitespace-pre-line opacity-80">
 											{formatPlainLocationText(
 												occurrence.start_location_name || activity?.start_location_name
-											)}
+											)}{occurrence.end_location_name ||
+											occurrence.end_location_address ||
+											rideDetails?.end_location_name
+												? ` → ${formatPlainLocationText(
+														occurrence.end_location_name ||
+															occurrence.end_location_address ||
+															rideDetails?.end_location_name
+													)}`
+												: ''}
 										</div>
+										{#if safeTrimText(occurrence.title_override)}
+											<div
+												class="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.14em] uppercase"
+											>
+												<span class="bg-warning-500 text-surface-950 px-2 py-0.5">Override</span>
+												<span>{safeTrimText(occurrence.title_override)}</span>
+											</div>
+										{/if}
 									</div>
 								</div>
 								{#if currentUserRsvp(occurrence)?.status === 'going'}
@@ -1006,6 +1112,13 @@
 												class="border-surface-300 bg-surface-950 text-primary-500 shrink-0 border px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
 											>
 												{desktopOccBadge}
+											</span>
+										{/if}
+										{#if hasSelectedTitleOverride}
+											<span
+												class="bg-warning-500 text-surface-950 shrink-0 px-2 py-0.5 text-xs leading-none font-black tracking-[0.14em] uppercase"
+											>
+												{selectedTitle}
 											</span>
 										{/if}
 									</p>
@@ -1089,7 +1202,10 @@
 		</div>
 
 		<!-- SIDEBAR: MAP + PARTICIPANTS -->
-		<aside class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between">
+		<LandmarkAside
+			ariaLabel="Ride map and participants"
+			class="bg-secondary-500 text-surface-50 flex min-w-0 flex-col justify-between"
+		>
 			<div class="flex flex-col">
 				<section class="px-6 pt-12 pb-8 sm:px-10" aria-labelledby="map-heading">
 					<div class="mb-4 flex flex-col gap-1">
@@ -1190,7 +1306,7 @@
 					</div>
 				{/each}
 			</div>
-		</aside>
+		</LandmarkAside>
 	</div>
 
 	<!-- PHOTO GALLERY -->

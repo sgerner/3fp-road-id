@@ -8,7 +8,6 @@
 	import IconArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconSearch from '@lucide/svelte/icons/search';
-	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
@@ -21,6 +20,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 
 	/** @type {Record<string, any>} */
@@ -31,8 +31,6 @@
 
 	/** @type {any} */
 	let selectedGroupId = $state(null);
-	/** @type {any} */
-	let copiedGroupId = $state(null);
 	/** @type {any} */
 	let messageByGroup = $state({});
 	/** @type {any} */
@@ -140,7 +138,11 @@
 	async function copyText(value) {
 		const text = String(value || '').trim();
 		if (!text) return;
-		await navigator.clipboard.writeText(text);
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			// Ignore clipboard failures when opening external social profiles
+		}
 	}
 
 	async function openProfileAndCopy(url, message, event) {
@@ -188,13 +190,6 @@
 
 	function hasSocials(group) {
 		return Object.values(group.social_links || {}).some(Boolean);
-	}
-
-	async function copyClaimLink(group, event) {
-		event?.stopPropagation?.();
-		await navigator.clipboard.writeText(group.claim_url);
-		copiedGroupId = group.id;
-		setTimeout(() => copiedGroupId === group.id && (copiedGroupId = null), 1400);
 	}
 
 	function openImageModal(group, target) {
@@ -638,28 +633,35 @@
 						Open {platform.replace(/_/g, ' ')}
 					</button>
 				{/each}
-				<button
-					type="button"
+				<CopyStatusButton
 					class="btn btn-sm preset-filled-secondary-500"
-					onclick={() => copyText(getMessage(group))}
+					value={getMessage(group)}
 					disabled={generating}
-				>
-					<IconCopy class="h-3.5 w-3.5" /> Copy
-				</button>
+					label="Copy"
+					copiedLabel="Copied!"
+					iconClass="h-3.5 w-3.5"
+					ariaLabel={`Copy outreach message for ${group.name}`}
+					successMessage={`Outreach message copied for ${group.name}.`}
+					errorMessage="Unable to copy outreach message."
+				/>
 			</div>
 		{/if}
 	</section>
 
 	<!-- Actions -->
 	<div class="bg-surface-900 border-surface-800 flex flex-wrap gap-2 border-y-2 px-6 py-4">
-		<button
-			type="button"
+		<CopyStatusButton
 			class="btn btn-sm preset-outlined-surface-500"
-			onclick={(event) => copyClaimLink(group, event)}
-		>
-			<IconLink class="h-3.5 w-3.5" />
-			{copiedGroupId === group.id ? 'Copied!' : 'Claim URL'}
-		</button>
+			value={group.claim_url}
+			label="Claim URL"
+			copiedLabel="Copied!"
+			icon={IconLink}
+			iconClass="h-3.5 w-3.5"
+			stopPropagation
+			ariaLabel={`Copy Claim URL for ${group.name}`}
+			successMessage={`Claim URL copied for ${group.name}.`}
+			errorMessage="Unable to copy claim URL."
+		/>
 		<form
 			method="POST"
 			action="?/enrich"
@@ -803,23 +805,23 @@
 	bind:this={imageDialogEl}
 	aria-labelledby="image-editor-heading"
 	onclose={() => (imageModalOpen = false)}
-	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[90dvh] w-full max-w-[min(32rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
+	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(32rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if imageModalOpen}
-		<div class="flex min-h-0 flex-1 flex-col">
+		<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 			<!-- Header -->
 			<div
-				class="border-surface-800 flex shrink-0 items-center justify-between border-b-2 px-5 py-4"
+				class="border-surface-800 flex shrink-0 items-center justify-between border-b-2 px-4 py-2.5 sm:px-5 sm:py-4"
 			>
 				<div class="flex items-center gap-2">
 					<IconImageUp class="text-primary-500 h-5 w-5" aria-hidden="true" />
-					<h2 id="image-editor-heading" class="m-0 text-xl">
+					<h2 id="image-editor-heading" class="m-0 text-base sm:text-xl">
 						Edit {imageEditTarget === 'logo' ? 'Logo' : 'Cover'}
 					</h2>
 				</div>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 					aria-label="Close image editor"
 					onclick={() => (imageModalOpen = false)}
 				>
@@ -828,7 +830,7 @@
 			</div>
 
 			<!-- Framer + Source Controls -->
-			<div class="flex flex-col gap-5 overflow-y-auto p-5">
+			<div class="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-2.5 sm:p-5">
 				<SliderImageFramer
 					bind:this={cropFramer}
 					src={imagePreviewSrc}
@@ -841,61 +843,65 @@
 					bind:panY={cropPanY}
 					bind:ready={cropReady}
 					compact
-				/>
-
-				<div
-					class="border-surface-500 grid grid-cols-2 border-2"
-					role="group"
-					aria-label="Image source"
 				>
-					<button
-						type="button"
-						class="focus-visible:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center px-3 py-2 text-sm font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] {imageUrlDraft
-							? 'bg-primary-500 text-surface-950'
-							: 'text-surface-300 hover:text-surface-50'}"
-						onclick={() => {
-							imageUrlDraft = imagePreviewSrc || '';
-						}}
-					>
-						URL
-					</button>
-					<label
-						class="focus-within:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center px-3 py-2 text-center text-sm font-black tracking-wide uppercase transition focus-within:outline-2 focus-within:outline-offset-[-2px] {imagePreviewSrc &&
-						!imageUrlDraft
-							? 'bg-primary-500 text-surface-950'
-							: 'text-surface-300 hover:text-surface-50'}"
-					>
-						Upload
-						<input
-							type="file"
-							accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
-							class="sr-only"
-							onchange={onImageFileSelected}
-						/>
-					</label>
-				</div>
+					<div class="flex flex-col gap-3">
+						<div
+							class="border-surface-500 grid grid-cols-2 border-2"
+							role="group"
+							aria-label="Image source"
+						>
+							<button
+								type="button"
+								class="focus-visible:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center px-3 py-2 text-sm font-black tracking-wide uppercase transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {imageUrlDraft
+									? 'bg-primary-500 text-surface-950'
+									: 'text-surface-300 hover:text-surface-50'}"
+								onclick={() => {
+									imageUrlDraft = imagePreviewSrc || '';
+								}}
+							>
+								URL
+							</button>
+							<label
+								class="focus-within:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center px-3 py-2 text-center text-sm font-black tracking-wide uppercase transition focus-within:outline-2 focus-within:outline-offset-[-2px] pointer-coarse:min-h-11 pointer-coarse:min-w-11 {imagePreviewSrc &&
+								!imageUrlDraft
+									? 'bg-primary-500 text-surface-950'
+									: 'text-surface-300 hover:text-surface-50'}"
+							>
+								Upload
+								<input
+									type="file"
+									accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
+									class="sr-only"
+									onchange={onImageFileSelected}
+								/>
+							</label>
+						</div>
 
-				<div class="flex gap-2">
-					<input
-						type="text"
-						class="input min-h-9 flex-1"
-						aria-label="Image URL"
-						bind:value={imageUrlDraft}
-						placeholder="https://example.com/image.jpg"
-						onkeydown={(e) => e.key === 'Enter' && applyUrlPreview()}
-					/>
-					<button
-						type="button"
-						class="btn preset-outlined-surface-500 min-h-9 min-w-9"
-						onclick={applyUrlPreview}
-					>
-						Load
-					</button>
-				</div>
+						<div class="flex gap-2">
+							<input
+								type="text"
+								class="input min-h-9 flex-1 pointer-coarse:min-h-11"
+								aria-label="Image URL"
+								bind:value={imageUrlDraft}
+								placeholder="https://example.com/image.jpg"
+								onkeydown={(e) => e.key === 'Enter' && applyUrlPreview()}
+							/>
+							<button
+								type="button"
+								class="btn preset-outlined-surface-500 min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+								onclick={applyUrlPreview}
+							>
+								Load
+							</button>
+						</div>
+					</div>
+				</SliderImageFramer>
 			</div>
 
 			<!-- Footer -->
-			<div class="border-surface-800 bg-surface-900 shrink-0 border-t-2 px-5 py-4">
+			<div
+				class="border-surface-800 bg-surface-900 shrink-0 border-t-2 px-4 py-2.5 sm:px-5 sm:py-4"
+			>
 				<form
 					bind:this={imageFormEl}
 					method="POST"
@@ -913,13 +919,13 @@
 					{/if}
 					<button
 						type="button"
-						class="btn preset-outlined-surface-500 min-h-9 min-w-9"
+						class="btn preset-outlined-surface-500 min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 						onclick={() => (imageModalOpen = false)}>Cancel</button
 					>
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 min-h-9 min-w-9"
-						disabled={savingAssets || !imagePreviewSrc}
+						class="btn preset-filled-primary-500 min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						disabled={savingAssets || !cropReady}
 						onclick={prepareCroppedAndSubmit}
 					>
 						{#if savingAssets}<IconRefreshCw class="h-4 w-4 motion-safe:animate-spin" />{/if}

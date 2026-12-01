@@ -1,5 +1,6 @@
 <script>
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ShareButton from '#lib/components/ui/ShareButton.svelte';
 	import ArticleAssistant from '#lib/components/learn/ArticleAssistant.svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -11,6 +12,7 @@
 	import IconListTree from '@lucide/svelte/icons/list-tree';
 	import IconSparkle from '@lucide/svelte/icons/sparkle';
 	import { filterLearnAttachmentAssets } from '#lib/learn/altText';
+	import { selectTopLevelLearnHeadings } from '#lib/learn/readingAid';
 	import { page } from '$app/state';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
@@ -23,9 +25,18 @@
 
 	const { data, form } = $props();
 	let showVersionHistory = $state(false);
-	const authRequired = $derived(
-		!data.currentUser?.id && page.url.searchParams.get('auth') === 'required'
-	);
+	let tocExpanded = $state(false);
+	let tocAnnouncement = $state('');
+	let lastArticleSlug = untrack(() => data?.article?.slug ?? '');
+
+	$effect(() => {
+		const slug = data?.article?.slug ?? '';
+		if (slug !== lastArticleSlug) {
+			lastArticleSlug = slug;
+			tocExpanded = false;
+			tocAnnouncement = '';
+		}
+	});
 
 	// ── Reading progress bar ─────────────────────────────────────────────
 	let scrollProgress = $state(0);
@@ -51,9 +62,9 @@
 
 	function setupScrollSpy() {
 		if (observer) observer.disconnect();
-		const headingEls = Array.from(
-			document.querySelectorAll('.learn-article-body h1, .learn-article-body h2')
-		);
+		const targetDepth = outline.topDepth ?? 2;
+		const selector = `.learn-article-body h${targetDepth}`;
+		const headingEls = Array.from(document.querySelectorAll(selector));
 		if (!headingEls.length) return;
 
 		const visible = new Set();
@@ -304,10 +315,28 @@
 		};
 	});
 
-	// Keep the TOC focused on the main sections across screen sizes.
-	const tocHeadingsDesktop = $derived((data.article.headings ?? []).filter((h) => h.depth <= 2));
-	const tocHeadingsMobile = $derived(tocHeadingsDesktop);
-	const attachedMediaAssets = $derived(filterLearnAttachmentAssets(data.article.assets));
+	// Keep the TOC focused on top-level sections and cap initial links to 10.
+	const outline = $derived(
+		selectTopLevelLearnHeadings(data.article.headings ?? [], { initialLimit: 10 })
+	);
+	const visibleTocHeadings = $derived(tocExpanded ? outline.allHeadings : outline.initialHeadings);
+
+	function toggleTocExpanded() {
+		tocExpanded = !tocExpanded;
+		tocAnnouncement = tocExpanded
+			? `Showing all ${outline.allHeadings.length} sections.`
+			: `Showing first ${outline.initialHeadings.length} of ${outline.allHeadings.length} sections.`;
+	}
+
+	const attachedMediaAssets = $derived(
+		filterLearnAttachmentAssets(data.article.assets).filter(
+			(asset) =>
+				typeof asset?.public_url === 'string' &&
+				asset.public_url.trim().length > 0 &&
+				typeof asset?.file_name === 'string' &&
+				asset.file_name.trim().length > 0
+		)
+	);
 	const seoTitle = $derived(cleanSeoText(data.article.title || 'Learn'));
 	const seoDescription = $derived(
 		limitSeoText(
@@ -403,173 +432,119 @@
 	<div class="progress-bar-fill" style="width: {scrollProgress * 100}%"></div>
 </div>
 
-<div class="flex flex-col">
-	{#if authRequired}
-		<section
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-5 sm:px-10"
-			aria-labelledby="learn-edit-auth-heading"
-		>
-			<div class="flex flex-col gap-1">
-				<h2 id="learn-edit-auth-heading" class="m-0 text-xl font-black uppercase">
-					Sign in to edit this guide
-				</h2>
-				<p class="m-0 text-sm font-medium">
-					After signing in, return here and choose Edit guide to continue.
-				</p>
-			</div>
-			<button
-				type="button"
-				class="bg-surface-950 text-primary-500 hover:bg-surface-50 inline-flex items-center gap-2 px-5 py-3 text-sm font-black uppercase transition"
-				onclick={() => window.dispatchEvent(new Event('open-login'))}
-			>
-				Log in / Register
-			</button>
-		</section>
-	{/if}
+<div class="flex min-w-0 flex-col">
 	<!-- ═══ ARTICLE HERO ══════════════════════════════════════════════════ -->
-	<header
-		class="bg-primary-500 text-surface-950 {data.article.cover_image_url
-			? 'grid lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
-			: ''}"
-	>
-		<div
-			class="flex flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+	<div class="@container">
+		<header
+			class="bg-primary-500 text-surface-950 {data.article.cover_image_url
+				? 'grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.25fr)_minmax(0,0.9fr)]'
+				: ''}"
 		>
-			<div class="flex flex-wrap items-center gap-2">
-				<a
-					href="/learn"
-					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 border-2 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline"
-				>
-					Learn
-				</a>
-				<span class="text-xs font-black" aria-hidden="true">/</span>
-				<a
-					href={`/learn/category/${data.article.category_slug}`}
-					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase transition hover:no-underline"
-				>
-					{data.article.category_name}
-				</a>
-				<span
-					class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
-				>
-					<IconHistory class="h-3.5 w-3.5" />
-					v{data.article.last_revision_number}
-				</span>
-				{#if data.viewingRevision}
+			<div
+				class="flex min-w-0 flex-col justify-between gap-8 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			>
+				<div class="flex flex-wrap items-center gap-2">
 					<span
-						class="bg-secondary-500 text-surface-50 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
+						class="bg-surface-950 text-primary-500 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
 					>
-						Viewing revision {data.viewingRevision.revisionNumber}
-					</span>
-				{/if}
-			</div>
-
-			<div class="flex flex-col gap-5">
-				<h1
-					class="text-surface-950! m-0 text-[clamp(2.4rem,5.5vw,5.25rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance uppercase italic"
-				>
-					{data.article.title}
-				</h1>
-
-				{#if data.article.summary}
-					<p class="m-0 max-w-3xl text-lg leading-snug font-medium text-balance sm:text-2xl">
-						{data.article.summary}
-					</p>
-				{/if}
-			</div>
-
-			<div
-				class="border-surface-950 flex flex-wrap items-center justify-between gap-4 border-t-[3px] pt-5"
-			>
-				<div
-					class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-black tracking-[0.16em] uppercase"
-				>
-					<span class="flex items-center gap-2">
-						<IconClock3 class="h-4 w-4" />
-						Updated {formatDate(data.article.updated_at)}
-					</span>
-					<span class="bg-surface-950 text-primary-500 px-2.5 py-1">
-						{data.article.estimatedReadMinutes} min read
-					</span>
-					<span>
-						Created by {data.article.authorProfile?.full_name ||
-							data.article.authorProfile?.email ||
-							'Community member'}
+						<IconHistory class="h-3.5 w-3.5 shrink-0" />
+						v{data.viewingRevision?.revisionNumber ?? data.article.last_revision_number}
 					</span>
 				</div>
 
-				<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="article" />
-			</div>
-		</div>
+				<div class="flex min-w-0 flex-col gap-5">
+					<h1
+						class="text-surface-950! m-0 min-w-0 text-[clamp(2.2rem,5.5vw,5.25rem)] leading-[0.88] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
+					>
+						{data.article.title}
+					</h1>
 
-		{#if data.article.cover_image_url}
-			<div
-				class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] lg:border-t-0 lg:border-l-[3px]"
-			>
-				<img
-					class="absolute inset-0 h-full w-full object-cover"
-					src={optimizedArticleImage}
-					alt={data.article.coverImageAlt || data.article.title}
-					width="1200"
-					height="600"
-					decoding="async"
-				/>
-				<!-- Signature: the 3-foot ruler -->
+					{#if data.article.summary}
+						<p class="m-0 max-w-3xl text-lg leading-snug font-medium text-balance sm:text-2xl">
+							{data.article.summary}
+						</p>
+					{/if}
+				</div>
+
 				<div
-					class="bg-tertiary-500 text-surface-950 absolute inset-y-0 left-0 flex w-10 flex-col items-center justify-between py-4 sm:w-12"
-					aria-hidden="true"
+					class="border-surface-950 flex flex-wrap items-center justify-between gap-4 border-t-[3px] pt-5"
 				>
-					<span class="text-sm leading-none font-black italic sm:text-lg">3FT</span>
-					<span
-						class="my-3 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
-					></span>
-					<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
+					<div
+						class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-black tracking-[0.16em] uppercase"
+					>
+						<span class="flex items-center gap-2">
+							<IconClock3 class="h-4 w-4 shrink-0" />
+							Updated {formatDate(data.article.updated_at)}
+						</span>
+						<span class="bg-surface-950 text-primary-500 px-2.5 py-1">
+							{data.article.estimatedReadMinutes} min read
+						</span>
+						<span class="wrap-anywhere">
+							Created by {data.article.authorProfile?.full_name ||
+								data.article.authorProfile?.email ||
+								'Community member'}
+						</span>
+					</div>
+
+					<ShareButton title={seoTitle} text={seoDescription} url={seoCanonical} kind="article" />
 				</div>
 			</div>
-		{/if}
-	</header>
 
-	<!-- ── VIEWING REVISION BANNER ────────────────────────────────── -->
-	{#if data.viewingRevision}
-		<div
-			class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 px-6 py-4 text-sm font-bold sm:px-10 lg:px-14"
-		>
-			<span>
-				This page is showing revision {data.viewingRevision.revisionNumber} from
-				{formatDate(data.viewingRevision.createdAt, true)}.
-			</span>
-			<a
-				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 px-4 py-2 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
-				href={`/learn/${data.article.slug}`}
-			>
-				Return to the latest version
-			</a>
-		</div>
-	{/if}
+			{#if data.article.cover_image_url}
+				<div
+					class="bg-surface-950 border-surface-950 relative min-h-[20rem] border-t-[3px] sm:min-h-[26rem] @[52rem]:border-t-0 @[52rem]:border-l-[3px]"
+				>
+					<img
+						class="absolute inset-0 h-full w-full object-cover"
+						src={optimizedArticleImage}
+						alt={data.article.coverImageAlt || data.article.title}
+						width="1200"
+						height="600"
+						decoding="async"
+					/>
+					<!-- Signature: the 3-foot ruler -->
+					<div
+						class="bg-tertiary-500 text-surface-950 absolute inset-y-0 left-0 flex w-10 flex-col items-center justify-between py-4 sm:w-12"
+						aria-hidden="true"
+					>
+						<span class="text-sm leading-none font-black italic sm:text-lg">3FT</span>
+						<span
+							class="my-3 flex-1 self-stretch bg-[repeating-linear-gradient(180deg,currentColor_0_3px,transparent_3px_18px)] [mask-image:linear-gradient(90deg,#000_0_45%,transparent_45%)]"
+						></span>
+						<span class="text-sm leading-none font-black italic sm:text-lg">0</span>
+					</div>
+				</div>
+			{/if}
+		</header>
+	</div>
 
 	<!-- ── KEY TAKEAWAYS BAND ─────────────────────────────────────── -->
 	{#if data.article.keyTakeaways?.length}
 		<section
-			class="bg-secondary-500 text-surface-50 px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
+			class="bg-secondary-500 text-surface-50 @container px-6 py-10 sm:px-10 lg:px-14 lg:py-12"
 			aria-label="Key Takeaways"
 		>
 			<div class="mx-auto flex max-w-6xl flex-col gap-6">
 				<p
 					class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
 				>
-					<IconSparkle class="h-4 w-4" />
+					<IconSparkle class="h-4 w-4 shrink-0" />
 					<span>Key Takeaways</span>
 				</p>
-				<ol class="border-surface-50 m-0 grid list-none gap-6 border-t-2 p-0 pt-6 md:grid-cols-2">
+				<ol
+					class="border-surface-50 m-0 grid list-none grid-cols-1 gap-6 border-t-2 p-0 pt-6 @[42rem]:grid-cols-2"
+				>
 					{#each data.article.keyTakeaways as takeaway, idx}
-						<li class="flex items-start gap-4">
+						<li class="flex min-w-0 items-start gap-4">
 							<span
 								class="text-primary-500 shrink-0 text-3xl leading-none font-black italic tabular-nums"
 								aria-hidden="true"
 							>
 								{String(idx + 1).padStart(2, '0')}
 							</span>
-							<span class="text-base leading-relaxed font-medium">{takeaway}</span>
+							<span class="min-w-0 text-base leading-relaxed font-medium wrap-anywhere"
+								>{takeaway}</span
+							>
 						</li>
 					{/each}
 				</ol>
@@ -579,31 +554,35 @@
 
 	<!-- ═══ MAIN ARTICLE BODY + SIDEBAR ══════════════════════════════════ -->
 	<div class="bg-surface-950 px-6 py-12 sm:px-10 lg:px-14 lg:py-16" bind:this={articleEl}>
-		<div class="article-page-root">
+		<div
+			class="article-page-root"
+			class:article-page-root--with-toc={outline.allHeadings.length > 0}
+		>
 			<div class="article-main">
 				{#if !data.viewingRevision}
 					<ArticleAssistant articleSlug={data.article.slug} articleTitle={data.article.title} />
 				{/if}
 
 				<!-- ── MOBILE-ONLY TOC ACCORDION ──────────────────────────────── -->
-				{#if tocHeadingsMobile.length}
+				{#if outline.allHeadings.length}
 					<details class="border-surface-800 bg-surface-950 border-2 xl:hidden">
 						<summary
-							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 text-xs font-black tracking-[0.2em] uppercase transition [&::-webkit-details-marker]:hidden"
+							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs font-black tracking-[0.2em] uppercase transition sm:px-5 [&::-webkit-details-marker]:hidden"
 						>
-							<span class="flex items-center gap-2">
-								<IconListTree class="h-4 w-4" />
-								<span>On this page</span>
+							<span class="flex min-w-0 items-center gap-2">
+								<IconListTree class="h-4 w-4 shrink-0" />
+								<span id="learn-mobile-toc-title">On this page</span>
 							</span>
-							<IconChevronDown class="toc-accordion-chevron h-4 w-4" />
+							<IconChevronDown class="toc-accordion-chevron h-4 w-4 shrink-0" />
 						</summary>
-						<nav class="border-surface-800 flex flex-col border-t-2 p-3">
-							{#each tocHeadingsMobile as heading}
+						<nav
+							aria-labelledby="learn-mobile-toc-title"
+							id="learn-toc-mobile-list"
+							class="border-surface-800 flex flex-col border-t-2 p-3"
+						>
+							{#each visibleTocHeadings as heading (heading.id)}
 								<a
-									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold transition hover:no-underline {heading.depth >
-									1
-										? 'pl-6 text-xs'
-										: ''}"
+									class="text-surface-300 hover:bg-primary-500 hover:text-surface-950 px-3 py-2 text-sm font-bold wrap-anywhere transition hover:no-underline"
 									href={`#${heading.id}`}
 									onclick={() => {
 										const el = document.querySelector('details.xl\\:hidden');
@@ -613,12 +592,29 @@
 									{heading.text}
 								</a>
 							{/each}
+							{#if outline.hasOverflow}
+								<button
+									type="button"
+									aria-expanded={tocExpanded}
+									aria-controls="learn-toc-mobile-list"
+									class="border-surface-700 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-2 border-t-2 px-3 py-2.5 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11"
+									onclick={toggleTocExpanded}
+								>
+									{tocExpanded
+										? 'Show fewer sections'
+										: `Show all ${outline.allHeadings.length} sections`}
+								</button>
+							{/if}
 						</nav>
 					</details>
 				{/if}
 
 				<!-- ── ARTICLE BODY ────────────────────────────────────────────── -->
-				<div class="learn-article-body border-surface-800 border-t-2 pt-8">
+				<div
+					class="learn-article-body {!data.viewingRevision
+						? 'border-surface-800 border-t-2 pt-8'
+						: ''}"
+				>
 					{#key data.article.bodyHtml}
 						<div class="prose prose-invert learn-prose max-w-none" bind:this={proseEl}>
 							{@html data.article.bodyHtml}
@@ -630,24 +626,24 @@
 				{#if attachedMediaAssets.length}
 					<details class="border-surface-800 bg-surface-950 border-2">
 						<summary
-							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-sm font-black uppercase transition [&::-webkit-details-marker]:hidden"
+							class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none flex-wrap items-center justify-between gap-4 px-4 py-4 text-sm font-black uppercase transition sm:px-5 [&::-webkit-details-marker]:hidden"
 						>
 							<span>Attached media</span>
 							<span class="flex items-center gap-2 text-xs font-bold tracking-[0.18em]">
 								{attachedMediaAssets.length}
 								{attachedMediaAssets.length === 1 ? 'file' : 'files'}
-								<IconChevronDown class="h-4 w-4" />
+								<IconChevronDown class="h-4 w-4 shrink-0" />
 							</span>
 						</summary>
 						<div class="border-surface-800 flex flex-col border-t-2">
 							{#each attachedMediaAssets as asset}
 								<a
-									class="border-surface-800 hover:bg-primary-500 hover:text-surface-950 flex items-center justify-between gap-4 border-b p-4 text-sm transition last:border-b-0 hover:no-underline"
+									class="border-surface-800 hover:bg-primary-500 hover:text-surface-950 flex flex-wrap items-center justify-between gap-4 border-b p-4 text-sm transition last:border-b-0 hover:no-underline"
 									href={asset.public_url}
 									target="_blank"
 									rel="noreferrer"
 								>
-									<span class="font-black uppercase">{asset.file_name}</span>
+									<span class="min-w-0 font-black wrap-anywhere uppercase">{asset.file_name}</span>
 									<span class="text-xs font-bold uppercase opacity-75">
 										{asset.mime_type || 'file'}
 									</span>
@@ -659,25 +655,41 @@
 			</div>
 
 			<!-- ═══ DESKTOP TOC SIDEBAR (xl+) ════════════════════════════════════ -->
-			{#if tocHeadingsDesktop.length}
-				<aside class="hidden xl:block">
+			{#if outline.allHeadings.length}
+				<LandmarkAside class="hidden xl:block" ariaLabelledby="learn-toc-heading">
 					<div class="toc-panel">
-						<div class="toc-sidebar-label">
-							<IconListTree class="h-3.5 w-3.5" />
-							On this page
+						<div id="learn-toc-heading" class="toc-sidebar-label">
+							<IconListTree class="h-3.5 w-3.5 shrink-0" />
+							<span>On this page</span>
 						</div>
-						<nav class="toc-sidebar-nav">
-							{#each tocHeadingsDesktop as heading}
-								<a
-									class={`toc-sidebar-link ${heading.depth === 2 ? 'toc-sidebar-link-h2' : ''} ${heading.depth === 3 ? 'toc-sidebar-link-h3' : ''} ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
-									href={`#${heading.id}`}
-								>
-									{heading.text}
-								</a>
-							{/each}
+						<nav class="toc-sidebar-nav" aria-label="Table of contents">
+							<div id="learn-toc-desktop-list" class="contents">
+								{#each visibleTocHeadings as heading (heading.id)}
+									<a
+										class={`toc-sidebar-link ${activeHeadingId === heading.id ? 'toc-sidebar-link-active' : ''}`}
+										href={`#${heading.id}`}
+									>
+										{heading.text}
+									</a>
+								{/each}
+							</div>
 						</nav>
+						{#if outline.hasOverflow}
+							<button
+								type="button"
+								aria-expanded={tocExpanded}
+								aria-controls="learn-toc-desktop-list"
+								class="border-surface-800 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-3 w-full border-t-2 pt-3 pb-1 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition"
+								onclick={toggleTocExpanded}
+							>
+								{tocExpanded
+									? 'Show fewer sections'
+									: `Show all ${outline.allHeadings.length} sections`}
+							</button>
+						{/if}
+						<span class="sr-only" role="status" aria-live="polite">{tocAnnouncement}</span>
 					</div>
-				</aside>
+				</LandmarkAside>
 			{/if}
 		</div>
 	</div>
@@ -685,16 +697,16 @@
 	<!-- ── RELATED ARTICLES ───────────────────────────────────────── -->
 	{#if data.relatedArticles.length}
 		<section
-			class="bg-tertiary-500 text-surface-950 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+			class="bg-tertiary-500 text-surface-950 @container px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 			aria-labelledby="related-heading"
 		>
 			<div class="flex flex-col gap-8">
 				<div class="flex flex-wrap items-end justify-between gap-4">
-					<div class="flex flex-col gap-2">
+					<div class="flex min-w-0 flex-col gap-2">
 						<p class="m-0 text-xs font-bold tracking-[0.22em] uppercase">Keep reading</p>
 						<h2
 							id="related-heading"
-							class="text-surface-950! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
+							class="text-surface-950! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
 						>
 							More in {data.article.category_name}
 						</h2>
@@ -703,23 +715,25 @@
 						href={`/learn/category/${data.article.category_slug}`}
 						class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center gap-2 border-b-[3px] pb-1 text-sm font-black uppercase hover:no-underline"
 					>
-						View category <IconArrowRight class="h-4 w-4" />
+						View category <IconArrowRight class="h-4 w-4 shrink-0" />
 					</a>
 				</div>
 
 				<div
-					class="border-surface-950 grid border-t-[3px] border-l-[3px] sm:grid-cols-2 lg:grid-cols-4"
+					class="border-surface-950 grid grid-cols-1 border-t-[3px] border-l-[3px] @[36rem]:grid-cols-2 @[60rem]:grid-cols-4"
 				>
 					{#each data.relatedArticles as related, idx}
 						<a
-							class="group bg-tertiary-500 text-surface-950 border-surface-950 hover:bg-surface-950 hover:text-primary-500 flex min-h-48 flex-col justify-between gap-6 border-r-[3px] border-b-[3px] p-6 transition hover:no-underline"
+							class="group bg-tertiary-500 text-surface-950 border-surface-950 hover:bg-surface-950 hover:text-primary-500 flex min-h-48 min-w-0 flex-col justify-between gap-6 border-r-[3px] border-b-[3px] p-6 transition hover:no-underline"
 							href={`/learn/${related.slug}`}
 						>
-							<div class="flex flex-col gap-3">
+							<div class="flex min-w-0 flex-col gap-3">
 								<span class="text-2xl leading-none font-black italic tabular-nums">
 									{String(idx + 1).padStart(2, '0')}
 								</span>
-								<div class="text-xl leading-tight font-black uppercase">{related.title}</div>
+								<div class="min-w-0 text-xl leading-tight font-black wrap-anywhere uppercase">
+									{related.title}
+								</div>
 								<p class="m-0 line-clamp-3 text-sm leading-relaxed font-medium opacity-85">
 									{related.summary || 'Open article'}
 								</p>
@@ -728,7 +742,7 @@
 								class="inline-flex items-center gap-1.5 text-xs font-black tracking-wider uppercase"
 							>
 								Read guide
-								<IconArrowRight class="h-4 w-4 transition group-hover:translate-x-1" />
+								<IconArrowRight class="h-4 w-4 shrink-0 transition group-hover:translate-x-1" />
 							</span>
 						</a>
 					{/each}
@@ -744,14 +758,15 @@
 		<div class="mx-auto flex max-w-5xl flex-col gap-8">
 			<details class="border-surface-50 bg-surface-950 border-2">
 				<summary
-					class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-5 text-lg font-black uppercase transition [&::-webkit-details-marker]:hidden"
+					class="hover:bg-primary-500 hover:text-surface-950 flex cursor-pointer list-none flex-wrap items-center justify-between gap-4 px-4 py-5 text-lg font-black uppercase transition sm:px-6 [&::-webkit-details-marker]:hidden"
 				>
-					<span class="flex items-center gap-3">
-						<IconMessageSquareText class="h-5 w-5" /> Discussion
+					<span class="flex min-w-0 items-center gap-3">
+						<IconMessageSquareText class="h-5 w-5 shrink-0" />
+						<span class="wrap-anywhere">Discussion</span>
 					</span>
 					<span class="flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase">
 						{data.article.comments.length} comments
-						<IconChevronDown class="h-4 w-4" />
+						<IconChevronDown class="h-4 w-4 shrink-0" />
 					</span>
 				</summary>
 
@@ -818,19 +833,19 @@
 			<div class="border-surface-50 bg-surface-950 border-2">
 				<button
 					type="button"
-					class="hover:bg-primary-500 hover:text-surface-950 flex w-full items-center justify-between gap-4 px-6 py-5 text-left transition"
+					class="hover:bg-primary-500 hover:text-surface-950 flex w-full flex-wrap items-center justify-between gap-4 px-4 py-5 text-left transition sm:px-6"
 					onclick={() => (showVersionHistory = !showVersionHistory)}
 					aria-expanded={showVersionHistory}
 					aria-controls="learn-version-history"
 				>
-					<span class="flex items-center gap-3">
-						<IconHistory class="h-5 w-5" />
-						<span class="text-lg font-black uppercase">Version history</span>
+					<span class="flex min-w-0 items-center gap-3">
+						<IconHistory class="h-5 w-5 shrink-0" />
+						<span class="min-w-0 text-lg font-black wrap-anywhere uppercase">Version history</span>
 					</span>
 					<span class="inline-flex items-center gap-2 text-xs font-bold tracking-[0.2em] uppercase">
 						{data.article.revisions.length} revisions
 						<IconChevronDown
-							class={`h-4 w-4 transition-transform duration-200 ${showVersionHistory ? 'rotate-180' : ''}`}
+							class={`h-4 w-4 shrink-0 transition-transform duration-200 ${showVersionHistory ? 'rotate-180' : ''}`}
 						/>
 					</span>
 				</button>
@@ -897,7 +912,7 @@
 	}
 
 	@media (min-width: 1280px) {
-		.article-page-root {
+		.article-page-root--with-toc {
 			grid-template-columns: minmax(0, 1fr) 260px;
 		}
 	}
@@ -940,12 +955,14 @@
 
 	.toc-sidebar-label {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
 		font-size: 0.7rem;
 		font-weight: 900;
 		letter-spacing: 0.22em;
 		text-transform: uppercase;
+		overflow-wrap: anywhere;
 		color: var(--color-primary-500);
 		margin-bottom: 0.75rem;
 		padding-bottom: 0.625rem;
@@ -964,6 +981,7 @@
 		font-size: 0.8rem;
 		font-weight: 700;
 		line-height: 1.4;
+		overflow-wrap: anywhere;
 		color: var(--color-surface-300);
 		border-left: 3px solid transparent;
 		transition:
@@ -1000,6 +1018,7 @@
 	.learn-prose :global(h4) {
 		text-align: left;
 		scroll-margin-top: 8rem;
+		overflow-wrap: anywhere;
 	}
 
 	.learn-prose {
@@ -1012,6 +1031,46 @@
 	.learn-prose :global(ol),
 	.learn-prose :global(blockquote) {
 		max-width: min(100%, 72ch);
+	}
+
+	.learn-prose :global(blockquote[data-callout]) {
+		--callout-accent: var(--color-primary-500);
+		margin: 1.5rem 0;
+		padding: 1rem 1.25rem;
+		border: 2px solid var(--color-surface-800);
+		border-left: 6px solid var(--callout-accent);
+		background: var(--color-surface-900);
+		color: var(--color-surface-50);
+		font-style: normal;
+	}
+
+	.learn-prose :global(blockquote[data-callout] > :first-child) {
+		margin-top: 0;
+	}
+
+	.learn-prose :global(blockquote[data-callout] > :last-child) {
+		margin-bottom: 0;
+	}
+
+	.learn-prose :global(blockquote[data-callout] p::before),
+	.learn-prose :global(blockquote[data-callout] p::after) {
+		content: none;
+	}
+
+	.learn-prose :global(blockquote[data-callout='info']) {
+		--callout-accent: var(--color-primary-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='success']) {
+		--callout-accent: var(--color-success-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='warning']) {
+		--callout-accent: var(--color-warning-500);
+	}
+
+	.learn-prose :global(blockquote[data-callout='danger']) {
+		--callout-accent: var(--color-error-500);
 	}
 
 	.learn-prose :global(li) {

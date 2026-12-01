@@ -5,6 +5,7 @@ import {
 	listLearnAssetsForArticle,
 	requireLearnUser,
 	learnFormDataValues,
+	syncLearnArticleAssets,
 	syncLearnCoverAsset
 } from '#lib/server/learn.js';
 import { sanitizeAltText } from '#lib/learn/altText.js';
@@ -75,7 +76,9 @@ export const load = async ({ params, url, cookies }) => {
 		article: {
 			id: article.id,
 			slug: article.slug,
-			title: article.title
+			title: article.title,
+			category_slug: article.category_slug,
+			category_name: article.category_name
 		},
 		initialValues: {
 			title: source.title,
@@ -86,7 +89,8 @@ export const load = async ({ params, url, cookies }) => {
 			categoryName: source.category_name,
 			subcategorySlug: source.subcategory_slug || '',
 			coverImageUrl: source.cover_image_url || '',
-			coverImageAlt: initialCoverAlt
+			coverImageAlt: initialCoverAlt,
+			linkedAssetIds: '[]'
 		}
 	};
 };
@@ -150,6 +154,14 @@ export const actions = {
 					user
 				});
 			}
+
+			await syncLearnArticleAssets(supabase, {
+				articleId: data.id,
+				assetIds: values.linkedAssetIds,
+				bodyMarkdown: record.body_markdown,
+				coverImageUrl: record.cover_image_url || '',
+				user
+			});
 
 			await syncLearnArticleChunks(supabase, {
 				articleId: data.id,

@@ -64,6 +64,108 @@ export function buildSafetyReportPrompts(rawTopic, activeView = 'Read Report') {
 	return SAFETY_REPORT_VIEW_PROMPTS[activeView] ?? SAFETY_REPORT_VIEW_PROMPTS['Read Report'];
 }
 
+/**
+ * Resolves a raw R-number token against an optional set of valid report source IDs.
+ * @param {string} rawRecord
+ * @param {Set<string> | null} validSet
+ * @returns {string}
+ */
+function resolveCanonicalReportRecord(rawRecord, validSet) {
+	const upper = String(rawRecord || '')
+		.trim()
+		.toUpperCase();
+	if (!/^R\d{1,3}$/.test(upper)) return '';
+	if (!validSet || validSet.size === 0) return upper;
+	if (validSet.has(upper)) return upper;
+	const digits = upper.slice(1);
+	if (digits.length === 1) {
+		const padded = `R0${digits}`;
+		if (validSet.has(padded)) return padded;
+	}
+	return '';
+}
+
+/**
+ * Splits plain-text safety report assistant answers into text and interactive [R##]
+ * citation segments so Svelte templates can render citation controls without @html.
+ * @param {string} text
+ * @param {Iterable<string> | null} [validRecords]
+ * @returns {Array<{ type: 'text', value: string } | { type: 'citation', record: string, label: string, targetId: string }>}
+ */
+export function tokenizeReportCitations(text, validRecords = null) {
+	const source = String(text ?? '');
+	if (!source) return [];
+
+	const validSet = validRecords
+		? new Set(
+				Array.from(validRecords, (item) =>
+					String(item || '')
+						.trim()
+						.toUpperCase()
+				).filter(Boolean)
+			)
+		: null;
+
+	/** @type {Array<{ type: 'text', value: string } | { type: 'citation', record: string, label: string, targetId: string }>} */
+	const segments = [];
+	const pushText = (/** @type {string} */ value) => {
+		if (!value) return;
+		const prev = segments[segments.length - 1];
+		if (prev && prev.type === 'text') {
+			prev.value += value;
+		} else {
+			segments.push({ type: 'text', value });
+		}
+	};
+
+	const bracketPattern = /\[\s*(R\d{1,3}(?:\s*[,;]\s*R\d{1,3})*)\s*\]/gi;
+	let cursor = 0;
+	let match;
+
+	while ((match = bracketPattern.exec(source)) !== null) {
+		if (match.index > cursor) {
+			pushText(source.slice(cursor, match.index));
+		}
+
+		const inner = match[1];
+		const rawTokens = inner.split(/(\s*[,;]\s*)/);
+		const resolvedParts = rawTokens.map((part) => {
+			if (/^R\d{1,3}$/i.test(part.trim())) {
+				const canonical = resolveCanonicalReportRecord(part, validSet);
+				return canonical
+					? { isCitation: true, canonical, raw: part }
+					: { isCitation: false, raw: part };
+			}
+			return { isCitation: false, raw: part };
+		});
+
+		if (!resolvedParts.some((item) => item.isCitation)) {
+			pushText(match[0]);
+		} else {
+			for (const item of resolvedParts) {
+				if (item.isCitation && item.canonical) {
+					segments.push({
+						type: 'citation',
+						record: item.canonical,
+						label: `[${item.canonical}]`,
+						targetId: `ref-${item.canonical}`
+					});
+				} else if (item.raw) {
+					pushText(item.raw);
+				}
+			}
+		}
+
+		cursor = bracketPattern.lastIndex;
+	}
+
+	if (cursor < source.length) {
+		pushText(source.slice(cursor));
+	}
+
+	return segments;
+}
+
 export function matchSafetyReportTemplates(report, question, rawTopic = '') {
 	if (!report || !Array.isArray(report.campaignGallery)) return [];
 	const topicLabel = normalizeReportTopicLabel(rawTopic);
@@ -194,6 +296,11 @@ export function getDiscoveryConfigForPathname(rawPathname = '/') {
 	};
 }
 
+export function getAssistantTriggerSuffix(modeMeta) {
+	const tabLabel = String(modeMeta?.tabLabel || '').trim();
+	return tabLabel ? `, open 3FP assistant (${tabLabel})` : ', open 3FP assistant';
+}
+
 export function getContextualModeDefaults(mode, options = {}) {
 	switch (mode) {
 		case 'learn-library': {
@@ -202,6 +309,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'learn-library',
 				tabLabel: 'Library guide',
 				buttonBadge: 'Guide',
+				triggerSuffix: ', open 3FP assistant (Library guide)',
 				subtitle: categoryName
 					? `Grounded in Learn · ${categoryName}`
 					: 'Grounded in the Learn field guide',
@@ -229,6 +337,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'learn-article',
 				tabLabel: 'This article',
 				buttonBadge: 'Article',
+				triggerSuffix: ', open 3FP assistant (This article)',
 				subtitle: articleTitle
 					? `Grounded in “${articleTitle}”`
 					: 'Grounded in this article (check source details)',
@@ -250,6 +359,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'safety-report',
 				tabLabel: 'Safety report',
 				buttonBadge: 'Report',
+				triggerSuffix: ', open 3FP assistant (Safety report)',
 				subtitle: topicLabel
 					? `Research review · ${topicLabel}`
 					: 'Grounded in Safer Cycling, Better Messages (68 sources)',
@@ -265,6 +375,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'learn-write',
 				tabLabel: 'Article studio',
 				buttonBadge: 'Write',
+				triggerSuffix: ', open 3FP assistant (Article studio)',
 				subtitle: options.canAskSavedArticle
 					? 'Drafting & takeaway previews · Saved article Q&A available'
 					: 'Drafting & takeaway previews · Review before applying',
@@ -284,6 +395,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'ride-write',
 				tabLabel: 'Ride Muse',
 				buttonBadge: 'Ride AI',
+				triggerSuffix: ', open 3FP assistant (Ride Muse)',
 				subtitle: 'Co-plan route details, schedule & copy · Preview before applying',
 				placeholder:
 					'Monthly coffee ride, 18 miles, casual no-drop pace, first Saturday at 8am downtown…',
@@ -302,6 +414,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'group-site-write',
 				tabLabel: 'Website studio',
 				buttonBadge: 'Site AI',
+				triggerSuffix: ', open 3FP assistant (Website studio)',
 				subtitle: 'Update microsite copy, palette & sections · Preview before applying',
 				placeholder: 'Example: Make the homepage warmer and put our weekly rides first…',
 				maxLength: 1200,
@@ -320,6 +433,7 @@ export function getContextualModeDefaults(mode, options = {}) {
 				mode: 'discover',
 				tabLabel: 'General discovery',
 				buttonBadge: 'AI',
+				triggerSuffix: ', open 3FP assistant (General discovery)',
 				subtitle: discovery.subtitle,
 				placeholder: discovery.placeholder,
 				maxLength: 500,
