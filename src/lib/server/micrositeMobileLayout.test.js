@@ -18,6 +18,10 @@ const MICROSITE_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/+pag
 const JOIN_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/join/+page.svelte');
 const ASSETS_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/assets/+page.svelte');
 const UPDATES_PAGE_SOURCE_PATH = resolve(ROOT_DIR, 'src/routes/[siteSlug]/updates/+page.svelte');
+const ARCHIVE_VIEW_SOURCE_PATH = resolve(
+	ROOT_DIR,
+	'src/lib/components/groups/GroupNewsArchiveView.svelte'
+);
 const LIGHTBOX_SOURCE_PATH = resolve(
 	ROOT_DIR,
 	'src/lib/components/microsites/MicrositeGalleryLightbox.svelte'
@@ -632,6 +636,7 @@ test('microsite page removes dead hero CSS selectors and preserves key mobile/wr
 	const joinSource = readFileSync(JOIN_PAGE_SOURCE_PATH, 'utf8');
 	const assetsSource = readFileSync(ASSETS_PAGE_SOURCE_PATH, 'utf8');
 	const updatesSource = readFileSync(UPDATES_PAGE_SOURCE_PATH, 'utf8');
+	const archiveViewSource = readFileSync(ARCHIVE_VIEW_SOURCE_PATH, 'utf8');
 	const lightboxSource = readFileSync(LIGHTBOX_SOURCE_PATH, 'utf8');
 
 	assert.match(joinSource, /formatContactValue[\s\S]*from '#lib\/groups\/contactLinks'/);
@@ -640,7 +645,8 @@ test('microsite page removes dead hero CSS selectors and preserves key mobile/wr
 	assert.match(pageSource, /\.contact-link-value\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
 	assert.match(assetsSource, /search-input[^"]*text-base/);
 	assert.match(updatesSource, /class="input min-h-11 w-full"/);
-	assert.match(updatesSource, /pointer-events-none/);
+	assert.match(updatesSource, /<GroupNewsArchiveView[\s\S]*?variant="microsite"/);
+	assert.match(archiveViewSource, /pointer-events-none/);
 	assert.match(lightboxSource, /\.lightbox-close\s*\{[\s\S]*?min-height:\s*2\.75rem/);
 	assert.match(lightboxSource, /\.lightbox-nav\s*\{[\s\S]*?min-height:\s*2\.75rem/);
 });
