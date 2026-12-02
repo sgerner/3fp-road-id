@@ -14,7 +14,9 @@ const TRANSACTIONAL_SUITES = [
 	'supabase/tests/ride_rsvp_privacy.sql',
 	'supabase/tests/event_host_group_authorization.sql',
 	'supabase/tests/activity_participant_rpc_grants.sql',
-	'supabase/tests/membership_atomic_save_and_answers.sql'
+	'supabase/tests/membership_atomic_save_and_answers.sql',
+	'supabase/tests/unified_profile_workspace_atomic.sql',
+	'supabase/tests/road_id_digital_issuance.sql'
 ];
 
 const ACCOUNTING_SUITES = [

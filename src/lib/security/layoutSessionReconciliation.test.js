@@ -1488,23 +1488,44 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 			// Edit a Profile field (#profile-full-name) and leave Profile location clean
 			await fullNameInput.fill('Alex Unsaved Draft');
 			assert.equal(await fullNameInput.inputValue(), 'Alex Unsaved Draft');
+			const stickySaveBar = page.locator('#profile-sticky-save-bar');
+			await stickySaveBar.waitFor({ state: 'visible', timeout: 5000 });
 
 			// Switch to Emergency ID / Road ID tab: edit Allergies + Emergency Name (dirty), leave Blood Type + Medication clean
 			await page.locator('#tab-road-id').click();
 			const emergencyNameInput = page.locator(
 				'input[placeholder="Full legal name for responders"]'
 			);
-			const allergiesInput = page.locator('input[placeholder="Penicillin, Bee stings, Latex"]');
+			const allergiesGroup = page.locator(
+				'[role="group"][aria-labelledby="emergency-allergies-label"]'
+			);
+			const medicationsGroup = page.locator(
+				'[role="group"][aria-labelledby="emergency-medication-label"]'
+			);
+			const latexChip = allergiesGroup.getByRole('button', { name: 'Latex', exact: true });
+			const sulfaChip = allergiesGroup.getByRole('button', { name: 'Sulfa', exact: true });
+			const penicillinChip = allergiesGroup.getByRole('button', {
+				name: 'Penicillin',
+				exact: true
+			});
+			const albuterolChip = medicationsGroup.getByRole('button', {
+				name: 'Albuterol',
+				exact: true
+			});
+			const aspirinChip = medicationsGroup.getByRole('button', { name: 'Aspirin', exact: true });
 			const bloodTypeSelect = page.locator('#blood_type');
-			const medicationTextarea = page.locator('textarea[placeholder*="Albuterol"]');
-			await allergiesInput.waitFor({ state: 'visible', timeout: 5000 });
+
+			await latexChip.waitFor({ state: 'visible', timeout: 5000 });
 			assert.equal(await emergencyNameInput.inputValue(), 'Alex Legal v1');
-			assert.equal(await allergiesInput.inputValue(), 'Latex');
+			assert.equal(await latexChip.getAttribute('aria-pressed'), 'true');
+			assert.equal(await sulfaChip.getAttribute('aria-pressed'), 'false');
 			assert.equal(await bloodTypeSelect.inputValue(), 'A+');
-			assert.equal(await medicationTextarea.inputValue(), 'Albuterol');
+			assert.equal(await albuterolChip.getAttribute('aria-pressed'), 'true');
+			assert.equal(await aspirinChip.getAttribute('aria-pressed'), 'false');
 
 			await emergencyNameInput.fill('Alex Responder Draft');
-			await allergiesInput.fill('Latex, Bee stings');
+			await sulfaChip.click();
+			assert.equal(await sulfaChip.getAttribute('aria-pressed'), 'true');
 
 			// Update server seed for the SAME user across BOTH dirty and clean fields, then trigger session reconciliation
 			state.profileSeeds[TEST_USER.id] = {
@@ -1524,7 +1545,7 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 					full_name: 'Alex Legal Server v2',
 					blood_type: 'O-',
 					allergies: 'Penicillin',
-					medication: 'EpiPen'
+					medication: 'Aspirin'
 				}
 			};
 
@@ -1557,9 +1578,13 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 				{ timeout: 5000 }
 			);
 			assert.equal(await emergencyNameInput.inputValue(), 'Alex Responder Draft');
-			assert.equal(await allergiesInput.inputValue(), 'Latex, Bee stings');
+			assert.equal(await latexChip.getAttribute('aria-pressed'), 'true');
+			assert.equal(await sulfaChip.getAttribute('aria-pressed'), 'true');
+			assert.equal(await penicillinChip.getAttribute('aria-pressed'), 'false');
 			assert.equal(await bloodTypeSelect.inputValue(), 'O-');
-			assert.equal(await medicationTextarea.inputValue(), 'EpiPen');
+			assert.equal(await albuterolChip.getAttribute('aria-pressed'), 'false');
+			assert.equal(await aspirinChip.getAttribute('aria-pressed'), 'true');
+			assert.equal(await stickySaveBar.isVisible(), true);
 
 			// Dirty Profile field stays preserved; clean Profile field updates to the new server seed
 			await page.locator('#tab-profile').click();
@@ -1591,9 +1616,16 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 			);
 			assert.equal(await fullNameInput.inputValue(), 'Jordan Patel');
 			assert.equal(await locationInput.inputValue(), 'Tucson, AZ');
+			assert.match((await stickySaveBar.textContent()) || '', /in sync/i);
 			await page.locator('#tab-road-id').click();
 			assert.equal(await emergencyNameInput.inputValue(), 'Jordan Legal');
-			assert.equal(await allergiesInput.inputValue(), 'None');
+			assert.equal(await latexChip.getAttribute('aria-pressed'), 'false');
+			assert.equal(await sulfaChip.getAttribute('aria-pressed'), 'false');
+			const noneKnownChip = allergiesGroup.getByRole('button', {
+				name: 'None known',
+				exact: true
+			});
+			assert.equal(await noneKnownChip.getAttribute('aria-pressed'), 'true');
 			assert.equal(await bloodTypeSelect.inputValue(), 'B-');
 
 			// Sign-out identity change (SECOND_USER -> null) clears authenticated workspace

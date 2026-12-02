@@ -468,6 +468,7 @@
 
 	let isLoggingOut = false;
 	let isClearingRejectedSession = false;
+	let suppressAuthSignOutUntil = 0;
 	let signOutEpoch = 0;
 	let hasAuthenticatedSinceSignOut = Boolean(initialUser?.id);
 	let lastExternalSignOutCompletedAt = 0;
@@ -519,6 +520,8 @@
 	async function clearRejectedClientSession(client, rejectedToken = '') {
 		if (isClearingRejectedSession) return;
 		isClearingRejectedSession = true;
+		hasAuthenticatedSinceSignOut = false;
+		suppressAuthSignOutUntil = Date.now() + 2000;
 		beginServerSessionSignOut(rejectedToken);
 		sessionReconciler.cancel();
 		clearClientAuthState();
@@ -530,7 +533,9 @@
 			if (hasServerAuthenticatedState()) {
 				await refreshPageData();
 			}
+			lastExternalSignOutCompletedAt = Date.now();
 		} finally {
+			suppressAuthSignOutUntil = Date.now() + 250;
 			isClearingRejectedSession = false;
 		}
 	}
@@ -702,9 +707,11 @@
 		const client = await getSupabaseClient();
 		if (authSubscription) return client;
 		const { data: subscriptionData } = client.auth.onAuthStateChange((authEvent, session) => {
-			if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
-			showUserMenu = false;
+			if (isMicrositeRoute || isLoggingOut) return;
 			if (session?.user) {
+				suppressAuthSignOutUntil = 0;
+				if (isClearingRejectedSession) return;
+				showUserMenu = false;
 				if (authEvent === 'SIGNED_IN') {
 					hasAuthenticatedSinceSignOut = true;
 					lastExternalSignOutCompletedAt = 0;
@@ -716,9 +723,14 @@
 				void reconcileAuthenticatedSession(session, client);
 				return;
 			}
-			if (authEvent !== 'SIGNED_OUT') {
+			if (
+				isClearingRejectedSession ||
+				Date.now() < suppressAuthSignOutUntil ||
+				authEvent !== 'SIGNED_OUT'
+			) {
 				return;
 			}
+			showUserMenu = false;
 			handleExternalSignOut();
 		});
 		authSubscription = subscriptionData?.subscription ?? null;
@@ -761,7 +773,13 @@
 			const result = await reconcileAuthenticatedSession(activeSession, client, {
 				forceRefresh: true
 			});
-			if (epochAtStart !== signOutEpoch || isLoggingOut) return;
+			if (isLoggingOut) return;
+			if (epochAtStart !== signOutEpoch) {
+				if (!user) {
+					showLogin = true;
+				}
+				return;
+			}
 			if (result.status === 'rejected') {
 				showLogin = true;
 			} else if (result.status === 'transient_error') {

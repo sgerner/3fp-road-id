@@ -5,10 +5,13 @@ import vm from 'node:vm';
 import { parse } from 'svelte/compiler';
 import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
 import * as profileHydration from '../utils/profileHydration.js';
+import * as profileWorkspace from '../utils/profileWorkspace.js';
 import {
 	ALLERGY_OPTIONS,
 	BLOOD_TYPE_OPTIONS,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 	MEDICATION_OPTIONS,
+	isDigitalRoadIdCode,
 	normalizeMedicationItem,
 	splitCommaItems
 } from '#lib/utils/roadId.js';
@@ -22,141 +25,7 @@ const {
 	reconcileProfileServerRefresh
 } = profileHydration;
 
-/**
- * @param {any} value
- * @param {any} [email]
- */
-function sanitizeDisplayName(value, email = '') {
-	const trimmed = String(value ?? '').trim();
-	if (!trimmed) return '';
-	const normalizedEmail = String(email ?? '')
-		.trim()
-		.toLowerCase();
-	if ((normalizedEmail && trimmed.toLowerCase() === normalizedEmail) || trimmed.includes('@')) {
-		return '';
-	}
-	return trimmed;
-}
-
-/**
- * Mirrors unified workspace emergency identity resolution (including explicit blank overrides
- * and distinct override detection) so coordination with #197 and #161 is verified directly.
- * @param {Record<string, any> | null | undefined} roadId
- * @param {Record<string, any> | null | undefined} accountProfile
- * @param {Record<string, any> | null | undefined} [userObj]
- */
-function resolveWorkspaceEmergencyIdentity(roadId, accountProfile, userObj = null) {
-	const accountName = sanitizeDisplayName(
-		accountProfile?.full_name ?? userObj?.user_metadata?.full_name ?? '',
-		userObj?.email
-	);
-	const rawRoadName = roadId?.full_name;
-	const hasExplicitName =
-		roadId != null &&
-		(typeof roadId.has_explicit_name === 'boolean'
-			? roadId.has_explicit_name
-			: typeof rawRoadName === 'string' && !rawRoadName.includes('@'));
-	const sanitizedRoadName = sanitizeDisplayName(rawRoadName, userObj?.email);
-	const isExplicitBlankName =
-		hasExplicitName && typeof rawRoadName === 'string' && rawRoadName.trim() === '';
-	const nameOverridden =
-		isExplicitBlankName || Boolean(sanitizedRoadName && sanitizedRoadName !== accountName);
-	const resolvedName = isExplicitBlankName ? '' : sanitizedRoadName || accountName;
-
-	const rawRoadPhone = roadId?.phone;
-	const trimmedRoadPhone = typeof rawRoadPhone === 'string' ? rawRoadPhone.trim() : '';
-	const hasExplicitPhone =
-		roadId != null &&
-		(typeof roadId.has_explicit_phone === 'boolean'
-			? roadId.has_explicit_phone
-			: typeof rawRoadPhone === 'string');
-	const isExplicitBlankPhone = hasExplicitPhone && trimmedRoadPhone === '';
-	const formattedAccountPhone = formatPhoneNumber(accountProfile?.phone ?? '');
-	const formattedRoadPhone = formatPhoneNumber(trimmedRoadPhone);
-	const phoneOverridden =
-		isExplicitBlankPhone ||
-		Boolean(
-			formattedRoadPhone &&
-			normalizePhoneNumber(formattedRoadPhone) !== normalizePhoneNumber(formattedAccountPhone)
-		);
-	const resolvedPhone = isExplicitBlankPhone
-		? ''
-		: formatPhoneNumber(trimmedRoadPhone || accountProfile?.phone || '');
-
-	return {
-		accountName,
-		emergencyFullName: resolvedName,
-		emergencyPhone: resolvedPhone,
-		emergencyNameOverridden: nameOverridden,
-		emergencyPhoneOverridden: phoneOverridden,
-		hasExplicitSavedName: hasExplicitName,
-		hasExplicitSavedPhone: hasExplicitPhone
-	};
-}
-
-/**
- * Mirrors `#197`'s `serializeProfileWorkspaceDraft` snapshot contract to verify dirty-bar
- * (`hasUnsavedChanges`) coordination across same-user refreshes and `#161` digital QR issuance.
- * @param {Record<string, any>} state
- */
-function serializeWorkspaceSnapshot(state = {}) {
-	return JSON.stringify({
-		fullName: String(state.fullName ?? '').trim(),
-		phone: formatPhoneNumber(String(state.phone ?? '').trim()),
-		location: String(state.location ?? '').trim(),
-		bio: String(state.bio ?? '').trim(),
-		interests: (state.interests ?? [])
-			.map((/** @type {any} */ i) => String(i ?? '').trim())
-			.filter(Boolean),
-		recommendationFocus: (state.recommendationFocus ?? [])
-			.map((/** @type {any} */ f) =>
-				String(f ?? '')
-					.trim()
-					.toLowerCase()
-			)
-			.filter(Boolean),
-		smsPhoneOverridden: Boolean(state.smsPhoneOverridden),
-		customSmsPhone: state.smsPhoneOverridden
-			? formatPhoneNumber(String(state.customSmsPhone ?? '').trim())
-			: '',
-		smsConsent: Boolean(state.smsConsent),
-		smsRideReminders: Boolean(state.smsRideReminders),
-		smsVolunteerReminders: Boolean(state.smsVolunteerReminders),
-		smsAdminMessages: Boolean(state.smsAdminMessages),
-		smsBikeValetMessages: Boolean(state.smsBikeValetMessages),
-		emergencyNameOverridden: Boolean(state.emergencyNameOverridden),
-		emergencyPhoneOverridden: Boolean(state.emergencyPhoneOverridden),
-		emergencyIdentityOverridden: Boolean(
-			state.emergencyNameOverridden || state.emergencyPhoneOverridden
-		),
-		overrideEmergencyName: state.emergencyNameOverridden
-			? String(state.emergencyFullName ?? '').trim()
-			: '',
-		overrideEmergencyPhone: state.emergencyPhoneOverridden
-			? formatPhoneNumber(String(state.emergencyPhone ?? '').trim())
-			: '',
-		emergencyBloodType: String(state.emergencyBloodType ?? '').trim(),
-		emergencyAllergies: splitCommaItems(state.emergencyAllergies ?? '').join(', '),
-		emergencyMedication: splitCommaItems(
-			state.emergencyMedication ?? '',
-			normalizeMedicationItem
-		).join(', '),
-		customInterest: String(state.customInterest ?? '').trim(),
-		customAllergyInput: String(state.customAllergyInput ?? '').trim(),
-		customMedicationInput: String(state.customMedicationInput ?? '').trim(),
-		emergencyContacts: (state.emergencyContacts ?? []).map((/** @type {any} */ c) => ({
-			id: c?.id ?? null,
-			contact_name: String(c?.contact_name ?? '').trim(),
-			contact_phone: formatPhoneNumber(String(c?.contact_phone ?? '').trim()),
-			contact_relationship: String(c?.contact_relationship ?? '').trim()
-		})),
-		newContact: {
-			contact_name: String(state.newContact?.contact_name ?? '').trim(),
-			contact_phone: String(state.newContact?.contact_phone ?? '').trim(),
-			contact_relationship: String(state.newContact?.contact_relationship ?? '').trim()
-		}
-	});
-}
+const { resolveEmergencyIdentityState, serializeProfileWorkspaceDraft } = profileWorkspace;
 
 /**
  * Evaluates `/profile/+page.svelte` instance script with Svelte 5 rune shims.
@@ -235,22 +104,28 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 			interests,
 			recommendationFocus,
 			customInterest,
-			smsPhone,
+			smsStatus,
+			smsPhoneOverridden,
+			customSmsPhone,
 			smsConsent,
 			smsRideReminders,
 			emergencyFullName,
 			emergencyPhone,
 			emergencyNameOverridden,
 			emergencyPhoneOverridden,
+			hasExplicitSavedName,
+			hasExplicitSavedPhone,
 			emergencyBloodType,
 			emergencyAllergies,
 			emergencyMedication,
 			emergencyContacts,
 			newContact,
 			linkedCodes,
+			activeDigitalCodeCount,
 			claimedNoticeCode,
 			claimCodeInput,
-			activeTab
+			activeTab,
+			hasUnsavedChanges
 		}),
 		setFields: (patch) => {
 			if ('fullName' in patch) fullName = patch.fullName;
@@ -270,6 +145,7 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 			if ('claimCodeInput' in patch) claimCodeInput = patch.claimCodeInput;
 		},
 		saveProfile,
+		handleIssueDigitalCode,
 		handleClaimBracelet,
 		handleUnlinkBracelet
 	};`;
@@ -312,13 +188,17 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 		renderQrSvg: () => '<svg></svg>',
 		ALLERGY_OPTIONS,
 		BLOOD_TYPE_OPTIONS,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 		MEDICATION_OPTIONS,
+		isDigitalRoadIdCode,
 		normalizeMedicationItem,
 		splitCommaItems,
 		...profileHydration,
+		...profileWorkspace,
 		IconUsers: {},
 		IconBike: {},
 		IconHandHeart: {},
+		IconQrCode: {},
 		__props: propsHolder,
 		__state: (/** @type {any} */ v) => v,
 		__effect: (/** @type {() => void} */ fn) => {
@@ -393,10 +273,34 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 				}
 			],
 			linkedCodes: [{ code: 'CODE0001', created_at: null }],
-			claimedCode: null
+			claimedCode: null,
+			digitalIssuanceAvailable: true
 		},
-		async (url) => {
+		async (url, options = {}) => {
 			if (url.endsWith('/api/v1/road-id-profile/codes')) {
+				const body = options.body ? JSON.parse(String(options.body)) : {};
+				if (body?.action === 'issue') {
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							status: 'issued',
+							code: 'qr-80bitdigital0001',
+							profile: {
+								user_id: 'user-dirty-1',
+								full_name: 'Alex Legal v1',
+								phone: '+14805559999',
+								has_explicit_name: true,
+								has_explicit_phone: true
+							},
+							codes: [
+								{ code: 'CODE0001', created_at: null },
+								{ code: 'BAND7777', created_at: null },
+								{ code: 'qr-80bitdigital0001', created_at: null }
+							]
+						}),
+						{ status: 201, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
 				return new Response(
 					JSON.stringify({
 						code: 'BAND7777',
@@ -425,14 +329,22 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 			contact_relationship: 'Friend'
 		}
 	});
+	assert.equal(harness.api.getState().hasUnsavedChanges, true);
 
-	// Claim a bracelet independently while fields are dirty, then deliver a same-user server refresh
+	// Claim a bracelet and issue a digital QR code independently while fields are dirty, then deliver a same-user server refresh
 	harness.api.setFields({ claimCodeInput: 'BAND7777' });
 	await harness.api.handleClaimBracelet();
 	assert.deepEqual(
 		harness.api.getState().linkedCodes.map((/** @type {any} */ c) => c.code),
 		['CODE0001', 'BAND7777']
 	);
+	await harness.api.handleIssueDigitalCode();
+	assert.deepEqual(
+		harness.api.getState().linkedCodes.map((/** @type {any} */ c) => c.code),
+		['CODE0001', 'BAND7777', 'qr-80bitdigital0001']
+	);
+	assert.equal(harness.api.getState().activeDigitalCodeCount, 1);
+	assert.equal(harness.api.getState().hasUnsavedChanges, true);
 
 	harness.updateData({
 		currentUser: { id: 'user-dirty-1', email: 'alex@3fp.org', user_metadata: {} },
@@ -476,13 +388,15 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 		],
 		linkedCodes: [
 			{ code: 'CODE0001', created_at: null },
-			{ code: 'BAND7777', created_at: null }
+			{ code: 'BAND7777', created_at: null },
+			{ code: 'qr-80bitdigital0001', created_at: null }
 		],
-		claimedCode: 'BAND7777'
+		claimedCode: 'BAND7777',
+		digitalIssuanceAvailable: true
 	});
 
 	const afterSameUserRefresh = harness.api.getState();
-	// Dirty fields stay preserved
+	// Dirty fields and sticky save bar stay preserved
 	assert.equal(afterSameUserRefresh.fullName, 'Alex Unsaved Draft');
 	assert.equal(afterSameUserRefresh.customInterest, 'Cargo bikes');
 	assert.equal(afterSameUserRefresh.emergencyFullName, 'Alex Legal Unsaved');
@@ -492,6 +406,8 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 		contact_phone: '480-555-0199',
 		contact_relationship: 'Friend'
 	});
+	assert.equal(afterSameUserRefresh.hasUnsavedChanges, true);
+	assert.equal(afterSameUserRefresh.activeDigitalCodeCount, 1);
 	// Clean fields advance to the refreshed server payload
 	assert.equal(afterSameUserRefresh.phone, '(480) 555-0202');
 	assert.equal(afterSameUserRefresh.bio, 'Bio v2');
@@ -543,6 +459,8 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 		contact_relationship: ''
 	});
 
+	assert.equal(afterUserSwitch.hasUnsavedChanges, false);
+
 	// Sign-out (user-other-2 -> null) clears all state
 	harness.updateData({
 		currentUser: null,
@@ -554,6 +472,7 @@ test('/profile/+page.svelte preserves dirty profile and Road ID fields across sa
 	});
 	assert.equal(harness.api.getState().fullName, '');
 	assert.equal(harness.api.getState().emergencyBloodType, '');
+	assert.equal(harness.api.getState().hasUnsavedChanges, false);
 });
 
 test('profileHydration coordinates cleanly with #197 unified workspace snapshots and #161 digital QR code issuance across same-user refreshes', () => {
@@ -603,11 +522,11 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	};
 
 	let hydratedSeed = buildProfileServerSeed(initialData, {
-		resolveEmergencyIdentity: resolveWorkspaceEmergencyIdentity
+		resolveEmergencyIdentity: resolveEmergencyIdentityState
 	});
 	let liveState = { ...hydratedSeed };
-	let savedSnapshot = serializeWorkspaceSnapshot(hydratedSeed);
-	assert.equal(serializeWorkspaceSnapshot(liveState), savedSnapshot);
+	let savedSnapshot = serializeProfileWorkspaceDraft(hydratedSeed);
+	assert.equal(serializeProfileWorkspaceDraft(liveState), savedSnapshot);
 	assert.equal(liveState.smsPhoneOverridden, false);
 
 	// 1. User edits unified workspace fields (fullName, separate SMS phone, custom allergy input, and staged newContact)
@@ -625,7 +544,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 		}
 	};
 	assert.notEqual(
-		serializeWorkspaceSnapshot(liveState),
+		serializeProfileWorkspaceDraft(liveState),
 		savedSnapshot,
 		'Workspace should be dirty'
 	);
@@ -647,7 +566,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	assert.equal(hydratedSeed.hasExplicitSavedName, true);
 	assert.equal(hydratedSeed.hasExplicitSavedPhone, false);
 	assert.notEqual(
-		serializeWorkspaceSnapshot(liveState),
+		serializeProfileWorkspaceDraft(liveState),
 		savedSnapshot,
 		'Issuing a digital QR code must keep unsaved workspace edits dirty'
 	);
@@ -678,7 +597,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 			},
 			linkedCodes: issuedCodes
 		},
-		{ resolveEmergencyIdentity: resolveWorkspaceEmergencyIdentity }
+		{ resolveEmergencyIdentity: resolveEmergencyIdentityState }
 	);
 
 	const reconciled = reconcileProfileServerRefresh({
@@ -689,7 +608,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	assert.equal(reconciled.identityChanged, false);
 	hydratedSeed = reconciled.baselineSeed;
 	liveState = reconciled.nextState;
-	savedSnapshot = serializeWorkspaceSnapshot(hydratedSeed);
+	savedSnapshot = serializeProfileWorkspaceDraft(hydratedSeed);
 
 	// Dirty workspace fields & #161 issued digital code remain intact
 	assert.equal(liveState.fullName, 'Maya Chen-Edited');
@@ -720,7 +639,7 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	assert.equal(liveState.hasExplicitSavedPhone, true);
 
 	// Sticky save bar remains dirty because user's unsaved edits differ from refreshed server baseline
-	assert.notEqual(serializeWorkspaceSnapshot(liveState), savedSnapshot);
+	assert.notEqual(serializeProfileWorkspaceDraft(liveState), savedSnapshot);
 
 	// 4. Subsequent avatar / contact / unified save helpers advance only their respective slices,
 	//    including preserving mid-flight edits typed during #197's unified PUT /api/profile save
@@ -742,9 +661,9 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 	hydratedSeed = reconcileHydratedSave(hydratedSeed, savedState);
 	// Suppose the user typed a mid-flight bio edit while PUT /api/profile was completing
 	liveState = { ...savedState, bio: 'Mid-flight bio draft' };
-	savedSnapshot = serializeWorkspaceSnapshot(hydratedSeed);
+	savedSnapshot = serializeProfileWorkspaceDraft(hydratedSeed);
 	assert.notEqual(
-		serializeWorkspaceSnapshot(liveState),
+		serializeProfileWorkspaceDraft(liveState),
 		savedSnapshot,
 		'Mid-flight edit typed during unified save must remain dirty'
 	);
@@ -759,9 +678,9 @@ test('profileHydration coordinates cleanly with #197 unified workspace snapshots
 
 	hydratedSeed = reconcileHydratedSave(postSaveRefresh.baselineSeed, postSaveRefresh.nextState);
 	liveState = { ...postSaveRefresh.nextState };
-	savedSnapshot = serializeWorkspaceSnapshot(hydratedSeed);
+	savedSnapshot = serializeProfileWorkspaceDraft(hydratedSeed);
 	assert.equal(
-		serializeWorkspaceSnapshot(liveState),
+		serializeProfileWorkspaceDraft(liveState),
 		savedSnapshot,
 		'Workspace should be clean after unified save advances baseline'
 	);
