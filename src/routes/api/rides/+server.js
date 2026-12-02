@@ -167,7 +167,7 @@ export async function POST(event) {
 		nowIso,
 		prepared,
 		scheduleActivity: activityInsert,
-		includeSponsorshipWarning: false,
+		includeSponsorshipWarning: true,
 		allowCancelPending: false,
 		status: 201,
 		fetchImpl: event.fetch

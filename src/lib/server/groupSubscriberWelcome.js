@@ -45,7 +45,7 @@ async function loadWelcomeSiteConfig(serviceSupabase, groupId) {
 	return data || {};
 }
 
-export async function deliverGroupSubscriberWelcome({
+async function deliverGroupSubscriberWelcome({
 	serviceSupabase,
 	group,
 	subscriber,

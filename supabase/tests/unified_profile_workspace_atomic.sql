@@ -18,30 +18,34 @@ declare
 	v_fn_config text[];
 	v_is_secdef boolean;
 	v_tbl text;
+	v_expected_migration_versions constant text[] := array[
+		'20261121200000',
+		'20261122000000',
+		'20261124033000',
+		'20261124035028',
+		'20261124041500',
+		'20261126000000',
+		'20261130220000',
+		'20261202060000',
+		'20261202061000',
+		'20261202072700',
+		'20261202091600',
+		'20261202091700'
+	];
+	v_applied_migration_versions text[];
+	v_applied_migration_count bigint;
 begin
 	if to_regclass('supabase_migrations.schema_migrations') is not null then
-		if (
-			select array_agg(version order by version)
-			from supabase_migrations.schema_migrations
-			where version >= '20261121200000'
-		) is distinct from array[
-			'20261121200000',
-			'20261122000000',
-			'20261124033000',
-			'20261124035028',
-			'20261124041500',
-			'20261126000000',
-			'20261130220000',
-			'20261202060000',
-			'20261202061000',
-			'20261202091600',
-			'20261202091700'
-		] then
-			raise exception 'Unexpected migration sequence from 20261121200000 onward: %', (
-				select array_agg(version order by version)
-				from supabase_migrations.schema_migrations
-				where version >= '20261121200000'
-			);
+		select array_agg(version order by version), count(*)
+		into v_applied_migration_versions, v_applied_migration_count
+		from supabase_migrations.schema_migrations
+		where version = any(v_expected_migration_versions);
+
+		if v_applied_migration_count <> cardinality(v_expected_migration_versions)
+			or v_applied_migration_versions is distinct from v_expected_migration_versions then
+			raise exception 'Expected required migration versions once and in order: %, got %',
+				v_expected_migration_versions,
+				v_applied_migration_versions;
 		end if;
 	end if;
 
