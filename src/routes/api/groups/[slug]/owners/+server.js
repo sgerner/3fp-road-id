@@ -2,11 +2,11 @@ import { json } from '@sveltejs/kit';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { enforceRateLimit, readJsonBody } from '#lib/server/security';
-import { verifyOwnerInviteRenewal, verifyOwnerInviteState } from '#lib/server/groupOwnerInvites';
-import { readGroupSiteManagerRoles } from '#lib/server/groupSiteAuth';
+import { redeemGroupOwnerInvite } from '#lib/server/groupOwnerInvites';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 
-// Redeems a short-lived capability issued to an existing group manager.
+// Atomically redeems a durable, single-use co-owner capability issued to an
+// existing group manager.
 export async function POST(event) {
 	const limited = enforceRateLimit(event, {
 		name: 'group-owner-invite-redeem',
@@ -51,96 +51,14 @@ export async function POST(event) {
 			return json({ error: 'Group not found' }, { status: 404 });
 		}
 
-		const trimmedToken = inviteToken.trim();
-		const invite = verifyOwnerInviteState(trimmedToken, {
-			groupId: group.id,
-			groupSlug: group.slug,
-			userEmail: user.email
-		});
-		if (!invite.ok) {
-			const renewal = verifyOwnerInviteRenewal(trimmedToken, {
-				groupId: group.id,
-				groupSlug: group.slug,
-				userEmail: user.email
-			});
-			if (renewal.ok) {
-				const { isAdmin, isOwner } = await readGroupSiteManagerRoles(
-					serviceSupabase,
-					group.id,
-					renewal.payload.inviterUserId
-				);
-				if (isAdmin || isOwner) {
-					return json(
-						{
-							error: 'Invitation has expired.',
-							code: 'invite_expired',
-							canRenew: true,
-							slug: group.slug,
-							groupName: group.name || ''
-						},
-						{ status: 403 }
-					);
-				}
-				return json(
-					{
-						error: 'Invitation is invalid or expired.',
-						code: 'inviter_inactive',
-						canRenew: false,
-						slug: group.slug,
-						groupName: group.name || ''
-					},
-					{ status: 403 }
-				);
-			}
-			return json(
-				{
-					error: 'Invitation is invalid or expired.',
-					code: renewal.reason,
-					canRenew: false,
-					slug: group.slug,
-					groupName: group.name || ''
-				},
-				{ status: 403 }
-			);
-		}
-		const { isAdmin, isOwner } = await readGroupSiteManagerRoles(
+		const redemption = await redeemGroupOwnerInvite({
 			serviceSupabase,
-			group.id,
-			invite.payload.inviterUserId
-		);
-		if (!isAdmin && !isOwner) {
-			return json(
-				{
-					error: 'Invitation is invalid or expired.',
-					code: 'inviter_inactive',
-					canRenew: false,
-					slug: group.slug,
-					groupName: group.name || ''
-				},
-				{ status: 403 }
-			);
-		}
-
-		// Upsert owner membership
-		const { data: existing, error: exErr } = await serviceSupabase
-			.from('group_members')
-			.select('user_id')
-			.eq('group_id', group.id)
-			.eq('user_id', user.id)
-			.eq('role', 'owner');
-		if (exErr) {
-			console.error('Owner membership lookup failed:', exErr);
-			return json({ error: 'Unable to accept invitation.' }, { status: 400 });
-		}
-
-		if (!existing || !existing.length) {
-			const { error: insErr } = await serviceSupabase
-				.from('group_members')
-				.insert([{ group_id: group.id, user_id: user.id, role: 'owner' }]);
-			if (insErr) {
-				console.error('Owner membership insert failed:', insErr);
-				return json({ error: 'Unable to accept invitation.' }, { status: 400 });
-			}
+			group,
+			user: { id: user.id, email: user.email },
+			inviteToken: inviteToken.trim()
+		});
+		if (!redemption.ok) {
+			return json(redemption.body, { status: redemption.status });
 		}
 
 		invalidateGroupSnapshotCache({ groupId: group.id, slug: group.slug });

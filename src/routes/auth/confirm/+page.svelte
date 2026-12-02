@@ -99,6 +99,40 @@
 			const hashRefreshToken = hashParams.get('refresh_token');
 			let session = null;
 
+			const applyTerminalOwnerInviteFromServer = () => {
+				const terminalCode = data?.ownerInviteTerminalCode;
+				if (
+					initialContext.mode !== 'owner_invite' ||
+					!['invite_consumed', 'invite_revoked', 'invite_superseded'].includes(
+						String(terminalCode || '')
+					)
+				) {
+					return false;
+				}
+				const clubName =
+					initialContext.groupName || humanizeGroupSlug(initialContext.groupSlug) || 'this group';
+				const groupHref = initialContext.groupPath || '/groups';
+				groupOnboardingError = {
+					eyebrow: `Co-Owner Invitation · ${clubName}`,
+					groupName: clubName,
+					groupPath: groupHref,
+					canRenew: false,
+					headline:
+						terminalCode === 'invite_consumed'
+							? `${clubName}: Invitation already used`
+							: terminalCode === 'invite_superseded'
+								? `${clubName}: Newer invitation link available`
+								: `${clubName}: Invitation is no longer active`,
+					detail:
+						terminalCode === 'invite_consumed'
+							? `This single-use co-owner invitation for ${clubName} has already been redeemed and cannot be used again. Visit ${clubName} or ask a ${clubName} manager if you need a fresh invite.`
+							: terminalCode === 'invite_superseded'
+								? `A newer co-owner invitation link for ${clubName} has already been sent. Open the most recent invitation email in your inbox or ask a ${clubName} manager for a fresh invite.`
+								: `Co-owner access to ${clubName} is not available from this link because the invitation was revoked or is no longer active. Ask a ${clubName} manager for a fresh invite.`
+				};
+				return true;
+			};
+
 			if (tokenHash) {
 				let verified = null;
 				let verifyError = null;
@@ -115,6 +149,7 @@
 					verifyError = vErr;
 				}
 				if (!verified) {
+					if (applyTerminalOwnerInviteFromServer()) return;
 					error = verifyError?.message || 'Failed to verify email link.';
 					return;
 				}
@@ -123,6 +158,7 @@
 				const { data: codeData, error: exErr } =
 					await supabase.auth.exchangeCodeForSession(supaCode);
 				if (exErr) {
+					if (applyTerminalOwnerInviteFromServer()) return;
 					error = exErr.message || 'Failed to complete sign-in.';
 					return;
 				}
@@ -133,6 +169,7 @@
 					refresh_token: hashRefreshToken
 				});
 				if (setErr) {
+					if (applyTerminalOwnerInviteFromServer()) return;
 					error = setErr.message || 'Failed to complete sign-in.';
 					return;
 				}
@@ -145,6 +182,7 @@
 					// Ignore history cleanup errors
 				}
 			} else {
+				if (applyTerminalOwnerInviteFromServer()) return;
 				error = 'Invalid confirmation link.';
 				return;
 			}
@@ -309,14 +347,41 @@
 									groupName: clubName,
 									canRenew: false
 								}
-							: {
-									eyebrow: `Co-Owner Invitation · ${clubName}`,
-									headline: `${clubName}: ${failureReason}`,
-									detail: `Your account sign-in succeeded, but co-owner access to ${clubName} was not granted because the ${initialTtlAdjective} invitation expired, did not match your signed-in email, or is no longer active. Ask a ${clubName} manager for a fresh invite.`,
-									groupPath: groupHref,
-									groupName: clubName,
-									canRenew: false
-								};
+							: ownerPayload?.code === 'invite_consumed'
+								? {
+										eyebrow: `Co-Owner Invitation · ${clubName}`,
+										headline: `${clubName}: Invitation already used`,
+										detail: `Your account sign-in succeeded, but this single-use co-owner invitation for ${clubName} has already been redeemed and cannot be used again. Visit ${clubName} or ask a ${clubName} manager if you need a fresh invite.`,
+										groupPath: groupHref,
+										groupName: clubName,
+										canRenew: false
+									}
+								: ownerPayload?.code === 'invite_revoked'
+									? {
+											eyebrow: `Co-Owner Invitation · ${clubName}`,
+											headline: `${clubName}: Invitation is no longer active`,
+											detail: `Your account sign-in succeeded, but co-owner access to ${clubName} was not granted because this invitation was revoked or is no longer active. Ask a ${clubName} manager for a fresh invite.`,
+											groupPath: groupHref,
+											groupName: clubName,
+											canRenew: false
+										}
+									: ownerPayload?.code === 'invite_superseded'
+										? {
+												eyebrow: `Co-Owner Invitation · ${clubName}`,
+												headline: `${clubName}: Newer invitation link available`,
+												detail: `Your account sign-in succeeded, but a newer co-owner invitation link for ${clubName} has already been sent. Open the most recent invitation email in your inbox or ask a ${clubName} manager for a fresh invite.`,
+												groupPath: groupHref,
+												groupName: clubName,
+												canRenew: false
+											}
+										: {
+												eyebrow: `Co-Owner Invitation · ${clubName}`,
+												headline: `${clubName}: ${failureReason}`,
+												detail: `Your account sign-in succeeded, but co-owner access to ${clubName} was not granted because the ${initialTtlAdjective} invitation expired, did not match your signed-in email, or is no longer active. Ask a ${clubName} manager for a fresh invite.`,
+												groupPath: groupHref,
+												groupName: clubName,
+												canRenew: false
+											};
 					return;
 				}
 
@@ -387,6 +452,37 @@
 									detail: `This co-owner invitation for ${groupOnboardingError.groupName} was issued more than 24 hours ago and can no longer be renewed automatically. Ask a ${groupOnboardingError.groupName} manager for a fresh invite.`
 								};
 							}
+						} else if (
+							(groupOnboardingError?.canRenew || groupContext.mode === 'owner_invite') &&
+							[
+								'invite_consumed',
+								'invite_revoked',
+								'invite_superseded',
+								'inviter_inactive'
+							].includes(String(responsePayload?.code || ''))
+						) {
+							const code = String(responsePayload.code);
+							const clubName =
+								groupOnboardingError?.groupName || groupContext.groupName || 'this group';
+							const groupHref =
+								groupOnboardingError?.groupPath || groupContext.groupPath || '/groups';
+							error = '';
+							groupOnboardingError = {
+								eyebrow: `Co-Owner Invitation · ${clubName}`,
+								groupName: clubName,
+								groupPath: groupHref,
+								canRenew: false,
+								headline:
+									code === 'invite_consumed'
+										? `${clubName}: Invitation already used`
+										: code === 'invite_superseded'
+											? `${clubName}: Newer invitation link available`
+											: `${clubName}: Invitation is no longer active`,
+								detail:
+									responsePayload?.error ||
+									`This co-owner invitation for ${clubName} is no longer eligible for renewal. Ask a ${clubName} manager for a fresh invite.`
+							};
+							return;
 						}
 						throw new Error(responsePayload.error || 'Failed to send magic link');
 					}
@@ -464,7 +560,7 @@
 				<div class="flex flex-wrap items-center gap-4">
 					<a
 						href="/profile#road-id"
-						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+						class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-8 py-3.5 text-base font-black tracking-wide uppercase transition hover:no-underline"
 					>
 						Open Emergency ID
 					</a>
@@ -499,7 +595,7 @@
 					<p class="m-0 text-2xl font-black wrap-anywhere uppercase italic">
 						{groupOnboardingError ? groupOnboardingError.headline : error}
 					</p>
-					<p class="m-0 text-sm font-medium">
+					<p class="m-0 text-sm font-medium wrap-anywhere">
 						{#if groupOnboardingError}
 							{groupOnboardingError.detail}
 						{:else if inviteResendWindowExpired}
@@ -555,7 +651,7 @@
 						/>
 						{#if resendError}
 							<div
-								class="bg-tertiary-500 text-surface-950 px-4 py-3 text-xs font-bold uppercase"
+								class="bg-tertiary-500 text-surface-950 px-4 py-3 text-xs font-bold wrap-anywhere uppercase"
 								role="alert"
 							>
 								{resendError}
@@ -563,7 +659,7 @@
 						{/if}
 						{#if resendSuccess}
 							<div
-								class="bg-primary-500 text-surface-950 px-4 py-3 text-xs font-black uppercase"
+								class="bg-primary-500 text-surface-950 px-4 py-3 text-xs font-black wrap-anywhere uppercase"
 								role="status"
 							>
 								{resendSuccess}
@@ -572,7 +668,7 @@
 						<div class="flex flex-wrap items-center gap-4">
 							<button
 								type="submit"
-								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition {sending
+								class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-8 py-3.5 text-base font-black tracking-wide uppercase transition {sending
 									? 'motion-safe:animate-pulse'
 									: ''} {!emailValid || sending ? 'cursor-not-allowed opacity-50' : ''}"
 								disabled={!emailValid || sending}
@@ -599,7 +695,7 @@
 					<div class="flex flex-wrap items-center gap-4">
 						<a
 							href={groupOnboardingError.groupPath}
-							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+							class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center justify-center px-8 py-3.5 text-base font-black tracking-wide uppercase transition hover:no-underline"
 						>
 							View {groupOnboardingError.groupName}
 						</a>

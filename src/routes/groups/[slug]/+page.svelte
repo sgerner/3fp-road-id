@@ -834,20 +834,20 @@
 				aria-labelledby="claim-heading"
 			>
 				<div class="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-					<div class="flex items-start gap-4">
+					<div class="flex min-w-0 items-start gap-4">
 						<div
 							class="bg-surface-950 text-tertiary-400 flex h-12 w-12 shrink-0 items-center justify-center"
 						>
 							<IconFlag class="h-6 w-6" />
 						</div>
-						<div>
+						<div class="min-w-0">
 							<h2
 								id="claim-heading"
-								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black uppercase"
+								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black wrap-anywhere uppercase"
 							>
 								This group hasn't been claimed yet
 							</h2>
-							<p class="m-0 mt-1 text-base font-medium">
+							<p class="m-0 mt-1 text-base font-medium wrap-anywhere">
 								If you represent this group, claim it to manage details, photos, and more.
 							</p>
 						</div>
@@ -960,21 +960,21 @@
 				role="status"
 			>
 				<div class="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-					<div class="flex items-start gap-4">
+					<div class="flex min-w-0 items-start gap-4">
 						<div
 							class="bg-surface-950 text-primary-500 flex h-12 w-12 shrink-0 items-center justify-center"
 							aria-hidden="true"
 						>
 							<IconInfo class="h-6 w-6" />
 						</div>
-						<div>
+						<div class="min-w-0">
 							<h2
 								id="claim-heading"
-								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black uppercase"
+								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black wrap-anywhere uppercase"
 							>
 								This group already has an owner
 							</h2>
-							<p class="m-0 mt-1 text-base font-medium">
+							<p class="m-0 mt-1 text-base font-medium wrap-anywhere">
 								{#if data.can_edit}
 									You already have manager access to {groupName}. Open Presence Studio to update
 									club details or invite co-owners.

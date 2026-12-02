@@ -8,6 +8,8 @@ On Farin, keep the runtime variables at `/etc/3fp/production.env` and the build-
 
 The build file needs the static SvelteKit values: `PUBLIC_GOOGLE_MAPS_API_KEY`, `PUBLIC_STRIPE_PUBLISHABLE_KEY`, `PUBLIC_SUPABASE_ANON_KEY`, `PUBLIC_SUPABASE_URL`, `PUBLIC_TURNSTILE_SITE_KEY`, `PUBLIC_URL_BASE`, `TURNSTILE_ENABLED`, and `TURNSTILE_SECRET_KEY`. Runtime secrets belong only in `production.env`.
 
+Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with optional `OWNER_INVITE_SECRET` to separate co-owner HMAC signing from the Supabase service-role key, and optional `OWNER_INVITE_TTL_SECONDS` clamped to `[60, 3600]`, defaulting to `900`), so `POST /api/v1/auth/login`, `POST /api/groups/[slug]/owners`, Presence Studio, and `/auth/confirm` read one runtime secret and TTL source of truth in `node build/index.js`.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.

@@ -380,6 +380,7 @@
 
 	// Co-owners
 	let owners = $state(untrack(() => (data.owners || []).slice()));
+	let pendingOwnerInvites = $state(untrack(() => (data.pendingOwnerInvites || []).slice()));
 	let ownerEmail = $state('');
 	let ownerLoading = $state(false);
 	let ownerError = $state('');
@@ -1329,6 +1330,21 @@
 							normalizeInviteTtlMinutes(data?.ownerInviteTtlMinutes, OWNER_INVITE_TTL_MINUTES)
 					);
 					ownerSuccess = `Invite sent to ${invitedAddress} for ${clubLabel}. Their co-owner invitation link stays valid for ${issuedTtlWords} (and can be resent for up to 24 hours).`;
+					if (payload?.inviteId) {
+						const normalizedInvited = invitedAddress.toLowerCase();
+						pendingOwnerInvites = [
+							{
+								id: String(payload.inviteId),
+								invited_email: normalizedInvited,
+								issued_at: new Date().toISOString()
+							},
+							...pendingOwnerInvites.filter(
+								(entry) =>
+									String(entry.invited_email || '').toLowerCase() !== normalizedInvited &&
+									entry.id !== payload.inviteId
+							)
+						];
+					}
 					ownerEmail = '';
 					ownerHoneypot = '';
 				} catch (error) {
@@ -1352,10 +1368,38 @@
 				throw new Error(payload.error || 'Failed to remove owner');
 			}
 			owners = owners.filter((entry) => entry.user_id !== uid);
+			if (email) {
+				const normalizedRemoved = String(email).trim().toLowerCase();
+				pendingOwnerInvites = pendingOwnerInvites.filter(
+					(entry) => String(entry.invited_email || '').toLowerCase() !== normalizedRemoved
+				);
+			}
 			ownerSuccess = `Owner ${label} removed.`;
 			ownerError = '';
 		} catch (error) {
 			ownerError = error?.message || 'Failed to remove owner.';
+			ownerSuccess = '';
+		}
+	}
+
+	async function revokeOwnerInvite(inviteId, invitedEmail) {
+		const label = invitedEmail || inviteId;
+		if (!window.confirm(`Revoke pending invitation for ${label}?`)) return;
+		try {
+			const response = await fetch(`/api/groups/${data.group?.slug}/owners/invites/revoke`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ invite_id: inviteId, email: invitedEmail })
+			});
+			if (!response.ok) {
+				const payload = await response.json().catch(() => ({}));
+				throw new Error(payload.error || 'Failed to revoke invitation');
+			}
+			pendingOwnerInvites = pendingOwnerInvites.filter((entry) => entry.id !== inviteId);
+			ownerSuccess = `Pending invitation for ${label} revoked.`;
+			ownerError = '';
+		} catch (error) {
+			ownerError = error?.message || 'Failed to revoke invitation.';
 			ownerSuccess = '';
 		}
 	}
@@ -3032,6 +3076,31 @@
 									</li>
 								{/each}
 							</ul>
+						{/if}
+
+						{#if pendingOwnerInvites.length}
+							<div class="grid min-w-0 gap-1.5">
+								<p class="text-surface-300 text-xs font-bold tracking-[0.12em] uppercase">
+									Pending Invitations
+								</p>
+								<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">
+									{#each pendingOwnerInvites as invite (invite.id)}
+										<li class="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-sm">
+											<span class="min-w-0 truncate">
+												{invite.invited_email}
+												<span class="text-surface-300 text-xs">(Pending)</span>
+											</span>
+											<button
+												type="button"
+												class="btn btn-sm preset-outlined-warning-500 shrink-0"
+												onclick={() => revokeOwnerInvite(invite.id, invite.invited_email)}
+											>
+												Revoke
+											</button>
+										</li>
+									{/each}
+								</ul>
+							</div>
 						{/if}
 					</section>
 				</div>

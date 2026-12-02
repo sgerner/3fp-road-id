@@ -8,7 +8,8 @@ import { isTurnstileEnabled } from '#lib/server/turnstile';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
 import {
 	authorizeOwnerInviteLogin,
-	buildGroupOwnerInviteEmail
+	buildGroupOwnerInviteEmail,
+	rollbackFailedOwnerInviteDispatch
 } from '#lib/server/groupOwnerInvites';
 import { TURNSTILE_SECRET_KEY } from '$app/env/private';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
@@ -174,6 +175,7 @@ export async function POST(event) {
 		});
 
 		if (authError) {
+			await rollbackFailedOwnerInviteDispatch(ownerInviteAuth);
 			console.warn('Magic-link request rejected by auth provider', authError);
 			return json({ error: 'Unable to send login link. Please try again.' }, { status: 400 });
 		}
@@ -205,7 +207,12 @@ export async function POST(event) {
 		// Bracelet code claiming runs atomically on /auth/confirm once identity is verified.
 		return json({
 			message: 'Magic link sent. Please check your email.',
-			...(ownerInviteAuth?.ok ? { inviteTtlMinutes: ownerInviteAuth.inviteTtlMinutes } : {})
+			...(ownerInviteAuth?.ok
+				? {
+						inviteTtlMinutes: ownerInviteAuth.inviteTtlMinutes,
+						...(ownerInviteAuth.inviteId ? { inviteId: ownerInviteAuth.inviteId } : {})
+					}
+				: {})
 		});
 	} catch (error) {
 		console.error('Unexpected error in auth login endpoint:', error);

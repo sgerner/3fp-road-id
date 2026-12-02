@@ -30,8 +30,9 @@ export async function POST(event) {
 		const supabase = createRequestSupabaseClient(accessToken);
 		const my_id = meUser.id;
 		const serviceSupabase = createServiceSupabaseClient();
-		if (!serviceSupabase)
+		if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
 			return json({ error: 'Owner management is temporarily unavailable.' }, { status: 503 });
+		}
 
 		// Can't remove self
 		if (my_id === userId) return json({ error: 'You cannot remove yourself.' }, { status: 400 });
@@ -64,17 +65,24 @@ export async function POST(event) {
 			if (!owners || !owners.length) return json({ error: 'Forbidden' }, { status: 403 });
 		}
 
-		// Delete the specified owner
-		const { error: delErr } = await serviceSupabase
-			.from('group_members')
-			.delete()
-			.eq('group_id', group.id)
-			.eq('user_id', userId)
-			.eq('role', 'owner');
-		if (delErr) return json({ error: 'Unable to remove group owner.' }, { status: 400 });
+		// Atomically remove the owner and revoke any pending or consumed co-owner invitations
+		const { data: removalData, error: delErr } = await serviceSupabase.rpc('remove_group_owner', {
+			target_group_id: group.id,
+			target_user_id: userId,
+			actor_user_id: my_id
+		});
+		if (delErr) {
+			console.error('Atomic owner removal failed:', delErr);
+			return json({ error: 'Unable to remove group owner.' }, { status: 400 });
+		}
+		const removalRow = Array.isArray(removalData) ? removalData[0] : removalData;
 
 		invalidateGroupSnapshotCache({ groupId: group.id, slug: event.params.slug });
-		return json({ ok: true });
+		return json({
+			ok: true,
+			removed: Boolean(removalRow?.removed),
+			revokedInvites: Number(removalRow?.revoked_invites || 0)
+		});
 	} catch (e) {
 		console.error('Remove owner error', e);
 		return json({ error: 'Unexpected error' }, { status: 500 });

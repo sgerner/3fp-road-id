@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import * as env from '$app/env/private';
 import { DEFAULT_BRAND_ORIGIN, normalizeEmailBrand } from '#lib/email/branding';
 import {
@@ -8,7 +8,6 @@ import {
 	formatInviteDurationWords,
 	normalizeInviteTtlMinutes
 } from '#lib/groups/ownerInviteHint';
-import { readGroupSiteManagerRoles } from '#lib/server/groupSiteAuth';
 import { timingSafeStringEqual } from '#lib/server/security';
 
 const DEFAULT_OWNER_INVITE_TTL_SECONDS = 15 * 60;
@@ -16,12 +15,41 @@ const OWNER_INVITE_TTL_MS = DEFAULT_OWNER_INVITE_TTL_SECONDS * 1000;
 const OWNER_INVITE_MAX_RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_TOKEN_LENGTH = 4_096;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 
 function getInviteSecret(secretOverride) {
 	if (typeof secretOverride === 'string' && secretOverride.trim()) {
 		return secretOverride.trim();
 	}
 	return String(env.OWNER_INVITE_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
+/**
+ * Generate a URL-safe cryptographic nonce bound to the active invitation token.
+ */
+export function generateOwnerInviteNonce() {
+	return randomBytes(18).toString('base64url');
+}
+
+function normalizeInviteId(value) {
+	if (typeof value !== 'string') return '';
+	const trimmed = value.trim().toLowerCase();
+	return UUID_PATTERN.test(trimmed) ? trimmed : '';
+}
+
+function normalizeInviteNonce(value) {
+	if (typeof value !== 'string') return '';
+	const trimmed = value.trim();
+	return NONCE_PATTERN.test(trimmed) ? trimmed : '';
+}
+
+function unwrapRpcSingleRow(data) {
+	if (Array.isArray(data)) {
+		const first = data[0];
+		return first && typeof first === 'object' ? first : null;
+	}
+	return data && typeof data === 'object' ? data : null;
 }
 
 /**
@@ -133,10 +161,14 @@ function parseVerifiedInvitePayload(token, secret) {
 		return null;
 	}
 
+	const inviteId = normalizeInviteId(payload?.inviteId);
+	const nonce = normalizeInviteNonce(payload?.nonce);
 	if (
 		!payload ||
 		typeof payload !== 'object' ||
 		Array.isArray(payload) ||
+		!inviteId ||
+		!nonce ||
 		typeof payload.groupId !== 'string' ||
 		typeof payload.groupSlug !== 'string' ||
 		typeof payload.invitedEmail !== 'string' ||
@@ -166,7 +198,13 @@ function parseVerifiedInvitePayload(token, secret) {
 	}
 
 	return {
-		payload,
+		payload: {
+			...payload,
+			inviteId,
+			nonce
+		},
+		inviteId,
+		nonce,
 		issuedAt,
 		expiresAt,
 		origIat
@@ -175,11 +213,12 @@ function parseVerifiedInvitePayload(token, secret) {
 
 /**
  * Create a short-lived signed capability (default 15 minutes, or configured
- * `OWNER_INVITE_TTL_SECONDS`) for a specific group and invited email address,
- * storing the club name and initial issue timestamp so verified invitees can
- * renew expired links for up to 24 hours.
+ * `OWNER_INVITE_TTL_SECONDS`) bound to a durable `group_owner_invites` row
+ * (`inviteId` + `nonce`), group, and invited email address.
  *
  * @param {{
+ *   inviteId?: string,
+ *   nonce?: string,
  *   groupId: string,
  *   groupSlug: string,
  *   groupName?: string,
@@ -188,10 +227,12 @@ function parseVerifiedInvitePayload(token, secret) {
  *   originalIssuedAt?: number,
  *   now?: number,
  *   secretOverride?: string,
- *   ttlSecondsOverride?: number
+ *   ttlSecondsOverride?: number | string | null
  * }} options
  */
 export function createOwnerInviteState({
+	inviteId = undefined,
+	nonce = undefined,
 	groupId,
 	groupSlug,
 	groupName = '',
@@ -205,6 +246,8 @@ export function createOwnerInviteState({
 	const secret = getInviteSecret(secretOverride);
 	if (!secret) throw new Error('OWNER_INVITE_SECRET is not configured.');
 
+	const resolvedInviteId = normalizeInviteId(inviteId) || randomUUID();
+	const resolvedNonce = normalizeInviteNonce(nonce) || generateOwnerInviteNonce();
 	const ttlMs = resolveOwnerInviteTtlMs(ttlSecondsOverride);
 	const issuedAtSeconds = Math.floor(now / 1000);
 	const origIatSeconds = Number.isSafeInteger(originalIssuedAt)
@@ -217,6 +260,8 @@ export function createOwnerInviteState({
 
 	const payload = encode(
 		JSON.stringify({
+			inviteId: resolvedInviteId,
+			nonce: resolvedNonce,
 			groupId: String(groupId || ''),
 			groupSlug: String(groupSlug || ''),
 			groupName: cleanText(groupName, 160),
@@ -231,54 +276,27 @@ export function createOwnerInviteState({
 }
 
 /**
- * Verify an active capability and bind it to the route's group and the
- * canonical email returned by Supabase Auth.
+ * Verify the cryptographic HMAC envelope, durable `inviteId` + `nonce` presence,
+ * timestamp sanity bounds, target group binding, and timing-safe email match,
+ * reporting whether the token's short-lived `exp` has elapsed.
  *
  * @param {any} token
- * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number }} [options]
- * @returns {{ ok: false } | { ok: true, payload: Record<string, any> }}
+ * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number | string | null }} [options]
+ * @returns {
+ *   | { ok: false, reason: 'invalid_token' | 'group_mismatch' | 'email_mismatch' }
+ *   | {
+ *       ok: true,
+ *       payload: Record<string, any>,
+ *       inviteId: string,
+ *       nonce: string,
+ *       issuedAt: number,
+ *       expiresAt: number,
+ *       origIat: number,
+ *       isTokenExpired: boolean
+ *     }
+ * }
  */
-export function verifyOwnerInviteState(
-	token,
-	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
-) {
-	const secret = getInviteSecret(secretOverride);
-	const parsed = parseVerifiedInvitePayload(token, secret);
-	if (!parsed) return { ok: false };
-
-	const { payload, issuedAt, expiresAt, origIat } = parsed;
-	const nowSeconds = Math.floor(now / 1000);
-	const expectedEmail = normalizeEmail(userEmail);
-	const maxTtlSeconds = resolveOwnerInviteTtlSeconds(ttlSecondsOverride);
-	const maxResendSeconds = Math.ceil(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
-
-	if (
-		expiresAt <= nowSeconds ||
-		issuedAt > nowSeconds + 60 ||
-		expiresAt - issuedAt > maxTtlSeconds + 60 ||
-		issuedAt - origIat > maxResendSeconds + 60 ||
-		payload.groupId !== String(groupId || '') ||
-		payload.groupSlug !== String(groupSlug || '') ||
-		!expectedEmail ||
-		!timingSafeStringEqual(payload.invitedEmail, expectedEmail)
-	) {
-		return { ok: false };
-	}
-
-	return { ok: true, payload };
-}
-
-/**
- * Verify a signed `owner_invite` token for a magic-link renewal on
- * `/auth/confirm`. Allows tokens whose short-lived `exp` has passed while
- * enforcing HMAC authenticity, target group match, email match, and the
- * 24-hour renewal cap from `origIat`.
- *
- * @param {any} token
- * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number }} [options]
- * @returns {{ ok: false, reason: 'invalid_token' | 'group_mismatch' | 'email_mismatch' | 'resend_window_expired' } | { ok: true, payload: Record<string, any>, origIat: number }}
- */
-export function verifyOwnerInviteRenewal(
+export function verifyOwnerInviteEnvelope(
 	token,
 	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
 ) {
@@ -288,13 +306,19 @@ export function verifyOwnerInviteRenewal(
 		return { ok: false, reason: 'invalid_token' };
 	}
 
-	const { payload, issuedAt, expiresAt, origIat } = parsed;
+	const { payload, inviteId, nonce, issuedAt, expiresAt, origIat } = parsed;
 	const nowSeconds = Math.floor(now / 1000);
-	const maxTtlSeconds = Math.max(
-		resolveOwnerInviteTtlSeconds(ttlSecondsOverride),
-		MAX_OWNER_INVITE_TTL_SECONDS
-	);
-	if (issuedAt > nowSeconds + 60 || expiresAt - issuedAt > maxTtlSeconds + 60) {
+	const maxTtlSeconds =
+		ttlSecondsOverride !== undefined && ttlSecondsOverride !== null && ttlSecondsOverride !== ''
+			? resolveOwnerInviteTtlSeconds(ttlSecondsOverride)
+			: MAX_OWNER_INVITE_TTL_SECONDS;
+	const maxResendSeconds = Math.ceil(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
+
+	if (
+		issuedAt > nowSeconds + 60 ||
+		expiresAt - issuedAt > maxTtlSeconds + 60 ||
+		issuedAt - origIat > maxResendSeconds + 60
+	) {
 		return { ok: false, reason: 'invalid_token' };
 	}
 
@@ -310,17 +334,93 @@ export function verifyOwnerInviteRenewal(
 		return { ok: false, reason: 'email_mismatch' };
 	}
 
-	const maxResendSeconds = Math.floor(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
-	if (nowSeconds - origIat >= maxResendSeconds) {
-		return { ok: false, reason: 'resend_window_expired' };
-	}
-
-	return { ok: true, payload, origIat };
+	return {
+		ok: true,
+		payload,
+		inviteId,
+		nonce,
+		issuedAt,
+		expiresAt,
+		origIat,
+		isTokenExpired: expiresAt <= nowSeconds
+	};
 }
 
 /**
- * Resolve and mint an `owner_invite` capability for either a direct manager
- * invitation or a verified <24h resend renewal.
+ * Verify an unexpired signed capability and bind it to the route's group and
+ * the canonical email returned by Supabase Auth.
+ *
+ * @param {any} token
+ * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number | string | null }} [options]
+ * @returns {{ ok: false } | { ok: true, payload: Record<string, any> }}
+ */
+export function verifyOwnerInviteState(
+	token,
+	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
+) {
+	const envelope = verifyOwnerInviteEnvelope(token, {
+		groupId: String(groupId || ''),
+		groupSlug: String(groupSlug || ''),
+		userEmail,
+		now,
+		secretOverride,
+		ttlSecondsOverride
+	});
+	if (!envelope.ok || envelope.isTokenExpired) {
+		return { ok: false };
+	}
+	return { ok: true, payload: envelope.payload };
+}
+
+/**
+ * Verify a signed `owner_invite` token's cryptographic envelope for a
+ * magic-link renewal on `/auth/confirm`. Allows tokens whose short-lived `exp`
+ * has passed while enforcing HMAC authenticity, `inviteId`/`nonce`, target
+ * group match, email match, and the 24-hour renewal cap from `origIat`.
+ *
+ * @param {any} token
+ * @param {{ groupId?: string, groupSlug?: string, userEmail?: string | null, now?: number, secretOverride?: string, ttlSecondsOverride?: number | string | null }} [options]
+ * @returns {{ ok: false, reason: 'invalid_token' | 'group_mismatch' | 'email_mismatch' | 'resend_window_expired' } | { ok: true, payload: Record<string, any>, inviteId: string, nonce: string, origIat: number }}
+ */
+export function verifyOwnerInviteRenewal(
+	token,
+	{ groupId, groupSlug, userEmail, now = Date.now(), secretOverride, ttlSecondsOverride } = {}
+) {
+	const envelope = verifyOwnerInviteEnvelope(token, {
+		groupId,
+		groupSlug,
+		userEmail,
+		now,
+		secretOverride,
+		ttlSecondsOverride:
+			ttlSecondsOverride !== undefined && ttlSecondsOverride !== null && ttlSecondsOverride !== ''
+				? Math.max(resolveOwnerInviteTtlSeconds(ttlSecondsOverride), MAX_OWNER_INVITE_TTL_SECONDS)
+				: undefined
+	});
+	if (!envelope.ok) {
+		return { ok: false, reason: envelope.reason };
+	}
+
+	const nowSeconds = Math.floor(now / 1000);
+	const maxResendSeconds = Math.floor(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
+	if (nowSeconds - envelope.origIat >= maxResendSeconds) {
+		return { ok: false, reason: 'resend_window_expired' };
+	}
+
+	return {
+		ok: true,
+		payload: envelope.payload,
+		inviteId: envelope.inviteId,
+		nonce: envelope.nonce,
+		origIat: envelope.origIat
+	};
+}
+
+/**
+ * Resolve and durably mint or renew an `owner_invite` capability via atomic
+ * `service_role` database RPCs (`issue_group_owner_invite` and
+ * `renew_group_owner_invite`). Consumed, revoked, superseded, or >=24h invites
+ * are strictly rejected with HTTP 403.
  *
  * @param {Record<string, any>} options
  */
@@ -331,7 +431,6 @@ export async function authorizeOwnerInviteLogin({
 	email,
 	requireManagerImpl,
 	getServiceSupabase,
-	readManagerRolesImpl = readGroupSiteManagerRoles,
 	now = Date.now(),
 	secretOverride,
 	ttlSecondsOverride
@@ -341,11 +440,16 @@ export async function authorizeOwnerInviteLogin({
 		return { ok: false, status: 400, error: 'Group slug is required.' };
 	}
 
+	const normalizedEmail = normalizeEmail(email);
+	const inviteTtlSeconds = resolveOwnerInviteTtlSeconds(ttlSecondsOverride);
 	const inviteTtlMinutes = resolveOwnerInviteTtlMinutes(ttlSecondsOverride);
+	const nowSeconds = Math.floor(now / 1000);
+	const nextExpiresSeconds = Math.floor((now + inviteTtlSeconds * 1000) / 1000);
+
 	const trimmedInvite = cleanText(suppliedOwnerInvite, MAX_TOKEN_LENGTH + 16);
 	if (trimmedInvite) {
 		const serviceSupabase = getServiceSupabase?.();
-		if (!serviceSupabase) {
+		if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
 			return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
 		}
 
@@ -361,7 +465,7 @@ export async function authorizeOwnerInviteLogin({
 		const renewal = verifyOwnerInviteRenewal(trimmedInvite, {
 			groupId: group.id,
 			groupSlug: group.slug,
-			userEmail: email,
+			userEmail: normalizedEmail,
 			now,
 			secretOverride,
 			ttlSecondsOverride
@@ -384,27 +488,92 @@ export async function authorizeOwnerInviteLogin({
 			};
 		}
 
-		const { isAdmin, isOwner } = await readManagerRolesImpl(
-			serviceSupabase,
-			group.id,
-			renewal.payload.inviterUserId
-		);
-		if (!isAdmin && !isOwner) {
+		const nextNonce = generateOwnerInviteNonce();
+		const { data: rpcData, error: rpcErr } = await serviceSupabase.rpc('renew_group_owner_invite', {
+			target_invite_id: renewal.inviteId,
+			target_group_id: group.id,
+			target_invited_email: normalizedEmail,
+			supplied_nonce: renewal.nonce,
+			next_nonce: nextNonce,
+			now_epoch: nowSeconds,
+			next_expires_epoch: nextExpiresSeconds
+		});
+		if (rpcErr) {
+			console.error('Atomic owner invite renewal failed:', rpcErr);
+			return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+		}
+
+		const row = unwrapRpcSingleRow(rpcData);
+		if (!row || typeof row.status !== 'string') {
+			return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+		}
+
+		if (row.status !== 'renewed') {
+			if (row.status === 'group_not_found') {
+				return { ok: false, status: 404, error: 'Group not found.' };
+			}
+			if (row.status === 'invite_consumed') {
+				return {
+					ok: false,
+					status: 403,
+					code: 'invite_consumed',
+					error: 'This co-owner invitation has already been used and cannot be renewed.'
+				};
+			}
+			if (row.status === 'invite_revoked') {
+				return {
+					ok: false,
+					status: 403,
+					code: 'invite_revoked',
+					error: 'This co-owner invitation is no longer active.'
+				};
+			}
+			if (row.status === 'invite_superseded') {
+				return {
+					ok: false,
+					status: 403,
+					code: 'invite_superseded',
+					error:
+						'A newer co-owner invitation link has already been sent. Open the most recent email in your inbox.'
+				};
+			}
+			if (row.status === 'resend_window_expired') {
+				return {
+					ok: false,
+					status: 403,
+					code: 'resend_window_expired',
+					error:
+						'This co-owner invitation is over 24 hours old and can no longer be renewed. Ask a group manager for a fresh invite or use standard sign-in.'
+				};
+			}
+			if (row.status === 'inviter_inactive') {
+				return {
+					ok: false,
+					status: 403,
+					code: 'inviter_inactive',
+					error: 'This co-owner invitation is no longer active.'
+				};
+			}
 			return {
 				ok: false,
 				status: 403,
-				code: 'inviter_inactive',
-				error: 'This co-owner invitation is no longer active.'
+				code: row.status,
+				error: 'Co-owner invitation does not match this email address or group.'
 			};
 		}
 
+		const origIatSeconds = Number.isSafeInteger(Number(row.orig_iat))
+			? Number(row.orig_iat)
+			: renewal.origIat;
 		const token = createOwnerInviteState({
+			inviteId: String(row.invite_id || renewal.inviteId),
+			nonce: nextNonce,
 			groupId: group.id,
 			groupSlug: group.slug,
 			groupName: group.name || renewal.payload.groupName || '',
-			invitedEmail: email,
-			inviterUserId: renewal.payload.inviterUserId,
-			originalIssuedAt: renewal.origIat,
+			invitedEmail: normalizedEmail,
+			inviterUserId: String(row.inviter_user_id || renewal.payload.inviterUserId),
+			originalIssuedAt: origIatSeconds,
 			now,
 			secretOverride,
 			ttlSecondsOverride
@@ -413,6 +582,15 @@ export async function authorizeOwnerInviteLogin({
 		return {
 			ok: true,
 			isRenewal: true,
+			inviteId: String(row.invite_id || renewal.inviteId),
+			activeNonce: nextNonce,
+			rollbackContext: {
+				inviteId: String(row.invite_id || renewal.inviteId),
+				expectedNonce: nextNonce,
+				restoreNonce: typeof row.prev_nonce === 'string' ? row.prev_nonce : renewal.nonce,
+				restoreIssuedEpoch: Number(row.prev_issued_epoch || renewal.payload.iat),
+				restoreExpiresEpoch: Number(row.prev_expires_epoch || renewal.payload.exp)
+			},
 			group,
 			serviceSupabase,
 			ownerInviteToken: token,
@@ -435,12 +613,60 @@ export async function authorizeOwnerInviteLogin({
 		};
 	}
 
+	const serviceSupabase = manager.serviceSupabase || getServiceSupabase?.();
+	if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
+		return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+	}
+
+	const initialNonce = generateOwnerInviteNonce();
+	const renewalExpiresSeconds = nowSeconds + Math.floor(OWNER_INVITE_MAX_RESEND_WINDOW_MS / 1000);
+	const { data: issueData, error: issueErr } = await serviceSupabase.rpc(
+		'issue_group_owner_invite',
+		{
+			target_group_id: manager.group.id,
+			target_invited_email: normalizedEmail,
+			actor_inviter_user_id: manager.userId,
+			initial_nonce: initialNonce,
+			issued_epoch: nowSeconds,
+			expires_epoch: nextExpiresSeconds,
+			renewal_expires_epoch: renewalExpiresSeconds
+		}
+	);
+	if (issueErr) {
+		console.error('Atomic owner invite issue failed:', issueErr);
+		return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+	}
+
+	const issuedRow = unwrapRpcSingleRow(issueData);
+	if (!issuedRow || typeof issuedRow.status !== 'string') {
+		return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+	}
+	if (issuedRow.status === 'group_not_found') {
+		return { ok: false, status: 404, error: 'Group not found.' };
+	}
+	if (issuedRow.status === 'inviter_inactive') {
+		return {
+			ok: false,
+			status: 403,
+			code: 'inviter_inactive',
+			error: 'You are not allowed to manage this group site.'
+		};
+	}
+	if (issuedRow.status !== 'issued' || !issuedRow.invite_id) {
+		return { ok: false, status: 503, error: 'Owner invitations are temporarily unavailable.' };
+	}
+
 	const token = createOwnerInviteState({
+		inviteId: String(issuedRow.invite_id),
+		nonce: initialNonce,
 		groupId: manager.group.id,
 		groupSlug: manager.group.slug,
 		groupName: manager.group.name || '',
-		invitedEmail: email,
+		invitedEmail: normalizedEmail,
 		inviterUserId: manager.userId,
+		originalIssuedAt: Number.isSafeInteger(Number(issuedRow.orig_iat))
+			? Number(issuedRow.orig_iat)
+			: nowSeconds,
 		now,
 		secretOverride,
 		ttlSecondsOverride
@@ -449,10 +675,234 @@ export async function authorizeOwnerInviteLogin({
 	return {
 		ok: true,
 		isRenewal: false,
+		inviteId: String(issuedRow.invite_id),
+		activeNonce: initialNonce,
+		actorUserId: manager.userId,
 		group: manager.group,
-		serviceSupabase: manager.serviceSupabase,
+		serviceSupabase,
 		ownerInviteToken: token,
 		inviteTtlMinutes
+	};
+}
+
+/**
+ * Compensating cleanup if GoTrue `signInWithOtp` fails after an invite row was
+ * created or had its renewal nonce rotated.
+ *
+ * @param {Record<string, any> | null | undefined} ownerInviteAuth
+ */
+export async function rollbackFailedOwnerInviteDispatch(ownerInviteAuth) {
+	const serviceSupabase = ownerInviteAuth?.serviceSupabase;
+	if (!ownerInviteAuth?.ok || !serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
+		return;
+	}
+
+	try {
+		if (ownerInviteAuth.isRenewal && ownerInviteAuth.rollbackContext) {
+			const ctx = ownerInviteAuth.rollbackContext;
+			await serviceSupabase.rpc('rollback_group_owner_invite_renewal', {
+				target_invite_id: ctx.inviteId,
+				expected_nonce: ctx.expectedNonce,
+				restore_nonce: ctx.restoreNonce,
+				restore_issued_epoch: ctx.restoreIssuedEpoch,
+				restore_expires_epoch: ctx.restoreExpiresEpoch
+			});
+			return;
+		}
+		if (ownerInviteAuth.inviteId && ownerInviteAuth.group?.id) {
+			await serviceSupabase.rpc('revoke_group_owner_invite', {
+				target_group_id: ownerInviteAuth.group.id,
+				actor_user_id: ownerInviteAuth.actorUserId ?? null,
+				target_invite_id: ownerInviteAuth.inviteId,
+				target_invited_email: null,
+				revoke_reason: 'otp_dispatch_failed'
+			});
+		}
+	} catch (err) {
+		console.warn('Unable to roll back owner invite after failed OTP dispatch:', err);
+	}
+}
+
+/**
+ * Atomically verify and consume a co-owner invitation capability, inserting
+ * `group_members` (`role = 'owner'`) in the same database transaction and
+ * rejecting duplicate, concurrent, revoked, superseded, or post-removal replays.
+ *
+ * @param {{
+ *   serviceSupabase: any,
+ *   group: { id: string, slug: string, name?: string | null },
+ *   user: { id: string, email: string },
+ *   inviteToken: string,
+ *   now?: number,
+ *   secretOverride?: string,
+ *   ttlSecondsOverride?: number | string | null
+ * }} options
+ */
+export async function redeemGroupOwnerInvite({
+	serviceSupabase,
+	group,
+	user,
+	inviteToken,
+	now = Date.now(),
+	secretOverride,
+	ttlSecondsOverride
+}) {
+	if (!serviceSupabase || typeof serviceSupabase.rpc !== 'function') {
+		return {
+			ok: false,
+			status: 503,
+			body: { error: 'Owner invitations are temporarily unavailable.' }
+		};
+	}
+
+	const groupName = String(group?.name || '').trim();
+	const envelope = verifyOwnerInviteEnvelope(inviteToken, {
+		groupId: group.id,
+		groupSlug: group.slug,
+		userEmail: user.email,
+		now,
+		secretOverride,
+		ttlSecondsOverride
+	});
+	if (!envelope.ok) {
+		return {
+			ok: false,
+			status: 403,
+			body: {
+				error: 'Invitation is invalid or expired.',
+				code: envelope.reason,
+				canRenew: false,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	const nowSeconds = Math.floor(now / 1000);
+	const effectiveNowEpoch = envelope.isTokenExpired
+		? Math.max(nowSeconds, envelope.expiresAt)
+		: nowSeconds;
+
+	const { data: rpcData, error: rpcErr } = await serviceSupabase.rpc('redeem_group_owner_invite', {
+		target_invite_id: envelope.inviteId,
+		target_group_id: group.id,
+		redeemer_user_id: user.id,
+		redeemer_email: normalizeEmail(user.email),
+		supplied_nonce: envelope.nonce,
+		now_epoch: effectiveNowEpoch
+	});
+	if (rpcErr) {
+		console.error('Atomic owner invite redemption failed:', rpcErr);
+		return {
+			ok: false,
+			status: 503,
+			body: {
+				error: 'Owner invitations are temporarily unavailable.',
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	const row = unwrapRpcSingleRow(rpcData);
+	if (!row || typeof row.status !== 'string') {
+		return {
+			ok: false,
+			status: 503,
+			body: {
+				error: 'Owner invitations are temporarily unavailable.',
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	if (row.status === 'redeemed') {
+		return {
+			ok: true,
+			status: 200,
+			body: {
+				ok: true,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	if (row.status === 'group_not_found') {
+		return {
+			ok: false,
+			status: 404,
+			body: { error: 'Group not found' }
+		};
+	}
+
+	if (row.status === 'invite_expired') {
+		return {
+			ok: false,
+			status: 403,
+			body: {
+				error: 'Invitation has expired.',
+				code: 'invite_expired',
+				canRenew: row.can_renew === true,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	if (row.status === 'invite_consumed') {
+		return {
+			ok: false,
+			status: 403,
+			body: {
+				error: 'This co-owner invitation has already been used.',
+				code: 'invite_consumed',
+				canRenew: false,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	if (row.status === 'invite_revoked') {
+		return {
+			ok: false,
+			status: 403,
+			body: {
+				error: 'This co-owner invitation is no longer active.',
+				code: 'invite_revoked',
+				canRenew: false,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	if (row.status === 'invite_superseded') {
+		return {
+			ok: false,
+			status: 403,
+			body: {
+				error: 'A newer co-owner invitation link has been issued.',
+				code: 'invite_superseded',
+				canRenew: false,
+				slug: group.slug,
+				groupName
+			}
+		};
+	}
+
+	return {
+		ok: false,
+		status: 403,
+		body: {
+			error: 'Invitation is invalid or expired.',
+			code: row.status,
+			canRenew: false,
+			slug: group.slug,
+			groupName
+		}
 	};
 }
 
