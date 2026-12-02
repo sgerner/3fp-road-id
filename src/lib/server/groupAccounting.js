@@ -389,6 +389,18 @@ function requireGroupCurrency(value, groupCurrency) {
 	return baseCurrency;
 }
 
+const MATCHABLE_ENTRY_SELECT =
+	'id,entry_date,amount_cents,currency,status,lines:group_accounting_lines(account_id,debit_cents,credit_cents)';
+
+function hasBlockedFeedProviderStatus(item) {
+	return Boolean(
+		item?.provider_correction_pending ||
+		['pending', 'void', 'cancelled', 'failed', 'reversed', 'blocked'].includes(
+			item?.provider_status
+		)
+	);
+}
+
 function feedAccountForMatchedEntry(item, entry, accounts, requestedAccountId = '') {
 	const expectedAmount = Number(item.amount_cents);
 	const matchingLines = (entry.lines ?? []).filter((line) => {
@@ -411,6 +423,87 @@ function feedAccountForMatchedEntry(item, entry, accounts, requestedAccountId = 
 	return matchingLines[0].account_id;
 }
 
+/**
+ * @param {any} auth
+ * @param {any} item
+ * @param {any[]} accounts
+ * @param {Record<string, any>} [options]
+ */
+async function confirmFeedItemEntryMatch(
+	auth,
+	item,
+	accounts,
+	{
+		entry = null,
+		entryId = '',
+		accountId = '',
+		updatePatch = {},
+		validateCategory = false,
+		statusFilter = ['needs_review', 'matched'],
+		checkExistingMatch = false,
+		auditMatch = false,
+		unpostedMessage = 'Only posted transactions can be matched.',
+		amountMismatchMessage = 'Matched transactions must have the same amount.',
+		currencyMismatchMessage = 'Matched transactions must use the same currency.'
+	} = {}
+) {
+	let resolvedEntry = entry;
+	if (!resolvedEntry && entryId) {
+		const { data, error } = await auth.serviceSupabase
+			.from('group_accounting_entries')
+			.select(MATCHABLE_ENTRY_SELECT)
+			.eq('group_id', auth.group.id)
+			.eq('id', entryId)
+			.maybeSingle();
+		if (error) throw new Error(error.message);
+		resolvedEntry = data;
+	}
+	if (!resolvedEntry || resolvedEntry.status !== 'posted') throw new Error(unpostedMessage);
+	if (
+		Math.abs(Number(resolvedEntry.amount_cents || 0)) !== Math.abs(Number(item.amount_cents || 0))
+	) {
+		throw new Error(amountMismatchMessage);
+	}
+	if (normalizeCurrency(resolvedEntry.currency) !== normalizeCurrency(item.currency)) {
+		throw new Error(currencyMismatchMessage);
+	}
+	const matchedAccountId = feedAccountForMatchedEntry(item, resolvedEntry, accounts, accountId);
+	if (
+		validateCategory &&
+		updatePatch.suggested_account_id &&
+		!accounts.some((account) => account.id === updatePatch.suggested_account_id)
+	) {
+		throw new Error('Choose a valid category.');
+	}
+	if (checkExistingMatch) {
+		const { data: existingMatch, error: existingMatchError } = await auth.serviceSupabase
+			.from('group_accounting_bank_feed_items')
+			.select('id')
+			.eq('group_id', auth.group.id)
+			.eq('matched_entry_id', resolvedEntry.id)
+			.eq('account_id', matchedAccountId)
+			.neq('id', item.id)
+			.in('status', ['matched', 'posted'])
+			.maybeSingle();
+		if (existingMatchError) throw new Error(existingMatchError.message);
+		if (existingMatch)
+			throw new Error('That transaction is already matched to another bank import.');
+	}
+	let updateQuery = auth.serviceSupabase
+		.from('group_accounting_bank_feed_items')
+		.update({ status: 'posted', account_id: matchedAccountId, ...updatePatch })
+		.eq('group_id', auth.group.id)
+		.eq('id', item.id);
+	if (statusFilter?.length) updateQuery = updateQuery.in('status', statusFilter);
+	const { error: updateError } = await updateQuery;
+	if (updateError) throw new Error(updateError.message);
+	if (auditMatch) {
+		await auditEvent(auth, 'match', 'bank_feed_item', item.id, item, {
+			matched_entry_id: resolvedEntry.id
+		});
+	}
+}
+
 function normalizeVisibility(value = {}) {
 	return {
 		activity: value.activity !== false,
@@ -419,6 +512,16 @@ function normalizeVisibility(value = {}) {
 		cash: value.cash !== false,
 		notes: value.notes !== false
 	};
+}
+
+function visibilityFromFormData(formData) {
+	return normalizeVisibility({
+		activity: formData.get('showActivity') === 'on',
+		position: formData.get('showPosition') === 'on',
+		budgets: formData.get('showBudgets') === 'on',
+		cash: formData.get('showCash') === 'on',
+		notes: formData.get('showNotes') === 'on'
+	});
 }
 
 async function auditEvent(
@@ -1351,50 +1454,23 @@ export async function postFeedItem(auth, formData) {
 		.maybeSingle();
 	if (error) throw new Error(error.message);
 	if (!item) throw new Error('Bank activity not found.');
-	if (
-		item.provider_correction_pending ||
-		['pending', 'void', 'cancelled', 'failed', 'reversed', 'blocked'].includes(item.provider_status)
-	)
+	if (hasBlockedFeedProviderStatus(item)) {
 		throw new Error('Review the provider status or correction before posting this activity.');
+	}
 	if (!['needs_review', 'matched'].includes(item.status)) {
 		throw new Error('This bank activity has already been handled.');
 	}
 	requireGroupCurrency(item.currency, settings.currency);
 	if (item.matched_entry_id) {
-		const { data: matchedEntry, error: matchedEntryError } = await auth.serviceSupabase
-			.from('group_accounting_entries')
-			.select(
-				'id,entry_date,amount_cents,currency,status,lines:group_accounting_lines(account_id,debit_cents,credit_cents)'
-			)
-			.eq('group_id', auth.group.id)
-			.eq('id', item.matched_entry_id)
-			.maybeSingle();
-		if (matchedEntryError) throw new Error(matchedEntryError.message);
-		if (!matchedEntry || matchedEntry.status !== 'posted') {
-			throw new Error('The matched transaction is no longer available. Choose another match.');
-		}
-		if (Math.abs(Number(matchedEntry.amount_cents)) !== Math.abs(Number(item.amount_cents))) {
-			throw new Error('Matched transactions must have the same amount.');
-		}
-		if (normalizeCurrency(matchedEntry.currency) !== normalizeCurrency(item.currency)) {
-			throw new Error('Matched transactions must use the same currency.');
-		}
-		const matchedAccountId = feedAccountForMatchedEntry(item, matchedEntry, accounts, accountId);
-		const suggestedAccount = categoryAccountId || item.suggested_account_id;
-		if (suggestedAccount && !accounts.some((account) => account.id === suggestedAccount)) {
-			throw new Error('Choose a valid category.');
-		}
-		const { error: confirmError } = await auth.serviceSupabase
-			.from('group_accounting_bank_feed_items')
-			.update({
-				status: 'posted',
-				account_id: matchedAccountId,
-				suggested_account_id: suggestedAccount
-			})
-			.eq('group_id', auth.group.id)
-			.eq('id', item.id)
-			.in('status', ['needs_review', 'matched']);
-		if (confirmError) throw new Error(confirmError.message);
+		await confirmFeedItemEntryMatch(auth, item, accounts, {
+			entryId: item.matched_entry_id,
+			accountId,
+			updatePatch: { suggested_account_id: categoryAccountId || item.suggested_account_id },
+			validateCategory: true,
+			unpostedMessage: 'The matched transaction is no longer available. Choose another match.',
+			amountMismatchMessage: 'Matched transactions must have the same amount.',
+			currencyMismatchMessage: 'Matched transactions must use the same currency.'
+		});
 		return;
 	}
 	const amount = Number(item.amount_cents || 0);
@@ -1420,35 +1496,22 @@ export async function postFeedItem(auth, formData) {
 	const entryLines = buildBankFeedEntryLines(amount, cashAccount.id, categoryAccount);
 	const { data: existingEntry, error: existingEntryError } = await auth.serviceSupabase
 		.from('group_accounting_entries')
-		.select(
-			'id,entry_date,amount_cents,currency,status,lines:group_accounting_lines(account_id,debit_cents,credit_cents)'
-		)
+		.select(MATCHABLE_ENTRY_SELECT)
 		.eq('group_id', auth.group.id)
 		.eq('source', 'bank_feed')
 		.eq('source_id', item.id)
 		.maybeSingle();
 	if (existingEntryError) throw new Error(existingEntryError.message);
 	if (existingEntry) {
-		if (existingEntry.status !== 'posted')
-			throw new Error('The existing transaction is not posted.');
-		if (Math.abs(Number(existingEntry.amount_cents)) !== amountCents) {
-			throw new Error('The existing transaction has a different amount.');
-		}
-		if (normalizeCurrency(existingEntry.currency) !== normalizeCurrency(item.currency)) {
-			throw new Error('The existing transaction uses a different currency.');
-		}
-		const matchedAccountId = feedAccountForMatchedEntry(item, existingEntry, accounts, accountId);
-		const { error: existingUpdateError } = await auth.serviceSupabase
-			.from('group_accounting_bank_feed_items')
-			.update({
-				status: 'posted',
-				matched_entry_id: existingEntry.id,
-				account_id: matchedAccountId,
-				suggested_account_id: categoryAccountId
-			})
-			.eq('group_id', auth.group.id)
-			.eq('id', item.id);
-		if (existingUpdateError) throw new Error(existingUpdateError.message);
+		await confirmFeedItemEntryMatch(auth, item, accounts, {
+			entry: existingEntry,
+			accountId,
+			updatePatch: { matched_entry_id: existingEntry.id, suggested_account_id: categoryAccountId },
+			statusFilter: null,
+			unpostedMessage: 'The existing transaction is not posted.',
+			amountMismatchMessage: 'The existing transaction has a different amount.',
+			currencyMismatchMessage: 'The existing transaction uses a different currency.'
+		});
 		return;
 	}
 	const entry = await insertBalancedEntry(
@@ -1496,9 +1559,7 @@ export async function matchFeedItemToEntry(auth, formData) {
 			.maybeSingle(),
 		auth.serviceSupabase
 			.from('group_accounting_entries')
-			.select(
-				'id,entry_date,amount_cents,currency,status,lines:group_accounting_lines(account_id,debit_cents,credit_cents)'
-			)
+			.select(MATCHABLE_ENTRY_SELECT)
 			.eq('group_id', auth.group.id)
 			.eq('id', entryId)
 			.maybeSingle()
@@ -1512,36 +1573,17 @@ export async function matchFeedItemToEntry(auth, formData) {
 	}
 	requireGroupCurrency(item.currency, settings.currency);
 	requireGroupCurrency(entry.currency, settings.currency);
-	if (entry.status !== 'posted') throw new Error('Only posted transactions can be matched.');
-	if (Math.abs(Number(entry.amount_cents || 0)) !== Math.abs(Number(item.amount_cents || 0))) {
-		throw new Error('Matched transactions must have the same amount.');
-	}
-	const matchedAccountId = feedAccountForMatchedEntry(item, entry, accounts, accountId);
-	const { data: existingMatch, error: existingMatchError } = await auth.serviceSupabase
-		.from('group_accounting_bank_feed_items')
-		.select('id')
-		.eq('group_id', auth.group.id)
-		.eq('matched_entry_id', entry.id)
-		.eq('account_id', matchedAccountId)
-		.neq('id', item.id)
-		.in('status', ['matched', 'posted'])
-		.maybeSingle();
-	if (existingMatchError) throw new Error(existingMatchError.message);
-	if (existingMatch) throw new Error('That transaction is already matched to another bank import.');
-	const { error } = await auth.serviceSupabase
-		.from('group_accounting_bank_feed_items')
-		.update({
-			status: 'posted',
+	await confirmFeedItemEntryMatch(auth, item, accounts, {
+		entry,
+		accountId,
+		updatePatch: {
 			matched_entry_id: entry.id,
-			account_id: matchedAccountId,
 			match_confidence: 1,
 			match_reason: 'Matched manually during bank review'
-		})
-		.eq('group_id', auth.group.id)
-		.eq('id', item.id)
-		.in('status', ['needs_review', 'matched']);
-	if (error) throw new Error(error.message);
-	await auditEvent(auth, 'match', 'bank_feed_item', item.id, item, { matched_entry_id: entry.id });
+		},
+		checkExistingMatch: true,
+		auditMatch: true
+	});
 }
 
 export async function ignoreFeedItem(auth, formData) {
@@ -1700,13 +1742,7 @@ export async function saveSettings(auth, formData) {
 	) {
 		throw new Error('Choose a fiscal year start month from 1 to 12.');
 	}
-	const visibility = normalizeVisibility({
-		activity: formData.get('showActivity') === 'on',
-		position: formData.get('showPosition') === 'on',
-		budgets: formData.get('showBudgets') === 'on',
-		cash: formData.get('showCash') === 'on',
-		notes: formData.get('showNotes') === 'on'
-	});
+	const visibility = visibilityFromFormData(formData);
 	const { error } = await auth.serviceSupabase
 		.from('group_accounting_settings')
 		.update({
@@ -1942,11 +1978,7 @@ export async function loadAccountingDashboard(auth, url) {
 			.range(fromRow, toRow)
 	);
 	const reconciliationFeedItems = reconciliationFeedRows.filter(
-		(item) =>
-			!item.provider_correction_pending &&
-			!['pending', 'void', 'cancelled', 'failed', 'reversed', 'blocked'].includes(
-				item.provider_status
-			)
+		(item) => !hasBlockedFeedProviderStatus(item)
 	);
 
 	const reconciliationEntries = await fetchAllRows((fromRow, toRow) =>
@@ -2101,13 +2133,7 @@ export async function publishSnapshot(auth, formData) {
 		throw new Error('Public accounting reports are disabled for this group.');
 	}
 	const report = await buildAccountingReport(auth.serviceSupabase, auth.group.id, { from, to });
-	const visibility = normalizeVisibility({
-		activity: formData.get('showActivity') === 'on',
-		position: formData.get('showPosition') === 'on',
-		budgets: formData.get('showBudgets') === 'on',
-		cash: formData.get('showCash') === 'on',
-		notes: formData.get('showNotes') === 'on'
-	});
+	const visibility = visibilityFromFormData(formData);
 	let budgets = [];
 	if (visibility.budgets) {
 		const { data, error: budgetsError } = await auth.serviceSupabase
@@ -2345,13 +2371,7 @@ export async function autoMatchFeedItems(auth) {
 
 	const updates = [];
 	for (const item of feedItems) {
-		if (
-			item.provider_correction_pending ||
-			['pending', 'void', 'cancelled', 'failed', 'reversed', 'blocked'].includes(
-				item.provider_status
-			)
-		)
-			continue;
+		if (hasBlockedFeedProviderStatus(item)) continue;
 		const amount = Number(item.amount_cents);
 		if (!Number.isSafeInteger(amount) || amount === 0) continue;
 		const itemCurrency = normalizeCurrency(item.currency);

@@ -14,6 +14,12 @@
 		isSafeInternalPath,
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
+	import {
+		clearMembershipHandoff,
+		consumeMembershipContactHandoff,
+		extractMembershipSlugFromPath,
+		stashMembershipContactHandoff
+	} from '#lib/groups/membershipHandoff';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
@@ -592,54 +598,79 @@
 		mobileLoginTurnstile?.clearError();
 		desktopLoginTurnstile?.clearError();
 		const intent = activeLoginIntent;
-		await turnstileControl.submit({
-			validate: () => {
-				void initSession();
-				if (honeypot.trim()) {
-					error = 'Invalid submission.';
-					return false;
-				}
-				if (!emailValid) {
-					error = 'Enter a valid email address.';
-					return false;
-				}
-				return true;
-			},
-			onSubmit: async (turnstileToken) => {
-				try {
-					let rt = '/';
-					if (typeof window !== 'undefined') {
-						const currentUrl = new URL(window.location.href);
-						const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname);
-						const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
-						rt =
-							currentUrl.searchParams.get('auth') === 'required' &&
-							isSafeInternalPath(requestedReturnTo)
-								? requestedReturnTo
-								: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
+		let loginSucceeded = false;
+		let targetMembershipSlug = extractMembershipSlugFromPath(
+			intent?.returnTo || page?.url?.pathname || ''
+		);
+		try {
+			await turnstileControl.submit({
+				validate: () => {
+					void initSession();
+					if (honeypot.trim()) {
+						error = 'Invalid submission.';
+						return false;
 					}
-					const res = await fetch('/api/v1/auth/login', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							email,
-							createProfile: true,
-							returnTo: intent?.returnTo ?? rt,
-							honeypot,
-							turnstileToken
-						})
-					});
-					if (!res.ok) {
-						const j = await res.json().catch(() => ({}));
-						throw new Error(j.error || 'Failed to send magic link');
+					if (!emailValid) {
+						error = 'Enter a valid email address.';
+						return false;
 					}
-					success = `We sent a login link to ${email}.`;
-					honeypot = '';
-				} catch (err) {
-					error = err.message || 'Login failed.';
+					return true;
+				},
+				onSubmit: async (turnstileToken) => {
+					try {
+						let rt = '/';
+						if (typeof window !== 'undefined') {
+							const currentUrl = new URL(window.location.href);
+							const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname);
+							const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
+							rt =
+								currentUrl.searchParams.get('auth') === 'required' &&
+								isSafeInternalPath(requestedReturnTo)
+									? requestedReturnTo
+									: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
+						}
+						const finalReturnTo = intent?.returnTo ?? rt;
+						targetMembershipSlug =
+							extractMembershipSlugFromPath(finalReturnTo) || targetMembershipSlug;
+						const res = await fetch('/api/v1/auth/login', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								email,
+								createProfile: true,
+								returnTo: finalReturnTo,
+								honeypot,
+								turnstileToken
+							})
+						});
+						if (!res.ok) {
+							const j = await res.json().catch(() => ({}));
+							throw new Error(j.error || 'Failed to send magic link');
+						}
+						if (targetMembershipSlug) {
+							const stashed = consumeMembershipContactHandoff(targetMembershipSlug, {
+								consume: false
+							});
+							if (stashed) {
+								stashMembershipContactHandoff(targetMembershipSlug, {
+									...stashed,
+									authEmail: email
+								});
+							}
+						}
+						loginSucceeded = true;
+						success = `We sent a login link to ${email}.`;
+						honeypot = '';
+					} catch (err) {
+						error = err.message || 'Login failed.';
+					}
 				}
+			});
+		} finally {
+			if (!loginSucceeded && targetMembershipSlug) {
+				clearMembershipHandoff(targetMembershipSlug);
 			}
-		});
+		}
 	}
 
 	async function doLogout() {

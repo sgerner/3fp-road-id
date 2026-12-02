@@ -6,8 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
+import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
-	buildGroupNewsPreviewText,
 	buildGroupUpdateEmailSnapshot,
 	countGroupUpdateEmailRecipients,
 	listGroupUpdateEmailRecipients,
@@ -379,6 +379,7 @@ test('editor, management route, and public archive templates enforce visibility,
 	const archiveHelperSource = readRepoFile('src/lib/server/groupNewsArchive.js');
 	const archiveServerSource = readRepoFile('src/routes/groups/[slug]/news/+page.server.js');
 	const archivePageSource = readRepoFile('src/routes/groups/[slug]/news/+page.svelte');
+	const archiveViewSource = readRepoFile('src/lib/components/groups/GroupNewsArchiveView.svelte');
 
 	// Visibility switch is non-inverted, optional summary field is exposed, and audience statuses submit
 	assert.doesNotMatch(editorSource, /checked=\{!formIsPrivate\}/);
@@ -421,9 +422,15 @@ test('editor, management route, and public archive templates enforce visibility,
 	assert.doesNotMatch(archiveServerSource, /listPublishedGroupNewsPosts/);
 	assert.match(archivePageSource, /method="GET"/);
 	assert.match(archivePageSource, /name="q"/);
-	assert.match(archivePageSource, /aria-label="Updates archive pages"/);
-	assert.match(archivePageSource, /\{#if detail\}[\s\S]*?\{@html detail\.bodyHtml\}/);
+	assert.match(archivePageSource, /<GroupNewsArchiveView[\s\S]*?variant="group"/);
+	assert.match(archiveViewSource, /aria-label="Updates archive pages"/);
+	assert.match(archiveViewSource, /\{#if detail\}[\s\S]*?\{@html detail\.bodyHtml\}/);
 	assert.doesNotMatch(archivePageSource, /\brounded-/);
+	const groupVariantMarkup = archiveViewSource.slice(
+		archiveViewSource.indexOf('{:else if visiblePosts.length}'),
+		archiveViewSource.indexOf('<style>')
+	);
+	assert.doesNotMatch(groupVariantMarkup, /\brounded-/);
 });
 
 /**
