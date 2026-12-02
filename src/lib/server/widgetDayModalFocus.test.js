@@ -1214,6 +1214,20 @@ test('standalone /ride/widget/frame restores focus to visible Calendar view or #
 		await dayMoreBtn.focus();
 		await dayMoreBtn.press('Enter');
 		await page.locator('dialog[open] button.modal-close').waitFor({ state: 'visible' });
+		await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			const close = dialog?.querySelector('button.modal-close');
+			const trigger = document.querySelector('.calendar-table button.more');
+			if (!(close instanceof HTMLButtonElement) || !(trigger instanceof HTMLButtonElement)) {
+				throw new Error('Missing Calendar dialog controls');
+			}
+			return new Promise((resolve) => {
+				dialog?.addEventListener('close', () => resolve(undefined), { once: true });
+				close.click();
+				trigger.click();
+			});
+		});
+		await page.locator('dialog[open] button.modal-close').waitFor({ state: 'visible' });
 		await page.setViewportSize({ width: 320, height: 256 });
 		await page.evaluate(() => {
 			const cal = document.querySelector('.calendar-wrap');

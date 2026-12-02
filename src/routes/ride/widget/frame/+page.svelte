@@ -291,14 +291,11 @@
 	}
 
 	function closeDayModal() {
-		if (dayDialog?.open) {
-			dayDialog.close();
-		}
-		handleDayModalClose();
+		dayDialog?.close();
 	}
 
 	function handleDayModalClose() {
-		if (!dayModal.open && !dayModalTrigger) return;
+		if (dayDialog?.open || (!dayModal.open && !dayModalTrigger)) return;
 		const trigger = dayModalTrigger;
 		dayModalTrigger = null;
 		flushSync(() => {
