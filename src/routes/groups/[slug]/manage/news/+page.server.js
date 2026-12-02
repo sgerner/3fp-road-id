@@ -1,23 +1,29 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { fail } from '@sveltejs/kit';
 import {
 	GROUP_UPDATE_EMAIL_AUDIENCE_STATUSES,
 	countGroupUpdateEmailRecipients,
-	ensureUniqueGroupNewsSlug,
 	getGroupNewsPostBySlug,
 	getGroupNewsIntent,
 	getGroupNewsPostById,
 	getGroupNewsPostId,
 	getGroupNewsClient,
 	getGroupNewsServiceClient,
+	isGroupNewsPublished,
 	listGroupNewsPostsForManagement,
 	normalizeGroupUpdateEmailAudienceStatuses,
 	normalizeGroupNewsPayload,
 	queueGroupUpdateEmailBatch,
 	requireGroupNewsManager,
+	resolveGroupNewsPostSlug,
 	toGroupNewsFormValues
 } from '#lib/server/groupNews';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
+
+function safeTrim(value) {
+	if (value === null || value === undefined) return '';
+	return String(value).trim();
+}
 
 export const load = async ({ parent, cookies, url }) => {
 	const parentData = await parent();
@@ -70,20 +76,41 @@ export const load = async ({ parent, cookies, url }) => {
 };
 
 export const actions = {
-	default: async ({ request, cookies, params, url }) => {
+	default: async ({ request, cookies, params }) => {
+		let fallbackValues = null;
+		let fallbackEditingSlug = '';
+		let fallbackEmailMembers = false;
+		let fallbackAudienceStatuses = ['active'];
+
 		try {
 			const { user, supabase, group } = await requireGroupNewsManager(cookies, params.slug);
 			const serviceSupabase = getGroupNewsServiceClient();
 			const formData = await request.formData();
 			const intent = getGroupNewsIntent(formData);
 			const postId = getGroupNewsPostId(formData);
+			const activeEditSlug = safeTrim(formData.get('activeEditSlug'));
 			const shouldEmailMembers = formData.get('emailMembers') === 'on';
 			const emailAudienceStatuses = normalizeGroupUpdateEmailAudienceStatuses(
 				formData.getAll('emailAudienceStatuses')
 			);
+			const rawIsPrivate = safeTrim(formData.get('isPrivate')).toLowerCase();
+
+			fallbackEmailMembers = shouldEmailMembers;
+			fallbackAudienceStatuses = emailAudienceStatuses;
+			fallbackValues = {
+				postId: postId || '',
+				title: safeTrim(formData.get('title')),
+				slug: safeTrim(formData.get('slug')),
+				summary: safeTrim(formData.get('summary')),
+				bodyMarkdown: safeTrim(formData.get('bodyMarkdown')),
+				isPrivate: rawIsPrivate === 'on' || rawIsPrivate === 'true' || rawIsPrivate === '1',
+				emailAudienceStatuses
+			};
+
 			const existing = postId
 				? await getGroupNewsPostById(supabase, group.id, postId, { includeDrafts: true })
 				: null;
+			fallbackEditingSlug = existing?.slug || activeEditSlug || '';
 
 			if (intent === 'delete') {
 				if (!existing) {
@@ -106,21 +133,45 @@ export const actions = {
 				}
 
 				invalidateGroupSnapshotCache({ groupId: group.id, slug: group.slug });
-				throw redirect(303, `/groups/${group.slug}/manage/news`);
+
+				const keepEditingOtherPost = Boolean(activeEditSlug && activeEditSlug !== existing.slug);
+				const preservedPost = keepEditingOtherPost
+					? await getGroupNewsPostBySlug(supabase, group.id, activeEditSlug, {
+							includeDrafts: true
+						})
+					: null;
+
+				return {
+					success: true,
+					intent: 'delete',
+					deletedPostId: existing.id,
+					deletedSlug: existing.slug,
+					deletedTitle: existing.title,
+					noticeTitle: 'Update deleted',
+					noticeMessage: `“${existing.title}” was permanently deleted.`,
+					editingSlug: preservedPost?.slug || '',
+					values: preservedPost ? toGroupNewsFormValues(preservedPost) : null,
+					emailMembers: false,
+					emailAudienceStatuses: ['active']
+				};
 			}
 
 			const payload = normalizeGroupNewsPayload(formData);
-			const slug = await ensureUniqueGroupNewsSlug(
-				supabase,
-				group.id,
-				payload.slug || payload.title,
-				existing?.id
-			);
+			const wasPublished = isGroupNewsPublished(existing);
+			const slug = await resolveGroupNewsPostSlug(supabase, {
+				groupId: group.id,
+				existingPost: existing,
+				requestedSlug: payload.slug,
+				title: payload.title
+			});
 			const nowIso = new Date().toISOString();
 			const nextPublishedAt = intent === 'publish' ? existing?.published_at || nowIso : null;
 
+			/** @type {any} */
+			let savedPost = null;
+
 			if (existing) {
-				const { error: updateError } = await supabase
+				const { data: updatedRow, error: updateError } = await supabase
 					.from('group_news_posts')
 					.update({
 						...payload,
@@ -129,7 +180,9 @@ export const actions = {
 						updated_by_user_id: user.id,
 						updated_at: nowIso
 					})
-					.eq('id', existing.id);
+					.eq('id', existing.id)
+					.select('*')
+					.single();
 
 				if (updateError) {
 					return fail(400, {
@@ -137,26 +190,32 @@ export const actions = {
 						values: {
 							postId: existing.id,
 							title: payload.title,
-							slug: payload.slug,
+							slug: existing.slug,
 							summary: payload.summary ?? '',
 							bodyMarkdown: payload.body_markdown,
 							isPrivate: Boolean(payload.is_private),
 							emailAudienceStatuses
 						},
 						editingSlug: existing.slug,
-						emailMembers: shouldEmailMembers
+						emailMembers: shouldEmailMembers,
+						emailAudienceStatuses
 					});
 				}
+				savedPost = updatedRow;
 			} else {
-				const { error: insertError } = await supabase.from('group_news_posts').insert({
-					...payload,
-					group_id: group.id,
-					slug,
-					published_at: nextPublishedAt,
-					created_by_user_id: user.id,
-					updated_by_user_id: user.id,
-					updated_at: nowIso
-				});
+				const { data: insertedRow, error: insertError } = await supabase
+					.from('group_news_posts')
+					.insert({
+						...payload,
+						group_id: group.id,
+						slug,
+						published_at: nextPublishedAt,
+						created_by_user_id: user.id,
+						updated_by_user_id: user.id,
+						updated_at: nowIso
+					})
+					.select('*')
+					.single();
 
 				if (insertError) {
 					return fail(400, {
@@ -170,48 +229,43 @@ export const actions = {
 							isPrivate: Boolean(payload.is_private),
 							emailAudienceStatuses
 						},
-						emailMembers: shouldEmailMembers
+						emailMembers: shouldEmailMembers,
+						emailAudienceStatuses
 					});
 				}
+				savedPost = insertedRow;
 			}
 
 			invalidateGroupSnapshotCache({ groupId: group.id, slug: group.slug });
+
+			const savedValues = {
+				...toGroupNewsFormValues(savedPost),
+				emailAudienceStatuses
+			};
+			let queuedEmailCount = 0;
 
 			if (intent === 'publish' && shouldEmailMembers) {
 				if (!serviceSupabase) {
 					return fail(500, {
 						error: 'Update saved, but the email queue is not configured in this environment.',
-						values: {
-							postId: existing?.id || '',
-							title: payload.title,
-							slug,
-							summary: payload.summary ?? '',
-							bodyMarkdown: payload.body_markdown,
-							isPrivate: Boolean(payload.is_private),
-							emailAudienceStatuses
-						},
+						values: savedValues,
 						editingSlug: slug,
-						emailMembers: true
+						emailMembers: true,
+						emailAudienceStatuses
 					});
 				}
 
-				const publishedPost = await getGroupNewsPostBySlug(serviceSupabase, group.id, slug, {
-					includeDrafts: true
-				});
+				const publishedPost =
+					(await getGroupNewsPostBySlug(serviceSupabase, group.id, slug, {
+						includeDrafts: true
+					})) ?? savedPost;
 				if (!publishedPost) {
 					return fail(500, {
 						error: 'Update saved, but the published version could not be loaded for email.',
-						values: {
-							postId: existing?.id || '',
-							title: payload.title,
-							slug,
-							summary: payload.summary ?? '',
-							bodyMarkdown: payload.body_markdown,
-							isPrivate: Boolean(payload.is_private),
-							emailAudienceStatuses
-						},
+						values: savedValues,
 						editingSlug: slug,
-						emailMembers: true
+						emailMembers: true,
+						emailAudienceStatuses
 					});
 				}
 
@@ -228,43 +282,75 @@ export const actions = {
 							error:
 								'This update was published, but there are no matching members with email addresses to send to.',
 							values: {
-								postId: publishedPost.id,
-								title: payload.title,
-								slug,
-								summary: payload.summary ?? '',
-								bodyMarkdown: payload.body_markdown,
-								isPrivate: Boolean(payload.is_private),
+								...toGroupNewsFormValues(publishedPost),
 								emailAudienceStatuses
 							},
 							editingSlug: slug,
-							emailMembers: true
+							emailMembers: true,
+							emailAudienceStatuses
 						});
 					}
+					queuedEmailCount = queued.queuedCount;
 				} catch (queueError) {
 					return fail(500, {
 						error: queueError?.message || 'Update saved, but member emails could not be queued.',
 						values: {
-							postId: publishedPost.id,
-							title: payload.title,
-							slug,
-							summary: payload.summary ?? '',
-							bodyMarkdown: payload.body_markdown,
-							isPrivate: Boolean(payload.is_private),
+							...toGroupNewsFormValues(publishedPost),
 							emailAudienceStatuses
 						},
 						editingSlug: slug,
-						emailMembers: true
+						emailMembers: true,
+						emailAudienceStatuses
 					});
 				}
 			}
 
-			throw redirect(303, `/groups/${group.slug}/manage/news?edit=${encodeURIComponent(slug)}`);
+			let noticeTitle = 'Draft saved';
+			let noticeMessage = 'Your draft update has been saved.';
+
+			if (intent === 'save_draft') {
+				if (wasPublished) {
+					noticeTitle = 'Unpublished to draft';
+					noticeMessage = 'This update is now a draft and hidden from public pages.';
+				}
+			} else {
+				noticeTitle = payload.is_private
+					? 'Private update saved'
+					: wasPublished
+						? 'Published update saved'
+						: 'Update published';
+				const visibilityCopy = payload.is_private
+					? 'Saved privately and hidden from public pages.'
+					: 'Live on your group updates archive.';
+				const emailCopy =
+					queuedEmailCount > 0
+						? ` Queued email delivery to ${queuedEmailCount} ${queuedEmailCount === 1 ? 'member' : 'members'}.`
+						: '';
+				noticeMessage = `${visibilityCopy}${emailCopy}`;
+			}
+
+			return {
+				success: true,
+				intent,
+				editingSlug: slug,
+				post: {
+					...savedPost,
+					is_published: isGroupNewsPublished(savedPost)
+				},
+				values: savedValues,
+				emailMembers: false,
+				emailAudienceStatuses,
+				queuedEmailCount,
+				noticeTitle,
+				noticeMessage
+			};
 		} catch (actionError) {
-			if (actionError?.status === 303) throw actionError;
 			return fail(actionError?.status || 400, {
 				error: actionError?.body?.message || actionError?.message || 'Unable to save update.',
-				emailMembers: false,
-				emailAudienceStatuses: ['active']
+				...(fallbackValues ? { values: fallbackValues } : {}),
+				...(fallbackEditingSlug ? { editingSlug: fallbackEditingSlug } : {}),
+				emailMembers: fallbackEmailMembers,
+				emailAudienceStatuses: fallbackAudienceStatuses
 			});
 		}
 	}

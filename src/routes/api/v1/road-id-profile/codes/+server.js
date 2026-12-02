@@ -49,6 +49,15 @@ export async function POST(event) {
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
 		return json({ error: 'Invalid request body.' }, { status: 400 });
 	}
+	const foreignUserTarget = [body.user_id, body.profile_id, body.claimant_user_id].find(
+		(candidate) => candidate !== undefined && candidate !== null && candidate !== user.id
+	);
+	if (foreignUserTarget !== undefined) {
+		return json(
+			{ error: 'You can only claim bracelet codes for your own profile.' },
+			{ status: 403 }
+		);
+	}
 
 	const serviceSupabase = createServiceSupabaseClient();
 	const result = await claimRoadIdCodeForUser({

@@ -55,6 +55,7 @@ function createAssistantStore() {
 		if (!pageConfig?.mode) return null;
 		const defaults = getContextualModeDefaults(pageConfig.mode, {
 			pathname,
+			categorySlug: pageConfig.categorySlug,
 			categoryName: pageConfig.categoryName,
 			articleTitle: pageConfig.articleTitle,
 			topic: pageConfig.topic,

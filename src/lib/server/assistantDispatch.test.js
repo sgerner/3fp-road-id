@@ -4,20 +4,31 @@ import { json } from '@sveltejs/kit';
 import {
 	buildSafetyReportDispatchBody,
 	dispatchContextualAssistantRequest,
+	inferLearnCategorySlug,
 	MODE_MAX_BYTES,
 	resolveAssistantDispatch,
 	sanitizeDispatchMessages
 } from './assistantDispatch.js';
 import {
+	buildAssistantBaseStorageKey,
+	buildAssistantLocationStorageKey,
+	buildAssistantStorageKey,
+	buildModeRequestBody,
 	buildSafetyReportPrompts,
 	getContextualModeDefaults,
 	getDiscoveryConfigForPathname,
 	matchSafetyReportTemplates,
+	mergeInFlightTurnForKey,
+	normalizeAssistantActorKey,
+	resolveInFlightLocationHint,
+	resolveInFlightTurnCompletion,
 	rideDraftFingerprint,
 	summarizeRideDraft,
 	verifyAppliedFingerprint,
 	verifyBaseFingerprint
 } from '#lib/ai/assistantHelpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
 
 function createMockEvent({
 	pathname = '/api/ai/assistant',
@@ -525,4 +536,545 @@ test('mode metadata and report template matching cover standard pages and campai
 	const matched = matchSafetyReportTemplates(mockReport, 'What works for safe passing?');
 	assert.equal(matched.length, 1);
 	assert.equal(matched[0].assetId, 'asset-pass-1');
+});
+
+test('buildModeRequestBody and sanitizeDispatchMessages enforce mode boundaries across modes', () => {
+	const mixedConversation = [
+		{
+			id: 'welcome',
+			role: 'assistant',
+			mode: 'safety-report',
+			synthetic: true,
+			content: 'Ask about Safer Cycling, Better Messages...'
+		},
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' },
+		{ role: 'user', mode: 'learn-library', content: 'Where should I start in Education?' },
+		{ role: 'assistant', mode: 'learn-library', content: 'Start with Crash Response and ALERT.' },
+		{ role: 'user', mode: 'safety-report', content: 'What works for safe passing?' },
+		{ role: 'assistant', mode: 'safety-report', content: 'Specific lateral space cues help.' },
+		{ role: 'user', mode: 'ride-write', content: 'Draft a casual Sunday coffee spin' },
+		{ role: 'user', mode: 'group-site-write', content: 'Make the hero section warmer' }
+	];
+
+	const safetyBody = buildModeRequestBody({
+		mode: 'safety-report',
+		pathname: '/learn/safer-cycling-better-messages',
+		conversationMessages: mixedConversation,
+		effectiveTopic: '4. Passing Encounters'
+	});
+	assert.deepEqual(safetyBody.messages, [
+		{ role: 'user', content: 'What works for safe passing?' },
+		{ role: 'assistant', content: 'Specific lateral space cues help.' }
+	]);
+	assert.equal(safetyBody.topic, '4. Passing Encounters');
+
+	const rideWriteBody = buildModeRequestBody({
+		mode: 'ride-write',
+		pathname: '/ride/new',
+		conversationMessages: mixedConversation,
+		pageConfig: { getContext: () => ({ title: 'Sunday Spin' }) }
+	});
+	assert.deepEqual(rideWriteBody.messages, [
+		{ role: 'user', content: 'Draft a casual Sunday coffee spin' }
+	]);
+
+	const siteWriteBody = buildModeRequestBody({
+		mode: 'group-site-write',
+		pathname: '/groups/desert-spoke/manage/site',
+		conversationMessages: mixedConversation,
+		pageConfig: {
+			groupSlug: 'desert-spoke',
+			getContext: () => ({ currentConfig: { site_title: 'Desert Spoke' } })
+		}
+	});
+	assert.deepEqual(siteWriteBody.messages, [
+		{ role: 'user', content: 'Make the hero section warmer' }
+	]);
+
+	const discoverBody = buildModeRequestBody({
+		mode: 'discover',
+		pathname: '/ride',
+		conversationMessages: mixedConversation
+	});
+	assert.deepEqual(discoverBody.messages, [
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' }
+	]);
+
+	// sanitizeDispatchMessages also enforces mode boundaries on the server
+	const serverFiltered = sanitizeDispatchMessages(mixedConversation, { mode: 'safety-report' });
+	assert.deepEqual(serverFiltered, [
+		{ role: 'user', content: 'Legacy untagged discover turn' },
+		{ role: 'assistant', content: 'Legacy discover reply' },
+		{ role: 'user', content: 'What works for safe passing?' },
+		{ role: 'assistant', content: 'Specific lateral space cues help.' }
+	]);
+
+	const onlyOtherModeAssistant = sanitizeDispatchMessages(
+		[
+			{ role: 'user', mode: 'discover', content: 'Find rides' },
+			{ role: 'assistant', mode: 'safety-report', content: 'Orphan assistant reply' }
+		],
+		{ mode: 'safety-report' }
+	);
+	assert.deepEqual(onlyOtherModeAssistant, []);
+});
+
+test('category scope flows from LearnNavigator defaults and pathname inference into /api/learn/ai', async () => {
+	const categoryDefaults = getContextualModeDefaults('learn-library', {
+		categorySlug: 'education',
+		categoryName: 'Education'
+	});
+	assert.ok(categoryDefaults.welcome.includes('Education'));
+	assert.ok(categoryDefaults.starterPrompts[0].includes('Education'));
+
+	const libRequestBody = buildModeRequestBody({
+		mode: 'learn-library',
+		pathname: '/learn/category/education',
+		conversationMessages: [
+			{ role: 'user', mode: 'learn-library', content: 'Where should I start in Education?' }
+		],
+		pageConfig: { categorySlug: 'education', categoryName: 'Education' }
+	});
+	assert.equal(libRequestBody.categorySlug, 'education');
+	assert.equal(libRequestBody.categoryName, 'Education');
+
+	assert.equal(inferLearnCategorySlug('/learn/category/policies'), 'policies');
+	assert.equal(inferLearnCategorySlug('/learn/category/all'), '');
+	assert.equal(inferLearnCategorySlug('/learn/crash-response'), '');
+
+	const inferred = resolveAssistantDispatch({ pathname: '/learn/category/Education/' });
+	assert.equal(inferred.mode, 'learn-library');
+	assert.equal(inferred.categorySlug, 'education');
+
+	/** @type {any} */
+	let capturedLearnPayload = null;
+	const res = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event: createMockEvent(),
+			payload: {
+				pathname: '/learn/category/general',
+				categoryName: 'General',
+				messages: [{ role: 'user', mode: 'learn-library', content: 'Where should I start?' }]
+			},
+			byteLength: 240,
+			handlers: {
+				learnAi: async (subEvent) => {
+					capturedLearnPayload = await subEvent.request.json();
+					return json({
+						answer:
+							'Start with Story Template in General; Crash Response from Education is included as a related supplement.',
+						articles: [
+							{
+								id: 'gen-1',
+								slug: 'story-template',
+								title: 'Story Template',
+								category_slug: 'general',
+								category_name: 'General',
+								cross_category_supplement: false,
+								summary: 'How to share your cycling story.'
+							},
+							{
+								id: 'edu-1',
+								slug: 'crash-response',
+								title: 'Crash Response',
+								category_slug: 'education',
+								category_name: 'Education',
+								cross_category_supplement: true,
+								matched_heading: '1. Stay Safe',
+								summary: 'Immediate steps after a bike crash.'
+							}
+						]
+					});
+				}
+			}
+		})
+	);
+
+	assert.equal(res.status, 200);
+	assert.equal(capturedLearnPayload.action, 'navigate');
+	assert.equal(capturedLearnPayload.categorySlug, 'general');
+	assert.equal(capturedLearnPayload.categoryName, 'General');
+	const data = await res.json();
+	assert.equal(data.recommendations[0].subtitle, 'General');
+	assert.equal(data.recommendations[1].subtitle, 'Related from Education · 1. Stay Safe');
+});
+
+test('in-flight mode-switch regression isolates originating mode turns, persistence, and UI controls', () => {
+	// 1. Storage keys isolate contextual modes and actors cleanly (including pathological 'guest' userId)
+	assert.equal(normalizeAssistantActorKey(null), 'guest');
+	assert.equal(normalizeAssistantActorKey('user-42'), 'user:user-42');
+	assert.equal(buildAssistantBaseStorageKey(null), '3fp-assistant-chat-guest');
+	assert.equal(buildAssistantBaseStorageKey('guest'), '3fp-assistant-chat-user-guest');
+	assert.equal(buildAssistantLocationStorageKey(null), '3fp-assistant-location-guest');
+	assert.equal(buildAssistantLocationStorageKey('guest'), '3fp-assistant-location-user-guest');
+	assert.equal(buildAssistantStorageKey(null, 'discover'), '3fp-assistant-chat-guest');
+	assert.equal(
+		buildAssistantStorageKey(null, 'safety-report'),
+		'3fp-assistant-chat-guest:safety-report'
+	);
+	assert.equal(
+		buildAssistantStorageKey('user-42', 'learn-library'),
+		'3fp-assistant-chat-user-42:learn-library'
+	);
+
+	// 2. Simulate starting a request in safety-report, then switching to discover before resolution
+	const guestActor = normalizeAssistantActorKey(null);
+	const reportStorageKey = buildAssistantStorageKey(null, 'safety-report');
+	const discoverStorageKey = buildAssistantStorageKey(null, 'discover');
+
+	const reportWelcome = {
+		id: 'welcome',
+		role: 'assistant',
+		synthetic: true,
+		mode: 'safety-report',
+		content: 'Ask about Safer Cycling, Better Messages.'
+	};
+	const discoverWelcome = {
+		id: 'welcome',
+		role: 'assistant',
+		synthetic: true,
+		mode: 'discover',
+		content: 'Ask for rides, groups, volunteer shifts, or safety guides.'
+	};
+	const inFlightUserEntry = {
+		id: 'user-report-1',
+		role: 'user',
+		synthetic: false,
+		mode: 'safety-report',
+		content: 'What makes a cycling safety campaign effective?'
+	};
+	const inFlightTurn = {
+		id: inFlightUserEntry.id,
+		actorKey: guestActor,
+		storageKey: reportStorageKey,
+		mode: 'safety-report',
+		userEntry: inFlightUserEntry
+	};
+
+	// Hydrating the newly selected discover key MUST NOT merge the safety-report inFlightTurn
+	const hydratedDiscover = mergeInFlightTurnForKey([discoverWelcome], [inFlightTurn], {
+		actorKey: guestActor,
+		storageKey: discoverStorageKey,
+		mode: 'discover'
+	});
+	assert.equal(hydratedDiscover.merged, false);
+	assert.deepEqual(hydratedDiscover.messages, [discoverWelcome]);
+
+	// Hydrating the originating safety-report key merges the in-flight user turn if missing
+	const hydratedReport = mergeInFlightTurnForKey([reportWelcome], [inFlightTurn], {
+		actorKey: guestActor,
+		storageKey: reportStorageKey,
+		mode: 'safety-report'
+	});
+	assert.equal(hydratedReport.merged, true);
+	assert.deepEqual(hydratedReport.messages, [reportWelcome, inFlightUserEntry]);
+
+	// Hydrating a different user's safety-report key MUST NOT merge guest's in-flight turn
+	const otherUserReportKey = buildAssistantStorageKey('user-99', 'safety-report');
+	const hydratedOtherUser = mergeInFlightTurnForKey([reportWelcome], [inFlightTurn], {
+		actorKey: normalizeAssistantActorKey('user-99'),
+		storageKey: otherUserReportKey,
+		mode: 'safety-report'
+	});
+	assert.equal(hydratedOtherUser.merged, false);
+	assert.deepEqual(hydratedOtherUser.messages, [reportWelcome]);
+
+	// 3. When the safety-report response resolves while viewing discover, discover messages stay untouched
+	// and the completed user + assistant turn is persisted solely under the safety-report storage key
+	const reportAssistantReply = {
+		id: 'assistant-report-1',
+		role: 'assistant',
+		synthetic: false,
+		mode: 'safety-report',
+		content: 'Specific behavior cues paired with safer infrastructure perform best.'
+	};
+	const switchedCompletion = resolveInFlightTurnCompletion({
+		currentMessages: [discoverWelcome],
+		currentActorKey: guestActor,
+		currentStorageKey: discoverStorageKey,
+		currentMode: 'discover',
+		storedOriginMessages: [reportWelcome, inFlightUserEntry],
+		requestActorKey: guestActor,
+		requestStorageKey: reportStorageKey,
+		requestMode: 'safety-report',
+		userEntry: inFlightUserEntry,
+		assistantEntry: reportAssistantReply
+	});
+
+	assert.equal(switchedCompletion.appliesToActiveView, false);
+	assert.deepEqual(switchedCompletion.nextActiveMessages, [discoverWelcome]);
+	assert.equal(switchedCompletion.persistedStorageKey, reportStorageKey);
+	assert.deepEqual(switchedCompletion.persistedMessages, [
+		reportWelcome,
+		inFlightUserEntry,
+		reportAssistantReply
+	]);
+
+	// 4. When still on the originating mode and storage key, live messages and persistence both update
+	const sameModeCompletion = resolveInFlightTurnCompletion({
+		currentMessages: [reportWelcome, inFlightUserEntry],
+		currentActorKey: guestActor,
+		currentStorageKey: reportStorageKey,
+		currentMode: 'safety-report',
+		storedOriginMessages: [reportWelcome, inFlightUserEntry],
+		requestActorKey: guestActor,
+		requestStorageKey: reportStorageKey,
+		requestMode: 'safety-report',
+		userEntry: inFlightUserEntry,
+		assistantEntry: reportAssistantReply
+	});
+	assert.equal(sameModeCompletion.appliesToActiveView, true);
+	assert.equal(sameModeCompletion.persistedStorageKey, reportStorageKey);
+	assert.deepEqual(sameModeCompletion.nextActiveMessages, [
+		reportWelcome,
+		inFlightUserEntry,
+		reportAssistantReply
+	]);
+
+	// 5. GlobalAssistant.svelte scopes currentInFlightTurn to (actorKey, storageKey, activeMode)
+	// and guards Clear while a turn is in flight for that conversation
+	const globalAssistantSource = fs.readFileSync(
+		path.resolve(process.cwd(), 'src/lib/components/ai/GlobalAssistant.svelte'),
+		'utf8'
+	);
+	assert.match(
+		globalAssistantSource,
+		/turn\.actorKey === actorKey &&\s*turn\.storageKey === storageKey &&\s*turn\.mode === normalizeAssistantMode\(activeMode\)/
+	);
+	assert.match(globalAssistantSource, /function clearChat\(\)\s*\{\s*if\s*\(sending\)\s*return;/);
+});
+
+test('in-flight user-to-user and user-to-guest identity-switch regressions prevent cross-account history leakage', () => {
+	const welcomeDiscover = {
+		id: 'welcome',
+		role: 'assistant',
+		synthetic: true,
+		mode: 'discover',
+		content: 'Ask for rides, groups, volunteer shifts, or safety guides.'
+	};
+
+	/** @type {Map<string, string>} */
+	const mockStorage = new Map();
+
+	/**
+	 * @typedef {{ id: string, role: string, synthetic: boolean, mode: string, content: string }} TestChatEntry
+	 */
+
+	/**
+	 * @param {string} key
+	 * @returns {TestChatEntry[]}
+	 */
+	function readChat(key) {
+		const raw = mockStorage.get(key);
+		return raw ? /** @type {TestChatEntry[]} */ (JSON.parse(raw)) : [welcomeDiscover];
+	}
+
+	/**
+	 * @param {string} key
+	 * @param {TestChatEntry[]} list
+	 */
+	function writeChat(key, list) {
+		mockStorage.set(key, JSON.stringify(list));
+	}
+
+	const userAActor = normalizeAssistantActorKey('user-alpha');
+	const userAKey = buildAssistantStorageKey('user-alpha', 'discover');
+	const userALocationKey = buildAssistantLocationStorageKey('user-alpha');
+
+	const userBActor = normalizeAssistantActorKey('user-beta');
+	const userBKey = buildAssistantStorageKey('user-beta', 'discover');
+	const userBLocationKey = buildAssistantLocationStorageKey('user-beta');
+
+	const guestActor = normalizeAssistantActorKey(null);
+	const guestKey = buildAssistantStorageKey(null, 'discover');
+	const guestLocationKey = buildAssistantLocationStorageKey(null);
+
+	// Seed User B and Guest with their own pre-existing histories and location hints
+	const userBPriorTurn = {
+		id: 'user-beta-prior-1',
+		role: 'user',
+		synthetic: false,
+		mode: 'discover',
+		content: 'Show rides in Flagstaff, AZ'
+	};
+	writeChat(userBKey, [welcomeDiscover, userBPriorTurn]);
+	mockStorage.set(userBLocationKey, 'Flagstaff, AZ');
+	writeChat(guestKey, [welcomeDiscover]);
+
+	// --- Case A: User-to-User identity switch (user-alpha -> user-beta) during in-flight send ---
+	const userAPrompt = {
+		id: 'user-alpha-prompt-1',
+		role: 'user',
+		synthetic: false,
+		mode: 'discover',
+		content: 'Find rides near my home in Tempe, AZ'
+	};
+	const inFlightTurns = [
+		{
+			id: 'req-alpha-1',
+			actorKey: userAActor,
+			storageKey: userAKey,
+			mode: 'discover',
+			userEntry: userAPrompt
+		}
+	];
+	// User A's send persists User A's prompt to User A's own storage key
+	writeChat(userAKey, [welcomeDiscover, userAPrompt]);
+
+	// Auth switches from user-alpha to user-beta while req-alpha-1 is still in flight
+	const userBHydrated = mergeInFlightTurnForKey(readChat(userBKey), inFlightTurns, {
+		actorKey: userBActor,
+		storageKey: userBKey,
+		mode: 'discover'
+	});
+	assert.equal(
+		userBHydrated.merged,
+		false,
+		'User A in-flight prompt must NOT merge into User B history'
+	);
+	assert.deepEqual(userBHydrated.messages, [welcomeDiscover, userBPriorTurn]);
+
+	// Late reply for user-alpha resolves while user-beta is the active account
+	const userAReply = {
+		id: 'assistant-alpha-reply-1',
+		role: 'assistant',
+		synthetic: false,
+		mode: 'discover',
+		content: 'Found 3 rides near Tempe, AZ.'
+	};
+	const userToUserCompletion = resolveInFlightTurnCompletion({
+		currentMessages: userBHydrated.messages,
+		currentActorKey: userBActor,
+		currentStorageKey: userBKey,
+		currentMode: 'discover',
+		storedOriginMessages: readChat(userAKey),
+		requestActorKey: userAActor,
+		requestStorageKey: userAKey,
+		requestMode: 'discover',
+		userEntry: userAPrompt,
+		assistantEntry: userAReply
+	});
+	writeChat(userToUserCompletion.persistedStorageKey, userToUserCompletion.persistedMessages);
+
+	const userToUserLocation = resolveInFlightLocationHint({
+		currentActorKey: userBActor,
+		currentLocationStorageKey: userBLocationKey,
+		currentLocationHint: mockStorage.get(userBLocationKey) || '',
+		requestActorKey: userAActor,
+		requestLocationStorageKey: userALocationKey,
+		requestMode: 'discover',
+		responseLocationHint: 'Tempe, AZ'
+	});
+	if (userToUserLocation.persistedLocationStorageKey && userToUserLocation.persistedLocationHint) {
+		mockStorage.set(
+			userToUserLocation.persistedLocationStorageKey,
+			userToUserLocation.persistedLocationHint
+		);
+	}
+
+	assert.equal(userToUserCompletion.appliesToActiveView, false);
+	assert.deepEqual(userToUserCompletion.nextActiveMessages, [welcomeDiscover, userBPriorTurn]);
+	assert.deepEqual(readChat(userBKey), [welcomeDiscover, userBPriorTurn]);
+	assert.equal(userToUserLocation.appliesToActiveActor, false);
+	assert.equal(userToUserLocation.nextActiveLocationHint, 'Flagstaff, AZ');
+	assert.equal(mockStorage.get(userBLocationKey), 'Flagstaff, AZ');
+	assert.deepEqual(readChat(userAKey), [welcomeDiscover, userAPrompt, userAReply]);
+	assert.equal(mockStorage.get(userALocationKey), 'Tempe, AZ');
+
+	// --- Case B: User-to-Guest identity switch (user-beta signs out -> guest) during in-flight send ---
+	const userBInFlightPrompt = {
+		id: 'user-beta-prompt-2',
+		role: 'user',
+		synthetic: false,
+		mode: 'discover',
+		content: 'Show private club rides in Sedona, AZ'
+	};
+	const betaInFlightTurns = [
+		{
+			id: 'req-beta-2',
+			actorKey: userBActor,
+			storageKey: userBKey,
+			mode: 'discover',
+			userEntry: userBInFlightPrompt
+		}
+	];
+	writeChat(userBKey, [welcomeDiscover, userBPriorTurn, userBInFlightPrompt]);
+
+	// User B signs out -> active identity becomes guest while req-beta-2 is still in flight
+	const guestHydrated = mergeInFlightTurnForKey(readChat(guestKey), betaInFlightTurns, {
+		actorKey: guestActor,
+		storageKey: guestKey,
+		mode: 'discover'
+	});
+	assert.equal(
+		guestHydrated.merged,
+		false,
+		'Signed-out user in-flight prompt must NOT merge into guest history'
+	);
+	assert.deepEqual(guestHydrated.messages, [welcomeDiscover]);
+
+	// Late reply for user-beta resolves while guest is active
+	const userBReply = {
+		id: 'assistant-beta-reply-2',
+		role: 'assistant',
+		synthetic: false,
+		mode: 'discover',
+		content: 'Here are club rides in Sedona, AZ.'
+	};
+	const userToGuestCompletion = resolveInFlightTurnCompletion({
+		currentMessages: guestHydrated.messages,
+		currentActorKey: guestActor,
+		currentStorageKey: guestKey,
+		currentMode: 'discover',
+		storedOriginMessages: readChat(userBKey),
+		requestActorKey: userBActor,
+		requestStorageKey: userBKey,
+		requestMode: 'discover',
+		userEntry: userBInFlightPrompt,
+		assistantEntry: userBReply
+	});
+	writeChat(userToGuestCompletion.persistedStorageKey, userToGuestCompletion.persistedMessages);
+
+	const userToGuestLocation = resolveInFlightLocationHint({
+		currentActorKey: guestActor,
+		currentLocationStorageKey: guestLocationKey,
+		currentLocationHint: '',
+		requestActorKey: userBActor,
+		requestLocationStorageKey: userBLocationKey,
+		requestMode: 'discover',
+		responseLocationHint: 'Sedona, AZ'
+	});
+	if (
+		userToGuestLocation.persistedLocationStorageKey &&
+		userToGuestLocation.persistedLocationHint
+	) {
+		mockStorage.set(
+			userToGuestLocation.persistedLocationStorageKey,
+			userToGuestLocation.persistedLocationHint
+		);
+	}
+
+	assert.equal(userToGuestCompletion.appliesToActiveView, false);
+	assert.deepEqual(userToGuestCompletion.nextActiveMessages, [welcomeDiscover]);
+	assert.deepEqual(
+		readChat(guestKey),
+		[welcomeDiscover],
+		'Guest storage must contain zero turns from signed-out user'
+	);
+	assert.equal(userToGuestLocation.appliesToActiveActor, false);
+	assert.equal(userToGuestLocation.nextActiveLocationHint, '');
+	assert.equal(
+		mockStorage.has(guestLocationKey),
+		false,
+		'Guest location hint must remain unset after signed-out user reply resolves'
+	);
+	assert.deepEqual(readChat(userBKey), [
+		welcomeDiscover,
+		userBPriorTurn,
+		userBInFlightPrompt,
+		userBReply
+	]);
+	assert.equal(mockStorage.get(userBLocationKey), 'Sedona, AZ');
 });

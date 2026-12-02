@@ -1,6 +1,6 @@
 begin;
 
--- Mixed-context PostgreSQL verification for 20261128140000_recompute_learn_metadata_and_clear_false_geo_states.sql:
+-- Mixed-context PostgreSQL verification for 20261202060000_recompute_learn_metadata_and_clear_false_geo_states.sql:
 -- 1. Preserves genuine Oregon metadata when "Odds Ratio, OR" co-occurs with "Portland, OR", ", OR", or "Oregon".
 -- 2. Repairs rows where a naive prior classifier stored geo_city = 'Odds Ratio' on a mixed "Portland, OR" + "Odds Ratio, OR" article.
 -- 3. Clears false OR/CO/SD/MD/WA classifications when only statistical labels, prose "or"/"co-sponsor", or "Washington, D.C." appear.
@@ -134,7 +134,7 @@ begin
 		);
 end $$;
 
-\i supabase/migrations/20261128140000_recompute_learn_metadata_and_clear_false_geo_states.sql
+\i supabase/migrations/20261202060000_recompute_learn_metadata_and_clear_false_geo_states.sql
 
 do $$
 declare
@@ -221,7 +221,7 @@ begin
 	where id = v_id;
 end $$;
 
-\i supabase/migrations/20261128140000_recompute_learn_metadata_and_clear_false_geo_states.sql
+\i supabase/migrations/20261202060000_recompute_learn_metadata_and_clear_false_geo_states.sql
 
 do $$
 declare
