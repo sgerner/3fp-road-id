@@ -1,33 +1,24 @@
+import { parseGroupNewsArchiveSearchParams } from '#lib/server/groupNews';
 import { loadMicrositeNewsArchive } from '#lib/server/groupSites';
+
+const ARCHIVE_PAGE_SIZE = 24;
 
 export const load = async ({ parent, url }) => {
 	const parentData = await parent();
-	const requestedPage = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
-	const search = url.searchParams.get('q') || '';
-	const requestedSlug = (url.searchParams.get('open') || '').trim();
+	const { page, search, openSlug } = parseGroupNewsArchiveSearchParams(url.searchParams);
 	const archive = await loadMicrositeNewsArchive(parentData.site.group.id, {
-		page: requestedPage,
-		pageSize: 24,
+		clampPage: true,
+		page,
+		pageSize: ARCHIVE_PAGE_SIZE,
 		search,
-		openSlug: requestedSlug
+		openSlug
 	});
-	const totalPages = Math.max(1, Math.ceil(archive.totalCount / archive.pageSize));
-	const normalizedPage = requestedPage > totalPages ? totalPages : requestedPage;
-	const finalArchive =
-		normalizedPage === archive.page
-			? archive
-			: await loadMicrositeNewsArchive(parentData.site.group.id, {
-					page: normalizedPage,
-					pageSize: archive.pageSize,
-					search,
-					openSlug: requestedSlug
-				});
-	const initialOpenSlug = finalArchive.openPost?.slug || '';
+	const initialOpenSlug = archive.openPost?.slug || '';
 
 	return {
 		isMicrosite: true,
 		site: parentData.site,
-		...finalArchive,
+		...archive,
 		initialOpenSlug
 	};
 };
