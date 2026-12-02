@@ -31,12 +31,10 @@
 	} from '#lib/services/volunteers.js';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates';
 	import {
-		buildImmediateBroadcastHistoryPayload,
 		computeVolunteerCounts,
 		createStatusEmailCoordinator,
 		filterVolunteerAssignments,
 		findCurrentAssignmentSnapshot,
-		normalizeAssignmentStatus,
 		planTargetedShiftMove,
 		volunteerMatchesTargetStatuses
 	} from '#lib/volunteer/manage-utils.js';
@@ -50,6 +48,15 @@
 		buildVolunteerCommunicationsContextSnapshot,
 		createVolunteerEmailComposer
 	} from '#lib/volunteer/communications-ai';
+	import {
+		MANAGED_ALLOWED_EMAIL_TYPES,
+		buildImmediateBroadcastRecordPayload,
+		calculateScheduledHoursForAssignments,
+		computeShiftDurationHours,
+		deriveManagedVolunteerStatus,
+		normalizeAssignmentStatus,
+		normalizeManagedEmailType
+	} from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 	import { toaster } from '../../../toaster-svelte';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -314,12 +321,7 @@
 		const windowLabel = formatShiftRange({ startsAt, endsAt, timezone });
 		const optionLabel = formatShiftRange({ startsAt, endsAt, timezone }, { includeDay: true });
 		const capacity = toNumber(shift.capacity ?? shift.max_volunteers ?? shift.max_signups);
-		const durationMinutes = toNumber(
-			shift.duration_minutes ?? shift.durationMinutes ?? shift.duration ?? shift.minutes
-		);
-		const expectedHoursRaw = toNumber(
-			shift.expected_hours ?? shift.expectedHours ?? shift.hours ?? durationMinutes / 60
-		);
+		const expectedHours = computeShiftDurationHours(shift);
 		return {
 			id,
 			opportunityId: opportunity?.id ? String(opportunity.id) : null,
@@ -330,7 +332,7 @@
 			windowLabel,
 			optionLabel,
 			capacity: capacity > 0 ? capacity : null,
-			expectedHours: expectedHoursRaw > 0 ? expectedHoursRaw : null
+			expectedHours
 		};
 	}
 
@@ -479,13 +481,17 @@
 		const attendanceStatus = normalizeAssignmentStatus(status);
 		const attended =
 			row?.attended === true ||
-			['checked_in', 'present', 'attended', 'complete', 'confirmed'].includes(attendanceStatus);
+			['checked_in', 'present', 'attended', 'complete'].includes(attendanceStatus);
 
 		const recordedHours = toNumber(
 			row?.hours_recorded ?? row?.hours_logged ?? row?.confirmed_hours ?? row?.hours
 		);
 		const confirmedAtRaw =
 			row?.confirmed_at !== undefined ? row.confirmed_at : (row?.confirmedAt ?? null);
+		const cancelledAtRaw =
+			row?.cancelled_at !== undefined ? row.cancelled_at : (row?.cancelledAt ?? null);
+		const checkedInAtRaw =
+			row?.checked_in_at !== undefined ? row.checked_in_at : (row?.checkedInAt ?? null);
 		return {
 			id,
 			signupId: signupId ? String(signupId) : null,
@@ -499,6 +505,18 @@
 					? confirmedAtRaw.toISOString()
 					: confirmedAtRaw
 						? String(confirmedAtRaw)
+						: null,
+			cancelledAt:
+				cancelledAtRaw instanceof Date
+					? cancelledAtRaw.toISOString()
+					: cancelledAtRaw
+						? String(cancelledAtRaw)
+						: null,
+			checkedInAt:
+				checkedInAtRaw instanceof Date
+					? checkedInAtRaw.toISOString()
+					: checkedInAtRaw
+						? String(checkedInAtRaw)
 						: null
 		};
 	}
@@ -538,11 +556,6 @@
 		let checkIn = null;
 		for (const assignment of assignments) {
 			if (assignment.attended) attended = true;
-			if (
-				['no_show', 'no-show', 'noshow', 'absent', 'missing'].includes(assignment.attendanceStatus)
-			) {
-				attended = false;
-			}
 			if (!checkIn && assignment.checkedInAt) {
 				const shift = shiftMap.get(assignment.shiftId ?? '') ?? {};
 				checkIn = formatDate(assignment.checkedInAt, shift.timezone, {
@@ -558,19 +571,7 @@
 	 * @param {any[]} [assignments]
 	 */
 	function calculateScheduledHours(assignments = []) {
-		if (!assignments.length) return 0;
-		let total = 0;
-		for (const assignment of assignments) {
-			if (assignment.recordedHours > 0) {
-				total += assignment.recordedHours;
-				continue;
-			}
-			const shift = shiftMap.get(assignment.shiftId ?? '') ?? null;
-			if (shift?.expectedHours) {
-				total += shift.expectedHours;
-			}
-		}
-		return total;
+		return calculateScheduledHoursForAssignments(assignments, shiftMap);
 	}
 
 	/**
@@ -598,19 +599,7 @@
 	 */
 	function normalizeVolunteer(signup, assignments, responses, profile) {
 		const sortedAssignments = sortAssignmentsByStart(assignments);
-		const statuses = sortedAssignments
-			.map((assignment) => normalizeAssignmentStatus(assignment.status))
-			.filter(Boolean);
-		let status = 'pending';
-		if (statuses.some((value) => value === 'approved' || value === 'checked_in')) {
-			status = 'approved';
-		} else if (statuses.includes('waitlisted')) {
-			status = 'waitlisted';
-		} else if (statuses.includes('declined')) {
-			status = 'declined';
-		} else if (statuses.includes('cancelled')) {
-			status = 'cancelled';
-		}
+		const status = deriveManagedVolunteerStatus(sortedAssignments);
 
 		const waitlisted = status === 'waitlisted';
 		const attendance = deriveAttendance(sortedAssignments);
@@ -1628,6 +1617,7 @@
 		{ value: 'approved', label: 'Approved' },
 		{ value: 'pending', label: 'Pending' },
 		{ value: 'waitlisted', label: 'Waitlisted' },
+		{ value: 'no_show', label: 'No Show' },
 		{ value: 'declined', label: 'Declined' },
 		{ value: 'cancelled', label: 'Cancelled' }
 	];
@@ -1692,7 +1682,7 @@
 
 	const volunteerCounts = $derived(computeVolunteerCounts(volunteers));
 
-	const allowedEmailTypes = new Set(['reminder', 'thankyou', 'follow_up', 'custom', 'immediate']);
+	const allowedEmailTypes = MANAGED_ALLOWED_EMAIL_TYPES;
 
 	/**
 	 * @param {any} row
@@ -1702,16 +1692,12 @@
 		const sendOffsetMinutes = toNumber(
 			row.send_offset_minutes ?? row.sendOffsetMinutes ?? row.schedule_offset_minutes
 		);
-		const rawType = (row.email_type ?? row.emailType ?? 'reminder').toLowerCase();
-		const normalizedType = rawType === 'thank_you' ? 'thankyou' : rawType;
-		const emailType = allowedEmailTypes.has(normalizedType) ? normalizedType : 'reminder';
-		const defaultSendOffset = emailType === 'immediate' ? 0 : 1440;
-		const isActive =
-			row.is_active !== undefined
-				? Boolean(row.is_active)
-				: row.isActive !== undefined
-					? Boolean(row.isActive)
-					: true;
+		const emailType = normalizeManagedEmailType(
+			row.email_type ?? row.emailType ?? 'reminder',
+			allowedEmailTypes
+		);
+		const isActive = row.is_active !== false && row.isActive !== false;
+		const defaultSendOffset = emailType === 'immediate' || !isActive ? 0 : 1440;
 		const requireConfirmation = !!(row.require_confirmation ?? row.requireConfirmation);
 		const body = normalizeConfirmationEmailBody(row.body ?? '', emailType, requireConfirmation);
 		return {
@@ -1792,11 +1778,16 @@
 	 */
 	function buildEmailPayload(email) {
 		const sendOffsetMinutes = Math.round(email.sendOffsetMinutes ?? 0);
-		const emailType = email.emailType === 'thankyou' ? 'thank_you' : email.emailType;
+		const emailType =
+			email.emailType === 'thankyou'
+				? 'thank_you'
+				: email.emailType === 'immediate'
+					? 'custom'
+					: email.emailType;
 		return {
 			event_id: email.eventId ?? (event?.id ? String(event.id) : null),
 			email_type: emailType,
-			is_active: email.isActive ?? true,
+			...(email.isActive === false ? { is_active: false } : {}),
 			subject: email.subject ?? '',
 			body: email.body ?? '',
 			send_offset_minutes: Number.isFinite(sendOffsetMinutes) ? sendOffsetMinutes : 0,
@@ -1929,6 +1920,7 @@
 			locationAddress: event?.location_address || event?.locationAddress || ''
 		};
 
+		const onlyCheckedInTarget = targetStatuses.length === 1 && targetStatuses[0] === 'checked_in';
 		let sentCount = 0;
 		for (const volunteer of targetVolunteers) {
 			const recipientEmail =
@@ -1939,7 +1931,17 @@
 				'';
 			if (!recipientEmail) continue;
 
-			const assignments = (volunteer.assignments ?? []).map((/** @type {any} */ assignment) => ({
+			const filteredAssignments = (volunteer.assignments ?? []).filter(
+				(/** @type {any} */ assignment) => {
+					const assignmentStatus = normalizeAssignmentStatus(assignment.status);
+					if (onlyCheckedInTarget) return assignmentStatus === 'checked_in';
+					return !['no_show', 'cancelled', 'declined'].includes(assignmentStatus);
+				}
+			);
+			const assignmentsSource = filteredAssignments.length
+				? filteredAssignments
+				: (volunteer.assignments ?? []);
+			const assignments = assignmentsSource.map((/** @type {any} */ assignment) => ({
 				...assignment,
 				shift: shiftMap.get(assignment.shiftId ?? '') ?? null
 			}));
@@ -1994,7 +1996,8 @@
 
 		const timestamp = new Date().toISOString();
 		let recordedSentAt = timestamp;
-		let historyWarning = '';
+		let historyRecorded = true;
+		let warning = '';
 
 		if (emailId) {
 			try {
@@ -2010,19 +2013,27 @@
 				}
 			} catch (error) {
 				console.error('Failed to persist volunteer email last_sent_at', error);
-				updateEmailLocal(emailId, { lastSentAt: timestamp });
-				historyWarning = 'The email was delivered, but send history could not be saved.';
+				historyRecorded = false;
+				recordedSentAt = '';
+				warning =
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
 			}
-		} else if (event?.id) {
-			const historyPayload = buildImmediateBroadcastHistoryPayload({
-				eventId: event.id,
-				subject,
-				body,
-				requireConfirmation: !!requireConfirmation,
-				timestamp
-			});
+		} else if (!event?.id) {
+			historyRecorded = false;
+			recordedSentAt = '';
+			warning =
+				'The email was delivered to recipients, but Sent History could not be updated for this event. Do not resend unless you intend to email volunteers again.';
+		} else {
 			try {
-				const response = await createVolunteerEventEmail(historyPayload);
+				const response = await createVolunteerEventEmail(
+					buildImmediateBroadcastRecordPayload({
+						eventId: event.id,
+						subject,
+						body,
+						requireConfirmation: !!requireConfirmation,
+						timestamp
+					})
+				);
 				const created = response?.data ?? response ?? null;
 				recordedSentAt = created?.last_sent_at ?? created?.lastSentAt ?? timestamp;
 				if (created) {
@@ -2030,18 +2041,22 @@
 				}
 			} catch (error) {
 				console.error('Failed to create immediate volunteer email record', error);
-				upsertEmail({
-					...historyPayload,
-					id: `local-sent-${Date.now()}`
-				});
-				historyWarning = 'The email was delivered, but send history could not be saved.';
+				historyRecorded = false;
+				recordedSentAt = '';
+				warning =
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
 			}
 		}
 
 		addActivityEntry(
 			`Sent immediate volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`
 		);
-		return { sentCount, lastSentAt: recordedSentAt, ...(historyWarning ? { historyWarning } : {}) };
+		return {
+			sentCount,
+			lastSentAt: recordedSentAt || null,
+			historyRecorded,
+			warning
+		};
 	}
 
 	/**

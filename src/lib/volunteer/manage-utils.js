@@ -253,6 +253,7 @@ export function volunteerMatchesTargetStatuses(volunteer, targetStatuses = []) {
  *   waitlisted: number,
  *   declined: number,
  *   cancelled: number,
+ *   noShow: number,
  *   checkedIn: number,
  *   attending: number,
  *   hours: number
@@ -260,6 +261,7 @@ export function volunteerMatchesTargetStatuses(volunteer, targetStatuses = []) {
  */
 export function computeVolunteerCounts(volunteers = []) {
 	const list = Array.isArray(volunteers) ? volunteers : [];
+	const rawHours = list.reduce((total, v) => total + toFiniteNumber(v?.scheduledHours), 0);
 	return {
 		total: list.length,
 		approved: list.filter((v) => volunteerMatchesTargetStatuses(v, ['approved'])).length,
@@ -267,11 +269,12 @@ export function computeVolunteerCounts(volunteers = []) {
 		waitlisted: list.filter((v) => volunteerMatchesTargetStatuses(v, ['waitlisted'])).length,
 		declined: list.filter((v) => volunteerMatchesTargetStatuses(v, ['declined'])).length,
 		cancelled: list.filter((v) => volunteerMatchesTargetStatuses(v, ['cancelled'])).length,
+		noShow: list.filter((v) => volunteerMatchesTargetStatuses(v, ['no_show'])).length,
 		checkedIn: list.filter((v) => volunteerMatchesTargetStatuses(v, ['checked_in'])).length,
 		attending: list.filter(
 			(v) => Boolean(v?.attended) || volunteerMatchesTargetStatuses(v, ['checked_in'])
 		).length,
-		hours: list.reduce((total, v) => total + toFiniteNumber(v?.scheduledHours), 0)
+		hours: Math.round(rawHours * 100) / 100
 	};
 }
 
