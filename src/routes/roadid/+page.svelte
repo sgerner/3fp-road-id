@@ -158,7 +158,10 @@
 								impacts
 							</li>
 							<li>Existing bracelets &amp; profiles stay fully supported</li>
-							<li>Print backup vector QR stickers anytime from your Emergency ID workspace</li>
+							<li>
+								Generate a digital QR code &amp; print vector stickers anytime from your Emergency
+								ID workspace
+							</li>
 							<li>We’ll post updates as soon as production resumes</li>
 						</ul>
 					</div>
@@ -216,7 +219,9 @@
 				<ul
 					class="border-surface-200-800 text-surface-800-200 m-0 list-inside list-disc space-y-2.5 border-t pt-5 text-base leading-relaxed"
 				>
-					<li>Durable silicone wristband with a unique QR code</li>
+					<li>
+						Durable silicone wristband or printable vector QR sticker with a unique roadside code
+					</li>
 					<li>Scan with any phone camera to open your roadside responder screen</li>
 					<li>Shows blood type, allergies, medications, and tap-to-call emergency contacts</li>
 					<li>Enables first responders and fellow riders to act quickly and accurately</li>
@@ -249,9 +254,11 @@
 					class="border-surface-200-800 text-surface-800-200 flex flex-col gap-3 border-t pt-5 text-base leading-relaxed"
 				>
 					<p class="m-0">
-						<strong class="text-secondary-700 dark:text-primary-500">1. Claim your bracelet:</strong
+						<strong class="text-secondary-700 dark:text-primary-500"
+							>1. Claim a bracelet or generate a digital QR code:</strong
 						>
-						Scan a new wristband or enter its code directly inside
+						Scan an In Case wristband, enter its code, or mint a printable
+						<code class="font-mono font-bold">qr-</code> sticker code in one click inside
 						<a
 							href="/profile#road-id"
 							class="text-secondary-700 dark:text-primary-500 font-bold underline"
@@ -260,16 +267,17 @@
 					</p>
 					<p class="m-0">
 						<strong class="text-secondary-700 dark:text-primary-500"
-							>2. Complete medical details:</strong
+							>2. Complete medical details &amp; print stickers:</strong
 						>
-						Update emergency overrides, allergies, medications, and contacts in one place—and link spare
-						bands or print backup QR stickers.
+						Update emergency overrides, allergies, medications, and contacts in one place—then print vector
+						QR labels for helmets, bike frames, or wallet cards.
 					</p>
 					<p class="m-0">
 						<strong class="text-secondary-700 dark:text-primary-500"
 							>3. Instant roadside access:</strong
 						>
-						Scanning your band opens the fast read-only responder card immediately.
+						Scanning your wristband or printed sticker opens the fast read-only responder card immediately,
+						and unlinking a retired sticker permanently disables its QR URL.
 					</p>
 				</div>
 			</div>
