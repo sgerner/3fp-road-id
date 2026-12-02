@@ -4,6 +4,101 @@ export function clampNumber(value, min, max) {
 	return Math.min(max, Math.max(min, numeric));
 }
 
+/**
+ * @param {{
+ *   open?: boolean;
+ *   optionCount?: number;
+ *   listboxId?: string;
+ *   activeOptionId?: string;
+ * }} [options]
+ */
+export function getComboboxAriaState({
+	open = false,
+	optionCount = 0,
+	listboxId = '',
+	activeOptionId = ''
+} = {}) {
+	const hasOptions = Number(optionCount) > 0;
+	const isListboxOpen = Boolean(open) && hasOptions;
+	const safeListboxId = String(listboxId || '').trim();
+	const safeActiveOptionId = String(activeOptionId || '').trim();
+
+	return {
+		hasOptions,
+		isListboxOpen,
+		ariaExpanded: isListboxOpen,
+		ariaControls: isListboxOpen && safeListboxId ? safeListboxId : undefined,
+		ariaActiveDescendant: isListboxOpen && safeActiveOptionId ? safeActiveOptionId : undefined,
+		showEmptyStatus: Boolean(open) && !hasOptions
+	};
+}
+
+/**
+ * @param {{
+ *   open?: boolean;
+ *   optionCount?: number;
+ *   emptyMessage?: string;
+ *   matchCountMessage?: string;
+ * }} [options]
+ */
+export function getComboboxStatusMessage({
+	open = false,
+	optionCount = 0,
+	emptyMessage = 'No matches.',
+	matchCountMessage = ''
+} = {}) {
+	if (!open) return '';
+	if (Number(optionCount) <= 0) {
+		return String(emptyMessage || '').trim();
+	}
+	return String(matchCountMessage || '').trim();
+}
+
+/**
+ * @param {{
+ *   isOpen?: boolean;
+ *   highlightedValue?: string | null;
+ *   hasExplicitHighlight?: boolean;
+ *   inputValue?: unknown;
+ *   allowedValues?: string[];
+ *   resolveInputValue?: ((value: unknown) => string) | undefined;
+ * }} [options]
+ */
+export function resolveComboboxBlurCommit({
+	isOpen = false,
+	highlightedValue = '',
+	hasExplicitHighlight = false,
+	inputValue = '',
+	allowedValues = undefined,
+	resolveInputValue = undefined
+} = {}) {
+	const rawInput = String(inputValue ?? '');
+	const trimmedInput = rawInput.trim();
+	const candidate = String(highlightedValue ?? '').trim();
+
+	if (isOpen && candidate && (trimmedInput.length > 0 || hasExplicitHighlight)) {
+		if (!Array.isArray(allowedValues) || allowedValues.includes(candidate)) {
+			return candidate;
+		}
+	}
+
+	if (typeof resolveInputValue === 'function') {
+		return String(resolveInputValue(rawInput) || '');
+	}
+	return '';
+}
+
+/**
+ * @param {{ contains?: (target: any) => boolean } | null | undefined} container
+ * @param {unknown} relatedTarget
+ */
+export function shouldCloseComboboxOnFocusOut(container, relatedTarget) {
+	if (!container || !relatedTarget || typeof container.contains !== 'function') {
+		return false;
+	}
+	return !container.contains(relatedTarget);
+}
+
 export function reorderListItem(items, fromIndex, toIndex) {
 	if (!Array.isArray(items) || items.length === 0) return [];
 	if (fromIndex < 0 || fromIndex >= items.length) return [...items];
