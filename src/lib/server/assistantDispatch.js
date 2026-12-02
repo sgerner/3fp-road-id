@@ -56,12 +56,32 @@ export function inferLearnArticleSlug(pathname) {
 	return slug.slice(0, 180);
 }
 
+export function inferLearnCategorySlug(pathname) {
+	const match = /^\/learn\/category\/([^/]+)\/?$/i.exec(pathname);
+	if (!match) return '';
+	const slug = safeDecodeSegment(match[1]).trim().toLowerCase();
+	if (!slug || slug === 'all') return '';
+	return slug.slice(0, 120);
+}
+
 export function inferGroupSiteSlug(pathname) {
 	const match = /^\/groups\/([^/]+)\/manage\/(?:site|presence)\/?$/i.exec(pathname);
 	if (!match) return '';
 	return safeDecodeSegment(match[1]).trim().slice(0, 140);
 }
 
+/**
+ * @param {Record<string, any>} [payload]
+ * @returns {{
+ *   mode: string,
+ *   pathname: string,
+ *   categorySlug?: string,
+ *   categoryName?: string,
+ *   articleSlug?: string,
+ *   articleId?: string,
+ *   groupSlug?: string
+ * }}
+ */
 export function resolveAssistantDispatch(payload = {}) {
 	const rawMode = cleanString(payload?.mode, 40).toLowerCase();
 	const { pathname, search } = splitPathAndQuery(payload?.pathname);
@@ -70,12 +90,23 @@ export function resolveAssistantDispatch(payload = {}) {
 	const explicitArticleSlug = cleanString(payload?.articleSlug, 180);
 	const explicitArticleId = cleanString(payload?.articleId, 80);
 	const explicitGroupSlug = cleanString(payload?.groupSlug, 140);
+	const rawCategorySlug = cleanString(payload?.categorySlug, 120).toLowerCase();
+	const explicitCategorySlug = rawCategorySlug && rawCategorySlug !== 'all' ? rawCategorySlug : '';
+	const rawCategoryName = cleanString(payload?.categoryName, 120);
+	const explicitCategoryName =
+		rawCategoryName && rawCategoryName.toLowerCase() !== 'all' ? rawCategoryName : '';
 
 	if (rawMode === 'discover') {
 		return { mode: 'discover', pathname };
 	}
 	if (rawMode === 'learn-library') {
-		return { mode: 'learn-library', pathname };
+		const categorySlug = explicitCategorySlug || inferLearnCategorySlug(pathname);
+		return {
+			mode: 'learn-library',
+			pathname,
+			...(categorySlug ? { categorySlug } : {}),
+			...(explicitCategoryName ? { categoryName: explicitCategoryName } : {})
+		};
 	}
 	if (rawMode === 'learn-article') {
 		if (viewingRevision && !explicitArticleId && !explicitArticleSlug) {
@@ -122,7 +153,13 @@ export function resolveAssistantDispatch(payload = {}) {
 			};
 		}
 		if (/^\/learn\/?$/i.test(pathname) || /^\/learn\/category\/[^/]+\/?$/i.test(pathname)) {
-			return { mode: 'learn-library', pathname };
+			const categorySlug = explicitCategorySlug || inferLearnCategorySlug(pathname);
+			return {
+				mode: 'learn-library',
+				pathname,
+				...(categorySlug ? { categorySlug } : {}),
+				...(explicitCategoryName ? { categoryName: explicitCategoryName } : {})
+			};
 		}
 		const articleSlug = explicitArticleSlug || inferLearnArticleSlug(pathname);
 		if (articleSlug && !viewingRevision) {
@@ -149,10 +186,21 @@ export function resolveAssistantDispatch(payload = {}) {
 	return { mode: 'discover', pathname };
 }
 
-export function sanitizeDispatchMessages(rawMessages, { maxMessages = 20, maxChars = 4000 } = {}) {
+export function sanitizeDispatchMessages(
+	rawMessages,
+	{ maxMessages = 20, maxChars = 4000, mode = '' } = {}
+) {
 	if (!Array.isArray(rawMessages)) return [];
+	const targetMode = cleanString(mode, 40).toLowerCase();
 	const normalized = rawMessages
-		.filter((entry) => entry && typeof entry === 'object' && entry.synthetic !== true)
+		.filter((entry) => {
+			if (!entry || typeof entry !== 'object' || entry.synthetic === true) return false;
+			if (targetMode) {
+				const entryMode = cleanString(entry.mode, 40).toLowerCase();
+				if (entryMode && entryMode !== targetMode) return false;
+			}
+			return true;
+		})
 		.map((entry) => {
 			const role = entry.role === 'assistant' ? 'assistant' : entry.role === 'user' ? 'user' : null;
 			const content = typeof entry.content === 'string' ? entry.content.trim() : '';
@@ -169,7 +217,7 @@ export function sanitizeDispatchMessages(rawMessages, { maxMessages = 20, maxCha
 
 	// Drop any leading synthetic greeting before the first user turn
 	const firstUserIndex = normalized.findIndex((entry) => entry.role === 'user');
-	const trimmed = firstUserIndex > 0 ? normalized.slice(firstUserIndex) : normalized;
+	const trimmed = firstUserIndex < 0 ? [] : normalized.slice(firstUserIndex);
 	return trimmed.slice(-maxMessages);
 }
 
@@ -274,7 +322,8 @@ export async function dispatchContextualAssistantRequest({
 
 	const messages = sanitizeDispatchMessages(payload?.messages, {
 		maxMessages: 20,
-		maxChars: target.mode === 'discover' ? 1500 : 2500
+		maxChars: target.mode === 'discover' ? 1500 : 2500,
+		mode: target.mode
 	});
 	const latestUserMessage =
 		extractLatestUserTurn(messages) || cleanString(payload?.prompt || payload?.question, 1200);
@@ -285,7 +334,9 @@ export async function dispatchContextualAssistantRequest({
 		}
 		const subEvent = createDelegatedEvent(event, '/api/learn/ai', {
 			action: 'navigate',
-			question: latestUserMessage.slice(0, 700)
+			question: latestUserMessage.slice(0, 700),
+			...(target.categorySlug ? { categorySlug: target.categorySlug } : {}),
+			...(target.categoryName ? { categoryName: target.categoryName } : {})
 		});
 		const response = await handlers.learnAi(subEvent);
 		const data = await response.json().catch(() => ({}));
@@ -301,9 +352,13 @@ export async function dispatchContextualAssistantRequest({
 					.map((article) => {
 						const rawId = article.id ? String(article.id) : '';
 						const persistedArticleId = rawId && rawId !== SAFETY_REPORT_FALLBACK_ID ? rawId : null;
-						const categoryLabel = article.category_name
+						const rawCategoryLabel = article.category_name
 							? String(article.category_name)
 							: 'Learn field guide';
+						const categoryLabel =
+							article.cross_category_supplement === true
+								? `Related from ${rawCategoryLabel}`
+								: rawCategoryLabel;
 						const matchedHeading =
 							typeof article.matched_heading === 'string' ? article.matched_heading.trim() : '';
 						const subtitle =
