@@ -4,6 +4,8 @@
 	type VolunteerCounts = {
 		total?: number;
 		attending?: number;
+		checkedIn?: number;
+		noShow?: number;
 		approved?: number;
 		pending?: number;
 		waitlisted?: number;
@@ -37,6 +39,8 @@
 		counts = {
 			total: 0,
 			attending: 0,
+			checkedIn: 0,
+			noShow: 0,
 			approved: 0,
 			pending: 0,
 			waitlisted: 0,
@@ -108,7 +112,7 @@
 	</header>
 
 	<!-- Overall stats strip -->
-	<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+	<div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
 		<div class="border-primary-500 bg-surface-950 border-t-2 p-4 text-center">
 			<div class="text-surface-50 text-3xl font-black tabular-nums">{counts.total ?? 0}</div>
 			<div class="text-surface-300 mt-1 text-xs font-bold tracking-[0.18em] uppercase">Total</div>
@@ -125,10 +129,20 @@
 		</div>
 		<div class="border-secondary-400 bg-surface-950 border-t-2 p-4 text-center">
 			<div class="text-surface-50 text-3xl font-black tabular-nums">
-				{counts.attending ?? 0}
+				{counts.checkedIn ?? counts.attending ?? 0}
 			</div>
 			<div class="text-surface-300 mt-1 text-xs font-bold tracking-[0.18em] uppercase">
 				Checked In
+			</div>
+		</div>
+		<div
+			class="border-tertiary-400 bg-surface-950 col-span-2 border-t-2 p-4 text-center sm:col-span-1"
+		>
+			<div class="text-surface-50 text-3xl font-black tabular-nums">
+				{counts.hours ?? 0}
+			</div>
+			<div class="text-surface-300 mt-1 text-xs font-bold tracking-[0.18em] uppercase">
+				Scheduled Hrs
 			</div>
 		</div>
 	</div>
