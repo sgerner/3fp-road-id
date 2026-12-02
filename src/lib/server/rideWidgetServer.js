@@ -1,5 +1,7 @@
 import {
 	aggregateUpcomingRideOrganizations,
+	buildRideWidgetSearchParams,
+	decodeRideWidgetConfig,
 	filterRidesForWidget,
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
@@ -7,6 +9,8 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HOST_SCOPE_VALUES = new Set(['all', 'group_only', 'selected_groups']);
+const GROUPS_PAGE_SIZE = 1000;
+const MAX_GROUP_PAGES = 25;
 
 /**
  * @param {unknown} value
@@ -28,60 +32,127 @@ function safeString(value) {
 }
 
 /**
- * @param {unknown} value
- * @returns {value is Record<string, any>}
+ * @param {Record<string, any>} config
  */
-function isPlainRecord(value) {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-	const proto = Object.getPrototypeOf(value);
-	return proto === Object.prototype || proto === null;
+function buildBuilderRecoveryHref(config) {
+	try {
+		const params = buildRideWidgetSearchParams(config, { compact: true });
+		const query = params.toString();
+		return query ? `/ride/widget?${query}` : '/ride/widget';
+	} catch {
+		return '/ride/widget';
+	}
 }
 
 /**
- * @param {string} widgetId
- * @param {typeof fetch} fetchImpl
+ * Deduplicate and normalize published club rows for the widget builder.
+ * @param {any[]} rows
+ * @returns {{ id: string | null, slug: string, name: string, city: string, state: string, rideCount: number }[]}
  */
-export async function loadSavedWidgetConfig(widgetId, fetchImpl) {
-	if (!widgetId || !UUID_RE.test(widgetId)) return null;
-	const response = await fetchImpl(`/api/ride-widgets/${widgetId}`).catch(() => null);
-	if (!response?.ok) return null;
-	const payload = await response.json().catch(() => null);
-	const config = payload?.data?.config;
-	return isPlainRecord(config) ? normalizeRideWidgetConfig(config) : null;
+export function uniqOrganizations(rows) {
+	/** @type {Map<string, { id: string | null, slug: string, name: string, city: string, state: string, rideCount: number }>} */
+	const bySlug = new Map();
+	for (const row of Array.isArray(rows) ? rows : []) {
+		const slug = safeString(row?.slug).toLowerCase();
+		const name = safeString(row?.name);
+		if (!slug || !name || bySlug.has(slug)) continue;
+		bySlug.set(slug, {
+			id: typeof row?.id === 'string' || typeof row?.id === 'number' ? String(row.id) : null,
+			slug,
+			name,
+			city: safeString(row?.city),
+			state: safeString(row?.state_region || row?.state),
+			rideCount: Number(row?.rideCount ?? 0) || 0
+		});
+	}
+	return Array.from(bySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
- * Resolve radius center coordinates or report an unmatched geocode query.
+ * Paginate through all published groups in 1,000-row chunks ordered by `name, id`
+ * so the global club directory never truncates at Supabase's 1,000-row default or `.limit(400)`.
+ * @param {any} supabase
+ * @param {{ pageSize?: number }} [options]
+ */
+export async function fetchAllWidgetOrganizations(supabase, { pageSize = GROUPS_PAGE_SIZE } = {}) {
+	if (!supabase || typeof supabase.from !== 'function') {
+		return [];
+	}
+
+	/** @type {any[]} */
+	const allRows = [];
+	for (let page = 0; page < MAX_GROUP_PAGES; page += 1) {
+		const from = page * pageSize;
+		const to = from + pageSize - 1;
+		try {
+			let query = supabase.from('groups').select('id,name,slug,city,state_region');
+			if (typeof query.eq === 'function') {
+				query = query.eq('is_published', true);
+			}
+			const { data, error } = await query
+				.order('name', { ascending: true })
+				.order('id', { ascending: true })
+				.range(from, to);
+
+			if (error) {
+				console.error('Unable to load widget organizations page', { page, error });
+				break;
+			}
+
+			const batch = Array.isArray(data) ? data : [];
+			allRows.push(...batch);
+			if (batch.length < pageSize) {
+				break;
+			}
+		} catch (err) {
+			console.error('Unable to load widget organizations page', { page, error: err });
+			break;
+		}
+	}
+
+	return uniqOrganizations(allRows);
+}
+
+/**
+ * Resolve radius center coordinates or report an unmatched/missing geocode query (fail-closed).
  * @param {Record<string, any>} config
  * @param {{ geocode: (query: string, opts?: any) => Promise<any[]>, fetchImpl?: typeof fetch }} deps
  */
 export async function resolveRadiusState(config, { geocode, fetchImpl = fetch }) {
 	if (!config?.radiusMiles) {
-		return { center: null, geocodeUnmatched: false, geocodeQuery: '' };
+		return { center: null, geocodeUnmatched: false, geocodeQuery: '', unresolvedReason: null };
 	}
 
 	const lat = toFiniteNumber(config.latitude);
 	const lng = toFiniteNumber(config.longitude);
 	const nearLabel = safeString(config.near);
+	const locationLabel = safeString(config.location);
+	const cityStateLabel = [safeString(config.city), safeString(config.state)]
+		.filter(Boolean)
+		.join(', ');
 	if (lat !== null && lng !== null) {
 		return {
 			center: {
 				latitude: lat,
 				longitude: lng,
-				label: nearLabel || `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+				label:
+					nearLabel || locationLabel || cityStateLabel || `${lat.toFixed(4)}, ${lng.toFixed(4)}`
 			},
 			geocodeUnmatched: false,
-			geocodeQuery: ''
+			geocodeQuery: '',
+			unresolvedReason: null
 		};
 	}
 
-	const locationLabel = safeString(config.location);
-	const cityStateLabel = [safeString(config.city), safeString(config.state)]
-		.filter(Boolean)
-		.join(', ');
 	const geocodeQuery = (nearLabel || locationLabel || cityStateLabel).trim();
 	if (!geocodeQuery) {
-		return { center: null, geocodeUnmatched: false, geocodeQuery: '' };
+		return {
+			center: null,
+			geocodeUnmatched: true,
+			geocodeQuery: '',
+			unresolvedReason:
+				'Radius filtering requires a city, postal code, or coordinates. Open the widget builder to configure a valid center.'
+		};
 	}
 
 	const isUsZip = /^\d{5}(?:-\d{4})?$/.test(geocodeQuery);
@@ -103,7 +174,8 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
 		return {
 			center: null,
 			geocodeUnmatched: true,
-			geocodeQuery
+			geocodeQuery,
+			unresolvedReason: `We couldn’t match “${geocodeQuery}” to a map location. Check the postal code, city, or state, or regenerate the widget in the builder.`
 		};
 	}
 
@@ -114,12 +186,14 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
 			label: first.label
 		},
 		geocodeUnmatched: false,
-		geocodeQuery
+		geocodeQuery,
+		unresolvedReason: null
 	};
 }
 
 /**
- * Load widget frame payload with legacy `wid`, `city`/`state`, `lat`/`lng`, and `host_scope` support.
+ * Load stateless widget frame payload with fail-closed recovery notices on retired `?wid=`,
+ * malformed/oversized `?c=`, and unresolved radius queries.
  * @param {{
  *   url: URL,
  *   fetchImpl: typeof fetch,
@@ -127,22 +201,88 @@ export async function resolveRadiusState(config, { geocode, fetchImpl = fetch })
  * }} options
  */
 export async function loadRideWidgetFrameData({ url, fetchImpl, geocode }) {
-	const widgetId = (url.searchParams.get('wid') || '').trim();
-	const savedConfig = await loadSavedWidgetConfig(widgetId, fetchImpl);
-	const queryOverrides = parseRideWidgetConfigFromSearchParams(url.searchParams, { partial: true });
-	const config = normalizeRideWidgetConfig({
-		...(savedConfig ?? {}),
-		...queryOverrides
-	});
+	const hasLegacyWid = url.searchParams.has('wid');
+	const hasCompactParam = url.searchParams.has('c');
+	const rawCompact = url.searchParams.get('c');
+	const decodedCompact = hasCompactParam
+		? decodeRideWidgetConfig(rawCompact, { partial: true })
+		: null;
+	const hasInvalidCompactConfig = hasCompactParam && decodedCompact === null;
 
-	const ridesResponse = await fetchImpl('/api/rides');
-	const ridesPayload = await ridesResponse.json().catch(() => ({ data: [] }));
+	const queryOverrides = parseRideWidgetConfigFromSearchParams(url.searchParams, { partial: true });
+	const config = normalizeRideWidgetConfig(queryOverrides);
+	const builderHref = buildBuilderRecoveryHref(config);
+
+	if (hasLegacyWid) {
+		return {
+			config,
+			rides: [],
+			center: null,
+			geocodeUnmatched: false,
+			geocodeQuery: '',
+			widgetId: null,
+			totalRides: 0,
+			notice: {
+				kind: 'legacy_wid',
+				title: 'Saved widget link retired',
+				message:
+					'Legacy ?wid= links are no longer supported because ride widgets are now stateless. Open the widget builder to generate an updated embed URL.',
+				builderHref
+			}
+		};
+	}
+
+	if (hasInvalidCompactConfig) {
+		return {
+			config,
+			rides: [],
+			center: null,
+			geocodeUnmatched: false,
+			geocodeQuery: '',
+			widgetId: null,
+			totalRides: 0,
+			notice: {
+				kind: 'invalid_config',
+				title: 'Invalid widget configuration',
+				message:
+					'This widget embed token could not be decoded or exceeds the 12 KB limit. Open the widget builder to copy a valid embed URL.',
+				builderHref
+			}
+		};
+	}
+
+	const ridesResponse = await fetchImpl('/api/rides').catch(() => null);
+	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};
 	const rides = Array.isArray(ridesPayload?.data) ? ridesPayload.data : [];
 
-	const { center, geocodeUnmatched, geocodeQuery } = await resolveRadiusState(config, {
-		geocode,
-		fetchImpl
-	});
+	const { center, geocodeUnmatched, geocodeQuery, unresolvedReason } = await resolveRadiusState(
+		config,
+		{
+			geocode,
+			fetchImpl
+		}
+	);
+
+	if (config.radiusMiles && !center) {
+		return {
+			config,
+			rides: [],
+			center: null,
+			geocodeUnmatched: true,
+			geocodeQuery,
+			widgetId: null,
+			totalRides: rides.length,
+			notice: {
+				kind: 'unresolved_radius',
+				title: 'Unable to resolve widget location',
+				message:
+					unresolvedReason ||
+					'We couldn’t resolve the widget radius center, so rides are hidden rather than showing unfiltered global results.',
+				builderHref
+			}
+		};
+	}
+
 	/** @type {any[]} */
 	let filteredRides = filterRidesForWidget(rides, config, { center });
 
@@ -172,44 +312,92 @@ export async function loadRideWidgetFrameData({ url, fetchImpl, geocode }) {
 		center,
 		geocodeUnmatched,
 		geocodeQuery,
-		widgetId: savedConfig ? widgetId : null,
-		totalRides: rides.length
+		widgetId: null,
+		totalRides: rides.length,
+		notice: null
 	};
 }
 
 /**
- * Load widget builder payload with active host groups (`rideCount >= 1`) and optional preselected org metadata.
+ * Load widget builder payload combining 1,000-row paginated global club search (#170)
+ * with active-host ride-count aggregation (#190) and URL preselection.
  * @param {{
  *   url: URL,
  *   fetchImpl: typeof fetch,
+ *   supabase?: any,
  *   lookupPreselectedGroup?: (slug: string) => Promise<{ slug?: string, name?: string, city?: string, state_region?: string } | null>
  * }} options
  */
-export async function loadRideWidgetBuilderData({ url, fetchImpl, lookupPreselectedGroup }) {
-	const widgetId = (url.searchParams.get('wid') || '').trim();
-	const [savedConfig, ridesResponse] = await Promise.all([
-		loadSavedWidgetConfig(widgetId, fetchImpl),
+export async function loadRideWidgetBuilderData({
+	url,
+	fetchImpl,
+	supabase = null,
+	lookupPreselectedGroup
+}) {
+	const [directoryOrganizations, ridesResponse] = await Promise.all([
+		supabase ? fetchAllWidgetOrganizations(supabase) : Promise.resolve(null),
 		fetchImpl('/api/rides').catch(() => null)
 	]);
 
 	const ridesPayload = ridesResponse ? await ridesResponse.json().catch(() => ({ data: [] })) : {};
 	const upcomingRides = Array.isArray(ridesPayload?.data) ? ridesPayload.data : [];
-	const organizations = aggregateUpcomingRideOrganizations(upcomingRides);
+	const activeOrganizations = aggregateUpcomingRideOrganizations(upcomingRides);
+	const activeBySlug = new Map(activeOrganizations.map((org) => [org.slug, org]));
+
+	/** @type {{ id?: string | null, slug: string, name: string, city: string, state: string, rideCount: number }[]} */
+	let organizations;
+	if (Array.isArray(directoryOrganizations)) {
+		/** @type {Map<string, { id?: string | null, slug: string, name: string, city: string, state: string, rideCount: number }>} */
+		const mergedBySlug = new Map();
+		for (const org of directoryOrganizations) {
+			const active = activeBySlug.get(org.slug);
+			mergedBySlug.set(org.slug, {
+				...org,
+				city: org.city || active?.city || '',
+				state: org.state || active?.state || '',
+				rideCount: active?.rideCount ?? 0
+			});
+		}
+		for (const active of activeOrganizations) {
+			if (!mergedBySlug.has(active.slug)) {
+				mergedBySlug.set(active.slug, { ...active });
+			}
+		}
+		organizations = Array.from(mergedBySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
+	} else {
+		organizations = activeOrganizations;
+	}
 
 	const queryOverrides = parseRideWidgetConfigFromSearchParams(url.searchParams, { partial: true });
-	const initialConfig = normalizeRideWidgetConfig({
-		...(savedConfig ?? {}),
-		...queryOverrides
-	});
+	const initialConfig = normalizeRideWidgetConfig(queryOverrides);
 
 	/** @type {{ slug: string, name: string, city: string, state: string, rideCount: number } | null} */
 	let preselectedOrganization = null;
 	if (initialConfig.organizationSlug) {
-		preselectedOrganization =
-			organizations.find((org) => org.slug === initialConfig.organizationSlug) ?? null;
-		if (!preselectedOrganization) {
-			const groupRow = lookupPreselectedGroup
-				? await lookupPreselectedGroup(initialConfig.organizationSlug).catch(() => null)
+		const matched = organizations.find((org) => org.slug === initialConfig.organizationSlug);
+		if (matched) {
+			preselectedOrganization = {
+				slug: matched.slug,
+				name: matched.name,
+				city: matched.city,
+				state: matched.state,
+				rideCount: matched.rideCount
+			};
+		} else {
+			const resolveGroup =
+				lookupPreselectedGroup ??
+				(supabase
+					? async (/** @type {string} */ slug) => {
+							const { data } = await supabase
+								.from('groups')
+								.select('slug,name,city,state_region')
+								.eq('slug', slug)
+								.maybeSingle();
+							return data ?? null;
+						}
+					: null);
+			const groupRow = resolveGroup
+				? await resolveGroup(initialConfig.organizationSlug).catch(() => null)
 				: null;
 			const resolvedGroupSlug = safeString(groupRow?.slug).toLowerCase();
 			preselectedOrganization = resolvedGroupSlug
@@ -232,8 +420,9 @@ export async function loadRideWidgetBuilderData({ url, fetchImpl, lookupPreselec
 
 	return {
 		organizations,
+		activeOrganizations,
 		preselectedOrganization,
-		savedConfig,
+		legacyWidRetired: url.searchParams.has('wid'),
 		totalUpcomingRides: upcomingRides.length,
 		origin: url.origin
 	};

@@ -88,6 +88,22 @@
 	/** @type {Record<string, any>} */
 	const config = $derived(data?.config ?? {});
 	const rides = $derived((data?.rides ?? []).filter(Boolean));
+	const frameNotice = $derived.by(() => {
+		if (data?.notice && typeof data.notice === 'object') {
+			return data.notice;
+		}
+		if (data?.geocodeUnmatched) {
+			return {
+				kind: 'unresolved_radius',
+				title: 'Unable to resolve widget location',
+				message: data.geocodeQuery
+					? `We couldn’t match “${data.geocodeQuery}” to a map location. Check the postal code, city, or state to filter rides by distance.`
+					: 'Radius filtering requires a city, postal code, or coordinates.',
+				builderHref: '/ride/widget'
+			};
+		}
+		return null;
+	});
 	const showFilters = $derived(Boolean(config.showUserFilters));
 	const resolvedTheme = $derived.by(() => {
 		if (config.theme === 'light' || config.theme === 'dark') return config.theme;
@@ -181,6 +197,9 @@
 	);
 	const widgetStatusMessage = $derived.by(() => {
 		if (filteredRides.length === 0) {
+			if (frameNotice && !hasActiveUserFilters) {
+				return `${frameNotice.title}. ${frameNotice.message}`;
+			}
 			return '0 rides matching current filters. No rides match the current filters.';
 		}
 		const countLabel = `${filteredRides.length} ${filteredRides.length === 1 ? 'ride' : 'rides'} matching current filters`;
@@ -554,13 +573,23 @@
 	<LiveStatusRegion message={widgetStatusMessage} announceKey={widgetFilterKey} />
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<main id="main-content" tabindex={-1} class="widget-body">
-		{#if data?.geocodeUnmatched}
-			<div class="geocode-notice" role="status">
+		{#if frameNotice}
+			<div class="widget-notice geocode-notice" role="status">
 				<IconMapPin class="h-4 w-4 shrink-0" />
-				<span>
-					We couldn’t match “{data.geocodeQuery}” to a map location. Check the postal code, city, or
-					state to filter rides by distance.
-				</span>
+				<div class="widget-notice-content">
+					<strong>{frameNotice.title}</strong>
+					<span>{frameNotice.message}</span>
+				</div>
+				{#if frameNotice.builderHref}
+					<a
+						href={frameNotice.builderHref}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="widget-notice-cta"
+					>
+						Open builder
+					</a>
+				{/if}
 			</div>
 		{/if}
 		{#if view === 'list'}
@@ -634,7 +663,7 @@
 						</button>
 					</nav>
 				{/if}
-			{:else if !data?.geocodeUnmatched || hasActiveUserFilters}
+			{:else if !frameNotice || hasActiveUserFilters}
 				<div class="app-empty-state">
 					<div class="empty-icon">
 						<IconBike class="h-8 w-8" />
@@ -1155,11 +1184,12 @@
 		outline-offset: 2px;
 	}
 
-	.geocode-notice {
+	.widget-notice {
 		display: flex;
-		align-items: flex-start;
-		gap: 0.5rem;
-		padding: 0.65rem 0.8rem;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.65rem;
+		padding: 0.7rem 0.85rem;
 		margin-bottom: 0.65rem;
 		border-radius: var(--widget-radius-sm);
 		background: var(--widget-surface);
@@ -1168,6 +1198,38 @@
 		color: var(--widget-text);
 		font-size: 0.82rem;
 		line-height: 1.45;
+	}
+	.widget-notice-content {
+		display: flex;
+		flex: 1 1 16rem;
+		flex-direction: column;
+		gap: 0.15rem;
+		min-width: 0;
+	}
+	.widget-notice-content strong {
+		font-size: 0.84rem;
+		font-weight: 700;
+	}
+	.widget-notice-cta {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
+		padding: 0.35rem 0.85rem;
+		border-radius: 999px;
+		background: var(--widget-accent);
+		color: #fff;
+		font-size: 0.78rem;
+		font-weight: 600;
+		text-decoration: none;
+		white-space: nowrap;
+		transition: opacity 140ms ease;
+	}
+	.theme-dark .widget-notice-cta {
+		color: #07101e;
+	}
+	.widget-notice-cta:hover {
+		opacity: 0.9;
 	}
 	.widget-body {
 		flex: 1;

@@ -16,13 +16,16 @@ import {
 	decodeRideWidgetConfig,
 	encodeRideWidgetConfig,
 	filterRidesForWidget,
+	matchesRadius,
 	normalizeRideWidgetConfig,
 	parseRideWidgetConfigFromSearchParams
 } from '../rides/widgetConfig.js';
 import {
+	fetchAllWidgetOrganizations,
 	loadRideWidgetBuilderData,
 	loadRideWidgetFrameData,
-	resolveRadiusState
+	resolveRadiusState,
+	uniqOrganizations
 } from './rideWidgetServer.js';
 import { applySecurityAndFramingHeaders, isEmbeddableWidgetFramePath } from './securityHeaders.js';
 
@@ -64,8 +67,10 @@ registerHooks({
 
 const widgetBuilderRoute = await import('../../routes/ride/widget/+page.server.js');
 const widgetFrameRoute = await import('../../routes/ride/widget/frame/+page.server.js');
+const retiredCreateEndpoint = await import('../../routes/api/ride-widgets/+server.js');
+const retiredReadEndpoint = await import('../../routes/api/ride-widgets/[id]/+server.js');
 
-test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #170 coordination, Caddy validate/reload, and dual-host checks', () => {
+test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #170/#190/Wazi #561 consolidation, wid transition inventory, Caddy validate/reload, and dual-host checks', () => {
 	const caddyfile = fs.readFileSync(path.join(repoRoot, 'ops/farin/Caddyfile.fragment'), 'utf8');
 
 	assert.match(caddyfile, /3fp\.org,\s*www\.3fp\.org\s*\{/);
@@ -80,6 +85,8 @@ test('Caddyfile.fragment and Farin README document SvelteKit header ownership, #
 	assert.match(readme, /applySecurityAndFramingHeaders/);
 	assert.match(readme, /#170/);
 	assert.match(readme, /#190/);
+	assert.match(readme, /#561/);
+	assert.match(readme, /WIDGET_STORAGE_GONE/);
 	assert.match(readme, /application deploy does not apply `\/root\/wazi2\/ops\/Caddyfile` changes/);
 	assert.match(readme, /caddy validate --config \/etc\/caddy\/Caddyfile/);
 	assert.match(readme, /caddy reload --config \/etc\/caddy\/Caddyfile/);
@@ -198,9 +205,6 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			res.setHeader(name, value);
 		}
 		if (proxyMode === 'duplicate-security-headers') {
-			// Simulate Farin's actual host (security_headers) snippet before Caddy reload:
-			// duplicates x-content-type-options, referrer-policy, strict-transport-security, and forces
-			// x-frame-options: SAMEORIGIN while leaving permissions-policy at 1 copy.
 			res.setHeader('x-content-type-options', ['nosniff', 'nosniff']);
 			res.setHeader('referrer-policy', [
 				'strict-origin-when-cross-origin',
@@ -260,6 +264,7 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 			passRun.stdout,
 			/\[PASS\] widget-frame\s+www\.3fp\.org\/ride\/widget\/frame\?c=eyJ0aCI6ImRhcmsifQ\b/
 		);
+		assert.match(passRun.stdout, /shared\[xcto=1,rp=1,pp=1,xdpc=1,xpcdp=1,hsts=1\]/);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+3fp\.org\/ride\/widget\/framework\b/);
 		assert.match(passRun.stdout, /\[PASS\] ordinary\s+www\.3fp\.org\/ride\/widget\/framework\b/);
 		assert.match(
@@ -364,7 +369,39 @@ test('verify-host-headers.sh validates widget-frame exception and ordinary prote
 	}
 });
 
-test('aggregateUpcomingRideOrganizations returns only active host groups with accurate ride counts', () => {
+test('retired /api/ride-widgets endpoints return HTTP 410 Gone with stateless builder guidance', async () => {
+	const mockEvent = {
+		request: new Request('https://3fp.org/api/ride-widgets', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ config: { organizationSlug: 'tbag' } })
+		}),
+		params: { id: '22222222-2222-4222-8222-222222222222' },
+		getClientAddress: () => '127.0.0.1'
+	};
+
+	const postRes = await retiredCreateEndpoint.POST(/** @type {any} */ (mockEvent));
+	assert.equal(postRes.status, 410);
+	const postBody = await postRes.json();
+	assert.equal(postBody.code, 'WIDGET_STORAGE_GONE');
+	assert.equal(postBody.builderPath, '/ride/widget');
+
+	const getRes = await retiredReadEndpoint.GET(/** @type {any} */ (mockEvent));
+	assert.equal(getRes.status, 410);
+	const getBody = await getRes.json();
+	assert.equal(getBody.code, 'WIDGET_STORAGE_GONE');
+	assert.equal(getBody.builderPath, '/ride/widget');
+});
+
+test('aggregateUpcomingRideOrganizations, fetchAllWidgetOrganizations, and loadRideWidgetBuilderData combine 1,000-row global club pagination with active-host counts', async () => {
+	const builderServerSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/ride/widget/+page.server.js'),
+		'utf8'
+	);
+	assert.doesNotMatch(builderServerSource, /\.limit\(\s*400\s*\)/);
+	assert.equal(widgetBuilderRoute._fetchAllWidgetOrganizations, fetchAllWidgetOrganizations);
+	assert.equal(widgetBuilderRoute._uniqOrganizations, uniqOrganizations);
+
 	assert.deepEqual(
 		aggregateUpcomingRideOrganizations([
 			{ id: '1', title: 'Independent Morning Loop', group: null },
@@ -422,15 +459,120 @@ test('aggregateUpcomingRideOrganizations returns only active host groups with ac
 			rideCount: 2
 		}
 	]);
-});
 
-test('loadRideWidgetBuilderData derives organizations from upcoming rides without 400-row group slice and resolves URL preselection', async () => {
-	const builderServerSource = fs.readFileSync(
-		path.join(repoRoot, 'src/routes/ride/widget/+page.server.js'),
-		'utf8'
+	// Paginate 1,055 published clubs across two 1,000-row pages from A through Z
+	const totalClubs = 1055;
+	const syntheticGroups = Array.from({ length: totalClubs }, (_, index) => {
+		if (index === 900) {
+			return {
+				id: `id-${index}`,
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ'
+			};
+		}
+		if (index === 1054) {
+			return {
+				id: `id-${index}`,
+				slug: 'zulu-velo-club',
+				name: 'Zulu Velo Club',
+				city: 'Flagstaff',
+				state_region: 'AZ'
+			};
+		}
+		return {
+			id: `id-${index}`,
+			slug: `club-${String(index).padStart(4, '0')}`,
+			name: `Club ${String(index).padStart(4, '0')}`,
+			city: 'Phoenix',
+			state_region: 'AZ'
+		};
+	});
+
+	/** @type {Array<[number, number]>} */
+	const observedRanges = [];
+	const mockSupabase = {
+		from(table) {
+			assert.equal(table, 'groups');
+			const chain = {
+				select() {
+					return chain;
+				},
+				eq() {
+					return chain;
+				},
+				order() {
+					return chain;
+				},
+				async range(from, to) {
+					observedRanges.push([from, to]);
+					return { data: syntheticGroups.slice(from, to + 1), error: null };
+				}
+			};
+			return chain;
+		}
+	};
+
+	const builderWithAllClubs = await loadRideWidgetBuilderData({
+		url: new URL('https://3fp.org/ride/widget?org=zulu-velo-club'),
+		supabase: mockSupabase,
+		fetchImpl: /** @type {any} */ (
+			async () =>
+				new Response(
+					JSON.stringify({
+						data: [
+							{
+								id: 'r1',
+								slug: 'tempe-1',
+								group: {
+									slug: 'tempe-bicycle-action-group',
+									name: 'Tempe Bicycle Action Group',
+									city: 'Tempe',
+									state_region: 'AZ'
+								}
+							},
+							{
+								id: 'r2',
+								slug: 'tempe-2',
+								group: {
+									slug: 'tempe-bicycle-action-group',
+									name: 'Tempe Bicycle Action Group',
+									city: 'Tempe',
+									state_region: 'AZ'
+								}
+							}
+						]
+					}),
+					{ status: 200 }
+				)
+		)
+	});
+
+	assert.deepEqual(observedRanges, [
+		[0, 999],
+		[1000, 1999]
+	]);
+	assert.equal(builderWithAllClubs.organizations.length, 1055);
+	assert.equal(builderWithAllClubs.activeOrganizations.length, 1);
+	assert.equal(
+		builderWithAllClubs.organizations.find((org) => org.slug === 'tempe-bicycle-action-group')
+			?.rideCount,
+		2
 	);
-	assert.doesNotMatch(builderServerSource, /\.limit\(\s*400\s*\)/);
+	assert.equal(
+		builderWithAllClubs.organizations.find((org) => org.slug === 'zulu-velo-club')?.rideCount,
+		0
+	);
+	assert.deepEqual(builderWithAllClubs.preselectedOrganization, {
+		slug: 'zulu-velo-club',
+		name: 'Zulu Velo Club',
+		city: 'Flagstaff',
+		state: 'AZ',
+		rideCount: 0
+	});
 
+	// Without supabase (rides-only fallback), organizations equals activeOrganizations and lookupPreselectedGroup resolves URL orgs
 	const zeroGroupResult = await loadRideWidgetBuilderData({
 		url: new URL('https://3fp.org/ride/widget'),
 		fetchImpl: /** @type {any} */ (
@@ -450,6 +592,7 @@ test('loadRideWidgetBuilderData derives organizations from upcoming rides withou
 	});
 
 	assert.deepEqual(zeroGroupResult.organizations, []);
+	assert.deepEqual(zeroGroupResult.activeOrganizations, []);
 	assert.equal(zeroGroupResult.preselectedOrganization, null);
 	assert.equal(zeroGroupResult.totalUpcomingRides, 2);
 
@@ -479,11 +622,12 @@ test('loadRideWidgetBuilderData derives organizations from upcoming rides withou
 	});
 });
 
-test('widgetConfig encodes custom iframeHeight in stateless query URLs while keeping default microsite URLs clean', () => {
+test('widgetConfig encodes custom iframeHeight in stateless query URLs and enforces 12 KB compact ?c= boundaries', () => {
 	const defaults = normalizeRideWidgetConfig({});
 	assert.equal(defaults.iframeHeight, DEFAULT_RIDE_WIDGET_HEIGHT);
 	assert.equal(defaults.radiusMiles, null);
 	assert.equal(buildRideWidgetSearchParams(defaults).toString(), '');
+	assert.equal(buildRideWidgetSearchParams(defaults, { compact: true }).toString(), '');
 
 	// Custom height round-trips through search params without manual saving
 	const custom = normalizeRideWidgetConfig({
@@ -492,7 +636,6 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 		theme: 'dark',
 		defaultTab: 'calendar'
 	});
-	// near without explicit radius pairs automatically to 25 miles
 	assert.equal(custom.radiusMiles, DEFAULT_RIDE_WIDGET_RADIUS_MILES);
 	assert.equal(custom.iframeHeight, 720);
 
@@ -523,7 +666,7 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	assert.equal(legacyCoords.longitude, -111.94);
 	assert.equal(legacyCoords.radiusMiles, 25);
 
-	// Coordinated #170 compact ?c= URL encoding/decoding and explicit query-param overrides
+	// Compact ?c= URL encoding/decoding and explicit query-param overrides
 	const compactInput = normalizeRideWidgetConfig({
 		organizationSlug: 'tempe-bicycle-action-group',
 		near: 'Tempe, AZ',
@@ -568,7 +711,7 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	assert.equal(fallbackFromOversized.theme, 'dark');
 	assert.equal(fallbackFromOversized.organizationSlug, '');
 
-	// Preserve 50 excluded ride slugs at the 120-char boundary (and full max-length fields) losslessly in compact ?c= tokens
+	// Preserve 50 excluded ride slugs at the 120-char boundary losslessly in compact ?c= tokens
 	const maxExcludedSlugs = Array.from(
 		{ length: 50 },
 		(_, index) => `ride-${String(index).padStart(2, '0')}-${'s'.repeat(112)}`
@@ -610,7 +753,6 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	const decodedBoundaryFromParams = parseRideWidgetConfigFromSearchParams(boundaryCompactParams);
 	assert.deepEqual(decodedBoundaryFromParams, fiftySlugConfig);
 
-	// Verify decoded boundary config actively enforces organizationSlug and 50th excluded slug
 	const restrictedRides = filterRidesForWidget(
 		[
 			{
@@ -645,7 +787,6 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	// Exact decoder token-length boundary: MAX_COMPACT_WIDGET_CONFIG_BYTES decodes; +1 returns null
 	const baseJsonPrefix = '{"o":"tbag","l":"';
 	const baseJsonSuffix = '"}';
-	// 12288 base64url chars = 9216 UTF-8 bytes
 	const exactTargetBytes = (MAX_COMPACT_WIDGET_CONFIG_BYTES / 4) * 3;
 	const fillerLen = exactTargetBytes - baseJsonPrefix.length - baseJsonSuffix.length;
 	const exactBoundaryToken = Buffer.from(
@@ -675,7 +816,7 @@ test('widgetConfig encodes custom iframeHeight in stateless query URLs while kee
 	);
 });
 
-test('widgetConfig and both SSR loaders reject type-invalid compact JSON and malformed saved configs without throwing', async () => {
+test('widgetConfig and both SSR loaders reject type-invalid compact JSON and fail closed on invalid ?c= and retired ?wid= without throwing', async () => {
 	/** @type {any[]} */
 	const malformedCompactPayloads = [
 		{ o: { toString: 1 } },
@@ -748,10 +889,12 @@ test('widgetConfig and both SSR loaders reject type-invalid compact JSON and mal
 		});
 		assert.equal(frameData.config.theme, 'dark');
 		assert.equal(frameData.config.organizationSlug, '');
-		assert.equal(frameData.rides.length, 1);
+		assert.equal(frameData.rides.length, 0);
+		assert.equal(frameData.notice?.kind, 'invalid_config');
+		assert.match(frameData.notice?.builderHref || '', /^\/ride\/widget/);
 	}
 
-	// Direct normalizeRideWidgetConfig and savedConfig resilience against uncoercible objects
+	// Direct normalizeRideWidgetConfig resilience against uncoercible objects
 	const uncoercible = Object.create(null);
 	assert.deepEqual(normalizeRideWidgetConfig(null), normalizeRideWidgetConfig({}));
 	assert.deepEqual(normalizeRideWidgetConfig(['bad']), normalizeRideWidgetConfig({}));
@@ -768,42 +911,40 @@ test('widgetConfig and both SSR loaders reject type-invalid compact JSON and mal
 	assert.equal(normalizedDirty.near, '');
 	assert.deepEqual(normalizedDirty.excludeRideSlugs, ['night-ride']);
 
-	// Malformed savedConfig via ?wid= on both routes must not throw or clobber valid fields
+	// Retired ?wid= fails closed on frame and sets legacyWidRetired on builder without calling /api/ride-widgets
 	const wid = '33333333-3333-4333-8333-333333333333';
-	const malformedSavedFetch = /** @type {any} */ (
+	/** @type {string[]} */
+	const fetchedUrls = [];
+	const trackingFetch = /** @type {any} */ (
 		async (input) => {
-			if (String(input) === `/api/ride-widgets/${wid}`) {
-				return new Response(
-					JSON.stringify({
-						data: {
-							id: wid,
-							config: {
-								organizationSlug: { toString: 1 },
-								near: { toString: 1 },
-								excludeRideSlugs: [{ toString: 1 }]
-							}
-						}
-					}),
-					{ status: 200 }
-				);
-			}
-			return new Response(JSON.stringify({ data: [] }), { status: 200 });
+			fetchedUrls.push(String(input));
+			return new Response(
+				JSON.stringify({
+					data: [{ id: 'r1', slug: 'tempe-loop', title: 'Tempe Loop', group: null }]
+				}),
+				{ status: 200 }
+			);
 		}
 	);
 
-	const savedBuilderData = await loadRideWidgetBuilderData({
+	const retiredBuilderData = await loadRideWidgetBuilderData({
 		url: new URL(`https://3fp.org/ride/widget?wid=${wid}`),
-		fetchImpl: malformedSavedFetch
+		fetchImpl: trackingFetch
 	});
-	assert.equal(savedBuilderData.preselectedOrganization, null);
+	assert.equal(retiredBuilderData.legacyWidRetired, true);
+	assert.equal(retiredBuilderData.preselectedOrganization, null);
+	assert.ok(!fetchedUrls.some((target) => target.startsWith('/api/ride-widgets')));
 
-	const savedFrameData = await loadRideWidgetFrameData({
-		url: new URL(`https://3fp.org/ride/widget/frame?wid=${wid}`),
-		fetchImpl: malformedSavedFetch,
+	const retiredFrameData = await loadRideWidgetFrameData({
+		url: new URL(`https://3fp.org/ride/widget/frame?wid=${wid}&theme=dark`),
+		fetchImpl: trackingFetch,
 		geocode: async () => []
 	});
-	assert.equal(savedFrameData.config.organizationSlug, '');
-	assert.deepEqual(savedFrameData.config.excludeRideSlugs, []);
+	assert.equal(retiredFrameData.rides.length, 0);
+	assert.equal(retiredFrameData.widgetId, null);
+	assert.equal(retiredFrameData.notice?.kind, 'legacy_wid');
+	assert.match(retiredFrameData.notice?.builderHref || '', /^\/ride\/widget\?c=/);
+	assert.ok(!fetchedUrls.some((target) => target.startsWith('/api/ride-widgets')));
 
 	// Exercise the actual SvelteKit route +page.server.js load handlers directly for both routes
 	const crashToken = Buffer.from(
@@ -838,10 +979,11 @@ test('widgetConfig and both SSR loaders reject type-invalid compact JSON and mal
 	assert.equal(frameRouteResult.config.theme, 'dark');
 	assert.equal(frameRouteResult.config.organizationSlug, '');
 	assert.deepEqual(frameRouteResult.config.excludeRideSlugs, []);
-	assert.equal(frameRouteResult.rides.length, 1);
+	assert.equal(frameRouteResult.rides.length, 0);
+	assert.equal(frameRouteResult.notice?.kind, 'invalid_config');
 });
 
-test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks when geocoding finds no match', async () => {
+test('matchesRadius, resolveRadiusState, and loadRideWidgetFrameData fail closed when radius center is missing or unmatched', async () => {
 	const sampleRides = [
 		{
 			id: 'tempe',
@@ -864,6 +1006,15 @@ test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks wh
 			group: null
 		}
 	];
+
+	// Direct matchesRadius and filterRidesForWidget fail closed whenever center is missing
+	assert.equal(matchesRadius(sampleRides[0], null, null), true);
+	assert.equal(matchesRadius(sampleRides[0], 25, null), false);
+	assert.deepEqual(filterRidesForWidget(sampleRides, { radiusMiles: 25 }, { center: null }), []);
+	assert.deepEqual(
+		filterRidesForWidget(sampleRides, { near: 'Invalid Place', radiusMiles: 25 }, { center: null }),
+		[]
+	);
 
 	// Matched US postal code passes countryCodes: 'us' and filters within 25 miles
 	/** @type {Array<{ query: string, opts: any }>} */
@@ -903,7 +1054,7 @@ test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks wh
 	assert.equal(intlRadius.geocodeUnmatched, false);
 	assert.equal(intlRadius.center?.label, 'Toronto, ON, Canada');
 
-	// Unmatched geocode sets geocodeUnmatched=true and returns 0 rides instead of all rides
+	// Unmatched geocode sets geocodeUnmatched=true, emits unresolved_radius notice, and returns 0 rides
 	const frameData = await loadRideWidgetFrameData({
 		url: new URL('https://3fp.org/ride/widget/frame?near=00000-invalid&radius=25'),
 		fetchImpl: /** @type {any} */ (
@@ -914,61 +1065,67 @@ test('resolveRadiusState and loadRideWidgetFrameData prevent unfiltered leaks wh
 	assert.equal(frameData.geocodeUnmatched, true);
 	assert.equal(frameData.geocodeQuery, '00000-invalid');
 	assert.equal(frameData.center, null);
+	assert.equal(frameData.notice?.kind, 'unresolved_radius');
+	assert.match(frameData.notice?.builderHref || '', /^\/ride\/widget\?c=/);
 	assert.deepEqual(frameData.rides, []);
 
-	// Saved wid and selected_groups host_scope still resolve cleanly
-	const wid = '22222222-2222-4222-8222-222222222222';
-	const groupId = '11111111-1111-4111-8111-111111111111';
-	const savedFrameData = await loadRideWidgetFrameData({
-		url: new URL(
-			`https://3fp.org/ride/widget/frame?wid=${wid}&host_scope=selected_groups&group_ids=${groupId}`
-		),
+	// Radius without any center or location query also fails closed with unresolved_radius notice
+	const missingTargetFrameData = await loadRideWidgetFrameData({
+		url: new URL('https://3fp.org/ride/widget/frame?radius=25'),
 		fetchImpl: /** @type {any} */ (
-			async (input) => {
-				const target = String(input);
-				if (target === `/api/ride-widgets/${wid}`) {
-					return new Response(
-						JSON.stringify({
-							data: {
-								id: wid,
-								config: { city: 'Tempe', state: 'AZ', iframeHeight: 740 }
-							}
-						}),
-						{ status: 200 }
-					);
-				}
-				return new Response(JSON.stringify({ data: sampleRides }), { status: 200 });
-			}
+			async () => new Response(JSON.stringify({ data: sampleRides }), { status: 200 })
 		),
 		geocode: async () => []
 	});
-	assert.equal(savedFrameData.widgetId, wid);
-	assert.equal(savedFrameData.config.iframeHeight, 740);
+	assert.equal(missingTargetFrameData.geocodeUnmatched, true);
+	assert.equal(missingTargetFrameData.notice?.kind, 'unresolved_radius');
+	assert.deepEqual(missingTargetFrameData.rides, []);
+
+	// Microsite stateless query + selected_groups host_scope resolves cleanly
+	const groupId = '11111111-1111-4111-8111-111111111111';
+	const micrositeFrameData = await loadRideWidgetFrameData({
+		url: new URL(
+			`https://3fp.org/ride/widget/frame?city=Tempe&state=AZ&height=740&host_scope=selected_groups&group_ids=${groupId}`
+		),
+		fetchImpl: /** @type {any} */ (
+			async () => new Response(JSON.stringify({ data: sampleRides }), { status: 200 })
+		),
+		geocode: async () => []
+	});
+	assert.equal(micrositeFrameData.notice, null);
+	assert.equal(micrositeFrameData.config.iframeHeight, 740);
 	assert.deepEqual(
-		savedFrameData.rides.map((r) => r.slug),
+		micrositeFrameData.rides.map((r) => r.slug),
 		['tempe-ride']
 	);
 });
 
-test('widget builder and frame templates enforce single timezone badge, full filter reset, debounced preview, and single share panel', () => {
+test('widget builder and frame templates enforce #237 landmarks, #121 external organizer attribution, single timezone badge, full filter reset, debounced preview, active-host controls, and stateless share panel', () => {
 	const frameSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'),
 		'utf8'
 	);
 	assert.doesNotMatch(frameSource, /tz-chip/);
 	assert.match(frameSource, /<span class="tz-badge">\{tzBadge\}<\/span>/);
+	assert.match(frameSource, /<header class="widget-shell-header">/);
+	assert.match(frameSource, /<main id="main-content" tabindex=\{-1\} class="widget-body">/);
+	assert.match(frameSource, /externalOrganizerName/);
 	assert.match(frameSource, /datePreset !== 'anytime'/);
 	assert.match(frameSource, /customStartDate = ''/);
 	assert.match(frameSource, /customEndDate = ''/);
-	assert.match(frameSource, /data\?\.geocodeUnmatched/);
+	assert.match(frameSource, /frameNotice/);
+	assert.match(frameSource, /Open builder/);
 
 	const builderSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/ride/widget/+page.svelte'),
 		'utf8'
 	);
 	assert.match(builderSource, /SearchableSelect/);
+	assert.match(builderSource, /Active hosts/);
+	assert.match(builderSource, /All clubs/);
 	assert.match(builderSource, /PREVIEW_DEBOUNCE_MS/);
 	assert.match(builderSource, /src=\{debouncedPreviewPath\}/);
+	assert.match(builderSource, /Copy builder link/);
 	assert.doesNotMatch(builderSource, /Save short URL/);
 	assert.doesNotMatch(builderSource, /saveAsShortWidget/);
 });

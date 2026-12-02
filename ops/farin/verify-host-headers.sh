@@ -16,7 +16,8 @@ Verifies across every target host (defaulting to both https://3fp.org and https:
      return their exact expected status (and redirect Location) while retaining
      X-Frame-Options: SAMEORIGIN and Content-Security-Policy: frame-ancestors 'self'.
   3. Shared security headers (Permissions-Policy, X-Content-Type-Options, Referrer-Policy,
-     and Strict-Transport-Security over HTTPS) are emitted once without Caddy proxy duplication.
+     X-DNS-Prefetch-Control, X-Permitted-Cross-Domain-Policies, and Strict-Transport-Security over HTTPS)
+     are emitted once without Caddy proxy duplication.
 EOF
 	exit 2
 }
@@ -264,7 +265,7 @@ emit_route_evidence() {
 	local outcome="$1"
 	local kind="$2"
 	local label="$3"
-	local status_code loc_count loc_vals loc_suffix xfo_count xfo_vals csp_count csp_vals xcto_count rp_count pp_count hsts_count
+	local status_code loc_count loc_vals loc_suffix xfo_count xfo_vals csp_count csp_vals xcto_count rp_count pp_count xdpc_count xpcdp_count hsts_count
 	status_code="$(http_status "$headers_tmp")"
 	loc_count="$(header_count "$headers_tmp" 'location')"
 	loc_suffix=''
@@ -279,12 +280,14 @@ emit_route_evidence() {
 	xcto_count="$(header_count "$headers_tmp" 'x-content-type-options')"
 	rp_count="$(header_count "$headers_tmp" 'referrer-policy')"
 	pp_count="$(header_count "$headers_tmp" 'permissions-policy')"
+	xdpc_count="$(header_count "$headers_tmp" 'x-dns-prefetch-control')"
+	xpcdp_count="$(header_count "$headers_tmp" 'x-permitted-cross-domain-policies')"
 	hsts_count="$(header_count "$headers_tmp" 'strict-transport-security')"
 
-	printf '[%s] %-12s %-46s status=%s%s xfo=%s(%s) csp=%s(%s) shared[xcto=%s,rp=%s,pp=%s,hsts=%s]\n' \
+	printf '[%s] %-12s %-46s status=%s%s xfo=%s(%s) csp=%s(%s) shared[xcto=%s,rp=%s,pp=%s,xdpc=%s,xpcdp=%s,hsts=%s]\n' \
 		"$outcome" "$kind" "$label" "$status_code" "$loc_suffix" \
 		"$xfo_count" "$xfo_vals" "$csp_count" "$csp_vals" \
-		"$xcto_count" "$rp_count" "$pp_count" "$hsts_count"
+		"$xcto_count" "$rp_count" "$pp_count" "$xdpc_count" "$xpcdp_count" "$hsts_count"
 }
 
 verify_widget_frame_route() {

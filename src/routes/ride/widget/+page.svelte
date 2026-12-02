@@ -1,7 +1,9 @@
 <script>
+	import { browser } from '$app/env';
 	import { page } from '$app/state';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
+	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCode from '@lucide/svelte/icons/code-xml';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
@@ -22,14 +24,28 @@
 
 	const DISTANCE_PRESETS = [5, 10, 25, 50, 100, 250];
 	const PREVIEW_DEBOUNCE_MS = 350;
+	const GEOCODE_DEBOUNCE_MS = 350;
 
 	const { data } = $props();
 
+	/** @type {Map<string, { latitude: number, longitude: number, label: string } | null>} */
+	const geocodeCache = new Map();
+
+	/**
+	 * @param {any} config
+	 */
+	function buildStatelessQueryString(config) {
+		try {
+			return buildRideWidgetSearchParams(config, { compact: true }).toString();
+		} catch {
+			return buildRideWidgetSearchParams(config).toString();
+		}
+	}
+
 	function computeInitialBuilderState() {
-		const config = normalizeRideWidgetConfig({
-			...(data?.savedConfig ?? {}),
-			...parseRideWidgetConfigFromSearchParams(page.url.searchParams, { partial: true })
-		});
+		const config = normalizeRideWidgetConfig(
+			parseRideWidgetConfigFromSearchParams(page.url.searchParams, { partial: true })
+		);
 		const hasCoordinates = config.latitude !== null && config.longitude !== null;
 		const hasRadius = Boolean(config.near || config.radiusMiles || hasCoordinates);
 		const geoQuery = hasRadius ? config.near : config.location;
@@ -44,7 +60,7 @@
 				? data.preselectedOrganization
 				: null);
 		const orgLabel = matchedOrg?.name || config.organizationSlug || '';
-		const queryStr = buildRideWidgetSearchParams(config).toString();
+		const queryStr = buildStatelessQueryString(config);
 		const framePath = queryStr ? `/ride/widget/frame?${queryStr}` : '/ride/widget/frame';
 
 		return {
@@ -61,14 +77,41 @@
 
 	let organizationSlug = $state(initial.config.organizationSlug);
 	let organizationQuery = $state(initial.orgLabel);
+	let organizationScope = $state(/** @type {'all' | 'active'} */ ('all'));
 	let geographyQuery = $state(initial.geoQuery);
 	let distanceMode = $state(initial.distMode);
-	/** @type {{ latitude: number, longitude: number } | null} */
+	/** @type {{ latitude: number, longitude: number, query: string } | null} */
 	let preservedCoordinates = $state(
 		initial.hasCoordinates && initial.config.latitude !== null && initial.config.longitude !== null
-			? { latitude: initial.config.latitude, longitude: initial.config.longitude }
+			? {
+					latitude: initial.config.latitude,
+					longitude: initial.config.longitude,
+					query: initial.geoQuery.trim()
+				}
 			: null
 	);
+	/**
+	 * @type {{
+	 *   status: 'idle' | 'loading' | 'resolved' | 'unmatched' | 'error',
+	 *   query: string,
+	 *   latitude: number | null,
+	 *   longitude: number | null,
+	 *   label: string
+	 * }}
+	 */
+	let resolvedGeo = $state({
+		status:
+			initial.hasCoordinates &&
+			initial.config.latitude !== null &&
+			initial.config.longitude !== null
+				? 'resolved'
+				: 'idle',
+		query: initial.geoQuery.trim(),
+		latitude: initial.config.latitude,
+		longitude: initial.config.longitude,
+		label: initial.geoQuery.trim()
+	});
+
 	let defaultTab = $state(initial.config.defaultTab);
 	let theme = $state(initial.config.theme);
 	let density = $state(initial.config.density);
@@ -83,6 +126,14 @@
 	let immediatePreviewFlush = false;
 
 	const organizations = $derived(Array.isArray(data?.organizations) ? data.organizations : []);
+	const activeOrganizations = $derived(
+		Array.isArray(data?.activeOrganizations)
+			? data.activeOrganizations
+			: organizations.filter((org) => Number(org?.rideCount ?? 0) > 0)
+	);
+	const scopedOrganizations = $derived(
+		organizationScope === 'active' ? activeOrganizations : organizations
+	);
 	const selectedOrganization = $derived(
 		organizations.find((org) => org.slug === organizationSlug) ??
 			(organizationSlug && data?.preselectedOrganization?.slug === organizationSlug
@@ -94,18 +145,46 @@
 
 	const showOrganizationPicker = $derived(organizations.length > 0 || Boolean(organizationSlug));
 
+	/**
+	 * Rank club matches by exact name/slug -> prefix -> word boundary -> substring -> rideCount -> A–Z
+	 * so searching across 1,055+ clubs immediately surfaces exact and prefix matches within maxItems.
+	 * @param {{ slug: string, name: string, city?: string, state?: string, rideCount?: number }} org
+	 * @param {string} needle
+	 */
+	function scoreOrganizationMatch(org, needle) {
+		const name = (org.name || '').toLowerCase();
+		const slug = (org.slug || '').toLowerCase();
+		const city = (org.city || '').toLowerCase();
+		const state = (org.state || '').toLowerCase();
+		if (name === needle || slug === needle) return 0;
+		if (name.startsWith(needle) || slug.startsWith(needle)) return 1;
+		if (
+			name.split(/[\s-]+/).some((part) => part.startsWith(needle)) ||
+			slug.split('-').some((part) => part.startsWith(needle))
+		) {
+			return 2;
+		}
+		if (city.startsWith(needle) || state === needle) return 3;
+		const haystack = [name, slug, city, state].filter(Boolean).join(' ');
+		if (haystack.includes(needle)) return 4;
+		return -1;
+	}
+
 	const filteredOrganizations = $derived.by(() => {
 		const trimmed = organizationQuery.trim().toLowerCase();
 		if (!trimmed || (selectedOrganization && trimmed === selectedOrganization.name.toLowerCase())) {
-			return organizations;
+			return scopedOrganizations;
 		}
-		return organizations.filter((org) => {
-			const haystack = [org.name, org.slug, org.city, org.state]
-				.filter(Boolean)
-				.join(' ')
-				.toLowerCase();
-			return haystack.includes(trimmed);
-		});
+		return scopedOrganizations
+			.map((org) => ({ org, score: scoreOrganizationMatch(org, trimmed) }))
+			.filter((entry) => entry.score >= 0)
+			.sort((a, b) => {
+				if (a.score !== b.score) return a.score - b.score;
+				const countDiff = Number(b.org.rideCount ?? 0) - Number(a.org.rideCount ?? 0);
+				if (countDiff !== 0) return countDiff;
+				return a.org.name.localeCompare(b.org.name);
+			})
+			.map((entry) => entry.org);
 	});
 
 	const radiusOptions = $derived.by(() => {
@@ -121,9 +200,157 @@
 
 	const trimmedGeography = $derived(geographyQuery.trim());
 	const isRadiusMode = $derived(distanceMode !== 'text');
-	const activeCoordinates = $derived(
-		isRadiusMode && !trimmedGeography && preservedCoordinates ? preservedCoordinates : null
-	);
+
+	$effect(() => {
+		if (!browser) return;
+		const query = trimmedGeography;
+		if (!isRadiusMode || !query) {
+			resolvedGeo = {
+				status: 'idle',
+				query: '',
+				latitude: null,
+				longitude: null,
+				label: ''
+			};
+			return;
+		}
+
+		if (preservedCoordinates && preservedCoordinates.query === query) {
+			resolvedGeo = {
+				status: 'resolved',
+				query,
+				latitude: preservedCoordinates.latitude,
+				longitude: preservedCoordinates.longitude,
+				label: query
+			};
+			return;
+		}
+
+		const cacheKey = query.toLowerCase();
+		if (geocodeCache.has(cacheKey)) {
+			const cached = geocodeCache.get(cacheKey);
+			resolvedGeo = cached
+				? {
+						status: 'resolved',
+						query,
+						latitude: cached.latitude,
+						longitude: cached.longitude,
+						label: cached.label
+					}
+				: {
+						status: 'unmatched',
+						query,
+						latitude: null,
+						longitude: null,
+						label: ''
+					};
+			return;
+		}
+
+		const controller = new AbortController();
+		resolvedGeo = {
+			status: 'loading',
+			query,
+			latitude: null,
+			longitude: null,
+			label: ''
+		};
+
+		const timer = setTimeout(async () => {
+			try {
+				const response = await fetch(`/api/geocode?q=${encodeURIComponent(query)}&limit=1`, {
+					signal: controller.signal
+				});
+				if (!response.ok) {
+					resolvedGeo = {
+						status: 'error',
+						query,
+						latitude: null,
+						longitude: null,
+						label: ''
+					};
+					return;
+				}
+				const payload = await response.json().catch(() => ({ data: [] }));
+				const first = Array.isArray(payload?.data) ? payload.data[0] : null;
+				if (
+					first &&
+					typeof first.latitude === 'number' &&
+					Number.isFinite(first.latitude) &&
+					typeof first.longitude === 'number' &&
+					Number.isFinite(first.longitude)
+				) {
+					const hit = {
+						latitude: first.latitude,
+						longitude: first.longitude,
+						label:
+							typeof first.label === 'string' && first.label.trim() ? first.label.trim() : query
+					};
+					geocodeCache.set(cacheKey, hit);
+					resolvedGeo = {
+						status: 'resolved',
+						query,
+						latitude: hit.latitude,
+						longitude: hit.longitude,
+						label: hit.label
+					};
+				} else {
+					geocodeCache.set(cacheKey, null);
+					resolvedGeo = {
+						status: 'unmatched',
+						query,
+						latitude: null,
+						longitude: null,
+						label: ''
+					};
+				}
+			} catch (err) {
+				if (/** @type {any} */ (err)?.name === 'AbortError') return;
+				resolvedGeo = {
+					status: 'error',
+					query,
+					latitude: null,
+					longitude: null,
+					label: ''
+				};
+			}
+		}, GEOCODE_DEBOUNCE_MS);
+
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	});
+
+	const activeCoordinates = $derived.by(() => {
+		if (!isRadiusMode) return null;
+		if (!trimmedGeography) {
+			return preservedCoordinates && !preservedCoordinates.query
+				? {
+						latitude: preservedCoordinates.latitude,
+						longitude: preservedCoordinates.longitude
+					}
+				: null;
+		}
+		if (preservedCoordinates && preservedCoordinates.query === trimmedGeography) {
+			return {
+				latitude: preservedCoordinates.latitude,
+				longitude: preservedCoordinates.longitude
+			};
+		}
+		if (
+			resolvedGeo.status === 'resolved' &&
+			resolvedGeo.query === trimmedGeography &&
+			resolvedGeo.latitude !== null &&
+			resolvedGeo.longitude !== null
+		) {
+			return {
+				latitude: resolvedGeo.latitude,
+				longitude: resolvedGeo.longitude
+			};
+		}
+		return null;
+	});
 
 	const normalizedConfig = $derived(
 		normalizeRideWidgetConfig({
@@ -148,11 +375,14 @@
 		})
 	);
 
-	const queryString = $derived(buildRideWidgetSearchParams(normalizedConfig).toString());
+	const queryString = $derived(buildStatelessQueryString(normalizedConfig));
 	const previewPath = $derived.by(() =>
 		queryString ? `/ride/widget/frame?${queryString}` : '/ride/widget/frame'
 	);
 	const shareUrl = $derived.by(() => `${data.origin}${previewPath}`);
+	const builderShareUrl = $derived.by(() =>
+		queryString ? `${data.origin}/ride/widget?${queryString}` : `${data.origin}/ride/widget`
+	);
 	const isPreviewUpdating = $derived(debouncedPreviewPath !== previewPath);
 	const embedCode = $derived.by(
 		() =>
@@ -178,7 +408,8 @@
 	 */
 	function formatOrganizationMeta(org) {
 		const count = Number(org?.rideCount ?? 0);
-		const countLabel = `${count} ${count === 1 ? 'ride' : 'rides'}`;
+		const countLabel =
+			count > 0 ? `${count} ${count === 1 ? 'ride' : 'rides'}` : '0 upcoming rides';
 		const place = [org?.city, org?.state].filter(Boolean).join(', ');
 		return place ? `${place} · ${countLabel}` : countLabel;
 	}
@@ -206,14 +437,23 @@
 		organizationSlug = '';
 		organizationQuery = '';
 	}
+
 	function resetAll() {
 		const defaults = normalizeRideWidgetConfig({});
 		immediatePreviewFlush = true;
 		organizationSlug = defaults.organizationSlug;
 		organizationQuery = '';
+		organizationScope = 'all';
 		geographyQuery = '';
 		distanceMode = String(DEFAULT_RIDE_WIDGET_RADIUS_MILES);
 		preservedCoordinates = null;
+		resolvedGeo = {
+			status: 'idle',
+			query: '',
+			latitude: null,
+			longitude: null,
+			label: ''
+		};
 		defaultTab = defaults.defaultTab;
 		theme = defaults.theme;
 		density = defaults.density;
@@ -252,7 +492,7 @@
 						Embeddable Directory
 					</span>
 					<span class="chip preset-tonal-secondary text-xs">iFrame Widget</span>
-					<span class="chip preset-tonal-tertiary text-xs">Live Preview</span>
+					<span class="chip preset-tonal-tertiary text-xs">Stateless URL</span>
 				</div>
 				<div>
 					<h1
@@ -261,21 +501,37 @@
 						Ride Widget Builder
 					</h1>
 					<p class="text-surface-200 mt-2 max-w-xl text-base leading-relaxed">
-						Configure filters and styles, then copy the iFrame code to embed a live ride directory
-						on any site.
+						Configure filters and styles, then copy the stateless iFrame code to embed a live ride
+						directory on any site.
 					</p>
 				</div>
 			</div>
 
 			<!-- Right: Reset CTA -->
 			<div class="flex flex-wrap items-center gap-3">
-				<button type="button" class="btn preset-tonal-surface gap-2" onclick={resetAll}>
+				<button type="button" class="btn preset-tonal-surface min-h-11 gap-2" onclick={resetAll}>
 					<IconRefreshCcw class="h-4 w-4" />
 					Reset
 				</button>
 			</div>
 		</div>
 	</section>
+
+	{#if data?.legacyWidRetired}
+		<div
+			class="border-warning-500/40 bg-warning-500/10 flex items-start gap-3 rounded-2xl border p-4 text-sm"
+			role="status"
+		>
+			<IconAlertTriangle class="text-warning-600-400 mt-0.5 h-5 w-5 shrink-0" />
+			<div>
+				<p class="font-semibold">Saved <code>?wid=</code> widget links have been retired</p>
+				<p class="text-surface-700-300 mt-0.5">
+					Ride widgets are now completely stateless and encode filters directly in a compact
+					<code>?c=</code> URL. Re-select your club or location below and copy the updated embed code.
+				</p>
+			</div>
+		</div>
+	{/if}
 
 	<!-- ══════════════════════ CONFIG FORM ══════════════════════ -->
 	<section class="card preset-tonal-surface space-y-6 p-6">
@@ -287,36 +543,76 @@
 			</div>
 			<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 				<div class="flex flex-col gap-1.5">
-					<div class="flex items-center justify-between gap-2">
+					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span class="label">Organization</span>
-						{#if organizationSlug}
-							<button
-								type="button"
-								class="text-primary-700-300 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-								onclick={clearOrganization}
-							>
-								<IconX class="h-3 w-3" />
-								All organizations
-							</button>
-						{/if}
+						<div class="flex flex-wrap items-center gap-1.5">
+							{#if organizations.length > 0}
+								<button
+									type="button"
+									class={`btn btn-sm min-h-11 px-2.5 text-xs ${organizationScope === 'all' ? 'preset-filled-primary-500' : 'preset-tonal-surface'}`}
+									aria-pressed={organizationScope === 'all'}
+									onclick={() => (organizationScope = 'all')}
+								>
+									All clubs ({organizations.length})
+								</button>
+								<button
+									type="button"
+									class={`btn btn-sm min-h-11 px-2.5 text-xs ${organizationScope === 'active' ? 'preset-filled-primary-500' : 'preset-tonal-surface'}`}
+									aria-pressed={organizationScope === 'active'}
+									onclick={() => (organizationScope = 'active')}
+								>
+									Active hosts ({activeOrganizations.length})
+								</button>
+							{/if}
+							{#if organizationSlug}
+								<button
+									type="button"
+									class="text-primary-700-300 inline-flex min-h-11 items-center gap-1 px-2 text-xs font-semibold hover:underline"
+									onclick={clearOrganization}
+								>
+									<IconX class="h-3.5 w-3.5" />
+									Clear organization
+								</button>
+							{/if}
+						</div>
 					</div>
 					{#if showOrganizationPicker}
-						<SearchableSelect
-							items={filteredOrganizations}
-							query={organizationQuery}
-							ariaLabel="Organization"
-							placeholder={organizations.length
-								? `All organizations — search ${organizations.length} active ${organizations.length === 1 ? 'group' : 'groups'}`
-								: 'Preselected organization'}
-							emptyMessage={organizations.length
-								? 'No active host organizations match your search.'
-								: 'No other organizations currently host upcoming rides.'}
-							maxItems={50}
-							itemLabel={(org) => org.name}
-							itemMeta={formatOrganizationMeta}
-							onQueryChange={handleOrganizationQueryChange}
-							onSelect={handleOrganizationSelect}
-						/>
+						{#if organizationScope === 'active' && activeOrganizations.length === 0 && !organizationSlug}
+							<div
+								class="border-surface-300-700 bg-surface-50-950 text-surface-700-300 flex min-h-11 items-center rounded-xl border px-3 py-2 text-sm"
+								role="status"
+							>
+								No clubs currently host upcoming rides — switch to All clubs ({organizations.length})
+								to pre-configure a club widget.
+							</div>
+						{:else}
+							<SearchableSelect
+								items={filteredOrganizations}
+								query={organizationQuery}
+								ariaLabel="Organization"
+								placeholder={organizationScope === 'active'
+									? `Search ${activeOrganizations.length} active ${activeOrganizations.length === 1 ? 'host' : 'hosts'}`
+									: organizations.length
+										? `All organizations — search ${organizations.length} ${organizations.length === 1 ? 'club' : 'clubs'} A–Z`
+										: 'Preselected organization'}
+								emptyMessage={organizationScope === 'active'
+									? 'No active host organizations match your search.'
+									: organizations.length
+										? 'No organizations match your search.'
+										: 'No other organizations currently host upcoming rides.'}
+								maxItems={80}
+								itemLabel={(org) => org.name}
+								itemMeta={formatOrganizationMeta}
+								onQueryChange={handleOrganizationQueryChange}
+								onSelect={handleOrganizationSelect}
+							/>
+						{/if}
+						{#if organizations.length > 0 && activeOrganizations.length === 0}
+							<p class="text-surface-700-300 text-xs" role="status">
+								0 clubs currently attach upcoming rides — club embeds will populate automatically as
+								rides are published.
+							</p>
+						{/if}
 					{:else}
 						<div
 							class="border-surface-300-700 bg-surface-50-950 text-surface-700-300 flex min-h-11 items-center rounded-xl border px-3 py-2 text-sm"
@@ -327,20 +623,38 @@
 					{/if}
 				</div>
 
-				<label class="flex flex-col gap-1.5" for="widget-location-input">
-					<span class="label">Location</span>
-					<input
-						id="widget-location-input"
-						class="input min-h-11"
-						bind:value={geographyQuery}
-						oninput={() => {
-							if (preservedCoordinates) preservedCoordinates = null;
-						}}
-						placeholder={isRadiusMode
-							? 'Postal code, city, or address (e.g. 85281 or Tempe, AZ)'
-							: 'City, state, or postal code'}
-					/>
-				</label>
+				<div class="flex flex-col gap-1.5">
+					<label class="flex flex-col gap-1.5" for="widget-location-input">
+						<span class="label">Location</span>
+						<input
+							id="widget-location-input"
+							class="input min-h-11"
+							bind:value={geographyQuery}
+							oninput={() => {
+								if (preservedCoordinates) preservedCoordinates = null;
+							}}
+							placeholder={isRadiusMode
+								? 'Postal code, city, or address (e.g. 85281 or Tempe, AZ)'
+								: 'City, state, or postal code'}
+						/>
+					</label>
+					{#if isRadiusMode && trimmedGeography}
+						{#if resolvedGeo.status === 'loading'}
+							<p class="text-surface-700-300 text-xs" role="status">
+								Resolving map coordinates for “{trimmedGeography}”…
+							</p>
+						{:else if resolvedGeo.status === 'resolved' && resolvedGeo.label}
+							<p class="text-surface-700-300 text-xs" role="status">
+								Matched: {resolvedGeo.label}
+							</p>
+						{:else if resolvedGeo.status === 'unmatched' || resolvedGeo.status === 'error'}
+							<p class="text-warning-700-300 text-xs font-medium" role="alert">
+								Unable to resolve “{trimmedGeography}” to coordinates — the widget will fail closed
+								(0 rides) until a valid city or postal code is entered.
+							</p>
+						{/if}
+					{/if}
+				</div>
 
 				<label class="flex flex-col gap-1.5" for="widget-distance-select">
 					<span class="label">Distance</span>
@@ -478,10 +792,10 @@
 		<div class="card preset-tonal-surface flex flex-col gap-4 p-5" data-testid="embed-share-panel">
 			<div>
 				<p class="share-block-label text-surface-700-300">Embed & Share</p>
-				<h2 class="text-xl font-bold">Ready-to-paste widget</h2>
+				<h2 class="text-xl font-bold">Ready-to-paste stateless widget</h2>
 				<p class="text-surface-700-300 mt-1 text-sm">
-					All filters, theme settings, and frame height are encoded directly in the URL — no saving
-					required.
+					All filters, resolved coordinates, theme settings, and frame height are encoded directly
+					in the URL — no database saving required.
 				</p>
 			</div>
 
@@ -497,7 +811,7 @@
 
 			<div class="flex flex-wrap items-center gap-2">
 				<CopyStatusButton
-					class="btn btn-sm preset-filled-primary-500 gap-1.5"
+					class="btn btn-sm preset-filled-primary-500 min-h-11 gap-1.5"
 					value={embedCode}
 					label="Copy embed code"
 					copiedLabel="Copied!"
@@ -505,7 +819,7 @@
 					errorMessage="Unable to copy embed code."
 				/>
 				<CopyStatusButton
-					class="btn btn-sm preset-tonal-secondary gap-1.5"
+					class="btn btn-sm preset-tonal-secondary min-h-11 gap-1.5"
 					value={shareUrl}
 					icon={IconLink}
 					label="Copy link"
@@ -513,8 +827,17 @@
 					successMessage="Widget share URL copied to clipboard."
 					errorMessage="Unable to copy widget URL."
 				/>
+				<CopyStatusButton
+					class="btn btn-sm preset-tonal-tertiary min-h-11 gap-1.5"
+					value={builderShareUrl}
+					icon={IconLink}
+					label="Copy builder link"
+					copiedLabel="Copied!"
+					successMessage="Builder configuration link copied to clipboard."
+					errorMessage="Unable to copy builder link."
+				/>
 				<a
-					class="btn btn-sm preset-outlined-surface-950-50 gap-1.5"
+					class="btn btn-sm preset-outlined-surface-950-50 min-h-11 gap-1.5"
 					href={previewPath}
 					target="_blank"
 					rel="noopener noreferrer"

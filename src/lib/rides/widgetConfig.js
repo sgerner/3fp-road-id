@@ -926,11 +926,10 @@ function matchesExcludeList(ride, excludeRideSlugs) {
  * @param {any} ride
  * @param {number | null} radiusMiles
  * @param {{ latitude: number, longitude: number } | null} center
- * @param {{ hasRadiusTarget?: boolean }} [options]
  */
-function matchesRadius(ride, radiusMiles, center, { hasRadiusTarget = true } = {}) {
+export function matchesRadius(ride, radiusMiles, center) {
 	if (!radiusMiles) return true;
-	if (!center) return !hasRadiusTarget;
+	if (!center) return false;
 	const distance = calculateDistanceMiles(
 		center.latitude,
 		center.longitude,
@@ -984,9 +983,6 @@ export function filterRidesForWidget(rides, config, { center = null } = {}) {
 		(normalized.latitude !== null && normalized.longitude !== null
 			? { latitude: normalized.latitude, longitude: normalized.longitude }
 			: null);
-	const hasRadiusTarget = Boolean(
-		effectiveCenter || normalized.near || normalized.location || normalized.city || normalized.state
-	);
 	const locationActsAsRadiusFallback = Boolean(
 		normalized.radiusMiles && !normalized.near && normalized.location
 	);
@@ -1003,7 +999,7 @@ export function filterRidesForWidget(rides, config, { center = null } = {}) {
 				matchesLocation(ride, normalized.location) ||
 				matchesLegacyCityState) &&
 			matchesExcludeList(ride, normalized.excludeRideSlugs) &&
-			matchesRadius(ride, normalized.radiusMiles, effectiveCenter, { hasRadiusTarget })
+			matchesRadius(ride, normalized.radiusMiles, effectiveCenter)
 		);
 	});
 }
