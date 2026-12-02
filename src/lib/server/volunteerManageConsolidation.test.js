@@ -67,6 +67,7 @@ const {
 	isAssignmentRevisionCurrent,
 	matchesAssignmentStatusFilter,
 	normalizeAssignmentStatus,
+	parseAssignmentRevision,
 	planTargetedShiftMove,
 	sanitizeCsvCellValue,
 	volunteerMatchesTargetStatuses
@@ -808,7 +809,15 @@ test('retryStatusEmail validates current assignment status, shift, and ABA revis
  */
 function createStatefulSignupShiftsSupabase(initialRows, hooks = {}) {
 	/** @type {Map<string, Record<string, any>>} */
-	const rows = new Map(initialRows.map((row) => [String(row.id), { ...row }]));
+	const rows = new Map(
+		initialRows.map((row) => [
+			String(row.id),
+			{
+				...row,
+				revision: parseAssignmentRevision(row.revision) ?? 1
+			}
+		])
+	);
 
 	/**
 	 * @param {Record<string, any>} row
@@ -893,7 +902,8 @@ function createStatefulSignupShiftsSupabase(initialRows, hooks = {}) {
 							const updated = [];
 							for (const [id, current] of rows.entries()) {
 								if (matchesFilters(current, filters)) {
-									const next = { ...current, ...patch };
+									const nextRevision = (parseAssignmentRevision(current.revision) ?? 1) + 1;
+									const next = { ...current, ...patch, revision: nextRevision };
 									rows.set(id, next);
 									updated.push({ ...next });
 								}
@@ -961,7 +971,11 @@ function createStatefulSignupShiftsSupabase(initialRows, hooks = {}) {
 				rows.delete(String(id));
 				return;
 			}
-			rows.set(String(id), { ...nextRow });
+			const existing = rows.get(String(id));
+			const explicitRevision = parseAssignmentRevision(nextRow.revision);
+			const nextRevision =
+				explicitRevision ?? (existing ? (parseAssignmentRevision(existing.revision) ?? 1) + 1 : 1);
+			rows.set(String(id), { ...nextRow, revision: nextRevision });
 		}
 	};
 }
@@ -1034,7 +1048,7 @@ test('reversed database write/response order preserves latest status across pers
 			id: 'vol-order-1',
 			name: 'Maya Lin',
 			email: 'maya@example.org',
-			assignments: [{ id: 'asgn-order-1', shiftId: 'shift-1', status: 'pending' }]
+			assignments: [{ id: 'asgn-order-1', shiftId: 'shift-1', status: 'pending', revision: 1 }]
 		}
 	];
 	/** @type {any[]} */
@@ -1059,6 +1073,7 @@ test('reversed database write/response order preserves latest status across pers
 				};
 			}
 			const nextShiftId = String(persistedRow.shift_id ?? persistedRow.shiftId ?? '');
+			const nextRevision = parseAssignmentRevision(persistedRow.revision);
 			return {
 				...vol,
 				assignments: vol.assignments.map((/** @type {any} */ a) =>
@@ -1066,7 +1081,8 @@ test('reversed database write/response order preserves latest status across pers
 						? {
 								...a,
 								status: persistedRow.status,
-								shiftId: nextShiftId || a.shiftId
+								shiftId: nextShiftId || a.shiftId,
+								...(nextRevision !== null ? { revision: nextRevision } : {})
 							}
 						: a
 				)
@@ -1205,7 +1221,7 @@ test('reversed database write/response order preserves latest status across pers
 			id: 'vol-order-2',
 			name: 'Elena Vance',
 			email: 'elena@example.org',
-			assignments: [{ id: 'asgn-order-2', shiftId: 'shift-1', status: 'pending' }]
+			assignments: [{ id: 'asgn-order-2', shiftId: 'shift-1', status: 'pending', revision: 1 }]
 		}
 	];
 	/** @type {any[]} */
@@ -1267,6 +1283,18 @@ test('reversed database write/response order preserves latest status across pers
 		status: 'eq.pending',
 		shift_id: 'eq.shift-1'
 	});
+	assert.deepEqual(
+		buildAssignmentWritePreconditions({
+			shiftId: 'shift-1',
+			status: 'approved',
+			revision: 3
+		}),
+		{
+			revision: 'eq.3',
+			status: 'eq.approved',
+			shift_id: 'eq.shift-1'
+		}
+	);
 
 	// Start older Approve first (enters PUT, pauses before DB write)
 	const staleApprovePromise = runStatusMutation(
@@ -1385,7 +1413,7 @@ test('reversed database write/response order preserves latest status across pers
 			id: 'vol-order-3',
 			name: 'Nora Patel',
 			email: 'nora@example.org',
-			assignments: [{ id: 'asgn-order-3', shiftId: 'shift-1', status: 'pending' }]
+			assignments: [{ id: 'asgn-order-3', shiftId: 'shift-1', status: 'pending', revision: 1 }]
 		}
 	];
 	const coordinatorDeleteTab = createStatusEmailCoordinator({
@@ -1432,6 +1460,426 @@ test('reversed database write/response order preserves latest status across pers
 	assert.equal(
 		findCurrentAssignmentSnapshot(volunteersDeleteTab, 'asgn-order-3')?.status,
 		'approved'
+	);
+});
+
+test('persisted assignment revision rejects delayed writes across repeated status transitions (approved -> waitlisted -> approved) and validates conflict responses and email retry eligibility against current DB row', async () => {
+	const emailStatusTriggers = new Set(['approved', 'waitlisted', 'declined']);
+	const apiFetch = createApiV1Fetch();
+
+	const delayedDeclineDbGate = createDeferred();
+	const declineEnteredPut = createDeferred();
+	let stallFirstDecline = true;
+
+	const delayedDeleteDbGate = createDeferred();
+	const deleteEnteredHandler = createDeferred();
+	let stallFirstDelete = true;
+
+	const dbStore = createStatefulSignupShiftsSupabase(
+		[
+			{
+				id: 'asgn-aba-1',
+				signup_id: 'signup-aba-1',
+				shift_id: 'shift-1',
+				status: 'approved',
+				revision: 1
+			},
+			{
+				id: 'asgn-aba-delete',
+				signup_id: 'signup-aba-2',
+				shift_id: 'shift-1',
+				status: 'approved',
+				revision: 1
+			}
+		],
+		{
+			beforeUpdate: async ({ patch, filters }) => {
+				const targetId = filters.find((f) => f.col === 'id')?.val;
+				if (stallFirstDecline && targetId === 'asgn-aba-1' && patch.status === 'declined') {
+					stallFirstDecline = false;
+					declineEnteredPut.resolve();
+					await delayedDeclineDbGate.promise;
+				}
+			},
+			beforeDelete: async ({ filters }) => {
+				const targetId = filters.find((f) => f.col === 'id')?.val;
+				if (stallFirstDelete && targetId === 'asgn-aba-delete') {
+					stallFirstDelete = false;
+					deleteEnteredHandler.resolve();
+					await delayedDeleteDbGate.promise;
+				}
+			}
+		}
+	);
+	globalThis.__volunteerManageApiHarness.requestSupabase = dbStore.client;
+
+	/**
+	 * @param {any[]} list
+	 * @param {string} assignmentId
+	 * @param {any} persistedRow
+	 */
+	function applyPersistedRow(list, assignmentId, persistedRow) {
+		return list.map((vol) => {
+			if (!vol.assignments.some((/** @type {any} */ a) => a.id === assignmentId)) return vol;
+			if (!persistedRow) {
+				return {
+					...vol,
+					assignments: vol.assignments.filter((/** @type {any} */ a) => a.id !== assignmentId)
+				};
+			}
+			const nextShiftId = String(persistedRow.shift_id ?? persistedRow.shiftId ?? '');
+			const nextRevision = parseAssignmentRevision(persistedRow.revision);
+			return {
+				...vol,
+				assignments: vol.assignments.map((/** @type {any} */ a) =>
+					a.id === assignmentId
+						? {
+								...a,
+								status: persistedRow.status,
+								shiftId: nextShiftId || a.shiftId,
+								...(nextRevision !== null ? { revision: nextRevision } : {})
+							}
+						: a
+				)
+			};
+		});
+	}
+
+	/** @type {any[]} */
+	let volunteersTab1 = [
+		{
+			id: 'vol-aba-1',
+			name: 'Priya Nair',
+			email: 'priya@example.org',
+			assignments: [{ id: 'asgn-aba-1', shiftId: 'shift-1', status: 'approved', revision: 1 }]
+		}
+	];
+	/** @type {any[]} */
+	let volunteersTab2 = structuredClone(volunteersTab1);
+	/** @type {any[]} */
+	let failuresTab1 = [];
+	/** @type {any[]} */
+	let failuresTab2 = [];
+	/** @type {any[]} */
+	const deliveredTab1 = [];
+	/** @type {any[]} */
+	const deliveredTab2 = [];
+	/** @type {'reject' | 'resolve'} */
+	let tab1EmailMode = 'reject';
+	/** @type {'reject' | 'resolve'} */
+	let tab2EmailMode = 'resolve';
+
+	const coordinatorTab1 = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersTab1,
+		getFailures: () => failuresTab1,
+		setFailures: (next) => {
+			failuresTab1 = next;
+		},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`, {
+				cache: 'no-store'
+			});
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersTab1 = applyPersistedRow(volunteersTab1, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async (payload) => {
+			if (tab1EmailMode === 'reject') {
+				throw new Error('Tab1 SES failure');
+			}
+			deliveredTab1.push(payload);
+			return { ok: true };
+		}
+	});
+
+	const coordinatorTab2 = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersTab2,
+		getFailures: () => failuresTab2,
+		setFailures: (next) => {
+			failuresTab2 = next;
+		},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`, {
+				cache: 'no-store'
+			});
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersTab2 = applyPersistedRow(volunteersTab2, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async (payload) => {
+			if (tab2EmailMode === 'reject') {
+				throw new Error('Tab2 SES failure');
+			}
+			deliveredTab2.push(payload);
+			return { ok: true };
+		}
+	});
+
+	/**
+	 * @param {ReturnType<typeof createStatusEmailCoordinator>} coord
+	 * @param {() => any[]} getVols
+	 * @param {string} assignmentId
+	 * @param {string} nextStatus
+	 */
+	async function mutateStatus(coord, getVols, assignmentId, nextStatus) {
+		const outcome = await coord.mutateAssignment({
+			assignmentId,
+			performWrite: async ({ beforeSnapshot, preconditions }) => {
+				const response = await updateVolunteerSignupShift(
+					assignmentId,
+					{ status: nextStatus },
+					{
+						fetch: apiFetch,
+						...(preconditions ? { query: preconditions } : {})
+					}
+				);
+				const payload = response?.data ?? response;
+				return {
+					action: 'update',
+					row:
+						payload && typeof payload === 'object'
+							? { ...beforeSnapshot.assignment, status: nextStatus, ...payload }
+							: { ...beforeSnapshot.assignment, status: nextStatus }
+				};
+			}
+		});
+
+		if (outcome.status !== 'committed' || !outcome.changed) {
+			return outcome;
+		}
+		const live = findCurrentAssignmentSnapshot(getVols(), assignmentId);
+		if (live && emailStatusTriggers.has(normalizeAssignmentStatus(live.assignment.status))) {
+			await coord.sendStatusEmail({
+				assignmentId,
+				shiftId: live.shiftId,
+				status: live.assignment.status,
+				volunteerName: live.volunteer.name,
+				volunteerEmail: live.volunteer.email,
+				emailPayload: {
+					to: live.volunteer.email,
+					status: normalizeAssignmentStatus(live.assignment.status),
+					persistedRevision: live.persistedRevision
+				},
+				revision: outcome.revision,
+				persistedRevision: live.persistedRevision
+			});
+		}
+		return outcome;
+	}
+
+	// Seed an initial 'approved' (persisted revision 1) failed email on Tab 1
+	const initialTab1Rev = coordinatorTab1.advanceRevision('asgn-aba-1');
+	await coordinatorTab1.sendStatusEmail({
+		assignmentId: 'asgn-aba-1',
+		shiftId: 'shift-1',
+		status: 'approved',
+		volunteerName: 'Priya Nair',
+		volunteerEmail: 'priya@example.org',
+		emailPayload: { to: 'priya@example.org', status: 'approved', persistedRevision: 1 },
+		revision: initialTab1Rev,
+		persistedRevision: 1
+	});
+	assert.equal(failuresTab1.length, 1);
+	assert.equal(failuresTab1[0].persistedRevision, 1);
+
+	// 1. Tab 1 starts a delayed write from 'approved' (revision 1) -> 'declined' (stalls before DB execution)
+	const delayedTab1DeclinePromise = mutateStatus(
+		coordinatorTab1,
+		() => volunteersTab1,
+		'asgn-aba-1',
+		'declined'
+	);
+	await declineEnteredPut.promise;
+
+	// 2. Tab 2 moves the row approved (rev 1) -> waitlisted (rev 2) -> approved (rev 3) and responds FIRST!
+	//    Make Tab 2's rev 3 'approved' email fail so Tab 2 holds a current-revision retry entry.
+	const tab2WaitlistOutcome = await mutateStatus(
+		coordinatorTab2,
+		() => volunteersTab2,
+		'asgn-aba-1',
+		'waitlisted'
+	);
+	assert.equal(tab2WaitlistOutcome.status, 'committed');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.status, 'waitlisted');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.revision, 2);
+
+	tab2EmailMode = 'reject';
+	const tab2ReapproveOutcome = await mutateStatus(
+		coordinatorTab2,
+		() => volunteersTab2,
+		'asgn-aba-1',
+		'approved'
+	);
+	assert.equal(tab2ReapproveOutcome.status, 'committed');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.status, 'approved');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.revision, 3);
+	assert.equal(failuresTab2.length, 1);
+	assert.equal(failuresTab2[0].status, 'approved');
+	assert.equal(failuresTab2[0].persistedRevision, 3);
+
+	// 3. Release Tab 1's delayed write AFTER the row returned to status='approved' at revision=3!
+	//    Without a persisted revision precondition, status=eq.approved&shift_id=eq.shift-1 would match again and overwrite rev 3!
+	delayedDeclineDbGate.resolve();
+	const staleDeclineOutcome = await delayedTab1DeclinePromise;
+
+	assert.equal(staleDeclineOutcome.status, 'conflict');
+	assert.equal(staleDeclineOutcome.error?.status, 409);
+	assert.equal(staleDeclineOutcome.error?.payload?.code, 'CONFLICT');
+	assert.equal(staleDeclineOutcome.error?.payload?.data?.status, 'approved');
+	assert.equal(staleDeclineOutcome.error?.payload?.data?.revision, 3);
+	assert.equal(
+		dbStore.getPersistedRow('asgn-aba-1')?.status,
+		'approved',
+		'Delayed write across approved -> waitlisted -> approved must NOT overwrite newer approved decision'
+	);
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.revision, 3);
+	assert.equal(findCurrentAssignmentSnapshot(volunteersTab1, 'asgn-aba-1')?.status, 'approved');
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersTab1, 'asgn-aba-1')?.persistedRevision,
+		3,
+		'Conflict reconciliation updates Tab 1 local persistedRevision to 3 even though status is still approved'
+	);
+	assert.equal(
+		failuresTab1.length,
+		0,
+		'Tab 1 stale rev 1 approved email failure is pruned upon conflict reconciliation to rev 3'
+	);
+
+	// Verify Tab 2's rev 3 'approved' failure entry IS retry-eligible against current DB row (revision 3)
+	tab2EmailMode = 'resolve';
+	const validRev3Retry = await coordinatorTab2.retryStatusEmail(failuresTab2[0].id);
+	assert.equal(validRev3Retry.status, 'sent');
+	assert.equal(failuresTab2.length, 0);
+	assert.equal(deliveredTab2.at(-1)?.status, 'approved');
+	assert.equal(deliveredTab2.at(-1)?.persistedRevision, 3);
+
+	// Verify Tab 1 can now cleanly mutate from reconciled revision 3 -> revision 4
+	tab1EmailMode = 'reject';
+	const postReconcileWaitlist = await mutateStatus(
+		coordinatorTab1,
+		() => volunteersTab1,
+		'asgn-aba-1',
+		'waitlisted'
+	);
+	assert.equal(postReconcileWaitlist.status, 'committed');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.revision, 4);
+	const postReconcileApprove = await mutateStatus(
+		coordinatorTab1,
+		() => volunteersTab1,
+		'asgn-aba-1',
+		'approved'
+	);
+	assert.equal(postReconcileApprove.status, 'committed');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.status, 'approved');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-1')?.revision, 5);
+	assert.equal(failuresTab1.length, 1);
+	assert.equal(failuresTab1[0].status, 'approved');
+	assert.equal(failuresTab1[0].persistedRevision, 5);
+
+	// 4. Out-of-band ABA in DB before Retry Email:
+	//    DB moves approved (rev 5) -> waitlisted (rev 6) -> approved (rev 7) while Tab 1 sits idle.
+	//    Clicking Retry Email on Tab 1 must reconcile against current DB row (rev 7 != rev 5) and discard WITHOUT sending!
+	dbStore.setPersistedRow('asgn-aba-1', {
+		id: 'asgn-aba-1',
+		signup_id: 'signup-aba-1',
+		shift_id: 'shift-1',
+		status: 'waitlisted',
+		revision: 6
+	});
+	dbStore.setPersistedRow('asgn-aba-1', {
+		id: 'asgn-aba-1',
+		signup_id: 'signup-aba-1',
+		shift_id: 'shift-1',
+		status: 'approved',
+		revision: 7
+	});
+	tab1EmailMode = 'resolve';
+	const staleAbaRetry = await coordinatorTab1.retryStatusEmail(failuresTab1[0].id);
+	assert.equal(staleAbaRetry.status, 'discarded');
+	assert.equal(
+		deliveredTab1.length,
+		0,
+		'Stale rev 5 approved email must NOT be resent after DB moved approved (5) -> waitlisted (6) -> approved (7)'
+	);
+	assert.equal(failuresTab1.length, 0);
+	assert.equal(findCurrentAssignmentSnapshot(volunteersTab1, 'asgn-aba-1')?.persistedRevision, 7);
+
+	// 5. Delayed DELETE across repeated status (approved rev 1 -> waitlisted rev 2 -> approved rev 3)
+	/** @type {any[]} */
+	let volunteersDeleteAba = [
+		{
+			id: 'vol-aba-2',
+			name: 'Omar Hassan',
+			email: 'omar@example.org',
+			assignments: [{ id: 'asgn-aba-delete', shiftId: 'shift-1', status: 'approved', revision: 1 }]
+		}
+	];
+	const coordinatorDeleteAba = createStatusEmailCoordinator({
+		getVolunteers: () => volunteersDeleteAba,
+		getFailures: () => [],
+		setFailures: () => {},
+		emailStatusTriggers,
+		loadPersistedAssignment: async (assignmentId) => {
+			const res = await apiFetch(`/api/v1/volunteer-signup-shifts/${assignmentId}`, {
+				cache: 'no-store'
+			});
+			const payload = await res.json();
+			return payload?.data ?? null;
+		},
+		applyPersistedAssignment: (assignmentId, persistedRow) => {
+			volunteersDeleteAba = applyPersistedRow(volunteersDeleteAba, assignmentId, persistedRow);
+			return { changed: true };
+		},
+		sendEmail: async () => ({ ok: true })
+	});
+
+	const delayedDeleteAbaPromise = coordinatorDeleteAba.mutateAssignment({
+		assignmentId: 'asgn-aba-delete',
+		performWrite: async ({ preconditions }) => {
+			await deleteVolunteerSignupShift('asgn-aba-delete', {
+				fetch: apiFetch,
+				...(preconditions ? { query: preconditions } : {})
+			});
+			return { action: 'delete', row: null };
+		}
+	});
+	await deleteEnteredHandler.promise;
+
+	// DB moves approved (rev 1) -> waitlisted (rev 2) -> approved (rev 3) before DELETE executes
+	dbStore.setPersistedRow('asgn-aba-delete', {
+		id: 'asgn-aba-delete',
+		signup_id: 'signup-aba-2',
+		shift_id: 'shift-1',
+		status: 'waitlisted',
+		revision: 2
+	});
+	dbStore.setPersistedRow('asgn-aba-delete', {
+		id: 'asgn-aba-delete',
+		signup_id: 'signup-aba-2',
+		shift_id: 'shift-1',
+		status: 'approved',
+		revision: 3
+	});
+	delayedDeleteDbGate.resolve();
+
+	const delayedDeleteAbaOutcome = await delayedDeleteAbaPromise;
+	assert.equal(delayedDeleteAbaOutcome.status, 'conflict');
+	assert.equal(delayedDeleteAbaOutcome.error?.status, 409);
+	assert.equal(delayedDeleteAbaOutcome.error?.payload?.code, 'CONFLICT');
+	assert.equal(delayedDeleteAbaOutcome.error?.payload?.data?.revision, 3);
+	assert.equal(dbStore.getPersistedRow('asgn-aba-delete')?.status, 'approved');
+	assert.equal(dbStore.getPersistedRow('asgn-aba-delete')?.revision, 3);
+	assert.equal(
+		findCurrentAssignmentSnapshot(volunteersDeleteAba, 'asgn-aba-delete')?.persistedRevision,
+		3
 	);
 });
 

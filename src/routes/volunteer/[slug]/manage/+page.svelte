@@ -35,6 +35,7 @@
 		createStatusEmailCoordinator,
 		filterVolunteerAssignments,
 		findCurrentAssignmentSnapshot,
+		parseAssignmentRevision,
 		planTargetedShiftMove,
 		volunteerMatchesTargetStatuses
 	} from '#lib/volunteer/manage-utils.js';
@@ -477,6 +478,7 @@
 		const id = row?.id ? String(row.id) : null;
 		const signupId = row?.signup_id ?? row?.volunteer_signup_id ?? row?.signupId;
 		const shiftId = row?.shift_id ?? row?.volunteer_shift_id ?? row?.shiftId ?? null;
+		const revision = parseAssignmentRevision(row?.revision);
 		const status = row?.status || row?.attendance_status || 'pending';
 		const attendanceStatus = normalizeAssignmentStatus(status);
 		const attended =
@@ -496,6 +498,7 @@
 			id,
 			signupId: signupId ? String(signupId) : null,
 			shiftId: shiftId ? String(shiftId) : null,
+			revision,
 			status,
 			attendanceStatus,
 			attended,
@@ -734,6 +737,9 @@
 			normalizeAssignmentStatus(normalized.status);
 		const shiftChanged =
 			String(current.assignment.shiftId ?? '') !== String(normalized.shiftId ?? '');
+		const revisionChanged =
+			parseAssignmentRevision(current.assignment.revision) !==
+			parseAssignmentRevision(normalized.revision);
 
 		const nextAssignments = sortAssignmentsByStart(
 			(current.volunteer.assignments ?? []).map((/** @type {any} */ item) =>
@@ -745,7 +751,7 @@
 			signup: current.volunteer.signup
 		});
 		return {
-			changed: statusChanged || shiftChanged,
+			changed: statusChanged || shiftChanged || revisionChanged,
 			volunteer: updatedVolunteer,
 			assignment: normalized
 		};
@@ -994,7 +1000,8 @@
 			volunteerEmail: emailDetails.volunteerEmail,
 			shiftLabel: emailDetails.shiftLabel,
 			emailPayload: emailDetails.emailPayload,
-			revision
+			revision,
+			persistedRevision: parseAssignmentRevision(assignment?.revision)
 		});
 	}
 

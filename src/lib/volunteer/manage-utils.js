@@ -417,9 +417,31 @@ export {
 } from './responses.js';
 
 /**
+ * Parses a positive integer persisted assignment revision (`>= 1`), returning `null`
+ * when absent or invalid (for example before migration rollout).
+ *
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function parseAssignmentRevision(value) {
+	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) {
+		return value;
+	}
+	if (typeof value === 'string') {
+		const trimmed = value.trim();
+		if (/^[1-9]\d*$/.test(trimmed)) {
+			const parsed = Number.parseInt(trimmed, 10);
+			return Number.isSafeInteger(parsed) ? parsed : null;
+		}
+	}
+	return null;
+}
+
+/**
  * @typedef {{
  *   assignmentId: string,
  *   revision: number,
+ *   persistedRevision?: number | null,
  *   status: string,
  *   shiftId: string
  * }} AssignmentEmailRevisionSnapshot
@@ -435,7 +457,8 @@ export {
  *   assignment: any,
  *   assignmentId: string,
  *   status: string,
- *   shiftId: string
+ *   shiftId: string,
+ *   persistedRevision: number | null
  * } | null}
  */
 export function findCurrentAssignmentSnapshot(volunteers = [], assignmentId = '') {
@@ -454,7 +477,8 @@ export function findCurrentAssignmentSnapshot(volunteers = [], assignmentId = ''
 				assignment: found,
 				assignmentId: targetId,
 				status: normalizeAssignmentStatus(found.status),
-				shiftId: found.shiftId !== null && found.shiftId !== undefined ? String(found.shiftId) : ''
+				shiftId: found.shiftId !== null && found.shiftId !== undefined ? String(found.shiftId) : '',
+				persistedRevision: parseAssignmentRevision(found.revision)
 			};
 		}
 	}
@@ -463,8 +487,9 @@ export function findCurrentAssignmentSnapshot(volunteers = [], assignmentId = ''
 }
 
 /**
- * Checks whether a captured status-email revision snapshot still matches both the
- * monotonic per-assignment revision counter and the live assignment's status and shift.
+ * Checks whether a captured status-email revision snapshot still matches the
+ * monotonic per-assignment coordinator revision, persisted database revision,
+ * and the live assignment's status and shift.
  *
  * @param {Partial<AssignmentEmailRevisionSnapshot> | null | undefined} snapshot
  * @param {{
@@ -482,6 +507,17 @@ export function isAssignmentRevisionCurrent(snapshot, context) {
 
 	const live = findCurrentAssignmentSnapshot(context.volunteers, snapshot.assignmentId);
 	if (!live) return false;
+
+	if (snapshot.persistedRevision !== undefined) {
+		const expectedPersistedRevision = parseAssignmentRevision(snapshot.persistedRevision);
+		if (expectedPersistedRevision !== null) {
+			if (live.persistedRevision !== expectedPersistedRevision) {
+				return false;
+			}
+		} else if (live.persistedRevision !== null) {
+			return false;
+		}
+	}
 
 	const expectedStatus = normalizeAssignmentStatus(snapshot.status);
 	if (!expectedStatus || live.status !== expectedStatus) {
@@ -514,9 +550,9 @@ const VALID_VOLUNTEER_SHIFT_SIGNUP_STATUSES = new Set([
 ]);
 
 /**
- * Builds equality preconditions (`?status=eq.<storedStatus>&shift_id=eq.<shiftId>`) for
- * compare-and-swap updates against `volunteer_signup_shifts` so stale delayed writes
- * cannot overwrite newer persisted state.
+ * Builds equality preconditions (`?revision=eq.<rev>&status=eq.<storedStatus>&shift_id=eq.<shiftId>`)
+ * for compare-and-swap updates against `volunteer_signup_shifts` so stale delayed writes
+ * cannot overwrite newer persisted state even after repeated status transitions.
  *
  * @param {any} assignment
  * @returns {Record<string, string> | null}
@@ -526,6 +562,12 @@ export function buildAssignmentWritePreconditions(assignment) {
 
 	/** @type {Record<string, string>} */
 	const query = {};
+	const persistedRevision = parseAssignmentRevision(
+		assignment?.revision ?? assignment?.persistedRevision
+	);
+	if (persistedRevision !== null) {
+		query.revision = `eq.${persistedRevision}`;
+	}
 	const rawStatus =
 		assignment?.status !== null && assignment?.status !== undefined
 			? String(assignment.status).trim()
@@ -825,11 +867,15 @@ export function createStatusEmailCoordinator({
 			persistedRow?.shift_id ?? persistedRow?.volunteer_shift_id ?? persistedRow?.shiftId ?? null;
 		const persistedShiftId =
 			rawShiftId !== null && rawShiftId !== undefined ? String(rawShiftId) : '';
+		const persistedRevision = parseAssignmentRevision(persistedRow?.revision);
+		const revisionDiverged =
+			persistedRevision !== null && liveBefore?.persistedRevision !== persistedRevision;
 
 		const diverged =
 			!liveBefore ||
 			liveBefore.status !== persistedStatus ||
-			liveBefore.shiftId !== persistedShiftId;
+			liveBefore.shiftId !== persistedShiftId ||
+			revisionDiverged;
 
 		if (diverged && typeof applyPersistedAssignment === 'function') {
 			applyPersistedAssignment(id, persistedRow);
@@ -933,7 +979,9 @@ export function createStatusEmailCoordinator({
 					Boolean(applied?.changed) ||
 					!afterSnapshot ||
 					afterSnapshot.status !== beforeSnapshot.status ||
-					afterSnapshot.shiftId !== beforeSnapshot.shiftId;
+					afterSnapshot.shiftId !== beforeSnapshot.shiftId ||
+					(afterSnapshot.persistedRevision !== null &&
+						afterSnapshot.persistedRevision !== beforeSnapshot.persistedRevision);
 				const nextRevision = changed ? advanceRevision(targetId) : getRevision(targetId);
 				if (!changed) {
 					pruneStaleFailures();
@@ -1033,7 +1081,8 @@ export function createStatusEmailCoordinator({
 	 *   volunteerEmail: string,
 	 *   shiftLabel?: string,
 	 *   emailPayload: any,
-	 *   revision?: number
+	 *   revision?: number,
+	 *   persistedRevision?: number | null
 	 * }} params
 	 */
 	async function sendStatusEmail({
@@ -1044,7 +1093,8 @@ export function createStatusEmailCoordinator({
 		volunteerEmail,
 		shiftLabel = '',
 		emailPayload,
-		revision = undefined
+		revision = undefined,
+		persistedRevision = undefined
 	}) {
 		const targetId = assignmentId ? String(assignmentId) : '';
 		const targetShiftId = shiftId ? String(shiftId) : '';
@@ -1052,11 +1102,17 @@ export function createStatusEmailCoordinator({
 			return { status: 'noop' };
 		}
 
+		const liveAtStart = findCurrentAssignmentSnapshot(getVolunteers(), targetId);
 		const expectedRevision = revision ?? getRevision(targetId);
+		const expectedPersistedRevision =
+			persistedRevision !== undefined
+				? parseAssignmentRevision(persistedRevision)
+				: (liveAtStart?.persistedRevision ?? null);
 		/** @type {AssignmentEmailRevisionSnapshot} */
 		const snapshot = {
 			assignmentId: targetId,
 			revision: expectedRevision,
+			persistedRevision: expectedPersistedRevision,
 			status: normalizeAssignmentStatus(status),
 			shiftId: targetShiftId
 		};
@@ -1096,6 +1152,7 @@ export function createStatusEmailCoordinator({
 				id: createFailureId(),
 				assignmentId: targetId,
 				revision: expectedRevision,
+				persistedRevision: expectedPersistedRevision,
 				shiftId: targetShiftId,
 				volunteerName,
 				volunteerEmail,
