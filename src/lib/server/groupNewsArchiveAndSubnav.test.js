@@ -1,15 +1,95 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { createServer as createViteServer } from 'vite';
 import { resolveGroupsLayoutContext } from '#lib/groups/groupContext.js';
-import { loadGroupNewsArchive } from './groupNewsArchive.js';
+import {
+	buildGroupNewsArchiveHref,
+	estimateReadTime,
+	formatDate,
+	resolveArchiveReadMinutes
+} from '#lib/groups/groupNewsArchiveView.js';
+import { isTbagLegacyUrl } from '#lib/microsites/tempeBicycleActionGroup.js';
+import { loadGroupNewsArchive, parseGroupNewsArchiveSearchParams } from './groupNewsArchive.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/** @type {import('vite').ViteDevServer | null} */
+let vite = null;
+/** @type {string | null} */
+let viteCacheDir = null;
+
+before(async () => {
+	viteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-archive-view-test-'));
+	const virtualModules = {
+		'$app/navigation': `
+			export async function goto() {}
+		`,
+		'$app/env/private': `
+			export const SUPABASE_SERVICE_ROLE_KEY = '';
+			export const SUPABASE_URL = '';
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+		`
+	};
+
+	vite = await createViteServer({
+		root: repoRoot,
+		cacheDir: viteCacheDir,
+		configFile: false,
+		appType: 'custom',
+		logLevel: 'error',
+		server: {
+			middlewareMode: true,
+			hmr: false
+		},
+		resolve: {
+			alias: {
+				'#lib': path.join(repoRoot, 'src/lib'),
+				$lib: path.join(repoRoot, 'src/lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'archive-test-virtual-modules',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) {
+							return virtualModules[/** @type {keyof typeof virtualModules} */ (key)];
+						}
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() })
+		]
+	});
+});
+
+after(async () => {
+	if (vite) {
+		await vite.close();
+		vite = null;
+	}
+	if (viteCacheDir) {
+		fs.rmSync(viteCacheDir, { recursive: true, force: true });
+		viteCacheDir = null;
+	}
+});
 
 async function loadCompiledServerComponent(relativePath) {
 	const fullPath = path.join(repoRoot, relativePath);
@@ -50,8 +130,12 @@ function getTextContent(node) {
 	return '';
 }
 
-/** @param {{ totalCount?: number, openPostRow?: Record<string, any> | null }} [options] */
-function createArchiveSupabaseStub({ totalCount = 645, openPostRow = null } = {}) {
+/** @param {{ totalCount?: number, openPostRow?: Record<string, any> | null, groupPublished?: boolean }} [options] */
+function createArchiveSupabaseStub({
+	totalCount = 645,
+	openPostRow = null,
+	groupPublished = true
+} = {}) {
 	/** @type {{ table: string, operations: Record<string, any>[] }[]} */
 	const queries = [];
 	return {
@@ -93,7 +177,7 @@ function createArchiveSupabaseStub({ totalCount = 645, openPostRow = null } = {}
 					record.operations.push({ method: 'maybeSingle' });
 					if (table === 'groups') {
 						return Promise.resolve({
-							data: { id: 'group_tbag', is_published: true },
+							data: groupPublished ? { id: 'group_tbag', is_published: true } : null,
 							error: null
 						});
 					}
@@ -137,6 +221,53 @@ function createArchiveSupabaseStub({ totalCount = 645, openPostRow = null } = {}
 		}
 	};
 }
+
+test('parseGroupNewsArchiveSearchParams normalizes page, q, and open across URL and URLSearchParams inputs', async () => {
+	assert.ok(vite, 'expected Vite SSR server');
+	const groupNewsModule = await vite.ssrLoadModule('/src/lib/server/groupNews.js');
+	assert.equal(
+		typeof groupNewsModule.parseGroupNewsArchiveSearchParams,
+		'function',
+		'expected #lib/server/groupNews to re-export parseGroupNewsArchiveSearchParams'
+	);
+	assert.equal(
+		typeof groupNewsModule.loadGroupNewsArchive,
+		'function',
+		'expected #lib/server/groupNews to re-export loadGroupNewsArchive'
+	);
+
+	assert.deepEqual(parseGroupNewsArchiveSearchParams(undefined), {
+		page: 1,
+		search: '',
+		openSlug: ''
+	});
+
+	assert.deepEqual(
+		parseGroupNewsArchiveSearchParams(
+			new URL('https://3fp.org/groups/tbag/news?page=0&q=bike+valet&open=%20spring-ride%20')
+		),
+		{
+			page: 1,
+			search: 'bike valet',
+			openSlug: 'spring-ride'
+		}
+	);
+
+	assert.deepEqual(
+		parseGroupNewsArchiveSearchParams(new URLSearchParams('page=-7&q=detour&open=rio-salado')),
+		{
+			page: 1,
+			search: 'detour',
+			openSlug: 'rio-salado'
+		}
+	);
+
+	assert.deepEqual(parseGroupNewsArchiveSearchParams('?page=4&q=&open=%20%20'), {
+		page: 4,
+		search: '',
+		openSlug: ''
+	});
+});
 
 test('loadGroupNewsArchive caps summaries at 24 without rendering markdown for collapsed cards and clamps out-of-bounds pages', async () => {
 	const client = createArchiveSupabaseStub({ totalCount: 645 });
@@ -202,9 +333,317 @@ test('loadGroupNewsArchive renders sanitized HTML on demand for off-page openSlu
 	assert.ok(archive.openPost);
 	assert.equal(archive.openPost.slug, '2019-rio-salado-path-detour');
 	assert.equal(archive.openPost.cover_image_url, null);
+	assert.equal('body_markdown' in archive.openPost, false);
 	assert.match(archive.openPost.bodyHtml, /<strong>Rio Salado<\/strong>/);
 	assert.doesNotMatch(archive.openPost.bodyHtml, /<script>/i);
 	assert.equal(archive.openPost.authorProfile?.full_name, 'Tempe Organizer');
+});
+
+test('loadMicrositeNewsArchive supports unpublished microsites, defaults clampPage to false, and hydrates openSlug once when clampPage is true', async () => {
+	assert.ok(vite, 'expected Vite SSR server');
+	const { loadMicrositeNewsArchive } = await vite.ssrLoadModule('/src/lib/server/groupSites.js');
+	const openPostRow = {
+		id: 'post_12',
+		group_id: 'group_unpublished',
+		created_by_user_id: 'user_1',
+		updated_by_user_id: 'user_1',
+		title: 'Unpublished Microsite Preview Update',
+		slug: 'unpublished-microsite-preview-update',
+		summary: 'Published update on a draft microsite.',
+		body_markdown: `${'word '.repeat(210)}**Preview** body.`,
+		published_at: '2026-08-20T12:00:00Z',
+		created_at: '2026-08-20T12:00:00Z',
+		updated_at: '2026-08-20T12:00:00Z',
+		source_url: null,
+		source_name: null,
+		source_published_at: null,
+		cover_image_url: null,
+		is_private: false
+	};
+
+	const directClient = createArchiveSupabaseStub({
+		totalCount: 50,
+		openPostRow,
+		groupPublished: false
+	});
+	const directArchive = await loadMicrositeNewsArchive('group_unpublished', {
+		page: 9,
+		pageSize: 24,
+		openSlug: 'unpublished-microsite-preview-update',
+		supabaseClient: directClient
+	});
+	assert.equal(directArchive.page, 9);
+	assert.equal(directArchive.posts.length, 0);
+	assert.equal(directArchive.totalCount, 50);
+	assert.equal(directArchive.openPost?.slug, 'unpublished-microsite-preview-update');
+	assert.equal(
+		directClient.queries.some((q) => q.table === 'groups'),
+		false,
+		'loadMicrositeNewsArchive must keep isPublic: false so unpublished microsites load updates'
+	);
+
+	const clampedClient = createArchiveSupabaseStub({
+		totalCount: 50,
+		openPostRow,
+		groupPublished: false
+	});
+	const clampedArchive = await loadMicrositeNewsArchive('group_unpublished', {
+		clampPage: true,
+		page: 9,
+		pageSize: 24,
+		openSlug: 'unpublished-microsite-preview-update',
+		supabaseClient: clampedClient
+	});
+	assert.equal(clampedArchive.page, 3);
+	assert.equal(clampedArchive.posts.length, 2);
+	assert.ok(clampedArchive.openPost);
+	assert.equal(clampedArchive.openPost.slug, 'unpublished-microsite-preview-update');
+	assert.ok(clampedArchive.openPost.body_markdown?.includes('**Preview** body.'));
+
+	const openSlugQueries = clampedClient.queries.filter(
+		(q) => q.table === 'group_news_posts' && q.operations.some((op) => op.method === 'maybeSingle')
+	);
+	const profileQueries = clampedClient.queries.filter((q) => q.table === 'public_profiles');
+	assert.equal(
+		openSlugQueries.length,
+		1,
+		'openSlug post should be fetched once even when requestedPage exceeds totalPages'
+	);
+	assert.equal(
+		profileQueries.length,
+		1,
+		'openSlug profiles should be fetched once even when requestedPage exceeds totalPages'
+	);
+});
+
+test('groupNewsArchiveView helpers format baseHref query URLs, dates, and read-minute modes', () => {
+	assert.equal(
+		buildGroupNewsArchiveHref('/groups/tempe-bicycle-action-group/news'),
+		'/groups/tempe-bicycle-action-group/news'
+	);
+	assert.equal(
+		buildGroupNewsArchiveHref('/groups/tempe-bicycle-action-group/news', {
+			search: 'bike valet',
+			page: 1
+		}),
+		'/groups/tempe-bicycle-action-group/news?q=bike+valet'
+	);
+	assert.equal(
+		buildGroupNewsArchiveHref('/groups/tempe-bicycle-action-group/news', {
+			search: 'bike valet',
+			page: 3,
+			openSlug: 'fall-valet'
+		}),
+		'/groups/tempe-bicycle-action-group/news?q=bike+valet&page=3&open=fall-valet'
+	);
+	assert.equal(buildGroupNewsArchiveHref('?'), '?');
+	assert.equal(buildGroupNewsArchiveHref('?', { search: 'detour', page: 1 }), '?q=detour');
+	assert.equal(
+		buildGroupNewsArchiveHref('?', { search: 'detour', page: 2, openSlug: 'canal-bridge' }),
+		'?q=detour&page=2&open=canal-bridge'
+	);
+
+	assert.equal(formatDate(null), 'Recently');
+	assert.equal(formatDate('not-a-date'), 'Recently');
+	assert.match(formatDate('2026-09-15T12:00:00Z'), /2026/);
+
+	const twoHundredTenWords = Array.from({ length: 210 }, () => 'pedal').join(' ');
+	assert.equal(estimateReadTime(''), 1);
+	assert.equal(estimateReadTime(twoHundredTenWords), 2);
+	assert.equal(
+		resolveArchiveReadMinutes(
+			{ estimatedReadMinutes: 5, body_markdown: twoHundredTenWords },
+			{ preferServerReadMinutes: true }
+		),
+		5
+	);
+	assert.equal(
+		resolveArchiveReadMinutes(
+			{ estimatedReadMinutes: 5, body_markdown: twoHundredTenWords },
+			{ preferServerReadMinutes: false }
+		),
+		2
+	);
+	assert.equal(
+		resolveArchiveReadMinutes({ title: 'No read aid' }, { preferServerReadMinutes: true }),
+		null
+	);
+});
+
+test('GroupNewsArchiveView SSR renders route-equivalent group and microsite variants without overriding aria-labels or rounded group cards', async () => {
+	assert.ok(vite, 'expected Vite SSR server');
+	const { render: ssrRender } = await vite.ssrLoadModule('svelte/server');
+	const { default: GroupNewsArchiveView } = await vite.ssrLoadModule(
+		'/src/lib/components/groups/GroupNewsArchiveView.svelte'
+	);
+
+	const twoHundredTenWords = Array.from({ length: 210 }, () => 'spoke').join(' ');
+	const samplePosts = [
+		{
+			id: 'post_1',
+			slug: 'rio-salado-detour',
+			title: 'Rio Salado Path Detour',
+			preview_text: 'Detour map posted at https://tempe.example.org/detour.',
+			published_at: '2026-09-10T12:00:00Z',
+			source_url: 'https://www.biketempe.org/2026/09/rio-salado-detour/'
+		},
+		{
+			id: 'post_2',
+			slug: 'mill-avenue-ride',
+			title: 'Mill Avenue Social Ride',
+			preview_text: 'Meet Friday evening at 6:30 PM.',
+			published_at: '2026-09-05T12:00:00Z',
+			source_url: 'https://www.tempe.gov/bikeways'
+		}
+	];
+	const openLegacyDetail = {
+		...samplePosts[0],
+		source_name: 'Tempe Bicycle Action Group',
+		source_published_at: '2026-09-09T12:00:00Z',
+		estimatedReadMinutes: 4,
+		body_markdown: twoHundredTenWords,
+		bodyHtml: '<p>Detour details for <strong>Rio Salado</strong> commuters.</p>'
+	};
+
+	const groupRendered = ssrRender(GroupNewsArchiveView, {
+		props: {
+			variant: 'group',
+			posts: samplePosts,
+			openPost: openLegacyDetail,
+			initialOpenSlug: 'rio-salado-detour',
+			page: 2,
+			pageSize: 2,
+			totalCount: 6,
+			search: 'detour',
+			baseHref: '/groups/tempe-bicycle-action-group/news',
+			publisherName: 'Tempe Bicycle Action Group',
+			preferServerReadMinutes: true,
+			allowSourceLink: (url) => !isTbagLegacyUrl(url),
+			showEmptySearchReset: true
+		}
+	});
+	assert.doesNotMatch(groupRendered.body, /\brounded-/);
+	assert.match(groupRendered.body, /4 min read/);
+	assert.doesNotMatch(groupRendered.body, /View source/);
+	assert.match(
+		groupRendered.body,
+		/href="\/groups\/tempe-bicycle-action-group\/news\?q=detour&amp;page=2"/
+	);
+	assert.match(
+		groupRendered.body,
+		/href="\/groups\/tempe-bicycle-action-group\/news\?q=detour&amp;page=3"/
+	);
+
+	const groupDoc = parseDocument(groupRendered.body);
+	const groupControlsWithAriaLabel = findElements(
+		groupDoc,
+		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
+	);
+	assert.equal(groupControlsWithAriaLabel.length, 0);
+
+	// External non-TBAG source URL renders View source in group variant
+	const groupWithExternalSource = ssrRender(GroupNewsArchiveView, {
+		props: {
+			variant: 'group',
+			posts: samplePosts,
+			openPost: {
+				...openLegacyDetail,
+				id: 'post_2',
+				slug: 'mill-avenue-ride',
+				source_url: 'https://www.tempe.gov/bikeways'
+			},
+			initialOpenSlug: 'mill-avenue-ride',
+			page: 1,
+			pageSize: 24,
+			totalCount: 2,
+			search: '',
+			baseHref: '/groups/tempe-bicycle-action-group/news',
+			publisherName: 'Tempe Bicycle Action Group',
+			preferServerReadMinutes: true,
+			allowSourceLink: (url) => !isTbagLegacyUrl(url),
+			showEmptySearchReset: true
+		}
+	});
+	assert.match(groupWithExternalSource.body, /View source/);
+
+	// Empty search reset on group variant
+	const groupEmptySearch = ssrRender(GroupNewsArchiveView, {
+		props: {
+			variant: 'group',
+			posts: [],
+			openPost: null,
+			initialOpenSlug: '',
+			page: 1,
+			pageSize: 24,
+			totalCount: 0,
+			search: 'nonexistent',
+			baseHref: '/groups/tempe-bicycle-action-group/news',
+			publisherName: 'Tempe Bicycle Action Group',
+			preferServerReadMinutes: true,
+			allowSourceLink: true,
+			showEmptySearchReset: true
+		}
+	});
+	assert.match(groupEmptySearch.body, /Clear search/);
+	assert.match(groupEmptySearch.body, /href="\/groups\/tempe-bicycle-action-group\/news"/);
+
+	// Microsite variant uses client estimateReadTime, '?' baseHref, section root, and showEmptySearchReset=false
+	const micrositeRendered = ssrRender(GroupNewsArchiveView, {
+		props: {
+			variant: 'microsite',
+			posts: samplePosts,
+			openPost: {
+				...openLegacyDetail,
+				source_url: 'https://www.tempe.gov/bikeways'
+			},
+			initialOpenSlug: 'rio-salado-detour',
+			page: 2,
+			pageSize: 2,
+			totalCount: 6,
+			search: 'detour',
+			baseHref: '?',
+			publisherName: 'Tempe Bicycle Action Group',
+			preferServerReadMinutes: false,
+			allowSourceLink: true,
+			showEmptySearchReset: false
+		}
+	});
+	assert.match(micrositeRendered.body, /<section class="mx-auto max-w-7xl/);
+	assert.match(micrositeRendered.body, /rounded-full/);
+	assert.match(micrositeRendered.body, /2 min read/);
+	assert.match(micrositeRendered.body, /View original/);
+	assert.match(micrositeRendered.body, /href="\?q=detour"/);
+	assert.match(micrositeRendered.body, /href="\?q=detour&amp;page=3"/);
+
+	const micrositeDoc = parseDocument(micrositeRendered.body);
+	const micrositeTopLevelElements = findElements(micrositeDoc, (el) => el.parent === micrositeDoc);
+	assert.equal(micrositeTopLevelElements.length, 1);
+	assert.equal(micrositeTopLevelElements[0].name, 'section');
+	const micrositeControlsWithAriaLabel = findElements(
+		micrositeDoc,
+		(el) => (el.name === 'a' || el.name === 'button') && Boolean(el.attribs?.['aria-label'])
+	);
+	assert.equal(micrositeControlsWithAriaLabel.length, 0);
+
+	const micrositeEmptySearch = ssrRender(GroupNewsArchiveView, {
+		props: {
+			variant: 'microsite',
+			posts: [],
+			openPost: null,
+			initialOpenSlug: '',
+			page: 1,
+			pageSize: 24,
+			totalCount: 0,
+			search: 'nonexistent',
+			baseHref: '?',
+			publisherName: 'Tempe Bicycle Action Group',
+			preferServerReadMinutes: false,
+			allowSourceLink: false,
+			showEmptySearchReset: false
+		}
+	});
+	assert.match(micrositeEmptySearch.body, /No updates yet/);
+	assert.doesNotMatch(micrositeEmptySearch.body, /Clear search/);
 });
 
 test('SecondarySectionNav renders active group links with 44px minimum target sizing', async () => {
@@ -316,13 +755,25 @@ test('Group layout, profile sticky bar, and news archive templates enforce mobil
 		path.join(repoRoot, 'src/routes/groups/[slug]/news/+page.svelte'),
 		'utf8'
 	);
-	assert.match(groupNewsSource, /buildCanonicalUrl\(page\.url,\s*\['open',\s*'q'\]\)/);
-	assert.match(
-		groupNewsSource,
-		/<AutoLinkText[\s\S]*?text=\{post\.preview_text\}[\s\S]*?plainText/
+	const archiveViewSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/groups/GroupNewsArchiveView.svelte'),
+		'utf8'
 	);
-	assert.match(groupNewsSource, /aria-expanded=\{open\}/);
+	assert.match(groupNewsSource, /buildCanonicalUrl\(page\.url,\s*\['open',\s*'q'\]\)/);
+	assert.match(groupNewsSource, /<GroupNewsArchiveView[\s\S]*?variant="group"/);
 	assert.doesNotMatch(groupNewsSource, /opacity:\s*0/);
 	assert.doesNotMatch(groupNewsSource, /rounded-full/);
-	assert.match(groupNewsSource, /prefers-reduced-motion:\s*reduce/);
+
+	const groupVariantMarkup = archiveViewSource.slice(
+		archiveViewSource.indexOf('{:else if visiblePosts.length}'),
+		archiveViewSource.indexOf('<style>')
+	);
+	assert.match(
+		archiveViewSource,
+		/<AutoLinkText[\s\S]*?text=\{post\.preview_text\}[\s\S]*?plainText/
+	);
+	assert.match(archiveViewSource, /aria-expanded=\{open\}/);
+	assert.doesNotMatch(archiveViewSource, /opacity:\s*0/);
+	assert.doesNotMatch(groupVariantMarkup, /rounded-full/);
+	assert.match(archiveViewSource, /prefers-reduced-motion:\s*reduce/);
 });

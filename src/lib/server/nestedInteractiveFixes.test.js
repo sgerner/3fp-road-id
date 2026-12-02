@@ -128,8 +128,16 @@ test('Target route and volunteer management templates enforce isolated interacti
 		path.join(repoRoot, 'src/routes/[siteSlug]/updates/+page.svelte'),
 		'utf8'
 	);
-	assert.match(updatesSource, /<AutoLinkText[\s\S]*?text=\{post\.preview_text\}[\s\S]*?plainText/);
-	assert.match(updatesSource, /\{@html detail\.bodyHtml\}/);
+	const archiveViewSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/groups/GroupNewsArchiveView.svelte'),
+		'utf8'
+	);
+	assert.match(updatesSource, /<GroupNewsArchiveView[\s\S]*?variant="microsite"/);
+	assert.match(
+		archiveViewSource,
+		/<AutoLinkText[\s\S]*?text=\{post\.preview_text\}[\s\S]*?plainText/
+	);
+	assert.match(archiveViewSource, /\{@html detail\.bodyHtml\}/);
 
 	const assetsSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/[siteSlug]/assets/+page.svelte'),

@@ -172,7 +172,7 @@ function buildManageUrl(origin, event) {
  * @param {any} eventRecord
  * @param {{ fetchSingle?: typeof defaultFetchSingle, fetchList?: typeof defaultFetchList }} [helpers]
  */
-export async function loadEventHostRecipients(fetchImpl, eventRecord, helpers = {}) {
+async function loadEventHostRecipients(fetchImpl, eventRecord, helpers = {}) {
 	const fetchSingle = helpers.fetchSingle ?? defaultFetchSingle;
 	const fetchList = helpers.fetchList ?? defaultFetchList;
 	const recipients = new Map();
@@ -254,12 +254,7 @@ export async function loadEventHostRecipients(fetchImpl, eventRecord, helpers = 
  * @param {any[]} eventContexts
  * @param {{ fetchList?: typeof defaultFetchList }} [helpers]
  */
-export async function loadEventSignupResponseEntries(
-	fetchImpl,
-	eventId,
-	eventContexts,
-	helpers = {}
-) {
+async function loadEventSignupResponseEntries(fetchImpl, eventId, eventContexts, helpers = {}) {
 	const fetchList = helpers.fetchList ?? defaultFetchList;
 	const normalizedEventId = normalizeId(eventId);
 	const signupIds = [
@@ -310,7 +305,7 @@ export async function loadEventSignupResponseEntries(
 /**
  * @param {any} param0
  */
-export function buildEmailContent({ type, eventRecord, contexts, responseEntries = [], origin }) {
+function buildEmailContent({ type, eventRecord, contexts, responseEntries = [], origin }) {
 	const eventTitle = safeTrim(eventRecord?.title) || 'Volunteer event';
 
 	const firstContext = contexts[0] || {};

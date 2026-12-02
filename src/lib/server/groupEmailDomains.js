@@ -37,7 +37,7 @@ function cleanLower(value, maxLength = 0) {
 	return cleanText(value, maxLength).toLowerCase();
 }
 
-export function normalizeDomain(value) {
+function normalizeDomain(value) {
 	return cleanLower(value, 255)
 		.replace(/^https?:\/\//, '')
 		.replace(/\/.*$/, '')

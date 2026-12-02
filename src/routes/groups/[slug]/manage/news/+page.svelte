@@ -8,6 +8,7 @@
 	import { completeFormUpdate, replaceShallowQueryParam } from '#lib/client/navigation.js';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 	import GroupNewsEditorForm from '#lib/components/groups/GroupNewsEditorForm.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	const { data, form } = $props();
 	/** @type {Record<string, any> | null} */
@@ -138,6 +139,8 @@
 		};
 	}
 </script>
+
+<PageTitle title="Updates Studio" context={data.group?.name || 'Group'} separator=" | " />
 
 <div class="news-manage">
 	{#if formSuccess}
