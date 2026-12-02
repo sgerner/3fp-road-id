@@ -3649,10 +3649,85 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 	});
 	assert.equal(byPiRes.ok, true);
 	assert.equal(byPiRes.matched, true);
+	assert.equal(byPiRes.paid, false);
 	assert.equal(byPiRes.refunded, true);
 	assert.equal(byPiRes.refundedAmountCents, 10100);
+	assert.equal(byPiRes.sideEffectsComplete, true);
+	assert.equal(byPiRes.retryable, false);
+	assert.equal(byPiRes.error, undefined);
 	assert.equal(byPiRes.results.length, 101);
 	assert.equal(db.state.merch_refunds.filter((r) => r.order_id === piRefundOrderId).length, 101);
+
+	// Unmatched and invalid refund reconciliation calls expose the same normalized fields as matched calls.
+	const unmatchedByPi = await reconcileMerchRefundByPaymentIntentId('pi_unmatched_404', {
+		supabase: db,
+		stripeClient: stripeMock,
+		fetchImpl
+	});
+	assert.equal(unmatchedByPi.ok, false);
+	assert.equal(unmatchedByPi.matched, false);
+	assert.equal(unmatchedByPi.paid, false);
+	assert.equal(unmatchedByPi.refunded, false);
+	assert.equal(unmatchedByPi.refundedAmountCents, 0);
+	assert.equal(unmatchedByPi.sideEffectsComplete, true);
+	assert.equal(unmatchedByPi.retryable, false);
+	assert.equal(unmatchedByPi.status, 404);
+	assert.equal(unmatchedByPi.error, 'Order record not found.');
+	assert.deepEqual(unmatchedByPi.results, []);
+
+	const missingPi = await reconcileMerchRefundByPaymentIntentId('', {
+		supabase: db,
+		stripeClient: stripeMock,
+		fetchImpl
+	});
+	assert.equal(missingPi.ok, false);
+	assert.equal(missingPi.matched, false);
+	assert.equal(missingPi.refunded, false);
+	assert.equal(missingPi.refundedAmountCents, 0);
+	assert.equal(missingPi.status, 400);
+	assert.equal(missingPi.error, 'Missing payment intent id.');
+
+	const invalidEventRes = await reconcileMerchStripeRefundEvent(null, { supabase: db });
+	assert.equal(invalidEventRes.ok, false);
+	assert.equal(invalidEventRes.matched, false);
+	assert.equal(invalidEventRes.refunded, false);
+	assert.equal(invalidEventRes.refundedAmountCents, 0);
+	assert.equal(invalidEventRes.retryable, false);
+	assert.equal(invalidEventRes.error, 'Invalid Stripe refund event.');
+	assert.deepEqual(invalidEventRes.results, []);
+
+	const unmatchedEventRes = await reconcileMerchStripeRefundEvent(
+		{
+			type: 'refund.updated',
+			account: 'acct_main',
+			data: {
+				object: {
+					id: 're_unmatched_donation',
+					object: 'refund',
+					payment_intent: 'pi_donation_other',
+					amount: 2500,
+					status: 'succeeded'
+				}
+			}
+		},
+		{ supabase: db, fetchImpl }
+	);
+	assert.equal(unmatchedEventRes.ok, true);
+	assert.equal(unmatchedEventRes.matched, false);
+	assert.equal(unmatchedEventRes.refunded, false);
+	assert.equal(unmatchedEventRes.refundedAmountCents, 0);
+	assert.equal(unmatchedEventRes.sideEffectsComplete, true);
+	assert.equal(unmatchedEventRes.retryable, false);
+	assert.equal(unmatchedEventRes.error, undefined);
+	assert.deepEqual(unmatchedEventRes.results, [
+		{
+			stripeRefundId: 're_unmatched_donation',
+			matched: false,
+			status: null,
+			fullyRefunded: false,
+			refundedTotalCents: 0
+		}
+	]);
 
 	// Transient email failure during `/api/stripe/webhook` refund event returns 500 for Stripe retry, then succeeds on retry.
 	const retryEmailOrderId = '00000000-0000-4000-8000-000000000614';

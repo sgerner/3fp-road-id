@@ -260,7 +260,10 @@ export const POST = async (requestEvent) => {
 
 		if (merchRefundEventTypes.has(event.type)) {
 			const refundResult = await reconcileMerchStripeRefundEvent(event, { fetchImpl: fetch });
-			if (refundResult?.matched && refundResult?.retryable) {
+			if (
+				refundResult.matched &&
+				(refundResult.retryable || (!refundResult.ok && refundResult.retryable !== false))
+			) {
 				return json({ error: refundResult.error || 'Webhook processing failed.' }, { status: 500 });
 			}
 		}

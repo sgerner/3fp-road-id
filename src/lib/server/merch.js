@@ -2975,7 +2975,7 @@ export async function listMerchOrdersForUser({
 		.order('created_at', { ascending: false })
 		.limit(100);
 	if (!includeUnpaid) {
-		orderQuery = orderQuery.in('payment_status', ['paid', 'refunded']);
+		orderQuery = orderQuery.neq('payment_status', 'unpaid');
 	}
 	if (!isAdmin) {
 		const email = normalizeEmail(userEmail);
@@ -2988,10 +2988,13 @@ export async function listMerchOrdersForUser({
 			orderQuery = orderQuery.eq('customer_email', email);
 		}
 	}
-	const { data: orders, error } = await orderQuery;
+	const { data: rawOrders, error } = await orderQuery;
 	if (error) throw new Error(error.message);
 
-	const orderIds = (orders ?? []).map((order) => order.id);
+	const orders = (rawOrders ?? []).filter(
+		(order) => includeUnpaid || cleanText(order?.payment_status, 40).toLowerCase() !== 'unpaid'
+	);
+	const orderIds = orders.map((order) => order.id);
 	if (!orderIds.length) return { store, orders: [], orderItemsByOrderId: new Map() };
 	const orderItemsPromise = selectAllPostgrestPages(() =>
 		supabase
@@ -4430,10 +4433,16 @@ export async function refundMerchOrder({
  * 	emailClaimTtlSeconds?: number,
  * 	now?: Date
  * }} [options]
+ * @returns {Promise<MerchRefundReconciliationResult>}
  */
 export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 	if (!event || typeof event !== 'object') {
-		return { ok: false, matched: false, results: [] };
+		return buildMerchRefundReconciliationResult({
+			ok: false,
+			matched: false,
+			status: 400,
+			error: 'Invalid Stripe refund event.'
+		});
 	}
 
 	const supabase = await getServiceSupabase(options?.supabase);
@@ -4493,7 +4502,7 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 	let sideEffectsComplete = true;
 	/** @type {string | null} */
 	let sideEffectError = null;
-	/** @type {any[]} */
+	/** @type {MerchRefundReconciliationItemResult[]} */
 	const results = [];
 
 	for (const refundItem of refundItems) {
@@ -4534,7 +4543,13 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 		});
 
 		if (!outcome?.matched) {
-			results.push({ stripeRefundId, matched: false });
+			results.push({
+				stripeRefundId,
+				matched: false,
+				status: null,
+				fullyRefunded: false,
+				refundedTotalCents: 0
+			});
 			continue;
 		}
 
@@ -4578,16 +4593,75 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 		});
 	}
 
-	return {
+	return buildMerchRefundReconciliationResult({
 		ok: true,
 		matched: anyMatched,
-		paid: false,
 		refunded: anyFullyRefunded,
 		refundedAmountCents: maxRefundedTotalCents,
 		sideEffectsComplete,
 		retryable: !sideEffectsComplete,
-		...(sideEffectError ? { error: sideEffectError } : {}),
+		status: sideEffectsComplete ? 200 : 500,
+		error: sideEffectError,
+		sideEffectError,
 		results
+	});
+}
+
+/**
+ * @typedef {Object} MerchRefundReconciliationItemResult
+ * @property {string} stripeRefundId
+ * @property {boolean} matched
+ * @property {string | null} status
+ * @property {boolean} fullyRefunded
+ * @property {number} refundedTotalCents
+ */
+
+/**
+ * @typedef {Object} MerchRefundReconciliationResult
+ * @property {boolean} ok
+ * @property {boolean} matched
+ * @property {boolean} paid
+ * @property {boolean} refunded
+ * @property {number} refundedAmountCents
+ * @property {boolean} sideEffectsComplete
+ * @property {boolean} retryable
+ * @property {number} status
+ * @property {string | undefined} error
+ * @property {string | undefined} sideEffectError
+ * @property {MerchRefundReconciliationItemResult[]} results
+ */
+
+/**
+ * Normalizes matched and unmatched Stripe refund reconciliation outcomes to a uniform shape.
+ *
+ * @param {{
+ * 	ok: boolean,
+ * 	matched: boolean,
+ * 	paid?: boolean,
+ * 	refunded?: boolean,
+ * 	refundedAmountCents?: number,
+ * 	sideEffectsComplete?: boolean,
+ * 	retryable?: boolean,
+ * 	status?: number,
+ * 	error?: string | null,
+ * 	sideEffectError?: string | null,
+ * 	results?: MerchRefundReconciliationItemResult[]
+ * }} input
+ * @returns {MerchRefundReconciliationResult}
+ */
+function buildMerchRefundReconciliationResult(input) {
+	return {
+		ok: Boolean(input.ok),
+		matched: Boolean(input.matched),
+		paid: Boolean(input.paid),
+		refunded: Boolean(input.refunded),
+		refundedAmountCents: toCents(input.refundedAmountCents, 0),
+		sideEffectsComplete: input.sideEffectsComplete !== false,
+		retryable: Boolean(input.retryable),
+		status: Number.isInteger(input.status) ? Number(input.status) : input.ok ? 200 : 500,
+		error: input.error ? String(input.error) : undefined,
+		sideEffectError: input.sideEffectError ? String(input.sideEffectError) : undefined,
+		results: Array.isArray(input.results) ? input.results : []
 	};
 }
 
@@ -4607,18 +4681,17 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
  * 	emailClaimTtlSeconds?: number,
  * 	now?: Date
  * }} [options]
+ * @returns {Promise<MerchRefundReconciliationResult>}
  */
 export async function reconcileMerchRefundByPaymentIntentId(paymentIntentId, options = {}) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
-		return {
+		return buildMerchRefundReconciliationResult({
 			ok: false,
 			matched: false,
-			retryable: false,
 			status: 400,
-			error: 'Missing payment intent id.',
-			results: []
-		};
+			error: 'Missing payment intent id.'
+		});
 	}
 
 	const supabase = await getServiceSupabase(options?.supabase);
@@ -4637,14 +4710,12 @@ export async function reconcileMerchRefundByPaymentIntentId(paymentIntentId, opt
 			throw new Error(orderError.message || 'Unable to look up merch order for refund.');
 		}
 		if (!orderRow) {
-			return {
+			return buildMerchRefundReconciliationResult({
 				ok: false,
 				matched: false,
-				retryable: false,
 				status: 404,
-				error: 'Order record not found.',
-				results: []
-			};
+				error: 'Order record not found.'
+			});
 		}
 		connectedAccountId = cleanText(orderRow.stripe_connected_account_id, 120) || null;
 	}
