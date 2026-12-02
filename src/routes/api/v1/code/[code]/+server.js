@@ -67,8 +67,13 @@ export async function GET(event) {
 	}
 
 	let profileFallback = null;
+	const hasExplicitUsableOrBlankRoadName =
+		typeof roadIdRow?.full_name === 'string' && !roadIdRow.full_name.includes('@');
+	const hasExplicitRoadPhone = typeof roadIdRow?.phone === 'string';
 	const needsProfileFallback =
-		!roadIdRow?.full_name || !roadIdRow?.phone || !roadIdRow?.emergency_contacts?.length;
+		!hasExplicitUsableOrBlankRoadName ||
+		!hasExplicitRoadPhone ||
+		!roadIdRow?.emergency_contacts?.length;
 	if (needsProfileFallback) {
 		const profileRes = await supabase
 			.from('profiles')
