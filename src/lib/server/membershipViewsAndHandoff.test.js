@@ -60,6 +60,7 @@ import {
  *   applications?: Array<Record<string, any>>;
  *   applicationAnswers?: Array<Record<string, any>>;
  *   tierChangeRequests?: Array<Record<string, any>>;
+ *   paymentTransitions?: Array<Record<string, any>>;
  *   memberships?: Array<Record<string, any>>;
  *   billings?: Array<Record<string, any>>;
  *   profiles?: Array<Record<string, any>>;
@@ -72,6 +73,7 @@ function createMembershipSupabaseMock({
 	applications = [],
 	applicationAnswers = [],
 	tierChangeRequests = [],
+	paymentTransitions = [],
 	memberships = [],
 	billings = [],
 	profiles = []
@@ -84,6 +86,7 @@ function createMembershipSupabaseMock({
 		group_membership_applications: applications.map((row) => ({ ...row })),
 		group_membership_application_answers: applicationAnswers.map((row) => ({ ...row })),
 		group_membership_tier_change_requests: tierChangeRequests.map((row) => ({ ...row })),
+		group_membership_payment_transitions: paymentTransitions.map((row) => ({ ...row })),
 		group_memberships: memberships.map((row) => ({ ...row })),
 		group_membership_billing: billings.map((row) => ({ ...row })),
 		profiles: profiles.map((row) => ({ ...row }))

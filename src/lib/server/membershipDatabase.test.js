@@ -13,6 +13,7 @@ const ALLOWED_TABLES = new Set([
 	'group_membership_applications',
 	'group_membership_application_answers',
 	'group_membership_tier_change_requests',
+	'group_membership_payment_transitions',
 	'group_memberships'
 ]);
 
@@ -102,6 +103,7 @@ function createPostgresSupabaseAdapter(connectionUrl) {
 			const stderr = String(err?.stderr || err?.message || '').trim();
 			let code = 'XX000';
 			if (/does not exist/i.test(stderr) && /function/i.test(stderr)) code = '42883';
+			else if (/does not exist/i.test(stderr) && /relation/i.test(stderr)) code = '42P01';
 			else if (/violates foreign key constraint/i.test(stderr)) code = '23503';
 			else if (/violates unique constraint/i.test(stderr)) code = '23505';
 			else if (/violates check constraint/i.test(stderr)) code = '23514';
@@ -683,9 +685,17 @@ test(
 				'Protected bike lanes on Rural Rd'
 			);
 
-			// Stage 2: Apply 20261202072700_atomic_membership_program_save_and_answer_retention.sql onto the
+			// Stage 2: Apply 20261202061000_serialize_membership_billing_replacements.sql and
+			// 20261202072700_atomic_membership_program_save_and_answer_retention.sql onto the
 			// populated PostgreSQL 17 database, execute the SQL transactional suite, and verify
 			// executeUnifiedProgramAndTiersSave through the live PostgreSQL RPC.
+			runSql(
+				testDbUrl,
+				fs.readFileSync(
+					'supabase/migrations/20261202061000_serialize_membership_billing_replacements.sql',
+					'utf8'
+				)
+			);
 			runSql(
 				testDbUrl,
 				fs.readFileSync(
