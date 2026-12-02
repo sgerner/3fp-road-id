@@ -6,6 +6,7 @@
 	import { replaceClientLocation } from '#lib/client/navigation';
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import {
 		OWNER_INVITE_TTL_MINUTES,
 		extractGroupConfirmationContext,
@@ -506,6 +507,8 @@
 		});
 	}
 </script>
+
+<PageTitle title="Auth Confirmation" />
 
 <FullBleedShell fullHeight class="bg-surface-950 text-surface-50">
 	<!-- HERO -->

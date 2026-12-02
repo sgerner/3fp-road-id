@@ -73,7 +73,19 @@ export async function POST(event) {
 		});
 		if (delErr) {
 			console.error('Atomic owner removal failed:', delErr);
-			return json({ error: 'Unable to remove group owner.' }, { status: 400 });
+			const isMissingSchema = ['PGRST202', 'PGRST205', '42883', '42P01'].includes(
+				String(delErr.code || '')
+			);
+			const status = isMissingSchema ? 503 : 400;
+			return json(
+				{
+					error:
+						status === 503
+							? 'Owner management is temporarily unavailable.'
+							: 'Unable to remove group owner.'
+				},
+				{ status }
+			);
 		}
 		const removalRow = Array.isArray(removalData) ? removalData[0] : removalData;
 

@@ -12,11 +12,17 @@
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconWalletCards from '@lucide/svelte/icons/wallet-cards';
 	import GroupSponsorshipQueue from '#lib/components/groups/GroupSponsorshipQueue.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 
 	const slug = $derived(data.group?.slug ?? '');
+	const sponsorshipRequests = $derived(
+		(Array.isArray(data.sponsorship_requests) ? data.sponsorship_requests : []).filter(
+			(req) => req?.status === 'pending' || req?.status === 'approved' || req?.status === 'declined'
+		)
+	);
 
 	// Profile completion
 	const completionStats = $derived(() => {
@@ -136,12 +142,16 @@
 	};
 </script>
 
+<PageTitle title="Overview" context={data.group?.name || 'Group'} separator=" | " />
+
 <div class="manage-overview space-y-6 pb-6">
-	<GroupSponsorshipQueue
-		groupSlug={slug}
-		groupName={data.group?.name || 'your organization'}
-		initialRequests={data.sponsorship_requests ?? []}
-	/>
+	{#if sponsorshipRequests.length > 0}
+		<GroupSponsorshipQueue
+			groupSlug={slug}
+			groupName={data.group?.name || 'your organization'}
+			initialRequests={sponsorshipRequests}
+		/>
+	{/if}
 
 	<!-- Profile completion reminder -->
 	{#if completionStats() < 100}

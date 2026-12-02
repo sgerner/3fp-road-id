@@ -931,3 +931,51 @@ revoke all on function public.remove_group_owner(uuid, uuid, uuid)
   from public, anon, authenticated;
 grant execute on function public.remove_group_owner(uuid, uuid, uuid)
   to service_role;
+
+-- Preflight & post-apply verification (read-only):
+-- Run before and after applying 20261202173500_add_atomic_revocable_group_owner_invites.sql
+-- on the production Supabase database (https://supabase.3fp.org):
+--
+-- select
+--   max(version) as latest_applied_migration,
+--   to_regclass('public.group_owner_invites') is not null as has_table,
+--   to_regclass('public.group_owner_invites_pending_group_email_uidx') is not null as has_pending_uidx,
+--   coalesce((
+--     select c.relrowsecurity
+--     from pg_class c
+--     join pg_namespace n on n.oid = c.relnamespace
+--     where n.nspname = 'public' and c.relname = 'group_owner_invites'
+--   ), false) as rls_enabled,
+--   exists (
+--     select 1
+--     from pg_trigger t
+--     where t.tgrelid = 'public.group_members'::regclass
+--       and t.tgname = 'group_members_revoke_owner_invites_trg'
+--       and not t.tgisinternal
+--   ) as has_owner_removal_trigger,
+--   (
+--     case when to_regclass('public.group_owner_invites') is null then null else (
+--       not has_table_privilege('anon', 'public.group_owner_invites', 'SELECT')
+--       and not has_table_privilege('authenticated', 'public.group_owner_invites', 'SELECT')
+--       and has_table_privilege('service_role', 'public.group_owner_invites', 'SELECT')
+--       and has_table_privilege('service_role', 'public.group_owner_invites', 'INSERT')
+--       and has_table_privilege('service_role', 'public.group_owner_invites', 'UPDATE')
+--     ) end
+--   ) as service_role_only_table_grants,
+--   (
+--     select count(*)
+--     from unnest(array[
+--       'public.issue_group_owner_invite(uuid,text,uuid,text,bigint,bigint,bigint)',
+--       'public.renew_group_owner_invite(uuid,uuid,text,text,text,bigint,bigint)',
+--       'public.rollback_group_owner_invite_renewal(uuid,text,text,bigint,bigint)',
+--       'public.redeem_group_owner_invite(uuid,uuid,uuid,text,text,bigint)',
+--       'public.revoke_group_owner_invite(uuid,uuid,uuid,text,text)',
+--       'public.remove_group_owner(uuid,uuid,uuid)'
+--     ]) as sig
+--     where to_regprocedure(sig) is not null
+--       and not has_function_privilege('anon', to_regprocedure(sig), 'EXECUTE')
+--       and not has_function_privilege('authenticated', to_regprocedure(sig), 'EXECUTE')
+--       and has_function_privilege('service_role', to_regprocedure(sig), 'EXECUTE')
+--   ) as verified_service_role_rpc_count
+-- from supabase_migrations.schema_migrations;
+

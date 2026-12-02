@@ -162,11 +162,37 @@ test(
 					('${group1}', '${managerUser}', 'owner');
 
 				${fs.readFileSync(
-					'supabase/migrations/20261202063000_add_atomic_revocable_group_owner_invites.sql',
+					'supabase/migrations/20261202173500_add_atomic_revocable_group_owner_invites.sql',
 					'utf8'
 				)}
 				`
 			);
+
+			// 0. Pre-cutover backwards compatibility (schema applied before 3fp-web deploy):
+			// authenticated RLS INSERT/DELETE on public.group_members (used by pre-cutover main)
+			// fires group_members_revoke_owner_invites_trg cleanly without privilege errors.
+			runSync(
+				testDbUrl,
+				`
+				alter table public.group_members enable row level security;
+				grant insert, delete on public.group_members to authenticated;
+				create policy group_members_test_owner_manage on public.group_members
+					for all to authenticated
+					using (true)
+					with check (true);
+				set local role authenticated;
+				select set_config('request.jwt.claim.sub', '${managerUser}', true);
+				insert into public.group_members (group_id, user_id, role)
+					values ('${group1}', '${userOutsider}', 'owner');
+				delete from public.group_members
+					where group_id = '${group1}' and user_id = '${userOutsider}' and role = 'owner';
+				`
+			);
+			const preCutoverOutsiderCount = runSync(
+				testDbUrl,
+				`select count(*) from public.group_members where group_id = '${group1}' and user_id = '${userOutsider}';`
+			);
+			assert.equal(preCutoverOutsiderCount, '0');
 
 			// 1. Privilege & RLS checks: anon and authenticated cannot access table or RPCs
 			for (const clientRole of ['anon', 'authenticated']) {

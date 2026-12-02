@@ -2338,3 +2338,242 @@ test('Playwright verifies ?claim=1 scroll offset + guest form + POST gate + alre
 		await browser.close();
 	}
 });
+
+test('generic /api/v1/[...table] blocks group_owner_invites across GET/POST/PUT/DELETE (including CAS query filters) and invite routes fail closed (503) if migration RPCs are absent', async () => {
+	const apiConfig = await harness.vite.ssrLoadModule('/src/lib/apiConfig.js');
+	assert.equal(apiConfig.ALLOWED_API_TABLES.includes('group_owner_invites'), false);
+
+	const genericTableSource = readFileSync(
+		resolve(ROOT_DIR, 'src/routes/api/v1/[...table]/+server.js'),
+		'utf8'
+	);
+	assert.match(
+		genericTableSource,
+		/WRITE_PROTECTED_TABLES\s*=\s*new Set\([^)]*'group_owner_invites'/
+	);
+	assert.match(
+		genericTableSource,
+		/INSERT_PROTECTED_TABLES\s*=\s*new Set\([^)]*'group_owner_invites'/
+	);
+
+	const genericTableRoute = await harness.vite.ssrLoadModule(
+		'/src/routes/api/v1/[...table]/+server.js'
+	);
+	const emptyCookies = {
+		get() {
+			return undefined;
+		},
+		getAll() {
+			return [];
+		},
+		set() {},
+		delete() {}
+	};
+
+	for (const tableParam of [
+		'group-owner-invites',
+		'group_owner_invites',
+		'group-owner-invites/00000000-0000-0000-0000-000000000001'
+	]) {
+		const getRes = await genericTableRoute.GET({
+			params: { table: tableParam },
+			url: new URL(`https://3fp.org/api/v1/${tableParam}?select=*`),
+			cookies: emptyCookies
+		});
+		assert.equal(getRes.status, 403);
+
+		const postRes = await genericTableRoute.POST({
+			params: { table: tableParam },
+			url: new URL(`https://3fp.org/api/v1/${tableParam}`),
+			cookies: emptyCookies,
+			request: new Request(`https://3fp.org/api/v1/${tableParam}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ invited_email: 'attacker@example.com' })
+			})
+		});
+		assert.equal(postRes.status, 403);
+
+		const putRes = await genericTableRoute.PUT({
+			params: {
+				table: tableParam.includes('/')
+					? tableParam
+					: `${tableParam}/00000000-0000-0000-0000-000000000001`
+			},
+			url: new URL(
+				`https://3fp.org/api/v1/${tableParam}/00000000-0000-0000-0000-000000000001?revoked_at=is.null`
+			),
+			cookies: emptyCookies,
+			request: new Request(`https://3fp.org/api/v1/${tableParam}`, {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ revoked_at: null })
+			})
+		});
+		assert.equal(putRes.status, 403);
+
+		const deleteRes = await genericTableRoute.DELETE({
+			params: { table: tableParam },
+			url: new URL(`https://3fp.org/api/v1/${tableParam}?invited_email=eq.attacker@example.com`),
+			cookies: emptyCookies
+		});
+		assert.equal(deleteRes.status, 403);
+	}
+
+	// Pre-migration missing-RPC (PGRST202) fail-closed 503 on write paths + graceful 200 SSR load fallback
+	const invites = await harness.vite.ssrLoadModule('/src/lib/server/groupOwnerInvites.js');
+	const confirmServer = await harness.vite.ssrLoadModule(
+		'/src/routes/auth/confirm/+page.server.js'
+	);
+	const removeOwnerMod = await harness.vite.ssrLoadModule(
+		'/src/routes/api/groups/[slug]/owners/remove/+server.js'
+	);
+	const revokeInviteMod = await harness.vite.ssrLoadModule(
+		'/src/routes/api/groups/[slug]/owners/invites/revoke/+server.js'
+	);
+	const managerCookies = {
+		get: (/** @type {string} */ name) =>
+			name === 'sb_session' ? JSON.stringify({ access_token: 'manager-token' }) : undefined
+	};
+	const missingRpcServiceMock = {
+		from(table) {
+			return {
+				select() {
+					return this;
+				},
+				eq() {
+					return this;
+				},
+				limit() {
+					return this;
+				},
+				then(/** @type {any} */ onFulfilled) {
+					if (table === 'group_members') {
+						return Promise.resolve({
+							data: [{ user_id: 'manager-1', role: 'owner' }],
+							error: null
+						}).then(onFulfilled);
+					}
+					return Promise.resolve({ data: [], error: null }).then(onFulfilled);
+				},
+				async maybeSingle() {
+					if (table === 'groups') {
+						return {
+							data: {
+								id: 'grp-madison-1',
+								slug: 'madison-bikes-inc-madison-wi',
+								name: 'Madison Bikes'
+							},
+							error: null
+						};
+					}
+					if (table === 'profiles') {
+						return {
+							data: { user_id: 'manager-1', email: 'owner@madisonbikes.org', admin: false },
+							error: null
+						};
+					}
+					return {
+						data: null,
+						error: {
+							code: '42P01',
+							message: 'relation "public.group_owner_invites" does not exist'
+						}
+					};
+				}
+			};
+		},
+		async rpc(fnName) {
+			return {
+				data: null,
+				error: {
+					code: 'PGRST202',
+					message: `Could not find the function public.${fnName} in the schema cache`
+				}
+			};
+		}
+	};
+
+	const preMigrationMint = await invites.authorizeOwnerInviteLogin({
+		cookies: emptyCookies,
+		ownerSlug: 'madison-bikes-inc-madison-wi',
+		suppliedOwnerInvite: '',
+		email: 'coowner@madisonbikes.org',
+		requireManagerImpl: async () => ({
+			ok: true,
+			group: { id: 'grp-madison-1', slug: 'madison-bikes-inc-madison-wi', name: 'Madison Bikes' },
+			userId: 'manager-1',
+			serviceSupabase: missingRpcServiceMock
+		}),
+		getServiceSupabase: () => missingRpcServiceMock,
+		secretOverride: TEST_SECRET
+	});
+	assert.equal(preMigrationMint.ok, false);
+	assert.equal(preMigrationMint.status, 503);
+
+	const sampleToken = invites.createOwnerInviteState({
+		inviteId: randomUUID(),
+		nonce: 'nonce_premig_check_0123456',
+		groupId: 'grp-madison-1',
+		groupSlug: 'madison-bikes-inc-madison-wi',
+		groupName: 'Madison Bikes',
+		invitedEmail: 'coowner@madisonbikes.org',
+		inviterUserId: 'manager-1',
+		secretOverride: TEST_SECRET
+	});
+
+	const preMigrationRedeem = await invites.redeemGroupOwnerInvite({
+		serviceSupabase: missingRpcServiceMock,
+		group: { id: 'grp-madison-1', slug: 'madison-bikes-inc-madison-wi', name: 'Madison Bikes' },
+		user: { id: 'invitee-1', email: 'coowner@madisonbikes.org' },
+		inviteToken: sampleToken,
+		secretOverride: TEST_SECRET
+	});
+	assert.equal(preMigrationRedeem.ok, false);
+	assert.equal(preMigrationRedeem.status, 503);
+
+	globalThis.__SERVICE_SUPABASE_FACTORY = () => missingRpcServiceMock;
+	try {
+		const removeMissingRpcRes = await removeOwnerMod.POST({
+			params: { slug: 'madison-bikes-inc-madison-wi' },
+			request: new Request(
+				'https://3fp.org/api/groups/madison-bikes-inc-madison-wi/owners/remove',
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ user_id: 'invitee-1' })
+				}
+			),
+			cookies: managerCookies,
+			getClientAddress: () => '198.51.100.90'
+		});
+		assert.equal(removeMissingRpcRes.status, 503);
+
+		const revokeMissingRpcRes = await revokeInviteMod.POST({
+			params: { slug: 'madison-bikes-inc-madison-wi' },
+			request: new Request(
+				'https://3fp.org/api/groups/madison-bikes-inc-madison-wi/owners/invites/revoke',
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ email: 'coowner@madisonbikes.org' })
+				}
+			),
+			cookies: managerCookies,
+			getClientAddress: () => '198.51.100.91'
+		});
+		assert.equal(revokeMissingRpcRes.status, 503);
+
+		const returnTo = `/groups/madison-bikes-inc-madison-wi/manage/presence?auto_add_owner=madison-bikes-inc-madison-wi&owner_invite=${encodeURIComponent(sampleToken)}`;
+		const confirmLoadResult = await confirmServer.load({
+			url: new URL(`https://3fp.org/auth/confirm?return_to=${encodeURIComponent(returnTo)}`)
+		});
+		assert.deepEqual(confirmLoadResult.contextGroup, {
+			slug: 'madison-bikes-inc-madison-wi',
+			name: 'Madison Bikes'
+		});
+		assert.equal(confirmLoadResult.ownerInviteTerminalCode, null);
+	} finally {
+		delete globalThis.__SERVICE_SUPABASE_FACTORY;
+	}
+});

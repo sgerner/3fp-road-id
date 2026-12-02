@@ -265,7 +265,22 @@ export async function POST(event) {
 		if (!body || (typeof body !== 'object' && !Array.isArray(body))) {
 			return json({ error: 'JSON object or array is required.' }, { status: 400 });
 		}
-		const { data, error } = await sbInstance.from(tableName).insert(body).select();
+		const sanitizedBody =
+			tableName === 'volunteer_signup_shifts'
+				? Array.isArray(body)
+					? body.map((item) => {
+							if (!item || typeof item !== 'object') return item;
+							const clone = { ...item };
+							delete clone.revision;
+							return clone;
+						})
+					: (() => {
+							const clone = { ...body };
+							delete clone.revision;
+							return clone;
+						})()
+				: body;
+		const { data, error } = await sbInstance.from(tableName).insert(sanitizedBody).select();
 
 		if (error) {
 			console.error('Supabase POST error:', error);
@@ -283,10 +298,129 @@ export async function POST(event) {
 }
 
 /**
+ * Parses and validates top-level column equality preconditions (`eq.<val>`, `is.null`, or bare value)
+ * from URL search parameters for compare-and-swap `PUT`/`DELETE` mutations.
+ *
+ * @param {URLSearchParams | null | undefined} searchParams
+ * @param {string} errorPrefix
+ * @returns {{ ok: true, conditions: Array<{ op: 'eq' | 'is', key: string, val: string | null }> } | { ok: false, response: Response }}
+ */
+function parseEqualityPreconditions(searchParams, errorPrefix) {
+	/** @type {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} */
+	const conditions = [];
+	if (!searchParams) {
+		return { ok: true, conditions };
+	}
+
+	for (const [key, value] of searchParams) {
+		if (
+			!/^[a-z_][a-z0-9_]*$/.test(key) ||
+			RESERVED_QUERY_PARAMETERS.has(key) ||
+			key === 'single' ||
+			key === 'count'
+		) {
+			return {
+				ok: false,
+				response: json(
+					{ error: `${errorPrefix} require top-level column equality filters.` },
+					{ status: 400 }
+				)
+			};
+		}
+		if (value.length > MAX_FILTER_LENGTH) {
+			return {
+				ok: false,
+				response: json({ error: 'Filter value is too long.' }, { status: 400 })
+			};
+		}
+		if (value === 'is.null') {
+			conditions.push({ op: 'is', key, val: null });
+		} else if (value.startsWith('eq.')) {
+			conditions.push({ op: 'eq', key, val: value.slice(3) });
+		} else {
+			const dotIndex = value.indexOf('.');
+			const operator = dotIndex > 0 ? value.slice(0, dotIndex) : '';
+			if (operator && Object.hasOwn(FILTER_METHODS, operator)) {
+				return {
+					ok: false,
+					response: json(
+						{ error: `${errorPrefix} require top-level column equality filters.` },
+						{ status: 400 }
+					)
+				};
+			}
+			conditions.push({ op: 'eq', key, val: value });
+		}
+	}
+
+	return { ok: true, conditions };
+}
+
+/**
+ * @param {any} query
+ * @param {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} conditions
+ */
+function applyEqualityPreconditions(query, conditions) {
+	let nextQuery = query;
+	for (const condition of conditions) {
+		if (condition.op === 'is') {
+			nextQuery = nextQuery.is(condition.key, null);
+		} else {
+			nextQuery = nextQuery.eq(condition.key, condition.val);
+		}
+	}
+	return nextQuery;
+}
+
+/**
+ * @param {Record<string, any>} row
+ * @param {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} conditions
+ */
+function rowMatchesPreconditions(row, conditions) {
+	return conditions.every((condition) => {
+		const actual = row?.[condition.key];
+		if (condition.op === 'is') {
+			return actual === null || actual === undefined;
+		}
+		return actual !== null && actual !== undefined && String(actual) === String(condition.val);
+	});
+}
+
+/**
+ * Detects pre-migration deploy skew where `volunteer_signup_shifts.revision` is not yet present.
+ *
+ * @param {string} tableName
+ * @param {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} conditions
+ * @param {any} error
+ */
+function isMissingSignupShiftRevisionColumnError(tableName, conditions, error) {
+	if (tableName !== 'volunteer_signup_shifts' || !error || typeof error !== 'object') {
+		return false;
+	}
+	if (!conditions.some((condition) => condition.key === 'revision')) {
+		return false;
+	}
+	const code = String(error.code ?? '')
+		.trim()
+		.toUpperCase();
+	const combined = [error.message, error.details, error.hint]
+		.filter((part) => typeof part === 'string' && part.trim())
+		.join(' ');
+	if (!/\brevision\b/i.test(combined)) {
+		return false;
+	}
+	return (
+		code === '42703' ||
+		code === 'PGRST204' ||
+		/(does not exist|schema cache|could not find|unknown column)/i.test(combined)
+	);
+}
+
+/**
  * @param {any} event
  */
 export async function PUT(event) {
-	const { request, params } = event;
+	const { request, params, url } = event;
 	const { supabase: sbInstance, error: authError } = await getSupabaseInstance(event);
 	if (authError) return authError;
 	if (!sbInstance) return json({ error: 'Supabase client not available' }, { status: 500 });
@@ -333,12 +467,32 @@ export async function PUT(event) {
 		if (body[primaryKeyColumn]) {
 			delete body[primaryKeyColumn];
 		}
+		if (tableName === 'volunteer_signup_shifts' && Object.hasOwn(body, 'revision')) {
+			delete body.revision;
+		}
 
-		const { data, error } = await /** @type {any} */ (sbInstance)
+		const parsedPreconditions = parseEqualityPreconditions(url?.searchParams, 'PUT preconditions');
+		if (!parsedPreconditions.ok) {
+			return parsedPreconditions.response;
+		}
+		let activeConditions = parsedPreconditions.conditions;
+
+		let query = /** @type {any} */ (sbInstance)
 			.from(tableName)
 			.update(body)
-			.eq(primaryKeyColumn, recordId)
-			.select();
+			.eq(primaryKeyColumn, recordId);
+		query = applyEqualityPreconditions(query, activeConditions);
+
+		let { data, error } = await query.select();
+		if (error && isMissingSignupShiftRevisionColumnError(tableName, activeConditions, error)) {
+			activeConditions = activeConditions.filter((condition) => condition.key !== 'revision');
+			let fallbackQuery = /** @type {any} */ (sbInstance)
+				.from(tableName)
+				.update(body)
+				.eq(primaryKeyColumn, recordId);
+			fallbackQuery = applyEqualityPreconditions(fallbackQuery, activeConditions);
+			({ data, error } = await fallbackQuery.select());
+		}
 
 		if (error) {
 			console.error('Supabase PUT error:', error);
@@ -346,6 +500,28 @@ export async function PUT(event) {
 			return json({ error: mapped.error }, { status: mapped.status });
 		}
 		if (!data || data.length === 0) {
+			if (activeConditions.length > 0) {
+				const { data: currentRow, error: currentError } = await /** @type {any} */ (sbInstance)
+					.from(tableName)
+					.select('*')
+					.eq(primaryKeyColumn, recordId)
+					.maybeSingle();
+				if (currentError) {
+					console.error('Supabase PUT conflict check error:', currentError);
+					const mapped = resolveApiV1WriteError(currentError, { tableName, body });
+					return json({ error: mapped.error }, { status: mapped.status });
+				}
+				if (currentRow && !rowMatchesPreconditions(currentRow, activeConditions)) {
+					return json(
+						{
+							error: 'Record changed before this update could be saved.',
+							code: 'CONFLICT',
+							data: currentRow
+						},
+						{ status: 409 }
+					);
+				}
+			}
 			return json({ error: 'Record not found or user lacks permission.' }, { status: 404 });
 		}
 		return json({ data: data[0] });
@@ -382,12 +558,24 @@ export async function DELETE(event) {
 		);
 	}
 
+	const pkConfig = TABLE_PRIMARY_KEYS[tableName];
+	const primaryKeyColumn = Array.isArray(pkConfig) ? pkConfig[0] : pkConfig || 'id';
+	/** @type {Array<{ op: 'eq' | 'is', key: string, val: string | null }>} */
+	let recordPreconditions = [];
+
 	let query = /** @type {any} */ (sbInstance).from(tableName).delete();
 
 	if (recordId) {
-		const pkConfig = TABLE_PRIMARY_KEYS[tableName];
-		const primaryKeyColumn = Array.isArray(pkConfig) ? pkConfig[0] : pkConfig || 'id';
+		const parsedPreconditions = parseEqualityPreconditions(
+			url?.searchParams,
+			'DELETE preconditions'
+		);
+		if (!parsedPreconditions.ok) {
+			return parsedPreconditions.response;
+		}
+		recordPreconditions = parsedPreconditions.conditions;
 		query = query.eq(primaryKeyColumn, recordId);
+		query = applyEqualityPreconditions(query, recordPreconditions);
 	} else {
 		let conditionCount = 0;
 		for (const [key, value] of url.searchParams) {
@@ -417,12 +605,47 @@ export async function DELETE(event) {
 		}
 	}
 
-	const { data, error } = await query.select();
+	let { data, error } = await query.select();
+	if (
+		error &&
+		recordId &&
+		isMissingSignupShiftRevisionColumnError(tableName, recordPreconditions, error)
+	) {
+		recordPreconditions = recordPreconditions.filter((condition) => condition.key !== 'revision');
+		let fallbackQuery = /** @type {any} */ (sbInstance)
+			.from(tableName)
+			.delete()
+			.eq(primaryKeyColumn, recordId);
+		fallbackQuery = applyEqualityPreconditions(fallbackQuery, recordPreconditions);
+		({ data, error } = await fallbackQuery.select());
+	}
 
 	if (error) {
 		console.error('Supabase DELETE error:', error);
 		const mapped = resolveApiV1WriteError(error, { tableName });
 		return json({ error: mapped.error }, { status: mapped.status });
+	}
+	if (recordId && recordPreconditions.length > 0 && (!data || data.length === 0)) {
+		const { data: currentRow, error: currentError } = await /** @type {any} */ (sbInstance)
+			.from(tableName)
+			.select('*')
+			.eq(primaryKeyColumn, recordId)
+			.maybeSingle();
+		if (currentError) {
+			console.error('Supabase DELETE conflict check error:', currentError);
+			const mapped = resolveApiV1WriteError(currentError, { tableName });
+			return json({ error: mapped.error }, { status: mapped.status });
+		}
+		if (currentRow && !rowMatchesPreconditions(currentRow, recordPreconditions)) {
+			return json(
+				{
+					error: 'Record changed before this update could be saved.',
+					code: 'CONFLICT',
+					data: currentRow
+				},
+				{ status: 409 }
+			);
+		}
 	}
 	return json(
 		{ message: 'Delete successful or record not found/no permission.', deleted: data },

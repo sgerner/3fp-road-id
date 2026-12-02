@@ -396,7 +396,7 @@ function buildShiftDetailsBlock({ shiftDetails = [], event }) {
 `.trim();
 }
 
-function buildShiftDetailsText({ shiftDetails = [], event }) {
+function buildShiftDetailsText({ shiftDetails = [] }) {
 	if (!shiftDetails.length) return 'Shift assignments will appear once confirmed.';
 	const sections = shiftDetails.map((shift, index) => {
 		const lines = [`Shift ${index + 1}: ${shift.title}`];

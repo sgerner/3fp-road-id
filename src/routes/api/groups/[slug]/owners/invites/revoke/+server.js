@@ -58,7 +58,19 @@ export async function POST(event) {
 		);
 		if (revokeErr) {
 			console.error('Owner invite revocation failed:', revokeErr);
-			return json({ error: 'Unable to revoke co-owner invitation.' }, { status: 400 });
+			const isMissingSchema = ['PGRST202', 'PGRST205', '42883', '42P01'].includes(
+				String(revokeErr.code || '')
+			);
+			const status = isMissingSchema ? 503 : 400;
+			return json(
+				{
+					error:
+						status === 503
+							? 'Owner invitations are temporarily unavailable.'
+							: 'Unable to revoke co-owner invitation.'
+				},
+				{ status }
+			);
 		}
 
 		const count = Number(revokedCount || 0);

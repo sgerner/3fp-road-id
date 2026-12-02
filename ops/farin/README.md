@@ -8,7 +8,9 @@ On Farin, keep the runtime variables at `/etc/3fp/production.env` and the build-
 
 The build file needs the static SvelteKit values: `PUBLIC_GOOGLE_MAPS_API_KEY`, `PUBLIC_STRIPE_PUBLISHABLE_KEY`, `PUBLIC_SUPABASE_ANON_KEY`, `PUBLIC_SUPABASE_URL`, `PUBLIC_TURNSTILE_SITE_KEY`, `PUBLIC_URL_BASE`, `TURNSTILE_ENABLED`, and `TURNSTILE_SECRET_KEY`. Runtime secrets belong only in `production.env`.
 
-Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with optional `OWNER_INVITE_SECRET` to separate co-owner HMAC signing from the Supabase service-role key, and optional `OWNER_INVITE_TTL_SECONDS` clamped to `[60, 3600]`, defaulting to `900`), so `POST /api/v1/auth/login`, `POST /api/groups/[slug]/owners`, Presence Studio, and `/auth/confirm` read one runtime secret and TTL source of truth in `node build/index.js`.
+Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with optional `OWNER_INVITE_SECRET` to separate co-owner HMAC signing from the Supabase service-role key, and optional `OWNER_INVITE_TTL_SECONDS` clamped to `[60, 3600]`, defaulting to `900`), so `POST /api/v1/auth/login`, `POST /api/groups/[slug]/owners`, Presence Studio, and `/auth/confirm` read one runtime secret and TTL source of truth in `node build/index.js`. Neither `OWNER_INVITE_SECRET` nor `OWNER_INVITE_TTL_SECONDS` is static in `src/env.ts`, so `/etc/3fp/build.env` never bakes invite secrets or TTLs into Docker layers; updating either value in `/etc/3fp/production.env` and recreating `3fp-web` updates minting, `<24h` renewal, `/auth/confirm`, and redemption atomically without rebuilding the image (rotating `OWNER_INVITE_SECRET` intentionally invalidates previously signed envelopes with `403 invalid_token`).
+
+Because `ops/farin/deploy-release.sh` rebuilds and restarts only `3fp-web` and does not run `supabase db push`, apply forward schema migrations (such as `supabase/migrations/20261202173500_add_atomic_revocable_group_owner_invites.sql`) to the production Supabase database (`https://supabase.3fp.org`) **before** merging to `main` so `public.group_owner_invites`, `group_members_revoke_owner_invites_trg`, and the `service_role`-only RPCs are live ahead of `3fp-web` cutover. The migration is strictly additive and backwards-compatible with pre-cutover `main` (`authenticated` RLS writes on `public.group_members` continue working cleanly), while post-cutover invite write endpoints fail closed (`503`) if the RPCs are absent.
 
 ## Provider integrations
 
@@ -33,7 +35,24 @@ docker compose -f ops/farin/compose.yaml ps
 docker compose -f ops/farin/compose.yaml logs --tail=100 web
 ```
 
-The Caddy route is in `Caddyfile.fragment`. It omits `import security_headers` so SvelteKit (`src/hooks.server.js`) owns route-specific security headers (`referrer-policy`, `x-frame-options`, `content-security-policy`, `strict-transport-security`, and `permissions-policy`) without proxy header duplication. Add or update only the `3fp.org, www.3fp.org` block in `/root/wazi2/ops/Caddyfile` (leaving other hosts and global snippets unchanged) and reload Caddy after confirming the `3fp-web` container is healthy. Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
+The Caddy route is in `Caddyfile.fragment`. **Header ownership (consolidated across `#154`, `#170`, `#190`, and Wazi `#561`)**: SvelteKit (`src/hooks.server.js`, via `applySecurityAndFramingHeaders` and `isEmbeddableWidgetFramePath` in `src/lib/server/securityHeaders.js`) is the single owner of shared response security headers (`x-content-type-options`, `referrer-policy`, `permissions-policy`, `x-dns-prefetch-control`, `x-permitted-cross-domain-policies`, and `strict-transport-security`) and route-specific framing headers across both `3fp.org` and `www.3fp.org`. Only widget-frame paths (`/ride/widget/frame` and `/ride/widget/frame/*`) omit `x-frame-options` and emit `content-security-policy: frame-ancestors *` for cross-origin embeds; all ordinary routes, sibling prefixes, and short-code redirects (`/`, `/api/health`, `/ride/widget`, `/ride/widget/framework`, `/3feetpls`, etc.) enforce `x-frame-options: SAMEORIGIN` and `content-security-policy: frame-ancestors 'self'`. `Caddyfile.fragment` intentionally omits `import security_headers` and any Caddy-level `@widget_frame` / `X-Frame-Options` / `frame-ancestors` directives so Caddy handles only `access_log`, Cloudflare DNS-01 TLS, and `reverse_proxy 3fp-web:3000` without duplicating headers or splitting framing logic between proxy and app.
+
+**Stateless widget contract & `?wid=` transition inventory (`#170` + `#190`)**:
+
+- **Stateless URLs**: `/ride/widget` generates bounded base64url `?c=` tokens (`MAX_COMPACT_WIDGET_CONFIG_BYTES = 12 * 1024`, strict field-type validation, lossless up to 50 × 120-char excluded ride slugs) while `/ride/widget/frame` accepts both `?c=` tokens and readable query parameters (`org`, `location`, `city`, `state`, `near`, `radius`, `lat`, `lng`, `tab`, `theme`, `density`, `height`/`h`, `filters`, `add`, `prefixCity`, `difficultyColors`, `exclude`, `host_scope`, `group_ids`).
+- **In-repo & microsite inventory**: `0` first-party templates, static pages, or microsites use `?wid=`. Club microsites (`src/routes/[siteSlug]/+page.svelte`) read widget settings from `public.group_site_configs` (`ride_widget_config`, `ride_widget_host_scope`, `ride_widget_group_ids`) and construct stateless query URLs via `buildRideWidgetSearchParams(...)`, requiring zero migration.
+- **Database & API retirement**: `public.ride_widget_configs` was already removed from active migrations in `497decf8`. `POST /api/ride-widgets` and `GET /api/ride-widgets/[id]` return `HTTP 410 Gone` (`code: 'WIDGET_STORAGE_GONE'`, `builderPath: '/ride/widget'`).
+- **External `?wid=` embeds (fail-closed recovery)**: Any remaining third-party `<iframe>` pointing to `/ride/widget/frame?wid=<uuid>` fails closed (`0` rides leaked) and renders an accessible recovery notice (`Saved widget link retired`) with an **Open builder** CTA (`/ride/widget`) so site owners can copy a replacement stateless `?c=` snippet in one click. Invalid/oversized `?c=` tokens and unresolved radius queries likewise fail closed with an **Open builder** CTA.
+
+**Host-side Caddy gate (an application deploy does not apply `/root/wazi2/ops/Caddyfile` changes)**: Automatic or manual `3fp-web` deploys only rebuild and recreate the app container—they never edit or reload Farin's host Caddy configuration. Farin Caddy is running the merged Wazi `#561` configuration matching `ops/farin/Caddyfile.fragment` across both `3fp.org` and `www.3fp.org`. Note that Farin's host `(security_headers)` snippet for other sites emits `x-frame-options: SAMEORIGIN`, `x-content-type-options: nosniff`, `referrer-policy: strict-origin-when-cross-origin`, and `strict-transport-security: max-age=31536000` without `permissions-policy`, so checking `permissions-policy` alone will not detect an un-reloaded `/root/wazi2/ops/Caddyfile`. Whenever `/root/wazi2/ops/Caddyfile` is changed on `45.142.194.24`, keep **only** the `3fp.org, www.3fp.org` block aligned with `ops/farin/Caddyfile.fragment` (leaving other hosts and global `(security_headers)` / `(access_log)` snippets unchanged), validate and reload Caddy after confirming `3fp-web` is healthy, and run `ops/farin/verify-host-headers.sh` after deploy to verify exact status codes, redirect `Location` headers, and framing/security headers on **both** `3fp.org` and `www.3fp.org`:
+
+```sh
+docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy validate --config /etc/caddy/Caddyfile
+docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy reload --config /etc/caddy/Caddyfile
+ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
+```
+
+Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
 
 Farin's host Caddyfile trusts Cloudflare's published IPv4 and IPv6 proxy ranges, with strict `X-Forwarded-For` parsing, so proxied requests retain the visitor IP. Refresh those static ranges if Cloudflare changes its published list. The `3fp.org` and `www.3fp.org` Caddy site uses `tls { dns cloudflare {env.CLOUDFLARE_3FP_API_TOKEN} }`. Set `CLOUDFLARE_3FP_API_TOKEN` in `/root/wazi2/ops/.env` using a token scoped only to the `3fp.org` zone with `Zone:Zone:Read` and `Zone:DNS:Edit`; the existing Farin token remains separate for its other zones. Caddy renews the certificate automatically using DNS-01 while Cloudflare proxying stays enabled. Cloudflare's SSL/TLS mode for this zone is set to **Full (strict)**, which validates Caddy's origin certificate.
 
@@ -70,9 +89,10 @@ sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
 Verify workflow and deployment script changes locally with:
 
 ```sh
-bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-host-headers.sh
 npm run check:farin
 npm run test:farin
-node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js
+DEPLOY_TARGET=node npm run build && npm run test:node-server
+node --test src/lib/server/farinDeploy.test.js src/lib/server/farinDeployRelease.test.js src/lib/server/farinDeployRetention.test.js src/lib/server/farinDockerfile.test.js src/lib/server/rideWidget.test.js
 npm test
 ```
