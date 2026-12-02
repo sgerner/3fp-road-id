@@ -454,6 +454,7 @@
 		font-size: clamp(2rem, 4.5vw, 3.4rem);
 		line-height: 1.02;
 		letter-spacing: -0.04em;
+		scroll-margin-top: var(--report-scroll-margin, 140px);
 	}
 	.lead {
 		color: var(--planner-muted);

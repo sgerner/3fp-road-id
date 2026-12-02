@@ -284,9 +284,20 @@ test('hooks.server.js, securityHeaders.js, and Caddyfile.fragment coordinate sin
 	assert.equal(isEmbeddableWidgetFramePath('/ride/widget/framework'), false);
 	assert.equal(isEmbeddableWidgetFramePath('/'), false);
 
-	assert.equal(resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame' }), 'standalone-main');
+	assert.equal(
+		resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame' }),
+		'standalone-shell'
+	);
 	assert.equal(
 		resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame/sub' }),
+		'standalone-shell'
+	);
+	assert.equal(
+		resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame', hasError: true }),
+		'standalone-main'
+	);
+	assert.equal(
+		resolveRootLayoutWrapperMode({ pathname: '/ride/widget/frame/sub', hasError: true }),
 		'standalone-main'
 	);
 	assert.equal(resolveRootLayoutWrapperMode({ pathname: '/ride/widget/framework' }), 'app-shell');
