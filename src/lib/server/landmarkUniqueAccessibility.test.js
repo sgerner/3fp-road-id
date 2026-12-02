@@ -25,6 +25,8 @@ registerHooks({
 
 const { default: LandmarkAside } = await import('#lib/components/ui/LandmarkAside.svelte');
 const { default: BreadcrumbNav } = await import('#lib/components/ui/BreadcrumbNav.svelte');
+const { default: MicrositeFooter } =
+	await import('#lib/components/microsites/MicrositeFooter.svelte');
 const { default: EncounterLab } = await import('#lib/components/safety-report/EncounterLab.svelte');
 const safetyReport = JSON.parse(
 	fs.readFileSync(path.join(repoRoot, 'src/lib/content/safetyReport.json'), 'utf8')
@@ -258,13 +260,23 @@ test('Expanded safety report chapters render EncounterLab regions with unique ac
 	);
 });
 
-test('Root layout renders .app-rail as a non-landmark <div> around <nav aria-label="Primary"> and preserves print selectors', () => {
+test('Root layout renders .app-rail as a non-landmark <div> around <nav aria-label="Primary">, promotes rail and mobile footers to <footer>, and preserves print selectors', () => {
 	const layoutSource = fs.readFileSync(path.join(repoRoot, 'src/routes/+layout.svelte'), 'utf8');
 	const layoutMarkup = stripNonMarkupBlocks(layoutSource);
 
 	assert.doesNotMatch(layoutMarkup, /<aside\b[^>]*class="[^"]*\bapp-rail\b/);
 	assert.match(layoutMarkup, /<div\s+class="app-rail hidden md:block">/);
 	assert.match(layoutMarkup, /<nav\s+aria-label="Primary"\s+class="app-rail__nav/);
+	assert.doesNotMatch(layoutMarkup, /<div\b[^>]*class="[^"]*\bapp-rail__footer\b/);
+	assert.match(
+		layoutMarkup,
+		/<footer\s+class="app-rail__footer mt-auto flex w-full flex-col items-center">/
+	);
+	assert.doesNotMatch(layoutMarkup, /<div\b[^>]*class="[^"]*\bmobile-menu-footer\b/);
+	assert.match(layoutMarkup, /<footer\s+class="mobile-menu-footer mt-2 space-y-1">/);
+
+	const rootFooterTags = extractOpeningTags(layoutMarkup, 'footer');
+	assert.equal(rootFooterTags.length, 2);
 
 	const profileSource = fs.readFileSync(
 		path.join(repoRoot, 'src/routes/profile/+page.svelte'),
@@ -277,6 +289,129 @@ test('Root layout renders .app-rail as a non-landmark <div> around <nav aria-lab
 		'utf8'
 	);
 	assert.match(safetyReportPageSource, /:global\(body:has\(\.report-page\)\s+\.app-rail\)/);
+});
+
+test('MicrositeFooter renders semantic <footer class="site-footer"> with scoped tokens, callouts, and blurbs while microsite layout hoists it outside <main>', () => {
+	const footerSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/microsites/MicrositeFooter.svelte'),
+		'utf8'
+	);
+	assert.match(footerSource, /--panel-border:/);
+	assert.match(footerSource, /--advocacy-lime:/);
+	assert.match(
+		footerSource,
+		/\.site-footer\s+:global\(\.footer-blurb\)\s*\{[\s\S]*?overflow-wrap:\s*anywhere/
+	);
+	assert.match(
+		footerSource,
+		/\.site-footer\s+:global\(\.footer-link\)\s*\{[\s\S]*?overflow-wrap:\s*anywhere/
+	);
+	assert.match(footerSource, /\.footer-powered\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
+
+	const longFooterUrl =
+		'https://biketempe.example.org/archive/corridorsafetyauditandneighborhoodbikecountarchivereportsummary';
+	const tbagRendered = render(MicrositeFooter, {
+		props: {
+			site: {
+				group: { name: 'Tempe Bicycle Action Group', slug: 'tempe-bicycle-action-group' },
+				siteConfig: {
+					site_title: 'Bike Tempe',
+					site_variant: 'tbag',
+					footer_blurb: `Advocating for safer streets in Tempe at ${longFooterUrl}.`
+				}
+			}
+		}
+	});
+	const tbagDoc = parseDocument(tbagRendered.body);
+	const tbagFooters = findElements(tbagDoc, (el) => el.name === 'footer');
+	assert.equal(tbagFooters.length, 1);
+	assert.equal(tbagFooters[0].attribs.class?.includes('site-footer'), true);
+	const tbagBlurbSpan = findElements(
+		tbagDoc,
+		(el) => el.name === 'span' && Boolean(el.attribs?.class?.includes('footer-blurb'))
+	);
+	assert.equal(tbagBlurbSpan.length, 1);
+	assert.match(tbagBlurbSpan[0].attribs.class, /\bwrap-anywhere\b/);
+	const tbagBlurbLink = findElements(
+		tbagDoc,
+		(el) => el.name === 'a' && Boolean(el.attribs?.class?.includes('footer-link'))
+	);
+	assert.equal(tbagBlurbLink.length, 1);
+	assert.equal(tbagBlurbLink[0].attribs.href, longFooterUrl);
+	assert.match(tbagBlurbLink[0].attribs.class, /\bwrap-anywhere\b/);
+	assert.match(
+		getAccessibleText(tbagFooters[0]),
+		/Part of a bigger movement[\s\S]*Bring local action into the 3fp\.org community\./
+	);
+	assert.ok(
+		getAccessibleText(tbagFooters[0]).includes(
+			`Advocating for safer streets in Tempe at ${longFooterUrl}.`
+		)
+	);
+	assert.match(
+		getAccessibleText(tbagFooters[0]),
+		/Bike Tempe is part of the 3fp\.org community\.\s*Explore the community/
+	);
+
+	const advocacyRendered = render(MicrositeFooter, {
+		props: {
+			site: {
+				group: { name: '3 Feet Please', slug: '3-feet-please' },
+				siteConfig: { site_title: '3 Feet Please' }
+			}
+		}
+	});
+	const advocacyDoc = parseDocument(advocacyRendered.body);
+	const advocacyFooters = findElements(advocacyDoc, (el) => el.name === 'footer');
+	assert.equal(advocacyFooters.length, 1);
+	assert.match(
+		getAccessibleText(advocacyFooters[0]),
+		/The community hub[\s\S]*Find your people, rides, and practical support on 3fp\.org\./
+	);
+
+	const clubRendered = render(MicrositeFooter, {
+		props: {
+			site: {
+				group: { name: 'Desert Gravel Collective', slug: 'desert-gravel' },
+				siteConfig: { site_title: 'Desert Gravel Collective', footer_blurb: '' }
+			}
+		}
+	});
+	const clubDoc = parseDocument(clubRendered.body);
+	const clubFooters = findElements(clubDoc, (el) => el.name === 'footer');
+	assert.equal(clubFooters.length, 1);
+	assert.equal(
+		findElements(clubDoc, (el) => Boolean(el.attribs?.class?.includes('footer-community-bridge')))
+			.length,
+		0
+	);
+	assert.match(
+		getAccessibleText(clubFooters[0]),
+		/Desert Gravel Collective is part of the 3fp\.org community\./
+	);
+
+	const micrositeLayoutMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/+layout.svelte'), 'utf8')
+	);
+	assert.match(micrositeLayoutMarkup, /<\/main>\s*<MicrositeFooter\s+\{site\}\s*\/>/);
+
+	for (const micrositeRoute of [
+		'src/routes/[siteSlug]/+page.svelte',
+		'src/routes/[siteSlug]/[pageSlug]/+page.svelte',
+		'src/routes/[siteSlug]/updates/+page.svelte',
+		'src/routes/[siteSlug]/join/+page.svelte',
+		'src/routes/[siteSlug]/gallery/+page.svelte',
+		'src/routes/[siteSlug]/assets/+page.svelte'
+	]) {
+		const routeMarkup = stripNonMarkupBlocks(
+			fs.readFileSync(path.join(repoRoot, micrositeRoute), 'utf8')
+		);
+		assert.equal(
+			extractOpeningTags(routeMarkup, 'footer').length,
+			0,
+			`expected ${micrositeRoute} to rely on hoisted MicrositeFooter outside <main>`
+		);
+	}
 });
 
 test('All <aside> and <nav> landmarks across routes and components expose non-empty accessible names and resolve static ariaLabelledby targets', () => {
@@ -371,8 +506,8 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 		`expected >= 11 LandmarkAside adoptions, saw ${landmarkAsideUsages}`
 	);
 	assert.ok(
-		breadcrumbNavUsages >= 4,
-		`expected >= 4 BreadcrumbNav adoptions, saw ${breadcrumbNavUsages}`
+		breadcrumbNavUsages >= 5,
+		`expected >= 5 BreadcrumbNav adoptions, saw ${breadcrumbNavUsages}`
 	);
 
 	// Verify /learn/[slug] mobile TOC, desktop TOC, and desktop aside have distinct accessible names.
@@ -389,11 +524,24 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 		/<LandmarkAside\s+class="hidden xl:block"\s+ariaLabelledby="learn-toc-heading">/
 	);
 
-	// Verify microsite header <nav aria-label="Primary"> pairs distinctly with <nav aria-label="Updates archive pages">.
+	// Verify microsite desktop <nav aria-label="Primary"> and mobile <BreadcrumbNav ariaLabel="Primary">
+	// stay viewport-exclusive and pair distinctly with <nav aria-label="Updates archive pages">.
 	const micrositeLayoutMarkup = stripNonMarkupBlocks(
 		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/+layout.svelte'), 'utf8')
 	);
-	assert.match(micrositeLayoutMarkup, /<nav\s+aria-label="Primary"\s+class="hidden min-w-0/);
+	assert.match(
+		micrositeLayoutMarkup,
+		/<nav\s+aria-label="Primary"\s+class="hidden min-w-0[^"]*\blg:flex\b/
+	);
+	assert.doesNotMatch(micrositeLayoutMarkup, /<div\b[^>]*class="[^"]*\bmicrosite-mobile-menu\b/);
+	assert.match(
+		micrositeLayoutMarkup,
+		/<div\s+class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">\s*<BreadcrumbNav[\s\S]*?\bariaLabel="Primary"[\s\S]*?\bclass="microsite-mobile-menu space-y-1 rounded-2xl p-2\.5"/
+	);
+	const micrositeUpdatesMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/updates/+page.svelte'), 'utf8')
+	);
+	assert.match(micrositeUpdatesMarkup, /<nav[\s\S]*?\baria-label="Updates archive pages"/);
 
 	// Verify /groups pagination renders <nav aria-label="Group pages"> distinctly alongside root <nav aria-label="Primary">.
 	const groupsPageMarkup = stripNonMarkupBlocks(
@@ -404,4 +552,24 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 	assert.match(groupsNavTags[0], /\baria-label="Group pages"/);
 	assert.doesNotMatch(groupsNavTags[0], /\b(?:navigation|sidebar)\b/i);
 	assert.match(groupsPageMarkup, /\baria-current="page"/);
+
+	// Verify /ride/widget/frame places toolbar, legend, and filters inside <header> before a single <main id="main-content">.
+	const widgetFrameMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'), 'utf8')
+	);
+	const widgetMainTags = extractOpeningTags(widgetFrameMarkup, 'main');
+	assert.equal(widgetMainTags.length, 1);
+	assert.match(
+		widgetMainTags[0],
+		/<main\s+id="main-content"\s+tabindex=\{-1\}\s+class="widget-body">/
+	);
+	const headerEndIdx = widgetFrameMarkup.indexOf('</header>');
+	const mainStartIdx = widgetFrameMarkup.indexOf('<main');
+	assert.ok(headerEndIdx > 0 && mainStartIdx > headerEndIdx, 'expected <header> before <main>');
+	assert.ok(
+		widgetFrameMarkup.indexOf('class="widget-header"') < headerEndIdx &&
+			widgetFrameMarkup.indexOf('class="legend"') < headerEndIdx &&
+			widgetFrameMarkup.indexOf('class="widget-filters"') < headerEndIdx,
+		'expected .widget-header, .legend, and .widget-filters inside <header>'
+	);
 });
