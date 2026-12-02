@@ -312,6 +312,88 @@ function emptyResult(effectiveCeiling) {
 	};
 }
 
+function normalizeMaterializedRideRow(row) {
+	const rideDetails = row?.ride_details_json ?? null;
+	return {
+		id: row.id,
+		title: row.title,
+		slug: row.slug,
+		summary: row.summary,
+		description: row.description,
+		timezone: row.timezone,
+		hostUserId: row.host_user_id,
+		hostGroupId: row.host_group_id,
+		startLocationName: row.start_location_name,
+		startLocationAddress: row.start_location_address,
+		startLatitude: row.start_latitude,
+		startLongitude: row.start_longitude,
+		nextOccurrenceStart: row.next_occurrence_start ?? null,
+		nextOccurrenceEnd: row.next_occurrence_end ?? null,
+		recurrenceEnabled: Boolean(row.recurrence_enabled),
+		group: row.group_json ?? null,
+		rideDetails,
+		imageUrls: rideDetails?.image_urls ?? [],
+		difficultyLevels: Array.isArray(row.difficulty_levels_json) ? row.difficulty_levels_json : [],
+		ridingDisciplines: Array.isArray(row.riding_disciplines_json) ? row.riding_disciplines_json : []
+	};
+}
+
+async function queryRideDirectoryMaterializedView(
+	supabase,
+	params,
+	{ nowIso, effectiveCeiling, safetyCeiling }
+) {
+	try {
+		let query = supabase
+			.from('ride_directory_upcoming_mv')
+			.select(
+				'id,title,slug,summary,description,timezone,host_user_id,host_group_id,start_location_name,start_location_address,start_latitude,start_longitude,next_occurrence_start,next_occurrence_end,recurrence_enabled,group_json,ride_details_json,difficulty_levels_json,riding_disciplines_json',
+				{ count: 'exact' }
+			)
+			.gte('next_occurrence_start', nowIso);
+
+		if (params.hostGroupId) {
+			query = query.eq('host_group_id', params.hostGroupId);
+		}
+		if (params.needsHost) {
+			query = query.is('host_user_id', null).is('host_group_id', null);
+		}
+		if (params.difficulty) {
+			query = query.contains('difficulty_keys', [params.difficulty.toLowerCase()]);
+		}
+		if (params.search) {
+			query = query.ilike('search_text', `%${sanitizeIlikeTerm(params.search).toLowerCase()}%`);
+		}
+
+		const { data, error, count } = await query
+			.order('next_occurrence_start', { ascending: true })
+			.order('id', { ascending: true })
+			.range(0, effectiveCeiling - 1);
+
+		if (error || !Array.isArray(data)) {
+			return null;
+		}
+
+		const rows = data.map(normalizeMaterializedRideRow);
+		const total = Number.isFinite(count) ? count : rows.length;
+
+		return {
+			data: rows,
+			count: total,
+			meta: {
+				total,
+				count: total,
+				returned: rows.length,
+				limit: effectiveCeiling,
+				safetyCeiling,
+				truncated: total > rows.length
+			}
+		};
+	} catch {
+		return null;
+	}
+}
+
 /**
  * @param {any} supabase
  * @param {any} searchParamsInput
@@ -321,6 +403,7 @@ function emptyResult(effectiveCeiling) {
  *   safetyCeiling?: number;
  *   scanCeiling?: number;
  *   recurrenceBatchSize?: number;
+ *   useMaterializedView?: boolean;
  * }} [options]
  */
 export async function queryPublishedUpcomingRides(
@@ -331,7 +414,8 @@ export async function queryPublishedUpcomingRides(
 		chunkSize = RIDES_CHUNK_SIZE,
 		safetyCeiling = RIDES_SAFETY_CEILING,
 		scanCeiling,
-		recurrenceBatchSize = RECURRENCE_LOOKUP_BATCH_SIZE
+		recurrenceBatchSize = RECURRENCE_LOOKUP_BATCH_SIZE,
+		useMaterializedView = false
 	} = {}
 ) {
 	const params = parseRideListParams(searchParamsInput);
@@ -349,6 +433,17 @@ export async function queryPublishedUpcomingRides(
 
 	if (params.hostGroupId && params.needsHost) {
 		return emptyResult(effectiveCeiling);
+	}
+
+	if (useMaterializedView) {
+		const materializedResult = await queryRideDirectoryMaterializedView(supabase, params, {
+			nowIso,
+			effectiveCeiling,
+			safetyCeiling
+		});
+		if (materializedResult) {
+			return materializedResult;
+		}
 	}
 
 	let difficultyLevelIds = null;
