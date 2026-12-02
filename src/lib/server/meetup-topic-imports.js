@@ -1,9 +1,19 @@
+import { inferRideCountry } from './proximity.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
 	fetchExistingRideEventsBySourceId,
 	importRideSeedData
 } from './ride-imports.js';
+import {
+	deriveVenueNameFromAddress,
+	isCommercialRideTour,
+	isUsOrTerritoryCountryCode,
+	isUsRideTimezone,
+	sanitizeCoordinatePair,
+	sanitizeRideLocationName
+} from './rideReadProjection.js';
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
+import { normalizeCountryCode } from './visitorLocation.js';
 
 const MEETUP_ORIGIN = 'https://www.meetup.com';
 const MEETUP_GQL2_URL = `${MEETUP_ORIGIN}/gql2`;
@@ -109,15 +119,6 @@ function uniq(values) {
 	return Array.from(new Set(values.filter((value) => value !== null && value !== undefined)));
 }
 
-function toFiniteNumber(value) {
-	if (typeof value === 'number' && Number.isFinite(value)) return value;
-	if (typeof value === 'string' && value.trim()) {
-		const parsed = Number(value);
-		if (Number.isFinite(parsed)) return parsed;
-	}
-	return null;
-}
-
 function clampPositiveInteger(value, fallback) {
 	const parsed = Number.parseInt(value, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -148,11 +149,18 @@ function toMeetupGroupUrl(urlname) {
 	return `${MEETUP_ORIGIN}/${encodeURIComponent(key)}/`;
 }
 
-async function fetchMeetupGraphql({ operationName, query, variables, referer, attempts = 3 }) {
+async function fetchMeetupGraphql({
+	operationName,
+	query,
+	variables,
+	referer,
+	attempts = 3,
+	fetchHttp = fetchPublicHttp
+}) {
 	let lastError = null;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		try {
-			const response = await fetchPublicHttp(
+			const response = await fetchHttp(
 				MEETUP_GQL2_URL,
 				{
 					method: 'POST',
@@ -243,17 +251,6 @@ function formatLocation(venue, group) {
 	return [name, address, cityState, country].filter(Boolean).join(', ');
 }
 
-function extractMeetupVenueName(venue, group, isOnline) {
-	if (isOnline) return 'Online event';
-	const name = safeTrim(venue?.name);
-	if (name) return name;
-	const address = safeTrim(venue?.address);
-	if (address) return address;
-	const city = safeTrim(venue?.city || group?.city);
-	if (city) return city;
-	return 'Ride start';
-}
-
 function buildDescription(event) {
 	return safeTrim(event?.description);
 }
@@ -267,32 +264,65 @@ export function mapGroupEventToSeedEvent(group, event) {
 	const title = safeTrim(event?.title);
 	if (!sourceEventId || !title) return null;
 
+	const isOnline =
+		Boolean(event?.isOnline) || safeTrim(event?.eventType).toUpperCase() === 'ONLINE';
+	if (isOnline) return null;
+
+	const groupCountry = normalizeCountryCode(group?.country);
+	const venueCountry = normalizeCountryCode(event?.venue?.country);
+	if (
+		(groupCountry && !isUsOrTerritoryCountryCode(groupCountry)) ||
+		(venueCountry && !isUsOrTerritoryCountryCode(venueCountry))
+	) {
+		return null;
+	}
+
+	const timezone = safeTrim(group?.timezone) || 'America/Phoenix';
+	if (!isUsRideTimezone(timezone)) return null;
+
 	const startParts = parseDateAndTime(event?.dateTime);
 	if (!startParts) return null;
 	const fallbackEndIso = fallbackEndDateTime(event?.dateTime);
 	const endParts = parseDateAndTime(event?.endTime) || parseDateAndTime(fallbackEndIso);
 	if (!endParts) return null;
 
-	const isOnline =
-		Boolean(event?.isOnline) || safeTrim(event?.eventType).toUpperCase() === 'ONLINE';
-	const location = isOnline ? 'Online event' : formatLocation(event?.venue, group);
-	const venueName = extractMeetupVenueName(event?.venue, group, isOnline);
+	const location = formatLocation(event?.venue, group);
+	const { latitude: startLatitude, longitude: startLongitude } = sanitizeCoordinatePair(
+		event?.venue?.lat,
+		event?.venue?.lon
+	);
+	const startLocationName =
+		sanitizeRideLocationName({
+			startLocationName: event?.venue?.name,
+			startLocationAddress: location,
+			title,
+			group: {
+				city: safeTrim(event?.venue?.city || group?.city),
+				state_region: safeTrim(event?.venue?.state || group?.state)
+			}
+		}) || deriveVenueNameFromAddress(location);
 	const externalOrganizerName = safeTrim(group?.name) || null;
-	const venueCountry = safeTrim(event?.venue?.country || group?.country).toLowerCase();
-	const geocodeCountryCodes = /^[a-z]{2}$/i.test(venueCountry) ? venueCountry : '';
-	const startLatitude = isOnline ? null : toFiniteNumber(event?.venue?.lat);
-	const startLongitude = isOnline ? null : toFiniteNumber(event?.venue?.lon);
 
-	return {
+	const inferredCountry = inferRideCountry({
+		timezone,
+		startLocationName,
+		startLocationAddress: location,
+		startLatitude,
+		startLongitude
+	});
+	if (inferredCountry !== 'US') return null;
+
+	const seedEvent = {
 		id: sourceEventId,
 		title,
 		description: buildDescription(event),
 		location,
-		venueName,
+		venueName: startLocationName,
 		externalEventUrl: eventUrl || null,
 		externalGroupUrl: groupUrl || null,
 		externalOrganizerName,
-		timezone: safeTrim(group?.timezone) || 'America/Phoenix',
+		startLocationName,
+		timezone,
 		startDate: startParts.dateOnly,
 		endDate: endParts.dateOnly,
 		startHour: startParts.hour,
@@ -312,13 +342,26 @@ export function mapGroupEventToSeedEvent(group, event) {
 						url: safeTrim(event?.displayPhoto?.highResUrl) || safeTrim(event?.displayPhoto?.baseUrl)
 					}
 				: null,
-		geocodeCountryCodes,
+		geocodeCountryCodes: 'us',
 		startLatitude,
 		startLongitude
 	};
+
+	if (
+		isCommercialRideTour({
+			...seedEvent,
+			starts_at: event?.dateTime,
+			ends_at: event?.endTime,
+			group_name: safeTrim(group?.name)
+		})
+	) {
+		return null;
+	}
+
+	return seedEvent;
 }
 
-async function fetchTopicGroups(topicUrlkey) {
+async function fetchTopicGroups(topicUrlkey, fetchHttp = fetchPublicHttp) {
 	let cursor = null;
 	const groupsByUrlname = new Map();
 	const topicPageUrl = `${MEETUP_ORIGIN}/topics/${topicUrlkey}/all/`;
@@ -332,7 +375,8 @@ async function fetchTopicGroups(topicUrlkey) {
 				urlkey: topicUrlkey,
 				after: cursor
 			},
-			referer: topicPageUrl
+			referer: topicPageUrl,
+			fetchHttp
 		});
 
 		const groupsConnection = payload?.topicByUrlkey?.groups;
@@ -341,6 +385,8 @@ async function fetchTopicGroups(topicUrlkey) {
 			const node = edge?.node;
 			const urlname = safeTrim(node?.urlname).toLowerCase();
 			if (!urlname) continue;
+			const groupCountry = normalizeCountryCode(node?.country);
+			if (!isUsOrTerritoryCountryCode(groupCountry)) continue;
 			groupsByUrlname.set(urlname, {
 				id: safeTrim(node?.id),
 				name: safeTrim(node?.name),
@@ -359,7 +405,13 @@ async function fetchTopicGroups(topicUrlkey) {
 	return Array.from(groupsByUrlname.values());
 }
 
-async function fetchGroupActiveEvents({ urlname, eventsPerGroup, maxPagesPerGroup, horizonDate }) {
+async function fetchGroupActiveEvents({
+	urlname,
+	eventsPerGroup,
+	maxPagesPerGroup,
+	horizonDate,
+	fetchHttp = fetchPublicHttp
+}) {
 	const normalizedUrlname = safeTrim(urlname).toLowerCase();
 	if (!normalizedUrlname) return { group: null, events: [] };
 
@@ -379,7 +431,8 @@ async function fetchGroupActiveEvents({ urlname, eventsPerGroup, maxPagesPerGrou
 				first: eventsPerGroup,
 				after: cursor
 			},
-			referer
+			referer,
+			fetchHttp
 		});
 
 		const groupNode = payload?.groupByUrlname;
@@ -437,7 +490,7 @@ async function mapWithConcurrency(items, concurrency, worker) {
 
 /**
  * @param {any} supabase
- * @param {{ topicUrlkey?: string, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, existingOnly?: boolean, groupLimit?: number | null, groupFetchConcurrency?: number, eventsPerGroup?: number, maxEventPagesPerGroup?: number, horizonDays?: number, maintenance?: string | null, limit?: number | null }} [options]
+ * @param {{ topicUrlkey?: string, createdByUserId?: string, publish?: boolean, dryRun?: boolean, onlyNew?: boolean, slugPrefix?: string, requireGeocoding?: boolean, skipGeocoding?: boolean, skipImageUpload?: boolean, reconcileMissingImages?: boolean, existingOnly?: boolean, groupLimit?: number | null, groupFetchConcurrency?: number, eventsPerGroup?: number, maxEventPagesPerGroup?: number, horizonDays?: number, maintenance?: string | null, limit?: number | null, fetchHttp?: typeof fetchPublicHttp }} [options]
  */
 export async function importMeetupRoadCyclingTopic(
 	supabase,
@@ -459,11 +512,12 @@ export async function importMeetupRoadCyclingTopic(
 		maxEventPagesPerGroup = 3,
 		horizonDays = 365,
 		maintenance = null,
-		limit = null
+		limit = null,
+		fetchHttp = fetchPublicHttp
 	} = {}
 ) {
 	const normalizedTopicUrlkey = safeTrim(topicUrlkey) || MEETUP_TOPIC_URLKEY;
-	let groups = await fetchTopicGroups(normalizedTopicUrlkey);
+	let groups = await fetchTopicGroups(normalizedTopicUrlkey, fetchHttp);
 	if (typeof groupLimit === 'number' && Number.isInteger(groupLimit) && groupLimit > 0) {
 		groups = groups.slice(0, groupLimit);
 	}
@@ -483,7 +537,8 @@ export async function importMeetupRoadCyclingTopic(
 					urlname: group.urlname,
 					eventsPerGroup: clampPositiveInteger(eventsPerGroup, 20),
 					maxPagesPerGroup: clampPositiveInteger(maxEventPagesPerGroup, 3),
-					horizonDate
+					horizonDate,
+					fetchHttp
 				});
 				const activeGroup = payload.group || group;
 				const mappedEvents = (payload.events || [])
@@ -596,7 +651,8 @@ export async function importMeetupRoadCyclingTopic(
 				maintenance === 'images' ? false : maintenance === 'geocoding' || skipImageUpload,
 			reconcileMissingImages: maintenance === 'images' ? true : reconcileMissingImages,
 			existingOnly: maintenance ? true : existingOnly,
-			updateExistingCoordinates: maintenance === 'geocoding'
+			updateExistingCoordinates: maintenance === 'geocoding',
+			fetchHttp
 		}
 	);
 

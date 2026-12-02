@@ -1316,7 +1316,7 @@ drop function if exists pg_temp.clean_external_http_url(text);
 
 -- Preflight validation (read-only on a production-like copy before supabase db push):
 -- begin;
--- \i supabase/migrations/20261126231500_add_structured_external_ride_fields.sql
+-- \i supabase/migrations/20261202060000_add_structured_external_ride_fields.sql
 -- select
 -- 	(select count(*) from public.activity_events_backfill_20261124) as activity_events_candidates,
 -- 	(select count(*) from public.activity_events_backfill_20261124 where description is distinct from migrated_description) as descriptions_changed,

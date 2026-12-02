@@ -65,6 +65,7 @@ registerHooks({
 
 const {
 	buildOccurrenceSchedule,
+	buildOccurrenceView,
 	loadRideById,
 	loadRideBySlug,
 	maintainRecurringRideOccurrences,
@@ -1060,4 +1061,37 @@ test('groupSites filters microsite rides by host scope before slicing and member
 	assert.equal(healthBody.groups.length, 1);
 	assert.equal(healthBody.groups[0].activity.rides_total, 3);
 	assert.equal(healthBody.groups[0].activity.rides_upcoming, 2);
+});
+
+test('buildOccurrenceView treats start and end coordinates as atomic pairs and falls back on one-sided overrides', () => {
+	const view = buildOccurrenceView(
+		{
+			title: 'Desert Breeze Loop',
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+			start_latitude: 33.4323,
+			start_longitude: -111.9428
+		},
+		{
+			end_location_name: 'Pedal Haus Brewery',
+			end_location_address: '730 S Mill Ave, Tempe, AZ',
+			end_latitude: 33.4232,
+			end_longitude: -111.9399
+		},
+		{
+			id: 'occ-partial',
+			starts_at: '2027-04-01T15:00:00Z',
+			ends_at: '2027-04-01T17:00:00Z',
+			status: 'scheduled',
+			start_latitude: 34.0522,
+			start_longitude: null,
+			end_latitude: null,
+			end_longitude: -118.2437
+		}
+	);
+
+	assert.equal(view.startLatitude, 33.4323);
+	assert.equal(view.startLongitude, -111.9428);
+	assert.equal(view.endLatitude, 33.4232);
+	assert.equal(view.endLongitude, -111.9399);
 });

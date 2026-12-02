@@ -16,15 +16,62 @@ import {
 	rideErrorResponse
 } from '#lib/server/rideMutations';
 
+const RIDE_LIST_CACHE_TTL_MS = 30_000;
+const RIDE_LIST_CACHE_MAX_ENTRIES = 32;
+const RIDE_LIST_CACHE_CONTROL = 'public, max-age=30, stale-while-revalidate=60';
+const rideListCache = new Map();
+
+function buildRideListCacheKey(searchParams) {
+	const entries = Array.from(searchParams.entries()).sort(([aKey, aVal], [bKey, bVal]) =>
+		aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey)
+	);
+	return new URLSearchParams(entries).toString();
+}
+
+function getCachedRideList(cacheKey) {
+	const entry = rideListCache.get(cacheKey);
+	if (!entry) return null;
+	if (Date.now() < entry.expiresAt) return entry.promise;
+	rideListCache.delete(cacheKey);
+	return null;
+}
+
+function setCachedRideList(cacheKey, promise) {
+	if (rideListCache.size >= RIDE_LIST_CACHE_MAX_ENTRIES) {
+		rideListCache.clear();
+	}
+	rideListCache.set(cacheKey, {
+		expiresAt: Date.now() + RIDE_LIST_CACHE_TTL_MS,
+		promise
+	});
+}
+
 /**
  * @param {any} param0
  */
 export async function GET({ url, cookies }) {
-	const { supabase } = await getActivityClient(cookies);
+	const cacheKey = buildRideListCacheKey(url.searchParams);
+	let pending = getCachedRideList(cacheKey);
+
+	if (!pending) {
+		pending = (async () => {
+			const { supabase } = await getActivityClient(cookies);
+			return queryPublishedUpcomingRides(supabase, url.searchParams);
+		})();
+		setCachedRideList(cacheKey, pending);
+		pending.catch(() => {
+			const current = rideListCache.get(cacheKey);
+			if (current?.promise === pending) {
+				rideListCache.delete(cacheKey);
+			}
+		});
+	}
 
 	try {
-		const result = await queryPublishedUpcomingRides(supabase, url.searchParams);
-		return json(result);
+		const result = await pending;
+		return json(result, {
+			headers: { 'cache-control': RIDE_LIST_CACHE_CONTROL }
+		});
 	} catch (error) {
 		console.error('Unable to load rides', error);
 		return rideErrorResponse(error?.message || 'Unable to load rides.', 500);
@@ -107,6 +154,7 @@ export async function POST(event) {
 		return rideErrorResponse(rideError.message, 400);
 	}
 
+	rideListCache.clear();
 	return finalizeRideMutation({
 		mode: 'create',
 		order: 'create',

@@ -106,3 +106,24 @@ test('duplicate home declarations become regular pages without exceeding the pag
 	assert.equal(pages.filter((page) => page.is_home).length, 1);
 	assert.equal(pages[1].slug, 'page-1');
 });
+
+test('normalizeGroupSitePages deduplicates colliding raw IDs while preserving distinct punctuation IDs', () => {
+	const longId = 'x'.repeat(76);
+	const pages = normalizeGroupSitePages([
+		{ id: 'home', slug: 'not-home', is_home: false, title: 'Fake Home', blocks: [] },
+		{ id: 'real-home', slug: '', is_home: true, title: 'Real Home', blocks: [] },
+		{ id: 'a/b', slug: 'slash-page', title: 'Slash Page', blocks: [] },
+		{ id: 'a_2Fb', slug: 'encoded-page', title: 'Encoded Page', blocks: [] },
+		{ id: longId, slug: 'long-1', title: 'Long 1', blocks: [] },
+		{ id: `${longId.slice(0, 72)}-2`, slug: 'long-2', title: 'Long 2', blocks: [] },
+		{ id: longId, slug: 'long-3', title: 'Long 3', blocks: [] }
+	]);
+
+	const ids = pages.map((page) => page.id);
+	assert.equal(new Set(ids).size, ids.length);
+	assert.equal(pages[0].id, 'home');
+	assert.equal(pages[0].title, 'Real Home');
+	assert.equal(pages[1].id, 'home-2');
+	assert.ok(ids.includes('a/b'));
+	assert.ok(ids.includes('a_2Fb'));
+});

@@ -16,7 +16,7 @@
 	import IconShieldQuestion from '@lucide/svelte/icons/shield-question-mark';
 	import SmsPreferencesSheet from '#lib/components/sms/SmsPreferencesSheet.svelte';
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
-	import { isValidLatLng } from '#lib/map/leaflet';
+	import { isValidLatLng, parseCoordinate } from '#lib/map/leaflet';
 	import { escapeHtml } from '#lib/markdown';
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
 	import { formatRideSchedule, getTimezoneBadge, getViewerTimezone } from '#lib/calendar/monthGrid';
@@ -230,7 +230,7 @@
 				selectedStartLocationName || selectedStartLocationAddress
 					? {
 							'@type': 'Place',
-							name: selectedStartLocationName || undefined,
+							name: selectedStartLocationName || selectedStartLocationAddress || undefined,
 							address: selectedStartLocationAddress || undefined
 						}
 					: undefined
@@ -505,21 +505,32 @@
 		}
 	}
 
-	const mapLatitude = $derived(
-		selectedOccurrence?.start_latitude ??
-			selectedOccurrence?.startLatitude ??
-			(hasSelectedStartOverride
-				? null
-				: (activity?.start_latitude ?? activity?.startLatitude ?? null))
+	function hasCoordinateAxis(value) {
+		if (value === null || value === undefined || typeof value === 'boolean') return false;
+		if (typeof value === 'string') return value.trim() !== '';
+		return true;
+	}
+
+	function resolveCoordinatePair(record) {
+		if (!record) return null;
+		const hasSnakeCoords =
+			hasCoordinateAxis(record.start_latitude) || hasCoordinateAxis(record.start_longitude);
+		const rawLat = hasSnakeCoords ? record.start_latitude : record.startLatitude;
+		const rawLng = hasSnakeCoords ? record.start_longitude : record.startLongitude;
+		if (!isValidLatLng(rawLat, rawLng)) return null;
+		const latitude = parseCoordinate(rawLat);
+		const longitude = parseCoordinate(rawLng);
+		if (latitude === null || longitude === null) return null;
+		return { latitude, longitude };
+	}
+
+	const mapCoordinates = $derived(
+		resolveCoordinatePair(selectedOccurrence) ??
+			(hasSelectedStartOverride ? null : resolveCoordinatePair(activity))
 	);
-	const mapLongitude = $derived(
-		selectedOccurrence?.start_longitude ??
-			selectedOccurrence?.startLongitude ??
-			(hasSelectedStartOverride
-				? null
-				: (activity?.start_longitude ?? activity?.startLongitude ?? null))
-	);
-	const hasMapCoords = $derived(isValidLatLng(mapLatitude, mapLongitude));
+	const mapLatitude = $derived(mapCoordinates?.latitude ?? null);
+	const mapLongitude = $derived(mapCoordinates?.longitude ?? null);
+	const hasMapCoords = $derived(mapCoordinates !== null);
 </script>
 
 <SeoHead
@@ -1314,7 +1325,7 @@
 							Map
 						</h2>
 					</div>
-					{#if hasMapCoords}
+					{#if hasMapCoords && mapLatitude !== null && mapLongitude !== null}
 						<AccessibleMapShell
 							regionLabel={`Start location map for ${activity?.title || 'this ride'}`}
 							lazy
