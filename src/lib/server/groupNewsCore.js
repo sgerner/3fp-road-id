@@ -1,48 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { renderLearnMarkdown } from '#lib/learn/markdown.js';
-import {
-	buildGroupNewsView,
-	getGroupNewsPostBySlug,
-	isGroupNewsPublished,
-	listPublishedGroupNewsSummaries,
-	loadGroupNewsArchive,
-	parseGroupNewsArchiveSearchParams
-} from '#lib/server/groupNewsArchive.js';
-import {
-	PUBLIC_GROUP_NEWS_GROUP_COLUMNS,
-	PUBLIC_GROUP_NEWS_POST_COLUMNS,
-	PUBLIC_GROUP_NEWS_PROFILE_COLUMNS,
-	PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
-	buildGroupNewsPreviewText,
-	getGroupNewsProfilesMap,
-	getPublicGroupBySlug,
-	getPublicGroupNewsPostBySlug,
-	listPublicGroupNewsPosts,
-	listPublicGroupNewsSummaries,
-	normalizeGroupNewsSearch,
-	stripGroupNewsMarkdown
-} from '#lib/server/groupNewsPublic.js';
-
-export {
-	PUBLIC_GROUP_NEWS_GROUP_COLUMNS,
-	PUBLIC_GROUP_NEWS_POST_COLUMNS,
-	PUBLIC_GROUP_NEWS_PROFILE_COLUMNS,
-	PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS,
-	buildGroupNewsPreviewText,
-	buildGroupNewsView,
-	getGroupNewsPostBySlug,
-	getGroupNewsProfilesMap,
-	getPublicGroupBySlug,
-	getPublicGroupNewsPostBySlug,
-	isGroupNewsPublished,
-	listPublicGroupNewsPosts,
-	listPublicGroupNewsSummaries,
-	listPublishedGroupNewsSummaries,
-	loadGroupNewsArchive,
-	normalizeGroupNewsSearch,
-	parseGroupNewsArchiveSearchParams,
-	stripGroupNewsMarkdown
-};
+import { isGroupNewsPublished } from '#lib/server/groupNewsArchive.js';
+import { buildGroupNewsPreviewText, stripGroupNewsMarkdown } from '#lib/server/groupNewsPublic.js';
 
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
@@ -287,7 +246,7 @@ async function fetchStableGroupMemberships(supabase, groupId, normalizedStatuses
 	return [...mergedById.values()];
 }
 
-export function slugifyGroupNews(value) {
+function slugifyGroupNews(value) {
 	return safeTrim(value)
 		.toLowerCase()
 		.normalize('NFKD')
@@ -366,7 +325,7 @@ export function toGroupNewsFormValues(post = null) {
 	};
 }
 
-export async function ensureUniqueGroupNewsSlug(supabase, groupId, source, excludeId = null) {
+async function ensureUniqueGroupNewsSlug(supabase, groupId, source, excludeId = null) {
 	const base = slugifyGroupNews(source) || 'update';
 	let attempt = 0;
 	let candidate = base;
@@ -435,33 +394,6 @@ export async function listGroupNewsPostsForManagement(supabase, groupId) {
 	return (data ?? []).map((post) => ({
 		...post,
 		is_published: isGroupNewsPublished(post),
-		preview_text: buildGroupNewsPreviewText(post)
-	}));
-}
-
-/**
- * @param {any} supabase
- * @param {any} groupId
- * @param {{ limit?: number | null }} [options]
- */
-export async function listPublishedGroupNewsPosts(supabase, groupId, { limit = null } = {}) {
-	let query = supabase
-		.from('group_news_posts')
-		.select('*')
-		.eq('group_id', groupId)
-		.not('published_at', 'is', null)
-		.eq('is_private', false)
-		.order('published_at', { ascending: false, nullsFirst: false })
-		.order('created_at', { ascending: false });
-
-	if (typeof limit === 'number' && limit > 0) {
-		query = query.limit(limit);
-	}
-
-	const { data, error: queryError } = await query;
-	if (queryError) throw queryError;
-	return (data ?? []).map((post) => ({
-		...post,
 		preview_text: buildGroupNewsPreviewText(post)
 	}));
 }
