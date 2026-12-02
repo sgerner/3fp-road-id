@@ -4,16 +4,19 @@
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { getContextualModeDefaults } from '#lib/ai/assistantHelpers.js';
 
-	let { categoryName = '' } = $props();
+	let { categorySlug = '', categoryName = '' } = $props();
 	const assistantContext = getAssistantContext();
 	/** @type {HTMLButtonElement | null} */
 	let openBtnEl = $state(null);
 
-	const modeDefaults = $derived(getContextualModeDefaults('learn-library', { categoryName }));
+	const modeDefaults = $derived(
+		getContextualModeDefaults('learn-library', { categorySlug, categoryName })
+	);
 
 	$effect(() => {
 		return assistantContext.register(() => ({
 			mode: 'learn-library',
+			categorySlug,
 			categoryName
 		}));
 	});

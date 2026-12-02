@@ -2,6 +2,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { page } from '$app/state';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
 	import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
@@ -311,8 +312,8 @@
 		const id = rawId.trim().replace(/^#/, '');
 		if (!id) return null;
 
-		if (id === 'assistant') {
-			return { mode: activeMode, targetId: 'assistant' };
+		if (id === 'main-content' || id === 'assistant') {
+			return { mode: activeMode, targetId: id };
 		}
 
 		if (id in legacyChapter11Pathways) {
@@ -392,7 +393,10 @@
 		}
 	}
 
-	async function reveal(rawId, { scroll = true, updateUrl = false, pushHistory = true } = {}) {
+	async function reveal(
+		rawId,
+		{ scroll = true, focus = true, updateUrl = false, pushHistory = true } = {}
+	) {
 		const resolved = resolveTarget(rawId);
 		if (!resolved) return;
 
@@ -424,13 +428,6 @@
 		const target = document.getElementById(resolved.targetId);
 		if (!target) return;
 
-		/** @type {HTMLElement | null} */
-		let ancestor = target;
-		while (ancestor) {
-			if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
-			ancestor = ancestor.parentElement;
-		}
-
 		if (resolved.mode === 'read') {
 			const targetChapterId = resolveChapterSectionId(resolved.targetId);
 			if (targetChapterId) {
@@ -438,21 +435,13 @@
 			}
 		}
 
-		if (scroll) {
-			const instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
-			requestAnimationFrame(() => {
-				target.scrollIntoView({
-					behavior: instant ? 'instant' : 'smooth',
-					block: 'start'
-				});
-			});
-		}
+		focusScrollTarget(target, { scroll, focus });
 	}
 
 	async function navigateTo(id) {
 		if (!id) return;
 		searchOpen = false;
-		await reveal(id, { scroll: true, updateUrl: true, pushHistory: true });
+		await reveal(id, { scroll: true, focus: true, updateUrl: true, pushHistory: true });
 	}
 
 	async function selectMode(modeId, focusTab = false) {
@@ -497,7 +486,11 @@
 		if (rawHash) {
 			try {
 				const decoded = decodeURIComponent(rawHash);
-				await reveal(decoded, { scroll: true, updateUrl: false });
+				const cleanHash = decoded.trim().replace(/^#/, '');
+				if (modeFromQuery && (cleanHash === 'main-content' || cleanHash === 'assistant')) {
+					activeMode = modeFromQuery;
+				}
+				await reveal(decoded, { scroll: true, focus: true, updateUrl: false });
 				return;
 			} catch {
 				/* Ignore malformed hash fragments. */
@@ -802,6 +795,7 @@
 		class="mode-panel read-workspace"
 		role="tabpanel"
 		aria-labelledby="tab-read"
+		tabindex={-1}
 		hidden={!isPrinting && activeMode !== 'read'}
 	>
 		<section id="start" class="start-section section-pad">
@@ -1011,6 +1005,7 @@
 		class="mode-panel campaign-workspace"
 		role="tabpanel"
 		aria-labelledby="tab-campaign"
+		tabindex={-1}
 		hidden={activeMode !== 'campaign'}
 	>
 		<section id="campaign-planner" class="section-pad planner-section">
@@ -1037,6 +1032,7 @@
 		class="mode-panel evidence-workspace"
 		role="tabpanel"
 		aria-labelledby="tab-evidence"
+		tabindex={-1}
 		hidden={activeMode !== 'evidence'}
 	>
 		<section id="evidence-register" class="section-pad evidence-section">
@@ -1150,11 +1146,16 @@
 		color: var(--purple);
 	}
 
+	.report-page :global([tabindex='-1']:focus:not(:focus-visible)) {
+		outline: none;
+	}
+
 	.report-page a:focus-visible,
 	.report-page button:focus-visible,
 	.report-page summary:focus-visible,
 	.report-page input:focus-visible,
-	.report-page select:focus-visible {
+	.report-page select:focus-visible,
+	.report-page :global([tabindex='-1']:focus-visible) {
 		outline: 3px solid var(--pink);
 		outline-offset: 3px;
 	}
@@ -1575,6 +1576,10 @@
 
 	.mode-panel {
 		scroll-margin-top: var(--report-sticky-offset, 132px);
+	}
+
+	.mode-panel:focus-visible {
+		outline-offset: -3px;
 	}
 
 	.mode-panel[hidden] {

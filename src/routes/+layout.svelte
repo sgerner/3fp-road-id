@@ -22,6 +22,7 @@
 		resolveRegisteredLoginReturnPath
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
 	// Nav icons
@@ -1071,6 +1072,10 @@
 		<div class="min-h-dvh min-w-0">
 			{@render children()}
 		</div>
+	{:else if layoutWrapperMode === 'standalone-shell'}
+		<div class="min-h-dvh min-w-0 p-0">
+			{@render children()}
+		</div>
 	{:else if layoutWrapperMode === 'standalone-main'}
 		<main id="main-content" tabindex="-1" class="min-h-dvh min-w-0 p-0">
 			{@render children()}
@@ -1230,9 +1235,7 @@
 												showUserMenu = false;
 												if (page.url.pathname === '/profile' && typeof document !== 'undefined') {
 													requestAnimationFrame(() => {
-														document
-															.getElementById('road-id')
-															?.scrollIntoView({ behavior: 'smooth' });
+														focusScrollTarget('road-id');
 													});
 												}
 											}}
@@ -1481,7 +1484,7 @@
 							</a>
 						{/each}
 					</nav>
-					<div class="app-rail__footer mt-auto flex w-full flex-col items-center">
+					<footer class="app-rail__footer mt-auto flex w-full flex-col items-center">
 						<div class="app-rail__socials grid w-full grid-cols-3">
 							<a
 								href="https://www.facebook.com/3FeetPlease/"
@@ -1533,7 +1536,7 @@
 								<a href="/admin" class="rail-footer-link transition">Admin</a>
 							{/if}
 						</div>
-					</div>
+					</footer>
 				</div>
 			</div>
 
@@ -1581,7 +1584,7 @@
 							</a>
 						{/each}
 					</nav>
-					<div class="mobile-menu-footer mt-2 space-y-1">
+					<footer class="mobile-menu-footer mt-2 space-y-1">
 						<!-- Social + Donate row -->
 						<div class="mobile-menu-actions grid items-center gap-2 px-3 py-2">
 							<a
@@ -1639,7 +1642,7 @@
 								</a>
 							{/if}
 						</div>
-					</div>
+					</footer>
 				</div>
 			</div>
 		{/if}

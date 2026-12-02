@@ -19,6 +19,8 @@
 	import { fade, fly } from 'svelte/transition';
 	import { scrollReveal } from '#lib/microsites/scrollReveal';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
+	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
+	import MicrositeFooter from '#lib/components/microsites/MicrositeFooter.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data, children } = $props();
@@ -486,7 +488,10 @@
 
 			{#if mobileMenuOpen}
 				<div class="mx-auto max-w-7xl px-4 pb-4 lg:hidden">
-					<div class="microsite-mobile-menu space-y-1 rounded-2xl p-2.5">
+					<BreadcrumbNav
+						ariaLabel="Primary"
+						class="microsite-mobile-menu space-y-1 rounded-2xl p-2.5"
+					>
 						{#each mobileNavItems as item}
 							<a
 								href={item.href}
@@ -507,7 +512,7 @@
 								<IconExternalLink class="h-4 w-4" />
 							</a>
 						{/if}
-					</div>
+					</BreadcrumbNav>
 				</div>
 			{/if}
 		</header>
@@ -527,6 +532,7 @@
 				</div>
 			{/key}
 		</main>
+		<MicrositeFooter {site} />
 	</div>
 </div>
 
@@ -1008,7 +1014,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		padding: 0;
 	}
 
-	.microsite-mobile-menu {
+	.microsite-shell :global(.microsite-mobile-menu) {
 		max-height: calc(100dvh - 7rem);
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -1017,7 +1023,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		backdrop-filter: blur(20px);
 	}
 
-	.microsite-shell[data-color-mode='light'] .microsite-mobile-menu {
+	.microsite-shell[data-color-mode='light'] :global(.microsite-mobile-menu) {
 		border-color: color-mix(in oklab, var(--color-primary-500) 18%, transparent);
 		background: color-mix(in oklab, white 82%, var(--color-primary-100) 18%);
 	}
@@ -1062,7 +1068,6 @@ BACKGROUND STYLES — Aurora, Prism, Void
 
 	/* Keep the first viewport light while preserving stable scroll geometry for long pages. */
 	:global(.microsite-shell .microsite-page > section:not([data-site-block-type='hero'])),
-	:global(.microsite-shell .microsite-page > footer),
 	:global(.microsite-shell .microsite-updates-page > section:not(:first-child)) {
 		content-visibility: auto;
 		contain-intrinsic-size: auto 520px;
@@ -1394,7 +1399,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-tbag .microsite-more-popover,
-	.microsite-shell.site-tbag .microsite-mobile-menu {
+	.microsite-shell.site-tbag :global(.microsite-mobile-menu) {
 		border-color: rgb(21 94 117 / 0.16);
 		background: rgb(247 250 248 / 0.98);
 		box-shadow: 0 22px 46px -26px rgb(17 51 61 / 0.55);
@@ -1441,7 +1446,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-more-popover,
-	.microsite-shell.site-tbag[data-color-mode='dark'] .microsite-mobile-menu {
+	.microsite-shell.site-tbag[data-color-mode='dark'] :global(.microsite-mobile-menu) {
 		border-color: rgb(139 201 207 / 0.2);
 		background: #102e3a;
 		box-shadow: 0 22px 46px -26px rgb(0 0 0 / 0.8);
@@ -1478,8 +1483,10 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		}
 
 		.microsite-shell.site-tbag::before {
-			inset: -8rem -28%;
+			inset: 0;
 			filter: blur(28px);
+			animation: none;
+			transform: none;
 		}
 	}
 
@@ -1632,8 +1639,10 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		}
 
 		.microsite-shell.site-advocacy::before {
-			inset: -8rem -28%;
+			inset: 0;
 			filter: blur(28px);
+			animation: none;
+			transform: none;
 		}
 	}
 
@@ -1693,7 +1702,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-advocacy .microsite-more-popover,
-	.microsite-shell.site-advocacy .microsite-mobile-menu {
+	.microsite-shell.site-advocacy :global(.microsite-mobile-menu) {
 		border-color: rgb(11 37 51 / 0.14);
 		background: rgb(247 249 246 / 0.98);
 		box-shadow: 0 22px 46px -26px rgb(11 37 51 / 0.58);
@@ -1746,7 +1755,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-more-popover,
-	.microsite-shell.site-advocacy[data-color-mode='dark'] .microsite-mobile-menu {
+	.microsite-shell.site-advocacy[data-color-mode='dark'] :global(.microsite-mobile-menu) {
 		border-color: rgb(143 197 207 / 0.2);
 		background: #102e3e;
 		box-shadow: 0 22px 46px -26px rgb(0 0 0 / 0.82);
@@ -1826,7 +1835,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 	}
 
 	.microsite-shell.site-advocacy-home .microsite-more-popover,
-	.microsite-shell.site-advocacy-home .microsite-mobile-menu {
+	.microsite-shell.site-advocacy-home :global(.microsite-mobile-menu) {
 		border-color: rgb(11 37 51 / 0.14);
 		background: #f7f9f6;
 		box-shadow: 0 22px 46px -26px rgb(11 37 51 / 0.7);
