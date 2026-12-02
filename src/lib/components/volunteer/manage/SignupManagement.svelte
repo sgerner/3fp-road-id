@@ -16,6 +16,11 @@
 		type ToolbarSelectFilter
 	} from './ManageFilterToolbar.svelte';
 	import ManageShiftHeader, { type ShiftHeaderBadge } from './ManageShiftHeader.svelte';
+	import {
+		resolveVolunteerResponseEntries,
+		type VolunteerCustomQuestion,
+		type VolunteerResponseRecord
+	} from '#lib/volunteer/responses';
 
 	type FilterOption = {
 		value: string | number;
@@ -54,8 +59,10 @@
 		emergencyContactPhone?: string;
 		signup?: {
 			created_at?: string | Date | null;
+			opportunity_id?: string | number | null;
 		} | null;
 		assignments?: SignupAssignmentRecord[];
+		responses?: VolunteerResponseRecord[];
 	};
 
 	type ProfileRowInput = {
@@ -100,6 +107,7 @@
 
 	type Props = {
 		volunteers?: VolunteerRecord[];
+		customQuestions?: VolunteerCustomQuestion[];
 		statusFilters?: FilterOption[];
 		activityFilters?: FilterOption[];
 		shiftFilters?: FilterOption[];
@@ -135,6 +143,7 @@
 
 	const {
 		volunteers = [],
+		customQuestions = [],
 		statusFilters: _statusFilters = [],
 		activityFilters = [],
 		shiftFilters = [],
@@ -1219,6 +1228,16 @@
 					{@const isExpanded = expandedRows.has(item.key)}
 					{@const detailsId = `${uid}-volunteer-details-${groupIdx}-${itemIdx}`}
 					{@const volunteerLabel = item.volunteer.name || 'volunteer'}
+					{@const volunteerResponses = resolveVolunteerResponseEntries(
+						item.volunteer.responses,
+						customQuestions
+					)}
+					{@const hasContactDetails = Boolean(
+						item.volunteer.email ||
+						item.volunteer.phone ||
+						item.volunteer.emergencyContactName ||
+						item.volunteer.emergencyContactPhone
+					)}
 					{@const detailsAriaLabel =
 						item.hasMultipleShifts && group.timeLabel
 							? `${volunteerLabel} (${statusLabel(item.assignment.status)}), ${group.timeLabel} — ${isExpanded ? 'hide' : 'show'} contact details`
@@ -1295,6 +1314,14 @@
 											{#if item.signup?.relative && item.signup.relative !== '—'}
 												<span class="text-surface-300">{item.signup.relative}</span>
 											{/if}
+											{#if volunteerResponses.length > 0}
+												<span
+													class="border-primary-500 bg-surface-950 text-primary-500 inline-flex border px-1.5 py-0.5 text-[10px] font-black tracking-wide uppercase"
+												>
+													{volunteerResponses.length}
+													{volunteerResponses.length === 1 ? 'answer' : 'answers'}
+												</span>
+											{/if}
 										</span>
 									</span>
 								</span>
@@ -1356,15 +1383,46 @@
 								class="border-surface-800 bg-surface-950 border-t px-3 py-3 sm:px-4"
 								transition:slide
 							>
-								{#if item.volunteer.email || item.volunteer.phone || item.volunteer.emergencyContactName || item.volunteer.emergencyContactPhone}
-									<ManageContactRow
-										name={item.volunteer.name}
-										email={item.volunteer.email}
-										phone={item.volunteer.phone}
-										emergencyContactName={item.volunteer.emergencyContactName}
-										emergencyContactPhone={item.volunteer.emergencyContactPhone}
-										collapsibleEmergency={false}
-									/>
+								{#if hasContactDetails || volunteerResponses.length > 0}
+									<div class="flex w-full min-w-0 flex-col gap-3">
+										{#if hasContactDetails}
+											<ManageContactRow
+												name={item.volunteer.name}
+												email={item.volunteer.email}
+												phone={item.volunteer.phone}
+												emergencyContactName={item.volunteer.emergencyContactName}
+												emergencyContactPhone={item.volunteer.emergencyContactPhone}
+												collapsibleEmergency={false}
+											/>
+										{/if}
+										{#if volunteerResponses.length > 0}
+											<div
+												class="border-primary-500 bg-surface-900 flex min-w-0 flex-col gap-2 rounded-none border-l-4 p-3"
+											>
+												<span
+													class="text-primary-500 text-xs font-bold tracking-[0.18em] uppercase"
+												>
+													Signup Responses
+												</span>
+												<dl class="m-0 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+													{#each volunteerResponses as entry (entry.key)}
+														<div class="min-w-0">
+															<dt
+																class="text-surface-300 text-[11px] font-bold tracking-wide break-words uppercase"
+															>
+																{entry.label}
+															</dt>
+															<dd
+																class="text-surface-50 m-0 mt-0.5 text-sm font-medium break-words whitespace-pre-line"
+															>
+																{entry.value}
+															</dd>
+														</div>
+													{/each}
+												</dl>
+											</div>
+										{/if}
+									</div>
 								{:else}
 									<p class="text-surface-300 m-0 text-xs">No contact details provided.</p>
 								{/if}
