@@ -10,6 +10,7 @@ import {
 	finalizeDomainOrderByPaymentIntentId
 } from '#lib/server/groupSiteDomains';
 import {
+	STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
 	reconcileMerchStripeRefundEvent
@@ -51,7 +52,11 @@ function evaluateMerchWebhookRetry(
 		};
 	}
 
-	if (merchResult.ok && merchResult.paid && merchResult.sideEffectsComplete === false) {
+	if (
+		merchResult.ok &&
+		(merchResult.paid || merchResult.refunded) &&
+		merchResult.sideEffectsComplete === false
+	) {
 		return {
 			retry: true,
 			error: merchResult.sideEffectError || 'Merch order side effects did not complete.'
@@ -202,6 +207,7 @@ export const POST = async (requestEvent) => {
 			return json({ error: 'Invalid webhook signature.' }, { status: 400 });
 		}
 
+		const merchRefundEventTypes = new Set(STRIPE_MERCH_REFUND_WEBHOOK_EVENTS);
 		const handledEventTypes = new Set([
 			'financial_connections.account.refreshed_transactions',
 			'checkout.session.completed',
@@ -210,11 +216,7 @@ export const POST = async (requestEvent) => {
 			'payment_intent.succeeded',
 			'payment_intent.payment_failed',
 			'payment_intent.canceled',
-			'refund.created',
-			'refund.updated',
-			'refund.failed',
-			'charge.refund.updated',
-			'charge.refunded',
+			...STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
 			'invoice.paid',
 			'invoice.payment_failed',
 			'customer.subscription.updated',
@@ -260,6 +262,19 @@ export const POST = async (requestEvent) => {
 
 				const otherMatched =
 					matchResult.donationMatched || matchResult.domainMatched || membershipMatched;
+				if (
+					Number(/** @type {any} */ (matchResult.merchError)?.status) === 503 &&
+					(isMerchContext || !otherMatched)
+				) {
+					return json(
+						{
+							error:
+								matchResult.merchError?.message ||
+								'Durable merch checkout or refund coordination is unavailable.'
+						},
+						{ status: 503 }
+					);
+				}
 				const merchRetry = evaluateMerchWebhookRetry(
 					matchResult.merchResult,
 					matchResult.merchError,
@@ -333,6 +348,19 @@ export const POST = async (requestEvent) => {
 
 				const otherMatched =
 					matchResult.donationMatched || matchResult.domainMatched || membershipMatched;
+				if (
+					Number(/** @type {any} */ (matchResult.merchError)?.status) === 503 &&
+					(isMerchContext || !otherMatched)
+				) {
+					return json(
+						{
+							error:
+								matchResult.merchError?.message ||
+								'Durable merch checkout or refund coordination is unavailable.'
+						},
+						{ status: 503 }
+					);
+				}
 				const merchRetry = evaluateMerchWebhookRetry(
 					matchResult.merchResult,
 					matchResult.merchError,
@@ -359,13 +387,7 @@ export const POST = async (requestEvent) => {
 			}
 		}
 
-		if (
-			event.type === 'refund.created' ||
-			event.type === 'refund.updated' ||
-			event.type === 'refund.failed' ||
-			event.type === 'charge.refund.updated' ||
-			event.type === 'charge.refunded'
-		) {
+		if (merchRefundEventTypes.has(event.type)) {
 			const dataObject = event?.data?.object;
 			const isMerchContext =
 				dataObject?.metadata?.context === 'merch_order' ||

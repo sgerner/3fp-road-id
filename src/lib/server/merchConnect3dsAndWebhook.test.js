@@ -87,13 +87,13 @@ registerHooks({
 				shortCircuit: true,
 				url: [
 					'data:text/javascript,',
-					'export const sendServerEmail = async (payload) => {',
+					'export const sendServerEmail = async (payload, options = {}) => {',
 					'  if (globalThis.__merchBrowserHarness.failEmailAttemptsRemaining > 0) {',
 					'    globalThis.__merchBrowserHarness.failEmailAttemptsRemaining -= 1;',
 					'    throw new Error("Simulated email transport outage");',
 					'  }',
-					'  globalThis.__merchBrowserHarness.sentEmails.push(payload);',
-					'  return { ok: true };',
+					'  globalThis.__merchBrowserHarness.sentEmails.push({ ...payload, idempotencyKey: options?.idempotencyKey || null });',
+					'  return { ok: true, messageId: `msg-${globalThis.__merchBrowserHarness.sentEmails.length}` };',
 					'};'
 				].join('\n')
 			};
@@ -182,6 +182,7 @@ function createMockMerchSupabase(initialTables) {
 	);
 	if (!tables.merch_guest_order_tokens) tables.merch_guest_order_tokens = [];
 	if (!tables.merch_refunds) tables.merch_refunds = [];
+	if (!tables.email_delivery_idempotency) tables.email_delivery_idempotency = [];
 
 	/** @type {Array<{ fn: string, error: any }>} */
 	const rpcFailures = [];
@@ -667,6 +668,233 @@ function createMockMerchSupabase(initialTables) {
 			return { data: { claimed: true, attempts, lease_until: nextLeaseIso }, error: null };
 		}
 
+		const params = /** @type {Record<string, any>} */ (args || {});
+		const rpcNowIso =
+			typeof params.p_now === 'string' && params.p_now.trim() ? params.p_now.trim() : nowIso;
+
+		if (fnName === 'claim_merch_order_refund') {
+			const orderId = String(params.p_order_id || '').trim();
+			const order = tables.merch_orders.find((row) => row.id === orderId);
+			if (!order) return { data: null, error: { message: 'Order not found.' } };
+			const orderRefunds = tables.merch_refunds.filter((r) => r.order_id === orderId);
+			const reservedCents = orderRefunds
+				.filter((r) => r.status === 'succeeded' || r.status === 'pending')
+				.reduce((sum, r) => sum + Number(r.amount_cents || 0), 0);
+			const remainingCents = Number(order.total_cents || 0) - reservedCents;
+			const amountCents =
+				params.p_requested_amount_cents === null || params.p_requested_amount_cents === undefined
+					? remainingCents
+					: Number(params.p_requested_amount_cents);
+			if (amountCents <= 0 || amountCents > remainingCents) {
+				return { data: null, error: { message: 'Refund amount exceeds remaining balance.' } };
+			}
+			const newId = `00000000-0000-4000-8000-${String(autoIdCounter++).padStart(12, '0')}`;
+			const cleanKey = String(params.p_idempotency_key || '').trim() || null;
+			const created = {
+				id: newId,
+				order_id: orderId,
+				stripe_refund_id: null,
+				amount_cents: amountCents,
+				reason: params.p_reason || null,
+				status: 'pending',
+				idempotency_key: cleanKey || `merch-refund:${newId}`,
+				caller_supplied_key: Boolean(cleanKey),
+				request_fingerprint: String(params.p_request_fingerprint || ''),
+				claimed_at: rpcNowIso,
+				stripe_requested_at: null,
+				completed_at: null,
+				email_status: 'pending',
+				email_claimed_at: null,
+				email_sent_at: null,
+				email_message_id: null,
+				email_error: null,
+				error_message: null,
+				created_at: rpcNowIso,
+				updated_at: rpcNowIso
+			};
+			tables.merch_refunds.push(created);
+			return {
+				data: {
+					action: 'claimed',
+					order: structuredClone(order),
+					refund: structuredClone(created),
+					fully_refunded: false
+				},
+				error: null
+			};
+		}
+
+		if (fnName === 'mark_merch_refund_stripe_requested') {
+			const refund = tables.merch_refunds.find(
+				(r) => r.id === params.p_refund_id && r.order_id === params.p_order_id
+			);
+			if (!refund) return { data: null, error: { message: 'Refund claim not found.' } };
+			refund.stripe_requested_at = refund.stripe_requested_at || rpcNowIso;
+			refund.updated_at = rpcNowIso;
+			return { data: structuredClone(refund), error: null };
+		}
+
+		if (fnName === 'finalize_merch_order_refund') {
+			const order = tables.merch_orders.find((o) => o.id === params.p_order_id);
+			const refund = tables.merch_refunds.find(
+				(r) => r.id === params.p_refund_id && r.order_id === params.p_order_id
+			);
+			if (!order || !refund) return { data: null, error: { message: 'Refund claim not found.' } };
+			refund.stripe_refund_id = params.p_stripe_refund_id || refund.stripe_refund_id || null;
+			if (params.p_amount_cents) refund.amount_cents = Number(params.p_amount_cents);
+			refund.status = refund.status === 'succeeded' ? 'succeeded' : params.p_status;
+			refund.claimed_at = null;
+			refund.completed_at =
+				refund.status === 'succeeded' || refund.status === 'failed' ? rpcNowIso : null;
+			refund.updated_at = rpcNowIso;
+			const succeededCents = tables.merch_refunds
+				.filter((r) => r.order_id === order.id && r.status === 'succeeded')
+				.reduce((sum, r) => sum + Number(r.amount_cents || 0), 0);
+			const fullyRefunded =
+				Number(order.total_cents) > 0 && succeededCents >= Number(order.total_cents);
+			if (fullyRefunded) {
+				order.status = 'refunded';
+				order.payment_status = 'refunded';
+				order.checkout_state = 'refunded';
+			}
+			order.updated_at = rpcNowIso;
+			return {
+				data: {
+					order: structuredClone(order),
+					refund: structuredClone(refund),
+					refunded_total_cents: succeededCents,
+					fully_refunded: fullyRefunded
+				},
+				error: null
+			};
+		}
+
+		if (fnName === 'release_merch_order_refund_claim') {
+			const refund = tables.merch_refunds.find(
+				(r) => r.id === params.p_refund_id && r.order_id === params.p_order_id
+			);
+			if (refund) {
+				refund.claimed_at = null;
+				refund.updated_at = rpcNowIso;
+			}
+			return { data: refund ? structuredClone(refund) : null, error: null };
+		}
+
+		if (fnName === 'reconcile_merch_stripe_refund') {
+			const cleanPi = String(params.p_payment_intent_id || '').trim() || null;
+			const cleanStripeId = String(params.p_stripe_refund_id || '').trim() || null;
+			const targetOrder = params.p_order_id
+				? tables.merch_orders.find((o) => o.id === params.p_order_id)
+				: cleanPi
+					? tables.merch_orders.find((o) => o.stripe_payment_intent_id === cleanPi)
+					: null;
+			if (!targetOrder) return { data: { matched: false }, error: null };
+			if (
+				params.p_connected_account_id &&
+				targetOrder.stripe_connected_account_id &&
+				targetOrder.stripe_connected_account_id !== params.p_connected_account_id
+			) {
+				return {
+					data: null,
+					error: {
+						message: 'Connected Stripe account mismatch for merch order refund reconciliation.'
+					}
+				};
+			}
+			const orderRefunds = tables.merch_refunds.filter((r) => r.order_id === targetOrder.id);
+			let refund =
+				orderRefunds.find((r) => r.stripe_refund_id === cleanStripeId) ||
+				(params.p_merch_refund_id
+					? orderRefunds.find((r) => r.id === params.p_merch_refund_id)
+					: null) ||
+				null;
+			if (refund) {
+				refund.stripe_refund_id = cleanStripeId || refund.stripe_refund_id;
+				if (params.p_amount_cents) refund.amount_cents = Number(params.p_amount_cents);
+				refund.status = refund.status === 'succeeded' ? 'succeeded' : params.p_status;
+				refund.completed_at =
+					refund.status === 'succeeded' || refund.status === 'failed'
+						? refund.completed_at || rpcNowIso
+						: null;
+				refund.updated_at = rpcNowIso;
+			} else {
+				refund = {
+					id:
+						params.p_merch_refund_id ||
+						`00000000-0000-4000-8000-${String(autoIdCounter++).padStart(12, '0')}`,
+					order_id: targetOrder.id,
+					stripe_refund_id: cleanStripeId,
+					amount_cents: Number(params.p_amount_cents || 0),
+					reason: params.p_reason || null,
+					status: params.p_status,
+					idempotency_key: params.p_idempotency_key || `stripe-webhook:${cleanStripeId}`,
+					email_status: 'pending',
+					email_sent_at: null,
+					completed_at:
+						params.p_status === 'succeeded' || params.p_status === 'failed' ? rpcNowIso : null,
+					created_at: rpcNowIso,
+					updated_at: rpcNowIso
+				};
+				tables.merch_refunds.push(refund);
+			}
+			const succeededCents = tables.merch_refunds
+				.filter((r) => r.order_id === targetOrder.id && r.status === 'succeeded')
+				.reduce((sum, r) => sum + Number(r.amount_cents || 0), 0);
+			const fullyRefunded =
+				targetOrder.payment_status === 'refunded' ||
+				(Number(targetOrder.total_cents) > 0 && succeededCents >= Number(targetOrder.total_cents));
+			if (fullyRefunded) {
+				targetOrder.status = 'refunded';
+				targetOrder.payment_status = 'refunded';
+				targetOrder.checkout_state = 'refunded';
+				targetOrder.updated_at = rpcNowIso;
+			}
+			return {
+				data: {
+					matched: true,
+					order: structuredClone(targetOrder),
+					refund: structuredClone(refund),
+					refunded_total_cents: succeededCents,
+					fully_refunded: Boolean(fullyRefunded)
+				},
+				error: null
+			};
+		}
+
+		if (fnName === 'claim_merch_refund_email') {
+			const refund = tables.merch_refunds.find(
+				(r) => r.id === params.p_refund_id && r.order_id === params.p_order_id
+			);
+			if (!refund) return { data: null, error: { message: 'Refund record not found.' } };
+			if (refund.email_sent_at || refund.email_status === 'sent') {
+				return {
+					data: { claimed: false, status: 'sent', refund: structuredClone(refund) },
+					error: null
+				};
+			}
+			refund.email_status = 'sending';
+			refund.email_claimed_at = rpcNowIso;
+			return {
+				data: {
+					claimed: true,
+					status: 'sending',
+					email_idempotency_key: `merch-refund-email:${refund.id}`,
+					refund: structuredClone(refund)
+				},
+				error: null
+			};
+		}
+
+		if (fnName === 'complete_merch_refund_email') {
+			const refund = tables.merch_refunds.find(
+				(r) => r.id === params.p_refund_id && r.order_id === params.p_order_id
+			);
+			if (!refund) return { data: null, error: { message: 'Refund record not found.' } };
+			refund.email_status = params.p_status === 'sent' ? 'sent' : 'failed';
+			if (params.p_status === 'sent') refund.email_sent_at = rpcNowIso;
+			return { data: structuredClone(refund), error: null };
+		}
+
 		return {
 			data: null,
 			error: { code: 'PGRST202', message: `Could not find function ${fnName}` }
@@ -897,7 +1125,13 @@ function buildBaseMerchTables({ variantPriceCents = 6500 } = {}) {
 }
 
 async function launchChromium() {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-webgl',
+		'--disable-software-rasterizer',
+		'--disable-dev-shm-usage'
+	];
 	try {
 		return await chromium.launch({
 			headless: true,
@@ -2147,6 +2381,8 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 		}
 
 		// Bare `?payment_intent=...` without token or client_secret MUST be rejected (403) without order disclosure
+		const expectedOrderNumber = mockDb.tables.merch_orders[0].order_number;
+		await context.close();
 		sharedServer.rotateClientIp();
 		const unauthContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 		try {
@@ -2160,7 +2396,7 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 			assert.match(unauthHeading || '', /We could not confirm your order yet/i);
 			const unauthBody = await unauthPage.evaluate(() => document.body.textContent || '');
 			assert.equal(
-				unauthBody.includes(mockDb.tables.merch_orders[0].order_number),
+				unauthBody.includes(expectedOrderNumber),
 				false,
 				'ID-only confirmation URL must never disclose order number'
 			);
@@ -2168,7 +2404,7 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 			await unauthContext.close();
 		}
 	} finally {
-		await context.close();
+		await context.close().catch(() => {});
 	}
 });
 
@@ -2256,7 +2492,7 @@ test(
 				`
 			);
 
-			// Before 20261202083000 is applied, inspectMerchDatabaseReadiness must report missing schema/RPCs
+			// Before 20261202173000 is applied, inspectMerchDatabaseReadiness must report missing schema/RPCs
 			const preMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
 			assert.equal(preMigrationCheck.ok, false);
 			assert.ok(
@@ -2269,13 +2505,13 @@ test(
 				readFileSync(
 					resolve(
 						ROOT_DIR,
-						'supabase/migrations/20261202083000_harden_merch_checkout_and_reconciliation.sql'
+						'supabase/migrations/20261202173000_harden_merch_checkout_and_reconciliation.sql'
 					),
 					'utf8'
 				)
 			);
 
-			// After 20261202083000 is applied, inspectMerchDatabaseReadiness verifies table RLS, columns, and service_role-only pg_proc ACLs
+			// After 20261202173000 is applied, inspectMerchDatabaseReadiness verifies table RLS, columns, and service_role-only pg_proc ACLs
 			const postMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
 			assert.equal(postMigrationCheck.ok, true, postMigrationCheck.errors.join('; '));
 
@@ -2288,3 +2524,373 @@ test(
 		}
 	}
 );
+
+test('wire-level Stripe SDK connected-account header forwarding across checkout, confirmation, webhook recovery, and durable refund pagination', async () => {
+	const { refundMerchOrder, reconcileMerchRefundByPaymentIntentId } = await import('./merch.js');
+
+	/** @type {Array<{ method: string, pathname: string, search: string, stripeAccount: string, idempotencyKey: string, body: Record<string, string> }>} */
+	const wireRequests = [];
+	/** @type {Map<string, any>} */
+	const wireIntents = new Map();
+	/** @type {any[]} */
+	const wireRefunds = [];
+	let wireSeq = 1;
+
+	const parseFormBody = (/** @type {string} */ raw) => {
+		const out = /** @type {Record<string, string>} */ ({});
+		for (const [k, v] of new URLSearchParams(raw)) {
+			out[k] = v;
+		}
+		return out;
+	};
+
+	const wireServer = http.createServer((req, res) => {
+		let rawBody = '';
+		req.setEncoding('utf8');
+		req.on('data', (chunk) => {
+			rawBody += chunk;
+		});
+		req.on('end', () => {
+			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+			const form = parseFormBody(rawBody);
+			wireRequests.push({
+				method: req.method || 'GET',
+				pathname: reqUrl.pathname,
+				search: reqUrl.search,
+				stripeAccount: String(req.headers['stripe-account'] || ''),
+				idempotencyKey: String(req.headers['idempotency-key'] || ''),
+				body: form
+			});
+			res.setHeader('content-type', 'application/json');
+
+			if (req.method === 'POST' && reqUrl.pathname === '/v1/payment_intents') {
+				const id = `intent_wire_${wireSeq++}`;
+				const pi = {
+					id,
+					object: 'payment_intent',
+					amount: Number(form.amount || 0),
+					amount_received: 0,
+					currency: String(form.currency || 'usd').toLowerCase(),
+					status: 'requires_payment_method',
+					client_secret: `csecret_wire_${wireSeq}`,
+					receipt_email: form.receipt_email || null,
+					metadata: {
+						context: form['metadata[context]'] || '',
+						order_id: form['metadata[order_id]'] || '',
+						order_number: form['metadata[order_number]'] || '',
+						quote_version: form['metadata[quote_version]'] || '',
+						checkout_attempt_key: form['metadata[checkout_attempt_key]'] || ''
+					},
+					latest_charge: null
+				};
+				wireIntents.set(id, pi);
+				res.end(JSON.stringify(pi));
+				return;
+			}
+
+			if (req.method === 'GET' && reqUrl.pathname.startsWith('/v1/payment_intents/')) {
+				const id = decodeURIComponent(reqUrl.pathname.slice('/v1/payment_intents/'.length));
+				const pi = wireIntents.get(id);
+				if (!pi) {
+					res.statusCode = 404;
+					res.end(JSON.stringify({ error: { message: 'Not found' } }));
+					return;
+				}
+				res.end(JSON.stringify(pi));
+				return;
+			}
+
+			if (req.method === 'POST' && reqUrl.pathname === '/v1/refunds') {
+				const refund = {
+					id: `re_wire_${wireSeq++}`,
+					object: 'refund',
+					payment_intent: form.payment_intent || '',
+					amount: Number(form.amount || 0),
+					currency: 'usd',
+					status: 'succeeded',
+					reason: form.reason || null,
+					metadata: {
+						order_id: form['metadata[order_id]'] || '',
+						order_number: form['metadata[order_number]'] || '',
+						merch_refund_id: form['metadata[merch_refund_id]'] || '',
+						idempotency_key: form['metadata[idempotency_key]'] || ''
+					}
+				};
+				wireRefunds.push(refund);
+				const pi = wireIntents.get(refund.payment_intent);
+				if (pi) {
+					const refundedSum = wireRefunds
+						.filter((r) => r.payment_intent === pi.id && r.status === 'succeeded')
+						.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+					pi.latest_charge = {
+						id: `ch_wire_for_${pi.id}`,
+						object: 'charge',
+						payment_intent: pi.id,
+						amount: pi.amount,
+						amount_refunded: refundedSum,
+						refunded: refundedSum >= pi.amount,
+						refunds: { object: 'list', data: [refund], has_more: wireRefunds.length > 1 }
+					};
+				}
+				res.end(JSON.stringify(refund));
+				return;
+			}
+
+			if (req.method === 'GET' && reqUrl.pathname === '/v1/refunds') {
+				const piId = reqUrl.searchParams.get('payment_intent') || '';
+				const limit = Math.max(1, Number(reqUrl.searchParams.get('limit') || 100));
+				const startingAfter = reqUrl.searchParams.get('starting_after') || '';
+				const matching = wireRefunds.filter((r) => r.payment_intent === piId);
+				let startIdx = 0;
+				if (startingAfter) {
+					const idx = matching.findIndex((r) => r.id === startingAfter);
+					startIdx = idx >= 0 ? idx + 1 : matching.length;
+				}
+				const slice = matching.slice(startIdx, startIdx + limit);
+				res.end(
+					JSON.stringify({
+						object: 'list',
+						data: slice,
+						has_more: startIdx + limit < matching.length
+					})
+				);
+				return;
+			}
+
+			res.statusCode = 404;
+			res.end(JSON.stringify({ error: { message: `Unhandled ${req.method} ${reqUrl.pathname}` } }));
+		});
+	});
+
+	await new Promise((resolveListen) =>
+		wireServer.listen(0, '127.0.0.1', () => resolveListen(null))
+	);
+	const addr = /** @type {{ port: number }} */ (wireServer.address());
+	const wireStripeClient = new Stripe('stripe-sdk-wire-placeholder', {
+		host: '127.0.0.1',
+		port: addr.port,
+		protocol: 'http',
+		maxNetworkRetries: 0
+	});
+
+	const mockDb = createMockMerchSupabase(buildBaseMerchTables());
+	globalThis.__merchBrowserHarness.serviceSupabase = mockDb;
+	globalThis.__merchBrowserHarness.requestSupabase = mockDb;
+	globalThis.__merchBrowserHarness.stripeClient = wireStripeClient;
+	globalThis.__merchBrowserHarness.sentEmails = [];
+	globalThis.__merchBrowserHarness.failEmailAttemptsRemaining = 0;
+	globalThis.__merchBrowserHarness.fetchOverride = async (input) => {
+		const url = String(input);
+		if (url.includes('/v2/shipping-rates')) {
+			return new Response(
+				JSON.stringify({
+					data: [{ id: 'STANDARD', name: 'Standard Shipping', rate: '6.95', currency: 'USD' }]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		if (url.endsWith('/v2/orders')) {
+			return new Response(JSON.stringify({ data: { id: 991001, status: 'draft' } }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		if (url.endsWith('/v2/orders/991001/confirm')) {
+			return new Response(JSON.stringify({ data: { id: 991001, status: 'pending' } }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response(JSON.stringify({}), { status: 200 });
+	};
+
+	try {
+		// 1. Quote + create-payment-intent sends real HTTP POST /v1/payment_intents with Stripe-Account & Idempotency-Key headers
+		const quoteRes = await quoteEndpointPost(
+			/** @type {any} */ ({
+				request: new Request('https://3fp.org/api/merch/quote', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						storeSlug: 'main',
+						items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+						printfulShippingOptionId: 'STANDARD',
+						shippingAddress: {
+							name: 'Connect Wire Rider',
+							line1: '100 Main St',
+							city: 'Austin',
+							state: 'TX',
+							postalCode: '78701',
+							country: 'US'
+						}
+					})
+				}),
+				getClientAddress: () => '198.51.100.77',
+				fetch: globalThis.fetch
+			})
+		);
+		assert.equal(quoteRes.status, 200);
+		const { quote } = await quoteRes.json();
+
+		const createPiRes = await createPaymentIntentPost(
+			/** @type {any} */ ({
+				request: new Request('https://3fp.org/api/merch/create-payment-intent', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						storeSlug: 'main',
+						checkoutAttemptKey: 'attempt_wire_connect_1',
+						items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+						printfulShippingOptionId: 'STANDARD',
+						quoteToken: quote.quoteToken,
+						expectedQuoteVersion: quote.quoteVersion,
+						expectedTotalCents: quote.totalCents,
+						expectedCurrency: quote.currency,
+						customer: { name: 'Connect Wire Rider', email: 'wire-connect@example.com' },
+						shippingAddress: {
+							name: 'Connect Wire Rider',
+							line1: '100 Main St',
+							city: 'Austin',
+							state: 'TX',
+							postalCode: '78701',
+							country: 'US'
+						}
+					})
+				}),
+				url: new URL('https://3fp.org/api/merch/create-payment-intent'),
+				cookies: { get: () => undefined },
+				getClientAddress: () => '198.51.100.77',
+				fetch: globalThis.fetch
+			})
+		);
+		assert.equal(createPiRes.status, 200);
+		const createdPiBody = await createPiRes.json();
+		assert.match(createdPiBody.returnUrl, /\/merch\/confirmation\?token=mgt_/);
+
+		const createWireCall = wireRequests.find(
+			(r) => r.method === 'POST' && r.pathname === '/v1/payment_intents'
+		);
+		assert.ok(createWireCall);
+		assert.equal(createWireCall.stripeAccount, CONNECT_ACCOUNT_ID);
+		assert.ok(createWireCall.idempotencyKey.length > 10);
+
+		// 2. Simulate 3DS completion on connected account + transient email outage on first Connect webhook, recovered on second delivery
+		const wirePi = wireIntents.get(createdPiBody.paymentIntentId);
+		wirePi.status = 'succeeded';
+		wirePi.amount_received = wirePi.amount;
+
+		globalThis.__merchBrowserHarness.failEmailAttemptsRemaining = 1;
+		const piSucceededPayload = JSON.stringify({
+			id: 'evt_wire_pi_succeeded_1',
+			object: 'event',
+			api_version: '2025-02-24.acacia',
+			account: CONNECT_ACCOUNT_ID,
+			type: 'payment_intent.succeeded',
+			data: { object: wirePi }
+		});
+		const piSucceededSig = Stripe.webhooks.generateTestHeaderString({
+			payload: piSucceededPayload,
+			secret: WEBHOOK_CONNECT_SECRET
+		});
+		const firstWebhookRes = await stripeWebhookPost(
+			/** @type {any} */ ({
+				request: new Request('https://3fp.org/api/stripe/webhook', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', 'stripe-signature': piSucceededSig },
+					body: piSucceededPayload
+				}),
+				getClientAddress: () => '198.51.100.78',
+				fetch: globalThis.fetch
+			})
+		);
+		assert.equal(
+			firstWebhookRes.status,
+			500,
+			'Transient receipt email outage triggers Stripe retry'
+		);
+
+		const retryWebhookRes = await stripeWebhookPost(
+			/** @type {any} */ ({
+				request: new Request('https://3fp.org/api/stripe/webhook', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', 'stripe-signature': piSucceededSig },
+					body: piSucceededPayload
+				}),
+				getClientAddress: () => '198.51.100.78',
+				fetch: globalThis.fetch
+			})
+		);
+		assert.equal(retryWebhookRes.status, 200);
+
+		const retrieveWireCall = wireRequests.find(
+			(r) =>
+				r.method === 'GET' && r.pathname === `/v1/payment_intents/${createdPiBody.paymentIntentId}`
+		);
+		assert.ok(retrieveWireCall);
+		assert.equal(retrieveWireCall.stripeAccount, CONNECT_ACCOUNT_ID);
+
+		// Verify /merch/confirmation?token=mgt_... resolves order summary with private, no-store
+		const headersMap = new Map();
+		const confirmData = await loadConfirmationPage(
+			/** @type {any} */ ({
+				request: new Request(createdPiBody.returnUrl),
+				url: new URL(createdPiBody.returnUrl),
+				cookies: { get: () => undefined },
+				getClientAddress: () => '198.51.100.77',
+				setHeaders: (/** @type {Record<string, string>} */ h) => {
+					for (const [k, v] of Object.entries(h)) headersMap.set(k.toLowerCase(), v);
+				},
+				fetch: globalThis.fetch
+			})
+		);
+		assert.equal(headersMap.get('cache-control'), 'private, no-store');
+		assert.equal(confirmData.ok, true);
+		assert.equal(confirmData.paid, true);
+		assert.equal(confirmData.order?.paymentStatus, 'paid');
+
+		// 3. Durable partial + remaining refunds over real Stripe SDK forward Stripe-Account & reconcile via durable result contract
+		const orderId = mockDb.tables.merch_orders[0].id;
+		await refundMerchOrder({
+			orderId,
+			amountDollars: 10,
+			reason: 'Partial shipping credit',
+			fetchImpl: globalThis.fetch
+		});
+		const partialDurable = await reconcileMerchRefundByPaymentIntentId(
+			createdPiBody.paymentIntentId,
+			{ fetchImpl: globalThis.fetch }
+		);
+		assert.equal(partialDurable.ok, true);
+		assert.equal(partialDurable.matched, true);
+		assert.equal(partialDurable.refunded, false);
+		assert.equal(partialDurable.refundedAmountCents, 1000);
+		assert.equal('order' in partialDurable, false);
+
+		await refundMerchOrder({
+			orderId,
+			reason: 'Remaining balance refund',
+			fetchImpl: globalThis.fetch
+		});
+		const fullDurable = await reconcileMerchRefundByPaymentIntentId(createdPiBody.paymentIntentId, {
+			fetchImpl: globalThis.fetch
+		});
+		assert.equal(fullDurable.ok, true);
+		assert.equal(fullDurable.refunded, true);
+		assert.equal(fullDurable.refundedAmountCents, quote.totalCents);
+		assert.equal(mockDb.tables.merch_orders[0].payment_status, 'refunded');
+
+		const refundCreateCalls = wireRequests.filter(
+			(r) => r.method === 'POST' && r.pathname === '/v1/refunds'
+		);
+		const refundListCalls = wireRequests.filter(
+			(r) => r.method === 'GET' && r.pathname === '/v1/refunds'
+		);
+		assert.equal(refundCreateCalls.length, 2);
+		assert.ok(refundCreateCalls.every((c) => c.stripeAccount === CONNECT_ACCOUNT_ID));
+		assert.ok(refundListCalls.length >= 2);
+		assert.ok(refundListCalls.every((c) => c.stripeAccount === CONNECT_ACCOUNT_ID));
+	} finally {
+		globalThis.__merchBrowserHarness.fetchOverride = null;
+		await new Promise((resolveClose) => wireServer.close(() => resolveClose(null)));
+	}
+});

@@ -65,9 +65,7 @@ export async function sendEmail(
 		'Content-Type': 'application/json'
 	};
 	if (internalSecret) headers['x-internal-email-secret'] = internalSecret;
-	if (typeof idempotencyKey === 'string' && idempotencyKey.trim()) {
-		headers['Idempotency-Key'] = idempotencyKey.trim();
-	}
+	if (idempotencyKey?.trim()) headers['Idempotency-Key'] = idempotencyKey.trim();
 
 	const response = await fetchFn('/api/v1/email', {
 		method: 'POST',

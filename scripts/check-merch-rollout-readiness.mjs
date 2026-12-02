@@ -4,9 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TARGET_MIGRATION_VERSION = '20261202083000';
+const TARGET_MIGRATION_VERSION = '20261202173000';
 const TARGET_MIGRATION_FILENAME = `${TARGET_MIGRATION_VERSION}_harden_merch_checkout_and_reconciliation.sql`;
-const RETIRED_MIGRATION_FILENAME = '20261201190000_harden_merch_checkout_and_reconciliation.sql';
+const RETIRED_MIGRATION_FILENAMES = [
+	'20261201190000_harden_merch_checkout_and_reconciliation.sql',
+	'20261202083000_harden_merch_checkout_and_reconciliation.sql',
+	'20261202160000_harden_merch_checkout_and_reconciliation.sql'
+];
 const MIN_SECRET_LENGTH = 16;
 const RECOMMENDED_SECRET_LENGTH = 32;
 
@@ -78,7 +82,8 @@ export function parseEnvFileContent(content) {
 }
 
 /**
- * Inspects local migration files to verify that `20261202083000` is present, monotonic, and replaces `20261201190000`.
+ * Inspects local migration files to verify that `20261202173000` is present, monotonic,
+ * and replaces retired earlier timestamps (`20261201190000`, `20261202083000`, `20261202160000`).
  *
  * @param {string} repoRoot
  */
@@ -104,16 +109,17 @@ export function inspectMerchMigrationFiles(repoRoot = path.resolve('.')) {
 		.sort();
 
 	const targetPresent = sqlFiles.includes(TARGET_MIGRATION_FILENAME);
-	const retiredAbsent = !sqlFiles.includes(RETIRED_MIGRATION_FILENAME);
+	const presentRetiredFiles = RETIRED_MIGRATION_FILENAMES.filter((name) => sqlFiles.includes(name));
+	const retiredAbsent = presentRetiredFiles.length === 0;
 
 	if (!targetPresent) {
 		errors.push(
 			`Missing required migration file supabase/migrations/${TARGET_MIGRATION_FILENAME}.`
 		);
 	}
-	if (!retiredAbsent) {
+	for (const retiredName of presentRetiredFiles) {
 		errors.push(
-			`Retired out-of-order migration file supabase/migrations/${RETIRED_MIGRATION_FILENAME} is still present.`
+			`Retired out-of-order migration file supabase/migrations/${retiredName} is still present.`
 		);
 	}
 

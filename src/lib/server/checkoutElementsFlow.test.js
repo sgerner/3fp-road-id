@@ -533,7 +533,13 @@ afterEach(() => {
 
 /** @param {any} t */
 async function launchChromiumForCheckout(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-webgl',
+		'--disable-software-rasterizer',
+		'--disable-dev-shm-usage'
+	];
 	try {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
