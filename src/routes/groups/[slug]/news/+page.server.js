@@ -7,6 +7,8 @@ import {
 	loadGroupNewsArchive
 } from '#lib/server/groupNews';
 
+const ARCHIVE_PAGE_SIZE = 24;
+
 export const load = async ({ params, cookies, url }) => {
 	const { user, supabase } = await getGroupNewsClient(cookies);
 	const isAuthenticated = Boolean(user?.id);
@@ -26,7 +28,7 @@ export const load = async ({ params, cookies, url }) => {
 	const archive = await loadGroupNewsArchive(readClient, group.id, {
 		isPublic: !isAuthenticated,
 		page: requestedPage,
-		pageSize: 24,
+		pageSize: ARCHIVE_PAGE_SIZE,
 		search,
 		openSlug: requestedSlug
 	});

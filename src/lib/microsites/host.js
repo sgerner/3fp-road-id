@@ -169,7 +169,7 @@ export function resolveRootLayoutWrapperMode({
 		return hasError ? 'standalone-main' : 'microsite';
 	}
 	if (cleanText(pathname).startsWith('/ride/widget/frame')) {
-		return 'standalone-main';
+		return hasError ? 'standalone-main' : 'standalone-shell';
 	}
 	return 'app-shell';
 }
