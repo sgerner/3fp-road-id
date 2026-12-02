@@ -2640,4 +2640,146 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 		['Draft Contact', 'New Draft Contact']
 	);
 	assert.equal(issueHarness.api.getState().hasUnsavedChanges, false);
+
+	// 6. Issuing when roadIdProfile starts as null (inheriting Section 01) while identity and
+	//    contacts have unsaved edits reconciles linkedCodes AND syncs server has_explicit_* flags
+	//    so saving afterwards sends clear_emergency_name/phone instead of retaining pre-save values.
+	/** @type {{ method: string, url: string, body: any }[]} */
+	const nullProfileIssueSaveRequests = [];
+	const nullProfileHarness = createProfilePageHarness(
+		{
+			currentUser: {
+				id: 'user-issue-null-roadid',
+				email: 'sam@3fp.org',
+				user_metadata: { full_name: 'Sam PreSave' }
+			},
+			profile: {
+				full_name: 'Sam PreSave',
+				phone: '480-555-0199 ext 7',
+				avatar_url: '',
+				bio: ''
+			},
+			roadIdProfile: null,
+			emergencyContacts: [],
+			claimedCodes: [],
+			linkedCodes: [],
+			claimedCode: null,
+			digitalIssuanceAvailable: true
+		},
+		async (url, options = {}) => {
+			const method = options.method || 'GET';
+			const request = {
+				method,
+				url: String(url),
+				body: options.body ? JSON.parse(String(options.body)) : null
+			};
+			if (request.url === '/api/profile' && method === 'PUT') {
+				nullProfileIssueSaveRequests.push(request);
+				return new Response(
+					JSON.stringify({
+						profile: {
+							full_name: 'Sam Edited',
+							phone: '+16025550144',
+							avatar_url: '',
+							bio: ''
+						},
+						roadIdProfile: {
+							user_id: 'user-issue-null-roadid',
+							full_name: '',
+							phone: '',
+							has_explicit_name: false,
+							has_explicit_phone: false,
+							blood_type: '',
+							allergies: '',
+							medication: ''
+						},
+						safetyProfile: { blood_type: '', allergies: '', medication: '' },
+						emergencyContacts: [
+							{
+								id: 201,
+								contact_name: 'Robin Contact',
+								contact_phone: '+16025550155',
+								contact_relationship: 'Sibling'
+							}
+						],
+						linkedCodes: [{ code: 'qr-9abcdefghjkmnpqr', created_at: null }],
+						context: {
+							location: '',
+							home_location: { label: '' },
+							interests: [],
+							recommendation_focus: []
+						},
+						hasSmsSubscription: false,
+						smsPreferences: {
+							phone: '',
+							status: 'paused',
+							ride_reminders: false,
+							volunteer_reminders: false,
+							admin_messages: false,
+							bike_valet_messages: false
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					status: 'issued',
+					code: 'qr-9abcdefghjkmnpqr',
+					profile: {
+						user_id: 'user-issue-null-roadid',
+						full_name: 'Sam PreSave',
+						phone: '',
+						has_explicit_name: true,
+						has_explicit_phone: false,
+						blood_type: '',
+						allergies: '',
+						medication: ''
+					},
+					codes: [{ code: 'qr-9abcdefghjkmnpqr', created_at: null }]
+				}),
+				{ status: 201 }
+			);
+		}
+	);
+
+	// Edit display name and stage an emergency contact while legacy telephone is still in Section 01:
+	// issuance succeeds without touching the dirty fields or requiring a valid phone first
+	nullProfileHarness.api.setFields({
+		fullName: 'Sam Edited',
+		emergencyFullName: 'Sam Edited',
+		newContact: {
+			contact_name: 'Robin Contact',
+			contact_phone: '(602) 555-0155',
+			contact_relationship: 'Sibling'
+		}
+	});
+	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, true);
+	await nullProfileHarness.api.handleIssueDigitalCode();
+
+	const afterNullProfileIssue = nullProfileHarness.api.getState();
+	assert.equal(afterNullProfileIssue.activeDigitalCodeCount, 1);
+	assert.equal(afterNullProfileIssue.fullName, 'Sam Edited');
+	assert.equal(afterNullProfileIssue.phone, '480-555-0199 ext 7');
+	assert.equal(afterNullProfileIssue.emergencyNameOverridden, false);
+	assert.equal(afterNullProfileIssue.emergencyPhoneOverridden, false);
+	assert.equal(afterNullProfileIssue.hasUnsavedChanges, true);
+
+	// Correct the Section 01 phone and save via the single explicit save flow
+	nullProfileHarness.api.setFields({
+		phone: '(602) 555-0144',
+		emergencyPhone: '(602) 555-0144'
+	});
+	await nullProfileHarness.api.saveProfile();
+	assert.equal(nullProfileIssueSaveRequests.length, 1);
+	const savedFromNullRoadIdBody = nullProfileIssueSaveRequests[0].body;
+	assert.equal(savedFromNullRoadIdBody.full_name, 'Sam Edited');
+	assert.equal(savedFromNullRoadIdBody.phone, '(602) 555-0144');
+	assert.equal(
+		savedFromNullRoadIdBody.safety.clear_emergency_name,
+		true,
+		'Server-seeded pre-save Road ID name must be cleared on save so Emergency ID inherits Section 01'
+	);
+	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, false);
 });

@@ -302,6 +302,76 @@ begin
 		raise exception 'Expected @-containing names and whitespace phone clears to resolve to empty strings';
 	end if;
 
+	-- Verify legacy nonconforming telephone values on public.profiles and unchanged legacy
+	-- public.road_id_profiles rows do not fail #197's validate_road_id_profile_formats trigger
+	reset role;
+	insert into auth.users (id, email)
+	values ('00000000-0000-4000-8000-000000000913', 'roadid-legacy-phone@example.test');
+
+	alter table public.profiles disable trigger validate_profile_field_formats;
+	insert into public.profiles (user_id, full_name, phone, emergency_contact_name, emergency_contact_phone)
+	values (
+		'00000000-0000-4000-8000-000000000913',
+		'Legacy Phone Rider',
+		'480-555-0199 ext 7',
+		'Legacy Contact',
+		'ext 911'
+	)
+	on conflict (user_id) do update
+	set full_name = excluded.full_name,
+		phone = excluded.phone,
+		emergency_contact_name = excluded.emergency_contact_name,
+		emergency_contact_phone = excluded.emergency_contact_phone;
+	alter table public.profiles enable trigger validate_profile_field_formats;
+
+	set local role service_role;
+	select * into rec
+	from public.issue_digital_road_id_code(
+		'qr-9abcdefghjkmnpqr',
+		'00000000-0000-4000-8000-000000000913',
+		null,
+		'480-555-0199 ext 7'
+	);
+	if rec.status is distinct from 'issued' then
+		raise exception 'Expected digital issuance with legacy nonconforming profiles.phone to succeed, got %', rec;
+	end if;
+	if (
+		select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>')
+		from public.road_id_profiles
+		where user_id = '00000000-0000-4000-8000-000000000913'
+	) is distinct from 'Legacy Phone Rider|<NULL>' then
+		raise exception 'Expected nonconforming legacy profiles.phone to seed null on road_id_profiles';
+	end if;
+	if (
+		select phone from public.profiles where user_id = '00000000-0000-4000-8000-000000000913'
+	) is distinct from '480-555-0199 ext 7' then
+		raise exception 'Expected legacy profiles.phone to remain untouched during digital issuance';
+	end if;
+
+	reset role;
+	alter table public.road_id_profiles disable trigger validate_road_id_profile_formats;
+	update public.road_id_profiles
+	set phone = '602-555-0188 ext 2'
+	where user_id = '00000000-0000-4000-8000-000000000913';
+	alter table public.road_id_profiles enable trigger validate_road_id_profile_formats;
+
+	set local role service_role;
+	select * into rec
+	from public.issue_digital_road_id_code(
+		'qr-abcdefghjkmnpqrs',
+		'00000000-0000-4000-8000-000000000913',
+		'Legacy Phone Rider',
+		'+14805550123'
+	);
+	if rec.status is distinct from 'issued' then
+		raise exception 'Expected digital issuance with unchanged legacy road_id_profiles.phone to succeed, got %', rec;
+	end if;
+	if (
+		select phone from public.road_id_profiles where user_id = '00000000-0000-4000-8000-000000000913'
+	) is distinct from '602-555-0188 ext 2' then
+		raise exception 'Expected unchanged legacy road_id_profiles.phone to remain intact';
+	end if;
+
 	-- Verify ON DELETE SET NULL behavior when an account is deleted
 	select * into rec from public.claim_road_id_code('BAND_ORPHAN_T', rider_deleted);
 	select * into rec from public.issue_digital_road_id_code('qr-6789abcdefghjkmn', rider_deleted);

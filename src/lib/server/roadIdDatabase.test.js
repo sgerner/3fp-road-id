@@ -1243,11 +1243,42 @@ test(
 				profile: null
 			});
 
-			// 11. Digital issuance RPC + lookupRoadIdCode preserve intentional blank ("") responder overrides
-			//     and scrub email-derived names just like #234's claim_road_id_code flow.
+			// 11. Digital issuance RPC + lookupRoadIdCode preserve intentional blank ("") responder overrides,
+			//     expose explicit override flags, scrub email-derived names, and handle legacy nonconforming
+			//     telephone numbers under #197's validate_road_id_profile_formats trigger.
 			runSync(
 				testDbUrl,
 				`
+				create or replace function public.validate_road_id_profile_formats()
+				returns trigger
+				language plpgsql
+				security definer
+				set search_path = public, pg_temp
+				as $fn$
+				declare
+					v_ws constant text := E' \\t\\n\\r\\f\\v';
+				begin
+					if tg_op = 'INSERT' or new.phone is distinct from old.phone then
+						if new.phone is not null
+							and btrim(new.phone, v_ws) <> ''
+							and not (
+								char_length(new.phone) <= 64
+								and new.phone ~ '^[+0-9().\\-\\s]+$'
+								and position('+' in substr(btrim(new.phone, v_ws), 2)) = 0
+								and char_length(regexp_replace(new.phone, '\\D', '', 'g')) between 7 and 15
+							) then
+							raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_phone_format_check"'
+								using errcode = '23514';
+						end if;
+					end if;
+					return new;
+				end;
+				$fn$;
+				drop trigger if exists validate_road_id_profile_formats on public.road_id_profiles;
+				create trigger validate_road_id_profile_formats
+					before insert or update on public.road_id_profiles
+					for each row execute function public.validate_road_id_profile_formats();
+
 				update public.profiles set full_name = 'Maya Chen', phone = '+14805550101' where user_id = '${userA}';
 				update public.road_id_profiles set full_name = '', phone = '' where user_id = '${userA}';
 				`
@@ -1262,6 +1293,8 @@ test(
 			assert.equal(blankOverrideIssued.status, 201);
 			assert.equal(blankOverrideIssued.profile?.full_name, '');
 			assert.equal(blankOverrideIssued.profile?.phone, '');
+			assert.equal(blankOverrideIssued.profile?.has_explicit_name, true);
+			assert.equal(blankOverrideIssued.profile?.has_explicit_phone, true);
 
 			const blankOverrideScan = await lookupRoadIdCode({
 				serviceSupabase: pgServiceSupabase,
@@ -1287,6 +1320,38 @@ test(
 			assert.equal(emailScrubbedIssued.ok, true);
 			assert.equal(emailScrubbedIssued.profile?.full_name, '');
 			assert.equal(emailScrubbedIssued.profile?.phone, '');
+			assert.equal(emailScrubbedIssued.profile?.has_explicit_name, true);
+			assert.equal(emailScrubbedIssued.profile?.has_explicit_phone, true);
+
+			const userLegacyPhone = '00000000-0000-0000-0000-0000000000f6';
+			runSync(
+				testDbUrl,
+				`
+				insert into auth.users (id) values ('${userLegacyPhone}');
+				insert into public.profiles (user_id, full_name, phone, emergency_contact_name, emergency_contact_phone)
+				values ('${userLegacyPhone}', 'legacy-rider@3fp.org', '480-555-0199 ext 7', 'Legacy Contact', 'ext 911');
+				`
+			);
+			const legacyPhoneIssued = await issueDigitalRoadIdCodeForUser({
+				serviceSupabase: pgServiceSupabase,
+				userId: userLegacyPhone,
+				seedFullName: 'legacy-rider@3fp.org',
+				seedPhone: '480-555-0199 ext 7'
+			});
+			assert.equal(legacyPhoneIssued.ok, true);
+			assert.equal(legacyPhoneIssued.status, 201);
+			assert.equal(legacyPhoneIssued.profile?.full_name, '');
+			assert.equal(legacyPhoneIssued.profile?.phone, '');
+			assert.equal(legacyPhoneIssued.profile?.has_explicit_name, false);
+			assert.equal(legacyPhoneIssued.profile?.has_explicit_phone, false);
+
+			const legacyPhoneScan = await lookupRoadIdCode({
+				serviceSupabase: pgServiceSupabase,
+				rawCode: legacyPhoneIssued.code
+			});
+			assert.equal(legacyPhoneScan.ok, true);
+			assert.equal(legacyPhoneScan.profile?.full_name, '');
+			assert.equal(legacyPhoneScan.profile?.phone, '480-555-0199 ext 7');
 		} finally {
 			runSync(databaseUrl, `drop database if exists ${dbName} with (force)`);
 		}

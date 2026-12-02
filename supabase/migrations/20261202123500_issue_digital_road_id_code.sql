@@ -21,6 +21,10 @@ declare
   v_code text := lower(btrim(coalesce(target_code, ''), v_ws));
   v_cap integer := greatest(1, coalesce(max_digital_codes, 5));
   v_active_digital_count integer;
+  v_raw_seed_name text := btrim(coalesce(seed_full_name, ''), v_ws);
+  v_raw_seed_phone text := btrim(coalesce(seed_phone, ''), v_ws);
+  v_seed_digits text;
+  v_normalized_seed_phone text := null;
   v_profile_name text;
   v_profile_phone text;
 begin
@@ -55,6 +59,26 @@ begin
     return;
   end if;
 
+  if v_raw_seed_phone <> ''
+     and char_length(v_raw_seed_phone) <= 64
+     and v_raw_seed_phone ~ '^[+0-9().\-\s]+$'
+     and position('+' in substr(v_raw_seed_phone, 2)) = 0 then
+    v_seed_digits := regexp_replace(v_raw_seed_phone, '\D', '', 'g');
+    if char_length(v_seed_digits) between 7 and 15 then
+      if left(v_raw_seed_phone, 1) = '+' then
+        if char_length(v_seed_digits) between 8 and 15 and left(v_seed_digits, 1) <> '0' then
+          v_normalized_seed_phone := '+' || v_seed_digits;
+        end if;
+      elsif char_length(v_seed_digits) = 10 then
+        v_normalized_seed_phone := '+1' || v_seed_digits;
+      elsif char_length(v_seed_digits) = 11 and left(v_seed_digits, 1) = '1' then
+        v_normalized_seed_phone := '+' || v_seed_digits;
+      else
+        v_normalized_seed_phone := v_raw_seed_phone;
+      end if;
+    end if;
+  end if;
+
   -- Serialize concurrent digital QR issuance per rider for the duration of
   -- the transaction, even before a public.road_id_profiles row exists.
   perform pg_advisory_xact_lock(
@@ -81,21 +105,30 @@ begin
   select
     case
       when position('@' in coalesce(p.full_name, '')) > 0 then null
-      else nullif(btrim(p.full_name, v_ws), '')
+      else nullif(left(btrim(p.full_name, v_ws), 200), '')
     end,
-    nullif(btrim(p.phone, v_ws), '')
+    case
+      when p.phone is not null
+        and btrim(p.phone, v_ws) <> ''
+        and char_length(btrim(p.phone, v_ws)) <= 64
+        and btrim(p.phone, v_ws) ~ '^[+0-9().\-\s]+$'
+        and position('+' in substr(btrim(p.phone, v_ws), 2)) = 0
+        and char_length(regexp_replace(p.phone, '\D', '', 'g')) between 7 and 15
+        then btrim(p.phone, v_ws)
+      else null
+    end
   into v_profile_name, v_profile_phone
   from public.profiles p
   where p.user_id = owner_user_id;
 
   v_profile_name := coalesce(
     case
-      when position('@' in coalesce(seed_full_name, '')) > 0 then null
-      else nullif(btrim(seed_full_name, v_ws), '')
+      when position('@' in v_raw_seed_name) > 0 then null
+      else nullif(left(v_raw_seed_name, 200), '')
     end,
     v_profile_name
   );
-  v_profile_phone := coalesce(nullif(btrim(seed_phone, v_ws), ''), v_profile_phone);
+  v_profile_phone := coalesce(v_normalized_seed_phone, v_profile_phone);
 
   insert into public.road_id_profiles (user_id, full_name, phone)
   values (owner_user_id, v_profile_name, v_profile_phone)

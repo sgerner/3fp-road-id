@@ -377,6 +377,20 @@
 		savedSnapshot = serializeProfileWorkspaceDraft(savedDraft);
 	}
 
+	function syncExplicitRoadIdFlags(roadProfile) {
+		if (!roadProfile || typeof roadProfile !== 'object') return;
+		if (typeof roadProfile.has_explicit_name === 'boolean') {
+			hasExplicitSavedName = roadProfile.has_explicit_name;
+		} else if (typeof roadProfile.full_name === 'string') {
+			hasExplicitSavedName = !roadProfile.full_name.includes('@');
+		}
+		if (typeof roadProfile.has_explicit_phone === 'boolean') {
+			hasExplicitSavedPhone = roadProfile.has_explicit_phone;
+		} else if (typeof roadProfile.phone === 'string') {
+			hasExplicitSavedPhone = true;
+		}
+	}
+
 	$effect(() => {
 		const nextUser = currentUser;
 		const nextUserId = nextUser?.id ?? null;
@@ -1109,29 +1123,51 @@
 			}
 
 			const wasCleanBeforeClaim = !hasUnsavedChanges;
+			const savedBaseline = JSON.parse(savedSnapshot);
 			if (Array.isArray(payload?.codes)) {
 				linkedCodes = payload.codes;
 			}
 			if (payload?.profile) {
+				syncExplicitRoadIdFlags(payload.profile);
 				const claimedName = sanitizeAccountDisplayName(
 					payload.profile.full_name,
 					currentUser?.email
 				);
-				if (!String(fullName || '').trim() && claimedName) {
+				if (
+					!String(savedBaseline.fullName || '').trim() &&
+					!String(fullName || '').trim() &&
+					claimedName
+				) {
 					fullName = claimedName;
 				}
-				if (!String(phone || '').trim() && payload.profile.phone) {
+				if (
+					!String(savedBaseline.phone || '').trim() &&
+					!String(phone || '').trim() &&
+					payload.profile.phone
+				) {
 					phone = formatPhoneNumber(payload.profile.phone);
 				}
-				if (!emergencyNameOverridden && !emergencyFullName.trim() && claimedName) {
+				if (
+					wasCleanBeforeClaim &&
+					!emergencyNameOverridden &&
+					!emergencyFullName.trim() &&
+					claimedName
+				) {
 					emergencyFullName = claimedName;
 				}
-				if (!emergencyPhoneOverridden && !emergencyPhone.trim() && payload.profile.phone) {
+				if (
+					wasCleanBeforeClaim &&
+					!emergencyPhoneOverridden &&
+					!emergencyPhone.trim() &&
+					payload.profile.phone
+				) {
 					emergencyPhone = formatPhoneNumber(payload.profile.phone);
 				}
 			}
 			if (wasCleanBeforeClaim) {
 				savedSnapshot = currentWorkspaceSnapshot();
+			} else {
+				reconcileSavedLinkedCodes(linkedCodes);
 			}
 			if (payload?.code) {
 				qrScope = linkedCodes.length > 1 ? 'all' : payload.code;
@@ -1171,6 +1207,7 @@
 			} else if (payload?.code) {
 				linkedCodes = [...linkedCodes, { code: payload.code, created_at: null }];
 			}
+			syncExplicitRoadIdFlags(payload?.profile);
 			reconcileSavedLinkedCodes(linkedCodes);
 			if (payload?.code) {
 				qrScope = payload.code;
@@ -1204,6 +1241,7 @@
 			linkedCodes = Array.isArray(payload?.codes)
 				? payload.codes
 				: linkedCodes.filter((item) => item.code !== code);
+			reconcileSavedLinkedCodes(linkedCodes);
 			if (qrScope === code) {
 				qrScope = 'all';
 			}

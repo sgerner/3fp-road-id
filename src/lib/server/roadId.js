@@ -11,7 +11,11 @@ import {
 	normalizeRoadIdCodeInput,
 	resolveConfirmRedirectDestination
 } from '#lib/utils/roadId.js';
-import { reconcileRiderSafetyData } from './roadIdProfile.js';
+import {
+	isValidSafetyPhoneInput,
+	normalizeContactPhoneInput,
+	reconcileRiderSafetyData
+} from './roadIdProfile.js';
 
 export {
 	DIGITAL_ROAD_ID_ALPHABET,
@@ -179,6 +183,10 @@ export async function loadUserRoadIdBundle(supabase, userId) {
 					user_id: profileRes.data.user_id,
 					full_name: maskEmailFullName(profileRes.data.full_name),
 					phone: String(profileRes.data.phone ?? '').trim(),
+					has_explicit_name:
+						typeof profileRes.data.full_name === 'string' &&
+						!profileRes.data.full_name.includes('@'),
+					has_explicit_phone: typeof profileRes.data.phone === 'string',
 					blood_type: profileRes.data.blood_type ?? '',
 					allergies: profileRes.data.allergies ?? '',
 					medication: profileRes.data.medication ?? '',
@@ -223,8 +231,11 @@ export async function ensureRoadIdProfileExists({
 		return { ok: true, profile: existing };
 	}
 
-	let seedName = maskEmailFullName(fallbackFullName);
-	let seedPhone = String(fallbackPhone || '').trim();
+	let seedName = maskEmailFullName(fallbackFullName).slice(0, 200);
+	const rawFallbackPhone = String(fallbackPhone || '').trim();
+	let seedPhone = isValidSafetyPhoneInput(rawFallbackPhone)
+		? normalizeContactPhoneInput(rawFallbackPhone)
+		: '';
 	if (!seedName || !seedPhone) {
 		const { data: accountProfile } = await client
 			.from('profiles')
@@ -232,10 +243,11 @@ export async function ensureRoadIdProfileExists({
 			.eq('user_id', userId)
 			.maybeSingle();
 		if (!seedName && accountProfile?.full_name) {
-			seedName = maskEmailFullName(accountProfile.full_name);
+			seedName = maskEmailFullName(accountProfile.full_name).slice(0, 200);
 		}
-		if (!seedPhone && accountProfile?.phone) {
-			seedPhone = String(accountProfile.phone).trim();
+		const accountPhone = String(accountProfile?.phone || '').trim();
+		if (!seedPhone && isValidSafetyPhoneInput(accountPhone)) {
+			seedPhone = normalizeContactPhoneInput(accountPhone);
 		}
 	}
 
@@ -307,6 +319,12 @@ export async function issueDigitalRoadIdCodeForUser({
 	);
 	const capExceededError = `You can have up to ${cap} active digital QR codes. Unlink an unused qr- sticker code before generating another.`;
 
+	const safeSeedName = maskEmailFullName(seedFullName).slice(0, 200) || null;
+	const rawSeedPhone = seedPhone ? String(seedPhone).trim() : '';
+	const safeSeedPhone = isValidSafetyPhoneInput(rawSeedPhone)
+		? normalizeContactPhoneInput(rawSeedPhone)
+		: null;
+
 	/** @type {any} */
 	let rpcFailure = null;
 
@@ -317,8 +335,8 @@ export async function issueDigitalRoadIdCodeForUser({
 			{
 				target_code: candidate,
 				owner_user_id: userId,
-				seed_full_name: maskEmailFullName(seedFullName) || null,
-				seed_phone: seedPhone ? String(seedPhone).trim() || null : null,
+				seed_full_name: safeSeedName,
+				seed_phone: safeSeedPhone,
 				max_digital_codes: cap
 			}
 		);
@@ -453,11 +471,17 @@ export async function claimRoadIdCodeForUser({
 		};
 	}
 
+	const safeClaimSeedName = maskEmailFullName(seedFullName).slice(0, 200) || null;
+	const rawClaimSeedPhone = seedPhone ? String(seedPhone).trim() : '';
+	const safeClaimSeedPhone = isValidSafetyPhoneInput(rawClaimSeedPhone)
+		? normalizeContactPhoneInput(rawClaimSeedPhone)
+		: null;
+
 	const { data: rpcData, error: rpcError } = await serviceSupabase.rpc('claim_road_id_code', {
 		target_code: code,
 		claimant_user_id: userId,
-		seed_full_name: maskEmailFullName(seedFullName) || null,
-		seed_phone: seedPhone ? String(seedPhone).trim() || null : null
+		seed_full_name: safeClaimSeedName,
+		seed_phone: safeClaimSeedPhone
 	});
 
 	if (rpcError) {
