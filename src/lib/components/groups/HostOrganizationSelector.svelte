@@ -520,7 +520,10 @@
 				disabled={!directoryGroups.length}
 				onclick={() => {
 					if (isOpen) isOpen = false;
-					else openDropdown();
+					else {
+						document.getElementById(inputId)?.focus();
+						openDropdown();
+					}
 				}}
 			>
 				<IconChevronDown class="h-4 w-4" />
@@ -558,7 +561,10 @@
 								? 'bg-surface-800 text-surface-50'
 								: 'bg-surface-950 text-surface-100 hover:bg-surface-900'}"
 							onmouseenter={() => (highlightedIndex = index)}
-							onclick={() => selectOrganization(group)}
+							onclick={() => {
+								document.getElementById(inputId)?.focus();
+								selectOrganization(group);
+							}}
 						>
 							<div class="w-full min-w-0 sm:flex-1">
 								<div class="flex min-w-0 items-start gap-2">
