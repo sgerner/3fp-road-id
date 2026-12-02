@@ -832,7 +832,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 		);
 
 		const shiftUrls = apiCalls.filter((u) => u.startsWith('/api/v1/volunteer-opportunity-shifts?'));
-		assert.equal(shiftUrls.length, 2);
+		assert.equal(shiftUrls.length, 3);
 
 		const page0Params = new URL(shiftUrls[0], 'https://3fp.org').searchParams;
 		const page1Params = new URL(shiftUrls[1], 'https://3fp.org').searchParams;
@@ -846,9 +846,14 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 		assert.equal(page1Params.get('offset'), '0');
 		assert.equal(page1Params.get('count'), 'exact');
 		assert.equal(page1Params.get('id'), `gt.${canonicalShifts[499].id}`);
+		const countParams = new URL(shiftUrls[2], 'https://3fp.org').searchParams;
+		assert.equal(countParams.get('id'), null);
+		assert.equal(countParams.get('select'), 'id');
+		assert.equal(countParams.get('limit'), '1');
+		assert.equal(countParams.get('count'), 'exact');
 
 		const shiftDbQueries = queryLog.filter((q) => q.table === 'volunteer_opportunity_shifts');
-		assert.equal(shiftDbQueries.length, 2);
+		assert.equal(shiftDbQueries.length, 3);
 		assert.deepEqual(shiftDbQueries[0].orders, [['id', true]]);
 		assert.deepEqual(shiftDbQueries[0].range, [0, 499]);
 		assert.deepEqual(shiftDbQueries[0].gtFilters, []);
@@ -908,7 +913,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 			660
 		);
 
-		// Exact 500-row boundary: 2 opportunities * 250 shifts = 500 rows -> page 0 (500 rows) + page 1 (0 rows)
+		// Exact 500-row boundary: one full page, one empty page, and a final count.
 		apiCalls.length = 0;
 		tables.volunteer_opportunities = opportunities.slice(0, 2);
 		tables.volunteer_opportunity_shifts = canonicalShifts
@@ -929,7 +934,7 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders page batched volun
 		const exact500ShiftUrls = apiCalls.filter((u) =>
 			u.startsWith('/api/v1/volunteer-opportunity-shifts?')
 		);
-		assert.equal(exact500ShiftUrls.length, 2);
+		assert.equal(exact500ShiftUrls.length, 3);
 		assert.equal(
 			exact500Bundle.opportunities[0].shifts.length + exact500Bundle.opportunities[1].shifts.length,
 			500
@@ -1043,10 +1048,10 @@ test('loadVolunteerEventBundle and detail/manage/edit loaders paginate >10,500 b
 			})
 		);
 
-		// 11,200 rows -> 22 full pages of 500 + 1 final page of 200 = 23 requests, all with offset=0
+		// 11,200 rows -> 22 full pages, one short page, and one final count.
 		const shiftUrls = apiCalls.filter((u) => u.startsWith('/api/v1/volunteer-opportunity-shifts?'));
-		assert.equal(shiftUrls.length, 23);
-		for (let pageIdx = 0; pageIdx < shiftUrls.length; pageIdx += 1) {
+		assert.equal(shiftUrls.length, 24);
+		for (let pageIdx = 0; pageIdx < shiftUrls.length - 1; pageIdx += 1) {
 			const params = new URL(shiftUrls[pageIdx], 'https://3fp.org').searchParams;
 			assert.equal(params.get('offset'), '0');
 			assert.equal(params.get('limit'), '500');
@@ -1901,7 +1906,7 @@ test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or mov
 			};
 
 			const loaded = await runRouteLoad();
-			assert.equal(shiftPageFetches, 2);
+			assert.equal(shiftPageFetches, 3);
 			const loadedTotal = loaded.opportunities.reduce(
 				(/** @type {number} */ sum, /** @type {any} */ opp) => sum + opp.shifts.length,
 				0
@@ -1914,7 +1919,7 @@ test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or mov
 		// 2. Moving an unfetched Page-1 shift behind the active `id` cursor (`id < page0CursorId`)
 		// between Page 0 and Page 1: `count=exact` detects concurrent movement and reports incomplete
 		// results (502) across bundle, detail, manage (with visible +error.svelte UI), and edit!
-		const createBehindIdCursorFetch = () => {
+		const createBehindIdCursorFetch = (insert = false) => {
 			tables.volunteer_opportunity_shifts = buildInitialShifts();
 			let shiftPageFetches = 0;
 			/** @type {typeof globalThis.fetch} */
@@ -1930,12 +1935,13 @@ test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or mov
 				if (tableParam === 'volunteer-opportunity-shifts') {
 					shiftPageFetches += 1;
 					if (shiftPageFetches === 1) {
-						// Move an unfetched Page-1 shift's id behind Page 0's cursor while keeping 660 total rows
-						tables.volunteer_opportunity_shifts[550] = {
+						const shift = {
 							...tables.volunteer_opportunity_shifts[550],
 							id: makeUuid(1),
 							starts_at: earlyRescheduledIso
 						};
+						if (insert) tables.volunteer_opportunity_shifts.push(shift);
+						else tables.volunteer_opportunity_shifts[550] = shift;
 					}
 				}
 				return response;
@@ -1979,6 +1985,19 @@ test('fetchOpportunityShiftBatch never silently omits a shift rescheduled or mov
 		);
 		const movedErrorHtml = renderErrorBoundaryHtml(manageMovedOutcome.error);
 		assert.ok(movedErrorHtml.includes('concurrent shift movement'));
+
+		await assert.rejects(
+			() =>
+				loadEdit(
+					/** @type {any} */ ({
+						params: { slug: 'live-reschedule-rodeo' },
+						fetch: createBehindIdCursorFetch(true),
+						cookies: { get: () => null },
+						url: new URL('https://3fp.org/volunteer/live-reschedule-rodeo/edit')
+					})
+				),
+			/** @param {any} err */ (err) => err?.status === 502 && err?.incomplete === true
+		);
 
 		await assert.rejects(
 			() =>

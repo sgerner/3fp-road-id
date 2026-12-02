@@ -727,11 +727,27 @@ async function fetchOpportunityShiftBatch(fetchImpl, batch, errorMode, maxShiftP
 		}
 
 		if (pageRows.length < SHIFT_PAGE_SIZE) {
-			if (pageIndex > 0 && expectedTotalRows !== null && collected.length !== expectedTotalRows) {
-				throwIncompletePaginationError(
-					errorMode,
-					'Volunteer opportunity shift pagination detected concurrent shift movement; results are incomplete.'
-				);
+			if (pageIndex > 0 && expectedTotalRows !== null) {
+				// A new ID behind the cursor is absent from all subsequent page counts.
+				const finalCount = await fetchResourcePage(
+					fetchImpl,
+					'volunteer-opportunity-shifts',
+					{
+						opportunity_id: `in.(${batch.join(',')})`,
+						select: 'id',
+						limit: 1,
+						count: 'exact'
+					},
+					errorMode
+				).catch((err) => {
+					throw markIncompletePaginationError(err);
+				});
+				if (collected.length !== expectedTotalRows || finalCount.count !== expectedTotalRows) {
+					throwIncompletePaginationError(
+						errorMode,
+						'Volunteer opportunity shift pagination detected concurrent shift movement; results are incomplete.'
+					);
+				}
 			}
 			return collected;
 		}
