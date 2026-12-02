@@ -27,6 +27,8 @@
 	 *   sponsorshipMessage?: string,
 	 *   activeSponsorshipRequest?: any,
 	 *   immediateSponsorshipMode?: boolean,
+	 *   sponsorshipWarning?: string,
+	 *   sponsorshipRetrying?: boolean,
 	 *   eventId?: string,
 	 *   currentEventTypeDescription?: string,
 	 *   opportunities?: any[],
@@ -46,6 +48,7 @@
 	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
+	 *   onRetrySponsorship?: (() => any) | undefined,
 	 *   onGroupClaimed?: (group: any) => any,
 	 *   onAddOpportunity?: () => any,
 	 *   onRemoveOpportunity?: (id: any) => any,
@@ -81,6 +84,8 @@
 		sponsorshipMessage = '',
 		activeSponsorshipRequest = null,
 		immediateSponsorshipMode = false,
+		sponsorshipWarning = '',
+		sponsorshipRetrying = false,
 		eventId = '',
 		currentEventTypeDescription = '',
 		opportunities = [],
@@ -100,6 +105,7 @@
 		onHostGroupChange = () => {},
 		onSponsorshipChange = () => {},
 		onActiveSponsorshipRequestChange = () => {},
+		onRetrySponsorship = undefined,
 		onGroupClaimed = () => {},
 		onAddOpportunity = () => {},
 		onRemoveOpportunity = () => {},
@@ -168,6 +174,34 @@
 </script>
 
 <div {id} class="min-w-0 space-y-6">
+	{#if sponsorshipWarning}
+		<div
+			class="bg-warning-500 text-surface-950 flex min-w-0 flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+			role="alert"
+		>
+			<div class="min-w-0 space-y-1">
+				<p class="m-0 font-black uppercase">
+					Event saved under personal hosting — sponsorship request not sent
+				</p>
+				<p class="m-0 text-xs font-medium">{sponsorshipWarning}</p>
+			</div>
+			{#if onRetrySponsorship && sponsorshipGroupId}
+				<button
+					type="button"
+					class="bg-surface-950 text-primary-500 hover:bg-surface-800 inline-flex min-h-11 shrink-0 items-center justify-center gap-2 px-4 py-2 text-xs font-black uppercase transition-colors disabled:opacity-60"
+					disabled={sponsorshipRetrying || saving}
+					onclick={onRetrySponsorship}
+				>
+					{#if sponsorshipRetrying}
+						<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+						<span>Retrying…</span>
+					{:else}
+						<span>Retry sponsorship request</span>
+					{/if}
+				</button>
+			{/if}
+		</div>
+	{/if}
 	<!-- ── 1. Required & Core Event Details (Upfront) ── -->
 	<section
 		id="section-event-details"

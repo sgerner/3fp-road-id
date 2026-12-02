@@ -3197,3 +3197,429 @@ test('draft sponsorship previews authorize target club managers, sanitize privat
 		/<SeoHead[\s\S]*?noindex=\{isSponsorshipPreview \|\| event\.status === 'draft' \|\| draftRestricted \|\| authRequired\}[\s\S]*?nofollow=\{isSponsorshipPreview \|\| event\.status === 'draft'\}/
 	);
 });
+
+test('post-approval write transport/5xx errors read back request before unlinking: keep link on commit-then-throw and commit-then-return-error, and skip compensation when read-back is inconclusive', async () => {
+	const db = createInMemorySponsorshipDb();
+	db.state.activity_events.push(
+		{
+			id: 'ride-commit-throw',
+			activity_type: 'ride',
+			title: 'Commit Then Throw Ride',
+			slug: 'commit-then-throw-ride',
+			status: 'published',
+			starts_at: '2026-12-20T14:00:00.000Z',
+			ends_at: '2026-12-20T16:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		},
+		{
+			id: 'ride-commit-return-err',
+			activity_type: 'ride',
+			title: 'Commit Then Return Error Ride',
+			slug: 'commit-then-return-error-ride',
+			status: 'published',
+			starts_at: '2026-12-21T14:00:00.000Z',
+			ends_at: '2026-12-21T16:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		},
+		{
+			id: 'ride-inconclusive-uncommitted',
+			activity_type: 'ride',
+			title: 'Inconclusive Uncommitted Ride',
+			slug: 'inconclusive-uncommitted-ride',
+			status: 'published',
+			starts_at: '2026-12-22T14:00:00.000Z',
+			ends_at: '2026-12-22T16:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		},
+		{
+			id: 'ride-inconclusive-committed',
+			activity_type: 'ride',
+			title: 'Inconclusive Committed Ride',
+			slug: 'inconclusive-committed-ride',
+			status: 'published',
+			starts_at: '2026-12-23T14:00:00.000Z',
+			ends_at: '2026-12-23T16:00:00.000Z',
+			timezone: 'America/Phoenix',
+			host_user_id: 'organizer-1',
+			created_by_user_id: 'organizer-1',
+			host_group_id: null,
+			contact_email: 'alex@organizer.example'
+		}
+	);
+	db.state.volunteer_events.push({
+		id: 'vol-commit-return-err',
+		title: 'Commit Then Return Error Volunteer Event',
+		slug: 'commit-then-return-error-vol',
+		status: 'published',
+		event_start: '2026-12-24T15:00:00.000Z',
+		event_end: '2026-12-24T18:00:00.000Z',
+		timezone: 'America/Phoenix',
+		host_user_id: 'organizer-1',
+		created_by_user_id: 'organizer-1',
+		host_group_id: null,
+		contact_email: 'alex@organizer.example'
+	});
+
+	const seedPending = async (
+		/** @type {'ride' | 'volunteer'} */ eventType,
+		/** @type {string} */ eventId
+	) => {
+		const res = await createOrUpdateEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'organizer-1', email: 'alex@organizer.example' },
+			eventType,
+			eventId,
+			groupId: 'group-claimed'
+		});
+		assert.equal(res.ok, true);
+		assert.ok(res.data);
+		return res.data.id;
+	};
+
+	const commitThrowReqId = await seedPending('ride', 'ride-commit-throw');
+	const commitReturnRideReqId = await seedPending('ride', 'ride-commit-return-err');
+	const commitReturnVolReqId = await seedPending('volunteer', 'vol-commit-return-err');
+	const inconclusiveUncommittedReqId = await seedPending('ride', 'ride-inconclusive-uncommitted');
+	const inconclusiveCommittedReqId = await seedPending('ride', 'ride-inconclusive-committed');
+
+	/**
+	 * Build a client that intercepts the approval write on `event_sponsorship_requests`
+	 * (optionally committing the patch into `db` before failing) and optionally faults
+	 * the subsequent post-failure read-back while counting any host-unlink updates.
+	 *
+	 * @param {{
+	 *   commitApprovalBeforeFailure: boolean,
+	 *   writeFailure: { thrown?: any, error?: any, responseStatus?: number },
+	 *   readBackFailure?: { thrown?: any, error?: any, responseStatus?: number } | null
+	 * }} spec
+	 */
+	function makePostApprovalFaultClient(spec) {
+		let sawApprovalUpdate = false;
+		let eventHostUpdates = 0;
+		let readBackAttempts = 0;
+
+		const client = {
+			/** @param {string} table */
+			from(table) {
+				if (table === 'activity_events' || table === 'volunteer_events') {
+					const realEventTable = db.client.from(table);
+					return {
+						/**
+						 * @param {any} cols
+						 * @param {any} options
+						 */
+						select: (cols, options) => realEventTable.select(cols, options),
+						/** @param {any} patch */
+						update: (patch) => {
+							eventHostUpdates += 1;
+							return realEventTable.update(patch);
+						}
+					};
+				}
+
+				if (table !== 'event_sponsorship_requests') {
+					return db.client.from(table);
+				}
+
+				const realReqTable = db.client.from(table);
+				return {
+					/**
+					 * @param {any} cols
+					 * @param {any} options
+					 */
+					select: (cols, options) => {
+						if (!sawApprovalUpdate || !spec.readBackFailure) {
+							if (sawApprovalUpdate) {
+								readBackAttempts += 1;
+							}
+							return realReqTable.select(cols, options);
+						}
+						readBackAttempts += 1;
+						const settleReadBack = () => {
+							if (spec.readBackFailure?.thrown) {
+								return Promise.reject(spec.readBackFailure.thrown);
+							}
+							return Promise.resolve({
+								data: null,
+								error: spec.readBackFailure?.error ?? null,
+								...(spec.readBackFailure?.responseStatus !== undefined
+									? { status: spec.readBackFailure.responseStatus }
+									: {})
+							});
+						};
+						const chain = {
+							eq: () => chain,
+							in: () => chain,
+							order: () => chain,
+							limit: () => chain,
+							maybeSingle: () => settleReadBack(),
+							single: () => settleReadBack(),
+							/**
+							 * @param {any} onFulfilled
+							 * @param {any} onRejected
+							 */
+							then: (onFulfilled, onRejected) => settleReadBack().then(onFulfilled, onRejected)
+						};
+						return chain;
+					},
+					/** @param {any} patch */
+					update: (patch) => {
+						sawApprovalUpdate = true;
+						const realUpdate = realReqTable.update(patch);
+						/** @type {Array<[string, any]>} */
+						const eqPairs = [];
+						const runUpdateAndFail = async () => {
+							if (spec.commitApprovalBeforeFailure) {
+								let q = realUpdate;
+								for (const [col, val] of eqPairs) {
+									q = q.eq(col, val);
+								}
+								await q.select('*').maybeSingle();
+							}
+							if (spec.writeFailure.thrown) {
+								throw spec.writeFailure.thrown;
+							}
+							return {
+								data: null,
+								error: spec.writeFailure.error,
+								...(spec.writeFailure.responseStatus !== undefined
+									? { status: spec.writeFailure.responseStatus }
+									: {})
+							};
+						};
+						const chain = {
+							/**
+							 * @param {string} col
+							 * @param {any} val
+							 */
+							eq(col, val) {
+								eqPairs.push([col, val]);
+								return chain;
+							},
+							select: () => chain,
+							maybeSingle: () => runUpdateAndFail(),
+							single: () => runUpdateAndFail()
+						};
+						return chain;
+					}
+				};
+			}
+		};
+
+		return {
+			client,
+			getEventHostUpdates: () => eventHostUpdates,
+			getReadBackAttempts: () => readBackAttempts
+		};
+	}
+
+	const origError = console.error;
+	console.error = () => {};
+
+	try {
+		// 1. commit-then-throw: approval write commits in DB, then fetch throws TypeError('fetch failed').
+		//    Read-back observes status === 'approved', keeps host_group_id = 'group-claimed' without unlinking,
+		//    invalidates group cache, notifies organizer, and returns committed 200 approval summary.
+		/** @type {any[]} */
+		const commitThrowEmails = [];
+		/** @type {any[]} */
+		const commitThrowInvalidations = [];
+		const commitThrowHarness = makePostApprovalFaultClient({
+			commitApprovalBeforeFailure: true,
+			writeFailure: { thrown: new TypeError('fetch failed') }
+		});
+		const commitThrowRes = await reviewEventSponsorshipRequestCore({
+			supabase: commitThrowHarness.client,
+			serviceSupabase: commitThrowHarness.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: commitThrowReqId,
+			decision: 'approve',
+			decisionNote: 'See you on Saturday!',
+			sendEmailFn: async (payload) => commitThrowEmails.push(payload),
+			invalidateGroupCacheFn: (target) => commitThrowInvalidations.push(target)
+		});
+		assert.equal(commitThrowRes.ok, true);
+		assert.equal(commitThrowRes.status, 200);
+		assert.equal(commitThrowRes.data?.status, 'approved');
+		assert.equal(commitThrowRes.data?.decisionNote, 'See you on Saturday!');
+		assert.equal(commitThrowHarness.getReadBackAttempts(), 1);
+		assert.equal(
+			commitThrowHarness.getEventHostUpdates(),
+			1,
+			'must only attach host_group_id once and never unlink when approval committed'
+		);
+		assert.equal(
+			db.state.activity_events.find((e) => e.id === 'ride-commit-throw')?.host_group_id,
+			'group-claimed'
+		);
+		assert.equal(
+			db.state.event_sponsorship_requests.find((r) => r.id === commitThrowReqId)?.status,
+			'approved'
+		);
+		assert.deepEqual(commitThrowInvalidations, [
+			{ groupId: 'group-claimed', slug: 'desert-wheelmen' }
+		]);
+		assert.equal(commitThrowEmails.length, 1);
+
+		// 2. commit-then-return-error (ride + volunteer): approval write commits in DB, then returns 5xx/transport error.
+		//    Read-back observes status === 'approved' and keeps host_group_id on both ride and volunteer events.
+		/** @type {any[]} */
+		const commitReturnEmails = [];
+		/** @type {any[]} */
+		const commitReturnInvalidations = [];
+		const commitReturnRideHarness = makePostApprovalFaultClient({
+			commitApprovalBeforeFailure: true,
+			writeFailure: {
+				error: { code: '57014', message: 'canceling statement due to statement timeout' },
+				responseStatus: 500
+			}
+		});
+		const commitReturnRideRes = await reviewEventSponsorshipRequestCore({
+			supabase: commitReturnRideHarness.client,
+			serviceSupabase: commitReturnRideHarness.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: commitReturnRideReqId,
+			decision: 'approve',
+			sendEmailFn: async (payload) => commitReturnEmails.push(payload),
+			invalidateGroupCacheFn: (target) => commitReturnInvalidations.push(target)
+		});
+		assert.equal(commitReturnRideRes.ok, true);
+		assert.equal(commitReturnRideRes.status, 200);
+		assert.equal(commitReturnRideRes.data?.status, 'approved');
+		assert.equal(commitReturnRideHarness.getReadBackAttempts(), 1);
+		assert.equal(commitReturnRideHarness.getEventHostUpdates(), 1);
+		assert.equal(
+			db.state.activity_events.find((e) => e.id === 'ride-commit-return-err')?.host_group_id,
+			'group-claimed'
+		);
+
+		const commitReturnVolHarness = makePostApprovalFaultClient({
+			commitApprovalBeforeFailure: true,
+			writeFailure: {
+				error: { code: '', message: 'TypeError: fetch failed', details: 'TypeError: fetch failed' },
+				responseStatus: 0
+			}
+		});
+		const commitReturnVolRes = await reviewEventSponsorshipRequestCore({
+			supabase: commitReturnVolHarness.client,
+			serviceSupabase: commitReturnVolHarness.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: commitReturnVolReqId,
+			decision: 'approve',
+			sendEmailFn: async (payload) => commitReturnEmails.push(payload),
+			invalidateGroupCacheFn: (target) => commitReturnInvalidations.push(target)
+		});
+		assert.equal(commitReturnVolRes.ok, true);
+		assert.equal(commitReturnVolRes.status, 200);
+		assert.equal(commitReturnVolRes.data?.status, 'approved');
+		assert.equal(commitReturnVolHarness.getReadBackAttempts(), 1);
+		assert.equal(commitReturnVolHarness.getEventHostUpdates(), 1);
+		assert.equal(
+			db.state.volunteer_events.find((e) => e.id === 'vol-commit-return-err')?.host_group_id,
+			'group-claimed'
+		);
+		assert.equal(commitReturnInvalidations.length, 2);
+		assert.equal(commitReturnEmails.length, 2);
+
+		// 3. Inconclusive read-back (both thrown and returned read-back failure) returns retryable 5xx
+		//    WITHOUT compensation (host_group_id remains 'group-claimed').
+		const inconclusiveThrownHarness = makePostApprovalFaultClient({
+			commitApprovalBeforeFailure: false,
+			writeFailure: { thrown: new TypeError('fetch failed') },
+			readBackFailure: { thrown: new TypeError('fetch failed') }
+		});
+		const inconclusiveThrownRes = await reviewEventSponsorshipRequestCore({
+			supabase: inconclusiveThrownHarness.client,
+			serviceSupabase: inconclusiveThrownHarness.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: inconclusiveUncommittedReqId,
+			decision: 'approve'
+		});
+		assert.equal(inconclusiveThrownRes.ok, false);
+		assert.equal(inconclusiveThrownRes.status, 503);
+		assert.equal(inconclusiveThrownHarness.getReadBackAttempts(), 1);
+		assert.equal(
+			inconclusiveThrownHarness.getEventHostUpdates(),
+			1,
+			'must NOT compensate host_group_id when read-back is inconclusive'
+		);
+		assert.equal(
+			db.state.activity_events.find((e) => e.id === 'ride-inconclusive-uncommitted')?.host_group_id,
+			'group-claimed'
+		);
+
+		// Once transport recovers, retrying the uncommitted request adopts the existing link and completes approval cleanly.
+		const recoveredApproveRes = await reviewEventSponsorshipRequestCore({
+			supabase: db.client,
+			serviceSupabase: db.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: inconclusiveUncommittedReqId,
+			decision: 'approve'
+		});
+		assert.equal(recoveredApproveRes.ok, true);
+		assert.equal(recoveredApproveRes.status, 200);
+		assert.equal(
+			db.state.activity_events.find((e) => e.id === 'ride-inconclusive-uncommitted')?.host_group_id,
+			'group-claimed'
+		);
+		assert.equal(
+			db.state.event_sponsorship_requests.find((r) => r.id === inconclusiveUncommittedReqId)
+				?.status,
+			'approved'
+		);
+
+		// Returned error on approval write + returned error on read-back when approval HAD committed:
+		// returns retryable 502 without unlinking host_group_id, preserving the committed link!
+		const inconclusiveReturnedHarness = makePostApprovalFaultClient({
+			commitApprovalBeforeFailure: true,
+			writeFailure: {
+				error: { code: '', message: 'Upstream gateway failure' },
+				responseStatus: 502
+			},
+			readBackFailure: {
+				error: { code: '08006', message: 'connection failure' },
+				responseStatus: 503
+			}
+		});
+		const inconclusiveReturnedRes = await reviewEventSponsorshipRequestCore({
+			supabase: inconclusiveReturnedHarness.client,
+			serviceSupabase: inconclusiveReturnedHarness.client,
+			user: { id: 'club-owner-1' },
+			groupSlug: 'desert-wheelmen',
+			requestId: inconclusiveCommittedReqId,
+			decision: 'approve'
+		});
+		assert.equal(inconclusiveReturnedRes.ok, false);
+		assert.equal(inconclusiveReturnedRes.status, 502);
+		assert.equal(inconclusiveReturnedHarness.getReadBackAttempts(), 1);
+		assert.equal(inconclusiveReturnedHarness.getEventHostUpdates(), 1);
+		assert.equal(
+			db.state.activity_events.find((e) => e.id === 'ride-inconclusive-committed')?.host_group_id,
+			'group-claimed'
+		);
+		assert.equal(
+			db.state.event_sponsorship_requests.find((r) => r.id === inconclusiveCommittedReqId)?.status,
+			'approved'
+		);
+	} finally {
+		console.error = origError;
+	}
+});

@@ -195,3 +195,27 @@ test('loadHostGroupDirectoryCore grants site admin management only when allowSit
 	});
 	assert.equal(volunteerDirectory.hostGroups[0].status, HOST_GROUP_STATUS.MANAGED);
 });
+
+test('loadHostGroupDirectoryCore returns empty hostGroups without querying groups or memberships when userId is null', async () => {
+	let tableReads = 0;
+	const strictSupabase = {
+		from(table) {
+			tableReads += 1;
+			throw new Error(`Unexpected query to ${table} for logged-out session`);
+		}
+	};
+
+	const anonymousResult = await loadHostGroupDirectoryCore({
+		supabase: strictSupabase,
+		serviceSupabase: strictSupabase,
+		userId: null,
+		allowSiteAdmin: true
+	});
+
+	assert.equal(tableReads, 0);
+	assert.deepEqual(anonymousResult, {
+		hostGroups: [],
+		managedGroupIds: [],
+		isAdmin: false
+	});
+});
