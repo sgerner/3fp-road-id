@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import http from 'node:http';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
-import { chromium } from 'playwright';
 import { compile } from 'svelte/compiler';
 import { createServer as createViteServer } from 'vite';
-import { runAssistantTurn } from './assistantCore.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 const RIDE_PAGE_PATH = resolve(ROOT_DIR, 'src/routes/ride/[slug]/+page.svelte');
@@ -57,9 +55,7 @@ let vite = null;
 let viteCacheDir = null;
 
 before(async () => {
-	const cacheParent = resolve(ROOT_DIR, '.cache');
-	mkdirSync(cacheParent, { recursive: true });
-	viteCacheDir = mkdtempSync(resolve(cacheParent, 'vite-ride-detail-test-'));
+	viteCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-detail-test-'));
 
 	/** @type {Record<string, string>} */
 	const virtualModules = {
@@ -70,68 +66,23 @@ before(async () => {
 				data: {}
 			};
 		`,
-		'$app/env': `export const browser = typeof window !== 'undefined'; export const dev = false;`,
-		'$app/env/public': `
-			export const PUBLIC_TURNSTILE_SITE_KEY = '';
-			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
-			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
-			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
-			export const PUBLIC_URL_BASE = 'https://3fp.org';
-		`,
-		'$app/environment': `export const browser = typeof window !== 'undefined'; export const dev = false; export const building = false; export const version = 'test';`,
+		'$app/env': `export const browser = false; export const dev = false;`,
+		'$app/environment': `export const browser = false; export const dev = false;`,
 		'$app/navigation': `
 			export const goto = async () => {};
-			export const invalidate = async () => {};
 			export const invalidateAll = async () => {};
 			export const refreshAll = async () => {};
-			export const afterNavigate = () => {};
-			export const beforeNavigate = () => {};
-		`,
-		'virtual:RideDetailAssistantHost.svelte': `
-			<script>
-				import GlobalAssistant from '/src/lib/components/ai/GlobalAssistant.svelte';
-				import RidePage from '/src/routes/ride/[slug]/+page.svelte';
-				import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
-
-				let { data, pathname = '/ride/dawn-to-dusk' } = $props();
-				const assistantContext = setAssistantContext();
-				assistantContext.setPathname(pathname);
-			</script>
-			<RidePage {data} />
-			<GlobalAssistant {pathname} />
-		`,
-		'virtual:ride-assistant-entry': `
-			import { mount } from 'svelte';
-			import Host from 'virtual:RideDetailAssistantHost.svelte';
-
-			try {
-				mount(Host, {
-					target: document.getElementById('app'),
-					props: {
-						data: window.__RIDE_FIXTURE_DATA,
-						pathname: '/ride/dawn-to-dusk'
-					}
-				});
-				window.__RIDE_HOST_MOUNTED = true;
-			} catch (err) {
-				window.__RIDE_BOOT_ERROR = String(err?.stack || err);
-				window.__RIDE_HOST_MOUNTED = true;
-			}
 		`
 	};
 
 	vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir: viteCacheDir,
-		publicDir: resolve(ROOT_DIR, 'static'),
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
 		optimizeDeps: {
-			entries: [
-				'src/routes/ride/[slug]/+page.svelte',
-				'src/lib/components/ai/GlobalAssistant.svelte'
-			]
+			noDiscovery: true
 		},
 		resolve: {
 			alias: {
@@ -694,268 +645,4 @@ test('SSR treats map coordinates as a pair and falls back to both series coordin
 		classTokens(el.attribs?.class).has('accessible-map-shell')
 	);
 	assert.equal(overriddenMaps.length, 0);
-});
-
-async function launchChromiumForRideTest() {
-	const launchArgs = [
-		'--no-sandbox',
-		'--disable-setuid-sandbox',
-		'--disable-gpu',
-		'--disable-dev-shm-usage',
-		'--disable-webgl',
-		'--disable-webgl2'
-	];
-	try {
-		return await chromium.launch({ headless: true, args: launchArgs });
-	} catch {
-		const executablePath = [
-			'/usr/bin/google-chrome',
-			'/usr/bin/google-chrome-stable',
-			'/usr/bin/chromium',
-			'/usr/bin/chromium-browser'
-		].find((candidate) => existsSync(candidate));
-		if (!executablePath) return null;
-		return chromium.launch({ headless: true, executablePath, args: launchArgs });
-	}
-}
-
-test('selecting a later occurrence on /ride/[slug] forwards selectedOccurrenceId from GlobalAssistant and grounds the assistant reply in that occurrence', async (t) => {
-	const viteServer = vite;
-	assert.ok(viteServer, 'Vite server must be initialized');
-	let browser = await launchChromiumForRideTest();
-	if (!browser) {
-		t.skip('No Chromium executable available');
-		return;
-	}
-
-	const firstStart = '2027-01-09T01:30:00.000Z';
-	const firstEnd = '2027-01-09T03:00:00.000Z';
-	const laterStart = '2027-01-16T01:30:00.000Z';
-	const laterEnd = '2027-01-16T03:00:00.000Z';
-
-	const pageData = buildRidePageData({
-		slug: 'dawn-to-dusk',
-		occurrences: [
-			{
-				id: 'occ-1',
-				status: 'scheduled',
-				starts_at: firstStart,
-				ends_at: firstEnd,
-				timezone: 'America/Phoenix',
-				start_location_name: 'Tempe Beach Park',
-				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
-				start_latitude: 33.4323,
-				start_longitude: -111.9428,
-				rsvps: []
-			},
-			{
-				id: 'occ-2',
-				status: 'scheduled',
-				starts_at: laterStart,
-				ends_at: laterEnd,
-				timezone: 'America/Phoenix',
-				title_override: 'Holiday Lights Canal Cruise',
-				start_location_name: 'Papago Park Ramada',
-				start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
-				start_latitude: 33.4596,
-				start_longitude: -111.9487,
-				rsvps: []
-			}
-		]
-	});
-
-	/** @type {Array<Record<string, any>>} */
-	const assistantRequests = [];
-	const rideDbFixture = {
-		from(table) {
-			const rows =
-				table === 'activity_events'
-					? [
-							{
-								...pageData.ride.activity,
-								activity_type: 'ride',
-								status: 'published',
-								upcoming_occurrences: pageData.ride.occurrences
-							}
-						]
-					: table === 'ride_details'
-						? [{ activity_event_id: 'act-1', is_no_drop: true }]
-						: [];
-			const builder = {
-				select() {
-					return builder;
-				},
-				eq() {
-					return builder;
-				},
-				maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
-				then: (onFulfilled, onRejected) =>
-					Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected)
-			};
-			return builder;
-		}
-	};
-
-	const server = http.createServer(async (req, res) => {
-		try {
-			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (req.method === 'POST' && url.pathname === '/api/ai/assistant') {
-				let raw = '';
-				for await (const chunk of req) raw += chunk;
-				const parsed = JSON.parse(raw || '{}');
-				assistantRequests.push(parsed);
-				const turn = await runAssistantTurn({
-					supabase: rideDbFixture,
-					pathname: parsed.pathname || null,
-					selectedOccurrenceId: parsed.selectedOccurrenceId || null,
-					messages: parsed.messages || [],
-					aiModelOverride: null,
-					now: new Date('2027-01-01T00:00:00.000Z')
-				});
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(
-					JSON.stringify({
-						mode: 'discover',
-						reply: turn.reply,
-						followUpQuestion: turn.followUpQuestion || null,
-						recommendations: turn.recommendations,
-						navigationTarget: turn.navigationTarget,
-						context: turn.context
-					})
-				);
-				return;
-			}
-			if (url.pathname === '/ride/dawn-to-dusk') {
-				const serialized = JSON.stringify(pageData).replace(/</g, '\\u003c');
-				const html = await viteServer.transformIndexHtml(
-					'/ride/dawn-to-dusk',
-					`<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," /></head><body><div id="app"></div><script>window.__RIDE_FIXTURE_DATA = ${serialized};</script><script type="module" src="/@id/__x00__virtual:ride-assistant-entry"></script></body></html>`
-				);
-				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-				res.end(html);
-				return;
-			}
-			viteServer.middlewares(req, res);
-		} catch (err) {
-			res.writeHead(500);
-			res.end(String(err));
-		}
-	});
-
-	await new Promise((/** @type {(value?: void) => void} */ resolveListen) =>
-		server.listen(0, '127.0.0.1', () => resolveListen())
-	);
-	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
-
-	/** @type {import('playwright').BrowserContext | null} */
-	let context = null;
-	try {
-		context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		/** @type {import('playwright').Page | null} */
-		let page = null;
-		/** @type {unknown} */
-		let lastGotoError = null;
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			/** @type {import('playwright').Page | null} */
-			let candidate = null;
-			try {
-				if (!context) {
-					context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-				}
-				candidate = await context.newPage();
-				candidate.setDefaultTimeout(20000);
-				let sawOutdatedOptimizeDep = false;
-				/** @type {(err: Error) => void} */
-				let rejectOutdatedOptimizeDep = () => {};
-				const outdatedOptimizeDepPromise = new Promise((_, reject) => {
-					rejectOutdatedOptimizeDep = reject;
-				});
-				outdatedOptimizeDepPromise.catch(() => {});
-				candidate.on('response', (res) => {
-					if (res.status() === 504) {
-						sawOutdatedOptimizeDep = true;
-						rejectOutdatedOptimizeDep(new Error(`Outdated Optimize Dep (504) for ${res.url()}`));
-					}
-				});
-				await candidate.goto(`http://127.0.0.1:${address.port}/ride/dawn-to-dusk`, {
-					waitUntil: 'domcontentloaded'
-				});
-				if (sawOutdatedOptimizeDep) {
-					await viteServer.waitForRequestsIdle?.().catch?.(() => {});
-					await candidate.close().catch(() => {});
-					continue;
-				}
-				await Promise.race([
-					candidate.waitForFunction(
-						() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED),
-						undefined,
-						{ timeout: 20000 }
-					),
-					outdatedOptimizeDepPromise
-				]);
-				page = candidate;
-				break;
-			} catch (err) {
-				lastGotoError = err;
-				const msg = String(/** @type {any} */ (err)?.message || err);
-				await viteServer.waitForRequestsIdle?.().catch?.(() => {});
-				if (candidate) await candidate.close().catch(() => {});
-				if (
-					attempt < 2 &&
-					(msg.includes('Page crashed') ||
-						msg.includes('Target closed') ||
-						msg.includes('Browser has been closed'))
-				) {
-					if (context) await context.close().catch(() => {});
-					context = null;
-					await browser.close().catch(() => {});
-					const relaunched = await launchChromiumForRideTest();
-					if (relaunched) browser = relaunched;
-				}
-			}
-		}
-		if (!page) {
-			throw lastGotoError || new Error('Failed to mount ride detail fixture page');
-		}
-		const bootError = await page.evaluate(() => /** @type {any} */ (window).__RIDE_BOOT_ERROR);
-		assert.equal(bootError, undefined, `Unexpected client mount error: ${bootError}`);
-
-		// Click the second upcoming occurrence button ("Papago Park Ramada")
-		const laterButton = page
-			.locator('section[aria-labelledby="occurrences-heading"] button[aria-pressed]')
-			.nth(1);
-		await laterButton.click();
-		await page.waitForFunction(() => {
-			const buttons = document.querySelectorAll(
-				'section[aria-labelledby="occurrences-heading"] button[aria-pressed]'
-			);
-			return buttons[1]?.getAttribute('aria-pressed') === 'true';
-		});
-
-		// Open GlobalAssistant and ask about the ride's date and meetup
-		await page.locator('.assistant-lane-root button').click();
-		const dialog = page.getByRole('dialog', { name: '3FP assistant' });
-		await dialog.locator('textarea').fill('When and where does this ride meet?');
-		await dialog.getByRole('button', { name: /send message/i }).click();
-
-		await page.waitForFunction(
-			() => document.body.innerText.includes('Selected ride starts Jan 15, 2027'),
-			undefined,
-			{ timeout: 10000 }
-		);
-
-		assert.equal(assistantRequests.length, 1);
-		assert.equal(assistantRequests[0].pathname, '/ride/dawn-to-dusk');
-		assert.equal(assistantRequests[0].selectedOccurrenceId, 'occ-2');
-
-		const dialogText = await dialog.innerText();
-		assert.match(dialogText, /Selected ride starts Jan 15, 2027/);
-		assert.match(dialogText, /Papago Park Ramada, 625 N Galvin Pkwy, Phoenix, AZ/);
-		assert.doesNotMatch(dialogText, /Tempe Beach Park/);
-	} finally {
-		if (context) await context.close().catch(() => {});
-		await browser.close().catch(() => {});
-		server.closeAllConnections?.();
-		await new Promise((resolveClose) => server.close(resolveClose));
-	}
 });

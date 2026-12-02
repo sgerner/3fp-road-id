@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { chromium } from 'playwright';
+import { build as buildVite } from 'vite';
 import {
 	capCurrentPageContextText,
 	MAX_CURRENT_PAGE_CONTEXT_CHARS,
@@ -9,6 +16,8 @@ import {
 } from './assistantPageContext.js';
 import { persistLearnedAssistantContext, runAssistantTurn } from './assistantCore.js';
 import { SAFETY_REPORT_FALLBACK_ID, shouldSkipArticleFeedbackInsert } from './learnCatalog.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
 /**
  * @param {Record<string, any[]>} fixtures
@@ -1213,5 +1222,479 @@ test('selectedOccurrenceId grounds a later selected ride occurrence in both mode
 		assert.match(fallbackCtx.text, /Next scheduled ride start: Dec 11, 2026/);
 		assert.match(fallbackCtx.summary, /Next scheduled ride starts Dec 11, 2026/);
 		assert.match(fallbackCtx.summary, /Papago Park Ramada 1/);
+	}
+});
+
+/** @type {Record<string, string>} */
+const RIDE_TEST_VIRTUAL_MODULES = {
+	'$app/state': `
+		export const page = {
+			url: new URL('https://3fp.org/ride/dawn-to-dusk'),
+			params: { slug: 'dawn-to-dusk' },
+			data: {}
+		};
+	`,
+	'$app/env': `export const browser = typeof window !== 'undefined'; export const dev = false;`,
+	'$app/env/public': `
+		export const PUBLIC_TURNSTILE_SITE_KEY = '';
+		export const PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+		export const PUBLIC_SUPABASE_URL = 'http://127.0.0.1:9';
+		export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+		export const PUBLIC_URL_BASE = 'https://3fp.org';
+	`,
+	'$app/environment': `export const browser = typeof window !== 'undefined'; export const dev = false; export const building = false; export const version = 'test';`,
+	'$app/navigation': `
+		export const goto = async () => {};
+		export const invalidate = async () => {};
+		export const invalidateAll = async () => {};
+		export const refreshAll = async () => {};
+		export const afterNavigate = () => {};
+		export const beforeNavigate = () => {};
+	`,
+	'virtual:RideDetailAssistantHost.svelte': `
+		<script>
+			import GlobalAssistant from '/src/lib/components/ai/GlobalAssistant.svelte';
+			import RidePage from '/src/routes/ride/[slug]/+page.svelte';
+			import { setAssistantContext } from '/src/lib/ai/assistantContext.svelte.js';
+
+			let { data, pathname = '/ride/dawn-to-dusk' } = $props();
+			const assistantContext = setAssistantContext();
+			assistantContext.setPathname(pathname);
+		</script>
+		<RidePage {data} />
+		<GlobalAssistant {pathname} />
+	`,
+	'virtual:ride-assistant-entry': `
+		import { mount } from 'svelte';
+		import Host from 'virtual:RideDetailAssistantHost.svelte';
+
+		try {
+			mount(Host, {
+				target: document.getElementById('app'),
+				props: {
+					data: window.__RIDE_FIXTURE_DATA,
+					pathname: '/ride/dawn-to-dusk'
+				}
+			});
+			window.__RIDE_HOST_MOUNTED = true;
+		} catch (err) {
+			window.__RIDE_BOOT_ERROR = String(err?.stack || err);
+			window.__RIDE_HOST_MOUNTED = true;
+		}
+	`
+};
+
+function createRideVirtualPlugin() {
+	return {
+		name: 'ride-detail-assistant-test-virtuals',
+		/** @param {string} id */
+		resolveId(id) {
+			if (id in RIDE_TEST_VIRTUAL_MODULES) return `\0${id}`;
+			return null;
+		},
+		/** @param {string} id */
+		load(id) {
+			if (id.startsWith('\0')) {
+				const key = id.slice(1);
+				if (key in RIDE_TEST_VIRTUAL_MODULES) return RIDE_TEST_VIRTUAL_MODULES[key];
+			}
+			return null;
+		}
+	};
+}
+
+function findCachedPlaywrightShells() {
+	/** @type {string[]} */
+	const cacheDirs = [];
+	if (process.env.PLAYWRIGHT_BROWSERS_PATH) {
+		cacheDirs.push(process.env.PLAYWRIGHT_BROWSERS_PATH);
+	}
+	cacheDirs.push(join(homedir(), '.cache/ms-playwright'));
+
+	/** @type {string[]} */
+	const paths = [];
+	for (const baseDir of cacheDirs) {
+		if (!baseDir || !existsSync(baseDir)) continue;
+		try {
+			const entries = readdirSync(baseDir).sort().reverse();
+			for (const entry of entries) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					paths.push(join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell'));
+				} else if (entry.startsWith('chromium-')) {
+					paths.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+					paths.push(join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		} catch {
+			// Ignore unreadable cache dirs and fall through to system browsers.
+		}
+	}
+	return paths;
+}
+
+async function launchChromiumForRideTest() {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
+	try {
+		return await chromium.launch({ headless: true, args: launchArgs });
+	} catch {
+		const executablePath = [
+			...findCachedPlaywrightShells(),
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		].find((candidate) => existsSync(candidate));
+		if (!executablePath) return null;
+		return chromium.launch({ headless: true, executablePath, args: launchArgs });
+	}
+}
+
+async function buildRideAssistantClientBundle() {
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'vite-ride-assistant-client-'));
+	try {
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [createRideVirtualPlugin(), svelte({ preprocess: vitePreprocess() })],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-assistant-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-harness.js',
+						assetFileNames: 'ride-harness.[ext]'
+					}
+				}
+			}
+		});
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		/** @type {Map<string, { body: string | Uint8Array, contentType: string }>} */
+		const assets = new Map();
+		for (const item of outputs) {
+			if (item.type === 'chunk') {
+				assets.set(`/${item.fileName}`, {
+					body: item.code,
+					contentType: 'application/javascript; charset=utf-8'
+				});
+			} else if (item.type === 'asset') {
+				const ext = item.fileName.split('.').pop()?.toLowerCase();
+				const contentType = ext === 'css' ? 'text/css; charset=utf-8' : 'application/octet-stream';
+				assets.set(`/${item.fileName}`, {
+					body: typeof item.source === 'string' ? item.source : Buffer.from(item.source),
+					contentType
+				});
+			}
+		}
+		return assets;
+	} finally {
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * @param {{
+ *   slug?: string;
+ *   occurrences: Array<Record<string, any>>;
+ * }} options
+ */
+function buildRideAssistantPageData({ slug = 'dawn-to-dusk', occurrences }) {
+	const firstOcc = occurrences[0] || {};
+	return {
+		ride: {
+			activity: {
+				id: 'act-1',
+				slug,
+				title: 'Dawn to Dusk Social Roll',
+				summary: 'Easy desert cruise at sunrise.',
+				description: 'Bring lights and water for https://3fp.org/safety.',
+				timezone: 'America/Phoenix',
+				starts_at: firstOcc.starts_at,
+				ends_at: firstOcc.ends_at,
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				start_latitude: 33.4323,
+				start_longitude: -111.9428,
+				host_user_id: null,
+				host_group_id: null,
+				group: null
+			},
+			rideDetails: {
+				estimated_distance_miles: null,
+				estimated_duration_minutes: null,
+				elevation_gain_feet: null,
+				is_no_drop: true,
+				pace_notes: null,
+				surface_types: [],
+				bike_suitability: [],
+				accessibility_notes: null,
+				participant_visibility: 'public',
+				image_urls: []
+			},
+			difficultyLevels: [{ name: 'Casual' }],
+			ridingDisciplines: [{ name: 'Road' }],
+			recurrenceRule: null,
+			occurrences
+		},
+		currentUser: null,
+		canManage: false
+	};
+}
+
+test('selecting a later occurrence on /ride/[slug] forwards selectedOccurrenceId from GlobalAssistant and grounds the assistant reply in that occurrence', async (t) => {
+	let browser = await launchChromiumForRideTest();
+	if (!browser) {
+		t.skip('No Chromium executable available');
+		return;
+	}
+
+	const bundleAssets = await buildRideAssistantClientBundle();
+	assert.ok(bundleAssets.has('/ride-harness.js'), 'Expected bundled ride-harness.js chunk');
+	const cssLinks = [...bundleAssets.keys()]
+		.filter((assetPath) => assetPath.endsWith('.css'))
+		.map((assetPath) => `<link rel="stylesheet" href="${assetPath}" />`)
+		.join('');
+
+	const firstStart = '2027-01-09T01:30:00.000Z';
+	const firstEnd = '2027-01-09T03:00:00.000Z';
+	const laterStart = '2027-01-16T01:30:00.000Z';
+	const laterEnd = '2027-01-16T03:00:00.000Z';
+
+	const pageData = buildRideAssistantPageData({
+		slug: 'dawn-to-dusk',
+		occurrences: [
+			{
+				id: 'occ-1',
+				status: 'scheduled',
+				starts_at: firstStart,
+				ends_at: firstEnd,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				start_latitude: 33.4323,
+				start_longitude: -111.9428,
+				rsvps: []
+			},
+			{
+				id: 'occ-2',
+				status: 'scheduled',
+				starts_at: laterStart,
+				ends_at: laterEnd,
+				timezone: 'America/Phoenix',
+				title_override: 'Holiday Lights Canal Cruise',
+				start_location_name: 'Papago Park Ramada',
+				start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+				start_latitude: 33.4596,
+				start_longitude: -111.9487,
+				rsvps: []
+			}
+		]
+	});
+
+	/** @type {Array<Record<string, any>>} */
+	const assistantRequests = [];
+	const rideDbFixture = {
+		/** @param {string} table */
+		from(table) {
+			const rows =
+				table === 'activity_events'
+					? [
+							{
+								...pageData.ride.activity,
+								activity_type: 'ride',
+								status: 'published',
+								upcoming_occurrences: pageData.ride.occurrences
+							}
+						]
+					: table === 'ride_details'
+						? [{ activity_event_id: 'act-1', is_no_drop: true }]
+						: [];
+			const builder = {
+				select() {
+					return builder;
+				},
+				eq() {
+					return builder;
+				},
+				maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+				/**
+				 * @param {any} onFulfilled
+				 * @param {any} onRejected
+				 */
+				then: (onFulfilled, onRejected) =>
+					Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected)
+			};
+			return builder;
+		}
+	};
+
+	const server = http.createServer(async (req, res) => {
+		try {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (req.method === 'POST' && url.pathname === '/api/ai/assistant') {
+				let raw = '';
+				for await (const chunk of req) raw += chunk;
+				const parsed = JSON.parse(raw || '{}');
+				assistantRequests.push(parsed);
+				const turn = await runAssistantTurn({
+					supabase: rideDbFixture,
+					pathname: parsed.pathname || null,
+					selectedOccurrenceId: parsed.selectedOccurrenceId || null,
+					messages: parsed.messages || [],
+					aiModelOverride: null,
+					now: new Date('2027-01-01T00:00:00.000Z')
+				});
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						mode: 'discover',
+						reply: turn.reply,
+						followUpQuestion: turn.followUpQuestion || null,
+						recommendations: turn.recommendations,
+						navigationTarget: turn.navigationTarget,
+						context: turn.context
+					})
+				);
+				return;
+			}
+			const bundled = bundleAssets.get(url.pathname);
+			if (bundled) {
+				res.writeHead(200, { 'content-type': bundled.contentType });
+				res.end(bundled.body);
+				return;
+			}
+			if (url.pathname === '/ride/dawn-to-dusk') {
+				const serialized = JSON.stringify(pageData).replace(/</g, '\\u003c');
+				const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," />${cssLinks}</head><body><div id="app"></div><script>window.__RIDE_FIXTURE_DATA = ${serialized};</script><script type="module" src="/ride-harness.js"></script></body></html>`;
+				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				res.end(html);
+				return;
+			}
+			res.writeHead(204);
+			res.end();
+		} catch (err) {
+			res.writeHead(500);
+			res.end(String(err));
+		}
+	});
+
+	await new Promise((/** @type {(value?: void) => void} */ resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen())
+	);
+	const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+
+	/** @type {import('playwright').BrowserContext | null} */
+	let context = null;
+	try {
+		context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		/** @type {import('playwright').Page | null} */
+		let page = null;
+		/** @type {unknown} */
+		let lastGotoError = null;
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			/** @type {import('playwright').Page | null} */
+			let candidate = null;
+			try {
+				if (!context) {
+					context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+					await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+				}
+				candidate = await context.newPage();
+				candidate.setDefaultTimeout(20000);
+				await candidate.goto(`http://127.0.0.1:${address.port}/ride/dawn-to-dusk`, {
+					waitUntil: 'domcontentloaded'
+				});
+				await candidate.waitForFunction(
+					() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED),
+					undefined,
+					{ timeout: 20000 }
+				);
+				page = candidate;
+				break;
+			} catch (err) {
+				lastGotoError = err;
+				const msg = String(/** @type {any} */ (err)?.message || err);
+				if (candidate) await candidate.close().catch(() => {});
+				if (
+					attempt < 2 &&
+					(msg.includes('Page crashed') ||
+						msg.includes('Target closed') ||
+						msg.includes('Browser has been closed'))
+				) {
+					if (context) await context.close().catch(() => {});
+					context = null;
+					await browser.close().catch(() => {});
+					const relaunched = await launchChromiumForRideTest();
+					if (relaunched) browser = relaunched;
+				}
+			}
+		}
+		if (!page) {
+			throw lastGotoError || new Error('Failed to mount ride detail fixture page');
+		}
+		const bootError = await page.evaluate(() => /** @type {any} */ (window).__RIDE_BOOT_ERROR);
+		assert.equal(bootError, undefined, `Unexpected client mount error: ${bootError}`);
+
+		// Click the second upcoming occurrence button ("Papago Park Ramada")
+		const laterButton = page
+			.locator('section[aria-labelledby="occurrences-heading"] button[aria-pressed]')
+			.nth(1);
+		await laterButton.click();
+		await page.waitForFunction(() => {
+			const buttons = document.querySelectorAll(
+				'section[aria-labelledby="occurrences-heading"] button[aria-pressed]'
+			);
+			return buttons[1]?.getAttribute('aria-pressed') === 'true';
+		});
+
+		// Open GlobalAssistant and ask about the ride's date and meetup
+		await page.locator('.assistant-lane-root button').click();
+		const dialog = page.getByRole('dialog', { name: '3FP assistant' });
+		await dialog.locator('textarea').fill('When and where does this ride meet?');
+		await dialog.getByRole('button', { name: /send message/i }).click();
+
+		await page.waitForFunction(
+			() => document.body.innerText.includes('Selected ride starts Jan 15, 2027'),
+			undefined,
+			{ timeout: 10000 }
+		);
+
+		assert.equal(assistantRequests.length, 1);
+		assert.equal(assistantRequests[0].pathname, '/ride/dawn-to-dusk');
+		assert.equal(assistantRequests[0].selectedOccurrenceId, 'occ-2');
+
+		const dialogText = await dialog.innerText();
+		assert.match(dialogText, /Selected ride starts Jan 15, 2027/);
+		assert.match(dialogText, /Papago Park Ramada, 625 N Galvin Pkwy, Phoenix, AZ/);
+		assert.doesNotMatch(dialogText, /Tempe Beach Park/);
+	} finally {
+		if (context) await context.close().catch(() => {});
+		await browser.close().catch(() => {});
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(resolveClose));
 	}
 });
