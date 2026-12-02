@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { buildOpenAiResponseBody, OPENAI_GPT_6_LUNA_MODEL } from './ai/openai.js';
 import {
 	extractReconciliationStatement,
@@ -8,6 +11,24 @@ import {
 	RECONCILIATION_AI_LIMITS,
 	suggestReconciliationResolutions
 } from './groupAccountingReconciliationAi.js';
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon";'
+			};
+		}
+		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
+			return nextResolve(
+				pathToFileURL(path.resolve('src/lib', `${specifier.slice(5)}.js`)).href,
+				context
+			);
+		}
+		return nextResolve(specifier, context);
+	}
+});
 
 function fakePdfFile(text = '%PDF-1.7\n1 0 obj <</Type /Page>>\n') {
 	const bytes = Buffer.from(text, 'latin1');
@@ -449,4 +470,107 @@ test('resolution suggestions classify pending feed rows, missing ledger entries,
 		result.suggestions.every((suggestion) => suggestion.suggested_action),
 		true
 	);
+});
+
+test('feed account filtering stays disabled in matchReconciliationStatement and enabled in suggestReconciliationResolutions', () => {
+	const statementLines = [
+		{
+			line_id: 's-account-parity',
+			transaction_date: '2026-08-05',
+			description: 'Equipment rental',
+			amount_cents: -4500,
+			currency: 'USD'
+		}
+	];
+	const savingsFeedRow = {
+		id: 'feed-savings',
+		account_id: 'savings',
+		transaction_date: '2026-08-05',
+		description: 'Equipment rental',
+		amount_cents: -4500,
+		currency: 'USD',
+		status: 'posted'
+	};
+
+	const matchResult = matchReconciliationStatement({
+		statementLines,
+		feedRows: [savingsFeedRow],
+		accountId: 'checking',
+		normalSide: 'debit'
+	});
+	assert.equal(matchResult.lines[0].candidates.length, 1);
+	assert.equal(matchResult.lines[0].candidates[0].id, 'feed-savings');
+	assert.equal(matchResult.lines[0].suggested_match?.id, 'feed-savings');
+
+	const excludedResolution = suggestReconciliationResolutions({
+		statementLines,
+		feedRows: [savingsFeedRow],
+		accountId: 'checking',
+		normalSide: 'debit'
+	});
+	assert.equal(excludedResolution.suggestions[0].kind, 'unresolved');
+	assert.deepEqual(excludedResolution.suggestions[0].related_candidates, []);
+
+	const includedResolution = suggestReconciliationResolutions({
+		statementLines,
+		feedRows: [savingsFeedRow, { ...savingsFeedRow, id: 'feed-checking', account_id: 'checking' }],
+		accountId: 'checking',
+		normalSide: 'debit'
+	});
+	assert.equal(includedResolution.suggestions[0].kind, 'missing_ledger_entry');
+	assert.deepEqual(
+		includedResolution.suggestions[0].related_candidates.map((candidate) => candidate.id),
+		['feed-checking']
+	);
+});
+
+test('lazy AI setup throws for statement extraction when unconfigured and falls back to deterministic matching', async () => {
+	await assert.rejects(
+		() => extractReconciliationStatement(fakePdfFile()),
+		/OPENAI_API_KEY not configured|OpenAI statement extraction is not configured/
+	);
+
+	await assert.rejects(
+		() =>
+			extractReconciliationStatement(fakePdfFile(), {
+				client: { async generateContent() {} },
+				model: { provider: 'google', model: 'gemini-2.5-flash' }
+			}),
+		/requires an OpenAI model/
+	);
+
+	const ambiguousInput = {
+		statementLines: [
+			{
+				line_id: 'statement-ambiguous',
+				transaction_date: '2026-08-05',
+				description: 'WEB*BIKE SHOP',
+				amount_cents: -1200,
+				currency: 'USD'
+			}
+		],
+		feedRows: [
+			{
+				id: 'f-alpha',
+				transaction_date: '2026-08-05',
+				description: 'POS PURCHASE ALPHA',
+				amount_cents: -1200,
+				currency: 'USD',
+				status: 'posted'
+			},
+			{
+				id: 'f-beta',
+				transaction_date: '2026-08-05',
+				description: 'POS PURCHASE BETA',
+				amount_cents: -1200,
+				currency: 'USD',
+				status: 'posted'
+			}
+		]
+	};
+	const deterministic = matchReconciliationStatement(ambiguousInput);
+	const fallback = await matchReconciliationStatementWithAi(ambiguousInput);
+	assert.deepEqual(fallback, deterministic);
+	assert.equal(fallback.lines[0].suggested_match, null);
+	assert.equal(fallback.lines[0].needs_review, true);
 });

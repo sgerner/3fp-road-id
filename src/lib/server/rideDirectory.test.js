@@ -1055,6 +1055,7 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 		}),
 		makeActivityRow(1, {
 			id: '00000000-0000-4000-8000-000000000302',
+			source_event_id: 'meetup:12345',
 			title: 'Meetup Sunrise Spin',
 			slug: 'meetup-sunrise-spin',
 			description: 'Morning loop',
@@ -1063,7 +1064,13 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 			start_location_address: 'Kapiolani Park, 3840 Paki Ave, Honolulu, HI, US',
 			start_latitude: 21.269,
 			start_longitude: -157.819,
-			ride_details: [{ image_urls: ['https://cdn.example.org/kapiolani.jpg'] }],
+			ride_details: [
+				{
+					image_urls: ['https://cdn.example.org/kapiolani.jpg'],
+					external_event_url: 'https://www.meetup.com/aloha-cycling/events/12345/',
+					external_organizer_name: 'Aloha Cycling Club'
+				}
+			],
 			group: null
 		}),
 		makeActivityRow(2, {
@@ -1107,6 +1114,11 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 	assert.equal(listPage.rides[0].startLocationName, 'Plantersville, TX');
 	assert.equal(listPage.rides[0].isNoDrop, true);
 	assert.equal(listPage.rides[1].startLocationName, 'Kapiolani Park');
+	assert.equal(
+		listPage.rides[1].externalEventUrl,
+		'https://www.meetup.com/aloha-cycling/events/12345/'
+	);
+	assert.equal(listPage.rides[1].externalOrganizerName, 'Aloha Cycling Club');
 	assert.equal(listPage.featuredRide?.startLocationName, 'Kapiolani Park');
 
 	// Map view omits (0, 0) Null Island coordinates so map bounds stay tightly scoped to real pins
@@ -1120,6 +1132,7 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 	);
 	assert.equal(mapPage.mapPoints[0].startLocationName, 'Kapiolani Park');
 	assert.equal(mapPage.mapPoints[0].locationLabel, 'Kapiolani Park · Honolulu, HI');
+	assert.equal(mapPage.mapPoints[0].groupName, 'Aloha Cycling Club');
 
 	// Explicit ?scope=global bypasses US timezone/country filters even when visitorLocation has local scope
 	const globalPage = await queryRideDirectoryPage(supabase, {
