@@ -1,4 +1,4 @@
-export class CampaignNotClaimedError extends Error {
+class CampaignNotClaimedError extends Error {
 	constructor(message) {
 		super(message);
 		this.name = 'CampaignNotClaimedError';
@@ -6,12 +6,9 @@ export class CampaignNotClaimedError extends Error {
 	}
 }
 
-export const EMAIL_CAMPAIGN_CLAIM_LEASE_MS = 15 * 60 * 1000;
+const EMAIL_CAMPAIGN_CLAIM_LEASE_MS = 15 * 60 * 1000;
 
-export function staleEmailCampaignCutoff(
-	now = new Date(),
-	leaseMs = EMAIL_CAMPAIGN_CLAIM_LEASE_MS
-) {
+function staleEmailCampaignCutoff(now = new Date(), leaseMs = EMAIL_CAMPAIGN_CLAIM_LEASE_MS) {
 	const timestamp = now instanceof Date ? now.getTime() : new Date(now).getTime();
 	if (!Number.isFinite(timestamp)) throw new TypeError('A valid recovery time is required.');
 	return new Date(timestamp - leaseMs).toISOString();

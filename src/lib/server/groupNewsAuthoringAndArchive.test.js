@@ -6,8 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
+import { buildGroupNewsPreviewText } from '../groups/newsPreview.js';
 import {
-	buildGroupNewsPreviewText,
 	buildGroupUpdateEmailSnapshot,
 	countGroupUpdateEmailRecipients,
 	listGroupUpdateEmailRecipients,
