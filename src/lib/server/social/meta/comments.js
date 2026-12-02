@@ -1,12 +1,10 @@
-import { callInstagramApi, callMetaApi } from '#lib/server/social/meta/client';
-import { normalizeMetaError } from '#lib/server/social/meta/normalize';
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
+import {
+	callInstagramApi,
+	callMetaApi,
+	resolveFacebookPageAccessToken
+} from '#lib/server/social/meta/client';
+import { extractFacebookPostImage, normalizeMetaError } from '#lib/server/social/meta/normalize';
+import { cleanSocialText } from '#lib/server/social/types';
 
 function toIso(value) {
 	if (!value) return new Date().toISOString();
@@ -16,60 +14,20 @@ function toIso(value) {
 
 function firstString(values = [], maxLength = 0) {
 	for (const value of values) {
-		const next = cleanText(value, maxLength);
+		const next = cleanSocialText(value, maxLength);
 		if (next) return next;
 	}
 	return '';
 }
 
 function isFacebookReplyRetryableError(error) {
-	const text = cleanText(error?.message || error, 1200).toLowerCase();
+	const text = cleanSocialText(error?.message || error, 1200).toLowerCase();
 	if (!text) return false;
 	return (
 		text.includes('permissions error') ||
 		text.includes('insufficient permission') ||
 		text.includes('must be posted to a page as the page itself')
 	);
-}
-
-async function resolveFacebookPageAccessToken({ pageId, accessToken }) {
-	const normalizedPageId = cleanText(pageId, 120);
-	const token = cleanText(accessToken, 5000);
-	if (!normalizedPageId || !token) return '';
-	try {
-		const payload = await callMetaApi({
-			path: '/me/accounts',
-			accessToken: token,
-			query: {
-				fields: 'id,access_token',
-				limit: 50
-			}
-		});
-		const pages = Array.isArray(payload?.data) ? payload.data : [];
-		const selected = pages.find((entry) => cleanText(entry?.id, 120) === normalizedPageId);
-		return cleanText(selected?.access_token, 5000);
-	} catch {
-		return '';
-	}
-}
-
-/**
- * @param {any} [sourcePost]
- */
-function extractFacebookPostImage(sourcePost = null) {
-	const direct = firstString(
-		[
-			sourcePost?.full_picture,
-			sourcePost?.picture,
-			sourcePost?.attachments?.data?.[0]?.media?.image?.src,
-			sourcePost?.attachments?.data?.[0]?.media?.source,
-			sourcePost?.attachments?.data?.[0]?.subattachments?.data?.[0]?.media?.image?.src,
-			sourcePost?.attachments?.data?.[0]?.subattachments?.data?.[0]?.media?.source,
-			sourcePost?.attachments?.data?.[0]?.thumbnail_url
-		],
-		2000
-	);
-	return direct || null;
 }
 
 /**
@@ -79,17 +37,17 @@ function extractFacebookPostImage(sourcePost = null) {
 function normalizeFacebookComment(comment, sourcePost = null) {
 	const fromName =
 		firstString([comment?.from?.name, comment?.from?.username, comment?.from?.id], 200) || null;
-	const postId = cleanText(sourcePost?.id, 200) || null;
+	const postId = cleanSocialText(sourcePost?.id, 200) || null;
 	const sourceImage = extractFacebookPostImage(sourcePost);
 	const sourceMessage = firstString([sourcePost?.message, sourcePost?.story], 8000) || null;
 	return {
 		platform: 'facebook',
-		meta_comment_id: cleanText(comment?.id, 200) || null,
+		meta_comment_id: cleanSocialText(comment?.id, 200) || null,
 		meta_media_id: postId,
-		meta_parent_comment_id: cleanText(comment?.parent?.id, 200) || null,
+		meta_parent_comment_id: cleanSocialText(comment?.parent?.id, 200) || null,
 		author_name: fromName,
 		author_username: fromName,
-		body: cleanText(comment?.message, 8000),
+		body: cleanSocialText(comment?.message, 8000),
 		is_hidden: comment?.is_hidden === true,
 		can_reply: true,
 		raw_payload: {
@@ -98,7 +56,7 @@ function normalizeFacebookComment(comment, sourcePost = null) {
 				? {
 						id: postId,
 						message: sourceMessage,
-						permalink_url: cleanText(sourcePost?.permalink_url, 2000) || null,
+						permalink_url: cleanSocialText(sourcePost?.permalink_url, 2000) || null,
 						full_picture: sourceImage,
 						attachments: sourcePost?.attachments || null,
 						created_time: sourcePost?.created_time || null
@@ -110,7 +68,7 @@ function normalizeFacebookComment(comment, sourcePost = null) {
 }
 
 async function fetchFacebookPostAttachments(postId, accessToken) {
-	const id = cleanText(postId, 200);
+	const id = cleanSocialText(postId, 200);
 	if (!id) return null;
 	try {
 		const payload = await callMetaApi({
@@ -133,18 +91,19 @@ async function fetchFacebookPostAttachments(postId, accessToken) {
  * @param {any} [media]
  */
 function normalizeInstagramComment(comment, media = null) {
-	const mediaId = cleanText(media?.id, 200) || null;
+	const mediaId = cleanSocialText(media?.id, 200) || null;
 	const username =
-		cleanText(comment?.username || comment?.from?.username || comment?.from?.name, 200) || null;
-	const parentId = cleanText(comment?.parent_id, 200) || null;
+		cleanSocialText(comment?.username || comment?.from?.username || comment?.from?.name, 200) ||
+		null;
+	const parentId = cleanSocialText(comment?.parent_id, 200) || null;
 	return {
 		platform: 'instagram',
-		meta_comment_id: cleanText(comment?.id, 200) || null,
-		meta_media_id: cleanText(mediaId, 200) || null,
+		meta_comment_id: cleanSocialText(comment?.id, 200) || null,
+		meta_media_id: cleanSocialText(mediaId, 200) || null,
 		meta_parent_comment_id: parentId,
 		author_name: username,
 		author_username: username,
-		body: cleanText(comment?.text || comment?.message, 8000),
+		body: cleanSocialText(comment?.text || comment?.message, 8000),
 		is_hidden: comment?.hidden === true,
 		can_reply: !parentId,
 		raw_payload: {
@@ -152,11 +111,13 @@ function normalizeInstagramComment(comment, media = null) {
 			source_post: media
 				? {
 						id: mediaId,
-						message: cleanText(media?.caption, 8000) || null,
-						permalink_url: cleanText(media?.permalink, 2000) || null,
+						message: cleanSocialText(media?.caption, 8000) || null,
+						permalink_url: cleanSocialText(media?.permalink, 2000) || null,
 						full_picture:
-							cleanText(media?.media_url || media?.thumbnail_url || media?.display_url, 2000) ||
-							null,
+							cleanSocialText(
+								media?.media_url || media?.thumbnail_url || media?.display_url,
+								2000
+							) || null,
 						created_time: media?.timestamp || null
 					}
 				: null
@@ -169,8 +130,8 @@ function normalizeInstagramComment(comment, media = null) {
  * @param {{ account?: Record<string, any> | null, limitPosts?: number, limitComments?: number }} [options]
  */
 export async function fetchFacebookComments({ account, limitPosts = 10, limitComments = 25 } = {}) {
-	const pageId = cleanText(account?.meta_page_id, 120);
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
+	const pageId = cleanSocialText(account?.meta_page_id, 120);
+	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
 	if (!pageId || !accessToken) return [];
 	const fields = `id,message,created_time,full_picture,picture,permalink_url,comments.limit(${Math.max(1, limitComments)}){id,message,created_time,from{id,name},parent{id},is_hidden}`;
 	let response = null;
@@ -220,8 +181,8 @@ export async function fetchInstagramComments({
 	limitMedia = 10,
 	limitComments = 25
 } = {}) {
-	const igAccountId = cleanText(account?.meta_instagram_account_id, 120);
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
+	const igAccountId = cleanSocialText(account?.meta_instagram_account_id, 120);
+	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
 	if (!igAccountId || !accessToken) return [];
 
 	const callInstagramReadEdge = async (path, query) => {
@@ -250,7 +211,7 @@ export async function fetchInstagramComments({
 
 	const rows = [];
 	for (const media of Array.isArray(mediaResponse?.data) ? mediaResponse.data : []) {
-		const mediaId = cleanText(media?.id, 200);
+		const mediaId = cleanSocialText(media?.id, 200);
 		if (!mediaId) continue;
 		if (Number(media?.comments_count || 0) <= 0) continue;
 
@@ -273,7 +234,7 @@ export async function fetchInstagramComments({
  * @param {{ account?: Record<string, any> | null, limit?: number }} [options]
  */
 export async function fetchConnectedAccountComments({ account, limit = 50 } = {}) {
-	const platform = cleanText(account?.platform, 40).toLowerCase();
+	const platform = cleanSocialText(account?.platform, 40).toLowerCase();
 	const cappedLimit = Math.max(5, Math.min(100, Number.parseInt(String(limit), 10) || 50));
 	if (platform === 'facebook') {
 		return fetchFacebookComments({
@@ -293,10 +254,10 @@ export async function fetchConnectedAccountComments({ account, limit = 50 } = {}
 }
 
 export async function replyToConnectedComment({ platform, account, metaCommentId, body }) {
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
-	const commentId = cleanText(metaCommentId, 200);
-	const message = cleanText(body, 2200);
-	const normalizedPlatform = cleanText(platform, 40).toLowerCase();
+	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
+	const commentId = cleanSocialText(metaCommentId, 200);
+	const message = cleanSocialText(body, 2200);
+	const normalizedPlatform = cleanSocialText(platform, 40).toLowerCase();
 	if (!accessToken) throw new Error('Missing connected account access token.');
 	if (!commentId) throw new Error('Missing comment id.');
 	if (!message) throw new Error('Reply message is required.');
@@ -327,7 +288,7 @@ export async function replyToConnectedComment({ platform, account, metaCommentId
 			return {
 				ok: true,
 				platform: normalizedPlatform,
-				meta_reply_id: cleanText(response?.id, 200) || null,
+				meta_reply_id: cleanSocialText(response?.id, 200) || null,
 				used_page_token_fallback: usedPageTokenFallback
 			};
 		}
@@ -355,7 +316,7 @@ export async function replyToConnectedComment({ platform, account, metaCommentId
 			return {
 				ok: true,
 				platform: normalizedPlatform,
-				meta_reply_id: cleanText(response?.id, 200) || null
+				meta_reply_id: cleanSocialText(response?.id, 200) || null
 			};
 		}
 
