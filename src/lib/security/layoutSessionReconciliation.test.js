@@ -25,6 +25,18 @@ const TEST_USER = {
 	updated_at: '2026-10-01T00:00:00.000Z'
 };
 
+const SECOND_USER = {
+	id: '22222222-2222-4222-8222-222222222222',
+	aud: 'authenticated',
+	role: 'authenticated',
+	email: 'jordan.patel@3fp.org',
+	email_confirmed_at: '2026-10-01T00:00:00.000Z',
+	app_metadata: { provider: 'email', providers: ['email'] },
+	user_metadata: { full_name: 'Jordan Patel' },
+	created_at: '2026-10-01T00:00:00.000Z',
+	updated_at: '2026-10-01T00:00:00.000Z'
+};
+
 /** @type {string} */
 let activeMockOrigin = 'http://127.0.0.1';
 
@@ -68,13 +80,14 @@ registerHooks({
  * @param {string} sub
  * @param {number} expSecondsFromNow
  * @param {string} marker
+ * @param {string} [email]
  */
-function makeJwt(sub, expSecondsFromNow = 3600, marker = 'valid-jwt') {
+function makeJwt(sub, expSecondsFromNow = 3600, marker = 'valid-jwt', email = TEST_USER.email) {
 	const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 	const payload = Buffer.from(
 		JSON.stringify({
 			sub,
-			email: TEST_USER.email,
+			email,
 			role: 'authenticated',
 			aud: 'authenticated',
 			exp: Math.floor(Date.now() / 1000) + expSecondsFromNow,
@@ -85,26 +98,43 @@ function makeJwt(sub, expSecondsFromNow = 3600, marker = 'valid-jwt') {
 }
 
 /**
+ * @param {string} token
+ * @returns {string}
+ */
+function decodeJwtSub(token) {
+	try {
+		const part = String(token || '').split('.')[1];
+		if (!part) return '';
+		const parsed = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+		return typeof parsed?.sub === 'string' ? parsed.sub : '';
+	} catch {
+		return '';
+	}
+}
+
+/**
  * @param {{
  *   valid?: boolean;
  *   expiredAccessToken?: boolean;
  *   marker?: string;
+ *   user?: typeof TEST_USER;
  * }} [options]
  */
 function buildStoredSession({
 	valid = true,
 	expiredAccessToken = false,
-	marker = valid ? 'valid-jwt' : 'rejected-jwt'
+	marker = valid ? 'valid-jwt' : 'rejected-jwt',
+	user = TEST_USER
 } = {}) {
 	const expOffset = expiredAccessToken ? -120 : 3600;
 	const expiresAt = Math.floor(Date.now() / 1000) + expOffset;
 	return JSON.stringify({
-		access_token: makeJwt(TEST_USER.id, expOffset, marker),
+		access_token: makeJwt(user.id, expOffset, marker, user.email),
 		token_type: 'bearer',
 		expires_in: 3600,
 		expires_at: expiresAt,
 		refresh_token: valid ? 'valid-refresh-token' : 'rejected-refresh-token',
-		user: TEST_USER
+		user
 	});
 }
 
@@ -169,9 +199,10 @@ async function launchChromiumOrSkip(t) {
 		'--disable-setuid-sandbox',
 		'--disable-gpu',
 		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
 		'--disable-webgl',
-		'--disable-webgl2',
-		'--renderer-process-limit=1'
+		'--disable-webgl2'
 	];
 	try {
 		return await chromium.launch({
@@ -211,11 +242,14 @@ async function launchChromiumOrSkip(t) {
  *     transientUserStatus: number | null;
  *     transientTokenStatus: number | null;
  *     forcedSessionPostStatuses: number[];
+ *     sessionPostDelayMs: number;
+ *     inFlightSessionPosts: number;
  *     sessionRequests: Array<{ method: string; status: number }>;
  *     logoutRequests: number;
  *     tokenRefreshRequests: number;
  *     refreshPageDataCalls: number;
  *     navigatedPaths: string[];
+ *     profileSeeds: Record<string, Record<string, any>>;
  *   };
  *   resetState: () => void;
  * }} LayoutSessionTestHarness
@@ -293,7 +327,8 @@ async function waitForConcurrentBrowsersToSettle() {
  * @param {any} t
  */
 async function getSharedBrowserOrSkip(t) {
-	if (sharedBrowser) return sharedBrowser;
+	if (sharedBrowser && sharedBrowser.isConnected()) return sharedBrowser;
+	sharedBrowser = null;
 	await waitForConcurrentBrowsersToSettle();
 	sharedBrowser = await launchChromiumOrSkip(t);
 	return sharedBrowser;
@@ -319,6 +354,71 @@ before(async () => {
 	const { DELETE: deleteAuthSession, POST: postAuthSession } =
 		await import('../../routes/api/auth/session/+server.js');
 
+	function createDefaultProfileSeeds() {
+		return {
+			[TEST_USER.id]: {
+				profile: {
+					user_id: TEST_USER.id,
+					full_name: 'Alex Rider',
+					phone: '+14805550101',
+					avatar_url: '',
+					bio: 'Desert gravel rider',
+					email: TEST_USER.email,
+					admin: false
+				},
+				roadIdProfile: {
+					user_id: TEST_USER.id,
+					full_name: 'Alex Legal v1',
+					phone: '+14805559001',
+					has_explicit_name: true,
+					has_explicit_phone: true,
+					blood_type: 'A+',
+					allergies: 'Latex',
+					medication: 'Albuterol'
+				},
+				context: {
+					location: 'Tempe, AZ',
+					home_location: { label: 'Tempe, AZ' },
+					interests: ['Gravel rides'],
+					recommendation_focus: ['rides']
+				},
+				emergencyContacts: [],
+				claimedCodes: ['AZ-3FP-101'],
+				linkedCodes: [{ code: 'AZ-3FP-101', created_at: null }]
+			},
+			[SECOND_USER.id]: {
+				profile: {
+					user_id: SECOND_USER.id,
+					full_name: 'Jordan Patel',
+					phone: '+16025550333',
+					avatar_url: '',
+					bio: 'Commuter advocate',
+					email: SECOND_USER.email,
+					admin: false
+				},
+				roadIdProfile: {
+					user_id: SECOND_USER.id,
+					full_name: 'Jordan Legal',
+					phone: '+16025559333',
+					has_explicit_name: true,
+					has_explicit_phone: true,
+					blood_type: 'B-',
+					allergies: 'None',
+					medication: ''
+				},
+				context: {
+					location: 'Tucson, AZ',
+					home_location: { label: 'Tucson, AZ' },
+					interests: ['Bike commuting'],
+					recommendation_focus: ['groups']
+				},
+				emergencyContacts: [],
+				claimedCodes: [],
+				linkedCodes: []
+			}
+		};
+	}
+
 	const state = {
 		revokeAuthTokens: false,
 		/** @type {number | null} */
@@ -327,13 +427,17 @@ before(async () => {
 		transientTokenStatus: null,
 		/** @type {number[]} */
 		forcedSessionPostStatuses: [],
+		sessionPostDelayMs: 0,
+		inFlightSessionPosts: 0,
 		/** @type {Array<{ method: string; status: number }>} */
 		sessionRequests: [],
 		logoutRequests: 0,
 		tokenRefreshRequests: 0,
 		refreshPageDataCalls: 0,
 		/** @type {string[]} */
-		navigatedPaths: []
+		navigatedPaths: [],
+		/** @type {Record<string, Record<string, any>>} */
+		profileSeeds: createDefaultProfileSeeds()
 	};
 
 	const resetState = () => {
@@ -341,11 +445,14 @@ before(async () => {
 		state.transientUserStatus = null;
 		state.transientTokenStatus = null;
 		state.forcedSessionPostStatuses = [];
+		state.sessionPostDelayMs = 0;
+		state.inFlightSessionPosts = 0;
 		state.sessionRequests = [];
 		state.logoutRequests = 0;
 		state.tokenRefreshRequests = 0;
 		state.refreshPageDataCalls = 0;
 		state.navigatedPaths = [];
+		state.profileSeeds = createDefaultProfileSeeds();
 	};
 
 	/** @type {Record<string, string>} */
@@ -449,16 +556,24 @@ before(async () => {
 		'virtual:RootLayoutHarnessShell.svelte': `
 			<script>
 				import RootLayout from '${resolve(ROOT_DIR, 'src/routes/+layout.svelte')}';
+				import ProfilePage from '${resolve(ROOT_DIR, 'src/routes/profile/+page.svelte')}';
 				import { harnessState } from 'virtual:harness-state.svelte.js';
 			</script>
 			<RootLayout data={harnessState.layoutData}>
 				<div data-testid="child-route-path">{harnessState.url.pathname}</div>
 				<div data-testid="child-user-id">{harnessState.pageData?.currentUser?.id ?? 'anonymous'}</div>
+				{#if harnessState.url.pathname === '/profile'}
+					<ProfilePage data={harnessState.pageData} />
+				{/if}
 			</RootLayout>
 		`,
 		'virtual:root-layout-entry': `
 			import { mount } from 'svelte';
+			import { supabase } from '#lib/supabaseClient';
 			import RootLayoutHarnessShell from 'virtual:RootLayoutHarnessShell.svelte';
+			window.__SET_BROWSER_AUTH_SESSION__ = async (tokens) => {
+				return supabase.auth.setSession(tokens);
+			};
 			mount(RootLayoutHarnessShell, {
 				target: document.getElementById('app')
 			});
@@ -503,7 +618,7 @@ before(async () => {
 				},
 				load(id) {
 					if (id === '\0virtual:minimal-layout-css.css') {
-						return '.hidden{display:none}@media(min-width:768px){.md\\:hidden{display:none}.md\\:block{display:block}}';
+						return '[hidden]{display:none}.hidden{display:none}@media(min-width:768px){.md\\:hidden{display:none}.md\\:block{display:block}}';
 					}
 					if (id.startsWith('\0')) {
 						const key = id.slice(1);
@@ -524,46 +639,95 @@ before(async () => {
 	const bundledJs = String(jsChunk.code);
 
 	/**
-	 * @param {http.IncomingMessage} req
-	 * @returns {boolean}
+	 * @param {string} token
+	 * @returns {typeof TEST_USER | null}
 	 */
-	function hasValidSessionCookie(req) {
+	function resolveUserFromToken(token) {
+		if (!token || state.revokeAuthTokens || !token.includes('valid-jwt')) {
+			return null;
+		}
+		const sub = decodeJwtSub(token);
+		if (sub === SECOND_USER.id) return SECOND_USER;
+		return TEST_USER;
+	}
+
+	/**
+	 * @param {http.IncomingMessage} req
+	 * @returns {typeof TEST_USER | null}
+	 */
+	function resolveCookieUser(req) {
 		const cookies = parseCookieHeader(req.headers.cookie);
-		if (!cookies.sb_session) return false;
+		if (!cookies.sb_session) return null;
 		try {
 			const parsed = JSON.parse(cookies.sb_session);
 			const token = String(parsed?.access_token || '');
-			return !state.revokeAuthTokens && token.includes('valid-jwt');
+			return resolveUserFromToken(token);
 		} catch {
-			return false;
+			return null;
 		}
 	}
 
 	/**
-	 * @param {boolean} authenticated
+	 * @param {typeof TEST_USER | null} serverUser
 	 */
-	function buildServerPayloads(authenticated) {
-		const serverUser = authenticated ? TEST_USER : null;
+	function buildServerPayloads(serverUser) {
+		const seed = serverUser ? state.profileSeeds[serverUser.id] : null;
 		return {
 			layoutData: {
 				user: serverUser,
-				userProfile: authenticated
+				userProfile: serverUser
 					? {
-							user_id: TEST_USER.id,
-							full_name: 'Alex Rider',
-							email: TEST_USER.email,
-							admin: false
+							...(seed?.profile ?? {
+								user_id: serverUser.id,
+								full_name: serverUser.user_metadata?.full_name ?? '',
+								email: serverUser.email,
+								admin: false
+							})
 						}
 					: null,
 				ownedGroups: [],
-				claimedCodes: [],
+				claimedCodes: seed?.claimedCodes ? [...seed.claimedCodes] : [],
 				isAdmin: false,
 				isMicrosite: false,
 				turnstileEnabled: false
 			},
 			pageData: {
 				currentUser: serverUser,
-				turnstileEnabled: false
+				turnstileEnabled: false,
+				profile: seed?.profile ? { ...seed.profile } : null,
+				roadIdProfile: seed?.roadIdProfile ? { ...seed.roadIdProfile } : null,
+				safetyProfile: seed?.roadIdProfile
+					? {
+							blood_type: seed.roadIdProfile.blood_type ?? '',
+							allergies: seed.roadIdProfile.allergies ?? '',
+							medication: seed.roadIdProfile.medication ?? ''
+						}
+					: { blood_type: '', allergies: '', medication: '' },
+				emergencyContacts: seed?.emergencyContacts
+					? seed.emergencyContacts.map((/** @type {any} */ c) => ({ ...c }))
+					: [],
+				claimedCodes: seed?.claimedCodes ? [...seed.claimedCodes] : [],
+				linkedCodes: seed?.linkedCodes
+					? seed.linkedCodes.map((/** @type {any} */ c) => ({ ...c }))
+					: [],
+				claimedCode: null,
+				publicOrigin: origin,
+				context: seed?.context
+					? {
+							location: seed.context.location ?? '',
+							home_location: { ...(seed.context.home_location ?? {}) },
+							interests: [...(seed.context.interests ?? [])],
+							recommendation_focus: [...(seed.context.recommendation_focus ?? [])]
+						}
+					: { location: '', home_location: {}, interests: [], recommendation_focus: [] },
+				hasSmsSubscription: false,
+				smsPreferences: null,
+				interestSuggestions: ['Gravel rides', 'Bike commuting'],
+				recommendationOptions: [
+					{ value: 'groups', label: 'Groups', description: 'Local clubs.' },
+					{ value: 'rides', label: 'Rides', description: 'Upcoming rides.' },
+					{ value: 'volunteer', label: 'Volunteer', description: 'Nearby opportunities.' }
+				]
 			}
 		};
 	}
@@ -601,9 +765,11 @@ before(async () => {
 				return;
 			}
 			const authHeader = String(req.headers.authorization || '');
-			if (!state.revokeAuthTokens && authHeader.includes('valid-jwt')) {
+			const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+			const matchedUser = resolveUserFromToken(bearerToken);
+			if (matchedUser) {
 				res.writeHead(200, { 'Content-Type': 'application/json' });
-				res.end(JSON.stringify(TEST_USER));
+				res.end(JSON.stringify(matchedUser));
 			} else {
 				res.writeHead(401, { 'Content-Type': 'application/json' });
 				res.end(JSON.stringify({ message: 'Invalid or expired JWT' }));
@@ -706,34 +872,48 @@ before(async () => {
 				}
 			});
 
-			const response =
-				req.method === 'POST' ? await postAuthSession(event) : await deleteAuthSession(event);
-			const responseText = await response.text();
-			state.sessionRequests.push({ method: req.method, status: response.status });
-			if (setCookieHeaders.length > 0) {
-				res.setHeader('Set-Cookie', setCookieHeaders);
+			if (req.method === 'POST') {
+				state.inFlightSessionPosts += 1;
 			}
-			res.writeHead(response.status, { 'Content-Type': 'application/json' });
-			res.end(responseText);
+			try {
+				const response =
+					req.method === 'POST' ? await postAuthSession(event) : await deleteAuthSession(event);
+				const responseText = await response.text();
+				if (req.method === 'POST' && state.sessionPostDelayMs > 0) {
+					await new Promise((r) => setTimeout(r, state.sessionPostDelayMs));
+				}
+				state.sessionRequests.push({ method: req.method, status: response.status });
+				if (setCookieHeaders.length > 0) {
+					res.setHeader('Set-Cookie', setCookieHeaders);
+				}
+				res.writeHead(response.status, { 'Content-Type': 'application/json' });
+				res.end(responseText);
+			} finally {
+				if (req.method === 'POST') {
+					state.inFlightSessionPosts = Math.max(0, state.inFlightSessionPosts - 1);
+				}
+			}
 			return;
 		}
 
 		if (url.pathname === '/api/profile') {
-			if (!hasValidSessionCookie(req)) {
+			const cookieUser = resolveCookieUser(req);
+			if (!cookieUser) {
 				res.writeHead(401, { 'Content-Type': 'application/json' });
 				res.end(JSON.stringify({ error: 'Unauthorized' }));
 				return;
 			}
+			const seed = state.profileSeeds[cookieUser.id];
 			res.writeHead(200, { 'Content-Type': 'application/json' });
 			res.end(
 				JSON.stringify({
-					profile: {
-						user_id: TEST_USER.id,
-						full_name: 'Alex Rider',
-						email: TEST_USER.email,
+					profile: seed?.profile ?? {
+						user_id: cookieUser.id,
+						full_name: cookieUser.user_metadata?.full_name ?? '',
+						email: cookieUser.email,
 						admin: false
 					},
-					claimedCodes: ['AZ-3FP-101'],
+					claimedCodes: seed?.claimedCodes ?? [],
 					canManageSms: false
 				})
 			);
@@ -754,7 +934,7 @@ before(async () => {
 			} else {
 				state.refreshPageDataCalls += 1;
 			}
-			const payloads = buildServerPayloads(hasValidSessionCookie(req));
+			const payloads = buildServerPayloads(resolveCookieUser(req));
 			res.writeHead(200, { 'Content-Type': 'application/json' });
 			res.end(JSON.stringify(payloads));
 			return;
@@ -777,7 +957,9 @@ before(async () => {
 		}
 
 		const forceStaleServerAuth = url.searchParams.get('staleServerAuth') === '1';
-		const initialPayloads = buildServerPayloads(forceStaleServerAuth || hasValidSessionCookie(req));
+		const initialPayloads = buildServerPayloads(
+			forceStaleServerAuth ? TEST_USER : resolveCookieUser(req)
+		);
 		const initialStateJson = JSON.stringify({
 			href: url.toString(),
 			...initialPayloads
@@ -787,7 +969,7 @@ before(async () => {
 <html lang="en" class="dark" data-theme="3fp">
 	<head>
 		<meta charset="utf-8" />
-		<style>.hidden{display:none}@media(min-width:768px){.md\\:hidden{display:none}.md\\:block{display:block}}</style>
+		<style>[hidden]{display:none}.hidden{display:none}@media(min-width:768px){.md\\:hidden{display:none}.md\\:block{display:block}}</style>
 	</head>
 	<body>
 		<div id="app"></div>
@@ -1203,4 +1385,360 @@ test('+layout.svelte preserves and retries a still-valid session across transpor
 			);
 		}
 	);
+});
+
+test('mounted /profile preserves dirty profile and Road ID fields while updating clean fields across same-user reconciliation and resets on identity changes', async (t) => {
+	assert.ok(sharedHarness, 'Expected shared Vite harness');
+	const { origin, state, resetState } = sharedHarness;
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	await withSeededSessionPage(
+		browser,
+		buildStoredSession({ valid: true, user: TEST_USER }),
+		async ({ context, page }) => {
+			resetState();
+			await page.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
+			await page.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
+
+			const fullNameInput = page.locator('#profile-full-name');
+			const locationInput = page.locator('input[placeholder*="City, State"]');
+			await fullNameInput.waitFor({ state: 'visible', timeout: 5000 });
+			assert.equal(await fullNameInput.inputValue(), 'Alex Rider');
+			assert.equal(await locationInput.inputValue(), 'Tempe, AZ');
+
+			// Edit a Profile field (#profile-full-name) and leave Profile location clean
+			await fullNameInput.fill('Alex Unsaved Draft');
+			assert.equal(await fullNameInput.inputValue(), 'Alex Unsaved Draft');
+
+			// Switch to Emergency ID / Road ID tab: edit Allergies + Emergency Name (dirty), leave Blood Type + Medication clean
+			await page.locator('#tab-road-id').click();
+			const emergencyNameInput = page.locator(
+				'input[placeholder="Full legal name for responders"]'
+			);
+			const allergiesInput = page.locator('input[placeholder="Penicillin, Bee stings, Latex"]');
+			const bloodTypeSelect = page.locator('#blood_type');
+			const medicationTextarea = page.locator('textarea[placeholder*="Albuterol"]');
+			await allergiesInput.waitFor({ state: 'visible', timeout: 5000 });
+			assert.equal(await emergencyNameInput.inputValue(), 'Alex Legal v1');
+			assert.equal(await allergiesInput.inputValue(), 'Latex');
+			assert.equal(await bloodTypeSelect.inputValue(), 'A+');
+			assert.equal(await medicationTextarea.inputValue(), 'Albuterol');
+
+			await emergencyNameInput.fill('Alex Responder Draft');
+			await allergiesInput.fill('Latex, Bee stings');
+
+			// Update server seed for the SAME user across BOTH dirty and clean fields, then trigger session reconciliation
+			state.profileSeeds[TEST_USER.id] = {
+				...state.profileSeeds[TEST_USER.id],
+				profile: {
+					...state.profileSeeds[TEST_USER.id].profile,
+					full_name: 'Alex Server v2',
+					bio: 'Updated server bio'
+				},
+				context: {
+					...state.profileSeeds[TEST_USER.id].context,
+					location: 'Phoenix, AZ',
+					home_location: { label: 'Phoenix, AZ' }
+				},
+				roadIdProfile: {
+					...state.profileSeeds[TEST_USER.id].roadIdProfile,
+					full_name: 'Alex Legal Server v2',
+					blood_type: 'O-',
+					allergies: 'Penicillin',
+					medication: 'EpiPen'
+				}
+			};
+
+			const refreshesBefore = state.refreshPageDataCalls;
+			await context.clearCookies();
+			await page.evaluate(() => {
+				window.dispatchEvent(
+					new CustomEvent('open-login', {
+						detail: { returnTo: '/profile#road-id', message: 'Reconcile profile.' }
+					})
+				);
+			});
+
+			const deadlineRefresh = Date.now() + 8000;
+			while (Date.now() < deadlineRefresh && state.refreshPageDataCalls <= refreshesBefore) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.equal(
+				state.refreshPageDataCalls > refreshesBefore,
+				true,
+				'Expected same-user reconciliation to refresh page data'
+			);
+
+			// Dirty Road ID fields stay preserved; clean Road ID fields update to the new server seed
+			await page.waitForFunction(
+				() =>
+					/** @type {HTMLSelectElement | null} */ (document.querySelector('#blood_type'))?.value ===
+					'O-',
+				null,
+				{ timeout: 5000 }
+			);
+			assert.equal(await emergencyNameInput.inputValue(), 'Alex Responder Draft');
+			assert.equal(await allergiesInput.inputValue(), 'Latex, Bee stings');
+			assert.equal(await bloodTypeSelect.inputValue(), 'O-');
+			assert.equal(await medicationTextarea.inputValue(), 'EpiPen');
+
+			// Dirty Profile field stays preserved; clean Profile field updates to the new server seed
+			await page.locator('#tab-profile').click();
+			await fullNameInput.waitFor({ state: 'visible', timeout: 5000 });
+			assert.equal(await fullNameInput.inputValue(), 'Alex Unsaved Draft');
+			assert.equal(await locationInput.inputValue(), 'Phoenix, AZ');
+
+			// Identity change (TEST_USER -> SECOND_USER) resets all fields (including previously dirty ones)
+			const secondAccessToken = makeJwt(
+				SECOND_USER.id,
+				3600,
+				'valid-jwt-second',
+				SECOND_USER.email
+			);
+			await page.evaluate(
+				async ([accessToken]) => {
+					await /** @type {any} */ (window).__SET_BROWSER_AUTH_SESSION__({
+						access_token: accessToken,
+						refresh_token: 'valid-refresh-token'
+					});
+				},
+				[secondAccessToken]
+			);
+			await page.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				SECOND_USER.id,
+				{ timeout: 10000 }
+			);
+			assert.equal(await fullNameInput.inputValue(), 'Jordan Patel');
+			assert.equal(await locationInput.inputValue(), 'Tucson, AZ');
+			await page.locator('#tab-road-id').click();
+			assert.equal(await emergencyNameInput.inputValue(), 'Jordan Legal');
+			assert.equal(await allergiesInput.inputValue(), 'None');
+			assert.equal(await bloodTypeSelect.inputValue(), 'B-');
+
+			// Sign-out identity change (SECOND_USER -> null) clears authenticated workspace
+			await page.locator('button[aria-label="Open profile menu"]').click();
+			await page.getByRole('menuitem', { name: /Log out/i }).click();
+			await page.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+			await page
+				.getByRole('heading', { name: /Log in to access your profile/i })
+				.waitFor({ state: 'visible', timeout: 5000 });
+		}
+	);
+});
+
+test('+layout.svelte serializes delayed POST /api/auth/session with logout across single-tab and cross-tab paths', async (t) => {
+	assert.ok(sharedHarness, 'Expected shared Vite harness');
+	const { origin, state, resetState } = sharedHarness;
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	// 1. Single-tab delayed POST vs logout: DELETE runs after delayed POST, leaving no sb_session cookie and an unauthenticated server session
+	await withSeededSessionPage(
+		browser,
+		buildStoredSession({ valid: true, marker: 'valid-jwt-single-logout' }),
+		async ({ context, page }) => {
+			resetState();
+			await page.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
+			await page.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await page.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
+
+			// Expire cookie, reset request log, and delay POST /api/auth/session so logout overlaps an active POST
+			await context.clearCookies();
+			state.sessionRequests = [];
+			state.sessionPostDelayMs = 350;
+
+			await page.evaluate(() => {
+				window.dispatchEvent(
+					new CustomEvent('open-login', {
+						detail: { returnTo: '/ride/new', message: 'Verify session.' }
+					})
+				);
+			});
+
+			const deadlineInFlight = Date.now() + 5000;
+			while (Date.now() < deadlineInFlight && state.inFlightSessionPosts < 1) {
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			assert.equal(
+				state.inFlightSessionPosts,
+				1,
+				'Expected delayed POST /api/auth/session in flight'
+			);
+
+			// Click Log out while POST /api/auth/session is still in flight
+			await page.locator('button[aria-label="Open profile menu"]').click();
+			await page.getByRole('menuitem', { name: /Log out/i }).click();
+
+			await page.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+			const deadlineSettled = Date.now() + 5000;
+			while (
+				Date.now() < deadlineSettled &&
+				(state.inFlightSessionPosts > 0 ||
+					!state.sessionRequests.some((entry) => entry.method === 'DELETE'))
+			) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+
+			const lastPostIdx = state.sessionRequests.findLastIndex((entry) => entry.method === 'POST');
+			const lastDeleteIdx = state.sessionRequests.findLastIndex(
+				(entry) => entry.method === 'DELETE'
+			);
+			assert.ok(lastPostIdx >= 0, 'Expected delayed POST /api/auth/session to complete');
+			assert.ok(
+				lastDeleteIdx > lastPostIdx,
+				`Expected DELETE /api/auth/session after delayed POST, got ${JSON.stringify(state.sessionRequests)}`
+			);
+
+			const cookiesAfterSingleLogout = await context.cookies(origin);
+			assert.equal(
+				cookiesAfterSingleLogout.some((c) => c.name === 'sb_session'),
+				false,
+				`Expected no sb_session cookie after delayed-POST logout, got ${JSON.stringify(cookiesAfterSingleLogout)}`
+			);
+
+			const profileStatusAfterSingleLogout = await page.evaluate(async () => {
+				const res = await fetch('/api/profile', { credentials: 'same-origin' });
+				return res.status;
+			});
+			assert.equal(profileStatusAfterSingleLogout, 401);
+
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await page.waitForFunction(
+				() =>
+					Boolean(/** @type {any} */ (window).__LAYOUT_TEST_MOUNTED__) &&
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+		}
+	);
+
+	// 2. Cross-tab delayed POST in Tab A while Tab B logs out: shared cookie jar has no sb_session and subsequent server session is anonymous
+	const crossContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	try {
+		resetState();
+		const pageB = await crossContext.newPage();
+		const seededSession = buildStoredSession({ valid: true, marker: 'valid-jwt-cross-logout' });
+		await pageB.goto(`${origin}/robots.txt`, { waitUntil: 'domcontentloaded' });
+		await pageB.evaluate(
+			([key, value]) => {
+				window.localStorage.setItem(key, value);
+			},
+			[STORAGE_KEY, seededSession]
+		);
+
+		// Hydrate Tab B cleanly so its header profile menu is ready
+		await pageB.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
+		await pageB.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+		await pageB.waitForFunction(
+			(expectedId) =>
+				document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+			TEST_USER.id,
+			{ timeout: 10000 }
+		);
+
+		// Clear sb_session cookie and delay next POST /api/auth/session, then open Tab A so Tab A starts a delayed POST
+		await crossContext.clearCookies();
+		state.sessionRequests = [];
+		state.sessionPostDelayMs = 350;
+
+		const pageA = await crossContext.newPage();
+		await pageA.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
+
+		const deadlineCrossInFlight = Date.now() + 5000;
+		while (Date.now() < deadlineCrossInFlight && state.inFlightSessionPosts < 1) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		assert.equal(
+			state.inFlightSessionPosts,
+			1,
+			'Expected Tab A delayed POST /api/auth/session to be in flight'
+		);
+
+		// Log out from Tab B while Tab A's POST /api/auth/session is still in flight
+		await pageB.locator('button[aria-label="Open profile menu"]').click();
+		await pageB.getByRole('menuitem', { name: /Log out/i }).click();
+
+		await pageB.waitForFunction(
+			() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+			null,
+			{ timeout: 10000 }
+		);
+		await pageA.waitForFunction(
+			() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+			null,
+			{ timeout: 10000 }
+		);
+
+		const deadlineCrossSettled = Date.now() + 5000;
+		while (
+			Date.now() < deadlineCrossSettled &&
+			(state.inFlightSessionPosts > 0 ||
+				!state.sessionRequests.some((entry) => entry.method === 'DELETE'))
+		) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+
+		const lastCrossPostIdx = state.sessionRequests.findLastIndex(
+			(entry) => entry.method === 'POST'
+		);
+		const lastCrossDeleteIdx = state.sessionRequests.findLastIndex(
+			(entry) => entry.method === 'DELETE'
+		);
+		assert.ok(lastCrossPostIdx >= 0, 'Expected Tab A delayed POST /api/auth/session to settle');
+		assert.ok(
+			lastCrossDeleteIdx > lastCrossPostIdx,
+			`Expected cross-tab DELETE /api/auth/session after Tab A delayed POST, got ${JSON.stringify(state.sessionRequests)}`
+		);
+
+		const cookiesAfterCrossLogout = await crossContext.cookies(origin);
+		assert.equal(
+			cookiesAfterCrossLogout.some((c) => c.name === 'sb_session'),
+			false,
+			`Expected no sb_session cookie after cross-tab delayed-POST logout, got ${JSON.stringify(cookiesAfterCrossLogout)}`
+		);
+
+		const [tabAProfileStatus, tabBProfileStatus] = await Promise.all([
+			pageA.evaluate(
+				async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+			),
+			pageB.evaluate(
+				async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+			)
+		]);
+		assert.equal(tabAProfileStatus, 401);
+		assert.equal(tabBProfileStatus, 401);
+
+		await pageA.reload({ waitUntil: 'domcontentloaded' });
+		await pageA.waitForFunction(
+			() =>
+				Boolean(/** @type {any} */ (window).__LAYOUT_TEST_MOUNTED__) &&
+				document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+			null,
+			{ timeout: 10000 }
+		);
+	} finally {
+		await crossContext.close();
+	}
 });

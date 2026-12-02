@@ -32,6 +32,9 @@ const OBJECT_USER_DATA_KEYS = Object.freeze([
 ]);
 
 const STRING_USER_ID_DATA_KEYS = Object.freeze(['session_user_id', 'current_user_id']);
+const SESSION_SYNC_LOCK_NAME = '3fp-auth-session-cookie';
+const SESSION_SYNC_CHANNEL_NAME = '3fp-auth-session-sync';
+const MAX_REVOKED_TOKENS = 64;
 
 /**
  * @param {unknown} value
@@ -39,6 +42,438 @@ const STRING_USER_ID_DATA_KEYS = Object.freeze(['session_user_id', 'current_user
  */
 function normalizeUserId(value) {
 	return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * @param {unknown} rawValue
+ * @returns {string}
+ */
+function extractStoredAccessToken(rawValue) {
+	if (typeof rawValue !== 'string' || !rawValue) return '';
+	try {
+		const parsed = JSON.parse(rawValue);
+		const token =
+			typeof parsed?.access_token === 'string'
+				? parsed.access_token
+				: typeof parsed?.currentSession?.access_token === 'string'
+					? parsed.currentSession.access_token
+					: typeof parsed?.session?.access_token === 'string'
+						? parsed.session.access_token
+						: '';
+		return token.trim();
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * @param {Storage | null | undefined} storage
+ * @returns {string[]}
+ */
+function readSupabaseTokensFromStorage(storage) {
+	if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') {
+		return [];
+	}
+	/** @type {string[]} */
+	const tokens = [];
+	try {
+		for (let idx = 0; idx < storage.length; idx += 1) {
+			const key = storage.key(idx);
+			if (!key || !key.startsWith('sb-') || !key.endsWith('-auth-token')) continue;
+			const token = extractStoredAccessToken(storage.getItem(key));
+			if (token) tokens.push(token);
+		}
+	} catch {
+		// Ignore restricted storage errors
+	}
+	return tokens;
+}
+
+/**
+ * Create a coordinator that serializes `/api/auth/session` `POST` and `DELETE`
+ * mutations within a tab and across same-origin browser tabs so an in-flight
+ * `POST` can never finish after logout's `DELETE` and re-establish `sb_session`.
+ *
+ * @param {{
+ *   lockName?: string;
+ *   channelName?: string;
+ *   locks?: { request?: (name: string, options: { mode: 'exclusive' }, callback: () => Promise<any>) => Promise<any> } | null;
+ *   BroadcastChannelImpl?: typeof BroadcastChannel | null;
+ *   windowObj?: (Window & typeof globalThis) | null;
+ * }} [options]
+ */
+export function createSessionCookieCoordinator({
+	lockName = SESSION_SYNC_LOCK_NAME,
+	channelName = SESSION_SYNC_CHANNEL_NAME,
+	locks = undefined,
+	BroadcastChannelImpl = undefined,
+	windowObj = undefined
+} = {}) {
+	let logoutEpoch = 0;
+	/** @type {Promise<void>} */
+	let inProcessChain = Promise.resolve();
+	/** @type {Map<string, number>} */
+	const activePostTokenCounts = new Map();
+	/** @type {Set<string>} */
+	const revokedTokens = new Set();
+	/** @type {Set<() => void>} */
+	const remoteSignOutListeners = new Set();
+	let lastSeenAccessToken = '';
+
+	/** @type {BroadcastChannel | null} */
+	let broadcastChannel = null;
+	let listenersInitialized = false;
+
+	function resolveWindow() {
+		if (windowObj !== undefined) return windowObj;
+		return typeof window !== 'undefined' ? window : null;
+	}
+
+	function resolveLocks(isBrowser) {
+		if (!isBrowser) return null;
+		if (locks !== undefined) return locks;
+		const win = resolveWindow();
+		if (!win) return null;
+		return /** @type {any} */ (globalThis.navigator)?.locks ?? null;
+	}
+
+	/**
+	 * @param {string} token
+	 */
+	function recordRevokedToken(token) {
+		const trimmed = typeof token === 'string' ? token.trim() : '';
+		if (!trimmed) return;
+		revokedTokens.delete(trimmed);
+		revokedTokens.add(trimmed);
+		while (revokedTokens.size > MAX_REVOKED_TOKENS) {
+			const oldest = revokedTokens.values().next().value;
+			if (oldest === undefined) break;
+			revokedTokens.delete(oldest);
+		}
+	}
+
+	/**
+	 * @param {string[]} tokens
+	 */
+	function applyRemoteSignOut(tokens) {
+		logoutEpoch += 1;
+		for (const token of tokens) {
+			recordRevokedToken(token);
+		}
+		for (const token of activePostTokenCounts.keys()) {
+			recordRevokedToken(token);
+		}
+		for (const listener of remoteSignOutListeners) {
+			try {
+				listener();
+			} catch {
+				// Ignore listener errors
+			}
+		}
+	}
+
+	function ensureCrossTabListeners() {
+		if (listenersInitialized) return;
+		const win = resolveWindow();
+		const ChannelCtor =
+			BroadcastChannelImpl !== undefined
+				? BroadcastChannelImpl
+				: win && typeof globalThis.BroadcastChannel === 'function'
+					? globalThis.BroadcastChannel
+					: null;
+		if (!win && !ChannelCtor) return;
+		listenersInitialized = true;
+
+		if (ChannelCtor && channelName) {
+			try {
+				const channel = new ChannelCtor(channelName);
+				channel.addEventListener('message', (event) => {
+					const data = event?.data;
+					if (!data || data.type !== 'signout') return;
+					const incomingTokens = Array.isArray(data.tokens) ? data.tokens : [];
+					applyRemoteSignOut(incomingTokens);
+				});
+				broadcastChannel = channel;
+			} catch {
+				broadcastChannel = null;
+			}
+		}
+
+		if (win && typeof win.addEventListener === 'function') {
+			win.addEventListener('storage', (event) => {
+				const key = event?.key;
+				if (!key || !key.startsWith('sb-') || !key.endsWith('-auth-token')) return;
+				if (event.oldValue && !event.newValue) {
+					const oldToken = extractStoredAccessToken(event.oldValue);
+					applyRemoteSignOut(oldToken ? [oldToken] : []);
+				}
+			});
+		}
+	}
+
+	/**
+	 * @param {string[]} tokens
+	 */
+	function broadcastSignOut(tokens) {
+		ensureCrossTabListeners();
+		if (!broadcastChannel) return;
+		try {
+			broadcastChannel.postMessage({ type: 'signout', tokens });
+		} catch {
+			// Ignore broadcast errors
+		}
+	}
+
+	/**
+	 * @template T
+	 * @param {boolean} isBrowser
+	 * @param {() => Promise<T>} task
+	 * @returns {Promise<T>}
+	 */
+	function runExclusive(isBrowser, task) {
+		const runStep = () => {
+			const activeLocks = resolveLocks(isBrowser);
+			if (activeLocks && typeof activeLocks.request === 'function') {
+				return activeLocks.request(lockName, { mode: 'exclusive' }, () => task());
+			}
+			return task();
+		};
+		const resultPromise = inProcessChain.then(runStep, runStep);
+		inProcessChain = resultPromise.then(
+			() => undefined,
+			() => undefined
+		);
+		return resultPromise;
+	}
+
+	/**
+	 * @param {string | null | undefined} [explicitAccessToken]
+	 * @param {{ revokeStoredTokens?: boolean; broadcast?: boolean }} [signOutOptions]
+	 */
+	function beginSignOut(
+		explicitAccessToken = '',
+		{ revokeStoredTokens = true, broadcast = true } = {}
+	) {
+		logoutEpoch += 1;
+		/** @type {Set<string>} */
+		const collected = new Set();
+		const explicitTrimmed =
+			typeof explicitAccessToken === 'string' ? explicitAccessToken.trim() : '';
+		if (explicitTrimmed) {
+			collected.add(explicitTrimmed);
+		}
+		for (const activeToken of activePostTokenCounts.keys()) {
+			collected.add(activeToken);
+		}
+		if (revokeStoredTokens) {
+			if (lastSeenAccessToken) {
+				collected.add(lastSeenAccessToken);
+			}
+			const win = resolveWindow();
+			for (const storedToken of readSupabaseTokensFromStorage(win?.localStorage)) {
+				collected.add(storedToken);
+			}
+		}
+		const tokenList = Array.from(collected);
+		for (const token of tokenList) {
+			recordRevokedToken(token);
+		}
+		if (broadcast) {
+			broadcastSignOut(tokenList);
+		}
+	}
+
+	/**
+	 * @param {string | null | undefined} accessToken
+	 */
+	function allowToken(accessToken) {
+		const trimmed = typeof accessToken === 'string' ? accessToken.trim() : '';
+		if (!trimmed) return;
+		revokedTokens.delete(trimmed);
+	}
+
+	/**
+	 * @param {() => void} listener
+	 * @returns {() => void}
+	 */
+	function onRemoteSignOut(listener) {
+		ensureCrossTabListeners();
+		remoteSignOutListeners.add(listener);
+		return () => {
+			remoteSignOutListeners.delete(listener);
+		};
+	}
+
+	/**
+	 * @param {{ access_token?: string | null } | null | undefined} session
+	 * @param {typeof fetch} [fetchImpl]
+	 * @param {boolean} [isBrowser]
+	 * @returns {Promise<SessionSyncResult>}
+	 */
+	async function sync(session, fetchImpl = globalThis.fetch, isBrowser = true) {
+		if (!isBrowser || typeof fetchImpl !== 'function') {
+			return { ok: false, outcome: 'skipped', status: null };
+		}
+
+		ensureCrossTabListeners();
+
+		const accessToken =
+			typeof session?.access_token === 'string' ? session.access_token.trim() : '';
+
+		if (!accessToken) {
+			beginSignOut('', { revokeStoredTokens: false, broadcast: true });
+			return runExclusive(isBrowser, async () => {
+				try {
+					const response = await fetchImpl('/api/auth/session', {
+						method: 'DELETE',
+						credentials: 'same-origin'
+					});
+					const status = typeof response?.status === 'number' ? response.status : null;
+					if (response?.ok) {
+						return {
+							ok: true,
+							outcome: 'synced',
+							status: status ?? 200
+						};
+					}
+					return {
+						ok: false,
+						outcome: 'transient_error',
+						status
+					};
+				} catch {
+					return {
+						ok: false,
+						outcome: 'transient_error',
+						status: null
+					};
+				}
+			});
+		}
+
+		if (revokedTokens.has(accessToken)) {
+			return { ok: false, outcome: 'skipped', status: null };
+		}
+
+		const enqueuedEpoch = logoutEpoch;
+		lastSeenAccessToken = accessToken;
+		activePostTokenCounts.set(accessToken, (activePostTokenCounts.get(accessToken) ?? 0) + 1);
+
+		try {
+			return await runExclusive(isBrowser, async () => {
+				if (enqueuedEpoch !== logoutEpoch || revokedTokens.has(accessToken)) {
+					return { ok: false, outcome: 'skipped', status: null };
+				}
+				try {
+					const response = await fetchImpl('/api/auth/session', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						credentials: 'same-origin',
+						body: JSON.stringify({ access_token: accessToken })
+					});
+					const status = typeof response?.status === 'number' ? response.status : null;
+					if (enqueuedEpoch !== logoutEpoch || revokedTokens.has(accessToken)) {
+						return { ok: false, outcome: 'skipped', status };
+					}
+					if (response?.ok) {
+						return {
+							ok: true,
+							outcome: 'synced',
+							status: status ?? 200
+						};
+					}
+					if (status === 401 || status === 403) {
+						return {
+							ok: false,
+							outcome: 'rejected',
+							status
+						};
+					}
+					return {
+						ok: false,
+						outcome: 'transient_error',
+						status
+					};
+				} catch {
+					if (enqueuedEpoch !== logoutEpoch || revokedTokens.has(accessToken)) {
+						return { ok: false, outcome: 'skipped', status: null };
+					}
+					return {
+						ok: false,
+						outcome: 'transient_error',
+						status: null
+					};
+				}
+			});
+		} finally {
+			const remaining = (activePostTokenCounts.get(accessToken) ?? 1) - 1;
+			if (remaining <= 0) {
+				activePostTokenCounts.delete(accessToken);
+			} else {
+				activePostTokenCounts.set(accessToken, remaining);
+			}
+		}
+	}
+
+	function close() {
+		remoteSignOutListeners.clear();
+		if (broadcastChannel) {
+			try {
+				broadcastChannel.close();
+			} catch {
+				// Ignore close errors
+			}
+			broadcastChannel = null;
+		}
+	}
+
+	if (resolveWindow()) {
+		ensureCrossTabListeners();
+	}
+
+	return {
+		sync,
+		beginSignOut,
+		allowToken,
+		onRemoteSignOut,
+		close
+	};
+}
+
+const defaultSessionCookieCoordinator = createSessionCookieCoordinator();
+
+/**
+ * Mark an impending sign-out so any in-flight or queued `POST /api/auth/session`
+ * calls (in this tab or sibling same-origin tabs) are superseded and serialized
+ * before `DELETE /api/auth/session` clears `sb_session`.
+ *
+ * @param {string | null | undefined} [accessToken]
+ */
+export function beginServerSessionSignOut(accessToken = '') {
+	defaultSessionCookieCoordinator.beginSignOut(accessToken, {
+		revokeStoredTokens: true,
+		broadcast: true
+	});
+}
+
+/**
+ * Re-authorize an access token when a fresh `SIGNED_IN` or `TOKEN_REFRESHED`
+ * session is established.
+ *
+ * @param {string | null | undefined} accessToken
+ */
+export function allowServerSessionToken(accessToken) {
+	defaultSessionCookieCoordinator.allowToken(accessToken);
+}
+
+/**
+ * Subscribe to cross-tab sign-out broadcasts initiated by sibling tabs.
+ *
+ * @param {() => void} listener
+ * @returns {() => void}
+ */
+export function onCrossTabSessionSignOut(listener) {
+	return defaultSessionCookieCoordinator.onRemoteSignOut(listener);
 }
 
 /**
@@ -122,53 +557,7 @@ export async function syncServerSessionRequest(
 	fetchImpl = globalThis.fetch,
 	isBrowser = true
 ) {
-	if (!isBrowser || typeof fetchImpl !== 'function') {
-		return { ok: false, outcome: 'skipped', status: null };
-	}
-
-	const accessToken = typeof session?.access_token === 'string' ? session.access_token.trim() : '';
-	/** @type {RequestInit} */
-	const options = accessToken
-		? {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				credentials: 'same-origin',
-				body: JSON.stringify({ access_token: accessToken })
-			}
-		: {
-				method: 'DELETE',
-				credentials: 'same-origin'
-			};
-
-	try {
-		const response = await fetchImpl('/api/auth/session', options);
-		const status = typeof response?.status === 'number' ? response.status : null;
-		if (response?.ok) {
-			return {
-				ok: true,
-				outcome: 'synced',
-				status: status ?? 200
-			};
-		}
-		if (accessToken && (status === 401 || status === 403)) {
-			return {
-				ok: false,
-				outcome: 'rejected',
-				status
-			};
-		}
-		return {
-			ok: false,
-			outcome: 'transient_error',
-			status
-		};
-	} catch {
-		return {
-			ok: false,
-			outcome: 'transient_error',
-			status: null
-		};
-	}
+	return defaultSessionCookieCoordinator.sync(session, fetchImpl, isBrowser);
 }
 
 /**
@@ -526,6 +915,10 @@ export function createSessionReconciler({
 				if (!syncOutcome.ok) {
 					if (lastSynced?.userId === userId) {
 						lastSynced = null;
+					}
+
+					if (syncOutcome.outcome === 'skipped') {
+						return cancelledResult();
 					}
 
 					if (syncOutcome.outcome === 'rejected') {

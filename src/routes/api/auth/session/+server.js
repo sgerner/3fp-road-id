@@ -73,6 +73,9 @@ export async function POST(event) {
 		if (!data?.user?.id) {
 			return json({ error: 'Authentication session is invalid or expired.' }, { status: 401 });
 		}
+		if (event.request.signal?.aborted) {
+			return json({ error: 'Session sync aborted.' }, { status: 499 });
+		}
 		setAccessTokenCookie(event, accessToken);
 		return json({ ok: true });
 	} catch (error) {

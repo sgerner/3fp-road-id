@@ -1,7 +1,7 @@
 <script>
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { flushSync, onDestroy, onMount, tick } from 'svelte';
+	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
@@ -152,20 +152,6 @@
 			emergencyContacts: seedEmergencyContacts,
 			linkedCodes: seedLinkedCodes,
 			claimedNoticeCode: seedUser ? (sourceData?.claimedCode ?? null) : null,
-			identitySignature: JSON.stringify([
-				seedProfile?.full_name ?? null,
-				seedProfile?.phone ?? null,
-				seedUser?.user_metadata?.full_name ?? null,
-				seedUser?.email ?? null,
-				seedRoadId
-					? [
-							seedRoadId.full_name,
-							seedRoadId.phone,
-							seedRoadId.has_explicit_name,
-							seedRoadId.has_explicit_phone
-						]
-					: null
-			]),
 			interestsSignature: JSON.stringify(seedInterests),
 			focusSignature: JSON.stringify(seedRecommendationFocus),
 			contactsSignature: JSON.stringify(seedEmergencyContacts),
@@ -255,41 +241,34 @@
 		const snapshot = data ?? {};
 		const nextUser = currentUser;
 		const seed = buildProfileSeed({ ...snapshot, currentUser: nextUser });
-		if (seed.userId !== hydratedSeed.userId) {
-			hydratedSeed = seed;
-			fullName = seed.fullName;
-			phone = seed.phone;
-			avatarUrl = seed.avatarUrl;
-			bio = seed.bio;
-			hasSmsSubscription = seed.hasSmsSubscription;
-			smsPhone = seed.smsPhone;
-			smsConsent = seed.smsConsent;
-			smsRideReminders = seed.smsRideReminders;
-			smsVolunteerReminders = seed.smsVolunteerReminders;
-			smsAdminMessages = seed.smsAdminMessages;
-			smsBikeValetMessages = seed.smsBikeValetMessages;
-			location = seed.location;
-			interests = seed.interests;
-			recommendationFocus = seed.recommendationFocus;
-			locationConfirmation = seed.locationConfirmation;
-			emergencyFullName = seed.emergencyFullName;
-			emergencyPhone = seed.emergencyPhone;
-			emergencyNameOverridden = seed.emergencyNameOverridden;
-			emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
-			emergencyBloodType = seed.emergencyBloodType;
-			emergencyAllergies = seed.emergencyAllergies;
-			emergencyMedication = seed.emergencyMedication;
-			emergencyContacts = seed.emergencyContacts;
-			linkedCodes = seed.linkedCodes;
-			claimedNoticeCode = seed.claimedNoticeCode;
-			if (seed.claimedNoticeCode && typeof window !== 'undefined' && !window.location.hash) {
-				activeTab = resolveProfileTab(
-					window.location.hash,
-					window.location.search,
-					seed.claimedNoticeCode
-				);
-			}
-			if (!seed.userId) {
+		untrack(() => {
+			if (seed.userId !== hydratedSeed.userId) {
+				hydratedSeed = seed;
+				fullName = seed.fullName;
+				phone = seed.phone;
+				avatarUrl = seed.avatarUrl;
+				bio = seed.bio;
+				hasSmsSubscription = seed.hasSmsSubscription;
+				smsPhone = seed.smsPhone;
+				smsConsent = seed.smsConsent;
+				smsRideReminders = seed.smsRideReminders;
+				smsVolunteerReminders = seed.smsVolunteerReminders;
+				smsAdminMessages = seed.smsAdminMessages;
+				smsBikeValetMessages = seed.smsBikeValetMessages;
+				location = seed.location;
+				interests = seed.interests;
+				recommendationFocus = seed.recommendationFocus;
+				locationConfirmation = seed.locationConfirmation;
+				emergencyFullName = seed.emergencyFullName;
+				emergencyPhone = seed.emergencyPhone;
+				emergencyNameOverridden = seed.emergencyNameOverridden;
+				emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
+				emergencyBloodType = seed.emergencyBloodType;
+				emergencyAllergies = seed.emergencyAllergies;
+				emergencyMedication = seed.emergencyMedication;
+				emergencyContacts = seed.emergencyContacts;
+				linkedCodes = seed.linkedCodes;
+				claimedNoticeCode = seed.claimedNoticeCode;
 				customInterest = '';
 				saveError = '';
 				saveSuccess = '';
@@ -301,76 +280,260 @@
 				confirmUnlinkCode = '';
 				contactError = '';
 				contactSuccess = '';
+				qrScope = 'all';
+				if (seed.claimedNoticeCode && typeof window !== 'undefined' && !window.location.hash) {
+					activeTab = resolveProfileTab(
+						window.location.hash,
+						window.location.search,
+						seed.claimedNoticeCode
+					);
+				}
+				return;
 			}
-			return;
-		}
 
-		if (!seed.userId) {
-			hydratedSeed = seed;
-			return;
-		}
-
-		if (seed.fullName !== hydratedSeed.fullName) fullName = seed.fullName;
-		if (seed.phone !== hydratedSeed.phone) phone = seed.phone;
-		if (seed.avatarUrl !== hydratedSeed.avatarUrl) avatarUrl = seed.avatarUrl;
-		if (seed.bio !== hydratedSeed.bio) bio = seed.bio;
-		if (seed.hasSmsSubscription !== hydratedSeed.hasSmsSubscription) {
-			hasSmsSubscription = seed.hasSmsSubscription;
-		}
-		if (seed.smsPhone !== hydratedSeed.smsPhone) smsPhone = seed.smsPhone;
-		if (seed.smsConsent !== hydratedSeed.smsConsent) smsConsent = seed.smsConsent;
-		if (seed.smsRideReminders !== hydratedSeed.smsRideReminders) {
-			smsRideReminders = seed.smsRideReminders;
-		}
-		if (seed.smsVolunteerReminders !== hydratedSeed.smsVolunteerReminders) {
-			smsVolunteerReminders = seed.smsVolunteerReminders;
-		}
-		if (seed.smsAdminMessages !== hydratedSeed.smsAdminMessages) {
-			smsAdminMessages = seed.smsAdminMessages;
-		}
-		if (seed.smsBikeValetMessages !== hydratedSeed.smsBikeValetMessages) {
-			smsBikeValetMessages = seed.smsBikeValetMessages;
-		}
-		if (seed.location !== hydratedSeed.location) location = seed.location;
-		if (seed.locationConfirmation !== hydratedSeed.locationConfirmation) {
-			locationConfirmation = seed.locationConfirmation;
-		}
-		if (seed.interestsSignature !== hydratedSeed.interestsSignature) interests = seed.interests;
-		if (seed.focusSignature !== hydratedSeed.focusSignature) {
-			recommendationFocus = seed.recommendationFocus;
-		}
-		if (seed.identitySignature !== hydratedSeed.identitySignature) {
-			emergencyFullName = seed.emergencyFullName;
-			emergencyPhone = seed.emergencyPhone;
-			emergencyNameOverridden = seed.emergencyNameOverridden;
-			emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
-		}
-		if (seed.emergencyBloodType !== hydratedSeed.emergencyBloodType) {
-			emergencyBloodType = seed.emergencyBloodType;
-		}
-		if (seed.emergencyAllergies !== hydratedSeed.emergencyAllergies) {
-			emergencyAllergies = seed.emergencyAllergies;
-		}
-		if (seed.emergencyMedication !== hydratedSeed.emergencyMedication) {
-			emergencyMedication = seed.emergencyMedication;
-		}
-		if (seed.contactsSignature !== hydratedSeed.contactsSignature) {
-			emergencyContacts = seed.emergencyContacts;
-		}
-		if (seed.codesSignature !== hydratedSeed.codesSignature) {
-			linkedCodes = seed.linkedCodes;
-		}
-		if (seed.claimedNoticeCode !== hydratedSeed.claimedNoticeCode) {
-			claimedNoticeCode = seed.claimedNoticeCode;
-			if (seed.claimedNoticeCode && typeof window !== 'undefined' && !window.location.hash) {
-				activeTab = resolveProfileTab(
-					window.location.hash,
-					window.location.search,
-					seed.claimedNoticeCode
-				);
+			if (!seed.userId) {
+				hydratedSeed = seed;
+				return;
 			}
-		}
-		hydratedSeed = seed;
+
+			const wasFullNameClean = fullName === hydratedSeed.fullName;
+			const wasPhoneClean = phone === hydratedSeed.phone;
+			const wasEmergencyNameClean =
+				emergencyFullName === hydratedSeed.emergencyFullName &&
+				emergencyNameOverridden === hydratedSeed.emergencyNameOverridden &&
+				(emergencyNameOverridden || wasFullNameClean);
+			const wasEmergencyPhoneClean =
+				emergencyPhone === hydratedSeed.emergencyPhone &&
+				emergencyPhoneOverridden === hydratedSeed.emergencyPhoneOverridden &&
+				(emergencyPhoneOverridden || wasPhoneClean);
+
+			if (wasFullNameClean) {
+				if (seed.fullName !== hydratedSeed.fullName) fullName = seed.fullName;
+				hydratedSeed.fullName = seed.fullName;
+			} else if (fullName === seed.fullName) {
+				hydratedSeed.fullName = seed.fullName;
+			}
+
+			if (wasPhoneClean) {
+				if (seed.phone !== hydratedSeed.phone) phone = seed.phone;
+				hydratedSeed.phone = seed.phone;
+			} else if (phone === seed.phone) {
+				hydratedSeed.phone = seed.phone;
+			}
+
+			if (avatarUrl === hydratedSeed.avatarUrl) {
+				if (seed.avatarUrl !== hydratedSeed.avatarUrl) avatarUrl = seed.avatarUrl;
+				hydratedSeed.avatarUrl = seed.avatarUrl;
+			} else if (avatarUrl === seed.avatarUrl) {
+				hydratedSeed.avatarUrl = seed.avatarUrl;
+			}
+
+			if (bio === hydratedSeed.bio) {
+				if (seed.bio !== hydratedSeed.bio) bio = seed.bio;
+				hydratedSeed.bio = seed.bio;
+			} else if (bio === seed.bio) {
+				hydratedSeed.bio = seed.bio;
+			}
+
+			if (hasSmsSubscription === hydratedSeed.hasSmsSubscription) {
+				if (seed.hasSmsSubscription !== hydratedSeed.hasSmsSubscription) {
+					hasSmsSubscription = seed.hasSmsSubscription;
+				}
+				hydratedSeed.hasSmsSubscription = seed.hasSmsSubscription;
+			} else if (hasSmsSubscription === seed.hasSmsSubscription) {
+				hydratedSeed.hasSmsSubscription = seed.hasSmsSubscription;
+			}
+
+			if (smsPhone === hydratedSeed.smsPhone) {
+				if (seed.smsPhone !== hydratedSeed.smsPhone) smsPhone = seed.smsPhone;
+				hydratedSeed.smsPhone = seed.smsPhone;
+			} else if (smsPhone === seed.smsPhone) {
+				hydratedSeed.smsPhone = seed.smsPhone;
+			}
+
+			if (smsConsent === hydratedSeed.smsConsent) {
+				if (seed.smsConsent !== hydratedSeed.smsConsent) smsConsent = seed.smsConsent;
+				hydratedSeed.smsConsent = seed.smsConsent;
+			} else if (smsConsent === seed.smsConsent) {
+				hydratedSeed.smsConsent = seed.smsConsent;
+			}
+
+			if (smsRideReminders === hydratedSeed.smsRideReminders) {
+				if (seed.smsRideReminders !== hydratedSeed.smsRideReminders) {
+					smsRideReminders = seed.smsRideReminders;
+				}
+				hydratedSeed.smsRideReminders = seed.smsRideReminders;
+			} else if (smsRideReminders === seed.smsRideReminders) {
+				hydratedSeed.smsRideReminders = seed.smsRideReminders;
+			}
+
+			if (smsVolunteerReminders === hydratedSeed.smsVolunteerReminders) {
+				if (seed.smsVolunteerReminders !== hydratedSeed.smsVolunteerReminders) {
+					smsVolunteerReminders = seed.smsVolunteerReminders;
+				}
+				hydratedSeed.smsVolunteerReminders = seed.smsVolunteerReminders;
+			} else if (smsVolunteerReminders === seed.smsVolunteerReminders) {
+				hydratedSeed.smsVolunteerReminders = seed.smsVolunteerReminders;
+			}
+
+			if (smsAdminMessages === hydratedSeed.smsAdminMessages) {
+				if (seed.smsAdminMessages !== hydratedSeed.smsAdminMessages) {
+					smsAdminMessages = seed.smsAdminMessages;
+				}
+				hydratedSeed.smsAdminMessages = seed.smsAdminMessages;
+			} else if (smsAdminMessages === seed.smsAdminMessages) {
+				hydratedSeed.smsAdminMessages = seed.smsAdminMessages;
+			}
+
+			if (smsBikeValetMessages === hydratedSeed.smsBikeValetMessages) {
+				if (seed.smsBikeValetMessages !== hydratedSeed.smsBikeValetMessages) {
+					smsBikeValetMessages = seed.smsBikeValetMessages;
+				}
+				hydratedSeed.smsBikeValetMessages = seed.smsBikeValetMessages;
+			} else if (smsBikeValetMessages === seed.smsBikeValetMessages) {
+				hydratedSeed.smsBikeValetMessages = seed.smsBikeValetMessages;
+			}
+
+			if (location === hydratedSeed.location) {
+				if (seed.location !== hydratedSeed.location) location = seed.location;
+				if (seed.locationConfirmation !== hydratedSeed.locationConfirmation) {
+					locationConfirmation = seed.locationConfirmation;
+				}
+				hydratedSeed.location = seed.location;
+				hydratedSeed.locationConfirmation = seed.locationConfirmation;
+			} else if (location === seed.location) {
+				hydratedSeed.location = seed.location;
+				locationConfirmation = seed.locationConfirmation;
+				hydratedSeed.locationConfirmation = seed.locationConfirmation;
+			}
+
+			const currentInterestsSignature = JSON.stringify(interests);
+			if (currentInterestsSignature === hydratedSeed.interestsSignature) {
+				if (seed.interestsSignature !== hydratedSeed.interestsSignature) {
+					interests = seed.interests;
+				}
+				hydratedSeed.interests = seed.interests;
+				hydratedSeed.interestsSignature = seed.interestsSignature;
+			} else if (currentInterestsSignature === seed.interestsSignature) {
+				hydratedSeed.interests = seed.interests;
+				hydratedSeed.interestsSignature = seed.interestsSignature;
+			}
+
+			const currentFocusSignature = JSON.stringify(recommendationFocus);
+			if (currentFocusSignature === hydratedSeed.focusSignature) {
+				if (seed.focusSignature !== hydratedSeed.focusSignature) {
+					recommendationFocus = seed.recommendationFocus;
+				}
+				hydratedSeed.recommendationFocus = seed.recommendationFocus;
+				hydratedSeed.focusSignature = seed.focusSignature;
+			} else if (currentFocusSignature === seed.focusSignature) {
+				hydratedSeed.recommendationFocus = seed.recommendationFocus;
+				hydratedSeed.focusSignature = seed.focusSignature;
+			}
+
+			if (wasEmergencyNameClean) {
+				if (
+					seed.emergencyFullName !== hydratedSeed.emergencyFullName ||
+					seed.emergencyNameOverridden !== hydratedSeed.emergencyNameOverridden
+				) {
+					emergencyFullName = seed.emergencyFullName;
+					emergencyNameOverridden = seed.emergencyNameOverridden;
+				}
+				hydratedSeed.emergencyFullName = seed.emergencyFullName;
+				hydratedSeed.emergencyNameOverridden = seed.emergencyNameOverridden;
+			} else if (
+				emergencyFullName === seed.emergencyFullName &&
+				emergencyNameOverridden === seed.emergencyNameOverridden
+			) {
+				hydratedSeed.emergencyFullName = seed.emergencyFullName;
+				hydratedSeed.emergencyNameOverridden = seed.emergencyNameOverridden;
+			}
+
+			if (wasEmergencyPhoneClean) {
+				if (
+					seed.emergencyPhone !== hydratedSeed.emergencyPhone ||
+					seed.emergencyPhoneOverridden !== hydratedSeed.emergencyPhoneOverridden
+				) {
+					emergencyPhone = seed.emergencyPhone;
+					emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
+				}
+				hydratedSeed.emergencyPhone = seed.emergencyPhone;
+				hydratedSeed.emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
+			} else if (
+				emergencyPhone === seed.emergencyPhone &&
+				emergencyPhoneOverridden === seed.emergencyPhoneOverridden
+			) {
+				hydratedSeed.emergencyPhone = seed.emergencyPhone;
+				hydratedSeed.emergencyPhoneOverridden = seed.emergencyPhoneOverridden;
+			}
+
+			if (emergencyBloodType === hydratedSeed.emergencyBloodType) {
+				if (seed.emergencyBloodType !== hydratedSeed.emergencyBloodType) {
+					emergencyBloodType = seed.emergencyBloodType;
+				}
+				hydratedSeed.emergencyBloodType = seed.emergencyBloodType;
+			} else if (emergencyBloodType === seed.emergencyBloodType) {
+				hydratedSeed.emergencyBloodType = seed.emergencyBloodType;
+			}
+
+			if (emergencyAllergies === hydratedSeed.emergencyAllergies) {
+				if (seed.emergencyAllergies !== hydratedSeed.emergencyAllergies) {
+					emergencyAllergies = seed.emergencyAllergies;
+				}
+				hydratedSeed.emergencyAllergies = seed.emergencyAllergies;
+			} else if (emergencyAllergies === seed.emergencyAllergies) {
+				hydratedSeed.emergencyAllergies = seed.emergencyAllergies;
+			}
+
+			if (emergencyMedication === hydratedSeed.emergencyMedication) {
+				if (seed.emergencyMedication !== hydratedSeed.emergencyMedication) {
+					emergencyMedication = seed.emergencyMedication;
+				}
+				hydratedSeed.emergencyMedication = seed.emergencyMedication;
+			} else if (emergencyMedication === seed.emergencyMedication) {
+				hydratedSeed.emergencyMedication = seed.emergencyMedication;
+			}
+
+			const currentContactsSignature = JSON.stringify(emergencyContacts);
+			if (currentContactsSignature === hydratedSeed.contactsSignature) {
+				if (seed.contactsSignature !== hydratedSeed.contactsSignature) {
+					emergencyContacts = seed.emergencyContacts;
+				}
+				hydratedSeed.emergencyContacts = seed.emergencyContacts;
+				hydratedSeed.contactsSignature = seed.contactsSignature;
+			} else if (currentContactsSignature === seed.contactsSignature) {
+				hydratedSeed.emergencyContacts = seed.emergencyContacts;
+				hydratedSeed.contactsSignature = seed.contactsSignature;
+			}
+
+			const currentCodesSignature = JSON.stringify(linkedCodes);
+			if (currentCodesSignature === hydratedSeed.codesSignature) {
+				if (seed.codesSignature !== hydratedSeed.codesSignature) {
+					linkedCodes = seed.linkedCodes;
+				}
+				hydratedSeed.linkedCodes = seed.linkedCodes;
+				hydratedSeed.codesSignature = seed.codesSignature;
+			} else if (currentCodesSignature === seed.codesSignature) {
+				hydratedSeed.linkedCodes = seed.linkedCodes;
+				hydratedSeed.codesSignature = seed.codesSignature;
+			}
+
+			if (claimedNoticeCode === hydratedSeed.claimedNoticeCode) {
+				if (seed.claimedNoticeCode !== hydratedSeed.claimedNoticeCode) {
+					claimedNoticeCode = seed.claimedNoticeCode;
+					if (seed.claimedNoticeCode && typeof window !== 'undefined' && !window.location.hash) {
+						activeTab = resolveProfileTab(
+							window.location.hash,
+							window.location.search,
+							seed.claimedNoticeCode
+						);
+					}
+				}
+				hydratedSeed.claimedNoticeCode = seed.claimedNoticeCode;
+			} else if (claimedNoticeCode === seed.claimedNoticeCode) {
+				hydratedSeed.claimedNoticeCode = seed.claimedNoticeCode;
+			}
+		});
 	});
 
 	const PROFILE_TABS = [
@@ -760,6 +923,7 @@
 				throw new Error(payload?.error || 'Unable to upload profile picture.');
 			}
 			avatarUrl = String(payload?.url || '').trim();
+			hydratedSeed.avatarUrl = avatarUrl;
 		} catch (error) {
 			avatarError = error?.message || 'Unable to upload profile picture.';
 		} finally {
@@ -948,6 +1112,38 @@
 				}
 			}
 
+			hydratedSeed = {
+				...hydratedSeed,
+				fullName,
+				phone,
+				avatarUrl,
+				bio,
+				hasSmsSubscription,
+				smsPhone,
+				smsConsent,
+				smsRideReminders,
+				smsVolunteerReminders,
+				smsAdminMessages,
+				smsBikeValetMessages,
+				location,
+				locationConfirmation,
+				interests: [...interests],
+				interestsSignature: JSON.stringify(interests),
+				recommendationFocus: [...recommendationFocus],
+				focusSignature: JSON.stringify(recommendationFocus),
+				emergencyFullName,
+				emergencyPhone,
+				emergencyNameOverridden,
+				emergencyPhoneOverridden,
+				emergencyBloodType,
+				emergencyAllergies,
+				emergencyMedication,
+				emergencyContacts: emergencyContacts.map((contact) => ({ ...contact })),
+				contactsSignature: JSON.stringify(emergencyContacts),
+				linkedCodes: [...linkedCodes],
+				codesSignature: JSON.stringify(linkedCodes)
+			};
+
 			saveSuccess = 'Profile, Emergency ID, and preferences saved.';
 			dispatchProfileUpdated(savedProfile, payload?.canManageSms);
 		} catch (error) {
@@ -995,6 +1191,8 @@
 					contact_relationship: payload.contact.contact_relationship ?? relationship
 				};
 				emergencyContacts = [...emergencyContacts, added];
+				hydratedSeed.emergencyContacts = emergencyContacts.map((item) => ({ ...item }));
+				hydratedSeed.contactsSignature = JSON.stringify(emergencyContacts);
 				await syncPrimaryContactToRiderProfile(emergencyContacts);
 			}
 			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
@@ -1060,6 +1258,8 @@
 					contact.contact_phone = formatPhoneNumber(payload.contact.contact_phone ?? contactPhone);
 				}
 			}
+			hydratedSeed.emergencyContacts = emergencyContacts.map((item) => ({ ...item }));
+			hydratedSeed.contactsSignature = JSON.stringify(emergencyContacts);
 			await syncPrimaryContactToRiderProfile(emergencyContacts);
 			contactSuccess = `Saved ${name}.`;
 		} catch (err) {
@@ -1086,6 +1286,8 @@
 				}
 			}
 			emergencyContacts = emergencyContacts.filter((_, idx) => idx !== index);
+			hydratedSeed.emergencyContacts = emergencyContacts.map((item) => ({ ...item }));
+			hydratedSeed.contactsSignature = JSON.stringify(emergencyContacts);
 			await syncPrimaryContactToRiderProfile(emergencyContacts);
 			contactSuccess = 'Emergency contact removed.';
 		} catch (err) {
@@ -1121,6 +1323,8 @@
 
 			if (Array.isArray(payload?.codes)) {
 				linkedCodes = payload.codes;
+				hydratedSeed.linkedCodes = [...linkedCodes];
+				hydratedSeed.codesSignature = JSON.stringify(linkedCodes);
 			}
 			if (payload?.profile) {
 				const claimedName = sanitizeAccountDisplayName(
@@ -1163,6 +1367,8 @@
 			linkedCodes = Array.isArray(payload?.codes)
 				? payload.codes
 				: linkedCodes.filter((item) => item.code !== code);
+			hydratedSeed.linkedCodes = [...linkedCodes];
+			hydratedSeed.codesSignature = JSON.stringify(linkedCodes);
 			if (qrScope === code) {
 				qrScope = 'all';
 			}

@@ -1,8 +1,12 @@
 import { browser } from '$app/env';
 import {
+	allowServerSessionToken,
+	beginServerSessionSignOut,
+	createSessionCookieCoordinator,
 	createSessionReconciler,
 	hasServerSessionMismatch,
 	isTransientAuthError,
+	onCrossTabSessionSignOut,
 	resolveSafeAuthRedirect,
 	syncServerSessionRequest
 } from './sessionReconciliation.js';
@@ -34,9 +38,13 @@ export async function syncServerSession(session, fetchImpl = globalThis.fetch) {
 }
 
 export {
+	allowServerSessionToken,
+	beginServerSessionSignOut,
+	createSessionCookieCoordinator,
 	createSessionReconciler,
 	hasServerSessionMismatch,
 	isTransientAuthError,
+	onCrossTabSessionSignOut,
 	resolveSafeAuthRedirect,
 	syncServerSessionRequest
 };

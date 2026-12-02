@@ -5,6 +5,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { isSafeInternalPath } from './navigation.js';
 import {
+	createSessionCookieCoordinator,
 	createSessionReconciler,
 	hasServerSessionMismatch,
 	isTransientAuthError,
@@ -845,4 +846,206 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	assert.equal(deleteRes.status, 200);
 	assert.deepEqual(await deleteRes.json(), { ok: true });
 	assert.deepEqual(deleteCall.deletedCookies, [{ name: 'sb_session', options: { path: '/' } }]);
+});
+
+test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE across single-tab and cross-tab paths', async () => {
+	// 1. Single-tab: in-flight delayed POST completes BEFORE DELETE, and queued POSTs are skipped
+	const singleTabCoordinator = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: null
+	});
+	/** @type {string[]} */
+	const singleTabOrder = [];
+	/** @type {string | null} */
+	let singleTabCookie = null;
+	const delayedPostGate = createDeferred();
+
+	const singleTabFetch = async (
+		/** @type {any} */ _url,
+		/** @type {RequestInit} */ options = {}
+	) => {
+		const method = options.method || 'GET';
+		singleTabOrder.push(`${method}:start`);
+		if (method === 'POST') {
+			await delayedPostGate.promise;
+			singleTabCookie = String(options.body);
+			singleTabOrder.push('POST:done');
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		}
+		singleTabCookie = null;
+		singleTabOrder.push('DELETE:done');
+		return new Response(JSON.stringify({ ok: true }), { status: 200 });
+	};
+
+	const inFlightPost = singleTabCoordinator.sync(
+		{ access_token: 'tok-single-1' },
+		singleTabFetch,
+		true
+	);
+	const queuedPost = singleTabCoordinator.sync(
+		{ access_token: 'tok-single-2' },
+		singleTabFetch,
+		true
+	);
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(singleTabOrder, ['POST:start']);
+
+	const logoutDelete = singleTabCoordinator.sync(null, singleTabFetch, true);
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(singleTabOrder, ['POST:start']);
+	delayedPostGate.resolve(undefined);
+
+	const [inFlightRes, queuedRes, deleteRes] = await Promise.all([
+		inFlightPost,
+		queuedPost,
+		logoutDelete
+	]);
+	assert.deepEqual(inFlightRes, { ok: false, outcome: 'skipped', status: 200 });
+	assert.deepEqual(queuedRes, { ok: false, outcome: 'skipped', status: null });
+	assert.deepEqual(deleteRes, { ok: true, outcome: 'synced', status: 200 });
+	assert.deepEqual(singleTabOrder, ['POST:start', 'POST:done', 'DELETE:start', 'DELETE:done']);
+	assert.equal(
+		singleTabCookie,
+		null,
+		'Cookie must remain cleared after delayed POST + logout DELETE'
+	);
+
+	// 2. Cross-tab: Tab A holds shared Web Lock during delayed POST while Tab B logs out over BroadcastChannel
+	/** @type {Promise<void>} */
+	let sharedWebLockChain = Promise.resolve();
+	const sharedWebLocks = {
+		/**
+		 * @param {string} _name
+		 * @param {{ mode: 'exclusive' }} _opts
+		 * @param {() => Promise<any>} callback
+		 */
+		request(_name, _opts, callback) {
+			const run = sharedWebLockChain.then(callback, callback);
+			sharedWebLockChain = run.then(
+				() => undefined,
+				() => undefined
+			);
+			return run;
+		}
+	};
+
+	/** @type {Set<FakeBroadcastChannel>} */
+	const peers = new Set();
+	class FakeBroadcastChannel {
+		/** @param {string} name */
+		constructor(name) {
+			this.name = name;
+			/** @type {Set<(ev: { data: any }) => void>} */
+			this.listeners = new Set();
+			peers.add(this);
+		}
+		/**
+		 * @param {string} type
+		 * @param {(ev: { data: any }) => void} fn
+		 */
+		addEventListener(type, fn) {
+			if (type === 'message') this.listeners.add(fn);
+		}
+		/** @param {any} data */
+		postMessage(data) {
+			for (const peer of peers) {
+				if (peer === this || peer.name !== this.name) continue;
+				for (const fn of peer.listeners) {
+					fn({ data });
+				}
+			}
+		}
+		close() {
+			peers.delete(this);
+			this.listeners.clear();
+		}
+	}
+
+	const fakeWindow = /** @type {any} */ ({
+		addEventListener() {},
+		localStorage: {
+			length: 1,
+			key: (/** @type {number} */ idx) => (idx === 0 ? 'sb-test-auth-token' : null),
+			getItem: () => JSON.stringify({ access_token: 'tok-cross-tab' })
+		}
+	});
+
+	const tabACoordinator = createSessionCookieCoordinator({
+		locks: sharedWebLocks,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+	const tabBCoordinator = createSessionCookieCoordinator({
+		locks: sharedWebLocks,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+
+	let tabARemoteSignOutCount = 0;
+	tabACoordinator.onRemoteSignOut(() => {
+		tabARemoteSignOutCount += 1;
+	});
+
+	/** @type {string[]} */
+	const crossTabEvents = [];
+	/** @type {string | null} */
+	let sharedCookieJar = null;
+	const crossTabPostGate = createDeferred();
+
+	const makeTabFetch =
+		(/** @type {string} */ tabLabel) =>
+		async (/** @type {any} */ _url, /** @type {RequestInit} */ options = {}) => {
+			const method = options.method || 'GET';
+			crossTabEvents.push(`${tabLabel}:${method}:start`);
+			if (method === 'POST') {
+				await crossTabPostGate.promise;
+				sharedCookieJar = String(options.body);
+				crossTabEvents.push(`${tabLabel}:POST:done`);
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			sharedCookieJar = null;
+			crossTabEvents.push(`${tabLabel}:DELETE:done`);
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+
+	// Tab A starts a delayed POST
+	const tabAPost = tabACoordinator.sync(
+		{ access_token: 'tok-cross-tab' },
+		makeTabFetch('tabA'),
+		true
+	);
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(crossTabEvents, ['tabA:POST:start']);
+
+	// Tab B initiates logout while Tab A's POST is still in flight
+	tabBCoordinator.beginSignOut();
+	assert.equal(tabARemoteSignOutCount, 1);
+	const tabBDelete = tabBCoordinator.sync(null, makeTabFetch('tabB'), true);
+
+	// Release Tab A's delayed POST; Tab B's DELETE must run strictly AFTER Tab A's POST settles
+	crossTabPostGate.resolve(undefined);
+	const [tabAPostRes, tabBDeleteRes] = await Promise.all([tabAPost, tabBDelete]);
+
+	assert.deepEqual(tabAPostRes, { ok: false, outcome: 'skipped', status: 200 });
+	assert.deepEqual(tabBDeleteRes, { ok: true, outcome: 'synced', status: 200 });
+	assert.deepEqual(crossTabEvents, [
+		'tabA:POST:start',
+		'tabA:POST:done',
+		'tabB:DELETE:start',
+		'tabB:DELETE:done'
+	]);
+	assert.equal(sharedCookieJar, null, 'Shared cookie jar must be empty after cross-tab logout');
+
+	// Late stale POST in Tab A with the signed-out token is skipped without hitting fetch
+	const staleTabAPost = await tabACoordinator.sync(
+		{ access_token: 'tok-cross-tab' },
+		makeTabFetch('tabA'),
+		true
+	);
+	assert.deepEqual(staleTabAPost, { ok: false, outcome: 'skipped', status: null });
+	assert.equal(sharedCookieJar, null);
+
+	tabACoordinator.close();
+	tabBCoordinator.close();
 });

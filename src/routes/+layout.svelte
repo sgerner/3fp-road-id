@@ -11,9 +11,12 @@
 	import { refreshPageData } from '#lib/client/navigation';
 	import { navigateAfterMutation } from '#lib/client/navigation';
 	import {
+		allowServerSessionToken,
+		beginServerSessionSignOut,
 		createSessionReconciler,
 		hasServerSessionMismatch,
 		isTransientAuthError,
+		onCrossTabSessionSignOut,
 		resolveSafeAuthRedirect,
 		syncServerSessionWithStatus
 	} from '#lib/security/session';
@@ -416,7 +419,7 @@
 
 	async function syncSessionCookie(session) {
 		const result = await syncServerSessionWithStatus(session);
-		if (session && !result.ok) {
+		if (session && !result.ok && result.outcome !== 'skipped') {
 			console.warn(
 				result.outcome === 'rejected'
 					? 'Server rejected authenticated browser session.'
@@ -499,9 +502,10 @@
 		}
 	}
 
-	async function clearRejectedClientSession(client) {
+	async function clearRejectedClientSession(client, rejectedToken = '') {
 		if (isClearingRejectedSession) return;
 		isClearingRejectedSession = true;
+		beginServerSessionSignOut(rejectedToken);
 		sessionReconciler.cancel();
 		clearClientAuthState();
 		try {
@@ -556,7 +560,7 @@
 					target: ''
 				};
 			}
-			await clearRejectedClientSession(client);
+			await clearRejectedClientSession(client, rejectedToken);
 			return result;
 		}
 		user = session?.user || null;
@@ -623,6 +627,29 @@
 		);
 	}
 
+	/** @type {Promise<void> | null} */
+	let externalSignOutPromise = null;
+
+	function handleExternalSignOut() {
+		if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
+		beginServerSessionSignOut();
+		sessionReconciler.cancel();
+		showUserMenu = false;
+		showMobileMenu = false;
+		clearClientAuthState();
+		if (externalSignOutPromise) return;
+		externalSignOutPromise = (async () => {
+			try {
+				await syncSessionCookie(null);
+				if (!isMicrositeRoute) {
+					await refreshPageData();
+				}
+			} finally {
+				externalSignOutPromise = null;
+			}
+		})();
+	}
+
 	async function ensureAuthSubscription() {
 		const client = await getSupabaseClient();
 		if (authSubscription) return client;
@@ -630,20 +657,16 @@
 			if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
 			showUserMenu = false;
 			if (session?.user) {
+				if (authEvent === 'SIGNED_IN' || authEvent === 'TOKEN_REFRESHED') {
+					allowServerSessionToken(session.access_token);
+				}
 				void reconcileAuthenticatedSession(session, client);
 				return;
 			}
 			if (authEvent !== 'SIGNED_OUT') {
 				return;
 			}
-			sessionReconciler.cancel();
-			clearClientAuthState();
-			void (async () => {
-				await syncSessionCookie(null);
-				if (!isMicrositeRoute) {
-					await refreshPageData();
-				}
-			})();
+			handleExternalSignOut();
 		});
 		authSubscription = subscriptionData?.subscription ?? null;
 		return client;
@@ -878,6 +901,9 @@
 				void retryTransientSessionSync(false);
 			}
 		};
+		const removeCrossTabSignOut = onCrossTabSessionSignOut(() => {
+			handleExternalSignOut();
+		});
 		// Dismiss before page buttons can request sign-in during the same click.
 		document.addEventListener('click', onDocClick, true);
 		document.addEventListener('keydown', onKey);
@@ -890,6 +916,7 @@
 		window.addEventListener('profile-updated', onProfileUpdated);
 		return () => {
 			sessionReconciler.cancel();
+			removeCrossTabSignOut();
 			window.removeEventListener('open-login', openLogin);
 			window.removeEventListener('online', onOnlineRecovery);
 			authSubscription?.unsubscribe?.();
@@ -966,6 +993,7 @@
 	async function doLogout() {
 		if (isLoggingOut) return;
 		isLoggingOut = true;
+		beginServerSessionSignOut();
 		sessionReconciler.cancel();
 		showLogin = false;
 		showUserMenu = false;
