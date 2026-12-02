@@ -105,7 +105,7 @@ export async function loadHostGroupDirectoryCore({
 	allowSiteAdmin = false,
 	pageSize = DEFAULT_PAGE_SIZE
 } = {}) {
-	if (!supabase) {
+	if (!supabase || !userId) {
 		return {
 			hostGroups: [],
 			managedGroupIds: [],
