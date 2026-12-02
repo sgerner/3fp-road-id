@@ -1,10 +1,58 @@
 import sharp from 'sharp';
+import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import { isOptimizableImageHost } from '#lib/media/optimized';
 import { enforceRateLimit, fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 import { sniffIcoImageMimeType, sniffRasterImageMimeType } from '#lib/server/storageImages';
 
+function resolveInternalSupabaseStorageUrl(source) {
+	const internalBase = String(process.env.SUPABASE_URL || '').trim();
+	const publicBase = String(PUBLIC_SUPABASE_URL || '').trim();
+	if (!internalBase || !publicBase) return null;
+	try {
+		const parsedSource = new URL(source);
+		const parsedPublic = new URL(publicBase);
+		const parsedInternal = new URL(internalBase);
+		if (
+			parsedSource.origin === parsedPublic.origin &&
+			parsedSource.pathname.startsWith('/storage/v1/object/public/') &&
+			parsedInternal.origin !== parsedPublic.origin
+		) {
+			return `${parsedInternal.origin}${parsedSource.pathname}${parsedSource.search}`;
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 40_000_000;
+const RESTRICTED_HOST_TTL_MS = 5 * 60 * 1000;
+const RESTRICTED_HOST_CACHE_CONTROL = 'public, max-age=300';
+const restrictedHostExpiry = new Map();
+
+function getSourceHost(source) {
+	try {
+		return new URL(source).hostname.toLowerCase();
+	} catch {
+		return '';
+	}
+}
+
+function isHostTemporarilyRestricted(hostname) {
+	if (!hostname) return false;
+	const expiresAt = restrictedHostExpiry.get(hostname);
+	if (!expiresAt) return false;
+	if (Date.now() < expiresAt) return true;
+	restrictedHostExpiry.delete(hostname);
+	return false;
+}
+
+function markHostTemporarilyRestricted(hostname) {
+	if (!hostname) return;
+	if (restrictedHostExpiry.size > 100) restrictedHostExpiry.clear();
+	restrictedHostExpiry.set(hostname, Date.now() + RESTRICTED_HOST_TTL_MS);
+}
 const REMOTE_IMAGE_HEADERS = Object.freeze({
 	accept: 'image/avif,image/webp,image/*;q=0.8,*/*;q=0.5',
 	'accept-language': 'en-US,en;q=0.9',
@@ -36,12 +84,33 @@ export const GET = async (event) => {
 	const quality = numericParameter(url, 'quality', 68, 40, 90);
 
 	try {
-		const upstream = await fetchPublicHttp(
-			source,
-			{ headers: REMOTE_IMAGE_HEADERS },
-			{ timeoutMs: 8_000, maxRedirects: 2 }
-		);
+		const internalStorageUrl = resolveInternalSupabaseStorageUrl(source);
+		const sourceHost = internalStorageUrl ? '' : getSourceHost(source);
+		if (sourceHost && isHostTemporarilyRestricted(sourceHost)) {
+			return new Response('Unable to load image', {
+				status: 502,
+				headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
+			});
+		}
+
+		const upstream = internalStorageUrl
+			? await fetch(internalStorageUrl, {
+					headers: REMOTE_IMAGE_HEADERS,
+					signal: AbortSignal.timeout(8_000)
+				})
+			: await fetchPublicHttp(
+					source,
+					{ headers: REMOTE_IMAGE_HEADERS },
+					{ timeoutMs: 8_000, maxRedirects: 2 }
+				);
 		if (!upstream) return new Response('Unable to load image', { status: 502 });
+		if (upstream.status === 402 && sourceHost) {
+			markHostTemporarilyRestricted(sourceHost);
+			return new Response('Unable to load image', {
+				status: 502,
+				headers: { 'cache-control': RESTRICTED_HOST_CACHE_CONTROL }
+			});
+		}
 		if (!upstream.ok) return new Response('Unable to load image', { status: 502 });
 
 		const contentType = (upstream.headers.get('content-type') || '')
