@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { compile, parse } from 'svelte/compiler';
+import {
+	getComboboxAriaState,
+	getComboboxStatusMessage,
+	shouldCloseComboboxOnFocusOut
+} from '#lib/ui/formControlHelpers.js';
 
 const componentUrl = new URL('../components/ui/SearchableSelect.svelte', import.meta.url);
 const themeCssUrl = new URL('../../3fp.css', import.meta.url);
@@ -73,9 +78,13 @@ function createSearchableSelectHarness(initialProps = {}) {
 		: '';
 	const instanceRaw = componentSource.slice(ast.instance.content.start, ast.instance.content.end);
 
+	const rootDivEl = getElementsByName(ast, 'div')[0];
 	const inputEl = getElementsByName(ast, 'input')[0];
 	const optionEl = getElementsByName(ast, 'button')[0];
 
+	const rootHandlersSource = {
+		onfocusout: getAttributeExpressionSource(rootDivEl, 'onfocusout')
+	};
 	const inputHandlersSource = {
 		onfocus: getAttributeExpressionSource(inputEl, 'onfocus'),
 		onclick: getAttributeExpressionSource(inputEl, 'onclick'),
@@ -117,6 +126,9 @@ function createSearchableSelectHarness(initialProps = {}) {
 	const sandbox = {
 		__props: { ...initialProps },
 		tick: () => Promise.resolve(),
+		getComboboxAriaState,
+		getComboboxStatusMessage,
+		shouldCloseComboboxOnFocusOut,
 		setTimeout(fn, delay) {
 			const id = nextTimerId++;
 			timers.set(id, { fn, delay });
@@ -145,6 +157,10 @@ function createSearchableSelectHarness(initialProps = {}) {
 			}
 			__recompute();
 
+			const __rootHandlers = {
+				onfocusout: ${rootHandlersSource.onfocusout}
+			};
+
 			const __inputHandlers = {
 				onfocus: ${inputHandlersSource.onfocus},
 				onclick: ${inputHandlersSource.onclick},
@@ -170,7 +186,9 @@ function createSearchableSelectHarness(initialProps = {}) {
 						listboxId,
 						activeIndex,
 						disabled,
-						visibleItems
+						visibleItems,
+						comboboxAria,
+						statusMessage
 					};
 				},
 				setProps(nextProps) {
@@ -178,6 +196,10 @@ function createSearchableSelectHarness(initialProps = {}) {
 					if ('query' in nextProps) query = nextProps.query;
 					if ('disabled' in nextProps) disabled = nextProps.disabled;
 					if ('maxItems' in nextProps) maxItems = nextProps.maxItems;
+					__recompute();
+				},
+				focusOutRoot(event = {}) {
+					__rootHandlers.onfocusout(event);
 					__recompute();
 				},
 				focusInput(event = {}) {
@@ -567,4 +589,72 @@ test('SearchableSelect uses paired surface tokens exceeding WCAG AA contrast in 
 	assert.ok(darkMetaContrast >= 4.5, `Got ${darkMetaContrast}`);
 	assert.ok(darkActiveLabelContrast >= 4.5, `Got ${darkActiveLabelContrast}`);
 	assert.ok(darkActiveMetaContrast >= 4.5, `Got ${darkActiveMetaContrast}`);
+});
+
+test('SearchableSelect gates aria-controls, hides empty listbox, updates external role="status", and closes on Tab or external focusout', () => {
+	const ast = parse(componentSource, { modern: true });
+	const divs = getElementsByName(ast, 'div');
+	const listboxEl = divs.find((el) => getAttributeStaticText(el, 'role') === 'listbox');
+	let nestedStatusInListbox = false;
+	walkAst(listboxEl, (node) => {
+		if (
+			node !== listboxEl &&
+			node.type === 'RegularElement' &&
+			getAttributeStaticText(node, 'role') === 'status'
+		) {
+			nestedStatusInListbox = true;
+		}
+	});
+	assert.equal(nestedStatusInListbox, false, 'Expected role="status" outside role="listbox"');
+
+	const items = [
+		{ id: 'checking', label: 'Operating Checking' },
+		{ id: 'dues', label: 'Membership Dues' }
+	];
+	const harness = createSearchableSelectHarness({
+		items,
+		emptyMessage: 'No matching accounts.'
+	});
+
+	// Closed state omits aria-controls and sets aria-expanded=false
+	assert.equal(harness.getState().comboboxAria.ariaExpanded, false);
+	assert.equal(harness.getState().comboboxAria.ariaControls, undefined);
+	assert.equal(harness.getState().statusMessage, '');
+
+	// Open with options exposes listboxId and aria-expanded=true
+	harness.focusInput();
+	assert.equal(harness.getState().comboboxAria.isListboxOpen, true);
+	assert.equal(harness.getState().comboboxAria.ariaExpanded, true);
+	assert.equal(harness.getState().comboboxAria.ariaControls, harness.getState().listboxId);
+	assert.equal(harness.getState().statusMessage, '');
+
+	// Zero matches ('zzzz') hides listbox, omits aria-controls, sets aria-expanded=false, and announces emptyMessage
+	harness.inputValue('zzzz');
+	harness.setProps({ items: [] });
+	assert.equal(harness.getState().open, true);
+	assert.equal(harness.getState().comboboxAria.isListboxOpen, false);
+	assert.equal(harness.getState().comboboxAria.ariaExpanded, false);
+	assert.equal(harness.getState().comboboxAria.ariaControls, undefined);
+	assert.equal(harness.getState().comboboxAria.showEmptyStatus, true);
+	assert.equal(harness.getState().statusMessage, 'No matching accounts.');
+
+	// Tab closes open popup immediately without preventing default sequential focus
+	harness.setProps({ items });
+	harness.keydownInput('ArrowDown');
+	assert.equal(harness.getState().open, true);
+	assert.equal(harness.getState().activeIndex, 0);
+	const tabResult = harness.keydownInput('Tab');
+	assert.equal(tabResult.defaultPrevented, false);
+	assert.equal(harness.getState().open, false);
+	assert.equal(harness.getState().activeIndex, -1);
+
+	// External focusout closes open popup while internal focus keeps it open
+	harness.focusInput();
+	const insideNode = {};
+	const outsideNode = {};
+	const container = { contains: (target) => target === insideNode };
+	harness.focusOutRoot({ currentTarget: container, relatedTarget: insideNode });
+	assert.equal(harness.getState().open, true);
+	harness.focusOutRoot({ currentTarget: container, relatedTarget: outsideNode });
+	assert.equal(harness.getState().open, false);
 });
