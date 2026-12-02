@@ -8,12 +8,6 @@ function safeTrim(value) {
 	return String(value).trim();
 }
 
-function toDate(value) {
-	if (!value) return null;
-	const date = new Date(value);
-	return Number.isNaN(date.getTime()) ? null : date;
-}
-
 function makeFilename(slug, shiftId) {
 	const base = (safeTrim(slug) || 'volunteer-event').replace(/[^a-z0-9-]/gi, '-');
 	const shift = safeTrim(shiftId).replace(/[^a-z0-9-]/gi, '-');

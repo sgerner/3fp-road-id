@@ -1,9 +1,17 @@
 <script>
 	import GroupSocialManager from '#lib/components/groups/GroupSocialManager.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 </script>
+
+<PageTitle
+	title="Social Media Manager"
+	context={data.group?.name || ''}
+	separator=" · "
+	suffix=" | 3 Feet Please"
+/>
 
 <div class="mx-auto flex w-full max-w-5xl flex-col gap-6 px-3 py-6 md:px-4 lg:px-6">
 	<div class="flex flex-wrap items-center justify-between gap-3">
