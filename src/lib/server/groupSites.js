@@ -1,12 +1,7 @@
 import sharp from 'sharp';
 import { supabase } from '#lib/supabaseClient';
 import { listGroupAssetBuckets, getGroupAssetsReadClient } from '#lib/server/groupAssets';
-import {
-	buildGroupNewsView,
-	getGroupNewsProfilesMap,
-	getGroupNewsPostBySlug,
-	listPublishedGroupNewsSummaries
-} from '#lib/server/groupNews';
+import { listPublishedGroupNewsSummaries, loadGroupNewsArchive } from '#lib/server/groupNews';
 import { normalizeVolunteerEvents } from '#lib/volunteer/event-utils';
 import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
 import { safeNavigationUrl } from '#lib/security/urls.js';
@@ -1133,26 +1128,38 @@ function internalizeTbagAssetBuckets(assetBuckets = []) {
 	}));
 }
 
+/**
+ * @param {any} groupId
+ * @param {{
+ *   page?: number | string,
+ *   pageSize?: number | string,
+ *   search?: string,
+ *   openSlug?: string,
+ *   clampPage?: boolean,
+ *   supabaseClient?: any
+ * }} [options]
+ */
 export async function loadMicrositeNewsArchive(
 	groupId,
-	{ page = 1, pageSize = 24, search = '', openSlug = '' } = {}
+	{
+		page = 1,
+		pageSize = 24,
+		search = '',
+		openSlug = '',
+		clampPage = false,
+		supabaseClient = null
+	} = {}
 ) {
-	const db = pickGroupSiteClient();
-	const archive = await listPublishedGroupNewsSummaries(db, groupId, { page, pageSize, search });
-	let openPost = null;
-
-	if (openSlug) {
-		const post = await getGroupNewsPostBySlug(db, groupId, openSlug);
-		if (post) {
-			const profiles = await getGroupNewsProfilesMap(db, [
-				post.created_by_user_id,
-				post.updated_by_user_id
-			]);
-			openPost = await buildGroupNewsView(post, { profiles });
-		}
-	}
-
-	return { ...archive, openPost };
+	const db = supabaseClient ?? pickGroupSiteClient();
+	return loadGroupNewsArchive(db, groupId, {
+		isPublic: false,
+		clampPage,
+		includeRawBody: true,
+		page,
+		pageSize,
+		search,
+		openSlug
+	});
 }
 
 /**

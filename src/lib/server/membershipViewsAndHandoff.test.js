@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	buildMembershipReturnPath,
 	canAutoJoinFreeMembershipTier,
@@ -27,6 +27,10 @@ import {
 	stripMembershipHandoffTokenFromPath,
 	submitMembershipMagicLinkHandoff
 } from '../groups/membershipHandoff.js';
+import {
+	DEFAULT_MEMBERSHIP_TIER_TEMPLATES,
+	buildMembershipTierTemplateKey
+} from '../groups/membershipTemplates.js';
 import { renderMarkdown } from '../markdown.js';
 import {
 	isSafeInternalPath,
@@ -73,6 +77,11 @@ import {
  * @param {{
  *   programs?: Array<Record<string, any>>;
  *   tiers?: Array<Record<string, any>>;
+ *   formFields?: Array<Record<string, any>>;
+ *   applications?: Array<Record<string, any>>;
+ *   applicationAnswers?: Array<Record<string, any>>;
+ *   tierChangeRequests?: Array<Record<string, any>>;
+ *   paymentTransitions?: Array<Record<string, any>>;
  *   memberships?: Array<Record<string, any>>;
  *   billings?: Array<Record<string, any>>;
  *   profiles?: Array<Record<string, any>>;
@@ -81,6 +90,11 @@ import {
 function createMembershipSupabaseMock({
 	programs = [],
 	tiers = [],
+	formFields = [],
+	applications = [],
+	applicationAnswers = [],
+	tierChangeRequests = [],
+	paymentTransitions = [],
 	memberships = [],
 	billings = [],
 	profiles = []
@@ -89,12 +103,20 @@ function createMembershipSupabaseMock({
 	const tables = {
 		group_membership_programs: programs.map((row) => ({ ...row })),
 		group_membership_tiers: tiers.map((row) => ({ ...row })),
+		group_membership_form_fields: formFields.map((row) => ({ ...row })),
+		group_membership_applications: applications.map((row) => ({ ...row })),
+		group_membership_application_answers: applicationAnswers.map((row) => ({ ...row })),
+		group_membership_tier_change_requests: tierChangeRequests.map((row) => ({ ...row })),
+		group_membership_payment_transitions: paymentTransitions.map((row) => ({ ...row })),
 		group_memberships: memberships.map((row) => ({ ...row })),
 		group_membership_billing: billings.map((row) => ({ ...row })),
 		profiles: profiles.map((row) => ({ ...row }))
 	};
 	/** @type {Array<Record<string, any>>} */
 	const profileUpserts = [];
+	let generatedSeq = 0;
+	/** @type {((op: { tableName: string; action: 'select' | 'insert' | 'update' | 'delete' }) => { code?: string; message: string } | null) | null} */
+	let faultInjector = null;
 
 	/**
 	 * @param {Record<string, any>} row
@@ -113,6 +135,12 @@ function createMembershipSupabaseMock({
 		tables,
 		profileUpserts,
 		/**
+		 * @param {((op: { tableName: string; action: 'select' | 'insert' | 'update' | 'delete' }) => { code?: string; message: string } | null) | null} fn
+		 */
+		setFaultInjector(fn) {
+			faultInjector = fn;
+		},
+		/**
 		 * @param {string} tableName
 		 */
 		from(tableName) {
@@ -122,9 +150,61 @@ function createMembershipSupabaseMock({
 			const filters = [];
 			/** @type {Record<string, any> | null} */
 			let pendingUpdate = null;
+			/** @type {Array<Record<string, any>> | null} */
+			let pendingInserts = null;
+			let pendingDelete = false;
 
 			const execute = () => {
+				const action = pendingInserts
+					? 'insert'
+					: pendingDelete
+						? 'delete'
+						: pendingUpdate
+							? 'update'
+							: 'select';
+				if (faultInjector) {
+					const injectedError = faultInjector({ tableName, action });
+					if (injectedError) {
+						return { data: null, error: injectedError };
+					}
+				}
+				if (pendingInserts) {
+					const inserted = pendingInserts.map((item) => {
+						generatedSeq += 1;
+						const row = {
+							id: item.id || `${tableName}-gen-${generatedSeq}`,
+							...item
+						};
+						rows.push(row);
+						return { ...row };
+					});
+					return { data: inserted, error: null };
+				}
 				const matched = rows.filter((row) => matchesFilters(row, filters));
+				if (pendingDelete) {
+					if (tableName === 'group_membership_form_fields') {
+						const referenced = matched.some((target) =>
+							tables.group_membership_application_answers.some(
+								(answer) => answer.field_id === target.id
+							)
+						);
+						if (referenced) {
+							return {
+								data: null,
+								error: {
+									code: '23503',
+									message:
+										'update or delete on table "group_membership_form_fields" violates foreign key constraint "group_membership_application_answers_field_id_fkey"'
+								}
+							};
+						}
+					}
+					for (const target of matched) {
+						const idx = rows.indexOf(target);
+						if (idx >= 0) rows.splice(idx, 1);
+					}
+					return { data: matched.map((row) => ({ ...row })), error: null };
+				}
 				if (pendingUpdate) {
 					for (const row of matched) {
 						Object.assign(row, pendingUpdate);
@@ -140,8 +220,18 @@ function createMembershipSupabaseMock({
 				select() {
 					return builder;
 				},
+				insert(payload) {
+					pendingInserts = Array.isArray(payload)
+						? payload.map((item) => ({ ...item }))
+						: [{ ...payload }];
+					return builder;
+				},
 				update(values) {
 					pendingUpdate = { ...values };
+					return builder;
+				},
+				delete() {
+					pendingDelete = true;
 					return builder;
 				},
 				upsert(payload, options = {}) {
@@ -171,11 +261,14 @@ function createMembershipSupabaseMock({
 				},
 				async maybeSingle() {
 					const { data, error } = execute();
-					return { data: data[0] ?? null, error };
+					return { data: data?.[0] ?? null, error };
 				},
 				async single() {
 					const { data, error } = execute();
-					if (!data.length) {
+					if (error) {
+						return { data: null, error };
+					}
+					if (!data || !data.length) {
 						return { data: null, error: { message: `No ${tableName} row matched` } };
 					}
 					return { data: data[0], error };
@@ -976,6 +1069,628 @@ test('Stripe Connect return_to sanitization blocks traversal and cross-group red
 			'connected'
 		),
 		'/groups/metro-velo/manage/membership?view=program&stripe=connected#stripe'
+	);
+});
+
+test('atomic setup save reconciles staged tier creates/deletes, min_amount_cents, draft default tier, and custom questions while rolling back before mutating on invalid input', async () => {
+	const store = createMembershipSupabaseMock({
+		programs: [
+			{
+				id: 'prog-atomic',
+				group_id: 'group-atomic',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				cta_label: 'Follow',
+				policy_markdown: 'Initial policy v1',
+				policy_version: 1,
+				policy_updated_at: null,
+				default_tier_id: 'tier-keep'
+			}
+		],
+		tiers: [
+			{
+				id: 'tier-keep',
+				program_id: 'prog-atomic',
+				name: 'Supporter',
+				description: 'Existing recurring tier',
+				amount_cents: 500,
+				monthly_amount_cents: 500,
+				annual_amount_cents: 5000,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: true,
+				is_active: true,
+				sort_order: 1,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			},
+			{
+				id: 'tier-unused',
+				program_id: 'prog-atomic',
+				name: 'Obsolete Tier',
+				description: 'Never used',
+				amount_cents: 2500,
+				monthly_amount_cents: 2500,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: false,
+				is_active: true,
+				sort_order: 2,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			},
+			{
+				id: 'tier-historical',
+				program_id: 'prog-atomic',
+				name: 'Legacy Cancelled Tier',
+				description: 'Has cancelled membership history',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'one_time',
+				interval_unit: null,
+				interval_count: null,
+				is_default: false,
+				is_active: true,
+				sort_order: 3,
+				allow_custom_amount: false,
+				min_amount_cents: null
+			}
+		],
+		formFields: [
+			{
+				id: 'field-1',
+				program_id: 'prog-atomic',
+				field_type: 'text',
+				label: 'Old Riding Experience',
+				help_text: null,
+				required: false,
+				options_json: [],
+				sort_order: 0,
+				active: true
+			},
+			{
+				id: 'field-delete',
+				program_id: 'prog-atomic',
+				field_type: 'checkbox',
+				label: 'Deprecated Waiver',
+				help_text: null,
+				required: true,
+				options_json: [],
+				sort_order: 10,
+				active: true
+			}
+		],
+		memberships: [
+			{
+				id: 'mem-cancelled',
+				group_id: 'group-atomic',
+				tier_id: 'tier-historical',
+				status: 'cancelled'
+			}
+		]
+	});
+
+	// 1. Invalid input (negative min_amount_cents) fails validation BEFORE any row is mutated.
+	const invalidResult = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-29T10:00:00.000Z',
+		payload: {
+			access_mode: 'private_request',
+			policy_markdown: 'Should not persist on failure',
+			deleted_tier_ids: ['tier-unused'],
+			tiers: [
+				{
+					id: 'draft-tier-bad',
+					name: 'Broken Custom',
+					allow_custom_amount: true,
+					min_amount_cents: -100
+				}
+			],
+			deleted_field_ids: ['field-delete']
+		}
+	});
+	assert.equal(invalidResult.ok, false);
+	assert.equal(invalidResult.status, 400);
+	assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Initial policy v1');
+	assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
+	assert.equal(store.tables.group_membership_tiers.length, 3);
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+
+	// 2. Valid atomic save creates Neighbor (one_time Free default) + custom PWYW with min_amount_cents,
+	//    hard-deletes unused tier, soft-deactivates historical tier, updates & creates questions, and bumps policy_version.
+	const events = {
+		tierCreated: 0,
+		tierUpdated: 0,
+		tierDeleted: 0,
+		fieldCreated: 0,
+		fieldUpdated: 0,
+		fieldDeleted: 0
+	};
+	const neighborTemplate = DEFAULT_MEMBERSHIP_TIER_TEMPLATES.find((t) => t.name === 'Neighbor');
+	assert.ok(neighborTemplate);
+	assert.equal(buildMembershipTierTemplateKey(neighborTemplate), 'neighbor::one_time::::');
+
+	const saveResult = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-29T10:05:00.000Z',
+		payload: {
+			enabled: true,
+			access_mode: 'private_request',
+			contribution_mode: 'donation',
+			cta_label: 'Join Tempe Ride',
+			policy_markdown: '## Club Code\n- Ride predictably\n- Respect 3 feet',
+			default_tier_id: 'draft-tier-neighbor',
+			deleted_tier_ids: ['tier-unused', 'tier-historical'],
+			tiers: [
+				{
+					...neighborTemplate,
+					id: 'draft-tier-neighbor',
+					is_default: true
+				},
+				{
+					id: 'tier-keep',
+					name: 'Supporter',
+					description: 'Updated recurring tier',
+					monthly_amount_cents: 700,
+					annual_amount_cents: 7000,
+					allow_custom_amount: false,
+					is_active: true,
+					sort_order: 1
+				},
+				{
+					id: 'draft-tier-pwyw',
+					name: 'Pay What You Want',
+					description: 'Custom supporter',
+					monthly_amount_cents: 0,
+					annual_amount_cents: 0,
+					allow_custom_amount: true,
+					min_amount_cents: 500,
+					is_active: true,
+					sort_order: 2
+				}
+			],
+			deleted_field_ids: ['field-delete'],
+			form_fields: [
+				{
+					id: 'field-1',
+					field_type: 'select',
+					label: 'Preferred Ride Pace',
+					help_text: 'Pick the group pace you join most often.',
+					required: true,
+					active: true,
+					sort_order: 10,
+					options_json: ['Social (10-12 mph)', 'Tempo (15-17 mph)']
+				},
+				{
+					id: 'draft-field-volunteer',
+					field_type: 'checkbox',
+					label: 'Interested in marshaling rides?',
+					help_text: 'Optional volunteer check',
+					required: false,
+					active: false,
+					sort_order: 0,
+					options_json: []
+				}
+			]
+		},
+		onTierCreated: async () => {
+			events.tierCreated += 1;
+		},
+		onTierUpdated: async () => {
+			events.tierUpdated += 1;
+		},
+		onTierDeleted: async () => {
+			events.tierDeleted += 1;
+		},
+		onFieldCreated: async () => {
+			events.fieldCreated += 1;
+		},
+		onFieldUpdated: async () => {
+			events.fieldUpdated += 1;
+		},
+		onFieldDeleted: async () => {
+			events.fieldDeleted += 1;
+		}
+	});
+
+	assert.equal(saveResult.ok, true);
+	assert.deepEqual(events, {
+		tierCreated: 2,
+		tierUpdated: 1,
+		tierDeleted: 2,
+		fieldCreated: 1,
+		fieldUpdated: 1,
+		fieldDeleted: 1
+	});
+
+	const savedProgram = store.tables.group_membership_programs[0];
+	assert.equal(savedProgram.access_mode, 'private_request');
+	assert.equal(savedProgram.policy_version, 2);
+
+	const createdNeighbor = store.tables.group_membership_tiers.find((t) => t.name === 'Neighbor');
+	const createdPwyw = store.tables.group_membership_tiers.find(
+		(t) => t.name === 'Pay What You Want'
+	);
+	const softDeletedHistorical = store.tables.group_membership_tiers.find(
+		(t) => t.id === 'tier-historical'
+	);
+	assert.ok(createdNeighbor);
+	assert.equal(createdNeighbor.billing_type, 'one_time');
+	assert.equal(createdNeighbor.monthly_amount_cents, null);
+	assert.equal(createdNeighbor.is_default, true);
+	assert.equal(savedProgram.default_tier_id, createdNeighbor.id);
+
+	assert.ok(createdPwyw);
+	assert.equal(createdPwyw.allow_custom_amount, true);
+	assert.equal(createdPwyw.min_amount_cents, 500);
+
+	assert.equal(
+		store.tables.group_membership_tiers.some((t) => t.id === 'tier-unused'),
+		false
+	);
+	assert.ok(softDeletedHistorical);
+	assert.equal(softDeletedHistorical.is_active, false);
+
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+	const updatedField = store.tables.group_membership_form_fields.find((f) => f.id === 'field-1');
+	const createdField = store.tables.group_membership_form_fields.find(
+		(f) => f.label === 'Interested in marshaling rides?'
+	);
+	assert.ok(updatedField);
+	assert.equal(updatedField.field_type, 'select');
+	assert.equal(updatedField.help_text, 'Pick the group pace you join most often.');
+	assert.equal(updatedField.required, true);
+	assert.deepEqual(updatedField.options_json, ['Social (10-12 mph)', 'Tempo (15-17 mph)']);
+	assert.ok(createdField);
+	assert.equal(createdField.active, false);
+	assert.equal(createdField.sort_order, 0);
+});
+
+test('policy markdown sanitization and membership templates enforce Lane Lines and atomic staging invariants', () => {
+	const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+	const renderedPolicy = renderMarkdown(
+		'## Rider Agreement\n- Obey local laws\n<script>alert(1)</script>\nSee [Safety](https://3fp.org/learn) or [Bad](javascript:alert(1)).'
+	);
+	assert.match(renderedPolicy, /<h2>Rider Agreement<\/h2>/);
+	assert.match(renderedPolicy, /<li>Obey local laws<\/li>/);
+	assert.doesNotMatch(renderedPolicy, /<script>/i);
+	assert.doesNotMatch(renderedPolicy, /javascript:/i);
+	assert.match(renderedPolicy, /href="https:\/\/3fp\.org\/learn"/);
+
+	const manageSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/groups/[slug]/manage/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(manageSource, /preset-tonal-/);
+	assert.equal((manageSource.match(/Copy Join Link/g) || []).length, 1);
+	assert.equal((manageSource.match(/data-testid="save-program-and-tiers/g) || []).length, 1);
+	assert.doesNotMatch(manageSource, /refreshProgramBundle/);
+	assert.match(manageSource, /<RovingTabList\b/);
+	assert.match(manageSource, /id="membership-tab-members"/);
+	assert.match(manageSource, /panelId="membership-panel-members"/);
+	assert.match(manageSource, /id="membership-tab-program"/);
+	assert.match(manageSource, /panelId="membership-panel-program"/);
+	assert.match(manageSource, /<TabPanelShell\b/);
+	assert.match(manageSource, /review_notes:\s*reviewNotes/);
+	assert.match(manageSource, /resolveApplicationAnswerLabel/);
+
+	const publicMembershipSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/groups/[slug]/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(publicMembershipSource, /preset-tonal-/);
+	assert.doesNotMatch(publicMembershipSource, /Apply for Membership/);
+	assert.doesNotMatch(publicMembershipSource, /Email Magic Link to Apply/);
+	assert.match(publicMembershipSource, /\{@html policyHtml\}/);
+	assert.match(publicMembershipSource, /consumeMembershipAutoJoinHandoff/);
+
+	const micrositeJoinSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/[siteSlug]/join/+page.svelte'),
+		'utf8'
+	);
+	assert.match(micrositeJoinSource, /let selectedTierId = \$state\(\s*untrack\(/);
+	assert.match(micrositeJoinSource, /\{@html policyHtml\}/);
+	assert.match(micrositeJoinSource, /\{#if capabilities\.groupProfileHref\}/);
+
+	const stripeCardSource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/groups/GroupStripePaymentCard.svelte'),
+		'utf8'
+	);
+	assert.doesNotMatch(stripeCardSource, /preset-tonal-/);
+	assert.match(publicMembershipSource, /submitMembershipMagicLinkHandoff/);
+	assert.match(publicMembershipSource, /clearMembershipHandoff/);
+
+	const layoutSource = fs.readFileSync(path.join(repoRoot, 'src/routes/+layout.svelte'), 'utf8');
+	assert.match(layoutSource, /clearMembershipHandoff/);
+});
+
+test('mid-save failure rolls back deleted defaults and staged inserts so retry leaves zero duplicate tiers and retains historical answers', async () => {
+	const programUuid = '00000000-0000-4000-8000-000000008801';
+	const store = createMembershipSupabaseMock({
+		programs: [
+			{
+				id: programUuid,
+				group_id: 'group-rollback',
+				enabled: true,
+				access_mode: 'public',
+				contribution_mode: 'donation',
+				cta_label: 'Follow',
+				policy_markdown: 'Original policy v1',
+				policy_version: 1,
+				policy_updated_at: null,
+				default_tier_id: 'tier-old-default',
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		tiers: [
+			{
+				id: 'tier-old-default',
+				program_id: programUuid,
+				name: 'Legacy Default',
+				description: 'Will be replaced by Neighbor',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				currency: 'usd',
+				billing_type: 'one_time',
+				interval_unit: null,
+				interval_count: null,
+				is_default: true,
+				is_active: true,
+				sort_order: 0,
+				allow_custom_amount: false,
+				min_amount_cents: null,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			},
+			{
+				id: 'tier-keep',
+				program_id: programUuid,
+				name: 'Supporter',
+				description: 'Original description',
+				amount_cents: 500,
+				monthly_amount_cents: 500,
+				annual_amount_cents: 5000,
+				currency: 'usd',
+				billing_type: 'recurring',
+				interval_unit: 'month',
+				interval_count: 1,
+				is_default: false,
+				is_active: true,
+				sort_order: 1,
+				allow_custom_amount: false,
+				min_amount_cents: null,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		formFields: [
+			{
+				id: 'field-answered',
+				program_id: programUuid,
+				field_type: 'text',
+				label: 'Why do you ride with us?',
+				help_text: null,
+				required: true,
+				options_json: [],
+				sort_order: 0,
+				active: true,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			},
+			{
+				id: 'field-unused',
+				program_id: programUuid,
+				field_type: 'checkbox',
+				label: 'Unused Temporary Prompt',
+				help_text: null,
+				required: false,
+				options_json: [],
+				sort_order: 10,
+				active: true,
+				updated_at: '2026-11-29T00:00:00.000Z'
+			}
+		],
+		applicationAnswers: [
+			{
+				id: 'answer-hist-1',
+				application_id: 'app-hist-1',
+				field_id: 'field-answered',
+				value_json: 'Safe bike lanes across Tempe'
+			}
+		]
+	});
+
+	// Non-missing RPC constraint errors (e.g. 23514) surface directly without invoking sequential fallback.
+	/** @type {any} */ (store).rpc = async () => ({
+		data: null,
+		error: {
+			code: '23514',
+			message: 'new row violates check constraint'
+		}
+	});
+	const constraintRpcFailure = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-30T09:59:00.000Z',
+		payload: { cta_label: 'Join Club' }
+	});
+	assert.equal(constraintRpcFailure.ok, false);
+	assert.equal(constraintRpcFailure.status, 400);
+	assert.equal(constraintRpcFailure.error, 'new row violates check constraint');
+	assert.equal(store.tables.group_membership_programs[0].cta_label, 'Follow');
+
+	// Verify pre-migration PGRST202 fallback engages cleanly while mid-save failure triggers compensating rollback.
+	/** @type {any} */ (store).rpc = async () => ({
+		data: null,
+		error: {
+			code: 'PGRST202',
+			message:
+				'Could not find the function public.save_group_membership_program_bundle in the schema cache'
+		}
+	});
+
+	const savePayload = {
+		enabled: true,
+		access_mode: 'private_request',
+		contribution_mode: 'donation',
+		cta_label: 'Join Club',
+		policy_markdown: 'Updated policy v2',
+		default_tier_id: 'draft-neighbor',
+		deleted_tier_ids: ['tier-old-default'],
+		tiers: [
+			{
+				id: 'draft-neighbor',
+				name: 'Neighbor',
+				description: 'New free default tier',
+				billing_type: 'one_time',
+				amount_cents: 0,
+				monthly_amount_cents: null,
+				annual_amount_cents: null,
+				is_default: true,
+				is_active: true,
+				sort_order: 0
+			},
+			{
+				id: 'tier-keep',
+				name: 'Supporter Plus',
+				description: 'Edited recurring tier',
+				monthly_amount_cents: 1000,
+				annual_amount_cents: 10000,
+				is_active: true,
+				sort_order: 1
+			}
+		],
+		deleted_field_ids: ['field-answered', 'field-unused'],
+		form_fields: [
+			{
+				id: 'draft-field-emergency',
+				field_type: 'text',
+				label: 'Emergency Contact Phone',
+				required: true,
+				active: true,
+				sort_order: 0
+			}
+		]
+	};
+
+	// Fail AFTER tier delete, tier update, tier insert, and field delete/soft-delete have executed!
+	let failNextFieldInsert = true;
+	store.setFaultInjector(({ tableName, action }) => {
+		if (
+			failNextFieldInsert &&
+			tableName === 'group_membership_form_fields' &&
+			action === 'insert'
+		) {
+			failNextFieldInsert = false;
+			return { code: 'XX000', message: 'Simulated transient database failure mid-save' };
+		}
+		return null;
+	});
+
+	let auditCountDuringFailure = 0;
+	const failedSave = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-30T10:00:00.000Z',
+		payload: savePayload,
+		onTierCreated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onTierUpdated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onTierDeleted: () => {
+			auditCountDuringFailure += 1;
+		},
+		onFieldCreated: () => {
+			auditCountDuringFailure += 1;
+		},
+		onFieldDeleted: () => {
+			auditCountDuringFailure += 1;
+		}
+	});
+
+	assert.equal(failedSave.ok, false);
+	assert.equal(failedSave.rolledBack, true);
+	assert.equal(auditCountDuringFailure, 0);
+
+	// Original default_tier_id, tiers, fields, and historical answers must all be intact after rollback!
+	assert.equal(store.tables.group_membership_programs[0].default_tier_id, 'tier-old-default');
+	assert.equal(store.tables.group_membership_programs[0].policy_markdown, 'Original policy v1');
+	assert.equal(store.tables.group_membership_programs[0].policy_version, 1);
+	assert.equal(store.tables.group_membership_tiers.length, 2);
+	const restoredOldDefault = store.tables.group_membership_tiers.find(
+		(t) => t.id === 'tier-old-default'
+	);
+	const restoredKeep = store.tables.group_membership_tiers.find((t) => t.id === 'tier-keep');
+	assert.ok(restoredOldDefault);
+	assert.equal(restoredOldDefault.is_default, true);
+	assert.ok(restoredKeep);
+	assert.equal(restoredKeep.name, 'Supporter');
+	assert.equal(store.tables.group_membership_form_fields.length, 2);
+	const restoredAnsweredField = store.tables.group_membership_form_fields.find(
+		(f) => f.id === 'field-answered'
+	);
+	assert.ok(restoredAnsweredField);
+	assert.equal(restoredAnsweredField.active, true);
+	assert.equal(restoredAnsweredField.required, true);
+	assert.equal(store.tables.group_membership_application_answers.length, 1);
+
+	// Now retry the exact same save payload: must succeed cleanly with ZERO duplicate Neighbor tiers,
+	// valid new default_tier_id, hard-deleted unused field, and soft-deactivated answered field retaining historical answers!
+	let retryAudits = 0;
+	const retriedSave = await executeUnifiedProgramAndTiersSave({
+		serviceSupabase: store,
+		before: store.tables.group_membership_programs[0],
+		existingTiers: store.tables.group_membership_tiers,
+		existingFields: store.tables.group_membership_form_fields,
+		now: '2026-11-30T10:02:00.000Z',
+		payload: savePayload,
+		onTierCreated: () => {
+			retryAudits += 1;
+		}
+	});
+
+	assert.equal(retriedSave.ok, true);
+	assert.equal(retryAudits, 1);
+	const neighborTiers = store.tables.group_membership_tiers.filter((t) => t.name === 'Neighbor');
+	assert.equal(neighborTiers.length, 1);
+	assert.equal(neighborTiers[0].is_default, true);
+	assert.equal(store.tables.group_membership_programs[0].default_tier_id, neighborTiers[0].id);
+	assert.equal(store.tables.group_membership_tiers.length, 2);
+
+	// Historical application answers are retained; answered field is soft-deactivated, unused field is hard-deleted.
+	assert.equal(store.tables.group_membership_application_answers.length, 1);
+	assert.equal(
+		store.tables.group_membership_application_answers[0].value_json,
+		'Safe bike lanes across Tempe'
+	);
+	const retiredAnsweredField = store.tables.group_membership_form_fields.find(
+		(f) => f.id === 'field-answered'
+	);
+	assert.ok(retiredAnsweredField);
+	assert.equal(retiredAnsweredField.active, false);
+	assert.equal(retiredAnsweredField.required, false);
+	assert.equal(retiredAnsweredField.label, 'Why do you ride with us?');
+	assert.equal(
+		store.tables.group_membership_form_fields.some((f) => f.id === 'field-unused'),
+		false
 	);
 });
 

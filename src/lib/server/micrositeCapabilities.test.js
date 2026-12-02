@@ -366,41 +366,73 @@ test('deriveMicrositeCapabilities enables Request Membership CTA and /join routi
 	assert.equal(joinHref, '/canyonvelo/join#membership');
 });
 
-test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published is false', () => {
-	const unpublishedCapabilities = deriveMicrositeCapabilities({
+test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published === false while keeping published profile links', () => {
+	const unpublishedBrand = deriveMicrositeCapabilities({
 		group: {
-			slug: 'unpublished-club',
-			name: 'Unpublished Club',
+			slug: '3-feet-please',
+			name: '3 Feet Please',
+			is_published: false,
+			website_url: 'https://3fp.org',
+			public_contact_email: 'hello@3fp.org'
+		},
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: true, ownerCount: 1 },
+		membershipProgram: null,
+		membershipTiers: [],
+		donationEnabled: false
+	});
+
+	assert.equal(unpublishedBrand.groupProfileHref, '');
+	assert.equal(unpublishedBrand.hasContactLinks, true);
+	assert.equal(unpublishedBrand.hasContact, true);
+
+	const unpublishedNoLinks = deriveMicrositeCapabilities({
+		group: {
+			slug: 'unpublished-draft-club',
+			name: 'Unpublished Draft Club',
 			is_published: false
 		},
-		siteConfig: {},
-		trust: { isClaimed: true, ownerCount: 1 }
-	});
-	assert.equal(unpublishedCapabilities.groupProfileHref, '');
-	assert.equal(unpublishedCapabilities.hasContact, false);
-
-	const unpublishedWithEmailCapabilities = deriveMicrositeCapabilities({
-		group: {
-			slug: 'unpublished-club',
-			name: 'Unpublished Club',
-			is_published: false,
-			public_contact_email: 'hello@example.org'
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
 		},
-		siteConfig: {},
-		trust: { isClaimed: true, ownerCount: 1 }
+		trust: { isClaimed: false, ownerCount: 0 },
+		membershipProgram: null,
+		membershipTiers: [],
+		donationEnabled: false
 	});
-	assert.equal(unpublishedWithEmailCapabilities.groupProfileHref, '');
-	assert.equal(unpublishedWithEmailCapabilities.hasContact, true);
 
-	const publishedCapabilities = deriveMicrositeCapabilities({
+	assert.equal(unpublishedNoLinks.groupProfileHref, '');
+	assert.equal(unpublishedNoLinks.hasContact, false);
+
+	const explicitlyPublished = deriveMicrositeCapabilities({
 		group: {
-			slug: 'published-club',
-			name: 'Published Club',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
 			is_published: true
 		},
-		siteConfig: {},
-		trust: { isClaimed: true, ownerCount: 1 }
+		siteConfig: {
+			sections: { join: true, contact: true },
+			site_pages: [{ id: 'home', is_home: true, blocks: [{ type: 'hero' }] }]
+		},
+		trust: { isClaimed: true, ownerCount: 1 },
+		membershipProgram: { enabled: true, default_tier_id: 'tier-follower' },
+		membershipTiers: [
+			{
+				id: 'tier-follower',
+				name: 'Follower',
+				billing_type: 'one_time',
+				amount_cents: 0,
+				is_active: true
+			}
+		],
+		donationEnabled: false
 	});
-	assert.equal(publishedCapabilities.groupProfileHref, '/groups/published-club');
-	assert.equal(publishedCapabilities.hasContact, true);
+
+	assert.equal(explicitlyPublished.groupProfileHref, '/groups/tempe-bicycle-action-group');
+	assert.equal(explicitlyPublished.hasMembership, true);
+	assert.equal(explicitlyPublished.hasContact, true);
 });
