@@ -10,6 +10,7 @@ import {
 	finalizeDomainOrderByPaymentIntentId
 } from '#lib/server/groupSiteDomains';
 import {
+	STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
 	reconcileMerchStripeRefundEvent
@@ -52,7 +53,7 @@ async function safelyFinalizeSession(sessionId, fetchImpl) {
 	};
 }
 
-async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl) {
+async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, fallbackOrderId = '') {
 	let donationMatched = false;
 	let merchMatched = false;
 	let domainMatched = false;
@@ -63,8 +64,10 @@ async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl) {
 		console.error('Donation finalize payment intent webhook error', error);
 	}
 	try {
-		const merchResult = await finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetchImpl);
-		merchMatched = merchResult?.ok === true;
+		const merchResult = await finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetchImpl, {
+			fallbackOrderId
+		});
+		merchMatched = merchResult?.ok === true || merchResult?.matched === true;
 	} catch (error) {
 		console.error('Merch finalize payment intent webhook error', error);
 	}
@@ -132,6 +135,7 @@ export const POST = async (requestEvent) => {
 			return json({ error: 'Invalid webhook signature.' }, { status: 400 });
 		}
 
+		const merchRefundEventTypes = new Set(STRIPE_MERCH_REFUND_WEBHOOK_EVENTS);
 		const handledEventTypes = new Set([
 			'financial_connections.account.refreshed_transactions',
 			'checkout.session.completed',
@@ -140,11 +144,7 @@ export const POST = async (requestEvent) => {
 			'payment_intent.succeeded',
 			'payment_intent.payment_failed',
 			'payment_intent.canceled',
-			'refund.created',
-			'refund.updated',
-			'refund.failed',
-			'charge.refund.updated',
-			'charge.refunded',
+			...STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
 			'invoice.paid',
 			'invoice.payment_failed',
 			'customer.subscription.updated',
@@ -213,8 +213,13 @@ export const POST = async (requestEvent) => {
 			event.type === 'payment_intent.canceled'
 		) {
 			const paymentIntentId = event?.data?.object?.id;
+			const fallbackOrderId = event?.data?.object?.metadata?.order_id || '';
 			if (paymentIntentId) {
-				const matchResult = await safelyFinalizePaymentIntent(paymentIntentId, fetch);
+				const matchResult = await safelyFinalizePaymentIntent(
+					paymentIntentId,
+					fetch,
+					fallbackOrderId
+				);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
@@ -253,14 +258,11 @@ export const POST = async (requestEvent) => {
 			}
 		}
 
-		if (
-			event.type === 'refund.created' ||
-			event.type === 'refund.updated' ||
-			event.type === 'refund.failed' ||
-			event.type === 'charge.refund.updated' ||
-			event.type === 'charge.refunded'
-		) {
-			await reconcileMerchStripeRefundEvent(event, { fetchImpl: fetch });
+		if (merchRefundEventTypes.has(event.type)) {
+			const refundResult = await reconcileMerchStripeRefundEvent(event, { fetchImpl: fetch });
+			if (refundResult?.matched && refundResult?.retryable) {
+				return json({ error: refundResult.error || 'Webhook processing failed.' }, { status: 500 });
+			}
 		}
 
 		if (

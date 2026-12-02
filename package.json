@@ -30,6 +30,7 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
 		"check:ci": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
 		"check:farin": "node scripts/check-farin.mjs",
+		"check:stripe-webhooks": "node scripts/check-stripe-webhook-subscriptions.mjs",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
 		"check:migrations": "node scripts/check-supabase-migrations.mjs",

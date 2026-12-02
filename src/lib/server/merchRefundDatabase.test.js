@@ -57,6 +57,7 @@ registerHooks({
 
 const {
 	STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS,
+	reconcileMerchRefundByPaymentIntentId,
 	reconcileMerchStripeRefundEvent,
 	refundMerchOrder
 } = await import('./merch.js');
@@ -149,6 +150,7 @@ test(
 					),
 					fulfillment_status text not null default 'not_started',
 					paid_at timestamptz,
+					stripe_checkout_session_id text,
 					stripe_payment_intent_id text,
 					stripe_connected_account_id text,
 					created_at timestamptz not null default timezone('utc', now()),
@@ -170,7 +172,7 @@ test(
 				alter table public.merch_refunds enable row level security;
 				grant select, insert, update, delete on public.merch_orders, public.merch_refunds to service_role;
 
-				${fs.readFileSync('supabase/migrations/20261130184500_durable_merch_refund_claims.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202071500_durable_merch_refund_claims.sql', 'utf8')}
 
 				insert into public.merch_stores (id, slug) values ('${storeId}', 'main');
 				insert into public.merch_orders (
@@ -781,6 +783,138 @@ test(
 				Boolean(parsedRaceA.recovered_from_ledger || parsedRaceB.recovered_from_ledger),
 				true
 			);
+
+			// 7. PR #236 schema/trigger coordination in PostgreSQL 17:
+			//    - Adding `checkout_state` column to `merch_orders` syncs `checkout_state = 'refunded'` automatically on refund
+			//      and preserves `checkout_state = 'refunded'` against late payment replay.
+			//    - Unbound unpaid `canceled` drafts can re-admit to `pending`, while bound `canceled` orders stay `canceled`.
+			//    - `reconcileMerchRefundByPaymentIntentId` reconciles paginated Stripe refunds through `reconcile_merch_stripe_refund`.
+			const orderCanceledUnboundId = '00000000-0000-0000-0000-000000000209';
+			const orderCanceledBoundId = '00000000-0000-0000-0000-000000000210';
+			const orderCheckoutStateRefundId = '00000000-0000-0000-0000-000000000211';
+
+			runSync(
+				testDbUrl,
+				`
+				alter table public.merch_orders
+					add column if not exists checkout_state text not null default 'draft'
+					check (checkout_state in ('draft', 'ready_for_payment', 'payment_pending', 'paid', 'failed', 'expired', 'refunded'));
+
+				insert into public.merch_orders (
+					id, order_number, store_id, customer_email, total_cents, status, payment_status, checkout_state,
+					paid_at, stripe_payment_intent_id, stripe_connected_account_id
+				) values
+					('${orderCanceledUnboundId}', 'M-DB-209', '${storeId}', 'rider9@example.org', 2200, 'canceled', 'unpaid', 'expired', null, null, 'acct_main'),
+					('${orderCanceledBoundId}', 'M-DB-210', '${storeId}', 'rider10@example.org', 2200, 'canceled', 'unpaid', 'expired', null, 'pi_db_210', 'acct_main'),
+					('${orderCheckoutStateRefundId}', 'M-DB-211', '${storeId}', 'rider11@example.org', 3000, 'paid', 'paid', 'paid', '2026-12-01T01:00:00Z', 'pi_db_211', 'acct_main');
+				`
+			);
+
+			const readmittedUnbound = JSON.parse(
+				runSync(
+					testDbUrl,
+					`set role service_role;
+					update public.merch_orders
+					set status = 'pending', payment_status = 'unpaid', checkout_state = 'ready_for_payment'
+					where id = '${orderCanceledUnboundId}'::uuid
+					returning to_jsonb(merch_orders.*);`
+				)
+			);
+			assert.equal(readmittedUnbound.status, 'pending');
+			assert.equal(readmittedUnbound.checkout_state, 'ready_for_payment');
+
+			const blockedBoundCancel = JSON.parse(
+				runSync(
+					testDbUrl,
+					`set role service_role;
+					update public.merch_orders
+					set status = 'pending', payment_status = 'unpaid', checkout_state = 'ready_for_payment'
+					where id = '${orderCanceledBoundId}'::uuid
+					returning to_jsonb(merch_orders.*);`
+				)
+			);
+			assert.equal(blockedBoundCancel.status, 'canceled');
+
+			const pgPiAdapter = {
+				...pgSupabase,
+				from(/** @type {string} */ table) {
+					assert.equal(table, 'merch_orders');
+					return {
+						select() {
+							return {
+								eq(/** @type {string} */ col, /** @type {string} */ val) {
+									assert.equal(col, 'stripe_payment_intent_id');
+									return {
+										async maybeSingle() {
+											const raw = await runAsync(
+												testDbUrl,
+												`set role service_role; select to_jsonb(merch_orders.*) from public.merch_orders where stripe_payment_intent_id = ${sqlLiteral(val)} limit 1;`
+											);
+											const line = raw.split('\n').pop() || '';
+											return { data: line ? JSON.parse(line) : null, error: null };
+										}
+									};
+								}
+							};
+						}
+					};
+				}
+			};
+
+			const piReconcileRes = await reconcileMerchRefundByPaymentIntentId('pi_db_211', {
+				supabase: pgPiAdapter,
+				stripeClient: {
+					refunds: {
+						async list(/** @type {any} */ params) {
+							if (!params.starting_after) {
+								return {
+									data: [
+										{
+											id: 're_db_211_a',
+											object: 'refund',
+											payment_intent: 'pi_db_211',
+											amount: 1800,
+											status: 'succeeded',
+											metadata: { order_id: orderCheckoutStateRefundId }
+										}
+									],
+									has_more: true
+								};
+							}
+							return {
+								data: [
+									{
+										id: 're_db_211_b',
+										object: 'refund',
+										payment_intent: 'pi_db_211',
+										amount: 1200,
+										status: 'succeeded',
+										metadata: { order_id: orderCheckoutStateRefundId }
+									}
+								],
+								has_more: false
+							};
+						}
+					}
+				}
+			});
+			assert.equal(piReconcileRes.ok, true);
+			assert.equal(piReconcileRes.refunded, true);
+			assert.equal(piReconcileRes.refundedAmountCents, 3000);
+
+			const afterCheckoutReplay = JSON.parse(
+				runSync(
+					testDbUrl,
+					`set role service_role;
+					update public.merch_orders
+					set status = 'paid', payment_status = 'paid', checkout_state = 'paid'
+					where id = '${orderCheckoutStateRefundId}'::uuid
+					returning to_jsonb(merch_orders.*);`
+				)
+			);
+			assert.equal(afterCheckoutReplay.status, 'refunded');
+			assert.equal(afterCheckoutReplay.payment_status, 'refunded');
+			assert.equal(afterCheckoutReplay.checkout_state, 'refunded');
 		} finally {
 			runSync(
 				databaseUrl,

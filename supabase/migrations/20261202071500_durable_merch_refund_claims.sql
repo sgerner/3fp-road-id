@@ -60,6 +60,8 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
+declare
+	v_can_readmit_unbound_canceled boolean := false;
 begin
 	if old.payment_status = 'refunded' or old.status = 'refunded' then
 		new.payment_status := 'refunded';
@@ -68,9 +70,20 @@ begin
 		new.payment_status := 'paid';
 	end if;
 
+	v_can_readmit_unbound_canceled := (
+		old.status = 'canceled'
+		and new.status = 'pending'
+		and coalesce(old.payment_status, 'unpaid') not in ('paid', 'refunded')
+		and coalesce(new.payment_status, 'unpaid') = 'unpaid'
+		and nullif(btrim(coalesce(old.stripe_payment_intent_id, '')), '') is null
+		and nullif(btrim(coalesce(to_jsonb(old)->>'stripe_checkout_session_id', '')), '') is null
+	);
+
 	if old.status = 'refunded' then
 		new.status := 'refunded';
-	elsif old.status = 'canceled' and new.status in ('pending', 'paid', 'processing', 'failed') then
+	elsif old.status = 'canceled'
+		and new.status in ('pending', 'paid', 'processing', 'failed')
+		and not v_can_readmit_unbound_canceled then
 		new.status := 'canceled';
 	elsif old.status = 'fulfilled' and new.status in ('pending', 'paid', 'processing', 'failed') then
 		new.status := 'fulfilled';
@@ -84,6 +97,10 @@ begin
 	if old.fulfillment_status = 'fulfilled'
 		and new.fulfillment_status in ('not_started', 'queued', 'in_progress', 'failed') then
 		new.fulfillment_status := 'fulfilled';
+	end if;
+
+	if new.payment_status = 'refunded' or new.status = 'refunded' then
+		new := jsonb_populate_record(new, '{"checkout_state":"refunded"}'::jsonb);
 	end if;
 
 	new.paid_at := coalesce(old.paid_at, new.paid_at);
