@@ -587,6 +587,115 @@ test('SSR renders occurrence title_override, start and finish overrides, calenda
 	assert.match(icsLinks[0].attribs.href, /occurrenceId=occ-override-1/);
 });
 
+test('SSR treats map coordinates as a pair and falls back to both series coordinates on one-sided occurrence overrides', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { render } = await vite.ssrLoadModule('svelte/server');
+	const { default: RidePage } = await vite.ssrLoadModule('/src/routes/ride/[slug]/+page.svelte');
+
+	const futureStart = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000 + 2 * 3600 * 1000).toISOString();
+
+	// 1. Latitude-only occurrence override falls back to both series coordinates (33.4323, -111.9428)
+	const latOnlyData = buildRidePageData({
+		occurrences: [
+			{
+				id: 'occ-lat-only',
+				status: 'scheduled',
+				starts_at: futureStart,
+				ends_at: futureEnd,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Tempe Beach Park',
+				start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+				start_latitude: 34.0522,
+				start_longitude: null,
+				rsvps: []
+			}
+		]
+	});
+	const latOnlyDoc = parseDocument(render(RidePage, { props: { data: latOnlyData } }).body);
+	const latOnlyMaps = findElements(latOnlyDoc, (el) =>
+		classTokens(el.attribs?.class).has('accessible-map-shell')
+	);
+	assert.equal(latOnlyMaps.length, 1);
+	assert.equal(latOnlyMaps[0].attribs['data-lat'], '33.4323');
+	assert.equal(latOnlyMaps[0].attribs['data-lng'], '-111.9428');
+
+	// 2. Longitude-only occurrence override falls back to both series coordinates (33.4323, -111.9428)
+	const lngOnlyData = buildRidePageData({
+		occurrences: [
+			{
+				id: 'occ-lng-only',
+				status: 'scheduled',
+				starts_at: futureStart,
+				ends_at: futureEnd,
+				timezone: 'America/Phoenix',
+				start_location_name: null,
+				start_location_address: null,
+				start_latitude: null,
+				start_longitude: -118.2437,
+				rsvps: []
+			}
+		]
+	});
+	const lngOnlyDoc = parseDocument(render(RidePage, { props: { data: lngOnlyData } }).body);
+	const lngOnlyMaps = findElements(lngOnlyDoc, (el) =>
+		classTokens(el.attribs?.class).has('accessible-map-shell')
+	);
+	assert.equal(lngOnlyMaps.length, 1);
+	assert.equal(lngOnlyMaps[0].attribs['data-lat'], '33.4323');
+	assert.equal(lngOnlyMaps[0].attribs['data-lng'], '-111.9428');
+
+	// 3. Complete valid occurrence coordinate pair uses both occurrence coordinates
+	const validPairData = buildRidePageData({
+		occurrences: [
+			{
+				id: 'occ-both-valid',
+				status: 'scheduled',
+				starts_at: futureStart,
+				ends_at: futureEnd,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Papago Park Ramada',
+				start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+				start_latitude: 33.4596,
+				start_longitude: -111.9487,
+				rsvps: []
+			}
+		]
+	});
+	const validPairDoc = parseDocument(render(RidePage, { props: { data: validPairData } }).body);
+	const validPairMaps = findElements(validPairDoc, (el) =>
+		classTokens(el.attribs?.class).has('accessible-map-shell')
+	);
+	assert.equal(validPairMaps.length, 1);
+	assert.equal(validPairMaps[0].attribs['data-lat'], '33.4596');
+	assert.equal(validPairMaps[0].attribs['data-lng'], '-111.9487');
+
+	// 4. Venue override with one-sided coordinates hides map rather than plotting hybrid or wrong series pin
+	const overriddenVenueOneSidedData = buildRidePageData({
+		occurrences: [
+			{
+				id: 'occ-override-one-sided',
+				status: 'scheduled',
+				starts_at: futureStart,
+				ends_at: futureEnd,
+				timezone: 'America/Phoenix',
+				start_location_name: 'Papago Park Ramada',
+				start_location_address: '625 N Galvin Pkwy, Phoenix, AZ',
+				start_latitude: 33.4596,
+				start_longitude: null,
+				rsvps: []
+			}
+		]
+	});
+	const overriddenDoc = parseDocument(
+		render(RidePage, { props: { data: overriddenVenueOneSidedData } }).body
+	);
+	const overriddenMaps = findElements(overriddenDoc, (el) =>
+		classTokens(el.attribs?.class).has('accessible-map-shell')
+	);
+	assert.equal(overriddenMaps.length, 0);
+});
+
 async function launchChromiumForRideTest() {
 	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 	try {
