@@ -88,6 +88,22 @@
 	/** @type {Record<string, any>} */
 	const config = $derived(data?.config ?? {});
 	const rides = $derived((data?.rides ?? []).filter(Boolean));
+	const frameNotice = $derived.by(() => {
+		if (data?.notice && typeof data.notice === 'object') {
+			return data.notice;
+		}
+		if (data?.geocodeUnmatched) {
+			return {
+				kind: 'unresolved_radius',
+				title: 'Unable to resolve widget location',
+				message: data.geocodeQuery
+					? `We couldn’t match “${data.geocodeQuery}” to a map location. Check the postal code, city, or state to filter rides by distance.`
+					: 'Radius filtering requires a city, postal code, or coordinates.',
+				builderHref: '/ride/widget'
+			};
+		}
+		return null;
+	});
 	const showFilters = $derived(Boolean(config.showUserFilters));
 	const resolvedTheme = $derived.by(() => {
 		if (config.theme === 'light' || config.theme === 'dark') return config.theme;
@@ -152,6 +168,26 @@
 		})
 	);
 
+	const hasActiveUserFilters = $derived(
+		Boolean(
+			search.trim() ||
+			selectedDifficulty !== 'all' ||
+			locationFilter.trim() ||
+			datePreset !== 'anytime' ||
+			customStartDate ||
+			customEndDate
+		)
+	);
+
+	function clearUserFilters() {
+		search = '';
+		selectedDifficulty = 'all';
+		locationFilter = '';
+		datePreset = 'anytime';
+		customStartDate = '';
+		customEndDate = '';
+	}
+
 	const totalPages = $derived(Math.max(1, Math.ceil(filteredRides.length / PAGE_SIZE)));
 	const pagedRides = $derived(
 		filteredRides.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE)
@@ -161,6 +197,9 @@
 	);
 	const widgetStatusMessage = $derived.by(() => {
 		if (filteredRides.length === 0) {
+			if (frameNotice && !hasActiveUserFilters) {
+				return `${frameNotice.title}. ${frameNotice.message}`;
+			}
 			return '0 rides matching current filters. No rides match the current filters.';
 		}
 		const countLabel = `${filteredRides.length} ${filteredRides.length === 1 ? 'ride' : 'rides'} matching current filters`;
@@ -534,6 +573,25 @@
 	<LiveStatusRegion message={widgetStatusMessage} announceKey={widgetFilterKey} />
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<main id="main-content" tabindex={-1} class="widget-body">
+		{#if frameNotice}
+			<div class="widget-notice geocode-notice" role="status">
+				<IconMapPin class="h-4 w-4 shrink-0" />
+				<div class="widget-notice-content">
+					<strong>{frameNotice.title}</strong>
+					<span>{frameNotice.message}</span>
+				</div>
+				{#if frameNotice.builderHref}
+					<a
+						href={frameNotice.builderHref}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="widget-notice-cta"
+					>
+						Open builder
+					</a>
+				{/if}
+			</div>
+		{/if}
 		{#if view === 'list'}
 			{#if pagedRides.length}
 				<div class="ride-grid">
@@ -572,9 +630,6 @@
 										<IconMapPin class="h-3.5 w-3.5" />
 										<span>{formatRideCardLocation(ride)}</span>
 									</div>
-									{#if tzBadge}
-										<div class="chip tz-chip">{tzBadge}</div>
-									{/if}
 									{#if ride.group?.name || ride.externalOrganizerName || ride.rideDetails?.external_organizer_name}
 										<div class="chip">
 											{ride.group?.name ||
@@ -608,22 +663,14 @@
 						</button>
 					</nav>
 				{/if}
-			{:else}
+			{:else if !frameNotice || hasActiveUserFilters}
 				<div class="app-empty-state">
 					<div class="empty-icon">
 						<IconBike class="h-8 w-8" />
 					</div>
 					<p>No rides match the current filters.</p>
-					{#if showFilters && (search || selectedDifficulty !== 'all' || locationFilter)}
-						<button
-							class="empty-clear"
-							onclick={() => {
-								search = '';
-								selectedDifficulty = 'all';
-								locationFilter = '';
-								datePreset = 'anytime';
-							}}
-						>
+					{#if showFilters && hasActiveUserFilters}
+						<button type="button" class="empty-clear" onclick={clearUserFilters}>
 							Clear filters
 						</button>
 					{/if}
@@ -872,7 +919,7 @@
 		--widget-surface-alt: #162438;
 		--widget-surface-glass: rgba(15, 29, 48, 0.8);
 		--widget-text: #e0e8f5;
-		--widget-text-muted: #8ca0bc;
+		--widget-text-muted: #96aac6;
 		--widget-line: #1e344f;
 		--widget-accent: #22d3ee;
 		--widget-accent-2: #a78bfa;
@@ -1137,6 +1184,53 @@
 		outline-offset: 2px;
 	}
 
+	.widget-notice {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.65rem;
+		padding: 0.7rem 0.85rem;
+		margin-bottom: 0.65rem;
+		border-radius: var(--widget-radius-sm);
+		background: var(--widget-surface);
+		border: 1px solid color-mix(in oklab, var(--widget-accent) 45%, var(--widget-line));
+		border-left: 3px solid var(--widget-accent);
+		color: var(--widget-text);
+		font-size: 0.82rem;
+		line-height: 1.45;
+	}
+	.widget-notice-content {
+		display: flex;
+		flex: 1 1 16rem;
+		flex-direction: column;
+		gap: 0.15rem;
+		min-width: 0;
+	}
+	.widget-notice-content strong {
+		font-size: 0.84rem;
+		font-weight: 700;
+	}
+	.widget-notice-cta {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 2.75rem;
+		padding: 0.35rem 0.85rem;
+		border-radius: 999px;
+		background: var(--widget-accent);
+		color: #fff;
+		font-size: 0.78rem;
+		font-weight: 600;
+		text-decoration: none;
+		white-space: nowrap;
+		transition: opacity 140ms ease;
+	}
+	.theme-dark .widget-notice-cta {
+		color: #07101e;
+	}
+	.widget-notice-cta:hover {
+		opacity: 0.9;
+	}
 	.widget-body {
 		flex: 1;
 		min-height: 1px;

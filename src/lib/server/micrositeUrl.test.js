@@ -274,7 +274,11 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		const rootMainCount = wrapperMode === 'standalone-main' || wrapperMode === 'app-shell' ? 1 : 0;
 		const childMicrositeLayoutMainCount = isMicrosite && !hasError ? 1 : 0;
 		const childWidgetFrameMainCount =
-			!isMicrosite && pathname.startsWith('/ride/widget/frame') && !hasError ? 1 : 0;
+			!isMicrosite &&
+			(pathname === '/ride/widget/frame' || pathname.startsWith('/ride/widget/frame/')) &&
+			!hasError
+				? 1
+				: 0;
 		return {
 			wrapperMode,
 			totalMainCount: rootMainCount + childMicrositeLayoutMainCount + childWidgetFrameMainCount
@@ -330,6 +334,15 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		countRenderedMainLandmarks({
 			isMicrosite: false,
 			pathname: '/',
+			hasError: false
+		}),
+		{ wrapperMode: 'app-shell', totalMainCount: 1 }
+	);
+
+	assert.deepEqual(
+		countRenderedMainLandmarks({
+			isMicrosite: false,
+			pathname: '/ride/widget/framework',
 			hasError: false
 		}),
 		{ wrapperMode: 'app-shell', totalMainCount: 1 }
@@ -619,11 +632,33 @@ test('canonical microsite slugs, matching-slug groups, and host-mounted custom d
 			supabaseClient
 		})
 	);
+	assert.equal(customDomainHome.isHostMounted, true);
+	assert.equal(customDomainHome.resolvedMicrositeSlug, 'biketempe');
+	assert.equal(customDomainHome.site.isHostMounted, true);
 	assert.equal(customDomainHome.site.basePath, '');
 	const hostFollowAction = customDomainHome.site.actions.find(
 		(/** @type {any} */ action) => action.label === 'Follow'
 	);
 	assert.equal(hostFollowAction?.href, '/join');
+
+	const unregisteredIpv6Preview = await loadMicrositeLayout(
+		/** @type {any} */ ({
+			params: { siteSlug: 'biketempe' },
+			fetch: fetchStub,
+			url: new URL('http://[::1]:5173/biketempe/assets'),
+			locals: {},
+			setHeaders: () => {},
+			supabaseClient
+		})
+	);
+	assert.equal(unregisteredIpv6Preview.isHostMounted, false);
+	assert.equal(unregisteredIpv6Preview.resolvedMicrositeSlug, null);
+	assert.equal(unregisteredIpv6Preview.site.isHostMounted, false);
+	assert.equal(unregisteredIpv6Preview.site.basePath, '/biketempe');
+	const previewFollowAction = unregisteredIpv6Preview.site.actions.find(
+		(/** @type {any} */ action) => action.label === 'Follow'
+	);
+	assert.equal(previewFollowAction?.href, '/biketempe/join');
 
 	// Verify micrositePageCacheKey isolates isHostMounted on identical origin + pathname
 	const hostMountedSameOrigin = await loadGroupMicrosite({

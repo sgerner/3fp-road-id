@@ -7,15 +7,16 @@ import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 import { HOST_GROUP_STATUS } from '../groups/hostGroupDirectory.js';
 import {
-	CONFIRMATION_TOKEN,
 	ensureConfirmationBlock,
 	mapEmailRecordToFormDetails,
 	normalizeConfirmationEmailBody,
 	removeConfirmationBlock
 } from '../components/volunteer/form-utils.js';
+
+const CONFIRMATION_TOKEN = '{{shift_confirmation_block}}';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -179,6 +180,7 @@ async function launchChromiumOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
 		'--disable-gpu',
+		'--disable-webgl',
 		'--disable-dev-shm-usage',
 		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND, MAP i.pravatar.cc ~NOTFOUND'
 	];
@@ -258,6 +260,16 @@ before(async () => {
 			});
 			window.__TEST_READY = true;
 		`,
+		'virtual:volunteer-manage-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import VolunteerManagePage from '/src/routes/volunteer/[slug]/manage/+page.svelte';
+			mount(VolunteerManagePage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
 		'virtual:shared-controls-harness': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -298,6 +310,23 @@ before(async () => {
 
 	/** @type {import('vite').ViteDevServer | null} */
 	let vite = null;
+	let manageHarnessJs = '';
+	let manageHarnessCss = '';
+
+	const virtualPlugin = {
+		name: 'volunteer-test-virtual-entries',
+		resolveId(id) {
+			if (id in virtualModules) return `\0${id}`;
+			return null;
+		},
+		load(id) {
+			if (id.startsWith('\0')) {
+				const key = id.slice(1);
+				if (key in virtualModules) return virtualModules[key];
+			}
+			return null;
+		}
+	};
 
 	const server = http.createServer(async (req, res) => {
 		try {
@@ -311,6 +340,40 @@ before(async () => {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'application/json');
 				res.end(JSON.stringify({ data: {} }));
+				return;
+			}
+			if (url.pathname === '/__test/manage-harness.js') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/javascript; charset=utf-8');
+				res.end(manageHarnessJs);
+				return;
+			}
+			if (url.pathname === '/__test/manage-harness.css') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/css; charset=utf-8');
+				res.end(manageHarnessCss);
+				return;
+			}
+			if (url.pathname === '/__test/volunteer-manage') {
+				const id = url.searchParams.get('id') || '';
+				const fixtureData = fixtures.get(id) || {};
+				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(`<!doctype html>
+<html lang="en" data-theme="3fp" data-mode="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__test/manage-harness.css" />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__FIXTURE_DATA = ${serialized};</script>
+	<script type="module" src="/__test/manage-harness.js"></script>
+</body>
+</html>`);
 				return;
 			}
 			if (url.pathname.startsWith('/__test/')) {
@@ -408,6 +471,53 @@ before(async () => {
 		throw new Error('Expected TCP server address');
 	}
 
+	const manageClientCacheDir = mkdtempSync(join(tmpdir(), 'vite-volunteer-manage-client-'));
+	try {
+		const manageBuildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: manageClientCacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:volunteer-manage-harness',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'manage-harness.js',
+						assetFileNames: 'manage-harness.[ext]'
+					}
+				}
+			}
+		});
+		const outputs = Array.isArray(manageBuildResult)
+			? manageBuildResult[0].output
+			: 'output' in manageBuildResult
+				? manageBuildResult.output
+				: [];
+		for (const item of outputs) {
+			if (item.type === 'chunk' && item.fileName === 'manage-harness.js') {
+				manageHarnessJs = item.code;
+			} else if (item.type === 'asset' && item.fileName === 'manage-harness.css') {
+				manageHarnessCss =
+					typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+			}
+		}
+		if (!manageHarnessJs || !manageHarnessCss) {
+			throw new Error('Expected in-memory manage-harness.js and manage-harness.css outputs');
+		}
+	} finally {
+		rmSync(manageClientCacheDir, { recursive: true, force: true });
+	}
+
 	vite = await createViteServer({
 		root: ROOT_DIR,
 		configFile: false,
@@ -428,24 +538,7 @@ before(async () => {
 			],
 			include: ['leaflet', 'leaflet.markercluster', 'marked', 'sanitize-html']
 		},
-		plugins: [
-			{
-				name: 'volunteer-test-virtual-entries',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (id.startsWith('\0')) {
-						const key = id.slice(1);
-						if (key in virtualModules) return virtualModules[key];
-					}
-					return null;
-				}
-			},
-			svelte({ preprocess: vitePreprocess() }),
-			tailwindcss()
-		],
+		plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
 		server: { middlewareMode: true, hmr: { server }, watch: null }
 	});
 
@@ -1090,6 +1183,248 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 		assert.equal(await organizationInput.evaluate((node) => node === document.activeElement), true);
 
 		await desktopContext.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Volunteer manage Communications tab preserves inactive-email filtering, AI draft reset, history warnings, and partial-delivery reconciliation without resending', async (t) => {
+	assert.ok(sharedHarness, 'expected shared Vite harness to be initialized');
+
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const editFixture = buildVolunteerEditFixture();
+		const manageFixtureId = sharedHarness.registerFixture({
+			event: {
+				...editFixture.event,
+				id: 'event-manage-1',
+				status: 'published',
+				register_notifications: true,
+				cancel_notifications: true
+			},
+			opportunities: editFixture.opportunities,
+			signups: [
+				{
+					id: 'signup-alice',
+					event_id: 'event-manage-1',
+					opportunity_id: 'opp-marshal-1',
+					volunteer_name: 'Alice Cyclist',
+					volunteer_email: 'alice@example.org',
+					volunteer_phone: '480-555-0101'
+				},
+				{
+					id: 'signup-bob',
+					event_id: 'event-manage-1',
+					opportunity_id: 'opp-marshal-1',
+					volunteer_name: 'Bob Marshal',
+					volunteer_email: 'bob@example.org',
+					volunteer_phone: '480-555-0102'
+				}
+			],
+			signupShifts: [
+				{
+					id: 'assign-alice',
+					signup_id: 'signup-alice',
+					shift_id: 'shift-marshal-1',
+					status: 'approved',
+					revision: 1
+				},
+				{
+					id: 'assign-bob',
+					signup_id: 'signup-bob',
+					shift_id: 'shift-marshal-1',
+					status: 'approved',
+					revision: 1
+				}
+			],
+			signupResponses: [],
+			customQuestions: editFixture.customQuestions,
+			eventEmails: [
+				...editFixture.eventEmails,
+				{
+					id: 'email-inactive-snake',
+					event_id: 'event-manage-1',
+					email_type: 'custom',
+					is_active: false,
+					send_offset_minutes: 0,
+					subject: 'Hidden inactive snake_case row',
+					body: 'Must not show in Scheduled Emails',
+					last_sent_at: null
+				},
+				{
+					id: 'email-inactive-camel',
+					event_id: 'event-manage-1',
+					emailType: 'custom',
+					isActive: false,
+					sendOffsetMinutes: 0,
+					subject: 'Hidden inactive camelCase row',
+					body: 'Must not show in Scheduled Emails',
+					lastSentAt: null
+				}
+			],
+			profiles: [],
+			eventHosts: [],
+			groupOwners: [],
+			hostGroup: { id: 'group-1', name: 'Tempe Bike Crew', slug: 'tempe-bike-crew' },
+			organizerEmail: 'organizer@3fp.org',
+			session: { user: editFixture.currentUser },
+			user: editFixture.currentUser
+		});
+
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+
+		/** @type {Array<{ to: string, subject: string }>} */
+		const deliveredEmails = [];
+		/** @type {any[]} */
+		const createdHistoryRows = [];
+		let failSecondRecipientMessage = 'Upstream SMTP rate limit on bob@example.org';
+		let failScheduledHistoryUpdate = false;
+
+		await page.route('**/api/v1/email', async (route) => {
+			const payload = JSON.parse(route.request().postData() || '{}');
+			if (payload.to === 'bob@example.org' && failSecondRecipientMessage) {
+				await route.fulfill({
+					status: 502,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: failSecondRecipientMessage })
+				});
+				return;
+			}
+			deliveredEmails.push({ to: payload.to, subject: payload.subject });
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ ok: true })
+			});
+		});
+
+		await page.route('**/api/v1/volunteer-event-emails**', async (route) => {
+			const method = route.request().method();
+			const payload = JSON.parse(route.request().postData() || '{}');
+			if (method === 'POST') {
+				const row = { id: `created-history-${createdHistoryRows.length + 1}`, ...payload };
+				createdHistoryRows.push(row);
+				await route.fulfill({
+					status: 201,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: row })
+				});
+				return;
+			}
+			if (method === 'PUT' && failScheduledHistoryUpdate) {
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Database write timeout updating last_sent_at' })
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: { id: 'email-reminder-1', ...payload }
+				})
+			});
+		});
+
+		await page.goto(`${sharedHarness.origin}/__test/volunteer-manage?id=${manageFixtureId}`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(() => window.__TEST_READY === true);
+
+		// Open Communications tab
+		await page.getByRole('button', { name: 'Communications' }).click();
+		await page.locator('#immediate-email-subject').waitFor({ state: 'visible' });
+
+		// 1. Verify inactive-email filtering preserves active reminder and hides inactive rows
+		assert.equal(await page.locator('#email-card-email-reminder-1').count(), 1);
+		assert.equal(await page.locator('#email-card-email-inactive-snake').count(), 0);
+		assert.equal(await page.locator('#email-card-email-inactive-camel').count(), 0);
+
+		// 2. Immediate partial delivery: open AI drawer, enter prompt + draft, send -> Alice succeeds, Bob fails
+		await page.getByRole('button', { name: 'Compose with AI' }).first().click();
+		const immediateAiPrompt = page.locator('#immediate-email-ai-prompt');
+		await immediateAiPrompt.waitFor({ state: 'visible' });
+		await immediateAiPrompt.fill('Draft urgent hydration station relocation notice');
+
+		await page.locator('#immediate-email-subject').fill('Hydration tent moved north');
+		await page.locator('#immediate-email-body').fill('Meet at the North Promenade canopy.');
+
+		const immediateSendButton = page.getByRole('button', { name: 'Send email now' }).first();
+		await immediateSendButton.click();
+
+		await page.getByText('Email sent to 1 volunteer.').waitFor({ state: 'visible' });
+		await page.getByText(failSecondRecipientMessage).waitFor({ state: 'visible' });
+		await page
+			.getByText(/Some recipients already received this email\./)
+			.waitFor({ state: 'visible' });
+
+		assert.deepEqual(deliveredEmails, [
+			{ to: 'alice@example.org', subject: 'Hydration tent moved north' }
+		]);
+		assert.equal(createdHistoryRows.length, 1);
+		assert.equal(createdHistoryRows[0].is_active, false);
+		assert.equal(await page.locator('#immediate-email-subject').inputValue(), '');
+		assert.equal(await page.locator('#immediate-email-body').inputValue(), '');
+		await immediateAiPrompt.waitFor({ state: 'hidden' });
+		assert.equal(
+			await immediateAiPrompt.count(),
+			0,
+			'AI composer drawer closes on partial delivery'
+		);
+
+		// Reopen immediate AI composer to confirm prompt was reset
+		await page.getByRole('button', { name: 'Compose with AI' }).first().click();
+		assert.equal(await page.locator('#immediate-email-ai-prompt').inputValue(), '');
+		await page.getByRole('button', { name: 'Close composer' }).first().click();
+
+		// Sent History records the broadcast without leaking inactive custom record into Scheduled Emails
+		assert.equal(await page.getByText('Sent History').count(), 1);
+		assert.equal(await page.locator('[id^="email-card-created-history-"]').count(), 0);
+
+		// Clicking "Send email now" again does NOT resend to Alice because the sent draft was cleared
+		await immediateSendButton.click();
+		await page.getByText('Subject is required before sending.').waitFor({ state: 'visible' });
+		assert.equal(deliveredEmails.length, 1, 'retry must not resend cleared immediate draft');
+
+		// 3. Scheduled partial delivery + history update failure: reconciles scheduled draft out of Scheduled Emails, shows delivered count + error + history warning
+		failSecondRecipientMessage = 'Gateway timeout on second approved volunteer';
+		failScheduledHistoryUpdate = true;
+
+		await page
+			.locator('#email-card-email-reminder-1')
+			.getByRole('button', { name: 'Compose with AI' })
+			.click();
+		await page.locator('#email-ai-prompt-email-reminder-1').fill('Friendly reminder tone');
+
+		await page
+			.locator('#email-card-email-reminder-1')
+			.getByRole('button', { name: 'Send immediately' })
+			.click();
+
+		await page.getByText('Email sent to 1 approved volunteer.').waitFor({ state: 'visible' });
+		await page.getByText(failSecondRecipientMessage).waitFor({ state: 'visible' });
+		await page
+			.getByText(/The email was delivered to recipients, but Sent History could not be updated\./)
+			.waitFor({ state: 'visible' });
+
+		assert.equal(deliveredEmails.length, 2, 'Alice received the scheduled reminder once');
+		assert.equal(
+			await page.locator('#email-card-email-reminder-1').count(),
+			0,
+			'reconciled scheduled draft moves out of Scheduled Emails so Send immediately cannot resend to Alice'
+		);
+		assert.equal(
+			await page.getByRole('button', { name: 'Send immediately' }).count(),
+			0,
+			'no active Send immediately button remains for the reconciled scheduled reminder'
+		);
+
+		await context.close();
 	} finally {
 		await browser.close();
 	}

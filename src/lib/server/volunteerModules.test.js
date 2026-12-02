@@ -507,7 +507,62 @@ test('CommunicationsStep.svelte server render preserves immediate and scheduled 
 	}
 	assert.match(approvedRender.body, /Target:\s*3\s*recipients/);
 
-	// 4. VolunteerEventForm caller contract (scheduled-only, no AI composer, no immediate send footers)
+	// 4. Inactive-email filtering (isActive: false and is_active: false) & Sent History rendering
+	const inactiveAndHistoryRender = render(CommunicationsStep, {
+		props: {
+			...baseProps,
+			volunteerCounts: { approved: 2, checkedIn: 0, pending: 0, waitlisted: 0, declined: 0 },
+			eventEmails: [
+				...baseProps.eventEmails,
+				{
+					id: 'inactive-camel',
+					emailType: 'custom',
+					isActive: false,
+					sendOffsetMinutes: 0,
+					subject: 'Inactive camelCase draft',
+					body: 'Should never appear in Scheduled Emails'
+				},
+				{
+					id: 'inactive-snake',
+					emailType: 'custom',
+					is_active: false,
+					sendOffsetMinutes: 0,
+					subject: 'Inactive snake_case draft',
+					body: 'Should never appear in Scheduled Emails'
+				},
+				{
+					id: 'sent-broadcast-1',
+					emailType: 'custom',
+					is_active: false,
+					last_sent_at: '2026-12-02T14:30:00.000Z',
+					subject: 'Day-of staging tent update',
+					body: 'Meet at the North Promenade tent.'
+				}
+			]
+		}
+	});
+	const inactiveDoc = parseDocument(inactiveAndHistoryRender.body);
+	assert.ok(byId(inactiveDoc, 'email-card-rem-1'));
+	assert.ok(byId(inactiveDoc, 'email-card-now-2'));
+	assert.equal(
+		byId(inactiveDoc, 'email-card-inactive-camel'),
+		null,
+		'isActive: false email must be excluded from Scheduled Emails'
+	);
+	assert.equal(
+		byId(inactiveDoc, 'email-card-inactive-snake'),
+		null,
+		'is_active: false email must be excluded from Scheduled Emails'
+	);
+	assert.equal(
+		byId(inactiveDoc, 'email-card-sent-broadcast-1'),
+		null,
+		'sent inactive broadcast must not render as a Scheduled Email card'
+	);
+	assert.match(inactiveAndHistoryRender.body, /Sent History/);
+	assert.match(inactiveAndHistoryRender.body, /Day-of staging tent update/);
+
+	// 5. VolunteerEventForm caller contract (scheduled-only, no AI composer, no immediate send footers)
 	const eventFormRender = render(CommunicationsStep, {
 		props: {
 			...baseProps,

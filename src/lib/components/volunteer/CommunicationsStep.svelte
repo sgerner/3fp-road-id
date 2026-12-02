@@ -234,6 +234,8 @@
 		'You drafted an immediate email that has not been sent. Are you sure you want to leave?';
 	const HISTORY_WARNING_SUFFIX =
 		'Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
+	const PARTIAL_DELIVERY_WARNING =
+		'Some recipients already received this email. Do not resend the full list unless you intend to email those volunteers again.';
 
 	$: previewContext = createPreviewContext({ eventDetails, opportunities, origin: previewOrigin });
 	$: mergeTagPreviews = VOLUNTEER_MERGE_TAGS.map((tag) => ({
@@ -288,7 +290,8 @@
 	function getSentEmailKey(email) {
 		if (!email) return '';
 		if (email.id) return String(email.id);
-		if (email.lastSentAt) return `sent:${email.lastSentAt}`;
+		const sentAt = email.lastSentAt ?? email.last_sent_at;
+		if (sentAt) return `sent:${sentAt}`;
 		return `sent:${email.subject ?? Math.random()}`;
 	}
 
@@ -296,7 +299,8 @@
 		if (!email) return false;
 		if (email.emailType === 'immediate') return false;
 		if (email.isActive === false) return false;
-		return !email.lastSentAt;
+		if (email.is_active === false) return false;
+		return !(email.lastSentAt || email.last_sent_at);
 	}
 
 	function toggleSentEmail(key) {
@@ -356,6 +360,32 @@
 		lastImmediateSubject = clearedEmail.subject;
 		lastImmediateBody = clearedEmail.body;
 		immediateEmail = clearedEmail;
+		immediateAiPrompt = '';
+		immediateAiOpen = false;
+		immediateAiError = '';
+	}
+
+	/**
+	 * @param {any} err
+	 * @returns {number}
+	 */
+	function toDeliveredCount(err) {
+		const numeric = Number(err?.sentCount ?? 0);
+		return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+	}
+
+	/** @param {boolean} immediate @param {string} key @param {string} [sentAt] */
+	function reconcileSentDraft(immediate, key, sentAt) {
+		if (immediate) {
+			clearImmediateDraft();
+			return;
+		}
+		onUpdateEmail(key, {
+			lastSentAt: sentAt || new Date().toISOString(),
+			aiPrompt: '',
+			aiComposerOpen: false,
+			aiError: ''
+		});
 	}
 
 	/** @param {boolean} immediate @param {any} email @param {boolean} open */
@@ -485,6 +515,8 @@
 			return;
 		}
 
+		const noun = immediate ? 'volunteer' : 'approved volunteer';
+		const historyMsg = `The email was delivered${immediate ? ' to recipients' : ''}, but ${HISTORY_WARNING_SUFFIX}`;
 		applyFeedback({ sending: true });
 		try {
 			const result = await onSendImmediateEmail(
@@ -503,22 +535,35 @@
 				(immediate
 					? targetVolunteerCount
 					: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
-			if (immediate) clearImmediateDraft();
-			else if (result?.lastSentAt) onUpdateEmail(key, { lastSentAt: result.lastSentAt });
-			const noun = immediate ? 'volunteer' : 'approved volunteer';
-			const historyMsg = `The email was delivered${immediate ? ' to recipients' : ''}, but ${HISTORY_WARNING_SUFFIX}`;
-			const warning = result?.warning || (result?.historyRecorded === false ? historyMsg : '');
+			reconcileSentDraft(immediate, key, result?.lastSentAt);
+			const warning =
+				result?.warning ||
+				result?.historyWarning ||
+				(result?.historyRecorded === false ? historyMsg : '');
 			applyFeedback({
 				success: `Email sent to ${sentCount} ${noun}${sentCount === 1 ? '' : 's'}.`,
 				...(warning ? { warning } : {})
 			});
 		} catch (error) {
-			const message = error?.message || 'Unable to send the volunteer email right now.';
-			if (immediate && (error?.emailDelivered === true || /email was sent/i.test(message))) {
-				clearImmediateDraft();
+			const errObj = /** @type {any} */ (error);
+			const message = errObj?.message || 'Unable to send the volunteer email right now.';
+			const delivered = toDeliveredCount(errObj);
+			if (delivered > 0) {
+				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
+				const warning =
+					errObj?.warning ||
+					errObj?.historyWarning ||
+					(errObj?.historyRecorded === false ? historyMsg : PARTIAL_DELIVERY_WARNING);
+				applyFeedback({
+					success: `Email sent to ${delivered} ${noun}${delivered === 1 ? '' : 's'}.`,
+					error: message,
+					warning
+				});
+			} else if (errObj?.emailDelivered === true || /email was sent/i.test(message)) {
+				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
 				applyFeedback({
 					success: 'Email sent to recipients.',
-					warning: `The email was delivered to recipients, but ${HISTORY_WARNING_SUFFIX}`
+					warning: errObj?.warning || errObj?.historyWarning || historyMsg
 				});
 			} else {
 				applyFeedback({ error: message });
@@ -541,9 +586,15 @@
 	$: scheduledEmails = Array.isArray(eventEmails)
 		? eventEmails.filter((email) => isScheduledEmail(email))
 		: [];
+	$: scheduledEmailIds = new Set(scheduledEmails.map((email) => String(email?.id ?? '')));
+	$: reconciledScheduledFeedback = Object.entries(sendNowFeedback).filter(
+		([id, fb]) => !scheduledEmailIds.has(id) && Boolean(fb?.error || fb?.success || fb?.warning)
+	);
 
 	$: sentEmailHistory = Array.isArray(eventEmails)
-		? [...eventEmails].filter((email) => email?.lastSentAt).sort(compareSentEmail)
+		? [...eventEmails]
+				.filter((email) => Boolean(email?.lastSentAt || email?.last_sent_at))
+				.sort(compareSentEmail)
 		: [];
 
 	$: immediateDraftDirty =
@@ -630,7 +681,7 @@
 									{truncateSubject(historySubject || historyEmail.subject || 'No subject')}
 								</p>
 								<p class="text-surface-500 text-xs">
-									{formatSentTimestamp(historyEmail.lastSentAt)}
+									{formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
 							{#if openSentEmails[historyKey]}
@@ -665,7 +716,7 @@
 									</div>
 								</div>
 								<p class="text-surface-500 text-xs">
-									Sent {formatSentTimestamp(historyEmail.lastSentAt)}
+									Sent {formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
 						{/if}
@@ -892,7 +943,7 @@
 		<div class={immediate ? 'flex flex-wrap items-center justify-between gap-3' : 'mt-4 space-y-2'}>
 			<button
 				type="button"
-				class={`btn preset-filled-primary-500 flex ${immediate ? '' : 'min-h-11 '}items-center gap-2`}
+				class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
 				on:click={() => sendComposerEmailNow(mode, email, hasRecipients)}
 				disabled={Boolean(feedback.sending || !hasRecipients)}
 			>
@@ -907,7 +958,7 @@
 					type="button"
 					class="btn preset-tonal-surface min-h-11 text-xs"
 					on:click={() => {
-						immediateEmail = { subject: '', body: '', requireConfirmation: false };
+						clearImmediateDraft();
 						resetImmediateFeedback();
 					}}
 					disabled={Boolean(feedback.sending)}>Clear draft</button
@@ -973,17 +1024,17 @@
 						Target Statuses
 					</span>
 					<div class="flex flex-wrap gap-2">
-						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-success-500/15 text-success-600 border-success-500/30' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500/15 text-warning-600 border-warning-500/30' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-500/15 text-surface-600 border-surface-500/30' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500/15 text-error-600 border-error-500/30' }] as status (status.value)}
+						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500 text-surface-950 border-success-500' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-primary-500 text-surface-950 border-primary-500' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500 text-surface-950 border-warning-500' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-300 text-surface-950 border-surface-300' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500 text-surface-950 border-error-500' }] as status (status.value)}
 							<label
-								class="flex min-h-11 cursor-pointer items-center gap-1.5 border px-3 py-1 text-xs font-medium transition-colors select-none
+								class="flex min-h-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition-colors select-none
 								{targetStatuses.includes(status.value)
 									? status.activeColor
-									: 'border-surface-300-700 bg-surface-50-950/60 text-surface-400 hover:text-surface-200 hover:border-surface-500'}"
+									: 'border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500'}"
 							>
 								<input
 									type="checkbox"
 									value={status.value}
-									class="hidden"
+									class="sr-only"
 									checked={targetStatuses.includes(status.value)}
 									on:change={(e) => {
 										if (e.currentTarget.checked) {
@@ -993,7 +1044,7 @@
 										}
 									}}
 								/>
-								{status.label} ({status.count})
+								<span>{status.label} ({status.count})</span>
 							</label>
 						{/each}
 					</div>
@@ -1085,6 +1136,14 @@
 					No scheduled reminders yet. Add a reminder or follow-up template to send automatically
 					before or after the event.
 				</p>
+			{/if}
+
+			{#if showImmediateEmailOption && reconciledScheduledFeedback.length > 0}
+				<div class="space-y-2">
+					{#each reconciledScheduledFeedback as [feedbackId, feedback] (feedbackId)}
+						{@render sendFeedbackMessages(feedback)}
+					{/each}
+				</div>
 			{/if}
 
 			{#each scheduledEmails as email (email.id)}
