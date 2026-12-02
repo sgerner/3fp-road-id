@@ -12,6 +12,10 @@ import { selectAwsSesCredentials } from '#lib/server/awsSesCredentials.js';
 import { describeSesSendFailure } from '#lib/server/sesSendError.js';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import {
+	claimVolunteerEmailDelivery,
+	updateVolunteerEmailDelivery
+} from '#lib/server/volunteerEmailDeliveries';
+import {
 	normalizeEmailBrand,
 	wrapHtmlWithBranding,
 	wrapTextWithBranding
@@ -22,6 +26,7 @@ const MAX_BODY_LENGTH = 5000;
 const MAX_URLS = 9;
 const MIN_SUBJECT_LENGTH = 3;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SES_TAG_TOKEN_PATTERN = /^[A-Za-z0-9_.:@+-]{1,256}$/;
 
 const ALLOWED_HTML_TAGS = new Set([
 	'a',
@@ -702,10 +707,19 @@ async function loadEventRecipientEmails(
 		.map((value) => value.toLowerCase());
 }
 
+type ScheduledDeliveryContext = {
+	templateId: string;
+	signupId: string;
+};
+
+type EmailAuthorizationResult =
+	| { ok: true; scheduledDelivery?: ScheduledDeliveryContext | null }
+	| { ok: false; response: Response };
+
 async function authorizePublicVolunteerQuestion(
 	event: Parameters<RequestHandler>[0],
 	payload: Record<string, unknown>
-) {
+): Promise<EmailAuthorizationResult> {
 	const context = getTagValue(payload, 'context').toLowerCase();
 	const eventId = getTagValue(payload, 'volunteer_event_id');
 	if (context !== 'volunteer-question' || !UUID_PATTERN.test(eventId)) {
@@ -749,15 +763,39 @@ async function authorizePublicVolunteerQuestion(
 async function authorizeEmailRequest(
 	event: Parameters<RequestHandler>[0],
 	payload: Record<string, unknown>
-) {
-	if (hasInternalEmailCapability(event.request)) return { ok: true };
+): Promise<EmailAuthorizationResult> {
+	const context = getTagValue(payload, 'context').toLowerCase();
+	const rawTemplateId = getTagValue(payload, 'volunteer_email_template_id');
+	const rawSignupId = getTagValue(payload, 'volunteer_signup_id');
+	const hasScheduledDeliveryTag = Boolean(rawTemplateId || rawSignupId);
+
+	if (hasScheduledDeliveryTag) {
+		if (
+			context !== 'volunteer-manager' ||
+			!UUID_PATTERN.test(rawTemplateId) ||
+			!UUID_PATTERN.test(rawSignupId)
+		) {
+			return {
+				ok: false,
+				response: json({ error: 'Invalid scheduled volunteer email metadata.' }, { status: 400 })
+			};
+		}
+	}
+
+	if (hasInternalEmailCapability(event.request)) {
+		return {
+			ok: true,
+			scheduledDelivery: hasScheduledDeliveryTag
+				? { templateId: rawTemplateId, signupId: rawSignupId }
+				: null
+		};
+	}
 
 	const { accessToken, user } = await resolveVerifiedSession(event.cookies);
 	if (!user?.id || !accessToken) {
 		return authorizePublicVolunteerQuestion(event, payload);
 	}
 
-	const context = getTagValue(payload, 'context').toLowerCase();
 	if (context === 'volunteer-question') {
 		return authorizePublicVolunteerQuestion(event, payload);
 	}
@@ -779,7 +817,7 @@ async function authorizeEmailRequest(
 
 	const { data: signupRows, error: signupError } = await requestSupabase
 		.from('volunteer_signups')
-		.select('volunteer_email')
+		.select('id,volunteer_email')
 		.eq('event_id', eventId)
 		.limit(500);
 	if (signupError) {
@@ -797,7 +835,50 @@ async function authorizeEmailRequest(
 	if (!recipients.length || recipients.some((recipient) => !allowedRecipients.has(recipient))) {
 		return { ok: false, response: json({ error: 'Email permission denied.' }, { status: 403 }) };
 	}
-	return { ok: true };
+
+	if (hasScheduledDeliveryTag) {
+		if (recipients.length !== 1) {
+			return {
+				ok: false,
+				response: json(
+					{ error: 'Scheduled volunteer delivery requires a single recipient.' },
+					{ status: 400 }
+				)
+			};
+		}
+		const matchedSignup = (signupRows || []).find(
+			(row) =>
+				typeof row?.id === 'string' &&
+				row.id.toLowerCase() === rawSignupId.toLowerCase() &&
+				typeof row?.volunteer_email === 'string' &&
+				row.volunteer_email.trim().toLowerCase() === recipients[0]
+		);
+		if (!matchedSignup) {
+			return { ok: false, response: json({ error: 'Email permission denied.' }, { status: 403 }) };
+		}
+		const { data: templateRow, error: templateError } = await requestSupabase
+			.from('volunteer_event_emails')
+			.select('id')
+			.eq('id', rawTemplateId)
+			.eq('event_id', eventId)
+			.maybeSingle();
+		if (templateError) {
+			console.error('Unable to authorize scheduled volunteer email template', templateError);
+			return {
+				ok: false,
+				response: json({ error: 'Email service is unavailable.' }, { status: 503 })
+			};
+		}
+		if (!templateRow) {
+			return { ok: false, response: json({ error: 'Email permission denied.' }, { status: 403 }) };
+		}
+		return {
+			ok: true,
+			scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId }
+		};
+	}
+
+	return { ok: true, scheduledDelivery: null };
 }
 
 export const POST: RequestHandler = async (event) => {
@@ -856,7 +937,9 @@ export const POST: RequestHandler = async (event) => {
 						!!tag &&
 						typeof tag === 'object' &&
 						typeof (tag as { Name?: unknown }).Name === 'string' &&
-						typeof (tag as { Value?: unknown }).Value === 'string'
+						typeof (tag as { Value?: unknown }).Value === 'string' &&
+						SES_TAG_TOKEN_PATTERN.test((tag as { Name: string }).Name) &&
+						SES_TAG_TOKEN_PATTERN.test((tag as { Value: string }).Value)
 				)
 				.slice(0, 10)
 		: [];
@@ -931,8 +1014,63 @@ export const POST: RequestHandler = async (event) => {
 		EmailTags: normalizedTags.length ? normalizedTags : undefined
 	});
 
+	const scheduledDelivery = authorization.scheduledDelivery ?? null;
+	const serviceSupabase = scheduledDelivery ? createServiceSupabaseClient() : null;
+	if (scheduledDelivery && !serviceSupabase) {
+		return json({ error: 'Email service is unavailable.' }, { status: 503 });
+	}
+
+	let claimedDeliveryId: string | null = null;
+	if (scheduledDelivery && serviceSupabase) {
+		try {
+			const delivery = await claimVolunteerEmailDelivery(
+				serviceSupabase,
+				scheduledDelivery.templateId,
+				scheduledDelivery.signupId,
+				validation.to[0]
+			);
+			if (delivery.state === 'sent') {
+				return json(
+					{
+						message: 'Email already delivered to recipient.',
+						alreadyDelivered: true
+					},
+					{ status: 200 }
+				);
+			}
+			if (delivery.state === 'pending' || !delivery.id) {
+				return json(
+					{
+						error: 'Email delivery is already in progress for this recipient.',
+						code: 'DELIVERY_IN_PROGRESS'
+					},
+					{ status: 409 }
+				);
+			}
+			claimedDeliveryId = delivery.id;
+		} catch (claimError) {
+			console.error('Unable to reserve scheduled volunteer email delivery', claimError);
+			return json({ error: 'Unable to reserve volunteer email delivery.' }, { status: 503 });
+		}
+	}
+
 	try {
 		const response = await client.send(command);
+
+		if (claimedDeliveryId && serviceSupabase) {
+			try {
+				await updateVolunteerEmailDelivery(serviceSupabase, claimedDeliveryId, {
+					send_state: 'sent',
+					sent_at: new Date().toISOString(),
+					error_text: null
+				});
+			} catch (deliveryUpdateError) {
+				console.error(
+					'Email accepted via SES but volunteer delivery status could not be recorded',
+					deliveryUpdateError
+				);
+			}
+		}
 
 		return json(
 			{
@@ -953,6 +1091,20 @@ export const POST: RequestHandler = async (event) => {
 		);
 	} catch (error) {
 		const failure = describeSesSendFailure(error);
+		if (claimedDeliveryId && serviceSupabase) {
+			try {
+				await updateVolunteerEmailDelivery(serviceSupabase, claimedDeliveryId, {
+					send_state: 'failed',
+					sent_at: null,
+					error_text: failure.message.slice(0, 2000)
+				});
+			} catch (deliveryFailureError) {
+				console.error(
+					'Unable to record failed scheduled volunteer email delivery',
+					deliveryFailureError
+				);
+			}
+		}
 		const httpStatusCode =
 			typeof error === 'object' && error !== null
 				? ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode ?? null)

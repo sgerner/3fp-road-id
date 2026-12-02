@@ -11,6 +11,10 @@ import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { timingSafeStringEqual } from '#lib/server/security';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import {
+	claimVolunteerEmailDelivery,
+	updateVolunteerEmailDelivery
+} from '#lib/server/volunteerEmailDeliveries';
+import {
 	CRON_APPROVED_STATUSES,
 	deriveCronVolunteerStatus,
 	filterCronEligibleAssignments,
@@ -20,7 +24,6 @@ import {
 const APPROVED_STATUSES = CRON_APPROVED_STATUSES;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
-const DELIVERY_STALE_MS = 15 * 60 * 1000;
 
 /**
  * @param {any} request
@@ -272,89 +275,6 @@ async function loadEventContext(supabase, eventRecord) {
 		.filter(Boolean);
 
 	return { opportunities, volunteers, hostGroup };
-}
-
-/**
- * @param {any} supabase
- * @param {any} templateId
- * @param {any} volunteerSignupId
- * @param {any} recipientEmail
- */
-async function claimVolunteerEmailDelivery(
-	supabase,
-	templateId,
-	volunteerSignupId,
-	recipientEmail
-) {
-	const now = new Date();
-	const nowIso = now.toISOString();
-	const { data: inserted, error: insertError } = await supabase
-		.from('volunteer_event_email_deliveries')
-		.insert({
-			template_id: templateId,
-			volunteer_signup_id: volunteerSignupId,
-			recipient_email: recipientEmail,
-			send_state: 'sending',
-			updated_at: nowIso
-		})
-		.select('id')
-		.maybeSingle();
-
-	if (!insertError && inserted?.id) return { id: inserted.id, state: 'claimed' };
-	if (insertError?.code !== '23505') {
-		throw insertError || new Error('Unable to reserve volunteer email delivery.');
-	}
-
-	const { data: existing, error: existingError } = await supabase
-		.from('volunteer_event_email_deliveries')
-		.select('id,send_state,updated_at')
-		.eq('template_id', templateId)
-		.eq('volunteer_signup_id', volunteerSignupId)
-		.maybeSingle();
-	if (existingError) throw existingError;
-	if (!existing) return { id: null, state: 'pending' };
-	if (existing.send_state === 'sent') return { id: existing.id, state: 'sent' };
-	if (existing.send_state === 'sending') {
-		const updatedAt = parseTimestamp(existing.updated_at);
-		if (updatedAt !== null && now.getTime() - updatedAt < DELIVERY_STALE_MS) {
-			return { id: existing.id, state: 'pending' };
-		}
-	}
-
-	const reclaim = supabase
-		.from('volunteer_event_email_deliveries')
-		.update({
-			recipient_email: recipientEmail,
-			send_state: 'sending',
-			sent_at: null,
-			error_text: null,
-			updated_at: nowIso
-		})
-		.eq('id', existing.id);
-	const reclaimQuery =
-		existing.send_state === 'sending'
-			? reclaim
-					.eq('send_state', 'sending')
-					.lte('updated_at', new Date(now.getTime() - DELIVERY_STALE_MS).toISOString())
-			: reclaim.eq('send_state', 'failed');
-	const { data: reclaimed, error: reclaimError } = await reclaimQuery.select('id').maybeSingle();
-	if (reclaimError) throw reclaimError;
-	return reclaimed?.id
-		? { id: reclaimed.id, state: 'claimed' }
-		: { id: existing.id, state: 'pending' };
-}
-
-/**
- * @param {any} supabase
- * @param {any} deliveryId
- * @param {any} updates
- */
-async function updateVolunteerEmailDelivery(supabase, deliveryId, updates) {
-	const { error } = await supabase
-		.from('volunteer_event_email_deliveries')
-		.update({ ...updates, updated_at: new Date().toISOString() })
-		.eq('id', deliveryId);
-	if (error) throw error;
 }
 
 /**

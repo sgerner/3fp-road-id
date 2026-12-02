@@ -409,10 +409,179 @@ export function buildImmediateBroadcastHistoryPayload({
 	};
 }
 
+const SCHEDULED_DELIVERY_STORAGE_PREFIX = '3fp:volunteer_scheduled_delivery:';
+const SCHEDULED_DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
+const SCHEDULED_DELIVERY_UUID_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * @typedef {{
+ *   getItem: (key: string) => string | null,
+ *   setItem: (key: string, value: string) => void,
+ *   removeItem: (key: string) => void
+ * }} ScheduledDeliveryStorageLike
+ */
+
+/**
+ * @param {ScheduledDeliveryStorageLike | null | undefined} [storageOverride]
+ * @returns {ScheduledDeliveryStorageLike | null}
+ */
+function resolveScheduledDeliveryStorage(storageOverride) {
+	if (storageOverride !== undefined) return storageOverride || null;
+	if (typeof window === 'undefined') return null;
+	try {
+		return window.sessionStorage || null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * @param {string} value
+ * @returns {string}
+ */
+function hashOpaqueRecipientValue(value) {
+	let hash = 2166136261;
+	for (let index = 0; index < value.length; index += 1) {
+		hash ^= value.charCodeAt(index);
+		hash = Math.imul(hash, 16777619);
+	}
+	return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * @param {any} volunteer
+ * @returns {string}
+ */
+function resolveVolunteerSignupId(volunteer) {
+	const raw = volunteer?.signupId ?? volunteer?.signup?.id ?? volunteer?.id ?? '';
+	return raw !== null && raw !== undefined ? String(raw).trim() : '';
+}
+
+/**
+ * Builds an opaque non-PII recipient key for `sessionStorage` scheduled-delivery tracking.
+ *
+ * @param {any} volunteer
+ * @param {string} recipientEmail
+ * @returns {string}
+ */
+function buildScheduledRecipientKey(volunteer, recipientEmail) {
+	const signupId = resolveVolunteerSignupId(volunteer);
+	if (signupId) return `signup:${signupId}`;
+	return `recipient:${hashOpaqueRecipientValue(
+		String(recipientEmail ?? '')
+			.trim()
+			.toLowerCase()
+	)}`;
+}
+
+/**
+ * @param {unknown} eventId
+ * @param {unknown} emailId
+ * @returns {string}
+ */
+function buildScheduledDeliveryStorageKey(eventId, emailId) {
+	const normalizedEmailId = emailId !== null && emailId !== undefined ? String(emailId).trim() : '';
+	if (!normalizedEmailId) return '';
+	const normalizedEventId =
+		eventId !== null && eventId !== undefined && String(eventId).trim()
+			? String(eventId).trim()
+			: 'default';
+	return `${SCHEDULED_DELIVERY_STORAGE_PREFIX}${normalizedEventId}:${normalizedEmailId}`;
+}
+
+/**
+ * @param {ScheduledDeliveryStorageLike | null} storage
+ * @param {string} storageKey
+ * @param {number} nowMs
+ * @returns {{ recipientKeys: string[], lastDeliveredAt: string, historyRecorded: boolean } | null}
+ */
+function readScheduledDeliveryLedger(storage, storageKey, nowMs) {
+	if (!storage || !storageKey) return null;
+	try {
+		const raw = storage.getItem(storageKey);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object') {
+			storage.removeItem(storageKey);
+			return null;
+		}
+		const expiresAt = Number(parsed.expires_at ?? 0);
+		if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) {
+			storage.removeItem(storageKey);
+			return null;
+		}
+		const recipientKeys = Array.isArray(parsed.recipientKeys)
+			? parsed.recipientKeys
+					.filter(
+						(/** @type {unknown} */ key) =>
+							typeof key === 'string' &&
+							(key.startsWith('signup:') || key.startsWith('recipient:')) &&
+							!key.includes('@')
+					)
+					.map((/** @type {string} */ key) => key.trim())
+					.filter(Boolean)
+			: [];
+		return {
+			recipientKeys,
+			lastDeliveredAt: typeof parsed.lastDeliveredAt === 'string' ? parsed.lastDeliveredAt : '',
+			historyRecorded: Boolean(parsed.historyRecorded)
+		};
+	} catch {
+		try {
+			storage.removeItem(storageKey);
+		} catch {
+			// Ignore storage cleanup errors when restricted.
+		}
+		return null;
+	}
+}
+
+/**
+ * @param {ScheduledDeliveryStorageLike | null} storage
+ * @param {string} storageKey
+ * @param {{ recipientKeys: string[], lastDeliveredAt: string, historyRecorded: boolean, nowMs: number }} entry
+ */
+function writeScheduledDeliveryLedger(storage, storageKey, entry) {
+	if (!storage || !storageKey) return;
+	try {
+		storage.setItem(
+			storageKey,
+			JSON.stringify({
+				recipientKeys: entry.recipientKeys,
+				lastDeliveredAt: entry.lastDeliveredAt,
+				historyRecorded: entry.historyRecorded,
+				expires_at: entry.nowMs + SCHEDULED_DELIVERY_TTL_MS
+			})
+		);
+	} catch {
+		// Ignore restricted or quota-limited sessionStorage; server delivery ledger remains active.
+	}
+}
+
+/**
+ * Clears any stored scheduled-delivery ledger entry when a scheduled email template is deleted.
+ *
+ * @param {unknown} eventId
+ * @param {unknown} emailId
+ * @param {{ deliveryStorage?: ScheduledDeliveryStorageLike | null }} [options]
+ */
+export function clearScheduledBroadcastDeliveryLedger(eventId, emailId, options = {}) {
+	const storageKey = buildScheduledDeliveryStorageKey(eventId, emailId);
+	const storage = resolveScheduledDeliveryStorage(options.deliveryStorage);
+	if (!storage || !storageKey) return;
+	try {
+		storage.removeItem(storageKey);
+	} catch {
+		// Ignore storage cleanup errors when restricted.
+	}
+}
+
 /**
  * Delivers an immediate or scheduled volunteer broadcast and reconciles Sent History
- * (including when `sentCount > 0` before a mid-batch recipient error) so retries or
- * cron runs do not resend duplicate emails to already-delivered volunteers.
+ * (including when `sentCount > 0` before a mid-batch recipient error, or across a reload
+ * after a scheduled `last_sent_at` write failure) so retries or cron runs do not resend
+ * duplicate emails to already-delivered volunteers.
  *
  * @param {{
  *   subject: string,
@@ -442,6 +611,7 @@ export function buildImmediateBroadcastHistoryPayload({
  *   upsertEmail?: ((record: any) => void) | null,
  *   updateEmailLocal?: ((id: any, patch: Record<string, any>) => void) | null,
  *   addActivityEntry?: ((text: string) => void) | null,
+ *   deliveryStorage?: ScheduledDeliveryStorageLike | null,
  *   nowFn?: () => string
  * }} params
  */
@@ -473,17 +643,18 @@ export async function deliverVolunteerBroadcastEmail({
 	upsertEmail = null,
 	updateEmailLocal = null,
 	addActivityEntry = null,
+	deliveryStorage = undefined,
 	nowFn = () => new Date().toISOString()
 }) {
-	if (emailId) {
-		const existingEmail = getEmails?.()?.find(
-			(/** @type {any} */ item) => String(item?.id ?? '') === String(emailId)
+	const existingEmail = emailId
+		? (getEmails?.()?.find(
+				(/** @type {any} */ item) => String(item?.id ?? '') === String(emailId)
+			) ?? null)
+		: null;
+	if (emailId && (existingEmail?.lastSentAt || existingEmail?.last_sent_at)) {
+		throw new Error(
+			'This scheduled email has already been sent to recipients and cannot be retried automatically.'
 		);
-		if (existingEmail?.lastSentAt || existingEmail?.last_sent_at) {
-			throw new Error(
-				'This scheduled email has already been sent to recipients and cannot be retried automatically.'
-			);
-		}
 	}
 
 	const matchedVolunteers = Array.isArray(targetVolunteers)
@@ -500,6 +671,41 @@ export async function deliverVolunteerBroadcastEmail({
 	if (!body?.trim()) {
 		throw new Error('Body is required to send a volunteer email.');
 	}
+
+	const resolvedStorage = emailId ? resolveScheduledDeliveryStorage(deliveryStorage) : null;
+	const storageKey = emailId ? buildScheduledDeliveryStorageKey(event?.id, emailId) : '';
+	const resolveNowMs = () => {
+		const parsed = Date.parse(nowFn());
+		return Number.isNaN(parsed) ? Date.now() : parsed;
+	};
+	const priorLedger = emailId
+		? readScheduledDeliveryLedger(resolvedStorage, storageKey, resolveNowMs())
+		: null;
+	/** @type {Set<string>} */
+	const deliveredRecipientKeys = new Set(priorLedger?.recipientKeys ?? []);
+	if (emailId && Array.isArray(existingEmail?.deliveredSignupIds)) {
+		for (const signupId of existingEmail.deliveredSignupIds) {
+			const trimmed = signupId !== null && signupId !== undefined ? String(signupId).trim() : '';
+			if (trimmed) deliveredRecipientKeys.add(`signup:${trimmed}`);
+		}
+	}
+	let lastDeliveredAt = priorLedger?.lastDeliveredAt || '';
+
+	/**
+	 * @param {boolean} historyRecorded
+	 * @param {string} [timestamp]
+	 */
+	const saveScheduledDeliveryProgress = (historyRecorded, timestamp = '') => {
+		if (!emailId || !storageKey || deliveredRecipientKeys.size === 0) return;
+		const effectiveSentAt = timestamp || lastDeliveredAt || nowFn();
+		lastDeliveredAt = effectiveSentAt;
+		writeScheduledDeliveryLedger(resolvedStorage, storageKey, {
+			recipientKeys: Array.from(deliveredRecipientKeys),
+			lastDeliveredAt: effectiveSentAt,
+			historyRecorded,
+			nowMs: resolveNowMs()
+		});
+	};
 
 	const eventDetailsForContext = {
 		title: event?.title || 'Volunteer event',
@@ -577,6 +783,7 @@ export async function deliverVolunteerBroadcastEmail({
 
 	const onlyCheckedInTarget = targetStatuses.length === 1 && targetStatuses[0] === 'checked_in';
 	let sentCount = 0;
+	let skippedAlreadyDeliveredCount = 0;
 
 	for (const volunteer of matchedVolunteers) {
 		const recipientEmail =
@@ -623,8 +830,20 @@ export async function deliverVolunteerBroadcastEmail({
 		const textBody = bodyOutput?.text?.trim?.() ? bodyOutput.text : null;
 		if (!htmlBody && !textBody) continue;
 
+		const volunteerSignupId = resolveVolunteerSignupId(volunteer);
+		const includeScheduledDeliveryTags = Boolean(
+			emailId &&
+			SCHEDULED_DELIVERY_UUID_PATTERN.test(String(emailId)) &&
+			SCHEDULED_DELIVERY_UUID_PATTERN.test(volunteerSignupId)
+		);
+		const recipientKey = buildScheduledRecipientKey(volunteer, recipientEmail);
+		if (emailId && deliveredRecipientKeys.has(recipientKey)) {
+			skippedAlreadyDeliveredCount += 1;
+			continue;
+		}
+
 		try {
-			await sendEmailFn({
+			const sendResponse = await sendEmailFn({
 				to: recipientEmail,
 				subject: finalSubject,
 				html: htmlBody ?? undefined,
@@ -632,16 +851,33 @@ export async function deliverVolunteerBroadcastEmail({
 				replyTo: contactEmail || undefined,
 				tags: [
 					{ Name: 'context', Value: 'volunteer-manager' },
-					event?.id ? { Name: 'volunteer_event_id', Value: String(event.id) } : null
+					event?.id ? { Name: 'volunteer_event_id', Value: String(event.id) } : null,
+					includeScheduledDeliveryTags
+						? { Name: 'volunteer_email_template_id', Value: String(emailId) }
+						: null,
+					includeScheduledDeliveryTags
+						? { Name: 'volunteer_signup_id', Value: volunteerSignupId }
+						: null
 				].filter((tag) => tag !== null)
 			});
+			if (emailId && sendResponse?.alreadyDelivered === true) {
+				deliveredRecipientKeys.add(recipientKey);
+				skippedAlreadyDeliveredCount += 1;
+				saveScheduledDeliveryProgress(false, lastDeliveredAt || nowFn());
+				continue;
+			}
 			sentCount += 1;
+			if (emailId) {
+				deliveredRecipientKeys.add(recipientKey);
+				saveScheduledDeliveryProgress(false, nowFn());
+			}
 		} catch (error) {
 			const err = /** @type {any} */ (error);
 			console.error('Failed to send immediate volunteer email', err);
 			/**
 			 * @type {Error & {
 			 *   sentCount?: number,
+			 *   skippedAlreadyDeliveredCount?: number,
 			 *   lastSentAt?: string | null,
 			 *   historyRecorded?: boolean,
 			 *   warning?: string,
@@ -650,34 +886,57 @@ export async function deliverVolunteerBroadcastEmail({
 			 */
 			const deliveryError = new Error(err?.message || 'Unable to send the volunteer email.');
 			deliveryError.sentCount = sentCount;
-			if (sentCount > 0) {
-				const timestamp = nowFn();
+			if (skippedAlreadyDeliveredCount > 0) {
+				deliveryError.skippedAlreadyDeliveredCount = skippedAlreadyDeliveredCount;
+			}
+			if (sentCount > 0 || skippedAlreadyDeliveredCount > 0) {
+				const timestamp = sentCount > 0 ? nowFn() : lastDeliveredAt || nowFn();
 				const historyOutcome = await persistDeliveredHistory(timestamp);
+				saveScheduledDeliveryProgress(
+					historyOutcome.historyRecorded,
+					historyOutcome.recordedSentAt || timestamp
+				);
 				deliveryError.lastSentAt = historyOutcome.recordedSentAt || timestamp;
 				deliveryError.historyRecorded = historyOutcome.historyRecorded;
 				if (historyOutcome.warning) {
 					deliveryError.warning = historyOutcome.warning;
 					deliveryError.historyWarning = historyOutcome.warning;
 				}
-				addActivityEntry?.(
-					`Partially sent volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'} before delivery failed.`
-				);
+				if (sentCount > 0) {
+					addActivityEntry?.(
+						`Partially sent volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'} before delivery failed.`
+					);
+				}
 			}
 			throw deliveryError;
 		}
 	}
 
-	if (!sentCount) {
+	if (!sentCount && !skippedAlreadyDeliveredCount) {
 		throw new Error('No matching volunteers had a valid email address.');
 	}
 
-	const timestamp = nowFn();
+	const timestamp = sentCount > 0 ? nowFn() : lastDeliveredAt || nowFn();
 	const historyOutcome = await persistDeliveredHistory(timestamp);
-	addActivityEntry?.(
-		`Sent immediate volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`
+	saveScheduledDeliveryProgress(
+		historyOutcome.historyRecorded,
+		historyOutcome.recordedSentAt || timestamp
 	);
+	if (sentCount > 0) {
+		addActivityEntry?.(
+			`Sent immediate volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`
+		);
+	} else {
+		addActivityEntry?.(
+			`Reconciled scheduled volunteer email history without resending to ${skippedAlreadyDeliveredCount} earlier recipient${skippedAlreadyDeliveredCount === 1 ? '' : 's'}.`
+		);
+	}
 	return {
 		sentCount,
+		...(skippedAlreadyDeliveredCount > 0 ? { skippedAlreadyDeliveredCount } : {}),
+		...(sentCount === 0 && skippedAlreadyDeliveredCount > 0
+			? { reconciledExistingDelivery: true }
+			: {}),
 		lastSentAt: historyOutcome.recordedSentAt || null,
 		historyRecorded: historyOutcome.historyRecorded,
 		warning: historyOutcome.warning,

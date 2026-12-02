@@ -57,6 +57,7 @@ const volunteerManageUtilsModule = await import('../volunteer/manage-utils.js');
 const {
 	buildAssignmentWritePreconditions,
 	buildImmediateBroadcastHistoryPayload,
+	clearScheduledBroadcastDeliveryLedger,
 	computeTargetVolunteerCount,
 	computeVolunteerCounts,
 	countApprovedVolunteers,
@@ -72,6 +73,9 @@ const {
 	planTargetedShiftMove,
 	volunteerMatchesTargetStatuses
 } = volunteerManageUtilsModule;
+const { createVolunteerEmailComposer } = await import('../volunteer/communications-ai.js');
+const { claimVolunteerEmailDelivery, updateVolunteerEmailDelivery } =
+	await import('./volunteerEmailDeliveries.js');
 const { buildVolunteerQuestionCsvColumns, buildVolunteerRosterCsv } =
 	await import('../volunteer/responses.js');
 const { parseCsvRows } = await import('./groupAccountingRules.js');
@@ -2406,4 +2410,527 @@ test('deliverVolunteerBroadcastEmail reconciles Sent History on partial delivery
 		/already been sent to recipients/
 	);
 	assert.equal(sentPayloads.length, 2, 'retry did not resend to Alice');
+});
+
+test('createVolunteerEmailComposer aborts and invalidates pending AI draft generation when a partial or full send clears the composer', async () => {
+	let immediateState = {
+		subject: 'Manual urgent alert',
+		body: 'Meet at north corner.',
+		aiPrompt: 'Make this friendlier',
+		aiComposerOpen: true,
+		aiLoading: false,
+		aiError: ''
+	};
+	let feedbackClearedAfterSend = false;
+	/** @type {Array<{ signal: AbortSignal | null | undefined, deferred: ReturnType<typeof createDeferred> }>} */
+	const inFlightAiCalls = [];
+
+	const composeImmediate = createVolunteerEmailComposer({
+		fetchFn: /** @type {any} */ (
+			(_url, init) => {
+				const deferred = createDeferred();
+				inFlightAiCalls.push({ signal: init?.signal, deferred });
+				return deferred.promise;
+			}
+		),
+		getEmails: () => [
+			{
+				id: 'immediate',
+				emailType: 'immediate update',
+				subject: immediateState.subject,
+				body: immediateState.body,
+				aiPrompt: immediateState.aiPrompt
+			}
+		],
+		updateEmailTemplate: (_id, patch) => {
+			if ('subject' in patch || 'body' in patch) {
+				feedbackClearedAfterSend = true;
+			}
+			immediateState = { ...immediateState, ...patch };
+		},
+		buildContextSnapshot: () => ({ metadata: { title: 'Solstice Ride' } })
+	});
+
+	// Case A: Deferred AI request ignores AbortSignal and resolves late AFTER a partial send clears the composer
+	const pendingComposeA = composeImmediate('immediate');
+	assert.equal(immediateState.aiLoading, true);
+	assert.equal(inFlightAiCalls.length, 1);
+	assert.equal(inFlightAiCalls[0].signal?.aborted, false);
+
+	// Simulate partial send clearing the immediate composer (Alice succeeded, Bob failed -> reconcileSentDraft)
+	assert.equal(composeImmediate.cancel('immediate'), true);
+	immediateState = {
+		subject: '',
+		body: '',
+		aiPrompt: '',
+		aiComposerOpen: false,
+		aiLoading: false,
+		aiError: ''
+	};
+	feedbackClearedAfterSend = false;
+	assert.equal(
+		inFlightAiCalls[0].signal?.aborted,
+		true,
+		'cancelling pending AI request aborts fetch signal'
+	);
+
+	// Late AI response arrives with generated draft
+	inFlightAiCalls[0].deferred.resolve({
+		ok: true,
+		json: async () => ({
+			draft: {
+				subject: 'Late AI repopulated subject',
+				body: 'Late AI repopulated body'
+			}
+		})
+	});
+	await pendingComposeA;
+
+	assert.equal(immediateState.subject, '', 'late AI response must not repopulate cleared subject');
+	assert.equal(immediateState.body, '', 'late AI response must not repopulate cleared body');
+	assert.equal(immediateState.aiError, '');
+	assert.equal(immediateState.aiLoading, false);
+	assert.equal(
+		feedbackClearedAfterSend,
+		false,
+		'late AI response must not reset partial-delivery feedback'
+	);
+
+	// Case B: Deferred AI request rejects with AbortError after partial send clears the composer
+	immediateState = {
+		subject: 'Second urgent alert',
+		body: 'Bring spare tubes.',
+		aiPrompt: 'Shorten message',
+		aiComposerOpen: true,
+		aiLoading: false,
+		aiError: ''
+	};
+	const pendingComposeB = composeImmediate('immediate');
+	assert.equal(inFlightAiCalls.length, 2);
+	assert.equal(composeImmediate.cancel('immediate'), true);
+	immediateState = {
+		subject: '',
+		body: '',
+		aiPrompt: '',
+		aiComposerOpen: false,
+		aiLoading: false,
+		aiError: ''
+	};
+	const abortErr = new Error('The operation was aborted.');
+	abortErr.name = 'AbortError';
+	inFlightAiCalls[1].deferred.reject(abortErr);
+	await pendingComposeB;
+	assert.equal(immediateState.aiError, '', 'aborted AI request must not surface error banner');
+	assert.equal(immediateState.subject, '');
+	assert.equal(immediateState.body, '');
+
+	// Case C: Scheduled draft reconciles lastSentAt during pending AI generation -> late response is ignored
+	/** @type {any[]} */
+	let scheduledEmails = [
+		{
+			id: 'sched-ai-1',
+			emailType: 'reminder',
+			subject: 'Original reminder',
+			body: 'Original body',
+			aiPrompt: 'Add parking note',
+			aiComposerOpen: true,
+			aiLoading: false,
+			aiError: '',
+			lastSentAt: null
+		}
+	];
+	const composeScheduled = createVolunteerEmailComposer({
+		fetchFn: /** @type {any} */ (
+			(_url, init) => {
+				const deferred = createDeferred();
+				inFlightAiCalls.push({ signal: init?.signal, deferred });
+				return deferred.promise;
+			}
+		),
+		getEmails: () => scheduledEmails,
+		updateEmailTemplate: (id, patch) => {
+			scheduledEmails = scheduledEmails.map((row) => (row.id === id ? { ...row, ...patch } : row));
+		},
+		buildContextSnapshot: () => ({ metadata: { title: 'Solstice Ride' } })
+	});
+
+	const pendingScheduledCompose = composeScheduled('sched-ai-1');
+	assert.equal(inFlightAiCalls.length, 3);
+	composeScheduled.cancel('sched-ai-1');
+	scheduledEmails = scheduledEmails.map((row) =>
+		row.id === 'sched-ai-1'
+			? {
+					...row,
+					lastSentAt: '2026-12-02T16:00:00.000Z',
+					aiPrompt: '',
+					aiComposerOpen: false,
+					aiLoading: false,
+					aiError: ''
+				}
+			: row
+	);
+	assert.equal(inFlightAiCalls[2].signal?.aborted, true);
+	inFlightAiCalls[2].deferred.resolve({
+		ok: true,
+		json: async () => ({
+			draft: {
+				subject: 'Overwritten sent reminder',
+				body: 'Overwritten sent body'
+			}
+		})
+	});
+	await pendingScheduledCompose;
+	assert.equal(scheduledEmails[0].subject, 'Original reminder');
+	assert.equal(scheduledEmails[0].body, 'Original body');
+	assert.equal(scheduledEmails[0].lastSentAt, '2026-12-02T16:00:00.000Z');
+});
+
+test('deliverVolunteerBroadcastEmail skips earlier recipients across a reload after scheduled delivery succeeds and history write fails', async () => {
+	const eventId = '00000000-0000-4000-8000-000000000101';
+	const templateId = '00000000-0000-4000-8000-000000000202';
+	const aliceId = '00000000-0000-4000-8000-000000000301';
+	const bobId = '00000000-0000-4000-8000-000000000302';
+	const carolId = '00000000-0000-4000-8000-000000000303';
+
+	/** @type {Map<string, string>} */
+	const rawSessionMap = new Map();
+	const sessionStorageMock = {
+		getItem: (/** @type {string} */ key) => rawSessionMap.get(key) ?? null,
+		setItem: (/** @type {string} */ key, /** @type {string} */ value) => {
+			rawSessionMap.set(key, value);
+		},
+		removeItem: (/** @type {string} */ key) => {
+			rawSessionMap.delete(key);
+		}
+	};
+
+	const volunteers = [
+		{
+			id: aliceId,
+			name: 'Alice Cyclist',
+			email: 'alice@example.org',
+			status: 'approved',
+			assignments: [{ id: 'a-1', shiftId: 'shift-1', status: 'approved' }]
+		},
+		{
+			id: bobId,
+			name: 'Bob Marshal',
+			email: 'bob@example.org',
+			status: 'approved',
+			assignments: [{ id: 'a-2', shiftId: 'shift-1', status: 'approved' }]
+		}
+	];
+
+	/** @type {any[]} */
+	let eventEmails = [
+		{
+			id: templateId,
+			emailType: 'reminder',
+			isActive: true,
+			subject: 'Safety check: {{event_title}}',
+			body: 'Helmets required.',
+			lastSentAt: null
+		}
+	];
+	/** @type {any[]} */
+	const sentPayloads = [];
+	/** @type {any[]} */
+	const updatedHistoryCalls = [];
+	let failHistoryWrite = true;
+
+	const buildDeps = (/** @type {any} */ storageOverride = sessionStorageMock) => ({
+		volunteers,
+		event: { id: eventId, title: 'Desert Century' },
+		getEmails: () => eventEmails,
+		deliveryStorage: storageOverride,
+		createMergeContextFn: ({ volunteer, eventDetails }) => ({
+			volunteerName: volunteer.name,
+			eventTitle: eventDetails.title
+		}),
+		renderSubjectFn: (tpl, ctx) => tpl.replace('{{event_title}}', ctx.eventTitle),
+		renderEmailBodyFn: (tpl, ctx) => ({
+			html: `<p>${ctx.volunteerName}: ${tpl}</p>`,
+			text: `${ctx.volunteerName}: ${tpl}`
+		}),
+		sendEmailFn: async (payload) => {
+			sentPayloads.push(payload);
+			return { ok: true };
+		},
+		updateVolunteerEventEmailFn: async (id, patch) => {
+			if (failHistoryWrite) {
+				throw new Error('Transient DB error writing last_sent_at');
+			}
+			updatedHistoryCalls.push({ id, patch });
+			return { data: { id, last_sent_at: patch.last_sent_at } };
+		},
+		upsertEmail: (record) => {
+			eventEmails = eventEmails.map((item) =>
+				item.id === record.id
+					? { ...item, lastSentAt: record.last_sent_at ?? record.lastSentAt ?? null }
+					: item
+			);
+		},
+		updateEmailLocal: (id, patch) => {
+			eventEmails = eventEmails.map((item) => (item.id === id ? { ...item, ...patch } : item));
+		},
+		nowFn: () => '2026-12-02T17:00:00.000Z'
+	});
+
+	// 1. Initial scheduled send: delivery succeeds for Alice + Bob, but last_sent_at DB write fails
+	const firstOutcome = await deliverVolunteerBroadcastEmail({
+		...buildDeps(),
+		emailId: templateId,
+		subject: 'Safety check: {{event_title}}',
+		body: 'Helmets required.',
+		targetStatuses: ['approved', 'checked_in']
+	});
+	assert.equal(firstOutcome.sentCount, 2);
+	assert.equal(firstOutcome.historyRecorded, false);
+	assert.match(firstOutcome.warning, /Sent History could not be updated/);
+	assert.equal(sentPayloads.length, 2);
+
+	// Verify scheduled delivery tags carry valid UUIDs and sessionStorage stores zero PII
+	assert.deepEqual(sentPayloads[0].tags, [
+		{ Name: 'context', Value: 'volunteer-manager' },
+		{ Name: 'volunteer_event_id', Value: eventId },
+		{ Name: 'volunteer_email_template_id', Value: templateId },
+		{ Name: 'volunteer_signup_id', Value: aliceId }
+	]);
+	assert.equal(rawSessionMap.size, 1);
+	const serializedLedger = Array.from(rawSessionMap.values())[0];
+	assert.equal(serializedLedger.includes('@'), false, 'sessionStorage ledger must never store PII');
+	assert.equal(serializedLedger.includes('alice'), false);
+	assert.equal(serializedLedger.includes('bob'), false);
+
+	// 2. Simulate browser page reload: in-memory eventEmails reloads from DB with lastSentAt: null, while sessionStorage survives
+	eventEmails = [
+		{
+			id: templateId,
+			emailType: 'reminder',
+			isActive: true,
+			subject: 'Safety check: {{event_title}}',
+			body: 'Helmets required.',
+			lastSentAt: null
+		}
+	];
+	failHistoryWrite = false;
+
+	const retryAfterReload = await deliverVolunteerBroadcastEmail({
+		...buildDeps(),
+		emailId: templateId,
+		subject: 'Safety check: {{event_title}}',
+		body: 'Helmets required.',
+		targetStatuses: ['approved', 'checked_in']
+	});
+	assert.equal(retryAfterReload.sentCount, 0, 'must not resend to Alice or Bob after reload');
+	assert.equal(retryAfterReload.skippedAlreadyDeliveredCount, 2);
+	assert.equal(retryAfterReload.reconciledExistingDelivery, true);
+	assert.equal(retryAfterReload.historyRecorded, true);
+	assert.equal(sentPayloads.length, 2, 'zero duplicate sendEmailFn calls on reload retry');
+	assert.equal(updatedHistoryCalls.length, 1);
+	assert.equal(eventEmails[0].lastSentAt, '2026-12-02T17:00:00.000Z');
+
+	// 3. Simulate cross-tab/cleared-storage reload where server volunteer_event_email_deliveries returns alreadyDelivered: true for Alice & Bob while newly approved Carol receives the email once
+	clearScheduledBroadcastDeliveryLedger(eventId, templateId, {
+		deliveryStorage: sessionStorageMock
+	});
+	assert.equal(rawSessionMap.size, 0);
+	eventEmails = [{ ...eventEmails[0], lastSentAt: null }];
+	volunteers.push({
+		id: carolId,
+		name: 'Carol Sweeper',
+		email: 'carol@example.org',
+		status: 'approved',
+		assignments: [{ id: 'a-3', shiftId: 'shift-1', status: 'approved' }]
+	});
+	const alreadyDeliveredSignupIds = new Set([aliceId, bobId]);
+	/** @type {string[]} */
+	const sesDeliveredRecipients = [];
+
+	const crossSessionRetry = await deliverVolunteerBroadcastEmail({
+		...buildDeps(null),
+		sendEmailFn: async (payload) => {
+			const signupTag = payload.tags?.find(
+				(/** @type {any} */ t) => t.Name === 'volunteer_signup_id'
+			)?.Value;
+			if (signupTag && alreadyDeliveredSignupIds.has(signupTag)) {
+				return { alreadyDelivered: true };
+			}
+			sesDeliveredRecipients.push(payload.to);
+			return { ok: true };
+		},
+		emailId: templateId,
+		subject: 'Safety check: {{event_title}}',
+		body: 'Helmets required.',
+		targetStatuses: ['approved', 'checked_in']
+	});
+	assert.deepEqual(sesDeliveredRecipients, ['carol@example.org']);
+	assert.equal(crossSessionRetry.sentCount, 1);
+	assert.equal(crossSessionRetry.skippedAlreadyDeliveredCount, 2);
+	assert.equal(crossSessionRetry.historyRecorded, true);
+});
+
+test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recipient deduplication across reloads and stale/failed retries', async () => {
+	/** @type {Map<string, any>} */
+	const rowsById = new Map();
+	/** @type {Map<string, string>} */
+	const idByCompositeKey = new Map();
+	let seq = 0;
+
+	const mockSupabase = {
+		from(/** @type {string} */ table) {
+			assert.equal(table, 'volunteer_event_email_deliveries');
+			return {
+				insert(/** @type {any} */ payload) {
+					return {
+						select() {
+							return {
+								async maybeSingle() {
+									const composite = `${payload.template_id}:${payload.volunteer_signup_id}`;
+									if (idByCompositeKey.has(composite)) {
+										return { data: null, error: { code: '23505', message: 'duplicate key' } };
+									}
+									const id = `deliv-${++seq}`;
+									const row = { id, sent_at: null, error_text: null, ...payload };
+									rowsById.set(id, row);
+									idByCompositeKey.set(composite, id);
+									return { data: { id }, error: null };
+								}
+							};
+						}
+					};
+				},
+				select() {
+					/** @type {Record<string, any>} */
+					const filters = {};
+					const query = {
+						eq(/** @type {string} */ col, /** @type {any} */ val) {
+							filters[col] = val;
+							return query;
+						},
+						async maybeSingle() {
+							const composite = `${filters.template_id}:${filters.volunteer_signup_id}`;
+							const id = idByCompositeKey.get(composite);
+							const row = id ? rowsById.get(id) : null;
+							return { data: row ? { ...row } : null, error: null };
+						}
+					};
+					return query;
+				},
+				update(/** @type {any} */ patch) {
+					/** @type {Record<string, any>} */
+					const filters = {};
+					/** @type {string | null} */
+					let lteUpdatedAt = null;
+					const applyUpdate = () => {
+						const row = rowsById.get(filters.id);
+						if (!row) return null;
+						if (filters.send_state && row.send_state !== filters.send_state) return null;
+						if (lteUpdatedAt && Date.parse(row.updated_at) > Date.parse(lteUpdatedAt)) {
+							return null;
+						}
+						const updated = { ...row, ...patch };
+						rowsById.set(row.id, updated);
+						return updated;
+					};
+					const builder = {
+						eq(/** @type {string} */ col, /** @type {any} */ val) {
+							filters[col] = val;
+							return builder;
+						},
+						lte(/** @type {string} */ col, /** @type {string} */ val) {
+							if (col === 'updated_at') lteUpdatedAt = val;
+							return builder;
+						},
+						select() {
+							return {
+								async maybeSingle() {
+									const updated = applyUpdate();
+									return { data: updated ? { id: updated.id } : null, error: null };
+								}
+							};
+						},
+						then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+							applyUpdate();
+							return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
+						}
+					};
+					return builder;
+				}
+			};
+		}
+	};
+
+	const t0 = new Date('2026-12-02T18:00:00.000Z');
+	const claim1 = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-alice',
+		'alice@example.org',
+		{ now: t0 }
+	);
+	assert.deepEqual(claim1, { id: 'deliv-1', state: 'claimed' });
+
+	// Concurrent send while 'sending' is fresh returns 'pending'
+	const concurrentClaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-alice',
+		'alice@example.org',
+		{ now: new Date(t0.getTime() + 5_000) }
+	);
+	assert.deepEqual(concurrentClaim, { id: 'deliv-1', state: 'pending' });
+
+	// Mark 'sent' -> subsequent reload retry returns 'sent' without reclaiming
+	await updateVolunteerEmailDelivery(
+		mockSupabase,
+		'deliv-1',
+		{ send_state: 'sent', sent_at: '2026-12-02T18:00:02.000Z', error_text: null },
+		{ now: new Date(t0.getTime() + 2_000) }
+	);
+	const afterReloadClaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-alice',
+		'alice@example.org',
+		{ now: new Date(t0.getTime() + 60_000) }
+	);
+	assert.deepEqual(afterReloadClaim, {
+		id: 'deliv-1',
+		state: 'sent',
+		sentAt: '2026-12-02T18:00:02.000Z'
+	});
+
+	// Failed recipient can be reclaimed on retry, and stale 'sending' can be reclaimed after timeout
+	const bobClaim1 = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-bob',
+		'bob@example.org',
+		{ now: t0 }
+	);
+	assert.equal(bobClaim1.state, 'claimed');
+	await updateVolunteerEmailDelivery(
+		mockSupabase,
+		String(bobClaim1.id),
+		{ send_state: 'failed', sent_at: null, error_text: 'SES throttled' },
+		{ now: t0 }
+	);
+	const bobReclaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-bob',
+		'bob@example.org',
+		{ now: new Date(t0.getTime() + 10_000) }
+	);
+	assert.deepEqual(bobReclaim, { id: 'deliv-2', state: 'claimed' });
+
+	const staleReclaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-bob',
+		'bob@example.org',
+		{ now: new Date(t0.getTime() + 20 * 60 * 1000) }
+	);
+	assert.deepEqual(staleReclaim, { id: 'deliv-2', state: 'claimed' });
 });

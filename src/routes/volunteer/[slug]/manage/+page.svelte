@@ -16,7 +16,7 @@
 		saveInlineSmsPreferences,
 		validateInlineSmsInput
 	} from '#lib/sms/inlineEnrollment';
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { sendEmail } from '#lib/services/email';
 	import {
@@ -31,6 +31,7 @@
 	} from '#lib/services/volunteers.js';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates';
 	import {
+		clearScheduledBroadcastDeliveryLedger,
 		computeVolunteerCounts,
 		createStatusEmailCoordinator,
 		deliverVolunteerBroadcastEmail,
@@ -1765,7 +1766,16 @@
 		const index = eventEmails.findIndex((/** @type {any} */ email) => email.id === normalized.id);
 		if (index >= 0) {
 			const next = [...eventEmails];
-			next[index] = { ...next[index], ...normalized, aiLoading: false };
+			const resolvedLastSentAt = normalized.lastSentAt ?? next[index].lastSentAt ?? null;
+			if (resolvedLastSentAt) {
+				composeEmailWithAi.cancel?.(normalized.id);
+			}
+			next[index] = {
+				...next[index],
+				...normalized,
+				lastSentAt: resolvedLastSentAt,
+				aiLoading: false
+			};
 			eventEmails = next;
 		} else {
 			eventEmails = [
@@ -1842,8 +1852,10 @@
 	 */
 	async function removeEmailTemplate(id) {
 		if (!id) return;
+		composeEmailWithAi.cancel?.(id);
 		try {
 			await deleteVolunteerEventEmail(id);
+			clearScheduledBroadcastDeliveryLedger(event?.id, id);
 			eventEmails = eventEmails.filter((/** @type {any} */ email) => email.id !== id);
 		} catch (error) {
 			console.error('Failed to delete volunteer email', error);
@@ -1864,11 +1876,14 @@
 	 * @param {Record<string, any>} patch
 	 */
 	async function updateEmailTemplate(id, patch) {
+		if (patch?.lastSentAt || patch?.last_sent_at) {
+			composeEmailWithAi.cancel?.(id);
+		}
 		updateEmailLocal(id, patch);
 		const shouldPersist = Object.keys(patch).some((key) => persistableEmailFields.has(key));
 		if (!shouldPersist) return;
 		const current = eventEmails.find((/** @type {any} */ email) => email.id === id);
-		if (!current) return;
+		if (!current || current.lastSentAt || current.last_sent_at) return;
 		try {
 			const payload = buildEmailPayload(current);
 			const response = await updateVolunteerEventEmail(id, payload);
@@ -1886,6 +1901,10 @@
 		eventTypeOptions: [],
 		opportunityTypeOptions: [],
 		mergeTags: VOLUNTEER_MERGE_TAGS
+	});
+
+	onDestroy(() => {
+		composeEmailWithAi.cancelAll?.();
 	});
 
 	/**
@@ -2150,6 +2169,7 @@
 				onRemoveEmail={removeEmailTemplate}
 				onUpdateEmail={updateEmailTemplate}
 				onComposeEmail={composeEmailWithAi}
+				onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
 				onSendImmediateEmail={sendImmediateVolunteerEmail}
 				emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
 				fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}

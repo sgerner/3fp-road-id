@@ -1188,7 +1188,7 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 	}
 });
 
-test('Volunteer manage Communications tab preserves inactive-email filtering, AI draft reset, history warnings, and partial-delivery reconciliation without resending', async (t) => {
+test('Volunteer manage Communications tab preserves inactive-email filtering, aborts deferred AI generation on partial send, and skips earlier recipients across reload after scheduled history-write failure', async (t) => {
 	assert.ok(sharedHarness, 'expected shared Vite harness to be initialized');
 
 	const browser = await launchChromiumOrSkip(t);
@@ -1196,10 +1196,13 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 
 	try {
 		const editFixture = buildVolunteerEditFixture();
-		const manageFixtureId = sharedHarness.registerFixture({
+		const reloadReminderId = '11111111-1111-4111-8111-111111111111';
+		const aliceSignupId = '22222222-2222-4222-8222-222222222221';
+		const bobSignupId = '22222222-2222-4222-8222-222222222222';
+		const manageFixture = {
 			event: {
 				...editFixture.event,
-				id: 'event-manage-1',
+				id: '33333333-3333-4333-8333-333333333333',
 				status: 'published',
 				register_notifications: true,
 				cancel_notifications: true
@@ -1207,16 +1210,16 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			opportunities: editFixture.opportunities,
 			signups: [
 				{
-					id: 'signup-alice',
-					event_id: 'event-manage-1',
+					id: aliceSignupId,
+					event_id: '33333333-3333-4333-8333-333333333333',
 					opportunity_id: 'opp-marshal-1',
 					volunteer_name: 'Alice Cyclist',
 					volunteer_email: 'alice@example.org',
 					volunteer_phone: '480-555-0101'
 				},
 				{
-					id: 'signup-bob',
-					event_id: 'event-manage-1',
+					id: bobSignupId,
+					event_id: '33333333-3333-4333-8333-333333333333',
 					opportunity_id: 'opp-marshal-1',
 					volunteer_name: 'Bob Marshal',
 					volunteer_email: 'bob@example.org',
@@ -1226,14 +1229,14 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			signupShifts: [
 				{
 					id: 'assign-alice',
-					signup_id: 'signup-alice',
+					signup_id: aliceSignupId,
 					shift_id: 'shift-marshal-1',
 					status: 'approved',
 					revision: 1
 				},
 				{
 					id: 'assign-bob',
-					signup_id: 'signup-bob',
+					signup_id: bobSignupId,
 					shift_id: 'shift-marshal-1',
 					status: 'approved',
 					revision: 1
@@ -1244,8 +1247,18 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			eventEmails: [
 				...editFixture.eventEmails,
 				{
+					id: reloadReminderId,
+					event_id: '33333333-3333-4333-8333-333333333333',
+					email_type: 'reminder',
+					is_active: true,
+					send_offset_minutes: 720,
+					subject: 'Reload safety reminder',
+					body: 'Check brakes before rollout.',
+					last_sent_at: null
+				},
+				{
 					id: 'email-inactive-snake',
-					event_id: 'event-manage-1',
+					event_id: '33333333-3333-4333-8333-333333333333',
 					email_type: 'custom',
 					is_active: false,
 					send_offset_minutes: 0,
@@ -1255,7 +1268,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 				},
 				{
 					id: 'email-inactive-camel',
-					event_id: 'event-manage-1',
+					event_id: '33333333-3333-4333-8333-333333333333',
 					emailType: 'custom',
 					isActive: false,
 					sendOffsetMinutes: 0,
@@ -1271,20 +1284,72 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			organizerEmail: 'organizer@3fp.org',
 			session: { user: editFixture.currentUser },
 			user: editFixture.currentUser
-		});
+		};
+		const manageFixtureId = sharedHarness.registerFixture(manageFixture);
 
 		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 		const page = await context.newPage();
 
-		/** @type {Array<{ to: string, subject: string }>} */
+		/** @type {Array<{ to: string, subject: string, tags?: any[] }>} */
 		const deliveredEmails = [];
+		/** @type {Set<string>} */
+		const serverDeliveredScheduledKeys = new Set();
 		/** @type {any[]} */
 		const createdHistoryRows = [];
+		/** @type {Array<{ id: string, payload: any }>} */
+		const updatedHistoryRows = [];
 		let failSecondRecipientMessage = 'Upstream SMTP rate limit on bob@example.org';
 		let failScheduledHistoryUpdate = false;
+		let aiRequestAborted = false;
+		/** @type {(body: Record<string, any>) => Promise<void>} */
+		let fulfillDeferredAi = async () => {};
+		/** @type {() => void} */
+		let notifyAiStarted = () => {};
+		const aiStartedPromise = new Promise((resolve) => {
+			notifyAiStarted = () => resolve(true);
+		});
+
+		page.on('requestfailed', (request) => {
+			if (request.url().includes('/api/ai/volunteer-event-writer')) {
+				aiRequestAborted = true;
+			}
+		});
+
+		await page.route('**/api/ai/volunteer-event-writer', async (route) => {
+			notifyAiStarted();
+			await new Promise((resolve) => {
+				fulfillDeferredAi = async (responsePayload) => {
+					try {
+						await route.fulfill({
+							status: 200,
+							contentType: 'application/json',
+							body: JSON.stringify(responsePayload)
+						});
+					} catch {
+						// Expected when browser AbortController aborts the in-flight AI request.
+					}
+					resolve(true);
+				};
+			});
+		});
 
 		await page.route('**/api/v1/email', async (route) => {
 			const payload = JSON.parse(route.request().postData() || '{}');
+			const templateTag = payload.tags?.find(
+				(/** @type {any} */ tag) => tag.Name === 'volunteer_email_template_id'
+			)?.Value;
+			const signupTag = payload.tags?.find(
+				(/** @type {any} */ tag) => tag.Name === 'volunteer_signup_id'
+			)?.Value;
+			const deliveryKey = templateTag && signupTag ? `${templateTag}:${signupTag}` : '';
+			if (deliveryKey && serverDeliveredScheduledKeys.has(deliveryKey)) {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ ok: true, alreadyDelivered: true })
+				});
+				return;
+			}
 			if (payload.to === 'bob@example.org' && failSecondRecipientMessage) {
 				await route.fulfill({
 					status: 502,
@@ -1293,7 +1358,14 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 				});
 				return;
 			}
-			deliveredEmails.push({ to: payload.to, subject: payload.subject });
+			if (deliveryKey) {
+				serverDeliveredScheduledKeys.add(deliveryKey);
+			}
+			deliveredEmails.push({
+				to: payload.to,
+				subject: payload.subject,
+				tags: payload.tags
+			});
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
@@ -1303,10 +1375,14 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 
 		await page.route('**/api/v1/volunteer-event-emails**', async (route) => {
 			const method = route.request().method();
+			const reqUrl = new URL(route.request().url());
+			const pathParts = reqUrl.pathname.split('/').filter(Boolean);
+			const targetId = decodeURIComponent(pathParts[pathParts.length - 1] || '');
 			const payload = JSON.parse(route.request().postData() || '{}');
 			if (method === 'POST') {
 				const row = { id: `created-history-${createdHistoryRows.length + 1}`, ...payload };
 				createdHistoryRows.push(row);
+				manageFixture.eventEmails = [row, ...manageFixture.eventEmails];
 				await route.fulfill({
 					status: 201,
 					contentType: 'application/json',
@@ -1322,11 +1398,15 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 				});
 				return;
 			}
+			updatedHistoryRows.push({ id: targetId, payload });
+			manageFixture.eventEmails = manageFixture.eventEmails.map((row) =>
+				String(row.id) === targetId ? { ...row, ...payload } : row
+			);
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
 				body: JSON.stringify({
-					data: { id: 'email-reminder-1', ...payload }
+					data: { id: targetId || 'email-reminder-1', ...payload }
 				})
 			});
 		});
@@ -1340,16 +1420,22 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 		await page.getByRole('button', { name: 'Communications' }).click();
 		await page.locator('#immediate-email-subject').waitFor({ state: 'visible' });
 
-		// 1. Verify inactive-email filtering preserves active reminder and hides inactive rows
+		// 1. Verify inactive-email filtering preserves active reminders and hides inactive rows
 		assert.equal(await page.locator('#email-card-email-reminder-1').count(), 1);
+		assert.equal(await page.locator(`#email-card-${reloadReminderId}`).count(), 1);
 		assert.equal(await page.locator('#email-card-email-inactive-snake').count(), 0);
 		assert.equal(await page.locator('#email-card-email-inactive-camel').count(), 0);
 
-		// 2. Immediate partial delivery: open AI drawer, enter prompt + draft, send -> Alice succeeds, Bob fails
+		// 2. Deferred AI generation + immediate partial delivery:
+		//    Start AI generation (left pending), populate draft, click Send email now -> Alice succeeds, Bob fails.
+		//    Pending AI request must be aborted/invalidated so late resolution cannot repopulate the cleared composer.
 		await page.getByRole('button', { name: 'Compose with AI' }).first().click();
 		const immediateAiPrompt = page.locator('#immediate-email-ai-prompt');
 		await immediateAiPrompt.waitFor({ state: 'visible' });
 		await immediateAiPrompt.fill('Draft urgent hydration station relocation notice');
+		await page.getByRole('button', { name: 'Generate email' }).first().click();
+		await page.getByRole('button', { name: 'Composing…' }).first().waitFor({ state: 'visible' });
+		await aiStartedPromise;
 
 		await page.locator('#immediate-email-subject').fill('Hydration tent moved north');
 		await page.locator('#immediate-email-body').fill('Meet at the North Promenade canopy.');
@@ -1363,21 +1449,42 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			.getByText(/Some recipients already received this email\./)
 			.waitFor({ state: 'visible' });
 
-		assert.deepEqual(deliveredEmails, [
-			{ to: 'alice@example.org', subject: 'Hydration tent moved north' }
-		]);
+		// Settle the deferred AI response after partial send cleared the composer
+		await fulfillDeferredAi({
+			draft: {
+				subject: 'Late AI repopulated subject',
+				body: 'Late AI repopulated body'
+			}
+		});
+		await page.waitForTimeout(80);
+
+		assert.equal(aiRequestAborted, true, 'pending AI fetch was aborted when partial send cleared');
+		assert.deepEqual(
+			deliveredEmails.map(({ to, subject }) => ({ to, subject })),
+			[{ to: 'alice@example.org', subject: 'Hydration tent moved north' }]
+		);
 		assert.equal(createdHistoryRows.length, 1);
 		assert.equal(createdHistoryRows[0].is_active, false);
-		assert.equal(await page.locator('#immediate-email-subject').inputValue(), '');
-		assert.equal(await page.locator('#immediate-email-body').inputValue(), '');
+		assert.equal(
+			await page.locator('#immediate-email-subject').inputValue(),
+			'',
+			'late AI generation must not repopulate cleared immediate subject'
+		);
+		assert.equal(
+			await page.locator('#immediate-email-body').inputValue(),
+			'',
+			'late AI generation must not repopulate cleared immediate body'
+		);
 		await immediateAiPrompt.waitFor({ state: 'hidden' });
 		assert.equal(
 			await immediateAiPrompt.count(),
 			0,
 			'AI composer drawer closes on partial delivery'
 		);
+		// Partial-delivery feedback remains intact after late AI settlement
+		await page.getByText('Email sent to 1 volunteer.').waitFor({ state: 'visible' });
 
-		// Reopen immediate AI composer to confirm prompt was reset
+		// Reopen immediate AI composer to confirm prompt + loading state were reset
 		await page.getByRole('button', { name: 'Compose with AI' }).first().click();
 		assert.equal(await page.locator('#immediate-email-ai-prompt').inputValue(), '');
 		await page.getByRole('button', { name: 'Close composer' }).first().click();
@@ -1391,7 +1498,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 		await page.getByText('Subject is required before sending.').waitFor({ state: 'visible' });
 		assert.equal(deliveredEmails.length, 1, 'retry must not resend cleared immediate draft');
 
-		// 3. Scheduled partial delivery + history update failure: reconciles scheduled draft out of Scheduled Emails, shows delivered count + error + history warning
+		// 3. Scheduled partial delivery + history update failure: reconciles scheduled draft out of Scheduled Emails
 		failSecondRecipientMessage = 'Gateway timeout on second approved volunteer';
 		failScheduledHistoryUpdate = true;
 
@@ -1412,16 +1519,86 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, AI
 			.getByText(/The email was delivered to recipients, but Sent History could not be updated\./)
 			.waitFor({ state: 'visible' });
 
-		assert.equal(deliveredEmails.length, 2, 'Alice received the scheduled reminder once');
+		assert.equal(deliveredEmails.length, 2, 'Alice received the first scheduled reminder once');
 		assert.equal(
 			await page.locator('#email-card-email-reminder-1').count(),
 			0,
 			'reconciled scheduled draft moves out of Scheduled Emails so Send immediately cannot resend to Alice'
 		);
+
+		// 4. Scheduled send with full delivery success (Alice + Bob) and history-write failure across page.reload():
+		//    Retry after reload must NOT resend to Alice or Bob, while completing the last_sent_at history write.
+		failSecondRecipientMessage = '';
+		failScheduledHistoryUpdate = true;
+
+		await page
+			.locator(`#email-card-${reloadReminderId}`)
+			.getByRole('button', { name: 'Send immediately' })
+			.click();
+
+		await page.getByText('Email sent to 2 approved volunteers.').waitFor({ state: 'visible' });
 		assert.equal(
-			await page.getByRole('button', { name: 'Send immediately' }).count(),
+			deliveredEmails.filter((item) => item.subject === 'Reload safety reminder').length,
+			2,
+			'both approved volunteers received Reload safety reminder once before reload'
+		);
+		assert.equal(await page.locator(`#email-card-${reloadReminderId}`).count(), 0);
+
+		const sessionLedgerSnapshot = await page.evaluate(() => {
+			const entries = [];
+			for (let i = 0; i < window.sessionStorage.length; i += 1) {
+				const key = window.sessionStorage.key(i);
+				if (key) entries.push({ key, value: window.sessionStorage.getItem(key) || '' });
+			}
+			return entries;
+		});
+		assert.equal(
+			sessionLedgerSnapshot.some((entry) =>
+				entry.key.includes('11111111-1111-4111-8111-111111111111')
+			),
+			true
+		);
+		assert.equal(
+			sessionLedgerSnapshot.some(
+				(entry) => entry.value.includes('@') || entry.value.toLowerCase().includes('alice')
+			),
+			false,
+			'sessionStorage scheduled ledger must not contain volunteer PII'
+		);
+
+		// Reload page while DB still has last_sent_at: null for reloadReminderId, then allow PUT to succeed
+		failScheduledHistoryUpdate = false;
+		await page.reload({ waitUntil: 'load' });
+		await page.waitForFunction(() => window.__TEST_READY === true);
+		await page.getByRole('button', { name: 'Communications' }).click();
+		await page.locator(`#email-card-${reloadReminderId}`).waitFor({ state: 'visible' });
+
+		const deliveredCountBeforeRetry = deliveredEmails.length;
+		await page
+			.locator(`#email-card-${reloadReminderId}`)
+			.getByRole('button', { name: 'Send immediately' })
+			.click();
+
+		await page
+			.getByText('Sent History updated without resending to 2 approved volunteers.')
+			.waitFor({ state: 'visible' });
+
+		assert.equal(
+			deliveredEmails.length,
+			deliveredCountBeforeRetry,
+			'retry across reload must not resend to earlier recipients'
+		);
+		assert.equal(
+			updatedHistoryRows.some(
+				(entry) => entry.id === reloadReminderId && Boolean(entry.payload?.last_sent_at)
+			),
+			true,
+			'retry across reload completes last_sent_at history write'
+		);
+		assert.equal(
+			await page.locator(`#email-card-${reloadReminderId}`).count(),
 			0,
-			'no active Send immediately button remains for the reconciled scheduled reminder'
+			'reconciled scheduled reminder moves to Sent History after reload retry'
 		);
 
 		await context.close();

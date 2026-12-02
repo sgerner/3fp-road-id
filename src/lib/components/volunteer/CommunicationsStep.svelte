@@ -8,7 +8,7 @@
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
-	import { tick, onMount } from 'svelte';
+	import { tick, onMount, onDestroy } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
 	import { ensureConfirmationBlock, removeConfirmationBlock } from './form-utils';
@@ -58,6 +58,8 @@
 	export let onUpdateEmail = () => {};
 	/** @type {(id: any) => any} */
 	export let onComposeEmail = () => {};
+	/** @type {(id: any) => any} */
+	export let onCancelEmailComposition = () => {};
 	export let showImmediateEmailOption = false;
 	/** @type {{ total?: number, approved?: number, pending?: number, waitlisted?: number, checkedIn?: number, declined?: number, [key: string]: any }} */
 	export let volunteerCounts = {
@@ -355,6 +357,7 @@
 	}
 
 	function clearImmediateDraft() {
+		composeImmediateWithAi.cancel?.('immediate');
 		const clearedEmail = { subject: '', body: '', requireConfirmation: false };
 		immediateValuesInitialised = false;
 		lastImmediateSubject = clearedEmail.subject;
@@ -362,15 +365,16 @@
 		immediateEmail = clearedEmail;
 		immediateAiPrompt = '';
 		immediateAiOpen = false;
+		immediateAiLoading = false;
 		immediateAiError = '';
 	}
 
 	/**
-	 * @param {any} err
+	 * @param {any} value
 	 * @returns {number}
 	 */
-	function toDeliveredCount(err) {
-		const numeric = Number(err?.sentCount ?? 0);
+	function toPositiveCount(value) {
+		const numeric = Number(value ?? 0);
 		return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
 	}
 
@@ -380,10 +384,12 @@
 			clearImmediateDraft();
 			return;
 		}
+		onCancelEmailComposition?.(key);
 		onUpdateEmail(key, {
 			lastSentAt: sentAt || new Date().toISOString(),
 			aiPrompt: '',
 			aiComposerOpen: false,
+			aiLoading: false,
 			aiError: ''
 		});
 	}
@@ -535,27 +541,37 @@
 				(immediate
 					? targetVolunteerCount
 					: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
+			const skippedCount = toPositiveCount(result?.skippedAlreadyDeliveredCount);
 			reconcileSentDraft(immediate, key, result?.lastSentAt);
 			const warning =
 				result?.warning ||
 				result?.historyWarning ||
 				(result?.historyRecorded === false ? historyMsg : '');
+			const success =
+				result?.reconciledExistingDelivery && skippedCount > 0
+					? `Sent History updated without resending to ${skippedCount} ${noun}${skippedCount === 1 ? '' : 's'}.`
+					: `Email sent to ${sentCount} ${noun}${sentCount === 1 ? '' : 's'}.`;
 			applyFeedback({
-				success: `Email sent to ${sentCount} ${noun}${sentCount === 1 ? '' : 's'}.`,
+				success,
 				...(warning ? { warning } : {})
 			});
 		} catch (error) {
 			const errObj = /** @type {any} */ (error);
 			const message = errObj?.message || 'Unable to send the volunteer email right now.';
-			const delivered = toDeliveredCount(errObj);
-			if (delivered > 0) {
+			const delivered = toPositiveCount(errObj?.sentCount);
+			const skipped = toPositiveCount(errObj?.skippedAlreadyDeliveredCount);
+			if (delivered > 0 || skipped > 0) {
 				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
 				const warning =
 					errObj?.warning ||
 					errObj?.historyWarning ||
 					(errObj?.historyRecorded === false ? historyMsg : PARTIAL_DELIVERY_WARNING);
+				const success =
+					delivered > 0
+						? `Email sent to ${delivered} ${noun}${delivered === 1 ? '' : 's'}.`
+						: `Skipped ${skipped} ${noun}${skipped === 1 ? '' : 's'} who already received this email.`;
 				applyFeedback({
-					success: `Email sent to ${delivered} ${noun}${delivered === 1 ? '' : 's'}.`,
+					success,
 					error: message,
 					warning
 				});
@@ -620,6 +636,10 @@
 				window.removeEventListener('beforeunload', handleBeforeUnload);
 			}
 		};
+	});
+
+	onDestroy(() => {
+		composeImmediateWithAi.cancelAll?.();
 	});
 </script>
 
