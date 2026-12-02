@@ -25,6 +25,7 @@
 		sponsorshipMessage = '',
 		activeSponsorshipRequest = null,
 		immediateSponsorshipMode = false,
+		disabled = false,
 		eventType = 'ride',
 		eventId = '',
 		label = 'Host organization (optional)',
@@ -151,6 +152,50 @@
 			: 'No organizations available'
 	);
 
+	const selectedGroup = $derived(pendingClaimGroup || stagedSponsorshipGroup || attachedGroup);
+
+	const activeStatus = $derived(
+		pendingClaimGroup
+			? HOST_GROUP_STATUS.UNCLAIMED
+			: stagedSponsorshipGroup || activeSponsorshipRequest?.status === 'pending'
+				? HOST_GROUP_STATUS.EXTERNAL
+				: attachedGroup
+					? HOST_GROUP_STATUS.MANAGED
+					: ''
+	);
+
+	const statusLegendItems = [
+		{
+			status: HOST_GROUP_STATUS.MANAGED,
+			label: 'Managed',
+			markerClass: 'bg-success-500',
+			activeClass: 'bg-success-500 text-surface-950 px-2 py-0.5'
+		},
+		{
+			status: HOST_GROUP_STATUS.UNCLAIMED,
+			label: 'Unclaimed',
+			markerClass: 'bg-warning-500',
+			activeClass: 'bg-warning-500 text-surface-950 px-2 py-0.5'
+		},
+		{
+			status: HOST_GROUP_STATUS.EXTERNAL,
+			label: 'Requires approval',
+			markerClass: 'bg-secondary-500',
+			activeClass: 'bg-secondary-500 text-surface-50 px-2 py-0.5'
+		}
+	];
+
+	$effect(() => {
+		if (!disabled) return;
+		isOpen = false;
+		searchQuery = '';
+		pendingClaimGroupId = '';
+		claimError = '';
+		claimSuccessMessage = '';
+		sponsorshipActionError = '';
+		sponsorshipActionSuccess = '';
+	});
+
 	/** @param {MouseEvent} event */
 	function handleWindowClick(event) {
 		if (!isOpen || !containerEl) return;
@@ -197,7 +242,7 @@
 	});
 
 	function openDropdown() {
-		if (!directoryGroups.length) return;
+		if (disabled || !directoryGroups.length) return;
 		updateListboxPlacement();
 		isOpen = true;
 		highlightedIndex = 0;
@@ -465,17 +510,28 @@
 		<label id="{inputId}-label" class="text-surface-900-100 text-sm font-bold" for={inputId}>
 			{label}
 		</label>
-		<div class="flex flex-wrap items-center gap-1.5 text-[0.68rem] font-bold uppercase">
-			<span class="bg-success-500 text-surface-950 px-1.5 py-0.5">Managed</span>
-			<span class="bg-warning-500 text-surface-950 px-1.5 py-0.5">Unclaimed</span>
-			<span class="bg-secondary-500 text-surface-50 px-1.5 py-0.5">Requires approval</span>
+		<div class="flex flex-wrap items-center gap-2.5 text-[0.68rem] font-bold uppercase">
+			{#each statusLegendItems as item (item.status)}
+				{#if activeStatus === item.status}
+					<span class="inline-flex items-center gap-1.5 font-black {item.activeClass}">
+						<span aria-hidden="true" class="inline-block h-2 w-2 shrink-0 bg-current"></span>
+						<span>{item.label}</span>
+					</span>
+				{:else}
+					<span class="text-surface-300 inline-flex items-center gap-1.5">
+						<span aria-hidden="true" class="inline-block h-2.5 w-2.5 shrink-0 {item.markerClass}"
+						></span>
+						<span>{item.label}</span>
+					</span>
+				{/if}
+			{/each}
 		</div>
 	</div>
 
 	<div class="relative min-w-0" onfocusout={handleComboboxFocusOut}>
 		<div
 			bind:this={comboboxBarEl}
-			class="border-surface-600 bg-surface-950 focus-within:border-primary-500 flex min-w-0 items-stretch border-2"
+			class="border-surface-500 bg-surface-950 focus-within:border-primary-500 flex min-w-0 items-stretch border-2"
 		>
 			<div class="text-surface-400 flex items-center pl-3">
 				<IconSearch class="h-4 w-4 shrink-0" />
@@ -490,10 +546,10 @@
 				aria-controls={comboboxAria.ariaControls}
 				aria-autocomplete="list"
 				aria-activedescendant={comboboxAria.ariaActiveDescendant}
-				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
+				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus:outline-none disabled:opacity-60 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
 				placeholder={placeholderText}
 				value={searchQuery}
-				disabled={!directoryGroups.length}
+				disabled={disabled || !directoryGroups.length}
 				onfocus={openDropdown}
 				onclick={openDropdown}
 				oninput={handleSearchInput}
@@ -502,7 +558,7 @@
 			{#if searchQuery}
 				<button
 					type="button"
-					class="text-surface-300 hover:text-surface-50 flex min-h-11 items-center justify-center px-2.5 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					class="text-surface-300 hover:text-surface-50 flex min-h-11 min-w-11 items-center justify-center px-2.5 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					aria-label="Clear search query"
 					onclick={() => {
 						searchQuery = '';
@@ -515,9 +571,9 @@
 			{/if}
 			<button
 				type="button"
-				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 items-center justify-center border-l px-3 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 min-w-11 items-center justify-center border-l px-3 disabled:opacity-60 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Toggle organization directory"
-				disabled={!directoryGroups.length}
+				disabled={disabled || !directoryGroups.length}
 				onclick={() => {
 					if (isOpen) isOpen = false;
 					else {
@@ -556,7 +612,7 @@
 							role="option"
 							tabindex="-1"
 							aria-selected={isSelected}
-							class="border-surface-800 flex w-full min-w-0 flex-col items-start gap-1.5 border-b px-3 py-2.5 text-left transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3 pointer-coarse:min-h-11 {index ===
+							class="border-surface-800 flex min-h-11 w-full min-w-0 flex-col items-start gap-1.5 border-b px-3 py-2.5 text-left transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3 pointer-coarse:min-h-11 {index ===
 							highlightedIndex
 								? 'bg-surface-800 text-surface-50'
 								: 'bg-surface-950 text-surface-100 hover:bg-surface-900'}"
@@ -583,9 +639,13 @@
 								class="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5"
 							>
 								<span
-									class="px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase {badge.badgeClass}"
+									class="text-surface-200 inline-flex items-center gap-1.5 text-[0.68rem] font-black tracking-wider uppercase"
 								>
-									{badge.label}
+									<span
+										aria-hidden="true"
+										class="inline-block h-2.5 w-2.5 shrink-0 {badge.markerClass}"
+									></span>
+									<span>{badge.label}</span>
 								</span>
 								<span class="text-surface-300 text-[0.68rem]">{badge.actionHint}</span>
 							</div>
@@ -594,11 +654,11 @@
 				</div>
 				<div
 					aria-hidden="true"
-					class="border-surface-800 bg-surface-900 text-surface-300 flex shrink-0 flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
+					class="border-surface-800 bg-surface-950 text-surface-300 flex shrink-0 flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
 				>
 					<span>{hostMatchCountMessage}</span>
 					{#if filteredResult.totalMatches > visibleGroups.length}
-						<span class="text-primary-400 font-semibold">Type to narrow</span>
+						<span class="text-primary-500 font-semibold">Type to narrow</span>
 					{/if}
 				</div>
 			</div>
@@ -617,120 +677,140 @@
 	</div>
 
 	{#if claimSuccessMessage}
-		<div class="border-success-500 bg-surface-900 text-surface-50 border-l-4 px-3 py-2.5 text-xs">
+		<div class="bg-success-500 text-surface-950 px-3 py-2.5 text-xs font-semibold" role="status">
 			{claimSuccessMessage}
 		</div>
 	{/if}
 
 	{#if sponsorshipActionSuccess}
-		<div class="border-success-500 bg-surface-900 text-surface-50 border-l-4 px-3 py-2.5 text-xs">
+		<div class="bg-success-500 text-surface-950 px-3 py-2.5 text-xs font-semibold" role="status">
 			{sponsorshipActionSuccess}
 		</div>
 	{/if}
 
-	{#if pendingClaimGroup}
-		<div class="border-warning-500 bg-surface-900 space-y-3 border-t-4 p-4">
-			<div class="space-y-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="bg-warning-500 text-surface-950 px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase"
-					>
-						Unclaimed
-					</span>
-					<span class="text-surface-50 text-sm font-bold break-words">{pendingClaimGroup.name}</span
-					>
-				</div>
-				<p class="text-surface-200 text-xs leading-relaxed">
-					<strong>{pendingClaimGroup.name}</strong> has not been claimed yet. If you help run this organization,
-					claim it now to attach it immediately without losing your form progress — or continue with independent
-					hosting.
-				</p>
-			</div>
-
-			{#if claimError}
-				<div class="border-error-500 bg-surface-950 text-error-400 border-l-4 px-3 py-2 text-xs">
-					{claimError}
-				</div>
-			{/if}
-
-			<div class="flex flex-wrap items-center gap-2">
-				<button
-					type="button"
-					class="bg-warning-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60 sm:min-h-0 pointer-coarse:min-h-11"
-					disabled={claimInFlight}
-					onclick={claimSelectedGroup}
-				>
-					{#if claimInFlight}
-						<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
-						<span>Claiming…</span>
-					{:else}
-						<span>Claim {pendingClaimGroup.name} &amp; attach</span>
-					{/if}
-				</button>
-				<button
-					type="button"
-					class="border-surface-600 text-surface-100 hover:border-surface-300 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2 text-xs font-bold tracking-wide uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-					disabled={claimInFlight}
-					onclick={choosePersonalHosting}
-				>
-					Host independently
-				</button>
-				<button
-					type="button"
-					class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 items-center justify-center border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-					disabled={claimInFlight}
-					onclick={cancelStaging}
-				>
-					Cancel
-				</button>
-			</div>
-		</div>
-	{:else if stagedSponsorshipGroup}
-		<div class="border-secondary-500 bg-surface-900 min-w-0 space-y-3 border-t-4 p-4">
-			<div class="space-y-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="bg-secondary-500 text-surface-50 px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase"
-					>
-						Requires approval
-					</span>
-					<span class="text-surface-50 text-sm font-bold break-words"
-						>{stagedSponsorshipGroup.name}</span
-					>
-				</div>
-				<p class="text-surface-200 text-xs leading-relaxed">
-					Your event will save under <strong>personal hosting</strong> right now and send a
-					sponsorship request to <strong>{stagedSponsorshipGroup.name}</strong>'s managers. Their
-					organization stays hidden on public pages until a manager approves.
-				</p>
-			</div>
-
-			<div class="flex min-w-0 flex-col gap-1">
-				<label class="text-surface-200 text-xs font-semibold" for="{inputId}-sponsorship-note">
-					Note for {stagedSponsorshipGroup.name} managers (optional)
-				</label>
-				<textarea
-					id="{inputId}-sponsorship-note"
-					rows="2"
-					maxlength="1000"
-					class="border-surface-600 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-secondary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2 text-base focus:ring-0 focus:outline-none sm:text-xs pointer-coarse:min-h-11"
-					placeholder="Share route details, expected turnout, or how your club can collaborate…"
-					value={sponsorshipMessage}
-					oninput={handleMessageInput}></textarea>
-			</div>
-
-			{#if sponsorshipActionError}
-				<div class="border-error-500 bg-surface-950 text-error-400 border-l-4 px-3 py-2 text-xs">
-					{sponsorshipActionError}
-				</div>
-			{/if}
-
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				{#if immediateSponsorshipMode}
+	{#if selectedGroup}
+		{@const isShowingAttached =
+			!pendingClaimGroup && !stagedSponsorshipGroup && Boolean(attachedGroup)}
+		{@const markerClass = isShowingAttached
+			? isPreservedCoHostAffiliation
+				? 'bg-primary-500'
+				: 'bg-success-500'
+			: pendingClaimGroup
+				? 'bg-warning-500'
+				: 'bg-secondary-500'}
+		{@const statusText = isShowingAttached
+			? isPreservedCoHostAffiliation
+				? 'Affiliated'
+				: 'Managed'
+			: pendingClaimGroup
+				? 'Unclaimed'
+				: 'Requires approval'}
+		<div class="border-surface-800 min-w-0 space-y-3 border-t-2 pt-3">
+			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div class="min-w-0 space-y-1">
 					<div class="flex flex-wrap items-center gap-2">
+						<span aria-hidden="true" class="inline-block h-2.5 w-2.5 shrink-0 {markerClass}"></span>
+						<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+							{statusText}
+						</span>
+						<span class="text-surface-50 text-sm font-bold break-words">{selectedGroup.name}</span>
+						{#if formatHostGroupLocation(selectedGroup)}
+							<span class="text-surface-300 text-xs"
+								>· {formatHostGroupLocation(selectedGroup)}</span
+							>
+						{/if}
+					</div>
+					{#if pendingClaimGroup}
+						<p class="text-surface-200 m-0 text-xs leading-relaxed">
+							<strong>{pendingClaimGroup.name}</strong> has not been claimed yet. If you help run this
+							organization, claim it now to attach it immediately without losing your form progress —
+							or reset to independent hosting.
+						</p>
+					{:else if stagedSponsorshipGroup}
+						<p class="text-surface-200 m-0 text-xs leading-relaxed">
+							Your event will save under <strong>personal hosting</strong> right now and send a
+							sponsorship request to <strong>{stagedSponsorshipGroup.name}</strong>&apos;s managers.
+							Their organization stays hidden on public pages until a manager approves.
+						</p>
+					{:else if attachedGroup}
+						<p class="text-surface-300 m-0 text-xs">
+							{#if isPreservedCoHostAffiliation}
+								Approved host organization. Saving your edits preserves this club affiliation.
+							{:else}
+								This event will publish directly under {attachedGroup.name}.
+							{/if}
+						</p>
+					{/if}
+				</div>
+				<div class="flex shrink-0 flex-wrap items-center gap-2">
+					<button
+						type="button"
+						class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+						disabled={claimInFlight || sponsorshipSendInFlight}
+						onclick={choosePersonalHosting}
+					>
+						Host independently
+					</button>
+					{#if pendingClaimGroup || stagedSponsorshipGroup}
 						<button
 							type="button"
-							class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60 sm:min-h-0 pointer-coarse:min-h-11"
+							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							disabled={claimInFlight || sponsorshipSendInFlight}
+							onclick={cancelStaging}
+						>
+							Cancel
+						</button>
+					{/if}
+				</div>
+			</div>
+
+			{#if pendingClaimGroup}
+				{#if claimError}
+					<div class="bg-error-500 text-surface-950 px-3 py-2 text-xs font-semibold" role="alert">
+						{claimError}
+					</div>
+				{/if}
+				<div>
+					<button
+						type="button"
+						class="bg-warning-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
+						disabled={claimInFlight}
+						onclick={claimSelectedGroup}
+					>
+						{#if claimInFlight}
+							<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
+							<span>Claiming…</span>
+						{:else}
+							<span>Claim {pendingClaimGroup.name} &amp; attach</span>
+						{/if}
+					</button>
+				</div>
+			{:else if stagedSponsorshipGroup}
+				<div class="flex min-w-0 flex-col gap-1">
+					<label class="text-surface-200 text-xs font-semibold" for="{inputId}-sponsorship-note">
+						Note for {stagedSponsorshipGroup.name} managers (optional)
+					</label>
+					<textarea
+						id="{inputId}-sponsorship-note"
+						rows="2"
+						maxlength="1000"
+						class="border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3 py-2 text-base focus:ring-0 focus:outline-none sm:text-xs pointer-coarse:min-h-11"
+						placeholder="Share route details, expected turnout, or how your club can collaborate…"
+						value={sponsorshipMessage}
+						oninput={handleMessageInput}></textarea>
+				</div>
+
+				{#if sponsorshipActionError}
+					<div class="bg-warning-500 text-surface-950 px-3 py-2 text-xs font-semibold" role="alert">
+						{sponsorshipActionError}
+					</div>
+				{/if}
+
+				{#if immediateSponsorshipMode}
+					<div>
+						<button
+							type="button"
+							class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
 							disabled={sponsorshipSendInFlight}
 							onclick={submitImmediateSponsorshipRequest}
 						>
@@ -738,108 +818,44 @@
 								<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
 								<span>Sending request…</span>
 							{:else}
-								<span>Send sponsorship request</span>
+								<span>
+									{sponsorshipActionError
+										? 'Retry sponsorship request'
+										: 'Send sponsorship request'}
+								</span>
 							{/if}
-						</button>
-						<button
-							type="button"
-							class="border-surface-600 text-surface-100 hover:border-surface-300 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2 text-xs font-bold tracking-wide uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-							disabled={sponsorshipSendInFlight}
-							onclick={choosePersonalHosting}
-						>
-							Host independently
-						</button>
-						<button
-							type="button"
-							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 items-center justify-center border px-3 py-2 text-xs font-bold tracking-wide uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-							disabled={sponsorshipSendInFlight}
-							onclick={cancelStaging}
-						>
-							Cancel
 						</button>
 					</div>
 				{:else}
-					<span class="text-surface-300 text-xs">
+					<p class="text-surface-300 m-0 text-xs">
 						Sponsorship request will be queued automatically when you save this event.
-					</span>
-					<div class="flex flex-wrap items-center gap-2">
-						<button
-							type="button"
-							class="border-surface-600 text-surface-100 hover:border-surface-300 inline-flex min-h-11 items-center justify-center border px-3 py-1.5 text-xs font-bold uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-							onclick={choosePersonalHosting}
-						>
-							Host independently
-						</button>
-						<button
-							type="button"
-							class="border-surface-700 text-surface-300 hover:border-surface-400 hover:text-surface-50 inline-flex min-h-11 items-center justify-center border px-3 py-1.5 text-xs font-bold uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-							onclick={cancelStaging}
-						>
-							Cancel
-						</button>
-					</div>
+					</p>
 				{/if}
-			</div>
-		</div>
-	{:else if attachedGroup}
-		<div
-			class="bg-surface-900 flex flex-col justify-between gap-3 border-l-4 p-3 sm:flex-row sm:items-center {isPreservedCoHostAffiliation
-				? 'border-primary-500'
-				: 'border-success-500'}"
-		>
-			<div class="min-w-0 space-y-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase {isPreservedCoHostAffiliation
-							? 'bg-primary-500 text-surface-950'
-							: 'bg-success-500 text-surface-950'}"
-					>
-						{isPreservedCoHostAffiliation ? 'Affiliated' : 'Managed'}
-					</span>
-					<span class="text-surface-50 text-sm font-bold break-words">{attachedGroup.name}</span>
-					{#if formatHostGroupLocation(attachedGroup)}
-						<span class="text-surface-400 text-xs">· {formatHostGroupLocation(attachedGroup)}</span>
-					{/if}
-				</div>
-				<p class="text-surface-300 text-xs">
-					{#if isPreservedCoHostAffiliation}
-						Approved host organization. Saving your edits preserves this club affiliation.
-					{:else}
-						This event will publish directly under {attachedGroup.name}.
-					{/if}
-				</p>
-			</div>
-			<button
-				type="button"
-				class="border-surface-600 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border px-3 py-1.5 text-xs font-bold uppercase transition-colors sm:min-h-0 pointer-coarse:min-h-11"
-				onclick={choosePersonalHosting}
-			>
-				Host independently
-			</button>
+			{/if}
 		</div>
 	{:else if activeSponsorshipRequest?.status === 'pending'}
 		<div
-			class="border-secondary-500 bg-surface-900 flex flex-col justify-between gap-3 border-l-4 p-4 sm:flex-row sm:items-center"
+			class="border-surface-800 flex flex-col justify-between gap-3 border-t-2 pt-3 sm:flex-row sm:items-center"
 		>
 			<div class="min-w-0 space-y-1">
 				<div class="flex flex-wrap items-center gap-2">
-					<span
-						class="bg-secondary-500 text-surface-50 px-2 py-0.5 text-[0.68rem] font-black tracking-wider uppercase"
-					>
+					<span aria-hidden="true" class="bg-secondary-500 inline-block h-2.5 w-2.5 shrink-0"
+					></span>
+					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
 						Pending approval
 					</span>
 					<span class="text-surface-50 text-sm font-bold break-words">
 						{activeSponsorshipRequest.groupName || 'Requested organization'}
 					</span>
 				</div>
-				<p class="text-surface-300 text-xs">
+				<p class="text-surface-300 m-0 text-xs">
 					Currently published under personal hosting while {activeSponsorshipRequest.groupName ||
 						'the organization'} reviews your sponsorship request.
 				</p>
 			</div>
 			<button
 				type="button"
-				class="border-surface-600 text-surface-200 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border px-3 py-1.5 text-xs font-bold uppercase transition-colors disabled:opacity-60 sm:min-h-0 pointer-coarse:min-h-11"
+				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
 				disabled={sponsorshipCancelInFlight}
 				onclick={cancelActiveSponsorship}
 			>
@@ -852,16 +868,19 @@
 			</button>
 		</div>
 	{:else if activeSponsorshipRequest?.status === 'declined'}
-		<div class="border-surface-600 bg-surface-900 border-l-4 p-3 text-xs">
-			<p class="text-surface-200">
-				<strong>{activeSponsorshipRequest.groupName || 'Organization'}</strong> declined the previous
-				sponsorship request. Your event remains under personal hosting.
-			</p>
+		<div class="border-surface-800 space-y-1 border-t-2 pt-3 text-xs">
+			<div class="flex items-start gap-2">
+				<span aria-hidden="true" class="bg-error-500 mt-1 inline-block h-2.5 w-2.5 shrink-0"></span>
+				<p class="text-surface-200 m-0">
+					<strong>{activeSponsorshipRequest.groupName || 'Organization'}</strong> declined the previous
+					sponsorship request. Your event remains under personal hosting.
+				</p>
+			</div>
 			{#if activeSponsorshipRequest.decisionNote}
-				<p class="text-surface-400 mt-1">Note: {activeSponsorshipRequest.decisionNote}</p>
+				<p class="text-surface-300 m-0 pl-4.5">Note: {activeSponsorshipRequest.decisionNote}</p>
 			{/if}
 		</div>
 	{:else}
-		<p class="text-surface-600-400 text-xs">{helperText}</p>
+		<p class="text-surface-700-300 m-0 text-xs">{helperText}</p>
 	{/if}
 </div>

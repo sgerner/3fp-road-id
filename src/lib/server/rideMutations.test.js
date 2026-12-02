@@ -1413,7 +1413,7 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 		privateEnv.__setServiceRoleKey('service-role-key');
 	}
 
-	// 3. POST required field guards, 404/409 sponsorship guards, 403 host_group_id guard, and create write order + 201 without sponsorshipWarning
+	// 3. POST required field guards, 404/409 sponsorship guards, 403 host_group_id guard, and create write order + 201 with sponsorshipWarning parity
 	{
 		const missingTitle = await ridesCollectionRoute.POST(
 			createRouteEvent('192.0.2.4', {
@@ -1487,7 +1487,7 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 		assert.deepEqual(await post403HostGroup.json(), { error: UNAUTHORIZED_HOST_GROUP_MESSAGE });
 		harness.state.canManageGroupResult = { data: true, error: null };
 
-		// Full POST with recurrence + exclusions + failing sponsorship table -> 201 without sponsorshipWarning, rule before exclusions, writeSupabase used for writes
+		// Full POST with recurrence + exclusions + failing sponsorship table -> 201 with sponsorshipWarning, rule before exclusions, writeSupabase used for writes
 		harness.log.length = 0;
 		harness.state.sponsorshipTableError = {
 			code: '42P01',
@@ -1515,7 +1515,8 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 		const createdBody = await createdRes.json();
 		assert.equal(createdBody.data.activity.slug, 'tuesday-loops');
 		assert.equal(createdBody.sponsorshipRequest, null);
-		assert.equal(Object.hasOwn(createdBody, 'sponsorshipWarning'), false);
+		assert.equal(typeof createdBody.sponsorshipWarning, 'string');
+		assert.ok(createdBody.sponsorshipWarning.length > 0);
 
 		const ruleIdx = harness.log.findIndex(
 			(entry) => entry.method === 'POST' && entry.path === '/rest/v1/activity_recurrence_rules'
@@ -1613,6 +1614,32 @@ test('POST /api/rides, PUT /api/rides/[rideId], and DELETE /api/rides/[rideId] p
 			{ activity_event_id: 'ride-existing', user_id: 'cohost-1' },
 			{ activity_event_id: 'ride-existing', user_id: 'cohost-2' }
 		]);
+		harness.state.sponsorshipTableError = null;
+
+		// PUT with cancelPendingSponsorship surfaces sponsorshipWarning when cancellation fails, then cancels cleanly once available
+		harness.state.sponsorshipTableError = { message: 'Sponsorship cancellation failed' };
+		harness.log.length = 0;
+		const cancelFailedRes = await rideItemRoute.PUT(
+			createRouteEvent('192.0.2.11', {
+				params: { rideId: 'ride-existing' },
+				request: createJsonRequest(
+					{
+						title: 'Cancel Pending Sponsorship Retry Needed',
+						isHost: false,
+						hostGroupId: null,
+						cancelPendingSponsorship: true
+					},
+					'PUT'
+				)
+			})
+		);
+		assert.equal(cancelFailedRes.status, 200);
+		const cancelFailedBody = await cancelFailedRes.json();
+		assert.equal(
+			cancelFailedBody.sponsorshipWarning,
+			'Unable to cancel pending sponsorship request right now.'
+		);
+		assert.equal(harness.state.sponsorshipRequests[0].status, 'pending');
 		harness.state.sponsorshipTableError = null;
 
 		// PUT with cancelPendingSponsorship cancels pending sponsorship requests via serviceSupabase
