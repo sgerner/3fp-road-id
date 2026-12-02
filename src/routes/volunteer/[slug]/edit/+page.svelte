@@ -587,9 +587,12 @@
 		saveIntent = intent;
 		let checkpointedDuringAttempt = false;
 		try {
+			const effectiveDetailsForSave = sponsorshipGroupId
+				? { ...eventDetails, hostGroupId: '' }
+				: eventDetails;
 			const reconciled = await saveVolunteerEventGraph({
 				eventId,
-				eventDetails,
+				eventDetails: effectiveDetailsForSave,
 				currentStatus: persistedStatus,
 				targetStatus: normalizedTargetStatus,
 				opportunities,
