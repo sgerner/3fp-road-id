@@ -19,19 +19,50 @@ const PLATFORM_SET = new Set(SOCIAL_PLATFORMS);
 const POST_STATUS_SET = new Set(SOCIAL_POST_STATUSES);
 const POST_TARGET_SET = new Set(SOCIAL_POST_TARGETS);
 
-function cleanText(value) {
+/**
+ * @param {unknown} value
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+export function cleanSocialText(value, maxLength = 0) {
 	if (value === null || value === undefined) return '';
-	return String(value).trim();
+	const cleaned = String(value).trim();
+	if (!maxLength) return cleaned;
+	return cleaned.slice(0, maxLength);
+}
+
+/**
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function isSocialPublishDebugEnabled(env = process.env) {
+	const value = cleanSocialText(env?.SOCIAL_PUBLISH_DEBUG, 20).toLowerCase();
+	return value === '1' || value === 'true' || value === 'yes' || value === 'on';
+}
+
+/**
+ * @param {string} event
+ * @param {Record<string, any>} [payload]
+ * @param {{
+ *   env?: Record<string, string | undefined>,
+ *   logger?: (event: string, payload: Record<string, any>) => void
+ * }} [options]
+ */
+export function logSocialPublishDebug(event, payload = {}, options = {}) {
+	if (!isSocialPublishDebugEnabled(options?.env)) return;
+	const logger = options?.logger ?? console.info;
+	logger(event, payload);
 }
 
 export function normalizePlatform(value) {
-	const cleaned = cleanText(value).toLowerCase();
+	const cleaned = cleanSocialText(value).toLowerCase();
 	return PLATFORM_SET.has(cleaned) ? cleaned : null;
 }
 
 export function normalizePlatforms(value) {
 	if (!Array.isArray(value)) return [];
 	const seen = new Set();
+	/** @type {string[]} */
 	const normalized = [];
 	for (const entry of value) {
 		const platform = normalizePlatform(entry);
@@ -43,29 +74,29 @@ export function normalizePlatforms(value) {
 }
 
 export function normalizePostStatus(value) {
-	const cleaned = cleanText(value).toLowerCase();
+	const cleaned = cleanSocialText(value).toLowerCase();
 	return POST_STATUS_SET.has(cleaned) ? cleaned : null;
 }
 
 export function normalizePostTarget(value) {
-	const cleaned = cleanText(value).toLowerCase();
+	const cleaned = cleanSocialText(value).toLowerCase();
 	return POST_TARGET_SET.has(cleaned) ? cleaned : 'page';
 }
 
 export function safeCaption(value, maxLength = 4000) {
-	return cleanText(value).slice(0, maxLength);
+	return cleanSocialText(value).slice(0, maxLength);
 }
 
 export function safePrompt(value, maxLength = 3000) {
-	return cleanText(value).slice(0, maxLength);
+	return cleanSocialText(value).slice(0, maxLength);
 }
 
 export function safeTitle(value, maxLength = 200) {
-	const cleaned = cleanText(value).slice(0, maxLength);
+	const cleaned = cleanSocialText(value).slice(0, maxLength);
 	return cleaned || null;
 }
 
 export function safeErrorMessage(value, maxLength = 1000) {
-	const cleaned = cleanText(value).slice(0, maxLength);
+	const cleaned = cleanSocialText(value).slice(0, maxLength);
 	return cleaned || null;
 }
