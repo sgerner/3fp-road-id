@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import { resolve } from 'node:path';
@@ -44,6 +44,46 @@ if (!mockIpapiAddress || typeof mockIpapiAddress === 'string') {
 }
 const mockIpapiBaseUrl = `http://127.0.0.1:${mockIpapiAddress.port}`;
 
+const mockSupabaseServer = http.createServer((req, res) => {
+	req.resume();
+	const url = req.url || '/';
+	const accept = String(req.headers.accept || '');
+	const isHead = req.method === 'HEAD';
+	res.setHeader('content-type', 'application/json');
+	if (url.startsWith('/auth/v1/')) {
+		res.statusCode = 401;
+		res.end(isHead ? undefined : JSON.stringify({ message: 'No session in test-node-server' }));
+		return;
+	}
+	if (accept.includes('application/vnd.pgrst.object+json')) {
+		res.statusCode = 406;
+		res.end(
+			isHead
+				? undefined
+				: JSON.stringify({
+						code: 'PGRST116',
+						details: 'The result contains 0 rows',
+						hint: null,
+						message: 'JSON object requested, multiple (or no) rows returned'
+					})
+		);
+		return;
+	}
+	res.statusCode = 200;
+	res.setHeader('content-range', '*/0');
+	res.end(isHead ? undefined : '[]');
+});
+
+await new Promise((resolveListen, rejectListen) => {
+	mockSupabaseServer.once('error', rejectListen);
+	mockSupabaseServer.listen(0, '127.0.0.1', () => resolveListen(undefined));
+});
+const mockSupabaseAddress = mockSupabaseServer.address();
+if (!mockSupabaseAddress || typeof mockSupabaseAddress === 'string') {
+	throw new Error('Failed to bind local mock Supabase server.');
+}
+const mockSupabaseBaseUrl = `http://127.0.0.1:${mockSupabaseAddress.port}`;
+
 /** @type {NodeJS.ProcessEnv} */
 const serverEnv = {
 	...process.env,
@@ -54,6 +94,7 @@ const serverEnv = {
 	ADDRESS_HEADER: 'x-forwarded-for',
 	XFF_DEPTH: '2',
 	IPAPI_BASE_URL: mockIpapiBaseUrl,
+	SUPABASE_URL: process.env.SUPABASE_URL || mockSupabaseBaseUrl,
 	PUBLIC_SUPABASE_URL: process.env.PUBLIC_SUPABASE_URL || 'https://ci-placeholder.supabase.co',
 	PUBLIC_SUPABASE_ANON_KEY: process.env.PUBLIC_SUPABASE_ANON_KEY || 'ci-placeholder',
 	PUBLIC_TURNSTILE_SITE_KEY: process.env.PUBLIC_TURNSTILE_SITE_KEY ?? '',
@@ -475,19 +516,33 @@ try {
 	});
 	assert.equal(distinctSingleHopRes.status, 400);
 
-	execFileSync(
-		'bash',
-		[
-			resolve('ops/farin/verify-host-headers.sh'),
-			'--connect-url',
-			baseUrl,
-			'--hosts',
-			'3fp.org,www.3fp.org'
-		],
-		{
-			stdio: 'inherit'
-		}
-	);
+	await new Promise((resolveVerify, rejectVerify) => {
+		const verifyChild = spawn(
+			'bash',
+			[
+				resolve('ops/farin/verify-host-headers.sh'),
+				'--connect-url',
+				baseUrl,
+				'--hosts',
+				'3fp.org,www.3fp.org'
+			],
+			{
+				stdio: 'inherit'
+			}
+		);
+		verifyChild.once('error', rejectVerify);
+		verifyChild.once('exit', (code, signal) => {
+			if (code === 0) {
+				resolveVerify(undefined);
+				return;
+			}
+			rejectVerify(
+				new Error(
+					`verify-host-headers.sh exited with code=${code}, signal=${signal}${formatLogs()}`
+				)
+			);
+		});
+	});
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');
@@ -524,6 +579,8 @@ try {
 	process.off('SIGTERM', forwardSignal);
 	mockIpapiServer.closeAllConnections?.();
 	await new Promise((resolveClose) => mockIpapiServer.close(() => resolveClose(undefined)));
+	mockSupabaseServer.closeAllConnections?.();
+	await new Promise((resolveClose) => mockSupabaseServer.close(() => resolveClose(undefined)));
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');

@@ -458,7 +458,7 @@ test(
 				fs.readFileSync(
 					join(
 						repoRoot,
-						'supabase/migrations/20261202175000_serialize_donation_payment_intent_mutations.sql'
+						'supabase/migrations/20261202235500_serialize_donation_payment_intent_mutations.sql'
 					),
 					'utf8'
 				)
