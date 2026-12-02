@@ -5,8 +5,252 @@ export const ASSISTANT_MODES = Object.freeze([
 	'safety-report',
 	'learn-write',
 	'ride-write',
+	'volunteer-write',
 	'group-site-write'
 ]);
+
+/**
+ * @param {unknown} rawMode
+ * @returns {string}
+ */
+export function normalizeAssistantMode(rawMode) {
+	const cleaned = typeof rawMode === 'string' ? rawMode.trim() : '';
+	return ASSISTANT_MODES.includes(cleaned) ? cleaned : 'discover';
+}
+
+/**
+ * @param {string | null | undefined} [userId]
+ * @returns {string}
+ */
+export function normalizeAssistantActorKey(userId = null) {
+	const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+	return cleanUserId ? `user:${cleanUserId}` : 'guest';
+}
+
+/**
+ * @param {string | null | undefined} [userId]
+ * @returns {string}
+ */
+export function buildAssistantBaseStorageKey(userId = null) {
+	const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+	if (!cleanUserId) return '3fp-assistant-chat-guest';
+	if (cleanUserId === 'guest') return '3fp-assistant-chat-user-guest';
+	return `3fp-assistant-chat-${cleanUserId}`;
+}
+
+/**
+ * @param {string | null | undefined} [userId]
+ * @param {string} [mode]
+ * @returns {string}
+ */
+export function buildAssistantStorageKey(userId = null, mode = 'discover') {
+	const baseKey = buildAssistantBaseStorageKey(userId);
+	const normalizedMode = normalizeAssistantMode(mode);
+	return normalizedMode === 'discover' ? baseKey : `${baseKey}:${normalizedMode}`;
+}
+
+/**
+ * @param {string | null | undefined} [userId]
+ * @returns {string}
+ */
+export function buildAssistantLocationStorageKey(userId = null) {
+	const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+	if (!cleanUserId) return '3fp-assistant-location-guest';
+	if (cleanUserId === 'guest') return '3fp-assistant-location-user-guest';
+	return `3fp-assistant-location-${cleanUserId}`;
+}
+
+/**
+ * @template {{ id: string, mode?: string }} T
+ * @typedef {{
+ *   id: string,
+ *   actorKey?: string,
+ *   storageKey: string,
+ *   mode: string,
+ *   userEntry: T
+ * }} InFlightTurnRecord
+ */
+
+/**
+ * @template {{ id: string, mode?: string }} T
+ * @param {T[]} hydratedMessages
+ * @param {InFlightTurnRecord<T> | Array<InFlightTurnRecord<T>> | null} inFlightTurns
+ * @param {{ actorKey?: string, storageKey: string, mode?: string, maxMessages?: number }} options
+ * @returns {{ messages: T[], merged: boolean }}
+ */
+export function mergeInFlightTurnForKey(
+	hydratedMessages,
+	inFlightTurns,
+	{ actorKey = '', storageKey, mode = 'discover', maxMessages = 24 }
+) {
+	const list = Array.isArray(hydratedMessages) ? hydratedMessages : [];
+	if (!storageKey || !inFlightTurns) {
+		return { messages: list, merged: false };
+	}
+	const targetMode = normalizeAssistantMode(mode);
+	const normalizedActorKey = String(actorKey || '').trim();
+	const candidates = Array.isArray(inFlightTurns) ? inFlightTurns : [inFlightTurns];
+	let nextList = list;
+	let merged = false;
+
+	for (const candidate of candidates) {
+		if (!candidate || !candidate.userEntry) continue;
+		const candidateActorKey = String(candidate.actorKey || '').trim();
+		const actorsMatch =
+			normalizedActorKey || candidateActorKey ? candidateActorKey === normalizedActorKey : true;
+		if (
+			!actorsMatch ||
+			candidate.storageKey !== storageKey ||
+			normalizeAssistantMode(candidate.mode) !== targetMode
+		) {
+			continue;
+		}
+		if (nextList.some((entry) => entry?.id === candidate.userEntry.id)) {
+			continue;
+		}
+		nextList = [...nextList, candidate.userEntry];
+		merged = true;
+	}
+
+	return {
+		messages: merged ? nextList.slice(-maxMessages) : list,
+		merged
+	};
+}
+
+/**
+ * @template {{ id: string, mode?: string }} T
+ * @param {{
+ *   currentMessages: T[],
+ *   currentActorKey?: string,
+ *   currentStorageKey: string,
+ *   currentMode: string,
+ *   storedOriginMessages?: T[],
+ *   requestActorKey?: string,
+ *   requestStorageKey: string,
+ *   requestMode: string,
+ *   userEntry: T,
+ *   assistantEntry: T | null,
+ *   maxMessages?: number
+ * }} options
+ * @returns {{
+ *   appliesToActiveView: boolean,
+ *   nextActiveMessages: T[],
+ *   persistedStorageKey: string,
+ *   persistedMessages: T[]
+ * }}
+ */
+export function resolveInFlightTurnCompletion({
+	currentMessages,
+	currentActorKey = '',
+	currentStorageKey,
+	currentMode,
+	storedOriginMessages = [],
+	requestActorKey = '',
+	requestStorageKey,
+	requestMode,
+	userEntry,
+	assistantEntry,
+	maxMessages = 24
+}) {
+	const normalizedRequestMode = normalizeAssistantMode(requestMode);
+	const normalizedCurrentMode = normalizeAssistantMode(currentMode);
+	const normalizedRequestActor = String(requestActorKey || '').trim();
+	const normalizedCurrentActor = String(currentActorKey || '').trim();
+	const actorsMatch =
+		normalizedRequestActor || normalizedCurrentActor
+			? normalizedRequestActor === normalizedCurrentActor
+			: true;
+	const appliesToActiveView =
+		Boolean(requestStorageKey) &&
+		actorsMatch &&
+		currentStorageKey === requestStorageKey &&
+		normalizedCurrentMode === normalizedRequestMode;
+
+	const baseOriginList = appliesToActiveView
+		? Array.isArray(currentMessages)
+			? currentMessages
+			: []
+		: Array.isArray(storedOriginMessages)
+			? storedOriginMessages
+			: [];
+
+	const withUser =
+		userEntry && !baseOriginList.some((entry) => entry?.id === userEntry.id)
+			? [...baseOriginList, userEntry]
+			: [...baseOriginList];
+
+	const stampedAssistant = assistantEntry
+		? /** @type {T} */ ({ ...assistantEntry, mode: normalizedRequestMode })
+		: null;
+
+	const completedOriginList = (
+		stampedAssistant && !withUser.some((entry) => entry?.id === stampedAssistant.id)
+			? [...withUser, stampedAssistant]
+			: withUser
+	).slice(-maxMessages);
+
+	return {
+		appliesToActiveView,
+		nextActiveMessages: appliesToActiveView ? completedOriginList : currentMessages,
+		persistedStorageKey: requestStorageKey,
+		persistedMessages: completedOriginList
+	};
+}
+
+/**
+ * @param {{
+ *   currentActorKey?: string,
+ *   currentLocationStorageKey: string,
+ *   currentLocationHint?: string,
+ *   requestActorKey?: string,
+ *   requestLocationStorageKey: string,
+ *   requestMode: string,
+ *   responseLocationHint?: string
+ * }} options
+ * @returns {{
+ *   appliesToActiveActor: boolean,
+ *   nextActiveLocationHint: string,
+ *   persistedLocationStorageKey: string | null,
+ *   persistedLocationHint: string
+ * }}
+ */
+export function resolveInFlightLocationHint({
+	currentActorKey = '',
+	currentLocationStorageKey,
+	currentLocationHint = '',
+	requestActorKey = '',
+	requestLocationStorageKey,
+	requestMode,
+	responseLocationHint = ''
+}) {
+	const cleanHint = String(responseLocationHint || '').trim();
+	if (!cleanHint || normalizeAssistantMode(requestMode) !== 'discover') {
+		return {
+			appliesToActiveActor: false,
+			nextActiveLocationHint: currentLocationHint,
+			persistedLocationStorageKey: null,
+			persistedLocationHint: ''
+		};
+	}
+	const normalizedRequestActor = String(requestActorKey || '').trim();
+	const normalizedCurrentActor = String(currentActorKey || '').trim();
+	const actorsMatch =
+		normalizedRequestActor || normalizedCurrentActor
+			? normalizedRequestActor === normalizedCurrentActor
+			: true;
+	const appliesToActiveActor =
+		Boolean(requestLocationStorageKey) &&
+		actorsMatch &&
+		currentLocationStorageKey === requestLocationStorageKey;
+
+	return {
+		appliesToActiveActor,
+		nextActiveLocationHint: appliesToActiveActor ? cleanHint : currentLocationHint,
+		persistedLocationStorageKey: requestLocationStorageKey || null,
+		persistedLocationHint: cleanHint
+	};
+}
 
 const REPORT_TEMPLATE_ROUTES = [
 	{ pattern: /\bpass(?:ing)?\b|\blane position\b/i, campaigns: ['01-give-people-space'] },
@@ -304,9 +548,12 @@ export function getAssistantTriggerSuffix(modeMeta) {
 export function getContextualModeDefaults(mode, options = {}) {
 	switch (mode) {
 		case 'learn-library': {
+			const categorySlug = String(options.categorySlug || '').trim();
 			const categoryName = String(options.categoryName || '').trim();
 			return {
 				mode: 'learn-library',
+				...(categorySlug ? { categorySlug } : {}),
+				...(categoryName ? { categoryName } : {}),
 				tabLabel: 'Library guide',
 				buttonBadge: 'Guide',
 				triggerSuffix: ', open 3FP assistant (Library guide)',
@@ -409,6 +656,24 @@ export function getContextualModeDefaults(mode, options = {}) {
 				]
 			};
 		}
+		case 'volunteer-write': {
+			return {
+				mode: 'volunteer-write',
+				tabLabel: 'Volunteer Muse',
+				buttonBadge: 'Event AI',
+				subtitle: 'Co-plan roles, shifts, questions & emails · Preview before applying',
+				placeholder:
+					'We need 20 volunteers for a Saturday morning bike repair clinic with greeting and mechanic shifts…',
+				maxLength: 1200,
+				welcome:
+					'Tell Volunteer Muse your event idea, timing, location, and crew needs. I will prepare a structured event draft you can preview, apply, or undo.',
+				starterPrompts: [
+					'Pop-up bike repair clinic this Saturday from 9am to 1pm with mechanic and check-in shifts',
+					'Neighborhood open-streets festival needing course marshals, info booth crew, and setup volunteers',
+					'Youth bike rodeo and safety workshop with coaching, registration, and equipment shifts'
+				]
+			};
+		}
 		case 'group-site-write': {
 			return {
 				mode: 'group-site-write',
@@ -482,6 +747,8 @@ export function rideDraftFingerprint(payload = {}) {
 		endsAt: String(source.endsAt ?? ''),
 		status: String(source.status ?? ''),
 		hostGroupId: String(source.hostGroupId ?? ''),
+		externalEventUrl: String(source.externalEventUrl ?? ''),
+		externalOrganizerName: String(source.externalOrganizerName ?? ''),
 		contactEmail: String(source.contactEmail ?? ''),
 		contactPhone: String(source.contactPhone ?? ''),
 		startLocationName: String(source.startLocationName ?? ''),
@@ -583,6 +850,167 @@ export function summarizeRideDraft(currentPayload = {}, draft = null) {
 	return lines.slice(0, 10);
 }
 
+/** @param {Record<string, any>} [snapshot] */
+export function volunteerDraftFingerprint(snapshot = {}) {
+	/** @type {Record<string, any>} */
+	const source = snapshot && typeof snapshot === 'object' ? snapshot : {};
+	const meta =
+		source.metadata && typeof source.metadata === 'object'
+			? source.metadata
+			: source.eventDetails && typeof source.eventDetails === 'object'
+				? source.eventDetails
+				: source;
+	const rawOpportunities = Array.isArray(source.opportunities) ? source.opportunities : [];
+	const rawQuestions = Array.isArray(source.custom_questions)
+		? source.custom_questions
+		: Array.isArray(source.customQuestions)
+			? source.customQuestions
+			: [];
+	const rawEmails = Array.isArray(source.emails)
+		? source.emails
+		: Array.isArray(source.eventEmails)
+			? source.eventEmails
+			: [];
+
+	const opportunities = rawOpportunities.map((opp) => ({
+		title: String(opp?.title ?? ''),
+		description: String(opp?.description ?? ''),
+		opportunityType: String(opp?.opportunityType ?? opp?.opportunity_type ?? ''),
+		requiresApproval: Boolean(opp?.requiresApproval ?? opp?.requires_approval),
+		autoConfirmAttendance: Boolean(
+			opp?.autoConfirmAttendance ?? opp?.auto_confirm_attendance ?? true
+		),
+		minVolunteers: String(opp?.minVolunteers ?? opp?.min_volunteers ?? '0'),
+		maxVolunteers: String(opp?.maxVolunteers ?? opp?.max_volunteers ?? ''),
+		waitlistLimit: String(opp?.waitlistLimit ?? opp?.waitlist_limit ?? ''),
+		locationName: String(opp?.locationName ?? opp?.location_name ?? ''),
+		locationNotes: String(opp?.locationNotes ?? opp?.location_notes ?? ''),
+		shifts: Array.isArray(opp?.shifts)
+			? opp.shifts.map((shift) => ({
+					startsAt: String(shift?.startsAt ?? shift?.starts_at ?? ''),
+					endsAt: String(shift?.endsAt ?? shift?.ends_at ?? ''),
+					timezone: String(shift?.timezone ?? ''),
+					capacity: String(shift?.capacity ?? ''),
+					locationName: String(shift?.locationName ?? shift?.location_name ?? ''),
+					locationAddress: String(shift?.locationAddress ?? shift?.location_address ?? ''),
+					notes: String(shift?.notes ?? '')
+				}))
+			: []
+	}));
+
+	const customQuestions = rawQuestions.map((q) => ({
+		label: String(q?.label ?? ''),
+		helpText: String(q?.helpText ?? q?.help_text ?? ''),
+		fieldType: String(q?.fieldType ?? q?.field_type ?? 'text'),
+		isRequired: Boolean(q?.isRequired ?? q?.is_required),
+		optionsRaw: String(q?.optionsRaw ?? (Array.isArray(q?.options) ? q.options.join('\n') : '')),
+		optionDraft: String(q?.optionDraft ?? ''),
+		opportunityId: String(q?.opportunityId ?? q?.opportunity_id ?? '')
+	}));
+
+	const emails = rawEmails
+		.filter(
+			(email) =>
+				email && !email.lastSentAt && !email.last_sent_at && email.emailType !== 'immediate'
+		)
+		.map((email) => ({
+			emailType: String(email?.emailType ?? email?.email_type ?? 'reminder'),
+			sendOffsetMinutes: String(email?.sendOffsetMinutes ?? email?.send_offset_minutes ?? '0'),
+			subject: String(email?.subject ?? ''),
+			body: String(email?.body ?? ''),
+			requireConfirmation: Boolean(email?.requireConfirmation ?? email?.require_confirmation),
+			surveyUrl: String(email?.surveyUrl ?? email?.survey_url ?? '')
+		}));
+
+	return JSON.stringify({
+		title: String(meta?.title ?? ''),
+		slug: String(meta?.slug ?? ''),
+		summary: String(meta?.summary ?? ''),
+		description: String(meta?.description ?? ''),
+		eventTypeSlug: String(meta?.eventTypeSlug ?? meta?.event_type_slug ?? ''),
+		hostGroupId: String(meta?.hostGroupId ?? meta?.host_group_id ?? ''),
+		status: String(meta?.status ?? ''),
+		maxVolunteers: String(meta?.maxVolunteers ?? meta?.max_volunteers ?? ''),
+		requireSignupApproval: Boolean(meta?.requireSignupApproval ?? meta?.require_signup_approval),
+		waitlistEnabled: Boolean(meta?.waitlistEnabled ?? meta?.waitlist_enabled ?? true),
+		eventStart: String(meta?.eventStart ?? meta?.event_start ?? ''),
+		eventEnd: String(meta?.eventEnd ?? meta?.event_end ?? ''),
+		timezone: String(meta?.timezone ?? ''),
+		locationName: String(meta?.locationName ?? meta?.location_name ?? ''),
+		locationAddress: String(meta?.locationAddress ?? meta?.location_address ?? ''),
+		latitude: String(meta?.latitude ?? ''),
+		longitude: String(meta?.longitude ?? ''),
+		contactEmail: String(meta?.contactEmail ?? meta?.contact_email ?? ''),
+		contactPhone: String(meta?.contactPhone ?? meta?.contact_phone ?? ''),
+		opportunities,
+		customQuestions,
+		emails
+	});
+}
+
+/**
+ * @param {Record<string, any>} [currentSnapshot]
+ * @param {Record<string, any> | null} [draft]
+ */
+export function summarizeVolunteerDraft(currentSnapshot = {}, draft = null) {
+	if (!draft || typeof draft !== 'object') return [];
+	const lines = [];
+	const currentMeta =
+		currentSnapshot?.metadata && typeof currentSnapshot.metadata === 'object'
+			? currentSnapshot.metadata
+			: currentSnapshot;
+	const meta = draft.metadata ?? {};
+
+	if (meta.title && meta.title !== currentMeta?.title) {
+		lines.push(`Title: ${meta.title}`);
+	}
+	if (meta.summary && meta.summary !== currentMeta?.summary) {
+		const trimmed = meta.summary.length > 90 ? `${meta.summary.slice(0, 87)}...` : meta.summary;
+		lines.push(`Summary: ${trimmed}`);
+	}
+	if (meta.description && meta.description !== currentMeta?.description) {
+		lines.push('Updated event description');
+	}
+	if (meta.event_start || meta.eventStart) {
+		lines.push(`Starts: ${meta.event_start || meta.eventStart}`);
+	}
+	if (meta.location_name || meta.locationName || meta.location_address || meta.locationAddress) {
+		lines.push(
+			`Location: ${[meta.location_name || meta.locationName, meta.location_address || meta.locationAddress].filter(Boolean).join(' · ')}`
+		);
+	}
+	if (meta.max_volunteers != null || meta.maxVolunteers != null) {
+		lines.push(`Max volunteers: ${meta.max_volunteers ?? meta.maxVolunteers}`);
+	}
+	if (Array.isArray(draft.opportunities) && draft.opportunities.length) {
+		const shiftCount = draft.opportunities.reduce(
+			(sum, opp) => sum + (Array.isArray(opp?.shifts) ? opp.shifts.length : 1),
+			0
+		);
+		const roleNames = draft.opportunities
+			.map((opp) => String(opp?.title || '').trim())
+			.filter(Boolean)
+			.slice(0, 3);
+		lines.push(
+			`Roles & shifts: ${draft.opportunities.length} role${draft.opportunities.length === 1 ? '' : 's'} (${shiftCount} shift${shiftCount === 1 ? '' : 's'})${roleNames.length ? ` — ${roleNames.join(', ')}` : ''}`
+		);
+	}
+	if (Array.isArray(draft.custom_questions) && draft.custom_questions.length) {
+		lines.push(
+			`Signup questions: ${draft.custom_questions.length} question${draft.custom_questions.length === 1 ? '' : 's'}`
+		);
+	}
+	if (Array.isArray(draft.emails) && draft.emails.length) {
+		lines.push(
+			`Scheduled emails: ${draft.emails.length} template${draft.emails.length === 1 ? '' : 's'}`
+		);
+	}
+	if (!lines.length) {
+		lines.push('Prepared volunteer event details ready to merge into your form.');
+	}
+	return lines.slice(0, 10);
+}
+
 /**
  * @param {string} currentFingerprint
  * @param {unknown} baseFingerprint
@@ -625,4 +1053,93 @@ export function verifyAppliedFingerprint(currentFingerprint, appliedFingerprint,
 		};
 	}
 	return { ok: true, conflict: false, error: '' };
+}
+
+/**
+ * @param {{
+ *   mode?: string,
+ *   pathname?: string,
+ *   conversationMessages?: Array<Record<string, any>>,
+ *   pageConfig?: Record<string, any> | null,
+ *   effectiveTopic?: string,
+ *   explicitLearnAction?: string
+ * }} [options]
+ */
+export function buildModeRequestBody({
+	mode = 'discover',
+	pathname = '/',
+	conversationMessages = [],
+	pageConfig = null,
+	effectiveTopic = '',
+	explicitLearnAction = ''
+} = {}) {
+	const activeMode = String(mode || 'discover').trim() || 'discover';
+	const filteredMessages = (Array.isArray(conversationMessages) ? conversationMessages : [])
+		.filter((entry) => {
+			if (!entry || typeof entry !== 'object' || entry.synthetic) return false;
+			const entryMode = String(entry.mode || 'discover').trim() || 'discover';
+			return entryMode === activeMode;
+		})
+		.slice(-20)
+		.map((entry) => ({ role: entry.role, content: entry.content }));
+
+	const base = {
+		mode: activeMode,
+		pathname,
+		messages: filteredMessages
+	};
+
+	if (activeMode === 'learn-library') {
+		const categorySlug = String(pageConfig?.categorySlug || '').trim();
+		const categoryName = String(pageConfig?.categoryName || '').trim();
+		return {
+			...base,
+			...(categorySlug ? { categorySlug } : {}),
+			...(categoryName ? { categoryName } : {})
+		};
+	}
+
+	if (activeMode === 'learn-article') {
+		return {
+			...base,
+			articleSlug: pageConfig?.articleSlug || '',
+			articleId: pageConfig?.articleId || ''
+		};
+	}
+
+	if (activeMode === 'safety-report') {
+		return {
+			...base,
+			topic: effectiveTopic
+		};
+	}
+
+	if (activeMode === 'learn-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			articleId: pageConfig?.articleId || editorContext.articleId || '',
+			learnAction: explicitLearnAction || '',
+			editorContext
+		};
+	}
+
+	if (activeMode === 'ride-write' || activeMode === 'volunteer-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			editorContext
+		};
+	}
+
+	if (activeMode === 'group-site-write') {
+		const editorContext = pageConfig?.getContext?.() ?? {};
+		return {
+			...base,
+			groupSlug: pageConfig?.groupSlug || '',
+			editorContext
+		};
+	}
+
+	return base;
 }
