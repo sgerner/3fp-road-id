@@ -12,6 +12,7 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import {
 		buildAssistantBaseStorageKey,
 		buildAssistantLocationStorageKey,
@@ -845,19 +846,8 @@
 				}
 				return;
 			}
-			/** @type {HTMLElement | null} */
-			let ancestor = target;
-			while (ancestor) {
-				if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
-				ancestor = ancestor.parentElement;
-			}
 			window.history.pushState(window.history.state, '', `#${cleanId}`);
-			target.scrollIntoView({
-				behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-					? 'instant'
-					: 'smooth',
-				block: 'start'
-			});
+			focusScrollTarget(target);
 		});
 	}
 
