@@ -23,7 +23,7 @@ declare
 		'20261202202000',
 		'20261202205000',
 		'20261202213000',
-		'20261202235500'
+		'20261202235823'
 	];
 	applied_migration_versions text[];
 	applied_migration_count bigint;
