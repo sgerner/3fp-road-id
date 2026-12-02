@@ -87,16 +87,71 @@ export function extractRecommendationContext(metadata) {
 	};
 }
 
+export function maskEmailName(value) {
+	const cleaned = safeProfileText(value, MAX_FULL_NAME_LENGTH);
+	if (!cleaned || cleaned.includes('@')) return '';
+	return cleaned;
+}
+
+export function formatRoadIdProfileResponse(roadIdProfile, userId) {
+	if (!roadIdProfile) return null;
+	const hasExplicitName =
+		typeof roadIdProfile.full_name === 'string' && !roadIdProfile.full_name.includes('@');
+	const hasExplicitPhone = typeof roadIdProfile.phone === 'string';
+	return {
+		...roadIdProfile,
+		user_id: roadIdProfile.user_id ?? userId,
+		full_name: hasExplicitName ? safeProfileText(roadIdProfile.full_name, 200) : '',
+		phone: hasExplicitPhone ? safeProfileText(roadIdProfile.phone, 64) : '',
+		has_explicit_name: hasExplicitName,
+		has_explicit_phone: hasExplicitPhone
+	};
+}
+
+export function hasForeignUserTarget(body, userId) {
+	if (!body || typeof body !== 'object') return false;
+	if (body.user_id && String(body.user_id) !== userId) return true;
+	if (body.profile_id && String(body.profile_id) !== userId) return true;
+	if (
+		body.safety &&
+		typeof body.safety === 'object' &&
+		!Array.isArray(body.safety) &&
+		body.safety.user_id &&
+		String(body.safety.user_id) !== userId
+	) {
+		return true;
+	}
+	const contactsList = Array.isArray(body.safety?.emergency_contacts)
+		? body.safety.emergency_contacts
+		: Array.isArray(body.emergency_contacts)
+			? body.emergency_contacts
+			: [];
+	for (const entry of contactsList) {
+		if (
+			entry &&
+			typeof entry === 'object' &&
+			entry.profile_id &&
+			String(entry.profile_id) !== userId
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * @param {Record<string, any> | null | undefined} profileRow
  * @param {Record<string, any> | null} [reconciled]
  */
 export function normalizeProfileShape(profileRow, reconciled = null) {
 	if (!profileRow && !reconciled) return null;
+	const safeFullName = reconciled
+		? reconciled.full_name || null
+		: maskEmailName(profileRow?.full_name) || null;
 	return {
 		id: profileRow?.id ?? null,
 		user_id: profileRow?.user_id ?? null,
-		full_name: (reconciled?.full_name || profileRow?.full_name) ?? null,
+		full_name: safeFullName,
 		avatar_url: profileRow?.avatar_url ?? null,
 		bio: profileRow?.bio ?? null,
 		email: profileRow?.email ?? null,
@@ -207,12 +262,28 @@ export async function saveUnifiedProfileWorkspace({
 	if (!userId) {
 		return { ok: false, status: 401, error: 'Authentication required.' };
 	}
-	if (body.user_id !== undefined && body.user_id !== null && String(body.user_id) !== userId) {
+	if (hasForeignUserTarget(body, userId)) {
 		return { ok: false, status: 403, error: 'You can only update your own profile.' };
 	}
 
 	const trustedServiceClient = serviceSupabase ?? smsServiceClient;
-	const fullName = safeProfileText(body?.full_name ?? body?.fullName, MAX_FULL_NAME_LENGTH);
+	const hasFullNameInput =
+		Object.prototype.hasOwnProperty.call(body, 'full_name') ||
+		Object.prototype.hasOwnProperty.call(body, 'fullName');
+	const hasBioInput = Object.prototype.hasOwnProperty.call(body, 'bio');
+	const hasAvatarInput =
+		Object.prototype.hasOwnProperty.call(body, 'avatar_url') ||
+		Object.prototype.hasOwnProperty.call(body, 'avatarUrl');
+	const hasLocationInput =
+		Object.prototype.hasOwnProperty.call(body, 'location') ||
+		Object.prototype.hasOwnProperty.call(body, 'homeLocation');
+	const hasInterestsInput = Object.prototype.hasOwnProperty.call(body, 'interests');
+	const hasFocusInput =
+		Object.prototype.hasOwnProperty.call(body, 'recommendation_focus') ||
+		Object.prototype.hasOwnProperty.call(body, 'recommendationFocus');
+	const hasRecommendationInput = hasLocationInput || hasInterestsInput || hasFocusInput;
+
+	const fullName = maskEmailName(body?.full_name ?? body?.fullName);
 	const bio = safeProfileText(body?.bio, MAX_BIO_LENGTH);
 	const avatarUrl = safeProfileUrl(body?.avatar_url ?? body?.avatarUrl);
 	const location = safeProfileText(body?.location ?? body?.homeLocation, MAX_LOCATION_LENGTH);
@@ -243,7 +314,7 @@ export async function saveUnifiedProfileWorkspace({
 		[existingResult, safetyState, existingSmsResult] = await Promise.all([
 			supabase
 				.from('profiles')
-				.select('id,email,phone,emergency_contact_name,emergency_contact_phone,metadata')
+				.select(PROFILE_SELECT_COLUMNS)
 				.eq('user_id', userId)
 				.maybeSingle(),
 			loadRiderSafetyState(supabase, userId),
@@ -271,6 +342,8 @@ export async function saveUnifiedProfileWorkspace({
 	}
 
 	const existingSms = existingSmsResult?.data ?? null;
+	const existingSanitizedName = maskEmailName(existingResult.data?.full_name ?? '');
+	const effectiveName = hasFullNameInput ? fullName : existingSanitizedName;
 	const fallbackExistingPhone =
 		normalizeE164PhoneNumber(existingResult.data?.phone ?? '') ||
 		normalizeE164PhoneNumber(safetyState.roadIdProfile?.phone ?? '') ||
@@ -338,21 +411,29 @@ export async function saveUnifiedProfileWorkspace({
 	// Resolve geocoding BEFORE opening the database transaction so external I/O never
 	// runs mid-write, and execute all SMS + safety + contact + profile mutations inside
 	// one atomic PostgreSQL RPC transaction (`public.save_unified_profile_workspace`).
-	const geocoded = location
-		? await geocodeFn(location, { limit: 1, fetchImpl }).catch(() => [])
-		: [];
+	const existingMetadata = normalizeMetadataObject(existingResult.data?.metadata);
+	const existingContext = extractRecommendationContext(existingMetadata);
+	const nextLocation = hasLocationInput ? location : existingContext.location;
+	const geocoded =
+		hasLocationInput && nextLocation
+			? await geocodeFn(nextLocation, { limit: 1, fetchImpl }).catch(() => [])
+			: [];
 	const match = geocoded[0] ?? null;
 	const recommendationContext = {
-		location,
-		home_location: location
-			? {
-					label: safeProfileText(match?.label || location, MAX_LOCATION_LENGTH),
-					latitude: Number.isFinite(match?.latitude) ? match.latitude : null,
-					longitude: Number.isFinite(match?.longitude) ? match.longitude : null
-				}
-			: null,
-		interests,
-		recommendation_focus: recommendationFocus,
+		location: nextLocation,
+		home_location: hasLocationInput
+			? nextLocation
+				? {
+						label: safeProfileText(match?.label || nextLocation, MAX_LOCATION_LENGTH),
+						latitude: Number.isFinite(match?.latitude) ? match.latitude : null,
+						longitude: Number.isFinite(match?.longitude) ? match.longitude : null
+					}
+				: null
+			: nextLocation
+				? existingContext.home_location
+				: null,
+		interests: hasInterestsInput ? interests : existingContext.interests,
+		recommendation_focus: hasFocusInput ? recommendationFocus : existingContext.recommendation_focus,
 		updated_at: new Date().toISOString()
 	};
 
@@ -377,23 +458,39 @@ export async function saveUnifiedProfileWorkspace({
 		};
 	}
 
+	/** @type {Record<string, any>} */
+	const rpcProfilePayload = {
+		has_phone_input: hasPhoneInput,
+		phone: phone || null
+	};
+	if (hasFullNameInput) {
+		rpcProfilePayload.full_name = fullName || null;
+	}
+	if (hasAvatarInput) {
+		rpcProfilePayload.avatar_url = avatarUrl || null;
+	}
+	if (hasBioInput) {
+		rpcProfilePayload.bio = bio || null;
+	}
+	if (hasRecommendationInput || !existingResult.data) {
+		rpcProfilePayload.recommendation_context = recommendationContext;
+	}
+
 	const rpcPayload = {
-		profile: {
-			full_name: fullName || null,
-			avatar_url: avatarUrl || null,
-			bio: bio || null,
-			has_phone_input: hasPhoneInput,
-			phone: phone || null,
-			recommendation_context: recommendationContext
-		},
+		profile: rpcProfilePayload,
 		safety: {
-			effective_name: fullName,
+			effective_name: effectiveName,
 			effective_phone: effectivePhone,
 			allow_blank_identity: isUnifiedSafetySubmit,
 			has_emergency_name: validatedSafety.value.hasEmergencyName,
+			clear_emergency_name: validatedSafety.value.clearEmergencyName,
 			emergency_full_name: validatedSafety.value.emergency_full_name,
 			has_emergency_phone: validatedSafety.value.hasEmergencyPhone,
+			clear_emergency_phone: validatedSafety.value.clearEmergencyPhone,
 			emergency_phone: validatedSafety.value.emergency_phone,
+			has_blood_type: validatedSafety.value.hasBloodType,
+			has_allergies: validatedSafety.value.hasAllergies,
+			has_medication: validatedSafety.value.hasMedication,
 			has_medical_fields: validatedSafety.value.hasMedicalFields,
 			blood_type: validatedSafety.value.blood_type,
 			allergies: validatedSafety.value.allergies,
@@ -449,7 +546,7 @@ export async function saveUnifiedProfileWorkspace({
 		status: 200,
 		profile,
 		context: extractRecommendationContext(profile?.metadata ?? {}),
-		roadIdProfile: savedRoadIdProfile,
+		roadIdProfile: formatRoadIdProfileResponse(savedRoadIdProfile, userId),
 		safetyProfile: {
 			blood_type: reconciled.blood_type,
 			allergies: reconciled.allergies,

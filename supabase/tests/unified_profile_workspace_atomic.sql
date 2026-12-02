@@ -31,8 +31,9 @@ begin
 			'20261124035028',
 			'20261124041500',
 			'20261126000000',
-			'20261128140000',
-			'20261129150000'
+			'20261130220000',
+			'20261202060000',
+			'20261202060100'
 		] then
 			raise exception 'Unexpected migration sequence from 20261121200000 onward: %', (
 				select array_agg(version order by version)
@@ -818,6 +819,52 @@ begin
 	if exists (select 1 from public.emergency_contacts where id = v_contact_drop_id) then
 		raise exception 'Removed emergency contact should have been deleted';
 	end if;
+
+	-- 4c. Intentional blank responder overrides ("") and clear_emergency_* (NULL) persist accurately
+	--     while omitting profile fields preserves existing full_name/bio/avatar_url.
+	v_result := public.save_unified_profile_workspace(
+		v_rider_id,
+		jsonb_build_object(
+			'safety', jsonb_build_object(
+				'effective_name', 'Maya Chen',
+				'effective_phone', '+14805550101',
+				'has_emergency_name', true,
+				'emergency_full_name', '   ',
+				'clear_emergency_phone', true
+			)
+		)
+	);
+	if (v_result -> 'profile' ->> 'full_name') <> 'Maya Chen'
+		or (v_result -> 'profile' ->> 'bio') <> 'Updated commuter bio'
+		or (v_result -> 'road_id_profile' ->> 'full_name') <> ''
+		or (v_result -> 'road_id_profile' -> 'phone') <> 'null'::jsonb then
+		raise exception 'Expected blank emergency name ("") + cleared emergency phone (null) + preserved profile fields: %', v_result;
+	end if;
+
+	-- Subsequent save without responder identity flags preserves "" on full_name and NULL on phone
+	v_result := public.save_unified_profile_workspace(
+		v_rider_id,
+		jsonb_build_object(
+			'profile', jsonb_build_object('full_name', 'Maya Chen')
+		)
+	);
+	if (v_result -> 'road_id_profile' ->> 'full_name') <> ''
+		or (v_result -> 'road_id_profile' -> 'phone') <> 'null'::jsonb then
+		raise exception 'Expected omitted safety flags to preserve "" name override and NULL phone: %', v_result;
+	end if;
+
+	-- Restore Maya L. Chen & +14805550101 for section 5 rollback baseline
+	perform public.save_unified_profile_workspace(
+		v_rider_id,
+		jsonb_build_object(
+			'safety', jsonb_build_object(
+				'has_emergency_name', true,
+				'emergency_full_name', 'Maya L. Chen',
+				'has_emergency_phone', true,
+				'emergency_phone', '+14805550101'
+			)
+		)
+	);
 end $$;
 
 -- 5. Mid-RPC failure on a later table write (public.profiles) rolls back earlier SMS,
@@ -968,6 +1015,17 @@ begin
 		or (select phone from public.road_id_profiles where user_id = v_seed_user_id) <> '+14805550188'
 		or (select full_name from public.road_id_profiles where user_id = v_seed_user_id) <> 'Host Rider' then
 		raise exception 'Expected claim_road_id_code to normalize seed_phone and seed road_id_profiles';
+	end if;
+
+	-- Re-claiming when road_id_profiles has intentional blank override ("") preserves "" while filling NULL
+	update public.road_id_profiles
+	set full_name = '', phone = null
+	where user_id = v_seed_user_id;
+	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_seed_user_id, 'Should Not Overwrite Blank', '(480) 555-0188');
+	if v_claim_res.status <> 'already_owned'
+		or (select full_name from public.road_id_profiles where user_id = v_seed_user_id) <> ''
+		or (select phone from public.road_id_profiles where user_id = v_seed_user_id) <> '+14805550188' then
+		raise exception 'Expected claim_road_id_code to preserve blank full_name ("") while populating NULL phone';
 	end if;
 
 	select * into v_claim_res from public.claim_road_id_code('SEEDBAND904', v_other_id, null, null);

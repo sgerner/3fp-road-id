@@ -261,34 +261,70 @@ function createWorkspaceMockSupabase({
 				}
 
 				// Stage 2: road_id_profiles upsert
-				const effectiveName = String(safetyInput.effective_name ?? '').trim();
-				const effectivePhone = String(safetyInput.effective_phone ?? '').trim();
+				const cleanNonEmailName = (val) => {
+					const trimmed = String(val ?? '').trim();
+					return trimmed && !trimmed.includes('@') ? trimmed : '';
+				};
+				const effectiveName = cleanNonEmailName(safetyInput.effective_name);
+				const hasBlood =
+					typeof safetyInput.has_blood_type === 'boolean'
+						? safetyInput.has_blood_type
+						: Boolean(safetyInput.has_medical_fields);
+				const hasAllergies =
+					typeof safetyInput.has_allergies === 'boolean'
+						? safetyInput.has_allergies
+						: Boolean(safetyInput.has_medical_fields);
+				const hasMedication =
+					typeof safetyInput.has_medication === 'boolean'
+						? safetyInput.has_medication
+						: Boolean(safetyInput.has_medical_fields);
+
 				const nextRoadName = safetyInput.has_emergency_name
-					? String(safetyInput.emergency_full_name ?? '').trim() || effectiveName
-					: safetyInput.allow_blank_identity
-						? effectiveName
-						: effectiveName || String(currentRoadId?.full_name ?? '').trim();
+					? cleanNonEmailName(safetyInput.emergency_full_name)
+					: safetyInput.clear_emergency_name
+						? null
+						: currentRoadId
+							? currentRoadId.full_name === null || currentRoadId.full_name === undefined
+								? null
+								: String(currentRoadId.full_name).includes('@')
+									? effectiveName
+									: String(currentRoadId.full_name).trim() === ''
+										? ''
+										: String(currentRoadId.full_name).trim()
+							: null;
+
 				const nextRoadPhone = safetyInput.has_emergency_phone
-					? String(safetyInput.emergency_phone ?? '').trim() || effectivePhone
-					: safetyInput.allow_blank_identity
-						? effectivePhone
-						: effectivePhone || String(currentRoadId?.phone ?? '').trim();
-				const nextBloodType = safetyInput.has_medical_fields
+					? String(safetyInput.emergency_phone ?? '').trim()
+					: safetyInput.clear_emergency_phone
+						? null
+						: currentRoadId
+							? currentRoadId.phone === null || currentRoadId.phone === undefined
+								? null
+								: String(currentRoadId.phone).trim() === ''
+									? ''
+									: String(currentRoadId.phone).trim()
+							: null;
+
+				const nextBloodType = hasBlood
 					? String(safetyInput.blood_type ?? '').trim()
-					: String(currentRoadId?.blood_type ?? '').trim();
-				const nextAllergies = safetyInput.has_medical_fields
+					: (currentRoadId?.blood_type ?? null);
+				const nextAllergies = hasAllergies
 					? String(safetyInput.allergies ?? '').trim()
-					: String(currentRoadId?.allergies ?? '').trim();
-				const nextMedication = safetyInput.has_medical_fields
+					: (currentRoadId?.allergies ?? null);
+				const nextMedication = hasMedication
 					? String(safetyInput.medication ?? '').trim()
-					: String(currentRoadId?.medication ?? '').trim();
+					: (currentRoadId?.medication ?? null);
 
 				const shouldWriteRoadId =
 					Boolean(currentRoadId) ||
-					Boolean(safetyInput.has_medical_fields) ||
-					Boolean(safetyInput.has_contacts_list) ||
-					Boolean(nextRoadName) ||
-					Boolean(nextRoadPhone);
+					Boolean(safetyInput.has_emergency_name) ||
+					Boolean(safetyInput.clear_emergency_name) ||
+					Boolean(safetyInput.has_emergency_phone) ||
+					Boolean(safetyInput.clear_emergency_phone) ||
+					hasBlood ||
+					hasAllergies ||
+					hasMedication ||
+					Boolean(safetyInput.has_contacts_list);
 
 				let savedRoadId = currentRoadId ? { ...currentRoadId } : null;
 				if (shouldWriteRoadId) {
@@ -371,15 +407,23 @@ function createWorkspaceMockSupabase({
 					currentProfile?.metadata && typeof currentProfile.metadata === 'object'
 						? { ...currentProfile.metadata }
 						: {};
-				if (profileInput.recommendation_context) {
+				if (Object.prototype.hasOwnProperty.call(profileInput, 'recommendation_context')) {
 					baseMeta.recommendation_context = profileInput.recommendation_context;
 				}
+				const hasFullNameKey = Object.prototype.hasOwnProperty.call(profileInput, 'full_name');
+				const hasAvatarKey = Object.prototype.hasOwnProperty.call(profileInput, 'avatar_url');
+				const hasBioKey = Object.prototype.hasOwnProperty.call(profileInput, 'bio');
+				const cleanedProfileName = hasFullNameKey
+					? cleanNonEmailName(profileInput.full_name) || null
+					: (currentProfile?.full_name ?? null);
 				const nextProfile = {
 					id: currentProfile?.id ?? nextId++,
 					user_id: userId,
-					full_name: profileInput.full_name ?? null,
-					avatar_url: profileInput.avatar_url ?? null,
-					bio: profileInput.bio ?? null,
+					full_name: cleanedProfileName,
+					avatar_url: hasAvatarKey
+						? (profileInput.avatar_url ?? null)
+						: (currentProfile?.avatar_url ?? null),
+					bio: hasBioKey ? (profileInput.bio ?? null) : (currentProfile?.bio ?? null),
 					email: currentProfile?.email ?? null,
 					phone: profileInput.has_phone_input
 						? (profileInput.phone ?? null)

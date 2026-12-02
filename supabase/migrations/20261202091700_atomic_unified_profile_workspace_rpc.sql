@@ -64,6 +64,10 @@ declare
 	v_outbox_id uuid;
 
 	-- Profile & safety variables
+	v_ws constant text := E' \t\n\r\f\v';
+	v_has_full_name_input boolean;
+	v_has_avatar_input boolean;
+	v_has_bio_input boolean;
 	v_has_phone_input boolean;
 	v_raw_profile_phone text;
 	v_phone_digits text;
@@ -74,12 +78,17 @@ declare
 	v_effective_phone text;
 	v_allow_blank_identity boolean;
 	v_has_emergency_name boolean;
+	v_clear_emergency_name boolean;
 	v_raw_emergency_name text;
 	v_emergency_full_name text;
 	v_has_emergency_phone boolean;
+	v_clear_emergency_phone boolean;
 	v_raw_emergency_phone text;
 	v_emergency_phone text;
 	v_has_medical_fields boolean;
+	v_has_blood_type boolean;
+	v_has_allergies boolean;
+	v_has_medication boolean;
 	v_has_contacts_list boolean;
 	v_next_road_name text;
 	v_next_road_phone text;
@@ -220,10 +229,17 @@ begin
 		raise exception 'Enter a valid phone number.' using errcode = '22023';
 	end if;
 
-	v_profile_full_name := nullif(left(btrim(coalesce(v_profile_input ->> 'full_name', '')), 120), '');
-	v_profile_bio := nullif(left(btrim(coalesce(v_profile_input ->> 'bio', '')), 600), '');
+	v_has_full_name_input := (v_profile_input ? 'full_name');
+	v_has_bio_input := (v_profile_input ? 'bio');
+	v_has_avatar_input := (v_profile_input ? 'avatar_url');
 
-	v_raw_avatar_url := btrim(coalesce(v_profile_input ->> 'avatar_url', ''));
+	v_profile_full_name := nullif(left(btrim(coalesce(v_profile_input ->> 'full_name', ''), v_ws), 120), '');
+	if v_profile_full_name is not null and position('@' in v_profile_full_name) > 0 then
+		v_profile_full_name := null;
+	end if;
+	v_profile_bio := nullif(left(btrim(coalesce(v_profile_input ->> 'bio', ''), v_ws), 600), '');
+
+	v_raw_avatar_url := btrim(coalesce(v_profile_input ->> 'avatar_url', ''), v_ws);
 	if v_raw_avatar_url <> '' then
 		if length(v_raw_avatar_url) > 2000 or v_raw_avatar_url !~* '^https?://' then
 			raise exception 'Invalid avatar URL.' using errcode = '22023';
@@ -432,10 +448,15 @@ begin
 			'effective_phone',
 			'allow_blank_identity',
 			'has_emergency_name',
+			'clear_emergency_name',
 			'emergency_full_name',
 			'has_emergency_phone',
+			'clear_emergency_phone',
 			'emergency_phone',
 			'has_medical_fields',
+			'has_blood_type',
+			'has_allergies',
+			'has_medication',
 			'blood_type',
 			'allergies',
 			'medication',
@@ -453,13 +474,33 @@ begin
 		and jsonb_typeof(v_safety_input -> 'has_emergency_name') not in ('boolean', 'null') then
 		raise exception 'Invalid has_emergency_name flag.' using errcode = '22023';
 	end if;
+	if (v_safety_input ? 'clear_emergency_name')
+		and jsonb_typeof(v_safety_input -> 'clear_emergency_name') not in ('boolean', 'null') then
+		raise exception 'Invalid clear_emergency_name flag.' using errcode = '22023';
+	end if;
 	if (v_safety_input ? 'has_emergency_phone')
 		and jsonb_typeof(v_safety_input -> 'has_emergency_phone') not in ('boolean', 'null') then
 		raise exception 'Invalid has_emergency_phone flag.' using errcode = '22023';
 	end if;
+	if (v_safety_input ? 'clear_emergency_phone')
+		and jsonb_typeof(v_safety_input -> 'clear_emergency_phone') not in ('boolean', 'null') then
+		raise exception 'Invalid clear_emergency_phone flag.' using errcode = '22023';
+	end if;
 	if (v_safety_input ? 'has_medical_fields')
 		and jsonb_typeof(v_safety_input -> 'has_medical_fields') not in ('boolean', 'null') then
 		raise exception 'Invalid has_medical_fields flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_blood_type')
+		and jsonb_typeof(v_safety_input -> 'has_blood_type') not in ('boolean', 'null') then
+		raise exception 'Invalid has_blood_type flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_allergies')
+		and jsonb_typeof(v_safety_input -> 'has_allergies') not in ('boolean', 'null') then
+		raise exception 'Invalid has_allergies flag.' using errcode = '22023';
+	end if;
+	if (v_safety_input ? 'has_medication')
+		and jsonb_typeof(v_safety_input -> 'has_medication') not in ('boolean', 'null') then
+		raise exception 'Invalid has_medication flag.' using errcode = '22023';
 	end if;
 	if (v_safety_input ? 'has_contacts_list')
 		and jsonb_typeof(v_safety_input -> 'has_contacts_list') not in ('boolean', 'null') then
@@ -495,28 +536,48 @@ begin
 	end if;
 
 	if (v_safety_input ? 'effective_name')
-		and length(btrim(coalesce(v_safety_input ->> 'effective_name', ''))) > 200 then
+		and length(btrim(coalesce(v_safety_input ->> 'effective_name', ''), v_ws)) > 200 then
 		raise exception 'Emergency name is too long.' using errcode = '22023';
 	end if;
 
 	v_allow_blank_identity := coalesce((v_safety_input ->> 'allow_blank_identity')::boolean, false);
 	v_has_emergency_name := coalesce((v_safety_input ->> 'has_emergency_name')::boolean, false);
+	v_clear_emergency_name := coalesce((v_safety_input ->> 'clear_emergency_name')::boolean, false);
 	v_has_emergency_phone := coalesce((v_safety_input ->> 'has_emergency_phone')::boolean, false);
+	v_clear_emergency_phone := coalesce((v_safety_input ->> 'clear_emergency_phone')::boolean, false);
 	v_has_medical_fields := coalesce((v_safety_input ->> 'has_medical_fields')::boolean, false);
+	v_has_blood_type := coalesce(
+		(v_safety_input ->> 'has_blood_type')::boolean,
+		v_has_medical_fields and (v_safety_input ? 'blood_type'),
+		false
+	);
+	v_has_allergies := coalesce(
+		(v_safety_input ->> 'has_allergies')::boolean,
+		v_has_medical_fields and (v_safety_input ? 'allergies'),
+		false
+	);
+	v_has_medication := coalesce(
+		(v_safety_input ->> 'has_medication')::boolean,
+		v_has_medical_fields and (v_safety_input ? 'medication'),
+		false
+	);
 	v_has_contacts_list := coalesce((v_safety_input ->> 'has_contacts_list')::boolean, false);
 
 	v_emergency_full_name := '';
 	if v_has_emergency_name then
-		v_raw_emergency_name := btrim(coalesce(v_safety_input ->> 'emergency_full_name', ''));
+		v_raw_emergency_name := btrim(coalesce(v_safety_input ->> 'emergency_full_name', ''), v_ws);
 		if length(v_raw_emergency_name) > 200 then
 			raise exception 'Emergency name is too long.' using errcode = '22023';
 		end if;
-		v_emergency_full_name := v_raw_emergency_name;
+		v_emergency_full_name := case
+			when position('@' in v_raw_emergency_name) > 0 then ''
+			else v_raw_emergency_name
+		end;
 	end if;
 
 	v_emergency_phone := '';
 	if v_has_emergency_phone then
-		v_raw_emergency_phone := btrim(coalesce(v_safety_input ->> 'emergency_phone', ''));
+		v_raw_emergency_phone := btrim(coalesce(v_safety_input ->> 'emergency_phone', ''), v_ws);
 		if length(v_raw_emergency_phone) > 64 then
 			raise exception 'Emergency card phone number is too long.' using errcode = '22023';
 		end if;
@@ -545,24 +606,30 @@ begin
 		end if;
 	end if;
 
-	if v_has_medical_fields then
-		v_next_blood_type := btrim(coalesce(v_safety_input ->> 'blood_type', ''));
+	if v_has_blood_type then
+		v_next_blood_type := btrim(coalesce(v_safety_input ->> 'blood_type', ''), v_ws);
 		if v_next_blood_type not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
 			raise exception 'Select a valid blood type.' using errcode = '22023';
 		end if;
-		if length(btrim(coalesce(v_safety_input ->> 'allergies', ''))) > 2000 then
+	end if;
+
+	if v_has_allergies then
+		if length(btrim(coalesce(v_safety_input ->> 'allergies', ''), v_ws)) > 2000 then
 			raise exception 'Allergies text is too long.' using errcode = '22023';
 		end if;
-		if length(btrim(coalesce(v_safety_input ->> 'medication', ''))) > 2000 then
+		v_next_allergies := left(btrim(coalesce(v_safety_input ->> 'allergies', ''), v_ws), 2000);
+	end if;
+
+	if v_has_medication then
+		if length(btrim(coalesce(v_safety_input ->> 'medication', ''), v_ws)) > 2000 then
 			raise exception 'Medication text is too long.' using errcode = '22023';
 		end if;
-		v_next_allergies := left(btrim(coalesce(v_safety_input ->> 'allergies', '')), 2000);
-		v_raw_medication := left(btrim(coalesce(v_safety_input ->> 'medication', '')), 2000);
+		v_raw_medication := left(btrim(coalesce(v_safety_input ->> 'medication', ''), v_ws), 2000);
 		v_med_tokens := '{}'::text[];
 		if v_raw_medication <> '' then
 			foreach v_med_token in array string_to_array(v_raw_medication, ',')
 			loop
-				v_med_token := btrim(v_med_token);
+				v_med_token := btrim(v_med_token, v_ws);
 				if v_med_token = '' then
 					continue;
 				end if;
@@ -1271,35 +1338,48 @@ begin
 		);
 	end if;
 
-	v_next_road_name := coalesce(
-		case
-			when v_has_emergency_name then coalesce(nullif(v_emergency_full_name, ''), v_effective_name)
-			when v_allow_blank_identity then v_effective_name
-			else coalesce(nullif(v_effective_name, ''), left(btrim(coalesce(v_current_road_id.full_name, '')), 200))
-		end,
-		''
-	);
-	v_next_road_phone := coalesce(
-		case
-			when v_has_emergency_phone then coalesce(nullif(v_emergency_phone, ''), v_effective_phone)
-			when v_allow_blank_identity then v_effective_phone
-			else coalesce(nullif(v_effective_phone, ''), left(btrim(coalesce(v_current_road_id.phone, '')), 64))
-		end,
-		''
-	);
+	v_next_road_name := case
+		when v_has_emergency_name then v_emergency_full_name
+		when v_clear_emergency_name then null
+		when v_has_current_road_id then v_current_road_id.full_name
+		else null
+	end;
+	v_next_road_phone := case
+		when v_has_emergency_phone then v_emergency_phone
+		when v_clear_emergency_phone then null
+		when v_has_current_road_id then v_current_road_id.phone
+		else null
+	end;
 
-	if not v_has_medical_fields then
-		v_next_blood_type := left(btrim(coalesce(v_current_road_id.blood_type, '')), 64);
-		v_next_allergies := left(btrim(coalesce(v_current_road_id.allergies, '')), 2000);
-		v_next_medication := left(btrim(coalesce(v_current_road_id.medication, '')), 2000);
+	if not v_has_blood_type then
+		v_next_blood_type := case
+			when v_has_current_road_id then v_current_road_id.blood_type
+			else null
+		end;
+	end if;
+	if not v_has_allergies then
+		v_next_allergies := case
+			when v_has_current_road_id then v_current_road_id.allergies
+			else null
+		end;
+	end if;
+	if not v_has_medication then
+		v_next_medication := case
+			when v_has_current_road_id then v_current_road_id.medication
+			else null
+		end;
 	end if;
 
 	v_should_write_road_id := (
 		v_has_current_road_id
-		or v_has_medical_fields
-		or v_has_contacts_list
-		or v_next_road_name <> ''
-		or v_next_road_phone <> ''
+		or v_has_emergency_name
+		or v_clear_emergency_name
+		or v_has_emergency_phone
+		or v_clear_emergency_phone
+		or v_has_blood_type
+		or v_has_allergies
+		or v_has_medication
+		or (v_has_contacts_list and jsonb_array_length(v_validated_contacts) > 0)
 	);
 
 	if v_should_write_road_id then
@@ -1431,9 +1511,9 @@ begin
 	if v_has_current_profile then
 		update public.profiles p
 		set
-			full_name = v_profile_full_name,
-			avatar_url = v_profile_avatar_url,
-			bio = v_profile_bio,
+			full_name = case when v_has_full_name_input then v_profile_full_name else p.full_name end,
+			avatar_url = case when v_has_avatar_input then v_profile_avatar_url else p.avatar_url end,
+			bio = case when v_has_bio_input then v_profile_bio else p.bio end,
 			metadata = v_next_metadata,
 			phone = case when v_has_phone_input then v_profile_phone else p.phone end,
 			emergency_contact_name = case when v_has_contacts_list then v_primary_contact_name else p.emergency_contact_name end,
@@ -1538,10 +1618,11 @@ security definer
 set search_path = public, pg_temp
 as $function$
 declare
+	v_ws constant text := E' \t\n\r\f\v';
 	v_caller_role text := coalesce(nullif((select auth.role()), ''), current_user);
-	v_code text := btrim(coalesce(target_code, ''));
-	v_raw_seed_name text := btrim(coalesce(seed_full_name, ''));
-	v_raw_seed_phone text := btrim(coalesce(seed_phone, ''));
+	v_code text := btrim(coalesce(target_code, ''), v_ws);
+	v_raw_seed_name text := btrim(coalesce(seed_full_name, ''), v_ws);
+	v_raw_seed_phone text := btrim(coalesce(seed_phone, ''), v_ws);
 	v_seed_digits text;
 	v_normalized_seed_phone text := null;
 	v_qr record;
@@ -1612,30 +1693,48 @@ begin
 	end if;
 
 	select
-		nullif(left(btrim(p.full_name), 200), ''),
+		case
+			when position('@' in coalesce(p.full_name, '')) > 0 then null
+			else nullif(left(btrim(p.full_name, v_ws), 200), '')
+		end,
 		case
 			when p.phone is not null
-				and btrim(p.phone) <> ''
-				and char_length(btrim(p.phone)) <= 64
-				and btrim(p.phone) ~ '^[+0-9().\-\s]+$'
-				and position('+' in substr(btrim(p.phone), 2)) = 0
+				and btrim(p.phone, v_ws) <> ''
+				and char_length(btrim(p.phone, v_ws)) <= 64
+				and btrim(p.phone, v_ws) ~ '^[+0-9().\-\s]+$'
+				and position('+' in substr(btrim(p.phone, v_ws), 2)) = 0
 				and char_length(regexp_replace(p.phone, '\D', '', 'g')) between 7 and 15
-				then btrim(p.phone)
+				then btrim(p.phone, v_ws)
 			else null
 		end
 	into v_profile_name, v_profile_phone
 	from public.profiles p
 	where p.user_id = claimant_user_id;
 
-	v_profile_name := coalesce(nullif(v_raw_seed_name, ''), v_profile_name);
+	v_profile_name := coalesce(
+		case
+			when position('@' in v_raw_seed_name) > 0 then null
+			else nullif(v_raw_seed_name, '')
+		end,
+		v_profile_name
+	);
 	v_profile_phone := coalesce(v_normalized_seed_phone, v_profile_phone);
 
 	insert into public.road_id_profiles (user_id, full_name, phone)
 	values (claimant_user_id, v_profile_name, v_profile_phone)
 	on conflict (user_id) do update
 	set
-		full_name = coalesce(nullif(btrim(public.road_id_profiles.full_name), ''), excluded.full_name),
-		phone = coalesce(nullif(btrim(public.road_id_profiles.phone), ''), excluded.phone);
+		full_name = case
+			when public.road_id_profiles.full_name is null then excluded.full_name
+			when position('@' in public.road_id_profiles.full_name) > 0 then coalesce(excluded.full_name, '')
+			when btrim(public.road_id_profiles.full_name, v_ws) = '' then ''
+			else public.road_id_profiles.full_name
+		end,
+		phone = case
+			when public.road_id_profiles.phone is null then excluded.phone
+			when btrim(public.road_id_profiles.phone, v_ws) = '' then ''
+			else public.road_id_profiles.phone
+		end;
 
 	if v_qr.profile_id = claimant_user_id then
 		return query select 'already_owned'::text, v_qr.code, claimant_user_id;
@@ -1794,10 +1893,12 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $function$
+declare
+	v_ws constant text := E' \t\n\r\f\v';
 begin
 	if tg_op = 'INSERT' or new.blood_type is distinct from old.blood_type then
 		if new.blood_type is not null
-			and btrim(new.blood_type) not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
+			and btrim(new.blood_type, v_ws) not in ('', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-') then
 			raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_blood_type_check"'
 				using errcode = '23514',
 					constraint = 'road_id_profiles_blood_type_check',
@@ -1808,11 +1909,11 @@ begin
 
 	if tg_op = 'INSERT' or new.phone is distinct from old.phone then
 		if new.phone is not null
-			and btrim(new.phone) <> ''
+			and btrim(new.phone, v_ws) <> ''
 			and not (
 				char_length(new.phone) <= 64
 				and new.phone ~ '^[+0-9().\-\s]+$'
-				and position('+' in substr(btrim(new.phone), 2)) = 0
+				and position('+' in substr(btrim(new.phone, v_ws), 2)) = 0
 				and char_length(regexp_replace(new.phone, '\D', '', 'g')) between 7 and 15
 			) then
 			raise exception 'new row for relation "road_id_profiles" violates check constraint "road_id_profiles_phone_format_check"'

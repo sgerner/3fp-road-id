@@ -211,7 +211,7 @@ test(
 				grant all on all tables in schema public to service_role;
 				grant all on all sequences in schema public to service_role;
 
-				${fs.readFileSync('supabase/migrations/20261129150000_atomic_unified_profile_workspace_rpc.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202060100_atomic_unified_profile_workspace_rpc.sql', 'utf8')}
 				`
 			);
 
@@ -828,7 +828,7 @@ test(
 				grant update (full_name, avatar_url, bio, metadata, phone, emergency_contact_name, emergency_contact_phone)
 					on table public.profiles to authenticated;
 
-				${fs.readFileSync('supabase/migrations/20261128140000_fix_profile_write_policy_recursion.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202060000_fix_profile_write_policy_recursion.sql', 'utf8')}
 
 				create policy profiles_select_volunteer_managed on public.profiles
 					for select to authenticated
@@ -1046,8 +1046,9 @@ test(
 				'20261124035028',
 				'20261124041500',
 				'20261126000000',
-				'20261128140000',
-				'20261129150000'
+				'20261130220000',
+				'20261202060000',
+				'20261202060100'
 			]);
 		}
 		assert.equal(catalogCheck.rpc_anon_exec, false);

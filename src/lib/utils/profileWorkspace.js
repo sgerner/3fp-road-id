@@ -65,6 +65,114 @@ export function shouldEnableEmergencyIdentityOverride({
 }
 
 /**
+ * Masks email-valued strings so private addresses never surface as rider display
+ * or responder names.
+ * @param {any} value
+ * @param {any} [email]
+ * @returns {string}
+ */
+export function sanitizeAccountDisplayName(value, email = '') {
+	const trimmed = String(value ?? '').trim();
+	if (!trimmed) return '';
+	const normalizedEmail = String(email ?? '')
+		.trim()
+		.toLowerCase();
+	if ((normalizedEmail && trimmed.toLowerCase() === normalizedEmail) || trimmed.includes('@')) {
+		return '';
+	}
+	return trimmed;
+}
+
+/**
+ * Resolves Emergency ID responder name/phone values and override flags from account
+ * and Road ID records, keeping custom overrides and empty/whitespace-only explicit
+ * clears intact while letting unset (null) or matching fields inherit from the account profile.
+ * @param {Record<string, any> | null | undefined} roadId
+ * @param {Record<string, any> | null | undefined} accountProfile
+ * @param {Record<string, any> | null | undefined} [userObj]
+ */
+export function resolveEmergencyIdentityState(roadId, accountProfile, userObj = null) {
+	const accountName = sanitizeAccountDisplayName(
+		accountProfile?.full_name ?? userObj?.user_metadata?.full_name ?? '',
+		userObj?.email
+	);
+	const rawRoadName = roadId?.full_name;
+	const hasExplicitName =
+		roadId != null &&
+		(typeof roadId.has_explicit_name === 'boolean'
+			? roadId.has_explicit_name
+			: typeof rawRoadName === 'string' && !rawRoadName.includes('@'));
+	const sanitizedRoadName = sanitizeAccountDisplayName(rawRoadName, userObj?.email);
+	const isExplicitBlankName =
+		hasExplicitName && typeof rawRoadName === 'string' && rawRoadName.trim() === '';
+	const nameOverridden =
+		isExplicitBlankName ||
+		hasDistinctOverrideValue(accountName, sanitizedRoadName, { isPhone: false });
+	const resolvedName = isExplicitBlankName ? '' : sanitizedRoadName || accountName;
+
+	const rawRoadPhone = roadId?.phone;
+	const trimmedRoadPhone = typeof rawRoadPhone === 'string' ? rawRoadPhone.trim() : '';
+	const hasExplicitPhone =
+		roadId != null &&
+		(typeof roadId.has_explicit_phone === 'boolean'
+			? roadId.has_explicit_phone
+			: typeof rawRoadPhone === 'string');
+	const isExplicitBlankPhone = hasExplicitPhone && trimmedRoadPhone === '';
+	const phoneOverridden =
+		isExplicitBlankPhone ||
+		hasDistinctOverrideValue(accountProfile?.phone ?? '', trimmedRoadPhone, { isPhone: true });
+	const resolvedPhone = isExplicitBlankPhone
+		? ''
+		: formatPhoneNumber(trimmedRoadPhone || accountProfile?.phone || '');
+
+	return {
+		accountName,
+		emergencyFullName: resolvedName,
+		emergencyPhone: resolvedPhone,
+		emergencyNameOverridden: nameOverridden,
+		emergencyPhoneOverridden: phoneOverridden,
+		hasExplicitSavedName: hasExplicitName,
+		hasExplicitSavedPhone: hasExplicitPhone
+	};
+}
+
+/**
+ * @param {Record<string, any>} [state]
+ */
+function normalizeEmergencyOverrideDraft(state = {}) {
+	const hasGranularFlags =
+		typeof state.emergencyNameOverridden === 'boolean' ||
+		typeof state.emergencyPhoneOverridden === 'boolean';
+	const emergencyNameOverridden = hasGranularFlags
+		? Boolean(state.emergencyNameOverridden)
+		: Boolean(state.emergencyIdentityOverridden);
+	const emergencyPhoneOverridden = hasGranularFlags
+		? Boolean(state.emergencyPhoneOverridden)
+		: Boolean(state.emergencyIdentityOverridden);
+	const emergencyIdentityOverridden = emergencyNameOverridden || emergencyPhoneOverridden;
+	const hasEmergencyFullName = Object.prototype.hasOwnProperty.call(state, 'emergencyFullName');
+	const hasEmergencyPhone = Object.prototype.hasOwnProperty.call(state, 'emergencyPhone');
+	const emergencyFullName = hasEmergencyFullName
+		? String(state.emergencyFullName ?? '')
+		: String(state.overrideEmergencyName ?? '');
+	const emergencyPhone = hasEmergencyPhone
+		? String(state.emergencyPhone ?? '')
+		: String(state.overrideEmergencyPhone ?? '');
+
+	return {
+		emergencyNameOverridden,
+		emergencyPhoneOverridden,
+		emergencyIdentityOverridden,
+		emergencyFullName,
+		emergencyPhone,
+		overrideEmergencyName: emergencyFullName,
+		overrideEmergencyPhone: emergencyPhone,
+		hasExplicitSavedName: Boolean(state.hasExplicitSavedName),
+		hasExplicitSavedPhone: Boolean(state.hasExplicitSavedPhone)
+	};
+}
+
+/**
  * @param {{
  *   primaryPhone?: any,
  *   smsPhone?: any
@@ -280,6 +388,10 @@ export function inspectContactDraft(draft) {
  *     bike_valet_messages?: boolean
  *   },
  *   emergencyIdentityOverridden?: boolean,
+ *   emergencyNameOverridden?: boolean,
+ *   emergencyPhoneOverridden?: boolean,
+ *   emergencyFullName?: string,
+ *   emergencyPhone?: string,
  *   overrideEmergencyName?: string,
  *   overrideEmergencyPhone?: string,
  *   emergencyContacts?: Array<{ id?: any, contact_name?: string, contact_phone?: string, contact_relationship?: string }>,
@@ -351,8 +463,9 @@ export function validateUnifiedProfileForm(state = {}) {
 		};
 	}
 
-	if (state.emergencyIdentityOverridden) {
-		const rawOverridePhone = String(state.overrideEmergencyPhone ?? '').trim();
+	const emergencyState = normalizeEmergencyOverrideDraft(state);
+	if (emergencyState.emergencyPhoneOverridden) {
+		const rawOverridePhone = emergencyState.emergencyPhone.trim();
 		if (rawOverridePhone && normalizePhoneNumber(rawOverridePhone).length < 7) {
 			return {
 				ok: false,
@@ -363,10 +476,16 @@ export function validateUnifiedProfileForm(state = {}) {
 	}
 
 	const contacts = Array.isArray(state.emergencyContacts) ? state.emergencyContacts : [];
+	let activeContactsCount = 0;
 	for (let i = 0; i < contacts.length; i += 1) {
 		const entry = contacts[i];
 		const cName = String(entry?.contact_name ?? '').trim();
 		const cPhone = String(entry?.contact_phone ?? '').trim();
+		const cRel = String(entry?.contact_relationship ?? '').trim();
+		if (!cName && !cPhone && !cRel) {
+			continue;
+		}
+		activeContactsCount += 1;
 		if (!cName) {
 			const msg = `Enter a name for Emergency Contact #${i + 1}, or remove that contact.`;
 			return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
@@ -387,7 +506,7 @@ export function validateUnifiedProfileForm(state = {}) {
 		};
 	}
 
-	if (contacts.length + (draftCheck.isComplete ? 1 : 0) > 10) {
+	if (activeContactsCount + (draftCheck.isComplete ? 1 : 0) > 10) {
 		const msg = 'You can save up to 10 emergency contacts.';
 		return { ok: false, error: msg, contactError: msg, targetTab: 'road-id' };
 	}
@@ -547,6 +666,8 @@ export function serializeProfileWorkspaceDraft(state = {}) {
 		contact_relationship: String(state.newContact?.contact_relationship ?? '').trim()
 	};
 
+	const emergencyState = normalizeEmergencyOverrideDraft(state);
+
 	return JSON.stringify({
 		fullName: String(state.fullName ?? '').trim(),
 		phone: formatPhoneNumber(String(state.phone ?? '').trim()),
@@ -563,12 +684,14 @@ export function serializeProfileWorkspaceDraft(state = {}) {
 		smsVolunteerReminders: Boolean(state.smsVolunteerReminders),
 		smsAdminMessages: Boolean(state.smsAdminMessages),
 		smsBikeValetMessages: Boolean(state.smsBikeValetMessages),
-		emergencyIdentityOverridden: Boolean(state.emergencyIdentityOverridden),
-		overrideEmergencyName: state.emergencyIdentityOverridden
-			? String(state.overrideEmergencyName ?? '').trim()
+		emergencyNameOverridden: emergencyState.emergencyNameOverridden,
+		emergencyPhoneOverridden: emergencyState.emergencyPhoneOverridden,
+		emergencyIdentityOverridden: emergencyState.emergencyIdentityOverridden,
+		overrideEmergencyName: emergencyState.emergencyNameOverridden
+			? emergencyState.emergencyFullName.trim()
 			: '',
-		overrideEmergencyPhone: state.emergencyIdentityOverridden
-			? formatPhoneNumber(String(state.overrideEmergencyPhone ?? '').trim())
+		overrideEmergencyPhone: emergencyState.emergencyPhoneOverridden
+			? formatPhoneNumber(emergencyState.emergencyPhone.trim())
 			: '',
 		emergencyBloodType: String(state.emergencyBloodType ?? '').trim(),
 		emergencyAllergies: splitCommaItems(state.emergencyAllergies ?? '').join(', '),
@@ -590,6 +713,7 @@ export function serializeProfileWorkspaceDraft(state = {}) {
  * @param {Record<string, any>} [state]
  */
 export function cloneProfileWorkspaceDraft(state = {}) {
+	const emergencyState = normalizeEmergencyOverrideDraft(state);
 	return {
 		fullName: String(state.fullName ?? ''),
 		phone: String(state.phone ?? ''),
@@ -616,9 +740,15 @@ export function cloneProfileWorkspaceDraft(state = {}) {
 			admin_messages: Boolean(state.baselineSmsCategories?.admin_messages),
 			bike_valet_messages: Boolean(state.baselineSmsCategories?.bike_valet_messages)
 		},
-		emergencyIdentityOverridden: Boolean(state.emergencyIdentityOverridden),
-		overrideEmergencyName: String(state.overrideEmergencyName ?? ''),
-		overrideEmergencyPhone: String(state.overrideEmergencyPhone ?? ''),
+		emergencyNameOverridden: emergencyState.emergencyNameOverridden,
+		emergencyPhoneOverridden: emergencyState.emergencyPhoneOverridden,
+		emergencyIdentityOverridden: emergencyState.emergencyIdentityOverridden,
+		emergencyFullName: emergencyState.emergencyFullName,
+		emergencyPhone: emergencyState.emergencyPhone,
+		overrideEmergencyName: emergencyState.overrideEmergencyName,
+		overrideEmergencyPhone: emergencyState.overrideEmergencyPhone,
+		hasExplicitSavedName: emergencyState.hasExplicitSavedName,
+		hasExplicitSavedPhone: emergencyState.hasExplicitSavedPhone,
 		emergencyBloodType: String(state.emergencyBloodType ?? ''),
 		emergencyAllergies: String(state.emergencyAllergies ?? ''),
 		emergencyMedication: String(state.emergencyMedication ?? ''),
@@ -663,7 +793,7 @@ export function reconcileProfileSaveResponse({
 	const live = cloneProfileWorkspaceDraft(liveDraft);
 	const savedProfile = payload?.profile ?? null;
 
-	const savedFullName = savedProfile?.full_name ?? submitted.fullName;
+	const savedFullName = sanitizeAccountDisplayName(savedProfile?.full_name ?? submitted.fullName);
 	const savedPhone = savedProfile
 		? formatPhoneNumber(savedProfile.phone ?? '')
 		: formatPhoneNumber(submitted.phone);
@@ -672,27 +802,40 @@ export function reconcileProfileSaveResponse({
 
 	const hasRoadIdKey =
 		Boolean(payload) && Object.prototype.hasOwnProperty.call(payload, 'roadIdProfile');
-	let savedEmergencyOverridden = submitted.emergencyIdentityOverridden;
-	let savedOverrideEmergencyName = submitted.overrideEmergencyName;
-	let savedOverrideEmergencyPhone = submitted.overrideEmergencyPhone;
+	let savedEmergencyNameOverridden = submitted.emergencyNameOverridden;
+	let savedEmergencyPhoneOverridden = submitted.emergencyPhoneOverridden;
+	let savedEmergencyFullName = submitted.emergencyNameOverridden
+		? submitted.emergencyFullName
+		: savedFullName;
+	let savedEmergencyPhone = submitted.emergencyPhoneOverridden
+		? formatPhoneNumber(submitted.emergencyPhone)
+		: savedPhone;
+	let savedHasExplicitName = submitted.hasExplicitSavedName;
+	let savedHasExplicitPhone = submitted.hasExplicitSavedPhone;
+
 	if (payload?.roadIdProfile) {
-		savedEmergencyOverridden = shouldEnableEmergencyIdentityOverride({
-			primaryName: savedFullName,
-			primaryPhone: savedPhone,
-			roadIdName: payload.roadIdProfile.full_name ?? '',
-			roadIdPhone: payload.roadIdProfile.phone ?? ''
-		});
-		savedOverrideEmergencyName = savedEmergencyOverridden
-			? String(payload.roadIdProfile.full_name || savedFullName).trim()
-			: '';
-		savedOverrideEmergencyPhone = savedEmergencyOverridden
-			? formatPhoneNumber(payload.roadIdProfile.phone || savedPhone)
-			: '';
+		const resolvedSavedEmergency = resolveEmergencyIdentityState(
+			payload.roadIdProfile,
+			{ full_name: savedFullName, phone: savedPhone },
+			null
+		);
+		savedEmergencyNameOverridden = resolvedSavedEmergency.emergencyNameOverridden;
+		savedEmergencyPhoneOverridden = resolvedSavedEmergency.emergencyPhoneOverridden;
+		savedEmergencyFullName = resolvedSavedEmergency.emergencyFullName;
+		savedEmergencyPhone = resolvedSavedEmergency.emergencyPhone;
+		savedHasExplicitName = resolvedSavedEmergency.hasExplicitSavedName;
+		savedHasExplicitPhone = resolvedSavedEmergency.hasExplicitSavedPhone;
 	} else if (hasRoadIdKey) {
-		savedEmergencyOverridden = false;
-		savedOverrideEmergencyName = '';
-		savedOverrideEmergencyPhone = '';
+		savedEmergencyNameOverridden = false;
+		savedEmergencyPhoneOverridden = false;
+		savedEmergencyFullName = savedFullName;
+		savedEmergencyPhone = savedPhone;
+		savedHasExplicitName = false;
+		savedHasExplicitPhone = false;
 	}
+	const savedEmergencyOverridden = savedEmergencyNameOverridden || savedEmergencyPhoneOverridden;
+	const savedOverrideEmergencyName = savedEmergencyNameOverridden ? savedEmergencyFullName : '';
+	const savedOverrideEmergencyPhone = savedEmergencyPhoneOverridden ? savedEmergencyPhone : '';
 
 	const savedBloodType = payload?.safetyProfile
 		? String(payload.safetyProfile.blood_type ?? '')
@@ -706,12 +849,19 @@ export function reconcileProfileSaveResponse({
 
 	const submittedNewContactCheck = inspectContactDraft(submitted.newContact);
 	const fallbackSavedContacts = [
-		...submitted.emergencyContacts.map((contact) => ({
-			id: contact.id ?? null,
-			contact_name: contact.contact_name ?? '',
-			contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
-			contact_relationship: contact.contact_relationship ?? ''
-		})),
+		...submitted.emergencyContacts
+			.filter(
+				(contact) =>
+					String(contact?.contact_name ?? '').trim() ||
+					String(contact?.contact_phone ?? '').trim() ||
+					String(contact?.contact_relationship ?? '').trim()
+			)
+			.map((contact) => ({
+				id: contact.id ?? null,
+				contact_name: contact.contact_name ?? '',
+				contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
+				contact_relationship: contact.contact_relationship ?? ''
+			})),
 		...(submittedNewContactCheck.isComplete
 			? [
 					{
@@ -805,9 +955,15 @@ export function reconcileProfileSaveResponse({
 		smsAdminMessages: savedSmsAdminMessages,
 		smsBikeValetMessages: savedSmsBikeValetMessages,
 		baselineSmsCategories: savedBaselineSmsCategories,
+		emergencyNameOverridden: savedEmergencyNameOverridden,
+		emergencyPhoneOverridden: savedEmergencyPhoneOverridden,
 		emergencyIdentityOverridden: savedEmergencyOverridden,
+		emergencyFullName: savedEmergencyFullName,
+		emergencyPhone: savedEmergencyPhone,
 		overrideEmergencyName: savedOverrideEmergencyName,
 		overrideEmergencyPhone: savedOverrideEmergencyPhone,
+		hasExplicitSavedName: savedHasExplicitName,
+		hasExplicitSavedPhone: savedHasExplicitPhone,
 		emergencyBloodType: savedBloodType,
 		emergencyAllergies: savedAllergies,
 		emergencyMedication: savedMedication,
@@ -819,10 +975,12 @@ export function reconcileProfileSaveResponse({
 		linkedCodes: savedLinkedCodes
 	};
 
-	const emergencyIdentityUnchanged =
-		live.emergencyIdentityOverridden === submitted.emergencyIdentityOverridden &&
-		live.overrideEmergencyName === submitted.overrideEmergencyName &&
-		live.overrideEmergencyPhone === submitted.overrideEmergencyPhone;
+	const emergencyNameUnchanged =
+		live.emergencyNameOverridden === submitted.emergencyNameOverridden &&
+		(!live.emergencyNameOverridden || live.emergencyFullName === submitted.emergencyFullName);
+	const emergencyPhoneUnchanged =
+		live.emergencyPhoneOverridden === submitted.emergencyPhoneOverridden &&
+		(!live.emergencyPhoneOverridden || live.emergencyPhone === submitted.emergencyPhone);
 	const smsPhoneUnchanged =
 		live.smsPhoneOverridden === submitted.smsPhoneOverridden &&
 		live.customSmsPhone === submitted.customSmsPhone;
@@ -856,7 +1014,13 @@ export function reconcileProfileSaveResponse({
 			.filter((contact) => contact.id == null || !submittedById.has(contact.id))
 			.map((contact) => ({ ...contact }));
 
-		nextEmergencyContacts = live.emergencyContacts.map((liveContact) => {
+		const nonBlankLiveContacts = live.emergencyContacts.filter(
+			(contact) =>
+				String(contact?.contact_name ?? '').trim() ||
+				String(contact?.contact_phone ?? '').trim() ||
+				String(contact?.contact_relationship ?? '').trim()
+		);
+		nextEmergencyContacts = nonBlankLiveContacts.map((liveContact) => {
 			if (liveContact.id != null) {
 				const subContact = submittedById.get(liveContact.id);
 				const savContact = savedById.get(liveContact.id);
@@ -890,9 +1054,28 @@ export function reconcileProfileSaveResponse({
 		nextNewContact = newContactUnchanged ? { ...emptyNewContact } : { ...live.newContact };
 	}
 
+	const nextFullName = live.fullName === submitted.fullName ? savedDraft.fullName : live.fullName;
+	const nextPhone = live.phone === submitted.phone ? savedDraft.phone : live.phone;
+	const nextEmergencyNameOverridden = emergencyNameUnchanged
+		? savedDraft.emergencyNameOverridden
+		: live.emergencyNameOverridden;
+	const nextEmergencyPhoneOverridden = emergencyPhoneUnchanged
+		? savedDraft.emergencyPhoneOverridden
+		: live.emergencyPhoneOverridden;
+	const nextEmergencyFullName = nextEmergencyNameOverridden
+		? emergencyNameUnchanged
+			? savedDraft.emergencyFullName
+			: live.emergencyFullName
+		: nextFullName;
+	const nextEmergencyPhone = nextEmergencyPhoneOverridden
+		? emergencyPhoneUnchanged
+			? savedDraft.emergencyPhone
+			: live.emergencyPhone
+		: formatPhoneNumber(nextPhone);
+
 	const nextDraft = {
-		fullName: live.fullName === submitted.fullName ? savedDraft.fullName : live.fullName,
-		phone: live.phone === submitted.phone ? savedDraft.phone : live.phone,
+		fullName: nextFullName,
+		phone: nextPhone,
 		avatarUrl: live.avatarUrl === submitted.avatarUrl ? savedDraft.avatarUrl : live.avatarUrl,
 		bio: live.bio === submitted.bio ? savedDraft.bio : live.bio,
 		location: live.location === submitted.location ? savedDraft.location : live.location,
@@ -930,15 +1113,15 @@ export function reconcileProfileSaveResponse({
 				? savedDraft.smsBikeValetMessages
 				: live.smsBikeValetMessages,
 		baselineSmsCategories: { ...savedDraft.baselineSmsCategories },
-		emergencyIdentityOverridden: emergencyIdentityUnchanged
-			? savedDraft.emergencyIdentityOverridden
-			: live.emergencyIdentityOverridden,
-		overrideEmergencyName: emergencyIdentityUnchanged
-			? savedDraft.overrideEmergencyName
-			: live.overrideEmergencyName,
-		overrideEmergencyPhone: emergencyIdentityUnchanged
-			? savedDraft.overrideEmergencyPhone
-			: live.overrideEmergencyPhone,
+		emergencyNameOverridden: nextEmergencyNameOverridden,
+		emergencyPhoneOverridden: nextEmergencyPhoneOverridden,
+		emergencyIdentityOverridden: nextEmergencyNameOverridden || nextEmergencyPhoneOverridden,
+		emergencyFullName: nextEmergencyFullName,
+		emergencyPhone: nextEmergencyPhone,
+		overrideEmergencyName: nextEmergencyNameOverridden ? nextEmergencyFullName : '',
+		overrideEmergencyPhone: nextEmergencyPhoneOverridden ? nextEmergencyPhone : '',
+		hasExplicitSavedName: savedDraft.hasExplicitSavedName,
+		hasExplicitSavedPhone: savedDraft.hasExplicitSavedPhone,
 		emergencyBloodType:
 			live.emergencyBloodType === submitted.emergencyBloodType
 				? savedDraft.emergencyBloodType
