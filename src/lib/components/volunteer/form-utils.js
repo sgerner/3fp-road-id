@@ -86,6 +86,13 @@ export function buildEventUpdatePayload(patch) {
 	if ('waitlistEnabled' in patch) payload.waitlist_enabled = ensureBoolean(patch.waitlistEnabled);
 	if ('eventStart' in patch) payload.event_start = toIso(patch.eventStart);
 	if ('eventEnd' in patch) payload.event_end = toIso(patch.eventEnd);
+	if ('eventStart' in patch && payload.event_start && ('eventEnd' in patch || !payload.event_end)) {
+		const startsAtMs = Date.parse(payload.event_start);
+		const endsAtMs = payload.event_end ? Date.parse(payload.event_end) : Number.NaN;
+		if (Number.isFinite(startsAtMs) && (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs)) {
+			payload.event_end = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
+		}
+	}
 	if ('timezone' in patch) payload.timezone = stringOrNull(patch.timezone);
 	if ('locationName' in patch) payload.location_name = stringOrNull(patch.locationName);
 	if ('locationAddress' in patch) payload.location_address = stringOrNull(patch.locationAddress);
@@ -93,6 +100,10 @@ export function buildEventUpdatePayload(patch) {
 	if ('longitude' in patch) payload.longitude = numberOrNull(patch.longitude);
 	if ('contactEmail' in patch) payload.contact_email = stringOrNull(patch.contactEmail);
 	if ('contactPhone' in patch) payload.contact_phone = stringOrNull(patch.contactPhone);
+	if ('registerNotifications' in patch)
+		payload.register_notifications = ensureBoolean(patch.registerNotifications);
+	if ('cancelNotifications' in patch)
+		payload.cancel_notifications = ensureBoolean(patch.cancelNotifications);
 	return payload;
 }
 export function mapShiftRecordToFormDetails(record) {
@@ -112,10 +123,10 @@ export function buildShiftPayload(patch, opportunityId) {
 	if (opportunityId !== undefined) payload.opportunity_id = opportunityId;
 	if ('startsAt' in patch) payload.starts_at = toIso(patch.startsAt);
 	if ('endsAt' in patch) payload.ends_at = toIso(patch.endsAt);
-	if (payload.starts_at && payload.ends_at) {
+	if ('startsAt' in patch && payload.starts_at && ('endsAt' in patch || !payload.ends_at)) {
 		const startsAtMs = Date.parse(payload.starts_at);
-		const endsAtMs = Date.parse(payload.ends_at);
-		if (Number.isFinite(startsAtMs) && Number.isFinite(endsAtMs) && endsAtMs <= startsAtMs) {
+		const endsAtMs = payload.ends_at ? Date.parse(payload.ends_at) : Number.NaN;
+		if (Number.isFinite(startsAtMs) && (!Number.isFinite(endsAtMs) || endsAtMs <= startsAtMs)) {
 			payload.ends_at = new Date(startsAtMs + 60 * 60 * 1000).toISOString();
 		}
 	}
@@ -201,28 +212,97 @@ export function buildQuestionPayload(patch, eventId) {
 		payload.position = Number.isFinite(Number(patch.position)) ? Number(patch.position) : 0;
 	return payload;
 }
-export function mapEmailRecordToFormDetails(record) {
+export const CONFIRMATION_TOKEN = '{{shift_confirmation_block}}';
+const CONFIRMATION_PATTERN = /\s*\{\{shift_confirmation_block\}\}\s*/gi;
+
+export function removeConfirmationBlock(content = '') {
+	return String(content ?? '')
+		.replace(CONFIRMATION_PATTERN, '\n\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+export function ensureConfirmationBlock(content = '') {
+	const base = removeConfirmationBlock(content);
+	if (!base) return CONFIRMATION_TOKEN;
+	return `${base}\n\n${CONFIRMATION_TOKEN}`;
+}
+
+/**
+ * @param {string | null | undefined} [content]
+ * @param {string | { emailType?: string | null, requireConfirmation?: boolean | null } | null} [emailTypeOrOptions]
+ * @param {boolean | null} [requireConfirmation]
+ */
+export function normalizeConfirmationEmailBody(
+	content = '',
+	emailTypeOrOptions = 'reminder',
+	requireConfirmation = false
+) {
+	const rawBody = nullableString(content);
+	const resolvedType =
+		emailTypeOrOptions && typeof emailTypeOrOptions === 'object'
+			? emailTypeOrOptions.emailType
+			: emailTypeOrOptions;
+	const resolvedConfirmation =
+		emailTypeOrOptions && typeof emailTypeOrOptions === 'object'
+			? emailTypeOrOptions.requireConfirmation
+			: requireConfirmation;
+	const normalizedType = nullableString(resolvedType).trim().toLowerCase() || 'reminder';
+	if (
+		normalizedType === 'reminder' &&
+		ensureBoolean(resolvedConfirmation) &&
+		!/\{\{shift_confirmation_block\}\}/i.test(rawBody)
+	) {
+		return ensureConfirmationBlock(rawBody);
+	}
+	return rawBody;
+}
+
+export function mapEmailRecordToFormDetails(record = {}) {
+	const safeRecord = record ?? {};
+	const rawType = nullableString(safeRecord.email_type ?? safeRecord.emailType) || 'reminder';
+	const emailType = rawType === 'immediate' ? 'custom' : rawType;
+	const isActive = safeRecord.is_active !== false && safeRecord.isActive !== false;
+	const requireConfirmation = ensureBoolean(
+		safeRecord.require_confirmation ?? safeRecord.requireConfirmation ?? false
+	);
+	const body = normalizeConfirmationEmailBody(safeRecord.body, emailType, requireConfirmation);
 	return {
-		id: record.id ?? '',
-		emailType: nullableString(record.email_type ?? record.emailType) || 'reminder',
-		sendOffsetMinutes: Number(record.send_offset_minutes ?? record.sendOffsetMinutes ?? 0) || 0,
-		subject: nullableString(record.subject),
-		body: nullableString(record.body),
-		requireConfirmation: ensureBoolean(
-			record.require_confirmation ?? record.requireConfirmation ?? false
-		),
-		surveyUrl: nullableString(record.survey_url ?? record.surveyUrl),
-		lastSentAt: nullableString(record.last_sent_at ?? record.lastSentAt),
+		id: safeRecord.id ?? '',
+		emailType,
+		isActive,
+		sendOffsetMinutes:
+			Number(safeRecord.send_offset_minutes ?? safeRecord.sendOffsetMinutes ?? 0) || 0,
+		subject: nullableString(safeRecord.subject),
+		body,
+		requireConfirmation,
+		surveyUrl: nullableString(safeRecord.survey_url ?? safeRecord.surveyUrl),
+		lastSentAt: nullableString(safeRecord.last_sent_at ?? safeRecord.lastSentAt),
 		aiComposerOpen: false,
 		aiPrompt: '',
 		aiLoading: false,
 		aiError: ''
 	};
 }
+function normalizeEmailTypeValue(value) {
+	const cleaned = stringOrNull(value);
+	if (!cleaned) return 'reminder';
+	const normalized = cleaned.toLowerCase().replace(/-/g, '_');
+	if (normalized === 'thankyou' || normalized === 'thank_you') return 'thank_you';
+	if (normalized === 'followup' || normalized === 'follow_up') return 'follow_up';
+	if (normalized === 'reminder' || normalized === 'custom' || normalized === 'immediate') {
+		return normalized;
+	}
+	return 'reminder';
+}
 export function buildEmailPayload(patch, eventId) {
 	const payload = {};
 	if (eventId !== undefined) payload.event_id = eventId;
-	if ('emailType' in patch) payload.email_type = stringOrNull(patch.emailType) ?? 'reminder';
+	if ('emailType' in patch) {
+		const normalizedType = normalizeEmailTypeValue(patch.emailType);
+		payload.email_type = normalizedType === 'immediate' ? 'custom' : normalizedType;
+	}
+	if ('isActive' in patch) payload.is_active = ensureBoolean(patch.isActive);
 	if ('sendOffsetMinutes' in patch)
 		payload.send_offset_minutes = Number(patch.sendOffsetMinutes ?? 0) || 0;
 	if ('subject' in patch) payload.subject = stringOrNull(patch.subject) ?? '';

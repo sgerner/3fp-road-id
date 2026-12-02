@@ -5,6 +5,7 @@
 	import ApprovedRoster from '#lib/components/volunteer/manage/ApprovedRoster.svelte';
 	import EventHostManagement from '#lib/components/volunteer/manage/EventHostManagement.svelte';
 	import CommunicationsStep from '#lib/components/volunteer/CommunicationsStep.svelte';
+	import { normalizeConfirmationEmailBody } from '#lib/components/volunteer/form-utils';
 	import SmsInlineSection from '#lib/components/sms/SmsInlineSection.svelte';
 	import {
 		SMS_INLINE_DEFAULT_CONSENT_TEXT,
@@ -41,6 +42,17 @@
 		buildVolunteerCommunicationsContextSnapshot,
 		createVolunteerEmailComposer
 	} from '#lib/volunteer/communications-ai';
+	import {
+		MANAGED_ALLOWED_EMAIL_TYPES,
+		buildImmediateBroadcastRecordPayload,
+		calculateScheduledHoursForAssignments,
+		computeShiftDurationHours,
+		computeVolunteerCounts,
+		deriveManagedVolunteerStatus,
+		normalizeAssignmentStatus,
+		normalizeManagedEmailType,
+		volunteerMatchesTargetStatuses
+	} from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 	import { toaster } from '../../../toaster-svelte';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -284,12 +296,7 @@
 		const windowLabel = formatShiftRange({ startsAt, endsAt, timezone });
 		const optionLabel = formatShiftRange({ startsAt, endsAt, timezone }, { includeDay: true });
 		const capacity = toNumber(shift.capacity ?? shift.max_volunteers ?? shift.max_signups);
-		const durationMinutes = toNumber(
-			shift.duration_minutes ?? shift.durationMinutes ?? shift.duration ?? shift.minutes
-		);
-		const expectedHoursRaw = toNumber(
-			shift.expected_hours ?? shift.expectedHours ?? shift.hours ?? durationMinutes / 60
-		);
+		const expectedHours = computeShiftDurationHours(shift);
 		return {
 			id,
 			opportunityId: opportunity?.id ? String(opportunity.id) : null,
@@ -300,7 +307,7 @@
 			windowLabel,
 			optionLabel,
 			capacity: capacity > 0 ? capacity : null,
-			expectedHours: expectedHoursRaw > 0 ? expectedHoursRaw : null
+			expectedHours
 		};
 	}
 
@@ -446,11 +453,6 @@
 		}
 	}
 
-	function normalizeAssignmentStatus(status) {
-		if (typeof status !== 'string') return '';
-		return status.toLowerCase().replace(/-/g, '_');
-	}
-
 	function normalizeAssignment(row) {
 		if (!row) return null;
 		const id = row?.id ? String(row.id) : null;
@@ -460,12 +462,14 @@
 		const attendanceStatus = normalizeAssignmentStatus(status);
 		const attended =
 			row?.attended === true ||
-			['checked_in', 'present', 'attended', 'complete', 'confirmed'].includes(attendanceStatus);
+			['checked_in', 'present', 'attended', 'complete'].includes(attendanceStatus);
 
 		const recordedHours = toNumber(
 			row?.hours_recorded ?? row?.hours_logged ?? row?.confirmed_hours ?? row?.hours
 		);
 		const confirmedAtRaw = row?.confirmed_at ?? row?.confirmedAt ?? null;
+		const cancelledAtRaw = row?.cancelled_at ?? row?.cancelledAt ?? null;
+		const checkedInAtRaw = row?.checked_in_at ?? row?.checkedInAt ?? null;
 		return {
 			id,
 			signupId: signupId ? String(signupId) : null,
@@ -479,6 +483,18 @@
 					? confirmedAtRaw.toISOString()
 					: confirmedAtRaw
 						? String(confirmedAtRaw)
+						: null,
+			cancelledAt:
+				cancelledAtRaw instanceof Date
+					? cancelledAtRaw.toISOString()
+					: cancelledAtRaw
+						? String(cancelledAtRaw)
+						: null,
+			checkedInAt:
+				checkedInAtRaw instanceof Date
+					? checkedInAtRaw.toISOString()
+					: checkedInAtRaw
+						? String(checkedInAtRaw)
 						: null
 		};
 	}
@@ -507,11 +523,6 @@
 		let checkIn = null;
 		for (const assignment of assignments) {
 			if (assignment.attended) attended = true;
-			if (
-				['no_show', 'no-show', 'noshow', 'absent', 'missing'].includes(assignment.attendanceStatus)
-			) {
-				attended = false;
-			}
 			if (!checkIn && assignment.checkedInAt) {
 				const shift = shiftMap.get(assignment.shiftId ?? '') ?? {};
 				checkIn = formatDate(assignment.checkedInAt, shift.timezone, {
@@ -524,19 +535,7 @@
 	}
 
 	function calculateScheduledHours(assignments = []) {
-		if (!assignments.length) return 0;
-		let total = 0;
-		for (const assignment of assignments) {
-			if (assignment.recordedHours > 0) {
-				total += assignment.recordedHours;
-				continue;
-			}
-			const shift = shiftMap.get(assignment.shiftId ?? '') ?? null;
-			if (shift?.expectedHours) {
-				total += shift.expectedHours;
-			}
-		}
-		return total;
+		return calculateScheduledHoursForAssignments(assignments, shiftMap);
 	}
 
 	function findProfileForSignup(signup) {
@@ -554,19 +553,7 @@
 	}
 
 	function normalizeVolunteer(signup, assignments, responses, profile) {
-		const statuses = assignments
-			.map((assignment) => normalizeAssignmentStatus(assignment.status))
-			.filter(Boolean);
-		let status = 'pending';
-		if (statuses.some((value) => value === 'approved' || value === 'checked_in')) {
-			status = 'approved';
-		} else if (statuses.includes('waitlisted')) {
-			status = 'waitlisted';
-		} else if (statuses.includes('declined')) {
-			status = 'declined';
-		} else if (statuses.includes('cancelled')) {
-			status = 'cancelled';
-		}
+		const status = deriveManagedVolunteerStatus(assignments);
 
 		const waitlisted = status === 'waitlisted';
 		const attendance = deriveAttendance(assignments);
@@ -608,8 +595,9 @@
 			shiftIds,
 			primaryShiftId,
 			scheduledHours,
-			emergencyContactName: profile?.emergency_contact_name || '',
-			emergencyContactPhone: profile?.emergency_contact_phone || '',
+			emergencyContactName: profile?.emergency_contact_name || signup?.emergency_contact_name || '',
+			emergencyContactPhone:
+				profile?.emergency_contact_phone || signup?.emergency_contact_phone || '',
 			notes: signup?.host_notes || signup?.notes || signup?.internal_notes || '',
 			displayShifts: shiftIds.map((id) => shiftMap.get(id)?.windowLabel).filter(Boolean)
 		};
@@ -1338,6 +1326,7 @@
 		{ value: 'approved', label: 'Approved' },
 		{ value: 'pending', label: 'Pending' },
 		{ value: 'waitlisted', label: 'Waitlisted' },
+		{ value: 'no_show', label: 'No Show' },
 		{ value: 'declined', label: 'Declined' },
 		{ value: 'cancelled', label: 'Cancelled' }
 	];
@@ -1387,16 +1376,7 @@
 		});
 	});
 
-	const volunteerCounts = $derived({
-		total: volunteers.length,
-		approved: volunteers.filter((v) => v.status === 'approved').length,
-		pending: volunteers.filter((v) => v.status === 'pending').length,
-		waitlisted: volunteers.filter((v) => v.status === 'waitlisted').length,
-		declined: volunteers.filter((v) => v.status === 'declined').length,
-		cancelled: volunteers.filter((v) => v.status === 'cancelled').length,
-		attending: volunteers.filter((v) => v.attended).length,
-		hours: volunteers.reduce((total, v) => total + toNumber(v.scheduledHours), 0)
-	});
+	const volunteerCounts = $derived(computeVolunteerCounts(volunteers));
 
 	const shiftOptions = Array.from(shiftMap.values());
 
@@ -1498,25 +1478,30 @@
 		})
 	);
 
-	const allowedEmailTypes = new Set(['reminder', 'thankyou', 'custom', 'immediate']);
+	const allowedEmailTypes = MANAGED_ALLOWED_EMAIL_TYPES;
 
 	function normalizeEmailRecord(row) {
 		if (!row) return null;
 		const sendOffsetMinutes = toNumber(
 			row.send_offset_minutes ?? row.sendOffsetMinutes ?? row.schedule_offset_minutes
 		);
-		const rawType = (row.email_type ?? row.emailType ?? 'reminder').toLowerCase();
-		const normalizedType = rawType === 'thank_you' ? 'thankyou' : rawType;
-		const emailType = allowedEmailTypes.has(normalizedType) ? normalizedType : 'reminder';
-		const defaultSendOffset = emailType === 'immediate' ? 0 : 1440;
+		const emailType = normalizeManagedEmailType(
+			row.email_type ?? row.emailType ?? 'reminder',
+			allowedEmailTypes
+		);
+		const isActive = row.is_active !== false && row.isActive !== false;
+		const defaultSendOffset = emailType === 'immediate' || !isActive ? 0 : 1440;
+		const requireConfirmation = !!(row.require_confirmation ?? row.requireConfirmation);
+		const body = normalizeConfirmationEmailBody(row.body ?? '', emailType, requireConfirmation);
 		return {
 			id: row.id ? String(row.id) : null,
 			eventId: row.event_id ? String(row.event_id) : event?.id ? String(event.id) : null,
 			emailType,
+			isActive,
 			subject: row.subject ?? '',
-			body: row.body ?? '',
+			body,
 			sendOffsetMinutes: Number.isFinite(sendOffsetMinutes) ? sendOffsetMinutes : defaultSendOffset,
-			requireConfirmation: !!(row.require_confirmation ?? row.requireConfirmation),
+			requireConfirmation,
 			surveyUrl: row.survey_url ?? row.surveyUrl ?? '',
 			lastSentAt: row.last_sent_at ?? row.lastSentAt ?? null,
 			createdAt: row.created_at ?? row.createdAt ?? null,
@@ -1574,10 +1559,16 @@
 
 	function buildEmailPayload(email) {
 		const sendOffsetMinutes = Math.round(email.sendOffsetMinutes ?? 0);
-		const emailType = email.emailType === 'thankyou' ? 'thank_you' : email.emailType;
+		const emailType =
+			email.emailType === 'thankyou'
+				? 'thank_you'
+				: email.emailType === 'immediate'
+					? 'custom'
+					: email.emailType;
 		return {
 			event_id: email.eventId ?? (event?.id ? String(event.id) : null),
 			email_type: emailType,
+			...(email.isActive === false ? { is_active: false } : {}),
 			subject: email.subject ?? '',
 			body: email.body ?? '',
 			send_offset_minutes: Number.isFinite(sendOffsetMinutes) ? sendOffsetMinutes : 0,
@@ -1671,7 +1662,7 @@
 		targetStatuses = ['approved']
 	}) {
 		const targetVolunteers = volunteers.filter((volunteer) =>
-			targetStatuses.includes(volunteer.status)
+			volunteerMatchesTargetStatuses(volunteer, targetStatuses)
 		);
 		if (!targetVolunteers.length) {
 			throw new Error('No volunteers matching the selected statuses are available to email.');
@@ -1694,6 +1685,7 @@
 			locationAddress: event?.location_address || event?.locationAddress || ''
 		};
 
+		const onlyCheckedInTarget = targetStatuses.length === 1 && targetStatuses[0] === 'checked_in';
 		let sentCount = 0;
 		for (const volunteer of targetVolunteers) {
 			const recipientEmail =
@@ -1704,7 +1696,15 @@
 				'';
 			if (!recipientEmail) continue;
 
-			const assignments = (volunteer.assignments ?? []).map((assignment) => ({
+			const filteredAssignments = (volunteer.assignments ?? []).filter((assignment) => {
+				const assignmentStatus = normalizeAssignmentStatus(assignment.status);
+				if (onlyCheckedInTarget) return assignmentStatus === 'checked_in';
+				return !['no_show', 'cancelled', 'declined'].includes(assignmentStatus);
+			});
+			const assignmentsSource = filteredAssignments.length
+				? filteredAssignments
+				: (volunteer.assignments ?? []);
+			const assignments = assignmentsSource.map((assignment) => ({
 				...assignment,
 				shift: shiftMap.get(assignment.shiftId ?? '') ?? null
 			}));
@@ -1755,6 +1755,9 @@
 
 		const timestamp = new Date().toISOString();
 		let recordedSentAt = timestamp;
+		let historyRecorded = true;
+		let warning = '';
+
 		if (emailId) {
 			try {
 				const response = await updateVolunteerEventEmail(emailId, {
@@ -1769,27 +1772,27 @@
 				}
 			} catch (error) {
 				console.error('Failed to persist volunteer email last_sent_at', error);
-				throw new Error(
-					'The email was sent, but we could not record the send time. Please try again.'
-				);
+				historyRecorded = false;
+				recordedSentAt = '';
+				warning =
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
 			}
+		} else if (!event?.id) {
+			historyRecorded = false;
+			recordedSentAt = '';
+			warning =
+				'The email was delivered to recipients, but Sent History could not be updated for this event. Do not resend unless you intend to email volunteers again.';
 		} else {
-			if (!event?.id) {
-				throw new Error(
-					'The email was sent, but we could not record it for this event. Please try again.'
-				);
-			}
 			try {
-				const response = await createVolunteerEventEmail({
-					event_id: event.id,
-					email_type: 'immediate',
-					subject,
-					body,
-					send_offset_minutes: 0,
-					require_confirmation: !!requireConfirmation,
-					survey_url: '',
-					last_sent_at: timestamp
-				});
+				const response = await createVolunteerEventEmail(
+					buildImmediateBroadcastRecordPayload({
+						eventId: event.id,
+						subject,
+						body,
+						requireConfirmation,
+						timestamp
+					})
+				);
 				const created = response?.data ?? response ?? null;
 				recordedSentAt = created?.last_sent_at ?? created?.lastSentAt ?? timestamp;
 				if (created) {
@@ -1797,16 +1800,22 @@
 				}
 			} catch (error) {
 				console.error('Failed to create immediate volunteer email record', error);
-				throw new Error(
-					'The email was sent, but we could not record the send time. Please try again.'
-				);
+				historyRecorded = false;
+				recordedSentAt = '';
+				warning =
+					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
 			}
 		}
 
 		addActivityEntry(
-			`Sent immediate volunteer email to ${sentCount} approved volunteer${sentCount === 1 ? '' : 's'}.`
+			`Sent immediate volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`
 		);
-		return { sentCount, lastSentAt: recordedSentAt };
+		return {
+			sentCount,
+			lastSentAt: recordedSentAt || null,
+			historyRecorded,
+			warning
+		};
 	}
 
 	async function setAssignmentsPresent(assignmentIds, status) {
@@ -1919,6 +1928,7 @@
 		<section id="section-signups" transition:slide>
 			<SignupManagement
 				volunteers={filteredVolunteers}
+				{customQuestions}
 				{statusFilters}
 				activityFilters={activityFilterOptions}
 				shiftFilters={shiftFilterOptions}
@@ -1954,6 +1964,7 @@
 		<section id="section-roster" transition:slide>
 			<ApprovedRoster
 				{volunteers}
+				{customQuestions}
 				{event}
 				{shiftMap}
 				shifts={shiftOptions}
@@ -2031,7 +2042,7 @@
 				onUpdateEmail={updateEmailTemplate}
 				onComposeEmail={composeEmailWithAi}
 				onSendImmediateEmail={sendImmediateVolunteerEmail}
-				emailTypeOptions={['reminder', 'thankyou', 'custom']}
+				emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
 				fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}
 			/>
 		</section>

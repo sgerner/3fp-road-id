@@ -1763,10 +1763,13 @@ test('membership handoff, login, confirm, and program routes enforce private, no
 				};
 			}
 			if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
-				return nextResolve(
-					pathToFileURL(path.resolve('src/lib', `${specifier.slice(5)}.js`)).href,
-					context
-				);
+				const relBase = specifier.slice(5);
+				const matchedPath = [`${relBase}.js`, `${relBase}.ts`]
+					.map((candidate) => path.resolve('src/lib', candidate))
+					.find((candidate) => fs.existsSync(candidate));
+				if (matchedPath) {
+					return nextResolve(pathToFileURL(matchedPath).href, context);
+				}
 			}
 			return nextResolve(specifier, context);
 		}

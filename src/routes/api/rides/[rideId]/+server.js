@@ -2,7 +2,9 @@ import { json } from '@sveltejs/kit';
 import {
 	ensureUniqueActivitySlug,
 	getActivityServiceClient,
-	toZonedIso
+	isValidExternalEventUrlInput,
+	toZonedIso,
+	updateRideDetailsCompat
 } from '#lib/server/activities';
 import { UNAUTHORIZED_HOST_GROUP_MESSAGE } from '#lib/server/apiV1Errors';
 import {
@@ -29,6 +31,9 @@ export async function PUT(event) {
 
 	const rawPayload = await parseRideRequestJson(event.request);
 	if (!rawPayload) return rideErrorResponse('Invalid request body.');
+	if (!isValidExternalEventUrlInput(rawPayload.externalEventUrl ?? rawPayload.external_event_url)) {
+		return rideErrorResponse('External registration link must be a valid http:// or https:// URL.');
+	}
 
 	const serviceSupabase = getActivityServiceClient();
 	const prepared = await prepareRideMutationPayload({
@@ -78,13 +83,10 @@ export async function PUT(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await supabase
-		.from('ride_details')
-		.update({
-			...payload.ride,
-			updated_at: nowIso
-		})
-		.eq('activity_event_id', rideId);
+	const { error: rideError } = await updateRideDetailsCompat(supabase, rideId, {
+		...payload.ride,
+		updated_at: nowIso
+	});
 	if (rideError) {
 		console.error('Unable to update ride details', rideError);
 		return rideErrorResponse(rideError.message, 400);

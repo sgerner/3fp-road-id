@@ -10,8 +10,14 @@ import {
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import { timingSafeStringEqual } from '#lib/server/security';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
+import {
+	CRON_APPROVED_STATUSES,
+	deriveCronVolunteerStatus,
+	filterCronEligibleAssignments,
+	normalizeAssignmentStatus
+} from '#lib/volunteer/attendance-workflows';
 
-const APPROVED_STATUSES = new Set(['approved', 'confirmed']);
+const APPROVED_STATUSES = CRON_APPROVED_STATUSES;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 const DELIVERY_STALE_MS = 15 * 60 * 1000;
@@ -82,14 +88,7 @@ function computeScheduledTime(eventStart, offsetMinutes) {
  * @param {any} assignments
  */
 function deriveVolunteerStatus(assignments) {
-	if (!assignments || assignments.length === 0) return 'pending';
-	const statuses = assignments.map((assignment) => assignment.status);
-	if (statuses.some((status) => status === 'approved')) return 'approved';
-	if (statuses.some((status) => status === 'confirmed')) return 'confirmed';
-	if (statuses.some((status) => status === 'waitlisted')) return 'waitlisted';
-	if (statuses.some((status) => status === 'declined')) return 'declined';
-	if (statuses.some((status) => status === 'cancelled')) return 'cancelled';
-	return statuses[0] || 'pending';
+	return deriveCronVolunteerStatus(assignments);
 }
 
 /**
@@ -101,7 +100,7 @@ function normalizeAssignment(row) {
 	const signupId = toStringId(row.signup_id ?? row.volunteer_signup_id ?? row.signupId);
 	const shiftId = toStringId(row.shift_id ?? row.volunteer_shift_id ?? row.shiftId);
 	const statusRaw = row.status || row.attendance_status || '';
-	const status = typeof statusRaw === 'string' ? statusRaw.toLowerCase() : 'pending';
+	const status = normalizeAssignmentStatus(statusRaw) || 'pending';
 	if (!signupId || !shiftId) return null;
 	return { id, signupId, shiftId, status };
 }
@@ -395,9 +394,7 @@ async function processEmailTemplate({ supabase, template, eventRecord, origin, f
 		const to = safeTrim(volunteer.email);
 		if (!to) continue;
 
-		const assignments = volunteer.assignments.filter((assignment) =>
-			APPROVED_STATUSES.has(assignment.status)
-		);
+		const assignments = filterCronEligibleAssignments(volunteer.assignments);
 		if (!assignments.length) continue;
 
 		const mergeContext = createMergeContext({
