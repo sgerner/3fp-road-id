@@ -98,11 +98,21 @@
 	let lastPrefill = initialPrefill;
 	/** @type {ReturnType<typeof setTimeout> | null} */
 	let emailPrepareTimer = null;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let submitPointerTimer = null;
 
 	function clearEmailPrepareTimer() {
 		if (emailPrepareTimer !== null) {
 			clearTimeout(emailPrepareTimer);
 			emailPrepareTimer = null;
+		}
+	}
+
+	function clearSubmitPointerDown() {
+		submitPointerDown = false;
+		if (submitPointerTimer !== null) {
+			clearTimeout(submitPointerTimer);
+			submitPointerTimer = null;
 		}
 	}
 
@@ -186,6 +196,7 @@
 		redirecting = false;
 		gateAwaitInFlight = false;
 		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
 		intentCoordinator.reset();
 		if (elementsAmountSync) {
 			elementsAmountSync.dispose();
@@ -211,6 +222,7 @@
 			!preparingPayment &&
 			!submitting &&
 			!redirecting &&
+			!submitPointerDown &&
 			!validateAmountOnly()
 		);
 	}
@@ -264,10 +276,15 @@
 	}
 
 	function markSubmitPointerDown() {
+		clearEmailPrepareTimer();
+		if (submitPointerTimer !== null) {
+			clearTimeout(submitPointerTimer);
+		}
 		submitPointerDown = true;
-		setTimeout(() => {
+		submitPointerTimer = setTimeout(() => {
+			submitPointerTimer = null;
 			submitPointerDown = false;
-		}, 0);
+		}, 1000);
 	}
 
 	function handleDonorEmailCommit(event) {
@@ -431,6 +448,7 @@
 		intentCoordinator.handleStateChange(readPaymentFormState());
 		if (submitting || redirecting || gateAwaitInFlight) return;
 		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
 		error = '';
 		success = '';
 
@@ -625,6 +643,7 @@
 		mountedRecipientKey = '';
 		prepareGeneration += 1;
 		clearEmailPrepareTimer();
+		clearSubmitPointerDown();
 		teardownPaymentElement();
 	});
 

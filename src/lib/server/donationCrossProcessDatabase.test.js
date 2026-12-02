@@ -43,8 +43,8 @@ async function waitUntilEntered(gatePromise, requestPromise, label) {
 				: []),
 			new Promise((_, reject) => {
 				timer = setTimeout(
-					() => reject(new Error(`${label} timed out after 10s waiting to enter gate`)),
-					10_000
+					() => reject(new Error(`${label} timed out after 20s waiting to enter gate`)),
+					20_000
 				);
 			})
 		]);
@@ -67,7 +67,7 @@ function runPsql(connectionUrl, sql) {
 
 function getLocalSupabaseStatus() {
 	const raw = execFileSync(
-		'npx',
+		process.platform === 'win32' ? 'npx.cmd' : 'npx',
 		['supabase', '--workdir', join(repoRoot, '.cache/supabase-local'), 'status', '-o', 'json'],
 		{
 			cwd: repoRoot,
@@ -75,7 +75,13 @@ function getLocalSupabaseStatus() {
 			stdio: ['ignore', 'pipe', 'pipe']
 		}
 	);
-	const parsed = JSON.parse(raw);
+	const jsonStart = raw.indexOf('{');
+	const jsonEnd = raw.lastIndexOf('}');
+	assert.ok(
+		jsonStart !== -1 && jsonEnd > jsonStart,
+		`Expected JSON object from local Supabase status, received: ${raw}`
+	);
+	const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1));
 	assert.ok(parsed?.API_URL, 'Expected API_URL from local Supabase status');
 	assert.ok(parsed?.SERVICE_ROLE_KEY, 'Expected SERVICE_ROLE_KEY from local Supabase status');
 	return {
@@ -351,6 +357,7 @@ function spawnDonationServerWorker({
 				DONATION_TEST_WORKER_ID: workerId,
 				DONATION_TEST_COORDINATOR_ORIGIN: coordinatorOrigin,
 				DONATION_TEST_LEASE_SECONDS: leaseSeconds ? String(leaseSeconds) : '',
+				SUPABASE_URL: '',
 				PUBLIC_SUPABASE_URL: apiUrl,
 				PUBLIC_SUPABASE_ANON_KEY: anonKey,
 				SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,

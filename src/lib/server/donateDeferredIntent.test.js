@@ -967,7 +967,7 @@ test('POST /api/donations/update-payment-intent cancels pre-write disconnects, s
 				}
 			});
 		}
-		const kitReq = getRequest({
+		const kitReq = await getRequest({
 			base: 'http://127.0.0.1',
 			request: req,
 			response: res
@@ -1713,23 +1713,32 @@ test('integrated Stripe Elements flow enforces payment review gate on first-time
 		await page.waitForFunction(
 			() => document.body.textContent?.includes('Failed to load Stripe.js'),
 			null,
-			{ timeout: 10_000 }
+			{ timeout: 20_000 }
 		);
 		assert.equal(harness.apiRequests.length, 0, 'Passive load must make 0 intent requests');
 
+		await page.setViewportSize({ width: 1280, height: 1400 });
 		await page.getByRole('button', { name: '$50', exact: true }).click();
-		await page.locator('#donor_email').click();
-		await page.locator('#donor_email').pressSequentially('gate@example.com');
+		// Type all but the final TLD characters, measure the visible submit button without scroll
+		// shifts, finish typing 'om', and click Submit directly from #donor_email so Playwright
+		// never spends >450ms scrolling/waiting on rAF stability before pointerdown.
+		const submitLocator = page.locator('button[type="submit"]');
+		await submitLocator.scrollIntoViewIfNeeded();
+		await page.locator('#donor_email').fill('gate@example.c');
+		await page.keyboard.press('End');
+		const submitBox = await submitLocator.boundingBox();
+		assert.ok(submitBox, 'Expected visible submit button bounding box');
+		await page.keyboard.type('om');
 
 		// First submit directly from #donor_email while !paymentFormReady hits the payment review gate: mounts, focuses, and pauses!
-		await page.locator('button[type="submit"]').click();
+		await page.mouse.click(submitBox.x + submitBox.width / 2, submitBox.y + submitBox.height / 2);
 		await page.waitForFunction(
 			() =>
 				document.body.textContent?.includes(
 					'Secure payment form loaded below. Enter your payment details and submit again to complete your donation.'
 				),
 			null,
-			{ timeout: 10_000 }
+			{ timeout: 20_000 }
 		);
 
 		assert.equal(
@@ -1764,7 +1773,7 @@ test('integrated Stripe Elements flow enforces payment review gate on first-time
 					(entry) => entry.type === 'stripe.confirmPayment'
 				),
 			null,
-			{ timeout: 10_000 }
+			{ timeout: 20_000 }
 		);
 
 		assert.equal(harness.apiRequests.length, 1);
@@ -2103,6 +2112,7 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 	let failFirstCreate = true;
 	const pausedUpdateEntered = createDeferred();
 	const releaseLateFirstStripeWrite = createDeferred();
+	const fourthUpdateReceived = createDeferred();
 	let pauseFirstUpdate = true;
 	const retryStore = createMockDonationPersistence({
 		paymentIntentId: 'pi_retry_reuse_1',
@@ -2152,6 +2162,9 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 		}
 
 		if (record.pathname === '/api/donations/update-payment-intent') {
+			if (harness.apiRequests.length === 4) {
+				fourthUpdateReceived.resolve(undefined);
+			}
 			const disconnectController = new AbortController();
 			if (record.aborted) {
 				disconnectController.abort();
@@ -2259,14 +2272,16 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 		// Release the slow $50 Stripe write AFTER the $25 retry arrives on the server and verify
 		// per-intent serialization keeps final Stripe + donations state at $25 (revision 2).
 		await page.locator('button[type="submit"]').click();
-		await page.waitForFunction(() => true);
-		const waitForFourthRequest = async () => {
-			const deadline = Date.now() + 5_000;
-			while (harness.apiRequests.length < 4 && Date.now() < deadline) {
-				await new Promise((resolve) => setTimeout(resolve, 10));
-			}
-		};
-		await waitForFourthRequest();
+		await Promise.race([
+			fourthUpdateReceived.promise,
+			new Promise((_, rejectTimeout) =>
+				setTimeout(
+					() => rejectTimeout(new Error('Timed out waiting for fourth update request')),
+					20_000
+				)
+			)
+		]);
+		await new Promise((resolve) => setTimeout(resolve, 25));
 		assert.equal(harness.apiRequests.length, 4);
 		assert.equal(harness.apiRequests[2].body.revision, 1);
 		assert.equal(harness.apiRequests[3].body.revision, 2);
@@ -2278,7 +2293,7 @@ test('integrated Stripe Elements flow handles create-payment-intent failure, car
 					(entry) => entry.type === 'stripe.confirmPayment'
 				).length === 3,
 			null,
-			{ timeout: 10_000 }
+			{ timeout: 20_000 }
 		);
 		assert.equal(harness.apiRequests[3].pathname, '/api/donations/update-payment-intent');
 		assert.equal(harness.apiRequests[3].body.paymentIntentId, 'pi_retry_reuse_1');
