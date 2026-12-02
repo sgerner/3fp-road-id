@@ -13,7 +13,15 @@ begin
 		'public.bind_merch_order_payment_reference(jsonb)',
 		'public.stage_merch_order_reprice(jsonb)',
 		'public.commit_merch_order_reprice(jsonb)',
-		'public.claim_merch_order_side_effect(jsonb)'
+		'public.claim_merch_order_side_effect(jsonb)',
+		'public.guard_merch_orders_monotonic_state()',
+		'public.claim_merch_order_refund(uuid,integer,text,text,text,uuid,integer,timestamptz)',
+		'public.mark_merch_refund_stripe_requested(uuid,uuid,timestamptz)',
+		'public.finalize_merch_order_refund(uuid,uuid,text,integer,text,text,timestamptz)',
+		'public.release_merch_order_refund_claim(uuid,uuid,text,text,timestamptz)',
+		'public.reconcile_merch_stripe_refund(text,text,uuid,uuid,text,text,integer,text,text,text,timestamptz)',
+		'public.claim_merch_refund_email(uuid,uuid,integer,timestamptz)',
+		'public.complete_merch_refund_email(uuid,uuid,text,text,text,timestamptz)'
 	]
 	loop
 		fn_oid := fn_signature::regprocedure;
@@ -72,6 +80,15 @@ begin
 		or has_table_privilege('authenticated', 'public.merch_guest_order_tokens', 'SELECT') then
 		raise exception 'anon or authenticated retains SELECT on merch_guest_order_tokens';
 	end if;
+
+	if has_table_privilege('anon', 'public.email_delivery_idempotency', 'SELECT')
+		or has_table_privilege('authenticated', 'public.email_delivery_idempotency', 'SELECT') then
+		raise exception 'anon or authenticated retains SELECT on email_delivery_idempotency';
+	end if;
+
+	if not has_table_privilege('service_role', 'public.email_delivery_idempotency', 'INSERT') then
+		raise exception 'service_role lacks INSERT on email_delivery_idempotency';
+	end if;
 end $$;
 
 set local role anon;
@@ -83,12 +100,28 @@ exception
 	when insufficient_privilege then
 		null;
 end $$;
+do $$
+begin
+	perform public.claim_merch_order_refund('00000000-0000-0000-0000-000000000001'::uuid, 100, 'duplicate', '100:duplicate', 'k1');
+	raise exception 'anon must not execute claim_merch_order_refund';
+exception
+	when insufficient_privilege then
+		null;
+end $$;
 
 set local role authenticated;
 do $$
 begin
 	perform public.commit_merch_order_reprice('{}'::jsonb);
 	raise exception 'authenticated must not execute commit_merch_order_reprice';
+exception
+	when insufficient_privilege then
+		null;
+end $$;
+do $$
+begin
+	perform public.reconcile_merch_stripe_refund('pi_1', 're_1');
+	raise exception 'authenticated must not execute reconcile_merch_stripe_refund';
 exception
 	when insufficient_privilege then
 		null;
@@ -324,6 +357,51 @@ begin
 	if (v_claim_second->>'claimed')::boolean is distinct from false
 		or (v_claim_second->>'reason') <> 'already_completed' then
 		raise exception 'Completed side-effect lease should report already_completed: %', v_claim_second;
+	end if;
+
+	-- Transition repriced order to paid, then exercise integrated durable refund claim + finalize + monotonic state guard.
+	update public.merch_orders
+	set
+		status = 'paid',
+		payment_status = 'paid',
+		checkout_state = 'paid',
+		paid_at = timezone('utc', now())
+	where id = v_order_id;
+
+	v_claim_first := public.claim_merch_order_refund(
+		v_order_id,
+		5850,
+		'requested_by_customer',
+		'5850:requested_by_customer',
+		'sql-refund-idem-1'
+	);
+	if v_claim_first->>'action' <> 'claimed' then
+		raise exception 'Expected durable refund claim to succeed, got %', v_claim_first;
+	end if;
+
+	v_claim_second := public.finalize_merch_order_refund(
+		(v_claim_first->'refund'->>'id')::uuid,
+		v_order_id,
+		're_sql_integrity_1',
+		5850,
+		'succeeded'
+	);
+	if (v_claim_second->>'fully_refunded')::boolean is distinct from true
+		or (v_claim_second->'order'->>'status') <> 'refunded'
+		or (v_claim_second->'order'->>'payment_status') <> 'refunded'
+		or (v_claim_second->'order'->>'checkout_state') <> 'refunded' then
+		raise exception 'Expected full refund finalization to lock status/payment_status/checkout_state = refunded, got %', v_claim_second;
+	end if;
+
+	-- Late payment replay cannot regress refunded status, payment_status, or checkout_state.
+	update public.merch_orders
+	set status = 'paid', payment_status = 'paid', checkout_state = 'paid'
+	where id = v_order_id;
+
+	if (select checkout_state from public.merch_orders where id = v_order_id) <> 'refunded'
+		or (select status from public.merch_orders where id = v_order_id) <> 'refunded'
+		or (select payment_status from public.merch_orders where id = v_order_id) <> 'refunded' then
+		raise exception 'Monotonic trigger failed to preserve refunded state across status/payment_status/checkout_state';
 	end if;
 end $$;
 

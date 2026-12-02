@@ -4,12 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TARGET_MIGRATION_VERSION = '20261202173000';
-const TARGET_MIGRATION_FILENAME = `${TARGET_MIGRATION_VERSION}_harden_merch_checkout_and_reconciliation.sql`;
+const CHECKOUT_MIGRATION_VERSION = '20261202235000';
+const CHECKOUT_MIGRATION_FILENAME = `${CHECKOUT_MIGRATION_VERSION}_harden_merch_checkout_and_reconciliation.sql`;
+const REFUND_MIGRATION_VERSION = '20261202235100';
+const REFUND_MIGRATION_FILENAME = `${REFUND_MIGRATION_VERSION}_durable_merch_refund_claims.sql`;
+const TARGET_MIGRATION_VERSION = CHECKOUT_MIGRATION_VERSION;
+const TARGET_MIGRATION_FILENAME = CHECKOUT_MIGRATION_FILENAME;
+const REQUIRED_MIGRATION_VERSIONS = [CHECKOUT_MIGRATION_VERSION, REFUND_MIGRATION_VERSION];
+const REQUIRED_MIGRATION_FILENAMES = [CHECKOUT_MIGRATION_FILENAME, REFUND_MIGRATION_FILENAME];
 const RETIRED_MIGRATION_FILENAMES = [
 	'20261201190000_harden_merch_checkout_and_reconciliation.sql',
 	'20261202083000_harden_merch_checkout_and_reconciliation.sql',
-	'20261202160000_harden_merch_checkout_and_reconciliation.sql'
+	'20261202160000_harden_merch_checkout_and_reconciliation.sql',
+	'20261202173000_harden_merch_checkout_and_reconciliation.sql',
+	'20261130184500_durable_merch_refund_claims.sql',
+	'20261202071500_durable_merch_refund_claims.sql',
+	'20261202173818_durable_merch_refund_claims.sql'
 ];
 const MIN_SECRET_LENGTH = 16;
 const RECOMMENDED_SECRET_LENGTH = 32;
@@ -22,12 +32,36 @@ const REQUIRED_ORDER_COLUMNS = [
 	'email_customer_sent_at'
 ];
 
+const REQUIRED_REFUND_COLUMNS = [
+	'idempotency_key',
+	'caller_supplied_key',
+	'request_fingerprint',
+	'claimed_at',
+	'stripe_requested_at',
+	'completed_at',
+	'email_status',
+	'email_claimed_at',
+	'email_sent_at',
+	'email_message_id',
+	'email_error',
+	'error_message',
+	'updated_at'
+];
+
 const REQUIRED_RPCS = [
 	'admit_merch_checkout_attempt',
 	'bind_merch_order_payment_reference',
 	'stage_merch_order_reprice',
 	'commit_merch_order_reprice',
-	'claim_merch_order_side_effect'
+	'claim_merch_order_side_effect',
+	'guard_merch_orders_monotonic_state',
+	'claim_merch_order_refund',
+	'mark_merch_refund_stripe_requested',
+	'finalize_merch_order_refund',
+	'release_merch_order_refund_claim',
+	'reconcile_merch_stripe_refund',
+	'claim_merch_refund_email',
+	'complete_merch_refund_email'
 ];
 
 /**
@@ -82,8 +116,8 @@ export function parseEnvFileContent(content) {
 }
 
 /**
- * Inspects local migration files to verify that `20261202173000` is present, monotonic,
- * and replaces retired earlier timestamps (`20261201190000`, `20261202083000`, `20261202160000`).
+ * Inspects local migration files to verify that `20261202235000` and `20261202235100`
+ * are both present, strictly monotonic (`checkout` -> `refund`), and replace retired versions.
  *
  * @param {string} repoRoot
  */
@@ -95,7 +129,9 @@ export function inspectMerchMigrationFiles(repoRoot = path.resolve('.')) {
 		return {
 			ok: false,
 			targetFile: TARGET_MIGRATION_FILENAME,
+			targetFiles: REQUIRED_MIGRATION_FILENAMES,
 			targetPresent: false,
+			refundMigrationPresent: false,
 			retiredAbsent: true,
 			latestVersion: null,
 			errors: [`Missing migrations directory: ${migrationsDir}`]
@@ -108,14 +144,16 @@ export function inspectMerchMigrationFiles(repoRoot = path.resolve('.')) {
 		.map((entry) => entry.name)
 		.sort();
 
-	const targetPresent = sqlFiles.includes(TARGET_MIGRATION_FILENAME);
+	const checkoutPresent = sqlFiles.includes(CHECKOUT_MIGRATION_FILENAME);
+	const refundMigrationPresent = sqlFiles.includes(REFUND_MIGRATION_FILENAME);
+	const targetPresent = checkoutPresent && refundMigrationPresent;
 	const presentRetiredFiles = RETIRED_MIGRATION_FILENAMES.filter((name) => sqlFiles.includes(name));
 	const retiredAbsent = presentRetiredFiles.length === 0;
 
-	if (!targetPresent) {
-		errors.push(
-			`Missing required migration file supabase/migrations/${TARGET_MIGRATION_FILENAME}.`
-		);
+	for (const requiredFile of REQUIRED_MIGRATION_FILENAMES) {
+		if (!sqlFiles.includes(requiredFile)) {
+			errors.push(`Missing required migration file supabase/migrations/${requiredFile}.`);
+		}
 	}
 	for (const retiredName of presentRetiredFiles) {
 		errors.push(
@@ -141,7 +179,9 @@ export function inspectMerchMigrationFiles(repoRoot = path.resolve('.')) {
 	return {
 		ok: errors.length === 0,
 		targetFile: TARGET_MIGRATION_FILENAME,
+		targetFiles: REQUIRED_MIGRATION_FILENAMES,
 		targetPresent,
+		refundMigrationPresent,
 		retiredAbsent,
 		latestVersion: previousVersion,
 		errors
@@ -239,7 +279,15 @@ with target_rpcs as (
 		'bind_merch_order_payment_reference',
 		'stage_merch_order_reprice',
 		'commit_merch_order_reprice',
-		'claim_merch_order_side_effect'
+		'claim_merch_order_side_effect',
+		'guard_merch_orders_monotonic_state',
+		'claim_merch_order_refund',
+		'mark_merch_refund_stripe_requested',
+		'finalize_merch_order_refund',
+		'release_merch_order_refund_claim',
+		'reconcile_merch_stripe_refund',
+		'claim_merch_refund_email',
+		'complete_merch_refund_email'
 	]) as proname
 ),
 rpc_status as (
@@ -280,6 +328,27 @@ select jsonb_build_object(
 		),
 		false
 	),
+	'email_idempotency_table_exists', to_regclass('public.email_delivery_idempotency') is not null,
+	'email_idempotency_rls_enabled', coalesce(
+		(
+			select c.relrowsecurity
+			from pg_class c
+			where c.oid = to_regclass('public.email_delivery_idempotency')
+		),
+		false
+	),
+	'monotonic_trigger_exists', coalesce(
+		(
+			select exists (
+				select 1
+				from pg_trigger
+				where tgrelid = to_regclass('public.merch_orders')
+					and tgname = 'merch_orders_monotonic_state_guard'
+					and not tgisinternal
+			)
+		),
+		false
+	),
 	'orders_columns', coalesce(
 		(
 			select jsonb_agg(a.attname order by a.attname)
@@ -293,6 +362,31 @@ select jsonb_build_object(
 					'quote_version',
 					'quote_expires_at',
 					'email_customer_sent_at'
+				])
+		),
+		'[]'::jsonb
+	),
+	'refunds_columns', coalesce(
+		(
+			select jsonb_agg(a.attname order by a.attname)
+			from pg_attribute a
+			where a.attrelid = to_regclass('public.merch_refunds')
+				and a.attnum > 0
+				and not a.attisdropped
+				and a.attname = any(array[
+					'idempotency_key',
+					'caller_supplied_key',
+					'request_fingerprint',
+					'claimed_at',
+					'stripe_requested_at',
+					'completed_at',
+					'email_status',
+					'email_claimed_at',
+					'email_sent_at',
+					'email_message_id',
+					'email_error',
+					'error_message',
+					'updated_at'
 				])
 		),
 		'[]'::jsonb
@@ -366,34 +460,43 @@ export function inspectMerchDatabaseReadiness(dbUrl) {
 	}
 
 	if (details.migration_table_exists) {
-		try {
-			const recordedOut = execFileSync(
-				'psql',
-				[
-					dbUrl,
-					'-X',
-					'-v',
-					'ON_ERROR_STOP=1',
-					'-t',
-					'-A',
-					'-c',
-					`select exists (select 1 from supabase_migrations.schema_migrations where version = '${TARGET_MIGRATION_VERSION}');`
-				],
-				{
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe']
-				}
-			).trim();
-			details.migration_recorded = recordedOut === 't';
-		} catch {
-			details.migration_recorded = false;
+		/** @type {Record<string, boolean>} */
+		const recordedVersions = {};
+		for (const version of REQUIRED_MIGRATION_VERSIONS) {
+			try {
+				const recordedOut = execFileSync(
+					'psql',
+					[
+						dbUrl,
+						'-X',
+						'-v',
+						'ON_ERROR_STOP=1',
+						'-t',
+						'-A',
+						'-c',
+						`select exists (select 1 from supabase_migrations.schema_migrations where version = '${version}');`
+					],
+					{
+						encoding: 'utf8',
+						stdio: ['ignore', 'pipe', 'pipe']
+					}
+				).trim();
+				recordedVersions[version] = recordedOut === 't';
+			} catch {
+				recordedVersions[version] = false;
+			}
+			if (recordedVersions[version] !== true) {
+				errors.push(
+					`Migration ${version} is not recorded in supabase_migrations.schema_migrations.`
+				);
+			}
 		}
-		if (details.migration_recorded !== true) {
-			errors.push(
-				`Migration ${TARGET_MIGRATION_VERSION} is not recorded in supabase_migrations.schema_migrations.`
-			);
-		}
+		details.recorded_migrations = recordedVersions;
+		details.migration_recorded = REQUIRED_MIGRATION_VERSIONS.every(
+			(version) => recordedVersions[version] === true
+		);
 	} else {
+		details.recorded_migrations = null;
 		details.migration_recorded = null;
 	}
 	if (!details.guest_tokens_table_exists) {
@@ -401,11 +504,28 @@ export function inspectMerchDatabaseReadiness(dbUrl) {
 	} else if (!details.guest_tokens_rls_enabled) {
 		errors.push('Row-level security is not enabled on public.merch_guest_order_tokens.');
 	}
+	if (!details.email_idempotency_table_exists) {
+		errors.push('Missing table public.email_delivery_idempotency.');
+	} else if (!details.email_idempotency_rls_enabled) {
+		errors.push('Row-level security is not enabled on public.email_delivery_idempotency.');
+	}
+	if (!details.monotonic_trigger_exists) {
+		errors.push('Missing trigger merch_orders_monotonic_state_guard on public.merch_orders.');
+	}
 
 	const presentColumns = Array.isArray(details.orders_columns) ? details.orders_columns : [];
 	for (const col of REQUIRED_ORDER_COLUMNS) {
 		if (!presentColumns.includes(col)) {
 			errors.push(`Missing column public.merch_orders.${col}.`);
+		}
+	}
+
+	const presentRefundColumns = Array.isArray(details.refunds_columns)
+		? details.refunds_columns
+		: [];
+	for (const col of REQUIRED_REFUND_COLUMNS) {
+		if (!presentRefundColumns.includes(col)) {
+			errors.push(`Missing column public.merch_refunds.${col}.`);
 		}
 	}
 
@@ -486,6 +606,7 @@ export function runMerchRolloutReadinessCheck(options = {}) {
 	return {
 		ok: errors.length === 0,
 		targetMigration: TARGET_MIGRATION_FILENAME,
+		targetMigrations: REQUIRED_MIGRATION_FILENAMES,
 		migrations,
 		secrets,
 		database,
@@ -554,7 +675,7 @@ if (isDirectExecution) {
 	} else {
 		console.log(`Merch rollout readiness check (${report.ok ? 'READY' : 'BLOCKED'})`);
 		console.log(
-			`- Migration file (${report.targetMigration}): ${report.migrations.ok ? 'OK' : 'FAILED'}`
+			`- Migration files (${report.targetMigrations.join(', ')}): ${report.migrations.ok ? 'OK' : 'FAILED'}`
 		);
 		console.log(
 			`- Guest signing secret: ${

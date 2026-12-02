@@ -2492,7 +2492,7 @@ test(
 				`
 			);
 
-			// Before 20261202173000 is applied, inspectMerchDatabaseReadiness must report missing schema/RPCs
+			// Before 20261202235000 + 20261202235100 are applied, inspectMerchDatabaseReadiness must report missing schema/RPCs
 			const preMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
 			assert.equal(preMigrationCheck.ok, false);
 			assert.ok(
@@ -2505,13 +2505,29 @@ test(
 				readFileSync(
 					resolve(
 						ROOT_DIR,
-						'supabase/migrations/20261202173000_harden_merch_checkout_and_reconciliation.sql'
+						'supabase/migrations/20261202235000_harden_merch_checkout_and_reconciliation.sql'
 					),
 					'utf8'
 				)
 			);
 
-			// After 20261202173000 is applied, inspectMerchDatabaseReadiness verifies table RLS, columns, and service_role-only pg_proc ACLs
+			// Partial rollout skew (checkout applied without durable refund migration) must still fail closed
+			const partialMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
+			assert.equal(partialMigrationCheck.ok, false);
+			assert.ok(
+				partialMigrationCheck.errors.some((msg) => msg.includes('claim_merch_order_refund')),
+				'Expected partial migration readiness check to report missing claim_merch_order_refund'
+			);
+
+			runSync(
+				testDbUrl,
+				readFileSync(
+					resolve(ROOT_DIR, 'supabase/migrations/20261202235100_durable_merch_refund_claims.sql'),
+					'utf8'
+				)
+			);
+
+			// After both 20261202235000 and 20261202235100 are applied, inspectMerchDatabaseReadiness verifies table RLS, columns, trigger, and service_role-only pg_proc ACLs across all 13 functions
 			const postMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
 			assert.equal(postMigrationCheck.ok, true, postMigrationCheck.errors.join('; '));
 

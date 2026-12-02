@@ -185,7 +185,7 @@ const { load: loadOrdersPage, actions: ordersActions } =
 
 /**
  * Builds an in-memory PostgREST + RPC mock Supabase client for merch tables,
- * faithfully modeling the transactional semantics of the 20261202173000 and #184 migrations.
+ * faithfully modeling the transactional semantics of the 20261202235000 and 20261202235100 migrations.
  *
  * @param {Record<string, any[]>} initialTables
  */
@@ -3556,13 +3556,19 @@ test('merch storefront, layout, checkout, confirmation, and orders templates enf
 	assert.doesNotMatch(ordersSource, /\{order\.paymentStatus\}/);
 });
 
-test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stripe Connect webhook replay recovery across secret & 20261202173000 migration skew', async () => {
+test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stripe Connect webhook replay recovery across secret & 20261202235000/20261202235100 migration skew', async () => {
 	const {
 		evaluateMerchSecretReadiness,
 		inspectMerchMigrationFiles,
 		runMerchRolloutReadinessCheck
 	} = await import('../../../scripts/check-merch-rollout-readiness.mjs');
 	const {
+		REQUIRED_MERCH_REFUND_WEBHOOK_EVENTS,
+		auditStripeWebhookSubscriptions,
+		listAllStripeWebhookEndpoints
+	} = await import('../../../scripts/check-stripe-webhook-subscriptions.mjs');
+	const {
+		STRIPE_MERCH_REFUND_WEBHOOK_EVENTS,
 		getMerchGuestOrderTokenSecret,
 		authorizeAndLoadMerchConfirmation,
 		lookupGuestMerchOrder
@@ -3571,15 +3577,77 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 		await import('../../routes/api/merch/create-checkout-session/+server.js');
 	const { POST: stripeWebhookPost } = await import('../../routes/api/stripe/webhook/+server.js');
 
-	// 1. Rollout readiness script verifies migration 20261202173000 & blocks missing secrets without leaking raw values
+	// 1. Rollout readiness script verifies coordinated migrations 20261202235000 + 20261202235100 & blocks missing secrets without leaking raw values
 	const migrationReport = inspectMerchMigrationFiles();
 	assert.equal(migrationReport.ok, true);
 	assert.equal(
 		migrationReport.targetFile,
-		'20261202173000_harden_merch_checkout_and_reconciliation.sql'
+		'20261202235000_harden_merch_checkout_and_reconciliation.sql'
 	);
+	assert.deepEqual(migrationReport.targetFiles, [
+		'20261202235000_harden_merch_checkout_and_reconciliation.sql',
+		'20261202235100_durable_merch_refund_claims.sql'
+	]);
 	assert.equal(migrationReport.targetPresent, true);
+	assert.equal(migrationReport.refundMigrationPresent, true);
 	assert.equal(migrationReport.retiredAbsent, true);
+
+	// 1B. Stripe refund webhook subscription audit verifies platform + Connect coverage across paginated endpoints
+	assert.deepEqual(REQUIRED_MERCH_REFUND_WEBHOOK_EVENTS, STRIPE_MERCH_REFUND_WEBHOOK_EVENTS);
+	const pagedEndpoints = await listAllStripeWebhookEndpoints({
+		webhookEndpoints: {
+			async list({ starting_after }) {
+				if (!starting_after) {
+					return {
+						data: [
+							{
+								id: 'we_platform_1',
+								url: 'https://3fp.org/api/stripe/webhook/',
+								status: 'enabled',
+								application: null,
+								enabled_events: [
+									...REQUIRED_MERCH_REFUND_WEBHOOK_EVENTS,
+									'payment_intent.succeeded'
+								]
+							}
+						],
+						has_more: true
+					};
+				}
+				return {
+					data: [
+						{
+							id: 'we_connect_1',
+							url: 'https://3fp.org/api/stripe/webhook',
+							status: 'enabled',
+							application: 'ca_3fp_connect',
+							enabled_events: ['refund.created', 'charge.refunded']
+						}
+					],
+					has_more: false
+				};
+			}
+		}
+	});
+	assert.equal(pagedEndpoints.length, 2);
+	const incompleteWebhookAudit = auditStripeWebhookSubscriptions({ endpoints: pagedEndpoints });
+	assert.equal(incompleteWebhookAudit.ok, false);
+	assert.equal(incompleteWebhookAudit.platformCovered, true);
+	assert.equal(incompleteWebhookAudit.connectCovered, false);
+	assert.match(incompleteWebhookAudit.issues.join(' '), /refund\.updated/);
+
+	const completeWebhookAudit = auditStripeWebhookSubscriptions({
+		endpoints: [
+			pagedEndpoints[0],
+			{
+				...pagedEndpoints[1],
+				enabled_events: [...REQUIRED_MERCH_REFUND_WEBHOOK_EVENTS]
+			}
+		]
+	});
+	assert.equal(completeWebhookAudit.ok, true);
+	assert.equal(completeWebhookAudit.platformCovered, true);
+	assert.equal(completeWebhookAudit.connectCovered, true);
 
 	const blockedReadiness = runMerchRolloutReadinessCheck({
 		baseEnv: {
@@ -3752,7 +3820,7 @@ test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stri
 		});
 		assert.equal(getMerchGuestOrderTokenSecret(), 'merch-guest-token-secret-placeholder');
 
-		// 3. Stripe Connect test-mode checkout + webhook replay recovery across secret skew and 20261202173000 migration skew
+		// 3. Stripe Connect test-mode checkout + webhook replay recovery across secret skew and 20261202235000/20261202235100 migration skew
 		const readyQuoteRes = await quoteEndpointPost(
 			buildRequestEvent('203.0.113.204', 'https://3fp.org/api/merch/quote', {
 				method: 'POST',

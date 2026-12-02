@@ -6783,7 +6783,6 @@ export async function refundMerchOrder({
 	const callerIdempotencyKey = cleanText(idempotencyKey, 128) || null;
 	const requestFingerprint = buildRefundRequestFingerprint(requestedAmountCents, normalizedReason);
 	const claimNow = nowOverride instanceof Date ? nowOverride : new Date();
-	const stripe = stripeOverride || getStripeClient();
 
 	const claimOutcome = await callMerchRefundRpc(supabase, 'claim_merch_order_refund', {
 		p_order_id: id,
@@ -6829,6 +6828,7 @@ export async function refundMerchOrder({
 
 	const effectiveClaimKey = cleanText(claimRow.idempotency_key) || `merch-refund:${claimRow.id}`;
 	const stripeIdempotencyKey = buildStripeRefundIdempotencyKey(order.id, effectiveClaimKey);
+	const stripe = stripeOverride || getStripeClient();
 
 	/** @type {any} */
 	let refund = null;
@@ -7133,9 +7133,13 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 			typeof dataObject?.payment_intent === 'string'
 				? cleanText(dataObject.payment_intent, 255)
 				: cleanText(dataObject?.payment_intent?.id, 255);
-		const stripe = options?.stripeClient || getStripeClient();
 		let listing;
 		try {
+			const stripe =
+				options?.stripeClient ||
+				(dataObject?.refunds?.has_more === false && Array.isArray(dataObject?.refunds?.data)
+					? null
+					: getStripeClient());
 			listing = await listCompleteStripeRefunds({
 				stripe,
 				paymentIntentId: fallbackPaymentIntentId,
@@ -7281,11 +7285,28 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 			forceStatus: !isChargePayload && eventType === 'refund.failed' ? 'failed' : null
 		});
 		if (!isChargePayload && primary?.matched) {
-			const stripe = options?.stripeClient || getStripeClient();
 			const effectivePiId =
 				primary.paymentIntentId || cleanText(primary.order?.stripe_payment_intent_id, 255);
 			const effectiveAccountId =
 				cleanText(primary.order?.stripe_connected_account_id, 120) || connectedAccountId;
+			let stripe = options?.stripeClient || null;
+			if (!stripe && effectivePiId) {
+				try {
+					stripe = getStripeClient();
+				} catch (stripeErr) {
+					return buildMerchRefundReconciliationResult({
+						ok: false,
+						matched: true,
+						refunded: anyFullyRefunded,
+						refundedAmountCents: maxRefundedTotalCents,
+						status: 503,
+						retryable: true,
+						sideEffectsComplete: false,
+						error: stripeErr?.message || 'Unable to list Stripe refunds for order reconciliation.',
+						results
+					});
+				}
+			}
 			if (effectivePiId && typeof stripe?.refunds?.list === 'function') {
 				let fullListing;
 				try {
