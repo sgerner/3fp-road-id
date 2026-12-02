@@ -1,57 +1,19 @@
 import { json } from '@sveltejs/kit';
-import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import {
 	createGroupSocialPost,
 	listGroupSocialAccounts,
 	listGroupSocialPosts,
 	serializeSocialPost
 } from '#lib/server/social/db';
+import { isManagedSocialMediaUrl, normalizeMediaList } from '#lib/server/social/media';
 import {
 	authorizeGroupSocialManager,
 	buildSocialPublishResponse
 } from '#lib/server/social/postRoutes';
 import { publishSingleGroupSocialPost } from '#lib/server/social/publish';
 import { normalizeScheduledPostTime } from '#lib/server/social/scheduler';
-import { normalizePlatforms, normalizePostTarget } from '#lib/server/social/types';
+import { cleanSocialText, normalizePlatforms, normalizePostTarget } from '#lib/server/social/types';
 import { validatePlatformPostPayload } from '#lib/server/social/meta/permissions';
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
-
-function normalizeMediaList(value) {
-	if (!Array.isArray(value)) return [];
-	const normalized = [];
-	for (const entry of value) {
-		if (typeof entry === 'string') {
-			const url = cleanText(entry, 2000);
-			if (!url) continue;
-			normalized.push({ url });
-			continue;
-		}
-		if (!entry || typeof entry !== 'object') continue;
-		const url = cleanText(entry.url || entry.public_url || entry.src, 2000);
-		if (!url) continue;
-		normalized.push({ url, type: cleanText(entry.type, 40) || 'image' });
-	}
-	return normalized;
-}
-
-function isManagedSocialMediaUrl(url) {
-	const value = cleanText(url, 2000);
-	if (!value) return false;
-	try {
-		const parsed = new URL(value);
-		const expected = new URL(PUBLIC_SUPABASE_URL);
-		if (parsed.host !== expected.host) return false;
-		return parsed.pathname.includes('/storage/v1/object/public/group-social-media/');
-	} catch {
-		return false;
-	}
-}
 
 function validateRequestedPlatforms({
 	requestedPlatforms,
@@ -74,8 +36,8 @@ function validateRequestedPlatforms({
 		}
 	}
 	for (const item of media) {
-		const mediaUrl = cleanText(item?.url, 2000);
-		if (!isManagedSocialMediaUrl(mediaUrl)) {
+		const mediaUrl = cleanSocialText(item?.url, 2000);
+		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: false })) {
 			return 'Media must be uploaded through the 3FP social uploader.';
 		}
 	}
@@ -88,8 +50,8 @@ export async function GET({ cookies, params, url }) {
 		if (!authResult.ok) return authResult.response;
 		const { auth } = authResult;
 
-		const status = cleanText(url.searchParams.get('status'), 40) || null;
-		const limit = Number.parseInt(cleanText(url.searchParams.get('limit'), 8), 10) || 80;
+		const status = cleanSocialText(url.searchParams.get('status'), 40) || null;
+		const limit = Number.parseInt(cleanSocialText(url.searchParams.get('limit'), 8), 10) || 80;
 		const posts = await listGroupSocialPosts(auth.serviceSupabase, auth.group.id, {
 			status,
 			limit
@@ -108,12 +70,12 @@ export async function POST({ cookies, params, request }) {
 		const { auth } = authResult;
 
 		const body = await request.json().catch(() => ({}));
-		const intent = cleanText(body.intent, 40).toLowerCase() || 'save_draft';
-		const caption = cleanText(body.caption, 4000);
-		const title = cleanText(body.title, 200) || null;
-		const aiPrompt = cleanText(body.ai_prompt, 3000) || null;
+		const intent = cleanSocialText(body.intent, 40).toLowerCase() || 'save_draft';
+		const caption = cleanSocialText(body.caption, 4000);
+		const title = cleanSocialText(body.title, 200) || null;
+		const aiPrompt = cleanSocialText(body.ai_prompt, 3000) || null;
 		const aiAddPageText = body.ai_add_page_text === true;
-		const contentLibraryItemId = cleanText(body.content_library_item_id, 120) || null;
+		const contentLibraryItemId = cleanSocialText(body.content_library_item_id, 120) || null;
 		const media = normalizeMediaList(body.media);
 		const postTarget = normalizePostTarget(body.post_target);
 		const requestedPlatforms = normalizePlatforms(body.platforms);

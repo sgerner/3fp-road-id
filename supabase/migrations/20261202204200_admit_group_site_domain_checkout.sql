@@ -171,7 +171,7 @@ begin
 		and stripe_pointer_cancelled is distinct from true;
 
 	if v_unreconciled_count > 0 then
-		raise exception 'Cannot demote % duplicate open group_site_domain_orders row(s) with unreconciled Stripe pointers (sample order_id=%). Run reconcileLegacyDuplicateDomainCheckoutOrders to reconcile or cancel live Stripe pointers before applying migration 20261202180300.', v_unreconciled_count, v_sample_order_id;
+		raise exception 'Cannot demote % duplicate open group_site_domain_orders row(s) with unreconciled Stripe pointers (sample order_id=%). Run reconcileLegacyDuplicateDomainCheckoutOrders to reconcile or cancel live Stripe pointers before applying migration 20261202204200.', v_unreconciled_count, v_sample_order_id;
 	end if;
 end $$;
 

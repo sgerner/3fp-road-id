@@ -6,44 +6,27 @@ import {
 	serializeSocialPost,
 	updateGroupSocialPost
 } from '#lib/server/social/db';
+import { isManagedSocialMediaUrl } from '#lib/server/social/media';
 import { resolveMetaAccountAccessToken } from '#lib/server/social/meta/tokens';
 import { publishGroupSocialPostToPlatform } from '#lib/server/social/meta/publish';
 import {
+	cleanSocialText,
+	logSocialPublishDebug,
 	normalizePlatforms,
 	normalizePostTarget,
 	SOCIAL_MAX_PUBLISH_ATTEMPTS
 } from '#lib/server/social/types';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
 
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
-
 function extractPostMedia(post) {
 	return Array.isArray(post?.media) ? post.media : [];
-}
-
-function isManagedMediaUrl(value) {
-	const mediaUrl = cleanText(value, 2000);
-	if (!mediaUrl) return false;
-	try {
-		const parsed = new URL(mediaUrl);
-		const expected = new URL(PUBLIC_SUPABASE_URL);
-		if (parsed.origin !== expected.origin || parsed.username || parsed.password) return false;
-		return parsed.pathname.includes('/storage/v1/object/public/group-social-media/');
-	} catch {
-		return false;
-	}
 }
 
 function validateManagedMedia(post) {
 	const media = extractPostMedia(post);
 	for (const item of media) {
-		const mediaUrl = cleanText(item?.url || item, 2000);
-		if (!isManagedMediaUrl(mediaUrl)) {
+		const mediaUrl = cleanSocialText(item?.url || item, 2000);
+		if (!isManagedSocialMediaUrl(mediaUrl, { strictOrigin: true })) {
 			return {
 				ok: false,
 				error: 'Post media must be uploaded through the 3FP social uploader.'
@@ -54,7 +37,7 @@ function validateManagedMedia(post) {
 }
 
 function parseManagedStoragePath(value) {
-	const mediaUrl = cleanText(value, 2000);
+	const mediaUrl = cleanSocialText(value, 2000);
 	if (!mediaUrl) return null;
 	try {
 		const parsed = new URL(mediaUrl);
@@ -86,7 +69,7 @@ function parseManagedStoragePath(value) {
 }
 
 function isJpegUrl(value) {
-	const mediaUrl = cleanText(value, 2000);
+	const mediaUrl = cleanSocialText(value, 2000);
 	if (!mediaUrl) return false;
 	try {
 		const parsed = new URL(mediaUrl);
@@ -97,16 +80,6 @@ function isJpegUrl(value) {
 	}
 }
 
-function isSocialPublishDebugEnabled() {
-	const value = cleanText(process.env.SOCIAL_PUBLISH_DEBUG, 20).toLowerCase();
-	return value === '1' || value === 'true' || value === 'yes' || value === 'on';
-}
-
-function logSocialPublishDebug(event, payload = {}) {
-	if (!isSocialPublishDebugEnabled()) return;
-	console.info(event, payload);
-}
-
 function logSocialPublishEvent(event, payload = {}) {
 	console.info(event, payload);
 	logSocialPublishDebug(event, payload);
@@ -114,12 +87,13 @@ function logSocialPublishEvent(event, payload = {}) {
 
 function appendDebugTimelineEntry(timeline, stage, details = {}) {
 	if (!Array.isArray(timeline)) return;
+	/** @type {Record<string, any>} */
 	const entry = {
 		at: new Date().toISOString(),
-		stage: cleanText(stage, 120) || 'unknown'
+		stage: cleanSocialText(stage, 120) || 'unknown'
 	};
 	for (const [key, value] of Object.entries(details || {})) {
-		const cleanedKey = cleanText(key, 80);
+		const cleanedKey = cleanSocialText(key, 80);
 		if (!cleanedKey) continue;
 		if (value === null || value === undefined) {
 			entry[cleanedKey] = null;
@@ -129,7 +103,7 @@ function appendDebugTimelineEntry(timeline, stage, details = {}) {
 			entry[cleanedKey] = value;
 			continue;
 		}
-		entry[cleanedKey] = cleanText(value, 1200) || null;
+		entry[cleanedKey] = cleanSocialText(value, 1200) || null;
 	}
 	timeline.push(entry);
 	if (timeline.length > 40) {
@@ -161,7 +135,7 @@ async function createJpegDerivative(supabase, mediaUrl, platform) {
 	logSocialPublishDebug(`social_publish_${platform}_media_fetch`, {
 		media_url: mediaUrl,
 		status: response.status,
-		content_type: cleanText(response.headers.get('content-type'), 120) || null
+		content_type: cleanSocialText(response.headers.get('content-type'), 120) || null
 	});
 	const sourceBuffer = await readResponseBuffer(response, 12 * 1024 * 1024);
 	if (!sourceBuffer) {
@@ -184,7 +158,7 @@ async function createJpegDerivative(supabase, mediaUrl, platform) {
 		throw new Error(upload.error.message || `Unable to upload ${platformLabel} JPEG derivative.`);
 	}
 	const { data } = supabase.storage.from(reference.bucket).getPublicUrl(objectPath);
-	const publicUrl = cleanText(data?.publicUrl, 2000);
+	const publicUrl = cleanSocialText(data?.publicUrl, 2000);
 	if (!publicUrl) {
 		throw new Error(`Unable to resolve public URL for ${platformLabel} JPEG derivative.`);
 	}
@@ -202,7 +176,7 @@ async function ensureJpegCompatibleMedia({ supabase, media, platform }) {
 	const list = Array.isArray(media) ? [...media] : [];
 	if (!list.length) return { changed: false, media: list };
 	const first = list[0];
-	const firstUrl = cleanText(
+	const firstUrl = cleanSocialText(
 		typeof first === 'string' ? first : first?.url || first?.public_url || first?.src,
 		2000
 	);
@@ -285,7 +259,7 @@ export async function publishSingleGroupSocialPost(
 		group_id: groupId,
 		post_target: postTarget,
 		platforms: platforms.join(','),
-		status: cleanText(targetPost.status, 40) || null,
+		status: cleanSocialText(targetPost.status, 40) || null,
 		publish_attempts: Number(targetPost.publish_attempts || 0)
 	});
 	logSocialPublishEvent('social_publish_post_start', {
@@ -294,7 +268,7 @@ export async function publishSingleGroupSocialPost(
 		post_target: postTarget,
 		platforms,
 		publish_attempts: Number(targetPost.publish_attempts || 0),
-		status: cleanText(targetPost.status, 40) || null
+		status: cleanSocialText(targetPost.status, 40) || null
 	});
 	if (!platforms.length) {
 		appendDebugTimelineEntry(debugTimeline, 'validation_failed_no_platforms');
@@ -369,7 +343,7 @@ export async function publishSingleGroupSocialPost(
 				logSocialPublishDebug(`social_publish_${jpegPlatform}_prepare_saved`, {
 					post_id: targetPost.id,
 					prepared_media_url:
-						cleanText(
+						cleanSocialText(
 							typeof preparedMedia[0] === 'string'
 								? preparedMedia[0]
 								: preparedMedia[0]?.url || preparedMedia[0]?.public_url || preparedMedia[0]?.src,
@@ -379,7 +353,8 @@ export async function publishSingleGroupSocialPost(
 			}
 		} catch (conversionError) {
 			const message =
-				cleanText(conversionError?.message, 1000) || `Unable to prepare ${jpegPlatform} media.`;
+				cleanSocialText(conversionError?.message, 1000) ||
+				`Unable to prepare ${jpegPlatform} media.`;
 			appendDebugTimelineEntry(debugTimeline, `${jpegPlatform}_media_prepare_failed`, {
 				error: message
 			});
@@ -518,7 +493,7 @@ export async function publishSingleGroupSocialPost(
 			await persistPublishingProgress();
 		} catch (error) {
 			const message =
-				cleanText(error?.message, 1000) || 'Unable to resolve connected account token.';
+				cleanSocialText(error?.message, 1000) || 'Unable to resolve connected account token.';
 			appendDebugTimelineEntry(debugTimeline, 'platform_publish_exception', {
 				platform,
 				error: message
@@ -533,7 +508,7 @@ export async function publishSingleGroupSocialPost(
 				group_id: groupId,
 				platform,
 				error: message,
-				stack: cleanText(error?.stack, 4000) || null
+				stack: cleanSocialText(error?.stack, 4000) || null
 			});
 			await persistPublishingProgress();
 		}
