@@ -10,6 +10,7 @@
 		returnTo = '',
 		stripeStatus = '',
 		stripeReason = '',
+		primaryAction = true,
 		onOpenProgramAndTiers = null,
 		onDisconnected = null
 	} = $props();
@@ -159,15 +160,17 @@
 		{/if}
 	</div>
 
-	<div class="border-surface-500/25 bg-surface-900/35 rounded-xl border p-4">
+	<div class="border-surface-800 bg-surface-900 border p-4">
 		<div class="flex min-w-0 flex-wrap items-start justify-between gap-3">
 			<div class="min-w-[min(100%,12rem)] flex-1 space-y-1 text-sm [overflow-wrap:anywhere]">
 				<div class="flex flex-wrap items-center gap-2 font-semibold">
 					<span>{connected ? 'Stripe account connected' : 'Stripe not connected'}</span>
 					{#if connected}
 						<span
-							class={`badge text-xs ${
-								chargesEnabled ? 'preset-tonal-success' : 'preset-tonal-warning'
+							class={`border px-2 py-0.5 text-xs ${
+								chargesEnabled
+									? 'border-success-500 bg-surface-950 text-success-300'
+									: 'border-warning-500 bg-surface-950 text-warning-300'
 							}`}
 						>
 							{chargesEnabled ? 'Charges enabled' : 'Charges pending setup'}
@@ -204,7 +207,7 @@
 			<ManageActionRow>
 				<button
 					type="button"
-					class="btn preset-filled-primary-500"
+					class={`btn ${primaryAction ? 'preset-filled-primary-500' : 'preset-outlined-primary-500'}`}
 					disabled={busy || !slug}
 					onclick={connectStripe}
 				>
@@ -226,7 +229,7 @@
 		{#if blockedReason}
 			<div
 				role="alert"
-				class="border-warning-500/45 bg-warning-500/12 mt-3 rounded-lg border p-3 text-sm"
+				class="border-warning-500 bg-surface-950 mt-3 border p-3 text-sm"
 				data-testid="stripe-disconnect-guard-alert"
 			>
 				<p class="font-medium">Stripe disconnect blocked</p>
