@@ -363,22 +363,6 @@
 	]);
 	const manualStatusEmailTriggers = new Set(['approved', 'waitlisted']);
 
-	const profilesByUserId = $derived(
-		new SvelteMap(
-			profileRecords
-				.filter((profile) => profile?.user_id || profile?.userId)
-				.map((profile) => [String(profile.user_id ?? profile.userId), profile])
-		)
-	);
-
-	const profilesById = $derived(
-		new SvelteMap(
-			profileRecords
-				.filter((profile) => profile?.id)
-				.map((profile) => [String(profile.id), profile])
-		)
-	);
-
 	const responsesBySignupId = new SvelteMap();
 	for (const row of signupResponsesRaw ?? []) {
 		const signupId = row?.signup_id ?? row?.volunteer_signup_id ?? row?.signupId;
@@ -1846,11 +1830,6 @@
 
 	function isSectionActive(id) {
 		return activeSection === id;
-	}
-
-	function openMobileCheckIn() {
-		rosterCheckInMode = true;
-		activeSection = 'roster';
 	}
 
 	$effect(() => {
