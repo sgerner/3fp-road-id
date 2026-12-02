@@ -257,7 +257,26 @@ test('getGroupNewsProfilesMap projects only public profile display columns', asy
 	});
 });
 
-test('listPublicGroupNewsSummaries paginates published non-private summaries with explicit columns and search', async () => {
+test('listPublicGroupNewsSummaries enforces published group, non-private filter, pagination, search, and summary projection without body_markdown', async () => {
+	const unpublishedClient = createSupabaseStub({
+		groups: () => ({ data: null, error: null }),
+		group_news_posts: () => {
+			assert.fail('group_news_posts should not be queried for unpublished groups');
+		}
+	});
+	const emptyArchive = await listPublicGroupNewsSummaries(unpublishedClient, 'group_draft', {
+		page: 2,
+		pageSize: 24,
+		search: 'bike valet'
+	});
+	assert.deepEqual(emptyArchive, {
+		posts: [],
+		totalCount: 0,
+		page: 2,
+		pageSize: 24,
+		search: 'bike valet'
+	});
+
 	const supabase = createSupabaseStub({
 		groups: () => ({
 			data: { id: 'group_tbag', is_published: true },
@@ -304,6 +323,9 @@ test('listPublicGroupNewsSummaries paginates published non-private summaries wit
 		search: '  bike-valet! '
 	});
 
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('*'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('body_markdown'), false);
+	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('is_private'), false);
 	assert.equal(supabase.queries.length, 2);
 	assert.equal(supabase.queries[1].table, 'group_news_posts');
 	assert.deepEqual(supabase.queries[1].operations, [
@@ -331,18 +353,16 @@ test('listPublicGroupNewsSummaries paginates published non-private summaries wit
 			filters: 'title.ilike.%bike valet%,summary.ilike.%bike valet%,slug.ilike.%bike valet%'
 		}
 	]);
-	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('*'), false);
-	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('body_markdown'), false);
-	assert.equal(PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.includes('is_private'), false);
 	assert.equal(archive.totalCount, 645);
 	assert.equal(archive.page, 2);
 	assert.equal(archive.pageSize, 24);
 	assert.equal(archive.search, 'bike valet');
 	assert.equal(archive.posts.length, 1);
+	assert.equal(archive.posts[0].slug, 'bike-valet-schedule');
+	assert.equal(archive.posts[0].preview_text, 'Volunteer shifts open for fall festivals.');
 	assert.equal('body_markdown' in archive.posts[0], false);
 	assert.equal('is_private' in archive.posts[0], false);
 	assert.equal('internal_column' in archive.posts[0], false);
-	assert.equal(archive.posts[0].preview_text, 'Volunteer shifts open for fall festivals.');
 });
 
 test('getPublicGroupNewsPostBySlug enforces published group, non-private published post, and public columns', async () => {
@@ -354,6 +374,26 @@ test('getPublicGroupNewsPostBySlug enforces published group, non-private publish
 	});
 	assert.equal(
 		await getPublicGroupNewsPostBySlug(unpublishedClient, 'group_draft', 'post-1'),
+		null
+	);
+
+	const privatePostClient = createSupabaseStub({
+		groups: () => ({ data: { id: 'group_tbag', is_published: true }, error: null }),
+		group_news_posts: () => ({
+			data: {
+				id: 'post_private',
+				group_id: 'group_tbag',
+				title: 'Private Update',
+				slug: 'private-update',
+				body_markdown: 'Members only',
+				published_at: '2026-10-05T18:00:00Z',
+				is_private: true
+			},
+			error: null
+		})
+	});
+	assert.equal(
+		await getPublicGroupNewsPostBySlug(privatePostClient, 'group_tbag', 'private-update'),
 		null
 	);
 
@@ -397,6 +437,8 @@ test('getPublicGroupNewsPostBySlug enforces published group, non-private publish
 		{ method: 'eq', column: 'is_private', value: false },
 		{ method: 'maybeSingle' }
 	]);
+	assert.equal(post.slug, 'mill-avenue-bike-lanes');
+	assert.equal(post.is_published, true);
 	assert.equal('is_private' in post, false);
 	assert.equal('secret_flag' in post, false);
 	assert.equal(post.preview_text, 'Protected lanes open next week.');

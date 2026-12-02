@@ -1,9 +1,17 @@
+import { inferRideCountry } from './proximity.js';
 import {
 	DEFAULT_CREATED_BY_USER_ID,
 	fetchExistingRideEventsBySourceId,
 	importRideSeedData
 } from './ride-imports.js';
+import {
+	deriveVenueNameFromAddress,
+	isCommercialRideTour,
+	isCorruptedLocationName,
+	sanitizeRideLocationName
+} from './rideReadProjection.js';
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
+import { normalizeCountryCode } from './visitorLocation.js';
 
 const WEEKLYRIDES_BASE_URL = 'https://www.weeklyrides.com';
 const WEEKLYRIDES_FEED_URL =
@@ -326,6 +334,11 @@ export function inferGeocodeCountryCodeFromLocation(location) {
 	const normalized = compactWhitespace(location);
 	if (!normalized) return '';
 
+	const inferred = inferRideCountry({ startLocationAddress: normalized });
+	if (inferred && inferred !== 'ZZ') {
+		return inferred.toLowerCase();
+	}
+
 	const segments = normalized
 		.split(',')
 		.map((segment) => safeTrim(segment))
@@ -338,25 +351,72 @@ export function inferGeocodeCountryCodeFromLocation(location) {
 	if (LOCATION_COUNTRY_NAME_TO_CODE.has(tailLower)) {
 		return LOCATION_COUNTRY_NAME_TO_CODE.get(tailLower) || '';
 	}
-	if (
-		tailUpper.length === 2 &&
-		['US', 'CA', 'MX', 'GB', 'ES', 'FR', 'PT', 'IT', 'DE'].includes(tailUpper)
-	) {
-		return tailLower;
+	const normalizedTailCountry = normalizeCountryCode(tail);
+	if (normalizedTailCountry) {
+		return normalizedTailCountry.toLowerCase();
 	}
 	if (/\b(united states|u\.s\.a\.?|usa)\b/i.test(normalized)) return 'us';
 	return '';
 }
 
-function buildEventDescription({ location, category, itemUrl, externalUrl }) {
-	return [
-		location ? `Location: ${location}` : '',
-		category ? `Category: ${category}` : '',
-		externalUrl ? `Event link: ${externalUrl}` : '',
-		itemUrl ? `WeeklyRides listing: ${itemUrl}` : ''
-	]
+function buildEventDescription({ location, category }) {
+	return [location ? `Location: ${location}` : '', category ? `Category: ${category}` : '']
 		.filter(Boolean)
 		.join('\n');
+}
+
+function humanizeSlug(slug) {
+	return compactWhitespace(String(slug || '').replace(/[-_]+/g, ' ')).replace(
+		/\b[a-z]/g,
+		(letter) => letter.toUpperCase()
+	);
+}
+
+function deriveWeeklyRidesOrganizerName(externalLink, title) {
+	const text = compactWhitespace(externalLink?.text);
+	const normalizedTitle = compactWhitespace(title).toLowerCase();
+	if (
+		text &&
+		!/^https?:\/\//i.test(text) &&
+		text.toLowerCase() !== normalizedTitle &&
+		!/^(event link|weeklyrides listing|reference link|more info|more information|website|register|click here)$/i.test(
+			text
+		)
+	) {
+		return text;
+	}
+
+	const rawUrl = safeTrim(externalLink?.url);
+	if (rawUrl) {
+		try {
+			const parsed = new URL(rawUrl);
+			const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+			if (host === 'meetup.com') {
+				const groupSlug = parsed.pathname.split('/').filter(Boolean)[0];
+				if (groupSlug) return humanizeSlug(groupSlug);
+			}
+			if (
+				host &&
+				!['weeklyrides.com', 'facebook.com', 'fb.me', 'instagram.com', 'eventbrite.com'].some(
+					(domain) => host === domain || host.endsWith(`.${domain}`)
+				)
+			) {
+				return host;
+			}
+		} catch {
+			// Fall back to WeeklyRides below.
+		}
+	}
+
+	return 'WeeklyRides';
+}
+
+function extractWeeklyRidesVenueName(location) {
+	const firstSegment = String(location || '')
+		.split(',')
+		.map((part) => compactWhitespace(part))
+		.find(Boolean);
+	return firstSegment || 'Ride start';
 }
 
 function buildSeedEventFromRssItem(itemXml) {
@@ -373,9 +433,23 @@ function buildSeedEventFromRssItem(itemXml) {
 	if (!sourceEventId || !title || Number.isNaN(publishedDate.getTime())) return null;
 
 	const metadata = parseDescriptionMetadata(descriptionHtmlRaw);
+	if (safeTrim(metadata.category).toLowerCase() === 'touring') {
+		return null;
+	}
+	const geocodeCountryCodes = inferGeocodeCountryCodeFromLocation(metadata.location);
+	if (!metadata.location || geocodeCountryCodes !== 'us') {
+		return null;
+	}
+
+	const cleanTitle = compactWhitespace(title);
 	const externalLink =
 		metadata.links.find((link) => !isWeeklyRidesUrl(link.url)) || metadata.links[0] || null;
 	const detailsLinks = uniq([externalLink?.url || '', itemLink]).filter(Boolean);
+	const externalEventUrl = externalLink?.url || itemLink || null;
+	const externalGroupUrl =
+		externalLink?.url && itemLink && externalLink.url !== itemLink ? itemLink : null;
+	const externalOrganizerName = deriveWeeklyRidesOrganizerName(externalLink, title);
+	const venueName = extractWeeklyRidesVenueName(metadata.location);
 	const { hour: startHour, minute: startMinutes } = getTimePartsInTimeZone(
 		publishedDate,
 		WEEKLYRIDES_TIMEZONE
@@ -395,17 +469,31 @@ function buildSeedEventFromRssItem(itemXml) {
 	});
 	if (!startDate) return null;
 
-	return {
+	const startLocationName =
+		sanitizeRideLocationName({
+			startLocationName: externalLink?.text,
+			startLocationAddress: metadata.location,
+			title: cleanTitle
+		}) || deriveVenueNameFromAddress(metadata.location);
+	const primaryLinkText =
+		externalLink?.text && !isCorruptedLocationName(externalLink.text, cleanTitle)
+			? externalLink.text
+			: startLocationName;
+
+	const seedEvent = {
 		id: sourceEventId,
-		title: compactWhitespace(title),
+		title: cleanTitle,
 		description: buildEventDescription({
 			location: metadata.location,
-			category: metadata.category,
-			itemUrl: itemLink,
-			externalUrl: externalLink?.url || ''
+			category: metadata.category
 		}),
 		location: metadata.location,
-		geocodeCountryCodes: inferGeocodeCountryCodeFromLocation(metadata.location),
+		startLocationName,
+		venueName,
+		externalEventUrl,
+		externalGroupUrl,
+		externalOrganizerName,
+		geocodeCountryCodes,
 		timezone: WEEKLYRIDES_TIMEZONE,
 		startDate,
 		endDate: endDate || startDate,
@@ -417,7 +505,7 @@ function buildSeedEventFromRssItem(itemXml) {
 			url,
 			text:
 				index === 0
-					? externalLink?.text || ''
+					? primaryLinkText || ''
 					: itemLink === url
 						? 'WeeklyRides listing'
 						: 'Reference link'
@@ -427,6 +515,12 @@ function buildSeedEventFromRssItem(itemXml) {
 			cat_L7VpwwziHgCs0DV1r7T6p: mapCategoryToBikeIds(metadata.category)
 		}
 	};
+
+	if (isCommercialRideTour({ ...seedEvent, category: metadata.category })) {
+		return null;
+	}
+
+	return seedEvent;
 }
 
 export function parseWeeklyRidesRssFeed(xmlText) {
