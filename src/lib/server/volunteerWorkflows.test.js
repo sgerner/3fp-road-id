@@ -439,6 +439,8 @@ test('immediate broadcast payload uses custom inactive email record compatible w
 	);
 	assert.equal(formPatchPayload.email_type, 'custom');
 	assert.equal(formPatchPayload.is_active, false);
+	assert.equal(buildFormEmailPayload({ emailType: 'Thank-You' }).email_type, 'thank_you');
+	assert.equal(buildFormEmailPayload({ emailType: 'Follow-up' }).email_type, 'follow_up');
 });
 
 test('uncancelShiftActionCore verifies session ownership and derives status from requires_approval', async () => {

@@ -43,7 +43,7 @@ const communicationsStepPath = path.join(
 );
 const volunteerNewPagePath = path.join(repoRoot, 'src/routes/volunteer/new/+page.svelte');
 
-test('volunteers.js exports only the 32 active client wrappers', async () => {
+test('volunteers.js exports only the 34 active client wrappers', async () => {
 	const expectedExports = [
 		'createVolunteerCustomQuestion',
 		'createVolunteerEvent',
@@ -54,6 +54,7 @@ test('volunteers.js exports only the 32 active client wrappers', async () => {
 		'createVolunteerSignupResponse',
 		'createVolunteerSignupShift',
 		'deleteVolunteerCustomQuestion',
+		'deleteVolunteerEvent',
 		'deleteVolunteerEventEmail',
 		'deleteVolunteerOpportunity',
 		'deleteVolunteerShift',
@@ -69,6 +70,7 @@ test('volunteers.js exports only the 32 active client wrappers', async () => {
 		'listVolunteerEvents',
 		'listVolunteerOpportunities',
 		'listVolunteerShifts',
+		'saveVolunteerEventGraph',
 		'updateVolunteerCustomQuestion',
 		'updateVolunteerEvent',
 		'updateVolunteerEventEmail',
@@ -92,7 +94,6 @@ test('volunteers.js exports only the 32 active client wrappers', async () => {
 		'volunteerCustomQuestionsApi',
 		'volunteerSignupResponsesApi',
 		'volunteerEventEmailsApi',
-		'deleteVolunteerEvent',
 		'listVolunteerSignups',
 		'getVolunteerSignup',
 		'deleteVolunteerSignup',
@@ -234,4 +235,165 @@ test('CommunicationsStep.svelte and volunteer/new/+page.svelte drop dead helpers
 	});
 	assert.ok(newPageClient.js.code.length > 0);
 	assert.ok(newPageServer.js.code.length > 0);
+});
+
+test('saveVolunteerEventGraph cleans up committed child rows over /api/v1 when removed after lost POST and failed recovery GET', async () => {
+	const { createPersistedSnapshot } = await import('../volunteer/reconcile.js');
+	const { createDraftOpportunity, createDraftShift } =
+		await import('../components/volunteer/ai-draft.js');
+
+	const opportunitiesDb = new Map();
+	const shiftsDb = new Map();
+
+	const eventDetails = {
+		title: 'Harbor Cleanup',
+		slug: 'harbor-cleanup',
+		eventTypeSlug: 'cleanup',
+		status: 'draft',
+		eventStart: '2026-12-19T08:00',
+		eventEnd: '2026-12-19T12:00',
+		timezone: 'UTC'
+	};
+
+	const roleKeep = createDraftOpportunity(eventDetails, [{ value: 'cleanup', label: 'Cleanup' }], {
+		title: 'Dock Crew',
+		shifts: [
+			createDraftShift(eventDetails, {
+				startsAt: '2026-12-19T08:00',
+				endsAt: '2026-12-19T10:00',
+				capacity: '5'
+			}),
+			createDraftShift(eventDetails, {
+				startsAt: '2026-12-19T10:00',
+				endsAt: '2026-12-19T12:00',
+				capacity: '5'
+			})
+		]
+	});
+	const orphanCandidateShiftId = roleKeep.shifts[1].id;
+
+	let offline = false;
+	let droppedShiftResponseOnce = false;
+
+	const mockFetch = async (url, init = {}) => {
+		const method = (init.method || 'GET').toUpperCase();
+		const parsedUrl = new URL(url, 'https://3fp.org');
+		const parts = parsedUrl.pathname.replace(/^\/api\/v1\//, '').split('/');
+		const table = parts[0];
+		const recordId = parts[1] || '';
+		const body = init.body ? JSON.parse(String(init.body)) : null;
+
+		if (offline) {
+			throw new TypeError('Failed to fetch');
+		}
+
+		if (table === 'volunteer-events' && method === 'PUT') {
+			return Response.json({ data: { id: recordId, ...body } });
+		}
+		if (table === 'volunteer-opportunities') {
+			if (method === 'GET' && recordId) {
+				return Response.json({ data: opportunitiesDb.get(recordId) ?? null });
+			}
+			if (method === 'GET') {
+				return Response.json({ data: Array.from(opportunitiesDb.values()) });
+			}
+			if (method === 'POST') {
+				const row = { id: body.id, ...body };
+				opportunitiesDb.set(row.id, row);
+				return Response.json({ data: row }, { status: 201 });
+			}
+			if (method === 'PUT') {
+				const row = { ...opportunitiesDb.get(recordId), ...body, id: recordId };
+				opportunitiesDb.set(recordId, row);
+				return Response.json({ data: row });
+			}
+			if (method === 'DELETE') {
+				opportunitiesDb.delete(recordId);
+				return Response.json({ deleted: [{ id: recordId }] });
+			}
+		}
+		if (table === 'volunteer-opportunity-shifts') {
+			if (method === 'GET' && recordId) {
+				return Response.json({ data: shiftsDb.get(recordId) ?? null });
+			}
+			if (method === 'GET') {
+				return Response.json({ data: Array.from(shiftsDb.values()) });
+			}
+			if (method === 'POST') {
+				const row = { id: body.id, ...body };
+				shiftsDb.set(row.id, row);
+				if (!droppedShiftResponseOnce && row.id === orphanCandidateShiftId) {
+					droppedShiftResponseOnce = true;
+					offline = true;
+					throw new TypeError('NetworkError when attempting to fetch resource.');
+				}
+				return Response.json({ data: row }, { status: 201 });
+			}
+			if (method === 'PUT') {
+				const row = { ...shiftsDb.get(recordId), ...body, id: recordId };
+				shiftsDb.set(recordId, row);
+				return Response.json({ data: row });
+			}
+			if (method === 'DELETE') {
+				shiftsDb.delete(recordId);
+				return Response.json({ deleted: [{ id: recordId }] });
+			}
+		}
+		if (table === 'volunteer-custom-questions' || table === 'volunteer-event-emails') {
+			return Response.json({ data: recordId ? null : [] });
+		}
+		throw new Error(`Unexpected request: ${method} ${url}`);
+	};
+
+	let snapshot = createPersistedSnapshot();
+	let opportunities = structuredClone([roleKeep]);
+
+	await assert.rejects(
+		() =>
+			volunteersModule.saveVolunteerEventGraph({
+				eventId: 'evt-harbor-1',
+				eventDetails,
+				currentStatus: 'draft',
+				targetStatus: 'draft',
+				opportunities,
+				customQuestions: [],
+				eventEmails: [],
+				persistedSnapshot: snapshot,
+				onCheckpoint(cp) {
+					opportunities = cp.opportunities;
+					snapshot = cp.persistedSnapshot;
+				},
+				apiOptions: { fetch: mockFetch }
+			}),
+		/NetworkError/
+	);
+
+	assert.equal(shiftsDb.has(orphanCandidateShiftId), true, 'Second shift committed before drop');
+
+	// Organizer removes second shift before retrying once connectivity returns
+	offline = false;
+	opportunities = [
+		{
+			...opportunities[0],
+			shifts: opportunities[0].shifts.filter((s) => s.id !== orphanCandidateShiftId)
+		}
+	];
+
+	const saved = await volunteersModule.saveVolunteerEventGraph({
+		eventId: 'evt-harbor-1',
+		eventDetails,
+		currentStatus: 'draft',
+		targetStatus: 'published',
+		opportunities,
+		customQuestions: [],
+		eventEmails: [],
+		persistedSnapshot: snapshot,
+		apiOptions: { fetch: mockFetch }
+	});
+
+	assert.equal(shiftsDb.has(orphanCandidateShiftId), false, 'Orphaned shift deleted on retry');
+	assert.deepEqual(Array.from(shiftsDb.keys()), [roleKeep.shifts[0].id]);
+	assert.deepEqual(Array.from(opportunitiesDb.keys()), [roleKeep.id]);
+	assert.equal(saved.opportunities.length, 1);
+	assert.equal(saved.opportunities[0].shifts.length, 1);
 });
