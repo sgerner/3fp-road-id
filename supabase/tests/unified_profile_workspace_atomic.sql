@@ -33,7 +33,9 @@ begin
 			'20261126000000',
 			'20261130220000',
 			'20261202060000',
-			'20261202060100'
+			'20261202061000',
+			'20261202091600',
+			'20261202091700'
 		] then
 			raise exception 'Unexpected migration sequence from 20261121200000 onward: %', (
 				select array_agg(version order by version)

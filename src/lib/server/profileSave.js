@@ -312,11 +312,7 @@ export async function saveUnifiedProfileWorkspace({
 	let existingSmsResult = { data: null, error: null };
 	try {
 		[existingResult, safetyState, existingSmsResult] = await Promise.all([
-			supabase
-				.from('profiles')
-				.select(PROFILE_SELECT_COLUMNS)
-				.eq('user_id', userId)
-				.maybeSingle(),
+			supabase.from('profiles').select(PROFILE_SELECT_COLUMNS).eq('user_id', userId).maybeSingle(),
 			loadRiderSafetyState(supabase, userId),
 			hasSmsObject
 				? supabase.from('sms_subscriptions').select('*').eq('user_id', userId).maybeSingle()
@@ -433,7 +429,9 @@ export async function saveUnifiedProfileWorkspace({
 				? existingContext.home_location
 				: null,
 		interests: hasInterestsInput ? interests : existingContext.interests,
-		recommendation_focus: hasFocusInput ? recommendationFocus : existingContext.recommendation_focus,
+		recommendation_focus: hasFocusInput
+			? recommendationFocus
+			: existingContext.recommendation_focus,
 		updated_at: new Date().toISOString()
 	};
 

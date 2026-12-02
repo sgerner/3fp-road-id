@@ -129,9 +129,7 @@
 	let emergencyPhoneOverridden = $state(initialEmergencyIdentity.emergencyPhoneOverridden);
 	let hasExplicitSavedName = $state(initialEmergencyIdentity.hasExplicitSavedName);
 	let hasExplicitSavedPhone = $state(initialEmergencyIdentity.hasExplicitSavedPhone);
-	const emergencyIdentityOverridden = $derived(
-		emergencyNameOverridden || emergencyPhoneOverridden
-	);
+	const emergencyIdentityOverridden = $derived(emergencyNameOverridden || emergencyPhoneOverridden);
 	let emergencyBloodType = $state(existingRoadId?.blood_type ?? '');
 	let emergencyAllergies = $state(existingRoadId?.allergies ?? '');
 	let emergencyMedication = $state(existingRoadId?.medication ?? '');

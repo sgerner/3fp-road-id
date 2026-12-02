@@ -26,7 +26,8 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 		profiles: structuredClone(initialTables.profiles ?? []),
 		road_id_profiles: structuredClone(initialTables.road_id_profiles ?? []),
 		emergency_contacts: structuredClone(initialTables.emergency_contacts ?? []),
-		qr_codes: structuredClone(initialTables.qr_codes ?? [])
+		qr_codes: structuredClone(initialTables.qr_codes ?? []),
+		sms_subscriptions: structuredClone(initialTables.sms_subscriptions ?? [])
 	};
 	let nextContactId =
 		state.emergency_contacts.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0) + 1;
@@ -276,8 +277,9 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 		async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
 			if (fn === 'save_unified_profile_workspace') {
 				operations.push({ table: fn, action: 'rpc' });
-				const userId = args.target_user_id;
-				const payload = args.payload && typeof args.payload === 'object' ? args.payload : {};
+				const userId = args.p_user_id ?? args.target_user_id;
+				const rawPayload = args.p_payload ?? args.payload;
+				const payload = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
 				const profileInput = payload.profile ?? {};
 				const safetyInput = payload.safety ?? {};
 
@@ -525,8 +527,7 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 				const t = nonBlank(v);
 				return t && !t.includes('@') ? t : null;
 			};
-			const seedName =
-				nonEmailNonBlank(args.seed_full_name) ?? nonEmailNonBlank(acct?.full_name);
+			const seedName = nonEmailNonBlank(args.seed_full_name) ?? nonEmailNonBlank(acct?.full_name);
 			const seedPhone = nonBlank(args.seed_phone) ?? nonBlank(acct?.phone);
 			const existingIdx = state.road_id_profiles.findIndex((rp) => rp.user_id === claimantId);
 			if (existingIdx >= 0) {
