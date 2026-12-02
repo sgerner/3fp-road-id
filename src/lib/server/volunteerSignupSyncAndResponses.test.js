@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { escapeHtml, renderMarkdown } from '../markdown.js';
 import * as volunteerFormUtilsModule from '../components/volunteer/form-utils.js';
+import * as volunteerManageUtilsModule from '../volunteer/manage-utils.js';
 import * as volunteerResponsesModule from '../volunteer/responses.js';
 import {
 	buildVolunteerQuestionCsvColumns,
@@ -40,6 +41,15 @@ test('volunteer helper modules expose only active production exports', () => {
 		'buildVolunteerQuestionCsvCells'
 	]) {
 		assert.equal(Object.hasOwn(volunteerResponsesModule, privateExport), false);
+	}
+
+	for (const nonReExportedCsvHelper of [
+		'buildVolunteerRosterCsv',
+		'formatCsvCell',
+		'formatCsvValue',
+		'sanitizeCsvCellValue'
+	]) {
+		assert.equal(Object.hasOwn(volunteerManageUtilsModule, nonReExportedCsvHelper), false);
 	}
 
 	assert.deepEqual(Object.keys(volunteerFormUtilsModule).sort(), [
@@ -802,12 +812,17 @@ test('organizer manage view passes customQuestions and renders Lane Lines Signup
 	);
 
 	assert.match(managePageSource, /<SignupManagement[\s\S]*?\{customQuestions\}/);
-	assert.match(managePageSource, /<ApprovedRoster[\s\S]*?\{customQuestions\}/);
 
-	// SignupManagement expanded detail row renders Signup Responses with rectangular Lane Lines styling
+	// SignupManagement (unified Volunteers + Roster workspace) renders Signup Responses in detail rows, printable table, and CSV export
 	assert.match(signupManagementSource, /resolveVolunteerResponseEntries/);
+	assert.match(signupManagementSource, /buildVolunteerQuestionCsvColumns/);
+	assert.match(
+		signupManagementSource,
+		/buildVolunteerRosterCsv\(allRosterGroups,\s*customQuestions\)/
+	);
 	assert.match(signupManagementSource, /Signup Responses/);
 	assert.match(signupManagementSource, /rounded-none border-l-4/);
+	assert.match(signupManagementSource, /<th>Responses<\/th>/);
 
 	// ApprovedRoster renders Signup Responses on cards, printable table, and formula-safe encodeURIComponent CSV export
 	assert.match(approvedRosterSource, /resolveVolunteerResponseEntries/);

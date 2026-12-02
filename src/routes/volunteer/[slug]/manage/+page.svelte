@@ -1,8 +1,6 @@
 <script>
 	import EventSummary from '#lib/components/volunteer/manage/EventSummary.svelte';
-	import AnalyticsOverview from '#lib/components/volunteer/manage/AnalyticsOverview.svelte';
 	import SignupManagement from '#lib/components/volunteer/manage/SignupManagement.svelte';
-	import ApprovedRoster from '#lib/components/volunteer/manage/ApprovedRoster.svelte';
 	import EventHostManagement from '#lib/components/volunteer/manage/EventHostManagement.svelte';
 	import CommunicationsStep from '#lib/components/volunteer/CommunicationsStep.svelte';
 	import { normalizeConfirmationEmailBody } from '#lib/components/volunteer/form-utils';
@@ -33,6 +31,15 @@
 	} from '#lib/services/volunteers.js';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates';
 	import {
+		computeVolunteerCounts,
+		createStatusEmailCoordinator,
+		filterVolunteerAssignments,
+		findCurrentAssignmentSnapshot,
+		parseAssignmentRevision,
+		planTargetedShiftMove,
+		volunteerMatchesTargetStatuses
+	} from '#lib/volunteer/manage-utils.js';
+	import {
 		createMergeContext,
 		renderEmailBody,
 		renderSubject,
@@ -47,17 +54,13 @@
 		buildImmediateBroadcastRecordPayload,
 		calculateScheduledHoursForAssignments,
 		computeShiftDurationHours,
-		computeVolunteerCounts,
 		deriveManagedVolunteerStatus,
 		normalizeAssignmentStatus,
-		normalizeManagedEmailType,
-		volunteerMatchesTargetStatuses
+		normalizeManagedEmailType
 	} from '#lib/volunteer/attendance-workflows';
 	import { slide } from 'svelte/transition';
 	import { toaster } from '../../../toaster-svelte';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import IconBarChart2 from '@lucide/svelte/icons/chart-no-axes-column';
-	import IconList from '@lucide/svelte/icons/list';
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconShield from '@lucide/svelte/icons/shield';
 
@@ -128,7 +131,8 @@
 				manageSmsPhone = loaded.preferences.phone;
 			}
 		} catch (loadErr) {
-			manageSmsError = loadErr?.message || 'Unable to load SMS preferences.';
+			const err = /** @type {any} */ (loadErr);
+			manageSmsError = err?.message || 'Unable to load SMS preferences.';
 		} finally {
 			manageSmsLoading = false;
 		}
@@ -182,11 +186,17 @@
 		}
 	}
 
+	/**
+	 * @param {any} value
+	 */
 	function toNumber(value) {
 		const numeric = Number(value);
 		return Number.isFinite(numeric) ? numeric : 0;
 	}
 
+	/**
+	 * @param {any} value
+	 */
 	function coerceArray(value) {
 		if (!value) return [];
 		if (Array.isArray(value)) return value;
@@ -196,6 +206,11 @@
 	const eventTimezone =
 		event.timezone || event.timezone_name || event.timezoneName || event.time_zone || 'UTC';
 
+	/**
+	 * @param {any} value
+	 * @param {any} timezone
+	 * @param {Record<string, any>} [options]
+	 */
 	function formatDate(value, timezone, options = {}) {
 		if (!value) return null;
 		const date = value instanceof Date ? value : new Date(value);
@@ -211,6 +226,10 @@
 		}
 	}
 
+	/**
+	 * @param {{ startsAt: any, endsAt: any, timezone: any }} range
+	 * @param {{ includeDay?: boolean }} [opts]
+	 */
 	function formatShiftRange({ startsAt, endsAt, timezone }, { includeDay = false } = {}) {
 		if (!startsAt && !endsAt) return '';
 		const baseOptions = includeDay
@@ -224,6 +243,9 @@
 		return startLabel || endLabel || '';
 	}
 
+	/**
+	 * @param {any} details
+	 */
 	function formatEventWindow(details) {
 		if (!details) return 'Schedule coming soon';
 		const start = formatDate(
@@ -286,6 +308,10 @@
 		status: event?.status ?? event?.volunteer_event_status ?? event?.event_status ?? ''
 	};
 
+	/**
+	 * @param {any} opportunity
+	 * @param {any} shift
+	 */
 	function normalizeShift(opportunity, shift) {
 		if (!shift) return null;
 		const id = shift.id ? String(shift.id) : null;
@@ -311,7 +337,7 @@
 		};
 	}
 
-	const opportunityGroups = opportunitiesRaw.map((opportunity) => {
+	const opportunityGroups = opportunitiesRaw.map((/** @type {any} */ opportunity) => {
 		const id = opportunity?.id ? String(opportunity.id) : null;
 		const title = opportunity?.title?.trim() || 'Volunteer activity';
 		const shifts = coerceArray(opportunity?.shifts)
@@ -322,9 +348,10 @@
 
 	const shiftMap = new SvelteMap(
 		opportunityGroups
-			.flatMap((group) =>
+			.flatMap((/** @type {any} */ group) =>
 				group.shifts.map(
-					(shift) => /** @type {[string, any]} */ ([shift.id, { ...shift, groupId: group.id }])
+					(/** @type {any} */ shift) =>
+						/** @type {[string, any]} */ ([shift.id, { ...shift, groupId: group.id }])
 				)
 			)
 			.filter(([key]) => Boolean(key))
@@ -333,7 +360,8 @@
 	const rawOpportunityMap = new SvelteMap(
 		opportunitiesRaw
 			.map(
-				(opportunity) => /** @type {[string, any]} */ ([String(opportunity?.id ?? ''), opportunity])
+				(/** @type {any} */ opportunity) =>
+					/** @type {[string, any]} */ ([String(opportunity?.id ?? ''), opportunity])
 			)
 			.filter(([key]) => Boolean(key) && key !== 'null' && key !== 'undefined')
 	);
@@ -385,13 +413,16 @@
 	}
 
 	for (const entries of responsesBySignupId.values()) {
-		entries.sort((a, b) => {
+		entries.sort((/** @type {any} */ a, /** @type {any} */ b) => {
 			const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
 			const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
 			return timeA - timeB;
 		});
 	}
 
+	/**
+	 * @param {any} patch
+	 */
 	async function handleHostNotificationSettingsChange(patch) {
 		if (!patch || typeof patch !== 'object') return;
 		const next = {
@@ -414,6 +445,7 @@
 
 		hostNotificationSaving = true;
 		try {
+			/** @type {Record<string, any>} */
 			const payload = {};
 			if (patch.register !== undefined) {
 				payload.register_notifications = next.register;
@@ -427,21 +459,26 @@
 			await updateVolunteerEvent(event.id, payload);
 			toaster.success({ title: 'Host notification preferences updated.' });
 		} catch (error) {
+			const err = /** @type {any} */ (error);
 			hostNotificationSettings = previous;
 			toaster.error({
 				title: 'Update failed',
-				description: error?.message || 'Unable to update notification preferences.'
+				description: err?.message || 'Unable to update notification preferences.'
 			});
 		} finally {
 			hostNotificationSaving = false;
 		}
 	}
 
+	/**
+	 * @param {any} row
+	 */
 	function normalizeAssignment(row) {
 		if (!row) return null;
 		const id = row?.id ? String(row.id) : null;
 		const signupId = row?.signup_id ?? row?.volunteer_signup_id ?? row?.signupId;
 		const shiftId = row?.shift_id ?? row?.volunteer_shift_id ?? row?.shiftId ?? null;
+		const revision = parseAssignmentRevision(row?.revision);
 		const status = row?.status || row?.attendance_status || 'pending';
 		const attendanceStatus = normalizeAssignmentStatus(status);
 		const attended =
@@ -451,13 +488,17 @@
 		const recordedHours = toNumber(
 			row?.hours_recorded ?? row?.hours_logged ?? row?.confirmed_hours ?? row?.hours
 		);
-		const confirmedAtRaw = row?.confirmed_at ?? row?.confirmedAt ?? null;
-		const cancelledAtRaw = row?.cancelled_at ?? row?.cancelledAt ?? null;
-		const checkedInAtRaw = row?.checked_in_at ?? row?.checkedInAt ?? null;
+		const confirmedAtRaw =
+			row?.confirmed_at !== undefined ? row.confirmed_at : (row?.confirmedAt ?? null);
+		const cancelledAtRaw =
+			row?.cancelled_at !== undefined ? row.cancelled_at : (row?.cancelledAt ?? null);
+		const checkedInAtRaw =
+			row?.checked_in_at !== undefined ? row.checked_in_at : (row?.checkedInAt ?? null);
 		return {
 			id,
 			signupId: signupId ? String(signupId) : null,
 			shiftId: shiftId ? String(shiftId) : null,
+			revision,
 			status,
 			attendanceStatus,
 			attended,
@@ -483,6 +524,19 @@
 		};
 	}
 
+	/**
+	 * @param {any[]} assignments
+	 */
+	function sortAssignmentsByStart(assignments = []) {
+		return [...assignments].sort((a, b) => {
+			const shiftA = shiftMap.get(a?.shiftId ?? '') ?? {};
+			const shiftB = shiftMap.get(b?.shiftId ?? '') ?? {};
+			const startA = shiftA.startsAt ? new Date(shiftA.startsAt).getTime() : 0;
+			const startB = shiftB.startsAt ? new Date(shiftB.startsAt).getTime() : 0;
+			return startA - startB;
+		});
+	}
+
 	const assignmentsBySignupId = new SvelteMap();
 	for (const row of signupShiftsRaw ?? []) {
 		const assignment = normalizeAssignment(row);
@@ -492,18 +546,16 @@
 		assignmentsBySignupId.get(key)?.push(assignment);
 	}
 
-	for (const assignments of assignmentsBySignupId.values()) {
-		assignments.sort((a, b) => {
-			const shiftA = shiftMap.get(a.shiftId ?? '') ?? {};
-			const shiftB = shiftMap.get(b.shiftId ?? '') ?? {};
-			const startA = shiftA.startsAt ? new Date(shiftA.startsAt).getTime() : 0;
-			const startB = shiftB.startsAt ? new Date(shiftB.startsAt).getTime() : 0;
-			return startA - startB;
-		});
+	for (const [key, assignments] of assignmentsBySignupId.entries()) {
+		assignmentsBySignupId.set(key, sortAssignmentsByStart(assignments));
 	}
 
+	/**
+	 * @param {any[]} [assignments]
+	 */
 	function deriveAttendance(assignments = []) {
 		let attended = false;
+		/** @type {string | null} */
 		let checkIn = null;
 		for (const assignment of assignments) {
 			if (assignment.attended) attended = true;
@@ -518,17 +570,23 @@
 		return { attended, checkIn };
 	}
 
+	/**
+	 * @param {any[]} [assignments]
+	 */
 	function calculateScheduledHours(assignments = []) {
 		return calculateScheduledHoursForAssignments(assignments, shiftMap);
 	}
 
+	/**
+	 * @param {any} signup
+	 */
 	function findProfileForSignup(signup) {
 		const userId =
 			signup?.volunteer_user_id ?? signup?.volunteerUserId ?? signup?.user_id ?? signup?.userId;
 		const profileId = signup?.volunteer_user_id;
 
 		return (
-			profileRecords.find((p) => {
+			profileRecords.find((/** @type {any} */ p) => {
 				if (userId && String(p.user_id) === String(userId)) return true;
 				if (profileId && String(p.id) === String(profileId)) return true;
 				return false;
@@ -536,25 +594,34 @@
 		);
 	}
 
+	/**
+	 * @param {any} signup
+	 * @param {any[]} assignments
+	 * @param {any[]} responses
+	 * @param {any} profile
+	 */
 	function normalizeVolunteer(signup, assignments, responses, profile) {
-		const status = deriveManagedVolunteerStatus(assignments);
+		const sortedAssignments = sortAssignmentsByStart(assignments);
+		const status = deriveManagedVolunteerStatus(sortedAssignments);
 
 		const waitlisted = status === 'waitlisted';
-		const attendance = deriveAttendance(assignments);
-		let shiftIds = assignments
+		const attendance = deriveAttendance(sortedAssignments);
+		let shiftIds = sortedAssignments
 			.map((assignment) => assignment.shiftId)
 			.filter((value) => value !== null && value !== undefined);
 
 		if (shiftIds.length === 0 && signup.opportunity_id) {
 			const opportunityId = String(signup.opportunity_id);
-			const opportunity = opportunityGroups.find((group) => group.id === opportunityId);
+			const opportunity = opportunityGroups.find(
+				(/** @type {any} */ group) => group.id === opportunityId
+			);
 			if (opportunity) {
-				shiftIds = opportunity.shifts.map((shift) => shift.id);
+				shiftIds = opportunity.shifts.map((/** @type {any} */ shift) => shift.id);
 			}
 		}
 
 		const primaryShiftId = shiftIds[0] ?? null;
-		const scheduledHours = calculateScheduledHours(assignments);
+		const scheduledHours = calculateScheduledHours(sortedAssignments);
 		const nameSource =
 			profile?.full_name ||
 			signup?.volunteer_name ||
@@ -566,7 +633,7 @@
 			id: signup?.id ? String(signup.id) : undefined,
 			signupId: signup?.id ? String(signup.id) : undefined,
 			signup,
-			assignments,
+			assignments: sortedAssignments,
 			responses,
 			profile,
 			name: nameSource,
@@ -577,17 +644,20 @@
 			attended: attendance.attended,
 			checkIn: attendance.checkIn,
 			shiftIds,
+			hasMultipleShifts: sortedAssignments.length > 1 || shiftIds.length > 1,
 			primaryShiftId,
 			scheduledHours,
-			emergencyContactName: profile?.emergency_contact_name || signup?.emergency_contact_name || '',
+			emergencyContactName: signup?.emergency_contact_name || profile?.emergency_contact_name || '',
 			emergencyContactPhone:
-				profile?.emergency_contact_phone || signup?.emergency_contact_phone || '',
+				signup?.emergency_contact_phone || profile?.emergency_contact_phone || '',
 			notes: signup?.host_notes || signup?.notes || signup?.internal_notes || '',
-			displayShifts: shiftIds.map((id) => shiftMap.get(id)?.windowLabel).filter(Boolean)
+			displayShifts: shiftIds
+				.map((/** @type {string} */ id) => shiftMap.get(id)?.windowLabel)
+				.filter(Boolean)
 		};
 	}
 
-	const initialVolunteers = signupsRaw.map((signup) => {
+	const initialVolunteers = signupsRaw.map((/** @type {any} */ signup) => {
 		const assignments = assignmentsBySignupId.get(String(signup.id)) ?? [];
 		const responses = responsesBySignupId.get(String(signup.id)) ?? [];
 		const profile = findProfileForSignup(signup);
@@ -597,14 +667,143 @@
 	let volunteers = $state(initialVolunteers);
 	/** @type {string[]} */
 	let activityLog = $state([]);
+	let sendStatusNotifications = $state(true);
 	/** @type {any[]} */
-	let emailQueue = $state([]);
-	let emailQueueSending = $state(false);
-	let emailQueueError = $state('');
+	let statusEmailFailures = $state([]);
 
+	/** @type {Map<string, string>} */
+	const pendingStatusIntents = new Map();
+
+	/**
+	 * @param {string} assignmentId
+	 */
+	async function loadPersistedAssignmentFromApi(assignmentId) {
+		const response = await fetch(
+			`/api/v1/volunteer-signup-shifts/${encodeURIComponent(assignmentId)}`,
+			{ cache: 'no-store' }
+		);
+		let payload = null;
+		const raw = await response.text();
+		if (raw) {
+			try {
+				payload = JSON.parse(raw);
+			} catch {
+				payload = null;
+			}
+		}
+		if (response.status === 404) {
+			return null;
+		}
+		if (!response.ok) {
+			throw new Error(
+				payload?.error || response.statusText || 'Unable to verify saved assignment status.'
+			);
+		}
+		return payload?.data ?? null;
+	}
+
+	/**
+	 * @param {string} assignmentId
+	 * @param {any} persistedRow
+	 */
+	function applyPersistedAssignmentState(assignmentId, persistedRow) {
+		const targetId = String(assignmentId);
+		const current = findCurrentAssignmentSnapshot(volunteers, targetId);
+		if (!current) {
+			return { changed: false, volunteer: null, assignment: null };
+		}
+
+		if (persistedRow === null || persistedRow === undefined) {
+			const nextAssignments = (current.volunteer.assignments ?? []).filter(
+				(/** @type {any} */ item) => String(item.id) !== targetId
+			);
+			const updatedVolunteer = updateVolunteerState(current.volunteer.id, {
+				assignments: nextAssignments,
+				signup: current.volunteer.signup
+			});
+			return { changed: true, volunteer: updatedVolunteer, assignment: null };
+		}
+
+		const normalized = normalizeAssignment({
+			...current.assignment,
+			...(typeof persistedRow === 'object' ? persistedRow : {})
+		});
+		if (!normalized) {
+			return { changed: false, volunteer: current.volunteer, assignment: current.assignment };
+		}
+
+		const statusChanged =
+			normalizeAssignmentStatus(current.assignment.status) !==
+			normalizeAssignmentStatus(normalized.status);
+		const shiftChanged =
+			String(current.assignment.shiftId ?? '') !== String(normalized.shiftId ?? '');
+		const revisionChanged =
+			parseAssignmentRevision(current.assignment.revision) !==
+			parseAssignmentRevision(normalized.revision);
+
+		const nextAssignments = sortAssignmentsByStart(
+			(current.volunteer.assignments ?? []).map((/** @type {any} */ item) =>
+				String(item.id) === targetId ? normalized : item
+			)
+		);
+		const updatedVolunteer = updateVolunteerState(current.volunteer.id, {
+			assignments: nextAssignments,
+			signup: current.volunteer.signup
+		});
+		return {
+			changed: statusChanged || shiftChanged || revisionChanged,
+			volunteer: updatedVolunteer,
+			assignment: normalized
+		};
+	}
+
+	const statusEmailCoordinator = createStatusEmailCoordinator({
+		getVolunteers: () => volunteers,
+		getFailures: () => statusEmailFailures,
+		setFailures: (nextFailures) => {
+			statusEmailFailures = nextFailures;
+		},
+		sendEmail,
+		loadPersistedAssignment: loadPersistedAssignmentFromApi,
+		applyPersistedAssignment: applyPersistedAssignmentState,
+		emailStatusTriggers,
+		onSendSuccess: (details) => {
+			addActivityEntry(`Sent ${details.status} email to ${details.volunteerName}.`);
+			toaster.success({
+				title: `Status updated — emailed ${details.volunteerName}.`
+			});
+		},
+		onSendFailure: (failure, error) => {
+			console.error('Failed to send volunteer shift email', error);
+			addActivityEntry(`Failed to send status email to ${failure.volunteerName}.`);
+			toaster.error({
+				title: `Failed to email ${failure.volunteerName}`,
+				description: `${failure.error} Retry from the banner in Volunteers.`
+			});
+		},
+		onRetrySuccess: (entry) => {
+			addActivityEntry(`Sent retried ${entry.status} email to ${entry.volunteerName}.`);
+			toaster.success({ title: `Status email sent to ${entry.volunteerName}.` });
+		},
+		onRetryFailure: (entry, nextError) => {
+			toaster.error({
+				title: `Retry failed for ${entry.volunteerName}`,
+				description: nextError
+			});
+		},
+		onRetryDiscarded: (entry) => {
+			addActivityEntry(`Skipped outdated ${entry.status} email retry for ${entry.volunteerName}.`);
+		}
+	});
+
+	/**
+	 * @param {any} id
+	 * @param {Record<string, any>} updates
+	 */
 	function updateVolunteerState(id, updates) {
+		/** @type {any} */
 		let updatedVolunteer = null;
-		volunteers = volunteers.map((volunteer) => {
+		volunteers = volunteers.map((/** @type {any} */ volunteer) => {
 			if (volunteer.id !== id) return volunteer;
 			const nextSignup = updates.signup ?? volunteer.signup;
 			const nextAssignments = updates.assignments ?? volunteer.assignments;
@@ -621,51 +820,24 @@
 		return updatedVolunteer;
 	}
 
+	/**
+	 * @param {string} message
+	 */
 	function addActivityEntry(message) {
 		if (!message) return;
 		activityLog = [message, ...activityLog].slice(0, 50);
 	}
 
-	if (typeof window !== 'undefined') {
-		$effect(() => {
-			const handleBeforeUnload = (event) => {
-				if (!emailQueue.length) return;
-				event.preventDefault();
-				event.returnValue = 'You have unsent volunteer emails in your queue.';
-				return event.returnValue;
-			};
-			window.addEventListener('beforeunload', handleBeforeUnload);
-			return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-		});
-	}
-
+	/**
+	 * @param {any} id
+	 */
 	function volunteerById(id) {
-		return volunteers.find((volunteer) => volunteer.id === id);
+		return volunteers.find((/** @type {any} */ volunteer) => volunteer.id === id);
 	}
 
-	function removeEmailFromQueue(queueId) {
-		if (!queueId) return;
-		/** @type {any} */
-		let removed = null;
-		emailQueue = emailQueue.filter((entry) => {
-			if (entry.id === queueId) removed = entry;
-			return entry.id !== queueId;
-		});
-		if (removed) {
-			addActivityEntry(`Removed queued email for ${removed.volunteerName}.`);
-			if (!emailQueue.length) {
-				emailQueueError = '';
-			}
-		}
-	}
-
-	function clearEmailQueue() {
-		if (!emailQueue.length) return;
-		emailQueue = [];
-		emailQueueError = '';
-		addActivityEntry('Cleared all queued volunteer emails.');
-	}
-
+	/**
+	 * @param {any} volunteer
+	 */
 	function resolveVolunteerEmail(volunteer) {
 		const candidates = [
 			volunteer?.email,
@@ -681,6 +853,10 @@
 		return '';
 	}
 
+	/**
+	 * @param {any} volunteer
+	 * @param {string} fallbackEmail
+	 */
 	function resolveVolunteerName(volunteer, fallbackEmail) {
 		const candidates = [
 			volunteer?.name,
@@ -695,6 +871,9 @@
 		return fallbackEmail;
 	}
 
+	/**
+	 * @param {{ volunteer: any, assignment: any, statusOverride?: string }} params
+	 */
 	function buildShiftStatusEmailDetails({ volunteer, assignment, statusOverride = undefined }) {
 		if (!assignment?.shiftId) return null;
 
@@ -703,7 +882,8 @@
 			: assignment?.status
 				? String(assignment.status)
 				: '';
-		if (!targetStatus || !emailStatusTriggers.has(targetStatus)) return null;
+		const normalizedTargetStatus = normalizeAssignmentStatus(targetStatus);
+		if (!normalizedTargetStatus || !emailStatusTriggers.has(normalizedTargetStatus)) return null;
 
 		const volunteerEmail = resolveVolunteerEmail(volunteer);
 		if (!volunteerEmail) return null;
@@ -782,7 +962,7 @@
 			fallbackShift?.title ||
 			'';
 		const opportunityTitle =
-			normalizedShift?.opportunityTitle || opportunity?.title?.trim?.() || '' || '';
+			normalizedShift?.opportunityTitle || opportunity?.title?.trim?.() || '';
 
 		return {
 			emailPayload,
@@ -795,290 +975,424 @@
 		};
 	}
 
-	async function sendQueuedEmail(queueId) {
-		if (!queueId || !emailQueue.length) return;
-		const entry = emailQueue.find((item) => item.id === queueId);
-		if (!entry) return;
-		emailQueueSending = true;
-		emailQueueError = '';
-		try {
-			await sendEmail(entry.emailPayload);
-			emailQueue = emailQueue.filter((item) => item.id !== queueId);
-			if (!emailQueue.length) {
-				emailQueueError = '';
-			}
-			addActivityEntry(`Sent queued email to ${entry.volunteerName}.`);
-		} catch (error) {
-			console.error('Failed to send volunteer shift email', error);
-			emailQueueError = error?.message || 'Failed to send volunteer shift email.';
-		} finally {
-			emailQueueSending = false;
-		}
-	}
-
-	async function sendAllQueuedEmails() {
-		if (!emailQueue.length) return;
-		emailQueueSending = true;
-		emailQueueError = '';
-		const entries = [...emailQueue];
-		for (const entry of entries) {
-			try {
-				await sendEmail(entry.emailPayload);
-				emailQueue = emailQueue.filter((item) => item.id !== entry.id);
-				addActivityEntry(`Sent queued email to ${entry.volunteerName}.`);
-			} catch (error) {
-				console.error('Failed to send volunteer shift email', error);
-				emailQueueError = error?.message || 'Failed to send volunteer shift email.';
-				break;
-			}
-		}
-		if (!emailQueue.length) {
-			emailQueueError = '';
-		}
-		emailQueueSending = false;
-	}
-
-	function queueShiftStatusEmail({ volunteer, assignment, previousStatus }) {
+	/**
+	 * @param {{ volunteer: any, assignment: any, statusOverride?: string, revision?: number }} params
+	 */
+	async function sendShiftStatusEmailInline({
+		volunteer,
+		assignment,
+		statusOverride = undefined,
+		revision = undefined
+	}) {
 		if (!assignment?.id || !assignment?.shiftId) return;
-
-		const emailDetails = buildShiftStatusEmailDetails({ volunteer, assignment });
+		const emailDetails = buildShiftStatusEmailDetails({
+			volunteer,
+			assignment,
+			statusOverride
+		});
 		if (!emailDetails) return;
 
-		const queueId =
-			globalThis?.crypto?.randomUUID?.() ??
-			`email-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-		const previous = previousStatus ? String(previousStatus) : '';
-
-		emailQueue = [
-			...emailQueue.filter(
-				(entry) => !(entry.assignmentId === assignment.id && entry.status === assignment.status)
-			),
-			{
-				id: queueId,
-				assignmentId: assignment.id,
-				shiftId: emailDetails.shiftId,
-				volunteerId: volunteer.id,
-				volunteerName: emailDetails.volunteerName,
-				volunteerEmail: emailDetails.volunteerEmail,
-				status: assignment.status,
-				previousStatus: previous,
-				opportunityTitle: emailDetails.opportunityTitle,
-				shiftLabel: emailDetails.shiftLabel,
-				queuedAt: new Date().toISOString(),
-				emailPayload: emailDetails.emailPayload
-			}
-		];
-
-		addActivityEntry(
-			`Queued an email for ${emailDetails.volunteerName} about their shift status change.`
-		);
+		await statusEmailCoordinator.sendStatusEmail({
+			assignmentId: String(assignment.id),
+			shiftId: String(assignment.shiftId),
+			status: emailDetails.status,
+			volunteerName: emailDetails.volunteerName,
+			volunteerEmail: emailDetails.volunteerEmail,
+			shiftLabel: emailDetails.shiftLabel,
+			emailPayload: emailDetails.emailPayload,
+			revision,
+			persistedRevision: parseAssignmentRevision(assignment?.revision)
+		});
 	}
 
+	/**
+	 * @param {string} failureId
+	 */
+	async function retryStatusEmail(failureId) {
+		await statusEmailCoordinator.retryStatusEmail(failureId);
+	}
+
+	/**
+	 * @param {string} failureId
+	 */
+	function dismissStatusEmailFailure(failureId) {
+		statusEmailCoordinator.dismissFailure(failureId);
+	}
+
+	/**
+	 * @param {string} assignmentId
+	 * @param {string} status
+	 */
 	async function updateAssignmentStatus(assignmentId, status) {
 		if (!assignmentId) return;
-		let volunteerToUpdate = null;
-		let assignmentToUpdate = null;
+		const targetId = String(assignmentId);
+		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, targetId);
+		if (!initialSnapshot) return;
 
-		for (const v of volunteers) {
-			const found = v.assignments.find((a) => a.id === assignmentId);
-			if (found) {
-				volunteerToUpdate = v;
-				assignmentToUpdate = found;
-				break;
-			}
-		}
-
-		if (!volunteerToUpdate || !assignmentToUpdate) return;
-
-		const previousStatus = assignmentToUpdate.status;
+		const fallbackVolunteerName = initialSnapshot.volunteer.name;
+		pendingStatusIntents.set(targetId, status);
 
 		try {
-			const response = await updateVolunteerSignupShift(assignmentId, { status });
-			const updatedAssignment = normalizeAssignment(
-				response?.data ?? response ?? { ...assignmentToUpdate, status }
-			);
-			if (!updatedAssignment) return;
-
-			const nextAssignments = volunteerToUpdate.assignments.map((a) =>
-				a.id === assignmentId ? updatedAssignment : a
-			);
-			const updatedVolunteer = updateVolunteerState(volunteerToUpdate.id, {
-				assignments: nextAssignments
+			const outcome = await statusEmailCoordinator.mutateAssignment({
+				assignmentId: targetId,
+				performWrite: async ({ beforeSnapshot, preconditions }) => {
+					const response = await updateVolunteerSignupShift(
+						targetId,
+						{ status },
+						preconditions ? { query: preconditions } : undefined
+					);
+					const payload = response?.data ?? response;
+					return {
+						action: 'update',
+						row:
+							payload && typeof payload === 'object'
+								? { ...beforeSnapshot.assignment, status, ...payload }
+								: { ...beforeSnapshot.assignment, status }
+					};
+				}
 			});
 
-			if (previousStatus !== updatedAssignment.status) {
-				queueShiftStatusEmail({
-					volunteer: updatedVolunteer,
-					assignment: updatedAssignment,
-					previousStatus
-				});
+			if (outcome.isLatest) {
+				pendingStatusIntents.delete(targetId);
 			}
-			addActivityEntry(`Set status to ${status} for ${volunteerToUpdate.name}'s shift.`);
+
+			if (outcome.status === 'missing' || outcome.status === 'superseded') {
+				return;
+			}
+
+			if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+				addActivityEntry(
+					`Refreshed ${fallbackVolunteerName}'s shift after another update changed it.`
+				);
+				toaster.error({
+					title: 'Shift changed before save',
+					description: `Refreshed ${fallbackVolunteerName}'s shift to match the latest saved status.`
+				});
+				return;
+			}
+
+			const updatedVolunteer = outcome.applied?.volunteer ?? outcome.snapshot?.volunteer;
+			const updatedAssignment = outcome.applied?.assignment ?? outcome.snapshot?.assignment;
+			if (!updatedVolunteer || !updatedAssignment) return;
+
+			const volunteerName = updatedVolunteer.name || fallbackVolunteerName;
+			const statusChanged = outcome.beforeSnapshot?.status !== outcome.snapshot?.status;
+
+			addActivityEntry(`Set status to ${status} for ${volunteerName}'s shift.`);
+
+			if (statusChanged) {
+				if (
+					sendStatusNotifications &&
+					emailStatusTriggers.has(normalizeAssignmentStatus(updatedAssignment.status))
+				) {
+					await sendShiftStatusEmailInline({
+						volunteer: updatedVolunteer,
+						assignment: updatedAssignment,
+						revision: outcome.revision
+					});
+				} else {
+					statusEmailCoordinator.pruneStaleFailures();
+					toaster.success({
+						title: sendStatusNotifications
+							? `Updated shift status for ${volunteerName}.`
+							: `Updated ${volunteerName} (status emails muted).`
+					});
+				}
+			}
 		} catch (error) {
-			console.error(`Failed to set status to ${status}`, error);
-			addActivityEntry(`Failed to update status for ${volunteerToUpdate.name}.`);
+			if (pendingStatusIntents.get(targetId) === status) {
+				pendingStatusIntents.delete(targetId);
+			}
+			const err = /** @type {any} */ (error);
+			console.error(`Failed to set status to ${status}`, err);
+			addActivityEntry(`Failed to update status for ${fallbackVolunteerName}.`);
+			toaster.error({
+				title: 'Status update failed',
+				description: err?.message || `Unable to update shift status for ${fallbackVolunteerName}.`
+			});
 		}
 	}
 
+	/**
+	 * @param {string} assignmentId
+	 */
 	function approveAssignment(assignmentId) {
 		updateAssignmentStatus(assignmentId, 'approved');
 	}
 
+	/**
+	 * @param {string} assignmentId
+	 */
 	function declineAssignment(assignmentId) {
 		updateAssignmentStatus(assignmentId, 'declined');
 	}
 
+	/**
+	 * @param {string} assignmentId
+	 */
 	function waitlistAssignment(assignmentId) {
-		const volunteer = volunteers.find((v) => v.assignments.some((a) => a.id === assignmentId));
+		const volunteer = volunteers.find((/** @type {any} */ v) =>
+			v.assignments.some((/** @type {any} */ a) => a.id === assignmentId)
+		);
 		if (!volunteer) return;
-		const assignment = volunteer.assignments.find((a) => a.id === assignmentId);
+		const assignment = volunteer.assignments.find((/** @type {any} */ a) => a.id === assignmentId);
 		if (!assignment) return;
-		const isWaitlisted = assignment.status === 'waitlisted';
+		const effectiveStatus = pendingStatusIntents.get(String(assignmentId)) ?? assignment.status;
+		const isWaitlisted = normalizeAssignmentStatus(effectiveStatus) === 'waitlisted';
 		updateAssignmentStatus(assignmentId, isWaitlisted ? 'pending' : 'waitlisted');
 	}
 
+	/**
+	 * @param {string | null} assignmentId
+	 * @param {string | boolean} status
+	 */
 	async function setAssignmentPresent(assignmentId, status) {
 		if (!assignmentId) return;
-		let volunteerToUpdate = null;
-		let assignmentToUpdate = null;
+		const targetId = String(assignmentId);
+		const resolvedStatus =
+			typeof status === 'boolean' ? (status ? 'checked_in' : 'approved') : status;
+		const initialSnapshot = findCurrentAssignmentSnapshot(volunteers, targetId);
+		if (!initialSnapshot) return;
 
-		for (const v of volunteers) {
-			const found = v.assignments.find((a) => a.id === assignmentId);
-			if (found) {
-				volunteerToUpdate = v;
-				assignmentToUpdate = found;
-				break;
-			}
-		}
-
-		if (!volunteerToUpdate || !assignmentToUpdate) return;
+		const fallbackVolunteerName = initialSnapshot.volunteer.name;
+		pendingStatusIntents.set(targetId, resolvedStatus);
 
 		try {
-			const response = await updateVolunteerSignupShift(assignmentId, { status });
-			const updatedAssignment = normalizeAssignment(
-				response?.data ?? response ?? { ...assignmentToUpdate, status }
-			);
+			const outcome = await statusEmailCoordinator.mutateAssignment({
+				assignmentId: targetId,
+				performWrite: async ({ beforeSnapshot, preconditions }) => {
+					const response = await updateVolunteerSignupShift(
+						targetId,
+						{ status: resolvedStatus },
+						preconditions ? { query: preconditions } : undefined
+					);
+					const payload = response?.data ?? response;
+					return {
+						action: 'update',
+						row:
+							payload && typeof payload === 'object'
+								? { ...beforeSnapshot.assignment, status: resolvedStatus, ...payload }
+								: { ...beforeSnapshot.assignment, status: resolvedStatus }
+					};
+				}
+			});
 
-			const nextAssignments = volunteerToUpdate.assignments.map((a) =>
-				a.id === assignmentId ? updatedAssignment : a
-			);
-			updateVolunteerState(volunteerToUpdate.id, { assignments: nextAssignments });
-			addActivityEntry(`Set status to ${status} for ${volunteerToUpdate.name}'s shift.`);
+			if (outcome.isLatest) {
+				pendingStatusIntents.delete(targetId);
+			}
+
+			if (outcome.status === 'missing' || outcome.status === 'superseded') {
+				return;
+			}
+
+			if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+				addActivityEntry(
+					`Refreshed ${fallbackVolunteerName}'s shift after another update changed it.`
+				);
+				toaster.error({
+					title: 'Shift changed before save',
+					description: `Refreshed ${fallbackVolunteerName}'s shift to match the latest saved status.`
+				});
+				return;
+			}
+
+			const volunteerName =
+				outcome.applied?.volunteer?.name ??
+				outcome.snapshot?.volunteer?.name ??
+				fallbackVolunteerName;
+			addActivityEntry(`Set status to ${resolvedStatus} for ${volunteerName}'s shift.`);
 		} catch (error) {
-			console.error(`Failed to set status to ${status}`, error);
-			addActivityEntry(`Failed to update status for ${volunteerToUpdate.name}.`);
+			if (pendingStatusIntents.get(targetId) === resolvedStatus) {
+				pendingStatusIntents.delete(targetId);
+			}
+			const err = /** @type {any} */ (error);
+			console.error(`Failed to set status to ${resolvedStatus}`, err);
+			addActivityEntry(`Failed to update status for ${fallbackVolunteerName}.`);
+			toaster.error({
+				title: 'Attendance update failed',
+				description: err?.message || `Unable to update attendance for ${fallbackVolunteerName}.`
+			});
 		}
 	}
 
-	async function moveVolunteerToShift(id, shiftId) {
+	/**
+	 * Updates only the targeted assignment on a signup without deleting sibling shift assignments.
+	 *
+	 * @param {string} id
+	 * @param {string | null} shiftId
+	 * @param {string | null} [assignmentId]
+	 */
+	async function moveVolunteerToShift(id, shiftId, assignmentId = null) {
 		const volunteer = volunteerById(id);
 		if (!volunteer?.signupId) return;
-		const normalizedShiftId = shiftId ? String(shiftId) : '';
 		const assignments = volunteer.assignments ?? [];
 
-		if (!normalizedShiftId) {
-			try {
-				for (const assignment of assignments) {
-					if (!assignment?.id) continue;
-					try {
-						await deleteVolunteerSignupShift(assignment.id);
-					} catch (error) {
-						console.warn('Failed to clear shift assignment', error);
-					}
-				}
+		const plan = planTargetedShiftMove(assignments, {
+			assignmentId,
+			targetShiftId: shiftId,
+			primaryShiftId: volunteer.primaryShiftId
+		});
 
-				updateVolunteerState(id, { assignments: [] });
-				addActivityEntry(`Removed ${volunteer.name} from all shifts.`);
+		if (plan.action === 'noop') {
+			return;
+		}
+
+		if (plan.action === 'duplicate') {
+			toaster.error({
+				title: 'Already assigned to shift',
+				description: `${volunteer.name} is already assigned to that shift.`
+			});
+			return;
+		}
+
+		if (plan.action === 'delete') {
+			const targetId = plan.targetAssignment?.id ? String(plan.targetAssignment.id) : '';
+			if (!targetId) return;
+			pendingStatusIntents.delete(targetId);
+			try {
+				const outcome = await statusEmailCoordinator.mutateAssignment({
+					assignmentId: targetId,
+					performWrite: async ({ preconditions }) => {
+						await deleteVolunteerSignupShift(
+							targetId,
+							preconditions ? { query: preconditions } : undefined
+						);
+						return { action: 'delete', row: null };
+					}
+				});
+				if (outcome.status === 'missing' || outcome.status === 'superseded') {
+					return;
+				}
+				if (outcome.status === 'conflict') {
+					addActivityEntry(`Refreshed ${volunteer.name}'s shift after another update changed it.`);
+					toaster.error({
+						title: 'Shift changed before save',
+						description: `Refreshed ${volunteer.name}'s shift to match the latest saved state.`
+					});
+					return;
+				}
+				const currentVolunteer = volunteerById(id) ?? volunteer;
+				addActivityEntry(`Removed ${currentVolunteer.name} from shift.`);
+				toaster.success({ title: `Removed ${currentVolunteer.name} from shift.` });
 			} catch (error) {
-				console.error('Failed to remove volunteer shift', error);
+				const err = /** @type {any} */ (error);
+				console.error('Failed to remove volunteer shift', err);
 				addActivityEntry(`Failed to remove ${volunteer.name} from their shift.`);
+				toaster.error({
+					title: 'Shift removal failed',
+					description: err?.message || 'Unable to remove shift assignment.'
+				});
 			}
 			return;
 		}
 
-		if (volunteer.primaryShiftId === normalizedShiftId) {
-			return;
-		}
-
-		const shift = shiftMap.get(normalizedShiftId);
+		const shift = shiftMap.get(plan.targetShiftId);
 		if (!shift) return;
 
-		const existingAssignment = assignments.find(
-			(assignment) => assignment.shiftId === normalizedShiftId
-		);
-		if (existingAssignment) {
-			const remaining = assignments.filter(
-				(assignment) => assignment.id && assignment.id !== existingAssignment.id
-			);
-			for (const extra of remaining) {
-				try {
-					await deleteVolunteerSignupShift(extra.id);
-				} catch (error) {
-					console.warn('Failed to remove extra shift assignment', error);
+		if (plan.action === 'update' && plan.targetAssignment?.id) {
+			const targetId = String(plan.targetAssignment.id);
+			try {
+				const outcome = await statusEmailCoordinator.mutateAssignment({
+					assignmentId: targetId,
+					performWrite: async ({ beforeSnapshot, preconditions }) => {
+						const response = await updateVolunteerSignupShift(
+							targetId,
+							{ shift_id: plan.targetShiftId },
+							preconditions ? { query: preconditions } : undefined
+						);
+						const payload = response?.data ??
+							response ?? { ...beforeSnapshot.assignment, shift_id: plan.targetShiftId };
+						return {
+							action: 'update',
+							row: {
+								...beforeSnapshot.assignment,
+								...(payload && typeof payload === 'object' ? payload : {}),
+								shift_id: plan.targetShiftId
+							}
+						};
+					}
+				});
+				if (outcome.status === 'missing' || outcome.status === 'superseded') {
+					return;
 				}
+				if (outcome.status === 'conflict' || outcome.status === 'not_found') {
+					addActivityEntry(`Refreshed ${volunteer.name}'s shift after another update changed it.`);
+					toaster.error({
+						title: 'Shift changed before save',
+						description: `Refreshed ${volunteer.name}'s shift to match the latest saved state.`
+					});
+					return;
+				}
+				const currentVolunteer = outcome.applied?.volunteer ?? volunteerById(id) ?? volunteer;
+				addActivityEntry(`Moved ${currentVolunteer.name} to ${shift.optionLabel}.`);
+				toaster.success({ title: `Moved ${currentVolunteer.name} to ${shift.optionLabel}.` });
+			} catch (error) {
+				const err = /** @type {any} */ (error);
+				console.error('Failed to move volunteer shift', err);
+				addActivityEntry(`Failed to move ${volunteer.name} to the selected shift.`);
+				toaster.error({
+					title: 'Shift move failed',
+					description: err?.message || 'Unable to move volunteer to the selected shift.'
+				});
 			}
-			updateVolunteerState(id, { assignments: [existingAssignment] });
-			addActivityEntry(`Confirmed ${volunteer.name}'s assignment for ${shift.optionLabel}.`);
 			return;
 		}
 
-		try {
-			let nextAssignments = [];
-			if (assignments.length) {
-				const [primary, ...rest] = assignments;
-				if (primary?.id) {
-					const response = await updateVolunteerSignupShift(primary.id, {
-						shift_id: normalizedShiftId
-					});
-					const payload = response?.data ?? response ?? { ...primary, shift_id: normalizedShiftId };
-					const updatedPrimary = normalizeAssignment({ ...payload, shift_id: normalizedShiftId });
-					if (updatedPrimary) {
-						nextAssignments = [updatedPrimary];
-					}
-				}
-				for (const extra of rest) {
-					if (!extra?.id) continue;
-					try {
-						await deleteVolunteerSignupShift(extra.id);
-					} catch (error) {
-						console.warn('Failed to remove extra shift assignment', error);
-						nextAssignments.push(extra);
-					}
-				}
-			}
-
-			if (!nextAssignments.length) {
+		if (plan.action === 'create') {
+			try {
 				const response = await createVolunteerSignupShift({
 					signup_id: volunteer.signupId,
-					shift_id: normalizedShiftId,
-					status: 'pending'
+					shift_id: plan.targetShiftId,
+					status: volunteer.status || 'pending'
 				});
 				const created = response?.data ??
 					response ?? {
 						signup_id: volunteer.signupId,
-						shift_id: normalizedShiftId
+						shift_id: plan.targetShiftId,
+						status: volunteer.status || 'pending'
 					};
 				const normalized = normalizeAssignment(created);
-				if (normalized) {
-					nextAssignments = [normalized];
+				if (!normalized) return;
+				const currentVolunteer = volunteerById(id) ?? volunteer;
+				const nextAssignments = sortAssignmentsByStart([
+					...(currentVolunteer.assignments ?? []),
+					normalized
+				]);
+				updateVolunteerState(id, {
+					assignments: nextAssignments,
+					signup: currentVolunteer.signup
+				});
+				if (normalized.id) {
+					statusEmailCoordinator.advanceRevision(normalized.id);
 				}
+				addActivityEntry(`Assigned ${currentVolunteer.name} to ${shift.optionLabel}.`);
+				toaster.success({ title: `Assigned ${currentVolunteer.name} to ${shift.optionLabel}.` });
+			} catch (error) {
+				const err = /** @type {any} */ (error);
+				console.error('Failed to assign volunteer shift', err);
+				addActivityEntry(`Failed to assign ${volunteer.name} to the selected shift.`);
+				toaster.error({
+					title: 'Shift assignment failed',
+					description: err?.message || 'Unable to assign volunteer to the selected shift.'
+				});
 			}
-
-			updateVolunteerState(id, { assignments: nextAssignments, signup: volunteer.signup });
-			addActivityEntry(`Moved ${volunteer.name} to ${shift.optionLabel}.`);
-		} catch (error) {
-			console.error('Failed to move volunteer shift', error);
-			addActivityEntry(`Failed to move ${volunteer.name} to the selected shift.`);
 		}
 	}
 
+	/**
+	 * @param {any} profile
+	 * @param {string} email
+	 */
 	function profileMatchesEmail(profile, email) {
 		if (!profile) return false;
 		const profileEmail = (profile?.email ?? '').trim().toLowerCase();
 		return profileEmail && profileEmail === email;
 	}
 
+	/**
+	 * @param {any} profile
+	 * @param {any} details
+	 */
 	function normalizeProfileForVolunteer(profile, details) {
 		if (!profile) {
 			return {
@@ -1102,6 +1416,9 @@
 		};
 	}
 
+	/**
+	 * @param {any} details
+	 */
 	async function addVolunteerToShift(details) {
 		const email = (details?.email ?? '').trim();
 		const normalizedEmail = email.toLowerCase();
@@ -1116,9 +1433,11 @@
 		}
 
 		const duplicate = volunteers.find(
-			(volunteer) =>
+			(/** @type {any} */ volunteer) =>
 				volunteer.email?.toLowerCase() === normalizedEmail &&
-				(volunteer.assignments ?? []).some((assignment) => assignment.shiftId === shiftId)
+				(volunteer.assignments ?? []).some(
+					(/** @type {any} */ assignment) => assignment.shiftId === shiftId
+				)
 		);
 		if (duplicate) {
 			return {
@@ -1133,12 +1452,17 @@
 		const emergencyContactPhone = (details?.emergencyContactPhone ?? '').trim();
 		const status = details?.status ?? 'approved';
 
+		/** @type {any} */
 		let profile = null;
 		if (details?.profileId) {
-			profile = profileRecords.find((p) => String(p.id) === String(details.profileId)) ?? null;
+			profile =
+				profileRecords.find((/** @type {any} */ p) => String(p.id) === String(details.profileId)) ??
+				null;
 		}
 		if (!profile) {
-			profile = profileRecords.find((p) => profileMatchesEmail(p, normalizedEmail)) ?? null;
+			profile =
+				profileRecords.find((/** @type {any} */ p) => profileMatchesEmail(p, normalizedEmail)) ??
+				null;
 		}
 
 		const hasProfileReference = Boolean(details?.profileId || details?.userId);
@@ -1157,9 +1481,6 @@
 		}
 
 		if (!profile) {
-			// A host can add someone before that person has a Supabase auth account.
-			// profiles.user_id is required, so keep the contact details on the signup
-			// instead of creating an invalid profile-only placeholder.
 			profile = {
 				id: null,
 				user_id: null,
@@ -1170,6 +1491,7 @@
 				emergency_contact_phone: emergencyContactPhone || null
 			};
 		} else if (!profileFromReferenceOnly && profile?.id) {
+			/** @type {Record<string, any>} */
 			const updates = {};
 			if (name && name !== (profile.full_name ?? profile.name ?? '')) {
 				updates.full_name = name;
@@ -1197,7 +1519,7 @@
 					const payload = await response.json();
 					if (response.ok) {
 						profile = payload?.data ?? payload ?? profile;
-						profileRecords = profileRecords.map((row) =>
+						profileRecords = profileRecords.map((/** @type {any} */ row) =>
 							String(row.id) === String(profile.id) ? profile : row
 						);
 					} else {
@@ -1211,7 +1533,6 @@
 
 		const volunteerUserId =
 			details?.userId ?? profile?.user_id ?? profile?.userId ?? profile?.volunteer_user_id ?? null;
-		const volunteerProfileId = profile?.id ?? null;
 		const volunteerName = profile?.full_name || email;
 
 		let signupRecord;
@@ -1233,10 +1554,11 @@
 				throw new Error('Signup creation failed.');
 			}
 		} catch (error) {
-			console.error('Failed to create volunteer signup', error);
+			const err = /** @type {any} */ (error);
+			console.error('Failed to create volunteer signup', err);
 			return {
 				ok: false,
-				error: error?.message || 'Unable to create the volunteer signup.'
+				error: err?.message || 'Unable to create the volunteer signup.'
 			};
 		}
 
@@ -1253,12 +1575,16 @@
 					shift_id: shiftId,
 					status
 				};
-			assignment = normalizeAssignment(created);
+			assignment = normalizeAssignment({
+				status,
+				...(created && typeof created === 'object' ? created : {})
+			});
 		} catch (error) {
-			console.error('Failed to create volunteer shift assignment', error);
+			const err = /** @type {any} */ (error);
+			console.error('Failed to create volunteer shift assignment', err);
 			return {
 				ok: false,
-				error: error?.message || 'Unable to assign the volunteer to the shift.'
+				error: err?.message || 'Unable to assign the volunteer to the shift.'
 			};
 		}
 
@@ -1271,30 +1597,17 @@
 		});
 		const volunteerEntry = normalizeVolunteer(signupRecord, [assignment], [], volunteerProfile);
 		volunteers = [volunteerEntry, ...volunteers];
+		const initialRevision = assignment?.id
+			? statusEmailCoordinator.advanceRevision(assignment.id)
+			: 0;
 
-		let emailActivityMessage = null;
-		if (manualStatusEmailTriggers.has(status)) {
-			try {
-				const emailDetails = buildShiftStatusEmailDetails({
-					volunteer: volunteerEntry,
-					assignment,
-					statusOverride: status
-				});
-				if (emailDetails) {
-					await sendEmail(emailDetails.emailPayload);
-					const statusLabel = status === 'waitlisted' ? 'waitlist' : 'approval';
-					emailActivityMessage = `Sent ${statusLabel} email to ${emailDetails.volunteerName}.`;
-				} else {
-					emailActivityMessage = `Unable to send ${status} email to ${volunteerEntry.name}.`;
-				}
-			} catch (error) {
-				console.error('Failed to send volunteer status email for manual addition', error);
-				emailActivityMessage = `Failed to send ${status} email to ${volunteerEntry.name}.`;
-			}
-		}
-
-		if (emailActivityMessage) {
-			addActivityEntry(emailActivityMessage);
+		if (sendStatusNotifications && manualStatusEmailTriggers.has(status) && assignment) {
+			await sendShiftStatusEmailInline({
+				volunteer: volunteerEntry,
+				assignment,
+				statusOverride: status,
+				revision: initialRevision
+			});
 		}
 
 		const additionMessage = `Added ${volunteerEntry.name} to ${shift.optionLabel} as ${status}.`;
@@ -1305,6 +1618,7 @@
 			message: `${volunteerEntry.name} was added to ${shift.optionLabel}.`
 		};
 	}
+
 	const statusFilters = [
 		{ value: 'all', label: 'All statuses' },
 		{ value: 'approved', label: 'Approved' },
@@ -1316,8 +1630,8 @@
 	];
 
 	const activityFilterOptions = opportunityGroups
-		.filter((group) => group.id && group.shifts.length)
-		.map((group) => ({ value: String(group.id), label: group.title }));
+		.filter((/** @type {any} */ group) => group.id && group.shifts.length)
+		.map((/** @type {any} */ group) => ({ value: String(group.id), label: group.title }));
 
 	const initialActivity =
 		activityFilterOptions.length === 1 ? activityFilterOptions[0].value : 'all';
@@ -1327,143 +1641,59 @@
 	let selectedShiftId = $state('all');
 	let searchTerm = $state('');
 
+	/**
+	 * @param {string} value
+	 */
 	function handleActivityChange(value) {
 		selectedActivityId = value;
-		selectedShiftId = 'all';
+		if (value !== 'all' && selectedShiftId !== 'all') {
+			const shift = shiftMap.get(selectedShiftId);
+			if (!shift || String(shift.groupId ?? shift.opportunityId ?? '') !== String(value)) {
+				selectedShiftId = 'all';
+			}
+		}
 	}
-
-	const shiftFilterOptions = $derived.by(() => {
-		if (selectedActivityId === 'all') return [];
-		const group = opportunityGroups.find((item) => item.id === selectedActivityId);
-		if (!group) return [];
-		return group.shifts.map((shift) => ({ value: shift.id, label: shift.optionLabel }));
-	});
-
-	const filteredVolunteers = $derived.by(() => {
-		const term = searchTerm.trim().toLowerCase();
-		return volunteers.filter((volunteer) => {
-			const matchesStatus = selectedStatus === 'all' ? true : volunteer.status === selectedStatus;
-			const matchesActivity =
-				selectedActivityId === 'all'
-					? true
-					: (volunteer.shiftIds ?? []).some(
-							(id) => shiftMap.get(id)?.groupId === selectedActivityId
-						);
-			const matchesShift =
-				selectedActivityId !== 'all' && selectedShiftId !== 'all'
-					? (volunteer.shiftIds ?? []).includes(selectedShiftId)
-					: true;
-			const matchesSearch = term
-				? `${volunteer.name} ${volunteer.email} ${volunteer.phone}`.toLowerCase().includes(term)
-				: true;
-			return matchesStatus && matchesActivity && matchesShift && matchesSearch;
-		});
-	});
-
-	const volunteerCounts = $derived(computeVolunteerCounts(volunteers));
 
 	const shiftOptions = Array.from(shiftMap.values());
 
-	const shiftSummaries = $derived(
-		opportunityGroups.map((group) => {
-			if (group.shifts.length === 0) {
-				const opportunityId = group.id;
-				const opportunityDetails = opportunitiesRaw.find((o) => String(o.id) === opportunityId);
-				const capacity = toNumber(
-					opportunityDetails?.capacity ?? opportunityDetails?.max_volunteers ?? null
-				);
+	const shiftFilterOptions = $derived.by(() => {
+		if (selectedActivityId === 'all') {
+			if (shiftOptions.length <= 1) return [];
+			const includeActivityName = activityFilterOptions.length > 1;
+			return shiftOptions.map((shift) => ({
+				value: shift.id,
+				label: includeActivityName
+					? `${shift.opportunityTitle} · ${shift.optionLabel}`
+					: shift.optionLabel
+			}));
+		}
+		const group = opportunityGroups.find(
+			(/** @type {any} */ item) => item.id === selectedActivityId
+		);
+		if (!group) return [];
+		return group.shifts.map((/** @type {any} */ shift) => ({
+			value: shift.id,
+			label: shift.optionLabel
+		}));
+	});
 
-				const assigned = volunteers.filter(
-					(v) =>
-						String(v.signup.opportunity_id) === opportunityId &&
-						v.assignments.length === 0 &&
-						v.status === 'approved'
-				);
-				const waitlisted = volunteers.filter(
-					(v) =>
-						String(v.signup.opportunity_id) === opportunityId &&
-						v.assignments.length === 0 &&
-						v.status === 'waitlisted'
-				);
-				const attending = assigned.filter((v) => v.attended);
-				const pending = volunteers.filter(
-					(v) =>
-						String(v.signup.opportunity_id) === opportunityId &&
-						v.assignments.length === 0 &&
-						v.status === 'pending'
-				).length;
-
-				return {
-					id: group.id,
-					title: group.title,
-					shifts: [
-						{
-							id: group.id,
-							label: 'All participants',
-							windowLabel: '',
-							capacity: capacity > 0 ? capacity : null,
-							approved: assigned.length,
-							waitlisted: waitlisted.length,
-							pending,
-							attending: attending.length
-						}
-					]
-				};
-			}
-
-			return {
-				id: group.id,
-				title: group.title,
-				shifts: group.shifts.map((shift) => {
-					const shiftAssignments = volunteers
-						.map((volunteer) => {
-							const assignmentsForShift = (volunteer.assignments ?? []).filter(
-								(assignment) => assignment.shiftId === shift.id
-							);
-							if (!assignmentsForShift.length) return null;
-							return { volunteer, assignments: assignmentsForShift };
-						})
-						.filter((entry) => entry !== null);
-
-					const totals = shiftAssignments.reduce(
-						(accumulator, entry) => {
-							const statuses = entry.assignments.map((assignment) =>
-								normalizeAssignmentStatus(assignment.status)
-							);
-
-							if (entry.assignments.some((assignment) => assignment.attended)) {
-								accumulator.attending += 1;
-							}
-
-							if (statuses.some((status) => status === 'approved' || status === 'checked_in')) {
-								accumulator.approved += 1;
-							} else if (statuses.includes('waitlisted')) {
-								accumulator.waitlisted += 1;
-							} else if (statuses.includes('pending')) {
-								accumulator.pending += 1;
-							}
-
-							return accumulator;
-						},
-						{ approved: 0, waitlisted: 0, pending: 0, attending: 0 }
-					);
-					return {
-						id: shift.id,
-						label: shift.optionLabel,
-						windowLabel: shift.windowLabel,
-						capacity: shift.capacity,
-						approved: totals.approved,
-						waitlisted: totals.waitlisted,
-						pending: totals.pending,
-						attending: totals.attending
-					};
-				})
-			};
+	const filteredVolunteers = $derived(
+		filterVolunteerAssignments(volunteers, {
+			selectedStatus,
+			selectedActivityId,
+			selectedShiftId,
+			searchTerm,
+			shiftMap
 		})
 	);
 
+	const volunteerCounts = $derived(computeVolunteerCounts(volunteers));
+
 	const allowedEmailTypes = MANAGED_ALLOWED_EMAIL_TYPES;
 
+	/**
+	 * @param {any} row
+	 */
 	function normalizeEmailRecord(row) {
 		if (!row) return null;
 		const sendOffsetMinutes = toNumber(
@@ -1501,7 +1731,7 @@
 
 	let eventEmails = $state(
 		eventEmailsRaw
-			.map((record) => {
+			.map((/** @type {any} */ record) => {
 				const normalized = normalizeEmailRecord(record);
 				if (!normalized) return null;
 				return {
@@ -1515,14 +1745,23 @@
 			.filter(Boolean)
 	);
 
+	/**
+	 * @param {any} id
+	 * @param {Record<string, any>} patch
+	 */
 	function updateEmailLocal(id, patch) {
-		eventEmails = eventEmails.map((email) => (email.id === id ? { ...email, ...patch } : email));
+		eventEmails = eventEmails.map((/** @type {any} */ email) =>
+			email.id === id ? { ...email, ...patch } : email
+		);
 	}
 
+	/**
+	 * @param {any} record
+	 */
 	function upsertEmail(record) {
 		const normalized = normalizeEmailRecord(record);
 		if (!normalized) return;
-		const index = eventEmails.findIndex((email) => email.id === normalized.id);
+		const index = eventEmails.findIndex((/** @type {any} */ email) => email.id === normalized.id);
 		if (index >= 0) {
 			const next = [...eventEmails];
 			next[index] = { ...next[index], ...normalized, aiLoading: false };
@@ -1541,6 +1780,9 @@
 		}
 	}
 
+	/**
+	 * @param {any} email
+	 */
 	function buildEmailPayload(email) {
 		const sendOffsetMinutes = Math.round(email.sendOffsetMinutes ?? 0);
 		const emailType =
@@ -1594,11 +1836,14 @@
 		}
 	}
 
+	/**
+	 * @param {any} id
+	 */
 	async function removeEmailTemplate(id) {
 		if (!id) return;
 		try {
 			await deleteVolunteerEventEmail(id);
-			eventEmails = eventEmails.filter((email) => email.id !== id);
+			eventEmails = eventEmails.filter((/** @type {any} */ email) => email.id !== id);
 		} catch (error) {
 			console.error('Failed to delete volunteer email', error);
 		}
@@ -1613,11 +1858,15 @@
 		'surveyUrl'
 	]);
 
+	/**
+	 * @param {any} id
+	 * @param {Record<string, any>} patch
+	 */
 	async function updateEmailTemplate(id, patch) {
 		updateEmailLocal(id, patch);
 		const shouldPersist = Object.keys(patch).some((key) => persistableEmailFields.has(key));
 		if (!shouldPersist) return;
-		const current = eventEmails.find((email) => email.id === id);
+		const current = eventEmails.find((/** @type {any} */ email) => email.id === id);
 		if (!current) return;
 		try {
 			const payload = buildEmailPayload(current);
@@ -1638,6 +1887,15 @@
 		mergeTags: VOLUNTEER_MERGE_TAGS
 	});
 
+	/**
+	 * @param {{
+	 *   subject: string,
+	 *   body: string,
+	 *   requireConfirmation?: boolean,
+	 *   emailId?: string,
+	 *   targetStatuses?: string[]
+	 * }} params
+	 */
 	async function sendImmediateVolunteerEmail({
 		subject,
 		body,
@@ -1645,7 +1903,7 @@
 		emailId,
 		targetStatuses = ['approved']
 	}) {
-		const targetVolunteers = volunteers.filter((volunteer) =>
+		const targetVolunteers = volunteers.filter((/** @type {any} */ volunteer) =>
 			volunteerMatchesTargetStatuses(volunteer, targetStatuses)
 		);
 		if (!targetVolunteers.length) {
@@ -1680,15 +1938,17 @@
 				'';
 			if (!recipientEmail) continue;
 
-			const filteredAssignments = (volunteer.assignments ?? []).filter((assignment) => {
-				const assignmentStatus = normalizeAssignmentStatus(assignment.status);
-				if (onlyCheckedInTarget) return assignmentStatus === 'checked_in';
-				return !['no_show', 'cancelled', 'declined'].includes(assignmentStatus);
-			});
+			const filteredAssignments = (volunteer.assignments ?? []).filter(
+				(/** @type {any} */ assignment) => {
+					const assignmentStatus = normalizeAssignmentStatus(assignment.status);
+					if (onlyCheckedInTarget) return assignmentStatus === 'checked_in';
+					return !['no_show', 'cancelled', 'declined'].includes(assignmentStatus);
+				}
+			);
 			const assignmentsSource = filteredAssignments.length
 				? filteredAssignments
 				: (volunteer.assignments ?? []);
-			const assignments = assignmentsSource.map((assignment) => ({
+			const assignments = assignmentsSource.map((/** @type {any} */ assignment) => ({
 				...assignment,
 				shift: shiftMap.get(assignment.shiftId ?? '') ?? null
 			}));
@@ -1728,8 +1988,12 @@
 				});
 				sentCount += 1;
 			} catch (error) {
-				console.error('Failed to send immediate volunteer email', error);
-				throw new Error(error?.message || 'Unable to send the volunteer email.');
+				const err = /** @type {any} */ (error);
+				console.error('Failed to send immediate volunteer email', err);
+				/** @type {Error & { sentCount?: number }} */
+				const deliveryError = new Error(err?.message || 'Unable to send the volunteer email.');
+				deliveryError.sentCount = sentCount;
+				throw deliveryError;
 			}
 		}
 
@@ -1773,7 +2037,7 @@
 						eventId: event.id,
 						subject,
 						body,
-						requireConfirmation,
+						requireConfirmation: !!requireConfirmation,
 						timestamp
 					})
 				);
@@ -1802,6 +2066,10 @@
 		};
 	}
 
+	/**
+	 * @param {string[]} assignmentIds
+	 * @param {string} status
+	 */
 	async function setAssignmentsPresent(assignmentIds, status) {
 		for (const assignmentId of assignmentIds) {
 			await setAssignmentPresent(assignmentId, status);
@@ -1810,34 +2078,45 @@
 	}
 
 	const sections = [
-		{ id: 'signups', label: 'Signups', icon: IconUsers },
-		{ id: 'overview', label: 'Overview', icon: IconBarChart2 },
-		{ id: 'roster', label: 'Roster', icon: IconList },
+		{ id: 'volunteers', label: 'Volunteers', icon: IconUsers },
 		{ id: 'communications', label: 'Communications', icon: IconMail },
 		{ id: 'hosts', label: 'Hosts', icon: IconShield }
 	];
 
-	let activeSection = $state(sections[0].id);
-	let rosterSelectedShift = $state('all');
-	let rosterSearchTerm = $state('');
-	let rosterCheckInMode = $state(false);
+	function hasCheckInQueryParam(searchString = '') {
+		if (!searchString) return false;
+		const queryStart = searchString.indexOf('?');
+		const rawQuery = queryStart >= 0 ? searchString.slice(queryStart + 1) : searchString;
+		const params = new URLSearchParams(rawQuery);
+		return params.get('checkin') === '1' || params.get('mode') === 'checkin';
+	}
 
+	const initialCheckInRequested = hasCheckInQueryParam(pageData.returnTo ?? '');
+
+	let activeSection = $state('volunteers');
+	let checkInMode = $state(initialCheckInRequested);
+
+	/**
+	 * @param {string} id
+	 */
 	function setActiveSection(id) {
 		if (sections.some((section) => section.id === id)) {
 			activeSection = id;
 		}
 	}
 
+	/**
+	 * @param {string} id
+	 */
 	function isSectionActive(id) {
 		return activeSection === id;
 	}
 
 	$effect(() => {
 		if (typeof window === 'undefined') return;
-		const params = new URLSearchParams(window.location.search);
-		if (params.get('checkin') === '1' || params.get('mode') === 'checkin') {
-			rosterCheckInMode = true;
-			activeSection = 'roster';
+		if (hasCheckInQueryParam(window.location.search)) {
+			checkInMode = true;
+			activeSection = 'volunteers';
 		}
 	});
 
@@ -1855,7 +2134,7 @@
 
 <!-- ── Sticky management header ─────────────────────────────────────────── -->
 <div
-	class="bg-surface-100-900 border-primary-500 z-30 border-b-4 px-4 pt-4 pb-0 lg:sticky lg:top-0"
+	class="no-print bg-surface-100-900 border-primary-500 z-30 border-b-4 px-3 pt-4 pb-0 sm:px-4 lg:sticky lg:top-[var(--app-header-height,0px)]"
 >
 	<!-- Event summary row -->
 	<div class="mx-auto max-w-6xl">
@@ -1870,21 +2149,21 @@
 
 		<!-- Tab navigation -->
 		<nav class="mt-3 -mb-px flex flex-wrap gap-1 sm:gap-2" aria-label="Management sections">
-			{#each sections as section}
+			{#each sections as section (section.id)}
 				{@const active = isSectionActive(section.id)}
 				{@const Icon = section.icon}
 				<button
 					type="button"
-					class="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-none! border-b-2 px-3 py-2.5 text-sm font-black tracking-wide uppercase transition-colors
+					class="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-none! border-b-2 px-2 py-2.5 text-[11px] font-black tracking-tight uppercase transition-colors sm:gap-1.5 sm:px-3.5 sm:text-sm sm:tracking-wide
 						{active
 						? 'border-primary-500 bg-primary-500 text-surface-950'
 						: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'}"
 					aria-current={active ? 'page' : undefined}
-					aria-label={section.label}
+					aria-pressed={active}
 					onclick={() => setActiveSection(section.id)}
 				>
-					<Icon class="h-4 w-4 flex-shrink-0" aria-hidden="true" />
-					<span class="hidden sm:inline">{section.label}</span>
+					<Icon class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+					<span>{section.label}</span>
 				</button>
 			{/each}
 		</nav>
@@ -1897,17 +2176,13 @@
 
 <!-- ── Section content ──────────────────────────────────────────────────── -->
 <div class="mx-auto max-w-6xl px-3 py-6">
-	{#if activeSection === 'overview'}
-		<section transition:slide>
-			<AnalyticsOverview counts={volunteerCounts} shiftGroups={shiftSummaries} />
-		</section>
-	{/if}
-
-	{#if activeSection === 'signups'}
-		<section id="section-signups" transition:slide>
+	{#if activeSection === 'volunteers'}
+		<section id="section-volunteers" transition:slide>
 			<SignupManagement
 				volunteers={filteredVolunteers}
+				allVolunteers={volunteers}
 				{customQuestions}
+				{event}
 				{statusFilters}
 				activityFilters={activityFilterOptions}
 				shiftFilters={shiftFilterOptions}
@@ -1918,47 +2193,29 @@
 				selectedActivity={selectedActivityId}
 				selectedShift={selectedShiftId}
 				{searchTerm}
+				bind:checkInMode
+				bind:sendStatusNotifications
+				{statusEmailFailures}
 				onStatusChange={(value) => (selectedStatus = value)}
 				onActivityChange={handleActivityChange}
 				onShiftChange={(value) => (selectedShiftId = value)}
 				onSearch={(value) => (searchTerm = value)}
+				onRetryStatusEmail={retryStatusEmail}
+				onDismissStatusEmail={dismissStatusEmailFailure}
 				onApprove={approveAssignment}
 				onDecline={declineAssignment}
 				onWaitlist={waitlistAssignment}
 				onMoveShift={moveVolunteerToShift}
 				onPresent={setAssignmentPresent}
+				onBulkPresent={setAssignmentsPresent}
 				onAddVolunteer={addVolunteerToShift}
-				{emailQueue}
-				{emailQueueSending}
-				{emailQueueError}
-				onSendQueuedEmail={sendQueuedEmail}
-				onRemoveQueuedEmail={removeEmailFromQueue}
-				onSendAllQueuedEmails={sendAllQueuedEmails}
-				onClearEmailQueue={clearEmailQueue}
-			/>
-		</section>
-	{/if}
-
-	{#if activeSection === 'roster'}
-		<section id="section-roster" transition:slide>
-			<ApprovedRoster
-				{volunteers}
-				{customQuestions}
-				{event}
-				{shiftMap}
-				shifts={shiftOptions}
-				bind:selectedShift={rosterSelectedShift}
-				bind:searchTerm={rosterSearchTerm}
-				bind:checkInMode={rosterCheckInMode}
-				onStatusChange={setAssignmentPresent}
-				onBulkStatusChange={setAssignmentsPresent}
 			/>
 		</section>
 	{/if}
 
 	{#if activeSection === 'communications'}
 		<section id="section-communications" class="space-y-8" transition:slide>
-			<div class="border-surface-300-700 bg-surface-100-900 border-primary-500 border-t-4 p-6">
+			<div class="bg-surface-100-900 border-primary-500 border-t-4 p-6">
 				<SmsInlineSection
 					categories={VOLUNTEER_MANAGE_SMS_CATEGORIES}
 					preferences={manageSmsPreferences}
@@ -2036,47 +2293,6 @@
 				{primaryHost}
 				{currentUser}
 			/>
-			<div class="border-surface-300-700 bg-surface-100-900 border-primary-500 border-t-4 p-6">
-				<SmsInlineSection
-					categories={VOLUNTEER_MANAGE_SMS_CATEGORIES}
-					preferences={manageSmsPreferences}
-					consentText={manageSmsConsentText}
-					loading={manageSmsLoading}
-					saving={manageSmsSaving}
-					tone="surface"
-					eyebrow="Organizer SMS alerts"
-					heading="Volunteer admin text messages"
-					selected={manageSmsSelected}
-					phone={manageSmsPhone}
-					consentChecked={manageSmsConsent}
-					showPhoneInput={true}
-					phoneError={manageSmsPhoneError}
-					consentError={manageSmsConsentError}
-					errorMessage={manageSmsError}
-					successMessage={manageSmsSuccess}
-					standalone={true}
-					submitLabel="Enable admin texts"
-					savingLabel="Enabling…"
-					onToggleCategory={(key, checked) => {
-						manageSmsSelected = { ...manageSmsSelected, [key]: checked };
-						manageSmsPhoneError = '';
-						manageSmsConsentError = '';
-						manageSmsError = '';
-					}}
-					onPhoneChange={(value) => {
-						manageSmsPhone = value;
-						manageSmsPhoneDirty = true;
-						manageSmsPhoneError = '';
-						manageSmsError = '';
-					}}
-					onConsentChange={(checked) => {
-						manageSmsConsent = checked;
-						manageSmsConsentError = '';
-						manageSmsError = '';
-					}}
-					onSubmit={saveManageSmsPreferences}
-				/>
-			</div>
 		</section>
 	{/if}
 </div>
