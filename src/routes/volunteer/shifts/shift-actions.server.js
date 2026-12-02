@@ -1,12 +1,10 @@
-import { resolveVerifiedSession } from '#lib/server/session';
-import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import {
 	deriveInitialAssignmentStatus,
 	ensureTargetRoleSignup,
 	rescheduleShiftActionCore,
 	uncancelShiftActionCore,
 	verifyShiftSignupOwnership
-} from '#lib/server/volunteerShiftActionsCore';
+} from '#lib/server/volunteerShiftActionsCore.js';
 
 const CONFIRM_WINDOW_HOURS = 48;
 const CANCELLED_STATUSES = new Set(['cancelled', 'no_show', 'declined']);
@@ -511,8 +509,11 @@ export async function uncancelShiftAction(event, assignmentId, deps = {}) {
 	return uncancelShiftActionCore({
 		event,
 		assignmentId,
-		resolveSessionFn: deps.resolveSessionFn ?? resolveVerifiedSession,
-		getServiceSupabaseFn: deps.getServiceSupabaseFn ?? createServiceSupabaseClient,
+		resolveSessionFn:
+			deps.resolveSessionFn ?? (await import('#lib/server/session.js')).resolveVerifiedSession,
+		getServiceSupabaseFn:
+			deps.getServiceSupabaseFn ??
+			(await import('#lib/server/supabaseClient.js')).createServiceSupabaseClient,
 		loadAssignmentContextFn: deps.loadAssignmentContextFn ?? loadAssignmentContext,
 		callApiFn: deps.callApiFn ?? callApi,
 		fetchListFn: deps.fetchListFn ?? fetchList,
@@ -533,8 +534,11 @@ export async function rescheduleShiftAction(event, assignmentId, newShiftId, dep
 		event,
 		assignmentId,
 		newShiftId,
-		resolveSessionFn: deps.resolveSessionFn ?? resolveVerifiedSession,
-		getServiceSupabaseFn: deps.getServiceSupabaseFn ?? createServiceSupabaseClient,
+		resolveSessionFn:
+			deps.resolveSessionFn ?? (await import('#lib/server/session.js')).resolveVerifiedSession,
+		getServiceSupabaseFn:
+			deps.getServiceSupabaseFn ??
+			(await import('#lib/server/supabaseClient.js')).createServiceSupabaseClient,
 		loadAssignmentContextFn: deps.loadAssignmentContextFn ?? loadAssignmentContext,
 		callApiFn: deps.callApiFn ?? callApi,
 		fetchListFn: deps.fetchListFn ?? fetchList,

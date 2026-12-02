@@ -397,29 +397,34 @@ export async function ensureTargetRoleSignup({
 		return { signup: existingByUser[0], createdSignupId: null };
 	}
 
-	const candidateEmail = (
-		safeTrim(currentSignup?.volunteer_email) || safeTrim(user?.email)
-	).toLowerCase();
+	const candidateEmail = safeTrim(user?.email).toLowerCase();
 	if (candidateEmail) {
+		const emailPattern = candidateEmail.replace(/[\\%_]/g, '\\$&');
 		const { data: existingByEmail, error: emailLookupErr } = await serviceSupabase
 			.from('volunteer_signups')
 			.select('*')
 			.eq('event_id', targetEventId)
 			.eq('opportunity_id', targetOpportunityId)
 			.is('volunteer_user_id', null)
-			.ilike('volunteer_email', candidateEmail)
+			.ilike('volunteer_email', emailPattern)
 			.order('created_at', { ascending: false })
 			.limit(1);
 		if (emailLookupErr) throw emailLookupErr;
-		if (Array.isArray(existingByEmail) && existingByEmail[0]?.id) {
+		const match = existingByEmail?.[0];
+		if (match?.id && safeTrim(match.volunteer_email).toLowerCase() === candidateEmail) {
 			const { data: linked, error: linkErr } = await serviceSupabase
 				.from('volunteer_signups')
 				.update({ volunteer_user_id: user.id })
-				.eq('id', existingByEmail[0].id)
+				.eq('id', match.id)
+				.eq('volunteer_email', match.volunteer_email)
+				.is('volunteer_user_id', null)
 				.select('*')
 				.maybeSingle();
 			if (linkErr) throw linkErr;
-			return { signup: linked ?? existingByEmail[0], createdSignupId: null };
+			if (!linked) {
+				throw Object.assign(new Error('Volunteer signup changed. Please retry.'), { status: 409 });
+			}
+			return { signup: linked, createdSignupId: null };
 		}
 	}
 

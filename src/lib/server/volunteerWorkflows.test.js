@@ -55,7 +55,8 @@ function createMockServiceSupabase(initialState = {}) {
 			if (kind === 'eq') return String(cell ?? '') === String(value ?? '');
 			if (kind === 'is') return (cell ?? null) === value;
 			if (kind === 'ilike') {
-				return String(cell ?? '').toLowerCase() === String(value ?? '').toLowerCase();
+				const literal = String(value ?? '').replace(/\\([\\%_])/g, '$1');
+				return String(cell ?? '').toLowerCase() === literal.toLowerCase();
 			}
 			if (kind === 'in') {
 				return Array.isArray(value) && value.some((item) => String(cell ?? '') === String(item));
@@ -781,6 +782,42 @@ test('rescheduleShiftActionCore supports cross-role rescheduling, creates target
 	});
 	assert.equal(reused.signup.id, roleBSignup.id);
 	assert.equal(reused.createdSignupId, null);
+});
+
+test('cross-role rescheduling links an unowned signup only by the authenticated email', async () => {
+	const mock = createMockServiceSupabase({
+		volunteer_signups: [
+			{
+				id: 'target',
+				event_id: 'event',
+				opportunity_id: 'target-role',
+				volunteer_email: 'Rider_1@example.com',
+				volunteer_user_id: null
+			},
+			{
+				id: 'other',
+				event_id: 'event',
+				opportunity_id: 'target-role',
+				volunteer_email: 'riderx1@example.com',
+				volunteer_user_id: null
+			}
+		]
+	});
+	const result = await ensureTargetRoleSignup({
+		serviceSupabase: mock.client,
+		currentSignup: { volunteer_email: 'riderx1@example.com', volunteer_user_id: 'user' },
+		user: { id: 'user', email: 'rider_1@example.com' },
+		targetEventId: 'event',
+		targetOpportunityId: 'target-role',
+		currentOpportunityId: 'current-role'
+	});
+
+	assert.equal(result.signup.id, 'target');
+	assert.equal(result.signup.volunteer_user_id, 'user');
+	assert.equal(
+		mock.state.volunteer_signups.find((row) => row.id === 'other').volunteer_user_id,
+		null
+	);
 });
 
 test('Svelte components compile cleanly, clear immediate drafts on delivery, preserve PR #133 bindings, and add zero SQL migrations', () => {
