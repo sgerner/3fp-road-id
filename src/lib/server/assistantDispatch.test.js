@@ -1,14 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { json } from '@sveltejs/kit';
-import {
-	buildSafetyReportDispatchBody,
-	dispatchContextualAssistantRequest,
-	inferLearnCategorySlug,
-	MODE_MAX_BYTES,
-	resolveAssistantDispatch,
-	sanitizeDispatchMessages
-} from './assistantDispatch.js';
+import { dispatchContextualAssistantRequest } from './assistantDispatch.js';
 import {
 	buildAssistantBaseStorageKey,
 	buildAssistantLocationStorageKey,
@@ -16,7 +9,6 @@ import {
 	buildModeRequestBody,
 	buildSafetyReportPrompts,
 	getContextualModeDefaults,
-	getDiscoveryConfigForPathname,
 	matchSafetyReportTemplates,
 	mergeInFlightTurnForKey,
 	normalizeAssistantActorKey,
@@ -57,87 +49,183 @@ function createMockEvent({
 	};
 }
 
-test('resolveAssistantDispatch infers contextual modes from pathname and respects explicit discover override', () => {
-	assert.equal(resolveAssistantDispatch({ pathname: '/learn' }).mode, 'learn-library');
+/**
+ * @param {Record<string, any>} payload
+ */
+async function inspectContextualDispatch(payload) {
+	/** @type {any} */
+	let delegated = null;
+	const handlers = {
+		learnAi: async (subEvent) => {
+			delegated = {
+				handler: 'learnAi',
+				body: await subEvent.request.json(),
+				params: subEvent.params
+			};
+			return json({ answer: 'ok', articles: [], draft: 'ok' });
+		},
+		safetyReportAsk: async (subEvent) => {
+			delegated = {
+				handler: 'safetyReportAsk',
+				body: await subEvent.request.json(),
+				params: subEvent.params
+			};
+			return json({ answer: 'ok', nextSteps: [], sections: [], sources: [] });
+		},
+		rideWriter: async (subEvent) => {
+			delegated = {
+				handler: 'rideWriter',
+				body: await subEvent.request.json(),
+				params: subEvent.params
+			};
+			return json({ reply: 'ok' });
+		},
+		volunteerEventWriter: async (subEvent) => {
+			delegated = {
+				handler: 'volunteerEventWriter',
+				body: await subEvent.request.json(),
+				params: subEvent.params
+			};
+			return json({ reply: 'ok' });
+		},
+		groupSiteDraftChat: async (subEvent) => {
+			delegated = {
+				handler: 'groupSiteDraftChat',
+				body: await subEvent.request.json(),
+				params: subEvent.params
+			};
+			return json({ reply: 'ok', generated: false });
+		}
+	};
+
+	const response = await dispatchContextualAssistantRequest({
+		event: createMockEvent(),
+		payload: {
+			messages: [{ role: 'user', content: 'Help with this page' }],
+			...payload
+		},
+		byteLength: 200,
+		handlers
+	});
+	if (!response) {
+		return { mode: 'discover', delegated: null };
+	}
+	const data = await response.json();
+	return { mode: data.mode, delegated };
+}
+
+test('dispatchContextualAssistantRequest infers contextual modes from pathname and respects explicit discover override', async () => {
+	assert.equal((await inspectContextualDispatch({ pathname: '/learn' })).mode, 'learn-library');
 	assert.equal(
-		resolveAssistantDispatch({ pathname: '/learn/category/commuting' }).mode,
+		(await inspectContextualDispatch({ pathname: '/learn/category/commuting' })).mode,
 		'learn-library'
 	);
 	assert.equal(
-		resolveAssistantDispatch({ pathname: '/learn/safer-cycling-better-messages' }).mode,
+		(await inspectContextualDispatch({ pathname: '/learn/safer-cycling-better-messages' })).mode,
 		'safety-report'
 	);
 
-	const articleTarget = resolveAssistantDispatch({ pathname: '/learn/safe-passing-basics' });
+	const articleTarget = await inspectContextualDispatch({ pathname: '/learn/safe-passing-basics' });
 	assert.equal(articleTarget.mode, 'learn-article');
-	assert.equal(articleTarget.articleSlug, 'safe-passing-basics');
+	assert.equal(articleTarget.delegated?.body?.articleSlug, 'safe-passing-basics');
 
 	// Viewing an older article revision omits current-article mode
 	assert.equal(
-		resolveAssistantDispatch({ pathname: '/learn/safe-passing-basics?revision=rev-2' }).mode,
-		'discover'
-	);
-	assert.equal(
-		resolveAssistantDispatch({ pathname: '/learn/safe-passing-basics', viewingRevision: true })
+		(await inspectContextualDispatch({ pathname: '/learn/safe-passing-basics?revision=rev-2' }))
 			.mode,
 		'discover'
 	);
-
-	assert.equal(resolveAssistantDispatch({ pathname: '/learn/new' }).mode, 'learn-write');
 	assert.equal(
-		resolveAssistantDispatch({ pathname: '/learn/safe-passing-basics/edit' }).mode,
-		'learn-write'
-	);
-	assert.equal(resolveAssistantDispatch({ pathname: '/ride/new' }).mode, 'ride-write');
-	assert.equal(
-		resolveAssistantDispatch({ pathname: '/ride/morning-coffee-roll/manage' }).mode,
-		'ride-write'
-	);
-	assert.equal(resolveAssistantDispatch({ pathname: '/volunteer/new' }).mode, 'volunteer-write');
-	assert.equal(
-		resolveAssistantDispatch({ pathname: '/volunteer/spring-repair-clinic/edit' }).mode,
-		'volunteer-write'
-	);
-	assert.equal(resolveAssistantDispatch({ pathname: '/volunteer/hosted' }).mode, 'discover');
-	assert.equal(
-		resolveAssistantDispatch({ pathname: '/volunteer/spring-repair-clinic/manage' }).mode,
+		(
+			await inspectContextualDispatch({
+				pathname: '/learn/safe-passing-basics',
+				viewingRevision: true
+			})
+		).mode,
 		'discover'
 	);
 
-	const groupTarget = resolveAssistantDispatch({
+	assert.equal((await inspectContextualDispatch({ pathname: '/learn/new' })).mode, 'learn-write');
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/learn/safe-passing-basics/edit' })).mode,
+		'learn-write'
+	);
+	assert.equal((await inspectContextualDispatch({ pathname: '/ride/new' })).mode, 'ride-write');
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/ride/morning-coffee-roll/manage' })).mode,
+		'ride-write'
+	);
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/volunteer/new' })).mode,
+		'volunteer-write'
+	);
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/volunteer/spring-repair-clinic/edit' })).mode,
+		'volunteer-write'
+	);
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/volunteer/hosted' })).mode,
+		'discover'
+	);
+	assert.equal(
+		(await inspectContextualDispatch({ pathname: '/volunteer/spring-repair-clinic/manage' })).mode,
+		'discover'
+	);
+
+	const groupTarget = await inspectContextualDispatch({
 		pathname: '/groups/desert-spoke/manage/site?view=builder'
 	});
 	assert.equal(groupTarget.mode, 'group-site-write');
-	assert.equal(groupTarget.groupSlug, 'desert-spoke');
+	assert.equal(groupTarget.delegated?.params?.slug, 'desert-spoke');
 
-	const presenceTarget = resolveAssistantDispatch({
+	const presenceTarget = await inspectContextualDispatch({
 		pathname: '/groups/desert-spoke/manage/presence?view=quick'
 	});
 	assert.equal(presenceTarget.mode, 'group-site-write');
-	assert.equal(presenceTarget.pathname, '/groups/desert-spoke/manage/presence');
-	assert.equal(presenceTarget.groupSlug, 'desert-spoke');
+	assert.equal(presenceTarget.delegated?.params?.slug, 'desert-spoke');
 
 	// Explicit discover override always switches to general discovery even on contextual routes
 	assert.equal(
-		resolveAssistantDispatch({
-			mode: 'discover',
-			pathname: '/learn/safer-cycling-better-messages'
-		}).mode,
+		(
+			await inspectContextualDispatch({
+				mode: 'discover',
+				pathname: '/learn/safer-cycling-better-messages'
+			})
+		).mode,
 		'discover'
 	);
 	assert.equal(
-		resolveAssistantDispatch({
-			mode: 'discover',
-			pathname: '/volunteer/new'
-		}).mode,
+		(
+			await inspectContextualDispatch({
+				mode: 'discover',
+				pathname: '/volunteer/new'
+			})
+		).mode,
 		'discover'
 	);
-	assert.equal(resolveAssistantDispatch({ pathname: '/volunteer' }).mode, 'discover');
+	assert.equal((await inspectContextualDispatch({ pathname: '/volunteer' })).mode, 'discover');
 });
 
 test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', async () => {
-	const handlers = {};
+	const handlers = {
+		safetyReportAsk: async () => json({ answer: 'ok', nextSteps: [], sections: [], sources: [] }),
+		learnAi: async () => json({ answer: 'ok', articles: [] }),
+		volunteerEventWriter: async () => json({ reply: 'ok' })
+	};
 	const event = createMockEvent();
+
+	const exactSafetyReport = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event,
+			payload: {
+				mode: 'safety-report',
+				messages: [{ role: 'user', content: 'What works?' }]
+			},
+			byteLength: 16 * 1024,
+			handlers
+		})
+	);
+	assert.equal(exactSafetyReport.status, 200);
 
 	const overSafetyReport = /** @type {Response} */ (
 		await dispatchContextualAssistantRequest({
@@ -146,11 +234,24 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 				mode: 'safety-report',
 				messages: [{ role: 'user', content: 'What works?' }]
 			},
-			byteLength: MODE_MAX_BYTES['safety-report'] + 1,
+			byteLength: 16 * 1024 + 1,
 			handlers
 		})
 	);
 	assert.equal(overSafetyReport.status, 413);
+
+	const exactLearn = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event,
+			payload: {
+				mode: 'learn-library',
+				messages: [{ role: 'user', content: 'Commuting' }]
+			},
+			byteLength: 48 * 1024,
+			handlers
+		})
+	);
+	assert.equal(exactLearn.status, 200);
 
 	const overLearn = /** @type {Response} */ (
 		await dispatchContextualAssistantRequest({
@@ -159,7 +260,7 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 				mode: 'learn-library',
 				messages: [{ role: 'user', content: 'Commuting' }]
 			},
-			byteLength: MODE_MAX_BYTES['learn-library'] + 1,
+			byteLength: 48 * 1024 + 1,
 			handlers
 		})
 	);
@@ -172,11 +273,24 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 				mode: 'discover',
 				messages: [{ role: 'user', content: 'Find rides' }]
 			},
-			byteLength: MODE_MAX_BYTES.discover + 1,
+			byteLength: 64 * 1024 + 1,
 			handlers
 		})
 	);
 	assert.equal(overDiscover.status, 413);
+
+	const exactVolunteerWrite = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event,
+			payload: {
+				mode: 'volunteer-write',
+				messages: [{ role: 'user', content: 'Plan bike repair clinic' }]
+			},
+			byteLength: 128 * 1024,
+			handlers
+		})
+	);
+	assert.equal(exactVolunteerWrite.status, 200);
 
 	const overVolunteerWrite = /** @type {Response} */ (
 		await dispatchContextualAssistantRequest({
@@ -185,7 +299,7 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 				mode: 'volunteer-write',
 				messages: [{ role: 'user', content: 'Plan bike repair clinic' }]
 			},
-			byteLength: MODE_MAX_BYTES['volunteer-write'] + 1,
+			byteLength: 128 * 1024 + 1,
 			handlers
 		})
 	);
@@ -198,29 +312,43 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 			mode: 'discover',
 			messages: [{ role: 'user', content: 'Find rides' }]
 		},
-		byteLength: 1024,
+		byteLength: 64 * 1024,
 		handlers
 	});
 	assert.equal(validDiscover, null);
 });
 
-test('sanitizeDispatchMessages strips synthetic greetings and bounds safety-report history', () => {
-	const cleaned = sanitizeDispatchMessages([
-		{ id: 'welcome', role: 'assistant', synthetic: true, content: 'Welcome question?' },
-		{ role: 'assistant', content: 'Leading orphan greeting?' },
-		{ role: 'user', content: 'What does the evidence say about passing?' },
-		{ role: 'assistant', content: 'Clear passing distances reduce close passes.' },
-		{ role: 'user', content: 'Which studies support that?' }
-	]);
-	assert.equal(cleaned.length, 3);
-	assert.equal(cleaned[0].role, 'user');
+test('dispatchContextualAssistantRequest strips synthetic greetings and bounds safety-report history', async () => {
+	/** @type {any} */
+	let reportBody = null;
+	await dispatchContextualAssistantRequest({
+		event: createMockEvent(),
+		payload: {
+			mode: 'safety-report',
+			topic: '4. Passing Encounters: Lateral Space',
+			messages: [
+				{ id: 'welcome', role: 'assistant', synthetic: true, content: 'Welcome question?' },
+				{ role: 'assistant', content: 'Leading orphan greeting?' },
+				{ role: 'user', content: 'What does the evidence say about passing?' },
+				{ role: 'assistant', content: 'Clear passing distances reduce close passes.' },
+				{ role: 'user', content: 'Which studies support that?' }
+			]
+		},
+		byteLength: 400,
+		handlers: {
+			safetyReportAsk: async (subEvent) => {
+				reportBody = await subEvent.request.json();
+				return json({ answer: 'ok', nextSteps: [], sections: [], sources: [] });
+			}
+		}
+	});
 
-	const reportBody = buildSafetyReportDispatchBody(cleaned, '4. Passing Encounters: Lateral Space');
 	assert.equal(
 		reportBody.question,
 		'Which studies support that?\nReport topic: Passing Encounters'
 	);
 	assert.equal(reportBody.history.length, 2);
+	assert.equal(reportBody.history[0].role, 'user');
 });
 
 test('dispatchContextualAssistantRequest delegates learn-library, learn-article, and safety-report preserving status and evidence', async () => {
@@ -615,8 +743,16 @@ test('authoring fingerprint helpers prevent overwriting newer manual edits on ap
 });
 
 test('mode metadata and report template matching cover standard pages and campaign topics', () => {
-	for (const path of ['/', '/ride', '/groups', '/volunteer', '/learn', '/get-involved', '/merch']) {
-		const discovery = getDiscoveryConfigForPathname(path);
+	for (const pathname of [
+		'/',
+		'/ride',
+		'/groups',
+		'/volunteer',
+		'/learn',
+		'/get-involved',
+		'/merch'
+	]) {
+		const discovery = getContextualModeDefaults('discover', { pathname });
 		assert.ok(discovery.starterPrompts.length >= 3);
 	}
 	const reportDefaults = getContextualModeDefaults('safety-report', {
@@ -650,7 +786,7 @@ test('mode metadata and report template matching cover standard pages and campai
 	assert.equal(matched[0].assetId, 'asset-pass-1');
 });
 
-test('buildModeRequestBody and sanitizeDispatchMessages enforce mode boundaries across modes', () => {
+test('buildModeRequestBody and dispatchContextualAssistantRequest enforce mode boundaries across modes', async () => {
 	const mixedConversation = [
 		{
 			id: 'welcome',
@@ -733,23 +869,55 @@ test('buildModeRequestBody and sanitizeDispatchMessages enforce mode boundaries 
 		{ role: 'assistant', content: 'Legacy discover reply' }
 	]);
 
-	// sanitizeDispatchMessages also enforces mode boundaries on the server
-	const serverFiltered = sanitizeDispatchMessages(mixedConversation, { mode: 'safety-report' });
-	assert.deepEqual(serverFiltered, [
+	// dispatchContextualAssistantRequest also enforces mode boundaries and strips leading orphan replies on the server
+	/** @type {any} */
+	let capturedReportDispatch = null;
+	await dispatchContextualAssistantRequest({
+		event: createMockEvent(),
+		payload: {
+			mode: 'safety-report',
+			messages: [
+				...mixedConversation,
+				{ role: 'user', mode: 'safety-report', content: 'Which studies support that?' }
+			]
+		},
+		byteLength: 500,
+		handlers: {
+			safetyReportAsk: async (subEvent) => {
+				capturedReportDispatch = await subEvent.request.json();
+				return json({ answer: 'ok', nextSteps: [], sections: [], sources: [] });
+			}
+		}
+	});
+	assert.equal(capturedReportDispatch.question, 'Which studies support that?');
+	assert.deepEqual(capturedReportDispatch.history, [
 		{ role: 'user', content: 'Legacy untagged discover turn' },
 		{ role: 'assistant', content: 'Legacy discover reply' },
 		{ role: 'user', content: 'What works for safe passing?' },
 		{ role: 'assistant', content: 'Specific lateral space cues help.' }
 	]);
 
-	const onlyOtherModeAssistant = sanitizeDispatchMessages(
-		[
-			{ role: 'user', mode: 'discover', content: 'Find rides' },
-			{ role: 'assistant', mode: 'safety-report', content: 'Orphan assistant reply' }
-		],
-		{ mode: 'safety-report' }
-	);
-	assert.deepEqual(onlyOtherModeAssistant, []);
+	/** @type {any} */
+	let capturedOrphanSiteDispatch = null;
+	await dispatchContextualAssistantRequest({
+		event: createMockEvent(),
+		payload: {
+			mode: 'group-site-write',
+			groupSlug: 'desert-spoke',
+			messages: [
+				{ role: 'user', mode: 'discover', content: 'Find rides' },
+				{ role: 'assistant', mode: 'group-site-write', content: 'Orphan assistant reply' }
+			]
+		},
+		byteLength: 300,
+		handlers: {
+			groupSiteDraftChat: async (subEvent) => {
+				capturedOrphanSiteDispatch = await subEvent.request.json();
+				return json({ reply: 'ok', generated: false });
+			}
+		}
+	});
+	assert.deepEqual(capturedOrphanSiteDispatch.messages, []);
 });
 
 test('category scope flows from LearnNavigator defaults and pathname inference into /api/learn/ai', async () => {
@@ -771,13 +939,28 @@ test('category scope flows from LearnNavigator defaults and pathname inference i
 	assert.equal(libRequestBody.categorySlug, 'education');
 	assert.equal(libRequestBody.categoryName, 'Education');
 
-	assert.equal(inferLearnCategorySlug('/learn/category/policies'), 'policies');
-	assert.equal(inferLearnCategorySlug('/learn/category/all'), '');
-	assert.equal(inferLearnCategorySlug('/learn/crash-response'), '');
+	const policiesDispatch = await inspectContextualDispatch({
+		pathname: '/learn/category/policies'
+	});
+	assert.equal(policiesDispatch.mode, 'learn-library');
+	assert.equal(policiesDispatch.delegated?.body?.categorySlug, 'policies');
 
-	const inferred = resolveAssistantDispatch({ pathname: '/learn/category/Education/' });
+	const allCategoryDispatch = await inspectContextualDispatch({
+		pathname: '/learn/category/all'
+	});
+	assert.equal(allCategoryDispatch.mode, 'learn-library');
+	assert.equal(allCategoryDispatch.delegated?.body?.categorySlug, undefined);
+
+	const nonCategoryLibraryDispatch = await inspectContextualDispatch({
+		mode: 'learn-library',
+		pathname: '/learn/crash-response'
+	});
+	assert.equal(nonCategoryLibraryDispatch.mode, 'learn-library');
+	assert.equal(nonCategoryLibraryDispatch.delegated?.body?.categorySlug, undefined);
+
+	const inferred = await inspectContextualDispatch({ pathname: '/learn/category/Education/' });
 	assert.equal(inferred.mode, 'learn-library');
-	assert.equal(inferred.categorySlug, 'education');
+	assert.equal(inferred.delegated?.body?.categorySlug, 'education');
 
 	/** @type {any} */
 	let capturedLearnPayload = null;
