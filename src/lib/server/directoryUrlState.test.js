@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite, createServer as createViteServer } from 'vite';
 import {
 	applyGroupsUrlState,
 	applyLearnUrlState,
@@ -31,23 +30,29 @@ const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
 /** @type {any} */
 let groupsHarnessPromise = null;
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
 
 /**
  * @param {any} t
  */
-async function launchChromiumOrSkip(t) {
+async function getSharedChromiumOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
 	const launchArgs = [
 		'--no-sandbox',
+		'--disable-gpu',
 		'--disable-setuid-sandbox',
 		'--disable-dev-shm-usage',
 		'--disable-webgl',
-		'--disable-webgl2'
+		'--disable-webgl2',
+		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND'
 	];
 	try {
-		return await chromium.launch({
+		sharedBrowser = await chromium.launch({
 			headless: true,
 			args: launchArgs
 		});
+		return sharedBrowser;
 	} catch {
 		const candidates = [
 			'/usr/bin/google-chrome',
@@ -60,11 +65,12 @@ async function launchChromiumOrSkip(t) {
 			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
 			return null;
 		}
-		return chromium.launch({
+		sharedBrowser = await chromium.launch({
 			headless: true,
 			executablePath,
 			args: launchArgs
 		});
+		return sharedBrowser;
 	}
 }
 
@@ -244,16 +250,6 @@ async function getGroupsHarness() {
 				</script>
 
 				<GroupsPage {data} />
-			`,
-			'virtual:groups-page-entry': `
-				import { mount } from 'svelte';
-				import '/src/app.css';
-				import GroupsHarnessShell from 'virtual:GroupsHarnessShell.svelte';
-
-				mount(GroupsHarnessShell, {
-					target: document.getElementById('app')
-				});
-				window.__TEST_READY = true;
 			`,
 			'virtual:RideHarnessShell.svelte': `
 				<script>
@@ -474,7 +470,30 @@ async function getGroupsHarness() {
 											country: 'US'
 										}
 									: null,
-							totalRides: filtered.length,
+							totalRides:
+								urlObj.searchParams.get('__testCeilingMode') === 'exact-truncated'
+									? 2500
+									: urlObj.searchParams.get('__testCeilingMode') === 'lower-bound'
+										? 12
+										: urlObj.searchParams.get('__testCeilingMode') === 'zero-lower-bound'
+											? 0
+											: filtered.length,
+							browsableRides:
+								urlObj.searchParams.get('__testCeilingMode') === 'exact-truncated'
+									? 2000
+									: urlObj.searchParams.get('__testCeilingMode') === 'lower-bound'
+										? 12
+										: urlObj.searchParams.get('__testCeilingMode') === 'zero-lower-bound'
+											? 0
+											: filtered.length,
+							resultsTruncated: Boolean(urlObj.searchParams.get('__testCeilingMode')),
+							totalRidesIsLowerBound:
+								urlObj.searchParams.get('__testCeilingMode') === 'lower-bound' ||
+								urlObj.searchParams.get('__testCeilingMode') === 'zero-lower-bound',
+							safetyCeiling: 2000,
+							...(urlObj.searchParams.get('__testCeilingMode') === 'zero-lower-bound'
+								? { rides: [] }
+								: {}),
 							filters: {
 								q: parsed.q,
 								difficulty: parsed.difficulty,
@@ -518,36 +537,85 @@ async function getGroupsHarness() {
 					<RidePage {data} />
 				</RideLayout>
 			`,
-			'virtual:ride-page-entry': `
+			'virtual:directory-harness-entry': `
 				import { mount } from 'svelte';
 				import '/src/app.css';
+				import GroupsHarnessShell from 'virtual:GroupsHarnessShell.svelte';
 				import RideHarnessShell from 'virtual:RideHarnessShell.svelte';
 
-				mount(RideHarnessShell, {
+				const ShellComponent =
+					window.location.pathname === '/ride' ? RideHarnessShell : GroupsHarnessShell;
+				mount(ShellComponent, {
 					target: document.getElementById('app')
 				});
 				window.__TEST_READY = true;
 			`
 		};
 
-		/** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
-		let handleRequest = (_req, res) => {
-			res.statusCode = 503;
-			res.end('Starting');
+		const virtualPlugin = {
+			name: 'groups-directory-test-virtual-entries',
+			/** @param {string} id */
+			resolveId(id) {
+				if (id in virtualModules) return `\0${id}`;
+				return null;
+			},
+			/** @param {string} id */
+			load(id) {
+				if (id.startsWith('\0')) {
+					const key = id.slice(1);
+					if (key in virtualModules) return virtualModules[key];
+				}
+				return null;
+			}
 		};
-		const server = http.createServer((req, res) => handleRequest(req, res));
-		await new Promise((resolveListen) =>
-			server.listen(0, '127.0.0.1', () => resolveListen(undefined))
-		);
-		const address = server.address();
-		if (!address || typeof address === 'string') {
-			throw new Error('Expected TCP server address');
+
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:directory-harness-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult[0].output
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+
+		let harnessJs = '';
+		let harnessCss = '';
+		for (const item of outputs) {
+			if (item.type === 'chunk' && item.fileName === 'harness.js') {
+				harnessJs = item.code;
+			} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+				harnessCss =
+					typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+			}
+		}
+		if (!harnessJs || !harnessCss) {
+			throw new Error('Expected in-memory harness.js and harness.css build outputs');
 		}
 
-		const tempCacheDir = mkdtempSync(join(tmpdir(), 'vite-groups-directory-layout-'));
-		const vite = await createViteServer({
+		const viteSsr = await createViteServer({
 			root: ROOT_DIR,
-			cacheDir: tempCacheDir,
 			configFile: false,
 			appType: 'custom',
 			logLevel: 'error',
@@ -557,41 +625,61 @@ async function getGroupsHarness() {
 				}
 			},
 			optimizeDeps: {
-				entries: [
-					'src/routes/groups/+page.svelte',
-					'src/routes/ride/+layout.svelte',
-					'src/routes/ride/+page.svelte'
-				]
+				noDiscovery: true,
+				include: []
 			},
-			plugins: [
-				{
-					name: 'groups-directory-test-virtual-entries',
-					resolveId(id) {
-						if (id in virtualModules) return `\0${id}`;
-						return null;
-					},
-					load(id) {
-						if (id.startsWith('\0')) {
-							const key = id.slice(1);
-							if (key in virtualModules) return virtualModules[key];
-						}
-						return null;
-					}
-				},
-				svelte({ preprocess: vitePreprocess() }),
-				tailwindcss()
-			],
-			server: { middlewareMode: true, hmr: { server }, watch: null }
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			server: { middlewareMode: true, hmr: false, watch: null }
 		});
 
-		handleRequest = async (req, res) => {
+		const appHtml = `<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<link rel="stylesheet" href="/__harness.css" />
+</head>
+<body style="margin:0">
+	<div class="min-h-dvh app-shell" style="--app-header-height: 64px">
+		<header style="position:sticky;top:0;z-index:60;height:64px;background:#0a0a0a"></header>
+		<main style="padding:1rem" id="app"></main>
+	</div>
+	<script type="module" src="/__harness.js"></script>
+</body>
+</html>`;
+
+		const server = http.createServer(async (req, res) => {
 			try {
 				const url = new URL(req.url || '/', 'http://127.0.0.1');
+				if (url.pathname === '/__harness.js') {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'application/javascript; charset=utf-8');
+					res.end(harnessJs);
+					return;
+				}
+				if (url.pathname === '/__harness.css') {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'text/css; charset=utf-8');
+					res.end(harnessCss);
+					return;
+				}
+				if (
+					url.pathname === '/3fp-64.webp' ||
+					url.pathname === '/3fp.png' ||
+					url.pathname === '/logo.png' ||
+					url.pathname === '/images/default-ride.webp'
+				) {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'image/svg+xml');
+					res.end('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>');
+					return;
+				}
 				if (url.pathname === '/ride/ssr') {
 					const [{ render }, { default: RideHarnessShell }, kitState] = await Promise.all([
-						vite.ssrLoadModule('svelte/server'),
-						vite.ssrLoadModule('virtual:RideHarnessShell.svelte'),
-						vite.ssrLoadModule('virtual:KitState.svelte')
+						viteSsr.ssrLoadModule('svelte/server'),
+						viteSsr.ssrLoadModule('virtual:RideHarnessShell.svelte'),
+						viteSsr.ssrLoadModule('virtual:KitState.svelte')
 					]);
 					const ssrTargetUrl = new URL(`/ride${url.search}`, 'https://3fp.org');
 					kitState.__setCurrentUrl(ssrTargetUrl);
@@ -619,43 +707,38 @@ async function getGroupsHarness() {
 					res.end(ssrHtml);
 					return;
 				}
-				if (url.pathname === '/groups' || url.pathname === '/ride') {
-					const entryModule =
-						url.pathname === '/ride' ? 'virtual:ride-page-entry' : 'virtual:groups-page-entry';
-					const rawHtml = `<!doctype html>
-<html lang="en" data-theme="3fp" class="dark">
-<head>
-	<meta charset="utf-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<link rel="icon" href="data:," />
-</head>
-<body style="margin:0">
-	<div class="min-h-dvh app-shell" style="--app-header-height: 64px">
-		<header style="position:sticky;top:0;z-index:60;height:64px;background:#0a0a0a"></header>
-		<main style="padding:1rem" id="app"></main>
-	</div>
-	<script type="module" src="/@id/__x00__${entryModule}"></script>
-</body>
-</html>`;
-					const html = await vite.transformIndexHtml(url.pathname, rawHtml);
-					res.statusCode = 200;
-					res.setHeader('content-type', 'text/html; charset=utf-8');
-					res.end(html);
+				if (url.pathname.startsWith('/api/rides')) {
+					res.statusCode = 500;
+					res.end('Unexpected /api/rides client refetch');
 					return;
 				}
-				vite.middlewares(req, res);
+				if (url.pathname === '/groups' || url.pathname === '/ride') {
+					res.statusCode = 200;
+					res.setHeader('content-type', 'text/html; charset=utf-8');
+					res.end(appHtml);
+					return;
+				}
+				res.statusCode = 404;
+				res.end('Not found');
 			} catch (err) {
 				res.statusCode = 500;
 				res.end(err instanceof Error ? err.stack : String(err));
 			}
-		};
+		});
+
+		await new Promise((resolveListen) =>
+			server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		if (!address || typeof address === 'string') {
+			throw new Error('Expected TCP server address');
+		}
 
 		return {
 			baseUrl: `http://127.0.0.1:${address.port}`,
 			async close() {
-				await vite.close();
+				await viteSsr.close();
 				await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
-				rmSync(tempCacheDir, { recursive: true, force: true });
 			}
 		};
 	})();
@@ -663,9 +746,14 @@ async function getGroupsHarness() {
 }
 
 after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close();
+		sharedBrowser = null;
+	}
 	if (groupsHarnessPromise) {
 		const harness = await groupsHarnessPromise;
 		await harness.close();
+		groupsHarnessPromise = null;
 	}
 });
 
@@ -762,12 +850,12 @@ test('buildRideApiSearchParams forwards filter params while ignoring UI-only par
 	);
 
 	const withClubAndLocation = new URLSearchParams(
-		'host_group_id=club-9&country=us&state_region=CO&city=Boulder&view=map'
+		'host_group_id=club-9&country=us&state_region=CO&city=Boulder&scope=global&view=map'
 	);
 	assert.equal(hasServerRideFilterParams(withClubAndLocation), true);
 	assert.equal(
 		buildRideApiSearchParams(withClubAndLocation).toString(),
-		'host_group_id=club-9&country=US&state_region=CO&city=Boulder'
+		'host_group_id=club-9&country=US&state_region=CO&city=Boulder&scope=global'
 	);
 });
 
@@ -913,16 +1001,16 @@ test('parseGroupsUrlState and applyGroupsUrlState round-trip filters, view=map, 
 });
 
 test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav aria-label="Group pages">, pushes paging history, and scrolls cards below sticky header', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await getSharedChromiumOrSkip(t);
 	if (!browser) return;
 
+	const harness = await getGroupsHarness();
+	const context = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		isMobile: true,
+		hasTouch: true
+	});
 	try {
-		const harness = await getGroupsHarness();
-		const context = await browser.newContext({
-			viewport: { width: 375, height: 667 },
-			isMobile: true,
-			hasTouch: true
-		});
 		const page = await context.newPage();
 
 		await page.goto(`${harness.baseUrl}/groups`, { waitUntil: 'load' });
@@ -1226,10 +1314,8 @@ test('/groups mobile 375x667 renders 16px+ filter inputs, keeps single-row <nav 
 		});
 		assert.ok(desktopTypography.search < 16 && desktopTypography.search > 14);
 		assert.ok(desktopTypography.country < 14 && desktopTypography.country > 12);
-
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
 });
 
@@ -1311,34 +1397,21 @@ test('mapGroupPointWithBadge and resolveGroupMapBadge populate badge from embedd
 });
 
 test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Casual, preserves host_group_id and calendar/map views on Clear filters, and enforces single CTA, single count, and 44px map targets with zero /api/rides fetches', async (t) => {
-	const browser = await launchChromiumOrSkip(t);
+	const browser = await getSharedChromiumOrSkip(t);
 	if (!browser) return;
 
+	const harness = await getGroupsHarness();
+	/** @type {string[]} */
+	const apiRideRequests = [];
+	const context = await browser.newContext({
+		viewport: { width: 1280, height: 800 }
+	});
 	try {
-		const harness = await getGroupsHarness();
-		const context = await browser.newContext({
-			viewport: { width: 1280, height: 800 }
-		});
 		const page = await context.newPage();
-
-		/** @type {string[]} */
-		const apiRideRequests = [];
-		await page.route('**/*', async (route) => {
-			const reqUrl = route.request().url();
-			if (reqUrl.includes('/api/rides')) {
-				apiRideRequests.push(reqUrl);
-				await route.fulfill({ status: 500, body: 'Unexpected /api/rides client refetch' });
-				return;
+		page.on('request', (req) => {
+			if (req.url().includes('/api/rides')) {
+				apiRideRequests.push(req.url());
 			}
-			if (
-				reqUrl.startsWith(harness.baseUrl) ||
-				reqUrl.startsWith('data:') ||
-				reqUrl.startsWith('blob:')
-			) {
-				await route.continue();
-				return;
-			}
-			await route.abort();
 		});
 
 		// 1. Verify true SSR HTML document + serialized page data for /ride (964 total rides, 24 summary cards) is well under 180 KB
@@ -1350,6 +1423,25 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 			ssrHtmlBytes < 180_000,
 			`expected SSR /ride HTML document + serialized data under 180 KB, got ${ssrHtmlBytes} bytes`
 		);
+
+		// Verify beyond-ceiling UI counts & pagination clamp to browsableRides (84 pages for 2,000 retained out of 2,500)
+		const exactTruncatedSsr = await (
+			await fetch(`${harness.baseUrl}/ride/ssr?__testCeilingMode=exact-truncated`)
+		).text();
+		assert.match(exactTruncatedSsr, /2,500 upcoming rides · first 2,000 shown/i);
+		assert.match(exactTruncatedSsr, /Page 1 of 84/i);
+		assert.doesNotMatch(exactTruncatedSsr, /Page 1 of 105/i);
+
+		const lowerBoundSsr = await (
+			await fetch(`${harness.baseUrl}/ride/ssr?__testCeilingMode=lower-bound`)
+		).text();
+		assert.match(lowerBoundSsr, /12\+ upcoming rides/i);
+
+		const zeroLowerBoundSsr = await (
+			await fetch(`${harness.baseUrl}/ride/ssr?__testCeilingMode=zero-lower-bound`)
+		).text();
+		assert.match(zeroLowerBoundSsr, /0\+ upcoming rides · first 2,000 scanned/i);
+		assert.match(zeroLowerBoundSsr, /No matches in the first 2,000 rides scanned/i);
 
 		// Hydrate /ride in Chromium and verify single CTA, single count, zero default tags, custom-photo Next up
 		await page.goto(`${harness.baseUrl}/ride`, { waitUntil: 'load' });
@@ -1481,7 +1573,7 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 			'true'
 		);
 
-		// Switch to Map view with a difficulty filter, verify 44x44px touch targets, then Clear filters -> stays in Map view
+		// Switch to Map view with a difficulty filter, then Clear filters -> stays in Map view
 		await page.click('[aria-label="View mode"] button:has-text("Map")');
 		await page.waitForFunction(() => window.location.search.includes('view=map'));
 		await page.click('section[aria-label="Search and filter rides"] button:has-text("Casual")');
@@ -1491,27 +1583,6 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 				window.location.search.includes('difficulty=Casual')
 		);
 		await page.waitForSelector('.map-pin-btn, .map-cluster-btn');
-
-		const mapTouchAudit = await page.evaluate(() => {
-			const targets = Array.from(
-				document.querySelectorAll('.map-pin-btn, .map-cluster-btn, .leaflet-control-zoom a')
-			);
-			return targets.map((el) => {
-				const rect = el.getBoundingClientRect();
-				return {
-					label: el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName,
-					width: Math.round(rect.width),
-					height: Math.round(rect.height)
-				};
-			});
-		});
-		assert.ok(mapTouchAudit.length >= 3, 'expected map pins and zoom controls to mount');
-		for (const target of mapTouchAudit) {
-			assert.ok(
-				target.width >= 44 && target.height >= 44,
-				`expected >=44x44px map touch target for "${target.label}", got ${target.width}x${target.height}`
-			);
-		}
 
 		await page.click(
 			'section[aria-label="Search and filter rides"] button:has-text("Clear filters")'
@@ -1553,10 +1624,52 @@ test('/ride renders 24 cards under 180 KB HTML, keeps all difficulty chips on Ca
 				`expected >=44px mobile input height on ${item.sel}, got ${item.height}`
 			);
 		}
-
-		assert.deepEqual(apiRideRequests, []);
-		await context.close();
 	} finally {
-		await browser.close();
+		await context.close();
 	}
+
+	// 5. Coarse-pointer touch context verifies >= 44x44px map targets (#237) without holding two contexts open simultaneously
+	const touchContext = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+	try {
+		const touchPage = await touchContext.newPage();
+		touchPage.on('request', (req) => {
+			if (req.url().includes('/api/rides')) {
+				apiRideRequests.push(req.url());
+			}
+		});
+		await touchPage.goto(`${harness.baseUrl}/ride?view=map&difficulty=Casual`, {
+			waitUntil: 'load'
+		});
+		await touchPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await touchPage.waitForSelector('.map-pin-btn, .map-cluster-btn');
+
+		const mapTouchAudit = await touchPage.evaluate(() => {
+			const targets = Array.from(
+				document.querySelectorAll('.map-pin-btn, .map-cluster-btn, .leaflet-control-zoom a')
+			);
+			return targets.map((el) => {
+				const rect = el.getBoundingClientRect();
+				return {
+					label: el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName,
+					width: Math.round(rect.width),
+					height: Math.round(rect.height)
+				};
+			});
+		});
+		assert.ok(mapTouchAudit.length >= 3, 'expected map pins and zoom controls to mount');
+		for (const target of mapTouchAudit) {
+			assert.ok(
+				target.width >= 44 && target.height >= 44,
+				`expected >=44x44px map touch target for "${target.label}", got ${target.width}x${target.height}`
+			);
+		}
+	} finally {
+		await touchContext.close();
+	}
+
+	assert.deepEqual(apiRideRequests, []);
 });

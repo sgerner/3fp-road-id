@@ -674,6 +674,9 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 				details.open = true;
 			});
 		});
+		if ((await newPage.locator('button:has-text("Advanced")').count()) === 0) {
+			await newPage.getByRole('button', { name: 'Add role' }).click();
+		}
 		await newPage.locator('button:has-text("Advanced")').first().click();
 
 		// Open HostOrganizationSelector listbox and verify 60 options, stacked badges, 0 truncated names, and zero action-bar overlap

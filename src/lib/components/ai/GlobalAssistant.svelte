@@ -12,10 +12,20 @@
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import {
+		buildAssistantBaseStorageKey,
+		buildAssistantLocationStorageKey,
+		buildAssistantStorageKey,
+		buildModeRequestBody as buildAssistantModeRequestBody,
 		getAssistantTriggerSuffix,
 		matchSafetyReportTemplates,
+		mergeInFlightTurnForKey,
+		normalizeAssistantActorKey,
+		normalizeAssistantMode,
 		normalizeReportTopicLabel,
+		resolveInFlightLocationHint,
+		resolveInFlightTurnCompletion,
 		tokenizeReportCitations
 	} from '#lib/ai/assistantHelpers.js';
 	import {
@@ -92,8 +102,6 @@
 	const assistantContext = getAssistantContext();
 
 	let isOpen = $state(false);
-	let sending = $state(false);
-	let activeLearnAction = $state('');
 	let input = $state('');
 	let error = $state('');
 	/** @type {{ tone: string, text: string } | null} */
@@ -118,8 +126,24 @@
 	/** @type {Record<string, boolean>} */
 	let savedRecommendationKeys = $state({});
 	let hasMounted = $state(false);
+	let lastActorKey = $state('');
+	let lastLoadedActorKey = $state('');
 	let lastLoadedStorageKey = $state('');
+	let lastLoadedLocationStorageKey = $state('');
 	let activeTopicOverride = $state('');
+	/**
+	 * @type {Array<{
+	 *   id: string,
+	 *   actorKey: string,
+	 *   baseStorageKey: string,
+	 *   storageKey: string,
+	 *   locationStorageKey: string,
+	 *   mode: string,
+	 *   learnAction: string,
+	 *   userEntry: AssistantMessage
+	 * }>}
+	 */
+	let inFlightTurns = $state([]);
 
 	const pageConfig = $derived(assistantContext.pageConfig);
 	const hasPageMode = $derived(assistantContext.hasPageMode);
@@ -133,12 +157,33 @@
 	const maxInputLength = $derived(activeModeMeta?.maxLength || 500);
 	const starterPrompts = $derived(activeModeMeta?.starterPrompts || []);
 	const isAuthoringMode = $derived(
-		activeMode === 'learn-write' || activeMode === 'ride-write' || activeMode === 'group-site-write'
+		activeMode === 'learn-write' ||
+			activeMode === 'ride-write' ||
+			activeMode === 'volunteer-write' ||
+			activeMode === 'group-site-write'
 	);
 
-	const storageKey = $derived(userId ? `3fp-assistant-chat-${userId}` : '3fp-assistant-chat-guest');
-	const locationStorageKey = $derived(
-		userId ? `3fp-assistant-location-${userId}` : '3fp-assistant-location-guest'
+	const actorKey = $derived(normalizeAssistantActorKey(userId));
+	const baseStorageKey = $derived(buildAssistantBaseStorageKey(userId));
+	const storageKey = $derived(buildAssistantStorageKey(userId, activeMode));
+	const locationStorageKey = $derived(buildAssistantLocationStorageKey(userId));
+	const currentInFlightTurn = $derived(
+		inFlightTurns.find(
+			(turn) =>
+				turn.actorKey === actorKey &&
+				turn.storageKey === storageKey &&
+				turn.mode === normalizeAssistantMode(activeMode)
+		) ?? null
+	);
+	const sending = $derived(Boolean(currentInFlightTurn));
+	const inFlightMode = $derived(currentInFlightTurn?.mode || '');
+	const activeLearnAction = $derived(currentInFlightTurn?.learnAction || '');
+	const sendingMode = $derived(inFlightMode || activeMode);
+	const isSendingAuthoringMode = $derived(
+		sendingMode === 'learn-write' ||
+			sendingMode === 'ride-write' ||
+			sendingMode === 'volunteer-write' ||
+			sendingMode === 'group-site-write'
 	);
 	const canSend = $derived(!sending && input.trim().length > 0);
 	const feedbackStorageKey = '3fp-assistant-session-id';
@@ -154,12 +199,14 @@
 	});
 
 	$effect(() => {
+		if (!hasMounted) return;
 		if (initialOpen && !assistantContext.pendingRequest) {
 			untrack(() => openAssistant());
 		}
 	});
 
 	$effect(() => {
+		if (!hasMounted) return;
 		const req = assistantContext.pendingRequest;
 		if (!req) return;
 		untrack(() => {
@@ -170,6 +217,9 @@
 			error = '';
 			statusBanner = null;
 			openAssistant(req.triggerEl);
+			if (sending) {
+				return;
+			}
 			if (req.prompt) {
 				input = req.prompt.slice(0, maxInputLength);
 			}
@@ -198,8 +248,40 @@
 		};
 	});
 
+	function ensureStorageHydrated() {
+		if (!hasMounted || typeof window === 'undefined') return;
+		const actorChanged = actorKey !== lastActorKey;
+		if (actorChanged) {
+			lastActorKey = actorKey;
+			input = '';
+			error = '';
+			statusBanner = null;
+			proposalStates = {};
+			savedRecommendationKeys = {};
+			activeTopicOverride = '';
+		}
+		if (
+			storageKey &&
+			(actorChanged ||
+				actorKey !== lastLoadedActorKey ||
+				storageKey !== lastLoadedStorageKey ||
+				locationStorageKey !== lastLoadedLocationStorageKey)
+		) {
+			loadMessagesFromStorage(
+				storageKey,
+				activeMode,
+				activeModeMeta?.welcome,
+				actorKey,
+				baseStorageKey,
+				locationStorageKey
+			);
+		}
+	}
+
 	/** @param {HTMLElement | null} [explicitTrigger] */
 	function openAssistant(explicitTrigger = null) {
+		ensureStorageHydrated();
+		syncSyntheticWelcome();
 		if (isOpen) {
 			void tick().then(() => {
 				if (!isOpen) return;
@@ -246,6 +328,8 @@
 
 	function handleModeSwitch(targetPreference) {
 		assistantContext.selectMode(targetPreference);
+		ensureStorageHydrated();
+		syncSyntheticWelcome();
 		error = '';
 		statusBanner = null;
 		void tick().then(() => {
@@ -452,11 +536,68 @@
 	}
 
 	/**
-	 * @param {unknown} raw
+	 * @param {string} [welcomeMode]
+	 * @param {string} [welcomeText]
+	 * @returns {AssistantMessage}
+	 */
+	function buildWelcomeMessage(welcomeMode = activeMode, welcomeText = activeModeMeta?.welcome) {
+		return {
+			...DEFAULT_WELCOME,
+			mode: welcomeMode || DEFAULT_WELCOME.mode,
+			content: String(welcomeText || '').trim() || DEFAULT_WELCOME.content
+		};
+	}
+
+	/**
+	 * @param {AssistantMessage[]} list
+	 * @param {string} [welcomeMode]
+	 * @param {string} [welcomeText]
 	 * @returns {AssistantMessage[]}
 	 */
-	function normalizeSavedMessages(raw) {
-		if (!Array.isArray(raw)) return [DEFAULT_WELCOME];
+	function stampSyntheticWelcomeList(
+		list,
+		welcomeMode = activeMode,
+		welcomeText = activeModeMeta?.welcome
+	) {
+		const nextWelcome = String(welcomeText || '').trim() || DEFAULT_WELCOME.content;
+		const nextMode = welcomeMode || DEFAULT_WELCOME.mode;
+		let changed = false;
+		const updated = list.map((entry) => {
+			if (entry.id !== 'welcome' || !entry.synthetic) return entry;
+			if (entry.content === nextWelcome && entry.mode === nextMode) return entry;
+			changed = true;
+			return {
+				...entry,
+				mode: nextMode,
+				content: nextWelcome
+			};
+		});
+		return changed ? updated : list;
+	}
+
+	function syncSyntheticWelcome(welcomeMode = activeMode, welcomeText = activeModeMeta?.welcome) {
+		const next = stampSyntheticWelcomeList(messages, welcomeMode, welcomeText);
+		if (next !== messages) {
+			messages = next;
+		}
+	}
+
+	/**
+	 * @param {unknown} raw
+	 * @param {{ mode?: string, welcomeMode?: string, welcomeText?: string }} [options]
+	 * @returns {AssistantMessage[]}
+	 */
+	function normalizeSavedMessages(
+		raw,
+		{
+			mode = activeMode,
+			welcomeMode = mode || activeMode,
+			welcomeText = activeModeMeta?.welcome
+		} = {}
+	) {
+		const targetMode = normalizeAssistantMode(mode);
+		const welcomeEntry = buildWelcomeMessage(welcomeMode, welcomeText);
+		if (!Array.isArray(raw)) return [welcomeEntry];
 		const rows = raw
 			.map((entry) => {
 				if (!entry || typeof entry !== 'object') return null;
@@ -464,18 +605,21 @@
 					entry.role === 'assistant' ? 'assistant' : entry.role === 'user' ? 'user' : null;
 				const content = String(entry.content || '').trim();
 				if (!role || !content) return null;
+				const isSynthetic = entry.id === 'welcome' || entry.synthetic === true;
+				const isWelcomeCard = entry.id === 'welcome' && isSynthetic;
+				const entryMode = normalizeAssistantMode(entry.mode);
+				if (!isWelcomeCard && entryMode !== targetMode) return null;
 				const recommendations = normalizeRecommendations(entry.recommendations);
 				const navigationTarget = normalizeNavigationTarget(entry.navigationTarget);
 				const followUpQuestion = entry.followUpQuestion
 					? String(entry.followUpQuestion).trim()
 					: null;
-				const isDefaultWelcome = entry.id === 'welcome' || entry.synthetic === true;
 				return /** @type {AssistantMessage} */ ({
 					id: entry.id || generateId(role),
 					role,
-					synthetic: isDefaultWelcome,
-					mode: entry.mode ? String(entry.mode) : 'discover',
-					content,
+					synthetic: isSynthetic,
+					mode: isWelcomeCard ? welcomeEntry.mode : entryMode,
+					content: isWelcomeCard ? welcomeEntry.content : content,
 					recommendations,
 					navigationTarget,
 					followUpQuestion,
@@ -493,27 +637,55 @@
 			)
 			.slice(-24);
 		if (!rows.length || rows[0]?.role !== 'assistant') {
-			return [DEFAULT_WELCOME, ...rows];
+			return [welcomeEntry, ...rows].slice(-24);
 		}
 		return rows;
 	}
 
-	function saveMessages() {
-		if (typeof window === 'undefined' || !hasMounted) return;
+	/**
+	 * @param {AssistantMessage[]} list
+	 */
+	function serializeMessagesForStorage(list) {
+		return list.slice(-24).map((entry) => ({
+			id: entry.id,
+			role: entry.role,
+			synthetic: Boolean(entry.synthetic),
+			mode: normalizeAssistantMode(entry.mode),
+			content: entry.content,
+			recommendations: entry.recommendations || [],
+			navigationTarget: entry.navigationTarget || null,
+			followUpQuestion: entry.followUpQuestion || null,
+			reportEvidence: entry.reportEvidence || null,
+			templates: entry.templates || []
+		}));
+	}
+
+	/**
+	 * @param {string} targetKey
+	 * @param {AssistantMessage[]} list
+	 */
+	function writeMessagesToStorageKey(targetKey, list) {
+		if (typeof window === 'undefined' || !targetKey) return;
 		try {
-			const serializable = messages.slice(-24).map((entry) => ({
-				id: entry.id,
-				role: entry.role,
-				synthetic: Boolean(entry.synthetic),
-				mode: entry.mode || 'discover',
-				content: entry.content,
-				recommendations: entry.recommendations || [],
-				navigationTarget: entry.navigationTarget || null,
-				followUpQuestion: entry.followUpQuestion || null,
-				reportEvidence: entry.reportEvidence || null,
-				templates: entry.templates || []
-			}));
-			window.localStorage.setItem(storageKey, JSON.stringify(serializable));
+			window.localStorage.setItem(targetKey, JSON.stringify(serializeMessagesForStorage(list)));
+		} catch {
+			// ignore persistence failures
+		}
+	}
+
+	function saveMessages() {
+		if (
+			typeof window === 'undefined' ||
+			!hasMounted ||
+			!storageKey ||
+			actorKey !== lastLoadedActorKey ||
+			storageKey !== lastLoadedStorageKey ||
+			locationStorageKey !== lastLoadedLocationStorageKey
+		) {
+			return;
+		}
+		writeMessagesToStorageKey(storageKey, messages);
+		try {
 			if (activeLocationHint) {
 				window.localStorage.setItem(locationStorageKey, activeLocationHint);
 			} else {
@@ -524,23 +696,82 @@
 		}
 	}
 
-	function loadMessagesFromStorage(key) {
-		if (typeof window === 'undefined') return;
+	function readStoredMessagesForMode(
+		key,
+		targetMode,
+		targetWelcome,
+		fallbackBaseKey = baseStorageKey
+	) {
+		if (typeof window === 'undefined') {
+			return [buildWelcomeMessage(targetMode, targetWelcome)];
+		}
 		try {
-			const saved = JSON.parse(window.localStorage.getItem(key) || '[]');
-			messages = normalizeSavedMessages(saved);
-			activeLocationHint = String(window.localStorage.getItem(locationStorageKey) || '').trim();
+			const rawValue = window.localStorage.getItem(key);
+			if (rawValue !== null) {
+				return normalizeSavedMessages(JSON.parse(rawValue || '[]'), {
+					mode: targetMode,
+					welcomeMode: targetMode,
+					welcomeText: targetWelcome
+				});
+			}
+			if (fallbackBaseKey && key !== fallbackBaseKey) {
+				const legacyRaw = window.localStorage.getItem(fallbackBaseKey);
+				if (legacyRaw) {
+					return normalizeSavedMessages(JSON.parse(legacyRaw), {
+						mode: targetMode,
+						welcomeMode: targetMode,
+						welcomeText: targetWelcome
+					});
+				}
+			}
+			return [buildWelcomeMessage(targetMode, targetWelcome)];
 		} catch {
-			messages = [DEFAULT_WELCOME];
+			return [buildWelcomeMessage(targetMode, targetWelcome)];
+		}
+	}
+
+	function loadMessagesFromStorage(
+		key,
+		targetMode = activeMode,
+		targetWelcome = activeModeMeta?.welcome,
+		targetActorKey = actorKey,
+		targetBaseStorageKey = baseStorageKey,
+		targetLocationStorageKey = locationStorageKey
+	) {
+		if (typeof window === 'undefined' || !key) return;
+		const normalizedMode = normalizeAssistantMode(targetMode);
+		let hydrated = readStoredMessagesForMode(
+			key,
+			normalizedMode,
+			targetWelcome,
+			targetBaseStorageKey
+		);
+		try {
+			activeLocationHint = targetLocationStorageKey
+				? String(window.localStorage.getItem(targetLocationStorageKey) || '').trim()
+				: '';
+		} catch {
 			activeLocationHint = '';
 		}
+		const mergedResult = mergeInFlightTurnForKey(hydrated, inFlightTurns, {
+			actorKey: targetActorKey,
+			storageKey: key,
+			mode: normalizedMode
+		});
+		hydrated = mergedResult.messages;
+		messages = hydrated;
 		messageShownAt.clear();
 		for (const entry of messages) {
 			if (entry?.role === 'assistant' && entry?.id) {
 				messageShownAt.set(entry.id, Date.now());
 			}
 		}
+		lastLoadedActorKey = targetActorKey;
 		lastLoadedStorageKey = key;
+		lastLoadedLocationStorageKey = targetLocationStorageKey;
+		if (mergedResult.merged) {
+			writeMessagesToStorageKey(key, hydrated);
+		}
 	}
 
 	async function scrollAssistantMessageToTop(messageId) {
@@ -619,19 +850,8 @@
 				}
 				return;
 			}
-			/** @type {HTMLElement | null} */
-			let ancestor = target;
-			while (ancestor) {
-				if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
-				ancestor = ancestor.parentElement;
-			}
 			window.history.pushState(window.history.state, '', `#${cleanId}`);
-			target.scrollIntoView({
-				behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-					? 'instant'
-					: 'smooth',
-				block: 'start'
-			});
+			focusScrollTarget(target);
 		});
 	}
 
@@ -731,7 +951,11 @@
 		error = '';
 		statusBanner = null;
 
-		if (proposal.kind === 'learn-draft' || proposal.kind === 'ride-draft') {
+		if (
+			proposal.kind === 'learn-draft' ||
+			proposal.kind === 'ride-draft' ||
+			proposal.kind === 'volunteer-draft'
+		) {
 			const result = await pageConfig.applyDraft?.(proposal);
 			if (!result?.ok) {
 				proposalStates = {
@@ -864,60 +1088,61 @@
 		}
 	}
 
-	function buildModeRequestBody(conversationMessages, explicitLearnAction = '') {
-		const mode = activeMode;
-		const base = {
-			mode,
-			pathname,
-			messages: conversationMessages
-				.filter((entry) => !entry.synthetic)
-				.slice(-20)
-				.map((entry) => ({ role: entry.role, content: entry.content }))
-		};
+	/**
+	 * @param {{
+	 *   requestActorKey: string,
+	 *   requestBaseStorageKey: string,
+	 *   requestStorageKey: string,
+	 *   requestMode: string,
+	 *   requestWelcome: string,
+	 *   userEntry: AssistantMessage,
+	 *   assistantEntry: AssistantMessage
+	 * }} params
+	 */
+	async function commitInFlightAssistantEntry({
+		requestActorKey,
+		requestBaseStorageKey,
+		requestStorageKey,
+		requestMode,
+		requestWelcome,
+		userEntry,
+		assistantEntry
+	}) {
+		const storedOriginMessages =
+			actorKey === requestActorKey && storageKey === requestStorageKey && activeMode === requestMode
+				? messages
+				: readStoredMessagesForMode(
+						requestStorageKey,
+						requestMode,
+						requestWelcome,
+						requestBaseStorageKey
+					);
 
-		if (mode === 'learn-article') {
-			return {
-				...base,
-				articleSlug: pageConfig?.articleSlug || '',
-				articleId: pageConfig?.articleId || ''
-			};
+		const completion = resolveInFlightTurnCompletion({
+			currentMessages: messages,
+			currentActorKey: actorKey,
+			currentStorageKey: storageKey,
+			currentMode: activeMode,
+			storedOriginMessages,
+			requestActorKey,
+			requestStorageKey,
+			requestMode,
+			userEntry,
+			assistantEntry
+		});
+
+		writeMessagesToStorageKey(completion.persistedStorageKey, completion.persistedMessages);
+
+		if (completion.appliesToActiveView) {
+			messages = completion.nextActiveMessages;
+			lastLoadedActorKey = requestActorKey;
+			lastLoadedStorageKey = completion.persistedStorageKey;
+			messageShownAt.set(assistantEntry.id, Date.now());
+			if (!assistantEntry.synthetic) {
+				queueArticleImpressions(assistantEntry);
+			}
+			await scrollAssistantMessageToTop(assistantEntry.id);
 		}
-
-		if (mode === 'safety-report') {
-			return {
-				...base,
-				topic: effectiveTopic
-			};
-		}
-
-		if (mode === 'learn-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				articleId: pageConfig?.articleId || editorContext.articleId || '',
-				learnAction: explicitLearnAction || '',
-				editorContext
-			};
-		}
-
-		if (mode === 'ride-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				editorContext
-			};
-		}
-
-		if (mode === 'group-site-write') {
-			const editorContext = pageConfig?.getContext?.() ?? {};
-			return {
-				...base,
-				groupSlug: pageConfig?.groupSlug || '',
-				editorContext
-			};
-		}
-
-		return base;
 	}
 
 	/** @param {{ learnAction?: string }} [options] */
@@ -925,6 +1150,8 @@
 		const explicitLearnAction = options.learnAction || '';
 		const message = input.trim();
 		if (sending || !message) return;
+
+		ensureStorageHydrated();
 
 		if (activeMode === 'learn-write' && !explicitLearnAction) {
 			const ctx = pageConfig?.getContext?.() ?? {};
@@ -936,35 +1163,68 @@
 			}
 		}
 
-		const requestMode = activeMode;
+		const requestId = generateId('req');
+		const requestActorKey = actorKey;
+		const requestBaseStorageKey = baseStorageKey;
+		const requestMode = normalizeAssistantMode(activeMode);
+		const requestStorageKey = storageKey;
+		const requestLocationStorageKey = locationStorageKey;
+		const requestPathname = pathname;
+		const requestPageConfig = pageConfig;
 		const requestTopic = effectiveTopic;
+		const requestWelcome = activeModeMeta?.welcome || DEFAULT_WELCOME.content;
 		input = '';
 		error = '';
 		statusBanner = null;
-		sending = true;
-		activeLearnAction = explicitLearnAction;
+
+		/** @type {AssistantMessage} */
+		const userEntry = {
+			id: generateId('user'),
+			role: 'user',
+			synthetic: false,
+			mode: requestMode,
+			content: message,
+			recommendations: [],
+			navigationTarget: null,
+			followUpQuestion: null,
+			reportEvidence: null,
+			templates: [],
+			proposal: null
+		};
+		inFlightTurns = [
+			...inFlightTurns,
+			{
+				id: requestId,
+				actorKey: requestActorKey,
+				baseStorageKey: requestBaseStorageKey,
+				storageKey: requestStorageKey,
+				locationStorageKey: requestLocationStorageKey,
+				mode: requestMode,
+				learnAction: explicitLearnAction,
+				userEntry
+			}
+		];
 
 		/** @type {AssistantMessage[]} */
 		const nextMessages = [
-			...messages,
-			{
-				id: generateId('user'),
-				role: 'user',
-				synthetic: false,
-				mode: requestMode,
-				content: message,
-				recommendations: [],
-				navigationTarget: null,
-				followUpQuestion: null,
-				reportEvidence: null,
-				templates: [],
-				proposal: null
-			}
+			...stampSyntheticWelcomeList(messages, requestMode, requestWelcome),
+			userEntry
 		];
 		messages = nextMessages;
+		writeMessagesToStorageKey(requestStorageKey, nextMessages);
+		lastLoadedActorKey = requestActorKey;
+		lastLoadedStorageKey = requestStorageKey;
+		lastLoadedLocationStorageKey = requestLocationStorageKey;
 
 		try {
-			const requestBody = buildModeRequestBody(nextMessages, explicitLearnAction);
+			const requestBody = buildAssistantModeRequestBody({
+				mode: requestMode,
+				pathname: requestPathname,
+				conversationMessages: nextMessages,
+				pageConfig: requestPageConfig,
+				effectiveTopic: requestTopic,
+				explicitLearnAction
+			});
 			const response = await fetch('/api/ai/assistant', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -975,12 +1235,23 @@
 
 			if (!response.ok) {
 				const errMsg = payload?.error || 'Unable to reach the assistant right now.';
-				error = errMsg;
+				if (
+					actorKey === requestActorKey &&
+					storageKey === requestStorageKey &&
+					activeMode === requestMode
+				) {
+					error = errMsg;
+				}
 				if (reportEvidence?.sections?.length) {
 					const assistantId = generateId('assistant');
-					messages = [
-						...messages,
-						{
+					await commitInFlightAssistantEntry({
+						requestActorKey,
+						requestBaseStorageKey,
+						requestStorageKey,
+						requestMode,
+						requestWelcome,
+						userEntry,
+						assistantEntry: {
 							id: assistantId,
 							role: 'assistant',
 							synthetic: true,
@@ -993,19 +1264,39 @@
 							templates: [],
 							proposal: null
 						}
-					];
-					await scrollAssistantMessageToTop(assistantId);
+					});
 				}
 				return;
 			}
-			const nextHint = String(payload?.context?.locationHint || '').trim();
-			if (nextHint) {
-				activeLocationHint = nextHint;
+			const hintResolution = resolveInFlightLocationHint({
+				currentActorKey: actorKey,
+				currentLocationStorageKey: locationStorageKey,
+				currentLocationHint: activeLocationHint,
+				requestActorKey,
+				requestLocationStorageKey,
+				requestMode,
+				responseLocationHint: payload?.context?.locationHint
+			});
+			if (hintResolution.appliesToActiveActor) {
+				activeLocationHint = hintResolution.nextActiveLocationHint;
+			} else if (
+				typeof window !== 'undefined' &&
+				hintResolution.persistedLocationStorageKey &&
+				hintResolution.persistedLocationHint
+			) {
+				try {
+					window.localStorage.setItem(
+						hintResolution.persistedLocationStorageKey,
+						hintResolution.persistedLocationHint
+					);
+				} catch {
+					// ignore persistence failures
+				}
 			}
 
 			const templates =
-				requestMode === 'safety-report' && pageConfig?.report
-					? matchSafetyReportTemplates(pageConfig.report, message, requestTopic)
+				requestMode === 'safety-report' && requestPageConfig?.report
+					? matchSafetyReportTemplates(requestPageConfig.report, message, requestTopic)
 					: [];
 
 			const assistantId = generateId('assistant');
@@ -1014,7 +1305,7 @@
 				id: assistantId,
 				role: 'assistant',
 				synthetic: false,
-				mode: payload?.mode || requestMode,
+				mode: requestMode,
 				content: String(payload?.reply || 'Here is what I found.'),
 				recommendations: normalizeRecommendations(payload?.recommendations),
 				navigationTarget: normalizeNavigationTarget(payload?.navigationTarget),
@@ -1025,16 +1316,32 @@
 				templates,
 				proposal: payload?.proposal || null
 			};
-			messages = [...messages, assistantEntry];
-			messageShownAt.set(assistantId, Date.now());
-			queueArticleImpressions(assistantEntry);
-			await scrollAssistantMessageToTop(assistantId);
+			await commitInFlightAssistantEntry({
+				requestActorKey,
+				requestBaseStorageKey,
+				requestStorageKey,
+				requestMode,
+				requestWelcome,
+				userEntry,
+				assistantEntry
+			});
 		} catch (sendError) {
-			error = sendError?.message || 'Unable to reach the assistant right now.';
+			if (
+				actorKey === requestActorKey &&
+				storageKey === requestStorageKey &&
+				activeMode === requestMode
+			) {
+				error = sendError?.message || 'Unable to reach the assistant right now.';
+			}
 			const assistantId = generateId('assistant');
-			messages = [
-				...messages,
-				{
+			await commitInFlightAssistantEntry({
+				requestActorKey,
+				requestBaseStorageKey,
+				requestStorageKey,
+				requestMode,
+				requestWelcome,
+				userEntry,
+				assistantEntry: {
 					id: assistantId,
 					role: 'assistant',
 					synthetic: true,
@@ -1048,25 +1355,19 @@
 					templates: [],
 					proposal: null
 				}
-			];
-			messageShownAt.set(assistantId, Date.now());
-			await scrollAssistantMessageToTop(assistantId);
+			});
 		} finally {
-			sending = false;
-			activeLearnAction = '';
+			inFlightTurns = inFlightTurns.filter((turn) => turn.id !== requestId);
 			resizeInputTextarea();
 		}
 	}
 
 	function clearChat() {
-		messages = [
-			{
-				...DEFAULT_WELCOME,
-				mode: activeMode,
-				content: activeModeMeta?.welcome || DEFAULT_WELCOME.content
-			}
-		];
-		activeLocationHint = '';
+		if (sending) return;
+		messages = [buildWelcomeMessage(activeMode, activeModeMeta?.welcome)];
+		if (activeMode === 'discover') {
+			activeLocationHint = '';
+		}
 		error = '';
 		statusBanner = null;
 		proposalStates = {};
@@ -1078,8 +1379,16 @@
 	onMount(() => {
 		if (typeof window === 'undefined') return;
 		ensureAssistantSessionId();
+		lastActorKey = actorKey;
+		loadMessagesFromStorage(
+			storageKey,
+			activeMode,
+			activeModeMeta?.welcome,
+			actorKey,
+			baseStorageKey,
+			locationStorageKey
+		);
 		hasMounted = true;
-		loadMessagesFromStorage(storageKey);
 
 		const onGlobalKeydown = (event) => {
 			if (!isOpen || event.key !== 'Escape') return;
@@ -1098,13 +1407,47 @@
 
 	$effect(() => {
 		if (!hasMounted || typeof window === 'undefined') return;
+		const nextActor = actorKey;
 		const key = storageKey;
-		if (!key || key === lastLoadedStorageKey) return;
-		loadMessagesFromStorage(key);
+		const baseKey = baseStorageKey;
+		const locKey = locationStorageKey;
+		const mode = activeMode;
+		const welcome = activeModeMeta?.welcome;
+		const actorChanged = nextActor !== lastActorKey;
+		if (
+			!key ||
+			(!actorChanged &&
+				nextActor === lastLoadedActorKey &&
+				key === lastLoadedStorageKey &&
+				locKey === lastLoadedLocationStorageKey)
+		) {
+			return;
+		}
+		untrack(() => {
+			if (actorChanged) {
+				lastActorKey = nextActor;
+				input = '';
+				error = '';
+				statusBanner = null;
+				proposalStates = {};
+				savedRecommendationKeys = {};
+				activeTopicOverride = '';
+			}
+			loadMessagesFromStorage(key, mode, welcome, nextActor, baseKey, locKey);
+		});
 	});
 
 	$effect(() => {
-		messages.length;
+		if (!hasMounted) return;
+		const mode = activeMode;
+		const welcome = activeModeMeta?.welcome;
+		untrack(() => {
+			syncSyntheticWelcome(mode, welcome);
+		});
+	});
+
+	$effect(() => {
+		messages;
 		activeLocationHint;
 		saveMessages();
 	});
@@ -1164,7 +1507,8 @@
 					<div class="flex shrink-0 items-center gap-2">
 						<button
 							type="button"
-							class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center justify-center rounded-none border-2 px-2.5 py-1.5 text-[11px] font-black tracking-wider uppercase transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							disabled={sending}
+							class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center justify-center rounded-none border-2 px-2.5 py-1.5 text-[11px] font-black tracking-wider uppercase transition-colors disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							onclick={clearChat}
 						>
 							Clear
@@ -1281,7 +1625,7 @@
 							}`}
 						>
 							<div class="assistant-message-copy m-0 text-sm leading-relaxed break-words">
-								{#if entry.id === 'welcome' && messages.length === 1}
+								{#if entry.id === 'welcome' && entry.synthetic}
 									{@html renderAssistantMessageHtml(activeModeMeta?.welcome || entry.content)}
 								{:else if entry.role === 'assistant' && entry.mode === 'safety-report'}
 									<p class="m-0 whitespace-pre-line">
@@ -1564,13 +1908,15 @@
 												<li>{takeaway}</li>
 											{/each}
 										</ul>
-									{:else if entry.proposal.kind === 'ride-draft' || entry.proposal.kind === 'group-site-draft'}
+									{:else if entry.proposal.kind === 'ride-draft' || entry.proposal.kind === 'volunteer-draft' || entry.proposal.kind === 'group-site-draft'}
 										<p
 											class="text-primary-500 m-0 text-[10px] font-bold tracking-[0.2em] uppercase"
 										>
 											{entry.proposal.kind === 'ride-draft'
 												? 'Proposed ride updates'
-												: 'Proposed website updates'}
+												: entry.proposal.kind === 'volunteer-draft'
+													? 'Proposed volunteer event updates'
+													: 'Proposed website updates'}
 										</p>
 										{#if entry.proposal.summary?.length}
 											<ul class="text-surface-50 m-0 list-none space-y-1.5 p-0 text-xs">
@@ -1594,7 +1940,9 @@
 												<span class="text-primary-500 text-xs font-bold">
 													{entry.proposal.kind === 'ride-draft'
 														? 'Applied to ride form'
-														: 'Applied to website draft'}
+														: entry.proposal.kind === 'volunteer-draft'
+															? 'Applied to event form'
+															: 'Applied to website draft'}
 												</span>
 												<button
 													type="button"
@@ -1616,16 +1964,18 @@
 												>
 													{entry.proposal.kind === 'ride-draft'
 														? 'Apply to ride form'
-														: 'Apply to website'}
+														: entry.proposal.kind === 'volunteer-draft'
+															? 'Apply to event form'
+															: 'Apply to website'}
 												</button>
 												<button
 													type="button"
 													class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 rounded-none border-2 px-3 py-2 text-xs font-bold uppercase transition"
 													onclick={() => dismissProposal(entry.id)}
 												>
-													{entry.proposal.kind === 'ride-draft'
-														? 'Keep current form'
-														: 'Keep current site'}
+													{entry.proposal.kind === 'group-site-draft'
+														? 'Keep current site'
+														: 'Keep current form'}
 												</button>
 											</div>
 										{/if}
@@ -1710,9 +2060,9 @@
 								<span>
 									{activeLearnAction === 'takeaways'
 										? 'Preparing takeaway preview…'
-										: activeMode === 'safety-report'
+										: sendingMode === 'safety-report'
 											? 'Reading the review & sources…'
-											: isAuthoringMode
+											: isSendingAuthoringMode
 												? 'Preparing draft preview…'
 												: 'Searching 3 Feet Please…'}
 								</span>

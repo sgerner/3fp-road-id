@@ -18,6 +18,8 @@ import {
 	IMAGE_GENERATION_MODEL_IDS,
 	normalizeSocialImageGenerationModelId
 } from '../ai/imageGenerationModels.js';
+import { executeLearnJsonRequest, resolveLearnActionReasoningEffort } from './learnAiCore.js';
+import { executeSafetyReportQuestionRequest } from './safetyReportAiCore.js';
 
 test('OpenAI text requests use the Responses API and Luna xhigh reasoning', () => {
 	const body = buildOpenAiResponseBody({
@@ -265,4 +267,121 @@ test('Google provider runs bounded tool calls at LOW thinkingLevel and preserves
 	assert.equal(calls[1].contents[2].parts[0].functionResponse.name, 'search_groups');
 	assert.equal(result.rounds, 2);
 	assert.equal(result.text, '{"reply":"Found Madison Bikes, Inc."}');
+});
+
+test('Learn and safety report reader requests pass low reasoning effort to OpenAI and Gemini while write uses medium', async () => {
+	/** @type {any[]} */
+	const openAiBodies = [];
+	const openAiClient = createOpenAiTextProviderClient('test-key', async (_url, options) => {
+		const parsedBody = JSON.parse(options.body);
+		openAiBodies.push(parsedBody);
+		const isSafetyReport = parsedBody.text?.format?.name === 'safety_report_answer';
+		return {
+			ok: true,
+			async json() {
+				return {
+					output: [
+						{
+							type: 'message',
+							content: [
+								{
+									type: 'output_text',
+									text: isSafetyReport
+										? JSON.stringify({
+												answer:
+													'Lateral passing distance signage performs best alongside infrastructure.',
+												nextSteps: ['Pair signage with physical lane separation'],
+												sourceIds: ['R42'],
+												sectionIds: ['chapter-4']
+											})
+										: JSON.stringify({ text: 'Grounded response.' })
+								}
+							]
+						}
+					]
+				};
+			}
+		};
+	});
+
+	// 1. learn-library / navigate reader call -> low
+	await executeLearnJsonRequest({
+		client: openAiClient,
+		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL },
+		prompt: 'Rewrite query',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_navigation_query',
+		reasoningEffort: resolveLearnActionReasoningEffort('navigate')
+	});
+
+	// 2. learn-article / ask reader call -> low
+	await executeLearnJsonRequest({
+		client: openAiClient,
+		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL },
+		prompt: 'Answer article question',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_article_answer',
+		reasoningEffort: resolveLearnActionReasoningEffort('ask')
+	});
+
+	// 3. safety-report reader call -> low
+	const safetyResult = await executeSafetyReportQuestionRequest({
+		client: openAiClient,
+		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL },
+		question: 'What works for passing?',
+		history: [],
+		context: {
+			sections: [{ id: 'chapter-4', title: '4. Passing Encounters', plainText: 'Space matters.' }],
+			sources: [{ record: 'R42', title: 'Passing study', url: 'https://example.org/r42' }]
+		}
+	});
+	assert.equal(safetyResult.sections[0].id, 'chapter-4');
+
+	// 4. learn-write creator call -> medium
+	await executeLearnJsonRequest({
+		client: openAiClient,
+		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL },
+		prompt: 'Revise article draft',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_writing_draft',
+		reasoningEffort: resolveLearnActionReasoningEffort('write')
+	});
+
+	assert.equal(openAiBodies.length, 4);
+	assert.deepEqual(openAiBodies[0].reasoning, { effort: 'low' });
+	assert.deepEqual(openAiBodies[1].reasoning, { effort: 'low' });
+	assert.deepEqual(openAiBodies[2].reasoning, { effort: 'low' });
+	assert.deepEqual(openAiBodies[3].reasoning, { effort: 'medium' });
+
+	// Also verify Google provider maps reader low -> LOW and writer medium -> MEDIUM
+	/** @type {any[]} */
+	const googleConfigs = [];
+	const googleClient = createGoogleProviderClient({
+		models: {
+			async generateContent({ config }) {
+				googleConfigs.push(config);
+				return {
+					candidates: [{ content: { role: 'model', parts: [{ text: '{"text":"Ok"}' }] } }]
+				};
+			}
+		}
+	});
+	await executeLearnJsonRequest({
+		client: googleClient,
+		model: { provider: 'google', model: 'gemini-4-hydrogen' },
+		prompt: 'Navigate',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_navigation_answer',
+		reasoningEffort: resolveLearnActionReasoningEffort('navigate')
+	});
+	await executeLearnJsonRequest({
+		client: googleClient,
+		model: { provider: 'google', model: 'gemini-4-hydrogen' },
+		prompt: 'Write',
+		schema: { type: 'object', properties: { text: { type: 'string' } } },
+		schemaName: 'learn_writing_draft',
+		reasoningEffort: resolveLearnActionReasoningEffort('write')
+	});
+	assert.deepEqual(googleConfigs[0].thinkingConfig, { thinkingLevel: 'LOW' });
+	assert.deepEqual(googleConfigs[1].thinkingConfig, { thinkingLevel: 'MEDIUM' });
 });

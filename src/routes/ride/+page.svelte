@@ -187,7 +187,19 @@
 			? data.totalRides
 			: rides.length
 	);
-	const totalPages = $derived(Math.max(1, Math.ceil(totalRides / ridesPerPage)));
+	const browsableRides = $derived(
+		typeof data?.browsableRides === 'number' && Number.isFinite(data.browsableRides)
+			? data.browsableRides
+			: totalRides
+	);
+	const resultsTruncated = $derived(Boolean(data?.resultsTruncated));
+	const totalRidesIsLowerBound = $derived(Boolean(data?.totalRidesIsLowerBound));
+	const safetyCeiling = $derived(
+		typeof data?.safetyCeiling === 'number' && Number.isFinite(data.safetyCeiling)
+			? data.safetyCeiling
+			: 2000
+	);
+	const totalPages = $derived(Math.max(1, Math.ceil(browsableRides / ridesPerPage)));
 	const defaultCalendarMonth = $derived(resolveDefaultMonthDate());
 
 	const activeHostGroup = $derived.by(() => {
@@ -230,18 +242,40 @@
 		)
 	);
 
-	const rideFilterKey = $derived(`${appPage.url.search}|${totalRides}|${view}`);
-	const rideStatusMessage = $derived.by(() => {
-		if (totalRides === 0) {
-			return '0 upcoming rides. No rides match that filter yet.';
+	const toolbarCountText = $derived.by(() => {
+		if (resultsTruncated && totalRidesIsLowerBound) {
+			if (totalRides === 0) {
+				return `0+ upcoming rides · first ${formatStatNumber(safetyCeiling)} scanned`;
+			}
+			return `${formatStatNumber(totalRides)}+ upcoming rides`;
 		}
-		const countLabel = `${formatStatNumber(totalRides)} upcoming ${totalRides === 1 ? 'ride' : 'rides'}`;
+		if (resultsTruncated && totalRides > browsableRides) {
+			return `${formatStatNumber(totalRides)} upcoming rides · first ${formatStatNumber(browsableRides)} shown`;
+		}
+		return `${formatStatNumber(totalRides)} upcoming ride${totalRides === 1 ? '' : 's'}`;
+	});
+
+	const rideFilterKey = $derived(
+		`${appPage.url.search}|${totalRides}|${browsableRides}|${resultsTruncated}|${view}`
+	);
+	const rideStatusMessage = $derived.by(() => {
+		if (browsableRides === 0) {
+			return resultsTruncated
+				? `0 matching rides found in the first ${formatStatNumber(safetyCeiling)} scanned entries.`
+				: '0 matching rides. No rides match that filter yet.';
+		}
+		const summaryLabel =
+			resultsTruncated && totalRidesIsLowerBound
+				? `${formatStatNumber(totalRides)}+ matching rides`
+				: resultsTruncated && totalRides > browsableRides
+					? `${formatStatNumber(totalRides)} matching rides, first ${formatStatNumber(browsableRides)} shown`
+					: `${formatStatNumber(totalRides)} matching ${totalRides === 1 ? 'ride' : 'rides'}`;
 		if (view === 'list' && totalPages > 1) {
 			const startIdx = (currentPage - 1) * ridesPerPage + 1;
-			const endIdx = Math.min(startIdx + Math.max(rides.length - 1, 0), totalRides);
-			return `${countLabel}. Showing ${startIdx} to ${endIdx}, page ${currentPage} of ${totalPages}.`;
+			const endIdx = Math.min(startIdx + Math.max(rides.length - 1, 0), browsableRides);
+			return `${summaryLabel}. Showing ${startIdx} to ${endIdx}, page ${currentPage} of ${totalPages}.`;
 		}
-		return countLabel;
+		return summaryLabel;
 	});
 
 	const datedCalendarEvents = $derived(
@@ -424,6 +458,7 @@
 				country,
 				state_region: stateRegion,
 				city,
+				scope: currentUrl.searchParams.get('scope') ?? '',
 				sort: nextSort,
 				view: nextView,
 				page: currentPage,
@@ -1029,7 +1064,7 @@
 						<p
 							class="text-surface-300 m-0 text-xs font-bold tracking-[0.22em] uppercase tabular-nums"
 						>
-							{formatStatNumber(totalRides)} upcoming ride{totalRides === 1 ? '' : 's'}
+							{toolbarCountText}
 						</p>
 						<LiveStatusRegion
 							message={rideStatusMessage}
@@ -1332,7 +1367,7 @@
 												{ride.startLocationName}
 											</span>
 										</div>
-										{#if ride.startLocationAddress}
+										{#if ride.startLocationAddress && ride.startLocationAddress !== ride.startLocationName}
 											<div class="truncate pl-6 text-xs opacity-80">
 												{ride.startLocationAddress}
 											</div>
@@ -1372,7 +1407,27 @@
 								<div
 									class="border-surface-800 mt-auto flex items-center justify-between gap-3 border-t pt-4"
 								>
-									{#if isPrivateRsvp}
+									{#if !ride.hostUserId && !ride.hostGroupId && (ride.externalOrganizerName || ride.rideDetails?.external_organizer_name)}
+										<div
+											class="text-surface-300 flex min-w-0 items-center gap-1.5 text-xs font-bold uppercase"
+										>
+											<svg class="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+												<use href="#ride-icon-users" />
+											</svg>
+											<span class="truncate">
+												{ride.externalOrganizerName || ride.rideDetails?.external_organizer_name}
+											</span>
+										</div>
+									{:else if ride.externalEventUrl || ride.rideDetails?.external_event_url}
+										<div
+											class="text-surface-300 flex min-w-0 items-center gap-1.5 text-xs font-bold uppercase"
+										>
+											<svg class="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+												<use href="#ride-icon-users" />
+											</svg>
+											<span class="truncate">External registration</span>
+										</div>
+									{:else if isPrivateRsvp}
 										<div
 											class="text-surface-300 flex items-center gap-1.5 text-xs font-bold uppercase"
 										>
@@ -1441,11 +1496,14 @@
 					<IconBike class="text-primary-500 h-12 w-12" aria-hidden="true" />
 					<div class="flex flex-col gap-2">
 						<h3 class="text-surface-50! m-0 text-3xl font-black uppercase italic">
-							No rides match that filter yet
+							{resultsTruncated && totalRidesIsLowerBound
+								? `No matches in the first ${formatStatNumber(safetyCeiling)} rides scanned`
+								: 'No rides match that filter yet'}
 						</h3>
 						<p class="text-surface-300 m-0 max-w-xl text-base leading-relaxed">
-							Try a broader search, switch difficulty or location filters, or share a new community
-							ride above.
+							{resultsTruncated && totalRidesIsLowerBound
+								? 'Add a keyword or difficulty filter to narrow the search window, or clear filters to browse all rides.'
+								: 'Try a broader search, switch difficulty or location filters, or share a new community ride above.'}
 						</p>
 					</div>
 					{#if hasClearableScope}

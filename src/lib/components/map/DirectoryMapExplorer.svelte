@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { browser } from '$app/env';
+	import { onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
@@ -92,13 +93,52 @@
 	const modalTitleId = `${uid}-modal-title`;
 
 	let selectedId = $state<string | null>(null);
+	let isCoarsePointer = $state(false);
 
 	let inlineCtx = $state<SurfaceContext | null>(null);
 	let modalCtx = $state<SurfaceContext | null>(null);
 
+	let inlineSheetEl = $state<HTMLDivElement | null>(null);
+	let modalBodyEl = $state<HTMLDivElement | null>(null);
+	let modalSheetEl = $state<HTMLDivElement | null>(null);
+	let modalNeedsScroll = $state(false);
+	let modalSingleFingerPan = $state(false);
 	let dialogEl = $state<HTMLDivElement | null>(null);
 	let modalCloseBtn = $state<HTMLButtonElement | null>(null);
 	let previousFocusEl: HTMLElement | null = null;
+	let lastSelectionFromKeyboard = false;
+	let isAdjustingPinFocus = false;
+
+	function syncModalOverflowState() {
+		if (!modalBodyEl) {
+			modalNeedsScroll = false;
+			modalSingleFingerPan = false;
+			return;
+		}
+		const overflows = modalBodyEl.scrollHeight > modalBodyEl.clientHeight + 2;
+		modalNeedsScroll = overflows;
+		if (!overflows) {
+			modalSingleFingerPan = false;
+		}
+	}
+
+	function prefersReducedMotion(): boolean {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	}
+
+	onMount(() => {
+		if (!browser || typeof window.matchMedia !== 'function') return;
+		const mql = window.matchMedia('(pointer: coarse)');
+		isCoarsePointer = mql.matches;
+		const handleChange = () => {
+			isCoarsePointer = mql.matches;
+		};
+		mql.addEventListener?.('change', handleChange);
+		return () => {
+			mql.removeEventListener?.('change', handleChange);
+		};
+	});
 
 	const validItems = $derived(
 		(items ?? []).filter((item) => item && isValidLatLng(item.lat, item.lng))
@@ -157,23 +197,25 @@
 			ariaLabel: string;
 			controlsId: string;
 			accentColor?: string;
-		}
+			onActivate: (fromKeyboard?: boolean) => void;
+			onFocus?: (el: HTMLButtonElement) => void;
+		},
+		coarse: boolean
 	) {
+		const size: [number, number] = coarse ? [44, 44] : variant === 'widget' ? [32, 32] : [36, 36];
+		const anchor: [number, number] = coarse ? [22, 22] : variant === 'widget' ? [16, 16] : [18, 18];
 		const PinIcon = L.Icon.extend({
 			options: {
-				className: variant === 'widget' ? 'map-pin-btn map-pin-btn-widget' : 'map-pin-btn',
-				iconSize: variant === 'widget' ? [32, 32] : [44, 44],
-				iconAnchor: variant === 'widget' ? [16, 16] : [22, 22]
+				className: 'map-pin-btn',
+				iconSize: size,
+				iconAnchor: anchor
 			},
 			createIcon(this: { _setIconStyles: (el: HTMLElement, name: string) => void }) {
 				const btn = document.createElement('button');
 				btn.type = 'button';
-				const isSelected = selectedId === opts.itemId;
+				const isSelected = untrack(() => selectedId) === opts.itemId;
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-pin-btn');
-				if (variant === 'widget') {
-					btn.classList.add('map-pin-btn-widget');
-				}
 				if (opts.accentColor) {
 					btn.classList.add('has-custom-accent');
 					btn.style.setProperty('--pin-accent', opts.accentColor);
@@ -185,6 +227,18 @@
 				btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
 				btn.setAttribute('aria-controls', opts.controlsId);
 				btn.dataset.mapItemId = opts.itemId;
+				btn.addEventListener('keypress', (event) => {
+					event.stopPropagation();
+				});
+				btn.addEventListener('click', (event) => {
+					if (event.detail === 0) {
+						event.stopPropagation();
+						opts.onActivate(true);
+					}
+				});
+				btn.addEventListener('focus', () => {
+					opts.onFocus?.(btn);
+				});
 				btn.innerHTML = createPinSvgMarkup();
 				return btn;
 			},
@@ -195,27 +249,37 @@
 		return new PinIcon();
 	}
 
-	function createClusterButtonIcon(L: LeafletModule, count: number) {
+	function createClusterButtonIcon(
+		L: LeafletModule,
+		count: number,
+		coarse: boolean,
+		onActivate?: () => void
+	) {
 		const label = formatClusterAriaLabel(count, itemNounSingular, itemNounPlural);
+		const size: [number, number] = coarse ? [44, 44] : [40, 40];
+		const anchor: [number, number] = coarse ? [22, 22] : [20, 20];
 		const ClusterIcon = L.Icon.extend({
 			options: {
-				className:
-					variant === 'widget' ? 'map-cluster-btn map-cluster-btn-widget' : 'map-cluster-btn',
-				iconSize: variant === 'widget' ? [36, 36] : [44, 44],
-				iconAnchor: variant === 'widget' ? [18, 18] : [22, 22]
+				className: 'map-cluster-btn',
+				iconSize: size,
+				iconAnchor: anchor
 			},
 			createIcon(this: { _setIconStyles: (el: HTMLElement, name: string) => void }) {
 				const btn = document.createElement('button');
 				btn.type = 'button';
 				this._setIconStyles(btn, 'icon');
 				btn.classList.add('map-cluster-btn');
-				if (variant === 'widget') {
-					btn.classList.add('map-cluster-btn-widget');
-				}
 				btn.setAttribute('aria-label', label);
 				// Prevent duplicate activation on Enter when native button dispatches click
 				btn.addEventListener('keypress', (event) => {
 					event.stopPropagation();
+				});
+				btn.addEventListener('click', (event) => {
+					if (event.detail === 0 && onActivate) {
+						event.stopPropagation();
+						if (btn.style.opacity === '0') return;
+						onActivate();
+					}
 				});
 				const span = document.createElement('span');
 				span.setAttribute('aria-hidden', 'true');
@@ -233,10 +297,26 @@
 	function buildLayerForMap(L: LeafletModule, map: LeafletMapInstance): LeafletLayerInstance {
 		if (cluster && typeof L.markerClusterGroup === 'function') {
 			const group = L.markerClusterGroup({
+				animate: !prefersReducedMotion(),
 				removeOutsideVisibleBounds: true,
 				showCoverageOnHover: false,
 				iconCreateFunction: (clusterNode: ClusterNode) =>
-					createClusterButtonIcon(L, clusterNode.getChildCount())
+					createClusterButtonIcon(L, clusterNode.getChildCount(), isCoarsePointer, () => {
+						let bottom = clusterNode;
+						while (bottom._childClusters && bottom._childClusters.length === 1) {
+							bottom = bottom._childClusters[0];
+						}
+						const maxZoom = map.getMaxZoom?.() ?? 19;
+						if (
+							bottom._zoom === maxZoom &&
+							bottom.getChildCount() === clusterNode.getChildCount()
+						) {
+							clusterNode.spiderfy?.();
+						} else {
+							clusterNode.zoomToBounds?.();
+						}
+						map.getContainer?.()?.focus({ preventScroll: true });
+					})
 			});
 			map.addLayer(group);
 			return group;
@@ -244,7 +324,11 @@
 		return L.layerGroup().addTo(map);
 	}
 
-	function populateSurfaceMarkers(surface: SurfaceContext | null, controlsId: string) {
+	function populateSurfaceMarkers(
+		surface: SurfaceContext | null,
+		controlsId: string,
+		coarse: boolean
+	) {
 		if (!surface) return;
 		const { map, L, layer, markers } = surface;
 		layer.clearLayers();
@@ -260,21 +344,56 @@
 
 			const itemId = String(item.id);
 			const ariaLabel = uniqueLabels.get(itemId) || item.title;
-			const icon = createInteractivePinIcon(L, {
-				itemId,
-				ariaLabel,
-				controlsId,
-				accentColor: item.accentColor
-			});
+			const toggleItemSelection = (fromKeyboard = false) => {
+				lastSelectionFromKeyboard = fromKeyboard;
+				selectedId = selectedId === itemId ? null : itemId;
+			};
+			const handlePinFocus = (btn: HTMLButtonElement) => {
+				if (isAdjustingPinFocus || !btn.matches?.(':focus-visible')) return;
+				isAdjustingPinFocus = true;
+				try {
+					if (expanded && surface === modalCtx) {
+						panModalPointIntoView(surface, lat, lng, {
+							avoidControls: true,
+							immediate: true
+						});
+					} else {
+						ensureInlinePinVisible(item, surface);
+					}
+					const currentPinEl = surface.markers.get(itemId)?.getElement?.();
+					if (
+						currentPinEl instanceof HTMLElement &&
+						currentPinEl.isConnected &&
+						document.activeElement !== currentPinEl
+					) {
+						currentPinEl.focus({ preventScroll: true });
+					}
+				} finally {
+					isAdjustingPinFocus = false;
+				}
+			};
+			const icon = createInteractivePinIcon(
+				L,
+				{
+					itemId,
+					ariaLabel,
+					controlsId,
+					accentColor: item.accentColor,
+					onActivate: toggleItemSelection,
+					onFocus: handlePinFocus
+				},
+				coarse
+			);
 
 			const marker = L.marker([lat, lng], {
 				icon,
 				keyboard: false,
+				autoPanOnFocus: false,
 				riseOnHover: true
 			});
 
-			marker.on('click', () => {
-				selectedId = selectedId === itemId ? null : itemId;
+			marker.on('click', (event) => {
+				toggleItemSelection(event?.originalEvent?.detail === 0);
 			});
 
 			batch.push(marker);
@@ -292,9 +411,11 @@
 
 		const clusterCapable = layer as LeafletLayerInstance & {
 			addLayers?: (items: LeafletMarkerInstance[]) => void;
+			refreshClusters?: () => void;
 		};
 		if (typeof clusterCapable.addLayers === 'function') {
 			clusterCapable.addLayers(batch);
+			clusterCapable.refreshClusters?.();
 		} else {
 			for (const marker of batch) {
 				layer.addLayer(marker);
@@ -316,30 +437,548 @@
 		}
 	}
 
+	function panModalPointIntoView(
+		surface: SurfaceContext,
+		lat: number,
+		lng: number,
+		options: { avoidControls?: boolean; immediate?: boolean } = {}
+	) {
+		const canvasEl = surface.map.getContainer?.();
+		if (!canvasEl) return;
+		let canvasRect = canvasEl.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+
+		const reducedMotion = prefersReducedMotion();
+		const immediate = Boolean(options.immediate) || reducedMotion;
+		const pad = options.avoidControls ? (isCoarsePointer ? 28 : 24) : isCoarsePointer ? 34 : 28;
+
+		let safeLeft = pad;
+		let safeRight = Math.max(pad, canvasRect.width - pad);
+		let safeTop = pad;
+		let safeBottom = Math.max(pad, canvasRect.height - pad);
+
+		let attrHeight = 0;
+		if (options.avoidControls) {
+			const attrEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-attribution');
+			if (attrEl) {
+				attrHeight = Math.max(0, Math.ceil(attrEl.getBoundingClientRect().height));
+			}
+			const zoomEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-zoom');
+			if (zoomEl) {
+				const zr = zoomEl.getBoundingClientRect();
+				if (zr.width > 0 && zr.height > 0) {
+					const zoomClearLeft = Math.ceil(zr.right - canvasRect.left + pad);
+					if (zoomClearLeft <= safeRight - 16) {
+						safeLeft = Math.max(safeLeft, zoomClearLeft);
+					}
+				}
+			}
+		}
+
+		if (modalBodyEl) {
+			let bodyRect = modalBodyEl.getBoundingClientRect();
+			if (options.avoidControls && modalBodyEl.scrollTop > 0) {
+				const minCanvasVisible = Math.min(canvasRect.height, bodyRect.height, attrHeight + pad * 2);
+				const canvasBottomInBody = canvasRect.bottom - bodyRect.top + modalBodyEl.scrollTop;
+				const maxPinVisibleScrollTop = Math.max(
+					0,
+					Math.floor(canvasBottomInBody - minCanvasVisible)
+				);
+				if (modalBodyEl.scrollTop > maxPinVisibleScrollTop) {
+					modalBodyEl.scrollTop = maxPinVisibleScrollTop;
+					canvasRect = canvasEl.getBoundingClientRect();
+					bodyRect = modalBodyEl.getBoundingClientRect();
+					if (options.avoidControls) {
+						const zoomEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-zoom');
+						if (zoomEl) {
+							const zr = zoomEl.getBoundingClientRect();
+							if (zr.width > 0 && zr.height > 0) {
+								const zoomClearLeft = Math.ceil(zr.right - canvasRect.left + pad);
+								if (zoomClearLeft <= safeRight - 16) {
+									safeLeft = Math.max(safeLeft, zoomClearLeft);
+								}
+							}
+						}
+					}
+				}
+			}
+			const visibleTop = Math.max(bodyRect.top, canvasRect.top);
+			const unobstructedBottom = Math.min(bodyRect.bottom, canvasRect.bottom - attrHeight);
+			const effectiveBottom =
+				unobstructedBottom > visibleTop
+					? unobstructedBottom
+					: Math.min(bodyRect.bottom, canvasRect.bottom);
+			if (effectiveBottom > visibleTop) {
+				let localTop = visibleTop - canvasRect.top + pad;
+				const localBottom = effectiveBottom - canvasRect.top - pad;
+				if (options.avoidControls) {
+					const shellEl = canvasEl.closest('.accessible-map-shell');
+					const panToggleEl = shellEl?.querySelector<HTMLElement>('.map-pan-toggle');
+					if (panToggleEl) {
+						const pr = panToggleEl.getBoundingClientRect();
+						if (pr.width > 0 && pr.height > 0 && pr.bottom > visibleTop) {
+							const belowPanToggle = Math.ceil(pr.bottom - canvasRect.top + pad);
+							if (localBottom >= belowPanToggle) {
+								localTop = Math.max(localTop, belowPanToggle);
+							} else {
+								const leftOfPanToggle = Math.floor(pr.left - canvasRect.left - pad);
+								if (leftOfPanToggle >= safeLeft) {
+									safeRight = Math.min(safeRight, leftOfPanToggle);
+								}
+							}
+						}
+					}
+				}
+				if (localBottom >= localTop) {
+					safeTop = localTop;
+					safeBottom = localBottom;
+				} else {
+					const midY = (visibleTop + effectiveBottom) / 2 - canvasRect.top;
+					safeTop = midY;
+					safeBottom = midY;
+				}
+			}
+		}
+
+		const point = surface.map.latLngToContainerPoint([lat, lng]);
+		const dx =
+			point.x < safeLeft ? point.x - safeLeft : point.x > safeRight ? point.x - safeRight : 0;
+		const dy =
+			point.y < safeTop ? point.y - safeTop : point.y > safeBottom ? point.y - safeBottom : 0;
+
+		if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+			surface.map.stop?.();
+			surface.map.panBy([Math.round(dx), Math.round(dy)], {
+				animate: !immediate,
+				duration: immediate ? 0 : 0.25
+			});
+		}
+	}
+
+	function revealSelectionInModal(item: DirectoryMapItem, surface: SurfaceContext) {
+		const lat = parseCoordinate(item.lat);
+		const lng = parseCoordinate(item.lng);
+		if (lat === null || lng === null) return;
+
+		surface.map.invalidateSize?.({ animate: false, pan: false });
+		syncModalOverflowState();
+		const canvasEl = surface.map.getContainer?.();
+		if (!canvasEl) return;
+
+		const itemId = String(item.id);
+		const selectedPinEl = surface.markers.get(itemId)?.getElement?.() ?? null;
+		const keepFocusedPinVisible = Boolean(
+			typeof document !== 'undefined' &&
+			selectedPinEl instanceof HTMLElement &&
+			selectedPinEl.isConnected &&
+			document.activeElement === selectedPinEl &&
+			(lastSelectionFromKeyboard || selectedPinEl.matches?.(':focus-visible'))
+		);
+
+		if (modalBodyEl && modalSheetEl) {
+			const maxScrollTop = Math.max(0, modalBodyEl.scrollHeight - modalBodyEl.clientHeight);
+			if (maxScrollTop > 0) {
+				const bodyRect = modalBodyEl.getBoundingClientRect();
+				const sheetRect = modalSheetEl.getBoundingClientRect();
+
+				if (keepFocusedPinVisible) {
+					const canvasRectBefore = canvasEl.getBoundingClientRect();
+					const attrEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-attribution');
+					const attrHeight = attrEl
+						? Math.max(0, Math.ceil(attrEl.getBoundingClientRect().height))
+						: 0;
+					const pinFocusPad = isCoarsePointer ? 28 : 24;
+					const minCanvasVisible = Math.min(
+						canvasRectBefore.height,
+						bodyRect.height,
+						attrHeight + pinFocusPad * 2
+					);
+					const canvasBottomInBody = canvasRectBefore.bottom - bodyRect.top + modalBodyEl.scrollTop;
+					const maxPinVisibleScrollTop = Math.max(
+						0,
+						Math.floor(canvasBottomInBody - minCanvasVisible)
+					);
+					const scrollToRevealSheet = Math.ceil(
+						modalBodyEl.scrollTop + Math.max(0, sheetRect.bottom - bodyRect.bottom)
+					);
+					modalBodyEl.scrollTop = Math.max(
+						0,
+						Math.min(maxScrollTop, maxPinVisibleScrollTop, scrollToRevealSheet)
+					);
+				} else {
+					const actionsEl = modalSheetEl.querySelector<HTMLElement>('[data-inspector-actions]');
+					const targetRect =
+						sheetRect.height <= bodyRect.height || !actionsEl
+							? sheetRect
+							: actionsEl.getBoundingClientRect();
+
+					let scrollDelta = 0;
+					if (targetRect.bottom > bodyRect.bottom) {
+						scrollDelta = Math.ceil(targetRect.bottom - bodyRect.bottom);
+						if (targetRect !== sheetRect) {
+							scrollDelta = Math.min(
+								scrollDelta + 8,
+								Math.max(0, Math.floor(targetRect.top - bodyRect.top - 4))
+							);
+						}
+					} else if (targetRect.top < bodyRect.top) {
+						scrollDelta = Math.floor(targetRect.top - bodyRect.top);
+					}
+
+					if (Math.abs(scrollDelta) >= 1) {
+						modalBodyEl.scrollTop = Math.min(
+							maxScrollTop,
+							Math.max(0, modalBodyEl.scrollTop + scrollDelta)
+						);
+					}
+				}
+			}
+		}
+
+		panModalPointIntoView(surface, lat, lng, {
+			avoidControls: keepFocusedPinVisible,
+			immediate: keepFocusedPinVisible
+		});
+
+		if (keepFocusedPinVisible) {
+			const currentPinEl = surface.markers.get(itemId)?.getElement?.();
+			if (
+				currentPinEl instanceof HTMLElement &&
+				currentPinEl.isConnected &&
+				document.activeElement !== currentPinEl
+			) {
+				currentPinEl.focus({ preventScroll: true });
+			}
+		}
+	}
+
+	function revealSelectionInline(
+		item: DirectoryMapItem,
+		surface: SurfaceContext,
+		sheetEl: HTMLElement | null
+	) {
+		const lat = parseCoordinate(item.lat);
+		const lng = parseCoordinate(item.lng);
+		if (lat === null || lng === null || typeof window === 'undefined') return;
+
+		const canvasEl = surface.map.getContainer?.();
+		if (!canvasEl || !sheetEl) return;
+
+		const vh = window.innerHeight || document.documentElement.clientHeight;
+		if (vh <= 0) return;
+
+		const reducedMotion = prefersReducedMotion();
+		const canvasRect = canvasEl.getBoundingClientRect();
+		const sheetRect = sheetEl.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+
+		const itemId = String(item.id);
+		const selectedPinEl = surface.markers.get(itemId)?.getElement?.() ?? null;
+		const keepFocusedPinVisible = Boolean(
+			typeof document !== 'undefined' &&
+			selectedPinEl instanceof HTMLElement &&
+			selectedPinEl.isConnected &&
+			document.activeElement === selectedPinEl &&
+			(lastSelectionFromKeyboard || selectedPinEl.matches?.(':focus-visible'))
+		);
+		const isSheetSticky = window.getComputedStyle(sheetEl).position === 'sticky';
+
+		const appHeader = document.querySelector('.app-header');
+		const headerObstruction =
+			appHeader instanceof HTMLElement && window.getComputedStyle(appHeader).position === 'sticky'
+				? Math.max(
+						0,
+						Math.min(
+							keepFocusedPinVisible ? vh * 0.4 : vh * 0.25,
+							appHeader.getBoundingClientRect().bottom
+						)
+					)
+				: 0;
+		const topClearance = headerObstruction + 8;
+
+		const attrEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-attribution');
+		const attrHeight =
+			keepFocusedPinVisible && attrEl
+				? Math.max(0, Math.ceil(attrEl.getBoundingClientRect().height))
+				: 0;
+		const pad = keepFocusedPinVisible ? (isCoarsePointer ? 28 : 24) : isCoarsePointer ? 34 : 28;
+		const minHeadroom = Math.min(88, Math.floor(canvasRect.height * 0.35));
+		let requestedScrollDelta = 0;
+
+		if (!isSheetSticky && keepFocusedPinVisible) {
+			const minCanvasVisible = Math.min(
+				canvasRect.height,
+				Math.max(0, vh - headerObstruction),
+				attrHeight + pad * 2
+			);
+			const maxPinVisibleDelta = canvasRect.bottom - (headerObstruction + minCanvasVisible);
+			const revealFooterDelta = Math.max(0, sheetRect.bottom - vh);
+			if (maxPinVisibleDelta < 0) {
+				requestedScrollDelta = Math.floor(maxPinVisibleDelta);
+			} else {
+				requestedScrollDelta = Math.min(
+					Math.floor(maxPinVisibleDelta),
+					Math.ceil(revealFooterDelta)
+				);
+			}
+		} else if (
+			sheetRect.bottom > vh ||
+			(isSheetSticky &&
+				sheetRect.top - Math.max(headerObstruction, canvasRect.top) < minHeadroom &&
+				canvasRect.top > topClearance)
+		) {
+			const scrollForBottom = Math.max(0, sheetRect.bottom - vh);
+			const scrollForHeadroom =
+				isSheetSticky && canvasRect.top > topClearance
+					? Math.min(
+							canvasRect.top - topClearance,
+							Math.max(0, canvasRect.top - (vh - sheetRect.height - minHeadroom))
+						)
+					: 0;
+			requestedScrollDelta = Math.ceil(Math.max(scrollForBottom, scrollForHeadroom));
+		} else if (sheetRect.top < headerObstruction) {
+			requestedScrollDelta = Math.floor(sheetRect.top - topClearance);
+		}
+
+		const maxScrollY = Math.max(0, document.documentElement.scrollHeight - vh);
+		const targetScrollY = Math.min(maxScrollY, Math.max(0, window.scrollY + requestedScrollDelta));
+		const actualScrollDelta = targetScrollY - window.scrollY;
+
+		if (Math.abs(actualScrollDelta) >= 1) {
+			window.scrollBy({
+				top: actualScrollDelta,
+				behavior: keepFocusedPinVisible || reducedMotion ? 'auto' : 'smooth'
+			});
+		}
+
+		const finalCanvasTop = canvasRect.top - actualScrollDelta;
+		const finalCanvasBottom = canvasRect.bottom - actualScrollDelta;
+		const finalSheetTop = isSheetSticky
+			? Math.max(finalCanvasTop, Math.min(finalCanvasBottom, vh - sheetRect.height))
+			: sheetRect.top - actualScrollDelta;
+
+		const visibleTopVp = Math.max(headerObstruction, finalCanvasTop);
+		const rawBottomVp = Math.min(vh, finalCanvasBottom, finalSheetTop);
+		const unobstructedBottomVp = Math.min(vh, finalCanvasBottom - attrHeight, finalSheetTop);
+		const visibleBottomVp =
+			unobstructedBottomVp > visibleTopVp ? unobstructedBottomVp : rawBottomVp;
+
+		let safeLeft = pad;
+		const safeRight = Math.max(pad, canvasRect.width - pad);
+		if (keepFocusedPinVisible) {
+			const zoomEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-zoom');
+			if (zoomEl) {
+				const zr = zoomEl.getBoundingClientRect();
+				if (zr.width > 0 && zr.height > 0) {
+					const zoomClearLeft = Math.ceil(zr.right - canvasRect.left + pad);
+					if (zoomClearLeft <= safeRight - 16) {
+						safeLeft = Math.max(safeLeft, zoomClearLeft);
+					}
+				}
+			}
+		}
+
+		const safeTop = visibleTopVp - finalCanvasTop + pad;
+		const safeBottom = visibleBottomVp - finalCanvasTop - pad;
+
+		const point = surface.map.latLngToContainerPoint([lat, lng]);
+		const dx =
+			point.x < safeLeft ? point.x - safeLeft : point.x > safeRight ? point.x - safeRight : 0;
+		let dy = 0;
+		if (safeBottom >= safeTop) {
+			dy = point.y < safeTop ? point.y - safeTop : point.y > safeBottom ? point.y - safeBottom : 0;
+		} else {
+			const midY = (visibleTopVp + visibleBottomVp) / 2 - finalCanvasTop;
+			dy = point.y - midY;
+		}
+
+		if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+			const immediate = keepFocusedPinVisible || reducedMotion;
+			surface.map.stop?.();
+			surface.map.panBy([Math.round(dx), Math.round(dy)], {
+				animate: !immediate,
+				duration: immediate ? 0 : 0.25
+			});
+		}
+	}
+
 	function handleInlineReady({ map, L }: { map: LeafletMapInstance; L: LeafletModule }) {
 		const layer = buildLayerForMap(L, map);
-		inlineCtx = { map, L, layer, markers: new Map() };
+		const surface: SurfaceContext = { map, L, layer, markers: new Map() };
+		const syncCurrentPressed = () =>
+			syncPressedStates(
+				surface,
+				untrack(() => selectedId)
+			);
+		map.on('zoomend', syncCurrentPressed);
+		map.on('moveend', syncCurrentPressed);
+		inlineCtx = surface;
 		return () => {
+			map.off?.('zoomend', syncCurrentPressed);
+			map.off?.('moveend', syncCurrentPressed);
 			inlineCtx = null;
 		};
 	}
 
 	function handleModalReady({ map, L }: { map: LeafletMapInstance; L: LeafletModule }) {
 		const layer = buildLayerForMap(L, map);
-		modalCtx = { map, L, layer, markers: new Map() };
+		const surface: SurfaceContext = { map, L, layer, markers: new Map() };
+		const syncCurrentPressed = () =>
+			syncPressedStates(
+				surface,
+				untrack(() => selectedId)
+			);
+		map.on('zoomend', syncCurrentPressed);
+		map.on('moveend', syncCurrentPressed);
+		modalCtx = surface;
 		return () => {
+			map.off?.('zoomend', syncCurrentPressed);
+			map.off?.('moveend', syncCurrentPressed);
 			modalCtx = null;
 		};
+	}
+
+	function ensureInlinePinVisible(item: DirectoryMapItem, surface: SurfaceContext) {
+		const lat = parseCoordinate(item.lat);
+		const lng = parseCoordinate(item.lng);
+		if (lat === null || lng === null || typeof window === 'undefined') return;
+
+		const canvasEl = surface.map.getContainer?.();
+		if (!canvasEl) return;
+		const vh = window.innerHeight || document.documentElement.clientHeight;
+		if (vh <= 0) return;
+
+		let canvasRect = canvasEl.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+
+		const appHeader = document.querySelector('.app-header');
+		const headerObstruction =
+			appHeader instanceof HTMLElement && window.getComputedStyle(appHeader).position === 'sticky'
+				? Math.max(0, Math.min(vh * 0.4, appHeader.getBoundingClientRect().bottom))
+				: 0;
+		const attrEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-attribution');
+		const attrHeight = attrEl ? Math.max(0, Math.ceil(attrEl.getBoundingClientRect().height)) : 0;
+		const pad = isCoarsePointer ? 28 : 24;
+		const minVisibleBand = Math.min(
+			canvasRect.height,
+			Math.max(0, vh - headerObstruction),
+			Math.max(attrHeight + pad * 2, 56)
+		);
+
+		let scrollDelta = 0;
+		if (canvasRect.bottom - headerObstruction < minVisibleBand) {
+			scrollDelta = Math.floor(canvasRect.bottom - (headerObstruction + minVisibleBand));
+		} else if (vh - canvasRect.top < minVisibleBand) {
+			scrollDelta = Math.ceil(canvasRect.top - (vh - minVisibleBand));
+		}
+
+		if (Math.abs(scrollDelta) >= 1) {
+			const maxScrollY = Math.max(0, document.documentElement.scrollHeight - vh);
+			const nextScrollY = Math.min(maxScrollY, Math.max(0, window.scrollY + scrollDelta));
+			if (Math.abs(nextScrollY - window.scrollY) >= 1) {
+				window.scrollTo({ top: nextScrollY, behavior: 'auto' });
+				canvasRect = canvasEl.getBoundingClientRect();
+			}
+		}
+
+		const stickySheetTop =
+			selectedItem && inlineSheetEl && window.getComputedStyle(inlineSheetEl).position === 'sticky'
+				? inlineSheetEl.getBoundingClientRect().top
+				: vh;
+		const visibleTopVp = Math.max(headerObstruction, canvasRect.top);
+		const rawBottomVp = Math.min(vh, canvasRect.bottom, stickySheetTop);
+		const unobstructedBottomVp = Math.min(vh, canvasRect.bottom - attrHeight, stickySheetTop);
+		const visibleBottomVp =
+			unobstructedBottomVp > visibleTopVp ? unobstructedBottomVp : rawBottomVp;
+		if (visibleBottomVp <= visibleTopVp) return;
+
+		let safeLeft = pad;
+		const safeRight = Math.max(pad, canvasRect.width - pad);
+		const zoomEl = canvasEl.querySelector<HTMLElement>('.leaflet-control-zoom');
+		if (zoomEl) {
+			const zr = zoomEl.getBoundingClientRect();
+			if (zr.width > 0 && zr.height > 0) {
+				const zoomClearLeft = Math.ceil(zr.right - canvasRect.left + pad);
+				if (zoomClearLeft <= safeRight - 16) {
+					safeLeft = Math.max(safeLeft, zoomClearLeft);
+				}
+			}
+		}
+		const safeTop = visibleTopVp - canvasRect.top + pad;
+		const safeBottom = visibleBottomVp - canvasRect.top - pad;
+		const point = surface.map.latLngToContainerPoint([lat, lng]);
+		const dx =
+			point.x < safeLeft ? point.x - safeLeft : point.x > safeRight ? point.x - safeRight : 0;
+		const dy =
+			safeBottom >= safeTop
+				? point.y < safeTop
+					? point.y - safeTop
+					: point.y > safeBottom
+						? point.y - safeBottom
+						: 0
+				: point.y - ((visibleTopVp + visibleBottomVp) / 2 - canvasRect.top);
+
+		if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+			surface.map.stop?.();
+			surface.map.panBy([Math.round(dx), Math.round(dy)], {
+				animate: false,
+				duration: 0
+			});
+		}
+	}
+
+	function clearSelection(surfaceMode: 'inline' | 'modal') {
+		const prevId = selectedId;
+		const prevItem =
+			prevId === null ? null : (validItems.find((item) => String(item.id) === prevId) ?? null);
+		lastSelectionFromKeyboard = false;
+		selectedId = null;
+		if (!prevId || typeof document === 'undefined') return;
+		const activeSurface = surfaceMode === 'modal' ? modalCtx : inlineCtx;
+		void tick().then(() => {
+			if (surfaceMode === 'modal') {
+				if (modalBodyEl) {
+					modalBodyEl.scrollTop = 0;
+				}
+				syncModalOverflowState();
+				activeSurface?.map.invalidateSize?.({ animate: false, pan: false });
+				if (prevItem && activeSurface) {
+					const lat = parseCoordinate(prevItem.lat);
+					const lng = parseCoordinate(prevItem.lng);
+					if (lat !== null && lng !== null) {
+						panModalPointIntoView(activeSurface, lat, lng, {
+							avoidControls: true,
+							immediate: true
+						});
+					}
+				}
+			} else if (prevItem && activeSurface) {
+				ensureInlinePinVisible(prevItem, activeSurface);
+			}
+			const marker = activeSurface?.markers.get(prevId);
+			const pinEl = marker?.getElement?.();
+			const clusterParentEl =
+				!pinEl && marker ? activeSurface?.layer.getVisibleParent?.(marker)?.getElement?.() : null;
+			const fallbackEl = activeSurface?.map.getContainer?.();
+			if (pinEl instanceof HTMLElement && pinEl.isConnected) {
+				pinEl.focus({ preventScroll: true });
+			} else if (clusterParentEl instanceof HTMLElement && clusterParentEl.isConnected) {
+				clusterParentEl.focus({ preventScroll: true });
+			} else if (fallbackEl instanceof HTMLElement && fallbackEl.isConnected) {
+				fallbackEl.focus({ preventScroll: true });
+			}
+		});
 	}
 
 	$effect(() => {
 		void validItems;
 		void uniqueLabels;
+		const coarse = isCoarsePointer;
 		if (inlineCtx) {
-			populateSurfaceMarkers(inlineCtx, inlineInspectorId);
+			populateSurfaceMarkers(inlineCtx, inlineInspectorId, coarse);
 		}
 		if (modalCtx) {
-			populateSurfaceMarkers(modalCtx, modalInspectorId);
+			populateSurfaceMarkers(modalCtx, modalInspectorId, coarse);
 		}
 	});
 
@@ -347,6 +986,48 @@
 		const active = selectedId;
 		syncPressedStates(inlineCtx, active);
 		syncPressedStates(modalCtx, active);
+	});
+
+	$effect(() => {
+		const item = selectedItem;
+		const inModal = expanded;
+		const activeModalCtx = modalCtx;
+		const activeInlineCtx = inlineCtx;
+		if (!item) {
+			if (inModal && modalBodyEl) {
+				void tick().then(() => {
+					if (modalBodyEl) modalBodyEl.scrollTop = 0;
+					syncModalOverflowState();
+					if (activeModalCtx && typeof document !== 'undefined') {
+						const activeEl = document.activeElement;
+						const focusedPinId =
+							activeEl instanceof HTMLElement && activeEl.classList.contains('map-pin-btn')
+								? activeEl.dataset.mapItemId
+								: undefined;
+						if (focusedPinId) {
+							const focusedItem = validItems.find((it) => String(it.id) === focusedPinId);
+							const lat = focusedItem ? parseCoordinate(focusedItem.lat) : null;
+							const lng = focusedItem ? parseCoordinate(focusedItem.lng) : null;
+							if (lat !== null && lng !== null) {
+								activeModalCtx.map.invalidateSize?.({ animate: false, pan: false });
+								panModalPointIntoView(activeModalCtx, lat, lng, {
+									avoidControls: true,
+									immediate: true
+								});
+							}
+						}
+					}
+				});
+			}
+			return;
+		}
+		void tick().then(() => {
+			if (inModal && activeModalCtx) {
+				revealSelectionInModal(item, activeModalCtx);
+			} else if (!inModal && activeInlineCtx) {
+				revealSelectionInline(item, activeInlineCtx, inlineSheetEl);
+			}
+		});
 	});
 
 	function closeExpandedModal() {
@@ -402,14 +1083,37 @@
 			}
 			const previousOverflow = document.body.style.overflow;
 			document.body.style.overflow = 'hidden';
+			const handleModalResize = () => {
+				syncModalOverflowState();
+				modalCtx?.map?.invalidateSize?.({ animate: false, pan: false });
+				if (selectedItem && modalCtx) {
+					revealSelectionInModal(selectedItem, modalCtx);
+				}
+			};
+			let modalResizeObserver: ResizeObserver | null = null;
+			window.addEventListener('keydown', handleDialogKeydown);
+			window.addEventListener('resize', handleModalResize);
 			void tick().then(() => {
+				syncModalOverflowState();
+				if (typeof ResizeObserver !== 'undefined') {
+					modalResizeObserver = new ResizeObserver(() => {
+						syncModalOverflowState();
+					});
+					if (modalBodyEl) modalResizeObserver.observe(modalBodyEl);
+					if (modalSheetEl) modalResizeObserver.observe(modalSheetEl);
+				}
 				modalCloseBtn?.focus();
 				window.setTimeout(() => {
-					modalCtx?.map?.invalidateSize?.();
+					handleModalResize();
 				}, 80);
 			});
 			return () => {
+				modalResizeObserver?.disconnect();
+				window.removeEventListener('keydown', handleDialogKeydown);
+				window.removeEventListener('resize', handleModalResize);
 				document.body.style.overflow = previousOverflow;
+				modalNeedsScroll = false;
+				modalSingleFingerPan = false;
 			};
 		} else if (previousFocusEl) {
 			const toRestore = previousFocusEl;
@@ -419,116 +1123,109 @@
 	});
 </script>
 
-{#snippet selectionPanel(panelId: string)}
-	<div
-		id={panelId}
-		class={variant === 'widget'
-			? 'widget-map-inspector'
-			: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'}
-	>
-		<LiveStatusRegion
-			message={!expanded || panelId === modalInspectorId ? mapStatusMessage : ''}
-			announceKey={!expanded || panelId === modalInspectorId ? mapStatusKey : ''}
-		/>
-		{#if selectedItem}
-			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-				<div class="min-w-0 flex-1">
-					<div class="flex flex-wrap items-center gap-2">
+{#snippet selectionPanelContent(surfaceMode: 'inline' | 'modal', panelId: string)}
+	<LiveStatusRegion
+		message={!expanded || panelId === modalInspectorId ? mapStatusMessage : ''}
+		announceKey={!expanded || panelId === modalInspectorId ? mapStatusKey : ''}
+	/>
+	{#if selectedItem}
+		<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0 flex-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span
+						class={variant === 'widget'
+							? 'widget-inspector-eyebrow'
+							: 'text-primary-500 text-xs font-black tracking-[0.2em] uppercase'}
+					>
+						Selected {itemNounSingular}
+					</span>
+					{#if selectedItem.badge}
 						<span
 							class={variant === 'widget'
-								? 'widget-inspector-eyebrow'
-								: 'text-primary-500 text-xs font-black tracking-[0.2em] uppercase'}
+								? 'widget-inspector-badge'
+								: 'bg-primary-500 text-surface-950 px-2 py-0.5 text-[11px] font-black tracking-[0.14em] uppercase'}
 						>
-							Selected {itemNounSingular}
+							{selectedItem.badge}
 						</span>
-						{#if selectedItem.badge}
-							<span
-								class={variant === 'widget'
-									? 'widget-inspector-badge'
-									: 'bg-primary-500 text-surface-950 px-2 py-0.5 text-[11px] font-black tracking-[0.14em] uppercase'}
-							>
-								{selectedItem.badge}
-							</span>
-						{/if}
-					</div>
-					<h3
-						class={variant === 'widget'
-							? 'widget-inspector-title'
-							: 'text-surface-50! m-0 mt-1 text-xl leading-tight font-black uppercase italic'}
-					>
-						{selectedItem.title}
-					</h3>
-					{#if selectedItem.subtitle}
-						<p
-							class={variant === 'widget'
-								? 'widget-inspector-sub'
-								: 'text-primary-500 m-0 mt-1 text-xs font-bold tracking-wide uppercase'}
-						>
-							{selectedItem.subtitle}
-						</p>
-					{/if}
-					{#if selectedItem.meta}
-						<p
-							class={variant === 'widget'
-								? 'widget-inspector-meta'
-								: 'text-surface-300 m-0 mt-1 text-sm'}
-						>
-							{selectedItem.meta}
-						</p>
 					{/if}
 				</div>
+				<h3
+					class={variant === 'widget'
+						? 'widget-inspector-title'
+						: 'text-surface-50! m-0 mt-1 text-xl leading-tight font-black uppercase italic'}
+				>
+					{selectedItem.title}
+				</h3>
+				{#if selectedItem.subtitle}
+					<p
+						class={variant === 'widget'
+							? 'widget-inspector-sub'
+							: 'text-primary-500 m-0 mt-1 text-xs font-bold tracking-wide uppercase'}
+					>
+						{selectedItem.subtitle}
+					</p>
+				{/if}
+				{#if selectedItem.meta}
+					<p
+						class={variant === 'widget'
+							? 'widget-inspector-meta'
+							: 'text-surface-300 m-0 mt-1 text-sm'}
+					>
+						{selectedItem.meta}
+					</p>
+				{/if}
+			</div>
 
-				<div class="flex shrink-0 flex-wrap items-center gap-2 pt-1 sm:pt-0">
-					<a
-						href={selectedItem.href}
-						target={selectedItem.external ? '_blank' : undefined}
-						rel={selectedItem.external ? 'noopener noreferrer' : undefined}
-						class={variant === 'widget'
-							? 'widget-inspector-cta'
-							: 'bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 min-w-11 items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline'}
-					>
-						<span>{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
-						{#if selectedItem.external}
-							<IconArrowUpRight class="h-4 w-4 shrink-0" aria-hidden="true" />
-						{:else}
-							<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
-						{/if}
-					</a>
-					<button
-						type="button"
-						class={variant === 'widget'
-							? 'widget-inspector-clear'
-							: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition'}
-						aria-label={`Clear selected ${itemNounSingular}: ${selectedItem.title}`}
-						onclick={() => (selectedId = null)}
-					>
-						<IconX class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Clear</span>
-					</button>
-				</div>
-			</div>
-		{:else}
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<p
+			<div data-inspector-actions class="flex shrink-0 flex-wrap items-center gap-2 pt-1 sm:pt-0">
+				<a
+					href={selectedItem.href}
+					target={selectedItem.external ? '_blank' : undefined}
+					rel={selectedItem.external ? 'noopener noreferrer' : undefined}
 					class={variant === 'widget'
-						? 'widget-inspector-idle'
-						: 'text-surface-300 m-0 flex items-center gap-2 text-sm font-medium'}
+						? 'widget-inspector-cta'
+						: 'bg-primary-500 text-surface-950 hover:bg-surface-50 focus-visible:outline-surface-50 inline-flex min-h-9 items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
 				>
-					<IconMapPin
-						class={variant === 'widget' ? 'h-4 w-4 shrink-0' : 'text-primary-500 h-4 w-4 shrink-0'}
-						aria-hidden="true"
-					/>
-					<span>{validItems.length > 0 ? resolvedIdlePrompt : resolvedEmptyMessage}</span>
-				</p>
-				<span
+					<span>{selectedItem.ctaLabel || `View ${itemNounSingular}`}</span>
+					{#if selectedItem.external}
+						<IconArrowUpRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+					{:else}
+						<IconArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+					{/if}
+				</a>
+				<button
+					type="button"
 					class={variant === 'widget'
-						? 'widget-inspector-count'
-						: 'text-surface-300 text-xs font-bold tracking-[0.16em] uppercase tabular-nums'}
+						? 'widget-inspector-clear'
+						: 'border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11'}
+					aria-label={`Clear selected ${itemNounSingular}: ${selectedItem.title}`}
+					onclick={() => clearSelection(surfaceMode)}
 				>
-					{validItems.length} mapped {validItems.length === 1 ? itemNounSingular : itemNounPlural}
-				</span>
+					<IconX class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Clear</span>
+				</button>
 			</div>
-		{/if}
+		</div>
+	{:else}
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<p
+				class={variant === 'widget'
+					? 'widget-inspector-idle'
+					: 'text-surface-300 m-0 flex items-center gap-2 text-sm font-medium'}
+			>
+				<IconMapPin
+					class={variant === 'widget' ? 'h-4 w-4 shrink-0' : 'text-primary-500 h-4 w-4 shrink-0'}
+					aria-hidden="true"
+				/>
+				<span>{validItems.length > 0 ? resolvedIdlePrompt : resolvedEmptyMessage}</span>
+			</p>
+			<span
+				class={variant === 'widget'
+					? 'widget-inspector-count'
+					: 'text-surface-300 text-xs font-bold tracking-[0.16em] uppercase tabular-nums'}
+			>
+				{validItems.length} mapped {validItems.length === 1 ? itemNounSingular : itemNounPlural}
+			</span>
+		</div>
 		{#if footerHint}
 			<p
 				class={variant === 'widget'
@@ -538,6 +1235,21 @@
 				{footerHint}
 			</p>
 		{/if}
+	{/if}
+{/snippet}
+
+{#snippet inlineSelectionPanel()}
+	<div
+		bind:this={inlineSheetEl}
+		id={inlineInspectorId}
+		data-map-inspector
+		class={variant === 'widget'
+			? selectedItem
+				? 'widget-map-inspector widget-map-inspector-anchored'
+				: 'widget-map-inspector'
+			: `bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6${selectedItem ? ' inline-inspector-anchored sticky bottom-0 z-[1050]' : ''}`}
+	>
+		{@render selectionPanelContent('inline', inlineInspectorId)}
 	</div>
 {/snippet}
 
@@ -549,12 +1261,12 @@
 		{scrollWheelZoom}
 		center={defaultCenter}
 		zoom={defaultZoom}
-		shellClass={`${variant === 'widget' ? 'is-widget-map ' : ''}${shellClass}`.trim()}
+		{shellClass}
 		{canvasClass}
 		onReady={handleInlineReady}
 	>
 		{#snippet afterCanvas()}
-			{@render selectionPanel(inlineInspectorId)}
+			{@render inlineSelectionPanel()}
 		{/snippet}
 	</AccessibleMapShell>
 {:else}
@@ -564,12 +1276,12 @@
 		{scrollWheelZoom}
 		center={defaultCenter}
 		zoom={defaultZoom}
-		shellClass={`${variant === 'widget' ? 'is-widget-map ' : ''}${shellClass}`.trim()}
+		{shellClass}
 		{canvasClass}
 		onReady={handleInlineReady}
 	>
 		{#snippet afterCanvas()}
-			{@render selectionPanel(inlineInspectorId)}
+			{@render inlineSelectionPanel()}
 		{/snippet}
 	</AccessibleMapShell>
 {/if}
@@ -583,22 +1295,21 @@
 			aria-modal="true"
 			aria-labelledby={modalTitleId}
 			tabindex="-1"
-			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex max-h-[94dvh] w-[min(96vw,84rem)] flex-col border-t-4 p-0"
-			onkeydown={handleDialogKeydown}
+			class="border-primary-500 bg-surface-950 text-surface-50 relative z-10 flex h-[94dvh] max-h-[94dvh] w-[min(96vw,84rem)] flex-col overflow-hidden border-t-4 p-0"
 		>
 			<div
-				class="bg-surface-900 border-surface-800 flex flex-wrap items-center justify-between gap-3 border-b-2 px-5 py-3.5"
+				class="bg-surface-900 border-surface-800 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 px-4 py-2 sm:gap-3 sm:px-5 sm:py-3.5"
 			>
 				<h2
 					id={modalTitleId}
-					class="text-surface-50! m-0 text-xl leading-none font-black uppercase italic"
+					class="text-surface-50! m-0 text-base leading-tight font-black uppercase italic sm:text-xl sm:leading-none"
 				>
 					{expandedTitle}
 				</h2>
 				<button
 					bind:this={modalCloseBtn}
 					type="button"
-					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition"
+					class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-9 cursor-pointer items-center justify-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={closeExpandedModal}
 				>
 					<IconMinimize2 class="h-4 w-4" aria-hidden="true" />
@@ -606,20 +1317,32 @@
 				</button>
 			</div>
 
-			<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+			<div bind:this={modalBodyEl} class="flex min-h-0 flex-1 flex-col overflow-y-auto">
 				<AccessibleMapShell
 					regionLabel={expandedTitle}
 					{cluster}
 					{scrollWheelZoom}
+					cooperativeGestures={modalNeedsScroll}
+					bind:singleFingerPan={modalSingleFingerPan}
 					center={defaultCenter}
 					zoom={defaultZoom}
-					canvasClass="h-[62dvh] min-h-[320px] w-full"
+					shellClass="flex min-h-[160px] flex-1 shrink-0 flex-col overflow-hidden"
+					canvasWrapperClass="flex min-h-0 flex-1 flex-col overflow-hidden"
+					canvasClass="min-h-[160px] w-full flex-1"
 					onReady={handleModalReady}
+				/>
+				<div
+					bind:this={modalSheetEl}
+					id={modalInspectorId}
+					data-map-inspector
+					class={`relative z-10 shrink-0 ${
+						variant === 'widget'
+							? 'widget-map-inspector'
+							: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'
+					}`}
 				>
-					{#snippet afterCanvas()}
-						{@render selectionPanel(modalInspectorId)}
-					{/snippet}
-				</AccessibleMapShell>
+					{@render selectionPanelContent('modal', modalInspectorId)}
+				</div>
 			</div>
 		</div>
 	</div>
@@ -631,6 +1354,19 @@
 		color: var(--widget-text, #0c1526);
 		border-top: 3px solid var(--widget-accent, #0e7490);
 		padding: 0.75rem 0.9rem;
+	}
+
+	.widget-map-inspector-anchored {
+		position: sticky;
+		bottom: 0;
+		z-index: 1050;
+	}
+
+	@media (max-height: 400px) {
+		.inline-inspector-anchored,
+		.widget-map-inspector-anchored {
+			position: static;
+		}
 	}
 
 	.widget-inspector-eyebrow {
@@ -676,6 +1412,7 @@
 		display: inline-flex;
 		min-height: 34px;
 		align-items: center;
+		justify-content: center;
 		gap: 0.35rem;
 		padding: 0.35rem 0.75rem;
 		background: var(--widget-accent, #0e7490);
@@ -696,6 +1433,7 @@
 		display: inline-flex;
 		min-height: 34px;
 		align-items: center;
+		justify-content: center;
 		gap: 0.3rem;
 		padding: 0.35rem 0.65rem;
 		background: transparent;
@@ -705,6 +1443,20 @@
 		font-weight: 700;
 		text-transform: uppercase;
 		cursor: pointer;
+	}
+
+	.widget-inspector-cta:focus-visible,
+	.widget-inspector-clear:focus-visible {
+		outline: 3px solid var(--widget-accent, #0e7490);
+		outline-offset: 2px;
+	}
+
+	@media (pointer: coarse) {
+		.widget-inspector-cta,
+		.widget-inspector-clear {
+			min-height: 44px;
+			min-width: 44px;
+		}
 	}
 
 	.widget-inspector-idle {

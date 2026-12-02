@@ -123,6 +123,7 @@ export function hasServerRideFilterParams(searchParamsInput) {
 	const country = safeTrim(sp.get('country'));
 	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
 	const city = safeTrim(sp.get('city'));
+	const scope = safeTrim(sp.get('scope')).toLowerCase();
 	return Boolean(
 		q ||
 		(difficulty && difficulty.toLowerCase() !== 'all') ||
@@ -130,7 +131,8 @@ export function hasServerRideFilterParams(searchParamsInput) {
 		hostGroupId ||
 		country ||
 		stateRegion ||
-		city
+		city ||
+		scope === 'global'
 	);
 }
 
@@ -151,6 +153,7 @@ export function buildRideApiSearchParams(searchParamsInput) {
 	const country = safeTrim(sp.get('country')).toUpperCase();
 	const stateRegion = safeTrim(sp.get('state_region') ?? sp.get('region'));
 	const city = safeTrim(sp.get('city'));
+	const scope = safeTrim(sp.get('scope')).toLowerCase();
 
 	if (q) out.set('search', q);
 	if (difficulty && difficulty.toLowerCase() !== 'all') out.set('difficulty', difficulty);
@@ -159,6 +162,7 @@ export function buildRideApiSearchParams(searchParamsInput) {
 	if (country) out.set('country', country);
 	if (stateRegion) out.set('state_region', stateRegion);
 	if (city) out.set('city', city);
+	if (scope === 'global') out.set('scope', 'global');
 	return out;
 }
 
@@ -187,6 +191,8 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
 	const country = safeTrim(sp.get('country')).toUpperCase();
 	const state_region = safeTrim(sp.get('state_region') ?? sp.get('region'));
 	const city = safeTrim(sp.get('city'));
+	const rawScope = safeTrim(sp.get('scope')).toLowerCase();
+	const scope = rawScope === 'global' ? 'global' : '';
 	const rawSort = safeTrim(sp.get('sort')).toLowerCase();
 	const sort = VALID_RIDE_SORTS.has(rawSort) ? rawSort : '';
 	const view = normalizeDirectoryView(sp.get('view'), 'list');
@@ -201,6 +207,7 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
 		country,
 		state_region,
 		city,
+		scope,
 		sort,
 		view,
 		page,
@@ -221,6 +228,7 @@ export function parseRideUrlState(searchParamsInput, { difficultyOptions = [] } 
  *   state_region?: string;
  *   stateRegion?: string;
  *   city?: string;
+ *   scope?: string;
  *   sort?: string;
  *   view?: string;
  *   page?: number;
@@ -241,6 +249,7 @@ export function applyRideUrlState(
 		state_region = '',
 		stateRegion = '',
 		city = '',
+		scope = '',
 		sort = '',
 		view = 'list',
 		page = 1,
@@ -287,6 +296,9 @@ export function applyRideUrlState(
 	const trimmedCity = safeTrim(city);
 	if (trimmedCity) sp.set('city', trimmedCity);
 	else sp.delete('city');
+
+	if (safeTrim(scope).toLowerCase() === 'global') sp.set('scope', 'global');
+	else sp.delete('scope');
 
 	const normalizedSort = safeTrim(sort).toLowerCase();
 	if (normalizedSort && normalizedSort !== 'proximity' && VALID_RIDE_SORTS.has(normalizedSort)) {
