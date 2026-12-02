@@ -169,9 +169,16 @@ export function deriveMicrositeCapabilities(site = {}) {
 		rawWebsiteHref && !(isTbagSite && isTbagLegacyUrl(rawWebsiteHref)) ? rawWebsiteHref : '';
 	const contactLinks = normalizeContactLinksList(s.contactLinks, group, { isTbagSite });
 	const groupSlug = cleanText(group.slug);
-	const groupProfileHref = groupSlug ? `/groups/${encodeURIComponent(groupSlug)}` : '/groups';
+	const isGroupPublished = group.is_published !== false;
+	const groupProfileHref = groupSlug
+		? isGroupPublished
+			? `/groups/${encodeURIComponent(groupSlug)}`
+			: ''
+		: '/groups';
 	const hasContactLinks = contactLinks.length > 0;
-	const hasContact = Boolean(hasContactLinks || externalWebsiteUrl || groupSlug);
+	const hasContact = Boolean(
+		hasContactLinks || externalWebsiteUrl || (groupSlug && isGroupPublished)
+	);
 
 	const pages = Array.isArray(siteConfig.site_pages) ? siteConfig.site_pages : [];
 	const homePage = pages.find((page) => page?.is_home) || pages[0] || null;

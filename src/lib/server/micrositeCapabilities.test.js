@@ -365,3 +365,42 @@ test('deriveMicrositeCapabilities enables Request Membership CTA and /join routi
 	);
 	assert.equal(joinHref, '/canyonvelo/join#membership');
 });
+
+test('deriveMicrositeCapabilities omits groupProfileHref when group.is_published is false', () => {
+	const unpublishedCapabilities = deriveMicrositeCapabilities({
+		group: {
+			slug: 'unpublished-club',
+			name: 'Unpublished Club',
+			is_published: false
+		},
+		siteConfig: {},
+		trust: { isClaimed: true, ownerCount: 1 }
+	});
+	assert.equal(unpublishedCapabilities.groupProfileHref, '');
+	assert.equal(unpublishedCapabilities.hasContact, false);
+
+	const unpublishedWithEmailCapabilities = deriveMicrositeCapabilities({
+		group: {
+			slug: 'unpublished-club',
+			name: 'Unpublished Club',
+			is_published: false,
+			public_contact_email: 'hello@example.org'
+		},
+		siteConfig: {},
+		trust: { isClaimed: true, ownerCount: 1 }
+	});
+	assert.equal(unpublishedWithEmailCapabilities.groupProfileHref, '');
+	assert.equal(unpublishedWithEmailCapabilities.hasContact, true);
+
+	const publishedCapabilities = deriveMicrositeCapabilities({
+		group: {
+			slug: 'published-club',
+			name: 'Published Club',
+			is_published: true
+		},
+		siteConfig: {},
+		trust: { isClaimed: true, ownerCount: 1 }
+	});
+	assert.equal(publishedCapabilities.groupProfileHref, '/groups/published-club');
+	assert.equal(publishedCapabilities.hasContact, true);
+});

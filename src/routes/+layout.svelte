@@ -10,7 +10,16 @@
 	import { loadThemeStyles } from '#lib/themeLoader';
 	import { refreshPageData } from '#lib/client/navigation';
 	import { syncServerSession } from '#lib/security/session';
-	import { extractMembershipReturnGroupSlug } from '#lib/groups/membershipHandoff';
+	import {
+		clearMembershipAutoJoinHandoff,
+		clearMembershipHandoff,
+		extractMembershipReturnGroupSlug,
+		extractMembershipSlugFromPath,
+		hasMembershipAutoJoinParam,
+		parseMembershipHandoffParams,
+		stashMembershipAutoJoinHandoff,
+		stashMembershipContactHandoff
+	} from '#lib/groups/membershipHandoff';
 	import {
 		isSafeInternalPath,
 		resolveRegisteredLoginMembershipContact,
@@ -593,64 +602,103 @@
 		mobileLoginTurnstile?.clearError();
 		desktopLoginTurnstile?.clearError();
 		const intent = activeLoginIntent;
-		await turnstileControl.submit({
-			validate: () => {
-				void initSession();
-				if (honeypot.trim()) {
-					error = 'Invalid submission.';
-					return false;
-				}
-				if (!emailValid) {
-					error = 'Enter a valid email address.';
-					return false;
-				}
-				return true;
-			},
-			onSubmit: async (turnstileToken) => {
-				try {
-					let rt = '/';
-					let membershipContact = null;
-					if (typeof window !== 'undefined') {
-						const currentUrl = new URL(window.location.href);
-						const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname, { email });
-						const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
-						rt =
-							currentUrl.searchParams.get('auth') === 'required' &&
-							isSafeInternalPath(requestedReturnTo)
-								? requestedReturnTo
-								: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
-						const effectiveReturnTo = intent?.returnTo ?? rt;
-						const activeGroupSlug = extractMembershipReturnGroupSlug(currentUrl.pathname);
-						const targetGroupSlug = extractMembershipReturnGroupSlug(effectiveReturnTo);
-						if (activeGroupSlug && activeGroupSlug === targetGroupSlug) {
-							membershipContact = resolveRegisteredLoginMembershipContact(currentUrl.pathname, {
+		let loginSucceeded = false;
+		let targetMembershipSlug = extractMembershipSlugFromPath(
+			intent?.returnTo || page?.url?.pathname || ''
+		);
+		try {
+			await turnstileControl.submit({
+				validate: () => {
+					void initSession();
+					if (honeypot.trim()) {
+						error = 'Invalid submission.';
+						return false;
+					}
+					if (!emailValid) {
+						error = 'Enter a valid email address.';
+						return false;
+					}
+					return true;
+				},
+				onSubmit: async (turnstileToken) => {
+					try {
+						let rt = '/';
+						let activeGroupSlug = '';
+						let membershipContact = null;
+						if (typeof window !== 'undefined') {
+							const currentUrl = new URL(window.location.href);
+							const customReturnTo = resolveRegisteredLoginReturnPath(currentUrl.pathname, {
 								email
 							});
+							const requestedReturnTo = currentUrl.searchParams.get('returnTo') || '';
+							rt =
+								currentUrl.searchParams.get('auth') === 'required' &&
+								isSafeInternalPath(requestedReturnTo)
+									? requestedReturnTo
+									: customReturnTo || currentUrl.pathname + currentUrl.search + currentUrl.hash;
+							const effectiveReturnTo = intent?.returnTo ?? rt;
+							activeGroupSlug = extractMembershipReturnGroupSlug(currentUrl.pathname);
+							targetMembershipSlug =
+								extractMembershipReturnGroupSlug(effectiveReturnTo) ||
+								extractMembershipSlugFromPath(effectiveReturnTo) ||
+								targetMembershipSlug;
+							if (activeGroupSlug && activeGroupSlug === targetMembershipSlug) {
+								membershipContact = resolveRegisteredLoginMembershipContact(currentUrl.pathname, {
+									email
+								});
+							}
 						}
+						const finalReturnTo = intent?.returnTo ?? rt;
+						targetMembershipSlug =
+							extractMembershipSlugFromPath(finalReturnTo) || targetMembershipSlug;
+						const res = await fetch('/api/v1/auth/login', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								email,
+								createProfile: true,
+								returnTo: finalReturnTo,
+								...(membershipContact ? { membershipContact } : {}),
+								honeypot,
+								turnstileToken
+							})
+						});
+						if (!res.ok) {
+							const j = await res.json().catch(() => ({}));
+							throw new Error(j.error || 'Failed to send magic link');
+						}
+						if (activeGroupSlug && activeGroupSlug === targetMembershipSlug) {
+							if (membershipContact) {
+								stashMembershipContactHandoff(targetMembershipSlug, {
+									...membershipContact,
+									authEmail: email
+								});
+							}
+							if (hasMembershipAutoJoinParam(finalReturnTo)) {
+								const parsedHandoff = parseMembershipHandoffParams(finalReturnTo);
+								if (parsedHandoff.tier) {
+									stashMembershipAutoJoinHandoff(targetMembershipSlug, {
+										tierId: parsedHandoff.tier,
+										email
+									});
+								}
+							} else {
+								clearMembershipAutoJoinHandoff(targetMembershipSlug);
+							}
+						}
+						loginSucceeded = true;
+						success = `We sent a login link to ${email}.`;
+						honeypot = '';
+					} catch (err) {
+						error = err.message || 'Login failed.';
 					}
-					const res = await fetch('/api/v1/auth/login', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							email,
-							createProfile: true,
-							returnTo: intent?.returnTo ?? rt,
-							...(membershipContact ? { membershipContact } : {}),
-							honeypot,
-							turnstileToken
-						})
-					});
-					if (!res.ok) {
-						const j = await res.json().catch(() => ({}));
-						throw new Error(j.error || 'Failed to send magic link');
-					}
-					success = `We sent a login link to ${email}.`;
-					honeypot = '';
-				} catch (err) {
-					error = err.message || 'Login failed.';
 				}
+			});
+		} finally {
+			if (!loginSucceeded && targetMembershipSlug) {
+				clearMembershipHandoff(targetMembershipSlug);
 			}
-		});
+		}
 	}
 
 	async function doLogout() {

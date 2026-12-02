@@ -7,17 +7,27 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
 	buildMembershipReturnPath,
+	canAutoJoinFreeMembershipTier,
+	clearMembershipAutoJoinHandoff,
+	clearMembershipHandoff,
+	consumeMembershipAutoJoinHandoff,
 	consumeMembershipContactHandoff,
 	extractMembershipReturnGroupSlug,
+	extractMembershipSlugFromPath,
+	hasMembershipAutoJoinParam,
+	isFreeOrOneTimeMembershipTier,
 	MEMBERSHIP_CONTACT_HANDOFF_TTL_MS,
 	MEMBERSHIP_HANDOFF_QUERY_PARAM,
 	normalizeMembershipManageViewParam,
 	parseMembershipHandoffParams,
 	resolveInitialMembershipManageView,
 	resolveRestoredMembershipContact,
+	stashMembershipAutoJoinHandoff,
 	stashMembershipContactHandoff,
-	stripMembershipHandoffTokenFromPath
+	stripMembershipHandoffTokenFromPath,
+	submitMembershipMagicLinkHandoff
 } from '../groups/membershipHandoff.js';
+import { renderMarkdown } from '../markdown.js';
 import {
 	isSafeInternalPath,
 	registerLoginReturnPathBuilder,
@@ -1923,4 +1933,471 @@ test('membership handoff, login, confirm, and program routes enforce private, no
 		'/[siteSlug]/join'
 	);
 	assert.equal(hostMicrositeJoinRes.headers.get('cache-control'), 'private, no-store');
+});
+
+test('free public tier auto_join helpers, return-path sealing, and hashed same-browser auto-join handoff avoid plaintext PII in localStorage', () => {
+	const publicProgram = { enabled: true, access_mode: 'public', contribution_mode: 'donation' };
+	const privateProgram = {
+		enabled: true,
+		access_mode: 'private_request',
+		contribution_mode: 'donation'
+	};
+	const paidProgram = { enabled: true, access_mode: 'public', contribution_mode: 'paid' };
+
+	assert.equal(
+		canAutoJoinFreeMembershipTier(publicProgram, {
+			id: 'tier-free',
+			is_active: true,
+			amount_cents: 0
+		}),
+		true
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(publicProgram, {
+			id: 'tier-free-split',
+			is_active: true,
+			monthly_amount_cents: 0,
+			annual_amount_cents: 0
+		}),
+		true
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(publicProgram, {
+			id: 'tier-one-time-free',
+			is_active: true,
+			billing_type: 'one_time',
+			amount_cents: null,
+			monthly_amount_cents: null,
+			annual_amount_cents: null
+		}),
+		true
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(privateProgram, {
+			id: 'tier-private-free',
+			is_active: true,
+			amount_cents: 0
+		}),
+		false
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(paidProgram, {
+			id: 'tier-paid-program-free',
+			is_active: true,
+			amount_cents: 0
+		}),
+		false
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(publicProgram, {
+			id: 'tier-paid',
+			is_active: true,
+			amount_cents: 2500,
+			annual_amount_cents: 2500
+		}),
+		false
+	);
+	assert.equal(
+		canAutoJoinFreeMembershipTier(publicProgram, {
+			id: 'tier-inactive',
+			is_active: false,
+			amount_cents: 0
+		}),
+		false
+	);
+
+	assert.equal(
+		isFreeOrOneTimeMembershipTier({ billing_type: 'one_time', amount_cents: null }),
+		true
+	);
+	assert.equal(isFreeOrOneTimeMembershipTier({ billing_type: 'recurring', amount_cents: 0 }), true);
+	assert.equal(
+		isFreeOrOneTimeMembershipTier({
+			billing_type: 'recurring',
+			amount_cents: 2500,
+			monthly_amount_cents: 2500
+		}),
+		false
+	);
+
+	const autoJoinReturnPath = buildMembershipReturnPath({
+		slug: 'tempe-bicycle-action-group',
+		tierId: 'tier-free',
+		billingInterval: 'month',
+		autoJoin: true
+	});
+	assert.equal(
+		autoJoinReturnPath,
+		'/groups/tempe-bicycle-action-group/membership?tier=tier-free&interval=month&auto_join=1'
+	);
+	assert.equal(hasMembershipAutoJoinParam(autoJoinReturnPath), true);
+	assert.equal(extractMembershipSlugFromPath(autoJoinReturnPath), 'tempe-bicycle-action-group');
+	assert.equal(
+		extractMembershipSlugFromPath(autoJoinReturnPath),
+		extractMembershipReturnGroupSlug(autoJoinReturnPath)
+	);
+	assert.deepEqual(
+		parseMembershipHandoffParams(new URL(`https://3fp.org${autoJoinReturnPath}`).searchParams),
+		{
+			tier: 'tier-free',
+			interval: 'month',
+			amount: '',
+			auto_join: true
+		}
+	);
+
+	const sealedAutoJoinPath = sanitizeAndSealMembershipReturnPath({
+		returnPath: autoJoinReturnPath,
+		requestOrigin: 'https://3fp.org',
+		authEmail: 'jordan@example.org',
+		contact: {
+			full_name: 'Jordan Rider',
+			email: 'jordan@example.org',
+			phone: '480-555-0199'
+		},
+		env: {
+			SOCIAL_TOKEN_ENCRYPTION_KEY: 'unit-test-social-key'
+		}
+	});
+	assert.equal(hasMembershipAutoJoinParam(sealedAutoJoinPath), true);
+	assert.equal(
+		stripMembershipHandoffTokenFromPath(sealedAutoJoinPath),
+		'/groups/tempe-bicycle-action-group/membership?tier=tier-free&interval=month&auto_join=1'
+	);
+
+	const createMemoryStorage = () => {
+		const map = new Map();
+		return {
+			get length() {
+				return map.size;
+			},
+			key: (/** @type {number} */ idx) => Array.from(map.keys())[idx] ?? null,
+			getItem: (/** @type {string} */ k) => (map.has(k) ? map.get(k) : null),
+			setItem: (/** @type {string} */ k, /** @type {string} */ v) => map.set(k, String(v)),
+			removeItem: (/** @type {string} */ k) => map.delete(k)
+		};
+	};
+
+	const previousWindow = globalThis.window;
+	try {
+		const sessionStorage = createMemoryStorage();
+		const localStorage = createMemoryStorage();
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: { sessionStorage, localStorage }
+		});
+
+		const now = 1_710_000_000_000;
+		assert.equal(
+			stashMembershipAutoJoinHandoff(
+				'tempe-bicycle-action-group',
+				{ tierId: 'tier-free', email: 'Jordan@Example.org' },
+				{ now }
+			),
+			true
+		);
+
+		const rawAutoJoinRecord = localStorage.getItem(
+			'3fp:membership_handoff_auto_join:tempe-bicycle-action-group'
+		);
+		assert.ok(rawAutoJoinRecord);
+		assert.equal(rawAutoJoinRecord.toLowerCase().includes('jordan'), false);
+		assert.equal(rawAutoJoinRecord.toLowerCase().includes('example.org'), false);
+		const parsedRecord = JSON.parse(rawAutoJoinRecord);
+		assert.match(parsedRecord.email_digest, /^sha256:[0-9a-f]{64}$/);
+
+		// Mismatched email without clearOnMismatch leaves record intact; clearOnMismatch purges it
+		assert.equal(
+			consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+				now: now + 1_000,
+				expectedEmail: 'other@example.org',
+				consume: false
+			}),
+			null
+		);
+		assert.deepEqual(
+			consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+				now: now + 2_000,
+				expectedEmail: 'JORDAN@example.org'
+			}),
+			{
+				tier_id: 'tier-free',
+				email: 'jordan@example.org'
+			}
+		);
+		assert.equal(localStorage.length, 0);
+		assert.equal(sessionStorage.length, 0);
+
+		stashMembershipAutoJoinHandoff(
+			'tempe-bicycle-action-group',
+			{ tierId: 'tier-free', email: 'jordan@example.org' },
+			{ now }
+		);
+		assert.equal(
+			consumeMembershipAutoJoinHandoff('tempe-bicycle-action-group', {
+				now: now + 1_000,
+				expectedEmail: 'intruder@example.org',
+				clearOnMismatch: true
+			}),
+			null
+		);
+		assert.equal(localStorage.length, 0);
+		assert.equal(sessionStorage.length, 0);
+	} finally {
+		if (previousWindow === undefined) {
+			delete (/** @type {any} */ (globalThis).window);
+		} else {
+			Object.defineProperty(globalThis, 'window', {
+				configurable: true,
+				writable: true,
+				value: previousWindow
+			});
+		}
+	}
+});
+
+test('submitMembershipMagicLinkHandoff seals cross-tab server handoff, disposes failed requests, and never writes contact PII to localStorage', async () => {
+	const createMemoryStorage = () => {
+		const map = new Map();
+		return {
+			dumpValues: () => Array.from(map.values()).join('\n'),
+			get length() {
+				return map.size;
+			},
+			clear: () => {
+				map.clear();
+			},
+			key: (/** @type {number} */ idx) => Array.from(map.keys())[idx] ?? null,
+			getItem: (/** @type {string} */ k) => (map.has(k) ? map.get(k) : null),
+			setItem: (/** @type {string} */ k, /** @type {string} */ v) => {
+				map.set(k, String(v));
+			},
+			removeItem: (/** @type {string} */ k) => {
+				map.delete(k);
+			}
+		};
+	};
+
+	const previousWindow = globalThis.window;
+	try {
+		const tabASession = createMemoryStorage();
+		const sharedBrowserLocal = createMemoryStorage();
+		Object.defineProperty(globalThis, 'window', {
+			configurable: true,
+			writable: true,
+			value: { sessionStorage: tabASession, localStorage: sharedBrowserLocal }
+		});
+
+		const now = 1_710_000_000_000;
+		const slug = 'tempe-bicycle-action-group';
+
+		// Seed stale state and confirm HTTP 400 failure disposes everything cleanly
+		stashMembershipContactHandoff(
+			slug,
+			{ full_name: 'Stale Name', email: 'stale@example.org', phone: '555-0100' },
+			{ now }
+		);
+		stashMembershipAutoJoinHandoff(
+			slug,
+			{ tierId: 'tier-stale', email: 'stale@example.org' },
+			{ now }
+		);
+
+		const failedResult = await submitMembershipMagicLinkHandoff({
+			slug,
+			contact: { full_name: 'Jordan Rider', email: 'jordan@example.org', phone: '480-555-0199' },
+			tierId: 'tier-free',
+			billingInterval: 'month',
+			autoJoin: true,
+			now,
+			fetchImpl: async () =>
+				new Response(JSON.stringify({ error: 'Invalid Turnstile challenge.' }), {
+					status: 400,
+					headers: { 'Content-Type': 'application/json' }
+				})
+		});
+		assert.equal(failedResult.ok, false);
+		assert.equal(failedResult.error, 'Invalid Turnstile challenge.');
+		assert.equal(tabASession.length, 0);
+		assert.equal(sharedBrowserLocal.length, 0);
+
+		// Seed stale state and confirm network failure also disposes everything cleanly
+		stashMembershipAutoJoinHandoff(
+			slug,
+			{ tierId: 'tier-stale', email: 'stale@example.org' },
+			{ now }
+		);
+		const networkErrorResult = await submitMembershipMagicLinkHandoff({
+			slug,
+			contact: { full_name: 'Jordan Rider', email: 'jordan@example.org', phone: '480-555-0199' },
+			tierId: 'tier-free',
+			billingInterval: 'month',
+			autoJoin: true,
+			now,
+			fetchImpl: async () => {
+				throw new Error('Network unreachable');
+			}
+		});
+		assert.equal(networkErrorResult.ok, false);
+		assert.equal(tabASession.length, 0);
+		assert.equal(sharedBrowserLocal.length, 0);
+
+		// Successful submission sends membershipContact to /api/v1/auth/login so server seals mh1.*
+		/** @type {any} */
+		let capturedRequestBody = null;
+		const okResult = await submitMembershipMagicLinkHandoff({
+			slug,
+			contact: {
+				full_name: 'Jordan Rider',
+				email: '  Jordan@Example.org ',
+				phone: '480-555-0199'
+			},
+			tierId: 'tier-free',
+			billingInterval: 'month',
+			autoJoin: true,
+			now,
+			fetchImpl: async (_url, init) => {
+				capturedRequestBody = JSON.parse(String(init?.body || '{}'));
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+		});
+		assert.equal(okResult.ok, true);
+		assert.deepEqual(capturedRequestBody, {
+			email: 'jordan@example.org',
+			createProfile: true,
+			returnTo:
+				'/groups/tempe-bicycle-action-group/membership?tier=tier-free&interval=month&auto_join=1',
+			membershipContact: {
+				full_name: 'Jordan Rider',
+				email: 'jordan@example.org',
+				phone: '480-555-0199'
+			},
+			honeypot: '',
+			turnstileToken: ''
+		});
+
+		// Verify origin-wide localStorage contains ZERO plaintext PII
+		const localDump = sharedBrowserLocal.dumpValues();
+		assert.equal(localDump.includes('Jordan'), false);
+		assert.equal(localDump.includes('jordan@example.org'), false);
+		assert.equal(localDump.includes('480-555-0199'), false);
+
+		// Server seals mh1.* token into magic-link return_to
+		const testEnv = { SOCIAL_TOKEN_ENCRYPTION_KEY: 'unit-test-social-key' };
+		const sealedReturnTo = sanitizeAndSealMembershipReturnPath({
+			returnPath: capturedRequestBody.returnTo,
+			requestOrigin: 'https://3fp.org',
+			authEmail: capturedRequestBody.email,
+			contact: capturedRequestBody.membershipContact,
+			now,
+			env: testEnv
+		});
+		const sealedUrl = new URL(sealedReturnTo, 'https://3fp.org');
+		const mh1Token = sealedUrl.searchParams.get(MEMBERSHIP_HANDOFF_QUERY_PARAM);
+		assert.ok(mh1Token && mh1Token.startsWith('mh1.'));
+
+		// Tab B in SAME browser (fresh sessionStorage, shared localStorage):
+		// server mh1.* restores contact AND localStorage email_digest authorizes auto_join
+		const tabBSession = createMemoryStorage();
+		window.sessionStorage = tabBSession;
+		const tabBServerContact = resolveMembershipViewerContactState({
+			groupSlug: slug,
+			user: { id: 'user-jordan', email: 'jordan@example.org' },
+			handoffToken: mh1Token,
+			now: now + 5_000,
+			env: testEnv
+		});
+		assert.deepEqual(tabBServerContact.handoffContact, {
+			full_name: 'Jordan Rider',
+			email: 'jordan@example.org',
+			phone: '480-555-0199'
+		});
+		assert.deepEqual(
+			consumeMembershipAutoJoinHandoff(slug, {
+				now: now + 5_000,
+				expectedEmail: 'jordan@example.org',
+				clearOnMismatch: true
+			}),
+			{
+				tier_id: 'tier-free',
+				email: 'jordan@example.org'
+			}
+		);
+
+		// Separate browser/device (fresh sessionStorage AND fresh localStorage):
+		// server mh1.* still restores contact for verified email, while forged/cross-device auto_join stays blocked
+		window.sessionStorage = createMemoryStorage();
+		window.localStorage = createMemoryStorage();
+		assert.equal(
+			consumeMembershipAutoJoinHandoff(slug, {
+				now: now + 5_000,
+				expectedEmail: 'jordan@example.org',
+				clearOnMismatch: true
+			}),
+			null
+		);
+
+		// Explicit clearMembershipHandoff purges remaining Tab A sessionStorage too
+		window.sessionStorage = tabASession;
+		window.localStorage = sharedBrowserLocal;
+		clearMembershipHandoff(slug);
+		assert.equal(tabASession.length, 0);
+		assert.equal(sharedBrowserLocal.length, 0);
+	} finally {
+		if (previousWindow === undefined) {
+			delete (/** @type {any} */ (globalThis).window);
+		} else {
+			Object.defineProperty(globalThis, 'window', {
+				configurable: true,
+				writable: true,
+				value: previousWindow
+			});
+		}
+	}
+});
+
+test('membership policy markdown sanitizes HTML and coordinated membership, microsite join, and root login sources preserve invariants', () => {
+	const renderedPolicy = renderMarkdown(
+		'### Club Code\n\n- Wear a helmet\n- Respect the [trail rules](https://3fp.org/rules)\n\n<script>alert(1)</script>'
+	);
+	assert.equal(renderedPolicy.includes('<h3>Club Code</h3>'), true);
+	assert.equal(renderedPolicy.includes('<li>Wear a helmet</li>'), true);
+	assert.equal(renderedPolicy.includes('href="https://3fp.org/rules"'), true);
+	assert.equal(renderedPolicy.includes('<script>'), false);
+	assert.equal(renderMarkdown(''), '');
+
+	const publicMembershipPage = fs.readFileSync(
+		path.resolve('src/routes/groups/[slug]/membership/+page.svelte'),
+		'utf8'
+	);
+	assert.equal(publicMembershipPage.includes('preset-tonal-'), false);
+	assert.equal(publicMembershipPage.includes('Apply for Membership'), false);
+	assert.equal(publicMembershipPage.includes('Email Magic Link to Apply'), false);
+	assert.equal(
+		publicMembershipPage.includes('if (!slug || !currentUserId || !currentUserEmail) return;'),
+		true
+	);
+	assert.equal(publicMembershipPage.includes('{ consume: false }'), false);
+	assert.equal(publicMembershipPage.includes('{@html policyHtml}'), true);
+	assert.equal(publicMembershipPage.includes('consumeMembershipAutoJoinHandoff'), true);
+	assert.equal(publicMembershipPage.includes('submitMembershipMagicLinkHandoff'), true);
+	assert.equal(publicMembershipPage.includes('clearMembershipHandoff'), true);
+
+	const micrositeJoinPage = fs.readFileSync(
+		path.resolve('src/routes/[siteSlug]/join/+page.svelte'),
+		'utf8'
+	);
+	assert.equal(micrositeJoinPage.includes('let selectedTierId = $state(\n\t\tuntrack('), true);
+	assert.equal(micrositeJoinPage.includes('{@html policyHtml}'), true);
+	assert.equal(micrositeJoinPage.includes('{#if capabilities.groupProfileHref}'), true);
+	assert.equal(micrositeJoinPage.includes('isPrivateMembership'), true);
+
+	const rootLayout = fs.readFileSync(path.resolve('src/routes/+layout.svelte'), 'utf8');
+	assert.equal(rootLayout.includes('resolveRegisteredLoginMembershipContact'), true);
+	assert.equal(rootLayout.includes('stashMembershipAutoJoinHandoff'), true);
+	assert.equal(rootLayout.includes('clearMembershipHandoff'), true);
 });

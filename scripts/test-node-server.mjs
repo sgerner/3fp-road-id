@@ -798,6 +798,7 @@ try {
 	const anonSsrHtml = await anonSsrRes.text();
 	assert.equal(anonSsrHtml.includes('Canyon Club Rider'), true);
 	assert.equal(anonSsrHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'), false);
+	assert.equal(anonSsrHtml.includes('data-testid="membership-policy-section"'), false);
 	assert.equal(anonSsrHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
 
 	const anonDataJsonRes = await fetch(
@@ -824,6 +825,7 @@ try {
 		anonMicrositeJoinHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
 		false
 	);
+	assert.equal(anonMicrositeJoinHtml.includes('data-testid="microsite-membership-policy"'), false);
 	assert.equal(anonMicrositeJoinHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), false);
 
 	// 2b. Cross-tab magic-link flow: Tab A requests login on Instance A -> Tab B confirms session
@@ -931,6 +933,11 @@ try {
 	const authedIntakeHtml = await authedIntakeSsrRes.text();
 	assert.equal(authedIntakeHtml.includes('Jordan Canyon Applicant'), true);
 	assert.equal(authedIntakeHtml.includes('555-818-2026'), true);
+	assert.equal(authedIntakeHtml.includes('data-testid="membership-policy-section"'), true);
+	assert.equal(
+		authedIntakeHtml.includes('CONFIDENTIAL_BYLAWS_MARKER_DO_NOT_EXPOSE_ANONYMOUSLY'),
+		true
+	);
 	assert.equal(authedIntakeHtml.includes('SECRET_INTAKE_QUESTION_USAC_LICENSE'), true);
 
 	const authedDataJsonRes = await fetch(
