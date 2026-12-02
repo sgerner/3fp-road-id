@@ -17,10 +17,15 @@ import {
  *
  * @param {{ access_token?: string | null } | null | undefined} session
  * @param {typeof fetch} [fetchImpl]
+ * @param {{ broadcast?: boolean }} [options]
  * @returns {Promise<import('./sessionReconciliation.js').SessionSyncResult>}
  */
-export async function syncServerSessionWithStatus(session, fetchImpl = globalThis.fetch) {
-	return syncServerSessionRequest(session, fetchImpl, browser);
+export async function syncServerSessionWithStatus(
+	session,
+	fetchImpl = globalThis.fetch,
+	options = undefined
+) {
+	return syncServerSessionRequest(session, fetchImpl, browser, options);
 }
 
 /**
@@ -30,10 +35,15 @@ export async function syncServerSessionWithStatus(session, fetchImpl = globalThi
  *
  * @param {{ access_token?: string | null } | null | undefined} session
  * @param {typeof fetch} [fetchImpl]
+ * @param {{ broadcast?: boolean }} [options]
  * @returns {Promise<boolean>}
  */
-export async function syncServerSession(session, fetchImpl = globalThis.fetch) {
-	const result = await syncServerSessionRequest(session, fetchImpl, browser);
+export async function syncServerSession(
+	session,
+	fetchImpl = globalThis.fetch,
+	options = undefined
+) {
+	const result = await syncServerSessionRequest(session, fetchImpl, browser, options);
 	return result.ok;
 }
 

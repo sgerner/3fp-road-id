@@ -424,8 +424,12 @@
 		return supabaseClient;
 	}
 
-	async function syncSessionCookie(session) {
-		const result = await syncServerSessionWithStatus(session);
+	/**
+	 * @param {{ access_token?: string | null } | null | undefined} session
+	 * @param {{ broadcast?: boolean }} [options]
+	 */
+	async function syncSessionCookie(session, options = undefined) {
+		const result = await syncServerSessionWithStatus(session, undefined, options);
 		if (session && !result.ok && result.outcome !== 'skipped') {
 			console.warn(
 				result.outcome === 'rejected'
@@ -464,6 +468,9 @@
 
 	let isLoggingOut = false;
 	let isClearingRejectedSession = false;
+	let signOutEpoch = 0;
+	let hasAuthenticatedSinceSignOut = Boolean(initialUser?.id);
+	let lastExternalSignOutCompletedAt = 0;
 	/** @type {{ userId: string; promise: Promise<void> } | null} */
 	let inFlightAuxLoad = null;
 
@@ -519,7 +526,7 @@
 			await client.auth
 				.signOut({ scope: 'local' })
 				.catch(() => client.auth.signOut().catch(() => {}));
-			await syncSessionCookie(null);
+			await syncSessionCookie(null, { broadcast: false });
 			if (hasServerAuthenticatedState()) {
 				await refreshPageData();
 			}
@@ -529,6 +536,7 @@
 	}
 
 	async function reconcileAuthenticatedSession(session, client, options = {}) {
+		const epochAtStart = signOutEpoch;
 		if (isMicrositeRoute || isLoggingOut) {
 			return {
 				status: 'cancelled',
@@ -540,11 +548,25 @@
 		}
 		showUserMenu = false;
 		const result = await sessionReconciler.reconcile(session, options);
-		if (result.status === 'cancelled' || result.status === 'unauthenticated' || isLoggingOut) {
+		if (
+			result.status === 'cancelled' ||
+			result.status === 'unauthenticated' ||
+			isLoggingOut ||
+			epochAtStart !== signOutEpoch
+		) {
 			return result;
 		}
 		if (result.status === 'rejected') {
 			const { session: latestSession, transientError } = await readActiveBrowserSession(client);
+			if (isLoggingOut || epochAtStart !== signOutEpoch) {
+				return {
+					status: 'cancelled',
+					synced: false,
+					didRedirect: false,
+					didRefresh: false,
+					target: ''
+				};
+			}
 			const rejectedToken =
 				typeof session?.access_token === 'string' ? session.access_token.trim() : '';
 			const latestToken =
@@ -554,6 +576,10 @@
 			}
 			if (transientError) {
 				user = session?.user || user || null;
+				if (user?.id) {
+					hasAuthenticatedSinceSignOut = true;
+					lastExternalSignOutCompletedAt = 0;
+				}
 				showLogin = false;
 				sessionReconciler.scheduleTransientRetry({
 					userId: session?.user?.id ?? user?.id ?? null,
@@ -571,6 +597,10 @@
 			return result;
 		}
 		user = session?.user || null;
+		if (user?.id) {
+			hasAuthenticatedSinceSignOut = true;
+			lastExternalSignOutCompletedAt = 0;
+		}
 		showLogin = false;
 		if (result.synced) {
 			await loadAuthenticatedHeaderState(user);
@@ -606,10 +636,13 @@
 	async function retryTransientSessionSync(isScheduledRetry = false) {
 		if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
 		if (!sessionReconciler.needsRetry()) return;
+		const epochAtStart = signOutEpoch;
 		const client = await ensureAuthSubscription();
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		const { session: activeSession, transientError } = await readActiveBrowserSession(client, {
 			clearTransientRefreshCooldown: true
 		});
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		if (transientError) {
 			sessionReconciler.scheduleTransientRetry({
 				userId: user?.id ?? null,
@@ -639,18 +672,26 @@
 
 	function handleExternalSignOut() {
 		if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
-		beginServerSessionSignOut();
+		const hadLocalOrServerAuth =
+			hasAuthenticatedSinceSignOut || Boolean(user?.id) || hasServerAuthenticatedState();
+		signOutEpoch += 1;
+		beginServerSessionSignOut('', { broadcast: false });
 		sessionReconciler.cancel();
 		showUserMenu = false;
 		showMobileMenu = false;
 		clearClientAuthState();
 		if (externalSignOutPromise) return;
+		if (!hadLocalOrServerAuth && Date.now() - lastExternalSignOutCompletedAt < 2000) {
+			return;
+		}
+		hasAuthenticatedSinceSignOut = false;
 		externalSignOutPromise = (async () => {
 			try {
-				await syncSessionCookie(null);
+				await syncSessionCookie(null, { broadcast: false });
 				if (!isMicrositeRoute) {
 					await refreshPageData();
 				}
+				lastExternalSignOutCompletedAt = Date.now();
 			} finally {
 				externalSignOutPromise = null;
 			}
@@ -664,7 +705,12 @@
 			if (isMicrositeRoute || isLoggingOut || isClearingRejectedSession) return;
 			showUserMenu = false;
 			if (session?.user) {
-				if (authEvent === 'SIGNED_IN' || authEvent === 'TOKEN_REFRESHED') {
+				if (authEvent === 'SIGNED_IN') {
+					hasAuthenticatedSinceSignOut = true;
+					lastExternalSignOutCompletedAt = 0;
+					allowServerSessionToken(session.access_token);
+				} else if (authEvent === 'TOKEN_REFRESHED') {
+					if (externalSignOutPromise) return;
 					allowServerSessionToken(session.access_token);
 				}
 				void reconcileAuthenticatedSession(session, client);
@@ -681,8 +727,11 @@
 
 	async function initSession() {
 		if (isMicrositeRoute || isLoggingOut) return;
+		const epochAtStart = signOutEpoch;
 		const client = await ensureAuthSubscription();
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		const { session: activeSession, transientError } = await readActiveBrowserSession(client);
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		if (activeSession?.user) {
 			await reconcileAuthenticatedSession(activeSession, client);
 			return;
@@ -701,14 +750,18 @@
 
 	async function reconcileLoginPrompt() {
 		if (isMicrositeRoute || isLoggingOut) return;
+		const epochAtStart = signOutEpoch;
 		const client = await ensureAuthSubscription();
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		const { session: activeSession, transientError } = await readActiveBrowserSession(client, {
 			clearTransientRefreshCooldown: true
 		});
+		if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 		if (activeSession?.user) {
 			const result = await reconcileAuthenticatedSession(activeSession, client, {
 				forceRefresh: true
 			});
+			if (epochAtStart !== signOutEpoch || isLoggingOut) return;
 			if (result.status === 'rejected') {
 				showLogin = true;
 			} else if (result.status === 'transient_error') {
@@ -1025,6 +1078,8 @@
 	async function doLogout() {
 		if (isLoggingOut) return;
 		isLoggingOut = true;
+		signOutEpoch += 1;
+		hasAuthenticatedSinceSignOut = false;
 		beginServerSessionSignOut();
 		sessionReconciler.cancel();
 		showLogin = false;
@@ -1039,6 +1094,7 @@
 			if (!isMicrositeRoute) {
 				await refreshPageData();
 			}
+			lastExternalSignOutCompletedAt = Date.now();
 		} finally {
 			isLoggingOut = false;
 		}

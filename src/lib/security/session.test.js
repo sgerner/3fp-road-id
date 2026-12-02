@@ -840,12 +840,35 @@ test('POST and DELETE /api/auth/session map valid tokens to 200, rejected creden
 	assert.equal(thrownCall.setCookies.length, 0);
 	assert.equal(thrownCall.deletedCookies.length, 0);
 
-	// 4. DELETE clears sb_session cookie
+	// 4. DELETE clears sb_session cookie and revokes in-flight POST for the same cookie token
 	const deleteCall = createSessionEvent('DELETE');
 	const deleteRes = await deleteAuthSession(deleteCall.event);
 	assert.equal(deleteRes.status, 200);
 	assert.deepEqual(await deleteRes.json(), { ok: true });
 	assert.deepEqual(deleteCall.deletedCookies, [{ name: 'sb_session', options: { path: '/' } }]);
+
+	const getUserGate = createDeferred();
+	mockGetUserImpl = async () => {
+		await getUserGate.promise;
+		return {
+			data: { user: { id: 'user-race', email: 'race@3fp.org' } },
+			error: null
+		};
+	};
+	const overlappingPost = createSessionEvent('POST', { access_token: 'overlapping-jwt' });
+	const overlappingPostPromise = postAuthSession(overlappingPost.event);
+	await new Promise((r) => setImmediate(r));
+
+	const overlappingDelete = createSessionEvent('DELETE');
+	overlappingDelete.event.cookies.get = (/** @type {string} */ name) =>
+		name === 'sb_session' ? JSON.stringify({ access_token: 'overlapping-jwt' }) : undefined;
+	const overlappingDeleteRes = await deleteAuthSession(overlappingDelete.event);
+	assert.equal(overlappingDeleteRes.status, 200);
+
+	getUserGate.resolve(undefined);
+	const overlappingPostRes = await overlappingPostPromise;
+	assert.equal(overlappingPostRes.status, 401);
+	assert.equal(overlappingPost.setCookies.length, 0);
 });
 
 test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE across single-tab and cross-tab paths', async () => {
@@ -1046,6 +1069,78 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	assert.deepEqual(staleTabAPost, { ok: false, outcome: 'skipped', status: null });
 	assert.equal(sharedCookieJar, null);
 
+	// Reacting to remote sign-out with broadcast: false does not re-broadcast back to peers
+	let tabBRemoteSignOutCount = 0;
+	tabBCoordinator.onRemoteSignOut(() => {
+		tabBRemoteSignOutCount += 1;
+	});
+	tabACoordinator.beginSignOut('', { broadcast: false });
+	await tabACoordinator.sync(null, makeTabFetch('tabA'), true, { broadcast: false });
+	assert.equal(
+		tabBRemoteSignOutCount,
+		0,
+		'External sign-out handling must not re-broadcast signout messages back to sibling tabs'
+	);
+
 	tabACoordinator.close();
 	tabBCoordinator.close();
+
+	// 3. Cross-tab without Web Locks (e.g. non-secure HTTP fallback): Tab A runs compensating DELETE if its delayed POST resolves after Tab B's DELETE
+	const noLocksTabA = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+	const noLocksTabB = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: /** @type {any} */ (FakeBroadcastChannel),
+		windowObj: fakeWindow
+	});
+	const noLocksGate = createDeferred();
+	/** @type {string | null} */
+	let noLocksCookieJar = null;
+	/** @type {string[]} */
+	const noLocksOrder = [];
+	const makeNoLocksFetch =
+		(/** @type {string} */ label) =>
+		async (/** @type {any} */ _url, /** @type {RequestInit} */ options = {}) => {
+			const method = options.method || 'GET';
+			noLocksOrder.push(`${label}:${method}:start`);
+			if (method === 'POST') {
+				await noLocksGate.promise;
+				noLocksCookieJar = String(options.body);
+				noLocksOrder.push(`${label}:POST:done`);
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			noLocksCookieJar = null;
+			noLocksOrder.push(`${label}:DELETE:done`);
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+
+	const noLocksPost = noLocksTabA.sync(
+		{ access_token: 'tok-cross-tab' },
+		makeNoLocksFetch('tabA'),
+		true
+	);
+	await new Promise((r) => setImmediate(r));
+	// Tab B completes DELETE before Tab A's delayed POST finishes
+	await noLocksTabB.sync(null, makeNoLocksFetch('tabB'), true);
+	assert.equal(noLocksCookieJar, null);
+
+	// Now Tab A's delayed POST finishes -> Tab A immediately issues compensating DELETE
+	noLocksGate.resolve(undefined);
+	const noLocksPostRes = await noLocksPost;
+	assert.deepEqual(noLocksPostRes, { ok: false, outcome: 'skipped', status: 200 });
+	assert.equal(noLocksCookieJar, null);
+	assert.deepEqual(noLocksOrder, [
+		'tabA:POST:start',
+		'tabB:DELETE:start',
+		'tabB:DELETE:done',
+		'tabA:POST:done',
+		'tabA:DELETE:start',
+		'tabA:DELETE:done'
+	]);
+
+	noLocksTabA.close();
+	noLocksTabB.close();
 });

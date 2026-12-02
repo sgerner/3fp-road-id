@@ -6,6 +6,22 @@ import { enforceRateLimit, readJsonBody } from '#lib/server/security';
 const MAX_ACCESS_TOKEN_LENGTH = 8 * 1024;
 const MAX_SESSION_AGE_SECONDS = 24 * 60 * 60;
 const DEFAULT_SESSION_AGE_SECONDS = 60 * 60;
+const MAX_REVOKED_TOKENS = 256;
+
+let authCookieMutationSeq = 0;
+/** @type {Map<string, number>} */
+const revokedAccessTokenSeq = new Map();
+
+function recordRevokedCookieToken(token, seq) {
+	if (!token) return;
+	revokedAccessTokenSeq.delete(token);
+	revokedAccessTokenSeq.set(token, seq);
+	while (revokedAccessTokenSeq.size > MAX_REVOKED_TOKENS) {
+		const oldest = revokedAccessTokenSeq.keys().next().value;
+		if (oldest === undefined) break;
+		revokedAccessTokenSeq.delete(oldest);
+	}
+}
 
 function extractAccessToken(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
@@ -60,6 +76,8 @@ export async function POST(event) {
 	const accessToken = extractAccessToken(parsedBody.value);
 	if (!accessToken) return json({ error: 'Authentication session is required.' }, { status: 401 });
 
+	const postStartSeq = authCookieMutationSeq;
+
 	try {
 		const supabase = createRequestSupabaseClient(accessToken);
 		const { data, error } = await supabase.auth.getUser(accessToken);
@@ -76,6 +94,9 @@ export async function POST(event) {
 		if (event.request.signal?.aborted) {
 			return json({ error: 'Session sync aborted.' }, { status: 499 });
 		}
+		if ((revokedAccessTokenSeq.get(accessToken) ?? 0) > postStartSeq) {
+			return json({ error: 'Authentication session was signed out.' }, { status: 401 });
+		}
 		setAccessTokenCookie(event, accessToken);
 		return json({ ok: true });
 	} catch (error) {
@@ -85,6 +106,16 @@ export async function POST(event) {
 }
 
 export async function DELETE(event) {
+	const seq = ++authCookieMutationSeq;
+	const existingCookie = event.cookies.get?.('sb_session');
+	if (existingCookie) {
+		try {
+			const parsed = JSON.parse(existingCookie);
+			recordRevokedCookieToken(extractAccessToken(parsed), seq);
+		} catch {
+			// Ignore malformed cookie payloads
+		}
+	}
 	event.cookies.delete('sb_session', { path: '/' });
 	return json({ ok: true });
 }

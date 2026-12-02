@@ -244,6 +244,7 @@ async function launchChromiumOrSkip(t) {
  *     forcedSessionPostStatuses: number[];
  *     sessionPostDelayMs: number;
  *     inFlightSessionPosts: number;
+ *     inFlightSessionRequests: number;
  *     sessionRequests: Array<{ method: string; status: number }>;
  *     logoutRequests: number;
  *     tokenRefreshRequests: number;
@@ -252,6 +253,7 @@ async function launchChromiumOrSkip(t) {
  *     profileSeeds: Record<string, Record<string, any>>;
  *   };
  *   resetState: () => void;
+ *   holdNextSessionPost: () => { entered: Promise<void>; release: () => void };
  * }} LayoutSessionTestHarness
  */
 
@@ -290,13 +292,14 @@ function getSiblingPlaywrightTestBasenames() {
 async function waitForConcurrentBrowsersToSettle() {
 	if (!existsSync('/proc')) return;
 	const selfPid = String(process.pid);
+	const parentPid = String(process.ppid);
 	const playwrightBasenames = getSiblingPlaywrightTestBasenames();
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
 		let activeHeadlessBrowser = false;
 		try {
 			for (const entry of readdirSync('/proc')) {
-				if (!/^\d+$/.test(entry) || entry === selfPid) continue;
+				if (!/^\d+$/.test(entry) || entry === selfPid || entry === parentPid) continue;
 				try {
 					const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8');
 					const isActiveChromium =
@@ -305,7 +308,7 @@ async function waitForConcurrentBrowsersToSettle() {
 							cmdline.includes('chromium') ||
 							cmdline.includes('headless_shell'));
 					const isSiblingPlaywrightWorker =
-						cmdline.includes('--test-isolation=process') &&
+						(cmdline.includes('node') || cmdline.includes('--test')) &&
 						playwrightBasenames.some((basename) => cmdline.includes(basename));
 					if (isActiveChromium || isSiblingPlaywrightWorker) {
 						activeHeadlessBrowser = true;
@@ -429,6 +432,7 @@ before(async () => {
 		forcedSessionPostStatuses: [],
 		sessionPostDelayMs: 0,
 		inFlightSessionPosts: 0,
+		inFlightSessionRequests: 0,
 		/** @type {Array<{ method: string; status: number }>} */
 		sessionRequests: [],
 		logoutRequests: 0,
@@ -440,7 +444,29 @@ before(async () => {
 		profileSeeds: createDefaultProfileSeeds()
 	};
 
+	/** @type {Array<{ notifyEntered: () => void; waitRelease: Promise<void>; release: () => void }>} */
+	let pendingPostHolds = [];
+
+	function holdNextSessionPost() {
+		/** @type {() => void} */
+		let notifyEntered = () => {};
+		/** @type {() => void} */
+		let release = () => {};
+		const entered = new Promise((resolveEntered) => {
+			notifyEntered = () => resolveEntered(undefined);
+		});
+		const waitRelease = new Promise((resolveRelease) => {
+			release = () => resolveRelease(undefined);
+		});
+		pendingPostHolds.push({ notifyEntered, waitRelease, release });
+		return { entered, release };
+	}
+
 	const resetState = () => {
+		for (const hold of pendingPostHolds) {
+			hold.release();
+		}
+		pendingPostHolds = [];
 		state.revokeAuthTokens = false;
 		state.transientUserStatus = null;
 		state.transientTokenStatus = null;
@@ -856,6 +882,9 @@ before(async () => {
 				url,
 				getClientAddress: () => clientIp,
 				cookies: {
+					get(name) {
+						return parseCookieHeader(req.headers.cookie)[name];
+					},
 					set(name, value, options = {}) {
 						const parts = [`${name}=${encodeURIComponent(value)}`];
 						if (options.path) parts.push(`Path=${options.path}`);
@@ -872,6 +901,7 @@ before(async () => {
 				}
 			});
 
+			state.inFlightSessionRequests += 1;
 			if (req.method === 'POST') {
 				state.inFlightSessionPosts += 1;
 			}
@@ -879,6 +909,13 @@ before(async () => {
 				const response =
 					req.method === 'POST' ? await postAuthSession(event) : await deleteAuthSession(event);
 				const responseText = await response.text();
+				if (req.method === 'POST' && pendingPostHolds.length > 0) {
+					const hold = /** @type {{ notifyEntered: () => void; waitRelease: Promise<void> }} */ (
+						pendingPostHolds.shift()
+					);
+					hold.notifyEntered();
+					await hold.waitRelease;
+				}
 				if (req.method === 'POST' && state.sessionPostDelayMs > 0) {
 					await new Promise((r) => setTimeout(r, state.sessionPostDelayMs));
 				}
@@ -889,6 +926,7 @@ before(async () => {
 				res.writeHead(response.status, { 'Content-Type': 'application/json' });
 				res.end(responseText);
 			} finally {
+				state.inFlightSessionRequests = Math.max(0, state.inFlightSessionRequests - 1);
 				if (req.method === 'POST') {
 					state.inFlightSessionPosts = Math.max(0, state.inFlightSessionPosts - 1);
 				}
@@ -985,7 +1023,8 @@ before(async () => {
 		origin,
 		server,
 		state,
-		resetState
+		resetState,
+		holdNextSessionPost
 	};
 });
 
@@ -1003,26 +1042,60 @@ after(async () => {
 
 /**
  * @param {import('playwright').Browser} browser
+ * @param {(ctx: { context: import('playwright').BrowserContext }) => Promise<void>} fn
+ */
+async function withBrowserContextRetry(browser, fn) {
+	/** @type {unknown} */
+	let lastError = null;
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const activeBrowser =
+			attempt === 0 && browser.isConnected()
+				? browser
+				: await getSharedBrowserOrSkip({ skip: () => {} });
+		assert.ok(activeBrowser, 'Expected connected Chromium instance');
+		const context = await activeBrowser.newContext({ viewport: { width: 1280, height: 800 } });
+		try {
+			await fn({ context });
+			return;
+		} catch (err) {
+			lastError = err;
+			const msg = String(/** @type {any} */ (err)?.message || err);
+			const isBrowserCrash =
+				!activeBrowser.isConnected() ||
+				msg.includes('Target page, context or browser has been closed') ||
+				msg.includes('Target crashed') ||
+				msg.includes('Page crashed');
+			if (!isBrowserCrash || attempt === 1) {
+				throw err;
+			}
+			sharedBrowser = null;
+			await activeBrowser.close().catch(() => {});
+		} finally {
+			await context.close().catch(() => {});
+		}
+	}
+	throw lastError;
+}
+
+/**
+ * @param {import('playwright').Browser} browser
  * @param {string} rawSessionJson
  * @param {(ctx: { context: import('playwright').BrowserContext; page: import('playwright').Page }) => Promise<void>} fn
  */
 async function withSeededSessionPage(browser, rawSessionJson, fn) {
-	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-	await context.addInitScript(
-		([key, value]) => {
-			if (!window.sessionStorage.getItem('__LAYOUT_TEST_SEEDED__')) {
-				window.sessionStorage.setItem('__LAYOUT_TEST_SEEDED__', '1');
-				window.localStorage.setItem(key, value);
-			}
-		},
-		[STORAGE_KEY, rawSessionJson]
-	);
-	const page = await context.newPage();
-	try {
+	await withBrowserContextRetry(browser, async ({ context }) => {
+		await context.addInitScript(
+			([key, value]) => {
+				if (!window.sessionStorage.getItem('__LAYOUT_TEST_SEEDED__')) {
+					window.sessionStorage.setItem('__LAYOUT_TEST_SEEDED__', '1');
+					window.localStorage.setItem(key, value);
+				}
+			},
+			[STORAGE_KEY, rawSessionJson]
+		);
+		const page = await context.newPage();
 		await fn({ context, page });
-	} finally {
-		await context.close();
-	}
+	});
 }
 
 test('+layout.svelte clears local session on explicit 401/403 rejected credentials during hydration and open-login', async (t) => {
@@ -1540,7 +1613,7 @@ test('mounted /profile preserves dirty profile and Road ID fields while updating
 
 test('+layout.svelte serializes delayed POST /api/auth/session with logout across single-tab and cross-tab paths', async (t) => {
 	assert.ok(sharedHarness, 'Expected shared Vite harness');
-	const { origin, state, resetState } = sharedHarness;
+	const { origin, state, resetState, holdNextSessionPost } = sharedHarness;
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser) return;
 
@@ -1559,10 +1632,11 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 				{ timeout: 10000 }
 			);
 
-			// Expire cookie, reset request log, and delay POST /api/auth/session so logout overlaps an active POST
+			// Expire cookie, arm deterministic server-side POST hold, and trigger POST /api/auth/session
 			await context.clearCookies();
 			state.sessionRequests = [];
-			state.sessionPostDelayMs = 350;
+			state.logoutRequests = 0;
+			const singlePostHold = holdNextSessionPost();
 
 			await page.evaluate(() => {
 				window.dispatchEvent(
@@ -1572,41 +1646,50 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 				);
 			});
 
-			const deadlineInFlight = Date.now() + 5000;
-			while (Date.now() < deadlineInFlight && state.inFlightSessionPosts < 1) {
-				await new Promise((r) => setTimeout(r, 15));
-			}
+			await singlePostHold.entered;
 			assert.equal(
 				state.inFlightSessionPosts,
 				1,
 				'Expected delayed POST /api/auth/session in flight'
 			);
 
-			// Click Log out while POST /api/auth/session is still in flight
+			// Click Log out while POST /api/auth/session is deterministically held in flight
 			await page.locator('button[aria-label="Open profile menu"]').click();
 			await page.getByRole('menuitem', { name: /Log out/i }).click();
+
+			const deadlineLogoutStarted = Date.now() + 10000;
+			while (Date.now() < deadlineLogoutStarted && state.logoutRequests < 1) {
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			assert.equal(state.logoutRequests >= 1, true, 'Expected Supabase signOut to execute');
+			assert.equal(
+				state.sessionRequests.some((entry) => entry.method === 'DELETE'),
+				false,
+				'DELETE /api/auth/session must wait until the in-flight POST completes'
+			);
+
+			// Release the delayed POST; DELETE must execute strictly after POST finishes
+			singlePostHold.release();
 
 			await page.waitForFunction(
 				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
 				null,
 				{ timeout: 10000 }
 			);
-			const deadlineSettled = Date.now() + 5000;
+			const deadlineSettled = Date.now() + 10000;
 			while (
 				Date.now() < deadlineSettled &&
-				(state.inFlightSessionPosts > 0 ||
+				(state.inFlightSessionRequests > 0 ||
 					!state.sessionRequests.some((entry) => entry.method === 'DELETE'))
 			) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
 
 			const lastPostIdx = state.sessionRequests.findLastIndex((entry) => entry.method === 'POST');
-			const lastDeleteIdx = state.sessionRequests.findLastIndex(
-				(entry) => entry.method === 'DELETE'
-			);
+			const firstDeleteIdx = state.sessionRequests.findIndex((entry) => entry.method === 'DELETE');
 			assert.ok(lastPostIdx >= 0, 'Expected delayed POST /api/auth/session to complete');
 			assert.ok(
-				lastDeleteIdx > lastPostIdx,
+				firstDeleteIdx > lastPostIdx,
 				`Expected DELETE /api/auth/session after delayed POST, got ${JSON.stringify(state.sessionRequests)}`
 			);
 
@@ -1615,6 +1698,10 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 				cookiesAfterSingleLogout.some((c) => c.name === 'sb_session'),
 				false,
 				`Expected no sb_session cookie after delayed-POST logout, got ${JSON.stringify(cookiesAfterSingleLogout)}`
+			);
+			assert.equal(
+				await page.evaluate((key) => window.localStorage.getItem(key), STORAGE_KEY),
+				null
 			);
 
 			const profileStatusAfterSingleLogout = await page.evaluate(async () => {
@@ -1635,110 +1722,158 @@ test('+layout.svelte serializes delayed POST /api/auth/session with logout acros
 	);
 
 	// 2. Cross-tab delayed POST in Tab A while Tab B logs out: shared cookie jar has no sb_session and subsequent server session is anonymous
-	const crossContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-	try {
+	await withBrowserContextRetry(browser, async ({ context: crossContext }) => {
 		resetState();
-		const pageB = await crossContext.newPage();
-		const seededSession = buildStoredSession({ valid: true, marker: 'valid-jwt-cross-logout' });
-		await pageB.goto(`${origin}/robots.txt`, { waitUntil: 'domcontentloaded' });
-		await pageB.evaluate(
-			([key, value]) => {
-				window.localStorage.setItem(key, value);
-			},
-			[STORAGE_KEY, seededSession]
-		);
+		/** @type {{ entered: Promise<void>; release: () => void } | null} */
+		let activeCrossHold = null;
+		try {
+			const pageB = await crossContext.newPage();
+			const seededSession = buildStoredSession({ valid: true, marker: 'valid-jwt-cross-logout' });
+			await pageB.goto(`${origin}/robots.txt`, { waitUntil: 'domcontentloaded' });
+			await pageB.evaluate(
+				([key, value]) => {
+					window.localStorage.setItem(key, value);
+				},
+				[STORAGE_KEY, seededSession]
+			);
 
-		// Hydrate Tab B cleanly so its header profile menu is ready
-		await pageB.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
-		await pageB.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
-		await pageB.waitForFunction(
-			(expectedId) =>
-				document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
-			TEST_USER.id,
-			{ timeout: 10000 }
-		);
+			// Hydrate both Tab B (/ride/new) and Tab A (/profile) so both hold authenticated server state
+			await pageB.goto(`${origin}/ride/new`, { waitUntil: 'domcontentloaded' });
+			await pageB.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await pageB.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
 
-		// Clear sb_session cookie and delay next POST /api/auth/session, then open Tab A so Tab A starts a delayed POST
-		await crossContext.clearCookies();
-		state.sessionRequests = [];
-		state.sessionPostDelayMs = 350;
+			const pageA = await crossContext.newPage();
+			await pageA.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
+			await pageA.locator('button[aria-label="Open profile menu"]').waitFor({ timeout: 10000 });
+			await pageA.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
 
-		const pageA = await crossContext.newPage();
-		await pageA.goto(`${origin}/profile`, { waitUntil: 'domcontentloaded' });
+			// Expire sb_session cookie, arm deterministic POST hold, and start a delayed POST in Tab A
+			await crossContext.clearCookies();
+			state.sessionRequests = [];
+			state.logoutRequests = 0;
+			const crossPostHold = holdNextSessionPost();
+			activeCrossHold = crossPostHold;
 
-		const deadlineCrossInFlight = Date.now() + 5000;
-		while (Date.now() < deadlineCrossInFlight && state.inFlightSessionPosts < 1) {
-			await new Promise((r) => setTimeout(r, 15));
+			await pageA.evaluate(() => {
+				window.dispatchEvent(
+					new CustomEvent('open-login', {
+						detail: { returnTo: '/profile', message: 'Reconcile session in Tab A.' }
+					})
+				);
+			});
+
+			await crossPostHold.entered;
+			assert.equal(
+				state.inFlightSessionPosts,
+				1,
+				'Expected Tab A delayed POST /api/auth/session to be in flight'
+			);
+
+			// Log out from Tab B while Tab A's POST /api/auth/session is deterministically held in flight
+			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
+
+			const deadlineCrossLogoutStarted = Date.now() + 10000;
+			while (Date.now() < deadlineCrossLogoutStarted && state.logoutRequests < 1) {
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			assert.equal(
+				state.sessionRequests.some((entry) => entry.method === 'DELETE'),
+				false,
+				'Cross-tab DELETE /api/auth/session must wait until Tab A delayed POST settles'
+			);
+
+			// Release Tab A's delayed POST; cross-tab DELETE must execute strictly after Tab A's POST
+			crossPostHold.release();
+			activeCrossHold = null;
+
+			await pageB.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+			await pageA.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+
+			const deadlineCrossSettled = Date.now() + 10000;
+			while (
+				Date.now() < deadlineCrossSettled &&
+				(state.inFlightSessionRequests > 0 ||
+					!state.sessionRequests.some((entry) => entry.method === 'DELETE'))
+			) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			await new Promise((r) => setTimeout(r, 50));
+			while (Date.now() < deadlineCrossSettled && state.inFlightSessionRequests > 0) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+
+			const lastCrossPostIdx = state.sessionRequests.findLastIndex(
+				(entry) => entry.method === 'POST'
+			);
+			const firstCrossDeleteIdx = state.sessionRequests.findIndex(
+				(entry) => entry.method === 'DELETE'
+			);
+			assert.ok(lastCrossPostIdx >= 0, 'Expected Tab A delayed POST /api/auth/session to settle');
+			assert.ok(
+				firstCrossDeleteIdx > lastCrossPostIdx,
+				`Expected all cross-tab DELETE /api/auth/session calls after Tab A delayed POST, got ${JSON.stringify(state.sessionRequests)}`
+			);
+			const deleteCount = state.sessionRequests.filter((entry) => entry.method === 'DELETE').length;
+			assert.ok(
+				deleteCount >= 1 && deleteCount <= 2,
+				`Expected bounded cross-tab DELETE count without broadcast ping-pong, got ${JSON.stringify(state.sessionRequests)}`
+			);
+
+			const cookiesAfterCrossLogout = await crossContext.cookies(origin);
+			assert.equal(
+				cookiesAfterCrossLogout.some((c) => c.name === 'sb_session'),
+				false,
+				`Expected no sb_session cookie after cross-tab delayed-POST logout, got ${JSON.stringify(cookiesAfterCrossLogout)}`
+			);
+
+			const [tabAProfileStatus, tabBProfileStatus] = await Promise.all([
+				pageA.evaluate(
+					async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+				),
+				pageB.evaluate(
+					async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+				)
+			]);
+			assert.equal(tabAProfileStatus, 401);
+			assert.equal(tabBProfileStatus, 401);
+
+			await pageA.reload({ waitUntil: 'domcontentloaded' });
+			await pageA.waitForFunction(
+				() =>
+					Boolean(/** @type {any} */ (window).__LAYOUT_TEST_MOUNTED__) &&
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+			await pageB.reload({ waitUntil: 'domcontentloaded' });
+			await pageB.waitForFunction(
+				() =>
+					Boolean(/** @type {any} */ (window).__LAYOUT_TEST_MOUNTED__) &&
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
+				null,
+				{ timeout: 10000 }
+			);
+		} finally {
+			activeCrossHold?.release();
 		}
-		assert.equal(
-			state.inFlightSessionPosts,
-			1,
-			'Expected Tab A delayed POST /api/auth/session to be in flight'
-		);
-
-		// Log out from Tab B while Tab A's POST /api/auth/session is still in flight
-		await pageB.locator('button[aria-label="Open profile menu"]').click();
-		await pageB.getByRole('menuitem', { name: /Log out/i }).click();
-
-		await pageB.waitForFunction(
-			() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
-			null,
-			{ timeout: 10000 }
-		);
-		await pageA.waitForFunction(
-			() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
-			null,
-			{ timeout: 10000 }
-		);
-
-		const deadlineCrossSettled = Date.now() + 5000;
-		while (
-			Date.now() < deadlineCrossSettled &&
-			(state.inFlightSessionPosts > 0 ||
-				!state.sessionRequests.some((entry) => entry.method === 'DELETE'))
-		) {
-			await new Promise((r) => setTimeout(r, 20));
-		}
-
-		const lastCrossPostIdx = state.sessionRequests.findLastIndex(
-			(entry) => entry.method === 'POST'
-		);
-		const lastCrossDeleteIdx = state.sessionRequests.findLastIndex(
-			(entry) => entry.method === 'DELETE'
-		);
-		assert.ok(lastCrossPostIdx >= 0, 'Expected Tab A delayed POST /api/auth/session to settle');
-		assert.ok(
-			lastCrossDeleteIdx > lastCrossPostIdx,
-			`Expected cross-tab DELETE /api/auth/session after Tab A delayed POST, got ${JSON.stringify(state.sessionRequests)}`
-		);
-
-		const cookiesAfterCrossLogout = await crossContext.cookies(origin);
-		assert.equal(
-			cookiesAfterCrossLogout.some((c) => c.name === 'sb_session'),
-			false,
-			`Expected no sb_session cookie after cross-tab delayed-POST logout, got ${JSON.stringify(cookiesAfterCrossLogout)}`
-		);
-
-		const [tabAProfileStatus, tabBProfileStatus] = await Promise.all([
-			pageA.evaluate(
-				async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
-			),
-			pageB.evaluate(
-				async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
-			)
-		]);
-		assert.equal(tabAProfileStatus, 401);
-		assert.equal(tabBProfileStatus, 401);
-
-		await pageA.reload({ waitUntil: 'domcontentloaded' });
-		await pageA.waitForFunction(
-			() =>
-				Boolean(/** @type {any} */ (window).__LAYOUT_TEST_MOUNTED__) &&
-				document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous',
-			null,
-			{ timeout: 10000 }
-		);
-	} finally {
-		await crossContext.close();
-	}
+	});
 });

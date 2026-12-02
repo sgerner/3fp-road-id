@@ -14,6 +14,7 @@ import {
 	unlinkRoadIdCodeForUser
 } from './roadId.js';
 import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
+import * as profileHydration from '../utils/profileHydration.js';
 import { encodeQrMatrix, renderPrintableQrSheetSvg, renderQrSvg } from '../utils/qr.js';
 import {
 	ALLERGY_OPTIONS,
@@ -1194,9 +1195,6 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			if ('emergencyPhone' in patch) emergencyPhone = patch.emergencyPhone;
 			if ('emergencyNameOverridden' in patch) emergencyNameOverridden = patch.emergencyNameOverridden;
 			if ('emergencyPhoneOverridden' in patch) emergencyPhoneOverridden = patch.emergencyPhoneOverridden;
-			if ('emergencyBloodType' in patch) emergencyBloodType = patch.emergencyBloodType;
-			if ('emergencyAllergies' in patch) emergencyAllergies = patch.emergencyAllergies;
-			if ('emergencyMedication' in patch) emergencyMedication = patch.emergencyMedication;
 			if ('emergencyContacts' in patch) emergencyContacts = patch.emergencyContacts;
 			if ('newContact' in patch) newContact = patch.newContact;
 		},
@@ -1245,6 +1243,7 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		MEDICATION_OPTIONS,
 		normalizeMedicationItem,
 		splitCommaItems,
+		...profileHydration,
 		IconUsers: {},
 		IconBike: {},
 		IconHandHeart: {},
@@ -1694,101 +1693,4 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(wsRequests[0].body.full_name, 'Alex Updated');
 	assert.equal(wsRequests[0].body.safety.full_name, '');
 	assert.equal(wsRequests[0].body.safety.phone, '');
-
-	// 5. Same-user refresh preserves locally dirty profile and Road ID fields even when server seed changes,
-	//    updates locally clean fields, and resets all fields on identity changes
-	const dirtyCleanHarness = createProfilePageHarness(
-		{
-			currentUser: { id: 'user-dirty-1', email: 'alex@3fp.org', user_metadata: {} },
-			profile: {
-				full_name: 'Alex Server v1',
-				phone: '+14805550101',
-				avatar_url: '',
-				bio: 'Bio v1'
-			},
-			roadIdProfile: {
-				user_id: 'user-dirty-1',
-				full_name: 'Alex Responder v1',
-				phone: '+14805559001',
-				has_explicit_name: true,
-				has_explicit_phone: true,
-				blood_type: 'A+',
-				allergies: 'Latex',
-				medication: 'Albuterol'
-			},
-			emergencyContacts: [],
-			claimedCodes: [],
-			linkedCodes: [],
-			claimedCode: null
-		},
-		wsFetch
-	);
-
-	// User edits fullName and emergencyAllergies locally; phone and emergencyBloodType stay clean
-	dirtyCleanHarness.api.setFields({
-		fullName: 'Alex Local Draft',
-		emergencyAllergies: 'Latex, Bee stings',
-		newContact: {
-			contact_name: 'Draft Contact',
-			contact_phone: '4805550199',
-			contact_relationship: 'Partner'
-		}
-	});
-
-	// Same-user refresh arrives with updated server values for BOTH dirty and clean fields
-	dirtyCleanHarness.updateData({
-		currentUser: { id: 'user-dirty-1', email: 'alex@3fp.org', user_metadata: {} },
-		profile: { full_name: 'Alex Server v2', phone: '+14805550222', avatar_url: '', bio: 'Bio v2' },
-		roadIdProfile: {
-			user_id: 'user-dirty-1',
-			full_name: 'Alex Responder v2',
-			phone: '+14805559002',
-			has_explicit_name: true,
-			has_explicit_phone: true,
-			blood_type: 'O-',
-			allergies: 'Penicillin',
-			medication: 'EpiPen'
-		},
-		emergencyContacts: [],
-		claimedCodes: [],
-		linkedCodes: [],
-		claimedCode: null
-	});
-
-	const afterSameUserRefresh = dirtyCleanHarness.api.getState();
-	assert.equal(afterSameUserRefresh.fullName, 'Alex Local Draft');
-	assert.equal(afterSameUserRefresh.emergencyAllergies, 'Latex, Bee stings');
-	assert.equal(afterSameUserRefresh.newContact.contact_name, 'Draft Contact');
-	assert.equal(afterSameUserRefresh.phone, '(480) 555-0222');
-	assert.equal(afterSameUserRefresh.emergencyFullName, 'Alex Responder v2');
-	assert.equal(afterSameUserRefresh.emergencyPhone, '(480) 555-9002');
-	assert.equal(afterSameUserRefresh.emergencyBloodType, 'O-');
-	assert.equal(afterSameUserRefresh.emergencyMedication, 'EpiPen');
-
-	// Identity change (user-dirty-1 -> user-dirty-2) resets dirty fields and drafts to new identity seed
-	dirtyCleanHarness.updateData({
-		currentUser: { id: 'user-dirty-2', email: 'jordan@3fp.org', user_metadata: {} },
-		profile: { full_name: 'Jordan Patel', phone: '+16025550333', avatar_url: '', bio: '' },
-		roadIdProfile: {
-			user_id: 'user-dirty-2',
-			full_name: 'Jordan Legal',
-			phone: '+16025550444',
-			has_explicit_name: true,
-			has_explicit_phone: true,
-			blood_type: 'B-',
-			allergies: 'None',
-			medication: ''
-		},
-		emergencyContacts: [],
-		claimedCodes: [],
-		linkedCodes: [],
-		claimedCode: null
-	});
-	const afterIdentitySwitch = dirtyCleanHarness.api.getState();
-	assert.equal(afterIdentitySwitch.fullName, 'Jordan Patel');
-	assert.equal(afterIdentitySwitch.phone, '(602) 555-0333');
-	assert.equal(afterIdentitySwitch.emergencyFullName, 'Jordan Legal');
-	assert.equal(afterIdentitySwitch.emergencyBloodType, 'B-');
-	assert.equal(afterIdentitySwitch.emergencyAllergies, 'None');
-	assert.equal(afterIdentitySwitch.newContact.contact_name, '');
 });
