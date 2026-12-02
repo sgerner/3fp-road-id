@@ -32,7 +32,8 @@
 		"check:farin": "node scripts/check-farin.mjs",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",
-		"lint": "npm run lint:prettier && npm run lint:js && npm run lint:svelte",
+		"check:migrations": "node scripts/check-supabase-migrations.mjs",
+		"lint": "npm run check:migrations && npm run lint:prettier && npm run lint:js && npm run lint:svelte",
 		"lint:prettier": "prettier --check --cache --cache-strategy content --cache-location .cache/prettier .",
 		"lint:js": "eslint --cache --cache-strategy content --cache-location .cache/eslint --ignore-pattern '**/*.svelte*' --max-warnings=0 .",
 		"lint:svelte": "eslint --no-error-on-unmatched-pattern --max-warnings=0 '**/*.svelte' '**/*.svelte.js' '**/*.svelte.ts'",
@@ -95,6 +96,8 @@
 		"dompurify": "3.4.18",
 		"htmlparser2": "12.0.0",
 		"postcss-selector-parser": "7.1.6",
-		"cross-spawn": "7.1.2"
+		"cross-spawn": "7.1.2",
+		"tar": "8.0.5",
+		"ws": "8.23.1"
 	}
 }
