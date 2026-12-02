@@ -1,5 +1,14 @@
 import path from 'node:path';
 import { uploadCanonicalMediaAsset } from './mediaAssets.js';
+import { inferRideCountry } from './proximity.js';
+import {
+	deriveVenueNameFromAddress,
+	inferNoDropFlag,
+	isCommercialRideTour,
+	isCorruptedLocationName,
+	isUsRideTimezone,
+	sanitizeCoordinatePair
+} from './rideReadProjection.js';
 import { fetchPublicHttp, readResponseBuffer } from './security.js';
 import { sniffRasterImageMimeType } from './storageImages.js';
 
@@ -377,11 +386,20 @@ function normalizeImportedTitle(title) {
 	return cleaned.replace(/[:-]+$/g, '').trim();
 }
 
-function extractLocationName(event) {
+export function extractLocationName(event) {
+	if (
+		safeTrim(event?.startLocationName) &&
+		!isCorruptedLocationName(event.startLocationName, event?.title)
+	) {
+		return compactWhitespace(event.startLocationName);
+	}
 	const primaryLink = pickPrimaryLink(event);
-	if (primaryLink?.text) return compactWhitespace(primaryLink.text);
-	const cleanedTitle = normalizeImportedTitle(event.title);
-	return cleanedTitle || normalizeLocationText(event.location) || 'Ride start';
+	if (primaryLink?.text && !isCorruptedLocationName(primaryLink.text, event?.title)) {
+		return compactWhitespace(primaryLink.text);
+	}
+	const derivedVenue = deriveVenueNameFromAddress(event?.location);
+	if (derivedVenue) return derivedVenue;
+	return normalizeLocationText(event?.location) || 'Ride start';
 }
 
 function buildDescription(event) {
@@ -608,9 +626,11 @@ function deriveRideTraits(event) {
 	const mappedBikes = bikeIds.map((id) => BIKE_CATEGORY_MAP.get(id)).filter(Boolean);
 	const bikeSuitability = uniq(mappedBikes.map((entry) => entry.label));
 	const ridingDisciplineIds = uniq(mappedBikes.map((entry) => entry.disciplineId).filter(Boolean));
-	const description = safeTrim(event.description).toLowerCase();
 	const isNoDrop =
-		description.includes('no-drop') ||
+		inferNoDropFlag({
+			title: event.title,
+			description: event.description
+		}) ||
 		paceIds.includes('opt_7jX5VnWkrUR5ivhhsZpsd') ||
 		paceIds.includes('opt_yELFx9Bk1VZjsikBw6wvo');
 	return {
@@ -701,19 +721,65 @@ async function mapEvent(event, { slugPrefix, status, requireGeocoding, skipGeoco
 			detail: error.message
 		};
 	}
-	const seededLatitude = toFiniteNumber(event.startLatitude);
-	const seededLongitude = toFiniteNumber(event.startLongitude);
+	const { latitude: seededLatitude, longitude: seededLongitude } = sanitizeCoordinatePair(
+		event.startLatitude,
+		event.startLongitude
+	);
 	const geocoded =
 		skipGeocoding || (seededLatitude !== null && seededLongitude !== null)
 			? null
 			: await geocodeEvent(event);
-	const resolvedLatitude = seededLatitude ?? geocoded?.latitude ?? null;
-	const resolvedLongitude = seededLongitude ?? geocoded?.longitude ?? null;
+	const { latitude: geocodedLatitude, longitude: geocodedLongitude } = sanitizeCoordinatePair(
+		geocoded?.latitude,
+		geocoded?.longitude
+	);
+	const resolvedLatitude = seededLatitude ?? geocodedLatitude ?? null;
+	const resolvedLongitude = seededLongitude ?? geocodedLongitude ?? null;
 	if (requireGeocoding && (resolvedLatitude === null || resolvedLongitude === null)) {
 		return {
 			skippedReason: 'geocode_failed',
 			sourceEventId: event.id,
 			title
+		};
+	}
+	const startLocationName = extractLocationName(event);
+	const startLocationAddress = normalizeLocationText(event.location) || null;
+	if (!isUsRideTimezone(timezone)) {
+		return {
+			skippedReason: 'filtered_non_us',
+			sourceEventId: event.id,
+			title,
+			detail: `Non-US timezone: ${timezone}`
+		};
+	}
+	const inferredCountry = inferRideCountry({
+		timezone,
+		startLocationName,
+		startLocationAddress,
+		startLatitude: resolvedLatitude,
+		startLongitude: resolvedLongitude
+	});
+	if (inferredCountry && inferredCountry !== 'US') {
+		return {
+			skippedReason: 'filtered_non_us',
+			sourceEventId: event.id,
+			title,
+			detail: `Non-US location: ${inferredCountry}`
+		};
+	}
+	if (
+		isCommercialRideTour({
+			title,
+			description: event.description,
+			starts_at: startsAt,
+			ends_at: endsAt
+		})
+	) {
+		return {
+			skippedReason: 'filtered_tour',
+			sourceEventId: event.id,
+			title,
+			detail: 'Commercial or multi-day tour excluded'
 		};
 	}
 	const baseSlug = `${slugPrefix}${slugify(title) || slugify(event.id) || 'ride'}`;
@@ -729,8 +795,8 @@ async function mapEvent(event, { slugPrefix, status, requireGeocoding, skipGeoco
 			starts_at: startsAt,
 			ends_at: endsAt,
 			status,
-			start_location_name: extractLocationName(event),
-			start_location_address: normalizeLocationText(event.location) || null,
+			start_location_name: startLocationName,
+			start_location_address: startLocationAddress,
 			start_latitude: resolvedLatitude,
 			start_longitude: resolvedLongitude,
 			host_group_id: null,
@@ -1193,7 +1259,9 @@ export async function importRideSeedData(
 			title: item.mapped.title
 		}));
 	const skippedInvalid = mappedResults
-		.filter((item) => item?.mapped?.skippedReason === 'invalid_datetime')
+		.filter((item) =>
+			['invalid_datetime', 'filtered_non_us', 'filtered_tour'].includes(item?.mapped?.skippedReason)
+		)
 		.map((item) => ({
 			sourceEventId: item.mapped.sourceEventId,
 			title: item.mapped.title,

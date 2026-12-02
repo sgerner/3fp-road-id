@@ -260,7 +260,9 @@ export function normalizeConfirmationEmailBody(
 
 export function mapEmailRecordToFormDetails(record = {}) {
 	const safeRecord = record ?? {};
-	const emailType = nullableString(safeRecord.email_type ?? safeRecord.emailType) || 'reminder';
+	const rawType = nullableString(safeRecord.email_type ?? safeRecord.emailType) || 'reminder';
+	const emailType = rawType === 'immediate' ? 'custom' : rawType;
+	const isActive = safeRecord.is_active !== false && safeRecord.isActive !== false;
 	const requireConfirmation = ensureBoolean(
 		safeRecord.require_confirmation ?? safeRecord.requireConfirmation ?? false
 	);
@@ -268,6 +270,7 @@ export function mapEmailRecordToFormDetails(record = {}) {
 	return {
 		id: safeRecord.id ?? '',
 		emailType,
+		isActive,
 		sendOffsetMinutes:
 			Number(safeRecord.send_offset_minutes ?? safeRecord.sendOffsetMinutes ?? 0) || 0,
 		subject: nullableString(safeRecord.subject),
@@ -295,7 +298,11 @@ function normalizeEmailTypeValue(value) {
 export function buildEmailPayload(patch, eventId) {
 	const payload = {};
 	if (eventId !== undefined) payload.event_id = eventId;
-	if ('emailType' in patch) payload.email_type = normalizeEmailTypeValue(patch.emailType);
+	if ('emailType' in patch) {
+		const normalizedType = normalizeEmailTypeValue(patch.emailType);
+		payload.email_type = normalizedType === 'immediate' ? 'custom' : normalizedType;
+	}
+	if ('isActive' in patch) payload.is_active = ensureBoolean(patch.isActive);
 	if ('sendOffsetMinutes' in patch)
 		payload.send_offset_minutes = Number(patch.sendOffsetMinutes ?? 0) || 0;
 	if ('subject' in patch) payload.subject = stringOrNull(patch.subject) ?? '';

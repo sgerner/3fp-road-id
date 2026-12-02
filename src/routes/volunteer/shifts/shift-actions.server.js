@@ -1,9 +1,15 @@
-import { fail } from '@sveltejs/kit';
+import {
+	deriveInitialAssignmentStatus,
+	ensureTargetRoleSignup,
+	rescheduleShiftActionCore,
+	uncancelShiftActionCore,
+	verifyShiftSignupOwnership
+} from '#lib/server/volunteerShiftActionsCore.js';
 
 const CONFIRM_WINDOW_HOURS = 48;
 const CANCELLED_STATUSES = new Set(['cancelled', 'no_show', 'declined']);
 const WAITLIST_STATUSES = new Set(['waitlisted']);
-const APPROVED_STATUSES = new Set(['approved', 'confirmed']);
+const APPROVED_STATUSES = new Set(['approved', 'confirmed', 'checked_in']);
 
 /**
  * @param {any} params
@@ -187,7 +193,8 @@ async function loadAssignmentContext(fetchImpl, assignmentId) {
 	const signup = await fetchSingle(fetchImpl, 'volunteer-signups', {
 		id: signupId,
 		params: {
-			select: 'id,event_id,volunteer_user_id,volunteer_email,volunteer_name,volunteer_phone'
+			select:
+				'id,event_id,opportunity_id,volunteer_user_id,volunteer_email,volunteer_name,volunteer_phone,emergency_contact_name,emergency_contact_phone,signed_waiver,source'
 		}
 	});
 	if (!signup) {
@@ -214,7 +221,7 @@ async function loadAssignmentContext(fetchImpl, assignmentId) {
 		? await fetchSingle(fetchImpl, 'volunteer-opportunities', {
 				id: opportunityId,
 				params: {
-					select: 'id,event_id,title,description'
+					select: 'id,event_id,title,description,requires_approval'
 				}
 			})
 		: null;
@@ -496,52 +503,23 @@ export async function cancelShiftAction(event, assignmentId) {
 /**
  * @param {any} event
  * @param {any} assignmentId
+ * @param {any} [deps]
  */
-export async function uncancelShiftAction(event, assignmentId) {
-	const { fetch } = event;
-
-	/** @type {any} */
-	let context;
-	try {
-		context = await loadAssignmentContext(fetch, assignmentId);
-	} catch (err) {
-		if (err?.status === 404) {
-			return buildActionResult({ success: false, reason: 'not_found', message: err.message });
-		}
-		throw err;
-	}
-
-	const shiftStart = parseDate(context.shift?.starts_at ?? context.shift?.startsAt ?? null);
-	if (!shiftStart || shiftStart.getTime() <= Date.now()) {
-		return buildActionResult({
-			success: false,
-			reason: 'past_shift',
-			message: 'This shift has already started and cannot be changed.'
-		});
-	}
-
-	await assertCapacityAvailable(fetch, context.shift);
-
-	/** @type {any} */
-	const body = {
-		cancelled_at: null,
-		status: 'pending',
-		confirmed_at: null
-	};
-
-	await callApi(fetch, 'volunteer-signup-shifts', {
-		id: assignmentId,
-		method: 'PUT',
-		body
-	});
-
-	await sendHostNotification(fetch, assignmentId, 'register');
-
-	return buildActionResult({
-		success: true,
+export async function uncancelShiftAction(event, assignmentId, deps = {}) {
+	return uncancelShiftActionCore({
+		event,
 		assignmentId,
-		event: context.event,
-		shift: context.shift
+		resolveSessionFn:
+			deps.resolveSessionFn ?? (await import('#lib/server/session.js')).resolveVerifiedSession,
+		getServiceSupabaseFn:
+			deps.getServiceSupabaseFn ??
+			(await import('#lib/server/supabaseClient.js')).createServiceSupabaseClient,
+		loadAssignmentContextFn: deps.loadAssignmentContextFn ?? loadAssignmentContext,
+		callApiFn: deps.callApiFn ?? callApi,
+		fetchListFn: deps.fetchListFn ?? fetchList,
+		fetchSingleFn: deps.fetchSingleFn ?? fetchSingle,
+		sendHostNotificationFn: deps.sendHostNotificationFn ?? sendHostNotification,
+		now: deps.now
 	});
 }
 
@@ -549,158 +527,24 @@ export async function uncancelShiftAction(event, assignmentId) {
  * @param {any} event
  * @param {any} assignmentId
  * @param {any} newShiftId
+ * @param {any} [deps]
  */
-export async function rescheduleShiftAction(event, assignmentId, newShiftId) {
-	const { fetch } = event;
-
-	/** @type {any} */
-	let context;
-	try {
-		context = await loadAssignmentContext(fetch, assignmentId);
-	} catch (err) {
-		if (err?.status === 404) {
-			return buildActionResult({ success: false, reason: 'not_found', message: err.message });
-		}
-		throw err;
-	}
-
-	if (!newShiftId) {
-		throw fail(400, { error: 'Select a new shift to reschedule.' });
-	}
-
-	const targetShift = await fetchSingle(fetch, 'volunteer-opportunity-shifts', {
-		id: newShiftId,
-		params: {
-			select:
-				'id,opportunity_id,starts_at,ends_at,timezone,location_name,location_address,capacity,notes'
-		}
-	});
-	if (!targetShift) {
-		return buildActionResult({
-			success: false,
-			reason: 'not_found',
-			message: 'The selected shift is unavailable.'
-		});
-	}
-
-	const targetOppId = normalizeId(targetShift.opportunity_id ?? targetShift.opportunityId);
-	const currentOppId = normalizeId(context.shift?.opportunity_id ?? context.shift?.opportunityId);
-	if (!targetOppId) {
-		return buildActionResult({
-			success: false,
-			reason: 'invalid_shift',
-			message: 'Unable to reschedule to the selected shift.'
-		});
-	}
-
-	const [targetOpportunity, currentOpportunity] = await Promise.all([
-		fetchSingle(fetch, 'volunteer-opportunities', {
-			id: targetOppId,
-			params: {
-				select: 'id,event_id,title'
-			}
-		}),
-		currentOppId
-			? fetchSingle(fetch, 'volunteer-opportunities', {
-					id: currentOppId,
-					params: {
-						select: 'id,event_id,title'
-					}
-				})
-			: Promise.resolve(null)
-	]);
-
-	const targetEventId = normalizeId(targetOpportunity?.event_id ?? targetOpportunity?.eventId);
-	const currentEventId = normalizeId(
-		currentOpportunity?.event_id ??
-			currentOpportunity?.eventId ??
-			context.signup?.event_id ??
-			context.signup?.eventId ??
-			null
-	);
-
-	if (!targetEventId || !currentEventId || String(targetEventId) !== String(currentEventId)) {
-		return buildActionResult({
-			success: false,
-			reason: 'different_event',
-			message: 'Choose a shift from the same event to reschedule.'
-		});
-	}
-
-	const targetStart = parseDate(targetShift.starts_at ?? targetShift.startsAt ?? null);
-	if (!targetStart || targetStart.getTime() <= Date.now()) {
-		return buildActionResult({
-			success: false,
-			reason: 'past_shift',
-			message: 'Select an upcoming shift to reschedule.'
-		});
-	}
-
-	await assertCapacityAvailable(fetch, targetShift, { excludeAssignmentId: assignmentId });
-
-	const existingAssignments = await fetchList(fetch, 'volunteer-signup-shifts', {
-		params: {
-			signup_id: `eq.${context.signup.id}`,
-			shift_id: `eq.${targetShift.id}`,
-			select: 'id,status,cancelled_at'
-		}
-	});
-
-	const activeExisting = existingAssignments.find(
-		(row) => !isCancelled(row?.status) && !row?.cancelled_at
-	);
-	if (activeExisting) {
-		return buildActionResult({
-			success: false,
-			reason: 'duplicate',
-			message: 'You are already signed up for that shift.'
-		});
-	}
-
-	await callApi(fetch, 'volunteer-signup-shifts', {
-		id: assignmentId,
-		method: 'PUT',
-		body: {
-			cancelled_at: new Date().toISOString(),
-			status: 'cancelled',
-			confirmed_at: null
-		}
-	});
-
-	await sendHostNotification(fetch, assignmentId, 'cancel');
-
-	const createResponse = await callApi(fetch, 'volunteer-signup-shifts', {
-		method: 'POST',
-		body: {
-			signup_id: context.signup.id,
-			shift_id: targetShift.id,
-			status: 'pending'
-		}
-	});
-
-	const created = createResponse?.data ?? createResponse;
-	const newAssignmentId = normalizeId(created?.id ?? null);
-
-	if (newAssignmentId) {
-		await sendHostNotification(fetch, newAssignmentId, 'register');
-	}
-
-	const targetEvent = targetEventId
-		? await fetchSingle(fetch, 'volunteer-events', {
-				id: targetEventId,
-				params: {
-					select:
-						'id,slug,title,event_start,event_end,timezone,location_name,location_address,status'
-				}
-			})
-		: context.event;
-
-	return buildActionResult({
-		success: true,
+export async function rescheduleShiftAction(event, assignmentId, newShiftId, deps = {}) {
+	return rescheduleShiftActionCore({
+		event,
 		assignmentId,
-		newAssignmentId,
-		event: targetEvent,
-		shift: targetShift
+		newShiftId,
+		resolveSessionFn:
+			deps.resolveSessionFn ?? (await import('#lib/server/session.js')).resolveVerifiedSession,
+		getServiceSupabaseFn:
+			deps.getServiceSupabaseFn ??
+			(await import('#lib/server/supabaseClient.js')).createServiceSupabaseClient,
+		loadAssignmentContextFn: deps.loadAssignmentContextFn ?? loadAssignmentContext,
+		callApiFn: deps.callApiFn ?? callApi,
+		fetchListFn: deps.fetchListFn ?? fetchList,
+		fetchSingleFn: deps.fetchSingleFn ?? fetchSingle,
+		sendHostNotificationFn: deps.sendHostNotificationFn ?? sendHostNotification,
+		now: deps.now
 	});
 }
 
@@ -713,7 +557,10 @@ export const shiftActionsHelpers = {
 };
 
 export {
+	assertCapacityAvailable,
 	callApi,
+	deriveInitialAssignmentStatus,
+	ensureTargetRoleSignup,
 	fetchList,
 	fetchSingle,
 	normalizeId,
@@ -721,5 +568,6 @@ export {
 	isCancelled,
 	isWaitlisted,
 	isApproved,
-	loadAssignmentContext
+	loadAssignmentContext,
+	verifyShiftSignupOwnership
 };

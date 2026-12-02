@@ -1,19 +1,20 @@
 <script>
-	import IconBot from '@lucide/svelte/icons/bot';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconEye from '@lucide/svelte/icons/eye';
 	import IconGlobe from '@lucide/svelte/icons/globe';
 	import IconLock from '@lucide/svelte/icons/lock';
 	import IconMail from '@lucide/svelte/icons/mail';
-	import IconPencilLine from '@lucide/svelte/icons/pencil-line';
 	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { enhance } from '$app/forms';
+	import { completeFormUpdate, replaceShallowQueryParam } from '#lib/client/navigation.js';
 	import LearnEditor from '#lib/components/learn/LearnEditor.svelte';
+	import { buildGroupNewsPreviewText } from '#lib/groups/newsPreview.js';
 
 	/** @type {Record<string, any>} */
 	let {
@@ -29,7 +30,8 @@
 		emailAudienceStatuses = ['active'],
 		publicHref = '',
 		resetHref = '',
-		onDelete = null
+		onDelete = null,
+		onActionResult = null
 	} = $props();
 
 	const publishLabel = $derived(isPublished ? 'Update published post' : 'Publish update');
@@ -57,6 +59,10 @@
 		}
 	];
 
+	function normalizeStatuses(list) {
+		return Array.isArray(list) && list.length ? [...new Set(list)] : ['active'];
+	}
+
 	/** @type {any} */
 	let titleEl = $state(null);
 	/** @type {any} */
@@ -67,22 +73,22 @@
 	let aiLoading = $state(false);
 	let aiError = $state('');
 	let aiStatus = $state('');
-	/** @type {any} */
+	/** @type {any[]} */
 	let aiMessages = $state([]);
-	let draftSessionKey = $state('');
-	let isGeneratingSummary = $state(false);
-	/** @type {any} */
-	let formRef = $state(null);
-	let allowNativeSubmit = $state(false);
-	let formTitle = $state('');
-	let formSummary = $state('');
-	let formSlug = $state('');
-	let formBodyMarkdown = $state('');
-	let formIsPrivate = $state(false);
-	let formEmailMembers = $state(false);
-	let formEmailAudienceStatuses = $state(['active']);
+	let draftSessionKey = untrack(() => String(values.postId || 'new'));
+	let pendingCreatedPostId = '';
+	let savingIntent = $state('');
+	let formTitle = $state(untrack(() => values.title || ''));
+	let formSummary = $state(untrack(() => values.summary || ''));
+	let formSlug = $state(untrack(() => values.slug || ''));
+	let formBodyMarkdown = $state(untrack(() => values.bodyMarkdown || ''));
+	let formIsPrivate = $state(untrack(() => Boolean(values.isPrivate)));
+	let formEmailMembers = $state(untrack(() => Boolean(emailMembers)));
+	let formEmailAudienceStatuses = $state(untrack(() => normalizeStatuses(emailAudienceStatuses)));
 	/** @type {any} */
 	let aiMessagesEl = $state(null);
+
+	const isSubmitting = $derived(Boolean(savingIntent));
 
 	const audienceMemberCount = $derived(
 		formEmailAudienceStatuses.reduce(
@@ -96,80 +102,22 @@
 	const selectedStyle = $derived(
 		STYLE_OPTIONS.find((option) => option.value === aiStylePreset) ?? STYLE_OPTIONS[0]
 	);
-	const aiPlaceholder = $derived(
-		aiMessages.length
-			? 'Ask for changes, tone tweaks, or a shorter version...'
-			: 'Describe what you want to announce to members...'
-	);
 
 	function safeTrim(value) {
 		if (value === null || value === undefined) return '';
 		return String(value).trim();
 	}
 
-	function generateSlug(title) {
-		return title
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, '-')
-			.replace(/^-+|-+$/g, '')
-			.substring(0, 60);
-	}
-
-	async function generateSummaryAndSlug() {
-		const title = safeTrim(formTitle);
-		const content = safeTrim(editorApi?.getMarkdown?.() || formBodyMarkdown);
-
-		if (!title && !content) return null;
-
-		isGeneratingSummary = true;
-
-		try {
-			const response = await fetch('/api/ai/group-update-writer', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					mode: 'generate_metadata',
-					title: safeTrim(title),
-					content: safeTrim(content),
-					style_preset: aiStylePreset,
-					context: {
-						group: {
-							name: group?.name || '',
-							city: group?.city || '',
-							state: group?.state || '',
-							description: group?.description || group?.short_description || ''
-						}
-					}
-				})
-			});
-
-			const payload = await response.json().catch(() => ({}));
-
-			if (!response.ok) {
-				throw new Error(payload?.error || 'Failed to generate summary');
-			}
-
-			return {
-				summary: payload.summary || '',
-				slug: payload.slug || generateSlug(title) || ''
-			};
-		} catch (err) {
-			// Fallback to auto-generated slug if AI fails
-			return {
-				summary: '',
-				slug: generateSlug(title) || ''
-			};
-		} finally {
-			isGeneratingSummary = false;
-		}
-	}
+	const fallbackPreview = $derived(
+		buildGroupNewsPreviewText({ summary: '', body_markdown: formBodyMarkdown })
+	);
 
 	function getCurrentDraftContext() {
 		return {
 			group: {
 				name: group?.name || '',
 				city: group?.city || '',
-				state: group?.state || '',
+				state: group?.state || group?.state_region || '',
 				description: group?.description || group?.short_description || ''
 			},
 			draft: {
@@ -206,9 +154,11 @@
 		if (Object.prototype.hasOwnProperty.call(draft, 'summary')) {
 			formSummary = typeof draft.summary === 'string' ? draft.summary : '';
 		}
-		if (safeTrim(draft.body_markdown) && editorApi?.setMarkdown) {
+		if (safeTrim(draft.body_markdown)) {
 			formBodyMarkdown = draft.body_markdown;
-			editorApi.setMarkdown(formBodyMarkdown);
+			if (editorApi?.setMarkdown) {
+				editorApi.setMarkdown(formBodyMarkdown);
+			}
 		}
 	}
 
@@ -219,6 +169,21 @@
 		aiStatus = '';
 	}
 
+	function handleResetDraft(event) {
+		event.preventDefault();
+		formTitle = '';
+		formSummary = '';
+		formSlug = '';
+		formBodyMarkdown = '';
+		formIsPrivate = false;
+		formEmailMembers = false;
+		formEmailAudienceStatuses = ['active'];
+		if (editorApi?.setMarkdown) {
+			editorApi.setMarkdown('');
+		}
+		resetAiChat();
+	}
+
 	async function scrollAiMessagesToBottom() {
 		await tick();
 		if (!aiMessagesEl) return;
@@ -226,19 +191,30 @@
 	}
 
 	$effect(() => {
-		const nextKey = `${values.postId || 'new'}:${values.slug || values.title || ''}`;
-		if (nextKey === draftSessionKey) return;
+		const nextKey = String(values.postId || 'new');
+		if (nextKey === draftSessionKey) {
+			if (values.slug && values.slug !== formSlug) {
+				formSlug = values.slug;
+			}
+			return;
+		}
+		if (draftSessionKey === 'new' && pendingCreatedPostId && nextKey === pendingCreatedPostId) {
+			draftSessionKey = nextKey;
+			pendingCreatedPostId = '';
+			if (values.slug && values.slug !== formSlug) {
+				formSlug = values.slug;
+			}
+			return;
+		}
 		draftSessionKey = nextKey;
+		pendingCreatedPostId = '';
 		formTitle = values.title || '';
 		formSummary = values.summary || '';
 		formSlug = values.slug || '';
 		formBodyMarkdown = values.bodyMarkdown || '';
 		formIsPrivate = Boolean(values.isPrivate);
 		formEmailMembers = Boolean(emailMembers);
-		formEmailAudienceStatuses =
-			Array.isArray(emailAudienceStatuses) && emailAudienceStatuses.length
-				? [...new Set(emailAudienceStatuses)]
-				: ['active'];
+		formEmailAudienceStatuses = normalizeStatuses(emailAudienceStatuses);
 		if (editorApi?.setMarkdown) {
 			editorApi.setMarkdown(formBodyMarkdown);
 		}
@@ -251,11 +227,11 @@
 			return;
 		}
 		const next = formEmailAudienceStatuses.filter((value) => value !== status);
-		formEmailAudienceStatuses = next.length ? next : ['active'];
+		formEmailAudienceStatuses = next.length ? next : [status];
 	}
 
 	function handleAiPromptKeydown(event) {
-		if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+		if (event.key === 'Enter' && (!event.shiftKey || event.metaKey || event.ctrlKey)) {
 			event.preventDefault();
 			sendAiPrompt();
 		}
@@ -283,7 +259,7 @@
 				})
 			});
 			const raw = await response.text();
-			const payload = JSON.parse(raw || '{}');
+			const payload = safeParseJson(raw) ?? JSON.parse(raw || '{}');
 			if (!response.ok) {
 				throw new Error(payload?.error || 'Unable to draft update content right now.');
 			}
@@ -312,138 +288,128 @@
 				aiStatus = 'Draft applied below.';
 			}
 			await scrollAiMessagesToBottom();
-		} catch (error) {
-			// Fallback parser handles non-JSON wrappers while still surfacing the content
-			if (error instanceof SyntaxError) {
-				try {
-					const response = await fetch('/api/ai/group-update-writer', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							messages: nextMessages,
-							style_preset: aiStylePreset,
-							context: getCurrentDraftContext()
-						})
-					});
-					const raw = await response.text();
-					const payload = safeParseJson(raw) || {};
-					if (response.ok) {
-						const assistantMessages = [];
-						if (safeTrim(payload?.reply)) {
-							assistantMessages.push({ role: 'assistant', content: safeTrim(payload.reply) });
-						}
-						if (Array.isArray(payload?.follow_up_questions) && payload.follow_up_questions.length) {
-							assistantMessages.push({
-								role: 'assistant',
-								content: payload.follow_up_questions
-									.map((question) => safeTrim(question))
-									.filter(Boolean)
-									.map((question) => `• ${question}`)
-									.join('\n')
-							});
-						}
-						if (assistantMessages.length) {
-							aiMessages = [...nextMessages, ...assistantMessages];
-						}
-						if (payload?.draft) {
-							applyAiDraft(payload.draft);
-							aiStatus = 'Draft applied below.';
-						}
-						await scrollAiMessagesToBottom();
-						aiLoading = false;
-						return;
-					}
-				} catch {
-					// Continue to standard error path below
-				}
-			}
+		} catch (submitErr) {
 			aiMessages = nextMessages;
 			aiPrompt = prompt;
-			aiError = error?.message || 'Unable to draft update content right now.';
+			aiError = submitErr?.message || 'Unable to draft update content right now.';
 			await scrollAiMessagesToBottom();
 		} finally {
 			aiLoading = false;
 		}
 	}
 
-	async function handleSubmit(event) {
-		if (allowNativeSubmit) {
-			allowNativeSubmit = false;
+	function handleEnhance({ formData, submitter }) {
+		const submittedIntent = submitter?.getAttribute('value') || 'save_draft';
+		if (submittedIntent === 'delete') {
 			return;
 		}
-		event.preventDefault();
-
-		const submitter = event.submitter;
-		if (!submitter) return;
-
-		// Generate summary and slug before submitting
-		const metadata = await generateSummaryAndSlug();
-
-		if (metadata) {
-			formSummary = metadata.summary || formSummary;
-			formSlug = metadata.slug || generateSlug(formTitle) || '';
+		if (editorApi?.getMarkdown) {
+			const latestMarkdown = editorApi.getMarkdown();
+			formBodyMarkdown = latestMarkdown;
+			formData.set('bodyMarkdown', latestMarkdown);
 		}
+		savingIntent = submittedIntent;
 
-		allowNativeSubmit = true;
-		formRef.requestSubmit(submitter);
+		return async ({ result, update }) => {
+			try {
+				const returnedPostId = result?.data?.values?.postId;
+				if (returnedPostId && draftSessionKey === 'new') {
+					pendingCreatedPostId = String(returnedPostId);
+				}
+
+				if (result?.type === 'failure') {
+					onActionResult?.(result?.data ?? null);
+				}
+
+				const didSucceed = await completeFormUpdate(update, result, {
+					reset: false,
+					succeeded: result?.type === 'success' && Boolean(result?.data?.success),
+					onSuccess: async (res) => {
+						const nextSlug = res?.data?.editingSlug || '';
+						if (nextSlug) {
+							formSlug = nextSlug;
+						}
+						if (res?.data?.intent === 'publish') {
+							formEmailMembers = false;
+						}
+						onActionResult?.(res?.data ?? null);
+					}
+				});
+
+				if (didSucceed) {
+					const nextSlug = result?.data?.editingSlug || null;
+					const currentEdit =
+						typeof window !== 'undefined'
+							? new URL(window.location.href).searchParams.get('edit') || null
+							: null;
+					if (currentEdit !== nextSlug) {
+						await replaceShallowQueryParam('edit', nextSlug);
+					}
+				}
+			} finally {
+				savingIntent = '';
+			}
+		};
 	}
 </script>
 
-<form class="editor-form" method="POST" bind:this={formRef} onsubmit={handleSubmit}>
+<form class="editor-form" method="POST" use:enhance={handleEnhance}>
 	<input name="postId" type="hidden" value={values.postId || ''} />
-	<input name="summary" type="hidden" value={formSummary} />
-	<input name="slug" type="hidden" value={formSlug} />
+	<input name="slug" type="hidden" value={isPublished ? formSlug : ''} />
 
-	<!-- Unified Card Container -->
 	<div class="editor-card">
-		<!-- Accent Bar -->
-		<div class="edit-card-accent-bar primary" aria-hidden="true"></div>
-
-		<!-- Header -->
 		<header class="editor-header">
-			<div class="flex flex-wrap items-start justify-between gap-3">
-				<div class="flex flex-wrap items-center gap-2">
-					<span class="chip {isPublished ? 'preset-filled-success-500' : 'preset-tonal-warning'}">
-						{isPublished ? 'Live' : 'Draft'}
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex flex-wrap items-center gap-3">
+					<span class="status-tag {isPublished ? (formIsPrivate ? 'private' : 'live') : 'draft'}">
+						{isPublished ? (formIsPrivate ? 'Private' : 'Live') : 'Draft'}
 					</span>
-					<h1 class="text-xl font-bold">
+					<h2 class="text-surface-50! m-0 text-xl font-black uppercase">
 						{isEditing ? 'Edit update' : 'New update'}
-					</h1>
+					</h2>
 				</div>
 
-				<div class="flex flex-wrap gap-2">
+				<div class="flex flex-wrap items-center gap-2">
 					{#if publicHref}
-						<a class="btn preset-tonal-surface gap-1.5 text-sm" href={publicHref} target="_blank">
+						<a
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 gap-1.5 border-2 text-xs font-black uppercase"
+							href={publicHref}
+							target="_blank"
+							rel="noreferrer"
+						>
 							<IconEye class="h-4 w-4" />
 							View
 						</a>
 					{/if}
-					{#if resetHref}
-						<a class="btn preset-tonal-surface text-sm" href={resetHref}>
-							{isEditing ? 'New' : 'Reset'}
+					{#if !isEditing && resetHref}
+						<a
+							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2 text-xs font-black uppercase"
+							href={resetHref}
+							onclick={handleResetDraft}
+						>
+							Reset
 						</a>
 					{/if}
 				</div>
 			</div>
 		</header>
 
-		<!-- Content Body -->
 		<div class="editor-body">
 			<!-- AI Assistant -->
-			<section class="ai-assistant">
+			<section class="ai-assistant" aria-label="AI writing assistant">
 				<div class="ai-header">
 					<div class="ai-header-left">
-						<div class="ai-avatar">
-							<IconSparkles class="h-5 w-5" />
+						<div class="ai-avatar" aria-hidden="true">
+							<IconSparkles class="h-4 w-4" />
 						</div>
 						<div class="ai-header-text">
-							<h3 class="ai-title">AI Assistant</h3>
-							<p class="ai-subtitle">Draft your update</p>
+							<h3 class="text-surface-50! m-0 text-sm font-black uppercase">AI Assistant</h3>
+							<p class="ai-subtitle m-0">Draft and refine your update</p>
 						</div>
 					</div>
 					<button
 						type="button"
-						class="btn preset-tonal-surface"
+						class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 border-2 text-xs font-black uppercase"
 						onclick={() => (aiOpen = !aiOpen)}
 						aria-expanded={aiOpen}
 						aria-controls="news-ai-panel"
@@ -452,15 +418,21 @@
 					</button>
 				</div>
 				<div id="news-ai-panel" hidden={!aiOpen}>
-					<button
-						class="ai-clear-btn"
-						type="button"
-						onclick={resetAiChat}
-						aria-label="Clear conversation"
-						title="Clear conversation"
-					>
-						<IconRefreshCw class="h-4 w-4" />
-					</button>
+					<div class="ai-chat-toolbar">
+						<span class="text-surface-300 text-xs font-bold tracking-[0.16em] uppercase">
+							Conversation
+						</span>
+						<button
+							class="ai-clear-btn"
+							type="button"
+							onclick={resetAiChat}
+							aria-label="Clear conversation"
+							title="Clear conversation"
+						>
+							<IconRefreshCw class="h-3.5 w-3.5" />
+							<span>Clear</span>
+						</button>
+					</div>
 
 					<div class="ai-chat-container" bind:this={aiMessagesEl}>
 						{#if aiMessages.length === 0}
@@ -505,27 +477,27 @@
 							</div>
 						{:else}
 							<div class="ai-messages">
-								{#each aiMessages as message, i}
+								{#each aiMessages as message, i (i)}
 									<div class="ai-message {message.role}">
-										<div class="ai-message-avatar">
+										<div class="ai-message-avatar" aria-hidden="true">
 											{#if message.role === 'assistant'}
 												<IconSparkles class="h-4 w-4" />
 											{:else}
-												<span class="user-avatar">You</span>
+												<span class="user-avatar">YOU</span>
 											{/if}
 										</div>
 										<div class="ai-message-content">
-											<p class="ai-message-text">{message.content}</p>
+											<p class="ai-message-text m-0">{message.content}</p>
 										</div>
 									</div>
 								{/each}
 								{#if aiLoading}
 									<div class="ai-message assistant loading">
-										<div class="ai-message-avatar">
+										<div class="ai-message-avatar" aria-hidden="true">
 											<IconSparkles class="h-4 w-4" />
 										</div>
 										<div class="ai-message-content">
-											<div class="typing-indicator">
+											<div class="typing-indicator" aria-label="Generating draft">
 												<span></span>
 												<span></span>
 												<span></span>
@@ -540,7 +512,7 @@
 					<div class="ai-composer">
 						<div class="ai-style-select">
 							<select aria-label="Draft tone" bind:value={aiStylePreset}>
-								{#each STYLE_OPTIONS as option}
+								{#each STYLE_OPTIONS as option (option.value)}
 									<option value={option.value}>{option.label}</option>
 								{/each}
 							</select>
@@ -562,35 +534,35 @@
 								disabled={aiLoading || !safeTrim(aiPrompt)}
 								aria-label="Send message"
 							>
-								<IconSend class="h-5 w-5" />
+								<IconSend class="h-4 w-4" />
 							</button>
 						</div>
 						{#if aiMessages.length > 0}
-							<p class="ai-hint">Press Enter to send, Shift+Enter for new line</p>
+							<p class="ai-hint m-0">Press Enter to send, Shift+Enter for new line</p>
 						{/if}
 					</div>
 
 					{#if aiStatus}
-						<div class="ai-status success">
-							<IconCheck class="h-3.5 w-3.5" />
+						<div class="ai-status success" role="status">
+							<IconCheck class="h-4 w-4 shrink-0" />
 							<span>{aiStatus}</span>
 						</div>
 					{/if}
 					{#if aiError}
-						<div class="ai-status error">
+						<div class="ai-status error" role="alert">
 							<span>{aiError}</span>
 						</div>
 					{/if}
 				</div>
 			</section>
 
-			<!-- Title (Below AI) -->
-			<label class="form-field" id="update-title-field">
+			<!-- Title -->
+			<label class="form-field" id="update-title-field" for="update-title-input">
 				<span class="form-label">Title</span>
 				<input
 					bind:this={titleEl}
 					bind:value={formTitle}
-					class="input preset-tonal-surface"
+					class="input border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 border-2"
 					id="update-title-input"
 					name="title"
 					placeholder="Weekend route update"
@@ -598,10 +570,29 @@
 				/>
 			</label>
 
+			<!-- Optional Summary -->
+			<div class="form-field">
+				<label class="form-label" for="update-summary-input">
+					Summary <span class="form-label-optional">(optional)</span>
+				</label>
+				<textarea
+					id="update-summary-input"
+					name="summary"
+					rows="2"
+					bind:value={formSummary}
+					class="textarea border-surface-500 bg-surface-950 text-surface-50 placeholder:text-surface-400 focus:border-primary-500 border-2"
+					placeholder="Short preview blurb for archive cards and member emails"></textarea>
+				{#if !safeTrim(formSummary) && fallbackPreview}
+					<p class="preview-fallback m-0">
+						Archive preview fallback: <span class="text-surface-200">{fallbackPreview}</span>
+					</p>
+				{/if}
+			</div>
+
 			<!-- Visibility Card -->
 			<div class="visibility-card" class:active={formIsPrivate}>
 				<div class="visibility-header">
-					<div class="visibility-icon {formIsPrivate ? 'private' : 'public'}">
+					<div class="visibility-icon {formIsPrivate ? 'private' : 'public'}" aria-hidden="true">
 						{#if formIsPrivate}
 							<IconLock class="h-4 w-4" />
 						{:else}
@@ -614,17 +605,18 @@
 						>
 						<span class="visibility-description">
 							{formIsPrivate
-								? "Sent via email only. Hidden from your group's public news page."
+								? "Members-only update. Hidden from your group's public news page and public links."
 								: "Published on your group's news page and visible to the public."}
 						</span>
 					</div>
-					<label class="visibility-toggle" title="Toggle public/private mode">
+					<label class="visibility-toggle" title="Toggle private update mode">
 						<input
 							type="checkbox"
 							name="isPrivate"
-							checked={!formIsPrivate}
+							aria-label="Private update"
+							checked={formIsPrivate}
 							onchange={(event) => {
-								formIsPrivate = !event.currentTarget.checked;
+								formIsPrivate = event.currentTarget.checked;
 							}}
 						/>
 						<span class="switch-track">
@@ -634,7 +626,7 @@
 				</div>
 			</div>
 
-			<!-- Content Editor (No label) -->
+			<!-- Content Editor -->
 			<div class="content-section">
 				<LearnEditor
 					value={formBodyMarkdown}
@@ -645,6 +637,9 @@
 					onReady={(api) => {
 						editorApi = api;
 					}}
+					onChange={(markdown) => {
+						formBodyMarkdown = markdown;
+					}}
 				/>
 			</div>
 
@@ -654,7 +649,7 @@
 					<div class="audience-content">
 						<div class="audience-header">
 							<div class="audience-header-left">
-								<div class="audience-icon">
+								<div class="audience-icon" aria-hidden="true">
 									<IconMail class="h-4 w-4" />
 								</div>
 								<div class="audience-title-group">
@@ -662,41 +657,12 @@
 									<span class="audience-count">{audienceMemberCount || 0} recipients</span>
 								</div>
 							</div>
-							{#if formEmailMembers && audienceMemberCount > 0}
-								<div class="audience-filters-inline">
-									<div class="audience-filters-header">
-										<IconUsers class="h-3.5 w-3.5" />
-										<span>Filter by status</span>
-									</div>
-									<div class="audience-status-chips">
-										{#each emailAudienceStatusOptions as status}
-											{@const count = Number(memberEmailCountsByStatus?.[status] || 0)}
-											{@const isSelected = formEmailAudienceStatuses.includes(status)}
-											<button
-												type="button"
-												class="status-chip"
-												class:selected={isSelected}
-												disabled={count === 0}
-												onclick={() => toggleAudienceStatus(status, !isSelected)}
-											>
-												<span class="chip-indicator" class:checked={isSelected}>
-													{#if isSelected}
-														<IconCheck class="h-2.5 w-2.5" />
-													{/if}
-												</span>
-												<span class="chip-label">{status.replace('_', ' ')}</span>
-												<span class="chip-count">{count}</span>
-											</button>
-										{/each}
-									</div>
-								</div>
-							{/if}
-							<label class="audience-toggle" class:disabled={audienceMemberCount === 0}>
+							<label class="audience-toggle" title="Email members when publishing">
 								<input
 									type="checkbox"
 									name="emailMembers"
+									aria-label="Email members"
 									checked={formEmailMembers}
-									disabled={audienceMemberCount === 0}
 									onchange={(event) => {
 										formEmailMembers = event.currentTarget.checked;
 									}}
@@ -706,14 +672,60 @@
 								</span>
 							</label>
 						</div>
+
+						<div class="audience-filters-inline" class:dimmed={!formEmailMembers}>
+							<div class="audience-filters-header">
+								<IconUsers class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Recipient statuses</span>
+							</div>
+							<div
+								class="audience-status-chips"
+								role="group"
+								aria-label="Member recipient statuses"
+							>
+								{#each emailAudienceStatusOptions as status (status)}
+									{@const count = Number(
+										memberEmailCountsByStatus?.[status] ??
+											(status === 'active' ? memberEmailCount : 0)
+									)}
+									{@const isSelected = formEmailAudienceStatuses.includes(status)}
+									<label class="status-chip" class:selected={isSelected}>
+										<input
+											type="checkbox"
+											name="emailAudienceStatuses"
+											value={status}
+											checked={isSelected}
+											onchange={(event) => {
+												toggleAudienceStatus(status, event.currentTarget.checked);
+												event.currentTarget.checked = formEmailAudienceStatuses.includes(status);
+											}}
+										/>
+										<span class="chip-indicator" class:checked={isSelected} aria-hidden="true">
+											{#if isSelected}
+												<IconCheck class="h-3 w-3" />
+											{/if}
+										</span>
+										<span class="chip-label">{status.replace('_', ' ')}</span>
+										<span class="chip-count">{count}</span>
+									</label>
+								{/each}
+							</div>
+						</div>
 					</div>
 				</div>
+
 				<div class="footer-actions">
 					{#if onDelete && isEditing}
 						<button
 							class="btn-delete-icon"
-							type="button"
-							onclick={onDelete}
+							type="submit"
+							name="intent"
+							value="delete"
+							formnovalidate
+							onclick={(event) => {
+								event.preventDefault();
+								onDelete();
+							}}
 							aria-label="Delete post"
 							title="Delete post"
 						>
@@ -721,24 +733,28 @@
 						</button>
 					{/if}
 					<button
-						class="btn preset-tonal-warning gap-1.5"
+						class="btn bg-warning-500 text-surface-950 hover:bg-warning-400 gap-1.5 font-black uppercase"
 						type="submit"
 						name="intent"
 						value="save_draft"
-						disabled={isGeneratingSummary}
+						disabled={isSubmitting}
 					>
 						<IconSave class="h-4 w-4" />
-						{isGeneratingSummary ? 'Saving…' : draftLabel}
+						{savingIntent === 'save_draft' ? 'Saving…' : draftLabel}
 					</button>
 					<button
-						class="btn preset-filled-primary-500 gap-1.5"
+						class="btn preset-filled-primary-500 gap-1.5 font-black uppercase"
 						type="submit"
 						name="intent"
 						value="publish"
-						disabled={isGeneratingSummary}
+						disabled={isSubmitting}
 					>
-						<IconGlobe class="h-4 w-4" />
-						{isGeneratingSummary ? 'Publishing…' : publishLabel}
+						{#if formIsPrivate}
+							<IconLock class="h-4 w-4" />
+						{:else}
+							<IconGlobe class="h-4 w-4" />
+						{/if}
+						{savingIntent === 'publish' ? 'Publishing…' : publishLabel}
 					</button>
 				</div>
 			</footer>
@@ -751,48 +767,41 @@
 </form>
 
 <style>
-	.editor-form {
-		--card-bg: color-mix(in oklab, var(--color-surface-900) 94%, var(--color-secondary-500) 6%);
-		--card-border: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-	}
-
 	.editor-card {
-		position: relative;
-		background: var(--card-bg);
-		border: 1px solid var(--card-border);
-		border-radius: 1rem;
-		overflow: hidden;
-		animation: card-in 360ms ease both;
-	}
-
-	.edit-card-accent-bar {
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		height: 3px;
-		border-radius: 2rem 2rem 0 0;
-		pointer-events: none;
-	}
-
-	.edit-card-accent-bar.primary {
-		background: linear-gradient(90deg, var(--color-primary-500), var(--color-secondary-500));
-		opacity: 0.7;
-	}
-
-	.edit-card-accent-bar.secondary {
-		background: linear-gradient(90deg, var(--color-secondary-500), var(--color-tertiary-500));
-		opacity: 0.7;
-	}
-
-	.edit-card-accent-bar.tertiary {
-		background: linear-gradient(90deg, var(--color-tertiary-500), var(--color-primary-500));
-		opacity: 0.6;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-800);
+		border-top: 4px solid var(--color-primary-500);
 	}
 
 	.editor-header {
 		padding: 1rem 1.25rem;
-		border-bottom: 1px solid var(--card-border);
+		border-bottom: 2px solid var(--color-surface-800);
+		background: var(--color-surface-950);
+	}
+
+	.status-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.25rem 0.625rem;
+		font-size: 0.7rem;
+		font-weight: 900;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+
+	.status-tag.live {
+		background: var(--color-success-500);
+		color: var(--color-surface-950);
+	}
+
+	.status-tag.private {
+		background: var(--color-secondary-500);
+		color: var(--color-surface-50);
+	}
+
+	.status-tag.draft {
+		background: var(--color-warning-500);
+		color: var(--color-surface-950);
 	}
 
 	.editor-body {
@@ -810,40 +819,45 @@
 
 	.form-label {
 		font-size: 0.75rem;
-		font-weight: 500;
-		opacity: 0.7;
+		font-weight: 700;
+		color: var(--color-surface-300);
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: 0.18em;
 	}
 
-	/* AI Assistant - Beautiful Modern Design */
+	.form-label-optional {
+		font-weight: 600;
+		color: var(--color-surface-400);
+		letter-spacing: 0.08em;
+	}
+
+	.preview-fallback {
+		font-size: 0.75rem;
+		line-height: 1.45;
+		color: var(--color-surface-300);
+	}
+
+	/* AI Assistant */
 	.ai-assistant {
-		background: linear-gradient(
-			145deg,
-			color-mix(in oklab, var(--color-surface-900) 95%, var(--color-primary-500) 5%),
-			color-mix(in oklab, var(--color-surface-950) 90%, transparent)
-		);
-		border: 1px solid color-mix(in oklab, var(--color-surface-400) 12%, transparent);
-		border-radius: 1rem;
-		overflow: hidden;
-		box-shadow:
-			0 1px 2px color-mix(in oklab, black 5%, transparent),
-			inset 0 1px 0 color-mix(in oklab, white 3%, transparent);
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-800);
+		border-top: 4px solid var(--color-secondary-500);
 	}
 
 	.ai-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: 0.75rem;
 		padding: 0.875rem 1rem;
-		border-bottom: 1px solid color-mix(in oklab, var(--color-surface-500) 10%, transparent);
-		background: color-mix(in oklab, var(--color-surface-800) 30%, transparent);
+		border-bottom: 2px solid var(--color-surface-800);
+		background: var(--color-surface-900);
 	}
 
 	.ai-header-left {
 		display: flex;
 		align-items: center;
-		gap: 0.625rem;
+		gap: 0.75rem;
 	}
 
 	.ai-avatar {
@@ -853,14 +867,8 @@
 		justify-content: center;
 		width: 2rem;
 		height: 2rem;
-		border-radius: 0.5rem;
-		background: linear-gradient(
-			135deg,
-			var(--color-primary-500),
-			color-mix(in oklab, var(--color-primary-500) 70%, var(--color-secondary-500) 30%)
-		);
-		color: white;
-		box-shadow: 0 2px 8px color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 
 	.ai-header-text {
@@ -869,65 +877,65 @@
 		gap: 0.125rem;
 	}
 
-	.ai-title {
-		font-size: 0.8125rem;
-		font-weight: 600;
+	.ai-subtitle {
+		font-size: 0.75rem;
+		color: var(--color-surface-300);
 		line-height: 1.2;
-		letter-spacing: -0.01em;
 	}
 
-	.ai-subtitle {
-		font-size: 0.6875rem;
-		opacity: 0.55;
-		line-height: 1.2;
+	.ai-chat-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0.5rem 1rem;
+		border-bottom: 1px solid var(--color-surface-800);
 	}
 
 	.ai-clear-btn {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		width: 2rem;
-		height: 2rem;
-		border-radius: 0.375rem;
+		gap: 0.375rem;
+		padding: 0.25rem 0.5rem;
+		font-size: 0.7rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
 		background: transparent;
-		border: none;
-		color: color-mix(in oklab, var(--color-surface-300) 70%, transparent);
+		border: 1px solid var(--color-surface-600);
+		color: var(--color-surface-300);
 		cursor: pointer;
-		transition: all 150ms ease;
 	}
 
 	.ai-clear-btn:hover {
-		background: color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		color: var(--color-surface-200);
+		border-color: var(--color-primary-500);
+		color: var(--color-surface-50);
 	}
 
 	.ai-chat-container {
 		padding: 1rem;
-		min-height: 200px;
+		min-height: 180px;
 		max-height: 320px;
 		overflow-y: auto;
 	}
 
-	/* Welcome State */
 	.ai-welcome {
 		display: flex;
 		justify-content: center;
-		padding: 0.5rem 0;
+		padding: 0.25rem 0;
 	}
 
 	.ai-welcome-bubble {
-		background: color-mix(in oklab, var(--color-surface-800) 40%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 20%, transparent);
-		border-radius: 1rem;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-800);
 		padding: 1rem 1.25rem;
-		max-width: 28rem;
+		width: 100%;
+		max-width: 30rem;
 	}
 
 	.ai-welcome-text {
 		font-size: 0.875rem;
 		line-height: 1.5;
-		text-align: center;
-		opacity: 0.9;
+		color: var(--color-surface-200);
 		margin-bottom: 0.875rem;
 	}
 
@@ -942,20 +950,18 @@
 		padding: 0.625rem 0.875rem;
 		font-size: 0.8125rem;
 		text-align: left;
-		background: color-mix(in oklab, var(--color-surface-700) 30%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.5rem;
-		color: inherit;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-700);
+		color: var(--color-surface-50);
 		cursor: pointer;
-		transition: all 150ms ease;
 	}
 
 	.quick-prompt:hover {
-		background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
-		border-color: color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		border-color: var(--color-primary-500);
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 
-	/* Messages */
 	.ai-messages {
 		display: flex;
 		flex-direction: column;
@@ -979,30 +985,25 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-700) 40%, transparent);
-		color: color-mix(in oklab, var(--color-surface-300) 80%, transparent);
+		background: var(--color-surface-800);
+		color: var(--color-surface-200);
 		font-size: 0.625rem;
-		font-weight: 600;
+		font-weight: 800;
 	}
 
 	.ai-message.assistant .ai-message-avatar {
-		background: linear-gradient(
-			135deg,
-			var(--color-primary-500),
-			color-mix(in oklab, var(--color-primary-500) 70%, var(--color-secondary-500) 30%)
-		);
-		color: white;
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 
 	.user-avatar {
-		font-size: 0.5625rem;
-		letter-spacing: 0.02em;
+		font-size: 0.6rem;
+		letter-spacing: 0.06em;
 	}
 
 	.ai-message-content {
 		flex: 1;
-		max-width: calc(100% - 3rem);
+		max-width: calc(100% - 2.5rem);
 	}
 
 	.ai-message-text {
@@ -1013,22 +1014,18 @@
 	}
 
 	.ai-message.assistant .ai-message-content {
-		background: color-mix(in oklab, var(--color-surface-800) 50%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 12%, transparent);
-		border-radius: 0.75rem;
-		border-top-left-radius: 0.25rem;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-700);
 		padding: 0.75rem 0.875rem;
 	}
 
 	.ai-message.user .ai-message-content {
-		background: color-mix(in oklab, var(--color-primary-500) 12%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-primary-500) 25%, transparent);
-		border-radius: 0.75rem;
-		border-top-right-radius: 0.25rem;
+		background: var(--color-secondary-500);
+		color: var(--color-surface-50);
+		border: 2px solid var(--color-secondary-500);
 		padding: 0.75rem 0.875rem;
 	}
 
-	/* Typing Indicator */
 	.typing-indicator {
 		display: flex;
 		gap: 0.25rem;
@@ -1038,21 +1035,21 @@
 	.typing-indicator span {
 		width: 0.5rem;
 		height: 0.5rem;
-		background: color-mix(in oklab, var(--color-surface-400) 60%, transparent);
-		border-radius: 9999px;
-		animation: typing-bounce 1.4s ease-in-out infinite;
+		background: var(--color-primary-500);
 	}
 
-	.typing-indicator span:nth-child(1) {
-		animation-delay: 0ms;
-	}
+	@media (prefers-reduced-motion: no-preference) {
+		.typing-indicator span {
+			animation: typing-bounce 1.4s ease-in-out infinite;
+		}
 
-	.typing-indicator span:nth-child(2) {
-		animation-delay: 160ms;
-	}
+		.typing-indicator span:nth-child(2) {
+			animation-delay: 160ms;
+		}
 
-	.typing-indicator span:nth-child(3) {
-		animation-delay: 320ms;
+		.typing-indicator span:nth-child(3) {
+			animation-delay: 320ms;
+		}
 	}
 
 	@keyframes typing-bounce {
@@ -1066,11 +1063,10 @@
 		}
 	}
 
-	/* Composer */
 	.ai-composer {
 		padding: 0.875rem 1rem;
-		border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 10%, transparent);
-		background: color-mix(in oklab, var(--color-surface-800) 20%, transparent);
+		border-top: 2px solid var(--color-surface-800);
+		background: var(--color-surface-900);
 	}
 
 	.ai-style-select {
@@ -1083,24 +1079,21 @@
 	.ai-style-select select {
 		padding: 0.375rem 0.625rem;
 		font-size: 0.75rem;
-		font-weight: 500;
-		border-radius: 0.375rem;
-		background: color-mix(in oklab, var(--color-surface-700) 40%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		color: inherit;
+		font-weight: 700;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		color: var(--color-surface-50);
 		cursor: pointer;
-		transition: all 150ms ease;
 	}
 
-	.ai-style-select select:hover,
 	.ai-style-select select:focus {
-		border-color: color-mix(in oklab, var(--color-primary-500) 40%, transparent);
+		border-color: var(--color-primary-500);
 		outline: none;
 	}
 
 	.style-hint {
-		font-size: 0.6875rem;
-		opacity: 0.55;
+		font-size: 0.75rem;
+		color: var(--color-surface-300);
 		line-height: 1.3;
 		white-space: nowrap;
 		overflow: hidden;
@@ -1116,16 +1109,13 @@
 	.ai-input-area {
 		display: flex;
 		gap: 0.5rem;
-		background: color-mix(in oklab, var(--color-surface-950) 70%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-400) 15%, transparent);
-		border-radius: 0.75rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
 		padding: 0.5rem;
-		transition: all 150ms ease;
 	}
 
 	.ai-input-area:focus-within {
-		border-color: color-mix(in oklab, var(--color-primary-500) 50%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary-500) 10%, transparent);
+		border-color: var(--color-primary-500);
 	}
 
 	.ai-input-area textarea {
@@ -1137,34 +1127,26 @@
 		line-height: 1.5;
 		background: transparent;
 		border: none;
-		color: inherit;
+		color: var(--color-surface-50);
 		resize: none;
 		outline: none;
 	}
 
 	.ai-input-area textarea::placeholder {
-		color: color-mix(in oklab, var(--color-surface-400) 70%, transparent);
+		color: var(--color-surface-400);
 	}
 
 	.ai-send-btn {
 		flex-shrink: 0;
-		width: 2.25rem;
-		height: 2.25rem;
+		width: 2.5rem;
+		height: 2.5rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		border-radius: 0.5rem;
 		background: var(--color-primary-500);
 		border: none;
-		color: white;
+		color: var(--color-surface-950);
 		cursor: pointer;
-		transition: all 150ms ease;
-	}
-
-	.ai-send-btn:hover:not(:disabled) {
-		background: var(--color-primary-600);
-		transform: translateY(-1px);
-		box-shadow: 0 4px 12px color-mix(in oklab, var(--color-primary-500) 35%, transparent);
 	}
 
 	.ai-send-btn:disabled {
@@ -1173,190 +1155,65 @@
 	}
 
 	.ai-hint {
-		font-size: 0.6875rem;
-		opacity: 0.5;
-		margin-top: 0.5rem;
+		font-size: 0.7rem;
+		color: var(--color-surface-300);
+		padding-top: 0.5rem;
 		text-align: center;
 	}
 
 	.ai-status {
 		display: flex;
 		align-items: center;
-		gap: 0.375rem;
-		padding: 0.5rem 1rem;
-		font-size: 0.75rem;
-		border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 10%, transparent);
+		gap: 0.5rem;
+		padding: 0.625rem 1rem;
+		font-size: 0.8125rem;
+		font-weight: 700;
 	}
 
 	.ai-status.success {
-		background: color-mix(in oklab, var(--color-success-500) 8%, transparent);
-		color: var(--color-success-400);
+		background: var(--color-success-500);
+		color: var(--color-surface-950);
 	}
 
 	.ai-status.error {
-		background: color-mix(in oklab, var(--color-error-500) 8%, transparent);
-		color: var(--color-error-400);
-	}
-
-	/* Footer */
-	.editor-footer {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-		padding-top: 0.5rem;
-		border-top: 1px solid var(--card-border);
-	}
-
-	.footer-info {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-		font-size: 0.75rem;
-		opacity: 0.6;
-	}
-
-	.info-item {
-		display: flex;
-		align-items: center;
-		gap: 0.375rem;
-	}
-
-	.footer-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-	}
-
-	.email-toggle {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.5rem 0.75rem;
-		border-radius: 0.5rem;
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		background: color-mix(in oklab, var(--color-surface-950) 60%, transparent);
-		font-size: 0.75rem;
-	}
-
-	.email-toggle:hover {
-		border-color: color-mix(in oklab, var(--color-surface-500) 40%, transparent);
-	}
-
-	/* Switch toggle shared styles */
-	.switch-track {
-		position: relative;
-		width: 44px;
-		height: 24px;
-		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-surface-600) 50%, transparent);
-		transition: background 200ms ease;
-		flex-shrink: 0;
-	}
-
-	.switch-thumb {
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 20px;
-		height: 20px;
-		border-radius: 9999px;
-		background: white;
-		transition: transform 200ms ease;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-	}
-
-	.audience-toggle input:checked + .switch-track,
-	.visibility-toggle input:checked + .switch-track {
-		background: var(--color-primary-500);
-	}
-
-	.audience-toggle input:checked + .switch-track .switch-thumb,
-	.visibility-toggle input:checked + .switch-track .switch-thumb {
-		transform: translateX(20px);
-	}
-
-	.audience-toggle input:focus + .switch-track,
-	.visibility-toggle input:focus + .switch-track {
-		box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary-500) 50%, transparent);
-	}
-
-	/* Delete Icon Button */
-	.btn-delete-icon {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 2.25rem;
-		height: 2.25rem;
-		border-radius: 0.5rem;
-		background: color-mix(in oklab, var(--color-error-500) 10%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-error-500) 20%, transparent);
-		color: var(--color-error-400);
-		cursor: pointer;
-		transition: all 150ms ease;
-		flex-shrink: 0;
-	}
-
-	.btn-delete-icon:hover {
-		background: color-mix(in oklab, var(--color-error-500) 18%, transparent);
-		border-color: color-mix(in oklab, var(--color-error-500) 35%, transparent);
-		transform: translateY(-1px);
-	}
-
-	.btn-delete-icon:active {
-		transform: translateY(0);
-	}
-
-	.form-error {
-		color: var(--color-error-400);
-		font-size: 0.875rem;
-		margin-top: 0.5rem;
+		background: var(--color-error-500);
+		color: var(--color-surface-950);
 	}
 
 	/* Visibility Card */
 	.visibility-card {
-		background: color-mix(in oklab, var(--color-surface-800) 30%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.75rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-700);
 		padding: 1rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		transition: all 200ms ease;
 	}
 
 	.visibility-card.active {
-		background: color-mix(in oklab, var(--color-primary-500) 8%, transparent);
-		border-color: color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		border-color: var(--color-secondary-500);
 	}
 
 	.visibility-header {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
+		gap: 0.875rem;
 	}
 
 	.visibility-icon {
 		flex-shrink: 0;
-		width: 2rem;
-		height: 2rem;
-		border-radius: 0.5rem;
+		width: 2.25rem;
+		height: 2.25rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		transition: all 200ms ease;
 	}
 
 	.visibility-icon.public {
-		background: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
-		color: var(--color-primary-400);
+		background: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 
 	.visibility-icon.private {
-		background: color-mix(in oklab, var(--color-warning-500) 15%, transparent);
-		color: var(--color-warning-400);
+		background: var(--color-secondary-500);
+		color: var(--color-surface-50);
 	}
 
 	.visibility-text {
@@ -1365,61 +1222,103 @@
 		gap: 0.125rem;
 		flex: 1;
 		min-width: 0;
-		max-width: 24rem;
 	}
 
 	.visibility-title {
 		font-size: 0.875rem;
-		font-weight: 600;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--color-surface-50);
 	}
 
 	.visibility-description {
-		font-size: 0.75rem;
-		opacity: 0.7;
+		font-size: 0.8125rem;
+		color: var(--color-surface-300);
 		line-height: 1.4;
 	}
 
-	.visibility-toggle {
-		display: flex;
+	.visibility-toggle,
+	.audience-toggle {
+		position: relative;
+		display: inline-flex;
 		align-items: center;
 		flex-shrink: 0;
 		cursor: pointer;
-		padding: 0.25rem;
 	}
 
-	.visibility-toggle:hover .switch-track {
-		background: color-mix(in oklab, var(--color-surface-500) 70%, transparent);
-	}
-
-	.visibility-toggle input {
+	.visibility-toggle input,
+	.audience-toggle input {
 		position: absolute;
 		opacity: 0;
-		width: 0;
-		height: 0;
+		width: 1px;
+		height: 1px;
+		margin: 0;
 	}
 
-	.toggle-label {
-		font-size: 0.8125rem;
-		font-weight: 500;
+	.switch-track {
+		position: relative;
+		width: 48px;
+		height: 26px;
+		background: var(--color-surface-800);
+		border: 2px solid var(--color-surface-500);
+		flex-shrink: 0;
 	}
 
-	/* Audience Section */
+	.switch-thumb {
+		position: absolute;
+		top: 2px;
+		left: 2px;
+		width: 18px;
+		height: 18px;
+		background: var(--color-surface-50);
+		transition: transform 150ms ease;
+	}
+
+	.audience-toggle input:checked + .switch-track,
+	.visibility-toggle input:checked + .switch-track {
+		background: var(--color-primary-500);
+		border-color: var(--color-primary-500);
+	}
+
+	.audience-toggle input:checked + .switch-track .switch-thumb,
+	.visibility-toggle input:checked + .switch-track .switch-thumb {
+		background: var(--color-surface-950);
+		transform: translateX(22px);
+	}
+
+	.audience-toggle input:focus-visible + .switch-track,
+	.visibility-toggle input:focus-visible + .switch-track {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
+
+	/* Footer & Audience */
+	.editor-footer {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: 1rem;
+		padding-top: 1rem;
+		border-top: 2px solid var(--color-surface-800);
+	}
+
 	.audience-section {
-		background: color-mix(in oklab, var(--color-surface-800) 30%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		border-radius: 0.75rem;
-		padding: 0.625rem 0.875rem;
-		min-width: 280px;
-		transition: all 200ms ease;
+		flex: 1 1 20rem;
+		background: var(--color-surface-950);
+		border: 2px solid var(--color-surface-700);
+		padding: 0.875rem 1rem;
 	}
 
 	.audience-section.active {
-		background: color-mix(in oklab, var(--color-primary-500) 8%, transparent);
-		border-color: color-mix(in oklab, var(--color-primary-500) 30%, transparent);
+		border-color: var(--color-primary-500);
 	}
 
 	.audience-content {
-		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
 	}
 
 	.audience-header {
@@ -1427,7 +1326,6 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
-		flex-wrap: wrap;
 	}
 
 	.audience-header-left {
@@ -1440,9 +1338,8 @@
 		flex-shrink: 0;
 		width: 2rem;
 		height: 2rem;
-		border-radius: 0.5rem;
-		background: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
-		color: var(--color-primary-400);
+		background: var(--color-secondary-500);
+		color: var(--color-surface-50);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -1456,43 +1353,38 @@
 
 	.audience-title {
 		font-size: 0.875rem;
-		font-weight: 600;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--color-surface-50);
 	}
 
 	.audience-count {
-		font-size: 0.6875rem;
-		opacity: 0.6;
-	}
-
-	.audience-toggle {
-		display: flex;
-		align-items: center;
-		cursor: pointer;
-		flex-shrink: 0;
-	}
-
-	.audience-toggle.disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.audience-toggle input {
-		position: absolute;
-		opacity: 0;
-		width: 0;
-		height: 0;
+		font-size: 0.75rem;
+		color: var(--color-surface-300);
 	}
 
 	.audience-filters-inline {
 		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		flex: 1;
-		min-width: 200px;
+		flex-direction: column;
+		gap: 0.5rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--color-surface-800);
+	}
+
+	.audience-filters-inline.dimmed {
+		opacity: 0.75;
 	}
 
 	.audience-filters-header {
-		display: none;
+		display: flex;
+		align-items: center;
+		gap: 0.375rem;
+		font-size: 0.7rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
+		color: var(--color-surface-300);
 	}
 
 	.audience-status-chips {
@@ -1502,50 +1394,57 @@
 	}
 
 	.status-chip {
-		display: flex;
+		position: relative;
+		display: inline-flex;
 		align-items: center;
-		gap: 0.375rem;
-		padding: 0.375rem 0.625rem;
-		background: color-mix(in oklab, var(--color-surface-950) 50%, transparent);
-		border: 1px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		border-radius: 9999px;
+		gap: 0.5rem;
+		padding: 0.4rem 0.65rem;
+		background: var(--color-surface-900);
+		border: 2px solid var(--color-surface-600);
 		font-size: 0.75rem;
-		font-weight: 500;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--color-surface-200);
 		cursor: pointer;
-		transition: all 150ms ease;
-		text-transform: capitalize;
 	}
 
-	.status-chip:hover:not(:disabled) {
-		border-color: color-mix(in oklab, var(--color-surface-400) 40%, transparent);
-		background: color-mix(in oklab, var(--color-surface-900) 60%, transparent);
+	.status-chip input {
+		position: absolute;
+		opacity: 0;
+		width: 1px;
+		height: 1px;
+		margin: 0;
+	}
+
+	.status-chip:hover {
+		border-color: var(--color-primary-500);
+	}
+
+	.status-chip:has(input:focus-visible) {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
 	}
 
 	.status-chip.selected {
-		background: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
-		border-color: color-mix(in oklab, var(--color-primary-500) 40%, transparent);
-		color: var(--color-primary-300);
-	}
-
-	.status-chip:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
+		background: var(--color-secondary-500);
+		border-color: var(--color-secondary-500);
+		color: var(--color-surface-50);
 	}
 
 	.chip-indicator {
 		width: 1rem;
 		height: 1rem;
-		border-radius: 9999px;
-		border: 1.5px solid color-mix(in oklab, var(--color-surface-400) 50%, transparent);
+		border: 2px solid var(--color-surface-400);
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		transition: all 150ms ease;
 	}
 
 	.chip-indicator.checked {
 		background: var(--color-primary-500);
 		border-color: var(--color-primary-500);
+		color: var(--color-surface-950);
 	}
 
 	.chip-label {
@@ -1553,102 +1452,47 @@
 	}
 
 	.chip-count {
-		opacity: 0.6;
-		font-weight: 400;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.85;
 	}
 
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
+	.footer-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
 	}
 
-	/* Mobile */
+	.btn-delete-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2.75rem;
+		height: 2.75rem;
+		background: var(--color-error-500);
+		border: 2px solid var(--color-error-500);
+		color: var(--color-surface-950);
+		cursor: pointer;
+	}
+
+	.btn-delete-icon:hover {
+		filter: brightness(1.08);
+	}
+
+	.form-error {
+		color: var(--color-error-400);
+		font-size: 0.875rem;
+		margin-top: 0.5rem;
+	}
+
 	@media (max-width: 640px) {
 		.editor-body {
-			padding: 0.75rem;
-			gap: 0.75rem;
-		}
-
-		.ai-messages {
-			min-height: 112px;
-			max-height: 152px;
-		}
-
-		.ai-composer {
-			flex-direction: column;
-			align-items: stretch;
-			gap: 0.5rem;
-		}
-
-		.ai-send {
-			width: 100%;
-		}
-
-		.ai-section {
-			padding: 0.625rem;
-		}
-
-		.ai-header {
-			margin-bottom: 0.625rem;
-			gap: 0.5rem;
-		}
-
-		.ai-icon {
-			width: 1.9rem;
-			height: 1.9rem;
-			border-radius: 0.5rem;
-		}
-
-		.ai-title {
-			font-size: 0.875rem;
-		}
-
-		.ai-message {
-			padding: 0.55rem 0.625rem;
-			font-size: 0.775rem;
-			line-height: 1.38;
-		}
-
-		.ai-toolbar {
-			flex-wrap: nowrap;
-			align-items: end;
-		}
-
-		.style-select {
-			flex: 1;
-			min-width: 0;
-		}
-
-		.style-description {
-			font-size: 0.7rem;
-			line-height: 1.3;
-		}
-
-		.ai-input {
-			min-height: 3.6rem;
-			font-size: 0.95rem;
-		}
-
-		.hint {
-			font-size: 0.68rem;
-		}
-
-		.starter-text-desktop {
-			display: none;
-		}
-
-		.starter-text-mobile {
-			display: block;
+			padding: 0.875rem;
+			gap: 1rem;
 		}
 
 		.editor-header {
-			padding: 0.75rem;
+			padding: 0.875rem;
 		}
 
 		.editor-footer {
@@ -1662,65 +1506,6 @@
 
 		.footer-actions .btn {
 			flex: 1;
-		}
-
-		.audience-section {
-			min-width: unset;
-			width: 100%;
-			padding: 0.75rem;
-		}
-
-		.audience-header {
-			gap: 0.5rem;
-		}
-
-		.audience-filters-inline {
-			width: 100%;
-			min-width: unset;
-			margin-top: 0.5rem;
-			padding-top: 0.5rem;
-			border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 15%, transparent);
-		}
-
-		.audience-icon {
-			width: 1.75rem;
-			height: 1.75rem;
-		}
-
-		.audience-title {
-			font-size: 0.8125rem;
-		}
-
-		.status-chip {
-			padding: 0.3125rem 0.5rem;
-			font-size: 0.6875rem;
-		}
-
-		.visibility-card {
-			padding: 0.875rem;
-		}
-
-		.visibility-icon {
-			width: 1.75rem;
-			height: 1.75rem;
-		}
-
-		.visibility-title {
-			font-size: 0.8125rem;
-		}
-
-		.visibility-description {
-			font-size: 0.6875rem;
-		}
-
-		.toggle-label {
-			font-size: 0.75rem;
-		}
-	}
-
-	@media (max-width: 400px) {
-		.audience-status-chips {
-			gap: 0.375rem;
 		}
 	}
 </style>

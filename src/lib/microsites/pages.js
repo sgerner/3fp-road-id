@@ -219,8 +219,14 @@ export function normalizeGroupSitePages(value, { homeBlocks = [] } = {}) {
 			!pages.some((page) => page.is_home) &&
 			(entry.is_home === true || (index === 0 && !clean(entry.slug)));
 		const title = clean(entry.title, 120) || (isHome ? 'Home' : `Page ${index + 1}`);
-		let id = clean(entry.id, 80) || `page-${normalizeGroupSitePageSlug(title) || index + 1}`;
-		while (usedIds.has(id)) id = `${id.slice(0, 72)}-${index + 1}`;
+		const baseId = isHome
+			? 'home'
+			: clean(entry.id, 80) || `page-${normalizeGroupSitePageSlug(title) || index + 1}`;
+		let id = baseId;
+		let idSuffix = 2;
+		while (usedIds.has(id) || (!isHome && id === 'home')) {
+			id = `${baseId.slice(0, 72)}-${idSuffix++}`;
+		}
 		usedIds.add(id);
 		const slug = isHome ? '' : uniqueSlug(entry.slug || title, usedSlugs);
 		pages.push(

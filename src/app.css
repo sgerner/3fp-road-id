@@ -15,6 +15,15 @@
 	color: light-dark(var(--color-surface-950), var(--color-primary-50));
 }
 
+[tabindex='-1']:focus:not(:focus-visible) {
+	outline: none;
+}
+
+[tabindex='-1']:focus-visible {
+	outline: 2px solid light-dark(var(--color-surface-950), var(--color-primary-500));
+	outline-offset: 2px;
+}
+
 html,
 body {
 	@apply h-full;

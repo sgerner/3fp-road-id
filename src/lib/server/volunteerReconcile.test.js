@@ -80,6 +80,11 @@ function createRecorderApi() {
 	};
 }
 
+test('createDraftEmailTemplate defaults new email drafts to active and preserves inactive state', () => {
+	assert.equal(createDraftEmailTemplate({ emailType: 'reminder' }).isActive, true);
+	assert.equal(createDraftEmailTemplate({ emailType: 'custom', isActive: false }).isActive, false);
+});
+
 test('reconcileVolunteerEventGraph updates existing records in place preserving UUIDs and published status', async () => {
 	const initialOpportunities = [
 		{

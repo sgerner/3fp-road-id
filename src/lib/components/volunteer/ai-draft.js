@@ -137,6 +137,7 @@ export function createDraftEmailTemplate(partial = {}) {
 		aiComposerOpen: false,
 		...partial,
 		emailType: type,
+		isActive: partial.isActive ?? true,
 		requireConfirmation,
 		body,
 		sendOffsetMinutes: partial.sendOffsetMinutes ?? defaultOffset

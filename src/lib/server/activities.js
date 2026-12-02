@@ -1,6 +1,7 @@
 import { eventLocation } from '#lib/calendar/links.js';
 import { getCachedDateTimeFormat, toEventDateKey } from '#lib/calendar/monthGrid.js';
 import { RIDES_CHUNK_SIZE, RIDES_SAFETY_CEILING } from '#lib/server/rideDirectory.js';
+import { projectLoadedRideRecord, sanitizeCoordinatePair } from '#lib/server/rideReadProjection.js';
 import { resolveVerifiedSession } from '#lib/server/session.js';
 import {
 	createRequestSupabaseClient,
@@ -14,7 +15,7 @@ const ACTIVITY_SELECT = `
 	activity_type,
 	host_user_id,
 	host_group_id,
-	group:groups(id,slug,name),
+	group:groups(id,slug,name,city,state_region,country),
 	created_by_user_id,
 	created_at,
 	updated_at,
@@ -1214,19 +1215,10 @@ async function loadRideRsvps(supabase, activityId, { privateRsvps, rsvpViewerId 
 		rsvpViewerId ? query().eq('user_id', rsvpViewerId) : { data: [], error: null }
 	]);
 	if (own.error) return own;
-
-	let publicRows = published.data;
-	if (published.error?.code === 'PGRST202' || published.error?.code === '42883') {
-		// Until the matching database migration is applied, project the old public rows here.
-		const legacy = await query().eq('status', 'going');
-		if (legacy.error) return legacy;
-		publicRows = legacy.data;
-	} else if (published.error) {
-		return published;
-	}
+	if (published.error) return published;
 
 	const rows = new Map(
-		asArray(publicRows).map((rsvp) => [
+		asArray(published.data).map((rsvp) => [
 			rsvp.id,
 			{
 				id: rsvp.id,
@@ -1348,15 +1340,20 @@ async function loadRideRecord(
 		rsvpsByOccurrenceId.get(key)?.push(buildRsvpSummary(rsvp));
 	}
 
-	return {
+	const projectedRecord = projectLoadedRideRecord({
 		activity,
+		rideDetails,
+		occurrenceRows,
+		rsvpsByOccurrenceId,
+		formatOccurrenceTitle,
+		includeTemplates
+	});
+
+	return {
+		activity: projectedRecord.activity,
 		canManageRsvps,
-		rideDetails: rideDetails ?? null,
-		occurrences: occurrenceRows.map((occurrence) => ({
-			...occurrence,
-			title: formatOccurrenceTitle(activity, occurrence),
-			rsvps: rsvpsByOccurrenceId.get(String(occurrence.id)) ?? []
-		})),
+		rideDetails: projectedRecord.rideDetails,
+		occurrences: projectedRecord.occurrences,
 		recurrenceRule: recurrenceRule ?? null,
 		exclusions: asArray(exclusions),
 		difficultyLevels: asArray(difficultyLinks)
@@ -1610,6 +1607,26 @@ export function buildOccurrencePatch(occurrence, payload = {}, timezone = 'UTC')
 }
 
 export function buildOccurrenceView(activity, rideDetails, occurrence) {
+	const occStartCoords = sanitizeCoordinatePair(
+		occurrence.start_latitude,
+		occurrence.start_longitude
+	);
+	const actStartCoords = sanitizeCoordinatePair(activity.start_latitude, activity.start_longitude);
+	const startCoords =
+		occStartCoords.latitude !== null && occStartCoords.longitude !== null
+			? occStartCoords
+			: actStartCoords;
+
+	const occEndCoords = sanitizeCoordinatePair(occurrence.end_latitude, occurrence.end_longitude);
+	const detailsEndCoords = sanitizeCoordinatePair(
+		rideDetails?.end_latitude,
+		rideDetails?.end_longitude
+	);
+	const endCoords =
+		occEndCoords.latitude !== null && occEndCoords.longitude !== null
+			? occEndCoords
+			: detailsEndCoords;
+
 	return {
 		id: occurrence.id,
 		title: formatOccurrenceTitle(activity, occurrence),
@@ -1619,13 +1636,13 @@ export function buildOccurrenceView(activity, rideDetails, occurrence) {
 		startLocationName: safeTrim(occurrence.start_location_name) || activity.start_location_name,
 		startLocationAddress:
 			safeTrim(occurrence.start_location_address) || activity.start_location_address || '',
-		startLatitude: occurrence.start_latitude ?? activity.start_latitude ?? null,
-		startLongitude: occurrence.start_longitude ?? activity.start_longitude ?? null,
+		startLatitude: startCoords.latitude,
+		startLongitude: startCoords.longitude,
 		endLocationName: safeTrim(occurrence.end_location_name) || rideDetails?.end_location_name || '',
 		endLocationAddress:
 			safeTrim(occurrence.end_location_address) || rideDetails?.end_location_address || '',
-		endLatitude: occurrence.end_latitude ?? rideDetails?.end_latitude ?? null,
-		endLongitude: occurrence.end_longitude ?? rideDetails?.end_longitude ?? null
+		endLatitude: endCoords.latitude,
+		endLongitude: endCoords.longitude
 	};
 }
 
