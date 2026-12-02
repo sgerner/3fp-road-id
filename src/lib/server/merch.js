@@ -2278,6 +2278,16 @@ export async function createMerchCheckoutSession({
 	now = Date.now(),
 	secret = ''
 }) {
+	const cleanedAttemptKey = typeof checkoutAttemptKey === 'string' ? checkoutAttemptKey.trim() : '';
+	if (!/^[A-Za-z0-9._:-]{8,160}$/.test(cleanedAttemptKey)) {
+		return {
+			ok: false,
+			status: 400,
+			code: 'invalid_checkout_attempt_key',
+			error: 'A valid checkoutAttemptKey is required.'
+		};
+	}
+
 	const signingSecret = getMerchGuestOrderTokenSecret(secret);
 	if (!signingSecret) {
 		return {
@@ -2362,17 +2372,15 @@ export async function createMerchCheckoutSession({
 		};
 	}
 
-	const resolvedAttemptKey =
-		cleanText(checkoutAttemptKey, 160) || `session-${randomBytes(16).toString('hex')}`;
 	const initialOrderNumber = createOrderNumber();
-	const stripeIdempotencyKey = `merch-cs:${store.id}:${resolvedAttemptKey}`;
+	const stripeIdempotencyKey = `merch-cs:${store.id}:${cleanedAttemptKey}`;
 
 	const { data: admitData, error: admitError } = await supabase.rpc(
 		'admit_merch_checkout_attempt',
 		{
 			p_payload: {
 				store_id: store.id,
-				checkout_attempt_key: resolvedAttemptKey,
+				checkout_attempt_key: cleanedAttemptKey,
 				stripe_idempotency_key: stripeIdempotencyKey,
 				order: buildOrderPayloadFromQuote({
 					orderNumber: initialOrderNumber,

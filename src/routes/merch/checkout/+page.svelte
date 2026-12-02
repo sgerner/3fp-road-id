@@ -28,7 +28,17 @@
 		resetMerchCheckoutAttemptKey
 	} from '#lib/merch/cart';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { US_STATE_OPTIONS, normalizeUsStateCode, resolveUsStateCode } from '#lib/geo/usStates';
+	import {
+		US_STATE_OPTIONS,
+		filterUsStateOptions,
+		normalizeUsStateCode,
+		resolveUsStateCode
+	} from '#lib/geo/usStates';
+	import {
+		getComboboxAriaState,
+		getComboboxStatusMessage,
+		resolveComboboxBlurCommit
+	} from '#lib/ui/formControlHelpers';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
@@ -111,6 +121,10 @@
 	/** @type {string} */
 	let stateInputValue = $state('');
 	let stateTouched = $state(false);
+	let stateOpen = $state(false);
+	let stateHighlightedCode = $state('');
+	let stateHighlightInteracted = $state(false);
+	const stateListboxId = 'state-listbox';
 	/** @type {any} */
 	let postalCode = $state('');
 	let postalTouched = $state(false);
@@ -174,8 +188,24 @@
 	const hasUnmatchedStateQuery = $derived(
 		Boolean(trimmedStateInput) && stateItems.length === 0 && !normalizedStateRegion
 	);
+	const stateComboboxAria = $derived(
+		getComboboxAriaState({
+			open: stateOpen,
+			optionCount: stateItems.length,
+			listboxId: stateListboxId,
+			activeOptionId: stateHighlightedCode ? `state-option-${stateHighlightedCode}` : ''
+		})
+	);
+	const stateStatusMessage = $derived(
+		getComboboxStatusMessage({
+			open: stateOpen,
+			optionCount: stateItems.length,
+			emptyMessage: 'No matching US states found.'
+		})
+	);
 	const stateError = $derived.by(() => {
 		if (!needsAddress || normalizedStateRegion) return '';
+		if (stateOpen) return '';
 		if (hasUnmatchedStateQuery) return 'Select a valid US state or territory.';
 		if (!stateTouched) return '';
 		return trimmedStateInput
@@ -300,10 +330,13 @@
 
 	/**
 	 * @param {any} raw
-	 * @param {{ commit?: boolean, syncInput?: boolean }} [options]
+	 * @param {{ commit?: boolean, syncInput?: boolean, highlightedCode?: string }} [options]
 	 */
-	const applyStateInput = (raw, { commit = false, syncInput = commit } = {}) => {
-		const resolved = resolveUsStateCode(raw, { commit });
+	const applyStateInput = (
+		raw,
+		{ commit = false, syncInput = commit, highlightedCode = '' } = {}
+	) => {
+		const resolved = resolveUsStateCode(raw, { commit, highlightedCode });
 		if (resolved) {
 			stateTouched = true;
 			updateStateRegion(resolved);
@@ -319,19 +352,76 @@
 		return false;
 	};
 
+	/**
+	 * @param {unknown} rawInput
+	 * @param {HTMLInputElement | null} [inputEl]
+	 */
+	const commitStateOnComboboxExit = (rawInput, inputEl = null) => {
+		const allowedCodes = stateItems.map((entry) => entry.code);
+		const committedCode = resolveComboboxBlurCommit({
+			isOpen: stateOpen,
+			highlightedValue: stateHighlightedCode,
+			hasExplicitHighlight: stateHighlightInteracted,
+			inputValue: rawInput,
+			allowedValues: allowedCodes,
+			resolveInputValue: (val) => resolveUsStateCode(val, { commit: true })
+		});
+		stateTouched = true;
+		stateOpen = false;
+		stateHighlightedCode = '';
+		stateHighlightInteracted = false;
+		stateItems = usStates;
+		if (committedCode) {
+			const normalized = updateStateRegion(committedCode);
+			stateInputValue = normalized;
+			if (inputEl) {
+				inputEl.value = normalized;
+			}
+			return true;
+		}
+		stateInputValue = String(rawInput ?? '');
+		updateStateRegion('');
+		return false;
+	};
+
+	/** @type {any} */
+	const onStateHighlightChange = (event) => {
+		const nextHighlight = event?.highlightedValue
+			? normalizeUsStateCode(event.highlightedValue)
+			: '';
+		if (nextHighlight) {
+			stateHighlightedCode = nextHighlight;
+		} else if (stateOpen && stateItems.length === 0) {
+			stateHighlightedCode = '';
+		}
+	};
+
+	/** @type {any} */
+	const onStateInteractOutside = () => {
+		if (stateOpen) {
+			commitStateOnComboboxExit(stateInputValue);
+		}
+	};
+
 	/** @type {any} */
 	const onStateOpenChange = (event) => {
 		if (event?.open) {
+			stateOpen = true;
 			if (event?.reason !== 'input-change') {
 				stateItems = usStates;
+				stateHighlightedCode = normalizedStateRegion || '';
+				stateHighlightInteracted = false;
 			}
 			return;
 		}
-		stateItems = usStates;
-		if (event?.reason === 'interact-outside') {
-			stateTouched = true;
-			applyStateInput(stateInputValue, { commit: true, syncInput: true });
+		if (event?.reason === 'interact-outside' && stateOpen) {
+			commitStateOnComboboxExit(stateInputValue);
+			return;
 		}
+		stateOpen = false;
+		stateHighlightedCode = '';
+		stateHighlightInteracted = false;
+		stateItems = usStates;
 	};
 
 	/** @type {any} */
@@ -342,15 +432,20 @@
 		}
 		const nextRaw = String(event?.inputValue ?? '');
 		stateInputValue = nextRaw;
-		const query = nextRaw.trim().toLowerCase();
-		if (!query) {
+		const trimmed = nextRaw.trim();
+		if (!trimmed) {
 			stateItems = usStates;
+			stateHighlightedCode = '';
+			stateHighlightInteracted = false;
 			applyStateInput('', { commit: false, syncInput: false });
 			return;
 		}
-		stateItems = usStates.filter((region) =>
-			`${region.code} ${region.name}`.toLowerCase().includes(query)
-		);
+		stateItems = filterUsStateOptions(trimmed, usStates);
+		if (event?.reason === 'input-change') {
+			stateOpen = true;
+		}
+		stateHighlightedCode = stateItems[0]?.code ?? '';
+		stateHighlightInteracted = false;
 		const shouldCommit = event?.reason !== 'input-change';
 		applyStateInput(nextRaw, { commit: shouldCommit, syncInput: shouldCommit });
 	};
@@ -361,9 +456,30 @@
 		const next = Array.isArray(event?.value) ? String(event.value[0] || '') : '';
 		const normalized = normalizeUsStateCode(next);
 		stateTouched = true;
+		stateOpen = false;
+		stateHighlightedCode = '';
+		stateHighlightInteracted = false;
 		stateInputValue = normalized;
 		stateItems = usStates;
 		updateStateRegion(normalized);
+	};
+
+	/** @type {any} */
+	const onStateInputKeydown = (event) => {
+		if (
+			event?.key === 'ArrowDown' ||
+			event?.key === 'ArrowUp' ||
+			event?.key === 'Home' ||
+			event?.key === 'End'
+		) {
+			stateHighlightInteracted = true;
+			return;
+		}
+		if (event?.key === 'Tab' && stateOpen) {
+			const target = event?.currentTarget instanceof HTMLInputElement ? event.currentTarget : null;
+			const currentValue = target ? target.value : stateInputValue;
+			commitStateOnComboboxExit(currentValue, target);
+		}
 	};
 
 	/** @type {any} */
@@ -404,14 +520,15 @@
 		) {
 			return;
 		}
+		const target = event?.currentTarget instanceof HTMLInputElement ? event.currentTarget : null;
+		const currentValue = target ? target.value : stateInputValue;
+		if (stateOpen) {
+			commitStateOnComboboxExit(currentValue, target);
+			return;
+		}
 		stateTouched = true;
-		const target = event?.currentTarget;
-		const currentValue = target instanceof HTMLInputElement ? target.value : stateInputValue;
 		stateInputValue = currentValue;
-		if (
-			applyStateInput(currentValue, { commit: true, syncInput: true }) &&
-			target instanceof HTMLInputElement
-		) {
+		if (applyStateInput(currentValue, { commit: true, syncInput: true }) && target) {
 			target.value = stateRegion;
 		}
 	};
@@ -1586,14 +1703,15 @@
 								/>
 							</div>
 							<div class="flex min-w-0 flex-col gap-1.5">
-								<label
-									class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
-									for="state"
-								>
-									State <span class="text-tertiary-500 font-black">*</span>
-								</label>
 								<Combobox
+									ids={{
+										input: 'state',
+										label: 'state-label',
+										content: stateListboxId,
+										item: (code) => `state-option-${code}`
+									}}
 									collection={stateCollection}
+									highlightedValue={stateHighlightedCode || null}
 									value={normalizedStateRegion ? [normalizedStateRegion] : []}
 									inputValue={stateInputValue}
 									allowCustomValue
@@ -1601,13 +1719,22 @@
 									required={needsAddress}
 									invalid={stateInvalid}
 									onOpenChange={onStateOpenChange}
+									onHighlightChange={onStateHighlightChange}
+									onInteractOutside={onStateInteractOutside}
 									onInputValueChange={onStateInputValueChange}
 									onValueChange={onStateValueChange}
 									inputBehavior="autohighlight"
 									placeholder="Search state…"
 									openOnClick
-									class="w-full min-w-0"
+									class="flex w-full min-w-0 flex-col gap-1.5"
 								>
+									<Combobox.Label
+										id="state-label"
+										for="state"
+										class="text-surface-300 text-xs font-bold tracking-[0.18em] uppercase"
+									>
+										State <span class="text-tertiary-500 font-black">*</span>
+									</Combobox.Label>
 									<Combobox.Control
 										class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-stretch"
 									>
@@ -1615,8 +1742,12 @@
 											id="state"
 											autocomplete="shipping address-level1"
 											required={needsAddress}
+											aria-expanded={stateComboboxAria.ariaExpanded}
+											aria-controls={stateComboboxAria.ariaControls ?? null}
+											aria-activedescendant={stateComboboxAria.ariaActiveDescendant ?? null}
 											aria-invalid={stateInvalid || undefined}
 											aria-describedby={stateError ? 'state-error' : undefined}
+											onkeydown={onStateInputKeydown}
 											oninput={onStateDomInput}
 											onchange={onStateDomChange}
 											onblur={onStateDomBlur}
@@ -1625,6 +1756,8 @@
 												: ''}"
 										/>
 										<Combobox.Trigger
+											aria-expanded={stateComboboxAria.ariaExpanded}
+											aria-controls={stateComboboxAria.ariaControls ?? null}
 											class="border-surface-700 bg-surface-900 text-surface-200 hover:bg-surface-800 hover:text-primary-500 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-2 border-l-0 px-3 transition {stateInvalid
 												? 'border-error-500!'
 												: ''}"
@@ -1632,29 +1765,37 @@
 										/>
 									</Combobox.Control>
 									<Portal>
-										<Combobox.Positioner>
+										<Combobox.Positioner class={stateComboboxAria.isListboxOpen ? '' : 'hidden'}>
 											<Combobox.Content
-												class="bg-surface-950 border-primary-500 z-50 max-h-64 overflow-auto border-2 p-1"
+												hidden={!stateComboboxAria.isListboxOpen}
+												class="bg-surface-950 border-primary-500 z-50 max-h-64 overflow-auto border-2 p-1 {stateComboboxAria.isListboxOpen
+													? ''
+													: 'hidden'}"
 											>
-												{#if stateItems.length > 0}
-													{#each stateItems as region (region.code)}
-														<Combobox.Item
-															item={region}
-															class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 data-[highlighted]:bg-primary-500 data-[highlighted]:text-surface-950 flex min-h-11 cursor-pointer items-center justify-between gap-2 p-2 text-sm font-bold"
-														>
-															<Combobox.ItemText>{region.code} - {region.name}</Combobox.ItemText>
-															<Combobox.ItemIndicator />
-														</Combobox.Item>
-													{/each}
-												{:else}
-													<li class="text-surface-300 px-3 py-2.5 text-sm" role="status">
-														No matching US states found.
-													</li>
-												{/if}
+												{#each stateItems as region (region.code)}
+													<Combobox.Item
+														item={region}
+														class="text-surface-50 hover:bg-primary-500 hover:text-surface-950 data-[highlighted]:bg-primary-500 data-[highlighted]:text-surface-950 flex min-h-11 cursor-pointer items-center justify-between gap-2 p-2 text-sm font-bold"
+													>
+														<Combobox.ItemText>{region.code} - {region.name}</Combobox.ItemText>
+														<Combobox.ItemIndicator />
+													</Combobox.Item>
+												{/each}
 											</Combobox.Content>
 										</Combobox.Positioner>
 									</Portal>
 								</Combobox>
+								<p
+									id="state-status"
+									role="status"
+									aria-live="polite"
+									aria-atomic="true"
+									class={stateComboboxAria.showEmptyStatus
+										? 'border-surface-700 bg-surface-950 text-surface-300 m-0 border-2 px-3 py-2 text-xs font-medium'
+										: 'sr-only'}
+								>
+									{stateStatusMessage}
+								</p>
 								{#if stateError}
 									<p id="state-error" class="text-error-400 m-0 text-xs font-bold" role="alert">
 										{stateError}

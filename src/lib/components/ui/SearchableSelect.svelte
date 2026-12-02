@@ -4,6 +4,11 @@
 
 <script>
 	import { tick } from 'svelte';
+	import {
+		getComboboxAriaState,
+		getComboboxStatusMessage,
+		shouldCloseComboboxOnFocusOut
+	} from '#lib/ui/formControlHelpers';
 
 	/** @type {any} */
 	export let items = [];
@@ -71,6 +76,17 @@
 	}
 
 	/**
+	 * @param {any} event
+	 */
+	function handleFocusOut(event) {
+		if (shouldCloseComboboxOnFocusOut(event?.currentTarget, event?.relatedTarget)) {
+			clearTimeout(closeTimer);
+			open = false;
+			activeIndex = -1;
+		}
+	}
+
+	/**
 	 * @param {any} item
 	 */
 	function choose(item) {
@@ -89,6 +105,18 @@
 		open = false;
 		activeIndex = -1;
 	}
+	$: activeOptionId = activeIndex >= 0 && listboxId ? `${listboxId}-option-${activeIndex}` : '';
+	$: comboboxAria = getComboboxAriaState({
+		open,
+		optionCount: visibleItems.length,
+		listboxId,
+		activeOptionId
+	});
+	$: statusMessage = getComboboxStatusMessage({
+		open,
+		optionCount: visibleItems.length,
+		emptyMessage
+	});
 
 	async function scrollActiveOptionIntoView() {
 		await tick();
@@ -103,6 +131,13 @@
 	 */
 	function handleKeydown(event) {
 		if (disabled) return;
+
+		if (event.key === 'Tab' && open) {
+			clearTimeout(closeTimer);
+			open = false;
+			activeIndex = -1;
+			return;
+		}
 
 		if (event.key === 'ArrowDown') {
 			event.preventDefault();
@@ -138,7 +173,7 @@
 	}
 </script>
 
-<div class="relative">
+<div class="relative" onfocusout={handleFocusOut}>
 	<input
 		class="input preset-tonal-surface min-h-11 py-2 text-base"
 		type="search"
@@ -146,11 +181,9 @@
 		autocomplete="off"
 		aria-autocomplete="list"
 		aria-haspopup="listbox"
-		aria-expanded={open}
-		aria-controls={open ? listboxId : undefined}
-		aria-activedescendant={open && activeIndex >= 0
-			? `${listboxId}-option-${activeIndex}`
-			: undefined}
+		aria-expanded={comboboxAria.ariaExpanded}
+		aria-controls={comboboxAria.ariaControls}
+		aria-activedescendant={comboboxAria.ariaActiveDescendant}
 		aria-label={ariaLabel || placeholder}
 		{placeholder}
 		bind:value={query}
@@ -165,12 +198,12 @@
 		onkeydown={handleKeydown}
 	/>
 
-	{#if open}
+	{#if comboboxAria.isListboxOpen}
 		<div
 			id={listboxId}
 			role="listbox"
 			aria-label={`${ariaLabel || placeholder} suggestions`}
-			class="bg-surface-50-950 text-surface-950-50 border-surface-300-700 absolute z-10 mt-2 max-h-56 w-full overflow-auto rounded-xl border p-1 shadow-xl"
+			class="bg-surface-50-950 text-surface-950-50 border-surface-300-700 absolute z-10 mt-2 max-h-56 w-full overflow-auto border p-1 shadow-xl"
 		>
 			{#each visibleItems as item, index}
 				<button
@@ -178,7 +211,7 @@
 					role="option"
 					aria-selected={activeIndex === index}
 					tabindex="-1"
-					class="hover:bg-surface-200-800 flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm {activeIndex ===
+					class="hover:bg-surface-200-800 flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm {activeIndex ===
 					index
 						? 'bg-surface-200-800'
 						: ''}"
@@ -198,9 +231,18 @@
 						{itemMeta(item)}
 					</span>
 				</button>
-			{:else}
-				<div class="text-surface-700-300 px-3 py-2 text-sm" role="status">{emptyMessage}</div>
 			{/each}
 		</div>
 	{/if}
+
+	<div
+		role="status"
+		aria-live="polite"
+		aria-atomic="true"
+		class="text-surface-700-300 {comboboxAria.showEmptyStatus
+			? 'bg-surface-50-950 border-surface-300-700 absolute z-10 mt-2 w-full border px-3 py-2 text-sm shadow-xl'
+			: 'sr-only'}"
+	>
+		{statusMessage}
+	</div>
 </div>

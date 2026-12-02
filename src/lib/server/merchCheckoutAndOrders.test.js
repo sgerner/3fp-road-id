@@ -149,6 +149,7 @@ const { summarizeMerchOrderStatus } = await import('../merch/status.js');
 const {
 	authorizeAndLoadMerchConfirmation,
 	calculateMerchQuote,
+	createMerchCheckoutSession,
 	createMerchGuestOrderToken,
 	createMerchPaymentIntent,
 	createMerchQuoteToken,
@@ -169,6 +170,8 @@ const {
 	verifyMerchQuoteToken
 } = await import('./merch.js');
 const { POST: quoteEndpointPost } = await import('../../routes/api/merch/quote/+server.js');
+const { POST: createCheckoutSessionPost } =
+	await import('../../routes/api/merch/create-checkout-session/+server.js');
 const { POST: createPaymentIntentPost } =
 	await import('../../routes/api/merch/create-payment-intent/+server.js');
 const { POST: updatePaymentIntentPost } =
@@ -1210,6 +1213,41 @@ function buildSignedWebhookEvent(
 		body: rawPayload
 	});
 }
+
+test('merch checkout session requires a caller-supplied idempotency key', async () => {
+	const response = await createCheckoutSessionPost(
+		buildRequestEvent('198.51.100.80', 'https://3fp.org/api/merch/create-checkout-session', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ items: [] })
+		})
+	);
+
+	assert.equal(response.status, 400);
+	assert.deepEqual(await response.json(), {
+		ok: false,
+		code: 'invalid_checkout_attempt_key',
+		error: 'A valid checkoutAttemptKey is required.',
+		quote: null
+	});
+
+	const helperResult = await createMerchCheckoutSession({
+		requestUrl: new URL('https://3fp.org/api/merch/create-checkout-session'),
+		checkoutAttemptKey: 'a'.repeat(161),
+		items: [],
+		manualFulfillmentMethodId: null,
+		printfulShippingOptionId: null,
+		donationAmount: null,
+		customer: null,
+		shippingAddress: null,
+		notes: '',
+		customerUserId: null
+	});
+	assert.equal(helperResult.ok, false);
+	if (!helperResult.ok) {
+		assert.equal(helperResult.code, 'invalid_checkout_attempt_key');
+	}
+});
 
 test('readResponseBuffer returns null by default on non-OK responses and reads error bodies only when opted in', async () => {
 	const errorPayload = JSON.stringify({
