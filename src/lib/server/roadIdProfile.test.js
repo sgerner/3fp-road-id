@@ -755,6 +755,7 @@ test('syncVolunteerContactToProfile updates primary contact without clobbering m
 	assert.equal(synced.emergencyContacts[0].contact_name, 'New Primary');
 	assert.equal(synced.emergencyContacts[0].contact_relationship, 'Parent');
 	assert.equal(synced.emergencyContacts[1].contact_name, 'Backup Contact');
+	assert.equal(db.state.qr_codes.length, 0);
 });
 
 test('claimBraceletForUser attaches unclaimed code and preserves existing rider and medical details', async () => {
@@ -782,7 +783,9 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 		emergency_contacts: [],
 		qr_codes: [
 			{ code: '3feetnew', profile_id: null },
-			{ code: 'taken123', profile_id: 'other-user' }
+			{ code: 'taken123', profile_id: 'other-user' },
+			{ code: 'qr-orphan2345', profile_id: null },
+			{ code: 'qr-23456789abcdefgh', profile_id: 'user-3' }
 		]
 	});
 
@@ -823,6 +826,29 @@ test('claimBraceletForUser attaches unclaimed code and preserves existing rider 
 	});
 	assert.equal(conflict.ok, false);
 	assert.equal(conflict.status, 409);
+
+	// Unowned digital qr- codes cannot be claimed as physical bracelets
+	const orphanQrClaim = await claimBraceletForUser({
+		serviceSupabase: db,
+		userSupabase: db,
+		userId: 'user-3',
+		code: 'qr-orphan2345'
+	});
+	assert.equal(orphanQrClaim.ok, false);
+	assert.equal(orphanQrClaim.status, 404);
+
+	// Owned lowercase digital qr- code resolves idempotently even when uppercase-scanned
+	const ownedUpperQrClaim = await claimBraceletForUser({
+		serviceSupabase: db,
+		userSupabase: db,
+		userId: 'user-3',
+		code: 'QR-23456789ABCDEFGH'
+	});
+	assert.deepEqual(ownedUpperQrClaim, {
+		ok: true,
+		code: 'qr-23456789abcdefgh',
+		alreadyOwned: true
+	});
 
 	assert.equal(formatMedicationList('asprin,  Albuterol , '), 'Aspirin, Albuterol');
 });
