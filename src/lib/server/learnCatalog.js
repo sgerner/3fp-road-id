@@ -672,7 +672,7 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 		bodyMarkdown,
 		categoryName: SAFE_PASSING_LAWS_CATEGORY_NAME,
 		signals,
-		maxChunkChars: 950
+		maxChunkChars: 1600
 	});
 
 	const timestamp = '2026-11-01T00:00:00.000Z';

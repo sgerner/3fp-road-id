@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, extname, join, relative, resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
 import { createServer } from 'vite';
 import { buildModeRequestBody } from '../ai/assistantHelpers.js';
-import { buildLearnCardExcerpt } from '../learn/readingAid.js';
+import { buildLearnCardExcerpt, generateLearnReadingAid } from '../learn/readingAid.js';
 import {
 	THREE_FEET_LAWS,
 	applyLawDirectoryUrlState,
@@ -14,6 +14,7 @@ import {
 	parseLawDirectoryUrlState
 } from '../microsites/laws.js';
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
+import { runAssistantTurn } from './assistantCore.js';
 import { dispatchContextualAssistantRequest } from './assistantDispatch.js';
 import { rankLearnNavigationCandidates } from './learnAiCore.js';
 import {
@@ -25,8 +26,10 @@ import {
 	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
 	redirectIfProtectedLearnSlug,
-	shouldSkipArticleFeedbackInsert
+	shouldSkipArticleFeedbackInsert,
+	slugifyLearn
 } from './learnCatalog.js';
+import { buildLearnArticleChunks, inferLearnArticleSearchSignals } from './learnDiscovery.js';
 import { buildHybridArticleCandidates } from './learnRecommendations.js';
 import {
 	extractMatchedSnippet,
@@ -69,47 +72,288 @@ function getElementText(node) {
 	return '';
 }
 
+function matchesPostgrestClause(row, clause) {
+	const inMatch = clause.match(/^([a-z0-9_]+)\.in\.\(([^)]*)\)$/i);
+	if (inMatch) {
+		const [, col, listRaw] = inMatch;
+		const allowed = listRaw
+			.split(',')
+			.map((value) => value.trim())
+			.filter(Boolean);
+		return allowed.includes(String(row?.[col] ?? ''));
+	}
+	const ilikeMatch = clause.match(/^([a-z0-9_]+)\.ilike\.(.+)$/i);
+	if (ilikeMatch) {
+		const [, col, rawPattern] = ilikeMatch;
+		const cell = String(row?.[col] ?? '').toLowerCase();
+		const clean = String(rawPattern || '')
+			.replace(/^%+|%+$/g, '')
+			.toLowerCase();
+		const exact = !String(rawPattern || '').includes('%');
+		if (!clean) return true;
+		return exact ? cell === clean : cell.includes(clean);
+	}
+	const eqMatch = clause.match(/^([a-z0-9_]+)\.eq\.(.+)$/i);
+	if (eqMatch) {
+		const [, col, val] = eqMatch;
+		return String(row?.[col] ?? '') === val;
+	}
+	return true;
+}
+
+/**
+ * @param {{ articles?: any[], chunks?: any[] }} [options]
+ */
 function createFakeRecommendationSupabase({ articles = [], chunks = [] } = {}) {
+	/** @type {Record<string, any[]>} */
+	const tables = {
+		learn_articles: articles,
+		learn_article_chunks: chunks,
+		groups: [],
+		activity_events: [],
+		volunteer_events: [],
+		profiles: []
+	};
+
 	return {
+		auth: {
+			async getUser() {
+				return { data: { user: null }, error: null };
+			}
+		},
 		from(table) {
-			if (table === 'learn_articles') {
-				return {
-					select() {
-						return this;
-					},
-					eq() {
-						return this;
-					},
-					ilike() {
-						return this;
-					},
-					neq() {
-						return this;
-					},
-					order() {
-						return this;
-					},
-					async limit() {
-						return { data: articles, error: null };
+			const sourceRows = tables[table] || [];
+			/** @type {Array<(row: any) => boolean>} */
+			const filters = [];
+			/** @type {string[]} */
+			const orGroups = [];
+			/** @type {string | null} */
+			let orderCol = null;
+			let orderAsc = true;
+			/** @type {number | null} */
+			let limitCount = null;
+			/** @type {[number, number] | null} */
+			let rangeBounds = null;
+
+			const evaluate = () => {
+				let rows = sourceRows.map((row) => ({ ...row }));
+				for (const filterFn of filters) {
+					rows = rows.filter(filterFn);
+				}
+				for (const orExpr of orGroups) {
+					const clauses = String(orExpr)
+						.split(',')
+						.map((entry) => entry.trim())
+						.filter(Boolean);
+					if (clauses.length > 0) {
+						rows = rows.filter((row) =>
+							clauses.some((clause) => matchesPostgrestClause(row, clause))
+						);
 					}
-				};
-			}
-			if (table === 'learn_article_chunks') {
-				return {
-					select() {
-						return this;
-					},
-					in() {
-						return this;
-					},
-					async order() {
-						return { data: chunks, error: null };
-					}
-				};
-			}
-			throw new Error(`Unexpected table: ${table}`);
+				}
+				if (orderCol) {
+					const col = orderCol;
+					const dir = orderAsc ? 1 : -1;
+					rows.sort((a, b) => String(a?.[col] ?? '').localeCompare(String(b?.[col] ?? '')) * dir);
+				}
+				if (rangeBounds) {
+					const [fromIdx, toIdx] = rangeBounds;
+					rows = rows.slice(fromIdx, toIdx + 1);
+				}
+				if (typeof limitCount === 'number' && Number.isFinite(limitCount)) {
+					rows = rows.slice(0, limitCount);
+				}
+				return rows;
+			};
+
+			const builder = {
+				select() {
+					return builder;
+				},
+				eq(col, val) {
+					if (String(col).includes('.')) return builder;
+					filters.push((row) => row?.[col] === val);
+					return builder;
+				},
+				neq(col, val) {
+					filters.push((row) => row?.[col] !== val);
+					return builder;
+				},
+				ilike(col, pattern) {
+					const clean = String(pattern || '')
+						.replace(/^%+|%+$/g, '')
+						.toLowerCase();
+					const exact = !String(pattern || '').includes('%');
+					filters.push((row) => {
+						const cell = String(row?.[col] ?? '').toLowerCase();
+						return exact ? cell === clean : cell.includes(clean);
+					});
+					return builder;
+				},
+				in(col, values) {
+					const allowed = new Set((values || []).map((value) => String(value)));
+					filters.push((row) => allowed.has(String(row?.[col] ?? '')));
+					return builder;
+				},
+				not() {
+					return builder;
+				},
+				gte(col, val) {
+					if (String(col).includes('.')) return builder;
+					filters.push((row) => String(row?.[col] ?? '') >= String(val));
+					return builder;
+				},
+				or(expr) {
+					orGroups.push(expr);
+					return builder;
+				},
+				order(col, /** @type {{ ascending?: boolean, referencedTable?: string }} */ options = {}) {
+					if (options?.referencedTable) return builder;
+					orderCol = col;
+					orderAsc = options?.ascending !== false;
+					return builder;
+				},
+				range(fromIdx, toIdx) {
+					rangeBounds = [fromIdx, toIdx];
+					return builder;
+				},
+				limit(count, /** @type {{ referencedTable?: string }} */ options = {}) {
+					if (options?.referencedTable) return builder;
+					limitCount = count;
+					return builder;
+				},
+				maybeSingle() {
+					const rows = evaluate();
+					return Promise.resolve({ data: rows[0] || null, error: null });
+				},
+				then(onFulfilled, onRejected) {
+					return Promise.resolve({ data: evaluate(), error: null }).then(onFulfilled, onRejected);
+				}
+			};
+			return builder;
 		}
 	};
+}
+
+/** @type {{ articles: any[], chunks: any[] } | null} */
+let cachedWikiCorpus = null;
+
+function loadRealWikiCorpusSupabase() {
+	if (!cachedWikiCorpus) {
+		const docsRoot = resolve(PROJECT_ROOT, 'docs/3ftwiki');
+		/** @type {Record<string, string>} */
+		const categoryNames = {
+			community: 'Community',
+			education: 'Education',
+			general: 'General',
+			outreach: 'Outreach',
+			policies: 'Policies',
+			stories: 'Stories',
+			support: 'Support'
+		};
+
+		/**
+		 * @param {string} dir
+		 * @returns {string[]}
+		 */
+		function walkMarkdownDocs(dir) {
+			/** @type {string[]} */
+			const files = [];
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const fullPath = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					files.push(...walkMarkdownDocs(fullPath));
+				} else if (entry.name.endsWith('.md')) {
+					files.push(fullPath);
+				}
+			}
+			return files.sort();
+		}
+
+		/** @type {any[]} */
+		const articles = [];
+		/** @type {any[]} */
+		const chunks = [];
+
+		for (const fullPath of walkMarkdownDocs(docsRoot)) {
+			const relPath = relative(docsRoot, fullPath).replace(/\\/g, '/');
+			const raw = readFileSync(fullPath, 'utf8');
+			/** @type {Record<string, string>} */
+			const meta = {};
+			let body = raw;
+			if (raw.startsWith('---')) {
+				const parts = raw.split(/^---\s*$/m);
+				if (parts.length >= 3) {
+					body = parts.slice(2).join('---\n').trim();
+					for (const line of parts[1].split(/\r?\n/)) {
+						const sep = line.indexOf(':');
+						if (sep > 0) meta[line.slice(0, sep).trim()] = line.slice(sep + 1).trim();
+					}
+				}
+			}
+			const ext = extname(relPath);
+			const title = meta.title || basename(relPath, ext);
+			const summary = meta.description || null;
+			const pathParts = relPath.split('/');
+			const categorySlug = pathParts.length <= 1 ? 'general' : pathParts[0].toLowerCase();
+			const categoryName = categoryNames[categorySlug] || categorySlug;
+			const slug = slugifyLearn(title) || basename(relPath, ext).toLowerCase();
+			const id = `wiki-${relPath.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+			const aid = generateLearnReadingAid({ title, summary: summary || '', markdown: body });
+			const signals = inferLearnArticleSearchSignals({
+				title,
+				summary: summary || aid.readerSummary,
+				bodyMarkdown: body,
+				categoryName
+			});
+			const articleChunks = buildLearnArticleChunks({
+				title,
+				summary: summary || aid.readerSummary,
+				bodyMarkdown: body,
+				categoryName,
+				signals
+			}).map((chunk, idx) => ({
+				id: `${id}-chunk-${idx}`,
+				article_id: id,
+				chunk_index: chunk.chunk_index,
+				heading: chunk.heading,
+				chunk_text: chunk.chunk_text,
+				tags: chunk.tags,
+				embedding: chunk.embedding_literal
+			}));
+
+			articles.push({
+				id,
+				slug,
+				title,
+				summary,
+				body_markdown: body,
+				reader_summary: aid.readerSummary,
+				key_takeaways: aid.keyTakeaways,
+				import_source_path: relPath,
+				category_slug: categorySlug,
+				category_name: categoryName,
+				subcategory_name: '',
+				tags: signals.tags,
+				audience: signals.audience,
+				difficulty_level: signals.difficulty_level,
+				ride_type: signals.ride_type,
+				geo_scope: signals.geo_scope,
+				geo_city: signals.geo_city,
+				geo_state: signals.geo_state,
+				content_type: signals.content_type,
+				is_evergreen: signals.is_evergreen,
+				metadata_confidence: signals.metadata_confidence,
+				updated_at: '2026-11-01T00:00:00.000Z',
+				article_embedding: signals.embedding_literal,
+				is_published: true
+			});
+			chunks.push(...articleChunks);
+		}
+		cachedWikiCorpus = { articles, chunks };
+	}
+
+	return createFakeRecommendationSupabase(cachedWikiCorpus);
 }
 
 /** @type {import('vite').ViteDevServer | null} */
@@ -165,6 +409,10 @@ before(async () => {
 		`,
 		'$app/env/private': `
 			export const env = {};
+			export let OPENAI_API_KEY = '';
+			export function __setTestOpenAiKey(value) {
+				OPENAI_API_KEY = value || '';
+			}
 		`,
 		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
@@ -190,10 +438,14 @@ before(async () => {
 					select() { return query; },
 					eq() { return query; },
 					neq() { return query; },
+					ilike() { return query; },
 					in() { return query; },
 					not() { return query; },
+					gte() { return query; },
+					or() { return query; },
 					order() { return query; },
-					limit() { return Promise.resolve({ data: [], error: null }); },
+					range() { return query; },
+					limit() { return query; },
 					maybeSingle() { return Promise.resolve({ data: null, error: null }); },
 					then(onFulfilled, onRejected) {
 						return Promise.resolve({ data: [], error: null }).then(onFulfilled, onRejected);
@@ -201,9 +453,16 @@ before(async () => {
 				};
 				return query;
 			}
-			const emptyClient = { from() { return createEmptyQuery(); } };
-			export const createServiceSupabaseClient = () => emptyClient;
-			export const createRequestSupabaseClient = () => emptyClient;
+			const emptyClient = {
+				auth: {
+					getUser: () => Promise.resolve({ data: { user: null }, error: null })
+				},
+				from() { return createEmptyQuery(); }
+			};
+			export const createServiceSupabaseClient = () =>
+				globalThis.__SAFE_PASSING_TEST_SUPABASE ?? emptyClient;
+			export const createRequestSupabaseClient = () =>
+				globalThis.__SAFE_PASSING_TEST_SUPABASE ?? emptyClient;
 		`
 	};
 
@@ -258,6 +517,7 @@ before(async () => {
 
 after(async () => {
 	delete globalThis.__SAFE_PASSING_TEST_URL;
+	delete globalThis.__SAFE_PASSING_TEST_SUPABASE;
 	if (viteServer) {
 		await viteServer.close();
 		viteServer = null;
@@ -385,7 +645,7 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.match(newMexicoCatalogChunk.chunk_text, /66-3-702/);
 	});
 
-	test('current assistant path suggests /learn/safe-passing-laws through Learn navigation and retains Learn scope on the directory route', async () => {
+	test('current assistant dispatch entry points reserve safe-passing-laws, retain Learn scope, and rank it across the combined #181 corpus', async () => {
 		assert.equal(shouldSkipArticleFeedbackInsert(SAFE_PASSING_LAWS_FALLBACK_ID), true);
 
 		// Verify /learn/safe-passing-laws/+page.svelte registers learn-library (Education) scope in assistantContext
@@ -395,15 +655,114 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			/assistantContext\.register\(\(\)\s*=>\s*\(\{\s*mode:\s*'learn-library',\s*categorySlug:\s*data\?\.article\?\.category_slug\s*\|\|\s*'education',\s*categoryName:\s*data\?\.article\?\.category_name\s*\|\|\s*'Education'\s*\}\)\)/
 		);
 
+		const corpusSupabase = loadRealWikiCorpusSupabase();
+		const { POST: assistantRoutePost } = await ssrLoad('/src/routes/api/ai/assistant/+server.js');
+		const privateEnvModule = await ssrLoad('$app/env/private');
+
 		/**
-		 * Runs the real Learn retrieval + navigation ranking pipeline used by /api/learn/ai (action: 'navigate').
+		 * Builds a SvelteKit-compatible POST event for /api/ai/assistant.
+		 * @param {Record<string, any>} body
+		 * @param {string} [clientIp]
+		 */
+		const buildAssistantRouteEvent = (body, clientIp = '127.0.0.42') => {
+			const encoded = JSON.stringify(body);
+			return {
+				url: new URL('https://3fp.org/api/ai/assistant'),
+				cookies: { get: () => undefined },
+				getClientAddress: () => clientIp,
+				request: new Request('https://3fp.org/api/ai/assistant', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: encoded
+				})
+			};
+		};
+
+		// 1. Slug-reservation guard on the actual current dispatch entry points (POST /api/ai/assistant & dispatchContextualAssistantRequest):
+		//    mode: 'learn-article' on /learn/safe-passing-laws (with or without query/hash) must NOT infer 'safe-passing-laws' as an articleSlug,
+		//    returning 400 ('Choose an article to ask about.') without invoking learnAi, whereas a real article path (/learn/crash-response) infers 'crash-response'.
+		let learnAiInvocations = 0;
+		for (const reservedPathname of [
+			'/learn/safe-passing-laws',
+			'/learn/safe-passing-laws?state=UT#utah'
+		]) {
+			const reservedDispatchPayload = {
+				mode: 'learn-article',
+				pathname: reservedPathname,
+				messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
+			};
+			const reservedDelegated = await dispatchContextualAssistantRequest({
+				event: buildAssistantRouteEvent(reservedDispatchPayload, '127.0.0.43'),
+				payload: reservedDispatchPayload,
+				byteLength: JSON.stringify(reservedDispatchPayload).length,
+				handlers: {
+					learnAi: async () => {
+						learnAiInvocations += 1;
+						return new Response('{}', { status: 200 });
+					}
+				}
+			});
+			assert.ok(reservedDelegated, `handles learn-article dispatch for ${reservedPathname}`);
+			assert.equal(reservedDelegated.status, 400);
+			assert.deepEqual(await reservedDelegated.json(), {
+				error: 'Choose an article to ask about.'
+			});
+
+			const reservedRouteResponse = await assistantRoutePost(
+				buildAssistantRouteEvent(reservedDispatchPayload, '127.0.0.44')
+			);
+			assert.equal(reservedRouteResponse.status, 400);
+			assert.deepEqual(await reservedRouteResponse.json(), {
+				error: 'Choose an article to ask about.'
+			});
+		}
+		assert.equal(
+			learnAiInvocations,
+			0,
+			'never forwards reserved safe-passing-laws slug to learnAi'
+		);
+
+		/** @type {any} */
+		let inferredCrashArticlePayload = null;
+		const crashArticleDispatchPayload = {
+			mode: 'learn-article',
+			pathname: '/learn/crash-response',
+			messages: [{ role: 'user', content: 'What should I do right after a crash?' }]
+		};
+		const crashArticleDelegated = await dispatchContextualAssistantRequest({
+			event: buildAssistantRouteEvent(crashArticleDispatchPayload, '127.0.0.45'),
+			payload: crashArticleDispatchPayload,
+			byteLength: JSON.stringify(crashArticleDispatchPayload).length,
+			handlers: {
+				learnAi: async (subEvent) => {
+					inferredCrashArticlePayload = await subEvent.request.json();
+					return new Response(
+						JSON.stringify({
+							answer: 'Move out of traffic and call emergency services.',
+							article: { slug: 'crash-response', title: 'Crash Response' }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			}
+		});
+		assert.ok(crashArticleDelegated);
+		assert.equal(crashArticleDelegated.status, 200);
+		assert.deepEqual(inferredCrashArticlePayload, {
+			action: 'ask',
+			question: 'What should I do right after a crash?',
+			articleSlug: 'crash-response'
+		});
+
+		/**
+		 * Runs the real #181-integrated Learn retrieval + navigation ranking pipeline over the full 73-article wiki corpus + static catalog.
 		 * @param {any} subEvent
 		 */
-		const realLearnNavigationHandler = async (subEvent) => {
+		const realCorpusLearnNavigationHandler = async (subEvent) => {
 			const body = await subEvent.request.json();
 			assert.equal(body.action, 'navigate');
 			const retrieval = await buildHybridArticleCandidates({
-				supabase: createFakeRecommendationSupabase(),
+				supabase: corpusSupabase,
 				queryText: body.question,
 				categorySlug: body.categorySlug || '',
 				categoryName: body.categoryName || '',
@@ -445,7 +804,54 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			);
 		};
 
-		// 1. From /learn (or /learn/category/education), buildModeRequestBody + dispatchContextualAssistantRequest suggests /learn/safe-passing-laws
+		// 2. Bare pathname dispatch on /learn/safe-passing-laws (and query/hash deep links) resolves mode: 'learn-library'
+		//    (NOT 'learn-article' or 'discover') and ranks /learn/safe-passing-laws #1 across the full 73-article corpus.
+		for (const barePathname of [
+			'/learn/safe-passing-laws',
+			'/learn/safe-passing-laws?state=UT#utah'
+		]) {
+			/** @type {any} */
+			let bareForwardedBody = null;
+			const barePayload = {
+				pathname: barePathname,
+				messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
+			};
+			const bareDispatched = await dispatchContextualAssistantRequest({
+				event: buildAssistantRouteEvent(barePayload, '127.0.0.46'),
+				payload: barePayload,
+				byteLength: JSON.stringify(barePayload).length,
+				handlers: {
+					learnAi: async (subEvent) => {
+						bareForwardedBody = await subEvent.request.clone().json();
+						return realCorpusLearnNavigationHandler(subEvent);
+					}
+				}
+			});
+			assert.ok(bareDispatched, `dispatches ${barePathname} to learn-library`);
+			assert.deepEqual(bareForwardedBody, {
+				action: 'navigate',
+				question: 'What is the Utah 3 feet passing law?'
+			});
+			const bareBody = await bareDispatched.json();
+			assert.equal(bareBody.mode, 'learn-library');
+			assert.equal(
+				bareBody.recommendations[0]?.url,
+				'/learn/safe-passing-laws',
+				`Expected /learn/safe-passing-laws ranked #1 for bare pathname ${barePathname}, got: ${bareBody.recommendations.map((r) => r.url).join(', ')}`
+			);
+			assert.equal(bareBody.recommendations[0].articleId, null);
+			assert.equal(bareBody.recommendations[0].id, 'safe-passing-laws');
+			assert.match(bareBody.recommendations[0].subtitle, /Education · Utah \(UT\)/);
+			assert.match(bareBody.recommendations[0].reason, /41-6a-706\.5/);
+			assert.match(
+				bareBody.recommendations[0].reason,
+				/knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway/i
+			);
+		}
+
+		// 3. Registered Learn scope (Education) from /learn/category/education and on /learn/safe-passing-laws itself
+		//    retains mode: 'learn-library' + categorySlug: 'education' + categoryName: 'Education' and ranks /learn/safe-passing-laws #1
+		//    ahead of competing Education & Policies guides across Utah, Colorado, and New Mexico queries.
 		const learnLibraryEnvelope = buildModeRequestBody({
 			mode: 'learn-library',
 			pathname: '/learn/category/education',
@@ -456,10 +862,10 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			},
 			conversationMessages: [
 				{
-					id: 'msg-1',
+					id: 'msg-co',
 					mode: 'learn-library',
 					role: 'user',
-					content: 'What is the Utah 3 feet safe-passing law?'
+					content: 'What is the Colorado 3 feet bicycle passing law?'
 				}
 			]
 		});
@@ -468,29 +874,25 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.equal(learnLibraryEnvelope.categoryName, 'Education');
 
 		const suggestedFromLearn = await dispatchContextualAssistantRequest({
-			event: {
-				url: new URL('https://3fp.org/api/ai/assistant'),
-				request: new Request('https://3fp.org/api/ai/assistant', { method: 'POST' })
-			},
+			event: buildAssistantRouteEvent(learnLibraryEnvelope, '127.0.0.47'),
 			payload: learnLibraryEnvelope,
 			byteLength: JSON.stringify(learnLibraryEnvelope).length,
-			handlers: { learnAi: realLearnNavigationHandler }
+			handlers: { learnAi: realCorpusLearnNavigationHandler }
 		});
 		assert.ok(suggestedFromLearn);
 		const suggestedBody = await suggestedFromLearn.json();
 		assert.equal(suggestedBody.mode, 'learn-library');
-		const directoryRec = suggestedBody.recommendations.find(
-			(rec) => rec.url === '/learn/safe-passing-laws'
+		assert.equal(
+			suggestedBody.recommendations[0]?.url,
+			'/learn/safe-passing-laws',
+			`Expected /learn/safe-passing-laws ranked #1 in Education scope, got: ${suggestedBody.recommendations.map((r) => r.url).join(', ')}`
 		);
-		assert.ok(
-			directoryRec,
-			`Expected /learn/safe-passing-laws to be suggested through current assistant path, got: ${suggestedBody.recommendations.map((r) => r.url).join(', ')}`
-		);
-		assert.equal(directoryRec.articleId, null);
-		assert.equal(directoryRec.id, 'safe-passing-laws');
-		assert.match(directoryRec.subtitle, /Education · Utah \(UT\)/);
+		assert.equal(suggestedBody.recommendations[0].articleId, null);
+		assert.equal(suggestedBody.recommendations[0].id, 'safe-passing-laws');
+		assert.match(suggestedBody.recommendations[0].subtitle, /Education · Colorado \(CO\)/);
+		assert.match(suggestedBody.recommendations[0].reason, /42-4-1003\(1\)\(b\)/);
+		assert.match(suggestedBody.recommendations[0].reason, /at least a three-foot separation/i);
 
-		// 2. On /learn/safe-passing-laws itself, both registered pageConfig envelope AND bare pathname inference retain Learn scope ('learn-library') instead of 'learn-article' or 'discover'
 		const directoryPageEnvelope = buildModeRequestBody({
 			mode: 'learn-library',
 			pathname: '/learn/safe-passing-laws',
@@ -501,31 +903,23 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 			},
 			conversationMessages: [
 				{
-					id: 'msg-2',
+					id: 'msg-nm',
 					mode: 'learn-library',
 					role: 'user',
 					content: 'How does New Mexico handle overtaking a bicycle?'
 				}
 			]
 		});
+		/** @type {any} */
 		let forwardedDirectoryBody = null;
 		const retainedLearnScope = await dispatchContextualAssistantRequest({
-			event: {
-				url: new URL('https://3fp.org/api/ai/assistant'),
-				request: new Request('https://3fp.org/api/ai/assistant', { method: 'POST' })
-			},
-			payload: {
-				pathname: directoryPageEnvelope.pathname,
-				categorySlug: directoryPageEnvelope.categorySlug,
-				categoryName: directoryPageEnvelope.categoryName,
-				messages: directoryPageEnvelope.messages
-			},
+			event: buildAssistantRouteEvent(directoryPageEnvelope, '127.0.0.48'),
+			payload: directoryPageEnvelope,
 			byteLength: JSON.stringify(directoryPageEnvelope).length,
 			handlers: {
 				learnAi: async (subEvent) => {
-					const cloneReq = subEvent.request.clone();
-					forwardedDirectoryBody = await cloneReq.json();
-					return realLearnNavigationHandler(subEvent);
+					forwardedDirectoryBody = await subEvent.request.clone().json();
+					return realCorpusLearnNavigationHandler(subEvent);
 				}
 			}
 		});
@@ -538,21 +932,210 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		});
 		const retainedBody = await retainedLearnScope.json();
 		assert.equal(retainedBody.mode, 'learn-library');
-		const nmRec = retainedBody.recommendations.find(
-			(rec) => rec.url === '/learn/safe-passing-laws'
+		assert.equal(
+			retainedBody.recommendations[0]?.url,
+			'/learn/safe-passing-laws',
+			`Expected /learn/safe-passing-laws ranked #1 on directory page, got: ${retainedBody.recommendations.map((r) => r.url).join(', ')}`
 		);
-		assert.ok(nmRec, 'suggests /learn/safe-passing-laws for New Mexico bicycle overtaking query');
-		assert.equal(nmRec.articleId, null);
-		assert.match(nmRec.subtitle, /Education · New Mexico \(NM\)/);
-		assert.match(nmRec.reason, /66-3-702|66-7-310/);
+		assert.equal(retainedBody.recommendations[0].articleId, null);
+		assert.match(retainedBody.recommendations[0].subtitle, /Education · New Mexico \(NM\)/);
+		assert.match(retainedBody.recommendations[0].reason, /66-3-702|66-7-310/);
 
+		// 3b. Full HTTP entry-point execution (POST /api/ai/assistant -> dispatchContextualAssistantRequest -> POST /api/learn/ai -> navigateLearnArticles)
+		//     verifies end-to-end Learn-scope retention, low reader reasoning effort, and #181 ranked retrieval on /learn/safe-passing-laws.
+		const originalFetch = globalThis.fetch;
+		/** @type {any[]} */
+		const openAiRequests = [];
+		globalThis.fetch = /** @type {typeof fetch} */ (
+			async (input, init) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url === 'https://api.openai.com/v1/responses') {
+					const parsed = JSON.parse(String(init?.body || '{}'));
+					openAiRequests.push(parsed);
+					const schemaName = parsed?.text?.format?.name;
+					const outputText =
+						schemaName === 'learn_navigation_intent'
+							? JSON.stringify({
+									search_query: 'New Mexico bicycle overtaking safe passing law 66-3-702 66-7-310'
+								})
+							: JSON.stringify({
+									text: 'Open State Safe-Passing Laws for New Mexico overtaking rules under §§ 66-7-310 and 66-3-702.'
+								});
+					return new Response(
+						JSON.stringify({
+							output: [{ type: 'message', content: [{ type: 'output_text', text: outputText }] }]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+				return originalFetch(input, init);
+			}
+		);
+		globalThis.__SAFE_PASSING_TEST_SUPABASE = corpusSupabase;
+		privateEnvModule.__setTestOpenAiKey('test-safe-passing-route-key');
+		try {
+			const fullRouteLearnResponse = await assistantRoutePost(
+				buildAssistantRouteEvent(directoryPageEnvelope, '127.0.0.51')
+			);
+			assert.equal(fullRouteLearnResponse.status, 200);
+			const fullRouteLearnBody = await fullRouteLearnResponse.json();
+			assert.equal(fullRouteLearnBody.mode, 'learn-library');
+			assert.equal(
+				fullRouteLearnBody.recommendations[0]?.url,
+				'/learn/safe-passing-laws',
+				`Expected full POST /api/ai/assistant -> /api/learn/ai path to rank /learn/safe-passing-laws #1, got: ${fullRouteLearnBody.recommendations.map((r) => r.url).join(', ')}`
+			);
+			assert.equal(fullRouteLearnBody.recommendations[0].articleId, null);
+			assert.equal(fullRouteLearnBody.recommendations[0].id, 'safe-passing-laws');
+			assert.match(fullRouteLearnBody.recommendations[0].subtitle, /Education · New Mexico \(NM\)/);
+			assert.match(fullRouteLearnBody.recommendations[0].reason, /66-3-702|66-7-310/);
+			assert.equal(openAiRequests.length, 2);
+			assert.deepEqual(openAiRequests[0].reasoning, { effort: 'low' });
+			assert.deepEqual(openAiRequests[1].reasoning, { effort: 'low' });
+		} finally {
+			privateEnvModule.__setTestOpenAiKey('');
+			delete globalThis.__SAFE_PASSING_TEST_SUPABASE;
+			globalThis.fetch = originalFetch;
+		}
+
+		// 4. Explicit Discover mode override on /learn/safe-passing-laws bypasses contextual Learn dispatch
+		//    and executes POST /api/ai/assistant -> runAssistantTurn (#181 ranked guide retrieval) over the 73-article corpus.
+		const discoverOverrideEnvelope = buildModeRequestBody({
+			mode: 'discover',
+			pathname: '/learn/safe-passing-laws',
+			pageConfig: {
+				mode: 'learn-library',
+				categorySlug: 'education',
+				categoryName: 'Education'
+			},
+			conversationMessages: [
+				{
+					id: 'msg-discover',
+					mode: 'discover',
+					role: 'user',
+					content: 'What are the 3 feet safe-passing laws by state in Utah and Colorado?'
+				}
+			]
+		});
+		const discoverDelegated = await dispatchContextualAssistantRequest({
+			event: buildAssistantRouteEvent(discoverOverrideEnvelope, '127.0.0.49'),
+			payload: discoverOverrideEnvelope,
+			byteLength: JSON.stringify(discoverOverrideEnvelope).length,
+			handlers: { learnAi: realCorpusLearnNavigationHandler }
+		});
+		assert.equal(discoverDelegated, null, 'explicit discover mode bypasses contextual dispatch');
+
+		globalThis.__SAFE_PASSING_TEST_SUPABASE = corpusSupabase;
+		try {
+			const discoverRouteResponse = await assistantRoutePost(
+				buildAssistantRouteEvent(discoverOverrideEnvelope, '127.0.0.50')
+			);
+			assert.equal(discoverRouteResponse.status, 200);
+			const discoverRouteBody = await discoverRouteResponse.json();
+			assert.equal(discoverRouteBody.mode, 'discover');
+			assert.equal(
+				discoverRouteBody.recommendations[0]?.url,
+				'/learn/safe-passing-laws',
+				`Expected POST /api/ai/assistant discover fallback to rank /learn/safe-passing-laws #1, got: ${discoverRouteBody.recommendations.map((r) => r.url).join(', ')}`
+			);
+			assert.equal(discoverRouteBody.recommendations[0].articleId, null);
+			assert.equal(discoverRouteBody.recommendations[0].id, 'safe-passing-laws');
+			assert.equal(discoverRouteBody.navigationTarget?.url, '/learn');
+		} finally {
+			delete globalThis.__SAFE_PASSING_TEST_SUPABASE;
+		}
+
+		// 5. Combined #181 runAssistantTurn search_guides tool loop ranks /learn/safe-passing-laws #1 on state passing-law queries,
+		//    preserves policy co-retrieval with /learn/sarahs-law & /learn/safer-cycling-better-messages, and keeps /learn/crash-response top-2 on crash queries.
+		/**
+		 * @param {{ query: string, limit?: number }} toolArgs
+		 */
+		const runSearchGuidesTurn = (toolArgs) =>
+			runAssistantTurn({
+				supabase: corpusSupabase,
+				messages: [{ role: 'user', content: toolArgs.query }],
+				aiModelOverride: {
+					model: { provider: 'openai', model: 'gpt-6-luna' },
+					client: {
+						async generateContent({ config }) {
+							if (config?.tools) {
+								return {
+									text: '',
+									toolCalls: [
+										{
+											id: 'call_guides_1',
+											callId: 'call_guides_1',
+											name: 'search_guides',
+											args: toolArgs
+										}
+									]
+								};
+							}
+							return {
+								text: JSON.stringify({
+									reply: 'Here are the matching Learn guides.',
+									follow_up_question: null,
+									learned_context: null
+								}),
+								toolCalls: []
+							};
+						}
+					}
+				}
+			});
+
+		const stateLawTurn = await runSearchGuidesTurn({
+			query: 'What are the 3 feet safe-passing laws by state in Utah and Colorado?',
+			limit: 5
+		});
+		assert.equal(
+			stateLawTurn.recommendations[0]?.url,
+			'/learn/safe-passing-laws',
+			`Expected /learn/safe-passing-laws ranked #1 in #181 search_guides turn, got: ${stateLawTurn.recommendations.map((r) => r.url).join(', ')}`
+		);
+		assert.equal(stateLawTurn.recommendations[0].articleId, null);
+		assert.equal(stateLawTurn.recommendations[0].id, 'safe-passing-laws');
+		assert.equal(stateLawTurn.navigationTarget?.url, '/learn');
+
+		const policyTurn = await runSearchGuidesTurn({
+			query: "safe passing policy legislation like Sarah's Law",
+			limit: 5
+		});
+		const policyUrls = policyTurn.recommendations.map((rec) => rec.url);
+		assert.ok(policyUrls.includes('/learn/sarahs-law'));
+		assert.ok(policyUrls.includes('/learn/safer-cycling-better-messages'));
+		assert.ok(policyUrls.includes('/learn/safe-passing-laws'));
+		assert.equal(
+			policyTurn.recommendations.find((rec) => rec.url === '/learn/safe-passing-laws')?.articleId,
+			null
+		);
+
+		const crashTurn = await runSearchGuidesTurn({
+			query: 'What should I do after a bike crash?',
+			limit: 4
+		});
+		assert.ok(
+			crashTurn.recommendations
+				.slice(0, 2)
+				.map((rec) => rec.url)
+				.includes('/learn/crash-response'),
+			`Expected /learn/crash-response in top 2 on crash query, got: ${crashTurn.recommendations.map((r) => r.url).join(', ')}`
+		);
+
+		// 6. Hybrid chunk & statutory qualifier assertions on the full corpus
 		const hybrid = await buildHybridArticleCandidates({
-			supabase: createFakeRecommendationSupabase(),
+			supabase: corpusSupabase,
 			queryText: 'What is the Utah 3 feet safe-passing law?',
 			locationHint: 'Salt Lake City, UT'
 		});
 		const candidate = hybrid.candidates.find((entry) => entry.article.slug === 'safe-passing-laws');
 		assert.ok(candidate, 'includes safe-passing-laws in hybrid AI/recommendation candidates');
+		assert.equal(
+			hybrid.candidates[0]?.article.slug,
+			'safe-passing-laws',
+			'ranks safe-passing-laws #1 in hybrid retrieval over the 73-article corpus'
+		);
 		assert.equal(candidate.best_chunk_heading, 'Utah (UT)');
 		assert.ok(typeof candidate.best_chunk_text === 'string');
 		assert.match(candidate.best_chunk_text, /41-6a-706\.5/);
