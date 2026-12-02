@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { parse } from 'svelte/compiler';
-import { normalizeUsStateCode, resolveUsStateCode } from '../geo/usStates.js';
+import { filterUsStateOptions, normalizeUsStateCode, resolveUsStateCode } from '../geo/usStates.js';
+import { resolveComboboxBlurCommit } from '../ui/formControlHelpers.js';
 
 function extractNodeAttributes(node, source) {
 	const attrs = {};
@@ -141,6 +142,87 @@ test('merch checkout personal and shipping inputs expose Technique H98 autocompl
 	assert.equal(resolveUsStateCode('Ontario', { commit: true }), '');
 	assert.equal(resolveUsStateCode('New', { commit: true }), '');
 	assert.equal(resolveUsStateCode('Ala', { commit: true }), '');
+});
+
+test('merch checkout state combobox mounts Combobox.Label, hides empty listbox content, announces external status, and ranks exact state matches ahead of prefixes and substrings', () => {
+	const { source, elements } = parseRouteElements('src/routes/merch/checkout/+page.svelte');
+
+	const stateLabel = elements.find((entry) => entry.tag === 'Combobox.Label');
+	assert.ok(stateLabel, 'Expected <Combobox.Label> inside checkout state Combobox');
+	assert.equal(stateLabel.attrs.id, 'state-label');
+	assert.equal(stateLabel.attrs.for, 'state');
+
+	const stateContent = elements.find((entry) => entry.tag === 'Combobox.Content');
+	assert.ok(stateContent, 'Expected <Combobox.Content> for state options');
+	assert.ok(
+		stateContent.attrs.hidden,
+		'Expected <Combobox.Content> to set hidden when zero states match'
+	);
+	assert.ok(
+		!stateContent.text.includes('role="status"'),
+		'Expected zero role="status" elements nested inside <Combobox.Content>'
+	);
+	assert.ok(
+		!stateContent.text.includes('<li'),
+		'Expected zero raw <li> status fallbacks inside <Combobox.Content>'
+	);
+
+	const externalStatus = elements.find(
+		(entry) => entry.attrs.id === 'state-status' && entry.attrs.role === 'status'
+	);
+	assert.ok(externalStatus, 'Expected external role="status" live region for unmatched states');
+	assert.equal(externalStatus.attrs['aria-live'], 'polite');
+
+	// Ranked US state matching
+	const orMatches = filterUsStateOptions('or').map((entry) => entry.code);
+	assert.equal(orMatches[0], 'OR', 'Exact code match OR should rank first for "or"');
+	assert.ok(orMatches.includes('CO'), 'Substring match CO should remain in filtered results');
+
+	const newMatches = filterUsStateOptions('new').map((entry) => entry.code);
+	assert.deepEqual(newMatches, ['NH', 'NJ', 'NM', 'NY']);
+
+	assert.equal(filterUsStateOptions('kansas')[0]?.code, 'KS');
+	assert.equal(filterUsStateOptions('virginia')[0]?.code, 'VA');
+	assert.deepEqual(filterUsStateOptions('zzzz'), []);
+
+	// Blur / Tab commit logic for 'or' -> 'OR', 'new' + ArrowDown -> 'NJ', and 'or' + ArrowDown to 'CO' -> 'CO'
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: orMatches[0],
+			inputValue: 'or',
+			allowedValues: orMatches,
+			resolveInputValue: (val) => resolveUsStateCode(val, { commit: true })
+		}),
+		'OR'
+	);
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: newMatches[1],
+			hasExplicitHighlight: true,
+			inputValue: 'new',
+			allowedValues: newMatches,
+			resolveInputValue: (val) => resolveUsStateCode(val, { commit: true })
+		}),
+		'NJ'
+	);
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'CO',
+			hasExplicitHighlight: true,
+			inputValue: 'or',
+			allowedValues: orMatches,
+			resolveInputValue: (val) => resolveUsStateCode(val, { commit: true })
+		}),
+		'CO'
+	);
+	assert.equal(resolveUsStateCode('or', { commit: true, highlightedCode: 'CO' }), 'CO');
+	assert.equal(resolveUsStateCode('new', { commit: true, highlightedCode: 'NJ' }), 'NJ');
+	assert.equal(resolveUsStateCode('or', { commit: true, highlightedCode: 'OR' }), 'OR');
+	assert.equal(resolveUsStateCode('zzzz', { commit: true, highlightedCode: 'OR' }), '');
+	assert.match(source, /commitStateOnComboboxExit/);
 });
 
 test('merch checkout and confirmation controls enforce mobile font sizes, 44x44px coarse targets, and CTA contrast', () => {

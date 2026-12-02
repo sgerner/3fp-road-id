@@ -1,0 +1,1096 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { createServer as createViteServer } from 'vite';
+import { HOST_GROUP_STATUS } from '../groups/hostGroupDirectory.js';
+import {
+	CONFIRMATION_TOKEN,
+	ensureConfirmationBlock,
+	mapEmailRecordToFormDetails,
+	normalizeConfirmationEmailBody,
+	removeConfirmationBlock
+} from '../components/volunteer/form-utils.js';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+const LANE_LINES_FILES = [
+	'src/lib/components/volunteer/EventOverviewStep.svelte',
+	'src/lib/components/volunteer/ScheduleStep.svelte',
+	'src/lib/components/volunteer/RolesStep.svelte',
+	'src/lib/components/volunteer/SignupQuestionsSection.svelte',
+	'src/lib/components/volunteer/CommunicationsStep.svelte',
+	'src/lib/components/volunteer/VolunteerEventForm.svelte',
+	'src/lib/components/groups/HostOrganizationSelector.svelte',
+	'src/lib/components/map/CoordinatePinPicker.svelte',
+	'src/routes/volunteer/new/+page.svelte',
+	'src/routes/volunteer/[slug]/edit/+page.svelte'
+];
+
+const CLUB_NAME_PREFIXES = [
+	'Southern Tier Bicycle Club & Finger Lakes Endurance Cycling Coalition',
+	'Greater Metropolitan Phoenix & East Valley Commuter Bicycle Advocacy Alliance',
+	'Northern Virginia Regional Trail Stewards & Century Ride Organizers Association',
+	'Cascadia Gravel & Puget Sound Safe Streets Volunteer Marshal Collective',
+	'Blue Ridge Parkway Foothills Road & Mountain Bike Stewardship Guild',
+	'Wasatch Front Canyon Climbers & Salt Lake Valley Adaptive Cycling Network'
+];
+
+function buildHostGroupsFixture(total = 1055) {
+	const groups = [];
+	for (let i = 0; i < total; i += 1) {
+		const status =
+			i < 4
+				? HOST_GROUP_STATUS.MANAGED
+				: i % 3 === 0
+					? HOST_GROUP_STATUS.UNCLAIMED
+					: HOST_GROUP_STATUS.EXTERNAL;
+		const baseName = CLUB_NAME_PREFIXES[i % CLUB_NAME_PREFIXES.length];
+		groups.push({
+			id: `group-${i + 1}`,
+			slug: `club-${i + 1}`,
+			name: `${baseName} Chapter ${i + 1}`,
+			city: i % 2 === 0 ? 'Binghamton' : 'Tempe',
+			state_region: i % 2 === 0 ? 'NY' : 'AZ',
+			selection_status: status
+		});
+	}
+	return groups;
+}
+
+function buildVolunteerNewFixture() {
+	const hostGroups = buildHostGroupsFixture(1055);
+	return {
+		hostGroups,
+		eventTypes: [
+			{ slug: 'ride', event_type: 'Community Ride', description: 'Group ride support' },
+			{ slug: 'advocacy', event_type: 'Advocacy Action', description: 'Street safety outreach' },
+			{ slug: 'festival', event_type: 'Open Streets Festival', description: 'Festival staffing' }
+		],
+		ownerGroupIds: hostGroups
+			.filter((group) => group.selection_status === HOST_GROUP_STATUS.MANAGED)
+			.map((group) => group.id),
+		currentUser: {
+			id: 'user-organizer-1',
+			email: 'organizer@3fp.org',
+			user_metadata: { full_name: 'Alex Rivera' }
+		},
+		isAdmin: false
+	};
+}
+
+function buildVolunteerEditFixture({ missingConfirmationToken = false } = {}) {
+	const base = buildVolunteerNewFixture();
+	return {
+		...base,
+		event: {
+			id: 'event-edit-1',
+			slug: 'tempe-open-streets-marshal-crew',
+			title: 'Tempe Open Streets Marshal Crew',
+			summary: 'Corner marshals and repair tent volunteers along Mill Avenue.',
+			description: 'Help welcome riders, staff intersections, and run bike safety checks.',
+			event_type_slug: 'festival',
+			host_group_id: 'group-1',
+			event_start: '2026-05-16T15:00:00.000Z',
+			event_end: '2026-05-16T20:00:00.000Z',
+			timezone: 'America/Phoenix',
+			location_name: 'Tempe Beach Park North Promenade',
+			location_address: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+			latitude: 33.4305,
+			longitude: -111.9431,
+			contact_email: 'volunteers@3fp.org',
+			contact_phone: '(480) 555-0192',
+			require_signup_approval: false,
+			waitlist_enabled: true,
+			max_volunteers: 40,
+			status: 'draft'
+		},
+		opportunities: [
+			{
+				id: 'opp-marshal-1',
+				event_id: 'event-edit-1',
+				title: 'Intersection Safety Marshal',
+				description: 'Guide riders and pedestrians safely across major intersections.',
+				opportunity_type: 'coordination',
+				requires_approval: false,
+				auto_confirm_attendance: true,
+				min_volunteers: 4,
+				max_volunteers: 16,
+				waitlist_limit: 6,
+				location_name: 'Mill Ave & 5th St',
+				location_notes: 'Check in at the yellow canopy 15 minutes early.',
+				tags: ['marshal', 'safety'],
+				shifts: [
+					{
+						id: 'shift-marshal-1',
+						opportunity_id: 'opp-marshal-1',
+						starts_at: '2026-05-16T15:00:00.000Z',
+						ends_at: '2026-05-16T17:30:00.000Z',
+						timezone: 'America/Phoenix',
+						capacity: 8,
+						location_name: 'North Crossing',
+						location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+						notes: 'High-visibility vests and radios provided.'
+					}
+				]
+			}
+		],
+		customQuestions: [
+			{
+				id: 'question-shirt-1',
+				event_id: 'event-edit-1',
+				field_key: 'shirt_size',
+				label: 'T-shirt size',
+				help_text: 'Unisex safety crew tee size',
+				field_type: 'select',
+				is_required: true,
+				options: ['Small', 'Medium', 'Large', 'XL'],
+				validation_rules: {},
+				opportunity_id: null,
+				position: 0
+			}
+		],
+		eventEmails: [
+			{
+				id: 'email-reminder-1',
+				event_id: 'event-edit-1',
+				email_type: 'reminder',
+				send_offset_minutes: 2880,
+				subject: 'Reminder: {{event_title}} is coming up!',
+				body: missingConfirmationToken
+					? 'Hi {{volunteer_name}},\n\nThanks for volunteering at {{event_title}}!\n\n{{shift_summary}}\n{{event_details_block}}'
+					: `Hi {{volunteer_name}},\n\nThanks for volunteering at {{event_title}}!\n\n{{shift_summary}}\n{{event_details_block}}\n\n### Confirm your attendance\n${CONFIRMATION_TOKEN}`,
+				require_confirmation: true,
+				survey_url: '',
+				last_sent_at: null
+			}
+		],
+		activeSponsorshipRequest: null,
+		returnTo: '/volunteer/tempe-open-streets-marshal-crew/edit'
+	};
+}
+
+async function launchChromiumOrSkip(t) {
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--host-resolver-rules=MAP *.tile.openstreetmap.org ~NOTFOUND, MAP i.pravatar.cc ~NOTFOUND'
+	];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch {
+		const candidates = [
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		];
+		const executablePath = candidates.find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium or Chrome executable available for Playwright rendering test');
+			return null;
+		}
+		return chromium.launch({
+			headless: true,
+			executablePath,
+			args: launchArgs
+		});
+	}
+}
+
+let sharedHarness = null;
+
+before(async () => {
+	const virtualModules = {
+		'$app/env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = true;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'http://127.0.0.1';
+			export const PUBLIC_MAPTILER_API_KEY = '';
+		`,
+		'$app/navigation': `
+			export const goto = async () => {};
+			export const beforeNavigate = () => {};
+			export const afterNavigate = () => {};
+			export const replaceState = () => {};
+			export const refreshAll = async () => {};
+		`,
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href ?? 'http://127.0.0.1/');
+				}
+			};
+		`,
+		'virtual:volunteer-new-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
+			mount(VolunteerNewPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:volunteer-edit-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
+			mount(VolunteerEditPage, {
+				target: document.getElementById('app'),
+				props: { data: window.__FIXTURE_DATA }
+			});
+			window.__TEST_READY = true;
+		`,
+		'virtual:shared-controls-harness': `
+			import { mount } from 'svelte';
+			import '/src/app.css';
+			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
+			import CoordinatePinPicker from '/src/lib/components/map/CoordinatePinPicker.svelte';
+			mount(HostOrganizationSelector, {
+				target: document.getElementById('ride-selector-mount'),
+				props: {
+					hostGroups: window.__FIXTURE_DATA.hostGroups,
+					allowUnclaimedCreation: false,
+					inputId: 'ride-host-group',
+					label: 'Host organization'
+				}
+			});
+			mount(CoordinatePinPicker, {
+				target: document.getElementById('presence-map-mount'),
+				props: {
+					regionLabel: 'Group meeting point map',
+					latitude: 33.4255,
+					longitude: -111.94,
+					searchInputId: 'presence-map-search',
+					latitudeInputId: 'presence-lat',
+					longitudeInputId: 'presence-lng'
+				}
+			});
+			window.__TEST_READY = true;
+		`
+	};
+
+	const viteCacheDir = mkdtempSync(join(tmpdir(), 'vite-volunteer-mobile-test-'));
+	const fixtures = new Map();
+	let nextFixtureId = 1;
+	const registerFixture = (payload) => {
+		const id = String(nextFixtureId++);
+		fixtures.set(id, payload);
+		return id;
+	};
+
+	/** @type {import('vite').ViteDevServer | null} */
+	let vite = null;
+
+	const server = http.createServer(async (req, res) => {
+		try {
+			if (!vite) {
+				res.statusCode = 503;
+				res.end('Vite server initializing');
+				return;
+			}
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname.startsWith('/api/')) {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/json');
+				res.end(JSON.stringify({ data: {} }));
+				return;
+			}
+			if (url.pathname.startsWith('/__test/')) {
+				const id = url.searchParams.get('id') || '';
+				const fixtureData = fixtures.get(id) || {};
+				const serialized = JSON.stringify(fixtureData).replace(/</g, '\\u003c');
+				const entryMap = {
+					'/__test/volunteer-new': 'virtual:volunteer-new-harness',
+					'/__test/volunteer-edit': 'virtual:volunteer-edit-harness',
+					'/__test/shared-controls': 'virtual:shared-controls-harness'
+				};
+				const entry = entryMap[url.pathname];
+				const bodyMarkup =
+					url.pathname === '/__test/shared-controls'
+						? `<div id="ride-selector-mount" class="mb-6"></div><div id="presence-map-mount"></div>`
+						: `<div id="app"></div>`;
+
+				const rawHtml = `<!doctype html>
+<html lang="en" data-theme="3fp" data-mode="dark">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+	<style>
+		.app-header {
+			--header-ground: light-dark(var(--color-surface-50), var(--color-surface-950));
+			background: linear-gradient(
+				110deg,
+				color-mix(in oklab, var(--color-primary-500) 28%, var(--header-ground)) 0%,
+				color-mix(in oklab, var(--color-tertiary-500) 24%, var(--header-ground)) 52%,
+				color-mix(in oklab, var(--color-secondary-500) 42%, var(--header-ground)) 100%
+			);
+		}
+	</style>
+</head>
+<body style="margin:0">
+	<div class="app-shell min-h-dvh">
+		<header class="app-header border-b-primary-500/25 sticky top-0 z-[60] border-b">
+			<div class="flex items-center justify-between gap-2 p-4 sm:gap-4">
+				<div class="flex min-w-0 items-center gap-2">
+					<button
+						type="button"
+						class="border-surface-950-50/10 text-surface-950-50 inline-flex items-center justify-center border p-2 md:hidden pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						aria-label="Menu"
+					>
+						<span class="block h-5 w-5">≡</span>
+					</button>
+					<a
+						href="/"
+						aria-label="3 Feet Please"
+						class="text-surface-950-50 flex min-w-0 items-center justify-center gap-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					>
+						<span class="block size-9 shrink-0 bg-primary-500/20"></span>
+					</a>
+				</div>
+				<div class="flex shrink-0 items-center gap-2">
+					<button
+						type="button"
+						class="border-surface-500/30 bg-surface-100-900/65 flex items-center justify-center border px-2 py-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						aria-label="Open profile menu"
+					>
+						AR
+					</button>
+				</div>
+			</div>
+		</header>
+		<main id="main-content" tabindex="-1" class="min-w-0 overflow-x-clip p-4">
+			${bodyMarkup}
+		</main>
+	</div>
+	<script>window.__FIXTURE_DATA = ${serialized};</script>
+	<script type="module" src="/@id/__x00__${entry}"></script>
+</body>
+</html>`;
+
+				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/html; charset=utf-8');
+				res.end(html);
+				return;
+			}
+
+			vite.middlewares(req, res);
+		} catch (err) {
+			res.statusCode = 500;
+			res.end(String(err?.stack || err));
+		}
+	});
+
+	await new Promise((resolveListen) =>
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined))
+	);
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		throw new Error('Expected TCP server address');
+	}
+
+	vite = await createViteServer({
+		root: ROOT_DIR,
+		configFile: false,
+		appType: 'custom',
+		cacheDir: viteCacheDir,
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': resolve(ROOT_DIR, 'src/lib')
+			}
+		},
+		optimizeDeps: {
+			entries: [
+				'src/routes/volunteer/new/+page.svelte',
+				'src/routes/volunteer/[slug]/edit/+page.svelte',
+				'src/lib/components/groups/HostOrganizationSelector.svelte',
+				'src/lib/components/map/CoordinatePinPicker.svelte'
+			],
+			include: ['leaflet', 'leaflet.markercluster', 'marked', 'sanitize-html']
+		},
+		plugins: [
+			{
+				name: 'volunteer-test-virtual-entries',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() }),
+			tailwindcss()
+		],
+		server: { middlewareMode: true, hmr: { server }, watch: null }
+	});
+
+	sharedHarness = {
+		vite,
+		origin: `http://127.0.0.1:${address.port}`,
+		registerFixture,
+		async close() {
+			await vite?.close();
+			await new Promise((resolveClose) => server.close(resolveClose));
+			rmSync(viteCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+test('form-utils normalizes reminder confirmation blocks deterministically at read time', () => {
+	const rawBody = 'Hi {{volunteer_name}},\n\nSee you soon!\n\n{{shift_summary}}';
+
+	const normalizedReminder = mapEmailRecordToFormDetails({
+		id: 'email-1',
+		email_type: 'reminder',
+		require_confirmation: true,
+		subject: 'Upcoming shift',
+		body: rawBody
+	});
+	assert.ok(
+		normalizedReminder.body.includes(CONFIRMATION_TOKEN),
+		'expected reminder with requireConfirmation=true to include {{shift_confirmation_block}}'
+	);
+
+	const alreadyPresent = mapEmailRecordToFormDetails({
+		id: 'email-2',
+		email_type: 'reminder',
+		require_confirmation: true,
+		subject: 'Upcoming shift',
+		body: normalizedReminder.body
+	});
+	assert.equal(
+		alreadyPresent.body,
+		normalizedReminder.body,
+		'expected normalization to be idempotent when token is already present'
+	);
+
+	const unconfirmedReminder = mapEmailRecordToFormDetails({
+		id: 'email-3',
+		email_type: 'reminder',
+		require_confirmation: false,
+		subject: 'Upcoming shift',
+		body: rawBody
+	});
+	assert.equal(unconfirmedReminder.body, rawBody);
+
+	const thankYouMessage = mapEmailRecordToFormDetails({
+		id: 'email-4',
+		email_type: 'thankyou',
+		require_confirmation: true,
+		subject: 'Thank you!',
+		body: rawBody
+	});
+	assert.equal(thankYouMessage.body, rawBody);
+
+	const stripped = removeConfirmationBlock(normalizedReminder.body);
+	assert.ok(!stripped.includes(CONFIRMATION_TOKEN));
+	assert.equal(ensureConfirmationBlock(stripped), normalizedReminder.body);
+	assert.equal(
+		normalizeConfirmationEmailBody(rawBody, { emailType: 'reminder', requireConfirmation: true }),
+		normalizedReminder.body
+	);
+});
+
+test('volunteer form, host organization selector, and coordinate pin picker follow Lane Lines square edges', () => {
+	for (const relativePath of LANE_LINES_FILES) {
+		const source = readFileSync(resolve(ROOT_DIR, relativePath), 'utf8');
+		assert.ok(
+			!/\brounded(?:-[a-z0-9[\]]+)?\b/.test(source),
+			`expected zero rounded-* classes in ${relativePath}`
+		);
+		assert.ok(
+			!source.includes('backdrop-blur'),
+			`expected zero backdrop-blur classes in ${relativePath}`
+		);
+	}
+});
+
+test('SSR rendering /volunteer/[slug]/edit with missing confirmation token schedules zero timers and performs zero relative fetches', async () => {
+	const { render } = await sharedHarness.vite.ssrLoadModule('svelte/server');
+	const { default: VolunteerEditPage } = await sharedHarness.vite.ssrLoadModule(
+		'/src/routes/volunteer/[slug]/edit/+page.svelte'
+	);
+
+	const fixture = buildVolunteerEditFixture({ missingConfirmationToken: true });
+
+	const originalSetTimeout = globalThis.setTimeout;
+	const originalSetInterval = globalThis.setInterval;
+	const originalFetch = globalThis.fetch;
+
+	let scheduledTimers = 0;
+	let fetchCalls = 0;
+
+	const g = /** @type {any} */ (globalThis);
+	g.setTimeout = /** @param {any[]} args */ (...args) => {
+		scheduledTimers += 1;
+		return /** @type {any} */ (originalSetTimeout)(...args);
+	};
+	g.setInterval = /** @param {any[]} args */ (...args) => {
+		scheduledTimers += 1;
+		return /** @type {any} */ (originalSetInterval)(...args);
+	};
+	g.fetch = /** @param {any} input @param {any} [init] */ async (input, init) => {
+		fetchCalls += 1;
+		if (typeof input === 'string' && input.startsWith('/')) {
+			const err = Object.assign(
+				new Error(`Cannot use relative URL (${input}) with global fetch during SSR`),
+				{ code: 'fetch_relative_url' }
+			);
+			throw err;
+		}
+		return originalFetch(input, init);
+	};
+
+	let rendered;
+	try {
+		rendered = render(VolunteerEditPage, { props: { data: fixture } });
+	} finally {
+		globalThis.setTimeout = originalSetTimeout;
+		globalThis.setInterval = originalSetInterval;
+	}
+
+	try {
+		assert.equal(scheduledTimers, 0, 'expected zero timers scheduled during SSR render');
+		assert.equal(fetchCalls, 0, 'expected zero fetch calls during SSR render');
+		assert.ok(
+			rendered.body.includes(CONFIRMATION_TOKEN),
+			'expected SSR output to contain normalized {{shift_confirmation_block}}'
+		);
+
+		await new Promise((resolveWait) => originalSetTimeout(resolveWait, 700));
+		assert.equal(
+			fetchCalls,
+			0,
+			'expected zero delayed autosave fetch calls after 600ms debounce window'
+		);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/44px inputs pass on /volunteer/new and /volunteer/[slug]/edit', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	const screenshotDir = process.env.SAVE_VOLUNTEER_SCREENSHOTS || '';
+	if (screenshotDir) {
+		mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const navigateReady = async (context, currentPage, url) => {
+			let page = currentPage;
+			let lastError = null;
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				if (!page || page.isClosed()) {
+					page = await context.newPage();
+				}
+				let sawOutdatedOptimizeDep = false;
+				const onResponse = (res) => {
+					if (res.status() === 504) {
+						sawOutdatedOptimizeDep = true;
+					}
+				};
+				page.on('response', onResponse);
+				try {
+					for (let navAttempt = 0; navAttempt < 3; navAttempt += 1) {
+						sawOutdatedOptimizeDep = false;
+						await page.goto(url, { waitUntil: 'networkidle' });
+						if (sawOutdatedOptimizeDep) {
+							await sharedHarness.vite.waitForRequestsIdle?.();
+							continue;
+						}
+						await page.waitForFunction(() => window.__TEST_READY === true, null, {
+							timeout: 15_000
+						});
+						page.off('response', onResponse);
+						return page;
+					}
+					await page.waitForFunction(() => window.__TEST_READY === true, null, {
+						timeout: 15_000
+					});
+					page.off('response', onResponse);
+					return page;
+				} catch (err) {
+					lastError = err;
+					page.off('response', onResponse);
+					await page.close().catch(() => {});
+					page = null;
+				}
+			}
+			throw lastError;
+		};
+
+		const mobileContext = await browser.newContext({
+			viewport: { width: 375, height: 667 },
+			hasTouch: true,
+			isMobile: true
+		});
+
+		// ── 1. /volunteer/new at 375x667 ──
+		const newFixtureId = sharedHarness.registerFixture(buildVolunteerNewFixture());
+		let mobilePage = await navigateReady(
+			mobileContext,
+			null,
+			`${sharedHarness.origin}/__test/volunteer-new?id=${newFixtureId}`
+		);
+		const newPage = mobilePage;
+
+		// Expand optional sections & role advanced settings so every input is rendered and visible
+		await newPage.evaluate(() => {
+			document.querySelectorAll('details').forEach((details) => {
+				details.open = true;
+			});
+		});
+		if ((await newPage.locator('button:has-text("Advanced")').count()) === 0) {
+			await newPage.getByRole('button', { name: 'Add role' }).click();
+		}
+		await newPage.locator('button:has-text("Advanced")').first().click();
+
+		// Open HostOrganizationSelector listbox and verify 60 options, stacked badges, 0 truncated names, and zero action-bar overlap
+		const hostInput = newPage.locator('#volunteer-host-organization');
+		await hostInput.scrollIntoViewIfNeeded();
+		await hostInput.click();
+		const listbox = newPage.locator('#volunteer-host-organization-listbox');
+		await listbox.waitFor({ state: 'visible' });
+
+		if (screenshotDir) {
+			await newPage.screenshot({
+				path: resolve(screenshotDir, 'volunteer-new-host-listbox-375x667.png')
+			});
+		}
+
+		const listboxAudit = await newPage.evaluate(() => {
+			const lb = document.getElementById('volunteer-host-organization-listbox');
+			const actionBar = document.getElementById('volunteer-form-action-bar');
+			const header = document.querySelector('.app-header');
+			if (!lb || !actionBar || !header) {
+				throw new Error('Missing listbox, action bar, or header element');
+			}
+			const lbRect = lb.getBoundingClientRect();
+			const actionRect = actionBar.getBoundingClientRect();
+			const headerRect = header.getBoundingClientRect();
+			const options = Array.from(lb.querySelectorAll('[role="option"]'));
+
+			let truncatedNames = 0;
+			let unstackedBadges = 0;
+			let multilineNames = 0;
+
+			for (const opt of options) {
+				const nameEl = opt.querySelector(
+					':scope > div:first-child > div:first-child > span:first-child'
+				);
+				const badgeRow = opt.querySelector(':scope > div:nth-child(2)');
+				if (!nameEl || !badgeRow) continue;
+
+				if (nameEl.scrollWidth > nameEl.clientWidth + 1) {
+					truncatedNames += 1;
+				}
+				const nameRect = nameEl.getBoundingClientRect();
+				const badgeRect = badgeRow.getBoundingClientRect();
+				if (nameRect.height > 28) {
+					multilineNames += 1;
+				}
+				if (badgeRect.top < nameRect.bottom - 1.5) {
+					unstackedBadges += 1;
+				}
+			}
+
+			return {
+				optionCount: options.length,
+				truncatedNames,
+				unstackedBadges,
+				multilineNames,
+				overlapsActionBar: lbRect.bottom > actionRect.top + 0.5 && lbRect.top < actionRect.bottom,
+				overlapsHeader: lbRect.top < headerRect.bottom - 0.5 && lbRect.bottom > headerRect.top,
+				lbBottom: lbRect.bottom,
+				actionTop: actionRect.top
+			};
+		});
+
+		assert.equal(listboxAudit.optionCount, 60, 'expected 60 visible host organization options');
+		assert.equal(listboxAudit.truncatedNames, 0, 'expected 0 truncated club names out of 60');
+		assert.equal(
+			listboxAudit.unstackedBadges,
+			0,
+			'expected all 60 options to stack badges below club names on mobile'
+		);
+		assert.ok(
+			listboxAudit.multilineNames > 0,
+			'expected long cycling club names to wrap onto multiple lines'
+		);
+		assert.equal(
+			listboxAudit.overlapsActionBar,
+			false,
+			`expected listbox (${listboxAudit.lbBottom}px) not to overlap #volunteer-form-action-bar (${listboxAudit.actionTop}px)`
+		);
+		assert.equal(listboxAudit.overlapsHeader, false, 'expected listbox not to overlap .app-header');
+
+		// Select an external group so the sponsorship note textarea is rendered for input metrics
+		await newPage.locator('#volunteer-host-organization-listbox [role="option"]').nth(4).click();
+		await newPage.locator('#volunteer-host-organization-sponsorship-note').waitFor({
+			state: 'visible'
+		});
+
+		if (screenshotDir) {
+			await newPage.locator('#volunteer-location-latitude').scrollIntoViewIfNeeded();
+			await newPage.waitForTimeout(150);
+			await newPage.screenshot({
+				path: resolve(screenshotDir, 'volunteer-new-schedule-map-375x667.png')
+			});
+		}
+
+		const collectMobileMetrics = async (page) =>
+			page.evaluate(() => {
+				const viewportWidth = window.innerWidth;
+				const viewportHeight = window.innerHeight;
+				const docScrollWidth = document.documentElement.scrollWidth;
+
+				const header = document.querySelector('.app-header');
+				const actionBar = document.getElementById('volunteer-form-action-bar');
+				if (!header || !actionBar) {
+					throw new Error('Missing header or action bar element');
+				}
+				const headerRect = header.getBoundingClientRect();
+				const actionRect = actionBar.getBoundingClientRect();
+				const statusNote = document.getElementById('volunteer-form-status-note');
+				const statusStyle = statusNote ? getComputedStyle(statusNote) : null;
+
+				const clippedControls = [];
+				const controlSelector =
+					'#main-content input, #main-content select, #main-content textarea, #main-content button, #main-content [role="switch"], #main-content .leaflet-container';
+				for (const el of document.querySelectorAll(controlSelector)) {
+					const style = getComputedStyle(el);
+					if (style.display === 'none' || style.visibility === 'hidden') continue;
+					const rect = el.getBoundingClientRect();
+					if (rect.width === 0 && rect.height === 0) continue;
+					if (rect.left < -0.5 || rect.right > viewportWidth + 0.5) {
+						clippedControls.push({
+							tag: el.tagName,
+							id: el.id || null,
+							text: (el.textContent || '').trim().slice(0, 40),
+							left: Math.round(rect.left * 10) / 10,
+							right: Math.round(rect.right * 10) / 10
+						});
+					}
+				}
+
+				const undersizedInputs = [];
+				const fieldSelector =
+					'#main-content input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), #main-content select, #main-content textarea';
+				let checkedInputCount = 0;
+				for (const el of document.querySelectorAll(fieldSelector)) {
+					const style = getComputedStyle(el);
+					if (style.display === 'none' || style.visibility === 'hidden') continue;
+					const rect = el.getBoundingClientRect();
+					if (rect.width === 0 && rect.height === 0) continue;
+					checkedInputCount += 1;
+					const fontSize = parseFloat(style.fontSize);
+					if (fontSize < 16 || rect.height < 43.5) {
+						undersizedInputs.push({
+							tag: el.tagName,
+							id: el.id || null,
+							fontSize,
+							height: Math.round(rect.height * 10) / 10
+						});
+					}
+				}
+
+				return {
+					viewportWidth,
+					viewportHeight,
+					docScrollWidth,
+					stickyCoverageRatio: (headerRect.height + actionRect.height) / viewportHeight,
+					headerHeight: headerRect.height,
+					actionBarHeight: actionRect.height,
+					statusNotePosition: statusStyle?.position ?? null,
+					statusNoteDisplay: statusStyle?.display ?? null,
+					clippedControls,
+					checkedInputCount,
+					undersizedInputs
+				};
+			});
+
+		const newMetrics = await collectMobileMetrics(newPage);
+		assert.ok(
+			newMetrics.docScrollWidth <= 375,
+			`expected document scrollWidth <= 375 on /volunteer/new, got ${newMetrics.docScrollWidth}`
+		);
+		assert.deepEqual(
+			newMetrics.clippedControls,
+			[],
+			`expected zero horizontally clipped controls on /volunteer/new`
+		);
+		assert.ok(
+			newMetrics.stickyCoverageRatio < 0.25,
+			`expected sticky chrome < 25% on /volunteer/new, got ${(newMetrics.stickyCoverageRatio * 100).toFixed(1)}% (${newMetrics.headerHeight} + ${newMetrics.actionBarHeight}px)`
+		);
+		assert.equal(newMetrics.statusNotePosition, 'static');
+		assert.notEqual(newMetrics.statusNoteDisplay, 'none');
+		assert.deepEqual(
+			newMetrics.undersizedInputs,
+			[],
+			'expected all mobile inputs/selects/textareas on /volunteer/new to have >=16px font-size and >=44px height'
+		);
+
+		// ── 2. /volunteer/[slug]/edit at 375x667 ──
+		const editFixtureId = sharedHarness.registerFixture(
+			buildVolunteerEditFixture({ missingConfirmationToken: true })
+		);
+		mobilePage = await navigateReady(
+			mobileContext,
+			mobilePage,
+			`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`
+		);
+		const editPage = mobilePage;
+
+		await editPage.evaluate(() => {
+			document.querySelectorAll('details').forEach((details) => {
+				details.open = true;
+			});
+		});
+		await editPage.locator('button:has-text("Advanced")').first().click();
+
+		// Explicitly verify all 10 target inputs across HostOrganizationSelector (2), CoordinatePinPicker (3), and RolesStep (5)
+		await editPage.locator('#volunteer-host-organization').click();
+		await editPage.locator('#volunteer-host-organization-listbox [role="option"]').nth(4).click();
+		await editPage.locator('#volunteer-host-organization-sponsorship-note').waitFor({
+			state: 'visible'
+		});
+
+		const tenTargetIds = [
+			'volunteer-host-organization',
+			'volunteer-host-organization-sponsorship-note',
+			'volunteer-location-map-search',
+			'volunteer-location-latitude',
+			'volunteer-location-longitude',
+			'type-opp-marshal-1',
+			'start-shift-marshal-1',
+			'end-shift-marshal-1',
+			'cap-shift-marshal-1',
+			'notes-shift-marshal-1'
+		];
+
+		const targetInputAudit = await editPage.evaluate((ids) => {
+			return ids.map((id) => {
+				const el = document.getElementById(id);
+				if (!el) return { id, missing: true, fontSize: 0, height: 0, right: 0 };
+				const style = getComputedStyle(el);
+				const rect = el.getBoundingClientRect();
+				return {
+					id,
+					missing: false,
+					fontSize: parseFloat(style.fontSize),
+					height: rect.height,
+					right: rect.right
+				};
+			});
+		}, tenTargetIds);
+
+		for (const item of targetInputAudit) {
+			assert.equal(item.missing, false, `expected #${item.id} to exist on /volunteer/[slug]/edit`);
+			assert.ok(
+				item.fontSize >= 16,
+				`expected #${item.id} fontSize >= 16px at 375x667, got ${item.fontSize}px`
+			);
+			assert.ok(
+				item.height >= 43.5,
+				`expected #${item.id} height >= 44px on coarse pointer, got ${item.height}px`
+			);
+			assert.ok(
+				item.right <= 375.5,
+				`expected #${item.id} right edge <= 375px, got ${item.right}px`
+			);
+		}
+
+		const editMetrics = await collectMobileMetrics(editPage);
+		assert.ok(
+			editMetrics.docScrollWidth <= 375,
+			`expected document scrollWidth <= 375 on /volunteer/[slug]/edit, got ${editMetrics.docScrollWidth}`
+		);
+		assert.deepEqual(
+			editMetrics.clippedControls,
+			[],
+			'expected zero horizontally clipped controls on /volunteer/[slug]/edit'
+		);
+		assert.ok(
+			editMetrics.stickyCoverageRatio < 0.25,
+			`expected sticky chrome < 25% on /volunteer/[slug]/edit, got ${(editMetrics.stickyCoverageRatio * 100).toFixed(1)}%`
+		);
+		assert.deepEqual(
+			editMetrics.undersizedInputs,
+			[],
+			'expected all mobile inputs/selects/textareas on /volunteer/[slug]/edit to have >=16px font-size and >=44px height'
+		);
+
+		if (screenshotDir) {
+			await editPage.locator('#title-opp-marshal-1').scrollIntoViewIfNeeded();
+			await editPage.waitForTimeout(150);
+			await editPage.screenshot({
+				path: resolve(screenshotDir, 'volunteer-edit-roles-actionbar-375x667.png')
+			});
+		}
+
+		// Verify CommunicationsStep confirmation Toggle still adds/removes {{shift_confirmation_block}} interactively
+		const emailBody = editPage.locator('#email-body-email-reminder-1');
+		assert.ok((await emailBody.inputValue()).includes(CONFIRMATION_TOKEN));
+		const confirmToggle = editPage.locator(
+			'label:has(input[name="email-confirm-toggle-email-reminder-1"])'
+		);
+		await confirmToggle.scrollIntoViewIfNeeded();
+		await confirmToggle.click();
+		assert.ok(
+			!(await emailBody.inputValue()).includes(CONFIRMATION_TOKEN),
+			'expected toggling confirmation off to remove {{shift_confirmation_block}}'
+		);
+		await confirmToggle.click();
+		assert.ok(
+			(await emailBody.inputValue()).includes(CONFIRMATION_TOKEN),
+			'expected toggling confirmation back on to append {{shift_confirmation_block}}'
+		);
+
+		// ── 3. Shared RideEditor & Presence map consumer check at 375x667 ──
+		mobilePage = await navigateReady(
+			mobileContext,
+			mobilePage,
+			`${sharedHarness.origin}/__test/shared-controls?id=${newFixtureId}`
+		);
+		const sharedPage = mobilePage;
+		await sharedPage.locator('#ride-host-group').click();
+		await sharedPage.locator('#ride-host-group-listbox').waitFor({ state: 'visible' });
+
+		const sharedAudit = await sharedPage.evaluate(() => {
+			const unclaimedAction = document.getElementById('ride-host-group-listbox-create-unclaimed');
+			const ids = ['ride-host-group', 'presence-map-search', 'presence-lat', 'presence-lng'];
+			return {
+				hasUnclaimedAction: Boolean(unclaimedAction),
+				docScrollWidth: document.documentElement.scrollWidth,
+				fields: ids.map((id) => {
+					const el = document.getElementById(id);
+					if (!el) throw new Error(`Missing #${id}`);
+					const rect = el.getBoundingClientRect();
+					return {
+						id,
+						fontSize: parseFloat(getComputedStyle(el).fontSize),
+						height: rect.height,
+						right: rect.right
+					};
+				})
+			};
+		});
+		assert.equal(
+			sharedAudit.hasUnclaimedAction,
+			false,
+			'expected RideEditor allowUnclaimedCreation=false to omit inline group creation option'
+		);
+		assert.ok(sharedAudit.docScrollWidth <= 375);
+		for (const field of sharedAudit.fields) {
+			assert.ok(field.fontSize >= 16);
+			assert.ok(field.height >= 43.5);
+			assert.ok(field.right <= 375.5);
+		}
+
+		await mobileContext.close();
+
+		// ── 4. Desktop 1280x800 check: compact sm:text-sm & horizontal option badges preserved ──
+		const desktopContext = await browser.newContext({
+			viewport: { width: 1280, height: 800 }
+		});
+		const desktopPage = await navigateReady(
+			desktopContext,
+			null,
+			`${sharedHarness.origin}/__test/volunteer-edit?id=${editFixtureId}`
+		);
+		await desktopPage.locator('#volunteer-host-organization').click();
+		await desktopPage.locator('#volunteer-host-organization-listbox').waitFor({ state: 'visible' });
+
+		const desktopAudit = await desktopPage.evaluate(() => {
+			const firstOption = document.querySelector(
+				'#volunteer-host-organization-listbox [role="option"]'
+			);
+			const roleSelect = document.getElementById('type-opp-marshal-1');
+			const latInput = document.getElementById('volunteer-location-latitude');
+			if (!firstOption || !roleSelect || !latInput) {
+				throw new Error('Missing desktop option or control elements');
+			}
+			const textCol = firstOption.querySelector(':scope > div:first-child');
+			const badgeCol = firstOption.querySelector(':scope > div:nth-child(2)');
+			if (!textCol || !badgeCol) {
+				throw new Error('Missing option child columns');
+			}
+			const roleSelectSize = parseFloat(getComputedStyle(roleSelect).fontSize);
+			const latSize = parseFloat(getComputedStyle(latInput).fontSize);
+			return {
+				badgeRightOfText:
+					badgeCol.getBoundingClientRect().left >= textCol.getBoundingClientRect().right - 2,
+				roleSelectSize,
+				latSize
+			};
+		});
+		assert.equal(
+			desktopAudit.badgeRightOfText,
+			true,
+			'expected desktop HostOrganizationSelector options to keep badges aligned to the right'
+		);
+		assert.ok(
+			desktopAudit.roleSelectSize < 16 && desktopAudit.latSize < 16,
+			'expected desktop sm:text-sm controls to preserve compact <16px typography'
+		);
+
+		const organizationInput = desktopPage.locator('#volunteer-host-organization');
+		const organizationToggle = desktopPage.getByRole('button', {
+			name: 'Toggle organization directory'
+		});
+		const organizationListbox = desktopPage.locator('#volunteer-host-organization-listbox');
+		await organizationInput.press('Tab');
+		assert.equal(
+			await organizationToggle.evaluate((node) => node === document.activeElement),
+			true
+		);
+		await organizationToggle.press('Enter');
+		await organizationListbox.waitFor({ state: 'visible' });
+		assert.equal(await organizationInput.evaluate((node) => node === document.activeElement), true);
+		const firstOption = await organizationInput.getAttribute('aria-activedescendant');
+		await organizationInput.press('ArrowDown');
+		assert.notEqual(await organizationInput.getAttribute('aria-activedescendant'), firstOption);
+		await organizationListbox.getByRole('option').first().click();
+		await organizationListbox.waitFor({ state: 'hidden' });
+		assert.equal(await organizationInput.evaluate((node) => node === document.activeElement), true);
+
+		await desktopContext.close();
+	} finally {
+		await browser.close();
+	}
+});

@@ -3,6 +3,7 @@
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import LearnNavigator from '#lib/components/learn/LearnNavigator.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import { buildLearnCardExcerpt, groupCategoryLearnArticles } from '#lib/learn/readingAid';
 	import { reassignAndOrderLearnArticles, reorderListItem } from '#lib/ui/formControlHelpers';
@@ -251,6 +252,31 @@
 	const totalArticles = $derived(articles.length);
 	/** @type {number} */
 	const totalSubcategories = $derived(subcategories.length);
+	const visibleArticleCount = $derived(
+		visibleGroups.reduce((sum, group) => sum + (group.articles?.length ?? 0), 0)
+	);
+	const activeSubcategoryLabel = $derived.by(() => {
+		if (activeSubcategory === 'all') return data.category.name;
+		if (activeSubcategory === 'uncategorized') return 'General';
+		return subcategories.find((sub) => sub.slug === activeSubcategory)?.name || activeSubcategory;
+	});
+	const categoryFilterKey = $derived(
+		`${hasSearchFilter ? activeQuery : ''}|${activeSubcategory}|${searching ? '1' : '0'}|${searchError}`
+	);
+	const categoryStatusMessage = $derived.by(() => {
+		if (searching) return '';
+		if (searchError) return searchError;
+		if (hasSearchFilter) {
+			if (visibleArticleCount === 0) {
+				return `0 results in ${activeSubcategoryLabel}${activeQuery ? ` for “${activeQuery}”` : ''}. No articles found.`;
+			}
+			return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'result' : 'results'} in ${activeSubcategoryLabel}${activeQuery ? ` for “${activeQuery}”` : ''}`;
+		}
+		if (visibleArticleCount === 0) {
+			return `0 guides in ${activeSubcategoryLabel}. No articles found.`;
+		}
+		return `${visibleArticleCount} ${visibleArticleCount === 1 ? 'guide' : 'guides'} in ${activeSubcategoryLabel}`;
+	});
 
 	/**
 	 * @param {any} value
@@ -641,15 +667,16 @@
 				</button>
 			{/if}
 		</div>
-		<p
-			class="m-0 text-xs font-black tracking-wider uppercase {hasSearchFilter ? '' : 'sr-only'}"
-			role="status"
-			aria-live="polite"
-			aria-busy={searching}
-		>
-			{searchStatusText ||
-				`${totalArticles} ${totalArticles === 1 ? 'article' : 'articles'} in ${data.category.name}`}
-		</p>
+		{#if hasSearchFilter}
+			<p class="m-0 text-xs font-black tracking-wider uppercase">
+				{searchStatusText}
+			</p>
+		{/if}
+		<LiveStatusRegion
+			message={categoryStatusMessage}
+			announceKey={categoryFilterKey}
+			busy={searching}
+		/>
 	</div>
 
 	<!-- ═══════════════════════════════════════════════
@@ -657,7 +684,7 @@
 	═══════════════════════════════════════════════ -->
 	<div class="bg-secondary-500 text-surface-50 px-6 py-8 sm:px-10 lg:px-14 lg:py-10">
 		<div class="flex flex-col gap-6">
-			<LearnNavigator categoryName={data.category.name} />
+			<LearnNavigator categorySlug={data.category.slug} categoryName={data.category.name} />
 
 			{#if data.canEdit}
 				<details class="border-surface-50 bg-surface-950 text-surface-50 border-2">

@@ -1,3 +1,7 @@
+import { buildGroupNewsPreviewText, stripGroupNewsMarkdown } from '#lib/groups/newsPreview.js';
+
+export { buildGroupNewsPreviewText, stripGroupNewsMarkdown };
+
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
@@ -12,24 +16,6 @@ const PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST = [
 	'logo_url',
 	'cover_photo_url',
 	'is_published'
-];
-
-const PUBLIC_GROUP_NEWS_POST_FIELD_LIST = [
-	'id',
-	'group_id',
-	'created_by_user_id',
-	'updated_by_user_id',
-	'title',
-	'slug',
-	'summary',
-	'body_markdown',
-	'published_at',
-	'created_at',
-	'updated_at',
-	'source_url',
-	'source_name',
-	'source_published_at',
-	'cover_image_url'
 ];
 
 const PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST = [
@@ -49,39 +35,28 @@ const PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST = [
 	'cover_image_url'
 ];
 
+const PUBLIC_GROUP_NEWS_POST_FIELD_LIST = [
+	...PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST,
+	'body_markdown'
+];
+
 const PUBLIC_GROUP_NEWS_PROFILE_FIELD_LIST = ['user_id', 'full_name', 'avatar_url'];
 
 export const PUBLIC_GROUP_NEWS_GROUP_COLUMNS = PUBLIC_GROUP_NEWS_GROUP_FIELD_LIST.join(',');
-export const PUBLIC_GROUP_NEWS_POST_COLUMNS = PUBLIC_GROUP_NEWS_POST_FIELD_LIST.join(',');
 export const PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS = PUBLIC_GROUP_NEWS_SUMMARY_FIELD_LIST.join(',');
+export const PUBLIC_GROUP_NEWS_POST_COLUMNS = PUBLIC_GROUP_NEWS_POST_FIELD_LIST.join(',');
 export const PUBLIC_GROUP_NEWS_PROFILE_COLUMNS = PUBLIC_GROUP_NEWS_PROFILE_FIELD_LIST.join(',');
 
+/**
+ * @param {any} row
+ * @param {string[]} keys
+ * @returns {Record<string, any> | null}
+ */
 function pickFields(row, keys) {
 	if (!row || typeof row !== 'object') return null;
 	return Object.fromEntries(
 		keys.filter((key) => row[key] !== undefined).map((key) => [key, row[key]])
 	);
-}
-
-export function stripGroupNewsMarkdown(markdown) {
-	return safeTrim(markdown)
-		.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-		.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-		.replace(/`([^`]+)`/g, '$1')
-		.replace(/^#{1,6}\s+/gm, '')
-		.replace(/^>\s?/gm, '')
-		.replace(/^[-*+]\s+/gm, '')
-		.replace(/^\d+\.\s+/gm, '')
-		.replace(/(\*\*|__|\*|_|~~)/g, '')
-		.replace(/\n{2,}/g, '\n')
-		.trim();
-}
-
-export function buildGroupNewsPreviewText(post, maxLength = 180) {
-	const summary = safeTrim(post?.summary);
-	const source = summary || stripGroupNewsMarkdown(post?.body_markdown || '');
-	if (!source) return '';
-	return source.length > maxLength ? `${source.slice(0, maxLength - 1).trimEnd()}…` : source;
 }
 
 export function normalizeGroupNewsSearch(value) {
@@ -237,6 +212,12 @@ export async function listPublicGroupNewsSummaries(
 	};
 }
 
+/**
+ * @param {any} serviceSupabase
+ * @param {any} groupId
+ * @param {any} newsSlug
+ * @returns {Promise<Record<string, any> | null>}
+ */
 export async function getPublicGroupNewsPostBySlug(serviceSupabase, groupId, newsSlug) {
 	const normalizedGroupId = safeTrim(groupId);
 	const normalizedSlug = safeTrim(newsSlug);
@@ -258,8 +239,10 @@ export async function getPublicGroupNewsPostBySlug(serviceSupabase, groupId, new
 	if (!data || !data.published_at || data.is_private === true) return null;
 
 	const projected = pickFields(data, PUBLIC_GROUP_NEWS_POST_FIELD_LIST);
+	if (!projected) return null;
 	return {
 		...projected,
+		is_published: true,
 		preview_text: buildGroupNewsPreviewText(projected)
 	};
 }

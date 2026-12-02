@@ -68,3 +68,51 @@ test('importBtwPhxCalendar requests the current Eventscalendar endpoint with GET
 	assert.equal(result.candidateEventCount, 1);
 	assert.equal(result.mapped.length, 1);
 });
+
+test('importBtwPhxCalendar keeps venue separate from organizer labels and falls back when link text is corrupted', async () => {
+	const fetchHttp = async () =>
+		new Response(
+			JSON.stringify({
+				result: true,
+				value: [
+					sourceEvent({
+						id: 'btw-organizer-label',
+						title: 'Saturday Morning Shop Ride',
+						location: '1427 E Southern Ave, Tempe, AZ',
+						links: [{ url: 'https://spokes.example/rides', text: 'Spokes on Southern' }]
+					}),
+					sourceEvent({
+						id: 'btw-echoed-title',
+						title: 'Sunday Coffee Spin',
+						location: 'Cartel Roasting Co, 225 W University Dr, Tempe, AZ',
+						description: 'Friendly social roll, no drop pace.',
+						links: [{ url: 'https://coffee.example/rides', text: 'Sunday Coffee Spin' }]
+					})
+				]
+			}),
+			{
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			}
+		);
+
+	/** @type {any} */
+	const result = await importBtwPhxCalendar(
+		{},
+		{
+			dryRun: true,
+			onlyNew: false,
+			requireGeocoding: false,
+			skipGeocoding: true,
+			skipImageUpload: true,
+			fetchHttp
+		}
+	);
+
+	assert.equal(result.mapped.length, 2);
+	assert.equal(result.mapped[0].activity.start_location_name, '1427 E Southern Ave');
+	assert.equal(result.mapped[0].ride.external_event_url, 'https://spokes.example/rides');
+	assert.equal(result.mapped[0].ride.external_organizer_name, 'Spokes on Southern');
+	assert.equal(result.mapped[1].activity.start_location_name, 'Cartel Roasting Co');
+	assert.equal(result.mapped[1].ride.is_no_drop, true);
+});

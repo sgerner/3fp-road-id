@@ -72,6 +72,26 @@
 			}
 		];
 
+		if (currentUser) {
+			sections.push({
+				label: 'Host',
+				items: [
+					{
+						label: 'Hosted Events',
+						href: '/volunteer/hosted',
+						icon: IconCalendar,
+						tone: 'primary'
+					},
+					{
+						label: 'Create Event',
+						href: '/volunteer/new',
+						icon: IconPlus,
+						tone: 'secondary'
+					}
+				]
+			});
+		}
+
 		if (currentUser && currentEventSlug && canManageCurrentEvent) {
 			sections.push({
 				label: 'Host Tools',
@@ -92,24 +112,6 @@
 						href: `/volunteer/${currentEventSlug}/manage`,
 						icon: IconClipboardList,
 						tone: 'primary'
-					}
-				]
-			});
-		} else if (currentUser) {
-			sections.push({
-				label: 'Host',
-				items: [
-					{
-						label: 'Hosted Events',
-						href: '/volunteer/hosted',
-						icon: IconCalendar,
-						tone: 'primary'
-					},
-					{
-						label: 'Create Event',
-						href: '/volunteer/new',
-						icon: IconPlus,
-						tone: 'secondary'
 					}
 				]
 			});

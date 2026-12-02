@@ -110,7 +110,7 @@ const SCOPED_CONTACT_COLUMNS = ['contact_full_name', 'contact_email', 'contact_p
 /**
  * @param {Record<string, any> | null | undefined} payload
  */
-function stripScopedContactColumns(payload) {
+export function stripScopedContactColumns(payload) {
 	if (!payload || typeof payload !== 'object') return payload;
 	const next = { ...payload };
 	for (const column of SCOPED_CONTACT_COLUMNS) {
@@ -123,7 +123,7 @@ function stripScopedContactColumns(payload) {
  * @param {any} error
  * @returns {boolean}
  */
-function isMissingScopedContactColumnError(error) {
+export function isMissingScopedContactColumnError(error) {
 	if (!error) return false;
 	const code = cleanText(error?.code || '', 32).toUpperCase();
 	const text = [error?.message, error?.details, error?.hint]

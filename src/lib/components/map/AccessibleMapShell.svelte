@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/env';
 	import { onMount, type Snippet } from 'svelte';
+	import IconMove from '@lucide/svelte/icons/move';
 	import { isValidLatLng, loadLeaflet, parseCoordinate } from '#lib/map/leaflet';
 	import type { LeafletMapInstance, LeafletMarkerInstance, LeafletModule } from '#lib/map/types';
 
@@ -18,6 +19,8 @@
 		zoom?: number;
 		maxZoom?: number;
 		scrollWheelZoom?: boolean;
+		cooperativeGestures?: boolean;
+		singleFingerPan?: boolean;
 		lazy?: boolean;
 		lazyRootMargin?: string;
 		cluster?: boolean;
@@ -25,6 +28,7 @@
 		skipLabel?: string;
 		skipTargetId?: string;
 		shellClass?: string;
+		canvasWrapperClass?: string;
 		canvasClass?: string;
 		onReady?: (ctx: { map: LeafletMapInstance; L: LeafletModule }) => void | (() => void);
 		overlay?: Snippet;
@@ -39,6 +43,8 @@
 		zoom = 13,
 		maxZoom = 19,
 		scrollWheelZoom = true,
+		cooperativeGestures = true,
+		singleFingerPan = $bindable(false),
 		lazy = false,
 		lazyRootMargin = '250px',
 		cluster = false,
@@ -46,6 +52,7 @@
 		skipLabel = 'Skip map controls',
 		skipTargetId,
 		shellClass = '',
+		canvasWrapperClass = '',
 		canvasClass = 'h-72 w-full',
 		onReady,
 		overlay,
@@ -71,8 +78,69 @@
 	let shouldMountMap = $state(false);
 	let mapInstance = $state<LeafletMapInstance | null>(null);
 	let leafletRef = $state<LeafletModule | null>(null);
+	let isTouchDevice = $state(false);
+	let showGestureHint = $state(false);
+	let hintTimer: ReturnType<typeof setTimeout> | undefined;
 	let decorativeMarker: LeafletMarkerInstance | null = null;
 	let readyCleanup: void | (() => void);
+
+	function prefersReducedMotion(): boolean {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	}
+
+	function detectTouchCapable(): boolean {
+		if (typeof window === 'undefined') return false;
+		if (
+			typeof window.matchMedia === 'function' &&
+			window.matchMedia('(pointer: coarse), (any-pointer: coarse)').matches
+		) {
+			return true;
+		}
+		return 'ontouchstart' in window || (navigator?.maxTouchPoints ?? 0) > 0;
+	}
+
+	function hideGestureHint() {
+		clearTimeout(hintTimer);
+		showGestureHint = false;
+	}
+
+	function triggerGestureHint() {
+		clearTimeout(hintTimer);
+		showGestureHint = true;
+		hintTimer = setTimeout(() => {
+			showGestureHint = false;
+		}, 1800);
+	}
+
+	function isInteractiveControlTarget(target: EventTarget | null): boolean {
+		if (!(target instanceof Element)) return false;
+		return Boolean(
+			target.closest('button, a, input, select, textarea, [role="button"], .leaflet-control')
+		);
+	}
+
+	function syncCooperativeState(
+		map: LeafletMapInstance | null,
+		cooperative: boolean,
+		directPan: boolean,
+		touchCapable: boolean
+	) {
+		const container = map?.getContainer?.();
+		if (!map || !container) return;
+		const lockSingleFingerTouch = cooperative && !directPan;
+		container.classList.toggle('leaflet-cooperative-touch', lockSingleFingerTouch);
+		map.touchZoom?.enable?.();
+		if (!lockSingleFingerTouch) {
+			map.dragging?.enable?.();
+			hideGestureHint();
+		} else if (touchCapable) {
+			map.dragging?.disable?.();
+		} else {
+			map.dragging?.enable?.();
+			container.classList.add('leaflet-cooperative-touch');
+		}
+	}
 
 	$effect(() => {
 		if (!trimmedRegionLabel && !trimmedLabelledBy) {
@@ -139,9 +207,21 @@
 
 	onMount(() => {
 		if (!browser) return;
+		isTouchDevice = detectTouchCapable();
+		const mql =
+			typeof window.matchMedia === 'function'
+				? window.matchMedia('(pointer: coarse), (any-pointer: coarse)')
+				: null;
+		const handlePointerChange = () => {
+			isTouchDevice = detectTouchCapable();
+		};
+		mql?.addEventListener?.('change', handlePointerChange);
+
 		if (!lazy || typeof IntersectionObserver === 'undefined' || !shellEl) {
 			shouldMountMap = true;
-			return;
+			return () => {
+				mql?.removeEventListener?.('change', handlePointerChange);
+			};
 		}
 
 		const observer = new IntersectionObserver(
@@ -157,6 +237,7 @@
 
 		return () => {
 			observer.disconnect();
+			mql?.removeEventListener?.('change', handlePointerChange);
 		};
 	});
 
@@ -178,9 +259,18 @@
 						? (parseCoordinate(staticMarker.lng) ?? center[1])
 						: center[1];
 
+				const reducedMotion = prefersReducedMotion();
+				const touchNow = detectTouchCapable();
+				isTouchDevice = touchNow;
+
 				const createdMap = L.map(mapEl, {
-					scrollWheelZoom
-				}).setView([initialLat, initialLng], zoom);
+					scrollWheelZoom,
+					dragging: !(cooperativeGestures && !singleFingerPan && touchNow),
+					touchZoom: true,
+					zoomAnimation: !reducedMotion,
+					fadeAnimation: !reducedMotion,
+					markerZoomAnimation: !reducedMotion
+				}).setView([initialLat, initialLng], zoom, { animate: false });
 
 				L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
 					maxZoom,
@@ -190,8 +280,110 @@
 				leafletRef = L;
 				mapInstance = createdMap;
 
+				syncCooperativeState(createdMap, cooperativeGestures, singleFingerPan, touchNow);
 				syncStaticMarker(L, createdMap, staticMarker);
 				readyCleanup = onReady?.({ map: createdMap, L });
+
+				const containerEl = createdMap.getContainer?.();
+				let lastTouchTime = 0;
+				let touchStartPoint: { x: number; y: number } | null = null;
+				let multiTouchGesture = false;
+
+				const handleTouchStart = (event: TouchEvent) => {
+					lastTouchTime = Date.now();
+					if (!isTouchDevice) {
+						isTouchDevice = true;
+					}
+					if (!cooperativeGestures || singleFingerPan) {
+						touchStartPoint = null;
+						multiTouchGesture = false;
+						return;
+					}
+					createdMap.dragging?.disable?.();
+					containerEl?.classList.add('leaflet-cooperative-touch');
+
+					if (event.touches.length >= 2) {
+						multiTouchGesture = true;
+						touchStartPoint = null;
+						hideGestureHint();
+						return;
+					}
+					if (event.touches.length === 1 && !isInteractiveControlTarget(event.target)) {
+						multiTouchGesture = false;
+						touchStartPoint = {
+							x: event.touches[0].clientX,
+							y: event.touches[0].clientY
+						};
+					} else {
+						touchStartPoint = null;
+					}
+				};
+
+				const handleTouchMove = (event: TouchEvent) => {
+					if (!cooperativeGestures || singleFingerPan) return;
+					if (event.touches.length >= 2) {
+						multiTouchGesture = true;
+						touchStartPoint = null;
+						hideGestureHint();
+						return;
+					}
+					if (!multiTouchGesture && touchStartPoint && event.touches.length === 1) {
+						const dx = event.touches[0].clientX - touchStartPoint.x;
+						const dy = event.touches[0].clientY - touchStartPoint.y;
+						if (Math.hypot(dx, dy) >= 10) {
+							triggerGestureHint();
+							touchStartPoint = null;
+						}
+					}
+				};
+
+				const handleTouchEnd = (event: TouchEvent) => {
+					if (event.touches.length === 0) {
+						touchStartPoint = null;
+						multiTouchGesture = false;
+					}
+				};
+
+				const handleMouseDown = () => {
+					if (!cooperativeGestures || singleFingerPan) return;
+					if (Date.now() - lastTouchTime > 600) {
+						createdMap.dragging?.enable?.();
+						containerEl?.classList.add('leaflet-cooperative-touch');
+					}
+				};
+
+				const handleKeyDown = (event: KeyboardEvent) => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						const dragHandler = createdMap.dragging as
+							{ moving?: () => boolean; _draggable?: { _moved?: boolean } } | undefined;
+						if (dragHandler?._draggable && !dragHandler.moving?.()) {
+							dragHandler._draggable._moved = false;
+						}
+					}
+				};
+
+				containerEl?.addEventListener('touchstart', handleTouchStart, {
+					capture: true,
+					passive: true
+				});
+				containerEl?.addEventListener('touchmove', handleTouchMove, {
+					capture: true,
+					passive: true
+				});
+				containerEl?.addEventListener('touchend', handleTouchEnd, {
+					capture: true,
+					passive: true
+				});
+				containerEl?.addEventListener('touchcancel', handleTouchEnd, {
+					capture: true,
+					passive: true
+				});
+				containerEl?.addEventListener('mousedown', handleMouseDown, {
+					capture: true
+				});
+				containerEl?.addEventListener('keydown', handleKeyDown, {
+					capture: true
+				});
 
 				let resizeObserver: ResizeObserver | null = null;
 				if (typeof ResizeObserver !== 'undefined' && mapEl) {
@@ -206,6 +398,12 @@
 				const prevCleanup = readyCleanup;
 				readyCleanup = () => {
 					resizeObserver?.disconnect();
+					containerEl?.removeEventListener('touchstart', handleTouchStart, true);
+					containerEl?.removeEventListener('touchmove', handleTouchMove, true);
+					containerEl?.removeEventListener('touchend', handleTouchEnd, true);
+					containerEl?.removeEventListener('touchcancel', handleTouchEnd, true);
+					containerEl?.removeEventListener('mousedown', handleMouseDown, true);
+					containerEl?.removeEventListener('keydown', handleKeyDown, true);
 					if (typeof prevCleanup === 'function') {
 						prevCleanup();
 					}
@@ -227,6 +425,10 @@
 	});
 
 	$effect(() => {
+		syncCooperativeState(mapInstance, cooperativeGestures, singleFingerPan, isTouchDevice);
+	});
+
+	$effect(() => {
 		const coords = staticMarker;
 		if (!mapInstance || !leafletRef) return;
 		syncStaticMarker(leafletRef, mapInstance, coords);
@@ -234,13 +436,14 @@
 			const lat = parseCoordinate(coords.lat);
 			const lng = parseCoordinate(coords.lng);
 			if (lat !== null && lng !== null) {
-				mapInstance.setView([lat, lng], zoom);
+				mapInstance.setView([lat, lng], zoom, { animate: !prefersReducedMotion() });
 			}
 		}
 	});
 
 	onMount(() => {
 		return () => {
+			clearTimeout(hintTimer);
 			try {
 				if (typeof readyCleanup === 'function') {
 					readyCleanup();
@@ -258,7 +461,9 @@
 	role="region"
 	aria-labelledby={trimmedLabelledBy || undefined}
 	aria-label={!trimmedLabelledBy && trimmedRegionLabel ? trimmedRegionLabel : undefined}
-	class={`accessible-map-shell relative ${shellClass}`}
+	data-lat={staticMarker ? String(staticMarker.lat) : undefined}
+	data-lng={staticMarker ? String(staticMarker.lng) : undefined}
+	class={`accessible-map-shell relative isolate z-0 max-w-full min-w-0 ${shellClass}`}
 	onfocusin={triggerLazyMount}
 >
 	<a
@@ -269,7 +474,7 @@
 		{skipLabel}
 	</a>
 
-	<div class="relative w-full">
+	<div class={`relative w-full ${canvasWrapperClass}`}>
 		<div
 			bind:this={mapEl}
 			role="group"
@@ -277,6 +482,33 @@
 			aria-labelledby={!resolvedCanvasLabel && trimmedLabelledBy ? trimmedLabelledBy : undefined}
 			class={canvasClass}
 		></div>
+		{#if cooperativeGestures && isTouchDevice}
+			<div class="pointer-events-none absolute top-2.5 right-2.5 z-[1020] flex justify-end">
+				<button
+					type="button"
+					class="map-pan-toggle pointer-events-auto"
+					aria-pressed={singleFingerPan}
+					onclick={() => {
+						singleFingerPan = !singleFingerPan;
+						if (singleFingerPan) {
+							hideGestureHint();
+						}
+					}}
+				>
+					<IconMove class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span>Pan map</span>
+				</button>
+			</div>
+		{/if}
+		{#if cooperativeGestures && !singleFingerPan && showGestureHint}
+			<div
+				role="status"
+				aria-live="polite"
+				class="pointer-events-none absolute inset-x-3 bottom-9 z-[1020] flex justify-center"
+			>
+				<p class="map-gesture-hint m-0">Use two fingers to move the map, or activate Pan map</p>
+			</div>
+		{/if}
 		{#if overlay}
 			{@render overlay()}
 		{/if}
