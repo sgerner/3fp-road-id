@@ -69,7 +69,7 @@ test('importBtwPhxCalendar requests the current Eventscalendar endpoint with GET
 	assert.equal(result.mapped.length, 1);
 });
 
-test('importBtwPhxCalendar preserves real organizer link labels while deriving venue fallback when link text is corrupted', async () => {
+test('importBtwPhxCalendar keeps venue separate from organizer labels and falls back when link text is corrupted', async () => {
 	const fetchHttp = async () =>
 		new Response(
 			JSON.stringify({
@@ -110,7 +110,9 @@ test('importBtwPhxCalendar preserves real organizer link labels while deriving v
 	);
 
 	assert.equal(result.mapped.length, 2);
-	assert.equal(result.mapped[0].activity.start_location_name, 'Spokes on Southern');
+	assert.equal(result.mapped[0].activity.start_location_name, '1427 E Southern Ave');
+	assert.equal(result.mapped[0].ride.external_event_url, 'https://spokes.example/rides');
+	assert.equal(result.mapped[0].ride.external_organizer_name, 'Spokes on Southern');
 	assert.equal(result.mapped[1].activity.start_location_name, 'Cartel Roasting Co');
 	assert.equal(result.mapped[1].ride.is_no_drop, true);
 });

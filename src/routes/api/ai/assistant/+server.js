@@ -26,6 +26,7 @@ import {
 import { POST as learnAiPost } from '../../learn/ai/+server.js';
 import { POST as safetyReportAskPost } from '../../learn/safety-report/ask/+server.js';
 import { POST as rideWriterPost } from '../ride-writer/+server.js';
+import { POST as volunteerEventWriterPost } from '../volunteer-event-writer/+server.js';
 import { POST as groupSiteDraftChatPost } from '../../groups/[slug]/site/ai-draft-chat/+server.js';
 
 export const config = { maxDuration: 60 };
@@ -266,6 +267,7 @@ export async function POST(event) {
 			learnAi: learnAiPost,
 			safetyReportAsk: safetyReportAskPost,
 			rideWriter: rideWriterPost,
+			volunteerEventWriter: volunteerEventWriterPost,
 			groupSiteDraftChat: groupSiteDraftChatPost
 		}
 	});

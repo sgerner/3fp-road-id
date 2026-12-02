@@ -1,4 +1,5 @@
 import { inferRideCountry } from './proximity.js';
+import { isMissingExternalRideColumnsError, resolveExternalRideMetadata } from './ridePayload.js';
 import {
 	US_TIMEZONE_POSTGREST_OR,
 	compareIsoTimestamps,
@@ -97,7 +98,21 @@ export function parseRideListParams(searchParamsInput) {
  * @param {{ nowIso?: string | null }} [options]
  */
 export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = null } = {}) {
+	const rawRideDetails = Array.isArray(activity.ride_details)
+		? (activity.ride_details[0] ?? null)
+		: (activity.ride_details ?? null);
+	const resolvedExternal = resolveExternalRideMetadata(activity, rawRideDetails);
 	const projected = projectRideReadFields(activity);
+	const rideDetails = projected.rideDetails
+		? {
+				...projected.rideDetails,
+				external_event_url: resolvedExternal.external_event_url,
+				external_organizer_name: resolvedExternal.external_organizer_name
+			}
+		: null;
+	const externalEventUrl = resolvedExternal.external_event_url;
+	const externalOrganizerName = resolvedExternal.external_organizer_name;
+	const sourceEventId = activity.source_event_id ?? null;
 	const embeddedOccurrences = activity.upcoming_occurrences ?? activity.activity_occurrences;
 	const hasEmbeddedOccurrences = embeddedOccurrences !== undefined;
 	const earliestOccurrence = hasEmbeddedOccurrences
@@ -106,6 +121,12 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 
 	return {
 		id: activity.id,
+		source_event_id: sourceEventId,
+		sourceEventId,
+		external_event_url: externalEventUrl,
+		externalEventUrl,
+		external_organizer_name: externalOrganizerName,
+		externalOrganizerName,
 		title: activity.title,
 		slug: activity.slug,
 		summary: activity.summary,
@@ -125,7 +146,7 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 			: (activity.next_occurrence_end ?? null),
 		recurrenceEnabled: recurringActivityIds.has(activity.id),
 		group: activity.group ?? null,
-		rideDetails: projected.rideDetails,
+		rideDetails,
 		isNoDrop: projected.isNoDrop,
 		imageUrls: projected.rideDetails?.image_urls ?? [],
 		difficultyLevels: (activity.difficulty_links ?? [])
@@ -140,6 +161,7 @@ export function normalizeRideListRow(activity, recurringActivityIds, { nowIso = 
 function buildSelectColumns({ filterByDifficulty = false } = {}) {
 	return `
 		id,
+		source_event_id,
 		title,
 		slug,
 		summary,
@@ -181,23 +203,40 @@ async function resolveDifficultyLevelIds(supabase, difficulty) {
 		.filter((id) => id !== null && id !== undefined);
 }
 
+async function queryRideDetailsSearchMatches(supabase, ilikePattern, quotedPattern, nowIso) {
+	const primary = await supabase
+		.from('ride_details')
+		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
+		.or(`pace_notes.ilike.${quotedPattern},external_organizer_name.ilike.${quotedPattern}`)
+		.eq('activity_events.activity_type', 'ride')
+		.eq('activity_events.status', 'published')
+		.eq('activity_events.activity_occurrences.status', 'scheduled')
+		.gte('activity_events.activity_occurrences.starts_at', nowIso)
+		.limit(MAX_RELATED_SEARCH_IDS);
+	if (!primary?.error || !isMissingExternalRideColumnsError(primary.error)) {
+		return primary;
+	}
+	return supabase
+		.from('ride_details')
+		.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
+		.ilike('pace_notes', ilikePattern)
+		.eq('activity_events.activity_type', 'ride')
+		.eq('activity_events.status', 'published')
+		.eq('activity_events.activity_occurrences.status', 'scheduled')
+		.gte('activity_events.activity_occurrences.starts_at', nowIso)
+		.limit(MAX_RELATED_SEARCH_IDS);
+}
+
 async function resolveSearchRelatedFilters(supabase, search, nowIso) {
 	const needle = search.toLowerCase();
 	const ilikePattern = `%${sanitizeIlikeTerm(search)}%`;
+	const quotedPattern = buildPostgrestQuotedIlikePattern(search);
 
 	const [groupsRes, levelsRes, disciplinesRes, detailsRes] = await Promise.all([
 		supabase.from('groups').select('id').ilike('name', ilikePattern).limit(MAX_RELATED_SEARCH_IDS),
 		supabase.from('ride_difficulty_levels').select('id,name'),
 		supabase.from('riding_disciplines').select('id,name'),
-		supabase
-			.from('ride_details')
-			.select('activity_event_id,activity_events!inner(id,activity_occurrences!inner(id))')
-			.ilike('pace_notes', ilikePattern)
-			.eq('activity_events.activity_type', 'ride')
-			.eq('activity_events.status', 'published')
-			.eq('activity_events.activity_occurrences.status', 'scheduled')
-			.gte('activity_events.activity_occurrences.starts_at', nowIso)
-			.limit(MAX_RELATED_SEARCH_IDS)
+		queryRideDetailsSearchMatches(supabase, ilikePattern, quotedPattern, nowIso)
 	]);
 
 	const matchingGroupIds = Array.from(

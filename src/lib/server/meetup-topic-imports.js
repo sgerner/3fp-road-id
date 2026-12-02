@@ -251,15 +251,8 @@ function formatLocation(venue, group) {
 	return [name, address, cityState, country].filter(Boolean).join(', ');
 }
 
-function buildDescription(event, group, eventUrl, groupUrl) {
-	return [
-		safeTrim(event?.description),
-		group?.name ? `Meetup group: ${group.name}` : '',
-		eventUrl ? `Meetup event: ${eventUrl}` : '',
-		groupUrl ? `Meetup group page: ${groupUrl}` : ''
-	]
-		.filter(Boolean)
-		.join('\n\n');
+function buildDescription(event) {
+	return safeTrim(event?.description);
 }
 
 export function mapGroupEventToSeedEvent(group, event) {
@@ -308,6 +301,7 @@ export function mapGroupEventToSeedEvent(group, event) {
 				state_region: safeTrim(event?.venue?.state || group?.state)
 			}
 		}) || deriveVenueNameFromAddress(location);
+	const externalOrganizerName = safeTrim(group?.name) || null;
 
 	const inferredCountry = inferRideCountry({
 		timezone,
@@ -318,12 +312,15 @@ export function mapGroupEventToSeedEvent(group, event) {
 	});
 	if (inferredCountry !== 'US') return null;
 
-	const description = buildDescription(event, group, eventUrl, groupUrl);
 	const seedEvent = {
 		id: sourceEventId,
 		title,
-		description,
+		description: buildDescription(event),
 		location,
+		venueName: startLocationName,
+		externalEventUrl: eventUrl || null,
+		externalGroupUrl: groupUrl || null,
+		externalOrganizerName,
 		startLocationName,
 		timezone,
 		startDate: startParts.dateOnly,
@@ -333,8 +330,8 @@ export function mapGroupEventToSeedEvent(group, event) {
 		endHour: endParts.hour,
 		endMinutes: endParts.minute,
 		links: [
-			eventUrl ? { url: eventUrl, text: 'Meetup event' } : null,
-			groupUrl ? { url: groupUrl, text: safeTrim(group?.name) || 'Meetup group' } : null
+			eventUrl ? { url: eventUrl, text: externalOrganizerName || '' } : null,
+			groupUrl ? { url: groupUrl, text: externalOrganizerName || '' } : null
 		].filter(Boolean),
 		categories: {
 			cat_L7VpwwziHgCs0DV1r7T6p: [ROAD_BIKE_CATEGORY_OPTION_ID]

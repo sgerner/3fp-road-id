@@ -814,6 +814,13 @@ test('static Svelte AST check rejects aria-label overrides on controls with visi
 	);
 	assert.match(rideEditorSource, /Add skip<span\s+class="sr-only"\s*>, date or date range<\/span>/);
 	assert.doesNotMatch(rideEditorSource, /aria-label="Add a skipped date or date range"/);
+	assert.match(rideEditorSource, />\s*Clear link\s*<\/button>/);
+	assert.match(rideEditorSource, />\s*Clear organizer\s*<\/button>/);
+	assert.doesNotMatch(rideEditorSource, /Clear<span\s+class="sr-only">/);
+	assert.doesNotMatch(
+		rideEditorSource,
+		/aria-label="Clear external (registration link|organizer name)"/
+	);
 
 	const socialSource = readFileSync(
 		resolve(ROOT_DIR, 'src/lib/components/groups/GroupSocialManager.svelte'),

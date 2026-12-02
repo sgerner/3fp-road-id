@@ -1,6 +1,7 @@
 import { browser } from '$app/env';
 import { supabase } from '#lib/supabaseClient';
 import { syncServerSession } from '#lib/security/session';
+import { reconcileVolunteerEventGraph } from '#lib/volunteer/reconcile';
 
 const VOLUNTEER_TABLES = {
 	events: 'volunteer_events',
@@ -195,6 +196,7 @@ export const getVolunteerEvent = (id, options) => volunteerEventsApi.get(id, opt
 export const createVolunteerEvent = (body, options) => volunteerEventsApi.create(body, options);
 export const updateVolunteerEvent = (id, body, options) =>
 	volunteerEventsApi.update(id, body, options);
+export const deleteVolunteerEvent = (id, options) => volunteerEventsApi.remove(id, options);
 
 export const listVolunteerOpportunities = (options) => volunteerOpportunitiesApi.list(options);
 export const getVolunteerOpportunity = (id, options) => volunteerOpportunitiesApi.get(id, options);
@@ -248,3 +250,36 @@ export const updateVolunteerEventEmail = (id, body, options) =>
 	volunteerEventEmailsApi.update(id, body, options);
 export const deleteVolunteerEventEmail = (id, options) =>
 	volunteerEventEmailsApi.remove(id, options);
+
+/**
+ * Reconciles an existing volunteer event and all child records in place by ID.
+ *
+ * @param {Omit<Parameters<typeof reconcileVolunteerEventGraph>[0], 'api'>} params
+ */
+export const saveVolunteerEventGraph = (params) =>
+	reconcileVolunteerEventGraph({
+		...params,
+		api: {
+			updateEvent: updateVolunteerEvent,
+			listOpportunities: listVolunteerOpportunities,
+			getOpportunity: getVolunteerOpportunity,
+			createOpportunity: createVolunteerOpportunity,
+			updateOpportunity: updateVolunteerOpportunity,
+			deleteOpportunity: deleteVolunteerOpportunity,
+			listShifts: listVolunteerShifts,
+			getShift: getVolunteerShift,
+			createShift: createVolunteerShift,
+			updateShift: updateVolunteerShift,
+			deleteShift: deleteVolunteerShift,
+			listQuestions: listVolunteerCustomQuestions,
+			getQuestion: getVolunteerCustomQuestion,
+			createQuestion: createVolunteerCustomQuestion,
+			updateQuestion: updateVolunteerCustomQuestion,
+			deleteQuestion: deleteVolunteerCustomQuestion,
+			listEmails: listVolunteerEventEmails,
+			getEmail: getVolunteerEventEmail,
+			createEmail: createVolunteerEventEmail,
+			updateEmail: updateVolunteerEventEmail,
+			deleteEmail: deleteVolunteerEventEmail
+		}
+	});

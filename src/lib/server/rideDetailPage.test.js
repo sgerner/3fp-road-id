@@ -697,7 +697,14 @@ test('SSR treats map coordinates as a pair and falls back to both series coordin
 });
 
 async function launchChromiumForRideTest() {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
 	try {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
@@ -715,7 +722,7 @@ async function launchChromiumForRideTest() {
 test('selecting a later occurrence on /ride/[slug] forwards selectedOccurrenceId from GlobalAssistant and grounds the assistant reply in that occurrence', async (t) => {
 	const viteServer = vite;
 	assert.ok(viteServer, 'Vite server must be initialized');
-	const browser = await launchChromiumForRideTest();
+	let browser = await launchChromiumForRideTest();
 	if (!browser) {
 		t.skip('No Chromium executable available');
 		return;
@@ -844,12 +851,72 @@ test('selecting a later occurrence on /ride/[slug] forwards selectedOccurrenceId
 	let context = null;
 	try {
 		context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-		const page = await context.newPage();
-		page.setDefaultTimeout(15000);
-		await page.goto(`http://127.0.0.1:${address.port}/ride/dawn-to-dusk`, {
-			waitUntil: 'domcontentloaded'
-		});
-		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED));
+		/** @type {import('playwright').Page | null} */
+		let page = null;
+		/** @type {unknown} */
+		let lastGotoError = null;
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			/** @type {import('playwright').Page | null} */
+			let candidate = null;
+			try {
+				if (!context) {
+					context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+				}
+				candidate = await context.newPage();
+				candidate.setDefaultTimeout(20000);
+				let sawOutdatedOptimizeDep = false;
+				/** @type {(err: Error) => void} */
+				let rejectOutdatedOptimizeDep = () => {};
+				const outdatedOptimizeDepPromise = new Promise((_, reject) => {
+					rejectOutdatedOptimizeDep = reject;
+				});
+				outdatedOptimizeDepPromise.catch(() => {});
+				candidate.on('response', (res) => {
+					if (res.status() === 504) {
+						sawOutdatedOptimizeDep = true;
+						rejectOutdatedOptimizeDep(new Error(`Outdated Optimize Dep (504) for ${res.url()}`));
+					}
+				});
+				await candidate.goto(`http://127.0.0.1:${address.port}/ride/dawn-to-dusk`, {
+					waitUntil: 'domcontentloaded'
+				});
+				if (sawOutdatedOptimizeDep) {
+					await viteServer.waitForRequestsIdle?.().catch?.(() => {});
+					await candidate.close().catch(() => {});
+					continue;
+				}
+				await Promise.race([
+					candidate.waitForFunction(
+						() => Boolean(/** @type {any} */ (window).__RIDE_HOST_MOUNTED),
+						undefined,
+						{ timeout: 20000 }
+					),
+					outdatedOptimizeDepPromise
+				]);
+				page = candidate;
+				break;
+			} catch (err) {
+				lastGotoError = err;
+				const msg = String(/** @type {any} */ (err)?.message || err);
+				await viteServer.waitForRequestsIdle?.().catch?.(() => {});
+				if (candidate) await candidate.close().catch(() => {});
+				if (
+					attempt < 2 &&
+					(msg.includes('Page crashed') ||
+						msg.includes('Target closed') ||
+						msg.includes('Browser has been closed'))
+				) {
+					if (context) await context.close().catch(() => {});
+					context = null;
+					await browser.close().catch(() => {});
+					const relaunched = await launchChromiumForRideTest();
+					if (relaunched) browser = relaunched;
+				}
+			}
+		}
+		if (!page) {
+			throw lastGotoError || new Error('Failed to mount ride detail fixture page');
+		}
 		const bootError = await page.evaluate(() => /** @type {any} */ (window).__RIDE_BOOT_ERROR);
 		assert.equal(bootError, undefined, `Unexpected client mount error: ${bootError}`);
 

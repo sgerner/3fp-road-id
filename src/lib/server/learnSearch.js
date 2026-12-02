@@ -72,10 +72,11 @@ const SEARCH_STOP_WORDS = new Set([
 const PHRASE_CONCEPT_EXPANSIONS = [
 	{
 		pattern:
-			/\b(?:3[- ]*feet|three[- ]*feet|3[- ]*ft|3ft|safe[- ]+passing|passing[- ]+distance|close[- ]+pass(?:es|ing)?)\b/i,
+			/\b(?:3[- ]*feet|three[- ]*feet|3[- ]*ft|3ft|4[- ]*feet|four[- ]*feet|safe[- ]+passing|passing[- ]+distance|passing\s+laws?|close[- ]+pass(?:es|ing)?|bike\s+laws?|bicycle\s+laws?)\b/i,
 		phrases: [
 			'3 feet',
 			'three feet',
+			'safe-passing laws',
 			'passing distance',
 			'safe room to pass',
 			'wait behind',
@@ -83,7 +84,7 @@ const PHRASE_CONCEPT_EXPANSIONS = [
 			'share the road',
 			'minimum passing distance'
 		],
-		tokens: ['passing', 'feet', 'overtaking', '3ft']
+		tokens: ['passing', 'feet', 'overtaking', '3ft', 'law', 'statute']
 	},
 	{
 		pattern: /\b(?:crash\s+checklist|after\s+a\s+(?:bike\s+)?crash|bike\s+crash)\b/i,
@@ -143,16 +144,17 @@ const PHRASE_CONCEPT_EXPANSIONS = [
 	},
 	{
 		pattern:
-			/\b(?:sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|minimum[- ]passing[- ]distance|vulnerable\s+road\s+users?)\b/i,
+			/\b(?:sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|bike\s+laws?|bicycle\s+laws?|minimum[- ]passing[- ]distance|vulnerable\s+road\s+users?)\b/i,
 		phrases: [
 			"sarah's law",
 			'sarahs law',
+			'safe-passing laws',
 			'minimum passing distance',
 			'safe passing',
 			'passing distance',
 			'vulnerable road user'
 		],
-		tokens: ['sarah', 'sarahs', 'law', 'policy', 'passing', 'ordinance']
+		tokens: ['sarah', 'sarahs', 'law', 'statute', 'policy', 'passing', 'ordinance']
 	},
 	{
 		pattern:
@@ -184,7 +186,10 @@ const TOKEN_SYNONYMS = new Map([
 	['potholes', ['pothole', 'potholes', 'debris', 'hazard']],
 	['emergency', ['emergency', '911', 'protocols', 'medical', 'urgent']],
 	['waiver', ['waiver', 'waivers', 'liability', 'insurance']],
-	['ghost', ['ghost bike', 'memorial', 'vigil']]
+	['ghost', ['ghost bike', 'memorial', 'vigil']],
+	['law', ['law', 'laws', 'statute', 'statutes', 'code']],
+	['laws', ['laws', 'law', 'statute', 'statutes', 'code']],
+	['statute', ['statute', 'statutes', 'law', 'laws', 'code']]
 ]);
 
 const GENERIC_MODIFIER_TOKENS = new Set([

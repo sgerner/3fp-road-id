@@ -184,7 +184,7 @@ export function inferArticleIntent(message) {
 	const text = safeTrim(message).toLowerCase();
 	if (!text) return 'general';
 	if (
-		/\b(polic(?:y|ies)|ordinances?|city\s+council|resolutions?|legislations?|bills?|sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|ballot\s+measures?)\b/.test(
+		/\b(polic(?:y|ies)|ordinances?|city\s+council|resolutions?|legislations?|bills?|sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|bike\s+laws?|bicycle\s+laws?|ballot\s+measures?)\b/.test(
 			text
 		)
 	) {
@@ -199,7 +199,7 @@ export function inferArticleIntent(message) {
 		return 'toolkit';
 	}
 	if (
-		/\b(crash|crashes|collision|safety|safer|safe\s+(?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|passing\s+distance|close[- ]pass(?:es|ing)?|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run|ghost\s+bikes?)\b/.test(
+		/\b(crash|crashes|collision|safety|safer|safe[- ](?:pass|passing|riding|commut\w*|street|streets|road|roads|lane|lanes)|make\s+.*\bsafe\w*|alert|injury|injuries|waiver|911|emergenc(?:y|ies)|helmets?|dooring|door\s+zone|dutch\s+reach|3\s*feet|three\s*feet|4\s*feet|four\s*feet|passing\s+distance|close[- ]pass(?:es|ing)?|blind\s+spots?|high\s+visibility|hi-?vis|first\s+aid|hit\s+and\s+run|ghost\s+bikes?)\b/.test(
 			text
 		)
 	) {
@@ -648,7 +648,7 @@ function scoreArticleCandidate(
 				locationTokens,
 				`${article.geo_city} ${article.geo_state} ${article.geo_scope}`
 			) +
-		(article.geo_scope === 'global' ? 0.12 : 0.0);
+		(article.geo_scope === 'global' || article.geo_scope === 'national' ? 0.12 : 0.0);
 
 	const categoryMatch = inActiveCategory ? 1 : 0;
 	const metadataBoost =
