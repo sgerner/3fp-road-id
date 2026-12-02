@@ -214,7 +214,7 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 	assert.equal(inferArticleIntent('What should I do after a bike crash?'), 'safety');
 	assert.equal(inferArticleIntent('How can I make my commute safer?'), 'safety');
 
-	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete, while unrelated 'event' rows are filtered out!
+	// Even if a stored row still had content_type = 'toolkit' or 'policy', it must compete and outrank unrelated 'event' rows via soft intent boosts!
 	const legacyCrashToolkit = loadWikiFixture('education/crash-response.md', 'toolkit');
 	const legacyPolicy = loadWikiFixture('policies/complete-streets.md', 'policy');
 	const unrelatedEvent = loadWikiFixture('community/meetups.md', 'event');
@@ -227,22 +227,55 @@ test('safety intent allows toolkit and policy guides to compete instead of exclu
 	});
 
 	assert.equal(result.intent, 'safety');
+	const crashIndex = result.candidates.findIndex(
+		(entry) => entry.article.title === 'Crash Response'
+	);
+	const safetyIndex = result.candidates.findIndex(
+		(entry) => entry.article.content_type === 'safety'
+	);
+	const policyIndex = result.candidates.findIndex(
+		(entry) => entry.article.title === 'Complete Streets Hub'
+	);
+	const eventIndex = result.candidates.findIndex((entry) => entry.article.content_type === 'event');
 	assert.ok(
-		result.candidates.some((entry) => entry.article.content_type === 'safety'),
+		safetyIndex >= 0,
 		'Expected safety-typed report row to remain eligible on safety intent'
 	);
 	assert.ok(
-		result.candidates.some((entry) => entry.article.title === 'Crash Response'),
+		crashIndex >= 0,
 		'Expected toolkit-typed Crash Response row to remain eligible on safety intent'
 	);
+	assert.ok(policyIndex >= 0, 'Expected policy-typed row to remain eligible on safety intent');
 	assert.ok(
-		result.candidates.some((entry) => entry.article.title === 'Complete Streets Hub'),
-		'Expected policy-typed row to remain eligible on safety intent'
+		eventIndex >= 0,
+		'Expected event-typed row to remain eligible without hard content_type drops'
 	);
-	assert.equal(
-		result.candidates.some((entry) => entry.article.content_type === 'event'),
-		false,
-		'Expected event-typed row to be excluded on safety intent'
+	assert.ok(
+		crashIndex < eventIndex && safetyIndex < eventIndex,
+		'Expected relevant crash and safety guides to outrank unrelated event row'
+	);
+
+	// On identical content, soft intent alignment boosts 'policy' above 'event' for 'safety' queries
+	const equalPolicy = loadWikiFixture('community/meetups.md', 'policy');
+	equalPolicy.article.id = 'id-meetups-policy';
+	equalPolicy.article.slug = 'meetups-policy';
+	const equalEvent = loadWikiFixture('community/meetups.md', 'event');
+	equalEvent.article.id = 'id-meetups-event';
+	equalEvent.article.slug = 'meetups-event';
+	const tieBreakResult = await buildHybridArticleCandidates({
+		supabase: createHybridMockSupabase([equalEvent, equalPolicy]),
+		queryText: 'What should I do after a bike crash?',
+		limit: 10
+	});
+	const equalPolicyIndex = tieBreakResult.candidates.findIndex(
+		(entry) => entry.article.id === 'id-meetups-policy'
+	);
+	const equalEventIndex = tieBreakResult.candidates.findIndex(
+		(entry) => entry.article.id === 'id-meetups-event'
+	);
+	assert.ok(
+		equalPolicyIndex >= 0 && equalEventIndex >= 0 && equalPolicyIndex < equalEventIndex,
+		'Expected policy-typed row to outrank identical event-typed row on safety intent via soft intent boost'
 	);
 });
 
@@ -432,6 +465,131 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 		reason: 'Evidence-based cyclist safety and passing-distance report.',
 		url: '/learn/safer-cycling-better-messages'
 	});
+});
+
+test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries and returns sarahs-law, safe-passing-laws, and victim-resource-template without hard content_type exclusions', async () => {
+	const { runAssistantTurn } = await import('#lib/server/assistantCore.js');
+	const { slugifyLearn, buildSafetyReportCatalogEntry, buildSafePassingLawsCatalogEntry } =
+		await import('#lib/server/learnCatalog.js');
+
+	/**
+	 * @param {any} db
+	 * @param {{ query: string, limit?: number }} args
+	 */
+	async function searchGuidesViaTurn(db, args) {
+		return await runAssistantTurn({
+			supabase: db,
+			messages: [{ role: 'user', content: args.query }],
+			aiModelOverride: {
+				model: { provider: 'openai', model: 'gpt-6-luna' },
+				client: {
+					async generateContent({ config }) {
+						if (config?.tools) {
+							return {
+								text: '',
+								toolCalls: [
+									{
+										id: 'call_guides_1',
+										callId: 'call_guides_1',
+										name: 'search_guides',
+										args
+									}
+								]
+							};
+						}
+						return {
+							text: JSON.stringify({
+								reply: 'Here are matching guides.',
+								follow_up_question: null,
+								learned_context: null
+							}),
+							toolCalls: []
+						};
+					}
+				}
+			}
+		});
+	}
+
+	function walkDocs(dir) {
+		/** @type {string[]} */
+		const out = [];
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) out.push(...walkDocs(full));
+			else if (entry.name.endsWith('.md')) out.push(full);
+		}
+		return out.sort();
+	}
+
+	const docsRoot = path.resolve('docs/3ftwiki');
+	const allFixtures = walkDocs(docsRoot).map((fullPath) => {
+		const relPath = path.relative(docsRoot, fullPath).replace(/\\/g, '/');
+		const loaded = loadWikiFixture(relPath);
+		loaded.article.slug = slugifyLearn(loaded.article.title) || loaded.article.slug;
+		return loaded;
+	});
+	const supabase = createHybridMockSupabase(allFixtures);
+
+	// 1. "What should I do after a bike crash?" ranks Crash Response (/learn/crash-response) in top 2
+	const crashRes = await searchGuidesViaTurn(supabase, {
+		query: 'What should I do after a bike crash?',
+		limit: 4
+	});
+	const topTwoCrashUrls = crashRes.recommendations.slice(0, 2).map((r) => r.url);
+	assert.ok(
+		topTwoCrashUrls.includes('/learn/crash-response'),
+		`Expected /learn/crash-response in top 2, got: ${crashRes.recommendations.map((r) => r.url).join(', ')}`
+	);
+
+	// 2. Policy query returns /learn/sarahs-law and static passing-distance resources without hard content_type drops
+	const policyRes = await searchGuidesViaTurn(supabase, {
+		query: "safe passing policy legislation like Sarah's Law",
+		limit: 5
+	});
+	const policyUrls = policyRes.recommendations.map((r) => r.url);
+	assert.ok(
+		policyUrls.includes('/learn/sarahs-law'),
+		`Expected /learn/sarahs-law in top results, got: ${policyUrls.join(', ')}`
+	);
+	assert.ok(
+		policyUrls.includes('/learn/safer-cycling-better-messages'),
+		`Expected /learn/safer-cycling-better-messages in top results, got: ${policyUrls.join(', ')}`
+	);
+	assert.ok(
+		policyUrls.includes('/learn/safe-passing-laws'),
+		`Expected /learn/safe-passing-laws in top results, got: ${policyUrls.join(', ')}`
+	);
+	const reportRec = policyRes.recommendations.find(
+		(r) => r.url === '/learn/safer-cycling-better-messages'
+	);
+	assert.equal(reportRec?.title, 'Safer Cycling, Better Messages');
+	assert.equal(reportRec?.articleId, null);
+	const lawsRec = policyRes.recommendations.find((r) => r.url === '/learn/safe-passing-laws');
+	assert.equal(lawsRec?.title, 'State Safe-Passing Laws');
+	assert.equal(lawsRec?.articleId, null);
+
+	// 3. Toolkit query returns /learn/victim-resource-template even though its content_type is 'safety'
+	const toolkitRes = await searchGuidesViaTurn(supabase, {
+		query: 'victim resource template after a crash',
+		limit: 4
+	});
+	const toolkitUrls = toolkitRes.recommendations.map((r) => r.url);
+	assert.ok(
+		toolkitUrls.includes('/learn/victim-resource-template'),
+		`Expected /learn/victim-resource-template in top results, got: ${toolkitUrls.join(', ')}`
+	);
+
+	// 4. Static catalog entries clear spurious geo_state values
+	const reportEntry = buildSafetyReportCatalogEntry();
+	assert.equal(reportEntry.card.geo_state, null);
+	assert.equal(reportEntry.record.geo_state, null);
+	assert.equal(reportEntry.card.geo_scope, 'global');
+
+	const lawsEntry = buildSafePassingLawsCatalogEntry();
+	assert.equal(lawsEntry.card.geo_state, null);
+	assert.equal(lawsEntry.record.geo_state, null);
+	assert.equal(lawsEntry.card.geo_scope, 'national');
 });
 
 test('starter prompts across all 7 Learn categories return every published non-placeholder guide in that category ahead of cross-category supplements', async () => {

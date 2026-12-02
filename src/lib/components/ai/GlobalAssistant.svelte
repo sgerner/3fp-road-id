@@ -475,8 +475,14 @@
 		}
 	}
 
+	const SYNTHETIC_LEARN_FALLBACK_ID_PATTERN = /^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 	function isArticleRecommendation(rec) {
-		return rec?.type === 'article' && Boolean(rec?.articleId);
+		return (
+			rec?.type === 'article' &&
+			Boolean(rec?.articleId) &&
+			!SYNTHETIC_LEARN_FALLBACK_ID_PATTERN.test(String(rec.articleId).trim())
+		);
 	}
 
 	function estimateDwellSeconds(messageId) {

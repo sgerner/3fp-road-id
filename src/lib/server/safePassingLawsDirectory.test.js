@@ -5,6 +5,8 @@ import { after, before, describe, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { parseDocument } from 'htmlparser2';
 import { createServer } from 'vite';
+import { buildModeRequestBody } from '../ai/assistantHelpers.js';
+import { buildLearnCardExcerpt } from '../learn/readingAid.js';
 import {
 	THREE_FEET_LAWS,
 	applyLawDirectoryUrlState,
@@ -12,11 +14,8 @@ import {
 	parseLawDirectoryUrlState
 } from '../microsites/laws.js';
 import { buildThreeFeetPleaseSite } from '../microsites/threeFeetPlease.js';
-import {
-	dispatchContextualAssistantRequest,
-	inferLearnArticleSlug,
-	resolveAssistantDispatch
-} from './assistantDispatch.js';
+import { dispatchContextualAssistantRequest } from './assistantDispatch.js';
+import { rankLearnNavigationCandidates } from './learnAiCore.js';
 import {
 	SAFE_PASSING_LAWS_FALLBACK_ID,
 	SAFE_PASSING_LAWS_SLUG,
@@ -25,10 +24,15 @@ import {
 	isProtectedLearnCatalogSlug,
 	mergeStaticLearnCatalogEntries,
 	normalizeLearnPayload,
-	redirectIfProtectedLearnSlug
+	redirectIfProtectedLearnSlug,
+	shouldSkipArticleFeedbackInsert
 } from './learnCatalog.js';
 import { buildHybridArticleCandidates } from './learnRecommendations.js';
-import { handleLearnSearchRequest, searchLearnArticles } from './learnSearch.js';
+import {
+	extractMatchedSnippet,
+	handleLearnSearchRequest,
+	searchLearnArticles
+} from './learnSearch.js';
 
 const PROJECT_ROOT = resolve(import.meta.dirname, '../../..');
 const SAFE_PASSING_LAWS_VITE_CACHE_DIR = resolve(
@@ -74,6 +78,9 @@ function createFakeRecommendationSupabase({ articles = [], chunks = [] } = {}) {
 						return this;
 					},
 					eq() {
+						return this;
+					},
+					ilike() {
 						return this;
 					},
 					neq() {
@@ -342,52 +349,202 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		assert.match(coloradoMatch.matched_snippet, /42-4-1003\(1\)\(b\)/);
 		assert.match(coloradoMatch.matched_snippet, /at least a three-foot separation/i);
 		assert.doesNotMatch(coloradoMatch.matched_snippet, /safe clearance/i);
+
+		const newMexicoResult = await searchLearnArticles({
+			supabase: null,
+			query: 'New Mexico bicycle passing law'
+		});
+		const newMexicoMatch = newMexicoResult.articles.find(
+			(article) => article.slug === 'safe-passing-laws'
+		);
+		assert.ok(newMexicoMatch, 'returns safe-passing-laws for "New Mexico bicycle passing law"');
+		assert.equal(newMexicoMatch.matched_heading, 'New Mexico (NM)');
+		assert.match(newMexicoMatch.matched_snippet, /66-3-702/);
+		assert.match(newMexicoMatch.matched_snippet, /riding a bicycle upon a roadway/i);
+
+		const newMexicoOvertakingResult = await searchLearnArticles({
+			supabase: null,
+			query: 'New Mexico overtaking distance'
+		});
+		const newMexicoOvertakingMatch = newMexicoOvertakingResult.articles.find(
+			(article) => article.slug === 'safe-passing-laws'
+		);
+		assert.ok(
+			newMexicoOvertakingMatch,
+			'returns safe-passing-laws for "New Mexico overtaking distance"'
+		);
+		assert.equal(newMexicoOvertakingMatch.matched_heading, 'New Mexico (NM)');
+		assert.match(newMexicoOvertakingMatch.matched_snippet, /66-7-310/);
+
+		const newMexicoCatalogChunk = buildSafePassingLawsCatalogEntry().chunks.find(
+			(chunk) => chunk.heading === 'New Mexico (NM)'
+		);
+		assert.ok(newMexicoCatalogChunk, 'indexes full New Mexico (NM) catalog chunk');
+		assert.match(newMexicoCatalogChunk.chunk_text, /66-7-310\(A\)/);
+		assert.match(newMexicoCatalogChunk.chunk_text, /66-1-4\.19\(B\)/);
+		assert.match(newMexicoCatalogChunk.chunk_text, /66-3-702/);
 	});
 
-	test('Learn recommendations and AI assistant dispatch index and reserve safe-passing-laws', async () => {
-		assert.equal(inferLearnArticleSlug('/learn/safe-passing-laws'), '');
-		assert.deepEqual(resolveAssistantDispatch({ pathname: '/learn/safe-passing-laws' }), {
-			mode: 'learn-library',
-			pathname: '/learn/safe-passing-laws'
-		});
+	test('current assistant path suggests /learn/safe-passing-laws through Learn navigation and retains Learn scope on the directory route', async () => {
+		assert.equal(shouldSkipArticleFeedbackInsert(SAFE_PASSING_LAWS_FALLBACK_ID), true);
 
-		const dispatched = await dispatchContextualAssistantRequest({
+		// Verify /learn/safe-passing-laws/+page.svelte registers learn-library (Education) scope in assistantContext
+		const lawsPageSource = readRepoFile('src/routes/learn/safe-passing-laws/+page.svelte');
+		assert.match(
+			lawsPageSource,
+			/assistantContext\.register\(\(\)\s*=>\s*\(\{\s*mode:\s*'learn-library',\s*categorySlug:\s*data\?\.article\?\.category_slug\s*\|\|\s*'education',\s*categoryName:\s*data\?\.article\?\.category_name\s*\|\|\s*'Education'\s*\}\)\)/
+		);
+
+		/**
+		 * Runs the real Learn retrieval + navigation ranking pipeline used by /api/learn/ai (action: 'navigate').
+		 * @param {any} subEvent
+		 */
+		const realLearnNavigationHandler = async (subEvent) => {
+			const body = await subEvent.request.json();
+			assert.equal(body.action, 'navigate');
+			const retrieval = await buildHybridArticleCandidates({
+				supabase: createFakeRecommendationSupabase(),
+				queryText: body.question,
+				categorySlug: body.categorySlug || '',
+				categoryName: body.categoryName || '',
+				limit: 24
+			});
+			const ranked = rankLearnNavigationCandidates(retrieval.candidates, [body.question], {
+				categorySlug: body.categorySlug || '',
+				categoryName: body.categoryName || ''
+			});
+			const articles = ranked.slice(0, 5).map((entry) => {
+				const cardExcerpt = buildLearnCardExcerpt(entry.article, 240);
+				const snippet = entry.best_chunk_text
+					? extractMatchedSnippet({
+							query: body.question,
+							heading: entry.best_chunk_heading || '',
+							text: entry.best_chunk_text,
+							fallbackExcerpt: cardExcerpt,
+							maxLength: 240
+						})
+					: { matched_heading: entry.best_chunk_heading || null, matched_snippet: '' };
+				return {
+					id: entry.article.id,
+					slug: entry.article.slug,
+					title: entry.article.title,
+					summary: entry.article.summary || cardExcerpt,
+					category_slug: entry.article.category_slug,
+					category_name: entry.article.category_name,
+					...(entry.crossCategorySupplement ? { cross_category_supplement: true } : {}),
+					...(snippet.matched_heading ? { matched_heading: snippet.matched_heading } : {}),
+					...(snippet.matched_snippet ? { matched_snippet: snippet.matched_snippet } : {})
+				};
+			});
+			return new Response(
+				JSON.stringify({
+					answer: 'Open State Safe-Passing Laws for state-by-state statutory passing rules.',
+					articles
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		};
+
+		// 1. From /learn (or /learn/category/education), buildModeRequestBody + dispatchContextualAssistantRequest suggests /learn/safe-passing-laws
+		const learnLibraryEnvelope = buildModeRequestBody({
+			mode: 'learn-library',
+			pathname: '/learn/category/education',
+			pageConfig: {
+				mode: 'learn-library',
+				categorySlug: 'education',
+				categoryName: 'Education'
+			},
+			conversationMessages: [
+				{
+					id: 'msg-1',
+					mode: 'learn-library',
+					role: 'user',
+					content: 'What is the Utah 3 feet safe-passing law?'
+				}
+			]
+		});
+		assert.equal(learnLibraryEnvelope.mode, 'learn-library');
+		assert.equal(learnLibraryEnvelope.categorySlug, 'education');
+		assert.equal(learnLibraryEnvelope.categoryName, 'Education');
+
+		const suggestedFromLearn = await dispatchContextualAssistantRequest({
+			event: {
+				url: new URL('https://3fp.org/api/ai/assistant'),
+				request: new Request('https://3fp.org/api/ai/assistant', { method: 'POST' })
+			},
+			payload: learnLibraryEnvelope,
+			byteLength: JSON.stringify(learnLibraryEnvelope).length,
+			handlers: { learnAi: realLearnNavigationHandler }
+		});
+		assert.ok(suggestedFromLearn);
+		const suggestedBody = await suggestedFromLearn.json();
+		assert.equal(suggestedBody.mode, 'learn-library');
+		const directoryRec = suggestedBody.recommendations.find(
+			(rec) => rec.url === '/learn/safe-passing-laws'
+		);
+		assert.ok(
+			directoryRec,
+			`Expected /learn/safe-passing-laws to be suggested through current assistant path, got: ${suggestedBody.recommendations.map((r) => r.url).join(', ')}`
+		);
+		assert.equal(directoryRec.articleId, null);
+		assert.equal(directoryRec.id, 'safe-passing-laws');
+		assert.match(directoryRec.subtitle, /Education · Utah \(UT\)/);
+
+		// 2. On /learn/safe-passing-laws itself, both registered pageConfig envelope AND bare pathname inference retain Learn scope ('learn-library') instead of 'learn-article' or 'discover'
+		const directoryPageEnvelope = buildModeRequestBody({
+			mode: 'learn-library',
+			pathname: '/learn/safe-passing-laws',
+			pageConfig: {
+				mode: 'learn-library',
+				categorySlug: 'education',
+				categoryName: 'Education'
+			},
+			conversationMessages: [
+				{
+					id: 'msg-2',
+					mode: 'learn-library',
+					role: 'user',
+					content: 'How does New Mexico handle overtaking a bicycle?'
+				}
+			]
+		});
+		let forwardedDirectoryBody = null;
+		const retainedLearnScope = await dispatchContextualAssistantRequest({
 			event: {
 				url: new URL('https://3fp.org/api/ai/assistant'),
 				request: new Request('https://3fp.org/api/ai/assistant', { method: 'POST' })
 			},
 			payload: {
-				pathname: '/learn/safe-passing-laws',
-				messages: [{ role: 'user', content: 'What is the Utah 3 feet passing law?' }]
+				pathname: directoryPageEnvelope.pathname,
+				categorySlug: directoryPageEnvelope.categorySlug,
+				categoryName: directoryPageEnvelope.categoryName,
+				messages: directoryPageEnvelope.messages
 			},
-			byteLength: 160,
+			byteLength: JSON.stringify(directoryPageEnvelope).length,
 			handlers: {
-				learnAi: async () =>
-					new Response(
-						JSON.stringify({
-							answer: 'Check State Safe-Passing Laws for Utah Code § 41-6a-706.5.',
-							articles: [
-								{
-									id: SAFE_PASSING_LAWS_FALLBACK_ID,
-									slug: 'safe-passing-laws',
-									title: 'State Safe-Passing Laws',
-									category_name: 'Education',
-									matched_heading: 'Utah (UT)',
-									matched_snippet:
-										'Utah Code § 41-6a-706.5 prohibits an operator of a motor vehicle from knowingly, intentionally, or recklessly operating a motor vehicle within three feet of a vulnerable user of a highway.'
-								}
-							]
-						}),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					)
+				learnAi: async (subEvent) => {
+					const cloneReq = subEvent.request.clone();
+					forwardedDirectoryBody = await cloneReq.json();
+					return realLearnNavigationHandler(subEvent);
+				}
 			}
 		});
-		assert.ok(dispatched);
-		const dispatchedBody = await dispatched.json();
-		assert.equal(dispatchedBody.mode, 'learn-library');
-		assert.equal(dispatchedBody.recommendations[0].url, '/learn/safe-passing-laws');
-		assert.equal(dispatchedBody.recommendations[0].articleId, null);
-		assert.match(dispatchedBody.recommendations[0].subtitle, /Utah \(UT\)/);
+		assert.ok(retainedLearnScope, 'retains Learn dispatch on /learn/safe-passing-laws');
+		assert.deepEqual(forwardedDirectoryBody, {
+			action: 'navigate',
+			question: 'How does New Mexico handle overtaking a bicycle?',
+			categorySlug: 'education',
+			categoryName: 'Education'
+		});
+		const retainedBody = await retainedLearnScope.json();
+		assert.equal(retainedBody.mode, 'learn-library');
+		const nmRec = retainedBody.recommendations.find(
+			(rec) => rec.url === '/learn/safe-passing-laws'
+		);
+		assert.ok(nmRec, 'suggests /learn/safe-passing-laws for New Mexico bicycle overtaking query');
+		assert.equal(nmRec.articleId, null);
+		assert.match(nmRec.subtitle, /Education · New Mexico \(NM\)/);
+		assert.match(nmRec.reason, /66-3-702|66-7-310/);
 
 		const hybrid = await buildHybridArticleCandidates({
 			supabase: createFakeRecommendationSupabase(),
@@ -771,7 +928,7 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		);
 		assert.doesNotMatch(micrositeColoradoText, /passing on the right where permitted/i);
 
-		// 6. Verify New Mexico § 66-7-310 direct official link rendering on both /learn/safe-passing-laws?state=NM and /3feetplease/laws?state=NM#new-mexico
+		// 6. Verify New Mexico §§ 66-7-310, 66-3-702 summary and direct official link rendering on both /learn/safe-passing-laws?state=NM and /3feetplease/laws?state=NM#new-mexico
 		setTestUrl('https://3fp.org/learn/safe-passing-laws?state=NM');
 		const newMexicoDoc = parseDocument(
 			render(SafePassingLawsPage, { props: { data: basePageData } }).body
@@ -783,6 +940,11 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		assert.equal(newMexicoDetails.length, 1);
 		assert.equal(newMexicoDetails[0].attribs.id, 'new-mexico');
 		assert.equal(Object.hasOwn(newMexicoDetails[0].attribs, 'open'), true);
+		const newMexicoText = getElementText(newMexicoDetails[0]);
+		assert.match(newMexicoText, /New Mexico Statutes §§ 66-7-310, 66-3-702/);
+		assert.match(newMexicoText, /66-1-4\.19\(B\)/);
+		assert.match(newMexicoText, /66-3-702/);
+		assert.match(newMexicoText, /66-7-310\(A\)/);
 		const newMexicoSourceLink = findElements(
 			newMexicoDetails[0],
 			(el) =>
@@ -794,6 +956,19 @@ describe('SSR rendering, URL state sync, landmarks, and touch targets on /learn/
 		setTestUrl('https://3fp.org/3feetplease/laws?state=NM#new-mexico');
 		const micrositeNewMexicoDoc = parseDocument(
 			render(MicrositePage, { props: { data: micrositeFixture } }).body
+		);
+		const micrositeNewMexicoEntries = findElements(
+			micrositeNewMexicoDoc,
+			(el) => el.name === 'details' && (el.attribs?.class || '').includes('law-entry')
+		);
+		assert.equal(micrositeNewMexicoEntries.length, 1);
+		assert.match(
+			getElementText(micrositeNewMexicoEntries[0]),
+			/New Mexico Statutes §§ 66-7-310, 66-3-702/
+		);
+		assert.match(
+			getElementText(micrositeNewMexicoEntries[0]),
+			/66-7-310\(A\)[\s\S]*riding a bicycle upon a roadway/i
 		);
 		const micrositeNewMexicoLink = findElements(
 			micrositeNewMexicoDoc,

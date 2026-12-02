@@ -35,6 +35,9 @@ export const SAFE_PASSING_LAWS_CATEGORY_SLUG = 'education';
 export const SAFE_PASSING_LAWS_CATEGORY_NAME = 'Education';
 export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
 
+const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
+	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
@@ -42,7 +45,22 @@ function safeTrim(value) {
 
 export function isStaticLearnCatalogFallbackId(id) {
 	const clean = safeTrim(id);
-	return clean === SAFETY_REPORT_FALLBACK_ID || clean === SAFE_PASSING_LAWS_FALLBACK_ID;
+	return (
+		clean === SAFETY_REPORT_FALLBACK_ID ||
+		clean === SAFE_PASSING_LAWS_FALLBACK_ID ||
+		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(clean)
+	);
+}
+
+/**
+ * Returns true when an article feedback event targets a synthetic static Learn catalog
+ * fallback UUID (such as Safer Cycling, Better Messages or State Safe-Passing Laws)
+ * and must not be inserted into learn_article_feedback_events.
+ * @param {unknown} articleId
+ */
+export function shouldSkipArticleFeedbackInsert(articleId) {
+	const trimmed = safeTrim(articleId);
+	return !trimmed || isStaticLearnCatalogFallbackId(trimmed);
 }
 
 export function isSafetyReportCatalogArticle(article) {
@@ -478,9 +496,9 @@ export function buildSafetyReportCatalogEntry(report = safetyReport) {
 		audience: signals.audience,
 		difficulty_level: signals.difficulty_level,
 		ride_type: signals.ride_type,
-		geo_scope: signals.geo_scope,
-		geo_city: signals.geo_city,
-		geo_state: signals.geo_state,
+		geo_scope: 'global',
+		geo_city: null,
+		geo_state: null,
 		content_type: 'safety',
 		is_evergreen: true,
 		metadata_confidence: 0.95,
@@ -557,6 +575,9 @@ export function mergeSafetyReportIntoCatalog(articles = [], { categorySlug = nul
 			...existing,
 			slug: SAFETY_REPORT_SLUG,
 			content_type: 'safety',
+			geo_scope: 'global',
+			geo_city: null,
+			geo_state: null,
 			summary: existing.summary || card.summary,
 			reader_summary: existing.reader_summary || card.reader_summary,
 			key_takeaways:
@@ -675,8 +696,8 @@ export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
 		difficulty_level: signals.difficulty_level,
 		ride_type: signals.ride_type,
 		geo_scope: 'national',
-		geo_city: '',
-		geo_state: '',
+		geo_city: null,
+		geo_state: null,
 		content_type: 'safety',
 		is_evergreen: true,
 		metadata_confidence: 0.95,
@@ -753,6 +774,9 @@ export function mergeSafePassingLawsIntoCatalog(articles = [], { categorySlug = 
 			...existing,
 			slug: SAFE_PASSING_LAWS_SLUG,
 			content_type: 'safety',
+			geo_scope: 'national',
+			geo_city: null,
+			geo_state: null,
 			summary: existing.summary || card.summary,
 			reader_summary: existing.reader_summary || card.reader_summary,
 			key_takeaways:
@@ -828,7 +852,16 @@ export async function resolveLearnCatalogSyncUserId(supabase, preferredUserId = 
 		.eq('admin', true)
 		.limit(1)
 		.maybeSingle();
-	return adminProfile?.user_id || null;
+	if (adminProfile?.user_id) {
+		return adminProfile.user_id;
+	}
+
+	const { data: anyProfile } = await supabase
+		.from('profiles')
+		.select('user_id')
+		.limit(1)
+		.maybeSingle();
+	return anyProfile?.user_id || null;
 }
 
 /**

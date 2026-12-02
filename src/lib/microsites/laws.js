@@ -405,10 +405,10 @@ const RAW_THREE_FEET_LAWS = [
 		ranking: 44,
 		status: 'no-specific-law',
 		distance: 'Safe distance',
-		statute: 'New Mexico Statutes § 66-7-310',
+		statute: 'New Mexico Statutes §§ 66-7-310, 66-3-702',
 		summary:
-			'New Mexico does not set a specific statewide footage minimum for overtaking cyclists; under N.M. Stat. Ann. § 66-7-310, the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear.',
-		sourceLabel: 'New Mexico Statutes § 66-7-310',
+			'New Mexico has no cyclist-specific statewide passing-footage statute. Under N.M. Stat. Ann. § 66-7-310(A), the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear; while § 66-1-4.19(B) excludes devices moved exclusively by human power from the general definition of “vehicle,” § 66-3-702 grants every person riding a bicycle upon a roadway all of the rights and subjects the rider to all of the duties applicable to the driver of a vehicle (except as to bicycle equipment, maintenance, and operation under §§ 66-3-701 through 66-3-707 and intersection operation under § 66-7-345).',
+		sourceLabel: 'New Mexico Statutes § 66-7-310 (with § 66-3-702)',
 		sourceUrl: 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
 	},
 	{

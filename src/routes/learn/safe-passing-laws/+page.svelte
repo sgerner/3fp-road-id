@@ -2,6 +2,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import { buildShallowReplaceGotoOptions } from '#lib/client/navigationCore.js';
 	import {
@@ -25,6 +26,15 @@
 	import IconX from '@lucide/svelte/icons/x';
 
 	let { data } = $props();
+	const assistantContext = getAssistantContext();
+
+	$effect(() => {
+		return assistantContext.register(() => ({
+			mode: 'learn-library',
+			categorySlug: data?.article?.category_slug || 'education',
+			categoryName: data?.article?.category_name || 'Education'
+		}));
+	});
 
 	const initialUrlState = untrack(() =>
 		parseLawDirectoryUrlState(page.url?.searchParams, page.url?.hash || '', THREE_FEET_LAWS)

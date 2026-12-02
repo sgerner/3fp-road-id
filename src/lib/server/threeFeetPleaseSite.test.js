@@ -215,12 +215,61 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 		);
 	}
 
+	/**
+	 * Evaluates whether a New Mexico entry reviews the general overtaking rule
+	 * (§ 66-7-310(A)) together with § 66-3-702 (extending roadway traffic rights
+	 * and duties to people riding bicycles) and § 66-1-4.19(B) ("vehicle" definition).
+	 *
+	 * @param {Record<string, any>} entry
+	 */
+	function evaluateNewMexicoEntry(entry) {
+		const summary = String(entry.summary ?? '');
+		return {
+			citesPrimaryStatutesAndDirectLink:
+				entry.status === 'no-specific-law' &&
+				entry.distance === 'Safe distance' &&
+				/66-7-310/.test(entry.statute) &&
+				/66-3-702/.test(entry.statute) &&
+				/66-7-310/.test(entry.sourceLabel) &&
+				entry.sourceUrl === 'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310',
+			explainsVehicleDefinitionAndBicycleRightsBridge:
+				/66-1-4\.19\(B\)/.test(summary) &&
+				/moved exclusively by human power/i.test(summary) &&
+				/66-3-702/.test(summary) &&
+				/riding a bicycle upon a roadway/i.test(summary) &&
+				/all of the rights/i.test(summary) &&
+				/all of the duties applicable to the driver of a vehicle/i.test(summary) &&
+				/66-3-701 through 66-3-707/.test(summary) &&
+				/66-7-345/.test(summary),
+			preservesGeneralOvertakingRule:
+				/66-7-310\(A\)/.test(summary) &&
+				/pass to the left[^.;]*at a safe distance/i.test(summary) &&
+				/until safely clear/i.test(summary) &&
+				!/\bthree feet\b|\b3 feet\b|\bfour feet\b/i.test(summary)
+		};
+	}
+
 	const newMexico = resolveLawJurisdiction('NM');
 	assert.ok(newMexico);
-	assert.equal(newMexico.statute, 'New Mexico Statutes § 66-7-310');
-	assert.equal(
-		newMexico.sourceUrl,
-		'https://nmonesource.com/nmos/nmsa/en/item/4422/index.do#!b/66-7-310'
+	assert.deepEqual(evaluateNewMexicoEntry(newMexico), {
+		citesPrimaryStatutesAndDirectLink: true,
+		explainsVehicleDefinitionAndBicycleRightsBridge: true,
+		preservesGeneralOvertakingRule: true
+	});
+
+	// Reject New Mexico summary that cites § 66-7-310 alone without § 66-3-702 and § 66-1-4.19(B)
+	assert.deepEqual(
+		evaluateNewMexicoEntry({
+			...newMexico,
+			statute: 'New Mexico Statutes § 66-7-310',
+			summary:
+				'New Mexico does not set a specific statewide footage minimum for overtaking cyclists; under N.M. Stat. Ann. § 66-7-310, the driver of a vehicle overtaking another vehicle proceeding in the same direction must pass to the left at a safe distance and not return to the right side of the roadway until safely clear.'
+		}),
+		{
+			citesPrimaryStatutesAndDirectLink: false,
+			explainsVehicleDefinitionAndBicycleRightsBridge: false,
+			preservesGeneralOvertakingRule: false
+		}
 	);
 
 	// Verify key statutory fixes uncovered in the 51-jurisdiction primary-source audit

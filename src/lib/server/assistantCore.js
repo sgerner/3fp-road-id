@@ -1,5 +1,6 @@
 import { safeParseJson, isSchemaUnsupportedError } from '#lib/server/aiJson.js';
 import { runBoundedToolLoop } from '#lib/server/ai/toolLoop.js';
+import { shouldSkipArticleFeedbackInsert } from '#lib/server/learnCatalog.js';
 import {
 	buildHybridArticleCandidates,
 	inferArticleIntent,
@@ -1563,15 +1564,18 @@ async function searchGuidesSql(
 			reason = `${safeTrim(article.content_type)} resource for your question.`;
 		}
 
+		const rawArticleId = article.id ? String(article.id) : '';
+		const persistedArticleId = shouldSkipArticleFeedbackInsert(rawArticleId) ? null : rawArticleId;
+
 		recommendations.push({
-			id: article.id ? String(article.id) : null,
+			id: persistedArticleId || (article.slug ? String(article.slug) : null),
 			type: 'article',
 			title: article.title,
 			subtitle: article.category_name || null,
-			summary: article.summary || null,
+			summary: article.summary || article.reader_summary || null,
 			url,
 			reason,
-			articleId: article.id ? String(article.id) : null,
+			articleId: persistedArticleId,
 			chunkId: candidate?.best_chunk_id || null,
 			contentType: article.content_type || null
 		});
@@ -1657,7 +1661,7 @@ function inferDeterministicPlan(messages = []) {
 			searches.push('search_volunteer_events');
 		}
 		if (
-			/\b(guide|guides|article|articles|learn|how\s+to|checklist|laws?|passing\s+law|safety\s+tips)\b/.test(
+			/\b(guide|guides|article|articles|learn|how\s+to|checklists?|templates?|toolkits?|laws?|ordinances?|resolutions?|legislations?|sarah'?s\s+law|passing\s+law|safe\s+passing|passing\s+distance|close[- ]pass(?:es|ing)?|3\s*feet|three\s*feet|crash(?:es)?|collisions?|dooring|door\s+zone|ghost\s+bikes?|victim\s+resources?|safety\s+tips)\b/.test(
 				text
 			)
 		) {
