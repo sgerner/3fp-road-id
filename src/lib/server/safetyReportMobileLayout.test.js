@@ -1308,7 +1308,7 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 		// 4. GlobalAssistant citation click closes modal and moves activeElement to target record instead of body
 		await page.addInitScript(() => {
 			window.localStorage.setItem(
-				'3fp-assistant-chat-guest',
+				'3fp-assistant-chat-guest:safety-report',
 				JSON.stringify([
 					{
 						id: 'welcome',
