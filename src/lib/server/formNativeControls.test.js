@@ -5,11 +5,15 @@ import test from 'node:test';
 import {
 	buildAccountingBucketOptions,
 	computeBoundedImageFrame,
+	getComboboxAriaState,
+	getComboboxStatusMessage,
 	getImageOutputDimensions,
 	IMAGE_FRAME_PRESETS,
 	isImageFramePresetUnlocked,
 	reassignAndOrderLearnArticles,
-	reorderListItem
+	reorderListItem,
+	resolveComboboxBlurCommit,
+	shouldCloseComboboxOnFocusOut
 } from '#lib/ui/formControlHelpers.js';
 
 function collectFiles(dir, suffix = '') {
@@ -357,7 +361,8 @@ test('repository removes svelte-dnd-action, setPointerCapture drag handlers, and
 
 	for (const sharedControl of [
 		'src/lib/components/ui/PositionAssignmentBar.svelte',
-		'src/lib/components/ui/SliderImageFramer.svelte'
+		'src/lib/components/ui/SliderImageFramer.svelte',
+		'src/lib/components/ui/SearchableSelect.svelte'
 	]) {
 		const markup = readFileSync(sharedControl, 'utf8');
 		assert.ok(
@@ -369,4 +374,191 @@ test('repository removes svelte-dnd-action, setPointerCapture drag handlers, and
 			`Expected ${sharedControl} to have zero backdrop-blur classes`
 		);
 	}
+});
+
+test('shared combobox helpers gate ARIA attributes, format external status messages, commit highlighted options, and detect external focusout', () => {
+	// Closed state omits aria-controls and sets aria-expanded=false
+	assert.deepEqual(
+		getComboboxAriaState({
+			open: false,
+			optionCount: 12,
+			listboxId: 'host-listbox',
+			activeOptionId: 'host-option-1'
+		}),
+		{
+			hasOptions: true,
+			isListboxOpen: false,
+			ariaExpanded: false,
+			ariaControls: undefined,
+			ariaActiveDescendant: undefined,
+			showEmptyStatus: false
+		}
+	);
+
+	// Empty open state ('zzzz') omits aria-controls, sets aria-expanded=false, and enables external status
+	assert.deepEqual(
+		getComboboxAriaState({
+			open: true,
+			optionCount: 0,
+			listboxId: 'host-listbox',
+			activeOptionId: 'host-option-1'
+		}),
+		{
+			hasOptions: false,
+			isListboxOpen: false,
+			ariaExpanded: false,
+			ariaControls: undefined,
+			ariaActiveDescendant: undefined,
+			showEmptyStatus: true
+		}
+	);
+
+	// Open populated state exposes listboxId and activeOptionId
+	assert.deepEqual(
+		getComboboxAriaState({
+			open: true,
+			optionCount: 4,
+			listboxId: 'state-listbox',
+			activeOptionId: 'state-option-NJ'
+		}),
+		{
+			hasOptions: true,
+			isListboxOpen: true,
+			ariaExpanded: true,
+			ariaControls: 'state-listbox',
+			ariaActiveDescendant: 'state-option-NJ',
+			showEmptyStatus: false
+		}
+	);
+
+	assert.equal(
+		getComboboxStatusMessage({
+			open: false,
+			optionCount: 0,
+			emptyMessage: 'No matching US states found.'
+		}),
+		''
+	);
+	assert.equal(
+		getComboboxStatusMessage({
+			open: true,
+			optionCount: 0,
+			emptyMessage: 'No matching US states found.'
+		}),
+		'No matching US states found.'
+	);
+	assert.equal(
+		getComboboxStatusMessage({
+			open: true,
+			optionCount: 60,
+			emptyMessage: 'None',
+			matchCountMessage: 'Showing 60 of 120 matching (120 total)'
+		}),
+		'Showing 60 of 120 matching (120 total)'
+	);
+
+	// Highlighted keyboard selection commits on Tab/blur
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'OR',
+			inputValue: 'or',
+			allowedValues: ['OR', 'CA', 'CO']
+		}),
+		'OR'
+	);
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'CO',
+			hasExplicitHighlight: true,
+			inputValue: 'or',
+			allowedValues: ['OR', 'CA', 'CO']
+		}),
+		'CO'
+	);
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'NJ',
+			hasExplicitHighlight: true,
+			inputValue: 'new',
+			allowedValues: ['NH', 'NJ', 'NM', 'NY']
+		}),
+		'NJ'
+	);
+	// Unmatched query ('zzzz') never commits a stale highlighted value
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'OR',
+			inputValue: 'zzzz',
+			allowedValues: [],
+			resolveInputValue: () => ''
+		}),
+		''
+	);
+	// Untouched empty input does not falsely commit first item unless arrow keys were used
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'AL',
+			hasExplicitHighlight: false,
+			inputValue: '',
+			allowedValues: ['AL', 'AK']
+		}),
+		''
+	);
+	assert.equal(
+		resolveComboboxBlurCommit({
+			isOpen: true,
+			highlightedValue: 'AL',
+			hasExplicitHighlight: true,
+			inputValue: '',
+			allowedValues: ['AL', 'AK']
+		}),
+		'AL'
+	);
+
+	const insideNode = { id: 'inside' };
+	const outsideNode = { id: 'outside' };
+	const mockContainer = {
+		contains: (target) => target === insideNode
+	};
+	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, insideNode), false);
+	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, outsideNode), true);
+	assert.equal(shouldCloseComboboxOnFocusOut(mockContainer, null), false);
+});
+
+test('HostOrganizationSelector names its listbox, excludes options from Tab order, gates aria-controls, and keeps status outside role="listbox"', () => {
+	const hostMarkup = readFileSync(
+		'src/lib/components/groups/HostOrganizationSelector.svelte',
+		'utf8'
+	);
+
+	assert.match(hostMarkup, /<label[^>]*\bid="\{inputId\}-label"[^>]*\bfor=\{inputId\}/);
+	assert.match(hostMarkup, /aria-expanded=\{comboboxAria\.ariaExpanded\}/);
+	assert.match(hostMarkup, /aria-controls=\{comboboxAria\.ariaControls\}/);
+	assert.match(hostMarkup, /\{#if comboboxAria\.isListboxOpen\}/);
+	assert.match(
+		hostMarkup,
+		/<div[\s\S]*?\bid=\{listboxId\}[\s\S]*?\brole="listbox"[\s\S]*?\baria-labelledby="\{inputId\}-label"/
+	);
+	assert.match(hostMarkup, /role="option"[\s\S]*?tabindex="-1"/);
+	assert.doesNotMatch(
+		hostMarkup,
+		/<button[^>]*tabindex="-1"[^>]*aria-label="(?:Clear search query|Toggle organization directory)"/
+	);
+	assert.match(hostMarkup, /onfocusout=\{handleComboboxFocusOut\}/);
+	assert.match(hostMarkup, /event\.key === 'Tab'/);
+
+	// Extract the <div id={listboxId} role="listbox"> block and verify no non-option divs live inside it
+	const listboxStart = hostMarkup.indexOf('role="listbox"');
+	const eachCloseIdx = hostMarkup.indexOf('{/each}', listboxStart);
+	const listboxCloseIdx = hostMarkup.indexOf('</div>', eachCloseIdx);
+	const listboxBody = hostMarkup.slice(listboxStart, listboxCloseIdx);
+	assert.ok(!listboxBody.includes('No organizations match'), 'Empty state must not sit in listbox');
+	assert.ok(!listboxBody.includes('hostMatchCountMessage'), 'Match count must not sit in listbox');
+	assert.ok(!listboxBody.includes('role="status"'), 'Status region must be outside listbox');
+	assert.match(hostMarkup.slice(listboxCloseIdx), /role="status"[\s\S]*?aria-live="polite"/);
 });
