@@ -267,6 +267,98 @@ begin
 	end if;
 end $$;
 
+-- 4. Verify persisted revision increments monotonically across repeated statuses and revokes public execute
+reset role;
+select set_config('request.jwt.claim.sub', '', true);
+do $$
+declare
+	rev_after_insert bigint;
+	rev_after_waitlist bigint;
+	rev_after_reapprove bigint;
+	stale_updated_count integer;
+	leaked_grantee text;
+begin
+	insert into public.volunteer_signups (
+		id,
+		event_id,
+		opportunity_id,
+		volunteer_name,
+		volunteer_email,
+		signed_waiver,
+		source
+	) values (
+		'00000000-0000-4000-8000-000000009503',
+		'00000000-0000-4000-8000-000000009101',
+		'00000000-0000-4000-8000-000000009201',
+		'Priya Nair',
+		'priya-revision@example.com',
+		true,
+		'host-added'
+	);
+
+	insert into public.volunteer_signup_shifts (
+		id,
+		signup_id,
+		shift_id,
+		status,
+		revision
+	) values (
+		'00000000-0000-4000-8000-000000009603',
+		'00000000-0000-4000-8000-000000009503',
+		'00000000-0000-4000-8000-000000009301',
+		'approved',
+		99
+	)
+	returning revision into rev_after_insert;
+
+	if rev_after_insert <> 1 then
+		raise exception 'Expected inserted volunteer_signup_shifts.revision to normalize to 1, got %', rev_after_insert;
+	end if;
+
+	update public.volunteer_signup_shifts
+	set status = 'waitlisted', revision = 1
+	where id = '00000000-0000-4000-8000-000000009603'
+	returning revision into rev_after_waitlist;
+
+	if rev_after_waitlist <> 2 then
+		raise exception 'Expected waitlisted mutation to advance revision to 2, got %', rev_after_waitlist;
+	end if;
+
+	update public.volunteer_signup_shifts
+	set status = 'approved', revision = 1
+	where id = '00000000-0000-4000-8000-000000009603'
+	returning revision into rev_after_reapprove;
+
+	if rev_after_reapprove <> 3 then
+		raise exception 'Expected re-approved mutation to advance revision to 3, got %', rev_after_reapprove;
+	end if;
+
+	update public.volunteer_signup_shifts
+	set status = 'declined'
+	where id = '00000000-0000-4000-8000-000000009603'
+		and revision = 1
+		and status = 'approved'
+		and shift_id = '00000000-0000-4000-8000-000000009301';
+	get diagnostics stale_updated_count = row_count;
+
+	if stale_updated_count <> 0 then
+		raise exception 'Expected stale revision=1 CAS update across approved -> waitlisted -> approved to match 0 rows, got %', stale_updated_count;
+	end if;
+
+	select acl.grantee::regrole::text
+	into leaked_grantee
+	from pg_proc proc,
+		aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) as acl
+	where proc.oid = 'public.bump_volunteer_signup_shift_revision()'::regprocedure
+		and acl.privilege_type = 'EXECUTE'
+		and acl.grantee not in (proc.proowner, 'postgres'::regrole, 'supabase_admin'::regrole)
+	limit 1;
+
+	if leaked_grantee is not null then
+		raise exception 'Unexpected EXECUTE privilege on bump_volunteer_signup_shift_revision for %', leaked_grantee;
+	end if;
+end $$;
+
 rollback;
 select 'ok';
 `;

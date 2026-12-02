@@ -632,11 +632,33 @@ test('canonical microsite slugs, matching-slug groups, and host-mounted custom d
 			supabaseClient
 		})
 	);
+	assert.equal(customDomainHome.isHostMounted, true);
+	assert.equal(customDomainHome.resolvedMicrositeSlug, 'biketempe');
+	assert.equal(customDomainHome.site.isHostMounted, true);
 	assert.equal(customDomainHome.site.basePath, '');
 	const hostFollowAction = customDomainHome.site.actions.find(
 		(/** @type {any} */ action) => action.label === 'Follow'
 	);
 	assert.equal(hostFollowAction?.href, '/join');
+
+	const unregisteredIpv6Preview = await loadMicrositeLayout(
+		/** @type {any} */ ({
+			params: { siteSlug: 'biketempe' },
+			fetch: fetchStub,
+			url: new URL('http://[::1]:5173/biketempe/assets'),
+			locals: {},
+			setHeaders: () => {},
+			supabaseClient
+		})
+	);
+	assert.equal(unregisteredIpv6Preview.isHostMounted, false);
+	assert.equal(unregisteredIpv6Preview.resolvedMicrositeSlug, null);
+	assert.equal(unregisteredIpv6Preview.site.isHostMounted, false);
+	assert.equal(unregisteredIpv6Preview.site.basePath, '/biketempe');
+	const previewFollowAction = unregisteredIpv6Preview.site.actions.find(
+		(/** @type {any} */ action) => action.label === 'Follow'
+	);
+	assert.equal(previewFollowAction?.href, '/biketempe/join');
 
 	// Verify micrositePageCacheKey isolates isHostMounted on identical origin + pathname
 	const hostMountedSameOrigin = await loadGroupMicrosite({

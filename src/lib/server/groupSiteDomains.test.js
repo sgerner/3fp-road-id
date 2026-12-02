@@ -4211,7 +4211,7 @@ test(
 			assert.ok(domainSchemaStart > 0, 'located group_site_domains DDL in baseline schema');
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -4993,7 +4993,7 @@ test(
 			assert.ok(domainSchemaStart > 0);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6161,7 +6161,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6554,7 +6554,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6947,7 +6947,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -7026,7 +7026,7 @@ test(
 				`
 			);
 
-			// 1. Fail-closed SQL migration check: running 20261202082000 BEFORE reconciling live Stripe pointers
+			// 1. Fail-closed SQL migration check: running 20261202162500 BEFORE reconciling live Stripe pointers
 			// raises an exception and leaves all rows untouched (zero uncancelled live Stripe objects demoted).
 			assert.throws(
 				() => runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql),
@@ -7374,7 +7374,7 @@ test(
 			assert.ok(expiredSessionIds.includes('cs_late_demoted'));
 
 			// Once pi_inflight_proc finishes processing -> canceled on Stripe, only <= 1 open row per (group, domain) remains,
-			// so migration 20261202082000 now applies cleanly!
+			// so migration 20261202162500 now applies cleanly!
 			stripePis.pi_inflight_proc.status = 'canceled';
 			runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql);
 
@@ -7879,7 +7879,7 @@ test('rollout verification CLI: redacts credentials, refuses live keys or remote
 
 	assert.equal(
 		DOMAIN_ADMISSION_MIGRATION_FILE,
-		'20261202082000_admit_group_site_domain_checkout.sql'
+		'20261202162500_admit_group_site_domain_checkout.sql'
 	);
 
 	// 1. Redaction and safety refusals (constructed without secret-like literals).
@@ -8668,7 +8668,7 @@ test(
 				);
 				const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 				const admissionSql = fs.readFileSync(
-					'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+					'supabase/migrations/20261202162500_admit_group_site_domain_checkout.sql',
 					'utf8'
 				);
 				runPgSqlSync(

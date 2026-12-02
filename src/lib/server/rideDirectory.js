@@ -418,6 +418,7 @@ export async function queryPublishedUpcomingRides(
 		return query
 			.order('starts_at', { referencedTable: 'upcoming_occurrences', ascending: true })
 			.limit(1, { referencedTable: 'upcoming_occurrences' })
+			.order('next_occurrence_start', { ascending: true, nullsFirst: true })
 			.order('id', { ascending: true })
 			.range(from, to);
 	}
@@ -565,3 +566,15 @@ export async function queryPublishedUpcomingRides(
 		}
 	};
 }
+
+export { buildSelectColumns, resolveDifficultyLevelIds, resolveSearchRelatedFilters };
+export {
+	CALENDAR_OCCURRENCES_PAGE_SIZE,
+	CANONICAL_RIDE_DIFFICULTY_LEVELS,
+	RIDE_DIRECTORY_PAGE_SIZE,
+	containsRideWholeWord,
+	extractRideCityText,
+	extractRideRegionText,
+	matchesRideLocationFilters,
+	queryRideDirectoryPage
+} from './rideDirectoryPage.js';

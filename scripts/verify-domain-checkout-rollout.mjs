@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import Stripe from 'stripe';
 
 export const DOMAIN_ADMISSION_MIGRATION_FILE =
-	'20261202082000_admit_group_site_domain_checkout.sql';
+	'20261202162500_admit_group_site_domain_checkout.sql';
 
 const PREFLIGHT_READ_ONLY_SQL = `
 BEGIN TRANSACTION READ ONLY;
@@ -602,7 +602,7 @@ function createInstrumentedStripeClient(rawStripe, { stripStripeAccountHeader = 
 
 /**
  * Runs the read-only `ranked_open` preflight selection against `databaseUrl` immediately
- * before applying migration `20261202082000_admit_group_site_domain_checkout.sql`.
+ * before applying migration `20261202162500_admit_group_site_domain_checkout.sql`.
  *
  * @param {{ databaseUrl: string }} options
  */
@@ -1173,7 +1173,7 @@ export function parseVerifyRolloutArgs(argv, env = process.env) {
 
 	if (!mode) {
 		throw new Error(
-			'Specify either --preflight (read-only production/staging check before applying 20261202082000) or --verify-recovery (test-mode Stripe/Vercel recovery verification).'
+			'Specify either --preflight (read-only production/staging check before applying 20261202162500) or --verify-recovery (test-mode Stripe/Vercel recovery verification).'
 		);
 	}
 
