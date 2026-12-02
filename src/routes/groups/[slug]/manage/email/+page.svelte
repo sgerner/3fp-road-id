@@ -29,6 +29,9 @@
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import RovingTab from '#lib/components/ui/RovingTab.svelte';
+	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
+	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import {
 		deriveDomainReturnBanner,
 		filterVisibleDomainOrders,
@@ -122,6 +125,7 @@
 		{ id: 'subscribers', label: 'Subscribers', hint: 'Welcome delivery', icon: IconUsers },
 		{ id: 'senders', label: 'Sender setup', hint: 'Domains and DNS', icon: IconSettings }
 	];
+	const viewIds = views.map((/** @type {any} */ view) => String(view.id));
 	/** @type {any} */
 	const audienceOptions = [
 		{ id: 'active', label: 'Current members' },
@@ -258,23 +262,6 @@
 	function selectView(view) {
 		activeView = view;
 		void replaceShallowQueryParam('view', view);
-	}
-
-	/**
-	 * @param {any} event
-	 * @param {any} index
-	 */
-	function handleViewKeydown(event, index) {
-		if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-		event.preventDefault();
-		const nextIndex =
-			event.key === 'Home'
-				? 0
-				: event.key === 'End'
-					? views.length - 1
-					: (index + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length;
-		selectView(views[nextIndex].id);
-		document.getElementById(`email-view-${views[nextIndex].id}`)?.focus();
 	}
 
 	function clearMessages() {
@@ -794,701 +781,697 @@
 		</div>{/if}
 
 	<nav class="card preset-outlined-surface-200-800 p-1.5" aria-label="Newsletter workspace">
-		<div class="grid grid-cols-2 gap-1 sm:grid-cols-5" role="tablist">
-			{#each views as view, index}
+		<RovingTabList
+			ariaLabel="Newsletter workspace views"
+			value={activeView}
+			values={viewIds}
+			onSelect={selectView}
+			class="grid grid-cols-2 gap-1 sm:grid-cols-5"
+		>
+			{#each views as view}
 				{@const ViewIcon = view.icon}
-				<button
+				<RovingTab
 					class="btn btn-sm min-h-12 min-w-0 justify-center px-2 sm:px-3 {activeView === view.id
 						? 'preset-filled-primary-500'
 						: 'preset-tonal-surface'}"
-					type="button"
-					role="tab"
 					id={`email-view-${view.id}`}
-					aria-controls={`email-panel-${view.id}`}
-					aria-selected={activeView === view.id}
-					tabindex={activeView === view.id ? 0 : -1}
+					panelId={`email-panel-${view.id}`}
+					value={view.id}
 					title={view.hint}
-					onkeydown={(event) => handleViewKeydown(event, index)}
-					onclick={() => selectView(view.id)}
-					><ViewIcon class="h-4 w-4 shrink-0" /> <span class="truncate">{view.label}</span></button
+					><ViewIcon class="h-4 w-4 shrink-0" />
+					<span class="truncate">{view.label}</span></RovingTab
 				>
 			{/each}
-		</div>
+		</RovingTabList>
 	</nav>
 
-	{#if activeView === 'compose'}
-		<div
-			class="grid gap-4"
-			id="email-panel-compose"
-			role="tabpanel"
-			aria-labelledby="email-view-compose"
-		>
-			{#if verifiedSenderCount === 0}
-				<div class="card preset-tonal-warning p-4">
-					<ManageCardHeader
-						as="div"
-						title="One setup step before you can send"
-						titleClass="font-semibold"
-						subtitle="Design your email now, then verify a sender address when you are ready."
-					>
-						{#snippet actions()}
-							<button
-								class="btn preset-filled-warning-500"
-								type="button"
-								onclick={() => selectView('senders')}
-								><IconSettings class="h-4 w-4" /> Set up sender</button
-							>
-						{/snippet}
-					</ManageCardHeader>
-				</div>
-			{/if}
-
-			<div class="card preset-tonal-surface grid gap-5 p-4 sm:p-5">
-				<div>
-					<p class="h4">Start with the job</p>
-					<p class="text-sm opacity-65">Pick the closest goal. You can change every word.</p>
-				</div>
-				<div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
-					{#each EMAIL_PURPOSES as purpose}
+	<TabPanelShell
+		class="grid gap-4"
+		panelId="email-panel-compose"
+		tabId="email-view-compose"
+		active={activeView === 'compose'}
+	>
+		{#if verifiedSenderCount === 0}
+			<div class="card preset-tonal-warning p-4">
+				<ManageCardHeader
+					as="div"
+					title="One setup step before you can send"
+					titleClass="font-semibold"
+					subtitle="Design your email now, then verify a sender address when you are ready."
+				>
+					{#snippet actions()}
 						<button
-							class="card cursor-pointer p-3 text-left {draft.purpose === purpose.id
-								? 'preset-filled-primary-500'
-								: 'preset-tonal-surface hover:preset-tonal-primary'}"
+							class="btn preset-filled-warning-500"
 							type="button"
-							aria-pressed={draft.purpose === purpose.id}
-							onclick={() => applyPurpose(purpose.id)}
+							onclick={() => selectView('senders')}
+							><IconSettings class="h-4 w-4" /> Set up sender</button
 						>
-							<span class="block font-semibold">{purpose.label}</span><span
-								class="mt-1 block text-xs opacity-65">{purpose.description}</span
-							>
-						</button>
-					{/each}
-				</div>
+					{/snippet}
+				</ManageCardHeader>
+			</div>
+		{/if}
 
-				<div class="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-					<div class="grid gap-3 sm:grid-cols-2">
-						<label class="label sm:col-span-2"
-							><span>Subject line <span class="opacity-50">{draft.subject.length}/300</span></span
-							><input
-								class="input"
-								bind:value={draft.subject}
-								maxlength="300"
-								placeholder="A useful reason to open"
-							/></label
+		<div class="card preset-tonal-surface grid gap-5 p-4 sm:p-5">
+			<div>
+				<p class="h4">Start with the job</p>
+				<p class="text-sm opacity-65">Pick the closest goal. You can change every word.</p>
+			</div>
+			<div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+				{#each EMAIL_PURPOSES as purpose}
+					<button
+						class="card cursor-pointer p-3 text-left {draft.purpose === purpose.id
+							? 'preset-filled-primary-500'
+							: 'preset-tonal-surface hover:preset-tonal-primary'}"
+						type="button"
+						aria-pressed={draft.purpose === purpose.id}
+						onclick={() => applyPurpose(purpose.id)}
+					>
+						<span class="block font-semibold">{purpose.label}</span><span
+							class="mt-1 block text-xs opacity-65">{purpose.description}</span
 						>
-						<label class="label"
-							><span>Campaign name</span><input
-								class="input"
-								bind:value={draft.campaignName}
-								maxlength="120"
-							/></label
-						>
-						<label class="label"
-							><span>Inbox preview</span><input
-								class="input"
-								bind:value={draft.preheader}
-								maxlength="180"
-								placeholder="Complete the thought"
-							/></label
-						>
-					</div>
-					<div class="grid gap-3">
-						<div>
-							<p class="text-sm font-semibold">Send to</p>
-							<ManageActionRow class="mt-2">
-								{#each audienceOptions as option}
-									<label
-										class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
-											? 'preset-filled-primary-500'
-											: 'preset-tonal-surface'}"
-									>
-										<input
-											class="sr-only"
-											type="checkbox"
-											checked={draft.audienceStatuses.includes(option.id)}
-											onchange={(event) => toggleAudience(option.id, event.currentTarget.checked)}
-										/>
-										{option.label} · {data.audienceSummary?.[option.id] || 0}
-									</label>
-								{/each}
+					</button>
+				{/each}
+			</div>
+
+			<div class="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+				<div class="grid gap-3 sm:grid-cols-2">
+					<label class="label sm:col-span-2"
+						><span>Subject line <span class="opacity-50">{draft.subject.length}/300</span></span
+						><input
+							class="input"
+							bind:value={draft.subject}
+							maxlength="300"
+							placeholder="A useful reason to open"
+						/></label
+					>
+					<label class="label"
+						><span>Campaign name</span><input
+							class="input"
+							bind:value={draft.campaignName}
+							maxlength="120"
+						/></label
+					>
+					<label class="label"
+						><span>Inbox preview</span><input
+							class="input"
+							bind:value={draft.preheader}
+							maxlength="180"
+							placeholder="Complete the thought"
+						/></label
+					>
+				</div>
+				<div class="grid gap-3">
+					<div>
+						<p class="text-sm font-semibold">Send to</p>
+						<ManageActionRow class="mt-2">
+							{#each audienceOptions as option}
 								<label
-									class="btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
+									class="btn btn-sm cursor-pointer {draft.audienceStatuses.includes(option.id)
 										? 'preset-filled-primary-500'
 										: 'preset-tonal-surface'}"
 								>
 									<input
 										class="sr-only"
 										type="checkbox"
-										bind:checked={draft.includeNewsletterSubscribers}
+										checked={draft.audienceStatuses.includes(option.id)}
+										onchange={(event) => toggleAudience(option.id, event.currentTarget.checked)}
 									/>
-									Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
+									{option.label} · {data.audienceSummary?.[option.id] || 0}
 								</label>
-							</ManageActionRow>
-							<p class="mt-2 text-xs opacity-60">
-								{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people
-								on more than one list receive one email
-							</p>
-						</div>
-						<label class="label"
-							><span>From</span><select class="select" bind:value={draft.senderDomainId}
-								><option value="">Choose a verified sender</option
-								>{#each senderDomains.filter((row) => row.ses_verified_for_sending) as sender}<option
-										value={sender.id}>{sender.from_email_address}</option
-									>{/each}</select
-							></label
-						>
-					</div>
-				</div>
-
-				<div class="preset-divider-top pt-4">
-					<div class="mb-3 flex items-center gap-2">
-						<IconPalette class="h-4 w-4" />
-						<p class="text-sm font-semibold">Email colors</p>
-					</div>
-					<div class="flex flex-wrap gap-2">
-						{#each EMAIL_BRAND_PRESETS as preset}
-							<button
-								class="btn btn-sm {draft.brandPresetId === preset.id
+							{/each}
+							<label
+								class="btn btn-sm cursor-pointer {draft.includeNewsletterSubscribers
 									? 'preset-filled-primary-500'
 									: 'preset-tonal-surface'}"
-								type="button"
-								aria-pressed={draft.brandPresetId === preset.id}
-								onclick={() => applyBrand(preset)}
 							>
-								<span class="h-3 w-3 rounded-full" style:background={preset.primaryColor}
-								></span>{preset.label}
-							</button>
-						{/each}
+								<input
+									class="sr-only"
+									type="checkbox"
+									bind:checked={draft.includeNewsletterSubscribers}
+								/>
+								Newsletter subscribers · {data.audienceSummary?.newsletter || 0}
+							</label>
+						</ManageActionRow>
+						<p class="mt-2 text-xs opacity-60">
+							{selectedAudienceCount.toLocaleString()} selected · maximum 2,000 per campaign · people
+							on more than one list receive one email
+						</p>
 					</div>
+					<label class="label"
+						><span>From</span><select class="select" bind:value={draft.senderDomainId}
+							><option value="">Choose a verified sender</option
+							>{#each senderDomains.filter((row) => row.ses_verified_for_sending) as sender}<option
+									value={sender.id}>{sender.from_email_address}</option
+								>{/each}</select
+						></label
+					>
 				</div>
 			</div>
 
-			<div class="card preset-outlined-surface-200-800 overflow-hidden">
-				{#key canvasKey}<GroupEmailCanvas
-						blocks={draft.blocks}
-						brand={draft.brand}
-						groupName={group.name}
-						defaultActionUrl={editorGroup.website_url}
-						onchange={(blocks) => (draft.blocks = blocks)}
-					/>{/key}
-			</div>
-			<div class="card preset-tonal-surface sticky bottom-3 z-20 p-3 shadow-xl">
-				<ManageActionRow>
-					{#snippet lead()}
-						<p class="m-0 text-sm font-semibold">
-							{dirty ? 'Unsaved changes' : currentCampaignId ? 'Draft saved' : 'New email'}
-						</p>
-						<p class="m-0 text-xs opacity-60">
-							{draft.blocks.length} blocks · {selectedAudienceCount.toLocaleString()} recipients
-						</p>
-					{/snippet}
-					<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
-						><IconSave class="h-4 w-4" /> Save</button
-					>
-					<button
-						class="btn preset-filled-primary-500"
-						type="button"
-						onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
-					>
-				</ManageActionRow>
-			</div>
-		</div>
-	{:else if activeView === 'review'}
-		<div
-			class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]"
-			id="email-panel-review"
-			role="tabpanel"
-			aria-labelledby="email-view-review"
-		>
-			<div class="card preset-tonal-surface overflow-hidden">
-				<div class="preset-divider-bottom grid gap-1 p-4">
-					<p class="text-xs opacity-60">
-						From: {selectedSender?.from_email_address || 'Choose a sender'}
-					</p>
-					<p class="font-semibold">{draft.subject || 'Your subject line'}</p>
-					<p class="text-sm opacity-60">
-						{draft.preheader || 'Your inbox preview will appear here.'}
-					</p>
+			<div class="preset-divider-top pt-4">
+				<div class="mb-3 flex items-center gap-2">
+					<IconPalette class="h-4 w-4" />
+					<p class="text-sm font-semibold">Email colors</p>
 				</div>
-				<iframe class="min-h-[48rem] w-full" title="Email preview" sandbox="" srcdoc={previewHtml}
-				></iframe>
-			</div>
-			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-send-review-title">
-				<div class="card preset-tonal-surface p-4">
-					<ManageCardHeader
-						as="div"
-						titleId="email-send-review-title"
-						title="Send review"
-						titleClass="font-semibold"
-						subtitle="Only real blockers stop a send."
-						class="mb-4"
-					>
-						{#snippet actions()}
-							<span
-								class="badge {blockingIssues.length
-									? 'preset-tonal-warning'
-									: 'preset-tonal-success'}">{readyCount}/{readiness.length}</span
-							>
-						{/snippet}
-					</ManageCardHeader>
-					<div class="grid gap-2">
-						{#each readiness as check}<div
-								class="{check.ready
-									? 'preset-tonal-success'
-									: check.blocking
-										? 'preset-tonal-error'
-										: 'preset-tonal-warning'} flex items-start gap-2 p-3 text-sm"
-							>
-								{#if check.ready}<IconCheck
-										class="mt-0.5 h-4 w-4 shrink-0"
-									/>{:else}<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" />{/if}<span
-									>{check.label}</span
-								>
-							</div>{/each}
-					</div>
-				</div>
-				<div class="card preset-tonal-primary grid gap-3 p-4">
-					<div>
-						<p class="font-semibold">Send later</p>
-						<p class="text-xs opacity-65">Times use this device’s timezone.</p>
-					</div>
-					<label class="label">
-						<span>Send date and time</span>
-						<input class="input" type="datetime-local" bind:value={scheduleAt} />
-					</label>
-					<button
-						class="btn preset-filled-primary-500"
-						type="button"
-						onclick={scheduleSend}
-						disabled={busy || blockingIssues.length > 0}
-						><IconCalendarClock class="h-4 w-4" /> Schedule email</button
-					>
-				</div>
-				<button
-					class="btn preset-filled-primary-500 min-h-12"
-					type="button"
-					onclick={sendNow}
-					disabled={busy || blockingIssues.length > 0}
-					><IconSend class="h-4 w-4" /> Send now to {selectedAudienceCount.toLocaleString()}</button
-				>
-				<button class="btn preset-tonal-surface" type="button" onclick={() => selectView('compose')}
-					>Back to design</button
-				>
-			</LandmarkAside>
-		</div>
-	{:else if activeView === 'campaigns'}
-		<div
-			class="grid gap-4"
-			id="email-panel-campaigns"
-			role="tabpanel"
-			aria-labelledby="email-view-campaigns"
-		>
-			<div class="card preset-tonal-surface p-4">
-				<ManageCardHeader
-					title="Campaign library"
-					titleClass="h4"
-					subtitle="Drafts can be reopened. Sent or scheduled emails are duplicated before editing."
-				>
-					{#snippet actions()}
-						<button class="btn preset-tonal-surface" type="button" onclick={refreshHistory}
-							><IconRefresh class="h-4 w-4" /> Refresh</button
-						><button
-							class="btn preset-filled-primary-500"
+				<div class="flex flex-wrap gap-2">
+					{#each EMAIL_BRAND_PRESETS as preset}
+						<button
+							class="btn btn-sm {draft.brandPresetId === preset.id
+								? 'preset-filled-primary-500'
+								: 'preset-tonal-surface'}"
 							type="button"
-							onclick={() => startNewDraft()}><IconMail class="h-4 w-4" /> New email</button
+							aria-pressed={draft.brandPresetId === preset.id}
+							onclick={() => applyBrand(preset)}
 						>
-					{/snippet}
-				</ManageCardHeader>
-			</div>
-			{#if emailHistory.length === 0}<div
-					class="card preset-tonal-surface grid min-h-64 place-items-center p-8 text-center"
-				>
-					<div>
-						<IconClock class="mx-auto h-8 w-8 opacity-50" />
-						<p class="mt-3 font-semibold">No campaigns yet</p>
-						<p class="text-sm opacity-60">Your first saved draft will appear here.</p>
-					</div>
-				</div>{:else}<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-					{#each emailHistory as campaign}<article
-							class="card preset-tonal-surface grid content-start gap-4 p-4"
-						>
-							<ManageCardHeader
-								as="div"
-								title={campaign.campaign_name || campaign.subject_template}
-								titleClass="font-semibold"
-								align="start"
-							>
-								{#snippet badges()}
-									<span
-										class="badge {campaign.status === 'sent'
-											? 'preset-tonal-success'
-											: campaign.status === 'failed' || campaign.status === 'partially_failed'
-												? 'preset-tonal-error'
-												: campaign.status === 'scheduled'
-													? 'preset-tonal-warning'
-													: 'preset-tonal-surface'}">{campaign.status.replace('_', ' ')}</span
-									>
-								{/snippet}
-								<p class="m-0 mt-1 line-clamp-2 text-sm opacity-65">{campaign.subject_template}</p>
-							</ManageCardHeader>
-							<div class="grid grid-cols-2 gap-2 text-xs opacity-65">
-								<span>Created {formatDate(campaign.created_at)}</span><span
-									>{campaign.sent_count || 0} sent</span
-								>{#if campaign.scheduled_at}<span class="col-span-2"
-										>Scheduled {formatDate(campaign.scheduled_at)}</span
-									>{/if}
-							</div>
-							<ManageActionRow>
-								{#if campaign.status === 'draft'}<button
-										class="btn btn-sm preset-filled-primary-500 grow basis-auto"
-										type="button"
-										onclick={() => loadCampaign(campaign)}>Continue editing</button
-									>{/if}<button
-									class="btn btn-sm preset-tonal-surface grow basis-auto"
-									type="button"
-									onclick={() => duplicateCampaign(campaign)}
-									><IconCopy class="h-4 w-4" /> Duplicate</button
-								>
-							</ManageActionRow>
-						</article>{/each}
-				</div>{/if}
-		</div>
-	{:else if activeView === 'subscribers'}
-		<div
-			class="grid gap-4"
-			id="email-panel-subscribers"
-			role="tabpanel"
-			aria-labelledby="email-view-subscribers"
-		>
-			<div class="card preset-tonal-surface grid gap-3 p-4 sm:p-5">
-				<ManageCardHeader
-					title="Subscriber welcome delivery"
-					titleClass="h4"
-					subtitle="Failed welcomes stay here without blocking signup. Retrying only sends to subscribers who are still opted in, and a successful retry is marked sent."
-					align="start"
-				>
-					{#snippet actions()}
-						<button class="btn preset-tonal-surface" type="button" onclick={refreshWelcomeFailures}>
-							<IconRefresh class="h-4 w-4" /> Refresh
+							<span class="h-3 w-3 rounded-full" style:background={preset.primaryColor}
+							></span>{preset.label}
 						</button>
-					{/snippet}
-				</ManageCardHeader>
-				{#if welcomeNotice}<div class="preset-tonal-success p-3 text-sm" role="status">
-						{welcomeNotice}
-					</div>{/if}
-				{#if welcomeError}<div class="preset-tonal-error p-3 text-sm" role="alert">
-						{welcomeError}
-					</div>{/if}
-			</div>
-
-			{#if welcomeFailures.length === 0}
-				<div class="card preset-tonal-surface grid min-h-48 place-items-center p-8 text-center">
-					<div>
-						<IconCheck class="mx-auto h-8 w-8 opacity-50" />
-						<p class="mt-3 font-semibold">No welcome deliveries need attention</p>
-						<p class="text-sm opacity-60">
-							New subscriber welcomes will appear here if delivery fails.
-						</p>
-					</div>
-				</div>
-			{:else}
-				<div class="grid gap-3 md:grid-cols-2">
-					{#each welcomeFailures as subscriber}
-						<article class="card preset-tonal-surface grid gap-3 p-4">
-							<ManageCardHeader
-								as="div"
-								title={subscriber.email}
-								titleClass="font-semibold"
-								align="start"
-							>
-								{#snippet badges()}
-									<span
-										class="badge {subscriber.welcome_email_status === 'sending'
-											? 'preset-tonal-warning'
-											: 'preset-tonal-error'}"
-										>{subscriber.welcome_email_status === 'sending' ? 'sending' : 'failed'}</span
-									>
-								{/snippet}
-								{#if subscriber.first_name}<p class="m-0 mt-0.5 text-sm opacity-65">
-										{subscriber.first_name}
-									</p>{/if}
-							</ManageCardHeader>
-							<div class="grid gap-1 text-xs opacity-65">
-								<span>Attempts: {subscriber.welcome_email_attempts || 0}</span>
-								<span>Last attempt: {formatDate(subscriber.welcome_email_last_attempt_at)}</span>
-							</div>
-							{#if subscriber.welcome_email_error}
-								<p class="text-error-600-300 text-sm">{subscriber.welcome_email_error}</p>
-							{/if}
-							<ManageActionRow>
-								<button
-									class="btn preset-filled-primary-500 w-full sm:w-auto"
-									type="button"
-									onclick={() => retryWelcome(subscriber)}
-									disabled={retryingWelcomeId === subscriber.id}
-								>
-									<IconRefresh class="h-4 w-4" />
-									{retryingWelcomeId === subscriber.id ? 'Retrying…' : 'Retry welcome'}
-								</button>
-							</ManageActionRow>
-						</article>
 					{/each}
 				</div>
-			{/if}
+			</div>
 		</div>
-	{:else}
-		<div
-			class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)]"
-			id="email-panel-senders"
-			role="tabpanel"
-			aria-labelledby="email-view-senders"
-		>
-			<div class="grid content-start gap-4">
-				<div class="card preset-tonal-surface grid gap-4 p-4 sm:p-5">
-					<div>
-						<h2 class="h4">Add a sending address</h2>
-						<p class="text-sm opacity-65">
-							Use an inbox your members recognize. We’ll translate the technical DNS status into
-							clear steps.
-						</p>
-					</div>
-					{#if senderNotice}<div class="preset-tonal-success p-3 text-sm" role="status">
-							{senderNotice}
-						</div>{/if}{#if senderError}<div class="preset-tonal-error p-3 text-sm" role="alert">
-							{senderError}
-						</div>{/if}{#if registeredSiteDomains.length}<ManageActionRow>
-							{#snippet lead()}
-								<select class="select" bind:value={selectedSiteDomain}
-									><option value="">Use a website domain…</option
-									>{#each registeredSiteDomains as domain}<option value={domain.domain}
-											>{domain.label}</option
-										>{/each}</select
+
+		<div class="card preset-outlined-surface-200-800 overflow-hidden">
+			{#key canvasKey}<GroupEmailCanvas
+					blocks={draft.blocks}
+					brand={draft.brand}
+					groupName={group.name}
+					defaultActionUrl={editorGroup.website_url}
+					onchange={(blocks) => (draft.blocks = blocks)}
+				/>{/key}
+		</div>
+		<div class="card preset-tonal-surface sticky bottom-3 z-20 p-3 shadow-xl">
+			<ManageActionRow>
+				{#snippet lead()}
+					<p class="m-0 text-sm font-semibold">
+						{dirty ? 'Unsaved changes' : currentCampaignId ? 'Draft saved' : 'New email'}
+					</p>
+					<p class="m-0 text-xs opacity-60">
+						{draft.blocks.length} blocks · {selectedAudienceCount.toLocaleString()} recipients
+					</p>
+				{/snippet}
+				<button class="btn preset-tonal-primary" type="button" onclick={saveDraft} disabled={busy}
+					><IconSave class="h-4 w-4" /> Save</button
+				>
+				<button
+					class="btn preset-filled-primary-500"
+					type="button"
+					onclick={() => selectView('review')}><IconBadgeCheck class="h-4 w-4" /> Review</button
+				>
+			</ManageActionRow>
+		</div>
+	</TabPanelShell>
+
+	<TabPanelShell
+		class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]"
+		panelId="email-panel-review"
+		tabId="email-view-review"
+		active={activeView === 'review'}
+	>
+		<div class="card preset-tonal-surface overflow-hidden">
+			<div class="preset-divider-bottom grid gap-1 p-4">
+				<p class="text-xs opacity-60">
+					From: {selectedSender?.from_email_address || 'Choose a sender'}
+				</p>
+				<p class="font-semibold">{draft.subject || 'Your subject line'}</p>
+				<p class="text-sm opacity-60">
+					{draft.preheader || 'Your inbox preview will appear here.'}
+				</p>
+			</div>
+			<iframe class="min-h-[48rem] w-full" title="Email preview" sandbox="" srcdoc={previewHtml}
+			></iframe>
+		</div>
+		<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-send-review-title">
+			<div class="card preset-tonal-surface p-4">
+				<ManageCardHeader
+					as="div"
+					titleId="email-send-review-title"
+					title="Send review"
+					titleClass="font-semibold"
+					subtitle="Only real blockers stop a send."
+					class="mb-4"
+				>
+					{#snippet actions()}
+						<span
+							class="badge {blockingIssues.length
+								? 'preset-tonal-warning'
+								: 'preset-tonal-success'}">{readyCount}/{readiness.length}</span
+						>
+					{/snippet}
+				</ManageCardHeader>
+				<div class="grid gap-2">
+					{#each readiness as check}<div
+							class="{check.ready
+								? 'preset-tonal-success'
+								: check.blocking
+									? 'preset-tonal-error'
+									: 'preset-tonal-warning'} flex items-start gap-2 p-3 text-sm"
+						>
+							{#if check.ready}<IconCheck class="mt-0.5 h-4 w-4 shrink-0" />{:else}<IconCircleAlert
+									class="mt-0.5 h-4 w-4 shrink-0"
+								/>{/if}<span>{check.label}</span>
+						</div>{/each}
+				</div>
+			</div>
+			<div class="card preset-tonal-primary grid gap-3 p-4">
+				<div>
+					<p class="font-semibold">Send later</p>
+					<p class="text-xs opacity-65">Times use this device’s timezone.</p>
+				</div>
+				<label class="label">
+					<span>Send date and time</span>
+					<input class="input" type="datetime-local" bind:value={scheduleAt} />
+				</label>
+				<button
+					class="btn preset-filled-primary-500"
+					type="button"
+					onclick={scheduleSend}
+					disabled={busy || blockingIssues.length > 0}
+					><IconCalendarClock class="h-4 w-4" /> Schedule email</button
+				>
+			</div>
+			<button
+				class="btn preset-filled-primary-500 min-h-12"
+				type="button"
+				onclick={sendNow}
+				disabled={busy || blockingIssues.length > 0}
+				><IconSend class="h-4 w-4" /> Send now to {selectedAudienceCount.toLocaleString()}</button
+			>
+			<button class="btn preset-tonal-surface" type="button" onclick={() => selectView('compose')}
+				>Back to design</button
+			>
+		</LandmarkAside>
+	</TabPanelShell>
+
+	<TabPanelShell
+		class="grid gap-4"
+		panelId="email-panel-campaigns"
+		tabId="email-view-campaigns"
+		active={activeView === 'campaigns'}
+	>
+		<div class="card preset-tonal-surface p-4">
+			<ManageCardHeader
+				title="Campaign library"
+				titleClass="h4"
+				subtitle="Drafts can be reopened. Sent or scheduled emails are duplicated before editing."
+			>
+				{#snippet actions()}
+					<button class="btn preset-tonal-surface" type="button" onclick={refreshHistory}
+						><IconRefresh class="h-4 w-4" /> Refresh</button
+					><button
+						class="btn preset-filled-primary-500"
+						type="button"
+						onclick={() => startNewDraft()}><IconMail class="h-4 w-4" /> New email</button
+					>
+				{/snippet}
+			</ManageCardHeader>
+		</div>
+		{#if emailHistory.length === 0}<div
+				class="card preset-tonal-surface grid min-h-64 place-items-center p-8 text-center"
+			>
+				<div>
+					<IconClock class="mx-auto h-8 w-8 opacity-50" />
+					<p class="mt-3 font-semibold">No campaigns yet</p>
+					<p class="text-sm opacity-60">Your first saved draft will appear here.</p>
+				</div>
+			</div>{:else}<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+				{#each emailHistory as campaign}<article
+						class="card preset-tonal-surface grid content-start gap-4 p-4"
+					>
+						<ManageCardHeader
+							as="div"
+							title={campaign.campaign_name || campaign.subject_template}
+							titleClass="font-semibold"
+							align="start"
+						>
+							{#snippet badges()}
+								<span
+									class="badge {campaign.status === 'sent'
+										? 'preset-tonal-success'
+										: campaign.status === 'failed' || campaign.status === 'partially_failed'
+											? 'preset-tonal-error'
+											: campaign.status === 'scheduled'
+												? 'preset-tonal-warning'
+												: 'preset-tonal-surface'}">{campaign.status.replace('_', ' ')}</span
 								>
 							{/snippet}
-							<button
-								class="btn preset-tonal-primary"
+							<p class="m-0 mt-1 line-clamp-2 text-sm opacity-65">{campaign.subject_template}</p>
+						</ManageCardHeader>
+						<div class="grid grid-cols-2 gap-2 text-xs opacity-65">
+							<span>Created {formatDate(campaign.created_at)}</span><span
+								>{campaign.sent_count || 0} sent</span
+							>{#if campaign.scheduled_at}<span class="col-span-2"
+									>Scheduled {formatDate(campaign.scheduled_at)}</span
+								>{/if}
+						</div>
+						<ManageActionRow>
+							{#if campaign.status === 'draft'}<button
+									class="btn btn-sm preset-filled-primary-500 grow basis-auto"
+									type="button"
+									onclick={() => loadCampaign(campaign)}>Continue editing</button
+								>{/if}<button
+								class="btn btn-sm preset-tonal-surface grow basis-auto"
 								type="button"
-								disabled={!selectedSiteDomain}
-								onclick={applySelectedSiteDomain}>Use</button
+								onclick={() => duplicateCampaign(campaign)}
+								><IconCopy class="h-4 w-4" /> Duplicate</button
 							>
-						</ManageActionRow>{/if}
-					<div class="grid gap-3 sm:grid-cols-2">
-						<label class="label"
-							><span>From name</span><input
-								class="input"
-								bind:value={senderForm.from_name}
-								placeholder={group.name}
-							/></label
-						><label class="label"
-							><span>From and reply-to email</span><input
-								class="input"
-								type="email"
-								bind:value={senderForm.sender_email}
-								placeholder="organizers@yourgroup.org"
-							/></label
+						</ManageActionRow>
+					</article>{/each}
+			</div>{/if}
+	</TabPanelShell>
+
+	<TabPanelShell
+		class="grid gap-4"
+		panelId="email-panel-subscribers"
+		tabId="email-view-subscribers"
+		active={activeView === 'subscribers'}
+	>
+		<div class="card preset-tonal-surface grid gap-3 p-4 sm:p-5">
+			<ManageCardHeader
+				title="Subscriber welcome delivery"
+				titleClass="h4"
+				subtitle="Failed welcomes stay here without blocking signup. Retrying only sends to subscribers who are still opted in, and a successful retry is marked sent."
+				align="start"
+			>
+				{#snippet actions()}
+					<button class="btn preset-tonal-surface" type="button" onclick={refreshWelcomeFailures}>
+						<IconRefresh class="h-4 w-4" /> Refresh
+					</button>
+				{/snippet}
+			</ManageCardHeader>
+			{#if welcomeNotice}<div class="preset-tonal-success p-3 text-sm" role="status">
+					{welcomeNotice}
+				</div>{/if}
+			{#if welcomeError}<div class="preset-tonal-error p-3 text-sm" role="alert">
+					{welcomeError}
+				</div>{/if}
+		</div>
+
+		{#if welcomeFailures.length === 0}
+			<div class="card preset-tonal-surface grid min-h-48 place-items-center p-8 text-center">
+				<div>
+					<IconCheck class="mx-auto h-8 w-8 opacity-50" />
+					<p class="mt-3 font-semibold">No welcome deliveries need attention</p>
+					<p class="text-sm opacity-60">
+						New subscriber welcomes will appear here if delivery fails.
+					</p>
+				</div>
+			</div>
+		{:else}
+			<div class="grid gap-3 md:grid-cols-2">
+				{#each welcomeFailures as subscriber}
+					<article class="card preset-tonal-surface grid gap-3 p-4">
+						<ManageCardHeader
+							as="div"
+							title={subscriber.email}
+							titleClass="font-semibold"
+							align="start"
 						>
-					</div>
-					<ManageActionRow>
+							{#snippet badges()}
+								<span
+									class="badge {subscriber.welcome_email_status === 'sending'
+										? 'preset-tonal-warning'
+										: 'preset-tonal-error'}"
+									>{subscriber.welcome_email_status === 'sending' ? 'sending' : 'failed'}</span
+								>
+							{/snippet}
+							{#if subscriber.first_name}<p class="m-0 mt-0.5 text-sm opacity-65">
+									{subscriber.first_name}
+								</p>{/if}
+						</ManageCardHeader>
+						<div class="grid gap-1 text-xs opacity-65">
+							<span>Attempts: {subscriber.welcome_email_attempts || 0}</span>
+							<span>Last attempt: {formatDate(subscriber.welcome_email_last_attempt_at)}</span>
+						</div>
+						{#if subscriber.welcome_email_error}
+							<p class="text-error-600-300 text-sm">{subscriber.welcome_email_error}</p>
+						{/if}
+						<ManageActionRow>
+							<button
+								class="btn preset-filled-primary-500 w-full sm:w-auto"
+								type="button"
+								onclick={() => retryWelcome(subscriber)}
+								disabled={retryingWelcomeId === subscriber.id}
+							>
+								<IconRefresh class="h-4 w-4" />
+								{retryingWelcomeId === subscriber.id ? 'Retrying…' : 'Retry welcome'}
+							</button>
+						</ManageActionRow>
+					</article>
+				{/each}
+			</div>
+		{/if}
+	</TabPanelShell>
+
+	<TabPanelShell
+		class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)]"
+		panelId="email-panel-senders"
+		tabId="email-view-senders"
+		active={activeView === 'senders'}
+	>
+		<div class="grid content-start gap-4">
+			<div class="card preset-tonal-surface grid gap-4 p-4 sm:p-5">
+				<div>
+					<h2 class="h4">Add a sending address</h2>
+					<p class="text-sm opacity-65">
+						Use an inbox your members recognize. We’ll translate the technical DNS status into clear
+						steps.
+					</p>
+				</div>
+				{#if senderNotice}<div class="preset-tonal-success p-3 text-sm" role="status">
+						{senderNotice}
+					</div>{/if}{#if senderError}<div class="preset-tonal-error p-3 text-sm" role="alert">
+						{senderError}
+					</div>{/if}{#if registeredSiteDomains.length}<ManageActionRow>
 						{#snippet lead()}
-							<label class="flex cursor-pointer items-center gap-2 text-sm"
-								><input class="checkbox" type="checkbox" bind:checked={senderForm.is_default} /> Make
-								default sender</label
+							<select class="select" bind:value={selectedSiteDomain}
+								><option value="">Use a website domain…</option
+								>{#each registeredSiteDomains as domain}<option value={domain.domain}
+										>{domain.label}</option
+									>{/each}</select
 							>
 						{/snippet}
 						<button
-							class="btn preset-filled-primary-500"
+							class="btn preset-tonal-primary"
 							type="button"
-							onclick={saveSender}
-							disabled={senderBusy}><IconGlobe class="h-4 w-4" /> Add sender</button
+							disabled={!selectedSiteDomain}
+							onclick={applySelectedSiteDomain}>Use</button
 						>
-					</ManageActionRow>
+					</ManageActionRow>{/if}
+				<div class="grid gap-3 sm:grid-cols-2">
+					<label class="label"
+						><span>From name</span><input
+							class="input"
+							bind:value={senderForm.from_name}
+							placeholder={group.name}
+						/></label
+					><label class="label"
+						><span>From and reply-to email</span><input
+							class="input"
+							type="email"
+							bind:value={senderForm.sender_email}
+							placeholder="organizers@yourgroup.org"
+						/></label
+					>
 				</div>
-				<div class="grid gap-3">
-					{#each senderDomains as sender}<article class="card preset-tonal-surface grid gap-3 p-4">
-							<ManageCardHeader
-								as="div"
-								title={sender.from_email_address || sender.domain}
-								titleClass="font-semibold"
-								align="start"
-							>
-								{#snippet badges()}
-									{#if sender.is_default}<span class="badge preset-tonal-surface">Default</span
-										>{/if}<span
-										class="badge {sender.ses_verified_for_sending
-											? 'preset-tonal-success'
-											: 'preset-tonal-warning'}"
-										>{sender.ses_verified_for_sending
-											? 'Ready to send'
-											: 'Needs verification'}</span
-									>
-								{/snippet}
-								<p class="m-0 mt-1 text-xs opacity-60">
-									DKIM: {sender.ses_dkim_status || 'pending'} · MAIL FROM: {sender.ses_mail_from_status ||
-										'pending'}
-								</p>
-								{#snippet actions()}
-									<button
-										class="btn btn-sm preset-tonal-surface"
-										type="button"
-										onclick={() => verifySender(sender.id)}
-										disabled={verifyingSenderId === sender.id}
-										><IconRefresh
-											class="h-4 w-4 {verifyingSenderId === sender.id ? 'animate-spin' : ''}"
-										/> Verify</button
-									>
-								{/snippet}
-							</ManageCardHeader>
-							{#if sender.dns_records?.length}<details class="card preset-tonal-warning">
-									<summary class="cursor-pointer p-3 text-sm font-semibold"
-										>DNS steps ({sender.dns_records.length})</summary
-									>
-									<div class="grid gap-2 px-3 pb-3">
-										{#each sender.dns_records as record}<div
-												class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center"
-											>
-												<span class="font-mono font-bold">{record.type}</span>
-												<div class="min-w-0">
-													<p class="truncate font-mono">{record.name}</p>
-													<p class="font-mono break-all opacity-60">{record.value}</p>
-												</div>
-												<ManageActionRow>
-													<CopyStatusButton
-														class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
-														value={record.value}
-														label="Copy"
-														copiedLabel="Copied"
-														ariaLabel={`Copy ${record.type} DNS value for ${record.name}`}
-														successMessage={`Copied ${record.type} DNS value for ${record.name}.`}
-														errorMessage="Unable to copy that DNS value."
-														onError={() => (senderError = 'Unable to copy that DNS value.')}
-													/>
-												</ManageActionRow>
-											</div>{/each}
-									</div>
-								</details>{/if}
-						</article>{/each}
-				</div>
+				<ManageActionRow>
+					{#snippet lead()}
+						<label class="flex cursor-pointer items-center gap-2 text-sm"
+							><input class="checkbox" type="checkbox" bind:checked={senderForm.is_default} /> Make default
+							sender</label
+						>
+					{/snippet}
+					<button
+						class="btn preset-filled-primary-500"
+						type="button"
+						onclick={saveSender}
+						disabled={senderBusy}><IconGlobe class="h-4 w-4" /> Add sender</button
+					>
+				</ManageActionRow>
 			</div>
-			<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-sender-setup-title">
-				<div class="card preset-tonal-primary p-4">
-					<p id="email-sender-setup-title" class="font-semibold">What happens next?</p>
-					<ol class="mt-3 grid gap-2 text-sm">
-						<li>1. Add the address members should see.</li>
-						<li>2. Copy any DNS records to your domain provider.</li>
-						<li>3. Click Verify. DNS can take a little time.</li>
-					</ol>
-				</div>
-				{#if domainReturnBanner}
-					<div
-						role={domainReturnBanner.tone === 'error' ? 'alert' : 'status'}
-						class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {domainReturnBanner.tone ===
-						'success'
-							? 'bg-success-500'
-							: domainReturnBanner.tone === 'warning'
-								? 'bg-warning-500'
-								: 'bg-error-500'}"
-					>
-						{#if domainReturnBanner.tone === 'success'}
-							<IconCheck class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-						{:else if domainReturnBanner.tone === 'warning'}
-							<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-						{:else}
-							<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-						{/if}
-						<p class="m-0 min-w-0 leading-snug">{domainReturnBanner.message}</p>
-					</div>
-				{/if}
-				{#if visibleDomainOrders.length}
-					<section
-						aria-label="Domain registration orders"
-						class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid gap-3 border border-t-4 p-4"
-					>
-						<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
-							Domain order status
-						</p>
-						<div class="grid gap-2">
-							{#each visibleDomainOrders as orderItem (orderItem.id)}
-								<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
-									<div class="flex flex-wrap items-center justify-between gap-2">
-										<span class="text-surface-50 font-bold">{orderItem.domain}</span>
-										<span
-											class="badge {orderItem.tone === 'success'
-												? 'bg-success-500 text-surface-950'
-												: orderItem.tone === 'warning'
-													? 'bg-warning-500 text-surface-950'
-													: 'bg-error-500 text-surface-950'}"
+			<div class="grid gap-3">
+				{#each senderDomains as sender}<article class="card preset-tonal-surface grid gap-3 p-4">
+						<ManageCardHeader
+							as="div"
+							title={sender.from_email_address || sender.domain}
+							titleClass="font-semibold"
+							align="start"
+						>
+							{#snippet badges()}
+								{#if sender.is_default}<span class="badge preset-tonal-surface">Default</span
+									>{/if}<span
+									class="badge {sender.ses_verified_for_sending
+										? 'preset-tonal-success'
+										: 'preset-tonal-warning'}"
+									>{sender.ses_verified_for_sending ? 'Ready to send' : 'Needs verification'}</span
+								>
+							{/snippet}
+							<p class="m-0 mt-1 text-xs opacity-60">
+								DKIM: {sender.ses_dkim_status || 'pending'} · MAIL FROM: {sender.ses_mail_from_status ||
+									'pending'}
+							</p>
+							{#snippet actions()}
+								<button
+									class="btn btn-sm preset-tonal-surface"
+									type="button"
+									onclick={() => verifySender(sender.id)}
+									disabled={verifyingSenderId === sender.id}
+									><IconRefresh
+										class="h-4 w-4 {verifyingSenderId === sender.id ? 'animate-spin' : ''}"
+									/> Verify</button
+								>
+							{/snippet}
+						</ManageCardHeader>
+						{#if sender.dns_records?.length}<details class="card preset-tonal-warning">
+								<summary class="cursor-pointer p-3 text-sm font-semibold"
+									>DNS steps ({sender.dns_records.length})</summary
+								>
+								<div class="grid gap-2 px-3 pb-3">
+									{#each sender.dns_records as record}<div
+											class="card preset-tonal-surface grid gap-2 p-3 text-xs sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center"
 										>
-											{orderItem.badgeLabel}
-										</span>
-									</div>
-									<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
-									{#if orderItem.canRetry || orderItem.canRefund}
-										<div class="mt-1 flex flex-wrap gap-1.5">
-											{#if orderItem.canRetry}
-												<button
-													class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-													type="button"
-													onclick={() => void recoverSiteDomainOrder(orderItem, 'retry')}
-													disabled={Boolean(domainOrderRecoveryBusy)}
-												>
-													<IconRefresh
-														class="h-3.5 w-3.5 {domainOrderRecoveryBusy === `${orderItem.id}:retry`
-															? 'motion-safe:animate-spin'
-															: ''}"
-													/>
-													{domainOrderRecoveryBusy === `${orderItem.id}:retry`
-														? 'Checking…'
-														: 'Reconcile / retry'}
-												</button>
-											{/if}
-											{#if orderItem.canRefund}
-												<button
-													class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
-													type="button"
-													onclick={() => void recoverSiteDomainOrder(orderItem, 'refund')}
-													disabled={Boolean(domainOrderRecoveryBusy)}
-												>
-													{domainOrderRecoveryBusy === `${orderItem.id}:refund`
-														? 'Refunding…'
-														: 'Refund payment'}
-												</button>
-											{/if}
-										</div>
-									{/if}
-								</article>
-							{/each}
-						</div>
-					</section>
-				{/if}
-				<details
-					bind:open={domainPurchaseOpen}
-					class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
-				>
-					<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
-						Need a domain?
-					</summary>
-					<div class="border-surface-800 border-t-2 p-4">
-						<DomainPurchasePanel
-							groupSlug={group.slug}
-							initialSearchQuery={group.slug || ''}
-							defaultContact={{
-								email: group.public_contact_email || group.contact_email || '',
-								city: group.city || '',
-								state: group.state_region || '',
-								country: 'US'
-							}}
-							returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
-							title="Find a domain"
-							onOrderUpdated={handleDomainOrderUpdated}
-						/>
-					</div>
-				</details>
-				<a
-					class="btn preset-tonal-surface"
-					href={`/groups/${group.slug}/manage/presence?view=address`}
-					><IconExternalLink class="h-4 w-4" /> Website domains</a
-				>
-			</LandmarkAside>
+											<span class="font-mono font-bold">{record.type}</span>
+											<div class="min-w-0">
+												<p class="truncate font-mono">{record.name}</p>
+												<p class="font-mono break-all opacity-60">{record.value}</p>
+											</div>
+											<ManageActionRow>
+												<CopyStatusButton
+													class="btn btn-sm preset-tonal-surface w-full sm:w-auto"
+													value={record.value}
+													label="Copy"
+													copiedLabel="Copied"
+													ariaLabel={`Copy ${record.type} DNS value for ${record.name}`}
+													successMessage={`Copied ${record.type} DNS value for ${record.name}.`}
+													errorMessage="Unable to copy that DNS value."
+													onError={() => (senderError = 'Unable to copy that DNS value.')}
+												/>
+											</ManageActionRow>
+										</div>{/each}
+								</div>
+							</details>{/if}
+					</article>{/each}
+			</div>
 		</div>
-	{/if}
+		<LandmarkAside class="grid content-start gap-4" ariaLabelledby="email-sender-setup-title">
+			<div class="card preset-tonal-primary p-4">
+				<p id="email-sender-setup-title" class="font-semibold">What happens next?</p>
+				<ol class="mt-3 grid gap-2 text-sm">
+					<li>1. Add the address members should see.</li>
+					<li>2. Copy any DNS records to your domain provider.</li>
+					<li>3. Click Verify. DNS can take a little time.</li>
+				</ol>
+			</div>
+			{#if domainReturnBanner}
+				<div
+					role={domainReturnBanner.tone === 'error' ? 'alert' : 'status'}
+					class="text-surface-950 flex items-start gap-2.5 px-4 py-3 text-sm font-medium {domainReturnBanner.tone ===
+					'success'
+						? 'bg-success-500'
+						: domainReturnBanner.tone === 'warning'
+							? 'bg-warning-500'
+							: 'bg-error-500'}"
+				>
+					{#if domainReturnBanner.tone === 'success'}
+						<IconCheck class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{:else if domainReturnBanner.tone === 'warning'}
+						<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{:else}
+						<IconCircleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					{/if}
+					<p class="m-0 min-w-0 leading-snug">{domainReturnBanner.message}</p>
+				</div>
+			{/if}
+			{#if visibleDomainOrders.length}
+				<section
+					aria-label="Domain registration orders"
+					class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid gap-3 border border-t-4 p-4"
+				>
+					<p class="text-surface-300 m-0 text-xs font-bold tracking-[0.18em] uppercase">
+						Domain order status
+					</p>
+					<div class="grid gap-2">
+						{#each visibleDomainOrders as orderItem (orderItem.id)}
+							<article class="border-surface-700 bg-surface-950 grid gap-1.5 border p-3 text-xs">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="text-surface-50 font-bold">{orderItem.domain}</span>
+									<span
+										class="badge {orderItem.tone === 'success'
+											? 'bg-success-500 text-surface-950'
+											: orderItem.tone === 'warning'
+												? 'bg-warning-500 text-surface-950'
+												: 'bg-error-500 text-surface-950'}"
+									>
+										{orderItem.badgeLabel}
+									</span>
+								</div>
+								<p class="text-surface-300 m-0 leading-snug">{orderItem.summary}</p>
+								{#if orderItem.canRetry || orderItem.canRefund}
+									<div class="mt-1 flex flex-wrap gap-1.5">
+										{#if orderItem.canRetry}
+											<button
+												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+												type="button"
+												onclick={() => void recoverSiteDomainOrder(orderItem, 'retry')}
+												disabled={Boolean(domainOrderRecoveryBusy)}
+											>
+												<IconRefresh
+													class="h-3.5 w-3.5 {domainOrderRecoveryBusy === `${orderItem.id}:retry`
+														? 'motion-safe:animate-spin'
+														: ''}"
+												/>
+												{domainOrderRecoveryBusy === `${orderItem.id}:retry`
+													? 'Checking…'
+													: 'Reconcile / retry'}
+											</button>
+										{/if}
+										{#if orderItem.canRefund}
+											<button
+												class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
+												type="button"
+												onclick={() => void recoverSiteDomainOrder(orderItem, 'refund')}
+												disabled={Boolean(domainOrderRecoveryBusy)}
+											>
+												{domainOrderRecoveryBusy === `${orderItem.id}:refund`
+													? 'Refunding…'
+													: 'Refund payment'}
+											</button>
+										{/if}
+									</div>
+								{/if}
+							</article>
+						{/each}
+					</div>
+				</section>
+			{/if}
+			<details
+				bind:open={domainPurchaseOpen}
+				class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4"
+			>
+				<summary class="text-surface-50 cursor-pointer p-4 font-bold uppercase">
+					Need a domain?
+				</summary>
+				<div class="border-surface-800 border-t-2 p-4">
+					<DomainPurchasePanel
+						groupSlug={group.slug}
+						initialSearchQuery={group.slug || ''}
+						defaultContact={{
+							email: group.public_contact_email || group.contact_email || '',
+							city: group.city || '',
+							state: group.state_region || '',
+							country: 'US'
+						}}
+						returnPath={`/groups/${group.slug}/manage/email?view=senders&domain_payment=return`}
+						title="Find a domain"
+						onOrderUpdated={handleDomainOrderUpdated}
+					/>
+				</div>
+			</details>
+			<a
+				class="btn preset-tonal-surface"
+				href={`/groups/${group.slug}/manage/presence?view=address`}
+				><IconExternalLink class="h-4 w-4" /> Website domains</a
+			>
+		</LandmarkAside>
+	</TabPanelShell>
 </div>

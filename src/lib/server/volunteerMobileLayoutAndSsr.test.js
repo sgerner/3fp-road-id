@@ -674,6 +674,9 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 				details.open = true;
 			});
 		});
+		if ((await newPage.locator('button:has-text("Advanced")').count()) === 0) {
+			await newPage.getByRole('button', { name: 'Add role' }).click();
+		}
 		await newPage.locator('button:has-text("Advanced")').first().click();
 
 		// Open HostOrganizationSelector listbox and verify 60 options, stacked badges, 0 truncated names, and zero action-bar overlap
@@ -1065,6 +1068,26 @@ test('375x667 mobile layout, listbox stacking, sticky chrome budget, and >=16px/
 			desktopAudit.roleSelectSize < 16 && desktopAudit.latSize < 16,
 			'expected desktop sm:text-sm controls to preserve compact <16px typography'
 		);
+
+		const organizationInput = desktopPage.locator('#volunteer-host-organization');
+		const organizationToggle = desktopPage.getByRole('button', {
+			name: 'Toggle organization directory'
+		});
+		const organizationListbox = desktopPage.locator('#volunteer-host-organization-listbox');
+		await organizationInput.press('Tab');
+		assert.equal(
+			await organizationToggle.evaluate((node) => node === document.activeElement),
+			true
+		);
+		await organizationToggle.press('Enter');
+		await organizationListbox.waitFor({ state: 'visible' });
+		assert.equal(await organizationInput.evaluate((node) => node === document.activeElement), true);
+		const firstOption = await organizationInput.getAttribute('aria-activedescendant');
+		await organizationInput.press('ArrowDown');
+		assert.notEqual(await organizationInput.getAttribute('aria-activedescendant'), firstOption);
+		await organizationListbox.getByRole('option').first().click();
+		await organizationListbox.waitFor({ state: 'hidden' });
+		assert.equal(await organizationInput.evaluate((node) => node === document.activeElement), true);
 
 		await desktopContext.close();
 	} finally {

@@ -22,14 +22,114 @@ export async function requireGroupSiteManager() {
 }
 `);
 
+const realSupabaseClientHref = pathToFileURL(path.resolve('src/lib/server/supabaseClient.js')).href;
+const supabaseClientHookModuleUrl =
+	'data:text/javascript,' +
+	encodeURIComponent(`
+import * as realSupabaseClient from ${JSON.stringify(realSupabaseClientHref)};
+export const createRequestSupabaseClient = realSupabaseClient.createRequestSupabaseClient;
+export function createServiceSupabaseClient() {
+	if (globalThis.__domainTestServiceSupabase) {
+		return globalThis.__domainTestServiceSupabase;
+	}
+	return realSupabaseClient.createServiceSupabaseClient();
+}
+`);
+
+const realStripeModuleHref = pathToFileURL(path.resolve('src/lib/server/stripe.js')).href;
+const stripeHookModuleUrl =
+	'data:text/javascript,' +
+	encodeURIComponent(`
+import * as realStripe from ${JSON.stringify(realStripeModuleHref)};
+export const getStripeConnectClientId = realStripe.getStripeConnectClientId;
+export const resolveStripePublishableKey = realStripe.resolveStripePublishableKey;
+export const getStripePublishableKey = realStripe.getStripePublishableKey;
+export const resolvePublicBaseUrl = realStripe.resolvePublicBaseUrl;
+export const createSignedConnectState = realStripe.createSignedConnectState;
+export const verifySignedConnectState = realStripe.verifySignedConnectState;
+export function getStripeClient() {
+	if (globalThis.__domainTestStripeClient) {
+		return globalThis.__domainTestStripeClient;
+	}
+	return realStripe.getStripeClient();
+}
+`);
+
+const privateEnvModuleUrl =
+	'data:text/javascript,' +
+	encodeURIComponent(`
+const readKey = (k) => (globalThis.__domainTestPrivateEnv && k in globalThis.__domainTestPrivateEnv ? globalThis.__domainTestPrivateEnv[k] : '');
+export const env = new Proxy({}, { get: (_target, prop) => (typeof prop === 'string' ? readKey(prop) : undefined) });
+export {
+	SUPABASE_SERVICE_ROLE_KEY,
+	SUPABASE_URL,
+	STRIPE_SECRET_KEY,
+	STRIPE_WEBHOOK_SECRET,
+	STRIPE_CONNECT_WEBHOOK_SECRET,
+	STRIPE_CONNECT_CLIENT_ID,
+	STRIPE_CONNECT_STATE_SECRET,
+	CRON_SECRET,
+	VERCEL_API_TOKEN,
+	VERCEL_TEAM_ID,
+	VERCEL_TEAM_SLUG,
+	VERCEL_MICROSITE_PROJECT_ID,
+	VERCEL_PROJECT_ID,
+	AWS_REGION,
+	AWS_ACCESS_KEY_ID,
+	AWS_SECRET_ACCESS_KEY,
+	SES_CONFIGURATION_SET
+};
+let SUPABASE_SERVICE_ROLE_KEY = '';
+let SUPABASE_URL = '';
+let STRIPE_SECRET_KEY = '';
+let STRIPE_WEBHOOK_SECRET = '';
+let STRIPE_CONNECT_WEBHOOK_SECRET = '';
+let STRIPE_CONNECT_CLIENT_ID = '';
+let STRIPE_CONNECT_STATE_SECRET = '';
+let CRON_SECRET = '';
+let VERCEL_API_TOKEN = '';
+let VERCEL_TEAM_ID = '';
+let VERCEL_TEAM_SLUG = '';
+let VERCEL_MICROSITE_PROJECT_ID = '';
+let VERCEL_PROJECT_ID = '';
+let AWS_REGION = '';
+let AWS_ACCESS_KEY_ID = '';
+let AWS_SECRET_ACCESS_KEY = '';
+let SES_CONFIGURATION_SET = '';
+export function __setDomainTestPrivateEnv(overrides = {}) {
+	SUPABASE_SERVICE_ROLE_KEY = overrides.SUPABASE_SERVICE_ROLE_KEY ?? '';
+	SUPABASE_URL = overrides.SUPABASE_URL ?? '';
+	STRIPE_SECRET_KEY = overrides.STRIPE_SECRET_KEY ?? '';
+	STRIPE_WEBHOOK_SECRET = overrides.STRIPE_WEBHOOK_SECRET ?? '';
+	STRIPE_CONNECT_WEBHOOK_SECRET = overrides.STRIPE_CONNECT_WEBHOOK_SECRET ?? '';
+	STRIPE_CONNECT_CLIENT_ID = overrides.STRIPE_CONNECT_CLIENT_ID ?? '';
+	STRIPE_CONNECT_STATE_SECRET = overrides.STRIPE_CONNECT_STATE_SECRET ?? '';
+	CRON_SECRET = overrides.CRON_SECRET ?? '';
+	VERCEL_API_TOKEN = overrides.VERCEL_API_TOKEN ?? '';
+	VERCEL_TEAM_ID = overrides.VERCEL_TEAM_ID ?? '';
+	VERCEL_TEAM_SLUG = overrides.VERCEL_TEAM_SLUG ?? '';
+	VERCEL_MICROSITE_PROJECT_ID = overrides.VERCEL_MICROSITE_PROJECT_ID ?? '';
+	VERCEL_PROJECT_ID = overrides.VERCEL_PROJECT_ID ?? '';
+	AWS_REGION = overrides.AWS_REGION ?? '';
+	AWS_ACCESS_KEY_ID = overrides.AWS_ACCESS_KEY_ID ?? '';
+	AWS_SECRET_ACCESS_KEY = overrides.AWS_SECRET_ACCESS_KEY ?? '';
+	SES_CONFIGURATION_SET = overrides.SES_CONFIGURATION_SET ?? '';
+	globalThis.__domainTestPrivateEnv = { ...overrides };
+}
+`);
+
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		if (
-			specifier === '$app/env/private' ||
-			specifier === '$app/env/public' ||
-			specifier === '$env/dynamic/private' ||
-			specifier === '$env/dynamic/public'
-		) {
+		if (context.parentURL?.includes('/node_modules/')) {
+			return nextResolve(specifier, context);
+		}
+		if (specifier === '$app/env/private' || specifier === '$env/dynamic/private') {
+			return {
+				shortCircuit: true,
+				url: privateEnvModuleUrl
+			};
+		}
+		if (specifier === '$app/env/public' || specifier === '$env/dynamic/public') {
 			return {
 				shortCircuit: true,
 				url:
@@ -55,6 +155,18 @@ registerHooks({
 				url: authMockModuleUrl
 			};
 		}
+		if (specifier === '#lib/server/supabaseClient') {
+			return {
+				shortCircuit: true,
+				url: supabaseClientHookModuleUrl
+			};
+		}
+		if (specifier === '#lib/server/stripe') {
+			return {
+				shortCircuit: true,
+				url: stripeHookModuleUrl
+			};
+		}
 		if (specifier.startsWith('#lib/') && !path.extname(specifier)) {
 			const basePath = path.resolve('src/lib', specifier.slice(5));
 			const candidates = [`${basePath}.js`, `${basePath}.ts`, `${basePath}.svelte`];
@@ -76,6 +188,7 @@ registerHooks({
 });
 
 const { __setMockGroupSiteAuth } = await import(authMockModuleUrl);
+const { __setDomainTestPrivateEnv } = await import(privateEnvModuleUrl);
 const {
 	deriveDomainReturnBanner,
 	describeDomainOrder,
@@ -116,6 +229,10 @@ const { PATCH: patchDomainRenewal } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/renewal/+server.js');
 const { POST: postBillingPortal } =
 	await import('../../routes/api/groups/[slug]/domains/[domain]/billing-portal/+server.js');
+const { POST: postStripeWebhook } = await import('../../routes/api/stripe/webhook/+server.js');
+const { POST: postDomainStatusPollCron } =
+	await import('../../routes/api/cron/domain-status-poll/+server.js');
+const { createServiceSupabaseClient } = await import('./supabaseClient.js');
 const { default: DomainPurchasePanel } =
 	await import('#lib/components/groups/DomainPurchasePanel.svelte');
 const { default: GroupSiteDomainManager } =
@@ -3784,9 +3901,16 @@ const pgSqlLiteral = (value) => {
 const createPostgresDomainAdapter = (connection, adapterOptions = {}) => ({
 	async rpc(/** @type {string} */ fnName, /** @type {Record<string, any>} */ args = {}) {
 		assert.match(fnName, /^[a-z0-9_]+$/);
-		const payloadJson = JSON.stringify(args.p_payload ?? {});
-		assert.ok(!payloadJson.includes('$pgjson$'));
 		try {
+			if (fnName === 'verify_internal_cron_secret') {
+				const rawBool = await runPgSqlAsync(
+					connection,
+					`SELECT to_json(public.verify_internal_cron_secret(${pgSqlLiteral(args.secret_name)}, ${pgSqlLiteral(args.provided_secret)}))::text;`
+				);
+				return { data: rawBool ? JSON.parse(rawBool) : false, error: null };
+			}
+			const payloadJson = JSON.stringify(args.p_payload ?? {});
+			assert.ok(!payloadJson.includes('$pgjson$'));
 			const rawJson = await runPgSqlAsync(
 				connection,
 				`SELECT (public.${fnName}($pgjson$${payloadJson}$pgjson$::jsonb))::text;`
@@ -4087,7 +4211,7 @@ test(
 			assert.ok(domainSchemaStart > 0, 'located group_site_domains DDL in baseline schema');
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -4869,7 +4993,7 @@ test(
 			assert.ok(domainSchemaStart > 0);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6037,7 +6161,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6430,7 +6554,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6823,7 +6947,7 @@ test(
 			);
 			const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
 			const checkoutAdmissionMigrationSql = fs.readFileSync(
-				'supabase/migrations/20261130231500_admit_group_site_domain_checkout.sql',
+				'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
 				'utf8'
 			);
 
@@ -6902,7 +7026,7 @@ test(
 				`
 			);
 
-			// 1. Fail-closed SQL migration check: running 20261130231500 BEFORE reconciling live Stripe pointers
+			// 1. Fail-closed SQL migration check: running 20261202082000 BEFORE reconciling live Stripe pointers
 			// raises an exception and leaves all rows untouched (zero uncancelled live Stripe objects demoted).
 			assert.throws(
 				() => runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql),
@@ -7250,7 +7374,7 @@ test(
 			assert.ok(expiredSessionIds.includes('cs_late_demoted'));
 
 			// Once pi_inflight_proc finishes processing -> canceled on Stripe, only <= 1 open row per (group, domain) remains,
-			// so migration 20261130231500 now applies cleanly!
+			// so migration 20261202082000 now applies cleanly!
 			stripePis.pi_inflight_proc.status = 'canceled';
 			runPgSqlSync(testDbUrl, checkoutAdmissionMigrationSql);
 
@@ -7743,3 +7867,1146 @@ test('executeVerifiedDomainOrderRefund paginates all stripe.refunds.list pages (
 	assert.equal(createCalls[1].params.amount, 276);
 	assert.equal(sentEmails.length, 1);
 });
+
+test('rollout verification CLI: redacts credentials, refuses live keys or remote DBs, verifies read-only preflight, and exercises connected/self/non-Connect Stripe sandbox recovery scopes', async () => {
+	const {
+		DOMAIN_ADMISSION_MIGRATION_FILE,
+		redactSensitiveText,
+		runDomainMigrationPreflight,
+		runDomainTestModeRecoveryVerification,
+		runVerifyRolloutCli
+	} = await import('../../../scripts/verify-domain-checkout-rollout.mjs');
+
+	assert.equal(
+		DOMAIN_ADMISSION_MIGRATION_FILE,
+		'20261202082000_admit_group_site_domain_checkout.sql'
+	);
+
+	// 1. Redaction and safety refusals (constructed without secret-like literals).
+	const sampleLiveKey = ['sk', 'live', 'synthetic12345'].join('_');
+	const sampleDsn = ['postgresql://admin:pw123', 'remote.example.org:5432/prod'].join('@');
+	assert.equal(
+		redactSensitiveText(`Failed on ${sampleDsn} with ${sampleLiveKey}`),
+		`Failed on postgresql://<redacted> with ${['sk', 'live', '<redacted>'].join('_')}`
+	);
+
+	/** @type {string[]} */
+	const cliErrLines = [];
+	const liveKeyExit = await runVerifyRolloutCli(
+		[
+			'--verify-recovery',
+			'--local-db-url',
+			'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+		],
+		{
+			env: { STRIPE_SECRET_KEY: sampleLiveKey },
+			stdout: () => {},
+			stderr: (line) => cliErrLines.push(line)
+		}
+	);
+	assert.equal(liveKeyExit, 1);
+	assert.match(cliErrLines.join('\n'), /Refusing live Stripe API key/);
+
+	cliErrLines.length = 0;
+	const remoteDbExit = await runVerifyRolloutCli(
+		['--verify-recovery', '--local-db-url', sampleDsn],
+		{
+			env: { STRIPE_SECRET_KEY: ['sk', 'test', 'ok'].join('_') },
+			stdout: () => {},
+			stderr: (line) => cliErrLines.push(line)
+		}
+	);
+	assert.equal(remoteDbExit, 1);
+	assert.match(cliErrLines.join('\n'), /non-local PostgreSQL host/);
+	assert.doesNotMatch(cliErrLines.join('\n'), /pw123/);
+
+	if (!accountingTestDatabaseUrl) return;
+	const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+	assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+
+	// 2. Read-only --preflight verification before & after duplicate Stripe pointer reconciliation.
+	const preflightDbName = `domain_rollout_preflight_cli_${process.pid}`;
+	runPgSqlSync(
+		accountingTestDatabaseUrl,
+		fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+	);
+	runPgSqlSync(accountingTestDatabaseUrl, `create database ${preflightDbName}`);
+	const preflightUrlObj = new URL(accountingTestDatabaseUrl);
+	preflightUrlObj.pathname = `/${preflightDbName}`;
+	const preflightDbUrl = preflightUrlObj.toString();
+
+	try {
+		const baselineLines = fs
+			.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+			.split('\n');
+		const domainSchemaStart = baselineLines.findIndex((line) =>
+			line.startsWith('create table if not exists public.group_site_domains (')
+		);
+		const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+		const groupId = '00000000-0000-4000-8000-000000000961';
+		const keepRowId = '00000000-0000-4000-8000-000000000962';
+		const dupRowId = '00000000-0000-4000-8000-000000000963';
+
+		runPgSqlSync(
+			preflightDbUrl,
+			`
+			create schema if not exists extensions;
+			create extension if not exists pgcrypto with schema extensions;
+			create extension if not exists "uuid-ossp" with schema extensions;
+			create schema if not exists auth;
+			create table auth.users (id uuid primary key);
+			create table public.groups (
+				id uuid primary key default extensions.uuid_generate_v4(),
+				name text not null,
+				slug text not null unique,
+				created_at timestamptz not null default timezone('utc', now()),
+				updated_at timestamptz not null default timezone('utc', now())
+			);
+			create table public.donation_accounts (
+				id text primary key,
+				stripe_account_id text,
+				charges_enabled boolean not null default false
+			);
+			${domainDdl}
+			insert into public.groups (id, name, slug) values ('${groupId}', 'Preflight Club', 'preflight-club');
+			insert into public.group_site_domain_orders (
+				id, group_id, requested_domain, status, years, currency,
+				base_price_cents, markup_cents, stripe_fee_cents, total_cents,
+				contact_information, stripe_connected_account_id, stripe_payment_intent_id,
+				created_at, updated_at
+			) values
+				('${keepRowId}', '${groupId}', 'preflight.bike', 'checkout_pending', 1, 'USD',
+				 1200, 86, 67, 1353, '{}'::jsonb, 'acct_pf', 'pi_pf_keep',
+				 '2026-12-01T00:02:00Z', '2026-12-01T00:02:00Z'),
+				('${dupRowId}', '${groupId}', 'PREFLIGHT.BIKE', 'checkout_pending', 1, 'USD',
+				 1200, 86, 67, 1353, '{}'::jsonb, 'acct_pf', 'pi_pf_dup',
+				 '2026-12-01T00:01:00Z', '2026-12-01T00:01:00Z');
+			`
+		);
+
+		const dirtyPreflight = runDomainMigrationPreflight({ databaseUrl: preflightDbUrl });
+		assert.equal(dirtyPreflight.ok, false);
+		assert.equal(dirtyPreflight.open_unpaid_orders, 2);
+		assert.equal(dirtyPreflight.demotable_rows, 1);
+		assert.equal(dirtyPreflight.unreconciled_stripe_pointers, 1);
+		assert.equal(dirtyPreflight.ready_to_apply, false);
+
+		runPgSqlSync(
+			preflightDbUrl,
+			`
+			update public.group_site_domain_orders
+			set price_snapshot = jsonb_build_object(
+				'legacy_duplicate_reconciliation',
+				jsonb_build_object('stripe_pointer_cancelled', true)
+			)
+			where id = '${dupRowId}';
+			`
+		);
+
+		const cleanPreflight = runDomainMigrationPreflight({ databaseUrl: preflightDbUrl });
+		assert.equal(cleanPreflight.ok, true);
+		assert.equal(cleanPreflight.unreconciled_stripe_pointers, 0);
+		assert.equal(cleanPreflight.ready_to_apply, true);
+	} finally {
+		runPgSqlSync(accountingTestDatabaseUrl, `drop database ${preflightDbName} with (force)`);
+	}
+
+	// 3. Exercise --verify-recovery across connected OAuth account, self-account header, and non-Connect CycleSafe base sandbox.
+	/**
+	 * @param {{ connectedAccounts?: any[], rejectStripeAccountHeader?: boolean }} opts
+	 */
+	const buildSandboxStripeStub = ({
+		connectedAccounts = [],
+		rejectStripeAccountHeader = false
+	} = {}) => {
+		/** @type {Record<string, any>} */
+		const intents = {};
+		/** @type {any[]} */
+		const refunds = [];
+		let seq = 1;
+
+		const checkHeader = (/** @type {any} */ stripeOpts) => {
+			if (rejectStripeAccountHeader && stripeOpts?.stripeAccount) {
+				const err = /** @type {any} */ (
+					new Error(
+						'You can only make requests on behalf of other accounts if you have Connect enabled.'
+					)
+				);
+				err.code = 'account_invalid';
+				throw err;
+			}
+		};
+
+		return {
+			accounts: {
+				async retrieve() {
+					return { id: 'acct_cyclesafe_base', charges_enabled: true, livemode: false };
+				},
+				async list() {
+					return { data: connectedAccounts, has_more: false };
+				}
+			},
+			customers: {
+				async create(/** @type {any} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					return { id: `cus_cli_${seq++}`, livemode: false, ...params };
+				},
+				async update(/** @type {string} */ id, /** @type {any} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					return { id, livemode: false, ...params };
+				}
+			},
+			paymentIntents: {
+				async create(/** @type {any} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					const id = `pi_cli_${seq++}`;
+					intents[id] = {
+						id,
+						livemode: false,
+						status: 'requires_payment_method',
+						amount: params.amount,
+						amount_received: 0,
+						currency: params.currency,
+						customer: params.customer,
+						metadata: params.metadata,
+						client_secret: `intent-ref-${id}`
+					};
+					return intents[id];
+				},
+				async update(/** @type {string} */ id, /** @type {any} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					intents[id] = { ...intents[id], ...params };
+					return intents[id];
+				},
+				async retrieve(
+					/** @type {string} */ id,
+					/** @type {any} */ _params,
+					/** @type {any} */ opts
+				) {
+					checkHeader(opts);
+					const pi = intents[id];
+					const refunded = refunds
+						.filter((r) => r.payment_intent === id && r.status === 'succeeded')
+						.reduce((sum, r) => sum + r.amount, 0);
+					return { ...pi, amount_refunded: refunded };
+				},
+				async cancel(
+					/** @type {string} */ id,
+					/** @type {any} */ _params,
+					/** @type {any} */ opts
+				) {
+					checkHeader(opts);
+					intents[id] = { ...intents[id], status: 'canceled' };
+					return intents[id];
+				},
+				async confirm(
+					/** @type {string} */ id,
+					/** @type {any} */ _params,
+					/** @type {any} */ opts
+				) {
+					checkHeader(opts);
+					intents[id] = {
+						...intents[id],
+						status: 'succeeded',
+						amount_received: intents[id].amount,
+						payment_method: 'pm_card_visa'
+					};
+					return intents[id];
+				}
+			},
+			refunds: {
+				async list(/** @type {{ payment_intent: string }} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					return {
+						has_more: false,
+						data: refunds.filter((r) => r.payment_intent === params.payment_intent)
+					};
+				},
+				async create(/** @type {any} */ params, /** @type {any} */ opts) {
+					checkHeader(opts);
+					const created = {
+						id: `re_cli_${seq++}`,
+						livemode: false,
+						status: 'succeeded',
+						payment_intent: params.payment_intent,
+						amount: params.amount || intents[params.payment_intent]?.amount || 0
+					};
+					refunds.push(created);
+					return created;
+				}
+			}
+		};
+	};
+
+	const connectedReport = await runDomainTestModeRecoveryVerification({
+		localDatabaseUrl: accountingTestDatabaseUrl,
+		stripeClient: buildSandboxStripeStub({
+			connectedAccounts: [{ id: 'acct_3fp_oauth_test', charges_enabled: true }]
+		})
+	});
+	assert.equal(connectedReport.ok, true);
+	assert.equal(connectedReport.connect_recovery_gate_satisfied, true);
+	assert.equal(connectedReport.stripe.stripe_account_scope, 'connected_account');
+	assert.equal(connectedReport.stripe.cross_account_connect_verified, true);
+	assert.equal(connectedReport.stripe.stripe_account_header_sent_on_all_calls, true);
+	assert.equal(connectedReport.scenarios.unpurchased_refund_recovery.refund_settled, true);
+	assert.equal(
+		connectedReport.scenarios.post_purchase_crash_reconciliation.duplicate_buy_prevented,
+		true
+	);
+	assert.equal(
+		connectedReport.scenarios.post_purchase_crash_reconciliation.test_charge_cleaned_up,
+		true
+	);
+
+	// Default --verify-recovery fails closed (ok: false) when run against a non-Connect base sandbox (e.g. CycleSafe without OAuth Connect).
+	const nonConnectBaseReport = await runDomainTestModeRecoveryVerification({
+		localDatabaseUrl: accountingTestDatabaseUrl,
+		stripeClient: buildSandboxStripeStub({
+			connectedAccounts: [],
+			rejectStripeAccountHeader: true
+		})
+	});
+	assert.equal(nonConnectBaseReport.ok, false);
+	assert.equal(nonConnectBaseReport.connect_recovery_gate_satisfied, false);
+	assert.equal(
+		nonConnectBaseReport.stripe.stripe_account_scope,
+		'platform_direct_no_connect_header'
+	);
+	assert.equal(nonConnectBaseReport.stripe.cross_account_connect_verified, false);
+	assert.equal(nonConnectBaseReport.stripe.connect_header_rejection_code, 'account_invalid');
+	assert.equal(nonConnectBaseReport.scenarios.unpurchased_refund_recovery.refund_settled, true);
+	assert.equal(
+		nonConnectBaseReport.scenarios.post_purchase_crash_reconciliation.duplicate_buy_prevented,
+		true
+	);
+
+	// Explicit --allow-base-sandbox allows base-sandbox smoke runs while keeping connect_recovery_gate_satisfied=false.
+	const explicitBaseAllowedReport = await runDomainTestModeRecoveryVerification({
+		localDatabaseUrl: accountingTestDatabaseUrl,
+		allowBaseSandbox: true,
+		stripeClient: buildSandboxStripeStub({
+			connectedAccounts: [],
+			rejectStripeAccountHeader: true
+		})
+	});
+	assert.equal(explicitBaseAllowedReport.ok, true);
+	assert.equal(explicitBaseAllowedReport.allow_base_sandbox, true);
+	assert.equal(explicitBaseAllowedReport.connect_recovery_gate_satisfied, false);
+	assert.equal(explicitBaseAllowedReport.stripe.cross_account_connect_verified, false);
+});
+
+test(
+	'Full-stack application Connect recovery: real local Supabase PostgREST + SvelteKit routes + signed Connect webhook + real Stripe SDK & @vercel/sdk end-to-end crash reconciliation and refund',
+	{ skip: !accountingTestDatabaseUrl },
+	async () => {
+		if (!accountingTestDatabaseUrl) return;
+		const parsedDbUrl = new URL(accountingTestDatabaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(parsedDbUrl.hostname));
+
+		// Resolve local Supabase PostgREST API URL + service_role key dynamically from the running local stack if available.
+		let localPostgrestUrl = '';
+		let localServiceRoleKey = '';
+		/** @type {http.Server | null} */
+		let postgrestGateway = null;
+		if (process.env.FORCE_STANDALONE_PG_CONNECT_TEST !== '1') {
+			try {
+				const rawStatus = execFileSync(
+					'npx',
+					['supabase', '--workdir', '.cache/supabase-local', 'status', '-o', 'json'],
+					{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+				).trim();
+				const jsonStart = rawStatus.indexOf('{');
+				if (jsonStart >= 0) {
+					const parsedStatus = JSON.parse(rawStatus.slice(jsonStart));
+					const candidateApiUrl = String(parsedStatus.API_URL || '').trim();
+					const candidateServiceKey = String(parsedStatus.SERVICE_ROLE_KEY || '').trim();
+					if (candidateApiUrl && candidateServiceKey) {
+						let kongReachable = false;
+						try {
+							const probe = await fetch(`${candidateApiUrl}/rest/v1/`, {
+								headers: { apikey: candidateServiceKey }
+							});
+							kongReachable = probe.status > 0 && probe.status < 500;
+						} catch {
+							kongReachable = false;
+						}
+						if (kongReachable) {
+							localPostgrestUrl = candidateApiUrl;
+							localServiceRoleKey = candidateServiceKey;
+						} else {
+							// In unprivileged Docker sandboxes Kong may fail os.tmpname() while supabase_rest_* is healthy on :3000.
+							const restIp = execFileSync(
+								'docker',
+								[
+									'inspect',
+									'-f',
+									'{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
+									'supabase_rest_3fp-road-id'
+								],
+								{ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+							).trim();
+							if (restIp) {
+								const restProbe = await fetch(`http://${restIp}:3000/`);
+								if (restProbe.ok) {
+									postgrestGateway = http.createServer(async (req, res) => {
+										try {
+											const reqChunks = [];
+											for await (const c of req) reqChunks.push(Buffer.from(c));
+											const bodyBuf = Buffer.concat(reqChunks);
+											const upstreamPath =
+												(req.url || '/').replace(/^\/rest\/v1(?=\/|\?|$)/, '') || '/';
+											/** @type {Record<string, string>} */
+											const fwdHeaders = {};
+											for (const [hk, hv] of Object.entries(req.headers)) {
+												if (hk === 'host' || hk === 'connection' || hk === 'content-length')
+													continue;
+												if (typeof hv === 'string') fwdHeaders[hk] = hv;
+											}
+											const upstreamResp = await fetch(`http://${restIp}:3000${upstreamPath}`, {
+												method: req.method || 'GET',
+												headers: fwdHeaders,
+												...(bodyBuf.length > 0 && req.method !== 'GET' && req.method !== 'HEAD'
+													? { body: bodyBuf }
+													: {})
+											});
+											/** @type {Record<string, string>} */
+											const respHeaders = {};
+											upstreamResp.headers.forEach((v, k) => {
+												if (k !== 'transfer-encoding' && k !== 'content-encoding')
+													respHeaders[k] = v;
+											});
+											const respBuf = Buffer.from(await upstreamResp.arrayBuffer());
+											res.writeHead(upstreamResp.status, respHeaders);
+											res.end(respBuf);
+										} catch (gwErr) {
+											res.writeHead(502, { 'Content-Type': 'application/json' });
+											res.end(JSON.stringify({ message: gwErr?.message || 'gateway error' }));
+										}
+									});
+									await new Promise((r) => postgrestGateway?.listen(0, '127.0.0.1', () => r(null)));
+									const gwPort = /** @type {import('node:net').AddressInfo} */ (
+										postgrestGateway.address()
+									).port;
+									localPostgrestUrl = `http://127.0.0.1:${gwPort}`;
+									localServiceRoleKey = candidateServiceKey;
+								}
+							}
+						}
+					}
+				}
+			} catch {
+				// Fallback if only standalone Postgres is running without Kong/PostgREST (e.g. GitHub Actions postgres:17 service).
+			}
+		}
+
+		/** @type {Array<{ method: string, path: string, stripeAccount: string, idempotencyKey: string }>} */
+		const stripeWireCalls = [];
+		/** @type {Array<{ method: string, path: string }>} */
+		const vercelWireCalls = [];
+		/** @type {Record<string, any>} */
+		const wireCustomers = {};
+		/** @type {Record<string, any>} */
+		const wireIntents = {};
+		/** @type {any[]} */
+		const wireRefunds = [];
+		/** @type {Record<string, { boughtAt: number, expiresAt: number }>} */
+		const wireBoughtDomains = {};
+		let wireSeq = 1;
+		let failProjectDomainAttachOnce = false;
+
+		const readReqBody = (/** @type {http.IncomingMessage} */ req) =>
+			new Promise((resolveBody, rejectBody) => {
+				/** @type {Buffer[]} */
+				const chunks = [];
+				req.on('data', (c) => chunks.push(Buffer.from(c)));
+				req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
+				req.on('error', rejectBody);
+			});
+
+		const connectedAccountId = 'acct_connect_app_1';
+		const otherConnectedAccountId = 'acct_connect_other_group';
+
+		const stripeServer = http.createServer(async (req, res) => {
+			const method = req.method || 'GET';
+			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+			const stripeAccount = String(req.headers['stripe-account'] || '');
+			const idempotencyKey = String(req.headers['idempotency-key'] || '');
+			const rawBody = await readReqBody(req);
+			stripeWireCalls.push({ method, path: reqUrl.pathname, stripeAccount, idempotencyKey });
+
+			const sendJson = (/** @type {number} */ status, /** @type {any} */ payload) => {
+				res.writeHead(status, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify(payload));
+			};
+
+			// Strictly enforce Connect account isolation on the Stripe server: reject calls missing or mismatching Stripe-Account!
+			if (stripeAccount !== connectedAccountId) {
+				return sendJson(400, {
+					error: {
+						code: 'account_invalid',
+						message: `Expected Stripe-Account ${connectedAccountId}, received "${stripeAccount}"`
+					}
+				});
+			}
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/customers') {
+				const form = new URLSearchParams(rawBody);
+				const cust = {
+					id: `cus_app_${wireSeq++}`,
+					object: 'customer',
+					livemode: false,
+					email: form.get('email') || '',
+					name: form.get('name') || ''
+				};
+				wireCustomers[cust.id] = cust;
+				return sendJson(200, cust);
+			}
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/payment_intents') {
+				const form = new URLSearchParams(rawBody);
+				const pi = {
+					id: `pi_app_${wireSeq++}`,
+					object: 'payment_intent',
+					livemode: false,
+					amount: Number(form.get('amount') || 0),
+					amount_received: 0,
+					amount_refunded: 0,
+					currency: form.get('currency') || 'usd',
+					customer: form.get('customer') || null,
+					status: 'requires_payment_method',
+					payment_method: 'pm_app_card_1',
+					client_secret: `intent-ref-app-${wireSeq}`,
+					metadata: {
+						context: form.get('metadata[context]') || '',
+						order_id: form.get('metadata[order_id]') || '',
+						group_id: form.get('metadata[group_id]') || '',
+						group_slug: form.get('metadata[group_slug]') || '',
+						domain: form.get('metadata[domain]') || ''
+					}
+				};
+				wireIntents[pi.id] = pi;
+				return sendJson(200, pi);
+			}
+
+			const piMatch = reqUrl.pathname.match(/^\/v1\/payment_intents\/([^/]+)$/);
+			if (method === 'GET' && piMatch) {
+				const pi = wireIntents[decodeURIComponent(piMatch[1])];
+				if (!pi) {
+					return sendJson(404, { error: { code: 'resource_missing', message: 'No such PI' } });
+				}
+				const refunded = wireRefunds
+					.filter((r) => r.payment_intent === pi.id && r.status === 'succeeded')
+					.reduce((sum, r) => sum + r.amount, 0);
+				return sendJson(200, { ...pi, amount_refunded: refunded });
+			}
+
+			if (method === 'GET' && reqUrl.pathname === '/v1/refunds') {
+				const piId = reqUrl.searchParams.get('payment_intent') || '';
+				return sendJson(200, {
+					object: 'list',
+					has_more: false,
+					data: wireRefunds.filter((r) => r.payment_intent === piId)
+				});
+			}
+
+			if (method === 'POST' && reqUrl.pathname === '/v1/refunds') {
+				const form = new URLSearchParams(rawBody);
+				const piId = form.get('payment_intent') || '';
+				const pi = wireIntents[piId];
+				const amount = Number(form.get('amount') || pi?.amount || 0);
+				const refund = {
+					id: `re_app_${wireSeq++}`,
+					object: 'refund',
+					livemode: false,
+					amount,
+					currency: 'usd',
+					payment_intent: piId,
+					status: 'succeeded'
+				};
+				wireRefunds.push(refund);
+				return sendJson(200, refund);
+			}
+
+			return sendJson(404, { error: { message: `Unhandled ${method} ${reqUrl.pathname}` } });
+		});
+
+		const vercelServer = http.createServer(async (req, res) => {
+			const method = req.method || 'GET';
+			const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+			await readReqBody(req);
+			vercelWireCalls.push({ method, path: reqUrl.pathname });
+
+			const sendJson = (/** @type {number} */ status, /** @type {any} */ payload) => {
+				res.writeHead(status, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify(payload));
+			};
+
+			const priceMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/price$/);
+			if (method === 'GET' && priceMatch) {
+				return sendJson(200, {
+					years: 1,
+					purchasePrice: 12,
+					renewalPrice: 12,
+					transferPrice: 12
+				});
+			}
+
+			const buyMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/buy$/);
+			if (method === 'POST' && buyMatch) {
+				const domain = decodeURIComponent(buyMatch[1]);
+				const nowMs = Date.now() + 2_000;
+				wireBoughtDomains[domain] = {
+					boughtAt: nowMs,
+					expiresAt: nowMs + 365 * 24 * 60 * 60 * 1000
+				};
+				return sendJson(200, {
+					orderId: `vord-app-${wireSeq++}`,
+					_links: {
+						self: {
+							href: `https://api.vercel.com/v1/registrar/domains/${domain}`,
+							method: 'GET'
+						}
+					}
+				});
+			}
+
+			const orderMatch = reqUrl.pathname.match(/^\/v1\/registrar\/orders\/([^/]+)$/);
+			if (method === 'GET' && orderMatch) {
+				const orderId = decodeURIComponent(orderMatch[1]);
+				const matchedDomain = Object.keys(wireBoughtDomains)[0] || 'connect-app-recover.bike';
+				return sendJson(200, {
+					orderId,
+					domains: [
+						{
+							domainName: matchedDomain,
+							status: 'completed',
+							orderType: 'purchase',
+							years: 1,
+							autoRenew: true,
+							price: 1200
+						}
+					],
+					status: 'completed'
+				});
+			}
+
+			const getDomainMatch = reqUrl.pathname.match(/^\/v5\/domains\/([^/]+)$/);
+			if (method === 'GET' && getDomainMatch) {
+				const domain = decodeURIComponent(getDomainMatch[1]);
+				const bought = wireBoughtDomains[domain];
+				if (!bought) {
+					return sendJson(404, { error: { code: 'not_found', message: 'Not found' } });
+				}
+				return sendJson(200, {
+					domain: {
+						id: `dom_app_${domain}`,
+						name: domain,
+						boughtAt: bought.boughtAt,
+						createdAt: bought.boughtAt,
+						expiresAt: bought.expiresAt,
+						echMode: 'auto',
+						intendedNameservers: ['ns1.vercel-dns.com', 'ns2.vercel-dns.com'],
+						nameservers: ['ns1.vercel-dns.com', 'ns2.vercel-dns.com'],
+						renew: true,
+						serviceType: 'zeit.world',
+						suffix: true,
+						teamId: 'team_app_1',
+						userId: 'usr_app_1',
+						verified: true,
+						creator: {
+							id: 'usr_app_1',
+							email: 'ops@3fp.org',
+							username: '3fp'
+						}
+					}
+				});
+			}
+
+			const availMatch = reqUrl.pathname.match(/^\/v1\/registrar\/domains\/([^/]+)\/availability$/);
+			if (method === 'GET' && availMatch) {
+				return sendJson(200, { available: false });
+			}
+
+			const addProjectMatch = reqUrl.pathname.match(/^\/v10\/projects\/([^/]+)\/domains$/);
+			if (method === 'POST' && addProjectMatch) {
+				if (failProjectDomainAttachOnce) {
+					failProjectDomainAttachOnce = false;
+					return sendJson(503, {
+						error: { code: 'service_unavailable', message: 'Transient Vercel 503 after buy' }
+					});
+				}
+				return sendJson(200, {
+					apexName: 'connect-app-recover.bike',
+					name: 'connect-app-recover.bike',
+					projectId: decodeURIComponent(addProjectMatch[1]),
+					verified: true,
+					verification: []
+				});
+			}
+
+			const verifyProjectMatch = reqUrl.pathname.match(
+				/^\/v9\/projects\/([^/]+)\/domains\/([^/]+)\/verify$/
+			);
+			if (method === 'POST' && verifyProjectMatch) {
+				return sendJson(200, {
+					apexName: decodeURIComponent(verifyProjectMatch[2]),
+					name: decodeURIComponent(verifyProjectMatch[2]),
+					projectId: decodeURIComponent(verifyProjectMatch[1]),
+					verified: true,
+					verification: []
+				});
+			}
+
+			const configMatch = reqUrl.pathname.match(/^\/v6\/domains\/([^/]+)\/config$/);
+			if (method === 'GET' && configMatch) {
+				return sendJson(200, {
+					acceptedChallenges: ['http-01'],
+					configuredBy: 'CNAME',
+					recommendedCNAME: [{ rank: 1, value: 'cname.vercel-dns.com' }],
+					recommendedIPv4: [],
+					misconfigured: false
+				});
+			}
+
+			return sendJson(404, { error: { code: 'not_found', message: 'Not found' } });
+		});
+
+		await new Promise((r) => stripeServer.listen(0, '127.0.0.1', () => r(null)));
+		await new Promise((r) => vercelServer.listen(0, '127.0.0.1', () => r(null)));
+		const stripePort = /** @type {import('node:net').AddressInfo} */ (stripeServer.address()).port;
+		const vercelPort = /** @type {import('node:net').AddressInfo} */ (vercelServer.address()).port;
+
+		const prevVercelBaseUrl = process.env.VERCEL_API_BASE_URL;
+		const prevVercelToken = process.env.VERCEL_API_TOKEN;
+		const prevVercelProject = process.env.VERCEL_MICROSITE_PROJECT_ID;
+		const prevVercelTeam = process.env.VERCEL_TEAM_ID;
+		process.env.VERCEL_API_BASE_URL = `http://127.0.0.1:${vercelPort}`;
+		process.env.VERCEL_API_TOKEN = 'sandbox-vercel-app-token';
+		process.env.VERCEL_MICROSITE_PROJECT_ID = 'prj_microsite_app';
+		process.env.VERCEL_TEAM_ID = 'team_app_1';
+
+		const connectWebhookSecret = 'connect-webhook-signing-key-local';
+		const cronSecret = 'cron-poll-secret-local';
+		const appStripeClient = new Stripe('sandbox-stripe-app-key', {
+			host: '127.0.0.1',
+			port: stripePort,
+			protocol: 'http',
+			maxNetworkRetries: 0
+		});
+		globalThis.__domainTestStripeClient = appStripeClient;
+
+		const groupId = '00000000-0000-4000-8000-000000000971';
+		const userId = '00000000-0000-4000-8000-000000000972';
+		const groupSlug = `connect-app-club-${process.pid}`;
+		const crashDomain = `connect-app-recover-${process.pid}.bike`;
+		const refundDomain = `connect-app-refund-${process.pid}.bike`;
+
+		let isolatedDbName = '';
+		let targetDbUrl = accountingTestDatabaseUrl;
+		let priorMainDonationRowJson = '';
+		let priorCronSecretValue = '';
+
+		try {
+			/** @type {any} */
+			let routeServiceSupabase = null;
+			if (localPostgrestUrl && localServiceRoleKey) {
+				// Use the live local Supabase PostgREST + PostgreSQL 17 stack via real @supabase/supabase-js createServiceSupabaseClient()!
+				priorMainDonationRowJson = runPgSqlSync(
+					accountingTestDatabaseUrl,
+					`SELECT coalesce(row_to_json(d)::text, '') FROM public.donation_accounts d WHERE d.id = 'main';`
+				);
+				priorCronSecretValue = runPgSqlSync(
+					accountingTestDatabaseUrl,
+					`SELECT coalesce((SELECT secret FROM private.cron_secrets WHERE name = 'domain_status_poll'), '');`
+				);
+				runPgSqlSync(
+					accountingTestDatabaseUrl,
+					`
+					INSERT INTO auth.users (id, email)
+						VALUES ('${userId}', 'connect-app-${process.pid}@example.org')
+						ON CONFLICT (id) DO NOTHING;
+					INSERT INTO public.groups (id, name, slug, city, state_region, country)
+						VALUES ('${groupId}', 'Connect App Club', '${groupSlug}', 'Phoenix', 'AZ', 'US')
+						ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug;
+					INSERT INTO public.donation_accounts (id, recipient_type, group_id, display_name, stripe_account_id, charges_enabled)
+						VALUES ('main', 'organization', NULL, '3 Feet Please', '${connectedAccountId}', true)
+						ON CONFLICT (id) DO UPDATE SET stripe_account_id = EXCLUDED.stripe_account_id, charges_enabled = true;
+					INSERT INTO private.cron_secrets (name, secret)
+						VALUES ('domain_status_poll', '${cronSecret}')
+						ON CONFLICT (name) DO UPDATE SET secret = EXCLUDED.secret;
+					`
+				);
+				__setDomainTestPrivateEnv({
+					SUPABASE_URL: localPostgrestUrl,
+					SUPABASE_SERVICE_ROLE_KEY: localServiceRoleKey,
+					STRIPE_SECRET_KEY: 'sandbox-stripe-app-key',
+					STRIPE_CONNECT_WEBHOOK_SECRET: connectWebhookSecret,
+					CRON_SECRET: cronSecret,
+					VERCEL_API_TOKEN: 'sandbox-vercel-app-token',
+					VERCEL_MICROSITE_PROJECT_ID: 'prj_microsite_app',
+					VERCEL_TEAM_ID: 'team_app_1'
+				});
+				routeServiceSupabase = createServiceSupabaseClient();
+				assert.ok(routeServiceSupabase, 'created real @supabase/supabase-js service client');
+			} else {
+				// Standalone Postgres fallback when Kong/PostgREST container is not started.
+				isolatedDbName = `domain_connect_app_${process.pid}`;
+				runPgSqlSync(
+					accountingTestDatabaseUrl,
+					fs.readFileSync('supabase/tests/bootstrap_roles.sql', 'utf8')
+				);
+				runPgSqlSync(accountingTestDatabaseUrl, `create database ${isolatedDbName}`);
+				const u = new URL(accountingTestDatabaseUrl);
+				u.pathname = `/${isolatedDbName}`;
+				targetDbUrl = u.toString();
+				const baselineLines = fs
+					.readFileSync('supabase/tests/baseline_pre_2025_schema.sql', 'utf8')
+					.split('\n');
+				const domainSchemaStart = baselineLines.findIndex((line) =>
+					line.startsWith('create table if not exists public.group_site_domains (')
+				);
+				const domainDdl = baselineLines.slice(domainSchemaStart).join('\n');
+				const admissionSql = fs.readFileSync(
+					'supabase/migrations/20261202082000_admit_group_site_domain_checkout.sql',
+					'utf8'
+				);
+				runPgSqlSync(
+					targetDbUrl,
+					`
+					create schema if not exists extensions;
+					create extension if not exists pgcrypto with schema extensions;
+					create extension if not exists "uuid-ossp" with schema extensions;
+					create schema if not exists private;
+					create table private.cron_secrets (
+						name text primary key,
+						secret text not null
+					);
+					insert into private.cron_secrets (name, secret) values ('domain_status_poll', '${cronSecret}');
+					create or replace function public.verify_internal_cron_secret(secret_name text, provided_secret text)
+					returns boolean language sql stable security definer set search_path = public, private as $fn$
+						select exists (
+							select 1 from private.cron_secrets cs
+							where cs.name = secret_name and cs.secret = provided_secret
+						);
+					$fn$;
+					create schema if not exists auth;
+					create table auth.users (id uuid primary key);
+					create table public.groups (
+						id uuid primary key default extensions.uuid_generate_v4(),
+						name text not null,
+						slug text not null unique,
+						created_at timestamptz not null default timezone('utc', now()),
+						updated_at timestamptz not null default timezone('utc', now())
+					);
+					create table public.donation_accounts (
+						id text primary key,
+						stripe_account_id text,
+						charges_enabled boolean not null default false
+					);
+					${domainDdl}
+					${admissionSql}
+					insert into auth.users (id) values ('${userId}');
+					insert into public.groups (id, name, slug) values ('${groupId}', 'Connect App Club', '${groupSlug}');
+					insert into public.donation_accounts (id, stripe_account_id, charges_enabled)
+						values ('main', '${connectedAccountId}', true);
+					`
+				);
+				routeServiceSupabase = createPostgresDomainAdapter(targetDbUrl);
+				globalThis.__domainTestServiceSupabase = routeServiceSupabase;
+				__setDomainTestPrivateEnv({
+					SUPABASE_SERVICE_ROLE_KEY: 'standalone-pg-adapter-key',
+					STRIPE_SECRET_KEY: 'sandbox-stripe-app-key',
+					STRIPE_CONNECT_WEBHOOK_SECRET: connectWebhookSecret,
+					CRON_SECRET: cronSecret,
+					VERCEL_API_TOKEN: 'sandbox-vercel-app-token',
+					VERCEL_MICROSITE_PROJECT_ID: 'prj_microsite_app',
+					VERCEL_TEAM_ID: 'team_app_1'
+				});
+			}
+
+			/** @type {typeof fetch} */
+			const routeEventFetch = (input, init) => {
+				if (typeof input === 'string' && input.startsWith('/')) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ ok: true }), {
+							status: 200,
+							headers: { 'Content-Type': 'application/json' }
+						})
+					);
+				}
+				return fetch(input, init);
+			};
+
+			const groupRecord = { id: groupId, slug: groupSlug, name: 'Connect App Club' };
+			__setMockGroupSiteAuth({
+				ok: true,
+				userId,
+				group: groupRecord,
+				serviceSupabase: routeServiceSupabase
+			});
+
+			// 1. Invoke actual SvelteKit POST /api/groups/[slug]/domains/create-payment-intent route!
+			const createPiResp = await postCreatePaymentIntent(
+				/** @type {any} */ ({
+					cookies: {},
+					params: { slug: groupSlug },
+					url: new URL(`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`),
+					request: new Request(
+						`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ domain: crashDomain, contactInformation: validContact })
+						}
+					)
+				})
+			);
+			const createdPiJson = await createPiResp.json();
+			assert.equal(createPiResp.status, 200, JSON.stringify(createdPiJson));
+			assert.equal(createdPiJson.ok, true);
+			assert.equal(createdPiJson.connectedAccountId, connectedAccountId);
+			const crashOrderId = createdPiJson.order.id;
+			const crashPiId = createdPiJson.paymentIntentId;
+
+			// Mark PaymentIntent succeeded on the connected Stripe server.
+			wireIntents[crashPiId].status = 'succeeded';
+			wireIntents[crashPiId].amount_received = createdPiJson.order.total_cents;
+
+			// 2. Exercise signed POST /api/stripe/webhook with STRIPE_CONNECT_WEBHOOK_SECRET + POST /api/cron/domain-status-poll!
+			{
+				// 2a. Cross-account Connect event from a DIFFERENT connected account is rejected before Stripe retrieve or registrar buy!
+				const wrongAccountPayload = JSON.stringify({
+					id: 'evt_connect_wrong_acct_1',
+					object: 'event',
+					type: 'payment_intent.succeeded',
+					account: otherConnectedAccountId,
+					data: { object: wireIntents[crashPiId] }
+				});
+				const wrongAccountSig = appStripeClient.webhooks.generateTestHeaderString({
+					payload: wrongAccountPayload,
+					secret: connectWebhookSecret
+				});
+				const wrongWebhookResp = await postStripeWebhook(
+					/** @type {any} */ ({
+						fetch: routeEventFetch,
+						getClientAddress: () => '127.0.0.1',
+						request: new Request('https://3fp.org/api/stripe/webhook', {
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								'stripe-signature': wrongAccountSig
+							},
+							body: wrongAccountPayload
+						})
+					})
+				);
+				assert.equal(wrongWebhookResp.status, 200);
+				assert.equal(
+					vercelWireCalls.filter((c) => c.path.endsWith('/buy')).length,
+					0,
+					'mismatched Connect event.account must never trigger registrar purchase'
+				);
+
+				// 2b. Matching Connect webhook triggers @vercel/sdk buySingleDomain, persists vercel_order_id, and records recoverable failed state on transient 503 project attach!
+				failProjectDomainAttachOnce = true;
+				const rightAccountPayload = JSON.stringify({
+					id: 'evt_connect_right_acct_1',
+					object: 'event',
+					type: 'payment_intent.succeeded',
+					account: connectedAccountId,
+					data: { object: wireIntents[crashPiId] }
+				});
+				const rightAccountSig = appStripeClient.webhooks.generateTestHeaderString({
+					payload: rightAccountPayload,
+					secret: connectWebhookSecret
+				});
+				const crashWebhookResp = await postStripeWebhook(
+					/** @type {any} */ ({
+						fetch: routeEventFetch,
+						getClientAddress: () => '127.0.0.1',
+						request: new Request('https://3fp.org/api/stripe/webhook', {
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								'stripe-signature': rightAccountSig
+							},
+							body: rightAccountPayload
+						})
+					})
+				);
+				assert.equal(crashWebhookResp.status, 200);
+				assert.equal(
+					vercelWireCalls.filter((c) => c.path === `/v1/registrar/domains/${crashDomain}/buy`)
+						.length,
+					1,
+					'registrar buySingleDomain called once before transient project attach failure'
+				);
+				const midCrashRow = runPgSqlSync(
+					targetDbUrl,
+					`SELECT status || '|' || coalesce(vercel_order_id, '') FROM public.group_site_domain_orders WHERE id = '${crashOrderId}';`
+				);
+				assert.match(
+					midCrashRow,
+					/^failed\|vord-app-/,
+					'webhook durably persisted vercel_order_id on recoverable failed order'
+				);
+
+				// 2c. Invoke actual POST /api/cron/domain-status-poll -> reconciles registrar order without buying twice!
+				const cronResp = await postDomainStatusPollCron(
+					/** @type {any} */ ({
+						fetch: routeEventFetch,
+						request: new Request('https://3fp.org/api/cron/domain-status-poll', {
+							method: 'POST',
+							headers: { Authorization: `Bearer ${cronSecret}` }
+						})
+					})
+				);
+				assert.equal(cronResp.status, 200);
+				const cronJson = await cronResp.json();
+				assert.equal(cronJson.ok, true);
+				assert.ok(cronJson.orderRecovery.recovered >= 1);
+			}
+
+			assert.equal(
+				vercelWireCalls.filter((c) => c.path === `/v1/registrar/domains/${crashDomain}/buy`).length,
+				1,
+				'Connect recovery must never double-buy domain on Vercel'
+			);
+			const registeredStatus = runPgSqlSync(
+				targetDbUrl,
+				`SELECT status FROM public.group_site_domain_orders WHERE id = '${crashOrderId}';`
+			);
+			assert.equal(registeredStatus, 'registered');
+
+			// 3. Connected-account refund recovery through actual SvelteKit POST /create-payment-intent + POST /orders/[orderId]/recover!
+			const createRefundPiResp = await postCreatePaymentIntent(
+				/** @type {any} */ ({
+					cookies: {},
+					params: { slug: groupSlug },
+					url: new URL(`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`),
+					request: new Request(
+						`https://3fp.org/api/groups/${groupSlug}/domains/create-payment-intent`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ domain: refundDomain, contactInformation: validContact })
+						}
+					)
+				})
+			);
+			assert.equal(createRefundPiResp.status, 200);
+			const refundPiJson = await createRefundPiResp.json();
+			const refundOrderId = refundPiJson.order.id;
+			const refundPiId = refundPiJson.paymentIntentId;
+			wireIntents[refundPiId].status = 'succeeded';
+			wireIntents[refundPiId].amount_received = refundPiJson.order.total_cents;
+
+			const staleAtIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+			runPgSqlSync(
+				targetDbUrl,
+				`UPDATE public.group_site_domain_orders SET status = 'registering', paid_at = '${staleAtIso}', updated_at = '${staleAtIso}' WHERE id = '${refundOrderId}';`
+			);
+
+			const recoverRefundResp = await postRecoverDomainOrder(
+				/** @type {any} */ ({
+					cookies: {},
+					params: { slug: groupSlug, orderId: refundOrderId },
+					fetch: routeEventFetch,
+					request: new Request(
+						`https://3fp.org/api/groups/${groupSlug}/domains/orders/${refundOrderId}/recover`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ action: 'auto' })
+						}
+					)
+				})
+			);
+			assert.equal(recoverRefundResp.status, 200);
+			const recoverRefundJson = await recoverRefundResp.json();
+			assert.equal(recoverRefundJson.data.ok, true);
+			assert.equal(recoverRefundJson.data.action, 'refunded');
+			assert.equal(recoverRefundJson.data.order.status, 'refunded');
+
+			// Every single Stripe SDK call across create-payment-intent, webhook, cron, and /recover carried Stripe-Account: acct_connect_app_1!
+			assert.ok(stripeWireCalls.length >= 6);
+			assert.ok(
+				stripeWireCalls.every((call) => call.stripeAccount === connectedAccountId),
+				'every application Stripe SDK wire call sent Stripe-Account for the connected account'
+			);
+			const appRefundWireCall = stripeWireCalls.find(
+				(c) => c.method === 'POST' && c.path === '/v1/refunds'
+			);
+			assert.ok(appRefundWireCall);
+			assert.equal(appRefundWireCall.stripeAccount, connectedAccountId);
+			assert.match(appRefundWireCall.idempotencyKey, /^domain-order-refund-/);
+		} finally {
+			globalThis.__domainTestStripeClient = null;
+			globalThis.__domainTestServiceSupabase = null;
+			__setDomainTestPrivateEnv({});
+			__setMockGroupSiteAuth({ ok: false, status: 401, error: 'Authentication required.' });
+
+			if (prevVercelBaseUrl === undefined) delete process.env.VERCEL_API_BASE_URL;
+			else process.env.VERCEL_API_BASE_URL = prevVercelBaseUrl;
+			if (prevVercelToken === undefined) delete process.env.VERCEL_API_TOKEN;
+			else process.env.VERCEL_API_TOKEN = prevVercelToken;
+			if (prevVercelProject === undefined) delete process.env.VERCEL_MICROSITE_PROJECT_ID;
+			else process.env.VERCEL_MICROSITE_PROJECT_ID = prevVercelProject;
+			if (prevVercelTeam === undefined) delete process.env.VERCEL_TEAM_ID;
+			else process.env.VERCEL_TEAM_ID = prevVercelTeam;
+
+			await new Promise((r) => stripeServer.close(() => r(null)));
+			await new Promise((r) => vercelServer.close(() => r(null)));
+			if (postgrestGateway) {
+				await new Promise((r) => postgrestGateway?.close(() => r(null)));
+			}
+
+			if (isolatedDbName) {
+				runPgSqlSync(accountingTestDatabaseUrl, `drop database ${isolatedDbName} with (force)`);
+			} else if (localPostgrestUrl && localServiceRoleKey) {
+				runPgSqlSync(
+					accountingTestDatabaseUrl,
+					`
+					DELETE FROM public.group_site_domain_events WHERE group_id = '${groupId}';
+					DELETE FROM public.group_site_domain_orders WHERE group_id = '${groupId}';
+					DELETE FROM public.group_site_domains WHERE group_id = '${groupId}';
+					DELETE FROM public.group_email_sending_domains WHERE group_id = '${groupId}';
+					DELETE FROM public.groups WHERE id = '${groupId}';
+					DELETE FROM auth.users WHERE id = '${userId}';
+					`
+				);
+				if (priorCronSecretValue) {
+					const escapedCron = priorCronSecretValue.replace(/'/g, "''");
+					runPgSqlSync(
+						accountingTestDatabaseUrl,
+						`UPDATE private.cron_secrets SET secret = '${escapedCron}' WHERE name = 'domain_status_poll';`
+					);
+				} else {
+					runPgSqlSync(
+						accountingTestDatabaseUrl,
+						`DELETE FROM private.cron_secrets WHERE name = 'domain_status_poll';`
+					);
+				}
+				if (priorMainDonationRowJson) {
+					const escapedJson = priorMainDonationRowJson.replace(/'/g, "''");
+					runPgSqlSync(
+						accountingTestDatabaseUrl,
+						`
+						UPDATE public.donation_accounts d
+						SET stripe_account_id = src.stripe_account_id,
+							charges_enabled = src.charges_enabled
+						FROM json_populate_record(NULL::public.donation_accounts, '${escapedJson}'::json) AS src
+						WHERE d.id = 'main';
+						`
+					);
+				} else {
+					runPgSqlSync(
+						accountingTestDatabaseUrl,
+						`DELETE FROM public.donation_accounts WHERE id = 'main';`
+					);
+				}
+			}
+		}
+	}
+);

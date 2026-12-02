@@ -2894,6 +2894,7 @@ async function rejectOrRefundPaidCancelledDomainOrder({
  *   serviceSupabase: any,
  *   groupId?: string | null,
  *   sessionId: any,
+ *   stripeEventAccountId?: string | null,
  *   fetch?: any,
  *   deps?: Record<string, any>
  * }} options
@@ -2902,6 +2903,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 	serviceSupabase,
 	groupId = null,
 	sessionId,
+	stripeEventAccountId = null,
 	fetch: fetchImpl,
 	deps = {}
 }) {
@@ -2985,6 +2987,18 @@ export async function finalizeDomainOrderByCheckoutSessionId({
 	);
 	const stripeConnectedAccountId =
 		cleanText(order.stripe_connected_account_id) || fallbackConnectedAccountId;
+	if (
+		cleanText(stripeEventAccountId) &&
+		cleanText(stripeEventAccountId) !== stripeConnectedAccountId
+	) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_account',
+			error: 'Stripe Connect event account does not match the domain order connected account.'
+		};
+	}
 	const stripeOptions = stripeConnectedAccountId
 		? { stripeAccount: stripeConnectedAccountId }
 		: undefined;
@@ -3159,6 +3173,7 @@ export async function finalizeDomainOrderByCheckoutSessionId({
  *   serviceSupabase: any,
  *   groupId?: string | null,
  *   paymentIntentId: any,
+ *   stripeEventAccountId?: string | null,
  *   fetch?: any,
  *   deps?: Record<string, any>
  * }} options
@@ -3167,6 +3182,7 @@ export async function finalizeDomainOrderByPaymentIntentId({
 	serviceSupabase,
 	groupId = null,
 	paymentIntentId,
+	stripeEventAccountId = null,
 	fetch: fetchImpl,
 	deps = {}
 }) {
@@ -3253,6 +3269,18 @@ export async function finalizeDomainOrderByPaymentIntentId({
 	);
 	const stripeConnectedAccountId =
 		cleanText(order.stripe_connected_account_id) || fallbackConnectedAccountId;
+	if (
+		cleanText(stripeEventAccountId) &&
+		cleanText(stripeEventAccountId) !== stripeConnectedAccountId
+	) {
+		return {
+			ok: false,
+			matched: false,
+			status: 403,
+			reason: 'forbidden_account',
+			error: 'Stripe Connect event account does not match the domain order connected account.'
+		};
+	}
 	const stripeOptions = stripeConnectedAccountId
 		? { stripeAccount: stripeConnectedAccountId }
 		: undefined;

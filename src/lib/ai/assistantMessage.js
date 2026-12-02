@@ -37,7 +37,7 @@ const INLINE_BARE_SITE_PATTERN = /^3fp\.org(\/[^\s<>"')\]]*)?/i;
 
 const INLINE_HTTP_URL_PATTERN = /^https?:\/\/[^\s<>"')\]]+/i;
 
-export function escapeAssistantHtml(value) {
+function escapeAssistantHtml(value) {
 	return String(value ?? '')
 		.replaceAll('&', '&amp;')
 		.replaceAll('<', '&lt;')
@@ -245,7 +245,7 @@ function renderInlineFormattingOnly(text) {
 	return output;
 }
 
-export function renderAssistantInlineHtml(text) {
+function renderAssistantInlineHtml(text) {
 	const input = String(text || '');
 	const len = input.length;
 	let index = 0;

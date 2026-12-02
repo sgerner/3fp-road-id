@@ -576,7 +576,7 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		const assertNoHorizontalOverflow = async (/** @type {string} */ label) => {
 			const overflow = await page.evaluate(() => {
 				const main = document.getElementById('main-content');
-				const panel = document.querySelector('[role="tabpanel"]');
+				const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
 				if (!main || !panel) {
 					throw new Error('Missing #main-content or active tabpanel');
 				}
@@ -943,7 +943,7 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			await page.locator(`#presence-view-${view}`).click();
 			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
 			await assertNoHorizontalOverflow(view);
-			const target = page.locator(bottomButtonSelector).last();
+			const target = page.locator(bottomButtonSelector).filter({ visible: true }).last();
 			await target.scrollIntoViewIfNeeded();
 			await target.click({ trial: true });
 		}

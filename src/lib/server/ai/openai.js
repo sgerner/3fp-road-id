@@ -1,7 +1,7 @@
 import { convertSchemaNode } from './schema.js';
 
-export const OPENAI_RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses';
-export const OPENAI_GPT_6_LUNA_MODEL = 'gpt-6-luna';
+const OPENAI_RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses';
+const OPENAI_GPT_6_LUNA_MODEL = 'gpt-6-luna';
 
 function textFromInputItem(item) {
 	if (typeof item === 'string') return item.trim();
@@ -40,7 +40,7 @@ function parseToolCallArguments(rawArguments) {
 	}
 }
 
-export function buildOpenAiInput(contents) {
+function buildOpenAiInput(contents) {
 	if (typeof contents === 'string') return contents;
 	if (Array.isArray(contents)) {
 		const hasToolLoopItems = contents.some(
@@ -187,7 +187,7 @@ function mapOpenAiTools(tools) {
  *   config?: Record<string, any>
  * }} options
  */
-export function buildOpenAiResponseBody({ model, contents, config = {} }) {
+function buildOpenAiResponseBody({ model, contents, config = {} }) {
 	/** @type {Record<string, any>} */
 	const body = {
 		model,
@@ -239,7 +239,7 @@ function textFromOutputPart(part) {
 	return '';
 }
 
-export function extractOpenAiText(data) {
+function extractOpenAiText(data) {
 	if (typeof data?.output_text === 'string') return data.output_text;
 
 	return (Array.isArray(data?.output) ? data.output : [])
@@ -249,7 +249,7 @@ export function extractOpenAiText(data) {
 		.join('');
 }
 
-export function extractOpenAiToolCalls(data) {
+function extractOpenAiToolCalls(data) {
 	if (!Array.isArray(data?.output)) return [];
 
 	return data.output

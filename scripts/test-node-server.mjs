@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -168,6 +168,20 @@ try {
 	assert.ok(
 		payload && typeof payload === 'object' && 'ok' in payload && payload.ok === true,
 		`Expected GET /api/health JSON payload to contain "ok": true, received: ${rawBody}${formatLogs()}`
+	);
+
+	execFileSync(
+		'bash',
+		[
+			resolve('ops/farin/verify-host-headers.sh'),
+			'--connect-url',
+			baseUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		],
+		{
+			stdio: 'inherit'
+		}
 	);
 
 	if (child.exitCode === null && child.signalCode === null) {

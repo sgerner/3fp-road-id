@@ -18,7 +18,12 @@ import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 import { getStripeClient } from '#lib/server/stripe';
 import { enforceRateLimit, readRawBody } from '#lib/server/security';
 
-async function safelyFinalizeSession(sessionId, fetchImpl, isDomainContext = false) {
+async function safelyFinalizeSession(
+	sessionId,
+	fetchImpl,
+	isDomainContext = false,
+	stripeEventAccountId = null
+) {
 	let donationResult = null;
 	let merchResult = null;
 	let domainResult = null;
@@ -40,6 +45,7 @@ async function safelyFinalizeSession(sessionId, fetchImpl, isDomainContext = fal
 			domainResult = await finalizeDomainOrderByCheckoutSessionId({
 				serviceSupabase,
 				sessionId,
+				stripeEventAccountId,
 				fetch: fetchImpl
 			});
 		} else if (isDomainContext) {
@@ -57,7 +63,12 @@ async function safelyFinalizeSession(sessionId, fetchImpl, isDomainContext = fal
 	};
 }
 
-async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, isDomainContext = false) {
+async function safelyFinalizePaymentIntent(
+	paymentIntentId,
+	fetchImpl,
+	isDomainContext = false,
+	stripeEventAccountId = null
+) {
 	let donationMatched = false;
 	let merchMatched = false;
 	let domainMatched = false;
@@ -81,6 +92,7 @@ async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, isDomainC
 			const domainResult = await finalizeDomainOrderByPaymentIntentId({
 				serviceSupabase,
 				paymentIntentId,
+				stripeEventAccountId,
 				fetch: fetchImpl
 			});
 			domainMatched = domainResult?.matched === true;
@@ -170,10 +182,25 @@ export const POST = async (requestEvent) => {
 					.trim()
 					.toLowerCase() === 'group_site_domain_order';
 			if (sessionId) {
-				const matchResult = await safelyFinalizeSession(sessionId, fetch, isDomainSession);
+				const matchResult = await safelyFinalizeSession(
+					sessionId,
+					fetch,
+					isDomainSession,
+					event?.account || null
+				);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
+					if (
+						membershipResult?.matched &&
+						membershipResult?.ok === false &&
+						membershipResult?.retryable !== false
+					) {
+						return json(
+							{ error: membershipResult.error || 'Webhook processing failed.' },
+							{ status: 500 }
+						);
+					}
 					membershipMatched = membershipResult?.ok === true && membershipResult?.matched === true;
 				} catch (error) {
 					console.error('Membership checkout webhook error', {
@@ -182,6 +209,7 @@ export const POST = async (requestEvent) => {
 						account: event.account || null,
 						message: error?.message || 'Unknown error'
 					});
+					return json({ error: 'Webhook processing failed.' }, { status: 500 });
 				}
 
 				if (
@@ -227,11 +255,22 @@ export const POST = async (requestEvent) => {
 				const matchResult = await safelyFinalizePaymentIntent(
 					paymentIntentId,
 					fetch,
-					isDomainIntent
+					isDomainIntent,
+					event?.account || null
 				);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
+					if (
+						membershipResult?.matched &&
+						membershipResult?.ok === false &&
+						membershipResult?.retryable !== false
+					) {
+						return json(
+							{ error: membershipResult.error || 'Webhook processing failed.' },
+							{ status: 500 }
+						);
+					}
 					membershipMatched = membershipResult?.ok === true && membershipResult?.matched === true;
 				} catch (error) {
 					console.error('Membership payment intent webhook error', {
@@ -240,6 +279,7 @@ export const POST = async (requestEvent) => {
 						account: event.account || null,
 						message: error?.message || 'Unknown error'
 					});
+					return json({ error: 'Webhook processing failed.' }, { status: 500 });
 				}
 
 				if (
@@ -271,7 +311,19 @@ export const POST = async (requestEvent) => {
 			event.type === 'customer.subscription.deleted'
 		) {
 			try {
-				await handleMembershipStripeEvent(event, fetch);
+				// For customer.subscription.deleted, handleMembershipStripeEvent idempotently
+				// clears group_membership_billing.stripe_subscription_id when it matches the stored id.
+				const membershipResult = await handleMembershipStripeEvent(event, fetch);
+				if (
+					membershipResult?.matched &&
+					membershipResult?.ok === false &&
+					membershipResult?.retryable !== false
+				) {
+					return json(
+						{ error: membershipResult.error || 'Webhook processing failed.' },
+						{ status: 500 }
+					);
+				}
 			} catch (error) {
 				console.error('Membership invoice/subscription webhook error', {
 					id: event.id,
@@ -279,6 +331,7 @@ export const POST = async (requestEvent) => {
 					account: event.account || null,
 					message: error?.message || 'Unknown error'
 				});
+				return json({ error: 'Webhook processing failed.' }, { status: 500 });
 			}
 		}
 
