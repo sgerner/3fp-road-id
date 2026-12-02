@@ -398,7 +398,7 @@ test(
 );
 
 test(
-	'20261202151500 migration idempotently clears false OR/CO geo_state values, fixes sarahs-law/ghost-bikes/event-marketing-guide, and locks backup table with RLS',
+	'20261202234500 migration idempotently clears false OR/CO geo_state values, fixes sarahs-law/ghost-bikes/event-marketing-guide, and locks backup table with RLS',
 	{ skip: !databaseUrl },
 	() => {
 		if (!databaseUrl) return;
@@ -424,7 +424,7 @@ test(
 
 		const adminUser = '00000000-0000-0000-0000-0000000000a9';
 		const migrationSql = fs.readFileSync(
-			'supabase/migrations/20261202151500_recompute_learn_metadata_and_clear_false_geo_states.sql',
+			'supabase/migrations/20261202234500_recompute_learn_metadata_and_clear_false_geo_states.sql',
 			'utf8'
 		);
 
