@@ -1209,7 +1209,8 @@ async function loadGroupMicrositeUncached({
 	if (!micrositeSlug) return null;
 
 	const previewPath = `/${encodeURIComponent(micrositeSlug)}`;
-	const pathname = cleanText(publicPathname || url?.pathname) || '/';
+	const parsedUrl = url instanceof URL ? url : new URL(String(url || 'https://3fp.org'));
+	const pathname = cleanText(publicPathname || parsedUrl.pathname) || '/';
 	const rawSiteSlug = String(siteSlug ?? '');
 	if (
 		!isHostMounted &&
@@ -1224,7 +1225,7 @@ async function loadGroupMicrositeUncached({
 	const storedConfig = await getGroupSiteConfig(group.id, { group, supabaseClient: db });
 	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), storedConfig);
 	const basePath = isHostMounted ? '' : previewPath;
-	const siteUrl = `${new URL(url).origin}${basePath}`;
+	const siteUrl = `${parsedUrl.origin}${basePath}`;
 	const routePath =
 		pathname === previewPath || pathname.startsWith(`${previewPath}/`)
 			? pathname.slice(previewPath.length) || '/'
@@ -1410,6 +1411,7 @@ async function loadGroupMicrositeUncached({
 	return {
 		group,
 		micrositeSlug,
+		isHostMounted: Boolean(isHostMounted),
 		siteConfig,
 		capabilities,
 		theme: {

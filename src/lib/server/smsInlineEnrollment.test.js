@@ -1193,7 +1193,7 @@ test('SmsPreferencesSheet matches /profile phone separation copy and omits phone
 	assert.match(sheetSource, /preserve_profile_phone:\s*true/);
 });
 
-test('volunteer management header has no SMS controls and mounts inline SMS in communications and hosts', () => {
+test('volunteer management header has no SMS controls and mounts inline SMS once in communications', () => {
 	const managePage = readFileSync(
 		resolve('src/routes/volunteer/[slug]/manage/+page.svelte'),
 		'utf8'
@@ -1205,7 +1205,9 @@ test('volunteer management header has no SMS controls and mounts inline SMS in c
 	assert.equal(stickyHeaderMarkup.includes('<SmsContextOptIn'), false);
 	assert.equal(bodyPart.includes('id="section-communications"'), true);
 	assert.equal(bodyPart.includes('id="section-hosts"'), true);
-	assert.equal((bodyPart.match(/<SmsInlineSection/g) || []).length, 2);
+	const [, hostsSection = ''] = bodyPart.split('id="section-hosts"');
+	assert.equal(hostsSection.includes('<SmsInlineSection'), false);
+	assert.equal((bodyPart.match(/<SmsInlineSection/g) || []).length, 1);
 
 	const ridePage = readFileSync(resolve('src/routes/ride/[slug]/+page.svelte'), 'utf8');
 	const volunteerPage = readFileSync(resolve('src/routes/volunteer/[slug]/+page.svelte'), 'utf8');
