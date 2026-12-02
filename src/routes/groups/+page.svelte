@@ -3,6 +3,7 @@
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import {
 		applyGroupsUrlState,
@@ -523,6 +524,11 @@
 		);
 	}
 </script>
+
+<PageTitle
+	title="Groups"
+	description="Discover clubs, teams, and advocacy organizations that match where and how you ride."
+/>
 
 <div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
 	{#if authRequired}

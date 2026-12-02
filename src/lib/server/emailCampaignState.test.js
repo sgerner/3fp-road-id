@@ -4,8 +4,7 @@ import {
 	claimEmailCampaign,
 	recoverStaleEmailCampaignClaims,
 	renewEmailCampaignClaim,
-	resolveEmailCampaignFinalStatus,
-	staleEmailCampaignCutoff
+	resolveEmailCampaignFinalStatus
 } from './emailCampaignState.js';
 
 function createCampaignStore(initialRow) {
@@ -87,6 +86,7 @@ test('stale campaign claims expire into a recoverable failed state', async () =>
 		{ id: 'fresh', status: 'sending', updated_at: '2026-08-12T11:55:00.000Z' },
 		{ id: 'draft', status: 'draft', updated_at: '2026-08-12T10:00:00.000Z' }
 	];
+	let observedStaleBefore = '';
 	const serviceSupabase = {
 		from() {
 			let update = {};
@@ -102,7 +102,10 @@ test('stale campaign claims expire into a recoverable failed state', async () =>
 					return builder;
 				},
 				lt(key, value) {
-					if (key === 'updated_at') staleBefore = value;
+					if (key === 'updated_at') {
+						staleBefore = value;
+						observedStaleBefore = value;
+					}
 					return builder;
 				},
 				async select() {
@@ -117,8 +120,8 @@ test('stale campaign claims expire into a recoverable failed state', async () =>
 		}
 	};
 	const now = new Date('2026-08-12T12:00:00.000Z');
-	assert.equal(staleEmailCampaignCutoff(now), '2026-08-12T11:45:00.000Z');
 	const recovered = await recoverStaleEmailCampaignClaims({ serviceSupabase, now });
+	assert.equal(observedStaleBefore, '2026-08-12T11:45:00.000Z');
 	assert.deepEqual(recovered, [{ id: 'stale' }]);
 	assert.equal(rows[0].status, 'failed');
 	assert.equal(rows[1].status, 'sending');

@@ -321,7 +321,7 @@ export function extractRideRegionText(ride) {
 	return Array.from(new Set(parts)).join(' | ');
 }
 
-function extractRideCityText(ride) {
+export function extractRideCityText(ride) {
 	const parts = [];
 	const groupCity = safeTrim(ride?.group?.city ?? ride?.group_city);
 	if (groupCity) parts.push(groupCity);
@@ -603,7 +603,8 @@ async function fetchNearbyRidesFallback(
 	{
 		maxMiles = DEFAULT_PROXIMITY_RADIUS_MILES,
 		limit = 25,
-		nowIso = /** @type {string | undefined} */ (undefined)
+		nowIso = /** @type {string | undefined} */ (undefined),
+		scanCeiling = 2000
 	} = {}
 ) {
 	const visitorCoords = parseCoordinates(location?.latitude, location?.longitude);
@@ -613,11 +614,16 @@ async function fetchNearbyRidesFallback(
 
 	const effectiveMaxMiles = maxMiles > 0 ? maxMiles : DEFAULT_PROXIMITY_RADIUS_MILES;
 	const cutoffIso = nowIso || new Date().toISOString();
-	const pageSize = 1000;
+	const maxScanRows =
+		typeof scanCeiling === 'number' && Number.isFinite(scanCeiling) && scanCeiling > 0
+			? Math.max(1, Math.floor(scanCeiling))
+			: 2000;
+	const pageSize = Math.min(1000, maxScanRows);
 	const rows = [];
 	let from = 0;
 
-	while (true) {
+	while (from < maxScanRows) {
+		const windowSize = Math.min(pageSize, maxScanRows - from);
 		let query = supabase
 			.from('activity_events')
 			.select(FALLBACK_RIDE_SELECT)
@@ -630,17 +636,24 @@ async function fetchNearbyRidesFallback(
 			query = query.or(US_TIMEZONE_POSTGREST_OR);
 		}
 
-		const ordered = query.order('id', { ascending: true });
+		const orderedByStart = query.order('next_occurrence_start', {
+			ascending: true,
+			nullsFirst: true
+		});
+		const ordered =
+			orderedByStart && typeof orderedByStart.order === 'function'
+				? orderedByStart.order('id', { ascending: true })
+				: orderedByStart;
 		const supportsRange = typeof ordered.range === 'function';
 		const { data, error } = supportsRange
-			? await ordered.range(from, from + pageSize - 1)
-			: await ordered.limit(pageSize);
+			? await ordered.range(from, from + windowSize - 1)
+			: await ordered.limit(windowSize);
 
 		if (error) return { data: [], error };
 		const chunk = Array.isArray(data) ? data : [];
 		rows.push(...chunk);
-		if (!supportsRange || chunk.length < pageSize) break;
-		from += pageSize;
+		if (!supportsRange || chunk.length < windowSize) break;
+		from += chunk.length;
 	}
 
 	const formatted = rows
@@ -681,7 +694,8 @@ export async function fetchNearbyRides(
 	{
 		maxMiles = DEFAULT_PROXIMITY_RADIUS_MILES,
 		limit = 25,
-		nowIso = /** @type {string | undefined} */ (undefined)
+		nowIso = /** @type {string | undefined} */ (undefined),
+		scanCeiling = 2000
 	} = {}
 ) {
 	if (!supabase || !location?.hasLocalScope) return { data: [], error: null };
@@ -716,7 +730,8 @@ export async function fetchNearbyRides(
 		const fallback = await fetchNearbyRidesFallback(supabase, location, {
 			maxMiles,
 			limit: safeLimit,
-			nowIso
+			nowIso,
+			scanCeiling
 		});
 		if (!fallback.error && Array.isArray(fallback.data) && fallback.data.length) {
 			const mergedById = new Map();
@@ -883,5 +898,61 @@ export function resolveGroupsDirectoryScope({ url, visitorLocation }) {
 		proximityLabel: proximityActive ? safeTrim(visitorLocation?.label) : '',
 		proximitySource: proximityActive ? (visitorLocation?.source ?? null) : null,
 		shouldSetPrivateNoStore
+	};
+}
+
+export function resolveRideDirectoryScope({ url, visitorLocation }) {
+	const searchParams = url?.searchParams;
+	const country = safeTrim(searchParams?.get('country')).toUpperCase();
+	const state_region = safeTrim(searchParams?.get('state_region') ?? searchParams?.get('region'));
+	const city = safeTrim(searchParams?.get('city'));
+	const host_group_id = safeTrim(
+		searchParams?.get('host_group_id') ?? searchParams?.get('hostGroupId')
+	);
+	const scope = safeTrim(searchParams?.get('scope')).toLowerCase();
+	const explicitSortRaw = safeTrim(searchParams?.get('sort')).toLowerCase();
+	const hasExplicitLocationParams = Boolean(
+		searchParams?.has('country') ||
+		searchParams?.has('state_region') ||
+		searchParams?.has('region') ||
+		searchParams?.has('city')
+	);
+	const hasLocalVisitor = Boolean(visitorLocation?.hasLocalScope);
+
+	const explicitSort =
+		explicitSortRaw === 'proximity' ||
+		explicitSortRaw === 'date' ||
+		explicitSortRaw === 'soonest' ||
+		explicitSortRaw === 'name'
+			? explicitSortRaw
+			: '';
+
+	const explicitNonProximitySort =
+		explicitSort === 'date' || explicitSort === 'soonest' || explicitSort === 'name';
+
+	const proximityActive =
+		hasLocalVisitor &&
+		scope !== 'global' &&
+		!country &&
+		!state_region &&
+		!city &&
+		!host_group_id &&
+		!hasExplicitLocationParams &&
+		!explicitNonProximitySort;
+
+	const sort = proximityActive ? 'proximity' : explicitNonProximitySort ? explicitSort : 'date';
+	const shouldSetPrivateNoStore = proximityActive;
+
+	return {
+		country,
+		state_region,
+		city,
+		host_group_id,
+		sort,
+		proximityActive,
+		proximityLabel: proximityActive ? safeTrim(visitorLocation?.label) : '',
+		proximitySource: proximityActive ? (visitorLocation?.source ?? null) : null,
+		shouldSetPrivateNoStore,
+		visitorHasLocalScope: hasLocalVisitor
 	};
 }

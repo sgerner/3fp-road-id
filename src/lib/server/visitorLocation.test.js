@@ -10,7 +10,7 @@ import {
 	resolveVisitorLocation,
 	shouldSkipVisitorLocation
 } from './visitorLocation.js';
-import { resolveGroupsDirectoryScope } from './proximity.js';
+import { resolveGroupsDirectoryScope, resolveRideDirectoryScope } from './proximity.js';
 
 test('readNetworkLocation parses edge coordinates and region headers and excludes country-only headers from local scope', () => {
 	const withCoords = readNetworkLocation(
@@ -296,4 +296,101 @@ test('resolveVisitorLocation ignores spoofed edge headers from public socket pee
 	assert.equal(fromTrustedCloudflareHop.source, 'approximate');
 	assert.equal(fromTrustedCloudflareHop.city, 'Tempe');
 	assert.equal(fromTrustedCloudflareHop.stateRegion, 'AZ');
+});
+
+test('resolveRideDirectoryScope enforces private, no-store cache headers on implicit visitor proximity and yields to explicit location, club, and sort params', () => {
+	const visitorLocation = {
+		city: 'Tempe',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		label: 'Tempe, AZ',
+		latitude: 33.4255,
+		longitude: -111.94,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const directScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation
+	});
+	assert.equal(directScope.proximityActive, true);
+	assert.equal(directScope.sort, 'proximity');
+	assert.equal(directScope.shouldSetPrivateNoStore, true);
+	assert.equal(directScope.proximityLabel, 'Tempe, AZ');
+	assert.equal(directScope.visitorHasLocalScope, true);
+
+	// Difficulty and view params keep local proximity active
+	const casualMapScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?difficulty=Casual&view=map'),
+		visitorLocation
+	});
+	assert.equal(casualMapScope.proximityActive, true);
+	assert.equal(casualMapScope.shouldSetPrivateNoStore, true);
+
+	// Explicit country/state_region/city overrides implicit proximity
+	const locationScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?country=US&state_region=CO&city=Denver'),
+		visitorLocation
+	});
+	assert.equal(locationScope.proximityActive, false);
+	assert.equal(locationScope.sort, 'date');
+	assert.equal(locationScope.shouldSetPrivateNoStore, false);
+
+	// Explicit host_group_id overrides implicit proximity so all club rides appear
+	const clubScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?host_group_id=club-42'),
+		visitorLocation
+	});
+	assert.equal(clubScope.proximityActive, false);
+	assert.equal(clubScope.sort, 'date');
+	assert.equal(clubScope.shouldSetPrivateNoStore, false);
+
+	// Explicit nationwide sort (?sort=date or ?sort=name) overrides implicit proximity
+	const nationwideDateScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?sort=date'),
+		visitorLocation
+	});
+	assert.equal(nationwideDateScope.proximityActive, false);
+	assert.equal(nationwideDateScope.sort, 'date');
+	assert.equal(nationwideDateScope.shouldSetPrivateNoStore, false);
+
+	const alphaScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?sort=name'),
+		visitorLocation
+	});
+	assert.equal(alphaScope.proximityActive, false);
+	assert.equal(alphaScope.sort, 'name');
+	assert.equal(alphaScope.shouldSetPrivateNoStore, false);
+
+	// Explicit scope=global overrides implicit visitor proximity and omits private cache header
+	const globalScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?scope=global'),
+		visitorLocation
+	});
+	assert.equal(globalScope.proximityActive, false);
+	assert.equal(globalScope.sort, 'date');
+	assert.equal(globalScope.shouldSetPrivateNoStore, false);
+
+	// Country-only visitor does not trigger proximity or private cache header
+	const countryOnlyScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation: {
+			city: '',
+			region: '',
+			stateRegion: '',
+			country: 'US',
+			label: '',
+			latitude: null,
+			longitude: null,
+			source: null,
+			hasCoordinates: false,
+			hasLocalScope: false
+		}
+	});
+	assert.equal(countryOnlyScope.proximityActive, false);
+	assert.equal(countryOnlyScope.shouldSetPrivateNoStore, false);
+	assert.equal(countryOnlyScope.visitorHasLocalScope, false);
 });

@@ -143,10 +143,35 @@ export async function buildGroupNewsView(post, { profiles = new Map() } = {}) {
 }
 
 /**
+ * @param {URLSearchParams | URL | { searchParams?: URLSearchParams } | string | null | undefined} [input]
+ * @returns {{ page: number, search: string, openSlug: string }}
+ */
+export function parseGroupNewsArchiveSearchParams(input) {
+	const searchParams =
+		input && typeof input === 'object' && typeof (/** @type {any} */ (input).get) === 'function'
+			? /** @type {URLSearchParams} */ (input)
+			: input &&
+				  typeof input === 'object' &&
+				  typeof (/** @type {any} */ (input).searchParams?.get) === 'function'
+				? /** @type {URLSearchParams} */ (/** @type {any} */ (input).searchParams)
+				: typeof input === 'string'
+					? new URLSearchParams(input)
+					: new URLSearchParams();
+
+	return {
+		page: Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1),
+		search: searchParams.get('q') || '',
+		openSlug: safeTrim(searchParams.get('open'))
+	};
+}
+
+/**
  * @param {any} client
  * @param {any} groupId
  * @param {{
  *   isPublic?: boolean,
+ *   clampPage?: boolean,
+ *   includeRawBody?: boolean,
  *   page?: number | string,
  *   pageSize?: number | string,
  *   search?: string,
@@ -156,7 +181,15 @@ export async function buildGroupNewsView(post, { profiles = new Map() } = {}) {
 export async function loadGroupNewsArchive(
 	client,
 	groupId,
-	{ isPublic = false, page = 1, pageSize = 24, search = '', openSlug = '' } = {}
+	{
+		isPublic = false,
+		clampPage = true,
+		includeRawBody = false,
+		page = 1,
+		pageSize = 24,
+		search = '',
+		openSlug = ''
+	} = {}
 ) {
 	const requestedPage = Math.max(1, Number.parseInt(String(page), 10) || 1);
 	const listSummaries = isPublic ? listPublicGroupNewsSummaries : listPublishedGroupNewsSummaries;
@@ -166,7 +199,7 @@ export async function loadGroupNewsArchive(
 		search
 	});
 	const totalPages = Math.max(1, Math.ceil(initialArchive.totalCount / initialArchive.pageSize));
-	const normalizedPage = requestedPage > totalPages ? totalPages : requestedPage;
+	const normalizedPage = clampPage && requestedPage > totalPages ? totalPages : initialArchive.page;
 	const finalArchive =
 		normalizedPage === initialArchive.page
 			? initialArchive
@@ -188,7 +221,7 @@ export async function loadGroupNewsArchive(
 				post.updated_by_user_id
 			]);
 			const fullView = await buildGroupNewsView(post, { profiles });
-			openPost = stripRawBodyFromOpenView(fullView);
+			openPost = includeRawBody ? fullView : stripRawBodyFromOpenView(fullView);
 		}
 	}
 
