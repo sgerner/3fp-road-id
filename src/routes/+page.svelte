@@ -174,7 +174,11 @@
 	}
 
 	function ridePlace(ride) {
-		return ride.startLocationName || ride.group?.city || 'Location coming soon';
+		return (
+			ride.startLocationName ||
+			[ride.group?.city, ride.group?.state_region].filter(Boolean).join(', ') ||
+			'Location coming soon'
+		);
 	}
 </script>
 
