@@ -17,6 +17,7 @@
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
 	import { getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
+	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
 	import {
 		applyRideUrlState,
 		formatMonthParam,
@@ -323,7 +324,10 @@
 					lng: Number(point.startLongitude),
 					title: point.title || 'Community ride',
 					subtitle: [formatNext(point), tzBadge].filter(Boolean).join(' '),
-					meta: [point.startLocationName, point.groupName ? `Hosted by ${point.groupName}` : '']
+					meta: [
+						point.locationLabel || point.startLocationName,
+						point.groupName ? `Hosted by ${point.groupName}` : ''
+					]
 						.filter(Boolean)
 						.join(' · '),
 					badge: point.badge && point.badge.toLowerCase() !== 'uncategorized' ? point.badge : '',
@@ -1242,6 +1246,16 @@
 						{@const cardDisciplines = nonDefaultDisciplines(ride)}
 						{@const metaBits = rideMeta(ride)}
 						{@const isPrivateRsvp = ride.rideDetails?.participant_visibility === 'private'}
+						{@const hasLocationData = Boolean(
+							ride.startLocationName ||
+							ride.startLocationAddress ||
+							ride.group?.city ||
+							ride.group?.state_region
+						)}
+						{@const cardLocation = hasLocationData ? formatRideCardLocation(ride) : ''}
+						{@const hasProximityDistance = Boolean(
+							data?.proximityActive && Number.isFinite(ride.distanceMiles)
+						)}
 						<article
 							class="group bg-surface-950 text-surface-50 border-surface-800 hover:bg-surface-900 relative flex h-full flex-col border-r border-b transition"
 						>
@@ -1351,23 +1365,24 @@
 									{/if}
 								</div>
 
-								{#if ride.startLocationName || ride.startLocationAddress}
+								{#if cardLocation || hasProximityDistance}
 									<div class="text-surface-300 flex flex-col gap-1 text-sm">
 										<div class="flex items-center gap-2 font-medium">
 											<svg class="text-primary-500 h-4 w-4 shrink-0" aria-hidden="true">
 												<use href="#ride-icon-pin" />
 											</svg>
 											<span class="truncate">
-												{#if data?.proximityActive && Number.isFinite(ride.distanceMiles)}
+												{#if hasProximityDistance}
 													<span class="text-primary-500 font-bold"
 														>{Math.round(ride.distanceMiles)} mi</span
-													>
-													·
+													>{#if cardLocation}
+														· {cardLocation}{/if}
+												{:else}
+													{cardLocation}
 												{/if}
-												{ride.startLocationName}
 											</span>
 										</div>
-										{#if ride.startLocationAddress && ride.startLocationAddress !== ride.startLocationName}
+										{#if ride.startLocationAddress && ride.startLocationAddress !== cardLocation && ride.startLocationAddress !== ride.startLocationName}
 											<div class="truncate pl-6 text-xs opacity-80">
 												{ride.startLocationAddress}
 											</div>

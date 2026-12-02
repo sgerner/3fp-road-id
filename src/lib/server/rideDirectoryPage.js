@@ -1,6 +1,7 @@
 import { toEventDateKey } from '../calendar/monthGrid.js';
 import { isValidLatLng } from '../map/leaflet.js';
 import { getCustomRideImages, hasCustomRideImage } from '../rides/media.js';
+import { formatRideCardLocation } from '../rides/widgetConfig.js';
 import { parseMonthParam, parseRideUrlState } from '../url/directoryUrlState.js';
 import {
 	DEFAULT_PROXIMITY_RADIUS_MILES,
@@ -552,13 +553,20 @@ async function loadMapRidePoints(supabase, matchingActivities, nowIso) {
 			if (matchLevel?.name) badge = safeTrim(matchLevel.name);
 		}
 
+		const startLocationName = normalized.startLocationName ?? '';
+		const hasLocationData = Boolean(
+			startLocationName || normalized.startLocationAddress || group?.city || group?.state_region
+		);
+		const locationLabel = hasLocationData ? formatRideCardLocation(normalized) : '';
+
 		return [
 			{
 				id: normalized.id,
 				slug: normalized.slug,
 				title: normalized.title,
 				timezone: normalized.timezone,
-				startLocationName: normalized.startLocationName ?? '',
+				startLocationName,
+				...(locationLabel && locationLabel !== startLocationName ? { locationLabel } : {}),
 				startLatitude: Number(normalized.startLatitude),
 				startLongitude: Number(normalized.startLongitude),
 				nextOccurrenceStart: normalized.nextOccurrenceStart ?? null,

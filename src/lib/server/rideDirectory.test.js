@@ -1119,6 +1119,31 @@ test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filt
 		['meetup-sunrise-spin']
 	);
 	assert.equal(mapPage.mapPoints[0].startLocationName, 'Kapiolani Park');
+	assert.equal(mapPage.mapPoints[0].locationLabel, 'Kapiolani Park · Honolulu, HI');
+
+	// Explicit ?scope=global bypasses US timezone/country filters even when visitorLocation has local scope
+	const globalPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?scope=global'),
+		visitorLocation: {
+			city: 'Tempe',
+			region: 'AZ',
+			stateRegion: 'AZ',
+			country: 'US',
+			label: 'Tempe, AZ',
+			latitude: 33.4255,
+			longitude: -111.94,
+			source: 'approximate',
+			hasCoordinates: true,
+			hasLocalScope: true
+		},
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(globalPage.proximityActive, false);
+	assert.equal(globalPage.shouldSetPrivateNoStore, false);
+	assert.deepEqual(
+		globalPage.rides.map((r) => r.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore']
+	);
 
 	// Explicit ?country=CA unlocks non-US timezone rides while still filtering commercial tours
 	const caPage = await queryRideDirectoryPage(supabase, {

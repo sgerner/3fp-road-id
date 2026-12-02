@@ -8,6 +8,7 @@
 	import { page } from '$app/state';
 	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
 	import IconBadgeInfo from '@lucide/svelte/icons/badge-info';
+	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconCalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -128,6 +129,61 @@
 			!activity?.host_user_id &&
 			!activity?.host_group_id
 	);
+	const isUnclaimed = $derived(!activity?.host_user_id && !activity?.host_group_id);
+	const isImportedUnclaimed = $derived(
+		isUnclaimed && Boolean(String(activity?.source_event_id ?? '').trim())
+	);
+	const externalEventUrl = $derived.by(() => {
+		const raw = String(rideDetails?.external_event_url ?? ride?.external_event_url ?? '').trim();
+		if (!raw || /\s/.test(raw)) return '';
+		try {
+			const parsed = new URL(raw);
+			return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? raw : '';
+		} catch {
+			return '';
+		}
+	});
+	const externalOrganizerName = $derived(
+		String(rideDetails?.external_organizer_name ?? ride?.external_organizer_name ?? '').trim()
+	);
+	const externalRegistrationLabel = $derived.by(() => {
+		if (!externalEventUrl) return '';
+		try {
+			const host = new URL(externalEventUrl).hostname.replace(/^www\./i, '').toLowerCase();
+			if (host === 'meetup.com' || host.endsWith('.meetup.com')) return 'Register on Meetup';
+			if (host === 'bikereg.com' || host.endsWith('.bikereg.com')) return 'Register on BikeReg';
+			if (host === 'eventbrite.com' || host.endsWith('.eventbrite.com')) {
+				return 'Register on Eventbrite';
+			}
+		} catch {
+			// Fall back to generic external registration label.
+		}
+		return 'View event & register';
+	});
+	const showLocalRsvp = $derived(
+		!isSponsorshipPreview && !externalEventUrl && !isImportedUnclaimed
+	);
+	const distinctPaceNotes = $derived.by(() => {
+		const pace = String(rideDetails?.pace_notes ?? '').trim();
+		if (!pace) return '';
+		const summary = String(activity?.summary ?? '').trim();
+		const description = String(activity?.description ?? '').trim();
+		if (summary && pace.toLowerCase() === summary.toLowerCase()) return '';
+		if (description && pace.toLowerCase() === description.toLowerCase()) return '';
+		return pace;
+	});
+	const heroLocationLabel = $derived.by(() => {
+		const rawName = selectedStartLocationName;
+		if (rawName && rawName.toLowerCase() !== 'meetup event') return rawName;
+		const rawAddress = selectedStartLocationAddress;
+		if (!rawAddress) return '';
+		return (
+			rawAddress
+				.split(',')
+				.map((part) => part.trim())
+				.find(Boolean) || ''
+		);
+	});
 	const claimLabel = $derived(ride?.recurrenceRule ? 'Claim Ride Series' : 'Claim Ride');
 	const selectedCalendarLinks = $derived(selectedOccurrenceCalendarLinks());
 	const seoTitle = $derived(cleanSeoText(activity?.title || 'Ride'));
@@ -490,7 +546,7 @@
 
 <div
 	class={`bg-surface-950 text-surface-50 -m-4 flex flex-col overflow-hidden ${
-		selectedOccurrence && !isSponsorshipPreview
+		!isSponsorshipPreview && selectedOccurrence && (externalEventUrl || showLocalRsvp)
 			? 'pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-0'
 			: ''
 	}`}
@@ -539,7 +595,7 @@
 				>
 					<span class="bg-tertiary-500 h-3 w-3" aria-hidden="true"></span>
 					<a
-						class="border-surface-950 hover:border-tertiary-600 border-b-2 hover:no-underline"
+						class="border-surface-950 hover:border-tertiary-600 inline-flex min-h-8 items-center border-b-2 hover:no-underline"
 						href="/ride"
 					>
 						Rides
@@ -588,15 +644,21 @@
 						{@html renderLinkifiedText(activity.summary)}
 					</p>
 				{/if}
-				{#if selectedOccurrence}
-					{@const heroOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
+				{#if selectedOccurrence || heroLocationLabel || (!activity?.host_group_id && externalOrganizerName)}
+					{@const heroOccBadge = selectedOccurrence
+						? occurrenceTimezoneBadge(selectedOccurrence)
+						: ''}
 					<p
 						class="border-surface-950 m-0 inline-flex flex-wrap items-center gap-2 border-l-[4px] pl-3 text-sm font-black tracking-wide uppercase"
 					>
 						<span
-							>{selectedStartLocationName ? `${selectedStartLocationName} · ` : ''}{occurrenceLabel(
-								selectedOccurrence
-							)}</span
+							>{[
+								!activity?.host_group_id && externalOrganizerName ? externalOrganizerName : '',
+								heroLocationLabel,
+								selectedOccurrence ? occurrenceLabel(selectedOccurrence) : ''
+							]
+								.filter(Boolean)
+								.join(' · ')}</span
 						>
 						{#if heroOccBadge}
 							<span
@@ -611,7 +673,17 @@
 
 			<div class="flex flex-col gap-6">
 				<div bind:this={heroRsvpEl} class="flex flex-wrap items-center gap-3">
-					{#if !isSponsorshipPreview && selectedOccurrence && currentUser}
+					{#if !isSponsorshipPreview && externalEventUrl}
+						<a
+							href={externalEventUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
+						>
+							{externalRegistrationLabel}
+							<IconArrowUpRight class="h-5 w-5 shrink-0" />
+						</a>
+					{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence && currentUser}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition"
@@ -627,7 +699,7 @@
 								RSVP
 							{/if}
 						</button>
-					{:else if !isSponsorshipPreview && selectedOccurrence}
+					{:else if !isSponsorshipPreview && showLocalRsvp && selectedOccurrence}
 						<button
 							type="button"
 							class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center justify-center gap-2 px-7 py-4 text-base font-black tracking-wide uppercase transition hover:no-underline"
@@ -756,7 +828,7 @@
 		</div>
 	</section>
 
-	{#if currentUser && !isSponsorshipPreview}
+	{#if showLocalRsvp && currentUser && !isSponsorshipPreview}
 		{#key currentUser.id}
 			<SmsPreferencesSheet />
 		{/key}
@@ -893,12 +965,16 @@
 					</div>
 
 					{#if rideDetails?.pace_notes}
-						<div class="border-surface-800 border-b py-5 sm:col-span-2">
-							<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Pace</div>
-							<div class="text-surface-50 mt-1.5 text-base leading-relaxed font-medium">
-								{@html renderLinkifiedText(rideDetails.pace_notes)}
+						{#if distinctPaceNotes}
+							<div class="border-surface-800 border-b py-5 sm:col-span-2">
+								<div class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
+									Pace
+								</div>
+								<div class="text-surface-50 mt-1.5 text-base leading-relaxed font-medium">
+									{@html renderLinkifiedText(distinctPaceNotes)}
+								</div>
 							</div>
-						</div>
+						{/if}
 					{/if}
 
 					{#if (rideDetails?.surface_types ?? []).length}
@@ -985,7 +1061,7 @@
 								{#if activity?.host_group_id}
 									{#if activity?.group?.slug && activity?.group?.name}
 										<a
-											class="text-primary-500 hover:text-surface-50 underline decoration-2 underline-offset-4"
+											class="text-primary-500 hover:text-surface-50 inline-flex min-h-8 items-center underline decoration-2 underline-offset-4 pointer-coarse:min-h-11"
 											href={`/groups/${encodeURIComponent(activity.group.slug)}`}
 										>
 											{activity.group.name}
@@ -995,6 +1071,13 @@
 									{/if}
 								{:else}
 									Hosted by a rider on 3FP
+								{/if}
+								{#if externalOrganizerName && externalOrganizerName.toLowerCase() !== String(activity?.group?.name ?? '')
+											.trim()
+											.toLowerCase()}
+									<div class="text-surface-300 mt-1 text-xs font-bold tracking-wide">
+										External host: {externalOrganizerName}
+									</div>
 								{/if}
 							</div>
 						</div>
@@ -1082,7 +1165,7 @@
 										{/if}
 									</div>
 								</div>
-								{#if currentUserRsvp(occurrence)?.status === 'going'}
+								{#if showLocalRsvp && currentUserRsvp(occurrence)?.status === 'going'}
 									<span
 										class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black uppercase"
 									>
@@ -1134,7 +1217,7 @@
 										{/if}
 									</p>
 								</div>
-								{#if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+								{#if showLocalRsvp && currentUserRsvp(selectedOccurrence)?.status === 'going'}
 									<span
 										class="bg-tertiary-500 text-surface-950 shrink-0 px-3 py-1 text-xs font-black tracking-[0.14em] uppercase"
 									>
@@ -1153,7 +1236,17 @@
 							{/if}
 
 							<div class="flex flex-wrap items-center gap-3">
-								{#if currentUser}
+								{#if externalEventUrl}
+									<a
+										href={externalEventUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center gap-1.5 px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+									>
+										<span>{externalRegistrationLabel}</span>
+										<IconArrowUpRight class="h-4 w-4 shrink-0" />
+									</a>
+								{:else if showLocalRsvp && currentUser}
 									<button
 										type="button"
 										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
@@ -1173,7 +1266,7 @@
 											RSVP
 										{/if}
 									</button>
-								{:else}
+								{:else if showLocalRsvp}
 									<button
 										type="button"
 										class="bg-primary-500 text-surface-950 hover:bg-primary-400 inline-flex min-h-11 items-center justify-center px-5 py-3 text-xs font-black tracking-[0.14em] uppercase transition"
@@ -1287,9 +1380,19 @@
 									There is no upcoming occurrence to show participants for.
 								</p>
 							{:else if !selectedOccurrence.rsvps?.some((entry) => entry.status === 'going')}
-								<p class="m-0 pt-4 text-sm font-medium opacity-85">
-									No RSVPs yet for the selected occurrence.
-								</p>
+								{#if externalEventUrl}
+									<p class="m-0 pt-4 text-sm font-medium opacity-90">
+										Registration for this ride is hosted externally.
+									</p>
+								{:else if isUnclaimed}
+									<p class="m-0 pt-4 text-sm font-medium opacity-90">
+										This ride is unclaimed and does not collect RSVPs on 3FP yet.
+									</p>
+								{:else}
+									<p class="m-0 pt-4 text-sm font-medium opacity-85">
+										No RSVPs yet for the selected occurrence.
+									</p>
+								{/if}
 							{/if}
 						</div>
 					{:else}
@@ -1376,7 +1479,7 @@
 		</section>
 	{/if}
 
-	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar}
+	{#if !isSponsorshipPreview && selectedOccurrence && showStickyRsvpBar && (externalEventUrl || showLocalRsvp)}
 		{@const stickyOccBadge = occurrenceTimezoneBadge(selectedOccurrence)}
 		<div
 			role="region"
@@ -1398,7 +1501,7 @@
 							</span>
 						{/if}
 					</p>
-					{#if currentUserRsvp(selectedOccurrence)?.status === 'going'}
+					{#if showLocalRsvp && currentUserRsvp(selectedOccurrence)?.status === 'going'}
 						<span
 							class="bg-success-300 text-surface-950 shrink-0 px-2 py-0.5 text-[0.65rem] font-black tracking-[0.14em] uppercase"
 						>
@@ -1412,7 +1515,17 @@
 				{/if}
 
 				<div class="flex items-center gap-2">
-					{#if currentUser}
+					{#if externalEventUrl}
+						<a
+							href={externalEventUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+						>
+							<span>{externalRegistrationLabel}</span>
+							<IconArrowUpRight class="h-4 w-4 shrink-0" />
+						</a>
+					{:else if showLocalRsvp && currentUser}
 						<button
 							type="button"
 							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition disabled:cursor-not-allowed disabled:opacity-60"
@@ -1430,7 +1543,7 @@
 								RSVP
 							{/if}
 						</button>
-					{:else}
+					{:else if showLocalRsvp}
 						<button
 							type="button"
 							class="bg-primary-400 text-surface-950 hover:bg-primary-300 inline-flex min-h-11 flex-1 items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.14em] uppercase transition"

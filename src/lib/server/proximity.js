@@ -909,6 +909,7 @@ export function resolveRideDirectoryScope({ url, visitorLocation }) {
 	const host_group_id = safeTrim(
 		searchParams?.get('host_group_id') ?? searchParams?.get('hostGroupId')
 	);
+	const scope = safeTrim(searchParams?.get('scope')).toLowerCase();
 	const explicitSortRaw = safeTrim(searchParams?.get('sort')).toLowerCase();
 	const hasExplicitLocationParams = Boolean(
 		searchParams?.has('country') ||
@@ -931,6 +932,7 @@ export function resolveRideDirectoryScope({ url, visitorLocation }) {
 
 	const proximityActive =
 		hasLocalVisitor &&
+		scope !== 'global' &&
 		!country &&
 		!state_region &&
 		!city &&

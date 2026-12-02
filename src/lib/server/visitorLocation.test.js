@@ -308,6 +308,15 @@ test('resolveRideDirectoryScope enforces private, no-store cache headers on impl
 	assert.equal(alphaScope.sort, 'name');
 	assert.equal(alphaScope.shouldSetPrivateNoStore, false);
 
+	// Explicit scope=global overrides implicit visitor proximity and omits private cache header
+	const globalScope = resolveRideDirectoryScope({
+		url: new URL('https://3fp.org/ride?scope=global'),
+		visitorLocation
+	});
+	assert.equal(globalScope.proximityActive, false);
+	assert.equal(globalScope.sort, 'date');
+	assert.equal(globalScope.shouldSetPrivateNoStore, false);
+
 	// Country-only visitor does not trigger proximity or private cache header
 	const countryOnlyScope = resolveRideDirectoryScope({
 		url: new URL('https://3fp.org/ride'),
