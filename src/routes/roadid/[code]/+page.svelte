@@ -5,6 +5,7 @@
 	import { isValidRoadIdEmail, normalizeRoadIdProfile } from '#lib/utils/roadId';
 	import AlertSystem from '#lib/components/AlertSystem.svelte';
 	import CrashResponse from '#lib/components/CrashResponse.svelte';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 
@@ -117,35 +118,33 @@
 	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
-<div
-	class="bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-x-clip"
->
+<FullBleedShell fullHeight class="bg-surface-950 text-surface-50">
 	<!-- HERO -->
 	<header
-		class="bg-tertiary-500 text-surface-950 grid lg:grid-cols-[minmax(0,1fr)_auto]"
+		class="bg-tertiary-500 text-surface-950 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto]"
 		aria-labelledby="roadid-heading"
 	>
 		<div
-			class="flex flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			class="flex min-w-0 flex-col justify-between gap-6 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
 		>
 			<div class="flex flex-wrap items-center gap-3">
-				<span class="bg-surface-950 h-3 w-3" aria-hidden="true"></span>
+				<span class="bg-surface-950 h-3 w-3 shrink-0" aria-hidden="true"></span>
 				<span class="text-xs font-bold tracking-[0.22em] uppercase">
 					In Case Bracelet · Emergency ID
 				</span>
 				{#if code}
 					<span
-						class="bg-surface-950 text-primary-500 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
+						class="bg-surface-950 text-primary-500 max-w-full px-3 py-1 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
 					>
 						Code: {code}
 					</span>
 				{/if}
 			</div>
 
-			<div class="flex flex-col gap-4">
+			<div class="flex min-w-0 flex-col gap-4">
 				<h1
 					id="roadid-heading"
-					class="text-surface-950! m-0 text-[clamp(2.8rem,6.6vw,6rem)] leading-[0.86] font-black tracking-[-0.04em] uppercase italic"
+					class="text-surface-950! m-0 min-w-0 text-[clamp(2.2rem,6.6vw,6rem)] leading-[0.86] font-black tracking-[-0.04em] wrap-anywhere uppercase italic"
 				>
 					Every rider is
 					<span class="text-transparent [-webkit-text-stroke:3px_var(--color-surface-950)]"
@@ -549,4 +548,4 @@
 			</div>
 		</Tabs.Content>
 	</Tabs>
-</div>
+</FullBleedShell>
