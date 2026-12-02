@@ -433,7 +433,11 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 
 	// Copy studios adopt CopyStatusButton and drop duplicated copy timer state
 	const copyStudios = [
-		['src/routes/ride/widget/+page.svelte', 2, /\bcopyUrlState\b|\bcopyCodeState\b/],
+		[
+			'src/routes/ride/widget/+page.svelte',
+			3,
+			/\bcopyUrlState\b|\bcopyBuilderState\b|\bcopyCodeState\b|\bcopyText\b/
+		],
 		[
 			'src/lib/components/groups/GroupSiteDomainManager.svelte',
 			2,

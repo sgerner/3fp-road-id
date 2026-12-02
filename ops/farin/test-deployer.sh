@@ -31,9 +31,13 @@ run_static_checks() {
 	bash -n "$repo_root/ops/farin/install-deployer.sh"
 	bash -n "$repo_root/ops/farin/deploy-release.sh"
 	bash -n "$repo_root/ops/farin/test-deployer.sh"
+	bash -n "$repo_root/ops/farin/verify-host-headers.sh"
 
 	if grep -Fq 'import security_headers' "$repo_root/ops/farin/Caddyfile.fragment"; then
 		fail 'ops/farin/Caddyfile.fragment must omit import security_headers'
+	fi
+	if grep -Eiq '@widget_frame|X-Frame-Options|frame-ancestors' "$repo_root/ops/farin/Caddyfile.fragment"; then
+		fail 'ops/farin/Caddyfile.fragment must omit proxy framing matchers and framing headers'
 	fi
 	grep -Fq '3fp.org, www.3fp.org {' "$repo_root/ops/farin/Caddyfile.fragment" ||
 		fail 'ops/farin/Caddyfile.fragment missing site header'
