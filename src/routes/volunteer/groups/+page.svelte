@@ -1,6 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
+	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import {
 		formatEventTime,
 		getCachedDateTimeFormat,
@@ -16,6 +17,7 @@
 	import IconHeartHandshake from '@lucide/svelte/icons/heart-handshake';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconBuilding2 from '@lucide/svelte/icons/building-complex';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 
 	const { data } = $props();
 
@@ -42,6 +44,20 @@
 
 	const totalEvents = $derived(filteredGroups.reduce((sum, g) => sum + (g.events?.length ?? 0), 0));
 	const totalGroupEvents = $derived(groups.reduce((sum, g) => sum + (g.events?.length ?? 0), 0));
+	const normalizedSearchTerm = $derived(searchTerm.trim().toLowerCase());
+	const volunteerGroupsStatusMessage = $derived.by(() => {
+		const trimmed = searchTerm.trim();
+		if (filteredGroups.length === 0) {
+			return trimmed
+				? `0 groups matching "${trimmed}". No groups match "${trimmed}".`
+				: '0 groups. No upcoming volunteer events yet.';
+		}
+		const groupLabel = `${filteredGroups.length} ${filteredGroups.length === 1 ? 'group' : 'groups'}`;
+		const eventLabel = `${totalEvents} upcoming ${totalEvents === 1 ? 'event' : 'events'}`;
+		return trimmed
+			? `${groupLabel} matching "${trimmed}" · ${eventLabel}`
+			: `${groupLabel} · ${eventLabel}`;
+	});
 
 	function parseDate(value) {
 		return parseCalendarDate(value);
@@ -99,153 +115,160 @@
 	<title>Volunteer Opportunities by Group</title>
 </svelte:head>
 
-<div class="text-surface-50 -m-4 flex flex-col overflow-hidden">
+<FullBleedShell class="text-surface-50">
 	<!-- HERO -->
-	<section
-		class="grid lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.85fr)]"
-		aria-labelledby="groups-volunteer-heading"
-	>
-		<!-- Left: Lemon field -->
-		<div
-			class="bg-primary-500 text-surface-950 flex flex-col justify-between gap-10 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
-		>
-			<div class="flex flex-wrap items-center gap-2">
-				<span
-					class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
-				>
-					<IconUsers class="h-3.5 w-3.5" />
-					By Group
-				</span>
-				<span
-					class="bg-surface-950 text-primary-500 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
-				>
-					Organizers
-				</span>
-				<span
-					class="border-surface-950 text-surface-950 border-2 px-3 py-0.5 text-xs font-black tracking-[0.2em] uppercase"
-				>
-					Community
-				</span>
-			</div>
-
-			<div class="flex flex-col gap-5">
-				<h1
-					id="groups-volunteer-heading"
-					class="text-surface-950! m-0 text-[clamp(2.9rem,7.2vw,6.75rem)] leading-[0.86] font-black tracking-[-0.04em] text-balance uppercase italic"
-				>
-					Volunteer <span class="text-secondary-500">by Group.</span>
-				</h1>
-				<p class="m-0 max-w-xl text-lg leading-snug font-medium text-balance sm:text-2xl">
-					Discover upcoming ways to pitch in with local organizers. Each group below is hosting
-					volunteer events—join one or explore everything they have planned.
-				</p>
-			</div>
-
-			<!-- Stat strip -->
-			<div class="border-surface-950 grid grid-cols-2 gap-6 border-t-[3px] pt-6">
-				<div class="flex flex-col gap-1">
-					<span class="flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
-						<IconUsers class="h-4 w-4" />
-						Active Groups
-					</span>
-					<span class="text-5xl leading-none font-black italic tabular-nums sm:text-6xl">
-						{groups.length}
-					</span>
-				</div>
-				<div class="border-surface-950 flex flex-col gap-1 border-l-[3px] pl-6">
-					<span class="flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
-						<IconCalendar class="h-4 w-4" />
-						Upcoming Events
+	<section class="@container" aria-labelledby="groups-volunteer-heading">
+		<div class="grid grid-cols-1 @[52rem]:grid-cols-[minmax(0,1.2fr)_minmax(0,0.85fr)]">
+			<!-- Left: Lemon field -->
+			<div
+				class="bg-primary-500 text-surface-950 flex min-w-0 flex-col justify-between gap-10 px-6 pt-10 pb-12 sm:px-10 lg:px-14 lg:pt-14 lg:pb-16"
+			>
+				<div class="flex flex-wrap items-center gap-2">
+					<span
+						class="bg-tertiary-500 text-surface-950 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
+					>
+						<IconUsers class="h-3.5 w-3.5" />
+						By Group
 					</span>
 					<span
-						class="text-secondary-500 text-5xl leading-none font-black italic tabular-nums sm:text-6xl"
+						class="bg-surface-950 text-primary-500 px-3 py-1 text-xs font-black tracking-[0.2em] uppercase"
 					>
-						{totalGroupEvents}
+						Organizers
+					</span>
+					<span
+						class="border-surface-950 text-surface-950 border-2 px-3 py-0.5 text-xs font-black tracking-[0.2em] uppercase"
+					>
+						Community
 					</span>
 				</div>
-			</div>
-		</div>
 
-		<!-- Right: Violet search field -->
-		<div
-			class="bg-secondary-500 text-surface-50 relative flex flex-col justify-between gap-8 px-6 py-10 sm:px-10 lg:px-12 lg:py-14"
-		>
-			<div class="flex flex-col gap-3">
-				<p
-					class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
-				>
-					<IconSearch class="h-4 w-4" />
-					Find a group
-				</p>
-				<h2
-					class="text-surface-50! m-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-5xl"
-				>
-					Search by name or location
-				</h2>
-			</div>
-
-			<div class="flex flex-col gap-4">
-				<label for="search-groups" class="sr-only">Search groups by name or location</label>
-				<div class="border-surface-950 bg-surface-950 relative flex items-center border-[3px]">
-					<IconSearch class="text-primary-500 pointer-events-none ml-4 h-5 w-5 shrink-0" />
-					<input
-						id="search-groups"
-						type="search"
-						bind:value={searchTerm}
-						placeholder="e.g. 'trail building', 'Boise', ..."
-						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-4 pr-4 pl-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-					/>
+				<div class="flex min-w-0 flex-col gap-5">
+					<h1
+						id="groups-volunteer-heading"
+						class="text-surface-950! m-0 min-w-0 text-[clamp(2.4rem,7.2vw,6.75rem)] leading-[0.86] font-black tracking-[-0.04em] text-balance wrap-anywhere uppercase italic"
+					>
+						Volunteer <span class="text-secondary-500">by Group.</span>
+					</h1>
+					<p class="m-0 max-w-xl text-lg leading-snug font-medium text-balance sm:text-2xl">
+						Discover upcoming ways to pitch in with local organizers. Each group below is hosting
+						volunteer events—join one or explore everything they have planned.
+					</p>
 				</div>
 
-				<div class="text-primary-500 text-xs font-black tracking-[0.2em] uppercase tabular-nums">
-					{#if searchTerm}
-						<p class="m-0">
-							{filteredGroups.length} group{filteredGroups.length === 1 ? '' : 's'} matching "{searchTerm}"
-						</p>
-					{:else}
-						<p class="m-0">
-							{groups.length} group{groups.length === 1 ? '' : 's'} · {totalGroupEvents} upcoming event{totalGroupEvents ===
-							1
-								? ''
-								: 's'}
-						</p>
-					{/if}
-				</div>
-			</div>
-
-			<!-- 3-foot ruler motif -->
-			<div class="border-surface-950 grid grid-cols-3 border-t-[3px] pt-2" aria-hidden="true">
-				{#each ['0', '1 ft', '2 ft'] as mark, i (mark)}
-					<div class="border-surface-950 relative h-10 border-l-[3px] first:border-l-0">
-						<span
-							class="absolute inset-x-0 top-0 h-3 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_2px,transparent_2px_calc(100%/8))]"
-						></span>
-						<span class="text-primary-500 absolute bottom-0 left-2 text-xs font-black uppercase">
-							{mark}
-						</span>
-						{#if i === 2}
-							<span class="text-primary-500 absolute right-2 bottom-0 text-xs font-black uppercase">
-								3 ft
+				<!-- Stat strip -->
+				<div class="@container">
+					<div
+						class="border-surface-950 grid grid-cols-1 gap-6 border-t-[3px] pt-6 @[22rem]:grid-cols-2"
+					>
+						<div class="flex min-w-0 flex-col gap-1">
+							<span class="flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
+								<IconUsers class="h-4 w-4 shrink-0" />
+								Active Groups
 							</span>
+							<span class="text-5xl leading-none font-black italic tabular-nums sm:text-6xl">
+								{groups.length}
+							</span>
+						</div>
+						<div
+							class="border-surface-950 flex min-w-0 flex-col gap-1 border-t-[3px] pt-4 @[22rem]:border-t-0 @[22rem]:border-l-[3px] @[22rem]:pt-0 @[22rem]:pl-6"
+						>
+							<span class="flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase">
+								<IconCalendar class="h-4 w-4 shrink-0" />
+								Upcoming Events
+							</span>
+							<span
+								class="text-secondary-500 text-5xl leading-none font-black italic tabular-nums sm:text-6xl"
+							>
+								{totalGroupEvents}
+							</span>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Right: Violet search field -->
+			<div
+				class="bg-secondary-500 text-surface-50 relative flex min-w-0 flex-col justify-between gap-8 px-6 py-10 sm:px-10 lg:px-12 lg:py-14"
+			>
+				<div class="flex min-w-0 flex-col gap-3">
+					<p
+						class="text-primary-500 m-0 flex items-center gap-2 text-xs font-bold tracking-[0.22em] uppercase"
+					>
+						<IconSearch class="h-4 w-4 shrink-0" />
+						Find a group
+					</p>
+					<h2
+						class="text-surface-50! m-0 min-w-0 text-3xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-5xl"
+					>
+						Search by name or location
+					</h2>
+				</div>
+
+				<div class="flex flex-col gap-4">
+					<label for="search-groups" class="sr-only">Search groups by name or location</label>
+					<div class="border-surface-950 bg-surface-950 relative flex items-center border-[3px]">
+						<IconSearch class="text-primary-500 pointer-events-none ml-4 h-5 w-5 shrink-0" />
+						<input
+							id="search-groups"
+							type="search"
+							bind:value={searchTerm}
+							placeholder="e.g. 'trail building', 'Boise', ..."
+							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 w-full border-0 py-4 pr-4 pl-3 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+						/>
+					</div>
+
+					<div class="text-primary-500 text-xs font-black tracking-[0.2em] uppercase tabular-nums">
+						{#if searchTerm}
+							<p class="m-0">
+								{filteredGroups.length} group{filteredGroups.length === 1 ? '' : 's'} matching "{searchTerm}"
+							</p>
+						{:else}
+							<p class="m-0">
+								{groups.length} group{groups.length === 1 ? '' : 's'} · {totalGroupEvents} upcoming event{totalGroupEvents ===
+								1
+									? ''
+									: 's'}
+							</p>
 						{/if}
 					</div>
-				{/each}
+				</div>
+
+				<!-- 3-foot ruler motif -->
+				<div class="border-surface-950 grid grid-cols-3 border-t-[3px] pt-2" aria-hidden="true">
+					{#each ['0', '1 ft', '2 ft'] as mark, i (mark)}
+						<div class="border-surface-950 relative h-10 border-l-[3px] first:border-l-0">
+							<span
+								class="absolute inset-x-0 top-0 h-3 bg-[repeating-linear-gradient(90deg,var(--color-primary-500)_0_2px,transparent_2px_calc(100%/8))]"
+							></span>
+							<span class="text-primary-500 absolute bottom-0 left-2 text-xs font-black uppercase">
+								{mark}
+							</span>
+							{#if i === 2}
+								<span
+									class="text-primary-500 absolute right-2 bottom-0 text-xs font-black uppercase"
+								>
+									3 ft
+								</span>
+							{/if}
+						</div>
+					{/each}
+				</div>
 			</div>
 		</div>
 	</section>
 
 	<!-- DIRECTORY RESULTS -->
 	<section
-		class="bg-surface-950 text-surface-50 flex flex-col gap-8 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+		class="bg-surface-950 text-surface-50 @container flex flex-col gap-8 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
 		aria-labelledby="group-listings-heading"
 	>
 		<!-- Directory toolbar -->
 		<div class="flex flex-wrap items-end justify-between gap-4">
-			<div class="flex flex-col gap-2">
+			<div class="flex min-w-0 flex-col gap-2">
 				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">Directory</p>
 				<h2
 					id="group-listings-heading"
-					class="text-surface-50! m-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] uppercase italic sm:text-6xl"
+					class="text-surface-50! m-0 min-w-0 text-4xl leading-[0.92] font-black tracking-[-0.03em] wrap-anywhere uppercase italic sm:text-6xl"
 				>
 					Group listings
 				</h2>
@@ -256,6 +279,7 @@
 						? ''
 						: 's'}{/if}
 			</p>
+			<LiveStatusRegion message={volunteerGroupsStatusMessage} announceKey={normalizedSearchTerm} />
 		</div>
 
 		<!-- Lane divider -->
@@ -269,8 +293,10 @@
 				{#each filteredGroups as group, i (group.id ?? group.slug ?? i)}
 					<li class="border-surface-800 flex flex-col gap-6 border-b-2 py-10" transition:slide>
 						<!-- Group header row -->
-						<div class="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
-							<div class="flex min-w-0 items-start gap-4 sm:gap-6">
+						<div
+							class="flex flex-col gap-6 @[52rem]:flex-row @[52rem]:items-start @[52rem]:justify-between"
+						>
+							<div class="flex min-w-0 flex-wrap items-start gap-4 sm:flex-nowrap sm:gap-6">
 								<span
 									class="text-tertiary-500 w-10 shrink-0 text-3xl leading-none font-black italic tabular-nums sm:w-14 sm:text-5xl"
 								>
@@ -297,9 +323,9 @@
 								</div>
 
 								<!-- Group name + meta -->
-								<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+								<div class="flex min-w-0 flex-1 basis-48 flex-col gap-1.5">
 									<h3
-										class="text-surface-50! m-0 text-2xl leading-tight font-black uppercase italic sm:text-3xl"
+										class="text-surface-50! m-0 min-w-0 text-2xl leading-tight font-black wrap-anywhere uppercase italic sm:text-3xl"
 									>
 										{#if group.slug}
 											<a
@@ -317,11 +343,11 @@
 											class="text-primary-500 flex items-center gap-1.5 text-xs font-bold tracking-wide uppercase"
 										>
 											<IconMapPin class="h-3.5 w-3.5 shrink-0" />
-											<span>{locationLabel(group)}</span>
+											<span class="wrap-anywhere">{locationLabel(group)}</span>
 										</div>
 									{/if}
 									{#if group.tagline}
-										<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed">
+										<p class="text-surface-300 m-0 max-w-2xl text-sm leading-relaxed wrap-anywhere">
 											{group.tagline}
 										</p>
 									{/if}
@@ -330,7 +356,7 @@
 
 							<!-- Action buttons -->
 							{#if group.slug}
-								<div class="flex shrink-0 flex-wrap items-center gap-3 pl-14 lg:pl-0">
+								<div class="flex shrink-0 flex-wrap items-center gap-3 sm:pl-14 @[52rem]:pl-0">
 									<a
 										href={`/volunteer/groups/${group.slug}`}
 										class="group bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex items-center gap-2 px-5 py-3 text-xs font-black tracking-wide whitespace-nowrap uppercase transition hover:no-underline"
@@ -350,7 +376,7 @@
 						</div>
 
 						<!-- Event sub-list (ruled rows, no nested cards) -->
-						<ul class="border-surface-800 m-0 list-none border-t p-0 lg:ml-20">
+						<ul class="border-surface-800 m-0 list-none border-t p-0 @[52rem]:ml-20">
 							{#each group.events as event (event.id ?? event.slug)}
 								<li
 									class="border-surface-800 flex flex-col gap-4 border-b py-4 sm:flex-row sm:items-center sm:justify-between"
@@ -358,7 +384,7 @@
 									<div class="flex min-w-0 flex-col gap-1">
 										<a
 											href={`/volunteer/${event.slug}`}
-											class="text-surface-50 hover:text-primary-500 block text-lg leading-tight font-black uppercase hover:no-underline"
+											class="text-surface-50 hover:text-primary-500 block min-w-0 text-lg leading-tight font-black wrap-anywhere uppercase hover:no-underline"
 										>
 											{event.title}
 										</a>
@@ -422,7 +448,9 @@
 					<IconUsers class="h-4 w-4" />
 					<span>Directory status</span>
 				</p>
-				<h3 class="text-surface-50! m-0 text-3xl font-black uppercase italic sm:text-5xl">
+				<h3
+					class="text-surface-50! m-0 min-w-0 text-3xl font-black wrap-anywhere uppercase italic sm:text-5xl"
+				>
 					{#if searchTerm}
 						No groups match "{searchTerm}"
 					{:else}
@@ -455,4 +483,4 @@
 			</div>
 		{/if}
 	</section>
-</div>
+</FullBleedShell>

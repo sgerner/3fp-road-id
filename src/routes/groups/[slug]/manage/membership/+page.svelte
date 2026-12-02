@@ -22,6 +22,9 @@
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import RovingTab from '#lib/components/ui/RovingTab.svelte';
+	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
+	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import {
 		normalizeMembershipManageViewParam,
 		resolveInitialMembershipManageView
@@ -38,6 +41,7 @@
 	const slug = $derived(data?.slug || data?.program_data?.group?.slug || '');
 	const groupInfo = $derived(data?.program_data?.group || null);
 	const MAX_TIER_PRICE_CENTS = 2_147_483_647;
+	const MEMBERSHIP_VIEWS = ['members', 'program'];
 	const TIER_PRICE_ERROR =
 		'Enter a non-negative amount with up to two decimals (maximum $21,474,836.47).';
 	/** @type {any} */
@@ -340,20 +344,6 @@
 			} catch {
 				window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
 			}
-		}
-	}
-
-	/**
-	 * @param {KeyboardEvent} event
-	 */
-	function handleViewTabKeydown(event) {
-		if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-		event.preventDefault();
-		const nextView = activeView === 'members' ? 'program' : 'members';
-		setActiveView(nextView);
-		const targetId = nextView === 'program' ? 'membership-tab-program' : 'membership-tab-members';
-		if (typeof document !== 'undefined') {
-			document.getElementById(targetId)?.focus();
 		}
 	}
 
@@ -1252,23 +1242,18 @@
 <div class="membership-manage">
 	<!-- View Switcher Header -->
 	<div class="view-header">
-		<div
+		<RovingTabList
 			class="view-tabs"
-			role="tablist"
-			aria-label="Membership management views"
-			tabindex="-1"
-			onkeydown={handleViewTabKeydown}
+			ariaLabel="Membership management views"
+			value={activeView}
+			values={MEMBERSHIP_VIEWS}
+			onSelect={setActiveView}
 		>
-			<button
+			<RovingTab
 				id="membership-tab-members"
-				type="button"
-				role="tab"
-				class="view-tab"
-				class:active={activeView === 'members'}
-				aria-selected={activeView === 'members'}
-				aria-controls="membership-panel-members"
-				tabindex={activeView === 'members' ? 0 : -1}
-				onclick={() => setActiveView('members')}
+				panelId="membership-panel-members"
+				value="members"
+				class={`view-tab${activeView === 'members' ? ' active' : ''}`}
 			>
 				<IconUsers class="h-4 w-4" />
 				<span>Members</span>
@@ -1276,17 +1261,12 @@
 				{#if pendingApplications.length > 0}
 					<span class="tab-tag warning">{pendingApplications.length} pending</span>
 				{/if}
-			</button>
-			<button
+			</RovingTab>
+			<RovingTab
 				id="membership-tab-program"
-				type="button"
-				role="tab"
-				class="view-tab"
-				class:active={activeView === 'program'}
-				aria-selected={activeView === 'program'}
-				aria-controls="membership-panel-program"
-				tabindex={activeView === 'program' ? 0 : -1}
-				onclick={() => setActiveView('program')}
+				panelId="membership-panel-program"
+				value="program"
+				class={`view-tab${activeView === 'program' ? ' active' : ''}`}
 			>
 				<IconSettings class="h-4 w-4" />
 				<span>Program and Tiers</span>
@@ -1294,8 +1274,8 @@
 				{#if isProgramDirty}
 					<span class="tab-tag warning" data-testid="unsaved-setup-tag">Unsaved</span>
 				{/if}
-			</button>
-		</div>
+			</RovingTab>
+		</RovingTabList>
 	</div>
 
 	<!-- Notifications -->
@@ -1350,911 +1330,228 @@
 		</div>
 	{/if}
 
-	{#if activeView === 'members'}
-		<div
-			id="membership-panel-members"
-			role="tabpanel"
-			aria-labelledby="membership-tab-members"
-			class="view-panel"
-		>
-			<!-- Stats Row -->
-			<div class="stats-grid">
-				<div class="stat-card">
-					<div class="stat-label">Total Members</div>
-					<div class="stat-value">{members.length}</div>
-				</div>
-				<div class="stat-card">
-					<div class="stat-label">Active</div>
-					<div class="stat-value success">{activeCount}</div>
-				</div>
-				<div class="stat-card">
-					<div class="stat-label">Past Due</div>
-					<div class="stat-value warning">{pastDueCount}</div>
-				</div>
-				<div class="stat-card">
-					<div class="stat-label">Pending Applications</div>
-					<div class="stat-value">{pendingApplications.length}</div>
-				</div>
+	<TabPanelShell
+		panelId="membership-panel-members"
+		tabId="membership-tab-members"
+		active={activeView === 'members'}
+		class="view-panel"
+	>
+		<!-- Stats Row -->
+		<div class="stats-grid">
+			<div class="stat-card">
+				<div class="stat-label">Total Members</div>
+				<div class="stat-value">{members.length}</div>
+			</div>
+			<div class="stat-card">
+				<div class="stat-label">Active</div>
+				<div class="stat-value success">{activeCount}</div>
+			</div>
+			<div class="stat-card">
+				<div class="stat-label">Past Due</div>
+				<div class="stat-value warning">{pastDueCount}</div>
+			</div>
+			<div class="stat-card">
+				<div class="stat-label">Pending Applications</div>
+				<div class="stat-value">{pendingApplications.length}</div>
+			</div>
+		</div>
+
+		<!-- Member Roster -->
+		<section class="card" aria-labelledby="member-roster-heading">
+			<div class="card-accent" aria-hidden="true"></div>
+			<div id="member-roster-heading">
+				<ManageCardHeader
+					title="Member Roster"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconUsers}
+					tone="primary"
+					iconVariant="tile"
+					padded
+					divider
+				>
+					{#snippet badges()}
+						{#if pendingApplications.length > 0}
+							<span class="badge warning">{pendingApplications.length} pending</span>
+						{/if}
+					{/snippet}
+					{#snippet actions()}
+						<button
+							type="button"
+							class="btn preset-outlined-surface-500"
+							data-testid="copy-join-link"
+							onclick={copyJoinLink}
+						>
+							<IconLink class="h-4 w-4" />
+							<span>Copy Join Link</span>
+						</button>
+					{/snippet}
+				</ManageCardHeader>
 			</div>
 
-			<!-- Member Roster -->
-			<section class="card" aria-labelledby="member-roster-heading">
-				<div class="card-accent" aria-hidden="true"></div>
-				<div id="member-roster-heading">
-					<ManageCardHeader
-						title="Member Roster"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconUsers}
-						tone="primary"
-						iconVariant="tile"
-						padded
-						divider
-					>
-						{#snippet badges()}
-							{#if pendingApplications.length > 0}
-								<span class="badge warning">{pendingApplications.length} pending</span>
-							{/if}
-						{/snippet}
-						{#snippet actions()}
-							<button
-								type="button"
-								class="btn preset-outlined-surface-500"
-								data-testid="copy-join-link"
-								onclick={copyJoinLink}
-							>
-								<IconLink class="h-4 w-4" />
-								<span>Copy Join Link</span>
-							</button>
-						{/snippet}
-					</ManageCardHeader>
-				</div>
-
-				<div class="card-body">
-					<div class="filters-row">
-						<div class="search-input">
-							<IconSearch class="search-icon h-4 w-4" />
-							<input
-								type="text"
-								aria-label="Search members"
-								placeholder="Search members..."
-								bind:value={memberFilterQuery}
-								oninput={refreshMembers}
-							/>
-						</div>
-						<select
-							class="select"
-							aria-label="Filter members by status"
-							bind:value={memberFilterStatus}
-							onchange={refreshMembers}
-						>
-							<option value="all">All statuses</option>
-							{#each STATUS_OPTIONS as status}
-								<option value={status}>{status}</option>
-							{/each}
-						</select>
-					</div>
-
-					{#if filteredMembers.length === 0}
-						<div class="empty-state">
-							<div class="empty-icon" aria-hidden="true">
-								<IconUsers class="h-8 w-8" />
-							</div>
-							<p class="empty-title">No members found</p>
-							<p class="empty-subtitle">
-								{memberFilterQuery || memberFilterStatus !== 'all'
-									? 'Try adjusting your filters'
-									: persistedActiveTiers.length === 0
-										? 'Set up and save your membership tiers first, then invite or add members.'
-										: 'Add members manually below or share your join link'}
-							</p>
-							{#if persistedActiveTiers.length === 0}
-								<button
-									type="button"
-									class="btn preset-filled-primary-500 mt-4 px-7 py-4"
-									onclick={() => setActiveView('program')}
-								>
-									Open Program and Tiers
-								</button>
-							{/if}
-						</div>
-					{:else}
-						<div class="member-list">
-							{#each filteredMembers as member (member.id)}
-								<div class="member-row" class:expanded={expandedMemberId === member.id}>
-									<button
-										type="button"
-										class="member-row-header"
-										onclick={() =>
-											(expandedMemberId = expandedMemberId === member.id ? null : member.id)}
-										aria-expanded={expandedMemberId === member.id}
-									>
-										{#if member.profile?.avatar_url}
-											<img
-												src={member.profile.avatar_url}
-												alt={`${member.profile?.full_name || 'Member'} avatar`}
-												class="member-avatar"
-											/>
-										{:else}
-											<div class="member-avatar-fallback" aria-hidden="true">
-												{getInitials(member.profile?.full_name)}
-											</div>
-										{/if}
-										<div class="member-info">
-											<div class="member-name">
-												{member.profile?.full_name || member.profile?.email || 'Unknown'}
-											</div>
-											<div class="member-meta">
-												<span class="tier-badge">{member.tier?.name || 'No tier'}</span>
-												<span class="dot" aria-hidden="true">·</span>
-												<span class="source">{member.source}</span>
-											</div>
-										</div>
-										<div class="member-status">
-											<span
-												class="status-badge"
-												class:success={member.status === 'active'}
-												class:warning={member.status === 'past_due'}
-												class:error={member.status === 'cancelled'}
-											>
-												{member.status}
-											</span>
-										</div>
-										<IconChevronDown
-											class="chevron h-4 w-4 {expandedMemberId === member.id ? 'rotate' : ''}"
-										/>
-									</button>
-
-									{#if expandedMemberId === member.id}
-										<div class="member-details" transition:slide={{ duration: 180 }}>
-											<div class="details-grid">
-												{#if member.profile?.email}
-													<div class="detail-item">
-														<IconMail class="h-4 w-4" />
-														<a href="mailto:{member.profile.email}">{member.profile.email}</a>
-													</div>
-												{/if}
-												{#if member.profile?.phone}
-													<div class="detail-item">
-														<IconPhone class="h-4 w-4" />
-														<a href="tel:{member.profile.phone}">{member.profile.phone}</a>
-													</div>
-												{/if}
-												<div class="detail-item">
-													<span class="detail-label">Joined:</span>
-													<span>{formatDate(member.created_at)}</span>
-												</div>
-											</div>
-
-											<div class="status-actions">
-												<span class="action-label">Change status:</span>
-												<ManageActionRow>
-													{#each STATUS_OPTIONS as status}
-														{@const isActive = member.status === status}
-														{@const statusPreset =
-															status === 'active'
-																? 'preset-filled-success-500'
-																: status === 'past_due'
-																	? 'preset-filled-warning-500'
-																	: status === 'cancelled'
-																		? 'preset-filled-error-500'
-																		: 'preset-filled-surface-500'}
-														{@const inactivePreset =
-															status === 'active'
-																? 'preset-outlined-success-500'
-																: status === 'past_due'
-																	? 'preset-outlined-warning-500'
-																	: status === 'cancelled'
-																		? 'preset-outlined-error-500'
-																		: 'preset-outlined-surface-500'}
-														<button
-															type="button"
-															class="btn btn-sm {isActive ? statusPreset : inactivePreset}"
-															disabled={isActive || busy}
-															onclick={() => updateMemberStatus(member, status)}
-														>
-															{status}
-														</button>
-													{/each}
-												</ManageActionRow>
-											</div>
-										</div>
-									{/if}
-								</div>
-							{/each}
-						</div>
-					{/if}
-				</div>
-			</section>
-
-			<!-- Applications Queue -->
-			{#if applications.length > 0}
-				<section class="card" aria-labelledby="membership-applications-heading">
-					<div class="card-accent warning" aria-hidden="true"></div>
-					<div id="membership-applications-heading">
-						<ManageCardHeader
-							title="Applications"
-							titleClass="text-[0.9375rem] font-semibold tracking-tight"
-							icon={IconUsers}
-							tone="warning"
-							iconVariant="tile"
-							padded
-							divider
-						>
-							{#snippet badges()}
-								<span class="badge warning">{pendingApplications.length} pending</span>
-							{/snippet}
-						</ManageCardHeader>
-					</div>
-
-					<div class="card-body">
-						<div class="application-list">
-							{#each applications as app (app.id)}
-								{@const isExpanded = isApplicationExpanded(app)}
-								{@const isPending = isPendingApplication(app)}
-								{@const applicantName =
-									app.applicant_profile?.full_name || app.applicant_profile?.email || 'Applicant'}
-								<div
-									class="application-row"
-									class:expanded={isExpanded}
-									data-testid="membership-application-row"
-								>
-									<button
-										type="button"
-										class="application-row-header"
-										aria-expanded={isExpanded}
-										onclick={() => toggleApplicationExpanded(app)}
-									>
-										<div class="application-info">
-											<div class="application-name">{applicantName}</div>
-											<div class="application-meta">
-												{#if app.applicant_profile?.email}
-													<span class="application-email">{app.applicant_profile.email}</span>
-													<span class="dot" aria-hidden="true">·</span>
-												{/if}
-												<span class="tier-badge">{app.selected_tier?.name || 'No tier'}</span>
-												{#if app.submitted_at}
-													<span class="dot" aria-hidden="true">·</span>
-													<span>{formatDate(app.submitted_at)}</span>
-												{/if}
-												{#if app.policy_version_accepted !== null && app.policy_version_accepted !== undefined}
-													<span class="dot" aria-hidden="true">·</span>
-													<span class="tier-badge">Policy v{app.policy_version_accepted}</span>
-												{/if}
-											</div>
-										</div>
-										<div class="application-status">
-											<span
-												class="status-badge"
-												class:success={app.status === 'approved'}
-												class:warning={isPending}
-												class:error={app.status === 'rejected'}
-											>
-												{app.status}
-											</span>
-										</div>
-										<IconChevronDown class="chevron h-4 w-4 {isExpanded ? 'rotate' : ''}" />
-									</button>
-
-									{#if isExpanded}
-										<div class="application-details" transition:slide={{ duration: 180 }}>
-											<div class="details-grid">
-												<div class="detail-item">
-													<IconMail class="h-4 w-4 shrink-0" />
-													{#if app.applicant_profile?.email}
-														<a href="mailto:{app.applicant_profile.email}">
-															{app.applicant_profile.email}
-														</a>
-													{:else}
-														<span class="detail-label">No email on file</span>
-													{/if}
-												</div>
-												{#if app.applicant_profile?.phone}
-													<div class="detail-item">
-														<IconPhone class="h-4 w-4 shrink-0" />
-														<a href="tel:{app.applicant_profile.phone}">
-															{app.applicant_profile.phone}
-														</a>
-													</div>
-												{/if}
-												<div class="detail-item">
-													<span class="detail-label">Accepted policy:</span>
-													<span>
-														{app.policy_version_accepted !== null &&
-														app.policy_version_accepted !== undefined
-															? `Version ${app.policy_version_accepted}`
-															: 'Not recorded'}
-													</span>
-												</div>
-											</div>
-
-											<div class="application-answers-box">
-												<h4 class="eyebrow-label">Submitted answers</h4>
-												{#if Array.isArray(app.answers) && app.answers.length > 0}
-													<dl class="answers-list">
-														{#each app.answers as answer, answerIdx (answer.id || answer.field_id || answerIdx)}
-															<div class="answer-item">
-																<dt class="answer-question">
-																	{resolveApplicationAnswerLabel(answer)}
-																</dt>
-																<dd class="answer-value">
-																	{formatApplicationAnswerValue(answer.value_json)}
-																</dd>
-															</div>
-														{/each}
-													</dl>
-												{:else}
-													<p class="empty-answer-text">No custom question responses submitted.</p>
-												{/if}
-											</div>
-
-											{#if isPending}
-												<div class="application-review-form">
-													<div class="form-field">
-														<label for="review-notes-{app.id}">Review notes (optional)</label>
-														<textarea
-															id="review-notes-{app.id}"
-															class="review-notes-textarea"
-															rows="2"
-															placeholder="Internal review notes saved with this decision..."
-															value={getApplicationReviewNotes(app)}
-															oninput={(event) =>
-																setApplicationReviewNotes(app.id, event.currentTarget.value)}
-														></textarea>
-													</div>
-													<ManageActionRow>
-														<button
-															type="button"
-															class="btn preset-outlined-success-500"
-															disabled={busy}
-															onclick={() => approveApplication(app)}
-														>
-															<IconCheck class="h-4 w-4" />
-															Approve
-														</button>
-														<button
-															type="button"
-															class="btn preset-outlined-error-500"
-															disabled={busy}
-															onclick={() => rejectApplication(app)}
-														>
-															<IconTrash class="h-4 w-4" />
-															Reject
-														</button>
-													</ManageActionRow>
-												</div>
-											{:else if app.review_notes}
-												<div class="reviewed-notes-box">
-													<span class="eyebrow-label">Review notes</span>
-													<p class="mt-1 text-sm">{app.review_notes}</p>
-												</div>
-											{/if}
-										</div>
-									{/if}
-								</div>
-							{/each}
-						</div>
-					</div>
-				</section>
-			{/if}
-
-			<!-- Add Member (Manual — Members view only) -->
-			<section
-				class="card"
-				data-testid="manual-add-member-section"
-				aria-labelledby="manual-add-member-heading"
-			>
-				<div class="card-accent success" aria-hidden="true"></div>
-				<div id="manual-add-member-heading">
-					<ManageCardHeader
-						title="Add Member"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconPlus}
-						tone="success"
-						iconVariant="tile"
-						padded
-						divider
-					/>
-				</div>
-
-				<div class="card-body">
-					<p class="card-description">
-						Enter an email and select a membership tier to add a member manually. If no account
-						exists, we'll create one and send an invite.
-					</p>
-					{#if persistedActiveTiers.length === 0}
-						<div class="notes-callout mb-4">
-							<div class="notes-callout-body">
-								<p class="font-medium">No saved active membership tiers yet</p>
-								<p class="text-xs opacity-80">
-									Create and save at least one tier in Program and Tiers before adding members
-									manually.
-								</p>
-							</div>
-							<button
-								type="button"
-								class="btn btn-sm {filteredMembers.length > 0
-									? 'preset-filled-primary-500 px-7 py-4'
-									: 'preset-outlined-primary-500'}"
-								onclick={() => setActiveView('program')}
-							>
-								Set up Program and Tiers
-							</button>
-						</div>
-					{/if}
-					<div class="manual-form">
-						<div class="form-row">
-							<div class="form-field">
-								<label for="manual-email">Email address</label>
-								<input
-									id="manual-email"
-									type="email"
-									bind:value={manualMembership.user_email}
-									oninput={queueEmailLookup}
-									placeholder="member@example.com"
-								/>
-								{#if manualLookupState.checking}
-									<span class="field-hint">Checking...</span>
-								{:else if manualLookupState.found === true}
-									<span class="field-hint success">Existing user found</span>
-								{:else if manualLookupState.found === false}
-									<span class="field-hint">New account will be created</span>
-								{/if}
-							</div>
-							<div class="form-field">
-								<label for="manual-name">Full name</label>
-								<input
-									id="manual-name"
-									type="text"
-									bind:value={manualMembership.full_name}
-									placeholder={manualLookupState.full_name || 'Full name'}
-									disabled={manualLookupState.found === true}
-								/>
-							</div>
-						</div>
-						<div class="form-row three-col">
-							<div class="form-field">
-								<label for="manual-tier">Tier *</label>
-								<select id="manual-tier" bind:value={manualMembership.tier_id}>
-									<option value="">Select tier</option>
-									{#each persistedActiveTiers as tier (tier.id)}
-										<option value={tier.id}>{tier.name}</option>
-									{/each}
-								</select>
-								{#if manualMembership.user_email && !hasValidManualTier && persistedActiveTiers.length > 0}
-									<span class="field-hint warning">Select a tier to enable adding this member</span>
-								{/if}
-							</div>
-							<div class="form-field">
-								<label for="manual-status">Status</label>
-								<select id="manual-status" bind:value={manualMembership.status}>
-									{#each STATUS_OPTIONS as status}
-										<option value={status}>{status}</option>
-									{/each}
-								</select>
-							</div>
-							<div class="form-field submit-field">
-								<div class="submit-label-spacer" aria-hidden="true"></div>
-								<button
-									id="manual-add-member"
-									type="button"
-									class="btn {persistedActiveTiers.length > 0
-										? 'preset-filled-primary-500 px-7 py-4'
-										: 'preset-outlined-surface-500'}"
-									disabled={!canSubmitManualMember}
-									onclick={addManualMembership}
-								>
-									<IconPlus class="h-4 w-4" />
-									Add Member
-								</button>
-							</div>
-						</div>
-					</div>
-				</div>
-			</section>
-		</div>
-	{:else}
-		<div
-			id="membership-panel-program"
-			role="tabpanel"
-			aria-labelledby="membership-tab-program"
-			class="view-panel"
-		>
-			{#if activeTiers.length === 0 && (groupInfo?.membership_info || '').trim()}
-				<section
-					class="card"
-					data-testid="membership-notes-reference"
-					aria-labelledby="membership-notes-heading"
-				>
-					<div class="card-accent" aria-hidden="true"></div>
-					<div id="membership-notes-heading">
-						<ManageCardHeader
-							title="Saved Membership Notes from Group Profile"
-							titleClass="text-[0.9375rem] font-semibold tracking-tight"
-							subtitle="Use your existing notes as a reference when setting up structured tiers below, or stage starter tiers to get started quickly."
-							icon={IconFileText}
-							tone="primary"
-							iconVariant="tile"
-							padded
-							divider
+			<div class="card-body">
+				<div class="filters-row">
+					<div class="search-input">
+						<IconSearch class="search-icon h-4 w-4" />
+						<input
+							type="text"
+							aria-label="Search members"
+							placeholder="Search members..."
+							bind:value={memberFilterQuery}
+							oninput={refreshMembers}
 						/>
 					</div>
-					<div class="card-body">
-						<div class="reference-notes-box">{groupInfo.membership_info}</div>
-					</div>
-				</section>
-			{/if}
-
-			<!-- Program Options -->
-			<section class="card" aria-labelledby="program-options-heading">
-				<div class="card-accent" aria-hidden="true"></div>
-				<div id="program-options-heading">
-					<ManageCardHeader
-						title="Program Options"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconSettings}
-						tone="primary"
-						iconVariant="tile"
-						padded
-						divider
-					/>
-				</div>
-				<div class="card-body">
-					<div class="settings-grid">
-						<div class="setting-item">
-							<label class="setting-label" for="setting-enabled">Membership enabled</label>
-							<label class="checkbox-label">
-								<input
-									id="setting-enabled"
-									type="checkbox"
-									checked={program.enabled !== false}
-									onchange={(e) => (program = { ...program, enabled: e.currentTarget.checked })}
-								/>
-								<span>{program.enabled !== false ? 'Enabled' : 'Disabled'}</span>
-							</label>
-						</div>
-						<div class="setting-item">
-							<label class="setting-label" for="setting-access">Access mode</label>
-							<select id="setting-access" class="setting-select" bind:value={program.access_mode}>
-								<option value="public">Public</option>
-								<option value="private_request">Private (review required)</option>
-							</select>
-						</div>
-						<div class="setting-item">
-							<label class="setting-label" for="setting-contribution">Contribution mode</label>
-							<select
-								id="setting-contribution"
-								class="setting-select"
-								bind:value={program.contribution_mode}
-							>
-								<option value="donation">Donation ($0 default)</option>
-								<option value="paid">Paid (requires payment)</option>
-							</select>
-						</div>
-						<div class="setting-item">
-							<label class="setting-label" for="setting-default-tier">Default tier</label>
-							<select
-								id="setting-default-tier"
-								class="setting-select"
-								value={program.default_tier_id ?? ''}
-								onchange={(e) => selectDefaultTier(e.currentTarget.value || null)}
-							>
-								<option value="">No default</option>
-								{#each activeTiers as tier (tier.id)}
-									<option value={tier.id}>{tier.name || 'Untitled tier'}</option>
-								{/each}
-							</select>
-						</div>
-						<div class="setting-item full-width">
-							<label class="setting-label" for="setting-cta">CTA Label</label>
-							<input
-								id="setting-cta"
-								class="setting-input"
-								bind:value={program.cta_label}
-								maxlength="80"
-								placeholder="Join, Subscribe, etc."
-							/>
-						</div>
-					</div>
-				</div>
-			</section>
-
-			<!-- Tiers Setup -->
-			<section class="card" aria-labelledby="membership-tiers-heading">
-				<div class="card-accent success" aria-hidden="true"></div>
-				<div id="membership-tiers-heading">
-					<ManageCardHeader
-						title="Membership Tiers"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconPlus}
-						tone="success"
-						iconVariant="tile"
-						padded
-						divider
+					<select
+						class="select"
+						aria-label="Filter members by status"
+						bind:value={memberFilterStatus}
+						onchange={refreshMembers}
 					>
-						{#snippet badges()}
-							<span class="badge">{activeTiers.length} active</span>
-							{#if deletedTierIds.length > 0}
-								<span class="badge warning">{deletedTierIds.length} staged removal</span>
-							{/if}
-						{/snippet}
-						{#snippet actions()}
-							<button
-								type="button"
-								class="btn btn-sm preset-outlined-surface-500"
-								disabled={busy}
-								onclick={installDefaultTiers}
-							>
-								Import Starter Tiers
-							</button>
-						{/snippet}
-					</ManageCardHeader>
+						<option value="all">All statuses</option>
+						{#each STATUS_OPTIONS as status}
+							<option value={status}>{status}</option>
+						{/each}
+					</select>
 				</div>
 
-				<div class="card-body">
-					{#if tiers.length === 0}
-						<div class="quick-start">
-							<div class="quick-start-content">
-								<div class="quick-start-icon" aria-hidden="true">
-									<IconPlus class="h-5 w-5" />
-								</div>
-								<div>
-									<p class="quick-start-title">Create your first membership tier</p>
-									<p class="quick-start-desc">
-										Stage recommended free and supporter tiers in your draft, or define a custom
-										tier below before saving.
-									</p>
-								</div>
-							</div>
+				{#if filteredMembers.length === 0}
+					<div class="empty-state">
+						<div class="empty-icon" aria-hidden="true">
+							<IconUsers class="h-8 w-8" />
+						</div>
+						<p class="empty-title">No members found</p>
+						<p class="empty-subtitle">
+							{memberFilterQuery || memberFilterStatus !== 'all'
+								? 'Try adjusting your filters'
+								: persistedActiveTiers.length === 0
+									? 'Set up and save your membership tiers first, then invite or add members.'
+									: 'Add members manually below or share your join link'}
+						</p>
+						{#if persistedActiveTiers.length === 0}
 							<button
 								type="button"
-								class="btn preset-outlined-primary-500"
-								disabled={busy}
-								onclick={installDefaultTiers}
+								class="btn preset-filled-primary-500 mt-4 px-7 py-4"
+								onclick={() => setActiveView('program')}
 							>
-								Import Starter Tiers
+								Open Program and Tiers
 							</button>
-						</div>
-					{:else}
-						<div class="tier-list">
-							{#each tiers as tier (tier.id)}
-								<div class="tier-row" data-testid="manage-tier-row">
-									<div class="tier-fields">
-										<input
-											class="tier-input"
-											aria-label={`Tier name for ${tier.name || 'tier'}`}
-											placeholder="Tier name"
-											bind:value={tier.name}
+						{/if}
+					</div>
+				{:else}
+					<div class="member-list">
+						{#each filteredMembers as member (member.id)}
+							<div class="member-row" class:expanded={expandedMemberId === member.id}>
+								<button
+									type="button"
+									class="member-row-header"
+									onclick={() =>
+										(expandedMemberId = expandedMemberId === member.id ? null : member.id)}
+									aria-expanded={expandedMemberId === member.id}
+								>
+									{#if member.profile?.avatar_url}
+										<img
+											src={member.profile.avatar_url}
+											alt={`${member.profile?.full_name || 'Member'} avatar`}
+											class="member-avatar"
 										/>
-										<input
-											class="tier-input"
-											aria-label={`Description for ${tier.name || 'tier'}`}
-											placeholder="Description"
-											bind:value={tier.description}
-										/>
-										<div class="price-inputs">
-											<div class="price-field">
-												<span class="price-prefix">$</span>
-												{@render tierPriceInput(
-													tier,
-													tier.id,
-													'monthly',
-													`Monthly contribution for ${tier.name || 'tier'}`,
-													`tier-${tier.id}-monthly-price`
-												)}
-											</div>
-											<div class="price-field">
-												<span class="price-prefix">$</span>
-												{@render tierPriceInput(
-													tier,
-													tier.id,
-													'annual',
-													`Annual contribution for ${tier.name || 'tier'}`,
-													`tier-${tier.id}-annual-price`
-												)}
-											</div>
-										</div>
-									</div>
-
-									{#if tier.allow_custom_amount === true}
-										<div class="tier-min-amount-row">
-											<label class="setting-label" for={`tier-${tier.id}-min-price`}>
-												Minimum custom amount (USD)
-											</label>
-											<div class="price-field max-w-xs">
-												<span class="price-prefix">$</span>
-												{@render tierPriceInput(
-													tier,
-													tier.id,
-													'min',
-													`Minimum custom contribution for ${tier.name || 'tier'}`,
-													`tier-${tier.id}-min-price`
-												)}
-											</div>
+									{:else}
+										<div class="member-avatar-fallback" aria-hidden="true">
+											{getInitials(member.profile?.full_name)}
 										</div>
 									{/if}
-
-									<ManageActionRow>
-										{#snippet lead()}
-											<div class="flex flex-wrap items-center gap-4">
-												{#if String(tier.id).startsWith('draft-')}
-													<span class="badge warning">Draft</span>
-												{/if}
-												<label class="checkbox-label">
-													<input
-														type="checkbox"
-														checked={program.default_tier_id === tier.id}
-														disabled={tier.is_active === false}
-														onchange={(e) =>
-															selectDefaultTier(e.currentTarget.checked ? tier.id : null)}
-													/>
-													<span>Default tier</span>
-												</label>
-												<label class="checkbox-label">
-													<input
-														type="checkbox"
-														checked={tier.is_active !== false}
-														onchange={(e) => {
-															const checked = e.currentTarget.checked;
-															tier.is_active = checked;
-															if (!checked && program.default_tier_id === tier.id) {
-																selectDefaultTier(null);
-															}
-														}}
-													/>
-													<span>Active</span>
-												</label>
-												<label class="checkbox-label">
-													<input
-														type="checkbox"
-														checked={tier.allow_custom_amount === true}
-														onchange={(e) => {
-															const checked = e.currentTarget.checked;
-															tier.allow_custom_amount = checked;
-															if (checked && tier.min_amount_cents === null) {
-																tier.min_amount_cents = 0;
-															}
-														}}
-													/>
-													<span>Allow custom amount</span>
-												</label>
-											</div>
-										{/snippet}
-										<button
-											type="button"
-											class="btn-text danger"
-											aria-label={`Delete ${tier.name || 'tier'}`}
-											disabled={busy}
-											onclick={() => deleteTier(tier.id)}
+									<div class="member-info">
+										<div class="member-name">
+											{member.profile?.full_name || member.profile?.email || 'Unknown'}
+										</div>
+										<div class="member-meta">
+											<span class="tier-badge">{member.tier?.name || 'No tier'}</span>
+											<span class="dot" aria-hidden="true">·</span>
+											<span class="source">{member.source}</span>
+										</div>
+									</div>
+									<div class="member-status">
+										<span
+											class="status-badge"
+											class:success={member.status === 'active'}
+											class:warning={member.status === 'past_due'}
+											class:error={member.status === 'cancelled'}
 										>
-											<IconTrash class="h-4 w-4" />
-										</button>
-									</ManageActionRow>
-								</div>
-							{/each}
-						</div>
-					{/if}
+											{member.status}
+										</span>
+									</div>
+									<IconChevronDown
+										class="chevron h-4 w-4 {expandedMemberId === member.id ? 'rotate' : ''}"
+									/>
+								</button>
 
-					<!-- New Tier Form (stages into local draft) -->
-					<div class="new-tier-form">
-						<h3 class="form-subtitle">Stage New Tier</h3>
-						<div class="tier-fields">
-							<input
-								class="tier-input"
-								aria-label="New tier name"
-								placeholder="Tier name"
-								bind:value={newTier.name}
-							/>
-							<input
-								class="tier-input"
-								aria-label="New tier description"
-								placeholder="Description"
-								bind:value={newTier.description}
-							/>
-							<div class="price-inputs">
-								<div class="price-field">
-									<span class="price-prefix">$</span>
-									{@render tierPriceInput(
-										newTier,
-										'new',
-										'monthly',
-										'New tier monthly contribution',
-										'new-tier-monthly-price'
-									)}
-								</div>
-								<div class="price-field">
-									<span class="price-prefix">$</span>
-									{@render tierPriceInput(
-										newTier,
-										'new',
-										'annual',
-										'New tier annual contribution',
-										'new-tier-annual-price'
-									)}
-								</div>
+								{#if expandedMemberId === member.id}
+									<div class="member-details" transition:slide={{ duration: 180 }}>
+										<div class="details-grid">
+											{#if member.profile?.email}
+												<div class="detail-item">
+													<IconMail class="h-4 w-4" />
+													<a href="mailto:{member.profile.email}">{member.profile.email}</a>
+												</div>
+											{/if}
+											{#if member.profile?.phone}
+												<div class="detail-item">
+													<IconPhone class="h-4 w-4" />
+													<a href="tel:{member.profile.phone}">{member.profile.phone}</a>
+												</div>
+											{/if}
+											<div class="detail-item">
+												<span class="detail-label">Joined:</span>
+												<span>{formatDate(member.created_at)}</span>
+											</div>
+										</div>
+
+										<div class="status-actions">
+											<span class="action-label">Change status:</span>
+											<ManageActionRow>
+												{#each STATUS_OPTIONS as status}
+													{@const isActive = member.status === status}
+													{@const statusPreset =
+														status === 'active'
+															? 'preset-filled-success-500'
+															: status === 'past_due'
+																? 'preset-filled-warning-500'
+																: status === 'cancelled'
+																	? 'preset-filled-error-500'
+																	: 'preset-filled-surface-500'}
+													{@const inactivePreset =
+														status === 'active'
+															? 'preset-outlined-success-500'
+															: status === 'past_due'
+																? 'preset-outlined-warning-500'
+																: status === 'cancelled'
+																	? 'preset-outlined-error-500'
+																	: 'preset-outlined-surface-500'}
+													<button
+														type="button"
+														class="btn btn-sm {isActive ? statusPreset : inactivePreset}"
+														disabled={isActive || busy}
+														onclick={() => updateMemberStatus(member, status)}
+													>
+														{status}
+													</button>
+												{/each}
+											</ManageActionRow>
+										</div>
+									</div>
+								{/if}
 							</div>
-						</div>
-						{#if newTier.allow_custom_amount === true}
-							<div class="tier-min-amount-row">
-								<label class="setting-label" for="new-tier-min-price">
-									Minimum custom amount (USD)
-								</label>
-								<div class="price-field max-w-xs">
-									<span class="price-prefix">$</span>
-									{@render tierPriceInput(
-										newTier,
-										'new',
-										'min',
-										'New tier minimum custom contribution',
-										'new-tier-min-price'
-									)}
-								</div>
-							</div>
-						{/if}
-						<ManageActionRow>
-							{#snippet lead()}
-								<div class="flex flex-wrap items-center gap-4">
-									<label class="checkbox-label">
-										<input type="checkbox" bind:checked={newTier.is_default} />
-										<span>Set as default</span>
-									</label>
-									<label class="checkbox-label">
-										<input type="checkbox" bind:checked={newTier.allow_custom_amount} />
-										<span>Allow custom amount</span>
-									</label>
-								</div>
-							{/snippet}
-							<button
-								type="button"
-								class="btn preset-outlined-primary-500"
-								disabled={busy || !(newTier.name || '').trim()}
-								onclick={createTier}
-							>
-								<IconPlus class="h-4 w-4" />
-								Add Tier
-							</button>
-						</ManageActionRow>
+						{/each}
 					</div>
-				</div>
-			</section>
+				{/if}
+			</div>
+		</section>
 
-			<!-- Membership Policy -->
-			<section class="card" aria-labelledby="membership-policy-manage-heading">
-				<div class="card-accent" aria-hidden="true"></div>
-				<div id="membership-policy-manage-heading">
-					<ManageCardHeader
-						title="Membership Policy"
-						titleClass="text-[0.9375rem] font-semibold tracking-tight"
-						icon={IconFileText}
-						tone="primary"
-						iconVariant="tile"
-						padded
-						divider
-					>
-						{#snippet badges()}
-							<span class="version-badge">Version {program.policy_version || 1}</span>
-						{/snippet}
-					</ManageCardHeader>
-				</div>
-				<div class="card-body">
-					<p class="card-description">
-						Shown to prospective members on public join pages. Editing policy text increments the
-						policy version when you save Program and Tiers.
-					</p>
-					<textarea
-						class="policy-textarea"
-						aria-label="Membership policy"
-						bind:value={program.policy_markdown}
-						rows="8"
-						placeholder="Enter your membership policy..."></textarea>
-				</div>
-			</section>
-
-			<!-- Custom Application Questions -->
-			<section class="card" aria-labelledby="custom-questions-heading">
+		<!-- Applications Queue -->
+		{#if applications.length > 0}
+			<section class="card" aria-labelledby="membership-applications-heading">
 				<div class="card-accent warning" aria-hidden="true"></div>
-				<div id="custom-questions-heading">
+				<div id="membership-applications-heading">
 					<ManageCardHeader
-						title="Custom Questions"
+						title="Applications"
 						titleClass="text-[0.9375rem] font-semibold tracking-tight"
 						icon={IconUsers}
 						tone="warning"
@@ -2263,294 +1560,974 @@
 						divider
 					>
 						{#snippet badges()}
-							<span class="badge">{formFields.filter((f) => f.active !== false).length} active</span
-							>
+							<span class="badge warning">{pendingApplications.length} pending</span>
 						{/snippet}
 					</ManageCardHeader>
 				</div>
+
 				<div class="card-body">
-					<p class="card-description">
-						Custom fields asked when access mode is set to Private (review required). Edits,
-						reordering, additions, and removals save together with Program and Tiers.
-					</p>
-					{#if formFields.length === 0}
-						<p class="empty-text">No custom questions yet.</p>
-					{:else}
-						<div class="field-list">
-							{#each formFields as field, index (field.id)}
-								<div class="field-editor-card" data-testid="manage-question-row">
-									<div class="field-editor-grid">
-										<div class="setting-item">
-											<label class="setting-label" for={`question-label-${field.id}`}>
-												Question label
-											</label>
-											<input
-												id={`question-label-${field.id}`}
-												class="setting-input"
-												placeholder="Question label"
-												bind:value={field.label}
-											/>
+					<div class="application-list">
+						{#each applications as app (app.id)}
+							{@const isExpanded = isApplicationExpanded(app)}
+							{@const isPending = isPendingApplication(app)}
+							{@const applicantName =
+								app.applicant_profile?.full_name || app.applicant_profile?.email || 'Applicant'}
+							<div
+								class="application-row"
+								class:expanded={isExpanded}
+								data-testid="membership-application-row"
+							>
+								<button
+									type="button"
+									class="application-row-header"
+									aria-expanded={isExpanded}
+									onclick={() => toggleApplicationExpanded(app)}
+								>
+									<div class="application-info">
+										<div class="application-name">{applicantName}</div>
+										<div class="application-meta">
+											{#if app.applicant_profile?.email}
+												<span class="application-email">{app.applicant_profile.email}</span>
+												<span class="dot" aria-hidden="true">·</span>
+											{/if}
+											<span class="tier-badge">{app.selected_tier?.name || 'No tier'}</span>
+											{#if app.submitted_at}
+												<span class="dot" aria-hidden="true">·</span>
+												<span>{formatDate(app.submitted_at)}</span>
+											{/if}
+											{#if app.policy_version_accepted !== null && app.policy_version_accepted !== undefined}
+												<span class="dot" aria-hidden="true">·</span>
+												<span class="tier-badge">Policy v{app.policy_version_accepted}</span>
+											{/if}
 										</div>
-										<div class="setting-item">
-											<label class="setting-label" for={`question-type-${field.id}`}>
-												Field type
-											</label>
-											<select
-												id={`question-type-${field.id}`}
-												class="setting-select"
-												bind:value={field.field_type}
-											>
-												<option value="text">Text</option>
-												<option value="textarea">Textarea</option>
-												<option value="email">Email</option>
-												<option value="phone">Phone</option>
-												<option value="number">Number</option>
-												<option value="select">Select</option>
-												<option value="multiselect">Multiselect</option>
-												<option value="checkbox">Checkbox</option>
-												<option value="date">Date</option>
-											</select>
+									</div>
+									<div class="application-status">
+										<span
+											class="status-badge"
+											class:success={app.status === 'approved'}
+											class:warning={isPending}
+											class:error={app.status === 'rejected'}
+										>
+											{app.status}
+										</span>
+									</div>
+									<IconChevronDown class="chevron h-4 w-4 {isExpanded ? 'rotate' : ''}" />
+								</button>
+
+								{#if isExpanded}
+									<div class="application-details" transition:slide={{ duration: 180 }}>
+										<div class="details-grid">
+											<div class="detail-item">
+												<IconMail class="h-4 w-4 shrink-0" />
+												{#if app.applicant_profile?.email}
+													<a href="mailto:{app.applicant_profile.email}">
+														{app.applicant_profile.email}
+													</a>
+												{:else}
+													<span class="detail-label">No email on file</span>
+												{/if}
+											</div>
+											{#if app.applicant_profile?.phone}
+												<div class="detail-item">
+													<IconPhone class="h-4 w-4 shrink-0" />
+													<a href="tel:{app.applicant_profile.phone}">
+														{app.applicant_profile.phone}
+													</a>
+												</div>
+											{/if}
+											<div class="detail-item">
+												<span class="detail-label">Accepted policy:</span>
+												<span>
+													{app.policy_version_accepted !== null &&
+													app.policy_version_accepted !== undefined
+														? `Version ${app.policy_version_accepted}`
+														: 'Not recorded'}
+												</span>
+											</div>
 										</div>
-										<div class="setting-item">
-											<label class="setting-label" for={`question-order-${field.id}`}>Order</label>
-											<input
-												id={`question-order-${field.id}`}
-												type="number"
-												step="1"
-												class="setting-input"
-												bind:value={field.sort_order}
-											/>
+
+										<div class="application-answers-box">
+											<h4 class="eyebrow-label">Submitted answers</h4>
+											{#if Array.isArray(app.answers) && app.answers.length > 0}
+												<dl class="answers-list">
+													{#each app.answers as answer, answerIdx (answer.id || answer.field_id || answerIdx)}
+														<div class="answer-item">
+															<dt class="answer-question">
+																{resolveApplicationAnswerLabel(answer)}
+															</dt>
+															<dd class="answer-value">
+																{formatApplicationAnswerValue(answer.value_json)}
+															</dd>
+														</div>
+													{/each}
+												</dl>
+											{:else}
+												<p class="empty-answer-text">No custom question responses submitted.</p>
+											{/if}
 										</div>
-										<div class="setting-item full-width">
-											<label class="setting-label" for={`question-help-${field.id}`}>
-												Help text (optional)
-											</label>
-											<input
-												id={`question-help-${field.id}`}
-												class="setting-input"
-												placeholder="Clarifying guidance shown below the prompt"
-												bind:value={field.help_text}
-											/>
-										</div>
-										{#if field.field_type === 'select' || field.field_type === 'multiselect'}
-											<div class="setting-item full-width">
-												<label class="setting-label" for={`question-options-${field.id}`}>
-													Options (one per line)
-												</label>
-												<textarea
-													id={`question-options-${field.id}`}
-													class="setting-input w-full"
-													rows="3"
-													placeholder="Option A&#10;Option B"
-													bind:value={field.options_text}></textarea>
+
+										{#if isPending}
+											<div class="application-review-form">
+												<div class="form-field">
+													<label for="review-notes-{app.id}">Review notes (optional)</label>
+													<textarea
+														id="review-notes-{app.id}"
+														class="review-notes-textarea"
+														rows="2"
+														placeholder="Internal review notes saved with this decision..."
+														value={getApplicationReviewNotes(app)}
+														oninput={(event) =>
+															setApplicationReviewNotes(app.id, event.currentTarget.value)}
+													></textarea>
+												</div>
+												<ManageActionRow>
+													<button
+														type="button"
+														class="btn preset-outlined-success-500"
+														disabled={busy}
+														onclick={() => approveApplication(app)}
+													>
+														<IconCheck class="h-4 w-4" />
+														Approve
+													</button>
+													<button
+														type="button"
+														class="btn preset-outlined-error-500"
+														disabled={busy}
+														onclick={() => rejectApplication(app)}
+													>
+														<IconTrash class="h-4 w-4" />
+														Reject
+													</button>
+												</ManageActionRow>
+											</div>
+										{:else if app.review_notes}
+											<div class="reviewed-notes-box">
+												<span class="eyebrow-label">Review notes</span>
+												<p class="mt-1 text-sm">{app.review_notes}</p>
 											</div>
 										{/if}
 									</div>
-
-									<ManageActionRow>
-										{#snippet lead()}
-											<div class="flex flex-wrap items-center gap-4">
-												{#if String(field.id).startsWith('draft-')}
-													<span class="badge warning">Draft</span>
-												{/if}
-												{#if field.active === false}
-													<span class="badge">Inactive (answers retained)</span>
-												{/if}
-												<label class="checkbox-label">
-													<input type="checkbox" bind:checked={field.required} />
-													<span>Required</span>
-												</label>
-												<label class="checkbox-label">
-													<input type="checkbox" bind:checked={field.active} />
-													<span>Active</span>
-												</label>
-											</div>
-										{/snippet}
-										<button
-											type="button"
-											class="btn btn-sm preset-outlined-surface-500"
-											aria-label={`Move question ${field.label || index + 1} up`}
-											disabled={index === 0 || busy}
-											onclick={() => moveField(index, -1)}
-										>
-											<IconArrowUp class="h-4 w-4" />
-										</button>
-										<button
-											type="button"
-											class="btn btn-sm preset-outlined-surface-500"
-											aria-label={`Move question ${field.label || index + 1} down`}
-											disabled={index === formFields.length - 1 || busy}
-											onclick={() => moveField(index, 1)}
-										>
-											<IconArrowDown class="h-4 w-4" />
-										</button>
-										<button
-											type="button"
-											class="btn-text danger"
-											aria-label={`Delete question ${field.label || index + 1}`}
-											disabled={busy}
-											onclick={() => deleteField(field.id)}
-										>
-											<IconTrash class="h-4 w-4" />
-										</button>
-									</ManageActionRow>
-								</div>
-							{/each}
-						</div>
-					{/if}
-
-					<div class="new-field-form">
-						<h3 class="form-subtitle">Stage Custom Question</h3>
-						<div class="field-editor-grid mb-3">
-							<div class="setting-item">
-								<label class="setting-label" for="new-question-label">Question label</label>
-								<input
-									id="new-question-label"
-									class="setting-input"
-									aria-label="Application field label"
-									placeholder="Question label"
-									bind:value={newField.label}
-								/>
+								{/if}
 							</div>
-							<div class="setting-item">
-								<label class="setting-label" for="new-question-type">Field type</label>
-								<select
-									id="new-question-type"
-									class="setting-select"
-									aria-label="Application field type"
-									bind:value={newField.field_type}
-								>
-									<option value="text">Text</option>
-									<option value="textarea">Textarea</option>
-									<option value="email">Email</option>
-									<option value="phone">Phone</option>
-									<option value="number">Number</option>
-									<option value="select">Select</option>
-									<option value="multiselect">Multiselect</option>
-									<option value="checkbox">Checkbox</option>
-									<option value="date">Date</option>
-								</select>
-							</div>
-							<div class="setting-item">
-								<label class="setting-label" for="new-question-order">Order</label>
-								<input
-									id="new-question-order"
-									type="number"
-									step="1"
-									class="setting-input"
-									bind:value={newField.sort_order}
-								/>
-							</div>
-							<div class="setting-item full-width">
-								<label class="setting-label" for="new-question-help">Help text (optional)</label>
-								<input
-									id="new-question-help"
-									class="setting-input"
-									placeholder="Clarifying guidance shown below the prompt"
-									bind:value={newField.help_text}
-								/>
-							</div>
-							{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
-								<div class="setting-item full-width">
-									<label class="setting-label" for="new-question-options">
-										Options (one per line)
-									</label>
-									<textarea
-										id="new-question-options"
-										class="setting-input w-full"
-										aria-label="Application field options"
-										placeholder="Options (one per line)"
-										bind:value={newField.options_text}
-										rows="3"></textarea>
-								</div>
-							{/if}
-						</div>
-						<ManageActionRow>
-							{#snippet lead()}
-								<div class="flex flex-wrap items-center gap-4">
-									<label class="checkbox-label">
-										<input type="checkbox" bind:checked={newField.required} />
-										<span>Required</span>
-									</label>
-									<label class="checkbox-label">
-										<input type="checkbox" bind:checked={newField.active} />
-										<span>Active</span>
-									</label>
-								</div>
-							{/snippet}
-							<button
-								type="button"
-								class="btn preset-outlined-primary-500"
-								disabled={busy || !String(newField.label || '').trim()}
-								onclick={createField}
-							>
-								<IconPlus class="h-4 w-4" />
-								Add Question
-							</button>
-						</ManageActionRow>
+						{/each}
 					</div>
 				</div>
 			</section>
+		{/if}
 
-			<!-- Shared Payment Status Card -->
-			<section class="card" aria-labelledby="payment-status-heading">
+		<!-- Add Member (Manual — Members view only) -->
+		<section
+			class="card"
+			data-testid="manual-add-member-section"
+			aria-labelledby="manual-add-member-heading"
+		>
+			<div class="card-accent success" aria-hidden="true"></div>
+			<div id="manual-add-member-heading">
+				<ManageCardHeader
+					title="Add Member"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconPlus}
+					tone="success"
+					iconVariant="tile"
+					padded
+					divider
+				/>
+			</div>
+
+			<div class="card-body">
+				<p class="card-description">
+					Enter an email and select a membership tier to add a member manually. If no account
+					exists, we'll create one and send an invite.
+				</p>
+				{#if persistedActiveTiers.length === 0}
+					<div class="notes-callout mb-4">
+						<div class="notes-callout-body">
+							<p class="font-medium">No saved active membership tiers yet</p>
+							<p class="text-xs opacity-80">
+								Create and save at least one tier in Program and Tiers before adding members
+								manually.
+							</p>
+						</div>
+						<button
+							type="button"
+							class="btn btn-sm {filteredMembers.length > 0
+								? 'preset-filled-primary-500 px-7 py-4'
+								: 'preset-outlined-primary-500'}"
+							onclick={() => setActiveView('program')}
+						>
+							Set up Program and Tiers
+						</button>
+					</div>
+				{/if}
+				<div class="manual-form">
+					<div class="form-row">
+						<div class="form-field">
+							<label for="manual-email">Email address</label>
+							<input
+								id="manual-email"
+								type="email"
+								bind:value={manualMembership.user_email}
+								oninput={queueEmailLookup}
+								placeholder="member@example.com"
+							/>
+							{#if manualLookupState.checking}
+								<span class="field-hint">Checking...</span>
+							{:else if manualLookupState.found === true}
+								<span class="field-hint success">Existing user found</span>
+							{:else if manualLookupState.found === false}
+								<span class="field-hint">New account will be created</span>
+							{/if}
+						</div>
+						<div class="form-field">
+							<label for="manual-name">Full name</label>
+							<input
+								id="manual-name"
+								type="text"
+								bind:value={manualMembership.full_name}
+								placeholder={manualLookupState.full_name || 'Full name'}
+								disabled={manualLookupState.found === true}
+							/>
+						</div>
+					</div>
+					<div class="form-row three-col">
+						<div class="form-field">
+							<label for="manual-tier">Tier *</label>
+							<select id="manual-tier" bind:value={manualMembership.tier_id}>
+								<option value="">Select tier</option>
+								{#each persistedActiveTiers as tier (tier.id)}
+									<option value={tier.id}>{tier.name}</option>
+								{/each}
+							</select>
+							{#if manualMembership.user_email && !hasValidManualTier && persistedActiveTiers.length > 0}
+								<span class="field-hint warning">Select a tier to enable adding this member</span>
+							{/if}
+						</div>
+						<div class="form-field">
+							<label for="manual-status">Status</label>
+							<select id="manual-status" bind:value={manualMembership.status}>
+								{#each STATUS_OPTIONS as status}
+									<option value={status}>{status}</option>
+								{/each}
+							</select>
+						</div>
+						<div class="form-field submit-field">
+							<div class="submit-label-spacer" aria-hidden="true"></div>
+							<button
+								id="manual-add-member"
+								type="button"
+								class="btn {persistedActiveTiers.length > 0
+									? 'preset-filled-primary-500 px-7 py-4'
+									: 'preset-outlined-surface-500'}"
+								disabled={!canSubmitManualMember}
+								onclick={addManualMembership}
+							>
+								<IconPlus class="h-4 w-4" />
+								Add Member
+							</button>
+						</div>
+					</div>
+				</div>
+			</div>
+		</section>
+	</TabPanelShell>
+
+	<TabPanelShell
+		panelId="membership-panel-program"
+		tabId="membership-tab-program"
+		active={activeView === 'program'}
+		class="view-panel"
+	>
+		{#if activeTiers.length === 0 && (groupInfo?.membership_info || '').trim()}
+			<section
+				class="card"
+				data-testid="membership-notes-reference"
+				aria-labelledby="membership-notes-heading"
+			>
 				<div class="card-accent" aria-hidden="true"></div>
-				<div class="card-body" id="payment-status-heading">
-					<GroupStripePaymentCard
-						{slug}
-						stripeConnection={stripeConnectionState}
-						billingGuard={effectiveBillingGuard}
-						title="Payment Status & Stripe"
-						description="Used across both paid membership tiers and group donations."
-						returnTo={`/groups/${slug}/manage/membership?view=program`}
-						stripeStatus={data?.stripe_status || ''}
-						stripeReason={data?.stripe_reason || ''}
-						primaryAction={false}
-						onOpenProgramAndTiers={() => setActiveView('program')}
-						onDisconnected={() => {
-							stripeConnectionState = {
-								...(stripeConnectionState || {}),
-								connected: false,
-								charges_enabled: false,
-								payouts_enabled: false,
-								stripe_account_id: null,
-								stripe_account_email: null
-							};
-						}}
+				<div id="membership-notes-heading">
+					<ManageCardHeader
+						title="Saved Membership Notes from Group Profile"
+						titleClass="text-[0.9375rem] font-semibold tracking-tight"
+						subtitle="Use your existing notes as a reference when setting up structured tiers below, or stage starter tiers to get started quickly."
+						icon={IconFileText}
+						tone="primary"
+						iconVariant="tile"
+						padded
+						divider
 					/>
 				</div>
-			</section>
-
-			<!-- Unified Save Footer (Single Primary Action on Program and Tiers) -->
-			<div class="unified-save-bar" class:dirty={isProgramDirty}>
-				<div class="unified-save-copy">
-					<span class="font-bold tracking-wide uppercase">
-						{isProgramDirty ? 'Unsaved setup changes' : 'Program and Tiers saved'}
-					</span>
-					<span class="text-surface-300 text-xs">
-						{isProgramDirty
-							? 'Saves program options, policy version, staged tiers, and custom questions atomically.'
-							: 'Edit program rules, policy text, tiers, or custom questions above to enable saving.'}
-					</span>
+				<div class="card-body">
+					<div class="reference-notes-box">{groupInfo.membership_info}</div>
 				</div>
-				<button
-					type="button"
-					class="btn preset-filled-primary-500 px-7 py-4"
-					disabled={!isProgramDirty || busy || savingProgram}
-					onclick={saveProgramAndTiers}
-					data-testid="save-program-and-tiers"
-				>
-					{#if savingProgram}
-						<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
-						<span>Saving…</span>
-					{:else}
-						<IconSave class="h-4 w-4" />
-						<span>Save Program and Tiers</span>
-					{/if}
-				</button>
+			</section>
+		{/if}
+
+		<!-- Program Options -->
+		<section class="card" aria-labelledby="program-options-heading">
+			<div class="card-accent" aria-hidden="true"></div>
+			<div id="program-options-heading">
+				<ManageCardHeader
+					title="Program Options"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconSettings}
+					tone="primary"
+					iconVariant="tile"
+					padded
+					divider
+				/>
 			</div>
+			<div class="card-body">
+				<div class="settings-grid">
+					<div class="setting-item">
+						<label class="setting-label" for="setting-enabled">Membership enabled</label>
+						<label class="checkbox-label">
+							<input
+								id="setting-enabled"
+								type="checkbox"
+								checked={program.enabled !== false}
+								onchange={(e) => (program = { ...program, enabled: e.currentTarget.checked })}
+							/>
+							<span>{program.enabled !== false ? 'Enabled' : 'Disabled'}</span>
+						</label>
+					</div>
+					<div class="setting-item">
+						<label class="setting-label" for="setting-access">Access mode</label>
+						<select id="setting-access" class="setting-select" bind:value={program.access_mode}>
+							<option value="public">Public</option>
+							<option value="private_request">Private (review required)</option>
+						</select>
+					</div>
+					<div class="setting-item">
+						<label class="setting-label" for="setting-contribution">Contribution mode</label>
+						<select
+							id="setting-contribution"
+							class="setting-select"
+							bind:value={program.contribution_mode}
+						>
+							<option value="donation">Donation ($0 default)</option>
+							<option value="paid">Paid (requires payment)</option>
+						</select>
+					</div>
+					<div class="setting-item">
+						<label class="setting-label" for="setting-default-tier">Default tier</label>
+						<select
+							id="setting-default-tier"
+							class="setting-select"
+							value={program.default_tier_id ?? ''}
+							onchange={(e) => selectDefaultTier(e.currentTarget.value || null)}
+						>
+							<option value="">No default</option>
+							{#each activeTiers as tier (tier.id)}
+								<option value={tier.id}>{tier.name || 'Untitled tier'}</option>
+							{/each}
+						</select>
+					</div>
+					<div class="setting-item full-width">
+						<label class="setting-label" for="setting-cta">CTA Label</label>
+						<input
+							id="setting-cta"
+							class="setting-input"
+							bind:value={program.cta_label}
+							maxlength="80"
+							placeholder="Join, Subscribe, etc."
+						/>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<!-- Tiers Setup -->
+		<section class="card" aria-labelledby="membership-tiers-heading">
+			<div class="card-accent success" aria-hidden="true"></div>
+			<div id="membership-tiers-heading">
+				<ManageCardHeader
+					title="Membership Tiers"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconPlus}
+					tone="success"
+					iconVariant="tile"
+					padded
+					divider
+				>
+					{#snippet badges()}
+						<span class="badge">{activeTiers.length} active</span>
+						{#if deletedTierIds.length > 0}
+							<span class="badge warning">{deletedTierIds.length} staged removal</span>
+						{/if}
+					{/snippet}
+					{#snippet actions()}
+						<button
+							type="button"
+							class="btn btn-sm preset-outlined-surface-500"
+							disabled={busy}
+							onclick={installDefaultTiers}
+						>
+							Import Starter Tiers
+						</button>
+					{/snippet}
+				</ManageCardHeader>
+			</div>
+
+			<div class="card-body">
+				{#if tiers.length === 0}
+					<div class="quick-start">
+						<div class="quick-start-content">
+							<div class="quick-start-icon" aria-hidden="true">
+								<IconPlus class="h-5 w-5" />
+							</div>
+							<div>
+								<p class="quick-start-title">Create your first membership tier</p>
+								<p class="quick-start-desc">
+									Stage recommended free and supporter tiers in your draft, or define a custom tier
+									below before saving.
+								</p>
+							</div>
+						</div>
+						<button
+							type="button"
+							class="btn preset-outlined-primary-500"
+							disabled={busy}
+							onclick={installDefaultTiers}
+						>
+							Import Starter Tiers
+						</button>
+					</div>
+				{:else}
+					<div class="tier-list">
+						{#each tiers as tier (tier.id)}
+							<div class="tier-row" data-testid="manage-tier-row">
+								<div class="tier-fields">
+									<input
+										class="tier-input"
+										aria-label={`Tier name for ${tier.name || 'tier'}`}
+										placeholder="Tier name"
+										bind:value={tier.name}
+									/>
+									<input
+										class="tier-input"
+										aria-label={`Description for ${tier.name || 'tier'}`}
+										placeholder="Description"
+										bind:value={tier.description}
+									/>
+									<div class="price-inputs">
+										<div class="price-field">
+											<span class="price-prefix">$</span>
+											{@render tierPriceInput(
+												tier,
+												tier.id,
+												'monthly',
+												`Monthly contribution for ${tier.name || 'tier'}`,
+												`tier-${tier.id}-monthly-price`
+											)}
+										</div>
+										<div class="price-field">
+											<span class="price-prefix">$</span>
+											{@render tierPriceInput(
+												tier,
+												tier.id,
+												'annual',
+												`Annual contribution for ${tier.name || 'tier'}`,
+												`tier-${tier.id}-annual-price`
+											)}
+										</div>
+									</div>
+								</div>
+
+								{#if tier.allow_custom_amount === true}
+									<div class="tier-min-amount-row">
+										<label class="setting-label" for={`tier-${tier.id}-min-price`}>
+											Minimum custom amount (USD)
+										</label>
+										<div class="price-field max-w-xs">
+											<span class="price-prefix">$</span>
+											{@render tierPriceInput(
+												tier,
+												tier.id,
+												'min',
+												`Minimum custom contribution for ${tier.name || 'tier'}`,
+												`tier-${tier.id}-min-price`
+											)}
+										</div>
+									</div>
+								{/if}
+
+								<ManageActionRow>
+									{#snippet lead()}
+										<div class="flex flex-wrap items-center gap-4">
+											{#if String(tier.id).startsWith('draft-')}
+												<span class="badge warning">Draft</span>
+											{/if}
+											<label class="checkbox-label">
+												<input
+													type="checkbox"
+													checked={program.default_tier_id === tier.id}
+													disabled={tier.is_active === false}
+													onchange={(e) =>
+														selectDefaultTier(e.currentTarget.checked ? tier.id : null)}
+												/>
+												<span>Default tier</span>
+											</label>
+											<label class="checkbox-label">
+												<input
+													type="checkbox"
+													checked={tier.is_active !== false}
+													onchange={(e) => {
+														const checked = e.currentTarget.checked;
+														tier.is_active = checked;
+														if (!checked && program.default_tier_id === tier.id) {
+															selectDefaultTier(null);
+														}
+													}}
+												/>
+												<span>Active</span>
+											</label>
+											<label class="checkbox-label">
+												<input
+													type="checkbox"
+													checked={tier.allow_custom_amount === true}
+													onchange={(e) => {
+														const checked = e.currentTarget.checked;
+														tier.allow_custom_amount = checked;
+														if (checked && tier.min_amount_cents === null) {
+															tier.min_amount_cents = 0;
+														}
+													}}
+												/>
+												<span>Allow custom amount</span>
+											</label>
+										</div>
+									{/snippet}
+									<button
+										type="button"
+										class="btn-text danger"
+										aria-label={`Delete ${tier.name || 'tier'}`}
+										disabled={busy}
+										onclick={() => deleteTier(tier.id)}
+									>
+										<IconTrash class="h-4 w-4" />
+									</button>
+								</ManageActionRow>
+							</div>
+						{/each}
+					</div>
+				{/if}
+
+				<!-- New Tier Form (stages into local draft) -->
+				<div class="new-tier-form">
+					<h3 class="form-subtitle">Stage New Tier</h3>
+					<div class="tier-fields">
+						<input
+							class="tier-input"
+							aria-label="New tier name"
+							placeholder="Tier name"
+							bind:value={newTier.name}
+						/>
+						<input
+							class="tier-input"
+							aria-label="New tier description"
+							placeholder="Description"
+							bind:value={newTier.description}
+						/>
+						<div class="price-inputs">
+							<div class="price-field">
+								<span class="price-prefix">$</span>
+								{@render tierPriceInput(
+									newTier,
+									'new',
+									'monthly',
+									'New tier monthly contribution',
+									'new-tier-monthly-price'
+								)}
+							</div>
+							<div class="price-field">
+								<span class="price-prefix">$</span>
+								{@render tierPriceInput(
+									newTier,
+									'new',
+									'annual',
+									'New tier annual contribution',
+									'new-tier-annual-price'
+								)}
+							</div>
+						</div>
+					</div>
+					{#if newTier.allow_custom_amount === true}
+						<div class="tier-min-amount-row">
+							<label class="setting-label" for="new-tier-min-price">
+								Minimum custom amount (USD)
+							</label>
+							<div class="price-field max-w-xs">
+								<span class="price-prefix">$</span>
+								{@render tierPriceInput(
+									newTier,
+									'new',
+									'min',
+									'New tier minimum custom contribution',
+									'new-tier-min-price'
+								)}
+							</div>
+						</div>
+					{/if}
+					<ManageActionRow>
+						{#snippet lead()}
+							<div class="flex flex-wrap items-center gap-4">
+								<label class="checkbox-label">
+									<input type="checkbox" bind:checked={newTier.is_default} />
+									<span>Set as default</span>
+								</label>
+								<label class="checkbox-label">
+									<input type="checkbox" bind:checked={newTier.allow_custom_amount} />
+									<span>Allow custom amount</span>
+								</label>
+							</div>
+						{/snippet}
+						<button
+							type="button"
+							class="btn preset-outlined-primary-500"
+							disabled={busy || !(newTier.name || '').trim()}
+							onclick={createTier}
+						>
+							<IconPlus class="h-4 w-4" />
+							Add Tier
+						</button>
+					</ManageActionRow>
+				</div>
+			</div>
+		</section>
+
+		<!-- Membership Policy -->
+		<section class="card" aria-labelledby="membership-policy-manage-heading">
+			<div class="card-accent" aria-hidden="true"></div>
+			<div id="membership-policy-manage-heading">
+				<ManageCardHeader
+					title="Membership Policy"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconFileText}
+					tone="primary"
+					iconVariant="tile"
+					padded
+					divider
+				>
+					{#snippet badges()}
+						<span class="version-badge">Version {program.policy_version || 1}</span>
+					{/snippet}
+				</ManageCardHeader>
+			</div>
+			<div class="card-body">
+				<p class="card-description">
+					Shown to prospective members on public join pages. Editing policy text increments the
+					policy version when you save Program and Tiers.
+				</p>
+				<textarea
+					class="policy-textarea"
+					aria-label="Membership policy"
+					bind:value={program.policy_markdown}
+					rows="8"
+					placeholder="Enter your membership policy..."></textarea>
+			</div>
+		</section>
+
+		<!-- Custom Application Questions -->
+		<section class="card" aria-labelledby="custom-questions-heading">
+			<div class="card-accent warning" aria-hidden="true"></div>
+			<div id="custom-questions-heading">
+				<ManageCardHeader
+					title="Custom Questions"
+					titleClass="text-[0.9375rem] font-semibold tracking-tight"
+					icon={IconUsers}
+					tone="warning"
+					iconVariant="tile"
+					padded
+					divider
+				>
+					{#snippet badges()}
+						<span class="badge">{formFields.filter((f) => f.active !== false).length} active</span>
+					{/snippet}
+				</ManageCardHeader>
+			</div>
+			<div class="card-body">
+				<p class="card-description">
+					Custom fields asked when access mode is set to Private (review required). Edits,
+					reordering, additions, and removals save together with Program and Tiers.
+				</p>
+				{#if formFields.length === 0}
+					<p class="empty-text">No custom questions yet.</p>
+				{:else}
+					<div class="field-list">
+						{#each formFields as field, index (field.id)}
+							<div class="field-editor-card" data-testid="manage-question-row">
+								<div class="field-editor-grid">
+									<div class="setting-item">
+										<label class="setting-label" for={`question-label-${field.id}`}>
+											Question label
+										</label>
+										<input
+											id={`question-label-${field.id}`}
+											class="setting-input"
+											placeholder="Question label"
+											bind:value={field.label}
+										/>
+									</div>
+									<div class="setting-item">
+										<label class="setting-label" for={`question-type-${field.id}`}>
+											Field type
+										</label>
+										<select
+											id={`question-type-${field.id}`}
+											class="setting-select"
+											bind:value={field.field_type}
+										>
+											<option value="text">Text</option>
+											<option value="textarea">Textarea</option>
+											<option value="email">Email</option>
+											<option value="phone">Phone</option>
+											<option value="number">Number</option>
+											<option value="select">Select</option>
+											<option value="multiselect">Multiselect</option>
+											<option value="checkbox">Checkbox</option>
+											<option value="date">Date</option>
+										</select>
+									</div>
+									<div class="setting-item">
+										<label class="setting-label" for={`question-order-${field.id}`}>Order</label>
+										<input
+											id={`question-order-${field.id}`}
+											type="number"
+											step="1"
+											class="setting-input"
+											bind:value={field.sort_order}
+										/>
+									</div>
+									<div class="setting-item full-width">
+										<label class="setting-label" for={`question-help-${field.id}`}>
+											Help text (optional)
+										</label>
+										<input
+											id={`question-help-${field.id}`}
+											class="setting-input"
+											placeholder="Clarifying guidance shown below the prompt"
+											bind:value={field.help_text}
+										/>
+									</div>
+									{#if field.field_type === 'select' || field.field_type === 'multiselect'}
+										<div class="setting-item full-width">
+											<label class="setting-label" for={`question-options-${field.id}`}>
+												Options (one per line)
+											</label>
+											<textarea
+												id={`question-options-${field.id}`}
+												class="setting-input w-full"
+												rows="3"
+												placeholder="Option A&#10;Option B"
+												bind:value={field.options_text}></textarea>
+										</div>
+									{/if}
+								</div>
+
+								<ManageActionRow>
+									{#snippet lead()}
+										<div class="flex flex-wrap items-center gap-4">
+											{#if String(field.id).startsWith('draft-')}
+												<span class="badge warning">Draft</span>
+											{/if}
+											{#if field.active === false}
+												<span class="badge">Inactive (answers retained)</span>
+											{/if}
+											<label class="checkbox-label">
+												<input type="checkbox" bind:checked={field.required} />
+												<span>Required</span>
+											</label>
+											<label class="checkbox-label">
+												<input type="checkbox" bind:checked={field.active} />
+												<span>Active</span>
+											</label>
+										</div>
+									{/snippet}
+									<button
+										type="button"
+										class="btn btn-sm preset-outlined-surface-500"
+										aria-label={`Move question ${field.label || index + 1} up`}
+										disabled={index === 0 || busy}
+										onclick={() => moveField(index, -1)}
+									>
+										<IconArrowUp class="h-4 w-4" />
+									</button>
+									<button
+										type="button"
+										class="btn btn-sm preset-outlined-surface-500"
+										aria-label={`Move question ${field.label || index + 1} down`}
+										disabled={index === formFields.length - 1 || busy}
+										onclick={() => moveField(index, 1)}
+									>
+										<IconArrowDown class="h-4 w-4" />
+									</button>
+									<button
+										type="button"
+										class="btn-text danger"
+										aria-label={`Delete question ${field.label || index + 1}`}
+										disabled={busy}
+										onclick={() => deleteField(field.id)}
+									>
+										<IconTrash class="h-4 w-4" />
+									</button>
+								</ManageActionRow>
+							</div>
+						{/each}
+					</div>
+				{/if}
+
+				<div class="new-field-form">
+					<h3 class="form-subtitle">Stage Custom Question</h3>
+					<div class="field-editor-grid mb-3">
+						<div class="setting-item">
+							<label class="setting-label" for="new-question-label">Question label</label>
+							<input
+								id="new-question-label"
+								class="setting-input"
+								aria-label="Application field label"
+								placeholder="Question label"
+								bind:value={newField.label}
+							/>
+						</div>
+						<div class="setting-item">
+							<label class="setting-label" for="new-question-type">Field type</label>
+							<select
+								id="new-question-type"
+								class="setting-select"
+								aria-label="Application field type"
+								bind:value={newField.field_type}
+							>
+								<option value="text">Text</option>
+								<option value="textarea">Textarea</option>
+								<option value="email">Email</option>
+								<option value="phone">Phone</option>
+								<option value="number">Number</option>
+								<option value="select">Select</option>
+								<option value="multiselect">Multiselect</option>
+								<option value="checkbox">Checkbox</option>
+								<option value="date">Date</option>
+							</select>
+						</div>
+						<div class="setting-item">
+							<label class="setting-label" for="new-question-order">Order</label>
+							<input
+								id="new-question-order"
+								type="number"
+								step="1"
+								class="setting-input"
+								bind:value={newField.sort_order}
+							/>
+						</div>
+						<div class="setting-item full-width">
+							<label class="setting-label" for="new-question-help">Help text (optional)</label>
+							<input
+								id="new-question-help"
+								class="setting-input"
+								placeholder="Clarifying guidance shown below the prompt"
+								bind:value={newField.help_text}
+							/>
+						</div>
+						{#if newField.field_type === 'select' || newField.field_type === 'multiselect'}
+							<div class="setting-item full-width">
+								<label class="setting-label" for="new-question-options">
+									Options (one per line)
+								</label>
+								<textarea
+									id="new-question-options"
+									class="setting-input w-full"
+									aria-label="Application field options"
+									placeholder="Options (one per line)"
+									bind:value={newField.options_text}
+									rows="3"></textarea>
+							</div>
+						{/if}
+					</div>
+					<ManageActionRow>
+						{#snippet lead()}
+							<div class="flex flex-wrap items-center gap-4">
+								<label class="checkbox-label">
+									<input type="checkbox" bind:checked={newField.required} />
+									<span>Required</span>
+								</label>
+								<label class="checkbox-label">
+									<input type="checkbox" bind:checked={newField.active} />
+									<span>Active</span>
+								</label>
+							</div>
+						{/snippet}
+						<button
+							type="button"
+							class="btn preset-outlined-primary-500"
+							disabled={busy || !String(newField.label || '').trim()}
+							onclick={createField}
+						>
+							<IconPlus class="h-4 w-4" />
+							Add Question
+						</button>
+					</ManageActionRow>
+				</div>
+			</div>
+		</section>
+
+		<!-- Shared Payment Status Card -->
+		<section class="card" aria-labelledby="payment-status-heading">
+			<div class="card-accent" aria-hidden="true"></div>
+			<div class="card-body" id="payment-status-heading">
+				<GroupStripePaymentCard
+					{slug}
+					stripeConnection={stripeConnectionState}
+					billingGuard={effectiveBillingGuard}
+					title="Payment Status & Stripe"
+					description="Used across both paid membership tiers and group donations."
+					returnTo={`/groups/${slug}/manage/membership?view=program`}
+					stripeStatus={data?.stripe_status || ''}
+					stripeReason={data?.stripe_reason || ''}
+					primaryAction={false}
+					onOpenProgramAndTiers={() => setActiveView('program')}
+					onDisconnected={() => {
+						stripeConnectionState = {
+							...(stripeConnectionState || {}),
+							connected: false,
+							charges_enabled: false,
+							payouts_enabled: false,
+							stripe_account_id: null,
+							stripe_account_email: null
+						};
+					}}
+				/>
+			</div>
+		</section>
+
+		<!-- Unified Save Footer (Single Primary Action on Program and Tiers) -->
+		<div class="unified-save-bar" class:dirty={isProgramDirty}>
+			<div class="unified-save-copy">
+				<span class="font-bold tracking-wide uppercase">
+					{isProgramDirty ? 'Unsaved setup changes' : 'Program and Tiers saved'}
+				</span>
+				<span class="text-surface-300 text-xs">
+					{isProgramDirty
+						? 'Saves program options, policy version, staged tiers, and custom questions atomically.'
+						: 'Edit program rules, policy text, tiers, or custom questions above to enable saving.'}
+				</span>
+			</div>
+			<button
+				type="button"
+				class="btn preset-filled-primary-500 px-7 py-4"
+				disabled={!isProgramDirty || busy || savingProgram}
+				onclick={saveProgramAndTiers}
+				data-testid="save-program-and-tiers"
+			>
+				{#if savingProgram}
+					<IconLoader class="h-4 w-4 motion-safe:animate-spin" />
+					<span>Saving…</span>
+				{:else}
+					<IconSave class="h-4 w-4" />
+					<span>Save Program and Tiers</span>
+				{/if}
+			</button>
 		</div>
-	{/if}
+	</TabPanelShell>
 </div>
 
 <style>
@@ -2592,13 +2569,13 @@
 		border-bottom: 2px solid var(--card-border);
 	}
 
-	.view-tabs {
+	.membership-manage :global(.view-tabs) {
 		display: inline-flex;
 		flex-wrap: wrap;
 		gap: 0;
 	}
 
-	.view-tab {
+	.membership-manage :global(.view-tab) {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
@@ -2616,12 +2593,12 @@
 		cursor: pointer;
 	}
 
-	.view-tab:hover {
+	.membership-manage :global(.view-tab:hover) {
 		color: var(--color-surface-50);
 		background: var(--hover-bg);
 	}
 
-	.view-tab.active {
+	.membership-manage :global(.view-tab.active) {
 		color: var(--color-primary-500);
 		border-bottom-color: var(--color-primary-500);
 		background: var(--card-bg);
@@ -2641,7 +2618,7 @@
 		color: var(--color-surface-950);
 	}
 
-	.view-panel {
+	.membership-manage :global(.view-panel) {
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;

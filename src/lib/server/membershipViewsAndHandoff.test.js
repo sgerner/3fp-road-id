@@ -1497,6 +1497,12 @@ test('policy markdown sanitization and membership templates enforce Lane Lines a
 	assert.equal((manageSource.match(/Copy Join Link/g) || []).length, 1);
 	assert.equal((manageSource.match(/data-testid="save-program-and-tiers/g) || []).length, 1);
 	assert.doesNotMatch(manageSource, /refreshProgramBundle/);
+	assert.match(manageSource, /<RovingTabList\b/);
+	assert.match(manageSource, /id="membership-tab-members"/);
+	assert.match(manageSource, /panelId="membership-panel-members"/);
+	assert.match(manageSource, /id="membership-tab-program"/);
+	assert.match(manageSource, /panelId="membership-panel-program"/);
+	assert.match(manageSource, /<TabPanelShell\b/);
 	assert.match(manageSource, /review_notes:\s*reviewNotes/);
 	assert.match(manageSource, /resolveApplicationAnswerLabel/);
 

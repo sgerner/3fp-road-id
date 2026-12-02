@@ -348,7 +348,7 @@ test(
 		const answerId = '00000000-0000-4000-8000-000000009211';
 
 		try {
-			// Stage 1: Boot the pre-20261130112800 membership schema in isolated PostgreSQL 17
+			// Stage 1: Boot the pre-20261202072700 membership schema in isolated PostgreSQL 17
 			// (where group_membership_application_answers.field_id is still ON DELETE CASCADE and
 			// save_group_membership_program_bundle does not yet exist).
 			runSql(
@@ -683,13 +683,13 @@ test(
 				'Protected bike lanes on Rural Rd'
 			);
 
-			// Stage 2: Apply 20261130112800_atomic_membership_program_save_and_answer_retention.sql onto the
+			// Stage 2: Apply 20261202072700_atomic_membership_program_save_and_answer_retention.sql onto the
 			// populated PostgreSQL 17 database, execute the SQL transactional suite, and verify
 			// executeUnifiedProgramAndTiersSave through the live PostgreSQL RPC.
 			runSql(
 				testDbUrl,
 				fs.readFileSync(
-					'supabase/migrations/20261130112800_atomic_membership_program_save_and_answer_retention.sql',
+					'supabase/migrations/20261202072700_atomic_membership_program_save_and_answer_retention.sql',
 					'utf8'
 				)
 			);

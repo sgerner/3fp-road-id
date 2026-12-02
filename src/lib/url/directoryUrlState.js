@@ -130,11 +130,13 @@ export function buildRideApiSearchParams(searchParamsInput) {
 	const difficulty = safeTrim(sp.get('difficulty'));
 	const needsHost = coerceTruthyParam(sp.get('needs_host') ?? sp.get('needsHost'));
 	const hostGroupId = safeTrim(sp.get('host_group_id') ?? sp.get('hostGroupId'));
+	const scope = safeTrim(sp.get('scope')).toLowerCase();
 
 	if (q) out.set('search', q);
 	if (difficulty && difficulty.toLowerCase() !== 'all') out.set('difficulty', difficulty);
 	if (needsHost) out.set('needs_host', '1');
 	if (hostGroupId) out.set('host_group_id', hostGroupId);
+	if (scope === 'global') out.set('scope', 'global');
 	return out;
 }
 
