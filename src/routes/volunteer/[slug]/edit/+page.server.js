@@ -4,28 +4,8 @@ import { fetchSingle, fetchList } from '#lib/server/internalApi';
 import { redirect, error } from '@sveltejs/kit';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
-import {
-	listVolunteerEvents,
-	listVolunteerOpportunities,
-	listVolunteerShifts,
-	listVolunteerCustomQuestions,
-	listVolunteerEventEmails
-} from '#lib/services/volunteers';
-
-function chunk(values, size) {
-	if (!Array.isArray(values) || values.length === 0 || size <= 0) return [];
-	const result = [];
-	for (let i = 0; i < values.length; i += size) {
-		result.push(values.slice(i, i + size));
-	}
-	return result;
-}
-
-function normalizeArray(value) {
-	if (Array.isArray(value)) return value;
-	if (value === null || value === undefined) return [];
-	return [value];
-}
+import { loadVolunteerEventBundle } from '#lib/server/volunteerEventBundle.js';
+import { listVolunteerEvents } from '#lib/services/volunteers';
 
 export const load = async ({ params, cookies, fetch, url }) => {
 	const slug = params.slug?.trim();
@@ -107,67 +87,16 @@ export const load = async ({ params, cookies, fetch, url }) => {
 		throw redirect(303, `/volunteer/${slug}?auth=forbidden`);
 	}
 
-	const opportunityResponse = await listVolunteerOpportunities({
+	const { opportunities, customQuestions, eventEmails } = await loadVolunteerEventBundle(
 		fetch,
-		query: {
-			event_id: `eq.${eventId}`,
-			order: 'title.asc'
+		eventId,
+		{
+			includeEmails: true,
+			emailOrder: 'send_offset_minutes.asc',
+			includeSignups: false,
+			errorMode: 'throw'
 		}
-	});
-	const opportunityRows = normalizeArray(opportunityResponse?.data ?? opportunityResponse);
-
-	const opportunityIds = opportunityRows
-		.map((row) => row?.id)
-		.filter((value) => value !== null && value !== undefined);
-
-	let shiftRows = [];
-	if (opportunityIds.length) {
-		const batches = chunk(opportunityIds, 20);
-		const shiftResponses = await Promise.all(
-			batches.map((batch) =>
-				listVolunteerShifts({
-					fetch,
-					query: {
-						opportunity_id: `in.(${batch.join(',')})`,
-						order: 'starts_at.asc'
-					}
-				})
-			)
-		);
-		shiftRows = shiftResponses.flatMap((response) => normalizeArray(response?.data ?? response));
-	}
-
-	const customQuestionResponse = await listVolunteerCustomQuestions({
-		fetch,
-		query: {
-			event_id: `eq.${eventId}`,
-			order: 'position.asc'
-		}
-	});
-	const customQuestions = normalizeArray(customQuestionResponse?.data ?? customQuestionResponse);
-
-	const eventEmailResponse = await listVolunteerEventEmails({
-		fetch,
-		query: {
-			event_id: `eq.${eventId}`,
-			order: 'send_offset_minutes.asc'
-		}
-	}).catch(() => ({ data: [] }));
-	const eventEmails = normalizeArray(eventEmailResponse?.data ?? eventEmailResponse);
-
-	const shiftsByOpportunity = new Map();
-	for (const shift of shiftRows) {
-		const shiftId = shift?.opportunity_id ?? shift?.opportunityId;
-		if (shiftId === null || shiftId === undefined) continue;
-		const list = shiftsByOpportunity.get(shiftId) ?? [];
-		list.push(shift);
-		shiftsByOpportunity.set(shiftId, list);
-	}
-
-	const opportunities = opportunityRows.map((opportunity) => ({
-		...opportunity,
-		shifts: shiftsByOpportunity.get(opportunity.id) ?? []
-	}));
+	);
 
 	const supabaseReq = createRequestSupabaseClient(accessToken);
 	const [directory, eventTypes, activeSponsorshipRequest] = await Promise.all([

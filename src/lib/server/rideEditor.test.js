@@ -8,14 +8,29 @@ import { parseDocument } from 'htmlparser2';
 import { createServer as createViteServer } from 'vite';
 import { toEventDateKey } from '#lib/calendar/monthGrid.js';
 import {
+	applyRideHostingMode,
 	buildHostGroupOptions,
 	buildOccurrenceDraft,
+	buildRideSavePayload,
 	countActiveRsvpRecipients,
 	filterHostGroupOptions,
 	filterOccurrenceRoster,
 	partitionOccurrenceRsvps,
+	resolveInitialRideHostedMode,
 	toLocalDateTimeValue
 } from '#lib/rides/editorHelpers.js';
+import {
+	clearSponsorshipRecoveryHandoffs,
+	consumeSponsorshipRecoveryHandoff,
+	SPONSORSHIP_RECOVERY_TTL_MS,
+	stashSponsorshipRecoveryHandoff
+} from '#lib/groups/sponsorshipHandoff.js';
+import {
+	cancelPendingSponsorshipRequestsForEventCore,
+	createOrUpdateEventSponsorshipRequestCore,
+	resolveUpdatedRideHostUserId,
+	reviewEventSponsorshipRequestCore
+} from './eventSponsorshipsCore.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -226,6 +241,592 @@ test('filterHostGroupOptions keeps empty array on unmatched search instead of re
 
 	const unmatched = filterHostGroupOptions(options, 'zzzz-nonexistent-org');
 	assert.deepEqual(unmatched, []);
+});
+
+test('resolveInitialRideHostedMode, applyRideHostingMode, and buildRideSavePayload support flat hosted/unhosted toggling without overriding form.isHost', () => {
+	// New rides default to hosted mode
+	assert.equal(resolveInitialRideHostedMode(null, null), true);
+
+	// Existing community ride with no host_user_id, no host_group_id, and no active sponsorship opens in unhosted mode
+	assert.equal(
+		resolveInitialRideHostedMode({ activity: { host_user_id: null, host_group_id: null } }, null),
+		false
+	);
+
+	// Existing ride with host_user_id or active sponsorship opens in hosted mode
+	assert.equal(
+		resolveInitialRideHostedMode(
+			{ activity: { host_user_id: 'user-1', host_group_id: null } },
+			null
+		),
+		true
+	);
+	assert.equal(
+		resolveInitialRideHostedMode(
+			{ activity: { host_user_id: null, host_group_id: null } },
+			{ id: 'req-1', status: 'pending' }
+		),
+		true
+	);
+
+	const baseForm = {
+		title: 'Community Loop',
+		slug: 'community-loop',
+		summary: '',
+		description: '',
+		status: 'published',
+		timezone: 'America/Phoenix',
+		isHost: true,
+		startsAt: '2026-12-01T15:00',
+		endsAt: '2026-12-01T17:00',
+		startLocationName: 'Tempe Beach Park',
+		startLocationAddress: '',
+		startLatitude: '',
+		startLongitude: '',
+		endLocationName: '',
+		endLocationAddress: '',
+		endLatitude: '',
+		endLongitude: '',
+		contactEmail: '',
+		contactPhone: '',
+		hostGroupId: 'group-123',
+		imageUrls: [],
+		participantVisibility: 'public',
+		estimatedDistanceMiles: '',
+		estimatedDurationMinutes: '',
+		elevationGainFeet: '',
+		paceNotes: '',
+		isNoDrop: true,
+		surfaceTypes: [],
+		bikeSuitability: [],
+		accessibilityNotes: '',
+		waiverRequired: false,
+		difficultyLevelIds: [],
+		ridingDisciplineIds: [],
+		recurrenceEnabled: false,
+		recurrenceFrequency: 'weekly',
+		recurrenceInterval: 1,
+		recurrenceWeekdays: [],
+		recurrenceMonthPositions: [],
+		recurrenceUntilOn: '',
+		exclusions: [],
+		emailTemplates: []
+	};
+
+	const unhosted = applyRideHostingMode(
+		{
+			form: baseForm,
+			sponsorshipGroupId: 'group-ext',
+			sponsorshipMessage: 'Please sponsor',
+			activeSponsorshipRequest: { id: 'req-1', status: 'pending' },
+			manageMode: true
+		},
+		false
+	);
+	assert.equal(unhosted.isHostedMode, false);
+	assert.equal(unhosted.form.isHost, false);
+	assert.equal(unhosted.form.hostGroupId, '');
+	assert.equal(unhosted.sponsorshipGroupId, '');
+	assert.equal(unhosted.sponsorshipMessage, '');
+	assert.equal(unhosted.cancelPendingSponsorship, true);
+
+	const payload = buildRideSavePayload(unhosted.form, {
+		sponsorshipGroupId: unhosted.sponsorshipGroupId,
+		sponsorshipMessage: unhosted.sponsorshipMessage,
+		cancelPendingSponsorship: unhosted.cancelPendingSponsorship
+	});
+	assert.equal(payload.isHost, false);
+	assert.equal(payload.hostGroupId, null);
+	assert.equal(payload.sponsorshipGroupId, null);
+	assert.equal(payload.cancelPendingSponsorship, true);
+
+	// Server-side host_user_id resolver preserves null when organizer opts out of hosting
+	assert.equal(
+		resolveUpdatedRideHostUserId({
+			existingHostUserId: 'user-1',
+			editorUserId: 'user-1',
+			isHost: payload.isHost,
+			sponsorshipGroupId: payload.sponsorshipGroupId
+		}),
+		null
+	);
+});
+
+test('repeatedly selecting Unhosted preserves persisted pending sponsorship state until cancellation succeeds and prevents post-save club attachment', async () => {
+	assert.ok(vite, 'Vite server must be initialized');
+	const { dispatchRideSponsorship } = await vite.ssrLoadModule('#lib/server/rideMutations.js');
+
+	/** @type {Record<string, any[]>} */
+	const state = {
+		groups: [
+			{
+				id: 'group-1',
+				name: 'Desert Wheelmen',
+				slug: 'desert-wheelmen',
+				public_contact_email: 'club@example.org'
+			}
+		],
+		group_members: [{ group_id: 'group-1', user_id: 'owner-1', role: 'owner' }],
+		profiles: [
+			{
+				user_id: 'organizer-1',
+				full_name: 'Alex Rider',
+				email: 'alex@example.org',
+				admin: false
+			},
+			{ user_id: 'owner-1', full_name: 'Club Owner', email: 'owner@example.org', admin: false }
+		],
+		activity_events: [
+			{
+				id: 'ride-unhosted-reg',
+				activity_type: 'ride',
+				title: 'Desert Sunrise Loop',
+				slug: 'desert-sunrise-loop',
+				status: 'published',
+				starts_at: '2026-12-10T14:00:00.000Z',
+				timezone: 'America/Phoenix',
+				host_user_id: 'organizer-1',
+				created_by_user_id: 'organizer-1',
+				host_group_id: null,
+				contact_email: 'alex@example.org'
+			}
+		],
+		volunteer_events: [],
+		activity_hosts: [],
+		volunteer_event_hosts: [],
+		event_sponsorship_requests: []
+	};
+
+	let failCancellation = false;
+	let insertSeq = 1;
+	const mockClient = {
+		from(/** @type {string} */ table) {
+			/** @type {Array<(row: any) => boolean>} */
+			const filters = [];
+			/** @type {any} */
+			let pendingInsert = null;
+			/** @type {any} */
+			let pendingUpdate = null;
+			/** @type {any} */
+			let headOptions = null;
+
+			const exec = () => {
+				if (table === 'event_sponsorship_requests' && pendingUpdate && failCancellation) {
+					return {
+						data: null,
+						count: 0,
+						error: { code: '57014', message: 'statement timeout' }
+					};
+				}
+				const rows = state[table];
+				if (pendingInsert) {
+					const row = { id: `req-unhosted-${insertSeq++}`, ...pendingInsert };
+					rows.push(row);
+					return { data: [row], count: 1, error: null };
+				}
+				const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+				if (pendingUpdate) {
+					for (const r of matched) Object.assign(r, pendingUpdate);
+				}
+				if (headOptions?.head) {
+					return { data: null, count: matched.length, error: null };
+				}
+				return { data: matched.map((r) => ({ ...r })), count: matched.length, error: null };
+			};
+
+			return {
+				select(/** @type {any} */ _cols, /** @type {any} */ options) {
+					headOptions = options || null;
+					return this;
+				},
+				insert(/** @type {any} */ payload) {
+					pendingInsert = payload;
+					return this;
+				},
+				update(/** @type {any} */ patch) {
+					pendingUpdate = patch;
+					return this;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					filters.push((r) => String(r[col] ?? '') === String(val ?? ''));
+					return this;
+				},
+				in(/** @type {string} */ col, /** @type {any[]} */ vals) {
+					const set = new Set((vals ?? []).map(String));
+					filters.push((r) => set.has(String(r[col] ?? '')));
+					return this;
+				},
+				order() {
+					return this;
+				},
+				limit() {
+					return this;
+				},
+				maybeSingle() {
+					const res = exec();
+					return Promise.resolve({ data: res.data?.[0] ?? null, error: res.error });
+				},
+				single() {
+					const res = exec();
+					return Promise.resolve({ data: res.data?.[0] ?? null, error: res.error });
+				},
+				then(/** @type {any} */ resolveFn, /** @type {any} */ rejectFn) {
+					return Promise.resolve(exec()).then(resolveFn, rejectFn);
+				}
+			};
+		}
+	};
+
+	const createdReq = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'organizer-1', email: 'alex@example.org' },
+		eventType: 'ride',
+		eventId: 'ride-unhosted-reg',
+		groupId: 'group-1',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(createdReq.ok, true);
+	assert.ok(createdReq.data);
+
+	/**
+	 * @type {{
+	 *   form: Record<string, any>;
+	 *   sponsorshipGroupId: string;
+	 *   sponsorshipMessage: string;
+	 *   activeSponsorshipRequest: Record<string, any> | null;
+	 *   cancelPendingSponsorship: boolean;
+	 *   manageMode: boolean;
+	 *   isHostedMode?: boolean;
+	 * }}
+	 */
+	let editorState = {
+		form: {
+			title: 'Desert Sunrise Loop',
+			slug: 'desert-sunrise-loop',
+			summary: '',
+			description: '',
+			status: 'published',
+			timezone: 'America/Phoenix',
+			isHost: true,
+			startsAt: '2026-12-10T07:00',
+			endsAt: '2026-12-10T09:00',
+			startLocationName: 'Civic Space Park',
+			startLocationAddress: '',
+			startLatitude: '',
+			startLongitude: '',
+			endLocationName: '',
+			endLocationAddress: '',
+			endLatitude: '',
+			endLongitude: '',
+			contactEmail: 'alex@example.org',
+			contactPhone: '',
+			hostGroupId: '',
+			imageUrls: [],
+			participantVisibility: 'public',
+			estimatedDistanceMiles: '',
+			estimatedDurationMinutes: '',
+			elevationGainFeet: '',
+			paceNotes: '',
+			isNoDrop: true,
+			surfaceTypes: [],
+			bikeSuitability: [],
+			accessibilityNotes: '',
+			waiverRequired: false,
+			difficultyLevelIds: [],
+			ridingDisciplineIds: [],
+			recurrenceEnabled: false,
+			recurrenceFrequency: 'weekly',
+			recurrenceInterval: 1,
+			recurrenceWeekdays: [],
+			recurrenceMonthPositions: [],
+			recurrenceUntilOn: '',
+			exclusions: [],
+			emailTemplates: []
+		},
+		sponsorshipGroupId: '',
+		sponsorshipMessage: '',
+		activeSponsorshipRequest: createdReq.data,
+		cancelPendingSponsorship: false,
+		manageMode: true
+	};
+
+	// Click Unhosted repeatedly (and Hosted -> Unhosted -> Unhosted): persisted pending request and cancellation flag stay intact
+	editorState = { ...editorState, ...applyRideHostingMode(editorState, false) };
+	assert.equal(editorState.cancelPendingSponsorship, true);
+	assert.equal(editorState.activeSponsorshipRequest?.id, 'req-unhosted-1');
+
+	editorState = { ...editorState, ...applyRideHostingMode(editorState, false) };
+	assert.equal(editorState.cancelPendingSponsorship, true);
+	assert.equal(editorState.activeSponsorshipRequest?.id, 'req-unhosted-1');
+
+	editorState = { ...editorState, ...applyRideHostingMode(editorState, true) };
+	assert.equal(editorState.cancelPendingSponsorship, false);
+	assert.equal(editorState.activeSponsorshipRequest?.id, 'req-unhosted-1');
+
+	editorState = { ...editorState, ...applyRideHostingMode(editorState, false) };
+	editorState = { ...editorState, ...applyRideHostingMode(editorState, false) };
+	assert.equal(editorState.cancelPendingSponsorship, true);
+	assert.equal(editorState.activeSponsorshipRequest?.status, 'pending');
+
+	const savePayload = buildRideSavePayload(editorState.form, {
+		sponsorshipGroupId: editorState.sponsorshipGroupId,
+		sponsorshipMessage: editorState.sponsorshipMessage,
+		cancelPendingSponsorship: editorState.cancelPendingSponsorship
+	});
+	assert.equal(savePayload.isHost, false);
+	assert.equal(savePayload.cancelPendingSponsorship, true);
+
+	// Update ride host_user_id to null (unhosted), simulate transient cancellation failure first
+	state.activity_events[0].host_user_id = resolveUpdatedRideHostUserId({
+		existingHostUserId: state.activity_events[0].host_user_id,
+		editorUserId: 'organizer-1',
+		isHost: savePayload.isHost,
+		sponsorshipGroupId: savePayload.sponsorshipGroupId
+	});
+	assert.equal(state.activity_events[0].host_user_id, null);
+
+	failCancellation = true;
+	const failedCancelDispatch = await dispatchRideSponsorship(
+		{
+			supabase: mockClient,
+			serviceSupabase: mockClient,
+			user: { id: 'organizer-1' },
+			activityEventId: 'ride-unhosted-reg',
+			hostGroupId: null,
+			cancelPendingSponsorship: savePayload.cancelPendingSponsorship,
+			allowCancelPending: true,
+			includeSponsorshipWarning: true
+		},
+		{
+			cancelPendingSponsorshipRequestsForEvent: cancelPendingSponsorshipRequestsForEventCore
+		}
+	);
+	assert.match(failedCancelDispatch.sponsorshipWarning, /Unable to cancel pending sponsorship/i);
+	assert.equal(state.event_sponsorship_requests[0].status, 'pending');
+
+	// Even while cancellation is transiently failing, approving the stale pending request refuses to attach an unhosted ride
+	const approveDuringTransientFailure = await reviewEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'owner-1', email: 'owner@example.org' },
+		groupSlug: 'desert-wheelmen',
+		requestId: 'req-unhosted-1',
+		decision: 'approve',
+		invalidateGroupCacheFn: () => {},
+		sendEmailFn: async () => {}
+	});
+	assert.equal(approveDuringTransientFailure.ok, false);
+	assert.equal(approveDuringTransientFailure.status, 409);
+	assert.equal(state.activity_events[0].host_group_id, null);
+	assert.equal(state.activity_events[0].host_user_id, null);
+
+	// Because cancellation failed, persisted state remains pending and a subsequent Unhosted save still cancels it
+	failCancellation = false;
+	const retrySavePayload = buildRideSavePayload(editorState.form, {
+		sponsorshipGroupId: editorState.sponsorshipGroupId,
+		sponsorshipMessage: editorState.sponsorshipMessage,
+		cancelPendingSponsorship: editorState.cancelPendingSponsorship
+	});
+	assert.equal(retrySavePayload.cancelPendingSponsorship, true);
+
+	const okCancelDispatch = await dispatchRideSponsorship(
+		{
+			supabase: mockClient,
+			serviceSupabase: mockClient,
+			user: { id: 'organizer-1' },
+			activityEventId: 'ride-unhosted-reg',
+			hostGroupId: null,
+			cancelPendingSponsorship: retrySavePayload.cancelPendingSponsorship,
+			allowCancelPending: true,
+			includeSponsorshipWarning: true
+		},
+		{
+			cancelPendingSponsorshipRequestsForEvent: cancelPendingSponsorshipRequestsForEventCore
+		}
+	);
+	assert.equal(okCancelDispatch.sponsorshipWarning, '');
+	assert.equal(state.event_sponsorship_requests[0].status, 'cancelled');
+
+	// Club manager attempting to approve after the organizer saved as Unhosted gets 409 and cannot attach the ride
+	const approveAfterUnhosted = await reviewEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'owner-1', email: 'owner@example.org' },
+		groupSlug: 'desert-wheelmen',
+		requestId: 'req-unhosted-1',
+		decision: 'approve',
+		invalidateGroupCacheFn: () => {},
+		sendEmailFn: async () => {}
+	});
+	assert.equal(approveAfterUnhosted.ok, false);
+	assert.equal(approveAfterUnhosted.status, 409);
+	assert.equal(state.activity_events[0].host_group_id, null);
+	assert.equal(state.activity_events[0].host_user_id, null);
+
+	// Re-requesting sponsorship when switching back to Hosted restores personal host_user_id so subsequent approval succeeds
+	const recreatedReq = await createOrUpdateEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'organizer-1', email: 'alex@example.org' },
+		eventType: 'ride',
+		eventId: 'ride-unhosted-reg',
+		groupId: 'group-1',
+		sendEmailFn: async () => {}
+	});
+	assert.equal(recreatedReq.ok, true);
+	assert.equal(state.activity_events[0].host_user_id, 'organizer-1');
+
+	const approvedAfterRehost = await reviewEventSponsorshipRequestCore({
+		supabase: mockClient,
+		serviceSupabase: mockClient,
+		user: { id: 'owner-1', email: 'owner@example.org' },
+		groupSlug: 'desert-wheelmen',
+		requestId: 'req-unhosted-2',
+		decision: 'approve',
+		invalidateGroupCacheFn: () => {},
+		sendEmailFn: async () => {}
+	});
+	assert.equal(approvedAfterRehost.ok, true);
+	assert.equal(state.activity_events[0].host_group_id, 'group-1');
+});
+
+test('sponsorshipHandoff stashes and consumes once, caps message at 1,000 chars, and expires stale entries', () => {
+	const store = new Map();
+	const mockStorage = {
+		getItem: (key) => (store.has(key) ? store.get(key) : null),
+		setItem: (key, value) => store.set(key, String(value)),
+		removeItem: (key) => store.delete(key)
+	};
+
+	const longMessage = 'm'.repeat(1250);
+	const stashed = stashSponsorshipRecoveryHandoff(
+		'ride',
+		'sunrise-canal-roll',
+		{
+			groupId: 'group-claimed',
+			message: longMessage,
+			warning: 'Sponsorship schema unavailable'
+		},
+		{ storage: mockStorage, now: 1000 }
+	);
+	assert.equal(stashed, true);
+
+	const consumed = consumeSponsorshipRecoveryHandoff('ride', 'sunrise-canal-roll', {
+		storage: mockStorage,
+		now: 2000
+	});
+	assert.deepEqual(consumed, {
+		groupId: 'group-claimed',
+		message: 'm'.repeat(1000),
+		warning: 'Sponsorship schema unavailable'
+	});
+
+	// Consume-once semantics
+	assert.equal(
+		consumeSponsorshipRecoveryHandoff('ride', 'sunrise-canal-roll', {
+			storage: mockStorage,
+			now: 2001
+		}),
+		null
+	);
+
+	// Expired handoff returns null
+	stashSponsorshipRecoveryHandoff(
+		'volunteer',
+		'trail-cleanup',
+		{
+			groupId: 'group-claimed',
+			message: 'Note',
+			warning: 'Network timeout'
+		},
+		{ storage: mockStorage, now: 5000 }
+	);
+	assert.equal(
+		consumeSponsorshipRecoveryHandoff('volunteer', 'trail-cleanup', {
+			storage: mockStorage,
+			now: 5000 + SPONSORSHIP_RECOVERY_TTL_MS + 1
+		}),
+		null
+	);
+
+	// Disabled / null sessionStorage preserves handoff in memory with consume-once semantics
+	clearSponsorshipRecoveryHandoffs();
+	assert.equal(
+		stashSponsorshipRecoveryHandoff(
+			'ride',
+			'null-storage-ride',
+			{
+				groupId: 'group-no-storage',
+				message: 'Keep note without storage',
+				warning: 'Temporary sponsorship outage'
+			},
+			{ storage: null, now: 10_000 }
+		),
+		true
+	);
+	assert.deepEqual(
+		consumeSponsorshipRecoveryHandoff('ride', 'null-storage-ride', {
+			storage: null,
+			now: 10_500
+		}),
+		{
+			groupId: 'group-no-storage',
+			message: 'Keep note without storage',
+			warning: 'Temporary sponsorship outage'
+		}
+	);
+	assert.equal(
+		consumeSponsorshipRecoveryHandoff('ride', 'null-storage-ride', {
+			storage: null,
+			now: 10_501
+		}),
+		null
+	);
+
+	// Throwing sessionStorage (QuotaExceededError / SecurityError on setItem, getItem, removeItem, plus stale leftover storage) still preserves fresh handoff
+	const throwingStorage = {
+		getItem: () => {
+			throw new DOMException('Storage disabled', 'SecurityError');
+		},
+		setItem: () => {
+			throw new DOMException('Quota exceeded', 'QuotaExceededError');
+		},
+		removeItem: () => {
+			throw new DOMException('Storage disabled', 'SecurityError');
+		}
+	};
+	assert.equal(
+		stashSponsorshipRecoveryHandoff(
+			'volunteer',
+			'throwing-storage-event',
+			{
+				groupId: 'group-throwing',
+				message: 'Preserve volunteer retry note',
+				warning: 'Sponsorship endpoint returned 503'
+			},
+			{ storage: throwingStorage, now: 20_000 }
+		),
+		true
+	);
+	assert.deepEqual(
+		consumeSponsorshipRecoveryHandoff('volunteer', 'throwing-storage-event', {
+			storage: throwingStorage,
+			now: 20_100
+		}),
+		{
+			groupId: 'group-throwing',
+			message: 'Preserve volunteer retry note',
+			warning: 'Sponsorship endpoint returned 503'
+		}
+	);
+	assert.equal(
+		consumeSponsorshipRecoveryHandoff('volunteer', 'throwing-storage-event', {
+			storage: throwingStorage,
+			now: 20_101
+		}),
+		null
+	);
 });
 
 test('normalizeRidePayload and toLocalDateTimeValue preserve America/Phoenix wall-clock times across UTC saves', async () => {

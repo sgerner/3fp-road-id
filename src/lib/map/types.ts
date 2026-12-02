@@ -29,10 +29,32 @@ export interface LeafletLayerInstance {
 	addTo: (map: LeafletMapInstance) => LeafletLayerInstance;
 	addLayer: (layer: LeafletMarkerInstance) => LeafletLayerInstance;
 	clearLayers: () => LeafletLayerInstance;
+	getVisibleParent?: (marker: LeafletMarkerInstance) => LeafletMarkerInstance | null | undefined;
 }
 
 export interface LeafletPointerEvent {
 	latlng?: LeafletLatLng;
+	originalEvent?: MouseEvent;
+}
+
+export interface LeafletPoint {
+	x: number;
+	y: number;
+}
+
+export interface LeafletHandler {
+	enable: () => void;
+	disable: () => void;
+	enabled: () => boolean;
+}
+
+export interface LeafletMapOptions {
+	scrollWheelZoom?: boolean;
+	dragging?: boolean;
+	touchZoom?: boolean;
+	zoomAnimation?: boolean;
+	fadeAnimation?: boolean;
+	markerZoomAnimation?: boolean;
 }
 
 export interface LeafletMapInstance {
@@ -42,6 +64,11 @@ export interface LeafletMapInstance {
 		options?: { animate?: boolean }
 	) => LeafletMapInstance;
 	panTo: (coords: [number, number], options?: { animate?: boolean }) => LeafletMapInstance;
+	stop?: () => LeafletMapInstance;
+	panBy: (
+		offset: [number, number],
+		options?: { animate?: boolean; duration?: number }
+	) => LeafletMapInstance;
 	fitBounds: (
 		bounds: LeafletBounds,
 		options?: { maxZoom?: number; padding?: [number, number]; animate?: boolean }
@@ -49,18 +76,28 @@ export interface LeafletMapInstance {
 	addLayer: (layer: LeafletLayerInstance) => LeafletMapInstance;
 	getCenter: () => LeafletLatLng;
 	getZoom: () => number;
+	getMaxZoom?: () => number;
+	getSize: () => LeafletPoint;
+	latLngToContainerPoint: (coords: [number, number] | LeafletLatLng) => LeafletPoint;
 	getContainer: () => HTMLElement | undefined;
-	invalidateSize: () => void;
+	invalidateSize: (options?: boolean | { animate?: boolean; pan?: boolean }) => void;
+	dragging?: LeafletHandler;
+	touchZoom?: LeafletHandler;
 	on: (event: string, handler: (ev: LeafletPointerEvent) => void) => LeafletMapInstance;
+	off?: (event: string, handler?: (ev: LeafletPointerEvent) => void) => LeafletMapInstance;
 	remove: () => void;
 }
 
 export interface ClusterNode {
 	getChildCount: () => number;
+	zoomToBounds?: (options?: { padding?: [number, number] }) => void;
+	spiderfy?: () => void;
+	_zoom?: number;
+	_childClusters?: ClusterNode[];
 }
 
 export interface LeafletModule {
-	map: (el: HTMLElement, options?: { scrollWheelZoom?: boolean }) => LeafletMapInstance;
+	map: (el: HTMLElement, options?: LeafletMapOptions) => LeafletMapInstance;
 	tileLayer: (
 		url: string,
 		options?: { maxZoom?: number; attribution?: string }
@@ -68,6 +105,7 @@ export interface LeafletModule {
 	marker: (coords: [number, number], options?: Record<string, unknown>) => LeafletMarkerInstance;
 	layerGroup: () => LeafletLayerInstance;
 	markerClusterGroup?: (options?: {
+		animate?: boolean;
 		chunkedLoading?: boolean;
 		chunkInterval?: number;
 		chunkDelay?: number;

@@ -17,7 +17,8 @@ as $function$
 declare
   v_fn constant pg_catalog.regprocedure :=
     'public.issue_digital_road_id_code(text, uuid, text, text, integer)'::pg_catalog.regprocedure;
-  v_code text := lower(btrim(coalesce(target_code, '')));
+  v_ws constant text := E' \t\n\r\f\v';
+  v_code text := lower(btrim(coalesce(target_code, ''), v_ws));
   v_cap integer := greatest(1, coalesce(max_digital_codes, 5));
   v_active_digital_count integer;
   v_profile_name text;
@@ -78,21 +79,39 @@ begin
   end if;
 
   select
-    nullif(btrim(p.full_name), ''),
-    nullif(btrim(p.phone), '')
+    case
+      when position('@' in coalesce(p.full_name, '')) > 0 then null
+      else nullif(btrim(p.full_name, v_ws), '')
+    end,
+    nullif(btrim(p.phone, v_ws), '')
   into v_profile_name, v_profile_phone
   from public.profiles p
   where p.user_id = owner_user_id;
 
-  v_profile_name := coalesce(nullif(btrim(seed_full_name), ''), v_profile_name);
-  v_profile_phone := coalesce(nullif(btrim(seed_phone), ''), v_profile_phone);
+  v_profile_name := coalesce(
+    case
+      when position('@' in coalesce(seed_full_name, '')) > 0 then null
+      else nullif(btrim(seed_full_name, v_ws), '')
+    end,
+    v_profile_name
+  );
+  v_profile_phone := coalesce(nullif(btrim(seed_phone, v_ws), ''), v_profile_phone);
 
   insert into public.road_id_profiles (user_id, full_name, phone)
   values (owner_user_id, v_profile_name, v_profile_phone)
   on conflict (user_id) do update
   set
-    full_name = coalesce(nullif(btrim(public.road_id_profiles.full_name), ''), excluded.full_name),
-    phone = coalesce(nullif(btrim(public.road_id_profiles.phone), ''), excluded.phone);
+    full_name = case
+      when public.road_id_profiles.full_name is null then excluded.full_name
+      when position('@' in public.road_id_profiles.full_name) > 0 then coalesce(excluded.full_name, '')
+      when btrim(public.road_id_profiles.full_name, v_ws) = '' then ''
+      else public.road_id_profiles.full_name
+    end,
+    phone = case
+      when public.road_id_profiles.phone is null then excluded.phone
+      when btrim(public.road_id_profiles.phone, v_ws) = '' then ''
+      else public.road_id_profiles.phone
+    end;
 
   begin
     insert into public.qr_codes (code, profile_id)

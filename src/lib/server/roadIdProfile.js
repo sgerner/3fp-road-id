@@ -1,5 +1,5 @@
-import { normalizeE164PhoneNumber, normalizePhoneNumber } from '../utils/phone.js';
-import { isDigitalRoadIdCode } from '../utils/roadId.js';
+import { normalizeE164PhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
+import { isDigitalRoadIdCode } from '#lib/utils/roadId.js';
 
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 export const ALLOWED_BLOOD_TYPES = new Set(['', ...BLOOD_TYPE_OPTIONS]);
@@ -19,6 +19,19 @@ export function isValidRoadIdCode(code) {
 function cleanText(value, maxLength) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim().slice(0, maxLength);
+}
+
+/**
+ * Masks email-valued strings so private addresses never surface as rider display
+ * or responder names.
+ * @param {any} value
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+function sanitizePublicRiderName(value, maxLength = MAX_NAME_LENGTH) {
+	const cleaned = cleanText(value, maxLength);
+	if (!cleaned || cleaned.includes('@')) return '';
+	return cleaned;
 }
 
 export function normalizeMedicationToken(value) {
@@ -42,6 +55,36 @@ export function normalizeContactPhoneInput(value) {
 	const raw = cleanText(value, MAX_PHONE_LENGTH);
 	if (!raw) return '';
 	return normalizeE164PhoneNumber(raw) || raw;
+}
+
+/**
+ * Validates that a phone input contains at least seven dialable digits (unless
+ * `allowEmpty` is enabled and the input is blank) and returns the normalized value.
+ * @param {any} value
+ * @param {{ allowEmpty?: boolean, errorMessage?: string }} [options]
+ * @returns {{ ok: true, value: string } | { ok: false, error: string }}
+ */
+export function validateDialablePhoneInput(
+	value,
+	{ allowEmpty = false, errorMessage = 'Enter a valid phone number.' } = {}
+) {
+	if (value === null || value === undefined) {
+		return allowEmpty ? { ok: true, value: '' } : { ok: false, error: errorMessage };
+	}
+	if (typeof value !== 'string') {
+		return { ok: false, error: errorMessage };
+	}
+	const trimmed = value.trim();
+	if (!trimmed) {
+		return allowEmpty ? { ok: true, value: '' } : { ok: false, error: errorMessage };
+	}
+	if (trimmed.length > MAX_PHONE_LENGTH) {
+		return { ok: false, error: 'Phone number is too long.' };
+	}
+	if (normalizePhoneNumber(trimmed).length < 7) {
+		return { ok: false, error: errorMessage };
+	}
+	return { ok: true, value: normalizeContactPhoneInput(trimmed) };
 }
 
 export function sortEmergencyContacts(contacts) {
@@ -93,13 +136,25 @@ export function reconcileRiderSafetyData({
 	emergencyContacts = [],
 	preferRoadIdIdentity = false
 } = {}) {
-	const profileName = cleanText(profileRow?.full_name, MAX_NAME_LENGTH);
-	const roadName = cleanText(roadIdRow?.full_name, MAX_NAME_LENGTH);
-	const fullName = preferRoadIdIdentity ? roadName || profileName : profileName || roadName;
+	const profileName = sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH);
+	const roadName = sanitizePublicRiderName(roadIdRow?.full_name, MAX_NAME_LENGTH);
+	const hasExplicitBlankRoadName =
+		typeof roadIdRow?.full_name === 'string' && roadIdRow.full_name.trim() === '';
+	const fullName = preferRoadIdIdentity
+		? hasExplicitBlankRoadName
+			? ''
+			: roadName || profileName
+		: profileName || roadName;
 
 	const profilePhone = cleanText(profileRow?.phone, MAX_PHONE_LENGTH);
 	const roadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
-	const phone = preferRoadIdIdentity ? roadPhone || profilePhone : profilePhone || roadPhone;
+	const hasExplicitBlankRoadPhone =
+		typeof roadIdRow?.phone === 'string' && roadIdRow.phone.trim() === '';
+	const phone = preferRoadIdIdentity
+		? hasExplicitBlankRoadPhone
+			? ''
+			: roadPhone || profilePhone
+		: profilePhone || roadPhone;
 
 	const bloodType = cleanText(roadIdRow?.blood_type, MAX_BLOOD_TYPE_LENGTH);
 	const allergies = cleanText(roadIdRow?.allergies, MAX_MEDICAL_TEXT_LENGTH);
@@ -142,6 +197,9 @@ export function reconcileRiderSafetyData({
  *     emergency_full_name: string,
  *     hasEmergencyPhone: boolean,
  *     emergency_phone: string,
+ *     hasBloodType: boolean,
+ *     hasAllergies: boolean,
+ *     hasMedication: boolean,
  *     hasMedicalFields: boolean,
  *     blood_type: string,
  *     allergies: string,
@@ -163,6 +221,9 @@ export function validateSafetyPayload(body) {
 				emergency_full_name: '',
 				hasEmergencyPhone: false,
 				emergency_phone: '',
+				hasBloodType: false,
+				hasAllergies: false,
+				hasMedication: false,
 				hasMedicalFields: false,
 				blood_type: '',
 				allergies: '',
@@ -173,14 +234,26 @@ export function validateSafetyPayload(body) {
 		};
 	}
 
+	if (
+		body.safety !== undefined &&
+		body.safety !== null &&
+		(typeof body.safety !== 'object' || Array.isArray(body.safety))
+	) {
+		return { ok: false, error: 'Invalid safety payload.' };
+	}
+
 	const hasNestedSafety =
 		Boolean(body.safety) && typeof body.safety === 'object' && !Array.isArray(body.safety);
 	const safetySource = hasNestedSafety ? body.safety : body;
 
 	const hasEmergencyName =
-		hasNestedSafety && Object.prototype.hasOwnProperty.call(safetySource, 'full_name');
+		hasNestedSafety &&
+		Object.prototype.hasOwnProperty.call(safetySource, 'full_name') &&
+		safetySource.full_name !== undefined;
 	const hasEmergencyPhone =
-		hasNestedSafety && Object.prototype.hasOwnProperty.call(safetySource, 'phone');
+		hasNestedSafety &&
+		Object.prototype.hasOwnProperty.call(safetySource, 'phone') &&
+		safetySource.phone !== undefined;
 
 	let emergencyFullName = '';
 	if (hasEmergencyName) {
@@ -209,9 +282,15 @@ export function validateSafetyPayload(body) {
 		emergencyPhone = rawEmergencyPhone ? normalizeContactPhoneInput(rawEmergencyPhone) : '';
 	}
 
-	const hasBloodType = Object.prototype.hasOwnProperty.call(safetySource, 'blood_type');
-	const hasAllergies = Object.prototype.hasOwnProperty.call(safetySource, 'allergies');
-	const hasMedication = Object.prototype.hasOwnProperty.call(safetySource, 'medication');
+	const hasBloodType =
+		Object.prototype.hasOwnProperty.call(safetySource, 'blood_type') &&
+		safetySource.blood_type !== undefined;
+	const hasAllergies =
+		Object.prototype.hasOwnProperty.call(safetySource, 'allergies') &&
+		safetySource.allergies !== undefined;
+	const hasMedication =
+		Object.prototype.hasOwnProperty.call(safetySource, 'medication') &&
+		safetySource.medication !== undefined;
 	const hasMedicalFields = hasBloodType || hasAllergies || hasMedication;
 
 	let bloodType = '';
@@ -303,6 +382,9 @@ export function validateSafetyPayload(body) {
 			emergency_full_name: emergencyFullName,
 			hasEmergencyPhone,
 			emergency_phone: emergencyPhone,
+			hasBloodType,
+			hasAllergies,
+			hasMedication,
 			hasMedicalFields,
 			blood_type: bloodType,
 			allergies,
@@ -427,76 +509,126 @@ export async function upsertOwnProfileRow(
 export async function saveUnifiedRiderSafety(
 	supabase,
 	userId,
-	{
-		fullName,
-		phone,
-		safety,
-		existingRoadId = undefined,
-		existingContacts = undefined,
-		allowBlankIdentity = false
-	} = {}
+	{ safety, existingRoadId = undefined, existingContacts = undefined } = {}
 ) {
 	let currentRoadId = existingRoadId;
 	let currentContacts = existingContacts;
 
-	if (currentRoadId === undefined || (safety?.hasContactsList && currentContacts === undefined)) {
+	const hasSafetyObject = Boolean(safety) && typeof safety === 'object' && !Array.isArray(safety);
+	const hasContactsList =
+		typeof safety?.hasContactsList === 'boolean'
+			? safety.hasContactsList
+			: hasSafetyObject && Array.isArray(safety.emergency_contacts);
+
+	if (currentRoadId === undefined || (hasContactsList && currentContacts === undefined)) {
 		const loaded = await loadRiderSafetyState(supabase, userId);
 		if (currentRoadId === undefined) currentRoadId = loaded.roadIdProfile;
 		if (currentContacts === undefined) currentContacts = loaded.emergencyContacts;
 	}
 
-	const cleanedName = cleanText(fullName, MAX_NAME_LENGTH);
-	const cleanedPhone = cleanText(phone, MAX_PHONE_LENGTH);
+	const hasEmergencyName =
+		typeof safety?.hasEmergencyName === 'boolean'
+			? safety.hasEmergencyName
+			: hasSafetyObject &&
+				Object.prototype.hasOwnProperty.call(safety, 'full_name') &&
+				safety.full_name !== undefined;
+	const rawEmergencyName =
+		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_full_name')
+			? safety.emergency_full_name
+			: safety?.full_name;
 
-	const nextFullName = safety?.hasEmergencyName
-		? cleanText(safety.emergency_full_name, MAX_NAME_LENGTH) || cleanedName
-		: allowBlankIdentity
-			? cleanedName
-			: cleanedName || cleanText(currentRoadId?.full_name, MAX_NAME_LENGTH);
-	const nextPhone = safety?.hasEmergencyPhone
-		? cleanText(safety.emergency_phone, MAX_PHONE_LENGTH) || cleanedPhone
-		: allowBlankIdentity
-			? cleanedPhone
-			: cleanedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH);
+	const hasEmergencyPhone =
+		typeof safety?.hasEmergencyPhone === 'boolean'
+			? safety.hasEmergencyPhone
+			: hasSafetyObject &&
+				Object.prototype.hasOwnProperty.call(safety, 'phone') &&
+				safety.phone !== undefined;
+	const rawEmergencyPhone =
+		hasSafetyObject && Object.prototype.hasOwnProperty.call(safety, 'emergency_phone')
+			? safety.emergency_phone
+			: safety?.phone;
 
-	const nextBloodType = safety?.hasMedicalFields
-		? cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH)
-		: cleanText(currentRoadId?.blood_type, MAX_BLOOD_TYPE_LENGTH);
-	const nextAllergies = safety?.hasMedicalFields
-		? cleanText(safety.allergies, MAX_MEDICAL_TEXT_LENGTH)
-		: cleanText(currentRoadId?.allergies, MAX_MEDICAL_TEXT_LENGTH);
-	const nextMedication = safety?.hasMedicalFields
-		? formatMedicationList(safety.medication)
-		: formatMedicationList(currentRoadId?.medication);
+	const hasBloodType =
+		typeof safety?.hasBloodType === 'boolean'
+			? safety.hasBloodType
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'blood_type') &&
+					safety.blood_type !== undefined);
+	const hasAllergies =
+		typeof safety?.hasAllergies === 'boolean'
+			? safety.hasAllergies
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'allergies') &&
+					safety.allergies !== undefined);
+	const hasMedication =
+		typeof safety?.hasMedication === 'boolean'
+			? safety.hasMedication
+			: Boolean(safety?.hasMedicalFields) ||
+				(hasSafetyObject &&
+					Object.prototype.hasOwnProperty.call(safety, 'medication') &&
+					safety.medication !== undefined);
 
-	const shouldWriteRoadId =
-		Boolean(currentRoadId) ||
-		Boolean(safety?.hasMedicalFields) ||
-		Boolean(safety?.hasContactsList) ||
-		Boolean(nextFullName) ||
-		Boolean(nextPhone);
+	/** @type {Record<string, any>} */
+	const roadIdColumns = {};
+	if (hasEmergencyName) {
+		roadIdColumns.full_name = sanitizePublicRiderName(rawEmergencyName, MAX_NAME_LENGTH);
+	}
+	if (hasEmergencyPhone) {
+		roadIdColumns.phone = normalizeContactPhoneInput(rawEmergencyPhone);
+	}
+	if (hasBloodType) {
+		roadIdColumns.blood_type = cleanText(safety.blood_type, MAX_BLOOD_TYPE_LENGTH);
+	}
+	if (hasAllergies) {
+		roadIdColumns.allergies = cleanText(safety.allergies, MAX_MEDICAL_TEXT_LENGTH);
+	}
+	if (hasMedication) {
+		roadIdColumns.medication = formatMedicationList(safety.medication);
+	}
+
+	const hasRoadIdColumnUpdates = Object.keys(roadIdColumns).length > 0;
+	const needsParentRoadIdRow =
+		!currentRoadId &&
+		hasContactsList &&
+		Array.isArray(safety?.emergency_contacts) &&
+		safety.emergency_contacts.length > 0;
 
 	let savedRoadId = currentRoadId ?? null;
-	if (shouldWriteRoadId) {
-		const roadIdPayload = {
-			user_id: userId,
-			full_name: nextFullName,
-			phone: nextPhone,
-			blood_type: nextBloodType,
-			allergies: nextAllergies,
-			medication: nextMedication
-		};
+	if (hasRoadIdColumnUpdates) {
 		const roadIdResult = await supabase
 			.from('road_id_profiles')
-			.upsert(roadIdPayload, { onConflict: 'user_id' })
+			.upsert({ user_id: userId, ...roadIdColumns }, { onConflict: 'user_id' })
 			.select('user_id,full_name,phone,blood_type,allergies,medication')
 			.single();
 		if (roadIdResult.error) throw roadIdResult.error;
 		savedRoadId = roadIdResult.data;
+	} else if (needsParentRoadIdRow) {
+		const initResult = await supabase
+			.from('road_id_profiles')
+			.upsert({ user_id: userId }, { onConflict: 'user_id', ignoreDuplicates: true })
+			.select('user_id,full_name,phone,blood_type,allergies,medication')
+			.single();
+		if (initResult.error) {
+			if (initResult.error.code === 'PGRST116') {
+				const existingRes = await supabase
+					.from('road_id_profiles')
+					.select('user_id,full_name,phone,blood_type,allergies,medication')
+					.eq('user_id', userId)
+					.maybeSingle();
+				if (existingRes.error) throw existingRes.error;
+				savedRoadId = existingRes.data ?? null;
+			} else {
+				throw initResult.error;
+			}
+		} else {
+			savedRoadId = initResult.data;
+		}
 	}
 
 	let savedContacts = sortEmergencyContacts(currentContacts ?? []);
-	if (safety?.hasContactsList) {
+	if (hasContactsList) {
 		const ownedById = new Map(
 			(currentContacts ?? [])
 				.filter((row) => row?.id !== null && row?.id !== undefined)
@@ -664,13 +796,23 @@ export async function syncVolunteerContactToProfile(
 
 	let updatedRoadId = currentRoadId;
 	if (shouldEnsureRoadId) {
+		const preservedRoadName = currentRoadId
+			? typeof currentRoadId.full_name === 'string'
+				? sanitizePublicRiderName(currentRoadId.full_name, MAX_NAME_LENGTH)
+				: sanitizePublicRiderName(nextFullName, MAX_NAME_LENGTH)
+			: sanitizePublicRiderName(nextFullName, MAX_NAME_LENGTH);
+		const preservedRoadPhone = currentRoadId
+			? typeof currentRoadId.phone === 'string'
+				? cleanText(currentRoadId.phone, MAX_PHONE_LENGTH)
+				: normalizedPhone
+			: normalizedPhone;
 		const roadIdRes = await supabase
 			.from('road_id_profiles')
 			.upsert(
 				{
 					user_id: userId,
-					full_name: nextFullName || cleanText(currentRoadId?.full_name, MAX_NAME_LENGTH),
-					phone: normalizedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH),
+					full_name: preservedRoadName,
+					phone: preservedRoadPhone,
 					blood_type: cleanText(currentRoadId?.blood_type, MAX_BLOOD_TYPE_LENGTH),
 					allergies: cleanText(currentRoadId?.allergies, MAX_MEDICAL_TEXT_LENGTH),
 					medication: formatMedicationList(currentRoadId?.medication)
@@ -730,15 +872,18 @@ export async function syncVolunteerContactToProfile(
 
 /**
  * Reconciles profiles, road_id_profiles, and emergency_contacts under RLS
- * during or after a bracelet claim without overwriting non-empty medical records.
+ * during or after a bracelet claim without overwriting non-empty medical records,
+ * custom responder overrides, or concurrent clears.
  * @param {any} userSupabase
  * @param {string} userId
  * @param {{
- *   preserveRoadIdIdentity?: boolean,
  *   checkWriteErrors?: boolean
  * }} [options]
  * @returns {Promise<
- *   | { ok: true, reconciled: ReturnType<typeof reconcileRiderSafetyData> }
+ *   | {
+ *       ok: true,
+ *       reconciled: ReturnType<typeof reconcileRiderSafetyData>
+ *     }
  *   | {
  *       ok: false,
  *       status: 500,
@@ -750,7 +895,7 @@ export async function syncVolunteerContactToProfile(
 async function reconcileClaimSafetyProfile(
 	userSupabase,
 	userId,
-	{ preserveRoadIdIdentity = false, checkWriteErrors = false } = {}
+	{ checkWriteErrors = false } = {}
 ) {
 	const [profileRes, safetyState] = await Promise.all([
 		userSupabase
@@ -773,39 +918,102 @@ async function reconcileClaimSafetyProfile(
 		emergencyContacts: contacts
 	});
 
-	const existingRoadName = cleanText(roadIdRow?.full_name, MAX_NAME_LENGTH);
-	const existingRoadPhone = cleanText(roadIdRow?.phone, MAX_PHONE_LENGTH);
-	const shouldUpsertRoadId = preserveRoadIdIdentity
-		? (!existingRoadName && Boolean(reconciled.full_name)) ||
-			(!existingRoadPhone && Boolean(reconciled.phone))
-		: true;
-
-	// Ensure road_id_profiles exists with reconciled identity and preserved medical fields
-	if (shouldUpsertRoadId) {
+	if (roadIdRow === null) {
+		// Insert initial road_id_profiles row with ON CONFLICT DO NOTHING so a concurrent
+		// clear or custom override inserted after our read is never overwritten.
 		const roadIdQuery = userSupabase.from('road_id_profiles').upsert(
 			{
 				user_id: userId,
-				full_name: preserveRoadIdIdentity
-					? existingRoadName || reconciled.full_name
-					: reconciled.full_name,
-				phone: preserveRoadIdIdentity ? existingRoadPhone || reconciled.phone : reconciled.phone,
+				full_name: reconciled.full_name || null,
+				phone: reconciled.phone || null,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
 			},
-			{ onConflict: 'user_id' }
+			{ onConflict: 'user_id', ignoreDuplicates: true }
 		);
 		const roadIdUpsert = checkWriteErrors
 			? await roadIdQuery.select('user_id').single()
 			: await roadIdQuery;
 
-		if (checkWriteErrors && roadIdUpsert?.error) {
+		if (checkWriteErrors && roadIdUpsert?.error && roadIdUpsert.error.code !== 'PGRST116') {
 			return {
 				ok: false,
 				status: 500,
 				reason: 'road_id_upsert_error',
 				error: 'Unable to prepare safety profile.'
 			};
+		}
+	} else {
+		// Atomically populate only unset (NULL) or email-valued fields using compare-and-swap
+		// predicates so concurrent clears ("") or custom edits are never overwritten.
+		const roadNameUnset = roadIdRow.full_name === null || roadIdRow.full_name === undefined;
+		const hasEmailRoadName =
+			typeof roadIdRow.full_name === 'string' && roadIdRow.full_name.includes('@');
+		const roadPhoneUnset = roadIdRow.phone === null || roadIdRow.phone === undefined;
+		const needsMedicationNormalization =
+			typeof roadIdRow.medication === 'string' && roadIdRow.medication !== reconciled.medication;
+
+		if (roadNameUnset && reconciled.full_name) {
+			const nameRes = await userSupabase
+				.from('road_id_profiles')
+				.update({ full_name: reconciled.full_name })
+				.eq('user_id', userId)
+				.is('full_name', null);
+			if (checkWriteErrors && nameRes?.error) {
+				return {
+					ok: false,
+					status: 500,
+					reason: 'road_id_upsert_error',
+					error: 'Unable to prepare safety profile.'
+				};
+			}
+		} else if (hasEmailRoadName) {
+			const scrubRes = await userSupabase
+				.from('road_id_profiles')
+				.update({ full_name: reconciled.full_name })
+				.eq('user_id', userId)
+				.eq('full_name', roadIdRow.full_name);
+			if (checkWriteErrors && scrubRes?.error) {
+				return {
+					ok: false,
+					status: 500,
+					reason: 'road_id_upsert_error',
+					error: 'Unable to prepare safety profile.'
+				};
+			}
+		}
+
+		if (roadPhoneUnset && reconciled.phone) {
+			const phoneRes = await userSupabase
+				.from('road_id_profiles')
+				.update({ phone: reconciled.phone })
+				.eq('user_id', userId)
+				.is('phone', null);
+			if (checkWriteErrors && phoneRes?.error) {
+				return {
+					ok: false,
+					status: 500,
+					reason: 'road_id_upsert_error',
+					error: 'Unable to prepare safety profile.'
+				};
+			}
+		}
+
+		if (needsMedicationNormalization) {
+			const medRes = await userSupabase
+				.from('road_id_profiles')
+				.update({ medication: reconciled.medication })
+				.eq('user_id', userId)
+				.eq('medication', roadIdRow.medication);
+			if (checkWriteErrors && medRes?.error) {
+				return {
+					ok: false,
+					status: 500,
+					reason: 'road_id_upsert_error',
+					error: 'Unable to prepare safety profile.'
+				};
+			}
 		}
 	}
 
@@ -832,10 +1040,10 @@ async function reconcileClaimSafetyProfile(
 		}
 	}
 
-	// Backfill blank profiles fields from existing road_id_profiles / emergency_contacts
+	// Backfill blank or email-derived profiles fields from existing road_id_profiles / emergency_contacts
 	/** @type {Record<string, any>} */
 	const profileBackfill = {};
-	if (!cleanText(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
+	if (!sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
 		profileBackfill.full_name = reconciled.full_name;
 	}
 	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone) {
@@ -861,10 +1069,18 @@ async function reconcileClaimSafetyProfile(
 }
 
 /**
- * Reconciles existing rider details under RLS and atomically claims an unclaimed
- * QR code on public.qr_codes without overwriting non-empty medical records.
+ * Atomically claims an unclaimed QR code on public.qr_codes via claim_road_id_code
+ * (preserving custom and intentional blank responder overrides inside PostgreSQL)
+ * and reconciles emergency contacts and blank account profile fields under RLS.
  */
-export async function claimBraceletForUser({ serviceSupabase, userSupabase, userId, code }) {
+export async function claimBraceletForUser({
+	serviceSupabase,
+	userSupabase,
+	userId,
+	code,
+	seedFullName = null,
+	seedPhone = null
+}) {
 	if (!isValidRoadIdCode(code)) {
 		return { ok: false, status: 400, reason: 'invalid_code', error: 'Invalid bracelet code.' };
 	}
@@ -877,52 +1093,36 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		};
 	}
 
-	let qrLookup = await serviceSupabase
-		.from('qr_codes')
-		.select('code,profile_id')
-		.eq('code', code)
-		.maybeSingle();
-	if (
-		!qrLookup.error &&
-		!qrLookup.data &&
-		isDigitalRoadIdCode(code) &&
-		code !== code.toLowerCase()
-	) {
-		qrLookup = await serviceSupabase
+	if (isDigitalRoadIdCode(code)) {
+		let qrLookup = await serviceSupabase
 			.from('qr_codes')
 			.select('code,profile_id')
-			.eq('code', code.toLowerCase())
+			.eq('code', code)
 			.maybeSingle();
-	}
-
-	if (qrLookup.error) {
-		return { ok: false, status: 500, reason: 'lookup_error', error: 'Unable to verify bracelet.' };
-	}
-	if (!qrLookup.data) {
-		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
-	}
-	if (isDigitalRoadIdCode(code) && qrLookup.data.profile_id !== userId) {
-		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
-	}
-	if (qrLookup.data.profile_id && qrLookup.data.profile_id !== userId) {
-		return {
-			ok: false,
-			status: 409,
-			reason: 'already_claimed',
-			error: 'This bracelet has already been claimed.'
-		};
-	}
-
-	const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
-		preserveRoadIdIdentity: false,
-		checkWriteErrors: true
-	});
-	if (!safetySync.ok) {
-		return safetySync;
-	}
-	const { reconciled } = safetySync;
-
-	if (qrLookup.data.profile_id === userId) {
+		if (!qrLookup.error && !qrLookup.data && code !== code.toLowerCase()) {
+			qrLookup = await serviceSupabase
+				.from('qr_codes')
+				.select('code,profile_id')
+				.eq('code', code.toLowerCase())
+				.maybeSingle();
+		}
+		if (qrLookup.error) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'lookup_error',
+				error: 'Unable to verify bracelet.'
+			};
+		}
+		if (!qrLookup.data || qrLookup.data.profile_id !== userId) {
+			return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
+		}
+		const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
+			checkWriteErrors: true
+		});
+		if (!safetySync.ok) {
+			return safetySync;
+		}
 		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
 	}
 
@@ -930,17 +1130,25 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 		const rpcRes = await serviceSupabase.rpc('claim_road_id_code', {
 			target_code: code,
 			claimant_user_id: userId,
-			seed_full_name: reconciled.full_name || null,
-			seed_phone: reconciled.phone || null
+			seed_full_name: sanitizePublicRiderName(seedFullName, MAX_NAME_LENGTH) || null,
+			seed_phone: cleanText(seedPhone, MAX_PHONE_LENGTH) || null
 		});
 		if (!rpcRes.error) {
 			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
 			const outcome = row?.status || '';
-			if (outcome === 'claimed') {
-				return { ok: true, code: row?.code || code, alreadyOwned: false };
-			}
-			if (outcome === 'already_owned') {
-				return { ok: true, code: row?.code || code, alreadyOwned: true };
+			if (outcome === 'claimed' || outcome === 'already_owned') {
+				try {
+					await reconcileClaimSafetyProfile(userSupabase, userId, {
+						checkWriteErrors: false
+					});
+				} catch (err) {
+					console.warn('Unable to reconcile rider safety data after bracelet claim:', err);
+				}
+				return {
+					ok: true,
+					code: row?.code || code,
+					alreadyOwned: outcome === 'already_owned'
+				};
 			}
 			if (outcome === 'conflict') {
 				return {
@@ -953,7 +1161,57 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 			if (outcome === 'not_found') {
 				return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
 			}
+			if (outcome === 'invalid') {
+				return { ok: false, status: 400, reason: 'invalid_code', error: 'Invalid bracelet code.' };
+			}
+			return {
+				ok: false,
+				status: 500,
+				reason: 'claim_error',
+				error: 'Unable to claim bracelet.'
+			};
 		}
+		const missingRpcFn = rpcRes.error?.code === 'PGRST202' || rpcRes.error?.code === '42883';
+		if (!missingRpcFn) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'claim_error',
+				error: 'Unable to claim bracelet.'
+			};
+		}
+	}
+
+	const qrLookup = await serviceSupabase
+		.from('qr_codes')
+		.select('code,profile_id')
+		.eq('code', code)
+		.maybeSingle();
+
+	if (qrLookup.error) {
+		return { ok: false, status: 500, reason: 'lookup_error', error: 'Unable to verify bracelet.' };
+	}
+	if (!qrLookup.data) {
+		return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
+	}
+	if (qrLookup.data.profile_id && qrLookup.data.profile_id !== userId) {
+		return {
+			ok: false,
+			status: 409,
+			reason: 'already_claimed',
+			error: 'This bracelet has already been claimed.'
+		};
+	}
+
+	const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
+		checkWriteErrors: true
+	});
+	if (!safetySync.ok) {
+		return safetySync;
+	}
+
+	if (qrLookup.data.profile_id === userId) {
+		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
 	}
 
 	const claimRes = await serviceSupabase
@@ -995,7 +1253,6 @@ export async function claimBraceletForUser({ serviceSupabase, userSupabase, user
 export async function reconcileAfterBraceletClaim(userSupabase, userId) {
 	if (!userSupabase || !userId) return;
 	await reconcileClaimSafetyProfile(userSupabase, userId, {
-		preserveRoadIdIdentity: true,
 		checkWriteErrors: false
 	});
 }

@@ -17,7 +17,9 @@
 	/** @type {any} */
 	const currentRideSlug = $derived(currentRide?.activity?.slug ?? null);
 	/** @type {any} */
-	const isWidgetFrame = $derived(pathname.startsWith('/ride/widget/frame'));
+	const isWidgetFrame = $derived(
+		pathname === '/ride/widget/frame' || pathname.startsWith('/ride/widget/frame/')
+	);
 	/** @type {any} */
 	const canManageCurrentRide = $derived(
 		Boolean(

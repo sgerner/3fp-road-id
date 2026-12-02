@@ -273,9 +273,15 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		const wrapperMode = resolveRootLayoutWrapperMode({ isMicrosite, pathname, hasError });
 		const rootMainCount = wrapperMode === 'standalone-main' || wrapperMode === 'app-shell' ? 1 : 0;
 		const childMicrositeLayoutMainCount = isMicrosite && !hasError ? 1 : 0;
+		const childWidgetFrameMainCount =
+			!isMicrosite &&
+			(pathname === '/ride/widget/frame' || pathname.startsWith('/ride/widget/frame/')) &&
+			!hasError
+				? 1
+				: 0;
 		return {
 			wrapperMode,
-			totalMainCount: rootMainCount + childMicrositeLayoutMainCount
+			totalMainCount: rootMainCount + childMicrositeLayoutMainCount + childWidgetFrameMainCount
 		};
 	};
 
@@ -312,7 +318,7 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 			pathname: '/ride/widget/frame',
 			hasError: false
 		}),
-		{ wrapperMode: 'standalone-main', totalMainCount: 1 }
+		{ wrapperMode: 'standalone-shell', totalMainCount: 1 }
 	);
 
 	assert.deepEqual(
@@ -336,6 +342,15 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 	assert.deepEqual(
 		countRenderedMainLandmarks({
 			isMicrosite: false,
+			pathname: '/ride/widget/framework',
+			hasError: false
+		}),
+		{ wrapperMode: 'app-shell', totalMainCount: 1 }
+	);
+
+	assert.deepEqual(
+		countRenderedMainLandmarks({
+			isMicrosite: false,
 			pathname: '/unknown/three/segments',
 			hasError: true
 		}),
@@ -347,6 +362,22 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		'utf8'
 	);
 	assert.equal(/<main\b/i.test(rootErrorSource), false);
+
+	const rootLayoutSource = readFileSync(
+		new URL('../../routes/+layout.svelte', import.meta.url),
+		'utf8'
+	);
+	assert.match(rootLayoutSource, /\{:else if layoutWrapperMode === 'standalone-shell'\}\s*<div\b/);
+
+	const widgetFrameSource = readFileSync(
+		new URL('../../routes/ride/widget/frame/+page.svelte', import.meta.url),
+		'utf8'
+	);
+	assert.equal((widgetFrameSource.match(/<main\b/g) ?? []).length, 1);
+	assert.match(
+		widgetFrameSource,
+		/<main\s+id="main-content"\s+tabindex=\{-1\}\s+class="widget-body">/
+	);
 });
 
 test('buildMicrositeRedirectLocation normalizes canonical slugs while preserving subroutes and query strings', () => {

@@ -17,6 +17,20 @@ export async function DELETE(event) {
 		return json({ error: 'Authentication required.' }, { status: 401 });
 	}
 
+	const queryTargets = event.url?.searchParams
+		? [
+				event.url.searchParams.get('user_id'),
+				event.url.searchParams.get('profile_id'),
+				event.url.searchParams.get('owner_user_id')
+			]
+		: [];
+	if (queryTargets.some((candidate) => candidate !== null && candidate !== user.id)) {
+		return json(
+			{ error: 'You can only unlink bracelet codes for your own profile.' },
+			{ status: 403 }
+		);
+	}
+
 	const userLimited = enforceRateLimit(event, {
 		name: 'road-id-unlink-user',
 		limit: 30,

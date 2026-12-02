@@ -258,6 +258,50 @@ begin
 		raise exception 'Unclaimed legacy wristband BAND_UNCLAIMED_T should retain null profile_id';
 	end if;
 
+	-- Verify #234 intentional blank ("") responder overrides and email-derived name scrubbing in issue_digital_road_id_code
+	delete from public.qr_codes where code = 'qr-456789abcdefghjk';
+	update public.road_id_profiles
+	set full_name = '', phone = ''
+	where user_id = rider_one;
+	select * into rec
+	from public.issue_digital_road_id_code(
+		'qr-789abcdefghjkmnp',
+		rider_one,
+		'Elena Seed',
+		'+14805550000'
+	);
+	if rec.status is distinct from 'issued' then
+		raise exception 'Expected blank-override digital issuance to succeed, got %', rec;
+	end if;
+	if (
+		select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>')
+		from public.road_id_profiles
+		where user_id = rider_one
+	) is distinct from '|' then
+		raise exception 'Expected intentional blank overrides to stay blank after issue_digital_road_id_code';
+	end if;
+
+	delete from public.qr_codes where code = 'qr-789abcdefghjkmnp';
+	update public.profiles set full_name = 'elena@example.test' where user_id = rider_one;
+	update public.road_id_profiles set full_name = 'legacy@example.test', phone = '  ' where user_id = rider_one;
+	select * into rec
+	from public.issue_digital_road_id_code(
+		'qr-89abcdefghjkmnpq',
+		rider_one,
+		'seed@example.test',
+		'+14805550000'
+	);
+	if rec.status is distinct from 'issued' then
+		raise exception 'Expected email-scrubbed digital issuance to succeed, got %', rec;
+	end if;
+	if (
+		select coalesce(full_name, '<NULL>') || '|' || coalesce(phone, '<NULL>')
+		from public.road_id_profiles
+		where user_id = rider_one
+	) is distinct from '|' then
+		raise exception 'Expected @-containing names and whitespace phone clears to resolve to empty strings';
+	end if;
+
 	-- Verify ON DELETE SET NULL behavior when an account is deleted
 	select * into rec from public.claim_road_id_code('BAND_ORPHAN_T', rider_deleted);
 	select * into rec from public.issue_digital_road_id_code('qr-6789abcdefghjkmn', rider_deleted);
