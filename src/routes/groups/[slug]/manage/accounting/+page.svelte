@@ -27,7 +27,7 @@
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
@@ -36,7 +36,10 @@
 	import ReconciliationWorkspace from '#lib/components/accounting/ReconciliationWorkspace.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
-	import { escapeHtml } from '#lib/markdown';
+	import {
+		printAccountingReport,
+		retainedActivityCents
+	} from '#lib/groups/accountingReportPrint.js';
 
 	let { data, form } = $props();
 	let activeTab = $state('overview');
@@ -462,16 +465,6 @@
 		} catch {
 			return String(code || 'USD').toUpperCase();
 		}
-	}
-
-	function retainedActivityCents(financialReport) {
-		return (
-			Number(financialReport?.totals?.equity_cents || 0) -
-			(financialReport?.equity ?? []).reduce(
-				(sum, account) => sum + Number(account.balance_cents || 0),
-				0
-			)
-		);
 	}
 
 	function formatDate(value) {
@@ -1262,306 +1255,25 @@
 		return `/api/groups/${encodeURIComponent(data.group?.slug)}/accounting/export/report.${format}?${params.toString()}`;
 	}
 
+	/** @type {(() => void) | null} */
+	let teardownReportPrint = null;
+
 	function printReport(type) {
-		const isPL = type === 'pl';
-		const reportTitle = isPL ? 'Profit & Loss Statement' : 'Balance Sheet';
-		const groupName = data.group?.name || 'Organization';
-		const periodStr =
-			report.from && report.to
-				? `${formatDate(report.from)} – ${formatDate(report.to)}`
-				: reportPeriodLabel;
-
-		let sectionsHtml = '';
-
-		if (isPL) {
-			const incomeRows =
-				report.income
-					.map(
-						(acc) => `
-				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
-					<td class="amount positive">${escapeHtml(formatCents(acc.period_balance_cents))}</td>
-				</tr>
-			`
-					)
-					.join('') || `<tr><td colspan="2" class="empty">No income recorded.</td></tr>`;
-
-			const expenseRows =
-				report.expenses
-					.map(
-						(acc) => `
-				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
-					<td class="amount negative">${escapeHtml(formatCents(acc.period_balance_cents))}</td>
-				</tr>
-			`
-					)
-					.join('') || `<tr><td colspan="2" class="empty">No expenses recorded.</td></tr>`;
-
-			sectionsHtml = `
-				<div class="section">
-					<div class="section-header">
-						<span>Money In</span>
-						<span class="total">${escapeHtml(formatCents(report.totals?.income_cents))}</span>
-					</div>
-					<table>
-						<tbody>
-							${incomeRows}
-						</tbody>
-					</table>
-				</div>
-
-				<div class="section">
-					<div class="section-header">
-						<span>Money Out</span>
-						<span class="total">${escapeHtml(formatCents(report.totals?.expense_cents))}</span>
-					</div>
-					<table>
-						<tbody>
-							${expenseRows}
-						</tbody>
-					</table>
-				</div>
-
-				<div class="grand-total-row">
-					<span>Net Activity</span>
-					<span class="${(report.totals?.net_cents ?? 0) >= 0 ? 'positive' : 'negative'}">
-						${escapeHtml(formatCents(report.totals?.net_cents))}
-					</span>
-				</div>
-			`;
-		} else {
-			const assetRows =
-				report.assets
-					.map(
-						(acc) => `
-				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
-					<td class="amount">${escapeHtml(formatCents(acc.balance_cents))}</td>
-				</tr>
-			`
-					)
-					.join('') || `<tr><td colspan="2" class="empty">No assets recorded.</td></tr>`;
-
-			const liabilityRows =
-				report.liabilities
-					.map(
-						(acc) => `
-				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
-					<td class="amount negative">${escapeHtml(formatCents(acc.balance_cents))}</td>
-				</tr>
-			`
-					)
-					.join('') || `<tr><td colspan="2" class="empty">No liabilities recorded.</td></tr>`;
-
-			const equityRows =
-				report.equity
-					.map(
-						(acc) => `
-				<tr>
-					<td class="code-name">${escapeHtml(acc.code)} &middot; ${escapeHtml(acc.name)}</td>
-					<td class="amount">${escapeHtml(formatCents(acc.balance_cents))}</td>
-				</tr>
-			`
-					)
-					.join('') || `<tr><td colspan="2" class="empty">No equity accounts recorded.</td></tr>`;
-
-			const retainedActivity = retainedActivityCents(report);
-
-			const netPosition =
-				(report.totals?.assets_cents || 0) - (report.totals?.liabilities_cents || 0);
-
-			sectionsHtml = `
-				<div class="section">
-					<div class="section-header">
-						<span>What We Have (Assets)</span>
-						<span class="total">${escapeHtml(formatCents(report.totals?.assets_cents))}</span>
-					</div>
-					<table>
-						<tbody>
-							${assetRows}
-						</tbody>
-					</table>
-				</div>
-
-				<div class="section">
-					<div class="section-header">
-						<span>What We Owe (Liabilities)</span>
-						<span class="total">${escapeHtml(formatCents(report.totals?.liabilities_cents))}</span>
-					</div>
-					<table>
-						<tbody>
-							${liabilityRows}
-						</tbody>
-					</table>
-				</div>
-
-				<div class="section">
-					<div class="section-header">
-						<span>Equity</span>
-						<span class="total">${escapeHtml(formatCents(report.totals?.equity_cents))}</span>
-					</div>
-					<table>
-						<tbody>
-							${equityRows}
-							${retainedActivity !== 0 ? `<tr><td class="code-name">Retained activity</td><td class="amount">${escapeHtml(formatCents(retainedActivity))}</td></tr>` : ''}
-						</tbody>
-					</table>
-				</div>
-
-				<div class="grand-total-row">
-					<span>Net Position</span>
-					<span class="${netPosition >= 0 ? 'positive' : 'negative'}">
-						${escapeHtml(formatCents(netPosition))}
-					</span>
-				</div>
-			`;
-		}
-
-		const html = `
-			<!DOCTYPE html>
-			<html lang="en">
-			<head>
-				<meta charset="UTF-8">
-				<title>${escapeHtml(groupName)} - ${escapeHtml(reportTitle)}</title>
-				<style>
-					@page {
-						size: letter;
-						margin: 1in;
-					}
-					body {
-						font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-						color: #1e293b;
-						margin: 0;
-						padding: 40px;
-						line-height: 1.5;
-					}
-					.header {
-						border-bottom: 2px solid #e2e8f0;
-						padding-bottom: 20px;
-						margin-bottom: 30px;
-					}
-					.org-name {
-						font-size: 14px;
-						font-weight: 600;
-						text-transform: uppercase;
-						letter-spacing: 0.1em;
-						color: #64748b;
-						margin-bottom: 4px;
-					}
-					.report-title {
-						font-size: 28px;
-						font-weight: 800;
-						color: #0f172a;
-						margin: 0 0 8px 0;
-					}
-					.period {
-						font-size: 14px;
-						color: #475569;
-						font-weight: 500;
-					}
-					.section {
-						margin-bottom: 30px;
-						page-break-inside: avoid;
-					}
-					.section-header {
-						display: flex;
-						justify-content: space-between;
-						align-items: baseline;
-						border-bottom: 1.5px solid #cbd5e1;
-						padding-bottom: 6px;
-						margin-bottom: 10px;
-						font-weight: 700;
-						font-size: 15px;
-						color: #334155;
-						text-transform: uppercase;
-						letter-spacing: 0.05em;
-					}
-					.section-header .total {
-						font-size: 16px;
-						font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-					}
-					table {
-						width: 100%;
-						border-collapse: collapse;
-					}
-					td {
-						padding: 8px 0;
-						border-bottom: 1px dashed #e2e8f0;
-						font-size: 14px;
-					}
-					tr:last-child td {
-						border-bottom: none;
-					}
-					.code-name {
-						color: #475569;
-					}
-					.amount {
-						text-align: right;
-						font-weight: 500;
-						font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-					}
-					.empty {
-						color: #94a3b8;
-						font-style: italic;
-						padding: 12px 0;
-					}
-					.positive {
-						color: #15803d;
-					}
-					.negative {
-						color: #b91c1c;
-					}
-					.grand-total-row {
-						display: flex;
-						justify-content: space-between;
-						align-items: center;
-						border-top: 2.5px double #cbd5e1;
-						border-bottom: 2.5px double #cbd5e1;
-						padding: 12px 0;
-						margin-top: 40px;
-						font-weight: 800;
-						font-size: 18px;
-						color: #0f172a;
-						page-break-inside: avoid;
-					}
-					.grand-total-row span:last-child {
-						font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-					}
-					@media print {
-						body {
-							padding: 0;
-							font-size: 12pt;
-						}
-					}
-				</style>
-			</head>
-			<body>
-				<div class="container">
-					<div class="header">
-						<div class="org-name">${escapeHtml(groupName)}</div>
-						<h1 class="report-title">${escapeHtml(reportTitle)}</h1>
-						<div class="period">${escapeHtml(reportPeriodLabel)} &middot; ${escapeHtml(periodStr)}</div>
-					</div>
-
-					${sectionsHtml}
-				</div>
-				<script>
-					window.onload = function() {
-						window.print();
-					};
-				</scr${'ipt'}>
-			</body>
-			</html>
-		`;
-
-		const printWindow = window.open('', '_blank');
-		if (printWindow) {
-			printWindow.document.write(html);
-			printWindow.document.close();
-		}
+		teardownReportPrint = printAccountingReport({
+			type,
+			report,
+			groupName: data.group?.name || 'Organization',
+			reportPeriodLabel,
+			currency,
+			formatCents,
+			formatDate
+		});
 	}
+
+	onDestroy(() => {
+		teardownReportPrint?.();
+		teardownReportPrint = null;
+	});
 
 	async function applyReportFilters(nextPeriod = reportPeriodKey) {
 		if (typeof window === 'undefined') return;
