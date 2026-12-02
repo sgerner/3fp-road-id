@@ -26,7 +26,8 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 		profiles: structuredClone(initialTables.profiles ?? []),
 		road_id_profiles: structuredClone(initialTables.road_id_profiles ?? []),
 		emergency_contacts: structuredClone(initialTables.emergency_contacts ?? []),
-		qr_codes: structuredClone(initialTables.qr_codes ?? [])
+		qr_codes: structuredClone(initialTables.qr_codes ?? []),
+		sms_subscriptions: structuredClone(initialTables.sms_subscriptions ?? [])
 	};
 	let nextContactId =
 		state.emergency_contacts.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0) + 1;
@@ -273,104 +274,305 @@ function createMockSupabase(initialTables = {}, { enableClaimRpc = false } = {})
 			};
 			return builder;
 		},
-		...(enableClaimRpc
-			? {
-					async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
-						operations.push({ table: fn, action: 'rpc' });
-						if (fn === 'unlink_road_id_code') {
-							const unlinkCode = String(args.target_code ?? '').trim();
-							const ownerId = args.owner_user_id;
-							const ownedQr = state.qr_codes.find(
-								(q) => q.code === unlinkCode && q.profile_id === ownerId
-							);
-							if (!ownedQr) {
-								return { data: false, error: null };
-							}
-							ownedQr.profile_id = null;
-							return { data: true, error: null };
-						}
-						if (fn !== 'claim_road_id_code') {
-							return { data: null, error: { message: `Unknown RPC ${fn}` } };
-						}
-						const targetCode = String(args.target_code ?? '').trim();
-						const claimantId = args.claimant_user_id;
-						if (!claimantId || !/^[A-Za-z0-9_-]{4,64}$/.test(targetCode)) {
-							return {
-								data: [{ status: 'invalid', code: targetCode, profile_id: null }],
-								error: null
-							};
-						}
-						const qrRow = state.qr_codes.find((q) => q.code === targetCode);
-						if (!qrRow) {
-							return {
-								data: [{ status: 'not_found', code: targetCode, profile_id: null }],
-								error: null
-							};
-						}
-						if (qrRow.profile_id && qrRow.profile_id !== claimantId) {
-							return {
-								data: [{ status: 'conflict', code: qrRow.code, profile_id: null }],
-								error: null
-							};
-						}
-						const acct = state.profiles.find((p) => p.user_id === claimantId) ?? null;
-						const nonBlank = (/** @type {any} */ v) => {
-							const t = String(v ?? '').trim();
-							return t ? t : null;
-						};
-						const nonEmailNonBlank = (/** @type {any} */ v) => {
-							const t = nonBlank(v);
-							return t && !t.includes('@') ? t : null;
-						};
-						const seedName =
-							nonEmailNonBlank(args.seed_full_name) ?? nonEmailNonBlank(acct?.full_name);
-						const seedPhone = nonBlank(args.seed_phone) ?? nonBlank(acct?.phone);
-						const existingIdx = state.road_id_profiles.findIndex((rp) => rp.user_id === claimantId);
-						if (existingIdx >= 0) {
-							const cur = state.road_id_profiles[existingIdx];
-							const nextFullName =
-								cur.full_name === null || cur.full_name === undefined
-									? seedName
-									: String(cur.full_name).includes('@')
-										? (seedName ?? '')
-										: String(cur.full_name).trim() === ''
-											? ''
-											: cur.full_name;
-							const nextPhone =
-								cur.phone === null || cur.phone === undefined
-									? seedPhone
-									: String(cur.phone).trim() === ''
+		async rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+			if (fn === 'save_unified_profile_workspace') {
+				operations.push({ table: fn, action: 'rpc' });
+				const userId = args.p_user_id ?? args.target_user_id;
+				const rawPayload = args.p_payload ?? args.payload;
+				const payload = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
+				const profileInput = payload.profile ?? {};
+				const safetyInput = payload.safety ?? {};
+
+				const cleanNonEmailName = (/** @type {any} */ val) => {
+					const trimmed = String(val ?? '').trim();
+					return trimmed && !trimmed.includes('@') ? trimmed : '';
+				};
+
+				const currentProfileIdx = state.profiles.findIndex((p) => p.user_id === userId);
+				const currentProfile =
+					currentProfileIdx >= 0 ? { ...state.profiles[currentProfileIdx] } : null;
+				const currentRoadIdIdx = state.road_id_profiles.findIndex((r) => r.user_id === userId);
+				const currentRoadId =
+					currentRoadIdIdx >= 0 ? { ...state.road_id_profiles[currentRoadIdIdx] } : null;
+
+				const effectiveName = cleanNonEmailName(safetyInput.effective_name);
+				const hasBlood =
+					typeof safetyInput.has_blood_type === 'boolean'
+						? safetyInput.has_blood_type
+						: Boolean(safetyInput.has_medical_fields);
+				const hasAllergies =
+					typeof safetyInput.has_allergies === 'boolean'
+						? safetyInput.has_allergies
+						: Boolean(safetyInput.has_medical_fields);
+				const hasMedication =
+					typeof safetyInput.has_medication === 'boolean'
+						? safetyInput.has_medication
+						: Boolean(safetyInput.has_medical_fields);
+
+				const nextRoadName = safetyInput.has_emergency_name
+					? cleanNonEmailName(safetyInput.emergency_full_name)
+					: safetyInput.clear_emergency_name
+						? null
+						: currentRoadId
+							? currentRoadId.full_name === null || currentRoadId.full_name === undefined
+								? null
+								: String(currentRoadId.full_name).includes('@')
+									? effectiveName
+									: String(currentRoadId.full_name).trim() === ''
 										? ''
-										: cur.phone;
-							state.road_id_profiles[existingIdx] = {
-								...cur,
-								full_name: nextFullName,
-								phone: nextPhone
+										: String(currentRoadId.full_name).trim()
+							: null;
+
+				const nextRoadPhone = safetyInput.has_emergency_phone
+					? String(safetyInput.emergency_phone ?? '').trim()
+					: safetyInput.clear_emergency_phone
+						? null
+						: currentRoadId
+							? currentRoadId.phone === null || currentRoadId.phone === undefined
+								? null
+								: String(currentRoadId.phone).trim() === ''
+									? ''
+									: String(currentRoadId.phone).trim()
+							: null;
+
+				const nextBloodType = hasBlood
+					? String(safetyInput.blood_type ?? '').trim()
+					: (currentRoadId?.blood_type ?? null);
+				const nextAllergies = hasAllergies
+					? String(safetyInput.allergies ?? '').trim()
+					: (currentRoadId?.allergies ?? null);
+				const nextMedication = hasMedication
+					? String(safetyInput.medication ?? '').trim()
+					: (currentRoadId?.medication ?? null);
+
+				const shouldWriteRoadId =
+					Boolean(currentRoadId) ||
+					Boolean(safetyInput.has_emergency_name) ||
+					Boolean(safetyInput.clear_emergency_name) ||
+					Boolean(safetyInput.has_emergency_phone) ||
+					Boolean(safetyInput.clear_emergency_phone) ||
+					hasBlood ||
+					hasAllergies ||
+					hasMedication ||
+					Boolean(safetyInput.has_contacts_list);
+
+				let savedRoadId = currentRoadId ? { ...currentRoadId } : null;
+				if (shouldWriteRoadId) {
+					savedRoadId = {
+						user_id: userId,
+						full_name: nextRoadName,
+						phone: nextRoadPhone,
+						blood_type: nextBloodType,
+						allergies: nextAllergies,
+						medication: nextMedication
+					};
+					if (currentRoadIdIdx >= 0) state.road_id_profiles[currentRoadIdIdx] = savedRoadId;
+					else state.road_id_profiles.push(savedRoadId);
+				}
+
+				if (safetyInput.has_contacts_list) {
+					const submitted = Array.isArray(safetyInput.emergency_contacts)
+						? safetyInput.emergency_contacts
+						: [];
+					const ownedIds = new Set(
+						state.emergency_contacts.filter((r) => r.profile_id === userId).map((r) => String(r.id))
+					);
+					const retainedIds = new Set(
+						submitted
+							.filter(
+								(item) =>
+									item?.id !== null && item?.id !== undefined && ownedIds.has(String(item.id))
+							)
+							.map((item) => String(item.id))
+					);
+					state.emergency_contacts = state.emergency_contacts.filter(
+						(r) => r.profile_id !== userId || retainedIds.has(String(r.id))
+					);
+					for (const item of submitted) {
+						const idKey = item?.id !== null && item?.id !== undefined ? String(item.id) : null;
+						const existingContactIdx = idKey
+							? state.emergency_contacts.findIndex(
+									(r) => r.profile_id === userId && String(r.id) === idKey
+								)
+							: -1;
+						if (existingContactIdx >= 0) {
+							state.emergency_contacts[existingContactIdx] = {
+								...state.emergency_contacts[existingContactIdx],
+								contact_name: item.contact_name,
+								contact_phone: item.contact_phone,
+								contact_relationship: item.contact_relationship
 							};
 						} else {
-							state.road_id_profiles.push({
-								user_id: claimantId,
-								full_name: seedName,
-								phone: seedPhone,
-								blood_type: null,
-								allergies: null,
-								medication: null
+							state.emergency_contacts.push({
+								id: nextContactId++,
+								profile_id: userId,
+								contact_name: item.contact_name,
+								contact_phone: item.contact_phone,
+								contact_relationship: item.contact_relationship
 							});
 						}
-						if (qrRow.profile_id === claimantId) {
-							return {
-								data: [{ status: 'already_owned', code: qrRow.code, profile_id: claimantId }],
-								error: null
-							};
-						}
-						qrRow.profile_id = claimantId;
-						return {
-							data: [{ status: 'claimed', code: qrRow.code, profile_id: claimantId }],
-							error: null
-						};
 					}
 				}
-			: {})
+
+				const savedContacts = state.emergency_contacts
+					.filter((r) => r.profile_id === userId)
+					.sort((a, b) => Number(a.id) - Number(b.id))
+					.map((r) => ({ ...r }));
+				const primaryContact = savedContacts[0] ?? null;
+
+				const baseMeta =
+					currentProfile?.metadata && typeof currentProfile.metadata === 'object'
+						? { ...currentProfile.metadata }
+						: {};
+				if (Object.prototype.hasOwnProperty.call(profileInput, 'recommendation_context')) {
+					baseMeta.recommendation_context = profileInput.recommendation_context;
+				}
+				const hasFullNameKey = Object.prototype.hasOwnProperty.call(profileInput, 'full_name');
+				const hasAvatarKey = Object.prototype.hasOwnProperty.call(profileInput, 'avatar_url');
+				const hasBioKey = Object.prototype.hasOwnProperty.call(profileInput, 'bio');
+				const nextProfile = {
+					id: currentProfile?.id ?? nextContactId++,
+					user_id: userId,
+					full_name: hasFullNameKey
+						? cleanNonEmailName(profileInput.full_name) || null
+						: (currentProfile?.full_name ?? null),
+					avatar_url: hasAvatarKey
+						? (profileInput.avatar_url ?? null)
+						: (currentProfile?.avatar_url ?? null),
+					bio: hasBioKey ? (profileInput.bio ?? null) : (currentProfile?.bio ?? null),
+					email: currentProfile?.email ?? null,
+					phone: profileInput.has_phone_input
+						? (profileInput.phone ?? null)
+						: (currentProfile?.phone ?? null),
+					emergency_contact_name: safetyInput.has_contacts_list
+						? (primaryContact?.contact_name ?? null)
+						: (currentProfile?.emergency_contact_name ?? null),
+					emergency_contact_phone: safetyInput.has_contacts_list
+						? (primaryContact?.contact_phone ?? null)
+						: (currentProfile?.emergency_contact_phone ?? null),
+					admin: currentProfile?.admin === true,
+					metadata: baseMeta
+				};
+				if (currentProfileIdx >= 0) state.profiles[currentProfileIdx] = nextProfile;
+				else state.profiles.push(nextProfile);
+
+				const linkedCodes = state.qr_codes
+					.filter((q) => q.profile_id === userId)
+					.map((q) => ({ code: q.code, created_at: q.created_at ?? null }));
+
+				return {
+					data: {
+						profile: { ...nextProfile },
+						road_id_profile: savedRoadId ? { ...savedRoadId } : null,
+						emergency_contacts: savedContacts,
+						linked_codes: linkedCodes,
+						sms_subscription: null,
+						has_sms_subscription: false,
+						welcome_queued: false
+					},
+					error: null
+				};
+			}
+
+			if (!enableClaimRpc) {
+				return {
+					data: null,
+					error: { code: 'PGRST202', message: `Function ${fn} not available` }
+				};
+			}
+
+			operations.push({ table: fn, action: 'rpc' });
+			if (fn === 'unlink_road_id_code') {
+				const unlinkCode = String(args.target_code ?? '').trim();
+				const ownerId = args.owner_user_id;
+				const ownedQr = state.qr_codes.find(
+					(q) => q.code === unlinkCode && q.profile_id === ownerId
+				);
+				if (!ownedQr) {
+					return { data: false, error: null };
+				}
+				ownedQr.profile_id = null;
+				return { data: true, error: null };
+			}
+			if (fn !== 'claim_road_id_code') {
+				return { data: null, error: { message: `Unknown RPC ${fn}` } };
+			}
+			const targetCode = String(args.target_code ?? '').trim();
+			const claimantId = args.claimant_user_id;
+			if (!claimantId || !/^[A-Za-z0-9_-]{4,64}$/.test(targetCode)) {
+				return {
+					data: [{ status: 'invalid', code: targetCode, profile_id: null }],
+					error: null
+				};
+			}
+			const qrRow = state.qr_codes.find((q) => q.code === targetCode);
+			if (!qrRow) {
+				return {
+					data: [{ status: 'not_found', code: targetCode, profile_id: null }],
+					error: null
+				};
+			}
+			if (qrRow.profile_id && qrRow.profile_id !== claimantId) {
+				return {
+					data: [{ status: 'conflict', code: qrRow.code, profile_id: null }],
+					error: null
+				};
+			}
+			const acct = state.profiles.find((p) => p.user_id === claimantId) ?? null;
+			const nonBlank = (/** @type {any} */ v) => {
+				const t = String(v ?? '').trim();
+				return t ? t : null;
+			};
+			const nonEmailNonBlank = (/** @type {any} */ v) => {
+				const t = nonBlank(v);
+				return t && !t.includes('@') ? t : null;
+			};
+			const seedName = nonEmailNonBlank(args.seed_full_name) ?? nonEmailNonBlank(acct?.full_name);
+			const seedPhone = nonBlank(args.seed_phone) ?? nonBlank(acct?.phone);
+			const existingIdx = state.road_id_profiles.findIndex((rp) => rp.user_id === claimantId);
+			if (existingIdx >= 0) {
+				const cur = state.road_id_profiles[existingIdx];
+				const nextFullName =
+					cur.full_name === null || cur.full_name === undefined
+						? seedName
+						: String(cur.full_name).includes('@')
+							? (seedName ?? '')
+							: String(cur.full_name).trim() === ''
+								? ''
+								: cur.full_name;
+				const nextPhone =
+					cur.phone === null || cur.phone === undefined
+						? seedPhone
+						: String(cur.phone).trim() === ''
+							? ''
+							: cur.phone;
+				state.road_id_profiles[existingIdx] = {
+					...cur,
+					full_name: nextFullName,
+					phone: nextPhone
+				};
+			} else {
+				state.road_id_profiles.push({
+					user_id: claimantId,
+					full_name: seedName,
+					phone: seedPhone,
+					blood_type: null,
+					allergies: null,
+					medication: null
+				});
+			}
+			if (qrRow.profile_id === claimantId) {
+				return {
+					data: [{ status: 'already_owned', code: qrRow.code, profile_id: claimantId }],
+					error: null
+				};
+			}
+			qrRow.profile_id = claimantId;
+			return {
+				data: [{ status: 'claimed', code: qrRow.code, profile_id: claimantId }],
+				error: null
+			};
+		}
 	};
 }
 
@@ -1666,6 +1868,12 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 			if (specifier.startsWith('virtual:roadid-test-')) {
 				return { url: specifier, shortCircuit: true };
 			}
+			if (specifier === '$app/env/private' || specifier === '$app/env/public') {
+				return {
+					shortCircuit: true,
+					url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon";'
+				};
+			}
 			if (
 				context.parentURL?.includes('/src/routes/api/v1/') &&
 				specifier === '#lib/server/session'
@@ -1691,7 +1899,8 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 				return { url: 'virtual:roadid-test-profile-sms', shortCircuit: true };
 			}
 			if (
-				context.parentURL?.includes('/src/routes/api/profile/') &&
+				(context.parentURL?.includes('/src/routes/api/profile/') ||
+					context.parentURL?.includes('/src/lib/server/profileSave.js')) &&
 				specifier === '#lib/server/geocoding'
 			) {
 				return { url: 'virtual:roadid-test-profile-geocoding', shortCircuit: true };
@@ -1739,7 +1948,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 				return {
 					format: 'module',
 					shortCircuit: true,
-					source: `export function getSmsServiceClient() { return null; }
+					source: `export function getSmsServiceClient() { return globalThis.__roadIdRouteTestCtx.currentDb; }
 					export async function hasSmsInboxAccess() { return false; }`
 				};
 			}
@@ -2753,7 +2962,7 @@ test('validateDialablePhoneInput and /api/v1 Road ID & contact endpoints return 
 			return builder;
 		}
 	};
-	routeCtx.currentDb = fallbackNoRpcRaceDb;
+	routeCtx.currentDb = /** @type {any} */ (fallbackNoRpcRaceDb);
 	routeCtx.session = raceSession;
 
 	const fallbackRaceRes = await codeClaimRoute.POST({

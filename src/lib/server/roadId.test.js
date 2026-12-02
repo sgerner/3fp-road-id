@@ -38,6 +38,23 @@ import {
 	normalizeRoadIdProfile,
 	splitCommaItems
 } from '#lib/utils/roadId.js';
+import {
+	NONE_KNOWN_LABEL,
+	addCustomMedicalItems,
+	cloneProfileWorkspaceDraft,
+	computeProfileReadiness,
+	inspectContactDraft,
+	partitionPresetAndCustomItems,
+	reconcileProfileSaveResponse,
+	removeMedicalItem,
+	resolveEmergencyIdentityState,
+	sanitizeAccountDisplayName,
+	serializeProfileWorkspaceDraft,
+	shouldEnableSeparateSmsPhone,
+	toggleMedicalNoneKnown,
+	toggleMedicalPreset,
+	validateUnifiedProfileForm
+} from '../utils/profileWorkspace.js';
 
 const readSource = (relativePath) =>
 	fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
@@ -1304,18 +1321,12 @@ test('/profile restores vector QR print sheets, syncs workspace tabs, unifies sa
 
 	assert.doesNotMatch(profilePage, /saveEmergencyProfile/);
 	assert.doesNotMatch(profilePage, /\/api\/v1\/road-id-profile['"`]/);
+	assert.doesNotMatch(profilePage, /\/api\/sms\/preferences['"`]/);
 	assert.match(profilePage, /<form[\s\S]*?onsubmit=\{saveProfile\}/);
-	assert.match(profilePage, /const shouldSaveSms =/);
-	assert.match(
-		profilePage,
-		/emergencyNameOverridden =\s*emergencyNameOverridden \|\|\s*Boolean\(nextRoadName\)/
-	);
-	assert.match(
-		profilePage,
-		/emergencyPhoneOverridden =\s*emergencyPhoneOverridden \|\|\s*Boolean\(String\(payload\.roadIdProfile\.phone \?\? ''\)\.trim\(\)\)/
-	);
+	assert.match(profilePage, /resolveEmergencyIdentityState\(/);
+	assert.match(profilePage, /reconcileProfileSaveResponse\(/);
 	const saveButtonLabels = [...profilePage.matchAll(/\{saving \? 'Saving…' : 'Save changes'\}/g)];
-	assert.equal(saveButtonLabels.length, 3);
+	assert.equal(saveButtonLabels.length, 1);
 	assert.doesNotMatch(profilePage, /Save profile & SMS|Save Emergency ID/);
 
 	assert.match(profileStyle, /\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*1\.75rem;/);
@@ -1927,9 +1938,9 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			saveError,
 			saveSuccess,
 			contactError,
-			contactSuccess,
 			claimError,
-			claimSuccess
+			claimSuccess,
+			hasUnsavedChanges
 		}),
 		setFields: (patch) => {
 			if ('fullName' in patch) fullName = patch.fullName;
@@ -1942,11 +1953,11 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			if ('newContact' in patch) newContact = patch.newContact;
 		},
 		saveProfile,
+		handleStageNewContact,
+		handleRemoveStagedContact,
 		handleIssueDigitalCode,
 		handleClaimBracelet,
-		handleUnlinkBracelet,
-		handleSaveExistingContact,
-		handleDeleteContact
+		handleUnlinkBracelet
 	};`;
 
 	const sandbox = vm.createContext({
@@ -1990,6 +2001,21 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		isDigitalRoadIdCode,
 		normalizeMedicationItem,
 		splitCommaItems,
+		NONE_KNOWN_LABEL,
+		addCustomMedicalItems,
+		cloneProfileWorkspaceDraft,
+		computeProfileReadiness,
+		inspectContactDraft,
+		partitionPresetAndCustomItems,
+		reconcileProfileSaveResponse,
+		removeMedicalItem,
+		resolveEmergencyIdentityState,
+		sanitizeAccountDisplayName,
+		serializeProfileWorkspaceDraft,
+		shouldEnableSeparateSmsPhone,
+		toggleMedicalNoneKnown,
+		toggleMedicalPreset,
+		validateUnifiedProfileForm,
 		IconUsers: {},
 		IconBike: {},
 		IconHandHeart: {},
@@ -2072,7 +2098,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(initialMagicState.completionScore, 0);
 
 	magicHarness.api.setFields({ fullName: 'Maya Chen' });
-	assert.equal(magicHarness.api.getState().completionScore, 17);
+	assert.equal(magicHarness.api.getState().completionScore, 11);
 
 	// 1b. Named account without an existing road_id_profiles row starts with emergencyNameOverridden === false
 	const unsetRoadHarness = createProfilePageHarness(
@@ -2165,8 +2191,11 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 						},
 						roadIdProfile: {
 							user_id: 'user-edit',
-							full_name: parsed.safety.full_name,
-							phone: parsed.safety.phone,
+							full_name:
+								parsed.safety && 'full_name' in parsed.safety ? parsed.safety.full_name : null,
+							phone: parsed.safety && 'phone' in parsed.safety ? parsed.safety.phone : null,
+							has_explicit_name: Boolean(parsed.safety && 'full_name' in parsed.safety),
+							has_explicit_phone: Boolean(parsed.safety && 'phone' in parsed.safety),
 							blood_type: parsed.safety.blood_type,
 							allergies: parsed.safety.allergies,
 							medication: parsed.safety.medication
@@ -2190,26 +2219,15 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 		newContact: { contact_name: 'Partial Contact', contact_phone: '', contact_relationship: '' }
 	});
 	await editHarness.api.saveProfile();
-	assert.match(editHarness.api.getState().saveError, /name and phone/i);
+	assert.match(editHarness.api.getState().saveError, /phone number/i);
 	assert.equal(requests.length, 0);
 
-	// Clearing all fields on inline row #88 and clicking Save Contact issues DELETE + PATCH sync
-	const contactsBeforeInlineDelete = editHarness.api.getState().emergencyContacts;
-	contactsBeforeInlineDelete[1] = {
-		id: 88,
-		contact_name: '',
-		contact_phone: '',
-		contact_relationship: ''
-	};
+	// Removing staged row #88 stages deletion locally until unified Save changes commits
 	editHarness.api.setFields({
-		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' },
-		emergencyContacts: contactsBeforeInlineDelete
+		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' }
 	});
-	await editHarness.api.handleSaveExistingContact(contactsBeforeInlineDelete[1], 1);
-	assert.deepEqual(
-		requests.map((r) => `${r.method} ${r.url}`),
-		['DELETE /api/v1/emergency-contacts/88', 'PATCH /api/profile']
-	);
+	editHarness.api.handleRemoveStagedContact(1);
+	assert.equal(requests.length, 0);
 	assert.equal(editHarness.api.getState().emergencyContacts.length, 1);
 
 	// Clear remaining contact #77 inline, clear Emergency ID overrides to "", and submit unified saveProfile
@@ -2279,10 +2297,11 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 				},
 				roadIdProfile: {
 					user_id: 'user-ws',
-					full_name: '',
-					phone: '',
-					has_explicit_name: true,
-					has_explicit_phone: true,
+					full_name:
+						parsed?.safety && 'full_name' in parsed.safety ? parsed.safety.full_name : null,
+					phone: parsed?.safety && 'phone' in parsed.safety ? parsed.safety.phone : null,
+					has_explicit_name: Boolean(parsed?.safety && 'full_name' in parsed.safety),
+					has_explicit_phone: Boolean(parsed?.safety && 'phone' in parsed.safety),
 					blood_type: 'A+',
 					allergies: '',
 					medication: ''
@@ -2445,6 +2464,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	//    blank ("") responder overrides + scrubs @-containing names when digitalIssuanceAvailable is true
 	/** @type {{ method: string, url: string, body: any }[]} */
 	const issueRequests = [];
+	const profileSaveRequests = [];
 	const issueHarness = createProfilePageHarness(
 		{
 			currentUser: {
@@ -2471,8 +2491,67 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 		},
 		async (url, options = {}) => {
 			const method = options.method || 'GET';
-			const parsed = options.body ? JSON.parse(String(options.body)) : null;
-			issueRequests.push({ method, url: String(url), body: parsed });
+			const request = {
+				method,
+				url: String(url),
+				body: options.body ? JSON.parse(String(options.body)) : null
+			};
+			if (request.url === '/api/profile' && method === 'PUT') {
+				profileSaveRequests.push(request);
+				return new Response(
+					JSON.stringify({
+						profile: {
+							full_name: 'Maya Draft',
+							phone: '+16025550199',
+							avatar_url: '',
+							bio: ''
+						},
+						roadIdProfile: {
+							user_id: 'user-issue-blank',
+							full_name: '',
+							phone: '',
+							has_explicit_name: true,
+							has_explicit_phone: true,
+							blood_type: 'O+',
+							allergies: '',
+							medication: ''
+						},
+						safetyProfile: { blood_type: 'O+', allergies: '', medication: '' },
+						emergencyContacts: [
+							{
+								id: 101,
+								contact_name: 'Draft Contact',
+								contact_phone: '+16025550102',
+								contact_relationship: 'Partner'
+							},
+							{
+								id: 102,
+								contact_name: 'New Draft Contact',
+								contact_phone: '+16025550103',
+								contact_relationship: 'Friend'
+							}
+						],
+						linkedCodes: [{ code: 'qr-23456789abcdefgh', created_at: null }],
+						context: {
+							location: '',
+							home_location: { label: '' },
+							interests: [],
+							recommendation_focus: []
+						},
+						hasSmsSubscription: false,
+						smsPreferences: {
+							phone: '',
+							status: 'paused',
+							ride_reminders: false,
+							volunteer_reminders: false,
+							admin_messages: false,
+							bike_valet_messages: false
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			issueRequests.push(request);
 			return new Response(
 				JSON.stringify({
 					ok: true,
@@ -2516,4 +2595,49 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(afterBlankIssue.emergencyPhone, '');
 	assert.equal(afterBlankIssue.emergencyNameOverridden, true);
 	assert.equal(afterBlankIssue.emergencyPhoneOverridden, true);
+	assert.equal(afterBlankIssue.hasUnsavedChanges, false);
+
+	// Issuance updates only the persisted code-list baseline while preserving dirty
+	// identity, explicit blank overrides, and staged emergency-contact edits.
+	const stagedContact = {
+		id: null,
+		contact_name: 'Draft Contact',
+		contact_phone: '(602) 555-0102',
+		contact_relationship: 'Partner'
+	};
+	const stagedNewContact = {
+		contact_name: 'New Draft Contact',
+		contact_phone: '(602) 555-0103',
+		contact_relationship: 'Friend'
+	};
+	issueHarness.api.setFields({
+		fullName: 'Maya Draft',
+		phone: '(602) 555-0199',
+		emergencyContacts: [stagedContact],
+		newContact: stagedNewContact
+	});
+	assert.equal(issueHarness.api.getState().hasUnsavedChanges, true);
+	await issueHarness.api.handleIssueDigitalCode();
+	assert.equal(issueRequests.length, 2);
+	const afterDraftIssue = issueHarness.api.getState();
+	assert.equal(afterDraftIssue.fullName, 'Maya Draft');
+	assert.equal(afterDraftIssue.phone, '(602) 555-0199');
+	assert.deepEqual(afterDraftIssue.emergencyContacts, [stagedContact]);
+	assert.deepEqual(afterDraftIssue.newContact, stagedNewContact);
+	assert.equal(afterDraftIssue.emergencyNameOverridden, true);
+	assert.equal(afterDraftIssue.emergencyPhoneOverridden, true);
+	assert.equal(afterDraftIssue.hasUnsavedChanges, true);
+
+	await issueHarness.api.saveProfile();
+	assert.equal(profileSaveRequests.length, 1);
+	const savedDraftBody = profileSaveRequests[0].body;
+	assert.equal(savedDraftBody.full_name, 'Maya Draft');
+	assert.equal(savedDraftBody.phone, '(602) 555-0199');
+	assert.equal(savedDraftBody.safety.full_name, '');
+	assert.equal(savedDraftBody.safety.phone, '');
+	assert.deepEqual(
+		savedDraftBody.safety.emergency_contacts.map((contact) => contact.contact_name),
+		['Draft Contact', 'New Draft Contact']
+	);
+	assert.equal(issueHarness.api.getState().hasUnsavedChanges, false);
 });
