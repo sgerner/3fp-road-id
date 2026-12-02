@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +9,7 @@ import { parseDocument } from 'htmlparser2';
 import { chromium } from 'playwright';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite } from 'vite';
 import { HOST_GROUP_STATUS, getHostGroupBadgeMeta } from '../groups/hostGroupDirectory.js';
 import {
 	createOrUpdateEventSponsorshipRequestCore,
@@ -43,10 +42,12 @@ async function loadCompiledServerComponent(relativePath) {
 
 	const svelteServerUrl = import.meta.resolve('svelte/internal/server');
 	const hostGroupDirUrl = import.meta.resolve('../groups/hostGroupDirectory.js');
+	const formControlHelpersUrl = import.meta.resolve('../ui/formControlHelpers.js');
 
 	let code = compiled.js.code
 		.replaceAll("'svelte/internal/server'", JSON.stringify(svelteServerUrl))
 		.replaceAll("'#lib/groups/hostGroupDirectory'", JSON.stringify(hostGroupDirUrl))
+		.replaceAll("'#lib/ui/formControlHelpers'", JSON.stringify(formControlHelpersUrl))
 		.replaceAll("'#lib/client/navigation'", JSON.stringify(NAVIGATION_STUB_DATA_URL));
 
 	code = code.replace(/'@lucide\/svelte\/icons\/[^']+'/g, JSON.stringify(ICON_STUB_DATA_URL));
@@ -519,7 +520,6 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 	const browser = await launchChromiumForSponsorshipTests(t);
 	if (!browser) return;
 
-	const viteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-sponsorship-reg-'));
 	/** @type {Map<string, any>} */
 	const fixtures = new Map();
 	let nextFixtureId = 1;
@@ -534,15 +534,23 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 	const virtualModules = {
 		'$app/env': `
 			export const browser = typeof window !== 'undefined';
-			export const dev = true;
+			export const dev = false;
 			export const building = false;
 		`,
 		'$app/environment': `
 			export const browser = typeof window !== 'undefined';
-			export const dev = true;
+			export const dev = false;
 			export const building = false;
 		`,
 		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'http://127.0.0.1';
+			export const PUBLIC_MAPTILER_API_KEY = '';
+		`,
+		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
 			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
 			export const PUBLIC_TURNSTILE_SITE_KEY = '';
@@ -558,9 +566,19 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 			};
 			export const beforeNavigate = () => {};
 			export const afterNavigate = () => {};
+			export const onNavigate = () => {};
 			export const replaceState = () => {};
+			export const pushState = () => {};
+			export const invalidate = async () => {};
 			export const refreshAll = async () => {};
 			export const invalidateAll = async () => {};
+			export const preloadData = async () => {};
+			export const preloadCode = async () => {};
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
 		`,
 		'$app/state': `
 			export const page = {
@@ -571,65 +589,121 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 				data: {}
 			};
 		`,
-		'virtual:ride-flow-harness': `
+		'virtual:sponsorship-flow-harness': `
 			import { mount, unmount } from 'svelte';
 			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
-
-			const target = document.getElementById('app');
-			const cfg = window.__FIXTURE_DATA;
-			let currentApp = mount(RideEditor, {
-				target,
-				props: cfg.initialProps
-			});
-			window.__NAVIGATIONS = [];
-			window.__TEST_GOTO = async (url, opts) => {
-				window.__NAVIGATIONS.push({ url, opts });
-				if (cfg.throwOnGoto) {
-					throw new Error('Simulated navigation failure');
-				}
-				if (cfg.managePropsOnRedirect && url.endsWith('/manage')) {
-					await unmount(currentApp);
-					target.innerHTML = '';
-					currentApp = mount(RideEditor, {
-						target,
-						props: cfg.managePropsOnRedirect
-					});
-				}
-			};
-			window.__TEST_READY = true;
-		`,
-		'virtual:volunteer-flow-harness': `
-			import { mount, unmount } from 'svelte';
 			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
 			import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
 
 			const target = document.getElementById('app');
+			const flow = window.__FIXTURE_FLOW;
 			const cfg = window.__FIXTURE_DATA;
-			let currentApp = mount(VolunteerNewPage, {
-				target,
-				props: { data: cfg.newData }
-			});
 			window.__NAVIGATIONS = [];
-			window.__TEST_GOTO = async (url, opts) => {
-				window.__NAVIGATIONS.push({ url, opts });
-				if (cfg.throwOnGoto) {
-					throw new Error('Simulated volunteer navigation failure');
-				}
-				if (cfg.editDataOnRedirect && url.endsWith('/edit')) {
-					await unmount(currentApp);
-					target.innerHTML = '';
-					currentApp = mount(VolunteerEditPage, {
-						target,
-						props: { data: cfg.editDataOnRedirect }
-					});
-				}
-			};
+
+			if (flow === 'ride') {
+				let currentApp = mount(RideEditor, {
+					target,
+					props: cfg.initialProps
+				});
+				window.__TEST_GOTO = async (url, opts) => {
+					window.__NAVIGATIONS.push({ url, opts });
+					if (cfg.throwOnGoto) {
+						throw new Error('Simulated navigation failure');
+					}
+					if (cfg.managePropsOnRedirect && url.endsWith('/manage')) {
+						await unmount(currentApp);
+						target.innerHTML = '';
+						currentApp = mount(RideEditor, {
+							target,
+							props: cfg.managePropsOnRedirect
+						});
+					}
+				};
+			} else {
+				let currentApp = mount(VolunteerNewPage, {
+					target,
+					props: { data: cfg.newData }
+				});
+				window.__TEST_GOTO = async (url, opts) => {
+					window.__NAVIGATIONS.push({ url, opts });
+					if (cfg.throwOnGoto) {
+						throw new Error('Simulated volunteer navigation failure');
+					}
+					if (cfg.editDataOnRedirect && url.endsWith('/edit')) {
+						await unmount(currentApp);
+						target.innerHTML = '';
+						currentApp = mount(VolunteerEditPage, {
+							target,
+							props: { data: cfg.editDataOnRedirect }
+						});
+					}
+				};
+			}
+
 			window.__TEST_READY = true;
 		`
 	};
 
-	/** @type {import('vite').ViteDevServer | null} */
-	let vite = null;
+	const buildResult = await buildVite({
+		root: repoRoot,
+		configFile: false,
+		logLevel: 'error',
+		resolve: {
+			alias: {
+				'#lib': path.resolve(repoRoot, 'src/lib')
+			}
+		},
+		plugins: [
+			{
+				name: 'sponsorship-reg-virtuals',
+				resolveId(id) {
+					if (id in virtualModules) return `\0${id}`;
+					return null;
+				},
+				load(id) {
+					if (id.startsWith('\0')) {
+						const key = id.slice(1);
+						if (key in virtualModules) return virtualModules[key];
+					}
+					return null;
+				}
+			},
+			svelte({ preprocess: vitePreprocess() })
+		],
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:sponsorship-flow-harness',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'harness.js',
+					assetFileNames: 'harness.[ext]'
+				}
+			}
+		}
+	});
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult[0].output
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+	let harnessJs = '';
+	let harnessCss = '';
+	for (const item of outputs) {
+		if (item.type === 'chunk' && item.fileName === 'harness.js') {
+			harnessJs = item.code;
+		} else if (item.type === 'asset' && item.fileName === 'harness.css') {
+			harnessCss =
+				typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+		}
+	}
+	if (!harnessJs) {
+		throw new Error('Expected in-memory harness.js build output');
+	}
+
 	let currentFixtureId = '';
 
 	/**
@@ -658,12 +732,19 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 
 	const server = http.createServer(async (req, res) => {
 		try {
-			if (!vite) {
-				res.statusCode = 503;
-				res.end('Vite initializing');
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/__harness.js') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'application/javascript; charset=utf-8');
+				res.end(harnessJs);
 				return;
 			}
-			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/__harness.css') {
+				res.statusCode = 200;
+				res.setHeader('content-type', 'text/css; charset=utf-8');
+				res.end(harnessCss);
+				return;
+			}
 			if (url.pathname.startsWith('/api/')) {
 				let fixtureId = currentFixtureId;
 				const referer = req.headers.referer;
@@ -689,27 +770,21 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 				const fixtureData = fixtures.get(id) || {};
 				const { handleApi: _omitHandler, ...serializableFixture } = fixtureData;
 				const serialized = JSON.stringify(serializableFixture).replace(/</g, '\\u003c');
-				const entry =
-					url.pathname === '/__test/ride-flow'
-						? 'virtual:ride-flow-harness'
-						: 'virtual:volunteer-flow-harness';
-				const rawHtml = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," /></head>
+				const flow = url.pathname === '/__test/ride-flow' ? 'ride' : 'volunteer';
+				const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="data:," />${harnessCss ? '<link rel="stylesheet" href="/__harness.css" />' : ''}</head>
 <body>
 <div id="app"></div>
-<script>window.__FIXTURE_DATA = ${serialized};</script>
-<script type="module" src="/@id/__x00__${entry}"></script>
+<script>window.__FIXTURE_FLOW = ${JSON.stringify(flow)}; window.__FIXTURE_DATA = ${serialized};</script>
+<script type="module" src="/__harness.js"></script>
 </body></html>`;
-				const html = await vite.transformIndexHtml(url.pathname, rawHtml);
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
 				res.end(html);
 				return;
 			}
-			vite.middlewares(req, res, () => {
-				res.statusCode = 404;
-				res.end('Not found');
-			});
+			res.statusCode = 404;
+			res.end('Not found');
 		} catch (err) {
 			res.statusCode = 500;
 			res.end(err instanceof Error ? err.stack : String(err));
@@ -721,83 +796,22 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 	const port = typeof address === 'object' && address ? address.port : 0;
 	const baseUrl = `http://127.0.0.1:${port}`;
 
-	vite = await createViteServer({
-		root: repoRoot,
-		cacheDir: viteCacheDir,
-		configFile: false,
-		appType: 'custom',
-		logLevel: 'error',
-		resolve: {
-			alias: {
-				'#lib': path.resolve(repoRoot, 'src/lib')
-			}
-		},
-		optimizeDeps: {
-			entries: [
-				'src/lib/components/ride/RideEditor.svelte',
-				'src/routes/volunteer/new/+page.svelte',
-				'src/routes/volunteer/[slug]/edit/+page.svelte'
-			],
-			include: ['leaflet', 'leaflet.markercluster', 'marked', 'sanitize-html']
-		},
-		plugins: [
-			{
-				name: 'sponsorship-reg-virtuals',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (id.startsWith('\0')) {
-						const key = id.slice(1);
-						if (key in virtualModules) return virtualModules[key];
-					}
-					return null;
-				}
-			},
-			svelte({ preprocess: vitePreprocess() })
-		],
-		server: { middlewareMode: true, hmr: { server }, watch: null }
-	});
-
 	/**
 	 * @param {import('playwright').BrowserContext} context
 	 * @param {string} targetUrl
 	 */
 	const gotoFixturePage = async (context, targetUrl) => {
-		/** @type {unknown} */
-		let lastError = null;
-		for (let attempt = 0; attempt < 3; attempt += 1) {
-			const page = await context.newPage();
-			let sawOutdatedOptimizeDep = false;
-			page.on('response', (res) => {
-				if (res.status() === 504) sawOutdatedOptimizeDep = true;
-			});
-			try {
-				await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-				if (sawOutdatedOptimizeDep) {
-					await vite?.waitForRequestsIdle?.();
-					await page.close().catch(() => {});
-					continue;
-				}
-				await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
-					timeout: 30_000
-				});
-				return page;
-			} catch (err) {
-				lastError = err;
-				await vite?.waitForRequestsIdle?.().catch?.(() => {});
-				await page.close().catch(() => {});
-			}
-		}
-		throw lastError;
+		const page = await context.newPage();
+		await page.goto(targetUrl, { waitUntil: 'load' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
+			timeout: 30_000
+		});
+		return page;
 	};
 
 	t.after(async () => {
 		await browser.close();
-		if (vite) await vite.close();
 		await new Promise((resolvePromise) => server.close(() => resolvePromise(null)));
-		fs.rmSync(viteCacheDir, { recursive: true, force: true });
 	});
 
 	const hostGroups = [

@@ -11,6 +11,11 @@
 		getHostGroupBadgeMeta,
 		getHostGroupStatus
 	} from '#lib/groups/hostGroupDirectory';
+	import {
+		getComboboxAriaState,
+		getComboboxStatusMessage,
+		shouldCloseComboboxOnFocusOut
+	} from '#lib/ui/formControlHelpers';
 
 	let {
 		hostGroups = [],
@@ -88,6 +93,31 @@
 
 	const filteredResult = $derived(filterHostGroups(directoryGroups, searchQuery, { limit: 60 }));
 	const visibleGroups = $derived(filteredResult.items);
+	const activeOptionId = $derived(
+		visibleGroups[highlightedIndex] ? `${inputId}-option-${visibleGroups[highlightedIndex].id}` : ''
+	);
+	const comboboxAria = $derived(
+		getComboboxAriaState({
+			open: isOpen,
+			optionCount: visibleGroups.length,
+			listboxId,
+			activeOptionId
+		})
+	);
+	const emptyHostStatusMessage = $derived(
+		`No organizations match "${searchQuery}". Clear your search or leave blank for personal hosting.`
+	);
+	const hostMatchCountMessage = $derived(
+		`Showing ${visibleGroups.length} of ${filteredResult.totalMatches.toLocaleString()} matching (${filteredResult.totalGroups.toLocaleString()} total)`
+	);
+	const hostStatusMessage = $derived(
+		getComboboxStatusMessage({
+			open: isOpen,
+			optionCount: visibleGroups.length,
+			emptyMessage: emptyHostStatusMessage,
+			matchCountMessage: hostMatchCountMessage
+		})
+	);
 
 	const attachedGroup = $derived(
 		hostGroupId
@@ -228,8 +258,31 @@
 		sponsorshipActionError = '';
 	}
 
+	/** @param {number} nextIndex */
+	function scrollHighlightedOptionIntoView(nextIndex) {
+		if (typeof document === 'undefined') return;
+		const group = visibleGroups[nextIndex];
+		if (!group) return;
+		document
+			.getElementById(`${inputId}-option-${group.id}`)
+			?.scrollIntoView?.({ block: 'nearest' });
+	}
+
+	/** @param {FocusEvent & { currentTarget: HTMLElement }} event */
+	function handleComboboxFocusOut(event) {
+		if (shouldCloseComboboxOnFocusOut(event.currentTarget, event.relatedTarget)) {
+			isOpen = false;
+		}
+	}
+
 	/** @param {KeyboardEvent} event */
 	function handleKeydown(event) {
+		if (event.key === 'Tab') {
+			if (isOpen) {
+				isOpen = false;
+			}
+			return;
+		}
 		if (!isOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
 			event.preventDefault();
 			openDropdown();
@@ -241,11 +294,13 @@
 			event.preventDefault();
 			if (visibleGroups.length > 0) {
 				highlightedIndex = (highlightedIndex + 1) % visibleGroups.length;
+				scrollHighlightedOptionIntoView(highlightedIndex);
 			}
 		} else if (event.key === 'ArrowUp') {
 			event.preventDefault();
 			if (visibleGroups.length > 0) {
 				highlightedIndex = (highlightedIndex - 1 + visibleGroups.length) % visibleGroups.length;
+				scrollHighlightedOptionIntoView(highlightedIndex);
 			}
 		} else if (event.key === 'Enter') {
 			if (visibleGroups[highlightedIndex]) {
@@ -452,7 +507,7 @@
 
 <div class="host-org-selector flex min-w-0 flex-col gap-2" bind:this={containerEl}>
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<label class="text-surface-900-100 text-sm font-bold" for={inputId}>
+		<label id="{inputId}-label" class="text-surface-900-100 text-sm font-bold" for={inputId}>
 			{label}
 		</label>
 		<div class="flex flex-wrap items-center gap-2.5 text-[0.68rem] font-bold uppercase">
@@ -473,7 +528,7 @@
 		</div>
 	</div>
 
-	<div class="relative min-w-0">
+	<div class="relative min-w-0" onfocusout={handleComboboxFocusOut}>
 		<div
 			bind:this={comboboxBarEl}
 			class="border-surface-500 bg-surface-950 focus-within:border-primary-500 flex min-w-0 items-stretch border-2"
@@ -486,12 +541,11 @@
 				type="text"
 				role="combobox"
 				autocomplete="off"
-				aria-expanded={isOpen}
-				aria-controls={listboxId}
+				aria-haspopup="listbox"
+				aria-expanded={comboboxAria.ariaExpanded}
+				aria-controls={comboboxAria.ariaControls}
 				aria-autocomplete="list"
-				aria-activedescendant={isOpen && visibleGroups[highlightedIndex]
-					? `${inputId}-option-${visibleGroups[highlightedIndex].id}`
-					: undefined}
+				aria-activedescendant={comboboxAria.ariaActiveDescendant}
 				class="text-surface-50 placeholder:text-surface-400 min-h-11 w-full min-w-0 border-0 bg-transparent px-3 py-2 text-base focus:ring-0 focus:outline-none disabled:opacity-60 sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
 				placeholder={placeholderText}
 				value={searchQuery}
@@ -508,6 +562,7 @@
 					aria-label="Clear search query"
 					onclick={() => {
 						searchQuery = '';
+						document.getElementById(inputId)?.focus();
 						openDropdown();
 					}}
 				>
@@ -521,28 +576,29 @@
 				disabled={disabled || !directoryGroups.length}
 				onclick={() => {
 					if (isOpen) isOpen = false;
-					else openDropdown();
+					else {
+						document.getElementById(inputId)?.focus();
+						openDropdown();
+					}
 				}}
 			>
 				<IconChevronDown class="h-4 w-4" />
 			</button>
 		</div>
 
-		{#if isOpen}
+		{#if comboboxAria.isListboxOpen}
 			<div
-				id={listboxId}
-				role="listbox"
-				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-30 max-h-56 overflow-y-auto border-2 sm:max-h-80 {openUpward
+				class="border-primary-500 bg-surface-950 absolute right-0 left-0 z-30 flex max-h-56 flex-col border-2 sm:max-h-80 {openUpward
 					? 'bottom-full mb-1'
 					: 'mt-1'}"
 				style:max-height={listboxMaxHeight ? `${listboxMaxHeight}px` : undefined}
 			>
-				{#if visibleGroups.length === 0}
-					<div class="text-surface-300 px-4 py-3 text-sm">
-						No organizations match "{searchQuery}". Clear your search or leave blank for personal
-						hosting.
-					</div>
-				{:else}
+				<div
+					id={listboxId}
+					role="listbox"
+					aria-labelledby="{inputId}-label"
+					class="min-h-0 flex-1 overflow-y-auto"
+				>
 					{#each visibleGroups as group, index (group.id)}
 						{@const status = getHostGroupStatus(group)}
 						{@const badge = getHostGroupBadgeMeta(status)}
@@ -554,13 +610,17 @@
 							id="{inputId}-option-{group.id}"
 							type="button"
 							role="option"
+							tabindex="-1"
 							aria-selected={isSelected}
 							class="border-surface-800 flex min-h-11 w-full min-w-0 flex-col items-start gap-1.5 border-b px-3 py-2.5 text-left transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3 pointer-coarse:min-h-11 {index ===
 							highlightedIndex
 								? 'bg-surface-800 text-surface-50'
 								: 'bg-surface-950 text-surface-100 hover:bg-surface-900'}"
 							onmouseenter={() => (highlightedIndex = index)}
-							onclick={() => selectOrganization(group)}
+							onclick={() => {
+								document.getElementById(inputId)?.focus();
+								selectOrganization(group);
+							}}
 						>
 							<div class="w-full min-w-0 sm:flex-1">
 								<div class="flex min-w-0 items-start gap-2">
@@ -591,20 +651,29 @@
 							</div>
 						</button>
 					{/each}
-					<div
-						class="border-surface-800 bg-surface-950 text-surface-300 flex flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
-					>
-						<span>
-							Showing {visibleGroups.length} of {filteredResult.totalMatches.toLocaleString()} matching
-							({filteredResult.totalGroups.toLocaleString()} total)
-						</span>
-						{#if filteredResult.totalMatches > visibleGroups.length}
-							<span class="text-primary-500 font-semibold">Type to narrow</span>
-						{/if}
-					</div>
-				{/if}
+				</div>
+				<div
+					aria-hidden="true"
+					class="border-surface-800 bg-surface-950 text-surface-300 flex shrink-0 flex-wrap items-center justify-between gap-1 border-t px-3 py-2 text-xs"
+				>
+					<span>{hostMatchCountMessage}</span>
+					{#if filteredResult.totalMatches > visibleGroups.length}
+						<span class="text-primary-500 font-semibold">Type to narrow</span>
+					{/if}
+				</div>
 			</div>
 		{/if}
+
+		<div
+			role="status"
+			aria-live="polite"
+			aria-atomic="true"
+			class={comboboxAria.showEmptyStatus
+				? `border-primary-500 bg-surface-950 text-surface-300 absolute right-0 left-0 z-30 border-2 px-4 py-3 text-sm ${openUpward ? 'bottom-full mb-1' : 'mt-1'}`
+				: 'sr-only'}
+		>
+			{hostStatusMessage}
+		</div>
 	</div>
 
 	{#if claimSuccessMessage}
