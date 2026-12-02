@@ -539,6 +539,28 @@ test('/roadid/[code] grounds claimed status and Crash Response checklist while n
 		);
 		assert.equal(turn.reply.includes(pii), false, `Expected PII "${pii}" never to appear in reply`);
 	}
+
+	// Digital qr- Road ID codes resolve case-insensitively when claimed, while unlinked qr- codes
+	// report as unregistered rather than an unclaimed physical bracelet (matching lookupRoadIdCode).
+	const digitalDb = createTableSupabase({
+		qr_codes: [
+			{ code: 'qr-23456789abcdefgh', profile_id: 'rider-owner-uuid' },
+			{ code: 'qr-9999888877776666', profile_id: null }
+		]
+	});
+	const claimedDigitalCtx = await resolveAssistantPageContext({
+		pathname: '/roadid/QR-23456789ABCDEFGH',
+		serviceSupabase: digitalDb
+	});
+	assert.equal(claimedDigitalCtx?.claimed, true);
+	assert.equal(claimedDigitalCtx?.codeFound, true);
+
+	const unlinkedDigitalCtx = await resolveAssistantPageContext({
+		pathname: '/roadid/qr-9999888877776666',
+		serviceSupabase: digitalDb
+	});
+	assert.equal(unlinkedDigitalCtx?.claimed, false);
+	assert.equal(unlinkedDigitalCtx?.codeFound, false);
 });
 
 test('statewide backfills distinguish exact city, service-area, and statewide labels ("Active in Wisconsin.", "Upcoming ride in Arizona.")', async () => {

@@ -11,7 +11,7 @@ import {
 	compareIsoTimestamps,
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
-import { ROAD_ID_CODE_PATTERN } from '#lib/server/roadId.js';
+import { isDigitalRoadIdCode, ROAD_ID_CODE_PATTERN } from '#lib/server/roadId.js';
 
 export const MAX_CURRENT_PAGE_CONTEXT_CHARS = 2400;
 
@@ -812,10 +812,19 @@ async function resolveRoadIdPageContext(dbClient, rawCode) {
 			q = q.eq('code', rawCode);
 		}
 		qrRow = await safeMaybeSingle(q);
+		if (!qrRow && isDigitalRoadIdCode(rawCode) && rawCode !== rawCode.toLowerCase()) {
+			let lowerQuery = dbClient.from('qr_codes').select('code,profile_id');
+			if (typeof lowerQuery?.eq === 'function') {
+				lowerQuery = lowerQuery.eq('code', rawCode.toLowerCase());
+			}
+			qrRow = await safeMaybeSingle(lowerQuery);
+		}
 	}
 
-	const codeFound = Boolean(qrRow && safeTrim(qrRow.code));
-	const claimed = Boolean(codeFound && qrRow?.profile_id);
+	const rawRowCode = qrRow ? safeTrim(qrRow.code) : '';
+	const hasLinkedOwner = Boolean(rawRowCode && qrRow?.profile_id);
+	const codeFound = Boolean(rawRowCode && (hasLinkedOwner || !isDigitalRoadIdCode(rawRowCode)));
+	const claimed = Boolean(codeFound && hasLinkedOwner);
 	const claimStatusLabel = !codeFound
 		? 'Unregistered or example code (not linked to an active rider profile)'
 		: claimed
