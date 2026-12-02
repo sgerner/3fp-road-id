@@ -2,7 +2,7 @@ import { DEFAULT_BRAND_ORIGIN, normalizeEmailBrand } from '../email/branding.js'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export const GROUP_SUBSCRIBER_WELCOME_CONTEXT = 'group-subscriber-welcome';
+const GROUP_SUBSCRIBER_WELCOME_CONTEXT = 'group-subscriber-welcome';
 
 export const GROUP_SUBSCRIBER_WELCOME_DELIVERY_STATUSES = Object.freeze({
 	PENDING: 'pending',
@@ -179,7 +179,7 @@ function buildGenericBrand({ group = {}, siteConfig = {} } = {}) {
 /**
  * @param {{ group?: Record<string, any>, siteConfig?: Record<string, any> }} [options]
  */
-export function resolveGroupEmailWelcomeTenant({ group = {}, siteConfig = {} } = {}) {
+function resolveGroupEmailWelcomeTenant({ group = {}, siteConfig = {} } = {}) {
 	const key = resolveTenantKey({ group, siteConfig });
 	if (key === 'group') {
 		const preset = WELCOME_TENANTS.group;
@@ -215,7 +215,7 @@ export function resolveGroupEmailWelcomeTenant({ group = {}, siteConfig = {} } =
 /**
  * @param {{ group?: Record<string, any>, origin?: string | null, siteUrl?: string | null }} [options]
  */
-export function buildGroupMicrositeUrl({ group = {}, origin, siteUrl } = {}) {
+function buildGroupMicrositeUrl({ group = {}, origin, siteUrl } = {}) {
 	const baseOrigin = normalizeOrigin(origin);
 	const explicitUrl = normalizeHttpUrl(siteUrl);
 	if (explicitUrl) return explicitUrl;
@@ -231,7 +231,7 @@ function timestampMs(value) {
 	return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function isGroupSubscriberWelcomeSent(subscriber) {
+function isGroupSubscriberWelcomeSent(subscriber) {
 	return Boolean(
 		subscriber?.welcome_email_sent_at ||
 		subscriber?.welcome_email_status === GROUP_SUBSCRIBER_WELCOME_DELIVERY_STATUSES.SENT

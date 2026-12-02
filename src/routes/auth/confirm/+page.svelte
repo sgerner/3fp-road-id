@@ -5,6 +5,7 @@
 	import { replaceClientLocation } from '#lib/client/navigation';
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
+	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import { isSafeInternalPath } from '#lib/security/navigation';
 	import { allowServerSessionToken, syncServerSession } from '#lib/security/session';
 	import {
@@ -245,6 +246,8 @@
 		});
 	}
 </script>
+
+<PageTitle title="Auth Confirmation" />
 
 <FullBleedShell fullHeight class="bg-surface-950 text-surface-50">
 	<!-- HERO -->

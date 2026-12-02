@@ -1,24 +1,41 @@
 import { getActivityClient } from '#lib/server/activities';
-import { buildRideApiSearchParams, hasServerRideFilterParams } from '#lib/url/directoryUrlState';
+import { queryRideDirectoryPage } from '#lib/server/rideDirectory';
 
-export const load = async ({ url, fetch, cookies }) => {
-	const apiSearchParams = buildRideApiSearchParams(url.searchParams);
-	const apiQuery = apiSearchParams.toString();
-	const ridesResponse = await fetch(apiQuery ? `/api/rides?${apiQuery}` : '/api/rides');
-	const ridesPayload = await ridesResponse.json().catch(() => ({ data: [] }));
-	const { user } = await getActivityClient(cookies);
-	const rides = ridesPayload?.data ?? [];
+export const load = async ({ url, cookies, locals, setHeaders }) => {
+	const { supabase, user } = await getActivityClient(cookies);
+	const visitorLocation = locals?.visitorLocation ?? null;
+
+	const directoryData = await queryRideDirectoryPage(supabase, {
+		url,
+		visitorLocation
+	});
+
+	if (directoryData.shouldSetPrivateNoStore) {
+		setHeaders({
+			'cache-control': 'private, no-store'
+		});
+	}
 
 	return {
-		rides,
-		ridesMeta: ridesPayload?.meta ?? null,
-		totalAvailable:
-			typeof ridesPayload?.meta?.total === 'number'
-				? ridesPayload.meta.total
-				: typeof ridesPayload?.count === 'number'
-					? ridesPayload.count
-					: rides.length,
-		serverFiltered: hasServerRideFilterParams(url.searchParams),
+		rides: directoryData.rides,
+		calendarEvents: directoryData.calendarEvents,
+		mapPoints: directoryData.mapPoints,
+		featuredRide: directoryData.featuredRide,
+		difficultyOptions: directoryData.difficultyOptions,
+		activeHostGroup: directoryData.activeHostGroup,
+		totalRides: directoryData.totalRides,
+		browsableRides: directoryData.browsableRides,
+		resultsTruncated: directoryData.resultsTruncated,
+		totalRidesIsLowerBound: directoryData.totalRidesIsLowerBound,
+		safetyCeiling: directoryData.safetyCeiling,
+		filters: directoryData.filters,
+		activeMonth: directoryData.activeMonth,
+		defaultMonth: directoryData.defaultMonth,
+		proximityActive: directoryData.proximityActive,
+		proximityFallback: directoryData.proximityFallback,
+		proximityLabel: directoryData.proximityLabel,
+		proximitySource: directoryData.proximitySource,
+		visitorHasLocalScope: directoryData.visitorHasLocalScope,
 		currentUser: user ?? null
 	};
 };

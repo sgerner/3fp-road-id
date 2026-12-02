@@ -24,11 +24,9 @@
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import IconCalendar from '@lucide/svelte/icons/calendar';
-	import IconCircle from '@lucide/svelte/icons/circle';
 	import IconCircleCheckBig from '@lucide/svelte/icons/circle-check-big';
 	import IconMapPin from '@lucide/svelte/icons/map-pin';
 	import IconUsers from '@lucide/svelte/icons/users';
-	import IconLayers from '@lucide/svelte/icons/layers';
 	import IconBuilding from '@lucide/svelte/icons/building';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconMail from '@lucide/svelte/icons/mail';
@@ -54,7 +52,7 @@
 		saveInlineSmsPreferences,
 		validateInlineSmsInput
 	} from '#lib/sms/inlineEnrollment';
-	import { slide, fade } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
 	import {
 		buildAbsoluteUrl,
@@ -1270,13 +1268,6 @@
 		return signups.filter((signup) => signup?.opportunity_id === opportunityId).length;
 	}
 
-	function getOpportunityShiftCapacity(opportunity) {
-		return (opportunity.shifts ?? []).reduce(
-			(sum, shift) => sum + (Number(shift?.capacity) || 0),
-			0
-		);
-	}
-
 	function ensureShiftCountEntry(shiftId) {
 		const current = shiftSignupCounts[shiftId];
 		if (current && typeof current === 'object') {
@@ -2171,21 +2162,6 @@
 	const authFlag = $derived((page && page.url && page.url.searchParams.get('auth')) || '');
 
 	let showQuestion = $state(false);
-
-	const opportunityTypeAccent = {
-		coordination: 'border-l-primary-500',
-		'check-in': 'border-l-secondary-500',
-		logistics: 'border-l-secondary-400',
-		mechanic: 'border-l-warning-500',
-		education: 'border-l-success-500',
-		hospitality: 'border-l-pink-500',
-		safety: 'border-l-error-500',
-		outreach: 'border-l-tertiary-500',
-		other: 'border-l-surface-500'
-	};
-	function opportunityAccent(type) {
-		return opportunityTypeAccent[(type || '').toLowerCase()] ?? 'border-l-secondary-500';
-	}
 
 	const seoTitle = $derived(cleanSeoText(event.title || 'Volunteer Event'));
 	const seoDescription = $derived(
