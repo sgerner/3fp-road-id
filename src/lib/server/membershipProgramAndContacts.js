@@ -122,7 +122,7 @@ const SCOPED_CONTACT_COLUMNS = ['contact_full_name', 'contact_email', 'contact_p
 /**
  * @param {Record<string, any> | null | undefined} payload
  */
-function stripScopedContactColumns(payload) {
+export function stripScopedContactColumns(payload) {
 	if (!payload || typeof payload !== 'object') return payload;
 	const next = { ...payload };
 	for (const column of SCOPED_CONTACT_COLUMNS) {
@@ -135,7 +135,7 @@ function stripScopedContactColumns(payload) {
  * @param {any} error
  * @returns {boolean}
  */
-function isMissingScopedContactColumnError(error) {
+export function isMissingScopedContactColumnError(error) {
 	if (!error) return false;
 	const code = cleanText(error?.code || '', 32).toUpperCase();
 	const text = [error?.message, error?.details, error?.hint]
@@ -876,7 +876,8 @@ export async function executeUnifiedProgramAndTiersSave({
 		const [
 			{ data: referencedMemberships, error: referencedMembershipsError },
 			{ data: referencedApplications, error: referencedApplicationsError },
-			{ data: referencedTierChanges, error: referencedTierChangesError }
+			{ data: referencedTierChanges, error: referencedTierChangesError },
+			{ data: referencedTransitions, error: referencedTransitionsError }
 		] = await Promise.all([
 			serviceSupabase
 				.from('group_memberships')
@@ -889,7 +890,11 @@ export async function executeUnifiedProgramAndTiersSave({
 			serviceSupabase
 				.from('group_membership_tier_change_requests')
 				.select('id,requested_tier_id')
-				.in('requested_tier_id', deletedIds)
+				.in('requested_tier_id', deletedIds),
+			serviceSupabase
+				.from('group_membership_payment_transitions')
+				.select('id,tier_id')
+				.in('tier_id', deletedIds)
 		]);
 		if (referencedMembershipsError) {
 			return { ok: false, status: 400, error: referencedMembershipsError.message };
@@ -899,6 +904,12 @@ export async function executeUnifiedProgramAndTiersSave({
 		}
 		if (referencedTierChangesError) {
 			return { ok: false, status: 400, error: referencedTierChangesError.message };
+		}
+		if (
+			referencedTransitionsError &&
+			!['42P01', 'PGRST205'].includes(String(referencedTransitionsError.code || '').toUpperCase())
+		) {
+			return { ok: false, status: 503, error: referencedTransitionsError.message };
 		}
 		const liveStatuses = new Set(['active', 'past_due', 'paused']);
 		/** @type {Set<string>} */
@@ -925,6 +936,11 @@ export async function executeUnifiedProgramAndTiersSave({
 		for (const changeRow of referencedTierChanges || []) {
 			if (changeRow?.requested_tier_id) {
 				historicalTierIds.add(String(changeRow.requested_tier_id));
+			}
+		}
+		for (const transitionRow of referencedTransitions || []) {
+			if (transitionRow?.tier_id) {
+				historicalTierIds.add(String(transitionRow.tier_id));
 			}
 		}
 		for (const entry of validatedTierDeletes) {

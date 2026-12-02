@@ -88,6 +88,7 @@ declare
 	v_field_id uuid;
 	v_client_id text;
 	v_soft_deleted boolean;
+	v_has_transition_ref boolean := false;
 	v_create_idx integer := 0;
 	v_created_map jsonb := '{}'::jsonb;
 	v_desired_default_tier_id uuid := nullif(v_plan->>'desired_default_tier_id', '')::uuid;
@@ -155,7 +156,15 @@ begin
 				using errcode = '23503', detail = 'live_membership_conflict';
 		end if;
 
+		v_has_transition_ref := false;
+		if to_regclass('public.group_membership_payment_transitions') is not null then
+			execute 'select exists (select 1 from public.group_membership_payment_transitions where tier_id = $1)'
+				into v_has_transition_ref
+				using v_tier_id;
+		end if;
+
 		if coalesce((v_item->>'soft_delete')::boolean, false)
+			or v_has_transition_ref
 			or exists (select 1 from public.group_memberships gm where gm.tier_id = v_tier_id)
 			or exists (
 				select 1
