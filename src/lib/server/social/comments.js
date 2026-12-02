@@ -11,17 +11,12 @@ import {
 	fetchConnectedAccountComments,
 	replyToConnectedComment
 } from '#lib/server/social/meta/comments';
+import { extractFacebookPostImage } from '#lib/server/social/meta/normalize';
 import { resolveMetaAccountAccessToken } from '#lib/server/social/meta/tokens';
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
+import { cleanSocialText } from '#lib/server/social/types';
 
 function isTokenInvalidError(error) {
-	const text = cleanText(error, 1000).toLowerCase();
+	const text = cleanSocialText(error, 1000).toLowerCase();
 	if (!text) return false;
 	return (
 		text.includes('invalid oauth') ||
@@ -33,13 +28,13 @@ function isTokenInvalidError(error) {
 }
 
 function isPermissionsError(error) {
-	const text = cleanText(error, 1200).toLowerCase();
+	const text = cleanSocialText(error, 1200).toLowerCase();
 	if (!text) return false;
 	return text.includes('permissions error') || text.includes('insufficient permission');
 }
 
 function platformName(platform) {
-	return cleanText(platform, 40).toLowerCase() === 'instagram' ? 'Instagram' : 'Facebook';
+	return cleanSocialText(platform, 40).toLowerCase() === 'instagram' ? 'Instagram' : 'Facebook';
 }
 
 function buildMetaPostLookup(posts = []) {
@@ -49,10 +44,10 @@ function buildMetaPostLookup(posts = []) {
 		const platforms = post?.meta_publish_results?.platforms;
 		if (!platforms || typeof platforms !== 'object') continue;
 		for (const [platform, result] of Object.entries(platforms)) {
-			const normalizedPlatform = cleanText(platform, 40).toLowerCase();
+			const normalizedPlatform = cleanSocialText(platform, 40).toLowerCase();
 			if (!normalizedPlatform) continue;
 			const ids = [result?.meta_post_id, result?.meta_media_id, result?.meta_id, result?.id]
-				.map((value) => cleanText(value, 200))
+				.map((value) => cleanSocialText(value, 200))
 				.filter(Boolean);
 			for (const metaId of ids) {
 				lookup.set(`${normalizedPlatform}:${metaId}`, post.id);
@@ -63,14 +58,14 @@ function buildMetaPostLookup(posts = []) {
 }
 
 function resolveLinkedSocialPostId(comment, lookup) {
-	const platform = cleanText(comment?.platform, 40).toLowerCase();
+	const platform = cleanSocialText(comment?.platform, 40).toLowerCase();
 	if (!platform) return null;
 	const directCandidates = [
 		comment?.meta_media_id,
 		comment?.raw_payload?.source_post?.id,
 		comment?.raw_payload?.post?.id
 	]
-		.map((value) => cleanText(value, 200))
+		.map((value) => cleanSocialText(value, 200))
 		.filter(Boolean);
 	for (const metaId of directCandidates) {
 		const key = `${platform}:${metaId}`;
@@ -78,6 +73,82 @@ function resolveLinkedSocialPostId(comment, lookup) {
 		if (postId) return postId;
 	}
 	return null;
+}
+
+/**
+ * Derive a `linked_post` summary from `comment.raw_payload.source_post` when
+ * the comment does not match a local 3FP social post.
+ *
+ * @param {any} comment
+ */
+export function deriveSourcePostFromComment(comment) {
+	const source = comment?.raw_payload?.source_post;
+	if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+	const sourceImage = extractFacebookPostImage(source, {
+		includeThumbnailUrl: false,
+		trimLength: 0
+	});
+	return {
+		id: source.id || null,
+		caption: source.message || null,
+		image_url: sourceImage,
+		permalink_url: source.permalink_url || null,
+		created_at: source.created_time || null,
+		origin: 'source_payload'
+	};
+}
+
+/**
+ * Hydrate group social comments with grouped `replies` and `linked_post`
+ * summaries (preferring matched local `posts` over `raw_payload.source_post`).
+ *
+ * @param {{
+ *   comments?: Array<Record<string, any>>,
+ *   replies?: Array<Record<string, any>>,
+ *   posts?: Array<Record<string, any>>
+ * }} [options]
+ */
+export function hydrateGroupSocialComments({ comments = [], replies = [], posts = [] } = {}) {
+	/** @type {Map<string, Array<Record<string, any>>>} */
+	const replyMap = new Map();
+	for (const reply of Array.isArray(replies) ? replies : []) {
+		const key = String(reply?.group_comment_id || '');
+		if (!key) continue;
+		const list = replyMap.get(key);
+		if (list) {
+			list.push(reply);
+		} else {
+			replyMap.set(key, [reply]);
+		}
+	}
+
+	/** @type {Map<string, Record<string, any>>} */
+	const postsById = new Map();
+	for (const post of Array.isArray(posts) ? posts : []) {
+		if (!post || post.id === undefined || post.id === null) continue;
+		postsById.set(String(post.id), post);
+	}
+
+	return (Array.isArray(comments) ? comments : []).map((comment) => ({
+		...comment,
+		replies: replyMap.get(String(comment?.id ?? '')) || [],
+		linked_post: (() => {
+			const socialPostId = String(comment?.social_post_id || '');
+			if (socialPostId && postsById.has(socialPostId)) {
+				const post = /** @type {Record<string, any>} */ (postsById.get(socialPostId));
+				const firstMedia = Array.isArray(post?.media) ? post.media[0] : null;
+				return {
+					id: post.id,
+					caption: post.caption || null,
+					image_url: firstMedia?.url || firstMedia?.public_url || firstMedia || null,
+					permalink_url: null,
+					created_at: post.created_at || null,
+					origin: 'group_social_post'
+				};
+			}
+			return deriveSourcePostFromComment(comment);
+		})()
+	}));
 }
 
 /**
@@ -94,13 +165,13 @@ export async function syncGroupSocialComments(
 	const posts = await listGroupSocialPosts(supabase, groupId, { limit: 250 });
 	const postLookup = buildMetaPostLookup(posts);
 	const requestedPlatforms = Array.isArray(platforms)
-		? platforms.map((entry) => cleanText(entry, 40).toLowerCase()).filter(Boolean)
+		? platforms.map((entry) => cleanSocialText(entry, 40).toLowerCase()).filter(Boolean)
 		: [];
 	const requestedSet = new Set(requestedPlatforms);
 	const activeAccounts = accounts.filter((account) => {
 		if (account?.status !== 'active') return false;
 		if (!requestedSet.size) return true;
-		return requestedSet.has(cleanText(account?.platform, 40).toLowerCase());
+		return requestedSet.has(cleanSocialText(account?.platform, 40).toLowerCase());
 	});
 	const syncSummary = [];
 	let inserted = 0;
@@ -131,7 +202,7 @@ export async function syncGroupSocialComments(
 				count: comments.length
 			});
 		} catch (error) {
-			const message = cleanText(error?.message, 1000) || 'Unable to sync comments.';
+			const message = cleanSocialText(error?.message, 1000) || 'Unable to sync comments.';
 			if (isTokenInvalidError(message)) {
 				await setGroupSocialAccountStatus(supabase, {
 					groupId,
@@ -198,7 +269,7 @@ export async function replyToGroupSocialComment(supabase, { groupId, commentId, 
 		const errorMessage = result.error || 'Reply failed.';
 		if (isPermissionsError(errorMessage)) {
 			const hint =
-				cleanText(comment.platform, 40).toLowerCase() === 'facebook'
+				cleanSocialText(comment.platform, 40).toLowerCase() === 'facebook'
 					? 'Facebook permissions are missing (pages_manage_engagement). Reconnect required.'
 					: 'Instagram permissions are missing. Reconnect required.';
 			await setGroupSocialAccountStatus(supabase, {
