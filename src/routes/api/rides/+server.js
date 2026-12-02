@@ -2,7 +2,9 @@ import { json } from '@sveltejs/kit';
 import {
 	ensureUniqueActivitySlug,
 	getActivityClient,
-	getActivityServiceClient
+	getActivityServiceClient,
+	insertRideDetailsCompat,
+	isValidExternalEventUrlInput
 } from '#lib/server/activities';
 import { queryPublishedUpcomingRides } from '#lib/server/rideDirectory';
 import {
@@ -92,6 +94,9 @@ export async function POST(event) {
 
 	const rawPayload = await parseRideRequestJson(request);
 	if (!rawPayload) return rideErrorResponse('Invalid request body.');
+	if (!isValidExternalEventUrlInput(rawPayload.externalEventUrl ?? rawPayload.external_event_url)) {
+		return rideErrorResponse('External registration link must be a valid http:// or https:// URL.');
+	}
 
 	const prepared = await prepareRideMutationPayload({
 		event,
@@ -139,7 +144,7 @@ export async function POST(event) {
 		return rideErrorResponse(activityError.message, 400);
 	}
 
-	const { error: rideError } = await writeSupabase.from('ride_details').insert({
+	const { error: rideError } = await insertRideDetailsCompat(writeSupabase, {
 		activity_event_id: activity.id,
 		updated_at: nowIso,
 		...payload.ride
