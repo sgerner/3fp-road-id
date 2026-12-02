@@ -3,15 +3,8 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import * as env from '$app/env/private';
 import { IMAGE_GENERATION_MODEL_IDS } from '#lib/ai/imageGenerationModels';
 import { createOpenAiTextProviderClient } from './openai.js';
-import {
-	createGoogleTextProviderClient,
-	extractGeminiResponseContent,
-	normalizeGeminiGenerationConfig,
-	runBoundedToolLoop
-} from './toolLoop.js';
+import { createGoogleTextProviderClient } from './toolLoop.js';
 import { fetchPublicHttp, readResponseBuffer } from '#lib/server/security';
-
-export { extractGeminiResponseContent, normalizeGeminiGenerationConfig, runBoundedToolLoop };
 
 export const AI_CAPABILITIES = {
 	TEXT_GENERATION: 'text_generation',
@@ -284,7 +277,7 @@ function getGoogleFallbackModel(model) {
 	)?.fallbackModel;
 }
 
-export function createGoogleProviderClient(ai) {
+function createGoogleProviderClient(ai) {
 	const textClient = createGoogleTextProviderClient(ai, {
 		getFallbackModel: getGoogleFallbackModel
 	});
@@ -707,20 +700,4 @@ export function getAiConfigurationError(profileName, options = {}) {
 
 export function isAiModelConfigured(profileName, options = {}) {
 	return !getAiConfigurationError(profileName, options);
-}
-
-export function listAiModelProfiles() {
-	return Object.entries(AI_MODEL_PROFILES).map(([name, profile]) => ({
-		name,
-		envVar: profile.envVar,
-		fallbackModelId: profile.fallbackModelId,
-		requiredCapabilities: [...profile.requiredCapabilities]
-	}));
-}
-
-export function listAiModels() {
-	return Object.values(AI_MODELS).map((model) => ({
-		...model,
-		capabilities: [...model.capabilities]
-	}));
 }
