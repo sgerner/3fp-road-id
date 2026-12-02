@@ -133,6 +133,7 @@ export function isValidLatLng(lat, lng) {
 	const parsedLat = parseCoordinate(lat);
 	const parsedLng = parseCoordinate(lng);
 	if (parsedLat === null || parsedLng === null) return false;
+	if (parsedLat === 0 && parsedLng === 0) return false;
 	return parsedLat >= -90 && parsedLat <= 90 && parsedLng >= -180 && parsedLng <= 180;
 }
 

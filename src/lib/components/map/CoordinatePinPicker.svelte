@@ -114,6 +114,12 @@
 	let leafletRef = $state<LeafletModule | null>(null);
 	let pinMarker: LeafletMarkerInstance | null = null;
 	let mapCenter = $state<{ lat: number; lng: number } | null>(null);
+	let singleFingerPan = $state(false);
+
+	function prefersReducedMotion(): boolean {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	}
 
 	let geocoder: GoogleMapsGeocoder | null = null;
 	let geocodeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -222,7 +228,9 @@
 		applyDecorativePinSemantics(pinMarker);
 
 		if (fly) {
-			mapInstance.setView([lat, lng], Math.max(mapInstance.getZoom(), pinnedZoom));
+			mapInstance.setView([lat, lng], Math.max(mapInstance.getZoom(), pinnedZoom), {
+				animate: !prefersReducedMotion()
+			});
 		}
 	}
 
@@ -527,7 +535,7 @@
 				bind:this={searchInputEl}
 				id={resolvedSearchId}
 				type="search"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 flex-1 border-2 px-3.5 py-2 text-base focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				placeholder={searchPlaceholder}
 				bind:value={searchQuery}
 				aria-describedby={instructionsId}
@@ -540,7 +548,7 @@
 			/>
 			<button
 				type="button"
-				class="bg-primary-500 text-surface-950 hover:bg-surface-50 border-surface-500 inline-flex min-h-11 w-full shrink-0 cursor-pointer items-center justify-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition sm:min-h-10 sm:w-auto sm:border-l-0 pointer-coarse:min-h-11"
+				class="bg-primary-500 text-surface-950 hover:bg-surface-50 border-surface-500 inline-flex min-h-11 w-full shrink-0 cursor-pointer items-center justify-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition sm:min-h-10 sm:w-auto sm:border-l-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				onclick={() => void handleManualSearch()}
 			>
 				<IconSearch class="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -556,7 +564,8 @@
 	</div>
 
 	<p id={instructionsId} class="text-surface-300 m-0 min-w-0 text-xs leading-relaxed break-words">
-		Pan the map with arrow keys to align the center reticle, then activate
+		Pan the map with arrow keys, two fingers, or <strong class="text-surface-50">Pan map</strong> to
+		align the center reticle, then activate
 		<strong class="text-surface-50">Set pin at map center</strong>. Hold
 		<strong class="text-surface-50">Shift + Arrow keys</strong> on the map for fine pin adjustments, or
 		enter coordinates below.
@@ -567,6 +576,7 @@
 		<AccessibleMapShell
 			{labelledBy}
 			{regionLabel}
+			bind:singleFingerPan
 			center={initialCoords}
 			zoom={initialZoom}
 			shellClass="border-surface-500 w-full max-w-full min-w-0 overflow-hidden border-2"
@@ -589,6 +599,7 @@
 	{:else}
 		<AccessibleMapShell
 			regionLabel={regionLabel || 'Coordinate pin picker map'}
+			bind:singleFingerPan
 			center={initialCoords}
 			zoom={initialZoom}
 			shellClass="border-surface-500 w-full max-w-full min-w-0 overflow-hidden border-2"
@@ -621,7 +632,7 @@
 		>
 			<button
 				type="button"
-				class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto sm:px-4 pointer-coarse:min-h-11"
+				class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto sm:px-4 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				onclick={handleSetPinAtCenter}
 				onkeydown={handleMapKeydown}
 			>
@@ -632,7 +643,7 @@
 			{#if allowClear && hasValidPin}
 				<button
 					type="button"
-					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto pointer-coarse:min-h-11"
+					class="border-surface-500 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 w-full max-w-full cursor-pointer items-center justify-center gap-1.5 border-2 px-3 py-2 text-center text-xs font-black tracking-[0.14em] whitespace-normal uppercase transition sm:min-h-9 sm:w-auto pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					onclick={clearCoordinates}
 				>
 					<IconX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -675,7 +686,7 @@
 				min="-90"
 				max="90"
 				placeholder="e.g. 33.425500"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={latText}
 				oninput={(event) => {
 					latText = event.currentTarget.value;
@@ -699,7 +710,7 @@
 				min="-180"
 				max="180"
 				placeholder="e.g. -111.940000"
-				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11"
+				class="bg-surface-900 text-surface-50 border-surface-500 placeholder:text-surface-400 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 border-2 px-3.5 py-2 text-base tabular-nums focus:outline-none sm:min-h-10 sm:text-sm pointer-coarse:min-h-11 pointer-coarse:text-base"
 				value={lngText}
 				oninput={(event) => {
 					lngText = event.currentTarget.value;

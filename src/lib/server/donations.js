@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { sendServerEmail as sendEmail } from '#lib/server/email';
 import {
 	ANONYMITY_NOTICE,
@@ -436,6 +437,10 @@ export async function createDonationCheckout({
 const PAYMENT_UPDATE_ABORTED = Symbol('PAYMENT_UPDATE_ABORTED');
 const INTENT_REVISION_TTL_MS = 30 * 60 * 1000;
 const MAX_TRACKED_INTENT_REVISIONS = 5_000;
+const DEFAULT_PAYMENT_INTENT_LEASE_SECONDS = 60;
+const DEFAULT_PAYMENT_INTENT_LEASE_WAIT_MS = 30_000;
+const PAYMENT_INTENT_LEASE_POLL_MIN_MS = 25;
+const PAYMENT_INTENT_LEASE_POLL_JITTER_MS = 20;
 
 /** @type {Map<string, Promise<unknown>>} */
 const paymentIntentUpdateLocks = new Map();
@@ -516,6 +521,166 @@ function raceUntilAborted(promise, signal) {
 			}
 		);
 	});
+}
+
+/**
+ * @param {number} delayMs
+ * @param {AbortSignal | null | undefined} signal
+ * @returns {Promise<void>}
+ */
+function sleepUntilAborted(delayMs, signal) {
+	if (signal?.aborted) {
+		return Promise.reject(PAYMENT_UPDATE_ABORTED);
+	}
+	return new Promise((resolvePromise, rejectPromise) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			rejectPromise(PAYMENT_UPDATE_ABORTED);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort);
+			resolvePromise();
+		}, delayMs);
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
+function supportsPaymentIntentDatabaseLease(supabase) {
+	return typeof supabase?.rpc === 'function';
+}
+
+async function releasePaymentIntentDatabaseLease(supabase, paymentIntentId, leaseId) {
+	if (!supportsPaymentIntentDatabaseLease(supabase) || !leaseId) return;
+	try {
+		await supabase.rpc('release_donation_payment_intent_lease', {
+			p_payment_intent_id: paymentIntentId,
+			p_lease_id: leaseId
+		});
+	} catch (error) {
+		console.warn('Failed to release donation payment intent lease', error);
+	}
+}
+
+/**
+ * Acquire a row-level PostgreSQL lease on `public.donations` so `update` and
+ * `finalize` mutations serialize across multiple Node/serverless processes.
+ *
+ * @param {{
+ *   supabase: any,
+ *   paymentIntentId: string,
+ *   operation: 'update' | 'finalize',
+ *   signal?: AbortSignal | null,
+ *   leaseSeconds?: number,
+ *   leaseWaitTimeoutMs?: number
+ * }} options
+ */
+async function acquirePaymentIntentDatabaseLease({
+	supabase,
+	paymentIntentId,
+	operation,
+	signal = null,
+	leaseSeconds = DEFAULT_PAYMENT_INTENT_LEASE_SECONDS,
+	leaseWaitTimeoutMs = DEFAULT_PAYMENT_INTENT_LEASE_WAIT_MS
+}) {
+	const leaseId = randomUUID();
+	const effectiveLeaseSeconds =
+		Number.isFinite(leaseSeconds) && leaseSeconds >= 1
+			? Math.trunc(leaseSeconds)
+			: DEFAULT_PAYMENT_INTENT_LEASE_SECONDS;
+	const effectiveWaitMs =
+		Number.isFinite(leaseWaitTimeoutMs) && leaseWaitTimeoutMs >= 50
+			? Math.trunc(leaseWaitTimeoutMs)
+			: DEFAULT_PAYMENT_INTENT_LEASE_WAIT_MS;
+	const deadline = Date.now() + effectiveWaitMs;
+
+	while (true) {
+		if (signal?.aborted) {
+			throw PAYMENT_UPDATE_ABORTED;
+		}
+		const claimPromise = supabase.rpc('claim_donation_payment_intent_lease', {
+			p_payment_intent_id: paymentIntentId,
+			p_lease_id: leaseId,
+			p_operation: operation,
+			p_lease_seconds: effectiveLeaseSeconds
+		});
+		let rpcOutcome;
+		try {
+			rpcOutcome = await raceUntilAborted(claimPromise, signal);
+		} catch (abortError) {
+			void Promise.resolve(claimPromise)
+				.then((settled) => {
+					if (settled?.data?.status === 'acquired') {
+						return releasePaymentIntentDatabaseLease(supabase, paymentIntentId, leaseId);
+					}
+				})
+				.catch(() => undefined);
+			throw abortError;
+		}
+
+		const { data, error } = rpcOutcome || {};
+		if (signal?.aborted) {
+			if (data?.status === 'acquired') {
+				await releasePaymentIntentDatabaseLease(supabase, paymentIntentId, leaseId);
+			}
+			throw PAYMENT_UPDATE_ABORTED;
+		}
+		if (error) {
+			return { ok: /** @type {const} */ (false), status: 500, error: error.message };
+		}
+
+		const status = data?.status;
+		if (status === 'not_found') {
+			return {
+				ok: /** @type {const} */ (false),
+				status: 404,
+				error: 'Donation record not found.'
+			};
+		}
+		if (status === 'already_paid') {
+			return {
+				ok: /** @type {const} */ (false),
+				status: 409,
+				error: 'This donation has already been completed.'
+			};
+		}
+		if (status === 'acquired' && data?.donation) {
+			const parsedExpiresAtMs = Date.parse(String(data.lease_expires_at || ''));
+			return {
+				ok: /** @type {const} */ (true),
+				leaseId,
+				effectiveLeaseSeconds,
+				leaseExpiresAtMs: Number.isFinite(parsedExpiresAtMs)
+					? parsedExpiresAtMs
+					: Date.now() + effectiveLeaseSeconds * 1000,
+				donationRow: data.donation
+			};
+		}
+		if (status !== 'busy') {
+			return {
+				ok: /** @type {const} */ (false),
+				status: 500,
+				error: 'Unexpected donation lease state.'
+			};
+		}
+
+		const remainingMs = deadline - Date.now();
+		if (remainingMs <= 0) {
+			return {
+				ok: /** @type {const} */ (false),
+				status: 409,
+				error:
+					operation === 'update'
+						? 'Another payment update is still in progress. Please try again.'
+						: 'Donation finalization is already in progress.'
+			};
+		}
+		const pollDelayMs = Math.min(
+			remainingMs,
+			PAYMENT_INTENT_LEASE_POLL_MIN_MS +
+				Math.floor(Math.random() * PAYMENT_INTENT_LEASE_POLL_JITTER_MS)
+		);
+		await sleepUntilAborted(pollDelayMs, signal);
+	}
 }
 
 /**
@@ -633,7 +798,7 @@ export async function createDonationPaymentIntent({
 				recipient_name: recipient.label,
 				donor_name: normalizedDonorName,
 				donor_email: normalizedDonorEmail,
-				donor_message: normalizedMessage,
+				donor_message: cleanText(normalizedMessage, 500),
 				request_anonymity: wantsAnonymity ? '1' : '0',
 				update_revision: '0'
 			}
@@ -692,7 +857,9 @@ export async function updateDonationPaymentIntent({
 	requestAnonymity,
 	signal = /** @type {AbortSignal | null} */ (null),
 	supabaseClient = /** @type {any} */ (null),
-	stripeClient = /** @type {any} */ (null)
+	stripeClient = /** @type {any} */ (null),
+	leaseSeconds = DEFAULT_PAYMENT_INTENT_LEASE_SECONDS,
+	leaseWaitTimeoutMs = DEFAULT_PAYMENT_INTENT_LEASE_WAIT_MS
 }) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
@@ -739,141 +906,275 @@ export async function updateDonationPaymentIntent({
 			}
 
 			const supabase = supabaseClient || (await raceUntilAborted(getServiceSupabase(), signal));
-			const { data: donationRow, error: donationError } = await raceUntilAborted(
-				supabase
-					.from('donations')
-					.select('*')
-					.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
-					.maybeSingle(),
-				signal
-			);
-			if (signal?.aborted) return canceledResult();
-			if (donationError) return { ok: false, status: 500, error: donationError.message };
-			if (!donationRow) return { ok: false, status: 404, error: 'Donation record not found.' };
-			if (donationRow.status === 'paid') {
-				return { ok: false, status: 409, error: 'This donation has already been completed.' };
-			}
+			const useDatabaseLease = supportsPaymentIntentDatabaseLease(supabase);
+			/** @type {string | null} */
+			let leaseId = null;
+			let effectiveLeaseSeconds = DEFAULT_PAYMENT_INTENT_LEASE_SECONDS;
+			let leaseExpiresAtMs = 0;
+			let leaseReleasedOrCommitted = false;
 
-			const stripe = stripeClient || getStripeClient();
-			let paymentIntent;
 			try {
-				paymentIntent = await raceUntilAborted(
-					stripe.paymentIntents.retrieve(
-						cleanedPaymentIntentId,
-						{},
-						{ stripeAccount: donationRow.connected_account_id }
-					),
-					signal
-				);
-			} catch (error) {
-				if (error === PAYMENT_UPDATE_ABORTED || signal?.aborted) {
-					return canceledResult();
+				let donationRow = null;
+				if (useDatabaseLease) {
+					const leaseResult = await acquirePaymentIntentDatabaseLease({
+						supabase,
+						paymentIntentId: cleanedPaymentIntentId,
+						operation: 'update',
+						signal,
+						leaseSeconds,
+						leaseWaitTimeoutMs
+					});
+					if (!leaseResult.ok) {
+						return leaseResult;
+					}
+					leaseId = leaseResult.leaseId;
+					effectiveLeaseSeconds = leaseResult.effectiveLeaseSeconds;
+					leaseExpiresAtMs = leaseResult.leaseExpiresAtMs;
+					donationRow = leaseResult.donationRow;
+				} else {
+					const { data, error: donationError } = await raceUntilAborted(
+						supabase
+							.from('donations')
+							.select('*')
+							.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
+							.maybeSingle(),
+						signal
+					);
+					if (signal?.aborted) return canceledResult();
+					if (donationError) return { ok: false, status: 500, error: donationError.message };
+					if (!data) return { ok: false, status: 404, error: 'Donation record not found.' };
+					donationRow = data;
 				}
-				return {
-					ok: false,
-					status: 502,
-					error: error?.message || 'Unable to update Stripe payment.'
-				};
-			}
 
-			if (signal?.aborted) {
-				return canceledResult();
-			}
-			if (
-				!paymentIntent?.client_secret ||
-				!timingSafeStringEqual(clientSecret, paymentIntent.client_secret)
-			) {
-				return { ok: false, status: 403, error: 'Payment authorization failed.' };
-			}
-			if (paymentIntent.status === 'succeeded' || paymentIntent.status === 'processing') {
-				return { ok: false, status: 409, error: 'This donation has already been completed.' };
-			}
-			if (paymentIntent.status === 'canceled') {
-				return { ok: false, status: 409, error: 'This payment session has been canceled.' };
-			}
+				if (signal?.aborted) return canceledResult();
+				if (donationRow.status === 'paid') {
+					return { ok: false, status: 409, error: 'This donation has already been completed.' };
+				}
 
-			const rawStripeRevision = Number.parseInt(
-				String(paymentIntent.metadata?.update_revision ?? '0'),
-				10
-			);
-			const stripeRevision =
-				Number.isSafeInteger(rawStripeRevision) && rawStripeRevision >= 0 ? rawStripeRevision : 0;
-			const currentRevision = Math.max(
-				stripeRevision,
-				getTrackedIntentRevision(cleanedPaymentIntentId)
-			);
-			if (parsedRevision.value === null) {
-				if (currentRevision > 0) {
+				const stripe = stripeClient || getStripeClient();
+				let paymentIntent;
+				try {
+					paymentIntent = await raceUntilAborted(
+						stripe.paymentIntents.retrieve(
+							cleanedPaymentIntentId,
+							{},
+							{ stripeAccount: donationRow.connected_account_id }
+						),
+						signal
+					);
+				} catch (error) {
+					if (error === PAYMENT_UPDATE_ABORTED || signal?.aborted) {
+						return canceledResult();
+					}
 					return {
 						ok: false,
-						status: 400,
-						error: 'Missing payment update revision.'
+						status: 502,
+						error: error?.message || 'Unable to update Stripe payment.'
 					};
 				}
-			} else if (parsedRevision.value <= currentRevision) {
-				return {
-					ok: false,
-					status: 409,
-					error: 'Stale payment intent update superseded by a newer revision.'
-				};
-			}
-			const nextRevision = parsedRevision.value !== null ? parsedRevision.value : 0;
 
-			if (signal?.aborted) {
-				return canceledResult();
-			}
+				if (signal?.aborted) {
+					return canceledResult();
+				}
+				if (
+					!paymentIntent?.client_secret ||
+					!timingSafeStringEqual(clientSecret, paymentIntent.client_secret)
+				) {
+					return { ok: false, status: 403, error: 'Payment authorization failed.' };
+				}
+				if (paymentIntent.status === 'succeeded' || paymentIntent.status === 'processing') {
+					return { ok: false, status: 409, error: 'This donation has already been completed.' };
+				}
+				if (paymentIntent.status === 'canceled') {
+					return { ok: false, status: 409, error: 'This payment session has been canceled.' };
+				}
 
-			// Once stripe.paymentIntents.update is dispatched, hold the per-intent lock
-			// until both Stripe and the donations row settle so any queued retry runs
-			// strictly afterward and can never be overwritten by an earlier request.
-			try {
-				await stripe.paymentIntents.update(
-					cleanedPaymentIntentId,
-					{
-						amount: amountCents,
-						receipt_email: normalizedDonorEmail || undefined,
-						description: `Donation to ${donationRow.recipient_display_name}`,
-						metadata: {
-							...(paymentIntent.metadata || {}),
-							recipient_type: donationRow.recipient_type === 'group' ? 'group' : 'organization',
-							recipient_name: donationRow.recipient_display_name,
-							donor_name: normalizedDonorName,
-							donor_email: normalizedDonorEmail,
-							donor_message: normalizedMessage,
-							request_anonymity: wantsAnonymity ? '1' : '0',
-							update_revision: String(nextRevision)
-						}
-					},
-					{ stripeAccount: donationRow.connected_account_id }
+				const rawStripeRevision = Number.parseInt(
+					String(paymentIntent.metadata?.update_revision ?? '0'),
+					10
 				);
-			} catch (error) {
-				return {
-					ok: false,
-					status: 502,
-					error: error?.message || 'Unable to update Stripe payment.'
-				};
+				const stripeRevision =
+					Number.isSafeInteger(rawStripeRevision) && rawStripeRevision >= 0 ? rawStripeRevision : 0;
+				const rawDbRevision = Number(donationRow.payment_intent_update_revision ?? 0);
+				const dbRevision =
+					Number.isSafeInteger(rawDbRevision) && rawDbRevision >= 0 ? rawDbRevision : 0;
+				const currentRevision = Math.max(
+					stripeRevision,
+					dbRevision,
+					getTrackedIntentRevision(cleanedPaymentIntentId)
+				);
+				if (parsedRevision.value === null) {
+					if (currentRevision > 0) {
+						return {
+							ok: false,
+							status: 400,
+							error: 'Missing payment update revision.'
+						};
+					}
+				} else if (parsedRevision.value <= currentRevision) {
+					return {
+						ok: false,
+						status: 409,
+						error: 'Stale payment intent update superseded by a newer revision.'
+					};
+				}
+				const nextRevision = parsedRevision.value !== null ? parsedRevision.value : 0;
+
+				if (signal?.aborted) {
+					return canceledResult();
+				}
+
+				if (useDatabaseLease && leaseId) {
+					const renewMarginMs = Math.min(10_000, effectiveLeaseSeconds * 500);
+					if (Date.now() + renewMarginMs >= leaseExpiresAtMs) {
+						const { data: renewData, error: renewError } = await raceUntilAborted(
+							supabase.rpc('renew_donation_payment_intent_lease', {
+								p_payment_intent_id: cleanedPaymentIntentId,
+								p_lease_id: leaseId,
+								p_lease_seconds: effectiveLeaseSeconds
+							}),
+							signal
+						);
+						if (signal?.aborted) {
+							return canceledResult();
+						}
+						if (renewError) {
+							return { ok: false, status: 500, error: renewError.message };
+						}
+						const renewStatus = renewData?.status;
+						if (renewStatus === 'lease_lost') {
+							leaseReleasedOrCommitted = true;
+							return {
+								ok: false,
+								status: 409,
+								error:
+									renewData?.donation_status === 'paid'
+										? 'This donation has already been completed.'
+										: 'Stale payment intent update superseded by a concurrent request.'
+							};
+						}
+						if (renewStatus === 'already_paid') {
+							leaseReleasedOrCommitted = true;
+							return { ok: false, status: 409, error: 'This donation has already been completed.' };
+						}
+						if (renewStatus === 'not_found') {
+							leaseReleasedOrCommitted = true;
+							return { ok: false, status: 404, error: 'Donation record not found.' };
+						}
+						if (renewStatus !== 'renewed') {
+							return { ok: false, status: 500, error: 'Failed to renew donation update lease.' };
+						}
+						const renewedMs = Date.parse(String(renewData?.lease_expires_at || ''));
+						if (Number.isFinite(renewedMs)) {
+							leaseExpiresAtMs = renewedMs;
+						}
+					}
+				}
+
+				// Once stripe.paymentIntents.update is dispatched, hold both the process lock
+				// and the database lease until Stripe and the fenced donations commit settle
+				// so retries or finalizations on any server process execute strictly afterward.
+				try {
+					await stripe.paymentIntents.update(
+						cleanedPaymentIntentId,
+						{
+							amount: amountCents,
+							receipt_email: normalizedDonorEmail || undefined,
+							description: `Donation to ${donationRow.recipient_display_name}`,
+							metadata: {
+								...(paymentIntent.metadata || {}),
+								recipient_type: donationRow.recipient_type === 'group' ? 'group' : 'organization',
+								recipient_name: donationRow.recipient_display_name,
+								donor_name: normalizedDonorName,
+								donor_email: normalizedDonorEmail,
+								donor_message: cleanText(normalizedMessage, 500),
+								request_anonymity: wantsAnonymity ? '1' : '0',
+								update_revision: String(nextRevision)
+							}
+						},
+						{ stripeAccount: donationRow.connected_account_id }
+					);
+				} catch (error) {
+					return {
+						ok: false,
+						status: 502,
+						error: error?.message || 'Unable to update Stripe payment.'
+					};
+				}
+
+				recordTrackedIntentRevision(cleanedPaymentIntentId, nextRevision);
+
+				if (useDatabaseLease && leaseId) {
+					const { data: commitData, error: commitError } = await supabase.rpc(
+						'commit_donation_payment_intent_update',
+						{
+							p_payment_intent_id: cleanedPaymentIntentId,
+							p_lease_id: leaseId,
+							p_revision: nextRevision,
+							p_amount_total_cents: amountCents,
+							p_donor_name: normalizedDonorName || null,
+							p_donor_email: normalizedDonorEmail || null,
+							p_donor_message: normalizedMessage || null,
+							p_donor_requested_anonymity: wantsAnonymity
+						}
+					);
+					if (commitError) {
+						return { ok: false, status: 500, error: commitError.message };
+					}
+					const commitStatus = commitData?.status;
+					if (commitStatus === 'committed') {
+						leaseReleasedOrCommitted = true;
+					} else if (commitStatus === 'already_paid') {
+						leaseReleasedOrCommitted = true;
+						return { ok: false, status: 409, error: 'This donation has already been completed.' };
+					} else if (commitStatus === 'stale_revision') {
+						leaseReleasedOrCommitted = true;
+						return {
+							ok: false,
+							status: 409,
+							error: 'Stale payment intent update superseded by a newer revision.'
+						};
+					} else if (commitStatus === 'lease_lost') {
+						leaseReleasedOrCommitted = true;
+						return {
+							ok: false,
+							status: 409,
+							error:
+								commitData?.donation_status === 'paid'
+									? 'This donation has already been completed.'
+									: 'Stale payment intent update superseded by a concurrent request.'
+						};
+					} else if (commitStatus === 'not_found') {
+						leaseReleasedOrCommitted = true;
+						return { ok: false, status: 404, error: 'Donation record not found.' };
+					} else {
+						return { ok: false, status: 500, error: 'Failed to commit donation update.' };
+					}
+				} else {
+					const { error: updateError } = await supabase
+						.from('donations')
+						.update({
+							amount_total_cents: amountCents,
+							donor_name: normalizedDonorName || null,
+							donor_email: normalizedDonorEmail || null,
+							donor_message: normalizedMessage || null,
+							donor_requested_anonymity: wantsAnonymity,
+							updated_at: new Date().toISOString()
+						})
+						.eq('id', donationRow.id);
+					if (updateError) return { ok: false, status: 500, error: updateError.message };
+				}
+
+				if (signal?.aborted) {
+					return canceledResult();
+				}
+
+				return { ok: true, amountCents, revision: nextRevision };
+			} finally {
+				if (useDatabaseLease && leaseId && !leaseReleasedOrCommitted) {
+					await releasePaymentIntentDatabaseLease(supabase, cleanedPaymentIntentId, leaseId);
+				}
 			}
-
-			recordTrackedIntentRevision(cleanedPaymentIntentId, nextRevision);
-
-			const { error: updateError } = await supabase
-				.from('donations')
-				.update({
-					amount_total_cents: amountCents,
-					donor_name: normalizedDonorName || null,
-					donor_email: normalizedDonorEmail || null,
-					donor_message: normalizedMessage || null,
-					donor_requested_anonymity: wantsAnonymity,
-					updated_at: new Date().toISOString()
-				})
-				.eq('id', donationRow.id);
-			if (updateError) return { ok: false, status: 500, error: updateError.message };
-
-			if (signal?.aborted) {
-				return canceledResult();
-			}
-
-			return { ok: true, amountCents, revision: nextRevision };
 		});
 	} catch (error) {
 		if (error === PAYMENT_UPDATE_ABORTED || signal?.aborted) {
@@ -1129,34 +1430,66 @@ export async function finalizeDonationBySessionId(sessionId, fetchImpl) {
 	return { ok: true, paid: true, donation: reloadedDonation ?? current };
 }
 
+/**
+ * @returns {Promise<{ ok: true, paid: boolean, donation: any } | { ok: false, status: number, error: string }>}
+ */
 export async function finalizeDonationByPaymentIntentId(
 	paymentIntentId,
 	fetchImpl,
-	{ supabaseClient = /** @type {any} */ (null), stripeClient = /** @type {any} */ (null) } = {}
+	{
+		supabaseClient = /** @type {any} */ (null),
+		stripeClient = /** @type {any} */ (null),
+		leaseSeconds = DEFAULT_PAYMENT_INTENT_LEASE_SECONDS,
+		leaseWaitTimeoutMs = DEFAULT_PAYMENT_INTENT_LEASE_WAIT_MS
+	} = {}
 ) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
-		return { ok: false, status: 400, error: 'Missing payment intent id.' };
+		return { ok: /** @type {const} */ (false), status: 400, error: 'Missing payment intent id.' };
 	}
 
-	const lockedTransition = await withPaymentIntentUpdateLock(
-		cleanedPaymentIntentId,
-		null,
-		async () => {
-			const supabase = supabaseClient || (await getServiceSupabase());
-			const { data: donationRow, error: donationError } = await supabase
-				.from('donations')
-				.select('*')
-				.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
-				.maybeSingle();
-			if (donationError)
-				return { ok: /** @type {const} */ (false), status: 500, error: donationError.message };
-			if (!donationRow)
-				return {
-					ok: /** @type {const} */ (false),
-					status: 404,
-					error: 'Donation record not found.'
-				};
+	return withPaymentIntentUpdateLock(cleanedPaymentIntentId, null, async () => {
+		const supabase = supabaseClient || (await getServiceSupabase());
+		const useDatabaseLease = supportsPaymentIntentDatabaseLease(supabase);
+		/** @type {string | null} */
+		let leaseId = null;
+		let leaseHeld = false;
+
+		try {
+			let donationRow = null;
+			if (useDatabaseLease) {
+				const leaseResult = await acquirePaymentIntentDatabaseLease({
+					supabase,
+					paymentIntentId: cleanedPaymentIntentId,
+					operation: 'finalize',
+					signal: null,
+					leaseSeconds,
+					leaseWaitTimeoutMs
+				});
+				if (!leaseResult.ok) {
+					return leaseResult;
+				}
+				leaseId = leaseResult.leaseId;
+				leaseHeld = true;
+				donationRow = leaseResult.donationRow;
+			} else {
+				const { data, error: donationError } = await supabase
+					.from('donations')
+					.select('*')
+					.eq('stripe_payment_intent_id', cleanedPaymentIntentId)
+					.maybeSingle();
+				if (donationError) {
+					return { ok: /** @type {const} */ (false), status: 500, error: donationError.message };
+				}
+				if (!data) {
+					return {
+						ok: /** @type {const} */ (false),
+						status: 404,
+						error: 'Donation record not found.'
+					};
+				}
+				donationRow = data;
+			}
 
 			const stripe = stripeClient || getStripeClient();
 			let paymentIntent = null;
@@ -1181,13 +1514,17 @@ export async function finalizeDonationByPaymentIntentId(
 			const paid = paymentIntent.status === 'succeeded';
 			const failed =
 				paymentIntent.status === 'canceled' || paymentIntent.status === 'requires_payment_method';
+			const nextStatus = paid ? 'paid' : failed ? 'failed' : donationRow.status;
 			const amountTotal = Number(
 				paymentIntent.amount_received || paymentIntent.amount || donationRow.amount_total_cents
 			);
-			const currency = cleanText(
-				paymentIntent.currency || donationRow.currency || 'usd',
-				10
-			).toLowerCase();
+			const normalizedAmountCents =
+				Number.isFinite(amountTotal) && amountTotal > 0
+					? amountTotal
+					: donationRow.amount_total_cents;
+			const currency =
+				cleanText(paymentIntent.currency || donationRow.currency || 'usd', 10).toLowerCase() ||
+				'usd';
 			const donorEmail = normalizeEmail(
 				paymentIntent.receipt_email ||
 					latestCharge?.billing_details?.email ||
@@ -1200,61 +1537,134 @@ export async function finalizeDonationByPaymentIntentId(
 					donationRow.donor_name,
 				120
 			);
+			const rawStripeRevision = Number.parseInt(
+				String(paymentIntent.metadata?.update_revision ?? '0'),
+				10
+			);
+			const stripeRevision =
+				Number.isSafeInteger(rawStripeRevision) && rawStripeRevision >= 0 ? rawStripeRevision : 0;
+			const rawDbRevision = Number(donationRow.payment_intent_update_revision ?? 0);
+			const dbRevision =
+				Number.isSafeInteger(rawDbRevision) && rawDbRevision >= 0 ? rawDbRevision : 0;
+			const reconciledRevision = Math.max(dbRevision, stripeRevision);
+			const hasNewerStripeMetadata = stripeRevision > dbRevision;
+			const reconciledDonorMessage = hasNewerStripeMetadata
+				? cleanText(paymentIntent.metadata?.donor_message, 1000) || null
+				: donationRow.donor_message || null;
+			const reconciledRequestAnonymity =
+				hasNewerStripeMetadata &&
+				paymentIntent.metadata &&
+				Object.prototype.hasOwnProperty.call(paymentIntent.metadata, 'request_anonymity')
+					? paymentIntent.metadata.request_anonymity === '1'
+					: Boolean(donationRow.donor_requested_anonymity);
+			const nowIso = new Date().toISOString();
 
-			const updatePayload = {
-				status: paid ? 'paid' : failed ? 'failed' : donationRow.status,
-				amount_total_cents:
-					Number.isFinite(amountTotal) && amountTotal > 0
-						? amountTotal
-						: donationRow.amount_total_cents,
-				currency: currency || 'usd',
-				donor_email: donorEmail || donationRow.donor_email || null,
-				donor_name: donorName || donationRow.donor_name || null,
-				paid_at: paid ? new Date().toISOString() : donationRow.paid_at,
-				updated_at: new Date().toISOString()
-			};
+			let current = null;
+			if (useDatabaseLease && leaseId) {
+				const keepLeaseForSideEffects = paid || donationRow.status === 'paid';
+				const { data: commitData, error: commitError } = await supabase.rpc(
+					'commit_donation_payment_intent_finalization',
+					{
+						p_payment_intent_id: cleanedPaymentIntentId,
+						p_lease_id: leaseId,
+						p_next_status: nextStatus,
+						p_amount_total_cents: normalizedAmountCents,
+						p_currency: currency,
+						p_donor_email: donorEmail || donationRow.donor_email || null,
+						p_donor_name: donorName || donationRow.donor_name || null,
+						p_donor_message: reconciledDonorMessage,
+						p_donor_requested_anonymity: reconciledRequestAnonymity,
+						p_reconciled_revision: reconciledRevision,
+						p_paid_at: paid ? donationRow.paid_at || nowIso : donationRow.paid_at || null,
+						p_keep_lease: keepLeaseForSideEffects
+					}
+				);
+				if (commitError) {
+					return { ok: /** @type {const} */ (false), status: 500, error: commitError.message };
+				}
+				if (commitData?.status === 'lease_lost') {
+					leaseHeld = false;
+					return {
+						ok: /** @type {const} */ (false),
+						status: 409,
+						error: 'Donation finalization was superseded by a concurrent request.'
+					};
+				}
+				if (commitData?.status === 'not_found') {
+					leaseHeld = false;
+					return {
+						ok: /** @type {const} */ (false),
+						status: 404,
+						error: 'Donation record not found.'
+					};
+				}
+				if (commitData?.status !== 'committed' || !commitData?.donation) {
+					return {
+						ok: /** @type {const} */ (false),
+						status: 500,
+						error: 'Failed to commit donation finalization.'
+					};
+				}
+				leaseHeld = keepLeaseForSideEffects;
+				current = commitData.donation;
+			} else {
+				const effectiveStatus = donationRow.status === 'paid' ? 'paid' : nextStatus;
+				const updatePayload = {
+					status: effectiveStatus,
+					amount_total_cents: normalizedAmountCents,
+					currency,
+					donor_email: donorEmail || donationRow.donor_email || null,
+					donor_name: donorName || donationRow.donor_name || null,
+					donor_message: reconciledDonorMessage,
+					donor_requested_anonymity: reconciledRequestAnonymity,
+					paid_at: effectiveStatus === 'paid' ? donationRow.paid_at || nowIso : donationRow.paid_at,
+					updated_at: nowIso
+				};
+				const { data: updatedRows, error: updateError } = await supabase
+					.from('donations')
+					.update(updatePayload)
+					.eq('id', donationRow.id)
+					.select('*')
+					.maybeSingle();
+				if (updateError) {
+					return { ok: /** @type {const} */ (false), status: 500, error: updateError.message };
+				}
+				current = updatedRows ?? { ...donationRow, ...updatePayload };
+			}
 
-			const { data: updatedRows, error: updateError } = await supabase
+			if (current.status !== 'paid') {
+				return { ok: /** @type {const} */ (true), paid: false, donation: current };
+			}
+
+			await sendDonationNotifications(supabase, current, fetchImpl);
+			if (current.recipient_type === 'group' && current.recipient_group_id) {
+				await postDonationToGroupAccounting({
+					supabase,
+					groupId: current.recipient_group_id,
+					donation: current,
+					source: 'donation'
+				}).catch((error) => {
+					console.warn('Failed to post donation to group accounting', error);
+				});
+			}
+
+			const { data: reloadedDonation } = await supabase
 				.from('donations')
-				.update(updatePayload)
-				.eq('id', donationRow.id)
 				.select('*')
+				.eq('id', current.id)
 				.maybeSingle();
-			if (updateError)
-				return { ok: /** @type {const} */ (false), status: 500, error: updateError.message };
-			const current = updatedRows ?? { ...donationRow, ...updatePayload };
 
-			return { ok: /** @type {const} */ (true), paid, current, supabase };
+			return {
+				ok: /** @type {const} */ (true),
+				paid: true,
+				donation: reloadedDonation ?? current
+			};
+		} finally {
+			if (useDatabaseLease && leaseId && leaseHeld) {
+				await releasePaymentIntentDatabaseLease(supabase, cleanedPaymentIntentId, leaseId);
+			}
 		}
-	);
-
-	if (!lockedTransition.ok) {
-		return lockedTransition;
-	}
-	const { paid, current, supabase } = lockedTransition;
-	if (!paid) {
-		return { ok: true, paid: false, donation: current };
-	}
-
-	await sendDonationNotifications(supabase, current, fetchImpl);
-	if (current.recipient_type === 'group' && current.recipient_group_id) {
-		await postDonationToGroupAccounting({
-			supabase,
-			groupId: current.recipient_group_id,
-			donation: current,
-			source: 'donation'
-		}).catch((error) => {
-			console.warn('Failed to post donation to group accounting', error);
-		});
-	}
-
-	const { data: reloadedDonation } = await supabase
-		.from('donations')
-		.select('*')
-		.eq('id', current.id)
-		.maybeSingle();
-
-	return { ok: true, paid: true, donation: reloadedDonation ?? current };
+	});
 }
 
 export { cleanText, normalizeAmountToCents, buildConnectReturnPath };

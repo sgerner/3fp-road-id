@@ -27,6 +27,8 @@
 	 *   sponsorshipMessage?: string,
 	 *   activeSponsorshipRequest?: any,
 	 *   immediateSponsorshipMode?: boolean,
+	 *   sponsorshipWarning?: string,
+	 *   sponsorshipRetrying?: boolean,
 	 *   eventId?: string,
 	 *   currentEventTypeDescription?: string,
 	 *   opportunities?: any[],
@@ -36,15 +38,17 @@
 	 *   saveIntent?: string,
 	 *   saveError?: string,
 	 *   saveSuccess?: string,
+	 *   persistedStatus?: string,
+	 *   isDirty?: boolean,
 	 *   capacityOpen?: boolean,
 	 *   rolesOpen?: boolean,
 	 *   questionsOpen?: boolean,
 	 *   remindersOpen?: boolean,
-	 *   onFocusIn?: ((event: any) => any) | undefined,
 	 *   onEventDetailsChange?: (patch: Record<string, any>) => any,
 	 *   onHostGroupChange?: (groupId: string, options?: Record<string, any>) => any,
 	 *   onSponsorshipChange?: (payload: { groupId: string, message: string }) => any,
 	 *   onActiveSponsorshipRequestChange?: (request: any) => any,
+	 *   onRetrySponsorship?: (() => any) | undefined,
 	 *   onGroupClaimed?: (group: any) => any,
 	 *   onAddOpportunity?: () => any,
 	 *   onRemoveOpportunity?: (id: any) => any,
@@ -60,7 +64,8 @@
 	 *   onUpdateEmail?: (id: any, patch: Record<string, any>) => any,
 	 *   onSubmit?: () => any,
 	 *   onSaveDraft?: () => any,
-	 *   onSaveChanges?: (() => any) | undefined
+	 *   onSaveChanges?: () => any,
+	 *   onUnpublish?: () => any
 	 * }}
 	 */
 	let {
@@ -79,6 +84,8 @@
 		sponsorshipMessage = '',
 		activeSponsorshipRequest = null,
 		immediateSponsorshipMode = false,
+		sponsorshipWarning = '',
+		sponsorshipRetrying = false,
 		eventId = '',
 		currentEventTypeDescription = '',
 		opportunities = [],
@@ -88,15 +95,17 @@
 		saveIntent = 'publish',
 		saveError = '',
 		saveSuccess = '',
+		persistedStatus = 'draft',
+		isDirty = false,
 		capacityOpen = $bindable(false),
 		rolesOpen = $bindable(false),
 		questionsOpen = $bindable(false),
 		remindersOpen = $bindable(false),
-		onFocusIn = undefined,
 		onEventDetailsChange = () => {},
 		onHostGroupChange = () => {},
 		onSponsorshipChange = () => {},
 		onActiveSponsorshipRequestChange = () => {},
+		onRetrySponsorship = undefined,
 		onGroupClaimed = () => {},
 		onAddOpportunity = () => {},
 		onRemoveOpportunity = () => {},
@@ -112,11 +121,18 @@
 		onUpdateEmail = () => {},
 		onSubmit = () => {},
 		onSaveDraft = () => {},
-		onSaveChanges = undefined
+		onSaveChanges = () => {},
+		onUnpublish = () => {}
 	} = $props();
 
 	const isEditMode = $derived(mode === 'edit');
-	const isDraftStatus = $derived(!eventDetails?.status || eventDetails.status === 'draft');
+	const normalizedPersistedStatus = $derived(
+		String(persistedStatus || eventDetails?.status || 'draft')
+			.trim()
+			.toLowerCase()
+	);
+	const isDraftStatus = $derived(normalizedPersistedStatus === 'draft');
+	const isPublishedLifecycle = $derived(isEditMode && normalizedPersistedStatus === 'published');
 	const isFormValid = $derived(
 		Boolean(eventDetails?.title?.trim() && eventDetails?.eventTypeSlug && eventDetails?.eventStart)
 	);
@@ -157,7 +173,36 @@
 	});
 </script>
 
-<div {id} class="min-w-0 space-y-6" onfocusin={onFocusIn}>
+<div {id} class="min-w-0 space-y-6">
+	{#if sponsorshipWarning}
+		<div
+			class="bg-warning-500 text-surface-950 flex min-w-0 flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+			role="alert"
+		>
+			<div class="min-w-0 space-y-1">
+				<p class="m-0 font-black uppercase">
+					Event saved under personal hosting — sponsorship request not sent
+				</p>
+				<p class="m-0 text-xs font-medium">{sponsorshipWarning}</p>
+			</div>
+			{#if onRetrySponsorship && sponsorshipGroupId}
+				<button
+					type="button"
+					class="bg-surface-950 text-primary-500 hover:bg-surface-800 inline-flex min-h-11 shrink-0 items-center justify-center gap-2 px-4 py-2 text-xs font-black uppercase transition-colors disabled:opacity-60"
+					disabled={sponsorshipRetrying || saving}
+					onclick={onRetrySponsorship}
+				>
+					{#if sponsorshipRetrying}
+						<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+						<span>Retrying…</span>
+					{:else}
+						<span>Retry sponsorship request</span>
+					{/if}
+				</button>
+			{/if}
+		</div>
+	{/if}
+
 	<!-- ── 1. Required & Core Event Details (Upfront) ── -->
 	<section
 		id="section-event-details"
@@ -436,16 +481,34 @@
 			<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
 				{#if saving}
 					<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
-					<span>Saving changes…</span>
+					<span>
+						{#if saveIntent === 'draft'}
+							Saving draft…
+						{:else if saveIntent === 'unpublish'}
+							Unpublishing event…
+						{:else if saveIntent === 'publish' && normalizedPersistedStatus !== 'published'}
+							Publishing event…
+						{:else}
+							Saving changes…
+						{/if}
+					</span>
+				{:else if isDirty}
+					<span>Unsaved changes — save explicitly when ready</span>
 				{:else}
 					<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
-					<span>Changes save automatically</span>
+					<span>All changes saved</span>
 				{/if}
 			</p>
 			<p class="text-surface-600-400 m-0 text-xs">
 				Current status: <strong class="text-surface-800-200 capitalize"
-					>{eventDetails.status}</strong
+					>{normalizedPersistedStatus}</strong
 				>
+				{#if isPublishedLifecycle && eventDetails?.status && eventDetails.status !== normalizedPersistedStatus}
+					<span>
+						· Pending status change to
+						<strong class="text-surface-800-200 capitalize">{eventDetails.status}</strong>
+					</span>
+				{/if}
 			</p>
 		{:else if isFormValid}
 			<p class="text-surface-800-200 m-0 font-medium">Ready to publish</p>
@@ -463,7 +526,7 @@
 	<!-- ── Compact Persistent Action Bar ── -->
 	<div
 		id="volunteer-form-action-bar"
-		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4"
+		class="card border-primary-500 bg-surface-50-950 sticky bottom-0 z-20 min-w-0 border-2 px-3 py-2 sm:bottom-3 sm:p-4 md:mr-32 2xl:mr-0"
 	>
 		<div class="flex min-w-0 items-center justify-between gap-2 sm:gap-3">
 			<div class="hidden min-w-0 space-y-0.5 text-sm sm:block">
@@ -471,16 +534,34 @@
 					<p class="text-surface-800-200 m-0 flex items-center gap-2 font-medium">
 						{#if saving}
 							<IconLoader class="text-primary-600-400 h-4 w-4 shrink-0 motion-safe:animate-spin" />
-							<span>Saving changes…</span>
+							<span>
+								{#if saveIntent === 'draft'}
+									Saving draft…
+								{:else if saveIntent === 'unpublish'}
+									Unpublishing event…
+								{:else if saveIntent === 'publish' && normalizedPersistedStatus !== 'published'}
+									Publishing event…
+								{:else}
+									Saving changes…
+								{/if}
+							</span>
+						{:else if isDirty}
+							<span>Unsaved changes — save explicitly when ready</span>
 						{:else}
 							<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
-							<span>Changes save automatically</span>
+							<span>All changes saved</span>
 						{/if}
 					</p>
 					<p class="text-surface-600-400 m-0 text-xs">
 						Current status: <strong class="text-surface-800-200 capitalize"
-							>{eventDetails.status}</strong
+							>{normalizedPersistedStatus}</strong
 						>
+						{#if isPublishedLifecycle && eventDetails?.status && eventDetails.status !== normalizedPersistedStatus}
+							<span>
+								· Pending status change to
+								<strong class="text-surface-800-200 capitalize">{eventDetails.status}</strong>
+							</span>
+						{/if}
 					</p>
 				{:else if isFormValid}
 					<p class="text-surface-800-200 m-0 font-medium">Ready to publish</p>
@@ -498,26 +579,16 @@
 			<div
 				class="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-wrap sm:justify-end sm:gap-2"
 			>
-				{#if isEditMode && eventDetails?.slug}
-					<a
-						href={`/volunteer/${encodeURIComponent(eventDetails.slug)}`}
-						class="btn preset-outlined-surface-500 flex min-h-11 shrink-0 items-center justify-center px-2.5 py-2 text-xs whitespace-nowrap sm:px-4 sm:text-sm"
-					>
-						<span class="sm:hidden">View</span>
-						<span class="hidden sm:inline">View event</span>
-					</a>
-				{/if}
 				{#if !isEditMode || isDraftStatus}
 					<button
 						type="button"
-						class="btn preset-tonal-surface flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
 						onclick={onSaveDraft}
-						disabled={saving || (!isEditMode && !isFormValid)}
+						disabled={saving || !isFormValid}
 					>
 						{#if saving && saveIntent === 'draft'}
 							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
-							<span class="sm:hidden">Saving…</span>
-							<span class="hidden sm:inline">Saving draft…</span>
+							<span>Saving draft…</span>
 						{:else}
 							<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
 							<span>Save draft</span>
@@ -533,22 +604,62 @@
 							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
 							<span>Publishing…</span>
 						{:else}
-							<span class="sm:hidden">Publish</span>
-							<span class="hidden sm:inline">Publish volunteer event</span>
+							<span>Publish event</span>
+						{/if}
+					</button>
+				{:else if isPublishedLifecycle}
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onUnpublish}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'unpublish'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Unpublishing…</span>
+						{:else}
+							<span>Unpublish to draft</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveChanges}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'save'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Saving changes…</span>
+						{:else}
+							<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
+							<span>Save changes</span>
 						{/if}
 					</button>
 				{:else}
 					<button
 						type="button"
-						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
-						onclick={onSaveChanges ?? onSaveDraft}
+						class="btn preset-outlined-surface-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSubmit}
 						disabled={saving || !isFormValid}
 					>
-						{#if saving && saveIntent !== 'draft'}
+						{#if saving && saveIntent === 'publish'}
+							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+							<span>Publishing…</span>
+						{:else}
+							<span>Publish event</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-filled-primary-500 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-4 sm:text-sm"
+						onclick={onSaveChanges}
+						disabled={saving || !isFormValid}
+					>
+						{#if saving && saveIntent === 'save'}
 							<IconLoader class="h-4 w-4 shrink-0 motion-safe:animate-spin" />
 							<span>Saving changes…</span>
 						{:else}
-							<IconSave class="h-4 w-4 shrink-0" />
+							<IconSave class="hidden h-4 w-4 shrink-0 sm:inline" />
 							<span>Save changes</span>
 						{/if}
 					</button>

@@ -6,6 +6,10 @@ import {
 import { loadRiderSafetyState, reconcileRiderSafetyData } from '#lib/server/roadIdProfile';
 import { resolveVerifiedSession } from '#lib/server/session';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
+import {
+	buildVolunteerSignupStats,
+	loadVolunteerEventBundle
+} from '#lib/server/volunteerEventBundle.js';
 function buildQuery(params) {
 	const search = new URLSearchParams();
 	if (params && typeof params === 'object') {
@@ -54,19 +58,6 @@ async function fetchList(fetchFn, resource, params) {
 	return [data];
 }
 
-function unique(array) {
-	return Array.from(new Set(array.filter(Boolean)));
-}
-
-function chunk(array, size) {
-	if (!Array.isArray(array) || size <= 0) return [array];
-	const result = [];
-	for (let i = 0; i < array.length; i += size) {
-		result.push(array.slice(i, i + size));
-	}
-	return result;
-}
-
 function computeEventFinished(event, now = new Date()) {
 	const eventStartDate = event?.event_start ? new Date(event.event_start) : null;
 	const eventEndDate = event?.event_end ? new Date(event.event_end) : null;
@@ -79,14 +70,23 @@ function computeEventFinished(event, now = new Date()) {
 	);
 }
 
-export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
+/**
+ * @param {any} eventContext
+ * @param {{ hydrateBundle?: boolean }} [options]
+ */
+export async function _loadVolunteerEvent(
+	{ params, fetch, cookies, url, setHeaders },
+	{ hydrateBundle = true } = {}
+) {
 	const slug = params.slug?.trim();
 	if (!slug) throw error(404, 'Volunteer event not found');
 
 	let privateNoStoreApplied = false;
 	const markPrivateNoStore = () => {
 		if (!privateNoStoreApplied) {
-			setHeaders({ 'cache-control': 'private, no-store' });
+			if (typeof setHeaders === 'function') {
+				setHeaders({ 'cache-control': 'private, no-store' });
+			}
 			privateNoStoreApplied = true;
 		}
 	};
@@ -132,13 +132,13 @@ export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 		throw err;
 	}
 
+	if (!eventResponse) throw error(404, 'Volunteer event not found');
+
 	const event = {
 		...eventResponse,
 		host_group_details: eventResponse?.host_group_id ?? null,
 		host_group_id: eventResponse?.host_group_id?.id ?? null
 	};
-
-	if (!event) throw error(404, 'Volunteer event not found');
 
 	const eventFinished = computeEventFinished(event);
 
@@ -202,119 +202,32 @@ export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 		}
 	}
 
-	const [opportunityRecords, customQuestions] = await Promise.all([
-		fetchList(fetch, 'volunteer-opportunities', {
-			event_id: `eq.${event.id}`,
-			order: 'title.asc'
-		}),
-		fetchList(fetch, 'volunteer-custom-questions', {
-			event_id: `eq.${event.id}`,
-			order: 'position.asc'
-		})
-	]);
-
-	const opportunities = await Promise.all(
-		opportunityRecords.map(async (opportunity) => {
-			const shifts = await fetchList(fetch, 'volunteer-opportunity-shifts', {
-				opportunity_id: `eq.${opportunity.id}`,
-				order: 'starts_at.asc'
-			});
-			return { ...opportunity, shifts };
-		})
-	);
-
+	/** @type {any[]} */
+	let opportunities = [];
+	/** @type {any[]} */
+	let customQuestions = [];
+	/** @type {any[]} */
 	let signups = [];
-	try {
-		signups = await fetchList(fetch, 'volunteer-signups', {
-			event_id: `eq.${event.id}`
-		});
-	} catch (err) {
-		if (err?.status !== 403) throw err;
-		signups = [];
-	}
-
-	let signupIds = unique(signups.map((s) => s.id));
+	/** @type {any[]} */
 	let signupShifts = [];
+	/** @type {any[]} */
 	let signupResponses = [];
-	if (signupIds.length) {
-		try {
-			const batches = chunk(signupIds, 20);
-			const responses = await Promise.all(
-				batches.map((batch) =>
-					fetchList(fetch, 'volunteer-signup-shifts', {
-						signup_id: `in.(${batch.join(',')})`
-					})
-				)
-			);
-			signupShifts = responses.flat();
-			const responseBatches = await Promise.all(
-				batches.map((batch) =>
-					fetchList(fetch, 'volunteer-signup-responses', {
-						signup_id: `in.(${batch.join(',')})`
-					})
-				)
-			);
-			signupResponses = responseBatches.flat();
-		} catch (err) {
-			if (err?.status !== 403) throw err;
-			signupShifts = [];
-			signupResponses = [];
-		}
-	}
-
+	/** @type {any[]} */
 	let profiles = [];
-	const volunteerUserIds = unique(
-		signups.map(
-			(signup) =>
-				signup?.volunteer_user_id ??
-				signup?.volunteerUserId ??
-				signup?.user_id ??
-				signup?.userId ??
-				null
-		)
-	);
-	if (volunteerUserIds.length) {
-		try {
-			const batches = chunk(volunteerUserIds, 20);
-			const responses = await Promise.all(
-				batches.map((batch) =>
-					fetchList(fetch, 'profiles', {
-						user_id: `in.(${batch.join(',')})`,
-						select:
-							'id,user_id,full_name,email,phone,emergency_contact_name,emergency_contact_phone'
-					})
-				)
-			);
-			profiles = responses.flat();
-		} catch (err) {
-			if (err?.status !== 403) throw err;
-			profiles = [];
-		}
+
+	if (hydrateBundle) {
+		const bundle = await loadVolunteerEventBundle(fetch, event.id, {
+			includeEmails: false,
+			includeSignups: true,
+			errorMode: 'sveltekit'
+		});
+		opportunities = bundle.opportunities;
+		customQuestions = bundle.customQuestions;
+		signups = bundle.signups;
+		signupShifts = bundle.signupShifts;
+		signupResponses = bundle.signupResponses;
+		profiles = bundle.profiles;
 	}
-
-	const shiftSignupCounts = signupShifts.reduce((acc, row) => {
-		const shiftId = row?.shift_id ?? row?.volunteer_shift_id ?? row?.shiftId;
-		if (!shiftId) return acc;
-		if (!acc[shiftId]) {
-			acc[shiftId] = { approved: 0, waitlisted: 0 };
-		}
-
-		if (row.status === 'approved') {
-			acc[shiftId].approved += 1;
-		} else if (row.status === 'waitlisted') {
-			acc[shiftId].waitlisted += 1;
-		}
-		return acc;
-	}, {});
-
-	const approvalCounts = signupShifts.reduce(
-		(acc, shift) => {
-			if (shift?.status === 'approved' || shift?.status === 'confirmed') acc.confirmed += 1;
-			if (shift?.status === 'pending') acc.pending += 1;
-			return acc;
-		},
-		{ confirmed: 0, pending: 0 }
-	);
 
 	const user = sessionUser && sessionUser.id ? { ...sessionUser } : null;
 	let profile = null;
@@ -434,15 +347,13 @@ export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 		}
 	}
 
-	const userEmail = user?.email ?? profile?.email ?? null;
-	const userSignups =
-		user && !isSponsorshipPreview
-			? signups.filter((signup) => {
-					if (!signup) return false;
-					if (signup.volunteer_user_id && signup.volunteer_user_id === user.id) return true;
-					return userEmail && signup.volunteer_email && signup.volunteer_email === userEmail;
-				})
-			: [];
+	const { shiftSignupCounts, approvalCounts, userSignups } = buildVolunteerSignupStats({
+		signups,
+		signupShifts,
+		user,
+		profile,
+		isSponsorshipPreview
+	});
 
 	return {
 		event,
@@ -454,8 +365,8 @@ export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 		signupShifts,
 		signupResponses,
 		profiles,
-		shiftSignupCounts: isSponsorshipPreview ? {} : shiftSignupCounts,
-		approvalCounts: isSponsorshipPreview ? { confirmed: 0, pending: 0 } : approvalCounts,
+		shiftSignupCounts,
+		approvalCounts,
 		user,
 		profile: isSponsorshipPreview ? null : profile,
 		userSignups,
@@ -469,4 +380,6 @@ export const load = async ({ params, fetch, cookies, url, setHeaders }) => {
 		organizerEmail,
 		eventFinished
 	};
-};
+}
+
+export const load = (event) => _loadVolunteerEvent(event);

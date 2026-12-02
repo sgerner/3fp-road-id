@@ -54,7 +54,7 @@ export function cancelPendingSponsorshipRequestsForEvent(options = {}) {
 export function createOrUpdateEventSponsorshipRequest(options = {}) {
 	const {
 		serviceSupabase = createServiceSupabaseClient(),
-		canManageRideFn = canManageActivity,
+		canManageRideFn = options.supabase ? canManageActivity : null,
 		sendEmailFn = sendServerEmail,
 		publicOrigin = getConfiguredPublicOrigin(),
 		...rest
@@ -72,7 +72,7 @@ export function createOrUpdateEventSponsorshipRequest(options = {}) {
 export function cancelEventSponsorshipRequest(options = {}) {
 	const {
 		serviceSupabase = createServiceSupabaseClient(),
-		canManageRideFn = canManageActivity,
+		canManageRideFn = options.supabase ? canManageActivity : null,
 		...rest
 	} = options;
 	return cancelEventSponsorshipRequestCore({

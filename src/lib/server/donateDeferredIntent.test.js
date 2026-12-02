@@ -1256,6 +1256,7 @@ async function getDonateBrowserHarness() {
 	donateBrowserHarnessPromise = (async () => {
 		const sharedEnvModules = {
 			'$app/env/private': `
+				export const SUPABASE_URL = '';
 				export const SUPABASE_SERVICE_ROLE_KEY = '';
 				export const STRIPE_SECRET_KEY = '';
 				export const STRIPE_CONNECT_CLIENT_ID = '';

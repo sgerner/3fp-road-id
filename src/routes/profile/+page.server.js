@@ -180,12 +180,18 @@ export const load = async ({ cookies, url }) => {
 				}
 			: null;
 
+	const hasExplicitRoadName =
+		typeof safetyState.roadIdProfile?.full_name === 'string' &&
+		!safetyState.roadIdProfile.full_name.includes('@');
+	const hasExplicitRoadPhone = typeof safetyState.roadIdProfile?.phone === 'string';
 	const roadIdProfile = safetyState.roadIdProfile
 		? {
 				...safetyState.roadIdProfile,
 				user_id: safetyState.roadIdProfile.user_id ?? user.id,
-				full_name: safetyState.roadIdProfile.full_name ?? '',
-				phone: safetyState.roadIdProfile.phone ?? '',
+				full_name: hasExplicitRoadName ? safeText(safetyState.roadIdProfile.full_name, 200) : '',
+				phone: hasExplicitRoadPhone ? safeText(safetyState.roadIdProfile.phone, 64) : '',
+				has_explicit_name: hasExplicitRoadName,
+				has_explicit_phone: hasExplicitRoadPhone,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
@@ -204,8 +210,7 @@ export const load = async ({ cookies, url }) => {
 		emergencyContacts: reconciled.emergency_contacts,
 		claimedCodes: safetyState.claimedCodes,
 		linkedCodes: safetyState.linkedCodes,
-		claimedCode:
-			claimedCode && safetyState.claimedCodes.includes(claimedCode) ? claimedCode : claimedCode,
+		claimedCode: claimedCode && safetyState.claimedCodes.includes(claimedCode) ? claimedCode : null,
 		bloodTypeOptions: BLOOD_TYPE_OPTIONS,
 		publicOrigin,
 		context: extractContext(profile?.metadata ?? {}),

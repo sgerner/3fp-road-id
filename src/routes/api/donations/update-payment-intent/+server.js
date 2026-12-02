@@ -100,7 +100,9 @@ function readUpdateBodyOrAbort(request, signal) {
 
 export function _createUpdateDonationPaymentIntentPost({
 	supabaseClient = /** @type {any} */ (null),
-	stripeClient = /** @type {any} */ (null)
+	stripeClient = /** @type {any} */ (null),
+	leaseSeconds = /** @type {number | undefined} */ (undefined),
+	leaseWaitTimeoutMs = /** @type {number | undefined} */ (undefined)
 } = {}) {
 	return async (event) => {
 		const limited = enforceRateLimit(event, {
@@ -133,7 +135,9 @@ export function _createUpdateDonationPaymentIntentPost({
 				requestAnonymity: payload?.requestAnonymity === true,
 				signal: disconnect.signal,
 				supabaseClient,
-				stripeClient
+				stripeClient,
+				leaseSeconds,
+				leaseWaitTimeoutMs
 			});
 
 			if (!result?.ok) {

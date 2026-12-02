@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import { resolve } from 'node:path';
@@ -474,6 +474,20 @@ try {
 		'x-forwarded-for': '198.51.100.252'
 	});
 	assert.equal(distinctSingleHopRes.status, 400);
+
+	execFileSync(
+		'bash',
+		[
+			resolve('ops/farin/verify-host-headers.sh'),
+			'--connect-url',
+			baseUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		],
+		{
+			stdio: 'inherit'
+		}
+	);
 
 	if (child.exitCode === null && child.signalCode === null) {
 		child.kill('SIGTERM');
