@@ -397,6 +397,7 @@ describe('Learn catalog, search, recommendations, and AI dispatch for safe-passi
 		const candidate = hybrid.candidates.find((entry) => entry.article.slug === 'safe-passing-laws');
 		assert.ok(candidate, 'includes safe-passing-laws in hybrid AI/recommendation candidates');
 		assert.equal(candidate.best_chunk_heading, 'Utah (UT)');
+		assert.ok(typeof candidate.best_chunk_text === 'string');
 		assert.match(candidate.best_chunk_text, /41-6a-706\.5/);
 		assert.match(
 			candidate.best_chunk_text,

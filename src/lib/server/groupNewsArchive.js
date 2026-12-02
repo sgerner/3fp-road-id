@@ -19,6 +19,14 @@ function safeTrim(value) {
 	return String(value).trim();
 }
 
+const PUBLIC_GROUP_NEWS_SUMMARY_FIELD_SET = PUBLIC_GROUP_NEWS_SUMMARY_COLUMNS.split(',');
+
+function stripRawBodyFromOpenView(postView) {
+	if (!postView || typeof postView !== 'object') return null;
+	const { body_markdown: _unusedBodyMarkdown, ...rest } = postView;
+	return rest;
+}
+
 export function isGroupNewsPublished(post) {
 	return Boolean(post?.published_at);
 }
@@ -56,11 +64,20 @@ export async function listPublishedGroupNewsSummaries(
 	if (queryError) throw queryError;
 
 	return {
-		posts: (data ?? []).map((post) => ({
-			...post,
-			preview_text:
-				buildGroupNewsPreviewText(post) || 'Open to read the full update from the archive.'
-		})),
+		posts: (data ?? [])
+			.filter((post) => Boolean(post?.published_at) && post?.is_private !== true)
+			.map((post) => {
+				const projected = Object.fromEntries(
+					PUBLIC_GROUP_NEWS_SUMMARY_FIELD_SET.filter((key) => post?.[key] !== undefined).map(
+						(key) => [key, post[key]]
+					)
+				);
+				return {
+					...projected,
+					preview_text:
+						buildGroupNewsPreviewText(projected) || 'Open to read the full update from the archive.'
+				};
+			}),
 		totalCount: Number(count || 0),
 		page: normalizedPage,
 		pageSize: normalizedPageSize,
@@ -170,7 +187,8 @@ export async function loadGroupNewsArchive(
 				post.created_by_user_id,
 				post.updated_by_user_id
 			]);
-			openPost = await buildGroupNewsView(post, { profiles });
+			const fullView = await buildGroupNewsView(post, { profiles });
+			openPost = stripRawBodyFromOpenView(fullView);
 		}
 	}
 

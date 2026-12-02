@@ -2,7 +2,9 @@ import { json } from '@sveltejs/kit';
 import {
 	normalizeReportTopicLabel,
 	rideDraftFingerprint,
-	summarizeRideDraft
+	summarizeRideDraft,
+	summarizeVolunteerDraft,
+	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
 import { isStaticLearnCatalogFallbackId } from '#lib/server/learnCatalog.js';
 
@@ -15,6 +17,7 @@ export const MODE_MAX_BYTES = Object.freeze({
 	'learn-write': 48 * 1024,
 	'safety-report': 16 * 1024,
 	'ride-write': 128 * 1024,
+	'volunteer-write': 128 * 1024,
 	'group-site-write': 128 * 1024
 });
 
@@ -61,12 +64,32 @@ export function inferLearnArticleSlug(pathname) {
 	return slug.slice(0, 180);
 }
 
+export function inferLearnCategorySlug(pathname) {
+	const match = /^\/learn\/category\/([^/]+)\/?$/i.exec(pathname);
+	if (!match) return '';
+	const slug = safeDecodeSegment(match[1]).trim().toLowerCase();
+	if (!slug || slug === 'all') return '';
+	return slug.slice(0, 120);
+}
+
 export function inferGroupSiteSlug(pathname) {
 	const match = /^\/groups\/([^/]+)\/manage\/(?:site|presence)\/?$/i.exec(pathname);
 	if (!match) return '';
 	return safeDecodeSegment(match[1]).trim().slice(0, 140);
 }
 
+/**
+ * @param {Record<string, any>} [payload]
+ * @returns {{
+ *   mode: string,
+ *   pathname: string,
+ *   categorySlug?: string,
+ *   categoryName?: string,
+ *   articleSlug?: string,
+ *   articleId?: string,
+ *   groupSlug?: string
+ * }}
+ */
 export function resolveAssistantDispatch(payload = {}) {
 	const rawMode = cleanString(payload?.mode, 40).toLowerCase();
 	const { pathname, search } = splitPathAndQuery(payload?.pathname);
@@ -75,12 +98,23 @@ export function resolveAssistantDispatch(payload = {}) {
 	const explicitArticleSlug = cleanString(payload?.articleSlug, 180);
 	const explicitArticleId = cleanString(payload?.articleId, 80);
 	const explicitGroupSlug = cleanString(payload?.groupSlug, 140);
+	const rawCategorySlug = cleanString(payload?.categorySlug, 120).toLowerCase();
+	const explicitCategorySlug = rawCategorySlug && rawCategorySlug !== 'all' ? rawCategorySlug : '';
+	const rawCategoryName = cleanString(payload?.categoryName, 120);
+	const explicitCategoryName =
+		rawCategoryName && rawCategoryName.toLowerCase() !== 'all' ? rawCategoryName : '';
 
 	if (rawMode === 'discover') {
 		return { mode: 'discover', pathname };
 	}
 	if (rawMode === 'learn-library') {
-		return { mode: 'learn-library', pathname };
+		const categorySlug = explicitCategorySlug || inferLearnCategorySlug(pathname);
+		return {
+			mode: 'learn-library',
+			pathname,
+			...(categorySlug ? { categorySlug } : {}),
+			...(explicitCategoryName ? { categoryName: explicitCategoryName } : {})
+		};
 	}
 	if (rawMode === 'learn-article') {
 		if (viewingRevision && !explicitArticleId && !explicitArticleSlug) {
@@ -105,6 +139,9 @@ export function resolveAssistantDispatch(payload = {}) {
 	}
 	if (rawMode === 'ride-write') {
 		return { mode: 'ride-write', pathname };
+	}
+	if (rawMode === 'volunteer-write') {
+		return { mode: 'volunteer-write', pathname };
 	}
 	if (rawMode === 'group-site-write') {
 		return {
@@ -131,7 +168,13 @@ export function resolveAssistantDispatch(payload = {}) {
 			/^\/learn\/category\/[^/]+\/?$/i.test(pathname) ||
 			/^\/learn\/safe-passing-laws\/?$/i.test(pathname)
 		) {
-			return { mode: 'learn-library', pathname };
+			const categorySlug = explicitCategorySlug || inferLearnCategorySlug(pathname);
+			return {
+				mode: 'learn-library',
+				pathname,
+				...(categorySlug ? { categorySlug } : {}),
+				...(explicitCategoryName ? { categoryName: explicitCategoryName } : {})
+			};
 		}
 		const articleSlug = explicitArticleSlug || inferLearnArticleSlug(pathname);
 		if (articleSlug && !viewingRevision) {
@@ -144,6 +187,12 @@ export function resolveAssistantDispatch(payload = {}) {
 		}
 		if (/^\/ride\/new\/?$/i.test(pathname) || /^\/ride\/[^/]+\/manage\/?$/i.test(pathname)) {
 			return { mode: 'ride-write', pathname };
+		}
+		if (
+			/^\/volunteer\/new\/?$/i.test(pathname) ||
+			/^\/volunteer\/[^/]+\/edit\/?$/i.test(pathname)
+		) {
+			return { mode: 'volunteer-write', pathname };
 		}
 		const groupSlug = explicitGroupSlug || inferGroupSiteSlug(pathname);
 		if (groupSlug && /^\/groups\/[^/]+\/manage\/(?:site|presence)\/?$/i.test(pathname)) {
@@ -158,10 +207,21 @@ export function resolveAssistantDispatch(payload = {}) {
 	return { mode: 'discover', pathname };
 }
 
-export function sanitizeDispatchMessages(rawMessages, { maxMessages = 20, maxChars = 4000 } = {}) {
+export function sanitizeDispatchMessages(
+	rawMessages,
+	{ maxMessages = 20, maxChars = 4000, mode = '' } = {}
+) {
 	if (!Array.isArray(rawMessages)) return [];
+	const targetMode = cleanString(mode, 40).toLowerCase();
 	const normalized = rawMessages
-		.filter((entry) => entry && typeof entry === 'object' && entry.synthetic !== true)
+		.filter((entry) => {
+			if (!entry || typeof entry !== 'object' || entry.synthetic === true) return false;
+			if (targetMode) {
+				const entryMode = cleanString(entry.mode, 40).toLowerCase();
+				if (entryMode && entryMode !== targetMode) return false;
+			}
+			return true;
+		})
 		.map((entry) => {
 			const role = entry.role === 'assistant' ? 'assistant' : entry.role === 'user' ? 'user' : null;
 			const content = typeof entry.content === 'string' ? entry.content.trim() : '';
@@ -178,7 +238,7 @@ export function sanitizeDispatchMessages(rawMessages, { maxMessages = 20, maxCha
 
 	// Drop any leading synthetic greeting before the first user turn
 	const firstUserIndex = normalized.findIndex((entry) => entry.role === 'user');
-	const trimmed = firstUserIndex > 0 ? normalized.slice(firstUserIndex) : normalized;
+	const trimmed = firstUserIndex < 0 ? [] : normalized.slice(firstUserIndex);
 	return trimmed.slice(-maxMessages);
 }
 
@@ -283,7 +343,8 @@ export async function dispatchContextualAssistantRequest({
 
 	const messages = sanitizeDispatchMessages(payload?.messages, {
 		maxMessages: 20,
-		maxChars: target.mode === 'discover' ? 1500 : 2500
+		maxChars: target.mode === 'discover' ? 1500 : 2500,
+		mode: target.mode
 	});
 	const latestUserMessage =
 		extractLatestUserTurn(messages) || cleanString(payload?.prompt || payload?.question, 1200);
@@ -294,7 +355,9 @@ export async function dispatchContextualAssistantRequest({
 		}
 		const subEvent = createDelegatedEvent(event, '/api/learn/ai', {
 			action: 'navigate',
-			question: latestUserMessage.slice(0, 700)
+			question: latestUserMessage.slice(0, 700),
+			...(target.categorySlug ? { categorySlug: target.categorySlug } : {}),
+			...(target.categoryName ? { categoryName: target.categoryName } : {})
 		});
 		const response = await handlers.learnAi(subEvent);
 		const data = await response.json().catch(() => ({}));
@@ -311,9 +374,13 @@ export async function dispatchContextualAssistantRequest({
 						const rawId = article.id ? String(article.id) : '';
 						const persistedArticleId =
 							rawId && !isStaticLearnCatalogFallbackId(rawId) ? rawId : null;
-						const categoryLabel = article.category_name
+						const rawCategoryLabel = article.category_name
 							? String(article.category_name)
 							: 'Learn field guide';
+						const categoryLabel =
+							article.cross_category_supplement === true
+								? `Related from ${rawCategoryLabel}`
+								: rawCategoryLabel;
 						const matchedHeading =
 							typeof article.matched_heading === 'string' ? article.matched_heading.trim() : '';
 						const subtitle =
@@ -580,6 +647,85 @@ export async function dispatchContextualAssistantRequest({
 							kind: 'ride-draft',
 							draft: data.draft,
 							summary: summarizeRideDraft(ridePayload, data.draft),
+							baseFingerprint
+						}
+					: null,
+				recommendations: [],
+				navigationTarget: null
+			},
+			{ status: 200, headers: copySafeHeaders(response) }
+		);
+	}
+
+	if (target.mode === 'volunteer-write') {
+		if (!messages.length) {
+			return json({ error: 'messages array required' }, { status: 400 });
+		}
+		const editorContext =
+			payload?.editorContext && typeof payload.editorContext === 'object'
+				? payload.editorContext
+				: {};
+		const contextSnapshot =
+			editorContext.context && typeof editorContext.context === 'object'
+				? editorContext.context
+				: editorContext;
+		const baseFingerprint =
+			typeof editorContext.fingerprint === 'string' && editorContext.fingerprint
+				? editorContext.fingerprint
+				: volunteerDraftFingerprint(contextSnapshot);
+
+		const subEvent = createDelegatedEvent(event, '/api/ai/volunteer-event-writer', {
+			messages,
+			context: contextSnapshot,
+			event_type_options: Array.isArray(editorContext.eventTypeOptions)
+				? editorContext.eventTypeOptions
+				: Array.isArray(contextSnapshot.event_type_options)
+					? contextSnapshot.event_type_options
+					: [],
+			opportunity_type_options: Array.isArray(editorContext.opportunityTypeOptions)
+				? editorContext.opportunityTypeOptions
+				: Array.isArray(contextSnapshot.opportunity_type_options)
+					? contextSnapshot.opportunity_type_options
+					: [],
+			email_merge_tags: Array.isArray(editorContext.emailMergeTags)
+				? editorContext.emailMergeTags
+				: Array.isArray(contextSnapshot.email_merge_tags)
+					? contextSnapshot.email_merge_tags
+					: [],
+			goal:
+				typeof editorContext.goal === 'string' && editorContext.goal
+					? editorContext.goal
+					: 'Help the host configure a volunteer event with metadata, opportunities, shifts, custom questions, and communications'
+		});
+		const response = await handlers.volunteerEventWriter(subEvent);
+		const data = await response.json().catch(() => ({}));
+		if (!response.ok) {
+			return json(
+				{
+					error: data.error || 'Unable to generate an event draft right now.',
+					mode: 'volunteer-write'
+				},
+				{ status: response.status, headers: copySafeHeaders(response) }
+			);
+		}
+		const followUpQuestions = Array.isArray(data.follow_up_questions)
+			? data.follow_up_questions.filter((q) => typeof q === 'string' && q.trim())
+			: [];
+		return json(
+			{
+				mode: 'volunteer-write',
+				reply: String(
+					data.reply || 'Review the proposed volunteer event updates below and apply when ready.'
+				).trim(),
+				followUpQuestions,
+				followUpQuestion: followUpQuestions.length
+					? followUpQuestions.map((q) => `• ${q}`).join('\n')
+					: null,
+				proposal: data.draft
+					? {
+							kind: 'volunteer-draft',
+							draft: data.draft,
+							summary: summarizeVolunteerDraft(contextSnapshot, data.draft),
 							baseFingerprint
 						}
 					: null,
