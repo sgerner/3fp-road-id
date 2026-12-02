@@ -122,6 +122,13 @@
 				<span>Waitlisted</span>
 			</div>
 		{/if}
+		<div
+			class="bg-tertiary-500 text-surface-950 flex items-center gap-1.5 rounded-none! px-3 py-1 text-sm font-bold"
+		>
+			<IconClock class="h-3.5 w-3.5" aria-hidden="true" />
+			<span class="font-bold">{counts.hours ?? 0}</span>
+			<span>Scheduled Hrs</span>
+		</div>
 
 		<!-- Desktop event meta inline -->
 		<div class="text-surface-700-300 ml-2 hidden items-center gap-4 md:flex">

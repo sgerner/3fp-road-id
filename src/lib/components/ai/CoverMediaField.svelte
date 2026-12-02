@@ -85,7 +85,7 @@
 	async function handleFiles(fileList) {
 		const files = Array.from(fileList ?? []).filter(Boolean);
 		if (!files.length || disabled || uploading) return;
-		await onSelectFiles?.(files);
+		await onSelectFiles?.(multiple ? files : files.slice(0, 1));
 	}
 
 	function handleDragOver(event) {
@@ -145,10 +145,10 @@
 		<div class="space-y-1">
 			<div class="flex items-center gap-2">
 				<span class="label m-0">{label}</span>
-				<span class="text-xs opacity-60">({aspectRatio})</span>
+				<span class="cover-media-muted text-xs">({aspectRatio})</span>
 			</div>
 			{#if description}
-				<p class="text-sm opacity-75">{description}</p>
+				<p class="cover-media-muted m-0 text-sm">{description}</p>
 			{/if}
 		</div>
 
@@ -213,7 +213,7 @@
 				<div class="cover-media-preview-actions">
 					<button
 						type="button"
-						class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500/90 focus-visible:outline-primary-500 gap-1.5 border border-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
 						onclick={onRemove}
 						disabled={uploading}
 					>
@@ -227,14 +227,14 @@
 			<div class="space-y-1">
 				<div class="flex items-center justify-between gap-2">
 					<label class="label m-0 text-xs" for={altInputId}>Cover image alt text</label>
-					<span class="text-xs opacity-60">
+					<span class="cover-media-muted text-xs">
 						{(imageAlt || '').length}/{LEARN_ALT_TEXT_MAX_LENGTH}
 					</span>
 				</div>
 				<input
 					id={altInputId}
 					type="text"
-					class="input text-sm"
+					class="input focus-visible:outline-primary-500 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
 					maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 					placeholder="Describe the key visual subject for screen-reader users"
 					bind:value={imageAlt}
@@ -253,10 +253,10 @@
 			dragActiveClass="cover-media-dropzone--drag"
 			onSelectFiles={handleFiles}
 		>
-			<IconImage class="h-7 w-7 opacity-45" aria-hidden="true" />
+			<IconImage class="cover-media-muted h-7 w-7" aria-hidden="true" />
 			<span class="text-sm font-medium">Drop a cover image here or browse a local file</span>
 			{#if helperNote}
-				<span class="text-xs opacity-60">{helperNote}</span>
+				<span class="cover-media-muted text-xs">{helperNote}</span>
 			{/if}
 			<span class="sr-only">, {label} ({uploadButtonLabel})</span>
 		</FileUploadTrigger>
@@ -294,6 +294,53 @@
 		padding: 1rem;
 		border: 1px solid color-mix(in oklab, var(--color-surface-600) 35%, transparent);
 		background: color-mix(in oklab, var(--color-surface-900) 65%, var(--color-surface-950));
+		color: var(--color-surface-50);
+		--color-primary-contrast-500: var(--color-surface-950);
+	}
+
+	.cover-media-muted {
+		color: var(--color-surface-300);
+	}
+
+	.cover-media-field :global(:is(.input, .select, .textarea)) {
+		background-color: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		color: var(--color-surface-50);
+		--tw-ring-color: transparent;
+		color-scheme: dark;
+	}
+
+	.cover-media-field :global(:is(.input, .select, .textarea):focus) {
+		border-color: var(--color-primary-500);
+		--tw-ring-color: var(--color-primary-500);
+	}
+
+	.cover-media-field :global(:is(.input, .textarea)::placeholder) {
+		color: var(--color-surface-400);
+	}
+
+	.cover-media-field
+		:global(:is(.btn, .btn-icon):is(.preset-tonal-surface, [class*='preset-outlined'])) {
+		background-color: var(--color-surface-950);
+		border: 2px solid var(--color-surface-500);
+		color: var(--color-surface-50);
+	}
+
+	.cover-media-field
+		:global(
+			:is(.btn, .btn-icon):is(.preset-tonal-surface, [class*='preset-outlined-surface']):hover:not(
+					:disabled
+				)
+		) {
+		border-color: var(--color-primary-500);
+		color: var(--color-primary-500);
+	}
+
+	.cover-media-field .card.preset-tonal-warning {
+		background: var(--color-warning-500);
+		border: 2px solid var(--color-warning-500);
+		color: var(--color-surface-950);
+		padding: 0.75rem;
 	}
 
 	.cover-media-preview-frame {
@@ -326,8 +373,9 @@
 		width: 100%;
 		max-height: 15rem;
 		padding: 1.5rem;
-		border: 2px dashed color-mix(in oklab, var(--color-surface-500) 35%, transparent);
+		border: 2px dashed var(--color-surface-400);
 		background: color-mix(in oklab, var(--color-surface-950) 75%, transparent);
+		color: var(--color-surface-50);
 		text-align: center;
 		cursor: pointer;
 		transition:

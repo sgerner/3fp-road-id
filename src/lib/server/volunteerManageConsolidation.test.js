@@ -372,6 +372,13 @@ test('volunteer management templates enforce 3 labeled tabs, retired AnalyticsOv
 	assert.match(managePageSource, /\{ id: 'communications', label: 'Communications'/);
 	assert.match(managePageSource, /\{ id: 'hosts', label: 'Hosts'/);
 
+	const eventSummarySource = fs.readFileSync(
+		path.join(repoRoot, 'src/lib/components/volunteer/manage/EventSummary.svelte'),
+		'utf8'
+	);
+	assert.match(eventSummarySource, /\{counts\.hours \?\? 0\}/);
+	assert.match(eventSummarySource, /Scheduled Hrs/);
+
 	const smsMounts = managePageSource.match(/<SmsInlineSection\b/g) ?? [];
 	assert.equal(smsMounts.length, 1, 'manage/+page.svelte must mount SmsInlineSection once');
 
