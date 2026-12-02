@@ -5,9 +5,7 @@ import {
 	GROUP_SUBSCRIBER_WELCOME_CLAIM_TIMEOUT_MS,
 	GROUP_SUBSCRIBER_WELCOME_DELIVERY_STATUSES,
 	isGroupSubscriberWelcomeClaimable,
-	isGroupSubscriberWelcomeSent,
 	normalizeGroupEmailSignup,
-	resolveGroupEmailWelcomeTenant,
 	shouldSendGroupSubscriberWelcome
 } from './groupEmailSubscribers.js';
 import { wrapHtmlWithBranding, wrapTextWithBranding } from '../email/branding.js';
@@ -73,18 +71,17 @@ test('subscriber welcome selects the 3 Feet Please tenant without TBAG branding'
 		microsite_slug: '3feetplease',
 		name: '3 Feet Please'
 	};
-	const tenant = resolveGroupEmailWelcomeTenant({ group });
 	const welcome = buildGroupSubscriberWelcomeEmail({
 		group,
 		origin: 'https://3fp.org',
 		unsubscribeToken: 'unsubscribe-token'
 	});
 
-	assert.equal(tenant.key, '3fp');
 	assert.equal(welcome.tenant, '3fp');
 	assert.equal(welcome.subject, 'Welcome to 3 Feet Please');
 	assert.equal(welcome.branding.brand.name, '3 Feet Please');
 	assert.equal(welcome.branding.brand.accent, '#C4D32D');
+	assert.equal(welcome.branding.actionLabel, 'Explore 3 Feet Please');
 	assert.match(welcome.text, /safe-passing education/);
 	assert.doesNotMatch(welcome.html, /Tempe Bicycle Action Group/);
 });
@@ -217,11 +214,24 @@ test('subscriber welcome delivery state is retryable without duplicating sent we
 		false
 	);
 	assert.equal(
-		isGroupSubscriberWelcomeSent({
-			status: 'subscribed',
-			welcome_email_status: GROUP_SUBSCRIBER_WELCOME_DELIVERY_STATUSES.SENT
-		}),
-		true
+		isGroupSubscriberWelcomeClaimable(
+			{
+				status: 'subscribed',
+				welcome_email_status: GROUP_SUBSCRIBER_WELCOME_DELIVERY_STATUSES.SENT
+			},
+			now
+		),
+		false
+	);
+	assert.equal(
+		isGroupSubscriberWelcomeClaimable(
+			{
+				status: 'subscribed',
+				welcome_email_sent_at: '2026-09-08T11:00:00.000Z'
+			},
+			now
+		),
+		false
 	);
 	assert.equal(
 		shouldSendGroupSubscriberWelcome({

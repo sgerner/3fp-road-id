@@ -541,7 +541,14 @@ test('All <aside> and <nav> landmarks across routes and components expose non-em
 	const micrositeUpdatesMarkup = stripNonMarkupBlocks(
 		fs.readFileSync(path.join(repoRoot, 'src/routes/[siteSlug]/updates/+page.svelte'), 'utf8')
 	);
-	assert.match(micrositeUpdatesMarkup, /<nav[\s\S]*?\baria-label="Updates archive pages"/);
+	const archiveViewMarkup = stripNonMarkupBlocks(
+		fs.readFileSync(
+			path.join(repoRoot, 'src/lib/components/groups/GroupNewsArchiveView.svelte'),
+			'utf8'
+		)
+	);
+	assert.match(micrositeUpdatesMarkup, /<GroupNewsArchiveView[\s\S]*?\bvariant="microsite"/);
+	assert.match(archiveViewMarkup, /<nav[\s\S]*?\baria-label="Updates archive pages"/);
 
 	// Verify /groups pagination renders <nav aria-label="Group pages"> distinctly alongside root <nav aria-label="Primary">.
 	const groupsPageMarkup = stripNonMarkupBlocks(
