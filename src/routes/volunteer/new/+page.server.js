@@ -7,6 +7,21 @@ export const load = async ({ cookies }) => {
 	const { accessToken, user: currentUser } = await resolveVerifiedSession(cookies);
 	const userId = currentUser?.id ?? null;
 
+	if (!userId) {
+		const { data: eventTypes, error: eventTypesError } = await supabase
+			.from('volunteer_event_types')
+			.select('slug, event_type, description')
+			.order('event_type');
+
+		return {
+			hostGroups: [],
+			eventTypes: eventTypesError ? [] : (eventTypes ?? []),
+			ownerGroupIds: [],
+			currentUser: null,
+			isAdmin: false
+		};
+	}
+
 	const supabaseReq = createRequestSupabaseClient(accessToken);
 
 	const [directory, { data: eventTypes, error: eventTypesError }] = await Promise.all([
