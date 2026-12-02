@@ -172,7 +172,7 @@ test(
 				alter table public.merch_refunds enable row level security;
 				grant select, insert, update, delete on public.merch_orders, public.merch_refunds to service_role;
 
-				${fs.readFileSync('supabase/migrations/20261202071500_durable_merch_refund_claims.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202173818_durable_merch_refund_claims.sql', 'utf8')}
 
 				insert into public.merch_stores (id, slug) values ('${storeId}', 'main');
 				insert into public.merch_orders (
@@ -922,5 +922,65 @@ test(
 			);
 			runSync(databaseUrl, `drop database if exists ${dbName};`);
 		}
+	}
+);
+
+test(
+	'full Supabase migration replay records 20261202173818 strictly after 20261202091500 with service_role-only grants',
+	{ skip: !databaseUrl },
+	() => {
+		if (!databaseUrl) return;
+		const url = new URL(databaseUrl);
+		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+
+		/** @param {string} sql */
+		const runSync = (sql) =>
+			execFileSync('psql', [databaseUrl, '-X', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-q'], {
+				input: sql,
+				encoding: 'utf8',
+				stdio: ['pipe', 'pipe', 'pipe']
+			}).trim();
+
+		const hasLedger = runSync(
+			`select to_regclass('supabase_migrations.schema_migrations') is not null;`
+		);
+		if (hasLedger !== 't') return;
+
+		const ledgerSnapshot = JSON.parse(
+			runSync(`
+				select jsonb_build_object(
+					'has_20261202091500', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202091500'
+					),
+					'has_20261202173818', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202173818'
+					),
+					'has_superseded', exists (
+						select 1 from supabase_migrations.schema_migrations
+						where version in ('20261130184500', '20261202071500')
+					),
+					'max_prior_version', (
+						select max(version) from supabase_migrations.schema_migrations
+						where version < '20261202173818'
+					),
+					'monotonic_trigger_exists', exists (
+						select 1 from pg_trigger
+						where tgrelid = 'public.merch_orders'::regclass
+							and tgname = 'merch_orders_monotonic_state_guard'
+							and not tgisinternal
+					)
+				);
+			`)
+		);
+
+		assert.equal(ledgerSnapshot.has_20261202091500, true);
+		assert.equal(ledgerSnapshot.has_20261202173818, true);
+		assert.equal(ledgerSnapshot.has_superseded, false);
+		assert.ok(
+			ledgerSnapshot.max_prior_version >= '20261202091500' &&
+				'20261202173818' > ledgerSnapshot.max_prior_version,
+			`Expected 20261202173818 > max prior version (${ledgerSnapshot.max_prior_version})`
+		);
+		assert.equal(ledgerSnapshot.monotonic_trigger_exists, true);
 	}
 );

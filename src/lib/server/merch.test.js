@@ -176,7 +176,7 @@ const stripeWebhookServer = await import('../../routes/api/stripe/webhook/+serve
  * Creates a deterministic in-memory Supabase mock whose `.rpc(...)` and `.from(...)`
  * methods faithfully mirror the PostgreSQL row-locking, monotonic-state, refund-claim,
  * webhook-reconciliation, and email-idempotency semantics of
- * `supabase/migrations/20261202071500_durable_merch_refund_claims.sql`.
+ * `supabase/migrations/20261202173818_durable_merch_refund_claims.sql`.
  *
  * @param {Record<string, any[]>} [initialTables]
  * @param {{
@@ -3805,8 +3805,8 @@ test('Stripe webhook subscription auditor verifies all 5 merch refund events acr
 		.filter((entry) => entry.endsWith('_durable_merch_refund_claims.sql'));
 	assert.deepEqual(
 		refundMigrations,
-		['20261202071500_durable_merch_refund_claims.sql'],
-		'Expected exactly the forward migration 20261202071500_durable_merch_refund_claims.sql'
+		['20261202173818_durable_merch_refund_claims.sql'],
+		'Expected exactly the forward migration 20261202173818_durable_merch_refund_claims.sql'
 	);
 
 	const pagedEndpoints = await listAllStripeWebhookEndpoints({
