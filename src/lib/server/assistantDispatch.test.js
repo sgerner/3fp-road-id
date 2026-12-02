@@ -24,8 +24,10 @@ import {
 	resolveInFlightTurnCompletion,
 	rideDraftFingerprint,
 	summarizeRideDraft,
+	summarizeVolunteerDraft,
 	verifyAppliedFingerprint,
-	verifyBaseFingerprint
+	verifyBaseFingerprint,
+	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,6 +93,16 @@ test('resolveAssistantDispatch infers contextual modes from pathname and respect
 		resolveAssistantDispatch({ pathname: '/ride/morning-coffee-roll/manage' }).mode,
 		'ride-write'
 	);
+	assert.equal(resolveAssistantDispatch({ pathname: '/volunteer/new' }).mode, 'volunteer-write');
+	assert.equal(
+		resolveAssistantDispatch({ pathname: '/volunteer/spring-repair-clinic/edit' }).mode,
+		'volunteer-write'
+	);
+	assert.equal(resolveAssistantDispatch({ pathname: '/volunteer/hosted' }).mode, 'discover');
+	assert.equal(
+		resolveAssistantDispatch({ pathname: '/volunteer/spring-repair-clinic/manage' }).mode,
+		'discover'
+	);
 
 	const groupTarget = resolveAssistantDispatch({
 		pathname: '/groups/desert-spoke/manage/site?view=builder'
@@ -110,6 +122,13 @@ test('resolveAssistantDispatch infers contextual modes from pathname and respect
 		resolveAssistantDispatch({
 			mode: 'discover',
 			pathname: '/learn/safer-cycling-better-messages'
+		}).mode,
+		'discover'
+	);
+	assert.equal(
+		resolveAssistantDispatch({
+			mode: 'discover',
+			pathname: '/volunteer/new'
 		}).mode,
 		'discover'
 	);
@@ -158,6 +177,19 @@ test('dispatchContextualAssistantRequest enforces exact per-mode byte limits', a
 		})
 	);
 	assert.equal(overDiscover.status, 413);
+
+	const overVolunteerWrite = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event,
+			payload: {
+				mode: 'volunteer-write',
+				messages: [{ role: 'user', content: 'Plan bike repair clinic' }]
+			},
+			byteLength: MODE_MAX_BYTES['volunteer-write'] + 1,
+			handlers
+		})
+	);
+	assert.equal(overVolunteerWrite.status, 413);
 
 	// Discover within 64KB returns null so /api/ai/assistant runs the discovery pipeline
 	const validDiscover = await dispatchContextualAssistantRequest({
@@ -354,6 +386,35 @@ test('dispatchContextualAssistantRequest delegates authoring modes and preserves
 					}
 				}
 			}),
+		volunteerEventWriter: async (subEvent) => {
+			const body = await subEvent.request.json();
+			return json({
+				reply: 'Prepared a pop-up repair clinic draft with roles and intake questions.',
+				follow_up_questions: ['Do volunteers need their own tools?'],
+				draft: {
+					metadata: {
+						title: 'Pop-Up Bike Repair Clinic',
+						event_type_slug: body.event_type_options?.[0]?.value || 'repair',
+						location_name: 'Central Park Pavilion'
+					},
+					opportunities: [
+						{
+							title: 'Lead Mechanic',
+							opportunity_type: 'repair',
+							shifts: [{ starts_at: '2026-06-06T09:00', ends_at: '2026-06-06T12:00', capacity: 4 }]
+						}
+					],
+					custom_questions: [
+						{
+							label: 'T-shirt size',
+							field_type: 'select',
+							is_required: false,
+							options: ['S', 'M', 'L']
+						}
+					]
+				}
+			});
+		},
 		groupSiteDraftChat: async (subEvent) => {
 			const body = await subEvent.request.json();
 			return json({
@@ -444,6 +505,39 @@ test('dispatchContextualAssistantRequest delegates authoring modes and preserves
 	assert.equal(rideData.proposal.baseFingerprint, baseFp);
 	assert.ok(rideData.proposal.summary.some((line) => line.includes('Saturday Coffee Spin')));
 
+	// Volunteer event writer returns volunteer-draft proposal with baseFingerprint and summary
+	const initialVolunteer = {
+		eventDetails: { title: '', eventTypeSlug: 'repair', status: 'draft' },
+		opportunities: [],
+		customQuestions: [],
+		eventEmails: []
+	};
+	const volunteerBaseFp = volunteerDraftFingerprint(initialVolunteer);
+	const volunteerRes = /** @type {Response} */ (
+		await dispatchContextualAssistantRequest({
+			event: createMockEvent(),
+			payload: {
+				pathname: '/volunteer/new',
+				messages: [{ role: 'user', content: 'Saturday morning bike repair clinic' }],
+				editorContext: {
+					context: { metadata: { title: '' }, opportunities: [] },
+					fingerprint: volunteerBaseFp,
+					eventTypeOptions: [{ value: 'repair', label: 'Repair Clinic' }]
+				}
+			},
+			byteLength: 500,
+			handlers
+		})
+	);
+	const volunteerData = await volunteerRes.json();
+	assert.equal(volunteerData.mode, 'volunteer-write');
+	assert.equal(volunteerData.proposal.kind, 'volunteer-draft');
+	assert.equal(volunteerData.proposal.baseFingerprint, volunteerBaseFp);
+	assert.ok(
+		volunteerData.proposal.summary.some((line) => line.includes('Pop-Up Bike Repair Clinic'))
+	);
+	assert.ok(volunteerData.proposal.summary.some((line) => line.includes('Lead Mechanic')));
+
 	// Group site draft chat delegates slug param and preserves baseFingerprint
 	const siteRes = /** @type {Response} */ (
 		await dispatchContextualAssistantRequest({
@@ -500,6 +594,24 @@ test('authoring fingerprint helpers prevent overwriting newer manual edits on ap
 	});
 	assert.ok(summaryLines.some((item) => item.includes('Sunrise Coffee Ride')));
 	assert.ok(summaryLines.some((item) => item.includes('Roastery')));
+
+	const volInitial = {
+		eventDetails: { title: 'Neighborhood Clinic', status: 'published' },
+		opportunities: [{ title: 'Check-In', shifts: [{ startsAt: '2026-06-06T09:00' }] }],
+		customQuestions: [{ label: 'Dietary notes', optionDraft: '' }],
+		eventEmails: []
+	};
+	const volBaseFp = volunteerDraftFingerprint(volInitial);
+	const volEditedFp = volunteerDraftFingerprint({
+		...volInitial,
+		customQuestions: [{ label: 'Dietary notes', optionDraft: 'Vegan' }]
+	});
+	assert.equal(verifyBaseFingerprint(volEditedFp, volBaseFp).ok, false);
+	const volSummary = summarizeVolunteerDraft(volInitial.eventDetails, {
+		metadata: { title: 'Summer Bike Clinic' },
+		opportunities: [{ title: 'Greeter', shifts: [{}] }]
+	});
+	assert.ok(volSummary.some((line) => line.includes('Summer Bike Clinic')));
 });
 
 test('mode metadata and report template matching cover standard pages and campaign topics', () => {
@@ -578,6 +690,25 @@ test('buildModeRequestBody and sanitizeDispatchMessages enforce mode boundaries 
 	assert.deepEqual(rideWriteBody.messages, [
 		{ role: 'user', content: 'Draft a casual Sunday coffee spin' }
 	]);
+
+	const volunteerWriteBody = buildModeRequestBody({
+		mode: 'volunteer-write',
+		pathname: '/volunteer/new',
+		conversationMessages: [
+			...mixedConversation,
+			{ role: 'user', mode: 'volunteer-write', content: 'Draft a repair clinic event' }
+		],
+		pageConfig: {
+			getContext: () => ({ title: 'Repair Clinic', roles: [{ title: 'Mechanic' }] })
+		}
+	});
+	assert.deepEqual(volunteerWriteBody.messages, [
+		{ role: 'user', content: 'Draft a repair clinic event' }
+	]);
+	assert.deepEqual(volunteerWriteBody.editorContext, {
+		title: 'Repair Clinic',
+		roles: [{ title: 'Mechanic' }]
+	});
 
 	const siteWriteBody = buildModeRequestBody({
 		mode: 'group-site-write',

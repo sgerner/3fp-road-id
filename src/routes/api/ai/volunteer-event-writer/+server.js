@@ -45,6 +45,7 @@ const RESPONSE_SCHEMA = {
 						title: { type: 'string', nullable: true },
 						summary: { type: 'string', nullable: true },
 						description: { type: 'string', nullable: true },
+						event_type_slug: { type: 'string', nullable: true },
 						event_start: { type: 'string', nullable: true, format: 'date-time' },
 						event_end: { type: 'string', nullable: true, format: 'date-time' },
 						timezone: { type: 'string', nullable: true },
@@ -101,37 +102,37 @@ const RESPONSE_SCHEMA = {
 							}
 						}
 					}
-				}
-			},
-			custom_questions: {
-				type: 'array',
-				nullable: true,
-				items: {
-					type: 'object',
-					additionalProperties: false,
-					properties: {
-						field_key: { type: 'string', nullable: true },
-						label: { type: 'string', nullable: true },
-						help_text: { type: 'string', nullable: true },
-						field_type: { type: 'string', nullable: true },
-						is_required: { type: 'boolean', nullable: true },
-						options: { type: 'array', nullable: true, items: { type: 'string' } }
+				},
+				custom_questions: {
+					type: 'array',
+					nullable: true,
+					items: {
+						type: 'object',
+						additionalProperties: false,
+						properties: {
+							field_key: { type: 'string', nullable: true },
+							label: { type: 'string', nullable: true },
+							help_text: { type: 'string', nullable: true },
+							field_type: { type: 'string', nullable: true },
+							is_required: { type: 'boolean', nullable: true },
+							options: { type: 'array', nullable: true, items: { type: 'string' } }
+						}
 					}
-				}
-			},
-			emails: {
-				type: 'array',
-				nullable: true,
-				items: {
-					type: 'object',
-					additionalProperties: false,
-					properties: {
-						email_type: { type: 'string', nullable: true },
-						send_offset_minutes: { type: 'number', nullable: true },
-						subject: { type: 'string', nullable: true },
-						body: { type: 'string', nullable: true },
-						require_confirmation: { type: 'boolean', nullable: true },
-						survey_url: { type: 'string', nullable: true }
+				},
+				emails: {
+					type: 'array',
+					nullable: true,
+					items: {
+						type: 'object',
+						additionalProperties: false,
+						properties: {
+							email_type: { type: 'string', nullable: true },
+							send_offset_minutes: { type: 'number', nullable: true },
+							subject: { type: 'string', nullable: true },
+							body: { type: 'string', nullable: true },
+							require_confirmation: { type: 'boolean', nullable: true },
+							survey_url: { type: 'string', nullable: true }
+						}
 					}
 				}
 			}
