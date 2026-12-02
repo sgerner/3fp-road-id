@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { hydrateGroupSocialComments } from '#lib/server/social/comments';
 import {
 	listGroupSocialOauthPendingConnections,
 	listGroupSocialAccounts,
@@ -8,47 +9,14 @@ import {
 	serializeSocialPost,
 	summarizeSocialAccount
 } from '#lib/server/social/db';
-import { requireGroupSocialManager } from '#lib/server/social/permissions';
+import { authorizeGroupSocialManager } from '#lib/server/social/postRoutes';
 import { SOCIAL_SCHEDULING_INTERVAL_MINUTES } from '#lib/server/social/types';
-
-function buildReplyMap(replies = []) {
-	const map = new Map();
-	for (const reply of replies) {
-		const key = String(reply.group_comment_id || '');
-		if (!key) continue;
-		if (!map.has(key)) map.set(key, []);
-		map.get(key).push(reply);
-	}
-	return map;
-}
-
-function deriveSourcePostFromComment(comment) {
-	const source = comment?.raw_payload?.source_post;
-	if (!source || typeof source !== 'object') return null;
-	const sourceImage =
-		source.full_picture ||
-		source.picture ||
-		source.attachments?.data?.[0]?.media?.image?.src ||
-		source.attachments?.data?.[0]?.media?.source ||
-		source.attachments?.data?.[0]?.subattachments?.data?.[0]?.media?.image?.src ||
-		source.attachments?.data?.[0]?.subattachments?.data?.[0]?.media?.source ||
-		null;
-	return {
-		id: source.id || null,
-		caption: source.message || null,
-		image_url: sourceImage,
-		permalink_url: source.permalink_url || null,
-		created_at: source.created_time || null,
-		origin: 'source_payload'
-	};
-}
 
 export async function GET({ cookies, params }) {
 	try {
-		const auth = await requireGroupSocialManager(cookies, params.slug || '');
-		if (!auth?.ok) {
-			return json({ error: auth?.error || 'Forbidden' }, { status: auth?.status || 403 });
-		}
+		const authResult = await authorizeGroupSocialManager({ cookies, params });
+		if (!authResult.ok) return authResult.response;
+		const { auth } = authResult;
 
 		const [accounts, posts, comments, replies, pendingConnections] = await Promise.all([
 			listGroupSocialAccounts(auth.serviceSupabase, auth.group.id).then((rows) =>
@@ -65,28 +33,7 @@ export async function GET({ cookies, params }) {
 			})
 		]);
 
-		const repliesByComment = buildReplyMap(replies);
-		const postsById = new Map(posts.map((post) => [String(post.id), post]));
-		const hydratedComments = comments.map((comment) => ({
-			...comment,
-			replies: repliesByComment.get(String(comment.id)) || [],
-			linked_post: (() => {
-				const socialPostId = String(comment?.social_post_id || '');
-				if (socialPostId && postsById.has(socialPostId)) {
-					const post = postsById.get(socialPostId);
-					const firstMedia = Array.isArray(post?.media) ? post.media[0] : null;
-					return {
-						id: post.id,
-						caption: post.caption || null,
-						image_url: firstMedia?.url || firstMedia?.public_url || firstMedia || null,
-						permalink_url: null,
-						created_at: post.created_at || null,
-						origin: 'group_social_post'
-					};
-				}
-				return deriveSourcePostFromComment(comment);
-			})()
-		}));
+		const hydratedComments = hydrateGroupSocialComments({ comments, replies, posts });
 
 		return json({
 			data: {
