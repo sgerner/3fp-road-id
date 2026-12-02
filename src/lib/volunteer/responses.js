@@ -65,7 +65,7 @@ const NAMED_HTML_ENTITIES = {
  * @param {unknown} value
  * @returns {string}
  */
-export function decodeHtmlEntities(value) {
+function decodeHtmlEntities(value) {
 	if (value === null || value === undefined) return '';
 	const input = String(value);
 	if (!input || !input.includes('&')) return input;
@@ -146,7 +146,7 @@ function getQuestionOpportunityId(question) {
  * @param {VolunteerCustomQuestion[] | null | undefined} questions
  * @returns {VolunteerCustomQuestion[]}
  */
-export function sortCustomQuestions(questions) {
+function sortCustomQuestions(questions) {
 	if (!Array.isArray(questions) || questions.length === 0) return [];
 	return questions
 		.map((question, index) => ({ question, index }))
@@ -170,7 +170,7 @@ export function sortCustomQuestions(questions) {
  * @param {VolunteerResponseRecord | unknown} responseRow
  * @returns {unknown}
  */
-export function extractRawResponseValue(responseRow) {
+function extractRawResponseValue(responseRow) {
 	if (!responseRow || typeof responseRow !== 'object' || Array.isArray(responseRow)) {
 		return responseRow;
 	}
@@ -189,7 +189,7 @@ export function extractRawResponseValue(responseRow) {
  * @param {VolunteerCustomQuestion | null | undefined} [question]
  * @returns {string}
  */
-export function formatVolunteerResponseValue(rawInput, question = null) {
+function formatVolunteerResponseValue(rawInput, question = null) {
 	const raw = extractRawResponseValue(rawInput);
 	if (raw === null || raw === undefined) return '';
 
@@ -369,7 +369,7 @@ const BASE_ROSTER_CSV_HEADERS = [
  * @param {unknown} value
  * @returns {string}
  */
-export function sanitizeCsvCellValue(value) {
+function sanitizeCsvCellValue(value) {
 	if (value === null || value === undefined) return '';
 	const text = String(value);
 	return CSV_FORMULA_LEADING_RE.test(text) ? `'${text}` : text;
@@ -382,12 +382,10 @@ export function sanitizeCsvCellValue(value) {
  * @param {unknown} value
  * @returns {string}
  */
-export function formatCsvCell(value) {
+function formatCsvCell(value) {
 	const sanitized = sanitizeCsvCellValue(value);
 	return `"${sanitized.replace(/"/g, '""')}"`;
 }
-
-export const formatCsvValue = formatCsvCell;
 
 /**
  * Builds ordered custom question metadata and formula-safe CSV header cells.
@@ -410,7 +408,7 @@ export function buildVolunteerQuestionCsvColumns(customQuestions) {
  * @param {VolunteerCustomQuestion[]} orderedQuestions
  * @returns {string[]}
  */
-export function buildVolunteerQuestionCsvCells(responses, orderedQuestions) {
+function buildVolunteerQuestionCsvCells(responses, orderedQuestions) {
 	if (!Array.isArray(orderedQuestions) || orderedQuestions.length === 0) return [];
 	/** @type {Map<string, VolunteerResponseRecord[]>} */
 	const responsesByQuestionId = new Map();

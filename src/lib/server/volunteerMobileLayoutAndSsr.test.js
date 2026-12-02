@@ -10,12 +10,13 @@ import { chromium } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import { HOST_GROUP_STATUS } from '../groups/hostGroupDirectory.js';
 import {
-	CONFIRMATION_TOKEN,
 	ensureConfirmationBlock,
 	mapEmailRecordToFormDetails,
 	normalizeConfirmationEmailBody,
 	removeConfirmationBlock
 } from '../components/volunteer/form-utils.js';
+
+const CONFIRMATION_TOKEN = '{{shift_confirmation_block}}';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
