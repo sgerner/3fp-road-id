@@ -446,7 +446,7 @@ test(
 
 			const pgServiceSupabase = createPostgresServiceSupabase(testDbUrl);
 
-			// Before 20261202123500_issue_digital_road_id_code.sql is deployed, the readiness gate
+			// Before 20261202204000_issue_digital_road_id_code.sql is deployed, the readiness gate
 			// reports false and issuance fails closed with HTTP 503 and zero table writes.
 			assert.equal(await isDigitalRoadIdIssuanceAvailable(pgServiceSupabase), false);
 			const preMigrationIssuance = await issueDigitalRoadIdCodeForUser({
@@ -465,7 +465,7 @@ test(
 
 			runSync(
 				testDbUrl,
-				fs.readFileSync('supabase/migrations/20261202123500_issue_digital_road_id_code.sql', 'utf8')
+				fs.readFileSync('supabase/migrations/20261202204000_issue_digital_road_id_code.sql', 'utf8')
 			);
 
 			assertRoadIdRpcPrivileges(testDbUrl);
