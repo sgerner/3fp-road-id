@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, resolve, sep } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -41,6 +41,8 @@ const SVG_DATA_LOGO =
 
 const LONG_UNBROKEN_URL =
 	'https://evansvillebicycleclub.example.org/membership/registration/2026-spring-century-and-weekly-peloton-schedule-information';
+const LONG_UNBROKEN_FOOTER_URL =
+	'https://evansvillebicycleclub.example.org/membership/registration/springcenturyandweeklypelotonschedulewaiverpacketguidelinesoverview';
 const LONG_EMAIL =
 	'membership-and-new-rider-welcome-coordinator@southerntierbicycleclub-binghamton.example.org';
 const LONG_PLAIN_TEXT_URL_INSTRUCTION =
@@ -63,6 +65,8 @@ function buildMicrositeFixture({
 	isAdvocacy = false,
 	includeContactBlock = false,
 	advocacyPageSlug = '',
+	footerBlurb = undefined,
+	siteTitleOverride = '',
 	photoBucket = null,
 	assetBuckets = [],
 	trust = undefined
@@ -151,6 +155,8 @@ function buildMicrositeFixture({
 
 	const siteConfig = {
 		...baseConfig,
+		...(siteTitleOverride ? { site_title: siteTitleOverride } : {}),
+		...(footerBlurb !== undefined ? { footer_blurb: footerBlurb } : {}),
 		hero_style: heroStyle,
 		site_variant: isTbag ? 'tbag' : baseConfig.site_variant,
 		page_blocks: currentPage.blocks,
@@ -203,6 +209,44 @@ async function launchChromiumOrSkip(t) {
 			args: launchArgs
 		});
 	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error ?? '');
+		if (process.env.CI || !message.includes("Executable doesn't exist")) {
+			throw error;
+		}
+		t.skip(
+			'Playwright chromium-headless-shell is not installed; run `npx playwright install chromium --only-shell` before `npm test`'
+		);
+		return null;
+	}
+}
+
+/**
+ * @param {any} t
+ */
+async function launchChromiumWithSystemFallbackOrSkip(t) {
+	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	try {
+		return await chromium.launch({
+			headless: true,
+			args: launchArgs
+		});
+	} catch (error) {
+		if (!process.env.CI) {
+			const candidates = [
+				'/usr/bin/google-chrome',
+				'/usr/bin/google-chrome-stable',
+				'/usr/bin/chromium',
+				'/usr/bin/chromium-browser'
+			];
+			const executablePath = candidates.find((candidate) => existsSync(candidate));
+			if (executablePath) {
+				return await chromium.launch({
+					headless: true,
+					executablePath,
+					args: launchArgs
+				});
+			}
+		}
 		const message = error instanceof Error ? error.message : String(error ?? '');
 		if (process.env.CI || !message.includes("Executable doesn't exist")) {
 			throw error;
@@ -289,6 +333,30 @@ before(async () => {
 			});
 			window.__TEST_READY = true;
 		`,
+		'virtual:shell-subpage-harness': `
+			import { createRawSnippet, mount, unmount } from 'svelte';
+			import '/src/app.css';
+			import MicrositeLayout from '/src/routes/[siteSlug]/+layout.svelte';
+			import Subpage from '/src/routes/[siteSlug]/[pageSlug]/+page.svelte';
+			import UpdatesPage from '/src/routes/[siteSlug]/updates/+page.svelte';
+			const fixture = window.__FIXTURE_DATA;
+			const LeafComponent = fixture.__shellRoute === 'updates' ? UpdatesPage : Subpage;
+			const children = createRawSnippet(() => ({
+				render: () => '<div data-microsite-leaf></div>',
+				setup(target) {
+					const leaf = mount(LeafComponent, {
+						target,
+						props: { data: fixture }
+					});
+					return () => unmount(leaf);
+				}
+			}));
+			mount(MicrositeLayout, {
+				target: document.getElementById('app'),
+				props: { data: fixture, children }
+			});
+			window.__TEST_READY = true;
+		`,
 		'virtual:editor-harness': `
 			import { mount, unmount } from 'svelte';
 			import '/src/app.css';
@@ -333,6 +401,7 @@ before(async () => {
 		},
 		optimizeDeps: {
 			entries: [
+				'src/routes/[siteSlug]/+layout.svelte',
 				'src/routes/[siteSlug]/+page.svelte',
 				'src/routes/[siteSlug]/[pageSlug]/+page.svelte',
 				'src/routes/[siteSlug]/join/+page.svelte',
@@ -418,6 +487,20 @@ before(async () => {
 	<div class="${shellClasses}" data-theme="3fp" data-color-mode="light" id="app"></div>
 	<script>window.__FIXTURE_DATA = ${serialized};</script>
 	<script type="module" src="/@id/__x00__${entry}"></script>
+</body>
+</html>`;
+				} else if (url.pathname === '/__test/shell-subpage') {
+					rawHtml = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:," />
+</head>
+<body style="margin:0">
+	<div id="app"></div>
+	<script>window.__FIXTURE_DATA = ${serialized};</script>
+	<script type="module" src="/@id/__x00__virtual:shell-subpage-harness"></script>
 </body>
 </html>`;
 				} else if (url.pathname === '/__test/editor') {
@@ -1319,6 +1402,273 @@ test('Playwright 375x667 verifies mobile heroes, unclipped About facts, breakpoi
 			);
 		}
 		assert.ok(lightboxMetrics.scrollWidth <= lightboxMetrics.viewportWidth);
+
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright narrow subpages wrap long unbroken configured footer URLs without horizontal overflow and keep footer links usable', async (t) => {
+	const browser = await launchChromiumWithSystemFallbackOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 320, height: 667 } });
+
+		/**
+		 * @param {import('playwright').Page} page
+		 * @param {string} url
+		 */
+		const gotoReadyPage = async (page, url) => {
+			/** @type {string[]} */
+			const pageErrors = [];
+			let sawOutdatedOptimizeDep = false;
+			/** @param {Error} err */
+			const onPageError = (err) => pageErrors.push(String(err?.stack || err));
+			/** @param {import('playwright').Response} res */
+			const onResponse = (res) => {
+				if (res.status() === 504) {
+					sawOutdatedOptimizeDep = true;
+				}
+			};
+			page.on('pageerror', onPageError);
+			page.on('response', onResponse);
+
+			try {
+				for (let attempt = 0; attempt < 3; attempt++) {
+					sawOutdatedOptimizeDep = false;
+					pageErrors.length = 0;
+					await page.goto(url, { waitUntil: 'networkidle' });
+					if (sawOutdatedOptimizeDep) {
+						await sharedHarness.vite.waitForRequestsIdle?.();
+						continue;
+					}
+					await page.waitForFunction(
+						() => /** @type {any} */ (window).__TEST_READY === true,
+						null,
+						{ timeout: 15_000 }
+					);
+					assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+					return;
+				}
+				await page.waitForFunction(() => /** @type {any} */ (window).__TEST_READY === true, null, {
+					timeout: 15_000
+				});
+				assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+			} finally {
+				page.off('pageerror', onPageError);
+				page.off('response', onResponse);
+			}
+		};
+
+		/**
+		 * @template T
+		 * @param {string} url
+		 * @param {{ width: number, height: number }} viewport
+		 * @param {(page: import('playwright').Page) => Promise<T>} fn
+		 */
+		const withReadySubpage = async (url, viewport, fn) => {
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const page = await context.newPage();
+				try {
+					await page.setViewportSize(viewport);
+					await gotoReadyPage(page, url);
+					return await fn(page);
+				} catch (err) {
+					const msg = String(/** @type {any} */ (err)?.message || err);
+					if (attempt < 2 && (msg.includes('Page crashed') || msg.includes('Target closed'))) {
+						continue;
+					}
+					throw err;
+				} finally {
+					await page.close().catch(() => {});
+				}
+			}
+			throw new Error(`Failed to open ready subpage for ${url}`);
+		};
+
+		const customSubpageFixture = {
+			...buildMicrositeFixture({
+				slug: 'evansville-bicycle-club',
+				name: 'Evansville Bicycle Club',
+				heroStyle: 'immersive',
+				isSubpage: true,
+				footerBlurb: `Review seasonal century packets and rider waivers at ${LONG_UNBROKEN_FOOTER_URL} before rollout.`
+			}),
+			isMicrosite: true,
+			__shellRoute: 'subpage'
+		};
+		const updatesSubpageFixture = {
+			...buildMicrositeFixture({
+				slug: 'tempe-bicycle-action-group',
+				isTbag: true,
+				siteTitleOverride:
+					'TempeBicycleActionGroupNeighborhoodSafeStreetsAndCommuterCoalitionChapter',
+				footerBlurb: `Archive policy packets: [${LONG_UNBROKEN_FOOTER_URL}](${LONG_UNBROKEN_FOOTER_URL}).`
+			}),
+			isMicrosite: true,
+			__shellRoute: 'updates',
+			search: '',
+			page: 1,
+			pageSize: 24,
+			totalCount: 1,
+			initialOpenSlug: '',
+			openPost: null,
+			posts: [
+				{
+					id: 'post-1',
+					slug: 'tempe-spring-bike-count',
+					title: 'Tempe Spring Bike Count Volunteers Needed',
+					preview_text: 'Sign up for morning and evening intersections across Tempe.',
+					published_at: '2026-03-15T16:00:00Z'
+				}
+			]
+		};
+
+		const scenarios = [
+			{ label: 'custom subpage', id: sharedHarness.registerFixture(customSubpageFixture) },
+			{ label: 'updates subpage', id: sharedHarness.registerFixture(updatesSubpageFixture) }
+		];
+
+		for (const scenario of scenarios) {
+			for (const width of [320, 375]) {
+				await withReadySubpage(
+					`${sharedHarness.origin}/__test/shell-subpage?id=${scenario.id}`,
+					{ width, height: 667 },
+					async (page) => {
+						const footerLinkLocator = page.locator('footer.site-footer a.footer-link');
+						assert.equal(
+							await footerLinkLocator.count(),
+							1,
+							`Expected one configured .footer-link in ${scenario.label} at ${width}px`
+						);
+						await footerLinkLocator.scrollIntoViewIfNeeded();
+						assert.equal(
+							await footerLinkLocator.isVisible(),
+							true,
+							`Expected .footer-link to be visible on ${scenario.label} at ${width}px`
+						);
+
+						const metrics = await page.evaluate(() => {
+							const footer = document.querySelector('footer.site-footer');
+							const main = document.querySelector('main#main-content');
+							const blurb = document.querySelector('footer.site-footer .footer-blurb');
+							const link = /** @type {HTMLAnchorElement | null} */ (
+								document.querySelector('footer.site-footer a.footer-link')
+							);
+							const powered = document.querySelector('footer.site-footer .footer-powered');
+							if (!footer || !main || !blurb || !link || !powered) {
+								throw new Error('Missing hoisted MicrositeFooter elements on subpage');
+							}
+
+							const footerRect = footer.getBoundingClientRect();
+							const blurbRect = blurb.getBoundingClientRect();
+							const linkRect = link.getBoundingClientRect();
+							const poweredRect = powered.getBoundingClientRect();
+							const linkClientRects = [...link.getClientRects()].filter(
+								(r) => r.width > 0 && r.height > 0
+							);
+							const firstRect = linkClientRects[0];
+							const hitTarget = firstRect
+								? document.elementFromPoint(
+										firstRect.left + Math.min(firstRect.width / 2, 24),
+										firstRect.top + firstRect.height / 2
+									)
+								: null;
+
+							const blurbStyle = getComputedStyle(blurb);
+							const linkStyle = getComputedStyle(link);
+							const poweredStyle = getComputedStyle(powered);
+
+							return {
+								docScrollWidth: document.documentElement.scrollWidth,
+								bodyScrollWidth: document.body.scrollWidth,
+								viewportWidth: window.innerWidth,
+								footerOutsideMain: !main.contains(footer),
+								footerLeft: footerRect.left,
+								footerRight: footerRect.right,
+								blurbLeft: blurbRect.left,
+								blurbRight: blurbRect.right,
+								blurbOverflowWrap: blurbStyle.overflowWrap,
+								linkHref: link.getAttribute('href') || '',
+								linkTarget: link.getAttribute('target') || '',
+								linkRel: link.getAttribute('rel') || '',
+								linkLeft: linkRect.left,
+								linkRight: linkRect.right,
+								linkWidth: linkRect.width,
+								linkHeight: linkRect.height,
+								linkLineCount: linkClientRects.length,
+								linkMaxRight: Math.max(...linkClientRects.map((r) => r.right)),
+								linkMinLeft: Math.min(...linkClientRects.map((r) => r.left)),
+								linkOverflowWrap: linkStyle.overflowWrap,
+								linkPointerEvents: linkStyle.pointerEvents,
+								linkVisibility: linkStyle.visibility,
+								linkHitUnobstructed: Boolean(
+									hitTarget && (hitTarget === link || link.contains(hitTarget))
+								),
+								poweredLeft: poweredRect.left,
+								poweredRight: poweredRect.right,
+								poweredOverflowWrap: poweredStyle.overflowWrap
+							};
+						});
+
+						assert.equal(
+							metrics.footerOutsideMain,
+							true,
+							`Expected <footer class="site-footer"> outside <main> on ${scenario.label}`
+						);
+						assert.ok(
+							metrics.docScrollWidth <= metrics.viewportWidth &&
+								metrics.bodyScrollWidth <= metrics.viewportWidth,
+							`Expected zero horizontal overflow on ${scenario.label} at ${width}px (doc=${metrics.docScrollWidth}, body=${metrics.bodyScrollWidth}, viewport=${metrics.viewportWidth})`
+						);
+						assert.equal(metrics.blurbOverflowWrap, 'anywhere');
+						assert.equal(metrics.linkOverflowWrap, 'anywhere');
+						assert.equal(metrics.poweredOverflowWrap, 'anywhere');
+						assert.ok(
+							metrics.footerLeft >= -0.5 && metrics.footerRight <= metrics.viewportWidth + 0.5,
+							`Expected .site-footer within ${width}px viewport on ${scenario.label}, got [${metrics.footerLeft}, ${metrics.footerRight}]`
+						);
+						assert.ok(
+							metrics.blurbLeft >= -0.5 && metrics.blurbRight <= metrics.viewportWidth + 0.5,
+							`Expected .footer-blurb within ${width}px viewport on ${scenario.label}, got [${metrics.blurbLeft}, ${metrics.blurbRight}]`
+						);
+						assert.ok(
+							metrics.poweredLeft >= -0.5 && metrics.poweredRight <= metrics.viewportWidth + 0.5,
+							`Expected .footer-powered within ${width}px viewport on ${scenario.label}, got [${metrics.poweredLeft}, ${metrics.poweredRight}]`
+						);
+						assert.equal(metrics.linkHref, LONG_UNBROKEN_FOOTER_URL);
+						assert.equal(metrics.linkTarget, '_blank');
+						assert.equal(metrics.linkRel, 'noopener noreferrer');
+						assert.ok(
+							metrics.linkWidth > 0 && metrics.linkHeight > 0 && metrics.linkLineCount >= 2,
+							`Expected long unbroken .footer-link to wrap across >=2 lines on ${scenario.label} at ${width}px, got ${metrics.linkLineCount} lines`
+						);
+						assert.ok(
+							metrics.linkMinLeft >= -0.5 &&
+								metrics.linkMaxRight <= metrics.viewportWidth + 0.5 &&
+								metrics.linkRight <= metrics.footerRight + 0.5,
+							`Expected wrapped .footer-link rects inside ${width}px viewport on ${scenario.label}, got [${metrics.linkMinLeft}, ${metrics.linkMaxRight}]`
+						);
+						assert.notEqual(metrics.linkPointerEvents, 'none');
+						assert.equal(metrics.linkVisibility, 'visible');
+						assert.equal(
+							metrics.linkHitUnobstructed,
+							true,
+							`Expected .footer-link hit target to be unobstructed on ${scenario.label} at ${width}px`
+						);
+
+						await footerLinkLocator.focus();
+						const isFocused = await footerLinkLocator.evaluate(
+							(el) => document.activeElement === el
+						);
+						assert.equal(isFocused, true, 'Expected .footer-link to receive keyboard focus');
+						await footerLinkLocator.click({ trial: true });
+					}
+				);
+			}
+		}
 
 		await context.close();
 	} finally {

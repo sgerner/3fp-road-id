@@ -40,7 +40,14 @@
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import RovingTab from '#lib/components/ui/RovingTab.svelte';
+	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
+	import {
+		buildUniqueRovingDomTokens,
+		encodeRovingDomToken
+	} from '#lib/components/ui/rovingTabs.js';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
+	import TabPanelShell from '#lib/components/ui/TabPanelShell.svelte';
 	import GroupSiteAiAssistant from '#lib/components/groups/GroupSiteAiAssistant.svelte';
 	import GroupSiteBlockEditor from '#lib/components/groups/GroupSiteBlockEditor.svelte';
 	import GroupSiteDomainManager from '#lib/components/groups/GroupSiteDomainManager.svelte';
@@ -449,6 +456,9 @@
 	const selectedSitePage = $derived(
 		sitePages.find((page) => page.id === selectedPageId) || sitePages[0]
 	);
+	const activeSitePageId = $derived(selectedSitePage?.id ?? '');
+	const sitePageIds = $derived(sitePages.map((candidate) => candidate.id));
+	const sitePageDomTokens = $derived(buildUniqueRovingDomTokens(sitePageIds));
 	const hasAnyRideCalendarBlock = $derived(
 		sitePages.some((candidate) =>
 			(candidate?.blocks || []).some((block) => block?.type === 'ride_calendar')
@@ -539,6 +549,7 @@
 		},
 		...websiteViews
 	];
+	const allStudioViewIds = allStudioViews.map((view) => view.id);
 
 	const heroLabels = {
 		immersive: ['Immersive', 'Big, cinematic welcome'],
@@ -937,20 +948,6 @@
 	function openPreviewSurface(surface) {
 		previewMode = surface;
 		showPreview = true;
-	}
-
-	function handleViewKeydown(event, index) {
-		if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-		event.preventDefault();
-		const nextIndex =
-			event.key === 'Home'
-				? 0
-				: event.key === 'End'
-					? allStudioViews.length - 1
-					: (index + (event.key === 'ArrowRight' ? 1 : -1) + allStudioViews.length) %
-						allStudioViews.length;
-		selectView(allStudioViews[nextIndex].id);
-		document.getElementById(`presence-view-${allStudioViews[nextIndex].id}`)?.focus();
 	}
 
 	function toggleTaxonomyId(listKey, id, checked) {
@@ -2215,69 +2212,65 @@
 
 	<!-- Unified Studio Navigation: Core Profile + Optional Custom Website Layer -->
 	<nav
-		class="border-surface-700 bg-surface-900 z-30 grid gap-2 border p-2 shadow-xl lg:sticky lg:top-2 xl:grid-cols-[auto_minmax(0,1fr)] xl:items-center"
+		class="border-surface-700 bg-surface-900 z-30 border p-2 shadow-xl lg:sticky lg:top-2"
 		aria-label="Public presence workspace"
 	>
-		<div class="flex items-center gap-2" role="tablist" aria-label="Core profile">
-			<button
-				type="button"
-				role="tab"
-				id="presence-view-profile"
-				aria-controls="presence-panel-profile"
-				aria-selected={activeView === 'profile'}
-				tabindex={activeView === 'profile' ? 0 : -1}
-				onkeydown={(event) => handleViewKeydown(event, 0)}
-				onclick={() => selectView('profile')}
-				class="btn min-h-12 w-full justify-start px-4 text-left xl:w-auto {activeView === 'profile'
-					? 'preset-filled-primary-500 text-surface-950 font-black'
-					: 'border-surface-700 bg-surface-950 text-surface-100 hover:bg-surface-800 border font-bold'}"
-			>
-				<IconSquarePen class="h-4 w-4 shrink-0" />
-				<span>
-					<span class="block text-sm leading-tight">Core Profile</span>
-					<span class="block text-[0.68rem] font-normal opacity-80">Directory & Website</span>
-				</span>
-			</button>
-		</div>
-
-		<div
-			class="border-surface-800 grid gap-1.5 border-t pt-2 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-3"
+		<RovingTabList
+			ariaLabel="Public presence workspace views"
+			value={activeView}
+			values={allStudioViewIds}
+			onSelect={selectView}
+			class="grid gap-2 xl:grid-cols-[auto_minmax(0,1fr)] xl:items-center"
 		>
-			<div class="flex items-center justify-between px-1">
-				<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.16em] uppercase">
-					Optional Custom Website Layer
-				</span>
-				<span class="text-surface-400 hidden text-[0.68rem] sm:inline">
-					Sections, multi-page menu, theme & custom domain
-				</span>
+			<div class="flex items-center gap-2" role="presentation">
+				<RovingTab
+					id="presence-view-profile"
+					panelId="presence-panel-profile"
+					value="profile"
+					class="btn min-h-12 w-full justify-start px-4 text-left xl:w-auto {activeView ===
+					'profile'
+						? 'preset-filled-primary-500 text-surface-950 font-black'
+						: 'border-surface-700 bg-surface-950 text-surface-100 hover:bg-surface-800 border font-bold'}"
+				>
+					<IconSquarePen class="h-4 w-4 shrink-0" />
+					<span>
+						<span class="block text-sm leading-tight">Core Profile</span>
+						<span class="block text-[0.68rem] font-normal opacity-80">Directory & Website</span>
+					</span>
+				</RovingTab>
 			</div>
+
 			<div
-				class="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:grid-cols-7"
-				role="tablist"
-				aria-label="Custom website studio"
+				class="border-surface-800 grid gap-1.5 border-t pt-2 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-3"
+				role="presentation"
 			>
-				{#each websiteViews as view, wIndex}
-					{@const ViewIcon = view.icon}
-					<button
-						class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 {activeView === view.id
-							? 'preset-filled-primary-500 text-surface-950 font-bold'
-							: 'border-surface-800 bg-surface-950 text-surface-200 hover:bg-surface-800 border'}"
-						type="button"
-						role="tab"
-						id={`presence-view-${view.id}`}
-						aria-controls={`presence-panel-${view.id}`}
-						aria-selected={activeView === view.id}
-						tabindex={activeView === view.id ? 0 : -1}
-						title={view.hint}
-						onkeydown={(event) => handleViewKeydown(event, wIndex + 1)}
-						onclick={() => selectView(view.id)}
-					>
-						<ViewIcon class="h-4 w-4 shrink-0" />
-						<span class="truncate">{view.label}</span>
-					</button>
-				{/each}
+				<div class="flex items-center justify-between px-1" aria-hidden="true">
+					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.16em] uppercase">
+						Optional Custom Website Layer
+					</span>
+					<span class="text-surface-400 hidden text-[0.68rem] sm:inline">
+						Sections, multi-page menu, theme & custom domain
+					</span>
+				</div>
+				<div class="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:grid-cols-7" role="presentation">
+					{#each websiteViews as view}
+						{@const ViewIcon = view.icon}
+						<RovingTab
+							class="btn btn-sm min-h-10 min-w-0 justify-center px-2 sm:px-3 {activeView === view.id
+								? 'preset-filled-primary-500 text-surface-950 font-bold'
+								: 'border-surface-800 bg-surface-950 text-surface-200 hover:bg-surface-800 border'}"
+							id={`presence-view-${view.id}`}
+							panelId={`presence-panel-${view.id}`}
+							value={view.id}
+							title={view.hint}
+						>
+							<ViewIcon class="h-4 w-4 shrink-0" />
+							<span class="truncate">{view.label}</span>
+						</RovingTab>
+					{/each}
+				</div>
 			</div>
-		</div>
+		</RovingTabList>
 	</nav>
 
 	<!-- Main Studio Split Area -->
@@ -2303,13 +2296,13 @@
 			</LandmarkAside>
 		{/if}
 
-		<div
-			class="grid min-w-0 gap-5"
-			id={`presence-panel-${activeView}`}
-			role="tabpanel"
-			aria-labelledby={`presence-view-${activeView}`}
-		>
-			{#if activeView === 'profile'}
+		<div class="grid min-w-0 gap-5">
+			<TabPanelShell
+				panelId="presence-panel-profile"
+				tabId="presence-view-profile"
+				active={activeView === 'profile'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CORE PROFILE WORKSPACE -->
 				{#if isAdminUser}
 					<div
@@ -3129,7 +3122,14 @@
 						</button>
 					</form>
 				</section>
-			{:else if activeView === 'builder'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-builder"
+				tabId="presence-view-builder"
+				active={activeView === 'builder'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: SECTIONS & PAGES -->
 				<section
 					class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
@@ -3154,126 +3154,141 @@
 						</button>
 					</div>
 
-					<div class="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Website pages">
-						{#each sitePages as page}
-							<button
-								class="btn btn-sm shrink-0 {selectedPageId === page.id
+					<RovingTabList
+						ariaLabel="Website pages"
+						value={activeSitePageId}
+						values={sitePageIds}
+						onSelect={selectSitePage}
+						class="flex gap-2 overflow-x-auto pb-1"
+					>
+						{#each sitePages as sitePage, pageIndex (sitePage.id)}
+							{@const pageDomToken =
+								sitePageDomTokens[pageIndex] ?? encodeRovingDomToken(sitePage.id)}
+							<RovingTab
+								class="btn btn-sm shrink-0 {activeSitePageId === sitePage.id
 									? 'preset-filled-primary-500 text-surface-950 font-bold'
 									: 'border-surface-700 bg-surface-950 text-surface-200 hover:bg-surface-800 border'}"
-								type="button"
-								role="tab"
-								aria-selected={selectedPageId === page.id}
-								onclick={() => selectSitePage(page.id)}
+								id={`presence-site-page-tab-${pageDomToken}`}
+								panelId={`presence-site-page-panel-${pageDomToken}`}
+								value={sitePage.id}
 							>
-								{page.nav_label || page.title}{page.is_home ? ' · Home' : ''}
-							</button>
+								{sitePage.nav_label || sitePage.title}{sitePage.is_home ? ' · Home' : ''}
+							</RovingTab>
 						{/each}
-					</div>
+					</RovingTabList>
 
-					{#if selectedSitePage}
-						{#if selectedSitePage.is_home}
-							<div
-								class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border p-3 text-xs"
-							>
-								<p class="text-surface-300">
-									<strong class="text-surface-100">Homepage identity is synced:</strong> Title, tagline,
-									welcome story, and search description come from Core Profile so your directory page
-									and website never drift.
-								</p>
-								<button
-									type="button"
-									class="btn btn-sm preset-outlined-primary-500"
-									onclick={() => selectView('profile')}
+					{#each sitePages as sitePage, pageIndex (sitePage.id)}
+						{@const pageDomToken =
+							sitePageDomTokens[pageIndex] ?? encodeRovingDomToken(sitePage.id)}
+						<TabPanelShell
+							panelId={`presence-site-page-panel-${pageDomToken}`}
+							tabId={`presence-site-page-tab-${pageDomToken}`}
+							active={activeSitePageId === sitePage.id}
+						>
+							{#if sitePage.is_home}
+								<div
+									class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border p-3 text-xs"
 								>
-									Edit Core Profile
-								</button>
-							</div>
-						{:else}
-							<div
-								class="border-surface-800 grid gap-3 border-t pt-4 md:grid-cols-2 xl:grid-cols-4"
-							>
-								<label class="label text-sm">
-									<span class="text-surface-200 font-semibold">Page title</span>
-									<input
-										class="input border-surface-700 bg-surface-950 border"
-										value={selectedSitePage.title}
-										oninput={(event) => updateSelectedPage({ title: event.currentTarget.value })}
-										maxlength="120"
-									/>
-								</label>
-								<label class="label text-sm">
-									<span class="text-surface-200 font-semibold">Menu label</span>
-									<input
-										class="input border-surface-700 bg-surface-950 border"
-										value={selectedSitePage.nav_label}
-										oninput={(event) =>
-											updateSelectedPage({ nav_label: event.currentTarget.value })}
-										maxlength="40"
-									/>
-								</label>
-								<label class="label text-sm">
-									<span class="text-surface-200 font-semibold">Page address</span>
-									<div
-										class="input border-surface-700 bg-surface-950 flex items-center gap-1 border"
-									>
-										<span class="opacity-50">/</span>
-										<input
-											class="min-w-0 grow bg-transparent outline-none"
-											value={selectedSitePage.slug}
-											oninput={(event) => updateSelectedPage({ slug: event.currentTarget.value })}
-											placeholder="about"
-										/>
-									</div>
-								</label>
-								<label class="label text-sm">
-									<span class="text-surface-200 font-semibold">Page introduction</span>
-									<input
-										class="input border-surface-700 bg-surface-950 border"
-										value={selectedSitePage.description}
-										oninput={(event) =>
-											updateSelectedPage({ description: event.currentTarget.value })}
-										maxlength="360"
-									/>
-								</label>
-								<label class="flex items-center gap-2 text-sm md:col-span-2">
-									<input
-										class="checkbox"
-										type="checkbox"
-										checked={selectedSitePage.show_in_nav}
-										onchange={(event) =>
-											setSelectedPageNavigationVisible(event.currentTarget.checked)}
-									/>
-									<span>Show in website menu</span>
-								</label>
-								<div class="flex flex-wrap gap-2 md:col-span-2">
+									<p class="text-surface-300">
+										<strong class="text-surface-100">Homepage identity is synced:</strong> Title, tagline,
+										welcome story, and search description come from Core Profile so your directory page
+										and website never drift.
+									</p>
 									<button
-										class="btn btn-sm border-surface-700 bg-surface-950 border"
 										type="button"
-										onclick={() => moveSelectedPage(-1)}
-										disabled={sitePages.findIndex((page) => page.id === selectedPageId) <= 1}
+										class="btn btn-sm preset-outlined-primary-500"
+										onclick={() => selectView('profile')}
 									>
-										<IconArrowLeft class="h-4 w-4" /> Earlier
-									</button>
-									<button
-										class="btn btn-sm border-surface-700 bg-surface-950 border"
-										type="button"
-										onclick={() => moveSelectedPage(1)}
-										disabled={sitePages.findIndex((page) => page.id === selectedPageId) >=
-											sitePages.length - 1}
-									>
-										Later <IconArrowRight class="h-4 w-4" />
-									</button>
-									<button
-										class="btn btn-sm preset-outlined-error-500 md:ml-auto"
-										type="button"
-										onclick={removeSelectedPage}
-									>
-										<IconTrash class="h-4 w-4" /> Remove page
+										Edit Core Profile
 									</button>
 								</div>
-							</div>
-						{/if}
-					{/if}
+							{:else}
+								<div
+									class="border-surface-800 grid gap-3 border-t pt-4 md:grid-cols-2 xl:grid-cols-4"
+								>
+									<label class="label text-sm">
+										<span class="text-surface-200 font-semibold">Page title</span>
+										<input
+											class="input border-surface-700 bg-surface-950 border"
+											value={sitePage.title}
+											oninput={(event) => updateSelectedPage({ title: event.currentTarget.value })}
+											maxlength="120"
+										/>
+									</label>
+									<label class="label text-sm">
+										<span class="text-surface-200 font-semibold">Menu label</span>
+										<input
+											class="input border-surface-700 bg-surface-950 border"
+											value={sitePage.nav_label}
+											oninput={(event) =>
+												updateSelectedPage({ nav_label: event.currentTarget.value })}
+											maxlength="40"
+										/>
+									</label>
+									<label class="label text-sm">
+										<span class="text-surface-200 font-semibold">Page address</span>
+										<div
+											class="input border-surface-700 bg-surface-950 flex items-center gap-1 border"
+										>
+											<span class="opacity-50">/</span>
+											<input
+												class="min-w-0 grow bg-transparent outline-none"
+												value={sitePage.slug}
+												oninput={(event) => updateSelectedPage({ slug: event.currentTarget.value })}
+												placeholder="about"
+											/>
+										</div>
+									</label>
+									<label class="label text-sm">
+										<span class="text-surface-200 font-semibold">Page introduction</span>
+										<input
+											class="input border-surface-700 bg-surface-950 border"
+											value={sitePage.description}
+											oninput={(event) =>
+												updateSelectedPage({ description: event.currentTarget.value })}
+											maxlength="360"
+										/>
+									</label>
+									<label class="flex items-center gap-2 text-sm md:col-span-2">
+										<input
+											class="checkbox"
+											type="checkbox"
+											checked={sitePage.show_in_nav}
+											onchange={(event) =>
+												setSelectedPageNavigationVisible(event.currentTarget.checked)}
+										/>
+										<span>Show in website menu</span>
+									</label>
+									<div class="flex flex-wrap gap-2 md:col-span-2">
+										<button
+											class="btn btn-sm border-surface-700 bg-surface-950 border"
+											type="button"
+											onclick={() => moveSelectedPage(-1)}
+											disabled={sitePages.findIndex((page) => page.id === selectedPageId) <= 1}
+										>
+											<IconArrowLeft class="h-4 w-4" /> Earlier
+										</button>
+										<button
+											class="btn btn-sm border-surface-700 bg-surface-950 border"
+											type="button"
+											onclick={() => moveSelectedPage(1)}
+											disabled={sitePages.findIndex((page) => page.id === selectedPageId) >=
+												sitePages.length - 1}
+										>
+											Later <IconArrowRight class="h-4 w-4" />
+										</button>
+										<button
+											class="btn btn-sm preset-outlined-error-500 md:ml-auto"
+											type="button"
+											onclick={removeSelectedPage}
+										>
+											<IconTrash class="h-4 w-4" /> Remove page
+										</button>
+									</div>
+								</div>
+							{/if}
+						</TabPanelShell>
+					{/each}
 				</section>
 
 				<section
@@ -3342,7 +3357,14 @@
 					onpagechange={updateSelectedPage}
 					oneditcore={() => selectView('profile')}
 				/>
-			{:else if activeView === 'quick'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-quick"
+				tabId="presence-view-quick"
+				active={activeView === 'quick'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: AI ASSISTANT, ANNOUNCEMENT, NEW RIDER NOTE, FAQ & PARTNERS -->
 				<section
 					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
@@ -3481,7 +3503,14 @@
 					onremove={removeSponsor}
 					onupdate={updateSponsor}
 				/>
-			{:else if activeView === 'navigation'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-navigation"
+				tabId="presence-view-navigation"
+				active={activeView === 'navigation'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: NAVIGATION -->
 				<section
 					class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-5 border border-t-4 p-4 sm:p-5"
@@ -3571,7 +3600,14 @@
 						{/each}
 					</div>
 				</section>
-			{:else if activeView === 'appearance'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-appearance"
+				tabId="presence-view-appearance"
+				active={activeView === 'appearance'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: THEME & STYLE -->
 				<section
 					class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-5 border border-t-4 p-4 sm:p-5"
@@ -3722,7 +3758,14 @@
 						</div>
 					</div>
 				</details>
-			{:else if activeView === 'rides'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-rides"
+				tabId="presence-view-rides"
+				active={activeView === 'rides'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: RIDE CALENDAR -->
 				<section
 					class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-5 border border-t-4 p-4 sm:p-5"
@@ -3926,7 +3969,14 @@
 						</div>
 					{/if}
 				</section>
-			{:else if activeView === 'address'}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-address"
+				tabId="presence-view-address"
+				active={activeView === 'address'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: WEB ADDRESS & CUSTOM DOMAINS -->
 				<GroupSiteDomainManager
 					group={liveGroupDraft}
@@ -3934,7 +3984,14 @@
 					currentSlug={data.micrositeSlug}
 					liveUrl={data.liveUrl}
 				/>
-			{:else}
+			</TabPanelShell>
+
+			<TabPanelShell
+				panelId="presence-panel-more"
+				tabId="presence-view-more"
+				active={activeView === 'more'}
+				class="grid min-w-0 gap-5"
+			>
 				<!-- CUSTOM WEBSITE: PUBLISHING & FOOTER -->
 				<div class="grid gap-4 xl:grid-cols-2">
 					<section
@@ -4008,7 +4065,7 @@
 						<IconRefresh class="h-4 w-4" /> Reset to defaults
 					</button>
 				</section>
-			{/if}
+			</TabPanelShell>
 
 			<!-- SINGLE PERSISTENT PUBLISH BAR (VISIBLE ACROSS ALL STUDIO VIEWS) -->
 			<div

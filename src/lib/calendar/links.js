@@ -106,8 +106,44 @@ export function buildIcsContent({ uid, title, start, end, description, location,
 }
 
 export function eventLocation(...parts) {
-	return parts
-		.map((part) => compactText(part))
-		.filter(Boolean)
-		.join(', ');
+	const cleaned = parts.map((part) => compactText(part)).filter(Boolean);
+	/** @type {string[]} */
+	const deduped = [];
+
+	for (const candidate of cleaned) {
+		const candidateLower = candidate.toLowerCase();
+		const candidateSegments = candidate
+			.split(',')
+			.map((seg) => compactText(seg).toLowerCase())
+			.filter(Boolean);
+
+		let redundant = false;
+		for (let i = 0; i < deduped.length; i += 1) {
+			const existing = deduped[i];
+			const existingLower = existing.toLowerCase();
+			if (existingLower === candidateLower || existingLower.startsWith(`${candidateLower},`)) {
+				redundant = true;
+				break;
+			}
+			if (
+				candidateLower.startsWith(`${existingLower},`) ||
+				(candidateSegments.length > 1 &&
+					existing
+						.split(',')
+						.map((seg) => compactText(seg).toLowerCase())
+						.filter(Boolean)
+						.every((seg) => candidateSegments.includes(seg)))
+			) {
+				deduped[i] = candidate;
+				redundant = true;
+				break;
+			}
+		}
+
+		if (!redundant) {
+			deduped.push(candidate);
+		}
+	}
+
+	return deduped.join(', ');
 }

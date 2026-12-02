@@ -273,7 +273,11 @@ export async function POST(event) {
 
 	const messages = normalizeMessages(
 		Array.isArray(payload?.messages)
-			? payload.messages.filter((entry) => entry?.synthetic !== true)
+			? payload.messages.filter(
+					(entry) =>
+						entry?.synthetic !== true &&
+						(!entry?.mode || String(entry.mode).trim().toLowerCase() === 'discover')
+				)
 			: payload?.messages
 	);
 	if (!messages.length) {
