@@ -1126,6 +1126,10 @@ export function sanitizeRideSponsorshipPreview(ride) {
 	return {
 		...ride,
 		activity,
+		source_event_id: ride.source_event_id ?? ride.activity?.source_event_id ?? null,
+		external_event_url: ride.external_event_url ?? ride.rideDetails?.external_event_url ?? null,
+		external_organizer_name:
+			ride.external_organizer_name ?? ride.rideDetails?.external_organizer_name ?? null,
 		canManageRsvps: false,
 		rideDetails: ride.rideDetails ?? null,
 		occurrences,
