@@ -17,7 +17,9 @@
 	/** @type {any} */
 	const currentRideSlug = $derived(currentRide?.activity?.slug ?? null);
 	/** @type {any} */
-	const isWidgetFrame = $derived(pathname.startsWith('/ride/widget/frame'));
+	const isWidgetFrame = $derived(
+		pathname === '/ride/widget/frame' || pathname.startsWith('/ride/widget/frame/')
+	);
 	/** @type {any} */
 	const canManageCurrentRide = $derived(
 		Boolean(
@@ -36,6 +38,7 @@
 				pathname.startsWith(`/ride/${currentRideSlug}/manage/`))
 		)
 	);
+	const isDirectoryIndex = $derived(pathname === '/ride');
 </script>
 
 {#if !isWidgetFrame}
@@ -45,27 +48,35 @@
 	>
 		<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
 			<span class="bg-tertiary-500 h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" aria-hidden="true"></span>
-			<a
-				href="/ride"
-				aria-current={pathname === '/ride' ? 'page' : undefined}
-				class="inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-black tracking-[0.08em] whitespace-nowrap uppercase transition hover:no-underline sm:gap-2 sm:px-3.5 sm:tracking-[0.18em] {pathname ===
-				'/ride'
-					? 'bg-primary-400 text-surface-950'
-					: 'text-surface-50 hover:bg-surface-800 hover:text-primary-300'}"
-			>
-				<IconBike class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-				<span>Browse Rides</span>
-			</a>
+			{#if isDirectoryIndex}
+				<span
+					class="text-surface-200 inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-black tracking-[0.08em] whitespace-nowrap uppercase sm:gap-2 sm:px-3.5 sm:tracking-[0.18em]"
+				>
+					<IconBike
+						class="text-primary-400 h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4"
+						aria-hidden="true"
+					/>
+					<span>Rides</span>
+				</span>
+			{:else}
+				<a
+					href="/ride"
+					class="text-surface-50 hover:bg-surface-800 hover:text-primary-300 inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-black tracking-[0.08em] whitespace-nowrap uppercase transition hover:no-underline sm:gap-2 sm:px-3.5 sm:tracking-[0.18em]"
+				>
+					<IconBike class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+					<span>Browse Rides</span>
+				</a>
+			{/if}
 
 			<a
 				href="/ride/widget"
 				aria-current={pathname === '/ride/widget' ? 'page' : undefined}
-				class="hidden min-h-11 items-center gap-2 px-3.5 py-2 text-xs font-black tracking-[0.18em] whitespace-nowrap uppercase transition hover:no-underline sm:inline-flex {pathname ===
+				class="inline-flex min-h-11 items-center gap-1.5 px-2.5 py-2 text-xs font-black tracking-[0.08em] whitespace-nowrap uppercase transition hover:no-underline sm:gap-2 sm:px-3.5 sm:tracking-[0.18em] {pathname ===
 				'/ride/widget'
 					? 'bg-primary-400 text-surface-950'
 					: 'text-surface-50 hover:bg-surface-800 hover:text-primary-300'}"
 			>
-				<IconLink class="h-4 w-4 shrink-0" />
+				<IconLink class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
 				<span>Embed</span>
 			</a>
 
@@ -92,9 +103,9 @@
 			{/if}
 		</div>
 
-		{#if currentUser || (currentRideSlug && canManageCurrentRide)}
+		{#if (currentUser && !isDirectoryIndex) || (currentRideSlug && canManageCurrentRide)}
 			<div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
-				{#if currentUser}
+				{#if currentUser && !isDirectoryIndex}
 					<a
 						href="/ride/new"
 						aria-current={pathname === '/ride/new' ? 'page' : undefined}

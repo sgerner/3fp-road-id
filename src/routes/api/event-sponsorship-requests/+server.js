@@ -108,7 +108,10 @@ export async function DELETE(event) {
 	});
 
 	if (!result.ok) {
-		return json({ error: result.error }, { status: result.status || 400 });
+		return json(
+			{ error: result.error, ...(result.code ? { code: result.code } : {}) },
+			{ status: result.status || 400 }
+		);
 	}
 
 	return json({ data: result.data });

@@ -1,12 +1,24 @@
 <script lang="ts">
+	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
+	import IconBell from '@lucide/svelte/icons/bell';
+	import IconBellOff from '@lucide/svelte/icons/bell-off';
+	import IconBrush from '@lucide/svelte/icons/brush-cleaning';
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check-big';
-	import IconX from '@lucide/svelte/icons/x';
-	import IconUserPlus from '@lucide/svelte/icons/user-plus';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
-	import IconSend from '@lucide/svelte/icons/send';
-	import IconTrash2 from '@lucide/svelte/icons/trash';
+	import IconDownload from '@lucide/svelte/icons/download';
+	import IconPrinter from '@lucide/svelte/icons/printer';
+	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import IconUserPlus from '@lucide/svelte/icons/user-plus';
+	import IconUsers from '@lucide/svelte/icons/users';
+	import IconX from '@lucide/svelte/icons/x';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
+	import {
+		countApprovedVolunteers,
+		isRosterAssignmentStatus,
+		matchesAssignmentStatusFilter,
+		normalizeAssignmentStatus
+	} from '#lib/volunteer/manage-utils.js';
 	import ManageActionButton from './ManageActionButton.svelte';
 	import ManageActionGrid from './ManageActionGrid.svelte';
 	import ManageContactRow from './ManageContactRow.svelte';
@@ -17,6 +29,8 @@
 	} from './ManageFilterToolbar.svelte';
 	import ManageShiftHeader, { type ShiftHeaderBadge } from './ManageShiftHeader.svelte';
 	import {
+		buildVolunteerQuestionCsvColumns,
+		buildVolunteerRosterCsv,
 		resolveVolunteerResponseEntries,
 		type VolunteerCustomQuestion,
 		type VolunteerResponseRecord
@@ -37,6 +51,7 @@
 		startsAt?: string | null;
 		timezone?: string | null;
 		time_zone?: string | null;
+		capacity?: number | null;
 	};
 
 	type SignupAssignmentRecord = {
@@ -49,12 +64,14 @@
 
 	type VolunteerRecord = {
 		id?: string;
+		signupId?: string;
 		name: string;
 		email?: string;
 		phone?: string;
 		status: string;
 		attended?: boolean;
 		shiftIds?: string[];
+		hasMultipleShifts?: boolean;
 		emergencyContactName?: string;
 		emergencyContactPhone?: string;
 		signup?: {
@@ -97,17 +114,28 @@
 		userId: string | null;
 	};
 
-	type EmailQueueItem = {
+	type StatusEmailFailureItem = {
 		id: string;
+		assignmentId?: string;
+		revision?: number;
+		shiftId?: string | null;
 		volunteerName: string;
 		volunteerEmail: string;
 		status: string;
 		shiftLabel?: string;
+		error: string;
+		retrying?: boolean;
+	};
+
+	type RosterEventRecord = {
+		title?: string | null;
 	};
 
 	type Props = {
 		volunteers?: VolunteerRecord[];
+		allVolunteers?: VolunteerRecord[];
 		customQuestions?: VolunteerCustomQuestion[];
+		event?: RosterEventRecord;
 		statusFilters?: FilterOption[];
 		activityFilters?: FilterOption[];
 		shiftFilters?: FilterOption[];
@@ -118,32 +146,39 @@
 		selectedActivity?: string;
 		selectedShift?: string;
 		searchTerm?: string;
+		checkInMode?: boolean;
+		sendStatusNotifications?: boolean;
+		statusEmailFailures?: StatusEmailFailureItem[];
 		onStatusChange?: (value: string) => void;
 		onActivityChange?: (value: string) => void;
 		onShiftChange?: (value: string) => void;
 		onSearch?: (value: string) => void;
+		onCheckInModeChange?: (enabled: boolean) => void;
+		onSendStatusNotificationsChange?: (enabled: boolean) => void;
+		onRetryStatusEmail?: (failureId: string) => void;
+		onDismissStatusEmail?: (failureId: string) => void;
 		onApprove?: (assignmentId: string) => void;
 		onDecline?: (assignmentId: string) => void;
 		onWaitlist?: (assignmentId: string) => void;
-		onMoveShift?: (volunteerId: string, shiftId: string | null) => void;
+		onMoveShift?: (
+			volunteerId: string,
+			shiftId: string | null,
+			assignmentId?: string | null
+		) => void;
 		onPresent?: (assignmentId: string, status: string | boolean) => void;
+		onBulkPresent?: (assignmentIds: string[], status: string) => void;
 		onAddVolunteer?: (payload: AddVolunteerPayload) => Promise<{
 			ok?: boolean;
 			error?: string;
 			message?: string;
 		}>;
-		emailQueue?: EmailQueueItem[];
-		emailQueueSending?: boolean;
-		emailQueueError?: string;
-		onSendQueuedEmail?: (queueId: string) => void;
-		onRemoveQueuedEmail?: (queueId: string) => void;
-		onSendAllQueuedEmails?: () => void;
-		onClearEmailQueue?: () => void;
 	};
 
-	const {
+	let {
 		volunteers = [],
+		allVolunteers = undefined,
 		customQuestions = [],
+		event = {},
 		statusFilters: _statusFilters = [],
 		activityFilters = [],
 		shiftFilters = [],
@@ -154,30 +189,51 @@
 		selectedActivity = 'all',
 		selectedShift = 'all',
 		searchTerm = '',
+		checkInMode = $bindable(false),
+		sendStatusNotifications = $bindable(true),
+		statusEmailFailures = [],
 		onStatusChange = () => {},
 		onActivityChange = () => {},
 		onShiftChange = () => {},
 		onSearch = () => {},
+		onCheckInModeChange = undefined,
+		onSendStatusNotificationsChange = undefined,
+		onRetryStatusEmail = () => {},
+		onDismissStatusEmail = () => {},
 		onApprove = () => {},
 		onDecline = () => {},
 		onWaitlist = () => {},
-		onMoveShift: _onMoveShift = () => {},
-		onPresent: _onPresent = () => {},
-		onAddVolunteer = async () => ({ ok: false, error: 'Not implemented' }),
-		emailQueue = [],
-		emailQueueSending = false,
-		emailQueueError = '',
-		onSendQueuedEmail = () => {},
-		onRemoveQueuedEmail = () => {},
-		onSendAllQueuedEmails = () => {},
-		onClearEmailQueue = () => {}
+		onMoveShift = () => {},
+		onPresent = () => {},
+		onBulkPresent = undefined,
+		onAddVolunteer = async () => ({ ok: false, error: 'Not implemented' })
 	}: Props = $props();
 
 	const uid = $props.id();
 	const sectionHeadingId = `${uid}-heading`;
-	const queueHeadingId = `${uid}-queue-heading`;
 
+	const rosterSourceVolunteers = $derived(allVolunteers ?? volunteers);
 	const shiftMap = $derived(new SvelteMap(shifts.map((shift) => [String(shift.id), shift])));
+	const volunteerByIdMap = $derived.by(() => {
+		const map = new SvelteMap<string, VolunteerRecord>();
+		for (const v of rosterSourceVolunteers) {
+			if (v?.id) {
+				map.set(String(v.id), v);
+			}
+		}
+		return map;
+	});
+
+	const hasMultipleShiftActivities = $derived.by(() => {
+		const groups = new Set<string>();
+		for (const shift of shifts) {
+			const groupKey = String(
+				shift?.groupId ?? shift?.opportunityId ?? shift?.opportunityTitle ?? ''
+			);
+			if (groupKey) groups.add(groupKey);
+		}
+		return groups.size > 1;
+	});
 
 	const statusOptions = [
 		{ value: 'approved', label: 'Approved' },
@@ -218,27 +274,6 @@
 	let emailSuggestions = $state<NormalizedProfile[]>([]);
 	let suggestionTimeout: ReturnType<typeof setTimeout> | null = null;
 
-	// ── Email queue bottom sheet dialog ───────────────────────────────────────
-	let queueDialog = $state<HTMLDialogElement | undefined>(undefined);
-
-	function openQueueSheet() {
-		if (queueDialog && !queueDialog.open) {
-			queueDialog.showModal();
-		}
-	}
-
-	function closeQueueSheet() {
-		if (queueDialog?.open) {
-			queueDialog.close();
-		}
-	}
-
-	$effect(() => {
-		if (!emailQueue.length && !emailQueueError && queueDialog?.open) {
-			queueDialog.close();
-		}
-	});
-
 	const expandedRows = new SvelteSet<string>();
 
 	function toggleRow(key: string) {
@@ -247,6 +282,181 @@
 		} else {
 			expandedRows.add(key);
 		}
+	}
+
+	function handleToggleCheckInMode() {
+		const next = !checkInMode;
+		checkInMode = next;
+		onCheckInModeChange?.(next);
+	}
+
+	function handleToggleNotifications() {
+		const next = !sendStatusNotifications;
+		sendStatusNotifications = next;
+		onSendStatusNotificationsChange?.(next);
+	}
+
+	function handlePresentChange(assignmentId: string | null, status: string) {
+		if (!assignmentId) return;
+		onPresent(assignmentId, status);
+	}
+
+	function handleMarkAllPresent(items: FlattenedSignupItem[]) {
+		const assignmentIds = items
+			.map((item) => item.assignment.id)
+			.filter((id): id is string => Boolean(id));
+		if (!assignmentIds.length) return;
+		if (onBulkPresent) {
+			onBulkPresent(assignmentIds, 'checked_in');
+			return;
+		}
+		for (const id of assignmentIds) {
+			onPresent(id, 'checked_in');
+		}
+	}
+
+	const totalApprovedVolunteersCount = $derived(countApprovedVolunteers(rosterSourceVolunteers));
+
+	type ShiftCoverageTotals = {
+		approved: number;
+		pending: number;
+		waitlisted: number;
+		checkedIn: number;
+		noShow: number;
+		rosterTotal: number;
+	};
+
+	const shiftTotalsMap = $derived.by(() => {
+		const map = new SvelteMap<string, ShiftCoverageTotals>();
+		for (const volunteer of rosterSourceVolunteers) {
+			for (const assignment of volunteer?.assignments ?? []) {
+				const shiftId = assignment?.shiftId ? String(assignment.shiftId) : '';
+				if (!shiftId) continue;
+				if (!map.has(shiftId)) {
+					map.set(shiftId, {
+						approved: 0,
+						pending: 0,
+						waitlisted: 0,
+						checkedIn: 0,
+						noShow: 0,
+						rosterTotal: 0
+					});
+				}
+				const bucket = map.get(shiftId);
+				if (!bucket) continue;
+				const normalized = normalizeAssignmentStatus(assignment.status);
+				if (
+					normalized === 'approved' ||
+					normalized === 'checked_in' ||
+					normalized === 'confirmed'
+				) {
+					bucket.approved += 1;
+				} else if (normalized === 'waitlisted') {
+					bucket.waitlisted += 1;
+				} else if (normalized === 'pending' || normalized === 'registered') {
+					bucket.pending += 1;
+				}
+				if (normalized === 'checked_in') {
+					bucket.checkedIn += 1;
+				}
+				if (normalized === 'no_show') {
+					bucket.noShow += 1;
+				}
+				if (isRosterAssignmentStatus(normalized)) {
+					bucket.rosterTotal += 1;
+				}
+			}
+		}
+		return map;
+	});
+
+	function fillPercent(value = 0, capacity: number | null | undefined = null): number | null {
+		if (!capacity || capacity <= 0) return null;
+		return Math.min(100, Math.round((value / capacity) * 100));
+	}
+
+	type PrintableRosterGroup = {
+		shift: Partial<ShiftOptionRecord> & { id: string };
+		volunteers: {
+			assignmentId: string | null;
+			name: string;
+			email: string;
+			phone: string;
+			emergencyContactName: string;
+			emergencyContactPhone: string;
+			status: string;
+			responses?: VolunteerResponseRecord[];
+		}[];
+	};
+
+	const allRosterGroups = $derived.by<PrintableRosterGroup[]>(() => {
+		const map = new SvelteMap<string, PrintableRosterGroup>();
+		for (const volunteer of rosterSourceVolunteers) {
+			for (const assignment of volunteer?.assignments ?? []) {
+				if (!isRosterAssignmentStatus(assignment?.status ?? '')) continue;
+				const shiftId = assignment?.shiftId ? String(assignment.shiftId) : '';
+				if (!shiftId) continue;
+				if (!map.has(shiftId)) {
+					const knownShift = shiftMap.get(shiftId) ?? {
+						id: shiftId,
+						opportunityTitle: 'Volunteer Shift',
+						optionLabel: ''
+					};
+					map.set(shiftId, {
+						shift: knownShift,
+						volunteers: []
+					});
+				}
+				map.get(shiftId)?.volunteers.push({
+					assignmentId: assignment.id,
+					name: volunteer.name ?? '',
+					email: volunteer.email ?? '',
+					phone: volunteer.phone ?? '',
+					emergencyContactName: volunteer.emergencyContactName ?? '',
+					emergencyContactPhone: volunteer.emergencyContactPhone ?? '',
+					status: assignment.status ?? 'approved',
+					responses: volunteer.responses
+				});
+			}
+		}
+
+		return Array.from(map.values()).sort((a, b) => {
+			const timeA = a.shift?.startsAt ? new Date(a.shift.startsAt).getTime() : 0;
+			const timeB = b.shift?.startsAt ? new Date(b.shift.startsAt).getTime() : 0;
+			return timeA - timeB;
+		});
+	});
+
+	function formatPhoneNumber(value: string | null | undefined): string {
+		if (!value) return '';
+		const digits = String(value).replace(/\D/g, '');
+		if (digits.length < 10) {
+			return String(value).trim();
+		}
+		const tenDigits = digits.slice(-10);
+		const area = tenDigits.slice(0, 3);
+		const prefix = tenDigits.slice(3, 6);
+		const line = tenDigits.slice(6);
+		return `${area}-${prefix}-${line}`;
+	}
+
+	const orderedCustomQuestions = $derived(buildVolunteerQuestionCsvColumns(customQuestions));
+
+	function exportCsv() {
+		const csvBody = buildVolunteerRosterCsv(allRosterGroups, customQuestions);
+		const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement('a');
+		link.setAttribute('href', url);
+		link.setAttribute('download', 'approved_volunteers.csv');
+		document.body.appendChild(link);
+		link.click();
+		document.body.removeChild(link);
+		URL.revokeObjectURL(url);
+	}
+
+	function printRoster() {
+		window.print();
 	}
 
 	const toolbarFilters = $derived.by<ToolbarSelectFilter[]>(() => {
@@ -269,9 +479,9 @@
 			});
 		}
 
-		if (selectedActivity !== 'all' && shiftFilters.length > 0) {
+		if (shiftFilters.length > 0) {
 			const shiftOpts: ToolbarFilterOption[] = [
-				{ value: 'all', label: 'All times' },
+				{ value: 'all', label: checkInMode ? 'All shifts' : 'All times' },
 				...shiftFilters.map((opt) => ({
 					value: String(opt.value),
 					label: String(opt.label ?? 'Shift')
@@ -279,11 +489,37 @@
 			];
 			list.push({
 				id: 'shift-time',
-				label: 'Shift Time',
+				label: checkInMode ? 'Active Shift' : 'Shift Time',
 				value: String(selectedShift),
 				options: shiftOpts,
 				onChange: onShiftChange
 			});
+		} else if (shifts.length > 1) {
+			const scopedShifts =
+				selectedActivity === 'all'
+					? shifts
+					: shifts.filter(
+							(s) => String(s.groupId ?? s.opportunityId ?? '') === String(selectedActivity)
+						);
+			if (scopedShifts.length > 0) {
+				const shiftOpts: ToolbarFilterOption[] = [
+					{ value: 'all', label: checkInMode ? 'All shifts' : 'All times' },
+					...scopedShifts.map((s) => ({
+						value: String(s.id),
+						label:
+							selectedActivity === 'all' && hasMultipleShiftActivities
+								? `${s.opportunityTitle || 'Shift'} · ${s.optionLabel || s.windowLabel || 'Shift'}`
+								: String(s.optionLabel || s.windowLabel || s.opportunityTitle || 'Shift')
+					}))
+				];
+				list.push({
+					id: 'shift-time',
+					label: checkInMode ? 'Active Shift' : 'Shift Time',
+					value: String(selectedShift),
+					options: shiftOpts,
+					onChange: onShiftChange
+				});
+			}
 		}
 
 		return list;
@@ -534,8 +770,8 @@
 		}, 250);
 	}
 
-	async function submitAddVolunteer(event?: SubmitEvent) {
-		event?.preventDefault?.();
+	async function submitAddVolunteer(submitEvent?: SubmitEvent) {
+		submitEvent?.preventDefault?.();
 		addError = '';
 		addSuccess = '';
 		if (!addForm.email) {
@@ -655,8 +891,10 @@
 		key: string;
 		volunteer: VolunteerRecord;
 		assignment: SignupAssignmentRecord;
+		shiftId: string | null;
 		shiftDetails: Partial<ShiftOptionRecord>;
 		hasMultipleShifts: boolean;
+		otherAssignedShiftIds: Set<string>;
 		signup: {
 			createdAt: unknown;
 			timestamp: number;
@@ -670,31 +908,100 @@
 		} | null;
 	};
 
+	function assignmentMatchesToolbar(
+		assignmentStatus: string,
+		assignmentShiftId: string | null,
+		shiftDetails: Partial<ShiftOptionRecord>
+	): boolean {
+		if (checkInMode) {
+			if (!assignmentShiftId) return false;
+			if (!isRosterAssignmentStatus(assignmentStatus)) return false;
+		} else if (!matchesAssignmentStatusFilter(assignmentStatus, selectedStatus)) {
+			return false;
+		}
+
+		if (selectedActivity !== 'all') {
+			const groupId = shiftDetails?.groupId ?? shiftDetails?.opportunityId ?? null;
+			if (groupId === null || String(groupId) !== String(selectedActivity)) {
+				return false;
+			}
+		}
+
+		if (selectedShift !== 'all') {
+			if (!assignmentShiftId || String(assignmentShiftId) !== String(selectedShift)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	const individualShifts = $derived.by<FlattenedSignupItem[]>(() => {
 		const flattened: FlattenedSignupItem[] = [];
-		for (const volunteer of volunteers) {
+		const sourceList = checkInMode ? rosterSourceVolunteers : volunteers;
+		const term = searchTerm.trim().toLowerCase();
+
+		for (const volunteer of sourceList) {
+			const matchesSearch = term
+				? `${volunteer.name ?? ''} ${volunteer.email ?? ''} ${volunteer.phone ?? ''}`
+						.toLowerCase()
+						.includes(term)
+				: true;
+			if (!matchesSearch) continue;
+
 			const signupInfo = buildSignupInfo(volunteer.signup?.created_at ?? null);
+			const fullVolunteer =
+				(volunteer.id ? volunteerByIdMap.get(String(volunteer.id)) : null) ?? volunteer;
+			const fullAssignments = fullVolunteer.assignments ?? volunteer.assignments ?? [];
+			const hasMultipleShifts =
+				Boolean(volunteer.hasMultipleShifts) ||
+				fullAssignments.length > 1 ||
+				(fullVolunteer.shiftIds?.length ?? 0) > 1;
+
 			const assignments = volunteer.assignments ?? [];
 			if (assignments.length === 0) {
+				if (checkInMode) continue;
+				const fallbackShiftId = volunteer.shiftIds?.[0] ? String(volunteer.shiftIds[0]) : null;
+				const fallbackDetails: Partial<ShiftOptionRecord> = fallbackShiftId
+					? (shiftMap.get(fallbackShiftId) ?? {})
+					: {};
+				if (!assignmentMatchesToolbar(volunteer.status, fallbackShiftId, fallbackDetails)) {
+					continue;
+				}
 				flattened.push({
 					key: `${volunteer.id}-unassigned`,
 					volunteer,
 					assignment: { id: null, status: volunteer.status, attended: volunteer.attended },
+					shiftId: null,
 					shiftDetails: { optionLabel: 'Unassigned', windowLabel: 'No shift selected' },
 					hasMultipleShifts: false,
+					otherAssignedShiftIds: new Set<string>(),
 					signup: signupInfo,
 					confirmation: null
 				});
 			} else {
 				for (const assignment of assignments) {
-					const shiftDetails: Partial<ShiftOptionRecord> =
-						shiftMap.get(String(assignment.shiftId ?? '')) ?? {};
+					const assignmentShiftId = assignment.shiftId ? String(assignment.shiftId) : null;
+					const shiftDetails: Partial<ShiftOptionRecord> = assignmentShiftId
+						? (shiftMap.get(assignmentShiftId) ?? {})
+						: {};
+					if (!assignmentMatchesToolbar(assignment.status, assignmentShiftId, shiftDetails)) {
+						continue;
+					}
+					const otherAssignedShiftIds = new Set<string>();
+					for (const sibling of fullAssignments) {
+						if (sibling.id !== assignment.id && sibling.shiftId) {
+							otherAssignedShiftIds.add(String(sibling.shiftId));
+						}
+					}
 					flattened.push({
 						key: `${volunteer.id}-${assignment.id}`,
 						volunteer,
 						assignment,
+						shiftId: assignmentShiftId,
 						shiftDetails,
-						hasMultipleShifts: (volunteer.shiftIds?.length ?? 0) > 1,
+						hasMultipleShifts,
+						otherAssignedShiftIds,
 						signup: signupInfo,
 						confirmation: buildConfirmationDisplay(
 							assignment.confirmedAt,
@@ -717,12 +1024,32 @@
 		return flattened;
 	});
 
+	const visibleCheckInStats = $derived.by(() => {
+		let total = 0;
+		let checkedIn = 0;
+		let noShow = 0;
+		for (const item of individualShifts) {
+			total += 1;
+			const normalized = normalizeAssignmentStatus(item.assignment.status);
+			if (normalized === 'checked_in') checkedIn += 1;
+			if (normalized === 'no_show') noShow += 1;
+		}
+		return { total, checkedIn, noShow };
+	});
+
 	type ShiftGroupBlock = {
 		key: string;
+		shiftId: string | null;
 		activityLabel: string;
 		timeLabel: string;
+		capacity: number | null;
+		progressPercent: number | null;
 		approvedCount: number;
+		pendingCount: number;
 		waitlistedCount: number;
+		checkedInCount: number;
+		noShowCount: number;
+		rosterCount: number;
 		items: FlattenedSignupItem[];
 	};
 
@@ -741,28 +1068,31 @@
 				item.shiftDetails?.optionLabel ?? item.shiftDetails?.windowLabel,
 				'No shift selected'
 			);
-			const groupKey = `${activityLabel}__${timeLabel}`;
+			const groupKey = item.shiftId ? `shift:${item.shiftId}` : `${activityLabel}__${timeLabel}`;
 
 			if (!currentGroup || currentGroup.key !== groupKey) {
+				const totals = item.shiftId ? shiftTotalsMap.get(item.shiftId) : undefined;
+				const capacity = item.shiftDetails?.capacity ?? null;
+				const approvedCount = totals?.approved ?? 0;
 				currentGroup = {
 					key: groupKey,
+					shiftId: item.shiftId,
 					activityLabel,
 					timeLabel,
-					approvedCount: 0,
-					waitlistedCount: 0,
+					capacity,
+					progressPercent: fillPercent(approvedCount, capacity),
+					approvedCount,
+					pendingCount: totals?.pending ?? 0,
+					waitlistedCount: totals?.waitlisted ?? 0,
+					checkedInCount: totals?.checkedIn ?? 0,
+					noShowCount: totals?.noShow ?? 0,
+					rosterCount: totals?.rosterTotal ?? 0,
 					items: []
 				};
 				groups.push(currentGroup);
 			}
 
 			currentGroup.items.push(item);
-
-			const status = item.assignment?.status ?? '';
-			if (status === 'waitlisted') {
-				currentGroup.waitlistedCount += 1;
-			} else if (status === 'approved' || status === 'checked_in') {
-				currentGroup.approvedCount += 1;
-			}
 		}
 
 		return groups;
@@ -770,27 +1100,69 @@
 
 	function buildGroupHeaderBadges(group: ShiftGroupBlock): ShiftHeaderBadge[] {
 		const badges: ShiftHeaderBadge[] = [];
-		if (group.approvedCount > 0) {
+
+		if (checkInMode) {
 			badges.push({
-				label: `${group.approvedCount} approved`,
-				tone: 'success'
+				label: `${group.checkedInCount}/${group.rosterCount} checked in`,
+				tone:
+					group.checkedInCount === group.rosterCount && group.rosterCount > 0
+						? 'success'
+						: 'surface'
+			});
+			if (group.noShowCount > 0) {
+				badges.push({
+					label: `${group.noShowCount} no show`,
+					tone: 'error'
+				});
+			}
+			if (group.capacity && group.capacity > 0) {
+				badges.push({
+					label: `${group.capacity} cap`,
+					tone: 'surface'
+				});
+			}
+			return badges;
+		}
+
+		badges.push({
+			label: `${group.approvedCount} approved`,
+			tone: group.approvedCount > 0 ? 'success' : 'surface'
+		});
+		if (group.capacity && group.capacity > 0) {
+			badges.push({
+				label: `${group.capacity} cap`,
+				tone: 'surface'
+			});
+		}
+		if (group.pendingCount > 0) {
+			badges.push({
+				label: `${group.pendingCount} pending`,
+				tone: 'warning'
 			});
 		}
 		if (group.waitlistedCount > 0) {
 			badges.push({
-				label: `${group.waitlistedCount} waitlisted`,
+				label: `+${group.waitlistedCount} waitlisted`,
 				tone: 'surface'
+			});
+		}
+		if (group.checkedInCount > 0) {
+			badges.push({
+				label: `${group.checkedInCount} checked in`,
+				tone: 'primary'
 			});
 		}
 		return badges;
 	}
 
 	function statusBadgeClass(status: string): string {
-		switch (status) {
+		switch (normalizeAssignmentStatus(status)) {
 			case 'approved':
 			case 'checked_in':
+			case 'confirmed':
 				return 'border-success-500 bg-surface-950 text-success-300';
 			case 'pending':
+			case 'registered':
 				return 'border-warning-500 bg-surface-950 text-warning-300';
 			case 'waitlisted':
 				return 'border-surface-400 bg-surface-950 text-surface-200';
@@ -804,11 +1176,13 @@
 	}
 
 	function initialTileClass(status: string): string {
-		switch (status) {
+		switch (normalizeAssignmentStatus(status)) {
 			case 'approved':
 			case 'checked_in':
+			case 'confirmed':
 				return 'bg-success-500 text-surface-950';
 			case 'pending':
+			case 'registered':
 				return 'bg-warning-500 text-surface-950';
 			case 'waitlisted':
 				return 'bg-surface-300 text-surface-950';
@@ -822,7 +1196,7 @@
 	}
 
 	function statusLabel(status: string): string {
-		switch (status) {
+		switch (normalizeAssignmentStatus(status)) {
 			case 'checked_in':
 				return 'Checked In';
 			case 'no_show':
@@ -832,183 +1206,207 @@
 		}
 	}
 
-	function formatQueueStatus(s: string): string {
-		return (s || '').replace(/_/g, ' ');
+	function formatShiftOptionText(shift: ShiftOptionRecord, isDuplicate: boolean): string {
+		const base = hasMultipleShiftActivities
+			? `${shift.opportunityTitle || 'Shift'} · ${shift.optionLabel || shift.windowLabel || 'Shift'}`
+			: shift.optionLabel || shift.windowLabel || shift.opportunityTitle || 'Shift';
+		return isDuplicate ? `${base} (Already assigned)` : base;
 	}
 </script>
 
-<!-- ── Email queue trigger bar ─────────────────────────────────────────────── -->
-{#if emailQueue.length > 0 || emailQueueError}
-	<div class="fixed inset-x-3 bottom-3 z-40 sm:inset-x-auto sm:right-6 sm:bottom-6">
-		<ManageActionButton
-			label={emailQueue.length > 0 ? `Queued Emails (${emailQueue.length})` : 'Email Queue Error'}
-			ariaLabel={emailQueue.length > 0
-				? `Queued Emails (${emailQueue.length}): open review sheet`
-				: 'Email Queue Error: open review sheet'}
-			icon={IconSend}
-			tone={emailQueueError ? 'error' : 'secondary'}
-			variant="filled"
-			fullWidth={true}
-			class="min-h-12 px-4 sm:w-auto"
-			onclick={openQueueSheet}
-		/>
-	</div>
-{/if}
-
-<!-- ── Email queue mobile bottom sheet (<dialog>) ─────────────────────────── -->
-<dialog
-	bind:this={queueDialog}
-	aria-labelledby={queueHeadingId}
-	onclick={(e) => {
-		if (e.target === e.currentTarget) closeQueueSheet();
-	}}
-	class="border-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 sm:border-surface-700 sm:border-t-primary-500 fixed inset-x-0 top-auto bottom-0 m-0 max-h-[85dvh] w-full max-w-none flex-col rounded-none border-t-4 p-0 open:flex sm:inset-0 sm:m-auto sm:w-[min(34rem,calc(100%-2rem))] sm:border-2 sm:border-t-4"
->
-	<div class="border-surface-800 flex items-start justify-between gap-3 border-b-2 px-4 py-3">
-		<div class="min-w-0 flex-1">
-			<h2
-				id={queueHeadingId}
-				class="text-surface-50! m-0 text-left! text-base font-black uppercase"
-			>
-				Queued Emails ({emailQueue.length})
-			</h2>
-			<p class="text-surface-300 m-0 mt-0.5 text-xs">
-				Review volunteer shift status emails before sending.
-			</p>
-		</div>
-		<ManageActionButton
-			label="Close"
-			ariaLabel="Close queued emails sheet"
-			icon={IconX}
-			tone="surface"
-			variant="outlined"
-			onclick={closeQueueSheet}
-		/>
-	</div>
-
-	{#if emailQueueError}
-		<div
-			role="alert"
-			class="bg-error-500 text-surface-950 border-surface-800 border-b-2 px-4 py-3 text-xs font-black"
-		>
-			{emailQueueError}
-		</div>
-	{/if}
-
-	{#if emailQueue.length > 0}
-		<div class="border-surface-800 bg-surface-900 border-b-2 px-4 py-3">
-			<ManageActionGrid columns={2} ariaLabel="Bulk queued email actions">
-				<ManageActionButton
-					label={emailQueueSending ? 'Sending…' : `Send All (${emailQueue.length})`}
-					ariaLabel={emailQueueSending
-						? 'Sending all queued emails'
-						: `Send All (${emailQueue.length}) queued emails`}
-					icon={IconSend}
-					tone="primary"
-					variant="filled"
-					disabled={!emailQueue.length || emailQueueSending}
-					fullWidth={true}
-					onclick={() => onSendAllQueuedEmails()}
-				/>
-				<ManageActionButton
-					label="Clear All"
-					ariaLabel="Clear All queued emails"
-					icon={IconTrash2}
-					tone="error"
-					variant="outlined"
-					disabled={!emailQueue.length || emailQueueSending}
-					fullWidth={true}
-					onclick={() => onClearEmailQueue()}
-				/>
-			</ManageActionGrid>
-		</div>
-
-		<ul class="divide-surface-800 m-0 list-none divide-y overflow-y-auto p-0">
-			{#each emailQueue as queueItem (queueItem.id)}
-				<li class="flex min-w-0 flex-col gap-3 px-4 py-3">
-					<div class="min-w-0">
-						<div class="text-surface-50 truncate text-sm font-black">
-							{queueItem.volunteerName}
-						</div>
-						<div class="text-surface-300 truncate text-xs font-medium">
-							{queueItem.volunteerEmail}
-						</div>
-						<div class="text-primary-500 mt-1 text-xs font-bold tracking-wide uppercase">
-							{formatQueueStatus(queueItem.status)}
-							{#if queueItem.shiftLabel}
-								· {queueItem.shiftLabel}
-							{/if}
-						</div>
-					</div>
-					<ManageActionGrid columns={2} ariaLabel={`Email actions for ${queueItem.volunteerName}`}>
-						<ManageActionButton
-							label="Send"
-							ariaLabel={`Send queued email to ${queueItem.volunteerName}`}
-							icon={IconSend}
-							tone="primary"
-							variant="filled"
-							disabled={emailQueueSending}
-							fullWidth={true}
-							onclick={() => onSendQueuedEmail(queueItem.id)}
-						/>
-						<ManageActionButton
-							label="Remove"
-							ariaLabel={`Remove queued email for ${queueItem.volunteerName}`}
-							icon={IconX}
-							tone="error"
-							variant="outlined"
-							disabled={emailQueueSending}
-							fullWidth={true}
-							onclick={() => onRemoveQueuedEmail(queueItem.id)}
-						/>
-					</ManageActionGrid>
-				</li>
-			{/each}
-		</ul>
-	{:else}
-		<p class="text-surface-300 m-0 px-4 py-6 text-center text-sm">No queued emails remaining.</p>
-	{/if}
-</dialog>
-
-<!-- ── Main panel ─────────────────────────────────────────────────────────── -->
+<!-- ── Main unified Volunteers workspace ──────────────────────────────────── -->
 <section
 	aria-labelledby={sectionHeadingId}
-	class="border-tertiary-500 bg-surface-900 text-surface-50 flex w-full min-w-0 flex-col border-t-4"
+	class="printable-roster border-tertiary-500 bg-surface-900 text-surface-50 flex w-full min-w-0 flex-col border-t-4"
 >
-	<h2 id={sectionHeadingId} class="sr-only">Volunteer Signups</h2>
-
-	<!-- ── Shared Filter Toolbar ───────────────────────────────────────────── -->
-	<ManageFilterToolbar
-		pills={statusPills}
-		selectedPill={selectedStatus}
-		pillGroupLabel="Filter volunteer signups by status"
-		onPillChange={onStatusChange}
-		filters={toolbarFilters}
-		searchValue={searchTerm}
-		searchLabel="Search Signups"
-		searchPlaceholder="Search name, email, phone…"
-		{onSearch}
+	<!-- ── Workspace Header & Roster / Notification Controls ───────────────── -->
+	<div
+		class="border-surface-800 flex w-full min-w-0 flex-col gap-4 border-b-2 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between"
 	>
-		{#snippet actions()}
+		<div class="min-w-0 flex-1">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2
+					id={sectionHeadingId}
+					class="text-surface-50! m-0 text-left! text-xl font-black uppercase"
+				>
+					{checkInMode ? 'Volunteer Check-In' : 'Volunteers'}
+				</h2>
+				<span
+					class="bg-surface-800 text-surface-50 border-surface-500 inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-black tracking-wide uppercase tabular-nums"
+				>
+					<IconUsers class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span>{totalApprovedVolunteersCount} Approved</span>
+				</span>
+			</div>
+			<p class="text-surface-300 m-0 mt-1 text-xs sm:text-sm">
+				{checkInMode
+					? 'One-handed check-in mode active — filter by shift and tap to record attendance.'
+					: 'Approve signups, reassign shifts, and manage day-of attendance in one workspace.'}
+			</p>
+		</div>
+
+		<div class="no-print grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
 			<ManageActionButton
-				label={addVolunteer ? 'Close Add' : 'Add Volunteer'}
-				ariaLabel={addVolunteer
-					? 'Close Add: hide manual volunteer signup form'
-					: 'Add Volunteer: open manual volunteer signup form'}
-				icon={IconUserPlus}
-				tone={addVolunteer ? 'tertiary' : 'primary'}
-				variant="filled"
-				selected={addVolunteer}
+				label={sendStatusNotifications ? 'Emails: On' : 'Emails: Muted'}
+				ariaLabel={sendStatusNotifications
+					? 'Status notification emails enabled — click to mute'
+					: 'Status notification emails muted — click to enable'}
+				icon={sendStatusNotifications ? IconBell : IconBellOff}
+				tone={sendStatusNotifications ? 'success' : 'surface'}
+				variant={sendStatusNotifications ? 'filled' : 'outlined'}
+				selected={sendStatusNotifications}
 				fullWidth={true}
 				class="sm:w-auto"
-				onclick={() => (addVolunteer = !addVolunteer)}
+				onclick={handleToggleNotifications}
 			/>
-		{/snippet}
-	</ManageFilterToolbar>
+			<ManageActionButton
+				label="Check-In"
+				ariaLabel="Check-In mode"
+				icon={IconCheckCircle}
+				tone={checkInMode ? 'primary' : 'secondary'}
+				variant="filled"
+				selected={checkInMode}
+				fullWidth={true}
+				class="sm:w-auto"
+				onclick={handleToggleCheckInMode}
+			/>
+			<ManageActionButton
+				label="Export"
+				ariaLabel="Export approved volunteers CSV"
+				icon={IconDownload}
+				tone="primary"
+				variant="outlined"
+				fullWidth={true}
+				class="sm:w-auto"
+				onclick={exportCsv}
+			/>
+			<ManageActionButton
+				label="Print"
+				ariaLabel="Print approved volunteer roster"
+				icon={IconPrinter}
+				tone="primary"
+				variant="outlined"
+				fullWidth={true}
+				class="sm:w-auto"
+				onclick={printRoster}
+			/>
+		</div>
+	</div>
+
+	<!-- ── Inline Status Email Retry Feedback ──────────────────────────────── -->
+	{#if statusEmailFailures.length > 0}
+		<div
+			role="alert"
+			class="no-print border-surface-800 bg-surface-950 flex flex-col divide-y border-b-2"
+		>
+			{#each statusEmailFailures as failure (failure.id)}
+				<div
+					class="border-l-error-500 flex flex-col gap-3 border-l-4 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+				>
+					<div class="flex min-w-0 items-start gap-2.5">
+						<IconAlertCircle class="text-error-400 mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+						<div class="min-w-0 text-xs">
+							<p class="text-surface-50 m-0 font-black">
+								Status saved, but email to {failure.volunteerName} ({failure.volunteerEmail}) failed
+							</p>
+							<p class="text-surface-300 m-0 mt-0.5">
+								{failure.error}
+								{#if failure.shiftLabel}
+									· {failure.shiftLabel}
+								{/if}
+							</p>
+						</div>
+					</div>
+					<div class="flex shrink-0 flex-wrap items-center gap-2">
+						<ManageActionButton
+							label={failure.retrying ? 'Retrying…' : 'Retry Email'}
+							ariaLabel={`Retry status email to ${failure.volunteerName}`}
+							icon={IconRefreshCw}
+							tone="primary"
+							variant="filled"
+							disabled={Boolean(failure.retrying)}
+							onclick={() => onRetryStatusEmail(failure.id)}
+						/>
+						<ManageActionButton
+							label="Dismiss"
+							ariaLabel={`Dismiss email failure for ${failure.volunteerName}`}
+							icon={IconX}
+							tone="surface"
+							variant="outlined"
+							disabled={Boolean(failure.retrying)}
+							onclick={() => onDismissStatusEmail(failure.id)}
+						/>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- ── Shared Filter Toolbar ───────────────────────────────────────────── -->
+	{#if !checkInMode || allRosterGroups.length > 0}
+		<ManageFilterToolbar
+			pills={checkInMode ? [] : statusPills}
+			selectedPill={selectedStatus}
+			pillGroupLabel="Filter volunteer signups by status"
+			onPillChange={checkInMode ? undefined : onStatusChange}
+			filters={toolbarFilters}
+			searchValue={searchTerm}
+			searchLabel={checkInMode ? 'Search Volunteers' : 'Search Signups'}
+			searchPlaceholder="Search name, email, phone…"
+			{onSearch}
+			sticky={checkInMode}
+			class="no-print"
+		>
+			{#snippet actions()}
+				{#if !checkInMode}
+					<ManageActionButton
+						label={addVolunteer ? 'Close Add' : 'Add Volunteer'}
+						ariaLabel={addVolunteer
+							? 'Close Add: hide manual volunteer signup form'
+							: 'Add Volunteer: open manual volunteer signup form'}
+						icon={IconUserPlus}
+						tone={addVolunteer ? 'tertiary' : 'primary'}
+						variant="filled"
+						selected={addVolunteer}
+						fullWidth={true}
+						class="sm:w-auto"
+						onclick={() => (addVolunteer = !addVolunteer)}
+					/>
+				{/if}
+			{/snippet}
+			{#snippet summary()}
+				{#if checkInMode}
+					<div class="flex flex-wrap items-center gap-2 text-xs font-black tracking-wide uppercase">
+						<span class="bg-success-500 text-surface-950 px-2.5 py-1 tabular-nums">
+							{visibleCheckInStats.checkedIn} / {visibleCheckInStats.total} Checked In
+						</span>
+						{#if visibleCheckInStats.noShow > 0}
+							<span class="bg-error-500 text-surface-950 px-2.5 py-1 tabular-nums">
+								{visibleCheckInStats.noShow} No Show
+							</span>
+						{/if}
+					</div>
+					{#if selectedActivity !== 'all' || selectedShift !== 'all' || searchTerm.trim()}
+						<ManageActionButton
+							label="Show All"
+							ariaLabel="Show all roster shifts and clear search"
+							tone="surface"
+							variant="outlined"
+							onclick={() => {
+								onActivityChange('all');
+								onShiftChange('all');
+								onSearch('');
+							}}
+						/>
+					{/if}
+				{/if}
+			{/snippet}
+		</ManageFilterToolbar>
+	{/if}
 
 	<!-- ── Add volunteer drawer ─────────────────────────────────────────────── -->
-	{#if addVolunteer}
-		<div class="border-surface-800 bg-surface-950 border-b-2 px-4 py-4" transition:slide>
+	{#if addVolunteer && !checkInMode}
+		<div class="no-print border-surface-800 bg-surface-950 border-b-2 px-4 py-4" transition:slide>
 			<h3 class="text-surface-50! m-0 mb-3 text-left! text-sm font-black uppercase">
 				Add a volunteer
 			</h3>
@@ -1209,9 +1607,24 @@
 
 	<!-- ── Volunteer list ──────────────────────────────────────────────────── -->
 	<div class="flex w-full min-w-0 flex-col">
-		{#if !groupedShiftBlocks.length}
+		{#if checkInMode && allRosterGroups.length === 0}
+			<div class="flex flex-col items-center gap-3 px-4 py-10 text-center" transition:slide>
+				<p class="text-surface-300 m-0 text-sm">No approved volunteers yet.</p>
+				{#if rosterSourceVolunteers.length > 0}
+					<ManageActionButton
+						label="Review Signups"
+						ariaLabel="Exit Check-In mode and review pending signups"
+						tone="primary"
+						variant="filled"
+						onclick={handleToggleCheckInMode}
+					/>
+				{/if}
+			</div>
+		{:else if !groupedShiftBlocks.length}
 			<div class="text-surface-300 px-4 py-10 text-center text-sm" transition:slide>
-				No volunteers match the selected filters.
+				{checkInMode
+					? 'No approved volunteers match the selected shift or search query.'
+					: 'No volunteers match the selected filters.'}
 			</div>
 		{:else}
 			{#each groupedShiftBlocks as group, groupIdx (group.key)}
@@ -1220,14 +1633,32 @@
 					eyebrow={group.activityLabel}
 					title={group.timeLabel}
 					badges={buildGroupHeaderBadges(group)}
+					progressPercent={group.progressPercent}
+					showUncappedBar={Boolean(group.shiftId)}
 					class="border-t-primary-500 border-t-2"
-				/>
+				>
+					{#snippet actions()}
+						{#if checkInMode}
+							<ManageActionButton
+								label="Check In All"
+								ariaLabel={`Check in all volunteers for ${group.activityLabel} ${group.timeLabel}`.trim()}
+								tone="secondary"
+								variant="filled"
+								fullWidth={true}
+								class="sm:w-auto"
+								onclick={() => handleMarkAllPresent(group.items)}
+							/>
+						{/if}
+					{/snippet}
+				</ManageShiftHeader>
 
 				<!-- Volunteer rows -->
 				{#each group.items as item, itemIdx (item.key)}
 					{@const isExpanded = expandedRows.has(item.key)}
 					{@const detailsId = `${uid}-volunteer-details-${groupIdx}-${itemIdx}`}
+					{@const moveSelectId = `${uid}-move-shift-${groupIdx}-${itemIdx}`}
 					{@const volunteerLabel = item.volunteer.name || 'volunteer'}
+					{@const normalizedRowStatus = normalizeAssignmentStatus(item.assignment.status)}
 					{@const volunteerResponses = resolveVolunteerResponseEntries(
 						item.volunteer.responses,
 						customQuestions
@@ -1243,22 +1674,41 @@
 							? `${volunteerLabel} (${statusLabel(item.assignment.status)}), ${group.timeLabel} — ${isExpanded ? 'hide' : 'show'} contact details`
 							: `${volunteerLabel} (${statusLabel(item.assignment.status)}) — ${isExpanded ? 'hide' : 'show'} contact details`}
 					{@const canApprove =
-						item.assignment.status !== 'approved' && item.assignment.status !== 'checked_in'}
+						normalizedRowStatus !== 'approved' &&
+						normalizedRowStatus !== 'checked_in' &&
+						normalizedRowStatus !== 'confirmed'}
 					{@const canWaitlist =
-						item.assignment.status !== 'waitlisted' &&
-						item.assignment.status !== 'cancelled' &&
-						item.assignment.status !== 'checked_in' &&
-						item.assignment.status !== 'no_show'}
+						normalizedRowStatus !== 'waitlisted' &&
+						normalizedRowStatus !== 'cancelled' &&
+						normalizedRowStatus !== 'checked_in' &&
+						normalizedRowStatus !== 'no_show'}
 					{@const canDecline =
-						item.assignment.status !== 'declined' && item.assignment.status !== 'no_show'}
-					{@const hasActions =
-						Boolean(item.assignment.id) && (canApprove || canWaitlist || canDecline)}
+						normalizedRowStatus !== 'declined' && normalizedRowStatus !== 'no_show'}
+					{@const canCheckInNormal =
+						normalizedRowStatus === 'approved' ||
+						normalizedRowStatus === 'confirmed' ||
+						normalizedRowStatus === 'no_show'}
+					{@const canResetAttendanceNormal =
+						normalizedRowStatus === 'checked_in' || normalizedRowStatus === 'no_show'}
+					{@const canNoShowNormal = normalizedRowStatus === 'checked_in'}
+					{@const canReassignShift =
+						!checkInMode &&
+						Boolean(item.volunteer.id) &&
+						(shifts.length > 1 || (!item.shiftId && shifts.length >= 1))}
+					{@const hasNormalActions =
+						Boolean(item.assignment.id) &&
+						(canApprove ||
+							canWaitlist ||
+							canDecline ||
+							canCheckInNormal ||
+							canResetAttendanceNormal ||
+							canNoShowNormal)}
 					<div
 						class="border-surface-800 bg-surface-900 flex w-full min-w-0 flex-col border-b last:border-b-0"
 						transition:slide
 					>
 						<div
-							class="flex w-full min-w-0 flex-col gap-3 px-3 py-3 sm:px-4 md:flex-row md:items-center md:justify-between"
+							class="flex w-full min-w-0 flex-col gap-3 px-3 py-3 sm:px-4 lg:flex-row lg:items-center lg:justify-between"
 						>
 							<!-- Accessible row details disclosure button (no nested buttons) -->
 							<button
@@ -1307,7 +1757,7 @@
 												{statusLabel(item.assignment.status)}
 											</span>
 											{#if item.shiftDetails.optionLabel}
-												<span class="text-surface-300 md:hidden">
+												<span class="text-surface-300 lg:hidden">
 													{item.shiftDetails.optionLabel}
 												</span>
 											{/if}
@@ -1333,46 +1783,158 @@
 								/>
 							</button>
 
-							<!-- 3-Column Mobile Action Grid -->
-							{#if hasActions}
+							{#if checkInMode && item.assignment.id}
 								<ManageActionGrid
 									columns={3}
-									ariaLabel={`Signup actions for ${item.volunteer.name}`}
+									ariaLabel={`Attendance controls for ${item.volunteer.name}`}
+									class="no-print lg:w-auto"
 								>
-									{#if canApprove}
-										<ManageActionButton
-											label="Approve"
-											ariaLabel={`Approve ${item.volunteer.name}`}
-											tone="success"
-											variant="filled"
-											fullWidth={true}
-											class="md:w-auto"
-											onclick={() => onApprove(String(item.assignment.id))}
-										/>
-									{/if}
-									{#if canWaitlist}
-										<ManageActionButton
-											label="Waitlist"
-											ariaLabel={`Waitlist ${item.volunteer.name}`}
-											tone="surface"
-											variant="outlined"
-											fullWidth={true}
-											class="md:w-auto"
-											onclick={() => onWaitlist(String(item.assignment.id))}
-										/>
-									{/if}
-									{#if canDecline}
-										<ManageActionButton
-											label="Decline"
-											ariaLabel={`Decline ${item.volunteer.name}`}
-											tone="error"
-											variant="outlined"
-											fullWidth={true}
-											class="md:w-auto"
-											onclick={() => onDecline(String(item.assignment.id))}
-										/>
-									{/if}
+									<ManageActionButton
+										label="Check In"
+										ariaLabel={`Check In ${item.volunteer.name}`}
+										tone="success"
+										variant={normalizedRowStatus === 'checked_in' ? 'filled' : 'outlined'}
+										selected={normalizedRowStatus === 'checked_in'}
+										fullWidth={true}
+										class="lg:w-auto"
+										onclick={() => handlePresentChange(item.assignment.id, 'checked_in')}
+									/>
+									<ManageActionButton
+										label="No Show"
+										ariaLabel={`No Show ${item.volunteer.name}`}
+										tone="error"
+										variant={normalizedRowStatus === 'no_show' ? 'filled' : 'outlined'}
+										selected={normalizedRowStatus === 'no_show'}
+										fullWidth={true}
+										class="lg:w-auto"
+										onclick={() => handlePresentChange(item.assignment.id, 'no_show')}
+									/>
+									<ManageActionButton
+										label="Reset"
+										ariaLabel={`Reset attendance for ${item.volunteer.name}`}
+										icon={IconBrush}
+										tone="warning"
+										variant="outlined"
+										fullWidth={true}
+										class="lg:w-auto"
+										onclick={() => handlePresentChange(item.assignment.id, 'approved')}
+									/>
 								</ManageActionGrid>
+							{:else if !checkInMode && (canReassignShift || hasNormalActions)}
+								<div
+									class="no-print flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:w-auto lg:justify-end"
+								>
+									{#if canReassignShift}
+										<div class="flex min-w-0 items-center sm:w-auto">
+											<label class="sr-only" for={moveSelectId}>
+												Reassign shift for {item.volunteer.name}
+											</label>
+											<select
+												id={moveSelectId}
+												aria-label={`Reassign shift for ${item.volunteer.name}`}
+												value={item.shiftId ?? ''}
+												onchange={(e) =>
+													onMoveShift(
+														String(item.volunteer.id),
+														e.currentTarget.value || null,
+														item.assignment.id
+													)}
+												class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 min-h-11 w-full max-w-full min-w-0 truncate rounded-none border-2 py-2 pr-7 pl-2.5 text-xs font-bold focus:outline-none sm:w-56"
+											>
+												{#if !item.shiftId}
+													<option value="">Unassigned — pick shift</option>
+												{/if}
+												{#each shifts as shiftOption (shiftOption.id)}
+													{@const duplicateShift = item.otherAssignedShiftIds.has(
+														String(shiftOption.id)
+													)}
+													<option value={String(shiftOption.id)} disabled={duplicateShift}>
+														{formatShiftOptionText(shiftOption, duplicateShift)}
+													</option>
+												{/each}
+												{#if item.shiftId}
+													<option value="">Remove from shift</option>
+												{/if}
+											</select>
+										</div>
+									{/if}
+
+									{#if hasNormalActions}
+										<ManageActionGrid
+											columns={3}
+											ariaLabel={`Signup actions for ${item.volunteer.name}`}
+											class="sm:w-auto"
+										>
+											{#if canApprove}
+												<ManageActionButton
+													label="Approve"
+													ariaLabel={`Approve ${item.volunteer.name}`}
+													tone="success"
+													variant="filled"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => onApprove(String(item.assignment.id))}
+												/>
+											{/if}
+											{#if canCheckInNormal}
+												<ManageActionButton
+													label="Check In"
+													ariaLabel={`Check In ${item.volunteer.name}`}
+													tone="primary"
+													variant="outlined"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => handlePresentChange(item.assignment.id, 'checked_in')}
+												/>
+											{/if}
+											{#if canNoShowNormal}
+												<ManageActionButton
+													label="No Show"
+													ariaLabel={`No Show ${item.volunteer.name}`}
+													tone="error"
+													variant="outlined"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => handlePresentChange(item.assignment.id, 'no_show')}
+												/>
+											{/if}
+											{#if canResetAttendanceNormal}
+												<ManageActionButton
+													label="Reset"
+													ariaLabel={`Reset attendance for ${item.volunteer.name}`}
+													icon={IconBrush}
+													tone="warning"
+													variant="outlined"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => handlePresentChange(item.assignment.id, 'approved')}
+												/>
+											{/if}
+											{#if canWaitlist}
+												<ManageActionButton
+													label="Waitlist"
+													ariaLabel={`Waitlist ${item.volunteer.name}`}
+													tone="surface"
+													variant="outlined"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => onWaitlist(String(item.assignment.id))}
+												/>
+											{/if}
+											{#if canDecline}
+												<ManageActionButton
+													label="Decline"
+													ariaLabel={`Decline ${item.volunteer.name}`}
+													tone="error"
+													variant="outlined"
+													fullWidth={true}
+													class="lg:w-auto"
+													onclick={() => onDecline(String(item.assignment.id))}
+												/>
+											{/if}
+										</ManageActionGrid>
+									{/if}
+								</div>
 							{/if}
 						</div>
 
@@ -1380,7 +1942,7 @@
 						{#if isExpanded}
 							<div
 								id={detailsId}
-								class="border-surface-800 bg-surface-950 border-t px-3 py-3 sm:px-4"
+								class="no-print border-surface-800 bg-surface-950 border-t px-3 py-3 sm:px-4"
 								transition:slide
 							>
 								{#if hasContactDetails || volunteerResponses.length > 0}
@@ -1434,3 +1996,105 @@
 		{/if}
 	</div>
 </section>
+
+<!-- ── Printable Roster Sheet ────────────────────────────────────────────── -->
+<div class="printable-roster-table">
+	<h1>{event?.title ?? 'Event'} Volunteers</h1>
+	<table>
+		<thead>
+			<tr>
+				<th>Shift</th>
+				<th>Name</th>
+				<th>Phone</th>
+				<th>Emergency Contact</th>
+				{#if orderedCustomQuestions.questions.length > 0}
+					<th>Responses</th>
+				{/if}
+				<th>Check In</th>
+			</tr>
+		</thead>
+		<tbody>
+			{#each allRosterGroups as group (group.shift.id)}
+				{#each group.volunteers as v (v.assignmentId ?? `${group.shift.id}-${v.email}-${v.name}`)}
+					{@const printResponses = resolveVolunteerResponseEntries(v.responses, customQuestions)}
+					<tr>
+						<td>
+							{group.shift?.opportunityTitle ?? ''} | {group.shift?.optionLabel ??
+								group.shift?.windowLabel ??
+								''}
+						</td>
+						<td>{v.name}</td>
+						<td>{formatPhoneNumber(v.phone) || v.phone || ''}</td>
+						<td>
+							{v.emergencyContactName}{v.emergencyContactName || v.emergencyContactPhone
+								? ' @ '
+								: ''}{formatPhoneNumber(v.emergencyContactPhone) || v.emergencyContactPhone || ''}
+						</td>
+						{#if orderedCustomQuestions.questions.length > 0}
+							<td>
+								{printResponses.map((entry) => `${entry.label}: ${entry.value}`).join(' • ')}
+							</td>
+						{/if}
+						<td>{normalizeAssignmentStatus(v.status) === 'checked_in' ? '✓' : '__________'}</td>
+					</tr>
+				{/each}
+			{/each}
+		</tbody>
+	</table>
+</div>
+
+<style>
+	.printable-roster-table {
+		display: none;
+	}
+
+	@media print {
+		:global(body *) {
+			visibility: hidden;
+		}
+		:global(.app-shell header),
+		:global(.app-shell aside),
+		.printable-roster,
+		.no-print {
+			display: none !important;
+		}
+		.printable-roster-table,
+		.printable-roster-table * {
+			visibility: visible !important;
+		}
+		.printable-roster-table {
+			display: block !important;
+			position: absolute;
+			left: 0;
+			top: 0;
+			width: 100%;
+			padding: 1rem;
+			background: #ffffff !important;
+			color: #000000 !important;
+		}
+		h1 {
+			font-size: 1.5rem;
+			margin-bottom: 1rem;
+			color: #000000 !important;
+		}
+		table {
+			width: 100%;
+			border-collapse: collapse;
+			font-size: 0.9rem;
+			color: #000000 !important;
+		}
+		th,
+		td {
+			padding: 0.5rem;
+			text-align: left;
+			border-bottom: 1px solid #000 !important;
+			color: #000000 !important;
+		}
+		th {
+			background-color: #f2f2f2 !important;
+		}
+		table tr {
+			border-bottom: 1px solid #000 !important;
+		}
+	}
+</style>

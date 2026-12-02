@@ -2,13 +2,14 @@ import * as env from '$app/env/private';
 import {
 	callInstagramApi,
 	callMetaApi,
+	parseMetaJsonResponse,
 	requireMetaAppCredentials
 } from '#lib/server/social/meta/client';
 import {
 	normalizeConnectedAccountSummary,
-	normalizeMetaError,
 	normalizeMetaScopes
 } from '#lib/server/social/meta/normalize';
+import { cleanSocialText } from '#lib/server/social/types';
 
 const FACEBOOK_OAUTH_BASE = 'https://www.facebook.com';
 const INSTAGRAM_OAUTH_BASE = 'https://www.instagram.com';
@@ -34,25 +35,21 @@ const INSTAGRAM_SCOPES = [
 	'instagram_business_manage_insights'
 ];
 
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
-
 function resolveMetaOAuthVersion() {
 	return (
-		cleanText(env.META_OAUTH_VERSION || env.META_GRAPH_API_VERSION, 32) || OAUTH_DEFAULT_VERSION
+		cleanSocialText(env.META_OAUTH_VERSION || env.META_GRAPH_API_VERSION, 32) ||
+		OAUTH_DEFAULT_VERSION
 	);
 }
 
 function resolveProviderAppCredentials(provider) {
-	const normalized = cleanText(provider, 40).toLowerCase();
+	const normalized = cleanSocialText(provider, 40).toLowerCase();
 	if (normalized === 'instagram') {
-		const appId = cleanText(env.META_INSTAGRAM_APP_ID, 200) || cleanText(env.META_APP_ID, 200);
+		const appId =
+			cleanSocialText(env.META_INSTAGRAM_APP_ID, 200) || cleanSocialText(env.META_APP_ID, 200);
 		const appSecret =
-			cleanText(env.META_INSTAGRAM_APP_SECRET, 400) || cleanText(env.META_APP_SECRET, 400);
+			cleanSocialText(env.META_INSTAGRAM_APP_SECRET, 400) ||
+			cleanSocialText(env.META_APP_SECRET, 400);
 		if (!appId || !appSecret) {
 			throw new Error(
 				'META_INSTAGRAM_APP_ID/META_INSTAGRAM_APP_SECRET (or META_APP_ID/META_APP_SECRET fallback) must be configured.'
@@ -70,19 +67,19 @@ export function resolveMetaOAuthRedirectUri(url, provider = 'facebook') {
 }
 
 export function getMetaOAuthScopes(provider) {
-	const normalized = cleanText(provider, 40).toLowerCase();
+	const normalized = cleanSocialText(provider, 40).toLowerCase();
 	if (normalized === 'instagram') return INSTAGRAM_SCOPES;
 	return FACEBOOK_SCOPES;
 }
 
 export function buildMetaOAuthAuthorizeUrl({ provider, state, redirectUri }) {
-	const normalizedProvider = cleanText(provider, 40).toLowerCase();
+	const normalizedProvider = cleanSocialText(provider, 40).toLowerCase();
 	const { appId } = resolveProviderAppCredentials(normalizedProvider);
 	const scopes = getMetaOAuthScopes(provider);
 	const params = new URLSearchParams({
 		client_id: appId,
 		redirect_uri: redirectUri,
-		state: cleanText(state, 300),
+		state: cleanSocialText(state, 300),
 		response_type: 'code',
 		scope: scopes.join(',')
 	});
@@ -94,9 +91,10 @@ export function buildMetaOAuthAuthorizeUrl({ provider, state, redirectUri }) {
 }
 
 async function callMetaOauthEndpoint(provider, params) {
-	const normalizedProvider = cleanText(provider, 40).toLowerCase();
+	const normalizedProvider = cleanSocialText(provider, 40).toLowerCase();
 	const { appId, appSecret } = resolveProviderAppCredentials(normalizedProvider);
-	let response = null;
+	/** @type {Response} */
+	let response;
 
 	if (normalizedProvider === 'instagram') {
 		const form = new URLSearchParams({
@@ -131,49 +129,40 @@ async function callMetaOauthEndpoint(provider, params) {
 		);
 	}
 
-	const raw = await response.text();
-	let payload = null;
-	if (raw) {
-		try {
-			payload = JSON.parse(raw);
-		} catch {
-			payload = { raw };
-		}
-	}
-	if (!response.ok) {
-		throw new Error(
-			normalizeMetaError(payload, `Meta OAuth exchange failed (${response.status}).`)
-		);
-	}
-	return payload ?? {};
+	return parseMetaJsonResponse(response, {
+		failurePrefix: 'Meta OAuth exchange failed',
+		emptyPayload: {},
+		attachErrorMetadata: false
+	});
 }
 
 export async function exchangeMetaCodeForToken({ provider = 'facebook', code, redirectUri }) {
-	const normalizedProvider = cleanText(provider, 40).toLowerCase();
+	const normalizedProvider = cleanSocialText(provider, 40).toLowerCase();
 	const params =
 		normalizedProvider === 'instagram'
 			? {
 					grant_type: 'authorization_code',
 					redirect_uri: redirectUri,
-					code: cleanText(code, 2000)
+					code: cleanSocialText(code, 2000)
 				}
 			: {
 					redirect_uri: redirectUri,
-					code: cleanText(code, 2000)
+					code: cleanSocialText(code, 2000)
 				};
 	const payload = await callMetaOauthEndpoint(normalizedProvider, params);
 	return {
-		accessToken: cleanText(payload?.access_token, 5000),
-		tokenType: cleanText(payload?.token_type, 80) || 'bearer',
+		accessToken: cleanSocialText(payload?.access_token, 5000),
+		tokenType: cleanSocialText(payload?.token_type, 80) || 'bearer',
 		expiresIn: Number(payload?.expires_in || 0) || null,
-		userId: cleanText(payload?.user_id || payload?.id, 120) || null
+		userId: cleanSocialText(payload?.user_id || payload?.id, 120) || null
 	};
 }
 
 export async function exchangeForLongLivedMetaToken(accessToken, { provider = 'facebook' } = {}) {
-	const normalizedProvider = cleanText(provider, 40).toLowerCase();
-	const shortToken = cleanText(accessToken, 5000);
+	const normalizedProvider = cleanSocialText(provider, 40).toLowerCase();
+	const shortToken = cleanSocialText(accessToken, 5000);
 	if (!shortToken) throw new Error('Meta access token is required.');
+	/** @type {any} */
 	let payload = null;
 	if (normalizedProvider === 'instagram') {
 		const { appSecret } = resolveProviderAppCredentials('instagram');
@@ -188,19 +177,11 @@ export async function exchangeForLongLivedMetaToken(accessToken, { provider = 'f
 			headers: { Accept: 'application/json' },
 			signal: AbortSignal.timeout(30_000)
 		});
-		const raw = await response.text();
-		if (raw) {
-			try {
-				payload = JSON.parse(raw);
-			} catch {
-				payload = { raw };
-			}
-		}
-		if (!response.ok) {
-			throw new Error(
-				normalizeMetaError(payload, `Meta OAuth exchange failed (${response.status}).`)
-			);
-		}
+		payload = await parseMetaJsonResponse(response, {
+			failurePrefix: 'Meta OAuth exchange failed',
+			emptyPayload: null,
+			attachErrorMetadata: false
+		});
 	} else {
 		payload = await callMetaOauthEndpoint('facebook', {
 			grant_type: 'fb_exchange_token',
@@ -208,14 +189,14 @@ export async function exchangeForLongLivedMetaToken(accessToken, { provider = 'f
 		});
 	}
 	return {
-		accessToken: cleanText(payload?.access_token, 5000) || shortToken,
-		tokenType: cleanText(payload?.token_type, 80) || 'bearer',
+		accessToken: cleanSocialText(payload?.access_token, 5000) || shortToken,
+		tokenType: cleanSocialText(payload?.token_type, 80) || 'bearer',
 		expiresIn: Number(payload?.expires_in || 0) || null
 	};
 }
 
 export async function refreshLongLivedInstagramToken(accessToken) {
-	const token = cleanText(accessToken, 5000);
+	const token = cleanSocialText(accessToken, 5000);
 	if (!token) throw new Error('Instagram access token is required.');
 	const query = new URLSearchParams({
 		grant_type: 'ig_refresh_token',
@@ -227,22 +208,13 @@ export async function refreshLongLivedInstagramToken(accessToken) {
 		headers: { Accept: 'application/json' },
 		signal: AbortSignal.timeout(30_000)
 	});
-	const raw = await response.text();
-	let payload = null;
-	if (raw) {
-		try {
-			payload = JSON.parse(raw);
-		} catch {
-			payload = { raw };
-		}
-	}
-	if (!response.ok) {
-		throw new Error(
-			normalizeMetaError(payload, `Instagram token refresh failed (${response.status}).`)
-		);
-	}
+	const payload = await parseMetaJsonResponse(response, {
+		failurePrefix: 'Instagram token refresh failed',
+		emptyPayload: null,
+		attachErrorMetadata: false
+	});
 	return {
-		accessToken: cleanText(payload?.access_token, 5000) || token,
+		accessToken: cleanSocialText(payload?.access_token, 5000) || token,
 		expiresIn: Number(payload?.expires_in || 0) || null
 	};
 }
@@ -254,8 +226,8 @@ export async function fetchMetaUserProfile(userAccessToken) {
 		query: { fields: 'id,name' }
 	});
 	return {
-		id: cleanText(profile?.id, 120) || null,
-		name: cleanText(profile?.name, 240) || null
+		id: cleanSocialText(profile?.id, 120) || null,
+		name: cleanSocialText(profile?.name, 240) || null
 	};
 }
 
@@ -266,10 +238,10 @@ export async function fetchInstagramLoginProfile(userAccessToken) {
 		query: { fields: 'user_id,username,name' }
 	});
 	return {
-		id: cleanText(profile?.id || profile?.user_id, 120) || null,
-		userId: cleanText(profile?.user_id || profile?.id, 120) || null,
-		name: cleanText(profile?.name, 240) || null,
-		username: cleanText(profile?.username, 120) || null
+		id: cleanSocialText(profile?.id || profile?.user_id, 120) || null,
+		userId: cleanSocialText(profile?.user_id || profile?.id, 120) || null,
+		name: cleanSocialText(profile?.name, 240) || null,
+		username: cleanSocialText(profile?.username, 120) || null
 	};
 }
 
@@ -293,14 +265,14 @@ export async function listFacebookConnectionOptions({ userAccessToken, scopes = 
 	const pages = await fetchManagedFacebookPages(userAccessToken);
 	return pages
 		.map((page) => ({
-			option_id: cleanText(page?.id, 120),
-			label: cleanText(page?.name, 240) || 'Facebook Page',
+			option_id: cleanSocialText(page?.id, 120),
+			label: cleanSocialText(page?.name, 240) || 'Facebook Page',
 			description: 'Facebook Page',
 			account: normalizeConnectedAccountSummary(
 				{
 					meta_user_id: userProfile.id,
-					meta_page_id: cleanText(page?.id, 120) || null,
-					account_name: cleanText(page?.name, 240) || 'Facebook Page',
+					meta_page_id: cleanSocialText(page?.id, 120) || null,
+					account_name: cleanSocialText(page?.name, 240) || 'Facebook Page',
 					token_expires_at: null,
 					scopes,
 					metadata: {
@@ -319,11 +291,11 @@ export async function listFacebookConnectionOptions({ userAccessToken, scopes = 
  */
 export async function listInstagramConnectionOptions({ userAccessToken, scopes = [] } = {}) {
 	const profile = await fetchInstagramLoginProfile(userAccessToken);
-	const igAccountId = cleanText(profile?.id || profile?.userId, 120);
+	const igAccountId = cleanSocialText(profile?.id || profile?.userId, 120);
 	if (!igAccountId) return [];
 
-	const username = cleanText(profile?.username, 120) || null;
-	const accountName = cleanText(profile?.name, 240) || username || 'Instagram account';
+	const username = cleanSocialText(profile?.username, 120) || null;
+	const accountName = cleanSocialText(profile?.name, 240) || username || 'Instagram account';
 	return [
 		{
 			option_id: igAccountId,
@@ -339,7 +311,7 @@ export async function listInstagramConnectionOptions({ userAccessToken, scopes =
 					token_expires_at: null,
 					scopes,
 					metadata: {
-						meta_user_name: cleanText(profile?.name, 240) || null,
+						meta_user_name: cleanSocialText(profile?.name, 240) || null,
 						connected_via: 'instagram_login'
 					}
 				},
@@ -354,7 +326,7 @@ export async function resolveMetaConnectionFromOption({ provider, option, access
 		throw new Error('Invalid connection option selected.');
 	}
 	const account = option.account || {};
-	const normalizedProvider = cleanText(provider, 40).toLowerCase();
+	const normalizedProvider = cleanSocialText(provider, 40).toLowerCase();
 	if (normalizedProvider === 'instagram' && !account.meta_instagram_account_id) {
 		throw new Error('Selected option does not include an Instagram professional account.');
 	}
@@ -364,11 +336,13 @@ export async function resolveMetaConnectionFromOption({ provider, option, access
 	let resolvedToken = accessToken;
 	if (normalizedProvider === 'facebook') {
 		const selectedPageId =
-			cleanText(account?.meta_page_id, 120) || cleanText(option?.option_id, 120);
+			cleanSocialText(account?.meta_page_id, 120) || cleanSocialText(option?.option_id, 120);
 		if (selectedPageId) {
 			const pages = await fetchManagedFacebookPages(accessToken).catch(() => []);
-			const selectedPage = pages.find((entry) => cleanText(entry?.id, 120) === selectedPageId);
-			const pageAccessToken = cleanText(selectedPage?.access_token, 5000);
+			const selectedPage = pages.find(
+				(entry) => cleanSocialText(entry?.id, 120) === selectedPageId
+			);
+			const pageAccessToken = cleanSocialText(selectedPage?.access_token, 5000);
 			if (pageAccessToken) resolvedToken = pageAccessToken;
 		}
 	}

@@ -1,12 +1,7 @@
 import sharp from 'sharp';
 import { supabase } from '#lib/supabaseClient';
 import { listGroupAssetBuckets, getGroupAssetsReadClient } from '#lib/server/groupAssets';
-import {
-	buildGroupNewsView,
-	getGroupNewsProfilesMap,
-	getGroupNewsPostBySlug,
-	listPublishedGroupNewsSummaries
-} from '#lib/server/groupNews';
+import { listPublishedGroupNewsSummaries, loadGroupNewsArchive } from '#lib/server/groupNews';
 import { normalizeVolunteerEvents } from '#lib/volunteer/event-utils';
 import { buildContactLinks, selectPrimaryCta } from '#lib/groups/contactLinks';
 import { safeNavigationUrl } from '#lib/security/urls.js';
@@ -1117,26 +1112,38 @@ function internalizeTbagAssetBuckets(assetBuckets = []) {
 	}));
 }
 
+/**
+ * @param {any} groupId
+ * @param {{
+ *   page?: number | string,
+ *   pageSize?: number | string,
+ *   search?: string,
+ *   openSlug?: string,
+ *   clampPage?: boolean,
+ *   supabaseClient?: any
+ * }} [options]
+ */
 export async function loadMicrositeNewsArchive(
 	groupId,
-	{ page = 1, pageSize = 24, search = '', openSlug = '' } = {}
+	{
+		page = 1,
+		pageSize = 24,
+		search = '',
+		openSlug = '',
+		clampPage = false,
+		supabaseClient = null
+	} = {}
 ) {
-	const db = pickGroupSiteClient();
-	const archive = await listPublishedGroupNewsSummaries(db, groupId, { page, pageSize, search });
-	let openPost = null;
-
-	if (openSlug) {
-		const post = await getGroupNewsPostBySlug(db, groupId, openSlug);
-		if (post) {
-			const profiles = await getGroupNewsProfilesMap(db, [
-				post.created_by_user_id,
-				post.updated_by_user_id
-			]);
-			openPost = await buildGroupNewsView(post, { profiles });
-		}
-	}
-
-	return { ...archive, openPost };
+	const db = supabaseClient ?? pickGroupSiteClient();
+	return loadGroupNewsArchive(db, groupId, {
+		isPublic: false,
+		clampPage,
+		includeRawBody: true,
+		page,
+		pageSize,
+		search,
+		openSlug
+	});
 }
 
 /**
@@ -1202,7 +1209,8 @@ async function loadGroupMicrositeUncached({
 	if (!micrositeSlug) return null;
 
 	const previewPath = `/${encodeURIComponent(micrositeSlug)}`;
-	const pathname = cleanText(publicPathname || url?.pathname) || '/';
+	const parsedUrl = url instanceof URL ? url : new URL(String(url || 'https://3fp.org'));
+	const pathname = cleanText(publicPathname || parsedUrl.pathname) || '/';
 	const rawSiteSlug = String(siteSlug ?? '');
 	if (
 		!isHostMounted &&
@@ -1217,7 +1225,7 @@ async function loadGroupMicrositeUncached({
 	const storedConfig = await getGroupSiteConfig(group.id, { group, supabaseClient: db });
 	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), storedConfig);
 	const basePath = isHostMounted ? '' : previewPath;
-	const siteUrl = `${new URL(url).origin}${basePath}`;
+	const siteUrl = `${parsedUrl.origin}${basePath}`;
 	const routePath =
 		pathname === previewPath || pathname.startsWith(`${previewPath}/`)
 			? pathname.slice(previewPath.length) || '/'
@@ -1403,6 +1411,7 @@ async function loadGroupMicrositeUncached({
 	return {
 		group,
 		micrositeSlug,
+		isHostMounted: Boolean(isHostMounted),
 		siteConfig,
 		capabilities,
 		theme: {

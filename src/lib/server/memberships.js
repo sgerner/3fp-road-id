@@ -27,6 +27,7 @@ import {
 	resolveMembershipProgramForViewer
 } from '#lib/server/groupMembershipPublic';
 import {
+	buildTierCreatePayload,
 	buildTierUpdatePayload,
 	ensureUserGlobalProfileDefaults,
 	executeUnifiedProgramAndTiersSave,
@@ -34,10 +35,15 @@ import {
 	insertWithScopedContactFallback,
 	isMissingScopedContactColumnError,
 	mergeScopedMemberContact,
+	normalizeFormFieldOptions,
 	stripScopedContactColumns,
 	syncProgramDefaultTier,
 	updateExistingMembershipContactWithFallback
 } from '#lib/server/membershipProgramAndContacts.js';
+import {
+	buildMembershipTierTemplateKey,
+	DEFAULT_MEMBERSHIP_TIER_TEMPLATES
+} from '#lib/groups/membershipTemplates.js';
 import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import {
 	claimMembershipPaymentTransition,
@@ -98,64 +104,6 @@ const DEFAULT_APPLICATION_FIELDS = [
 		help_text: 'Optional, but helpful for organizers.',
 		required: true,
 		sort_order: 10
-	}
-];
-const DEFAULT_MEMBERSHIP_TIER_TEMPLATES = [
-	{
-		name: 'Neighbor',
-		description: 'Low friction entry point. Most members start here.',
-		amount_cents: 0,
-		annual_amount_cents: null,
-		currency: 'usd',
-		billing_type: 'one_time',
-		interval_unit: null,
-		interval_count: null,
-		is_default: true,
-		is_active: true,
-		allow_custom_amount: false,
-		min_amount_cents: null
-	},
-	{
-		name: 'Supporter',
-		description: 'A low-cost way to support the group.',
-		amount_cents: 500,
-		annual_amount_cents: 5000,
-		currency: 'usd',
-		billing_type: 'recurring',
-		interval_unit: 'month',
-		interval_count: 1,
-		is_default: false,
-		is_active: true,
-		allow_custom_amount: false,
-		min_amount_cents: null
-	},
-	{
-		name: 'Advocate',
-		description: 'A stronger recurring contribution tier.',
-		amount_cents: 1500,
-		annual_amount_cents: 15000,
-		currency: 'usd',
-		billing_type: 'recurring',
-		interval_unit: 'month',
-		interval_count: 1,
-		is_default: false,
-		is_active: true,
-		allow_custom_amount: false,
-		min_amount_cents: null
-	},
-	{
-		name: 'Pay What You Want',
-		description: 'Choose a custom monthly or annual amount.',
-		amount_cents: 0,
-		annual_amount_cents: 0,
-		currency: 'usd',
-		billing_type: 'recurring',
-		interval_unit: 'month',
-		interval_count: 1,
-		is_default: false,
-		is_active: true,
-		allow_custom_amount: true,
-		min_amount_cents: 0
 	}
 ];
 
@@ -2221,16 +2169,31 @@ export async function updateMembershipProgram({ cookies, groupSlug, payload }) {
 	const serviceSupabase = auth.serviceSupabase;
 	const before = await ensureProgram(serviceSupabase, auth.group.id);
 	const now = toIsoNow();
-	const { tiers: existingTiers } = await loadProgramBundle(serviceSupabase, before.id, {
-		includeInactive: true
-	});
+	const { tiers: existingTiers, fields: existingFields } = await loadProgramBundle(
+		serviceSupabase,
+		before.id,
+		{
+			includeInactive: true
+		}
+	);
 
 	const saveResult = await executeUnifiedProgramAndTiersSave({
 		serviceSupabase,
 		before,
 		existingTiers,
+		existingFields,
 		payload,
 		now,
+		onTierCreated: async (createdTier) => {
+			await writeAuditLog(serviceSupabase, {
+				group_id: auth.group.id,
+				actor_user_id: auth.userId,
+				action: 'tier.created',
+				entity_type: 'group_membership_tier',
+				entity_id: createdTier.id,
+				after_snapshot: createdTier
+			});
+		},
 		onTierUpdated: async (beforeTier, updatedTier) => {
 			await writeAuditLog(serviceSupabase, {
 				group_id: auth.group.id,
@@ -2240,6 +2203,47 @@ export async function updateMembershipProgram({ cookies, groupSlug, payload }) {
 				entity_id: updatedTier.id,
 				before_snapshot: beforeTier,
 				after_snapshot: updatedTier
+			});
+		},
+		onTierDeleted: async (deletedTier) => {
+			await writeAuditLog(serviceSupabase, {
+				group_id: auth.group.id,
+				actor_user_id: auth.userId,
+				action: 'tier.deleted',
+				entity_type: 'group_membership_tier',
+				entity_id: deletedTier.id,
+				before_snapshot: deletedTier
+			});
+		},
+		onFieldCreated: async (createdField) => {
+			await writeAuditLog(serviceSupabase, {
+				group_id: auth.group.id,
+				actor_user_id: auth.userId,
+				action: 'form_field.created',
+				entity_type: 'group_membership_form_field',
+				entity_id: createdField.id,
+				after_snapshot: createdField
+			});
+		},
+		onFieldUpdated: async (beforeField, updatedField) => {
+			await writeAuditLog(serviceSupabase, {
+				group_id: auth.group.id,
+				actor_user_id: auth.userId,
+				action: 'form_field.updated',
+				entity_type: 'group_membership_form_field',
+				entity_id: updatedField.id,
+				before_snapshot: beforeField,
+				after_snapshot: updatedField
+			});
+		},
+		onFieldDeleted: async (deletedField) => {
+			await writeAuditLog(serviceSupabase, {
+				group_id: auth.group.id,
+				actor_user_id: auth.userId,
+				action: 'form_field.deleted',
+				entity_type: 'group_membership_form_field',
+				entity_id: deletedField.id,
+				before_snapshot: deletedField
 			});
 		}
 	});
@@ -2368,25 +2372,12 @@ export async function seedDefaultMembershipTiers({ cookies, groupSlug }) {
 	const now = toIsoNow();
 	const templateByKey = new Map(
 		DEFAULT_MEMBERSHIP_TIER_TEMPLATES.map((template) => [
-			[
-				cleanText(template.name, 120).toLowerCase(),
-				template.billing_type,
-				template.interval_unit || '',
-				String(template.interval_count || '')
-			].join('::'),
+			buildMembershipTierTemplateKey(template),
 			template
 		])
 	);
 	const existingByKey = new Map(
-		(existingTiers || []).map((tier) => [
-			[
-				cleanText(tier.name, 120).toLowerCase(),
-				tier.billing_type,
-				tier.interval_unit || '',
-				String(tier.interval_count || '')
-			].join('::'),
-			tier
-		])
+		(existingTiers || []).map((tier) => [buildMembershipTierTemplateKey(tier), tier])
 	);
 
 	const created = [];
@@ -2398,7 +2389,10 @@ export async function seedDefaultMembershipTiers({ cookies, groupSlug }) {
 			name: template.name,
 			description: template.description,
 			amount_cents: template.amount_cents,
-			monthly_amount_cents: normalizeNullableAmountCents(template.amount_cents),
+			monthly_amount_cents:
+				template.billing_type === 'one_time'
+					? null
+					: normalizeNullableAmountCents(template.monthly_amount_cents ?? template.amount_cents),
 			annual_amount_cents: normalizeNullableAmountCents(template.annual_amount_cents),
 			currency: template.currency,
 			billing_type: template.billing_type,
@@ -2502,43 +2496,9 @@ export async function createMembershipTier({ cookies, groupSlug, payload }) {
 	const serviceSupabase = auth.serviceSupabase;
 	const program = await ensureProgram(serviceSupabase, auth.group.id);
 
+	const now = toIsoNow();
 	const isDefault = normalizeBoolean(payload?.is_default, false);
-	const allowCustomAmount = normalizeBoolean(payload?.allow_custom_amount, false);
-	const monthlyAmountCents = normalizeNullableAmountCents(
-		payload?.monthly_amount_cents ?? payload?.amount_cents
-	);
-	const annualAmountCents = normalizeNullableAmountCents(payload?.annual_amount_cents);
-	const hasRecurringRates =
-		monthlyAmountCents !== null || annualAmountCents !== null || allowCustomAmount === true;
-	const billingType = hasRecurringRates ? 'recurring' : 'one_time';
-	const minAmountCents = allowCustomAmount
-		? normalizeAmountCents(payload?.min_amount_cents, 0)
-		: normalizeInteger(payload?.min_amount_cents, null);
-
-	const insertPayload = {
-		program_id: program.id,
-		name: cleanText(payload?.name || '', 80),
-		description: cleanNullableText(payload?.description, 1000),
-		amount_cents: monthlyAmountCents ?? 0,
-		monthly_amount_cents: monthlyAmountCents,
-		annual_amount_cents: annualAmountCents,
-		currency: normalizeCurrency(payload?.currency),
-		billing_type: billingType,
-		interval_unit: billingType === 'recurring' ? 'month' : null,
-		interval_count: billingType === 'recurring' ? 1 : null,
-		is_default: isDefault,
-		is_active: normalizeBoolean(payload?.is_active, true),
-		sort_order: normalizeInteger(payload?.sort_order, 0) || 0,
-		allow_custom_amount: allowCustomAmount,
-		min_amount_cents: allowCustomAmount ? minAmountCents : minAmountCents,
-		stripe_price_id: cleanNullableText(payload?.stripe_price_id, 255),
-		stripe_product_id: cleanNullableText(payload?.stripe_product_id, 255),
-		stripe_monthly_price_id: cleanNullableText(payload?.stripe_monthly_price_id, 255),
-		stripe_annual_price_id: cleanNullableText(payload?.stripe_annual_price_id, 255),
-		stripe_account_id: cleanNullableText(payload?.stripe_account_id, 255),
-		created_at: toIsoNow(),
-		updated_at: toIsoNow()
-	};
+	const insertPayload = buildTierCreatePayload(program.id, payload, now);
 
 	if (!insertPayload.name) {
 		return { ok: false, status: 400, error: 'Tier name is required.' };
@@ -2659,8 +2619,85 @@ export async function deleteMembershipTier({ cookies, groupSlug, tierId }) {
 		return { ok: false, status: 403, error: 'Tier does not belong to this group.' };
 	}
 
-	const { error } = await serviceSupabase.from('group_membership_tiers').delete().eq('id', tierId);
-	if (error) return { ok: false, status: 400, error: error.message };
+	const [
+		{ data: referencedMemberships, error: referencedError },
+		{ data: referencedApplications, error: referencedApplicationsError },
+		{ data: referencedTierChanges, error: referencedTierChangesError },
+		{ data: referencedPaymentTransitions, error: referencedTransitionsError }
+	] = await Promise.all([
+		serviceSupabase.from('group_memberships').select('id,status').eq('tier_id', tierId),
+		serviceSupabase
+			.from('group_membership_applications')
+			.select('id')
+			.eq('selected_tier_id', tierId)
+			.limit(1),
+		serviceSupabase
+			.from('group_membership_tier_change_requests')
+			.select('id')
+			.eq('requested_tier_id', tierId)
+			.limit(1),
+		serviceSupabase
+			.from('group_membership_payment_transitions')
+			.select('id')
+			.eq('tier_id', tierId)
+			.limit(1)
+	]);
+	if (referencedError) return { ok: false, status: 400, error: referencedError.message };
+	if (referencedApplicationsError) {
+		return { ok: false, status: 400, error: referencedApplicationsError.message };
+	}
+	if (referencedTierChangesError) {
+		return { ok: false, status: 400, error: referencedTierChangesError.message };
+	}
+	if (
+		referencedTransitionsError &&
+		!['42P01', 'PGRST205'].includes(String(referencedTransitionsError.code || '').toUpperCase())
+	) {
+		return { ok: false, status: 503, error: referencedTransitionsError.message };
+	}
+	const liveStatuses = new Set(['active', 'past_due', 'paused']);
+	if (
+		(referencedMemberships || []).some((row) =>
+			liveStatuses.has(String(row?.status || '').toLowerCase())
+		)
+	) {
+		return {
+			ok: false,
+			status: 409,
+			error:
+				'Cannot delete a tier while members are actively assigned to it. Deactivate the tier instead.'
+		};
+	}
+
+	const now = new Date().toISOString();
+	const hasHistoricalReferences =
+		(referencedMemberships || []).length > 0 ||
+		(referencedApplications || []).length > 0 ||
+		(referencedTierChanges || []).length > 0 ||
+		(referencedPaymentTransitions || []).length > 0;
+	if (hasHistoricalReferences) {
+		const { error: softError } = await serviceSupabase
+			.from('group_membership_tiers')
+			.update({ is_active: false, is_default: false, updated_at: now })
+			.eq('id', tierId);
+		if (softError) return { ok: false, status: 400, error: softError.message };
+	} else {
+		const { error } = await serviceSupabase
+			.from('group_membership_tiers')
+			.delete()
+			.eq('id', tierId);
+		if (error) {
+			if (String(error.code || '') === '23503') {
+				const { error: fallbackError } = await serviceSupabase
+					.from('group_membership_tiers')
+					.update({ is_active: false, is_default: false, updated_at: now })
+					.eq('id', tierId);
+				if (fallbackError) return { ok: false, status: 400, error: fallbackError.message };
+			} else {
+				return { ok: false, status: 400, error: error.message };
+			}
+		}
+	}
 
 	if (program.default_tier_id === tierId || before.is_default === true) {
 		await syncProgramDefaultTier(serviceSupabase, program.id, null);
@@ -2780,7 +2817,27 @@ export async function updateMembershipFormField({ cookies, groupSlug, fieldId, p
 		return { ok: false, status: 403, error: 'Field does not belong to this group.' };
 	}
 
+	const allowedTypes = new Set([
+		'text',
+		'textarea',
+		'email',
+		'phone',
+		'number',
+		'select',
+		'multiselect',
+		'checkbox',
+		'date'
+	]);
+	const nextFieldType =
+		payload?.field_type !== undefined
+			? cleanText(payload.field_type, 32).toLowerCase()
+			: before.field_type;
+	if (!allowedTypes.has(nextFieldType)) {
+		return { ok: false, status: 400, error: 'Unsupported field_type.' };
+	}
+
 	const updates = {
+		field_type: nextFieldType,
 		label: payload?.label !== undefined ? cleanText(payload.label, 120) : before.label,
 		help_text:
 			payload?.help_text !== undefined
@@ -2791,7 +2848,9 @@ export async function updateMembershipFormField({ cookies, groupSlug, fieldId, p
 				? normalizeBoolean(payload.required, before.required === true)
 				: before.required,
 		options_json:
-			payload?.options_json !== undefined ? payload.options_json : before.options_json || [],
+			payload?.options_json !== undefined
+				? normalizeFormFieldOptions(payload.options_json)
+				: before.options_json || [],
 		sort_order:
 			payload?.sort_order !== undefined
 				? normalizeInteger(payload.sort_order, before.sort_order || 0)
@@ -2847,11 +2906,45 @@ export async function deleteMembershipFormField({ cookies, groupSlug, fieldId })
 		return { ok: false, status: 403, error: 'Field does not belong to this group.' };
 	}
 
-	const { error } = await serviceSupabase
-		.from('group_membership_form_fields')
-		.delete()
-		.eq('id', fieldId);
-	if (error) return { ok: false, status: 400, error: error.message };
+	const { data: referencedAnswers, error: referencedAnswersError } = await serviceSupabase
+		.from('group_membership_application_answers')
+		.select('id')
+		.eq('field_id', fieldId)
+		.limit(1);
+	if (referencedAnswersError) {
+		return { ok: false, status: 400, error: referencedAnswersError.message };
+	}
+
+	const now = toIsoNow();
+	let softDeleted = false;
+	if ((referencedAnswers || []).length > 0) {
+		const { error: deactivateError } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.update({ active: false, required: false, updated_at: now })
+			.eq('id', fieldId)
+			.eq('program_id', program.id);
+		if (deactivateError) return { ok: false, status: 400, error: deactivateError.message };
+		softDeleted = true;
+	} else {
+		const { error } = await serviceSupabase
+			.from('group_membership_form_fields')
+			.delete()
+			.eq('id', fieldId)
+			.eq('program_id', program.id);
+		if (error) {
+			if (String(error.code || '') === '23503') {
+				const { error: fallbackError } = await serviceSupabase
+					.from('group_membership_form_fields')
+					.update({ active: false, required: false, updated_at: now })
+					.eq('id', fieldId)
+					.eq('program_id', program.id);
+				if (fallbackError) return { ok: false, status: 400, error: fallbackError.message };
+				softDeleted = true;
+			} else {
+				return { ok: false, status: 400, error: error.message };
+			}
+		}
+	}
 
 	await writeAuditLog(serviceSupabase, {
 		group_id: auth.group.id,
@@ -2863,7 +2956,7 @@ export async function deleteMembershipFormField({ cookies, groupSlug, fieldId })
 	});
 
 	invalidateGroupSnapshotCache({ groupId: auth.group.id, slug: auth.group.slug || groupSlug });
-	return { ok: true, data: { id: fieldId } };
+	return { ok: true, data: { id: fieldId, deactivated: softDeleted } };
 }
 
 export async function applyForMembership({ cookies, groupSlug, payload, fetchImpl }) {
@@ -4399,10 +4492,29 @@ export async function listMembershipApplications({ cookies, groupSlug, status = 
 	if (answersRes.error) return { ok: false, status: 400, error: answersRes.error.message };
 	if (tierRowsRes.error) return { ok: false, status: 400, error: tierRowsRes.error.message };
 
+	const answerRows = answersRes.data || [];
+	const answerFieldIds = Array.from(
+		new Set(answerRows.map((answer) => answer?.field_id).filter(Boolean))
+	);
+	const fieldRowsRes = answerFieldIds.length
+		? await serviceSupabase
+				.from('group_membership_form_fields')
+				.select('id,label,field_type,sort_order')
+				.in('id', answerFieldIds)
+		: { data: [], error: null };
+	if (fieldRowsRes.error) return { ok: false, status: 400, error: fieldRowsRes.error.message };
+	const fieldById = new Map((fieldRowsRes.data || []).map((field) => [field.id, field]));
+
 	const answersByApp = new Map();
-	for (const answer of answersRes.data || []) {
+	for (const answer of answerRows) {
 		if (!answersByApp.has(answer.application_id)) answersByApp.set(answer.application_id, []);
-		answersByApp.get(answer.application_id).push(answer);
+		const fieldMeta = fieldById.get(answer.field_id) || null;
+		answersByApp.get(answer.application_id).push({
+			...answer,
+			field_label: fieldMeta?.label || null,
+			field_type: fieldMeta?.field_type || null,
+			field_sort_order: fieldMeta?.sort_order ?? null
+		});
 	}
 
 	const tierMap = new Map((tierRowsRes.data || []).map((tier) => [tier.id, tier]));

@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { queryPublishedUpcomingRides } from './rideDirectory.js';
+import {
+	DEFAULT_RIDE_IMAGE_URL,
+	getCustomRideImage,
+	getRideImage,
+	hasCustomRideImage
+} from '../rides/media.js';
+import { inferRideCountry } from './proximity.js';
+import {
+	containsRideWholeWord,
+	matchesRideLocationFilters,
+	queryPublishedUpcomingRides,
+	queryRideDirectoryPage
+} from './rideDirectory.js';
 
 /**
  * @param {number} index
@@ -62,30 +74,45 @@ function makeActivityRow(index, overrides = {}) {
 /**
  * @param {{
  *   activities?: Array<Record<string, any>>;
- *   difficultyLevels?: Array<{ id: number; name: string; slug: string }>;
+ *   occurrences?: Array<Record<string, any>> | null;
+ *   difficultyLevels?: Array<{ id: number; name: string; slug: string; sort_order?: number }>;
  *   disciplines?: Array<{ id: number; name: string; slug: string }>;
  *   groups?: Array<Record<string, any>>;
  *   rideDetailsMatches?: Array<Record<string, any>>;
  *   recurringIds?: Set<string>;
  *   omitExactCount?: boolean;
+ *   nearbyRides?: Array<Record<string, any>>;
+ *   nearbyError?: Error | null;
+ *   occurrenceErrorOnCall?: number | null;
+ *   occurrenceError?: Error | null;
+ *   postgrestMaxRows?: number;
  * }} [options]
  */
 function createRidesSupabaseMock({
 	activities = [],
+	occurrences = null,
 	difficultyLevels = [
-		{ id: 1, name: 'Casual', slug: 'casual' },
-		{ id: 2, name: 'Challenging', slug: 'challenging' }
+		{ id: 1, name: 'Casual', slug: 'casual', sort_order: 20 },
+		{ id: 2, name: 'Challenging', slug: 'challenging', sort_order: 30 }
 	],
 	disciplines = [{ id: 10, name: 'Road', slug: 'road' }],
 	groups = [],
 	rideDetailsMatches = [],
 	recurringIds = new Set(),
-	omitExactCount = false
+	omitExactCount = false,
+	nearbyRides = [],
+	nearbyError = null,
+	occurrenceErrorOnCall = null,
+	occurrenceError = null,
+	postgrestMaxRows = 1000
 } = {}) {
 	/**
 	 * @type {{
 	 *   activityRanges: Array<[number, number]>;
 	 *   activityCalls: Array<Record<string, any>>;
+	 *   occurrenceCalls: Array<Record<string, any>>;
+	 *   occurrenceRanges: Array<[number, number] | null>;
+	 *   rpcCalls: Array<[string, Record<string, any>]>;
 	 *   recurrenceBatches: number[];
 	 *   relatedLimits: Array<[string, number]>;
 	 * }}
@@ -93,12 +120,31 @@ function createRidesSupabaseMock({
 	const recorded = {
 		activityRanges: [],
 		activityCalls: [],
+		occurrenceCalls: [],
+		occurrenceRanges: [],
+		rpcCalls: [],
 		recurrenceBatches: [],
 		relatedLimits: []
 	};
 
 	return {
 		recorded,
+		/**
+		 * @param {string} fnName
+		 * @param {Record<string, any>} args
+		 */
+		rpc(fnName, args = {}) {
+			recorded.rpcCalls.push([fnName, args]);
+			if (fnName === 'match_nearby_rides') {
+				if (nearbyError) return Promise.resolve({ data: null, error: nearbyError });
+				const limitCap =
+					typeof args.p_limit === 'number' && args.p_limit > 0
+						? Math.min(args.p_limit, postgrestMaxRows)
+						: postgrestMaxRows;
+				return Promise.resolve({ data: nearbyRides.slice(0, limitCap), error: null });
+			}
+			return Promise.resolve({ data: [], error: null });
+		},
 		/** @param {string} table */
 		from(table) {
 			/**
@@ -113,6 +159,7 @@ function createRidesSupabaseMock({
 			 *   ilikes: Array<[string, string]>;
 			 *   ors: string[];
 			 *   gte: [string, any] | null;
+			 *   lte: [string, any] | null;
 			 *   orders: Array<[string, any]>;
 			 *   referencedLimits: Record<string, number>;
 			 *   range: [number, number] | null;
@@ -127,6 +174,7 @@ function createRidesSupabaseMock({
 				ilikes: [],
 				ors: [],
 				gte: null,
+				lte: null,
 				orders: [],
 				referencedLimits: {},
 				range: null
@@ -162,6 +210,10 @@ function createRidesSupabaseMock({
 					state.gte = [col, val];
 					return this;
 				},
+				lte(col, val) {
+					state.lte = [col, val];
+					return this;
+				},
 				order(col, opts) {
 					state.orders.push([col, opts]);
 					return this;
@@ -189,16 +241,101 @@ function createRidesSupabaseMock({
 								return { data: disciplines, error: null };
 							}
 							if (table === 'groups') {
+								const idEq = state.eqs.find(([col]) => col === 'id')?.[1];
+								if (idEq !== undefined) {
+									return {
+										data: groups.filter((g) => String(g.id) === String(idEq)),
+										error: null
+									};
+								}
 								return { data: groups, error: null };
 							}
 							if (table === 'ride_details') {
 								return { data: rideDetailsMatches, error: null };
 							}
-							if (
-								table === 'activity_x_ride_difficulty_levels' ||
-								table === 'activity_x_riding_disciplines'
-							) {
+							if (table === 'activity_x_ride_difficulty_levels') {
+								const idIn = state.ins.find(([col]) => col === 'activity_event_id')?.[1];
+								if (idIn) {
+									const allowed = new Set(idIn);
+									const hydrated = activities
+										.filter((row) => allowed.has(row.id))
+										.flatMap((row) =>
+											(row.difficulty_links ?? []).map((entry) => ({
+												activity_event_id: row.id,
+												level: entry.level
+											}))
+										);
+									return { data: hydrated, error: null };
+								}
 								return { data: [], error: null };
+							}
+							if (table === 'activity_x_riding_disciplines') {
+								const idIn = state.ins.find(([col]) => col === 'activity_event_id')?.[1];
+								if (idIn) {
+									const allowed = new Set(idIn);
+									const hydrated = activities
+										.filter((row) => allowed.has(row.id))
+										.flatMap((row) =>
+											(row.discipline_links ?? []).map((entry) => ({
+												activity_event_id: row.id,
+												discipline: entry.discipline
+											}))
+										);
+									return { data: hydrated, error: null };
+								}
+								return { data: [], error: null };
+							}
+							if (table === 'activity_occurrences') {
+								recorded.occurrenceCalls.push({ ...state });
+								recorded.occurrenceRanges.push(state.range ? [...state.range] : null);
+								const callNumber = recorded.occurrenceCalls.length;
+								if (
+									occurrenceError &&
+									(occurrenceErrorOnCall === null || callNumber === occurrenceErrorOnCall)
+								) {
+									return { data: null, error: occurrenceError };
+								}
+								const sourceOccurrences =
+									occurrences ??
+									activities.flatMap((row) =>
+										(row.upcoming_occurrences ?? []).map((occ, idx) => ({
+											id: occ.id ?? `${row.id}-occ-${idx + 1}`,
+											activity_event_id: row.id,
+											starts_at: occ.starts_at,
+											ends_at: occ.ends_at ?? null,
+											status: occ.status ?? 'scheduled',
+											title_override: occ.title_override ?? null
+										}))
+									);
+								let rows = [...sourceOccurrences];
+								const idIn = state.ins.find(([col]) => col === 'activity_event_id')?.[1];
+								if (idIn) {
+									const allowed = new Set(idIn);
+									rows = rows.filter((occ) => allowed.has(occ.activity_event_id));
+								}
+								const statusEq = state.eqs.find(([col]) => col === 'status')?.[1];
+								if (statusEq !== undefined) {
+									rows = rows.filter((occ) => occ.status === statusEq);
+								}
+								if (state.gte?.[0] === 'starts_at') {
+									const minMs = Date.parse(state.gte[1]);
+									rows = rows.filter((occ) => Date.parse(occ.starts_at) >= minMs);
+								}
+								if (state.lte?.[0] === 'starts_at') {
+									const maxMs = Date.parse(state.lte[1]);
+									rows = rows.filter((occ) => Date.parse(occ.starts_at) <= maxMs);
+								}
+								rows.sort(
+									(a, b) =>
+										Date.parse(a.starts_at) - Date.parse(b.starts_at) ||
+										String(a.id ?? '').localeCompare(String(b.id ?? ''))
+								);
+								if (state.range) {
+									const [from, to] = state.range;
+									const cappedTo = Math.min(to, from + postgrestMaxRows - 1);
+									return { data: rows.slice(from, cappedTo + 1), error: null };
+								}
+								return { data: rows.slice(0, postgrestMaxRows), error: null };
 							}
 							if (table === 'activity_recurrence_rules') {
 								const ids = state.ins.find(([col]) => col === 'activity_event_id')?.[1] ?? [];
@@ -213,6 +350,12 @@ function createRidesSupabaseMock({
 							if (table === 'activity_events') {
 								recorded.activityCalls.push({ ...state });
 								let filtered = activities.map((row) => ({ ...row }));
+
+								const idIn = state.ins.find(([col]) => col === 'id')?.[1];
+								if (idIn) {
+									const allowed = new Set(idIn);
+									filtered = filtered.filter((row) => allowed.has(row.id));
+								}
 
 								for (const [col, val] of state.eqs) {
 									if (col.includes('.')) continue;
@@ -297,13 +440,49 @@ function createRidesSupabaseMock({
 									}
 								}
 
-								filtered.sort((a, b) => a.id.localeCompare(b.id));
+								const topLevelOrders = state.orders.filter(([col, opts]) => !opts?.referencedTable);
+								if (topLevelOrders.length) {
+									filtered.sort((a, b) => {
+										for (const [col, opts] of topLevelOrders) {
+											const ascending = opts?.ascending !== false;
+											const nullsFirst = Boolean(opts?.nullsFirst);
+											const leftVal = a[col] ?? null;
+											const rightVal = b[col] ?? null;
+											if (leftVal === rightVal) continue;
+											if (leftVal === null) return nullsFirst ? -1 : 1;
+											if (rightVal === null) return nullsFirst ? 1 : -1;
+											let cmp = 0;
+											if (col === 'next_occurrence_start') {
+												cmp = Date.parse(String(leftVal)) - Date.parse(String(rightVal));
+											} else {
+												cmp = String(leftVal).localeCompare(String(rightVal));
+											}
+											if (cmp !== 0) return ascending ? cmp : -cmp;
+										}
+										return 0;
+									});
+								} else {
+									filtered.sort((a, b) => a.id.localeCompare(b.id));
+								}
+
 								const totalCount = filtered.length;
-								const [from, to] = state.range ?? [0, filtered.length - 1];
-								recorded.activityRanges.push([from, to]);
-								const sliced = filtered.slice(from, to + 1);
+								if (state.range) {
+									const [from, to] = state.range;
+									recorded.activityRanges.push([from, to]);
+									const sliced = filtered.slice(from, to + 1);
+									return {
+										data: sliced,
+										count:
+											!omitExactCount && state.selectOptions?.count === 'exact' ? totalCount : null,
+										error: null
+									};
+								}
+								const limitCap =
+									typeof state.limit === 'number'
+										? Math.min(state.limit, postgrestMaxRows)
+										: postgrestMaxRows;
 								return {
-									data: sliced,
+									data: filtered.slice(0, limitCap),
 									count:
 										!omitExactCount && state.selectOptions?.count === 'exact' ? totalCount : null,
 									error: null
@@ -364,13 +543,11 @@ test('queryPublishedUpcomingRides fetches past 200 rows across chunks and batche
 	assert.deepEqual(supabase.recorded.recurrenceBatches, [100, 100, 100, 25]);
 	assert.equal(result.data[0].recurrenceEnabled, true);
 	assert.equal(result.data[320].recurrenceEnabled, true);
-	// Ride #321 is scheduled well into 2027 past the former 200-row cap
 	assert.ok(result.data[320].nextOccurrenceStart > '2027-09-01T00:00:00.000Z');
 });
 
 test('queryPublishedUpcomingRides applies search, difficulty, and needs_host before range limits', async () => {
 	const activities = Array.from({ length: 260 }, (_, index) => makeActivityRow(index));
-	// Place a matching ride at index 252 (past the former 200-row limit, unclaimed, Casual)
 	activities[252] = makeActivityRow(252, {
 		title: 'Solstice Desert Century 2027',
 		host_user_id: null,
@@ -673,7 +850,6 @@ test('queryPublishedUpcomingRides includes Pacific/Guam, Pacific/Pago_Pago, and 
 });
 
 test('queryPublishedUpcomingRides bounds filtered source scans and marks filtered final-window overflow as truncated', async () => {
-	// 1. Rejected candidates cannot drive the source scan unboundedly past maxScanCeiling (2x safetyCeiling)
 	const heavyRejectedActivities = [
 		makeActivityRow(0, { title: 'Eligible Phoenix Ride 1', slug: 'eligible-phx-1' }),
 		makeActivityRow(1, { title: 'Eligible Phoenix Ride 2', slug: 'eligible-phx-2' }),
@@ -699,7 +875,6 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 		safetyCeiling: 5
 	});
 
-	// safetyCeiling=5 => maxScanCeiling=10, so scan stops at [0,3], [4,7], [8,9] (10 rows max, never scanning 10..21)
 	assert.deepEqual(boundedSupabase.recorded.activityRanges, [
 		[0, 3],
 		[4, 7],
@@ -709,8 +884,6 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 	assert.equal(boundedResult.meta.returned, 2);
 	assert.equal(boundedResult.meta.truncated, true);
 
-	// 2. Filtered final-window overflow: 2 rejected candidates in chunk 1 expand chunk 2 to 4 rows,
-	// producing 4 more eligible rides (6 eligible > safetyCeiling=5) while exhausting the 8-row source.
 	const overflowActivities = [
 		makeActivityRow(0, {
 			title: 'Toronto Rejected 1',
@@ -760,8 +933,6 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 	assert.equal(overflowResult.meta.total, 6);
 	assert.equal(overflowResult.meta.truncated, true);
 
-	// Also verify truncation holds when PostgREST omits exact count on final-window overflow
-	// (including when the final expanded window is shorter than windowSize so exhaustedSource=true)
 	const shortFinalBatchActivities = [
 		makeActivityRow(0, {
 			title: 'Toronto Rejected Solo',
@@ -800,4 +971,919 @@ test('queryPublishedUpcomingRides bounds filtered source scans and marks filtere
 	assert.equal(noCountOverflowResult.count, 6);
 	assert.equal(noCountOverflowResult.meta.total, 6);
 	assert.equal(noCountOverflowResult.meta.truncated, true);
+});
+
+const CANONICAL_DIFFICULTY_ROWS = [
+	{ id: 1, name: 'Beginner', slug: 'beginner', sort_order: 10 },
+	{ id: 2, name: 'Casual', slug: 'casual', sort_order: 20 },
+	{ id: 3, name: 'Challenging', slug: 'challenging', sort_order: 30 },
+	{ id: 4, name: 'Expert', slug: 'expert', sort_order: 40 },
+	{ id: 5, name: 'Uncategorized', slug: 'uncategorized', sort_order: 50 }
+];
+
+test('queryRideDirectoryPage paginates 964 rides to 24 summary cards, omits description and coordinates from serialized list payload, and keeps payload well under 180 KB', async () => {
+	const longDescription =
+		`Full markdown ride route notes, cue sheet, and regrouping stops. `.repeat(35);
+	const activities = Array.from({ length: 964 }, (_, index) =>
+		makeActivityRow(index, {
+			description: `${longDescription} Ride #${index + 1}`,
+			ride_details: [
+				{
+					pace_notes: '15-17 mph',
+					participant_visibility: index === 3 ? 'private' : 'public',
+					estimated_distance_miles: 28,
+					estimated_duration_minutes: 105,
+					elevation_gain_feet: 950,
+					image_urls: index === 5 ? ['https://cdn.example.org/rides/sunrise-peloton.jpg'] : []
+				}
+			]
+		})
+	);
+
+	const supabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const pageData = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+
+	assert.equal(pageData.rides.length, 24);
+	assert.equal(pageData.totalRides, 964);
+	assert.equal(pageData.calendarEvents.length, 0);
+	assert.equal(pageData.mapPoints.length, 0);
+	assert.deepEqual(pageData.difficultyOptions, [
+		'Beginner',
+		'Casual',
+		'Challenging',
+		'Expert',
+		'Uncategorized'
+	]);
+	assert.equal(pageData.featuredRide?.id, activities[5].id);
+
+	for (const ride of pageData.rides) {
+		assert.equal('description' in ride, false);
+		assert.equal('startLatitude' in ride, false);
+		assert.equal('startLongitude' in ride, false);
+		assert.equal('pace_notes' in (ride.rideDetails ?? {}), false);
+	}
+
+	const serializedBytes = Buffer.byteLength(JSON.stringify(pageData), 'utf8');
+	assert.equal(JSON.stringify(pageData).includes('Full markdown ride route notes'), false);
+	assert.ok(
+		serializedBytes < 45_000,
+		`expected serialized page data well below 180 KB HTML budget, got ${serializedBytes} bytes`
+	);
+});
+
+test('queryRideDirectoryPage preserves #194 sanitized read projection, tour filtering, US scope, and (0, 0) map coordinate sanitization', async () => {
+	const activities = [
+		makeActivityRow(0, {
+			id: '00000000-0000-4000-8000-000000000301',
+			title: 'Tour de Plantersville',
+			slug: 'tour-de-plantersville',
+			description: 'Community charity ride in Texas, friendly no drop pace.',
+			timezone: 'America/Chicago',
+			start_location_name: 'Tour de Plantersville',
+			start_location_address: 'Plantersville, TX',
+			start_latitude: 0,
+			start_longitude: 0,
+			ride_details: [{ is_no_drop: false, pace_notes: '15 mph', image_urls: [] }],
+			group: null
+		}),
+		makeActivityRow(1, {
+			id: '00000000-0000-4000-8000-000000000302',
+			source_event_id: 'meetup:12345',
+			title: 'Meetup Sunrise Spin',
+			slug: 'meetup-sunrise-spin',
+			description: 'Morning loop',
+			timezone: 'Pacific/Honolulu',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Kapiolani Park, 3840 Paki Ave, Honolulu, HI, US',
+			start_latitude: 21.269,
+			start_longitude: -157.819,
+			ride_details: [
+				{
+					image_urls: ['https://cdn.example.org/kapiolani.jpg'],
+					external_event_url: 'https://www.meetup.com/aloha-cycling/events/12345/',
+					external_organizer_name: 'Aloha Cycling Club'
+				}
+			],
+			group: null
+		}),
+		makeActivityRow(2, {
+			id: '00000000-0000-4000-8000-000000000303',
+			title: 'Toronto Lakeshore Peloton',
+			slug: 'toronto-lakeshore',
+			timezone: 'America/Toronto',
+			start_location_name: 'High Park',
+			start_location_address: 'Toronto, ON, Canada',
+			start_latitude: 43.6465,
+			start_longitude: -79.4637,
+			group: null
+		}),
+		makeActivityRow(3, {
+			id: '00000000-0000-4000-8000-000000000304',
+			title: '7-Day Napa Boutique Cycling Tour',
+			slug: 'napa-tour',
+			description: 'Includes boutique hotels, luggage transfers, and double occupancy.',
+			timezone: 'America/Los_Angeles',
+			start_location_name: 'Meetup event',
+			start_location_address: 'Napa, CA',
+			start_latitude: 38.2975,
+			start_longitude: -122.2869,
+			group: null
+		})
+	];
+
+	const supabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const listPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		listPage.rides.map((r) => r.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin']
+	);
+	assert.equal(listPage.rides[0].startLocationName, 'Plantersville, TX');
+	assert.equal(listPage.rides[0].isNoDrop, true);
+	assert.equal(listPage.rides[1].startLocationName, 'Kapiolani Park');
+	assert.equal(
+		listPage.rides[1].externalEventUrl,
+		'https://www.meetup.com/aloha-cycling/events/12345/'
+	);
+	assert.equal(listPage.rides[1].externalOrganizerName, 'Aloha Cycling Club');
+	assert.equal(listPage.featuredRide?.startLocationName, 'Kapiolani Park');
+
+	// Map view omits (0, 0) Null Island coordinates so map bounds stay tightly scoped to real pins
+	const mapPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=map'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		mapPage.mapPoints.map((p) => p.slug),
+		['meetup-sunrise-spin']
+	);
+	assert.equal(mapPage.mapPoints[0].startLocationName, 'Kapiolani Park');
+	assert.equal(mapPage.mapPoints[0].locationLabel, 'Kapiolani Park · Honolulu, HI');
+	assert.equal(mapPage.mapPoints[0].groupName, 'Aloha Cycling Club');
+
+	// Explicit ?scope=global bypasses US timezone/country filters even when visitorLocation has local scope
+	const globalPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?scope=global'),
+		visitorLocation: {
+			city: 'Tempe',
+			region: 'AZ',
+			stateRegion: 'AZ',
+			country: 'US',
+			label: 'Tempe, AZ',
+			latitude: 33.4255,
+			longitude: -111.94,
+			source: 'approximate',
+			hasCoordinates: true,
+			hasLocalScope: true
+		},
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(globalPage.proximityActive, false);
+	assert.equal(globalPage.shouldSetPrivateNoStore, false);
+	assert.deepEqual(
+		globalPage.rides.map((r) => r.slug),
+		['tour-de-plantersville', 'meetup-sunrise-spin', 'toronto-lakeshore']
+	);
+
+	// Explicit ?country=CA unlocks non-US timezone rides while still filtering commercial tours
+	const caPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?country=CA'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		caPage.rides.map((r) => r.slug),
+		['toronto-lakeshore']
+	);
+});
+
+test('queryRideDirectoryPage returns all canonical difficulty chips even when filtered to Casual', async () => {
+	const activities = [
+		makeActivityRow(0, {
+			id: 'ride-casual-1',
+			title: 'Sunday Coffee Spin',
+			difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[1] }]
+		}),
+		makeActivityRow(1, {
+			id: 'ride-casual-2',
+			title: 'Canal Path Cruise',
+			difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[1] }]
+		}),
+		makeActivityRow(2, {
+			id: 'ride-expert-1',
+			title: 'South Mountain Hammerfest',
+			difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[3] }]
+		}),
+		makeActivityRow(3, {
+			id: 'ride-uncat-1',
+			title: 'Neighborhood Mystery Roll',
+			difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[4] }]
+		})
+	];
+
+	const supabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const casualPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?difficulty=Casual'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+
+	assert.equal(casualPage.totalRides, 2);
+	assert.equal(casualPage.rides.length, 2);
+	assert.deepEqual(casualPage.difficultyOptions, [
+		'Beginner',
+		'Casual',
+		'Challenging',
+		'Expert',
+		'Uncategorized'
+	]);
+});
+
+test('queryRideDirectoryPage scopes calendar view to the selected month and gates mapPoints on view=map', async () => {
+	const decRide = makeActivityRow(0, {
+		id: 'ride-dec',
+		title: 'December Solstice Roll',
+		slug: 'december-solstice-roll',
+		timezone: 'America/Phoenix',
+		start_latitude: 33.4255,
+		start_longitude: -111.94,
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[4] }],
+		upcoming_occurrences: [
+			{
+				id: 'occ-dec-1',
+				starts_at: '2026-12-12T16:00:00.000Z',
+				ends_at: '2026-12-12T18:00:00.000Z',
+				status: 'scheduled'
+			},
+			{
+				id: 'occ-jan-1',
+				starts_at: '2027-01-09T16:00:00.000Z',
+				ends_at: '2027-01-09T18:00:00.000Z',
+				status: 'scheduled'
+			}
+		]
+	});
+	const janOnlyRide = makeActivityRow(1, {
+		id: 'ride-jan',
+		title: 'New Year Gravel Opener',
+		slug: 'new-year-gravel-opener',
+		timezone: 'America/Phoenix',
+		start_latitude: 33.5,
+		start_longitude: -112.0,
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[2] }],
+		upcoming_occurrences: [
+			{
+				id: 'occ-jan-only',
+				starts_at: '2027-01-16T16:00:00.000Z',
+				ends_at: '2027-01-16T19:00:00.000Z',
+				status: 'scheduled'
+			}
+		]
+	});
+	const draftRide = makeActivityRow(2, {
+		id: 'ride-draft-dec',
+		status: 'draft',
+		title: 'Unpublished Draft Ride',
+		slug: 'unpublished-draft-ride',
+		timezone: 'America/Phoenix',
+		upcoming_occurrences: [
+			{
+				id: 'occ-draft-dec',
+				starts_at: '2026-12-15T16:00:00.000Z',
+				ends_at: '2026-12-15T18:00:00.000Z',
+				status: 'scheduled'
+			}
+		]
+	});
+
+	const supabase = createRidesSupabaseMock({
+		activities: [decRide, janOnlyRide, draftRide],
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const decCalendar = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=calendar&month=2026-12'),
+		nowIso: '2026-11-25T00:00:00.000Z'
+	});
+	assert.equal(decCalendar.rides.length, 0);
+	assert.equal(decCalendar.mapPoints.length, 0);
+	assert.equal(decCalendar.totalRides, 2);
+	assert.equal(decCalendar.activeMonth, '2026-12');
+	assert.deepEqual(
+		decCalendar.calendarEvents.map((e) => e.occurrenceId),
+		['occ-dec-1']
+	);
+	assert.equal('description' in decCalendar.calendarEvents[0], false);
+
+	const janCalendar = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=calendar&month=2027-01'),
+		nowIso: '2026-11-25T00:00:00.000Z'
+	});
+	assert.deepEqual(
+		janCalendar.calendarEvents.map((e) => e.occurrenceId),
+		['occ-jan-1', 'occ-jan-only']
+	);
+
+	const mapView = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?view=map'),
+		nowIso: '2026-11-25T00:00:00.000Z'
+	});
+	assert.equal(mapView.rides.length, 0);
+	assert.equal(mapView.calendarEvents.length, 0);
+	assert.equal(mapView.mapPoints.length, 2);
+	const uncatPoint = mapView.mapPoints.find((p) => p.id === 'ride-dec');
+	const challengingPoint = mapView.mapPoints.find((p) => p.id === 'ride-jan');
+	assert.equal(uncatPoint?.badge, '');
+	assert.equal(challengingPoint?.badge, 'Challenging');
+	assert.equal('description' in (challengingPoint ?? {}), false);
+});
+
+test('featuredRide and media helpers ignore fallback default-ride.webp and scope to filtered custom-photo rides', async () => {
+	assert.equal(hasCustomRideImage({ imageUrls: [DEFAULT_RIDE_IMAGE_URL] }), false);
+	assert.equal(getCustomRideImage({ imageUrls: [DEFAULT_RIDE_IMAGE_URL] }), '');
+	assert.equal(getRideImage({ imageUrls: [] }), DEFAULT_RIDE_IMAGE_URL);
+	assert.equal(
+		getCustomRideImage({
+			imageUrls: [DEFAULT_RIDE_IMAGE_URL, 'https://cdn.example.org/custom-hero.jpg']
+		}),
+		'https://cdn.example.org/custom-hero.jpg'
+	);
+
+	const fallbackRide = makeActivityRow(0, {
+		id: 'ride-fallback',
+		title: 'Fallback Only Ride',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[1] }],
+		ride_details: [{ image_urls: [DEFAULT_RIDE_IMAGE_URL] }]
+	});
+	const challengingPhotoRide = makeActivityRow(1, {
+		id: 'ride-challenging-photo',
+		title: 'Canyon Dawn Climb',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[2] }],
+		ride_details: [{ image_urls: ['https://cdn.example.org/canyon-dawn.jpg'] }]
+	});
+	const casualPhotoRide = makeActivityRow(2, {
+		id: 'ride-casual-photo',
+		title: 'Bakery Patio Spin',
+		difficulty_links: [{ level: CANONICAL_DIFFICULTY_ROWS[1] }],
+		ride_details: [{ image_urls: [DEFAULT_RIDE_IMAGE_URL, 'https://cdn.example.org/bakery.jpg'] }]
+	});
+
+	const supabase = createRidesSupabaseMock({
+		activities: [fallbackRide, challengingPhotoRide, casualPhotoRide],
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const allPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(allPage.featuredRide?.id, 'ride-challenging-photo');
+
+	const casualPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?difficulty=Casual'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(casualPage.featuredRide?.id, 'ride-casual-photo');
+	assert.deepEqual(casualPage.featuredRide?.imageUrls, ['https://cdn.example.org/bakery.jpg']);
+
+	const fallbackOnlyPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?q=Fallback+Only'),
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(fallbackOnlyPage.totalRides, 1);
+	assert.equal(fallbackOnlyPage.featuredRide, null);
+});
+
+test('queryRideDirectoryPage filters by host_group_id, location boundaries, and visitor proximity with nationwide fallback', async () => {
+	assert.equal(containsRideWholeWord('Charleston, West Virginia', 'Virginia'), false);
+	assert.equal(containsRideWholeWord('Richmond, Virginia', 'Virginia'), true);
+	assert.equal(inferRideCountry({ start_location_address: 'Venice Beach, Los Angeles, CA' }), 'US');
+	assert.equal(
+		inferRideCountry({ start_location_address: '100 Queen St W, Toronto, ON, CA' }),
+		'CA'
+	);
+	assert.equal(
+		matchesRideLocationFilters(
+			{ start_location_address: 'Charleston, West Virginia, US' },
+			{ country: 'US', state_region: 'VA' }
+		),
+		false
+	);
+
+	const azClubRide = makeActivityRow(0, {
+		id: 'ride-az-club',
+		title: 'Tempe Tuesday Nighter',
+		host_group_id: 'club-tbag',
+		start_location_name: 'Tempe Beach Park',
+		start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+		start_latitude: 33.4255,
+		start_longitude: -111.94,
+		group: {
+			id: 'club-tbag',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			country: 'US'
+		}
+	});
+	const vaRide = makeActivityRow(1, {
+		id: 'ride-va',
+		title: 'Richmond Riverfront Spin',
+		host_group_id: null,
+		start_location_name: 'Brown Island',
+		start_location_address: 'Richmond, VA 23219',
+		start_latitude: 37.535,
+		start_longitude: -77.445,
+		group: null
+	});
+	const wvRide = makeActivityRow(2, {
+		id: 'ride-wv',
+		title: 'Appalachian Ridge Loop',
+		host_group_id: null,
+		start_location_name: 'Capitol Market',
+		start_location_address: 'Charleston, West Virginia 25301',
+		start_latitude: 38.35,
+		start_longitude: -81.63,
+		group: null
+	});
+
+	const visitorLocation = {
+		city: 'Tempe',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		label: 'Tempe, AZ',
+		latitude: 33.4255,
+		longitude: -111.94,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const supabaseWithNearby = createRidesSupabaseMock({
+		activities: [vaRide, wvRide, azClubRide],
+		groups: [
+			{
+				id: 'club-tbag',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ',
+				country: 'US'
+			}
+		],
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		nearbyRides: [
+			{
+				id: 'ride-az-club',
+				title: 'Tempe Tuesday Nighter',
+				slug: 'tempe-tuesday-nighter',
+				timezone: 'America/Phoenix',
+				start_latitude: 33.4255,
+				start_longitude: -111.94,
+				distance_miles: 1.4,
+				match_score: 120
+			}
+		]
+	});
+
+	const nearbyPage = await queryRideDirectoryPage(supabaseWithNearby, {
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(nearbyPage.proximityActive, true);
+	assert.equal(nearbyPage.proximityFallback, false);
+	assert.equal(nearbyPage.shouldSetPrivateNoStore, true);
+	assert.equal(nearbyPage.totalRides, 1);
+	assert.equal(nearbyPage.rides[0].id, 'ride-az-club');
+	assert.equal(nearbyPage.rides[0].distanceMiles, 1.4);
+
+	const supabaseNoLocal = createRidesSupabaseMock({
+		activities: [vaRide, wvRide, azClubRide],
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		nearbyRides: []
+	});
+	const fallbackPage = await queryRideDirectoryPage(supabaseNoLocal, {
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(fallbackPage.proximityActive, false);
+	assert.equal(fallbackPage.proximityFallback, true);
+	assert.equal(fallbackPage.shouldSetPrivateNoStore, true);
+	assert.equal(fallbackPage.totalRides, 3);
+
+	const vaPage = await queryRideDirectoryPage(supabaseWithNearby, {
+		url: new URL('https://3fp.org/ride?country=US&state_region=VA'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(vaPage.proximityActive, false);
+	assert.equal(vaPage.shouldSetPrivateNoStore, false);
+	assert.deepEqual(
+		vaPage.rides.map((r) => r.id),
+		['ride-va']
+	);
+
+	const clubPage = await queryRideDirectoryPage(supabaseWithNearby, {
+		url: new URL('https://3fp.org/ride?host_group_id=club-tbag'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z'
+	});
+	assert.equal(clubPage.activeHostGroup?.name, 'Tempe Bicycle Action Group');
+	assert.deepEqual(
+		clubPage.rides.map((r) => r.id),
+		['ride-az-club']
+	);
+});
+
+test('queryRideDirectoryPage and queryPublishedUpcomingRides apply date, name, and proximity ordering before reaching the scan ceiling', async () => {
+	const lowUuidLateRides = Array.from({ length: 60 }, (_, idx) => {
+		const start = new Date(Date.UTC(2027, 0, 10 + Math.floor(idx / 2), 16, idx % 60, 0));
+		const end = new Date(start.getTime() + 7_200_000);
+		return makeActivityRow(idx, {
+			id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+			title: `Zulu Ride ${String(idx + 1).padStart(2, '0')}`,
+			slug: `zulu-ride-${idx + 1}`,
+			start_location_name: 'Gas Works Park',
+			start_location_address: '2101 N Northlake Way, Seattle, WA',
+			start_latitude: 47.6456,
+			start_longitude: -122.3344,
+			next_occurrence_start: start.toISOString(),
+			next_occurrence_end: end.toISOString(),
+			upcoming_occurrences: [
+				{ starts_at: start.toISOString(), ends_at: end.toISOString(), status: 'scheduled' }
+			]
+		});
+	});
+
+	const highUuidSoonRides = Array.from({ length: 5 }, (_, idx) => {
+		const start = new Date(Date.UTC(2026, 10, 23 + idx, 14, 0, 0));
+		const end = new Date(start.getTime() + 5_400_000);
+		return makeActivityRow(60 + idx, {
+			id: `ffffffff-ffff-4fff-8fff-${String(idx + 1).padStart(12, '0')}`,
+			title: `Alpha Dawn ${idx + 1}`,
+			slug: `alpha-dawn-${idx + 1}`,
+			start_location_name: 'Tempe Beach Park',
+			start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+			start_latitude: 33.43,
+			start_longitude: -111.94,
+			next_occurrence_start: start.toISOString(),
+			next_occurrence_end: end.toISOString(),
+			upcoming_occurrences: [
+				{ starts_at: start.toISOString(), ends_at: end.toISOString(), status: 'scheduled' }
+			]
+		});
+	});
+
+	const highUuidNullNextRide = makeActivityRow(99, {
+		id: 'ffffffff-ffff-4fff-8fff-999999999999',
+		title: 'Bravo Null-Cached Series',
+		slug: 'bravo-null-cached-series',
+		next_occurrence_start: null,
+		next_occurrence_end: null,
+		upcoming_occurrences: [
+			{
+				starts_at: '2026-11-22T18:00:00.000Z',
+				ends_at: '2026-11-22T20:00:00.000Z',
+				status: 'scheduled'
+			}
+		]
+	});
+
+	const visitorLocation = {
+		city: 'Tempe',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		label: 'Tempe, AZ',
+		latitude: 33.4255,
+		longitude: -111.94,
+		source: 'approximate',
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+
+	const allActivities = [...lowUuidLateRides, ...highUuidSoonRides, highUuidNullNextRide];
+	const supabase = createRidesSupabaseMock({
+		activities: allActivities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		nearbyRides: highUuidSoonRides.map((ride, idx) => ({
+			id: ride.id,
+			title: ride.title,
+			slug: ride.slug,
+			timezone: 'America/Phoenix',
+			start_latitude: 33.43,
+			start_longitude: -111.94,
+			distance_miles: idx + 0.8,
+			match_score: 100 - idx
+		}))
+	});
+
+	// 1. Date sort: high-UUID soonest rides appear on Page 1, exact SQL total = 66, pagination clamps to 30 browsable rides
+	const datePage1 = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 15,
+		safetyCeiling: 30
+	});
+	assert.equal(datePage1.totalRides, 66);
+	assert.equal(datePage1.browsableRides, 30);
+	assert.equal(datePage1.resultsTruncated, true);
+	assert.equal(datePage1.totalRidesIsLowerBound, false);
+	assert.equal(datePage1.safetyCeiling, 30);
+	assert.deepEqual(
+		datePage1.rides.slice(0, 6).map((r) => r.id),
+		[highUuidNullNextRide.id, ...highUuidSoonRides.map((r) => r.id)]
+	);
+
+	// Out-of-bounds page beyond safetyCeiling clamps to page 3 (last browsable page) and is non-empty
+	const clampedBeyondCeiling = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?page=99'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 15,
+		safetyCeiling: 30
+	});
+	assert.equal(clampedBeyondCeiling.filters.page, 3);
+	assert.equal(clampedBeyondCeiling.rides.length, 10);
+
+	// API / widget queryPublishedUpcomingRides also scans in next_occurrence_start order before ceiling
+	const apiResult = await queryPublishedUpcomingRides(supabase, '', {
+		nowIso: '2026-11-21T00:00:00.000Z',
+		chunkSize: 15,
+		safetyCeiling: 30
+	});
+	assert.equal(apiResult.count, 66);
+	assert.equal(apiResult.meta.truncated, true);
+	assert.deepEqual(
+		apiResult.data.slice(0, 6).map((r) => r.id),
+		[highUuidNullNextRide.id, ...highUuidSoonRides.map((r) => r.id)]
+	);
+
+	// 2. Name sort (?sort=name): high-UUID "Alpha Dawn ..." rides appear on Page 1 before "Zulu Ride ..."
+	const namePage1 = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?sort=name'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 15,
+		safetyCeiling: 30
+	});
+	assert.equal(namePage1.totalRides, 66);
+	assert.equal(namePage1.browsableRides, 30);
+	assert.equal(namePage1.resultsTruncated, true);
+	assert.equal(namePage1.totalRidesIsLowerBound, false);
+	assert.deepEqual(
+		namePage1.rides.slice(0, 6).map((r) => r.title),
+		[
+			'Alpha Dawn 1',
+			'Alpha Dawn 2',
+			'Alpha Dawn 3',
+			'Alpha Dawn 4',
+			'Alpha Dawn 5',
+			'Bravo Null-Cached Series'
+		]
+	);
+
+	// 3. Proximity sort: high-UUID nearby rides beyond global ID ceiling appear on Page 1 with exact local count
+	const proximityPage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 15,
+		safetyCeiling: 30
+	});
+	assert.equal(proximityPage.proximityActive, true);
+	assert.equal(proximityPage.totalRides, 5);
+	assert.equal(proximityPage.browsableRides, 5);
+	assert.equal(proximityPage.resultsTruncated, false);
+	assert.equal(proximityPage.totalRidesIsLowerBound, false);
+	assert.deepEqual(
+		proximityPage.rides.map((r) => r.id),
+		highUuidSoonRides.map((r) => r.id)
+	);
+
+	// Proximity beyond ceiling reports lower-bound count and clamps pagination to browsableRides
+	const denseNearbyActivities = allActivities.slice(0, 45).map((ride) => ({
+		...ride,
+		start_location_name: 'Tempe Beach Park',
+		start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+		start_latitude: 33.43,
+		start_longitude: -111.94
+	}));
+	const denseNearbySupabase = createRidesSupabaseMock({
+		activities: denseNearbyActivities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		nearbyRides: denseNearbyActivities.map((ride, idx) => ({
+			id: ride.id,
+			title: ride.title,
+			slug: ride.slug,
+			timezone: 'America/Phoenix',
+			start_latitude: 33.43,
+			start_longitude: -111.94,
+			distance_miles: 1 + idx * 0.5,
+			match_score: 200 - idx
+		}))
+	});
+	const truncatedProximityPage = await queryRideDirectoryPage(denseNearbySupabase, {
+		url: new URL('https://3fp.org/ride?page=20'),
+		visitorLocation,
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		safetyCeiling: 25,
+		recurrenceBatchSize: 10
+	});
+	assert.equal(truncatedProximityPage.proximityActive, true);
+	assert.equal(truncatedProximityPage.totalRides, 25);
+	assert.equal(truncatedProximityPage.browsableRides, 25);
+	assert.equal(truncatedProximityPage.resultsTruncated, true);
+	assert.equal(truncatedProximityPage.totalRidesIsLowerBound, true);
+	assert.equal(truncatedProximityPage.filters.page, 3);
+	assert.equal(truncatedProximityPage.rides.length, 5);
+});
+
+test('queryRideDirectoryPage bounds scanned candidate rows for selective location filters and marks counts as lower bounds beyond ceiling', async () => {
+	const activities = Array.from({ length: 200 }, (_, idx) => {
+		const isLaramieMatch = idx === 14 || idx === 180;
+		return makeActivityRow(idx, {
+			title: isLaramieMatch ? `Laramie Gravel ${idx + 1}` : `Phoenix Loop ${idx + 1}`,
+			start_location_name: isLaramieMatch ? 'Depot Park' : 'Tempe Beach Park',
+			start_location_address: isLaramieMatch
+				? '600 S 1st St, Laramie, WY 82070'
+				: '80 W Rio Salado Pkwy, Tempe, AZ 85281',
+			start_latitude: isLaramieMatch ? 41.3114 : 33.43,
+			start_longitude: isLaramieMatch ? -105.5911 : -111.94,
+			group: null
+		});
+	});
+
+	const supabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+
+	const selectivePage = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride?country=US&state_region=WY&city=Laramie&page=9'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 20,
+		safetyCeiling: 60
+	});
+
+	// Scanned strictly 60 candidate rows across 3 chunks (never scanning rows 60..199)
+	assert.deepEqual(supabase.recorded.activityRanges, [
+		[0, 19],
+		[20, 39],
+		[40, 59]
+	]);
+	assert.equal(selectivePage.totalRides, 1);
+	assert.equal(selectivePage.browsableRides, 1);
+	assert.equal(selectivePage.resultsTruncated, true);
+	assert.equal(selectivePage.totalRidesIsLowerBound, true);
+	assert.equal(selectivePage.filters.page, 1);
+	assert.deepEqual(
+		selectivePage.rides.map((r) => r.title),
+		['Laramie Gravel 15']
+	);
+
+	// Zero-match selective filter within ceiling also stops at 60 scanned rows and flags truncation
+	const zeroMatchSupabase = createRidesSupabaseMock({
+		activities,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+	const zeroSelectivePage = await queryRideDirectoryPage(zeroMatchSupabase, {
+		url: new URL('https://3fp.org/ride?country=US&state_region=WY&city=Cheyenne'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 20,
+		safetyCeiling: 60
+	});
+	assert.deepEqual(zeroMatchSupabase.recorded.activityRanges, [
+		[0, 19],
+		[20, 39],
+		[40, 59]
+	]);
+	assert.equal(zeroSelectivePage.totalRides, 0);
+	assert.equal(zeroSelectivePage.browsableRides, 0);
+	assert.equal(zeroSelectivePage.resultsTruncated, true);
+	assert.equal(zeroSelectivePage.totalRidesIsLowerBound, true);
+
+	// When candidate set fits within scanCeiling, location filter exhausts source and reports exact count
+	const exhaustiveSupabase = createRidesSupabaseMock({
+		activities: activities.slice(0, 45),
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+	const exhaustiveSelectivePage = await queryRideDirectoryPage(exhaustiveSupabase, {
+		url: new URL('https://3fp.org/ride?country=US&state_region=WY&city=Laramie'),
+		nowIso: '2026-11-21T00:00:00.000Z',
+		pageSize: 10,
+		chunkSize: 20,
+		safetyCeiling: 60
+	});
+	assert.equal(exhaustiveSelectivePage.totalRides, 1);
+	assert.equal(exhaustiveSelectivePage.resultsTruncated, false);
+	assert.equal(exhaustiveSelectivePage.totalRidesIsLowerBound, false);
+});
+
+test('loadMonthCalendarEvents paginates dense months across PostgREST row caps and surfaces failed occurrence batches', async () => {
+	// 1,150 scheduled occurrences in December 2026 (exceeding PostgREST's 1,000-row per-request cap)
+	const activityIds = ['cal-ride-1', 'cal-ride-2', 'cal-ride-3', 'cal-ride-4', 'cal-ride-5'];
+	const denseOccurrences = Array.from({ length: 1150 }, (_, idx) => {
+		const day = (idx % 26) + 2;
+		const hour = 14 + (Math.floor(idx / 26) % 8);
+		const minute = Math.floor(idx / (26 * 8)) % 60;
+		const activityId = activityIds[idx % activityIds.length];
+		const startIso = new Date(Date.UTC(2026, 11, day, hour, minute, idx % 60)).toISOString();
+		const endIso = new Date(Date.parse(startIso) + 3_600_000).toISOString();
+		return {
+			id: `dense-occ-${String(idx + 1).padStart(4, '0')}`,
+			activity_event_id: activityId,
+			starts_at: startIso,
+			ends_at: endIso,
+			status: 'scheduled',
+			title_override: null
+		};
+	});
+
+	const decActivities = activityIds.map((activityId, idx) => {
+		const firstOcc = denseOccurrences.find((occ) => occ.activity_event_id === activityId);
+		return makeActivityRow(idx, {
+			id: activityId,
+			title: `Daily Commute Train ${idx + 1}`,
+			slug: `daily-commute-train-${idx + 1}`,
+			timezone: 'America/Phoenix',
+			next_occurrence_start: firstOcc?.starts_at ?? '2026-12-02T14:00:00.000Z',
+			next_occurrence_end: firstOcc?.ends_at ?? '2026-12-02T15:00:00.000Z',
+			upcoming_occurrences: firstOcc ? [firstOcc] : []
+		});
+	});
+
+	const denseSupabase = createRidesSupabaseMock({
+		activities: decActivities,
+		occurrences: denseOccurrences,
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		postgrestMaxRows: 1000
+	});
+
+	const denseCalendar = await queryRideDirectoryPage(denseSupabase, {
+		url: new URL('https://3fp.org/ride?view=calendar&month=2026-12'),
+		nowIso: '2026-11-25T00:00:00.000Z',
+		occurrencePageSize: 1500
+	});
+	assert.equal(denseCalendar.calendarEvents.length, 1150);
+	assert.deepEqual(denseSupabase.recorded.occurrenceRanges, [
+		[0, 999],
+		[1000, 1999]
+	]);
+
+	// Multi-batch + custom occurrencePageSize pagination
+	const multiBatchSupabase = createRidesSupabaseMock({
+		activities: decActivities,
+		occurrences: denseOccurrences.slice(0, 125),
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS
+	});
+	const multiBatchCalendar = await queryRideDirectoryPage(multiBatchSupabase, {
+		url: new URL('https://3fp.org/ride?view=calendar&month=2026-12'),
+		nowIso: '2026-11-25T00:00:00.000Z',
+		recurrenceBatchSize: 2,
+		occurrencePageSize: 25
+	});
+	assert.equal(multiBatchCalendar.calendarEvents.length, 125);
+
+	// Failed occurrence batch rejects instead of silently returning partial/fallback rides
+	const failingBatchSupabase = createRidesSupabaseMock({
+		activities: decActivities,
+		occurrences: denseOccurrences.slice(0, 125),
+		difficultyLevels: CANONICAL_DIFFICULTY_ROWS,
+		occurrenceErrorOnCall: 2,
+		occurrenceError: new Error('calendar occurrence batch failed')
+	});
+	await assert.rejects(
+		() =>
+			queryRideDirectoryPage(failingBatchSupabase, {
+				url: new URL('https://3fp.org/ride?view=calendar&month=2026-12'),
+				nowIso: '2026-11-25T00:00:00.000Z',
+				recurrenceBatchSize: 2
+			}),
+		/calendar occurrence batch failed/
+	);
 });

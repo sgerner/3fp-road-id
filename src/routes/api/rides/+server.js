@@ -56,7 +56,9 @@ export async function GET({ url, cookies }) {
 	if (!pending) {
 		pending = (async () => {
 			const { supabase } = await getActivityClient(cookies);
-			return queryPublishedUpcomingRides(supabase, url.searchParams);
+			return queryPublishedUpcomingRides(supabase, url.searchParams, {
+				useMaterializedView: true
+			});
 		})();
 		setCachedRideList(cacheKey, pending);
 		pending.catch(() => {
@@ -155,6 +157,9 @@ export async function POST(event) {
 	}
 
 	rideListCache.clear();
+	if (typeof writeSupabase.rpc === 'function') {
+		void Promise.resolve(writeSupabase.rpc('refresh_ride_directory_upcoming_mv')).catch(() => {});
+	}
 	return finalizeRideMutation({
 		mode: 'create',
 		order: 'create',
@@ -167,7 +172,7 @@ export async function POST(event) {
 		nowIso,
 		prepared,
 		scheduleActivity: activityInsert,
-		includeSponsorshipWarning: false,
+		includeSponsorshipWarning: true,
 		allowCancelPending: false,
 		status: 201,
 		fetchImpl: event.fetch

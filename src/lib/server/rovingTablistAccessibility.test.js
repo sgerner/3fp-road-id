@@ -1577,6 +1577,46 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				'membership-tab-program'
 			]);
 
+			// Verify atomic setup drafts in Program and Tiers surface the Unsaved badge and survive
+			// ArrowLeft/ArrowRight roving switches across TabPanelShell unmount/remount cycles
+			await page.locator('#membership-tab-members').focus();
+			await page.keyboard.press('ArrowRight');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'membership-tab-program');
+			assert.equal(await page.locator('#membership-panel-program').getAttribute('hidden'), null);
+			assert.equal(await page.locator('#membership-panel-members').getAttribute('hidden'), '');
+			assert.equal(await page.locator('[data-testid="unsaved-setup-tag"]').count(), 0);
+			assert.equal(await page.locator('[data-testid="save-program-and-tiers"]').isDisabled(), true);
+
+			await page
+				.locator('input[aria-label="Tier name for Club Supporter"]')
+				.fill('Sustaining Rider');
+			assert.equal(await page.locator('[data-testid="unsaved-setup-tag"]').count(), 1);
+			assert.equal(
+				await page.locator('[data-testid="save-program-and-tiers"]').isDisabled(),
+				false
+			);
+
+			await page.locator('#membership-tab-program').focus();
+			await page.keyboard.press('ArrowLeft');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'membership-tab-members');
+			assert.equal(await page.locator('#membership-panel-members').getAttribute('hidden'), null);
+			assert.equal(await page.locator('#membership-panel-program').getAttribute('hidden'), '');
+			assert.equal(await page.locator('[data-testid="unsaved-setup-tag"]').count(), 1);
+
+			await page.keyboard.press('ArrowRight');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'membership-tab-program');
+			assert.equal(
+				await page.locator('input[aria-label="Tier name for Sustaining Rider"]').inputValue(),
+				'Sustaining Rider'
+			);
+			assert.equal(
+				await page.locator('[data-testid="save-program-and-tiers"]').isDisabled(),
+				false
+			);
+
+			await page.keyboard.press('Home');
+			assert.equal(await page.evaluate(() => document.activeElement?.id), 'membership-tab-members');
+
 			if (saveScreenshots) {
 				await page.waitForTimeout(250);
 				await page.screenshot({ path: '/tmp/membership-manage-tablist.png' });

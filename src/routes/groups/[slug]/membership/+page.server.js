@@ -192,6 +192,7 @@ export const load = async ({ params, url, fetch, cookies }) => {
 		my_tier_change_requests: myTierChangeRequests,
 		current_user_profile: currentUserProfile,
 		current_user_id: user?.id || null,
+		current_user_email: user?.email || null,
 		has_stripe_subscription: hasStripeSubscription,
 		payment_redirect: paymentRedirect,
 		turnstile_enabled: isTurnstileEnabled()
