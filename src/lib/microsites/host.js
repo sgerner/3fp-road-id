@@ -123,7 +123,7 @@ export function resolveRootLayoutWrapperMode({
 		normalizedPathname === '/ride/widget/frame' ||
 		normalizedPathname.startsWith('/ride/widget/frame/')
 	) {
-		return 'standalone-main';
+		return hasError ? 'standalone-main' : 'standalone-shell';
 	}
 	return 'app-shell';
 }

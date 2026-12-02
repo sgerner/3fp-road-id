@@ -13,6 +13,7 @@
 	} from '#lib/calendar/monthGrid';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { getRideImage } from '#lib/rides/media';
 	import { browser } from '$app/env';
@@ -26,11 +27,12 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { onMount, tick } from 'svelte';
-	import { slide, fade } from 'svelte/transition';
+	import { flushSync, onMount } from 'svelte';
+	import { slide } from 'svelte/transition';
 	import {
 		extractRideCity,
 		extractRideState,
+		formatRideCardLocation,
 		formatRideWidgetTitle
 	} from '#lib/rides/widgetConfig';
 
@@ -79,6 +81,8 @@
 	let dayModalTrigger = null;
 	/** @type {HTMLButtonElement | null} */
 	let dayModalCloseButton = $state(null);
+	/** @type {HTMLElement | null} */
+	let calendarViewEl = $state(null);
 
 	const PAGE_SIZE = 8;
 	/** @type {Record<string, any>} */
@@ -104,7 +108,9 @@
 					ride.description,
 					ride.startLocationName,
 					ride.startLocationAddress,
-					ride.group?.name
+					ride.group?.name,
+					ride.externalOrganizerName,
+					ride.rideDetails?.external_organizer_name
 				]
 					.filter(Boolean)
 					.join(' ')
@@ -287,36 +293,46 @@
 		calendarReference = startOfMonth(next);
 	}
 
-	async function openDayModal(day, trigger) {
+	function openDayModal(day, trigger) {
 		if (!day?.items?.length) return;
 		dayModalTrigger = trigger;
-		dayModal = {
-			open: true,
-			dateLabel: new Intl.DateTimeFormat(undefined, {
-				weekday: 'long',
-				month: 'long',
-				day: 'numeric'
-			}).format(day.date),
-			rides: day.items
-		};
-		await tick();
-		dayDialog?.showModal();
+		flushSync(() => {
+			dayModal = {
+				open: true,
+				dateLabel: new Intl.DateTimeFormat(undefined, {
+					weekday: 'long',
+					month: 'long',
+					day: 'numeric'
+				}).format(day.date),
+				rides: day.items
+			};
+		});
+		if (dayDialog && !dayDialog.open) {
+			dayDialog.showModal();
+		}
 		dayModalCloseButton?.focus();
 	}
 
 	function closeDayModal() {
-		if (dayDialog?.open) {
-			dayDialog.close();
-			return;
-		}
-		handleDayModalClose();
+		dayDialog?.close();
 	}
 
 	function handleDayModalClose() {
+		if (dayDialog?.open || (!dayModal.open && !dayModalTrigger)) return;
 		const trigger = dayModalTrigger;
 		dayModalTrigger = null;
-		dayModal = { open: false, dateLabel: '', rides: [] };
-		void tick().then(() => trigger?.focus());
+		flushSync(() => {
+			dayModal = { open: false, dateLabel: '', rides: [] };
+		});
+		if (isElementVisibleAndFocusable(trigger)) {
+			focusScrollTarget(trigger, { block: 'nearest', behavior: 'instant' });
+			return;
+		}
+		const fallbackTarget =
+			view === 'calendar' && isElementVisibleAndFocusable(calendarViewEl)
+				? calendarViewEl
+				: '#main-content';
+		focusScrollTarget(fallbackTarget, { block: 'start', behavior: 'instant' });
 	}
 
 	function handleBackdropClick(event) {
@@ -361,13 +377,17 @@
 			.map((ride) => {
 				const diff = primaryDifficulty(ride);
 				const tzBadge = rideTimezoneBadge(ride);
+				const organizerName =
+					ride.group?.name ||
+					ride.externalOrganizerName ||
+					ride.rideDetails?.external_organizer_name;
 				return {
 					id: ride.id ?? ride.slug,
 					lat: Number(ride.startLatitude),
 					lng: Number(ride.startLongitude),
 					title: rideTitle(ride),
 					subtitle: [formatNext(ride), tzBadge].filter(Boolean).join(' '),
-					meta: [ride.startLocationName, ride.group?.name].filter(Boolean).join(' · '),
+					meta: [formatRideCardLocation(ride), organizerName].filter(Boolean).join(' · '),
 					badge: config.difficultyColors ? diff : '',
 					href: `/ride/${ride.slug}`,
 					ctaLabel: 'View ride',
@@ -395,148 +415,154 @@
 </svelte:head>
 
 <div class={`ride-widget-shell theme-${resolvedTheme} density-${config.density}`}>
-	<h1 class="sr-only">Ride directory</h1>
-	<!-- ── Header: subtitle + tabs ── -->
-	<div class="widget-header">
-		<div class="widget-title-wrap">
-			{#if data?.center?.label && config?.radiusMiles}
-				<p class="widget-subtle">
-					<span class="widget-subtle-dot"></span>
-					Rides within {config.radiusMiles} mi of {data.center.label}
-				</p>
-			{/if}
-		</div>
-		<div class="widget-tabs-wrap">
-			<div class="widget-tabs">
-				<button
-					class:active={view === 'list'}
-					aria-pressed={view === 'list'}
-					onclick={() => (view = 'list')}
-				>
-					<IconList class="h-3.5 w-3.5" />
-					List
-				</button>
-				<button
-					class:active={view === 'calendar'}
-					aria-pressed={view === 'calendar'}
-					onclick={() => (view = 'calendar')}
-				>
-					<IconCalendarRange class="h-3.5 w-3.5" />
-					Calendar
-				</button>
-				<button
-					class:active={view === 'map'}
-					aria-pressed={view === 'map'}
-					onclick={() => (view = 'map')}
-				>
-					<IconMap class="h-3.5 w-3.5" />
-					Map
-				</button>
+	<header class="widget-shell-header">
+		<h1 class="sr-only">Ride directory</h1>
+		<!-- ── Header: subtitle + tabs ── -->
+		<div class="widget-header">
+			<div class="widget-title-wrap">
+				{#if data?.center?.label && config?.radiusMiles}
+					<p class="widget-subtle">
+						<span class="widget-subtle-dot"></span>
+						Rides within {config.radiusMiles} mi of {data.center.label}
+					</p>
+				{/if}
 			</div>
-			{#if config.showAddButton}
-				<a href="/ride/new" target="_blank" rel="noopener noreferrer" class="add-event-btn">
-					<IconPlus class="h-3.5 w-3.5" />
-					Add event
-				</a>
-			{/if}
+			<div class="widget-tabs-wrap">
+				<div class="widget-tabs">
+					<button
+						type="button"
+						class:active={view === 'list'}
+						aria-pressed={view === 'list'}
+						onclick={() => (view = 'list')}
+					>
+						<IconList class="h-3.5 w-3.5" />
+						List
+					</button>
+					<button
+						type="button"
+						class:active={view === 'calendar'}
+						aria-pressed={view === 'calendar'}
+						onclick={() => (view = 'calendar')}
+					>
+						<IconCalendarRange class="h-3.5 w-3.5" />
+						Calendar
+					</button>
+					<button
+						type="button"
+						class:active={view === 'map'}
+						aria-pressed={view === 'map'}
+						onclick={() => (view = 'map')}
+					>
+						<IconMap class="h-3.5 w-3.5" />
+						Map
+					</button>
+				</div>
+				{#if config.showAddButton}
+					<a href="/ride/new" target="_blank" rel="noopener noreferrer" class="add-event-btn">
+						<IconPlus class="h-3.5 w-3.5" />
+						Add event
+					</a>
+				{/if}
+			</div>
 		</div>
-	</div>
 
-	<!-- ── Difficulty legend / filter chips ── -->
-	{#if config.difficultyColors && legendEntries.length}
-		<div class="legend">
-			{#if showFilters}
-				<button
-					type="button"
-					class={`legend-chip ${selectedDifficulty === 'all' ? 'active' : ''}`}
-					aria-pressed={selectedDifficulty === 'all'}
-					onclick={() => (selectedDifficulty = 'all')}
-				>
-					<i style="background: var(--widget-muted);"></i>
-					All Levels
-				</button>
-			{/if}
-			{#each legendEntries as entry}
+		<!-- ── Difficulty legend / filter chips ── -->
+		{#if config.difficultyColors && legendEntries.length}
+			<div class="legend">
 				{#if showFilters}
 					<button
 						type="button"
-						class={`legend-chip ${selectedDifficulty === entry.name ? 'active' : ''}`}
-						aria-pressed={selectedDifficulty === entry.name}
-						onclick={() => (selectedDifficulty = entry.name)}
+						class={`legend-chip ${selectedDifficulty === 'all' ? 'active' : ''}`}
+						aria-pressed={selectedDifficulty === 'all'}
+						onclick={() => (selectedDifficulty = 'all')}
 					>
-						<i style={`background:${entry.color}`}></i>
-						{entry.name}
+						<i style="background: var(--widget-muted);"></i>
+						All Levels
 					</button>
-				{:else}
-					<span class="legend-chip">
-						<i style={`background:${entry.color}`}></i>
-						{entry.name}
-					</span>
 				{/if}
-			{/each}
-		</div>
-	{/if}
-
-	<!-- ── Filters ── -->
-	{#if showFilters}
-		<div class="widget-filters" transition:slide={{ duration: 180 }}>
-			<label class="field search">
-				<span>Search</span>
-				<div class="search-input-wrap">
-					<IconSearch class="search-icon h-3.5 w-3.5" />
-					<input bind:value={search} placeholder="Title, location, host..." />
-					{#if search}
+				{#each legendEntries as entry}
+					{#if showFilters}
 						<button
-							class="search-clear"
-							aria-label="Clear search"
-							onclick={() => (search = '')}
 							type="button"
+							class={`legend-chip ${selectedDifficulty === entry.name ? 'active' : ''}`}
+							aria-pressed={selectedDifficulty === entry.name}
+							onclick={() => (selectedDifficulty = entry.name)}
 						>
-							<IconX class="h-3 w-3" />
+							<i style={`background:${entry.color}`}></i>
+							{entry.name}
 						</button>
+					{:else}
+						<span class="legend-chip">
+							<i style={`background:${entry.color}`}></i>
+							{entry.name}
+						</span>
 					{/if}
-				</div>
-			</label>
-			<label class="field">
-				<span>Date</span>
-				<select bind:value={datePreset}>
-					<option value="anytime">Anytime</option>
-					<option value="today">Today</option>
-					<option value="tomorrow">Tomorrow</option>
-					<option value="this_week">This week</option>
-					<option value="next_week">Next week</option>
-					<option value="custom">Custom range</option>
-				</select>
-			</label>
-			<label class="field">
-				<span>Location</span>
-				<input bind:value={locationFilter} placeholder="City, state, or zip" />
-			</label>
-			{#if datePreset === 'custom'}
-				<label class="field">
-					<span>Start date</span>
-					<input type="date" bind:value={customStartDate} />
+				{/each}
+			</div>
+		{/if}
+
+		<!-- ── Filters ── -->
+		{#if showFilters}
+			<div class="widget-filters" transition:slide={{ duration: 180 }}>
+				<label class="field search">
+					<span>Search</span>
+					<div class="search-input-wrap">
+						<IconSearch class="search-icon h-3.5 w-3.5" />
+						<input bind:value={search} placeholder="Title, location, host..." />
+						{#if search}
+							<button
+								class="search-clear"
+								aria-label="Clear search"
+								onclick={() => (search = '')}
+								type="button"
+							>
+								<IconX class="h-3 w-3" />
+							</button>
+						{/if}
+					</div>
 				</label>
 				<label class="field">
-					<span>End date</span>
-					<input type="date" bind:value={customEndDate} />
+					<span>Date</span>
+					<select bind:value={datePreset}>
+						<option value="anytime">Anytime</option>
+						<option value="today">Today</option>
+						<option value="tomorrow">Tomorrow</option>
+						<option value="this_week">This week</option>
+						<option value="next_week">Next week</option>
+						<option value="custom">Custom range</option>
+					</select>
 				</label>
-			{/if}
-		</div>
-	{/if}
+				<label class="field">
+					<span>Location</span>
+					<input bind:value={locationFilter} placeholder="City, state, or zip" />
+				</label>
+				{#if datePreset === 'custom'}
+					<label class="field">
+						<span>Start date</span>
+						<input type="date" bind:value={customStartDate} />
+					</label>
+					<label class="field">
+						<span>End date</span>
+						<input type="date" bind:value={customEndDate} />
+					</label>
+				{/if}
+			</div>
+		{/if}
+	</header>
 
 	<!-- ── Body ── -->
 	<LiveStatusRegion message={widgetStatusMessage} announceKey={widgetFilterKey} />
-	{#if data?.geocodeUnmatched}
-		<div class="geocode-notice" role="status">
-			<IconMapPin class="h-4 w-4 shrink-0" />
-			<span>
-				We couldn’t match “{data.geocodeQuery}” to a map location. Check the postal code, city, or
-				state to filter rides by distance.
-			</span>
-		</div>
-	{/if}
-	<section class="widget-body">
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<main id="main-content" tabindex={-1} class="widget-body">
+		{#if data?.geocodeUnmatched}
+			<div class="geocode-notice" role="status">
+				<IconMapPin class="h-4 w-4 shrink-0" />
+				<span>
+					We couldn’t match “{data.geocodeQuery}” to a map location. Check the postal code, city, or
+					state to filter rides by distance.
+				</span>
+			</div>
+		{/if}
 		{#if view === 'list'}
 			{#if pagedRides.length}
 				<div class="ride-grid">
@@ -573,10 +599,14 @@
 								<div class="ride-card-meta">
 									<div class="ride-location">
 										<IconMapPin class="h-3.5 w-3.5" />
-										<span>{ride.startLocationName || 'Location coming soon'}</span>
+										<span>{formatRideCardLocation(ride)}</span>
 									</div>
-									{#if ride.group?.name}
-										<div class="chip">{ride.group.name}</div>
+									{#if ride.group?.name || ride.externalOrganizerName || ride.rideDetails?.external_organizer_name}
+										<div class="chip">
+											{ride.group?.name ||
+												ride.externalOrganizerName ||
+												ride.rideDetails?.external_organizer_name}
+										</div>
 									{/if}
 								</div>
 							</div>
@@ -618,15 +648,24 @@
 				</div>
 			{/if}
 		{:else if view === 'calendar'}
-			<div class="calendar-wrap">
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div
+				bind:this={calendarViewEl}
+				class="calendar-wrap"
+				role="region"
+				aria-labelledby="widget-calendar-heading"
+				tabindex={-1}
+			>
 				<div class="calendar-head">
-					<h2>{calendarHeader}</h2>
+					<h2 id="widget-calendar-heading">{calendarHeader}</h2>
 					<div class="calendar-nav">
-						<button onclick={() => changeMonth(-1)} aria-label="Previous month">
+						<button type="button" onclick={() => changeMonth(-1)} aria-label="Previous month">
 							<IconChevronLeft class="h-4 w-4" />
 						</button>
-						<button onclick={() => (calendarReference = startOfMonth(new Date()))}>Today</button>
-						<button onclick={() => changeMonth(1)} aria-label="Next month">
+						<button type="button" onclick={() => (calendarReference = startOfMonth(new Date()))}>
+							Today
+						</button>
+						<button type="button" onclick={() => changeMonth(1)} aria-label="Next month">
 							<IconChevronRight class="h-4 w-4" />
 						</button>
 					</div>
@@ -747,7 +786,7 @@
 				/>
 			</div>
 		{/if}
-	</section>
+	</main>
 
 	<footer>
 		<a href="https://3fp.org" target="_blank" rel="noopener noreferrer">
@@ -757,16 +796,15 @@
 	</footer>
 
 	<!-- ── Day modal ── -->
-	{#if dayModal.open}
-		<dialog
-			bind:this={dayDialog}
-			class="modal-backdrop"
-			aria-labelledby="day-modal-title"
-			onclick={handleBackdropClick}
-			onclose={handleDayModalClose}
-			transition:fade={{ duration: 150 }}
-		>
-			<div class="modal" transition:slide={{ duration: 200 }}>
+	<dialog
+		bind:this={dayDialog}
+		class="modal-backdrop"
+		aria-labelledby={dayModal.open ? 'day-modal-title' : undefined}
+		onclick={handleBackdropClick}
+		onclose={handleDayModalClose}
+	>
+		{#if dayModal.open}
+			<div class="modal">
 				<div class="modal-head">
 					<h3 id="day-modal-title">{dayModal.dateLabel}</h3>
 					<button
@@ -801,8 +839,8 @@
 					{/each}
 				</div>
 			</div>
-		</dialog>
-	{/if}
+		{/if}
+	</dialog>
 </div>
 
 <style>
@@ -870,6 +908,12 @@
 	/* ════════════════════════════════════════════
 	   HEADER & TABS
 	════════════════════════════════════════════ */
+	.widget-shell-header {
+		display: flex;
+		flex-direction: column;
+		gap: inherit;
+	}
+
 	.widget-header {
 		display: flex;
 		flex-wrap: wrap;
@@ -1106,11 +1150,17 @@
 	/* ════════════════════════════════════════════
 	   RIDE LIST & CARDS
 	════════════════════════════════════════════ */
+	.ride-widget-shell :is(button, a[href], [tabindex='-1']):focus-visible {
+		outline: 2px solid var(--widget-accent);
+		outline-offset: 2px;
+	}
+
 	.geocode-notice {
 		display: flex;
 		align-items: flex-start;
 		gap: 0.5rem;
 		padding: 0.65rem 0.8rem;
+		margin-bottom: 0.65rem;
 		border-radius: var(--widget-radius-sm);
 		background: var(--widget-surface);
 		border: 1px solid color-mix(in oklab, var(--widget-accent) 45%, var(--widget-line));
@@ -1121,6 +1171,15 @@
 	}
 	.widget-body {
 		flex: 1;
+		min-height: 1px;
+		scroll-margin-top: 0.75rem;
+	}
+	.widget-body:focus:not(:focus-visible) {
+		outline: none;
+	}
+	.widget-body:focus-visible {
+		outline: 2px solid var(--widget-accent);
+		outline-offset: 2px;
 	}
 	.ride-grid {
 		display: grid;
@@ -1393,15 +1452,20 @@
 	   CALENDAR
 	════════════════════════════════════════════ */
 	.calendar-wrap {
+		container-type: inline-size;
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;
+		scroll-margin-top: 0.75rem;
+	}
+	.calendar-wrap:focus:not(:focus-visible) {
+		outline: none;
 	}
 	.calendar-agenda {
 		display: none;
 	}
 
-	@media (max-width: 599px) {
+	@media (max-width: 599px), (max-width: 37.4375rem) {
 		.calendar-wrap .calendar-table {
 			display: none;
 		}
@@ -1425,6 +1489,31 @@
 		}
 
 		.calendar-agenda .day-rides a {
+			padding: 0.5rem;
+			font-size: 0.875rem;
+			white-space: normal;
+		}
+	}
+
+	@container (max-width: 35.625rem) {
+		.ride-widget-shell .calendar-table {
+			display: none;
+		}
+
+		.ride-widget-shell .calendar-agenda {
+			display: block;
+		}
+
+		.ride-widget-shell .calendar-head {
+			flex-wrap: wrap;
+		}
+
+		.ride-widget-shell .calendar-nav button {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.ride-widget-shell .calendar-agenda .day-rides a {
 			padding: 0.5rem;
 			font-size: 0.875rem;
 			white-space: normal;
@@ -1575,7 +1664,7 @@
 		background: var(--widget-surface);
 		border: 2px solid var(--widget-line);
 		border-radius: 0;
-		overflow: hidden;
+		overflow: clip;
 	}
 	.map-wrap :global(.map-canvas) {
 		height: clamp(320px, 55vh, 560px);
@@ -1622,11 +1711,17 @@
 		margin: auto;
 		border: 0;
 		background: transparent;
+		display: none;
+		padding: 1rem;
+		overflow: hidden;
+	}
+	.modal-backdrop[open] {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		padding: 1rem;
-		overflow: hidden;
+	}
+	.modal-backdrop:not([open]) {
+		pointer-events: none;
 	}
 	.modal-backdrop::backdrop {
 		background: rgba(2, 8, 23, 0.55);
@@ -1635,7 +1730,7 @@
 	}
 	.modal {
 		width: min(620px, 100%);
-		max-height: 80vh;
+		max-height: min(80vh, calc(100dvh - 1rem));
 		overflow: auto;
 		background: var(--widget-surface);
 		border: 1px solid var(--widget-line);
@@ -1643,6 +1738,14 @@
 		box-shadow:
 			0 24px 64px rgba(0, 0, 0, 0.3),
 			0 8px 24px rgba(0, 0, 0, 0.2);
+	}
+	@media (max-height: 420px) {
+		.modal-backdrop {
+			padding: 0.5rem;
+		}
+		.modal {
+			max-height: calc(100dvh - 1rem);
+		}
 	}
 	.modal-head {
 		position: sticky;
