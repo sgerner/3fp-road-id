@@ -13,7 +13,30 @@ declare
 	invalid_payload_res jsonb;
 	invalid_uuid_res jsonb;
 	invalid_pricing_res jsonb;
+	expected_migration_versions constant text[] := array[
+		'20261202060000',
+		'20261202061000',
+		'20261202072700',
+		'20261202091500',
+		'20261202180300'
+	];
+	applied_migration_versions text[];
+	applied_migration_count bigint;
 begin
+	if to_regclass('supabase_migrations.schema_migrations') is not null then
+		select array_agg(version order by version), count(*)
+		into applied_migration_versions, applied_migration_count
+		from supabase_migrations.schema_migrations
+		where version = any(expected_migration_versions);
+
+		if applied_migration_count <> cardinality(expected_migration_versions)
+			or applied_migration_versions is distinct from expected_migration_versions then
+			raise exception 'Expected migration ledger versions in order %, got %',
+				expected_migration_versions,
+				applied_migration_versions;
+		end if;
+	end if;
+
 	select p.prosecdef, p.proconfig
 	into fn_secdef, fn_config
 	from pg_proc p
