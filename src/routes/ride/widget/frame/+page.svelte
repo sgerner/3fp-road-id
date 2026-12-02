@@ -27,7 +27,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { flushSync, onMount, tick } from 'svelte';
+	import { flushSync, onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import {
 		extractRideCity,
@@ -293,7 +293,6 @@
 	function closeDayModal() {
 		if (dayDialog?.open) {
 			dayDialog.close();
-			return;
 		}
 		handleDayModalClose();
 	}
@@ -302,18 +301,18 @@
 		if (!dayModal.open && !dayModalTrigger) return;
 		const trigger = dayModalTrigger;
 		dayModalTrigger = null;
-		dayModal = { open: false, dateLabel: '', rides: [] };
-		void tick().then(() => {
-			if (isElementVisibleAndFocusable(trigger)) {
-				focusScrollTarget(trigger, { block: 'nearest', behavior: 'instant' });
-				return;
-			}
-			const fallbackTarget =
-				view === 'calendar' && isElementVisibleAndFocusable(calendarViewEl)
-					? calendarViewEl
-					: '#main-content';
-			focusScrollTarget(fallbackTarget, { block: 'start', behavior: 'instant' });
+		flushSync(() => {
+			dayModal = { open: false, dateLabel: '', rides: [] };
 		});
+		if (isElementVisibleAndFocusable(trigger)) {
+			focusScrollTarget(trigger, { block: 'nearest', behavior: 'instant' });
+			return;
+		}
+		const fallbackTarget =
+			view === 'calendar' && isElementVisibleAndFocusable(calendarViewEl)
+				? calendarViewEl
+				: '#main-content';
+		focusScrollTarget(fallbackTarget, { block: 'start', behavior: 'instant' });
 	}
 
 	function handleBackdropClick(event) {

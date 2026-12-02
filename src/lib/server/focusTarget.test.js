@@ -250,7 +250,16 @@ test('isElementVisibleAndFocusable rejects hidden, inert, disabled, detached, an
 	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
 	styles.set(calendarTable, { display: 'flex', visibility: 'visible', opacity: '1' });
 
-	// 2. Clipped out of .day-cell overflow: hidden under text zoom
+	// 2. Clipped out of .day-cell overflow: hidden under text zoom (including >50% partial clip)
+	triggerBtn.getBoundingClientRect = () => ({
+		top: 90,
+		bottom: 112,
+		left: 4,
+		right: 84,
+		width: 80,
+		height: 22
+	});
+	assert.equal(isElementVisibleAndFocusable(triggerBtn, { win }), false);
 	triggerBtn.getBoundingClientRect = () => ({
 		top: 95,
 		bottom: 125,

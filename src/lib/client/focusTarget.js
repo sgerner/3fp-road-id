@@ -198,10 +198,9 @@ export function isElementVisibleAndFocusable(element, { win = globalThis.window 
 							top = Math.max(top, Number(pRect.top ?? top));
 							bottom = Math.min(bottom, Number(pRect.bottom ?? bottom));
 						}
-						if (
-							right - left < Math.min(4, width * 0.5) ||
-							bottom - top < Math.min(4, height * 0.5)
-						) {
+						const minVisibleWidth = Math.min(width, Math.max(4, width * 0.5));
+						const minVisibleHeight = Math.min(height, Math.max(4, height * 0.5));
+						if (right - left < minVisibleWidth || bottom - top < minVisibleHeight) {
 							return false;
 						}
 					}

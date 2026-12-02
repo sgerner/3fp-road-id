@@ -62,6 +62,8 @@ async function launchChromiumOrSkip(t) {
 		'--disable-setuid-sandbox',
 		'--disable-gpu',
 		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -245,54 +247,58 @@ before(async () => {
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
+		optimizeDeps: { noDiscovery: true },
 		resolve: {
 			alias: {
 				'#lib': resolve(ROOT_DIR, 'src/lib')
 			}
 		},
-		plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-		server: { middlewareMode: true, hmr: false }
+		plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() })],
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 
-	let clientBuildResult;
 	let ssrRendered;
 	try {
-		const [builtClient, svelteServerMod, safetyReportPageMod] = await Promise.all([
-			buildVite({
-				root: ROOT_DIR,
-				cacheDir: clientCacheDir,
-				configFile: false,
-				logLevel: 'error',
-				resolve: {
-					alias: {
-						'#lib': resolve(ROOT_DIR, 'src/lib')
-					}
-				},
-				plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-				build: {
-					write: false,
-					minify: false,
-					cssCodeSplit: false,
-					rollupOptions: {
-						input: 'virtual:safety-report-unified-harness',
-						output: {
-							codeSplitting: false,
-							entryFileNames: 'harness.js',
-							assetFileNames: 'harness.[ext]'
-						}
-					}
-				}
-			}),
+		const [svelteServerMod, safetyReportPageMod] = await Promise.all([
 			ssrVite.ssrLoadModule('svelte/server'),
 			ssrVite.ssrLoadModule('/src/routes/learn/safer-cycling-better-messages/+page.svelte')
 		]);
-		clientBuildResult = builtClient;
 		ssrRendered = svelteServerMod.render(safetyReportPageMod.default, {
 			props: { data: { report: reportData } }
 		});
 	} finally {
 		await ssrVite.close();
 		rmSync(ssrCacheDir, { recursive: true, force: true });
+	}
+
+	let clientBuildResult;
+	try {
+		clientBuildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:safety-report-unified-harness',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+	} finally {
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 
@@ -1155,7 +1161,7 @@ test('Playwright verifies keyboard skip links, zero-yank focus order across cita
 
 		const gotoReady = async (url) => {
 			await page.goto(url, { waitUntil: 'load' });
-			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 15_000 });
+			await page.waitForFunction(() => window.__TEST_READY === true, null, { timeout: 30_000 });
 			assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
 		};
 

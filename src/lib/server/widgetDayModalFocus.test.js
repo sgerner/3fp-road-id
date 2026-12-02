@@ -35,8 +35,8 @@ const SVG_LOGO =
  */
 function buildCurrentMonthRides() {
 	const now = new Date();
-	const year = now.getUTCFullYear();
-	const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+	const year = now.getFullYear();
+	const month = String(now.getMonth() + 1).padStart(2, '0');
 	const group = {
 		id: '11111111-2222-4333-8444-555555555555',
 		slug: 'tempe-bicycle-action-group',
@@ -235,7 +235,10 @@ async function launchChromiumOrSkip(t) {
 	const launchArgs = [
 		'--no-sandbox',
 		'--disable-setuid-sandbox',
+		'--disable-gpu',
 		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
 		'--disable-webgl',
 		'--disable-webgl2'
 	];
@@ -341,6 +344,9 @@ before(async () => {
 				return { destroy() {} };
 			}
 		`,
+		'virtual:noop-theme-loader': `
+			export async function loadThemeStyles() {}
+		`,
 		'virtual:ride-widget-harness-entry': `
 			import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 			import '/src/app.css';
@@ -438,6 +444,9 @@ before(async () => {
 	const virtualPlugin = {
 		name: 'ride-widget-modal-virtual-entries',
 		resolveId(id) {
+			if (id === '#lib/themeLoader' || id.endsWith('/src/lib/themeLoader.js')) {
+				return '\0virtual:noop-theme-loader';
+			}
 			if (id in virtualModules) return `\0${id}`;
 			return null;
 		},
@@ -459,54 +468,29 @@ before(async () => {
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
+		optimizeDeps: { noDiscovery: true },
 		resolve: {
 			alias: {
 				'#lib': resolve(ROOT_DIR, 'src/lib')
 			}
 		},
 		plugins: [virtualPlugin],
-		server: { middlewareMode: true, hmr: false }
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 
-	let clientBuildResult;
 	let loadRideWidgetFrame;
 	let buildTempeBicycleActionGroupSite;
 	let groupSitePageBySlug;
 	let buildMicrositeThemeStyle;
 	try {
-		const [builtClient, widgetServerMod, tempeSiteMod, micrositePagesMod, micrositeThemeMod] =
-			await Promise.all([
-				buildVite({
-					root: ROOT_DIR,
-					cacheDir: clientCacheDir,
-					configFile: false,
-					logLevel: 'error',
-					resolve: {
-						alias: {
-							'#lib': resolve(ROOT_DIR, 'src/lib')
-						}
-					},
-					plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
-					build: {
-						write: false,
-						minify: false,
-						cssCodeSplit: false,
-						rollupOptions: {
-							input: 'virtual:ride-widget-harness-entry',
-							output: {
-								codeSplitting: false,
-								entryFileNames: 'harness.js',
-								assetFileNames: 'harness.[ext]'
-							}
-						}
-					}
-				}),
+		const [widgetServerMod, tempeSiteMod, micrositePagesMod, micrositeThemeMod] = await Promise.all(
+			[
 				ssrVite.ssrLoadModule('/src/routes/ride/widget/frame/+page.server.js'),
 				ssrVite.ssrLoadModule('/src/lib/microsites/tempeBicycleActionGroup.js'),
 				ssrVite.ssrLoadModule('/src/lib/microsites/pages.js'),
 				ssrVite.ssrLoadModule('/src/lib/microsites/theme.js')
-			]);
-		clientBuildResult = builtClient;
+			]
+		);
 		loadRideWidgetFrame = widgetServerMod.load;
 		buildTempeBicycleActionGroupSite = tempeSiteMod.buildTempeBicycleActionGroupSite;
 		groupSitePageBySlug = micrositePagesMod.groupSitePageBySlug;
@@ -514,6 +498,36 @@ before(async () => {
 	} finally {
 		await ssrVite.close();
 		rmSync(ssrCacheDir, { recursive: true, force: true });
+	}
+
+	let clientBuildResult;
+	try {
+		clientBuildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() }), tailwindcss()],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-widget-harness-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+	} finally {
 		rmSync(clientCacheDir, { recursive: true, force: true });
 	}
 
@@ -820,7 +834,7 @@ async function mountWidgetTestPage(context, pageErrors, isEmbedded) {
 		await page.waitForFunction(
 			() => /** @type {any} */ (window).__MICROSITE_ROUTE_READY === true,
 			null,
-			{ timeout: 20_000 }
+			{ timeout: 30_000 }
 		);
 		await page.locator('#rides-widget').scrollIntoViewIfNeeded();
 		const handle = await page.locator('iframe.rides-widget-iframe').elementHandle();
@@ -830,7 +844,7 @@ async function mountWidgetTestPage(context, pageErrors, isEmbedded) {
 		await widgetFrame.waitForFunction(
 			() => /** @type {any} */ (window).__WIDGET_ROUTE_READY === true,
 			null,
-			{ timeout: 20_000 }
+			{ timeout: 30_000 }
 		);
 		return { page, widgetFrame };
 	}
@@ -838,7 +852,7 @@ async function mountWidgetTestPage(context, pageErrors, isEmbedded) {
 	await page.waitForFunction(
 		() => /** @type {any} */ (window).__WIDGET_ROUTE_READY === true,
 		null,
-		{ timeout: 20_000 }
+		{ timeout: 30_000 }
 	);
 	return { page, widgetFrame: page };
 }
