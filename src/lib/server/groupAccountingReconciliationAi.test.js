@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { buildOpenAiResponseBody, OPENAI_GPT_6_LUNA_MODEL } from './ai/openai.js';
+import { createOpenAiTextProviderClient } from './ai/openai.js';
 import {
 	extractReconciliationStatement,
 	matchReconciliationStatement,
@@ -78,7 +78,7 @@ function injectedAi(statement) {
 	};
 	return {
 		client,
-		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL },
+		model: { provider: 'openai', model: 'gpt-6-luna' },
 		getRequest: () => request
 	};
 }
@@ -92,7 +92,7 @@ test('statement extraction sends a multimodal Responses API file with strict out
 	});
 	const request = ai.getRequest();
 
-	assert.equal(request.model, OPENAI_GPT_6_LUNA_MODEL);
+	assert.equal(request.model, 'gpt-6-luna');
 	assert.equal(request.contents[0].content[1].type, 'input_file');
 	assert.match(request.contents[0].content[1].file_data, /^data:application\/pdf;base64,/);
 	assert.equal(request.config.schemaName, 'bank_statement_reconciliation');
@@ -104,7 +104,23 @@ test('statement extraction sends a multimodal Responses API file with strict out
 	assert.equal(result.totals_valid, true);
 	assert.equal(result.needs_review, false);
 
-	const body = buildOpenAiResponseBody({
+	/** @type {any} */
+	let body;
+	const openAiClient = createOpenAiTextProviderClient(
+		'test-key',
+		/** @type {any} */ (
+			async (_url, options) => {
+				body = JSON.parse(options.body);
+				return {
+					ok: true,
+					async json() {
+						return { output_text: '{"ok":true}' };
+					}
+				};
+			}
+		)
+	);
+	await openAiClient.generateContent({
 		model: request.model,
 		contents: request.contents,
 		config: { responseSchema: { type: 'object', properties: { ok: { type: 'boolean' } } } }
@@ -367,7 +383,7 @@ test('AI description matching validates candidate IDs and leaves its proposal fo
 	};
 	const result = await matchReconciliationStatementWithAi(input, {
 		client,
-		model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL }
+		model: { provider: 'openai', model: 'gpt-6-luna' }
 	});
 	assert.equal(result.lines[0].suggested_match.id, 'f1');
 	assert.equal(result.lines[0].suggested_match.ai_assisted, true);
@@ -406,7 +422,7 @@ test('pending provider rows cannot become match suggestions, even through AI des
 					return { text: JSON.stringify({ matches: [] }) };
 				}
 			},
-			model: { provider: 'openai', model: OPENAI_GPT_6_LUNA_MODEL }
+			model: { provider: 'openai', model: 'gpt-6-luna' }
 		}
 	);
 	assert.equal(aiCalled, false);

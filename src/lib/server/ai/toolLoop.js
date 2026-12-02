@@ -6,7 +6,7 @@ const GEMINI_THINKING_LEVEL_BY_EFFORT = {
 	xhigh: 'HIGH'
 };
 
-export function clonePlainValue(value) {
+function clonePlainValue(value) {
 	if (Array.isArray(value)) return value.map(clonePlainValue);
 	if (value && typeof value === 'object') {
 		const out = {};
@@ -22,7 +22,7 @@ export function clonePlainValue(value) {
  * @param {Record<string, any>} [config]
  * @returns {Record<string, any>}
  */
-export function normalizeGeminiGenerationConfig(config = {}) {
+function normalizeGeminiGenerationConfig(config = {}) {
 	/** @type {Record<string, any>} */
 	const normalizedConfig = { ...config };
 	const requestedEffort =
@@ -59,7 +59,7 @@ export function normalizeGeminiGenerationConfig(config = {}) {
 	return normalizedConfig;
 }
 
-export function extractGeminiResponseContent(response) {
+function extractGeminiResponseContent(response) {
 	const candidates = Array.isArray(response?.candidates) ? response.candidates : [];
 	const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
 
