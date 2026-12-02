@@ -1,4 +1,5 @@
 import { normalizeE164PhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
+import { isDigitalRoadIdCode } from '#lib/utils/roadId.js';
 
 export const BLOOD_TYPE_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 export const ALLOWED_BLOOD_TYPES = new Set(['', ...BLOOD_TYPE_OPTIONS]);
@@ -1181,6 +1182,39 @@ export async function claimBraceletForUser({
 		};
 	}
 
+	if (isDigitalRoadIdCode(code)) {
+		let qrLookup = await serviceSupabase
+			.from('qr_codes')
+			.select('code,profile_id')
+			.eq('code', code)
+			.maybeSingle();
+		if (!qrLookup.error && !qrLookup.data && code !== code.toLowerCase()) {
+			qrLookup = await serviceSupabase
+				.from('qr_codes')
+				.select('code,profile_id')
+				.eq('code', code.toLowerCase())
+				.maybeSingle();
+		}
+		if (qrLookup.error) {
+			return {
+				ok: false,
+				status: 500,
+				reason: 'lookup_error',
+				error: 'Unable to verify bracelet.'
+			};
+		}
+		if (!qrLookup.data || qrLookup.data.profile_id !== userId) {
+			return { ok: false, status: 404, reason: 'not_found', error: 'Bracelet code not found.' };
+		}
+		const safetySync = await reconcileClaimSafetyProfile(userSupabase, userId, {
+			checkWriteErrors: true
+		});
+		if (!safetySync.ok) {
+			return safetySync;
+		}
+		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
+	}
+
 	if (typeof serviceSupabase.rpc === 'function') {
 		const cleanedSeedPhone = cleanText(seedPhone, MAX_PHONE_LENGTH);
 		const safeSeedPhone = isValidSafetyPhoneInput(cleanedSeedPhone)
@@ -1270,7 +1304,7 @@ export async function claimBraceletForUser({
 	}
 
 	if (qrLookup.data.profile_id === userId) {
-		return { ok: true, code, alreadyOwned: true };
+		return { ok: true, code: qrLookup.data.code || code, alreadyOwned: true };
 	}
 
 	const claimRes = await serviceSupabase
