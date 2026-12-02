@@ -56,6 +56,19 @@ export function normalizeContactPhoneInput(value) {
 	return normalizeE164PhoneNumber(raw) || raw;
 }
 
+const SAFETY_PHONE_CHAR_PATTERN = /^[+0-9().\-\s]+$/;
+
+export function isValidSafetyPhoneInput(value) {
+	if (typeof value !== 'string') return false;
+	const raw = value.trim();
+	if (!raw || raw.length > MAX_PHONE_LENGTH) return false;
+	if (!SAFETY_PHONE_CHAR_PATTERN.test(raw) || raw.slice(1).includes('+')) return false;
+	const digits = normalizePhoneNumber(raw);
+	if (digits.length < 7 || digits.length > 15) return false;
+	if (raw.startsWith('+') && !normalizeE164PhoneNumber(raw)) return false;
+	return true;
+}
+
 /**
  * Validates that a phone input contains at least seven dialable digits (unless
  * `allowEmpty` is enabled and the input is blank) and returns the normalized value.
@@ -193,8 +206,10 @@ export function reconcileRiderSafetyData({
  *   ok: true,
  *   value: {
  *     hasEmergencyName: boolean,
+ *     clearEmergencyName: boolean,
  *     emergency_full_name: string,
  *     hasEmergencyPhone: boolean,
+ *     clearEmergencyPhone: boolean,
  *     emergency_phone: string,
  *     hasBloodType: boolean,
  *     hasAllergies: boolean,
@@ -217,8 +232,10 @@ export function validateSafetyPayload(body) {
 			ok: true,
 			value: {
 				hasEmergencyName: false,
+				clearEmergencyName: false,
 				emergency_full_name: '',
 				hasEmergencyPhone: false,
+				clearEmergencyPhone: false,
 				emergency_phone: '',
 				hasBloodType: false,
 				hasAllergies: false,
@@ -249,33 +266,49 @@ export function validateSafetyPayload(body) {
 		hasNestedSafety &&
 		Object.prototype.hasOwnProperty.call(safetySource, 'full_name') &&
 		safetySource.full_name !== undefined;
+	const clearEmergencyName = hasNestedSafety && safetySource.clear_emergency_name === true;
 	const hasEmergencyPhone =
 		hasNestedSafety &&
 		Object.prototype.hasOwnProperty.call(safetySource, 'phone') &&
 		safetySource.phone !== undefined;
+	const clearEmergencyPhone = hasNestedSafety && safetySource.clear_emergency_phone === true;
 
 	let emergencyFullName = '';
 	if (hasEmergencyName) {
+		if (
+			safetySource.full_name !== null &&
+			safetySource.full_name !== undefined &&
+			typeof safetySource.full_name !== 'string'
+		) {
+			return { ok: false, error: 'Invalid emergency name.' };
+		}
 		const rawEmergencyName =
 			safetySource.full_name === null || safetySource.full_name === undefined
 				? ''
-				: String(safetySource.full_name).trim();
+				: safetySource.full_name.trim();
 		if (rawEmergencyName.length > MAX_NAME_LENGTH) {
 			return { ok: false, error: 'Emergency name is too long.' };
 		}
-		emergencyFullName = rawEmergencyName;
+		emergencyFullName = rawEmergencyName.includes('@') ? '' : rawEmergencyName;
 	}
 
 	let emergencyPhone = '';
 	if (hasEmergencyPhone) {
+		if (
+			safetySource.phone !== null &&
+			safetySource.phone !== undefined &&
+			typeof safetySource.phone !== 'string'
+		) {
+			return { ok: false, error: 'Enter a valid phone number for your Emergency ID card.' };
+		}
 		const rawEmergencyPhone =
 			safetySource.phone === null || safetySource.phone === undefined
 				? ''
-				: String(safetySource.phone).trim();
+				: safetySource.phone.trim();
 		if (rawEmergencyPhone.length > MAX_PHONE_LENGTH) {
 			return { ok: false, error: 'Emergency card phone number is too long.' };
 		}
-		if (rawEmergencyPhone && normalizePhoneNumber(rawEmergencyPhone).length < 7) {
+		if (rawEmergencyPhone && !isValidSafetyPhoneInput(rawEmergencyPhone)) {
 			return { ok: false, error: 'Enter a valid phone number for your Emergency ID card.' };
 		}
 		emergencyPhone = rawEmergencyPhone ? normalizeContactPhoneInput(rawEmergencyPhone) : '';
@@ -294,14 +327,38 @@ export function validateSafetyPayload(body) {
 
 	let bloodType = '';
 	if (hasBloodType) {
+		if (
+			safetySource.blood_type !== null &&
+			safetySource.blood_type !== undefined &&
+			typeof safetySource.blood_type !== 'string'
+		) {
+			return { ok: false, error: 'Select a valid blood type.' };
+		}
 		const rawBlood =
 			safetySource.blood_type === null || safetySource.blood_type === undefined
 				? ''
-				: String(safetySource.blood_type).trim();
+				: safetySource.blood_type.trim();
 		if (!ALLOWED_BLOOD_TYPES.has(rawBlood)) {
 			return { ok: false, error: 'Select a valid blood type.' };
 		}
 		bloodType = rawBlood;
+	}
+
+	if (
+		hasAllergies &&
+		safetySource.allergies !== null &&
+		safetySource.allergies !== undefined &&
+		typeof safetySource.allergies !== 'string'
+	) {
+		return { ok: false, error: 'Invalid allergies payload.' };
+	}
+	if (
+		hasMedication &&
+		safetySource.medication !== null &&
+		safetySource.medication !== undefined &&
+		typeof safetySource.medication !== 'string'
+	) {
+		return { ok: false, error: 'Invalid medication payload.' };
 	}
 
 	const allergies = hasAllergies ? cleanText(safetySource.allergies, MAX_MEDICAL_TEXT_LENGTH) : '';
@@ -327,18 +384,31 @@ export function validateSafetyPayload(body) {
 			if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
 				return { ok: false, error: 'Invalid emergency contact entry.' };
 			}
+			if (
+				(rawEntry.contact_name !== null &&
+					rawEntry.contact_name !== undefined &&
+					typeof rawEntry.contact_name !== 'string') ||
+				(rawEntry.contact_phone !== null &&
+					rawEntry.contact_phone !== undefined &&
+					typeof rawEntry.contact_phone !== 'string') ||
+				(rawEntry.contact_relationship !== null &&
+					rawEntry.contact_relationship !== undefined &&
+					typeof rawEntry.contact_relationship !== 'string')
+			) {
+				return { ok: false, error: 'Invalid emergency contact entry.' };
+			}
 			const rawName =
 				rawEntry.contact_name === null || rawEntry.contact_name === undefined
 					? ''
-					: String(rawEntry.contact_name).trim();
+					: rawEntry.contact_name.trim();
 			const rawPhone =
 				rawEntry.contact_phone === null || rawEntry.contact_phone === undefined
 					? ''
-					: String(rawEntry.contact_phone).trim();
+					: rawEntry.contact_phone.trim();
 			const rawRelationship =
 				rawEntry.contact_relationship === null || rawEntry.contact_relationship === undefined
 					? ''
-					: String(rawEntry.contact_relationship).trim();
+					: rawEntry.contact_relationship.trim();
 
 			if (!rawName && !rawPhone && !rawRelationship) {
 				continue;
@@ -350,11 +420,11 @@ export function validateSafetyPayload(body) {
 			if (rawName.length > MAX_NAME_LENGTH) {
 				return { ok: false, error: 'Emergency contact name is too long.' };
 			}
-			if (!rawPhone || normalizePhoneNumber(rawPhone).length < 7) {
-				return { ok: false, error: 'Enter a valid phone number for each emergency contact.' };
-			}
 			if (rawPhone.length > MAX_PHONE_LENGTH) {
 				return { ok: false, error: 'Emergency contact phone number is too long.' };
+			}
+			if (!rawPhone || !isValidSafetyPhoneInput(rawPhone)) {
+				return { ok: false, error: 'Enter a valid phone number for each emergency contact.' };
 			}
 			if (rawRelationship.length > MAX_RELATIONSHIP_LENGTH) {
 				return { ok: false, error: 'Emergency contact relationship is too long.' };
@@ -378,8 +448,10 @@ export function validateSafetyPayload(body) {
 		ok: true,
 		value: {
 			hasEmergencyName,
+			clearEmergencyName,
 			emergency_full_name: emergencyFullName,
 			hasEmergencyPhone,
+			clearEmergencyPhone,
 			emergency_phone: emergencyPhone,
 			hasBloodType,
 			hasAllergies,
@@ -773,25 +845,34 @@ export async function syncVolunteerContactToProfile(
 
 	let updatedProfile = currentProfile;
 	if (!currentProfile || Object.keys(profileUpdates).length > 0) {
-		const upserted = await upsertOwnProfileRow(supabase, userId, {
-			full_name: nextFullName || null,
-			phone: normalizedPhone || null,
-			emergency_contact_name:
-				emergencyContactName !== undefined
-					? nextEmergencyName || null
-					: (currentProfile?.emergency_contact_name ?? null),
-			emergency_contact_phone:
-				emergencyContactPhone !== undefined
-					? nextEmergencyPhone || null
-					: (currentProfile?.emergency_contact_phone ?? null)
-		});
+		const upserted = await upsertOwnProfileRow(
+			supabase,
+			userId,
+			currentProfile
+				? profileUpdates
+				: {
+						full_name: nextFullName || null,
+						phone: normalizedPhone || null,
+						emergency_contact_name:
+							emergencyContactName !== undefined ? nextEmergencyName || null : null,
+						emergency_contact_phone:
+							emergencyContactPhone !== undefined ? nextEmergencyPhone || null : null
+					}
+		);
 		if (upserted.error) throw upserted.error;
 		updatedProfile = upserted.data;
 	}
 
-	const hasEmergencyData = Boolean(nextEmergencyName && nextEmergencyPhone);
+	const safeEmergencyContactPhone = isValidSafetyPhoneInput(nextEmergencyPhone)
+		? normalizeContactPhoneInput(nextEmergencyPhone)
+		: '';
+	const safeSyncedPhone = isValidSafetyPhoneInput(normalizedPhone)
+		? normalizeContactPhoneInput(normalizedPhone)
+		: '';
+	const safeRoadIdPhone = safeSyncedPhone || cleanText(currentRoadId?.phone, MAX_PHONE_LENGTH);
+	const hasEmergencyData = Boolean(nextEmergencyName && safeEmergencyContactPhone);
 	const shouldEnsureRoadId =
-		Boolean(currentRoadId) || hasEmergencyData || Boolean(nextFullName) || Boolean(normalizedPhone);
+		Boolean(currentRoadId) || hasEmergencyData || Boolean(nextFullName) || Boolean(safeRoadIdPhone);
 
 	let updatedRoadId = currentRoadId;
 	if (shouldEnsureRoadId) {
@@ -803,8 +884,8 @@ export async function syncVolunteerContactToProfile(
 		const preservedRoadPhone = currentRoadId
 			? typeof currentRoadId.phone === 'string'
 				? cleanText(currentRoadId.phone, MAX_PHONE_LENGTH)
-				: normalizedPhone
-			: normalizedPhone;
+				: safeSyncedPhone
+			: safeSyncedPhone;
 		const roadIdRes = await supabase
 			.from('road_id_profiles')
 			.upsert(
@@ -830,13 +911,13 @@ export async function syncVolunteerContactToProfile(
 			const primary = currentContacts[0];
 			if (
 				primary.contact_name !== nextEmergencyName ||
-				primary.contact_phone !== nextEmergencyPhone
+				primary.contact_phone !== safeEmergencyContactPhone
 			) {
 				const contactUpdate = await supabase
 					.from('emergency_contacts')
 					.update({
 						contact_name: nextEmergencyName,
-						contact_phone: nextEmergencyPhone,
+						contact_phone: safeEmergencyContactPhone,
 						contact_relationship: primary.contact_relationship || 'Emergency contact'
 					})
 					.eq('id', primary.id)
@@ -852,7 +933,7 @@ export async function syncVolunteerContactToProfile(
 				.insert({
 					profile_id: userId,
 					contact_name: nextEmergencyName,
-					contact_phone: nextEmergencyPhone,
+					contact_phone: safeEmergencyContactPhone,
 					contact_relationship: 'Emergency contact'
 				})
 				.select('id,profile_id,contact_name,contact_phone,contact_relationship')
@@ -917,6 +998,10 @@ async function reconcileClaimSafetyProfile(
 		emergencyContacts: contacts
 	});
 
+	const safeReconciledPhone = isValidSafetyPhoneInput(reconciled.phone)
+		? normalizeContactPhoneInput(reconciled.phone)
+		: '';
+
 	if (roadIdRow === null) {
 		// Insert initial road_id_profiles row with ON CONFLICT DO NOTHING so a concurrent
 		// clear or custom override inserted after our read is never overwritten.
@@ -924,7 +1009,7 @@ async function reconcileClaimSafetyProfile(
 			{
 				user_id: userId,
 				full_name: reconciled.full_name || null,
-				phone: reconciled.phone || null,
+				phone: safeReconciledPhone || null,
 				blood_type: reconciled.blood_type,
 				allergies: reconciled.allergies,
 				medication: reconciled.medication
@@ -983,10 +1068,10 @@ async function reconcileClaimSafetyProfile(
 			}
 		}
 
-		if (roadPhoneUnset && reconciled.phone) {
+		if (roadPhoneUnset && safeReconciledPhone) {
 			const phoneRes = await userSupabase
 				.from('road_id_profiles')
-				.update({ phone: reconciled.phone })
+				.update({ phone: safeReconciledPhone })
 				.eq('user_id', userId)
 				.is('phone', null);
 			if (checkWriteErrors && phoneRes?.error) {
@@ -1020,12 +1105,13 @@ async function reconcileClaimSafetyProfile(
 	if (
 		contacts.length === 0 &&
 		reconciled.primary_emergency_contact?.contact_name &&
-		reconciled.primary_emergency_contact?.contact_phone
+		reconciled.primary_emergency_contact?.contact_phone &&
+		isValidSafetyPhoneInput(reconciled.primary_emergency_contact.contact_phone)
 	) {
 		const seedContact = await userSupabase.from('emergency_contacts').insert({
 			profile_id: userId,
 			contact_name: reconciled.primary_emergency_contact.contact_name,
-			contact_phone: reconciled.primary_emergency_contact.contact_phone,
+			contact_phone: normalizeContactPhoneInput(reconciled.primary_emergency_contact.contact_phone),
 			contact_relationship:
 				reconciled.primary_emergency_contact.contact_relationship || 'Emergency contact'
 		});
@@ -1045,8 +1131,8 @@ async function reconcileClaimSafetyProfile(
 	if (!sanitizePublicRiderName(profileRow?.full_name, MAX_NAME_LENGTH) && reconciled.full_name) {
 		profileBackfill.full_name = reconciled.full_name;
 	}
-	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && reconciled.phone) {
-		profileBackfill.phone = reconciled.phone;
+	if (!cleanText(profileRow?.phone, MAX_PHONE_LENGTH) && safeReconciledPhone) {
+		profileBackfill.phone = safeReconciledPhone;
 	}
 	if (
 		!cleanText(profileRow?.emergency_contact_name, MAX_NAME_LENGTH) &&
@@ -1056,9 +1142,12 @@ async function reconcileClaimSafetyProfile(
 	}
 	if (
 		!cleanText(profileRow?.emergency_contact_phone, MAX_PHONE_LENGTH) &&
-		reconciled.primary_emergency_contact?.contact_phone
+		reconciled.primary_emergency_contact?.contact_phone &&
+		isValidSafetyPhoneInput(reconciled.primary_emergency_contact.contact_phone)
 	) {
-		profileBackfill.emergency_contact_phone = reconciled.primary_emergency_contact.contact_phone;
+		profileBackfill.emergency_contact_phone = normalizeContactPhoneInput(
+			reconciled.primary_emergency_contact.contact_phone
+		);
 	}
 	if (Object.keys(profileBackfill).length > 0) {
 		await upsertOwnProfileRow(userSupabase, userId, profileBackfill, 'id,user_id');
@@ -1093,11 +1182,15 @@ export async function claimBraceletForUser({
 	}
 
 	if (typeof serviceSupabase.rpc === 'function') {
+		const cleanedSeedPhone = cleanText(seedPhone, MAX_PHONE_LENGTH);
+		const safeSeedPhone = isValidSafetyPhoneInput(cleanedSeedPhone)
+			? normalizeContactPhoneInput(cleanedSeedPhone)
+			: null;
 		const rpcRes = await serviceSupabase.rpc('claim_road_id_code', {
 			target_code: code,
 			claimant_user_id: userId,
 			seed_full_name: sanitizePublicRiderName(seedFullName, MAX_NAME_LENGTH) || null,
-			seed_phone: cleanText(seedPhone, MAX_PHONE_LENGTH) || null
+			seed_phone: safeSeedPhone
 		});
 		if (!rpcRes.error) {
 			const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
