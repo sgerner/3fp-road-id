@@ -10,7 +10,7 @@ import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
 
 export const MAX_ASSISTANT_ENVELOPE_BYTES = 128 * 1024;
 
-export const MODE_MAX_BYTES = Object.freeze({
+const MODE_MAX_BYTES = Object.freeze({
 	discover: 64 * 1024,
 	'learn-library': 48 * 1024,
 	'learn-article': 48 * 1024,
@@ -49,7 +49,7 @@ function safeDecodeSegment(segment) {
 	}
 }
 
-export function inferLearnArticleSlug(pathname) {
+function inferLearnArticleSlug(pathname) {
 	const match = /^\/learn\/([^/]+)\/?$/i.exec(pathname);
 	if (!match) return '';
 	const slug = safeDecodeSegment(match[1]).trim();
@@ -59,7 +59,7 @@ export function inferLearnArticleSlug(pathname) {
 	return slug.slice(0, 180);
 }
 
-export function inferLearnCategorySlug(pathname) {
+function inferLearnCategorySlug(pathname) {
 	const match = /^\/learn\/category\/([^/]+)\/?$/i.exec(pathname);
 	if (!match) return '';
 	const slug = safeDecodeSegment(match[1]).trim().toLowerCase();
@@ -67,7 +67,7 @@ export function inferLearnCategorySlug(pathname) {
 	return slug.slice(0, 120);
 }
 
-export function inferGroupSiteSlug(pathname) {
+function inferGroupSiteSlug(pathname) {
 	const match = /^\/groups\/([^/]+)\/manage\/(?:site|presence)\/?$/i.exec(pathname);
 	if (!match) return '';
 	return safeDecodeSegment(match[1]).trim().slice(0, 140);
@@ -85,7 +85,7 @@ export function inferGroupSiteSlug(pathname) {
  *   groupSlug?: string
  * }}
  */
-export function resolveAssistantDispatch(payload = {}) {
+function resolveAssistantDispatch(payload = {}) {
 	const rawMode = cleanString(payload?.mode, 40).toLowerCase();
 	const { pathname, search } = splitPathAndQuery(payload?.pathname);
 	const viewingRevision =
@@ -198,7 +198,7 @@ export function resolveAssistantDispatch(payload = {}) {
 	return { mode: 'discover', pathname };
 }
 
-export function sanitizeDispatchMessages(
+function sanitizeDispatchMessages(
 	rawMessages,
 	{ maxMessages = 20, maxChars = 4000, mode = '' } = {}
 ) {
@@ -233,7 +233,7 @@ export function sanitizeDispatchMessages(
 	return trimmed.slice(-maxMessages);
 }
 
-export function extractLatestUserTurn(messages) {
+function extractLatestUserTurn(messages) {
 	for (let index = messages.length - 1; index >= 0; index -= 1) {
 		if (messages[index]?.role === 'user' && messages[index]?.content) {
 			return messages[index].content;
@@ -242,7 +242,7 @@ export function extractLatestUserTurn(messages) {
 	return '';
 }
 
-export function buildSafetyReportDispatchBody(messages, rawTopic = '') {
+function buildSafetyReportDispatchBody(messages, rawTopic = '') {
 	let lastUserIdx = -1;
 	for (let i = messages.length - 1; i >= 0; i -= 1) {
 		if (messages[i]?.role === 'user') {
