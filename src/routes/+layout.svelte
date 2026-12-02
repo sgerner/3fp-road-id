@@ -8,7 +8,8 @@
 	import { toaster } from './toaster-svelte';
 	import TurnstileVerification from '#lib/components/security/TurnstileVerification.svelte';
 	import { loadThemeStyles } from '#lib/themeLoader';
-	import { navigateAfterMutation, refreshPageData } from '#lib/client/navigation';
+	import { refreshPageData } from '#lib/client/navigation';
+	import { navigateAfterMutation } from '#lib/client/navigation';
 	import {
 		createSessionReconciler,
 		hasServerSessionMismatch,
@@ -967,6 +968,7 @@
 		sessionReconciler.cancel();
 		showLogin = false;
 		showUserMenu = false;
+		showMobileMenu = false;
 		email = '';
 		clearClientAuthState();
 		try {
