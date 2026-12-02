@@ -80,12 +80,88 @@ export function normalizeUsStateCode(value) {
 }
 
 /**
+ * @param {unknown} query
+ * @param {Array<{ code: string; name: string }>} [options]
+ * @returns {Array<{ code: string; name: string }>}
+ */
+export function filterUsStateOptions(query, options = US_STATE_OPTIONS) {
+	const list = Array.isArray(options) ? options : US_STATE_OPTIONS;
+	const raw = String(query ?? '').trim();
+	if (!raw) return [...list];
+
+	const normalizedQuery = normalizeKey(raw);
+	if (!normalizedQuery) return [...list];
+
+	const labelPartsMatch = raw.match(/^([a-zA-Z]{1,2})\s*[-–—]\s*(.*)$/);
+	const normalizedLabelQuery = labelPartsMatch
+		? `${labelPartsMatch[1].toLowerCase()} - ${normalizeKey(labelPartsMatch[2])}`.trim()
+		: '';
+
+	/** @type {Array<{ entry: { code: string; name: string }; rank: number; index: number }>} */
+	const matches = [];
+
+	for (let index = 0; index < list.length; index += 1) {
+		const entry = list[index];
+		const codeLower = String(entry?.code ?? '').toLowerCase();
+		const nameKey = normalizeKey(entry?.name);
+		const labelKey = `${codeLower} - ${nameKey}`;
+		const combinedKey = `${codeLower} ${nameKey}`;
+
+		let rank = -1;
+		if (codeLower === normalizedQuery) {
+			rank = 0;
+		} else if (
+			nameKey === normalizedQuery ||
+			labelKey === normalizedQuery ||
+			combinedKey === normalizedQuery ||
+			(normalizedLabelQuery && labelKey === normalizedLabelQuery)
+		) {
+			rank = 1;
+		} else if (
+			codeLower.startsWith(normalizedQuery) ||
+			nameKey.startsWith(normalizedQuery) ||
+			labelKey.startsWith(normalizedQuery) ||
+			(normalizedLabelQuery && labelKey.startsWith(normalizedLabelQuery))
+		) {
+			rank = 2;
+		} else if (nameKey.split(' ').some((word) => word.startsWith(normalizedQuery))) {
+			rank = 3;
+		} else if (
+			combinedKey.includes(normalizedQuery) ||
+			labelKey.includes(normalizedQuery) ||
+			(normalizedLabelQuery && labelKey.includes(normalizedLabelQuery))
+		) {
+			rank = 4;
+		}
+
+		if (rank !== -1) {
+			matches.push({ entry, rank, index });
+		}
+	}
+
+	matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
+	return matches.map((item) => item.entry);
+}
+
+/**
  * @param {unknown} value
- * @param {{ commit?: boolean }} [options]
+ * @param {{ commit?: boolean; highlightedCode?: unknown }} [options]
  * @returns {string}
  */
-export function resolveUsStateCode(value, { commit = false } = {}) {
+export function resolveUsStateCode(value, { commit = false, highlightedCode = '' } = {}) {
 	const raw = String(value ?? '').trim();
+
+	if (commit && highlightedCode) {
+		const normalizedHighlight = normalizeUsStateCode(highlightedCode);
+		if (normalizedHighlight) {
+			if (!raw) return normalizedHighlight;
+			const matchingCodes = filterUsStateOptions(raw).map((entry) => entry.code);
+			if (matchingCodes.includes(normalizedHighlight)) {
+				return normalizedHighlight;
+			}
+		}
+	}
+
 	if (!raw) return '';
 
 	const exact = normalizeUsStateCode(raw);
