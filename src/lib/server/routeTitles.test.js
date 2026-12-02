@@ -6,12 +6,16 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { isRedirect } from '@sveltejs/kit';
-import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
-import { parse } from 'svelte/compiler';
-import { createServer as createViteServer } from 'vite';
+import { build as buildVite, createServer as createViteServer } from 'vite';
+import safetyReport from '../content/safetyReport.json' with { type: 'json' };
 import { buildDefaultGroupSiteConfig, mergeGroupSiteConfig } from '../microsites/config.js';
-import { isDedicatedMicrositeHostname, resolveMicrositeBasePath } from '../microsites/host.js';
+import {
+	isHostMountedMicrosite,
+	normalizeHostname,
+	resolveMicrositeBasePath,
+	resolveMicrositePublicPathname
+} from '../microsites/host.js';
 import {
 	SITE_NAME,
 	formatGroupSubpageTitle,
@@ -25,6 +29,25 @@ import {
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../../..');
 const ROUTES_DIR = path.resolve(ROOT_DIR, 'src/routes');
+
+const PURE_REDIRECT_ROUTES = new Map([
+	[
+		'src/routes/groups/[slug]/manage/edit/+page.svelte',
+		{
+			serverModule: '/src/routes/groups/[slug]/manage/edit/+page.server.js',
+			url: 'https://3fp.org/groups/tempe-bicycle-action-group/manage/edit',
+			expectedLocation: '/groups/tempe-bicycle-action-group/manage/presence'
+		}
+	],
+	[
+		'src/routes/groups/[slug]/manage/site/+page.svelte',
+		{
+			serverModule: '/src/routes/groups/[slug]/manage/site/+page.server.js',
+			url: 'https://3fp.org/groups/tempe-bicycle-action-group/manage/site',
+			expectedLocation: '/groups/tempe-bicycle-action-group/manage/presence?view=builder'
+		}
+	]
+]);
 
 const mockPageState = {
 	url: new URL('https://3fp.org/'),
@@ -67,141 +90,29 @@ function listFilesRecursive(dir, acc = []) {
 }
 
 /**
- * @param {any} node
- * @param {(entry: any) => void} visit
+ * @param {string} raw
+ * @returns {string}
  */
-function walkAst(node, visit) {
-	if (!node || typeof node !== 'object') return;
-	visit(node);
-	for (const value of Object.values(node)) {
-		if (Array.isArray(value)) {
-			for (const item of value) walkAst(item, visit);
-		} else if (value && typeof value === 'object') {
-			walkAst(value, visit);
-		}
-	}
+function decodeHtmlEntities(raw) {
+	return raw
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/&amp;/g, '&')
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.trim();
 }
 
 /**
- * Inspects a Svelte component source string to determine if it emits a descriptive
- * `<svelte:head><title>` or `<PageTitle title=...>` (rejecting empty or bare generic titles).
- *
- * @param {string} source
- * @returns {{ hasDescriptiveTitle: boolean, detail: string }}
+ * @param {string} head
+ * @returns {string | null}
  */
-function inspectSvelteSourceTitleCoverage(source) {
-	const ast = parse(source, { modern: true });
-	let foundTitle = false;
-	let detail = 'missing <svelte:head><title>, <PageTitle>, or <SeoHead>';
-
-	walkAst(ast.fragment, (node) => {
-		if (foundTitle) return;
-
-		if (node.type === 'Component' && (node.name === 'PageTitle' || node.name === 'SeoHead')) {
-			const titleAttr = (node.attributes || []).find(
-				(/** @type {any} */ attr) => attr.type === 'Attribute' && attr.name === 'title'
-			);
-			if (!titleAttr || titleAttr.value === true) {
-				detail = `<${node.name}> missing title prop`;
-				return;
-			}
-			const chunks = Array.isArray(titleAttr.value) ? titleAttr.value : [titleAttr.value];
-			const textValue = chunks
-				.map((/** @type {any} */ chunk) => {
-					if (chunk.type === 'Text') return chunk.data;
-					if (chunk.type === 'ExpressionTag') {
-						return source.slice(chunk.expression.start, chunk.expression.end);
-					}
-					return '';
-				})
-				.join('')
-				.trim();
-			if (!textValue || textValue === SITE_NAME) {
-				detail = `<${node.name}> has generic or empty title (${textValue || 'empty'})`;
-				return;
-			}
-			foundTitle = true;
-			detail = `${node.name}(${textValue})`;
-			return;
-		}
-
-		if (node.type === 'SvelteHead') {
-			walkAst(node.fragment, (child) => {
-				if (foundTitle) return;
-				if (
-					child.type === 'TitleElement' ||
-					(child.type === 'RegularElement' && child.name === 'title')
-				) {
-					const rawInner = (child.fragment?.nodes || [])
-						.map((/** @type {any} */ n) => {
-							if (n.type === 'Text') return n.data;
-							if (n.type === 'ExpressionTag') {
-								return `{${source.slice(n.expression.start, n.expression.end).trim()}}`;
-							}
-							return '';
-						})
-						.join('')
-						.trim();
-					if (!rawInner || rawInner === SITE_NAME) {
-						detail = `<title> is empty or bare generic (${rawInner || 'empty'})`;
-						return;
-					}
-					foundTitle = true;
-					detail = `<title>${rawInner}</title>`;
-				}
-			});
-		}
-	});
-
-	return { hasDescriptiveTitle: foundTitle, detail };
-}
-
-/**
- * Resolves local `.svelte` imports declared in a route component so thin wrapper
- * routes (e.g. `LegalDocumentShell`, `LearnAuthoringForm`, `DonatePage`, `WebsitePage`)
- * can be verified without allowing root/section layout fallbacks to mask missing route titles.
- *
- * @param {string} svelteFilePath
- * @param {string} source
- * @returns {string[]}
- */
-function resolveLocalSvelteImports(svelteFilePath, source) {
-	const importedPaths = [];
-	const importRegex = /import\s+[\w*{}\s,]+\s+from\s+['"]([^'"]+\.svelte)['"]/g;
-	for (const match of source.matchAll(importRegex)) {
-		const specifier = match[1];
-		let candidate = '';
-		if (specifier.startsWith('#lib/')) {
-			candidate = path.resolve(ROOT_DIR, 'src/lib', specifier.slice(5));
-		} else if (specifier.startsWith('.')) {
-			candidate = path.resolve(path.dirname(svelteFilePath), specifier);
-		}
-		if (
-			candidate &&
-			fs.existsSync(candidate) &&
-			!/\/(?:PageTitle|SeoHead)\.svelte$/.test(candidate.replace(/\\/g, '/'))
-		) {
-			importedPaths.push(candidate);
-		}
-	}
-	return importedPaths;
-}
-
-/**
- * Checks whether a `+page.server.js` unconditionally redirects inside `load`.
- *
- * @param {string} pageSveltePath
- * @returns {boolean}
- */
-function isUnconditionalRedirectRoute(pageSveltePath) {
-	const serverPath = pageSveltePath.replace(/\+page(?:@[^.]*)?\.svelte$/, '+page.server.js');
-	if (!fs.existsSync(serverPath)) return false;
-	const serverSource = fs.readFileSync(serverPath, 'utf8');
-	const loadSection = serverSource.split(/export\s+const\s+actions\b/)[0] || '';
-	const hasLoad = /export\s+const\s+load\s*=/.test(loadSection);
-	const throwsRedirect = /\bredirect\s*\(/.test(loadSection);
-	const returnsPayload = /\breturn\s+\{/.test(loadSection);
-	return hasLoad && throwsRedirect && !returnsPayload;
+function findRenderedHeadTitle(head) {
+	const matches = [...head.matchAll(/<title>([\s\S]*?)<\/title>/g)];
+	const lastMatch = matches.at(-1);
+	if (!lastMatch) return null;
+	return decodeHtmlEntities(lastMatch[1]);
 }
 
 /**
@@ -209,10 +120,478 @@ function isUnconditionalRedirectRoute(pageSveltePath) {
  * @returns {string}
  */
 function extractHeadTitle(head) {
-	const matches = [...head.matchAll(/<title>([\s\S]*?)<\/title>/g)];
-	const lastMatch = matches[matches.length - 1];
-	assert.ok(lastMatch, `Expected at least one <title> in head, got: ${head}`);
-	return lastMatch[1].replace(/<!--[\s\S]*?-->/g, '').trim();
+	const title = findRenderedHeadTitle(head);
+	assert.notEqual(title, null, `Expected at least one <title> in head, got: ${head}`);
+	return /** @type {string} */ (title);
+}
+
+const SAMPLE_GROUP = {
+	id: 'group-tbag',
+	slug: 'tempe-bicycle-action-group',
+	microsite_slug: 'biketempe',
+	name: 'Tempe Bicycle Action Group',
+	tagline: 'Safer streets in Tempe',
+	description: 'Community bicycle advocacy group in Tempe, Arizona.',
+	city: 'Tempe',
+	state_region: 'AZ',
+	country: 'US',
+	is_published: true
+};
+
+function buildSampleMicrositeConfig() {
+	const base = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(SAMPLE_GROUP), {
+		site_title: 'Tempe Bicycle Action Group',
+		theme_mode: 'repo'
+	});
+	const existingPages = Array.isArray(base.site_pages) ? base.site_pages : [];
+	const hasAbout = existingPages.some((entry) => entry.slug === 'about');
+	return {
+		...base,
+		site_pages: hasAbout
+			? existingPages
+			: [
+					...existingPages,
+					{
+						id: 'about-page',
+						slug: 'about',
+						title: 'About',
+						nav_label: 'About',
+						description: 'About our riders and advocacy work.',
+						is_home: false,
+						blocks: []
+					}
+				]
+	};
+}
+
+/**
+ * @param {{ basePath?: string, isHostMounted?: boolean }} [options]
+ */
+function buildSampleMicrosite({ basePath = '/biketempe', isHostMounted = false } = {}) {
+	const siteConfig = buildSampleMicrositeConfig();
+	return {
+		group: SAMPLE_GROUP,
+		micrositeSlug: 'biketempe',
+		isHostMounted,
+		siteConfig,
+		basePath,
+		previewPath: '/biketempe',
+		siteUrl: `https://3fp.org${basePath}`,
+		theme: { dataTheme: '3fp', style: '', palette: {} },
+		capabilities: {},
+		contactLinks: [{ label: 'Instagram', href: 'https://instagram.com/biketempe' }],
+		primaryCta: null,
+		actions: [],
+		stats: [],
+		taxonomy: { audiences: [], disciplines: [], skills: [] },
+		weekSpotlight: { ride: null, volunteer: null, news: null },
+		trust: {},
+		announcementIsActive: false,
+		storyParagraphs: [],
+		assetBuckets: [
+			{
+				slug: 'documents',
+				name: 'Documents',
+				asset_count: 1,
+				link_assets: [{ id: 'l1', title: 'Bike Map', href: 'https://example.org/map' }],
+				file_assets: [],
+				image_assets: []
+			}
+		],
+		photoBucket: { slug: 'photos', name: 'Photos', asset_count: 1, image_assets: [] },
+		newsPosts: [
+			{ id: 'post-1', slug: 'spring-ride', title: 'Spring Ride', published_at: '2026-04-01' }
+		],
+		rides: [],
+		widgetRides: [],
+		volunteerEvents: [],
+		membershipProgram: { enabled: true, cta_label: 'Join' },
+		membershipTiers: [{ id: 'tier-1', name: 'Supporter', price_cents: 0, is_active: true }],
+		membershipFormFields: [],
+		donationEnabled: false,
+		donationUrl: ''
+	};
+}
+
+/**
+ * Builds URL, route params, and realistic page `data` props for any discovered
+ * `+page*.svelte` route so SSR `render()` executes the real route component.
+ *
+ * @param {string} relPath
+ * @returns {{ url: string, params: Record<string, string>, data: Record<string, any>, form: any }}
+ */
+function buildRouteRenderContext(relPath) {
+	const routePattern = relPath
+		.replace(/^src\/routes\/?/, '')
+		.replace(/\+page(?:@[^.]*)?\.svelte$/, '')
+		.replace(/\/+$/, '');
+
+	const resolvedPath = routePattern
+		.replace(/\[siteSlug\]/g, 'biketempe')
+		.replace(/\[pageSlug\]/g, 'about')
+		.replace(/\[reportSlug\]/g, '2026-annual')
+		.replace(/\[code\]/g, 'ABC12345')
+		.replace(/\[slug\]/g, SAMPLE_GROUP.slug);
+
+	const url = resolvedPath ? `https://3fp.org/${resolvedPath}` : 'https://3fp.org/';
+	/** @type {Record<string, string>} */
+	const params = {};
+	if (routePattern.includes('[siteSlug]')) params.siteSlug = 'biketempe';
+	if (routePattern.includes('[pageSlug]')) params.pageSlug = 'about';
+	if (routePattern.includes('[reportSlug]')) params.reportSlug = '2026-annual';
+	if (routePattern.includes('[code]')) params.code = 'ABC12345';
+	if (routePattern.includes('[slug]')) {
+		params.slug = routePattern.startsWith('learn/category/')
+			? 'safety'
+			: routePattern.startsWith('learn/')
+				? 'safe-passing'
+				: routePattern.startsWith('ride/')
+					? 'morning-spin'
+					: routePattern.startsWith('volunteer/') && !routePattern.startsWith('volunteer/groups/')
+						? 'bike-valet'
+						: SAMPLE_GROUP.slug;
+	}
+
+	const site = buildSampleMicrosite({ basePath: '/biketempe', isHostMounted: false });
+	const aboutPage = site.siteConfig.site_pages.find((entry) => entry.slug === 'about') || null;
+
+	/** @type {Record<string, any>} */
+	const data = {
+		isMicrosite: routePattern.startsWith('[siteSlug]'),
+		isHostMounted: false,
+		resolvedMicrositeSlug: null,
+		currentUser: { id: 'user-1', email: 'rider@example.org' },
+		user: { id: 'user-1', email: 'rider@example.org' },
+		profile: { id: 'user-1', full_name: 'Alex Rider', email: 'rider@example.org' },
+		group: SAMPLE_GROUP,
+		groups: [SAMPLE_GROUP],
+		totalGroups: 1,
+		site,
+		siteConfig: site.siteConfig,
+		currentPage: routePattern === '[siteSlug]/[pageSlug]' ? aboutPage : undefined,
+		previewPath: '/biketempe',
+		basePath: '/biketempe',
+		micrositeSlug: 'biketempe',
+		slug: SAMPLE_GROUP.slug,
+		code: 'ABC12345',
+		group_types: [],
+		audience_focuses: [],
+		riding_disciplines: [],
+		skill_levels: [],
+		selected_ids: {
+			group_type_ids: [],
+			audience_focus_ids: [],
+			riding_discipline_ids: [],
+			skill_level_ids: []
+		},
+		filters: {},
+		healthData: {
+			groups: [],
+			totals: { total: 0, healthy: 0, needs_attention: 0, inactive: 0 }
+		},
+		windowDays: 30,
+		ride: {
+			id: 'ride-1',
+			slug: 'morning-spin',
+			title: 'Morning Spin',
+			summary: 'Easy morning spin',
+			activity: {
+				id: 'ride-1',
+				slug: 'morning-spin',
+				title: 'Morning Spin',
+				start_location_name: 'Tempe Beach Park'
+			},
+			rideDetails: {},
+			host_group: SAMPLE_GROUP,
+			occurrences: []
+		},
+		rides: [],
+		event: {
+			id: 'vol-1',
+			slug: 'bike-valet',
+			title: 'Tempe Bike Valet',
+			summary: 'Help park bikes at Tempe Beach Park.',
+			start_time: '2026-05-01T14:00:00Z',
+			end_time: '2026-05-01T18:00:00Z',
+			host_group: SAMPLE_GROUP,
+			shifts: []
+		},
+		events: [],
+		opportunities: [],
+		shifts: [],
+		featuredReport: {
+			sourceCount: safetyReport.sources.length,
+			stepCount: safetyReport.quickGuide.steps.length,
+			templateCount: safetyReport.meta.campaignTemplateCount,
+			quickPdfUrl: safetyReport.meta.quickPdfUrl,
+			posters: []
+		},
+		article: {
+			id: 'art-1',
+			slug: 'safe-passing',
+			title: 'Safe Passing Guide',
+			summary: 'How three-foot passing laws protect riders.',
+			body_markdown: '## Safe Passing\n\nGive at least three feet when overtaking.',
+			html: '<h2 id="safe-passing">Safe Passing</h2><p>Give at least three feet when overtaking.</p>',
+			headings: [{ id: 'safe-passing', text: 'Safe Passing', depth: 2 }],
+			key_takeaways: [],
+			category_name: 'Safety',
+			category_slug: 'safety',
+			revisions: [],
+			comments: [],
+			assets: []
+		},
+		relatedArticles: [],
+		articles: [],
+		categories: [{ slug: 'safety', name: 'Safety', description: 'Safety guides' }],
+		category: { slug: 'safety', name: 'Safety', description: 'Safety guides' },
+		subcategories: [],
+		posts: [],
+		selectedPost: null,
+		selectedSlug: '',
+		initialValues: {},
+		buckets: [{ slug: 'photos', label: 'Photos', asset_count: 0, assets: [] }],
+		active_bucket: 'photos',
+		settings: null,
+		accounts: [],
+		entries: [],
+		budgets: [],
+		feed_items: [],
+		connections: [],
+		reconciliations: [],
+		public_reports: [],
+		report:
+			routePattern === 'learn/safer-cycling-better-messages'
+				? safetyReport
+				: routePattern === 'groups/[slug]/reports/[reportSlug]'
+					? {
+							slug: '2026-annual',
+							title: '2026 Annual Report',
+							period_label: 'FY 2026',
+							summary: 'Annual financial summary',
+							lines: [],
+							totals: {}
+						}
+					: null,
+		fiscalYearStartMonth: 1,
+		selectedBudgetYear: 2026,
+		campaigns: [],
+		domains: [],
+		subscribers: [],
+		templates: [],
+		welcomeFailures: [],
+		senderIdentity: null,
+		initial_view: 'members',
+		program_data: {
+			group: SAMPLE_GROUP,
+			program: { enabled: true },
+			tiers: [{ id: 't1', name: 'Member', is_active: true }],
+			form_fields: []
+		},
+		current_membership: null,
+		current_user_profile: null,
+		members: [],
+		applications: [],
+		owners: [],
+		sponsorship_requests: [],
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'user-1',
+		products: [],
+		orders: [],
+		order: { id: 'ord-1', order_number: '1001', status: 'paid', items: [], total_cents: 2500 },
+		cart: [],
+		recipient: { name: '3 Feet Please', slug: '3-feet-please', type: 'organization' },
+		conversations: [],
+		messages: []
+	};
+
+	return { url, params, data, form: null };
+}
+
+/**
+ * Renders a Svelte route module via `svelte/server` `render()` (without layout
+ * wrappers) and verifies that it actually emits a non-empty descriptive `<title>`.
+ *
+ * @param {import('vite').ViteDevServer} vite
+ * @param {(component: any, options?: Record<string, any>) => { head: string, body: string }} renderFn
+ * @param {string} moduleId
+ * @param {{ url: string, params?: Record<string, string>, data?: Record<string, any>, form?: any }} context
+ * @returns {Promise<{ ok: boolean, title: string, reason: string }>}
+ */
+async function verifyRenderedRouteTitle(vite, renderFn, moduleId, context) {
+	setMockPage(context.url, context.params ?? {});
+	const mod = await vite.ssrLoadModule(moduleId);
+	const rendered = renderFn(mod.default, {
+		props: {
+			data: context.data ?? {},
+			form: context.form ?? null
+		}
+	});
+	const title = findRenderedHeadTitle(rendered.head);
+	if (title === null) {
+		return {
+			ok: false,
+			title: '',
+			reason: 'missing rendered <title> in SSR head'
+		};
+	}
+	if (!title || title.toLowerCase() === SITE_NAME.toLowerCase()) {
+		return {
+			ok: false,
+			title,
+			reason: `rendered generic or empty <title> (${JSON.stringify(title)})`
+		};
+	}
+	return {
+		ok: true,
+		title,
+		reason: ''
+	};
+}
+
+/**
+ * Minimal Supabase stub for exercising `/src/routes/[siteSlug]/+layout.server.js`
+ * end-to-end with `/src/routes/[siteSlug]/+layout.svelte` SSR rendering.
+ */
+function createMicrositeLayoutSupabaseStub() {
+	return {
+		from(/** @type {string} */ table) {
+			/** @type {Record<string, any>} */
+			const state = { head: false };
+			const execute = async () => {
+				if (table === 'groups') {
+					return { data: [SAMPLE_GROUP], error: null };
+				}
+				if (table === 'group_site_configs') {
+					return { data: buildSampleMicrositeConfig(), error: null };
+				}
+				if (table === 'group_members') {
+					return { data: null, count: 1, error: null };
+				}
+				if (table === 'group_asset_buckets') {
+					return {
+						data: [
+							{
+								id: 'bucket-docs',
+								group_id: SAMPLE_GROUP.id,
+								slug: 'documents',
+								name: 'Documents',
+								is_public: true,
+								sort_order: 1
+							}
+						],
+						error: null
+					};
+				}
+				if (table === 'group_assets') {
+					return {
+						data: [
+							{
+								id: 'asset-1',
+								group_id: SAMPLE_GROUP.id,
+								bucket_id: 'documents',
+								asset_kind: 'link',
+								title: 'Tempe Bike Map',
+								external_url: 'https://example.org/tempe-bike-map',
+								metadata: { bucket: 'documents' },
+								sort_order: 1
+							}
+						],
+						error: null
+					};
+				}
+				if (table === 'group_news_posts') {
+					return {
+						data: [
+							{
+								id: 'news-1',
+								group_id: SAMPLE_GROUP.id,
+								slug: 'spring-ride',
+								title: 'Spring Ride',
+								summary: 'Join us this weekend.',
+								published_at: '2026-04-01T12:00:00Z'
+							}
+						],
+						error: null
+					};
+				}
+				if (table === 'donation_accounts') {
+					return { data: null, error: null };
+				}
+				return { data: state.head ? null : [], count: 0, error: null };
+			};
+
+			const builder = {
+				select(/** @type {any} */ _cols, /** @type {any} */ opts) {
+					state.head = Boolean(opts?.head);
+					return builder;
+				},
+				or() {
+					return builder;
+				},
+				eq() {
+					return builder;
+				},
+				in() {
+					return builder;
+				},
+				not() {
+					return builder;
+				},
+				order() {
+					return builder;
+				},
+				limit() {
+					return builder;
+				},
+				maybeSingle() {
+					return execute().then((res) => ({
+						data: Array.isArray(res.data) ? (res.data[0] ?? null) : res.data,
+						error: res.error
+					}));
+				},
+				then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+					return execute().then(onFulfilled, onRejected);
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+function createMicrositeLayoutFetchStub() {
+	return async (/** @type {any} */ input) => {
+		const url = String(input);
+		if (url.includes('/membership/program')) {
+			return new Response(
+				JSON.stringify({
+					data: {
+						program: { id: 'prog-tbag', enabled: true, cta_label: 'Join' },
+						tiers: [{ id: 'tier-free', name: 'Supporter', price_cents: 0 }],
+						form_fields: []
+					}
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}
+		return new Response(JSON.stringify({ data: [] }), {
+			status: 200,
+			headers: { 'content-type': 'application/json' }
+		});
+	};
+}
+
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+
+/**
+ * @param {{ skip: (msg?: string) => void }} t
+ */
+async function getSharedBrowserOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
+	sharedBrowser = await launchChromiumOrSkip(t);
+	return sharedBrowser;
 }
 
 /** @type {{ vite: import('vite').ViteDevServer, server: import('node:http').Server, baseUrl: string, cacheDir: string } | null} */
@@ -225,12 +604,53 @@ function requireHarness() {
 	return harness;
 }
 
+function findCachedPlaywrightShells() {
+	const cacheDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH,
+		path.join(os.homedir(), '.cache/ms-playwright')
+	].filter(Boolean);
+	/** @type {string[]} */
+	const paths = [];
+	for (const baseDir of cacheDirs) {
+		if (!baseDir || !fs.existsSync(baseDir)) continue;
+		try {
+			const entries = fs.readdirSync(baseDir).sort().reverse();
+			for (const entry of entries) {
+				if (entry.startsWith('chromium_headless_shell-')) {
+					paths.push(
+						path.join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell')
+					);
+				} else if (entry.startsWith('chromium-')) {
+					paths.push(path.join(baseDir, entry, 'chrome-linux64/chrome'));
+					paths.push(path.join(baseDir, entry, 'chrome-linux/chrome'));
+				}
+			}
+		} catch {
+			// Ignore unreadable cache dirs and fall through to system browsers.
+		}
+	}
+	return paths;
+}
+
+/**
+ * @param {{ skip: (msg?: string) => void }} t
+ */
 async function launchChromiumOrSkip(t) {
-	const launchArgs = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+	const launchArgs = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage',
+		'--disable-extensions',
+		'--disable-background-networking',
+		'--disable-webgl',
+		'--disable-webgl2'
+	];
 	try {
 		return await chromium.launch({ headless: true, args: launchArgs });
 	} catch {
 		const candidates = [
+			...findCachedPlaywrightShells(),
 			'/usr/bin/google-chrome',
 			'/usr/bin/google-chrome-stable',
 			'/usr/bin/chromium',
@@ -288,6 +708,13 @@ before(async () => {
 					subscribe();
 					return null;
 				},
+				get status() {
+					if (globalThis.__ROUTE_TITLE_TEST_PAGE__) {
+						return globalThis.__ROUTE_TITLE_TEST_PAGE__.status;
+					}
+					subscribe();
+					return 200;
+				},
 				state: {}
 			};
 			export const navigating = { to: null, from: null, type: null };
@@ -305,6 +732,12 @@ before(async () => {
 		'$app/forms': `
 			export const enhance = () => ({ destroy() {} });
 			export const applyAction = async () => {};
+			export const deserialize = () => ({});
+		`,
+		'$app/paths': `
+			export const base = '';
+			export const assets = '';
+			export const resolveRoute = (id) => id;
 		`,
 		'$app/env': `
 			export const browser = typeof window !== 'undefined';
@@ -315,6 +748,7 @@ before(async () => {
 			export const browser = typeof window !== 'undefined';
 			export const dev = false;
 			export const building = false;
+			export const version = 'test';
 		`,
 		'$app/env/public': `
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
@@ -327,7 +761,7 @@ before(async () => {
 		'$app/env/private': `
 			export const TURNSTILE_ENABLED = '';
 			export const TURNSTILE_SECRET_KEY = '';
-			export const SUPABASE_SERVICE_ROLE_KEY = 'service-role';
+			export const SUPABASE_SERVICE_ROLE_KEY = '';
 			export const STRIPE_SECRET_KEY = '';
 			export const STRIPE_WEBHOOK_SECRET = '';
 		`,
@@ -346,6 +780,59 @@ before(async () => {
 			export const PUBLIC_SUPABASE_ANON_KEY = 'anon';
 			export const PUBLIC_TURNSTILE_SITE_KEY = '';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+		`,
+		'virtual:regression-delegated-title.svelte': `
+			<script>
+				import PageTitle from '#lib/components/ui/PageTitle.svelte';
+			</script>
+
+			<PageTitle title="Delegated Banner" />
+			<section>Delegated wrapper content</section>
+		`,
+		'virtual:regression-unused-title-import.svelte': `
+			<script>
+				import PageTitle from '#lib/components/ui/PageTitle.svelte';
+				import DelegatedTitle from 'virtual:regression-delegated-title.svelte';
+
+				const unusedTitleImports = [PageTitle, DelegatedTitle];
+			</script>
+
+			<div data-unused-count={unusedTitleImports.length}>
+				Route imports titled components without rendering them
+			</div>
+		`,
+		'virtual:regression-unrendered-branch-title.svelte': `
+			<script>
+				import PageTitle from '#lib/components/ui/PageTitle.svelte';
+
+				const shouldRenderTitle = false;
+			</script>
+
+			{#if shouldRenderTitle}
+				<PageTitle title="Unrendered Conditional Title" />
+			{/if}
+			<div>Route conditionally skips rendering its title</div>
+		`,
+		'virtual:regression-empty-page-title.svelte': `
+			<script>
+				import PageTitle from '#lib/components/ui/PageTitle.svelte';
+			</script>
+
+			<PageTitle title="" />
+			<div>Route renders empty PageTitle prop</div>
+		`,
+		'virtual:regression-bare-site-title.svelte': `
+			<svelte:head>
+				<title>3 Feet Please</title>
+			</svelte:head>
+			<div>Route renders bare site name only</div>
+		`,
+		'virtual:regression-rendered-delegated-title.svelte': `
+			<script>
+				import DelegatedTitle from 'virtual:regression-delegated-title.svelte';
+			</script>
+
+			<DelegatedTitle />
 		`,
 		'virtual:title-studio-layout.svelte': `
 			<script>
@@ -386,13 +873,13 @@ before(async () => {
 				import { page } from '$app/state';
 				import { resolveMicrositeBasePath } from '#lib/microsites/host';
 
-				const { group, children } = $props();
+				const { group, isHostMounted = false, children } = $props();
 				const micrositeBasePath = $derived(
 					resolveMicrositeBasePath({
 						pathname: page.url.pathname,
-						hostname: '3fp.org',
 						siteSlug: page.params?.siteSlug || '',
-						group
+						group,
+						isHostMounted
 					})
 				);
 				const micrositeSection = $derived.by(() => {
@@ -516,49 +1003,90 @@ before(async () => {
 	};
 
 	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-route-titles-vite-'));
+	const clientCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-route-titles-client-'));
+	const virtualPlugin = {
+		name: 'virtual-title-nav-modules',
+		resolveId(/** @type {string} */ id) {
+			if (id in virtualModules) return `\0${id}`;
+			return null;
+		},
+		load(/** @type {string} */ id) {
+			if (!id.startsWith('\0')) return null;
+			const key = id.slice(1);
+			return virtualModules[key] ?? null;
+		}
+	};
+
+	let clientBundleCode = '';
+	try {
+		const clientBuildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(ROOT_DIR, 'src/lib')
+				}
+			},
+			plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() })],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:title-nav-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'harness.js',
+						assetFileNames: 'harness.[ext]'
+					}
+				}
+			}
+		});
+		const outputs = Array.isArray(clientBuildResult)
+			? clientBuildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in clientBuildResult
+				? clientBuildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk' && item.fileName === 'harness.js');
+		clientBundleCode = jsChunk && 'code' in jsChunk ? jsChunk.code : '';
+	} finally {
+		fs.rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+
 	const vite = await createViteServer({
 		root: ROOT_DIR,
 		cacheDir,
 		configFile: false,
 		appType: 'custom',
 		logLevel: 'error',
+		optimizeDeps: {
+			noDiscovery: true
+		},
 		resolve: {
 			alias: {
 				'#lib': path.resolve(ROOT_DIR, 'src/lib')
 			}
-		},
-		optimizeDeps: {
-			entries: ['src/lib/components/ui/PageTitle.svelte']
 		},
 		ssr: {
 			resolve: {
 				conditions: ['svelte']
 			}
 		},
-		plugins: [
-			{
-				name: 'virtual-title-nav-modules',
-				resolveId(id) {
-					if (id in virtualModules) return `\0${id}`;
-					return null;
-				},
-				load(id) {
-					if (!id.startsWith('\0')) return null;
-					const key = id.slice(1);
-					return virtualModules[key] ?? null;
-				}
-			},
-			svelte({ preprocess: vitePreprocess() }),
-			tailwindcss()
-		],
-		server: { middlewareMode: true, hmr: false, ws: false }
+		plugins: [virtualPlugin, svelte({ preprocess: vitePreprocess() })],
+		server: { middlewareMode: true, hmr: false, ws: false, watch: null }
 	});
 
-	const server = http.createServer(async (req, res) => {
-		try {
-			const url = new URL(req.url || '/', 'http://127.0.0.1');
-			if (url.pathname === '/__test/title-nav') {
-				const rawHtml = `<!doctype html>
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url || '/', 'http://127.0.0.1');
+		if (url.pathname === '/harness.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(clientBundleCode);
+			return;
+		}
+		if (url.pathname === '/__test/title-nav') {
+			const rawHtml = `<!doctype html>
 <html lang="en">
 <head>
 	<meta charset="utf-8" />
@@ -567,18 +1095,15 @@ before(async () => {
 </head>
 <body>
 	<div id="app"></div>
-	<script type="module" src="/@id/__x00__virtual:title-nav-entry"></script>
+	<script type="module" src="/harness.js"></script>
 </body>
 </html>`;
-				res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-				res.end(rawHtml);
-				return;
-			}
-			vite.middlewares(req, res);
-		} catch (err) {
-			res.writeHead(500);
-			res.end(String(err?.stack || err));
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(rawHtml);
+			return;
 		}
+		res.writeHead(404);
+		res.end('Not found');
 	});
 
 	await new Promise((resolvePromise) =>
@@ -589,6 +1114,10 @@ before(async () => {
 });
 
 after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close().catch(() => {});
+		sharedBrowser = null;
+	}
 	const activeHarness = harness;
 	if (!activeHarness) return;
 	await new Promise((resolvePromise) =>
@@ -599,769 +1128,18 @@ after(async () => {
 	harness = null;
 });
 
-test('automated route title guard verifies all 70 rendered page routes supply descriptive titles and preserves 307 redirects', async () => {
-	const pageFiles = listFilesRecursive(ROUTES_DIR)
-		.filter((filePath) => /\+page(?:@[^.]*)?\.svelte$/.test(filePath))
-		.sort();
-
-	const redirectRoutes = [];
-	const renderedRoutes = [];
-	const untitledRoutes = [];
-
-	for (const pageFile of pageFiles) {
-		const relPath = path.relative(ROOT_DIR, pageFile).replace(/\\/g, '/');
-		if (isUnconditionalRedirectRoute(pageFile)) {
-			redirectRoutes.push(relPath);
-			continue;
-		}
-
-		renderedRoutes.push(relPath);
-		const source = fs.readFileSync(pageFile, 'utf8');
-		const directCheck = inspectSvelteSourceTitleCoverage(source);
-		if (directCheck.hasDescriptiveTitle) continue;
-
-		const importedSvelteFiles = resolveLocalSvelteImports(pageFile, source);
-		const delegatedCheck = importedSvelteFiles
-			.map((importedPath) =>
-				inspectSvelteSourceTitleCoverage(fs.readFileSync(importedPath, 'utf8'))
-			)
-			.find((result) => result.hasDescriptiveTitle);
-
-		if (!delegatedCheck) {
-			untitledRoutes.push(`${relPath} (${directCheck.detail})`);
-		}
-	}
-
-	assert.deepEqual(
-		redirectRoutes,
-		[
-			'src/routes/groups/[slug]/manage/edit/+page.svelte',
-			'src/routes/groups/[slug]/manage/site/+page.svelte'
-		],
-		'expected only manage/edit and manage/site to be pure server redirect page routes'
-	);
-	assert.equal(renderedRoutes.length, 70, 'expected all 70 non-redirect page routes');
-	assert.deepEqual(
-		untitledRoutes,
-		[],
-		`Every rendered non-redirect route must define a descriptive title:\n${untitledRoutes.join('\n')}`
-	);
-
-	// Verify the guard catches missing or generic titles if a regression is introduced.
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<h1>Untitled Page</h1>').hasDescriptiveTitle,
-		false
-	);
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<svelte:head><title>3 Feet Please</title></svelte:head>')
-			.hasDescriptiveTitle,
-		false
-	);
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<svelte:head><title></title></svelte:head>')
-			.hasDescriptiveTitle,
-		false
-	);
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<PageTitle title="" />').hasDescriptiveTitle,
-		false
-	);
-	assert.equal(inspectSvelteSourceTitleCoverage('<SeoHead title="" />').hasDescriptiveTitle, false);
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<PageTitle title="Groups" />').hasDescriptiveTitle,
-		true
-	);
-	assert.equal(
-		inspectSvelteSourceTitleCoverage('<SeoHead title={`${seoTitle} | 3 Feet Please`} />')
-			.hasDescriptiveTitle,
-		true
-	);
-
-	// Verify HTTP 307 redirects in manage/edit and manage/site remain unchanged.
-	const activeHarness = requireHarness();
-	const manageEditServer = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/edit/+page.server.js'
-	);
-	const manageSiteServer = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/site/+page.server.js'
-	);
-
-	let editRedirect = null;
-	try {
-		await manageEditServer.load({
-			params: { slug: 'tempe-bicycle-action-group' },
-			url: new URL('https://3fp.org/groups/tempe-bicycle-action-group/manage/edit')
-		});
-	} catch (err) {
-		editRedirect = err;
-	}
-	assert.equal(isRedirect(editRedirect), true);
-	assert.equal(editRedirect.status, 307);
-	assert.equal(editRedirect.location, '/groups/tempe-bicycle-action-group/manage/presence');
-
-	let siteRedirect = null;
-	try {
-		await manageSiteServer.load({
-			params: { slug: 'tempe-bicycle-action-group' },
-			url: new URL('https://3fp.org/groups/tempe-bicycle-action-group/manage/site')
-		});
-	} catch (err) {
-		siteRedirect = err;
-	}
-	assert.equal(isRedirect(siteRedirect), true);
-	assert.equal(siteRedirect.status, 307);
-	assert.equal(
-		siteRedirect.location,
-		'/groups/tempe-bicycle-action-group/manage/presence?view=builder'
-	);
-});
-
-test('centralized SEO title and microsite basePath helpers format topics first and preserve custom domains', () => {
-	assert.equal(formatPageTitle('Groups'), 'Groups · 3 Feet Please');
-	assert.equal(formatPageTitle('Auth Confirmation'), 'Auth Confirmation · 3 Feet Please');
-	assert.equal(formatPageTitle('3 Feet Please'), '3 Feet Please');
-	assert.equal(formatPageTitle(''), '3 Feet Please');
-
-	assert.equal(
-		formatGroupSubpageTitle('Membership', 'Tempe Bicycle Action Group'),
-		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
-	);
-	assert.equal(formatGroupSubpageTitle('Shared Assets', ''), 'Shared Assets | 3 Feet Please');
-
-	assert.equal(
-		formatStudioTitle('Updates Studio', 'Tempe Bicycle Action Group'),
-		'Updates Studio | Tempe Bicycle Action Group'
-	);
-	assert.equal(
-		resolvePageTitle({
-			title: 'Membership',
-			context: 'Tempe Bicycle Action Group',
-			separator: ' · ',
-			suffix: ' | 3 Feet Please'
-		}),
-		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
-	);
-
-	assert.equal(
-		resolveGroupManageStudioLabel('/groups/tempe-bicycle-action-group/manage'),
-		'Overview'
-	);
-	assert.equal(
-		resolveGroupManageStudioLabel('/groups/tempe-bicycle-action-group/manage/news'),
-		'Updates'
-	);
-	assert.equal(
-		resolveGroupManageSectionTitle(
-			'/groups/tempe-bicycle-action-group/manage/assets',
-			'Tempe Bicycle Action Group'
-		),
-		'Assets | Tempe Bicycle Action Group'
-	);
-
-	assert.equal(resolveAppShellFallbackTitle('/'), '3 Feet Please');
-	assert.equal(resolveAppShellFallbackTitle('/groups'), 'Groups · 3 Feet Please');
-	assert.equal(resolveAppShellFallbackTitle('/ride'), 'Ride · 3 Feet Please');
-	assert.equal(resolveAppShellFallbackTitle('/auth/confirm'), 'Auth Confirmation · 3 Feet Please');
-	assert.equal(
-		resolveAppShellFallbackTitle('/groups/tempe-bicycle-action-group/manage/social'),
-		'Social Media · 3 Feet Please'
-	);
-
-	const tbagGroup = {
-		slug: 'tempe-bicycle-action-group',
-		microsite_slug: 'biketempe',
-		name: 'Tempe Bicycle Action Group'
-	};
-
-	assert.equal(isDedicatedMicrositeHostname('3fp.org'), false);
-	assert.equal(isDedicatedMicrositeHostname('localhost'), false);
-	assert.equal(isDedicatedMicrositeHostname('biketempe.3fp.bike'), true);
-	assert.equal(isDedicatedMicrositeHostname('biketempe.localhost'), true);
-	assert.equal(isDedicatedMicrositeHostname('biketempe.org'), true);
-	assert.equal(isDedicatedMicrositeHostname('www.biketempe.org'), true);
-
-	assert.equal(
-		resolveMicrositeBasePath({
-			pathname: '/biketempe/assets',
-			hostname: '3fp.org',
-			siteSlug: 'biketempe',
-			group: tbagGroup
-		}),
-		'/biketempe'
-	);
-	assert.equal(
-		resolveMicrositeBasePath({
-			pathname: '/tempe-bicycle-action-group/assets',
-			hostname: '3fp.org',
-			siteSlug: 'tempe-bicycle-action-group',
-			group: tbagGroup
-		}),
-		'/tempe-bicycle-action-group'
-	);
-	assert.equal(
-		resolveMicrositeBasePath({
-			pathname: '/assets',
-			hostname: 'biketempe.3fp.bike',
-			siteSlug: 'biketempe',
-			group: tbagGroup
-		}),
-		''
-	);
-	assert.equal(
-		resolveMicrositeBasePath({
-			pathname: '/assets',
-			hostname: 'biketempe.localhost',
-			siteSlug: 'biketempe',
-			group: tbagGroup
-		}),
-		''
-	);
-	assert.equal(
-		resolveMicrositeBasePath({
-			pathname: '/assets',
-			hostname: 'biketempe.org',
-			siteSlug: 'biketempe',
-			group: tbagGroup
-		}),
-		''
-	);
-});
-
-test('SSR render() emits descriptive <title> elements on PageTitle, /groups, /auth/confirm, public group subpages, and all management studios', async () => {
-	const activeHarness = requireHarness();
-	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
-	const { default: PageTitle } = await activeHarness.vite.ssrLoadModule(
-		'/src/lib/components/ui/PageTitle.svelte'
-	);
-	const { default: GroupsPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/+page.svelte'
-	);
-	const { default: AuthConfirmPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/auth/confirm/+page.svelte'
-	);
-	const { default: GroupMembershipPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/membership/+page.svelte'
-	);
-	const { default: GroupAssetsPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/assets/+page.svelte'
-	);
-	const { default: GroupSocialPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/social/+page.svelte'
-	);
-	const { default: ManageOverviewPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/+page.svelte'
-	);
-	const { default: ManageMembershipPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/membership/+page.svelte'
-	);
-	const { default: ManageNewsPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/news/+page.svelte'
-	);
-	const { default: ManageAssetsPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/assets/+page.svelte'
-	);
-	const { default: ManageSocialPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/social/+page.svelte'
-	);
-
-	const group = {
-		id: 'group-tbag',
-		slug: 'tempe-bicycle-action-group',
-		microsite_slug: 'biketempe',
-		name: 'Tempe Bicycle Action Group',
-		city: 'Tempe',
-		state_region: 'AZ',
-		country: 'US'
-	};
-
-	const customPageTitle = render(PageTitle, {
-		props: {
-			title: 'Groups',
-			description: 'Cycling groups directory.'
-		}
-	});
-	assert.equal(extractHeadTitle(customPageTitle.head), 'Groups · 3 Feet Please');
-	assert.match(
-		customPageTitle.head,
-		/<meta\s+name="description"\s+content="Cycling groups directory\."\s*\/?>/
-	);
-
-	setMockPage('https://3fp.org/groups');
-	const groupsRender = render(GroupsPage, {
-		props: {
-			data: {
-				groups: [],
-				totalGroups: 12,
-				group_types: [],
-				audience_focuses: [],
-				riding_disciplines: [],
-				skill_levels: [],
-				filters: {}
-			}
-		}
-	});
-	assert.equal(extractHeadTitle(groupsRender.head), 'Groups · 3 Feet Please');
-
-	setMockPage('https://3fp.org/auth/confirm');
-	const authConfirmRender = render(AuthConfirmPage, {
-		props: { data: {} }
-	});
-	assert.equal(extractHeadTitle(authConfirmRender.head), 'Auth Confirmation · 3 Feet Please');
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/membership', {
-		slug: group.slug
-	});
-	const groupMembershipRender = render(GroupMembershipPage, {
-		props: {
-			data: {
-				group,
-				program_data: { group, program: { enabled: false }, tiers: [], form_fields: [] },
-				current_membership: null,
-				current_user_profile: null
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(groupMembershipRender.head),
-		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/assets', { slug: group.slug });
-	const groupAssetsRender = render(GroupAssetsPage, {
-		props: {
-			data: {
-				group,
-				buckets: [{ slug: 'photos', label: 'Photos', asset_count: 0, assets: [] }],
-				active_bucket: 'photos',
-				can_edit: false
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(groupAssetsRender.head),
-		'Shared Assets · Tempe Bicycle Action Group | 3 Feet Please'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/social', { slug: group.slug });
-	const groupSocialRender = render(GroupSocialPage, {
-		props: {
-			data: {
-				group,
-				can_manage_social: false,
-				is_claimed: true,
-				session_user_id: null
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(groupSocialRender.head),
-		'Social Media Manager · Tempe Bicycle Action Group | 3 Feet Please'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage', { slug: group.slug });
-	const manageOverviewRender = render(ManageOverviewPage, {
-		props: { data: { group, sponsorship_requests: [], can_manage_social: true } }
-	});
-	assert.equal(
-		extractHeadTitle(manageOverviewRender.head),
-		'Overview | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership', {
-		slug: group.slug
-	});
-	const manageMembershipDefaultRender = render(ManageMembershipPage, {
-		props: {
-			data: {
-				slug: group.slug,
-				group,
-				initial_view: 'members',
-				program_data: { group, program: { enabled: true }, tiers: [{ id: 't1', is_active: true }] },
-				members: [],
-				applications: []
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(manageMembershipDefaultRender.head),
-		'Membership Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership?view=program', {
-		slug: group.slug
-	});
-	const manageMembershipProgramRender = render(ManageMembershipPage, {
-		props: {
-			data: {
-				slug: group.slug,
-				group,
-				initial_view: 'program',
-				program_data: { group, program: { enabled: true }, tiers: [] },
-				members: [],
-				applications: []
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(manageMembershipProgramRender.head),
-		'Program and Tiers · Membership Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/news', {
-		slug: group.slug
-	});
-	const manageNewsRender = render(ManageNewsPage, {
-		props: {
-			data: { group, posts: [], initialValues: {}, selectedSlug: '', selectedPost: null },
-			form: null
-		}
-	});
-	assert.equal(
-		extractHeadTitle(manageNewsRender.head),
-		'Updates Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/assets', {
-		slug: group.slug
-	});
-	const manageAssetsRender = render(ManageAssetsPage, {
-		props: { data: { group, buckets: [] }, form: null }
-	});
-	assert.equal(
-		extractHeadTitle(manageAssetsRender.head),
-		'Assets Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/social', {
-		slug: group.slug
-	});
-	const manageSocialRender = render(ManageSocialPage, {
-		props: {
-			data: { group, can_manage_social: true, is_claimed: true, session_user_id: 'u1' }
-		}
-	});
-	assert.equal(
-		extractHeadTitle(manageSocialRender.head),
-		'Social Media Studio | Tempe Bicycle Action Group'
-	);
-});
-
-test('layout head fallbacks provide section defaults while yielding to presence, email, and accounting ?tab=banking child titles', async () => {
-	const activeHarness = requireHarness();
-	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
-	const { createRawSnippet } = await activeHarness.vite.ssrLoadModule('svelte');
-	const { default: RootLayout } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/+layout.svelte'
-	);
-	const { default: ManageLayout } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/+layout.svelte'
-	);
-	const { default: ManagePresencePage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/presence/+page.svelte'
-	);
-	const { default: ManageEmailPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/email/+page.svelte'
-	);
-	const { default: ManageAccountingPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/groups/[slug]/manage/accounting/+page.svelte'
-	);
-
-	const group = {
-		id: 'group-tbag',
-		slug: 'tempe-bicycle-action-group',
-		microsite_slug: 'biketempe',
-		name: 'Tempe Bicycle Action Group',
-		city: 'Tempe',
-		state_region: 'AZ',
-		country: 'US'
-	};
-
-	const untitledChild = createRawSnippet(() => ({
-		render: () => '<div>Untitled page body</div>'
-	}));
-
-	// RootLayout provides route-aware fallback when child omits <title>
-	setMockPage('https://3fp.org/groups');
-	const rootFallbackRender = render(RootLayout, {
-		props: {
-			data: { isMicrosite: false },
-			children: untitledChild
-		}
-	});
-	assert.equal(extractHeadTitle(rootFallbackRender.head), 'Groups · 3 Feet Please');
-
-	// ManageLayout provides studio section fallback when a studio omits <title>
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership', {
-		slug: group.slug
-	});
-	const manageFallbackOnly = render(ManageLayout, {
-		props: {
-			data: { group, sponsorship_requests: [], can_manage_social: true },
-			children: untitledChild
-		}
-	});
-	assert.equal(
-		extractHeadTitle(manageFallbackOnly.head),
-		'Membership | Tempe Bicycle Action Group'
-	);
-	assert.match(
-		manageFallbackOnly.head,
-		/<meta\s+name="robots"\s+content="noindex,nofollow"\s*\/?>/
-	);
-
-	// Preserved studios: presence, email, and accounting (?tab=banking)
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/presence', {
-		slug: group.slug
-	});
-	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), {});
-	const presenceRender = render(ManagePresencePage, {
-		props: {
-			data: {
-				group,
-				siteConfig,
-				previewPath: '/biketempe',
-				domains: [],
-				group_types: [],
-				audience_focuses: [],
-				riding_disciplines: [],
-				skill_levels: [],
-				selected_ids: {
-					group_type_ids: [],
-					audience_focus_ids: [],
-					riding_discipline_ids: [],
-					skill_level_ids: []
-				},
-				owners: [],
-				connected_instagram: null,
-				instagram_posts: []
-			},
-			form: null
-		}
-	});
-	assert.equal(
-		extractHeadTitle(presenceRender.head),
-		'Public Presence Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/email', {
-		slug: group.slug
-	});
-	const emailRender = render(ManageEmailPage, {
-		props: {
-			data: {
-				group,
-				campaigns: [],
-				domains: [],
-				subscribers: [],
-				templates: [],
-				welcomeFailures: [],
-				senderIdentity: null
-			}
-		}
-	});
-	assert.equal(
-		extractHeadTitle(emailRender.head),
-		'Newsletter Studio | Tempe Bicycle Action Group'
-	);
-
-	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/accounting?tab=banking', {
-		slug: group.slug
-	});
-	const accountingData = {
-		group,
-		accounts: [],
-		entries: [],
-		budgets: [],
-		reports: [],
-		bankConnections: [],
-		bankTransactions: [],
-		stripeConnection: null,
-		fiscalYearStartMonth: 1,
-		selectedBudgetYear: 2026
-	};
-	const accountingBankingRender = render(ManageAccountingPage, {
-		props: {
-			data: accountingData,
-			form: null
-		}
-	});
-	assert.equal(
-		extractHeadTitle(accountingBankingRender.head),
-		'Bank Feeds | Tempe Bicycle Action Group'
-	);
-
-	// Full nested RootLayout -> ManageLayout -> ManageAccountingPage (?tab=banking) yields child title
-	const { default: NestedManageAccountingSSR } = await activeHarness.vite.ssrLoadModule(
-		'virtual:nested-manage-accounting-ssr.svelte'
-	);
-	const nestedAccountingRender = render(NestedManageAccountingSSR, {
-		props: {
-			rootData: { isMicrosite: false },
-			manageData: { group, sponsorship_requests: [], can_manage_social: true },
-			accountingData
-		}
-	});
-	assert.equal(
-		extractHeadTitle(nestedAccountingRender.head),
-		'Bank Feeds | Tempe Bicycle Action Group'
-	);
-	assert.equal(
-		[...nestedAccountingRender.head.matchAll(/<title>/g)].length,
-		1,
-		'SSR head should emit a single resolved <title> element'
-	);
-});
-
-test('microsite /assets emits Resources in <title>, og:title, twitter:title, and WebPage.name on both /${micrositeSlug}/assets and /${group.slug}/assets while preserving subdomains and custom domains', async () => {
-	const activeHarness = requireHarness();
-	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
-	const { createRawSnippet } = await activeHarness.vite.ssrLoadModule('svelte');
-	const { default: MicrositeLayout } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/[siteSlug]/+layout.svelte'
-	);
-	const { default: MicrositeAssetsPage } = await activeHarness.vite.ssrLoadModule(
-		'/src/routes/[siteSlug]/assets/+page.svelte'
-	);
-
-	const group = {
-		id: 'group-tbag',
-		slug: 'tempe-bicycle-action-group',
-		microsite_slug: 'biketempe',
-		name: 'Tempe Bicycle Action Group',
-		city: 'Tempe',
-		state_region: 'AZ'
-	};
-	const siteConfig = mergeGroupSiteConfig(buildDefaultGroupSiteConfig(group), {
-		site_title: 'Tempe Bicycle Action Group'
-	});
-	const assetBuckets = [
-		{
-			slug: 'documents',
-			name: 'Documents',
-			asset_count: 1,
-			link_assets: [{ id: 'l1', title: 'Bike Map', href: 'https://example.org/map' }],
-			file_assets: [],
-			image_assets: []
-		}
-	];
-
-	function buildSiteFixture(basePath) {
-		return {
-			group,
-			micrositeSlug: 'biketempe',
-			siteConfig,
-			basePath,
-			previewPath: '/biketempe',
-			assetBuckets,
-			photoBucket: null,
-			newsPosts: [],
-			rides: [],
-			volunteerEvents: [],
-			contactLinks: [],
-			taxonomy: { audiences: [], disciplines: [], skills: [] }
-		};
-	}
-
-	setMockPage('https://3fp.org/biketempe/assets', { siteSlug: 'biketempe' });
-	const assetsPageRender = render(MicrositeAssetsPage, {
-		props: { data: { site: buildSiteFixture('/biketempe'), basePath: '/biketempe' } }
-	});
-	assert.equal(extractHeadTitle(assetsPageRender.head), 'Resources — Tempe Bicycle Action Group');
-
-	const dummyChild = createRawSnippet(() => ({
-		render: () => '<div>Resources child</div>'
-	}));
-
-	// 1. Short microsite slug path on core host: /biketempe/assets
-	setMockPage('https://3fp.org/biketempe/assets', { siteSlug: 'biketempe' });
-	const shortSlugLayout = render(MicrositeLayout, {
-		props: {
-			data: { isMicrosite: true, site: buildSiteFixture('/biketempe') },
-			children: dummyChild
-		}
-	});
-	assert.equal(extractHeadTitle(shortSlugLayout.head), 'Resources — Tempe Bicycle Action Group');
-	assert.match(
-		shortSlugLayout.head,
-		/<meta\s+property="og:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
-	);
-	assert.match(
-		shortSlugLayout.head,
-		/<meta\s+name="twitter:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
-	);
-	assert.match(
-		shortSlugLayout.head,
-		/<link\s+rel="canonical"\s+href="https:\/\/3fp\.org\/biketempe\/assets"\s*\/?>/
-	);
-	const shortJsonLd = JSON.parse(
-		shortSlugLayout.head.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] ||
-			'{}'
-	);
-	assert.equal(shortJsonLd['@type'], 'WebPage');
-	assert.equal(shortJsonLd.name, 'Resources — Tempe Bicycle Action Group');
-	assert.match(shortSlugLayout.body, /href="\/biketempe\/assets"/);
-
-	// 2. Full group.slug path on core host: /tempe-bicycle-action-group/assets
-	setMockPage('https://3fp.org/tempe-bicycle-action-group/assets', {
-		siteSlug: 'tempe-bicycle-action-group'
-	});
-	const fullSlugLayout = render(MicrositeLayout, {
-		props: {
-			data: { isMicrosite: true, site: buildSiteFixture('') },
-			children: dummyChild
-		}
-	});
-	assert.equal(extractHeadTitle(fullSlugLayout.head), 'Resources — Tempe Bicycle Action Group');
-	assert.match(
-		fullSlugLayout.head,
-		/<meta\s+property="og:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
-	);
-	assert.match(
-		fullSlugLayout.head,
-		/<meta\s+name="twitter:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
-	);
-	assert.match(
-		fullSlugLayout.head,
-		/<link\s+rel="canonical"\s+href="https:\/\/3fp\.org\/tempe-bicycle-action-group\/assets"\s*\/?>/
-	);
-	const fullJsonLd = JSON.parse(
-		fullSlugLayout.head.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] ||
-			'{}'
-	);
-	assert.equal(fullJsonLd['@type'], 'WebPage');
-	assert.equal(fullJsonLd.name, 'Resources — Tempe Bicycle Action Group');
-	assert.match(fullSlugLayout.body, /href="\/tempe-bicycle-action-group\/assets"/);
-
-	// 3. Subdomain and custom domain requests retain root-relative navigation and canonical URLs
-	for (const origin of ['https://biketempe.3fp.bike', 'https://biketempe.org']) {
-		setMockPage(`${origin}/assets`, { siteSlug: 'biketempe' });
-		const domainLayout = render(MicrositeLayout, {
-			props: {
-				data: { isMicrosite: true, site: buildSiteFixture('') },
-				children: dummyChild
-			}
-		});
-		assert.equal(extractHeadTitle(domainLayout.head), 'Resources — Tempe Bicycle Action Group');
-		assert.match(
-			domainLayout.head,
-			new RegExp(
-				`<link\\s+rel="canonical"\\s+href="${origin.replace(/\./g, '\\.')}/assets"\\s*\\/?>`
-			)
-		);
-		assert.match(domainLayout.body, /href="\/"/);
-		assert.match(domainLayout.body, /href="\/assets"/);
-		assert.doesNotMatch(domainLayout.body, /href="\/biketempe\/assets"/);
-	}
-});
-
 test('client-side navigation updates document.title and #svelte-announcer across .app-shell, studio tabs, and microsite routes without stale titles', async (t) => {
 	const activeHarness = requireHarness();
 	globalScope.__ROUTE_TITLE_TEST_PAGE__ = undefined;
-	const browser = await launchChromiumOrSkip(t);
-	if (!browser) return;
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) {
+		globalScope.__ROUTE_TITLE_TEST_PAGE__ = mockPageState;
+		return;
+	}
 
+	const context = await browser.newContext();
 	try {
-		const page = await browser.newPage();
+		const page = await context.newPage();
 		/** @type {string[]} */
 		const pageErrors = [];
 		page.on('pageerror', (err) => pageErrors.push(String(err?.stack || err)));
@@ -1474,7 +1252,862 @@ test('client-side navigation updates document.title and #svelte-announcer across
 			);
 		}
 	} finally {
-		await browser.close();
+		await context.close();
 		globalScope.__ROUTE_TITLE_TEST_PAGE__ = mockPageState;
+	}
+});
+
+test('automated SSR route title guard discovers all page routes, renders each non-redirect route, and rejects unused title imports', async () => {
+	const activeHarness = requireHarness();
+	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
+
+	const discoveredRoutes = listFilesRecursive(ROUTES_DIR)
+		.filter((filePath) => /\+page(?:@[^.]*)?\.svelte$/.test(filePath))
+		.map((filePath) => path.relative(ROOT_DIR, filePath).replace(/\\/g, '/'))
+		.sort();
+
+	assert.ok(discoveredRoutes.length > 0, 'expected route discovery to find +page*.svelte files');
+
+	// Verify pure redirect routes exist in the discovered set and still throw HTTP 307 redirects.
+	for (const [redirectRoute, spec] of PURE_REDIRECT_ROUTES.entries()) {
+		assert.equal(
+			discoveredRoutes.includes(redirectRoute),
+			true,
+			`expected discovered route set to include redirect route ${redirectRoute}`
+		);
+		const serverMod = await activeHarness.vite.ssrLoadModule(spec.serverModule);
+		/** @type {any} */
+		let thrown = null;
+		try {
+			await serverMod.load({
+				params: { slug: SAMPLE_GROUP.slug },
+				url: new URL(spec.url)
+			});
+		} catch (err) {
+			thrown = err;
+		}
+		assert.equal(isRedirect(thrown), true, `expected ${redirectRoute} load() to redirect`);
+		assert.equal(thrown.status, 307);
+		assert.equal(thrown.location, spec.expectedLocation);
+	}
+
+	const renderedRoutes = discoveredRoutes.filter((relPath) => !PURE_REDIRECT_ROUTES.has(relPath));
+	assert.equal(
+		discoveredRoutes.length,
+		renderedRoutes.length + PURE_REDIRECT_ROUTES.size,
+		'rendered routes plus pure redirect routes should partition the discovered route set'
+	);
+	assert.ok(renderedRoutes.length > 0, 'expected non-empty rendered route set');
+
+	/** @type {Map<string, string>} */
+	const renderedTitlesByRoute = new Map();
+	/** @type {string[]} */
+	const failures = [];
+
+	for (const relPath of renderedRoutes) {
+		try {
+			const context = buildRouteRenderContext(relPath);
+			const check = await verifyRenderedRouteTitle(
+				activeHarness.vite,
+				render,
+				`/${relPath}`,
+				context
+			);
+			if (!check.ok) {
+				failures.push(`${relPath}: ${check.reason}`);
+				continue;
+			}
+			renderedTitlesByRoute.set(relPath, check.title);
+		} catch (err) {
+			failures.push(`${relPath}: SSR render threw ${/** @type {any} */ (err)?.message || err}`);
+		}
+	}
+
+	assert.deepEqual(
+		failures,
+		[],
+		`Every discovered non-redirect route must emit a descriptive rendered <title>:\n${failures.join('\n')}`
+	);
+	assert.equal(
+		renderedTitlesByRoute.size,
+		renderedRoutes.length,
+		'expected every discovered non-redirect route to produce a verified rendered <title>'
+	);
+
+	// Spot-check rendered titles across direct and delegated wrapper routes.
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/+page.svelte'),
+		'3 Feet Please | Find your cycling community'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/groups/+page.svelte'),
+		'Groups · 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/auth/confirm/+page.svelte'),
+		'Auth Confirmation · 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/privacy/+page.svelte'),
+		'Privacy Policy | 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/terms/+page.svelte'),
+		'Terms of Service | 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/data-deletion/+page.svelte'),
+		'Data Deletion Instructions | 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/groups/[slug]/donate/+page.svelte'),
+		'Donate • 3 Feet Please'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/learn/new/+page.svelte'),
+		'Create article · Learn'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/learn/[slug]/edit/+page.svelte'),
+		'Edit Safe Passing Guide · Learn'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/[siteSlug]/[pageSlug]/+page.svelte'),
+		'About — Tempe Bicycle Action Group'
+	);
+	assert.equal(
+		renderedTitlesByRoute.get('src/routes/[siteSlug]/assets/+page.svelte'),
+		'Resources — Tempe Bicycle Action Group'
+	);
+
+	// Regression: importing a titled component (PageTitle or a delegated Svelte wrapper)
+	// without rendering it MUST fail the guard.
+	const unusedImportCheck = await verifyRenderedRouteTitle(
+		activeHarness.vite,
+		render,
+		'virtual:regression-unused-title-import.svelte',
+		{ url: 'https://3fp.org/regression-unused-import' }
+	);
+	assert.equal(unusedImportCheck.ok, false);
+	assert.match(unusedImportCheck.reason, /missing rendered <title>/);
+
+	// Regression: placing a titled component inside an unrendered conditional branch MUST fail.
+	const unrenderedBranchCheck = await verifyRenderedRouteTitle(
+		activeHarness.vite,
+		render,
+		'virtual:regression-unrendered-branch-title.svelte',
+		{ url: 'https://3fp.org/regression-unrendered-branch' }
+	);
+	assert.equal(unrenderedBranchCheck.ok, false);
+	assert.match(unrenderedBranchCheck.reason, /missing rendered <title>/);
+
+	// Regression: rendering an empty or bare generic site title MUST fail.
+	const emptyTitleCheck = await verifyRenderedRouteTitle(
+		activeHarness.vite,
+		render,
+		'virtual:regression-empty-page-title.svelte',
+		{ url: 'https://3fp.org/regression-empty' }
+	);
+	assert.equal(emptyTitleCheck.ok, false);
+	assert.match(emptyTitleCheck.reason, /generic or empty <title>/);
+
+	const bareSiteTitleCheck = await verifyRenderedRouteTitle(
+		activeHarness.vite,
+		render,
+		'virtual:regression-bare-site-title.svelte',
+		{ url: 'https://3fp.org/regression-bare-site' }
+	);
+	assert.equal(bareSiteTitleCheck.ok, false);
+	assert.match(bareSiteTitleCheck.reason, /generic or empty <title>/);
+
+	// Positive control: actually rendering a delegated titled component passes with its emitted title.
+	const renderedDelegatedCheck = await verifyRenderedRouteTitle(
+		activeHarness.vite,
+		render,
+		'virtual:regression-rendered-delegated-title.svelte',
+		{ url: 'https://3fp.org/regression-delegated' }
+	);
+	assert.equal(renderedDelegatedCheck.ok, true);
+	assert.equal(renderedDelegatedCheck.title, 'Delegated Banner · 3 Feet Please');
+});
+
+test('centralized SEO title and server-validated microsite basePath helpers format topics first and preserve unregistered path-mounted previews', () => {
+	assert.equal(formatPageTitle('Groups'), 'Groups · 3 Feet Please');
+	assert.equal(formatPageTitle('Auth Confirmation'), 'Auth Confirmation · 3 Feet Please');
+	assert.equal(formatPageTitle('3 Feet Please'), '3 Feet Please');
+	assert.equal(formatPageTitle(''), '3 Feet Please');
+
+	assert.equal(
+		formatGroupSubpageTitle('Membership', 'Tempe Bicycle Action Group'),
+		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
+	);
+	assert.equal(formatGroupSubpageTitle('Shared Assets', ''), 'Shared Assets | 3 Feet Please');
+
+	assert.equal(
+		formatStudioTitle('Updates Studio', 'Tempe Bicycle Action Group'),
+		'Updates Studio | Tempe Bicycle Action Group'
+	);
+	assert.equal(
+		resolvePageTitle({
+			title: 'Membership',
+			context: 'Tempe Bicycle Action Group',
+			separator: ' · ',
+			suffix: ' | 3 Feet Please'
+		}),
+		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
+	);
+
+	assert.equal(
+		resolveGroupManageStudioLabel('/groups/tempe-bicycle-action-group/manage'),
+		'Overview'
+	);
+	assert.equal(
+		resolveGroupManageStudioLabel('/groups/tempe-bicycle-action-group/manage/news'),
+		'Updates'
+	);
+	assert.equal(
+		resolveGroupManageSectionTitle(
+			'/groups/tempe-bicycle-action-group/manage/assets',
+			'Tempe Bicycle Action Group'
+		),
+		'Assets | Tempe Bicycle Action Group'
+	);
+
+	assert.equal(resolveAppShellFallbackTitle('/'), '3 Feet Please');
+	assert.equal(resolveAppShellFallbackTitle('/groups'), 'Groups · 3 Feet Please');
+	assert.equal(resolveAppShellFallbackTitle('/ride'), 'Ride · 3 Feet Please');
+	assert.equal(resolveAppShellFallbackTitle('/auth/confirm'), 'Auth Confirmation · 3 Feet Please');
+	assert.equal(
+		resolveAppShellFallbackTitle('/groups/tempe-bicycle-action-group/manage/social'),
+		'Social Media · 3 Feet Please'
+	);
+
+	// IPv6 loopback normalization preserves the full address instead of stripping :1 as a port.
+	assert.equal(normalizeHostname('[::1]:5173'), '[::1]');
+	assert.equal(normalizeHostname('[::1]'), '[::1]');
+	assert.equal(normalizeHostname('::1'), '::1');
+
+	assert.equal(isHostMountedMicrosite({}), false);
+	assert.equal(isHostMountedMicrosite({ isHostMounted: false }), false);
+	assert.equal(isHostMountedMicrosite({ isHostMounted: true }), true);
+	assert.equal(isHostMountedMicrosite({ micrositeSlug: 'biketempe' }), true);
+	assert.equal(isHostMountedMicrosite({ site: { isHostMounted: true } }), true);
+
+	// Path-mounted on core hosts and unregistered hostnames (e.g. IPv6 loopback) retains /{siteSlug}
+	assert.equal(
+		resolveMicrositeBasePath({
+			pathname: '/biketempe/assets',
+			siteSlug: 'biketempe',
+			group: SAMPLE_GROUP,
+			isHostMounted: false,
+			fallbackBasePath: '/biketempe'
+		}),
+		'/biketempe'
+	);
+	assert.equal(
+		resolveMicrositeBasePath({
+			pathname: '/tempe-bicycle-action-group/assets',
+			siteSlug: 'tempe-bicycle-action-group',
+			group: SAMPLE_GROUP,
+			isHostMounted: false
+		}),
+		'/tempe-bicycle-action-group'
+	);
+
+	// Validated host-mounted microsites resolve an empty basePath and root-relative public pathnames
+	assert.equal(
+		resolveMicrositeBasePath({
+			pathname: '/assets',
+			siteSlug: 'biketempe',
+			group: SAMPLE_GROUP,
+			isHostMounted: true,
+			micrositeSlug: 'biketempe'
+		}),
+		''
+	);
+	assert.equal(
+		resolveMicrositePublicPathname({
+			pathname: '/biketempe/assets',
+			basePath: '/biketempe',
+			isHostMounted: false
+		}),
+		'/biketempe/assets'
+	);
+	assert.equal(
+		resolveMicrositePublicPathname({
+			pathname: '/assets',
+			basePath: '',
+			isHostMounted: true,
+			micrositeSlug: 'biketempe'
+		}),
+		'/assets'
+	);
+});
+
+test('SSR render() emits descriptive <title> elements on PageTitle, /groups, /auth/confirm, public group subpages, and all management studios', async () => {
+	const activeHarness = requireHarness();
+	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
+	const { default: PageTitle } = await activeHarness.vite.ssrLoadModule(
+		'/src/lib/components/ui/PageTitle.svelte'
+	);
+	const { default: GroupsPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/+page.svelte'
+	);
+	const { default: AuthConfirmPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/auth/confirm/+page.svelte'
+	);
+	const { default: GroupMembershipPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/membership/+page.svelte'
+	);
+	const { default: GroupAssetsPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/assets/+page.svelte'
+	);
+	const { default: GroupSocialPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/social/+page.svelte'
+	);
+	const { default: ManageOverviewPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/+page.svelte'
+	);
+	const { default: ManageMembershipPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/membership/+page.svelte'
+	);
+	const { default: ManageNewsPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/news/+page.svelte'
+	);
+	const { default: ManageAssetsPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/assets/+page.svelte'
+	);
+	const { default: ManageSocialPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/social/+page.svelte'
+	);
+
+	const customPageTitle = render(PageTitle, {
+		props: {
+			title: 'Groups',
+			description: 'Cycling groups directory.'
+		}
+	});
+	assert.equal(extractHeadTitle(customPageTitle.head), 'Groups · 3 Feet Please');
+	assert.match(
+		customPageTitle.head,
+		/<meta\s+name="description"\s+content="Cycling groups directory\."\s*\/?>/
+	);
+
+	setMockPage('https://3fp.org/groups');
+	const groupsRender = render(GroupsPage, {
+		props: {
+			data: {
+				groups: [],
+				totalGroups: 12,
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: [],
+				filters: {}
+			}
+		}
+	});
+	assert.equal(extractHeadTitle(groupsRender.head), 'Groups · 3 Feet Please');
+
+	setMockPage('https://3fp.org/auth/confirm');
+	const authConfirmRender = render(AuthConfirmPage, {
+		props: { data: {} }
+	});
+	assert.equal(extractHeadTitle(authConfirmRender.head), 'Auth Confirmation · 3 Feet Please');
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/membership', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const groupMembershipRender = render(GroupMembershipPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				program_data: {
+					group: SAMPLE_GROUP,
+					program: { enabled: false },
+					tiers: [],
+					form_fields: []
+				},
+				current_membership: null,
+				current_user_profile: null
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(groupMembershipRender.head),
+		'Membership · Tempe Bicycle Action Group | 3 Feet Please'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/assets', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const groupAssetsRender = render(GroupAssetsPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				buckets: [{ slug: 'photos', label: 'Photos', asset_count: 0, assets: [] }],
+				active_bucket: 'photos',
+				can_edit: false
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(groupAssetsRender.head),
+		'Shared Assets · Tempe Bicycle Action Group | 3 Feet Please'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/social', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const groupSocialRender = render(GroupSocialPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				can_manage_social: false,
+				is_claimed: true,
+				session_user_id: null
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(groupSocialRender.head),
+		'Social Media Manager · Tempe Bicycle Action Group | 3 Feet Please'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageOverviewRender = render(ManageOverviewPage, {
+		props: { data: { group: SAMPLE_GROUP, sponsorship_requests: [], can_manage_social: true } }
+	});
+	assert.equal(
+		extractHeadTitle(manageOverviewRender.head),
+		'Overview | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageMembershipDefaultRender = render(ManageMembershipPage, {
+		props: {
+			data: {
+				slug: SAMPLE_GROUP.slug,
+				group: SAMPLE_GROUP,
+				initial_view: 'members',
+				program_data: {
+					group: SAMPLE_GROUP,
+					program: { enabled: true },
+					tiers: [{ id: 't1', is_active: true }]
+				},
+				members: [],
+				applications: []
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(manageMembershipDefaultRender.head),
+		'Membership Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership?view=program', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageMembershipProgramRender = render(ManageMembershipPage, {
+		props: {
+			data: {
+				slug: SAMPLE_GROUP.slug,
+				group: SAMPLE_GROUP,
+				initial_view: 'program',
+				program_data: { group: SAMPLE_GROUP, program: { enabled: true }, tiers: [] },
+				members: [],
+				applications: []
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(manageMembershipProgramRender.head),
+		'Program and Tiers · Membership Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/news', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageNewsRender = render(ManageNewsPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				posts: [],
+				initialValues: {},
+				selectedSlug: '',
+				selectedPost: null
+			},
+			form: null
+		}
+	});
+	assert.equal(
+		extractHeadTitle(manageNewsRender.head),
+		'Updates Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/assets', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageAssetsRender = render(ManageAssetsPage, {
+		props: { data: { group: SAMPLE_GROUP, buckets: [] }, form: null }
+	});
+	assert.equal(
+		extractHeadTitle(manageAssetsRender.head),
+		'Assets Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/social', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageSocialRender = render(ManageSocialPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				can_manage_social: true,
+				is_claimed: true,
+				session_user_id: 'u1'
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(manageSocialRender.head),
+		'Social Media Studio | Tempe Bicycle Action Group'
+	);
+});
+
+test('layout head fallbacks provide section defaults while yielding to presence, email, and accounting ?tab=banking child titles', async () => {
+	const activeHarness = requireHarness();
+	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
+	const { createRawSnippet } = await activeHarness.vite.ssrLoadModule('svelte');
+	const { default: RootLayout } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/+layout.svelte'
+	);
+	const { default: ManageLayout } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/+layout.svelte'
+	);
+	const { default: ManagePresencePage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/presence/+page.svelte'
+	);
+	const { default: ManageEmailPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/email/+page.svelte'
+	);
+	const { default: ManageAccountingPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/groups/[slug]/manage/accounting/+page.svelte'
+	);
+
+	const untitledChild = createRawSnippet(() => ({
+		render: () => '<div>Untitled page body</div>'
+	}));
+
+	// RootLayout provides route-aware fallback when child omits <title>
+	setMockPage('https://3fp.org/groups');
+	const rootFallbackRender = render(RootLayout, {
+		props: {
+			data: { isMicrosite: false },
+			children: untitledChild
+		}
+	});
+	assert.equal(extractHeadTitle(rootFallbackRender.head), 'Groups · 3 Feet Please');
+
+	// ManageLayout provides studio section fallback when a studio omits <title>
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/membership', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const manageFallbackOnly = render(ManageLayout, {
+		props: {
+			data: { group: SAMPLE_GROUP, sponsorship_requests: [], can_manage_social: true },
+			children: untitledChild
+		}
+	});
+	assert.equal(
+		extractHeadTitle(manageFallbackOnly.head),
+		'Membership | Tempe Bicycle Action Group'
+	);
+	assert.match(
+		manageFallbackOnly.head,
+		/<meta\s+name="robots"\s+content="noindex,nofollow"\s*\/?>/
+	);
+
+	// Preserved studios: presence, email, and accounting (?tab=banking)
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/presence', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const siteConfig = buildSampleMicrositeConfig();
+	const presenceRender = render(ManagePresencePage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				siteConfig,
+				previewPath: '/biketempe',
+				domains: [],
+				group_types: [],
+				audience_focuses: [],
+				riding_disciplines: [],
+				skill_levels: [],
+				selected_ids: {
+					group_type_ids: [],
+					audience_focus_ids: [],
+					riding_discipline_ids: [],
+					skill_level_ids: []
+				},
+				owners: [],
+				connected_instagram: null,
+				instagram_posts: []
+			},
+			form: null
+		}
+	});
+	assert.equal(
+		extractHeadTitle(presenceRender.head),
+		'Public Presence Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/email', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const emailRender = render(ManageEmailPage, {
+		props: {
+			data: {
+				group: SAMPLE_GROUP,
+				campaigns: [],
+				domains: [],
+				subscribers: [],
+				templates: [],
+				welcomeFailures: [],
+				senderIdentity: null
+			}
+		}
+	});
+	assert.equal(
+		extractHeadTitle(emailRender.head),
+		'Newsletter Studio | Tempe Bicycle Action Group'
+	);
+
+	setMockPage('https://3fp.org/groups/tempe-bicycle-action-group/manage/accounting?tab=banking', {
+		slug: SAMPLE_GROUP.slug
+	});
+	const accountingData = {
+		group: SAMPLE_GROUP,
+		settings: null,
+		accounts: [],
+		entries: [],
+		budgets: [],
+		report: null,
+		feed_items: [],
+		connections: [],
+		reconciliations: [],
+		public_reports: []
+	};
+	const accountingBankingRender = render(ManageAccountingPage, {
+		props: {
+			data: accountingData,
+			form: null
+		}
+	});
+	assert.equal(
+		extractHeadTitle(accountingBankingRender.head),
+		'Bank Feeds | Tempe Bicycle Action Group'
+	);
+
+	// Full nested RootLayout -> ManageLayout -> ManageAccountingPage (?tab=banking) yields child title
+	const { default: NestedManageAccountingSSR } = await activeHarness.vite.ssrLoadModule(
+		'virtual:nested-manage-accounting-ssr.svelte'
+	);
+	const nestedAccountingRender = render(NestedManageAccountingSSR, {
+		props: {
+			rootData: { isMicrosite: false },
+			manageData: { group: SAMPLE_GROUP, sponsorship_requests: [], can_manage_social: true },
+			accountingData
+		}
+	});
+	assert.equal(
+		extractHeadTitle(nestedAccountingRender.head),
+		'Bank Feeds | Tempe Bicycle Action Group'
+	);
+	assert.equal(
+		[...nestedAccountingRender.head.matchAll(/<title>/g)].length,
+		1,
+		'SSR head should emit a single resolved <title> element'
+	);
+});
+
+test('microsite SSR resolves server-validated host-mounted state: unregistered hostnames preserve /{siteSlug} while registered host-mounted sites use root paths', async () => {
+	const activeHarness = requireHarness();
+	const { render } = await activeHarness.vite.ssrLoadModule('svelte/server');
+	const { createRawSnippet } = await activeHarness.vite.ssrLoadModule('svelte');
+	const { clearMicrositePageCache } = await activeHarness.vite.ssrLoadModule(
+		'/src/lib/server/groupSites.js'
+	);
+	const { load: loadMicrositeLayout } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/[siteSlug]/+layout.server.js'
+	);
+	const { default: MicrositeLayout } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/[siteSlug]/+layout.svelte'
+	);
+	const { default: MicrositeAssetsPage } = await activeHarness.vite.ssrLoadModule(
+		'/src/routes/[siteSlug]/assets/+page.svelte'
+	);
+
+	clearMicrositePageCache();
+	const supabaseClient = createMicrositeLayoutSupabaseStub();
+	const fetchStub = createMicrositeLayoutFetchStub();
+
+	const dummyChild = createRawSnippet(() => ({
+		render: () => '<div>Resources child</div>'
+	}));
+
+	// 1. Path-mounted preview on unregistered hostnames (IPv6 loopback and unregistered preview domain)
+	//    locals.micrositeSlug is unset, so server-validated isHostMounted === false.
+	for (const origin of ['http://[::1]:5173', 'https://preview.unregistered.example']) {
+		clearMicrositePageCache();
+		const requestUrl = new URL(`${origin}/biketempe/assets`);
+		const layoutData = await loadMicrositeLayout({
+			params: { siteSlug: 'biketempe' },
+			fetch: fetchStub,
+			url: requestUrl,
+			locals: {},
+			setHeaders: () => {},
+			supabaseClient
+		});
+
+		assert.equal(layoutData.isHostMounted, false);
+		assert.equal(layoutData.resolvedMicrositeSlug, null);
+		assert.equal(layoutData.site.isHostMounted, false);
+		assert.equal(layoutData.site.basePath, '/biketempe');
+
+		setMockPage(requestUrl.toString(), { siteSlug: 'biketempe' });
+		const assetsPageRender = render(MicrositeAssetsPage, {
+			props: { data: { site: layoutData.site, basePath: layoutData.site.basePath } }
+		});
+		assert.equal(extractHeadTitle(assetsPageRender.head), 'Resources — Tempe Bicycle Action Group');
+
+		const unregisteredLayout = render(MicrositeLayout, {
+			props: {
+				data: layoutData,
+				children: dummyChild
+			}
+		});
+		assert.equal(
+			extractHeadTitle(unregisteredLayout.head),
+			'Resources — Tempe Bicycle Action Group'
+		);
+		assert.match(
+			unregisteredLayout.head,
+			/<meta\s+property="og:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
+		);
+		assert.match(
+			unregisteredLayout.head,
+			/<meta\s+name="twitter:title"\s+content="Resources — Tempe Bicycle Action Group"\s*\/?>/
+		);
+		assert.equal(
+			unregisteredLayout.head.includes(`<link rel="canonical" href="${origin}/biketempe/assets"`),
+			true,
+			`expected canonical on ${origin} to retain /biketempe/assets, got: ${unregisteredLayout.head}`
+		);
+		const jsonLd = JSON.parse(
+			unregisteredLayout.head.match(
+				/<script type="application\/ld\+json">([\s\S]*?)<\/script>/
+			)?.[1] || '{}'
+		);
+		assert.equal(jsonLd['@type'], 'WebPage');
+		assert.equal(jsonLd.name, 'Resources — Tempe Bicycle Action Group');
+		assert.equal(jsonLd.url, `${origin}/biketempe/assets`);
+		assert.equal(jsonLd.isPartOf?.url, `${origin}/biketempe`);
+		assert.match(unregisteredLayout.body, /href="\/biketempe"/);
+		assert.match(unregisteredLayout.body, /href="\/biketempe\/assets"/);
+		assert.doesNotMatch(unregisteredLayout.body, /href="\/assets"/);
+	}
+
+	// 2. Core host path-mounted requests (/biketempe/assets and /tempe-bicycle-action-group/assets)
+	setMockPage('https://3fp.org/biketempe/assets', { siteSlug: 'biketempe' });
+	const coreShortSlugLayout = render(MicrositeLayout, {
+		props: {
+			data: {
+				isMicrosite: true,
+				isHostMounted: false,
+				resolvedMicrositeSlug: null,
+				site: buildSampleMicrosite({ basePath: '/biketempe', isHostMounted: false })
+			},
+			children: dummyChild
+		}
+	});
+	assert.equal(
+		extractHeadTitle(coreShortSlugLayout.head),
+		'Resources — Tempe Bicycle Action Group'
+	);
+	assert.match(
+		coreShortSlugLayout.head,
+		/<link\s+rel="canonical"\s+href="https:\/\/3fp\.org\/biketempe\/assets"\s*\/?>/
+	);
+	assert.match(coreShortSlugLayout.body, /href="\/biketempe\/assets"/);
+
+	setMockPage('https://3fp.org/tempe-bicycle-action-group/assets', {
+		siteSlug: 'tempe-bicycle-action-group'
+	});
+	const coreFullSlugLayout = render(MicrositeLayout, {
+		props: {
+			data: {
+				isMicrosite: true,
+				isHostMounted: false,
+				resolvedMicrositeSlug: null,
+				site: buildSampleMicrosite({ basePath: '', isHostMounted: false })
+			},
+			children: dummyChild
+		}
+	});
+	assert.equal(extractHeadTitle(coreFullSlugLayout.head), 'Resources — Tempe Bicycle Action Group');
+	assert.match(
+		coreFullSlugLayout.head,
+		/<link\s+rel="canonical"\s+href="https:\/\/3fp\.org\/tempe-bicycle-action-group\/assets"\s*\/?>/
+	);
+	assert.match(coreFullSlugLayout.body, /href="\/tempe-bicycle-action-group\/assets"/);
+
+	// 3. Registered host-mounted sites (custom domain + subdomain) resolved via server locals.micrositeSlug
+	for (const origin of ['https://biketempe.org', 'https://biketempe.3fp.bike']) {
+		clearMicrositePageCache();
+		const requestUrl = new URL(`${origin}/assets`);
+		const hostLayoutData = await loadMicrositeLayout({
+			params: { siteSlug: 'biketempe' },
+			fetch: fetchStub,
+			url: requestUrl,
+			locals: {
+				micrositeSlug: 'biketempe',
+				micrositePublicPathname: '/assets'
+			},
+			setHeaders: () => {},
+			supabaseClient
+		});
+
+		assert.equal(hostLayoutData.isHostMounted, true);
+		assert.equal(hostLayoutData.resolvedMicrositeSlug, 'biketempe');
+		assert.equal(hostLayoutData.site.isHostMounted, true);
+		assert.equal(hostLayoutData.site.basePath, '');
+
+		setMockPage(requestUrl.toString(), { siteSlug: 'biketempe' });
+		const domainLayout = render(MicrositeLayout, {
+			props: {
+				data: hostLayoutData,
+				children: dummyChild
+			}
+		});
+		assert.equal(extractHeadTitle(domainLayout.head), 'Resources — Tempe Bicycle Action Group');
+		assert.equal(
+			domainLayout.head.includes(`<link rel="canonical" href="${origin}/assets"`),
+			true,
+			`expected root-mounted canonical on ${origin}, got: ${domainLayout.head}`
+		);
+		const domainJsonLd = JSON.parse(
+			domainLayout.head.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] ||
+				'{}'
+		);
+		assert.equal(domainJsonLd.url, `${origin}/assets`);
+		assert.equal(domainJsonLd.isPartOf?.url, `${origin}/`);
+		assert.match(domainLayout.body, /href="\/"/);
+		assert.match(domainLayout.body, /href="\/assets"/);
+		assert.doesNotMatch(domainLayout.body, /href="\/biketempe\/assets"/);
 	}
 });

@@ -30,7 +30,16 @@ export function normalizeMicrositeSlug(value) {
 }
 
 export function normalizeHostname(value) {
-	return cleanText(value).toLowerCase().replace(/:\d+$/, '');
+	const raw = cleanText(value).toLowerCase();
+	if (!raw) return '';
+	if (raw.startsWith('[')) {
+		return raw.replace(/\]:\d+$/, ']');
+	}
+	const firstColon = raw.indexOf(':');
+	if (firstColon !== -1 && firstColon === raw.lastIndexOf(':')) {
+		return raw.replace(/:\d+$/, '');
+	}
+	return raw;
 }
 
 export function isCoreHostname(hostname) {
@@ -110,38 +119,71 @@ export function shouldSkipMicrositeRouting(pathname) {
 	return /\.[a-z0-9]+$/i.test(pathname);
 }
 
-export function isDedicatedMicrositeHostname(hostname) {
-	const normalized = normalizeHostname(hostname);
-	if (!normalized) return false;
-	if (extractMicrositeSlugFromHostname(normalized)) return true;
-	return !isCoreHostname(normalized);
+/**
+ * Resolves whether the current microsite request is mounted at the host root
+ * using server-validated microsite state (`locals.micrositeSlug` /
+ * `isHostMounted` from `+layout.server.js`) rather than guessing from
+ * unvalidated hostnames.
+ *
+ * @param {{
+ *   isHostMounted?: boolean | null,
+ *   micrositeSlug?: string | null,
+ *   site?: Record<string, any> | null
+ * }} [options]
+ * @returns {boolean}
+ */
+export function isHostMountedMicrosite({
+	isHostMounted = undefined,
+	micrositeSlug = '',
+	site = null
+} = {}) {
+	if (normalizeMicrositeSlug(micrositeSlug)) {
+		return true;
+	}
+	if (typeof isHostMounted === 'boolean') {
+		return isHostMounted;
+	}
+	if (typeof site?.isHostMounted === 'boolean') {
+		return site.isHostMounted;
+	}
+	return false;
 }
 
 /**
  * @param {{
  *   pathname?: string,
- *   hostname?: string,
  *   siteSlug?: string,
  *   group?: Record<string, any> | null,
+ *   site?: Record<string, any> | null,
+ *   isHostMounted?: boolean | null,
+ *   micrositeSlug?: string | null,
  *   fallbackBasePath?: string
  * }} [options]
  * @returns {string}
  */
 export function resolveMicrositeBasePath({
 	pathname = '/',
-	hostname = '',
 	siteSlug = '',
 	group = null,
+	site = null,
+	isHostMounted = undefined,
+	micrositeSlug = '',
 	fallbackBasePath = ''
 } = {}) {
-	if (isDedicatedMicrositeHostname(hostname)) {
+	if (isHostMountedMicrosite({ isHostMounted, micrositeSlug, site })) {
 		return '';
 	}
 
+	const rawFallback = cleanText(fallbackBasePath || site?.basePath).replace(/\/+$/g, '');
+	const cleanFallback = rawFallback === '/' ? '' : rawFallback;
+
 	const rawPath = cleanText(pathname) || '/';
 	const normalizedPath = rawPath.replace(/\/+$/g, '') || '/';
-	const micrositeSlug = normalizeMicrositeSlug(group?.microsite_slug || group?.slug);
-	const candidates = [siteSlug, group?.slug, micrositeSlug]
+	const resolvedGroup = group ?? site?.group ?? null;
+	const canonicalMicrositeSlug = normalizeMicrositeSlug(
+		site?.micrositeSlug || resolvedGroup?.microsite_slug || resolvedGroup?.slug
+	);
+	const candidates = [siteSlug, resolvedGroup?.slug, canonicalMicrositeSlug]
 		.map((candidate) => cleanText(candidate).replace(/^\/+|\/+$/g, ''))
 		.filter(Boolean);
 
@@ -156,8 +198,55 @@ export function resolveMicrositeBasePath({
 		}
 	}
 
-	const cleanFallback = cleanText(fallbackBasePath).replace(/\/+$/g, '');
-	return cleanFallback === '/' ? '' : cleanFallback;
+	if (cleanFallback) {
+		return cleanFallback;
+	}
+
+	const fallbackSlug = cleanText(siteSlug).replace(/^\/+|\/+$/g, '') || canonicalMicrositeSlug;
+	return fallbackSlug ? `/${encodeURIComponent(fallbackSlug)}` : '';
+}
+
+/**
+ * Normalizes the public pathname for canonical URLs, active navigation state,
+ * and section detection using server-validated microsite mount state.
+ *
+ * @param {{
+ *   pathname?: string,
+ *   basePath?: string,
+ *   isHostMounted?: boolean | null,
+ *   micrositeSlug?: string | null,
+ *   site?: Record<string, any> | null
+ * }} [options]
+ * @returns {string}
+ */
+export function resolveMicrositePublicPathname({
+	pathname = '/',
+	basePath = '',
+	isHostMounted = undefined,
+	micrositeSlug = '',
+	site = null
+} = {}) {
+	const normalizedPath = (cleanText(pathname) || '/').replace(/\/+$/g, '') || '/';
+	if (isHostMountedMicrosite({ isHostMounted, micrositeSlug, site })) {
+		const resolvedSlug = normalizeMicrositeSlug(
+			micrositeSlug || site?.micrositeSlug || site?.group?.microsite_slug || site?.group?.slug
+		);
+		if (resolvedSlug) {
+			const encodedPrefix = `/${encodeURIComponent(resolvedSlug)}`;
+			if (normalizedPath === encodedPrefix) return '/';
+			if (normalizedPath.startsWith(`${encodedPrefix}/`)) {
+				return normalizedPath.slice(encodedPrefix.length) || '/';
+			}
+		}
+		return normalizedPath;
+	}
+
+	const cleanBase = cleanText(basePath).replace(/\/+$/g, '');
+	if (!cleanBase || cleanBase === '/') return normalizedPath;
+	if (normalizedPath === cleanBase || normalizedPath.startsWith(`${cleanBase}/`)) {
+		return normalizedPath;
+	}
+	return normalizedPath === '/' ? cleanBase : `${cleanBase}${normalizedPath}`;
 }
 
 export function resolveRootLayoutWrapperMode({

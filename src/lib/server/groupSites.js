@@ -1404,6 +1404,7 @@ async function loadGroupMicrositeUncached({
 	return {
 		group,
 		micrositeSlug,
+		isHostMounted: Boolean(isHostMounted),
 		siteConfig,
 		capabilities,
 		theme: {

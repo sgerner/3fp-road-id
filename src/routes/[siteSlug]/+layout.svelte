@@ -19,7 +19,11 @@
 	import { fade, fly } from 'svelte/transition';
 	import { scrollReveal } from '#lib/microsites/scrollReveal';
 	import { deriveMicrositeCapabilities } from '#lib/microsites/capabilities';
-	import { resolveMicrositeBasePath } from '#lib/microsites/host';
+	import {
+		isHostMountedMicrosite,
+		resolveMicrositeBasePath,
+		resolveMicrositePublicPathname
+	} from '#lib/microsites/host';
 	import BreadcrumbNav from '#lib/components/ui/BreadcrumbNav.svelte';
 	import MicrositeFooter from '#lib/components/microsites/MicrositeFooter.svelte';
 
@@ -62,13 +66,23 @@
 	const logoImageHref = $derived(optimizedImageUrl(group?.logo_url, { width: 128, quality: 58 }));
 	/** @type {any} */
 	const taxonomy = $derived(site?.taxonomy || { audiences: [], disciplines: [], skills: [] });
+	/** @type {boolean} */
+	const isHostMounted = $derived(
+		isHostMountedMicrosite({
+			isHostMounted: data?.isHostMounted,
+			micrositeSlug: data?.resolvedMicrositeSlug,
+			site
+		})
+	);
 	/** @type {any} */
 	const basePath = $derived(
 		resolveMicrositeBasePath({
 			pathname: page.url.pathname,
-			hostname: page.url.hostname,
 			siteSlug: page.params?.siteSlug || '',
 			group,
+			site,
+			isHostMounted,
+			micrositeSlug: data?.resolvedMicrositeSlug,
 			fallbackBasePath: site?.basePath || ''
 		})
 	);
@@ -89,7 +103,15 @@
 	const membershipCtaLabel = $derived(capabilities.membershipCtaLabel || 'Follow');
 	const micrositeColorModeStorageKey = '3fp-microsite-color-mode';
 	/** @type {any} */
-	const currentPathname = $derived(normalizePathname(page.url.pathname));
+	const currentPathname = $derived(
+		resolveMicrositePublicPathname({
+			pathname: page.url.pathname,
+			basePath,
+			isHostMounted,
+			micrositeSlug: data?.resolvedMicrositeSlug,
+			site
+		})
+	);
 	/** @type {any} */
 	const homePathname = $derived(normalizePathname(homeHref));
 	/** @type {any} */
@@ -314,7 +336,7 @@
 			return false;
 		}
 
-		const currentPath = normalizePathname(page.url.pathname);
+		const currentPath = currentPathname;
 		const targetPath = normalizePathname(targetUrl.pathname);
 		const currentHash = page.url.hash || '';
 		const targetHash = targetUrl.hash || '';
