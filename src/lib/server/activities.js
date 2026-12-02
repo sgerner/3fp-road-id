@@ -1215,19 +1215,10 @@ async function loadRideRsvps(supabase, activityId, { privateRsvps, rsvpViewerId 
 		rsvpViewerId ? query().eq('user_id', rsvpViewerId) : { data: [], error: null }
 	]);
 	if (own.error) return own;
-
-	let publicRows = published.data;
-	if (published.error?.code === 'PGRST202' || published.error?.code === '42883') {
-		// Until the matching database migration is applied, project the old public rows here.
-		const legacy = await query().eq('status', 'going');
-		if (legacy.error) return legacy;
-		publicRows = legacy.data;
-	} else if (published.error) {
-		return published;
-	}
+	if (published.error) return published;
 
 	const rows = new Map(
-		asArray(publicRows).map((rsvp) => [
+		asArray(published.data).map((rsvp) => [
 			rsvp.id,
 			{
 				id: rsvp.id,

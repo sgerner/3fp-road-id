@@ -2,6 +2,7 @@
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { flushSync, onDestroy, onMount, tick } from 'svelte';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
 	import IconContact from '@lucide/svelte/icons/contact';
@@ -382,7 +383,7 @@
 			tabButtonEls[matched.id]?.focus();
 		}
 		if (scrollToId && typeof document !== 'undefined') {
-			document.getElementById(scrollToId)?.scrollIntoView({ behavior: 'smooth' });
+			focusScrollTarget(scrollToId, { focus: !focusTab });
 		}
 	}
 
@@ -417,12 +418,7 @@
 			} catch {
 				// Ignore malformed URI fragments.
 			}
-			const targetEl = document.getElementById(targetId);
-			if (targetEl) {
-				requestAnimationFrame(() => {
-					targetEl.scrollIntoView({ behavior: 'smooth' });
-				});
-			}
+			focusScrollTarget(targetId);
 		}
 	}
 
@@ -1877,9 +1873,11 @@
 			hidden={activeTab !== 'road-id'}
 		>
 			<div id="safety" class="scroll-mt-24"></div>
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 			<section
 				id="road-id"
-				class="bg-surface-950 border-surface-950 scroll-mt-24 border-t-[3px]"
+				tabindex={-1}
+				class="bg-surface-950 border-surface-950 focus-visible:outline-primary-500 scroll-mt-24 border-t-[3px] focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2"
 				aria-labelledby="road-id-heading"
 			>
 				<!-- Section Intro Band -->
@@ -2576,9 +2574,11 @@
 		</div>
 	{:else}
 		<div id="safety" class="scroll-mt-24"></div>
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<section
 			id="road-id"
-			class="bg-surface-950 flex flex-1 scroll-mt-24 flex-col justify-between gap-8 px-6 py-12 sm:px-10 lg:px-14"
+			tabindex={-1}
+			class="bg-surface-950 focus-visible:outline-primary-500 flex flex-1 scroll-mt-24 flex-col justify-between gap-8 px-6 py-12 focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 sm:px-10 lg:px-14"
 		>
 			<div class="grid gap-8 lg:grid-cols-2">
 				<div class="flex max-w-2xl flex-col gap-3">
