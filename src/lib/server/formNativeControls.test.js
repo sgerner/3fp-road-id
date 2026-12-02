@@ -545,6 +545,10 @@ test('HostOrganizationSelector names its listbox, excludes options from Tab orde
 		/<div[\s\S]*?\bid=\{listboxId\}[\s\S]*?\brole="listbox"[\s\S]*?\baria-labelledby="\{inputId\}-label"/
 	);
 	assert.match(hostMarkup, /role="option"[\s\S]*?tabindex="-1"/);
+	assert.doesNotMatch(
+		hostMarkup,
+		/<button[^>]*tabindex="-1"[^>]*aria-label="(?:Clear search query|Toggle organization directory)"/
+	);
 	assert.match(hostMarkup, /onfocusout=\{handleComboboxFocusOut\}/);
 	assert.match(hostMarkup, /event\.key === 'Tab'/);
 

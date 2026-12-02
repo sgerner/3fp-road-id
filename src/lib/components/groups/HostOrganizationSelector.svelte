@@ -502,11 +502,11 @@
 			{#if searchQuery}
 				<button
 					type="button"
-					tabindex="-1"
 					class="text-surface-300 hover:text-surface-50 flex min-h-11 items-center justify-center px-2.5 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					aria-label="Clear search query"
 					onclick={() => {
 						searchQuery = '';
+						document.getElementById(inputId)?.focus();
 						openDropdown();
 					}}
 				>
@@ -515,7 +515,6 @@
 			{/if}
 			<button
 				type="button"
-				tabindex="-1"
 				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 items-center justify-center border-l px-3 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Toggle organization directory"
 				disabled={!directoryGroups.length}
