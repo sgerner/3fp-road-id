@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { hkdfSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -651,6 +651,20 @@ try {
 	assert.ok(
 		payload && typeof payload === 'object' && 'ok' in payload && payload.ok === true,
 		`Expected GET /api/health JSON payload to contain "ok": true, received: ${rawBody}${healthServer.formatLogs()}`
+	);
+
+	execFileSync(
+		'bash',
+		[
+			resolve('ops/farin/verify-host-headers.sh'),
+			'--connect-url',
+			healthServer.baseUrl,
+			'--hosts',
+			'3fp.org,www.3fp.org'
+		],
+		{
+			stdio: 'inherit'
+		}
 	);
 
 	await healthServer.stopCleanly();

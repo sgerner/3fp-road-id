@@ -5,6 +5,7 @@ import {
 	normalizeHostname
 } from '#lib/microsites/host';
 import { lookupCustomDomainMicrositeSlug } from '#lib/server/micrositeRouting';
+import { applySecurityAndFramingHeaders } from '#lib/server/securityHeaders.js';
 import { resolveVisitorLocation, shouldSkipVisitorLocation } from '#lib/server/visitorLocation';
 
 const redirectCodes = new Set([
@@ -61,15 +62,21 @@ function resolveRequestHostname(event) {
 }
 
 export const handle = async ({ event, resolve }) => {
-	const path = event.url.pathname.slice(1); // remove leading slash
+	const pathname = event.url.pathname || '/';
+	const forwardedProto = firstHeaderValue(event.request.headers?.get('x-forwarded-proto'));
+	const path = pathname.slice(1); // remove leading slash
 	if (redirectCodes.has(path)) {
-		return new Response(null, {
+		const redirectResponse = new Response(null, {
 			status: 301,
 			headers: { location: `/roadid/${path}` }
 		});
+		applySecurityAndFramingHeaders(redirectResponse.headers, pathname, {
+			protocol: event.url.protocol,
+			forwardedProto
+		});
+		return redirectResponse;
 	}
 
-	const pathname = event.url.pathname || '/';
 	const normalizedHost = resolveRequestHostname(event);
 	const slugFromSubdomain = extractMicrositeSlugFromHostname(normalizedHost);
 	const slugFromCustomDomain =
@@ -117,27 +124,10 @@ export const handle = async ({ event, resolve }) => {
 	) {
 		response.headers.set('cache-control', 'private, no-store');
 	}
-	const securityHeaders = {
-		'x-content-type-options': 'nosniff',
-		'referrer-policy': 'strict-origin-when-cross-origin',
-		'permissions-policy':
-			'camera=(), geolocation=(), microphone=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()',
-		'x-dns-prefetch-control': 'off',
-		'x-permitted-cross-domain-policies': 'none'
-	};
-	for (const [name, value] of Object.entries(securityHeaders)) {
-		if (!response.headers.has(name)) response.headers.set(name, value);
-	}
-	if (!pathname.startsWith('/ride/widget/frame')) {
-		if (!response.headers.has('x-frame-options')) {
-			response.headers.set('x-frame-options', 'SAMEORIGIN');
-		}
-		response.headers.append('content-security-policy', "frame-ancestors 'self'");
-	}
-
-	if (event.url.protocol === 'https:') {
-		response.headers.set('strict-transport-security', 'max-age=31536000');
-	}
+	applySecurityAndFramingHeaders(response.headers, pathname, {
+		protocol: event.url.protocol,
+		forwardedProto
+	});
 
 	return response;
 };
