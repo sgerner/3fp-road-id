@@ -4,7 +4,8 @@ import {
 	getGroupNewsClient,
 	getGroupNewsPublicReadClient,
 	getPublicGroupBySlug,
-	loadGroupNewsArchive
+	loadGroupNewsArchive,
+	parseGroupNewsArchiveSearchParams
 } from '#lib/server/groupNews';
 
 const ARCHIVE_PAGE_SIZE = 24;
@@ -21,16 +22,15 @@ export const load = async ({ params, cookies, url }) => {
 		throw error(404, 'Group not found.');
 	}
 
-	const requestedPage = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
-	const search = url.searchParams.get('q') || '';
-	const requestedSlug = (url.searchParams.get('open') || '').trim();
+	const { page, search, openSlug } = parseGroupNewsArchiveSearchParams(url.searchParams);
 
 	const archive = await loadGroupNewsArchive(readClient, group.id, {
 		isPublic: !isAuthenticated,
-		page: requestedPage,
+		clampPage: true,
+		page,
 		pageSize: ARCHIVE_PAGE_SIZE,
 		search,
-		openSlug: requestedSlug
+		openSlug
 	});
 	const initialOpenSlug = archive.openPost?.slug || '';
 

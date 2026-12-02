@@ -5,7 +5,8 @@ import {
 	getGroupNewsPostBySlug,
 	isGroupNewsPublished,
 	listPublishedGroupNewsSummaries,
-	loadGroupNewsArchive
+	loadGroupNewsArchive,
+	parseGroupNewsArchiveSearchParams
 } from '#lib/server/groupNewsArchive.js';
 import {
 	PUBLIC_GROUP_NEWS_GROUP_COLUMNS,
@@ -39,6 +40,7 @@ export {
 	listPublishedGroupNewsSummaries,
 	loadGroupNewsArchive,
 	normalizeGroupNewsSearch,
+	parseGroupNewsArchiveSearchParams,
 	stripGroupNewsMarkdown
 };
 
