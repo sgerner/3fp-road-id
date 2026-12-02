@@ -6,6 +6,7 @@
 	import IconMinimize2 from '@lucide/svelte/icons/minimize-2';
 	import IconX from '@lucide/svelte/icons/x';
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
+	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import {
 		buildUniqueMarkerLabels,
 		formatClusterAriaLabel,
@@ -123,6 +124,27 @@
 	const resolvedEmptyMessage = $derived(
 		emptyMessage || `No ${itemNounPlural} with mapped coordinates match the current filters.`
 	);
+
+	const mapStatusKey = $derived(
+		`${selectedItem ? String(selectedItem.id) : ''}|${validItems.length}|${footerHint}`
+	);
+
+	const mapStatusMessage = $derived.by(() => {
+		if (selectedItem) {
+			return [
+				`Selected ${itemNounSingular}: ${selectedItem.title}`,
+				selectedItem.subtitle,
+				selectedItem.meta
+			]
+				.filter(Boolean)
+				.join('. ');
+		}
+		const mappedCount = `${validItems.length} mapped ${validItems.length === 1 ? itemNounSingular : itemNounPlural}`;
+		if (validItems.length === 0) {
+			return [mappedCount, resolvedEmptyMessage, footerHint].filter(Boolean).join('. ');
+		}
+		return footerHint ? `${mappedCount}. ${footerHint}` : mappedCount;
+	});
 
 	function createPinSvgMarkup() {
 		return `<svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><rect x="9" y="7" width="6" height="6"/></svg>`;
@@ -393,12 +415,14 @@
 {#snippet selectionPanel(panelId: string)}
 	<div
 		id={panelId}
-		aria-live="polite"
-		aria-atomic="true"
 		class={variant === 'widget'
 			? 'widget-map-inspector'
 			: 'bg-surface-900 text-surface-50 border-secondary-500 border-t-4 px-5 py-4 sm:px-6'}
 	>
+		<LiveStatusRegion
+			message={!expanded || panelId === modalInspectorId ? mapStatusMessage : ''}
+			announceKey={!expanded || panelId === modalInspectorId ? mapStatusKey : ''}
+		/>
 		{#if selectedItem}
 			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0 flex-1">

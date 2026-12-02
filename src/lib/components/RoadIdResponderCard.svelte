@@ -32,8 +32,8 @@
 
 <div
 	class={preview
-		? 'bg-surface-950 text-surface-50 border-surface-500 flex flex-col border-2'
-		: 'flex flex-col gap-10'}
+		? 'bg-surface-950 text-surface-50 border-surface-500 @container flex min-w-0 flex-col border-2'
+		: '@container flex min-w-0 flex-col gap-10'}
 >
 	{#if preview}
 		<div
@@ -53,18 +53,22 @@
 		</div>
 	{/if}
 
-	<div class={preview ? 'grid gap-8 p-6' : 'grid gap-12 lg:grid-cols-2'}>
-		<div class="flex flex-col gap-5">
-			<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Emergency Information</h3>
+	<div
+		class={preview ? 'grid grid-cols-1 gap-8 p-6' : 'grid grid-cols-1 gap-12 @[48rem]:grid-cols-2'}
+	>
+		<div class="flex min-w-0 flex-col gap-5">
+			<h3 class="text-surface-50! m-0 min-w-0 text-2xl font-black wrap-anywhere uppercase">
+				Emergency Information
+			</h3>
 			<div class="border-surface-50 divide-surface-800 flex flex-col divide-y border-t-2">
-				<div class="flex items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Name</span>
-					<strong class="min-w-0 text-right text-lg font-black break-words">
+					<strong class="min-w-0 text-right text-lg font-black wrap-anywhere">
 						{fullName || 'Not provided'}
 					</strong>
 				</div>
 
-				<div class="flex items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">Phone</span>
 					{#if rawPhone && dialablePhone}
 						<a
@@ -75,13 +79,13 @@
 							{formatPhoneNumber(rawPhone)}
 						</a>
 					{:else if rawPhone}
-						<span class="text-base font-black">{rawPhone}</span>
+						<span class="text-base font-black wrap-anywhere">{rawPhone}</span>
 					{:else}
 						<span class="text-surface-300 text-sm">Not provided</span>
 					{/if}
 				</div>
 
-				<div class="flex items-start justify-between gap-4 py-3.5 sm:items-center">
+				<div class="flex flex-wrap items-start justify-between gap-4 py-3.5 sm:items-center">
 					<span class="text-primary-500 text-xs font-bold tracking-[0.22em] uppercase">
 						Blood Type
 					</span>
@@ -122,8 +126,10 @@
 			</div>
 		</div>
 
-		<div class="flex flex-col gap-5">
-			<h3 class="text-surface-50! m-0 text-2xl font-black uppercase">Emergency Contacts</h3>
+		<div class="flex min-w-0 flex-col gap-5">
+			<h3 class="text-surface-50! m-0 min-w-0 text-2xl font-black wrap-anywhere uppercase">
+				Emergency Contacts
+			</h3>
 			<div class="border-surface-50 border-t-2 pt-3">
 				{#if visibleContacts.length}
 					<ul class="divide-surface-800 m-0 list-none divide-y p-0">
@@ -131,7 +137,7 @@
 							{@const contactPhone = normalizePhoneNumber(contact.contact_phone)}
 							<li class="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1">
 								<div class="min-w-0">
-									<strong class="block font-black uppercase">
+									<strong class="block font-black wrap-anywhere uppercase">
 										{contact.contact_name || 'Emergency Contact'}
 									</strong>
 									{#if contact.contact_relationship}
