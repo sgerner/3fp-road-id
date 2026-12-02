@@ -41,10 +41,13 @@ registerHooks({
 						export const env = {
 							get EMAIL_API_SECRET() { return h.emailApiSecret; },
 							get STRIPE_WEBHOOK_SECRET() { return h.webhookSecret; },
+							MERCH_GUEST_TOKEN_SECRET: 'test-merch-guest-token-secret-placeholder-32chars',
 							STRIPE_SECRET_KEY: 'test-stripe-sdk-placeholder-key',
 							SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-placeholder'
 						};
 						export const EMAIL_API_SECRET = h.emailApiSecret;
+						export const MERCH_GUEST_TOKEN_SECRET =
+							'test-merch-guest-token-secret-placeholder-32chars';
 						export const STRIPE_WEBHOOK_SECRET = h.webhookSecret;
 						export const STRIPE_CONNECTED_WEBHOOK_SECRET = '';
 						export const STRIPE_SECRET_KEY = 'test-stripe-sdk-placeholder-key';
@@ -176,7 +179,7 @@ const stripeWebhookServer = await import('../../routes/api/stripe/webhook/+serve
  * Creates a deterministic in-memory Supabase mock whose `.rpc(...)` and `.from(...)`
  * methods faithfully mirror the PostgreSQL row-locking, monotonic-state, refund-claim,
  * webhook-reconciliation, and email-idempotency semantics of
- * `supabase/migrations/20261202173818_durable_merch_refund_claims.sql`.
+ * `supabase/migrations/20261202235100_durable_merch_refund_claims.sql`.
  *
  * @param {Record<string, any[]>} [initialTables]
  * @param {{
@@ -215,6 +218,7 @@ function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 		merch_shipping_rules: [],
 		merch_orders: [],
 		merch_order_items: [],
+		merch_guest_order_tokens: [],
 		merch_dispatch_jobs: [],
 		merch_refunds: [],
 		email_delivery_idempotency: [],
@@ -894,6 +898,78 @@ function createMerchSupabaseMock(initialTables = {}, hooks = {}) {
 				}
 				return { data: structuredClone(refund), error: null };
 			});
+		}
+
+		if (fnName === 'bind_merch_order_payment_reference') {
+			const payload = params.p_payload || {};
+			const order = state.merch_orders.find((o) => o.id === payload.order_id);
+			if (!order) return { data: null, error: { message: 'merch_orders row not found' } };
+			if (payload.stripe_payment_intent_id) {
+				order.stripe_payment_intent_id = payload.stripe_payment_intent_id;
+			}
+			if (payload.stripe_checkout_session_id) {
+				order.stripe_checkout_session_id = payload.stripe_checkout_session_id;
+			}
+			if (payload.stripe_connected_account_id) {
+				order.stripe_connected_account_id = payload.stripe_connected_account_id;
+			}
+			if (order.payment_status !== 'paid' && order.payment_status !== 'refunded') {
+				order.checkout_state = 'ready';
+			}
+			order.updated_at = nowIso;
+			return { data: { ok: true, order: structuredClone(order) }, error: null };
+		}
+
+		if (fnName === 'claim_merch_order_side_effect') {
+			const payload = params.p_payload || {};
+			const order = state.merch_orders.find((o) => o.id === payload.order_id);
+			if (!order) return { data: null, error: { message: 'merch_orders row not found' } };
+			const effectKey = String(payload.effect_key || '').trim();
+			const op = String(payload.operation || 'claim')
+				.trim()
+				.toLowerCase();
+			order.checkout_metadata = order.checkout_metadata || {};
+			order.checkout_metadata.side_effects = order.checkout_metadata.side_effects || {};
+			const existingEffect = order.checkout_metadata.side_effects[effectKey] || {};
+			if (op === 'complete') {
+				order.checkout_metadata.side_effects[effectKey] = {
+					...existingEffect,
+					status: 'completed',
+					completed_at: nowIso,
+					lease_until: null,
+					last_error: null
+				};
+				if (effectKey === 'email_customer' && !order.email_customer_sent_at) {
+					order.email_customer_sent_at = nowIso;
+				}
+				if (effectKey === 'email_admin' && !order.email_admin_sent_at) {
+					order.email_admin_sent_at = nowIso;
+				}
+				return { data: { ok: true, status: 'completed' }, error: null };
+			}
+			if (op === 'release') {
+				order.checkout_metadata.side_effects[effectKey] = {
+					...existingEffect,
+					status: 'failed',
+					lease_until: null,
+					failed_at: nowIso,
+					last_error: payload.error_message || null
+				};
+				return { data: { ok: true, status: 'failed' }, error: null };
+			}
+			if (
+				existingEffect.status === 'completed' ||
+				(effectKey === 'email_customer' && order.email_customer_sent_at) ||
+				(effectKey === 'email_admin' && order.email_admin_sent_at)
+			) {
+				return { data: { claimed: false, reason: 'already_completed' }, error: null };
+			}
+			order.checkout_metadata.side_effects[effectKey] = {
+				...existingEffect,
+				status: 'in_progress',
+				claimed_at: nowIso
+			};
+			return { data: { claimed: true }, error: null };
 		}
 
 		throw new Error(`Unknown mock RPC: ${fnName}`);
@@ -2832,6 +2908,7 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 				status: 'paid',
 				payment_status: 'paid',
 				fulfillment_status: 'not_started',
+				subtotal_cents: 3200,
 				total_cents: 3200,
 				currency: 'usd',
 				paid_at: originalPaidAt,
@@ -2847,6 +2924,7 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 				status: 'fulfilled',
 				payment_status: 'paid',
 				fulfillment_status: 'fulfilled',
+				subtotal_cents: 2400,
 				total_cents: 2400,
 				currency: 'usd',
 				paid_at: originalPaidAt,
@@ -2865,7 +2943,19 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 				variant_name: 'Large',
 				quantity: 1,
 				price_cents: 3200,
+				line_total_cents: 3200,
 				total_cents: 3200,
+				partner_provider: 'manual'
+			},
+			{
+				id: 'item-508',
+				order_id: fulfilledOrderId,
+				product_name: '3FP Cap',
+				variant_name: 'One Size',
+				quantity: 1,
+				price_cents: 2400,
+				line_total_cents: 2400,
+				total_cents: 2400,
 				partner_provider: 'manual'
 			}
 		]
@@ -2875,6 +2965,24 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 		refunds: {
 			async create(/** @type {any} */ payload) {
 				return { id: 're_507', amount: payload.amount, status: 'succeeded' };
+			},
+			async list(/** @type {any} */ params) {
+				if (params?.payment_intent === 'pi_507') {
+					return {
+						data: [
+							{
+								id: 're_507',
+								object: 'refund',
+								payment_intent: 'pi_507',
+								amount: 3200,
+								status: 'succeeded',
+								metadata: { order_id: refundedOrderId }
+							}
+						],
+						has_more: false
+					};
+				}
+				return { data: [], has_more: false };
 			}
 		},
 		paymentIntents: {
@@ -2882,6 +2990,7 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 				return {
 					id: piId,
 					status: 'succeeded',
+					currency: 'usd',
 					amount: piId === 'pi_507' ? 3200 : 2400,
 					amount_received: piId === 'pi_507' ? 3200 : 2400,
 					receipt_email: 'monotonic@example.org'
@@ -2895,6 +3004,8 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 						id: csId,
 						status: 'complete',
 						payment_status: 'paid',
+						currency: 'usd',
+						amount_total: csId === 'cs_507' ? 3200 : 2400,
 						payment_intent: csId === 'cs_507' ? 'pi_507' : 'pi_508'
 					};
 				}
@@ -2912,12 +3023,17 @@ test('Blocker 4: payment success replays after refund or fulfillment preserve mo
 		});
 	};
 
-	// Refund order M-507 in full -> status & payment_status become 'refunded'.
+	// Refund order M-507 in full -> status & payment_status become 'refunded' (and refund email is delivered once).
 	const refundRes = await refundMerchOrder({
 		orderId: refundedOrderId,
 		idempotencyKey: 'full-refund-507',
 		supabase: db,
-		stripeClient: stripeReplayMock
+		stripeClient: stripeReplayMock,
+		fetchImpl: async () =>
+			new Response(JSON.stringify({ message: 'Email accepted', messageId: 'msg-refund-507' }), {
+				status: 202,
+				headers: { 'content-type': 'application/json' }
+			})
 	});
 	assert.equal(refundRes.fullyRefunded, true);
 	assert.equal(db.state.merch_orders[0].status, 'refunded');
@@ -3509,6 +3625,7 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 				status: 'pending',
 				payment_status: 'unpaid',
 				fulfillment_status: 'not_started',
+				subtotal_cents: 2400,
 				total_cents: 2400,
 				currency: 'usd',
 				stripe_checkout_session_id: 'cs_611_expired',
@@ -3523,6 +3640,7 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 				status: 'pending',
 				payment_status: 'unpaid',
 				fulfillment_status: 'not_started',
+				subtotal_cents: 3600,
 				total_cents: 3600,
 				currency: 'usd',
 				stripe_checkout_session_id: null,
@@ -3538,12 +3656,48 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 				payment_status: 'paid',
 				fulfillment_status: 'not_started',
 				checkout_state: 'paid',
+				subtotal_cents: 10100,
 				total_cents: 10100,
 				currency: 'usd',
 				paid_at: '2026-12-01T08:00:00.000Z',
 				stripe_checkout_session_id: null,
 				stripe_payment_intent_id: 'pi_613',
 				stripe_connected_account_id: 'acct_main'
+			}
+		],
+		merch_order_items: [
+			{
+				id: 'item-611',
+				order_id: sessionOrderId,
+				product_name: '3FP Cap',
+				variant_name: 'One Size',
+				quantity: 1,
+				price_cents: 2400,
+				line_total_cents: 2400,
+				total_cents: 2400,
+				partner_provider: 'manual'
+			},
+			{
+				id: 'item-612',
+				order_id: fallbackPiOrderId,
+				product_name: '3FP Jersey',
+				variant_name: 'Medium',
+				quantity: 1,
+				price_cents: 3600,
+				line_total_cents: 3600,
+				total_cents: 3600,
+				partner_provider: 'manual'
+			},
+			{
+				id: 'item-613',
+				order_id: piRefundOrderId,
+				product_name: '3FP Bundle',
+				variant_name: 'Large',
+				quantity: 1,
+				price_cents: 10100,
+				line_total_cents: 10100,
+				total_cents: 10100,
+				partner_provider: 'manual'
 			}
 		]
 	});
@@ -3567,6 +3721,8 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 						id: 'cs_611_expired',
 						status: 'expired',
 						payment_status: 'unpaid',
+						currency: 'usd',
+						amount_total: 2400,
 						payment_intent: null
 					};
 				}
@@ -3577,8 +3733,10 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 				return {
 					id: piId,
 					status: 'succeeded',
+					currency: 'usd',
 					amount: 3600,
 					amount_received: 3600,
+					metadata: { order_id: fallbackPiOrderId },
 					receipt_email: 'deferred612@example.org'
 				};
 			}
@@ -3593,7 +3751,7 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 		}
 	};
 
-	// 1. Existing order finalization behavior: expired/unpaid Checkout Session preserves `pending`/`unpaid`.
+	// 1. Unified #236 order finalization behavior: expired/unpaid Checkout Session transitions draft to `canceled`/`unpaid`.
 	const expiredSessionRes = await finalizeMerchOrderBySessionId('cs_611_expired', fetchImpl, {
 		supabase: db,
 		stripeClient: stripeMock
@@ -3602,7 +3760,8 @@ test('PR #236 coordination: finalizeMerchOrderBySessionId preserves non-paid sta
 	if (expiredSessionRes.ok) {
 		assert.equal(expiredSessionRes.paid, false);
 		assert.equal(expiredSessionRes.matched, true);
-		assert.equal(expiredSessionRes.order.status, 'pending');
+		assert.equal(expiredSessionRes.order.status, 'canceled');
+		assert.equal(expiredSessionRes.order.checkout_state, 'canceled');
 		assert.equal(expiredSessionRes.order.payment_status, 'unpaid');
 	}
 
@@ -3800,13 +3959,21 @@ test('Stripe webhook subscription auditor verifies all 5 merch refund events acr
 		[...STRIPE_MERCH_REFUND_WEBHOOK_EVENTS],
 		[...REQUIRED_MERCH_REFUND_WEBHOOK_EVENTS]
 	);
+	const checkoutMigrations = fs
+		.readdirSync(path.join(repoRoot, 'supabase/migrations'))
+		.filter((entry) => entry.endsWith('_harden_merch_checkout_and_reconciliation.sql'));
+	assert.deepEqual(
+		checkoutMigrations,
+		['20261202235000_harden_merch_checkout_and_reconciliation.sql'],
+		'Expected exactly the forward migration 20261202235000_harden_merch_checkout_and_reconciliation.sql'
+	);
 	const refundMigrations = fs
 		.readdirSync(path.join(repoRoot, 'supabase/migrations'))
 		.filter((entry) => entry.endsWith('_durable_merch_refund_claims.sql'));
 	assert.deepEqual(
 		refundMigrations,
-		['20261202173818_durable_merch_refund_claims.sql'],
-		'Expected exactly the forward migration 20261202173818_durable_merch_refund_claims.sql'
+		['20261202235100_durable_merch_refund_claims.sql'],
+		'Expected exactly the forward migration 20261202235100_durable_merch_refund_claims.sql'
 	);
 
 	const pagedEndpoints = await listAllStripeWebhookEndpoints({
@@ -3875,4 +4042,49 @@ test('Stripe webhook subscription auditor verifies all 5 merch refund events acr
 	assert.match(missingConnectAndEventAudit.issues.join('\n'), /refund\.failed/);
 	assert.match(missingConnectAndEventAudit.issues.join('\n'), /charge\.refund\.updated/);
 	assert.match(missingConnectAndEventAudit.issues.join('\n'), /No enabled Connect Stripe webhook/);
+
+	const { runMerchRolloutReadinessCheck, runMerchRolloutReadinessWithStripeWebhooksCheck } =
+		await import('../../../scripts/check-merch-rollout-readiness.mjs');
+	const baseRolloutEnv = {
+		MERCH_GUEST_TOKEN_SECRET: 'dedicated-merch-guest-secret-32chars-minimum-value',
+		STRIPE_SECRET_KEY: 'stripe-secret-placeholder',
+		STRIPE_WEBHOOK_SECRET: 'webhook-signing-main-placeholder',
+		STRIPE_CONNECT_WEBHOOK_SECRET: 'webhook-signing-connect-placeholder',
+		PUBLIC_URL_BASE: 'https://3fp.org'
+	};
+
+	const blockedRolloutWithPartialWebhooks = runMerchRolloutReadinessCheck({
+		baseEnv: baseRolloutEnv,
+		stripeWebhookEndpoints: [
+			{
+				id: 'we_platform_partial',
+				url: 'https://3fp.org/api/stripe/webhook',
+				status: 'enabled',
+				application: null,
+				enabled_events: ['refund.created']
+			}
+		]
+	});
+	assert.equal(blockedRolloutWithPartialWebhooks.ok, false);
+	assert.equal(blockedRolloutWithPartialWebhooks.refundWebhookSubscriptions.checked, true);
+	assert.equal(blockedRolloutWithPartialWebhooks.refundWebhookSubscriptions.ok, false);
+
+	const readyCombinedRollout = await runMerchRolloutReadinessWithStripeWebhooksCheck({
+		baseEnv: baseRolloutEnv,
+		stripeClient: {
+			webhookEndpoints: {
+				async list() {
+					return { data: pagedEndpoints, has_more: false };
+				}
+			}
+		}
+	});
+	assert.equal(readyCombinedRollout.ok, true);
+	assert.equal(readyCombinedRollout.refundWebhookSubscriptions.checked, true);
+	assert.equal(readyCombinedRollout.refundWebhookSubscriptions.ok, true);
+	assert.equal(readyCombinedRollout.refundWebhookSubscriptions.platformCovered, true);
+	assert.equal(readyCombinedRollout.refundWebhookSubscriptions.connectCovered, true);
+	assert.deepEqual(readyCombinedRollout.refundWebhookSubscriptions.requiredEvents, [
+		...STRIPE_MERCH_REFUND_WEBHOOK_EVENTS
+	]);
 });

@@ -683,8 +683,18 @@ export async function fetchPublicHttp(
 	return null;
 }
 
-export async function readResponseBuffer(response, maxBytes, { timeoutMs = 15_000 } = {}) {
-	if (!response?.ok) return null;
+/**
+ * @param {Response | null | undefined} response
+ * @param {number} maxBytes
+ * @param {{ timeoutMs?: number, allowErrorBody?: boolean, allowErrorResponses?: boolean }} [options]
+ */
+export async function readResponseBuffer(
+	response,
+	maxBytes,
+	{ timeoutMs = 15_000, allowErrorBody = false, allowErrorResponses = false } = {}
+) {
+	const shouldAllowErrorBody = Boolean(allowErrorBody || allowErrorResponses);
+	if (!response || (!shouldAllowErrorBody && !response.ok)) return null;
 	const declaredLength = Number(response.headers.get('content-length'));
 	if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return null;
 

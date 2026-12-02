@@ -135,11 +135,46 @@ test(
 					slug text not null unique
 				);
 
+				create table public.merch_fulfillment_methods (
+					id uuid primary key default gen_random_uuid(),
+					store_id uuid not null references public.merch_stores(id) on delete cascade
+				);
+
+				create table public.merch_products (
+					id uuid primary key default gen_random_uuid(),
+					store_id uuid not null references public.merch_stores(id) on delete cascade,
+					name text not null default 'Test Item'
+				);
+
+				create table public.merch_product_variants (
+					id uuid primary key default gen_random_uuid(),
+					product_id uuid not null references public.merch_products(id) on delete cascade,
+					name text not null default 'Standard'
+				);
+
 				create table public.merch_orders (
 					id uuid primary key default gen_random_uuid(),
 					order_number text not null unique,
 					store_id uuid not null references public.merch_stores(id) on delete restrict,
+					customer_user_id uuid,
 					customer_email text not null,
+					customer_name text,
+					customer_phone text,
+					fulfillment_method_id uuid references public.merch_fulfillment_methods(id) on delete set null,
+					fulfillment_snapshot jsonb not null default '{}'::jsonb,
+					shipping_address jsonb not null default '{}'::jsonb,
+					notes text,
+					donation_cents integer not null default 0 check (donation_cents >= 0),
+					subtotal_cents integer not null default 0 check (subtotal_cents >= 0),
+					tax_cents integer not null default 0 check (tax_cents >= 0),
+					fulfillment_fee_cents integer not null default 0 check (fulfillment_fee_cents >= 0),
+					manual_shipping_method_id uuid references public.merch_fulfillment_methods(id) on delete set null,
+					manual_shipping_snapshot jsonb not null default '{}'::jsonb,
+					manual_shipping_fee_cents integer not null default 0 check (manual_shipping_fee_cents >= 0),
+					printful_shipping_option_id text,
+					printful_shipping_snapshot jsonb not null default '{}'::jsonb,
+					printful_shipping_fee_cents integer not null default 0 check (printful_shipping_fee_cents >= 0),
+					shipping_breakdown jsonb not null default '{}'::jsonb,
 					total_cents integer not null default 0 check (total_cents >= 0),
 					currency text not null default 'usd',
 					status text not null default 'paid' check (
@@ -149,12 +184,42 @@ test(
 						payment_status in ('unpaid', 'paid', 'refunded', 'failed')
 					),
 					fulfillment_status text not null default 'not_started',
+					email_customer_sent_at timestamptz,
+					email_admin_sent_at timestamptz,
 					paid_at timestamptz,
 					stripe_checkout_session_id text,
 					stripe_payment_intent_id text,
 					stripe_connected_account_id text,
 					created_at timestamptz not null default timezone('utc', now()),
 					updated_at timestamptz not null default timezone('utc', now())
+				);
+
+				create table public.merch_order_items (
+					id uuid primary key default gen_random_uuid(),
+					order_id uuid not null references public.merch_orders(id) on delete cascade,
+					product_id uuid references public.merch_products(id) on delete set null,
+					variant_id uuid references public.merch_product_variants(id) on delete set null,
+					product_name text not null,
+					variant_name text not null,
+					sku text,
+					quantity integer not null check (quantity > 0),
+					unit_price_cents integer not null check (unit_price_cents >= 0),
+					line_total_cents integer not null check (line_total_cents >= 0),
+					partner_provider text not null default 'manual',
+					partner_variant_ref text,
+					option_values jsonb not null default '{}'::jsonb,
+					created_at timestamptz not null default timezone('utc', now())
+				);
+
+				create table public.merch_dispatch_jobs (
+					id uuid primary key default gen_random_uuid(),
+					order_id uuid not null references public.merch_orders(id) on delete cascade,
+					order_item_id uuid not null references public.merch_order_items(id) on delete cascade,
+					partner_provider text not null default 'manual',
+					status text not null default 'queued',
+					created_at timestamptz not null default timezone('utc', now()),
+					updated_at timestamptz not null default timezone('utc', now()),
+					unique (order_item_id, partner_provider)
 				);
 
 				create table public.merch_refunds (
@@ -169,24 +234,62 @@ test(
 				);
 
 				alter table public.merch_orders enable row level security;
+				alter table public.merch_order_items enable row level security;
+				alter table public.merch_dispatch_jobs enable row level security;
 				alter table public.merch_refunds enable row level security;
-				grant select, insert, update, delete on public.merch_orders, public.merch_refunds to service_role;
+				grant select, insert, update, delete on public.merch_orders, public.merch_order_items, public.merch_dispatch_jobs, public.merch_refunds to service_role;
 
-				${fs.readFileSync('supabase/migrations/20261202173818_durable_merch_refund_claims.sql', 'utf8')}
+				${fs.readFileSync('supabase/migrations/20261202235000_harden_merch_checkout_and_reconciliation.sql', 'utf8')}
+				`
+			);
+
+			// 0. Before 20261202235100_durable_merch_refund_claims.sql is applied, refundMerchOrder fails closed with HTTP 503
+			await assert.rejects(
+				async () =>
+					refundMerchOrder({
+						orderId: orderTimeoutId,
+						supabase: {
+							async rpc(/** @type {string} */ fnName) {
+								try {
+									await runAsync(
+										testDbUrl,
+										`set role service_role; select public.${fnName}('${orderTimeoutId}'::uuid, 1000, 'duplicate', '1000:duplicate', 'pre-mig');`
+									);
+									return { data: null, error: null };
+								} catch (err) {
+									return {
+										data: null,
+										error: {
+											code: '42883',
+											message: String(/** @type {any} */ (err)?.stderr || 'function does not exist')
+										}
+									};
+								}
+							}
+						}
+					}),
+				(/** @type {any} */ err) =>
+					err?.status === 503 && err?.code === 'MERCH_REFUND_COORDINATION_UNAVAILABLE'
+			);
+
+			runSync(
+				testDbUrl,
+				`
+				${fs.readFileSync('supabase/migrations/20261202235100_durable_merch_refund_claims.sql', 'utf8')}
 
 				insert into public.merch_stores (id, slug) values ('${storeId}', 'main');
 				insert into public.merch_orders (
-					id, order_number, store_id, customer_email, total_cents, status, payment_status,
+					id, order_number, store_id, customer_email, total_cents, status, payment_status, checkout_state,
 					paid_at, stripe_payment_intent_id, stripe_connected_account_id
 				) values
-					('${orderTimeoutId}', 'M-DB-201', '${storeId}', 'rider1@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_201', 'acct_main'),
-					('${orderOverRaceId}', 'M-DB-202', '${storeId}', 'rider2@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_202', 'acct_main'),
-					('${orderSplitRaceId}', 'M-DB-203', '${storeId}', 'rider3@example.org', 3200, 'fulfilled', 'paid', '2026-11-29T01:00:00Z', 'pi_db_203', 'acct_main'),
-					('${orderKeylessRaceId}', 'M-DB-204', '${storeId}', 'rider4@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_204', 'acct_main'),
-					('${orderE2eId}', 'M-DB-205', '${storeId}', 'rider5@example.org', 3000, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_205', 'acct_main'),
-					('${orderWebhookId}', 'M-DB-206', '${storeId}', 'rider6@example.org', 3200, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_206', 'acct_main'),
-					('${orderExpiryId}', 'M-DB-207', '${storeId}', 'rider7@example.org', 2400, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_207', 'acct_main'),
-					('${orderEmailCrashId}', 'M-DB-208', '${storeId}', 'rider8@example.org', 1800, 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_208', 'acct_main');
+					('${orderTimeoutId}', 'M-DB-201', '${storeId}', 'rider1@example.org', 3200, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_201', 'acct_main'),
+					('${orderOverRaceId}', 'M-DB-202', '${storeId}', 'rider2@example.org', 3200, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_202', 'acct_main'),
+					('${orderSplitRaceId}', 'M-DB-203', '${storeId}', 'rider3@example.org', 3200, 'fulfilled', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_203', 'acct_main'),
+					('${orderKeylessRaceId}', 'M-DB-204', '${storeId}', 'rider4@example.org', 3200, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_204', 'acct_main'),
+					('${orderE2eId}', 'M-DB-205', '${storeId}', 'rider5@example.org', 3000, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_205', 'acct_main'),
+					('${orderWebhookId}', 'M-DB-206', '${storeId}', 'rider6@example.org', 3200, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_206', 'acct_main'),
+					('${orderExpiryId}', 'M-DB-207', '${storeId}', 'rider7@example.org', 2400, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_207', 'acct_main'),
+					('${orderEmailCrashId}', 'M-DB-208', '${storeId}', 'rider8@example.org', 1800, 'paid', 'paid', 'paid', '2026-11-29T01:00:00Z', 'pi_db_208', 'acct_main');
 				`
 			);
 
@@ -625,7 +728,9 @@ test(
 			assert.equal(dbPendingCheck.order_status, 'paid');
 
 			// Reconcile `succeeded` webhook followed by out-of-order late `pending` webhook
-			await reconcileMerchStripeRefundEvent(
+			const storedPending = stripeById.get(pendingPg.refundId);
+			if (storedPending) storedPending.status = 'succeeded';
+			const reconciledSucceeded = await reconcileMerchStripeRefundEvent(
 				{
 					type: 'refund.updated',
 					account: 'acct_main',
@@ -640,9 +745,10 @@ test(
 						}
 					}
 				},
-				{ supabase: pgSupabase }
+				{ supabase: pgSupabase, stripeClient }
 			);
-			await reconcileMerchStripeRefundEvent(
+			assert.equal(reconciledSucceeded.ok, true);
+			const reconciledOutOfOrder = await reconcileMerchStripeRefundEvent(
 				{
 					type: 'refund.created',
 					account: 'acct_main',
@@ -657,8 +763,9 @@ test(
 						}
 					}
 				},
-				{ supabase: pgSupabase }
+				{ supabase: pgSupabase, stripeClient }
 			);
+			assert.equal(reconciledOutOfOrder.ok, true);
 
 			const dbReconciledCheck = JSON.parse(
 				runSync(
@@ -784,10 +891,11 @@ test(
 				true
 			);
 
-			// 7. PR #236 schema/trigger coordination in PostgreSQL 17:
-			//    - Adding `checkout_state` column to `merch_orders` syncs `checkout_state = 'refunded'` automatically on refund
+			// 7. Coordinated 20261202235000 + 20261202235100 schema/trigger composition in PostgreSQL 17:
+			//    - `checkout_state` column on `merch_orders` syncs `checkout_state = 'refunded'` automatically on refund
 			//      and preserves `checkout_state = 'refunded'` against late payment replay.
-			//    - Unbound unpaid `canceled` drafts can re-admit to `pending`, while bound `canceled` orders stay `canceled`.
+			//    - `admit_merch_checkout_attempt` re-admits unbound unpaid `canceled` drafts to `status = 'pending'`, `checkout_state = 'admitted'`,
+			//      while bound `canceled` orders stay `status = 'canceled'` and `checkout_state = 'canceled'`.
 			//    - `reconcileMerchRefundByPaymentIntentId` reconciles paginated Stripe refunds through `reconcile_merch_stripe_refund`.
 			const orderCanceledUnboundId = '00000000-0000-0000-0000-000000000209';
 			const orderCanceledBoundId = '00000000-0000-0000-0000-000000000210';
@@ -796,17 +904,18 @@ test(
 			runSync(
 				testDbUrl,
 				`
-				alter table public.merch_orders
-					add column if not exists checkout_state text not null default 'draft'
-					check (checkout_state in ('draft', 'ready_for_payment', 'payment_pending', 'paid', 'failed', 'expired', 'refunded'));
-
 				insert into public.merch_orders (
-					id, order_number, store_id, customer_email, total_cents, status, payment_status, checkout_state,
+					id, order_number, store_id, checkout_attempt_key, customer_email, subtotal_cents, total_cents, status, payment_status, checkout_state,
 					paid_at, stripe_payment_intent_id, stripe_connected_account_id
 				) values
-					('${orderCanceledUnboundId}', 'M-DB-209', '${storeId}', 'rider9@example.org', 2200, 'canceled', 'unpaid', 'expired', null, null, 'acct_main'),
-					('${orderCanceledBoundId}', 'M-DB-210', '${storeId}', 'rider10@example.org', 2200, 'canceled', 'unpaid', 'expired', null, 'pi_db_210', 'acct_main'),
-					('${orderCheckoutStateRefundId}', 'M-DB-211', '${storeId}', 'rider11@example.org', 3000, 'paid', 'paid', 'paid', '2026-12-01T01:00:00Z', 'pi_db_211', 'acct_main');
+					('${orderCanceledUnboundId}', 'M-DB-209', '${storeId}', 'attempt-canceled-unbound-209', 'rider9@example.org', 2200, 2200, 'canceled', 'unpaid', 'canceled', null, null, 'acct_main'),
+					('${orderCanceledBoundId}', 'M-DB-210', '${storeId}', 'attempt-canceled-bound-210', 'rider10@example.org', 2200, 2200, 'canceled', 'unpaid', 'canceled', null, 'pi_db_210', 'acct_main'),
+					('${orderCheckoutStateRefundId}', 'M-DB-211', '${storeId}', 'attempt-paid-211', 'rider11@example.org', 3000, 3000, 'paid', 'paid', 'paid', '2026-12-01T01:00:00Z', 'pi_db_211', 'acct_main');
+
+				insert into public.merch_order_items (
+					order_id, product_name, variant_name, quantity, unit_price_cents, line_total_cents
+				) values
+					('${orderCanceledUnboundId}', 'Jersey', 'Medium', 1, 2200, 2200);
 				`
 			);
 
@@ -814,26 +923,48 @@ test(
 				runSync(
 					testDbUrl,
 					`set role service_role;
-					update public.merch_orders
-					set status = 'pending', payment_status = 'unpaid', checkout_state = 'ready_for_payment'
-					where id = '${orderCanceledUnboundId}'::uuid
-					returning to_jsonb(merch_orders.*);`
+					select public.admit_merch_checkout_attempt(
+						jsonb_build_object(
+							'store_id', '${storeId}',
+							'checkout_attempt_key', 'attempt-canceled-unbound-209',
+							'stripe_idempotency_key', 'merch-pi:attempt-canceled-unbound-209:qv2',
+							'order', jsonb_build_object(
+								'order_number', 'M-DB-209',
+								'customer_email', 'rider9@example.org',
+								'subtotal_cents', 2200,
+								'total_cents', 2200,
+								'currency', 'usd',
+								'quote_version', 'qv2'
+							),
+							'items', jsonb_build_array(
+								jsonb_build_object(
+									'product_name', 'Jersey',
+									'variant_name', 'Medium',
+									'quantity', 1,
+									'unit_price_cents', 2200,
+									'line_total_cents', 2200
+								)
+							)
+						)
+					);`
 				)
 			);
-			assert.equal(readmittedUnbound.status, 'pending');
-			assert.equal(readmittedUnbound.checkout_state, 'ready_for_payment');
+			assert.equal(readmittedUnbound.action, 'readmitted');
+			assert.equal(readmittedUnbound.order.status, 'pending');
+			assert.equal(readmittedUnbound.order.checkout_state, 'admitted');
 
 			const blockedBoundCancel = JSON.parse(
 				runSync(
 					testDbUrl,
 					`set role service_role;
 					update public.merch_orders
-					set status = 'pending', payment_status = 'unpaid', checkout_state = 'ready_for_payment'
+					set status = 'pending', payment_status = 'unpaid', checkout_state = 'ready'
 					where id = '${orderCanceledBoundId}'::uuid
 					returning to_jsonb(merch_orders.*);`
 				)
 			);
 			assert.equal(blockedBoundCancel.status, 'canceled');
+			assert.equal(blockedBoundCancel.checkout_state, 'canceled');
 
 			const pgPiAdapter = {
 				...pgSupabase,
@@ -926,7 +1057,7 @@ test(
 );
 
 test(
-	'full Supabase migration replay records 20261202173818 strictly after 20261202091500 with service_role-only grants',
+	'full Supabase migration replay records 20261202235000 and 20261202235100 strictly after 20261202213000 with service_role-only grants',
 	{ skip: !databaseUrl },
 	() => {
 		if (!databaseUrl) return;
@@ -949,19 +1080,33 @@ test(
 		const ledgerSnapshot = JSON.parse(
 			runSync(`
 				select jsonb_build_object(
-					'has_20261202091500', exists (
-						select 1 from supabase_migrations.schema_migrations where version = '20261202091500'
+					'has_20261202202000', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202202000'
 					),
-					'has_20261202173818', exists (
-						select 1 from supabase_migrations.schema_migrations where version = '20261202173818'
+					'has_20261202213000', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202213000'
+					),
+					'has_20261202235000', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202235000'
+					),
+					'has_20261202235100', exists (
+						select 1 from supabase_migrations.schema_migrations where version = '20261202235100'
 					),
 					'has_superseded', exists (
 						select 1 from supabase_migrations.schema_migrations
-						where version in ('20261130184500', '20261202071500')
+						where version in (
+							'20261201190000',
+							'20261202083000',
+							'20261202160000',
+							'20261202173000',
+							'20261130184500',
+							'20261202071500',
+							'20261202173818'
+						)
 					),
 					'max_prior_version', (
 						select max(version) from supabase_migrations.schema_migrations
-						where version < '20261202173818'
+						where version < '20261202235000'
 					),
 					'monotonic_trigger_exists', exists (
 						select 1 from pg_trigger
@@ -973,13 +1118,15 @@ test(
 			`)
 		);
 
-		assert.equal(ledgerSnapshot.has_20261202091500, true);
-		assert.equal(ledgerSnapshot.has_20261202173818, true);
+		assert.equal(ledgerSnapshot.has_20261202202000, true);
+		assert.equal(ledgerSnapshot.has_20261202213000, true);
+		assert.equal(ledgerSnapshot.has_20261202235000, true);
+		assert.equal(ledgerSnapshot.has_20261202235100, true);
 		assert.equal(ledgerSnapshot.has_superseded, false);
 		assert.ok(
-			ledgerSnapshot.max_prior_version >= '20261202091500' &&
-				'20261202173818' > ledgerSnapshot.max_prior_version,
-			`Expected 20261202173818 > max prior version (${ledgerSnapshot.max_prior_version})`
+			ledgerSnapshot.max_prior_version >= '20261202213000' &&
+				'20261202235000' > ledgerSnapshot.max_prior_version,
+			`Expected 20261202235000 > max prior version (${ledgerSnapshot.max_prior_version})`
 		);
 		assert.equal(ledgerSnapshot.monotonic_trigger_exists, true);
 	}

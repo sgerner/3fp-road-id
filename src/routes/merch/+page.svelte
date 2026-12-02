@@ -406,17 +406,12 @@
 							<h2 class="text-surface-50! m-0 truncate text-base font-black uppercase sm:text-lg">
 								{featured.name}
 							</h2>
-							<p class="text-primary-500 m-0 text-lg font-black italic tabular-nums">
-								{featured.variants?.[0] ? formatCurrency(featured.variants[0].price_cents) : ''}
-							</p>
 						</div>
-						<a
-							href="#merch-catalog"
-							class="group bg-primary-500 text-surface-950 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
-						>
-							<span>Shop Drop</span>
-							<IconArrowRight class="h-3.5 w-3.5 transition group-hover:translate-x-1" />
-						</a>
+						{#if featured.variants?.[0]}
+							<p class="text-primary-500 m-0 shrink-0 text-lg font-black italic tabular-nums">
+								{formatCurrency(featured.variants[0].price_cents)}
+							</p>
+						{/if}
 					</div>
 				</div>
 			{:else}

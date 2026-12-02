@@ -99,8 +99,17 @@ begin
 		new.fulfillment_status := 'fulfilled';
 	end if;
 
-	if new.payment_status = 'refunded' or new.status = 'refunded' then
+	if new.payment_status = 'refunded' or new.status = 'refunded'
+		or coalesce(to_jsonb(old)->>'checkout_state', '') = 'refunded' then
 		new := jsonb_populate_record(new, '{"checkout_state":"refunded"}'::jsonb);
+	elsif coalesce(to_jsonb(old)->>'checkout_state', '') = 'paid'
+		and coalesce(to_jsonb(new)->>'checkout_state', '') in ('admitted', 'ready', 'repricing', 'failed', 'canceled') then
+		new := jsonb_populate_record(new, '{"checkout_state":"paid"}'::jsonb);
+	elsif old.status = 'canceled'
+		and not v_can_readmit_unbound_canceled
+		and coalesce(to_jsonb(old)->>'checkout_state', '') = 'canceled'
+		and coalesce(to_jsonb(new)->>'checkout_state', '') in ('admitted', 'ready', 'repricing', 'paid', 'failed') then
+		new := jsonb_populate_record(new, '{"checkout_state":"canceled"}'::jsonb);
 	end if;
 
 	new.paid_at := coalesce(old.paid_at, new.paid_at);
