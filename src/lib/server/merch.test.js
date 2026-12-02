@@ -2224,6 +2224,81 @@ test('Blocker 2: refundMerchOrder recovers after >24h Stripe idempotency key exp
 	assert.equal(freshAfterExpiry.fullyRefunded, true);
 });
 
+test('reclaimed refund claims stay pending when the expired-key Stripe refund listing is malformed', async () => {
+	const orderId = '00000000-0000-4000-8000-000000000509';
+	const db = createMerchSupabaseMock({
+		merch_orders: [
+			{
+				id: orderId,
+				order_number: 'M-509',
+				customer_email: 'malformed-list@example.org',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'not_started',
+				total_cents: 3200,
+				currency: 'usd',
+				stripe_payment_intent_id: 'pi_509',
+				stripe_connected_account_id: 'acct_main'
+			}
+		]
+	});
+
+	let createCalls = 0;
+	let listCalls = 0;
+	const stripeMalformedListMock = {
+		refunds: {
+			async create() {
+				createCalls += 1;
+				throw new Error('Socket closed before Stripe refund response arrived');
+			},
+			async list() {
+				listCalls += 1;
+				return { data: null, has_more: false };
+			}
+		}
+	};
+
+	const t0 = new Date('2026-11-29T12:00:00.000Z');
+	const tAfter25Hours = new Date(
+		t0.getTime() + STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS + 2 * 60 * 60 * 1000
+	);
+	await assert.rejects(
+		refundMerchOrder({
+			orderId,
+			amountDollars: '15.00',
+			idempotencyKey: 'malformed-refund-list-after-expiry',
+			supabase: db,
+			stripeClient: stripeMalformedListMock,
+			now: t0
+		}),
+		/Socket closed before Stripe refund response arrived/
+	);
+
+	await assert.rejects(
+		refundMerchOrder({
+			orderId,
+			amountDollars: '15.00',
+			idempotencyKey: 'malformed-refund-list-after-expiry',
+			supabase: db,
+			stripeClient: stripeMalformedListMock,
+			now: tAfter25Hours
+		}),
+		/Unable to verify prior Stripe refund state after idempotency window expiry/
+	);
+
+	const claim = db.state.merch_refunds.find((refund) => refund.order_id === orderId);
+	assert.equal(listCalls, 1);
+	assert.equal(
+		createCalls,
+		1,
+		'An incomplete listing must not retry refunds.create after key expiry'
+	);
+	assert.equal(claim?.status, 'pending', 'An incomplete listing must leave the refund ambiguous');
+	assert.equal(claim?.completed_at, null, 'An incomplete listing must not expire the refund claim');
+	assert.match(claim?.error_message || '', /Unable to verify prior Stripe refund state/);
+	assert.doesNotMatch(claim?.error_message || '', /Submit a new refund request/);
+});
+
 test('Blocker 3: pending refunds stay uncompleted until webhook reconciliation across pending, succeeded, failed, duplicate, and out-of-order Stripe webhook events', async () => {
 	const orderPendingSuccessId = '00000000-0000-4000-8000-000000000504';
 	const orderOutOfOrderId = '00000000-0000-4000-8000-000000000505';
@@ -2533,6 +2608,119 @@ test('Blocker 3: pending refunds stay uncompleted until webhook reconciliation a
 		stripeClient: stripePendingMock
 	});
 	assert.equal(replacementPending.amountCents, 2500);
+});
+
+test('charge.refunded webhook paginates every refund and fails closed on an incomplete Stripe list', async () => {
+	const orderId = '00000000-0000-4000-8000-000000000513';
+	const paymentIntentId = 'pi_513';
+	const stripeRefunds = Array.from({ length: 101 }, (_, index) => ({
+		id: `re_513_${String(index + 1).padStart(3, '0')}`,
+		object: 'refund',
+		payment_intent: paymentIntentId,
+		amount: 100,
+		status: 'failed',
+		failure_reason: 'expired_or_canceled_card',
+		metadata: { order_id: orderId }
+	}));
+	const db = createMerchSupabaseMock({
+		merch_orders: [
+			{
+				id: orderId,
+				order_number: 'M-513',
+				customer_email: 'many-refunds@example.org',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'not_started',
+				total_cents: 10100,
+				currency: 'usd',
+				stripe_payment_intent_id: paymentIntentId,
+				stripe_connected_account_id: 'acct_main'
+			}
+		]
+	});
+	/** @type {Array<{ params: any, options: any }>} */
+	const listCalls = [];
+	const stripePagedRefundsMock = {
+		refunds: {
+			async list(params, options) {
+				listCalls.push({ params, options });
+				if (!params.starting_after) {
+					return { data: stripeRefunds.slice(0, 100), has_more: true };
+				}
+				assert.equal(params.starting_after, stripeRefunds[99].id);
+				return { data: stripeRefunds.slice(100), has_more: false };
+			}
+		}
+	};
+	const event = {
+		type: 'charge.refunded',
+		account: 'acct_main',
+		data: {
+			object: {
+				id: 'ch_513',
+				object: 'charge',
+				payment_intent: paymentIntentId,
+				refunds: {
+					object: 'list',
+					data: stripeRefunds.slice(0, 100),
+					has_more: true
+				}
+			}
+		}
+	};
+
+	const reconciled = await reconcileMerchStripeRefundEvent(event, {
+		supabase: db,
+		stripeClient: stripePagedRefundsMock
+	});
+	assert.equal(listCalls.length, 2);
+	assert.equal(listCalls[0].params.limit, 100);
+	assert.equal(listCalls[0].options.stripeAccount, 'acct_main');
+	assert.equal(listCalls[1].params.starting_after, stripeRefunds[99].id);
+	assert.equal(reconciled.results.length, 101);
+	assert.equal(db.state.merch_refunds.length, 101);
+	assert.ok(
+		db.state.merch_refunds.some((refund) => refund.stripe_refund_id === stripeRefunds[100].id),
+		'Expected the refund on the second page to reconcile'
+	);
+	const replay = await reconcileMerchStripeRefundEvent(
+		{
+			...event,
+			data: { object: { id: 'ch_513', object: 'charge', payment_intent: paymentIntentId } }
+		},
+		{ supabase: db, stripeClient: stripePagedRefundsMock }
+	);
+	assert.equal(replay.results.length, 101);
+	assert.equal(db.state.merch_refunds.length, 101);
+
+	const incompleteDb = createMerchSupabaseMock({
+		merch_orders: [
+			{
+				id: orderId,
+				order_number: 'M-513',
+				customer_email: 'many-refunds@example.org',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'not_started',
+				total_cents: 10100,
+				currency: 'usd',
+				stripe_payment_intent_id: paymentIntentId,
+				stripe_connected_account_id: 'acct_main'
+			}
+		]
+	});
+	await assert.rejects(
+		reconcileMerchStripeRefundEvent(event, {
+			supabase: incompleteDb,
+			stripeClient: { refunds: { list: async () => ({ data: [], has_more: true }) } }
+		}),
+		/Unable to fully list Stripe refunds for charge webhook/
+	);
+	assert.equal(
+		incompleteDb.state.merch_refunds.length,
+		0,
+		'An incomplete list must not partially reconcile or acknowledge charge.refunded'
+	);
 });
 
 test('Blocker 4: payment success replays after refund or fulfillment preserve monotonic merch_orders state without overwriting refunded with paid', async () => {

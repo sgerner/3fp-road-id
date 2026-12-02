@@ -3496,6 +3496,8 @@ export function canRefundMerchOrder(order) {
 
 const MERCH_REFUND_CLAIM_TTL_SECONDS = 120;
 const MERCH_REFUND_EMAIL_CLAIM_TTL_SECONDS = 600;
+const STRIPE_REFUND_LIST_PAGE_SIZE = 100;
+const STRIPE_REFUND_LIST_MAX_PAGES = 100;
 // Stripe retains idempotency keys for 24 hours; refuse blind `refunds.create` retries past 23 hours.
 export const STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS = 23 * 60 * 60 * 1000;
 
@@ -3698,6 +3700,69 @@ function isDefinitivePreCreationStripeRefundError(error) {
 }
 
 /**
+ * Reads every Stripe refund page, failing closed when pagination is malformed, stalled, or capped.
+ * Partial rows are returned only so a known matching refund can still be recovered safely; callers
+ * must require `complete` before treating a no-match result as authoritative.
+ *
+ * @param {{ stripe: any, paymentIntentId: any, stripeAccountId?: any }} params
+ * @returns {Promise<{ refunds: any[], complete: boolean }>}
+ */
+async function listCompleteStripeRefunds({ stripe, paymentIntentId, stripeAccountId = null }) {
+	const cleanPaymentIntentId = cleanText(paymentIntentId, 255);
+	if (typeof stripe?.refunds?.list !== 'function' || !cleanPaymentIntentId) {
+		return { refunds: [], complete: false };
+	}
+
+	/** @type {any[]} */
+	const refunds = [];
+	const seenRefundIds = new Set();
+	let startingAfter = '';
+
+	for (let page = 0; page < STRIPE_REFUND_LIST_MAX_PAGES; page += 1) {
+		/** @type {Record<string, any>} */
+		const listParams = {
+			payment_intent: cleanPaymentIntentId,
+			limit: STRIPE_REFUND_LIST_PAGE_SIZE
+		};
+		if (startingAfter) listParams.starting_after = startingAfter;
+
+		const pageResult = await stripe.refunds.list(
+			listParams,
+			stripeAccountId ? { stripeAccount: stripeAccountId } : {}
+		);
+		if (
+			!pageResult ||
+			!Array.isArray(pageResult.data) ||
+			typeof pageResult.has_more !== 'boolean' ||
+			pageResult.data.length > STRIPE_REFUND_LIST_PAGE_SIZE
+		) {
+			return { refunds, complete: false };
+		}
+
+		for (const refund of pageResult.data) {
+			const refundId = cleanText(refund?.id, 255);
+			if (!refundId || seenRefundIds.has(refundId)) {
+				return { refunds, complete: false };
+			}
+			seenRefundIds.add(refundId);
+			refunds.push(refund);
+		}
+
+		if (!pageResult.has_more) {
+			return { refunds, complete: true };
+		}
+
+		const nextStartingAfter = cleanText(pageResult.data.at(-1)?.id, 255);
+		if (!nextStartingAfter || nextStartingAfter === startingAfter) {
+			return { refunds, complete: false };
+		}
+		startingAfter = nextStartingAfter;
+	}
+
+	return { refunds, complete: false };
+}
+
+/**
  * Searches Stripe's durable refund records on the order's PaymentIntent for a
  * prior refund matching `claimRow.id` (`metadata.merch_refund_id`) or
  * `effectiveClaimKey` (`metadata.idempotency_key`).
@@ -3710,40 +3775,22 @@ function isDefinitivePreCreationStripeRefundError(error) {
  * }} params
  */
 async function findExistingStripeRefundForClaim({ stripe, order, claimRow, effectiveClaimKey }) {
-	if (typeof stripe?.refunds?.list !== 'function') {
-		return { matchedRefund: null, authoritativeList: false };
-	}
-
+	const listing = await listCompleteStripeRefunds({
+		stripe,
+		paymentIntentId: order?.stripe_payment_intent_id,
+		stripeAccountId: order?.stripe_connected_account_id
+	});
 	const targetRefundId = cleanText(claimRow?.id);
 	const targetClaimKey = cleanText(effectiveClaimKey);
-	let startingAfter = '';
-	for (let page = 0; page < 10; page += 1) {
-		/** @type {Record<string, any>} */
-		const listParams = {
-			payment_intent: order.stripe_payment_intent_id,
-			limit: 100
-		};
-		if (startingAfter) listParams.starting_after = startingAfter;
-		const pageResult = await stripe.refunds.list(listParams, {
-			stripeAccount: order.stripe_connected_account_id
-		});
-		const items = Array.isArray(pageResult?.data) ? pageResult.data : [];
-		for (const candidate of items) {
-			const metaRefundId = cleanText(candidate?.metadata?.merch_refund_id);
-			const metaIdemKey = cleanText(candidate?.metadata?.idempotency_key);
-			if (
-				(targetRefundId && metaRefundId === targetRefundId) ||
-				(targetClaimKey && metaIdemKey === targetClaimKey)
-			) {
-				return { matchedRefund: candidate, authoritativeList: true };
-			}
-		}
-		if (!pageResult?.has_more || items.length === 0) break;
-		startingAfter = cleanText(items[items.length - 1]?.id);
-		if (!startingAfter) break;
-	}
-
-	return { matchedRefund: null, authoritativeList: true };
+	const matchedRefund = listing.refunds.find((candidate) => {
+		const metaRefundId = cleanText(candidate?.metadata?.merch_refund_id);
+		const metaIdemKey = cleanText(candidate?.metadata?.idempotency_key);
+		return (
+			(targetRefundId && metaRefundId === targetRefundId) ||
+			(targetClaimKey && metaIdemKey === targetClaimKey)
+		);
+	});
+	return { matchedRefund: matchedRefund || null, authoritativeList: listing.complete };
 }
 
 /**
@@ -4243,17 +4290,29 @@ export async function reconcileMerchStripeRefundEvent(event, options = {}) {
 			typeof dataObject?.payment_intent === 'string'
 				? cleanText(dataObject.payment_intent, 255)
 				: cleanText(dataObject?.payment_intent?.id, 255);
-		const embedded = Array.isArray(dataObject?.refunds?.data) ? dataObject.refunds.data : [];
-		refundItems = [...embedded];
-		if (dataObject?.refunds?.has_more && fallbackPaymentIntentId) {
-			const stripe = options?.stripeClient || getStripeClient();
-			if (typeof stripe?.refunds?.list === 'function') {
-				const listed = await stripe.refunds.list(
-					{ payment_intent: fallbackPaymentIntentId, limit: 100 },
-					connectedAccountId ? { stripeAccount: connectedAccountId } : {}
-				);
-				if (Array.isArray(listed?.data)) refundItems = listed.data;
+		const embeddedList = dataObject?.refunds;
+		if (
+			embeddedList?.has_more === false &&
+			Array.isArray(embeddedList.data) &&
+			embeddedList.data.every((refund) => cleanText(refund?.id, 255))
+		) {
+			refundItems = embeddedList.data;
+		} else {
+			if (!fallbackPaymentIntentId) {
+				throw new Error('Stripe charge refund list is incomplete and has no PaymentIntent id.');
 			}
+			const stripe = options?.stripeClient || getStripeClient();
+			const listing = await listCompleteStripeRefunds({
+				stripe,
+				paymentIntentId: fallbackPaymentIntentId,
+				stripeAccountId: connectedAccountId
+			});
+			if (!listing.complete) {
+				throw new Error(
+					'Unable to fully list Stripe refunds for charge webhook; retry reconciliation.'
+				);
+			}
+			refundItems = listing.refunds;
 		}
 	} else if (dataObject && typeof dataObject === 'object') {
 		fallbackPaymentIntentId =
