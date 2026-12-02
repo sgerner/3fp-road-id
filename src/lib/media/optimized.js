@@ -1,6 +1,7 @@
 const OPTIMIZABLE_HOSTS = [
 	(hostname) => hostname === 's3.amazonaws.com' || hostname.endsWith('.amazonaws.com'),
 	(hostname) => hostname === 'supabase.co' || hostname.endsWith('.supabase.co'),
+	(hostname) => hostname === 'supabase.3fp.org',
 	(hostname) => hostname === 'clubexpress.com' || hostname.endsWith('.clubexpress.com'),
 	(hostname) => hostname === 'pmbcaz.org' || hostname.endsWith('.pmbcaz.org'),
 	(hostname) => hostname === 'wsimg.com' || hostname.endsWith('.wsimg.com'),
