@@ -274,7 +274,11 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		const rootMainCount = wrapperMode === 'standalone-main' || wrapperMode === 'app-shell' ? 1 : 0;
 		const childMicrositeLayoutMainCount = isMicrosite && !hasError ? 1 : 0;
 		const childWidgetFrameMainCount =
-			!isMicrosite && pathname.startsWith('/ride/widget/frame') && !hasError ? 1 : 0;
+			!isMicrosite &&
+			(pathname === '/ride/widget/frame' || pathname.startsWith('/ride/widget/frame/')) &&
+			!hasError
+				? 1
+				: 0;
 		return {
 			wrapperMode,
 			totalMainCount: rootMainCount + childMicrositeLayoutMainCount + childWidgetFrameMainCount
@@ -330,6 +334,15 @@ test('resolveRootLayoutWrapperMode renders a single <main> landmark across micro
 		countRenderedMainLandmarks({
 			isMicrosite: false,
 			pathname: '/',
+			hasError: false
+		}),
+		{ wrapperMode: 'app-shell', totalMainCount: 1 }
+	);
+
+	assert.deepEqual(
+		countRenderedMainLandmarks({
+			isMicrosite: false,
+			pathname: '/ride/widget/framework',
 			hasError: false
 		}),
 		{ wrapperMode: 'app-shell', totalMainCount: 1 }
