@@ -55,7 +55,7 @@
 						id={`type-${opportunity.id}`}
 						class="select preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2 text-base sm:text-sm md:w-auto md:min-w-[240px]"
 						value={opportunity.opportunityType}
-						aria-label="Role type"
+						aria-label={`Role ${idx + 1} type`}
 						onchange={(e) =>
 							onUpdateOpportunity(opportunity.id, { opportunityType: e.currentTarget.value })}
 					>
@@ -66,8 +66,9 @@
 					<button
 						type="button"
 						class="btn-icon preset-tonal-error flex size-11 shrink-0 items-center justify-center"
-						aria-label="Remove role"
-						disabled={opportunities.length === 1}
+						aria-label={opportunity.title?.trim()
+							? `Remove role ${opportunity.title.trim()}`
+							: `Remove role ${idx + 1}`}
 						onclick={() => onRemoveOpportunity(opportunity.id)}
 					>
 						<IconTrash class="h-4 w-4" />
