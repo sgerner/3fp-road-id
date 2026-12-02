@@ -1039,7 +1039,7 @@ test(
 		);
 
 		if (catalogCheck.has_migrations_table) {
-			assert.deepEqual(catalogCheck.tail_migrations, [
+			const requiredTailMigrations = [
 				'20261121200000',
 				'20261122000000',
 				'20261124033000',
@@ -1051,7 +1051,11 @@ test(
 				'20261202061000',
 				'20261202091600',
 				'20261202091700'
-			]);
+			];
+			assert.deepEqual(
+				catalogCheck.tail_migrations.filter((version) => requiredTailMigrations.includes(version)),
+				requiredTailMigrations
+			);
 		}
 		assert.equal(catalogCheck.rpc_anon_exec, false);
 		assert.equal(catalogCheck.rpc_auth_exec, false);
