@@ -7,7 +7,7 @@ import {
 	normalizeSelectedOccurrenceId,
 	resolveAssistantPageContext
 } from '#lib/server/assistantPageContext.js';
-import { SAFETY_REPORT_FALLBACK_ID } from '#lib/server/learnCatalog.js';
+import { shouldSkipArticleFeedbackInsert } from '#lib/server/learnCatalog.js';
 import {
 	buildHybridArticleCandidates,
 	inferArticleIntent,
@@ -21,10 +21,10 @@ import {
 	resolveEarliestFutureOccurrence
 } from '#lib/server/rideDirectory.js';
 
-export const MAX_MESSAGE_COUNT = 24;
-export const MAX_MESSAGE_LENGTH = 1000;
-export const MAX_RECOMMENDATIONS = 6;
-export const DEFAULT_TURN_TIMEOUT_MS = 5200;
+const MAX_MESSAGE_COUNT = 24;
+const MAX_MESSAGE_LENGTH = 1000;
+const MAX_RECOMMENDATIONS = 6;
+const DEFAULT_TURN_TIMEOUT_MS = 5200;
 
 export const FOCUS_ALLOWED = new Set(['groups', 'rides', 'volunteer']);
 
@@ -145,7 +145,7 @@ const GENERIC_SEARCH_QUERY_WORDS = new Set([
 	'any'
 ]);
 
-export const ASSISTANT_ROUTES = {
+const ASSISTANT_ROUTES = {
 	roadid: {
 		key: 'roadid',
 		url: '/roadid',
@@ -264,7 +264,7 @@ const ROUTE_KEY_ALIASES = {
 	'/profile': 'profile'
 };
 
-export const CHAT_RESPONSE_SCHEMA = {
+const CHAT_RESPONSE_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
 	required: ['reply'],
@@ -292,7 +292,7 @@ export const CHAT_RESPONSE_SCHEMA = {
 	}
 };
 
-export const ASSISTANT_TOOLS = [
+const ASSISTANT_TOOLS = [
 	{
 		functionDeclarations: [
 			{
@@ -478,7 +478,7 @@ export function uniqStrings(values, limit = 24) {
 	return next;
 }
 
-export function tokenize(value) {
+function tokenize(value) {
 	return safeTrim(value)
 		.toLowerCase()
 		.replace(/[^a-z0-9\s]/g, ' ')
@@ -501,7 +501,7 @@ function tokenizeSpecificSearchTerms(value, { city = '', state = '', stateName =
 	);
 }
 
-export function sanitizePostgrestTerm(value) {
+function sanitizePostgrestTerm(value) {
 	return safeTrim(value)
 		.replace(/[,()*%\\]/g, ' ')
 		.replace(/\s+/g, ' ')
@@ -531,7 +531,7 @@ export function extractLatestUserMessage(messages) {
 	return '';
 }
 
-export function resolveRouteTarget(routeKeyOrUrl, overrides = {}) {
+function resolveRouteTarget(routeKeyOrUrl, overrides = {}) {
 	const rawKey = safeTrim(routeKeyOrUrl).toLowerCase();
 	if (!rawKey) return null;
 
@@ -562,7 +562,7 @@ function readHeader(headers, names) {
 	return '';
 }
 
-export function formatLocationLabel({ city = '', state = '', region = '', country = '' } = {}) {
+function formatLocationLabel({ city = '', state = '', region = '', country = '' } = {}) {
 	const cleanCity = safeTrim(city);
 	const stateCode = normalizeUsStateCode(state || region);
 	const cleanRegion = stateCode || safeTrim(state || region);
@@ -574,7 +574,7 @@ export function formatLocationLabel({ city = '', state = '', region = '', countr
 	return '';
 }
 
-export function extractRequestGeoLocation(headers) {
+function extractRequestGeoLocation(headers) {
 	const city = readHeader(headers, LOCATION_HEADERS.city);
 	const rawRegion = readHeader(headers, LOCATION_HEADERS.region);
 	const country = readHeader(headers, LOCATION_HEADERS.country).toUpperCase();
@@ -633,7 +633,7 @@ function cleanExtractedCityCandidate(rawCity) {
 	return cleaned;
 }
 
-export function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
+function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
 	let resolvedCity = isVagueLocationPlaceholder(city) ? '' : safeTrim(city);
 	let resolvedStateRaw = isVagueLocationPlaceholder(state) ? '' : safeTrim(state);
 
@@ -669,7 +669,7 @@ export function parseLocationInput({ city = '', state = '', raw = '' } = {}) {
 	};
 }
 
-export function extractLocationFromSingleText(text, { allowBareCity = false } = {}) {
+function extractLocationFromSingleText(text, { allowBareCity = false } = {}) {
 	const source = safeTrim(text);
 	if (!source || isVagueLocationPlaceholder(source)) return null;
 
@@ -777,7 +777,7 @@ export function extractLocationFromSingleText(text, { allowBareCity = false } = 
 	return null;
 }
 
-export function extractChatStatedLocation(messages = []) {
+function extractChatStatedLocation(messages = []) {
 	for (let index = messages.length - 1; index >= 0; index -= 1) {
 		const entry = messages[index];
 		if (entry?.role !== 'user') continue;
@@ -798,7 +798,7 @@ export function extractChatStatedLocation(messages = []) {
 /**
  * @param {Record<string, any>} [options]
  */
-export function resolveTurnLocationContext({
+function resolveTurnLocationContext({
 	messages = [],
 	recommendationContext = {},
 	assistantMemory = {},
@@ -834,7 +834,7 @@ export function resolveTurnLocationContext({
 	};
 }
 
-export function matchesUsStateInText(text, stateInput) {
+function matchesUsStateInText(text, stateInput) {
 	const source = safeTrim(text);
 	if (!source) return false;
 
@@ -981,7 +981,7 @@ async function queryGroupsForLocation(supabase, { city = '', state = '', limit =
 	return rows.map(normalizeGroupRow).filter((row) => row.id && row.slug);
 }
 
-export async function searchGroupsSql(
+async function searchGroupsSql(
 	supabase,
 	{ query = '', city = '', state = '', limit = 6, affinityGroupIds = new Set() } = {}
 ) {
@@ -1427,7 +1427,7 @@ async function searchHostedEventsSql(
 	return scored.slice(0, cappedLimit).map((entry) => entry.recommendation);
 }
 
-export async function searchRidesSql(
+async function searchRidesSql(
 	supabase,
 	{
 		query = '',
@@ -1504,7 +1504,7 @@ export async function searchRidesSql(
 	);
 }
 
-export async function searchVolunteerEventsSql(
+async function searchVolunteerEventsSql(
 	supabase,
 	{
 		query = '',
@@ -1563,7 +1563,7 @@ export async function searchVolunteerEventsSql(
  * @param {any} supabase
  * @param {Record<string, any>} [options]
  */
-export async function searchGuidesSql(
+async function searchGuidesSql(
 	supabase,
 	{
 		query = '',
@@ -1612,8 +1612,7 @@ export async function searchGuidesSql(
 		}
 
 		const rawArticleId = article.id ? String(article.id) : '';
-		const persistedArticleId =
-			rawArticleId && rawArticleId !== SAFETY_REPORT_FALLBACK_ID ? rawArticleId : null;
+		const persistedArticleId = shouldSkipArticleFeedbackInsert(rawArticleId) ? null : rawArticleId;
 
 		recommendations.push({
 			id: persistedArticleId || (article.slug ? String(article.slug) : null),
@@ -1758,21 +1757,7 @@ function classifyDeterministicPlan(messages = []) {
 	return null;
 }
 
-export function inferDeterministicPlan(messages = []) {
-	const matched = classifyDeterministicPlan(messages);
-	if (matched) {
-		return {
-			routeKey: matched.routeKey,
-			searchTools: matched.searchTools
-		};
-	}
-	return {
-		routeKey: 'get_involved',
-		searchTools: []
-	};
-}
-
-export function normalizeLearnedContext(raw) {
+function normalizeLearnedContext(raw) {
 	const source = normalizeObject(raw);
 	const location = safeTrim(source.location).slice(0, 120);
 	const interests = uniqStrings(source.interests, 8).map((item) => item.slice(0, 40));
@@ -1791,7 +1776,7 @@ export function normalizeLearnedContext(raw) {
  * @param {any} replyText
  * @param {{ navigationTarget?: any }} [options]
  */
-export function sanitizeAssistantReplyText(replyText, { navigationTarget = null } = {}) {
+function sanitizeAssistantReplyText(replyText, { navigationTarget = null } = {}) {
 	let cleaned = safeTrim(replyText);
 	if (!cleaned) return '';
 
@@ -1822,7 +1807,7 @@ export function sanitizeAssistantReplyText(replyText, { navigationTarget = null 
 /**
  * @param {Record<string, any>} [options]
  */
-export function buildDeterministicReply({
+function buildDeterministicReply({
 	navigationTarget = null,
 	recommendations = [],
 	locationHint = '',
@@ -2018,7 +2003,7 @@ async function resolveAssistantModel() {
  *   pageContext?: any
  * }} options
  */
-export function buildAssistantSystemPrompt({
+function buildAssistantSystemPrompt({
 	messages,
 	profileContext,
 	historyContext,

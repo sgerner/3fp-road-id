@@ -468,9 +468,48 @@ test('dispatchContextualAssistantRequest maps learn-library matched headings/sni
 });
 
 test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries and returns sarahs-law and victim-resource-template without hard content_type exclusions', async () => {
-	const { searchGuidesSql } = await import('#lib/server/assistantCore.js');
+	const { runAssistantTurn } = await import('#lib/server/assistantCore.js');
 	const { slugifyLearn, buildSafetyReportCatalogEntry } =
 		await import('#lib/server/learnCatalog.js');
+
+	/**
+	 * @param {any} db
+	 * @param {{ query: string, limit?: number }} args
+	 */
+	async function searchGuidesViaTurn(db, args) {
+		return await runAssistantTurn({
+			supabase: db,
+			messages: [{ role: 'user', content: args.query }],
+			aiModelOverride: {
+				model: { provider: 'openai', model: 'gpt-6-luna' },
+				client: {
+					async generateContent({ config }) {
+						if (config?.tools) {
+							return {
+								text: '',
+								toolCalls: [
+									{
+										id: 'call_guides_1',
+										callId: 'call_guides_1',
+										name: 'search_guides',
+										args
+									}
+								]
+							};
+						}
+						return {
+							text: JSON.stringify({
+								reply: 'Here are matching guides.',
+								follow_up_question: null,
+								learned_context: null
+							}),
+							toolCalls: []
+						};
+					}
+				}
+			}
+		});
+	}
 
 	function walkDocs(dir) {
 		/** @type {string[]} */
@@ -493,7 +532,7 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 	const supabase = createHybridMockSupabase(allFixtures);
 
 	// 1. "What should I do after a bike crash?" ranks Crash Response (/learn/crash-response) in top 2
-	const crashRes = await searchGuidesSql(supabase, {
+	const crashRes = await searchGuidesViaTurn(supabase, {
 		query: 'What should I do after a bike crash?',
 		limit: 4
 	});
@@ -504,7 +543,7 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 	);
 
 	// 2. Policy query returns /learn/sarahs-law and Safer Cycling without hard content_type drops
-	const policyRes = await searchGuidesSql(supabase, {
+	const policyRes = await searchGuidesViaTurn(supabase, {
 		query: "safe passing policy legislation like Sarah's Law",
 		limit: 4
 	});
@@ -524,7 +563,7 @@ test('full 73-article Learn catalog ranks Crash Response top-2 on crash queries 
 	assert.equal(reportRec?.articleId, null);
 
 	// 3. Toolkit query returns /learn/victim-resource-template even though its content_type is 'safety'
-	const toolkitRes = await searchGuidesSql(supabase, {
+	const toolkitRes = await searchGuidesViaTurn(supabase, {
 		query: 'victim resource template after a crash',
 		limit: 4
 	});

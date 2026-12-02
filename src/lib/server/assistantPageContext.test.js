@@ -7,15 +7,7 @@ import {
 	normalizeSelectedOccurrenceId,
 	resolveAssistantPageContext
 } from './assistantPageContext.js';
-import {
-	buildAssistantSystemPrompt,
-	inferDeterministicPlan,
-	persistLearnedAssistantContext,
-	runAssistantTurn,
-	searchGroupsSql,
-	searchRidesSql,
-	searchVolunteerEventsSql
-} from './assistantCore.js';
+import { persistLearnedAssistantContext, runAssistantTurn } from './assistantCore.js';
 import { SAFETY_REPORT_FALLBACK_ID, shouldSkipArticleFeedbackInsert } from './learnCatalog.js';
 
 /**
@@ -632,7 +624,49 @@ test('statewide backfills distinguish exact city, service-area, and statewide la
 		]
 	});
 
-	const groups = await searchGroupsSql(supabase, {
+	/**
+	 * @param {string} toolName
+	 * @param {Record<string, any>} args
+	 * @param {Date} [now]
+	 */
+	const runToolSearch = async (toolName, args, now = new Date('2026-12-01T00:00:00.000Z')) => {
+		const turn = await runAssistantTurn({
+			supabase,
+			messages: [{ role: 'user', content: 'Find listings' }],
+			now,
+			aiModelOverride: {
+				model: { provider: 'openai', model: 'gpt-6-luna' },
+				client: {
+					async generateContent({ config }) {
+						if (config?.tools) {
+							return {
+								text: '',
+								toolCalls: [
+									{
+										id: 'call_1',
+										callId: 'call_1',
+										name: toolName,
+										args
+									}
+								]
+							};
+						}
+						return {
+							text: JSON.stringify({
+								reply: 'Here are matching results.',
+								follow_up_question: null,
+								learned_context: null
+							}),
+							toolCalls: []
+						};
+					}
+				}
+			}
+		});
+		return turn.recommendations;
+	};
+
+	const groups = await runToolSearch('search_groups', {
 		city: 'Madison',
 		state: 'WI',
 		limit: 6
@@ -642,36 +676,24 @@ test('statewide backfills distinguish exact city, service-area, and statewide la
 	assert.equal(bySlug.get('/groups/dane-trail-stewards')?.reason, 'Active near Madison, WI.');
 	assert.equal(bySlug.get('/groups/bay-shore-bicycle-club')?.reason, 'Active in Wisconsin.');
 
-	const rides = await searchRidesSql(supabase, {
+	const rides = await runToolSearch('search_rides', {
 		city: 'Flagstaff',
 		state: 'AZ',
-		limit: 6,
-		now: new Date('2026-12-01T00:00:00.000Z')
+		limit: 6
 	});
 	const rideByUrl = new Map(rides.map((r) => [r.url, r]));
 	assert.equal(rideByUrl.get('/ride/flagstaff-pine-loop')?.reason, 'Starts in Flagstaff, AZ.');
 	assert.equal(rideByUrl.get('/ride/downtown-phoenix-cruise')?.reason, 'Upcoming ride in Arizona.');
 
-	const volunteers = await searchVolunteerEventsSql(supabase, {
+	const volunteers = await runToolSearch('search_volunteer_events', {
 		city: 'Madison',
 		state: 'WI',
-		limit: 6,
-		now: new Date('2026-12-01T00:00:00.000Z')
+		limit: 6
 	});
 	assert.equal(volunteers[0]?.reason, 'Volunteer event in Wisconsin.');
 });
 
 test('Round 2 timeout after Round 1 search_guides preserves navigationTarget.url === "/learn", close-pass routes to learn, and SAFETY_REPORT_FALLBACK_ID skips feedback inserts', async () => {
-	// 1. Close-pass questions route to learn + search_guides in inferDeterministicPlan
-	const closePassPlan = inferDeterministicPlan([
-		{ role: 'user', content: 'What should I do when drivers close-pass me?' }
-	]);
-	assert.equal(closePassPlan.routeKey, 'learn');
-	assert.deepEqual(closePassPlan.searchTools, ['search_guides']);
-
-	// 2. Round 1 calls search_guides, Round 2 exceeds turnTimeoutMs (simulating 5,200ms budget expiry)
-	// Use a prompt whose deterministic fallback plan would otherwise be get_involved so we prove
-	// ensureNavigationTargetFromSearch wins over plan.routeKey!
 	const supabase = createTableSupabase({
 		learn_articles: [
 			{
@@ -686,6 +708,19 @@ test('Round 2 timeout after Round 1 search_guides preserves navigationTarget.url
 		],
 		learn_article_chunks: []
 	});
+
+	// 1. Close-pass questions route to learn + search_guides in deterministic fallback
+	const closePassTurn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: 'What should I do when drivers close-pass me?' }],
+		aiModelOverride: null
+	});
+	assert.equal(closePassTurn.navigationTarget?.url, '/learn');
+	assert.equal(closePassTurn.context.articleSignals.forceArticlePrimary, true);
+
+	// 2. Round 1 calls search_guides, Round 2 exceeds turnTimeoutMs (simulating 5,200ms budget expiry)
+	// Use a prompt whose deterministic fallback plan would otherwise be get_involved so we prove
+	// ensureNavigationTargetFromSearch wins over plan.routeKey!
 
 	let modelCallCount = 0;
 	const timedOutTurn = await runAssistantTurn({
@@ -733,8 +768,9 @@ test('Round 2 timeout after Round 1 search_guides preserves navigationTarget.url
 		assert.equal(reportRec.articleId, null);
 	}
 
-	// 3. SAFETY_REPORT_FALLBACK_ID is excluded from learn_article_feedback_events inserts
+	// 3. SAFETY_REPORT_FALLBACK_ID (and static catalog fallback UUIDs) are excluded from learn_article_feedback_events inserts
 	assert.equal(shouldSkipArticleFeedbackInsert(SAFETY_REPORT_FALLBACK_ID), true);
+	assert.equal(shouldSkipArticleFeedbackInsert('00000000-0000-4000-8000-000000003f91'), true);
 	assert.equal(shouldSkipArticleFeedbackInsert(''), true);
 	assert.equal(shouldSkipArticleFeedbackInsert('11111111-1111-4111-8111-111111111111'), false);
 });

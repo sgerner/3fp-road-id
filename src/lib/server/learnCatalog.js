@@ -24,14 +24,22 @@ export const SAFETY_REPORT_CATEGORY_SLUG = 'education';
 export const SAFETY_REPORT_CATEGORY_NAME = 'Education';
 export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
 
+const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
+	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 /**
- * Returns true when an article feedback event targets the synthetic fallback UUID
- * for Safer Cycling, Better Messages and must not be inserted into learn_article_feedback_events.
+ * Returns true when an article feedback event targets a synthetic static Learn catalog
+ * fallback UUID (such as Safer Cycling, Better Messages or State Safe-Passing Laws)
+ * and must not be inserted into learn_article_feedback_events.
  * @param {unknown} articleId
  */
 export function shouldSkipArticleFeedbackInsert(articleId) {
 	const trimmed = safeTrim(articleId);
-	return !trimmed || trimmed === SAFETY_REPORT_FALLBACK_ID;
+	return (
+		!trimmed ||
+		trimmed === SAFETY_REPORT_FALLBACK_ID ||
+		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(trimmed)
+	);
 }
 
 function safeTrim(value) {

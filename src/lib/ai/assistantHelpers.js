@@ -1,4 +1,4 @@
-export const ASSISTANT_MODES = Object.freeze([
+const ASSISTANT_MODES = Object.freeze([
 	'discover',
 	'learn-library',
 	'learn-article',
@@ -442,7 +442,7 @@ export function matchSafetyReportTemplates(report, question, rawTopic = '') {
 	return selected;
 }
 
-export function getDiscoveryConfigForPathname(rawPathname = '/') {
+function getDiscoveryConfigForPathname(rawPathname = '/') {
 	const pathname = String(rawPathname || '/').trim() || '/';
 
 	if (pathname.startsWith('/ride')) {

@@ -476,13 +476,13 @@
 		}
 	}
 
-	const SYNTHETIC_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
+	const SYNTHETIC_LEARN_FALLBACK_ID_PATTERN = /^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
 
 	function isArticleRecommendation(rec) {
 		return (
 			rec?.type === 'article' &&
 			Boolean(rec?.articleId) &&
-			String(rec.articleId).trim() !== SYNTHETIC_REPORT_FALLBACK_ID
+			!SYNTHETIC_LEARN_FALLBACK_ID_PATTERN.test(String(rec.articleId).trim())
 		);
 	}
 

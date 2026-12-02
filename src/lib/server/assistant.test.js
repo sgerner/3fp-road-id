@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-	ASSISTANT_TOOLS,
 	FOCUS_ALLOWED,
 	normalizeObject,
 	persistLearnedAssistantContext,
 	runAssistantTurn,
-	safeSelect,
-	searchRidesSql,
-	searchVolunteerEventsSql
+	safeSelect
 } from './assistantCore.js';
 import { isPlaceholderLearnArticle } from './learnRecommendations.js';
 import {
@@ -237,6 +234,55 @@ function createMockSupabase(fixtures = {}) {
 		writes,
 		queryLog
 	};
+}
+
+/**
+ * @param {any} supabase
+ * @param {string} toolName
+ * @param {Record<string, any>} args
+ * @param {{ userData?: Record<string, any>, now?: Date }} [options]
+ */
+async function runToolSearchTurn(
+	supabase,
+	toolName,
+	args,
+	{ userData = {}, now = new Date('2026-11-22T00:00:00Z') } = {}
+) {
+	const turn = await runAssistantTurn({
+		supabase,
+		messages: [{ role: 'user', content: String(args?.query || 'Search listings') }],
+		userData,
+		aiModelOverride: {
+			model: { provider: 'openai', model: 'gpt-6-luna' },
+			client: {
+				async generateContent({ config }) {
+					if (config.tools) {
+						return {
+							text: '',
+							toolCalls: [
+								{
+									id: 'call_search_1',
+									callId: 'call_search_1',
+									name: toolName,
+									args
+								}
+							]
+						};
+					}
+					return {
+						text: JSON.stringify({
+							reply: 'Here are matching listings.',
+							follow_up_question: null,
+							learned_context: null
+						}),
+						toolCalls: []
+					};
+				}
+			}
+		},
+		now
+	});
+	return turn.recommendations;
 }
 
 const SAMPLE_FIXTURES = {
@@ -619,10 +665,14 @@ test('ride and volunteer searches reject same-city results in a different reques
 			}
 		]
 	});
-	const location = { city: 'Phoenix', state: 'AZ', now: new Date('2026-11-22T00:00:00Z') };
+	const now = new Date('2026-11-22T00:00:00Z');
+	const locationArgs = { city: 'Phoenix', state: 'AZ' };
 
-	assert.deepEqual(await searchRidesSql(supabase, location), []);
-	assert.deepEqual(await searchVolunteerEventsSql(supabase, location), []);
+	assert.deepEqual(await runToolSearchTurn(supabase, 'search_rides', locationArgs, { now }), []);
+	assert.deepEqual(
+		await runToolSearchTurn(supabase, 'search_volunteer_events', locationArgs, { now }),
+		[]
+	);
 });
 
 test('group search in Madison, WI returns Madison Bikes, Inc. and /groups action button without out-of-state rides', async () => {
@@ -639,7 +689,17 @@ test('group search in Madison, WI returns Madison Bikes, Inc. and /groups action
 					toolRoundCalls += 1;
 					assert.equal(config.reasoningEffort, 'low');
 					if (config.tools) {
-						assert.equal(config.tools.length, ASSISTANT_TOOLS.length);
+						assert.equal(config.tools.length, 1);
+						assert.deepEqual(
+							config.tools[0].functionDeclarations.map((decl) => decl.name),
+							[
+								'select_route',
+								'search_rides',
+								'search_groups',
+								'search_volunteer_events',
+								'search_guides'
+							]
+						);
 						return {
 							text: '',
 							toolCalls: [
@@ -848,7 +908,7 @@ test('inline message formatter renders emphasis, linkifies /roadid and /merch, r
 	assert.match(rendered, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
 
-test('searchRidesSql returns recurring rides with stale next_occurrence_start and omits past-only series', async () => {
+test('runAssistantTurn ride search returns recurring rides with stale next_occurrence_start and omits past-only series', async () => {
 	const supabase = createMockSupabase({
 		groups: SAMPLE_FIXTURES.groups,
 		activity_events: [
@@ -900,25 +960,27 @@ test('searchRidesSql returns recurring rides with stale next_occurrence_start an
 		]
 	});
 
-	const recommendations = await searchRidesSql(supabase, {
-		state: 'AZ',
-		limit: 5,
-		now: new Date('2026-11-28T00:00:00Z')
-	});
+	const recommendations = await runToolSearchTurn(
+		supabase,
+		'search_rides',
+		{ state: 'AZ', limit: 5 },
+		{ now: new Date('2026-11-28T00:00:00Z') }
+	);
 
 	assert.equal(recommendations.length, 1);
 	assert.equal(recommendations[0].url, '/ride/tip-ride-2');
 	assert.equal(recommendations[0].title, 'TIP Ride');
 });
 
-test('searchRidesSql preserves scoring weights, recency and affinity boosts, joinedGroup fallback, and reason strings', async () => {
+test('runAssistantTurn ride search preserves scoring weights, recency and affinity boosts, joinedGroup fallback, and reason strings', async () => {
 	const now = new Date('2026-11-22T00:00:00Z');
 	const locationSupabase = createMockSupabase(SAMPLE_FIXTURES);
-	const azRides = await searchRidesSql(locationSupabase, {
-		city: 'Phoenix',
-		state: 'AZ',
-		now
-	});
+	const azRides = await runToolSearchTurn(
+		locationSupabase,
+		'search_rides',
+		{ city: 'Phoenix', state: 'AZ' },
+		{ now }
+	);
 	const locationEventQuery = locationSupabase.queryLog.find((q) => q.table === 'activity_events');
 	assert.equal(locationEventQuery?.limitCount, 80);
 	assert.deepEqual(
@@ -992,11 +1054,12 @@ test('searchRidesSql preserves scoring weights, recency and affinity boosts, joi
 		]
 	});
 
-	const kwRides = await searchRidesSql(keywordSupabase, {
-		query: 'gravel tempe',
-		affinityGroupIds: new Set(['grp-hydrated']),
-		now
-	});
+	const kwRides = await runToolSearchTurn(
+		keywordSupabase,
+		'search_rides',
+		{ query: 'gravel tempe' },
+		{ userData: { historyGroupIds: ['grp-hydrated'] }, now }
+	);
 	assert.deepEqual(
 		kwRides.map((r) => ({ id: r.id, subtitle: r.subtitle, reason: r.reason })),
 		[
@@ -1018,11 +1081,16 @@ test('searchRidesSql preserves scoring weights, recency and affinity boosts, joi
 		]
 	);
 
-	const fallbackReasonRides = await searchRidesSql(keywordSupabase, { query: '', now });
+	const fallbackReasonRides = await runToolSearchTurn(
+		keywordSupabase,
+		'search_rides',
+		{ query: '' },
+		{ now }
+	);
 	assert.equal(fallbackReasonRides[0]?.reason, 'Upcoming published group ride.');
 });
 
-test('searchVolunteerEventsSql enforces 3-day floor, limit 60, flat +6 keyword scoring with event_type_slug, and volunteer reasons', async () => {
+test('runAssistantTurn volunteer search enforces 3-day floor, limit 60, flat +6 keyword scoring with event_type_slug, and volunteer reasons', async () => {
 	const now = new Date('2026-11-22T00:00:00Z');
 	const supabase = createMockSupabase({
 		groups: SAMPLE_FIXTURES.groups,
@@ -1077,11 +1145,12 @@ test('searchVolunteerEventsSql enforces 3-day floor, limit 60, flat +6 keyword s
 		]
 	});
 
-	const locResults = await searchVolunteerEventsSql(supabase, {
-		city: 'Phoenix',
-		state: 'AZ',
-		now
-	});
+	const locResults = await runToolSearchTurn(
+		supabase,
+		'search_volunteer_events',
+		{ city: 'Phoenix', state: 'AZ' },
+		{ now }
+	);
 	const volQuery = supabase.queryLog.find((q) => q.table === 'volunteer_events');
 	assert.equal(volQuery?.limitCount, 60);
 	assert.deepEqual(
@@ -1124,11 +1193,12 @@ test('searchVolunteerEventsSql enforces 3-day floor, limit 60, flat +6 keyword s
 		]
 	});
 
-	const kwResults = await searchVolunteerEventsSql(kwSupabase, {
-		query: 'wrench clinic',
-		affinityGroupIds: new Set(['grp-madison']),
-		now
-	});
+	const kwResults = await runToolSearchTurn(
+		kwSupabase,
+		'search_volunteer_events',
+		{ query: 'wrench clinic' },
+		{ userData: { historyGroupIds: ['grp-madison'] }, now }
+	);
 	assert.deepEqual(
 		kwResults.map((v) => ({ id: v.id, reason: v.reason })),
 		[
