@@ -8,6 +8,36 @@ On Farin, keep the runtime variables at `/etc/3fp/production.env` and the build-
 
 The build file needs the static SvelteKit values: `PUBLIC_GOOGLE_MAPS_API_KEY`, `PUBLIC_STRIPE_PUBLISHABLE_KEY`, `PUBLIC_SUPABASE_ANON_KEY`, `PUBLIC_SUPABASE_URL`, `PUBLIC_TURNSTILE_SITE_KEY`, `PUBLIC_URL_BASE`, `TURNSTILE_ENABLED`, and `TURNSTILE_SECRET_KEY`. Runtime secrets belong only in `production.env`.
 
+## Merch checkout rollout readiness
+
+Merch checkout quote binding, opaque guest confirmation/order-lookup tokens (`mgt_...`), and Stripe receipt links require `MERCH_GUEST_TOKEN_SECRET` (or `STRIPE_CONNECT_STATE_SECRET` as an interim fallback) in `/etc/3fp/production.env`, paired with Supabase migration `supabase/migrations/20261202083000_harden_merch_checkout_and_reconciliation.sql`. If neither secret is present or the migration has not been applied yet, merch checkout endpoints fail closed with HTTP `503` (`signing_secret_missing` / `migration_pending`), and Stripe Connect webhooks return HTTP `500`/`503` without sending untokenized receipt emails or duplicating Printful fulfillments so Stripe automatically retries once rollout completes.
+
+Before merging or deploying this rollout to Farin:
+
+1. **Provision `MERCH_GUEST_TOKEN_SECRET` in `/etc/3fp/production.env` (`root:root`, mode `0600`)**:
+
+   ```sh
+   sudo sh -c 'umask 077 && printf "\nMERCH_GUEST_TOKEN_SECRET=%s\n" "$(openssl rand -base64 32)" >> /etc/3fp/production.env'
+   sudo chown root:root /etc/3fp/production.env && sudo chmod 0600 /etc/3fp/production.env
+   ```
+
+   Also confirm `STRIPE_SECRET_KEY` and `STRIPE_CONNECT_WEBHOOK_SECRET` (or `STRIPE_WEBHOOK_SECRET`) are present in `/etc/3fp/production.env`.
+
+2. **Apply migration `20261202083000_harden_merch_checkout_and_reconciliation.sql` to the hosted Supabase database** (`supabase db push`) before or alongside container recreation so `public.merch_guest_order_tokens`, the `merch_orders` reconciliation columns, and the `service_role`-only `SECURITY DEFINER` RPCs (`admit_merch_checkout_attempt`, `bind_merch_order_payment_reference`, `stage_merch_order_reprice`, `commit_merch_order_reprice`, `claim_merch_order_side_effect`) are live.
+
+3. **Run the redacted rollout preflight check** (logs only boolean readiness, secret source, and a 12-char SHA-256 fingerprint prefix—never raw secret values):
+
+   ```sh
+   npm run check:merch-rollout -- --env-file /etc/3fp/production.env --env-file-only
+   # Optional live Postgres schema + pg_proc ACL verification:
+   npm run check:merch-rollout -- --env-file /etc/3fp/production.env --env-file-only --db-url "$SUPABASE_DB_URL"
+   ```
+
+4. **Recreate `3fp-web` and verify Stripe Connect test-mode checkout + webhook replay recovery**:
+   - Recreate the container (`docker compose -f ops/farin/compose.yaml up -d`) so the new `production.env` secret is loaded.
+   - Complete a Stripe test-mode inline Payment Element checkout (and/or hosted Checkout Session fallback) and confirm `/merch/confirmation?token=mgt_...` resolves with `cache-control: private, no-store`.
+   - Verify connected-account webhook delivery (`payment_intent.succeeded`, `checkout.session.completed`, `refund.created` / `refund.updated` / `charge.refunded`) returns `200` and that any webhook queued during pre-secret/pre-migration rollout skew replays cleanly to `paid` with a single tokenized receipt email and single Printful fulfillment submission.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.

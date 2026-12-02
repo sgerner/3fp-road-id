@@ -1,5 +1,5 @@
 <script>
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import IconCreditCard from '@lucide/svelte/icons/credit-card';
 	import IconTruck from '@lucide/svelte/icons/truck';
@@ -14,19 +14,13 @@
 	import IconMinus from '@lucide/svelte/icons/minus';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconX from '@lucide/svelte/icons/x';
-	import IconRefreshCw from '@lucide/svelte/icons/refresh-cw';
-	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { Combobox, Portal, useListCollection } from '@skeletonlabs/skeleton-svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
+	import { merchCart } from '#lib/merch/cart';
 	import {
-		createElementsAmountSync,
-		normalizeElementsAmountUpdateError
-	} from '#lib/donations/elementsAmountSync';
-	import {
-		getOrCreateMerchCheckoutAttemptKey,
-		merchCart,
-		resetMerchCheckoutAttemptKey
-	} from '#lib/merch/cart';
+		createMerchCheckoutController,
+		isCheckoutDetailsComplete
+	} from '#lib/merch/checkoutController';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 	import {
 		US_STATE_OPTIONS,
@@ -67,12 +61,6 @@
 	let manualFulfillmentMethodId = $state('');
 	/** @type {any} */
 	let printfulShippingOptionId = $state('');
-	let fallbackShippingAccepted = $state(false);
-	/** @type {number | null} */
-	let acceptedFallbackAmountCents = $state(null);
-	let checkoutAttemptKey = $state('');
-	let activeQuoteVersion = $state('');
-	let activeQuoteExpiresAt = $state('');
 	/** @type {any} */
 	let quote = $state(null);
 	/** @type {any} */
@@ -90,7 +78,11 @@
 	/** @type {any} */
 	let preparingPayment = $state(false);
 	/** @type {any} */
+	let startingHostedCheckout = $state(false);
+	/** @type {any} */
 	let paymentFormReady = $state(false);
+	/** @type {any} */
+	let paymentSetupError = $state('');
 	/** @type {any} */
 	let paymentElementHost = $state(null);
 	/** @type {any} */
@@ -103,12 +95,6 @@
 	let preparedSignature = $state('');
 	/** @type {any} */
 	let cartLoaded = $state(false);
-	let isMounted = $state(false);
-	let quoteTimer = 0;
-	let quoteRequestSeq = 0;
-	let prepareGeneration = 0;
-	let mountedStripeKey = '';
-	let amountUpdateError = '';
 
 	/** @type {any} */
 	let line1 = $state('');
@@ -152,8 +138,6 @@
 
 	/** @type {any} */
 	const manualMethods = $derived(data?.fulfillmentMethods ?? []);
-	const publishableKey = $derived(String(data?.publishableKey || '').trim());
-	const connectedAccountId = $derived(String(data?.connectedAccountId || '').trim());
 	/** @type {any} */
 	const cartItems = $derived($merchCart ?? []);
 	/** @type {any} */
@@ -220,7 +204,6 @@
 			: 'Enter a 5-digit US ZIP code.';
 	});
 
-	// Resilient fallback summary values keep subtotals, taxes, donations, and totals visible at all times.
 	const fallbackSubtotalCents = $derived(
 		cartItems.reduce(
 			(sum, line) =>
@@ -264,55 +247,120 @@
 					displayTaxCents +
 					displayDonationCents
 	);
-	const elementsAmountCents = $derived.by(() => {
-		const cents = Math.round(Number(displayTotalCents || 0));
-		return Number.isFinite(cents) && cents >= 50 ? cents : null;
-	});
-	const activeRateWarning = $derived(
-		String(quote?.printful?.rateWarning || quote?.rateWarning || '').trim()
-	);
-	const usingFallbackRates = $derived(Boolean(quote?.printful?.usingFallbackRates));
+
 	/** @type {any} */
-	const fallbackShippingOption = $derived(
-		usingFallbackRates ? (quote?.printful?.options?.[0] ?? null) : null
-	);
-	const fallbackEstimateCents = $derived.by(() => {
-		if (!usingFallbackRates) return null;
-		const raw = quote?.printful?.fallbackEstimateCents ?? fallbackShippingOption?.amountCents;
-		const parsed = Math.round(Number(raw));
-		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-	});
-	const hasValidFallbackAcceptance = $derived(
-		Boolean(
-			usingFallbackRates &&
-			fallbackShippingAccepted &&
-			fallbackEstimateCents !== null &&
-			acceptedFallbackAmountCents === fallbackEstimateCents
+	const checkoutDetailsComplete = $derived(
+		isCheckoutDetailsComplete(
+			{
+				canCheckout: Boolean(data?.canCheckout),
+				cartItems,
+				manualMethods,
+				customerEmail,
+				manualFulfillmentMethodId,
+				printfulShippingOptionId,
+				line1,
+				city,
+				stateRegion,
+				stateInputValue,
+				postalCode
+			},
+			{
+				quote,
+				quotePending,
+				quoteLoading,
+				quoteError
+			}
 		)
 	);
+	/** @type {any} */
 	const payButtonDisabled = $derived(
-		submitting || preparingPayment || !data.canCheckout || cartItems.length === 0
+		submitting || preparingPayment || startingHostedCheckout || !checkoutDetailsComplete
 	);
-	const cartControlsDisabled = $derived(submitting || preparingPayment);
+	const cartControlsDisabled = $derived(submitting || preparingPayment || startingHostedCheckout);
 
-	/**
-	 * Schedules a quote refresh on address edits only when the US address has a
-	 * 2-letter state and 5-digit ZIP (or transitions away from a previously quoted address),
-	 * preventing partial ZIP digits from triggering carrier rate calls.
-	 */
+	const checkoutController = createMerchCheckoutController({
+		getInput: () => ({
+			canCheckout: Boolean(data?.canCheckout),
+			cartItems,
+			manualMethods,
+			customerName,
+			customerEmail,
+			customerPhone,
+			donationAmount,
+			notes,
+			manualFulfillmentMethodId,
+			printfulShippingOptionId,
+			line1,
+			line2,
+			city,
+			stateRegion,
+			stateInputValue,
+			postalCode,
+			country
+		}),
+		getPaymentElementHost: () => paymentElementHost,
+		onStateChange: (next) => {
+			quote = next.quote;
+			quoteLoading = next.quoteLoading;
+			quotePending = next.quotePending;
+			quoteError = next.quoteError;
+			submitError = next.submitError;
+			submitSuccess = next.submitSuccess;
+			submitting = next.submitting;
+			preparingPayment = next.preparingPayment;
+			startingHostedCheckout = next.startingHostedCheckout;
+			paymentFormReady = next.paymentFormReady;
+			paymentSetupError = next.paymentSetupError;
+			paymentIntentId = next.paymentIntentId;
+			paymentIntentClientSecret = next.paymentIntentClientSecret;
+			paymentReturnUrl = next.paymentReturnUrl;
+			preparedSignature = next.preparedSignature;
+		},
+		setManualFulfillmentMethodId: (id) => {
+			manualFulfillmentMethodId = id;
+		},
+		setPrintfulShippingOptionId: (id) => {
+			printfulShippingOptionId = id;
+		},
+		cartStore: merchCart,
+		loadStripeImpl: async (publishableKey, stripeOptions) => {
+			const { loadStripe } = await import('@stripe/stripe-js');
+			return loadStripe(publishableKey, stripeOptions);
+		},
+		tickImpl: tick,
+		endpoints: {
+			quote: '/api/merch/quote',
+			createPaymentIntent: '/api/merch/create-payment-intent',
+			updatePaymentIntent: '/api/merch/update-payment-intent',
+			createCheckoutSession: '/api/merch/create-checkout-session'
+		},
+		appearance: {
+			theme: 'night',
+			variables: {
+				colorPrimary: '#f4ff00',
+				colorBackground: '#09090b',
+				colorText: '#f8f5dd',
+				colorDanger: '#ff6b6b',
+				fontFamily: 'inherit',
+				borderRadius: '0px'
+			}
+		}
+	});
+
+	function clearStaleCheckoutFeedback() {
+		checkoutController.clearStaleCheckoutFeedback();
+	}
+
+	function scheduleQuote() {
+		checkoutController.scheduleQuote();
+	}
+
 	function handleAddressFieldChange() {
 		clearStaleCheckoutFeedback();
-		if (hasCompleteUsShippingAddress) {
-			scheduleQuote();
-			return;
-		}
-		if (quoteTimer) {
-			clearTimeout(quoteTimer);
-			quoteTimer = 0;
-			quotePending = false;
-		}
-		if (quote?.shippingAddressReady) {
-			printfulShippingOptionId = '';
+		if (hasCompleteUsShippingAddress || quote?.shippingAddressReady) {
+			if (!hasCompleteUsShippingAddress) {
+				printfulShippingOptionId = '';
+			}
 			scheduleQuote();
 		}
 	}
@@ -533,17 +581,7 @@
 		}
 	};
 
-	/** @type {any} */
-	let stripe = null;
-	/** @type {any} */
-	let elements = null;
-	/** @type {any} */
-	let paymentElement = null;
-	/** @type {ReturnType<typeof createElementsAmountSync> | null} */
-	let elementsAmountSync = null;
-
 	onMount(() => {
-		isMounted = true;
 		if (!customerEmail && data?.user?.email) {
 			customerEmail = data.user.email;
 		}
@@ -551,76 +589,36 @@
 			manualFulfillmentMethodId = manualMethods[0].id;
 		}
 		merchCart.load();
-		if (($merchCart ?? []).length > 0) {
-			checkoutAttemptKey = getOrCreateMerchCheckoutAttemptKey();
-		}
 		cartLoaded = true;
 		(async () => {
 			await tick();
-			await refreshQuote();
+			await checkoutController.refreshQuote();
 		})();
-		return () => {
-			if (quoteTimer) clearTimeout(quoteTimer);
-		};
 	});
 
 	onDestroy(() => {
-		isMounted = false;
-		mountedStripeKey = '';
-		prepareGeneration += 1;
-		teardownPaymentElement();
+		checkoutController.destroy();
 	});
 
 	$effect(() => {
 		if (!cartLoaded || cartItems.length > 0) return;
-		if (quoteTimer) {
-			clearTimeout(quoteTimer);
-			quoteTimer = 0;
+		if (
+			quote !== null ||
+			quotePending ||
+			quoteLoading ||
+			printfulShippingOptionId ||
+			paymentSetupError ||
+			paymentFormReady ||
+			paymentIntentId ||
+			paymentIntentClientSecret ||
+			paymentReturnUrl ||
+			preparedSignature ||
+			preparingPayment ||
+			submitting ||
+			startingHostedCheckout
+		) {
+			checkoutController.handleEmptyCart();
 		}
-		quotePending = false;
-		quoteLoading = false;
-		if (quote !== null) quote = null;
-		if (printfulShippingOptionId) printfulShippingOptionId = '';
-		if (fallbackShippingAccepted) fallbackShippingAccepted = false;
-		if (acceptedFallbackAmountCents !== null) acceptedFallbackAmountCents = null;
-		if (checkoutAttemptKey) {
-			resetMerchCheckoutAttemptKey();
-			checkoutAttemptKey = '';
-		}
-		if (paymentElement || paymentFormReady || paymentIntentId || preparedSignature) {
-			mountedStripeKey = '';
-			teardownPaymentElement();
-		}
-	});
-
-	$effect(() => {
-		const nextAmountCents = elementsAmountCents;
-		if (!paymentFormReady || !elements || !elementsAmountSync || nextAmountCents === null) {
-			return;
-		}
-		elementsAmountSync.updateInBackground(nextAmountCents);
-	});
-
-	$effect(() => {
-		const nextStripeKey =
-			isMounted &&
-			cartLoaded &&
-			cartItems.length > 0 &&
-			data.canCheckout &&
-			publishableKey &&
-			connectedAccountId &&
-			paymentElementHost
-				? `${publishableKey}:${connectedAccountId}`
-				: '';
-		if (nextStripeKey === mountedStripeKey) {
-			return;
-		}
-		mountedStripeKey = nextStripeKey;
-		if (!nextStripeKey) {
-			teardownPaymentElement();
-			return;
-		}
-		void untrack(() => preparePaymentElement({ quiet: true }));
 	});
 
 	/**
@@ -651,556 +649,26 @@
 		return `${min}-${max} items`;
 	}
 
-	function cartItemsPayload() {
-		return cartItems.map((line) => ({
-			variantId: line.variantId,
-			quantity: Number(line.quantity || 0)
-		}));
-	}
-
-	function shippingAddressPayload() {
-		return {
-			line1,
-			line2,
-			city,
-			state: normalizeUsStateCode(stateRegion),
-			postalCode: String(postalCode || '').trim(),
-			country
-		};
-	}
-
-	function ensureCheckoutAttemptKey() {
-		if (/^[A-Za-z0-9._:-]{8,160}$/.test(String(checkoutAttemptKey || '').trim())) {
-			return checkoutAttemptKey;
-		}
-		const generated = getOrCreateMerchCheckoutAttemptKey();
-		checkoutAttemptKey = generated;
-		return generated;
-	}
-
-	function rotateCheckoutAttemptKey() {
-		resetMerchCheckoutAttemptKey();
-		const generated = getOrCreateMerchCheckoutAttemptKey();
-		checkoutAttemptKey = generated;
-		return generated;
-	}
-
-	/**
-	 * @param {any} targetQuote
-	 * @param {number} [nowMs]
-	 */
-	function isQuoteExpired(targetQuote, nowMs = Date.now()) {
-		const expMs = Date.parse(String(targetQuote?.quoteExpiresAt || ''));
-		if (!Number.isFinite(expMs)) return true;
-		return expMs <= nowMs + 500;
-	}
-
-	/**
-	 * Applies a quote payload returned by `/api/merch/quote` or a `409` checkout response
-	 * while preserving strict shipping rate selection and fallback acceptance invariants.
-	 *
-	 * @param {any} nextQuote
-	 */
-	function applyServerQuote(nextQuote) {
-		if (!nextQuote || typeof nextQuote !== 'object') return;
-		quote = nextQuote;
-		preparedSignature = '';
-
-		if (!manualFulfillmentMethodId && nextQuote?.manual?.selectedMethod?.id) {
-			manualFulfillmentMethodId = nextQuote.manual.selectedMethod.id;
-		}
-
-		if (nextQuote?.printful?.usingFallbackRates) {
-			const rawEstimate =
-				nextQuote?.printful?.fallbackEstimateCents ??
-				nextQuote?.printful?.options?.[0]?.amountCents;
-			const nextEstimate = Math.round(Number(rawEstimate));
-			if (
-				fallbackShippingAccepted &&
-				Number.isFinite(nextEstimate) &&
-				nextEstimate > 0 &&
-				acceptedFallbackAmountCents === nextEstimate &&
-				nextQuote?.printful?.fallbackAccepted
-			) {
-				printfulShippingOptionId =
-					nextQuote?.printful?.selectedOption?.id ||
-					nextQuote?.printful?.options?.[0]?.id ||
-					'US_STANDARD_FALLBACK';
-			} else {
-				fallbackShippingAccepted = false;
-				acceptedFallbackAmountCents = null;
-				printfulShippingOptionId = '';
-			}
-		} else {
-			fallbackShippingAccepted = false;
-			acceptedFallbackAmountCents = null;
-			if (nextQuote?.printful?.selectedOption?.id) {
-				printfulShippingOptionId = nextQuote.printful.selectedOption.id;
-			} else {
-				printfulShippingOptionId = '';
-			}
-		}
-	}
-
-	function buildCheckoutPayload() {
-		const attemptKey = ensureCheckoutAttemptKey();
-		const effectiveFallbackAccepted = Boolean(
-			hasPrintfulItems && usingFallbackRates && hasValidFallbackAcceptance
-		);
-		return {
-			storeSlug: 'main',
-			checkoutAttemptKey: attemptKey,
-			items: cartItemsPayload(),
-			manualFulfillmentMethodId: hasManualItems ? manualFulfillmentMethodId || null : null,
-			printfulShippingOptionId: hasPrintfulItems ? printfulShippingOptionId || null : null,
-			acceptFallbackShipping: effectiveFallbackAccepted,
-			acceptedFallbackAmountCents: effectiveFallbackAccepted ? acceptedFallbackAmountCents : null,
-			quoteToken: quote?.quoteToken || '',
-			expectedQuoteVersion: quote?.quoteVersion || '',
-			expectedTotalCents: quote ? Math.round(Number(quote.totalCents || 0)) : null,
-			expectedCurrency: String(quote?.currency || 'usd').toLowerCase(),
-			donationAmount: Number(donationAmount || 0),
-			customer: {
-				name: customerName,
-				email: customerEmail,
-				phone: customerPhone
-			},
-			shippingAddress: shippingAddressPayload(),
-			notes
-		};
-	}
-
-	function buildPaymentSignature() {
-		const payload = buildCheckoutPayload();
-		const sortedItems = cartItemsPayload()
-			.slice()
-			.sort((a, b) => String(a.variantId).localeCompare(String(b.variantId)));
-		return JSON.stringify({
-			...payload,
-			items: sortedItems,
-			quoteVersion: String(quote?.quoteVersion || ''),
-			quoteExpiresAt: String(quote?.quoteExpiresAt || ''),
-			totalCents: Math.round(Number(quote?.totalCents || 0)),
-			currency: String(quote?.currency || 'usd').toLowerCase()
-		});
-	}
-
-	/**
-	 * @param {{ requireShippingOption?: boolean }} [options]
-	 */
-	function validateCheckoutForm({ requireShippingOption = true } = {}) {
-		if (!data.canCheckout) return 'Checkout is currently unavailable.';
-		if (cartItems.length === 0) return 'Your cart is empty.';
-		if (!customerEmail || !/^\S+@\S+\.\S+$/.test(String(customerEmail).trim())) {
-			return 'A valid email is required.';
-		}
-		if (hasManualItems && !manualFulfillmentMethodId) {
-			return 'Select a fulfillment method for manual items.';
-		}
-		if (needsAddress) {
-			const validState = normalizeUsStateCode(stateRegion);
-			if (!String(line1 || '').trim() || !String(city || '').trim()) {
-				return 'Complete the United States shipping address.';
-			}
-			if (!validState || validState.length !== 2) {
-				return String(stateInputValue || '').trim()
-					? 'Select a valid 2-letter United States state or territory.'
-					: 'Select a United States state or territory.';
-			}
-			if (!isValidUsZip(postalCode)) {
-				return 'Enter a valid 5-digit United States ZIP code.';
-			}
-		}
-		if (requireShippingOption && hasPrintfulItems) {
-			if (usingFallbackRates && (!hasValidFallbackAcceptance || !printfulShippingOptionId)) {
-				return 'Review and accept the estimated US shipping rate before paying.';
-			}
-			if (!printfulShippingOptionId) {
-				return 'Select a shipping option for your items.';
-			}
-		}
-		return '';
-	}
-
-	function scheduleQuote() {
-		if (quoteTimer) clearTimeout(quoteTimer);
-		quotePending = true;
-		/** @type {any} */ (quoteTimer) = setTimeout(() => {
-			quoteTimer = 0;
-			void refreshQuote();
-		}, 220);
-	}
-
-	function clearStaleCheckoutFeedback() {
-		preparedSignature = '';
-		quoteError = '';
-		submitError = '';
-		submitSuccess = '';
+	async function retryShippingRates() {
+		await checkoutController.retryShippingRates();
 	}
 
 	function setCartLineQuantity(variantId, nextQuantity) {
-		if (submitting || preparingPayment) return;
-		const clamped = Math.max(1, Math.min(20, Number(nextQuantity) || 1));
-		const existing = cartItems.find((line) => line.variantId === variantId);
-		if (!existing || Number(existing.quantity) === clamped) return;
-		clearStaleCheckoutFeedback();
-		merchCart.setQuantity(variantId, clamped);
-		scheduleQuote();
+		checkoutController.setCartLineQuantity(variantId, nextQuantity);
 	}
 
 	function removeCartLine(variantId) {
-		if (submitting || preparingPayment) return;
-		if (!cartItems.some((line) => line.variantId === variantId)) return;
-
-		clearStaleCheckoutFeedback();
-		const willBeEmpty = cartItems.every((line) => line.variantId === variantId);
-		if (willBeEmpty) {
-			if (quoteTimer) {
-				clearTimeout(quoteTimer);
-				quoteTimer = 0;
-			}
-			quoteRequestSeq += 1;
-			quotePending = false;
-			quoteLoading = false;
-			quote = null;
-			printfulShippingOptionId = '';
-			fallbackShippingAccepted = false;
-			acceptedFallbackAmountCents = null;
-			resetMerchCheckoutAttemptKey();
-			checkoutAttemptKey = '';
-			mountedStripeKey = '';
-			teardownPaymentElement();
-			merchCart.remove(variantId);
-			return;
-		}
-
-		merchCart.remove(variantId);
-		const stillHasPrintful = ($merchCart ?? []).some((line) => line.partnerProvider === 'printful');
-		if (!stillHasPrintful) {
-			printfulShippingOptionId = '';
-			fallbackShippingAccepted = false;
-			acceptedFallbackAmountCents = null;
-		}
-		scheduleQuote();
+		checkoutController.removeCartLine(variantId);
 	}
 
-	function teardownPaymentElement() {
-		if (elementsAmountSync) {
-			elementsAmountSync.dispose();
-			elementsAmountSync = null;
+	async function startHostedCheckout() {
+		if (submitting || preparingPayment || startingHostedCheckout) return;
+		if (needsAddress) {
+			stateTouched = true;
+			postalTouched = true;
+			applyStateInput(stateInputValue, { commit: true, syncInput: true });
 		}
-		if (paymentElement) {
-			paymentElement.destroy();
-			paymentElement = null;
-		}
-		elements = null;
-		stripe = null;
-		amountUpdateError = '';
-		paymentFormReady = false;
-		paymentIntentId = '';
-		paymentIntentClientSecret = '';
-		paymentReturnUrl = '';
-		preparedSignature = '';
-		activeQuoteVersion = '';
-		activeQuoteExpiresAt = '';
-	}
-
-	async function refreshQuote() {
-		const requestId = ++quoteRequestSeq;
-		quotePending = false;
-		quoteError = '';
-		const items = cartItemsPayload();
-		if (!items.length) {
-			quote = null;
-			quoteLoading = false;
-			printfulShippingOptionId = '';
-			fallbackShippingAccepted = false;
-			acceptedFallbackAmountCents = null;
-			resetMerchCheckoutAttemptKey();
-			checkoutAttemptKey = '';
-			mountedStripeKey = '';
-			teardownPaymentElement();
-			return;
-		}
-
-		ensureCheckoutAttemptKey();
-		const currentHasManual = cartItems.some((line) => line.partnerProvider !== 'printful');
-		const currentHasPrintful = cartItems.some((line) => line.partnerProvider === 'printful');
-		const requestedPrintfulOptionId =
-			currentHasPrintful && hasCompleteUsShippingAddress ? printfulShippingOptionId || null : null;
-		const sendFallbackAcceptance = Boolean(
-			currentHasPrintful &&
-			hasCompleteUsShippingAddress &&
-			fallbackShippingAccepted &&
-			acceptedFallbackAmountCents !== null
-		);
-
-		quoteLoading = true;
-		try {
-			const response = await fetch('/api/merch/quote', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					storeSlug: 'main',
-					items,
-					manualFulfillmentMethodId: currentHasManual ? manualFulfillmentMethodId || null : null,
-					printfulShippingOptionId: requestedPrintfulOptionId,
-					acceptFallbackShipping: sendFallbackAcceptance,
-					acceptedFallbackAmountCents: sendFallbackAcceptance ? acceptedFallbackAmountCents : null,
-					shippingAddress: hasCompleteUsShippingAddress ? shippingAddressPayload() : {},
-					donationAmount: Number(donationAmount || 0)
-				})
-			});
-			const payload = await response.json().catch(() => ({}));
-			if (requestId !== quoteRequestSeq) return;
-
-			if (!response.ok) {
-				const errorMessage = payload?.error || 'Failed to calculate totals.';
-				if (payload?.quote) {
-					applyServerQuote(payload.quote);
-				}
-				throw new Error(errorMessage);
-			}
-			if (payload?.quote) {
-				applyServerQuote(payload.quote);
-			}
-		} catch (error) {
-			if (requestId !== quoteRequestSeq) return;
-			// Preserve existing quote & fallback totals instead of wiping quote to null.
-			quoteError = error?.message || 'Unable to refresh live shipping rates right now.';
-		} finally {
-			if (requestId === quoteRequestSeq) {
-				quoteLoading = false;
-			}
-		}
-	}
-
-	/**
-	 * Mounts the Stripe Payment Element in deferred mode (`mode: 'payment'`) without
-	 * creating an order or PaymentIntent prior to submission.
-	 *
-	 * @param {{ quiet?: boolean }} [options]
-	 */
-	async function preparePaymentElement(options = {}) {
-		const { quiet = false } = options;
-		const generation = ++prepareGeneration;
-		if (!quiet) {
-			submitError = '';
-			submitSuccess = '';
-		}
-
-		preparingPayment = true;
-		try {
-			teardownPaymentElement();
-			if (!publishableKey || !connectedAccountId) {
-				throw new Error('Stripe payment form could not be initialized.');
-			}
-
-			const { loadStripe } = await import('@stripe/stripe-js');
-			const loadedStripe = await loadStripe(publishableKey, {
-				stripeAccount: connectedAccountId
-			});
-			if (generation !== prepareGeneration) {
-				return false;
-			}
-			if (!loadedStripe) {
-				throw new Error('Stripe.js failed to load.');
-			}
-
-			await tick();
-			if (generation !== prepareGeneration) {
-				return false;
-			}
-			if (!paymentElementHost) {
-				throw new Error('Stripe payment form could not be initialized.');
-			}
-
-			const initialAmountCents = elementsAmountCents ?? 100;
-			stripe = loadedStripe;
-			elements = stripe.elements({
-				mode: 'payment',
-				amount: initialAmountCents,
-				currency: 'usd',
-				appearance: {
-					theme: 'night',
-					variables: {
-						colorPrimary: '#f4ff00',
-						colorBackground: '#09090b',
-						colorText: '#f8f5dd',
-						colorDanger: '#ff6b6b',
-						fontFamily: 'inherit',
-						borderRadius: '0px'
-					}
-				}
-			});
-			paymentElement = elements.create('payment', {
-				layout: {
-					type: 'tabs',
-					defaultCollapsed: false
-				}
-			});
-			paymentElement.mount(paymentElementHost);
-			elementsAmountSync = createElementsAmountSync({
-				initialAmountCents,
-				updateAmount: (nextAmountCents) => elements.update({ amount: nextAmountCents }),
-				onBackgroundError: (updateErr) => {
-					amountUpdateError = updateErr.message;
-					if (!submitting) {
-						submitError = updateErr.message;
-					}
-				},
-				onBackgroundSuccess: () => {
-					if (amountUpdateError && submitError === amountUpdateError) {
-						submitError = '';
-					}
-					amountUpdateError = '';
-				}
-			});
-			paymentFormReady = true;
-			if (!quiet) {
-				submitSuccess = 'Secure payment form loaded below.';
-			}
-			return true;
-		} catch (error) {
-			if (generation !== prepareGeneration) {
-				return false;
-			}
-			teardownPaymentElement();
-			if (!quiet) {
-				submitError = error?.message || 'Unable to prepare payment form.';
-			}
-			return false;
-		} finally {
-			if (generation === prepareGeneration) {
-				preparingPayment = false;
-			}
-		}
-	}
-
-	/**
-	 * Handles `409` or other error responses from `/api/merch/create-payment-intent` and
-	 * `/api/merch/update-payment-intent`, refreshing the local quote and Elements amount when
-	 * server prices, shipping options, fallback rates, or quote expiry changed.
-	 *
-	 * @param {Response} response
-	 * @param {any} payload
-	 * @param {string} fallbackMessage
-	 */
-	function handlePaymentEndpointFailure(response, payload, fallbackMessage) {
-		preparedSignature = '';
-		if (response.status === 409 && payload?.error === 'This order has already been completed.') {
-			rotateCheckoutAttemptKey();
-			paymentIntentId = '';
-			paymentIntentClientSecret = '';
-			paymentReturnUrl = '';
-			activeQuoteVersion = '';
-			activeQuoteExpiresAt = '';
-		}
-		if (payload?.quote) {
-			applyServerQuote(payload.quote);
-			quoteError = '';
-			const refreshedCents = Math.round(Number(payload.quote.totalCents || 0));
-			if (elementsAmountSync && Number.isFinite(refreshedCents) && refreshedCents >= 50) {
-				elementsAmountSync.updateInBackground(refreshedCents);
-			}
-		}
-		throw new Error(payload?.error || fallbackMessage);
-	}
-
-	/**
-	 * Verifies that the authoritative server payment intent response matches the customer-visible
-	 * quote version, USD currency, non-expired quote window, and exact cent amount before confirming.
-	 *
-	 * @param {any} payload
-	 */
-	function verifyAuthoritativePaymentPayload(payload) {
-		const expectedTotalCents = Math.round(Number(quote?.totalCents || 0));
-		const expectedVersion = String(quote?.quoteVersion || '').trim();
-		const serverAmountCents = Number(payload?.amountCents);
-		const serverCurrency = String(payload?.currency || '')
-			.trim()
-			.toLowerCase();
-		const serverQuoteVersion = String(payload?.quoteVersion || '').trim();
-		const serverQuoteExpiresAt = String(payload?.quoteExpiresAt || '').trim();
-
-		if (
-			!Number.isInteger(serverAmountCents) ||
-			serverAmountCents < 50 ||
-			serverAmountCents !== expectedTotalCents ||
-			serverCurrency !== 'usd' ||
-			!serverQuoteVersion ||
-			(expectedVersion && serverQuoteVersion !== expectedVersion) ||
-			isQuoteExpired({ quoteExpiresAt: serverQuoteExpiresAt })
-		) {
-			preparedSignature = '';
-			throw new Error(
-				'Order total or quote changed while preparing payment. Review the updated summary and submit again.'
-			);
-		}
-
-		activeQuoteVersion = serverQuoteVersion;
-		activeQuoteExpiresAt = serverQuoteExpiresAt;
-		if (quote) {
-			quote = {
-				...quote,
-				quoteVersion: serverQuoteVersion,
-				quoteExpiresAt: serverQuoteExpiresAt,
-				quoteToken: payload?.quoteToken || quote.quoteToken
-			};
-		}
-	}
-
-	async function createPaymentIntentForSubmission() {
-		const response = await fetch('/api/merch/create-payment-intent', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(buildCheckoutPayload())
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			handlePaymentEndpointFailure(response, payload, 'Unable to initialize payment.');
-		}
-		if (!payload?.clientSecret || !payload?.returnUrl) {
-			throw new Error('Stripe payment could not be initialized.');
-		}
-
-		verifyAuthoritativePaymentPayload(payload);
-		paymentIntentId = payload.paymentIntentId || '';
-		paymentIntentClientSecret = payload.clientSecret;
-		paymentReturnUrl = payload.returnUrl;
-		preparedSignature = buildPaymentSignature();
-	}
-
-	async function syncPaymentIntentDetails() {
-		if (!paymentIntentId || !paymentIntentClientSecret) {
-			return createPaymentIntentForSubmission();
-		}
-
-		const response = await fetch('/api/merch/update-payment-intent', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				paymentIntentId,
-				clientSecret: paymentIntentClientSecret,
-				...buildCheckoutPayload()
-			})
-		});
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			handlePaymentEndpointFailure(response, payload, 'Unable to update payment details.');
-		}
-
-		verifyAuthoritativePaymentPayload(payload);
-		if (payload?.paymentIntentId) {
-			paymentIntentId = payload.paymentIntentId;
-		}
-		if (payload?.clientSecret) {
-			paymentIntentClientSecret = payload.clientSecret;
-		}
-		if (payload?.returnUrl) {
-			paymentReturnUrl = payload.returnUrl;
-		}
-		preparedSignature = buildPaymentSignature();
+		await checkoutController.startHostedCheckout();
 	}
 
 	/**
@@ -1208,129 +676,13 @@
 	 */
 	async function startCheckout(event) {
 		event?.preventDefault?.();
-		if (submitting || preparingPayment) return;
-		submitError = '';
-		submitSuccess = '';
-
+		if (submitting || preparingPayment || startingHostedCheckout) return;
 		if (needsAddress) {
 			stateTouched = true;
 			postalTouched = true;
 			applyStateInput(stateInputValue, { commit: true, syncInput: true });
 		}
-
-		const preliminaryError = validateCheckoutForm({ requireShippingOption: false });
-		if (preliminaryError) {
-			submitError = preliminaryError;
-			return;
-		}
-
-		if (quoteTimer) {
-			clearTimeout(quoteTimer);
-			quoteTimer = 0;
-		}
-		if (
-			quotePending ||
-			quoteLoading ||
-			!quote ||
-			quoteError ||
-			(hasPrintfulItems && !quote?.printful?.addressReady)
-		) {
-			await refreshQuote();
-		}
-
-		const validationError = validateCheckoutForm({ requireShippingOption: true });
-		if (validationError) {
-			submitError = validationError;
-			return;
-		}
-		if (!quote || quoteError) {
-			submitError = quoteError || 'Your order total is not ready yet. Please retry rates.';
-			return;
-		}
-		if (!quote.quoteToken) {
-			await refreshQuote();
-			const postRefreshValidationError = validateCheckoutForm({ requireShippingOption: true });
-			if (postRefreshValidationError) {
-				submitError = postRefreshValidationError;
-				return;
-			}
-			if (!quote || quoteError || !quote.quoteToken) {
-				submitError = quoteError || 'Your order total is not ready yet. Please retry rates.';
-				return;
-			}
-		}
-
-		if (!paymentFormReady) {
-			await preparePaymentElement({ quiet: true });
-		}
-		if (!paymentFormReady || !stripe || !elements || !elementsAmountSync) {
-			if (!submitError) {
-				submitError = 'Stripe payment form is not ready yet.';
-			}
-			return;
-		}
-
-		const finalTotalCents = Math.round(Number(quote.totalCents || 0));
-		if (!Number.isFinite(finalTotalCents) || finalTotalCents < 50) {
-			submitError = 'Order total must be at least $0.50.';
-			return;
-		}
-
-		submitting = true;
-		try {
-			try {
-				await elementsAmountSync.ensureSynced(finalTotalCents);
-				amountUpdateError = '';
-			} catch (err) {
-				const updateErr = normalizeElementsAmountUpdateError(err);
-				amountUpdateError = updateErr.message;
-				throw updateErr;
-			}
-
-			// Validate payment inputs in Stripe Elements BEFORE creating any order or PaymentIntent.
-			const { error: submitValidationError } = await elements.submit();
-			if (submitValidationError) {
-				throw new Error(
-					submitValidationError.message || 'Please check your payment details and try again.'
-				);
-			}
-
-			if (paymentIntentId && paymentIntentClientSecret) {
-				await syncPaymentIntentDetails();
-			} else {
-				await createPaymentIntentForSubmission();
-			}
-
-			if (
-				!paymentIntentClientSecret ||
-				!paymentReturnUrl ||
-				preparedSignature !== buildPaymentSignature() ||
-				Math.round(Number(quote?.totalCents || 0)) !== finalTotalCents ||
-				String(quote?.currency || '').toLowerCase() !== 'usd' ||
-				activeQuoteVersion !== String(quote?.quoteVersion || '') ||
-				isQuoteExpired({ quoteExpiresAt: activeQuoteExpiresAt || quote?.quoteExpiresAt })
-			) {
-				preparedSignature = '';
-				throw new Error('Stripe payment quote could not be verified. Review your order and retry.');
-			}
-
-			const { error: stripeError } = await stripe.confirmPayment({
-				elements,
-				clientSecret: paymentIntentClientSecret,
-				confirmParams: {
-					return_url: paymentReturnUrl
-				}
-			});
-			if (stripeError) {
-				preparedSignature = '';
-				throw new Error(stripeError.message || 'Unable to confirm payment.');
-			}
-		} catch (error) {
-			preparedSignature = '';
-			submitError = error?.message || 'Unable to confirm payment.';
-		} finally {
-			submitting = false;
-		}
+		await checkoutController.startCheckout(event);
 	}
 </script>
 
@@ -1429,7 +781,13 @@
 						{/if}
 					</p>
 					<p class="text-primary-500 m-0 text-lg font-black tabular-nums">
-						{formatCurrency(displayTotalCents)}
+						{quoteLoading
+							? 'Calculating…'
+							: quote
+								? formatCurrency(quote.totalCents)
+								: quoteError
+									? 'Unavailable'
+									: formatCurrency(displayTotalCents)}
 					</p>
 				</div>
 				<a
@@ -1440,7 +798,20 @@
 				</a>
 			</div>
 			{#if quoteError}
-				<p class="text-warning-500 m-0 text-xs font-bold" role="alert">{quoteError}</p>
+				<div
+					class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-2 p-3 text-xs font-black uppercase"
+					role="alert"
+				>
+					<span class="min-w-0 flex-1">{quoteError}</span>
+					<button
+						type="button"
+						class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
+						disabled={quoteLoading || cartControlsDisabled}
+						onclick={retryShippingRates}
+					>
+						Retry shipping rates
+					</button>
+				</div>
 			{/if}
 		</div>
 		<!-- ═══ MAIN SPLIT GRID ════════════════════════════════════════ -->
@@ -1872,7 +1243,7 @@
 										Shipping Speed
 									</h2>
 									<p class="text-surface-300 m-0 mt-1 text-sm">
-										US delivery rates for your apparel order
+										Live rates from Printful, our fulfillment partner
 									</p>
 								</div>
 								<span
@@ -1883,130 +1254,55 @@
 							</div>
 						</div>
 
-						{#if activeRateWarning}
-							<div
-								data-rate-warning
-								class="bg-warning-500 text-surface-950 flex flex-wrap items-center justify-between gap-3 p-4 text-xs font-black uppercase"
-								role="status"
-							>
-								<div class="flex items-start gap-2.5">
-									<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" />
-									<span>{activeRateWarning}</span>
-								</div>
-								<button
-									type="button"
-									class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex shrink-0 cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
-									disabled={quoteLoading}
-									onclick={() => refreshQuote()}
-								>
-									<IconRefreshCw
-										class="h-3.5 w-3.5 {quoteLoading ? 'motion-safe:animate-spin' : ''}"
-									/>
-									<span>Retry live rates</span>
-								</button>
-							</div>
-						{/if}
-
 						{#if quote?.printful?.addressReady && (quote?.printful?.options?.length ?? 0) > 0}
-							{#if usingFallbackRates && fallbackShippingOption}
-								<div class="border-warning-500 bg-surface-900 flex flex-col gap-4 border-2 p-4">
-									<div class="flex items-center justify-between gap-3">
-										<div>
-											<p class="m-0 text-sm font-black uppercase">{fallbackShippingOption.name}</p>
-											{#if fallbackShippingOption.minDeliveryDays || fallbackShippingOption.maxDeliveryDays}
-												<p class="text-surface-300 m-0 mt-0.5 text-xs font-medium">
-													Estimated {fallbackShippingOption.minDeliveryDays ||
-														fallbackShippingOption.maxDeliveryDays}{#if fallbackShippingOption.maxDeliveryDays && fallbackShippingOption.minDeliveryDays !== fallbackShippingOption.maxDeliveryDays}–{fallbackShippingOption.maxDeliveryDays}{/if}
-													business days
-												</p>
-											{/if}
-										</div>
-										<span class="text-primary-500 text-lg font-black italic tabular-nums">
-											{formatCurrency(fallbackShippingOption.amountCents)}
-										</span>
-									</div>
+							<div class="border-surface-50 flex flex-col border-t-2">
+								{#each quote.printful.options as option (option.id)}
+									{@const isSelected = printfulShippingOptionId === option.id}
 									<label
-										for="accept_fallback_shipping"
-										class="border-surface-700 flex min-h-11 cursor-pointer items-start gap-3 border-t pt-3 transition {hasValidFallbackAcceptance
-											? 'text-primary-500'
-											: 'text-surface-50'}"
+										class="border-surface-800 flex cursor-pointer items-center gap-4 border-b px-4 py-4 transition {isSelected
+											? 'bg-primary-500 text-surface-950'
+											: 'text-surface-50 hover:bg-surface-900'}"
 									>
 										<input
-											id="accept_fallback_shipping"
-											type="checkbox"
-											checked={hasValidFallbackAcceptance}
-											onchange={(e) => {
+											type="radio"
+											name="printful_shipping_option"
+											value={option.id}
+											checked={isSelected}
+											onchange={() => {
 												clearStaleCheckoutFeedback();
-												if (e.currentTarget.checked && fallbackEstimateCents !== null) {
-													fallbackShippingAccepted = true;
-													acceptedFallbackAmountCents = fallbackEstimateCents;
-													printfulShippingOptionId = fallbackShippingOption.id;
-												} else {
-													fallbackShippingAccepted = false;
-													acceptedFallbackAmountCents = null;
-													printfulShippingOptionId = '';
-												}
-												void refreshQuote();
+												printfulShippingOptionId = option.id;
+												scheduleQuote();
 											}}
-											class="accent-primary-500 mt-0.5 h-5 w-5 shrink-0 cursor-pointer"
+											class="sr-only"
 										/>
-										<span class="text-xs leading-snug font-bold uppercase">
-											I accept the estimated US shipping rate of {formatCurrency(
-												fallbackShippingOption.amountCents
-											)} while live carrier rates are unavailable.
-										</span>
-									</label>
-								</div>
-							{:else}
-								<div class="border-surface-50 flex flex-col border-t-2">
-									{#each quote.printful.options as option (option.id)}
-										{@const isSelected = printfulShippingOptionId === option.id}
-										<label
-											class="border-surface-800 flex cursor-pointer items-center gap-4 border-b px-4 py-4 transition {isSelected
-												? 'bg-primary-500 text-surface-950'
-												: 'text-surface-50 hover:bg-surface-900'}"
+										<span
+											class="flex h-5 w-5 shrink-0 items-center justify-center border-2 {isSelected
+												? 'border-surface-950 bg-surface-950 text-primary-500'
+												: 'border-surface-50'}"
+											aria-hidden="true"
 										>
-											<input
-												type="radio"
-												name="printful_shipping_option"
-												value={option.id}
-												checked={isSelected}
-												onchange={() => {
-													clearStaleCheckoutFeedback();
-													printfulShippingOptionId = option.id;
-													scheduleQuote();
-												}}
-												class="sr-only"
-											/>
-											<span
-												class="flex h-5 w-5 shrink-0 items-center justify-center border-2 {isSelected
-													? 'border-surface-950 bg-surface-950 text-primary-500'
-													: 'border-surface-50'}"
-												aria-hidden="true"
-											>
-												{#if isSelected}
-													<IconCheck class="h-3.5 w-3.5" />
-												{/if}
-											</span>
-											<div class="flex-1">
-												<div class="flex items-center justify-between gap-3">
-													<span class="text-sm font-black uppercase">{option.name}</span>
-													<span class="text-base font-black italic tabular-nums">
-														{formatCurrency(option.amountCents)}
-													</span>
-												</div>
-												{#if option.minDeliveryDays || option.maxDeliveryDays}
-													<div class="mt-0.5 text-xs font-medium opacity-80">
-														Estimated {option.minDeliveryDays ||
-															option.maxDeliveryDays}{#if option.maxDeliveryDays && option.minDeliveryDays !== option.maxDeliveryDays}–{option.maxDeliveryDays}{/if}
-														business days
-													</div>
-												{/if}
+											{#if isSelected}
+												<IconCheck class="h-3.5 w-3.5" />
+											{/if}
+										</span>
+										<div class="flex-1">
+											<div class="flex items-center justify-between gap-3">
+												<span class="text-sm font-black uppercase">{option.name}</span>
+												<span class="text-base font-black italic tabular-nums">
+													{formatCurrency(option.amountCents)}
+												</span>
 											</div>
-										</label>
-									{/each}
-								</div>
-							{/if}
+											{#if option.minDeliveryDays || option.maxDeliveryDays}
+												<div class="mt-0.5 text-xs font-medium opacity-80">
+													Estimated {option.minDeliveryDays ||
+														option.maxDeliveryDays}{#if option.maxDeliveryDays && option.minDeliveryDays !== option.maxDeliveryDays}–{option.maxDeliveryDays}{/if}
+													business days
+												</div>
+											{/if}
+										</div>
+									</label>
+								{/each}
+							</div>
 						{:else if hasCompleteUsShippingAddress && quoteLoading}
 							<div
 								class="border-surface-700 bg-surface-900 text-surface-300 flex items-center gap-3 border-2 p-4 text-sm"
@@ -2017,25 +1313,15 @@
 								/>
 								<span>Checking shipping rates for your US address…</span>
 							</div>
-						{:else if hasCompleteUsShippingAddress && quoteError}
+						{:else if quoteError && hasCompleteUsShippingAddress}
 							<div
-								data-rate-warning
-								class="bg-warning-500 text-surface-950 flex flex-wrap items-center justify-between gap-3 p-4 text-xs font-black uppercase"
-								role="alert"
+								class="border-tertiary-500 bg-surface-900 text-surface-50 flex items-center gap-3 border-2 p-4 text-sm"
 							>
-								<div class="flex items-start gap-2.5">
-									<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" />
-									<span>{quoteError}</span>
-								</div>
-								<button
-									type="button"
-									class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex shrink-0 cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
-									disabled={quoteLoading}
-									onclick={() => refreshQuote()}
-								>
-									<IconRefreshCw class="h-3.5 w-3.5" />
-									<span>Retry live rates</span>
-								</button>
+								<IconTruck class="text-tertiary-500 h-5 w-5 shrink-0" />
+								<span>
+									Live carrier rates could not be loaded yet. Check the message in your order
+									summary to retry without re-entering your address.
+								</span>
 							</div>
 						{:else}
 							<div
@@ -2276,50 +1562,25 @@
 							<span>Updating totals…</span>
 						</div>
 					{/if}
-					{#if activeRateWarning}
-						<div
-							class="bg-warning-500 text-surface-950 flex flex-col gap-2 p-4 text-xs font-black uppercase"
-							role="status"
-						>
-							<div class="flex items-start gap-2">
-								<IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" />
-								<span>{activeRateWarning}</span>
-							</div>
-							<div>
-								<button
-									type="button"
-									class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
-									disabled={quoteLoading}
-									onclick={() => refreshQuote()}
-								>
-									<IconRefreshCw
-										class="h-3.5 w-3.5 {quoteLoading ? 'motion-safe:animate-spin' : ''}"
-									/>
-									<span>Retry live rates</span>
-								</button>
-							</div>
-						</div>
-					{/if}
 					{#if quoteError}
 						<div
-							class="bg-warning-500 text-surface-950 flex flex-wrap items-center justify-between gap-2 p-4 text-xs font-black uppercase"
+							class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-3 p-4 text-xs font-black uppercase"
 							role="alert"
 						>
-							<span>{quoteError}</span>
+							<span class="min-w-0 flex-1">{quoteError}</span>
 							<button
 								type="button"
-								class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
-								disabled={quoteLoading}
-								onclick={() => refreshQuote()}
+								class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 shrink-0 cursor-pointer border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
+								disabled={quoteLoading || cartControlsDisabled}
+								onclick={retryShippingRates}
 							>
-								<IconRefreshCw class="h-3.5 w-3.5" />
-								<span>Retry</span>
+								Retry shipping rates
 							</button>
 						</div>
 					{/if}
 					{#if submitError}
 						<div
-							class="bg-error-500 text-surface-950 p-4 text-xs font-black uppercase"
+							class="bg-tertiary-500 text-surface-950 p-4 text-xs font-black uppercase"
 							role="alert"
 						>
 							{submitError}
@@ -2327,14 +1588,14 @@
 					{/if}
 					{#if submitSuccess}
 						<div
-							class="bg-success-500 text-surface-950 flex items-center gap-2 p-4 text-xs font-black uppercase"
+							class="bg-primary-500 text-surface-950 flex items-center gap-2 p-4 text-xs font-black uppercase"
 						>
 							<IconCheck class="h-4 w-4 shrink-0" />
 							<span>{submitSuccess}</span>
 						</div>
 					{/if}
 
-					<!-- Totals (always visible when cart has items) -->
+					<!-- Totals -->
 					<div class="border-surface-50 flex flex-col gap-2 border-t-2 pt-4 text-sm">
 						<div class="flex items-center justify-between">
 							<span class="text-surface-300">Subtotal</span>
@@ -2360,10 +1621,8 @@
 								<span class="font-bold tabular-nums">
 									{#if quote?.printful?.selectedOption}
 										{formatCurrency(displayPrintfulFeeCents)}
-									{:else if usingFallbackRates && fallbackEstimateCents !== null}
-										<span class="text-warning-500 text-xs uppercase">
-											Accept {formatCurrency(fallbackEstimateCents)} est.
-										</span>
+									{:else if quoteError}
+										<span class="text-warning-500 text-xs uppercase">Unavailable</span>
 									{:else if hasCompleteUsShippingAddress}
 										<span class="text-warning-500 text-xs uppercase">Select rate</span>
 									{:else}
@@ -2412,9 +1671,18 @@
 						<div bind:this={paymentElementHost}></div>
 						{#if !paymentFormReady}
 							<p class="text-surface-300 m-0 text-xs leading-relaxed">
-								{data.canCheckout
-									? 'The secure card form loads automatically as the page initializes.'
-									: 'Card entry will appear once Stripe is connected for this store.'}
+								{#if preparingPayment}
+									Loading secure card fields…
+								{:else if paymentSetupError}
+									Inline card fields could not be initialized. Retry payment setup below or continue
+									with hosted Stripe Checkout.
+								{:else if checkoutDetailsComplete}
+									Contact and shipping details are complete. Click Continue to payment below to load
+									secure card fields.
+								{:else}
+									Complete your contact and shipping details, then click Continue to payment to load
+									secure card fields.
+								{/if}
 							</p>
 						{/if}
 					</div>
@@ -2428,24 +1696,50 @@
 						</div>
 					{/if}
 
-					<!-- Pay Button -->
-					<button
-						type="submit"
-						form="merch-checkout-form"
-						class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 flex w-full cursor-pointer items-center justify-center gap-3 px-7 py-5 text-base font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
-						disabled={payButtonDisabled}
-					>
-						{#if preparingPayment}
-							<IconLoaderCircle class="h-5 w-5 motion-safe:animate-spin" />
-							<span>Loading secure payment form…</span>
-						{:else if submitting}
-							<IconLoaderCircle class="h-5 w-5 motion-safe:animate-spin" />
-							<span>Confirming your order…</span>
-						{:else}
-							<IconLock class="h-5 w-5" />
-							<span>Pay {formatCurrency(displayTotalCents)} — Ride Loud</span>
+					<!-- Pay / Continue Button -->
+					<div class="flex flex-col gap-3">
+						<button
+							type="submit"
+							form="merch-checkout-form"
+							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 flex w-full cursor-pointer items-center justify-center gap-3 px-7 py-5 text-base font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
+							disabled={payButtonDisabled}
+						>
+							{#if preparingPayment}
+								<IconLoaderCircle class="h-5 w-5 motion-safe:animate-spin" />
+								<span>Setting up secure payment…</span>
+							{:else if submitting}
+								<IconLoaderCircle class="h-5 w-5 motion-safe:animate-spin" />
+								<span>Confirming your order…</span>
+							{:else if !paymentFormReady}
+								<IconCreditCard class="h-5 w-5" />
+								<span>{paymentSetupError ? 'Retry payment setup' : 'Continue to payment'}</span>
+							{:else}
+								<IconLock class="h-5 w-5" />
+								<span>
+									{quote
+										? `Pay ${formatCurrency(quote.totalCents)} — Ride Loud`
+										: 'Complete Purchase'}
+								</span>
+							{/if}
+						</button>
+
+						{#if paymentSetupError && !paymentFormReady}
+							<button
+								type="button"
+								class="border-primary-500 bg-surface-900 text-primary-500 hover:bg-primary-500 hover:text-surface-950 flex w-full cursor-pointer items-center justify-center gap-3 border-2 px-7 py-4 text-sm font-black tracking-wide uppercase transition disabled:cursor-not-allowed disabled:opacity-40"
+								disabled={payButtonDisabled}
+								onclick={startHostedCheckout}
+							>
+								{#if startingHostedCheckout}
+									<IconLoaderCircle class="h-4 w-4 motion-safe:animate-spin" />
+									<span>Redirecting to Stripe Checkout…</span>
+								{:else}
+									<IconLock class="h-4 w-4" />
+									<span>Continue with Stripe Checkout</span>
+								{/if}
+							</button>
 						{/if}
-					</button>
+					</div>
 
 					<!-- Trust row -->
 					<div

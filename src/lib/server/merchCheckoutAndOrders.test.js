@@ -185,7 +185,7 @@ const { load: loadOrdersPage, actions: ordersActions } =
 
 /**
  * Builds an in-memory PostgREST + RPC mock Supabase client for merch tables,
- * faithfully modeling the transactional semantics of the 20261201190000 migration.
+ * faithfully modeling the transactional semantics of the 20261202083000 migration.
  *
  * @param {Record<string, any[]>} initialTables
  */
@@ -1227,6 +1227,7 @@ test('merch checkout session requires a caller-supplied idempotency key', async 
 	assert.deepEqual(await response.json(), {
 		ok: false,
 		code: 'invalid_checkout_attempt_key',
+		retryable: false,
 		error: 'A valid checkoutAttemptKey is required.',
 		quote: null
 	});
@@ -1542,7 +1543,7 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 			assert.equal(staleLiveSelection.quote.checkoutReady, false);
 		}
 
-		// Provider returns ONLY invalid non-USD rates -> falls back to US_STANDARD_FALLBACK & requires explicit acceptance
+		// Provider returns ONLY invalid non-USD rates -> fails closed with HTTP 503 service_unavailable (no silent fallback)
 		globalThis.fetch = async () =>
 			new Response(
 				JSON.stringify({
@@ -1559,25 +1560,22 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 			shippingAddress: VALID_US_SHIPPING_ADDRESS,
 			donationCents: 0
 		});
-		assert.equal(allInvalidRatesQuote.ok, true);
-		if (allInvalidRatesQuote.ok) {
-			assert.equal(allInvalidRatesQuote.quote.printful.usingFallbackRates, true);
-			assert.equal(allInvalidRatesQuote.quote.printful.requiresFallbackAcceptance, true);
-			assert.equal(allInvalidRatesQuote.quote.printful.fallbackAccepted, false);
-			assert.equal(allInvalidRatesQuote.quote.printful.selectedOption, null);
-			assert.equal(allInvalidRatesQuote.quote.printful.fallbackEstimateCents, 599);
-			assert.equal(allInvalidRatesQuote.quote.checkoutReady, false);
-			assert.equal(allInvalidRatesQuote.quote.quoteToken, null);
+		assert.equal(allInvalidRatesQuote.ok, false);
+		if (!allInvalidRatesQuote.ok) {
+			assert.equal(allInvalidRatesQuote.status, 503);
+			assert.equal(allInvalidRatesQuote.code, 'service_unavailable');
+			assert.equal(allInvalidRatesQuote.retryable, true);
+			assert.match(allInvalidRatesQuote.error, /No valid USD shipping rates/i);
 		}
 
-		// Provider failure (HTTP 500) with previously selected live rate -> 409 shipping_option_unavailable (no silent fallback)
+		// Provider failure (HTTP 500) with previously selected live rate -> HTTP 503 service_unavailable (no silent fallback)
 		globalThis.fetch = async () =>
 			new Response(JSON.stringify({ detail: 'Upstream Printful carrier outage' }), {
 				status: 500,
 				headers: { 'content-type': 'application/json' }
 			});
 
-		const liveToFallbackConflict = await calculateMerchQuote({
+		const liveToOutageFailure = await calculateMerchQuote({
 			storeId: 'store-main',
 			items: [{ variantId: 'var-jersey-m', quantity: 2 }],
 			manualFulfillmentMethodId: null,
@@ -1585,93 +1583,41 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 			shippingAddress: VALID_US_SHIPPING_ADDRESS,
 			donationCents: 500
 		});
-		assert.equal(liveToFallbackConflict.ok, false);
-		if (!liveToFallbackConflict.ok) {
-			assert.equal(liveToFallbackConflict.status, 409);
-			assert.equal(liveToFallbackConflict.code, 'shipping_option_unavailable');
-			assert.equal(liveToFallbackConflict.quote.printful.usingFallbackRates, true);
-			assert.equal(liveToFallbackConflict.quote.printful.selectedOption, null);
-			assert.equal(liveToFallbackConflict.quote.printful.fallbackEstimateCents, 799);
+		assert.equal(liveToOutageFailure.ok, false);
+		if (!liveToOutageFailure.ok) {
+			assert.equal(liveToOutageFailure.status, 503);
+			assert.equal(liveToOutageFailure.code, 'service_unavailable');
+			assert.equal(liveToOutageFailure.retryable, true);
 		}
 
-		// Checkout submission without fallback acceptance -> 409 fallback_acceptance_required
+		// Checkout submission during Printful shipping outage -> HTTP 503 service_unavailable with zero Stripe calls and zero draft orders
 		const stripeMock = createStatefulStripeMock();
 		globalThis.__merchTestHarness.stripeClient = stripeMock;
 
-		const unacceptedCreateRes = await createPaymentIntentPost(
+		const outageCreateRes = await createPaymentIntentPost(
 			buildRequestEvent('203.0.113.11', 'https://3fp.org/api/merch/create-payment-intent', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					storeSlug: 'main',
-					checkoutAttemptKey: 'attempt_fallback_gate_1',
+					checkoutAttemptKey: 'attempt_outage_gate_1',
 					items: [{ variantId: 'var-jersey-m', quantity: 2 }],
-					printfulShippingOptionId: 'US_STANDARD_FALLBACK',
-					acceptFallbackShipping: false,
-					acceptedFallbackAmountCents: null,
+					printfulShippingOptionId: 'PRINTFUL_FAST',
 					donationAmount: 5,
 					customer: { name: 'Rider', email: 'rider@example.com' },
 					shippingAddress: VALID_US_SHIPPING_ADDRESS
 				})
 			})
 		);
-		assert.equal(unacceptedCreateRes.status, 409);
-		const unacceptedPayload = await unacceptedCreateRes.json();
-		assert.equal(unacceptedPayload.code, 'fallback_acceptance_required');
+		assert.equal(outageCreateRes.status, 503);
+		const outageCreateBody = await outageCreateRes.json();
+		assert.equal(outageCreateBody.ok, false);
+		assert.equal(outageCreateBody.code, 'service_unavailable');
+		assert.equal(outageCreateBody.retryable, true);
 		assert.equal(stripeMock.calls.length, 0);
+		assert.equal(mockDb.tables.merch_orders.length, 0);
 
-		// Explicit fallback acceptance for qty=2 ($7.99 = 799 cents) unlocks quoteToken & checkout
-		const acceptedFallbackQuoteRes = await quoteEndpointPost(
-			buildRequestEvent('203.0.113.11', 'https://3fp.org/api/merch/quote', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					storeSlug: 'main',
-					items: [{ variantId: 'var-jersey-m', quantity: 2 }],
-					printfulShippingOptionId: 'US_STANDARD_FALLBACK',
-					acceptFallbackShipping: true,
-					acceptedFallbackAmountCents: 799,
-					shippingAddress: VALID_US_SHIPPING_ADDRESS,
-					donationAmount: 5
-				})
-			})
-		);
-		assert.equal(acceptedFallbackQuoteRes.status, 200);
-		const acceptedFallbackBody = await acceptedFallbackQuoteRes.json();
-		assert.equal(acceptedFallbackBody.quote.printful.usingFallbackRates, true);
-		assert.equal(acceptedFallbackBody.quote.printful.fallbackAccepted, true);
-		assert.equal(acceptedFallbackBody.quote.printful.selectedOption.id, 'US_STANDARD_FALLBACK');
-		assert.equal(acceptedFallbackBody.quote.printfulShippingFeeCents, 799);
-		assert.equal(acceptedFallbackBody.quote.totalCents, 8019);
-		assert.ok(acceptedFallbackBody.quote.quoteToken);
-
-		// Fallback rate changes when quantity increases to 3 ($9.99 = 999 cents) -> prior 799 acceptance rejected (409)
-		const staleFallbackRateCreate = await createMerchPaymentIntent({
-			requestUrl: new URL('https://3fp.org/api/merch/create-payment-intent'),
-			storeSlug: 'main',
-			checkoutAttemptKey: 'attempt_fallback_qty_change',
-			items: [{ variantId: 'var-jersey-m', quantity: 3 }],
-			manualFulfillmentMethodId: null,
-			printfulShippingOptionId: 'US_STANDARD_FALLBACK',
-			acceptFallbackShipping: true,
-			acceptedFallbackAmountCents: 799,
-			quoteToken: acceptedFallbackBody.quote.quoteToken,
-			expectedQuoteVersion: acceptedFallbackBody.quote.quoteVersion,
-			expectedTotalCents: acceptedFallbackBody.quote.totalCents,
-			donationAmount: 5,
-			customer: { name: 'Rider', email: 'rider@example.com' },
-			shippingAddress: VALID_US_SHIPPING_ADDRESS,
-			notes: '',
-			customerUserId: null
-		});
-		assert.equal(staleFallbackRateCreate.ok, false);
-		if (!staleFallbackRateCreate.ok) {
-			assert.equal(staleFallbackRateCreate.status, 409);
-			assert.equal(staleFallbackRateCreate.code, 'fallback_acceptance_required');
-			assert.equal(staleFallbackRateCreate.quote.printful.fallbackEstimateCents, 999);
-		}
-
-		// Live carrier rates recover while customer still holds US_STANDARD_FALLBACK -> 409 shipping_option_unavailable
+		// Live carrier rates recover -> reserved US_STANDARD_FALLBACK ID or stale selection is rejected with 409 shipping_option_unavailable
 		globalThis.fetch = async () =>
 			new Response(
 				JSON.stringify({
@@ -1687,31 +1633,46 @@ test('Finding 2: validates live and fallback Printful shipping rates, rejects in
 				{ status: 200, headers: { 'content-type': 'application/json' } }
 			);
 
-		const fallbackToLiveRecovery = await createMerchPaymentIntent({
+		const recoveredQuoteRes = await quoteEndpointPost(
+			buildRequestEvent('203.0.113.11', 'https://3fp.org/api/merch/quote', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					items: [{ variantId: 'var-jersey-m', quantity: 2 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					shippingAddress: VALID_US_SHIPPING_ADDRESS,
+					donationAmount: 5
+				})
+			})
+		);
+		assert.equal(recoveredQuoteRes.status, 200);
+		const recoveredQuoteBody = await recoveredQuoteRes.json();
+		assert.equal(recoveredQuoteBody.quote.printful.selectedOption.id, 'PRINTFUL_FAST');
+		assert.ok(recoveredQuoteBody.quote.quoteToken);
+
+		const reservedFallbackIdSubmission = await createMerchPaymentIntent({
 			requestUrl: new URL('https://3fp.org/api/merch/create-payment-intent'),
 			storeSlug: 'main',
-			checkoutAttemptKey: 'attempt_fallback_to_live',
+			checkoutAttemptKey: 'attempt_reserved_fallback_reject',
 			items: [{ variantId: 'var-jersey-m', quantity: 2 }],
 			manualFulfillmentMethodId: null,
 			printfulShippingOptionId: 'US_STANDARD_FALLBACK',
-			acceptFallbackShipping: true,
-			acceptedFallbackAmountCents: 799,
-			quoteToken: acceptedFallbackBody.quote.quoteToken,
-			expectedQuoteVersion: acceptedFallbackBody.quote.quoteVersion,
-			expectedTotalCents: acceptedFallbackBody.quote.totalCents,
+			quoteToken: recoveredQuoteBody.quote.quoteToken,
+			expectedQuoteVersion: recoveredQuoteBody.quote.quoteVersion,
+			expectedTotalCents: recoveredQuoteBody.quote.totalCents,
 			donationAmount: 5,
 			customer: { name: 'Rider', email: 'rider@example.com' },
 			shippingAddress: VALID_US_SHIPPING_ADDRESS,
 			notes: '',
 			customerUserId: null
 		});
-		assert.equal(fallbackToLiveRecovery.ok, false);
-		if (!fallbackToLiveRecovery.ok) {
-			assert.equal(fallbackToLiveRecovery.status, 409);
-			assert.equal(fallbackToLiveRecovery.code, 'shipping_option_unavailable');
-			assert.equal(fallbackToLiveRecovery.quote.printful.usingFallbackRates, false);
-			assert.equal(fallbackToLiveRecovery.quote.printful.selectedOption, null);
-			assert.equal(fallbackToLiveRecovery.quote.printful.options[0].id, 'PRINTFUL_FAST');
+		assert.equal(reservedFallbackIdSubmission.ok, false);
+		if (!reservedFallbackIdSubmission.ok) {
+			assert.equal(reservedFallbackIdSubmission.status, 409);
+			assert.equal(reservedFallbackIdSubmission.code, 'shipping_option_unavailable');
+			assert.equal(reservedFallbackIdSubmission.quote.printful.selectedOption, null);
+			assert.equal(reservedFallbackIdSubmission.quote.printful.options[0].id, 'PRINTFUL_FAST');
 		}
 	} finally {
 		globalThis.fetch = originalFetch;
@@ -2962,6 +2923,10 @@ test('merch storefront, layout, checkout, confirmation, and orders templates enf
 		new URL('../../routes/merch/checkout/+page.svelte', import.meta.url),
 		'utf8'
 	);
+	const controllerSource = fs.readFileSync(
+		new URL('../merch/checkoutController.js', import.meta.url),
+		'utf8'
+	);
 	const merchLayoutSource = fs.readFileSync(
 		new URL('../../routes/merch/+layout.svelte', import.meta.url),
 		'utf8'
@@ -2979,38 +2944,29 @@ test('merch storefront, layout, checkout, confirmation, and orders templates enf
 		'utf8'
 	);
 
-	// Deferred Stripe Elements with 0px square borders & background sync
-	assert.match(checkoutSource, /createElementsAmountSync/);
-	assert.match(checkoutSource, /mode:\s*'payment'/);
+	// Unified PR #136 + PR #236 checkout controller & deferred Stripe Elements with 0px square borders
+	assert.match(checkoutSource, /createMerchCheckoutController/);
+	assert.match(checkoutSource, /Continue to payment/);
+	assert.match(checkoutSource, /Retry shipping rates/);
+	assert.match(checkoutSource, /Retry payment setup/);
 	assert.match(checkoutSource, /borderRadius:\s*'0px'/);
+	assert.doesNotMatch(checkoutSource, /\brounded-/);
 	assert.doesNotMatch(
 		checkoutSource,
 		/import\s*\{\s*loadStripe\s*\}\s*from\s*'@stripe\/stripe-js'/
 	);
 	assert.match(checkoutSource, /await\s+import\('@stripe\/stripe-js'\)/);
 
-	// Durable quote binding, explicit fallback acceptance checkbox, and authoritative amount verification
-	assert.match(checkoutSource, /quoteVersion/);
-	assert.match(checkoutSource, /quoteExpiresAt/);
-	assert.match(checkoutSource, /checkoutAttemptKey/);
-	assert.match(checkoutSource, /id="accept_fallback_shipping"/);
-	assert.match(checkoutSource, /verifyAuthoritativePaymentPayload/);
+	// Durable quote binding, attempt key persistence, and authoritative amount verification in controller
+	assert.match(controllerSource, /quoteVersion/);
+	assert.match(controllerSource, /quoteExpiresAt/);
+	assert.match(controllerSource, /checkoutAttemptKey/);
+	assert.match(controllerSource, /verifyAuthoritativePaymentPayload/);
+	assert.match(controllerSource, /elements\.fetchUpdates/);
 
-	// Card validation via elements.submit() runs BEFORE creating or updating an order / PaymentIntent
-	const ensureSyncIdx = checkoutSource.indexOf('elementsAmountSync.ensureSynced(');
-	const elementsSubmitIdx = checkoutSource.indexOf('await elements.submit()');
-	const createIntentCallIdx = checkoutSource.indexOf('await createPaymentIntentForSubmission()');
-	assert.ok(ensureSyncIdx > 0, 'expected elementsAmountSync.ensureSynced call');
-	assert.ok(elementsSubmitIdx > ensureSyncIdx, 'expected elements.submit() after ensureSynced');
-	assert.ok(
-		createIntentCallIdx > elementsSubmitIdx,
-		'expected createPaymentIntentForSubmission() only after elements.submit() succeeds'
-	);
-
-	// Order Notes preserved, rate warning shows Retry live rates, quote not cleared to null on error
+	// Order Notes preserved, Combobox US state autocomplete preserved
 	assert.match(checkoutSource, /id="notes"/);
-	assert.match(checkoutSource, /Retry live rates/);
-	assert.doesNotMatch(checkoutSource, /catch[\s\S]{0,160}quote\s*=\s*null/);
+	assert.match(checkoutSource, /autocomplete="(?:shipping\s+)?address-level1"/);
 
 	// Merch layout disables empty-cart Checkout link
 	assert.match(merchLayoutSource, /disabled:\s*cartItemCount\s*<=\s*0/);
@@ -3029,4 +2985,532 @@ test('merch storefront, layout, checkout, confirmation, and orders templates enf
 	assert.match(ordersSource, /open-login/);
 	assert.match(ordersSource, /data-order-status-tag/);
 	assert.doesNotMatch(ordersSource, /\{order\.paymentStatus\}/);
+});
+
+test('rollout readiness, guest-token secret precedence/503 fail-closed, and Stripe Connect webhook replay recovery across secret & 20261202083000 migration skew', async () => {
+	const {
+		evaluateMerchSecretReadiness,
+		inspectMerchMigrationFiles,
+		runMerchRolloutReadinessCheck
+	} = await import('../../../scripts/check-merch-rollout-readiness.mjs');
+	const {
+		getMerchGuestOrderTokenSecret,
+		authorizeAndLoadMerchConfirmation,
+		lookupGuestMerchOrder
+	} = await import('./merch.js');
+	const { POST: createCheckoutSessionPost } =
+		await import('../../routes/api/merch/create-checkout-session/+server.js');
+	const { POST: stripeWebhookPost } = await import('../../routes/api/stripe/webhook/+server.js');
+
+	// 1. Rollout readiness script verifies migration 20261202083000 & blocks missing secrets without leaking raw values
+	const migrationReport = inspectMerchMigrationFiles();
+	assert.equal(migrationReport.ok, true);
+	assert.equal(
+		migrationReport.targetFile,
+		'20261202083000_harden_merch_checkout_and_reconciliation.sql'
+	);
+	assert.equal(migrationReport.targetPresent, true);
+	assert.equal(migrationReport.retiredAbsent, true);
+
+	const blockedReadiness = runMerchRolloutReadinessCheck({
+		baseEnv: {
+			MERCH_GUEST_TOKEN_SECRET: '',
+			STRIPE_CONNECT_STATE_SECRET: '',
+			STRIPE_SECRET_KEY: 'stripe-secret-placeholder',
+			STRIPE_CONNECT_WEBHOOK_SECRET: 'webhook-signing-connect-placeholder'
+		}
+	});
+	assert.equal(blockedReadiness.ok, false);
+	assert.equal(blockedReadiness.secrets.guestSigningSecret.configured, false);
+	assert.match(blockedReadiness.errors.join(' '), /MERCH_GUEST_TOKEN_SECRET/);
+
+	const fallbackReadiness = evaluateMerchSecretReadiness({
+		MERCH_GUEST_TOKEN_SECRET: '',
+		STRIPE_CONNECT_STATE_SECRET: 'fallback-connect-secret-at-least-32-chars-long',
+		STRIPE_SECRET_KEY: 'stripe-secret-placeholder',
+		STRIPE_CONNECT_WEBHOOK_SECRET: 'webhook-signing-connect-placeholder'
+	});
+	assert.equal(fallbackReadiness.ok, true);
+	assert.equal(fallbackReadiness.guestSigningSecret.source, 'STRIPE_CONNECT_STATE_SECRET');
+	assert.equal(fallbackReadiness.warnings.length, 1);
+
+	const dedicatedSecretCandidate = 'dedicated-merch-guest-secret-32chars-minimum-value';
+	const readyReport = runMerchRolloutReadinessCheck({
+		baseEnv: {
+			MERCH_GUEST_TOKEN_SECRET: dedicatedSecretCandidate,
+			STRIPE_CONNECT_STATE_SECRET: 'fallback-connect-secret-at-least-32-chars-long',
+			STRIPE_SECRET_KEY: 'stripe-secret-placeholder',
+			STRIPE_WEBHOOK_SECRET: 'webhook-signing-main-placeholder',
+			STRIPE_CONNECT_WEBHOOK_SECRET: 'webhook-signing-connect-placeholder',
+			PUBLIC_URL_BASE: 'https://3fp.org'
+		}
+	});
+	assert.equal(readyReport.ok, true);
+	assert.equal(readyReport.secrets.guestSigningSecret.source, 'MERCH_GUEST_TOKEN_SECRET');
+	assert.equal(readyReport.warnings.length, 0);
+	assert.equal(
+		JSON.stringify(readyReport).includes(dedicatedSecretCandidate),
+		false,
+		'Readiness report must never include raw secret values'
+	);
+
+	// 2. Runtime endpoints fail closed with HTTP 503 signing_secret_missing when both secrets are absent, and honor fallback/precedence
+	const mockDb = createMockMerchSupabase(createFixtureTables());
+	const stripeMock = createStatefulStripeMock();
+	globalThis.__merchTestHarness.serviceSupabase = mockDb;
+	globalThis.__merchTestHarness.requestSupabase = mockDb;
+	globalThis.__merchTestHarness.stripeClient = stripeMock;
+	globalThis.__merchTestHarness.sentEmails = [];
+
+	const originalFetch = globalThis.fetch;
+	/** @type {any[]} */
+	const printfulOrdersCreated = [];
+	/** @type {any[]} */
+	const printfulOrdersConfirmed = [];
+
+	try {
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			const method = (init?.method || 'GET').toUpperCase();
+			if (url.endsWith('/v2/shipping-rates')) {
+				return new Response(
+					JSON.stringify({
+						data: [{ id: 'PRINTFUL_FAST', name: 'Flat Rate', rate: '6.50', currency: 'USD' }]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/v2/orders') && method === 'POST') {
+				const parsed = JSON.parse(String(init?.body || '{}'));
+				printfulOrdersCreated.push(parsed);
+				return new Response(JSON.stringify({ data: { id: 771122, status: 'draft' } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/v2/orders/771122/confirm') && method === 'POST') {
+				printfulOrdersConfirmed.push(url);
+				return new Response(JSON.stringify({ data: { id: 771122, status: 'pending' } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		};
+
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: '',
+			STRIPE_CONNECT_STATE_SECRET: ''
+		});
+		assert.equal(getMerchGuestOrderTokenSecret(), '');
+
+		const missingQuoteRes = await quoteEndpointPost(
+			buildRequestEvent('203.0.113.201', 'https://3fp.org/api/merch/quote', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					shippingAddress: VALID_US_SHIPPING_ADDRESS
+				})
+			})
+		);
+		assert.equal(missingQuoteRes.status, 503);
+		const missingQuoteBody = await missingQuoteRes.json();
+		assert.equal(missingQuoteBody.code, 'signing_secret_missing');
+		assert.equal(missingQuoteBody.retryable, true);
+
+		const missingCreatePiRes = await createPaymentIntentPost(
+			buildRequestEvent('203.0.113.202', 'https://3fp.org/api/merch/create-payment-intent', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					checkoutAttemptKey: 'attempt_secret_missing_pi',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					customer: { name: 'Rider', email: 'rider@example.com' },
+					shippingAddress: VALID_US_SHIPPING_ADDRESS
+				})
+			})
+		);
+		assert.equal(missingCreatePiRes.status, 503);
+		assert.equal((await missingCreatePiRes.json()).code, 'signing_secret_missing');
+
+		const missingSessionRes = await createCheckoutSessionPost(
+			buildRequestEvent('203.0.113.203', 'https://3fp.org/api/merch/create-checkout-session', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					checkoutAttemptKey: 'attempt_secret_missing_cs',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					customer: { name: 'Rider', email: 'rider@example.com' },
+					shippingAddress: VALID_US_SHIPPING_ADDRESS
+				})
+			})
+		);
+		assert.equal(missingSessionRes.status, 503);
+		assert.equal((await missingSessionRes.json()).code, 'signing_secret_missing');
+
+		const missingConfirm = await authorizeAndLoadMerchConfirmation({
+			token: 'mgt_unverifiable_without_secret'
+		});
+		assert.equal(missingConfirm.ok, false);
+		assert.equal(missingConfirm.status, 503);
+		assert.equal(missingConfirm.code, 'signing_secret_missing');
+
+		const missingLookup = await lookupGuestMerchOrder({
+			storeSlug: 'main',
+			orderNumber: 'M-TEST-1',
+			email: 'rider@example.com'
+		});
+		assert.equal(missingLookup.ok, false);
+		assert.equal(missingLookup.status, 503);
+
+		// Fallback to STRIPE_CONNECT_STATE_SECRET works, and MERCH_GUEST_TOKEN_SECRET takes precedence when both exist
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: '',
+			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder'
+		});
+		assert.equal(getMerchGuestOrderTokenSecret(), 'connect-state-secret-placeholder');
+
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: 'merch-guest-token-secret-placeholder',
+			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder'
+		});
+		assert.equal(getMerchGuestOrderTokenSecret(), 'merch-guest-token-secret-placeholder');
+
+		// 3. Stripe Connect test-mode checkout + webhook replay recovery across secret skew and 20261202083000 migration skew
+		const readyQuoteRes = await quoteEndpointPost(
+			buildRequestEvent('203.0.113.204', 'https://3fp.org/api/merch/quote', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					shippingAddress: VALID_US_SHIPPING_ADDRESS
+				})
+			})
+		);
+		assert.equal(readyQuoteRes.status, 200);
+		const { quote: activeQuote } = await readyQuoteRes.json();
+
+		const createdPiRes = await createPaymentIntentPost(
+			buildRequestEvent('203.0.113.205', 'https://3fp.org/api/merch/create-payment-intent', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					storeSlug: 'main',
+					checkoutAttemptKey: 'attempt_rollout_recovery_1',
+					items: [{ variantId: 'var-jersey-m', quantity: 1 }],
+					printfulShippingOptionId: 'PRINTFUL_FAST',
+					quoteToken: activeQuote.quoteToken,
+					expectedQuoteVersion: activeQuote.quoteVersion,
+					expectedTotalCents: activeQuote.totalCents,
+					expectedCurrency: activeQuote.currency,
+					customer: { name: 'Rollout Rider', email: 'rollout-rider@example.com' },
+					shippingAddress: VALID_US_SHIPPING_ADDRESS
+				})
+			})
+		);
+		assert.equal(createdPiRes.status, 200);
+		const createdPiBody = await createdPiRes.json();
+		const piRecord = stripeMock.intents.get(createdPiBody.paymentIntentId);
+		assert.ok(piRecord);
+		piRecord.status = 'succeeded';
+		piRecord.amount_received = activeQuote.totalCents;
+
+		const connectEventPayload = JSON.stringify({
+			id: 'evt_rollout_recovery_1',
+			object: 'event',
+			api_version: '2025-02-24.acacia',
+			account: 'acct_main_connected',
+			type: 'payment_intent.succeeded',
+			data: { object: structuredClone(piRecord) }
+		});
+
+		// Skew A: Webhook arrives on an instance missing both secrets -> returns HTTP 500, sends 0 untokenized customer receipts
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: '',
+			STRIPE_CONNECT_STATE_SECRET: ''
+		});
+		const sigSkewSecret = Stripe.webhooks.generateTestHeaderString({
+			payload: connectEventPayload,
+			secret: 'webhook-signing-connect-placeholder'
+		});
+		const skewSecretRes = await stripeWebhookPost(
+			buildRequestEvent('203.0.113.206', 'https://3fp.org/api/stripe/webhook', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'stripe-signature': sigSkewSecret
+				},
+				body: connectEventPayload
+			})
+		);
+		assert.equal(skewSecretRes.status, 500);
+		assert.equal(
+			globalThis.__merchTestHarness.sentEmails.filter((e) => e.to === 'rollout-rider@example.com')
+				.length,
+			0,
+			'Must never send an untokenized customer receipt email when guest-token secret is missing'
+		);
+
+		// Skew B: Secret is provisioned, but merch_guest_order_tokens table is not migrated yet (PGRST205) -> returns HTTP 500
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: 'merch-guest-token-secret-placeholder',
+			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder'
+		});
+		mockDb.failNextFrom('merch_guest_order_tokens', 'insert', {
+			code: 'PGRST205',
+			message: "Could not find the table 'public.merch_guest_order_tokens' in the schema cache"
+		});
+		const sigSkewMigration = Stripe.webhooks.generateTestHeaderString({
+			payload: connectEventPayload,
+			secret: 'webhook-signing-connect-placeholder'
+		});
+		const skewMigrationRes = await stripeWebhookPost(
+			buildRequestEvent('203.0.113.207', 'https://3fp.org/api/stripe/webhook', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'stripe-signature': sigSkewMigration
+				},
+				body: connectEventPayload
+			})
+		);
+		assert.equal(skewMigrationRes.status, 500);
+		assert.equal(
+			globalThis.__merchTestHarness.sentEmails.filter((e) => e.to === 'rollout-rider@example.com')
+				.length,
+			0
+		);
+		assert.equal(
+			printfulOrdersCreated.length,
+			1,
+			'Printful order must not duplicate across webhook retries'
+		);
+
+		// Rollout complete: Stripe replays webhook -> HTTP 200, sends 1 tokenized mgt_ receipt email, 1 Printful order total
+		const sigRecovered = Stripe.webhooks.generateTestHeaderString({
+			payload: connectEventPayload,
+			secret: 'webhook-signing-connect-placeholder'
+		});
+		const recoveredWebhookRes = await stripeWebhookPost(
+			buildRequestEvent('203.0.113.208', 'https://3fp.org/api/stripe/webhook', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'stripe-signature': sigRecovered
+				},
+				body: connectEventPayload
+			})
+		);
+		assert.equal(recoveredWebhookRes.status, 200);
+		const customerEmails = globalThis.__merchTestHarness.sentEmails.filter(
+			(e) => e.to === 'rollout-rider@example.com'
+		);
+		assert.equal(customerEmails.length, 1);
+		assert.match(customerEmails[0].html, /\/merch\/orders\?token=mgt_[A-Za-z0-9_-]{32,}/);
+		assert.equal(
+			customerEmails[0].html.includes('email='),
+			false,
+			'Customer receipt link must use opaque mgt_ token without email query params'
+		);
+		assert.equal(printfulOrdersCreated.length, 1);
+		assert.equal(printfulOrdersConfirmed.length, 1);
+	} finally {
+		globalThis.fetch = originalFetch;
+		globalThis.__setMerchEnvSecrets({
+			MERCH_GUEST_TOKEN_SECRET: 'merch-guest-token-secret-placeholder',
+			STRIPE_CONNECT_STATE_SECRET: 'connect-state-secret-placeholder',
+			STRIPE_WEBHOOK_SECRET: 'webhook-signing-main-placeholder',
+			STRIPE_CONNECT_WEBHOOK_SECRET: 'webhook-signing-connect-placeholder'
+		});
+	}
+});
+
+test('PR #184 coordination: multi-page listCompleteStripeRefunds, monotonic refund state, durable refund claim RPCs, and Stripe refund webhooks', async () => {
+	const { refundMerchOrder } = await import('./merch.js');
+	const { POST: stripeWebhookPost } = await import('../../routes/api/stripe/webhook/+server.js');
+
+	const tables = createFixtureTables();
+	tables.merch_orders = [
+		{
+			id: 'order-refund-184',
+			order_number: 'M-REFUND-184',
+			store_id: 'store-main',
+			customer_email: 'refund-rider@example.com',
+			customer_name: 'Refund Rider',
+			subtotal_cents: 12000,
+			tax_cents: 0,
+			fulfillment_fee_cents: 500,
+			donation_cents: 0,
+			total_cents: 12500,
+			currency: 'usd',
+			status: 'fulfilled',
+			payment_status: 'paid',
+			fulfillment_status: 'fulfilled',
+			stripe_connected_account_id: 'acct_main_connected',
+			stripe_payment_intent_id: 'intent_refund_184',
+			paid_at: '2026-12-01T15:00:00.000Z',
+			created_at: '2026-12-01T14:55:00.000Z'
+		}
+	];
+
+	const mockDb = createMockMerchSupabase(tables);
+	/** @type {any[]} */
+	let simulatedStripeRefunds = [];
+	let forceStalledPagination = false;
+	/** @type {any[]} */
+	const listCalls = [];
+	/** @type {any[]} */
+	const createRefundCalls = [];
+
+	globalThis.__merchTestHarness.serviceSupabase = mockDb;
+	globalThis.__merchTestHarness.requestSupabase = mockDb;
+	globalThis.__merchTestHarness.stripeClient = {
+		refunds: {
+			/**
+			 * @param {any} params
+			 * @param {any} opts
+			 */
+			async list(params = {}, opts = {}) {
+				listCalls.push({ params, opts });
+				if (forceStalledPagination) {
+					return {
+						data: [{ id: 're_stalled_1', amount: 100, status: 'succeeded', currency: 'usd' }],
+						has_more: true
+					};
+				}
+				const limit = Number(params.limit || 100);
+				let startIdx = 0;
+				if (params.starting_after) {
+					const found = simulatedStripeRefunds.findIndex((r) => r.id === params.starting_after);
+					startIdx = found >= 0 ? found + 1 : simulatedStripeRefunds.length;
+				}
+				const slice = simulatedStripeRefunds.slice(startIdx, startIdx + limit);
+				return {
+					data: structuredClone(slice),
+					has_more: startIdx + limit < simulatedStripeRefunds.length
+				};
+			},
+			/**
+			 * @param {any} params
+			 * @param {any} opts
+			 */
+			async create(params = {}, opts = {}) {
+				createRefundCalls.push({ params, opts });
+				const created = {
+					id: `re_admin_${createRefundCalls.length}`,
+					payment_intent: params.payment_intent,
+					amount: params.amount,
+					currency: 'usd',
+					status: 'succeeded',
+					reason: params.reason || null
+				};
+				simulatedStripeRefunds.push(created);
+				return structuredClone(created);
+			}
+		},
+		webhooks: {
+			/**
+			 * @param {string | Buffer} rawBody
+			 * @param {string} signature
+			 * @param {string} secret
+			 */
+			constructEvent(rawBody, signature, secret) {
+				const verifier = new Stripe('stripe-secret-placeholder');
+				return verifier.webhooks.constructEvent(rawBody, signature, secret);
+			}
+		}
+	};
+
+	// 1. 101 partial refunds ($101.00 < $125.00) across 2 pages -> paginates starting_after, keeps order payment_status='paid' & status='fulfilled'
+	simulatedStripeRefunds = Array.from({ length: 101 }, (_, idx) => ({
+		id: `re_page_${idx + 1}`,
+		payment_intent: 'intent_refund_184',
+		amount: 100,
+		currency: 'usd',
+		status: 'succeeded'
+	}));
+
+	const sendRefundWebhook = async (
+		/** @type {string} */ eventType,
+		/** @type {any} */ dataObject
+	) => {
+		const payload = JSON.stringify({
+			id: `evt_${eventType.replace(/\./g, '_')}_${Date.now()}`,
+			object: 'event',
+			api_version: '2025-02-24.acacia',
+			account: 'acct_main_connected',
+			type: eventType,
+			data: { object: dataObject }
+		});
+		const sig = Stripe.webhooks.generateTestHeaderString({
+			payload,
+			secret: 'webhook-signing-connect-placeholder'
+		});
+		return stripeWebhookPost(
+			buildRequestEvent('203.0.113.210', 'https://3fp.org/api/stripe/webhook', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'stripe-signature': sig
+				},
+				body: payload
+			})
+		);
+	};
+
+	const partialRes = await sendRefundWebhook('refund.created', simulatedStripeRefunds[100]);
+	assert.equal(partialRes.status, 200);
+	assert.equal(listCalls.length, 2, 'Expected 2 paginated Stripe refunds.list calls for 101 rows');
+	assert.equal(listCalls[1].params.starting_after, 're_page_100');
+	assert.equal(mockDb.tables.merch_orders[0].payment_status, 'paid');
+	assert.equal(mockDb.tables.merch_orders[0].status, 'fulfilled');
+	assert.equal(mockDb.tables.merch_refunds.length, 101);
+
+	// 2. Stalled pagination fails closed with HTTP 500 on webhook so Stripe retries without corrupting order state
+	forceStalledPagination = true;
+	listCalls.length = 0;
+	simulatedStripeRefunds[100].id = 're_stalled_trigger';
+	const stalledRes = await sendRefundWebhook('refund.updated', {
+		id: 're_stalled_trigger',
+		payment_intent: 'intent_refund_184',
+		amount: 2400,
+		currency: 'usd',
+		status: 'succeeded'
+	});
+	assert.equal(stalledRes.status, 500);
+	forceStalledPagination = false;
+	simulatedStripeRefunds[100].id = 're_page_101';
+
+	// 3. Remaining $24.00 refunded via admin refundMerchOrder (falling back cleanly when #184 RPC is not yet deployed) + charge.refunded webhook transitions order to refunded monotonically
+	const adminRefund = await refundMerchOrder({
+		orderId: 'order-refund-184',
+		amountDollars: 24,
+		reason: 'Remaining balance adjustment',
+		createdByUserId: '00000000-0000-4000-8000-000000000099'
+	});
+	assert.equal(adminRefund.refundId, 're_admin_1');
+	assert.equal(mockDb.tables.merch_orders[0].payment_status, 'refunded');
+	assert.equal(mockDb.tables.merch_orders[0].status, 'refunded');
+
+	// Subsequent charge.refunded / refund.failed webhooks preserve monotonic refunded state
+	const chargeRefundedRes = await sendRefundWebhook('charge.refunded', {
+		id: 'ch_refund_184',
+		object: 'charge',
+		payment_intent: 'intent_refund_184',
+		amount: 12500,
+		amount_refunded: 12500,
+		refunded: true
+	});
+	assert.equal(chargeRefundedRes.status, 200);
+	assert.equal(mockDb.tables.merch_orders[0].payment_status, 'refunded');
+	assert.equal(mockDb.tables.merch_orders[0].status, 'refunded');
 });

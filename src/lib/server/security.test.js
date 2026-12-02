@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
+import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
+import { GET as getHealth } from '../../routes/api/health/+server.js';
 import {
+	enforceRateLimit,
 	fetchPublicHttp,
 	isPublicHttpUrl,
 	readFormData,
+	readResponseBuffer,
 	verifyVercelWebhookRequest
 } from './security.js';
 
@@ -54,4 +58,162 @@ test('bounded form reader preserves multipart fields and rejects oversized bodie
 	);
 	assert.equal(oversized.ok, false);
 	assert.equal(oversized.status, 413);
+});
+
+test('readResponseBuffer returns null on non-OK responses unless allowErrorBody is enabled', async () => {
+	const payload = JSON.stringify({ error: { message: 'Upstream partner error' } });
+
+	const blockedByDefault = await readResponseBuffer(
+		new Response(payload, { status: 400, headers: { 'Content-Type': 'application/json' } }),
+		1024
+	);
+	assert.equal(blockedByDefault, null);
+
+	const allowedErrorBody = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		1024,
+		{ allowErrorBody: true }
+	);
+	assert.equal(allowedErrorBody?.toString('utf8'), payload);
+
+	const allowedLegacyErrorResponses = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		1024,
+		{ allowErrorResponses: true }
+	);
+	assert.equal(allowedLegacyErrorResponses?.toString('utf8'), payload);
+
+	const oversizedErrorBody = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		8,
+		{ allowErrorBody: true }
+	);
+	assert.equal(oversizedErrorBody, null);
+});
+
+test('direct and proxied client IP/hop handling, /api/health probes, and rate-limit buckets stay isolated and resilient', async () => {
+	const makeDirectEvent = (socketIp, spoofedXff) => ({
+		request: new Request('https://3fp.org/api/merch/create-payment-intent', {
+			method: 'POST',
+			headers: { 'x-forwarded-for': spoofedXff }
+		}),
+		getClientAddress: () => socketIp
+	});
+
+	assert.equal(
+		enforceRateLimit(makeDirectEvent('198.51.100.10', '203.0.113.1'), {
+			name: 'direct-ip-test',
+			limit: 2,
+			windowMs: 60_000
+		}),
+		null
+	);
+	assert.equal(
+		enforceRateLimit(makeDirectEvent('198.51.100.10', '203.0.113.2'), {
+			name: 'direct-ip-test',
+			limit: 2,
+			windowMs: 60_000
+		}),
+		null
+	);
+	const directLimited = enforceRateLimit(makeDirectEvent('198.51.100.10', '203.0.113.3'), {
+		name: 'direct-ip-test',
+		limit: 2,
+		windowMs: 60_000
+	});
+	assert.equal(directLimited?.status, 429);
+	assert.equal(directLimited?.headers.get('cache-control'), 'no-store');
+	assert.ok(Number(directLimited?.headers.get('retry-after')) >= 1);
+
+	const xffChainSingleProxy = '203.0.113.99, 198.51.100.42';
+	assert.equal(
+		forwardedAddress({
+			header: 'x-forwarded-for',
+			value: xffChainSingleProxy,
+			depth: 1,
+			envPrefix: ''
+		}),
+		'198.51.100.42'
+	);
+
+	const xffChainCloudflareCaddy = '203.0.113.99, 198.51.100.42, 172.18.0.5';
+	assert.equal(
+		forwardedAddress({
+			header: 'x-forwarded-for',
+			value: xffChainCloudflareCaddy,
+			depth: 2,
+			envPrefix: ''
+		}),
+		'198.51.100.42'
+	);
+
+	const makeProxiedEvent = (xffValue, depth = 2) => ({
+		request: new Request('https://3fp.org/api/merch/create-payment-intent', {
+			method: 'POST',
+			headers: xffValue ? { 'x-forwarded-for': xffValue } : {}
+		}),
+		getClientAddress: () =>
+			forwardedAddress({
+				header: 'x-forwarded-for',
+				value: xffValue,
+				depth,
+				envPrefix: ''
+			})
+	});
+
+	assert.equal(
+		enforceRateLimit(makeProxiedEvent('203.0.113.1, 198.51.100.42, 172.18.0.5', 2), {
+			name: 'proxied-hop-test',
+			limit: 1,
+			windowMs: 60_000
+		}),
+		null
+	);
+	const proxiedSameVisitor = enforceRateLimit(
+		makeProxiedEvent('203.0.113.2, 198.51.100.42, 172.18.0.5', 2),
+		{
+			name: 'proxied-hop-test',
+			limit: 1,
+			windowMs: 60_000
+		}
+	);
+	assert.equal(proxiedSameVisitor?.status, 429);
+	assert.equal(
+		enforceRateLimit(makeProxiedEvent('198.51.100.43, 172.18.0.5', 2), {
+			name: 'proxied-hop-test',
+			limit: 1,
+			windowMs: 60_000
+		}),
+		null
+	);
+
+	const unproxiedWhenHeaderRequired = makeProxiedEvent(undefined, 2);
+	assert.throws(() => unproxiedWhenHeaderRequired.getClientAddress());
+	assert.equal(
+		enforceRateLimit(unproxiedWhenHeaderRequired, {
+			name: 'fallback-unknown-test',
+			limit: 1,
+			windowMs: 60_000
+		}),
+		null
+	);
+	assert.equal(
+		enforceRateLimit(makeProxiedEvent('127.0.0.1', 2), {
+			name: 'fallback-unknown-test',
+			limit: 1,
+			windowMs: 60_000
+		})?.status,
+		429
+	);
+
+	for (const healthUrl of ['http://127.0.0.1:3000/api/health', 'https://3fp.org/api/health']) {
+		const res = await getHealth(/** @type {any} */ ({ url: new URL(healthUrl) }));
+		assert.equal(res.status, 200);
+		assert.equal(res.headers.get('cache-control'), 'no-store');
+		assert.match(res.headers.get('content-type') || '', /^application\/json/i);
+		const body = await res.json();
+		assert.equal(body.ok, true);
+		assert.equal(body.service, '3fp-road-id');
+		assert.equal(body.origin, new URL(healthUrl).origin);
+	}
 });

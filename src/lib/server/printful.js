@@ -196,21 +196,40 @@ async function sendPrintfulTokenRequest(params) {
 	body.set('client_id', clientId);
 	body.set('client_secret', clientSecret);
 
-	const response = await fetch(`${PRINTFUL_OAUTH_BASE_URL}/oauth/token`, {
-		method: 'POST',
-		redirect: 'error',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/x-www-form-urlencoded'
-		},
-		body: body.toString(),
-		signal: AbortSignal.timeout(PRINTFUL_REQUEST_TIMEOUT_MS)
-	});
+	let response;
+	try {
+		response = await fetch(`${PRINTFUL_OAUTH_BASE_URL}/oauth/token`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/x-www-form-urlencoded'
+			},
+			body: body.toString(),
+			signal: AbortSignal.timeout(PRINTFUL_REQUEST_TIMEOUT_MS)
+		});
+	} catch (error) {
+		if (isTimeoutLikeError(error)) {
+			const timeoutError = /** @type {Error & { status?: number, code?: string }} */ (
+				new Error('Printful request timed out. Please retry.')
+			);
+			timeoutError.status = 504;
+			timeoutError.code = 'timeout';
+			throw timeoutError;
+		}
+		throw error;
+	}
 
 	let payload = {};
-	const rawBuffer = await readResponseBuffer(response, 256 * 1024, {
-		allowErrorResponses: true
-	});
+	const rawBuffer = await readResponseBuffer(response, 256 * 1024, { allowErrorBody: true });
+	if (response.ok && response.status !== 204 && rawBuffer === null) {
+		const streamError = /** @type {Error & { status?: number, code?: string }} */ (
+			new Error('Printful response timed out. Please retry.')
+		);
+		streamError.status = 504;
+		streamError.code = 'timeout';
+		throw streamError;
+	}
 	const raw = rawBuffer ? rawBuffer.toString('utf8') : '';
 	if (raw) {
 		try {
@@ -382,8 +401,16 @@ export async function sendPrintfulRequest({
 			let payload = {};
 			if (response.status !== 204) {
 				const rawBuffer = await readResponseBuffer(response, 8 * 1024 * 1024, {
-					allowErrorResponses: true
+					allowErrorBody: true
 				});
+				if (response.ok && rawBuffer === null) {
+					const streamError = /** @type {Error & { status?: number, code?: string }} */ (
+						new Error('Printful response timed out. Please retry.')
+					);
+					streamError.status = 504;
+					streamError.code = 'timeout';
+					throw streamError;
+				}
 				const raw = rawBuffer ? rawBuffer.toString('utf8') : '';
 				if (raw) {
 					try {
@@ -405,7 +432,12 @@ export async function sendPrintfulRequest({
 		} catch (error) {
 			if (attempt >= attempts) {
 				if (isTimeoutLikeError(error)) {
-					throw new Error('Printful request timed out. Please retry sync.');
+					const timeoutError = /** @type {Error & { status?: number, code?: string }} */ (
+						new Error('Printful request timed out. Please retry.')
+					);
+					timeoutError.status = 504;
+					timeoutError.code = 'timeout';
+					throw timeoutError;
 				}
 				throw error;
 			}

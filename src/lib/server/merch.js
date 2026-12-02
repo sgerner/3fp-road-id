@@ -30,8 +30,6 @@ const GUEST_ORDER_TOKEN_PREFIX = 'mgt_';
 export const US_FALLBACK_SHIPPING_OPTION_ID = 'US_STANDARD_FALLBACK';
 const US_FALLBACK_SHIPPING_BASE_CENTS = 599;
 const US_FALLBACK_SHIPPING_EXTRA_ITEM_CENTS = 200;
-const US_FALLBACK_RATE_WARNING =
-	'Live carrier rates are temporarily unavailable. Review and accept the estimated US shipping rate below to continue, or retry live rates.';
 const UNIFORM_GUEST_LOOKUP_MISS_ERROR = 'No matching order could be verified with those details.';
 const UNIFORM_CONFIRMATION_AUTH_ERROR =
 	'Unable to verify access to this order. Use the link from your confirmation email or look up your order below.';
@@ -139,7 +137,9 @@ function summarizeOptionValues(optionValues) {
 		.join(' · ');
 }
 
-async function getServiceSupabase() {
+/** @param {any} [supabaseOverride] */
+async function getServiceSupabase(supabaseOverride = null) {
+	if (supabaseOverride) return supabaseOverride;
 	const supabase = createServiceSupabaseClient();
 	if (!supabase) {
 		throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
@@ -147,8 +147,12 @@ async function getServiceSupabase() {
 	return supabase;
 }
 
-export async function getMerchStoreBySlug(slug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
+/**
+ * @param {string} [slug]
+ * @param {{ supabase?: any }} [options]
+ */
+export async function getMerchStoreBySlug(slug = MAIN_STORE_SLUG, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
 	const storeSlug = cleanText(slug || MAIN_STORE_SLUG, 64) || MAIN_STORE_SLUG;
 	const { data: store, error } = await supabase
 		.from('merch_stores')
@@ -356,7 +360,9 @@ async function upsertPrintfulPartnerAccountRecord(
 		token_type: cleanText(tokenSet?.tokenType, 40) || 'Bearer',
 		scopes: Array.isArray(tokenSet?.scopes) ? tokenSet.scopes : [],
 		access_token_expires_at: tokenSet?.accessTokenExpiresAt || null,
-		refresh_token_expires_at: tokenSet?.refreshToken ? buildPrintfulRefreshExpiry() : null,
+		refresh_token_expires_at:
+			tokenSet?.refreshTokenExpiresAt ||
+			(tokenSet?.refreshToken ? buildPrintfulRefreshExpiry() : null),
 		connected_at: connectedAt || nowIso,
 		disconnected_at: disconnectedAt,
 		last_refreshed_at: nowIso,
@@ -418,6 +424,12 @@ async function getValidPrintfulAccessToken(supabase, store, { forceRefresh = fal
 	}
 }
 
+function isPrintfulAuthenticationError(error) {
+	if (Number(error?.status) === 401) return true;
+	const message = cleanText(error?.message, 400);
+	return /\b401\b|unauthorized|invalid[_\s-]*token|expired[_\s-]*token/i.test(message);
+}
+
 /**
  * @template T
  * @param {any} supabase
@@ -430,8 +442,7 @@ async function withPrintfulTokenRefreshRetry(supabase, store, operation) {
 	try {
 		return await operation(accessToken);
 	} catch (error) {
-		const status = Number(/** @type {any} */ (error)?.status || 0);
-		if (status === 401 || status === 403) {
+		if (isPrintfulAuthenticationError(error)) {
 			accessToken = await getValidPrintfulAccessToken(supabase, store, { forceRefresh: true });
 			return await operation(accessToken);
 		}
@@ -1337,16 +1348,25 @@ export function sanitizePublicMerchProduct(product) {
 	};
 }
 
-export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreBySlug(storeSlug);
+/**
+ * @param {string} [storeSlug]
+ * @param {{ supabase?: any }} [options]
+ */
+export async function getPublicMerchCatalog(storeSlug = MAIN_STORE_SLUG, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
+	const store = await getMerchStoreBySlug(storeSlug, { supabase });
 	const [products, taxSettings, fulfillmentMethods, stripeAccount] = await Promise.all([
 		getMerchProductsWithVariants(supabase, store.id, false),
 		getStoreTaxSettings(supabase, store.id),
 		getStoreFulfillmentMethods(supabase, store.id, false),
 		getStoreStripeAccount(supabase, store)
 	]);
-	const sanitizedProducts = (products ?? []).map(sanitizePublicMerchProduct);
+	const sellableProducts = (products ?? []).filter(
+		(product) =>
+			Array.isArray(product?.variants) &&
+			product.variants.some((variant) => Number(variant?.price_cents || 0) > 0)
+	);
+	const sanitizedProducts = sellableProducts.map(sanitizePublicMerchProduct);
 	return {
 		store,
 		taxSettings,
@@ -1422,7 +1442,7 @@ function calculateManualFulfillmentFee(method, lines) {
 	};
 }
 
-function getMerchGuestOrderTokenSecret(explicitSecret = '') {
+export function getMerchGuestOrderTokenSecret(explicitSecret = '') {
 	return (
 		cleanText(explicitSecret, 400) ||
 		cleanText(env.MERCH_GUEST_TOKEN_SECRET, 400) ||
@@ -1432,12 +1452,20 @@ function getMerchGuestOrderTokenSecret(explicitSecret = '') {
 
 function isMissingMerchMigrationRpcError(error) {
 	const code = cleanText(error?.code, 40).toUpperCase();
-	if (code === 'PGRST202' || code === '42883' || code === '42P01' || code === 'PGRST205') {
+	if (
+		code === 'PGRST202' ||
+		code === 'PGRST204' ||
+		code === 'PGRST205' ||
+		code === '42883' ||
+		code === '42P01' ||
+		code === '42703'
+	) {
 		return true;
 	}
 	const message = cleanText(error?.message, 400).toLowerCase();
 	return (
 		message.includes('could not find the function') ||
+		message.includes('could not find the') ||
 		message.includes('does not exist') ||
 		message.includes('schema cache')
 	);
@@ -1605,13 +1633,13 @@ export function verifyMerchQuoteToken(
 	};
 }
 
-/** @returns {Promise<{ ok: false, status: number, code?: string, error: string, quote?: any } | { ok: true, quote: any }>} */
+/** @returns {Promise<{ ok: false, status: number, code?: string, retryable?: boolean, error: string, quote?: any } | { ok: true, quote: any }>} */
 export async function calculateMerchQuote({
 	storeId,
 	items,
-	manualFulfillmentMethodId,
-	printfulShippingOptionId,
-	shippingAddress,
+	manualFulfillmentMethodId = /** @type {string | null} */ (null),
+	printfulShippingOptionId = /** @type {string | null} */ (null),
+	shippingAddress = {},
 	donationCents = 0,
 	requireExplicitShippingSelection = false,
 	acceptFallbackShipping = false,
@@ -1747,121 +1775,90 @@ export async function calculateMerchQuote({
 
 	if (printfulLines.length && shippingAddressReady) {
 		const printfulStoreId = normalizePositiveInt(store.printful_store_id, 0);
-		let liveRateLookupFailed = printfulStoreId <= 0;
-		if (printfulStoreId > 0) {
-			try {
-				const recipient = buildPrintfulShippingRecipient(address);
-				const orderItems = printfulLines.map((line) =>
-					buildPrintfulShippingItemPayload({
-						partner_variant_ref: line.partnerVariantRef,
-						catalog_variant_id: line.catalogVariantId,
-						quantity: line.quantity
-					})
-				);
-				const rates = await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
-					calculatePrintfulShippingRatesV2({
-						accessToken,
-						storeId: printfulStoreId,
-						recipient,
-						orderItems
-					})
-				);
-				const rawList = Array.isArray(rates) ? rates : [];
-				printfulShippingOptions = rawList
-					.map((option) => normalizePrintfulShippingOption(option, { now }))
-					.filter((option) => option !== null);
-				if (!printfulShippingOptions.length) {
-					liveRateLookupFailed = true;
-					await setPrintfulPartnerError(
-						supabase,
-						store.id,
-						rawList.length > 0
-							? 'Printful returned only invalid, non-USD, non-positive, or expired shipping rates.'
-							: 'Printful returned no shipping rates for recipient.'
-					).catch(() => {});
-				}
-			} catch (error) {
-				liveRateLookupFailed = true;
-				await setPrintfulPartnerError(
-					supabase,
-					store.id,
-					error?.message || 'Unable to retrieve Printful shipping rates.'
-				).catch(() => {});
-			}
+		if (printfulStoreId <= 0) {
+			return {
+				ok: false,
+				status: 503,
+				code: 'service_unavailable',
+				retryable: true,
+				error: 'Live Printful shipping rates are not configured for this store.'
+			};
 		}
 
-		if (liveRateLookupFailed || !printfulShippingOptions.length) {
-			printfulShippingOptions = buildUsFallbackPrintfulShippingOptions(printfulLines);
-			usingFallbackRates = true;
-			printfulRateWarning = US_FALLBACK_RATE_WARNING;
-			const fallbackOption = printfulShippingOptions[0];
+		try {
+			const recipient = buildPrintfulShippingRecipient(address);
+			const orderItems = printfulLines.map((line) =>
+				buildPrintfulShippingItemPayload({
+					partner_variant_ref: line.partnerVariantRef,
+					catalog_variant_id: line.catalogVariantId,
+					quantity: line.quantity
+				})
+			);
+			const rates = await withPrintfulTokenRefreshRetry(supabase, store, (accessToken) =>
+				calculatePrintfulShippingRatesV2({
+					accessToken,
+					storeId: printfulStoreId,
+					recipient,
+					orderItems
+				})
+			);
+			const rawList = Array.isArray(rates) ? rates : [];
+			printfulShippingOptions = rawList
+				.map((option) => normalizePrintfulShippingOption(option, { now }))
+				.filter((option) => option !== null);
+			if (!printfulShippingOptions.length) {
+				const emptyError =
+					rawList.length > 0
+						? 'Printful returned no valid USD shipping rates for this address. Please retry in a moment.'
+						: 'Printful returned no shipping rates for this address.';
+				await setPrintfulPartnerError(supabase, store.id, emptyError).catch(() => {});
+				return {
+					ok: false,
+					status: 503,
+					code: 'service_unavailable',
+					retryable: true,
+					error: emptyError
+				};
+			}
+		} catch (error) {
+			await setPrintfulPartnerError(
+				supabase,
+				store.id,
+				error?.message || 'Unable to retrieve Printful shipping rates.'
+			).catch(() => {});
+			return {
+				ok: false,
+				status: 503,
+				code: 'service_unavailable',
+				retryable: true,
+				error:
+					cleanText(error?.message, 400) ||
+					'Live Printful shipping rates are temporarily unavailable. Please retry in a moment.'
+			};
+		}
 
-			if (
-				requestedPrintfulOptionId &&
-				requestedPrintfulOptionId !== US_FALLBACK_SHIPPING_OPTION_ID
-			) {
+		if (requestedPrintfulOptionId) {
+			selectedPrintfulOption =
+				printfulShippingOptions.find((option) => option.id === requestedPrintfulOptionId) || null;
+			if (!selectedPrintfulOption) {
 				staleShippingRejection = {
 					status: 409,
 					code: 'shipping_option_unavailable',
 					error: 'Selected Printful shipping option is no longer available.'
 				};
-			} else {
-				const parsedAcceptedCents =
-					acceptedFallbackAmountCents === null ||
-					acceptedFallbackAmountCents === undefined ||
-					acceptedFallbackAmountCents === ''
-						? null
-						: Number(acceptedFallbackAmountCents);
-				const amountMatchesEstimate =
-					Number.isInteger(parsedAcceptedCents) &&
-					parsedAcceptedCents === fallbackOption.amountCents;
-				const hasValidAcceptance = Boolean(
-					acceptFallbackShipping === true && amountMatchesEstimate
-				);
-
-				if (
-					hasValidAcceptance &&
-					(!requestedPrintfulOptionId ||
-						requestedPrintfulOptionId === US_FALLBACK_SHIPPING_OPTION_ID)
-				) {
-					selectedPrintfulOption = fallbackOption;
-					printfulShippingFeeCents = fallbackOption.amountCents;
-					fallbackAccepted = true;
-				} else if (requireExplicitShippingSelection) {
-					staleShippingRejection = {
-						status: 409,
-						code: 'fallback_acceptance_required',
-						error:
-							acceptFallbackShipping === true && !amountMatchesEstimate
-								? 'Estimated shipping rate changed. Review and accept the updated US shipping estimate before checkout.'
-								: 'Live carrier rates are unavailable. Review and accept the estimated US shipping rate before checkout.'
-					};
-				}
 			}
+		} else if (!requireExplicitShippingSelection) {
+			selectedPrintfulOption = printfulShippingOptions[0] || null;
 		} else {
-			if (requestedPrintfulOptionId) {
-				selectedPrintfulOption =
-					printfulShippingOptions.find((option) => option.id === requestedPrintfulOptionId) || null;
-				if (!selectedPrintfulOption) {
-					staleShippingRejection = {
-						status: 409,
-						code: 'shipping_option_unavailable',
-						error: 'Selected Printful shipping option is no longer available.'
-					};
-				}
-			} else if (!requireExplicitShippingSelection) {
-				selectedPrintfulOption = printfulShippingOptions[0] || null;
-			} else {
-				staleShippingRejection = {
-					status: 400,
-					code: 'shipping_selection_required',
-					error: 'Select a Printful shipping option.'
-				};
-			}
+			staleShippingRejection = {
+				status: 400,
+				code: 'shipping_selection_required',
+				error: 'Select a Printful shipping option.'
+			};
+		}
 
-			if (selectedPrintfulOption) {
-				printfulShippingFeeCents = selectedPrintfulOption.amountCents;
-			}
+		if (selectedPrintfulOption) {
+			printfulShippingFeeCents = selectedPrintfulOption.amountCents;
 		}
 	}
 
@@ -1962,6 +1959,17 @@ export async function calculateMerchQuote({
 		totalCents
 	});
 
+	const signingSecret = getMerchGuestOrderTokenSecret(secret);
+	if (isCheckoutCompleteQuote && !signingSecret) {
+		return {
+			ok: false,
+			status: 503,
+			code: 'signing_secret_missing',
+			retryable: true,
+			error: 'Merch checkout signing secret is not configured.'
+		};
+	}
+
 	const quoteToken = isCheckoutCompleteQuote
 		? createMerchQuoteToken({
 				storeId: store.id,
@@ -1970,7 +1978,7 @@ export async function calculateMerchQuote({
 				currency: 'usd',
 				issuedAtMs,
 				expiresAtMs,
-				secret
+				secret: signingSecret
 			})
 		: null;
 
@@ -2256,7 +2264,7 @@ function prepareMerchGuestOrderTokenRecord({
 	};
 }
 
-/** @returns {Promise<{ ok: false, status: number, code?: string, error: string, quote?: any } | { ok: true, checkoutUrl: string, orderNumber: string }>} */
+/** @returns {Promise<{ ok: false, status: number, code?: string, retryable?: boolean, error: string, quote?: any } | { ok: true, checkoutUrl: string, orderNumber: string }>} */
 export async function createMerchCheckoutSession({
 	requestUrl,
 	storeSlug = MAIN_STORE_SLUG,
@@ -2292,8 +2300,9 @@ export async function createMerchCheckoutSession({
 	if (!signingSecret) {
 		return {
 			ok: false,
-			status: 500,
+			status: 503,
 			code: 'signing_secret_missing',
+			retryable: true,
 			error: 'Merch checkout signing secret is not configured.'
 		};
 	}
@@ -2404,6 +2413,7 @@ export async function createMerchCheckoutSession({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -2559,7 +2569,13 @@ export async function createMerchCheckoutSession({
 				})
 				.eq('id', admittedOrder.id);
 		}
-		return { ok: false, status: 502, error: 'Unable to create Stripe checkout session.' };
+		return {
+			ok: false,
+			status: 503,
+			code: 'service_unavailable',
+			retryable: true,
+			error: cleanText(error?.message, 400) || 'Unable to create Stripe checkout session.'
+		};
 	}
 
 	const { error: bindError } = await supabase.rpc('bind_merch_order_payment_reference', {
@@ -2580,6 +2596,7 @@ export async function createMerchCheckoutSession({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -2589,7 +2606,7 @@ export async function createMerchCheckoutSession({
 	return { ok: true, checkoutUrl: session.url, orderNumber: admittedOrder.order_number };
 }
 
-/** @returns {Promise<{ ok: false, status: number, code?: string, error: string, quote?: any } | { ok: true, [key: string]: any }>} */
+/** @returns {Promise<{ ok: false, status: number, code?: string, retryable?: boolean, error: string, quote?: any } | { ok: true, [key: string]: any }>} */
 export async function createMerchPaymentIntent({
 	requestUrl,
 	storeSlug = MAIN_STORE_SLUG,
@@ -2625,8 +2642,9 @@ export async function createMerchPaymentIntent({
 	if (!signingSecret) {
 		return {
 			ok: false,
-			status: 500,
+			status: 503,
 			code: 'signing_secret_missing',
+			retryable: true,
 			error: 'Merch checkout signing secret is not configured.'
 		};
 	}
@@ -2735,6 +2753,7 @@ export async function createMerchPaymentIntent({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -2765,7 +2784,9 @@ export async function createMerchPaymentIntent({
 		} catch (error) {
 			return {
 				ok: false,
-				status: 502,
+				status: 503,
+				code: 'service_unavailable',
+				retryable: true,
 				error: error?.message || 'Unable to verify existing Stripe payment intent.'
 			};
 		}
@@ -2821,14 +2842,22 @@ export async function createMerchPaymentIntent({
 			}
 			return {
 				ok: false,
-				status: 502,
+				status: 503,
+				code: 'service_unavailable',
+				retryable: true,
 				error: error?.message || 'Unable to create Stripe payment intent.'
 			};
 		}
 	}
 
 	if (!paymentIntent?.id || !paymentIntent?.client_secret) {
-		return { ok: false, status: 502, error: 'Stripe did not return a payment intent.' };
+		return {
+			ok: false,
+			status: 503,
+			code: 'service_unavailable',
+			retryable: true,
+			error: 'Stripe did not return a payment intent.'
+		};
 	}
 
 	const preparedGuestToken = prepareMerchGuestOrderTokenRecord({
@@ -2855,6 +2884,7 @@ export async function createMerchPaymentIntent({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -2924,7 +2954,7 @@ export async function createMerchPaymentIntent({
 	};
 }
 
-/** @returns {Promise<{ ok: false, status: number, code?: string, error: string, quote?: any } | { ok: true, [key: string]: any }>} */
+/** @returns {Promise<{ ok: false, status: number, code?: string, retryable?: boolean, error: string, quote?: any } | { ok: true, [key: string]: any }>} */
 export async function updateMerchPaymentIntent({
 	requestUrl,
 	paymentIntentId,
@@ -2955,8 +2985,9 @@ export async function updateMerchPaymentIntent({
 	if (!signingSecret) {
 		return {
 			ok: false,
-			status: 500,
+			status: 503,
 			code: 'signing_secret_missing',
+			retryable: true,
 			error: 'Merch checkout signing secret is not configured.'
 		};
 	}
@@ -2985,7 +3016,10 @@ export async function updateMerchPaymentIntent({
 	if (!order) return { ok: false, status: 404, error: 'Order record not found.' };
 	if (
 		order.payment_status === 'paid' ||
-		['paid', 'processing', 'fulfilled', 'refunded'].includes(order.status)
+		order.payment_status === 'refunded' ||
+		['paid', 'processing', 'fulfilled', 'refunded', 'canceled'].includes(
+			cleanText(order.status, 40).toLowerCase()
+		)
 	) {
 		return { ok: false, status: 409, error: 'This order has already been completed.' };
 	}
@@ -3001,7 +3035,9 @@ export async function updateMerchPaymentIntent({
 	} catch (error) {
 		return {
 			ok: false,
-			status: 502,
+			status: 503,
+			code: 'service_unavailable',
+			retryable: true,
 			error: error?.message || 'Unable to verify Stripe payment.'
 		};
 	}
@@ -3116,6 +3152,7 @@ export async function updateMerchPaymentIntent({
 					ok: false,
 					status: 503,
 					code: 'migration_pending',
+					retryable: true,
 					error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 				};
 			}
@@ -3184,6 +3221,7 @@ export async function updateMerchPaymentIntent({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -3250,11 +3288,23 @@ export async function updateMerchPaymentIntent({
 			);
 		}
 	} catch (error) {
-		return { ok: false, status: 502, error: error?.message || 'Unable to update Stripe payment.' };
+		return {
+			ok: false,
+			status: 503,
+			code: 'service_unavailable',
+			retryable: true,
+			error: error?.message || 'Unable to update Stripe payment.'
+		};
 	}
 
 	if (!activePaymentIntent?.id || !activePaymentIntent?.client_secret) {
-		return { ok: false, status: 502, error: 'Stripe did not return an updated payment intent.' };
+		return {
+			ok: false,
+			status: 503,
+			code: 'service_unavailable',
+			retryable: true,
+			error: 'Stripe did not return an updated payment intent.'
+		};
 	}
 
 	const { error: commitError } = await supabase.rpc('commit_merch_order_reprice', {
@@ -3289,6 +3339,7 @@ export async function updateMerchPaymentIntent({
 				ok: false,
 				status: 503,
 				code: 'migration_pending',
+				retryable: true,
 				error: 'Merch checkout database migration is still deploying. Please try again shortly.'
 			};
 		}
@@ -4082,21 +4133,21 @@ export async function authorizeAndLoadMerchConfirmation({
 async function buildGuestOrderStatusUrl(supabase, order, requestUrl = null) {
 	const baseUrl = resolvePublicBaseUrl(requestUrl) || 'https://3fp.org';
 	const storedEmail = normalizeEmail(order?.customer_email);
-	if (!order?.id || !storedEmail || !getMerchGuestOrderTokenSecret()) {
+	if (!order?.id || !storedEmail) {
 		return `${baseUrl}/merch/orders`;
 	}
-	try {
-		const token = await createMerchGuestOrderToken({
-			supabase,
-			orderId: order.id,
-			email: storedEmail
-		});
-		return token
-			? `${baseUrl}/merch/orders?token=${encodeURIComponent(token)}`
-			: `${baseUrl}/merch/orders`;
-	} catch {
-		return `${baseUrl}/merch/orders`;
+	if (!getMerchGuestOrderTokenSecret()) {
+		throw new Error('Merch guest order signing secret is not configured.');
 	}
+	const token = await createMerchGuestOrderToken({
+		supabase,
+		orderId: order.id,
+		email: storedEmail
+	});
+	if (!token) {
+		throw new Error('Unable to issue guest order token for customer receipt email.');
+	}
+	return `${baseUrl}/merch/orders?token=${encodeURIComponent(token)}`;
 }
 
 async function claimSideEffectLease(supabase, orderId, effectKey, leaseSeconds = 120) {
@@ -4695,8 +4746,87 @@ async function recordMerchReconciliationMismatch(supabase, order, details) {
 	return { ok: !error, error };
 }
 
-/** @returns {Promise<{ ok: false, status: number, matched?: boolean, retryable?: boolean, code?: string, error: string } | { ok: true, matched: boolean, paid: boolean, refunded?: boolean, sideEffectsComplete: boolean, retryable?: boolean, sideEffectError?: string | null, order: any, orderItems: any[], dispatchJobs: any[] }>} */
-export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
+/**
+ * Resolves monotonic `merch_orders` status and payment_status transitions during
+ * checkout session / payment intent finalization so replayed payment events can
+ * never regress `refunded`, `fulfilled`, `processing`, or `canceled` orders.
+ *
+ * @param {any} order
+ * @param {{ paid?: boolean, failed?: boolean, nowIso?: string }} [options]
+ */
+export function resolveMonotonicMerchOrderPaymentState(
+	order,
+	{ paid = false, failed = false, nowIso = new Date().toISOString() } = {}
+) {
+	const currentStatus = cleanText(order?.status, 40).toLowerCase() || 'pending';
+	const currentPaymentStatus = cleanText(order?.payment_status, 40).toLowerCase() || 'unpaid';
+	const existingPaidAt = order?.paid_at || null;
+
+	if (currentPaymentStatus === 'refunded' || currentStatus === 'refunded') {
+		return {
+			status: 'refunded',
+			paymentStatus: 'refunded',
+			paidAt: existingPaidAt,
+			shouldRunPostPaymentSideEffects: false
+		};
+	}
+
+	if (currentStatus === 'canceled') {
+		return {
+			status: 'canceled',
+			paymentStatus: currentPaymentStatus === 'paid' ? 'paid' : currentPaymentStatus,
+			paidAt: existingPaidAt,
+			shouldRunPostPaymentSideEffects: false
+		};
+	}
+
+	if (paid) {
+		const nextStatus = ['paid', 'processing', 'fulfilled'].includes(currentStatus)
+			? currentStatus
+			: 'paid';
+		return {
+			status: nextStatus,
+			paymentStatus: 'paid',
+			paidAt: existingPaidAt || nowIso,
+			shouldRunPostPaymentSideEffects: true
+		};
+	}
+
+	if (failed) {
+		if (
+			currentPaymentStatus === 'paid' ||
+			['paid', 'processing', 'fulfilled'].includes(currentStatus)
+		) {
+			return {
+				status: currentStatus,
+				paymentStatus: 'paid',
+				paidAt: existingPaidAt,
+				shouldRunPostPaymentSideEffects: false
+			};
+		}
+		return {
+			status: 'failed',
+			paymentStatus: 'failed',
+			paidAt: existingPaidAt,
+			shouldRunPostPaymentSideEffects: false
+		};
+	}
+
+	return {
+		status: currentStatus,
+		paymentStatus: currentPaymentStatus,
+		paidAt: existingPaidAt,
+		shouldRunPostPaymentSideEffects: false
+	};
+}
+
+/**
+ * @param {any} sessionId
+ * @param {any} [fetchImpl]
+ * @param {{ supabase?: any, stripeClient?: any }} [options]
+ * @returns {Promise<{ ok: false, status: number, matched?: boolean, retryable?: boolean, code?: string, error: string } | { ok: true, matched: boolean, paid: boolean, refunded?: boolean, sideEffectsComplete: boolean, retryable?: boolean, sideEffectError?: string | null, order: any, orderItems: any[], dispatchJobs: any[] }>}
+ */
+export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl, options = {}) {
 	const cleanedSessionId = cleanText(sessionId, 255);
 	if (!cleanedSessionId) {
 		return {
@@ -4708,7 +4838,7 @@ export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
 		};
 	}
 
-	const supabase = await getServiceSupabase();
+	const supabase = await getServiceSupabase(options?.supabase);
 	const { data: order, error: orderError } = await supabase
 		.from('merch_orders')
 		.select('*')
@@ -4717,7 +4847,7 @@ export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
 	if (orderError) {
 		return {
 			ok: false,
-			status: 500,
+			status: isMissingMerchMigrationRpcError(orderError) ? 503 : 500,
 			matched: true,
 			retryable: true,
 			error: orderError.message
@@ -4733,7 +4863,7 @@ export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
 		};
 	}
 
-	const stripe = getStripeClient();
+	const stripe = options?.stripeClient || getStripeClient();
 	let session = null;
 	try {
 		session = await stripe.checkout.sessions.retrieve(
@@ -4744,7 +4874,7 @@ export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
 	} catch {
 		return {
 			ok: false,
-			status: 502,
+			status: 503,
 			matched: true,
 			retryable: true,
 			error: 'Unable to verify Stripe session.'
@@ -4959,17 +5089,324 @@ export async function finalizeMerchOrderBySessionId(sessionId, fetchImpl) {
 	};
 }
 
+const MERCH_REFUND_CLAIM_TTL_SECONDS = 120;
+const MERCH_REFUND_EMAIL_CLAIM_TTL_SECONDS = 600;
+const STRIPE_REFUND_LIST_PAGE_SIZE = 100;
+const STRIPE_REFUND_LIST_MAX_PAGES = 100;
+export const STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS = 23 * 60 * 60 * 1000;
+
+const MERCH_REFUND_CLAIM_COLUMNS = [
+	'idempotency_key',
+	'caller_supplied_key',
+	'request_fingerprint',
+	'claimed_at',
+	'stripe_requested_at',
+	'completed_at',
+	'email_status',
+	'email_claimed_at',
+	'email_sent_at',
+	'email_message_id',
+	'email_error',
+	'error_message',
+	'updated_at'
+];
+
+const MERCH_REFUND_RPCS = [
+	'claim_merch_order_refund',
+	'mark_merch_refund_stripe_requested',
+	'finalize_merch_order_refund',
+	'release_merch_order_refund_claim',
+	'reconcile_merch_stripe_refund',
+	'claim_merch_refund_email',
+	'complete_merch_refund_email'
+];
+
+const UUID_SIMPLE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * @param {string} orderId
+ * @param {string} claimKey
+ */
+export function buildStripeRefundIdempotencyKey(orderId, claimKey) {
+	const raw = `merch-refund:${cleanText(orderId, 64)}:${cleanText(claimKey, 160)}`;
+	if (raw.length <= 255) return raw;
+	const digest = createHash('sha256').update(raw).digest('hex');
+	return `merch-refund:${cleanText(orderId, 64)}:${digest}`;
+}
+
+/**
+ * @param {any} amountDollars
+ * @returns {number | null}
+ */
+function parseRequestedRefundAmountCents(amountDollars) {
+	if (
+		amountDollars === null ||
+		amountDollars === undefined ||
+		(typeof amountDollars === 'string' && amountDollars.trim() === '')
+	) {
+		return null;
+	}
+	const raw = String(amountDollars).trim();
+	if (!raw) return null;
+	const numeric = Number(raw);
+	if (!Number.isFinite(numeric) || numeric <= 0) {
+		throw new Error('Refund amount is invalid.');
+	}
+	const cents = Math.round(numeric * 100);
+	if (!Number.isSafeInteger(cents) || cents <= 0) {
+		throw new Error('Refund amount is invalid.');
+	}
+	return cents;
+}
+
+/**
+ * @param {any} reason
+ * @returns {'fraudulent' | 'requested_by_customer' | 'duplicate' | undefined}
+ */
+function normalizeStripeRefundReason(reason) {
+	if (reason === 'fraudulent' || reason === 'requested_by_customer' || reason === 'duplicate') {
+		return reason;
+	}
+	return undefined;
+}
+
+/**
+ * @param {any} rawStatus
+ * @returns {'succeeded' | 'failed' | 'pending'}
+ */
+function normalizeStripeRefundStatus(rawStatus) {
+	const cleaned = cleanText(rawStatus, 40).toLowerCase();
+	if (cleaned === 'succeeded') return 'succeeded';
+	if (cleaned === 'failed' || cleaned === 'canceled' || cleaned === 'cancelled') return 'failed';
+	return 'pending';
+}
+
+/**
+ * @param {number | null} requestedAmountCents
+ * @param {string | null} normalizedReason
+ */
+function buildRefundRequestFingerprint(requestedAmountCents, normalizedReason) {
+	return `${requestedAmountCents === null ? 'full' : String(requestedAmountCents)}:${normalizedReason || ''}`;
+}
+
+/** @param {any} value */
+function normalizeOptionalUuid(value) {
+	const cleaned = cleanText(value, 64);
+	return UUID_SIMPLE_REGEX.test(cleaned) ? cleaned : null;
+}
+
+/** @param {any} error */
+function isMissingMerchRefundColumnError(error) {
+	if (!error) return false;
+	const code = cleanText(error?.code || '', 32).toUpperCase();
+	const text = [error?.message, error?.details, error?.hint]
+		.filter((part) => typeof part === 'string' && part.trim())
+		.join(' ')
+		.toLowerCase();
+	const mentionsClaimColumn = MERCH_REFUND_CLAIM_COLUMNS.some((column) => text.includes(column));
+	if (!mentionsClaimColumn) return false;
+	if (code === 'PGRST204' || code === '42703') return true;
+	return (
+		text.includes('schema cache') ||
+		text.includes('does not exist') ||
+		text.includes('could not find')
+	);
+}
+
+/** @param {any} error */
+function isMissingMerchRefundRpcOrSchemaError(error) {
+	if (!error) return false;
+	if (isMissingMerchRefundColumnError(error)) return true;
+	const code = cleanText(error?.code || '', 32).toUpperCase();
+	if (
+		code === 'PGRST202' ||
+		code === '42883' ||
+		code === 'PGRST204' ||
+		code === '42703' ||
+		code === 'PGRST205' ||
+		code === '42P01' ||
+		code === 'PGRST000'
+	) {
+		return true;
+	}
+	const text = [error?.message, error?.details, error?.hint]
+		.filter((part) => typeof part === 'string' && part.trim())
+		.join(' ')
+		.toLowerCase();
+	const mentionsTarget =
+		MERCH_REFUND_RPCS.some((rpcName) => text.includes(rpcName)) ||
+		text.includes('merch_refunds') ||
+		text.includes('merch_orders') ||
+		text.includes('email_delivery_idempotency');
+	if (!mentionsTarget) return false;
+	return (
+		text.includes('schema cache') ||
+		text.includes('does not exist') ||
+		text.includes('could not find')
+	);
+}
+
+/** @param {any} [cause] */
+function createMerchRefundCoordinationUnavailableError(cause) {
+	const err = /** @type {Error & { status?: number, code?: string, cause?: any }} */ (
+		new Error(
+			'Durable refund coordination is temporarily unavailable. Apply database migrations and retry.'
+		)
+	);
+	err.status = 503;
+	err.code = 'MERCH_REFUND_COORDINATION_UNAVAILABLE';
+	if (cause !== undefined) err.cause = cause;
+	return err;
+}
+
+/**
+ * @param {any} supabase
+ * @param {string} fnName
+ * @param {Record<string, any>} params
+ */
+async function callMerchRefundRpc(supabase, fnName, params) {
+	if (!supabase || typeof supabase.rpc !== 'function') {
+		throw createMerchRefundCoordinationUnavailableError();
+	}
+	const rpcRes = await supabase.rpc(fnName, params);
+	if (rpcRes?.error) {
+		if (isMissingMerchRefundRpcOrSchemaError(rpcRes.error)) {
+			throw createMerchRefundCoordinationUnavailableError(rpcRes.error);
+		}
+		throw new Error(rpcRes.error.message || `Refund RPC ${fnName} failed.`);
+	}
+	return Array.isArray(rpcRes?.data) ? rpcRes.data[0] : rpcRes?.data;
+}
+
+/** @param {any} error */
+function isDefinitivePreCreationStripeRefundError(error) {
+	if (!error || typeof error !== 'object') return false;
+	const type = cleanText(error.type, 80);
+	const code = cleanText(error.code, 80).toLowerCase();
+	const statusCode = Number(error.statusCode || 0);
+	if (code === 'lock_timeout' || statusCode === 409 || statusCode === 429 || statusCode >= 500) {
+		return false;
+	}
+	return type === 'StripeCardError' || type === 'StripeInvalidRequestError';
+}
+
+function validateStripeRefundBatch(items) {
+	if (!Array.isArray(items)) return null;
+	const seenIds = new Set();
+	/** @type {any[]} */
+	const validated = [];
+	for (const refund of items) {
+		const refundId = cleanText(refund?.id, 255);
+		const rawAmount = Number(refund?.amount);
+		if (!refundId || seenIds.has(refundId) || !Number.isFinite(rawAmount) || rawAmount < 0) {
+			return null;
+		}
+		seenIds.add(refundId);
+		validated.push(refund);
+	}
+	return validated;
+}
+
+/**
+ * Reads every Stripe refund page for a PaymentIntent, failing closed (`complete: false`)
+ * when pagination is malformed, stalled, or capped. Uses an embedded `charge.refunds`
+ * list directly only when `has_more === false` and all entries are valid (or when a
+ * test double omits `stripe.refunds.list` and `has_more !== true`).
+ *
+ * @param {{ stripe: any, paymentIntentId: any, charge?: any, stripeAccountId?: any }} params
+ * @returns {Promise<{ refunds: any[], complete: boolean }>}
+ */
+export async function listCompleteStripeRefunds({
+	stripe,
+	paymentIntentId,
+	charge = null,
+	stripeAccountId = null
+}) {
+	if (charge?.refunds?.has_more === false && Array.isArray(charge.refunds.data)) {
+		const embedded = validateStripeRefundBatch(charge.refunds.data);
+		if (embedded) {
+			return { refunds: embedded, complete: true };
+		}
+		if (typeof stripe?.refunds?.list !== 'function') {
+			return { refunds: [], complete: false };
+		}
+	}
+
+	const cleanPaymentIntentId = cleanText(paymentIntentId, 255);
+	if (typeof stripe?.refunds?.list !== 'function') {
+		if (Array.isArray(charge?.refunds?.data) && charge?.refunds?.has_more !== true) {
+			const fallbackEmbedded = validateStripeRefundBatch(charge.refunds.data);
+			if (fallbackEmbedded) {
+				return { refunds: fallbackEmbedded, complete: true };
+			}
+		}
+		return { refunds: [], complete: false };
+	}
+	if (!cleanPaymentIntentId) {
+		return { refunds: [], complete: false };
+	}
+
+	/** @type {any[]} */
+	const refunds = [];
+	const seenRefundIds = new Set();
+	let startingAfter = '';
+
+	for (let page = 0; page < STRIPE_REFUND_LIST_MAX_PAGES; page += 1) {
+		/** @type {Record<string, any>} */
+		const listParams = {
+			payment_intent: cleanPaymentIntentId,
+			limit: STRIPE_REFUND_LIST_PAGE_SIZE
+		};
+		if (startingAfter) listParams.starting_after = startingAfter;
+
+		const pageResult = await stripe.refunds.list(
+			listParams,
+			stripeAccountId ? { stripeAccount: stripeAccountId } : {}
+		);
+		if (
+			!pageResult ||
+			!Array.isArray(pageResult.data) ||
+			typeof pageResult.has_more !== 'boolean' ||
+			pageResult.data.length > STRIPE_REFUND_LIST_PAGE_SIZE
+		) {
+			return { refunds, complete: false };
+		}
+
+		for (const refund of pageResult.data) {
+			const refundId = cleanText(refund?.id, 255);
+			const rawAmount = Number(refund?.amount);
+			if (
+				!refundId ||
+				seenRefundIds.has(refundId) ||
+				!Number.isFinite(rawAmount) ||
+				rawAmount < 0
+			) {
+				return { refunds, complete: false };
+			}
+			seenRefundIds.add(refundId);
+			refunds.push(refund);
+		}
+
+		if (!pageResult.has_more) {
+			return { refunds, complete: true };
+		}
+
+		const nextStartingAfter = cleanText(pageResult.data.at(-1)?.id, 255);
+		if (!nextStartingAfter || nextStartingAfter === startingAfter) {
+			return { refunds, complete: false };
+		}
+		startingAfter = nextStartingAfter;
+	}
+
+	return { refunds, complete: false };
+}
+
 async function syncStripeRefundRecords(supabase, order, refundObjects = []) {
 	for (const refund of Array.isArray(refundObjects) ? refundObjects : []) {
 		const refundId = cleanText(refund?.id, 160);
 		const amountCents = toCents(refund?.amount, 0);
 		if (!refundId || amountCents <= 0) continue;
-		const status =
-			refund?.status === 'succeeded'
-				? 'succeeded'
-				: refund?.status === 'failed' || refund?.status === 'canceled'
-					? 'failed'
-					: 'pending';
+		const status = normalizeStripeRefundStatus(refund?.status);
 		const { error } = await supabase.from('merch_refunds').upsert(
 			{
 				order_id: order.id,
@@ -4995,15 +5432,16 @@ async function syncStripeRefundRecords(supabase, order, refundObjects = []) {
 }
 
 /**
- * Reconciles `charge.refunded` or refunded PaymentIntent state idempotently.
+ * Reconciles `charge.refunded` or refunded PaymentIntent state idempotently,
+ * paginating complete Stripe refund records before marking an order `refunded`.
  *
  * @param {string | null | undefined} paymentIntentId
- * @param {{ charge?: any }} [options]
+ * @param {{ charge?: any, supabase?: any, stripeClient?: any }} [options]
  * @returns {Promise<{ ok: false, status: number, matched: boolean, retryable: boolean, error: string } | { ok: true, matched: boolean, paid: false, refunded: boolean, refundedAmountCents: number, sideEffectsComplete: true, retryable: false, order: any }>}
  */
 export async function reconcileMerchRefundByPaymentIntentId(
 	paymentIntentId,
-	{ charge = null } = {}
+	{ charge = null, supabase: supabaseOverride = null, stripeClient: stripeOverride = null } = {}
 ) {
 	const cleanedPiId = cleanText(paymentIntentId, 255);
 	if (!cleanedPiId) {
@@ -5016,7 +5454,7 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		};
 	}
 
-	const supabase = await getServiceSupabase();
+	const supabase = await getServiceSupabase(supabaseOverride);
 	const { data: order, error: orderError } = await supabase
 		.from('merch_orders')
 		.select('*')
@@ -5025,7 +5463,7 @@ export async function reconcileMerchRefundByPaymentIntentId(
 	if (orderError) {
 		return {
 			ok: false,
-			status: 500,
+			status: isMissingMerchMigrationRpcError(orderError) ? 503 : 500,
 			matched: true,
 			retryable: true,
 			error: orderError.message
@@ -5041,10 +5479,10 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		};
 	}
 
-	const stripe = getStripeClient();
+	const stripe = stripeOverride || getStripeClient();
 	/** @type {any} */
 	let latestCharge = charge && typeof charge === 'object' ? charge : null;
-	if (!latestCharge || !Array.isArray(latestCharge?.refunds?.data)) {
+	if (!latestCharge && typeof stripe?.refunds?.list !== 'function') {
 		try {
 			const pi = await stripe.paymentIntents.retrieve(
 				cleanedPiId,
@@ -5057,7 +5495,7 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		} catch (error) {
 			return {
 				ok: false,
-				status: 502,
+				status: 503,
 				matched: true,
 				retryable: true,
 				error: error?.message || 'Unable to retrieve Stripe refund details.'
@@ -5065,13 +5503,37 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		}
 	}
 
+	let listing;
+	try {
+		listing = await listCompleteStripeRefunds({
+			stripe,
+			paymentIntentId: cleanedPiId,
+			charge: latestCharge,
+			stripeAccountId: order.stripe_connected_account_id
+		});
+	} catch (listErr) {
+		return {
+			ok: false,
+			status: 503,
+			matched: true,
+			retryable: true,
+			error: listErr?.message || 'Unable to list Stripe refunds.'
+		};
+	}
+
+	if (!listing.complete) {
+		return {
+			ok: false,
+			status: 503,
+			matched: true,
+			retryable: true,
+			error: 'Unable to retrieve complete Stripe refund list for order reconciliation.'
+		};
+	}
+
 	let recordedRefundedCents = 0;
 	try {
-		recordedRefundedCents = await syncStripeRefundRecords(
-			supabase,
-			order,
-			latestCharge?.refunds?.data ?? []
-		);
+		recordedRefundedCents = await syncStripeRefundRecords(supabase, order, listing.refunds);
 	} catch (syncErr) {
 		return {
 			ok: false,
@@ -5082,12 +5544,10 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		};
 	}
 
-	const chargeRefundedCents = toCents(latestCharge?.amount_refunded, 0);
-	const effectiveRefundedCents = Math.max(recordedRefundedCents, chargeRefundedCents);
 	const expectedTotal = toCents(order.total_cents, 0);
+	const alreadyRefunded = order.payment_status === 'refunded' || order.status === 'refunded';
 	const fullyRefunded = Boolean(
-		latestCharge?.refunded === true ||
-		(expectedTotal > 0 && effectiveRefundedCents >= expectedTotal)
+		alreadyRefunded || (expectedTotal > 0 && recordedRefundedCents >= expectedTotal)
 	);
 
 	const nowIso = new Date().toISOString();
@@ -5118,18 +5578,27 @@ export async function reconcileMerchRefundByPaymentIntentId(
 		matched: true,
 		paid: false,
 		refunded: fullyRefunded,
-		refundedAmountCents: effectiveRefundedCents,
+		refundedAmountCents: recordedRefundedCents,
 		sideEffectsComplete: true,
 		retryable: false,
 		order: updatedOrder ?? order
 	};
 }
 
-/** @returns {Promise<{ ok: false, status: number, matched?: boolean, retryable?: boolean, code?: string, error: string } | { ok: true, matched: boolean, paid: boolean, refunded?: boolean, ignoredOutOfOrder?: boolean, sideEffectsComplete: boolean, retryable?: boolean, sideEffectError?: string | null, order: any, orderItems: any[], dispatchJobs: any[] }>} */
+/**
+ * @param {any} paymentIntentId
+ * @param {any} [fetchImpl]
+ * @param {{ fallbackOrderId?: string, supabase?: any, stripeClient?: any }} [options]
+ * @returns {Promise<{ ok: false, status: number, matched?: boolean, retryable?: boolean, code?: string, error: string } | { ok: true, matched: boolean, paid: boolean, refunded?: boolean, ignoredOutOfOrder?: boolean, sideEffectsComplete: boolean, retryable?: boolean, sideEffectError?: string | null, order: any, orderItems: any[], dispatchJobs: any[] }>}
+ */
 export async function finalizeMerchOrderByPaymentIntentId(
 	paymentIntentId,
 	fetchImpl,
-	{ fallbackOrderId = '' } = {}
+	{
+		fallbackOrderId = '',
+		supabase: supabaseOverride = null,
+		stripeClient: stripeOverride = null
+	} = {}
 ) {
 	const cleanedPaymentIntentId = cleanText(paymentIntentId, 255);
 	if (!cleanedPaymentIntentId) {
@@ -5142,7 +5611,7 @@ export async function finalizeMerchOrderByPaymentIntentId(
 		};
 	}
 
-	const supabase = await getServiceSupabase();
+	const supabase = await getServiceSupabase(supabaseOverride);
 	let { data: order, error: orderError } = await supabase
 		.from('merch_orders')
 		.select('*')
@@ -5151,7 +5620,7 @@ export async function finalizeMerchOrderByPaymentIntentId(
 	if (orderError) {
 		return {
 			ok: false,
-			status: 500,
+			status: isMissingMerchMigrationRpcError(orderError) ? 503 : 500,
 			matched: true,
 			retryable: true,
 			error: orderError.message
@@ -5168,7 +5637,7 @@ export async function finalizeMerchOrderByPaymentIntentId(
 		if (fallbackLookup.error) {
 			return {
 				ok: false,
-				status: 500,
+				status: isMissingMerchMigrationRpcError(fallbackLookup.error) ? 503 : 500,
 				matched: true,
 				retryable: true,
 				error: fallbackLookup.error.message
@@ -5193,7 +5662,7 @@ export async function finalizeMerchOrderByPaymentIntentId(
 		};
 	}
 
-	const stripe = getStripeClient();
+	const stripe = stripeOverride || getStripeClient();
 	let paymentIntent = null;
 	try {
 		paymentIntent = await stripe.paymentIntents.retrieve(
@@ -5204,7 +5673,7 @@ export async function finalizeMerchOrderByPaymentIntentId(
 	} catch {
 		return {
 			ok: false,
-			status: 502,
+			status: 503,
 			matched: true,
 			retryable: true,
 			error: 'Unable to verify Stripe payment intent.'
@@ -5374,25 +5843,29 @@ export async function finalizeMerchOrderByPaymentIntentId(
 
 		if (isFullyRefundedOnStripe || alreadyRefunded) {
 			const refundRes = await reconcileMerchRefundByPaymentIntentId(cleanedPaymentIntentId, {
-				charge: latestCharge
+				charge: latestCharge,
+				supabase,
+				stripeClient: stripe
 			});
 			if (!refundRes.ok) return refundRes;
-			const { data: dispatchJobs } = await supabase
-				.from('merch_dispatch_jobs')
-				.select('*')
-				.eq('order_id', order.id)
-				.order('created_at', { ascending: true });
-			return {
-				ok: true,
-				matched: true,
-				paid: false,
-				refunded: true,
-				sideEffectsComplete: true,
-				retryable: false,
-				order: refundRes.order,
-				orderItems: orderItems ?? [],
-				dispatchJobs: dispatchJobs ?? []
-			};
+			if (refundRes.refunded) {
+				const { data: dispatchJobs } = await supabase
+					.from('merch_dispatch_jobs')
+					.select('*')
+					.eq('order_id', order.id)
+					.order('created_at', { ascending: true });
+				return {
+					ok: true,
+					matched: true,
+					paid: false,
+					refunded: true,
+					sideEffectsComplete: true,
+					retryable: false,
+					order: refundRes.order,
+					orderItems: orderItems ?? [],
+					dispatchJobs: dispatchJobs ?? []
+				};
+			}
 		}
 
 		const nowIso = new Date().toISOString();
@@ -5545,7 +6018,8 @@ export async function finalizeMerchOrderByPaymentIntentId(
  *   userEmail?: string | null,
  *   isAdmin?: boolean,
  *   includeUnpaid?: boolean,
- *   storeSlug?: string
+ *   storeSlug?: string,
+ *   supabase?: any
  * }} [options]
  */
 export async function listMerchOrdersForUser({
@@ -5553,10 +6027,11 @@ export async function listMerchOrdersForUser({
 	userEmail,
 	isAdmin = false,
 	includeUnpaid = false,
-	storeSlug = MAIN_STORE_SLUG
+	storeSlug = MAIN_STORE_SLUG,
+	supabase: supabaseOverride = null
 } = {}) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreBySlug(storeSlug);
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const store = await getMerchStoreBySlug(storeSlug, { supabase });
 
 	let orderQuery = supabase
 		.from('merch_orders')
@@ -5586,12 +6061,68 @@ export async function listMerchOrdersForUser({
 	);
 	const orderIds = orders.map((order) => order.id);
 	if (!orderIds.length) return { store, orders: [], orderItemsByOrderId: new Map() };
-	const { data: orderItems, error: itemError } = await supabase
+	const orderItemsPromise = supabase
 		.from('merch_order_items')
 		.select('*')
 		.in('order_id', orderIds)
 		.order('created_at', { ascending: true });
+	let refundQueryRes = await supabase
+		.from('merch_refunds')
+		.select(
+			'id,order_id,stripe_refund_id,amount_cents,reason,status,idempotency_key,caller_supplied_key,request_fingerprint,claimed_at,completed_at,error_message,created_at,updated_at'
+		)
+		.in('order_id', orderIds)
+		.order('created_at', { ascending: false });
+	if (refundQueryRes.error && isMissingMerchRefundColumnError(refundQueryRes.error)) {
+		refundQueryRes = await supabase
+			.from('merch_refunds')
+			.select('id,order_id,stripe_refund_id,amount_cents,reason,status,created_at')
+			.in('order_id', orderIds)
+			.order('created_at', { ascending: false });
+	}
+	const { data: orderItems, error: itemError } = await orderItemsPromise;
 	if (itemError) throw new Error(itemError.message);
+
+	/** @type {Map<string, number>} */
+	const refundedCentsByOrderId = new Map();
+	/** @type {Map<string, number>} */
+	const pendingRefundCentsByOrderId = new Map();
+	/** @type {Map<string, any[]>} */
+	const refundRecordsByOrderId = new Map();
+	if (!refundQueryRes.error) {
+		for (const row of refundQueryRes.data ?? []) {
+			if (!row?.order_id) continue;
+			const amount = toCents(row.amount_cents, 0);
+			if (row.status === 'succeeded') {
+				refundedCentsByOrderId.set(
+					row.order_id,
+					(refundedCentsByOrderId.get(row.order_id) || 0) + amount
+				);
+			} else if (row.status === 'pending') {
+				pendingRefundCentsByOrderId.set(
+					row.order_id,
+					(pendingRefundCentsByOrderId.get(row.order_id) || 0) + amount
+				);
+			}
+			const list = refundRecordsByOrderId.get(row.order_id) || [];
+			list.push({
+				id: row.id || null,
+				stripe_refund_id: row.stripe_refund_id || null,
+				amount_cents: amount,
+				reason: row.reason || null,
+				status: row.status || 'pending',
+				idempotency_key: row.idempotency_key || null,
+				caller_supplied_key: Boolean(row.caller_supplied_key),
+				request_fingerprint: row.request_fingerprint || null,
+				claimed_at: row.claimed_at || null,
+				completed_at: row.completed_at || null,
+				error_message: row.error_message || null,
+				created_at: row.created_at || null,
+				updated_at: row.updated_at || row.created_at || null
+			});
+			refundRecordsByOrderId.set(row.order_id, list);
+		}
+	}
 
 	const orderItemsByOrderId = new Map();
 	for (const item of orderItems ?? []) {
@@ -5599,18 +6130,28 @@ export async function listMerchOrdersForUser({
 		list.push(item);
 		orderItemsByOrderId.set(item.order_id, list);
 	}
-	return { store, orders, orderItemsByOrderId };
+	const enrichedOrders = orders.map((order) => ({
+		...order,
+		refunded_cents: refundedCentsByOrderId.get(order.id) ?? 0,
+		pending_refund_cents: pendingRefundCentsByOrderId.get(order.id) ?? 0,
+		refund_records: isAdmin ? (refundRecordsByOrderId.get(order.id) ?? []) : undefined
+	}));
+	return { store, orders: enrichedOrders, orderItemsByOrderId };
 }
 
-export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG) {
-	const supabase = await getServiceSupabase();
-	const store = await getMerchStoreBySlug(storeSlug);
+/**
+ * @param {string} [storeSlug]
+ * @param {{ supabase?: any }} [options]
+ */
+export async function getMerchAdminDashboard(storeSlug = MAIN_STORE_SLUG, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
+	const store = await getMerchStoreBySlug(storeSlug, { supabase });
 	const [taxSettings, fulfillmentMethods, products, ordersResult, printfulAccount] =
 		await Promise.all([
 			getStoreTaxSettings(supabase, store.id),
 			getStoreFulfillmentMethods(supabase, store.id, true),
 			getMerchProductsWithVariants(supabase, store.id, true),
-			listMerchOrdersForUser({ isAdmin: true, storeSlug }),
+			listMerchOrdersForUser({ isAdmin: true, storeSlug, supabase }),
 			getMerchPartnerAccountRecord(supabase, store.id, PRINTFUL_PROVIDER)
 		]);
 
@@ -5945,10 +6486,51 @@ export async function toggleMerchFulfillmentMethod(methodId, isActive) {
 	if (error) throw new Error(error.message);
 }
 
-export async function markMerchOrderFulfilled(orderId) {
-	const supabase = await getServiceSupabase();
+export function canMarkMerchOrderFulfilled(order) {
+	if (!order || typeof order !== 'object') return false;
+	const status = cleanText(order.status, 40).toLowerCase();
+	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
+	const fulfillmentStatus = cleanText(order.fulfillment_status, 40).toLowerCase();
+	return (
+		paymentStatus === 'paid' &&
+		fulfillmentStatus !== 'fulfilled' &&
+		(status === 'paid' || status === 'processing')
+	);
+}
+
+export function canRefundMerchOrder(order) {
+	if (!order || typeof order !== 'object') return false;
+	const paymentStatus = cleanText(order.payment_status, 40).toLowerCase();
+	if (paymentStatus !== 'paid') return false;
+	if (!cleanText(order.stripe_payment_intent_id) || !cleanText(order.stripe_connected_account_id)) {
+		return false;
+	}
+	if (order.refunded_cents !== undefined && order.total_cents !== undefined) {
+		return toCents(order.total_cents, 0) - toCents(order.refunded_cents, 0) > 0;
+	}
+	return true;
+}
+
+/**
+ * @param {any} orderId
+ * @param {{ supabase?: any }} [options]
+ */
+export async function markMerchOrderFulfilled(orderId, options = {}) {
+	const supabase = await getServiceSupabase(options?.supabase);
 	const id = cleanText(orderId, 64);
 	if (!id) throw new Error('Order id is required.');
+	const { data: order, error: fetchError } = await supabase
+		.from('merch_orders')
+		.select('id, status, payment_status, fulfillment_status')
+		.eq('id', id)
+		.maybeSingle();
+	if (fetchError) throw new Error(fetchError.message);
+	if (!order) throw new Error('Order not found.');
+	if (!canMarkMerchOrderFulfilled(order)) {
+		throw new Error(
+			'Only paid, unfulfilled orders in paid or processing status can be marked fulfilled.'
+		);
+	}
 	const { error } = await supabase
 		.from('merch_orders')
 		.update({
@@ -5960,20 +6542,157 @@ export async function markMerchOrderFulfilled(orderId) {
 	if (error) throw new Error(error.message);
 }
 
-export async function refundMerchOrder({
+async function findExistingStripeRefundForClaim({ stripe, order, claimRow, effectiveClaimKey }) {
+	const listing = await listCompleteStripeRefunds({
+		stripe,
+		paymentIntentId: order?.stripe_payment_intent_id,
+		stripeAccountId: order?.stripe_connected_account_id
+	});
+	const targetRefundId = cleanText(claimRow?.id);
+	const targetClaimKey = cleanText(effectiveClaimKey);
+	const matchedRefund = listing.refunds.find((candidate) => {
+		const metaRefundId = cleanText(candidate?.metadata?.merch_refund_id);
+		const metaIdemKey = cleanText(candidate?.metadata?.idempotency_key);
+		return (
+			(targetRefundId && metaRefundId === targetRefundId) ||
+			(targetClaimKey && metaIdemKey === targetClaimKey)
+		);
+	});
+	return { matchedRefund: matchedRefund || null, authoritativeList: listing.complete };
+}
+
+async function releaseMerchOrderRefundClaim({
+	supabase,
 	orderId,
-	amountDollars = /** @type {number | string | null} */ (null),
-	reason = '',
-	createdByUserId = /** @type {string | null} */ (null),
-	fetchImpl = /** @type {typeof fetch | undefined} */ (undefined)
+	refundId,
+	stripeRefundId,
+	errorMessage,
+	now
 }) {
-	const supabase = await getServiceSupabase();
-	const id = cleanText(orderId, 64);
-	if (!id) throw new Error('Order id is required.');
+	await callMerchRefundRpc(supabase, 'release_merch_order_refund_claim', {
+		p_refund_id: refundId,
+		p_order_id: orderId,
+		p_stripe_refund_id: stripeRefundId,
+		p_error_message: errorMessage,
+		p_now: now.toISOString()
+	});
+}
+
+async function deliverMerchRefundCustomerEmail({
+	supabase,
+	order,
+	refundRow,
+	amountCents,
+	fetchImpl,
+	emailClaimTtlSeconds = MERCH_REFUND_EMAIL_CLAIM_TTL_SECONDS,
+	now: nowOverride
+}) {
+	const orderEmail = normalizeEmail(order?.customer_email);
+	const refundId = cleanText(refundRow?.id, 64);
+	const orderId = cleanText(order?.id, 64);
+	if (!orderEmail || !fetchImpl || !orderId) return { sent: false, skipped: true };
+	if (cleanText(refundRow?.status, 40).toLowerCase() !== 'succeeded') {
+		return { sent: false, skipped: true };
+	}
+	if (refundRow?.email_sent_at || refundRow?.email_status === 'sent') {
+		return { sent: false, skipped: true };
+	}
+
+	const emailNow = nowOverride instanceof Date ? nowOverride : new Date();
+	let claimOutcome = null;
+	let usedDurableEmailClaim = false;
+	if (refundId && typeof supabase?.rpc === 'function') {
+		try {
+			claimOutcome = await callMerchRefundRpc(supabase, 'claim_merch_refund_email', {
+				p_refund_id: refundId,
+				p_order_id: orderId,
+				p_claim_ttl_seconds: emailClaimTtlSeconds,
+				p_now: emailNow.toISOString()
+			});
+			usedDurableEmailClaim = true;
+		} catch (claimError) {
+			if (Number(/** @type {any} */ (claimError)?.status) !== 503) {
+				console.error('Failed to claim merch refund email delivery', claimError);
+				return { sent: false, error: claimError };
+			}
+		}
+	}
+
+	if (usedDurableEmailClaim && !claimOutcome?.claimed) {
+		return {
+			sent: false,
+			recovered: Boolean(claimOutcome?.recovered_from_ledger),
+			skipped: true
+		};
+	}
+
+	const emailIdempotencyKey =
+		cleanText(claimOutcome?.email_idempotency_key, 200) ||
+		`merch-refund-email:${refundId || refundRow?.stripe_refund_id || orderId}`;
+	try {
+		const emailResponse = await sendEmail(
+			{
+				to: orderEmail,
+				subject: `Refund processed for order ${order.order_number}`,
+				html: `<p>We processed a refund of <strong>${formatCurrency(amountCents, order.currency)}</strong> for order <strong>${order.order_number}</strong>.</p>`,
+				text: `We processed a refund of ${formatCurrency(amountCents, order.currency)} for order ${order.order_number}.`,
+				tags: [
+					{ Name: 'context', Value: 'merch-refund-customer' },
+					...(refundId ? [{ Name: 'merch_refund_id', Value: refundId }] : [])
+				]
+			},
+			{
+				fetch: fetchImpl,
+				idempotencyKey: emailIdempotencyKey
+			}
+		);
+		if (usedDurableEmailClaim && refundId) {
+			const sentAtIso = (nowOverride instanceof Date ? nowOverride : new Date()).toISOString();
+			await callMerchRefundRpc(supabase, 'complete_merch_refund_email', {
+				p_refund_id: refundId,
+				p_order_id: orderId,
+				p_status: 'sent',
+				p_message_id: cleanText(emailResponse?.messageId, 200) || null,
+				p_error_message: null,
+				p_now: sentAtIso
+			}).catch((persistError) => {
+				console.warn('Unable to record merch refund email delivery state', persistError);
+			});
+		}
+		return { sent: !emailResponse?.replayed, replayed: Boolean(emailResponse?.replayed) };
+	} catch (errorSend) {
+		if (usedDurableEmailClaim && refundId) {
+			const failedAtIso = (nowOverride instanceof Date ? nowOverride : new Date()).toISOString();
+			await callMerchRefundRpc(supabase, 'complete_merch_refund_email', {
+				p_refund_id: refundId,
+				p_order_id: orderId,
+				p_status: 'failed',
+				p_message_id: null,
+				p_error_message: cleanText(errorSend?.message || 'Failed to send refund email.', 500),
+				p_now: failedAtIso
+			}).catch(() => {});
+		}
+		console.error('Failed to send refund email to customer', errorSend);
+		return { sent: false, error: errorSend };
+	}
+}
+
+async function refundMerchOrderFallbackWithoutClaimRpc({
+	supabase,
+	stripe,
+	orderId,
+	requestedAmountCents,
+	stripeReason,
+	normalizedReason,
+	callerIdempotencyKey,
+	createdByUserId,
+	fetchImpl,
+	now
+}) {
 	const { data: order, error } = await supabase
 		.from('merch_orders')
 		.select('*')
-		.eq('id', id)
+		.eq('id', orderId)
 		.maybeSingle();
 	if (error) throw new Error(error.message);
 	if (!order) throw new Error('Order not found.');
@@ -5982,46 +6701,67 @@ export async function refundMerchOrder({
 	}
 	if (order.payment_status !== 'paid') throw new Error('Only paid orders can be refunded.');
 
-	const refundAmountCents = amountDollars
-		? Math.max(1, Math.round(Number(amountDollars) * 100))
-		: order.total_cents;
-	if (!Number.isFinite(refundAmountCents) || refundAmountCents <= 0) {
-		throw new Error('Refund amount is invalid.');
+	const { data: existingRefunds, error: existingErr } = await supabase
+		.from('merch_refunds')
+		.select('*')
+		.eq('order_id', order.id);
+	if (existingErr) throw new Error(existingErr.message);
+
+	const reservedCents = (existingRefunds ?? [])
+		.filter((row) => row.status === 'succeeded' || row.status === 'pending')
+		.reduce((sum, row) => sum + toCents(row.amount_cents, 0), 0);
+	const remainingCents = toCents(order.total_cents, 0) - reservedCents;
+	if (remainingCents <= 0) {
+		throw new Error('Order has already been fully refunded.');
 	}
 
-	const stripe = getStripeClient();
+	const refundAmountCents = requestedAmountCents === null ? remainingCents : requestedAmountCents;
+	if (refundAmountCents > remainingCents) {
+		throw new Error(
+			`Refund amount exceeds remaining refundable balance (${formatCurrency(remainingCents, order.currency)}).`
+		);
+	}
+
+	const effectiveKey =
+		callerIdempotencyKey ||
+		`merch-refund:${order.id}:${refundAmountCents}:${reservedCents}:${normalizedReason || ''}`;
+	const stripeIdempotencyKey = buildStripeRefundIdempotencyKey(order.id, effectiveKey);
+
 	const refund = await stripe.refunds.create(
 		{
 			payment_intent: order.stripe_payment_intent_id,
-			amount: Math.min(refundAmountCents, order.total_cents),
-			reason:
-				reason === 'fraudulent' || reason === 'requested_by_customer' || reason === 'duplicate'
-					? reason
-					: undefined,
-			metadata: { order_id: order.id, order_number: order.order_number }
+			amount: refundAmountCents,
+			reason: stripeReason,
+			metadata: {
+				order_id: order.id,
+				order_number: order.order_number,
+				idempotency_key: effectiveKey
+			}
 		},
-		{ stripeAccount: order.stripe_connected_account_id }
+		{
+			stripeAccount: order.stripe_connected_account_id,
+			idempotencyKey: stripeIdempotencyKey
+		}
 	);
 
-	const refundStatus =
-		refund?.status === 'succeeded'
-			? 'succeeded'
-			: refund?.status === 'failed'
-				? 'failed'
-				: 'pending';
-	const normalizedReason = cleanText(reason, 240) || null;
-	const { error: refundInsertError } = await supabase.from('merch_refunds').upsert(
-		{
-			order_id: order.id,
-			stripe_refund_id: refund.id,
-			amount_cents: refund.amount,
-			reason: normalizedReason,
-			status: refundStatus,
-			created_by_user_id: createdByUserId || null
-		},
-		{ onConflict: 'stripe_refund_id' }
-	);
+	const refundStatus = normalizeStripeRefundStatus(refund?.status);
+	const finalizedAmountCents = toCents(refund?.amount, refundAmountCents);
+	const { data: insertedRows, error: refundInsertError } = await supabase
+		.from('merch_refunds')
+		.upsert(
+			{
+				order_id: order.id,
+				stripe_refund_id: refund.id,
+				amount_cents: finalizedAmountCents,
+				reason: normalizedReason,
+				status: refundStatus,
+				created_by_user_id: createdByUserId || null
+			},
+			{ onConflict: 'stripe_refund_id' }
+		)
+		.select('*');
 	if (refundInsertError) throw new Error(refundInsertError.message);
+	const insertedRefund = Array.isArray(insertedRows) ? insertedRows[0] : insertedRows;
 
 	const { data: refundRows } = await supabase
 		.from('merch_refunds')
@@ -6030,7 +6770,7 @@ export async function refundMerchOrder({
 	const refundedTotal = (refundRows ?? [])
 		.filter((row) => row.status === 'succeeded')
 		.reduce((sum, row) => sum + toCents(row.amount_cents, 0), 0);
-	const fullyRefunded = refundedTotal >= order.total_cents;
+	const fullyRefunded = order.total_cents > 0 && refundedTotal >= order.total_cents;
 
 	await supabase
 		.from('merch_orders')
@@ -6038,27 +6778,685 @@ export async function refundMerchOrder({
 			status: fullyRefunded ? 'refunded' : order.status,
 			payment_status: fullyRefunded ? 'refunded' : order.payment_status,
 			checkout_state: fullyRefunded ? 'refunded' : order.checkout_state,
-			updated_at: new Date().toISOString()
+			updated_at: now.toISOString()
 		})
 		.eq('id', order.id);
 
-	const orderEmail = normalizeEmail(order.customer_email);
-	if (orderEmail && fetchImpl) {
-		try {
-			await sendEmail(
-				{
-					to: orderEmail,
-					subject: `Refund processed for order ${order.order_number}`,
-					html: `<p>We processed a refund of <strong>${formatCurrency(refund.amount, order.currency)}</strong> for order <strong>${order.order_number}</strong>.</p>`,
-					text: `We processed a refund of ${formatCurrency(refund.amount, order.currency)} for order ${order.order_number}.`,
-					tags: [{ Name: 'context', Value: 'merch-refund-customer' }]
-				},
-				{ fetch: fetchImpl }
-			);
-		} catch (errorSend) {
-			console.error('Failed to send refund email to customer', errorSend);
-		}
+	if (refundStatus === 'failed') {
+		throw new Error(cleanText(refund?.failure_reason || 'Stripe marked refund failed.', 500));
 	}
 
-	return { refundId: refund.id, amountCents: refund.amount, fullyRefunded };
+	if (refundStatus === 'succeeded') {
+		await deliverMerchRefundCustomerEmail({
+			supabase,
+			order,
+			refundRow: insertedRefund || {
+				id: refund.id,
+				stripe_refund_id: refund.id,
+				status: 'succeeded'
+			},
+			amountCents: finalizedAmountCents,
+			fetchImpl,
+			now
+		});
+	}
+
+	return {
+		merchRefundId: insertedRefund?.id || null,
+		refundId: refund.id,
+		amountCents: finalizedAmountCents,
+		status: refundStatus,
+		pending: refundStatus === 'pending',
+		fullyRefunded,
+		replayed: false
+	};
+}
+
+/**
+ * @param {{
+ *   orderId: any,
+ *   amountDollars?: any,
+ *   reason?: any,
+ *   idempotencyKey?: any,
+ *   createdByUserId?: any,
+ *   fetchImpl?: any,
+ *   supabase?: any,
+ *   stripeClient?: any,
+ *   claimTtlSeconds?: number,
+ *   emailClaimTtlSeconds?: number,
+ *   idempotencyWindowMs?: number,
+ *   now?: Date
+ * }} params
+ */
+export async function refundMerchOrder({
+	orderId,
+	amountDollars = /** @type {number | string | null} */ (null),
+	reason = '',
+	idempotencyKey = '',
+	createdByUserId = /** @type {string | null} */ (null),
+	fetchImpl = /** @type {typeof fetch | undefined} */ (undefined),
+	supabase: supabaseOverride = null,
+	stripeClient: stripeOverride = null,
+	claimTtlSeconds = MERCH_REFUND_CLAIM_TTL_SECONDS,
+	emailClaimTtlSeconds = MERCH_REFUND_EMAIL_CLAIM_TTL_SECONDS,
+	idempotencyWindowMs = STRIPE_REFUND_IDEMPOTENCY_SAFE_WINDOW_MS,
+	now: nowOverride
+}) {
+	const supabase = await getServiceSupabase(supabaseOverride);
+	const id = cleanText(orderId, 64);
+	if (!id) throw new Error('Order id is required.');
+
+	const requestedAmountCents = parseRequestedRefundAmountCents(amountDollars);
+	const stripeReason = normalizeStripeRefundReason(reason);
+	const normalizedReason = cleanText(reason, 240) || null;
+	const callerIdempotencyKey = cleanText(idempotencyKey, 128) || null;
+	const requestFingerprint = buildRefundRequestFingerprint(requestedAmountCents, normalizedReason);
+	const claimNow = nowOverride instanceof Date ? nowOverride : new Date();
+	const stripe = stripeOverride || getStripeClient();
+
+	/** @type {any} */
+	let claimOutcome = null;
+	try {
+		claimOutcome = await callMerchRefundRpc(supabase, 'claim_merch_order_refund', {
+			p_order_id: id,
+			p_requested_amount_cents: requestedAmountCents,
+			p_reason: normalizedReason,
+			p_request_fingerprint: requestFingerprint,
+			p_idempotency_key: callerIdempotencyKey,
+			p_created_by_user_id: cleanText(createdByUserId, 64) || null,
+			p_claim_ttl_seconds: claimTtlSeconds,
+			p_now: claimNow.toISOString()
+		});
+	} catch (claimErr) {
+		if (
+			Number(/** @type {any} */ (claimErr)?.status) === 503 &&
+			typeof supabase?.from === 'function'
+		) {
+			return refundMerchOrderFallbackWithoutClaimRpc({
+				supabase,
+				stripe,
+				orderId: id,
+				requestedAmountCents,
+				stripeReason,
+				normalizedReason,
+				callerIdempotencyKey,
+				createdByUserId,
+				fetchImpl,
+				now: claimNow
+			});
+		}
+		throw claimErr;
+	}
+
+	if (!claimOutcome || typeof claimOutcome.action !== 'string' || !claimOutcome.refund?.id) {
+		throw createMerchRefundCoordinationUnavailableError();
+	}
+
+	const order = claimOutcome.order;
+	const claimRow = claimOutcome.refund;
+
+	if (claimOutcome.action === 'replayed') {
+		const replayedAmountCents = toCents(claimRow.amount_cents, 0);
+		if (claimRow.status === 'succeeded') {
+			await deliverMerchRefundCustomerEmail({
+				supabase,
+				order,
+				refundRow: claimRow,
+				amountCents: replayedAmountCents,
+				fetchImpl,
+				emailClaimTtlSeconds,
+				now: claimNow
+			});
+		}
+		return {
+			merchRefundId: claimRow.id,
+			refundId: claimRow.stripe_refund_id,
+			amountCents: replayedAmountCents,
+			status: normalizeStripeRefundStatus(claimRow.status),
+			pending: normalizeStripeRefundStatus(claimRow.status) === 'pending',
+			fullyRefunded: Boolean(claimOutcome.fully_refunded),
+			replayed: true
+		};
+	}
+
+	const effectiveClaimKey = cleanText(claimRow.idempotency_key) || `merch-refund:${claimRow.id}`;
+	const stripeIdempotencyKey = buildStripeRefundIdempotencyKey(order.id, effectiveClaimKey);
+
+	/** @type {any} */
+	let refund = null;
+	let expiredBeforeStripeConfirmation = false;
+	try {
+		const existingStripeRefundId = cleanText(claimRow.stripe_refund_id);
+		if (existingStripeRefundId) {
+			if (typeof stripe?.refunds?.retrieve !== 'function') {
+				throw new Error('Stripe client does not support refund retrieval for reconciliation.');
+			}
+			refund = await stripe.refunds.retrieve(
+				existingStripeRefundId,
+				{},
+				{ stripeAccount: order.stripe_connected_account_id }
+			);
+		} else {
+			let shouldCreateOnStripe = true;
+			if (claimOutcome.action === 'reclaimed') {
+				const { matchedRefund, authoritativeList } = await findExistingStripeRefundForClaim({
+					stripe,
+					order,
+					claimRow,
+					effectiveClaimKey
+				});
+				if (matchedRefund) {
+					refund = matchedRefund;
+					shouldCreateOnStripe = false;
+				} else {
+					const anchorRaw = claimRow.stripe_requested_at || claimRow.created_at;
+					const anchorMs = anchorRaw ? Date.parse(String(anchorRaw)) : NaN;
+					const claimAgeMs = Number.isFinite(anchorMs) ? claimNow.getTime() - anchorMs : Infinity;
+					const keyExpired = claimAgeMs >= Math.max(1000, idempotencyWindowMs);
+					if (keyExpired) {
+						if (authoritativeList) {
+							expiredBeforeStripeConfirmation = true;
+							throw new Error(
+								'Refund request expired before Stripe confirmation; no refund was created. Submit a new refund request.'
+							);
+						}
+						throw new Error(
+							'Unable to verify prior Stripe refund state after idempotency window expiry.'
+						);
+					}
+				}
+			}
+
+			if (shouldCreateOnStripe) {
+				await callMerchRefundRpc(supabase, 'mark_merch_refund_stripe_requested', {
+					p_refund_id: claimRow.id,
+					p_order_id: order.id,
+					p_now: claimNow.toISOString()
+				});
+				refund = await stripe.refunds.create(
+					{
+						payment_intent: order.stripe_payment_intent_id,
+						amount: toCents(claimRow.amount_cents, 0),
+						reason: stripeReason,
+						metadata: {
+							order_id: order.id,
+							order_number: order.order_number,
+							merch_refund_id: claimRow.id,
+							idempotency_key: effectiveClaimKey
+						}
+					},
+					{
+						stripeAccount: order.stripe_connected_account_id,
+						idempotencyKey: stripeIdempotencyKey
+					}
+				);
+			}
+		}
+	} catch (stripeError) {
+		if (Number(/** @type {any} */ (stripeError)?.status) === 503) {
+			throw stripeError;
+		}
+		const errorMessage = cleanText(stripeError?.message || 'Stripe refund failed.', 500);
+		const failNow = nowOverride instanceof Date ? nowOverride : new Date();
+		if (expiredBeforeStripeConfirmation || isDefinitivePreCreationStripeRefundError(stripeError)) {
+			await callMerchRefundRpc(supabase, 'finalize_merch_order_refund', {
+				p_refund_id: claimRow.id,
+				p_order_id: order.id,
+				p_stripe_refund_id: null,
+				p_amount_cents: toCents(claimRow.amount_cents, 0),
+				p_status: 'failed',
+				p_error_message: errorMessage,
+				p_now: failNow.toISOString()
+			}).catch(() => {});
+		} else {
+			await releaseMerchOrderRefundClaim({
+				supabase,
+				orderId: order.id,
+				refundId: claimRow.id,
+				stripeRefundId: cleanText(claimRow.stripe_refund_id) || null,
+				errorMessage,
+				now: failNow
+			}).catch(() => {});
+		}
+		throw stripeError;
+	}
+
+	const refundStatus = normalizeStripeRefundStatus(refund?.status);
+	const finalizedAmountCents = toCents(refund?.amount, toCents(claimRow.amount_cents, 0));
+	const finalizeNow = nowOverride instanceof Date ? nowOverride : new Date();
+	const failureMessage =
+		refundStatus === 'failed'
+			? cleanText(refund?.failure_reason || 'Stripe marked refund failed.', 500)
+			: null;
+
+	/** @type {any} */
+	let finalized = null;
+	try {
+		finalized = await callMerchRefundRpc(supabase, 'finalize_merch_order_refund', {
+			p_refund_id: claimRow.id,
+			p_order_id: order.id,
+			p_stripe_refund_id: cleanText(refund?.id) || null,
+			p_amount_cents: finalizedAmountCents,
+			p_status: refundStatus,
+			p_error_message: failureMessage,
+			p_now: finalizeNow.toISOString()
+		});
+		if (!finalized?.refund?.id) {
+			throw createMerchRefundCoordinationUnavailableError();
+		}
+	} catch (finalizeError) {
+		if (Number(/** @type {any} */ (finalizeError)?.status) === 503) {
+			throw finalizeError;
+		}
+		await releaseMerchOrderRefundClaim({
+			supabase,
+			orderId: order.id,
+			refundId: claimRow.id,
+			stripeRefundId: cleanText(refund?.id) || null,
+			errorMessage: cleanText(finalizeError?.message || 'Failed to record refund state.', 500),
+			now: finalizeNow
+		}).catch(() => {});
+		throw finalizeError;
+	}
+
+	if (refundStatus === 'failed') {
+		throw new Error(failureMessage || 'Stripe marked refund failed.');
+	}
+
+	const finalizedRefundRow = finalized?.refund || claimRow;
+	const effectiveFinalStatus = normalizeStripeRefundStatus(
+		finalizedRefundRow?.status || refundStatus
+	);
+	const fullyRefunded = Boolean(finalized?.fully_refunded);
+
+	if (effectiveFinalStatus === 'succeeded') {
+		await deliverMerchRefundCustomerEmail({
+			supabase,
+			order: finalized?.order || order,
+			refundRow: finalizedRefundRow,
+			amountCents: finalizedAmountCents,
+			fetchImpl,
+			emailClaimTtlSeconds,
+			now: finalizeNow
+		});
+	}
+
+	return {
+		merchRefundId: finalizedRefundRow?.id || claimRow.id,
+		refundId: cleanText(refund?.id) || finalizedRefundRow?.stripe_refund_id || null,
+		amountCents: finalizedAmountCents,
+		status: effectiveFinalStatus,
+		pending: effectiveFinalStatus === 'pending',
+		fullyRefunded,
+		replayed: false
+	};
+}
+
+export const STRIPE_MERCH_REFUND_WEBHOOK_EVENTS = Object.freeze([
+	'refund.created',
+	'refund.updated',
+	'refund.failed',
+	'charge.refund.updated',
+	'charge.refunded'
+]);
+
+/**
+ * Reconciles signed Stripe refund / charge-refund webhook events
+ * (`refund.created`, `refund.updated`, `refund.failed`, `charge.refund.updated`,
+ * `charge.refunded`) monotonically against `merch_refunds` and `merch_orders`.
+ *
+ * @param {any} event
+ * @param {{
+ *   fetchImpl?: any,
+ *   supabase?: any,
+ *   stripeClient?: any,
+ *   emailClaimTtlSeconds?: number,
+ *   now?: Date
+ * }} [options]
+ */
+export async function reconcileMerchStripeRefundEvent(event, options = {}) {
+	if (!event || typeof event !== 'object') {
+		return {
+			ok: false,
+			status: 400,
+			matched: false,
+			retryable: false,
+			error: 'Invalid Stripe refund webhook event.',
+			refunded: false,
+			refundedAmountCents: 0,
+			sideEffectsComplete: true,
+			results: []
+		};
+	}
+
+	const supabase = await getServiceSupabase(options?.supabase);
+	const stripe = options?.stripeClient || getStripeClient();
+	const eventType = cleanText(event.type, 80);
+	const connectedAccountId = cleanText(event.account, 120) || null;
+	const dataObject = event?.data?.object;
+	const reconcileNow = options?.now instanceof Date ? options.now : new Date();
+
+	/** @type {any[]} */
+	let refundItems = [];
+	let fallbackPaymentIntentId = '';
+
+	if (eventType === 'charge.refunded' || dataObject?.object === 'charge') {
+		fallbackPaymentIntentId =
+			typeof dataObject?.payment_intent === 'string'
+				? cleanText(dataObject.payment_intent, 255)
+				: cleanText(dataObject?.payment_intent?.id, 255);
+		const listing = await listCompleteStripeRefunds({
+			stripe,
+			paymentIntentId: fallbackPaymentIntentId,
+			charge: dataObject,
+			stripeAccountId: connectedAccountId
+		});
+		if (!listing.complete) {
+			return {
+				ok: false,
+				status: 503,
+				matched: true,
+				retryable: true,
+				error: 'Unable to fully list Stripe refunds for charge webhook; retry reconciliation.',
+				refunded: false,
+				refundedAmountCents: 0,
+				sideEffectsComplete: false,
+				results: []
+			};
+		}
+		refundItems = listing.refunds;
+	} else if (dataObject && typeof dataObject === 'object') {
+		fallbackPaymentIntentId =
+			typeof dataObject.payment_intent === 'string'
+				? cleanText(dataObject.payment_intent, 255)
+				: cleanText(dataObject.payment_intent?.id, 255);
+		refundItems = [dataObject];
+	}
+
+	let anyMatched = false;
+	let anyFullyRefunded = false;
+	let latestRefundedAmountCents = 0;
+	/** @type {any[]} */
+	const results = [];
+
+	for (const refundItem of refundItems) {
+		const stripeRefundId = cleanText(refundItem?.id, 255);
+		if (!stripeRefundId) continue;
+
+		const paymentIntentId =
+			(typeof refundItem?.payment_intent === 'string'
+				? cleanText(refundItem.payment_intent, 255)
+				: cleanText(refundItem?.payment_intent?.id, 255)) || fallbackPaymentIntentId;
+		const orderId = normalizeOptionalUuid(refundItem?.metadata?.order_id);
+		const merchRefundId = normalizeOptionalUuid(refundItem?.metadata?.merch_refund_id);
+		const idempotencyKey = cleanText(refundItem?.metadata?.idempotency_key, 160) || null;
+		const mappedStatus = normalizeStripeRefundStatus(
+			eventType === 'refund.failed' ? 'failed' : refundItem?.status
+		);
+		const amountCents = toCents(refundItem?.amount, 0);
+		const reason = cleanText(refundItem?.reason, 240) || null;
+		const failureMessage =
+			mappedStatus === 'failed'
+				? cleanText(refundItem?.failure_reason || 'Stripe marked refund failed.', 500)
+				: null;
+
+		if (!paymentIntentId && !orderId) continue;
+
+		/** @type {any} */
+		let outcome = null;
+		let fallbackUsed = false;
+		try {
+			outcome = await callMerchRefundRpc(supabase, 'reconcile_merch_stripe_refund', {
+				p_payment_intent_id: paymentIntentId || null,
+				p_stripe_refund_id: stripeRefundId,
+				p_order_id: orderId,
+				p_merch_refund_id: merchRefundId,
+				p_idempotency_key: idempotencyKey,
+				p_connected_account_id: connectedAccountId,
+				p_amount_cents: amountCents > 0 ? amountCents : null,
+				p_reason: reason,
+				p_status: mappedStatus,
+				p_error_message: failureMessage,
+				p_now: reconcileNow.toISOString()
+			});
+		} catch (rpcErr) {
+			if (
+				Number(/** @type {any} */ (rpcErr)?.status) === 503 &&
+				typeof supabase?.from === 'function'
+			) {
+				fallbackUsed = true;
+			} else {
+				throw rpcErr;
+			}
+		}
+
+		if (fallbackUsed) {
+			let orderQuery = supabase.from('merch_orders').select('*');
+			orderQuery = orderId
+				? orderQuery.eq('id', orderId)
+				: orderQuery.eq('stripe_payment_intent_id', paymentIntentId);
+			const { data: matchedOrder, error: orderErr } = await orderQuery.maybeSingle();
+			if (orderErr) {
+				return {
+					ok: false,
+					status: 500,
+					matched: true,
+					retryable: true,
+					error: orderErr.message,
+					refunded: false,
+					refundedAmountCents: 0,
+					sideEffectsComplete: false,
+					results
+				};
+			}
+			if (!matchedOrder) {
+				results.push({ stripeRefundId, matched: false });
+				continue;
+			}
+			if (
+				connectedAccountId &&
+				matchedOrder.stripe_connected_account_id &&
+				matchedOrder.stripe_connected_account_id !== connectedAccountId
+			) {
+				throw new Error('Connected Stripe account mismatch for merch order refund reconciliation.');
+			}
+
+			const effectivePiId =
+				paymentIntentId || cleanText(matchedOrder.stripe_payment_intent_id, 255);
+			if (
+				eventType !== 'charge.refunded' &&
+				dataObject?.object !== 'charge' &&
+				effectivePiId &&
+				typeof stripe?.refunds?.list === 'function'
+			) {
+				const fullListing = await listCompleteStripeRefunds({
+					stripe,
+					paymentIntentId: effectivePiId,
+					stripeAccountId: matchedOrder.stripe_connected_account_id || connectedAccountId
+				});
+				if (!fullListing.complete) {
+					return {
+						ok: false,
+						status: 503,
+						matched: true,
+						retryable: true,
+						error: 'Unable to retrieve complete Stripe refund list for order reconciliation.',
+						refunded: false,
+						refundedAmountCents: 0,
+						sideEffectsComplete: false,
+						results
+					};
+				}
+				await syncStripeRefundRecords(
+					supabase,
+					matchedOrder,
+					fullListing.refunds.filter((r) => cleanText(r?.id, 255) !== stripeRefundId)
+				);
+			}
+
+			const { data: priorRefund } = await supabase
+				.from('merch_refunds')
+				.select('*')
+				.eq('order_id', matchedOrder.id)
+				.eq('stripe_refund_id', stripeRefundId)
+				.maybeSingle();
+			const monotonicStatus = priorRefund?.status === 'succeeded' ? 'succeeded' : mappedStatus;
+			const effectiveAmount = amountCents > 0 ? amountCents : toCents(priorRefund?.amount_cents, 0);
+			if (effectiveAmount <= 0) {
+				throw new Error('Refund amount is required to record external Stripe refund.');
+			}
+
+			const { data: upsertedRows, error: upsertErr } = await supabase
+				.from('merch_refunds')
+				.upsert(
+					{
+						order_id: matchedOrder.id,
+						stripe_refund_id: stripeRefundId,
+						amount_cents: effectiveAmount,
+						reason: reason || priorRefund?.reason || null,
+						status: monotonicStatus
+					},
+					{ onConflict: 'stripe_refund_id' }
+				)
+				.select('*');
+			if (upsertErr) throw new Error(upsertErr.message);
+			const savedRefund = Array.isArray(upsertedRows) ? upsertedRows[0] : upsertedRows;
+
+			const { data: sumRows, error: sumErr } = await supabase
+				.from('merch_refunds')
+				.select('amount_cents,status')
+				.eq('order_id', matchedOrder.id);
+			if (sumErr) throw new Error(sumErr.message);
+			const succeededTotal = (sumRows ?? [])
+				.filter((row) => row.status === 'succeeded')
+				.reduce((sum, row) => sum + toCents(row.amount_cents, 0), 0);
+			const fullyRefunded = Boolean(
+				matchedOrder.payment_status === 'refunded' ||
+				matchedOrder.status === 'refunded' ||
+				(toCents(matchedOrder.total_cents, 0) > 0 &&
+					succeededTotal >= toCents(matchedOrder.total_cents, 0))
+			);
+
+			let updatedOrder = matchedOrder;
+			if (
+				fullyRefunded &&
+				(matchedOrder.status !== 'refunded' || matchedOrder.payment_status !== 'refunded')
+			) {
+				const { data: ordRow, error: ordErr } = await supabase
+					.from('merch_orders')
+					.update({
+						status: 'refunded',
+						payment_status: 'refunded',
+						checkout_state: 'refunded',
+						updated_at: reconcileNow.toISOString()
+					})
+					.eq('id', matchedOrder.id)
+					.select('*')
+					.single();
+				if (ordErr) throw new Error(ordErr.message);
+				if (ordRow) updatedOrder = ordRow;
+			}
+
+			anyMatched = true;
+			anyFullyRefunded = anyFullyRefunded || fullyRefunded;
+			latestRefundedAmountCents = succeededTotal;
+			if (monotonicStatus === 'succeeded' && priorRefund?.status !== 'succeeded') {
+				const emailOutcome = await deliverMerchRefundCustomerEmail({
+					supabase,
+					order: updatedOrder,
+					refundRow: savedRefund || {
+						id: priorRefund?.id || null,
+						stripe_refund_id: stripeRefundId,
+						status: 'succeeded'
+					},
+					amountCents: effectiveAmount,
+					fetchImpl: options?.fetchImpl,
+					emailClaimTtlSeconds: options?.emailClaimTtlSeconds,
+					now: reconcileNow
+				});
+				if (emailOutcome?.error) {
+					return {
+						ok: false,
+						status: 500,
+						matched: true,
+						retryable: true,
+						error: emailOutcome.error?.message || 'Failed to deliver merch refund email.',
+						refunded: fullyRefunded,
+						refundedAmountCents: succeededTotal,
+						sideEffectsComplete: false,
+						results
+					};
+				}
+			}
+
+			results.push({
+				stripeRefundId,
+				matched: true,
+				status: monotonicStatus,
+				fullyRefunded,
+				refundedTotalCents: succeededTotal
+			});
+			continue;
+		}
+
+		if (!outcome?.matched) {
+			results.push({ stripeRefundId, matched: false });
+			continue;
+		}
+
+		anyMatched = true;
+		const reconciledRefund = outcome.refund;
+		const reconciledOrder = outcome.order;
+		const finalStatus = normalizeStripeRefundStatus(reconciledRefund?.status || mappedStatus);
+		const finalAmountCents = toCents(reconciledRefund?.amount_cents, amountCents);
+		const isFullyRefunded = Boolean(outcome.fully_refunded);
+		const refundedTotalCents = toCents(outcome.refunded_total_cents, 0);
+		anyFullyRefunded = anyFullyRefunded || isFullyRefunded;
+		latestRefundedAmountCents = refundedTotalCents;
+
+		if (finalStatus === 'succeeded') {
+			const emailOutcome = await deliverMerchRefundCustomerEmail({
+				supabase,
+				order: reconciledOrder,
+				refundRow: reconciledRefund,
+				amountCents: finalAmountCents,
+				fetchImpl: options?.fetchImpl,
+				emailClaimTtlSeconds: options?.emailClaimTtlSeconds,
+				now: reconcileNow
+			});
+			if (emailOutcome?.error) {
+				return {
+					ok: false,
+					status: 500,
+					matched: true,
+					retryable: true,
+					error: emailOutcome.error?.message || 'Failed to deliver merch refund email.',
+					refunded: isFullyRefunded,
+					refundedAmountCents: refundedTotalCents,
+					sideEffectsComplete: false,
+					results
+				};
+			}
+		}
+
+		results.push({
+			stripeRefundId,
+			matched: true,
+			status: finalStatus,
+			fullyRefunded: isFullyRefunded,
+			refundedTotalCents
+		});
+	}
+
+	return {
+		ok: true,
+		status: 200,
+		matched: anyMatched,
+		retryable: false,
+		error: null,
+		refunded: anyFullyRefunded,
+		refundedAmountCents: latestRefundedAmountCents,
+		sideEffectsComplete: true,
+		results
+	};
 }

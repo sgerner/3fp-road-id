@@ -1038,13 +1038,19 @@ before(async () => {
 				return {
 					elements(initOpts = {}) {
 						let currentAmount = initOpts?.amount ?? 0;
+						let currentClientSecret = initOpts?.clientSecret || '';
 						window.__STRIPE_CALLS.elementsInit.push({ ...initOpts });
 						return {
+							__getClientSecret() {
+								return currentClientSecret;
+							},
 							create(type) {
+								let mountedEl = null;
 								return {
 									mount(host) {
 										const el = typeof host === 'string' ? document.querySelector(host) : host;
 										if (!el) return;
+										mountedEl = el;
 										el.innerHTML = [
 											'<div data-testid="mock-stripe-payment-element" style="border: 2px solid #27272a; background: #09090b; padding: 14px; color: #f8f5dd; font-family: inherit;">',
 											'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:11px; font-weight:800; letter-spacing:0.14em; text-transform:uppercase; color:#f4ff00;">',
@@ -1057,8 +1063,14 @@ before(async () => {
 											'</div>'
 										].join('');
 									},
-									destroy() {}
+									destroy() {
+										if (mountedEl) mountedEl.innerHTML = '';
+									}
 								};
+							},
+							async fetchUpdates() {
+								window.__STRIPE_CALLS.fetchUpdates = (window.__STRIPE_CALLS.fetchUpdates || 0) + 1;
+								return {};
 							},
 							async update(patch = {}) {
 								if (patch?.amount !== undefined) {
@@ -1073,8 +1085,12 @@ before(async () => {
 						};
 					},
 					async confirmPayment(confirmArgs = {}) {
+						const resolvedClientSecret =
+							confirmArgs?.clientSecret ||
+							confirmArgs?.elements?.__getClientSecret?.() ||
+							'';
 						const record = {
-							clientSecret: confirmArgs?.clientSecret || '',
+							clientSecret: resolvedClientSecret,
 							returnUrl: confirmArgs?.confirmParams?.return_url || '',
 							redirect: confirmArgs?.redirect || 'always'
 						};
@@ -1533,7 +1549,7 @@ async function fillUsCheckoutAddress(page, opts = {}) {
 	await page.fill('#postal', zip);
 }
 
-test('Browser checkout enforces explicit fallback shipping acceptance and resets acceptance when live or fallback rates change', async (t) => {
+test('Browser checkout surfaces HTTP 503 shipping rate errors without silent fallback and recovers via Retry shipping rates', async (t) => {
 	const browser = await sharedServer.getBrowser(t);
 	if (!browser) return;
 
@@ -1574,7 +1590,7 @@ test('Browser checkout enforces explicit fallback shipping acceptance and resets
 		return new Response(JSON.stringify({}), { status: 200 });
 	};
 	sharedServer.setConfirmHandler(async () => ({
-		error: { message: 'Should not confirm in fallback-gate test' }
+		error: { message: 'Should not confirm in shipping-outage test' }
 	}));
 
 	const context = await browser.newContext({ viewport: { width: 1366, height: 960 } });
@@ -1606,69 +1622,49 @@ test('Browser checkout enforces explicit fallback shipping acceptance and resets
 		assert.deepEqual(pageErrors, []);
 		assert.equal(mockDb.tables.merch_orders.length, 0, 'Page load must not create draft orders');
 
-		await fillUsCheckoutAddress(page, { email: 'fallback-rider@example.com' });
+		await fillUsCheckoutAddress(page, { email: 'shipping-retry@example.com' });
 
-		const fallbackCheckbox = page.locator('#accept_fallback_shipping');
-		await fallbackCheckbox.waitFor({ state: 'visible', timeout: 15000 });
-		assert.equal(await fallbackCheckbox.isChecked(), false);
-
-		// Attempting to pay before accepting fallback shipping must block client-side without creating an order
-		await page.locator('button[form="merch-checkout-form"]').click();
-		await page.waitForFunction(() =>
-			(document.body.textContent || '').includes(
-				'Review and accept the estimated US shipping rate before paying.'
-			)
+		// Printful 503 surfaces Retry shipping rates without any fallback rate or premature PaymentIntent
+		const retryRatesBtn = page
+			.locator('#checkout-summary')
+			.getByRole('button', { name: /Retry shipping rates/i });
+		await retryRatesBtn.waitFor({ state: 'visible', timeout: 15000 });
+		assert.equal(
+			await page.getByRole('button', { name: /Continue to payment/i }).isDisabled(),
+			true
 		);
 		assert.equal(mockDb.tables.merch_orders.length, 0);
 		assert.equal(mockStripe.calls.length, 0);
 
-		// Explicit customer acceptance enables the $5.99 estimated shipping rate ($65.00 + $5.99 = $70.99)
-		await fallbackCheckbox.check();
-		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button[form="merch-checkout-form"]')).some((btn) =>
-				(btn.textContent || '').includes('$70.99')
-			)
-		);
-
 		if (process.env.MERCH_CAPTURE_SCREENSHOTS === '1') {
-			await page.locator('#step-shipping-speed').scrollIntoViewIfNeeded();
 			await page.screenshot({
-				path: '/tmp/pr236-checkout-fallback-acceptance.png',
+				path: '/tmp/pr236-checkout-shipping-retry.png',
 				fullPage: false
 			});
 		}
 
-		// Live Printful rates recover -> Retry live rates detaches fallback checkbox without silently substituting a rate; selecting live STANDARD updates total to $70.25
+		// Live Printful rates recover -> Retry shipping rates loads Standard US Ground ($5.25 -> $70.25) and enables Continue to payment without auto-creating a PaymentIntent
 		printfulOutage = false;
+		await retryRatesBtn.click();
 		await page
-			.getByRole('button', { name: /Retry live rates/i })
+			.getByText('Standard US Ground')
 			.first()
-			.click();
-		await fallbackCheckbox.waitFor({ state: 'detached', timeout: 15000 });
-		const liveStandardRadio = page.locator(
-			'input[name="printful_shipping_option"][value="STANDARD"]'
-		);
-		await liveStandardRadio.waitFor({ state: 'attached', timeout: 15000 });
+			.waitFor({ state: 'visible', timeout: 15000 });
+		await page.locator('#checkout-summary').getByText('$70.25').waitFor({ state: 'visible' });
 		assert.equal(
-			await liveStandardRadio.isChecked(),
-			false,
-			'Must not silently substitute live rate when prior selection was US_STANDARD_FALLBACK'
+			await page.getByRole('button', { name: /Continue to payment/i }).isDisabled(),
+			false
 		);
-		await page.locator('label', { hasText: /Standard US Ground/i }).click();
-		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button[form="merch-checkout-form"]')).some((btn) =>
-				(btn.textContent || '').includes('$70.25')
-			)
-		);
+		assert.equal(mockDb.tables.merch_orders.length, 0);
+		assert.equal(mockStripe.calls.length, 0);
 
-		// Provider fails again with 2 units ($6.95 + $2.00 = $8.95) -> renewed explicit acceptance is required
+		// Provider fails again when quantity increases -> Retry shipping rates reappears and blocks payment setup
 		printfulOutage = true;
 		await page.getByRole('button', { name: /Increase quantity/i }).click();
-		await fallbackCheckbox.waitFor({ state: 'visible', timeout: 15000 });
+		await retryRatesBtn.waitFor({ state: 'visible', timeout: 15000 });
 		assert.equal(
-			await fallbackCheckbox.isChecked(),
-			false,
-			'Fallback acceptance must reset after live/fallback transition and rate change'
+			await page.getByRole('button', { name: /Continue to payment/i }).isDisabled(),
+			true
 		);
 	} finally {
 		await context.close();
@@ -1759,14 +1755,14 @@ test('Browser checkout blocks stale or expired quotes after a card decline and r
 		assert.deepEqual(pageErrors, []);
 
 		await fillUsCheckoutAddress(page, { email: 'decline-reprice@example.com' });
-		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button[form="merch-checkout-form"]')).some((btn) =>
-				(btn.textContent || '').includes('$35.25')
-			)
-		);
+		await page.locator('#checkout-summary').getByText('$35.25').waitFor({ state: 'visible' });
 
-		// 1. First submit: creates order + Connect PI ($35.25), then card declines
-		await page.locator('button[form="merch-checkout-form"]').click();
+		// 1. Continue to payment mounts Connect Elements ($35.25), then first Pay submit declines
+		await page.getByRole('button', { name: /Continue to payment/i }).click();
+		await page
+			.getByRole('button', { name: /Pay \$35\.25 — Ride Loud/i })
+			.waitFor({ state: 'visible' });
+		await page.getByRole('button', { name: /Pay \$35\.25 — Ride Loud/i }).click();
 		await page.waitForFunction(() =>
 			(document.body.textContent || '').includes('Your card was declined.')
 		);
@@ -1781,12 +1777,10 @@ test('Browser checkout blocks stale or expired quotes after a card decline and r
 		mockDb.tables.merch_product_variants[0].price_cents = 3400;
 		liveShippingRate = '6.50';
 
-		await page.locator('button[form="merch-checkout-form"]').click();
-		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button[form="merch-checkout-form"]')).some((btn) =>
-				(btn.textContent || '').includes('$40.50')
-			)
-		);
+		await page.getByRole('button', { name: /Pay \$35\.25 — Ride Loud/i }).click();
+		await page
+			.getByRole('button', { name: /Pay \$40\.50 — Ride Loud/i })
+			.waitFor({ state: 'visible' });
 		// Confirm was NOT called with the stale $35.25 quote!
 		const confirmCountAfterPriceChange = await page.evaluate(
 			() => /** @type {any} */ (window).__STRIPE_CALLS.confirmCalls.length
@@ -1799,7 +1793,7 @@ test('Browser checkout blocks stale or expired quotes after a card decline and r
 
 		// 2b. Quote expires before confirmation -> server returns 409 quote_expired, refreshes quote, and blocks confirmPayment
 		sharedServer.armExpireNextUpdateOnce();
-		await page.locator('button[form="merch-checkout-form"]').click();
+		await page.getByRole('button', { name: /Pay \$40\.50 — Ride Loud/i }).click();
 		await page.waitForFunction(() =>
 			(document.body.textContent || '').toLowerCase().includes('expired')
 		);
@@ -1817,7 +1811,7 @@ test('Browser checkout blocks stale or expired quotes after a card decline and r
 			code: '57014',
 			message: 'Simulated statement timeout during commit_merch_order_reprice'
 		});
-		await page.locator('button[form="merch-checkout-form"]').click();
+		await page.getByRole('button', { name: /Pay \$40\.50 — Ride Loud/i }).click();
 		await page.waitForFunction(() =>
 			(document.body.textContent || '').includes(
 				'Simulated statement timeout during commit_merch_order_reprice'
@@ -1856,7 +1850,7 @@ test('Browser checkout blocks stale or expired quotes after a card decline and r
 				}
 			};
 		});
-		await page.locator('button[form="merch-checkout-form"]').click();
+		await page.getByRole('button', { name: /Pay \$40\.50 — Ride Loud/i }).click();
 		await page.waitForFunction(() =>
 			(document.body.textContent || '').includes(
 				'Intercepted verified $40.50 confirmation before redirect.'
@@ -1983,12 +1977,12 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 		await fillUsCheckoutAddress(page, { email: guestEmail, name: 'Jordan 3DS Rider' });
 		await page.fill('#donation', '5');
 
-		// Wait for $65.00 + $5.25 + $5.00 = $75.25 quote & Connect Elements mount
-		await page.waitForFunction(() =>
-			Array.from(document.querySelectorAll('button[form="merch-checkout-form"]')).some((btn) =>
-				(btn.textContent || '').includes('$75.25')
-			)
-		);
+		// Wait for $65.00 + $5.25 + $5.00 = $75.25 quote, then click Continue to payment to mount Connect Elements
+		await page.locator('#checkout-summary').getByText('$75.25').waitFor({ state: 'visible' });
+		await page.getByRole('button', { name: /Continue to payment/i }).click();
+		await page
+			.getByRole('button', { name: /Pay \$75\.25 — Ride Loud/i })
+			.waitFor({ state: 'visible' });
 		const stripeInitCalls = await page.evaluate(
 			() => /** @type {any} */ (window).__STRIPE_CALLS.loadStripe
 		);
@@ -2002,7 +1996,7 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 		// Submit payment -> 3DS challenge redirect -> /merch/confirmation while PI is `processing`
 		await Promise.all([
 			page.waitForURL(/\/merch\/confirmation\?/, { timeout: 20000 }),
-			page.locator('button[form="merch-checkout-form"]').click()
+			page.getByRole('button', { name: /Pay \$75\.25 — Ride Loud/i }).click()
 		]);
 		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY), null, {
 			timeout: 20000
@@ -2181,10 +2175,12 @@ test('Stripe Connect test-mode 3DS redirect return + signed Connect webhook reco
 const databaseUrl = process.env.ACCOUNTING_TEST_DATABASE_URL;
 
 test(
-	'PostgreSQL 17 verifies atomic merch checkout RPCs, pg_proc service_role ACLs, and merch_guest_order_tokens RLS',
+	'PostgreSQL 17 verifies atomic merch checkout RPCs, pg_proc service_role ACLs, merch_guest_order_tokens RLS, and rollout readiness DB check',
 	{ skip: !databaseUrl },
-	() => {
+	async () => {
 		if (!databaseUrl) return;
+		const { inspectMerchDatabaseReadiness } =
+			await import('../../../scripts/check-merch-rollout-readiness.mjs');
 		const url = new URL(databaseUrl);
 		assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
 		const dbName = `merch_checkout_rpc_guard_${process.pid}`;
@@ -2259,16 +2255,30 @@ test(
 					add column if not exists shipping_breakdown jsonb not null default '{}'::jsonb;
 				`
 			);
+
+			// Before 20261202083000 is applied, inspectMerchDatabaseReadiness must report missing schema/RPCs
+			const preMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
+			assert.equal(preMigrationCheck.ok, false);
+			assert.ok(
+				preMigrationCheck.errors.some((msg) => msg.includes('merch_guest_order_tokens')),
+				'Expected pre-migration readiness check to report missing merch_guest_order_tokens'
+			);
+
 			runSync(
 				testDbUrl,
 				readFileSync(
 					resolve(
 						ROOT_DIR,
-						'supabase/migrations/20261201190000_harden_merch_checkout_and_reconciliation.sql'
+						'supabase/migrations/20261202083000_harden_merch_checkout_and_reconciliation.sql'
 					),
 					'utf8'
 				)
 			);
+
+			// After 20261202083000 is applied, inspectMerchDatabaseReadiness verifies table RLS, columns, and service_role-only pg_proc ACLs
+			const postMigrationCheck = inspectMerchDatabaseReadiness(testDbUrl);
+			assert.equal(postMigrationCheck.ok, true, postMigrationCheck.errors.join('; '));
+
 			runSync(
 				testDbUrl,
 				readFileSync(resolve(ROOT_DIR, 'supabase/tests/merch_checkout_integrity.sql'), 'utf8')

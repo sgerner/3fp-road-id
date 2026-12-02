@@ -12,7 +12,7 @@ import {
 import {
 	finalizeMerchOrderByPaymentIntentId,
 	finalizeMerchOrderBySessionId,
-	reconcileMerchRefundByPaymentIntentId
+	reconcileMerchStripeRefundEvent
 } from '#lib/server/merch';
 import { handleMembershipStripeEvent } from '#lib/server/memberships';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
@@ -210,6 +210,10 @@ export const POST = async (requestEvent) => {
 			'payment_intent.succeeded',
 			'payment_intent.payment_failed',
 			'payment_intent.canceled',
+			'refund.created',
+			'refund.updated',
+			'refund.failed',
+			'charge.refund.updated',
 			'charge.refunded',
 			'invoice.paid',
 			'invoice.payment_failed',
@@ -355,31 +359,40 @@ export const POST = async (requestEvent) => {
 			}
 		}
 
-		if (event.type === 'charge.refunded') {
-			const chargeObj = event?.data?.object;
-			const paymentIntentId =
-				typeof chargeObj?.payment_intent === 'string'
-					? chargeObj.payment_intent
-					: chargeObj?.payment_intent?.id || '';
-			if (paymentIntentId) {
-				const isMerchContext = chargeObj?.metadata?.context === 'merch_order';
-				let refundResult = null;
-				let refundError = null;
-				try {
-					refundResult = await reconcileMerchRefundByPaymentIntentId(paymentIntentId, {
-						charge: chargeObj
-					});
-				} catch (err) {
-					refundError = err;
-					console.error('Merch charge.refunded webhook error', err);
-				}
-				const merchRetry = evaluateMerchWebhookRetry(refundResult, refundError, {
-					isMerchContext,
-					otherMatched: false
+		if (
+			event.type === 'refund.created' ||
+			event.type === 'refund.updated' ||
+			event.type === 'refund.failed' ||
+			event.type === 'charge.refund.updated' ||
+			event.type === 'charge.refunded'
+		) {
+			const dataObject = event?.data?.object;
+			const isMerchContext =
+				dataObject?.metadata?.context === 'merch_order' ||
+				Boolean(dataObject?.metadata?.merch_refund_id) ||
+				Boolean(dataObject?.metadata?.order_id);
+			let refundResult = null;
+			let refundError = null;
+			try {
+				refundResult = await reconcileMerchStripeRefundEvent(event, {
+					fetchImpl: fetch
 				});
-				if (merchRetry.retry) {
-					return json({ error: merchRetry.error }, { status: 500 });
-				}
+			} catch (err) {
+				refundError = err;
+				console.error('Merch refund webhook error', err);
+			}
+			if (Number(/** @type {any} */ (refundError)?.status) === 503) {
+				return json(
+					{ error: refundError?.message || 'Durable refund coordination is unavailable.' },
+					{ status: 503 }
+				);
+			}
+			const merchRetry = evaluateMerchWebhookRetry(refundResult, refundError, {
+				isMerchContext,
+				otherMatched: false
+			});
+			if (merchRetry.retry) {
+				return json({ error: merchRetry.error }, { status: 500 });
 			}
 		}
 
@@ -417,6 +430,7 @@ export const POST = async (requestEvent) => {
 		return json({ received: true });
 	} catch (error) {
 		console.error('Stripe webhook unhandled error', error);
-		return json({ error: 'Webhook processing failed.' }, { status: 500 });
+		const status = Number(/** @type {any} */ (error)?.status) === 503 ? 503 : 500;
+		return json({ error: error?.message || 'Webhook processing failed.' }, { status });
 	}
 };
