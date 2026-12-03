@@ -1061,19 +1061,26 @@ export function verifyAppliedFingerprint(currentFingerprint, appliedFingerprint,
  *   pathname?: string,
  *   conversationMessages?: Array<Record<string, any>>,
  *   pageConfig?: Record<string, any> | null,
+ *   discoverContext?: Record<string, any> | null,
  *   effectiveTopic?: string,
  *   explicitLearnAction?: string
  * }} [options]
+ * @returns {Record<string, any>}
  */
 export function buildModeRequestBody({
 	mode = 'discover',
 	pathname = '/',
 	conversationMessages = [],
 	pageConfig = null,
+	discoverContext = null,
 	effectiveTopic = '',
 	explicitLearnAction = ''
 } = {}) {
 	const activeMode = String(mode || 'discover').trim() || 'discover';
+	const selectedOccurrenceId =
+		activeMode === 'discover' && discoverContext?.selectedOccurrenceId != null
+			? String(discoverContext.selectedOccurrenceId).trim().slice(0, 120)
+			: '';
 	const filteredMessages = (Array.isArray(conversationMessages) ? conversationMessages : [])
 		.filter((entry) => {
 			if (!entry || typeof entry !== 'object' || entry.synthetic) return false;
@@ -1086,6 +1093,7 @@ export function buildModeRequestBody({
 	const base = {
 		mode: activeMode,
 		pathname,
+		...(selectedOccurrenceId ? { selectedOccurrenceId } : {}),
 		messages: filteredMessages
 	};
 

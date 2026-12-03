@@ -18,6 +18,7 @@ const TRANSACTIONAL_SUITES = [
 	'supabase/tests/unified_profile_workspace_atomic.sql',
 	'supabase/tests/road_id_digital_issuance.sql',
 	'supabase/tests/group_owner_invites.sql',
+	'supabase/tests/learn_metadata_mixed_context.sql',
 	'supabase/tests/group_site_domain_checkout_admission.sql'
 ];
 

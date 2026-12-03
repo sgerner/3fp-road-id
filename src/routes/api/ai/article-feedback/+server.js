@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getActivityClient } from '#lib/server/activities';
+import { shouldSkipArticleFeedbackInsert } from '#lib/server/learnCatalog.js';
 import { enforceRateLimit, readJsonBody } from '#lib/server/security';
 import { createServiceSupabaseClient } from '#lib/server/supabaseClient';
 
@@ -112,6 +113,9 @@ export async function POST(event) {
 	if (!articleId) return json({ error: 'articleId is required.' }, { status: 400 });
 	if (!ALLOWED_FEEDBACK_TYPES.has(feedbackType)) {
 		return json({ error: 'Unsupported feedbackType.' }, { status: 400 });
+	}
+	if (shouldSkipArticleFeedbackInsert(articleId)) {
+		return json({ ok: true, skipped: true });
 	}
 
 	const serviceSupabase = createServiceSupabaseClient();
