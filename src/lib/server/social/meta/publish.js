@@ -1,22 +1,15 @@
-import { callInstagramApi, callMetaApi } from '#lib/server/social/meta/client';
+import {
+	callInstagramApi,
+	callMetaApi,
+	resolveFacebookPageAccessToken
+} from '#lib/server/social/meta/client';
+import { extractMediaUrls } from '#lib/server/social/media';
 import { normalizeMetaError } from '#lib/server/social/meta/normalize';
-
-function cleanText(value, maxLength = 0) {
-	if (value === null || value === undefined) return '';
-	const cleaned = String(value).trim();
-	if (!maxLength) return cleaned;
-	return cleaned.slice(0, maxLength);
-}
-
-function isSocialPublishDebugEnabled() {
-	const value = cleanText(process.env.SOCIAL_PUBLISH_DEBUG, 20).toLowerCase();
-	return value === '1' || value === 'true' || value === 'yes' || value === 'on';
-}
-
-function logSocialPublishDebug(event, payload = {}) {
-	if (!isSocialPublishDebugEnabled()) return;
-	console.info(event, payload);
-}
+import {
+	cleanSocialText,
+	logSocialPublishDebug,
+	normalizePostTarget
+} from '#lib/server/social/types';
 
 function buildMetaErrorDebugPayload(error) {
 	if (!error || typeof error !== 'object') return null;
@@ -30,73 +23,36 @@ function buildMetaErrorDebugPayload(error) {
 	if (!inner || typeof inner !== 'object') return null;
 	return {
 		status: Number.isFinite(Number(error?.status)) ? Number(error.status) : null,
-		type: cleanText(inner?.type, 120) || null,
+		type: cleanSocialText(inner?.type, 120) || null,
 		code: Number.isFinite(Number(inner?.code)) ? Number(inner.code) : null,
 		error_subcode: Number.isFinite(Number(inner?.error_subcode))
 			? Number(inner.error_subcode)
 			: null,
-		message: cleanText(inner?.message || inner?.error_message, 1000) || null,
-		error_user_title: cleanText(inner?.error_user_title, 240) || null,
-		error_user_msg: cleanText(inner?.error_user_msg, 1000) || null,
-		fbtrace_id: cleanText(inner?.fbtrace_id, 120) || null
+		message: cleanSocialText(inner?.message || inner?.error_message, 1000) || null,
+		error_user_title: cleanSocialText(inner?.error_user_title, 240) || null,
+		error_user_msg: cleanSocialText(inner?.error_user_msg, 1000) || null,
+		fbtrace_id: cleanSocialText(inner?.fbtrace_id, 120) || null
 	};
 }
 
-function extractMediaUrls(media) {
-	if (!Array.isArray(media)) return [];
-	const urls = [];
-	for (const entry of media) {
-		if (typeof entry === 'string') {
-			const cleaned = cleanText(entry, 2000);
-			if (cleaned) urls.push(cleaned);
-			continue;
-		}
-		if (!entry || typeof entry !== 'object') continue;
-		const cleaned = cleanText(entry.url || entry.public_url || entry.src, 2000);
-		if (cleaned) urls.push(cleaned);
-	}
-	return urls;
-}
-
-function normalizePostTarget(value) {
-	const cleaned = cleanText(value, 40).toLowerCase();
-	return cleaned === 'story' ? 'story' : 'page';
-}
-
 function isFacebookPageIdentityError(error) {
-	const text = cleanText(error?.message || error, 1200).toLowerCase();
+	const text = cleanSocialText(error?.message || error, 1200).toLowerCase();
 	return text.includes('must be posted to a page as the page itself');
 }
 
-async function resolveFacebookPageAccessToken({ pageId, accessToken }) {
-	const normalizedPageId = cleanText(pageId, 120);
-	const token = cleanText(accessToken, 5000);
-	if (!normalizedPageId || !token) return '';
-	try {
-		const payload = await callMetaApi({
-			path: '/me/accounts',
-			accessToken: token,
-			query: {
-				fields: 'id,access_token',
-				limit: 50
-			}
-		});
-		const pages = Array.isArray(payload?.data) ? payload.data : [];
-		const selected = pages.find((entry) => cleanText(entry?.id, 120) === normalizedPageId);
-		return cleanText(selected?.access_token, 5000);
-	} catch {
-		return '';
-	}
+function resolveFacebookPageAccount(account) {
+	const pageId = cleanSocialText(account?.meta_page_id, 120);
+	if (!pageId) throw new Error('Connected Facebook Page id is missing.');
+	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
+	if (!accessToken) throw new Error('Connected Facebook access token is missing.');
+	return { pageId, accessToken };
 }
 
 async function publishToFacebookPage({ account, caption, media = [] }) {
-	const pageId = cleanText(account?.meta_page_id, 120);
-	if (!pageId) throw new Error('Connected Facebook Page id is missing.');
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
-	if (!accessToken) throw new Error('Connected Facebook access token is missing.');
+	const { pageId, accessToken } = resolveFacebookPageAccount(account);
 
 	const mediaUrls = extractMediaUrls(media);
-	const postMessage = cleanText(caption, 4000) || undefined;
+	const postMessage = cleanSocialText(caption, 4000) || undefined;
 	const publishWithToken = async (token) => {
 		if (mediaUrls.length) {
 			const firstMediaUrl = mediaUrls[0];
@@ -141,8 +97,8 @@ async function publishToFacebookPage({ account, caption, media = [] }) {
 		ok: /** @type {const} */ (true),
 		platform: 'facebook',
 		post_target: 'page',
-		meta_id: cleanText(response?.id, 200) || null,
-		meta_post_id: cleanText(response?.id, 200) || null,
+		meta_id: cleanSocialText(response?.id, 200) || null,
+		meta_post_id: cleanSocialText(response?.id, 200) || null,
 		media_count_requested: mediaUrls.length,
 		media_count_published: mediaUrls.length ? 1 : 0,
 		used_page_token_fallback: usedPageTokenFallback,
@@ -151,10 +107,7 @@ async function publishToFacebookPage({ account, caption, media = [] }) {
 }
 
 async function publishToFacebookStory({ account, media = [] }) {
-	const pageId = cleanText(account?.meta_page_id, 120);
-	if (!pageId) throw new Error('Connected Facebook Page id is missing.');
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
-	if (!accessToken) throw new Error('Connected Facebook access token is missing.');
+	const { pageId, accessToken } = resolveFacebookPageAccount(account);
 
 	const mediaUrls = extractMediaUrls(media);
 	const firstMediaUrl = mediaUrls[0] || '';
@@ -176,8 +129,8 @@ async function publishToFacebookStory({ account, media = [] }) {
 		ok: /** @type {const} */ (true),
 		platform: 'facebook',
 		post_target: 'story',
-		meta_id: cleanText(response?.id, 200) || null,
-		meta_story_id: cleanText(response?.id, 200) || null,
+		meta_id: cleanSocialText(response?.id, 200) || null,
+		meta_story_id: cleanSocialText(response?.id, 200) || null,
 		media_count_requested: mediaUrls.length,
 		media_count_published: 1,
 		published_at: new Date().toISOString()
@@ -185,9 +138,9 @@ async function publishToFacebookStory({ account, media = [] }) {
 }
 
 async function publishToInstagramAccount({ account, caption, media = [], postTarget = 'page' }) {
-	const igAccountId = cleanText(account?.meta_instagram_account_id, 120);
+	const igAccountId = cleanSocialText(account?.meta_instagram_account_id, 120);
 	if (!igAccountId) throw new Error('Connected Instagram professional account id is missing.');
-	const accessToken = cleanText(account?.accessToken || account?.access_token, 5000);
+	const accessToken = cleanSocialText(account?.accessToken || account?.access_token, 5000);
 	if (!accessToken) throw new Error('Connected Instagram access token is missing.');
 
 	const mediaUrls = extractMediaUrls(media);
@@ -251,8 +204,8 @@ async function publishToInstagramAccount({ account, caption, media = [], postTar
 			const statusPayload = await callInstagramReadEdge(`/${creationId}`, {
 				fields: 'status_code,status'
 			});
-			const statusCode = cleanText(statusPayload?.status_code, 80).toUpperCase();
-			const status = cleanText(statusPayload?.status, 80).toUpperCase();
+			const statusCode = cleanSocialText(statusPayload?.status_code, 80).toUpperCase();
+			const status = cleanSocialText(statusPayload?.status, 80).toUpperCase();
 			logSocialPublishDebug('social_publish_instagram_container_status', {
 				creation_id: creationId,
 				attempt,
@@ -278,10 +231,10 @@ async function publishToInstagramAccount({ account, caption, media = [], postTar
 			: {
 					media_type: 'IMAGE',
 					image_url: mediaUrl,
-					caption: cleanText(caption, 2200)
+					caption: cleanSocialText(caption, 2200)
 				};
 	const container = await callInstagramWriteEdge(`/${igAccountId}/media`, containerPayload);
-	const creationId = cleanText(container?.id, 200);
+	const creationId = cleanSocialText(container?.id, 200);
 	if (!creationId) throw new Error('Instagram media container was not created.');
 	logSocialPublishDebug('social_publish_instagram_container_created', {
 		ig_account_id: igAccountId,
@@ -297,8 +250,8 @@ async function publishToInstagramAccount({ account, caption, media = [], postTar
 		ok: /** @type {const} */ (true),
 		platform: 'instagram',
 		post_target: target,
-		meta_id: cleanText(publishResponse?.id, 200) || creationId,
-		meta_media_id: cleanText(publishResponse?.id, 200) || null,
+		meta_id: cleanSocialText(publishResponse?.id, 200) || creationId,
+		meta_media_id: cleanSocialText(publishResponse?.id, 200) || null,
 		creation_id: creationId,
 		published_at: new Date().toISOString()
 	};
@@ -312,7 +265,7 @@ async function publishToInstagramAccount({ account, caption, media = [], postTar
  * >}
  */
 export async function publishGroupSocialPostToPlatform({ platform, account, post }) {
-	const caption = cleanText(post?.caption, 4000);
+	const caption = cleanSocialText(post?.caption, 4000);
 	const media = Array.isArray(post?.media) ? post.media : [];
 	const postTarget = normalizePostTarget(post?.post_target);
 
@@ -339,7 +292,7 @@ export async function publishGroupSocialPostToPlatform({ platform, account, post
 		} else {
 			console.error('social_publish_platform_error', {
 				platform,
-				error: cleanText(error?.message, 1000) || 'Unknown publish error.'
+				error: cleanSocialText(error?.message, 1000) || 'Unknown publish error.'
 			});
 		}
 		return {

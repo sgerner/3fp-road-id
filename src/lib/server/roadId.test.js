@@ -5,9 +5,21 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { compile, parse } from 'svelte/compiler';
 import {
+	DIGITAL_ROAD_ID_ALPHABET,
+	DIGITAL_ROAD_ID_CODE_PATTERN,
+	DIGITAL_ROAD_ID_PREFIX,
+	DIGITAL_ROAD_ID_RANDOM_LENGTH,
+	MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
+	QR_V3_M_MAX_BYTES,
+	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
 	ensureRoadIdProfileExists,
 	formatPublicResponderProfile,
+	generateDigitalRoadIdCode,
+	isDigitalRoadIdCode,
+	isDigitalRoadIdIssuanceAvailable,
+	issueDigitalRoadIdCodeForUser,
+	lookupRoadIdCode,
 	normalizeRoadIdCodeInput,
 	pickRoadIdProfileFields,
 	resolveConfirmRedirectDestination,
@@ -26,6 +38,23 @@ import {
 	normalizeRoadIdProfile,
 	splitCommaItems
 } from '#lib/utils/roadId.js';
+import {
+	NONE_KNOWN_LABEL,
+	addCustomMedicalItems,
+	cloneProfileWorkspaceDraft,
+	computeProfileReadiness,
+	inspectContactDraft,
+	partitionPresetAndCustomItems,
+	reconcileProfileSaveResponse,
+	removeMedicalItem,
+	resolveEmergencyIdentityState,
+	sanitizeAccountDisplayName,
+	serializeProfileWorkspaceDraft,
+	shouldEnableSeparateSmsPhone,
+	toggleMedicalNoneKnown,
+	toggleMedicalPreset,
+	validateUnifiedProfileForm
+} from '../utils/profileWorkspace.js';
 
 const readSource = (relativePath) =>
 	fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
@@ -361,6 +390,711 @@ test('unlinkRoadIdCodeForUser unlinks owned codes and returns 404 for unowned co
 	assert.equal(notOwned.status, 404);
 });
 
+/**
+ * Stateful in-memory Supabase stub enforcing FK order (`road_id_profiles` must
+ * exist before `qr_codes.profile_id` can reference `user_id`) and primary-key
+ * uniqueness on `qr_codes.code`.
+ *
+ * @param {{
+ *   profiles?: Record<string, any>[],
+ *   road_id_profiles?: Record<string, any>[],
+ *   qr_codes?: Record<string, any>[],
+ *   failNextInsertWithDuplicate?: boolean,
+ *   missingIssueRpc?: boolean,
+ *   asyncDelayMs?: number
+ * }} [initial]
+ */
+function createStatefulRoadIdDb(initial = {}) {
+	/** @type {string[]} */
+	const events = [];
+	/** @type {Record<string, Record<string, any>[]>} */
+	const tables = {
+		profiles: structuredClone(initial.profiles ?? []),
+		road_id_profiles: structuredClone(initial.road_id_profiles ?? []),
+		emergency_contacts: [],
+		qr_codes: structuredClone(initial.qr_codes ?? [])
+	};
+	let failNextDuplicate = Boolean(initial.failNextInsertWithDuplicate);
+	const missingIssueRpc = Boolean(initial.missingIssueRpc);
+	const asyncDelayMs = Math.max(0, Number(initial.asyncDelayMs) || 0);
+	let clock = 1;
+	/** @type {Map<string, Promise<void>>} */
+	const rpcUserLocks = new Map();
+
+	const maybeDelay = () =>
+		asyncDelayMs > 0
+			? new Promise((resolve) => setTimeout(resolve, asyncDelayMs))
+			: Promise.resolve();
+
+	/**
+	 * @template T
+	 * @param {string} key
+	 * @param {() => Promise<T>} fn
+	 * @returns {Promise<T>}
+	 */
+	const withRpcLock = async (key, fn) => {
+		const prev = rpcUserLocks.get(key) ?? Promise.resolve();
+		/** @type {() => void} */
+		let release = () => {};
+		const gate = new Promise((resolve) => {
+			release = /** @type {() => void} */ (resolve);
+		});
+		const next = prev.then(() => gate);
+		rpcUserLocks.set(key, next);
+		await prev;
+		try {
+			return await fn();
+		} finally {
+			release();
+			if (rpcUserLocks.get(key) === next) rpcUserLocks.delete(key);
+		}
+	};
+
+	/**
+	 * @param {Record<string, any>} row
+	 * @param {{ col: string, val: any }[]} filters
+	 */
+	const matches = (row, filters) => filters.every((f) => row[f.col] === f.val);
+
+	return {
+		tables,
+		events,
+		rpc(/** @type {string} */ fn, /** @type {Record<string, any>} */ args) {
+			events.push(`rpc:${fn}`);
+			if (fn === 'issue_digital_road_id_code') {
+				if (missingIssueRpc) {
+					return Promise.resolve({
+						data: null,
+						error: {
+							code: 'PGRST202',
+							message:
+								'Could not find the function public.issue_digital_road_id_code in the schema cache'
+						}
+					});
+				}
+				const ownerId = String(args.owner_user_id || '');
+				const candidate = String(args.target_code || '')
+					.trim()
+					.toLowerCase();
+				const cap = Math.max(1, Number(args.max_digital_codes) || 5);
+				if (!ownerId || !DIGITAL_ROAD_ID_CODE_PATTERN.test(candidate)) {
+					return Promise.resolve({
+						data: [{ status: 'invalid', code: candidate, profile_id: null }],
+						error: null
+					});
+				}
+				return withRpcLock(ownerId, async () => {
+					await maybeDelay();
+					const activeDigital = tables.qr_codes.filter(
+						(q) => q.profile_id === ownerId && isDigitalRoadIdCode(q.code)
+					).length;
+					if (activeDigital >= cap) {
+						return {
+							data: [{ status: 'limit_reached', code: null, profile_id: ownerId }],
+							error: null
+						};
+					}
+					if (failNextDuplicate) {
+						failNextDuplicate = false;
+						return {
+							data: [{ status: 'code_conflict', code: candidate, profile_id: null }],
+							error: null
+						};
+					}
+					if (tables.qr_codes.some((q) => q.code === candidate)) {
+						return {
+							data: [{ status: 'code_conflict', code: candidate, profile_id: null }],
+							error: null
+						};
+					}
+					const account = tables.profiles.find((p) => p.user_id === ownerId);
+					const seededName = String(args.seed_full_name || account?.full_name || '').trim() || null;
+					const seededPhone = String(args.seed_phone || account?.phone || '').trim() || null;
+					const existingIdx = tables.road_id_profiles.findIndex((rp) => rp.user_id === ownerId);
+					if (existingIdx >= 0) {
+						const cur = tables.road_id_profiles[existingIdx];
+						tables.road_id_profiles[existingIdx] = {
+							...cur,
+							full_name: String(cur.full_name || '').trim() ? cur.full_name : seededName,
+							phone: String(cur.phone || '').trim() ? cur.phone : seededPhone
+						};
+					} else {
+						tables.road_id_profiles.push({
+							user_id: ownerId,
+							full_name: seededName,
+							phone: seededPhone,
+							blood_type: '',
+							allergies: '',
+							medication: ''
+						});
+					}
+					tables.qr_codes.push({
+						code: candidate,
+						profile_id: ownerId,
+						created_at: `2026-11-28T00:00:${String(clock++).padStart(2, '0')}Z`
+					});
+					return {
+						data: [{ status: 'issued', code: candidate, profile_id: ownerId }],
+						error: null
+					};
+				});
+			}
+			if (fn === 'unlink_road_id_code') {
+				const row = tables.qr_codes.find(
+					(q) => q.code === args.target_code && q.profile_id === args.owner_user_id
+				);
+				if (!row) return Promise.resolve({ data: false, error: null });
+				row.profile_id = null;
+				return Promise.resolve({ data: true, error: null });
+			}
+			return Promise.resolve({ data: null, error: { message: `Unexpected RPC ${fn}` } });
+		},
+		from(/** @type {string} */ table) {
+			/** @type {{ action: string, payload: any, filters: { col: string, val: any }[], singleMode: 'none' | 'single' | 'maybe' }} */
+			const ctx = {
+				action: 'select',
+				payload: null,
+				filters: [],
+				singleMode: 'none'
+			};
+
+			const run = async () => {
+				events.push(`${table}:${ctx.action}`);
+				await maybeDelay();
+				const rows = tables[table];
+				if (!rows) return { data: null, error: { message: `Unknown table ${table}` } };
+
+				if (ctx.action === 'insert') {
+					const item = { ...ctx.payload };
+					if (table === 'qr_codes') {
+						if (failNextDuplicate) {
+							failNextDuplicate = false;
+							return {
+								data: null,
+								error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+							};
+						}
+						if (
+							item.profile_id &&
+							!tables.road_id_profiles.some((rp) => rp.user_id === item.profile_id)
+						) {
+							return {
+								data: null,
+								error: {
+									code: '23503',
+									message: 'insert or update on table "qr_codes" violates foreign key constraint'
+								}
+							};
+						}
+						if (rows.some((r) => r.code === item.code)) {
+							return {
+								data: null,
+								error: { code: '23505', message: 'duplicate key value violates unique constraint' }
+							};
+						}
+						item.created_at =
+							item.created_at ?? `2026-11-28T00:00:${String(clock++).padStart(2, '0')}Z`;
+					}
+					rows.push(item);
+					return {
+						data: ctx.singleMode === 'none' ? [{ ...item }] : { ...item },
+						error: null
+					};
+				}
+
+				if (ctx.action === 'upsert') {
+					const idx = rows.findIndex((r) => r.user_id === ctx.payload.user_id);
+					const saved = idx >= 0 ? { ...rows[idx], ...ctx.payload } : { ...ctx.payload };
+					if (idx >= 0) rows[idx] = saved;
+					else rows.push(saved);
+					return {
+						data: ctx.singleMode === 'none' ? [{ ...saved }] : { ...saved },
+						error: null
+					};
+				}
+
+				if (ctx.action === 'delete') {
+					/** @type {Record<string, any>[]} */
+					const deleted = [];
+					/** @type {Record<string, any>[]} */
+					const kept = [];
+					for (const row of rows) {
+						if (matches(row, ctx.filters)) deleted.push({ ...row });
+						else kept.push(row);
+					}
+					tables[table] = kept;
+					return { data: deleted, error: null };
+				}
+
+				const found = rows.filter((r) => matches(r, ctx.filters)).map((r) => ({ ...r }));
+				if (ctx.singleMode === 'single') {
+					return found.length === 1
+						? { data: found[0], error: null }
+						: { data: null, error: { code: 'PGRST116', message: 'Row not found' } };
+				}
+				if (ctx.singleMode === 'maybe') {
+					return { data: found[0] ?? null, error: null };
+				}
+				return { data: found, error: null };
+			};
+
+			const builder = {
+				select() {
+					return builder;
+				},
+				insert(/** @type {any} */ payload) {
+					ctx.action = 'insert';
+					ctx.payload = payload;
+					return builder;
+				},
+				upsert(/** @type {any} */ payload) {
+					ctx.action = 'upsert';
+					ctx.payload = payload;
+					return builder;
+				},
+				delete() {
+					ctx.action = 'delete';
+					return builder;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					ctx.filters.push({ col, val });
+					return builder;
+				},
+				order() {
+					return builder;
+				},
+				single() {
+					ctx.singleMode = 'single';
+					return run();
+				},
+				maybeSingle() {
+					ctx.singleMode = 'maybe';
+					return run();
+				},
+				then(/** @type {any} */ resolve, /** @type {any} */ reject) {
+					return run().then(resolve, reject);
+				}
+			};
+			return builder;
+		}
+	};
+}
+
+test('generateDigitalRoadIdCode creates 80-bit base32 qr- codes within the 42-byte Version 3 Level M QR budget', () => {
+	assert.equal(DIGITAL_ROAD_ID_ALPHABET.length, 32);
+	assert.equal(new Set(DIGITAL_ROAD_ID_ALPHABET).size, 32);
+	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH, 16);
+	assert.equal(DIGITAL_ROAD_ID_RANDOM_LENGTH * Math.log2(DIGITAL_ROAD_ID_ALPHABET.length), 80);
+	assert.equal(QR_V3_M_MAX_BYTES, 42);
+
+	const generated = new Set();
+	for (let i = 0; i < 100; i += 1) {
+		const code = generateDigitalRoadIdCode();
+		generated.add(code);
+		assert.ok(code.startsWith(DIGITAL_ROAD_ID_PREFIX));
+		assert.equal(code.length, DIGITAL_ROAD_ID_PREFIX.length + DIGITAL_ROAD_ID_RANDOM_LENGTH);
+		assert.equal(code.length, 19);
+		assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test(code), true);
+		assert.equal(ROAD_ID_CODE_PATTERN.test(code), true);
+		assert.equal(isDigitalRoadIdCode(code), true);
+		assert.equal(isDigitalRoadIdCode(`https://3fp.org/roadid/${code}`), true);
+
+		const targetUrl = `https://3fp.org/roadid/${encodeURIComponent(code)}`;
+		assert.equal(targetUrl, `https://3fp.org/roadid/${code}`);
+		assert.equal(
+			Buffer.byteLength(targetUrl, 'utf8'),
+			QR_V3_M_MAX_BYTES,
+			`Expected ${targetUrl} to use the full 42-byte Version 3 Level M capacity`
+		);
+		const matrix = encodeQrMatrix(targetUrl);
+		// QR Version 3 has 17 + 4 * 3 = 29 modules per side
+		assert.equal(matrix.version, 3);
+		assert.equal(matrix.size, 29);
+
+		// Confirm 43 bytes steps up to Version 4 (33 modules), proving 16 suffix chars is tight
+		const overBudgetMatrix = encodeQrMatrix(`${targetUrl}a`);
+		assert.equal(overBudgetMatrix.version, 4);
+		assert.equal(overBudgetMatrix.size, 33);
+	}
+	assert.equal(generated.size, 100);
+
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-23456789'), false);
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('qr-0123456789abcdef'), false);
+	assert.equal(DIGITAL_ROAD_ID_CODE_PATTERN.test('QR-23456789abcdefgh'), false);
+	assert.equal(isDigitalRoadIdCode('3feetpls'), false);
+	assert.equal(isDigitalRoadIdCode('BAND0001'), false);
+	assert.equal(isDigitalRoadIdCode('qr-'), false);
+});
+
+test('issueDigitalRoadIdCodeForUser initializes road_id_profiles, retries collisions, enforces 409 cap via RPC, and fails closed with 503 when RPC is missing', async () => {
+	// 1. Transactional RPC path (including physical wristband exclusion and legacy qr- cap counting)
+	const rpcDb = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-zero',
+				full_name: 'Elena Vance',
+				phone: '+14805550177'
+			}
+		],
+		qr_codes: [
+			// Physical wristbands do not count against the per-rider digital sticker cap
+			{ code: 'BAND0001', profile_id: 'rider-zero', created_at: '2026-11-20T00:00:00Z' },
+			// Pre-existing legacy qr- codes DO count toward the per-rider digital sticker cap
+			{ code: 'qr-abc23456', profile_id: 'rider-zero', created_at: '2026-11-21T00:00:00Z' }
+		],
+		failNextInsertWithDuplicate: true
+	});
+
+	const first = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: rpcDb,
+		userId: 'rider-zero'
+	});
+	assert.equal(first.ok, true);
+	assert.equal(first.status, 201);
+	assert.ok(first.code && DIGITAL_ROAD_ID_CODE_PATTERN.test(first.code));
+	assert.equal(first.profile?.full_name, 'Elena Vance');
+	assert.equal(first.profile?.phone, '+14805550177');
+	assert.equal(first.codes?.length, 3);
+	assert.equal(
+		rpcDb.events.filter((e) => e === 'rpc:issue_digital_road_id_code').length,
+		2,
+		'Expected retry after initial code_conflict'
+	);
+
+	// Mint remaining digital codes up to MAX_DIGITAL_ROAD_ID_CODES_PER_USER (1 legacy + 1 issued = 2 so far)
+	for (let count = 3; count <= MAX_DIGITAL_ROAD_ID_CODES_PER_USER; count += 1) {
+		const next = await issueDigitalRoadIdCodeForUser({
+			serviceSupabase: rpcDb,
+			userId: 'rider-zero'
+		});
+		assert.equal(next.ok, true);
+	}
+
+	const overCap = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: rpcDb,
+		userId: 'rider-zero'
+	});
+	assert.equal(overCap.ok, false);
+	assert.equal(overCap.status, 409);
+	assert.match(overCap.error || '', /active digital QR codes/i);
+
+	// 2. Missing RPC (PGRST202 / 42883 / client without .rpc) fails closed with HTTP 503 and zero writes
+	const missingRpcDb = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-pre-schema',
+				full_name: 'Nadia Ortiz',
+				phone: '+16025550144'
+			}
+		],
+		missingIssueRpc: true
+	});
+
+	const preSchemaAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: missingRpcDb,
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(preSchemaAttempt.ok, false);
+	assert.equal(preSchemaAttempt.status, 503);
+	assert.equal(missingRpcDb.tables.road_id_profiles.length, 0);
+	assert.equal(missingRpcDb.tables.qr_codes.length, 0);
+	assert.equal(missingRpcDb.events.includes('road_id_profiles:upsert'), false);
+	assert.equal(missingRpcDb.events.includes('qr_codes:insert'), false);
+
+	const pgUndefinedFunctionAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: {
+			rpc: async () => ({
+				data: null,
+				error: {
+					code: '42883',
+					message:
+						'function public.issue_digital_road_id_code(text, uuid, text, text, integer) does not exist'
+				}
+			})
+		},
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(pgUndefinedFunctionAttempt.ok, false);
+	assert.equal(pgUndefinedFunctionAttempt.status, 503);
+
+	const noRpcMethodAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: { from: () => ({}) },
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(noRpcMethodAttempt.ok, false);
+	assert.equal(noRpcMethodAttempt.status, 503);
+
+	// 3. Readiness gate helper confirms deployed RPC presence before enabling UI issuance
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(null), false);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable({ from: () => ({}) }), false);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(missingRpcDb), false);
+	assert.equal(
+		await isDigitalRoadIdIssuanceAvailable({
+			rpc: async () => ({
+				data: null,
+				error: {
+					code: '42501',
+					message: 'permission denied for function issue_digital_road_id_code'
+				}
+			})
+		}),
+		false
+	);
+	assert.equal(
+		await isDigitalRoadIdIssuanceAvailable({
+			rpc: async () => ({
+				data: [{ status: 'misconfigured_acl', code: null, profile_id: null }],
+				error: null
+			})
+		}),
+		false
+	);
+	const misconfiguredAclAttempt = await issueDigitalRoadIdCodeForUser({
+		serviceSupabase: {
+			rpc: async () => ({
+				data: [{ status: 'misconfigured_acl', code: null, profile_id: null }],
+				error: null
+			})
+		},
+		userId: 'rider-pre-schema'
+	});
+	assert.equal(misconfiguredAclAttempt.ok, false);
+	assert.equal(misconfiguredAclAttempt.status, 503);
+	assert.equal(await isDigitalRoadIdIssuanceAvailable(rpcDb), true);
+});
+
+test('lookupRoadIdCode resolves legacy wristbands, legacy qr- codes, and uppercase digital scans while rejecting orphaned qr- rows', async () => {
+	const db = createStatefulRoadIdDb({
+		profiles: [
+			{
+				user_id: 'rider-lookup',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				emergency_contact_name: 'Jordan Chen',
+				emergency_contact_phone: '+14805550199'
+			}
+		],
+		road_id_profiles: [
+			{
+				user_id: 'rider-lookup',
+				full_name: 'Maya Chen',
+				phone: '+14805550101',
+				blood_type: 'A+',
+				allergies: 'Latex',
+				medication: 'Aspirin'
+			}
+		],
+		qr_codes: [
+			{ code: '3feetpls', profile_id: 'rider-lookup' },
+			{ code: 'BAND_UNCLAIMED', profile_id: null },
+			{ code: 'qr-01legacy', profile_id: 'rider-lookup' },
+			{ code: 'qr-23456789abcdefgh', profile_id: 'rider-lookup' },
+			{ code: 'qr-orphan00', profile_id: null }
+		]
+	});
+
+	// Extend stateful stub qr_codes single select to attach joined road_id_profiles
+	const origFrom = db.from.bind(db);
+	const lookupStub = {
+		...db,
+		from(/** @type {string} */ table) {
+			if (table !== 'qr_codes') return origFrom(table);
+			let targetCode = '';
+			const chain = {
+				select() {
+					return chain;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					if (col === 'code') targetCode = String(val);
+					return chain;
+				},
+				async single() {
+					const qr = db.tables.qr_codes.find((row) => row.code === targetCode);
+					if (!qr) return { data: null, error: { code: 'PGRST116', message: 'Row not found' } };
+					const rp = qr.profile_id
+						? db.tables.road_id_profiles.find((p) => p.user_id === qr.profile_id) || null
+						: null;
+					return {
+						data: {
+							...qr,
+							profile: rp ? { ...rp, emergency_contacts: [] } : null
+						},
+						error: null
+					};
+				}
+			};
+			return chain;
+		}
+	};
+
+	const claimedLegacyBand = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: '3feetpls',
+		viewerUserId: 'rider-lookup'
+	});
+	assert.equal(claimedLegacyBand.ok, true);
+	assert.equal(claimedLegacyBand.status, 200);
+	assert.equal(claimedLegacyBand.profile?.full_name, 'Maya Chen');
+	assert.equal(claimedLegacyBand.profile?.is_owner, true);
+	assert.equal(claimedLegacyBand.profile?.emergency_contacts[0]?.contact_name, 'Jordan Chen');
+
+	const unclaimedBand = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'BAND_UNCLAIMED'
+	});
+	assert.deepEqual(unclaimedBand, {
+		ok: true,
+		status: 200,
+		code: 'BAND_UNCLAIMED',
+		profile: null
+	});
+
+	const legacyDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'qr-01legacy'
+	});
+	assert.equal(legacyDigital.ok, true);
+	assert.equal(legacyDigital.status, 200);
+	assert.equal(legacyDigital.profile?.blood_type, 'A+');
+
+	const uppercaseDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'QR-23456789ABCDEFGH'
+	});
+	assert.equal(uppercaseDigital.ok, true);
+	assert.equal(uppercaseDigital.status, 200);
+	assert.equal(uppercaseDigital.code, 'qr-23456789abcdefgh');
+
+	const orphanedDigital = await lookupRoadIdCode({
+		serviceSupabase: lookupStub,
+		rawCode: 'qr-orphan00'
+	});
+	assert.equal(orphanedDigital.ok, false);
+	assert.equal(orphanedDigital.status, 404);
+});
+
+test('issueDigitalRoadIdCodeForUser enforces the 5-code cap across concurrent RPC requests without overflow', async () => {
+	const concurrentRpcDb = createStatefulRoadIdDb({
+		profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
+		road_id_profiles: [{ user_id: 'rider-race-rpc', full_name: 'Kai Lin', phone: '+14805550133' }],
+		qr_codes: [
+			{ code: 'BAND0007', profile_id: 'rider-race-rpc', created_at: '2026-11-28T00:00:01Z' },
+			{
+				code: 'qr-23456789abcdefgh',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:02Z'
+			},
+			{
+				code: 'qr-3456789abcdefghj',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:03Z'
+			},
+			{
+				code: 'qr-456789abcdefghjk',
+				profile_id: 'rider-race-rpc',
+				created_at: '2026-11-28T00:00:04Z'
+			}
+		],
+		asyncDelayMs: 12
+	});
+
+	// Simulate 8 concurrent requests arriving simultaneously across workers when 3 of 5 slots are already used
+	const rpcResults = await Promise.all(
+		Array.from({ length: 8 }, () =>
+			issueDigitalRoadIdCodeForUser({
+				serviceSupabase: {
+					rpc: (/** @type {string} */ fn, /** @type {Record<string, any>} */ args) =>
+						concurrentRpcDb.rpc(fn, args),
+					from: (/** @type {string} */ table) => concurrentRpcDb.from(table)
+				},
+				userId: 'rider-race-rpc'
+			})
+		)
+	);
+
+	const rpcIssued = rpcResults.filter((r) => r.ok);
+	const rpcRejected = rpcResults.filter((r) => !r.ok);
+	assert.equal(rpcIssued.length, 2);
+	assert.equal(rpcRejected.length, 6);
+	for (const rejected of rpcRejected) {
+		assert.equal(rejected.status, 409);
+	}
+	assert.equal(
+		concurrentRpcDb.tables.qr_codes.filter(
+			(row) => row.profile_id === 'rider-race-rpc' && isDigitalRoadIdCode(row.code)
+		).length,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER
+	);
+});
+
+test('unlinkRoadIdCodeForUser permanently deletes qr- rows while resetting physical wristbands via RPC', async () => {
+	const db = createStatefulRoadIdDb({
+		road_id_profiles: [
+			{
+				user_id: 'rider-1',
+				full_name: 'Sam Patel',
+				phone: '+14805550122',
+				blood_type: 'A+',
+				allergies: 'Penicillin',
+				medication: ''
+			}
+		],
+		qr_codes: [
+			{ code: 'qr-abc2345678', profile_id: 'rider-1', created_at: '2026-11-28T00:00:01Z' },
+			{ code: 'BAND0099', profile_id: 'rider-1', created_at: '2026-11-28T00:00:02Z' }
+		]
+	});
+
+	// Non-owner cannot delete rider-1's digital QR code
+	const wrongOwner = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-2',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(wrongOwner.ok, false);
+	assert.equal(wrongOwner.status, 404);
+	assert.equal(
+		db.tables.qr_codes.some((row) => row.code === 'qr-abc2345678'),
+		true
+	);
+
+	// Owner unlinking qr- code permanently deletes the public.qr_codes row
+	const deletedDigital = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-1',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(deletedDigital.ok, true);
+	assert.equal(deletedDigital.deleted, true);
+	assert.equal(
+		db.tables.qr_codes.some((row) => row.code === 'qr-abc2345678'),
+		false
+	);
+	assert.equal(db.events.includes('rpc:unlink_road_id_code'), false);
+
+	// Discarded qr- code cannot be claimed after deletion
+	const claimDeleted = await claimRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-2',
+		rawCode: 'qr-abc2345678'
+	});
+	assert.equal(claimDeleted.ok, false);
+	assert.equal(claimDeleted.status, 404);
+
+	// Unlinking a physical wristband preserves RPC reset (row kept with profile_id = null)
+	const unlinkedBand = await unlinkRoadIdCodeForUser({
+		serviceSupabase: db,
+		userId: 'rider-1',
+		rawCode: 'BAND0099'
+	});
+	assert.equal(unlinkedBand.ok, true);
+	assert.equal(unlinkedBand.deleted, false);
+	assert.equal(db.events.includes('rpc:unlink_road_id_code'), true);
+	const resetRow = db.tables.qr_codes.find((row) => row.code === 'BAND0099');
+	assert.ok(resetRow);
+	assert.equal(resetRow.profile_id, null);
+});
+
 test('local vector QR generator builds valid finder/timing patterns and standalone SVG sheets without external URLs', () => {
 	const matrix = encodeQrMatrix('https://3fp.org/roadid/3feetpls');
 	assert.ok(matrix.size >= 25);
@@ -503,6 +1237,28 @@ test('Road ID routes share email/profile helpers and bind #blood_type in unified
 		profilePage,
 		/<select[\s\S]*?id="blood_type"[\s\S]*?bind:value=\{emergencyBloodType\}/
 	);
+	assert.match(profilePage, /Generate Digital QR Code/);
+	assert.match(profilePage, /body:\s*JSON\.stringify\(\{\s*action:\s*'issue'\s*\}\)/);
+	assert.match(
+		profilePage,
+		/\(data\?\.digitalIssuanceAvailable \?\? pageData\.digitalIssuanceAvailable\) === true/
+	);
+	assert.match(profilePage, /disabled=\{digitalIssuanceDisabled\}/);
+
+	const profileServer = readSource('../../routes/profile/+page.server.js');
+	assert.match(
+		profileServer,
+		/isDigitalRoadIdIssuanceAvailable\(createServiceSupabaseClient\(\)\)/
+	);
+	assert.match(profileServer, /digitalIssuanceAvailable/);
+
+	const codesEndpoint = readSource('../../routes/api/v1/road-id-profile/codes/+server.js');
+	assert.match(codesEndpoint, /name:\s*'road-id-issue'/);
+	assert.match(codesEndpoint, /name:\s*'road-id-issue-user'/);
+	assert.match(codesEndpoint, /issueDigitalRoadIdCodeForUser/);
+
+	const roadIdLanding = readSource('../../routes/roadid/+page.svelte');
+	assert.match(roadIdLanding, /Claim a bracelet or generate a digital QR code/i);
 });
 
 test('/profile restores vector QR print sheets, syncs workspace tabs, unifies saveProfile, and enlarges SMS targets', () => {
@@ -565,18 +1321,12 @@ test('/profile restores vector QR print sheets, syncs workspace tabs, unifies sa
 
 	assert.doesNotMatch(profilePage, /saveEmergencyProfile/);
 	assert.doesNotMatch(profilePage, /\/api\/v1\/road-id-profile['"`]/);
+	assert.doesNotMatch(profilePage, /\/api\/sms\/preferences['"`]/);
 	assert.match(profilePage, /<form[\s\S]*?onsubmit=\{saveProfile\}/);
-	assert.match(profilePage, /const shouldSaveSms =/);
-	assert.match(
-		profilePage,
-		/emergencyNameOverridden =\s*emergencyNameOverridden \|\|\s*Boolean\(nextRoadName\)/
-	);
-	assert.match(
-		profilePage,
-		/emergencyPhoneOverridden =\s*emergencyPhoneOverridden \|\|\s*Boolean\(String\(payload\.roadIdProfile\.phone \?\? ''\)\.trim\(\)\)/
-	);
+	assert.match(profilePage, /resolveEmergencyIdentityState\(/);
+	assert.match(profilePage, /reconcileProfileSaveResponse\(/);
 	const saveButtonLabels = [...profilePage.matchAll(/\{saving \? 'Saving…' : 'Save changes'\}/g)];
-	assert.equal(saveButtonLabels.length, 3);
+	assert.equal(saveButtonLabels.length, 1);
 	assert.doesNotMatch(profilePage, /Save profile & SMS|Save Emergency ID/);
 
 	assert.match(profileStyle, /\.sms-option input\[role='switch'\]\s*\{[\s\S]*?height:\s*1\.75rem;/);
@@ -1180,12 +1930,17 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			emergencyContacts,
 			newContact,
 			linkedCodes,
+			activeDigitalCodeCount,
+			digitalIssuanceAvailable,
+			digitalIssuanceDisabled,
 			claimedNoticeCode,
 			completionScore,
 			saveError,
 			saveSuccess,
 			contactError,
-			contactSuccess
+			claimError,
+			claimSuccess,
+			hasUnsavedChanges
 		}),
 		setFields: (patch) => {
 			if ('fullName' in patch) fullName = patch.fullName;
@@ -1198,8 +1953,11 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			if ('newContact' in patch) newContact = patch.newContact;
 		},
 		saveProfile,
-		handleSaveExistingContact,
-		handleDeleteContact
+		handleStageNewContact,
+		handleRemoveStagedContact,
+		handleIssueDigitalCode,
+		handleClaimBracelet,
+		handleUnlinkBracelet
 	};`;
 
 	const sandbox = vm.createContext({
@@ -1238,12 +1996,30 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		renderQrSvg: () => '<svg></svg>',
 		ALLERGY_OPTIONS,
 		BLOOD_TYPE_OPTIONS,
+		MAX_DIGITAL_ROAD_ID_CODES_PER_USER,
 		MEDICATION_OPTIONS,
+		isDigitalRoadIdCode,
 		normalizeMedicationItem,
 		splitCommaItems,
+		NONE_KNOWN_LABEL,
+		addCustomMedicalItems,
+		cloneProfileWorkspaceDraft,
+		computeProfileReadiness,
+		inspectContactDraft,
+		partitionPresetAndCustomItems,
+		reconcileProfileSaveResponse,
+		removeMedicalItem,
+		resolveEmergencyIdentityState,
+		sanitizeAccountDisplayName,
+		serializeProfileWorkspaceDraft,
+		shouldEnableSeparateSmsPhone,
+		toggleMedicalNoneKnown,
+		toggleMedicalPreset,
+		validateUnifiedProfileForm,
 		IconUsers: {},
 		IconBike: {},
 		IconHandHeart: {},
+		IconQrCode: {},
 		__props: propsHolder,
 		__state: (/** @type {any} */ v) => v,
 		__effect: (/** @type {() => void} */ fn) => {
@@ -1322,7 +2098,7 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(initialMagicState.completionScore, 0);
 
 	magicHarness.api.setFields({ fullName: 'Maya Chen' });
-	assert.equal(magicHarness.api.getState().completionScore, 17);
+	assert.equal(magicHarness.api.getState().completionScore, 11);
 
 	// 1b. Named account without an existing road_id_profiles row starts with emergencyNameOverridden === false
 	const unsetRoadHarness = createProfilePageHarness(
@@ -1415,8 +2191,11 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 						},
 						roadIdProfile: {
 							user_id: 'user-edit',
-							full_name: parsed.safety.full_name,
-							phone: parsed.safety.phone,
+							full_name:
+								parsed.safety && 'full_name' in parsed.safety ? parsed.safety.full_name : null,
+							phone: parsed.safety && 'phone' in parsed.safety ? parsed.safety.phone : null,
+							has_explicit_name: Boolean(parsed.safety && 'full_name' in parsed.safety),
+							has_explicit_phone: Boolean(parsed.safety && 'phone' in parsed.safety),
 							blood_type: parsed.safety.blood_type,
 							allergies: parsed.safety.allergies,
 							medication: parsed.safety.medication
@@ -1440,26 +2219,15 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 		newContact: { contact_name: 'Partial Contact', contact_phone: '', contact_relationship: '' }
 	});
 	await editHarness.api.saveProfile();
-	assert.match(editHarness.api.getState().saveError, /name and phone/i);
+	assert.match(editHarness.api.getState().saveError, /phone number/i);
 	assert.equal(requests.length, 0);
 
-	// Clearing all fields on inline row #88 and clicking Save Contact issues DELETE + PATCH sync
-	const contactsBeforeInlineDelete = editHarness.api.getState().emergencyContacts;
-	contactsBeforeInlineDelete[1] = {
-		id: 88,
-		contact_name: '',
-		contact_phone: '',
-		contact_relationship: ''
-	};
+	// Removing staged row #88 stages deletion locally until unified Save changes commits
 	editHarness.api.setFields({
-		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' },
-		emergencyContacts: contactsBeforeInlineDelete
+		newContact: { contact_name: '', contact_phone: '', contact_relationship: '' }
 	});
-	await editHarness.api.handleSaveExistingContact(contactsBeforeInlineDelete[1], 1);
-	assert.deepEqual(
-		requests.map((r) => `${r.method} ${r.url}`),
-		['DELETE /api/v1/emergency-contacts/88', 'PATCH /api/profile']
-	);
+	editHarness.api.handleRemoveStagedContact(1);
+	assert.equal(requests.length, 0);
 	assert.equal(editHarness.api.getState().emergencyContacts.length, 1);
 
 	// Clear remaining contact #77 inline, clear Emergency ID overrides to "", and submit unified saveProfile
@@ -1529,10 +2297,11 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 				},
 				roadIdProfile: {
 					user_id: 'user-ws',
-					full_name: '',
-					phone: '',
-					has_explicit_name: true,
-					has_explicit_phone: true,
+					full_name:
+						parsed?.safety && 'full_name' in parsed.safety ? parsed.safety.full_name : null,
+					phone: parsed?.safety && 'phone' in parsed.safety ? parsed.safety.phone : null,
+					has_explicit_name: Boolean(parsed?.safety && 'full_name' in parsed.safety),
+					has_explicit_phone: Boolean(parsed?.safety && 'phone' in parsed.safety),
 					blood_type: 'A+',
 					allergies: '',
 					medication: ''
@@ -1690,4 +2459,327 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(wsRequests[0].body.full_name, 'Alex Updated');
 	assert.equal(wsRequests[0].body.safety.full_name, '');
 	assert.equal(wsRequests[0].body.safety.phone, '');
+
+	// 5. Digital QR issuance stays gated when digitalIssuanceAvailable is false and preserves intentional
+	//    blank ("") responder overrides + scrubs @-containing names when digitalIssuanceAvailable is true
+	/** @type {{ method: string, url: string, body: any }[]} */
+	const issueRequests = [];
+	const profileSaveRequests = [];
+	const issueHarness = createProfilePageHarness(
+		{
+			currentUser: {
+				id: 'user-issue-blank',
+				email: 'rider@3fp.org',
+				user_metadata: { full_name: 'rider@3fp.org' }
+			},
+			profile: { full_name: 'Maya Chen', phone: '+14805550101', avatar_url: '', bio: '' },
+			roadIdProfile: {
+				user_id: 'user-issue-blank',
+				full_name: '',
+				phone: '',
+				has_explicit_name: true,
+				has_explicit_phone: true,
+				blood_type: 'O+',
+				allergies: '',
+				medication: ''
+			},
+			emergencyContacts: [],
+			claimedCodes: [],
+			linkedCodes: [],
+			claimedCode: null,
+			digitalIssuanceAvailable: false
+		},
+		async (url, options = {}) => {
+			const method = options.method || 'GET';
+			const request = {
+				method,
+				url: String(url),
+				body: options.body ? JSON.parse(String(options.body)) : null
+			};
+			if (request.url === '/api/profile' && method === 'PUT') {
+				profileSaveRequests.push(request);
+				return new Response(
+					JSON.stringify({
+						profile: {
+							full_name: 'Maya Draft',
+							phone: '+16025550199',
+							avatar_url: '',
+							bio: ''
+						},
+						roadIdProfile: {
+							user_id: 'user-issue-blank',
+							full_name: '',
+							phone: '',
+							has_explicit_name: true,
+							has_explicit_phone: true,
+							blood_type: 'O+',
+							allergies: '',
+							medication: ''
+						},
+						safetyProfile: { blood_type: 'O+', allergies: '', medication: '' },
+						emergencyContacts: [
+							{
+								id: 101,
+								contact_name: 'Draft Contact',
+								contact_phone: '+16025550102',
+								contact_relationship: 'Partner'
+							},
+							{
+								id: 102,
+								contact_name: 'New Draft Contact',
+								contact_phone: '+16025550103',
+								contact_relationship: 'Friend'
+							}
+						],
+						linkedCodes: [{ code: 'qr-23456789abcdefgh', created_at: null }],
+						context: {
+							location: '',
+							home_location: { label: '' },
+							interests: [],
+							recommendation_focus: []
+						},
+						hasSmsSubscription: false,
+						smsPreferences: {
+							phone: '',
+							status: 'paused',
+							ride_reminders: false,
+							volunteer_reminders: false,
+							admin_messages: false,
+							bike_valet_messages: false
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			issueRequests.push(request);
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					status: 'issued',
+					code: 'qr-23456789abcdefgh',
+					profile: {
+						user_id: 'user-issue-blank',
+						full_name: 'Maya Chen',
+						phone: '+14805550101',
+						blood_type: 'O+',
+						allergies: '',
+						medication: ''
+					},
+					codes: [{ code: 'qr-23456789abcdefgh', created_at: null }]
+				}),
+				{ status: 201 }
+			);
+		}
+	);
+	assert.equal(issueHarness.api.getState().digitalIssuanceAvailable, false);
+	assert.equal(issueHarness.api.getState().digitalIssuanceDisabled, true);
+	await issueHarness.api.handleIssueDigitalCode();
+	assert.equal(issueRequests.length, 0);
+
+	issueHarness.mutateData((draft) => {
+		draft.digitalIssuanceAvailable = true;
+	});
+	assert.equal(issueHarness.api.getState().digitalIssuanceAvailable, true);
+	assert.equal(issueHarness.api.getState().digitalIssuanceDisabled, false);
+
+	await issueHarness.api.handleIssueDigitalCode();
+	assert.equal(issueRequests.length, 1);
+	assert.deepEqual(issueRequests[0], {
+		method: 'POST',
+		url: '/api/v1/road-id-profile/codes',
+		body: { action: 'issue' }
+	});
+	const afterBlankIssue = issueHarness.api.getState();
+	assert.equal(afterBlankIssue.activeDigitalCodeCount, 1);
+	assert.equal(afterBlankIssue.emergencyFullName, '');
+	assert.equal(afterBlankIssue.emergencyPhone, '');
+	assert.equal(afterBlankIssue.emergencyNameOverridden, true);
+	assert.equal(afterBlankIssue.emergencyPhoneOverridden, true);
+	assert.equal(afterBlankIssue.hasUnsavedChanges, false);
+
+	// Issuance updates only the persisted code-list baseline while preserving dirty
+	// identity, explicit blank overrides, and staged emergency-contact edits.
+	const stagedContact = {
+		id: null,
+		contact_name: 'Draft Contact',
+		contact_phone: '(602) 555-0102',
+		contact_relationship: 'Partner'
+	};
+	const stagedNewContact = {
+		contact_name: 'New Draft Contact',
+		contact_phone: '(602) 555-0103',
+		contact_relationship: 'Friend'
+	};
+	issueHarness.api.setFields({
+		fullName: 'Maya Draft',
+		phone: '(602) 555-0199',
+		emergencyContacts: [stagedContact],
+		newContact: stagedNewContact
+	});
+	assert.equal(issueHarness.api.getState().hasUnsavedChanges, true);
+	await issueHarness.api.handleIssueDigitalCode();
+	assert.equal(issueRequests.length, 2);
+	const afterDraftIssue = issueHarness.api.getState();
+	assert.equal(afterDraftIssue.fullName, 'Maya Draft');
+	assert.equal(afterDraftIssue.phone, '(602) 555-0199');
+	assert.deepEqual(afterDraftIssue.emergencyContacts, [stagedContact]);
+	assert.deepEqual(afterDraftIssue.newContact, stagedNewContact);
+	assert.equal(afterDraftIssue.emergencyNameOverridden, true);
+	assert.equal(afterDraftIssue.emergencyPhoneOverridden, true);
+	assert.equal(afterDraftIssue.hasUnsavedChanges, true);
+
+	await issueHarness.api.saveProfile();
+	assert.equal(profileSaveRequests.length, 1);
+	const savedDraftBody = profileSaveRequests[0].body;
+	assert.equal(savedDraftBody.full_name, 'Maya Draft');
+	assert.equal(savedDraftBody.phone, '(602) 555-0199');
+	assert.equal(savedDraftBody.safety.full_name, '');
+	assert.equal(savedDraftBody.safety.phone, '');
+	assert.deepEqual(
+		savedDraftBody.safety.emergency_contacts.map((contact) => contact.contact_name),
+		['Draft Contact', 'New Draft Contact']
+	);
+	assert.equal(issueHarness.api.getState().hasUnsavedChanges, false);
+
+	// 6. Issuing when roadIdProfile starts as null (inheriting Section 01) while identity and
+	//    contacts have unsaved edits reconciles linkedCodes AND syncs server has_explicit_* flags
+	//    so saving afterwards sends clear_emergency_name/phone instead of retaining pre-save values.
+	/** @type {{ method: string, url: string, body: any }[]} */
+	const nullProfileIssueSaveRequests = [];
+	const nullProfileHarness = createProfilePageHarness(
+		{
+			currentUser: {
+				id: 'user-issue-null-roadid',
+				email: 'sam@3fp.org',
+				user_metadata: { full_name: 'Sam PreSave' }
+			},
+			profile: {
+				full_name: 'Sam PreSave',
+				phone: '480-555-0199 ext 7',
+				avatar_url: '',
+				bio: ''
+			},
+			roadIdProfile: null,
+			emergencyContacts: [],
+			claimedCodes: [],
+			linkedCodes: [],
+			claimedCode: null,
+			digitalIssuanceAvailable: true
+		},
+		async (url, options = {}) => {
+			const method = options.method || 'GET';
+			const request = {
+				method,
+				url: String(url),
+				body: options.body ? JSON.parse(String(options.body)) : null
+			};
+			if (request.url === '/api/profile' && method === 'PUT') {
+				nullProfileIssueSaveRequests.push(request);
+				return new Response(
+					JSON.stringify({
+						profile: {
+							full_name: 'Sam Edited',
+							phone: '+16025550144',
+							avatar_url: '',
+							bio: ''
+						},
+						roadIdProfile: {
+							user_id: 'user-issue-null-roadid',
+							full_name: '',
+							phone: '',
+							has_explicit_name: false,
+							has_explicit_phone: false,
+							blood_type: '',
+							allergies: '',
+							medication: ''
+						},
+						safetyProfile: { blood_type: '', allergies: '', medication: '' },
+						emergencyContacts: [
+							{
+								id: 201,
+								contact_name: 'Robin Contact',
+								contact_phone: '+16025550155',
+								contact_relationship: 'Sibling'
+							}
+						],
+						linkedCodes: [{ code: 'qr-9abcdefghjkmnpqr', created_at: null }],
+						context: {
+							location: '',
+							home_location: { label: '' },
+							interests: [],
+							recommendation_focus: []
+						},
+						hasSmsSubscription: false,
+						smsPreferences: {
+							phone: '',
+							status: 'paused',
+							ride_reminders: false,
+							volunteer_reminders: false,
+							admin_messages: false,
+							bike_valet_messages: false
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					status: 'issued',
+					code: 'qr-9abcdefghjkmnpqr',
+					profile: {
+						user_id: 'user-issue-null-roadid',
+						full_name: 'Sam PreSave',
+						phone: '',
+						has_explicit_name: true,
+						has_explicit_phone: false,
+						blood_type: '',
+						allergies: '',
+						medication: ''
+					},
+					codes: [{ code: 'qr-9abcdefghjkmnpqr', created_at: null }]
+				}),
+				{ status: 201 }
+			);
+		}
+	);
+
+	// Edit display name and stage an emergency contact while legacy telephone is still in Section 01:
+	// issuance succeeds without touching the dirty fields or requiring a valid phone first
+	nullProfileHarness.api.setFields({
+		fullName: 'Sam Edited',
+		emergencyFullName: 'Sam Edited',
+		newContact: {
+			contact_name: 'Robin Contact',
+			contact_phone: '(602) 555-0155',
+			contact_relationship: 'Sibling'
+		}
+	});
+	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, true);
+	await nullProfileHarness.api.handleIssueDigitalCode();
+
+	const afterNullProfileIssue = nullProfileHarness.api.getState();
+	assert.equal(afterNullProfileIssue.activeDigitalCodeCount, 1);
+	assert.equal(afterNullProfileIssue.fullName, 'Sam Edited');
+	assert.equal(afterNullProfileIssue.phone, '480-555-0199 ext 7');
+	assert.equal(afterNullProfileIssue.emergencyNameOverridden, false);
+	assert.equal(afterNullProfileIssue.emergencyPhoneOverridden, false);
+	assert.equal(afterNullProfileIssue.hasUnsavedChanges, true);
+
+	// Correct the Section 01 phone and save via the single explicit save flow
+	nullProfileHarness.api.setFields({
+		phone: '(602) 555-0144',
+		emergencyPhone: '(602) 555-0144'
+	});
+	await nullProfileHarness.api.saveProfile();
+	assert.equal(nullProfileIssueSaveRequests.length, 1);
+	const savedFromNullRoadIdBody = nullProfileIssueSaveRequests[0].body;
+	assert.equal(savedFromNullRoadIdBody.full_name, 'Sam Edited');
+	assert.equal(savedFromNullRoadIdBody.phone, '(602) 555-0144');
+	assert.equal(
+		savedFromNullRoadIdBody.safety.clear_emergency_name,
+		true,
+		'Server-seeded pre-save Road ID name must be cleared on save so Emergency ID inherits Section 01'
+	);
+	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, false);
 });

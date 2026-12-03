@@ -582,7 +582,11 @@ export function renderPrintableQrSheetSvg({
 			const scale = (qrBox / qrUnits).toFixed(4);
 			const qrPath = buildQrPathData(modules, quiet, quiet);
 			const safeCode = escapeXml(code);
-			const safeShortUrl = escapeXml(`${hostLabel}/roadid/${code}`);
+			const shortUrl = `${hostLabel}/roadid/${code}`;
+			const safeShortUrl = escapeXml(shortUrl);
+			const badgeWidth = code.length > 12 ? 168 : 160;
+			const codeFontSize = code.length > 20 ? 8 : code.length > 12 ? 9.5 : 12;
+			const shortUrlFontSize = shortUrl.length > 36 ? 7.5 : shortUrl.length > 26 ? 8.2 : 10;
 
 			return [
 				`<g transform="translate(${x} ${y})">`,
@@ -597,9 +601,9 @@ export function renderPrintableQrSheetSvg({
 				safeRider
 					? `<text x="160" y="90" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#18181b">${safeRider}</text>`
 					: '',
-				`<rect x="160" y="104" width="160" height="24" fill="#0a0a0c"/>`,
-				`<text x="168" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="800" fill="#ffffff">CODE: ${safeCode}</text>`,
-				`<text x="160" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600" fill="#27272a">${safeShortUrl}</text>`,
+				`<rect x="160" y="104" width="${badgeWidth}" height="24" fill="#0a0a0c"/>`,
+				`<text x="168" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="${codeFontSize}" font-weight="800" fill="#ffffff">CODE: ${safeCode}</text>`,
+				`<text x="160" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="${shortUrlFontSize}" font-weight="600" fill="#27272a">${safeShortUrl}</text>`,
 				'</g>'
 			].join('');
 		})

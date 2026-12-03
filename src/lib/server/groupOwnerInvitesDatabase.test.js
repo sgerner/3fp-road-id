@@ -162,7 +162,7 @@ test(
 					('${group1}', '${managerUser}', 'owner');
 
 				${fs.readFileSync(
-					'supabase/migrations/20261202173500_add_atomic_revocable_group_owner_invites.sql',
+					'supabase/migrations/20261202213002_add_atomic_revocable_group_owner_invites.sql',
 					'utf8'
 				)}
 				`
