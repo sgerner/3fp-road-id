@@ -8,7 +8,7 @@
 	import IconSend from '@lucide/svelte/icons/send';
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
-	import { tick, onMount } from 'svelte';
+	import { tick, onMount, onDestroy } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
 	import { ensureConfirmationBlock, removeConfirmationBlock } from './form-utils';
@@ -58,6 +58,8 @@
 	export let onUpdateEmail = () => {};
 	/** @type {(id: any) => any} */
 	export let onComposeEmail = () => {};
+	/** @type {(id: any) => any} */
+	export let onCancelEmailComposition = () => {};
 	export let showImmediateEmailOption = false;
 	/** @type {{ total?: number, approved?: number, pending?: number, waitlisted?: number, checkedIn?: number, declined?: number, [key: string]: any }} */
 	export let volunteerCounts = {
@@ -78,6 +80,7 @@
 
 	let targetStatuses = ['approved'];
 	$: targetVolunteerCount = computeTargetVolunteerCount(targetStatuses, volunteerCounts);
+	$: hasScheduledRecipients = Boolean(volunteerCounts.approved || volunteerCounts.checkedIn);
 
 	function formatEmailType(type) {
 		if (type === 'thankyou' || type === 'thank_you') {
@@ -168,9 +171,14 @@
 		}, 50);
 	}
 
+	/** @type {HTMLInputElement | HTMLTextAreaElement | null} */
 	let activeInput = null;
+	/** @type {any} */
 	let activeEmailId = null;
+	/** @type {'subject' | 'body' | null} */
 	let activeFieldType = null;
+	/** @type {'immediate' | 'scheduled' | null} */
+	let activeComposerMode = null;
 	let immediateEmail = { subject: '', body: '', requireConfirmation: false };
 	let immediateEmailSending = false;
 	let immediateEmailError = '';
@@ -180,6 +188,7 @@
 	let immediateAiPrompt = '';
 	let immediateAiLoading = false;
 	let immediateAiError = '';
+	/** @type {Record<string, { sending?: boolean, error?: string, success?: string, warning?: string }>} */
 	let sendNowFeedback = {};
 
 	const composeImmediateWithAi = createVolunteerEmailComposer({
@@ -225,6 +234,10 @@
 	const markdownHints = ['**bold**', '_italic_', '`inline code`', '[links](https://example.org)'];
 	const BEFORE_UNLOAD_MESSAGE =
 		'You drafted an immediate email that has not been sent. Are you sure you want to leave?';
+	const HISTORY_WARNING_SUFFIX =
+		'Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
+	const PARTIAL_DELIVERY_WARNING =
+		'Some recipients already received this email. Do not resend the full list unless you intend to email those volunteers again.';
 
 	$: previewContext = createPreviewContext({ eventDetails, opportunities, origin: previewOrigin });
 	$: mergeTagPreviews = VOLUNTEER_MERGE_TAGS.map((tag) => ({
@@ -234,6 +247,12 @@
 	}));
 	$: immediateBodyPreview = renderEmailBody(immediateEmail.body ?? '', previewContext);
 	$: immediateSubjectPreview = renderSubject(immediateEmail.subject ?? '', previewContext);
+	$: immediateFeedback = {
+		sending: immediateEmailSending,
+		error: immediateEmailError,
+		success: immediateEmailSuccess,
+		warning: immediateEmailWarning
+	};
 
 	$: {
 		const nextSubject = immediateEmail.subject ?? '';
@@ -273,7 +292,8 @@
 	function getSentEmailKey(email) {
 		if (!email) return '';
 		if (email.id) return String(email.id);
-		if (email.lastSentAt) return `sent:${email.lastSentAt}`;
+		const sentAt = email.lastSentAt ?? email.last_sent_at;
+		if (sentAt) return `sent:${sentAt}`;
 		return `sent:${email.subject ?? Math.random()}`;
 	}
 
@@ -282,7 +302,7 @@
 		if (email.emailType === 'immediate') return false;
 		if (email.isActive === false) return false;
 		if (email.is_active === false) return false;
-		return !email.lastSentAt;
+		return !(email.lastSentAt || email.last_sent_at);
 	}
 
 	function toggleSentEmail(key) {
@@ -291,7 +311,9 @@
 		openSentEmails = openSentEmails;
 	}
 
-	function setActiveEditor(emailId, field, element) {
+	/** @param {'immediate' | 'scheduled'} mode @param {any} emailId @param {'subject' | 'body'} field @param {HTMLInputElement | HTMLTextAreaElement} element */
+	function setActiveEditor(mode, emailId, field, element) {
+		activeComposerMode = mode;
 		activeEmailId = emailId;
 		activeFieldType = field;
 		activeInput = element;
@@ -302,6 +324,7 @@
 			activeInput = null;
 			activeEmailId = null;
 			activeFieldType = null;
+			activeComposerMode = null;
 		}
 	}
 
@@ -327,67 +350,78 @@
 		};
 	}
 
-	async function handleSendScheduledNow(email) {
-		const key = email?.id ?? '';
-		if (!key) return;
-		setSendNowFeedback(key, { sending: true, error: '', success: '', warning: '' });
+	function resetImmediateFeedback() {
+		immediateEmailError = '';
+		immediateEmailSuccess = '';
+		immediateEmailWarning = '';
+	}
 
-		try {
-			if (!volunteerCounts.approved && !volunteerCounts.checkedIn) {
-				throw new Error('No approved volunteers are ready to email yet.');
-			}
-			if (!email.subject?.trim()) {
-				throw new Error('Subject is required before sending.');
-			}
-			let bodyToSend = email.body ?? '';
-			if (email.requireConfirmation) {
-				bodyToSend = ensureConfirmationBlock(bodyToSend);
-				if (bodyToSend !== (email.body ?? '')) {
-					onUpdateEmail(email.id, { body: bodyToSend });
-				}
-			}
-			if (!bodyToSend.trim()) {
-				throw new Error('Body is required before sending.');
-			}
+	function clearImmediateDraft() {
+		composeImmediateWithAi.cancel?.('immediate');
+		const clearedEmail = { subject: '', body: '', requireConfirmation: false };
+		immediateValuesInitialised = false;
+		lastImmediateSubject = clearedEmail.subject;
+		lastImmediateBody = clearedEmail.body;
+		immediateEmail = clearedEmail;
+		immediateAiPrompt = '';
+		immediateAiOpen = false;
+		immediateAiLoading = false;
+		immediateAiError = '';
+	}
 
-			const result = await onSendImmediateEmail({
-				subject: email.subject,
-				body: bodyToSend,
-				requireConfirmation: email.requireConfirmation,
-				emailId: email.id,
-				targetStatuses: ['approved', 'checked_in']
-			});
-			const sentCount =
-				result?.sentCount ??
-				Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0);
-			if (result?.lastSentAt) {
-				onUpdateEmail(email.id, { lastSentAt: result.lastSentAt });
-			}
-			setSendNowFeedback(key, {
-				success: `Email sent to ${sentCount} approved volunteer${sentCount === 1 ? '' : 's'}.`,
-				warning:
-					result?.warning ||
-					(result?.historyRecorded === false
-						? 'The email was delivered, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.'
-						: '')
-			});
-		} catch (error) {
-			setSendNowFeedback(key, {
-				error: error?.message || 'Unable to send the volunteer email right now.'
-			});
-		} finally {
-			setSendNowFeedback(key, { sending: false });
+	/**
+	 * @param {any} value
+	 * @returns {number}
+	 */
+	function toPositiveCount(value) {
+		const numeric = Number(value ?? 0);
+		return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+	}
+
+	/** @param {boolean} immediate @param {string} key @param {string} [sentAt] */
+	function reconcileSentDraft(immediate, key, sentAt) {
+		if (immediate) {
+			clearImmediateDraft();
+			return;
+		}
+		onCancelEmailComposition?.(key);
+		onUpdateEmail(key, {
+			lastSentAt: sentAt || new Date().toISOString(),
+			aiPrompt: '',
+			aiComposerOpen: false,
+			aiLoading: false,
+			aiError: ''
+		});
+	}
+
+	/** @param {boolean} immediate @param {any} email @param {boolean} open */
+	function setAiComposerOpen(immediate, email, open) {
+		if (immediate) {
+			immediateAiOpen = open;
+			immediateAiError = '';
+		} else {
+			onUpdateEmail(email.id, { aiComposerOpen: open, aiError: '' });
 		}
 	}
 
-	async function handleEmailInput(event, email, field) {
+	/** @param {'immediate' | 'scheduled'} mode @param {any} emailId @param {'subject' | 'body'} field @param {string} value @param {boolean} [resetFeedback] */
+	function updateComposerField(mode, emailId, field, value, resetFeedback = false) {
+		if (mode === 'immediate') {
+			resetImmediateFeedback();
+			immediateEmail = { ...immediateEmail, [field]: value };
+			return;
+		}
+		onUpdateEmail(emailId, { [field]: value });
+		if (resetFeedback) resetSendNowFeedback(emailId);
+	}
+
+	/** @param {Event} event @param {'immediate' | 'scheduled'} mode @param {any} emailId @param {'subject' | 'body'} field @param {boolean} [restoreSelection] */
+	async function handleEmailInput(event, mode, emailId, field, restoreSelection = false) {
 		const target = event.currentTarget;
 		if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
-		let { selectionStart, selectionEnd, value } = target;
-		if (field === 'subject') {
-			onUpdateEmail(email.id, { subject: value });
-			resetSendNowFeedback(email.id);
-		}
+		const { selectionStart, selectionEnd, value } = target;
+		updateComposerField(mode, emailId, field, value, true);
+		if (!restoreSelection) return;
 		await tick();
 		if (document.activeElement === target && selectionStart !== null && selectionEnd !== null) {
 			try {
@@ -405,19 +439,9 @@
 		const end = target.selectionEnd ?? start;
 		const nextValue = `${target.value.slice(0, start)}${token}${target.value.slice(end)}`;
 		target.value = nextValue;
-
-		if (activeFieldType === 'subject') {
-			onUpdateEmail(activeEmailId, { subject: nextValue });
-		} else if (activeFieldType === 'body') {
-			onUpdateEmail(activeEmailId, { body: nextValue });
-		} else if (activeFieldType === 'immediate-subject') {
-			resetImmediateFeedback();
-			immediateEmail = { ...immediateEmail, subject: nextValue };
-		} else if (activeFieldType === 'immediate-body') {
-			resetImmediateFeedback();
-			immediateEmail = { ...immediateEmail, body: nextValue };
+		if (activeComposerMode && activeFieldType) {
+			updateComposerField(activeComposerMode, activeEmailId, activeFieldType, nextValue);
 		}
-
 		const cursor = start + token.length;
 		await tick();
 		try {
@@ -428,90 +452,17 @@
 		}
 	}
 
-	function clearImmediateDraft() {
-		const clearedEmail = { subject: '', body: '', requireConfirmation: false };
-		immediateValuesInitialised = false;
-		lastImmediateSubject = clearedEmail.subject;
-		lastImmediateBody = clearedEmail.body;
-		immediateEmail = clearedEmail;
-		immediateAiPrompt = '';
-		immediateAiOpen = false;
-		immediateAiError = '';
-	}
-
-	async function handleSendImmediateEmail() {
-		immediateEmailError = '';
-		immediateEmailSuccess = '';
-		immediateEmailWarning = '';
-		if (!immediateEmail.subject?.trim()) {
-			immediateEmailError = 'Subject is required before sending.';
-			return;
-		}
-		if (!immediateEmail.body?.trim()) {
-			immediateEmailError = 'Body is required before sending.';
-			return;
-		}
-		if (!targetVolunteerCount) {
-			immediateEmailError = 'No volunteers match your selected statuses.';
-			return;
-		}
-		immediateEmailSending = true;
-		try {
-			const result = await onSendImmediateEmail({ ...immediateEmail, targetStatuses });
-			const sentCount = result?.sentCount ?? targetVolunteerCount;
-			clearImmediateDraft();
-			immediateEmailSuccess = `Email sent to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`;
-			if (result?.warning || result?.historyWarning || result?.historyRecorded === false) {
-				immediateEmailWarning =
-					result?.warning ||
-					result?.historyWarning ||
-					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
-			}
-		} catch (error) {
-			const errObj = /** @type {any} */ (error);
-			const message = errObj?.message || 'Unable to send the volunteer email right now.';
-			if (toDeliveredCount(errObj) > 0) {
-				const delivered = toDeliveredCount(errObj);
-				clearImmediateDraft();
-				immediateEmailSuccess = `Email sent to ${delivered} volunteer${delivered === 1 ? '' : 's'}.`;
-				immediateEmailError = message;
-			} else if (errObj?.emailDelivered === true || /email was sent/i.test(message)) {
-				clearImmediateDraft();
-				immediateEmailSuccess = 'Email sent to recipients.';
-				immediateEmailWarning =
-					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
-			} else {
-				immediateEmailError = message;
-			}
-		} finally {
-			immediateEmailSending = false;
-		}
-	}
-
-	/**
-	 * @param {any} err
-	 * @returns {number}
-	 */
-	function toDeliveredCount(err) {
-		const numeric = Number(err?.sentCount ?? 0);
-		return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
-	}
-
-	function resetImmediateFeedback() {
-		immediateEmailError = '';
-		immediateEmailSuccess = '';
-		immediateEmailWarning = '';
-	}
-
 	function insertBodyTag(emailId, token, immediate = false) {
 		if (typeof document === 'undefined') return;
-		const elementId = immediate ? 'immediate-email-body' : `email-body-${emailId}`;
-		const element = document.getElementById(elementId);
+		const element = document.getElementById(
+			immediate ? 'immediate-email-body' : `email-body-${emailId}`
+		);
 		if (!(element instanceof HTMLTextAreaElement)) return;
 		const hadFocus = document.activeElement === element;
 		setActiveEditor(
+			immediate ? 'immediate' : 'scheduled',
 			immediate ? 'immediate' : emailId,
-			immediate ? 'immediate-body' : 'body',
+			'body',
 			element
 		);
 		element.focus();
@@ -524,6 +475,118 @@
 			}
 		}
 		insertMergeTag(token);
+	}
+
+	/** @param {'immediate' | 'scheduled'} mode @param {any} email @param {boolean} hasRecipients */
+	async function sendComposerEmailNow(mode, email, hasRecipients) {
+		const immediate = mode === 'immediate';
+		const key = email?.id ?? '';
+		if (!immediate && !key) return;
+		/** @param {Record<string, any>} patch */
+		const applyFeedback = (patch) => {
+			if (immediate) {
+				if ('sending' in patch) immediateEmailSending = Boolean(patch.sending);
+				if ('error' in patch) immediateEmailError = patch.error ?? '';
+				if ('success' in patch) immediateEmailSuccess = patch.success ?? '';
+				if ('warning' in patch) immediateEmailWarning = patch.warning ?? '';
+			} else {
+				setSendNowFeedback(key, patch);
+			}
+		};
+		if (immediate) resetImmediateFeedback();
+		else setSendNowFeedback(key, { sending: false, error: '', success: '', warning: '' });
+
+		const draft = immediate ? immediateEmail : email;
+		const recipientError = hasRecipients
+			? ''
+			: immediate
+				? 'No volunteers match your selected statuses.'
+				: 'No approved volunteers are ready to email yet.';
+		const subjectError = draft.subject?.trim() ? '' : 'Subject is required before sending.';
+		let bodyToSend = draft.body ?? '';
+		let validationError = immediate ? subjectError : recipientError || subjectError;
+		if (!validationError) {
+			if (!immediate && email.requireConfirmation) {
+				bodyToSend = ensureConfirmationBlock(bodyToSend);
+				if (bodyToSend !== (email.body ?? '')) onUpdateEmail(key, { body: bodyToSend });
+			}
+			validationError = bodyToSend.trim()
+				? immediate
+					? recipientError
+					: ''
+				: 'Body is required before sending.';
+		}
+		if (validationError) {
+			applyFeedback({ error: validationError });
+			return;
+		}
+
+		const noun = immediate ? 'volunteer' : 'approved volunteer';
+		const historyMsg = `The email was delivered${immediate ? ' to recipients' : ''}, but ${HISTORY_WARNING_SUFFIX}`;
+		applyFeedback({ sending: true });
+		try {
+			const result = await onSendImmediateEmail(
+				immediate
+					? { ...immediateEmail, targetStatuses }
+					: {
+							subject: email.subject,
+							body: bodyToSend,
+							requireConfirmation: email.requireConfirmation,
+							emailId: key,
+							targetStatuses: ['approved', 'checked_in']
+						}
+			);
+			const sentCount =
+				result?.sentCount ??
+				(immediate
+					? targetVolunteerCount
+					: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
+			const skippedCount = toPositiveCount(result?.skippedAlreadyDeliveredCount);
+			reconcileSentDraft(immediate, key, result?.lastSentAt);
+			const warning =
+				result?.warning ||
+				result?.historyWarning ||
+				(result?.historyRecorded === false ? historyMsg : '');
+			const success =
+				result?.reconciledExistingDelivery && skippedCount > 0
+					? `Sent History updated without resending to ${skippedCount} ${noun}${skippedCount === 1 ? '' : 's'}.`
+					: `Email sent to ${sentCount} ${noun}${sentCount === 1 ? '' : 's'}.`;
+			applyFeedback({
+				success,
+				...(warning ? { warning } : {})
+			});
+		} catch (error) {
+			const errObj = /** @type {any} */ (error);
+			const message = errObj?.message || 'Unable to send the volunteer email right now.';
+			const delivered = toPositiveCount(errObj?.sentCount);
+			const skipped = toPositiveCount(errObj?.skippedAlreadyDeliveredCount);
+			if (delivered > 0 || skipped > 0) {
+				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
+				const warning =
+					errObj?.warning ||
+					errObj?.historyWarning ||
+					(errObj?.historyRecorded === false ? historyMsg : PARTIAL_DELIVERY_WARNING);
+				const success =
+					delivered > 0
+						? `Email sent to ${delivered} ${noun}${delivered === 1 ? '' : 's'}.`
+						: `Skipped ${skipped} ${noun}${skipped === 1 ? '' : 's'} who already received this email.`;
+				applyFeedback({
+					success,
+					error: message,
+					warning
+				});
+			} else if (errObj?.emailDelivered === true || /email was sent/i.test(message)) {
+				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
+				applyFeedback({
+					success: 'Email sent to recipients.',
+					warning: errObj?.warning || errObj?.historyWarning || historyMsg
+				});
+			} else {
+				applyFeedback({ error: message });
+			}
+		} finally {
+			applyFeedback({ sending: false });
+		}
 	}
 
 	function getMergePreviewKey(scope, token) {
@@ -539,9 +602,15 @@
 	$: scheduledEmails = Array.isArray(eventEmails)
 		? eventEmails.filter((email) => isScheduledEmail(email))
 		: [];
+	$: scheduledEmailIds = new Set(scheduledEmails.map((email) => String(email?.id ?? '')));
+	$: reconciledScheduledFeedback = Object.entries(sendNowFeedback).filter(
+		([id, fb]) => !scheduledEmailIds.has(id) && Boolean(fb?.error || fb?.success || fb?.warning)
+	);
 
 	$: sentEmailHistory = Array.isArray(eventEmails)
-		? [...eventEmails].filter((email) => email?.lastSentAt).sort(compareSentEmail)
+		? [...eventEmails]
+				.filter((email) => Boolean(email?.lastSentAt || email?.last_sent_at))
+				.sort(compareSentEmail)
 		: [];
 
 	$: immediateDraftDirty =
@@ -567,6 +636,10 @@
 				window.removeEventListener('beforeunload', handleBeforeUnload);
 			}
 		};
+	});
+
+	onDestroy(() => {
+		composeImmediateWithAi.cancelAll?.();
 	});
 </script>
 
@@ -628,7 +701,7 @@
 									{truncateSubject(historySubject || historyEmail.subject || 'No subject')}
 								</p>
 								<p class="text-surface-500 text-xs">
-									{formatSentTimestamp(historyEmail.lastSentAt)}
+									{formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
 							{#if openSentEmails[historyKey]}
@@ -663,7 +736,7 @@
 									</div>
 								</div>
 								<p class="text-surface-500 text-xs">
-									Sent {formatSentTimestamp(historyEmail.lastSentAt)}
+									Sent {formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
 						{/if}
@@ -672,6 +745,257 @@
 			</ul>
 		</section>
 	{/if}
+
+	{#snippet aiComposerToggle(mode, email, sizeClass)}
+		{@const immediate = mode === 'immediate'}
+		{@const open = immediate ? immediateAiOpen : email.aiComposerOpen}
+		{#if showAiComposer}
+			<button
+				type="button"
+				class={`btn ${sizeClass}flex min-h-11 items-center gap-2 ${open ? 'preset-outlined-error-500' : 'preset-tonal-primary'}`}
+				on:click={() => setAiComposerOpen(immediate, email, !open)}
+				disabled={immediate ? immediateAiLoading : email.aiLoading}
+			>
+				<IconSparkles class="h-4 w-4" />
+				<span>{open ? 'Close composer' : 'Compose with AI'}</span>
+			</button>
+		{/if}
+	{/snippet}
+
+	{#snippet aiComposerDrawer(mode, email, promptId, labelText, placeholder, wrapperClass)}
+		{@const immediate = mode === 'immediate'}
+		{@const open = immediate ? immediateAiOpen : email.aiComposerOpen}
+		{@const prompt = immediate ? immediateAiPrompt : email.aiPrompt}
+		{@const loading = immediate ? immediateAiLoading : email.aiLoading}
+		{@const error = immediate ? immediateAiError : email.aiError}
+		{#if showAiComposer && open}
+			<div
+				class={`border-primary-600-400/30 bg-primary-600-400/10 ${wrapperClass}space-y-3 border p-4`}
+				transition:slide
+			>
+				<label class="text-surface-800-200 text-sm font-medium" for={promptId}>{labelText}</label>
+				<textarea
+					id={promptId}
+					class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
+					value={prompt ?? ''}
+					on:input={(e) =>
+						immediate
+							? (immediateAiPrompt = e.currentTarget.value)
+							: onUpdateEmail(email.id, { aiPrompt: e.currentTarget.value })}
+					{placeholder}
+					disabled={loading}></textarea>
+				<div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
+					<button
+						type="button"
+						class="btn preset-filled-secondary-500 flex min-h-11 items-center gap-2"
+						on:click={() =>
+							immediate ? composeImmediateWithAi('immediate') : onComposeEmail(email.id)}
+						disabled={!prompt?.trim() || loading}
+					>
+						{#if loading}
+							<IconLoader class="h-4 w-4 animate-spin" /><span>Composing…</span>
+						{:else}
+							<IconSparkles class="h-4 w-4" /><span>Generate email</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
+						on:click={() => setAiComposerOpen(immediate, email, false)}
+						disabled={loading}><span>Cancel</span></button
+					>
+				</div>
+				{#if error}
+					<p class="text-error-700-300 text-xs">{error}</p>
+				{/if}
+			</div>
+		{/if}
+	{/snippet}
+
+	{#snippet subjectComposerField(mode, email, inputId, preview, placeholder, restoreSelection)}
+		{@const immediate = mode === 'immediate'}
+		{@const emailId = immediate ? 'immediate' : email.id}
+		<div class={`flex min-w-0 flex-col ${immediate ? 'gap-2' : 'gap-1.5'}`}>
+			<label class={immediate ? 'label' : 'text-surface-800-200 text-sm font-medium'} for={inputId}
+				><span>Subject *</span></label
+			>
+			<input
+				id={inputId}
+				class={`input ${immediate ? 'bg-surface-50-950/60' : 'preset-tonal-surface px-4 py-2'} min-h-11 w-full min-w-0`}
+				value={(immediate ? immediateEmail.subject : email.subject) ?? ''}
+				on:focus={(e) => setActiveEditor(mode, emailId, 'subject', e.currentTarget)}
+				on:blur={(e) => clearActiveEditor(e.currentTarget)}
+				on:input={(e) => handleEmailInput(e, mode, emailId, 'subject', restoreSelection)}
+				on:keydown={immediate ? resetImmediateFeedback : undefined}
+				{placeholder}
+				disabled={immediate ? immediateEmailSending : false}
+			/>
+			<div
+				class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 border p-2 text-xs"
+			>
+				<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
+					Subject preview
+				</strong>
+				<p class="text-surface-800-200 mt-1 break-words whitespace-pre-wrap !normal-case">
+					{preview || 'Merge tags render here so you can double-check personalisation.'}
+				</p>
+			</div>
+		</div>
+	{/snippet}
+
+	{#snippet bodyPreviewCard(immediate, previewId, brandedHtml)}
+		<div
+			class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
+		>
+			<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
+				Body preview
+			</strong>
+			{#if brandedHtml}
+				<div
+					class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
+					id={previewId}
+				>
+					{@html brandedHtml}
+				</div>
+			{:else if immediate}
+				<p class="text-surface-600-400 !normal-case">
+					Use merge tags like &#123;&#123;event_details_block&#125;&#125; or
+					&#123;&#123;volunteer_portal_block&#125;&#125; to add formatted context.
+				</p>
+			{:else}
+				<p class="text-surface-600-400">
+					Use the merge tag chips above to add event, shift, and confirmation blocks. Markdown like
+					<code>**bold**</code> or <code>[links](https://example.org)</code> is supported.
+				</p>
+			{/if}
+		</div>
+	{/snippet}
+
+	{#snippet mergeTagDrawer(emailId, scope, immediate, surfaceClass)}
+		{#if mergeTagPreviews.length}
+			<div class="space-y-2">
+				<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
+					Merge tags
+				</strong>
+				<div class="flex flex-wrap gap-2">
+					{#each mergeTagPreviews as tag (tag.token)}
+						{@const previewOpen = !!openMergePreviews[getMergePreviewKey(scope, tag.token)]}
+						<div class="space-y-1">
+							<div class="flex items-center gap-1">
+								<button
+									type="button"
+									class={`${surfaceClass} ${immediate ? 'py-1' : 'py-1.5'} text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 text-xs font-semibold`}
+									on:click={() => insertBodyTag(emailId, tag.token, immediate)}
+								>
+									{tag.label}
+								</button>
+								<button
+									type="button"
+									class={`text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center${immediate ? ' p-1' : ''}`}
+									aria-label={`Toggle preview for ${tag.label}`}
+									aria-expanded={previewOpen}
+									on:click={() => toggleMergePreview(scope, tag.token)}
+								>
+									{#if previewOpen}
+										<IconChevronUp class="h-4 w-4" />
+									{:else}
+										<IconChevronDown class="h-4 w-4" />
+									{/if}
+								</button>
+							</div>
+							{#if previewOpen}
+								<div
+									class={`border-surface-300-700/60 ${surfaceClass} text-surface-800-200 space-y-2 border p-3 text-xs`}
+								>
+									<div class="flex items-center justify-between gap-2">
+										<code class="text-primary-800-200 text-xs">{tag.token}</code>
+									</div>
+									{#if tag.exampleHtml}
+										<div
+											class={`pointer-events-none ${tag.block ? 'space-y-2 ' : ''}!normal-case`}
+											aria-hidden="true"
+										>
+											{@html tag.exampleHtml}
+										</div>
+										{#if tag.block && tag.exampleText}
+											<p class="text-surface-900-100 text-[11px] !normal-case">
+												Plain text preview: {tag.exampleText}
+											</p>
+										{/if}
+									{:else if tag.exampleText}
+										<p class="text-surface-800-200">{tag.exampleText}</p>
+									{:else}
+										<p class="text-surface-500">Preview coming soon.</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+	{/snippet}
+
+	{#snippet sendFeedbackMessages(feedback)}
+		{#if feedback.error}
+			<p class="text-error-700-300 text-xs">{feedback.error}</p>
+		{/if}
+		{#if feedback.success}
+			<p class="text-success-700-300 text-xs">{feedback.success}</p>
+		{/if}
+		{#if feedback.warning}
+			<div
+				role="status"
+				class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 border p-3 text-xs"
+			>
+				<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
+				<p>{feedback.warning}</p>
+			</div>
+		{/if}
+	{/snippet}
+
+	{#snippet composerSendFooter(mode, email, timingMode, feedback, hasRecipients)}
+		{@const immediate = mode === 'immediate'}
+		{@const buttonLabel = immediate || timingMode === 'now' ? 'Send email now' : 'Send immediately'}
+		{#if immediate}
+			{@render sendFeedbackMessages(feedback)}
+		{/if}
+		<div class={immediate ? 'flex flex-wrap items-center justify-between gap-3' : 'mt-4 space-y-2'}>
+			<button
+				type="button"
+				class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
+				on:click={() => sendComposerEmailNow(mode, email, hasRecipients)}
+				disabled={Boolean(feedback.sending || !hasRecipients)}
+			>
+				{#if feedback.sending}
+					<IconLoader class="h-4 w-4 animate-spin" /><span>Sending…</span>
+				{:else}
+					<IconSend class="h-4 w-4" /><span>{buttonLabel}</span>
+				{/if}
+			</button>
+			{#if immediate}
+				<button
+					type="button"
+					class="btn preset-tonal-surface min-h-11 text-xs"
+					on:click={() => {
+						clearImmediateDraft();
+						resetImmediateFeedback();
+					}}
+					disabled={Boolean(feedback.sending)}>Clear draft</button
+				>
+			{:else}
+				{#if !hasRecipients}
+					<p class="text-warning-700-300 text-xs">No approved volunteers are ready yet.</p>
+				{/if}
+				{#if timingMode !== 'now'}
+					<p class="text-surface-600-400 text-xs">
+						Sending now will override the scheduled delivery.
+					</p>
+				{/if}
+				{@render sendFeedbackMessages(feedback)}
+			{/if}
+		</div>
+	{/snippet}
 
 	<!-- ── Immediate Emails ── -->
 	{#if showImmediateEmailOption}
@@ -688,20 +1012,7 @@
 						</p>
 					</div>
 					<div class="flex flex-wrap items-center gap-2 text-xs">
-						{#if showAiComposer}
-							<button
-								type="button"
-								class={`btn btn-sm flex min-h-11 items-center gap-2 ${immediateAiOpen ? 'preset-outlined-error-500' : 'preset-tonal-primary'}`}
-								on:click={() => {
-									immediateAiOpen = !immediateAiOpen;
-									immediateAiError = '';
-								}}
-								disabled={immediateAiLoading}
-							>
-								<IconSparkles class="h-4 w-4" />
-								<span>{immediateAiOpen ? 'Close composer' : 'Compose with AI'}</span>
-							</button>
-						{/if}
+						{@render aiComposerToggle('immediate', null, 'btn-sm ')}
 						<span
 							class="bg-surface-50-950/60 text-surface-700-300 border-surface-300-700 inline-flex items-center gap-2 border px-3 py-1 font-semibold tracking-wide uppercase"
 						>
@@ -717,52 +1028,14 @@
 					</div>
 				</div>
 
-				{#if showAiComposer && immediateAiOpen}
-					<div
-						class="border-primary-600-400/30 bg-primary-600-400/10 space-y-3 border p-4"
-						transition:slide
-					>
-						<label class="text-surface-800-200 text-sm font-medium" for="immediate-email-ai-prompt">
-							Describe the immediate update
-						</label>
-						<textarea
-							id="immediate-email-ai-prompt"
-							class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
-							bind:value={immediateAiPrompt}
-							placeholder="Share last-minute weather notes, meetup changes, or day-of instructions."
-							disabled={immediateAiLoading}></textarea>
-						<div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-							<button
-								type="button"
-								class="btn preset-filled-secondary-500 flex min-h-11 items-center gap-2"
-								on:click={() => composeImmediateWithAi('immediate')}
-								disabled={!immediateAiPrompt?.trim() || immediateAiLoading}
-							>
-								{#if immediateAiLoading}
-									<IconLoader class="h-4 w-4 animate-spin" />
-									<span>Composing…</span>
-								{:else}
-									<IconSparkles class="h-4 w-4" />
-									<span>Generate email</span>
-								{/if}
-							</button>
-							<button
-								type="button"
-								class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-								on:click={() => {
-									immediateAiOpen = false;
-									immediateAiError = '';
-								}}
-								disabled={immediateAiLoading}
-							>
-								<span>Cancel</span>
-							</button>
-						</div>
-						{#if immediateAiError}
-							<p class="text-error-700-300 text-xs">{immediateAiError}</p>
-						{/if}
-					</div>
-				{/if}
+				{@render aiComposerDrawer(
+					'immediate',
+					null,
+					'immediate-email-ai-prompt',
+					'Describe the immediate update',
+					'Share last-minute weather notes, meetup changes, or day-of instructions.',
+					''
+				)}
 
 				<div class="space-y-2">
 					<span
@@ -807,31 +1080,14 @@
 				{/if}
 
 				<div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
-					<label class="label flex min-w-0 flex-col gap-2">
-						<span>Subject *</span>
-						<input
-							id="immediate-email-subject"
-							class="input bg-surface-50-950/60 min-h-11 w-full min-w-0"
-							bind:value={immediateEmail.subject}
-							on:focus={(event) =>
-								setActiveEditor('immediate', 'immediate-subject', event.currentTarget)}
-							on:blur={(event) => clearActiveEditor(event.currentTarget)}
-							on:keydown={resetImmediateFeedback}
-							placeholder="Urgent update for {eventDetails.title}"
-							disabled={immediateEmailSending}
-						/>
-						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 border p-2 text-xs"
-						>
-							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-								Subject preview
-							</strong>
-							<p class="text-surface-800-200 mt-1 break-words whitespace-pre-wrap !normal-case">
-								{immediateSubjectPreview ||
-									'Merge tags render here so you can double-check personalisation.'}
-							</p>
-						</div>
-					</label>
+					{@render subjectComposerField(
+						'immediate',
+						null,
+						'immediate-email-subject',
+						immediateSubjectPreview,
+						`Urgent update for ${eventDetails.title ?? ''}`,
+						false
+					)}
 					<div
 						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 min-w-0 border p-2 text-xs"
 					>
@@ -847,151 +1103,33 @@
 					</div>
 				</div>
 
-				<label class="label flex min-w-0 flex-col gap-2">
-					<span>Body *</span>
+				<div class="flex min-w-0 flex-col gap-2">
+					<label class="label" for="immediate-email-body"><span>Body *</span></label>
 					<textarea
 						id="immediate-email-body"
 						class="textarea bg-surface-50-950/60 min-h-32 w-full min-w-0"
-						bind:value={immediateEmail.body}
-						on:focus={(event) =>
-							setActiveEditor('immediate', 'immediate-body', event.currentTarget)}
-						on:blur={(event) => clearActiveEditor(event.currentTarget)}
+						value={immediateEmail.body ?? ''}
+						on:focus={(e) => setActiveEditor('immediate', 'immediate', 'body', e.currentTarget)}
+						on:blur={(e) => clearActiveEditor(e.currentTarget)}
+						on:input={(e) => handleEmailInput(e, 'immediate', 'immediate', 'body', false)}
 						on:keydown={resetImmediateFeedback}
 						placeholder="Share meetup adjustments, last-minute needs, or celebration notes."
 						disabled={immediateEmailSending}></textarea>
-					<div
-						class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
-					>
-						<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-							Body preview
-						</strong>
-						{#if immediateBodyPreview?.brandedHtml}
-							<div
-								class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
-								id="immediate-email-preview"
-							>
-								{@html immediateBodyPreview.brandedHtml}
-							</div>
-						{:else}
-							<p class="text-surface-600-400 !normal-case">
-								Use merge tags like &#123;&#123;event_details_block&#125;&#125; or
-								&#123;&#123;volunteer_portal_block&#125;&#125; to add formatted context.
-							</p>
-						{/if}
-					</div>
-					{#if mergeTagPreviews.length}
-						<div class="space-y-2">
-							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-								Merge tags
-							</strong>
-							<div class="flex flex-wrap gap-2">
-								{#each mergeTagPreviews as tag (tag.token)}
-									<div class="space-y-1">
-										<div class="flex items-center gap-1">
-											<button
-												type="button"
-												class="bg-surface-50-950/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 py-1 text-xs font-semibold"
-												on:click={() => insertBodyTag('immediate', tag.token, true)}
-											>
-												{tag.label}
-											</button>
-											<button
-												type="button"
-												class="text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center p-1"
-												aria-label={`Toggle preview for ${tag.label}`}
-												aria-expanded={!!openMergePreviews[
-													getMergePreviewKey('immediate', tag.token)
-												]}
-												on:click={() => toggleMergePreview('immediate', tag.token)}
-											>
-												{#if !!openMergePreviews[getMergePreviewKey('immediate', tag.token)]}
-													<IconChevronUp class="h-4 w-4" />
-												{:else}
-													<IconChevronDown class="h-4 w-4" />
-												{/if}
-											</button>
-										</div>
-										{#if !!openMergePreviews[getMergePreviewKey('immediate', tag.token)]}
-											<div
-												class="border-surface-300-700/60 bg-surface-50-950/70 text-surface-800-200 space-y-2 border p-3 text-xs"
-											>
-												<div class="flex items-center justify-between gap-2">
-													<code class="text-primary-800-200 text-xs">{tag.token}</code>
-												</div>
-
-												{#if tag.block && tag.exampleHtml}
-													<div
-														class="pointer-events-none space-y-2 !normal-case"
-														aria-hidden="true"
-													>
-														{@html tag.exampleHtml}
-													</div>
-													{#if tag.exampleText}
-														<p class="text-surface-900-100 text-[11px] !normal-case">
-															Plain text preview: {tag.exampleText}
-														</p>
-													{/if}
-												{:else if tag.exampleHtml}
-													<div class="pointer-events-none" aria-hidden="true">
-														{@html tag.exampleHtml}
-													</div>
-												{:else if tag.exampleText}
-													<p class="text-surface-800-200">{tag.exampleText}</p>
-												{:else}
-													<p class="text-surface-500">Preview coming soon.</p>
-												{/if}
-											</div>
-										{/if}
-									</div>
-								{/each}
-							</div>
-						</div>
-					{/if}
-				</label>
-
-				{#if immediateEmailError}
-					<p class="text-error-700-300 text-xs">{immediateEmailError}</p>
-				{/if}
-				{#if immediateEmailSuccess}
-					<p class="text-success-700-300 text-xs">{immediateEmailSuccess}</p>
-				{/if}
-				{#if immediateEmailWarning}
-					<div
-						role="status"
-						class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 border p-3 text-xs"
-					>
-						<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
-						<p>{immediateEmailWarning}</p>
-					</div>
-				{/if}
-
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<button
-						type="button"
-						class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-						on:click={handleSendImmediateEmail}
-						disabled={immediateEmailSending || !targetVolunteerCount}
-					>
-						{#if immediateEmailSending}
-							<IconLoader class="h-4 w-4 animate-spin" />
-							<span>Sending…</span>
-						{:else}
-							<IconSend class="h-4 w-4" />
-							<span>Send email now</span>
-						{/if}
-					</button>
-					<button
-						type="button"
-						class="btn preset-tonal-surface min-h-11 text-xs"
-						on:click={() => {
-							immediateEmail = { subject: '', body: '', requireConfirmation: false };
-							resetImmediateFeedback();
-						}}
-						disabled={immediateEmailSending}
-					>
-						Clear draft
-					</button>
+					{@render bodyPreviewCard(
+						true,
+						'immediate-email-preview',
+						immediateBodyPreview?.brandedHtml
+					)}
+					{@render mergeTagDrawer('immediate', 'immediate', true, 'bg-surface-50-950/70')}
 				</div>
+
+				{@render composerSendFooter(
+					'immediate',
+					null,
+					'now',
+					immediateFeedback,
+					Boolean(targetVolunteerCount)
+				)}
 			</div>
 		</section>
 	{/if}
@@ -1020,9 +1158,18 @@
 				</p>
 			{/if}
 
-			{#each scheduledEmails as email, idx (email.id)}
+			{#if showImmediateEmailOption && reconciledScheduledFeedback.length > 0}
+				<div class="space-y-2">
+					{#each reconciledScheduledFeedback as [feedbackId, feedback] (feedbackId)}
+						{@render sendFeedbackMessages(feedback)}
+					{/each}
+				</div>
+			{/if}
+
+			{#each scheduledEmails as email (email.id)}
 				{@const subjectPreview = buildSubjectPreview(email)}
 				{@const bodyPreview = buildBodyPreview(email)}
+				{@const timing = getEmailTiming(email.sendOffsetMinutes)}
 				{@const timingMode = getTimingModeFromMinutes(email.sendOffsetMinutes)}
 				{@const feedback = sendNowFeedback[email.id] ?? {
 					sending: false,
@@ -1037,9 +1184,7 @@
 							<h3 class="text-lg font-bold">
 								{formatEmailType(email.emailType)}
 								<span class="text-tertiary-500 block text-sm italic sm:ml-4 sm:inline">
-									Scheduled {getEmailTiming(email.sendOffsetMinutes).hours} hrs {getEmailTiming(
-										email.sendOffsetMinutes
-									).direction}
+									Scheduled {timing.hours} hrs {timing.direction}
 								</span>
 							</h3>
 						</div>
@@ -1070,67 +1215,17 @@
 								{/each}
 							</select>
 						</div>
-						{#if showAiComposer}
-							<button
-								type="button"
-								class={`btn flex min-h-11 items-center gap-2 ${email.aiComposerOpen ? 'preset-outlined-error-500' : 'preset-tonal-primary'}`}
-								on:click={() =>
-									onUpdateEmail(email.id, { aiComposerOpen: !email.aiComposerOpen, aiError: '' })}
-								disabled={email.aiLoading}
-							>
-								<IconSparkles class="h-4 w-4" />
-								<span>{email.aiComposerOpen ? 'Close composer' : 'Compose with AI'}</span>
-							</button>
-						{/if}
+						{@render aiComposerToggle('scheduled', email, '')}
 					</div>
 
-					{#if showAiComposer && email.aiComposerOpen}
-						<div
-							class="border-primary-600-400/30 bg-primary-600-400/10 mt-4 space-y-3 border p-4"
-							transition:slide
-						>
-							<label
-								class="text-surface-800-200 text-sm font-medium"
-								for={`email-ai-prompt-${email.id}`}
-							>
-								Describe the message
-							</label>
-							<textarea
-								id={`email-ai-prompt-${email.id}`}
-								class="textarea preset-tonal-surface min-h-20 w-full min-w-0 px-4 py-2"
-								value={email.aiPrompt}
-								on:input={(e) => onUpdateEmail(email.id, { aiPrompt: e.currentTarget.value })}
-								placeholder="Share the tone, reminders, or updates you'd like this email to cover."
-								disabled={email.aiLoading}></textarea>
-							<div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-								<button
-									type="button"
-									class="btn preset-filled-secondary-500 flex min-h-11 items-center gap-2"
-									on:click={() => onComposeEmail(email.id)}
-									disabled={!email.aiPrompt?.trim() || email.aiLoading}
-								>
-									{#if email.aiLoading}
-										<IconLoader class="h-4 w-4 animate-spin" />
-										<span>Composing…</span>
-									{:else}
-										<IconSparkles class="h-4 w-4" />
-										<span>Generate email</span>
-									{/if}
-								</button>
-								<button
-									type="button"
-									class="btn preset-tonal-surface flex min-h-11 items-center gap-2"
-									on:click={() => onUpdateEmail(email.id, { aiComposerOpen: false, aiError: '' })}
-									disabled={email.aiLoading}
-								>
-									<span>Cancel</span>
-								</button>
-							</div>
-							{#if email.aiError}
-								<p class="text-error-700-300 text-xs">{email.aiError}</p>
-							{/if}
-						</div>
-					{/if}
+					{@render aiComposerDrawer(
+						'scheduled',
+						email,
+						`email-ai-prompt-${email.id}`,
+						'Describe the message',
+						"Share the tone, reminders, or updates you'd like this email to cover.",
+						'mt-4 '
+					)}
 
 					<div class="mt-4 grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
 						<div class="border-surface-500/15 flex min-w-0 flex-col gap-1.5 md:border-r md:pr-4">
@@ -1147,25 +1242,23 @@
 											min="0"
 											step="1"
 											class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2 md:w-28"
-											value={getEmailTiming(email.sendOffsetMinutes).hours}
-											on:input={(e) => {
+											value={timing.hours}
+											on:input={(e) =>
 												handleTimingChange(email.id, {
 													hours: e.currentTarget.value,
-													direction: getEmailTiming(email.sendOffsetMinutes).direction
-												});
-											}}
+													direction: timing.direction
+												})}
 										/>
 										<select
 											id={`email-timing-direction-${email.id}`}
 											aria-label="Send timing direction"
 											class="select preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
-											value={getEmailTiming(email.sendOffsetMinutes).direction}
-											on:change={(e) => {
+											value={timing.direction}
+											on:change={(e) =>
 												handleTimingChange(email.id, {
-													hours: getEmailTiming(email.sendOffsetMinutes).hours,
+													hours: timing.hours,
 													direction: e.currentTarget.value
-												});
-											}}
+												})}
 										>
 											<option value="before">hours before</option>
 											<option value="after">hours after</option>
@@ -1201,32 +1294,14 @@
 						{/if}
 					</div>
 
-					<div class="flex min-w-0 flex-col gap-1.5">
-						<label
-							class="text-surface-800-200 text-sm font-medium"
-							for={`email-subject-${email.id}`}>Subject *</label
-						>
-						<input
-							id={`email-subject-${email.id}`}
-							class="input preset-tonal-surface min-h-11 w-full min-w-0 px-4 py-2"
-							value={email.subject}
-							on:focus={(event) => setActiveEditor(email.id, 'subject', event.currentTarget)}
-							on:blur={(event) => clearActiveEditor(event.currentTarget)}
-							on:input={(event) => handleEmailInput(event, email, 'subject')}
-							placeholder="Reminder: {eventDetails.title} starts soon"
-						/>
-						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 border p-2 text-xs"
-						>
-							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-								Subject preview
-							</strong>
-							<p class="text-surface-800-200 mt-1 break-words whitespace-pre-wrap !normal-case">
-								{subjectPreview ||
-									'Merge tags render here so you can double-check personalisation.'}
-							</p>
-						</div>
-					</div>
+					{@render subjectComposerField(
+						'scheduled',
+						email,
+						`email-subject-${email.id}`,
+						subjectPreview,
+						`Reminder: ${eventDetails.title ?? ''} starts soon`,
+						true
+					)}
 
 					<div class="flex min-w-0 flex-col gap-1.5">
 						<label class="text-surface-800-200 text-sm font-medium" for={`email-body-${email.id}`}
@@ -1236,146 +1311,26 @@
 							id={`email-body-${email.id}`}
 							class="textarea preset-tonal-surface min-h-32 w-full min-w-0 px-4 py-2"
 							value={email.body}
-							on:focus={(event) => setActiveEditor(email.id, 'body', event.currentTarget)}
-							on:blur={(event) => clearActiveEditor(event.currentTarget)}
+							on:focus={(e) => setActiveEditor('scheduled', email.id, 'body', e.currentTarget)}
+							on:blur={(e) => clearActiveEditor(e.currentTarget)}
 							on:input={(event) => {
 								onUpdateEmail(email.id, { body: event.currentTarget.value });
 								resetSendNowFeedback(email.id);
 							}}
 							placeholder="Drop volunteer instructions, call-to-actions, or celebratory recaps."
 						></textarea>
-						{#if mergeTagPreviews.length}
-							<div class="space-y-2">
-								<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-									Merge tags
-								</strong>
-								<div class="flex flex-wrap gap-2">
-									{#each mergeTagPreviews as tag (tag.token)}
-										<div class="space-y-1">
-											<div class="flex items-center gap-1">
-												<button
-													type="button"
-													class="bg-surface-100-900/70 text-surface-800-200 hover:border-primary-600-400/60 border-surface-300-700/70 inline-flex min-h-11 items-center gap-2 border px-3 py-1.5 text-xs font-semibold"
-													on:click={() => insertBodyTag(email.id, tag.token)}
-												>
-													{tag.label}
-												</button>
-												<button
-													type="button"
-													class="text-surface-600-400 hover:text-surface-800-200 grid size-11 place-items-center"
-													aria-label={`Toggle preview for ${tag.label}`}
-													aria-expanded={!!openMergePreviews[
-														getMergePreviewKey(`email-${email.id}`, tag.token)
-													]}
-													on:click={() => toggleMergePreview(`email-${email.id}`, tag.token)}
-												>
-													{#if !!openMergePreviews[getMergePreviewKey(`email-${email.id}`, tag.token)]}
-														<IconChevronUp class="h-4 w-4" />
-													{:else}
-														<IconChevronDown class="h-4 w-4" />
-													{/if}
-												</button>
-											</div>
-											{#if !!openMergePreviews[getMergePreviewKey(`email-${email.id}`, tag.token)]}
-												<div
-													class="border-surface-300-700/60 bg-surface-100-900/70 text-surface-800-200 space-y-2 border p-3 text-xs"
-												>
-													<div class="flex items-center justify-between gap-2">
-														<code class="text-primary-800-200 text-xs">{tag.token}</code>
-													</div>
-
-													{#if tag.block && tag.exampleHtml}
-														<div
-															class="pointer-events-none space-y-2 !normal-case"
-															aria-hidden="true"
-														>
-															{@html tag.exampleHtml}
-														</div>
-														{#if tag.exampleText}
-															<p class="text-surface-900-100 text-[11px] !normal-case">
-																Plain text preview: {tag.exampleText}
-															</p>
-														{/if}
-													{:else if tag.exampleHtml}
-														<div class="pointer-events-none !normal-case" aria-hidden="true">
-															{@html tag.exampleHtml}
-														</div>
-													{:else if tag.exampleText}
-														<p class="text-surface-800-200">{tag.exampleText}</p>
-													{:else}
-														<p class="text-surface-500">Preview coming soon.</p>
-													{/if}
-												</div>
-											{/if}
-										</div>
-									{/each}
-								</div>
-							</div>
-						{/if}
-						<div
-							class="border-surface-300-700/60 bg-surface-50-950/50 text-surface-700-300 space-y-2 border p-3 text-xs"
-						>
-							<strong class="text-surface-600-400 block text-[11px] tracking-wide uppercase">
-								Body preview
-							</strong>
-							{#if bodyPreview?.brandedHtml}
-								<div
-									class="text-surface-900-100 space-y-3 text-sm leading-relaxed !normal-case"
-									id={`email-preview-${email.id}`}
-								>
-									{@html bodyPreview.brandedHtml}
-								</div>
-							{:else}
-								<p class="text-surface-600-400">
-									Use the merge tag chips above to add event, shift, and confirmation blocks.
-									Markdown like
-									<code>**bold**</code> or <code>[links](https://example.org)</code> is supported.
-								</p>
-							{/if}
-						</div>
+						{@render mergeTagDrawer(email.id, `email-${email.id}`, false, 'bg-surface-100-900/70')}
+						{@render bodyPreviewCard(false, `email-preview-${email.id}`, bodyPreview?.brandedHtml)}
 					</div>
 
 					{#if showImmediateEmailOption}
-						<div class="mt-4 space-y-2">
-							<button
-								type="button"
-								class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-								on:click={() => handleSendScheduledNow(email)}
-								disabled={feedback.sending ||
-									(!volunteerCounts.approved && !volunteerCounts.checkedIn)}
-							>
-								{#if feedback.sending}
-									<IconLoader class="h-4 w-4 animate-spin" />
-									<span>Sending…</span>
-								{:else}
-									<IconSend class="h-4 w-4" />
-									<span>{timingMode === 'now' ? 'Send email now' : 'Send immediately'}</span>
-								{/if}
-							</button>
-							{#if !volunteerCounts.approved && !volunteerCounts.checkedIn}
-								<p class="text-warning-700-300 text-xs">No approved volunteers are ready yet.</p>
-							{/if}
-							{#if timingMode !== 'now'}
-								<p class="text-surface-600-400 text-xs">
-									Sending now will override the scheduled delivery.
-								</p>
-							{/if}
-							{#if feedback.error}
-								<p class="text-error-700-300 text-xs">{feedback.error}</p>
-							{/if}
-							{#if feedback.success}
-								<p class="text-success-700-300 text-xs">{feedback.success}</p>
-							{/if}
-							{#if feedback.warning}
-								<div
-									role="status"
-									class="border-warning-500/40 bg-warning-500/10 text-warning-800-200 flex items-start gap-2 border p-3 text-xs"
-								>
-									<IconAlertCircle class="mt-0.5 h-4 w-4 flex-shrink-0" />
-									<p>{feedback.warning}</p>
-								</div>
-							{/if}
-						</div>
+						{@render composerSendFooter(
+							'scheduled',
+							email,
+							timingMode,
+							feedback,
+							hasScheduledRecipients
+						)}
 					{/if}
 				</div>
 			{/each}

@@ -33,6 +33,7 @@ export interface SendEmailResponse {
 	message: string;
 	messageId?: string;
 	replayed?: boolean;
+	alreadyDelivered?: boolean;
 	code?: string;
 	requestId?: string | null;
 	sanitized?: {
