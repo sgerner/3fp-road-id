@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { isTransientAuthError } from '#lib/security/sessionReconciliation';
 import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
-import { enforceRateLimit, readJsonBody } from '#lib/server/security';
+import { enforceRateLimit, readJsonBody, timingSafeStringEqual } from '#lib/server/security';
 
 const MAX_ACCESS_TOKEN_LENGTH = 8 * 1024;
 const MAX_SESSION_AGE_SECONDS = 24 * 60 * 60;
@@ -148,7 +148,10 @@ export async function DELETE(event) {
 		recordRevokedCookieToken(token, seq);
 	}
 	recordRevokedCookieToken(expectedAccessToken, seq);
-	if (hasConditionalAccessToken && !expectedAccessTokens.includes(existingAccessToken)) {
+	const matchesExpectedCookie =
+		Boolean(existingAccessToken) &&
+		expectedAccessTokens.some((token) => timingSafeStringEqual(token, existingAccessToken));
+	if (hasConditionalAccessToken && !matchesExpectedCookie) {
 		return json({ ok: true });
 	}
 	recordRevokedCookieToken(existingAccessToken, seq);

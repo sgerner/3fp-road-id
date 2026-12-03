@@ -284,6 +284,30 @@ function getSiblingPlaywrightTestBasenames() {
 	return cachedPlaywrightTestBasenames;
 }
 
+function collectAncestorPids() {
+	/** @type {Set<string>} */
+	const ancestors = new Set([String(process.pid), String(process.ppid)]);
+	let current = process.ppid;
+	for (let depth = 0; depth < 12 && current > 1; depth += 1) {
+		ancestors.add(String(current));
+		try {
+			const stat = readFileSync(`/proc/${current}/stat`, 'utf8');
+			const closeParen = stat.lastIndexOf(')');
+			if (closeParen === -1) break;
+			const fields = stat
+				.slice(closeParen + 2)
+				.trim()
+				.split(/\s+/);
+			const nextPpid = Number.parseInt(fields[1] || '0', 10);
+			if (!Number.isFinite(nextPpid) || nextPpid <= 1 || nextPpid === current) break;
+			current = nextPpid;
+		} catch {
+			break;
+		}
+	}
+	return ancestors;
+}
+
 /**
  * Waits briefly if another parallel `node --test` worker is running a headless
  * Chrome/Chromium suite so multiple browsers do not contend on sandbox
@@ -291,25 +315,26 @@ function getSiblingPlaywrightTestBasenames() {
  */
 async function waitForConcurrentBrowsersToSettle() {
 	if (!existsSync('/proc')) return;
-	const selfPid = String(process.pid);
-	const parentPid = String(process.ppid);
+	const ancestorPids = collectAncestorPids();
 	const playwrightBasenames = getSiblingPlaywrightTestBasenames();
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
 		let activeHeadlessBrowser = false;
 		try {
 			for (const entry of readdirSync('/proc')) {
-				if (!/^\d+$/.test(entry) || entry === selfPid || entry === parentPid) continue;
+				if (!/^\d+$/.test(entry) || ancestorPids.has(entry)) continue;
 				try {
 					const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8');
+					const args = cmdline.split('\0').filter(Boolean);
+					const exe = path.basename(args[0] || '');
 					const isActiveChromium =
-						cmdline.includes('--remote-debugging-pipe') &&
-						(cmdline.includes('chrome') ||
-							cmdline.includes('chromium') ||
-							cmdline.includes('headless_shell'));
+						args.some((arg) => arg.includes('--remote-debugging-pipe')) &&
+						(exe.includes('chrome') || exe.includes('chromium') || exe.includes('headless_shell'));
+					const testFileArgs = args.filter((arg) => arg.endsWith('.test.js'));
 					const isSiblingPlaywrightWorker =
-						(cmdline.includes('node') || cmdline.includes('--test')) &&
-						playwrightBasenames.some((basename) => cmdline.includes(basename));
+						exe === 'node' &&
+						testFileArgs.length === 1 &&
+						playwrightBasenames.some((basename) => testFileArgs[0].endsWith(basename));
 					if (isActiveChromium || isSiblingPlaywrightWorker) {
 						activeHeadlessBrowser = true;
 						break;
@@ -1048,31 +1073,39 @@ after(async () => {
 async function withBrowserContextRetry(browser, fn) {
 	/** @type {unknown} */
 	let lastError = null;
-	for (let attempt = 0; attempt < 2; attempt += 1) {
-		const activeBrowser =
-			attempt === 0 && browser.isConnected()
-				? browser
-				: await getSharedBrowserOrSkip({ skip: () => {} });
-		assert.ok(activeBrowser, 'Expected connected Chromium instance');
-		const context = await activeBrowser.newContext({ viewport: { width: 1280, height: 800 } });
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		/** @type {import('playwright').BrowserContext | null} */
+		let context = null;
+		/** @type {import('playwright').Browser | null} */
+		let activeBrowser = null;
 		try {
+			activeBrowser =
+				attempt === 0 && sharedBrowser?.isConnected()
+					? sharedBrowser
+					: attempt === 0 && browser.isConnected()
+						? browser
+						: await getSharedBrowserOrSkip({ skip: () => {} });
+			assert.ok(activeBrowser, 'Expected connected Chromium instance');
+			context = await activeBrowser.newContext({ viewport: { width: 1280, height: 800 } });
 			await fn({ context });
 			return;
 		} catch (err) {
 			lastError = err;
 			const msg = String(/** @type {any} */ (err)?.message || err);
 			const isBrowserCrash =
-				!activeBrowser.isConnected() ||
+				!activeBrowser?.isConnected() ||
 				msg.includes('Target page, context or browser has been closed') ||
+				msg.includes('Browser has been closed') ||
 				msg.includes('Target crashed') ||
 				msg.includes('Page crashed');
-			if (!isBrowserCrash || attempt === 1) {
+			if (!isBrowserCrash || attempt === 2) {
 				throw err;
 			}
 			sharedBrowser = null;
-			await activeBrowser.close().catch(() => {});
+			await activeBrowser?.close().catch(() => {});
+			await new Promise((r) => setTimeout(r, 150));
 		} finally {
-			await context.close().catch(() => {});
+			await context?.close().catch(() => {});
 		}
 	}
 	throw lastError;
@@ -1947,61 +1980,6 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 			{ timeout: 10000 }
 		);
 
-		await context.clearCookies();
-		state.sessionRequests = [];
-		state.logoutRequests = 0;
-		const delayedPost = holdNextSessionPost();
-		await pageA.evaluate(() => {
-			window.dispatchEvent(
-				new CustomEvent('open-login', {
-					detail: { returnTo: '/profile', message: 'Reconcile session in Tab A.' }
-				})
-			);
-		});
-		await delayedPost.entered;
-		assert.equal(state.inFlightSessionPosts, 1, 'Expected Tab A delayed POST to be in flight');
-
-		await pageB.locator('button[aria-label="Open profile menu"]').click();
-		await pageB.getByRole('menuitem', { name: /Log out/i }).click();
-		const logoutDeadline = Date.now() + 10000;
-		while (
-			Date.now() < logoutDeadline &&
-			(!state.sessionRequests.some((entry) => entry.method === 'DELETE') ||
-				state.logoutRequests < 1)
-		) {
-			await new Promise((r) => setTimeout(r, 20));
-		}
-		assert.ok(state.logoutRequests >= 1, 'Expected Supabase logout to complete');
-		assert.ok(
-			state.sessionRequests.some((entry) => entry.method === 'DELETE'),
-			'Expected logout DELETE to complete before the new sign-in'
-		);
-		assert.equal(
-			(await context.cookies(origin)).some((cookie) => cookie.name === 'sb_session'),
-			false,
-			'Logout should clear the old cookie before the next sign-in'
-		);
-
-		await pageB.waitForFunction(
-			() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous'
-		);
-
-		const newAccessToken = makeJwt(TEST_USER.id, 3600, 'valid-jwt-second', TEST_USER.email);
-		const signedIn = await pageB.evaluate(async (accessToken) => {
-			return /** @type {any} */ (window).__SET_BROWSER_AUTH_SESSION__({
-				access_token: accessToken,
-				refresh_token: 'valid-refresh-token'
-			});
-		}, newAccessToken);
-		assert.equal(signedIn.error, null);
-		assert.ok(signedIn.data.session);
-		await pageB.waitForFunction(
-			(expectedId) =>
-				document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
-			TEST_USER.id,
-			{ timeout: 10000 }
-		);
-
 		const cookieToken = async () => {
 			const sessionCookie = (await context.cookies(origin)).find(
 				(cookie) => cookie.name === 'sb_session'
@@ -2013,41 +1991,162 @@ test('+layout.svelte preserves a newer sign-in across a delayed POST without Web
 				return '';
 			}
 		};
-		const signInDeadline = Date.now() + 10000;
-		while (Date.now() < signInDeadline && (await cookieToken()) !== newAccessToken) {
-			await new Promise((r) => setTimeout(r, 20));
-		}
-		assert.equal(
-			await cookieToken(),
-			newAccessToken,
-			'Expected the new sign-in cookie before old POST settles'
-		);
 
-		// The old response now overwrites the shared cookie. Tab A must restore the newer token.
-		delayedPost.release();
-		const restoreDeadline = Date.now() + 10000;
-		while (Date.now() < restoreDeadline && (await cookieToken()) !== newAccessToken) {
-			await new Promise((r) => setTimeout(r, 20));
+		await context.clearCookies();
+		state.sessionRequests = [];
+		state.logoutRequests = 0;
+		const delayedPost = holdNextSessionPost();
+		try {
+			await pageA.evaluate(() => {
+				window.dispatchEvent(
+					new CustomEvent('open-login', {
+						detail: { returnTo: '/profile', message: 'Reconcile session in Tab A.' }
+					})
+				);
+			});
+			await delayedPost.entered;
+			assert.equal(state.inFlightSessionPosts, 1, 'Expected Tab A delayed POST to be in flight');
+
+			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
+			const logoutDeadline = Date.now() + 10000;
+			while (
+				Date.now() < logoutDeadline &&
+				(!state.sessionRequests.some((entry) => entry.method === 'DELETE') ||
+					state.logoutRequests < 1)
+			) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.ok(state.logoutRequests >= 1, 'Expected Supabase logout to complete');
+			assert.ok(
+				state.sessionRequests.some((entry) => entry.method === 'DELETE'),
+				'Expected logout DELETE to complete before the new sign-in'
+			);
+			assert.equal(
+				(await context.cookies(origin)).some((cookie) => cookie.name === 'sb_session'),
+				false,
+				'Logout should clear the old cookie before the next sign-in'
+			);
+
+			await pageB.waitForFunction(
+				() => document.querySelector('[data-testid="child-user-id"]')?.textContent === 'anonymous'
+			);
+
+			const newAccessToken = makeJwt(TEST_USER.id, 3600, 'valid-jwt-second', TEST_USER.email);
+			const signedIn = await pageB.evaluate(async (accessToken) => {
+				return /** @type {any} */ (window).__SET_BROWSER_AUTH_SESSION__({
+					access_token: accessToken,
+					refresh_token: 'valid-refresh-token'
+				});
+			}, newAccessToken);
+			assert.equal(signedIn.error, null);
+			assert.ok(signedIn.data.session);
+			await pageB.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
+
+			const signInDeadline = Date.now() + 10000;
+			while (Date.now() < signInDeadline && (await cookieToken()) !== newAccessToken) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.equal(
+				await cookieToken(),
+				newAccessToken,
+				'Expected the new sign-in cookie before old POST settles'
+			);
+
+			// The old response now overwrites the shared cookie. Tab A must restore the newer token.
+			delayedPost.release();
+			const restoreDeadline = Date.now() + 10000;
+			while (Date.now() < restoreDeadline && (await cookieToken()) !== newAccessToken) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			while (Date.now() < restoreDeadline && state.inFlightSessionRequests > 0) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.equal(
+				await cookieToken(),
+				newAccessToken,
+				'A delayed old POST must not leave logout or a compensating DELETE to erase the newer sign-in'
+			);
+			assert.equal(
+				state.sessionRequests.filter((entry) => entry.method === 'DELETE').length,
+				1,
+				'Only the explicit logout should delete the cookie after the newer sign-in'
+			);
+			assert.equal(
+				await pageB.evaluate(
+					async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+				),
+				200,
+				'Newly signed-in session should remain authenticated after the delayed response'
+			);
+			await pageA.waitForFunction(
+				(expectedId) =>
+					document.querySelector('[data-testid="child-user-id"]')?.textContent === expectedId,
+				TEST_USER.id,
+				{ timeout: 10000 }
+			);
+		} finally {
+			delayedPost.release();
 		}
-		while (Date.now() < restoreDeadline && state.inFlightSessionRequests > 0) {
-			await new Promise((r) => setTimeout(r, 20));
+
+		// Phase 2: Without a subsequent sign-in, conditional DELETE clears the late stale cookie.
+		await context.clearCookies();
+		state.sessionRequests = [];
+		state.logoutRequests = 0;
+		const delayedLogoutPost = holdNextSessionPost();
+		try {
+			await pageA.evaluate(() => {
+				window.dispatchEvent(
+					new CustomEvent('open-login', {
+						detail: { returnTo: '/profile', message: 'Reconcile session in Tab A again.' }
+					})
+				);
+			});
+			await delayedLogoutPost.entered;
+			assert.equal(state.inFlightSessionPosts, 1, 'Expected Tab A second delayed POST in flight');
+
+			await pageB.locator('button[aria-label="Open profile menu"]').click();
+			await pageB.getByRole('menuitem', { name: /Log out/i }).click();
+			const secondLogoutDeadline = Date.now() + 10000;
+			while (
+				Date.now() < secondLogoutDeadline &&
+				(!state.sessionRequests.some((entry) => entry.method === 'DELETE') ||
+					state.logoutRequests < 1)
+			) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			delayedLogoutPost.release();
+
+			const cleanupDeadline = Date.now() + 10000;
+			while (
+				Date.now() < cleanupDeadline &&
+				(state.inFlightSessionRequests > 0 || (await cookieToken()) !== '')
+			) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			await new Promise((r) => setTimeout(r, 50));
+			while (Date.now() < cleanupDeadline && state.inFlightSessionRequests > 0) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.equal(
+				(await context.cookies(origin)).some((cookie) => cookie.name === 'sb_session'),
+				false,
+				'Conditional DELETE fallback must clear the late stale cookie when no newer sign-in occurred'
+			);
+			assert.equal(
+				await pageB.evaluate(
+					async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
+				),
+				401,
+				'Server session must be unauthenticated after no-Web-Locks delayed-POST logout'
+			);
+		} finally {
+			delayedLogoutPost.release();
 		}
-		assert.equal(
-			await cookieToken(),
-			newAccessToken,
-			'A delayed old POST must not leave logout or a compensating DELETE to erase the newer sign-in'
-		);
-		assert.equal(
-			state.sessionRequests.filter((entry) => entry.method === 'DELETE').length,
-			1,
-			'Only the explicit logout should delete the cookie after the newer sign-in'
-		);
-		assert.equal(
-			await pageB.evaluate(
-				async () => (await fetch('/api/profile', { credentials: 'same-origin' })).status
-			),
-			200,
-			'Newly signed-in session should remain authenticated after the delayed response'
-		);
 	});
 });

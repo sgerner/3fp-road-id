@@ -1298,4 +1298,50 @@ test('createSessionCookieCoordinator serializes delayed POSTs with logout DELETE
 	]);
 	replacementTabA.close();
 	replacementTabB.close();
+
+	// 5. Without BroadcastChannel, conditional DELETE fallback never clears a newer session cookie.
+	const conditionalOnlyTabA = createSessionCookieCoordinator({
+		locks: null,
+		BroadcastChannelImpl: null,
+		windowObj: fakeWindow
+	});
+	const conditionalOnlyGate = createDeferred();
+	noLocksCookieJar = null;
+	noLocksRequests.length = 0;
+	const conditionalOnlyPost = conditionalOnlyTabA.sync(
+		{ access_token: 'tok-cross-tab' },
+		async (_url, options = {}) => {
+			const method = options.method || 'GET';
+			const body = options.body ? JSON.parse(String(options.body)) : {};
+			noLocksRequests.push({ label: 'tabA', method, body });
+			if (method === 'POST') {
+				await conditionalOnlyGate.promise;
+				// Suppose Tab B logged out and signed in with 'tok-newer-cookie' before conditional DELETE runs
+				noLocksCookieJar = 'tok-newer-cookie';
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			if (!body.only_if_access_token || noLocksCookieJar === body.only_if_access_token) {
+				noLocksCookieJar = null;
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		},
+		true
+	);
+	await new Promise((r) => setImmediate(r));
+	conditionalOnlyTabA.beginSignOut('tok-cross-tab', {
+		broadcast: false,
+		revokeStoredTokens: false
+	});
+	conditionalOnlyGate.resolve(undefined);
+	const conditionalOnlyRes = await conditionalOnlyPost;
+	assert.deepEqual(conditionalOnlyRes, { ok: false, outcome: 'skipped', status: 200 });
+	assert.deepEqual(noLocksRequests.find((request) => request.method === 'DELETE')?.body, {
+		only_if_access_token: 'tok-cross-tab'
+	});
+	assert.equal(
+		noLocksCookieJar,
+		'tok-newer-cookie',
+		'Conditional DELETE fallback must leave a newer session cookie intact'
+	);
+	conditionalOnlyTabA.close();
 });
