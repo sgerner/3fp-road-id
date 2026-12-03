@@ -1,13 +1,19 @@
 import { json } from '@sveltejs/kit';
 import { requireGroupSiteManager } from '#lib/server/groupSiteAuth';
-import { createDomainPaymentIntentForGroup } from '#lib/server/groupSiteDomains';
+import {
+	createDomainPaymentIntentForGroup,
+	resolveDomainRouteErrorStatus
+} from '#lib/server/groupSiteDomains';
+import { readJsonBody } from '#lib/server/security';
 import { getStripePublishableKey } from '#lib/server/stripe';
 
 export async function POST({ cookies, params, request, url }) {
 	const auth = await requireGroupSiteManager({ cookies, groupSlug: params.slug || '' });
 	if (!auth.ok) return json({ error: auth.error }, { status: auth.status });
 
-	const payload = await request.json().catch(() => ({}));
+	const bodyResult = await readJsonBody(request, { maxBytes: 64 * 1024 });
+	if (!bodyResult.ok) return json({ error: bodyResult.error }, { status: bodyResult.status });
+	const payload = bodyResult.value && typeof bodyResult.value === 'object' ? bodyResult.value : {};
 	try {
 		const result = await createDomainPaymentIntentForGroup({
 			serviceSupabase: auth.serviceSupabase,
@@ -28,12 +34,13 @@ export async function POST({ cookies, params, request, url }) {
 			paymentIntentId: result.paymentIntentId,
 			connectedAccountId: result.connectedAccountId,
 			returnUrl: result.returnUrl,
-			publishableKey: getStripePublishableKey()
+			publishableKey: getStripePublishableKey(),
+			order: result.order || null
 		});
 	} catch (error) {
 		return json(
 			{ error: error?.message || 'Unable to create domain payment intent.' },
-			{ status: 500 }
+			{ status: resolveDomainRouteErrorStatus(error, 500) }
 		);
 	}
 }

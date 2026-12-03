@@ -80,11 +80,18 @@ function evaluateMerchWebhookRetry(
 	return { retry: false, error: null };
 }
 
-async function safelyFinalizeSession(sessionId, fetchImpl) {
+async function safelyFinalizeSession(
+	sessionId,
+	fetchImpl,
+	isDomainContext = false,
+	stripeEventAccountId = null
+) {
 	let donationResult = null;
 	let merchResult = null;
 	let merchError = null;
 	let domainResult = null;
+	/** @type {any} */
+	let domainError = null;
 	try {
 		donationResult = await finalizeDonationBySessionId(sessionId, fetchImpl);
 	} catch (error) {
@@ -102,10 +109,14 @@ async function safelyFinalizeSession(sessionId, fetchImpl) {
 			domainResult = await finalizeDomainOrderByCheckoutSessionId({
 				serviceSupabase,
 				sessionId,
+				stripeEventAccountId,
 				fetch: fetchImpl
 			});
+		} else if (isDomainContext) {
+			domainError = new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
 		}
 	} catch (error) {
+		domainError = error;
 		console.error('Domain order finalize webhook error', error);
 	}
 	return {
@@ -113,7 +124,8 @@ async function safelyFinalizeSession(sessionId, fetchImpl) {
 		merchMatched: merchResult?.ok === true || merchResult?.matched === true,
 		merchResult,
 		merchError,
-		domainMatched: domainResult?.matched === true
+		domainMatched: domainResult?.matched === true,
+		domainError
 	};
 }
 
@@ -122,12 +134,20 @@ async function safelyFinalizeSession(sessionId, fetchImpl) {
  * @param {typeof globalThis.fetch} [fetchImpl]
  * @param {any} [eventObject]
  */
-async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, eventObject = null) {
+async function safelyFinalizePaymentIntent(
+	paymentIntentId,
+	fetchImpl,
+	eventObject = null,
+	isDomainContext = false,
+	stripeEventAccountId = null
+) {
 	let donationMatched = false;
 	let merchMatched = false;
 	let merchResult = null;
 	let merchError = null;
 	let domainMatched = false;
+	/** @type {any} */
+	let domainError = null;
 	try {
 		const donationResult = await finalizeDonationByPaymentIntentId(paymentIntentId, fetchImpl);
 		donationMatched = donationResult?.ok === true;
@@ -135,8 +155,15 @@ async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, eventObje
 		console.error('Donation finalize payment intent webhook error', error);
 	}
 	try {
+		const metadataContext = String(eventObject?.metadata?.context || '')
+			.trim()
+			.toLowerCase();
+		const fallbackOrderId =
+			metadataContext === 'merch_order' || !metadataContext
+				? eventObject?.metadata?.order_id || ''
+				: '';
 		merchResult = await finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetchImpl, {
-			fallbackOrderId: eventObject?.metadata?.order_id || ''
+			fallbackOrderId
 		});
 		merchMatched = merchResult?.ok === true || merchResult?.matched === true;
 	} catch (error) {
@@ -149,14 +176,18 @@ async function safelyFinalizePaymentIntent(paymentIntentId, fetchImpl, eventObje
 			const domainResult = await finalizeDomainOrderByPaymentIntentId({
 				serviceSupabase,
 				paymentIntentId,
+				stripeEventAccountId,
 				fetch: fetchImpl
 			});
 			domainMatched = domainResult?.matched === true;
+		} else if (isDomainContext) {
+			domainError = new Error('SUPABASE_SERVICE_ROLE_KEY is not configured.');
 		}
 	} catch (error) {
+		domainError = error;
 		console.error('Domain finalize payment intent webhook error', error);
 	}
-	return { donationMatched, merchMatched, merchResult, merchError, domainMatched };
+	return { donationMatched, merchMatched, merchResult, merchError, domainMatched, domainError };
 }
 
 export const POST = async (requestEvent) => {
@@ -234,8 +265,17 @@ export const POST = async (requestEvent) => {
 			const sessionObj = event?.data?.object;
 			const sessionId = sessionObj?.id;
 			if (sessionId) {
-				const isMerchContext = sessionObj?.metadata?.context === 'merch_order';
-				const matchResult = await safelyFinalizeSession(sessionId, fetch);
+				const metadataContext = String(sessionObj?.metadata?.context || '')
+					.trim()
+					.toLowerCase();
+				const isMerchContext = metadataContext === 'merch_order';
+				const isDomainSession = metadataContext === 'group_site_domain_order';
+				const matchResult = await safelyFinalizeSession(
+					sessionId,
+					fetch,
+					isDomainSession,
+					event?.account || null
+				);
 				let membershipMatched = false;
 				try {
 					const membershipResult = await handleMembershipStripeEvent(event, fetch);
@@ -288,6 +328,14 @@ export const POST = async (requestEvent) => {
 				}
 
 				if (
+					matchResult.domainError &&
+					(isDomainSession ||
+						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
+				) {
+					throw matchResult.domainError;
+				}
+
+				if (
 					!matchResult.donationMatched &&
 					!matchResult.merchMatched &&
 					!matchResult.domainMatched &&
@@ -316,11 +364,17 @@ export const POST = async (requestEvent) => {
 			const paymentIntentObj = event?.data?.object;
 			const paymentIntentId = paymentIntentObj?.id;
 			if (paymentIntentId) {
-				const isMerchContext = paymentIntentObj?.metadata?.context === 'merch_order';
+				const metadataContext = String(paymentIntentObj?.metadata?.context || '')
+					.trim()
+					.toLowerCase();
+				const isMerchContext = metadataContext === 'merch_order';
+				const isDomainIntent = metadataContext === 'group_site_domain_order';
 				const matchResult = await safelyFinalizePaymentIntent(
 					paymentIntentId,
 					fetch,
-					paymentIntentObj
+					paymentIntentObj,
+					isDomainIntent,
+					event?.account || null
 				);
 				let membershipMatched = false;
 				try {
@@ -374,6 +428,14 @@ export const POST = async (requestEvent) => {
 				}
 
 				if (
+					matchResult.domainError &&
+					(isDomainIntent ||
+						(!matchResult.donationMatched && !matchResult.merchMatched && !membershipMatched))
+				) {
+					throw matchResult.domainError;
+				}
+
+				if (
 					!matchResult.donationMatched &&
 					!matchResult.merchMatched &&
 					!matchResult.domainMatched &&
@@ -389,19 +451,26 @@ export const POST = async (requestEvent) => {
 
 		if (merchRefundEventTypes.has(event.type)) {
 			const dataObject = event?.data?.object;
+			const refundMetadata = dataObject?.metadata || {};
+			const refundMetadataContext = String(refundMetadata.context || '')
+				.trim()
+				.toLowerCase();
+			const isDomainRefundContext = refundMetadataContext.startsWith('group_site_domain_order');
 			const isMerchContext =
-				dataObject?.metadata?.context === 'merch_order' ||
-				Boolean(dataObject?.metadata?.merch_refund_id) ||
-				Boolean(dataObject?.metadata?.order_id);
+				refundMetadataContext === 'merch_order' ||
+				Boolean(refundMetadata.merch_refund_id) ||
+				(Boolean(refundMetadata.order_id) && !isDomainRefundContext);
 			let refundResult = null;
 			let refundError = null;
-			try {
-				refundResult = await reconcileMerchStripeRefundEvent(event, {
-					fetchImpl: fetch
-				});
-			} catch (err) {
-				refundError = err;
-				console.error('Merch refund webhook error', err);
+			if (!isDomainRefundContext) {
+				try {
+					refundResult = await reconcileMerchStripeRefundEvent(event, {
+						fetchImpl: fetch
+					});
+				} catch (err) {
+					refundError = err;
+					console.error('Merch refund webhook error', err);
+				}
 			}
 			if (Number(/** @type {any} */ (refundError)?.status) === 503) {
 				return json(

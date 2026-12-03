@@ -16,6 +16,11 @@ import { invalidateGroupSnapshotCache } from '#lib/server/groupSnapshots';
 import { resolveOwnerInviteTtlMinutes } from '#lib/server/groupOwnerInvites';
 import { getGroupStripeBillingGuard } from '#lib/server/groupStripeConnection.js';
 import {
+	listGroupSiteDomainOrders,
+	listGroupSiteDomains,
+	reconcileDomainPaymentReturn
+} from '#lib/server/groupSiteDomains';
+import {
 	managedSponsorLogoObjectPaths,
 	publishGroupPresence,
 	removeStorageObjects,
@@ -113,12 +118,21 @@ async function publishPresenceChanges({ params, request, cookies }) {
 	throw redirect(303, result.redirectTo);
 }
 
-export const load = async ({ parent, url, cookies }) => {
+export const load = async ({ parent, url, cookies, fetch }) => {
 	const parentData = await parent();
 	const group = parentData.group;
 	const { accessToken, user } = await resolveVerifiedSession(cookies);
 	const supabase = createRequestSupabaseClient(accessToken);
-	const privateSupabase = createServiceSupabaseClient() || supabase;
+	const canManageGroup = Boolean(parentData.is_owner || parentData.is_admin);
+	const serviceSupabase = canManageGroup ? createServiceSupabaseClient() : null;
+	const privateSupabase = serviceSupabase || supabase;
+
+	const domainReturn = await reconcileDomainPaymentReturn({
+		serviceSupabase,
+		group,
+		searchParams: url.searchParams,
+		fetch
+	});
 
 	const [
 		profileResponse,
@@ -135,6 +149,8 @@ export const load = async ({ parent, url, cookies }) => {
 		membershipBillingGuard,
 		storedSiteConfig,
 		groupsResponse,
+		siteDomains,
+		siteDomainOrders,
 		pendingOwnerInvitesResponse
 	] = await Promise.all([
 		user?.id
@@ -168,12 +184,13 @@ export const load = async ({ parent, url, cookies }) => {
 			.select('id,slug,name,city,state_region')
 			.order('name', { ascending: true })
 			.limit(500),
+		serviceSupabase ? listGroupSiteDomains(serviceSupabase, group.id).catch(() => []) : [],
+		serviceSupabase ? listGroupSiteDomainOrders(serviceSupabase, group.id, 20).catch(() => []) : [],
 		(async () => {
 			try {
-				const svc = createServiceSupabaseClient();
-				if (!svc) return { data: [] };
+				if (!serviceSupabase) return { data: [] };
 				const nowIso = new Date().toISOString();
-				return await svc
+				return await serviceSupabase
 					.from('group_owner_invites')
 					.select('id,invited_email,issued_at,expires_at,renewal_expires_at')
 					.eq('group_id', group.id)
@@ -214,8 +231,7 @@ export const load = async ({ parent, url, cookies }) => {
 	const liveUrl = buildMicrositeUrl(micrositeSlug, url);
 	const directoryUrl = `${url.origin}/groups/${encodeURIComponent(group.slug)}`;
 
-	const hasDomainReturn =
-		url.searchParams.has('domain_checkout') || url.searchParams.has('domain_payment');
+	const hasDomainReturn = Boolean(domainReturn?.openPurchase);
 	const initialView = normalizePresenceStudioView(
 		url.searchParams.get('view'),
 		hasDomainReturn ? 'address' : 'profile'
@@ -223,6 +239,9 @@ export const load = async ({ parent, url, cookies }) => {
 
 	return {
 		group,
+		siteDomains,
+		siteDomainOrders,
+		domainReturn,
 		group_types: groupTypes,
 		audience_focuses: audienceFocusesResponse?.data ?? [],
 		riding_disciplines: ridingDisciplinesResponse?.data ?? [],

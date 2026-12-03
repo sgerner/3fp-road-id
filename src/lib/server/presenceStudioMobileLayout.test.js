@@ -843,7 +843,7 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			assert.equal(item.btnFitsRow, true, `Expected Select button visible for ${item.domain}`);
 		}
 
-		// Select the 67-character .community domain and verify checkout header, inputs, and bottom Pay button
+		// Select the 67-character .community domain and verify checkout header, inputs, and bottom Continue to payment button
 		await page.locator('.domain-result button').first().click();
 		await page.locator('.domain-checkout-panel').waitFor({ state: 'visible' });
 		await assertNoHorizontalOverflow('address (67-char domain checkout)');
@@ -854,16 +854,16 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 			const fieldsGrid = document.querySelector('.domain-checkout-fields');
 			const inputs = [...document.querySelectorAll('.domain-checkout-fields input')];
 			const bar = document.querySelector('[data-testid="presence-publish-bar"]');
-			const payButton = [...document.querySelectorAll('.domain-checkout-panel button')].find((b) =>
-				(b.textContent || '').includes('Pay ')
+			const continueButton = [...document.querySelectorAll('.domain-checkout-panel button')].find(
+				(b) => (b.textContent || '').includes('Continue to payment')
 			);
-			if (!checkout || !domainLabel || !fieldsGrid || !bar || !payButton) {
+			if (!checkout || !domainLabel || !fieldsGrid || !bar || !continueButton) {
 				throw new Error('Missing expected domain checkout elements');
 			}
 			window.scrollTo(0, document.documentElement.scrollHeight);
 			const checkoutRect = checkout.getBoundingClientRect();
 			const domainRect = domainLabel.getBoundingClientRect();
-			const payRect = payButton.getBoundingClientRect();
+			const continueRect = continueButton.getBoundingClientRect();
 			const barRect = bar.getBoundingClientRect();
 
 			return {
@@ -875,8 +875,8 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 					return r.left >= checkoutRect.left - 0.5 && r.right <= checkoutRect.right + 0.5;
 				}),
 				domainFitsCheckout: domainRect.right <= checkoutRect.right + 0.5,
-				payFitsCheckout: payRect.right <= checkoutRect.right + 0.5,
-				payAboveBar: payRect.bottom <= barRect.top
+				continueFitsCheckout: continueRect.right <= checkoutRect.right + 0.5,
+				continueAboveBar: continueRect.bottom <= barRect.top
 			};
 		});
 
@@ -885,9 +885,11 @@ test('Playwright 375x667 verifies zero horizontal clipping, domain quotes/checko
 		assert.equal(checkoutMobile.inputCount, 10);
 		assert.equal(checkoutMobile.allInputsFit, true);
 		assert.equal(checkoutMobile.domainFitsCheckout, true);
-		assert.equal(checkoutMobile.payFitsCheckout, true);
-		assert.equal(checkoutMobile.payAboveBar, true);
-		await page.locator('.domain-checkout-panel button', { hasText: /Pay / }).click({ trial: true });
+		assert.equal(checkoutMobile.continueFitsCheckout, true);
+		assert.equal(checkoutMobile.continueAboveBar, true);
+		await page
+			.locator('.domain-checkout-panel button', { hasText: /Continue to payment/ })
+			.click({ trial: true });
 
 		// Verify 900px+ desktop breakpoint preserves 2-column grids in DomainPurchasePanel and shows publish helper line
 		await page.setViewportSize({ width: 960, height: 800 });
