@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
 import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
+import { GET as getHealth } from '../../routes/api/health/+server.js';
 import {
 	enforceRateLimit,
 	fetchPublicHttp,
@@ -11,6 +12,7 @@ import {
 	isTrustedProxyIp,
 	normalizeIpAddress,
 	readFormData,
+	readResponseBuffer,
 	resolveClientAddress,
 	verifyVercelWebhookRequest
 } from './security.js';
@@ -61,6 +63,46 @@ test('bounded form reader preserves multipart fields and rejects oversized bodie
 	);
 	assert.equal(oversized.ok, false);
 	assert.equal(oversized.status, 413);
+});
+
+test('readResponseBuffer returns null on non-OK responses unless allowErrorBody is enabled', async () => {
+	const payload = JSON.stringify({ error: { message: 'Upstream partner error' } });
+	const blockedByDefault = await readResponseBuffer(
+		new Response(payload, { status: 400, headers: { 'Content-Type': 'application/json' } }),
+		1024
+	);
+	assert.equal(blockedByDefault, null);
+	const allowedErrorBody = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		1024,
+		{ allowErrorBody: true }
+	);
+	assert.equal(allowedErrorBody?.toString('utf8'), payload);
+	const allowedLegacyErrorResponses = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		1024,
+		{ allowErrorResponses: true }
+	);
+	assert.equal(allowedLegacyErrorResponses?.toString('utf8'), payload);
+	const oversizedErrorBody = await readResponseBuffer(
+		new Response(payload, { status: 502, headers: { 'Content-Type': 'application/json' } }),
+		8,
+		{ allowErrorBody: true }
+	);
+	assert.equal(oversizedErrorBody, null);
+});
+
+test('health endpoint returns non-cacheable service identity for localhost and public origins', async () => {
+	for (const healthUrl of ['http://127.0.0.1:3000/api/health', 'https://3fp.org/api/health']) {
+		const response = await getHealth(/** @type {any} */ ({ url: new URL(healthUrl) }));
+		assert.equal(response.status, 200);
+		assert.equal(response.headers.get('cache-control'), 'no-store');
+		assert.match(response.headers.get('content-type') || '', /^application\/json/i);
+		const body = await response.json();
+		assert.equal(body.ok, true);
+		assert.equal(body.service, '3fp-road-id');
+		assert.equal(body.origin, new URL(healthUrl).origin);
+	}
 });
 
 test('13 distinct visitor IPs behind one private proxy socket pass a 12-request limit while a 13th request from one IP returns HTTP 429', async () => {

@@ -18,11 +18,19 @@ export const POST = async (event) => {
 
 	try {
 		const result = await updateMerchPaymentIntent({
+			requestUrl: event.url,
 			paymentIntentId: payload?.paymentIntentId,
 			clientSecret: payload?.clientSecret,
+			checkoutAttemptKey: payload?.checkoutAttemptKey || '',
 			items: payload?.items ?? [],
 			manualFulfillmentMethodId: payload?.manualFulfillmentMethodId || null,
 			printfulShippingOptionId: payload?.printfulShippingOptionId || null,
+			acceptFallbackShipping: payload?.acceptFallbackShipping === true,
+			acceptedFallbackAmountCents: payload?.acceptedFallbackAmountCents ?? null,
+			quoteToken: payload?.quoteToken || '',
+			expectedQuoteVersion: payload?.expectedQuoteVersion || '',
+			expectedTotalCents: payload?.expectedTotalCents ?? null,
+			expectedCurrency: payload?.expectedCurrency || 'usd',
 			donationAmount: payload?.donationAmount || 0,
 			customer: {
 				email: payload?.customer?.email || '',
@@ -34,15 +42,40 @@ export const POST = async (event) => {
 		});
 
 		if (!result?.ok) {
+			const status = result?.status === 502 ? 503 : result?.status || 400;
 			return json(
-				{ error: result?.error || 'Unable to update payment intent.' },
-				{ status: result?.status || 400 }
+				{
+					ok: false,
+					code: result?.code || (status === 503 ? 'service_unavailable' : 'payment_update_error'),
+					retryable: result?.retryable ?? status === 503,
+					error: result?.error || 'Unable to update payment intent.',
+					quote: result?.quote || null
+				},
+				{ status }
 			);
 		}
 
-		return json({ ok: true, amountCents: result.amountCents });
+		return json({
+			ok: true,
+			paymentIntentId: result.paymentIntentId,
+			clientSecret: result.clientSecret,
+			amountCents: result.amountCents,
+			currency: result.currency || 'usd',
+			quoteVersion: result.quoteVersion,
+			quoteExpiresAt: result.quoteExpiresAt,
+			quoteToken: result.quoteToken || null,
+			returnUrl: result.returnUrl || null
+		});
 	} catch (error) {
 		console.error('Merch payment intent update error', error);
-		return json({ error: 'Unable to update payment intent.' }, { status: 500 });
+		return json(
+			{
+				ok: false,
+				code: 'service_unavailable',
+				retryable: true,
+				error: 'Unable to update payment intent.'
+			},
+			{ status: 503 }
+		);
 	}
 };

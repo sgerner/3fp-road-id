@@ -1,5 +1,6 @@
 import { getPublicMerchCatalog } from '#lib/server/merch';
 import { resolveVerifiedSession } from '#lib/server/session';
+import { resolveStripePublishableKey } from '#lib/server/stripe';
 
 export const load = async ({ cookies, url }) => {
 	let catalog = null;
@@ -10,6 +11,7 @@ export const load = async ({ cookies, url }) => {
 		loadError = error?.message || 'Failed to load checkout settings.';
 	}
 
+	const canCheckout = catalog?.canCheckout === true;
 	const { user } = await resolveVerifiedSession(cookies);
 	return {
 		loadError,
@@ -17,7 +19,11 @@ export const load = async ({ cookies, url }) => {
 		store: catalog?.store ?? null,
 		taxSettings: catalog?.taxSettings ?? { mode: 'none', flat_rate_bps: 0, notes: '' },
 		fulfillmentMethods: catalog?.fulfillmentMethods ?? [],
-		canCheckout: catalog?.canCheckout === true,
+		canCheckout,
+		publishableKey: canCheckout ? resolveStripePublishableKey() : '',
+		connectedAccountId: canCheckout
+			? String(catalog?.stripeAccount?.stripe_account_id || '').trim()
+			: '',
 		user: user
 			? {
 					id: user.id,

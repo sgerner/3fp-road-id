@@ -32,6 +32,7 @@ export interface SendEmailRequestBody {
 export interface SendEmailResponse {
 	message: string;
 	messageId?: string;
+	replayed?: boolean;
 	alreadyDelivered?: boolean;
 	code?: string;
 	requestId?: string | null;
@@ -47,6 +48,7 @@ type FetchLike = typeof fetch;
 type SendEmailOptions = {
 	fetch?: FetchLike;
 	internalSecret?: string;
+	idempotencyKey?: string;
 };
 
 function resolveFetch(fetchImpl?: FetchLike): FetchLike {
@@ -57,13 +59,14 @@ function resolveFetch(fetchImpl?: FetchLike): FetchLike {
 
 export async function sendEmail(
 	requestBody: SendEmailRequestBody,
-	{ fetch: fetchImpl, internalSecret }: SendEmailOptions = {}
+	{ fetch: fetchImpl, internalSecret, idempotencyKey }: SendEmailOptions = {}
 ) {
 	const fetchFn = resolveFetch(fetchImpl);
 	const headers: Record<string, string> = {
 		'Content-Type': 'application/json'
 	};
 	if (internalSecret) headers['x-internal-email-secret'] = internalSecret;
+	if (idempotencyKey?.trim()) headers['Idempotency-Key'] = idempotencyKey.trim();
 
 	const response = await fetchFn('/api/v1/email', {
 		method: 'POST',
