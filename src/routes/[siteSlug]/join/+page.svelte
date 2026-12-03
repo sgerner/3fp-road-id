@@ -21,6 +21,7 @@
 	const config = $derived(site.siteConfig);
 	const isTbagSite = $derived(config?.site_variant === 'tbag');
 	const tiers = $derived(Array.isArray(site.membershipTiers) ? site.membershipTiers : []);
+	const isPrivateMembership = $derived(site?.membershipProgram?.access_mode === 'private_request');
 	const policyHtml = $derived.by(() => {
 		const markdown = String(site?.membershipProgram?.policy_markdown || '').trim();
 		return markdown ? renderMarkdown(markdown) : '';
@@ -342,7 +343,11 @@
 				</div>
 				<div>
 					<p class="join-kicker">Membership</p>
-					<h2 class="join-heading" id="join-membership-heading">Join {config.site_title}</h2>
+					<h2 class="join-heading" id="join-membership-heading">
+						{isPrivateMembership
+							? `Apply to join ${config.site_title}`
+							: `Join ${config.site_title}`}
+					</h2>
 				</div>
 			</div>
 
@@ -411,12 +416,15 @@
 
 			{#if selectedTierId}
 				{@const selectedTier = tiers.find((t) => t.id === selectedTierId)}
+				{@const isOneTimeTier = selectedTier?.billing_type === 'one_time'}
 				{@const hasAnnual =
-					selectedTier?.annual_amount_cents > 0 || selectedTier?.allow_custom_amount}
+					!isOneTimeTier &&
+					(selectedTier?.annual_amount_cents > 0 || selectedTier?.allow_custom_amount)}
 				{@const hasMonthly =
-					selectedTier?.monthly_amount_cents > 0 ||
-					selectedTier?.amount_cents > 0 ||
-					selectedTier?.allow_custom_amount}
+					!isOneTimeTier &&
+					(selectedTier?.monthly_amount_cents > 0 ||
+						selectedTier?.amount_cents > 0 ||
+						selectedTier?.allow_custom_amount)}
 
 				<form method="GET" action={`/groups/${group.slug}/membership`} class="join-action-form">
 					<input type="hidden" name="tier" value={selectedTierId} />
@@ -424,7 +432,7 @@
 						<input type="hidden" name="interval" value={selectedInterval} />
 					{/if}
 					<button type="submit" class="join-primary-btn">
-						<span>Continue to membership</span>
+						<span>{isPrivateMembership ? 'Request membership' : 'Continue to membership'}</span>
 						<IconArrowRight class="h-4 w-4 shrink-0" />
 					</button>
 					<p class="join-footnote">Completes securely on 3 Feet Please.</p>

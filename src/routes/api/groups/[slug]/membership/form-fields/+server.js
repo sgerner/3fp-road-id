@@ -7,6 +7,8 @@ import {
 	deleteMembershipFormField
 } from '#lib/server/memberships';
 
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
+
 function resolveFieldId(url, payload = {}) {
 	return payload?.id || payload?.field_id || url.searchParams.get('id') || null;
 }
@@ -37,7 +39,10 @@ export async function PUT({ params, cookies, request, url }) {
 	const payload = await request.json().catch(() => ({}));
 	const fieldId = resolveFieldId(url, payload);
 	if (!fieldId) {
-		return json({ error: 'Field id is required.' }, { status: 400 });
+		return json(
+			{ error: 'Field id is required.' },
+			{ status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 	const result = await updateMembershipFormField({
 		cookies,
@@ -52,7 +57,10 @@ export async function DELETE({ params, cookies, request, url }) {
 	const payload = await request.json().catch(() => ({}));
 	const fieldId = resolveFieldId(url, payload);
 	if (!fieldId) {
-		return json({ error: 'Field id is required.' }, { status: 400 });
+		return json(
+			{ error: 'Field id is required.' },
+			{ status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 	const result = await deleteMembershipFormField({
 		cookies,

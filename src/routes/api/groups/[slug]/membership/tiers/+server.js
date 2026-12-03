@@ -7,6 +7,8 @@ import {
 	deleteMembershipTier
 } from '#lib/server/memberships';
 
+const PRIVATE_NO_STORE_HEADERS = { 'cache-control': 'private, no-store' };
+
 function resolveTierId(url, payload = {}) {
 	return payload?.id || payload?.tier_id || url.searchParams.get('id') || null;
 }
@@ -37,7 +39,10 @@ export async function PUT({ params, cookies, request, url }) {
 	const payload = await request.json().catch(() => ({}));
 	const tierId = resolveTierId(url, payload);
 	if (!tierId) {
-		return json({ error: 'Tier id is required.' }, { status: 400 });
+		return json(
+			{ error: 'Tier id is required.' },
+			{ status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 	const result = await updateMembershipTier({
 		cookies,
@@ -52,7 +57,10 @@ export async function DELETE({ params, cookies, request, url }) {
 	const payload = await request.json().catch(() => ({}));
 	const tierId = resolveTierId(url, payload);
 	if (!tierId) {
-		return json({ error: 'Tier id is required.' }, { status: 400 });
+		return json(
+			{ error: 'Tier id is required.' },
+			{ status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+		);
 	}
 	const result = await deleteMembershipTier({
 		cookies,
