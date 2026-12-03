@@ -9,8 +9,8 @@ const MAX_RESULT_ROWS = 500;
 const MAX_OFFSET = 10_000;
 const MAX_SELECT_LENGTH = 4_000;
 const MAX_FILTER_LENGTH = 2_000;
-const WRITE_PROTECTED_TABLES = new Set(['group_members']);
-const INSERT_PROTECTED_TABLES = new Set(['group_members', 'groups']);
+const WRITE_PROTECTED_TABLES = new Set(['group_members', 'group_owner_invites']);
+const INSERT_PROTECTED_TABLES = new Set(['group_members', 'group_owner_invites', 'groups']);
 const RESERVED_QUERY_PARAMETERS = new Set([
 	'and',
 	'columns',
