@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { forwardedAddress } from '@sveltejs/adapter-server/runtime';
 import { GET as getLocationRegion } from '../../routes/api/location/region/+server.js';
+
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const verifyFarinIngressScript = join(repoRoot, 'ops/farin/verify-farin-ingress.sh');
 
 /**
  * @param {{
@@ -243,5 +252,150 @@ test('GET /api/location/region ignores spoofed CF headers and spoofed leftmost X
 		} else {
 			process.env.XFF_DEPTH = previousDepth;
 		}
+	}
+});
+
+test('verify-farin-ingress.sh validates container env, dual-host edge attribution, direct-origin spoof rejection, and rate-limit pinning', async () => {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'verify-farin-ingress-test-'));
+	const binDir = join(tempRoot, 'bin');
+	mkdirSync(binDir, { recursive: true });
+	writeFileSync(
+		join(binDir, 'docker'),
+		`#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "\${1:-}" == 'inspect' ]]; then
+	if [[ "\${MOCK_MISSING_XFF_DEPTH:-0}" == '1' ]]; then
+		printf 'ADDRESS_HEADER=x-forwarded-for\\n'
+	else
+		printf 'ADDRESS_HEADER=x-forwarded-for\\nXFF_DEPTH=2\\n'
+	fi
+	exit 0
+fi
+if [[ "\${1:-}" == 'exec' ]]; then
+	exit 0
+fi
+exit 1
+`,
+		{ mode: 0o755 }
+	);
+
+	let acceptDirectSpoof = false;
+	let createIntentCount = 0;
+	const server = http.createServer((req, res) => {
+		req.resume();
+		res.setHeader('permissions-policy', 'camera=(), geolocation=(), microphone=()');
+		res.setHeader('cache-control', 'no-store');
+		res.setHeader('content-type', 'application/json');
+		if (req.url === '/api/health') {
+			res.statusCode = 200;
+			res.end(JSON.stringify({ ok: true }));
+			return;
+		}
+		if (req.url === '/api/location/region') {
+			const xff = String(req.headers['x-forwarded-for'] || '');
+			const isDirectProbe = xff.includes('172.70.42.10') && xff.includes('203.0.113.13');
+			res.statusCode = 200;
+			if (isDirectProbe && acceptDirectSpoof) {
+				res.end(JSON.stringify({ stateCode: 'ZZ', source: 'request_header' }));
+				return;
+			}
+			if (isDirectProbe) {
+				res.end(JSON.stringify({ stateCode: 'OR', source: 'ip_lookup' }));
+				return;
+			}
+			res.end(JSON.stringify({ stateCode: 'AZ', source: 'request_header' }));
+			return;
+		}
+		if (req.method === 'POST' && req.url === '/api/donations/create-payment-intent') {
+			createIntentCount += 1;
+			if (createIntentCount > 12) {
+				res.statusCode = 429;
+				res.setHeader('retry-after', '600');
+				res.end(JSON.stringify({ error: 'Too many requests.' }));
+				return;
+			}
+			res.statusCode = 400;
+			res.end(JSON.stringify({ error: 'Invalid request payload.' }));
+			return;
+		}
+		res.statusCode = 404;
+		res.end(JSON.stringify({ error: 'Not found' }));
+	});
+
+	await new Promise((resolveListen, rejectListen) => {
+		server.once('error', rejectListen);
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+
+	/**
+	 * @param {string[]} args
+	 * @param {Record<string, string>} [extraEnv]
+	 * @returns {Promise<{ code: number | null, stdout: string, stderr: string }>}
+	 */
+	const runIngressScript = (args, extraEnv = {}) =>
+		new Promise((resolveRun, rejectRun) => {
+			const child = spawn('bash', [verifyFarinIngressScript, ...args], {
+				env: {
+					...process.env,
+					PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+					...extraEnv
+				},
+				stdio: ['ignore', 'pipe', 'pipe']
+			});
+			let stdout = '';
+			let stderr = '';
+			child.stdout.setEncoding('utf8');
+			child.stderr.setEncoding('utf8');
+			child.stdout.on('data', (chunk) => {
+				stdout += chunk;
+			});
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk;
+			});
+			child.once('error', rejectRun);
+			child.once('exit', (code) => resolveRun({ code, stdout, stderr }));
+		});
+
+	try {
+		const addr = server.address();
+		assert.ok(addr && typeof addr === 'object');
+		const port = addr.port;
+		const localTarget = `http://127.0.0.1:${port}`;
+
+		const passRun = await runIngressScript([
+			localTarget,
+			'--origin-ip',
+			'127.0.0.1',
+			'--check-container',
+			'3fp-web',
+			'--verify-rate-limit',
+			'--skip-header-matrix'
+		]);
+		assert.equal(passRun.code, 0, passRun.stderr);
+		assert.match(passRun.stdout, /\[PASS\] container-probe/);
+		assert.match(passRun.stdout, /\[PASS\] edge-region/);
+		assert.match(passRun.stdout, /\[PASS\] direct-bypass/);
+		assert.match(passRun.stdout, /\[PASS\] rate-limit/);
+
+		// Regression detection when direct origin accepts spoofed headers or container misses XFF_DEPTH=2
+		acceptDirectSpoof = true;
+		const failRun = await runIngressScript(
+			[
+				localTarget,
+				'--origin-ip',
+				'127.0.0.1',
+				'--check-container',
+				'3fp-web',
+				'--skip-header-matrix'
+			],
+			{ MOCK_MISSING_XFF_DEPTH: '1' }
+		);
+		assert.equal(failRun.code, 1);
+		assert.match(failRun.stderr, /missing XFF_DEPTH=2/);
+		assert.match(failRun.stderr, /direct origin bypass trusted spoofed headers/);
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		rmSync(tempRoot, { recursive: true, force: true });
 	}
 });

@@ -56,6 +56,7 @@ The Caddy route is in `Caddyfile.fragment`. **Header ownership (consolidated acr
 docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy validate --config /etc/caddy/Caddyfile
 docker compose -f /root/wazi2/ops/compose.yaml exec caddy caddy reload --config /etc/caddy/Caddyfile
 ops/farin/verify-host-headers.sh https://3fp.org https://www.3fp.org
+ops/farin/verify-farin-ingress.sh https://3fp.org https://www.3fp.org --origin-ip 45.142.194.24 --check-container 3fp-web --verify-rate-limit
 ```
 
 Caddy obtains and renews a public certificate with the Cloudflare DNS-01 challenge, so the records can stay proxied.
@@ -95,7 +96,7 @@ sudo /opt/3fp-farin-release/ops/farin/install-deployer.sh --refresh-script
 Verify workflow, proxy/header coordination, and deployment script changes locally with:
 
 ```sh
-bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-host-headers.sh
+bash -n ops/farin/deploy-release.sh ops/farin/install-deployer.sh ops/farin/test-deployer.sh ops/farin/verify-farin-ingress.sh ops/farin/verify-host-headers.sh
 npm run check:farin
 npm run test:farin
 DEPLOY_TARGET=node npm run build && npm run test:node-server
