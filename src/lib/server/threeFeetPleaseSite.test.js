@@ -200,7 +200,7 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 		const parsed = new URL(law.sourceUrl);
 		assert.equal(parsed.protocol, 'https:', `${law.stateCode} uses https`);
 		assert.equal(
-			/findlaw\.com|justia\.com|cornell\.edu|leg\.state\.fl\.us|Codified_Laws\/2055018|\/nav_date\.do\b/i.test(
+			/findlaw\.com|justia\.com|cornell\.edu|leg\.state\.fl\.us\/statutes\/|Codified_Laws\/2055018|\/nav_date\.do\b/.test(
 				law.sourceUrl
 			),
 			false,
@@ -361,10 +361,66 @@ test('Colorado C.R.S. § 42-4-1003(1)(b) and 51-jurisdiction primary-source/link
 	);
 	assert.match(massachusetts.summary, /adhering to the roadway speed limit/i);
 
+	/**
+	 * Evaluates whether a Florida § 316.083 entry places the same-lane 3-foot rule and
+	 * wait-behind alternative in subsection (2), the bicycle-lane 3-foot rule in subsection (3)
+	 * without extending the wait-behind clause, and the separated-bicycle-lane exception in subsection (4).
+	 *
+	 * @param {Record<string, any>} entry
+	 */
+	function evaluateFloridaEntry(entry) {
+		const summary = String(entry.summary ?? '');
+		const sentences = summary.split(/(?<=\.)\s+/);
+		const sameLaneClause = sentences.find((s) => /same travel lane/i.test(s)) || '';
+		const bikeLaneClause =
+			sentences.find((s) => /occupying a bicycle lane/i.test(s) && !/same travel lane/i.test(s)) ||
+			'';
+		return {
+			usesCurrentLegislatureSource:
+				entry.sourceUrl ===
+				'https://www.leg.state.fl.us/Statutes/index.cfm?App_mode=Display_Statute&URL=0300-0399/0316/Sections/0316.083.html',
+			placesSameLaneAndWaitBehindInSubsection2:
+				/occupying the same travel lane/i.test(sameLaneClause) &&
+				/not less than (?:three|3) feet/i.test(sameLaneClause) &&
+				/remain at a safe distance behind/i.test(sameLaneClause) &&
+				/316\.083\(2\)/.test(sameLaneClause) &&
+				!/316\.083\(1\)/.test(summary),
+			placesBicycleLaneInSubsection3WithoutWaitBehind:
+				/occupying a bicycle lane/i.test(bikeLaneClause) &&
+				/not less than (?:three|3) feet/i.test(bikeLaneClause) &&
+				!/remain at a safe distance behind/i.test(bikeLaneClause) &&
+				/316\.083\(3\)/.test(bikeLaneClause),
+			placesSeparatedBikeLaneExceptionInSubsection4:
+				/separated bicycle lane/i.test(summary) &&
+				/do not apply/i.test(summary) &&
+				/316\.083\(4\)/.test(summary)
+		};
+	}
+
 	const florida = resolveLawJurisdiction('FL');
 	assert.ok(florida);
-	assert.equal(florida.sourceUrl, 'https://www.flsenate.gov/Laws/Statutes/2025/316.083');
-	assert.match(florida.summary, /non-separated bicycle lane/i);
+	assert.deepEqual(evaluateFloridaEntry(florida), {
+		usesCurrentLegislatureSource: true,
+		placesSameLaneAndWaitBehindInSubsection2: true,
+		placesBicycleLaneInSubsection3WithoutWaitBehind: true,
+		placesSeparatedBikeLaneExceptionInSubsection4: true
+	});
+
+	// Reject stale Florida summary that cited subsections (1) and (4) and extended wait-behind to both lanes
+	assert.deepEqual(
+		evaluateFloridaEntry({
+			...florida,
+			sourceUrl: 'https://www.flsenate.gov/Laws/Statutes/2025/316.083',
+			summary:
+				'Florida requires the driver of a vehicle overtaking a bicycle, other nonmotorized vehicle, or electric bicycle occupying the same travel lane or a non-separated bicycle lane to pass at a safe distance of not less than three feet, or remain at a safe distance behind until at least three feet of clearance can be provided (§ 316.083(1), (4)).'
+		}),
+		{
+			usesCurrentLegislatureSource: false,
+			placesSameLaneAndWaitBehindInSubsection2: false,
+			placesBicycleLaneInSubsection3WithoutWaitBehind: false,
+			placesSeparatedBikeLaneExceptionInSubsection4: false
+		}
+	);
 
 	const indiana = resolveLawJurisdiction('IN');
 	assert.ok(indiana);

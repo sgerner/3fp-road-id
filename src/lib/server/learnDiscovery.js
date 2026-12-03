@@ -188,20 +188,47 @@ const NON_CITY_PLACEHOLDERS = new Set([
 	'town',
 	'state',
 	'example',
-	'sample'
+	'sample',
+	'municipality',
+	'municipality name',
+	'however',
+	'therefore',
+	'moreover',
+	'furthermore',
+	'nevertheless',
+	'otherwise',
+	'instead',
+	'similarly',
+	'specifically',
+	'notably',
+	'importantly'
 ]);
 const STATISTICAL_LABEL_SUFFIX_PATTERN =
 	/\b(?:odds\s+ratios?|relative\s+risks?|risk\s+ratios?|rate\s+ratios?|hazard\s+ratios?|prevalence\s+ratios?|standard\s+deviations?|mean\s+differences?|attributable\s+risks?|absolute\s+risks?|confidence\s+intervals?|margins?\s+of\s+error)(?:\s*\([^)]{1,24}\))?[*_"'`\s]*$/i;
+const STATE_NAME_NON_SCOPE_SUFFIX =
+	'(?:\\s*,?\\s*D\\.?C\\.?|\\s+(?:Area|Street|St\\.?|Avenue|Ave\\.?|Boulevard|Blvd\\.?|Road|Rd\\.?|Drive|Dr\\.?|Lane|Ln\\.?|Way|Court|Ct\\.?|Place|Pl\\.?|Parkway|Pkwy\\.?|Highway|Hwy\\.?|Circle|Cir\\.?|Terrace|Ter\\.?|Trail|Bridge|Park|Square|Elementary|Middle\\s+School|High\\s+School|University)\\b)';
+const BODY_PUBLICATION_OR_ORG_SUFFIX =
+	'(?:\\s+[A-Z][A-Za-z0-9\x27’-]*){0,5}\\s+(?:Manual|Handbook|Toolkit|Coalition|Association|Club)\\b';
+const REFERENCE_OR_EXAMPLE_HEADING_PATTERN =
+	/^(?:examples?|practical\s+examples?|exemplary\b.*|sample\b.*|resources?|additional\s+resources?|support(?:ing)?\s+materials?|guides?\s*(?:&|and)\s*tools?|case\s+study\s+template|related\s+articles?)\s*:?\s*$/i;
+const INLINE_EXAMPLE_CALLOUT_LINE_PATTERN =
+	/^\s*(?:[-*]\s*\*\*(?:press\s+release\s+template|media\s+advisory[^*]*|op-ed\s+framework|shareable\s+graphics|before\/after\s+visualizations)\s*:?\*\*|>\s*\*\*(?:good|bad)\s+example\s*:?\*\*|\*\*example\s+post\s*:?\*\*)/i;
+const GENERAL_RESOURCE_FRAMING_PATTERN =
+	/\b(?:your|our)\s+(?:city|cities|town|towns|community|communities|neighborhood|neighborhoods|locality|localities|municipality|municipalities|state)\b|\bother\s+(?:cities|towns|communities|municipalities|states)\b|\[(?:your\s+city|city(?:\/region)?|municipality(?:\s+name)?|neighborhood(?:\s+name)?|state(?:\/district)?|location)\]/i;
 const ORDERED_US_STATE_NAMES = [...US_STATE_OPTIONS]
 	.sort((a, b) => b.name.length - a.name.length)
-	.map((option) => ({
-		code: option.code,
-		name: option.name,
-		pattern:
-			option.code === 'WA'
-				? /\bWashington\b(?!\s*,?\s*D\.?C\.?)/i
-				: new RegExp(`\\b${option.name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b`, 'i')
-	}));
+	.map((option) => {
+		const escapedName = option.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return {
+			code: option.code,
+			name: option.name,
+			headerPattern: new RegExp(`\\b${escapedName}\\b(?!${STATE_NAME_NON_SCOPE_SUFFIX})`, 'i'),
+			bodyPattern: new RegExp(
+				`\\b${escapedName}\\b(?!${STATE_NAME_NON_SCOPE_SUFFIX}|${BODY_PUBLICATION_OR_ORG_SUFFIX})`,
+				'i'
+			)
+		};
+	});
 
 const LEARN_EMBEDDING_DIM = 64;
 
@@ -417,12 +444,36 @@ function extractAudience(text) {
 	return Array.from(new Set(audience));
 }
 
-function extractLocation(text) {
-	const source = safeTrim(text);
-	if (!source) return { geo_scope: 'global', geo_city: null, geo_state: null };
+function stripMarkdownLinks(text) {
+	return String(text ?? '').replace(/!?\[[^\]]*\]\([^)\n]*\)/g, ' ');
+}
 
+function buildScopedBodyText(bodyMarkdown = '') {
+	const sections = splitByHeadings(bodyMarkdown);
+	/** @type {string[]} */
+	const keptLines = [];
+	for (const section of sections) {
+		if (REFERENCE_OR_EXAMPLE_HEADING_PATTERN.test(safeTrim(section.heading))) {
+			continue;
+		}
+		for (const line of section.lines) {
+			if (INLINE_EXAMPLE_CALLOUT_LINE_PATTERN.test(line)) continue;
+			keptLines.push(line);
+		}
+	}
+	return stripMarkdownLinks(keptLines.join('\n'));
+}
+
+/**
+ * @param {string} source
+ * @returns {Array<{ city: string, state: string }>}
+ */
+function findValidCityStateMatches(source) {
+	/** @type {Array<{ city: string, state: string }>} */
+	const matches = [];
+	if (!source) return matches;
 	for (const cityStateMatch of source.matchAll(
-		/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Z]{2})(?!\s+\d(?![0-9]{4}\b))\b/g
+		/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Z]{2})(?!\s+\d(?![0-9]{4}\b))(?!\s+systems?\b)\b/g
 	)) {
 		const candidateCity = cityStateMatch[1].trim();
 		const candidateState = cityStateMatch[2];
@@ -439,48 +490,204 @@ function extractLocation(text) {
 		) {
 			continue;
 		}
+		matches.push({ city: candidateCity, state: candidateState });
+	}
+	return matches;
+}
+
+/**
+ * @param {string} source
+ * @param {{ isHeader?: boolean }} [options]
+ * @returns {string[]}
+ */
+function findValidStateNameMatches(source, { isHeader = false } = {}) {
+	/** @type {string[]} */
+	const codes = [];
+	if (!source) return codes;
+	for (const stateEntry of ORDERED_US_STATE_NAMES) {
+		const pattern = isHeader ? stateEntry.headerPattern : stateEntry.bodyPattern;
+		if (pattern.test(source)) {
+			codes.push(stateEntry.code);
+		}
+	}
+	return codes;
+}
+
+/**
+ * @param {string} rawLineValue
+ * @returns {{ geo_scope: 'city' | 'state', geo_city: string | null, geo_state: string } | null}
+ */
+function parseExplicitLocationValue(rawLineValue) {
+	const cleaned = stripMarkdownLinks(rawLineValue)
+		.replace(/[*_`~]/g, '')
+		.trim();
+	if (!cleaned || /^[[(]/.test(cleaned)) return null;
+	if (/\b(?:city|state|province|country|location|tbd|your\s+city|municipality)\b/i.test(cleaned)) {
+		return null;
+	}
+	const cityCodeMatches = findValidCityStateMatches(cleaned);
+	if (cityCodeMatches.length > 0) {
 		return {
 			geo_scope: 'city',
-			geo_city: candidateCity,
-			geo_state: candidateState
+			geo_city: cityCodeMatches[0].city,
+			geo_state: cityCodeMatches[0].state
+		};
+	}
+	const cityStateNameMatch = cleaned.match(
+		/^([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*,\s*([A-Za-z .]+?)\s*$/
+	);
+	if (cityStateNameMatch) {
+		const candidateCity = cityStateNameMatch[1].trim();
+		const statePart = cityStateNameMatch[2].trim();
+		if (!NON_CITY_PLACEHOLDERS.has(candidateCity.toLowerCase())) {
+			const matchedState = ORDERED_US_STATE_NAMES.find((entry) =>
+				new RegExp(`^${entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i').test(statePart)
+			);
+			if (matchedState) {
+				return {
+					geo_scope: 'city',
+					geo_city: candidateCity,
+					geo_state: matchedState.code
+				};
+			}
+		}
+	}
+	const stateCodes = findValidStateNameMatches(cleaned, { isHeader: true });
+	if (stateCodes.length === 1) {
+		return {
+			geo_scope: 'state',
+			geo_city: null,
+			geo_state: stateCodes[0]
+		};
+	}
+	return null;
+}
+
+/**
+ * @param {string} bodyMarkdown
+ * @returns {{ geo_scope: 'city' | 'state', geo_city: string | null, geo_state: string } | null}
+ */
+function extractExplicitBodyLocationHeader(bodyMarkdown) {
+	for (const line of String(bodyMarkdown ?? '').split(/\r?\n/)) {
+		const match = line.match(/^\s*(?:[-*]\s*)?(?:\*\*|__)?location(?:\*\*|__)?\s*:\s*(.+)$/i);
+		if (!match) continue;
+		const parsed = parseExplicitLocationValue(match[1]);
+		if (parsed) return parsed;
+	}
+	return null;
+}
+
+/**
+ * @param {string} text
+ * @param {string} city
+ */
+function textMentionsPlaceName(text, city) {
+	if (!text || !city) return false;
+	const escaped = city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`\\b${escaped}\\b`, 'i').test(text);
+}
+
+/**
+ * @param {{
+ *   locationHint?: string,
+ *   title?: string,
+ *   summary?: string,
+ *   bodyMarkdown?: string
+ * }} [input]
+ * @returns {{ geo_scope: string, geo_city: string | null, geo_state: string | null }}
+ */
+function extractLocation({ locationHint = '', title = '', summary = '', bodyMarkdown = '' } = {}) {
+	const fullRaw = [locationHint, title, summary, bodyMarkdown]
+		.map(safeTrim)
+		.filter(Boolean)
+		.join(' ');
+	if (!fullRaw) return { geo_scope: 'global', geo_city: null, geo_state: null };
+
+	// 1a. Explicit locationHint or structured "Location: ..." metadata line
+	if (safeTrim(locationHint)) {
+		const hintParsed = parseExplicitLocationValue(locationHint);
+		if (hintParsed) return hintParsed;
+	}
+	const explicitBodyLocation = extractExplicitBodyLocationHeader(bodyMarkdown);
+	if (explicitBodyLocation) {
+		return explicitBodyLocation;
+	}
+
+	const headerText = stripMarkdownLinks(`${safeTrim(title)} ${safeTrim(summary)}`).trim();
+	const scopedBodyText = buildScopedBodyText(bodyMarkdown);
+	const bodyCityStateMatches = findValidCityStateMatches(scopedBodyText);
+
+	// 1b. Direct header (title / summary) scope evidence
+	const headerCityStateMatches = findValidCityStateMatches(headerText);
+	if (headerCityStateMatches.length > 0) {
+		return {
+			geo_scope: 'city',
+			geo_city: headerCityStateMatches[0].city,
+			geo_state: headerCityStateMatches[0].state
 		};
 	}
 
-	for (const commaStateMatch of source.matchAll(/,\s*([A-Z]{2})(?!\s+\d(?![0-9]{4}\b))\b/g)) {
-		const candidateState = commaStateMatch[1];
-		if (!VALID_US_STATE_CODES.has(candidateState)) continue;
-		// Avoid statistical abbreviations like "Odds Ratio, OR," or "Standard Deviation, SD,"
-		const prefix = source.slice(
-			Math.max(0, (commaStateMatch.index ?? 0) - 40),
-			commaStateMatch.index ?? 0
-		);
-		if (STATISTICAL_LABEL_SUFFIX_PATTERN.test(prefix)) continue;
-		const trailingCapitalized = prefix.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\s*$/);
-		if (trailingCapitalized && NON_CITY_PLACEHOLDERS.has(trailingCapitalized[1].toLowerCase())) {
-			continue;
+	const headerStateCodes = findValidStateNameMatches(headerText, { isHeader: true });
+	if (headerStateCodes.length > 0) {
+		const primaryState = headerStateCodes[0];
+		const matchingBodyCity = bodyCityStateMatches.find((item) => item.state === primaryState);
+		if (matchingBodyCity) {
+			return {
+				geo_scope: 'city',
+				geo_city: matchingBodyCity.city,
+				geo_state: matchingBodyCity.state
+			};
 		}
 		return {
 			geo_scope: 'state',
 			geo_city: null,
-			geo_state: candidateState
+			geo_state: primaryState
 		};
 	}
 
-	for (const stateEntry of ORDERED_US_STATE_NAMES) {
-		if (stateEntry.pattern.test(source)) {
+	// 1c. Body City, ST corroborated by the same city name in title or summary
+	for (const match of bodyCityStateMatches) {
+		if (textMentionsPlaceName(headerText, match.city)) {
 			return {
-				geo_scope: 'state',
-				geo_city: null,
-				geo_state: stateEntry.code
+				geo_scope: 'city',
+				geo_city: match.city,
+				geo_state: match.state
 			};
 		}
 	}
 
-	if (/\b(local|neighborhood|community|tempe|phoenix|mesa|tucson|scottsdale)\b/i.test(source)) {
+	// 2. Scoped single-state body evidence (excluded when article uses general-resource framing or cites multiple states)
+	const bodyStateCodes = findValidStateNameMatches(scopedBodyText, { isHeader: false });
+	const distinctBodyStates = new Set([
+		...bodyCityStateMatches.map((item) => item.state),
+		...bodyStateCodes
+	]);
+	const hasGeneralResourceFraming = GENERAL_RESOURCE_FRAMING_PATTERN.test(
+		`${safeTrim(title)}\n${safeTrim(summary)}\n${safeTrim(bodyMarkdown)}`
+	);
+
+	if (distinctBodyStates.size === 1 && !hasGeneralResourceFraming) {
+		if (bodyCityStateMatches.length > 0) {
+			return {
+				geo_scope: 'city',
+				geo_city: bodyCityStateMatches[0].city,
+				geo_state: bodyCityStateMatches[0].state
+			};
+		}
+		if (bodyStateCodes.length > 0) {
+			return {
+				geo_scope: 'state',
+				geo_city: null,
+				geo_state: bodyStateCodes[0]
+			};
+		}
+	}
+
+	if (/\b(local|neighborhood|community|tempe|phoenix|mesa|tucson|scottsdale)\b/i.test(fullRaw)) {
 		return { geo_scope: 'metro', geo_city: null, geo_state: null };
 	}
 
-	if (/\b(usa|united states|national|federal)\b/i.test(source)) {
+	if (/\b(usa|united states|national|federal)\b/i.test(fullRaw)) {
 		return { geo_scope: 'national', geo_city: null, geo_state: null };
 	}
 
@@ -515,8 +722,12 @@ export function inferLearnArticleSearchSignals({
 	locationHint = ''
 }) {
 	const contextText = [title, summary, categoryName, subcategoryName, bodyMarkdown].join('\n');
-	const combinedLocationText = [locationHint, title, summary, bodyMarkdown].join(' ');
-	const location = extractLocation(combinedLocationText);
+	const location = extractLocation({
+		locationHint,
+		title,
+		summary,
+		bodyMarkdown
+	});
 	const tags = safeUnique(
 		[
 			...extractTopTerms(`${title} ${summary}`, 6),

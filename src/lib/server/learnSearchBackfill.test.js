@@ -274,3 +274,59 @@ test('inferLearnArticleSearchSignals ignores title-cased and lowercase statistic
 	assert.equal(mixedSignals.geo_city, 'Portland');
 	assert.equal(mixedSignals.geo_state, 'OR');
 });
+
+test('inferLearnArticleSearchSignals requires state-scope evidence and rejects general resources citing Washington Street or Missouri Livable Streets Advocacy Manual while preserving mixed-context Portland metadata', () => {
+	const powerOfStories = inferLearnArticleSearchSignals({
+		title: 'The Power of Stories',
+		summary: 'Using the Power of Local Stories to Spark Meaningful Change',
+		bodyMarkdown: [
+			'# Introduction',
+			'This guide provides practical strategies for using local stories in our city.',
+			'# 4. Engage Traditional Media to Spread the Message',
+			'- **Press release template:** "Family Demands Answers After Preventable Cycling Death on Washington Street" rather than "Cyclist Dies in Accident."'
+		].join('\n'),
+		categoryName: 'Outreach'
+	});
+	assert.equal(powerOfStories.geo_state, null);
+	assert.equal(powerOfStories.geo_city, null);
+	assert.equal(powerOfStories.geo_scope, 'metro');
+
+	const completeStreetsHub = inferLearnArticleSearchSignals({
+		title: 'Complete Streets Hub',
+		summary:
+			'Complete Streets policies ensure roadways are designed for everyone in your neighborhood.',
+		bodyMarkdown: [
+			"# Resident's Guide to Safer, Accessible Neighborhoods",
+			'Assess your town or city using the audit template.',
+			'# Guides & Tools',
+			'> Check out the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/wp-content/uploads/2021/01/fa762-website-ready-advocacy-manual-3_4.pdf) for even more resources.',
+			'# Resources',
+			'- [Missouri Complete Streets](https://www.mocompletestreets.com/)'
+		].join('\n'),
+		categoryName: 'Policies'
+	});
+	assert.equal(completeStreetsHub.geo_state, null);
+	assert.equal(completeStreetsHub.geo_city, null);
+	assert.equal(completeStreetsHub.geo_scope, 'metro');
+
+	const unlinkedManualInGeneralGuide = inferLearnArticleSearchSignals({
+		title: 'Livable Streets Policy Guide',
+		summary: 'How to pass a Complete Streets ordinance in your community.',
+		bodyMarkdown:
+			'# Guide\n\nCheck out the Missouri Livable Streets Advocacy Manual for sample worksheets for your city.',
+		categoryName: 'Policies'
+	});
+	assert.equal(unlinkedManualInGeneralGuide.geo_state, null);
+	assert.equal(unlinkedManualInGeneralGuide.geo_city, null);
+
+	const mixedPortlandWithStreetAndManual = inferLearnArticleSearchSignals({
+		title: 'Portland Protected Intersection Study',
+		summary: 'Odds Ratio, OR, was 0.64 after curb reconstruction.',
+		bodyMarkdown:
+			'# Field Study\n\nCounts at SE Washington Street in Portland, OR 97204 cited methods from the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/manual.pdf).',
+		categoryName: 'Education'
+	});
+	assert.equal(mixedPortlandWithStreetAndManual.geo_scope, 'city');
+	assert.equal(mixedPortlandWithStreetAndManual.geo_city, 'Portland');
+	assert.equal(mixedPortlandWithStreetAndManual.geo_state, 'OR');
+});

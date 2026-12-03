@@ -519,6 +519,20 @@ test(
 						'Odds Ratio, OR, was 1.3 with Standard Deviation, SD.',
 						'No geographic state or city was studied in this statistical review.',
 						null, 'city', 'Odds Ratio', 'OR', 'safety'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'The Power of Stories', 'the-power-of-stories',
+						'Using the Power of Local Stories to Spark Meaningful Change',
+						E'# 4. Engage Traditional Media\n\n- **Press release template:** "Family Demands Answers After Preventable Cycling Death on Washington Street"\n\nBuild support in our city.',
+						'outreach/storytelling.md', 'state', null, 'OR', 'policy'
+					),
+					(
+						'${adminUser}', '${adminUser}',
+						'Complete Streets Hub', 'complete-streets-hub',
+						null,
+						E'Make sure your neighborhood is safe.\n\n# Guides & Tools\n\n> Check out the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/manual.pdf) for even more resources.',
+						'policies/complete-streets.md', 'state', null, 'OR', 'policy'
 					);
 
 				${migrationSql}
@@ -536,6 +550,7 @@ test(
 			assert.equal(
 				afterFirstRun,
 				[
+					'complete-streets-hub:policy:metro:-:-',
 					'crash-response:safety:metro:-:-',
 					'event-marketing-guide:guide:city:Tempe:AZ',
 					'ghost-bikes:safety:metro:-:-',
@@ -544,16 +559,17 @@ test(
 					'portland-commuter-passing-study:safety:state:-:OR',
 					'portland-greenway-cohort-evaluation:safety:city:Portland:OR',
 					'safer-cycling-better-messages:safety:global:-:-',
-					'sarahs-law:policy:global:-:-'
+					'sarahs-law:policy:global:-:-',
+					'the-power-of-stories:policy:metro:-:-'
 				].join('\n')
 			);
 
-			// Backup snapshot table captured the 7 modified rows and excluded the 2 untouched genuine Oregon rows
+			// Backup snapshot table captured the 9 modified rows and excluded the 2 untouched genuine Oregon rows
 			const backupCount = runSync(
 				testDbUrl,
 				`select count(*) from public.learn_articles_metadata_backup_20261128;`
 			);
-			assert.equal(backupCount, '7');
+			assert.equal(backupCount, '9');
 
 			// Re-running migration is 100% idempotent and preserves original backup snapshot timestamps
 			runSync(testDbUrl, migrationSql);
@@ -561,7 +577,7 @@ test(
 				testDbUrl,
 				`select count(*) from public.learn_articles_metadata_backup_20261128 where updated_at = '2026-10-01T12:00:00Z'::timestamptz;`
 			);
-			assert.equal(backupCountAfterRerun, '7');
+			assert.equal(backupCountAfterRerun, '9');
 
 			// Forward-recovery check: if an earlier whole-row-exclusion run backed up portland-commuter-passing-study
 			// with OR and wiped geo_state to null, re-running idempotently restores valid Oregon metadata

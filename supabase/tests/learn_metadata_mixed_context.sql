@@ -131,6 +131,56 @@ begin
 			'Leading bicycle intervals in Portland, OR reduced turning conflicts.',
 			'test-mixed-geo', 'Test Mixed Geo', 'education/signal-study.md', true,
 			'city', 'However', 'OR', 'safety'
+		),
+		-- 9. General resource mentioning "Washington Street" in an example headline (replacing stale OR tag -> must clear to null, never WA)
+		(
+			v_author, v_author,
+			'The Power of Stories',
+			'the-power-of-stories',
+			'Using the Power of Local Stories to Spark Meaningful Change',
+			E'# 4. Engage Traditional Media\n\n- **Press release template:** "Family Demands Answers After Preventable Cycling Death on Washington Street" rather than "Cyclist Dies in Accident."\n\nRobert is the fifth cyclist killed on arterial roads without bike lanes in our city this year.',
+			'test-mixed-geo', 'Test Mixed Geo', 'outreach/storytelling.md', true,
+			'state', null, 'OR', 'policy'
+		),
+		-- 10. General resource with stale WA tag mentioning "Washington Street" -> must clear stale WA to null
+		(
+			v_author, v_author,
+			'Storytelling Media Guide',
+			'test-stale-wa-washington-street',
+			'Reframing crash coverage in your community',
+			'Example headline: "Neighbors Demand Action After Crash on Washington Street" in your city.',
+			'test-mixed-geo', 'Test Mixed Geo', null, true,
+			'state', null, 'WA', 'guide'
+		),
+		-- 11. General resource linking to "Missouri Livable Streets Advocacy Manual" (replacing stale OR tag -> must clear to null, never MO)
+		(
+			v_author, v_author,
+			'Complete Streets Hub',
+			'complete-streets-hub',
+			null,
+			E'# Resident''s Guide to Safer, Accessible Neighborhoods\n\nThink of it as making sure your neighborhood is safe.\n\n# Guides & Tools\n\n> Check out the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/wp-content/uploads/2021/01/fa762-website-ready-advocacy-manual-3_4.pdf) for even more resources.\n\n# Resources\n\n- [Missouri Complete Streets](https://www.mocompletestreets.com/)',
+			'test-mixed-geo', 'Test Mixed Geo', 'policies/complete-streets.md', true,
+			'state', null, 'OR', 'policy'
+		),
+		-- 12. General resource with stale MO tag citing Missouri manual in plain text -> must clear stale MO to null
+		(
+			v_author, v_author,
+			'Livable Streets Policy Guide',
+			'test-stale-mo-manual-reference',
+			'How to pass Complete Streets in your town or city.',
+			'Check out the Missouri Livable Streets Advocacy Manual for sample worksheets for your community.',
+			'test-mixed-geo', 'Test Mixed Geo', null, true,
+			'state', null, 'MO', 'policy'
+		),
+		-- 13. Mixed-context Portland study that ALSO mentions Washington Street and links to Missouri manual -> preserves genuine Oregon metadata
+		(
+			v_author, v_author,
+			'Portland Protected Intersection Study',
+			'test-mixed-portland-with-washington-street-and-manual',
+			'Odds Ratio, OR, was 0.64 after curb reconstruction.',
+			'Counts at SE Washington Street in Portland, OR cited methods from the [Missouri Livable Streets Advocacy Manual](https://www.mocompletestreets.com/manual.pdf).',
+			'test-mixed-geo', 'Test Mixed Geo', null, true,
+			'city', 'Odds Ratio', 'OR', 'safety'
 		);
 end $$;
 
@@ -198,6 +248,36 @@ begin
 	from public.learn_articles where slug = 'test-mixed-however-ratio-and-portland-or';
 	if r.geo_scope <> 'city' or r.geo_city <> 'Portland' or r.geo_state <> 'OR' then
 		raise exception 'Expected test-mixed-however-ratio-and-portland-or to repair to (city, Portland, OR), got (%)', r;
+	end if;
+
+	select geo_scope, geo_city, geo_state into r
+	from public.learn_articles where slug = 'the-power-of-stories';
+	if r.geo_scope <> 'metro' or r.geo_city is not null or r.geo_state is not null then
+		raise exception 'Expected the-power-of-stories to clear to (metro, null, null) instead of WA, got (%)', r;
+	end if;
+
+	select geo_scope, geo_city, geo_state into r
+	from public.learn_articles where slug = 'test-stale-wa-washington-street';
+	if r.geo_scope <> 'metro' or r.geo_city is not null or r.geo_state is not null then
+		raise exception 'Expected test-stale-wa-washington-street to clear stale WA to (metro, null, null), got (%)', r;
+	end if;
+
+	select geo_scope, geo_city, geo_state into r
+	from public.learn_articles where slug = 'complete-streets-hub';
+	if r.geo_scope <> 'metro' or r.geo_city is not null or r.geo_state is not null then
+		raise exception 'Expected complete-streets-hub to clear to (metro, null, null) instead of MO, got (%)', r;
+	end if;
+
+	select geo_scope, geo_city, geo_state into r
+	from public.learn_articles where slug = 'test-stale-mo-manual-reference';
+	if r.geo_scope <> 'metro' or r.geo_city is not null or r.geo_state is not null then
+		raise exception 'Expected test-stale-mo-manual-reference to clear stale MO to (metro, null, null), got (%)', r;
+	end if;
+
+	select geo_scope, geo_city, geo_state into r
+	from public.learn_articles where slug = 'test-mixed-portland-with-washington-street-and-manual';
+	if r.geo_scope <> 'city' or r.geo_city <> 'Portland' or r.geo_state <> 'OR' then
+		raise exception 'Expected test-mixed-portland-with-washington-street-and-manual to preserve (city, Portland, OR), got (%)', r;
 	end if;
 end $$;
 

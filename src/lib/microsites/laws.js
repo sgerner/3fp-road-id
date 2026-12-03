@@ -141,9 +141,10 @@ const RAW_THREE_FEET_LAWS = [
 		distance: '3 feet',
 		statute: 'Florida Statutes § 316.083',
 		summary:
-			'Florida requires the driver of a vehicle overtaking a bicycle, other nonmotorized vehicle, or electric bicycle occupying the same travel lane or a non-separated bicycle lane to pass at a safe distance of not less than three feet, or remain at a safe distance behind until at least three feet of clearance can be provided (§ 316.083(1), (4)).',
+			'When overtaking a bicycle, other nonmotorized vehicle, or electric bicycle occupying the same travel lane, Florida requires the driver to pass at a safe distance of not less than three feet or, if that movement cannot be safely accomplished, remain at a safe distance behind until able to safely pass with at least three feet of clearance and safely clear the overtaken rider (§ 316.083(2)). When overtaking one occupying a bicycle lane, the driver must pass at a safe distance of not less than three feet between the vehicle and the bicycle, other nonmotorized vehicle, or electric bicycle (§ 316.083(3)); subsections (2) and (3) do not apply when the rider occupies a separated bicycle lane (§ 316.083(4)).',
 		sourceLabel: 'Florida Statutes § 316.083',
-		sourceUrl: 'https://www.flsenate.gov/Laws/Statutes/2025/316.083'
+		sourceUrl:
+			'https://www.leg.state.fl.us/Statutes/index.cfm?App_mode=Display_Statute&URL=0300-0399/0316/Sections/0316.083.html'
 	},
 	{
 		state: 'Georgia',

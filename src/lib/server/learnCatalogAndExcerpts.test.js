@@ -392,18 +392,40 @@ test('recomputed Learn metadata clears false OR/CO state tags across all 73 wiki
 			subcategoryName: doc.subcategoryName
 		});
 		byRel.set(doc.rel, signals);
-		assert.notEqual(
-			signals.geo_state,
-			'OR',
-			`Expected ${doc.rel} not to receive false OR geo_state`
-		);
-		assert.notEqual(
-			signals.geo_state,
-			'CO',
-			`Expected ${doc.rel} not to receive false CO geo_state`
-		);
+		if (doc.rel === 'stories/tbag-winter-games.md') {
+			assert.equal(signals.geo_scope, 'city');
+			assert.equal(signals.geo_city, 'Tempe');
+			assert.equal(signals.geo_state, 'AZ');
+		} else {
+			assert.equal(
+				signals.geo_state,
+				null,
+				`Expected general wiki resource ${doc.rel} not to receive false geo_state (${signals.geo_state})`
+			);
+			assert.equal(
+				signals.geo_city,
+				null,
+				`Expected general wiki resource ${doc.rel} not to receive false geo_city (${signals.geo_city})`
+			);
+		}
 	}
 
+	assert.deepEqual(
+		{
+			scope: byRel.get('outreach/storytelling.md')?.geo_scope,
+			city: byRel.get('outreach/storytelling.md')?.geo_city,
+			state: byRel.get('outreach/storytelling.md')?.geo_state
+		},
+		{ scope: 'metro', city: null, state: null }
+	);
+	assert.deepEqual(
+		{
+			scope: byRel.get('policies/complete-streets.md')?.geo_scope,
+			city: byRel.get('policies/complete-streets.md')?.geo_city,
+			state: byRel.get('policies/complete-streets.md')?.geo_state
+		},
+		{ scope: 'metro', city: null, state: null }
+	);
 	assert.equal(byRel.get('community/marketing-guide.md')?.content_type, 'guide');
 	assert.equal(byRel.get('community/ghost-bikes.md')?.content_type, 'safety');
 	assert.equal(byRel.get('policies/sarahs-law.md')?.content_type, 'policy');
