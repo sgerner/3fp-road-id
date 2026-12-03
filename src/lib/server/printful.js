@@ -9,7 +9,12 @@ const PRINTFUL_STATE_TTL_MS = 10 * 60 * 1000;
 const PRINTFUL_REQUEST_TIMEOUT_MS = 30_000;
 const PRINTFUL_SYNC_REQUEST_TIMEOUT_MS = 90_000;
 const PRINTFUL_SYNC_REQUEST_ATTEMPTS = 2;
-const DEFAULT_PRINTFUL_OAUTH_SCOPES = ['orders', 'sync_products/read', 'product_templates/read'];
+export const DEFAULT_PRINTFUL_OAUTH_SCOPES = [
+	'orders',
+	'sync_products/read',
+	'product_templates/read',
+	'shipping_rates'
+];
 
 function cleanText(value, maxLength = 0) {
 	if (value === null || value === undefined) return '';
@@ -118,18 +123,34 @@ function resolveNextHref(payload) {
 	return href;
 }
 
-function resolveErrorMessage(payload, status) {
-	if (typeof payload?.error?.message === 'string' && payload.error.message) {
-		return payload.error.message;
+export function resolvePrintfulErrorMessage(payload, status) {
+	if (typeof payload?.error?.message === 'string' && payload.error.message.trim()) {
+		return payload.error.message.trim();
 	}
-	if (typeof payload?.message === 'string' && payload.message) return payload.message;
-	if (typeof payload?.error === 'string' && payload.error) return payload.error;
-	if (typeof payload?.result === 'string' && payload.result) return payload.result;
+	if (typeof payload?.error_description === 'string' && payload.error_description.trim()) {
+		return payload.error_description.trim();
+	}
+	if (typeof payload?.detail === 'string' && payload.detail.trim()) {
+		return payload.detail.trim();
+	}
+	if (typeof payload?.message === 'string' && payload.message.trim()) {
+		return payload.message.trim();
+	}
+	if (typeof payload?.error === 'string' && payload.error.trim()) {
+		return payload.error.trim();
+	}
+	if (typeof payload?.result === 'string' && payload.result.trim()) {
+		return payload.result.trim();
+	}
 	if (Array.isArray(payload?.errors) && payload.errors.length) {
-		return payload.errors
+		const joined = payload.errors
 			.map((entry) => entry?.message || entry?.detail || JSON.stringify(entry))
 			.filter(Boolean)
 			.join('; ');
+		if (joined) return joined;
+	}
+	if (typeof payload?.title === 'string' && payload.title.trim()) {
+		return `${payload.title.trim()} (${status})`;
 	}
 	return `Printful API request failed (${status})`;
 }
@@ -175,19 +196,40 @@ async function sendPrintfulTokenRequest(params) {
 	body.set('client_id', clientId);
 	body.set('client_secret', clientSecret);
 
-	const response = await fetch(`${PRINTFUL_OAUTH_BASE_URL}/oauth/token`, {
-		method: 'POST',
-		redirect: 'error',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/x-www-form-urlencoded'
-		},
-		body: body.toString(),
-		signal: AbortSignal.timeout(PRINTFUL_REQUEST_TIMEOUT_MS)
-	});
+	let response;
+	try {
+		response = await fetch(`${PRINTFUL_OAUTH_BASE_URL}/oauth/token`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/x-www-form-urlencoded'
+			},
+			body: body.toString(),
+			signal: AbortSignal.timeout(PRINTFUL_REQUEST_TIMEOUT_MS)
+		});
+	} catch (error) {
+		if (isTimeoutLikeError(error)) {
+			const timeoutError = /** @type {Error & { status?: number, code?: string }} */ (
+				new Error('Printful request timed out. Please retry.')
+			);
+			timeoutError.status = 504;
+			timeoutError.code = 'timeout';
+			throw timeoutError;
+		}
+		throw error;
+	}
 
 	let payload = {};
-	const rawBuffer = await readResponseBuffer(response, 256 * 1024);
+	const rawBuffer = await readResponseBuffer(response, 256 * 1024, { allowErrorBody: true });
+	if (response.ok && response.status !== 204 && rawBuffer === null) {
+		const streamError = /** @type {Error & { status?: number, code?: string }} */ (
+			new Error('Printful response timed out. Please retry.')
+		);
+		streamError.status = 504;
+		streamError.code = 'timeout';
+		throw streamError;
+	}
 	const raw = rawBuffer ? rawBuffer.toString('utf8') : '';
 	if (raw) {
 		try {
@@ -198,7 +240,12 @@ async function sendPrintfulTokenRequest(params) {
 	}
 
 	if (!response.ok) {
-		throw new Error(resolveErrorMessage(payload, response.status));
+		const error = /** @type {Error & { status?: number, payload?: any }} */ (
+			new Error(resolvePrintfulErrorMessage(payload, response.status))
+		);
+		error.status = response.status;
+		error.payload = payload;
+		throw error;
 	}
 
 	return normalizeTokenSet(payload);
@@ -353,7 +400,17 @@ export async function sendPrintfulRequest({
 
 			let payload = {};
 			if (response.status !== 204) {
-				const rawBuffer = await readResponseBuffer(response, 8 * 1024 * 1024);
+				const rawBuffer = await readResponseBuffer(response, 8 * 1024 * 1024, {
+					allowErrorBody: true
+				});
+				if (response.ok && rawBuffer === null) {
+					const streamError = /** @type {Error & { status?: number, code?: string }} */ (
+						new Error('Printful response timed out. Please retry.')
+					);
+					streamError.status = 504;
+					streamError.code = 'timeout';
+					throw streamError;
+				}
 				const raw = rawBuffer ? rawBuffer.toString('utf8') : '';
 				if (raw) {
 					try {
@@ -375,7 +432,12 @@ export async function sendPrintfulRequest({
 		} catch (error) {
 			if (attempt >= attempts) {
 				if (isTimeoutLikeError(error)) {
-					throw new Error('Printful request timed out. Please retry sync.');
+					const timeoutError = /** @type {Error & { status?: number, code?: string }} */ (
+						new Error('Printful request timed out. Please retry.')
+					);
+					timeoutError.status = 504;
+					timeoutError.code = 'timeout';
+					throw timeoutError;
 				}
 				throw error;
 			}
@@ -417,7 +479,12 @@ export async function printfulFetchV2(
 		maxAttempts
 	});
 	if (!result.ok) {
-		throw new Error(resolveErrorMessage(result.payload, result.status));
+		const error = /** @type {Error & { status?: number, payload?: any }} */ (
+			new Error(resolvePrintfulErrorMessage(result.payload, result.status))
+		);
+		error.status = result.status;
+		error.payload = result.payload;
+		throw error;
 	}
 	return result.payload;
 }

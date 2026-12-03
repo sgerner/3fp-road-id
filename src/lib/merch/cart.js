@@ -1,6 +1,53 @@
 import { writable } from 'svelte/store';
 
 const STORAGE_KEY = '3fp_merch_cart_main';
+export const CHECKOUT_ATTEMPT_STORAGE_KEY = '3fp_merch_checkout_attempt_main';
+
+function generateRandomAttemptKey() {
+	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+		return `attempt_${crypto.randomUUID()}`;
+	}
+	if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+		const bytes = new Uint8Array(16);
+		crypto.getRandomValues(bytes);
+		const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+		return `attempt_${hex}`;
+	}
+	return `attempt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Returns the durable non-PII checkout attempt key for the active browser tab,
+ * generating and storing one in `sessionStorage` if none exists.
+ */
+export function getOrCreateMerchCheckoutAttemptKey() {
+	if (typeof window === 'undefined') return '';
+	try {
+		const existing = String(
+			window.sessionStorage.getItem(CHECKOUT_ATTEMPT_STORAGE_KEY) || ''
+		).trim();
+		if (/^[A-Za-z0-9._:-]{8,160}$/.test(existing)) {
+			return existing;
+		}
+		const created = generateRandomAttemptKey();
+		window.sessionStorage.setItem(CHECKOUT_ATTEMPT_STORAGE_KEY, created);
+		return created;
+	} catch {
+		return generateRandomAttemptKey();
+	}
+}
+
+/**
+ * Clears the stored checkout attempt key (for example after payment completes or cart empties).
+ */
+export function resetMerchCheckoutAttemptKey() {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY);
+	} catch {
+		// ignore storage errors
+	}
+}
 
 /**
  * @typedef {{
@@ -97,6 +144,7 @@ function createCartStore() {
 	function clear() {
 		set([]);
 		persist([]);
+		resetMerchCheckoutAttemptKey();
 	}
 
 	return { subscribe, load, add, setQuantity, remove, clear, set };

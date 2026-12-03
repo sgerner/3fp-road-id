@@ -1,48 +1,79 @@
-import {
-	finalizeMerchOrderByPaymentIntentId,
-	finalizeMerchOrderBySessionId
-} from '#lib/server/merch';
+import { authorizeAndLoadMerchConfirmation } from '#lib/server/merch';
+import { enforceRateLimit } from '#lib/server/security';
+import { resolveVerifiedSession } from '#lib/server/session';
+import { createRequestSupabaseClient } from '#lib/server/supabaseClient';
 
-function formatCurrency(cents, currency = 'usd') {
-	return new Intl.NumberFormat('en-US', {
-		style: 'currency',
-		currency: String(currency).toUpperCase()
-	}).format(Number(cents || 0) / 100);
-}
+export const load = async (event) => {
+	const { url, cookies, fetch, setHeaders } = event;
+	setHeaders({
+		'cache-control': 'private, no-store',
+		'referrer-policy': 'no-referrer'
+	});
 
-export const load = async ({ url, fetch }) => {
+	const ipLimited = enforceRateLimit(event, {
+		name: 'merch-confirmation-load',
+		limit: 20,
+		windowMs: 10 * 60 * 1000
+	});
+	if (ipLimited) {
+		return {
+			ok: false,
+			status: 429,
+			code: 'rate_limited',
+			error: 'Too many confirmation checks. Please wait a few minutes and try again.',
+			orderStatusHref: '/merch/orders'
+		};
+	}
+
 	const sessionId = (url.searchParams.get('session_id') || '').trim();
 	const paymentIntentId = (url.searchParams.get('payment_intent') || '').trim();
-	if (!sessionId && !paymentIntentId) {
-		return { ok: false, error: 'Missing payment confirmation id.' };
+	const paymentIntentClientSecret = (
+		url.searchParams.get('payment_intent_client_secret') || ''
+	).trim();
+	const token = (url.searchParams.get('token') || '').trim();
+
+	const targetKey = paymentIntentId || sessionId || (token ? token.slice(0, 28) : '');
+	if (targetKey) {
+		const targetLimited = enforceRateLimit(event, {
+			name: 'merch-confirmation-target',
+			key: targetKey,
+			limit: 15,
+			windowMs: 10 * 60 * 1000
+		});
+		if (targetLimited) {
+			return {
+				ok: false,
+				status: 429,
+				code: 'rate_limited',
+				error: 'Too many confirmation checks. Please wait a few minutes and try again.',
+				orderStatusHref: '/merch/orders'
+			};
+		}
 	}
 
-	const result = paymentIntentId
-		? await finalizeMerchOrderByPaymentIntentId(paymentIntentId, fetch)
-		: await finalizeMerchOrderBySessionId(sessionId, fetch);
-	if (!result?.ok) {
-		return { ok: false, error: result?.error || 'Unable to confirm your order.' };
+	const { accessToken, user } = await resolveVerifiedSession(cookies);
+	let isAdmin = false;
+	if (user?.id && accessToken) {
+		try {
+			const supabase = createRequestSupabaseClient(accessToken);
+			const { data: profile } = await supabase
+				.from('profiles')
+				.select('admin')
+				.eq('user_id', user.id)
+				.maybeSingle();
+			isAdmin = profile?.admin === true;
+		} catch {
+			isAdmin = false;
+		}
 	}
 
-	return {
-		ok: true,
-		paid: result.paid === true,
-		order: result.order
-			? {
-					id: result.order.id,
-					orderNumber: result.order.order_number,
-					total: formatCurrency(result.order.total_cents, result.order.currency),
-					status: result.order.status,
-					fulfillmentStatus: result.order.fulfillment_status
-				}
-			: null,
-		items: (result.orderItems ?? []).map((item) => ({
-			id: item.id,
-			productName: item.product_name,
-			variantName: item.variant_name,
-			quantity: item.quantity,
-			lineTotal: formatCurrency(item.line_total_cents, result.order?.currency || 'usd')
-		})),
-		dispatchJobs: result.dispatchJobs ?? []
-	};
+	return authorizeAndLoadMerchConfirmation({
+		paymentIntentId,
+		paymentIntentClientSecret,
+		sessionId,
+		token,
+		user,
+		isAdmin,
+		fetchImpl: fetch
+	});
 };

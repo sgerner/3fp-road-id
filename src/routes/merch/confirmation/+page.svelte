@@ -1,18 +1,22 @@
 <script>
 	import { onMount } from 'svelte';
 	import { refreshPageData } from '#lib/client/navigation';
-	import { merchCart } from '#lib/merch/cart';
+	import { merchCart, resetMerchCheckoutAttemptKey } from '#lib/merch/cart';
 
 	/** @type {Record<string, any>} */
 	let { data } = $props();
 	let refreshing = $state(false);
+	const orderStatusHref = $derived(data?.orderStatusHref || '/merch/orders');
 
 	async function checkOrderStatus() {
 		if (refreshing) return;
 		refreshing = true;
 		try {
 			await refreshPageData();
-			if (data?.ok && data?.paid) merchCart.clear();
+			if (data?.ok && data?.paid) {
+				merchCart.clear();
+				resetMerchCheckoutAttemptKey();
+			}
 		} finally {
 			refreshing = false;
 		}
@@ -21,12 +25,14 @@
 	onMount(() => {
 		if (data?.ok && data?.paid) {
 			merchCart.clear();
+			resetMerchCheckoutAttemptKey();
 		}
 	});
 </script>
 
 <svelte:head>
 	<title>Order Confirmation • 3 Feet Please Merch</title>
+	<meta name="robots" content="noindex,nofollow" />
 </svelte:head>
 
 <div class="text-surface-50 flex flex-col overflow-hidden">
@@ -39,12 +45,18 @@
 				We could not confirm your order yet
 			</h1>
 			<p class="m-0 mt-4 max-w-xl text-base font-medium">{data.error}</p>
-			<div class="mt-8">
+			<div class="mt-8 flex flex-wrap gap-3">
 				<a
 					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 					href="/merch"
 				>
 					Back to Merch
+				</a>
+				<a
+					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center border-[3px] px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
+					href="/merch/orders"
+				>
+					Look Up Order
 				</a>
 			</div>
 		</section>
@@ -72,9 +84,9 @@
 				</button>
 				<a
 					class="bg-primary-500 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-					href="/merch/orders"
+					href={orderStatusHref}
 				>
-					View Order History
+					View Order Status
 				</a>
 			</div>
 		</section>
@@ -91,16 +103,28 @@
 					Order <strong class="font-black">{data.order.orderNumber}</strong> has been paid. Total:
 					<strong class="font-black">{data.order.total}</strong>.
 				</p>
-				<p class="m-0 mt-2 text-xs font-black tracking-[0.18em] uppercase">
-					Status: {data.order.status} · Fulfillment: {data.order.fulfillmentStatus}
-				</p>
+				<div class="mt-3 flex flex-wrap items-center gap-3">
+					<span
+						class="bg-surface-950 text-primary-500 inline-flex items-center px-3 py-1 text-xs font-black tracking-[0.18em] uppercase"
+					>
+						{data.order.statusSummary?.label || 'Paid'}
+					</span>
+					{#if data.order.shippingDestination?.city || data.order.shippingDestination?.state}
+						<span class="text-xs font-black tracking-[0.16em] uppercase">
+							Destination:
+							{[data.order.shippingDestination?.city, data.order.shippingDestination?.state]
+								.filter(Boolean)
+								.join(', ')}
+						</span>
+					{/if}
+				</div>
 			{/if}
 			<div class="mt-8 flex flex-wrap gap-3">
 				<a
 					class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex items-center px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"
-					href="/merch/orders"
+					href={orderStatusHref}
 				>
-					Order History
+					Track Order Status
 				</a>
 				<a
 					class="border-surface-950 text-surface-950 hover:bg-surface-950 hover:text-primary-500 inline-flex items-center border-[3px] px-7 py-4 text-sm font-black tracking-wide uppercase transition hover:no-underline"

@@ -1,34 +1,47 @@
 <script>
+	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import IconStore from '@lucide/svelte/icons/store';
 	import IconCreditCard from '@lucide/svelte/icons/credit-card';
 	import IconReceiptText from '@lucide/svelte/icons/receipt-text';
 	import IconSettings from '@lucide/svelte/icons/settings';
+	import { merchCart } from '#lib/merch/cart';
 
 	/** @type {Record<string, any>} */
 	let { children } = $props();
 
+	onMount(() => {
+		merchCart.load();
+	});
+
 	const pathname = $derived(page.url.pathname);
 	const isAdmin = $derived(Boolean(page.data?.isAdmin));
 	const isManageRoute = $derived(pathname.startsWith('/merch/manage'));
+	const cartItems = $derived($merchCart ?? []);
+	const cartItemCount = $derived(
+		cartItems.reduce((count, line) => count + Math.max(0, Number(line?.quantity) || 0), 0)
+	);
 
-	const navItems = [
+	const navItems = $derived([
 		{
 			label: 'Store',
 			href: '/merch',
-			icon: IconStore
+			icon: IconStore,
+			disabled: false
 		},
 		{
 			label: 'Checkout',
 			href: '/merch/checkout',
-			icon: IconCreditCard
+			icon: IconCreditCard,
+			disabled: cartItemCount <= 0
 		},
 		{
 			label: 'Order History',
 			href: '/merch/orders',
-			icon: IconReceiptText
+			icon: IconReceiptText,
+			disabled: false
 		}
-	];
+	]);
 
 	function isActive(href) {
 		return pathname === href;
@@ -53,16 +66,28 @@
 			<div class="flex flex-wrap items-stretch gap-1 py-2">
 				{#each navItems as item (item.href)}
 					{@const active = isActive(item.href)}
-					<a
-						href={item.href}
-						aria-current={active ? 'page' : undefined}
-						class="inline-flex items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {active
-							? 'bg-primary-500 text-surface-950'
-							: 'text-surface-50 hover:bg-secondary-500 hover:text-surface-50'}"
-					>
-						<item.icon class="h-4 w-4 shrink-0" />
-						<span>{item.label}</span>
-					</a>
+					{#if item.disabled}
+						<span
+							role="link"
+							aria-disabled="true"
+							title="Add an item to your cart to check out"
+							class="border-surface-700 text-surface-300 inline-flex cursor-not-allowed items-center gap-2 border border-dashed px-4 py-2 text-xs font-black tracking-[0.16em] uppercase select-none pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+						>
+							<item.icon class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>{item.label}</span>
+						</span>
+					{:else}
+						<a
+							href={item.href}
+							aria-current={active ? 'page' : undefined}
+							class="inline-flex items-center gap-2 px-4 py-2 text-xs font-black tracking-[0.16em] uppercase transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11 {active
+								? 'bg-primary-500 text-surface-950'
+								: 'text-surface-50 hover:bg-secondary-500 hover:text-surface-50'}"
+						>
+							<item.icon class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span>{item.label}</span>
+						</a>
+					{/if}
 				{/each}
 			</div>
 		</div>

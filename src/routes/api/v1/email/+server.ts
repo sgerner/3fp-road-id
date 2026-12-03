@@ -1027,6 +1027,50 @@ export const POST: RequestHandler = async (event) => {
 		EmailTags: normalizedTags.length ? normalizedTags : undefined
 	});
 
+	const idempotencyKey = hasInternalEmailCapability(request)
+		? (request.headers.get('idempotency-key') || '').trim().slice(0, 200)
+		: '';
+	const idempotencyClient = idempotencyKey ? createServiceSupabaseClient() : null;
+	if (idempotencyKey) {
+		if (!idempotencyClient) {
+			return json(
+				{ error: 'Durable email idempotency ledger is temporarily unavailable.' },
+				{ status: 503 }
+			);
+		}
+		const { data: priorDelivery, error: priorError } = await idempotencyClient
+			.from('email_delivery_idempotency')
+			.select('message_id')
+			.eq('idempotency_key', idempotencyKey)
+			.maybeSingle();
+		if (priorError) {
+			return json(
+				{ error: 'Durable email idempotency ledger is temporarily unavailable.' },
+				{ status: 503 }
+			);
+		}
+		if (priorDelivery) {
+			return json(
+				{
+					message: 'Email accepted for delivery.',
+					messageId: priorDelivery.message_id ?? undefined,
+					replayed: true,
+					sanitized: {
+						textBodyChanged:
+							typeof validation.rawText === 'string'
+								? validation.sanitizedText !== validation.rawText
+								: false,
+						htmlBodyChanged:
+							typeof validation.rawHtml === 'string'
+								? validation.sanitizedHtml !== validation.rawHtml
+								: false
+					}
+				},
+				{ status: 202 }
+			);
+		}
+	}
+
 	const scheduledDelivery = authorization.scheduledDelivery ?? null;
 	const serviceSupabase = scheduledDelivery ? createServiceSupabaseClient() : null;
 	if (scheduledDelivery && !serviceSupabase) {
@@ -1094,6 +1138,24 @@ export const POST: RequestHandler = async (event) => {
 
 	try {
 		const response = await client.send(command);
+
+		if (idempotencyKey && idempotencyClient) {
+			const sentAtIso = new Date().toISOString();
+			const { error: recordError } = await idempotencyClient
+				.from('email_delivery_idempotency')
+				.upsert(
+					{
+						idempotency_key: idempotencyKey,
+						context: getTagValue(payload, 'context') || null,
+						message_id: response.MessageId ?? null,
+						sent_at: sentAtIso
+					},
+					{ onConflict: 'idempotency_key' }
+				);
+			if (recordError) {
+				console.warn('Unable to record email delivery idempotency ledger entry', recordError);
+			}
+		}
 
 		let deliveryStatusRecorded = true;
 		if (claimedDeliveryId && scheduledDelivery && serviceSupabase) {
