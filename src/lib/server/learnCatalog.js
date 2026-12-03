@@ -3,6 +3,11 @@ import safetyReport from '../content/safetyReport.json' with { type: 'json' };
 import { sanitizeAltText } from '#lib/learn/altText.js';
 import { extractMarkdownHeadings, renderLearnMarkdown } from '#lib/learn/markdown.js';
 import {
+	THREE_FEET_LAWS,
+	THREE_FEET_LAWS_LAST_REVIEWED,
+	THREE_FEET_LAW_STATUS_LABELS
+} from '#lib/microsites/laws.js';
+import {
 	buildLearnCardExcerpt,
 	estimateReadMinutes,
 	filterDistinctLearnTakeaways,
@@ -24,19 +29,59 @@ export const SAFETY_REPORT_CATEGORY_SLUG = 'education';
 export const SAFETY_REPORT_CATEGORY_NAME = 'Education';
 export const SAFETY_REPORT_FALLBACK_ID = '00000000-0000-4000-8000-000000003f90';
 
+export const SAFE_PASSING_LAWS_SLUG = 'safe-passing-laws';
+export const SAFE_PASSING_LAWS_SOURCE_PATH = 'src/lib/microsites/laws.js';
+export const SAFE_PASSING_LAWS_CATEGORY_SLUG = 'education';
+export const SAFE_PASSING_LAWS_CATEGORY_NAME = 'Education';
+export const SAFE_PASSING_LAWS_FALLBACK_ID = '00000000-0000-4000-8000-000000003f91';
+
+const SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN =
+	/^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 function safeTrim(value) {
 	if (value === null || value === undefined) return '';
 	return String(value).trim();
 }
 
+export function isStaticLearnCatalogFallbackId(id) {
+	const clean = safeTrim(id);
+	return (
+		clean === SAFETY_REPORT_FALLBACK_ID ||
+		clean === SAFE_PASSING_LAWS_FALLBACK_ID ||
+		SYNTHETIC_LEARN_CATALOG_FALLBACK_ID_PATTERN.test(clean)
+	);
+}
+
+/**
+ * Returns true when an article feedback event targets a synthetic static Learn catalog
+ * fallback UUID (such as Safer Cycling, Better Messages or State Safe-Passing Laws)
+ * and must not be inserted into learn_article_feedback_events.
+ * @param {unknown} articleId
+ */
+export function shouldSkipArticleFeedbackInsert(articleId) {
+	const trimmed = safeTrim(articleId);
+	return !trimmed || isStaticLearnCatalogFallbackId(trimmed);
+}
+
+export function isSafetyReportCatalogArticle(article) {
+	if (!article || typeof article !== 'object') return false;
+	if (safeTrim(article.slug).toLowerCase() === SAFETY_REPORT_SLUG) return true;
+	return safeTrim(article.import_source_path) === SAFETY_REPORT_SOURCE_PATH;
+}
+
+export function isSafePassingLawsCatalogArticle(article) {
+	if (!article || typeof article !== 'object') return false;
+	if (safeTrim(article.slug).toLowerCase() === SAFE_PASSING_LAWS_SLUG) return true;
+	return safeTrim(article.import_source_path) === SAFE_PASSING_LAWS_SOURCE_PATH;
+}
+
 export function isProtectedLearnCatalogSlug(slug) {
-	return safeTrim(slug).toLowerCase() === SAFETY_REPORT_SLUG;
+	const clean = safeTrim(slug).toLowerCase();
+	return clean === SAFETY_REPORT_SLUG || clean === SAFE_PASSING_LAWS_SLUG;
 }
 
 export function isProtectedLearnCatalogArticle(article) {
-	if (!article || typeof article !== 'object') return false;
-	if (isProtectedLearnCatalogSlug(article.slug)) return true;
-	return safeTrim(article.import_source_path) === SAFETY_REPORT_SOURCE_PATH;
+	return isSafetyReportCatalogArticle(article) || isSafePassingLawsCatalogArticle(article);
 }
 
 export function slugifyLearn(value) {
@@ -57,9 +102,26 @@ function normalizeLearnCategory(categoryName) {
 }
 
 export function redirectIfProtectedLearnSlug(slug) {
-	if (isProtectedLearnCatalogSlug(slug)) {
+	const clean = safeTrim(slug).toLowerCase();
+	if (clean === SAFETY_REPORT_SLUG) {
 		throw redirect(303, `/learn/${SAFETY_REPORT_SLUG}`);
 	}
+	if (clean === SAFE_PASSING_LAWS_SLUG) {
+		throw redirect(303, `/learn/${SAFE_PASSING_LAWS_SLUG}`);
+	}
+}
+
+function getProtectedArticleErrorMessage(slugOrArticle) {
+	const slug =
+		typeof slugOrArticle === 'string'
+			? safeTrim(slugOrArticle).toLowerCase()
+			: isSafePassingLawsCatalogArticle(slugOrArticle)
+				? SAFE_PASSING_LAWS_SLUG
+				: SAFETY_REPORT_SLUG;
+	if (slug === SAFE_PASSING_LAWS_SLUG) {
+		return 'State Safe-Passing Laws is managed from its authoritative statutory dataset and cannot be overwritten in the wiki editor.';
+	}
+	return 'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.';
 }
 
 /**
@@ -71,10 +133,7 @@ export async function assertEditableLearnArticle(
 	{ articleId = null, existingArticle = null, requestedSlug = '' } = {}
 ) {
 	if (existingArticle && isProtectedLearnCatalogArticle(existingArticle)) {
-		throw error(
-			403,
-			'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
-		);
+		throw error(403, getProtectedArticleErrorMessage(existingArticle));
 	}
 	if (articleId && !existingArticle && supabase) {
 		const { data: current } = await supabase
@@ -83,17 +142,11 @@ export async function assertEditableLearnArticle(
 			.eq('id', articleId)
 			.maybeSingle();
 		if (current && isProtectedLearnCatalogArticle(current)) {
-			throw error(
-				403,
-				'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
-			);
+			throw error(403, getProtectedArticleErrorMessage(current));
 		}
 	}
 	if (requestedSlug && isProtectedLearnCatalogSlug(slugifyLearn(requestedSlug))) {
-		throw error(
-			403,
-			'Safer Cycling, Better Messages is managed from its authoritative report source and cannot be overwritten in the wiki editor.'
-		);
+		throw error(403, getProtectedArticleErrorMessage(slugifyLearn(requestedSlug)));
 	}
 }
 
@@ -156,9 +209,12 @@ export function normalizeLearnPayload(formData, { categories = null, subcategori
 	}
 
 	if (requestedSlug && isProtectedLearnCatalogSlug(slugifyLearn(requestedSlug))) {
+		const normalizedRequested = slugifyLearn(requestedSlug);
 		throw error(
 			403,
-			'The Safer Cycling, Better Messages slug is reserved for the authoritative research report.'
+			normalizedRequested === SAFE_PASSING_LAWS_SLUG
+				? 'The State Safe-Passing Laws slug is reserved for the authoritative statutory directory.'
+				: 'The Safer Cycling, Better Messages slug is reserved for the authoritative research report.'
 		);
 	}
 
@@ -268,7 +324,7 @@ export function normalizeCategoryOrderItemList(type, value) {
 			}))
 			.filter(
 				(item) =>
-					item.id && item.id !== SAFETY_REPORT_FALLBACK_ID && Number.isFinite(item.sort_order)
+					item.id && !isStaticLearnCatalogFallbackId(item.id) && Number.isFinite(item.sort_order)
 			);
 	}
 	return [];
@@ -440,9 +496,9 @@ export function buildSafetyReportCatalogEntry(report = safetyReport) {
 		audience: signals.audience,
 		difficulty_level: signals.difficulty_level,
 		ride_type: signals.ride_type,
-		geo_scope: signals.geo_scope,
-		geo_city: signals.geo_city,
-		geo_state: signals.geo_state,
+		geo_scope: 'global',
+		geo_city: null,
+		geo_state: null,
 		content_type: 'safety',
 		is_evergreen: true,
 		metadata_confidence: 0.95,
@@ -509,7 +565,7 @@ export function mergeSafetyReportIntoCatalog(articles = [], { categorySlug = nul
 	if (categorySlug && safeTrim(categorySlug).toLowerCase() !== SAFETY_REPORT_CATEGORY_SLUG) {
 		return list;
 	}
-	const existingIndex = list.findIndex((item) => isProtectedLearnCatalogArticle(item));
+	const existingIndex = list.findIndex((item) => isSafetyReportCatalogArticle(item));
 	const { card } = buildSafetyReportCatalogEntry();
 
 	if (existingIndex >= 0) {
@@ -519,6 +575,9 @@ export function mergeSafetyReportIntoCatalog(articles = [], { categorySlug = nul
 			...existing,
 			slug: SAFETY_REPORT_SLUG,
 			content_type: 'safety',
+			geo_scope: 'global',
+			geo_city: null,
+			geo_state: null,
 			summary: existing.summary || card.summary,
 			reader_summary: existing.reader_summary || card.reader_summary,
 			key_takeaways:
@@ -536,6 +595,238 @@ export function mergeSafetyReportIntoCatalog(articles = [], { categorySlug = nul
 	}
 
 	return [card, ...list];
+}
+
+function buildSafePassingLawsMarkdown(laws = THREE_FEET_LAWS) {
+	const blocks = [
+		[
+			'## Overview',
+			`State-by-state 3 feet and safe-passing laws directory covering all 50 US states and the District of Columbia (${laws.length} jurisdictions), reviewed against the ${THREE_FEET_LAWS_LAST_REVIEWED} 3FT Laws reference and official statutory citations.`,
+			'Search by state name, 2-letter postal code, passing distance, or statute to verify minimum overtaking clearance rules (3 feet, 4 feet, speed-graduated standards, lane-change requirements, and general safe-distance laws). Always confirm the current statutory text on the linked official legislature or regulatory site; this educational directory is not legal advice.'
+		].join('\n\n')
+	];
+
+	for (const law of laws) {
+		const statusLabel = THREE_FEET_LAW_STATUS_LABELS[law.status] || 'Passing rule';
+		const enactedNote = law.passed ? `, ${law.passed}` : '';
+		const lines = [
+			`## ${law.state} (${law.stateCode})`,
+			`${law.state} (${law.stateCode}) — ${law.distance} (${statusLabel}${enactedNote}; ${law.statute}). ${law.summary} Safe-passing laws source: ${law.sourceUrl}`
+		];
+		blocks.push(lines.join('\n'));
+	}
+
+	return blocks.join('\n\n').trim();
+}
+
+let cachedSafePassingLawsEntry = null;
+
+export function buildSafePassingLawsCatalogEntry(laws = THREE_FEET_LAWS) {
+	if (laws === THREE_FEET_LAWS && cachedSafePassingLawsEntry) {
+		return cachedSafePassingLawsEntry;
+	}
+
+	const title = 'State Safe-Passing Laws';
+	const summary =
+		'Interactive directory of bicycle safe-passing laws across all 50 US states and the District of Columbia, with passing distances, plain-language rules, postal-code lookup, and verified statutory links.';
+	const readerSummary =
+		'Compare minimum bicycle passing distances by state — including 3-foot, 4-foot, lane-change, speed-graduated, and general safe-distance rules — with direct links to each jurisdiction’s traffic statute or code.';
+	const bodyMarkdown = buildSafePassingLawsMarkdown(laws);
+	const ruleCount = laws.filter((law) => law.status !== 'no-specific-law').length;
+	const noSpecificCount = laws.filter((law) => law.status === 'no-specific-law').length;
+	const keyTakeaways = [
+		`${ruleCount} of ${laws.length} US jurisdictions establish a specific, higher, or flexible bicycle passing-clearance rule.`,
+		`${noSpecificCount} states rely on general safe-distance overtaking laws without a fixed statewide footage minimum.`,
+		'Higher and graduated standards include 4-foot rules (MA, NJ, PA, VT), speed-scaled buffers (NH, SD), and lane-change mandates (CA, DE, GA, IL, KY, NJ, NV, OK, VA, WA).',
+		'Always verify current legislative text via the linked official code before relying on a summary for advocacy, enforcement, or legal decisions.'
+	];
+
+	const signals = inferLearnArticleSearchSignals({
+		title,
+		summary: `${summary} ${readerSummary}`,
+		bodyMarkdown,
+		categoryName: SAFE_PASSING_LAWS_CATEGORY_NAME,
+		subcategoryName: ''
+	});
+	signals.content_type = 'safety';
+	signals.geo_scope = 'national';
+	signals.tags = Array.from(
+		new Set([
+			'safety',
+			'passing',
+			'passing-laws',
+			'safe-passing',
+			'3-feet',
+			'4-feet',
+			'state-laws',
+			'statutes',
+			'advocacy',
+			'policy',
+			...signals.tags
+		])
+	).slice(0, 16);
+
+	const chunks = buildLearnArticleChunks({
+		title,
+		summary: `${summary} ${readerSummary}`,
+		bodyMarkdown,
+		categoryName: SAFE_PASSING_LAWS_CATEGORY_NAME,
+		signals,
+		maxChunkChars: 1600
+	});
+
+	const timestamp = '2026-11-01T00:00:00.000Z';
+	const record = {
+		title,
+		slug: SAFE_PASSING_LAWS_SLUG,
+		summary,
+		body_markdown: bodyMarkdown,
+		editor_mode: 'markdown',
+		category_slug: SAFE_PASSING_LAWS_CATEGORY_SLUG,
+		category_name: SAFE_PASSING_LAWS_CATEGORY_NAME,
+		subcategory_slug: null,
+		subcategory_name: null,
+		import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH,
+		cover_image_url: null,
+		is_published: true,
+		reader_summary: readerSummary,
+		key_takeaways: keyTakeaways,
+		tags: signals.tags,
+		audience: signals.audience,
+		difficulty_level: signals.difficulty_level,
+		ride_type: signals.ride_type,
+		geo_scope: 'national',
+		geo_city: null,
+		geo_state: null,
+		content_type: 'safety',
+		is_evergreen: true,
+		metadata_confidence: 0.95,
+		article_embedding: signals.embedding_literal
+	};
+
+	const card = {
+		id: SAFE_PASSING_LAWS_FALLBACK_ID,
+		title: record.title,
+		slug: record.slug,
+		summary: record.summary,
+		reader_summary: record.reader_summary,
+		key_takeaways: record.key_takeaways,
+		card_excerpt: buildLearnCardExcerpt(record),
+		category_slug: record.category_slug,
+		category_name: record.category_name,
+		subcategory_slug: null,
+		subcategory_name: null,
+		sort_order: 1,
+		cover_image_url: record.cover_image_url,
+		content_type: 'safety',
+		tags: record.tags,
+		audience: record.audience,
+		difficulty_level: record.difficulty_level,
+		ride_type: record.ride_type,
+		geo_scope: record.geo_scope,
+		geo_city: record.geo_city,
+		geo_state: record.geo_state,
+		is_evergreen: true,
+		metadata_confidence: record.metadata_confidence,
+		article_embedding: record.article_embedding,
+		import_source_path: SAFE_PASSING_LAWS_SOURCE_PATH,
+		is_published: true,
+		created_at: timestamp,
+		updated_at: timestamp,
+		created_by_user_id: null,
+		updated_by_user_id: null,
+		last_revision_number: 1
+	};
+
+	const entry = {
+		record,
+		card,
+		chunks: chunks.map((chunk, idx) => ({
+			...chunk,
+			id: `${SAFE_PASSING_LAWS_FALLBACK_ID}-chunk-${idx}`,
+			article_id: SAFE_PASSING_LAWS_FALLBACK_ID
+		})),
+		signals
+	};
+
+	if (laws === THREE_FEET_LAWS) {
+		cachedSafePassingLawsEntry = entry;
+	}
+	return entry;
+}
+
+/**
+ * @param {any[]} [articles]
+ * @param {{ categorySlug?: string | null }} [options]
+ */
+export function mergeSafePassingLawsIntoCatalog(articles = [], { categorySlug = null } = {}) {
+	const list = Array.isArray(articles) ? [...articles] : [];
+	if (categorySlug && safeTrim(categorySlug).toLowerCase() !== SAFE_PASSING_LAWS_CATEGORY_SLUG) {
+		return list;
+	}
+	const existingIndex = list.findIndex((item) => isSafePassingLawsCatalogArticle(item));
+	const { card } = buildSafePassingLawsCatalogEntry();
+
+	if (existingIndex >= 0) {
+		const existing = list[existingIndex];
+		list[existingIndex] = {
+			...card,
+			...existing,
+			slug: SAFE_PASSING_LAWS_SLUG,
+			content_type: 'safety',
+			geo_scope: 'national',
+			geo_city: null,
+			geo_state: null,
+			summary: existing.summary || card.summary,
+			reader_summary: existing.reader_summary || card.reader_summary,
+			key_takeaways:
+				Array.isArray(existing.key_takeaways) && existing.key_takeaways.length
+					? existing.key_takeaways
+					: card.key_takeaways,
+			card_excerpt: buildLearnCardExcerpt({
+				...card,
+				...existing,
+				summary: existing.summary || card.summary,
+				reader_summary: existing.reader_summary || card.reader_summary
+			})
+		};
+		return list;
+	}
+
+	const reportIndex = list.findIndex((item) => isSafetyReportCatalogArticle(item));
+	if (reportIndex >= 0) {
+		const next = [...list];
+		next.splice(reportIndex + 1, 0, card);
+		return next;
+	}
+
+	return [card, ...list];
+}
+
+/**
+ * @param {any[]} [articles]
+ * @param {{ categorySlug?: string | null }} [options]
+ */
+export function mergeStaticLearnCatalogEntries(articles = [], options = {}) {
+	const withReport = mergeSafetyReportIntoCatalog(articles, options);
+	return mergeSafePassingLawsIntoCatalog(withReport, options);
+}
+
+/**
+ * Resolves a static Learn catalog entry by fallback ID or protected slug.
+ *
+ * @param {{ id?: string | null, slug?: string | null }} [lookup]
+ */
+export function resolveStaticLearnCatalogEntryBySlugOrId({ id = '', slug = '' } = {}) {
+	const cleanId = safeTrim(id);
+	const cleanSlug = safeTrim(slug).toLowerCase();
+	if (cleanId === SAFE_PASSING_LAWS_FALLBACK_ID || cleanSlug === SAFE_PASSING_LAWS_SLUG) {
+		return buildSafePassingLawsCatalogEntry();
+	}
+	if (cleanId === SAFETY_REPORT_FALLBACK_ID || cleanSlug === SAFETY_REPORT_SLUG) {
+		return buildSafetyReportCatalogEntry();
+	}
+	return null;
 }
 
 /**
@@ -561,7 +852,16 @@ export async function resolveLearnCatalogSyncUserId(supabase, preferredUserId = 
 		.eq('admin', true)
 		.limit(1)
 		.maybeSingle();
-	return adminProfile?.user_id || null;
+	if (adminProfile?.user_id) {
+		return adminProfile.user_id;
+	}
+
+	const { data: anyProfile } = await supabase
+		.from('profiles')
+		.select('user_id')
+		.limit(1)
+		.maybeSingle();
+	return anyProfile?.user_id || null;
 }
 
 /**

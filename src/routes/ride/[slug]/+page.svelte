@@ -21,6 +21,7 @@
 	import { buildGoogleCalendarUrl, eventLocation } from '#lib/calendar/links';
 	import { formatRideSchedule, getTimezoneBadge, getViewerTimezone } from '#lib/calendar/monthGrid';
 	import SeoHead from '#lib/components/seo/SeoHead.svelte';
+	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import {
 		buildAbsoluteUrl,
 		buildCanonicalUrl,
@@ -30,6 +31,7 @@
 	} from '#lib/seo';
 
 	const { data } = $props();
+	const assistantContext = getAssistantContext();
 	const ride = $derived.by(() => data?.ride ?? null);
 	const activity = $derived.by(() => ride?.activity ?? null);
 	const rideDetails = $derived.by(() => ride?.rideDetails ?? {});
@@ -344,6 +346,17 @@
 			return;
 		}
 		selectedOccurrenceId = upcomingOccurrences[0]?.id ?? null;
+	});
+
+	$effect(() => {
+		if (isSponsorshipPreview) return;
+		return assistantContext.register(() => ({
+			mode: 'discover',
+			selectedOccurrenceId:
+				selectedOccurrence?.id !== null && selectedOccurrence?.id !== undefined
+					? String(selectedOccurrence.id)
+					: null
+		}));
 	});
 
 	$effect(() => {

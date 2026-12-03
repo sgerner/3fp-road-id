@@ -35,6 +35,16 @@ function createAssistantStore() {
 		return config;
 	});
 
+	const discoverContext = $derived.by(() => {
+		const active = registrations.at(-1);
+		if (!active || typeof active.getConfig !== 'function') return null;
+		const config = active.getConfig();
+		if (!config || typeof config !== 'object' || config.mode !== 'discover') {
+			return null;
+		}
+		return config;
+	});
+
 	const hasPageMode = $derived(Boolean(pageConfig?.mode));
 
 	const activeMode = $derived(
@@ -143,6 +153,9 @@ function createAssistantStore() {
 		get pageConfig() {
 			return pageConfig;
 		},
+		get discoverContext() {
+			return discoverContext;
+		},
 		get hasPageMode() {
 			return hasPageMode;
 		},
@@ -180,6 +193,7 @@ function createAssistantStore() {
 const FALLBACK_STORE = {
 	pathname: '/',
 	pageConfig: null,
+	discoverContext: null,
 	hasPageMode: false,
 	activeMode: 'discover',
 	modePreference: 'page',
