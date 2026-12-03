@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { json } from '@sveltejs/kit';
 export { isSafeInternalPath } from '../security/navigation.js';
@@ -12,14 +12,377 @@ const MAX_RATE_LIMIT_BUCKETS = 10_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 let nextRateLimitSweepAt = 0;
 
+/**
+ * Cloudflare's published IPv4 and IPv6 reverse-proxy ranges, matching Farin's
+ * host Caddy `trusted_proxies` configuration.
+ */
+export const CLOUDFLARE_PROXY_CIDRS = Object.freeze([
+	'173.245.48.0/20',
+	'103.21.244.0/22',
+	'103.22.200.0/22',
+	'103.31.4.0/22',
+	'141.101.64.0/18',
+	'108.162.192.0/18',
+	'190.93.240.0/20',
+	'188.114.96.0/20',
+	'197.234.240.0/22',
+	'198.41.128.0/17',
+	'162.158.0.0/15',
+	'104.16.0.0/13',
+	'104.24.0.0/14',
+	'172.64.0.0/13',
+	'131.0.72.0/22',
+	'2400:cb00::/32',
+	'2606:4700::/32',
+	'2803:f800::/32',
+	'2405:b500::/32',
+	'2405:8100::/32',
+	'2a06:98c0::/29',
+	'2c0f:f248::/32'
+]);
+
+const customProxyBlockListCache = new Map();
+const MAX_PROXY_BLOCKLIST_CACHE = 16;
+let defaultTrustedProxyBlockList = null;
+
 function cleanText(value) {
 	return value === null || value === undefined ? '' : String(value).trim();
 }
 
-function requestAddress(event) {
+/**
+ * Normalize an IPv4 or IPv6 address (including IPv4-mapped IPv6 forms) into a
+ * canonical string for rate-limit buckets and geolocation checks.
+ *
+ * @param {any} value
+ * @returns {string}
+ */
+export function normalizeIpAddress(value) {
+	let candidate = cleanText(value);
+	if (!candidate) return '';
+
+	if (candidate.startsWith('[')) {
+		const bracketMatch = candidate.match(/^\[([^\]]+)\](?::\d+)?$/);
+		if (!bracketMatch) return '';
+		candidate = bracketMatch[1];
+	} else {
+		const ipv4PortMatch = candidate.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+		if (ipv4PortMatch) {
+			candidate = ipv4PortMatch[1];
+		}
+	}
+
+	const zoneIndex = candidate.indexOf('%');
+	if (zoneIndex !== -1) {
+		candidate = candidate.slice(0, zoneIndex);
+	}
+
+	const family = isIP(candidate);
+	if (family === 4) {
+		return candidate;
+	}
+	if (family !== 6) {
+		return '';
+	}
+
+	const lower = candidate.toLowerCase();
+	const dottedMapped = lower.match(/(?:^|:)ffff:(\d+\.\d+\.\d+\.\d+)$/);
+	if (dottedMapped && isIP(dottedMapped[1]) === 4) {
+		const prefix = lower.slice(0, lower.lastIndexOf('ffff:')).split(':').filter(Boolean);
+		if (prefix.length <= 5 && prefix.every((part) => /^0+$/.test(part))) {
+			return dottedMapped[1];
+		}
+	}
+
+	let canonical = lower;
 	try {
-		const address = event?.getClientAddress?.();
-		if (address) return cleanText(address).slice(0, 128);
+		canonical = new URL(`http://[${lower}]/`).hostname.slice(1, -1).toLowerCase();
+	} catch {
+		canonical = lower;
+	}
+
+	const hexMapped = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+	if (hexMapped) {
+		const high = Number.parseInt(hexMapped[1], 16);
+		const low = Number.parseInt(hexMapped[2], 16);
+		return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+	}
+
+	return canonical;
+}
+
+function parseXffDepth(value) {
+	const parsed = Number.parseInt(cleanText(value), 10);
+	return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+function readEventHeader(event, name) {
+	const fromRequest = event?.request?.headers?.get?.(name);
+	if (fromRequest !== null && fromRequest !== undefined && cleanText(fromRequest)) {
+		return cleanText(fromRequest);
+	}
+	const rawHeaders = event?.platform?.req?.headers;
+	if (!rawHeaders || typeof rawHeaders !== 'object') return '';
+	const rawValue = rawHeaders[name.toLowerCase()];
+	if (Array.isArray(rawValue)) {
+		return cleanText(rawValue.join(', '));
+	}
+	return cleanText(rawValue);
+}
+
+function splitForwardedHeader(headerValue) {
+	const raw = cleanText(headerValue);
+	if (!raw) return [];
+	return raw
+		.split(',')
+		.map((part) => cleanText(part))
+		.filter(Boolean);
+}
+
+function extractForwardedIp(headerValue, depth) {
+	const parts = splitForwardedHeader(headerValue);
+	if (!parts.length) return '';
+	const startIndex = parts.length >= depth ? parts.length - depth : parts.length - 1;
+	for (let index = startIndex; index < parts.length; index += 1) {
+		const normalized = normalizeIpAddress(parts[index]);
+		if (normalized) return normalized;
+	}
+	return '';
+}
+
+function buildTrustedProxyBlockList(entries) {
+	const blockList = new BlockList();
+	for (const rawEntry of entries) {
+		const entry = cleanText(rawEntry);
+		if (!entry) continue;
+		const slashIndex = entry.indexOf('/');
+		if (slashIndex === -1) {
+			const normalized = normalizeIpAddress(entry);
+			const family = isIP(normalized);
+			if (family === 4 || family === 6) {
+				blockList.addAddress(normalized, family === 4 ? 'ipv4' : 'ipv6');
+			}
+			continue;
+		}
+		const network = normalizeIpAddress(entry.slice(0, slashIndex));
+		const prefix = Number.parseInt(entry.slice(slashIndex + 1), 10);
+		const family = isIP(network);
+		const maxPrefix = family === 4 ? 32 : family === 6 ? 128 : -1;
+		if (maxPrefix > 0 && Number.isInteger(prefix) && prefix >= 0 && prefix <= maxPrefix) {
+			blockList.addSubnet(network, prefix, family === 4 ? 'ipv4' : 'ipv6');
+		}
+	}
+	return blockList;
+}
+
+function resolveTrustedProxyBlockList(options = {}) {
+	const customSource = options?.trustedProxyCidrs ?? process.env.TRUSTED_PROXY_CIDRS;
+	const customTokens = Array.isArray(customSource)
+		? customSource.map((entry) => cleanText(entry)).filter(Boolean)
+		: cleanText(customSource)
+				.split(/[\s,]+/)
+				.map((entry) => entry.trim())
+				.filter(Boolean);
+
+	if (!customTokens.length && !options?.replaceDefaultTrustedProxies) {
+		if (!defaultTrustedProxyBlockList) {
+			defaultTrustedProxyBlockList = buildTrustedProxyBlockList(CLOUDFLARE_PROXY_CIDRS);
+		}
+		return defaultTrustedProxyBlockList;
+	}
+
+	const replaceDefaults = Boolean(options?.replaceDefaultTrustedProxies);
+	const cacheKey = `${replaceDefaults ? 'replace' : 'extend'}:${customTokens.join(',')}`;
+	const cached = customProxyBlockListCache.get(cacheKey);
+	if (cached) {
+		customProxyBlockListCache.delete(cacheKey);
+		customProxyBlockListCache.set(cacheKey, cached);
+		return cached;
+	}
+
+	const combined = replaceDefaults ? customTokens : [...CLOUDFLARE_PROXY_CIDRS, ...customTokens];
+	const built = buildTrustedProxyBlockList(combined);
+	customProxyBlockListCache.set(cacheKey, built);
+	while (customProxyBlockListCache.size > MAX_PROXY_BLOCKLIST_CACHE) {
+		const oldestKey = customProxyBlockListCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		customProxyBlockListCache.delete(oldestKey);
+	}
+	return built;
+}
+
+/**
+ * Check whether an IP belongs to a trusted proxy hop (a private/internal proxy
+ * or Cloudflare's published reverse-proxy ranges, plus any configured
+ * `TRUSTED_PROXY_CIDRS`).
+ *
+ * @param {any} address
+ * @param {{ trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function isTrustedProxyIp(address, options = {}) {
+	const normalized = normalizeIpAddress(address);
+	if (!normalized) return false;
+	if (isPrivateIp(normalized)) return true;
+	const family = isIP(normalized);
+	if (family !== 4 && family !== 6) return false;
+	const blockList = resolveTrustedProxyBlockList(options);
+	return blockList.check(normalized, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+function extractValidatedForwardedIp(xffParts, depth, options = {}) {
+	if (!xffParts.length) return '';
+	let index = xffParts.length - 1;
+	let current = normalizeIpAddress(xffParts[index]);
+	if (!current) {
+		return extractForwardedIp(xffParts.join(', '), 1);
+	}
+	const maxStepsLeft = Math.max(0, depth - 1);
+	let stepsTaken = 0;
+	while (stepsTaken < maxStepsLeft && index > 0) {
+		if (!isTrustedProxyIp(current, options)) {
+			break;
+		}
+		const previous = normalizeIpAddress(xffParts[index - 1]);
+		if (!previous) {
+			break;
+		}
+		index -= 1;
+		current = previous;
+		stepsTaken += 1;
+	}
+	return current;
+}
+
+function readSocketAddress(event) {
+	const req = event?.platform?.req;
+	if (!req || typeof req !== 'object') return '';
+	return normalizeIpAddress(
+		req.socket?.remoteAddress ||
+			req.connection?.remoteAddress ||
+			req.connection?.socket?.remoteAddress ||
+			req.info?.remoteAddress
+	);
+}
+
+/**
+ * Determine whether edge geolocation/proxy headers (`cf-*`, `x-vercel-ip-*`,
+ * `x-region-code`, etc.) came through a trusted proxy chain rather than a
+ * direct public socket peer or a direct-to-Caddy caller bypassing Cloudflare.
+ *
+ * @param {any} event
+ * @param {{ trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function hasTrustedProxyHeaders(event, options = {}) {
+	const hasNodeReq = Boolean(event?.platform?.req && typeof event.platform.req === 'object');
+	if (!hasNodeReq) {
+		return true;
+	}
+	const socketIp = readSocketAddress(event);
+	if (socketIp && !isPrivateIp(socketIp)) {
+		return false;
+	}
+	const xffParts = splitForwardedHeader(readEventHeader(event, 'x-forwarded-for'));
+	if (xffParts.length > 0) {
+		const lastHop = normalizeIpAddress(xffParts[xffParts.length - 1]);
+		if (!lastHop || !isTrustedProxyIp(lastHop, options)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Resolve and normalize a client IP address. Proxy headers (`cf-connecting-ip`,
+ * `x-real-ip`, `x-forwarded-for`) are only read when the direct socket peer is
+ * a verified private IP address, and multi-hop `x-forwarded-for` traversal only
+ * steps left across verified trusted proxy hops (`isTrustedProxyIp`).
+ *
+ * @param {any} event
+ * @param {{ xffDepth?: number | string, trustedProxyCidrs?: string | string[], replaceDefaultTrustedProxies?: boolean }} [options]
+ * @returns {string}
+ */
+export function resolveClientAddress(event, options = {}) {
+	const configuredDepth = options?.xffDepth ?? process.env.XFF_DEPTH;
+	const xffDepth = parseXffDepth(configuredDepth);
+	const hasNodeReq = Boolean(event?.platform?.req && typeof event.platform.req === 'object');
+	const socketIp = hasNodeReq ? readSocketAddress(event) : '';
+
+	if (socketIp && !isPrivateIp(socketIp)) {
+		return socketIp;
+	}
+
+	if (socketIp) {
+		const rawXff = readEventHeader(event, 'x-forwarded-for');
+		const xffParts = splitForwardedHeader(rawXff);
+		if (xffParts.length > 0) {
+			const lastHop = normalizeIpAddress(xffParts[xffParts.length - 1]);
+			if (!lastHop) {
+				return socketIp;
+			}
+			if (!isTrustedProxyIp(lastHop, options)) {
+				return lastHop;
+			}
+			if (xffDepth >= 2) {
+				const xffResolved = extractValidatedForwardedIp(xffParts, xffDepth, options);
+				if (xffResolved) return xffResolved;
+			}
+			try {
+				const adapterAddress = cleanText(event?.getClientAddress?.());
+				const normalizedAdapterIp = adapterAddress.includes(',')
+					? extractForwardedIp(adapterAddress, xffDepth)
+					: normalizeIpAddress(adapterAddress);
+				if (
+					normalizedAdapterIp &&
+					normalizedAdapterIp !== socketIp &&
+					normalizedAdapterIp !== lastHop
+				) {
+					return normalizedAdapterIp;
+				}
+			} catch {
+				// Fall through when XFF_DEPTH exceeds hop count.
+			}
+			if (xffParts.length >= 2) {
+				const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
+				if (cfConnectingIp) return cfConnectingIp;
+			}
+			const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
+			if (realIp) return realIp;
+			const forwardedIp = extractValidatedForwardedIp(xffParts, xffDepth, options);
+			if (forwardedIp) return forwardedIp;
+			return socketIp;
+		}
+
+		try {
+			const adapterAddress = cleanText(event?.getClientAddress?.());
+			const normalizedAdapterIp = adapterAddress.includes(',')
+				? extractForwardedIp(adapterAddress, xffDepth)
+				: normalizeIpAddress(adapterAddress);
+			if (normalizedAdapterIp && normalizedAdapterIp !== socketIp) {
+				return normalizedAdapterIp;
+			}
+		} catch {
+			// Fall through to proxy-header and socket peer resolution when XFF_DEPTH
+			// exceeds the hop count (e.g. loopback probes without X-Forwarded-For).
+		}
+
+		const realIp = normalizeIpAddress(readEventHeader(event, 'x-real-ip'));
+		if (realIp) return realIp;
+
+		const cfConnectingIp = normalizeIpAddress(readEventHeader(event, 'cf-connecting-ip'));
+		if (cfConnectingIp) return cfConnectingIp;
+
+		return socketIp;
+	}
+
+	try {
+		const address = cleanText(event?.getClientAddress?.());
+		if (address) {
+			const normalized = address.includes(',')
+				? extractForwardedIp(address, xffDepth)
+				: normalizeIpAddress(address);
+			if (normalized) return normalized;
+		}
 	} catch {
 		// Fall through to a shared bucket when the adapter cannot expose the
 		// socket address. Forwarded headers are client-controlled on deployments
@@ -55,7 +418,7 @@ export function enforceRateLimit(
 	{ name = 'request', limit = 30, windowMs = 60_000, key = '' } = {}
 ) {
 	const now = Date.now();
-	const identifier = `${name}:${key || requestAddress(event)}`;
+	const identifier = `${name}:${key || resolveClientAddress(event)}`;
 	const current = rateLimitBuckets.get(identifier);
 	const bucket =
 		current && current.resetAt > now
@@ -387,25 +750,13 @@ function isPrivateIpv4(address) {
 	);
 }
 
-function isPrivateIp(address) {
-	const normalized = cleanText(address).toLowerCase();
+export function isPrivateIp(address) {
+	const normalized = normalizeIpAddress(address);
 	if (!normalized) return true;
 	if (isIP(normalized) === 4) {
 		return isPrivateIpv4(normalized);
 	}
 	if (isIP(normalized) === 6) {
-		const mapped = normalized.match(/(?:^|:)ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
-		if (mapped) return isPrivateIpv4(mapped);
-		const mappedHex = normalized.match(/^(.*)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-		if (mappedHex) {
-			const prefix = mappedHex[1].split(':').filter(Boolean);
-			if (prefix.length <= 5 && prefix.every((part) => /^0+$/.test(part))) {
-				const high = Number.parseInt(mappedHex[2], 16);
-				const low = Number.parseInt(mappedHex[3], 16);
-				const mappedIpv4 = `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
-				return isPrivateIpv4(mappedIpv4);
-			}
-		}
 		const [firstGroup = '', secondGroup = ''] = normalized.split(':');
 		const first = Number.parseInt(firstGroup, 16);
 		const second = Number.parseInt(secondGroup || '0', 16);

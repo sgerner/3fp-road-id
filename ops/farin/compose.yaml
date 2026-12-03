@@ -16,6 +16,8 @@ services:
       HOST: 0.0.0.0
       PORT: '3000'
       ORIGIN: https://3fp.org
+      ADDRESS_HEADER: x-forwarded-for
+      XFF_DEPTH: '2'
     mem_limit: 1g
     cpus: 1.0
     stop_grace_period: 30s

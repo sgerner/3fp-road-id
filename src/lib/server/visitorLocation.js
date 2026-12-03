@@ -1,4 +1,5 @@
 import { US_STATE_OPTIONS } from '#lib/geo/usStates.js';
+import { hasTrustedProxyHeaders } from '#lib/server/security.js';
 
 export const LOCATION_HEADERS = {
 	city: ['cf-ipcity', 'x-vercel-ip-city', 'x-azure-clientip-city', 'x-city'],
@@ -596,6 +597,9 @@ export async function resolveVisitorLocation(
 	const savedLocation = parseProfileLocation(metadata);
 	if (savedLocation) return savedLocation;
 
+	if (!hasTrustedProxyHeaders(event)) {
+		return readNetworkLocation(new Headers());
+	}
 	return readNetworkLocation(event?.request?.headers);
 }
 

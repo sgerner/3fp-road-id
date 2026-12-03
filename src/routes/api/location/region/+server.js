@@ -1,9 +1,26 @@
 import { json } from '@sveltejs/kit';
-import { normalizeUsStateCode } from '#lib/geo/usStates';
-import { enforceRateLimit } from '#lib/server/security';
+import { normalizeUsStateCode } from '#lib/geo/usStates.js';
+import {
+	enforceRateLimit,
+	hasTrustedProxyHeaders,
+	isPrivateIp,
+	normalizeIpAddress,
+	resolveClientAddress
+} from '#lib/server/security.js';
 
 const COUNTRY_HEADERS = ['x-vercel-ip-country', 'cf-ipcountry', 'x-country-code'];
-const REGION_HEADERS = ['x-vercel-ip-country-region', 'cf-region-code', 'x-region-code'];
+const REGION_HEADERS = [
+	'x-vercel-ip-country-region',
+	'cf-region-code',
+	'cf-region',
+	'x-region-code'
+];
+const IP_LOOKUP_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_IP_LOOKUP_CACHE_ENTRIES = 2_000;
+
+/** @type {Map<string, { country: string, region: string, expiresAt: number }>} */
+const ipRegionCache = new Map();
+let nextIpCacheSweepAt = 0;
 
 function readHeader(request, keys = []) {
 	for (const key of keys) {
@@ -13,21 +30,58 @@ function readHeader(request, keys = []) {
 	return '';
 }
 
+function evictIpRegionCache(now) {
+	if (now >= nextIpCacheSweepAt) {
+		nextIpCacheSweepAt = now + 60_000;
+		for (const [ip, entry] of ipRegionCache) {
+			if (entry.expiresAt <= now) ipRegionCache.delete(ip);
+		}
+	}
+	while (ipRegionCache.size > MAX_IP_LOOKUP_CACHE_ENTRIES) {
+		const oldestKey = ipRegionCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		ipRegionCache.delete(oldestKey);
+	}
+}
+
+function buildIpLookupUrl(normalizedIp) {
+	const rawBase =
+		String(process.env.IPAPI_BASE_URL || 'https://ipapi.co').trim() || 'https://ipapi.co';
+	const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+	return new URL(`${encodeURIComponent(normalizedIp)}/json/`, base);
+}
+
 async function lookupRegionByIp(ipAddress, fetchImpl) {
-	const url = new URL(
-		ipAddress ? `https://ipapi.co/${encodeURIComponent(ipAddress)}/json/` : 'https://ipapi.co/json/'
-	);
+	const normalizedIp = normalizeIpAddress(ipAddress);
+	if (!normalizedIp || isPrivateIp(normalizedIp)) return null;
+
+	const now = Date.now();
+	const cached = ipRegionCache.get(normalizedIp);
+	if (cached && cached.expiresAt > now) {
+		ipRegionCache.delete(normalizedIp);
+		ipRegionCache.set(normalizedIp, cached);
+		return { country: cached.country, region: cached.region };
+	}
+
+	const url = buildIpLookupUrl(normalizedIp);
 	const response = await fetchImpl(url, {
 		headers: { Accept: 'application/json' },
 		signal: AbortSignal.timeout(2500)
 	});
 	if (!response.ok) return null;
 	const payload = await response.json().catch(() => null);
-	if (!payload || typeof payload !== 'object') return null;
-	return {
+	if (!payload || typeof payload !== 'object' || payload.error) return null;
+
+	const resolved = {
 		country: String(payload.country_code || '').toUpperCase(),
 		region: normalizeUsStateCode(payload.region_code || payload.region || '')
 	};
+	ipRegionCache.set(normalizedIp, {
+		...resolved,
+		expiresAt: now + IP_LOOKUP_CACHE_TTL_MS
+	});
+	evictIpRegionCache(now);
+	return resolved;
 }
 
 export async function GET(event) {
@@ -39,20 +93,25 @@ export async function GET(event) {
 	});
 	if (limited) return limited;
 
-	const headerCountry = readHeader(request, COUNTRY_HEADERS).toUpperCase();
-	const headerRegion = normalizeUsStateCode(readHeader(request, REGION_HEADERS));
+	if (hasTrustedProxyHeaders(event)) {
+		const headerCountry = readHeader(request, COUNTRY_HEADERS).toUpperCase();
+		const headerRegion = normalizeUsStateCode(readHeader(request, REGION_HEADERS));
 
-	if ((!headerCountry || headerCountry === 'US') && headerRegion) {
-		return json({ stateCode: headerRegion, source: 'request_header' });
+		if (headerCountry && headerCountry !== 'US') {
+			return json({ stateCode: null, source: null });
+		}
+
+		if ((!headerCountry || headerCountry === 'US') && headerRegion) {
+			return json({ stateCode: headerRegion, source: 'request_header' });
+		}
 	}
 
 	try {
-		let ip = '';
-		try {
-			ip = event.getClientAddress?.() || '';
-		} catch {
-			ip = '';
+		const ip = resolveClientAddress(event);
+		if (!ip || ip === 'unknown' || isPrivateIp(ip)) {
+			return json({ stateCode: null, source: null });
 		}
+
 		const ipResult = await lookupRegionByIp(ip, fetch);
 		if (ipResult?.region && (!ipResult.country || ipResult.country === 'US')) {
 			return json({ stateCode: ipResult.region, source: 'ip_lookup' });
