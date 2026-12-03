@@ -70,6 +70,11 @@
 		toIsoDateTimeValue,
 		validateGroupSiteDraftSubmission
 	} from '#lib/groups/siteEditor';
+	import {
+		OWNER_INVITE_TTL_MINUTES,
+		formatInviteDurationWords,
+		normalizeInviteTtlMinutes
+	} from '#lib/groups/ownerInviteHint';
 	import { collectGroupSocialLinkInputs } from '#lib/groups/socialLinks';
 	import BrandDiscord from '#lib/icons/BrandDiscord.svelte';
 	import BrandFacebook from '#lib/icons/BrandFacebook.svelte';
@@ -382,6 +387,7 @@
 
 	// Co-owners
 	let owners = $state(untrack(() => (data.owners || []).slice()));
+	let pendingOwnerInvites = $state(untrack(() => (data.pendingOwnerInvites || []).slice()));
 	let ownerEmail = $state('');
 	let ownerLoading = $state(false);
 	let ownerError = $state('');
@@ -1297,24 +1303,45 @@
 			},
 			onSubmit: async (turnstileToken) => {
 				try {
+					const invitedAddress = ownerEmail.trim();
+					const clubLabel = (profileDraft.name || data.group?.name || 'this group').trim();
 					const rtUrl = new URL(window.location.href);
 					rtUrl.searchParams.set('auto_add_owner', data.group?.slug || '');
 					const response = await fetch('/api/v1/auth/login', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
 						body: JSON.stringify({
-							email: ownerEmail,
+							email: invitedAddress,
 							createProfile: true,
 							returnTo: rtUrl.pathname + rtUrl.search + rtUrl.hash,
 							honeypot: ownerHoneypot,
 							turnstileToken
 						})
 					});
+					const payload = await response.json().catch(() => ({}));
 					if (!response.ok) {
-						const payload = await response.json().catch(() => ({}));
 						throw new Error(payload.error || 'Failed to send invite');
 					}
-					ownerSuccess = `Invite sent to ${ownerEmail}. They will be added when they sign in.`;
+					const issuedTtlWords = formatInviteDurationWords(
+						payload?.inviteTtlMinutes ??
+							normalizeInviteTtlMinutes(data?.ownerInviteTtlMinutes, OWNER_INVITE_TTL_MINUTES)
+					);
+					ownerSuccess = `Invite sent to ${invitedAddress} for ${clubLabel}. Their co-owner invitation link stays valid for ${issuedTtlWords} (and can be resent for up to 24 hours).`;
+					if (payload?.inviteId) {
+						const normalizedInvited = invitedAddress.toLowerCase();
+						pendingOwnerInvites = [
+							{
+								id: String(payload.inviteId),
+								invited_email: normalizedInvited,
+								issued_at: new Date().toISOString()
+							},
+							...pendingOwnerInvites.filter(
+								(entry) =>
+									String(entry.invited_email || '').toLowerCase() !== normalizedInvited &&
+									entry.id !== payload.inviteId
+							)
+						];
+					}
 					ownerEmail = '';
 					ownerHoneypot = '';
 				} catch (error) {
@@ -1338,10 +1365,38 @@
 				throw new Error(payload.error || 'Failed to remove owner');
 			}
 			owners = owners.filter((entry) => entry.user_id !== uid);
+			if (email) {
+				const normalizedRemoved = String(email).trim().toLowerCase();
+				pendingOwnerInvites = pendingOwnerInvites.filter(
+					(entry) => String(entry.invited_email || '').toLowerCase() !== normalizedRemoved
+				);
+			}
 			ownerSuccess = `Owner ${label} removed.`;
 			ownerError = '';
 		} catch (error) {
 			ownerError = error?.message || 'Failed to remove owner.';
+			ownerSuccess = '';
+		}
+	}
+
+	async function revokeOwnerInvite(inviteId, invitedEmail) {
+		const label = invitedEmail || inviteId;
+		if (!window.confirm(`Revoke pending invitation for ${label}?`)) return;
+		try {
+			const response = await fetch(`/api/groups/${data.group?.slug}/owners/invites/revoke`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ invite_id: inviteId, email: invitedEmail })
+			});
+			if (!response.ok) {
+				const payload = await response.json().catch(() => ({}));
+				throw new Error(payload.error || 'Failed to revoke invitation');
+			}
+			pendingOwnerInvites = pendingOwnerInvites.filter((entry) => entry.id !== inviteId);
+			ownerSuccess = `Pending invitation for ${label} revoked.`;
+			ownerError = '';
+		} catch (error) {
+			ownerError = error?.message || 'Failed to revoke invitation.';
 			ownerSuccess = '';
 		}
 	}
@@ -2934,7 +2989,10 @@
 							</p>
 							<h3 class="text-surface-50 mt-1 text-lg font-bold">Group Managers</h3>
 							<p class="text-surface-300 text-sm">
-								Invite trusted organizers by email so they can help manage this presence.
+								Invite trusted organizers by email so they can help manage this presence. Co-owner
+								invitation links stay valid for {formatInviteDurationWords(
+									normalizeInviteTtlMinutes(data?.ownerInviteTtlMinutes, OWNER_INVITE_TTL_MINUTES)
+								)} and can be renewed on the confirmation page for up to 24 hours.
 							</p>
 						</div>
 
@@ -2976,8 +3034,19 @@
 							variant="editor"
 							enabled={(data?.turnstileEnabled ?? page.data?.turnstileEnabled) !== false}
 						/>
-						{#if ownerError}<p class="text-error-400 text-xs">{ownerError}</p>{/if}
-						{#if ownerSuccess}<p class="text-success-400 text-xs">{ownerSuccess}</p>{/if}
+						{#if ownerError}
+							<div class="bg-error-500 text-surface-950 px-4 py-2.5 text-xs font-bold" role="alert">
+								{ownerError}
+							</div>
+						{/if}
+						{#if ownerSuccess}
+							<div
+								class="bg-success-500 text-surface-950 px-4 py-2.5 text-xs font-bold"
+								role="status"
+							>
+								{ownerSuccess}
+							</div>
+						{/if}
 
 						{#if owners.length}
 							<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">
@@ -3000,6 +3069,31 @@
 									</li>
 								{/each}
 							</ul>
+						{/if}
+
+						{#if pendingOwnerInvites.length}
+							<div class="grid min-w-0 gap-1.5">
+								<p class="text-surface-300 text-xs font-bold tracking-[0.12em] uppercase">
+									Pending Invitations
+								</p>
+								<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">
+									{#each pendingOwnerInvites as invite (invite.id)}
+										<li class="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-sm">
+											<span class="min-w-0 truncate">
+												{invite.invited_email}
+												<span class="text-surface-300 text-xs">(Pending)</span>
+											</span>
+											<button
+												type="button"
+												class="btn btn-sm preset-outlined-warning-500 shrink-0"
+												onclick={() => revokeOwnerInvite(invite.id, invite.invited_email)}
+											>
+												Revoke
+											</button>
+										</li>
+									{/each}
+								</ul>
+							</div>
 						{/if}
 					</section>
 				</div>

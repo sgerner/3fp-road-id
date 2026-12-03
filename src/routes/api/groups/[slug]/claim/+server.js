@@ -32,7 +32,7 @@ export async function POST(event) {
 		// Find group by slug
 		const { data: group, error: ge } = await serviceSupabase
 			.from('groups')
-			.select('id, slug')
+			.select('id, slug, name')
 			.eq('slug', slug)
 			.maybeSingle();
 		if (ge || !group) return json({ error: 'Group not found' }, { status: 404 });
@@ -46,12 +46,20 @@ export async function POST(event) {
 		);
 		if (claimError) {
 			console.error('Atomic group claim failed:', claimError);
-			return json({ error: 'Unable to claim group.' }, { status: 400 });
+			return json(
+				{ error: 'Unable to claim group.', slug: group.slug, groupName: group.name || '' },
+				{ status: 400 }
+			);
 		}
-		if (claimed !== true) return json({ error: 'Group already claimed' }, { status: 409 });
+		if (claimed !== true) {
+			return json(
+				{ error: 'Group already claimed', slug: group.slug, groupName: group.name || '' },
+				{ status: 409 }
+			);
+		}
 
 		invalidateGroupSnapshotCache({ groupId: group.id, slug: group.slug });
-		return json({ ok: true, slug: group.slug });
+		return json({ ok: true, slug: group.slug, groupName: group.name || '' });
 	} catch (e) {
 		console.error('Claim group error', e);
 		return json({ error: 'Unexpected error' }, { status: 500 });

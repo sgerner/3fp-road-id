@@ -8,6 +8,16 @@ On Farin, keep the runtime variables at `/etc/3fp/production.env` and the build-
 
 The build file needs the static SvelteKit values: `PUBLIC_GOOGLE_MAPS_API_KEY`, `PUBLIC_STRIPE_PUBLISHABLE_KEY`, `PUBLIC_SUPABASE_ANON_KEY`, `PUBLIC_SUPABASE_URL`, `PUBLIC_TURNSTILE_SITE_KEY`, `PUBLIC_URL_BASE`, `TURNSTILE_ENABLED`, and `TURNSTILE_SECRET_KEY`. Runtime secrets belong only in `production.env`.
 
+Keep `SUPABASE_SERVICE_ROLE_KEY` in `/etc/3fp/production.env` (along with optional `OWNER_INVITE_SECRET` to separate co-owner HMAC signing from the Supabase service-role key, and optional `OWNER_INVITE_TTL_SECONDS` clamped to `[60, 3600]`, defaulting to `900`), so `POST /api/v1/auth/login`, `POST /api/groups/[slug]/owners`, Presence Studio, and `/auth/confirm` read one runtime secret and TTL source of truth in `node build/index.js`. Neither `OWNER_INVITE_SECRET` nor `OWNER_INVITE_TTL_SECONDS` is static in `src/env.ts`, so `/etc/3fp/build.env` never bakes invite secrets or TTLs into Docker layers; updating either value in `/etc/3fp/production.env` and recreating `3fp-web` updates minting, `<24h` renewal, `/auth/confirm`, and redemption atomically without rebuilding the image (rotating `OWNER_INVITE_SECRET` intentionally invalidates previously signed envelopes with `403 invalid_token`).
+
+Because `ops/farin/deploy-release.sh` rebuilds and restarts only `3fp-web` and does not run `supabase db push`, apply forward schema migrations (such as `supabase/migrations/20261202213002_add_atomic_revocable_group_owner_invites.sql`) to the production Supabase database (`https://supabase.3fp.org`) **before** merging to `main` so `public.group_owner_invites`, `group_members_revoke_owner_invites_trg`, and the `service_role`-only RPCs are live ahead of `3fp-web` cutover. The migration is strictly additive and backwards-compatible with pre-cutover `main` (`authenticated` RLS writes on `public.group_members` continue working cleanly), while post-cutover invite write endpoints fail closed (`503`) if the RPCs are absent.
+
+## Supabase Auth email
+
+Generate the six GoTrue account emails with `node ops/farin/supabase-auth/render.mjs /opt/3fp-supabase/auth-email-templates`. The generator uses the shared 3 Feet Please email layout. On Farin, merge the companion `docker-compose.override.yml` into the existing Supabase Compose overrides. The template service stays on the private 3FP Supabase network.
+
+From `/opt/3fp-supabase`, validate with `docker compose config --quiet`, then run `docker compose up -d auth-email-templates auth`. Check Auth health and verify the subject, button, and optional code in a delivered sign-in email. Keep the template variables intact so GoTrue can render each recipient’s link and code.
+
 ## Provider integrations
 
 The runtime file includes the existing `GOOGLE_WORKSPACE_SERVICE_ACCOUNT_JSON` and `VERCEL_API_TOKEN`; both integrations were verified on Farin. Rotate both after this validation and replace the values in `/etc/3fp/production.env` (and in Vercel while it remains live). Keep the file at `0600` and recreate the container after replacing values.
