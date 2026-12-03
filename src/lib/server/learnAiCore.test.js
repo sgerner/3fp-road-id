@@ -400,8 +400,11 @@ test('pruned Learn modules expose only active exports in the combined tree and p
 	assert.deepEqual(Object.keys(learnSearchModule).sort(), [
 		'extractMatchedSnippet',
 		'handleLearnSearchRequest',
+		'normalizeForMatch',
+		'parseLearnSearchConcepts',
 		'sanitizeLearnSearchQuery',
-		'searchLearnArticles'
+		'searchLearnArticles',
+		'textContainsTerm'
 	]);
 	assert.deepEqual(Object.keys(learnDiscoveryModule).sort(), [
 		'buildDeterministicEmbedding',
