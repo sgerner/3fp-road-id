@@ -146,6 +146,7 @@
 	let inFlightTurns = $state([]);
 
 	const pageConfig = $derived(assistantContext.pageConfig);
+	const discoverContext = $derived(assistantContext.discoverContext);
 	const hasPageMode = $derived(assistantContext.hasPageMode);
 	const activeMode = $derived(assistantContext.activeMode);
 	const pageModeMeta = $derived(assistantContext.pageModeMeta);
@@ -475,8 +476,14 @@
 		}
 	}
 
+	const SYNTHETIC_LEARN_FALLBACK_ID_PATTERN = /^00000000-0000-4000-8000-000000003f9[0-9a-f]$/i;
+
 	function isArticleRecommendation(rec) {
-		return rec?.type === 'article' && Boolean(rec?.articleId);
+		return (
+			rec?.type === 'article' &&
+			Boolean(rec?.articleId) &&
+			!SYNTHETIC_LEARN_FALLBACK_ID_PATTERN.test(String(rec.articleId).trim())
+		);
 	}
 
 	function estimateDwellSeconds(messageId) {
@@ -1171,6 +1178,7 @@
 		const requestLocationStorageKey = locationStorageKey;
 		const requestPathname = pathname;
 		const requestPageConfig = pageConfig;
+		const requestDiscoverContext = discoverContext;
 		const requestTopic = effectiveTopic;
 		const requestWelcome = activeModeMeta?.welcome || DEFAULT_WELCOME.content;
 		input = '';
@@ -1222,6 +1230,7 @@
 				pathname: requestPathname,
 				conversationMessages: nextMessages,
 				pageConfig: requestPageConfig,
+				discoverContext: requestDiscoverContext,
 				effectiveTopic: requestTopic,
 				explicitLearnAction
 			});

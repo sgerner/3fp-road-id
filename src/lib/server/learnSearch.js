@@ -1,8 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { buildLearnCardExcerpt, stripMarkdown } from '#lib/learn/readingAid.js';
 import {
+	buildSafePassingLawsCatalogEntry,
 	buildSafetyReportCatalogEntry,
-	isProtectedLearnCatalogArticle,
+	isSafePassingLawsCatalogArticle,
+	isSafetyReportCatalogArticle,
+	SAFE_PASSING_LAWS_CATEGORY_SLUG,
 	SAFETY_REPORT_CATEGORY_SLUG
 } from '#lib/server/learnCatalog.js';
 import { isPlaceholderLearnArticle } from '#lib/server/learnRecommendations.js';
@@ -15,16 +18,27 @@ const LEARN_SEARCH_MAX_LIMIT = 80;
 
 const SEARCH_STOP_WORDS = new Set([
 	'a',
+	'about',
+	'after',
 	'an',
 	'and',
 	'are',
 	'as',
 	'at',
 	'be',
+	'before',
 	'by',
+	'can',
+	'could',
+	'did',
 	'do',
+	'does',
+	'during',
 	'for',
 	'from',
+	'get',
+	'has',
+	'have',
 	'how',
 	'i',
 	'if',
@@ -32,20 +46,28 @@ const SEARCH_STOP_WORDS = new Set([
 	'into',
 	'is',
 	'it',
+	'me',
 	'my',
+	'need',
 	'of',
 	'on',
 	'or',
 	'our',
 	'should',
+	'tell',
 	'that',
 	'the',
 	'their',
 	'to',
+	'us',
+	'we',
 	'what',
 	'when',
 	'where',
+	'who',
+	'why',
 	'with',
+	'would',
 	'you',
 	'your'
 ]);
@@ -53,17 +75,19 @@ const SEARCH_STOP_WORDS = new Set([
 const PHRASE_CONCEPT_EXPANSIONS = [
 	{
 		pattern:
-			/\b(?:3\s*feet|three\s*feet|3\s*ft|3ft|safe\s+passing|passing\s+distance|close\s+pass(?:es|ing)?)\b/i,
+			/\b(?:3[- ]*feet|three[- ]*feet|3[- ]*ft|3ft|4[- ]*feet|four[- ]*feet|safe[- ]+passing|passing[- ]+distance|passing\s+laws?|close[- ]+pass(?:es|ing)?|bike\s+laws?|bicycle\s+laws?)\b/i,
 		phrases: [
 			'3 feet',
 			'three feet',
+			'safe-passing laws',
 			'passing distance',
 			'safe room to pass',
 			'wait behind',
 			'pass safely',
-			'share the road'
+			'share the road',
+			'minimum passing distance'
 		],
-		tokens: ['passing', 'feet', 'overtaking']
+		tokens: ['passing', 'feet', 'overtaking', '3ft', 'law', 'statute']
 	},
 	{
 		pattern: /\b(?:crash\s+checklist|after\s+a\s+(?:bike\s+)?crash|bike\s+crash)\b/i,
@@ -120,6 +144,31 @@ const PHRASE_CONCEPT_EXPANSIONS = [
 		pattern: /\b(?:road\s+hazards?|potholes?)\b/i,
 		phrases: ['potholes', 'debris', 'report a hazard', 'road hazard'],
 		tokens: ['pothole', 'potholes', 'debris', 'hazard', 'hazards']
+	},
+	{
+		pattern:
+			/\b(?:sarah'?s\s+law|safe[- ]passing\s+laws?|passing\s+laws?|bike\s+laws?|bicycle\s+laws?|minimum[- ]passing[- ]distance|vulnerable\s+road\s+users?)\b/i,
+		phrases: [
+			"sarah's law",
+			'sarahs law',
+			'safe-passing laws',
+			'minimum passing distance',
+			'safe passing',
+			'passing distance',
+			'vulnerable road user'
+		],
+		tokens: ['sarah', 'sarahs', 'law', 'statute', 'policy', 'passing', 'ordinance']
+	},
+	{
+		pattern:
+			/\b(?:victim\s+resources?|crash\s+support\s+templates?|tragedy\s+resources?|support\s+templates?)\b/i,
+		phrases: [
+			'victim resource template',
+			'victim resources',
+			'family outreach',
+			'emotional support'
+		],
+		tokens: ['victim', 'resource', 'resources', 'template', 'support']
 	}
 ];
 
@@ -140,7 +189,10 @@ const TOKEN_SYNONYMS = new Map([
 	['potholes', ['pothole', 'potholes', 'debris', 'hazard']],
 	['emergency', ['emergency', '911', 'protocols', 'medical', 'urgent']],
 	['waiver', ['waiver', 'waivers', 'liability', 'insurance']],
-	['ghost', ['ghost bike', 'memorial', 'vigil']]
+	['ghost', ['ghost bike', 'memorial', 'vigil']],
+	['law', ['law', 'laws', 'statute', 'statutes', 'code']],
+	['laws', ['laws', 'law', 'statute', 'statutes', 'code']],
+	['statute', ['statute', 'statutes', 'law', 'laws', 'code']]
 ]);
 
 const GENERIC_MODIFIER_TOKENS = new Set([
@@ -227,7 +279,7 @@ function validateLearnSearchQuery(raw) {
 	};
 }
 
-function normalizeForMatch(value) {
+export function normalizeForMatch(value) {
 	return safeTrim(value)
 		.toLowerCase()
 		.normalize('NFKD')
@@ -246,7 +298,7 @@ function stemToken(token) {
 	return token;
 }
 
-function parseLearnSearchConcepts(rawQuery) {
+export function parseLearnSearchConcepts(rawQuery) {
 	const sanitized = sanitizeLearnSearchQuery(rawQuery);
 	if (!sanitized) {
 		return {
@@ -340,21 +392,18 @@ function parseLearnSearchConcepts(rawQuery) {
 	};
 }
 
-function textContainsTerm(normalizedHaystack, term) {
+export function textContainsTerm(normalizedHaystack, term) {
 	const cleanTerm = normalizeForMatch(term);
 	if (!cleanTerm || !normalizedHaystack) return false;
+	const escaped = cleanTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	if (cleanTerm.includes(' ')) {
-		return normalizedHaystack.includes(cleanTerm);
+		return new RegExp(`(?:^|\\s|-)${escaped}[a-z0-9]*(?:$|\\s|-)`).test(normalizedHaystack);
 	}
 	if (/^\d+$/.test(cleanTerm)) {
-		const boundary = new RegExp(`(?:^|\\s|-)${cleanTerm}(?:$|\\s|-)`);
+		const boundary = new RegExp(`(?:^|\\s|-)${escaped}(?:$|\\s|-)`);
 		return boundary.test(normalizedHaystack);
 	}
-	if (cleanTerm.length <= 3) {
-		const boundary = new RegExp(`(?:^|\\s|-)${cleanTerm}[a-z0-9]*(?:$|\\s|-)`);
-		return boundary.test(normalizedHaystack);
-	}
-	return normalizedHaystack.includes(cleanTerm);
+	return new RegExp(`(?:^|\\s|-)${escaped}[a-z0-9]*(?:$|\\s|-)`).test(normalizedHaystack);
 }
 
 /**
@@ -498,16 +547,29 @@ function scoreLearnSearchCandidate({ article, chunks = [], parsedQuery }) {
 		score += 18;
 	}
 
-	// Token & concept boosts by field weight
+	// Token & concept boosts by field weight (prioritize core query tokens & phrase matches in title)
 	for (const token of parsedQuery.tokens) {
-		if (textContainsTerm(titleNorm, token)) score += 14;
-		if (textContainsTerm(summaryNorm, token)) score += 7;
-		if (textContainsTerm(metaNorm, token)) score += 5;
+		const isGeneric = GENERIC_MODIFIER_TOKENS.has(token);
+		if (textContainsTerm(titleNorm, token)) score += isGeneric ? 4 : 20;
+		if (textContainsTerm(summaryNorm, token)) score += isGeneric ? 2 : 8;
+		if (textContainsTerm(metaNorm, token)) score += isGeneric ? 2 : 5;
 	}
 
 	for (const group of groups) {
-		if (group.terms.some((term) => textContainsTerm(titleNorm, term))) score += 10;
-		if (group.terms.some((term) => textContainsTerm(summaryNorm, term))) score += 5;
+		const groupTitleBonus = group.isCore ? 16 : 4;
+		const groupSummaryBonus = group.isCore ? 6 : 2;
+		if (group.terms.some((term) => textContainsTerm(titleNorm, term))) {
+			score += groupTitleBonus;
+		}
+		if (
+			group.isCore &&
+			group.terms.some((term) => term.includes(' ') && textContainsTerm(titleNorm, term))
+		) {
+			score += 18;
+		}
+		if (group.terms.some((term) => textContainsTerm(summaryNorm, term))) {
+			score += groupSummaryBonus;
+		}
 	}
 
 	if (article.content_type === 'safety') {
@@ -843,11 +905,10 @@ export async function searchLearnArticles({
 		}
 	}
 
-	// Ensure the authoritative Safer Cycling, Better Messages report participates in search
-	// even if the database has not yet run the catalog backfill.
-	const hasSyncedReport = Array.from(articleMap.values()).some((row) =>
-		isProtectedLearnCatalogArticle(row)
-	);
+	// Ensure authoritative static Learn resources participate in search
+	// even when the database has not synced catalog rows.
+	const existingArticles = Array.from(articleMap.values());
+	const hasSyncedReport = existingArticles.some((row) => isSafetyReportCatalogArticle(row));
 	const reportMatchesScope =
 		(!categorySlug || categorySlug === 'all' || categorySlug === SAFETY_REPORT_CATEGORY_SLUG) &&
 		(!categoryName ||
@@ -858,6 +919,23 @@ export async function searchLearnArticles({
 		const reportEntry = buildSafetyReportCatalogEntry();
 		addArticle(reportEntry.card);
 		for (const chunk of reportEntry.chunks) {
+			addChunk(chunk);
+		}
+	}
+
+	const hasSyncedSafePassingLaws = existingArticles.some((row) =>
+		isSafePassingLawsCatalogArticle(row)
+	);
+	const safePassingMatchesScope =
+		(!categorySlug || categorySlug === 'all' || categorySlug === SAFE_PASSING_LAWS_CATEGORY_SLUG) &&
+		(!categoryName ||
+			categoryName === 'all' ||
+			categoryName.toLowerCase() === SAFE_PASSING_LAWS_CATEGORY_SLUG);
+
+	if (!hasSyncedSafePassingLaws && safePassingMatchesScope) {
+		const lawsEntry = buildSafePassingLawsCatalogEntry();
+		addArticle(lawsEntry.card);
+		for (const chunk of lawsEntry.chunks) {
 			addChunk(chunk);
 		}
 	}

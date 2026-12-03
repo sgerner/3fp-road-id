@@ -101,7 +101,7 @@ export function buildThreeFeetPleaseSite({ group = {}, currentConfig = {} } = {}
 				block('law_directory', {
 					eyebrow: 'State-by-state guide',
 					title: 'Find the law where you ride',
-					body: 'Search the reference directory by state, statute, distance, or keyword. Open a state to see the rule, notable details, and source link.'
+					body: 'Search the reference directory by state, 2-letter postal code, statute, distance, or keyword. Open a state to see the rule, notable details, and source link.'
 				}),
 				block('call_to_action', {
 					eyebrow: 'Read with care',
