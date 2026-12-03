@@ -16,7 +16,7 @@
 		saveInlineSmsPreferences,
 		validateInlineSmsInput
 	} from '#lib/sms/inlineEnrollment';
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { sendEmail } from '#lib/services/email';
 	import {
@@ -31,8 +31,10 @@
 	} from '#lib/services/volunteers.js';
 	import { buildVolunteerStatusUpdateEmail } from '#lib/volunteer/email-templates';
 	import {
+		clearScheduledBroadcastDeliveryLedger,
 		computeVolunteerCounts,
 		createStatusEmailCoordinator,
+		deliverVolunteerBroadcastEmail,
 		filterVolunteerAssignments,
 		findCurrentAssignmentSnapshot,
 		parseAssignmentRevision,
@@ -1764,7 +1766,16 @@
 		const index = eventEmails.findIndex((/** @type {any} */ email) => email.id === normalized.id);
 		if (index >= 0) {
 			const next = [...eventEmails];
-			next[index] = { ...next[index], ...normalized, aiLoading: false };
+			const resolvedLastSentAt = normalized.lastSentAt ?? next[index].lastSentAt ?? null;
+			if (resolvedLastSentAt) {
+				composeEmailWithAi.cancel?.(normalized.id);
+			}
+			next[index] = {
+				...next[index],
+				...normalized,
+				lastSentAt: resolvedLastSentAt,
+				aiLoading: false
+			};
 			eventEmails = next;
 		} else {
 			eventEmails = [
@@ -1841,8 +1852,10 @@
 	 */
 	async function removeEmailTemplate(id) {
 		if (!id) return;
+		composeEmailWithAi.cancel?.(id);
 		try {
 			await deleteVolunteerEventEmail(id);
+			clearScheduledBroadcastDeliveryLedger(event?.id, id);
 			eventEmails = eventEmails.filter((/** @type {any} */ email) => email.id !== id);
 		} catch (error) {
 			console.error('Failed to delete volunteer email', error);
@@ -1863,11 +1876,14 @@
 	 * @param {Record<string, any>} patch
 	 */
 	async function updateEmailTemplate(id, patch) {
+		if (patch?.lastSentAt || patch?.last_sent_at) {
+			composeEmailWithAi.cancel?.(id);
+		}
 		updateEmailLocal(id, patch);
 		const shouldPersist = Object.keys(patch).some((key) => persistableEmailFields.has(key));
 		if (!shouldPersist) return;
 		const current = eventEmails.find((/** @type {any} */ email) => email.id === id);
-		if (!current) return;
+		if (!current || current.lastSentAt || current.last_sent_at) return;
 		try {
 			const payload = buildEmailPayload(current);
 			const response = await updateVolunteerEventEmail(id, payload);
@@ -1885,6 +1901,10 @@
 		eventTypeOptions: [],
 		opportunityTypeOptions: [],
 		mergeTags: VOLUNTEER_MERGE_TAGS
+	});
+
+	onDestroy(() => {
+		composeEmailWithAi.cancelAll?.();
 	});
 
 	/**
@@ -1906,164 +1926,36 @@
 		const targetVolunteers = volunteers.filter((/** @type {any} */ volunteer) =>
 			volunteerMatchesTargetStatuses(volunteer, targetStatuses)
 		);
-		if (!targetVolunteers.length) {
-			throw new Error('No volunteers matching the selected statuses are available to email.');
-		}
-		if (!subject?.trim()) {
-			throw new Error('Subject is required to send a volunteer email.');
-		}
-		if (!body?.trim()) {
-			throw new Error('Body is required to send a volunteer email.');
-		}
 		const origin =
 			typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-		const eventDetailsForContext = {
-			title: event?.title || 'Volunteer event',
-			eventStart:
-				event?.event_start || event?.eventStart || event?.starts_at || event?.start || null,
-			eventEnd: event?.event_end || event?.eventEnd || event?.ends_at || event?.end || null,
-			timezone: eventTimezone,
-			locationName: event?.location_name || event?.locationName || '',
-			locationAddress: event?.location_address || event?.locationAddress || ''
-		};
-
-		const onlyCheckedInTarget = targetStatuses.length === 1 && targetStatuses[0] === 'checked_in';
-		let sentCount = 0;
-		for (const volunteer of targetVolunteers) {
-			const recipientEmail =
-				volunteer?.email?.trim?.() ||
-				volunteer?.signup?.volunteer_email?.trim?.() ||
-				volunteer?.signup?.email?.trim?.() ||
-				volunteer?.profile?.email?.trim?.() ||
-				'';
-			if (!recipientEmail) continue;
-
-			const filteredAssignments = (volunteer.assignments ?? []).filter(
-				(/** @type {any} */ assignment) => {
-					const assignmentStatus = normalizeAssignmentStatus(assignment.status);
-					if (onlyCheckedInTarget) return assignmentStatus === 'checked_in';
-					return !['no_show', 'cancelled', 'declined'].includes(assignmentStatus);
-				}
-			);
-			const assignmentsSource = filteredAssignments.length
-				? filteredAssignments
-				: (volunteer.assignments ?? []);
-			const assignments = assignmentsSource.map((/** @type {any} */ assignment) => ({
-				...assignment,
-				shift: shiftMap.get(assignment.shiftId ?? '') ?? null
-			}));
-
-			const context = createMergeContext({
-				event,
-				eventDetails: eventDetailsForContext,
-				opportunities: opportunityGroups,
-				volunteer: { name: volunteer.name, email: recipientEmail },
-				assignments,
-				host: {
-					contactEmail,
-					contactPhone,
-					hostName: hostGroup?.name || event?.contact_name || event?.contactName || ''
-				},
-				origin,
-				requireConfirmation
-			});
-
-			const finalSubject = renderSubject(subject, context) || subject || 'Volunteer update';
-			const bodyOutput = renderEmailBody(body, context);
-			const htmlBody = bodyOutput?.html?.trim?.() ? bodyOutput.html : null;
-			const textBody = bodyOutput?.text?.trim?.() ? bodyOutput.text : null;
-			if (!htmlBody && !textBody) continue;
-
-			try {
-				await sendEmail({
-					to: recipientEmail,
-					subject: finalSubject,
-					html: htmlBody ?? undefined,
-					text: textBody ?? undefined,
-					replyTo: contactEmail || undefined,
-					tags: [
-						{ Name: 'context', Value: 'volunteer-manager' },
-						event?.id ? { Name: 'volunteer_event_id', Value: String(event.id) } : null
-					].filter((tag) => tag !== null)
-				});
-				sentCount += 1;
-			} catch (error) {
-				const err = /** @type {any} */ (error);
-				console.error('Failed to send immediate volunteer email', err);
-				/** @type {Error & { sentCount?: number }} */
-				const deliveryError = new Error(err?.message || 'Unable to send the volunteer email.');
-				deliveryError.sentCount = sentCount;
-				throw deliveryError;
-			}
-		}
-
-		if (!sentCount) {
-			throw new Error('No matching volunteers had a valid email address.');
-		}
-
-		const timestamp = new Date().toISOString();
-		let recordedSentAt = timestamp;
-		let historyRecorded = true;
-		let warning = '';
-
-		if (emailId) {
-			try {
-				const response = await updateVolunteerEventEmail(emailId, {
-					last_sent_at: timestamp
-				});
-				const updated = response?.data ?? response ?? null;
-				recordedSentAt = updated?.last_sent_at ?? updated?.lastSentAt ?? timestamp;
-				if (updated) {
-					upsertEmail(updated);
-				} else {
-					updateEmailLocal(emailId, { lastSentAt: recordedSentAt });
-				}
-			} catch (error) {
-				console.error('Failed to persist volunteer email last_sent_at', error);
-				historyRecorded = false;
-				recordedSentAt = '';
-				warning =
-					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
-			}
-		} else if (!event?.id) {
-			historyRecorded = false;
-			recordedSentAt = '';
-			warning =
-				'The email was delivered to recipients, but Sent History could not be updated for this event. Do not resend unless you intend to email volunteers again.';
-		} else {
-			try {
-				const response = await createVolunteerEventEmail(
-					buildImmediateBroadcastRecordPayload({
-						eventId: event.id,
-						subject,
-						body,
-						requireConfirmation: !!requireConfirmation,
-						timestamp
-					})
-				);
-				const created = response?.data ?? response ?? null;
-				recordedSentAt = created?.last_sent_at ?? created?.lastSentAt ?? timestamp;
-				if (created) {
-					upsertEmail(created);
-				}
-			} catch (error) {
-				console.error('Failed to create immediate volunteer email record', error);
-				historyRecorded = false;
-				recordedSentAt = '';
-				warning =
-					'The email was delivered to recipients, but Sent History could not be updated. Do not resend unless you intend to email volunteers again.';
-			}
-		}
-
-		addActivityEntry(
-			`Sent immediate volunteer email to ${sentCount} volunteer${sentCount === 1 ? '' : 's'}.`
-		);
-		return {
-			sentCount,
-			lastSentAt: recordedSentAt || null,
-			historyRecorded,
-			warning
-		};
+		return deliverVolunteerBroadcastEmail({
+			subject,
+			body,
+			requireConfirmation,
+			emailId,
+			targetStatuses,
+			targetVolunteers,
+			event,
+			eventTimezone,
+			opportunityGroups,
+			shiftMap,
+			hostGroup,
+			contactEmail,
+			contactPhone,
+			origin,
+			getEmails: () => eventEmails,
+			normalizeStatusFn: normalizeAssignmentStatus,
+			createMergeContextFn: createMergeContext,
+			renderSubjectFn: renderSubject,
+			renderEmailBodyFn: renderEmailBody,
+			sendEmailFn: sendEmail,
+			updateVolunteerEventEmailFn: updateVolunteerEventEmail,
+			createVolunteerEventEmailFn: createVolunteerEventEmail,
+			buildHistoryPayload: buildImmediateBroadcastRecordPayload,
+			upsertEmail,
+			updateEmailLocal,
+			addActivityEntry
+		});
 	}
 
 	/**
@@ -2277,6 +2169,7 @@
 				onRemoveEmail={removeEmailTemplate}
 				onUpdateEmail={updateEmailTemplate}
 				onComposeEmail={composeEmailWithAi}
+				onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
 				onSendImmediateEmail={sendImmediateVolunteerEmail}
 				emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
 				fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}
