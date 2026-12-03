@@ -412,7 +412,7 @@ export function buildImmediateBroadcastHistoryPayload({
 const SCHEDULED_DELIVERY_STORAGE_PREFIX = '3fp:volunteer_scheduled_delivery:';
 const SCHEDULED_DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
 const SCHEDULED_DELIVERY_UUID_PATTERN =
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * @typedef {{
@@ -876,6 +876,8 @@ export async function deliverVolunteerBroadcastEmail({
 			console.error('Failed to send immediate volunteer email', err);
 			/**
 			 * @type {Error & {
+			 *   code?: string,
+			 *   status?: number,
 			 *   sentCount?: number,
 			 *   skippedAlreadyDeliveredCount?: number,
 			 *   lastSentAt?: string | null,
@@ -885,6 +887,12 @@ export async function deliverVolunteerBroadcastEmail({
 			 * }}
 			 */
 			const deliveryError = new Error(err?.message || 'Unable to send the volunteer email.');
+			if (typeof err?.code === 'string' && err.code) {
+				deliveryError.code = err.code;
+			}
+			if (typeof err?.status === 'number') {
+				deliveryError.status = err.status;
+			}
 			deliveryError.sentCount = sentCount;
 			if (skippedAlreadyDeliveredCount > 0) {
 				deliveryError.skippedAlreadyDeliveredCount = skippedAlreadyDeliveredCount;

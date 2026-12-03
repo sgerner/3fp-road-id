@@ -13,7 +13,9 @@ import { describeSesSendFailure } from '#lib/server/sesSendError.js';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import {
 	claimVolunteerEmailDelivery,
-	updateVolunteerEmailDelivery
+	finalizeAcceptedVolunteerEmailDelivery,
+	recordFailedVolunteerEmailDelivery,
+	type VolunteerAcceptedDeliveryRecord
 } from '#lib/server/volunteerEmailDeliveries';
 import {
 	normalizeEmailBrand,
@@ -25,7 +27,7 @@ const MAX_RECIPIENTS = 10;
 const MAX_BODY_LENGTH = 5000;
 const MAX_URLS = 9;
 const MIN_SUBJECT_LENGTH = 3;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SES_TAG_TOKEN_PATTERN = /^[A-Za-z0-9_.:@+-]{1,256}$/;
 
 const ALLOWED_HTML_TAGS = new Set([
@@ -767,8 +769,28 @@ async function authorizeEmailRequest(
 	const context = getTagValue(payload, 'context').toLowerCase();
 	const rawTemplateId = getTagValue(payload, 'volunteer_email_template_id');
 	const rawSignupId = getTagValue(payload, 'volunteer_signup_id');
-	const hasScheduledDeliveryTag = Boolean(rawTemplateId || rawSignupId);
 
+	if (hasInternalEmailCapability(event.request)) {
+		if (context === 'volunteer-manager' || rawSignupId) {
+			if (
+				context !== 'volunteer-manager' ||
+				!UUID_PATTERN.test(rawTemplateId) ||
+				!UUID_PATTERN.test(rawSignupId)
+			) {
+				return {
+					ok: false,
+					response: json({ error: 'Invalid scheduled volunteer email metadata.' }, { status: 400 })
+				};
+			}
+			return {
+				ok: true,
+				scheduledDelivery: { templateId: rawTemplateId, signupId: rawSignupId }
+			};
+		}
+		return { ok: true, scheduledDelivery: null };
+	}
+
+	const hasScheduledDeliveryTag = Boolean(rawTemplateId || rawSignupId);
 	if (hasScheduledDeliveryTag) {
 		if (
 			context !== 'volunteer-manager' ||
@@ -780,15 +802,6 @@ async function authorizeEmailRequest(
 				response: json({ error: 'Invalid scheduled volunteer email metadata.' }, { status: 400 })
 			};
 		}
-	}
-
-	if (hasInternalEmailCapability(event.request)) {
-		return {
-			ok: true,
-			scheduledDelivery: hasScheduledDeliveryTag
-				? { templateId: rawTemplateId, signupId: rawSignupId }
-				: null
-		};
 	}
 
 	const { accessToken, user } = await resolveVerifiedSession(event.cookies);
@@ -1020,6 +1033,19 @@ export const POST: RequestHandler = async (event) => {
 		return json({ error: 'Email service is unavailable.' }, { status: 503 });
 	}
 
+	type EmailRouteLocals = {
+		now?: unknown;
+		volunteerDeliveryJournal?: Map<string, VolunteerAcceptedDeliveryRecord>;
+	};
+	const routeLocals = (event.locals ?? {}) as EmailRouteLocals;
+	const requestNow = routeLocals.now instanceof Date ? routeLocals.now : new Date();
+	const deliveryOptions = {
+		now: requestNow,
+		...(routeLocals.volunteerDeliveryJournal instanceof Map
+			? { reconciliationJournal: routeLocals.volunteerDeliveryJournal }
+			: {})
+	};
+
 	let claimedDeliveryId: string | null = null;
 	if (scheduledDelivery && serviceSupabase) {
 		try {
@@ -1027,15 +1053,27 @@ export const POST: RequestHandler = async (event) => {
 				serviceSupabase,
 				scheduledDelivery.templateId,
 				scheduledDelivery.signupId,
-				validation.to[0]
+				validation.to[0],
+				deliveryOptions
 			);
 			if (delivery.state === 'sent') {
 				return json(
 					{
 						message: 'Email already delivered to recipient.',
-						alreadyDelivered: true
+						alreadyDelivered: true,
+						...(delivery.reconciled ? { reconciledDelivery: true } : {})
 					},
 					{ status: 200 }
+				);
+			}
+			if (delivery.state === 'ambiguous') {
+				return json(
+					{
+						error:
+							'Prior email delivery outcome for this recipient could not be confirmed; automatic resend is blocked to prevent duplicate email.',
+						code: 'DELIVERY_OUTCOME_AMBIGUOUS'
+					},
+					{ status: 409 }
 				);
 			}
 			if (delivery.state === 'pending' || !delivery.id) {
@@ -1057,17 +1095,23 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const response = await client.send(command);
 
-		if (claimedDeliveryId && serviceSupabase) {
-			try {
-				await updateVolunteerEmailDelivery(serviceSupabase, claimedDeliveryId, {
-					send_state: 'sent',
-					sent_at: new Date().toISOString(),
-					error_text: null
-				});
-			} catch (deliveryUpdateError) {
+		let deliveryStatusRecorded = true;
+		if (claimedDeliveryId && scheduledDelivery && serviceSupabase) {
+			const finalized = await finalizeAcceptedVolunteerEmailDelivery(
+				serviceSupabase,
+				{
+					id: claimedDeliveryId,
+					templateId: scheduledDelivery.templateId,
+					volunteerSignupId: scheduledDelivery.signupId,
+					recipientEmail: validation.to[0]
+				},
+				deliveryOptions
+			);
+			deliveryStatusRecorded = finalized.ok;
+			if (!finalized.ok) {
 				console.error(
 					'Email accepted via SES but volunteer delivery status could not be recorded',
-					deliveryUpdateError
+					finalized.error
 				);
 			}
 		}
@@ -1076,6 +1120,7 @@ export const POST: RequestHandler = async (event) => {
 			{
 				message: 'Email accepted for delivery.',
 				messageId: response.MessageId,
+				...(claimedDeliveryId ? { deliveryStatusRecorded } : {}),
 				sanitized: {
 					textBodyChanged:
 						typeof validation.rawText === 'string'
@@ -1093,11 +1138,12 @@ export const POST: RequestHandler = async (event) => {
 		const failure = describeSesSendFailure(error);
 		if (claimedDeliveryId && serviceSupabase) {
 			try {
-				await updateVolunteerEmailDelivery(serviceSupabase, claimedDeliveryId, {
-					send_state: 'failed',
-					sent_at: null,
-					error_text: failure.message.slice(0, 2000)
-				});
+				await recordFailedVolunteerEmailDelivery(
+					serviceSupabase,
+					claimedDeliveryId,
+					failure.message,
+					{ now: requestNow }
+				);
 			} catch (deliveryFailureError) {
 				console.error(
 					'Unable to record failed scheduled volunteer email delivery',

@@ -12,7 +12,8 @@ import { timingSafeStringEqual } from '#lib/server/security';
 import { getConfiguredPublicOrigin } from '#lib/server/publicOrigin';
 import {
 	claimVolunteerEmailDelivery,
-	updateVolunteerEmailDelivery
+	finalizeAcceptedVolunteerEmailDelivery,
+	recordFailedVolunteerEmailDelivery
 } from '#lib/server/volunteerEmailDeliveries';
 import {
 	CRON_APPROVED_STATUSES,
@@ -280,7 +281,15 @@ async function loadEventContext(supabase, eventRecord) {
 /**
  * @param {any} param0
  */
-async function processEmailTemplate({ supabase, template, eventRecord, origin, fetchFn, now }) {
+async function processEmailTemplate({
+	supabase,
+	template,
+	eventRecord,
+	origin,
+	fetchFn,
+	now,
+	reconciliationJournal
+}) {
 	const contextData = await loadEventContext(supabase, eventRecord);
 	if (!contextData) {
 		return { templateId: template.id, sent: 0, skipped: true, reason: 'missing_context' };
@@ -349,10 +358,20 @@ async function processEmailTemplate({ supabase, template, eventRecord, origin, f
 		const textWithCalendar = [textBody, calendarBlocks.text].filter(Boolean).join('\n\n');
 		eligibleCount += 1;
 
+		const deliveryOptions = {
+			now,
+			...(reconciliationJournal ? { reconciliationJournal } : {})
+		};
 		/** @type {any} */
 		let delivery;
 		try {
-			delivery = await claimVolunteerEmailDelivery(supabase, template.id, volunteer.id, to);
+			delivery = await claimVolunteerEmailDelivery(
+				supabase,
+				template.id,
+				volunteer.id,
+				to,
+				deliveryOptions
+			);
 		} catch (error) {
 			console.error('Unable to reserve scheduled volunteer email delivery', {
 				templateId: template.id,
@@ -364,6 +383,15 @@ async function processEmailTemplate({ supabase, template, eventRecord, origin, f
 		}
 
 		if (delivery.state === 'sent') continue;
+		if (delivery.state === 'ambiguous') {
+			errors.push({
+				volunteerId: volunteer.id,
+				code: 'DELIVERY_OUTCOME_AMBIGUOUS',
+				message:
+					'Prior email delivery outcome could not be confirmed; automatic retry skipped to prevent duplicate email.'
+			});
+			continue;
+		}
 		if (delivery.state === 'pending' || !delivery.id) {
 			pendingCount += 1;
 			continue;
@@ -395,34 +423,41 @@ async function processEmailTemplate({ supabase, template, eventRecord, origin, f
 			);
 			sentCount += 1;
 		} catch (error) {
-			try {
-				await updateVolunteerEmailDelivery(supabase, delivery.id, {
-					send_state: 'failed',
-					sent_at: null,
-					error_text: safeTrim(error?.message || 'send_failed').slice(0, 2000)
-				});
-			} catch (stateError) {
-				console.error('Unable to store failed volunteer email delivery', {
-					templateId: template.id,
-					volunteerId: volunteer.id,
-					error: stateError
-				});
+			if (error?.code !== 'DELIVERY_OUTCOME_AMBIGUOUS') {
+				try {
+					await recordFailedVolunteerEmailDelivery(
+						supabase,
+						delivery.id,
+						safeTrim(error?.message || 'send_failed').slice(0, 2000),
+						{ now }
+					);
+				} catch (stateError) {
+					console.error('Unable to store failed volunteer email delivery', {
+						templateId: template.id,
+						volunteerId: volunteer.id,
+						error: stateError
+					});
+				}
 			}
 			errors.push({ volunteerId: volunteer.id, message: error?.message || 'send_failed' });
 			continue;
 		}
 
-		try {
-			await updateVolunteerEmailDelivery(supabase, delivery.id, {
-				send_state: 'sent',
-				sent_at: new Date().toISOString(),
-				error_text: null
-			});
-		} catch (stateError) {
+		const finalized = await finalizeAcceptedVolunteerEmailDelivery(
+			supabase,
+			{
+				id: delivery.id,
+				templateId: template.id,
+				volunteerSignupId: volunteer.id,
+				recipientEmail: to
+			},
+			deliveryOptions
+		);
+		if (!finalized.ok) {
 			console.error('Email accepted but volunteer delivery status could not be stored', {
 				templateId: template.id,
 				volunteerId: volunteer.id,
-				error: stateError
+				error: finalized.error
 			});
 			errors.push({
 				volunteerId: volunteer.id,
@@ -434,10 +469,20 @@ async function processEmailTemplate({ supabase, template, eventRecord, origin, f
 	const eventEndMs = parseTimestamp(eventRecord?.event_end ?? eventRecord?.eventEnd);
 	const deliveryRoundComplete = eligibleCount > 0 && errors.length === 0 && pendingCount === 0;
 	if (deliveryRoundComplete || (eventEndMs !== null && now.getTime() - eventEndMs > ONE_DAY_MS)) {
-		await supabase
+		const { error: templateUpdateError } = await supabase
 			.from('volunteer_event_emails')
-			.update({ last_sent_at: new Date().toISOString() })
+			.update({ last_sent_at: now.toISOString() })
 			.eq('id', template.id);
+		if (templateUpdateError) {
+			console.error('Unable to update volunteer email template last_sent_at', {
+				templateId: template.id,
+				error: templateUpdateError
+			});
+			errors.push({
+				templateId: template.id,
+				message: 'Unable to record scheduled volunteer email template completion.'
+			});
+		}
 	}
 
 	return {
@@ -492,7 +537,11 @@ async function handleCron(event) {
 		return json({ error: 'Supabase service role key is not configured.' }, { status: 500 });
 	}
 
-	const now = new Date();
+	const now = event?.locals?.now instanceof Date ? event.locals.now : new Date();
+	const reconciliationJournal =
+		event?.locals?.volunteerDeliveryJournal instanceof Map
+			? event.locals.volunteerDeliveryJournal
+			: undefined;
 	const emailQuery = await supabase
 		.from('volunteer_event_emails')
 		.select(
@@ -522,7 +571,8 @@ async function handleCron(event) {
 				eventRecord: item.event,
 				origin,
 				fetchFn: event.fetch,
-				now
+				now,
+				reconciliationJournal
 			});
 			results.push(result);
 		} catch (error) {

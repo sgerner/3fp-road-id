@@ -1257,6 +1257,16 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 					last_sent_at: null
 				},
 				{
+					id: '22222222-2222-4222-8222-222222222222',
+					event_id: '33333333-3333-4333-8333-333333333333',
+					email_type: 'reminder',
+					is_active: true,
+					send_offset_minutes: 360,
+					subject: 'Ambiguous second-tab reminder',
+					body: 'Verify route marshals before launch.',
+					last_sent_at: null
+				},
+				{
 					id: 'email-inactive-snake',
 					event_id: '33333333-3333-4333-8333-333333333333',
 					email_type: 'custom',
@@ -1333,7 +1343,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			});
 		});
 
-		await page.route('**/api/v1/email', async (route) => {
+		await context.route('**/api/v1/email', async (route) => {
 			const payload = JSON.parse(route.request().postData() || '{}');
 			const templateTag = payload.tags?.find(
 				(/** @type {any} */ tag) => tag.Name === 'volunteer_email_template_id'
@@ -1342,6 +1352,18 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 				(/** @type {any} */ tag) => tag.Name === 'volunteer_signup_id'
 			)?.Value;
 			const deliveryKey = templateTag && signupTag ? `${templateTag}:${signupTag}` : '';
+			if (templateTag === '22222222-2222-4222-8222-222222222222') {
+				await route.fulfill({
+					status: 409,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						error:
+							'Prior email delivery outcome for this recipient could not be confirmed; automatic resend is blocked to prevent duplicate email.',
+						code: 'DELIVERY_OUTCOME_AMBIGUOUS'
+					})
+				});
+				return;
+			}
 			if (deliveryKey && serverDeliveredScheduledKeys.has(deliveryKey)) {
 				await route.fulfill({
 					status: 200,
@@ -1373,7 +1395,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			});
 		});
 
-		await page.route('**/api/v1/volunteer-event-emails**', async (route) => {
+		await context.route('**/api/v1/volunteer-event-emails**', async (route) => {
 			const method = route.request().method();
 			const reqUrl = new URL(route.request().url());
 			const pathParts = reqUrl.pathname.split('/').filter(Boolean);
@@ -1600,6 +1622,31 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			0,
 			'reconciled scheduled reminder moves to Sent History after reload retry'
 		);
+
+		// 5. Open a second browser tab (fresh sessionStorage) where an expired unconfirmed delivery
+		//    claim failed closed on the server (409 DELIVERY_OUTCOME_AMBIGUOUS): must block resend
+		//    and surface the fail-closed error message.
+		const ambiguousReminderId = '22222222-2222-4222-8222-222222222222';
+		const secondTab = await context.newPage();
+		await secondTab.goto(`${sharedHarness.origin}/__test/volunteer-manage?id=${manageFixtureId}`, {
+			waitUntil: 'load'
+		});
+		await secondTab.waitForFunction(() => window.__TEST_READY === true);
+		await secondTab.getByRole('button', { name: 'Communications' }).click();
+		await secondTab.locator(`#email-card-${ambiguousReminderId}`).waitFor({ state: 'visible' });
+		await secondTab
+			.locator(`#email-card-${ambiguousReminderId}`)
+			.getByRole('button', { name: 'Send immediately' })
+			.click();
+		await secondTab
+			.getByText(/Prior email delivery outcome for this recipient could not be confirmed/)
+			.waitFor({ state: 'visible' });
+		assert.equal(
+			deliveredEmails.length,
+			deliveredCountBeforeRetry,
+			'second tab must not resend an expired ambiguous scheduled email claim'
+		);
+		await secondTab.close();
 
 		await context.close();
 	} finally {

@@ -9,7 +9,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 /** @type {any} */
 globalThis.__volunteerManageApiHarness = {
-	requestSupabase: null
+	requestSupabase: null,
+	serviceSupabase: null,
+	sessionUser: { id: '00000000-0000-4000-8000-000000000999' },
+	sesSend: async () => ({ MessageId: 'ses-default-msg' })
 };
 
 registerHooks({
@@ -24,19 +27,25 @@ registerHooks({
 		if (specifier === '$app/env/private' || specifier === '$app/env/public') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const TURNSTILE_ENABLED = "false";'
+				url: 'data:text/javascript,export const PUBLIC_URL_BASE = "https://3fp.org"; export const PUBLIC_SUPABASE_URL = "https://example.supabase.co"; export const PUBLIC_SUPABASE_ANON_KEY = "anon"; export const PUBLIC_STRIPE_PUBLISHABLE_KEY = ""; export const TURNSTILE_ENABLED = "false"; export const AWS_SES_REGION = "us-west-2"; export const AWS_SES_ACCESS_KEY_ID = "ses-unit-key"; export const AWS_SES_SECRET_ACCESS_KEY = "ses-unit-secret"; export const AWS_SES_FROM_ADDRESS = "noreply@3fp.org"; export const CRON_SECRET = "test-cron-secret"; export const SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";'
 			};
 		}
 		if (normalizedSpecifier === '#lib/server/supabaseClient') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const createRequestSupabaseClient = () => globalThis.__volunteerManageApiHarness.requestSupabase;'
+				url: 'data:text/javascript,export const createRequestSupabaseClient = () => globalThis.__volunteerManageApiHarness.requestSupabase; export const createServiceSupabaseClient = () => globalThis.__volunteerManageApiHarness.serviceSupabase;'
 			};
 		}
 		if (normalizedSpecifier === '#lib/server/session') {
 			return {
 				shortCircuit: true,
-				url: 'data:text/javascript,export const resolveVerifiedSession = async () => ({ accessToken: "verified-token", tokenPayload: { exp: Math.floor(Date.now() / 1000) + 3600 }, verified: true });'
+				url: 'data:text/javascript,export const resolveVerifiedSession = async () => ({ accessToken: "verified-token", user: globalThis.__volunteerManageApiHarness.sessionUser, tokenPayload: { exp: Math.floor(Date.now() / 1000) + 3600 }, verified: Boolean(globalThis.__volunteerManageApiHarness.sessionUser) });'
+			};
+		}
+		if (specifier === '@aws-sdk/client-sesv2') {
+			return {
+				shortCircuit: true,
+				url: 'data:text/javascript,export class SendEmailCommand { constructor(input) { this.input = input; } } export class SESv2Client { constructor(config) { this.config = config; } async send(command) { return globalThis.__volunteerManageApiHarness.sesSend(command); } }'
 			};
 		}
 		if (
@@ -44,10 +53,13 @@ registerHooks({
 			specifier.startsWith('#lib/') &&
 			!path.extname(specifier)
 		) {
-			return nextResolve(
-				pathToFileURL(path.join(repoRoot, 'src/lib', `${specifier.slice(5)}.js`)).href,
-				context
-			);
+			const baseTarget = path.join(repoRoot, 'src/lib', specifier.slice(5));
+			const resolvedPath = fs.existsSync(`${baseTarget}.js`)
+				? `${baseTarget}.js`
+				: fs.existsSync(`${baseTarget}.ts`)
+					? `${baseTarget}.ts`
+					: `${baseTarget}.js`;
+			return nextResolve(pathToFileURL(resolvedPath).href, context);
 		}
 		return nextResolve(specifier, context);
 	}
@@ -74,8 +86,18 @@ const {
 	volunteerMatchesTargetStatuses
 } = volunteerManageUtilsModule;
 const { createVolunteerEmailComposer } = await import('../volunteer/communications-ai.js');
-const { claimVolunteerEmailDelivery, updateVolunteerEmailDelivery } =
-	await import('./volunteerEmailDeliveries.js');
+const {
+	AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE,
+	VOLUNTEER_DELIVERY_STALE_MS,
+	claimVolunteerEmailDelivery,
+	finalizeAcceptedVolunteerEmailDelivery,
+	isAmbiguousVolunteerDeliveryError,
+	recordFailedVolunteerEmailDelivery
+} = await import('./volunteerEmailDeliveries.js');
+const { sendEmail: sendClientEmail } = await import('../services/email.ts');
+const { POST: postEmailApi } = await import('../../routes/api/v1/email/+server.ts');
+const { POST: postVolunteerEmailsCron } =
+	await import('../../routes/api/cron/volunteer-emails/+server.js');
 const { buildVolunteerQuestionCsvColumns, buildVolunteerRosterCsv } =
 	await import('../volunteer/responses.js');
 const { parseCsvRows } = await import('./groupAccountingRules.js');
@@ -2770,12 +2792,13 @@ test('deliverVolunteerBroadcastEmail skips earlier recipients across a reload af
 	assert.equal(crossSessionRetry.historyRecorded, true);
 });
 
-test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recipient deduplication across reloads and stale/failed retries', async () => {
+test('claimVolunteerEmailDelivery, finalizeAcceptedVolunteerEmailDelivery, and recordFailedVolunteerEmailDelivery reconcile accepted sends and fail closed on expired unconfirmed claims', async () => {
 	/** @type {Map<string, any>} */
 	const rowsById = new Map();
 	/** @type {Map<string, string>} */
 	const idByCompositeKey = new Map();
 	let seq = 0;
+	let remainingSentWriteFailures = 0;
 
 	const mockSupabase = {
 		from(/** @type {string} */ table) {
@@ -2809,6 +2832,10 @@ test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recip
 							return query;
 						},
 						async maybeSingle() {
+							if (filters.id) {
+								const byId = rowsById.get(filters.id);
+								return { data: byId ? { ...byId } : null, error: null };
+							}
 							const composite = `${filters.template_id}:${filters.volunteer_signup_id}`;
 							const id = idByCompositeKey.get(composite);
 							const row = id ? rowsById.get(id) : null;
@@ -2822,16 +2849,25 @@ test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recip
 					const filters = {};
 					/** @type {string | null} */
 					let lteUpdatedAt = null;
-					const applyUpdate = () => {
+					const executeUpdate = () => {
+						if (patch.send_state === 'sent' && remainingSentWriteFailures > 0) {
+							remainingSentWriteFailures -= 1;
+							return { updated: null, error: { message: 'Transient DB failure writing sent' } };
+						}
 						const row = rowsById.get(filters.id);
-						if (!row) return null;
-						if (filters.send_state && row.send_state !== filters.send_state) return null;
+						if (!row) return { updated: null, error: null };
+						if (filters.send_state && row.send_state !== filters.send_state) {
+							return { updated: null, error: null };
+						}
+						if (filters.error_text !== undefined && row.error_text !== filters.error_text) {
+							return { updated: null, error: null };
+						}
 						if (lteUpdatedAt && Date.parse(row.updated_at) > Date.parse(lteUpdatedAt)) {
-							return null;
+							return { updated: null, error: null };
 						}
 						const updated = { ...row, ...patch };
 						rowsById.set(row.id, updated);
-						return updated;
+						return { updated, error: null };
 					};
 					const builder = {
 						eq(/** @type {string} */ col, /** @type {any} */ val) {
@@ -2845,14 +2881,14 @@ test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recip
 						select() {
 							return {
 								async maybeSingle() {
-									const updated = applyUpdate();
-									return { data: updated ? { id: updated.id } : null, error: null };
+									const { updated, error } = executeUpdate();
+									return { data: updated ? { id: updated.id } : null, error };
 								}
 							};
 						},
 						then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
-							applyUpdate();
-							return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
+							const { error } = executeUpdate();
+							return Promise.resolve({ error }).then(onFulfilled, onRejected);
 						}
 					};
 					return builder;
@@ -2862,38 +2898,47 @@ test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recip
 	};
 
 	const t0 = new Date('2026-12-02T18:00:00.000Z');
+	const sharedJournal = new Map();
+
+	// 1. Normal claim -> concurrent claim returns 'pending' -> immediate retry succeeds on transient sent write glitch
 	const claim1 = await claimVolunteerEmailDelivery(
 		mockSupabase,
 		'tpl-1',
 		'signup-alice',
 		'alice@example.org',
-		{ now: t0 }
+		{ now: t0, reconciliationJournal: sharedJournal }
 	);
 	assert.deepEqual(claim1, { id: 'deliv-1', state: 'claimed' });
 
-	// Concurrent send while 'sending' is fresh returns 'pending'
 	const concurrentClaim = await claimVolunteerEmailDelivery(
 		mockSupabase,
 		'tpl-1',
 		'signup-alice',
 		'alice@example.org',
-		{ now: new Date(t0.getTime() + 5_000) }
+		{ now: new Date(t0.getTime() + 5_000), reconciliationJournal: sharedJournal }
 	);
 	assert.deepEqual(concurrentClaim, { id: 'deliv-1', state: 'pending' });
 
-	// Mark 'sent' -> subsequent reload retry returns 'sent' without reclaiming
-	await updateVolunteerEmailDelivery(
+	remainingSentWriteFailures = 1;
+	const finalizedAlice = await finalizeAcceptedVolunteerEmailDelivery(
 		mockSupabase,
-		'deliv-1',
-		{ send_state: 'sent', sent_at: '2026-12-02T18:00:02.000Z', error_text: null },
-		{ now: new Date(t0.getTime() + 2_000) }
+		{
+			id: String(claim1.id),
+			templateId: 'tpl-1',
+			volunteerSignupId: 'signup-alice',
+			recipientEmail: 'alice@example.org'
+		},
+		{ now: new Date(t0.getTime() + 2_000), reconciliationJournal: sharedJournal }
 	);
+	assert.equal(finalizedAlice.ok, true, 'immediate retry recovers single transient sent failure');
+	assert.equal(sharedJournal.size, 0);
+
 	const afterReloadClaim = await claimVolunteerEmailDelivery(
 		mockSupabase,
 		'tpl-1',
 		'signup-alice',
 		'alice@example.org',
-		{ now: new Date(t0.getTime() + 60_000) }
+		{ now: new Date(t0.getTime() + 60_000), reconciliationJournal: sharedJournal }
 	);
 	assert.deepEqual(afterReloadClaim, {
 		id: 'deliv-1',
@@ -2901,36 +2946,681 @@ test('claimVolunteerEmailDelivery and updateVolunteerEmailDelivery enforce recip
 		sentAt: '2026-12-02T18:00:02.000Z'
 	});
 
-	// Failed recipient can be reclaimed on retry, and stale 'sending' can be reclaimed after timeout
+	// 2. Provider accepts, BOTH finalization attempts fail -> row stays 'sending', then 20m later (>15m) reconciles before reclaiming
+	const carolClaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-carol',
+		'carol@example.org',
+		{ now: t0, reconciliationJournal: sharedJournal }
+	);
+	assert.equal(carolClaim.state, 'claimed');
+	remainingSentWriteFailures = 2;
+	const carolFinalized = await finalizeAcceptedVolunteerEmailDelivery(
+		mockSupabase,
+		{
+			id: String(carolClaim.id),
+			templateId: 'tpl-1',
+			volunteerSignupId: 'signup-carol',
+			recipientEmail: 'carol@example.org'
+		},
+		{ now: new Date(t0.getTime() + 3_000), reconciliationJournal: sharedJournal }
+	);
+	assert.equal(carolFinalized.ok, false);
+	assert.equal(rowsById.get(String(carolClaim.id))?.send_state, 'sending');
+	assert.equal(sharedJournal.size, 1);
+
+	const carolReconciledPastLease = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-carol',
+		'carol@example.org',
+		{
+			now: new Date(t0.getTime() + VOLUNTEER_DELIVERY_STALE_MS + 5 * 60 * 1000),
+			reconciliationJournal: sharedJournal
+		}
+	);
+	assert.deepEqual(carolReconciledPastLease, {
+		id: String(carolClaim.id),
+		state: 'sent',
+		sentAt: '2026-12-02T18:00:03.000Z',
+		reconciled: true
+	});
+	assert.equal(rowsById.get(String(carolClaim.id))?.send_state, 'sent');
+	assert.equal(sharedJournal.size, 0);
+
+	// 3. Provider accepts, finalization fails, and worker restarts (empty journal) -> past 15m fails closed ('ambiguous'), never reclaims
+	const daveJournal = new Map();
+	const daveClaim = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-dave',
+		'dave@example.org',
+		{ now: t0, reconciliationJournal: daveJournal }
+	);
+	assert.equal(daveClaim.state, 'claimed');
+	remainingSentWriteFailures = 2;
+	const daveFinalized = await finalizeAcceptedVolunteerEmailDelivery(
+		mockSupabase,
+		{
+			id: String(daveClaim.id),
+			templateId: 'tpl-1',
+			volunteerSignupId: 'signup-dave',
+			recipientEmail: 'dave@example.org'
+		},
+		{ now: new Date(t0.getTime() + 4_000), reconciliationJournal: daveJournal }
+	);
+	assert.equal(daveFinalized.ok, false);
+	assert.equal(rowsById.get(String(daveClaim.id))?.send_state, 'sending');
+
+	const restartedJournal = new Map();
+	const daveBeforeExpiry = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-dave',
+		'dave@example.org',
+		{ now: new Date(t0.getTime() + 5 * 60 * 1000), reconciliationJournal: restartedJournal }
+	);
+	assert.deepEqual(daveBeforeExpiry, { id: String(daveClaim.id), state: 'pending' });
+
+	const daveAfterExpiry = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-dave',
+		'dave@example.org',
+		{
+			now: new Date(t0.getTime() + VOLUNTEER_DELIVERY_STALE_MS + 60_000),
+			reconciliationJournal: restartedJournal
+		}
+	);
+	assert.deepEqual(daveAfterExpiry, {
+		id: String(daveClaim.id),
+		state: 'ambiguous',
+		errorText: AMBIGUOUS_VOLUNTEER_DELIVERY_MESSAGE
+	});
+	assert.equal(rowsById.get(String(daveClaim.id))?.send_state, 'failed');
+	assert.equal(
+		isAmbiguousVolunteerDeliveryError(rowsById.get(String(daveClaim.id))?.error_text),
+		true
+	);
+
+	// Subsequent retry at +45m still fails closed ('ambiguous') without reclaiming
+	const daveRetryLater = await claimVolunteerEmailDelivery(
+		mockSupabase,
+		'tpl-1',
+		'signup-dave',
+		'dave@example.org',
+		{ now: new Date(t0.getTime() + 45 * 60 * 1000), reconciliationJournal: restartedJournal }
+	);
+	assert.equal(daveRetryLater.state, 'ambiguous');
+
+	// 4. Confirmed pre-accept provider failure CAN be reclaimed on retry
 	const bobClaim1 = await claimVolunteerEmailDelivery(
 		mockSupabase,
 		'tpl-1',
 		'signup-bob',
 		'bob@example.org',
-		{ now: t0 }
+		{ now: t0, reconciliationJournal: restartedJournal }
 	);
 	assert.equal(bobClaim1.state, 'claimed');
-	await updateVolunteerEmailDelivery(
-		mockSupabase,
-		String(bobClaim1.id),
-		{ send_state: 'failed', sent_at: null, error_text: 'SES throttled' },
-		{ now: t0 }
-	);
+	await recordFailedVolunteerEmailDelivery(mockSupabase, String(bobClaim1.id), 'SES throttled', {
+		now: t0
+	});
 	const bobReclaim = await claimVolunteerEmailDelivery(
 		mockSupabase,
 		'tpl-1',
 		'signup-bob',
 		'bob@example.org',
-		{ now: new Date(t0.getTime() + 10_000) }
+		{ now: new Date(t0.getTime() + 10_000), reconciliationJournal: restartedJournal }
 	);
-	assert.deepEqual(bobReclaim, { id: 'deliv-2', state: 'claimed' });
+	assert.deepEqual(bobReclaim, { id: String(bobClaim1.id), state: 'claimed' });
+});
 
-	const staleReclaim = await claimVolunteerEmailDelivery(
-		mockSupabase,
-		'tpl-1',
-		'signup-bob',
-		'bob@example.org',
-		{ now: new Date(t0.getTime() + 20 * 60 * 1000) }
+test('manual (/api/v1/email) and cron (/api/cron/volunteer-emails) scheduled sends never duplicate emails after SES accepts and recording sent state fails (reconciling or failing closed after 15 minutes)', async () => {
+	const eventId = '00000000-0000-4000-8000-000000000501';
+	const oppId = '00000000-0000-4000-8000-000000000502';
+	const shiftId = '00000000-0000-4000-8000-000000000503';
+	const aliceSignupId = '00000000-0000-4000-8000-000000000601';
+	const bobSignupId = '00000000-0000-4000-8000-000000000602';
+	const tplManualReconcile = '00000000-0000-4000-8000-000000000701';
+	const tplManualFailClosed = '00000000-0000-4000-8000-000000000702';
+	const tplCronReconcile = '00000000-0000-4000-8000-000000000703';
+	const tplCronFailClosed = '00000000-0000-4000-8000-000000000704';
+
+	const baseNow = new Date('2026-12-02T18:00:00.000Z');
+	const eventStartIso = '2026-12-02T19:00:00.000Z';
+	const eventEndIso = '2026-12-02T22:00:00.000Z';
+
+	const eventRow = {
+		id: eventId,
+		title: 'Tempe Sunset Ride',
+		slug: 'tempe-sunset-ride',
+		status: 'published',
+		event_start: eventStartIso,
+		event_end: eventEndIso,
+		timezone: 'America/Phoenix',
+		location_name: 'Tempe Beach Park',
+		location_address: '80 W Rio Salado Pkwy',
+		contact_email: 'host@3fp.org',
+		contact_phone: '480-555-0199',
+		host_group_id: null
+	};
+
+	const opportunityRows = [
+		{
+			id: oppId,
+			event_id: eventId,
+			title: 'Route Marshal',
+			location_name: 'Tempe Beach Park',
+			locationNotes: '',
+			description: 'Keep riders safe',
+			shifts: [
+				{
+					id: shiftId,
+					starts_at: eventStartIso,
+					ends_at: eventEndIso,
+					timezone: 'America/Phoenix',
+					location_name: 'North Arch',
+					location_address: '80 W Rio Salado Pkwy',
+					notes: ''
+				}
+			]
+		}
+	];
+
+	const signupRows = [
+		{
+			id: aliceSignupId,
+			event_id: eventId,
+			volunteer_email: 'alice@example.org',
+			volunteer_name: 'Alice Rider',
+			volunteer_user_id: null
+		},
+		{
+			id: bobSignupId,
+			event_id: eventId,
+			volunteer_email: 'bob@example.org',
+			volunteer_name: 'Bob Sweeper',
+			volunteer_user_id: null
+		}
+	];
+
+	const assignmentRows = [
+		{ id: 'asg-alice', signup_id: aliceSignupId, shift_id: shiftId, status: 'approved' },
+		{ id: 'asg-bob', signup_id: bobSignupId, shift_id: shiftId, status: 'approved' }
+	];
+
+	/** @type {Map<string, any>} */
+	const emailTemplatesById = new Map();
+	/** @type {Map<string, any>} */
+	const deliveriesById = new Map();
+	/** @type {Map<string, string>} */
+	const deliveryIdByKey = new Map();
+	let deliverySeq = 0;
+	let failDeliverySentWrites = false;
+
+	const seedTemplate = (/** @type {string} */ id, /** @type {string} */ subject) => {
+		emailTemplatesById.set(id, {
+			id,
+			event_id: eventId,
+			email_type: 'reminder',
+			subject,
+			body: 'Please arrive 15 minutes early for briefing.',
+			send_offset_minutes: 120,
+			require_confirmation: false,
+			last_sent_at: null,
+			is_active: true
+		});
+	};
+	seedTemplate(tplManualReconcile, 'Manual Reconcile Reminder');
+	seedTemplate(tplManualFailClosed, 'Manual FailClosed Reminder');
+	seedTemplate(tplCronReconcile, 'Cron Reconcile Reminder');
+	seedTemplate(tplCronFailClosed, 'Cron FailClosed Reminder');
+
+	let activeTemplateIds = new Set([tplManualReconcile]);
+
+	const buildSupabaseMock = () => ({
+		from(/** @type {string} */ table) {
+			/** @type {Record<string, any>} */
+			const eqFilters = {};
+			/** @type {Record<string, any[]>} */
+			const inFilters = {};
+			/** @type {string | null} */
+			let lteUpdatedAt = null;
+			/** @type {any} */
+			let pendingPatch = null;
+
+			const matchesFilters = (/** @type {any} */ row) => {
+				for (const [col, val] of Object.entries(eqFilters)) {
+					if (row?.[col] !== val) return false;
+				}
+				for (const [col, vals] of Object.entries(inFilters)) {
+					if (!vals.includes(row?.[col])) return false;
+				}
+				if (lteUpdatedAt && Date.parse(row?.updated_at) > Date.parse(lteUpdatedAt)) {
+					return false;
+				}
+				return true;
+			};
+
+			const resolveRows = () => {
+				if (table === 'volunteer_events') {
+					return [eventRow].filter(matchesFilters);
+				}
+				if (table === 'volunteer_opportunities') {
+					return opportunityRows.filter(matchesFilters);
+				}
+				if (table === 'volunteer_signups') {
+					return signupRows.filter(matchesFilters);
+				}
+				if (table === 'volunteer_signup_shifts') {
+					return assignmentRows.filter(matchesFilters);
+				}
+				if (table === 'profiles') {
+					return [];
+				}
+				if (table === 'volunteer_event_emails') {
+					return Array.from(emailTemplatesById.values())
+						.filter((row) => activeTemplateIds.has(row.id) || eqFilters.id === row.id)
+						.filter(matchesFilters)
+						.map((row) => ({ ...row, event: { ...eventRow } }));
+				}
+				if (table === 'volunteer_event_email_deliveries') {
+					return Array.from(deliveriesById.values())
+						.filter(matchesFilters)
+						.map((row) => ({ ...row }));
+				}
+				return [];
+			};
+
+			const applyMutation = () => {
+				if (table === 'volunteer_event_email_deliveries') {
+					if (pendingPatch?.send_state === 'sent' && failDeliverySentWrites) {
+						return {
+							updated: null,
+							error: { message: 'Simulated DB write failure storing sent state' }
+						};
+					}
+					const matched = Array.from(deliveriesById.values()).find(matchesFilters) ?? null;
+					if (!matched) return { updated: null, error: null };
+					const next = { ...matched, ...pendingPatch };
+					deliveriesById.set(next.id, next);
+					return { updated: next, error: null };
+				}
+				if (table === 'volunteer_event_emails') {
+					const matched = emailTemplatesById.get(eqFilters.id);
+					if (!matched) return { updated: null, error: null };
+					const next = { ...matched, ...pendingPatch };
+					emailTemplatesById.set(next.id, next);
+					return { updated: next, error: null };
+				}
+				return { updated: null, error: null };
+			};
+
+			const query = {
+				select() {
+					return query;
+				},
+				eq(/** @type {string} */ col, /** @type {any} */ val) {
+					eqFilters[col] = val;
+					return query;
+				},
+				in(/** @type {string} */ col, /** @type {any[]} */ vals) {
+					inFilters[col] = vals;
+					return query;
+				},
+				lte(/** @type {string} */ col, /** @type {string} */ val) {
+					if (col === 'updated_at') lteUpdatedAt = val;
+					return query;
+				},
+				order() {
+					return query;
+				},
+				limit() {
+					return query;
+				},
+				insert(/** @type {any} */ payload) {
+					return {
+						select() {
+							return {
+								async maybeSingle() {
+									assert.equal(table, 'volunteer_event_email_deliveries');
+									const key = `${payload.template_id}:${payload.volunteer_signup_id}`;
+									if (deliveryIdByKey.has(key)) {
+										return { data: null, error: { code: '23505', message: 'duplicate key' } };
+									}
+									const id = `00000000-0000-4000-8000-${String(++deliverySeq).padStart(12, '0')}`;
+									const row = { id, sent_at: null, error_text: null, ...payload };
+									deliveriesById.set(id, row);
+									deliveryIdByKey.set(key, id);
+									return { data: { id }, error: null };
+								}
+							};
+						}
+					};
+				},
+				update(/** @type {any} */ patch) {
+					pendingPatch = patch;
+					return {
+						eq(/** @type {string} */ col, /** @type {any} */ val) {
+							eqFilters[col] = val;
+							return this;
+						},
+						lte(/** @type {string} */ col, /** @type {string} */ val) {
+							if (col === 'updated_at') lteUpdatedAt = val;
+							return this;
+						},
+						select() {
+							return {
+								async maybeSingle() {
+									const { updated, error } = applyMutation();
+									return { data: updated ? { id: updated.id } : null, error };
+								}
+							};
+						},
+						then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+							const { error } = applyMutation();
+							return Promise.resolve({ error }).then(onFulfilled, onRejected);
+						}
+					};
+				},
+				async maybeSingle() {
+					const rows = resolveRows();
+					return { data: rows[0] ?? null, error: null };
+				},
+				then(/** @type {any} */ onFulfilled, /** @type {any} */ onRejected) {
+					const rows = resolveRows();
+					return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+				}
+			};
+			return query;
+		}
+	});
+
+	const supabaseMock = buildSupabaseMock();
+	const prevRequestSupabase = globalThis.__volunteerManageApiHarness.requestSupabase;
+	const prevServiceSupabase = globalThis.__volunteerManageApiHarness.serviceSupabase;
+	const prevSesSend = globalThis.__volunteerManageApiHarness.sesSend;
+
+	/** @type {Array<{ to: string[], subject: string, tags: any[] }>} */
+	const sesCommands = [];
+	let currentNow = baseNow;
+	/** @type {Map<string, any>} */
+	let currentJournal = new Map();
+
+	const invokeEmailRouteFetch = /** @type {typeof fetch} */ (
+		async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			assert.equal(url, '/api/v1/email');
+			const req = new Request(`https://3fp.org${url}`, init);
+			return postEmailApi(
+				/** @type {any} */ ({
+					request: req,
+					cookies: { get: () => 'session-cookie' },
+					getClientAddress: () => '127.0.0.1',
+					locals: {
+						now: currentNow,
+						volunteerDeliveryJournal: currentJournal
+					}
+				})
+			);
+		}
 	);
-	assert.deepEqual(staleReclaim, { id: 'deliv-2', state: 'claimed' });
+
+	const runManualBroadcast = async (
+		/** @type {string} */ templateId,
+		/** @type {{ failTemplateHistoryWrite?: boolean }} */ opts = {}
+	) => {
+		const tpl = emailTemplatesById.get(templateId);
+		return deliverVolunteerBroadcastEmail({
+			emailId: templateId,
+			subject: tpl.subject,
+			body: tpl.body,
+			targetStatuses: ['approved', 'checked_in'],
+			volunteers: [
+				{
+					id: aliceSignupId,
+					signupId: aliceSignupId,
+					name: 'Alice Rider',
+					email: 'alice@example.org',
+					status: 'approved',
+					assignments: [{ id: 'asg-alice', shiftId, status: 'approved' }]
+				}
+			],
+			event: { id: eventId, title: eventRow.title },
+			getEmails: () => [emailTemplatesById.get(templateId)],
+			deliveryStorage: null, // Simulate fresh reload / another tab with empty sessionStorage
+			createMergeContextFn: ({ volunteer, eventDetails }) => ({
+				volunteerName: volunteer.name,
+				eventTitle: eventDetails.title
+			}),
+			renderSubjectFn: (s) => s,
+			renderEmailBodyFn: (b, ctx) => ({
+				html: `<p>${ctx.volunteerName}: ${b}</p>`,
+				text: `${ctx.volunteerName}: ${b}`
+			}),
+			sendEmailFn: (payload) => sendClientEmail(payload, { fetch: invokeEmailRouteFetch }),
+			updateVolunteerEventEmailFn: async (id, patch) => {
+				if (opts.failTemplateHistoryWrite) {
+					throw new Error('Simulated failure updating volunteer_event_emails.last_sent_at');
+				}
+				const existing = emailTemplatesById.get(id);
+				const updated = { ...existing, ...patch };
+				emailTemplatesById.set(id, updated);
+				return { data: updated };
+			},
+			nowFn: () => currentNow.toISOString()
+		});
+	};
+
+	const runCronTick = async () => {
+		const req = new Request('https://3fp.org/api/cron/volunteer-emails', {
+			method: 'POST',
+			headers: { 'x-cron-secret': 'test-cron-secret' }
+		});
+		const response = await postVolunteerEmailsCron(
+			/** @type {any} */ ({
+				request: req,
+				fetch: invokeEmailRouteFetch,
+				locals: {
+					now: currentNow,
+					volunteerDeliveryJournal: currentJournal
+				}
+			})
+		);
+		return {
+			status: response.status,
+			body: await response.json()
+		};
+	};
+
+	try {
+		globalThis.__volunteerManageApiHarness.requestSupabase = supabaseMock;
+		globalThis.__volunteerManageApiHarness.serviceSupabase = supabaseMock;
+		globalThis.__volunteerManageApiHarness.sesSend = async (/** @type {any} */ command) => {
+			sesCommands.push({
+				to: command.input?.Destination?.ToAddresses ?? [],
+				subject: command.input?.Content?.Simple?.Subject?.Data ?? '',
+				tags: command.input?.EmailTags ?? []
+			});
+			return { MessageId: `ses-msg-${sesCommands.length}` };
+		};
+
+		// =========================================================================
+		// A. Manual send: SES accepts, per-recipient sent write fails + last_sent_at fails,
+		//    reconciled 20 minutes later in another tab without resending
+		// =========================================================================
+		activeTemplateIds = new Set([tplManualReconcile]);
+		signupRows.length = 1; // Alice only for isolated recipient assertion
+		currentNow = baseNow;
+		currentJournal = new Map();
+		failDeliverySentWrites = true;
+
+		const manualFirst = await runManualBroadcast(tplManualReconcile, {
+			failTemplateHistoryWrite: true
+		});
+		assert.equal(manualFirst.sentCount, 1);
+		assert.equal(manualFirst.historyRecorded, false);
+		assert.equal(sesCommands.length, 1, 'SES accepted Alice once on initial manual send');
+		const manualReconcileDeliveryId = deliveryIdByKey.get(`${tplManualReconcile}:${aliceSignupId}`);
+		assert.equal(
+			deliveriesById.get(String(manualReconcileDeliveryId))?.send_state,
+			'sending',
+			'per-recipient row remained sending when sent-state DB write failed'
+		);
+
+		// 20 minutes later (> 15m stale window), DB recovers, organizer retries in another tab
+		failDeliverySentWrites = false;
+		currentNow = new Date(baseNow.getTime() + 20 * 60 * 1000);
+		const manualSecondTabRetry = await runManualBroadcast(tplManualReconcile);
+		assert.equal(manualSecondTabRetry.sentCount, 0);
+		assert.equal(manualSecondTabRetry.skippedAlreadyDeliveredCount, 1);
+		assert.equal(manualSecondTabRetry.reconciledExistingDelivery, true);
+		assert.equal(sesCommands.length, 1, 'reconciled before reclaiming: zero duplicate SES sends');
+		assert.equal(deliveriesById.get(String(manualReconcileDeliveryId))?.send_state, 'sent');
+		assert.ok(emailTemplatesById.get(tplManualReconcile)?.last_sent_at);
+
+		// =========================================================================
+		// B. Manual send: SES accepts, per-recipient sent write fails, server restarts (empty journal),
+		//    20 minutes later fails closed in another tab AND on cron without resending
+		// =========================================================================
+		activeTemplateIds = new Set([tplManualFailClosed]);
+		currentNow = baseNow;
+		currentJournal = new Map();
+		failDeliverySentWrites = true;
+
+		await runManualBroadcast(tplManualFailClosed, { failTemplateHistoryWrite: true });
+		assert.equal(sesCommands.length, 2, 'SES accepted Alice once for tplManualFailClosed');
+		const manualFailClosedDeliveryId = deliveryIdByKey.get(
+			`${tplManualFailClosed}:${aliceSignupId}`
+		);
+		assert.equal(deliveriesById.get(String(manualFailClosedDeliveryId))?.send_state, 'sending');
+
+		// Simulate server restart (empty journal) + DB write recovery + 20m elapsed (> 15m lease)
+		failDeliverySentWrites = false;
+		currentJournal = new Map();
+		currentNow = new Date(baseNow.getTime() + 20 * 60 * 1000);
+
+		await assert.rejects(
+			() => runManualBroadcast(tplManualFailClosed),
+			(/** @type {any} */ err) => {
+				assert.equal(err.code, 'DELIVERY_OUTCOME_AMBIGUOUS');
+				assert.equal(err.status, 409);
+				assert.equal(err.sentCount, 0);
+				return /could not be confirmed/i.test(err.message);
+			}
+		);
+		assert.equal(sesCommands.length, 2, 'manual retry in another tab after 20m did NOT resend');
+		assert.equal(deliveriesById.get(String(manualFailClosedDeliveryId))?.send_state, 'failed');
+		assert.equal(
+			isAmbiguousVolunteerDeliveryError(
+				deliveriesById.get(String(manualFailClosedDeliveryId))?.error_text
+			),
+			true
+		);
+
+		// Subsequent cron run at +35m also sees fail-closed ambiguous row and skips resending
+		currentNow = new Date(baseNow.getTime() + 35 * 60 * 1000);
+		const cronAfterManualAmbiguous = await runCronTick();
+		assert.equal(cronAfterManualAmbiguous.status, 502);
+		assert.equal(cronAfterManualAmbiguous.body.results[0].sent, 0);
+		assert.equal(
+			cronAfterManualAmbiguous.body.results[0].errors[0].code,
+			'DELIVERY_OUTCOME_AMBIGUOUS'
+		);
+		assert.equal(sesCommands.length, 2, 'cron tick after fail-closed manual send did NOT resend');
+
+		// =========================================================================
+		// C. Cron send: SES accepts, per-recipient sent write fails, reconciled 20 minutes later
+		//    without resending and completing template last_sent_at
+		// =========================================================================
+		activeTemplateIds = new Set([tplCronReconcile]);
+		currentNow = baseNow;
+		currentJournal = new Map();
+		failDeliverySentWrites = true;
+
+		const cronFirst = await runCronTick();
+		assert.equal(cronFirst.status, 502);
+		assert.equal(cronFirst.body.results[0].sent, 1);
+		assert.equal(sesCommands.length, 3, 'SES accepted Alice once on initial cron send');
+		const cronReconcileDeliveryId = deliveryIdByKey.get(`${tplCronReconcile}:${aliceSignupId}`);
+		assert.equal(deliveriesById.get(String(cronReconcileDeliveryId))?.send_state, 'sending');
+		assert.equal(emailTemplatesById.get(tplCronReconcile)?.last_sent_at, null);
+
+		// 20 minutes later (> 15m lease), DB recovers, next cron run reconciles to 'sent' without resending
+		failDeliverySentWrites = false;
+		currentNow = new Date(baseNow.getTime() + 20 * 60 * 1000);
+		const cronReconciled = await runCronTick();
+		assert.equal(cronReconciled.status, 200);
+		assert.equal(cronReconciled.body.results[0].sent, 0);
+		assert.equal(cronReconciled.body.results[0].errors.length, 0);
+		assert.equal(sesCommands.length, 3, 'cron retry reconciled without repeating SES send');
+		assert.equal(deliveriesById.get(String(cronReconcileDeliveryId))?.send_state, 'sent');
+		assert.equal(
+			emailTemplatesById.get(tplCronReconcile)?.last_sent_at,
+			currentNow.toISOString(),
+			'cron marked template last_sent_at once reconciled'
+		);
+
+		// =========================================================================
+		// D. Cron send: SES accepts, per-recipient sent write fails, worker restarts (empty journal),
+		//    20 minutes later fails closed across both cron and manual tab retries
+		// =========================================================================
+		activeTemplateIds = new Set([tplCronFailClosed]);
+		signupRows.push({
+			id: bobSignupId,
+			event_id: eventId,
+			volunteer_email: 'bob@example.org',
+			volunteer_name: 'Bob Sweeper',
+			volunteer_user_id: null
+		});
+		// Initially only Alice is approved when cron runs at t0; Bob becomes approved before +20m
+		assignmentRows[1].status = 'pending';
+		currentNow = baseNow;
+		currentJournal = new Map();
+		failDeliverySentWrites = true;
+
+		const cronFailClosedFirst = await runCronTick();
+		assert.equal(cronFailClosedFirst.status, 502);
+		assert.equal(cronFailClosedFirst.body.results[0].sent, 1);
+		assert.equal(sesCommands.length, 4, 'SES accepted Alice once on initial cron send');
+		const cronFailClosedDeliveryId = deliveryIdByKey.get(`${tplCronFailClosed}:${aliceSignupId}`);
+		assert.equal(deliveriesById.get(String(cronFailClosedDeliveryId))?.send_state, 'sending');
+
+		// Worker restarts (empty journal), Bob is approved, 20m elapses (> 15m lease):
+		// Alice fails closed (0 duplicate sends) while Bob receives the email once!
+		failDeliverySentWrites = false;
+		currentJournal = new Map();
+		assignmentRows[1].status = 'approved';
+		currentNow = new Date(baseNow.getTime() + 20 * 60 * 1000);
+
+		const cronFailClosedSecond = await runCronTick();
+		assert.equal(cronFailClosedSecond.status, 502);
+		assert.equal(cronFailClosedSecond.body.results[0].sent, 1, 'only newly approved Bob was sent');
+		assert.deepEqual(sesCommands[4].to, ['bob@example.org']);
+		assert.equal(sesCommands.length, 5, 'Alice was NOT sent a duplicate email');
+		assert.equal(deliveriesById.get(String(cronFailClosedDeliveryId))?.send_state, 'failed');
+		assert.equal(
+			isAmbiguousVolunteerDeliveryError(
+				deliveriesById.get(String(cronFailClosedDeliveryId))?.error_text
+			),
+			true
+		);
+
+		// Manual send in another tab at +30m also fails closed on Alice without resending
+		currentNow = new Date(baseNow.getTime() + 30 * 60 * 1000);
+		await assert.rejects(
+			() => runManualBroadcast(tplCronFailClosed),
+			(/** @type {any} */ err) => {
+				assert.equal(err.code, 'DELIVERY_OUTCOME_AMBIGUOUS');
+				assert.equal(err.status, 409);
+				return true;
+			}
+		);
+		assert.equal(sesCommands.length, 5, 'manual retry after fail-closed cron send did NOT resend');
+	} finally {
+		globalThis.__volunteerManageApiHarness.requestSupabase = prevRequestSupabase;
+		globalThis.__volunteerManageApiHarness.serviceSupabase = prevServiceSupabase;
+		globalThis.__volunteerManageApiHarness.sesSend = prevSesSend;
+	}
 });
