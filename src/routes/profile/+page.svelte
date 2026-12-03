@@ -1,7 +1,7 @@
 <script>
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { flushSync, onDestroy, onMount, tick } from 'svelte';
+	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
@@ -22,6 +22,13 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
 	import { formatPhoneNumber } from '#lib/utils/phone';
+	import {
+		buildProfileServerSeed,
+		reconcileHydratedAvatar,
+		reconcileHydratedLinkedCodes,
+		reconcileHydratedSave,
+		reconcileProfileServerRefresh
+	} from '#lib/utils/profileHydration';
 	import {
 		NONE_KNOWN_LABEL,
 		addCustomMedicalItems,
@@ -311,6 +318,10 @@
 		syncTabFromLocation({ scroll: Boolean(window.location.hash) });
 	});
 
+	let hydratedSeed = buildProfileServerSeed(pageData, {
+		resolveEmergencyIdentity: resolveEmergencyIdentityState
+	});
+
 	function currentWorkspaceStateObject() {
 		return cloneProfileWorkspaceDraft({
 			fullName,
@@ -349,6 +360,55 @@
 			linkedCodes
 		});
 	}
+
+	function currentLiveProfileState() {
+		return {
+			...currentWorkspaceStateObject(),
+			claimedNoticeCode,
+			claimCodeInput,
+			confirmUnlinkCode
+		};
+	}
+
+	function applyReconciledProfileState(next) {
+		fullName = next.fullName;
+		phone = next.phone;
+		avatarUrl = next.avatarUrl;
+		bio = next.bio;
+		hasSmsSubscription = next.hasSmsSubscription;
+		smsStatus = next.smsStatus;
+		smsPhoneOverridden = next.smsPhoneOverridden;
+		customSmsPhone = next.customSmsPhone;
+		smsConsent = next.smsConsent;
+		smsRideReminders = next.smsRideReminders;
+		smsVolunteerReminders = next.smsVolunteerReminders;
+		smsAdminMessages = next.smsAdminMessages;
+		smsBikeValetMessages = next.smsBikeValetMessages;
+		baselineSmsCategories = next.baselineSmsCategories;
+		location = next.location;
+		locationConfirmation = next.locationConfirmation;
+		interests = next.interests;
+		recommendationFocus = next.recommendationFocus;
+		customInterest = next.customInterest;
+		emergencyFullName = next.emergencyFullName;
+		emergencyPhone = next.emergencyPhone;
+		emergencyNameOverridden = next.emergencyNameOverridden;
+		emergencyPhoneOverridden = next.emergencyPhoneOverridden;
+		hasExplicitSavedName = next.hasExplicitSavedName;
+		hasExplicitSavedPhone = next.hasExplicitSavedPhone;
+		emergencyBloodType = next.emergencyBloodType;
+		emergencyAllergies = next.emergencyAllergies;
+		emergencyMedication = next.emergencyMedication;
+		customAllergyInput = next.customAllergyInput;
+		customMedicationInput = next.customMedicationInput;
+		emergencyContacts = next.emergencyContacts;
+		newContact = next.newContact;
+		linkedCodes = next.linkedCodes;
+		claimedNoticeCode = next.claimedNoticeCode;
+		claimCodeInput = next.claimCodeInput;
+		confirmUnlinkCode = next.confirmUnlinkCode;
+	}
+
 	const activeDigitalCodeCount = $derived.by(
 		() => linkedCodes.filter((item) => isDigitalRoadIdCode(item?.code)).length
 	);
@@ -404,117 +464,40 @@
 		activeProfileRef = nextProfile;
 		activeRoadIdRef = nextRoadId;
 
-		if (!nextUserId) {
-			fullName = '';
-			phone = '';
-			avatarUrl = '';
-			bio = '';
-			hasSmsSubscription = false;
-			smsStatus = 'paused';
-			smsPhoneOverridden = false;
-			customSmsPhone = '';
-			smsConsent = false;
-			smsRideReminders = false;
-			smsVolunteerReminders = false;
-			smsAdminMessages = false;
-			smsBikeValetMessages = false;
-			baselineSmsCategories = {
-				ride_reminders: false,
-				volunteer_reminders: false,
-				admin_messages: false,
-				bike_valet_messages: false
-			};
-			location = '';
-			locationConfirmation = '';
-			interests = [];
-			recommendationFocus = [];
-			customInterest = '';
-			emergencyFullName = '';
-			emergencyPhone = '';
-			emergencyNameOverridden = false;
-			emergencyPhoneOverridden = false;
-			hasExplicitSavedName = false;
-			hasExplicitSavedPhone = false;
-			emergencyBloodType = '';
-			emergencyAllergies = '';
-			emergencyMedication = '';
-			customAllergyInput = '';
-			customMedicationInput = '';
-			emergencyContacts = [];
-			newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-			linkedCodes = [];
-			claimedNoticeCode = null;
-			claimCodeInput = '';
-			confirmUnlinkCode = '';
-			saveError = '';
-			saveSuccess = '';
-			contactError = '';
-			claimError = '';
-			claimSuccess = '';
-			digitalIssuanceUnavailableRuntime = false;
-			savedSnapshot = currentWorkspaceSnapshot();
-			return;
-		}
-
-		const nextContext = data?.context ?? {
-			location: '',
-			interests: [],
-			recommendation_focus: []
-		};
-		const nextEmergencyIdentity = resolveEmergencyIdentityState(nextRoadId, nextProfile, nextUser);
-		const nextAccountPhone = formatPhoneNumber(nextProfile?.phone ?? '');
-		const nextSmsPhoneFormatted = formatPhoneNumber(data?.smsPreferences?.phone ?? '');
-		const nextSmsOverridden = shouldEnableSeparateSmsPhone({
-			primaryPhone: nextAccountPhone,
-			smsPhone: nextSmsPhoneFormatted
+		const nextSeed = buildProfileServerSeed(data, {
+			resolveEmergencyIdentity: resolveEmergencyIdentityState
 		});
-
-		fullName = nextEmergencyIdentity.accountName;
-		phone = nextAccountPhone;
-		avatarUrl = nextProfile?.avatar_url ?? '';
-		bio = nextProfile?.bio ?? '';
-		hasSmsSubscription = data?.hasSmsSubscription === true;
-		smsStatus = data?.smsPreferences?.status ?? 'paused';
-		smsPhoneOverridden = nextSmsOverridden;
-		customSmsPhone = nextSmsOverridden ? nextSmsPhoneFormatted : '';
-		smsConsent = data?.smsPreferences?.status === 'active';
-		smsRideReminders = data?.smsPreferences?.ride_reminders === true;
-		smsVolunteerReminders = data?.smsPreferences?.volunteer_reminders === true;
-		smsAdminMessages = data?.smsPreferences?.admin_messages === true;
-		smsBikeValetMessages = data?.smsPreferences?.bike_valet_messages === true;
-		baselineSmsCategories = {
-			ride_reminders: data?.smsPreferences?.ride_reminders === true,
-			volunteer_reminders: data?.smsPreferences?.volunteer_reminders === true,
-			admin_messages: data?.smsPreferences?.admin_messages === true,
-			bike_valet_messages: data?.smsPreferences?.bike_valet_messages === true
-		};
-		location = nextContext?.location ?? '';
-		locationConfirmation = nextContext?.home_location?.label ?? '';
-		interests = [...(nextContext?.interests ?? [])];
-		recommendationFocus = [...(nextContext?.recommendation_focus ?? [])];
-		emergencyFullName = nextEmergencyIdentity.emergencyFullName;
-		emergencyPhone = nextEmergencyIdentity.emergencyPhone;
-		emergencyNameOverridden = nextEmergencyIdentity.emergencyNameOverridden;
-		emergencyPhoneOverridden = nextEmergencyIdentity.emergencyPhoneOverridden;
-		hasExplicitSavedName = nextEmergencyIdentity.hasExplicitSavedName;
-		hasExplicitSavedPhone = nextEmergencyIdentity.hasExplicitSavedPhone;
-		emergencyBloodType = nextRoadId?.blood_type ?? '';
-		emergencyAllergies = nextRoadId?.allergies ?? '';
-		emergencyMedication = nextRoadId?.medication ?? '';
-		emergencyContacts = (data?.emergencyContacts ?? []).map((contact) => ({
-			id: contact.id ?? null,
-			contact_name: contact.contact_name ?? '',
-			contact_phone: formatPhoneNumber(contact.contact_phone ?? ''),
-			contact_relationship: contact.contact_relationship ?? ''
-		}));
-		newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
-		linkedCodes =
-			Array.isArray(data?.linkedCodes) && data.linkedCodes.length
-				? [...data.linkedCodes]
-				: (data?.claimedCodes ?? []).map((code) => ({ code, created_at: null }));
-		claimedNoticeCode = data?.claimedCode ?? null;
-		digitalIssuanceUnavailableRuntime = false;
-		savedSnapshot = currentWorkspaceSnapshot();
+		untrack(() => {
+			const reconciled = reconcileProfileServerRefresh({
+				previousSeed: hydratedSeed,
+				nextSeed,
+				liveState: currentLiveProfileState()
+			});
+			hydratedSeed = reconciled.baselineSeed;
+			applyReconciledProfileState(reconciled.nextState);
+			digitalIssuanceUnavailableRuntime = false;
+			savedSnapshot = serializeProfileWorkspaceDraft(reconciled.baselineSeed);
+			if (reconciled.identityChanged) {
+				saveError = '';
+				saveSuccess = '';
+				contactError = '';
+				claimError = '';
+				claimSuccess = '';
+				avatarError = '';
+				avatarStatus = '';
+			}
+			if (
+				reconciled.claimedNoticeActivated &&
+				typeof window !== 'undefined' &&
+				!window.location.hash
+			) {
+				activeTab = resolveProfileTab(
+					window.location.hash,
+					window.location.search,
+					reconciled.nextState.claimedNoticeCode
+				);
+			}
+		});
 	});
 
 	const effectiveSmsPhone = $derived(
@@ -862,6 +845,7 @@
 				throw new Error(payload?.error || 'Unable to upload profile picture.');
 			}
 			avatarUrl = String(payload?.url || '').trim();
+			hydratedSeed = reconcileHydratedAvatar(hydratedSeed, avatarUrl);
 			avatarStatus = 'Profile photo saved.';
 			dispatchProfileUpdated(
 				payload?.profile ?? {
@@ -894,6 +878,7 @@
 				throw new Error(payload?.error || 'Unable to remove profile picture.');
 			}
 			avatarUrl = '';
+			hydratedSeed = reconcileHydratedAvatar(hydratedSeed, '');
 			avatarStatus = 'Profile photo removed.';
 			dispatchProfileUpdated(
 				payload?.profile ?? {
@@ -1080,6 +1065,10 @@
 			newContact = next.newContact;
 			linkedCodes = next.linkedCodes;
 
+			hydratedSeed = reconcileHydratedSave(hydratedSeed, {
+				...reconciled.savedDraft,
+				...(payload?.smsPreferences ? { smsPhone: String(payload.smsPreferences.phone ?? '') } : {})
+			});
 			savedSnapshot = reconciled.savedSnapshot;
 			saveSuccess = reconciled.hasUnsavedChanges
 				? ''
@@ -1127,6 +1116,8 @@
 			if (Array.isArray(payload?.codes)) {
 				linkedCodes = payload.codes;
 			}
+			/** @type {Record<string, any>} */
+			const claimPatch = { roadIdProfile: payload?.profile };
 			if (payload?.profile) {
 				syncExplicitRoadIdFlags(payload.profile);
 				const claimedName = sanitizeAccountDisplayName(
@@ -1139,6 +1130,7 @@
 					claimedName
 				) {
 					fullName = claimedName;
+					claimPatch.fullName = claimedName;
 				}
 				if (
 					!String(savedBaseline.phone || '').trim() &&
@@ -1146,6 +1138,7 @@
 					payload.profile.phone
 				) {
 					phone = formatPhoneNumber(payload.profile.phone);
+					claimPatch.phone = phone;
 				}
 				if (
 					wasCleanBeforeClaim &&
@@ -1154,6 +1147,7 @@
 					claimedName
 				) {
 					emergencyFullName = claimedName;
+					claimPatch.emergencyFullName = claimedName;
 				}
 				if (
 					wasCleanBeforeClaim &&
@@ -1162,8 +1156,10 @@
 					payload.profile.phone
 				) {
 					emergencyPhone = formatPhoneNumber(payload.profile.phone);
+					claimPatch.emergencyPhone = emergencyPhone;
 				}
 			}
+			hydratedSeed = reconcileHydratedLinkedCodes(hydratedSeed, linkedCodes, claimPatch);
 			if (wasCleanBeforeClaim) {
 				savedSnapshot = currentWorkspaceSnapshot();
 			} else {
@@ -1209,6 +1205,9 @@
 			}
 			syncExplicitRoadIdFlags(payload?.profile);
 			reconcileSavedLinkedCodes(linkedCodes);
+			hydratedSeed = reconcileHydratedLinkedCodes(hydratedSeed, linkedCodes, {
+				roadIdProfile: payload?.profile
+			});
 			if (payload?.code) {
 				qrScope = payload.code;
 			}
@@ -1248,6 +1247,11 @@
 			if (claimedNoticeCode === code) {
 				claimedNoticeCode = null;
 			}
+			hydratedSeed = reconcileHydratedLinkedCodes(
+				hydratedSeed,
+				linkedCodes,
+				claimedNoticeCode === null ? { claimedNoticeCode: null } : undefined
+			);
 			confirmUnlinkCode = '';
 			claimSuccess =
 				payload?.deleted || isDigital
