@@ -34,7 +34,8 @@ const ACTION_QUERY_PARAMS = new Set([
 	'follow_msg',
 	'auto_follow',
 	'auto_follow_tier',
-	'auto_claim_group'
+	'auto_claim_group',
+	'claim'
 ]);
 
 const GROUP_SNAPSHOT_CACHE = new Map();
